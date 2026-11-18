@@ -262,11 +262,12 @@ them failing loudly when a convention drifts. Four things that file records:
 
 **The multi-state boundary**
 ([tests/python/test_multistate_boundary.py](../tests/python/test_multistate_boundary.py))
-gates the four ways PySCF can ask for more than one root, each of which fails *silently*
-rather than loudly. `state_average_()` and a late `nroots > 1` must raise;
-`state_average_mix_()` with one root per solver must keep working and stay exact;
-`fix_spin_()` must now raise (see §7 and §8); a symmetry request must warn exactly once per
-run and still give the right energy. Two notes from building it:
+gates the ways PySCF can ask for more than one solve covers, each of which would fail
+*silently* rather than loudly. `state_average_mix_()` with one root per solver must keep
+working and stay exact; `fix_spin_()` must raise (see §7 and §8); a symmetry request must warn
+exactly once per run and still give the right energy. Several roots of one sector
+(`nroots`, `state_average_()`) are [tests/python/test_state_average.py](../tests/python/test_state_average.py)'s.
+Two notes from building it:
 
 * The symmetry warning lands on the **driver's** stdout at the **driver's** verbosity, not
   the solver's — `CASCI` passes its own Logger as the `verbose` kwarg and
@@ -1253,8 +1254,9 @@ Measured on N2/6-31G CAS(4,4) and H4/6-31G CAS(2,2):
 | `mc.nuc_grad_method().kernel()` | yes | CASCI matched pyscf to **4.9e-10**, CASSCF to 2.7e-06 (its orbitals differ at `conv_tol`). **But see the caveat below** |
 | `mc.dump_chk(...)` | CASSCF only | pyscf's own API: `CASCI` has no `dump_chk`, and `CASSCF.dump_chk` takes a required positional argument |
 | `mcscf.spin_square(mc)` | **no** | use `gpu_dmrg_scf.spin_square(mc)` — see §8 |
-| `state_average_()`, `state_specific_()`, `nroots > 1` | **no** | `NotImplementedError` by design, single-root engine |
-| `state_average_mix_()`, **one root per solver** | **yes** | one solver per spin sector, each single-root — nothing multi-root is asked of us. Exact: each state matches its own pyscf CASCI to 0.0e+00 |
+| `nroots > 1`, `state_average_()` | **yes** | up to 10 roots of one sector in one state-averaged DMRG run, the weights of `state_average_` the engine's. CASCI roots match FCI to 1e-9, SA-CASSCF (restricted and `UCASSCF`) pyscf's FCI-based one to 1e-7 |
+| `state_average_mix_()` | **yes** | each solver solves its own sector, with one root or several. Exact: each state matches its own pyscf CASCI to 0.0e+00 |
+| `state_specific_()` | runs, not state-specific | pyscf asks for `state + 1` roots, which run state-averaged with equal weights, and keeps root `state` |
 | `fci.addons.fix_spin_()` | **no** | `NotImplementedError`. It injects a `contract_2e` (the one member that must stay absent) and asks for an S² penalty an SZ-only engine cannot apply — silently, both. Rebind the undo: `mc.fcisolver = mc.fcisolver.undo_fix_spin()` |
 | a one-orbital active space (`ncas < 2`) | **no** | `NotImplementedError`: a two-site sweep needs at least one bond. Rejected explicitly because the engine does *not* fail on it — it returns a 1e18 sentinel energy while `has_mps()` still reports True |
 | `mrpt.NEVPT(mc)`, `large_ci`, CI-vector inspection | **no** | no `nevpt_intermediate`, and no dense CI vector exists to inspect |
@@ -1280,12 +1282,13 @@ its signature is `DMRGCI(mol=None, max_bond=1000, e_conv=1e-7, ...)`, so that ca
 means `max_bond=6, e_conv=8`. For "6 orbitals, 8 electrons" you want
 `DMRGCASCI(mf, 6, 8)`.
 
-**`NotImplementedError: the compop engine is single-root`** — `nroots > 1`, `state_average_()`
-and `state_specific_()` are out of scope, as are `trans_rdm12` and NEVPT2. **But
-`state_average_mix_()` with one root per solver does work**, and is the supported way to get
-several states: give it one `DMRGCI` per spin sector, each left at `nroots = 1`, and PySCF
-averages them. `tests/python/test_multistate_boundary.py` gates it against pyscf's own CASCI
-per state.
+**Several roots** — `DMRGCI(nroots=k, weights=...)` or `mc.state_average_(weights)` solves the
+k lowest roots of the target sector (at most 10) in one state-averaged run. `kernel()` then
+returns the root energies and one `RootToken` per root, and `mc.ci` holds the tokens. A
+U(1) target of 2Sz = 0 holds every spin, so read `spin_square` per root. A warning on stderr
+(`near-degenerate at the cut`) means the root above the k-th lies within 1e-4 Ha of it: the
+averaged state then depends on which member of the pair the solve keeps, so move the cut.
+`trans_rdm12` and NEVPT2 stay out of scope.
 
 **`NotImplementedError: this solver deliberately has no contract_2e`** — something patched
 the solver, almost always `fci.addons.fix_spin_()`. An S² penalty cannot be applied by an

@@ -12,6 +12,10 @@ which no block of 6 orbitals exceeds: every solve is exact for any root count.
   * CASCI with nroots = 3: every root energy equals the dense FCI one (no spin filter) to 1e-9, its
     1- and 2-RDMs (`make_rdm12s` through its token) PySCF's `make_rdm12s` of the FCI root to 1e-8
     and its <S^2> (`spin_square`) `spin_square0` to 1e-8; the token list gives the weighted sum.
+  * SA-CASSCF with weights (0.5, 0.5) and with three equal weights: `e_tot` and `e_states` equal
+    PySCF's SA-CASSCF with its FCI solver to 1e-7; the same for UCASSCF on UHF orbitals with two
+    roots, and for `state_average_mix_` over a two-root solver of 2Sz = 0 and a one-root one of
+    2Sz = 2.
   * `approx_kernel` returns the roots as `kernel` does, and through the state-average wrapper their
     weighted sum.
 
@@ -341,3 +345,86 @@ def test_approx_kernel_returns_the_roots(mf, cas):
         assert abs(e_sa - 0.5 * (cas["e"][0] + cas["e"][1])) < 1e-8
     finally:
         sol.cleanup()
+
+
+# ------------------------------------------------------------------------------ SA-CASSCF
+
+
+def sa_casscf(mf, weights, fcisolver=None, cls=None):
+    from pyscf import mcscf
+
+    mc = (cls or mcscf.CASSCF)(mf, NCAS, NELEC)
+    mc.verbose = 0
+    mc.conv_tol = 1e-11
+    mc.conv_tol_grad = 1e-6
+    if fcisolver is None:
+        mc.fcisolver.conv_tol = 1e-13
+    else:
+        mc.fcisolver = fcisolver
+    mc = mcscf.state_average_(mc, weights)
+    mc.kernel()
+    return mc
+
+
+def assert_same_sa(mc, ref, tol=1e-7):
+    assert mc.converged and ref.converged
+    assert abs(mc.e_tot - ref.e_tot) < tol, mc.e_tot - ref.e_tot
+    assert np.max(np.abs(np.asarray(mc.e_states) - np.asarray(ref.e_states))) < tol, (mc.e_states, ref.e_states)
+
+
+@engine
+@pytest.mark.parametrize("weights", [(0.5, 0.5), (1 / 3, 1 / 3, 1 / 3)], ids=["two", "three"])
+def test_sa_casscf_is_pyscf_fci_sa_casscf(mf, weights):
+    ref = sa_casscf(mf, list(weights))
+    sol = solver(mf.mol)
+    try:
+        mc = sa_casscf(mf, list(weights), sol)
+        assert_same_sa(mc, ref)
+        assert np.allclose(mc.fcisolver._session().weights(), weights, atol=1e-15)
+    finally:
+        sol.cleanup()
+
+
+@engine
+def test_sa_ucasscf_is_pyscf_fci_sa_ucasscf(mf):
+    from pyscf import mcscf, scf
+
+    umf = scf.UHF(mf.mol)
+    umf.conv_tol = 1e-12
+    umf.run()
+    ref = sa_casscf(umf, [0.5, 0.5], cls=mcscf.UCASSCF)
+    sol = solver(mf.mol)
+    try:
+        mc = sa_casscf(umf, [0.5, 0.5], sol, cls=mcscf.UCASSCF)
+        assert_same_sa(mc, ref)
+    finally:
+        sol.cleanup()
+
+
+@engine
+def test_state_average_mix_with_a_two_root_solver(mf):
+    from pyscf import fci, mcscf
+
+    def mixed(solvers):
+        mc = mcscf.CASSCF(mf, NCAS, NELEC)
+        mc.verbose = 0
+        mc.conv_tol = 1e-11
+        mc.conv_tol_grad = 1e-6
+        mc = mcscf.state_average_mix_(mc, solvers, [1 / 3] * 3)
+        mc.kernel()
+        return mc
+
+    r0, r1 = fci.direct_spin1.FCI(mf.mol), fci.direct_spin1.FCI(mf.mol)
+    r0.nroots, r0.spin, r1.spin = 2, 0, 2
+    for r in (r0, r1):
+        r.conv_tol = 1e-13
+    ref = mixed([r0, r1])
+    s0, s1 = solver(mf.mol, nroots=2), solver(mf.mol)
+    s1.spin = 2
+    try:
+        mc = mixed([s0, s1])
+        assert_same_sa(mc, ref)
+        assert len(mc.e_states) == 3
+    finally:
+        s0.cleanup()
+        s1.cleanup()
