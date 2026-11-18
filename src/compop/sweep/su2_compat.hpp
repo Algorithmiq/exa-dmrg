@@ -8,6 +8,7 @@
 #include "compop/dist/distribution.hpp"
 #include "compop/measure/observable.hpp"
 #include "compop/sweep/bond_step.hpp"
+#include "compop/sweep/convergence.hpp"
 #include "compop/sweep/driver.hpp"
 #include "compop/sweep/noise.hpp"
 #include "compop/sweep/ops_su2.hpp"
@@ -23,8 +24,6 @@ namespace compop {
 //  - every sweep's direction is its parity, forward first, resumed runs included;
 //  - every bond decimates, the chain ends too, and predicts only through truncated blocks with an
 //    isometry; each half starts cold, without warm starts or a hand-off;
-//  - the stop: each direction's sweep minimum against the previous sweep of that direction, on this
-//    rank (no collective);
 //  - the energy: the lowest bond energy of the last sweep;
 //  - the measurement: after the sweeps, a forward pass that transports the last state when it sits
 //    at bond 0 (else solves the first bond) and hands every bond's Abelian view to the observables.
@@ -81,10 +80,9 @@ private:
     double t_bond_ = 0.0;
     int l_mult_ = 0, l_states_ = 0, r_mult_ = 0, r_states_ = 0;
     // The run.
-    std::vector<double> sweep_energies_, bond_energies_;
-    double energy_ = 0.0, discarded_ = 0.0;
+    ConvergenceMonitor conv_;
+    double energy_ = 0.0;
     int states_kept_ = 0;
-    bool converged_ = false;
     DotBlockVec last_state_; // the last solved two-site state and where it sat
     int last_bond_solved_ = 0;
     bool last_forward_ = false;

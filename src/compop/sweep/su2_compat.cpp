@@ -167,7 +167,8 @@ Su2Compat::Su2Compat(const RunContext& ctx,
       keep_(keep),
       measure_(measure),
       test_(test),
-      meter_(std::make_unique<Meter>()) {}
+      meter_(std::make_unique<Meter>()),
+      conv_(opts.e_conv, opts.e_conv_min_sweeps, /*mixed_first=*/false, n_sweeps, /*frozen=*/false) {}
 
 Su2Compat::~Su2Compat() = default;
 
@@ -289,15 +290,9 @@ RunResult Su2Compat::run() {
     if (keep_)
         retain();
     RunResult res;
+    conv_.fill(res);
+    conv_.warn_unconverged(n_sweeps_, ctx_.comm.root());
     res.energy = energy_;
-    res.discarded = discarded_;
-    res.sweeps = static_cast<int>(sweep_energies_.size());
-    res.converged = converged_;
-    if (res.sweeps >= 3)
-        res.last_de = sweep_energies_.back() - sweep_energies_[static_cast<std::size_t>(res.sweeps) - 3];
-    res.sweep_energies = sweep_energies_;
-    res.sweep_noise.assign(sweep_energies_.size(), 0.0);
-    res.last_bond_energies = bond_energies_;
     res.states_kept = states_kept_;
     if (keep_) {
         keep_->isometries_only = false;
@@ -317,7 +312,7 @@ void Su2Compat::begin_sweep(int sweep) {
     emin_ = 0.0;
     mult_sweep_ = states_sweep_ = 0; // the largest bond block of this sweep, in both currencies
     first_ = true;
-    bond_energies_.clear();
+    conv_.begin_sweep(sweep);
 }
 
 void Su2Compat::begin_bond(const Mirror& /*m*/, int b) {
@@ -334,7 +329,7 @@ void Su2Compat::begin_bond(const Mirror& /*m*/, int b) {
 }
 
 void Su2Compat::bond_energy(const Mirror& m, int b, double e, const DotBlockVec& psi) {
-    bond_energies_.push_back(e);
+    conv_.bond(e);
     last_state_ = psi;
     last_bond_solved_ = b;
     last_forward_ = m.fwd();
@@ -363,10 +358,8 @@ void Su2Compat::end_bond(const Mirror& /*m*/, int b, double e, double dw) {
     states_sweep_ = std::max(states_sweep_, std::max(l_states_, r_states_));
 }
 
-bool Su2Compat::end_sweep(int sweep, bool fwd, double /*lam*/, double dw) {
-    sweep_energies_.push_back(emin_);
+bool Su2Compat::end_sweep(int sweep, bool fwd, double lam, double dw) {
     energy_ = emin_;
-    discarded_ = dw;
     if (verbose_) // the bond dimension in both currencies: multiplets kept and the states they span
         std::fprintf(stderr,
                      "[compop] Sweep %d/%d (%s): E = %.10f  dw = %.2e  M = %d multiplets (%d states)  %.1f s\n",
@@ -384,27 +377,11 @@ bool Su2Compat::end_sweep(int sweep, bool fwd, double /*lam*/, double dw) {
         meter_->summary(ctx_.comm, label);
         sweep_ledger_phase_report(ctx_);
     }
-    // Each direction against its own predecessor, and BOTH must have settled — consecutive halves
-    // end at opposite chain ends, whose bond-energy floors differ, and one direction can stand still
-    // while the other descends (see ConvergenceMonitor).
-    const double e_conv = opts_.e_conv;
-    auto settled = [&](int s) {
-        return s >= 2
-               && std::fabs(sweep_energies_[static_cast<std::size_t>(s)]
-                            - sweep_energies_[static_cast<std::size_t>(s) - 2])
-                      < e_conv;
-    };
-    if (e_conv > 0.0 && sweep + 1 >= opts_.e_conv_min_sweeps && settled(sweep) && settled(sweep - 1)) {
-        converged_ = true;
-        if (verbose_)
-            std::fprintf(stderr,
-                         "[compop] converged after sweep %d/%d (both directions settled to %.1e)\n",
-                         sweep + 1,
-                         n_sweeps_,
-                         e_conv);
-        return true;
-    }
-    return false;
+    // The sweep against its same-direction predecessor and the stop decision (collective).
+    if (!conv_.end_sweep(lam, dw))
+        return false;
+    conv_.note_converged(n_sweeps_, ctx_.comm.root());
+    return true;
 }
 
 // One more forward pass, a frozen canonicalization of the state: the first bond holds it (the last
