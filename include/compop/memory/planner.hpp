@@ -1,0 +1,105 @@
+#pragma once
+
+#include <cstddef>
+
+#include "compop/memory/budget.hpp"
+#include "compop/util/config.hpp"
+
+// The memory planner: pure decisions from a bond's sizes, the memory it may use and the
+// configuration. Each decision takes the first mode of a fixed preference order that fits —
+// resident ≻ resident after releasing the cre/des region ≻ rolling for the formed comp-op set,
+// keep ≻ park for the grow source, plain ≻ managed for d_op, device ≻ host for the A/B window and
+// the P/Q outputs — and a configuration knob that forces a mode always wins. Policy V0 fits by the
+// formulas and baselines the components decide by themselves. The run does not consult it.
+
+namespace compop {
+
+enum class PlannerPolicy { V0 };
+
+// The configuration the decisions read.
+struct PlannerKnobs {
+    int form_resident = -1;
+    long form_chunk_doubles = 0;
+    long gpu_chunk_doubles = 0;
+    int gpu_managed = -1;
+    int cd_release = -1;
+    int cd_stream = -1;
+    int ab_release = 1;
+    int stash_park = 1;
+    long ab_stash_doubles = -1;
+    int formpq_resident = -1;
+    long wastack_chunk_doubles = 0;
+    long comps_slab_doubles = 0;
+    long grow_res_chunk_doubles = 0;
+    static PlannerKnobs of(const Config& c);
+};
+
+// One bond's sizes and the memory it is decided against. Doubles unless named bytes.
+struct BondInputs {
+    // the matvec's operands per distinct block of this rank's terms
+    std::size_t up_doubles = 0;     // uploaded into d_op
+    std::size_t formed_doubles = 0; // formed comp-op blocks
+    std::size_t ref_doubles = 0;    // read in place from a resident set
+    std::size_t cd_doubles = 0;     // read from the cre/des region, one per region slot
+    bool forms = false;             // the plan forms comp-op blocks
+    bool ab_used = false;           // the plan reads the A/B region
+    bool stash_used = false;        // the plan reads the grow source's stash
+    long psi = 0, sig = 0;          // Ψ and σ
+    std::size_t dav_reserve = 0;    // the device Davidson's working subspace
+    std::size_t op_doubles = 0;     // the compiled plan's d_op (the managed decision)
+    std::size_t window_doubles = 0; // the compiled plan's rolling window
+    // the device and the host
+    std::size_t clean_free = 0; // the baseline free device memory (bytes; 0: no device)
+    std::size_t free_now = 0;   // the device memory free now (bytes; the tight plan, the P/Q fit)
+    std::size_t total = 0;      // the device memory (bytes)
+    std::size_t external = 0;   // resident buffers outside the matvec pool (bytes)
+    std::size_t ab_region = 0;  // the A/B region (bytes)
+    std::size_t stash = 0;      // the grow source's stash (bytes)
+    std::size_t park_room = 0;  // pinned host memory a parked stash may take (bytes)
+    std::size_t cd_region = 0;  // the whole cre/des region of the solve window (bytes)
+    bool cd_streamed = false;   // the region of this bond streams
+    std::size_t dop_slot = 0;   // the matvec's retained d_op slot
+    // the P and the Q forming: every output, this rank's outputs, the largest forming slab
+    std::size_t p_total = 0, p_owned = 0, p_max_slab = 0;
+    std::size_t q_total = 0, q_owned = 0, q_max_slab = 0;
+    std::size_t ab_window = 0;   // the bond's A/B window
+    std::size_t ab_grown = 0;    // the grown block's A/B outputs (the stash it leaves)
+    bool ab_window_mode = false; // the A/B window may be a device region
+    // the request
+    bool tight = false;    // an executor did not fit: rolling forming, U/V from the memory free now
+    long chunk_budget = 0; // the caller's U/V budget (≤ 0: none)
+    int ranks = 1;
+    bool ab_offload = false; // the A/B host offload is on
+};
+
+BondBudget plan_bond(const BondInputs& in, const PlannerKnobs& k, PlannerPolicy policy = PlannerPolicy::V0);
+
+// The single decisions plan_bond is made of.
+// The forming window and the forming, comp-S and grow budgets (doubles), capped by the baseline.
+long plan_window_budget(const PlannerKnobs& k);
+long plan_forming_budget(const PlannerKnobs& k);
+long plan_pq_slab_budget(const PlannerKnobs& k, std::size_t clean_free);
+long plan_comps_slab_budget(const PlannerKnobs& k, std::size_t clean_free);
+long plan_grow_res_budget(const PlannerKnobs& k);
+// The U/V budget the adaptive rule leaves (doubles): the reserve and a cushion out of the baseline.
+std::size_t plan_adaptive_uv(std::size_t reserve_doubles, std::size_t clean_free);
+// d_op in managed memory: plain does not fit next to the window, Ψ/σ and the U/V floor.
+bool plan_managed_op(std::size_t op_doubles,
+                     std::size_t window_doubles,
+                     long psi,
+                     long sig,
+                     std::size_t clean_free,
+                     const PlannerKnobs& k);
+// One family's P/Q outputs stay on the device: the need (one rank: every output; more: the owned
+// share, the largest slab and the slab budget) fits `free_bytes` with a quarter and 512 MiB to spare.
+bool plan_pq_resident(std::size_t total,
+                      std::size_t owned,
+                      std::size_t max_slab,
+                      int ranks,
+                      std::size_t free_bytes,
+                      std::size_t clean_free,
+                      const PlannerKnobs& k);
+// The A/B stash cap of a grow (doubles) and whether its A/B fit.
+std::size_t plan_stash_budget(const BondInputs& in, const PlannerKnobs& k);
+
+} // namespace compop
