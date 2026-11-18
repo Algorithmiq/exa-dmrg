@@ -127,7 +127,7 @@ int main(int argc, char** argv) {
 
     // observables and RDMs of the retained state, through the uncoupled passes
     const double s2 = sess.measure_s2();
-    const RdmResults& r = sess.rdms();
+    const RdmResults r = sess.rdms(); // a copy: the session drops its RDMs on project()
     double tr = 0.0, erec = fd.ecore;
     const Integrals ints{&fd};
     const int K = fd.norb;

@@ -2,9 +2,11 @@
 #pragma once
 
 #include <memory>
+#include <string>
 #include <vector>
 
 #include "compop/core/blockvec.hpp"
+#include "compop/core/state_block.hpp"
 #include "compop/decimate/renorm_bs.hpp"
 #include "compop/memory/report.hpp" // kScratchKinds
 #include "compop/store/async_ooc.hpp"
@@ -31,8 +33,12 @@ class ChainStore {
 public:
     // A chain of K sites. Out of core, the pager is the retained state's when `adopt` holds one
     // (a resume: its scratch holds the retained blocks), else a fresh one; the A/B offload needs
-    // the pager and the GPU grow, and the Abelian labels.
-    ChainStore(const RunContext& ctx, int K, const RunOptions& opts, RetainedState* adopt);
+    // the pager and the GPU grow, and the Abelian labels. weights: the run's roots'.
+    ChainStore(const RunContext& ctx,
+               int K,
+               const RunOptions& opts,
+               RetainedState* adopt,
+               std::vector<double> weights = {1.0});
     ~ChainStore();
     ChainStore(const ChainStore&) = delete;
     ChainStore& operator=(const ChainStore&) = delete;
@@ -41,8 +47,10 @@ public:
     // keeps only the isometries of its side (sys: the system chain) and drops the rest, so the
     // rebuild never holds two chains at once.
     void adopt_chains(RetainedState& keep, bool trial, bool sys);
-    // Take over the retained in-memory warm starts (out of core they are on the pager already).
+    // Take over the retained in-memory warm starts (out of core they are on the pager already), with
+    // the run's roots.
     void adopt_warm(RetainedState& keep);
+    const std::vector<double>& weights() const { return weights_; }
 
     bool ooc_on() const { return use_ooc_; }
     bool ab_off() const { return ab_off_; }
@@ -75,12 +83,15 @@ public:
     BlockC isometry(bool sys, int k);
 
     // The warm starts are the same on every rank (each bond's Ψ is), so only rank 0 keeps them on
-    // disk. load_guess is collective: rank 0 reads the entry and hands its bytes to the others.
-    void save_guess(const char* tag, int b, const DotBlockVec& v);
-    bool load_guess(const char* tag, int b, DotBlockVec& out);
+    // disk, root i ≥ 1 under the entry <tag>r<i>. load_guess is collective: rank 0 reads the entries
+    // and hands their bytes to the others; the loaded state carries the run's roots, those the file
+    // lacks empty.
+    void save_guess(const char* tag, int b, const StateBlock& v);
+    bool load_guess(const char* tag, int b, StateBlock& out);
     // The per-direction warm start of bond b: loaded at the top of its bond, saved and freed at the
     // bottom (it is only reused by the same bond and direction one sweep later). Out of core only.
-    std::vector<DotBlockVec>& warm(bool fwd) { return fwd ? guessF : guessB; }
+    // With several roots only the warm start of a half's first bond is kept, the one a half reads.
+    std::vector<StateBlock>& warm(bool fwd) { return fwd ? guessF : guessB; }
     void load_warm(bool fwd, int b);
     void save_free_warm(bool fwd, int b);
 
@@ -112,7 +123,7 @@ public:
 
     std::vector<RenormBlock> Lblk, Rblk;
     std::vector<BlockC> CsysBc, CenvBc;
-    std::vector<DotBlockVec> guessF, guessB;
+    std::vector<StateBlock> guessF, guessB;
     std::unique_ptr<BlockPager> pager;
     std::unique_ptr<AsyncOoc> ooc;
     std::unique_ptr<AbWriter> abw;
@@ -120,8 +131,12 @@ public:
 private:
     std::size_t ab_owned_doubles(const RenormBlock& X) const;
 
+    // One entry of a warm start: rank 0 reads it and hands it to the others. Collective.
+    bool load_entry(const std::string& tag, int b, DotBlockVec& out);
+
     const RunContext& ctx_;
     int K_;
+    std::vector<double> weights_;
     bool use_ooc_, ab_off_, ab_device_, prof_;
     SweepTimers& tim_;
     bool sweep_phase_ = false;

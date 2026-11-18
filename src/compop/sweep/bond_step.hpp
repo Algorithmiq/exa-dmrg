@@ -5,6 +5,7 @@
 #include <limits>
 
 #include "compop/core/blockvec.hpp"
+#include "compop/core/state_block.hpp"
 #include "compop/measure/observable.hpp"
 #include "compop/sweep/chain_store.hpp"
 #include "compop/sweep/checkpoint.hpp"
@@ -36,9 +37,10 @@ public:
     virtual ~SweepRun() = default;
     virtual void begin_sweep(int /*sweep*/) {}
     virtual void begin_bond(const Mirror& /*m*/, int /*b*/) {}
-    // A solved bond: its energy (incl. the core energy) and state.
-    virtual void bond_energy(const Mirror& m, int b, double e, const DotBlockVec& psi) = 0;
-    // The bond is done: its energy (NaN unsolved) and discarded weight (NaN undecimated).
+    // A solved bond: the energies of its roots (incl. the core energy) and its state.
+    virtual void bond_energy(const Mirror& m, int b, const std::vector<double>& e, const StateBlock& psi) = 0;
+    // The bond is done: its state-averaged energy (NaN unsolved) and discarded weight (NaN
+    // undecimated).
     virtual void end_bond(const Mirror& /*m*/, int /*b*/, double /*e*/, double /*dw*/) {}
     // Closes a sweep of direction fwd, run at noise amplitude lam with largest discarded weight dw;
     // true stops the run.
@@ -108,9 +110,9 @@ private:
     bool measuring_ = false;
     double lam_ = 0.0;
     double sweep_dw_ = 0.0;
-    DotBlockVec pred_; // White's prediction for the next bond
-    DotBlockVec psi_;  // the bond's state without a warm-start store
-    // The bond in progress: its decimation's discarded weight and its solve's energy.
+    StateBlock pred_; // White's prediction for the next bond
+    StateBlock psi_;  // the bond's state without a warm-start store
+    // The bond in progress: its decimation's discarded weight and its solve's state-averaged energy.
     double bond_dw_ = std::numeric_limits<double>::quiet_NaN();
     double bond_e_ = std::numeric_limits<double>::quiet_NaN();
 };

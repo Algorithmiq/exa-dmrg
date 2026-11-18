@@ -59,15 +59,14 @@ public:
     SweepCaps caps() const override;
     // A frozen bond builds its Hamiltonian too: the decimation and the prediction read its coupled
     // bases.
-    void shape_of(int b, const DotBlockVec& psi, BondShape& s) override;
+    void shape_of(int b, const StateBlock& psi, BondShape& s) override;
     void build(int b, int grow_dir, BondShape& s) override;
-    double solve(int b, DotBlockVec& psi) override;
+    std::vector<double> solve(int b, StateBlock& psi) override;
     void release() override {}
-    BlockC decimate(int b, bool sys, const DotBlockVec& psi, const BondShape& s, int M, double* dw, double lam)
-        override;
+    BlockC decimate(int b, bool sys, const StateBlock& psi, const BondShape& s, int M, double* dw, double lam) override;
     void grow(int b, bool sys, const BlockC& C) override;
-    // Builds the next bond's Hamiltonian, carried to its build, and predicts onto it.
-    DotBlockVec predict(int b, bool fwd, const DotBlockVec& psi, const BlockC& cs, const BlockC& ce) override;
+    // Builds the next bond's Hamiltonian, carried to its build, and predicts every root onto it.
+    StateBlock predict(int b, bool fwd, const StateBlock& psi, const BlockC& cs, const BlockC& ce) override;
     BlockC edge_isometry(bool sys) const override;
     std::vector<BlockC>& isometries(bool sys) override { return sys ? store_.CsysBc : store_.CenvBc; }
     void save_block(bool sys, int k) override;
@@ -85,10 +84,10 @@ public:
     // The energy of the guess g at the bond after b (fwd: b+1) with the host Hamiltonian; out of
     // core it reloads the blocks it reads.
     double guess_energy(int b, bool fwd, const DotBlockVec& g) override;
-    // A measurement visit of bond b holding psi: the observables read the bond's Abelian view
-    // (abelian_view.hpp), the M = S component, and its isometry cs uncoupled; frees R[b+2] after
-    // it.
-    void measure(int b, const DotBlockVec& psi, const BlockC* cs, const BondVisitor& visit) override;
+    // A measurement visit of bond b holding the roots psi: the observables read the bond's Abelian
+    // view (abelian_view.hpp), the M = S component of every root, and its isometry cs uncoupled;
+    // frees R[b+2] after it.
+    void measure(int b, const StateBlock& psi, const BlockC* cs, const BondVisitor& visit) override;
 
     // The bond's Hamiltonian, from its build until the end of the bond.
     const SU2Heff& heff() const { return *cur_; }
@@ -113,6 +112,8 @@ public:
     bool warmup(const StartState& start, const WarmupStep& step);
 
 private:
+    // The lowest eigenpair of the built bond: psi in = the guess, out = the state.
+    double solve_root(int b, DotBlockVec& psi);
     // The single-site blocks at both chain ends.
     void init_ends();
     // Warm-up step k: R[k] grown from R[k+1], through `given` (a trial chain's isometry) or else

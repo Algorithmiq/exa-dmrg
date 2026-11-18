@@ -7,6 +7,7 @@
 #include "compop/core/blockvec.hpp"
 #include "compop/core/matrix.hpp"
 #include "compop/core/quantum_number.hpp"
+#include "compop/core/state_block.hpp"
 
 namespace compop {
 
@@ -80,6 +81,24 @@ BlockC decimate_env_bs(const DotBlockVec& psi,
                        int M,
                        double* dw = nullptr,
                        const NoiseSource* noise = nullptr);
+// The same over the roots of psi: ρ = Σ_i w_i ρ_i in root order, the noise that of the weighted
+// ensemble, Σ_i w_i Σ_O ρ(O Ψ_i), and dw from the averaged ρ. One root of weight 1 decimates
+// bit-identically to the one-state call. Throws std::invalid_argument on weights psi.validate()
+// refuses.
+BlockC decimate_sys_bs(const StateBlock& psi,
+                       int ML,
+                       int MR,
+                       const std::vector<SZ>& qn,
+                       int M,
+                       double* dw = nullptr,
+                       const NoiseSource* noise = nullptr);
+BlockC decimate_env_bs(const StateBlock& psi,
+                       int ML,
+                       int MR,
+                       const std::vector<SZ>& qn,
+                       int M,
+                       double* dw = nullptr,
+                       const NoiseSource* noise = nullptr);
 
 // Block-sparse White wavefunction prediction (no dense Ψ). Mirrors predict_forward/backward but on
 // a DotBlockVec, using the BlockC dot-slices:
@@ -89,5 +108,8 @@ BlockC decimate_env_bs(const DotBlockVec& psi,
 // davidson_bs canonicalizes. Empty Csys/Cenv (lossless) → empty result (caller falls back).
 DotBlockVec predict_forward_bs(const DotBlockVec& psi, const BlockC& Csys, const BlockC& Cenv);
 DotBlockVec predict_backward_bs(const DotBlockVec& psi, const BlockC& Csys, const BlockC& Cenv);
+// Every root of psi, its weights kept, completed across the ranks in one reduction over all roots.
+StateBlock predict_forward_bs(const StateBlock& psi, const BlockC& Csys, const BlockC& Cenv);
+StateBlock predict_backward_bs(const StateBlock& psi, const BlockC& Csys, const BlockC& Cenv);
 
 } // namespace compop

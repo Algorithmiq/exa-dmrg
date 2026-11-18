@@ -8,6 +8,7 @@
 
 #include "compop/algebra/dotblocks.hpp"
 #include "compop/core/blockvec.hpp"
+#include "compop/core/state_block.hpp"
 #include "compop/store/renorm_block.hpp"
 #include "compop/util/profiler.hpp"
 #include "compop/util/run_context.hpp"
@@ -51,8 +52,10 @@ std::size_t dotops_doubles(const DotOps& s) {
     return n;
 }
 
-// Stored doubles of a DotBlockVec (Davidson-subspace footprint tracking).
+// Stored doubles of a DotBlockVec (Davidson-subspace footprint tracking), and of every root of a
+// StateBlock.
 std::size_t dbv_doubles(const DotBlockVec& v);
+std::size_t sb_doubles(const StateBlock& s);
 
 // --- Per-sweep timing ---------------------------------------------------------------------
 

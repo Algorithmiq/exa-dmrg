@@ -247,7 +247,7 @@ void U1Ops::block_shapes(int b, int grow_dir, const RenormBlock& Lb, const Renor
     s = bond_shape(b, K_, of('L', b - 1, Lb), of('R', b + 2, Rb), SZ(n_elec_, two_sz_), dist_.size(), grow_dir);
 }
 
-void U1Ops::shape_of(int b, const DotBlockVec& psi, BondShape& s) {
+void U1Ops::shape_of(int b, const StateBlock& psi, BondShape& s) {
     if (psi.empty())
         throw std::runtime_error("run_dmrg: frozen measurement transport lost the state");
     // The same conventions the block builders use: sys = X⊗dot, env = dot⊗X.
@@ -539,7 +539,14 @@ void U1Ops::build(int b, int grow_dir, BondShape& s) {
 // converged vector out; the sector restriction is structural (only target-sector blocks exist).
 // COMPOP_RSS_TRACE: per-bond host-residency attribution — VmRSS plus the ψ-sized object footprints
 // at each stage of the solve (rank 0).
-double U1Ops::solve(int b, DotBlockVec& psi) {
+std::vector<double> U1Ops::solve(int b, StateBlock& psi) {
+    if (nroots() > 1)
+        throw std::logic_error("run_dmrg: several roots need the block Davidson");
+    fit_roots(psi, weights());
+    return {solve_root(b, psi.root(0))};
+}
+
+double U1Ops::solve_root(int b, DotBlockVec& psi) {
     double e = 0.0;
     {
         U1Matvec& plan = built_->plan;
@@ -639,7 +646,7 @@ void U1Ops::release() {
 // as in the paper (§3). Perturbative noise mixes the per-channel densities of the CONSUMED block's
 // owned operators into ρ — the integral-weighted S and pair A/B point the injected directions along
 // H (see NoiseSource). Owner-partitioned like every store consumer; the mix allreduces across ranks.
-BlockC U1Ops::decimate(int b, bool sys, const DotBlockVec& psi, const BondShape& s, int M, double* dw, double lam) {
+BlockC U1Ops::decimate(int b, bool sys, const StateBlock& psi, const BondShape& s, int M, double* dw, double lam) {
     const int ML = (int)s.sys_labels.size() / rules().n_dot_states;
     const int MR = (int)s.env_labels.size() / rules().n_dot_states;
     NoiseSource ns;
@@ -729,7 +736,7 @@ void U1Ops::grow(int b, bool sys, const BlockC& C) {
     }
 }
 
-DotBlockVec U1Ops::predict(int /*b*/, bool fwd, const DotBlockVec& psi, const BlockC& cs, const BlockC& ce) {
+StateBlock U1Ops::predict(int /*b*/, bool fwd, const StateBlock& psi, const BlockC& cs, const BlockC& ce) {
     return fwd ? predict_forward_bs(psi, cs, ce) : predict_backward_bs(psi, cs, ce);
 }
 
@@ -751,7 +758,7 @@ BlockC U1Ops::edge_isometry(bool sys) const {
 // replaces the stub allocations, so the stash chain is reset first and the next grow uploads from
 // the host values. R is a transient (freed after the visit), hydrated only when an observable reads
 // its pairs (Needs::env_pairs); load_ab purges its replaced stub pointers from the device table.
-void U1Ops::measure(int b, const DotBlockVec& psi, const BlockC* cs, const BondVisitor& visit) {
+void U1Ops::measure(int b, const StateBlock& psi, const BlockC* cs, const BondVisitor& visit) {
     const double m0 = prof_ ? steady_now() : 0;
     const bool ab_off = store_.ab_off();
     const bool on_dev = ab_off && use_gpu_ && ctx_.cfg.meas_ab_device != 0;
@@ -778,7 +785,7 @@ void U1Ops::measure(int b, const DotBlockVec& psi, const BlockC* cs, const BondV
     {
         RssPhase _mb("measure/bond");
         ctx_.mem.phase(MemPhase::Measure);
-        visit.bond(BondContext{ctx_, psi, Lb, Rb, b, cs, l_dev ? g1prev_ : nullptr});
+        visit.bond(BondContext{ctx_, psi.root(0), Lb, Rb, b, cs, l_dev ? g1prev_ : nullptr, &psi, 0});
     } // named for the crash report
     if (b <= K_ - 3)
         store_.free_r(b + 2); // deferred from the post-solve point

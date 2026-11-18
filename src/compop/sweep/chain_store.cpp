@@ -25,7 +25,11 @@ double steady_now() {
 }
 } // namespace
 
-ChainStore::ChainStore(const RunContext& ctx, int K, const RunOptions& opts, RetainedState* adopt)
+ChainStore::ChainStore(const RunContext& ctx,
+                       int K,
+                       const RunOptions& opts,
+                       RetainedState* adopt,
+                       std::vector<double> weights)
     : Lblk(K),
       Rblk(K),
       CsysBc(K),
@@ -34,6 +38,7 @@ ChainStore::ChainStore(const RunContext& ctx, int K, const RunOptions& opts, Ret
       guessB(K),
       ctx_(ctx),
       K_(K),
+      weights_(std::move(weights)),
       use_ooc_(opts.ooc),
       ab_off_(opts.ooc && opts.gpu && opts.cfg.ab_offload != 0 && !ctx.sym.spin_adapted()),
       ab_device_(ab_off_ && cd_device_mode(ctx.cfg, ctx.comm.size)),
@@ -108,6 +113,10 @@ void ChainStore::adopt_warm(RetainedState& keep) {
         return;
     guessF = std::move(keep.guessF);
     guessB = std::move(keep.guessB);
+    for (std::vector<StateBlock>* g : {&guessF, &guessB})
+        for (StateBlock& s : *g)
+            if (!s.roots.empty())
+                fit_roots(s, weights_);
 }
 
 RenormBlock& ChainStore::ensure_l(int i) {
@@ -213,12 +222,33 @@ BlockC ChainStore::isometry(bool sys, int k) {
     return (sys ? CsysBc : CenvBc)[static_cast<std::size_t>(k)];
 }
 
-void ChainStore::save_guess(const char* tag, int b, const DotBlockVec& v) {
-    if (ctx_.comm.root())
-        pager->save_dotvec(tag, b, v);
+void ChainStore::save_guess(const char* tag, int b, const StateBlock& v) {
+    if (!ctx_.comm.root())
+        return;
+    // Root 0 always has an entry (empty without a state); an absent other root has none and loads
+    // empty.
+    if (v.nroots() == 0)
+        pager->save_dotvec(tag, b, DotBlockVec());
+    for (int i = 0; i < v.nroots(); ++i)
+        if (i == 0 || !v.root(i).empty())
+            pager->save_dotvec(i == 0 ? std::string(tag) : tag + ("r" + std::to_string(i)), b, v.root(i));
 }
 
-bool ChainStore::load_guess(const char* tag, int b, DotBlockVec& out) {
+bool ChainStore::load_guess(const char* tag, int b, StateBlock& out) {
+    DotBlockVec first;
+    if (!load_entry(tag, b, first))
+        return false; // out stays as it was
+    StateBlock s;
+    s.roots.resize(weights_.size());
+    s.weights = weights_;
+    s.root(0) = std::move(first);
+    for (int i = 1; i < s.nroots(); ++i)
+        load_entry(tag + ("r" + std::to_string(i)), b, s.root(i));
+    out = std::move(s);
+    return true;
+}
+
+bool ChainStore::load_entry(const std::string& tag, int b, DotBlockVec& out) {
     const bool root0 = ctx_.comm.root();
     int have = root0 && pager->has(tag, b) ? 1 : 0;
     if (ctx_.comm.size > 1)
@@ -254,14 +284,19 @@ void ChainStore::load_warm(bool fwd, int b) {
 }
 
 void ChainStore::save_free_warm(bool fwd, int b) {
-    if (!use_ooc_)
+    std::vector<StateBlock>& g = warm(fwd);
+    const bool keep = weights_.size() == 1 || b == (fwd ? 0 : K_ - 2);
+    if (!use_ooc_) {
+        if (!keep)
+            g[b] = StateBlock();
         return;
+    }
     const double t = prof_ ? steady_now() : 0;
-    std::vector<DotBlockVec>& g = warm(fwd);
-    save_guess(fwd ? "Gf" : "Gb", b, g[b]);
+    if (keep)
+        save_guess(fwd ? "Gf" : "Gb", b, g[b]);
     if (prof_)
         tim_.ooc_save += steady_now() - t;
-    g[b] = DotBlockVec();
+    g[b] = StateBlock();
 }
 
 void ChainStore::hydrate_ab(RenormBlock& X, char side, int idx, bool stash_covered) {
@@ -357,7 +392,7 @@ double ChainStore::scratch_mb() const {
 
 void ChainStore::scratch_kind_bytes(std::size_t (&bytes)[kScratchKinds]) const {
     // The renormalized blocks (blk_*), their spilled A/B (ab_*), the isometries (Cs/Ce) and the warm
-    // starts (Gf/Gb).
+    // starts (Gf/Gb, Gfr<i>/Gbr<i> for root i).
     for (std::size_t& b : bytes)
         b = 0;
     if (!use_ooc_ || !pager)
@@ -367,11 +402,13 @@ void ChainStore::scratch_kind_bytes(std::size_t (&bytes)[kScratchKinds]) const {
         if (!it->is_regular_file(ec))
             continue;
         const std::string f = it->path().filename().string();
-        const int k = f.rfind("blk_", 0) == 0                              ? 0
-                      : f.rfind("ab_", 0) == 0                             ? 1
-                      : (f.rfind("Cs_", 0) == 0 || f.rfind("Ce_", 0) == 0) ? 2
-                      : (f.rfind("Gf_", 0) == 0 || f.rfind("Gb_", 0) == 0) ? 3
-                                                                           : 4;
+        const int k =
+            f.rfind("blk_", 0) == 0                              ? 0
+            : f.rfind("ab_", 0) == 0                             ? 1
+            : (f.rfind("Cs_", 0) == 0 || f.rfind("Ce_", 0) == 0) ? 2
+            : (f.rfind("Gf_", 0) == 0 || f.rfind("Gb_", 0) == 0 || f.rfind("Gfr", 0) == 0 || f.rfind("Gbr", 0) == 0)
+                ? 3
+                : 4;
         const std::uintmax_t n = it->file_size(ec);
         if (!ec)
             bytes[k] += static_cast<std::size_t>(n);
@@ -409,10 +446,10 @@ void ChainStore::scratch_by_kind(bool root) const {
 }
 
 void ChainStore::release(RetainedState& keep, bool psi_fwd, int psi_bond) {
-    const bool loaded = use_ooc_ && pager && load_guess(psi_fwd ? "Gf" : "Gb", psi_bond, keep.psi0);
-    std::vector<DotBlockVec>& gvec = warm(psi_fwd);
+    const bool loaded = use_ooc_ && pager && load_guess(psi_fwd ? "Gf" : "Gb", psi_bond, keep.psi);
+    std::vector<StateBlock>& gvec = warm(psi_fwd);
     if (!loaded && !gvec.empty())
-        keep.psi0 = std::move(gvec[static_cast<std::size_t>(psi_bond)]);
+        keep.psi = std::move(gvec[static_cast<std::size_t>(psi_bond)]);
     if (!use_ooc_) { // the warm starts for a later resume (out of core: on the pager)
         keep.guessF = std::move(guessF);
         keep.guessB = std::move(guessB);

@@ -3,33 +3,60 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <utility>
 
 #include "compop/comm/mpi.hpp"
+#include "compop/core/state_block.hpp"
 
 namespace compop {
 
-ConvergenceMonitor::ConvergenceMonitor(double e_conv, int min_sweeps, bool mixed_first, int n_sweeps, bool frozen)
+ConvergenceMonitor::ConvergenceMonitor(double e_conv,
+                                       int min_sweeps,
+                                       bool mixed_first,
+                                       int n_sweeps,
+                                       bool frozen,
+                                       std::vector<double> weights)
     : e_conv_(e_conv),
       min_sweeps_(min_sweeps),
       mixed_first_(mixed_first),
       n_sweeps_(n_sweeps),
-      frozen_(frozen) {}
+      frozen_(frozen),
+      weights_(std::move(weights)) {}
 
 void ConvergenceMonitor::begin_sweep(int sweep) {
     sweep_ = sweep;
     cur_e_ = frozen_ ? std::numeric_limits<double>::quiet_NaN() : std::numeric_limits<double>::infinity();
+    cur_roots_.clear();
     bond_e_.clear();
 }
 
-void ConvergenceMonitor::bond(double e) {
-    bond_e_.push_back(e);
-    if (!mixed(sweep_))
-        best_ = std::min(best_, e);
-    cur_e_ = std::min(cur_e_, e);
+void ConvergenceMonitor::bond(const std::vector<double>& e) {
+    const double sa = weighted_sum(e, weights_);
+    bond_e_.push_back(sa);
+    if (!mixed(sweep_) && (sa < best_ || best_roots_.empty())) {
+        best_ = std::min(best_, sa);
+        best_roots_ = e;
+    }
+    if (sa < cur_e_ || cur_roots_.empty())
+        cur_roots_ = e;
+    cur_e_ = std::min(cur_e_, sa);
+}
+
+double ConvergenceMonitor::root_change(std::size_t s) const {
+    // The largest change of a root's energy against sweep s-2, signed; NaN when either has none.
+    const std::vector<double>&a = sweep_roots_[s], &b = sweep_roots_[s - 2];
+    if (a.size() != b.size() || a.empty())
+        return std::numeric_limits<double>::quiet_NaN();
+    double d = 0.0;
+    for (std::size_t r = 0; r < a.size(); ++r)
+        if (std::fabs(a[r] - b[r]) > std::fabs(d) || std::isnan(a[r] - b[r]))
+            d = a[r] - b[r];
+    return d;
 }
 
 bool ConvergenceMonitor::end_sweep(double lam, double dw) {
     sweep_e_.push_back(cur_e_);
+    sweep_roots_.push_back(cur_roots_);
     sweep_lam_.push_back(lam);
     // Sweep s against its same-direction predecessor s-2, and whether that pair may be believed:
     // both endpoints noise-free, neither a resumed run's mixed-basis first sweep. The amplitudes
@@ -42,10 +69,17 @@ bool ConvergenceMonitor::end_sweep(double lam, double dw) {
             return false;
         if (mixed_first_ && j == 0 && n_sweeps_ > 1)
             return false;
-        return std::fabs(sweep_e_[i] - sweep_e_[j]) < e_conv_;
+        if (weights_.size() == 1)
+            return std::fabs(sweep_e_[i] - sweep_e_[j]) < e_conv_;
+        return std::fabs(root_change(i)) < e_conv_;
     };
     const int s = sweep_;
-    last_de_ = s >= 2 ? cur_e_ - sweep_e_[static_cast<std::size_t>(s) - 2] : std::numeric_limits<double>::quiet_NaN();
+    if (s < 2)
+        last_de_ = std::numeric_limits<double>::quiet_NaN();
+    else if (weights_.size() == 1)
+        last_de_ = cur_e_ - sweep_e_[static_cast<std::size_t>(s) - 2];
+    else
+        last_de_ = root_change(static_cast<std::size_t>(s));
     last_sweep_ = s;
     dw_ = dw;
     // The bond energies are rank-synchronized (the Davidson broadcast pins every rank to rank 0's
@@ -92,6 +126,9 @@ void ConvergenceMonitor::warn_unconverged(int n_sweeps, bool root) const {
 
 void ConvergenceMonitor::fill(RunResult& res) const {
     res.energy = frozen_ ? std::numeric_limits<double>::quiet_NaN() : best_;
+    res.energies = frozen_ ? std::vector<double>() : best_roots_;
+    res.weights = weights_;
+    res.sweep_root_energies = sweep_roots_;
     res.discarded = dw_;
     res.sweeps = last_sweep_ + 1;
     res.converged = converged_;

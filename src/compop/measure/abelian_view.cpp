@@ -5,7 +5,7 @@
 
 namespace compop {
 
-AbelianBond abelian_view(const DotBlockVec& psi,
+AbelianBond abelian_view(const StateBlock& psi,
                          const CoupledBasis& cbL,
                          const CoupledBasis& cbR,
                          const RenormBlock& Lb,
@@ -14,13 +14,15 @@ AbelianBond abelian_view(const DotBlockVec& psi,
     AbelianBond v;
     v.L = uncouple_block(Lb);
     v.R = uncouple_block(Rb);
-    v.psi = uncouple_psi(psi, cbL, cbR, Lb.secs, Rb.secs, v.L, v.R, target);
+    for (const DotBlockVec& r : psi.roots)
+        v.psi.roots.push_back(uncouple_psi(r, cbL, cbR, Lb.secs, Rb.secs, v.L, v.R, target));
+    v.psi.weights = psi.weights;
     return v;
 }
 
 void visit_abelian(const RunContext& run, const BondVisitor& visit, const AbelianBond& bond, int b, const BlockC* cs) {
     const SymModeScope u1(SymMode::U1);
-    visit.bond(BondContext{run, bond.psi, bond.L, bond.R, b, cs});
+    visit.bond(BondContext{run, bond.psi.root(0), bond.L, bond.R, b, cs, nullptr, &bond.psi, 0});
 }
 
 void finish_abelian(const std::vector<Observable*>& obs) {

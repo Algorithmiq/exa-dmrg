@@ -47,12 +47,13 @@ void StartState::seed(RetainedState& keep, ChainStore& store, int K) const {
     if (!trial() || keep.psi_bond == 0) {
         const bool start_fwd = dir0 == 0;
         const int gb = start_fwd ? 0 : K - 2;
+        fit_roots(keep.psi, store.weights());
         if (store.ooc_on())
-            store.save_guess(start_fwd ? "Gf" : "Gb", gb, keep.psi0); // load_warm picks it up at the first bond
+            store.save_guess(start_fwd ? "Gf" : "Gb", gb, keep.psi); // load_warm picks it up at the first bond
         else
-            store.warm(start_fwd)[static_cast<std::size_t>(gb)] = std::move(keep.psi0);
+            store.warm(start_fwd)[static_cast<std::size_t>(gb)] = std::move(keep.psi);
     }
-    keep.psi0 = DotBlockVec(); // consumed above, or unusable at this end
+    keep.psi = StateBlock(); // consumed above, or unusable at this end
 }
 
 } // namespace compop

@@ -2,7 +2,9 @@
 // equals its apply column by column, a state block holds its roots and checks their weights, and
 // the wide layout of a columns packs and unpacks them losslessly, places every element where
 // wide_pos says, and runs a stage-1 or stage-2 GEMM over a block as one GEMM that equals the
-// GEMMs column by column to 1e-14 relative. Host only, no data.
+// GEMMs column by column to 1e-14 relative; the RDM sink keeps root pairs apart and mirrors them,
+// an MPS with two roots over one chain reads each back and overlaps them, and the convergence
+// monitor reports the roots of the bond with the lowest averaged energy. Host only, no data.
 // Usage: test_compop_roots
 
 #include <algorithm>
@@ -27,6 +29,8 @@
 #include "compop/solver/linear_operator.hpp"
 #include "compop/state/mps.hpp"
 #include "compop/state/overlap.hpp"
+#include "compop/sweep/convergence.hpp"
+#include "compop/sweep/driver.hpp"
 #include "test_util.hpp"
 
 using namespace compop;
@@ -515,6 +519,81 @@ void mps_roots() {
     CHECK(threw);
 }
 
+// The convergence monitor over roots: one root keeps the lowest bond energy; several report the
+// root energies of the bond with the lowest averaged energy, and converge once every root's energy
+// settles in both directions. The run's weights are normalized and checked.
+void monitor_roots() {
+    std::printf("[roots] convergence monitor\n");
+    {
+        ConvergenceMonitor m(0.0, 0, false, 1, false);
+        m.begin_sweep(0);
+        for (double e : {-1.0, -1.5, -1.2})
+            m.bond({e});
+        m.end_sweep(0.0, 0.0);
+        RunResult r;
+        m.fill(r);
+        CHECK(r.energy == -1.5 && r.energies == std::vector<double>{-1.5} && r.weights == std::vector<double>{1.0});
+        CHECK(r.last_bond_energies == (std::vector<double>{-1.0, -1.5, -1.2}));
+    }
+    {
+        ConvergenceMonitor m(0.0, 0, false, 1, false, {0.5, 0.5});
+        m.begin_sweep(0);
+        m.bond({-1.0, -0.5});
+        m.bond({-1.25, -0.25});
+        m.bond({-1.125, -0.625});
+        m.end_sweep(0.0, 0.0);
+        RunResult r;
+        m.fill(r);
+        // one consistent bond: the third (averaged -0.875), not the per-root minima
+        CHECK(r.energy == -0.875 && r.energies == (std::vector<double>{-1.125, -0.625}));
+        CHECK(r.sweep_root_energies.size() == 1 && r.sweep_root_energies[0] == r.energies);
+    }
+    // A root that keeps moving holds the run off while the averaged energy stands still.
+    auto run = [](double drift) {
+        ConvergenceMonitor m(1e-6, 0, false, 8, false, {0.5, 0.5});
+        int stop = -1;
+        for (int s = 0; s < 8 && stop < 0; ++s) {
+            m.begin_sweep(s);
+            const double d = drift * s;
+            m.bond({-1.0 - d, -0.5 + d});
+            if (m.end_sweep(0.0, 0.0))
+                stop = s;
+        }
+        RunResult r;
+        m.fill(r);
+        return std::make_pair(stop, r.last_de);
+    };
+    const auto still = run(0.0), moving = run(1e-4);
+    CHECK(still.first == 3 && still.second == 0.0);
+    CHECK(moving.first == -1 && std::fabs(std::fabs(moving.second) - 2e-4) < 1e-12);
+    RunOptions o;
+    CHECK(run_weights(o) == std::vector<double>{1.0});
+    o.nroots = 2;
+    CHECK(run_weights(o) == (std::vector<double>{0.5, 0.5}));
+    o.weights = {3.0, 1.0};
+    CHECK(run_weights(o) == (std::vector<double>{0.75, 0.25}));
+    auto refused = [](const RunOptions& x) {
+        try {
+            run_weights(x);
+        }
+        catch (const std::invalid_argument&) {
+            return true;
+        }
+        return false;
+    };
+    o.weights = {1.0};
+    CHECK(refused(o));
+    o.weights = {1.0, -1.0};
+    CHECK(refused(o));
+    o.weights = {0.0, 0.0};
+    CHECK(refused(o));
+    o.weights.clear();
+    o.nroots = kMaxRoots + 1;
+    CHECK(refused(o));
+    o.nroots = 0;
+    CHECK(refused(o));
+}
+
 } // namespace
 
 int main() {
@@ -523,5 +602,6 @@ int main() {
     wide_layout();
     sink_pairs();
     mps_roots();
+    monitor_roots();
     return dmrg_test::summary();
 }

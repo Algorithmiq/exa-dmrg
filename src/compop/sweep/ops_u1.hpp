@@ -44,13 +44,12 @@ public:
     ~U1Ops() override;
 
     SweepCaps caps() const override;
-    void shape_of(int b, const DotBlockVec& psi, BondShape& s) override;
+    void shape_of(int b, const StateBlock& psi, BondShape& s) override;
     void build(int b, int grow_dir, BondShape& s) override;
-    double solve(int b, DotBlockVec& psi) override;
+    std::vector<double> solve(int b, StateBlock& psi) override;
     void release() override;
-    BlockC decimate(int b, bool sys, const DotBlockVec& psi, const BondShape& s, int M, double* dw, double lam)
-        override;
-    DotBlockVec predict(int b, bool fwd, const DotBlockVec& psi, const BlockC& cs, const BlockC& ce) override;
+    BlockC decimate(int b, bool sys, const StateBlock& psi, const BondShape& s, int M, double* dw, double lam) override;
+    StateBlock predict(int b, bool fwd, const StateBlock& psi, const BlockC& cs, const BlockC& ce) override;
     void grow(int b, bool sys, const BlockC& C) override;
     BlockC edge_isometry(bool sys) const override;
     std::vector<BlockC>& isometries(bool sys) override { return sys ? store_.CsysBc : store_.CenvBc; }
@@ -67,12 +66,14 @@ public:
     // Whether the stash holds block `block` of the chain (the last grown one).
     bool stash_covers(int block) const override;
     double stash_mb() const;
-    // A measurement visit of bond b holding psi, with its fresh isometry cs (null at b = 0), while
-    // both blocks are live; frees R[b+2] after it.
-    void measure(int b, const DotBlockVec& psi, const BlockC* cs, const BondVisitor& visit) override;
+    // A measurement visit of bond b holding the roots psi, with its fresh isometry cs (null at
+    // b = 0), while both blocks are live; frees R[b+2] after it.
+    void measure(int b, const StateBlock& psi, const BlockC* cs, const BondVisitor& visit) override;
 
 private:
     struct Impl;
+    // The lowest eigenpair of the built bond: psi in = the guess, out = the state.
+    double solve_root(int b, DotBlockVec& psi);
     RenormBlock& ensure_l(int i);
     RenormBlock& ensure_r(int i);
     // The shape of bond b with its blocks Lb and Rb, without the dot-extended bases.

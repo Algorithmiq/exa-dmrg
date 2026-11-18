@@ -27,6 +27,13 @@ struct StateBlock {
     }
 
     int nroots() const { return static_cast<int>(roots.size()); }
+    // No root, or none that holds a state.
+    bool empty() const {
+        for (const DotBlockVec& r : roots)
+            if (!r.empty())
+                return false;
+        return true;
+    }
     DotBlockVec& root(int i) { return roots.at(static_cast<std::size_t>(i)); }
     const DotBlockVec& root(int i) const { return roots.at(static_cast<std::size_t>(i)); }
     double weight(int i) const { return weights.at(static_cast<std::size_t>(i)); }
@@ -45,5 +52,23 @@ struct StateBlock {
                                             + std::to_string(weights[i]));
     }
 };
+
+// Keeps the first min(nroots, weights.size()) roots of s, adds empty roots up to weights.size() and
+// takes the weights: a state of other roots seeds a run of these.
+inline void fit_roots(StateBlock& s, const std::vector<double>& weights) {
+    s.roots.resize(weights.size());
+    s.weights = weights;
+}
+
+// Σ_i w_i e_i, in root order.
+inline double weighted_sum(const std::vector<double>& e, const std::vector<double>& w) {
+    if (e.size() != w.size() || e.empty())
+        throw std::invalid_argument("weighted_sum: " + std::to_string(e.size()) + " values for "
+                                    + std::to_string(w.size()) + " weights");
+    double s = w[0] * e[0];
+    for (std::size_t i = 1; i < e.size(); ++i)
+        s += w[i] * e[i];
+    return s;
+}
 
 } // namespace compop

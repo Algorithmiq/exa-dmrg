@@ -150,7 +150,7 @@ void BondStep::half(const Mirror& m, int sweep, bool measuring, double lam) {
     measuring_ = measuring;
     lam_ = lam;
     sweep_dw_ = 0.0;
-    pred_ = DotBlockVec();
+    pred_ = StateBlock();
     ops_.begin_half(); // the block chain starts fresh each half (the seed block is not GPU-grown)
     for (int b = m.first(); !m.done(b); b = m.next(b))
         bond(m, b);
@@ -191,11 +191,11 @@ void BondStep::bond(const Mirror& m, int b) {
         store_->ooc->prefetch(m.other_side(), m.other(m.next(b)));
     // The warm start of the bond in this direction: the guess in, the converged state out. Without
     // a warm-start store the guess is the prediction or nothing.
-    DotBlockVec& psi = store_ ? store_->warm(fwd)[b] : psi_;
+    StateBlock& psi = store_ ? store_->warm(fwd)[b] : psi_;
     if (!pred_.empty())
         psi = pred_; // prediction beats stale guess
     else if (!store_)
-        psi = DotBlockVec();
+        psi = StateBlock();
     if (store_ && store_->ab_off()) {
         // Hydrate the bond's A/B unless the device stash covers them: the just-grown side keeps its
         // stubs — every consumer (the matvec plan, the P/Q forming, the next grow's projection)
@@ -217,10 +217,10 @@ void BondStep::bond(const Mirror& m, int b) {
     else {
         arrival_mark(ctx_, kArrPre);
         ops_.build(b, m.grow_dir(b), shape);
-        const double eb = ops_.solve(b, psi);
-        bond_e_ = eb;
+        const std::vector<double> eb = ops_.solve(b, psi);
+        bond_e_ = weighted_sum(eb, ops_.weights());
         if (ctx_.cfg.debug && ctx_.comm.root())
-            std::fprintf(stderr, "  [E] %c s=%d b=%d eb=%.10f\n", m.tag(), sweep_, b, eb);
+            std::fprintf(stderr, "  [E] %c s=%d b=%d eb=%.10f\n", m.tag(), sweep_, b, bond_e_);
         run_.bond_energy(m, b, eb, psi);
     }
     ops_.release();
@@ -261,8 +261,8 @@ void BondStep::bond(const Mirror& m, int b) {
                          "[rss] b=%d grow  rss=%.0fMB psi=%.0fMB pred=%.0fMB\n",
                          b,
                          rss_vmrss_mb(),
-                         dbv_doubles(psi) * 8.0 / 1048576.0,
-                         dbv_doubles(pred_) * 8.0 / 1048576.0);
+                         sb_doubles(psi) * 8.0 / 1048576.0,
+                         sb_doubles(pred_) * 8.0 / 1048576.0);
         if (ctx_.prof.deep() && use_ooc_) // leak probe: growing counts over bonds = a prefetch not
                                           // ensure'd / a save not freed
             std::fprintf(stderr,
@@ -283,7 +283,7 @@ void BondStep::bond(const Mirror& m, int b) {
     // White's wavefunction transformation: project the converged Ψ into the next bond's basis as a
     // near-exact Davidson guess (harmless if wrong — the Davidson reconverges).
     if (b == m.last() || !rules_.predict) {
-        pred_ = DotBlockVec(); // the half ends here
+        pred_ = StateBlock(); // the half ends here
     }
     else {
         // The untruncated chain ends use the identity isometry, for the optimizer too: skipping them
@@ -297,7 +297,7 @@ void BondStep::bond(const Mirror& m, int b) {
         const BlockC& cs = fwd ? fresh : far;
         const BlockC& ce = fwd ? far : fresh;
         pred_ = ops_.predict(b, fwd, psi, cs, ce);
-        if (ctx_.cfg.debug && ctx_.comm.root() && !psi.empty() && (pred_.empty() || norm(pred_) < 1e-12))
+        if (ctx_.cfg.debug && ctx_.comm.root() && !psi.empty() && (pred_.empty() || norm(pred_.root(0)) < 1e-12))
             std::fprintf(stderr,
                          "  [PRED-EMPTY] %c s=%d b=%d->%d  structural=%d cs.empty=%d "
                          "ce.empty=%d in-norm=%.3e\n",
@@ -308,18 +308,18 @@ void BondStep::bond(const Mirror& m, int b) {
                          pred_.empty() ? 1 : 0,
                          cs.empty() ? 1 : 0,
                          ce.empty() ? 1 : 0,
-                         norm(psi));
+                         norm(psi.root(0)));
     }
     if (prof)
         tim_.predict += now() - tp0;
     rss_phase_pop();
     if (test_.check_prediction && !pred_.empty()) { // the guess this bond made for the next one
-        const double q = ops_.guess_energy(b, fwd, pred_);
+        const double q = ops_.guess_energy(b, fwd, pred_.root(0));
         *test_.prediction_error = std::max(*test_.prediction_error, std::fabs(q - bond_e_));
         if (cfg_.verbose)
             std::fprintf(stderr,
                          "[su2]   guess: norm² %.12f  Rayleigh %.12f  (bond E %.12f)\n",
-                         dot(pred_, pred_),
+                         dot(pred_.root(0), pred_.root(0)),
                          q,
                          bond_e_);
     }

@@ -197,10 +197,11 @@ void Su2Report::begin_bond(const Mirror& /*m*/, int b) {
     r_states_ = su2_state_count(Rb);
 }
 
-void Su2Report::bond_energy(const Mirror& /*m*/, int /*b*/, double e, const DotBlockVec& /*psi*/) {
+void Su2Report::bond_energy(const Mirror& /*m*/, int /*b*/, const std::vector<double>& e, const StateBlock& /*psi*/) {
     conv_.bond(e);
-    if (first_ || e < emin_)
-        emin_ = e;
+    const double sa = weighted_sum(e, ops_.weights());
+    if (first_ || sa < emin_)
+        emin_ = sa;
     first_ = false;
 }
 

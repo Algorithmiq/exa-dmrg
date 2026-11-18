@@ -73,6 +73,8 @@ std::unique_ptr<RunEnv> make_run_context(const FCIDUMP& fd, int n_sweeps, const 
             int plan_batch, n_threads, warmup_bond;
             double e_conv;
             int e_conv_min_sweeps;
+            int nroots, nweights; // nweights: the caller's count, which may exceed the array
+            double weights[kMaxRoots];
         } b{opts.cfg,
             opts.sym,
             opts.gpu,
@@ -83,7 +85,11 @@ std::unique_ptr<RunEnv> make_run_context(const FCIDUMP& fd, int n_sweeps, const 
             opts.n_threads,
             opts.warmup_bond,
             opts.e_conv,
-            opts.e_conv_min_sweeps};
+            opts.e_conv_min_sweeps,
+            opts.nroots,
+            static_cast<int>(opts.weights.size()),
+            {}};
+        std::copy_n(opts.weights.begin(), std::min<std::size_t>(opts.weights.size(), kMaxRoots), b.weights);
         compop_bcast_bytes(&b, sizeof b);
         opts.cfg = b.cfg;
         opts.sym = b.sym;
@@ -96,6 +102,10 @@ std::unique_ptr<RunEnv> make_run_context(const FCIDUMP& fd, int n_sweeps, const 
         opts.warmup_bond = b.warmup_bond;
         opts.e_conv = b.e_conv;
         opts.e_conv_min_sweeps = b.e_conv_min_sweeps;
+        opts.nroots = b.nroots;
+        // a count beyond the array keeps its length, so run_weights refuses it on every rank
+        opts.weights.assign(b.weights, b.weights + std::min(b.nweights, kMaxRoots));
+        opts.weights.resize(static_cast<std::size_t>(std::max(b.nweights, 0)), 0.0);
         // The noise schedule is not part of the POD payload.
         NoiseSchedule::share(opts.noise);
     }

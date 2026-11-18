@@ -27,33 +27,37 @@ using BMap = std::map<std::pair<int, int>, DenseMatrix>; // (row-start, col-star
 // structure is rank-uniform by construction there (every rank enumerates every block; only the
 // VALUES are one producer's), so the flat layout is identical everywhere and the sum adds zeros
 // except at the producer.
-void allreduce_dbv_flat(DotBlockVec& v) {
+// Several vectors (the roots of a prediction) go in one buffer, root after root.
+void allreduce_dbv_flat(std::vector<DotBlockVec>& vs) {
     std::size_t n = 0;
-    for (const BlockVec& bv : v.blk)
-        for (const BlockVec::Blk& b : bv.blocks)
-            n += b.m.data().size();
+    for (const DotBlockVec& v : vs)
+        for (const BlockVec& bv : v.blk)
+            for (const BlockVec::Blk& b : bv.blocks)
+                n += b.m.data().size();
     if (!n)
         return;
     std::vector<double> buf(n);
     std::size_t off = 0;
-    for (const BlockVec& bv : v.blk)
-        for (const BlockVec::Blk& b : bv.blocks) {
-            std::copy(b.m.data().begin(), b.m.data().end(), buf.begin() + static_cast<long>(off));
-            off += b.m.data().size();
-        }
+    for (const DotBlockVec& v : vs)
+        for (const BlockVec& bv : v.blk)
+            for (const BlockVec::Blk& b : bv.blocks) {
+                std::copy(b.m.data().begin(), b.m.data().end(), buf.begin() + static_cast<long>(off));
+                off += b.m.data().size();
+            }
     if (compop_nccl_available())
         gpu_allreduce_host_region(buf.data(), n); // device transport
     else
         compop_allreduce_sum(buf.data(), n);
     off = 0;
-    for (BlockVec& bv : v.blk)
-        for (BlockVec::Blk& b : bv.blocks) {
-            const std::size_t len = b.m.data().size();
-            std::copy(buf.begin() + static_cast<long>(off),
-                      buf.begin() + static_cast<long>(off + len),
-                      b.m.data().begin());
-            off += len;
-        }
+    for (DotBlockVec& v : vs)
+        for (BlockVec& bv : v.blk)
+            for (BlockVec::Blk& b : bv.blocks) {
+                const std::size_t len = b.m.data().size();
+                std::copy(buf.begin() + static_cast<long>(off),
+                          buf.begin() + static_cast<long>(off + len),
+                          b.m.data().begin());
+                off += len;
+            }
 }
 
 // A block another rank produces: only its shape is kept here (zeros, once), for the packed completion.
@@ -458,12 +462,11 @@ namespace {
 // every rank (the channel set is owner-partitioned), allreduced in fixed order, normalized, and
 // added to ρ with weight λ by the sector owners. The channel loop, the block enumeration and
 // the reduction order are all fixed → deterministic.
-void mix_noise_density(std::vector<DenseMatrix>& rhoB,
-                       const DotBlockVec& psi,
-                       const QnGroups& g,
-                       const std::vector<int>& owner,
-                       const DotLayout& lay,
-                       const NoiseSource& noise) {
+// This rank's partial noise density of one state psi, per sector.
+std::vector<DenseMatrix> noise_density(const DotBlockVec& psi,
+                                       const QnGroups& g,
+                                       const DotLayout& lay,
+                                       const NoiseSource& noise) {
     const bool sysSide = lay.sysSide;
     const int Mblk = lay.blockDim;
     const std::vector<SecRange>& secs = *noise.secs;
@@ -734,7 +737,30 @@ void mix_noise_density(std::vector<DenseMatrix>& rhoB,
             host_channel(ch, nB);
         }
     }
-    // Complete across ranks (op sets are owner-partitioned), normalize to λ·tr(ρ_ψ) = λ·⟨Ψ|Ψ⟩,
+    return nB;
+}
+
+// The noise of the weighted ensemble of the roots, Σ_i w_i Σ_O ρ(OΨ_i), mixed into ρ.
+void mix_noise_density(std::vector<DenseMatrix>& rhoB,
+                       const std::vector<const DotBlockVec*>& roots,
+                       const std::vector<double>& w,
+                       const QnGroups& g,
+                       const std::vector<int>& owner,
+                       const DotLayout& lay,
+                       const NoiseSource& noise) {
+    std::vector<DenseMatrix> nB = noise_density(*roots[0], g, lay, noise);
+    if (roots.size() > 1) {
+        for (DenseMatrix& m : nB)
+            for (double& x : m.data())
+                x *= w[0];
+        for (std::size_t i = 1; i < roots.size(); ++i) {
+            const std::vector<DenseMatrix> nBi = noise_density(*roots[i], g, lay, noise);
+            for (std::size_t s = 0; s < nB.size(); ++s)
+                for (std::size_t e = 0; e < nB[s].data().size(); ++e)
+                    nB[s].data()[e] += w[i] * nBi[s].data()[e];
+        }
+    }
+    // Complete across ranks (op sets are owner-partitioned), normalize to λ·tr(ρ_ψ) = λ·Σ_i w_i⟨Ψ_i|Ψ_i⟩,
     // and let each sector's OWNER mix it in (only owner sectors are eigendecomposed).
     if (compop_mpi().size > 1) {
         std::size_t tot = 0;
@@ -759,10 +785,14 @@ void mix_noise_density(std::vector<DenseMatrix>& rhoB,
     for (int s = 0; s < static_cast<int>(g.sq.size()); ++s)
         for (int i = 0; i < nB[s].rows(); ++i)
             tr_n += nB[s](i, i);
-    for (int cc = 0; cc < n_dot_pairs(); ++cc)
-        for (const BlockVec::Blk& b : psi.blk[cc].blocks)
-            for (const double v : b.m.data())
-                tr_psi += v * v;
+    for (std::size_t r = 0; r < roots.size(); ++r) {
+        double t = 0.0;
+        for (int cc = 0; cc < n_dot_pairs(); ++cc)
+            for (const BlockVec::Blk& b : roots[r]->blk[cc].blocks)
+                for (const double v : b.m.data())
+                    t += v * v;
+        tr_psi = roots.size() == 1 ? t : tr_psi + w[r] * t;
+    }
     if (tr_n <= 0.0)
         return; // no operator produced weight — nothing to mix
     const double fac = noise.lambda * tr_psi / tr_n;
@@ -778,14 +808,24 @@ void mix_noise_density(std::vector<DenseMatrix>& rhoB,
 
 } // namespace
 
-BlockC decimate_sys_bs(const DotBlockVec& psi,
-                       int ML,
-                       int MR,
-                       const std::vector<SZ>& qn,
-                       int M,
-                       double* dw,
-                       const NoiseSource* noise) {
-    (void)MR;
+namespace {
+
+// The roots of a state block, after the check of its weights.
+std::vector<const DotBlockVec*> root_list(const StateBlock& psi) {
+    psi.validate();
+    std::vector<const DotBlockVec*> r;
+    for (const DotBlockVec& x : psi.roots)
+        r.push_back(&x);
+    return r;
+}
+
+BlockC decimate_sys(const std::vector<const DotBlockVec*>& roots,
+                    const std::vector<double>& w,
+                    int ML,
+                    const std::vector<SZ>& qn,
+                    int M,
+                    double* dw,
+                    const NoiseSource* noise) {
     const DotLayout lay{n_dot_states(), ML, /*sysSide=*/true};
     const QnGroups g = group_by_qn(qn);                // over the dot-extended sys basis
     const std::vector<int> owner = decimate_owners(g); // sector→rank (all 0 at np=1)
@@ -800,25 +840,28 @@ BlockC decimate_sys_bs(const DotBlockVec& psi,
     // tasks grouped by sector run concurrently with NO races; within a sector the tasks keep the
     // original enumeration order → per-element FP accumulation order is unchanged → bit-identical.
     // The GEMMs (the D³ part) run inside the sector-parallel loop; BLAS stays 1-thread per call.
+    // Several roots add their weighted densities, root after root.
     struct Task {
         const BlockVec::Blk *ba, *bb;
         int c1, c1p;
+        double w;
     };
     std::vector<std::vector<Task>> bySec(g.sq.size());
     {
         CProfScope _r("dec/rho");
-        for (int c2 = 0; c2 < n_dot_states(); ++c2)
-            for (int c1 = 0; c1 < n_dot_states(); ++c1)
-                for (int c1p = 0; c1p < n_dot_states(); ++c1p) {
-                    const BlockVec& A = psi.blk[dot_pair(c1, c2)];
-                    const BlockVec& B = psi.blk[dot_pair(c1p, c2)];
-                    for (const BlockVec::Blk& ba : A.blocks)
-                        for (const BlockVec::Blk& bb : B.blocks) {
-                            if (ba.c0 != bb.c0)
-                                continue; // same R-block sector (contracted r)
-                            bySec[g.sec_of[lay.flat(ba.r0, c1)]].push_back({&ba, &bb, c1, c1p});
-                        }
-                }
+        for (std::size_t root = 0; root < roots.size(); ++root)
+            for (int c2 = 0; c2 < n_dot_states(); ++c2)
+                for (int c1 = 0; c1 < n_dot_states(); ++c1)
+                    for (int c1p = 0; c1p < n_dot_states(); ++c1p) {
+                        const BlockVec& A = roots[root]->blk[dot_pair(c1, c2)];
+                        const BlockVec& B = roots[root]->blk[dot_pair(c1p, c2)];
+                        for (const BlockVec::Blk& ba : A.blocks)
+                            for (const BlockVec::Blk& bb : B.blocks) {
+                                if (ba.c0 != bb.c0)
+                                    continue; // same R-block sector (contracted r)
+                                bySec[g.sec_of[lay.flat(ba.r0, c1)]].push_back({&ba, &bb, c1, c1p, w[root]});
+                            }
+                    }
         // Device path: every owned sector's tasks as one GEMM batch straight into the sector
         // matrices — a task's rows (r0+a)·4+c1 map to consecutive sector positions (the four dot
         // states carry distinct QNs, so no other state interleaves), hence each product is a
@@ -851,7 +894,7 @@ BlockC decimate_sys_bs(const DotBlockVec& psi,
                             rid[s],
                             static_cast<long>(pr) * dim + pc,
                             dim,
-                            1.0);
+                            t.w);
                 }
             }
             gb.run();
@@ -869,7 +912,7 @@ BlockC decimate_sys_bs(const DotBlockVec& psi,
                         for (int a = 0; a < P.rows(); ++a)
                             for (int b = 0; b < P.cols(); ++b)
                                 ref(g.pos[lay.flat(t.ba->r0 + a, t.c1)], g.pos[lay.flat(t.bb->r0 + b, t.c1p)]) +=
-                                    P(a, b);
+                                    t.w * P(a, b);
                     }
                     ma = std::max(ma, dense_maxabs(ref, rhoB[s]));
                     mr = std::max(mr, dense_maxref(ref));
@@ -890,7 +933,7 @@ BlockC decimate_sys_bs(const DotBlockVec& psi,
                             const int col = lay.flat(t.bb->r0 + b, t.c1p);
                             if (s != g.sec_of[col])
                                 continue; // block-diagonal (always true)
-                            rhoB[s](g.pos[row], g.pos[col]) += P(a, b);
+                            rhoB[s](g.pos[row], g.pos[col]) += t.w * P(a, b);
                         }
                 }
             }
@@ -898,19 +941,18 @@ BlockC decimate_sys_bs(const DotBlockVec& psi,
     }
     if (noise && noise->lambda > 0.0 && noise->secs) { // COLLECTIVE when active (rank-uniform λ)
         CProfScope _n("dec/noise");
-        mix_noise_density(rhoB, psi, g, owner, lay, *noise);
+        mix_noise_density(rhoB, roots, w, g, owner, lay, *noise);
     }
     return decimate_core(rhoB, g, qn, ML, /*sysSide=*/true, M, owner, dw);
 }
 
-BlockC decimate_env_bs(const DotBlockVec& psi,
-                       int ML,
-                       int MR,
-                       const std::vector<SZ>& qn,
-                       int M,
-                       double* dw,
-                       const NoiseSource* noise) {
-    (void)ML;
+BlockC decimate_env(const std::vector<const DotBlockVec*>& roots,
+                    const std::vector<double>& w,
+                    int MR,
+                    const std::vector<SZ>& qn,
+                    int M,
+                    double* dw,
+                    const NoiseSource* noise) {
     const DotLayout lay{n_dot_states(), MR, /*sysSide=*/false};
     const QnGroups g = group_by_qn(qn);                // over the dot-extended env basis
     const std::vector<int> owner = decimate_owners(g); // sector→rank (all 0 at np=1)
@@ -923,22 +965,24 @@ BlockC decimate_env_bs(const DotBlockVec& psi,
     struct Task {
         const BlockVec::Blk *ba, *bb;
         int c2, c2p;
+        double w;
     };
     std::vector<std::vector<Task>> bySec(g.sq.size());
     {
         CProfScope _r("dec/rho");
-        for (int c1 = 0; c1 < n_dot_states(); ++c1)
-            for (int c2 = 0; c2 < n_dot_states(); ++c2)
-                for (int c2p = 0; c2p < n_dot_states(); ++c2p) {
-                    const BlockVec& A = psi.blk[dot_pair(c1, c2)];
-                    const BlockVec& B = psi.blk[dot_pair(c1, c2p)];
-                    for (const BlockVec::Blk& ba : A.blocks)
-                        for (const BlockVec::Blk& bb : B.blocks) {
-                            if (ba.r0 != bb.r0)
-                                continue; // same L-block sector (contracted l)
-                            bySec[g.sec_of[lay.flat(ba.c0, c2)]].push_back({&ba, &bb, c2, c2p});
-                        }
-                }
+        for (std::size_t root = 0; root < roots.size(); ++root)
+            for (int c1 = 0; c1 < n_dot_states(); ++c1)
+                for (int c2 = 0; c2 < n_dot_states(); ++c2)
+                    for (int c2p = 0; c2p < n_dot_states(); ++c2p) {
+                        const BlockVec& A = roots[root]->blk[dot_pair(c1, c2)];
+                        const BlockVec& B = roots[root]->blk[dot_pair(c1, c2p)];
+                        for (const BlockVec::Blk& ba : A.blocks)
+                            for (const BlockVec::Blk& bb : B.blocks) {
+                                if (ba.r0 != bb.r0)
+                                    continue; // same L-block sector (contracted l)
+                                bySec[g.sec_of[lay.flat(ba.c0, c2)]].push_back({&ba, &bb, c2, c2p, w[root]});
+                            }
+                    }
         // Device path (see decimate_sys_bs): rows c2·MR + c0 + a are consecutive sector positions.
         double flops = 0.0;
         for (int s = 0; s < (int)g.sq.size(); ++s)
@@ -968,7 +1012,7 @@ BlockC decimate_env_bs(const DotBlockVec& psi,
                             rid[s],
                             static_cast<long>(pr) * dim + pc,
                             dim,
-                            1.0);
+                            t.w);
                 }
             }
             gb.run();
@@ -986,7 +1030,7 @@ BlockC decimate_env_bs(const DotBlockVec& psi,
                         for (int a = 0; a < P.rows(); ++a)
                             for (int b = 0; b < P.cols(); ++b)
                                 ref(g.pos[lay.flat(t.ba->c0 + a, t.c2)], g.pos[lay.flat(t.bb->c0 + b, t.c2p)]) +=
-                                    P(a, b);
+                                    t.w * P(a, b);
                     }
                     ma = std::max(ma, dense_maxabs(ref, rhoB[s]));
                     mr = std::max(mr, dense_maxref(ref));
@@ -1007,7 +1051,7 @@ BlockC decimate_env_bs(const DotBlockVec& psi,
                             const int col = lay.flat(t.bb->c0 + b, t.c2p);
                             if (s != g.sec_of[col])
                                 continue;
-                            rhoB[s](g.pos[row], g.pos[col]) += P(a, b);
+                            rhoB[s](g.pos[row], g.pos[col]) += t.w * P(a, b);
                         }
                 }
             }
@@ -1015,9 +1059,55 @@ BlockC decimate_env_bs(const DotBlockVec& psi,
     }
     if (noise && noise->lambda > 0.0 && noise->secs) { // COLLECTIVE when active (rank-uniform λ)
         CProfScope _n("dec/noise");
-        mix_noise_density(rhoB, psi, g, owner, lay, *noise);
+        mix_noise_density(rhoB, roots, w, g, owner, lay, *noise);
     }
     return decimate_core(rhoB, g, qn, MR, /*sysSide=*/false, M, owner, dw);
+}
+
+} // namespace
+
+BlockC decimate_sys_bs(const DotBlockVec& psi,
+                       int ML,
+                       int MR,
+                       const std::vector<SZ>& qn,
+                       int M,
+                       double* dw,
+                       const NoiseSource* noise) {
+    (void)MR;
+    return decimate_sys({&psi}, {1.0}, ML, qn, M, dw, noise);
+}
+
+BlockC decimate_env_bs(const DotBlockVec& psi,
+                       int ML,
+                       int MR,
+                       const std::vector<SZ>& qn,
+                       int M,
+                       double* dw,
+                       const NoiseSource* noise) {
+    (void)ML;
+    return decimate_env({&psi}, {1.0}, MR, qn, M, dw, noise);
+}
+
+BlockC decimate_sys_bs(const StateBlock& psi,
+                       int ML,
+                       int MR,
+                       const std::vector<SZ>& qn,
+                       int M,
+                       double* dw,
+                       const NoiseSource* noise) {
+    (void)MR;
+    return decimate_sys(root_list(psi), psi.weights, ML, qn, M, dw, noise);
+}
+
+BlockC decimate_env_bs(const StateBlock& psi,
+                       int ML,
+                       int MR,
+                       const std::vector<SZ>& qn,
+                       int M,
+                       double* dw,
+                       const NoiseSource* noise) {
+    (void)ML;
+    return decimate_env(root_list(psi), psi.weights, MR, qn, M, dw, noise);
 }
 
 // Multi-rank split of the prediction. It is a pure function of Ψ and the two truncation matrices,
@@ -1051,10 +1141,11 @@ std::map<PredUnit, int> predict_unit_owners(const std::map<PredUnit, double>& co
     return own;
 }
 
-DotBlockVec predict_forward_bs(const DotBlockVec& psi, const BlockC& Csys, const BlockC& Cenv) {
+namespace {
+
+// This rank's part of the forward prediction (the blocks of the units it owns, zeros elsewhere).
+DotBlockVec predict_forward_part(const DotBlockVec& psi, const BlockC& Csys, const BlockC& Cenv) {
     DotBlockVec out;
-    if (Csys.empty() || Cenv.empty())
-        return out; // lossless → caller falls back
     const int rank = compop_mpi().rank;
     // Units (c1', G block): stage 1 forms the block, stage 2 its σ contributions, by GEMM work.
     std::map<PredUnit, double> ucost;
@@ -1216,18 +1307,12 @@ DotBlockVec predict_forward_bs(const DotBlockVec& psi, const BlockC& Csys, const
             gpu_dense_report("predict(fwd)", ma, mr);
         }
     }
-    if (compop_mpi().size > 1) {
-        CProfScope _p("pred/share");
-        allreduce_dbv_flat(out);
-    }
-    arrival_reset();
     return out;
 }
 
-DotBlockVec predict_backward_bs(const DotBlockVec& psi, const BlockC& Csys, const BlockC& Cenv) {
+// This rank's part of the backward prediction.
+DotBlockVec predict_backward_part(const DotBlockVec& psi, const BlockC& Csys, const BlockC& Cenv) {
     DotBlockVec out;
-    if (Csys.empty() || Cenv.empty())
-        return out;
     const int rank = compop_mpi().rank;
     // Units (c1, H block): stage 1 forms the block, stage 2 its σ contributions, by GEMM work.
     std::map<PredUnit, double> ucost;
@@ -1387,12 +1472,64 @@ DotBlockVec predict_backward_bs(const DotBlockVec& psi, const BlockC& Csys, cons
             gpu_dense_report("predict(bwd)", ma, mr);
         }
     }
+    return out;
+}
+
+// Every root's part, then one completion across the ranks over all roots. Empty roots without an
+// isometry (lossless: the caller falls back).
+StateBlock predict_roots(const StateBlock& psi,
+                         const BlockC& Csys,
+                         const BlockC& Cenv,
+                         DotBlockVec (*part)(const DotBlockVec&, const BlockC&, const BlockC&)) {
+    StateBlock out;
+    out.roots.resize(psi.roots.size());
+    out.weights = psi.weights;
+    if (Csys.empty() || Cenv.empty())
+        return out;
+    for (std::size_t i = 0; i < psi.roots.size(); ++i)
+        out.roots[i] = part(psi.roots[i], Csys, Cenv);
+    if (compop_mpi().size > 1) {
+        CProfScope _p("pred/share");
+        allreduce_dbv_flat(out.roots);
+    }
+    arrival_reset();
+    return out;
+}
+
+} // namespace
+
+StateBlock predict_forward_bs(const StateBlock& psi, const BlockC& Csys, const BlockC& Cenv) {
+    return predict_roots(psi, Csys, Cenv, predict_forward_part);
+}
+
+StateBlock predict_backward_bs(const StateBlock& psi, const BlockC& Csys, const BlockC& Cenv) {
+    return predict_roots(psi, Csys, Cenv, predict_backward_part);
+}
+
+DotBlockVec predict_forward_bs(const DotBlockVec& psi, const BlockC& Csys, const BlockC& Cenv) {
+    if (Csys.empty() || Cenv.empty())
+        return DotBlockVec(); // lossless → caller falls back
+    std::vector<DotBlockVec> out(1);
+    out[0] = predict_forward_part(psi, Csys, Cenv);
     if (compop_mpi().size > 1) {
         CProfScope _p("pred/share");
         allreduce_dbv_flat(out);
     }
     arrival_reset();
-    return out;
+    return std::move(out[0]);
+}
+
+DotBlockVec predict_backward_bs(const DotBlockVec& psi, const BlockC& Csys, const BlockC& Cenv) {
+    if (Csys.empty() || Cenv.empty())
+        return DotBlockVec();
+    std::vector<DotBlockVec> out(1);
+    out[0] = predict_backward_part(psi, Csys, Cenv);
+    if (compop_mpi().size > 1) {
+        CProfScope _p("pred/share");
+        allreduce_dbv_flat(out);
+    }
+    arrival_reset();
+    return std::move(out[0]);
 }
 
 } // namespace compop

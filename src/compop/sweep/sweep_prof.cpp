@@ -73,6 +73,13 @@ std::size_t dbv_doubles(const DotBlockVec &v) {
     return n;
 }
 
+std::size_t sb_doubles(const StateBlock &s) {
+    std::size_t n = 0;
+    for (const DotBlockVec &r : s.roots)
+        n += dbv_doubles(r);
+    return n;
+}
+
 void prof_take_snap(ProfSnap &s, const SweepTimers &t, double ooc_save_wait, double ooc_load_wait) {
     s.wall = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
     s.build = t.build;

@@ -16,7 +16,8 @@ After `compute()` the session keeps everything needed to revisit the converged w
 - **The isometry chains:** one `BlockC` per bond and direction (`CsysBc`, `CenvBc`) — the
   stored sequence of truncation isometries of chapter 6, i.e. the engine's matrix product
   state.
-- **The two-site wavefunction** $\Psi$ (`psi0`) at the bond where the last executed sweep
+- **The two-site wavefunction** $\Psi$ (`psi`, a `StateBlock` of the run's roots with their
+  weights; one root for a ground-state run) at the bond where the last executed sweep
   ended — bond $K{-}2$ after a forward half, bond 0 after a backward half (`psi_fwd`,
   `psi_bond`).
 - **The renormalized blocks** `Lblk`/`Rblk` with their stored operator families (chapter 5)

@@ -7,6 +7,8 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <stdexcept>
+#include <string>
 
 #include "compop/comm/mpi.hpp" // allreduce — the completion of the per-element MPI distribution
 #include "compop/core/blockvec.hpp"
@@ -20,9 +22,30 @@ namespace compop {
 
 using namespace measure_detail;
 
-Rdm12::Rdm12(int K, bool device) : K_(K), device_(device), sink_(K) {}
+namespace {
+std::vector<RootPair> diagonal_pairs(int nroots) {
+    std::vector<RootPair> p;
+    for (int i = 0; i < nroots; ++i)
+        p.push_back({i, i});
+    return p;
+}
+} // namespace
+
+Rdm12::Rdm12(int K, bool device, int nroots)
+    : K_(K),
+      device_(device),
+      sink_(K, diagonal_pairs(nroots)),
+      res_(static_cast<std::size_t>(nroots)) {}
 
 void Rdm12::enumerate(const BondContext& bond) {
+    if (bond.nroots() < nroots())
+        throw std::runtime_error("Rdm12: " + std::to_string(nroots()) + " roots asked of a bond holding "
+                                 + std::to_string(bond.nroots()));
+    for (int i = 0; i < nroots(); ++i)
+        enumerate_root(bond.root_view(i));
+}
+
+void Rdm12::enumerate_root(const BondContext& bond) {
     const DotBlockVec& psi = bond.psi;
     const RenormBlock& Lb = bond.L;
     const RenormBlock& Rb = bond.R;
@@ -305,9 +328,11 @@ void Rdm12::finish() {
         double v = verify_max_;
         if (comm_.size > 1)
             compop_allreduce_max_doubles(&v, 1);
-        res_.verify_max_dev = v;
+        for (RdmResults& r : res_)
+            r.verify_max_dev = v;
     }
-    sink_.results(res_);
+    for (int i = 0; i < nroots(); ++i)
+        sink_.results(res_[static_cast<std::size_t>(i)], RootPair{i, i});
 }
 
 void rdm1_spin_traced(const RdmResults& r, double* out) {

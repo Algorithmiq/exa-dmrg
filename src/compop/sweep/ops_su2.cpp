@@ -76,9 +76,10 @@ double ground(const SU2Heff& h, DotBlockVec& psi, const Distribution& dist) {
 
 // The reduced density matrix of one side over the coupled entries, per coupled sector (its rows are
 // multiplets: ρ^red = Σ c cᵀ, no multiplicity weights), diagonalized per sector; the M largest
-// eigenvalues over all sectors are kept. Returns the isometry as a BlockC over the dot-extended
-// coupled basis (sector-pure columns, the lossless identity's shape).
-BlockC decimate_su2(const DotBlockVec& psi,
+// eigenvalues over all sectors are kept. Several roots add their reduced densities with their
+// weights, root after root. Returns the isometry as a BlockC over the dot-extended coupled basis
+// (sector-pure columns, the lossless identity's shape).
+BlockC decimate_su2(const StateBlock& psi,
                     const CoupledBasis& cb,
                     const std::vector<SecRange>& blockSecs,
                     bool sysSide,
@@ -96,25 +97,29 @@ BlockC decimate_su2(const DotBlockVec& psi,
         rho.emplace_back(ks.len, ks.len, 0.0);
     // ρ_sys(e, e') = Σ_{env} Ψ(e, env) Ψ(e', env)ᵀ over blocks sharing the env entry (and the
     // kept sector); ρ_env likewise over the sys entry.
-    std::vector<const BlockVec::Blk*> blocks;
-    for (const BlockVec& bv : psi.blk)
-        for (const BlockVec::Blk& b : bv.blocks)
-            blocks.push_back(&b);
-    for (const BlockVec::Blk* a : blocks)
-        for (const BlockVec::Blk* b : blocks) {
-            const int ka = sysSide ? a->r0 : a->c0, kb = sysSide ? b->r0 : b->c0; // kept-side entries
-            const int oa = sysSide ? a->c0 : a->r0, ob = sysSide ? b->c0 : b->r0; // contracted entries
-            if (oa != ob)
-                continue;
-            const auto [sa, offa] = where.at(ka);
-            const auto [sb, offb] = where.at(kb);
-            if (sa != sb)
-                continue;
-            const DenseMatrix P = sysSide ? matmul(a->m, transpose(b->m)) : matmul(transpose(a->m), b->m);
-            for (int r = 0; r < P.rows(); ++r)
-                for (int c = 0; c < P.cols(); ++c)
-                    rho[static_cast<std::size_t>(sa)](offa + r, offb + c) += P(r, c);
-        }
+    psi.validate();
+    for (int root = 0; root < psi.nroots(); ++root) {
+        const double w = psi.weight(root);
+        std::vector<const BlockVec::Blk*> blocks;
+        for (const BlockVec& bv : psi.root(root).blk)
+            for (const BlockVec::Blk& b : bv.blocks)
+                blocks.push_back(&b);
+        for (const BlockVec::Blk* a : blocks)
+            for (const BlockVec::Blk* b : blocks) {
+                const int ka = sysSide ? a->r0 : a->c0, kb = sysSide ? b->r0 : b->c0; // kept-side entries
+                const int oa = sysSide ? a->c0 : a->r0, ob = sysSide ? b->c0 : b->r0; // contracted entries
+                if (oa != ob)
+                    continue;
+                const auto [sa, offa] = where.at(ka);
+                const auto [sb, offb] = where.at(kb);
+                if (sa != sb)
+                    continue;
+                const DenseMatrix P = sysSide ? matmul(a->m, transpose(b->m)) : matmul(transpose(a->m), b->m);
+                for (int r = 0; r < P.rows(); ++r)
+                    for (int c = 0; c < P.cols(); ++c)
+                        rho[static_cast<std::size_t>(sa)](offa + r, offb + c) += w * P(r, c);
+            }
+    }
     // eigendecomposition per sector, global selection of the M largest multiplet weights
     struct Pick {
         double lam;
@@ -586,13 +591,13 @@ void Su2Ops::warm_sys(int k, const BlockC& C) {
     store_.CsysBc[static_cast<std::size_t>(k)] = C;
 }
 
-void Su2Ops::shape_of(int b, const DotBlockVec& psi, BondShape& s) {
+void Su2Ops::shape_of(int b, const StateBlock& psi, BondShape& s) {
     if (psi.empty())
         throw std::runtime_error("run_dmrg: frozen measurement transport lost the state");
     build(b, 0, s);
 }
 
-void Su2Ops::measure(int b, const DotBlockVec& psi, const BlockC* cs, const BondVisitor& visit) {
+void Su2Ops::measure(int b, const StateBlock& psi, const BlockC* cs, const BondVisitor& visit) {
     const bool prof = ctx_.prof.on();
     const double m0 = prof ? cprof_now() : 0.0;
     {
@@ -635,7 +640,14 @@ void Su2Ops::build(int b, int grow_dir, BondShape& s) {
     s.env_coupled = &cur_->cbR;
 }
 
-double Su2Ops::solve(int /*b*/, DotBlockVec& psi) {
+std::vector<double> Su2Ops::solve(int b, StateBlock& psi) {
+    if (nroots() > 1)
+        throw std::logic_error("run_dmrg: several roots need the block Davidson");
+    fit_roots(psi, weights());
+    return {solve_root(b, psi.root(0))};
+}
+
+double Su2Ops::solve_root(int /*b*/, DotBlockVec& psi) {
     CProfScope _t("su2/solve");
     const SU2Heff& h = *cur_;
     const DotBlockVec transported = std::move(psi);
@@ -666,7 +678,7 @@ double Su2Ops::solve(int /*b*/, DotBlockVec& psi) {
 }
 
 BlockC
-Su2Ops::decimate(int /*b*/, bool sys, const DotBlockVec& psi, const BondShape& s, int M, double* dw, double /*lam*/) {
+Su2Ops::decimate(int /*b*/, bool sys, const StateBlock& psi, const BondShape& s, int M, double* dw, double /*lam*/) {
     return decimate_su2(psi, sys ? *s.sys_coupled : *s.env_coupled, sys ? s.L.secs : s.R.secs, sys, M, dw);
 }
 
@@ -699,17 +711,19 @@ void Su2Ops::grow(int b, bool sys, const BlockC& C) {
     }
 }
 
-DotBlockVec Su2Ops::predict(int b, bool fwd, const DotBlockVec& psi, const BlockC& cs, const BlockC& ce) {
-    if (fwd) {
+StateBlock Su2Ops::predict(int b, bool fwd, const StateBlock& psi, const BlockC& cs, const BlockC& ce) {
+    if (fwd)
         next_.reset(new SU2Heff(build_heff(ensure_l(b), b + 1, right_of(b + 1), b + 2)));
-        ctx_.mem.phase(MemPhase::Predict);
-        CProfScope _t("su2/predict");
-        return predict_forward_su2(psi, *cur_, cs, ce, *next_);
-    }
-    next_.reset(new SU2Heff(build_heff(left_of(b - 1), b - 1, ensure_r(b + 1), b)));
+    else
+        next_.reset(new SU2Heff(build_heff(left_of(b - 1), b - 1, ensure_r(b + 1), b)));
     ctx_.mem.phase(MemPhase::Predict);
     CProfScope _t("su2/predict");
-    return predict_backward_su2(psi, *cur_, ce, cs, *next_);
+    StateBlock out;
+    out.weights = psi.weights;
+    for (const DotBlockVec& r : psi.roots)
+        out.roots.push_back(fwd ? predict_forward_su2(r, *cur_, cs, ce, *next_)
+                                : predict_backward_su2(r, *cur_, ce, cs, *next_));
+    return out;
 }
 
 // The identity of the vacuum block extended by the centre site: the isometry of the untruncated

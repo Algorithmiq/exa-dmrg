@@ -598,7 +598,7 @@ Mps from_retained(const RetainedState& st, const std::vector<int>& order, Part p
 
     Gauge gauge = Gauge::Right;
     if (part == Part::State) {
-        if (st.psi0.empty())
+        if (st.psi.empty())
             throw std::runtime_error("Mps: no retained state");
         // The centre has to sit at a chain end, or the side not taken holds stale isometries and
         // what comes back is a projection of the state.
@@ -631,7 +631,9 @@ Mps from_retained(const RetainedState& st, const std::vector<int>& order, Part p
     if (part == Part::State) {
         m.roots.clear();
         m.bonds[sys ? static_cast<std::size_t>(K) : 0] = vacuum();
-        m.set_centre(retained_centre(st.psi0, m, su2));
+        for (const DotBlockVec& r : st.psi.roots)
+            m.roots.push_back(retained_centre(r, m, su2));
+        m.weights = st.psi.weights;
     }
     return m;
 }

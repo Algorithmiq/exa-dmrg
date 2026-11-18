@@ -8,6 +8,7 @@
 #include "compop/core/blockvec.hpp"
 #include "compop/core/coupled.hpp"
 #include "compop/core/quantum_number.hpp"
+#include "compop/core/state_block.hpp"
 #include "compop/measure/observable.hpp"
 #include "compop/store/renorm_block.hpp"
 
@@ -15,12 +16,12 @@ namespace compop {
 
 struct AbelianBond {
     RenormBlock L, R;
-    DotBlockVec psi;
+    StateBlock psi; // every root, uncoupled
 };
 
-// The view of a bond with blocks Lb/Rb and state psi over the coupled bases cbL/cbR, in the
+// The view of a bond with blocks Lb/Rb and the roots psi over the coupled bases cbL/cbR, in the
 // SU(2) mode.
-AbelianBond abelian_view(const DotBlockVec& psi,
+AbelianBond abelian_view(const StateBlock& psi,
                          const CoupledBasis& cbL,
                          const CoupledBasis& cbR,
                          const RenormBlock& Lb,

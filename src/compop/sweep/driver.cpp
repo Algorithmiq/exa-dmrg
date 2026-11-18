@@ -75,10 +75,15 @@ double steady_now() {
 // A run's side of its sweeps from functions.
 struct SweepRunFns final : SweepRun {
     std::function<void(int)> begin;
-    std::function<void(double)> energy;
+    std::function<void(const std::vector<double> &)> energy;
     std::function<bool(int, bool, double, double)> end;
     void begin_sweep(int sweep) override { begin(sweep); }
-    void bond_energy(const Mirror & /*m*/, int /*b*/, double e, const DotBlockVec & /*psi*/) override { energy(e); }
+    void bond_energy(const Mirror & /*m*/,
+                     int /*b*/,
+                     const std::vector<double> &e,
+                     const StateBlock & /*psi*/) override {
+        energy(e);
+    }
     bool end_sweep(int sweep, bool fwd, double lam, double dw) override { return end(sweep, fwd, lam, dw); }
 };
 
@@ -103,6 +108,10 @@ RunResult run_dmrg(const FCIDUMP &fd,
     const RunOptions &opts = env->opts;
     const NoiseSchedule &noise = *env->noise;
     const bool root = ctx.comm.root();
+    // The run's roots and their weights (rank 0's options, so every rank throws alike).
+    const std::vector<double> weights = run_weights(opts);
+    if (weights.size() > 1)
+        throw std::invalid_argument("run_dmrg: nroots > 1 needs the block Davidson, which this build does not have");
     const bool use_gpu = ctx.dev.gpu;
     // The spin-adapted run: the same sweeps over the coupled-basis pieces (ops_su2.hpp), with its
     // own warm-up seed and reports (su2_report.hpp); the observables see every bond uncoupled. Its
@@ -118,7 +127,12 @@ RunResult run_dmrg(const FCIDUMP &fd,
     // start, start_state.hpp), which the run hands back through the same hook at return.
     const StartState start = StartState::of(keep, ctx.sym.kind, K, n_elec, two_sz, opts.ooc, n_sweeps);
     // The run's energies and its e_conv stop (convergence.hpp).
-    ConvergenceMonitor conv(opts.e_conv, opts.e_conv_min_sweeps, start.mixed_first, n_sweeps, measure != nullptr);
+    ConvergenceMonitor conv(opts.e_conv,
+                            opts.e_conv_min_sweeps,
+                            start.mixed_first,
+                            n_sweeps,
+                            measure != nullptr,
+                            weights);
     // Comp-op shells (comp_shell): on by default; the matvec executor forms the
     // comp-op values (the GPU in d_op, the host executor once per bond).
     // cfg.no_compshell forces the materialized build (comp-ops built on the
@@ -139,7 +153,7 @@ RunResult run_dmrg(const FCIDUMP &fd,
     // The chain's blocks (Lblk[k] = {0..k}, Rblk[k] = {k..K-1}), isometries and warm starts, out
     // of core on the pager with the A/B spill of the host offload (chain_store.hpp). A resume takes
     // over the retained pager, whose scratch holds the retained blocks, and the retained chains.
-    ChainStore store(ctx, K, opts, start.retained() ? keep : nullptr);
+    ChainStore store(ctx, K, opts, start.retained() ? keep : nullptr, weights);
     if (start.retained())
         store.adopt_chains(*keep, start.trial(), start.trial_sys());
     const bool use_ooc = store.ooc_on();
@@ -275,6 +289,7 @@ RunResult run_dmrg(const FCIDUMP &fd,
                                          cd_ctx,
                                          cd_window_open);
     SymmetryOps &ops = su2 ? static_cast<SymmetryOps &>(*su2_ops) : *u1_ops;
+    ops.set_weights(weights);
     // The memory report reads the forecast of every bond of the Abelian run; the run's end writes
     // the last one.
     if (!su2)
@@ -352,7 +367,7 @@ RunResult run_dmrg(const FCIDUMP &fd,
         ctx.prof.store = StorePeaks(); // the block-store capacity figures
         rss_reset();                   // peak-RSS-phase tracker (shared, common/rssmark)
     };
-    hooks.energy = [&](double e) { conv.bond(e); };
+    hooks.energy = [&](const std::vector<double> &e) { conv.bond(e); };
     hooks.end = [&](int sweep, bool fwd_half, double noise_lam, double sweep_dw) {
         report_disk(sweep, fwd_half);
         // The sweep's energy against its same-direction predecessor and the stop decision
@@ -480,6 +495,30 @@ RunResult run_dmrg(const FCIDUMP &fd,
         store.release(*keep, keep->psi_fwd, keep->psi_bond);
     }
     return res;
+}
+
+std::vector<double> run_weights(const RunOptions &opts) {
+    const int k = opts.nroots;
+    if (k < 1 || k > kMaxRoots)
+        throw std::invalid_argument("run_dmrg: nroots = " + std::to_string(k) + ", the run solves for 1.."
+                                    + std::to_string(kMaxRoots) + " roots");
+    if (opts.weights.empty())
+        return std::vector<double>(static_cast<std::size_t>(k), 1.0 / k);
+    if (static_cast<int>(opts.weights.size()) != k)
+        throw std::invalid_argument("run_dmrg: " + std::to_string(opts.weights.size()) + " weights for "
+                                    + std::to_string(k) + " roots");
+    double sum = 0.0;
+    for (const double w : opts.weights) {
+        if (!std::isfinite(w) || w < 0.0)
+            throw std::invalid_argument("run_dmrg: the weights must be finite and not negative");
+        sum += w;
+    }
+    if (!(sum > 0.0))
+        throw std::invalid_argument("run_dmrg: the weights sum to zero");
+    std::vector<double> w = opts.weights;
+    for (double &x : w)
+        x /= sum;
+    return w;
 }
 
 RunOptions RunOptions::from_env() {

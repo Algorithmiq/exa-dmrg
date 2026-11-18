@@ -45,7 +45,8 @@ struct RunOptions {
                                 // converge but not a worse final energy.
     double e_conv = 0.0;        // COMPOP_E_CONV — energy convergence criterion in Ha (0 = off):
                                 // stop once BOTH directions move less than e_conv against their
-                                // own predecessor (per-sweep min bond energies). Each comparison
+                                // own predecessor (per-sweep min bond energies; with several roots
+                                // every root's energy at the sweep's lowest averaged bond). Each comparison
                                 // spans a full round trip because consecutive halves end at
                                 // opposite chain ends, whose bond-energy floors differ, and both
                                 // are required because one direction can stand still while the
@@ -67,6 +68,11 @@ struct RunOptions {
     // Empty = off, byte-identical to a build without the feature. Typical: a few sweeps at
     // 1e-4…1e-5, then zeros. Broadcast with the rank-0 options (rank-uniform λ per sweep).
     std::vector<double> noise;
+    // The roots of the target sector the run solves for, in energy order, and their weights in the
+    // state-averaged density matrix (empty: equal weights; normalized to sum 1). Broadcast with the
+    // rank-0 options. One root is the ground state; more are refused until the block Davidson exists.
+    int nroots = 1;
+    std::vector<double> weights;
     int gpu_device = -1;     // COMPOP_GPU_DEVICE — device index for this process; -1 = runtime
                              // default (device 0 of the visible set); kGpuDeviceAuto
                              // (COMPOP_GPU_DEVICE=auto) = the engine chooses one card per rank
@@ -99,6 +105,14 @@ struct RunOptions {
     static RunOptions from_env(); // build from the COMPOP_* environment variables
 };
 
+// The most roots a run solves for.
+constexpr int kMaxRoots = 10;
+
+// The run's weights of opts.nroots roots: opts.weights normalized to sum 1, equal ones when it is
+// empty. Throws std::invalid_argument on nroots outside 1..kMaxRoots, a weight count that is not
+// nroots, a negative or non-finite weight or a zero sum.
+std::vector<double> run_weights(const RunOptions& opts);
+
 // The noise schedule a run of n_sweeps sweeps uses: every amplitude finite and >= 0 (else
 // std::invalid_argument), and the final sweep without noise. A schedule of n_sweeps entries or more
 // is cut to its first n_sweeps - 1 when `cut`, and refused (std::invalid_argument) otherwise.
@@ -113,20 +127,26 @@ DenseMatrix sector_vecs(const DenseMatrix& A, const std::vector<SZ>& qn, int M, 
 
 // What a run produced. A frozen (measurement) run solves no bond, so its energies are NaN.
 struct RunResult {
-    // The lowest bond energy of the run (incl. ecore); a resumed run's first sweep, which solves in
-    // mixed bases, does not count unless it is the only one.
+    // The lowest state-averaged bond energy of the run, Σ_i w_i E_i (incl. ecore; one root's energy
+    // for one root); a resumed run's first sweep, which solves in mixed bases, does not count unless
+    // it is the only one.
     double energy = std::numeric_limits<double>::quiet_NaN();
+    // The energies of the roots at that bond, in energy order (empty in a frozen run), and their
+    // weights.
+    std::vector<double> energies;
+    std::vector<double> weights;
     // The largest discarded weight of the last sweep: it pairs with the energy for bond-dimension
     // extrapolation.
     double discarded = std::numeric_limits<double>::quiet_NaN();
     int sweeps = 0;         // sweeps executed (< n_sweeps on early convergence)
     bool converged = false; // the e_conv criterion was met (always false when e_conv is off)
-    // The last sweep's lowest bond energy against that of the previous sweep in the same direction
-    // (NaN without one).
+    // The last sweep's change against the previous sweep in the same direction (NaN without one):
+    // of its lowest bond energy for one root, else the largest change of a root's energy.
     double last_de = std::numeric_limits<double>::quiet_NaN();
-    std::vector<double> sweep_energies;     // per sweep, its lowest bond energy
-    std::vector<double> sweep_noise;        // per sweep, the noise amplitude it ran at
-    std::vector<double> last_bond_energies; // every bond energy of the last sweep, in sweep order
+    std::vector<double> sweep_energies;                   // per sweep, its lowest state-averaged bond energy
+    std::vector<std::vector<double>> sweep_root_energies; // per sweep, the roots' energies at that bond
+    std::vector<double> sweep_noise;                      // per sweep, the noise amplitude it ran at
+    std::vector<double> last_bond_energies; // every state-averaged bond energy of the last sweep, in sweep order
     int states_kept = 0;                    // the largest number of states a decimation kept
     // Where the final two-site state sits: bond K-2 after a forward half, bond 0 after a backward one.
     int retained_bond = 0;

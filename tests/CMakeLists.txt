@@ -439,9 +439,13 @@ set_tests_properties(compop_davidson_spaces PROPERTIES ENVIRONMENT "OMP_NUM_THRE
 
 # The interfaces for several roots of one target sector: the block apply equals the apply column by
 # column, a state block checks the weights of its roots, and the wide layout of a columns packs
-# losslessly and turns the stage GEMMs over a block into one GEMM each, 1e-14 relative.
+# losslessly and turns the stage GEMMs over a block into one GEMM each, 1e-14 relative; the RDM sink
+# keeps root pairs apart, an MPS holds roots over one chain, and the convergence monitor reads the
+# roots of the bond with the lowest averaged energy.
 add_executable(test_compop_roots test_compop_roots.cpp)
 target_link_libraries(test_compop_roots PRIVATE compop)
+# the convergence monitor is private to the engine
+target_include_directories(test_compop_roots PRIVATE ${PROJECT_SOURCE_DIR}/src)
 add_test(NAME compop_roots COMMAND test_compop_roots)
 set_tests_properties(compop_roots PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1;MKL_NUM_THREADS=1")
 

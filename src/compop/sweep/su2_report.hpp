@@ -29,7 +29,7 @@ public:
 
     void begin_sweep(int sweep) override;
     void begin_bond(const Mirror& m, int b) override;
-    void bond_energy(const Mirror& m, int b, double e, const DotBlockVec& psi) override;
+    void bond_energy(const Mirror& m, int b, const std::vector<double>& e, const StateBlock& psi) override;
     void end_bond(const Mirror& m, int b, double e, double dw) override;
     bool end_sweep(int sweep, bool fwd, double lam, double dw) override;
 

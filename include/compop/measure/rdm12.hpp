@@ -33,16 +33,17 @@ struct RdmResults {
 void rdm1_spin_traced(const RdmResults& r, double* out);
 void rdm2_spin_traced(const RdmResults& r, double* out);
 
-// The 1-/2-RDMs: enumerate() evaluates every element assigned to the bond (OpenMP over element
-// groups), finish() mirrors the hermitian partners and returns the pyscf-convention arrays.
+// The 1-/2-RDMs of every root: enumerate() evaluates every element assigned to the bond (OpenMP over
+// element groups) root after root, finish() mirrors the hermitian partners and returns the
+// pyscf-convention arrays of each root.
 // MPI-collective: each element is evaluated on its R-pair's owner rank (elements over replicated
 // data round-robin) and finish() allreduces the partial arrays, so every rank returns the full
 // result.
 class Rdm12 final : public Observable {
 public:
     // device: evaluate the grouped sandwich on the GPU (the run's own GPU mode; the host
-    // evaluator stays the reference and runs whenever this is false).
-    explicit Rdm12(int K, bool device = false);
+    // evaluator stays the reference and runs whenever this is false); nroots: the roots measured.
+    explicit Rdm12(int K, bool device = false, int nroots = 1);
     Needs needs() const override {
         Needs n;
         n.env_pairs = true;
@@ -51,9 +52,13 @@ public:
     }
     void enumerate(const BondContext& bond) override;
     void finish() override;
-    RdmResults& result() { return res_; }
+    RdmResults& result(int root = 0) { return res_.at(static_cast<std::size_t>(root)); }
+    int nroots() const { return static_cast<int>(res_.size()); }
 
 private:
+    // The elements of one root, bond.root.
+    void enumerate_root(const BondContext& bond);
+
     int K_;
     // Pass statistics (this rank): operators fetched out of the cre/des device region, and the
     // group and demand counts that set the grouped sandwich's cost.
@@ -69,7 +74,7 @@ private:
     // The elements in the natural convention; only those with (p,q,r,s) ≤ the hermitian mirror
     // (s,r,q,p) are evaluated, the sink fills the rest (real wavefunction).
     DenseSink sink_;
-    RdmResults res_;
+    std::vector<RdmResults> res_;
 };
 
 } // namespace compop

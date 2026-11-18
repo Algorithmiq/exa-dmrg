@@ -58,9 +58,9 @@ public:
     void resolve_order(int max_bond, int warmup_bond = 0, std::vector<double> noise = {});
 
     // Run the DMRG and retain the converged MPS, dropping a previously retained one. Returns the
-    // lowest sweep energy (incl. ecore). e_conv > 0 stops once |dE| between sweeps drops below it,
-    // making n_sweeps a maximum; e_conv_min_sweeps holds that test off until the run has done that
-    // many sweeps (see RunOptions — early sweeps can report dE = 0 while still improving).
+    // lowest sweep energy (incl. ecore; state-averaged over the roots, see energies()). e_conv > 0 stops once |dE|
+    // between sweeps drops below it, making n_sweeps a maximum; e_conv_min_sweeps holds that test off until the run has
+    // done that many sweeps (see RunOptions — early sweeps can report dE = 0 while still improving).
     double compute(int max_bond,
                    int n_sweeps,
                    int warmup_bond = 0,
@@ -141,10 +141,10 @@ public:
                             double e_conv = 0.0,
                             std::vector<double> noise = {});
 
-    // The retained MPS as mps_overlap reads it: in place, through the pager under OOC, nothing
-    // copied or densified; a spin-adapted one as the copy export_state() makes. Valid until the
-    // session's state changes. Throws without one, and on a centre that is not at a chain end.
-    MpsChain chain() const;
+    // Root `root` of the retained MPS as mps_overlap reads it: in place, through the pager under OOC,
+    // nothing copied or densified; a spin-adapted one as the copy export_state() makes. Valid until
+    // the session's state changes. Throws without one, and on a centre that is not at a chain end.
+    MpsChain chain(int root = 0) const;
 
     // ⟨a|b⟩ in the engine (compop/state/overlap.hpp). Either side can be this session's chain(),
     // another session's, or state::to_chain() of a state::Mps. gpu: 1 or 0, or -1 for this
@@ -155,11 +155,14 @@ public:
     // until the next compute()/cleanup()). Throws without a retained state.
     double measure_s2();
 
-    // Spin-resolved reduced density matrices in the pyscf make_rdm12s conventions (see
-    // compop/rdm.hpp), lazy and cached until the next compute()/project()/cleanup(). Collective:
+    // Spin-resolved reduced density matrices of root `root` in the pyscf make_rdm12s conventions
+    // (see compop/rdm.hpp), lazy and cached until the next compute()/project()/cleanup(). Collective:
     // each element is evaluated on its R-pair's owner rank and the partials are allreduced, so
-    // every rank returns the full result.
-    const RdmResults& rdms();
+    // every rank returns the full result. Every root is measured in the same pass.
+    const RdmResults& rdms(int root = 0);
+    // The state-averaged ones, Σ_i w_i of every root's with the run's weights (one root's own for
+    // one root). Collective like rdms().
+    const RdmResults& sa_rdms();
 
     // Physical ⟨S²⟩ from the RDMs: ab_ovlp = the α/β active-MO overlap W = CαᵀS_AO Cβ (K×K,
     // row-major, the caller's orbital order). With UHF orbitals the α/β spatial bases differ, so the same-basis
@@ -178,6 +181,10 @@ public:
     // Max discarded weight of the last compute()'s final sweep (NaN before any compute) — the
     // truncation error that pairs with the energy for bond-dimension extrapolation.
     double discarded_weight() const { return dw_; }
+    // The last solving run's root energies (incl. ecore) at its bond of the lowest averaged energy,
+    // in energy order, and their weights; empty before any.
+    const std::vector<double>& energies() const { return energies_; }
+    const std::vector<double>& weights() const { return weights_; }
 
     // Sweeps the last compute() executed (< n_sweeps on early convergence) and whether its
     // e_conv criterion was met (always false when e_conv was off / before any compute).
@@ -232,7 +239,9 @@ private:
     bool measured_ = false;
     Measurements meas_;
     bool rdm_done_ = false;
-    RdmResults rdm_;
+    std::vector<RdmResults> rdms_; // per root
+    RdmResults sa_rdm_;            // the averaged ones, once asked for
+    std::vector<double> energies_, weights_;
     bool mi_done_ = false;      // spatial two-orbital entropies cached (sweep mode)
     std::vector<double> mi_s2_; // pairwise S2[p·K+q] from the last measurement sweep, orbital order
 };

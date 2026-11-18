@@ -10,7 +10,9 @@ namespace compop {
 
 // A sweep's energy is the lowest of its bond energies. The run stops early once that moves less
 // than e_conv between two sweeps of the SAME DIRECTION, in both directions; if it never does
-// within n_sweeps, a warning is printed at the end.
+// within n_sweeps, a warning is printed at the end. With several roots a bond's energy is the
+// state-averaged one, Σ_i w_i E_i, the sweep's root energies are those of its lowest averaged bond,
+// and the run stops once every root's energy moves less than e_conv.
 //
 // Same direction, not consecutive: the bond-energy profile along the chain is U-shaped — a bond at
 // either chain end carries the truncation error of one side only (the other block is short enough
@@ -30,11 +32,16 @@ namespace compop {
 // comparison and from the run's energy, unless it is the only sweep.
 class ConvergenceMonitor {
 public:
-    // frozen: a measurement run, which solves no bond and has no energies.
-    ConvergenceMonitor(double e_conv, int min_sweeps, bool mixed_first, int n_sweeps, bool frozen);
+    // frozen: a measurement run, which solves no bond and has no energies; weights: the roots'.
+    ConvergenceMonitor(double e_conv,
+                       int min_sweeps,
+                       bool mixed_first,
+                       int n_sweeps,
+                       bool frozen,
+                       std::vector<double> weights = {1.0});
 
     void begin_sweep(int sweep);
-    void bond(double e); // a solved bond's energy (incl. ecore)
+    void bond(const std::vector<double>& e); // a solved bond's root energies (incl. ecore)
     // Closes the sweep, run at noise amplitude lam with largest discarded weight dw, and decides
     // whether the run stops. Collective: the ranks take the decision together.
     bool end_sweep(double lam, double dw);
@@ -56,19 +63,25 @@ public:
     void fill(RunResult& res) const;
 
 private:
+    // The largest change of a root's energy from sweep s-2 to sweep s, signed.
+    double root_change(std::size_t s) const;
+
     double e_conv_;
     int min_sweeps_;
     bool mixed_first_;
     int n_sweeps_;
     bool frozen_;
-    double best_ = 1e18;                                     // the lowest counted bond energy
+    std::vector<double> weights_;
+    double best_ = 1e18;                                     // the lowest counted averaged bond energy
     double cur_e_ = std::numeric_limits<double>::infinity(); // the current sweep's lowest
+    std::vector<double> best_roots_, cur_roots_;             // the root energies at those bonds
     int sweep_ = -1;                                         // the current sweep
     int last_sweep_ = -1;                                    // the last closed sweep
     double last_de_ = std::numeric_limits<double>::quiet_NaN();
     double dw_ = std::numeric_limits<double>::quiet_NaN();
     bool converged_ = false;
     std::vector<double> sweep_e_, sweep_lam_, bond_e_;
+    std::vector<std::vector<double>> sweep_roots_;
 };
 
 } // namespace compop

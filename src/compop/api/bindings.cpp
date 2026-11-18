@@ -576,27 +576,37 @@ NB_MODULE(_compop, m) {
                            std::optional<ReorderArg> reorder,
                            std::optional<int> reorder_probe_bond,
                            std::optional<int> reorder_probe_sweeps,
-                           std::optional<double> reorder_probe_e_conv) {
+                           std::optional<double> reorder_probe_e_conv,
+                           std::optional<int> nroots,
+                           std::optional<std::vector<double>> weights) {
         RunOptions o =
             make_options(sym, gpu, ooc, profiling, gpu_chunk_doubles, plan_batch, n_threads, gpu_device, scratch_dir);
         o.comm_f = comm_handle(comm);
         o.reorder = reorder_options(reorder, reorder_probe_bond, reorder_probe_sweeps, reorder_probe_e_conv);
+        if (nroots)
+            o.nroots = *nroots;
+        if (weights)
+            o.weights = *weights;
         return o;
     };
-    nb::class_<Session>(m,
-                        "Dmrg",
-                        "DMRG session: compute(max_bond, n_sweeps[, warmup_bond, e_conv]) retains "
-                        "the converged MPS; measure_s2()/orbital_entropy() run on demand; "
-                        "cleanup() drops the MPS (also on destruction). Above one rank the "
-                        "constructor is collective and takes rank 0's integrals on every rank. "
-                        "gpu_device: a device index, -1 for the runtime default, or \"auto\" for one "
-                        "card per rank on each node (local_gpu_device), checked at the start of a run. "
-                        "reorder: the chain order — \"off\" (the integrals' own), \"fiedler\" (Fiedler "
-                        "order of the exchange integrals), \"fiedler-mi\" (Fiedler order of the mutual "
-                        "information of a probe solve at reorder_probe_bond, default max(16, max_bond // 8) "
-                        "and at most max_bond, for reorder_probe_sweeps (8) sweeps to reorder_probe_e_conv "
-                        "(1e-5)), or an explicit permutation (site k holds orbital order[k]). The integrals "
-                        "are permuted inside; every orbital-indexed result comes back in the caller's order.")
+    nb::class_<Session>(
+        m,
+        "Dmrg",
+        "DMRG session: compute(max_bond, n_sweeps[, warmup_bond, e_conv]) retains "
+        "the converged MPS; measure_s2()/orbital_entropy() run on demand; "
+        "cleanup() drops the MPS (also on destruction). Above one rank the "
+        "constructor is collective and takes rank 0's integrals on every rank. "
+        "gpu_device: a device index, -1 for the runtime default, or \"auto\" for one "
+        "card per rank on each node (local_gpu_device), checked at the start of a run. "
+        "reorder: the chain order — \"off\" (the integrals' own), \"fiedler\" (Fiedler "
+        "order of the exchange integrals), \"fiedler-mi\" (Fiedler order of the mutual "
+        "information of a probe solve at reorder_probe_bond, default max(16, max_bond // 8) "
+        "and at most max_bond, for reorder_probe_sweeps (8) sweeps to reorder_probe_e_conv "
+        "(1e-5)), or an explicit permutation (site k holds orbital order[k]). The integrals "
+        "are permuted inside; every orbital-indexed result comes back in the caller's order. nroots: the "
+        "roots of the target sector to solve for (1, the ground state; more need the block Davidson "
+        "and are refused for now), weights: theirs in the state-averaged density matrix (equal by "
+        "default, normalized by the engine).")
         .def(
             "__init__",
             [session_opts](Session* self,
@@ -619,7 +629,9 @@ NB_MODULE(_compop, m) {
                            std::optional<ReorderArg> reorder,
                            std::optional<int> reorder_probe_bond,
                            std::optional<int> reorder_probe_sweeps,
-                           std::optional<double> reorder_probe_e_conv) {
+                           std::optional<double> reorder_probe_e_conv,
+                           std::optional<int> nroots,
+                           std::optional<std::vector<double>> weights) {
                 RunOptions o = session_opts(sym,
                                             gpu,
                                             ooc,
@@ -633,7 +645,9 @@ NB_MODULE(_compop, m) {
                                             reorder,
                                             reorder_probe_bond,
                                             reorder_probe_sweeps,
-                                            reorder_probe_e_conv);
+                                            reorder_probe_e_conv,
+                                            nroots,
+                                            weights);
                 if (tuning)
                     apply_tuning(o.cfg, *tuning);
                 new (self) Session(fd_from_arrays(h1e, g2e, ecore, n_elec, two_sz), n_elec, two_sz, std::move(o));
@@ -657,7 +671,9 @@ NB_MODULE(_compop, m) {
             nb::arg("reorder") = std::optional<ReorderArg>(),
             nb::arg("reorder_probe_bond") = std::optional<int>(),
             nb::arg("reorder_probe_sweeps") = std::optional<int>(),
-            nb::arg("reorder_probe_e_conv") = std::optional<double>())
+            nb::arg("reorder_probe_e_conv") = std::optional<double>(),
+            nb::arg("nroots") = std::optional<int>(),
+            nb::arg("weights") = std::optional<std::vector<double>>())
         .def(
             "__init__", // UHF overload: separate α/β one- and two-electron blocks
             [session_opts](Session* self,
@@ -683,7 +699,9 @@ NB_MODULE(_compop, m) {
                            std::optional<ReorderArg> reorder,
                            std::optional<int> reorder_probe_bond,
                            std::optional<int> reorder_probe_sweeps,
-                           std::optional<double> reorder_probe_e_conv) {
+                           std::optional<double> reorder_probe_e_conv,
+                           std::optional<int> nroots,
+                           std::optional<std::vector<double>> weights) {
                 RunOptions o = session_opts(sym,
                                             gpu,
                                             ooc,
@@ -697,7 +715,9 @@ NB_MODULE(_compop, m) {
                                             reorder,
                                             reorder_probe_bond,
                                             reorder_probe_sweeps,
-                                            reorder_probe_e_conv);
+                                            reorder_probe_e_conv,
+                                            nroots,
+                                            weights);
                 if (tuning)
                     apply_tuning(o.cfg, *tuning);
                 new (self) Session(fd_from_arrays_uhf(h1e_a, h1e_b, g2e_aa, g2e_ab, g2e_bb, ecore, n_elec, two_sz),
@@ -727,7 +747,9 @@ NB_MODULE(_compop, m) {
             nb::arg("reorder") = std::optional<ReorderArg>(),
             nb::arg("reorder_probe_bond") = std::optional<int>(),
             nb::arg("reorder_probe_sweeps") = std::optional<int>(),
-            nb::arg("reorder_probe_e_conv") = std::optional<double>())
+            nb::arg("reorder_probe_e_conv") = std::optional<double>(),
+            nb::arg("nroots") = std::optional<int>(),
+            nb::arg("weights") = std::optional<std::vector<double>>())
         .def(
             "order",
             [](const Session& s) -> std::optional<std::vector<int>> {
@@ -1040,11 +1062,11 @@ NB_MODULE(_compop, m) {
             "for the dense layout also no entry outside its sector above tol). Not collective.")
         .def(
             "make_rdm1",
-            [](Session& s, bool spin_traced) -> nb::object {
+            [](Session& s, bool spin_traced, int root, bool average) -> nb::object {
                 const RdmResults* r;
                 {
                     nb::gil_scoped_release rel;
-                    r = &s.rdms();
+                    r = average ? &s.sa_rdms() : &s.rdms(root);
                 }
                 const std::size_t K = static_cast<std::size_t>(r->K);
                 auto out = [&](auto&& fill) {
@@ -1061,17 +1083,20 @@ NB_MODULE(_compop, m) {
                 return nb::make_tuple(out(copy(r->dm1a)), out(copy(r->dm1b)));
             },
             nb::arg("spin_traced") = false,
-            "Spin-resolved 1-RDMs (dm1a, dm1b) of the retained MPS, pyscf make_rdm1s "
+            nb::arg("root") = 0,
+            nb::arg("average") = false,
+            "Spin-resolved 1-RDMs (dm1a, dm1b) of root `root` of the retained MPS, pyscf make_rdm1s "
             "convention: dm1[p,q] = <a^+_q a_p>. spin_traced=True: their sum dm1a + dm1b, one "
-            "array (pyscf make_rdm1). Lazy + cached. COLLECTIVE under MPI (every rank must call; "
-            "each returns the full RDMs).")
+            "array (pyscf make_rdm1). average=True: the state-averaged RDMs, sum_i w_i of every root's "
+            "(weights()). Lazy + cached. COLLECTIVE under MPI (every rank must call; each returns the "
+            "full RDMs).")
         .def(
             "make_rdm2",
-            [](Session& s, bool spin_traced) -> nb::object {
+            [](Session& s, bool spin_traced, int root, bool average) -> nb::object {
                 const RdmResults* r;
                 {
                     nb::gil_scoped_release rel;
-                    r = &s.rdms();
+                    r = average ? &s.sa_rdms() : &s.rdms(root);
                 }
                 const std::size_t K = static_cast<std::size_t>(r->K);
                 auto out = [&](auto&& fill) {
@@ -1091,12 +1116,14 @@ NB_MODULE(_compop, m) {
                 return nb::make_tuple(out(copy(r->dm2aa)), out(copy(r->dm2ab)), out(copy(r->dm2bb)));
             },
             nb::arg("spin_traced") = false,
-            "Spin-resolved 2-RDMs (dm2aa, dm2ab, dm2bb) of the retained MPS, pyscf "
+            nb::arg("root") = 0,
+            nb::arg("average") = false,
+            "Spin-resolved 2-RDMs (dm2aa, dm2ab, dm2bb) of root `root` of the retained MPS, pyscf "
             "make_rdm12s convention: dm2ab[p,q,r,s] = <a^+_pa a^+_rb a_sb a_qa>. Feed "
             "pyscf.fci.spin_op.spin_square_general directly. spin_traced=True: the spin-traced "
             "2-RDM dm2aa + dm2bb + dm2ab + dm2ab.transpose(2, 3, 0, 1), one array (pyscf "
-            "make_rdm12). Lazy + cached. COLLECTIVE under MPI (every rank must call; each returns "
-            "the full RDMs).")
+            "make_rdm12). average=True: the state-averaged RDMs (see make_rdm1). Lazy + cached. "
+            "COLLECTIVE under MPI (every rank must call; each returns the full RDMs).")
         .def(
             "measure_s2",
             [](Session& s, std::optional<Arr2> ab_ovlp) {
@@ -1152,6 +1179,15 @@ NB_MODULE(_compop, m) {
         .def("discarded_weight",
              &Session::discarded_weight,
              "Max discarded weight of the last compute()'s final sweep (NaN before any).")
+        .def(
+            "energies",
+            [](const Session& s) { return s.energies(); },
+            "The last compute()'s root energies (incl. ecore) at its bond of the lowest state-averaged "
+            "energy, in energy order; compute() returns their weighted sum. Empty before any.")
+        .def(
+            "weights",
+            [](const Session& s) { return s.weights(); },
+            "The weights of the last compute()'s roots in the state-averaged density matrix, summing to 1.")
         .def("sweeps_done",
              &Session::sweeps_done,
              "Sweeps the last compute() actually executed (< n_sweeps on early convergence).")

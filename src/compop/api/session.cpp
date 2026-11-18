@@ -235,7 +235,7 @@ double Session::compute(int max_bond,
 
 double Session::project(int max_bond, int n_sweeps, double e_conv, std::vector<double> noise, int e_conv_min_sweeps) {
     agree_on([&] {
-        if (!st_.valid() || st_.psi0.empty())
+        if (!st_.valid() || st_.psi.empty())
             throw std::runtime_error("Session: no retained MPS — call compute() first");
         if (n_sweeps < 1)
             throw std::runtime_error("Session: project needs n_sweeps >= 1");
@@ -243,7 +243,8 @@ double Session::project(int max_bond, int n_sweeps, double e_conv, std::vector<d
     measured_ = false; // the projected state replaces the measured one
     meas_ = Measurements();
     rdm_done_ = false;
-    rdm_ = RdmResults();
+    rdms_.clear();
+    sa_rdm_ = RdmResults();
     mi_done_ = false;
     mi_s2_.clear();
     RunOptions o = opts_;
@@ -284,7 +285,8 @@ double Session::restart(FCIDUMP fd,
     measured_ = false;
     meas_ = Measurements();
     rdm_done_ = false;
-    rdm_ = RdmResults();
+    rdms_.clear();
+    sa_rdm_ = RdmResults();
     mi_done_ = false;
     mi_s2_.clear();
     fd_ = std::move(fd);
@@ -306,19 +308,22 @@ state::Mps Session::export_isometries() const {
 }
 
 state::Mps Session::export_state() const {
-    if (!st_.valid() || st_.psi0.empty())
+    if (!st_.valid() || st_.psi.empty())
         throw std::runtime_error("Session: no retained MPS — call compute() first");
     state::Mps m = state::from_retained(st_, order_, state::Part::State);
     // A spin-adapted state goes out as its highest member, through the uncoupled view.
     return session_is_su2(st_) ? state::uncouple(m, two_sz_) : m;
 }
 
-MpsChain Session::chain() const {
-    if (!st_.valid() || st_.psi0.empty())
+MpsChain Session::chain(int root) const {
+    if (!st_.valid() || st_.psi.empty())
         throw std::runtime_error("Session: no retained MPS — call compute() first");
+    if (root < 0 || root >= st_.psi.nroots())
+        throw std::out_of_range("Session: no root " + std::to_string(root) + " (the state holds "
+                                + std::to_string(st_.psi.nroots()) + ")");
     // The overlap reads U(1) labels: a spin-adapted state is read as its uncoupled highest member.
     if (session_is_su2(st_))
-        return state::to_chain(std::make_shared<const state::Mps>(export_state()));
+        return state::to_chain(std::make_shared<const state::Mps>(export_state()), root);
     const int K = st_.K;
     if (K < 4)
         throw std::runtime_error("Session: overlap needs at least 4 orbitals, got " + std::to_string(K));
@@ -337,7 +342,7 @@ MpsChain Session::chain() const {
             return nullptr;
         return std::shared_ptr<const BlockC>(std::shared_ptr<const BlockC>(), &v[static_cast<std::size_t>(k)]);
     };
-    return MpsChain(K, SZ(st_.n_elec, st_.two_sz), sys, &st_.psi0, iso);
+    return MpsChain(K, SZ(st_.n_elec, st_.two_sz), sys, &st_.psi.root(root), iso);
 }
 
 double Session::overlap(const MpsChain& a, const MpsChain& b, int gpu) const {
@@ -429,7 +434,7 @@ double Session::trial_start(std::vector<BlockC> chain,
     st_.trial_sys = sys;
     // The trial start carries isometries and nothing else: no operator blocks (there was no previous
     // Hamiltonian to renormalize any against) and no Ψ. That is exactly restart()'s trial start
-    // contract, so the driver's existing path applies unchanged — an empty psi0 lands in an
+    // contract, so the driver's existing path applies unchanged — an empty psi lands in an
     // already-empty guess slot and the first bond starts from Davidson's deterministic seed.
     st_.isometries_only = true;
     if (st_.use_ooc) {
@@ -524,7 +529,7 @@ double binary_entropy(double p) {
 } // namespace
 
 void Session::measurement_sweep(bool want_rdm, bool want_mi) {
-    if (!st_.valid() || st_.psi0.empty())
+    if (!st_.valid() || st_.psi.empty())
         throw std::runtime_error("Session: no retained MPS — call compute() first");
     // One warm resume sweep that ends FORWARD: a forward-retained state resumes backward first
     // (the driver's alternation), so it needs two halves; a backward-retained one needs one.
@@ -532,7 +537,7 @@ void Session::measurement_sweep(bool want_rdm, bool want_mi) {
     SpinEntropy meas(st_.K, fd_.uhf);
     std::unique_ptr<Rdm12> rdm;
     if (want_rdm)
-        rdm = std::make_unique<Rdm12>(st_.K, opts_.gpu);
+        rdm = std::make_unique<Rdm12>(st_.K, opts_.gpu, st_.psi.nroots());
     std::unique_ptr<PairEntropy> mi;
     if (want_mi)
         mi = std::make_unique<PairEntropy>(st_.K);
@@ -558,11 +563,15 @@ void Session::measurement_sweep(bool want_rdm, bool want_mi) {
     if (rdm) {
         RssPhase _r("measure/rdm-finish");
         rdm->finish();
-        rdm_ = std::move(rdm->result());
-        for (std::vector<double>* d : {&rdm_.dm1a, &rdm_.dm1b})
-            to_orbital_order(*d, order_, 2);
-        for (std::vector<double>* d : {&rdm_.dm2aa, &rdm_.dm2ab, &rdm_.dm2bb})
-            to_orbital_order(*d, order_, 4);
+        rdms_.clear();
+        sa_rdm_ = RdmResults();
+        for (int i = 0; i < rdm->nroots(); ++i) {
+            RdmResults& r = rdms_.emplace_back(std::move(rdm->result(i)));
+            for (std::vector<double>* d : {&r.dm1a, &r.dm1b})
+                to_orbital_order(*d, order_, 2);
+            for (std::vector<double>* d : {&r.dm2aa, &r.dm2ab, &r.dm2bb})
+                to_orbital_order(*d, order_, 4);
+        }
         rdm_done_ = true;
     }
     if (mi) {
@@ -581,6 +590,7 @@ std::vector<double> Session::mutual_information(bool spin_orbital) {
     };
     if (spin_orbital) {
         ensure_rdm(); // this variant assembles exactly from the 1-/2-RDMs
+        const RdmResults& r0 = rdms_.at(0);
         // Two-SPIN-orbital RDMs assemble EXACTLY from the 1-/2-RDMs: in a fixed (N, 2Sz) sector
         // the 4×4 pair matrix is diagonal except the single-occupation off-diagonal γ^σ_pq (only
         // for equal spins). Eigenvalues: ⟨nn⟩, 1−n_u−n_v+⟨nn⟩, and the 2×2 block
@@ -590,16 +600,16 @@ std::vector<double> Session::mutual_information(bool spin_orbital) {
         const int n = 2 * K;
         std::vector<double> I(static_cast<std::size_t>(n) * n, 0.0);
         auto occ = [&](int p, int sp) {
-            const std::vector<double>& d = sp == 0 ? rdm_.dm1a : rdm_.dm1b;
+            const std::vector<double>& d = sp == 0 ? r0.dm1a : r0.dm1b;
             return d[static_cast<std::size_t>(o[p]) * K + o[p]];
         };
         auto nn = [&](int p, int sp, int q, int sq) { // ⟨n_{pσ} n_{qτ}⟩
             const int P = o[p], Q = o[q];
             if (sp == 0 && sq == 0)
-                return d2(rdm_.dm2aa, P, P, Q, Q);
+                return d2(r0.dm2aa, P, P, Q, Q);
             if (sp == 1 && sq == 1)
-                return d2(rdm_.dm2bb, P, P, Q, Q);
-            return sp == 0 ? d2(rdm_.dm2ab, P, P, Q, Q) : d2(rdm_.dm2ab, Q, Q, P, P);
+                return d2(r0.dm2bb, P, P, Q, Q);
+            return sp == 0 ? d2(r0.dm2ab, P, P, Q, Q) : d2(r0.dm2ab, Q, Q, P, P);
         };
         for (int u = 0; u < n; ++u)
             for (int v = u + 1; v < n; ++v) {
@@ -607,7 +617,7 @@ std::vector<double> Session::mutual_information(bool spin_orbital) {
                 const double nu = occ(p, sp), nv = occ(q, sq), w = nn(p, sp, q, sq);
                 double g = 0.0;
                 if (sp == sq && p != q) {
-                    const std::vector<double>& d = sp == 0 ? rdm_.dm1a : rdm_.dm1b;
+                    const std::vector<double>& d = sp == 0 ? r0.dm1a : r0.dm1b;
                     g = d[static_cast<std::size_t>(o[p]) * K + o[q]];
                 }
                 const double a = nu - w, bqv = nv - w;
@@ -640,6 +650,8 @@ std::vector<double> Session::mutual_information(bool spin_orbital) {
 double Session::run(int max_bond, int n_sweeps, const RunOptions& o) {
     const RunResult r = run_dmrg(fd_, n_elec_, two_sz_, max_bond, n_sweeps, o, &st_);
     dw_ = r.discarded; // the final sweep's max — pairs with the energy for extrapolation
+    energies_ = r.energies;
+    weights_ = r.weights;
     sweeps_done_ = r.sweeps;
     converged_ = r.converged;
     return r.energy;
@@ -654,7 +666,8 @@ void Session::cleanup() {
     measured_ = false;
     meas_ = Measurements();
     rdm_done_ = false;
-    rdm_ = RdmResults();
+    rdms_.clear();
+    sa_rdm_ = RdmResults();
     mi_done_ = false;
     mi_s2_.clear();
 }
@@ -693,13 +706,41 @@ void Session::ensure_rdm() {
     measurement_sweep(/*want_rdm=*/true, /*want_mi=*/mi_done_);
 }
 
-const RdmResults& Session::rdms() {
+const RdmResults& Session::rdms(int root) {
     ensure_rdm();
-    return rdm_;
+    if (root < 0 || root >= static_cast<int>(rdms_.size()))
+        throw std::out_of_range("Session: no root " + std::to_string(root) + " (the state holds "
+                                + std::to_string(rdms_.size()) + ")");
+    return rdms_[static_cast<std::size_t>(root)];
+}
+
+const RdmResults& Session::sa_rdms() {
+    ensure_rdm();
+    if (rdms_.size() == 1)
+        return rdms_[0];
+    if (sa_rdm_.valid())
+        return sa_rdm_;
+    // Σ_i w_i RDM_i, root after root.
+    const std::vector<double>& w = st_.psi.weights;
+    sa_rdm_ = rdms_[0];
+    using Field = std::vector<double> RdmResults::*;
+    for (const Field f :
+         {&RdmResults::dm1a, &RdmResults::dm1b, &RdmResults::dm2aa, &RdmResults::dm2ab, &RdmResults::dm2bb}) {
+        std::vector<double>& out = sa_rdm_.*f;
+        for (double& x : out)
+            x *= w[0];
+        for (std::size_t i = 1; i < rdms_.size(); ++i) {
+            const std::vector<double>& in = rdms_[i].*f;
+            for (std::size_t e = 0; e < out.size(); ++e)
+                out[e] += w[i] * in[e];
+        }
+    }
+    return sa_rdm_;
 }
 
 double Session::measure_s2_ovlp(const std::vector<double>& ab_ovlp) {
     ensure_rdm();
+    const RdmResults& r0 = rdms_.at(0);
     const int K = st_.K;
     if (static_cast<int>(ab_ovlp.size()) != K * K)
         throw std::runtime_error("Session: ab_ovlp must be norb x norb");
@@ -707,15 +748,15 @@ double Session::measure_s2_ovlp(const std::vector<double>& ab_ovlp) {
     // ovlpaa = ovlpbb = 1, ovlpab = W, ovlpba = Wᵀ.
     // The sums run in site order (o maps a site to its orbital), the order the chain measured in.
     const std::vector<int> o = site_map();
-    const std::vector<double>&daa = rdm_.dm2aa, &dab = rdm_.dm2ab, &dbb = rdm_.dm2bb;
+    const std::vector<double>&daa = r0.dm2aa, &dab = r0.dm2ab, &dbb = r0.dm2bb;
     auto at = [&](const std::vector<double>& g, int p, int q, int r, int s) {
         return g[((static_cast<std::size_t>(o[p]) * K + o[q]) * K + o[r]) * K + o[s]];
     };
     auto W = [&](int i, int j) { return ab_ovlp[static_cast<std::size_t>(o[i]) * K + o[j]]; };
     double na = 0.0, nb = 0.0;
     for (int p = 0; p < K; ++p) {
-        na += rdm_.dm1a[static_cast<std::size_t>(o[p]) * K + o[p]];
-        nb += rdm_.dm1b[static_cast<std::size_t>(o[p]) * K + o[p]];
+        na += r0.dm1a[static_cast<std::size_t>(o[p]) * K + o[p]];
+        nb += r0.dm1b[static_cast<std::size_t>(o[p]) * K + o[p]];
     }
     double ssz = 0.0;
     for (int p = 0; p < K; ++p)

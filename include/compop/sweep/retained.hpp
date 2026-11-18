@@ -2,10 +2,12 @@
 // renormalized blocks the measurements read and what the state describes.
 #pragma once
 
+#include <algorithm>
 #include <memory>
 #include <vector>
 
 #include "compop/core/blockvec.hpp"
+#include "compop/core/state_block.hpp"
 #include "compop/core/symmetry.hpp"
 #include "compop/decimate/renorm_bs.hpp"
 #include "compop/store/async_ooc.hpp"
@@ -15,17 +17,19 @@
 namespace compop {
 
 // What a retained state describes: its chain (orbital count, orbital order), its target and its
-// labels, and the integral flavour it was built with. A restart reuses it only on the same key.
+// labels, the integral flavour it was built with and its root count. A restart reuses it only on
+// the same key; the root count is not compared, since a restart takes as many roots as it has.
 struct RetainedKey {
     int norb = 0, n_elec = 0, two_sz = 0; // two_sz is 2S in SU(2) mode
     SymMode sym = SymMode::U1;            // U1 or SU2: the labels
     bool uhf = false;
     std::vector<int> order; // site k holds orbital order[k]; empty = the orbital order
+    int nroots = 1;
     bool operator==(const RetainedKey& o) const;
 };
 
 // The retained end-of-run state. The MPS is the two isometry sides (CsysBc/CenvBc) plus the final
-// two-site state psi0; the renormalized blocks carry the operators the measurements read. With OOC
+// two-site roots psi; the renormalized blocks carry the operators the measurements read. With OOC
 // these live in the pager's scratch.
 //
 // Member order matters: the pager must outlive the async front-end, and members destroy in
@@ -38,13 +42,13 @@ struct RetainedState {
     RenormBlock vac;
     std::vector<RenormBlock> Lblk, Rblk;
     std::vector<BlockC> CsysBc, CenvBc;
-    // The final converged two-site state and where it lives: bond 0 after a backward half,
-    // bond K-2 after a forward half.
-    DotBlockVec psi0;
+    // The final converged two-site roots with their weights and where they live: bond 0 after a
+    // backward half, bond K-2 after a forward half.
+    StateBlock psi;
     // Per-bond warm-start guesses, both directions (with OOC they live on the pager). A resumed
     // run seeds its Davidson solves from these; without them the first resumed sweep's early
     // bonds start from random vectors and under-converge.
-    std::vector<DotBlockVec> guessF, guessB;
+    std::vector<StateBlock> guessF, guessB;
     int psi_bond = 0;
     bool psi_fwd = false; // true = the last half was forward (isometries fresh on the L side)
     // Trial mode, set by restart()/trial_mps(): only CenvBc is meaningful — Lblk/Rblk/CsysBc
@@ -61,7 +65,7 @@ struct RetainedState {
     bool uhf = false;
     std::vector<int> order;
     bool valid() const { return K > 0; }
-    RetainedKey key() const { return RetainedKey{K, n_elec, two_sz, sym, uhf, order}; }
+    RetainedKey key() const { return RetainedKey{K, n_elec, two_sz, sym, uhf, order, std::max(psi.nroots(), 1)}; }
 };
 
 // Whether a retained state was produced by a spin-adapted run (its blocks carry (N, 2S) labels
