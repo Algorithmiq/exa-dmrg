@@ -99,6 +99,7 @@ add_library(compop STATIC
   src/compop/renorm/grow_host.cpp
   src/compop/renorm/grow_su2.cpp
   src/compop/solver/bond_solve.cpp
+  src/compop/solver/davidson.cpp
   src/compop/solver/davidson_host.cpp
   src/compop/state/mps.cpp
   src/compop/state/overlap.cpp

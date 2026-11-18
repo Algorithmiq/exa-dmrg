@@ -110,7 +110,7 @@ void check_bond(const char* name, const RenormBlock& L, int c1, const RenormBloc
             if (gpu_available()) {
                 GpuCompBs exec(d.plan, nullptr);
                 std::vector<double> P = d.plan.psi.pack(psi), S(static_cast<std::size_t>(d.plan.total_sig), 0.0);
-                exec.apply(P.data(), S.data());
+                exec.apply_host(P.data(), S.data());
                 worst_dev = std::fmax(worst_dev, maxdiff(ref, d.plan.psi.unpack(S)));
             }
             ++nsec;
@@ -224,7 +224,7 @@ int main(int argc, char** argv) {
                         GpuCompBs exec(d.plan, nullptr);
                         std::vector<double> P = d.plan.psi.pack(psi),
                                             S(static_cast<std::size_t>(d.plan.total_sig), 0.0);
-                        exec.apply(P.data(), S.data());
+                        exec.apply_host(P.data(), S.data());
                         worst_sig = std::fmax(worst_sig, maxdiff(ref, d.plan.psi.unpack(S)));
                         ++nsec;
                     }

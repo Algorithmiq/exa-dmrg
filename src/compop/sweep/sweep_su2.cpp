@@ -857,7 +857,7 @@ SU2SweepResult run_dmrg_su2(const FCIDUMP& fd,
                              r_states,
                              e,
                              dw,
-                             o.gpu ? gpu_davidson_last_iters() : -1,
+                             o.gpu ? davidson_last_iters() : -1,
                              cprof_now() - t_bond);
             dwmax = std::max(dwmax, dw);
             res.states_kept = std::max(res.states_kept, std::max(l_states, r_states));

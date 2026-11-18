@@ -88,7 +88,7 @@ double gpu_diff(int K,
     const GpuCompBsPlan plan = fb.make_gpu_comp_plan_bs();
     std::vector<double> ppsi = plan.psi.pack(psi), psig(plan.total_sig, 0.0);
     GpuCompBs gfb(plan);
-    gfb.apply(ppsi.data(), psig.data());
+    gfb.apply_host(ppsi.data(), psig.data());
     const double d_up = maxdiff(plan.psi.unpack(psig).to_dense(4 * fb.ML, 4 * fb.MR), ref);
 
     // A ctx holding ALL operand blocks → GpuCompBs REFERENCES them (uploads nothing to d_op) — must
@@ -106,7 +106,7 @@ double gpu_diff(int K,
     }
     std::vector<double> psig2(plan.total_sig, 0.0);
     GpuCompBs gfb_ctx(plan, &ctx);
-    gfb_ctx.apply(ppsi.data(), psig2.data());
+    gfb_ctx.apply_host(ppsi.data(), psig2.data());
     const double d_ctx = maxdiff(plan.psi.unpack(psig2).to_dense(4 * fb.ML, 4 * fb.MR), ref);
 
     // Path 2 (STEP-3: comp_shell=true): build_comp builds the comp-op facs as ZERO SHELLS (no host bs_axpy);
@@ -118,7 +118,7 @@ double gpu_diff(int K,
     const GpuCompBsPlan planS = fbS.make_gpu_comp_plan_bs();
     std::vector<double> ppsiS = planS.psi.pack(psi), psigS(planS.total_sig, 0.0);
     GpuCompBs gfbS(planS);
-    gfbS.apply(ppsiS.data(), psigS.data());
+    gfbS.apply_host(ppsiS.data(), psigS.data());
     const double d_shell = maxdiff(planS.psi.unpack(psigS).to_dense(4 * fbS.ML, 4 * fbS.MR), ref);
 
     // The shell keeps the operator M-diagonal, so the block-sparse Davidson preconditioner (U1Matvec::diagonal,

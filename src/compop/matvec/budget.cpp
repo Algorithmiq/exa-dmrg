@@ -53,7 +53,7 @@ PlanBudget plan_budget(const OperandCensus& c,
     std::size_t ext = m.external;
     const std::size_t psi_sig = static_cast<std::size_t>(total_psi) + static_cast<std::size_t>(total_sig);
     // Davidson reserve: the device Davidson holds V/W (2 × maxdim × n) NEXT to d_op + U/V.
-    // Without it the adaptive budget hands all remaining VRAM to U/V and gpu_davidson_ground
+    // Without it the adaptive budget hands all remaining VRAM to U/V and the device Davidson
     // falls back to the host at exactly the most expensive bonds.
     // Reserved for a WORKING subspace, not the full cap: the full cap at plan time puts a
     // 2·maxdim·psi hole into the residency arithmetic and flips the formed set to rolling at
@@ -63,7 +63,7 @@ PlanBudget plan_budget(const OperandCensus& c,
     const int dav_rsv_dim = compop_cfg().dav_reserve_dim > 0   ? std::min(r.dav_maxdim, compop_cfg().dav_reserve_dim)
                             : compop_cfg().dav_reserve_dim < 0 ? std::min(r.dav_maxdim, kDavMinSubspace)
                                                                : r.dav_maxdim;
-    // Exactly what gpu_davidson_ground's fit rule demands for dav_rsv_dim (one shared formula:
+    // Exactly what the device space's fit rule demands for dav_rsv_dim (one shared formula:
     // sliced V/W + work vectors + the full pair the matvec needs + the library margin).
     const std::size_t dav_reserve =
         r.device_davidson ? dav_working_bytes(dav_rsv_dim, static_cast<int>(total_psi), r.ranks) / sizeof(double) : 0;

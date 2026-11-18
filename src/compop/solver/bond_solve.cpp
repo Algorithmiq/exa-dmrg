@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <vector>
@@ -14,6 +15,7 @@
 #include "compop/matvec/matvec.hpp"
 #include "compop/solver/davidson.hpp"
 #include "compop/solver/davidson_host.hpp"
+#include "compop/solver/vector_space.hpp"
 #include "compop/store/renorm_block.hpp"
 #include "compop/store/residency.hpp"
 #include "compop/util/config.hpp"
@@ -131,15 +133,13 @@ double device_attempt(Matvec& mv,
         if (o.device_scope)
             sc.emplace(o.device_scope);
         mem_ledger_phase(MemPhase::Davidson);
-        const double e = gpu_davidson_ground(*mv.executor(),
-                                             dist,
-                                             p.total_psi,
-                                             pdiag.data(),
-                                             ppsi.data(),
-                                             o.max_it,
-                                             dav_maxdim(),
-                                             o.rtol,
-                                             diag_partial);
+        std::unique_ptr<VectorSpace> space = make_device_space(p.total_psi, dist);
+        DavidsonOptions d;
+        d.max_it = o.max_it;
+        d.maxdim = dav_maxdim();
+        d.rtol = o.rtol;
+        d.diag_partial = diag_partial;
+        const double e = davidson(*mv.executor(), *space, dist, d, pdiag.data(), ppsi.data());
         psi = p.psi.unpack(ppsi);
         return e;
     }
@@ -186,7 +186,7 @@ BondSolveResult bond_solve(Matvec& mv,
     r.energy = o.attempt_device ? device_attempt(mv, diag, psi, dist, o, !diag_whole) : kNaN;
     r.device = !std::isnan(r.energy);
     if (r.device) {
-        r.iterations = gpu_davidson_last_iters();
+        r.iterations = davidson_last_iters();
     }
     else {
         if (!o.host_refusal.empty())

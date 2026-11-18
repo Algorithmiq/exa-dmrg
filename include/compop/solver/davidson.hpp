@@ -1,53 +1,56 @@
 #pragma once
 
 #include <cstddef>
+#include <memory>
 #include <stdexcept>
 
 #include "compop/dist/distribution.hpp"
 
 namespace compop {
 
-class GpuCompBs; // the device matvec executor (matvec/executor.hpp)
+class LinearOperator;
+class VectorSpace;
 
-// Collective-safe device-Davidson bail-out: gpu_davidson_ground throws THIS type only at points
-// where all MPI ranks throw together (the resource votes at subspace setup), so the caller can
-// fall back to the host loop in lockstep. Any other exception from the device loop is
+// Collective-safe device-Davidson bail-out: the device space throws THIS type only at points where
+// all MPI ranks throw together (the resource votes at subspace setup), so the caller can fall back
+// to the host loop in lockstep. Any other exception from the device loop is
 // rank-local and must not be swallowed under MPI (the other ranks sit in collectives).
 struct GpuDavidsonFallback : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
 
-// Device-resident Davidson: the Krylov subspace (V and W = H·V, up to maxdim columns) lives on
-// the GPU; per iteration only the k×k Rayleigh matrix and scalars cross PCIe — the σ-vector
-// round-trips to the host only for the multi-rank Allreduce (the µ-terms are rank-distributed,
-// so each rank's matvec yields a partial σ that is summed before the subspace update). The k×k
-// eigh stays on the host. h_diag/h_psi are the PACKED preconditioner diagonal and guess (h_psi
-// receives the converged vector). maxdim is clamped to the free VRAM (collectively — all ranks
-// agree on the minimum); resource exhaustion at setup throws GpuDavidsonFallback on ALL ranks
-// (the caller falls back to the host Davidson in lockstep). Convergence/restart decisions are
-// rank-synchronized (rank 0's residual norms, restart by all-rank vote). Gram-Schmidt is
-// classical-twice (CGS2) vs the host's modified-twice — equally robust, last-digit numeric
-// differences (the GPU path is tolerance-gated anyway).
-// diag_partial: h_diag holds only this rank's TERM SHARE of the preconditioner diagonal, and the
-// solver completes it across the ranks itself — into the slice it actually preconditions with, so
-// the completion costs a reduce-scatter instead of an all-reduce plus a host pack round-trip. Pass
-// false when the caller already summed it.
-// dist: the row slices of the subspace, the completions of σ and the diagonal, the Krylov
-// assembly and the rank-uniform decisions.
-double gpu_davidson_ground(GpuCompBs& hx,
-                           const Distribution& dist,
-                           int n,
-                           const double* h_diag,
-                           double* h_psi,
-                           int max_it,
-                           int maxdim,
-                           double rtol,
-                           bool diag_partial = false);
-// Iteration count of the most recent gpu_davidson_ground solve (the driver's [bondT] line).
-int gpu_davidson_last_iters();
+struct DavidsonOptions {
+    int max_it = 120;
+    int maxdim = 8;            // the subspace cap (the space may hold fewer columns)
+    double rtol = 1e-7;        // stop when the residual norm drops below
+    bool diag_partial = false; // the diagonal is this rank's term share; the space completes it
+};
+
+// The lowest eigenpair of op by Davidson iteration in the space: diag and psi are whole packed host
+// vectors (the preconditioner diagonal, and the guess in and the converged vector out; a zero
+// guess is seeded from the lowest diagonal entry). Per iteration one application of op, the k × k
+// projection Vᵀ·W by one GEMM whose eigenproblem is solved on the host, the residual, the
+// diagonal preconditioner and classical Gram-Schmidt twice (CGS2). Above one rank the space holds
+// row slices: the sums over the rows are completed by small all-reduces and the authority's
+// values decide (norms, the projection, the coefficients), and every restart is voted. Converges
+// on the residual norm only. Returns the eigenvalue (1e18 for an empty problem).
+double davidson(LinearOperator& op,
+                VectorSpace& space,
+                const Distribution& dist,
+                const DavidsonOptions& o,
+                const double* diag,
+                double* psi);
+// Iteration count of the most recent davidson solve (the driver's [bondT] line).
+int davidson_last_iters();
+
+// The device space of an n-vector problem: the subspace in device memory, its algebra by cuBLAS,
+// the matvec's σ completed by a device reduce-scatter and the next input assembled by a device
+// all-gather. Its fit clamps the subspace to the free device memory (all ranks agree on the
+// minimum). Throws without a device.
+std::unique_ptr<VectorSpace> make_device_space(int n, const Distribution& dist);
 
 // The device Davidson's hard minimum subspace: below this it falls back to the host (see the
-// fit check in gpu_davidson_ground). The PLAN reserves VRAM for exactly this many Krylov
+// fit of the device space). The PLAN reserves VRAM for exactly this many Krylov
 // vectors — the runtime clamp then grows the subspace opportunistically into whatever is
 // really free, so the reserve needs no per-system tuning.
 inline constexpr int kDavMinSubspace = 8;

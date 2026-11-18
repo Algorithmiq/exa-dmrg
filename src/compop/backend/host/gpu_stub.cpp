@@ -6,11 +6,13 @@
 #include "compop/comm/mpi.hpp"
 #include "compop/matvec/executor.hpp"
 #include "compop/solver/davidson.hpp"
+#include "compop/solver/vector_space.hpp"
 #include "compop/state/gpu_overlap.hpp"
 #include "compop/store/residency.hpp"
 
 #include <array>
 #include <cstddef>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -162,9 +164,6 @@ void gpu_region_scratch_trim(std::size_t) {}
 double gpu_region_scratch_alloc_seconds() {
     return 0.0;
 }
-int gpu_davidson_last_iters() {
-    return 0;
-}
 std::size_t gpu_hr_staging_bytes() {
     return 0;
 }
@@ -268,10 +267,13 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan&, const GpuBondCtx*) : impl_(nullptr) {
     throw std::runtime_error("GpuCompBs: built without the GPU backend");
 }
 GpuCompBs::~GpuCompBs() = default;
-void GpuCompBs::apply(const double*, double*) {
+int GpuCompBs::size() const {
+    return 0;
+}
+void GpuCompBs::apply_host(const double*, double*) {
     throw std::runtime_error("GpuCompBs: built without the GPU backend");
 }
-void GpuCompBs::apply_dev(const double*, double*) {
+void GpuCompBs::apply_device(const double*, double*) {
     throw std::runtime_error("GpuCompBs: built without the GPU backend");
 }
 void GpuCompBs::stream_slice(const double*, std::size_t, std::size_t) {}
@@ -281,8 +283,8 @@ void GpuCompBs::report_nonfinite_ops_(const std::vector<int>&, const char*) cons
 std::size_t gpu_bs_formed_peak_bytes() {
     return 0;
 }
-double gpu_davidson_ground(GpuCompBs&, const Distribution&, int, const double*, double*, int, int, double, bool) {
-    throw std::runtime_error("gpu_davidson_ground: built without the GPU backend");
+std::unique_ptr<VectorSpace> make_device_space(int, const Distribution&) {
+    throw std::runtime_error("make_device_space: built without the GPU backend");
 }
 
 void gpu_res_release_buffers() {}

@@ -6,6 +6,7 @@
 
 #include "compop/matvec/plan.hpp"
 #include "compop/matvec/schedule.hpp"
+#include "compop/solver/linear_operator.hpp"
 
 namespace compop {
 
@@ -53,7 +54,7 @@ private:
 // packed block-sparse U/V (~S× smaller than a flat per-term nterm×M_L×M_R layout). Parity signs
 // are carried as the per-group GEMM alpha (cublasDgemmBatched shares one alpha, so GEMMs are
 // grouped by sign too).
-class GpuCompBs {
+class GpuCompBs final : public LinearOperator {
 public:
     // op_ctx (optional): operator blocks whose host ptr is in the ctx are REFERENCED at their
     // resident device address instead of being uploaded to d_op — comp-ops formed on the GPU are
@@ -64,13 +65,15 @@ public:
     GpuCompBs(const GpuCompBs&) = delete;
     GpuCompBs& operator=(const GpuCompBs&) = delete;
 
+    // The packed Ψ length (plan.total_psi == plan.total_sig for a bond matvec).
+    int size() const override;
     // psi = packed input (plan.total_psi doubles, canonical order); sig = packed output
     // (plan.total_sig doubles). The caller packs/unpacks the DotBlockVec (plan.psi).
-    void apply(const double* psi, double* sig);
+    void apply_host(const double* psi, double* sig) override;
     // Device-pointer variant (device Davidson): d_psi/d_sig are DEVICE buffers; no PCIe
     // transfer. The ctor's pointer arrays bake in the internal buffers, so this D2D-copies
     // in/out of them — negligible next to the GEMMs.
-    void apply_dev(const double* d_psi, double* d_sig);
+    void apply_device(const double* d_psi, double* d_sig) override;
     // One slice of the streamed cre/des region (compop_cd_stream_run): dev holds the cre prefix
     // [lo, hi). Copies this executor's term operands from it and runs the forming that reads it.
     void stream_slice(const double* dev, std::size_t lo, std::size_t hi);

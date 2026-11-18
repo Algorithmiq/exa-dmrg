@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdio>
 #include <limits>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -17,6 +18,7 @@
 #include "compop/heff/comp.hpp"
 #include "compop/matvec/executor.hpp"
 #include "compop/solver/davidson.hpp"
+#include "compop/solver/vector_space.hpp"
 #include "compop/store/renorm_block.hpp"
 #include "compop/util/config.hpp"
 #include "test_util.hpp"
@@ -90,8 +92,13 @@ int main(int argc, char** argv) {
     {
         GpuCompBs exec(plan);
         std::vector<double> psi = nanpsi;
-        const std::string m = thrown(
-            [&] { gpu_davidson_ground(exec, dist_1d(), plan.total_psi, pdiag.data(), psi.data(), 20, 8, 1e-8); });
+        const std::string m = thrown([&] {
+            DavidsonOptions o;
+            o.max_it = 20;
+            o.rtol = 1e-8;
+            const std::unique_ptr<VectorSpace> space = make_device_space(plan.total_psi, dist_1d());
+            davidson(exec, *space, dist_1d(), o, pdiag.data(), psi.data());
+        });
         std::printf("  Davidson on a non-finite guess: \"%s\"\n", m.c_str());
         CHECK(m.find("non-finite projected Hamiltonian") != std::string::npos);
     }
@@ -102,7 +109,7 @@ int main(int argc, char** argv) {
     {
         GpuCompBs exec(plan); // clean operands: the per-bond scan passes
         std::vector<double> sig(static_cast<std::size_t>(plan.total_sig), 0.0);
-        const std::string m = thrown([&] { exec.apply(nanpsi.data(), sig.data()); });
+        const std::string m = thrown([&] { exec.apply_host(nanpsi.data(), sig.data()); });
         std::printf("  audited apply on a non-finite Ψ: \"%s\"\n", m.c_str());
         CHECK(m.find("non-finite σ") != std::string::npos);
     }

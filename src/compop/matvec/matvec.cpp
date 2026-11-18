@@ -85,7 +85,7 @@ DotBlockVec Matvec::apply(const DotBlockVec& psi) {
         std::vector<double> psig(static_cast<std::size_t>(plan_->total_sig), 0.0);
         if (prof)
             bsprof_add(BsPhase::Pack, bsprof_now() - t0);
-        exec_->apply(ppsi.data(), psig.data()); // H2D / Gemm / Kern / D2H timed inside
+        exec_->apply_host(ppsi.data(), psig.data()); // H2D / Gemm / Kern / D2H timed inside
         const double t2 = prof ? bsprof_now() : 0.0;
         DotBlockVec out = plan_->psi.unpack(psig);
         if (prof)

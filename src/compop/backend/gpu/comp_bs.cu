@@ -1680,7 +1680,7 @@ std::vector<std::pair<int, double>> gpu_comp_take_key_flops() {
 }
 
 // The chunked stage-1/stage-2/ζ pipeline over the internal buffers (im.d_psi → im.d_sig).
-// Shared by apply (host pointers, PCIe in/out) and apply_dev (device pointers, D2D in/out).
+// Shared by apply_host (host pointers, PCIe in/out) and apply_device (device pointers, D2D in/out).
 void GpuCompBs::pipeline_() {
     Impl& im = *impl_;
     g_comp_flops += im.plan_flops;
@@ -1938,7 +1938,11 @@ void GpuCompBs::pipeline_() {
     check_gpu(cudaGetLastError(), "bs kernel launch");
 }
 
-void GpuCompBs::apply(const double* psi, double* sig) {
+int GpuCompBs::size() const {
+    return impl_->total_psi;
+}
+
+void GpuCompBs::apply_host(const double* psi, double* sig) {
     Impl& im = *impl_;
     if (im.total_sig == 0)
         return;
@@ -1960,7 +1964,7 @@ void GpuCompBs::apply(const double* psi, double* sig) {
         bsprof_add(BsPhase::D2H, bsprof_now() - tp);
 }
 
-void GpuCompBs::apply_dev(const double* d_psi, double* d_sig) {
+void GpuCompBs::apply_device(const double* d_psi, double* d_sig) {
     Impl& im = *impl_;
     if (im.total_sig == 0)
         return;

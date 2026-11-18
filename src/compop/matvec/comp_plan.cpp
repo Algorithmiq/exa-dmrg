@@ -37,7 +37,7 @@ namespace compop {
 
 // Device-Davidson subspace cap (Config::dav_maxdim, floor 8). The U/V budget reserve and the bond
 // solve must agree on the same value — they do, since the config is fixed for the whole run.
-// gpu_davidson_ground grows V/W lazily toward the cap, so lowering the knob shrinks both the
+// The device Davidson grows V/W lazily toward the cap, so lowering the knob shrinks both the
 // reserve and the peak.
 static int dav_maxdim_cfg() {
     const int m = compop_cfg().dav_maxdim;
