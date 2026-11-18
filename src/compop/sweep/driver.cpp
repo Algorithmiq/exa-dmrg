@@ -2334,6 +2334,7 @@ double run_dmrg(const FCIDUMP &fd,
         const RenormBlock &Rb = (b == K - 2) ? vac : ensureR(b + 2);
         if (prof)
             tim.meas_hyd += now() - m0;
+        sctx.forecast.add_host("measure", measure->needs().output_bytes);
         {
             RssPhase _mb("measure/bond");
             mem_ledger_phase(MemPhase::Measure);

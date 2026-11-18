@@ -11,6 +11,7 @@
 
 #include "compop/measure/element.hpp"
 #include "compop/measure/observable.hpp"
+#include "compop/measure/sink.hpp"
 
 namespace compop {
 
@@ -44,6 +45,7 @@ public:
     Needs needs() const override {
         Needs n;
         n.env_pairs = true;
+        n.output_bytes = sink_.output_bytes();
         return n;
     }
     void enumerate(const BondContext& bond) override;
@@ -52,17 +54,15 @@ public:
 
 private:
     int K_;
-    // Internal accumulation in the NATURAL convention: g1[σ][p·K+q] = ⟨a†_{pσ} a_{qσ}⟩,
-    // g2[c][((p·K+q)·K+r)·K+s] = ⟨a†_{pσ} a†_{qτ} a_{rτ} a_{sσ}⟩ with c ∈ {αα, αβ, ββ}.
-    // Only elements with (p,q,r,s) ≤ its hermitian mirror (s,r,q,p) are evaluated; finish()
-    // fills the rest (real wavefunction).
-    std::vector<double> g1_[2], g2_[3];
     // Pass statistics (this rank): operators fetched out of the cre/des device region, and the
     // group and demand counts that set the grouped sandwich's cost.
     double fetch_n_ = 0.0, fetch_doubles_ = 0.0;
     double group_n_ = 0.0, demand_n_ = 0.0;
     double verify_max_ = 0.0; // cross-check: worst |grouped - reference| so far (this rank)
     bool device_ = false;
+    // The elements in the natural convention; only those with (p,q,r,s) ≤ the hermitian mirror
+    // (s,r,q,p) are evaluated, the sink fills the rest (real wavefunction).
+    DenseSink sink_;
     RdmResults res_;
 };
 

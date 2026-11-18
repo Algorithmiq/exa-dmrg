@@ -8,6 +8,7 @@ Needs BondVisitor::needs() const {
         const Needs m = o->needs();
         n.env_pairs = n.env_pairs || m.env_pairs;
         n.isometry = n.isometry || m.isometry;
+        n.output_bytes += m.output_bytes;
     }
     return n;
 }

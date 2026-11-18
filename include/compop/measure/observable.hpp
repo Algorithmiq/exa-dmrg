@@ -4,6 +4,7 @@
 // replicated state; finish() completes the per-rank partials.
 #pragma once
 
+#include <cstddef>
 #include <vector>
 
 namespace compop {
@@ -25,10 +26,11 @@ struct BondContext {
     const GpuBondCtx* sys_stash = nullptr;
 };
 
-// What an observable reads.
+// What an observable reads and holds.
 struct Needs {
-    bool env_pairs = false; // the environment block's stored pair operators
-    bool isometry = false;  // BondContext::cs
+    bool env_pairs = false;       // the environment block's stored pair operators
+    bool isometry = false;        // BondContext::cs
+    std::size_t output_bytes = 0; // host memory of the results this rank holds during the pass
 };
 
 // One quantity measured over a pass: needs() before the pass, enumerate() once per bond, finish()
@@ -45,7 +47,7 @@ public:
 class BondVisitor {
 public:
     void add(Observable& o) { obs_.push_back(&o); }
-    // The union of the observables' needs.
+    // The union of the observables' needs; the output bytes add up.
     Needs needs() const;
     void bond(const BondContext& c) const;
 

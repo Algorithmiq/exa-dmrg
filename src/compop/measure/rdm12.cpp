@@ -19,13 +19,7 @@ namespace compop {
 
 using namespace measure_detail;
 
-Rdm12::Rdm12(int K, bool device) : K_(K), device_(device) {
-    for (auto& g : g1_)
-        g.assign(static_cast<std::size_t>(K) * K, 0.0);
-    const std::size_t k4 = static_cast<std::size_t>(K) * K * K * K;
-    for (auto& g : g2_)
-        g.assign(k4, 0.0);
-}
+Rdm12::Rdm12(int K, bool device) : K_(K), device_(device), sink_(K) {}
 
 void Rdm12::enumerate(const BondContext& bond) {
     const DotBlockVec& psi = bond.psi;
@@ -104,10 +98,22 @@ void Rdm12::enumerate(const BondContext& bond) {
     // ---- Group the elements and evaluate group by group (see the grouped sandwich above): one
     // wavefunction traversal per (shared-side operator, dot quadruple) instead of one per element.
     SideCache lc(Lb), rc(Rb);
+    // An element's place in the sink: fam = σ of a 1-RDM element (idx p, q) or 2 + the channel c
+    // of a 2-RDM element (idx p, q, r, s).
+    struct ElemAt {
+        int fam;
+        std::array<int, 4> idx;
+    };
+    auto put = [&](const ElemAt& at, double v) {
+        if (at.fam < 2)
+            sink_.put1(at.fam, at.idx[0], at.idx[1], v);
+        else
+            sink_.put2(at.fam - 2, at.idx[0], at.idx[1], at.idx[2], at.idx[3], v);
+    };
     struct ElemRec {
         int kL, kR;
         double sign;
-        double* dst;
+        ElemAt at;
         std::array<ElemOp, 4> ops{}; // kept for the reference cross-check (no allocation)
         int nops = 0;
     };
@@ -120,12 +126,12 @@ void Rdm12::enumerate(const BondContext& bond) {
     std::vector<RawDemand> raw;
     elems.reserve(e1.size() + e2.size());
     raw.reserve(8 * (e1.size() + e2.size()));
-    auto add_element = [&](const std::vector<ElemOp>& ops, double* dst) {
+    auto add_element = [&](const std::vector<ElemOp>& ops, const ElemAt& at) {
         const ElemFact f = factor_element(ops, b);
         const int lid = lc.id(f.loc[0]);
         const int rid = lid < 0 ? -1 : rc.id(f.loc[3]);
         if (lid < 0 || rid < 0) { // structurally forbidden: the element is zero
-            *dst = 0.0;
+            put(at, 0.0);
             return;
         }
         const int ei = static_cast<int>(elems.size());
@@ -133,7 +139,7 @@ void Rdm12::enumerate(const BondContext& bond) {
         er.kL = f.k[0];
         er.kR = f.k[3];
         er.sign = f.sign * lc.sign(lid) * rc.sign(rid);
-        er.dst = dst;
+        er.at = at;
         er.nops = static_cast<int>(ops.size());
         for (std::size_t j = 0; j < ops.size() && j < 4; ++j)
             er.ops[j] = ops[j];
@@ -154,15 +160,13 @@ void Rdm12::enumerate(const BondContext& bond) {
     };
     for (const std::array<int, 3>& el : e1) {
         const int p = el[0], q = el[1], sp = el[2];
-        add_element({{p, sp, true}, {q, sp, false}},
-                    g1_[static_cast<std::size_t>(sp)].data() + static_cast<std::size_t>(p) * K + q);
+        add_element({{p, sp, true}, {q, sp, false}}, {sp, {p, q, 0, 0}});
     }
     for (const std::array<int, 5>& el : e2) {
         const int p = el[0], q = el[1], r = el[2], s = el[3], c = el[4];
         const int sig = (c == 2) ? 1 : 0; // σ: αα/αβ → α, ββ → β
         const int tau = (c == 0) ? 0 : 1; // τ: αα → α, αβ/ββ → β
-        add_element({{p, sig, true}, {q, tau, true}, {r, tau, false}, {s, sig, false}},
-                    g2_[static_cast<std::size_t>(c)].data() + ((static_cast<std::size_t>(p) * K + q) * K + r) * K + s);
+        add_element({{p, sig, true}, {q, tau, true}, {r, tau, false}, {s, sig, false}}, {2 + c, {p, q, r, s}});
     }
     if (raw.empty())
         return;
@@ -243,7 +247,7 @@ void Rdm12::enumerate(const BondContext& bond) {
     for (std::size_t i = 0; i < dem.size(); ++i)
         val[static_cast<std::size_t>(dem[i].elem)] += dval[i];
     for (std::size_t i = 0; i < elems.size(); ++i)
-        *elems[i].dst = inv * elems[i].sign * val[i];
+        put(elems[i].at, inv * elems[i].sign * val[i]);
 
     // Element-for-element cross-check against the per-element reference evaluation. The grouped
     // path rearranges the same sums, so the two must agree to round-off; a structural mistake in
@@ -272,16 +276,7 @@ void Rdm12::enumerate(const BondContext& bond) {
 }
 
 void Rdm12::finish() {
-    const int K = K_;
-    // Multi-rank: sum the per-rank partial element arrays (each element was evaluated on
-    // exactly one rank) BEFORE the hermitian mirrors/repack — every rank then holds the full,
-    // identical result. Collective; a 1-rank communicator makes these no-ops.
-    if (compop_mpi().size > 1) {
-        for (auto& g : g1_)
-            compop_allreduce_sum(g.data(), g.size());
-        for (auto& g : g2_)
-            compop_allreduce_sum(g.data(), g.size());
-    }
+    sink_.finish();
     { // What the pass cost: groups are wavefunction traversals, demands are small traces, and
         // the fetches are the operators pulled out of the device region. The collective is
         // UNCONDITIONAL: the profiling level is a rank-0 quantity (prof_set_level), so gating a
@@ -299,55 +294,13 @@ void Rdm12::finish() {
                          tot[2],
                          tot[3] * 8 / 1073741824.0);
     }
-    // Hermitian mirrors (real wavefunction): g1[p,q] = g1[q,p]; g2[p,q,r,s] = g2[s,r,q,p].
-    for (auto& g : g1_)
-        for (int p = 0; p < K; ++p)
-            for (int q = p + 1; q < K; ++q)
-                g[static_cast<std::size_t>(q) * K + p] = g[static_cast<std::size_t>(p) * K + q];
-    auto at = [&](std::vector<double>& g, int p, int q, int r, int s) -> double& {
-        return g[((static_cast<std::size_t>(p) * K + q) * K + r) * K + s];
-    };
-    for (auto& g : g2_)
-        for (int p = 0; p < K; ++p)
-            for (int q = 0; q < K; ++q)
-                for (int r = 0; r < K; ++r)
-                    for (int s = 0; s < K; ++s) {
-                        const std::array<int, 4> idx{p, q, r, s}, mir{s, r, q, p};
-                        if (mir < idx)
-                            at(g, p, q, r, s) = at(g, s, r, q, p);
-                    }
-
-    // ---- Repackage in the pyscf make_rdm12s conventions (see rdm.hpp).
-    RdmResults& res = res_;
-    res.K = K;
     if (compop_cfg().rdm_verify) { // config: rank-uniform, so the collective is safe to gate on it
         double v = verify_max_;
         if (compop_mpi().size > 1)
             compop_allreduce_max_doubles(&v, 1);
-        res.verify_max_dev = v;
+        res_.verify_max_dev = v;
     }
-    const std::size_t k2 = static_cast<std::size_t>(K) * K, k4 = k2 * k2;
-    res.dm1a.assign(k2, 0.0);
-    res.dm1b.assign(k2, 0.0);
-    for (int p = 0; p < K; ++p)
-        for (int q = 0; q < K; ++q) {
-            // pyscf: dm1[p,q] = ⟨a†_q a_p⟩ = g1[q,p]
-            res.dm1a[static_cast<std::size_t>(p) * K + q] = g1_[0][static_cast<std::size_t>(q) * K + p];
-            res.dm1b[static_cast<std::size_t>(p) * K + q] = g1_[1][static_cast<std::size_t>(q) * K + p];
-        }
-    res.dm2aa.assign(k4, 0.0);
-    res.dm2ab.assign(k4, 0.0);
-    res.dm2bb.assign(k4, 0.0);
-    for (int p = 0; p < K; ++p)
-        for (int q = 0; q < K; ++q)
-            for (int r = 0; r < K; ++r)
-                for (int s = 0; s < K; ++s) {
-                    // pyscf: dm2[p,q,r,s] = ⟨a†_{pσ} a†_{rτ} a_{sτ} a_{qσ}⟩ = g2[p, r, s, q]
-                    const std::size_t o = ((static_cast<std::size_t>(p) * K + q) * K + r) * K + s;
-                    res.dm2aa[o] = at(g2_[0], p, r, s, q);
-                    res.dm2ab[o] = at(g2_[1], p, r, s, q);
-                    res.dm2bb[o] = at(g2_[2], p, r, s, q);
-                }
+    sink_.results(res_);
 }
 
 void rdm1_spin_traced(const RdmResults& r, double* out) {

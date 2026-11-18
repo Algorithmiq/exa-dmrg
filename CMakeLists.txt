@@ -84,6 +84,7 @@ add_library(compop STATIC
   src/compop/measure/operator_source.cpp
   src/compop/measure/pair_entropy.cpp
   src/compop/measure/rdm12.cpp
+  src/compop/measure/sink.cpp
   src/compop/measure/spin_entropy.cpp
   src/compop/memory/forecast.cpp
   src/compop/renorm/grow_gpu.cpp

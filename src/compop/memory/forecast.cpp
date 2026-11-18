@@ -16,6 +16,11 @@ void MemForecast::add(MemTag tag, std::size_t bytes, MemPhase first, MemPhase la
         sets_.push_back({tag, bytes, first, last});
 }
 
+void MemForecast::add_host(const char* name, std::size_t bytes) {
+    if (bytes)
+        host_.push_back({name, bytes});
+}
+
 std::size_t MemForecast::phase_bytes(MemPhase phase) const {
     std::size_t b = 0;
     for (const MemSet& s : sets_)
@@ -67,6 +72,10 @@ std::string mem_forecast_line(const MemForecast& f, MemPhase first, MemPhase las
                       mem_phase_name(ph),
                       f.phase_bytes(ph) / gib,
                       mem_ledger_phase_peak(ph, MemKind::Device) / gib);
+        out += buf;
+    }
+    for (const MemHostSet& h : f.host_sets()) {
+        std::snprintf(buf, sizeof buf, " | host %s %.3f", h.name, h.bytes / gib);
         out += buf;
     }
     return out;

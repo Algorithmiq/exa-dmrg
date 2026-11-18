@@ -23,6 +23,7 @@ public:
     Needs needs() const override {
         Needs n;
         n.isometry = true;
+        n.output_bytes = s2_.size() * sizeof(double);
         return n;
     }
     // Evaluate every pair (p, b+1) at bond b (p < b via the aux transitions, p = b on the c1

@@ -51,7 +51,11 @@ struct Measurements {
 class SpinEntropy final : public Observable {
 public:
     explicit SpinEntropy(int K, bool uhf = false);
-    Needs needs() const override { return {}; }
+    Needs needs() const override {
+        Needs n;
+        n.output_bytes = p_.size() * sizeof(p_[0]);
+        return n;
+    }
     void enumerate(const BondContext& bond) override;
     void finish() override;
     const Measurements& result() const { return res_; }
