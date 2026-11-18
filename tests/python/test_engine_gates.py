@@ -271,6 +271,19 @@ class TestGatePlumbing(unittest.TestCase):
         self.assertIn("not_a_real_gate", str(caught.exception))
 
     @requires_engine
+    def test_integral_shapes_are_checked(self):
+        import _compop
+
+        cases = [
+            (numpy.zeros((4, 3)), numpy.zeros((4, 4, 4, 4))),
+            (numpy.zeros((4, 4)), numpy.zeros((4, 4, 4, 3))),
+            (numpy.zeros((4, 4)), numpy.zeros((3, 3, 3, 3))),
+        ]
+        for h, g in cases:
+            with self.subTest(h=h.shape, g=g.shape), self.assertRaises(ValueError):
+                _compop.Dmrg(h, g, 0.0, 2, 0)
+
+    @requires_engine
     def test_bool_gates_reject_non_bool_values(self):
         """Documents a sharp edge rather than endorsing it: a bool gate given `1` or `'yes'`
         raises `std::bad_cast`, which names neither the key nor the expected type. Anything

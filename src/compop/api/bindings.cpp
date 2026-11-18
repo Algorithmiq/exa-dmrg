@@ -284,9 +284,27 @@ double overlap_of(nb::handle a, nb::handle b, const Session* s, int gpu, double 
     return s ? s->overlap(ca, cb, gpu) : mps_overlap(ca, cb, gpu != 0);
 }
 
+// The integral shapes the copies below rely on: h (n, n) and every ERI block (n, n, n, n).
+void check_integral_shapes(const char* what, const Arr2& h, std::initializer_list<const Arr4*> g) {
+    const std::size_t n = h.shape(0);
+    auto fail = [&](const std::string& got) {
+        throw std::invalid_argument(std::string(what) + ": " + got
+                                    + " — the one-electron integrals must be (n, n) and "
+                                      "every two-electron block (n, n, n, n), unpacked");
+    };
+    if (h.shape(1) != n)
+        fail("h1e is " + std::to_string(h.shape(0)) + " x " + std::to_string(h.shape(1)));
+    for (const Arr4* e : g)
+        for (int d = 0; d < 4; ++d)
+            if (e->shape(d) != n)
+                fail("an ERI block has axis " + std::to_string(d) + " of length " + std::to_string(e->shape(d))
+                     + " for " + std::to_string(n) + " orbitals");
+}
+
 // Dense integral arrays → FCIDUMP (chemist notation). Shared by the free-function entries and
 // the Dmrg session class.
 FCIDUMP fd_from_arrays(const Arr2& h1e, const Arr4& g2e, double ecore, int n_elec, int two_sz) {
+    check_integral_shapes("integrals", h1e, {&g2e});
     const int norb = static_cast<int>(h1e.shape(0));
     FCIDUMP fd;
     fd.norb = norb;
@@ -306,6 +324,9 @@ FCIDUMP fd_from_arrays_uhf(const Arr2& h1e_a,
                            double ecore,
                            int n_elec,
                            int two_sz) {
+    check_integral_shapes("unrestricted integrals", h1e_a, {&g2e_aa, &g2e_ab, &g2e_bb});
+    if (h1e_b.shape(0) != h1e_a.shape(0) || h1e_b.shape(1) != h1e_a.shape(0))
+        throw std::invalid_argument("unrestricted integrals: h1e_b must have the shape of h1e_a");
     const int norb = static_cast<int>(h1e_a.shape(0));
     FCIDUMP fd;
     fd.norb = norb;
