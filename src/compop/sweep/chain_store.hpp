@@ -54,6 +54,8 @@ public:
 
     bool ooc_on() const { return use_ooc_; }
     bool ab_off() const { return ab_off_; }
+    // The A/B window may be a device region.
+    bool ab_device() const { return ab_device_; }
     // From here on the isometry I/O counts toward the sweep's OOC timers.
     void set_sweep_phase() { sweep_phase_ = true; }
 

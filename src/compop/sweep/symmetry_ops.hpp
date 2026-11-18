@@ -73,6 +73,9 @@ public:
     virtual void begin_sweep(double /*dav_rtol*/, double /*lam*/, int /*seed*/) {}
     virtual void begin_half() {}
     virtual void begin_bond() {}
+    // The bond's memory forecast from its blocks, before the bond allocates them (grow_dir as in
+    // build, fwd: the half's direction).
+    virtual void forecast_bond(int /*b*/, int /*grow_dir*/, bool /*fwd*/) {}
     virtual void end_bond() {}
     // The bond's predicted device memory.
     virtual const MemForecast& forecast() const = 0;

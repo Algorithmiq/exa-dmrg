@@ -5,9 +5,12 @@
 #include <vector>
 
 #include "compop/backend/device.hpp"
+#include "compop/matvec/estimate.hpp"
+#include "compop/memory/run_memory.hpp"
 #include "compop/util/bsprof.hpp"
 #include "compop/util/cprof.hpp"
 #include "compop/util/rssmark.hpp"
+#include "compop/util/run_context.hpp"
 
 namespace compop {
 
@@ -37,6 +40,10 @@ void Matvec::build_device(bool tight) {
     RssPhase _ph("mvplan"); // the operands + plan descriptors + upload staging, by name
     const bool prof = bsprof_on();
     device_plan(tight);
+    // the executor's sets, predicted before it allocates them
+    if (const RunContext* run = current_run())
+        if (MemForecast* f = run->mem.bond_forecast())
+            forecast_matvec(estimate_matvec_device(*plan_, op_ctx()), *f);
     // the RSS peak candidate: the host operands and the plan descriptors are both live here
     if (prof)
         rss_mark();

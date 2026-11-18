@@ -426,11 +426,11 @@ void pool_release(int slot) { // drop a plain pool slot when a bond switches to 
 // regions on top double-punishes and drives the rolling window to ~1000 chunks per apply. The one
 // true overcommit hole — the Davidson subspace abort — is healed AT that check instead (it
 // releases the cre/des region and re-measures before giving up).
+bool g_clean_free_done = false;
 std::size_t clean_free_bytes() {
-    static bool done = false;
     static std::size_t free_cached = 0;
-    if (!done) {
-        done = true;
+    if (!g_clean_free_done) {
+        g_clean_free_done = true;
         cudaFree(nullptr); // force primary-context init so cudaMemGetInfo accounts for it
         std::size_t freeB = 0, totB = 0;
         if (cudaMemGetInfo(&freeB, &totB) == cudaSuccess)
@@ -455,6 +455,9 @@ std::size_t gpu_bs_op_peak_bytes() {
 // Clean free VRAM baseline (exposed for the [BSMEM] diagnostic in the ctor / the sweep profiler).
 std::size_t gpu_bs_clean_free_bytes() {
     return clean_free_bytes();
+}
+std::size_t gpu_bs_clean_free_known() {
+    return g_clean_free_done ? clean_free_bytes() : 0;
 }
 std::size_t gpu_bs_pool_bytes() {
     std::size_t pool = 0;
@@ -672,7 +675,7 @@ struct GpuExecutor::Impl {
 
     // The constructor phases, in order.
     void init(const MatvecPlan& plan);
-    OperandRoutes resolve(const MatvecPlan& plan, const GpuBondCtx* op_ctx);
+    OperandRoutes resolve(const MatvecPlan& plan, const GpuBondCtx* op_ctx, bool quiet = false);
     void upload(const MatvecPlan& plan, OperandRoutes& r);
     ExecSchedule schedule(const MatvecPlan& plan, const OperandRoutes& r) const;
     void form(const MatvecPlan& plan, const OperandRoutes& r, const ExecSchedule& sched);
@@ -720,6 +723,17 @@ GpuExecutor::GpuExecutor(const MatvecPlan& plan, const GpuBondCtx* op_ctx) : imp
     }
 }
 
+std::size_t GpuExecutor::op_doubles(const MatvecPlan& plan, const GpuBondCtx* op_ctx) {
+    const bool referenced = g_cd_referenced; // a scratch Impl must not clear the live executor's mark
+    std::size_t n = 0;
+    {
+        Impl im;
+        n = im.resolve(plan, op_ctx, /*quiet=*/true).op_tot;
+    }
+    g_cd_referenced = referenced;
+    return n;
+}
+
 void GpuExecutor::Impl::init(const MatvecPlan& plan) {
     Impl& im = *this;
     im.total_psi = plan.total_psi;
@@ -751,7 +765,7 @@ void GpuExecutor::Impl::init(const MatvecPlan& plan) {
     }
 }
 
-OperandRoutes GpuExecutor::Impl::resolve(const MatvecPlan& plan, const GpuBondCtx* op_ctx) {
+OperandRoutes GpuExecutor::Impl::resolve(const MatvecPlan& plan, const GpuBondCtx* op_ctx, bool quiet) {
     // 64-bit offsets into d_op: r.op_tot, the total operator doubles, passes INT_MAX (2^31 doubles ≈
     // 17 GB) at large bond dimension, so the offsets are size_t. Individual operand sizes (one
     // sector block) are small.
@@ -847,6 +861,8 @@ OperandRoutes GpuExecutor::Impl::resolve(const MatvecPlan& plan, const GpuBondCt
                 break;
         }
     }
+    if (quiet)
+        return r;
     if (!plan.op_tag.empty() && compop_mpi().rank == 0) {
         // [vram-ledger]: every operand's bytes by route × origin × family × key ownership (a cre and
         // its des key both count, though a released region's copy serves them from one d_op slot).

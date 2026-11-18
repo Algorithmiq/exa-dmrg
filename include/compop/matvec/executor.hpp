@@ -70,6 +70,9 @@ public:
     GpuExecutor(const GpuExecutor&) = delete;
     GpuExecutor& operator=(const GpuExecutor&) = delete;
 
+    // The d_op doubles the executor of `plan` over `op_ctx` holds (the operands it uploads, forms
+    // into d_op or copies from a released cre/des region), without allocating them.
+    static std::size_t op_doubles(const MatvecPlan& plan, const GpuBondCtx* op_ctx = nullptr);
     // The packed Ψ length (plan.total_psi == plan.total_sig for a bond matvec).
     int size() const override;
     // psi = packed input (plan.total_psi doubles, canonical order); sig = packed output
@@ -104,7 +107,9 @@ void gpu_comp_gemm_flops_by_family(double out[8]);
 std::vector<std::pair<int, double>> gpu_comp_take_key_flops();
 std::size_t gpu_bs_op_peak_bytes();    // running max d_op (resident operator pool) — the meaningful
                                        // operator VRAM (total VRAM is dominated by the dynamic U/V budget)
-std::size_t gpu_bs_clean_free_bytes(); // LIVE free VRAM + the matvec's own pool holds (0 = no device)
+std::size_t gpu_bs_clean_free_bytes(); // the baseline free VRAM, measured at the first call (0 = no device)
+// The baseline once a first call has measured it, else 0 (measures nothing).
+std::size_t gpu_bs_clean_free_known();
 std::size_t gpu_bs_pool_bytes();       // the matvec pool's current holds (VRAM accounting)
 // Plan-driven cre/des-region release: the plan arms it when formed-set residency fails by no
 // more than the region's size; the matvec ctor takes the arming and frees the region before

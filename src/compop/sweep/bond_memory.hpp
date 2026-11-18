@@ -1,0 +1,73 @@
+// The memory model of a U(1) bond: the sets a bond allocates on the device and in host memory,
+// each sized from the block shapes, the budgets and what is resident already, and the phases it
+// lives through. The bond fills it in steps as the figures become known, each before the sets it
+// adds are allocated: the blocks at the bond's start, the matvec once its plan is compiled
+// (matvec/estimate.hpp), the Davidson at the solve, the grow once the decimation has chosen the
+// kept block. Private to src/compop.
+#pragma once
+
+#include <cstddef>
+#include <vector>
+
+#include "compop/memory/forecast.hpp"
+#include "compop/memory/shape.hpp"
+
+namespace compop {
+
+struct Config;
+
+// The bond's sets up to the solve.
+struct BondBlocksIn {
+    int rank = 0, np = 1;
+    std::size_t total = 0;                        // device memory (bytes), for the size rules
+    std::size_t staging_pinned = 0;               // pinned staging held (bytes, grows within a run)
+    std::size_t dense = 0;                        // the device eigensolver's buffers held (bytes)
+    std::size_t carry_exec = 0;                   // the executor pool held from the previous bond (bytes)
+    std::size_t carry_scratch = 0;                // the region scratch held from the previous bond (bytes)
+    std::size_t scratch_hwm = 0;                  // the largest region scratch slot so far (bytes)
+    bool cd_device = false;                       // the cre/des region of the solve window lives on the device
+    std::size_t cd_cap = 0;                       // bytes the cre/des region holds from an earlier bond
+    const BlockShape* ab[2] = {nullptr, nullptr}; // the blocks the A/B window holds (null: none)
+    bool ab_device = false;                       // the A/B window is a device region
+    std::size_t stash_in = 0;                     // bytes of the incoming stash
+    const BlockShape* comp = nullptr;             // the complementary block (null: none or the vacuum)
+    std::vector<int> comp_ext;                    // the orbitals outside it
+    bool comp_ab_stashed = false;                 // its A/B are read from the stash
+    long forming_budget = 0;                      // the P/Q forming chunk budget (doubles)
+    long pq_slab = 0;                             // the P/Q forming slab budget (doubles, np > 1)
+    long comps_slab = 0;                          // the comp-S slab budget (doubles)
+    long comps_residual = 0;                      // the comp-S residual source budget (doubles)
+    long stack_budget = 0;                        // the stacked forming budget (doubles)
+    int s_inflight = 2;                           // comp-S slabs in flight
+};
+void forecast_bond_blocks(const Config& cfg,
+                          const BlockShape& L,
+                          const BlockShape& R,
+                          const BondBlocksIn& in,
+                          MemForecast& f);
+
+// The Davidson's subspace of up to `maxdim` columns over Ψ of n doubles.
+void forecast_davidson(int maxdim, int n, int np, MemForecast& f);
+
+// The grow of X into Y over `ext` (the orbitals outside Y): the outgoing stash, the grow's
+// context, its executor pool and its slab scratch.
+struct GrowIn {
+    int rank = 0, np = 1;
+    bool stash_in = false;       // X's A/B are read from the incoming stash
+    std::size_t stash_cap = 0;   // the stash budget (doubles)
+    long grow_res = 0;           // the grow executor's chunk budget (doubles)
+    long comps_slab = 0;         // the S/H slab budget (doubles)
+    std::size_t scratch_hwm = 0; // the largest region scratch slot so far (bytes)
+};
+void forecast_grow(const BlockShape& X,
+                   const std::vector<int>& ext_x,
+                   const BlockShape& Y,
+                   const std::vector<int>& ext_y,
+                   const GrowIn& in,
+                   MemForecast& f);
+
+// Host memory of a bond: the process's resident memory at the run's start, the blocks the bond
+// holds in host memory and the Ψ-sized vectors of the solve.
+void forecast_host(std::size_t base, std::size_t blocks, std::size_t psi, MemForecast& f);
+
+} // namespace compop

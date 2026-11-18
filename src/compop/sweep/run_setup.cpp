@@ -281,6 +281,7 @@ std::unique_ptr<RunEnv> make_run_context(const FCIDUMP& fd, int n_sweeps, const 
                                                             use_gpu ? gpu_free_vram_bytes() : 0,
                                                             mem_ledger_total(MemKind::Device).now));
         env->mem.set_capacity(cap);
+        env->mem.set_host_base(static_cast<std::size_t>(rss_vmrss_mb() * 1048576.0));
         mem_report_capacity(cap);
         if (root && env->prof.on())
             std::fprintf(stderr, "[mem-capacity] %s\n", mem_capacity_line(cap).c_str());

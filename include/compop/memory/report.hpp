@@ -8,14 +8,14 @@
 
 // The memory report: with COMPOP_MEM_REPORT=<path> every bond of a sweep writes one JSON object per
 // line for each phase, space and tag it predicted or measured,
-//   {"run", "sweep", "dir", "bond", "phase", "space", "tag", "predicted", "measured"}
-// in bytes (null where a side has no figure). The predicted side is the bond's forecast, the
-// measured side the ledger's phase peaks of the bond (spaces device, pinned, managed) and the
-// sampled resident host memory of its phases (space host, tag rss). The forecast's named host and
-// disk sets have a predicted figure only. Every half sweep adds this rank's scratch files by kind
-// (bond -1, phase "sweep", space disk), and every run its capacities (sweep -1, bond -1, phase
-// "run", tags capacity, free and overhead). Rank 0 writes <path>, rank r <path>.<r>. Writing only;
-// nothing decides on it.
+//   {"run", "sweep", "dir", "bond", "phase", "space", "tag", "predicted", "measured", "kind"}
+// in bytes (null where a side has no figure; "kind" with a predicted figure only: exact, bound or
+// cap for a tag, none for a tag with no set alive in the phase, total for a phase's sum). The predicted side is the
+// bond's forecast, the measured side the ledger's phase peaks of the bond (spaces device, pinned, managed) and the
+// sampled resident host memory of its phases (space host, tag rss, predicted by the forecast's host and pinned sets).
+// The forecast's named host and disk sets have a predicted figure only. Every half sweep adds this rank's scratch files
+// by kind (bond -1, phase "sweep", space disk), and every run its capacities (sweep -1, bond -1, phase "run", tags
+// capacity, free and overhead). Rank 0 writes <path>, rank r <path>.<r>. Writing only; nothing decides on it.
 
 namespace compop {
 

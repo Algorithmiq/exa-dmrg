@@ -22,10 +22,19 @@ public:
     // The forecast the following bonds fill, which the memory report records (null: none).
     void set_forecast(const MemForecast* f);
     const MemForecast* forecast() const { return forecast_; }
+    // The forecast of the bond in progress that components add the sets they allocate to, before
+    // allocating them (null: none is kept).
+    void set_bond_forecast(MemForecast* f) { bond_ = f; }
+    MemForecast* bond_forecast() const { return bond_; }
+    // The process's resident host memory when the run started (bytes).
+    void set_host_base(std::size_t b) { host_base_ = b; }
+    std::size_t host_base() const { return host_base_; }
 
 private:
     Capacity cap_;
     const MemForecast* forecast_ = nullptr;
+    MemForecast* bond_ = nullptr;
+    std::size_t host_base_ = 0;
 };
 
 } // namespace compop

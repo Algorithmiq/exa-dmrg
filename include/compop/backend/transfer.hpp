@@ -68,6 +68,8 @@ void gpu_region_scratch_trim(std::size_t keep_bytes);
 // the host-collective staging buffer. Both live OUTSIDE the executor pool, so the [vram] pool-peak
 // misses them — the per-bond [vram2] breakdown reports them to attribute the non-pool footprint.
 std::size_t gpu_region_scratch_bytes();
+// The size a region scratch slot takes when it is allocated: the largest request so far (bytes).
+std::size_t gpu_region_scratch_hwm_bytes();
 std::size_t gpu_hr_staging_bytes();
 
 // Strided D2H of a square device block's diagonal (len doubles) — the Q diag for the shells.

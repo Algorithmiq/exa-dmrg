@@ -60,8 +60,9 @@ public:
     void begin_sweep(double dav_rtol, double noise_lam, int noise_seed) override;
     // The stash chain restarts: a half's first grow uploads its sources.
     void begin_half() override;
-    // The bond's memory forecast starts empty.
+    // The bond's memory forecast starts empty; the bond's components add to it.
     void begin_bond() override;
+    void forecast_bond(int b, int grow_dir, bool fwd) override;
     const MemForecast& forecast() const override { return forecast_; }
     // Whether the stash holds block `block` of the chain (the last grown one).
     bool stash_covers(int block) const override;
@@ -78,6 +79,9 @@ private:
     RenormBlock& ensure_r(int i);
     // The shape of bond b with its blocks Lb and Rb, without the dot-extended bases.
     void block_shapes(int b, int grow_dir, const RenormBlock& Lb, const RenormBlock& Rb, BondShape& s) const;
+    // The shape of block i of a side as the store saved it, else of the block in memory; empty for
+    // a block on disk the store has no shape of.
+    BlockShape known_shape(char side, int i) const;
     void ensure_block_pq(RenormBlock& X, const std::vector<int>& ext, const GpuBondCtx* stash);
     void stash_reset();
     void stash_advance(GpuBondCtx* out, int bond);

@@ -78,6 +78,7 @@ add_library(compop STATIC
   src/compop/matvec/budget.cpp
   src/compop/matvec/comp_plan.cpp
   src/compop/matvec/compiler.cpp
+  src/compop/matvec/estimate.cpp
   src/compop/matvec/expand_su2.cpp
   src/compop/matvec/expand_u1.cpp
   src/compop/matvec/host_exec.cpp
@@ -95,6 +96,7 @@ add_library(compop STATIC
   src/compop/measure/sink.cpp
   src/compop/measure/spin_entropy.cpp
   src/compop/memory/capacity.cpp
+  src/compop/memory/extrapolate.cpp
   src/compop/memory/forecast.cpp
   src/compop/memory/planner.cpp
   src/compop/memory/report.cpp
@@ -115,6 +117,7 @@ add_library(compop STATIC
   src/compop/store/operand.cpp
   src/compop/store/renorm_block.cpp
   src/compop/store/serialize.cpp
+  src/compop/sweep/bond_memory.cpp
   src/compop/sweep/bond_step.cpp
   src/compop/sweep/chain_store.cpp
   src/compop/sweep/checkpoint.cpp

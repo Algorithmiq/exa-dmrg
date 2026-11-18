@@ -1,5 +1,7 @@
 #pragma once
 
+#include <algorithm>
+
 #include <cstddef>
 #include <memory>
 #include <stdexcept>
@@ -89,6 +91,20 @@ inline std::size_t dav_device_bytes(int maxdim, int n, int np) {
     const std::size_t nl = dav_slice_len(n, np), d = static_cast<std::size_t>(maxdim);
     const std::size_t full = np <= 1 ? std::size_t{0} : 2 * nl * static_cast<std::size_t>(np);
     return ((2 * d + 4) * nl + d + d * d + full) * sizeof(double);
+}
+// The most the device Davidson holds at once for a subspace of up to `maxdim` columns: the work
+// vectors, the coefficients and the projected matrix, the full pair above one rank, and V and W
+// while the last of their doublings from 8 columns copies W into a buffer twice as large.
+inline std::size_t dav_peak_bytes(int maxdim, int n, int np) {
+    const std::size_t nl = dav_slice_len(n, np), d = static_cast<std::size_t>(maxdim);
+    const std::size_t full = np <= 1 ? std::size_t{0} : 2 * nl * static_cast<std::size_t>(np);
+    std::size_t cap = d < 8 ? d : 8, vw = 2 * cap;
+    while (cap < d) {
+        const std::size_t next = cap * 2 < d ? cap * 2 : d;
+        vw = std::max(vw, 2 * next + cap); // V grown, W old and new
+        cap = next;
+    }
+    return (vw * nl + 4 * nl + d + d * d + full) * sizeof(double);
 }
 // Largest subspace dimension whose working set fits `free_bytes` (0 when even one does not).
 inline long dav_fit_dim(std::size_t free_bytes, int n, int np) {

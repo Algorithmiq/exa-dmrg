@@ -18,10 +18,14 @@
 #include "compop/core/coupled.hpp" // couple/coupled_labels — the dot-extended basis of a block
 #include "compop/heff/comp.hpp"
 #include "compop/matvec/executor.hpp"
+#include "compop/memory/planner.hpp"
 #include "compop/memory/run_memory.hpp"
+#include "compop/renorm/estimate.hpp"
 #include "compop/solver/bond_solve.hpp"
 #include "compop/solver/davidson.hpp"
+#include "compop/store/estimate.hpp"
 #include "compop/store/residency.hpp"
+#include "compop/sweep/bond_memory.hpp"
 #include "compop/sweep/noise.hpp"
 #include "compop/sweep/solver_internal.hpp"
 #include "compop/util/config.hpp"
@@ -124,6 +128,96 @@ void U1Ops::begin_half() {
 
 void U1Ops::begin_bond() {
     forecast_.clear();
+    ctx_.mem.set_bond_forecast(use_gpu_ && !frozen_ ? &forecast_ : nullptr);
+}
+
+BlockShape U1Ops::known_shape(char side, int i) const {
+    const BlockShape& saved = store_.shape(side, i);
+    if (!saved.empty())
+        return saved;
+    const RenormBlock& X = (side == 'L' ? store_.Lblk : store_.Rblk)[static_cast<std::size_t>(i)];
+    return X.dim() > 0 ? block_shape(X, side) : BlockShape();
+}
+
+void U1Ops::forecast_bond(int b, int /*grow_dir*/, bool fwd) {
+    const int rank = dist_.rank(), np = dist_.size();
+    const BlockShape L = b == 0 ? BlockShape() : known_shape('L', b - 1);
+    const BlockShape R = b == K_ - 2 ? BlockShape() : known_shape('R', b + 2);
+    if ((b != 0 && L.empty()) || (b != K_ - 2 && R.empty()))
+        return; // a block of unknown shape: no forecast for this bond
+    // host memory: the process at the run's start, the blocks the bond holds and the solve's vectors
+    std::size_t blocks = 0;
+    const auto add_block = [&](const BlockShape& X, char side, int i) {
+        if (X.empty())
+            return;
+        const std::vector<int> ext = side == 'L' ? complement_orbs(K_, 0, i) : complement_orbs(K_, i, K_ - 1);
+        blocks += estimate_block_doubles(X, ext, rank, np).total() * sizeof(double);
+    };
+    if (use_ooc_) {
+        add_block(L, 'L', b - 1);
+        add_block(R, 'R', b + 2);
+    }
+    else {
+        for (int i = 0; i < K_; ++i) {
+            add_block(store_.shape('L', i), 'L', i);
+            add_block(store_.shape('R', i), 'R', i);
+        }
+    }
+    forecast_host(ctx_.mem.host_base(), blocks, estimate_psi_doubles(L, R, SZ(n_elec_, two_sz_)), forecast_);
+    if (!use_gpu_ || frozen_)
+        return;
+    const Config& cfg = ctx_.cfg;
+    // the baseline free device memory the budgets are capped by: measured at its first use, until
+    // then the run's capacity (a forecast must not take the measurement)
+    const std::size_t known = gpu_bs_clean_free_known();
+    const std::size_t baseline = known ? known : ctx_.mem.capacity().device_free;
+    BondBlocksIn in;
+    in.rank = rank;
+    in.np = np;
+    in.total = gpu_total_vram_bytes();
+    in.staging_pinned = mem_ledger_get(MemTag::Staging, MemKind::Pinned).now;
+    in.dense = mem_ledger_get(MemTag::Dense, MemKind::Device).now;
+    in.carry_exec = mem_ledger_get(MemTag::ExecPool, MemKind::Device).now;
+    in.carry_scratch = mem_ledger_get(MemTag::RegionScratch, MemKind::Device).now;
+    in.scratch_hwm = gpu_region_scratch_hwm_bytes();
+    in.cd_device = !(cfg.poison_foreign & 16) && cd_device_mode(cfg, ctx_.comm.size);
+    in.cd_cap = cd_ctx_.resident_bytes();
+    // the A/B window: the stubbed blocks the stash does not cover, on the device when it fits next
+    // to the retained d_op slot and a U/V floor
+    const bool cov = g1prev_ && !g1prev_->empty() && g1prev_bond_ == (fwd ? b - 1 : b + 2);
+    if (store_.ab_off()) {
+        in.ab[0] = b >= 1 && !(fwd && cov) ? &L : nullptr;
+        in.ab[1] = b <= K_ - 3 && !(!fwd && cov) ? &R : nullptr;
+        std::size_t ab = 0;
+        for (const BlockShape* X : in.ab)
+            if (X)
+                ab += estimate_ab_owned_doubles(*X, rank, np);
+        const std::size_t cf = baseline;
+        in.ab_device = store_.ab_device() && ab > 0 && cf > 0
+                       && (ab + gpu_bs_dop_slot_doubles() + (std::size_t{128} << 20)) * sizeof(double) <= cf;
+    }
+    in.stash_in = cov ? g1prev_->resident_bytes() : 0;
+    // the complementary block of the bond and the orbitals outside it
+    const bool sys_normal = (b + 1) <= (K_ - 1 - b);
+    BlockShape comp;
+    if (sys_normal && b != K_ - 2) {
+        comp = R;
+        in.comp_ext = complement_orbs(K_, b + 2, K_ - 1);
+    }
+    else if (!sys_normal && b != 0) {
+        comp = L;
+        in.comp_ext = complement_orbs(K_, 0, b - 1);
+    }
+    if (!comp.empty() && !comp.orbs.empty() && !in.comp_ext.empty())
+        in.comp = &comp;
+    in.comp_ab_stashed = store_.ab_off();
+    in.forming_budget = static_cast<long>(compop_forming_budget_doubles());
+    in.pq_slab = plan_pq_slab_budget(PlannerKnobs::of(cfg), baseline);
+    in.comps_slab = plan_comps_slab_budget(PlannerKnobs::of(cfg), baseline);
+    in.comps_residual = cfg.comps_residual_budget_doubles > 0 ? cfg.comps_residual_budget_doubles : (1L << 28);
+    in.stack_budget = cfg.stack_budget_doubles;
+    in.s_inflight = cfg.s_inflight;
+    forecast_bond_blocks(cfg, L, R, in, forecast_);
 }
 
 bool U1Ops::stash_covers(int block) const {
@@ -337,20 +431,6 @@ void U1Ops::build(int b, int grow_dir, BondShape& s) {
                 fl += gpu_res_gemm_flops() - f0;
             }
         } _fpqcap{prof_, tim_.fpq_rg, tim_.fpq_flops, _fpq0, _fpqf0};
-        if (use_gpu_) {
-            forecast_.add(MemTag::CdRegion, cd_ctx_.resident_bytes(), MemPhase::Hydrate, MemPhase::Predict);
-            forecast_.add(MemTag::AbRegion, store_.ab_ctx().resident_bytes(), MemPhase::Hydrate, MemPhase::Predict);
-            forecast_.add(MemTag::Stash, g1ok ? g1ok->resident_bytes() : 0, MemPhase::Hydrate, MemPhase::Grow);
-        }
-        // The formed P and Q of the complementary block, resident from the forming through the solve.
-        auto forecast_pq = [&](const RenormBlock& X, const std::vector<int>& ext) {
-            if (use_gpu_)
-                forecast_.add(
-                    MemTag::FormedPQ,
-                    (comp_pq_resident_doubles(X, ext, true) + comp_pq_resident_doubles(X, ext, false)) * sizeof(double),
-                    MemPhase::FormPQ,
-                    MemPhase::Davidson);
-        };
         // The async OOC save reads the block BY REFERENCE — wait out a pending save of this block
         // before mutating it (wait_saved is a no-op when nothing is pending).
         if (sys_normal) {
@@ -359,7 +439,6 @@ void U1Ops::build(int b, int grow_dir, BondShape& s) {
                     CProfScope _w("formPQ/ooc-wait");
                     store_.ooc->wait_saved('R', b + 2);
                 }
-                forecast_pq(ensure_r(b + 2), complement_orbs(K_, b + 2, K_ - 1));
                 ensure_block_pq(ensure_r(b + 2), complement_orbs(K_, b + 2, K_ - 1), g1ok);
             }
         }
@@ -368,7 +447,6 @@ void U1Ops::build(int b, int grow_dir, BondShape& s) {
                 CProfScope _w("formPQ/ooc-wait");
                 store_.ooc->wait_saved('L', b - 1);
             }
-            forecast_pq(ensure_l(b - 1), complement_orbs(K_, 0, b - 1));
             ensure_block_pq(ensure_l(b - 1), complement_orbs(K_, 0, b - 1), g1ok);
         }
     }
@@ -564,11 +642,10 @@ double U1Ops::solve_root(int b, DotBlockVec& psi) {
         rss_phase_push("davidson"); // diagonal + Krylov solve (the device plan build lands inside)
         DotBlockVec dvDiag = plan.diagonal();
         if (use_gpu_)
-            forecast_.add(
-                MemTag::Davidson,
-                dav_device_bytes(std::max(ctx_.cfg.dav_maxdim, 8), static_cast<int>(dvDiag.stored()), ctx_.comm.size),
-                MemPhase::Davidson,
-                MemPhase::Davidson);
+            forecast_davidson(std::max(ctx_.cfg.dav_maxdim, 8),
+                              static_cast<int>(dvDiag.stored()),
+                              ctx_.comm.size,
+                              forecast_);
         // Multi-rank: the diagonal is term-sliced like the matvec; the bond solve completes it. Its
         // block structure is rank-uniform already, so canonicalizing the guess needs no completion.
         if (rss_trace)
@@ -652,6 +729,12 @@ BlockC U1Ops::decimate(int b, bool sys, const StateBlock& psi, const BondShape& 
     NoiseSource ns;
     if (lam > 0.0)
         noise_channels(sys ? ensure_l(b - 1) : ensure_r(b + 2), dist_, ns, lam);
+    if (use_gpu_ && !frozen_) { // the density build's device batch, root by root
+        std::size_t dense = 0;
+        for (const DotBlockVec& r : psi.roots)
+            dense += rho_dense_doubles(r, ML, MR, sys ? s.sys_labels : s.env_labels, sys);
+        forecast_.add(MemTag::Dense, dense * sizeof(double), MemPhase::Decimate, MemPhase::Decimate, MemFigure::Exact);
+    }
     return sys ? decimate_sys_bs(psi, ML, MR, s.sys_labels, M, dw, ns.lambda > 0.0 ? &ns : nullptr)
                : decimate_env_bs(psi, ML, MR, s.env_labels, M, dw, ns.lambda > 0.0 ? &ns : nullptr);
 }
@@ -680,6 +763,33 @@ void U1Ops::grow(int b, bool sys, const BlockC& C) {
             g1prev_->unpark();
         }
         GpuBondCtx* out = &g1slot_[g1fill_];
+        if (!frozen_ && !C.empty()) { // the grow's sets, before it allocates them
+            BlockShape X, Y;
+            X.side = Y.side = sys ? 'L' : 'R';
+            X.secs = C.blockSecs;
+            Y.secs = C.keptSecs;
+            for (int i = sys ? 0 : site; i <= (sys ? site : K_ - 1); ++i) {
+                Y.orbs.push_back(i);
+                if (i != site)
+                    X.orbs.push_back(i);
+            }
+            GrowIn gi;
+            gi.rank = dist_.rank();
+            gi.np = dist_.size();
+            gi.stash_in = in != nullptr;
+            BondInputs bi;
+            bi.ab_offload = store_.ab_off();
+            bi.total = gpu_total_vram_bytes();
+            bi.dop_slot = gpu_bs_dop_slot_doubles();
+            gi.stash_cap = plan_stash_budget(bi, PlannerKnobs::of(ctx_.cfg));
+            gi.grow_res = ctx_.cfg.grow_res_chunk_doubles > 0 ? ctx_.cfg.grow_res_chunk_doubles : (256L << 20);
+            const std::size_t known = gpu_bs_clean_free_known();
+            gi.comps_slab =
+                plan_comps_slab_budget(PlannerKnobs::of(ctx_.cfg), known ? known : ctx_.mem.capacity().device_free);
+            gi.scratch_hwm = gpu_region_scratch_hwm_bytes();
+            const std::vector<int> ext_x = sys ? complement_orbs(K_, 0, src) : complement_orbs(K_, src, K_ - 1);
+            forecast_grow(X, ext_x, Y, ext, gi, forecast_);
+        }
         // The projection pass is the source's LAST host reader (it is on disk since its own save and
         // its sources are on the device) — free the host copy mid-grow instead of holding the old
         // block next to the fully built new one. Release the consumed in-slot at the same point so

@@ -34,10 +34,16 @@ std::string num(long long v) {
     return v < 0 ? std::string("null") : std::to_string(v);
 }
 
-void line(const Pending& p, const char* phase, const char* space, const char* tag, long long pred, long long meas) {
+void line(const Pending& p,
+          const char* phase,
+          const char* space,
+          const char* tag,
+          long long pred,
+          long long meas,
+          const char* kind = nullptr) {
     std::fprintf(g_file,
                  "{\"run\":%d,\"sweep\":%d,\"dir\":\"%s\",\"bond\":%d,\"phase\":\"%s\",\"space\":\"%s\",\"tag\":\"%s\","
-                 "\"predicted\":%s,\"measured\":%s}\n",
+                 "\"predicted\":%s,\"measured\":%s%s%s%s}\n",
                  g_run,
                  p.sweep,
                  p.dir,
@@ -46,16 +52,10 @@ void line(const Pending& p, const char* phase, const char* space, const char* ta
                  space,
                  tag,
                  num(pred).c_str(),
-                 num(meas).c_str());
-}
-
-bool forecast_has(MemTag tag) {
-    if (!g_forecast)
-        return false;
-    for (const MemSet& s : g_forecast->sets())
-        if (s.tag == tag)
-            return true;
-    return false;
+                 num(meas).c_str(),
+                 kind && pred >= 0 ? ",\"kind\":\"" : "",
+                 kind && pred >= 0 ? kind : "",
+                 kind && pred >= 0 ? "\"" : "");
 }
 
 bool starts(const std::string& s, const char* prefix) {
@@ -134,29 +134,49 @@ bool nested_phase(const std::string& outer, const std::string& c, MemPhase* p) {
     return false;
 }
 
-// The pending bond's ledger phase peaks per kind and tag against the forecast (device only).
+// The pending bond's ledger phase peaks per kind and tag against the forecast.
 void write_pending() {
     const Pending p = g_pending;
     g_pending.on = false;
     if (!g_file || !p.on)
         return;
-    const bool any_set = g_forecast && !g_forecast->sets().empty();
+    // the phases the bond ran through (the ledger holds bytes in every phase it enters)
+    bool visited[static_cast<int>(MemPhase::Count)] = {};
+    for (int ph = 0; ph < static_cast<int>(MemPhase::Count); ++ph)
+        for (int k = 0; k < static_cast<int>(MemKind::Count); ++k)
+            visited[ph] = visited[ph] || mem_ledger_phase_peak(static_cast<MemPhase>(ph), static_cast<MemKind>(k)) > 0;
     for (int k = 0; k < static_cast<int>(MemKind::Count); ++k) {
         const MemKind kind = static_cast<MemKind>(k);
-        const bool device = kind == MemKind::Device;
+        const bool any_set = g_forecast && kind != MemKind::Managed && [&] {
+            for (const MemSet& s : g_forecast->sets())
+                if (s.kind == kind)
+                    return true;
+            return false;
+        }();
         for (int ph = static_cast<int>(MemPhase::Hydrate); ph <= static_cast<int>(MemPhase::Predict); ++ph) {
             const MemPhase phase = static_cast<MemPhase>(ph);
             const long long meas = static_cast<long long>(mem_ledger_phase_peak(phase, kind));
-            const long long pred = device && any_set ? static_cast<long long>(g_forecast->phase_bytes(phase)) : -1;
+            if (!visited[ph])
+                continue;
+            const long long pred = any_set ? static_cast<long long>(g_forecast->phase_bytes(phase, kind)) : -1;
             if (meas > 0 || pred > 0)
-                line(p, mem_phase_name(phase), mem_kind_name(kind), "total", pred, meas);
+                line(p, mem_phase_name(phase), mem_kind_name(kind), "total", pred, meas, "total");
             for (int t = 0; t < static_cast<int>(MemTag::Count); ++t) {
                 const MemTag tag = static_cast<MemTag>(t);
                 const long long tm = static_cast<long long>(mem_ledger_phase_tag_peak(phase, tag, kind));
-                const long long tp =
-                    device && forecast_has(tag) ? static_cast<long long>(g_forecast->phase_tag_bytes(phase, tag)) : -1;
+                const bool has = any_set && g_forecast->has(tag, kind);
+                const long long tp = has ? static_cast<long long>(g_forecast->phase_tag_bytes(phase, tag, kind)) : -1;
                 if (tm > 0 || tp > 0)
-                    line(p, mem_phase_name(phase), mem_kind_name(kind), mem_tag_name(tag), tp, tm);
+                    line(p,
+                         mem_phase_name(phase),
+                         mem_kind_name(kind),
+                         mem_tag_name(tag),
+                         tp,
+                         tm,
+                         !has ? nullptr
+                         : g_forecast->alive(phase, tag, kind)
+                             ? mem_figure_name(g_forecast->phase_tag_figure(phase, tag, kind))
+                             : "none");
             }
         }
     }
@@ -171,9 +191,18 @@ void write_pending() {
         long long& r = rss[static_cast<int>(ph)];
         r = std::max(r, static_cast<long long>(std::llround(pk.second * 1048576.0)));
     }
+    // the predicted resident host memory: the forecast's host and pinned sets
+    const bool host_pred = g_forecast && !g_forecast->named_sets().empty();
     for (int ph = 0; ph < static_cast<int>(MemPhase::Count); ++ph)
-        if (rss[ph] > 0)
-            line(p, mem_phase_name(static_cast<MemPhase>(ph)), "host", "rss", -1, rss[ph]);
+        if (rss[ph] > 0) {
+            const MemPhase phase = static_cast<MemPhase>(ph);
+            const long long host = host_pred
+                                       ? static_cast<long long>(g_forecast->phase_space_bytes(phase, MemSpace::Host)
+                                                                + g_forecast->phase_bytes(phase, MemKind::Pinned))
+                                       : 0;
+            const long long pred = host > 0 ? host : -1;
+            line(p, mem_phase_name(phase), "host", "rss", pred, rss[ph], "total");
+        }
     // The forecast's named sets, per phase and name.
     if (g_forecast)
         for (int ph = 0; ph < static_cast<int>(MemPhase::Count); ++ph) {

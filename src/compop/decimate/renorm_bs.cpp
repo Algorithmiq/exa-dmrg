@@ -3,6 +3,7 @@
 #include <omp.h>
 
 #include <algorithm>
+#include <set>
 #include <cmath>
 #include <cstdio>
 #include <limits>
@@ -807,6 +808,43 @@ void mix_noise_density(std::vector<DenseMatrix>& rhoB,
 }
 
 } // namespace
+
+std::size_t rho_dense_doubles(const DotBlockVec& psi, int ML, int MR, const std::vector<SZ>& qn, bool sys) {
+    const DotLayout lay{n_dot_states(), sys ? ML : MR, sys};
+    const QnGroups g = group_by_qn(qn);
+    const std::vector<int> owner = decimate_owners(g);
+    const int rank = compop_mpi().rank;
+    // the tasks of the owned sectors, as the density build enumerates them
+    double flops = 0.0;
+    std::set<const BlockVec::Blk*> operands;
+    for (int a = 0; a < n_dot_states(); ++a)
+        for (int c = 0; c < n_dot_states(); ++c)
+            for (int cp = 0; cp < n_dot_states(); ++cp) {
+                const BlockVec& A = psi.blk[sys ? dot_pair(c, a) : dot_pair(a, c)];
+                const BlockVec& B = psi.blk[sys ? dot_pair(cp, a) : dot_pair(a, cp)];
+                for (const BlockVec::Blk& ba : A.blocks)
+                    for (const BlockVec::Blk& bb : B.blocks) {
+                        if (sys ? ba.c0 != bb.c0 : ba.r0 != bb.r0)
+                            continue;
+                        const int s = g.sec_of[sys ? lay.flat(ba.r0, c) : lay.flat(ba.c0, c)];
+                        if (owner[s] != rank)
+                            continue;
+                        flops += sys ? 2.0 * ba.m.rows() * bb.m.rows() * ba.m.cols()
+                                     : 2.0 * ba.m.cols() * bb.m.cols() * ba.m.rows();
+                        operands.insert(&ba);
+                        operands.insert(&bb);
+                    }
+            }
+    if (!gpu_dense_wanted(flops))
+        return 0;
+    std::size_t n = 0;
+    for (const BlockVec::Blk* b : operands)
+        n += b->m.data().size();
+    for (int s = 0; s < static_cast<int>(g.sq.size()); ++s)
+        if (owner[s] == rank)
+            n += g.idx[s].size() * g.idx[s].size();
+    return n;
+}
 
 namespace {
 

@@ -155,6 +155,9 @@ void gpu_region_upload(double*, const double*, std::size_t) {
 std::size_t gpu_region_scratch_bytes() {
     return 0;
 }
+std::size_t gpu_region_scratch_hwm_bytes() {
+    return 0;
+}
 int gpu_allreduce_region_begin(double* d, std::size_t n) {
     gpu_allreduce_region(d, n);
     return -1;
@@ -266,6 +269,9 @@ GpuExecutor::GpuExecutor(const MatvecPlan&, const GpuBondCtx*) : impl_(nullptr) 
     throw std::runtime_error("GpuExecutor: built without the GPU backend");
 }
 GpuExecutor::~GpuExecutor() = default;
+std::size_t GpuExecutor::op_doubles(const MatvecPlan&, const GpuBondCtx*) {
+    return 0;
+}
 int GpuExecutor::size() const {
     return 0;
 }
@@ -429,6 +435,9 @@ std::size_t gpu_bs_op_peak_bytes() {
     return 0;
 }
 std::size_t gpu_bs_clean_free_bytes() {
+    return 0;
+}
+std::size_t gpu_bs_clean_free_known() {
     return 0;
 }
 std::size_t gpu_bs_dop_slot_doubles() {

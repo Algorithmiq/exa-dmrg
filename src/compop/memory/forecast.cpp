@@ -1,12 +1,13 @@
 #include "compop/memory/forecast.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <string>
 
 namespace compop {
 
 namespace {
-bool alive(MemPhase first, MemPhase last, MemPhase p) {
+bool live_between(MemPhase first, MemPhase last, MemPhase p) {
     return static_cast<int>(first) <= static_cast<int>(p) && static_cast<int>(p) <= static_cast<int>(last);
 }
 const char* const kSpaceNames[static_cast<int>(MemSpace::Count)] = {"device", "pinned", "host", "disk"};
@@ -16,9 +17,36 @@ const char* mem_space_name(MemSpace space) {
     return kSpaceNames[static_cast<int>(space)];
 }
 
-void MemForecast::add(MemTag tag, std::size_t bytes, MemPhase first, MemPhase last) {
+const char* mem_figure_name(MemFigure fig) {
+    switch (fig) {
+        case MemFigure::Exact:
+            return "exact";
+        case MemFigure::Bound:
+            return "bound";
+        default:
+            return "cap";
+    }
+}
+
+void MemForecast::add(MemTag tag, std::size_t bytes, MemPhase first, MemPhase last, MemFigure fig, MemKind kind) {
     if (bytes)
-        sets_.push_back({tag, bytes, first, last});
+        sets_.push_back({tag, bytes, first, last, fig, kind});
+}
+
+void MemForecast::add_phases(MemTag tag, std::size_t bytes, unsigned mask, MemFigure fig, MemKind kind) {
+    // one set per run of consecutive phases
+    int p = 0;
+    while (p < static_cast<int>(MemPhase::Count)) {
+        if (!(mask & (1u << p))) {
+            ++p;
+            continue;
+        }
+        int q = p;
+        while (q + 1 < static_cast<int>(MemPhase::Count) && (mask & (1u << (q + 1))))
+            ++q;
+        add(tag, bytes, static_cast<MemPhase>(p), static_cast<MemPhase>(q), fig, kind);
+        p = q + 1;
+    }
 }
 
 void MemForecast::add_named(MemSpace space, const char* name, std::size_t bytes, MemPhase first, MemPhase last) {
@@ -26,26 +54,53 @@ void MemForecast::add_named(MemSpace space, const char* name, std::size_t bytes,
         named_.push_back({space, name, bytes, first, last});
 }
 
-std::size_t MemForecast::phase_bytes(MemPhase phase) const {
+std::size_t MemForecast::phase_bytes(MemPhase phase, MemKind kind) const {
     std::size_t b = 0;
     for (const MemSet& s : sets_)
-        if (alive(s.first, s.last, phase))
+        if (s.kind == kind && live_between(s.first, s.last, phase))
             b += s.bytes;
     return b;
 }
 
-std::size_t MemForecast::phase_tag_bytes(MemPhase phase, MemTag tag) const {
+std::size_t MemForecast::phase_tag_bytes(MemPhase phase, MemTag tag, MemKind kind) const {
     std::size_t b = 0;
     for (const MemSet& s : sets_)
-        if (s.tag == tag && alive(s.first, s.last, phase))
+        if (s.tag == tag && s.kind == kind && live_between(s.first, s.last, phase))
             b += s.bytes;
     return b;
+}
+
+MemFigure MemForecast::phase_tag_figure(MemPhase phase, MemTag tag, MemKind kind) const {
+    int f = static_cast<int>(MemFigure::Exact);
+    for (const MemSet& s : sets_)
+        if (s.tag == tag && s.kind == kind && live_between(s.first, s.last, phase))
+            f = std::max(f, static_cast<int>(s.fig));
+    return static_cast<MemFigure>(f);
+}
+
+bool MemForecast::alive(MemPhase phase, MemTag tag, MemKind kind) const {
+    for (const MemSet& s : sets_)
+        if (s.tag == tag && s.kind == kind && live_between(s.first, s.last, phase))
+            return true;
+    return false;
+}
+
+void MemForecast::drop(MemTag tag) {
+    sets_.erase(std::remove_if(sets_.begin(), sets_.end(), [tag](const MemSet& s) { return s.tag == tag; }),
+                sets_.end());
+}
+
+bool MemForecast::has(MemTag tag, MemKind kind) const {
+    for (const MemSet& s : sets_)
+        if (s.tag == tag && s.kind == kind)
+            return true;
+    return false;
 }
 
 std::size_t MemForecast::phase_space_bytes(MemPhase phase, MemSpace space) const {
     std::size_t b = 0;
     for (const MemNamedSet& s : named_)
-        if (s.space == space && alive(s.first, s.last, phase))
+        if (s.space == space && live_between(s.first, s.last, phase))
             b += s.bytes;
     return b;
 }
@@ -56,23 +111,23 @@ std::string mem_forecast_line(const MemForecast& f, MemPhase first, MemPhase las
     char buf[64];
     for (int t = 0; t < static_cast<int>(MemTag::Count); ++t) {
         const MemTag tag = static_cast<MemTag>(t);
-        std::size_t pred = 0;
-        int at = -1;
-        for (const MemSet& s : f.sets())
-            if (s.tag == tag) {
-                pred += s.bytes;
-                if (at < 0)
-                    at = static_cast<int>(s.first);
-            }
-        if (at < 0)
+        if (!f.has(tag))
             continue;
+        // the phase of the tag's largest predicted figure
+        std::size_t pred = 0;
+        MemPhase at = first;
+        for (int p = static_cast<int>(first); p <= static_cast<int>(last); ++p)
+            if (const std::size_t b = f.phase_tag_bytes(static_cast<MemPhase>(p), tag); b > pred) {
+                pred = b;
+                at = static_cast<MemPhase>(p);
+            }
         std::snprintf(buf,
                       sizeof buf,
                       "%s%s %.3f/%.3f",
                       out.empty() ? "" : " · ",
                       mem_tag_name(tag),
                       pred / gib,
-                      mem_ledger_phase_tag_peak(static_cast<MemPhase>(at), tag, MemKind::Device) / gib);
+                      mem_ledger_phase_tag_peak(at, tag, MemKind::Device) / gib);
         out += buf;
     }
     out += " |";

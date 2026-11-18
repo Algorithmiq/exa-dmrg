@@ -267,6 +267,9 @@ std::size_t gpu_region_scratch_bytes() { // every slab slot + the stack-GEMM scr
         n += g_region_scratch_cap[sl];
     return n * sizeof(double);
 }
+std::size_t gpu_region_scratch_hwm_bytes() {
+    return g_region_scratch_hwm * sizeof(double);
+}
 // Contract in transfer.hpp: drop the cached scratch when it exceeds keep_bytes (the CN-bond P/Q
 // forming regions must not stay resident through the sweep).
 void gpu_region_scratch_trim(std::size_t keep_bytes) {

@@ -177,6 +177,7 @@ void BondStep::bond(const Mirror& m, int b) {
     rss_set_bond(b);
     ctx_.mem.end_bond();
     ops_.begin_bond();
+    ops_.forecast_bond(b, m.grow_dir(b), fwd);
     ctx_.mem.phase(MemPhase::Hydrate);
     bond_e_ = std::numeric_limits<double>::quiet_NaN(); // set by this bond's solve
     const Snap bsnap = snap();

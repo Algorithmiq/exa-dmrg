@@ -67,6 +67,10 @@ struct NoiseSource {
     double lambda = 0.0;                         // per-sweep amplitude (relative to tr ρ)
 };
 
+// The doubles the density build of decimate_sys_bs (sys) or decimate_env_bs holds on the device
+// for this rank's sectors: Ψ's blocks it reads and the sector densities, 0 when it runs on the host.
+std::size_t rho_dense_doubles(const DotBlockVec& psi, int ML, int MR, const std::vector<SZ>& qn, bool sys);
+
 BlockC decimate_sys_bs(const DotBlockVec& psi,
                        int ML,
                        int MR,
