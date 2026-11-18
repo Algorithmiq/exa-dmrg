@@ -485,10 +485,17 @@ void ChainStore::scratch_by_kind(bool root) const {
 }
 
 void ChainStore::release(RetainedState& keep, bool psi_fwd, int psi_bond) {
-    const bool loaded = use_ooc_ && pager && load_guess(psi_fwd ? "Gf" : "Gb", psi_bond, keep.psi);
+    // Several roots keep warm starts at the half-start bonds only: the state at the retained bond is
+    // then the hand-off copy the opposite half starts from.
+    const bool roots = weights_.size() > 1;
+    bool loaded = use_ooc_ && pager && load_guess(psi_fwd ? "Gf" : "Gb", psi_bond, keep.psi);
+    if (!loaded && roots && use_ooc_ && pager)
+        loaded = load_guess(psi_fwd ? "Gb" : "Gf", psi_bond, keep.psi);
     std::vector<StateBlock>& gvec = warm(psi_fwd);
     if (!loaded && !gvec.empty())
         keep.psi = std::move(gvec[static_cast<std::size_t>(psi_bond)]);
+    if (!loaded && roots && keep.psi.empty() && !warm(!psi_fwd).empty())
+        keep.psi = warm(!psi_fwd)[static_cast<std::size_t>(psi_bond)];
     if (!use_ooc_) { // the warm starts for a later resume (out of core: on the pager)
         keep.guessF = std::move(guessF);
         keep.guessB = std::move(guessB);

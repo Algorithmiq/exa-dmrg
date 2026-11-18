@@ -150,10 +150,23 @@ void BondStep::half(const Mirror& m, int sweep, bool measuring, double lam) {
     measuring_ = measuring;
     lam_ = lam;
     sweep_dw_ = 0.0;
+    gap_ = std::numeric_limits<double>::infinity();
+    gap_bond_ = -1;
     pred_ = StateBlock();
     ops_.begin_half(); // the block chain starts fresh each half (the seed block is not GPU-grown)
     for (int b = m.first(); !m.done(b); b = m.next(b))
         bond(m, b);
+    // The root above the solved ones lies within kRootGapWarn of the highest: the averaged state
+    // depends on which of the two the solve keeps.
+    if (gap_ < kRootGapWarn && ctx_.comm.root())
+        std::fprintf(stderr,
+                     "[compop] warning: sweep %d %s: the root above the %d solved ones lies %.2e Ha above the "
+                     "highest at bond %d (near-degenerate at the cut)\n",
+                     sweep,
+                     m.fwd() ? "fwd" : "bwd",
+                     ops_.nroots(),
+                     gap_,
+                     gap_bond_);
     if (store_) {
         // The last grown block is a full block a following half never reads (it loads the blocks
         // before it); freeing it also avoids holding two of them across the turn. The next half's
@@ -221,6 +234,11 @@ void BondStep::bond(const Mirror& m, int b) {
         ops_.build(b, m.grow_dir(b), shape);
         const std::vector<double> eb = ops_.solve(b, psi);
         bond_e_ = weighted_sum(eb, ops_.weights());
+        if (eb.size() > 1 && std::isfinite(ops_.theta_next()) && eb.back() < 1e17
+            && ops_.theta_next() - eb.back() < gap_) {
+            gap_ = ops_.theta_next() - eb.back();
+            gap_bond_ = b;
+        }
         if (ctx_.cfg.debug && ctx_.comm.root())
             std::fprintf(stderr, "  [E] %c s=%d b=%d eb=%.10f\n", m.tag(), sweep_, b, bond_e_);
         run_.bond_energy(m, b, eb, psi);

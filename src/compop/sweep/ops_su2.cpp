@@ -667,19 +667,24 @@ void Su2Ops::build(int b, int grow_dir, BondShape& s) {
 }
 
 std::vector<double> Su2Ops::solve(int b, StateBlock& psi) {
-    if (nroots() > 1)
-        throw std::logic_error("run_dmrg: several roots need the block Davidson");
     fit_roots(psi, weights());
-    return {solve_root(b, psi.root(0))};
+    return solve_roots(b, psi);
 }
 
-double Su2Ops::solve_root(int /*b*/, DotBlockVec& psi) {
+std::vector<double> Su2Ops::solve_roots(int /*b*/, StateBlock& roots) {
     CProfScope _t("su2/solve");
     const SU2Heff& h = *cur_;
-    const DotBlockVec transported = std::move(psi);
-    psi = DotBlockVec();
-    if (dense_)
-        return ground(h, psi, dist_) + ecore_;
+    const int k = roots.nroots();
+    std::vector<DotBlockVec> transported(static_cast<std::size_t>(k));
+    for (int i = 0; i < k; ++i) {
+        transported[static_cast<std::size_t>(i)] = std::move(roots.root(i));
+        roots.root(i) = DotBlockVec();
+    }
+    if (dense_) {
+        if (k > 1)
+            throw std::logic_error("run_dmrg: the dense SU(2) test solve holds one root");
+        return {ground(h, roots.root(0), dist_) + ecore_};
+    }
     SU2Matvec mv(h, dist_);
     const DotBlockVec diag = mv.diagonal();
     if (ctx_.mem.bond_forecast() == &forecast_)
@@ -689,9 +694,13 @@ double Su2Ops::solve_root(int /*b*/, DotBlockVec& psi) {
                           forecast_,
                           nroots(),
                           nroots());
-    psi = transported.empty() ? canonical_psi_su2(h) : match_structure(transported, canonical_psi_su2(h));
-    if (psi.empty()) // the target sector is unreachable at this bond: the sentinel, no solve
-        return 1e18;
+    const DotBlockVec canonical = canonical_psi_su2(h);
+    for (int i = 0; i < k; ++i) {
+        const DotBlockVec& t = transported[static_cast<std::size_t>(i)];
+        roots.root(i) = t.empty() ? canonical : match_structure(t, canonical);
+    }
+    if (canonical.empty()) // the target sector is unreachable at this bond: the sentinel, no solve
+        return std::vector<double>(static_cast<std::size_t>(k), 1e18);
     // Above one rank the terms are distributed: each rank's application is a partial σ that is
     // summed (the device loop sums inside), and rank 0's converged state and energy are made
     // authoritative so every rank decimates and grows bit-identical blocks.
@@ -706,13 +715,17 @@ double Su2Ops::solve_root(int /*b*/, DotBlockVec& psi) {
     so.device_scope = "su2/solve/davidson";
     so.host_scope = "su2/solve/davidson-host";
     so.mem = gpu_ ? &ctx_.mem : nullptr;
-    const BondSolveResult solved = bond_solve(mv, diag, psi, dist_, so);
+    const BondSolveResult solved = bond_solve(mv, diag, roots, dist_, so);
     // a bond that does not grow keeps its matvec pool until the next bond's build
     if (ctx_.mem.bond_forecast() == &forecast_ && grow_dir_ == 0)
         for (MemTag t : {MemTag::OpPool, MemTag::MatvecWork, MemTag::FormWindow})
             forecast_.extend(t, MemPhase::Matvec, MemPhase::Predict);
     ctx_.prof.bond_iterations = solved.iterations;
-    return solved.energy + ecore_;
+    theta_next_ = solved.theta_next + ecore_;
+    std::vector<double> e = solved.energies;
+    for (double& x : e)
+        x += ecore_;
+    return e;
 }
 
 BlockC

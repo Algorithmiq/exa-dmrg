@@ -17,6 +17,10 @@
 
 namespace compop {
 
+// The distance (Ha) below which the Ritz value above the solved roots counts as near-degenerate
+// with the highest of them, a warning per half.
+inline constexpr double kRootGapWarn = 1e-4;
+
 // What a bond step reads of the run besides its context.
 struct BondStepConfig {
     int K = 0, max_bond = 0, n_sweeps = 0;
@@ -110,6 +114,10 @@ private:
     bool measuring_ = false;
     double lam_ = 0.0;
     double sweep_dw_ = 0.0;
+    // Several roots: the half's smallest distance from the highest root to the Ritz value above it,
+    // and its bond.
+    double gap_ = std::numeric_limits<double>::infinity();
+    int gap_bond_ = -1;
     StateBlock pred_; // White's prediction for the next bond
     StateBlock psi_;  // the bond's state without a warm-start store
     // The bond in progress: its decimation's discarded weight and its solve's state-averaged energy.

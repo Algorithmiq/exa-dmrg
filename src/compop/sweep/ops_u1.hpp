@@ -74,8 +74,9 @@ public:
 
 private:
     struct Impl;
-    // The lowest eigenpair of the built bond: psi in = the guess, out = the state.
-    double solve_root(int b, DotBlockVec& psi);
+    // The lowest eigenpairs of the built bond, one per root of psi (fit to the run's weights): psi in
+    // = the guesses, out = the roots; their energies with the core energy.
+    std::vector<double> solve_roots(int b, StateBlock& psi);
     RenormBlock& ensure_l(int i);
     RenormBlock& ensure_r(int i);
     // The shape of bond b with its blocks Lb and Rb, without the dot-extended bases.

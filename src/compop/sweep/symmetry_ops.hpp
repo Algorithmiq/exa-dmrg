@@ -1,6 +1,7 @@
 // The work of one bond that depends on the symmetry of the run's labels. Private to src/compop.
 #pragma once
 
+#include <limits>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -46,6 +47,8 @@ public:
     // The lowest eigenpairs of the built bond, one per root: psi in = the guesses, out = the roots
     // with the run's weights; the energies include the core energy.
     virtual std::vector<double> solve(int b, StateBlock& psi) = 0;
+    // The last solve's Ritz value above its roots, with the core energy (several roots; NaN: none).
+    double theta_next() const { return theta_next_; }
     // Releases what the build holds once the solve's results are taken.
     virtual void release() = 0;
     // The isometry of side sys of bond b, at most M states, from the weighted density of the roots
@@ -91,6 +94,9 @@ public:
     virtual double guess_energy(int /*b*/, bool /*fwd*/, const DotBlockVec& /*g*/) {
         throw std::logic_error("run_dmrg: no guess energy in the sweep of this symmetry");
     }
+
+protected:
+    double theta_next_ = std::numeric_limits<double>::quiet_NaN();
 
 private:
     const SymmetryRules& rules_;

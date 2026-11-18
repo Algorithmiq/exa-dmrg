@@ -49,9 +49,9 @@ void noise_channels(const RenormBlock& X, const Distribution& dist, NoiseSource&
 // that is an (almost) exact excited eigenvector of the bond's H_eff has a residual near zero, and
 // the Davidson accepts it without ever expanding toward the lower root; no density-side noise can
 // fix a solve that never moves. Every element of the guess's blocks gets a deterministic offset
-// (splitmix64 over the bond and `seed`, identical on every rank) scaled to lam of the norm, so the
+// (splitmix64 over the bond, `seed` and `root`, identical on every rank) scaled to lam of the norm, so the
 // residual is nonzero and the subspace expands. Conserves (N, 2Sz), not the total spin. A no-op
 // unless lam > 0 and norm > 1e-8.
-void noise_jitter(DotBlockVec& psi, double lam, double norm, int bond, int seed);
+void noise_jitter(DotBlockVec& psi, double lam, double norm, int bond, int seed, int root = 0);
 
 } // namespace compop

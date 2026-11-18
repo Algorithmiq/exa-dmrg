@@ -169,8 +169,11 @@ void U1Ops::forecast_bond(int b, int /*grow_dir*/, bool fwd) {
                 add_block(store_.shape('R', i), 'R', i);
             }
         }
-        forecast_host(
-            ctx_.mem.host_base(), blocks, estimate_psi_doubles(L, R, SZ(n_elec_, two_sz_)), forecast_, nroots());
+        forecast_host(ctx_.mem.host_base(),
+                      blocks,
+                      estimate_psi_doubles(L, R, SZ(n_elec_, two_sz_)),
+                      forecast_,
+                      nroots());
     }
     if (!use_gpu_ || frozen_)
         return;
@@ -680,14 +683,12 @@ void U1Ops::build(int b, int grow_dir, BondShape& s) {
 // COMPOP_RSS_TRACE: per-bond host-residency attribution — VmRSS plus the ψ-sized object footprints
 // at each stage of the solve (rank 0).
 std::vector<double> U1Ops::solve(int b, StateBlock& psi) {
-    if (nroots() > 1)
-        throw std::logic_error("run_dmrg: several roots need the block Davidson");
     fit_roots(psi, weights());
-    return {solve_root(b, psi.root(0))};
+    return solve_roots(b, psi);
 }
 
-double U1Ops::solve_root(int b, DotBlockVec& psi) {
-    double e = 0.0;
+std::vector<double> U1Ops::solve_roots(int b, StateBlock& roots) {
+    std::vector<double> e;
     {
         U1Matvec& plan = built_->plan;
         const double tm0 = prof_ ? steady_now() : 0;
@@ -699,7 +700,12 @@ double U1Ops::solve_root(int b, DotBlockVec& psi) {
         char hb[96];
         if (rss_trace) {
             heap_line(hb, sizeof hb);
-            std::fprintf(stderr, "[rss] b=%d entry rss=%.0fMB psi=%.0fMB %s\n", b, rss_vmrss_mb(), rmb(psi), hb);
+            std::fprintf(stderr,
+                         "[rss] b=%d entry rss=%.0fMB psi=%.0fMB %s\n",
+                         b,
+                         rss_vmrss_mb(),
+                         sb_doubles(roots) * 8.0 / 1048576.0,
+                         hb);
         }
         rss_phase_push("davidson"); // diagonal + Krylov solve (the device plan build lands inside)
         DotBlockVec dvDiag = plan.diagonal();
@@ -714,20 +720,29 @@ double U1Ops::solve_root(int b, DotBlockVec& psi) {
         // block structure is rank-uniform already, so canonicalizing the guess needs no completion.
         if (rss_trace)
             std::fprintf(stderr, "[rss] b=%d diag  rss=%.0fMB diag=%.0fMB\n", b, rss_vmrss_mb(), rmb(dvDiag));
-        // Canonicalize the guess to THIS bond's block structure (dim-checked): a stale cross-sweep
+        // Canonicalize each guess to THIS bond's block structure (dim-checked): a stale cross-sweep
         // guess lives in a different basis and must be dropped, not mis-shaped.
-        const double seed_n0 = opts_.cfg.debug ? norm(psi) : 0.0;
-        psi = match_structure(psi, dvDiag);
-        // A guess that match_structure ANNIHILATED (only roundoff debris survived) must not seed the
-        // Davidson: zero it, and both Davidson paths re-seed deterministically. A genuine
-        // transported guess has norm ≈ 1 and never trips this.
-        const double seed_n1 = norm(psi);
-        if (seed_n1 > 0.0 && seed_n1 < 1e-8)
-            scal(psi, 0.0);
-        if (opts_.cfg.debug && ctx_.comm.root() && seed_n0 > 1e-8 && seed_n1 < 0.5 * seed_n0)
-            std::fprintf(stderr, "  [SEED-DROP] b=%d guess norm %.3e -> %.3e (stale layout)\n", b, seed_n0, seed_n1);
-        // Perturbative guess jitter (noise.hpp); cfg.noise_jitter = 0 leaves the guess alone.
-        noise_jitter(psi, opts_.cfg.noise_jitter != 0 ? noise_lam_ : 0.0, seed_n1, b, noise_seed_);
+        for (int i = 0; i < roots.nroots(); ++i) {
+            DotBlockVec& psi = roots.root(i);
+            const double seed_n0 = opts_.cfg.debug ? norm(psi) : 0.0;
+            psi = match_structure(psi, dvDiag);
+            // A guess that match_structure ANNIHILATED (only roundoff debris survived) must not seed
+            // the Davidson: zero it, and both Davidson paths re-seed deterministically. A genuine
+            // transported guess has norm ≈ 1 and never trips this.
+            const double seed_n1 = norm(psi);
+            if (seed_n1 > 0.0 && seed_n1 < 1e-8)
+                scal(psi, 0.0);
+            if (opts_.cfg.debug && ctx_.comm.root() && seed_n0 > 1e-8 && seed_n1 < 0.5 * seed_n0)
+                std::fprintf(stderr,
+                             "  [SEED-DROP] b=%d root %d guess norm %.3e -> %.3e (stale layout)\n",
+                             b,
+                             i,
+                             seed_n0,
+                             seed_n1);
+            // Perturbative guess jitter (noise.hpp), its own stream per root; cfg.noise_jitter = 0
+            // leaves the guess alone.
+            noise_jitter(psi, opts_.cfg.noise_jitter != 0 ? noise_lam_ : 0.0, seed_n1, b, noise_seed_, i);
+        }
         // The device Davidson on the device path, else the host loop. Under MPI the device-vs-host
         // decision is COLLECTIVE, so every rank takes part in the vote — including host runs. With
         // A/B stubs in play the host matvec would read stub bytes as operator values; the offload
@@ -740,8 +755,9 @@ double U1Ops::solve_root(int b, DotBlockVec& psi) {
                               "COMPOP_AB_OFFLOAD=0 or free more VRAM";
         so.trace = opts_.cfg.debug && b == 0;
         so.mem = use_gpu_ ? &ctx_.mem : nullptr;
-        const BondSolveResult solved = bond_solve(plan, dvDiag, psi, dist_, so);
-        e = solved.energy;
+        const BondSolveResult solved = bond_solve(plan, dvDiag, roots, dist_, so);
+        e = solved.energies;
+        theta_next_ = solved.theta_next + ecore_;
         // a bond that does not grow keeps its matvec pool until the next bond's build
         if (use_gpu_ && grow_dir_ == 0)
             for (MemTag t : {MemTag::OpPool, MemTag::MatvecWork, MemTag::FormWindow})
@@ -758,7 +774,7 @@ double U1Ops::solve_root(int b, DotBlockVec& psi) {
                          "[rss] b=%d dav   rss=%.0fMB psi=%.0fMB diag=%.0fMB %s\n",
                          b,
                          rss_vmrss_mb(),
-                         rmb(psi),
+                         sb_doubles(roots) * 8.0 / 1048576.0,
                          rmb(dvDiag),
                          hb);
         }
@@ -767,7 +783,9 @@ double U1Ops::solve_root(int b, DotBlockVec& psi) {
         compop_park_stash_set(nullptr);
     }
     built_.reset();
-    return e + ecore_;
+    for (double& x : e)
+        x += ecore_;
+    return e;
 }
 
 // The resident comp A/B+P/Q die with the solve; shells whose device data is gone are cleared so a

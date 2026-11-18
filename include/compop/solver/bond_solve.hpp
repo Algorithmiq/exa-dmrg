@@ -1,8 +1,11 @@
 #pragma once
 
+#include <limits>
 #include <string>
+#include <vector>
 
 #include "compop/core/blockvec.hpp"
+#include "compop/core/state_block.hpp"
 #include "compop/dist/distribution.hpp"
 
 // The solve of one bond's eigenproblem for both symmetries: the device-or-host decision every rank
@@ -37,6 +40,11 @@ struct BondSolveResult {
     double energy = 0.0;
     bool device = false; // the device Davidson solved the bond
     int iterations = 0;
+    // Several roots: every root's energy and residual norm in energy order, the Ritz value above
+    // them (NaN: none), and the columns one apply took.
+    std::vector<double> energies, residuals;
+    double theta_next = std::numeric_limits<double>::quiet_NaN();
+    int kcap = 1;
 };
 
 // The lowest eigenpair of the bond Hamiltonian behind mv. psi: the guess on the canonical structure
@@ -54,6 +62,18 @@ struct BondSolveResult {
 BondSolveResult bond_solve(Matvec& mv,
                            const DotBlockVec& diag,
                            DotBlockVec& psi,
+                           const Distribution& dist,
+                           const BondSolveOptions& o);
+// The k lowest eigenpairs, k = psi.nroots() (one root: the solve above): psi's roots in are the
+// guesses (an empty root starts cold), out the roots in energy order; energy is the lowest. The
+// matvec's plan serves k roots and one apply takes kcap of them: with `mem` the second agreement
+// decides kcap (the most that fit next to the minimum subspace of k roots), an executor that does
+// not fit is built tight and then with one column, and the ranks agree on the least kcap. The
+// device Davidson falls back to the host one as for one root; the authority's energies (and with
+// bcast_psi its roots) become everyone's.
+BondSolveResult bond_solve(Matvec& mv,
+                           const DotBlockVec& diag,
+                           StateBlock& psi,
                            const Distribution& dist,
                            const BondSolveOptions& o);
 

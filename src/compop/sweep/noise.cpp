@@ -104,11 +104,11 @@ void noise_channels(const RenormBlock& X, const Distribution& dist, NoiseSource&
         ns.ops.push_back(&X.H);
 }
 
-void noise_jitter(DotBlockVec& psi, double lam, double norm, int bond, int seed) {
+void noise_jitter(DotBlockVec& psi, double lam, double norm, int bond, int seed, int root) {
     if (!(lam > 0.0 && norm > 1e-8))
         return;
-    std::uint64_t h =
-        0x9e3779b97f4a7c15ULL ^ (static_cast<std::uint64_t>(bond) << 20) ^ (static_cast<std::uint64_t>(seed) << 40);
+    std::uint64_t h = 0x9e3779b97f4a7c15ULL ^ (static_cast<std::uint64_t>(bond) << 20)
+                      ^ (static_cast<std::uint64_t>(seed) << 40) ^ (static_cast<std::uint64_t>(root) << 58);
     std::size_t nel = 0;
     for (int cc = 0; cc < n_dot_pairs(); ++cc)
         for (const BlockVec::Blk& blk : psi.blk[cc].blocks)
