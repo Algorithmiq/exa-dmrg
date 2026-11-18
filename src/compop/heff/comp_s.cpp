@@ -14,7 +14,6 @@
 #include <memory>
 #include <set>
 #include <stdexcept>
-#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -907,24 +906,6 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RenormBlock& X,
                 for (const auto& o : kv.second)
                     n_thin += static_cast<long>(o.second.es.size());
                 continue;
-            }
-            if (compop_resid_check_on()) { // do the operators' device addresses order them as their ids do
-                const OpId* prev = nullptr;
-                bool reordered = false;
-                for (const auto& o : kv.second) {
-                    const OpId& id = o.second.src->id.get();
-                    if (prev && !reordered)
-                        reordered = std::tie(prev->blk.gen,
-                                             prev->fam,
-                                             prev->view,
-                                             prev->key[0],
-                                             prev->key[1],
-                                             prev->key[2],
-                                             prev->key[3])
-                                    > std::tie(id.blk.gen, id.fam, id.view, id.key[0], id.key[1], id.key[2], id.key[3]);
-                    prev = &id;
-                }
-                compop_resid_check_order(reordered);
             }
             SgBucket b;
             b.did = kv.first[0];

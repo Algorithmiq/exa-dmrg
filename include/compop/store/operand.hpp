@@ -17,10 +17,11 @@ struct BlockSparseOp;
 // the fallback: the executor copies the host buffer.
 enum class OperandSite : signed char { Upload, Formed, CdRegion, CdStream, BondCtx, AbRegion };
 
-// One operand block as the executors name it: the host buffer (the residency key), the elements
+// One operand block as the executors name it: the host buffer (what an upload copies), the elements
 // of the full block and whether the host buffer is a stub that holds only the diagonal (a stub of
 // a distributed or offloaded operator, or a comp shell whose values are formed on the device). id
-// names the block (anonymous for a derived source); a row slice starts off elements into it.
+// names the block (the residency key; anonymous for a derived source, which no registry holds); a
+// row slice starts off elements into it.
 struct OperandHandle {
     const double* host = nullptr;
     long size = 0;
@@ -72,9 +73,6 @@ private:
 
 // Whether h is a key of the A/B region, whatever else holds it.
 bool operand_in_ab_region(const OperandHandle& h);
-
-// Whether the registries resolve h by its id (else by its host buffer).
-bool resolves_by_id(const OperandHandle& h);
 
 // The cre/des region's fate for a bond's solve: released before the matvec's U/V allocation (its
 // operands then get d_op copies) or kept and read in place.

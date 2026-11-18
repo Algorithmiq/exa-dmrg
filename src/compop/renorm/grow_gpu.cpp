@@ -55,6 +55,20 @@ namespace {
 // debug-only tally printed per grow; answers how much of fap_exec each family carries.
 double g_fap_family_flops[7] = {0, 0, 0, 0, 0, 0, 0};
 
+// Block j of isometry slice b as an operand: the slice's id, else the one the truncation's identity
+// gives it (a copied isometry keeps its BlockC id, not its slices'), else a call-local one.
+OperandHandle iso_handle(const BlockC& C, int b, int j) {
+    const BlockSparseOp& sl = C.slice[static_cast<std::size_t>(b)];
+    OperandHandle h = operand_handle(sl, j);
+    if (!h.id.named()) {
+        const BlockId id = C.id.gen != 0 ? C.id : local_block_id(C.sysSide ? 'L' : 'R', -1);
+        h.id = make_operand_id(make_op_id(id, Fam::Iso, kViewPlain, b),
+                               sl.bra[static_cast<std::size_t>(j)],
+                               sl.ket[static_cast<std::size_t>(j)]);
+    }
+    return h;
+}
+
 std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
     const std::vector<SContrib>& recipe,
     const std::vector<DenseMatrix>& dots,
@@ -356,8 +370,11 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
                 add(*c.src, x);
         }
         for (int b = 0; b < n_dot_states(); ++b)
-            for (int j = 0; j < C.slice[b].nblocks(); ++j)
-                add(C.slice[b], j);
+            for (int j = 0; j < C.slice[b].nblocks(); ++j) {
+                const OperandHandle h = iso_handle(C, b, j);
+                if (seen.emplace(h.host, 0).second)
+                    cb.push_back(h);
+            }
         ctx.add(cb);
     }
 
@@ -581,7 +598,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
                             g.a_pool = 1;
                             g.a_idx = fres; // FORMED fac block (res pool, local)
                             g.b_pool = 0;
-                            g.b_idx = add_op_ptr(operand_handle(Cb, j)); // C.slice block (op pool, local)
+                            g.b_idx = add_op_ptr(iso_handle(C, b, j)); // C.slice block (op pool, local)
                             g.c_idx = ridx;
                             g.beta = o == 0 ? 0.0 : 1.0;
                             g.color = o;
@@ -683,7 +700,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
                                 g.k = Ca.blk[ip].rows();
                                 g.n = Pcols;
                                 g.a_pool = 0;
-                                g.a_idx = add_op_ptr(operand_handle(Ca, ip)); // C.slice block (op pool, local)
+                                g.a_idx = add_op_ptr(iso_handle(C, a, ip)); // C.slice block (op pool, local)
                                 g.b_pool = 1;
                                 g.b_idx = p1res; // P1 block (res pool, local)
                                 g.c_idx = mres;

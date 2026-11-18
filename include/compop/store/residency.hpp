@@ -12,24 +12,10 @@
 
 namespace compop {
 
-// Where the keys of host buffers that die or leave their operator are purged from the registries.
-enum class PurgeSite : signed char {
-    StubForeign,     // bs_to_stub: a foreign operator drops its values
-    HostHydrate,     // a host cre/des window replaces its stubs
-    SpillAb,         // the A/B spill moves the payloads out of the block
-    LoadAb,          // the A/B spill read-back replaces the stubs
-    FreeL,           // out of core: an L block leaves memory
-    FreeR,           // out of core: an R block leaves memory
-    SweepOverwrite,  // the sweep's grow overwrites the previous sweep's block
-    WarmupOverwrite, // the warm-up overwrites a trial block
-};
-constexpr int kPurgeSites = 8;
-const char* purge_site_name(PurgeSite s);
-
 // Per-bond device-resident operator context (paper Fig. 1c): the bond's stored qop blocks
 // uploaded ONCE to a resident device buffer, then SHARED by the matvec and the grow (one upload/bond
-// instead of each re-uploading). add() bulk-copies the distinct blocks (a named block deduplicated
-// by its operand id, an anonymous one by its host buffer) and records where each lands;
+// instead of each re-uploading). add() bulk-copies the distinct blocks (deduplicated by operand id)
+// and records where each lands;
 // gpu_resident_batched_gemm(..., ctx) references a ctx block instead of re-uploading it (blocks not in
 // the ctx — e.g. derived/transformed ones — still upload to the op pool).
 // reset() starts a new bond (the device buffer is pooled/reused). Non-copyable. No-op without CUDA.
@@ -40,12 +26,11 @@ public:
     GpuBondCtx(const GpuBondCtx&) = delete;
     GpuBondCtx& operator=(const GpuBondCtx&) = delete;
     void reset();
-    // Register blocks for upload, keyed by their host buffer and their id.
+    // Register blocks for upload under their ids (a block without an id throws).
     void add(const std::vector<OperandHandle>& blocks);
-    void add(const std::vector<const double*>& blocks, const std::vector<int>& sizes); // anonymous blocks
     void ensure_uploaded() const; // force the lazy bulk H2D now (so it is timed as transfer, not host-prep)
     // The device address of a block resident here, in the parent chain or a region (else nullptr),
-    // and whether that slot holds it TRANSPOSED (register_resident).
+    // and whether that slot holds it TRANSPOSED (the adjoint view, register_resident).
     const double* device(const OperandHandle& h, bool* transposed = nullptr) const;
     bool has(const OperandHandle& h) const; // resident here or in the parent chain (no finalize/upload)
     double* resident_base() const;          // raw device buffer (alloc_resident target; keep_dev for the executor)
@@ -54,20 +39,16 @@ public:
     // Device-RESIDENT stash mode (no host concat/H2D): instead of uploading host blocks, the ctx
     // owns a device buffer that a producer fills IN PLACE (e.g. the grow's fap executor D2D-accumulates the
     // just-formed A,B outputs into it). alloc_resident sizes+zeros the buffer; stash_buffer() hands it to the
-    // producer; register_resident maps a host block ptr → its offset (doubles) so device() resolves it. This
+    // producer; register_resident maps a block id → its offset (doubles) so device() resolves it. This
     // keeps the formed A,B on the GPU for the complementary P,Q forming instead of the GPU→host→GPU round-trip.
     void alloc_resident(std::size_t doubles);
     double* stash_buffer();
-    // transposed: the device copy holds the TRANSPOSE of the named host block. The hydrated
-    // cre/des region registers each des key on its cre slot (des = creᵀ, the grow's own
-    // invariant), which removes half of that per-bond ~4·K·M² region — the largest device
-    // allocation that does NOT shrink with the rank count. Consumers resolve stored operators
+    // adjoint: the slot also serves the adjoint view of its operator, transposed. The hydrated
+    // cre/des region holds cre only and resolves each des key to its cre slot (des = creᵀ, the
+    // grow's own invariant), which removes half of that per-bond ~4·K·M² region — the largest
+    // device allocation that does NOT shrink with the rank count. Consumers resolve stored operators
     // through one point per executor and XOR their per-operand transpose flag there.
-    void register_resident(const double* host,
-                           const OperandId& id,
-                           std::size_t offset_doubles,
-                           bool transposed = false);
-    void register_resident(const double* host, std::size_t offset_doubles, bool transposed = false); // anonymous
+    void register_resident(const OperandId& id, std::size_t offset_doubles, bool adjoint = false);
 
     // Cross-bond chaining: chain a PARENT ctx = the predecessor block's resident stash. add()
     // then skips blocks already resident in the parent (no re-upload) and device() falls back to it, so the
@@ -81,8 +62,6 @@ public:
     // The frozen-side A/B region â see compop_ab_ctx_set. Same static-fallback mechanics as set_cd.
     static void set_ab(GpuBondCtx* ctx);
     static const double* ab_lookup(const OperandHandle& h, bool* transposed = nullptr); // see compop_ab_lookup
-    // Scrub dying host keys from EVERY live ctx registry (see compop_gpu_purge_host_keys).
-    static void purge_host_keys(const std::vector<const double*>& keys, PurgeSite site);
     bool empty() const;
     void release_buffer(); // free the device stash entirely (VRAM back to the pool for the matvec's U/V)
     // Park the device buffer in host memory (its device memory freed, its registry kept) and bring it
@@ -104,7 +83,7 @@ private:
 // Distributed cre/des device region: the per-bond LAST-RESORT resolution context — every
 // GpuBondCtx chain falls through to it, so the region needs no per-call-site wiring. Set once by
 // the sweep driver (nullptr clears). The region itself is an ordinary GpuBondCtx filled via
-// alloc_resident + gpu_region_h2d + a region all-reduce and keyed by the STUB block pointers
+// alloc_resident + gpu_region_h2d + a region all-reduce and keyed by the cre block ids
 // (register_resident); a des key resolves as the transpose of its cre slot.
 void compop_cd_ctx_set(GpuBondCtx* ctx); // implemented as GpuBondCtx::set_cd (friend access)
 
@@ -157,20 +136,5 @@ GpuBondCtx* compop_park_stash_get();
 // for the solve (backend/device.hpp compop_park_fits).
 void compop_park_plan(bool park);
 bool compop_park_planned();
-
-// Scrub host keys from every live ctx registry (resolution maps and pending uploads); a scrubbed
-// key's id moves to the registry's ghost set, tagged with the site. A named block resolves by its
-// id, so a buffer that dies or leaves its operator (a freed block, a stub, a hydration, the A/B
-// spill) needs no scrub: a later buffer at its address is another operator or anonymous.
-void compop_gpu_purge_host_keys(const std::vector<const double*>& keys, PurgeSite site);
-
-// COMPOP_RESID_CHECK: lookups resolve by pointer and by id and compare the two (1: a mismatch aborts,
-// 2: it is counted); each rank reports the counts at exit. flat: one lookup outside the contexts
-// (the streamed cre/des layout), its slot by pointer and by id (-1: none) and whether the pointer's
-// slot is a named one.
-bool compop_resid_check_on();
-void compop_resid_check_flat(const OperandHandle& h, long ptr_slot, long id_slot, bool ptr_named);
-// One stacked comp-S GEMM: whether its columns, in device-address order, are out of id order.
-void compop_resid_check_order(bool reordered);
 
 } // namespace compop

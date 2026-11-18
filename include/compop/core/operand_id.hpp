@@ -62,6 +62,10 @@ inline bool operator!=(const BlockId& a, const BlockId& b) {
 
 // A new block identity: the next generation of the process.
 BlockId issue_block_id(char side, int site);
+// The generation of a source that lives within one call only (a wavefunction view, an isometry
+// read back from disk): its ids name blocks for that call's registries and never meet a block.
+constexpr std::uint32_t kLocalGen = 0xFFFFFFFFu;
+BlockId local_block_id(char side, int site);
 // The last generation issued (0 before the first).
 std::uint32_t last_block_gen();
 

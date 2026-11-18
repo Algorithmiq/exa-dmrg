@@ -12,28 +12,6 @@
 
 namespace compop {
 
-const char* purge_site_name(PurgeSite s) {
-    switch (s) {
-        case PurgeSite::StubForeign:
-            return "bs_to_stub";
-        case PurgeSite::HostHydrate:
-            return "host_hydrate";
-        case PurgeSite::SpillAb:
-            return "spill_ab";
-        case PurgeSite::LoadAb:
-            return "load_ab";
-        case PurgeSite::FreeL:
-            return "free_l";
-        case PurgeSite::FreeR:
-            return "free_r";
-        case PurgeSite::SweepOverwrite:
-            return "sweep_overwrite";
-        case PurgeSite::WarmupOverwrite:
-            return "warmup_overwrite";
-    }
-    return "?";
-}
-
 OperandHandle operand_handle(const BlockSparseOp& op, int x) {
     return {op.blk[static_cast<std::size_t>(x)].data().data(),
             static_cast<long>(op.brows(x)) * op.bcols(x),
@@ -89,10 +67,6 @@ OperandLoc OperandResolver::resolve(const OperandHandle& h, bool formed, bool bi
 
 bool operand_in_ab_region(const OperandHandle& h) {
     return compop_ab_lookup(h) != nullptr;
-}
-
-bool resolves_by_id(const OperandHandle& h) {
-    return h.id.named();
 }
 
 CdRegionFate cd_region_fate() {

@@ -58,10 +58,18 @@ const char* fam_name(Fam f) {
 
 BlockId issue_block_id(char side, int site) {
     const std::uint32_t g = g_block_gen.fetch_add(1) + 1;
-    if (g == 0)
+    if (g == 0 || g == kLocalGen)
         throw std::runtime_error("issue_block_id: the block generation counter overflowed");
     BlockId b;
     b.gen = g;
+    b.site = key16(site);
+    b.side = side;
+    return b;
+}
+
+BlockId local_block_id(char side, int site) {
+    BlockId b;
+    b.gen = kLocalGen;
     b.site = key16(site);
     b.side = side;
     return b;

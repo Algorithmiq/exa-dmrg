@@ -93,19 +93,22 @@ double gpu_diff(int K,
 
     // A ctx holding ALL operand blocks → GpuExecutor REFERENCES them (uploads nothing to d_op) — must
     // reproduce the upload path (same device bytes). Validates the device-resident-operator path.
+    // The derived operands (formed for this bond) have no id of their own; they get one for the test.
+    MatvecPlan nplan = plan;
+    for (std::size_t i = 0; i < nplan.ops.size(); ++i)
+        if (!nplan.ops[i].id.named())
+            nplan.ops[i].id = make_operand_id(make_op_id(local_block_id('T', -1),
+                                                         Fam::H,
+                                                         kViewPlain,
+                                                         static_cast<int>(i / 30000),
+                                                         static_cast<int>(i % 30000)),
+                                              0,
+                                              0);
     GpuBondCtx ctx;
-    {
-        std::vector<const double*> cb;
-        std::vector<int> cs;
-        for (const OperandHandle& o : plan.ops) {
-            cb.push_back(o.host);
-            cs.push_back(static_cast<int>(o.size));
-        }
-        ctx.add(cb, cs);
-        ctx.ensure_uploaded();
-    }
-    std::vector<double> psig2(plan.total_sig, 0.0);
-    GpuExecutor gfb_ctx(plan, &ctx);
+    ctx.add(nplan.ops);
+    ctx.ensure_uploaded();
+    std::vector<double> psig2(nplan.total_sig, 0.0);
+    GpuExecutor gfb_ctx(nplan, &ctx);
     gfb_ctx.apply_host(ppsi.data(), psig2.data());
     const double d_ctx = maxdiff(plan.psi.unpack(psig2).to_dense(4 * fb.ML, 4 * fb.MR), ref);
 

@@ -7,6 +7,7 @@
 
 #include "compop/core/blockvec.hpp"
 #include "compop/core/matrix.hpp"
+#include "compop/core/operand_id.hpp"
 #include "compop/measure/element.hpp"
 #include "operator_source.hpp"
 
@@ -63,6 +64,7 @@ struct BondView {
     struct Blk {
         int s, c;
         const double* m;
+        OperandId id; // the wavefunction block (dot pair, shared and contracted sector)
     };
     std::array<std::vector<Blk>, 16> blk; // per dot combination c1*4+c2
     int slen(int i) const { return (*ssec)[static_cast<std::size_t>(i)].len; }

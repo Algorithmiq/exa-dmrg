@@ -85,7 +85,6 @@ const char* const kOtherEnv[] = {
     "COMPOP_SCRATCH",
     "COMPOP_COLL_TRACE",
     "COMPOP_PLAN_HASH",
-    "COMPOP_RESID_CHECK",
     "COMPOP_MEM_REPORT",
     "COMPOP_MEM_DEVICE_BYTES",
     "COMPOP_MEM_HOST_BYTES",

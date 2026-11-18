@@ -1,12 +1,13 @@
 // Residency by operand id: a block registered under its id is found through any handle that names
 // it (a copy of the operator, a stub of it) and its slot is read back with the right orientation; an
-// anonymous handle never reaches a named block, also not at a recycled address (a decoy); a row
-// slice resolves into its block's slot; a purged id is gone from every registry; the process-wide
-// regions resolve at the chain's tail. Skips without a CUDA device.
+// anonymous handle never reaches a named block, also not at its address (a decoy); a row slice
+// resolves into its block's slot; a cre slot serves its des transposed in a region at the chain's
+// tail; a block without an id cannot be registered. Skips without a CUDA device.
 //
 // Usage: test_operand_residency   (no args)
 
 #include <cstdio>
+#include <stdexcept>
 #include <vector>
 
 #include "compop/backend/gpu_runtime.hpp" // gpu_available
@@ -76,9 +77,15 @@ int main() {
     CHECK(ctx.device(slice) == da + 4);
     CHECK(back(ctx.device(slice), 8)[0] == 5.0);
 
-    // --- a purge takes the id away from every registry ------------------------------------------
-    compop_gpu_purge_host_keys({a.blk[0].data().data()}, PurgeSite::FreeL);
-    CHECK(ctx.device(ha) == nullptr && ctx.device(operand_handle(copy, 0)) == nullptr);
+    // --- a block without an id is in no registry -------------------------------------------------
+    bool refused = false;
+    try {
+        ctx.add(std::vector<OperandHandle>{decoy});
+    }
+    catch (const std::logic_error&) {
+        refused = true;
+    }
+    CHECK(refused);
 
     // --- a producer-filled slot, the des key on its cre slot transposed -------------------------
     BlockSparseOp cre = block(2, 3, 10.0);
@@ -88,8 +95,7 @@ int main() {
     GpuBondCtx cd;
     cd.alloc_resident(6);
     gpu_region_h2d(cd.stash_buffer(), 0, cre.blk[0].data().data(), 6);
-    cd.register_resident(cre.blk[0].data().data(), operand_id(cre, 0), 0);
-    cd.register_resident(des.blk[0].data().data(), operand_id(des, 0), 0, /*transposed=*/true);
+    cd.register_resident(operand_id(cre, 0), 0, /*adjoint=*/true);
     // through the chain's tail: an empty context with the region installed
     compop_cd_ctx_set(&cd);
     GpuBondCtx head;

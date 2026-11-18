@@ -687,10 +687,10 @@ namespace {
 // des half is derived from it), so the region sum runs over the prefix and half the wire disappears.
 // The two passes walk the blocks in one identical order.
 struct CdSlot {
-    const double* host;
     std::size_t off, n;
     bool is_des;
     OperandId id;
+    bool adj = false; // a cre slot whose des is registered on it
 };
 struct CdFill {
     const double* host;
@@ -725,13 +725,13 @@ CdLayout cd_layout(const RenormBlock* A, const RenormBlock* B) {
                         if (!n)
                             continue;
                         if (!des_pass) {
-                            reg.push_back({cre.blk[x].data().data(), tot, n, false, operand_id(cre, x)});
+                            reg.push_back({tot, n, false, operand_id(cre, x)});
                             if (owned)
                                 fills.push_back({cre.blk[x].data().data(), tot, n});
                             tot += n;
                         }
                         else if (des && x < des->nblocks())
-                            reg.push_back({des->blk[x].data().data(), 0, n, true, operand_id(*des, x)});
+                            reg.push_back({0, n, true, operand_id(*des, x)});
                     }
                 }
         }
@@ -741,18 +741,19 @@ CdLayout cd_layout(const RenormBlock* A, const RenormBlock* B) {
     walk(/*des_pass=*/true);
     // Pair each des entry with its cre slot: both passes emitted one entry per non-empty block in
     // the same order, so the k-th des entry belongs to the k-th cre slot.
-    std::vector<std::size_t> cre_off;
-    cre_off.reserve(reg.size());
-    for (const CdSlot& sl : reg)
-        if (!sl.is_des)
-            cre_off.push_back(sl.off);
+    std::vector<std::size_t> cre_at;
+    cre_at.reserve(reg.size());
+    for (std::size_t i = 0; i < reg.size(); ++i)
+        if (!reg[i].is_des)
+            cre_at.push_back(i);
     std::size_t k = 0;
     for (CdSlot& sl : reg) {
         if (!sl.is_des)
             continue;
-        if (k >= cre_off.size())
+        if (k >= cre_at.size())
             throw std::runtime_error("compop_hydrate_cd_device: cre/des slot walks disagree");
-        sl.off = cre_off[k++];
+        sl.off = reg[cre_at[k]].off;
+        reg[cre_at[k++]].adj = true;
     }
     return lay;
 }
@@ -880,7 +881,8 @@ void compop_hydrate_cd_device(const RenormBlock* A, const RenormBlock* B, GpuBon
     if (cd_prof && compop_mpi().rank == 0)
         std::fprintf(stderr, "    [cd] fill %zu slots / %.2f MB\n", fills.size(), fill_n * 8 / 1048576.0);
     for (const CdSlot& sl : reg)
-        cd.register_resident(sl.host, sl.id, sl.off, /*transposed=*/sl.is_des);
+        if (!sl.is_des)
+            cd.register_resident(sl.id, sl.off, sl.adj);
     if (compop_cfg().debug) { // region self-check: owner slots must round-trip exactly
         int bad = 0, checked = 0;
         std::vector<double> back;
@@ -924,26 +926,17 @@ struct CdStream {
     bool active = false; // the layout is kept and the bond's matvec streams it
     bool served = false; // the stream ran for this bond: the grow reads the need region
     CdLayout lay;
-    std::unordered_map<const double*, std::size_t> slot_of;               // key → index into lay.reg
-    std::unordered_map<OperandId, std::size_t, OperandIdHash> slot_of_id; // the same by id
-    std::vector<std::size_t> need;                                        // indices into lay.reg (cre and des keys)
+    std::unordered_map<OperandId, std::size_t, OperandIdHash> slot_of; // key → index into lay.reg
+    std::vector<std::size_t> need;                                     // indices into lay.reg (cre and des keys)
 };
 CdStream g_cds;
 
-// The layout slot of h (-1: none), by the key the registries resolve by.
+// The layout slot of h (-1: none; a row slice and an anonymous handle have none).
 long cds_slot(const OperandHandle& h) {
-    const auto ip = g_cds.slot_of.find(h.host);
-    const long ps = ip == g_cds.slot_of.end() ? -1 : static_cast<long>(ip->second);
-    long is = -1;
-    if (h.id.named() && h.off == 0) {
-        const auto ii = g_cds.slot_of_id.find(h.id);
-        is = ii == g_cds.slot_of_id.end() ? -1 : static_cast<long>(ii->second);
-    }
-    const bool ptr_named = ps >= 0 && g_cds.lay.reg[static_cast<std::size_t>(ps)].id.named();
-    compop_resid_check_flat(h, ps, is, ptr_named);
-    if (resolves_by_id(h))
-        return is;
-    return h.id.named() || !ptr_named ? ps : -1; // an anonymous handle never resolves to a named slot
+    if (!h.id.named() || h.off != 0)
+        return -1;
+    const auto it = g_cds.slot_of.find(h.id);
+    return it == g_cds.slot_of.end() ? -1 : static_cast<long>(it->second);
 }
 } // namespace
 
@@ -961,11 +954,9 @@ bool compop_cd_prepare(const RenormBlock* L,
         if (mode == 1 || big) {
             g_cds.lay = std::move(lay);
             g_cds.active = true;
-            for (std::size_t k = 0; k < g_cds.lay.reg.size(); ++k) {
-                g_cds.slot_of.emplace(g_cds.lay.reg[k].host, k);
+            for (std::size_t k = 0; k < g_cds.lay.reg.size(); ++k)
                 if (g_cds.lay.reg[k].id.named())
-                    g_cds.slot_of_id.emplace(g_cds.lay.reg[k].id, k);
-            }
+                    g_cds.slot_of.emplace(g_cds.lay.reg[k].id, k);
             // The grow's need set: X's owned cre/des and those of every pair (i,p) this rank owns.
             if (grow_src && grow_site >= 0) {
                 const RenormBlock& X = *grow_src;
@@ -1052,7 +1043,8 @@ void compop_cd_stream_run(std::size_t budget,
         cd->alloc_resident(need_tot);
         for (std::size_t k : g_cds.need) {
             const CdSlot& sl = lay.reg[k];
-            cd->register_resident(sl.host, sl.id, need_off.at(sl.off)[0], /*transposed=*/sl.is_des);
+            if (!sl.is_des)
+                cd->register_resident(sl.id, need_off.at(sl.off)[0], sl.adj);
         }
     }
     // Slices over the cre prefix, cut at slot ends (the cre slots tile [0, cre_tot) in order).
@@ -1103,47 +1095,13 @@ void compop_cd_stream_full(GpuBondCtx& cd) {
         gpu_allreduce_region(base, lay.cre_tot);
     }
     for (const CdSlot& sl : lay.reg)
-        cd.register_resident(sl.host, sl.id, sl.off, /*transposed=*/sl.is_des);
+        if (!sl.is_des)
+            cd.register_resident(sl.id, sl.off, sl.adj);
     compop_cd_stream_end();
 }
 
 void compop_cd_stream_end() {
     g_cds = CdStream{};
-}
-
-// Scrub every stored block-data pointer of a dying RenormBlock from the live GPU registries
-// (residency.hpp compop_gpu_purge_host_keys). The OOC driver frees whole blocks mid-run, so their
-// heap addresses recycle into later blocks; a stale registry entry would then resolve the new
-// block's data to another operator's device values — silently.
-void compop_purge_block_keys(const RenormBlock& X, PurgeSite site) {
-    if (X.dim() == 0)
-        return;
-    std::vector<const double*> ks;
-    auto addop = [&](const BlockSparseOp& op) {
-        for (const DenseMatrix& b : op.blk)
-            if (!b.data().empty())
-                ks.push_back(b.data().data());
-    };
-    for (const auto& pr : X.cre) {
-        addop(pr[0]);
-        addop(pr[1]);
-    }
-    for (const auto& pr : X.des) {
-        addop(pr[0]);
-        addop(pr[1]);
-    }
-    for (const auto& kv : X.A.m)
-        addop(kv.second);
-    for (const auto& kv : X.B.m)
-        addop(kv.second);
-    for (const auto& kv : X.P.m)
-        addop(kv.second);
-    for (const auto& kv : X.Q.m)
-        addop(kv.second);
-    for (const auto& kv : X.S.m)
-        addop(kv.second);
-    addop(X.H);
-    compop_gpu_purge_host_keys(ks, site);
 }
 
 // Close a hydration window: foreign values fall back to NaN (audit) and stubs (distribution), so
@@ -1449,7 +1407,7 @@ void register_ops_resident(const RenormBlock& Y,
             for (int x = 0; x < op.nblocks(); ++x) {
                 auto it = layout.find({fam, k[0], k[1], k[2], k[3], op.bra[x], op.ket[x]});
                 if (it != layout.end())
-                    ctx.register_resident(op.blk[x].data().data(), operand_id(op, x), it->second);
+                    ctx.register_resident(operand_id(op, x), it->second);
             }
         }
     };

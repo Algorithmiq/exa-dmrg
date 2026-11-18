@@ -226,14 +226,12 @@ GpuBondCtx::GpuBondCtx() : impl_(nullptr) {}
 GpuBondCtx::~GpuBondCtx() = default;
 void GpuBondCtx::reset() {}
 void GpuBondCtx::add(const std::vector<OperandHandle>&) {}
-void GpuBondCtx::add(const std::vector<const double*>&, const std::vector<int>&) {}
 void GpuBondCtx::ensure_uploaded() const {}
 void GpuBondCtx::alloc_resident(std::size_t) {}
 double* GpuBondCtx::stash_buffer() {
     return nullptr;
 }
-void GpuBondCtx::register_resident(const double*, const OperandId&, std::size_t, bool) {}
-void GpuBondCtx::register_resident(const double*, std::size_t, bool) {}
+void GpuBondCtx::register_resident(const OperandId&, std::size_t, bool) {}
 void GpuBondCtx::set_parent(const GpuBondCtx*) {}
 void GpuBondCtx::set_cd(GpuBondCtx*) {}
 bool GpuBondCtx::empty() const {
@@ -411,12 +409,6 @@ const double* compop_cd_lookup(const OperandHandle&, bool* tr) {
         *tr = false;
     return nullptr;
 }
-void compop_gpu_purge_host_keys(const std::vector<const double*>&, PurgeSite) {}
-bool compop_resid_check_on() {
-    return false;
-}
-void compop_resid_check_flat(const OperandHandle&, long, long, bool) {}
-void compop_resid_check_order(bool) {}
 const double* GpuBondCtx::cd_lookup(const OperandHandle&, bool* tr) {
     if (tr)
         *tr = false;

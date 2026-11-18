@@ -41,8 +41,25 @@ std::uint64_t plan_fingerprint(const MatvecPlan& p) {
     f.i(p.total_V);
     f.i(p.total_sig);
     f.i(static_cast<long long>(p.ops.size()));
-    for (const OperandHandle& o : p.ops)
+    for (const OperandHandle& o : p.ops) {
         f.i(static_cast<int>(o.size));
+        // the operand's identity without its generation: the generation numbers instances, the
+        // structure (block slot, family, view, key, sector pair) is what the plan reads
+        const OperandId& id = o.id;
+        if (!id.named()) {
+            f.i(-1);
+            continue;
+        }
+        f.i(id.op.blk.side);
+        f.i(id.op.blk.site);
+        f.i(static_cast<int>(id.op.fam));
+        f.i(id.op.view);
+        for (int k = 0; k < 4; ++k)
+            f.i(id.op.key[k]);
+        f.i(id.bra);
+        f.i(id.ket);
+        f.i(o.off);
+    }
     for (long x : p.op_fam)
         f.i(x);
     f.i(static_cast<long long>(p.op_formed.size()));

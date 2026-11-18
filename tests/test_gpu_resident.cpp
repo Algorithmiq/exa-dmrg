@@ -54,8 +54,12 @@ int main() {
     const std::vector<const double*> op_data = {A.data().data(), B.data().data(), C.data().data(), D.data().data()};
     const std::vector<int> op_size = {12, 20, 15, 6};
     std::vector<OperandHandle> ops;
+    const BlockId blk = issue_block_id('L', 0);
     for (std::size_t i = 0; i < op_data.size(); ++i)
-        ops.push_back({op_data[i], op_size[i], false});
+        ops.push_back({op_data[i],
+                       op_size[i],
+                       false,
+                       make_operand_id(make_op_id(blk, Fam::A, kViewPlain, static_cast<int>(i)), 0, 0)});
 
     // Result pool: res0(3x5), res1(5x5), res2(3x5), res3(4x2).
     const std::vector<int> res_size = {15, 25, 15, 8};
@@ -104,7 +108,7 @@ int main() {
     // Shared per-bond context: put A,B,C,D into a GpuBondCtx (resident once) and re-run the
     // SAME batch — the executor must REFERENCE the ctx blocks (not re-upload) and give identical results.
     GpuBondCtx ctx;
-    ctx.add(op_data, op_size);
+    ctx.add(ops);
     std::vector<std::vector<double>> resC, outC;
     gpu_resident_batched_gemm(ops, res_size, gemms, resC, {}, {}, &ctx);
     gpu_resident_batched_gemm(ops, res_size, gemms, outC, out_size, reds, &ctx);

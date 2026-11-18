@@ -384,7 +384,6 @@ RenormBlock grow_renorm_left_bs(const RenormBlock& X,
                                 bool form_pq = true);
 
 class GpuBondCtx; // per-bond device-resident operator context (store/residency.hpp)
-enum class PurgeSite : signed char;
 struct Config;
 
 // GPU renormalization: same result as grow_renorm_bs / grow_renorm_left_bs, but ALL operator
@@ -420,9 +419,6 @@ struct Config;
 
 void compop_hydrate_cd(RenormBlock& X, bool force_host = false);
 void compop_localize_stores(RenormBlock& X);
-// Scrub a block's stored buffers from every live GPU registry (compop_gpu_purge_host_keys). Freeing a
-// block needs none: its operators resolve by id.
-void compop_purge_block_keys(const RenormBlock& X, PurgeSite site);
 // Device-side variant (cd_device mode): both solve blocks into ONE per-bond device region; the
 // host stores stay stubs permanently — the cre/des share leaves the host peak entirely. The mode of
 // a run with configuration cfg on `ranks` ranks, and that of the active configuration.

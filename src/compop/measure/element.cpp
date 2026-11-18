@@ -237,8 +237,14 @@ BondView make_view(const DotBlockVec& psi,
             const auto li = lof.find(bk.r0), ri = rof.find(bk.c0);
             if (li == lof.end() || ri == rof.end())
                 throw std::runtime_error("rdm: wavefunction block outside the block's sectors");
+            const int si = rowShared ? li->second : ri->second, ci = rowShared ? ri->second : li->second;
             v.blk[cc].push_back(
-                {rowShared ? li->second : ri->second, rowShared ? ri->second : li->second, bk.m.data().data()});
+                {si,
+                 ci,
+                 bk.m.data().data(),
+                 make_operand_id(make_op_id(local_block_id('P', -1), Fam::Psi, kViewPlain, static_cast<int>(cc)),
+                                 si,
+                                 ci)});
         }
     return v;
 }
@@ -333,7 +339,7 @@ bool build_device_batch(const BondView& V,
                 if (tat[static_cast<std::size_t>(key)] >= 0)
                     continue;
                 tat[static_cast<std::size_t>(key)] = static_cast<int>(tent.size());
-                tent.push_back({0, op_id(k.m, ns * nc), V.rowShared ? ns : nc, V.rowShared ? nc : ns});
+                tent.push_back({0, op_id(k.m, ns * nc, false, k.id), V.rowShared ? ns : nc, V.rowShared ? nc : ns});
                 tcolor.push_back(0);
                 continue;
             }
@@ -358,7 +364,7 @@ bool build_device_batch(const BondView& V,
                     return false;             // operand not on the device
                 const bool stt = str != S.tr; // storage orientation XOR the element's view
                 const int sid = op_id(sb.data().data(), nsp * ns, S.src->shell(), operand_id(*S.src, o));
-                const int pid = op_id(k.m, ns * nc);
+                const int pid = op_id(k.m, ns * nc, false, k.id);
                 ResidentGemm gm;
                 gm.beta = first ? 0.0 : 1.0;
                 gm.color = first ? 0 : ++tcolor[static_cast<std::size_t>(ei)];
@@ -437,7 +443,7 @@ bool build_device_batch(const BondView& V,
                 gm.c_idx = wi;
                 if (V.rowShared) { // W(ncp×nc) += Ψ'(nsp×ncp)ᵀ·T(nsp×nc)
                     gm.a_pool = 0;
-                    gm.a_idx = op_id(p.m, nsp * ncp);
+                    gm.a_idx = op_id(p.m, nsp * ncp, false, p.id);
                     gm.transA = true;
                     gm.b_pool = t[0];
                     gm.b_idx = t[1];
@@ -445,7 +451,7 @@ bool build_device_batch(const BondView& V,
                 }
                 else { // W(ncp×nc) += Ψ'(ncp×nsp)·T(nc×nsp)ᵀ
                     gm.a_pool = 0;
-                    gm.a_idx = op_id(p.m, ncp * nsp);
+                    gm.a_idx = op_id(p.m, ncp * nsp, false, p.id);
                     gm.transA = false;
                     gm.b_pool = t[0];
                     gm.b_idx = t[1];
@@ -568,7 +574,7 @@ bool rdm_groups_device(bool device,
     std::vector<OperandHandle> up;
     for (std::size_t cc = 0; cc < 16; ++cc)
         for (const BondView::Blk& bk : V.blk[cc])
-            up.push_back({bk.m, static_cast<long>(V.slen(bk.s)) * V.clen(bk.c), false, OperandId{}, 0});
+            up.push_back({bk.m, static_cast<long>(V.slen(bk.s)) * V.clen(bk.c), false, bk.id, 0});
     // An operator whose values live in a device region (the distributed cre/des, the frozen A/B
     // window) is referenced there. One that is full on the host is uploaded with the wavefunction;
     // a STUB that no region resolves has no values anywhere, so the caller must run the host path.
