@@ -3,6 +3,7 @@
 #include <vector>
 
 #include "compop/core/blockvec.hpp"
+#include "compop/dist/distribution.hpp"
 #include "compop/heff/matvec_su2.hpp"
 #include "compop/matvec/plan.hpp"
 
@@ -44,12 +45,18 @@ struct SU2DevicePlan {
 // the buffers from the free device memory next to the operators, Ψ/σ and the Davidson subspace.
 // The plan points into the operators the term list references, so the SU2Heff (and the blocks
 // its borrowed factors point into) must outlive the plan's consumers.
-SU2DevicePlan make_plan_su2(const SU2Heff& h, long uv_budget = 0);
+// Only this rank's terms (dist) enter the plan.
+SU2DevicePlan make_plan_su2(const SU2Heff& h, long uv_budget = 0, const Distribution& dist = dist_1d());
 
 // The device Davidson on a bond: builds the plan and the executor, runs gpu_davidson_ground
 // with the packed preconditioner diagonal and guess, and returns the energy with `psi` holding
 // the converged vector. NaN when the device path is unavailable (no device, the host-Davidson
 // kill switch, a resource bail-out) — the caller then solves on the host.
-double davidson_su2_gpu(const SU2Heff& h, const DotBlockVec& diag, DotBlockVec& psi, int max_it, double rtol);
+double davidson_su2_gpu(const SU2Heff& h,
+                        const DotBlockVec& diag,
+                        DotBlockVec& psi,
+                        int max_it,
+                        double rtol,
+                        const Distribution& dist = dist_1d());
 
 } // namespace compop

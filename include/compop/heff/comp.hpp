@@ -9,6 +9,7 @@
 #include "compop/core/blockvec.hpp"
 #include "compop/core/matrix.hpp"
 #include "compop/core/quantum_number.hpp"
+#include "compop/dist/distribution.hpp"
 #include "compop/matvec/executor.hpp"
 #include "compop/store/renorm_block.hpp"
 
@@ -107,6 +108,7 @@ struct CompH {
 // Default false = full materialization.
 // ab_ctx (optional, np>1 GPU): the predecessor grow's A/B device stash — the comp-S device
 // forming resolves its stored sources against it instead of re-uploading them every bond.
+// dist: the term owners (Quad::owner) and the comp-S completion.
 CompH build_comp(const RenormBlock& Lb,
                  int c1,
                  const RenormBlock& Rb,
@@ -116,7 +118,8 @@ CompH build_comp(const RenormBlock& Lb,
                  int two_sz,
                  bool sys_normal = true,
                  bool comp_shell = false,
-                 const GpuBondCtx* ab_ctx = nullptr);
+                 const GpuBondCtx* ab_ctx = nullptr,
+                 const Distribution& dist = dist_1d());
 
 // Build-once / apply-many block-sparse σ kernel (arXiv:2311.02854, Eqs. 9-13). Each Hamiltonian
 // term µ (Eq. 5) is expanded into its centre-site dot-state transitions (c1,c2)→(c1',c2') with a
@@ -149,8 +152,8 @@ struct CompBatched {
     };
     mutable std::vector<Term> terms; // sorted by output block (c1'*4+c2') (see `h` above)
     // MPI term slice [t_lo, t_hi): this rank's contiguous share of `terms`. Multi-rank, build()
-    // stable-sorts the terms by owner (ownership from compop_pair_owner — aligned with the P/Q
-    // forming and grow splits) and the slice is this rank's owner range; every rank computes
+    // stable-sorts the terms by owner (Distribution::slice_units; the owners come from build_comp,
+    // aligned with the P/Q forming and grow splits) and the slice is this rank's owner range; every rank computes
     // the same partition from the identical pre-sort list. apply_bs, the GPU plan AND
     // diagonal_bs cover ONLY the slice, so a rank produces a PARTIAL σ / diagonal and the
     // driver Allreduces them (σ per Davidson iteration, the diagonal once per bond). With a
@@ -162,7 +165,9 @@ struct CompBatched {
     // (-1)^{N_L(ket)} is NOT folded into operator copies — it is derived from (hc && odd && OL)
     // + the ket sector's particle-number parity wherever the term is applied (CPU apply, plan
     // replay, diagonal) and rides as the per-GEMM sign on the device (see GpuCompBsPlan::G2::sgn).
-    void build(CompH&& src);
+    // dist: the term slice and, for the device Davidson, the vector slices and completions; it must
+    // outlive this object.
+    void build(CompH&& src, const Distribution& dist = dist_1d());
     // Block-sparse matvec: σ = H·Ψ (Eqs. 9-13) with the wavefunction and the two-stage U/V
     // intermediates kept block-sparse (no dense 4M_L×4M_R matrix). Ψ/σ are DotBlockVec over
     // h.sysSecs/h.envSecs (the L/R block sectors the operators index into).
@@ -215,6 +220,7 @@ private:
     void ensure_gpu_bs() const;
 
     bool use_gpu_ = false;
+    const Distribution* dist_ = &dist_1d(); // set by build
 
     mutable bool host_matvec_ = false;   // this rank's executor did not fit: the host matvec serves the bond
     const GpuBondCtx* op_ctx_ = nullptr; // borrowed; owned by the sweep, valid for this bond's Davidson

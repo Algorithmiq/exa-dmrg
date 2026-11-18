@@ -659,36 +659,35 @@ void comp_normal_recipe_sys(const RenormBlock& X,
 // the paper's "communication of Ŝp and Ĥ"; matvec-S: build_comp's S merge). The A/B outputs (family
 // 1/2) are output-filtered in form_and_project_facs_gpu; cre stays replicated-compute. No-op at
 // 1 rank. Sources are matched by ADDRESS against X's stored A/B (fetch_A/fetch_B return those).
-void filter_sh_recipe(std::vector<SContrib>& recipe, const RenormBlock& X, bool zero_weight) {
-    const MpiCtx& mpi = compop_mpi();
-    if (mpi.size <= 1)
+void filter_sh_recipe(std::vector<SContrib>& recipe, const RenormBlock& X, bool zero_weight, const Distribution& dist) {
+    if (dist.size() <= 1)
         return;
     std::unordered_map<const BlockSparseOp*, int> owner;
     for (const auto& kv : X.A.m)
-        owner.emplace(&kv.second, compop_pair_owner(kv.first[0] * 2 + kv.first[2], kv.first[1] * 2 + kv.first[3]));
+        owner.emplace(&kv.second, dist.pair_owner(kv.first[0] * 2 + kv.first[2], kv.first[1] * 2 + kv.first[3]));
     for (const auto& kv : X.B.m)
-        owner.emplace(&kv.second, compop_pair_owner(kv.first[0] * 2 + kv.first[2], kv.first[1] * 2 + kv.first[3]));
+        owner.emplace(&kv.second, dist.pair_owner(kv.first[0] * 2 + kv.first[2], kv.first[1] * 2 + kv.first[3]));
     // Single-orbital and S sources carry the store-distribution key (orbital, spin): assigning
     // their contributions to that owner means every rank reads only stores it owns — the
     // precondition for dropping the foreign replicas. (Truly replicated sources — H, IX, PX, the
     // site dots — miss this map and fall to rank 0 below; they are cheap and stay replicated.)
     for (std::size_t a = 0; a < X.e.orbs.size(); ++a)
         for (int s = 0; s < 2; ++s) {
-            const int ow = compop_s_term_owner(X.e.orbs[a], s);
+            const int ow = dist.s_key_owner(X.e.orbs[a], s);
             if (a < X.cre.size())
                 owner.emplace(&X.cre[a][s], ow);
             if (a < X.des.size())
                 owner.emplace(&X.des[a][s], ow);
         }
     for (const auto& kv : X.S.m)
-        owner.emplace(&kv.second, compop_s_term_owner(kv.first[0], kv.first[1]));
+        owner.emplace(&kv.second, dist.s_key_owner(kv.first[0], kv.first[1]));
     std::vector<SContrib> kept;
     kept.reserve(recipe.size());
     for (SContrib c : recipe) {
         if (c.family == 3 || c.family == 4) {
             const auto it = owner.find(c.src);
-            const int ow = it != owner.end() ? it->second : 0; // replicated source → rank 0
-            if (ow != mpi.rank) {
+            const int ow = it != owner.end() ? it->second : dist.replicated_owner();
+            if (ow != dist.rank()) {
                 if (!zero_weight)
                     continue; // DROP (grow: the projection uniformizes the structure)
                 c.w = 0.0;    // KEEP as zero (matvec: unprojected S needs rank-uniform structure → flat merge)

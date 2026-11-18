@@ -14,7 +14,6 @@
 #include <string>
 #include <vector>
 
-#include "compop/comm/mpi.hpp" // compop_mpi — the per-rank term slice
 #include "compop/matvec/comp_internal.hpp"
 #include "compop/util/bsprof.hpp"
 #include "compop/util/cprof.hpp" // prof_level — per-bond [COMPB] term-count line at profiling>=2
@@ -66,7 +65,8 @@ std::array<std::map<std::pair<int, int>, const DenseMatrix*>, 16> psi_block_look
 }
 } // namespace
 
-void CompBatched::build(CompH&& src) {
+void CompBatched::build(CompH&& src, const Distribution& dist) {
+    dist_ = &dist;
     // The two-stage contraction (U summed over the contracted env sector, then O^L) is exact only
     // while the per-term weight is constant over that sum. The SU(2) scalar of a (l, r) → (l', r')
     // chain depends on the contracted sector (term_factor), so the stage-1 slots of that mode must
@@ -126,20 +126,13 @@ void CompBatched::build(CompH&& src) {
         return dot_pair(a.c1p, a.c2p) < dot_pair(b.c1p, b.c2p);
     });
     // MPI term slice: group the (identical-on-every-rank) term list by OWNER (assigned in
-    // build_comp: 2-index terms follow compop_pair_owner — the same map that splits the P/Q
+    // build_comp: 2-index terms follow the pair owner — the same map that splits the P/Q
     // forming and the grow, so a rank's terms only touch operators it owns/forms/stashes) and
-    // take this rank's contiguous owner range. stable_sort preserves the output-block order
+    // take this rank's contiguous owner range. The stable sort preserves the output-block order
     // within each owner. Single rank ⇒ untouched list, [0, nterm) — bit-identical serial path.
-    const MpiCtx& mpi = compop_mpi();
-    if (mpi.size > 1)
-        std::stable_sort(terms.begin(), terms.end(), [](const Term& a, const Term& b) { return a.owner < b.owner; });
-    t_lo = t_hi = 0;
-    for (int t = 0; t < nterm; ++t) {
-        if (terms[t].owner < mpi.rank)
-            t_lo = t + 1;
-        if (terms[t].owner <= mpi.rank)
-            t_hi = t + 1;
-    }
+    const auto [lo, hi] = dist.slice_units(terms, [](const Term& t) { return t.owner; });
+    t_lo = static_cast<int>(lo);
+    t_hi = static_cast<int>(hi);
     if (prof_level() >= 2) // per-bond term-count diagnostic (with the other per-bond blocks)
         std::fprintf(stderr, "[COMPB] ML=%d MR=%d mu=%zu nterm=%d\n", ML, MR, h.mu.size(), nterm);
 }

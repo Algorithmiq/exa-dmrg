@@ -41,9 +41,9 @@ CPU engine as a separate subproject. `README.md` covers the build and the featur
 ## Layout
 
 - `include/compop/<component>/` and `src/compop/<component>/` hold the engine (`compop`), one
-  directory per component (core, util, backend, comm, memory, store, algebra, renorm, heff, matvec,
-  solver, decimate, sweep, measure, state, api). `src/` is also the include root of the headers
-  private to the engine. `src/compop/backend/gpu` holds the GPU implementations,
+  directory per component (core, util, backend, comm, memory, store, dist, algebra, renorm, heff,
+  matvec, solver, decimate, sweep, measure, state, api). `src/` is also the include root of the
+  headers private to the engine. `src/compop/backend/gpu` holds the GPU implementations,
   `src/compop/backend/host` what a build without a GPU links instead.
 - `mpo/` is the MPO/MPS engine with its own copy of the numerics it needs, built only with
   `-DGPU_DMRG_BUILD_MPO=ON` (ctest label `mpo`).

@@ -8,6 +8,7 @@
 #include "compop/algebra/dotblocks.hpp"
 #include "compop/core/blockvec.hpp"
 #include "compop/core/coupled.hpp"
+#include "compop/dist/distribution.hpp"
 #include "compop/store/renorm_block.hpp"
 
 namespace compop {
@@ -113,19 +114,21 @@ double chain_weight_su2(const SU2Heff& h,
 
 // Build the term list for the bond L | c1 | c2 | R in the target sector. device_forming: the
 // complementary factors as shells with a forming recipe (see SU2Heff::stacks) for the device plan.
+// The term owners are positions of the list (Distribution::position_owner).
 SU2Heff build_heff_su2(const RenormBlock& L,
                        int c1,
                        const RenormBlock& R,
                        int c2,
                        const Integrals& ints,
                        SZ target,
-                       bool device_forming = false);
+                       bool device_forming = false,
+                       const Distribution& dist = dist_1d());
 
 // The canonical Ψ structure of the target sector (all allowed entry pairs, zero blocks).
 DotBlockVec canonical_psi_su2(const SU2Heff& h);
 
 // σ = H Ψ over the canonical structure — this rank's terms (a partial σ above one rank).
-DotBlockVec apply_su2(const SU2Heff& h, const DotBlockVec& psi);
+DotBlockVec apply_su2(const SU2Heff& h, const DotBlockVec& psi, const Distribution& dist = dist_1d());
 
 // The diagonal of H over the canonical structure (Davidson preconditioner).
 DotBlockVec diagonal_su2(const SU2Heff& h);

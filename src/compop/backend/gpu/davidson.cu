@@ -123,6 +123,7 @@ int gpu_davidson_last_iters() {
 }
 
 double gpu_davidson_ground(GpuCompBs& hx,
+                           const Distribution& dist,
                            int n,
                            const double* h_diag,
                            double* h_psi,
@@ -132,10 +133,10 @@ double gpu_davidson_ground(GpuCompBs& hx,
                            bool diag_partial) {
     if (!gpu_available() || n <= 0)
         throw std::runtime_error("gpu_davidson: no device / empty");
-    const int nranks = compop_mpi().size;
+    const int nranks = dist.size();
     cublasHandle_t h = blas_handle();
     // The subspace is distributed by rows across the ranks (see dav_slice_len / dav_working_bytes
-    // in gpu_comp.hpp): this rank owns nl entries of every vector, and above one rank two full
+    // in solver/davidson.hpp): this rank owns nl entries of every vector, and above one rank two full
     // vectors carry the matvec's input and partial output. Clamp the dimension to what the free
     // VRAM holds — the matvec's U/V and pools are already allocated by the ctor and V/W growth is
     // capped at maxdim, so nothing else claims VRAM during the solve, and the plan reserved the
@@ -143,12 +144,12 @@ double gpu_davidson_ground(GpuCompBs& hx,
     // COLLECTIVE: per-rank free VRAM differs (e.g. ranks sharing a device), so all ranks agree
     // on the MINIMUM fit — restart points stay in lockstep, and a too-tight rank bails out ALL
     // ranks together (GpuDavidsonFallback → synchronized host fallback).
-    const std::size_t nl = dav_slice_len(n, nranks);                 // rows this rank owns
+    const std::size_t nl = dist.vector_slice_len(n);                 // rows this rank owns
     const std::size_t nfull = nl * static_cast<std::size_t>(nranks); // padded packed length
     const int nli = static_cast<int>(nl);
     const std::size_t nb = static_cast<std::size_t>(n) * sizeof(double);
     const std::size_t nlb = nl * sizeof(double);
-    const std::size_t lo = nl * static_cast<std::size_t>(compop_mpi().rank); // this slice's start
+    const std::size_t lo = nl * static_cast<std::size_t>(dist.rank()); // this slice's start
     const std::size_t own = lo < static_cast<std::size_t>(n) ? std::min(nl, static_cast<std::size_t>(n) - lo)
                                                              : 0; // real (unpadded) entries in this slice
     std::size_t free_b = 0, tot_b = 0;
@@ -157,7 +158,7 @@ double gpu_davidson_ground(GpuCompBs& hx,
     const auto fit_of = [n, nranks](std::size_t fb) { return dav_fit_dim(fb, n, nranks); };
     const long fit = fit_of(free_b);
     int fitI = static_cast<int>(fit > INT_MAX ? INT_MAX : fit);
-    if (fitI < kDavMinSubspace && compop_mpi().size > 1 && compop_cfg().cd_release != 0 && compop_cd_region_bytes()
+    if (fitI < kDavMinSubspace && dist.distributed() && compop_cfg().cd_release != 0 && compop_cd_region_bytes()
         && !gpu_bs_cd_region_referenced() && !compop_cd_stream_served()) {
         // Last-resort VRAM: the solve window's cre/des region is releasable here when the matvec
         // reads nothing from it, and the grow re-hydrates collectively (rank-local releases are
@@ -171,7 +172,7 @@ double gpu_davidson_ground(GpuCompBs& hx,
         std::fprintf(stderr,
                      "[dav] rank %d released the cre/des region for the subspace (free now %.2f GB, "
                      "fit %d)\n",
-                     compop_mpi().rank,
+                     dist.rank(),
                      free_b / 1e9,
                      fitI);
     }
@@ -179,14 +180,14 @@ double gpu_davidson_ground(GpuCompBs& hx,
         std::fprintf(stderr,
                      "[dav] rank %d subspace does not fit: free %.2f GB / total %.2f GB, n=%d "
                      "(one subspace vector = %.2f GB on this rank's %zu of %d rows)\n",
-                     compop_mpi().rank,
+                     dist.rank(),
                      free_b / 1e9,
                      tot_b / 1e9,
                      n,
                      nlb / 1e9,
                      nl,
                      n);
-    compop_allreduce_min(fitI);
+    dist.agree_min(fitI);
     if (fitI < kDavMinSubspace)
         throw GpuDavidsonFallback("gpu_davidson: VRAM too tight for the subspace");
     if (maxdim > fitI)
@@ -198,11 +199,7 @@ double gpu_davidson_ground(GpuCompBs& hx,
         for (int i = 0; i < n && !pnan; ++i)
             pnan = std::isnan(h_psi[i]);
         if (dnan || pnan)
-            std::fprintf(stderr,
-                         "[poison] rank %d davidson ENTRY: diag_nan=%d psi_nan=%d\n",
-                         compop_mpi().rank,
-                         dnan,
-                         pnan);
+            std::fprintf(stderr, "[poison] rank %d davidson ENTRY: diag_nan=%d psi_nan=%d\n", dist.rank(), dnan, pnan);
         double pn = 0.0, sn = 0.0;
         std::vector<double> sig(static_cast<std::size_t>(n), 0.0);
         hx.apply(h_psi, sig.data()); // one probe apply
@@ -215,7 +212,7 @@ double gpu_davidson_ground(GpuCompBs& hx,
         }
         std::fprintf(stderr,
                      "[cd-dev] rank %d probe: n=%d |psi|=%.3e |sigma|=%.3e sigma_nan=%d\n",
-                     compop_mpi().rank,
+                     dist.rank(),
                      n,
                      std::sqrt(pn),
                      std::sqrt(sn),
@@ -246,7 +243,7 @@ double gpu_davidson_ground(GpuCompBs& hx,
     catch (const std::exception&) {
         alloc_ok = 0;
     }
-    compop_allreduce_min(alloc_ok);
+    dist.agree_min(alloc_ok);
     if (!alloc_ok)
         throw GpuDavidsonFallback("gpu_davidson: subspace allocation failed (VRAM)");
     DevGrowBufD& dV = *dVp;
@@ -279,14 +276,14 @@ double gpu_davidson_ground(GpuCompBs& hx,
         // the slice this rank preconditions with. The full-length staging buffer is already there.
         CProfScope _dg("mv/diag-reduce");
         check_gpu(cudaMemcpy(d_out, h_diag, nb, cudaMemcpyHostToDevice), "H2D diag (partial)");
-        gpu_reduce_scatter_region(d_out, dDiag.p, nl);
+        dist.reduce_scatter_device(d_out, dDiag.p, nl);
         check_gpu(cudaMemset(d_out, 0, nfull * sizeof(double)), "re-zero sigma pad");
     }
     else {
         upload_slice(dDiag.p, h_diag);
     }
     // Per-iteration vector collectives go through the unified device-region helpers
-    // (gpu_reduce_scatter_region completes σ into this rank's slice, gpu_allgather_region
+    // (Distribution::reduce_scatter_device completes σ into this rank's slice, allgather_device
     // reassembles the next Krylov vector): NCCL over NVLink when bootstrapped, else CUDA-aware MPI
     // device-direct, else host-staged — same routing as comp-S/P/Q.
     const double one = 1.0, zero = 0.0, mone = -1.0;
@@ -298,8 +295,8 @@ double gpu_davidson_ground(GpuCompBs& hx,
         check_blas(cublasDnrm2(h, nli, v, 1, &r), "dnrm2");
         if (nranks > 1) {
             double sq = r * r;
-            compop_allreduce_sum(&sq, 1);
-            compop_bcast_double(sq);
+            dist.sum_small(&sq, 1);
+            dist.authoritative(sq);
             r = std::sqrt(sq);
         }
         return r;
@@ -335,9 +332,9 @@ double gpu_davidson_ground(GpuCompBs& hx,
                     bi = static_cast<long>(lo + i);
                 }
             double gbest = best;
-            compop_allreduce_min(gbest);
+            dist.agree_min(gbest);
             int idx = (bi >= 0 && best == gbest) ? static_cast<int>(bi) : INT_MAX;
-            compop_allreduce_min(idx);
+            dist.agree_min(idx);
             if (idx != INT_MAX)
                 mi = idx;
         }
@@ -374,7 +371,7 @@ double gpu_davidson_ground(GpuCompBs& hx,
         if (nranks > 1) {
             hx.apply_dev(d_in, d_out);
             CProfScope _sr("mv/sigma-reduce");
-            gpu_reduce_scatter_region(d_out, dW.p + static_cast<std::size_t>(k) * nl, nl);
+            dist.reduce_scatter_device(d_out, dW.p + static_cast<std::size_t>(k) * nl, nl);
         }
         else {
             hx.apply_dev(dV.p + static_cast<std::size_t>(k) * nl, dW.p + static_cast<std::size_t>(k) * nl);
@@ -388,8 +385,8 @@ double gpu_davidson_ground(GpuCompBs& hx,
         std::vector<double> hss(static_cast<std::size_t>(k) * k);
         check_gpu(cudaMemcpy(hss.data(), dHss.p, hss.size() * sizeof(double), cudaMemcpyDeviceToHost), "D2H hss");
         if (nranks > 1) { // every rank must run the Rayleigh problem on the SAME matrix
-            compop_allreduce_sum(hss.data(), hss.size());
-            compop_bcast_bytes(hss.data(), hss.size() * sizeof(double));
+            dist.sum_small(hss.data(), hss.size());
+            dist.authoritative(hss.data(), hss.size() * sizeof(double));
         }
         // A non-finite projection means a non-finite σ: no restart can recover from it, and a
         // NaN energy handed back would read as "device unavailable" to the caller. Stop and say so
@@ -424,7 +421,7 @@ double gpu_davidson_ground(GpuCompBs& hx,
         // Converge on the true residual only (see davidson_ground_bs — |Δλ| early-stop
         // false-plateaus). Rank 0's value decides for everyone (identical in exact lockstep;
         // the broadcast guards against last-digit cross-rank drift desynchronizing the loop).
-        compop_bcast_double(rn);
+        dist.authoritative(rn);
         if (rn < rtol)
             break;
         // Diagonal preconditioner t = r / (diag − λ), in place on dR. The pad tail has r = 0, so
@@ -436,7 +433,7 @@ double gpu_davidson_ground(GpuCompBs& hx,
         // one rank's exhausted grow restarts everyone, keeping k identical on all ranks.
         const std::size_t knext = static_cast<std::size_t>(k) + 1;
         int restart = (k >= maxdim || !dV.ensure(knext, k) || !dW.ensure(knext, k)) ? 1 : 0;
-        compop_allreduce_max(restart);
+        dist.agree_max(restart);
         if (restart) {
             check_blas(cublasDcopy(h, nli, dX.p, 1, dV.p, 1), "restart V");
             check_blas(cublasDcopy(h, nli, dHx.p, 1, dW.p, 1), "restart W");
@@ -449,14 +446,14 @@ double gpu_davidson_ground(GpuCompBs& hx,
             if (nranks > 1) {
                 std::vector<double> c(static_cast<std::size_t>(k));
                 check_gpu(cudaMemcpy(c.data(), dC.p, c.size() * sizeof(double), cudaMemcpyDeviceToHost), "D2H gs c");
-                compop_allreduce_sum(c.data(), c.size());
-                compop_bcast_bytes(c.data(), c.size() * sizeof(double));
+                dist.sum_small(c.data(), c.size());
+                dist.authoritative(c.data(), c.size() * sizeof(double));
                 check_gpu(cudaMemcpy(dC.p, c.data(), c.size() * sizeof(double), cudaMemcpyHostToDevice), "H2D gs c");
             }
             check_blas(cublasDgemv(h, CUBLAS_OP_N, nli, k, &mone, dV.p, nli, dC.p, 1, &one, dR.p, 1), "gs t-=Vc");
         }
         double tn = nrm2(dR.p);
-        compop_bcast_double(tn); // rank-synchronized breakdown decision (see rn above)
+        dist.authoritative(tn); // rank-synchronized breakdown decision (see rn above)
         if (tn < 1e-12)
             break;
         {
@@ -470,14 +467,14 @@ double gpu_davidson_ground(GpuCompBs& hx,
         // is garbage).
         if (nranks > 1) {
             CProfScope _kb("mv/krylov-gather");
-            gpu_allgather_region(dR.p, d_in, nl);
+            dist.allgather_device(dR.p, d_in, nl);
         }
         check_blas(cublasDcopy(h, nli, dR.p, 1, dV.p + static_cast<std::size_t>(k) * nl, 1), "append v");
     }
     if (!have_x)
         throw std::runtime_error("gpu_davidson: no iteration completed");
     if (nranks > 1) { // the answer is a slice; the caller's guess buffer is the whole vector
-        gpu_allgather_region(dX.p, d_out, nl);
+        dist.allgather_device(dX.p, d_out, nl);
         check_gpu(cudaMemcpy(h_psi, d_out, nb, cudaMemcpyDeviceToHost), "D2H x");
     }
     else {

@@ -140,7 +140,7 @@ double CompBatched::davidson_bs_gpu(const DotBlockVec& diag,
                 bsplan_.reset();
             }
         }
-        compop_allreduce_max(full);
+        dist_->agree_max(full);
         if (full) {
             bsplan_.reset();
             if (GpuBondCtx* cd = compop_cd_ctx_get())
@@ -170,14 +170,14 @@ double CompBatched::davidson_bs_gpu(const DotBlockVec& diag,
                     std::fprintf(stderr,
                                  "[davidson-gpu] rank %d executor does not fit the device (%s), rebuilding it with "
                                  "rolling forming\n",
-                                 compop_mpi().rank,
+                                 dist_->rank(),
                                  ex.what());
                     gpu_bs_.reset();
                     bsplan_.reset();
                     gpu_bs_release_matvec_buffers();
                     continue;
                 }
-                std::fprintf(stderr, "[davidson-gpu] rank %d host fallback: %s\n", compop_mpi().rank, ex.what());
+                std::fprintf(stderr, "[davidson-gpu] rank %d host fallback: %s\n", dist_->rank(), ex.what());
                 ok = 0;
                 build_failed = true;
                 break;
@@ -187,7 +187,7 @@ double CompBatched::davidson_bs_gpu(const DotBlockVec& diag,
     // One vote carries both outcomes: 2 = device path on this rank, 1 = host path with a usable
     // executor, 0 = the executor could not be built here.
     int vote = ok ? 2 : (build_failed ? 0 : 1);
-    compop_allreduce_min(vote);
+    dist_->agree_min(vote);
     ok = vote == 2 ? 1 : 0;
     // A rank without an executor runs the host matvec, which needs host cre/des values; device-
     // hydrated cre/des have none, so every rank stops here together.
@@ -218,8 +218,15 @@ double CompBatched::davidson_bs_gpu(const DotBlockVec& diag,
         std::vector<double> pdiag = pack_psi(*bsplan_, diag);
         std::vector<double> ppsi = pack_psi(*bsplan_, psi);
         mem_ledger_phase(MemPhase::Davidson);
-        const double e =
-            gpu_davidson_ground(*gpu_bs_, n, pdiag.data(), ppsi.data(), max_it, dav_maxdim_cfg(), rtol, diag_partial);
+        const double e = gpu_davidson_ground(*gpu_bs_,
+                                             *dist_,
+                                             n,
+                                             pdiag.data(),
+                                             ppsi.data(),
+                                             max_it,
+                                             dav_maxdim_cfg(),
+                                             rtol,
+                                             diag_partial);
         psi = unpack_sig(*bsplan_, ppsi);
         return e;
     }
@@ -231,14 +238,14 @@ double CompBatched::davidson_bs_gpu(const DotBlockVec& diag,
         if (compop_cd_device_mode())
             throw std::runtime_error(std::string("gpu davidson fallback with device-resident cre/des (") + ex.what()
                                      + ") — rerun with COMPOP_CD_DEVICE=0 or free VRAM");
-        std::fprintf(stderr, "[davidson-gpu] rank %d host fallback: %s\n", compop_mpi().rank, ex.what());
+        std::fprintf(stderr, "[davidson-gpu] rank %d host fallback: %s\n", dist_->rank(), ex.what());
         return std::numeric_limits<double>::quiet_NaN();
     }
     catch (const std::exception& ex) {
-        std::fprintf(stderr, "[davidson-gpu] rank %d host fallback: %s\n", compop_mpi().rank, ex.what());
+        std::fprintf(stderr, "[davidson-gpu] rank %d host fallback: %s\n", dist_->rank(), ex.what());
         // Mid-loop failure: with multiple ranks the others are inside the collective sequence —
         // a rank-local fallback would deadlock them. Propagate instead (fatal under MPI).
-        if (compop_mpi().size > 1)
+        if (dist_->distributed())
             throw;
         return std::numeric_limits<double>::quiet_NaN();
     }

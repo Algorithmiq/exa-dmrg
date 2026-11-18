@@ -111,7 +111,7 @@ DotBlockVec SU2DevicePlan::unpack(const std::vector<double>& packed) const {
     return out;
 }
 
-SU2DevicePlan make_plan_su2(const SU2Heff& h, long uv_budget) {
+SU2DevicePlan make_plan_su2(const SU2Heff& h, long uv_budget, const Distribution& dist) {
     SU2DevicePlan d;
     GpuCompBsPlan& p = d.plan;
     d.structure = canonical_psi_su2(h);
@@ -151,7 +151,7 @@ SU2DevicePlan make_plan_su2(const SU2Heff& h, long uv_budget) {
     // PHASE 1: every term's chains, with term-local U/V offsets and operator ids — independent
     // per term, so built in parallel (the recoupling tables are thread-local memos).
     std::vector<TermPlan> tps(h.terms.size());
-    const int rank = compop_mpi().rank;
+    const int rank = dist.rank();
     const int nterms = static_cast<int>(h.terms.size());
 #pragma omp parallel for schedule(dynamic, 4)
     for (int tix = 0; tix < nterms; ++tix) {
@@ -405,11 +405,16 @@ SU2DevicePlan make_plan_su2(const SU2Heff& h, long uv_budget) {
     return d;
 }
 
-double davidson_su2_gpu(const SU2Heff& h, const DotBlockVec& diag, DotBlockVec& psi, int max_it, double rtol) {
+double davidson_su2_gpu(const SU2Heff& h,
+                        const DotBlockVec& diag,
+                        DotBlockVec& psi,
+                        int max_it,
+                        double rtol,
+                        const Distribution& dist) {
     // Collective decision: the device loop holds per-iteration collectives above one rank, so
     // every rank takes the same branch — one without a usable device vetoes it for all.
     int ok = (gpu_available() && !compop_cfg().host_davidson) ? 1 : 0;
-    compop_allreduce_min(ok);
+    dist.agree_min(ok);
     if (!ok)
         return std::numeric_limits<double>::quiet_NaN();
     try {
@@ -417,7 +422,7 @@ double davidson_su2_gpu(const SU2Heff& h, const DotBlockVec& diag, DotBlockVec& 
         std::unique_ptr<SU2DevicePlan> d;
         {
             CProfScope _t("su2/solve/plan");
-            d = std::make_unique<SU2DevicePlan>(make_plan_su2(h));
+            d = std::make_unique<SU2DevicePlan>(make_plan_su2(h, 0, dist));
         }
         if (d->plan.total_psi <= 0)
             return std::numeric_limits<double>::quiet_NaN();
@@ -466,12 +471,13 @@ double davidson_su2_gpu(const SU2Heff& h, const DotBlockVec& diag, DotBlockVec& 
         const int maxdim = std::max(compop_cfg().dav_maxdim, kDavMinSubspace);
         CProfScope _t("su2/solve/davidson");
         mem_ledger_phase(MemPhase::Davidson);
-        const double e = gpu_davidson_ground(*exec, d->plan.total_psi, pdiag.data(), ppsi.data(), max_it, maxdim, rtol);
+        const double e =
+            gpu_davidson_ground(*exec, dist, d->plan.total_psi, pdiag.data(), ppsi.data(), max_it, maxdim, rtol);
         psi = d->unpack(ppsi);
         return e;
     }
     catch (const GpuDavidsonFallback& ex) {
-        std::fprintf(stderr, "[davidson-gpu] rank %d host fallback: %s\n", compop_mpi().rank, ex.what());
+        std::fprintf(stderr, "[davidson-gpu] rank %d host fallback: %s\n", dist.rank(), ex.what());
         return std::numeric_limits<double>::quiet_NaN();
     }
 }

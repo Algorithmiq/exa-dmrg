@@ -259,7 +259,8 @@ std::map<std::array<int, 2>, DotOp> build_comp_S_facs_env_gpu(const RenormBlock&
                                                               int p,
                                                               const Integrals& ints,
                                                               const std::vector<int>& externals,
-                                                              const GpuBondCtx* ctx) {
+                                                              const GpuBondCtx* ctx,
+                                                              const Distribution& dist) {
     const BSBlock bx = bs_block(X);
     const SiteOperators so = make_site_operators();
     std::vector<SContrib> recipe;
@@ -269,7 +270,7 @@ std::map<std::array<int, 2>, DotOp> build_comp_S_facs_env_gpu(const RenormBlock&
         comp_S_recipe_env(X, p, ints, externals, bx, so, recipe, dots);
         // multi-rank: per-rank PARTIAL S from owned contributions (zero-weight non-owned → rank-uniform
         // structure for the flat merge in build_comp). No-op at 1 rank.
-        filter_sh_recipe(recipe, X, /*zero_weight=*/true);
+        filter_sh_recipe(recipe, X, /*zero_weight=*/true, dist);
     }
     std::map<std::array<int, 4>, DotOp> raw;
     {
@@ -282,7 +283,8 @@ std::map<std::array<int, 2>, DotOp> build_comp_S_facs_sys_gpu(const RenormBlock&
                                                               int p,
                                                               const Integrals& ints,
                                                               const std::vector<int>& externals,
-                                                              const GpuBondCtx* ctx) {
+                                                              const GpuBondCtx* ctx,
+                                                              const Distribution& dist) {
     const BSBlock bx = bs_block(X);
     const SiteOperators so = make_site_operators();
     std::vector<SContrib> recipe;
@@ -292,7 +294,7 @@ std::map<std::array<int, 2>, DotOp> build_comp_S_facs_sys_gpu(const RenormBlock&
         comp_S_recipe_sys(X, p, ints, externals, bx, so, recipe, dots);
         // multi-rank: per-rank PARTIAL S from owned contributions (zero-weight non-owned → rank-uniform
         // structure for the flat merge in build_comp). No-op at 1 rank.
-        filter_sh_recipe(recipe, X, /*zero_weight=*/true);
+        filter_sh_recipe(recipe, X, /*zero_weight=*/true, dist);
     }
     std::map<std::array<int, 4>, DotOp> raw;
     {
@@ -304,9 +306,9 @@ std::map<std::array<int, 2>, DotOp> build_comp_S_facs_sys_gpu(const RenormBlock&
 
 // DEVICE-REGION REDUCE of the matvec comp-S: form the S owner-partial into a RANK-UNIFORM
 // device region (Δq-enumerated layout — identical on every rank, NOT the owner-dependent
-// formed-block set), complete it with gpu_allreduce_region (NCCL/CUDA-aware, in place of the
+// formed-block set), complete it slab by slab through the Distribution (NCCL/CUDA-aware, in place of the
 // host compop_allreduce_bsops), then download + unpack ONLY the (i,s) sub-regions this
-// rank OWNS (compop_s_term_owner — the µ S-coupling terms are keyed by the same function, so no other
+// rank OWNS (Distribution::s_key_owner — the µ S-coupling terms are keyed by the same map, so no other
 // S values are ever read here). Foreign (i,s) are returned as EMPTY DotOps (structure-less): their
 // coupling terms simply don't exist on this rank's µ list. `recipe` is consumed (owner-filtered
 // zero-weight in place, then pruned to the weighted contributions).
@@ -339,7 +341,8 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RenormBlock& X,
                                                          const std::vector<SecRange>& secs,
                                                          int M,
                                                          const std::vector<int>& externals,
-                                                         const GpuBondCtx* ctx_in) {
+                                                         const GpuBondCtx* ctx_in,
+                                                         const Distribution& dist) {
     // Sources the recipe references but no bond context can resolve — the block's own S(i,s) (the
     // carry-over of the frozen side's complementary operators, host-resident on the owner), the
     // parity operator of the one-body carry-over, an A/B block the device window did not keep —
@@ -396,7 +399,7 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RenormBlock& X,
     long total = 0;
     {
         CProfScope _r("compSg/recipe"); // owner filter + Δq region layout (host, replicated per rank)
-        filter_sh_recipe(recipe, X, /*zero_weight=*/true); // owned contributions only (no-op at 1 rank)
+        filter_sh_recipe(recipe, X, /*zero_weight=*/true, dist); // owned contributions only (no-op at 1 rank)
 
         // Δq of each dot (rank-uniform: the 4×4 dot's QN change). The layout below assumes every dot
         // is a PURE single-Δq tensor — verified over ALL non-zero entries: a mixed-Δq dot would make
@@ -487,7 +490,7 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RenormBlock& X,
     // the slabs shrink instead of the two slots overrunning VRAM.
     if (const std::size_t cf = gpu_bs_clean_free_bytes())
         budget = std::min(budget, static_cast<long>(cf / sizeof(double) / 4));
-    // Key order of the partition. Only ONE rank ever reads a key's values (compop_s_term_owner —
+    // Key order of the partition. Only ONE rank ever reads a key's values (Distribution::s_key_owner —
     // the same function build_comp keys the µ S-coupling terms by), so grouping the keys by owner
     // makes every slab the property of a single rank: its completion is then a DIRECTED reduce to
     // that owner instead of an all-reduce over everybody, which halves the wire volume of the
@@ -496,22 +499,19 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RenormBlock& X,
     // keys at a constant stride, and keys of one spin all carry the same slot pattern, hence the
     // same length. Serially the owner is always this rank, so the map order is kept and the
     // partition (and with it the forming's summation order) is exactly the serial one.
-    const bool s_directed = compop_node_directed_ok();
-    // Directed completion: only ONE rank ever reads a key's values (compop_s_term_owner — the same
+    // Directed completion: only ONE rank ever reads a key's values (Distribution::s_key_owner — the same
     // map build_comp keys the µ S-coupling terms by), so grouping the keys by their owner's HOST
     // makes every slab the property of a single host. Its completion is then a reduce to that
     // host's leader plus a node-local broadcast, which moves half of what an all-reduce moves while
     // still aggregating inside every host first. Grouping by host rather than by rank keeps the
     // slabs as large as an ungrouped partition's — a per-rank grouping would cut them into a
     // handful of keys each and multiply the collective count instead.
-    const bool directed = compop_mpi().size > 1 && s_directed;
+    const bool directed = dist.s_slab_directed();
     std::vector<const std::array<int, 2>*> korder;
     korder.reserve(layout.size());
     for (const auto& kv : layout)
         korder.push_back(&kv.first);
-    const auto host_of = [](const std::array<int, 2>* k) {
-        return compop_node_leader(compop_s_term_owner((*k)[0], (*k)[1]));
-    };
+    const auto host_of = [&](const std::array<int, 2>* k) { return dist.s_slab_group((*k)[0], (*k)[1]); };
     if (directed)
         std::stable_sort(korder.begin(), korder.end(), [&](const std::array<int, 2>* a, const std::array<int, 2>* b) {
             const int ha = host_of(a), hb = host_of(b);
@@ -609,7 +609,7 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RenormBlock& X,
     long own_total = 0;
     for (const RSlab& sb : slabs)
         for (const RKey& rk : sb.keys) {
-            if (compop_mpi().size > 1 && compop_s_term_owner((*rk.key)[0], (*rk.key)[1]) != compop_mpi().rank)
+            if (!dist.s_key_owned((*rk.key)[0], (*rk.key)[1]))
                 continue;
             const std::vector<Slot>& sl = layout.at(*rk.key);
             const long len = sl.back().off + static_cast<long>(sl.back().rows) * sl.back().cols - sl.front().off;
@@ -642,19 +642,18 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RenormBlock& X,
     for (const auto& kv : X.B.m)
         src_AB.insert(&kv.second);
     auto finish_slab = [&](const RSlab& sb, double* base) {
-        if (directed && base && sb.host == compop_node_leader(compop_mpi().rank))
-            gpu_bcast_region_node(base, static_cast<std::size_t>(sb.len));
+        dist.s_slab_hand_on(base, static_cast<std::size_t>(sb.len), sb.host);
     };
-    // Queue one completed slab's OWNED keys to the download lane. Only compop_s_term_owner(i,s)'s
+    // Queue one completed slab's OWNED keys to the download lane. Only s_key_owner(i,s)'s
     // rank ever reads S(i,s) VALUES (the µ S-coupling terms are keyed by the same function in
     // build_comp; the plan's term slice, the host-matvec fallback slice and the term-sliced diagonal
     // all follow it). Foreign (i,s) stay pre-created EMPTY DotOps — their emit produces no Quads on
     // this rank. Each key's sub-region is contiguous, so it is one D2H per owned key.
     auto queue_download = [&](const RSlab& sb, const double* base, int slot) {
-        if (directed && sb.host != compop_node_leader(compop_mpi().rank))
+        if (!dist.s_slab_landed(sb.host))
             return; // another host's keys: nothing landed here
         for (const RKey& rk : sb.keys) {
-            if (compop_mpi().size > 1 && compop_s_term_owner((*rk.key)[0], (*rk.key)[1]) != compop_mpi().rank)
+            if (!dist.s_key_owned((*rk.key)[0], (*rk.key)[1]))
                 continue; // foreign (i,s): no download, no values
             const std::vector<Slot>& sl = layout.at(*rk.key);
             const long len = sl.back().off + static_cast<long>(sl.back().rows) * sl.back().cols - sl.front().off;
@@ -1121,7 +1120,7 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RenormBlock& X,
         inflight.pop_front();
         {
             CProfScope _rd(directed ? "compSg/reduce-dir" : "compSg/reduce");
-            gpu_allreduce_region_end(tk);
+            dist.s_slab_end(tk);
             finish_slab(slabs[static_cast<std::size_t>(p)], sbase[static_cast<std::size_t>(p)]);
         }
         CProfScope _u("compSg/unpack");
@@ -1165,8 +1164,7 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RenormBlock& X,
         {
             CProfScope _rd(directed ? "compSg/reduce-dir" : "compSg/reduce");
             t_issue[si] = wall_now();
-            const int tk = directed ? gpu_reduce_region_begin(base, static_cast<std::size_t>(sb.len), sb.host)
-                                    : gpu_allreduce_region_begin(base, static_cast<std::size_t>(sb.len));
+            const int tk = dist.s_slab_begin(base, static_cast<std::size_t>(sb.len), sb.host);
             inflight.push_back({static_cast<long>(si), tk});
         }
         cur = static_cast<int>((si + 1) % static_cast<std::size_t>(depth));
@@ -1241,7 +1239,8 @@ std::map<std::array<int, 2>, DotOp> build_comp_S_facs_env_gpu_reduced(const Reno
                                                                       int p,
                                                                       const Integrals& ints,
                                                                       const std::vector<int>& externals,
-                                                                      const GpuBondCtx* ctx) {
+                                                                      const GpuBondCtx* ctx,
+                                                                      const Distribution& dist) {
     std::unique_ptr<CProfScope> _b(new CProfScope("compSg/bsblock")); // see the sys twin
     const BSBlock bx = bs_block(X);
     const SiteOperators so = make_site_operators();
@@ -1252,13 +1251,14 @@ std::map<std::array<int, 2>, DotOp> build_comp_S_facs_env_gpu_reduced(const Reno
         CProfScope _r("compSg/recipe");
         comp_S_recipe_env(X, p, ints, externals, bx, so, recipe, dots);
     }
-    return comp_S_region_reduce(X, recipe, dots, bx.secs, bx.M, externals, ctx);
+    return comp_S_region_reduce(X, recipe, dots, bx.secs, bx.M, externals, ctx, dist);
 }
 std::map<std::array<int, 2>, DotOp> build_comp_S_facs_sys_gpu_reduced(const RenormBlock& X,
                                                                       int p,
                                                                       const Integrals& ints,
                                                                       const std::vector<int>& externals,
-                                                                      const GpuBondCtx* ctx) {
+                                                                      const GpuBondCtx* ctx,
+                                                                      const Distribution& dist) {
     // bs_block VIEWS the stored operators as block-sparse: at large bond dimension this walk over
     // the whole store is real host work, so it gets its own profiled scope.
     std::unique_ptr<CProfScope> _b(new CProfScope("compSg/bsblock"));
@@ -1271,7 +1271,7 @@ std::map<std::array<int, 2>, DotOp> build_comp_S_facs_sys_gpu_reduced(const Reno
         CProfScope _r("compSg/recipe");
         comp_S_recipe_sys(X, p, ints, externals, bx, so, recipe, dots);
     }
-    return comp_S_region_reduce(X, recipe, dots, bx.secs, bx.M, externals, ctx);
+    return comp_S_region_reduce(X, recipe, dots, bx.secs, bx.M, externals, ctx, dist);
 }
 
 } // namespace compop

@@ -282,7 +282,7 @@ void GpuCompBs::report_nonfinite_ops_(const std::vector<int>&, const char*) cons
 std::size_t gpu_bs_formed_peak_bytes() {
     return 0;
 }
-double gpu_davidson_ground(GpuCompBs&, int, const double*, double*, int, int, double, bool) {
+double gpu_davidson_ground(GpuCompBs&, const Distribution&, int, const double*, double*, int, int, double, bool) {
     throw std::runtime_error("gpu_davidson_ground: built without the GPU backend");
 }
 

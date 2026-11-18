@@ -380,6 +380,7 @@ struct SweepCtx {
     const Integrals &ints;
     const RenormBlock &vac; // vacuum boundary block: edge bonds run through the same path
     const RunOptions &opts;
+    const Distribution &dist; // owner maps and completions of the run
     bool use_gpu, comp_shell, use_ooc, prof, per_bond;
     // Renormalized block arrays (+ the async OOC front-end when paging is on).
     std::vector<RenormBlock> &Lblk;
@@ -468,8 +469,8 @@ void ensure_block_pq(SweepCtx &c, RenormBlock &X, const std::vector<int> &ext, c
         addops(X.B);
         c.formpq_ctx.add(cb, cs);
         c.formpq_ctx.set_parent(stash); // stub A/B sources resolve through the chain
-        X.P = form_comp_P_gpu(X, c.ints, ext, &c.formpq_ctx, &c.formpq_pout);
-        X.Q = form_comp_Q_gpu(X, c.ints, ext, &c.formpq_ctx, &c.formpq_qout);
+        X.P = form_comp_P_gpu(X, c.ints, ext, &c.formpq_ctx, &c.formpq_pout, c.dist);
+        X.Q = form_comp_Q_gpu(X, c.ints, ext, &c.formpq_ctx, &c.formpq_qout, c.dist);
         c.formpq_blk = &X; // for the stale-shell clear at release
         // Classic fallback (VRAM backoff): real host P/Q → referenced from the ctx
         // instead.
@@ -662,7 +663,7 @@ double solve_bond(SweepCtx &c, int b, DotBlockVec &psiBv, std::vector<SZ> &qL, s
     // now, after the P/Q forming it ran beside.
     compop_hydrate_cd_wait();
     mem_ledger_phase(MemPhase::CompS);
-    CompH fh = build_comp(Lb, b, Rb, b + 1, c.ints, c.n_elec, c.two_sz, sys_normal, c.comp_shell, g1ok);
+    CompH fh = build_comp(Lb, b, Rb, b + 1, c.ints, c.n_elec, c.two_sz, sys_normal, c.comp_shell, g1ok, c.dist);
     if (c.prof) {
         double _cs1[5];
         gpu_res_prof_seconds(_cs1);
@@ -721,7 +722,7 @@ double solve_bond(SweepCtx &c, int b, DotBlockVec &psiBv, std::vector<SZ> &qL, s
     }
     CompBatched plan; // built once per bond, reused across Davidson iterations
     mem_ledger_phase(MemPhase::Matvec);
-    plan.build(std::move(fh));
+    plan.build(std::move(fh), c.dist);
     if (c.prof)
         rss_mark();
     rss_phase_pop();
@@ -866,10 +867,10 @@ double solve_bond(SweepCtx &c, int b, DotBlockVec &psiBv, std::vector<SZ> &qL, s
         if (diag_summed)
             return;
         CProfScope _dg("mv/diag-reduce");
-        allreduce_dbv(dvDiag);
+        allreduce_dbv(dvDiag, c.dist);
         diag_summed = true;
     };
-    if (compop_mpi().size > 1 && !(c.use_gpu && !compop_cfg().host_davidson))
+    if (c.dist.distributed() && !(c.use_gpu && !compop_cfg().host_davidson))
         complete_diag();
     if (rss_trace)
         std::fprintf(stderr, "[rss] b=%d diag  rss=%.0fMB diag=%.0fMB\n", b, rss_vmrss_mb(), rmb(dvDiag));
@@ -926,19 +927,19 @@ double solve_bond(SweepCtx &c, int b, DotBlockVec &psiBv, std::vector<SZ> &qL, s
     // summed here.
     const auto mvbs = [&](const DotBlockVec &v) {
         DotBlockVec w = plan.apply_bs(v);
-        allreduce_dbv(w);
+        allreduce_dbv(w, c.dist);
         return w;
     };
     // On the GPU run the WHOLE Davidson on the device (V/W resident; σ round-trips only for the
     // multi-rank Allreduce). NaN ⇒ device path unavailable (VRAM / kill switch / CPU build) →
     // the host loop below. Under MPI the device-vs-host decision is COLLECTIVE (davidson_bs_gpu
     // votes internally), so every rank must enter the call — including CPU-only ranks.
-    double e = (c.use_gpu || compop_mpi().size > 1) ? plan.davidson_bs_gpu(dvDiag,
-                                                                           psiBv,
-                                                                           /*max_it=*/120,
-                                                                           c.dav_rtol,
-                                                                           /*diag_partial=*/!diag_summed)
-                                                    : std::numeric_limits<double>::quiet_NaN();
+    double e = (c.use_gpu || c.dist.distributed()) ? plan.davidson_bs_gpu(dvDiag,
+                                                                          psiBv,
+                                                                          /*max_it=*/120,
+                                                                          c.dav_rtol,
+                                                                          /*diag_partial=*/!diag_summed)
+                                                   : std::numeric_limits<double>::quiet_NaN();
     const bool device_solved = !std::isnan(e);
     if (device_solved)
         g_bond_dav_iters = gpu_davidson_last_iters();
@@ -955,12 +956,13 @@ double solve_bond(SweepCtx &c, int b, DotBlockVec &psiBv, std::vector<SZ> &qL, s
         e = davidson_ground_bs(mvbs,
                                dvDiag,
                                psiBv,
+                               c.dist,
                                /*max_it=*/120,
                                c.dav_rtol,
                                /*trace=*/c.opts.cfg.debug && b == 0);
         g_bond_dav_iters = davidson_host_last_iters();
     }
-    if (compop_mpi().size > 1) {
+    if (c.dist.distributed()) {
         // Make rank 0's converged Ψ and energy authoritative: decimation, grow and
         // prediction then run on bit-identical data on every rank, so per-solve FP
         // drift across ranks can never accumulate across bonds (the
@@ -969,9 +971,9 @@ double solve_bond(SweepCtx &c, int b, DotBlockVec &psiBv, std::vector<SZ> &qL, s
         // ranks' slices), so only the host loop's per-rank result is broadcast.
         if (!device_solved) {
             CProfScope _pb("mv/psi-bcast");
-            bcast_dbv(psiBv);
+            bcast_dbv(psiBv, c.dist);
         }
-        compop_bcast_double(e);
+        c.dist.authoritative(e);
     }
     if (c.prof) {
         c.tim.mv += steady_now() - tm0;
@@ -1140,7 +1142,8 @@ double run_dmrg(const FCIDUMP &fd,
     // Publish the tuning configuration process-wide BEFORE anything consults it.
     // From here on the engine reads compop_cfg(), never the environment.
     compop_cfg_set(opts.cfg);
-    compop_owner_map_setup(K, opts.cfg.owner_s_weight);
+    Dist1D::install(K, opts.cfg.owner_s_weight);
+    const Distribution &dist = dist_1d();
     // The symmetry mode for this run, from the broadcast config and the integrals: spin-adapted
     // labels need a spin-independent Hamiltonian, so unrestricted integrals and "su2" exclude each
     // other. Held for the run, restored on every exit path (the mode is process-global).
@@ -1321,7 +1324,7 @@ double run_dmrg(const FCIDUMP &fd,
         so.keep = keep;
         so.measure = measure;
         so.measure_observables = measure != nullptr; // the hook's passes want ⟨S²⟩/entropies too
-        const SU2SweepResult r = run_dmrg_su2(fd, n_elec, two_sz, so);
+        const SU2SweepResult r = run_dmrg_su2(fd, n_elec, two_sz, so, dist);
         rss_sampler_stop();
         if (keep)
             keep->isometries_only = false;
@@ -2147,9 +2150,9 @@ double run_dmrg(const FCIDUMP &fd,
     // stash, whose borrow-facs the matvec references via set_op_ctx). The two sweep loops below
     // call solve_bond(sctx, b, ...) — the free-function seam an MPI rank will execute on its
     // term subset.
-    SweepCtx sctx{K,           n_elec,     two_sz,   ints,   vac,    opts,       use_gpu,    comp_shell,
-                  use_ooc,     prof,       per_bond, Lblk,   Rblk,   ooc.get(),  formpq_ctx, formpq_pout,
-                  formpq_qout, formpq_blk, g1prev,   cd_ctx, ab_ctx, g1prevBond, tim};
+    SweepCtx sctx{K,           n_elec,      two_sz,     ints,     vac,    opts,   dist,       use_gpu,
+                  comp_shell,  use_ooc,     prof,       per_bond, Lblk,   Rblk,   ooc.get(),  formpq_ctx,
+                  formpq_pout, formpq_qout, formpq_blk, g1prev,   cd_ctx, ab_ctx, g1prevBond, tim};
 
     double best = 1e18;
     // Energy-convergence criterion (opts.e_conv > 0 = active): the run stops

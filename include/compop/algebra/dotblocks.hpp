@@ -7,6 +7,7 @@
 
 #include "compop/core/coupled.hpp" // dot_pair / n_dot_states — the centre-site index space
 #include "compop/core/matrix.hpp"
+#include "compop/dist/distribution.hpp"
 #include "compop/store/renorm_block.hpp"
 
 // Dot-transfer blocks: build a renormalized block's operators as DOT-TRANSFER BLOCKS,
@@ -126,12 +127,14 @@ OpStore<std::array<int, 4>> form_comp_P_gpu(const RenormBlock& X,
                                             const Integrals& ints,
                                             const std::vector<int>& externals,
                                             const GpuBondCtx* ctx = nullptr,
-                                            GpuBondCtx* out_ctx = nullptr);
+                                            GpuBondCtx* out_ctx = nullptr,
+                                            const Distribution& dist = dist_1d());
 OpStore<std::array<int, 4>> form_comp_Q_gpu(const RenormBlock& X,
                                             const Integrals& ints,
                                             const std::vector<int>& externals,
                                             const GpuBondCtx* ctx = nullptr,
-                                            GpuBondCtx* out_ctx = nullptr);
+                                            GpuBondCtx* out_ctx = nullptr,
+                                            const Distribution& dist = dist_1d());
 // Doubles the resident P (or Q) outputs of X occupy on this rank: every (s,t) group's output
 // pairs (this rank's owned share above one rank) times the group's allowed sector pairs, as the
 // two formings lay them out.
@@ -179,19 +182,21 @@ std::map<std::array<int, 2>, DotOp> build_comp_S_facs_env_gpu(const RenormBlock&
                                                               int p,
                                                               const Integrals& ints,
                                                               const std::vector<int>& externals,
-                                                              const GpuBondCtx* ctx = nullptr);
+                                                              const GpuBondCtx* ctx = nullptr,
+                                                              const Distribution& dist = dist_1d());
 // SYS dot order counterpart: the dot folds JW parity into the block (bs_diag_mul), which is sector-
 // constant ((-1)^N) → a per-block ±1 in the reduction weight (comp_S_recipe_sys).
 std::map<std::array<int, 2>, DotOp> build_comp_S_facs_sys_gpu(const RenormBlock& X,
                                                               int p,
                                                               const Integrals& ints,
                                                               const std::vector<int>& externals,
-                                                              const GpuBondCtx* ctx = nullptr);
+                                                              const GpuBondCtx* ctx = nullptr,
+                                                              const Distribution& dist = dist_1d());
 
 // Multi-rank DEVICE-REGION-REDUCED comp-S: forms the owner-partial S into a
-// rank-uniform Δq device region, completes it with a single gpu_allreduce_region (NCCL/CUDA-aware
+// rank-uniform Δq device region, completes it slab by slab through `dist` (NCCL/CUDA-aware
 // — the transfer win), and returns the OWNED (i,s) sub-regions as host DotOps (foreign ones stay
-// empty — see compop_s_term_owner). Replaces the host compop_allreduce_bsops merge on the owner-
+// empty — see Distribution::s_key_owner). Replaces the host compop_allreduce_bsops merge on the owner-
 // partial S (build_comp's compS-merge). The owner-partial S never materializes on the host.
 // Requires a CUDA device; multi-rank only (at 1 rank the reduce is a no-op, but the plain
 // build_comp_S_facs_*_gpu is used there). `ctx` as above (A/B stash source resolution).
@@ -199,12 +204,14 @@ std::map<std::array<int, 2>, DotOp> build_comp_S_facs_env_gpu_reduced(const Reno
                                                                       int p,
                                                                       const Integrals& ints,
                                                                       const std::vector<int>& externals,
-                                                                      const GpuBondCtx* ctx = nullptr);
+                                                                      const GpuBondCtx* ctx = nullptr,
+                                                                      const Distribution& dist = dist_1d());
 std::map<std::array<int, 2>, DotOp> build_comp_S_facs_sys_gpu_reduced(const RenormBlock& X,
                                                                       int p,
                                                                       const Integrals& ints,
                                                                       const std::vector<int>& externals,
-                                                                      const GpuBondCtx* ctx = nullptr);
+                                                                      const GpuBondCtx* ctx = nullptr,
+                                                                      const Distribution& dist = dist_1d());
 
 // GPU forming of the FOLDED block Hamiltonian H factor list (keep_h_fold=true) — the centre-site h, the
 // renormalized H^L/R, and the internal coupling (cre·comp_S, S_p·cre, A·comp_P, B·comp_Q + h.c.) as a

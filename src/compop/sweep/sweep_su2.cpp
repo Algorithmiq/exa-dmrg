@@ -48,7 +48,7 @@ void unflat(DotBlockVec& v, const std::vector<double>& x) {
 }
 
 // The lowest eigenpair of the bond Hamiltonian by dense assembly (σ of every unit vector).
-double ground(const SU2Heff& h, DotBlockVec& psi) {
+double ground(const SU2Heff& h, DotBlockVec& psi, const Distribution& dist) {
     psi = canonical_psi_su2(h);
     const int dim = static_cast<int>(flat(psi).size());
     if (dim == 0)
@@ -59,8 +59,8 @@ double ground(const SU2Heff& h, DotBlockVec& psi) {
         std::fill(e.begin(), e.end(), 0.0);
         e[static_cast<std::size_t>(k)] = 1.0;
         unflat(psi, e);
-        DotBlockVec sig = apply_su2(h, psi);
-        allreduce_dbv(sig);
+        DotBlockVec sig = apply_su2(h, psi, dist);
+        allreduce_dbv(sig, dist);
         const std::vector<double> col = flat(sig);
         for (int r = 0; r < dim; ++r)
             H(r, k) = col[static_cast<std::size_t>(r)];
@@ -520,7 +520,11 @@ SU2SweepResult run_dmrg_su2(const FCIDUMP& fd, int n_elec, int two_s, int max_bo
     return run_dmrg_su2(fd, n_elec, two_s, o);
 }
 
-SU2SweepResult run_dmrg_su2(const FCIDUMP& fd, int n_elec, int two_s, const SU2SweepOptions& o) {
+SU2SweepResult run_dmrg_su2(const FCIDUMP& fd,
+                            int n_elec,
+                            int two_s,
+                            const SU2SweepOptions& o,
+                            const Distribution& dist) {
     const SymModeScope scope(SymMode::SU2);
     const Integrals ints{&fd};
     const int K = fd.norb;
@@ -704,7 +708,7 @@ SU2SweepResult run_dmrg_su2(const FCIDUMP& fd, int n_elec, int two_s, const SU2S
     const bool device_forming = o.gpu && gpu_available() && !o.dense_solve;
     auto heff = [&](const RenormBlock& Lb, int c1, const RenormBlock& Rb, int c2) {
         CProfScope _t("su2/build_heff");
-        return build_heff_su2(Lb, c1, Rb, c2, ints, target, device_forming);
+        return build_heff_su2(Lb, c1, Rb, c2, ints, target, device_forming, dist);
     };
     // The next bond's Hamiltonian, built for the prediction of its guess: the next bond reads the
     // same two blocks, so it takes this one over instead of building it again (null = build it).
@@ -718,7 +722,7 @@ SU2SweepResult run_dmrg_su2(const FCIDUMP& fd, int n_elec, int two_s, const SU2S
     auto solve = [&](const SU2Heff& h, DotBlockVec& psi, const DotBlockVec& transported) {
         CProfScope _t("su2/solve");
         if (o.dense_solve)
-            return ground(h, psi) + fd.ecore;
+            return ground(h, psi, dist) + fd.ecore;
         const DotBlockVec diag = diagonal_su2(h);
         psi = transported.empty() ? canonical_psi_su2(h) : match_structure(transported, canonical_psi_su2(h));
         if (psi.empty()) // the target sector is unreachable at this bond: the sentinel, no solve
@@ -729,7 +733,7 @@ SU2SweepResult run_dmrg_su2(const FCIDUMP& fd, int n_elec, int two_s, const SU2S
         double e;
         bool solved = false;
         if (o.gpu) { // the device Davidson on the plan of this bond; NaN = unavailable → host
-            e = davidson_su2_gpu(h, diag, psi, 120, o.dav_rtol);
+            e = davidson_su2_gpu(h, diag, psi, 120, o.dav_rtol, dist);
             solved = !std::isnan(e);
             if (!solved && h.shells)
                 throw std::runtime_error("run_dmrg_su2: the device bond solve is unavailable and the bond's "
@@ -741,24 +745,25 @@ SU2SweepResult run_dmrg_su2(const FCIDUMP& fd, int n_elec, int two_s, const SU2S
             std::unique_ptr<SU2DevicePlan> d;
             {
                 CProfScope _t("su2/solve/plan");
-                d = std::make_unique<SU2DevicePlan>(make_plan_su2(h));
+                d = std::make_unique<SU2DevicePlan>(make_plan_su2(h, 0, dist));
             }
             const HostPlanExec exec(d->plan);
             CProfScope _t("su2/solve/davidson-host");
             e = davidson_ground_bs(
                 [&](const DotBlockVec& v) {
                     DotBlockVec w = d->unpack(exec.apply(d->pack(v)));
-                    allreduce_dbv(w);
+                    allreduce_dbv(w, dist);
                     return w;
                 },
                 diag,
                 psi,
+                dist,
                 120,
                 o.dav_rtol);
         }
-        if (compop_mpi().size > 1) {
-            bcast_dbv(psi);
-            compop_bcast_double(e);
+        if (dist.distributed()) {
+            bcast_dbv(psi, dist);
+            dist.authoritative(e);
         }
         return e + fd.ecore;
     };
@@ -851,11 +856,12 @@ SU2SweepResult run_dmrg_su2(const FCIDUMP& fd, int n_elec, int two_s, const SU2S
                 }
             }
             if (o.check_prediction && !guess.empty()) { // a guess produced at THIS step, for the next bond
-                const SU2Heff hg = forward ? build_heff_su2(ensureL(b), b + 1, Rof(b + 1), b + 2, ints, target)
-                                           : build_heff_su2(Lof(b - 1), b - 1, ensureR(b + 1), b, ints, target);
+                const SU2Heff hg =
+                    forward ? build_heff_su2(ensureL(b), b + 1, Rof(b + 1), b + 2, ints, target, false, dist)
+                            : build_heff_su2(Lof(b - 1), b - 1, ensureR(b + 1), b, ints, target, false, dist);
                 const double nn = dot(guess, guess);
-                DotBlockVec hgg = apply_su2(hg, guess);
-                allreduce_dbv(hgg);
+                DotBlockVec hgg = apply_su2(hg, guess, dist);
+                allreduce_dbv(hgg, dist);
                 const double q = dot(guess, hgg) / nn + fd.ecore;
                 res.prediction_error = std::max(res.prediction_error, std::fabs(q - e));
                 if (verbose)

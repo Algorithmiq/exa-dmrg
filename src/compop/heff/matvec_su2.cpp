@@ -71,7 +71,8 @@ SU2Heff build_heff_su2(const RenormBlock& L,
                        int c2,
                        const Integrals& ints,
                        SZ target,
-                       bool device_forming) {
+                       bool device_forming,
+                       const Distribution& dist) {
     SU2Heff h;
     h.target = target;
     h.shells = device_forming;
@@ -179,9 +180,8 @@ SU2Heff build_heff_su2(const RenormBlock& L,
             }
         }
     // the term partition: round-robin over the (rank-uniform) list
-    const int np = compop_mpi().size;
     for (std::size_t t = 0; t < h.terms.size(); ++t)
-        h.terms[t].owner = static_cast<int>(t % static_cast<std::size_t>(np));
+        h.terms[t].owner = dist.position_owner(static_cast<long long>(t));
     return h;
 }
 
@@ -285,7 +285,7 @@ DotBlockVec canonical_psi_su2(const SU2Heff& h) {
     return v;
 }
 
-DotBlockVec apply_su2(const SU2Heff& h, const DotBlockVec& psi) {
+DotBlockVec apply_su2(const SU2Heff& h, const DotBlockVec& psi, const Distribution& dist) {
     if (h.shells)
         throw std::runtime_error("apply_su2: the Hamiltonian's complementary factors are device-formed shells — "
                                  "it has no host values to apply");
@@ -297,7 +297,7 @@ DotBlockVec apply_su2(const SU2Heff& h, const DotBlockVec& psi) {
         for (BlockVec::Blk& b : bv.blocks)
             out[{b.r0, b.c0}] = &b.m;
 
-    const int rank = compop_mpi().rank;
+    const int rank = dist.rank();
     for (const SU2Term& t : h.terms) {
         if (t.owner != rank)
             continue;

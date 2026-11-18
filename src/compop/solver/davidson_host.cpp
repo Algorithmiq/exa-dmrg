@@ -9,9 +9,6 @@
 #include <limits>
 #include <vector>
 
-#include "compop/backend/transfer.hpp"
-#include "compop/comm/device_coll.hpp"
-#include "compop/comm/mpi.hpp"
 #include "compop/core/coupled.hpp"
 #include "compop/core/linalg.hpp"
 #include "compop/core/matrix.hpp"
@@ -60,28 +57,19 @@ int davidson_host_last_iters() {
 
 // Sum a rank-partial σ across ranks, in place (the µ-terms are
 // rank-distributed, so each rank's matvec yields a partial σ). No-op with a
-// 1-rank communicator. Ψ-sized, so it goes through the device transport when
-// one is up (pinned staging + NVLink/GPUDirect): the containerized host MPI
-// moves these buffers through shared-memory copy-in/copy-out at a fraction of
-// that rate, and this runs once per bond for the diagonal plus once per
+// 1-rank communicator. Runs once per bond for the diagonal plus once per
 // iteration on the host matvec path.
-void allreduce_dbv(DotBlockVec &v) {
-    if (compop_mpi().size <= 1)
+void allreduce_dbv(DotBlockVec &v, const Distribution &dist) {
+    if (dist.size() <= 1)
         return;
-    pack_apply_unpack(v, [](std::vector<double> &b) {
-        if (compop_nccl_available())
-            gpu_allreduce_host_region(b.data(), b.size());
-        else
-            compop_allreduce_sum(b.data(), b.size());
-    });
+    pack_apply_unpack(v, [&](std::vector<double> &b) { dist.sum_host(b.data(), b.size()); });
 }
 
-// Broadcast rank 0's vector to all ranks, in place (makes rank 0's converged Ψ
-// authoritative). Ψ-sized — same transport reasoning as allreduce_dbv.
-void bcast_dbv(DotBlockVec &v) {
-    if (compop_mpi().size <= 1)
+// Make the authority's vector everyone's, in place (its converged Ψ).
+void bcast_dbv(DotBlockVec &v, const Distribution &dist) {
+    if (dist.size() <= 1)
         return;
-    pack_apply_unpack(v, [](std::vector<double> &b) { compop_bcast_bytes(b.data(), b.size() * sizeof(double)); });
+    pack_apply_unpack(v, [&](std::vector<double> &b) { dist.authoritative(b.data(), b.size() * sizeof(double)); });
 }
 
 // Block-sparse Davidson eigensolver: the wavefunction and the
@@ -96,6 +84,7 @@ void bcast_dbv(DotBlockVec &v) {
 double davidson_ground_bs(const std::function<DotBlockVec(const DotBlockVec &)> &matvec,
                           const DotBlockVec &diag,
                           DotBlockVec &Psi,
+                          const Distribution &dist,
                           int max_it,
                           double rtol,
                           bool trace) {
@@ -194,7 +183,7 @@ double davidson_ground_bs(const std::function<DotBlockVec(const DotBlockVec &)> 
         // Multi-rank: the matvec Allreduce makes W identical on every rank, so rn
         // matches; the broadcast pins the stop decision against last-digit
         // cross-rank drift (no-op serially).
-        compop_bcast_double(rn);
+        dist.authoritative(rn);
         if (trace)
             std::fprintf(stderr, "  [DAV] it=%d k=%d lam=%.10f rn=%.3e\n", it, k, lam, rn);
         // Converge on the true residual only. A |Δλ| early-stop can
@@ -232,7 +221,7 @@ double davidson_ground_bs(const std::function<DotBlockVec(const DotBlockVec &)> 
                 axpy(t, -c, u);
             }
         double tn = norm(t);
-        compop_bcast_double(tn); // rank-synchronized breakdown decision (see rn above)
+        dist.authoritative(tn); // rank-synchronized breakdown decision (see rn above)
         if (tn < 1e-12) {
             if (trace)
                 std::fprintf(stderr, "  [DAV] BREAKDOWN tn=%.3e rn=%.3e\n", tn, rn);
@@ -247,7 +236,7 @@ double davidson_ground_bs(const std::function<DotBlockVec(const DotBlockVec &)> 
         // Allreduced σ then mixes matvecs of DIFFERENT vectors, a feedback that
         // amplifies the drift exponentially. One Bcast per iteration keeps V
         // bit-identical on every rank.
-        bcast_dbv(v);
+        bcast_dbv(v, dist);
         add_kry();
     }
     Psi = x;

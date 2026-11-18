@@ -5,6 +5,7 @@
 
 #include "compop/core/blockvec.hpp"
 #include "compop/core/fcidump.hpp"
+#include "compop/dist/distribution.hpp"
 #include "compop/measure/measure.hpp"
 #include "compop/measure/rdm.hpp"
 #include "compop/store/renorm_block.hpp"
@@ -72,7 +73,11 @@ struct SU2SweepOptions {
     bool summary = false;
 };
 
-SU2SweepResult run_dmrg_su2(const FCIDUMP& fd, int n_elec, int two_s, const SU2SweepOptions& o);
+SU2SweepResult run_dmrg_su2(const FCIDUMP& fd,
+                            int n_elec,
+                            int two_s,
+                            const SU2SweepOptions& o,
+                            const Distribution& dist = dist_1d());
 
 // Whether a retained state was produced by a spin-adapted run (its blocks carry (N, 2S) labels
 // and multiplet bases). Stored in SessionState; a cross-mode reuse is refused.

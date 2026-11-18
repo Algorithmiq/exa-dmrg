@@ -69,6 +69,7 @@ add_library(compop STATIC
   src/compop/core/symmetry.cpp
   src/compop/core/wigner.cpp
   src/compop/decimate/renorm_bs.cpp
+  src/compop/dist/dist_1d.cpp
   src/compop/heff/comp.cpp
   src/compop/heff/comp_build.cpp
   src/compop/heff/comp_h.cpp

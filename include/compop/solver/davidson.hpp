@@ -3,6 +3,8 @@
 #include <cstddef>
 #include <stdexcept>
 
+#include "compop/dist/distribution.hpp"
+
 namespace compop {
 
 class GpuCompBs; // the device matvec executor (matvec/executor.hpp)
@@ -30,7 +32,10 @@ struct GpuDavidsonFallback : std::runtime_error {
 // solver completes it across the ranks itself — into the slice it actually preconditions with, so
 // the completion costs a reduce-scatter instead of an all-reduce plus a host pack round-trip. Pass
 // false when the caller already summed it.
+// dist: the row slices of the subspace, the completions of σ and the diagonal, the Krylov
+// assembly and the rank-uniform decisions.
 double gpu_davidson_ground(GpuCompBs& hx,
+                           const Distribution& dist,
                            int n,
                            const double* h_diag,
                            double* h_psi,
@@ -59,8 +64,7 @@ constexpr std::size_t kDavVramMarginBytes = std::size_t{1} << 30;
 // and writes a whole partial output. At one rank there is no slicing and no full pair (the
 // Krylov columns are passed to the matvec directly).
 inline std::size_t dav_slice_len(int n, int np) {
-    return np <= 1 ? static_cast<std::size_t>(n)
-                   : (static_cast<std::size_t>(n) + np - 1) / static_cast<std::size_t>(np);
+    return row_slice_len(n, np);
 }
 // Working-set bytes of a `dim`-vector subspace: V+W slices, the six work vectors on the slice,
 // the full pair above one rank, and the library margin. The plan reserves this for the minimum

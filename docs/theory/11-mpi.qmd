@@ -163,6 +163,7 @@ collective on it.
 | concept | equation | function / type | file |
 |---|---|---|---|
 | ownership map | @eq-owner, balanced table | `compop_pair_owner`, `compop_s_term_owner`, `compop_owner_map_setup` | `include/compop/comm/mpi.hpp`, `src/compop/comm/mpi.cpp` |
+| owner maps and completions of the matvec, the solver and the comp-S / P/Q slabs | — | `Distribution`, `Dist1D` (forwards to the ownership map and the collectives) | `include/compop/dist/distribution.hpp`, `src/compop/dist/dist_1d.cpp` |
 | host collectives | — | `compop_allreduce_sum` / `_min` / `_max`, `compop_bcast_bytes`, `compop_all_agree_u64` | `src/compop/comm/mpi.cpp` |
 | block-sparse merge | — | `compop_allreduce_bsops` (flat / pad-to-union / broadcast fallback) | `src/compop/comm/mpi_ops.cpp` |
 | matvec term slice + σ reduce | — | owner tags in `build_comp`, `allreduce_dbv`, `gpu_allreduce_region` | `src/compop/heff/comp_build.cpp`, `src/compop/solver/davidson_host.cpp` |

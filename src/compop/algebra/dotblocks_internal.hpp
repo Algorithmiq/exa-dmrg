@@ -14,6 +14,7 @@
 #include "compop/algebra/dotblocks.hpp"
 #include "compop/core/coupled.hpp" // dot_pair / n_dot_states — the centre-site index space
 #include "compop/core/site.hpp"    // SiteOperators (recipe signatures)
+#include "compop/dist/distribution.hpp"
 
 namespace compop {
 
@@ -382,7 +383,11 @@ void comp_normal_recipe_sys(const RenormBlock& X,
 //     (unprojected) comp-S needs a rank-uniform block structure for the FLAT merge — the replicated
 //     X.S base term (kept, w=0 off rank 0) lays down the full structure on every rank, values stay
 //     owner-partial.
-void filter_sh_recipe(std::vector<SContrib>& recipe, const RenormBlock& X, bool zero_weight = false);
+// The owners come from `dist`.
+void filter_sh_recipe(std::vector<SContrib>& recipe,
+                      const RenormBlock& X,
+                      bool zero_weight = false,
+                      const Distribution& dist = dist_1d());
 
 // The U(1) growth recipe of the block X grown by the site p (sysSide: p last, else p first): the normal
 // cre/A/B, the complementary S for every external orbital and the folded H, the S/H contributions

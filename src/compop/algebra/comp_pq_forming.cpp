@@ -207,12 +207,13 @@ void compact_group_plan(const std::vector<std::array<int, 2>>& outs,
                         long& ctotal,
                         std::vector<long>& coff,
                         int& lo,
-                        int& hi) {
-    const int rank = compop_mpi().rank, nsec = static_cast<int>(secs.size());
+                        int& hi,
+                        const Distribution& dist) {
+    const int rank = dist.rank(), nsec = static_cast<int>(secs.size());
     lo = static_cast<int>(outs.size());
     hi = 0;
     for (int k = 0; k < static_cast<int>(outs.size()); ++k)
-        if (compop_pair_owner(externals[outs[k][0]] * 2 + s, externals[outs[k][1]] * 2 + t) == rank) {
+        if (dist.pq_output_owner(externals[outs[k][0]] * 2 + s, externals[outs[k][1]] * 2 + t) == rank) {
             if (k < lo)
                 lo = k;
             hi = k + 1;
@@ -312,6 +313,7 @@ void form_group_slabbed(const std::vector<Slab>& slabs,
                         int hi,
                         const std::vector<SecRange>& secs,
                         GpuBondCtx* out_ctx,
+                        const Distribution& dist,
                         const std::function<void(double*, const std::vector<long>&, int, int)>& form) {
     const int nsec = static_cast<int>(secs.size());
     if (prof_level() >= 3 && compop_mpi().rank == 0) {
@@ -376,7 +378,7 @@ void form_group_slabbed(const std::vector<Slab>& slabs,
         if (prev >= 0) {
             {
                 CProfScope _c("formPQ/complete");
-                gpu_allreduce_region_end(prev_ticket);
+                dist.pq_slab_end(prev_ticket);
             }
             if (!ssegs[static_cast<std::size_t>(prev)].empty()) {
                 CProfScope _o("formPQ/own-copy");
@@ -387,7 +389,7 @@ void form_group_slabbed(const std::vector<Slab>& slabs,
         }
         {
             CProfScope _c("formPQ/complete");
-            prev_ticket = gpu_allreduce_region_begin(fb, static_cast<std::size_t>(t));
+            prev_ticket = dist.pq_slab_begin(fb, static_cast<std::size_t>(t));
         }
         prev = static_cast<long>(si);
         cur ^= 1;
@@ -395,7 +397,7 @@ void form_group_slabbed(const std::vector<Slab>& slabs,
     if (prev >= 0) { // the last slab's completion has nothing left to hide behind
         {
             CProfScope _c("formPQ/complete");
-            gpu_allreduce_region_end(prev_ticket);
+            dist.pq_slab_end(prev_ticket);
         }
         if (!ssegs[static_cast<std::size_t>(prev)].empty()) {
             CProfScope _o("formPQ/own-copy");
@@ -827,7 +829,8 @@ OpStore<std::array<int, 4>> form_comp_P_gpu(const RenormBlock& X,
                                             const Integrals& ints,
                                             const std::vector<int>& externals,
                                             const GpuBondCtx* ctx,
-                                            GpuBondCtx* out_ctx) {
+                                            GpuBondCtx* out_ctx,
+                                            const Distribution& dist) {
     // P_ij^{st} = ½ Σ_kl (ik|jl) · A_kl^{st T}  (contraction over kl; A^T; i,j external). One W·Astack GEMM
     // batch per (s,t): src[c] = A_kl (column c = a kl pair), W[ij][c] = ½(ik|jl).
     // RESIDENT mode (out_ctx): outputs stay on the device (union layout in out_ctx,
@@ -869,7 +872,7 @@ OpStore<std::array<int, 4>> form_comp_P_gpu(const RenormBlock& X,
                     // flat reduction below relies on it); the stack takes the OWNED pairs only,
                     // so this rank's GEMMs produce a PARTIAL sum for every output pair.
                     C.src_all.push_back(f.op);
-                    if (compop_pair_owner(gk * 2 + s, gl * 2 + t) != compop_mpi().rank)
+                    if (dist.pq_source_owner(gk * 2 + s, gl * 2 + t) != dist.rank())
                         continue;
                     C.src.push_back(f.op);
                     C.kl.push_back({gk, gl});
@@ -883,12 +886,12 @@ OpStore<std::array<int, 4>> form_comp_P_gpu(const RenormBlock& X,
             // slab (one D2D copy per slab in the owned-only compaction). Deterministic (owner +
             // stable) → identical order on every rank, so the region layout + reduction stay
             // aligned. Identity at np=1 (all owner 0).
-            if (compop_mpi().size > 1)
+            if (dist.distributed())
                 std::stable_sort(C.outs.begin(),
                                  C.outs.end(),
                                  [&](const std::array<int, 2>& a, const std::array<int, 2>& b) {
-                                     return compop_pair_owner(externals[a[0]] * 2 + s, externals[a[1]] * 2 + t)
-                                            < compop_pair_owner(externals[b[0]] * 2 + s, externals[b[1]] * 2 + t);
+                                     return dist.pq_output_owner(externals[a[0]] * 2 + s, externals[a[1]] * 2 + t)
+                                            < dist.pq_output_owner(externals[b[0]] * 2 + s, externals[b[1]] * 2 + t);
                                  });
             C.W.assign(C.outs.size(), std::vector<double>(C.src.size(), 0.0));
             for (std::size_t k = 0; k < C.outs.size(); ++k)
@@ -918,14 +921,14 @@ OpStore<std::array<int, 4>> form_comp_P_gpu(const RenormBlock& X,
                     }
                 C.base = total;
                 total += C.gtotal;
-                if (compop_mpi().size > 1) {
+                if (dist.distributed()) {
                     C.slabs = slab_partition(C.off, X.secs, static_cast<int>(C.outs.size()), piped_slab_budget());
                     max_slab = std::max(max_slab, max_slab_doubles(C.slabs));
                 }
             }
         }
     _prep.reset();
-    const bool mpi = compop_mpi().size > 1;
+    const bool mpi = dist.distributed();
     // Owned-only residency (mpi resident): form + reduce the (s,t) groups ONE SLAB at a time in
     // a bounded transient scratch (each rank contributes to every output from its owned sources,
     // so a cross-rank reduce is unavoidable — but only the slab being formed needs device space),
@@ -947,7 +950,8 @@ OpStore<std::array<int, 4>> form_comp_P_gpu(const RenormBlock& X,
                                    ctotal,
                                    stc[st].coff,
                                    stc[st].lo,
-                                   stc[st].hi);
+                                   stc[st].hi,
+                                   dist);
     // COLLECTIVE resident decision: the two modes complete their partials with DIFFERENT
     // collectives (device-region Allreduce vs allgather merge) — diverging ranks would deadlock.
     // The device need = the persistent share + the slab scratch + the wastack's res pool (mpi).
@@ -956,7 +960,7 @@ OpStore<std::array<int, 4>> form_comp_P_gpu(const RenormBlock& X,
     {
         arrival_settle();
         CProfScope _v("formPQ/vote");
-        compop_allreduce_min(res_vote);
+        dist.agree_min(res_vote);
     } // the bond's first blocking rendezvous
     const bool resident = res_vote != 0;
     if (mpi && !resident && out_ctx && total > 0 && compop_cfg().formpq_resident < 0)
@@ -998,6 +1002,7 @@ OpStore<std::array<int, 4>> form_comp_P_gpu(const RenormBlock& X,
                                C.hi,
                                X.secs,
                                out_ctx,
+                               dist,
                                [&](double* fb, const std::vector<long>& soff, int k0, int k1) {
                                    if (C.src.empty())
                                        return;
@@ -1016,7 +1021,7 @@ OpStore<std::array<int, 4>> form_comp_P_gpu(const RenormBlock& X,
         for (STC& C : stc)
             for (BlockSparseOp& o : C.host)
                 ops.push_back(&o);
-        compop_allreduce_bsops(ops);
+        dist.sum_ops_host(ops);
     }
     for (int s = 0; s < 2; ++s)
         for (int t = 0; t < 2; ++t) {
@@ -1041,7 +1046,7 @@ OpStore<std::array<int, 4>> form_comp_P_gpu(const RenormBlock& X,
     // Multi-rank: EMPTY entries for the non-owned pairs — only owned outputs stay resident,
     // so foreign pairs are absent; the matvec build looks the operators up by canonical key. The
     // data lives on the owners; foreign terms are sliced out of this rank's matvec.
-    if (compop_mpi().size > 1)
+    if (dist.distributed())
         for (int s = 0; s < 2; ++s)
             for (int t = 0; t < 2; ++t)
                 for (int i : externals)
@@ -1055,7 +1060,8 @@ OpStore<std::array<int, 4>> form_comp_Q_gpu(const RenormBlock& X,
                                             const Integrals& ints,
                                             const std::vector<int>& externals,
                                             const GpuBondCtx* ctx,
-                                            GpuBondCtx* out_ctx) {
+                                            GpuBondCtx* out_ctx,
+                                            const Distribution& dist) {
     // Q_ij^{st} = δ_st Σ_kl (ij|kl) Σ_λ B_kl^{λλ}  −  Σ_kl (il|kj) B_kl^{ts}. Base-only store:
     // canonical outputs only; non-canonical B sources split into a plain and a transposed
     // wastack batch. RESIDENT mode (out_ctx): both batches accumulate into ONE union
@@ -1092,7 +1098,7 @@ OpStore<std::array<int, 4>> form_comp_Q_gpu(const RenormBlock& X,
                     return;
                 const int b = f.tr ? 1 : 0;
                 C.src_all[b].push_back(f.op); // layout covers every source (see form_comp_P_gpu)
-                if (compop_pair_owner(key[0] * 2 + key[2], key[1] * 2 + key[3]) != compop_mpi().rank)
+                if (dist.pq_source_owner(key[0] * 2 + key[2], key[1] * 2 + key[3]) != dist.rank())
                     return; // stack the OWNED pairs only → partial outputs
                 C.src[b].push_back(f.op);
                 C.tag[b].push_back({key[0], key[1], kind, e2});
@@ -1110,12 +1116,12 @@ OpStore<std::array<int, 4>> form_comp_Q_gpu(const RenormBlock& X,
                     if (externals[ii] * 2 + s <= externals[jj] * 2 + t)
                         C.outs.push_back({ii, jj});
             // Owner-ordering (see form_comp_P_gpu): owned outputs contiguous per slab.
-            if (compop_mpi().size > 1)
+            if (dist.distributed())
                 std::stable_sort(C.outs.begin(),
                                  C.outs.end(),
                                  [&](const std::array<int, 2>& a, const std::array<int, 2>& b) {
-                                     return compop_pair_owner(externals[a[0]] * 2 + s, externals[a[1]] * 2 + t)
-                                            < compop_pair_owner(externals[b[0]] * 2 + s, externals[b[1]] * 2 + t);
+                                     return dist.pq_output_owner(externals[a[0]] * 2 + s, externals[a[1]] * 2 + t)
+                                            < dist.pq_output_owner(externals[b[0]] * 2 + s, externals[b[1]] * 2 + t);
                                  });
             for (int b = 0; b < 2; ++b) {
                 C.W[b].assign(C.outs.size(), std::vector<double>(C.src[b].size(), 0.0));
@@ -1147,14 +1153,14 @@ OpStore<std::array<int, 4>> form_comp_Q_gpu(const RenormBlock& X,
                     }
                 C.base = total;
                 total += C.gtotal;
-                if (compop_mpi().size > 1) {
+                if (dist.distributed()) {
                     C.slabs = slab_partition(C.off, X.secs, static_cast<int>(C.outs.size()), piped_slab_budget());
                     max_slab = std::max(max_slab, max_slab_doubles(C.slabs));
                 }
             }
         }
     _prep.reset();
-    const bool mpi = compop_mpi().size > 1;
+    const bool mpi = dist.distributed();
     // Owned-only residency with a BOUNDED per-slab transient (see form_comp_P_gpu): pre-plan
     // the owned compaction, size out_ctx, then form+reduce+compact one slab at a time.
     long ctotal = 0;
@@ -1170,14 +1176,15 @@ OpStore<std::array<int, 4>> form_comp_Q_gpu(const RenormBlock& X,
                                    ctotal,
                                    stc[st].coff,
                                    stc[st].lo,
-                                   stc[st].hi);
+                                   stc[st].hi,
+                                   dist);
     // COLLECTIVE resident decision (see form_comp_P_gpu).
     const long need = mpi ? ctotal + max_slab + piped_slab_budget() : total;
     int res_vote = (out_ctx && total > 0 && resident_fits(need)) ? 1 : 0;
     {
         arrival_settle();
         CProfScope _v("formPQ/vote");
-        compop_allreduce_min(res_vote);
+        dist.agree_min(res_vote);
     } // the bond's first blocking rendezvous
     const bool resident = res_vote != 0;
     if (mpi && !resident && out_ctx && total > 0 && compop_cfg().formpq_resident < 0)
@@ -1231,6 +1238,7 @@ OpStore<std::array<int, 4>> form_comp_Q_gpu(const RenormBlock& X,
                 C.hi,
                 X.secs,
                 out_ctx,
+                dist,
                 [&](double* fb, const std::vector<long>& soff, int k0, int k1) {
                     const bool full = k1 - k0 == static_cast<int>(C.outs.size());
                     for (int b = 0; b < 2; ++b) {
@@ -1252,7 +1260,7 @@ OpStore<std::array<int, 4>> form_comp_Q_gpu(const RenormBlock& X,
         for (STC& C : stc)
             for (BlockSparseOp& o : C.host)
                 ops.push_back(&o);
-        compop_allreduce_bsops(ops);
+        dist.sum_ops_host(ops);
     }
     for (int s = 0; s < 2; ++s)
         for (int t = 0; t < 2; ++t) {
@@ -1275,7 +1283,7 @@ OpStore<std::array<int, 4>> form_comp_Q_gpu(const RenormBlock& X,
                                 make_diag_shell(X.secs, dq, C.off, k, out_ctx, /*download_diag=*/true, C.base));
         }
     // Multi-rank: EMPTY entries for the non-owned pairs (see form_comp_P_gpu).
-    if (compop_mpi().size > 1)
+    if (dist.distributed())
         for (int s = 0; s < 2; ++s)
             for (int t = 0; t < 2; ++t)
                 for (int i : externals)

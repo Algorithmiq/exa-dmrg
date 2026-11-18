@@ -90,8 +90,8 @@ int main(int argc, char** argv) {
     {
         GpuCompBs exec(plan);
         std::vector<double> psi = nanpsi;
-        const std::string m =
-            thrown([&] { gpu_davidson_ground(exec, plan.total_psi, pdiag.data(), psi.data(), 20, 8, 1e-8); });
+        const std::string m = thrown(
+            [&] { gpu_davidson_ground(exec, dist_1d(), plan.total_psi, pdiag.data(), psi.data(), 20, 8, 1e-8); });
         std::printf("  Davidson on a non-finite guess: \"%s\"\n", m.c_str());
         CHECK(m.find("non-finite projected Hamiltonian") != std::string::npos);
     }
