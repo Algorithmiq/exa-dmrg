@@ -12,6 +12,28 @@
 
 namespace compop {
 
+const char* purge_site_name(PurgeSite s) {
+    switch (s) {
+        case PurgeSite::StubForeign:
+            return "bs_to_stub";
+        case PurgeSite::HostHydrate:
+            return "host_hydrate";
+        case PurgeSite::SpillAb:
+            return "spill_ab";
+        case PurgeSite::LoadAb:
+            return "load_ab";
+        case PurgeSite::FreeL:
+            return "free_l";
+        case PurgeSite::FreeR:
+            return "free_r";
+        case PurgeSite::SweepOverwrite:
+            return "sweep_overwrite";
+        case PurgeSite::WarmupOverwrite:
+            return "warmup_overwrite";
+    }
+    return "?";
+}
+
 OperandHandle operand_handle(const BlockSparseOp& op, int x) {
     return {op.blk[static_cast<std::size_t>(x)].data().data(),
             static_cast<long>(op.brows(x)) * op.bcols(x),

@@ -598,7 +598,7 @@ void compop_hydrate_cd(RenormBlock& X, bool force_host) {
                     dying.push_back(b.data().data());
             X.des[a][s2] = bs_transpose(op);
         }
-        compop_gpu_purge_host_keys(dying);
+        compop_gpu_purge_host_keys(dying, PurgeSite::HostHydrate);
     }
     seal_ids(X); // des was rebuilt
     X.cd_hydrated = true;
@@ -698,6 +698,7 @@ struct CdSlot {
     const double* host;
     std::size_t off, n;
     bool is_des;
+    OperandId id;
 };
 struct CdFill {
     const double* host;
@@ -732,13 +733,13 @@ CdLayout cd_layout(const RenormBlock* A, const RenormBlock* B) {
                         if (!n)
                             continue;
                         if (!des_pass) {
-                            reg.push_back({cre.blk[x].data().data(), tot, n, false});
+                            reg.push_back({cre.blk[x].data().data(), tot, n, false, operand_id(cre, x)});
                             if (owned)
                                 fills.push_back({cre.blk[x].data().data(), tot, n});
                             tot += n;
                         }
                         else if (des && x < des->nblocks())
-                            reg.push_back({des->blk[x].data().data(), 0, n, true});
+                            reg.push_back({des->blk[x].data().data(), 0, n, true, operand_id(*des, x)});
                     }
                 }
         }
@@ -885,7 +886,7 @@ void compop_hydrate_cd_device(const RenormBlock* A, const RenormBlock* B, GpuBon
     if (cd_prof && compop_mpi().rank == 0)
         std::fprintf(stderr, "    [cd] fill %zu slots / %.2f MB\n", fills.size(), fill_n * 8 / 1048576.0);
     for (const CdSlot& sl : reg)
-        cd.register_resident(sl.host, sl.off, /*transposed=*/sl.is_des);
+        cd.register_resident(sl.host, sl.id, sl.off, /*transposed=*/sl.is_des);
     if (compop_cfg().debug) { // region self-check: owner slots must round-trip exactly
         int bad = 0, checked = 0;
         std::vector<double> back;
@@ -1037,7 +1038,7 @@ void compop_cd_stream_run(std::size_t budget,
         cd->alloc_resident(need_tot);
         for (std::size_t k : g_cds.need) {
             const CdSlot& sl = lay.reg[k];
-            cd->register_resident(sl.host, need_off.at(sl.off)[0], /*transposed=*/sl.is_des);
+            cd->register_resident(sl.host, sl.id, need_off.at(sl.off)[0], /*transposed=*/sl.is_des);
         }
     }
     // Slices over the cre prefix, cut at slot ends (the cre slots tile [0, cre_tot) in order).
@@ -1088,7 +1089,7 @@ void compop_cd_stream_full(GpuBondCtx& cd) {
         gpu_allreduce_region(base, lay.cre_tot);
     }
     for (const CdSlot& sl : lay.reg)
-        cd.register_resident(sl.host, sl.off, /*transposed=*/sl.is_des);
+        cd.register_resident(sl.host, sl.id, sl.off, /*transposed=*/sl.is_des);
     compop_cd_stream_end();
 }
 
@@ -1100,7 +1101,7 @@ void compop_cd_stream_end() {
 // (residency.hpp compop_gpu_purge_host_keys). The OOC driver frees whole blocks mid-run, so their
 // heap addresses recycle into later blocks; a stale registry entry would then resolve the new
 // block's data to another operator's device values — silently.
-void compop_purge_block_keys(const RenormBlock& X) {
+void compop_purge_block_keys(const RenormBlock& X, PurgeSite site) {
     if (X.dim() == 0)
         return;
     std::vector<const double*> ks;
@@ -1128,7 +1129,7 @@ void compop_purge_block_keys(const RenormBlock& X) {
     for (const auto& kv : X.S.m)
         addop(kv.second);
     addop(X.H);
-    compop_gpu_purge_host_keys(ks);
+    compop_gpu_purge_host_keys(ks, site);
 }
 
 // Close a hydration window: foreign values fall back to NaN (audit) and stubs (distribution), so
@@ -1434,7 +1435,7 @@ void register_ops_resident(const RenormBlock& Y,
             for (int x = 0; x < op.nblocks(); ++x) {
                 auto it = layout.find({fam, k[0], k[1], k[2], k[3], op.bra[x], op.ket[x]});
                 if (it != layout.end())
-                    ctx.register_resident(op.blk[x].data().data(), it->second);
+                    ctx.register_resident(op.blk[x].data().data(), operand_id(op, x), it->second);
             }
         }
     };
@@ -1472,7 +1473,7 @@ void spill_ab(RenormBlock& Y,
             for (const DenseMatrix& b : kv.second.blk)
                 if (!b.data().empty())
                     leaving.push_back(b.data().data());
-            compop_gpu_purge_host_keys(leaving);
+            compop_gpu_purge_host_keys(leaving, PurgeSite::SpillAb);
             BlockSparseOp full = std::move(kv.second);
             kv.second = bs_stub_of(full, StubWhy::Offloaded);
             spill.emplace_back(std::array<int, 5>{fam, kv.first[0], kv.first[1], kv.first[2], kv.first[3]},

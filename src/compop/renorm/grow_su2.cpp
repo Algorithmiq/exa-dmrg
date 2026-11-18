@@ -206,12 +206,11 @@ RenormBlock grow_su2(const RenormBlock& X,
         // With S in batches, X's operators are uploaded once and every batch references them.
         GpuBondCtx xctx;
         if (batched_s) {
-            std::vector<const double*> blocks;
-            std::vector<int> sizes;
+            std::vector<OperandHandle> blocks;
             auto add = [&](const BlockSparseOp& op) {
-                for (const DenseMatrix& m : op.blk) {
-                    blocks.push_back(m.data().data());
-                    sizes.push_back(static_cast<int>(m.data().size()));
+                for (int x = 0; x < op.nblocks(); ++x) {
+                    const DenseMatrix& m = op.blk[static_cast<std::size_t>(x)];
+                    blocks.push_back({m.data().data(), static_cast<long>(m.data().size()), false, operand_id(op, x)});
                 }
             };
             for (const auto& [key, op] : X.A.m)
@@ -224,7 +223,7 @@ RenormBlock grow_su2(const RenormBlock& X,
                 add(X.cre[l][0]);
                 add(X.des[l][0]);
             }
-            xctx.add(blocks, sizes);
+            xctx.add(blocks);
             xctx.ensure_uploaded();
         }
         auto project = [&](const std::vector<SContrib>& rec,

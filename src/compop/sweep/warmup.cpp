@@ -168,7 +168,7 @@ void Warmup::grow(bool sys, int k, RenormBlock& X, bool given) {
             store_.hydrate_ab(X, sys ? 'L' : 'R', sys ? k - 1 : k + 1, false);
         forecast(sys, k, C, ext);
         window_(X, sys, k);
-        compop_purge_block_keys(blk[k]);
+        compop_purge_block_keys(blk[k], PurgeSite::WarmupOverwrite);
         std::vector<std::pair<std::array<int, 5>, BlockSparseOp>> spill;
         if (sys)
             blk[k] = grow_renorm_bs_gpu(X,

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "compop/backend/memory.hpp"
+#include "compop/store/operand.hpp"
 
 #include <cstddef>
 #include <functional>
@@ -10,6 +11,20 @@
 // regions, and the park policy of the grow source.
 
 namespace compop {
+
+// Where the keys of host buffers that die or leave their operator are purged from the registries.
+enum class PurgeSite : signed char {
+    StubForeign,     // bs_to_stub: a foreign operator drops its values
+    HostHydrate,     // a host cre/des window replaces its stubs
+    SpillAb,         // the A/B spill moves the payloads out of the block
+    LoadAb,          // the A/B spill read-back replaces the stubs
+    FreeL,           // out of core: an L block leaves memory
+    FreeR,           // out of core: an R block leaves memory
+    SweepOverwrite,  // the sweep's grow overwrites the previous sweep's block
+    WarmupOverwrite, // the warm-up overwrites a trial block
+};
+constexpr int kPurgeSites = 8;
+const char* purge_site_name(PurgeSite s);
 
 // Per-bond device-resident operator context (paper Fig. 1c): the bond's stored qop blocks
 // uploaded ONCE to a resident device buffer, then SHARED by the matvec and the grow (one upload/bond
@@ -24,7 +39,9 @@ public:
     GpuBondCtx(const GpuBondCtx&) = delete;
     GpuBondCtx& operator=(const GpuBondCtx&) = delete;
     void reset();
-    void add(const std::vector<const double*>& blocks, const std::vector<int>& sizes);
+    // Register blocks for upload, keyed by their host buffer and their id.
+    void add(const std::vector<OperandHandle>& blocks);
+    void add(const std::vector<const double*>& blocks, const std::vector<int>& sizes); // anonymous blocks
     void ensure_uploaded() const; // force the lazy bulk H2D now (so it is timed as transfer, not host-prep)
     const double* device(const double* host) const; // device ptr for a cached host block, else nullptr
     // Same, also reporting whether the resolved slot holds the block TRANSPOSED (register_resident).
@@ -45,7 +62,8 @@ public:
     // invariant), which removes half of that per-bond ~4·K·M² region — the largest device
     // allocation that does NOT shrink with the rank count. Consumers resolve stored operators
     // through one point per executor and XOR their per-operand transpose flag there.
-    void register_resident(const double* host, std::size_t offset_doubles, bool transposed = false);
+    void register_resident(const double* host, const OperandId& id, std::size_t offset_doubles, bool transposed = false);
+    void register_resident(const double* host, std::size_t offset_doubles, bool transposed = false); // anonymous
 
     // Cross-bond chaining: chain a PARENT ctx = the predecessor block's resident stash. add()
     // then skips blocks already resident in the parent (no re-upload) and device() falls back to it, so the
@@ -60,7 +78,7 @@ public:
     static void set_ab(GpuBondCtx* ctx);
     static const double* ab_lookup(const double* h, bool* transposed = nullptr); // see compop_ab_lookup
     // Scrub dying host keys from EVERY live ctx registry (see compop_gpu_purge_host_keys).
-    static void purge_host_keys(const std::vector<const double*>& keys);
+    static void purge_host_keys(const std::vector<const double*>& keys, PurgeSite site);
     bool empty() const;
     void release_buffer(); // free the device stash entirely (VRAM back to the pool for the matvec's U/V)
     // Park the device buffer in host memory (its device memory freed, its registry kept) and bring it
@@ -139,7 +157,9 @@ bool compop_park_planned();
 // Scrub dying host keys from EVERY live ctx registry (resolution maps and pending uploads). All
 // registries key device residency by host block pointers, so any producer of dying block data —
 // block frees, stubbing, hydration value swaps — must purge, or a recycled heap address can
-// false-hit a stale entry and silently resolve to another operator's values.
-void compop_gpu_purge_host_keys(const std::vector<const double*>& keys);
+// false-hit a stale entry and silently resolve to another operator's values. Each registry also
+// holds the ids of its blocks: a purged key's id moves to the registry's ghost set, tagged with
+// the site.
+void compop_gpu_purge_host_keys(const std::vector<const double*>& keys, PurgeSite site);
 
 } // namespace compop

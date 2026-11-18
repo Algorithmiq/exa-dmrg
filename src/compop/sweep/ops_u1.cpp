@@ -339,34 +339,35 @@ void U1Ops::ensure_block_pq(RenormBlock& X, const std::vector<int>& ext, const G
         // predecessor grow's device stash (`stash`, chained as the ctx parent below), which is kept
         // alive exactly while the block is stubbed.
         formpq_ctx_.reset();
-        std::vector<const double*> cb;
-        std::vector<int> cs;
+        std::vector<OperandHandle> cb;
         auto addops = [&](const OpStore<std::array<int, 4>>& S) {
             for (const auto& kv : S.m) {
                 if (kv.second.shell())
                     continue; // stub → resident in `stash`, nothing to upload
-                for (int x = 0; x < kv.second.nblocks(); ++x) {
-                    cb.push_back(kv.second.blk[x].data().data());
-                    cs.push_back(static_cast<int>(kv.second.blk[x].data().size()));
-                }
+                for (int x = 0; x < kv.second.nblocks(); ++x)
+                    cb.push_back({kv.second.blk[x].data().data(),
+                                  static_cast<long>(kv.second.blk[x].data().size()),
+                                  false,
+                                  operand_id(kv.second, x)});
             }
         };
         addops(X.A);
         addops(X.B);
-        formpq_ctx_.add(cb, cs);
+        formpq_ctx_.add(cb);
         formpq_ctx_.set_parent(stash); // stub A/B sources resolve through the chain
         X.P = form_comp_P_gpu(X, ints_, ext, &formpq_ctx_, &formpq_pout_, dist_);
         X.Q = form_comp_Q_gpu(X, ints_, ext, &formpq_ctx_, &formpq_qout_, dist_);
         formpq_blk_ = &X; // for the stale-shell clear at release
-        // Classic fallback (VRAM backoff): real host P/Q → referenced from the ctx instead.
+        // Classic fallback (VRAM backoff): real host P/Q → referenced from the ctx instead. They
+        // carry the block's identity before they are registered.
+        seal_ids(X);
         cb.clear();
-        cs.clear();
         if (formpq_pout_.empty())
             addops(X.P);
         if (formpq_qout_.empty())
             addops(X.Q);
         if (!cb.empty())
-            formpq_ctx_.add(cb, cs); // incremental finalize uploads the tail
+            formpq_ctx_.add(cb); // incremental finalize uploads the tail
     }
     else {
         X.P = form_comp_P(X, ints_, ext);
@@ -844,7 +845,7 @@ void U1Ops::grow(int b, bool sys, const BlockC& C) {
     std::vector<RenormBlock>& blk = sys ? store_.Lblk : store_.Rblk;
     const std::vector<int> ext = sys ? complement_orbs(K_, 0, b) : complement_orbs(K_, b + 1, K_ - 1);
     auto ensure_src = [&]() -> RenormBlock& { return sys ? ensure_l(src) : ensure_r(src); };
-    compop_purge_block_keys(blk[site]); // the prior sweep's block dies on assignment below
+    compop_purge_block_keys(blk[site], PurgeSite::SweepOverwrite); // the prior sweep's block dies on assignment below
     if (use_gpu_) {
         // Reference the source's resident A,B (if the previous grow stashed them) as the projection
         // source; KEEP the grown block's A,B resident in the other ping-pong slot.

@@ -247,7 +247,7 @@ void bs_to_stub(BlockSparseOp& op, StubWhy why) {
     for (const DenseMatrix& b : op.blk)
         if (!b.data().empty())
             dying.push_back(b.data().data());
-    compop_gpu_purge_host_keys(dying);
+    compop_gpu_purge_host_keys(dying, PurgeSite::StubForeign);
     op.vrows.resize(static_cast<std::size_t>(op.nblocks()));
     op.vcols.resize(static_cast<std::size_t>(op.nblocks()));
     for (int i = 0; i < op.nblocks(); ++i) {

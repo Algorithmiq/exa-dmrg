@@ -335,15 +335,13 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
     ctx.set_parent(src_ctx); // A,B sources resident in the predecessor's stash are referenced, not re-uploaded
     {
         CProfScope _ctx("grow/fap_ctx"); // resident-compop upload setup (dedup + ctx.add H2D)
-        std::vector<const double*> cb;
-        std::vector<int> cs;
+        std::vector<OperandHandle> cb;
         std::unordered_map<const double*, char> seen;
-        auto add = [&](const DenseMatrix& m) {
+        auto add = [&](const BlockSparseOp& op, int x) {
+            const DenseMatrix& m = op.blk[static_cast<std::size_t>(x)];
             const double* p = m.data().data();
-            if (seen.emplace(p, 0).second) {
-                cb.push_back(p);
-                cs.push_back(static_cast<int>(m.data().size()));
-            }
+            if (seen.emplace(p, 0).second)
+                cb.push_back({p, static_cast<long>(m.data().size()), false, operand_id(op, x)});
         };
         // A stub source (another rank's cre/des or A/B) holds no values here: it resolves through
         // the chain (stash, regions) at execution or is never executed, never by an upload.
@@ -351,12 +349,12 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
             if (c.src->shell())
                 continue;
             for (int x = 0; x < c.src->nblocks(); ++x)
-                add(c.src->blk[x]);
+                add(*c.src, x);
         }
         for (int b = 0; b < n_dot_states(); ++b)
             for (int j = 0; j < C.slice[b].nblocks(); ++j)
-                add(C.slice[b].blk[j]);
-        ctx.add(cb, cs);
+                add(C.slice[b], j);
+        ctx.add(cb);
     }
 
     // PHASE 1 (parallel over operators, mirrors make_device_plan): each operator key is independent

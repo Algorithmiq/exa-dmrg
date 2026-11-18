@@ -350,7 +350,7 @@ void BlockPager::load_ab(char side, int idx, RenormBlock& b) const {
     }
     // The stubs' payload vectors died on replacement -- scrub their pointers from every live GPU
     // registry (a device-hydrated bond registered them; a later allocation could false-hit).
-    compop_gpu_purge_host_keys(dying);
+    compop_gpu_purge_host_keys(dying, PurgeSite::LoadAb);
     b.ab_stub = false;
 }
 
@@ -413,7 +413,9 @@ std::size_t BlockPager::load_ab_device(char side,
                 in.read(reinterpret_cast<char*>(stage + sfill), static_cast<std::streamsize>(nel * sizeof(double)));
                 sfill += nel;
             }
-            reg.register_resident(stub.blk[static_cast<std::size_t>(x)].data().data(), cursor);
+            reg.register_resident(stub.blk[static_cast<std::size_t>(x)].data().data(),
+                                  operand_id(stub, static_cast<int>(x)),
+                                  cursor);
             cursor += nel;
         });
         if (nb != stub.nblocks())

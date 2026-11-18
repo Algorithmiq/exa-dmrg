@@ -188,7 +188,9 @@ BlockSparseOp make_diag_shell(const OpId& id,
             sh.vrows.push_back(rows);
             sh.vcols.push_back(cols);
             const long boff = base + o + static_cast<long>(k) * rows * cols;
-            out_ctx->register_resident(sh.blk.back().data().data(), static_cast<std::size_t>(boff));
+            out_ctx->register_resident(sh.blk.back().data().data(),
+                                       operand_id(sh, sh.nblocks() - 1),
+                                       static_cast<std::size_t>(boff));
             if (download_diag && ob == ok) // the preconditioner reads these diagonals on the host
                 gpu_download_diag(out_ctx->resident_base() + boff,
                                   std::min(rows, cols),

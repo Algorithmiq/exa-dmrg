@@ -359,8 +359,7 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RenormBlock& X,
                                            ? static_cast<std::size_t>(compop_cfg().comps_residual_budget_doubles)
                                            : std::size_t{1} << 28; // doubles (2 GB)
         std::set<const BlockSparseOp*> seen;
-        std::vector<const double*> sb;
-        std::vector<int> ss;
+        std::vector<OperandHandle> sb;
         std::size_t used = 0;
         for (const SContrib& c : recipe) {
             if (c.w == 0.0 || !c.src->nblocks() || c.src->shell())
@@ -375,14 +374,15 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RenormBlock& X,
                 n += c.src->blk[x].data().size();
             if (used + n > kSrcBudget)
                 continue;
-            for (int x = 0; x < c.src->nblocks(); ++x) {
-                sb.push_back(c.src->blk[x].data().data());
-                ss.push_back(static_cast<int>(c.src->blk[x].data().size()));
-            }
+            for (int x = 0; x < c.src->nblocks(); ++x)
+                sb.push_back({c.src->blk[x].data().data(),
+                              static_cast<long>(c.src->blk[x].data().size()),
+                              false,
+                              operand_id(*c.src, x)});
             used += n;
         }
         if (!sb.empty())
-            s_ctx.add(sb, ss);
+            s_ctx.add(sb);
         if (prof_level() >= 3 && compop_mpi().rank == 0 && !sb.empty())
             std::fprintf(stderr,
                          "    [compS] residual sources made resident: %zu blocks · %.2f GB\n",

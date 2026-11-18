@@ -566,13 +566,10 @@ bool rdm_groups_device(bool device,
     // on the host (an A/B share hydrated in place). Everything else resolves in the cre/des or A/B
     // region through the chain's static fallback.
     GpuBondCtx ctx;
-    std::vector<const double*> up;
-    std::vector<int> upsz;
+    std::vector<OperandHandle> up;
     for (std::size_t cc = 0; cc < 16; ++cc)
-        for (const BondView::Blk& bk : V.blk[cc]) {
-            up.push_back(bk.m);
-            upsz.push_back(V.slen(bk.s) * V.clen(bk.c));
-        }
+        for (const BondView::Blk& bk : V.blk[cc])
+            up.push_back({bk.m, static_cast<long>(V.slen(bk.s)) * V.clen(bk.c), false, OperandId{}, 0});
     // An operator whose values live in a device region (the distributed cre/des, the frozen A/B
     // window) is referenced there. One that is full on the host is uploaded with the wavefunction;
     // a STUB that no region resolves has no values anywhere, so the caller must run the host path.
@@ -591,8 +588,7 @@ bool rdm_groups_device(bool device,
                 resolved = false;
                 return;
             }
-            up.push_back(h);
-            upsz.push_back(static_cast<int>(m.data().size()));
+            up.push_back({h, static_cast<long>(m.data().size()), false, operand_id(*vw.src, o), 0});
         }
     };
     for (int i = 0; i < scache.size(); ++i)
@@ -605,15 +601,15 @@ bool rdm_groups_device(bool device,
     // per-bond regions, and a failed allocation here would take a whole cluster run with it. The
     // host evaluator is always able to run instead.
     std::size_t need = 0;
-    for (const int n : upsz)
-        need += static_cast<std::size_t>(n);
+    for (const OperandHandle& u : up)
+        need += static_cast<std::size_t>(u.size);
     const std::size_t free_b = mem_device_free();
     const std::size_t budget = batch_mb > 0
                                    ? static_cast<std::size_t>(batch_mb) << 20
                                    : std::max<std::size_t>(64u << 20, std::min<std::size_t>(1u << 30, free_b / 4));
     if ((need * sizeof(double) + 2 * budget) * 4 > free_b * 3)
         return false;
-    ctx.add(up, upsz);
+    ctx.add(up);
     ctx.ensure_uploaded();
     auto dev_of = [&](const double* h, bool* tr) -> const double* {
         const double* d = ctx.device(h, tr);

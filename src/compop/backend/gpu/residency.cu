@@ -21,6 +21,7 @@ namespace compop {
 
 using namespace detail;
 
+
 // Per-bond resident operator context: the bond's stored qop blocks uploaded ONCE, shared
 // by the matvec + grow. add() accumulates distinct blocks (deduped by host ptr) with their offsets; the
 // bulk H2D is lazy (on first device() after the last add) into a grow-only pooled buffer. reset() starts
@@ -37,6 +38,21 @@ struct GpuBondCtx::Impl {
     // executor, and both already carry a per-operand transpose flag, so the flag is XORed there
     // (and the operand's leading dimension is the other of its two dims).
     std::unordered_set<const double*> tr_keys;
+    // The ids of the registered blocks: the slot of every named block, the id each registered
+    // host buffer names, how many buffers name an id, and the ids a purge took away from their
+    // last buffer (with the site and whether the slot was still waiting for its upload).
+    struct IdSlot {
+        std::size_t off;
+        bool tr;
+    };
+    struct Ghost {
+        PurgeSite site;
+        bool pending;
+    };
+    std::unordered_map<OperandId, IdSlot, OperandIdHash> id_off;
+    std::unordered_map<const double*, OperandId> ptr_id;
+    std::unordered_map<OperandId, int, OperandIdHash> id_refs;
+    std::unordered_map<OperandId, Ghost, OperandIdHash> ghost;
     std::vector<const double*> hp;
     std::vector<int> hs;
     bool uploaded = false;
@@ -69,9 +85,38 @@ struct GpuBondCtx::Impl {
         }
         gpu_free(d);
     }
+    void clear_ids() {
+        id_off.clear();
+        ptr_id.clear();
+        id_refs.clear();
+        ghost.clear();
+    }
+    // The buffer h no longer names its id; the id leaves the mirror with its last buffer.
+    void unname(const double* h) {
+        const auto it = ptr_id.find(h);
+        if (it == ptr_id.end())
+            return;
+        const OperandId id = it->second;
+        ptr_id.erase(it);
+        if (--id_refs[id] == 0) {
+            id_refs.erase(id);
+            id_off.erase(id);
+        }
+    }
+    // Mirror a registration of h at slot o: the id (when named) resolves to the same slot.
+    void name(const double* h, const OperandId& id, std::size_t o, bool tr) {
+        unname(h);
+        if (!id.named())
+            return;
+        ptr_id.emplace(h, id);
+        ++id_refs[id];
+        id_off[id] = IdSlot{o, tr};
+        ghost.erase(id);
+    }
     void reset() {
         off.clear();
         tr_keys.clear();
+        clear_ids();
         hp.clear();
         hs.clear();
         total = 0;
@@ -83,9 +128,18 @@ struct GpuBondCtx::Impl {
     // Scrub dying host keys: drop their resolution entries AND their pending uploads (finalize
     // indexes off[hp[k]], so a purged key must leave hp/hs too; the assigned offsets of the
     // remaining blocks are untouched — a purged slot just goes unused).
-    void purge(const std::unordered_set<const double*>& ks) {
+    void purge(const std::unordered_set<const double*>& ks, PurgeSite site) {
         bool any = false;
         for (const double* k : ks) {
+            const auto pi = ptr_id.find(k);
+            if (pi != ptr_id.end()) {
+                const OperandId id = pi->second;
+                const auto o = off.find(k);
+                const bool pending = o != off.end() && !uploaded_slot(o->second);
+                unname(k);
+                if (!id_off.count(id))
+                    ghost[id] = Ghost{site, pending};
+            }
             any = off.erase(k) != 0 || any;
             tr_keys.erase(k);
         }
@@ -114,16 +168,19 @@ struct GpuBondCtx::Impl {
             return parent->has(h);
         return (cd && cd != this && cd->off.count(h) != 0) || (ab && ab != this && ab->off.count(h) != 0);
     }
-    void add(const std::vector<const double*>& blocks, const std::vector<int>& sizes) {
-        for (std::size_t i = 0; i < blocks.size(); ++i) {
-            if (off.count(blocks[i]))
+    // Whether the slot at offset o holds its block on the device (filled in place, or uploaded).
+    bool uploaded_slot(std::size_t o) const { return o < up_total; }
+    void add(const std::vector<OperandHandle>& blocks) {
+        for (const OperandHandle& b : blocks) {
+            if (off.count(b.host))
                 continue;
-            if (resident_elsewhere(blocks[i]))
+            if (resident_elsewhere(b.host))
                 continue; // resident in the predecessor or a region → reference, no upload
-            off.emplace(blocks[i], total);
-            total += sizes[i];
-            hp.push_back(blocks[i]);
-            hs.push_back(sizes[i]);
+            off.emplace(b.host, total);
+            name(b.host, b.id, total, false);
+            total += static_cast<std::size_t>(b.size);
+            hp.push_back(b.host);
+            hs.push_back(static_cast<int>(b.size));
         }
         uploaded = false;
     }
@@ -204,12 +261,20 @@ struct GpuBondCtx::Impl {
         total = doubles;
         off.clear();
         tr_keys.clear();
+        clear_ids();
         hp.clear();
         hs.clear();
         up_total = doubles;
         uploaded = true; // filled externally via D2D + register_resident — no host concat / H2D
     }
-    void register_resident(const double* host, std::size_t o) { off[host] = o; }
+    void register_resident(const double* host, const OperandId& id, std::size_t o, bool tr) {
+        off[host] = o;
+        if (tr)
+            tr_keys.insert(host);
+        else
+            tr_keys.erase(host); // a key that used to name a transposed slot no longer does
+        name(host, id, o, tr);
+    }
     void release_buffer() {
         reset();
         gpu_free(d);
@@ -256,8 +321,14 @@ GpuBondCtx::~GpuBondCtx() {
 void GpuBondCtx::reset() {
     impl_->reset();
 }
+void GpuBondCtx::add(const std::vector<OperandHandle>& b) {
+    impl_->add(b);
+}
 void GpuBondCtx::add(const std::vector<const double*>& b, const std::vector<int>& s) {
-    impl_->add(b, s);
+    std::vector<OperandHandle> h(b.size());
+    for (std::size_t i = 0; i < b.size(); ++i)
+        h[i] = {b[i], s[i], false, OperandId{}, 0};
+    impl_->add(h);
 }
 void GpuBondCtx::ensure_uploaded() const {
     impl_->finalize();
@@ -268,12 +339,11 @@ void GpuBondCtx::alloc_resident(std::size_t doubles) {
 double* GpuBondCtx::stash_buffer() {
     return impl_->d;
 }
+void GpuBondCtx::register_resident(const double* host, const OperandId& id, std::size_t o, bool transposed) {
+    impl_->register_resident(host, id, o, transposed);
+}
 void GpuBondCtx::register_resident(const double* host, std::size_t o, bool transposed) {
-    impl_->register_resident(host, o);
-    if (transposed)
-        impl_->tr_keys.insert(host);
-    else
-        impl_->tr_keys.erase(host); // a key that used to name a transposed slot no longer does
+    impl_->register_resident(host, OperandId{}, o, transposed);
 }
 void GpuBondCtx::set_parent(const GpuBondCtx* p) {
     impl_->parent = p ? p->impl_ : nullptr;
@@ -350,7 +420,7 @@ const double* compop_ab_lookup(const double* h, bool* transposed) {
 }
 // Contract in residency.hpp: called by every producer of dying block data (block free, stubbing,
 // hydration value swaps) so no live registry keeps a key a recycled allocation can false-hit.
-void GpuBondCtx::purge_host_keys(const std::vector<const double*>& keys) {
+void GpuBondCtx::purge_host_keys(const std::vector<const double*>& keys, PurgeSite site) {
     if (keys.empty())
         return;
     std::lock_guard<std::mutex> lk(Impl::reg_mtx);
@@ -358,10 +428,10 @@ void GpuBondCtx::purge_host_keys(const std::vector<const double*>& keys) {
         return;
     const std::unordered_set<const double*> ks(keys.begin(), keys.end());
     for (Impl* im : Impl::live)
-        im->purge(ks);
+        im->purge(ks, site);
 }
-void compop_gpu_purge_host_keys(const std::vector<const double*>& keys) {
-    GpuBondCtx::purge_host_keys(keys);
+void compop_gpu_purge_host_keys(const std::vector<const double*>& keys, PurgeSite site) {
+    GpuBondCtx::purge_host_keys(keys, site);
 }
 bool GpuBondCtx::empty() const {
     return impl_->off.empty();
