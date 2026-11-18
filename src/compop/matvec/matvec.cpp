@@ -14,6 +14,7 @@
 
 namespace compop {
 
+Matvec::Matvec() = default;
 Matvec::~Matvec() = default;
 
 void Matvec::set_device(bool on) {
@@ -43,7 +44,7 @@ void Matvec::build_device(bool tight) {
     // the executor's sets, predicted before it allocates them
     if (const RunContext* run = current_run())
         if (MemForecast* f = run->mem.bond_forecast())
-            forecast_matvec(estimate_matvec_device(*plan_, op_ctx()), *f);
+            forecast_matvec(device_estimate(), *f);
     // the RSS peak candidate: the host operands and the plan descriptors are both live here
     if (prof)
         rss_mark();
@@ -63,12 +64,19 @@ void Matvec::build_device(bool tight) {
 }
 
 SolveAgreement Matvec::agreement_figures() {
-    return solve_figures(device_plan(), op_ctx());
+    return solve_figures(device_plan(), device_estimate());
+}
+
+const MatvecDevice& Matvec::device_estimate() {
+    if (!estimate_)
+        estimate_ = std::make_unique<MatvecDevice>(estimate_matvec_device(device_plan(), op_ctx()));
+    return *estimate_;
 }
 
 void Matvec::drop_device() {
     exec_.reset();
     plan_.reset();
+    estimate_.reset();
 }
 
 void Matvec::prepare_apply() {

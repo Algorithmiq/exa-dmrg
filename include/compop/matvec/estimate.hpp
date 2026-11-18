@@ -28,7 +28,7 @@ MatvecDevice estimate_matvec_device(const MatvecPlan& p, const GpuBondCtx* op_ct
 // rolling, whether its executor releases the cre/des region, and the device memory left for the
 // Davidson once the executor is built (the memory free now, less the executor's sets and a cre/des
 // stream's reserve, plus what the executor releases), without and with the cre/des region.
-SolveAgreement solve_figures(const MatvecPlan& p, const GpuBondCtx* op_ctx);
+SolveAgreement solve_figures(const MatvecPlan& p, const MatvecDevice& d);
 
 // The executor's sets from its construction until the grow releases them: d_op (exact), the work
 // buffers with the descriptors (a bound) and the rolling window (exact).

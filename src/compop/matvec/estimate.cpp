@@ -1,7 +1,7 @@
 #include "compop/matvec/estimate.hpp"
 
 #include <algorithm>
-#include <set>
+#include <vector>
 
 #include "compop/comm/mpi.hpp"
 #include "compop/matvec/executor.hpp"
@@ -19,11 +19,13 @@ MatvecDevice estimate_matvec_device(const MatvecPlan& p, const GpuBondCtx* op_ct
     d.work = static_cast<std::size_t>(p.total_psi) + static_cast<std::size_t>(p.total_sig)
              + static_cast<std::size_t>(p.total_U) + static_cast<std::size_t>(p.total_V);
     // the GEMM pointer triples; the reduction entries and their groups (one per chunk and σ block)
-    const auto distinct = [](auto lo, auto hi, auto key) {
-        std::set<long> seen;
+    std::vector<long> keys;
+    const auto distinct = [&keys](auto lo, auto hi, auto key) {
+        keys.clear();
         for (auto it = lo; it != hi; ++it)
-            seen.insert(key(*it));
-        return seen.size();
+            keys.push_back(key(*it));
+        std::sort(keys.begin(), keys.end());
+        return static_cast<std::size_t>(std::unique(keys.begin(), keys.end()) - keys.begin());
     };
     const auto s_off = [](const MatvecPlan::Red& r) { return r.s_off; };
     std::size_t red_groups = p.chunks.empty() ? distinct(p.red.begin(), p.red.end(), s_off) : 0;
@@ -46,9 +48,8 @@ MatvecDevice estimate_matvec_device(const MatvecPlan& p, const GpuBondCtx* op_ct
     return d;
 }
 
-SolveAgreement solve_figures(const MatvecPlan& p, const GpuBondCtx* op_ctx) {
+SolveAgreement solve_figures(const MatvecPlan& p, const MatvecDevice& d) {
     SolveAgreement a;
-    const MatvecDevice d = estimate_matvec_device(p, op_ctx);
     const CdRegionFate fate = cd_region_fate();
     const bool cd_gone = fate.release(gpu_bs_cd_release_armed());
     const double exec = static_cast<double>((d.op + d.work + d.window) * sizeof(double) + d.desc);

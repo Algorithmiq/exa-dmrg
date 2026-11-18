@@ -13,6 +13,7 @@
 namespace compop {
 
 class GpuBondCtx;
+struct MatvecDevice;
 struct SolveAgreement;
 
 class Matvec {
@@ -56,7 +57,7 @@ public:
     void serve_on_host();
 
 protected:
-    Matvec() = default;
+    Matvec();
     virtual MatvecPlan compile_device(bool tight) = 0;
     virtual MatvecPlan compile_host() = 0;
     // The resident operator context the executor references (nullptr: upload every operand).
@@ -67,8 +68,12 @@ protected:
     virtual void release_host_operands() {}
 
 private:
+    // The device plan's sets, estimated once per plan.
+    const MatvecDevice& device_estimate();
+
     bool device_ = false, host_ = false;
     std::unique_ptr<MatvecPlan> plan_, host_plan_;
+    std::unique_ptr<MatvecDevice> estimate_;
     std::unique_ptr<GpuExecutor> exec_;
     std::unique_ptr<HostExecutor> host_exec_;
 };
