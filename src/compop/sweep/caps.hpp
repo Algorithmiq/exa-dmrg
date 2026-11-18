@@ -19,7 +19,7 @@ struct SweepCaps {
 inline SweepCaps sweep_caps(SymMode sym) {
     SweepCaps c;
     if (sym == SymMode::SU2)
-        c = SweepCaps{false, false, false, false};
+        c = SweepCaps{false, true, false, false};
     return c;
 }
 

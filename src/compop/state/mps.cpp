@@ -529,8 +529,7 @@ Mps from_retained(const RetainedState& st, const std::vector<int>& order, Part p
     if (K < 4)
         bad("needs at least 4 orbitals, got " + std::to_string(K));
     const bool su2 = st.sym == SymMode::SU2;
-    // U(1) runs page their isometries under OOC; SU(2) runs keep them in memory.
-    const bool paged = st.use_ooc && !su2;
+    const bool paged = st.use_ooc; // out of core the isometries are on the pager
     const auto load = [&](bool sys, int k) -> BlockC {
         if (paged)
             return st.pager->has(sys ? "Cs" : "Ce", k) ? st.pager->load_blockc(sys ? "Cs" : "Ce", k) : BlockC();
@@ -543,13 +542,12 @@ Mps from_retained(const RetainedState& st, const std::vector<int>& order, Part p
         if (st.psi0.empty())
             throw std::runtime_error("Mps: no retained state");
         // The centre has to sit at a chain end, or the side not taken holds stale isometries and
-        // what comes back is a projection of the state. An SU(2) run's last pass may be the
-        // forward measurement pass, which leaves the system side fresh at bond K-2.
+        // what comes back is a projection of the state.
         const int b = st.psi_bond;
         if (b != 0 && b != K - 2)
             bad("the retained centre is at bond " + std::to_string(b) + ", not at a chain end");
         gauge = b == 0 ? Gauge::Right : Gauge::Left;
-        if (!su2 && st.psi_fwd != (gauge == Gauge::Left))
+        if (st.psi_fwd != (gauge == Gauge::Left))
             bad("the retained centre is at bond " + std::to_string(b) + " after a "
                 + (st.psi_fwd ? "forward" : "backward") + " half");
     }

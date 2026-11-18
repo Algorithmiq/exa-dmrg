@@ -228,8 +228,7 @@ void BondStep::bond(const Mirror& m, int b) {
     // which frees it.
     if (!measuring_ && m.has_other(b))
         ops_.free_block(!fwd, m.other(b));
-    const bool decimates = rules_.decimate_at_ends || m.grows(b);
-    if (decimates) {
+    if (m.grows(b)) {
         std::optional<CProfScope> dg;
         if (rules_.decimate_grow_scope)
             dg.emplace(rules_.decimate_grow_scope);
@@ -286,7 +285,7 @@ void BondStep::bond(const Mirror& m, int b) {
     if (b == m.last() || !rules_.predict) {
         pred_ = DotBlockVec(); // the half ends here
     }
-    else if (rules_.edge_prediction) {
+    else {
         // The untruncated chain ends use the identity isometry, for the optimizer too: skipping them
         // would leave the next solve to a stale cross-sweep guess whose sector layout the re-grown
         // opposite side no longer matches — match_structure then zeroes it and the Davidson starts
@@ -310,15 +309,6 @@ void BondStep::bond(const Mirror& m, int b) {
                          cs.empty() ? 1 : 0,
                          ce.empty() ? 1 : 0,
                          norm(psi));
-    }
-    else {
-        // No prediction through an untruncated chain-end block or an isometry the chain lacks.
-        const BlockC& fresh = ops_.isometries(fwd)[static_cast<std::size_t>(m.grown(b))];
-        const BlockC& far = ops_.isometries(!fwd)[static_cast<std::size_t>(m.other(b))];
-        if (!far.empty() && !m.other_untruncated(b))
-            pred_ = ops_.predict(b, fwd, psi, fwd ? fresh : far, fwd ? far : fresh);
-        else
-            pred_ = DotBlockVec();
     }
     if (prof)
         tim_.predict += now() - tp0;

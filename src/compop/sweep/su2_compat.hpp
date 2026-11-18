@@ -13,17 +13,12 @@
 #include "compop/sweep/noise.hpp"
 #include "compop/sweep/ops_su2.hpp"
 #include "compop/sweep/retained.hpp"
+#include "compop/sweep/start_state.hpp"
 
 namespace compop {
 
 // The spin-adapted run's own rules where they differ from the U(1) run's, around the shared sweeps
 // and bond step:
-//  - the start: a fresh run grows the environment blocks of sites K-2..2 (the cold seed keeps no
-//    isometry); a retained state is resumed from copies of its chains, a trial chain rebuilds the
-//    environment blocks through its isometries;
-//  - every sweep's direction is its parity, forward first, resumed runs included;
-//  - every bond decimates, the chain ends too, and predicts only through truncated blocks with an
-//    isometry; each half starts cold, without warm starts or a hand-off;
 //  - the energy: the lowest bond energy of the last sweep;
 //  - the measurement: after the sweeps, a forward pass that transports the last state when it sits
 //    at bond 0 (else solves the first bond) and hands every bond's Abelian view to the observables.
@@ -57,7 +52,7 @@ private:
     BondRules rules() const;
     void start();
     void measurement_pass();
-    void retain();
+    void retain(bool psi_fwd, int psi_bond);
 
     const RunContext& ctx_;
     const FCIDUMP& fd_;
@@ -69,6 +64,8 @@ private:
     RetainedState* keep_;
     BondVisitor* measure_;
     SweepTestOptions* test_;
+    StartState start_;
+    std::unique_ptr<ChainStore> store_;
     std::unique_ptr<Su2Ops> ops_;
     std::unique_ptr<Meter> meter_;
     // The sweep in progress.
@@ -86,8 +83,6 @@ private:
     DotBlockVec last_state_; // the last solved two-site state and where it sat
     int last_bond_solved_ = 0;
     bool last_forward_ = false;
-    DotBlockVec psi_last_; // the measurement pass's last state and its bond
-    int psi_bond_ = 0;
 };
 
 } // namespace compop

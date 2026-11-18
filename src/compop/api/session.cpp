@@ -541,8 +541,10 @@ void Session::measurement_sweep(bool want_rdm, bool want_mi) {
         throw std::runtime_error("Session: the two-orbital mutual information is not available in "
                                  "SU(2) mode yet");
     // One warm resume sweep that ends FORWARD: a forward-retained state resumes backward first
-    // (the driver's alternation), so it needs two halves; a backward-retained one needs one.
-    const int nswp = st_.psi_fwd ? 2 : 1;
+    // (the driver's alternation), so it needs two halves; a backward-retained one needs one. A
+    // spin-adapted run sweeps on to a BACKWARD end and measures in a forward pass after it.
+    const bool su2 = session_is_su2(st_);
+    const int nswp = (st_.psi_fwd != su2) ? 2 : 1;
     SpinEntropy meas(st_.K, fd_.uhf);
     std::unique_ptr<Rdm12> rdm;
     if (want_rdm)

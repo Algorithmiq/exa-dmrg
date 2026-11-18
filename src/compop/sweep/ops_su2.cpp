@@ -402,15 +402,11 @@ Su2Ops::Su2Ops(const RunContext& ctx,
                int warmup_cap,
                bool dense,
                bool verbose,
-               std::unique_ptr<BlockPager> pager_in)
+               ChainStore& store)
     : SymmetryOps(ctx.sym),
-      L(K),
-      R(K),
-      CL(K),
-      CR(K),
-      pager(std::move(pager_in)),
       ctx_(ctx),
       ints_(ints),
+      store_(store),
       K_(K),
       target_(target),
       ecore_(ecore),
@@ -432,38 +428,14 @@ SweepCaps Su2Ops::caps() const {
     return sweep_caps(SymMode::SU2);
 }
 
-RenormBlock& Su2Ops::ensure_l(int k) {
-    RenormBlock& X = L[static_cast<std::size_t>(k)];
-    if (pager && X.dim() == 0)
-        X = pager->load('L', k);
-    return X;
-}
-
-RenormBlock& Su2Ops::ensure_r(int k) {
-    RenormBlock& X = R[static_cast<std::size_t>(k)];
-    if (pager && X.dim() == 0)
-        X = pager->load('R', k);
-    return X;
-}
-
-void Su2Ops::save_l(int k) {
-    if (pager)
-        pager->save('L', k, L[static_cast<std::size_t>(k)]);
-}
-
-void Su2Ops::save_r(int k) {
-    if (pager)
-        pager->save('R', k, R[static_cast<std::size_t>(k)]);
-}
-
 void Su2Ops::free_l(int k) {
-    if (pager && k >= 0 && k < K_)
-        L[static_cast<std::size_t>(k)] = RenormBlock();
+    if (k >= 0 && k < K_)
+        store_.free_l(k);
 }
 
 void Su2Ops::free_r(int k) {
-    if (pager && k >= 0 && k < K_)
-        R[static_cast<std::size_t>(k)] = RenormBlock();
+    if (k >= 0 && k < K_)
+        store_.free_r(k);
 }
 
 void Su2Ops::save_block(bool sys, int k) {
@@ -501,9 +473,9 @@ RenormBlock Su2Ops::grow_to(const RenormBlock& X,
 }
 
 void Su2Ops::init_ends() {
-    L[0] = init_renorm_block(0, ints_, externals_of(K_, {0}));
+    store_.Lblk[0] = init_renorm_block(0, ints_, externals_of(K_, {0}));
     save_l(0);
-    R[static_cast<std::size_t>(K_ - 1)] = init_renorm_block(K_ - 1, ints_, externals_of(K_, {K_ - 1}));
+    store_.Rblk[static_cast<std::size_t>(K_ - 1)] = init_renorm_block(K_ - 1, ints_, externals_of(K_, {K_ - 1}));
     save_r(K_ - 1);
 }
 
@@ -517,15 +489,16 @@ void Su2Ops::warm_env(int k, const BlockC* given) {
     for (int q = k; q < K_; ++q)
         orbs.push_back(q);
     const RenormBlock& X = ensure_r(k + 1);
-    RenormBlock& Y = R[static_cast<std::size_t>(k)];
+    RenormBlock& Y = store_.Rblk[static_cast<std::size_t>(k)];
     if (given) {
         Y = grow_to(X, k, orbs, false, given);
-        CR[static_cast<std::size_t>(k)] = *given;
+        store_.CenvBc[static_cast<std::size_t>(k)] = *given;
         return;
     }
     const BlockC lossless = blockc_identity_su2(couple(X.secs, X.dim(), false), X.secs);
     if (lossless.keptDim <= cap_) {
         Y = grow_to(X, k, orbs, false, &lossless);
+        store_.CenvBc[static_cast<std::size_t>(k)] = lossless;
         return;
     }
     const RenormBlock full =
@@ -554,6 +527,7 @@ void Su2Ops::warm_env(int k, const BlockC* given) {
                      cov.c_str());
     }
     Y = grow_to(X, k, orbs, false, &C);
+    store_.CenvBc[static_cast<std::size_t>(k)] = C;
 }
 
 void Su2Ops::shape_of(int b, const DotBlockVec& /*psi*/, BondShape& s) {
@@ -619,25 +593,31 @@ Su2Ops::decimate(int /*b*/, bool sys, const DotBlockVec& psi, const BondShape& s
 }
 
 // Out of core the source block is on the pager: it leaves host memory as soon as the device holds
-// its operators, so it and the grown block do not coexist on the host. The caller writes the grown
-// block through (save_block).
+// its operators, so it and the grown block do not coexist on the host; its device copies, which the
+// rest of the grow reads, keep their keys. The caller writes the grown block through (save_block).
 void Su2Ops::grow(int b, bool sys, const BlockC& C) {
     std::vector<int> orbs;
     if (sys) {
         for (int q = 0; q <= b; ++q)
             orbs.push_back(q);
-        RenormBlock Y = grow_to(left_of(b), b, orbs, true, &C, [&] { free_l(b - 1); });
-        L[static_cast<std::size_t>(b)] = std::move(Y);
-        if (&C != &CL[static_cast<std::size_t>(b)])
-            CL[static_cast<std::size_t>(b)] = C;
+        RenormBlock Y = grow_to(left_of(b), b, orbs, true, &C, [&] {
+            if (b >= 1)
+                store_.free_l(b - 1, /*purge=*/false);
+        });
+        store_.Lblk[static_cast<std::size_t>(b)] = std::move(Y);
+        if (&C != &store_.CsysBc[static_cast<std::size_t>(b)])
+            store_.CsysBc[static_cast<std::size_t>(b)] = C;
     }
     else {
         for (int q = b + 1; q < K_; ++q)
             orbs.push_back(q);
-        RenormBlock Y = grow_to(right_of(b), b + 1, orbs, false, &C, [&] { free_r(b + 2); });
-        R[static_cast<std::size_t>(b + 1)] = std::move(Y);
-        if (&C != &CR[static_cast<std::size_t>(b + 1)])
-            CR[static_cast<std::size_t>(b + 1)] = C;
+        RenormBlock Y = grow_to(right_of(b), b + 1, orbs, false, &C, [&] {
+            if (b + 2 < K_)
+                store_.free_r(b + 2, /*purge=*/false);
+        });
+        store_.Rblk[static_cast<std::size_t>(b + 1)] = std::move(Y);
+        if (&C != &store_.CenvBc[static_cast<std::size_t>(b + 1)])
+            store_.CenvBc[static_cast<std::size_t>(b + 1)] = C;
     }
 }
 

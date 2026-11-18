@@ -11,8 +11,8 @@
 #include "compop/core/fcidump.hpp"
 #include "compop/dist/distribution.hpp"
 #include "compop/heff/matvec_su2.hpp"
-#include "compop/store/block_pager.hpp"
 #include "compop/store/renorm_block.hpp"
+#include "compop/sweep/chain_store.hpp"
 #include "compop/sweep/symmetry_ops.hpp"
 
 namespace compop {
@@ -36,16 +36,15 @@ DotBlockVec predict_backward_su2(const DotBlockVec& psi,
 // The states a block's multiplets span: Σ (2S+1) over its basis.
 int su2_state_count(const RenormBlock& X);
 
-// The SU(2) runs' ops. They own the chain: the blocks L[k] = {0..k} and R[k] = {k..K-1}, the
-// isometries that produced them (empty: an untruncated or seeded block) and, out of core, the
-// pager every grown block is written through to; an empty block is on the pager and reloaded on
-// demand. `max_bond` counts multiplets. The Hamiltonian a prediction builds for the next bond is
-// carried to that bond's build.
+// The SU(2) runs' ops over the chain in `store`: the blocks L[k] = {0..k} and R[k] = {k..K-1} and
+// the isometries that produced them (empty: an untruncated or seeded block); out of core a block is
+// reloaded on demand. `max_bond` counts multiplets. The Hamiltonian a prediction builds for the
+// next bond is carried to that bond's build.
 class Su2Ops final : public SymmetryOps {
 public:
     // The bond solve and the grow on the run's device (the host when none is available); dense:
     // each bond's Hamiltonian assembled and diagonalized densely (the reference); warmup_cap: the
-    // multiplets a warm-up step keeps; pager: out of core, the chain's scratch.
+    // multiplets a warm-up step keeps.
     Su2Ops(const RunContext& ctx,
            const Integrals& ints,
            int K,
@@ -54,7 +53,7 @@ public:
            int warmup_cap,
            bool dense,
            bool verbose,
-           std::unique_ptr<BlockPager> pager);
+           ChainStore& store);
 
     SweepCaps caps() const override;
     void shape_of(int b, const DotBlockVec& psi, BondShape& s) override;
@@ -67,7 +66,7 @@ public:
     // Builds the next bond's Hamiltonian, carried to its build, and predicts onto it.
     DotBlockVec predict(int b, bool fwd, const DotBlockVec& psi, const BlockC& cs, const BlockC& ce) override;
     BlockC edge_isometry(bool sys) const override;
-    std::vector<BlockC>& isometries(bool sys) override { return sys ? CL : CR; }
+    std::vector<BlockC>& isometries(bool sys) override { return sys ? store_.CsysBc : store_.CenvBc; }
     void save_block(bool sys, int k) override;
     void free_block(bool sys, int k) override;
 
@@ -88,24 +87,21 @@ public:
     const SU2Heff& heff() const { return *cur_; }
 
     // The chain.
-    RenormBlock& ensure_l(int k);
-    RenormBlock& ensure_r(int k);
+    ChainStore& store() { return store_; }
+    RenormBlock& ensure_l(int k) { return store_.ensure_l(k); }
+    RenormBlock& ensure_r(int k) { return store_.ensure_r(k); }
     const RenormBlock& left_of(int b) { return b == 0 ? vac_ : ensure_l(b - 1); }
     const RenormBlock& right_of(int b) { return b == K_ - 2 ? vac_ : ensure_r(b + 2); }
-    void save_l(int k);
-    void save_r(int k);
+    void save_l(int k) { store_.save_l(k); }
+    void save_r(int k) { store_.save_r(k); }
     void free_l(int k);
     void free_r(int k);
     // The single-site blocks at both chain ends.
     void init_ends();
-    // Warm-up step k: R[k] grown from R[k+1], through `given` (a trial chain's isometry, stored as
-    // the chain's) or else through the block Hamiltonian's low-energy multiplets around the
-    // proportional filling (not stored).
+    // Warm-up step k: R[k] grown from R[k+1], through `given` (a trial chain's isometry) or else
+    // through the block Hamiltonian's low-energy multiplets around the proportional filling; the
+    // isometry is stored as the chain's.
     void warm_env(int k, const BlockC* given);
-
-    std::vector<RenormBlock> L, R;
-    std::vector<BlockC> CL, CR;
-    std::unique_ptr<BlockPager> pager;
 
 private:
     SU2Heff build_heff(const RenormBlock& Lb, int c1, const RenormBlock& Rb, int c2) const;
@@ -120,6 +116,7 @@ private:
 
     const RunContext& ctx_;
     const Integrals& ints_;
+    ChainStore& store_;
     int K_;
     SZ target_;
     double ecore_;

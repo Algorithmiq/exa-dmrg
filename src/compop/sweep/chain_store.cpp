@@ -35,7 +35,7 @@ ChainStore::ChainStore(const RunContext& ctx, int K, const RunOptions& opts, Ret
       ctx_(ctx),
       K_(K),
       use_ooc_(opts.ooc),
-      ab_off_(opts.ooc && opts.gpu && opts.cfg.ab_offload != 0),
+      ab_off_(opts.ooc && opts.gpu && opts.cfg.ab_offload != 0 && !ctx.sym.spin_adapted()),
       ab_device_(ab_off_ && cd_device_mode(ctx.cfg, ctx.comm.size)),
       prof_(ctx.prof.on()),
       tim_(ctx.prof.tim),
@@ -138,19 +138,21 @@ const BlockShape& ChainStore::shape(char side, int i) const {
     return (side == 'L' ? shape_l_ : shape_r_)[static_cast<std::size_t>(i)];
 }
 
-void ChainStore::free_l(int i) {
+void ChainStore::free_l(int i, bool purge) {
     if (!use_ooc_)
         return;
     ooc->wait_saved('L', i);
-    compop_purge_block_keys(Lblk[i]); // heap addresses recycle — no stale registry keys
+    if (purge)
+        compop_purge_block_keys(Lblk[i]); // heap addresses recycle — no stale registry keys
     Lblk[i] = RenormBlock();
 }
 
-void ChainStore::free_r(int i) {
+void ChainStore::free_r(int i, bool purge) {
     if (!use_ooc_)
         return;
     ooc->wait_saved('R', i);
-    compop_purge_block_keys(Rblk[i]);
+    if (purge)
+        compop_purge_block_keys(Rblk[i]);
     Rblk[i] = RenormBlock();
 }
 

@@ -22,15 +22,9 @@ struct BondStepConfig {
     bool verbose = false; // the test lines of the guess energies
 };
 
-// The chain-end rules of a bond step.
+// The rules of a bond step.
 struct BondRules {
-    // The half's first bond decimates too and grows the single-site block at its chain end anew
-    // from the vacuum.
-    bool decimate_at_ends = false;
-    // Predict through the identity across an untruncated chain-end block; else no prediction
-    // there, nor through an empty isometry.
-    bool edge_prediction = true;
-    bool predict = true; // White's prediction at all
+    bool predict = true; // White's prediction
     // The cprof bucket around a decimation and its grow (null: none).
     const char* decimate_grow_scope = nullptr;
 };

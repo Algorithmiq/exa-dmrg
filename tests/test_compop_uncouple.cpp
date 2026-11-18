@@ -3,8 +3,8 @@
 //      block (cre, des, A, B) has the same blocks with the same bits. Blocks: a lossless grown block
 //      and every block of a truncated N2 run.
 //  (b) Uncoupling commutes with growing: the U(1) chain grown from the vacuum through the
-//      uncoupled isometries of an SU(2) chain has, block by block, the uncoupled SU(2) block's
-//      normal operators (1e-12). Both sides of a truncated N2 run.
+//      uncoupled isometries of an SU(2) chain (the identity at the chain end) has, block by block,
+//      the uncoupled SU(2) block's normal operators (1e-12). Both sides of a truncated N2 run.
 //  (c) The uncoupled state is the U(1) state: the 2M = 2S member of a lossless SU(2) ground state
 //      against the lossless U(1) ground state of 2Sz = 2S, |<u1|uncouple(su2)>| >= 1 - 1e-10, and
 //      its energy evaluated by the U(1) Hamiltonian (dense, 4^K) is E_SU2 to 1e-10 (singlet,
@@ -243,18 +243,23 @@ double grow_commutation(const FCIDUMP& fd, const RetainedState& st, bool sys, in
         return v;
     };
     double worst = 0.0;
+    std::vector<int> all(static_cast<std::size_t>(K));
+    for (int o = 0; o < K; ++o)
+        all[static_cast<std::size_t>(o)] = o;
     RenormBlock prev;
     {
-        std::vector<int> all(static_cast<std::size_t>(K));
-        for (int o = 0; o < K; ++o)
-            all[static_cast<std::size_t>(o)] = o;
         const SymModeScope u1(SymMode::U1);
         prev = init_vacuum_block(all);
     }
     for (int step = 0; step <= K - 2; ++step) {
         const int k = sys ? step : K - 1 - step; // the orbital grown in
         const RenormBlock& Y = (sys ? st.Lblk : st.Rblk)[static_cast<std::size_t>(k)];
-        const BlockC& C = (sys ? st.CsysBc : st.CenvBc)[static_cast<std::size_t>(k)];
+        BlockC C = (sys ? st.CsysBc : st.CenvBc)[static_cast<std::size_t>(k)];
+        if (step == 0 && C.empty()) { // the single-site block at the chain end: the identity
+            const SymModeScope su2(SymMode::SU2);
+            const RenormBlock vac = init_vacuum_block(all);
+            C = blockc_identity_su2(couple(vac.secs, vac.dim(), sys), vac.secs);
+        }
         if (Y.dim() == 0 || C.empty())
             break;
         RenormBlock want;

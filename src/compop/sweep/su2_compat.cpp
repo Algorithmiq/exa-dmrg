@@ -140,6 +140,16 @@ struct SectionMeter {
 
 struct Su2Compat::Meter : SectionMeter {};
 
+namespace {
+// The start a spin-adapted run takes from `keep`; a retained state of the Abelian mode is refused.
+StartState start_of(const RetainedState* keep, int K, int n_elec, int two_s, bool ooc, int n_sweeps) {
+    if (keep && keep->valid() && keep->sym != SymMode::SU2)
+        throw std::runtime_error("run_dmrg: the retained state was built in the Abelian mode — "
+                                 "a spin-adapted run cannot resume from it");
+    return StartState::of(keep, K, n_elec, two_s, ooc, n_sweeps);
+}
+} // namespace
+
 Su2Compat::Su2Compat(const RunContext& ctx,
                      const FCIDUMP& fd,
                      int n_elec,
@@ -167,78 +177,50 @@ Su2Compat::Su2Compat(const RunContext& ctx,
       keep_(keep),
       measure_(measure),
       test_(test),
+      start_(start_of(keep, fd.norb, n_elec, two_s, opts.ooc, n_sweeps)),
       meter_(std::make_unique<Meter>()),
-      conv_(opts.e_conv, opts.e_conv_min_sweeps, /*mixed_first=*/false, n_sweeps, /*frozen=*/false) {}
+      conv_(opts.e_conv, opts.e_conv_min_sweeps, start_.mixed_first, n_sweeps, /*frozen=*/false) {}
 
 Su2Compat::~Su2Compat() = default;
 
 BondRules Su2Compat::rules() const {
     BondRules r;
-    r.decimate_at_ends = true;
-    r.edge_prediction = false;
     r.predict = !dense_;
     r.decimate_grow_scope = "su2/decimate+grow";
     return r;
 }
 
-// A retained state replaces the warm-up: its environment chain IS a right-canonical MPS of this
-// chain. `isometries_only` (the restart path) keeps only the isometries — the blocks were
-// renormalized against different integrals — and rebuilds the blocks through them.
+// The start of the run (start_state.hpp): a resume takes over the retained chains and skips the
+// warm-up; a trial start keeps only the retained environment isometries and rebuilds the blocks
+// through them; a fresh run grows the environment blocks of sites K-2..1, each through the
+// isometry the warm-up derives and stores for the first sweep's prediction.
 void Su2Compat::start() {
     const int K = K_;
     const int cap = test_ && test_->lossless_warmup
                         ? (1 << 30)
                         : (opts_.warmup_bond > 0 ? std::min(opts_.warmup_bond, max_bond_) : max_bond_);
-    const bool resume = keep_ && keep_->valid() && !keep_->isometries_only;
-    const bool trial = keep_ && keep_->valid() && keep_->isometries_only;
-    if ((resume || trial) && keep_->sym != SymMode::SU2)
-        throw std::runtime_error("run_dmrg: the retained state was built in the Abelian mode — "
-                                 "a spin-adapted run cannot resume from it");
-    if (resume && keep_->use_ooc != opts_.ooc)
-        throw std::runtime_error("run_dmrg: the retained state was built with a different out-of-core setting");
-    // Out of core every grown block is written through to the pager as it is made, so the pager
-    // always holds the whole chain; a block is evicted (emptied) when the sweep moves past it and
-    // reloaded on demand. A resumed run inherits the retained state's pager, whose scratch holds
-    // its chain.
-    std::unique_ptr<BlockPager> pager;
-    if (opts_.ooc) {
-        if (resume && keep_->pager)
-            pager = std::move(keep_->pager);
-        else
-            pager = std::make_unique<BlockPager>(opts_.scratch_dir.empty() ? ooc_scratch_root() : opts_.scratch_dir);
-    }
-    ops_ = std::make_unique<Su2Ops>(ctx_,
-                                    ints_,
-                                    K,
-                                    SZ{n_elec_, two_s_},
-                                    fd_.ecore,
-                                    cap,
-                                    dense_,
-                                    verbose_,
-                                    std::move(pager));
+    if (start_.trial_sys())
+        throw std::runtime_error("run_dmrg: a spin-adapted run cannot start from a system chain yet");
+    store_ = std::make_unique<ChainStore>(ctx_, K, opts_, start_.retained() ? keep_ : nullptr);
+    if (start_.retained())
+        store_->adopt_chains(*keep_, start_.trial(), start_.trial_sys());
+    ChainStore& store = *store_;
+    ops_ = std::make_unique<Su2Ops>(ctx_, ints_, K, SZ{n_elec_, two_s_}, fd_.ecore, cap, dense_, verbose_, store);
     ops_->set_rtol(opts_.cfg.dav_rtol);
     Su2Ops& ops = *ops_;
-    if (resume) {
-        ops.R = keep_->Rblk;
-        ops.CR = keep_->CenvBc;
-        ops.L = keep_->Lblk;
-        ops.CL = keep_->CsysBc;
-        ops.R.resize(static_cast<std::size_t>(K));
-        ops.L.resize(static_cast<std::size_t>(K));
-        ops.CR.resize(static_cast<std::size_t>(K));
-        ops.CL.resize(static_cast<std::size_t>(K));
+    if (start_.kind == StartKind::Resume)
         return;
-    }
+    const bool trial = start_.trial();
     ops.init_ends();
     if (summary_)
         meter_->open();
     {
         CProfScope _tw("su2/warmup");
-        for (int k = K - 2; k >= 2; --k) {
+        for (int k = K - 2; k >= 1; --k) {
             if (trial) {
                 // take the retained isometry at this site; the block is rebuilt through it
-                const BlockC& C = keep_->CenvBc[static_cast<std::size_t>(k)];
-                if (C.empty() || C.blockDim != ops.ensure_r(k + 1).dim())
+                const BlockC C = store.isometry(/*sys=*/false, k);
+                if (C.empty() || C.sysSide || C.blockDim != ops.ensure_r(k + 1).dim())
                     throw std::runtime_error("run_dmrg: the trial chain's isometry at site " + std::to_string(k)
                                              + " does not fit the rebuilt block");
                 ops.warm_env(k, &C);
@@ -247,11 +229,14 @@ void Su2Compat::start() {
                 ops.warm_env(k, nullptr);
             }
             if (summary_)
-                meter_->bond(ops.ensure_r(k + 1), ops.R[static_cast<std::size_t>(k)]);
+                meter_->bond(ops.ensure_r(k + 1), store.Rblk[static_cast<std::size_t>(k)]);
             ops.save_r(k);
-            ops.free_r(k + 1); // the sweep reloads it when it gets there
+            ops.free_r(k + 1);     // the sweep reloads it when it gets there
+            store.save_free_ce(k); // the forward prediction reloads it
         }
     }
+    ops.free_l(0); // loaded on demand at forward bond 1
+    ops.free_r(1); // the last warm-up block, on disk; the sweep loads R blocks on demand
     if (summary_)
         meter_->summary(ctx_.comm, "Warm-up");
 }
@@ -260,6 +245,8 @@ RunResult Su2Compat::run() {
     if (K_ < 4)
         throw std::runtime_error("run_dmrg: SU(2) needs at least four orbitals");
     start();
+    if (start_.retained())
+        start_.seed(*keep_, *store_, K_);
     if (verbose_)
         std::fprintf(stderr,
                      "[compop] sym=SU(2) · K=%d N=%d 2S=%d · M=%d multiplets · bond solve and grow on the %s\n",
@@ -268,6 +255,7 @@ RunResult Su2Compat::run() {
                      two_s_,
                      max_bond_,
                      ctx_.dev.gpu && gpu_available() ? "device" : "host");
+    store_->set_sweep_phase();
     BondStepConfig cfg;
     cfg.K = K_;
     cfg.max_bond = max_bond_;
@@ -278,29 +266,29 @@ RunResult Su2Compat::run() {
         bt.check_prediction = true;
         bt.prediction_error = &test_->prediction_error;
     }
-    BondStep step(ctx_, cfg, rules(), *ops_, *this, nullptr, nullptr, nullptr, nullptr, bt);
-    run_sweeps(ctx_, step, *ops_, *this, noise_, K_, n_sweeps_, /*dir0=*/0, /*frozen=*/false, /*measure=*/false);
-    if (measure_)
+    BondStep step(ctx_, cfg, rules(), *ops_, *this, store_.get(), nullptr, nullptr, nullptr, bt);
+    run_sweeps(ctx_, step, *ops_, *this, noise_, K_, n_sweeps_, start_.dir0, /*frozen=*/false, /*measure=*/false);
+    RunResult res;
+    conv_.fill(res);
+    conv_.warn_unconverged(n_sweeps_, ctx_.comm.root());
+    res.energy = energy_;
+    res.states_kept = states_kept_;
+    // The final state sits at the end of the last half: bond K-2 after a forward one, bond 0 after a
+    // backward one; the measurement pass leaves it at bond K-2.
+    res.retained_fwd = res.sweeps > 0 && ((res.sweeps - 1 + start_.dir0) % 2 == 0);
+    res.retained_bond = res.retained_fwd ? K_ - 2 : 0;
+    if (measure_) {
         measurement_pass();
+        res.retained_fwd = true;
+        res.retained_bond = K_ - 2;
+    }
     if (verbose_) {
         std::fprintf(stderr, "[compop] SU(2) run: host peak VmHWM %.0f MB\n", rss_vmhwm_mb());
         if (ctx_.prof.on())
             cprof_print(); // the phase buckets of this run, descending
     }
     if (keep_)
-        retain();
-    RunResult res;
-    conv_.fill(res);
-    conv_.warn_unconverged(n_sweeps_, ctx_.comm.root());
-    res.energy = energy_;
-    res.states_kept = states_kept_;
-    if (keep_) {
-        keep_->isometries_only = false;
-        keep_->uhf = fd_.uhf;
-        keep_->order = opts_.site_order;
-        res.retained_bond = keep_->psi_bond;
-        res.retained_fwd = keep_->psi_fwd;
-    }
+        retain(res.retained_fwd, res.retained_bond);
     return res;
 }
 
@@ -403,6 +391,7 @@ void Su2Compat::measurement_pass() {
     BondVisitor visit;
     visit.add(meas);
     visit.add(*measure_);
+    ChainStore& store = *store_;
     DotBlockVec g;
     if (last_bond_solved_ == 0 && !last_forward_)
         g = last_state_;
@@ -433,9 +422,13 @@ void Su2Compat::measurement_pass() {
         last_bond = b;
         g = DotBlockVec();
         if (b + 1 < nb) {
-            double dw = 0.0;
+            // The single-site blocks at the chain ends stay: the identity carries the state there.
             BlockC C;
-            {
+            if (b == 0) {
+                C = ops.edge_isometry(/*sys=*/true);
+            }
+            else {
+                double dw = 0.0;
                 CProfScope _t("su2/decimate+grow");
                 ctx_.mem.phase(MemPhase::Decimate);
                 C = ops.decimate(b, true, psi, shape, max_bond_, &dw, 0.0);
@@ -443,9 +436,11 @@ void Su2Compat::measurement_pass() {
                 ops.grow(b, true, C);
                 ops.save_l(b);
             }
-            const BlockC& Ce = ops.CR[static_cast<std::size_t>(b + 2)]; // up to the edge site's own
-            if (!Ce.empty() && !dense_)
+            const BlockC Ce = b + 2 == K_ - 1 ? ops.edge_isometry(/*sys=*/false) : store.isometry(/*sys=*/false, b + 2);
+            if (!dense_)
                 g = ops.predict(b, true, psi, C, Ce);
+            if (b > 0)
+                store.save_free_cs(b);
             ops.free_l(b - 1);
             ops.free_r(b + 2);
         }
@@ -453,33 +448,31 @@ void Su2Compat::measurement_pass() {
     }
     if (summary_)
         meter_->summary(ctx_.comm, "Measurement pass");
-    psi_last_ = std::move(last_psi);
-    psi_bond_ = last_bond;
+    // The pass's last state is the retained one.
+    if (store.ooc_on())
+        store.save_guess("Gf", last_bond, last_psi);
+    else
+        store.warm(true)[static_cast<std::size_t>(last_bond)] = std::move(last_psi);
     finish_abelian({&meas}); // the caller's observables finish with the caller
 }
 
-// Retain the chain the measurements read: the environment chain (a right-canonical MPS of this
-// Hamiltonian) plus the system chain and the final state.
-void Su2Compat::retain() {
+// Retain the chain the measurements read, its final state at bond psi_bond after a forward
+// (psi_fwd) or backward half.
+void Su2Compat::retain(bool psi_fwd, int psi_bond) {
     RetainedState& st = *keep_;
-    Su2Ops& ops = *ops_;
     st.K = K_;
     st.n_elec = n_elec_;
     st.two_sz = two_s_;
     st.max_bond = max_bond_;
     st.use_ooc = opts_.ooc;
-    st.pager = std::move(ops.pager); // with OOC the chain lives in this scratch (empty blocks below)
     st.sym = SymMode::SU2;
     st.isometries_only = false;
-    st.Lblk = ops.L;
-    st.Rblk = ops.R;
-    st.CsysBc = ops.CL;
-    st.CenvBc = ops.CR;
-    st.psi0 = psi_last_.empty() ? last_state_ : psi_last_;
-    st.psi_bond = psi_last_.empty() ? last_bond_solved_ : psi_bond_;
-    st.psi_fwd = last_forward_;
-    st.guessF.clear();
-    st.guessB.clear();
+    st.trial_sys = false;
+    st.uhf = fd_.uhf;
+    st.order = opts_.site_order;
+    st.psi_fwd = psi_fwd;
+    st.psi_bond = psi_bond;
+    store_->release(st, psi_fwd, psi_bond);
 }
 
 } // namespace compop

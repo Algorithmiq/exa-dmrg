@@ -17,7 +17,7 @@
 
 namespace compop {
 
-// The renormalized blocks of both sides, the isometries and the per-bond warm starts of a U(1) run
+// The renormalized blocks of both sides, the isometries and the per-bond warm starts of a run
 // and, out of core (the paper's operator streaming, arXiv:2311.02854 §3), the pager that holds
 // them, its asynchronous front-end (Fig. 1c), and the A/B spill of the host offload with its device
 // window. Only a sliding window of blocks is resident; a block is freed only after it is saved,
@@ -31,7 +31,7 @@ class ChainStore {
 public:
     // A chain of K sites. Out of core, the pager is the retained state's when `adopt` holds one
     // (a resume: its scratch holds the retained blocks), else a fresh one; the A/B offload needs
-    // the pager and the GPU grow.
+    // the pager and the GPU grow, and the Abelian labels.
     ChainStore(const RunContext& ctx, int K, const RunOptions& opts, RetainedState* adopt);
     ~ChainStore();
     ChainStore(const ChainStore&) = delete;
@@ -50,14 +50,16 @@ public:
     void set_sweep_phase() { sweep_phase_ = true; }
 
     // The blocks: L[k] = {0..k}, R[k] = {k..K-1}. ensure_* reloads a paged-out block; save_* writes
-    // one back in the background; free_* waits for that write and drops the resident copy; drop
-    // removes the files of a block the run will not read again (the one-orbital edge blocks stay).
+    // one back in the background; free_* waits for that write and drops the resident copy and, with
+    // purge, its keys in the device registries (a grow whose device copies of its source are still
+    // read releases the source without); drop removes the files of a block the run will not read
+    // again (the one-orbital edge blocks stay).
     RenormBlock& ensure_l(int i);
     RenormBlock& ensure_r(int i);
     void save_l(int i);
     void save_r(int i);
-    void free_l(int i);
-    void free_r(int i);
+    void free_l(int i, bool purge = true);
+    void free_r(int i, bool purge = true);
     void drop(char side, int i);
     // The shape of L[i] / R[i] when it was last saved (empty before): it outlives a paged-out copy.
     const BlockShape& shape(char side, int i) const;
