@@ -1,7 +1,6 @@
-// CompBatched — plan build and executor glue: the packed block-sparse GEMM plan (operator dedup,
-// U/V chunking, forming wiring) under the device or the host budget, the lazy per-bond executors
-// (ensure_gpu_bs, ensure_host_exec) and the device-Davidson entry. The reference matvec and the
-// CPU plan replay live in comp.cpp.
+// U1Matvec — the plans: the packed block-sparse GEMM plan (operator dedup, U/V chunking, forming
+// wiring) under the device or the host budget. The reference matvec and the CPU plan replay live
+// in comp.cpp.
 #include "compop/backend/memory.hpp"
 #include "compop/core/coupled.hpp" // dot_pair / n_dot_states — the centre-site index space
 #include "compop/heff/comp.hpp"
@@ -29,215 +28,20 @@
 #include "compop/util/rssmark.hpp" // RSS peak marks (memory attribution of the fh+plan transient)
 
 #include "compop/backend/device.hpp"
-#include "compop/comm/mpi.hpp" // collective device-path vote (davidson_bs_gpu)
+#include "compop/comm/mpi.hpp" // compop_mpi — the rank count of the plan request
 #include "compop/solver/davidson.hpp"
 #include "compop/store/residency.hpp"
 #include "compop/util/config.hpp" // compop_cfg — plan/chunking tuning knobs
 
 namespace compop {
 
-void CompBatched::set_use_gpu(bool on) {
-    use_gpu_ = on;
-    if (!on) {
-        gpu_bs_.reset();
-        bsplan_.reset();
-    }
-}
-
-// Lazy per-bond device build (plan + GpuCompBs executor + fh release) — shared by apply_bs and
-// the device Davidson (davidson_bs_gpu), whichever runs first.
-void CompBatched::ensure_gpu_plan(bool tight) const {
-    if (bsplan_)
-        return;
-    const bool prof = bsprof_on();
-    gpu_res_release_buffers(); // grow done for the prev bond → free its pool so the matvec reuses VRAM
-    const double tb = prof ? bsprof_now() : 0.0;
-    bsplan_ = std::make_unique<GpuCompBsPlan>(make_gpu_comp_plan_bs(tight));
-    if (prof)
-        bsprof_add(BsPhase::PlanEnum, bsprof_now() - tb);
-}
-
-void CompBatched::ensure_gpu_bs(bool tight) const {
-    if (gpu_bs_)
-        return;
-    RssPhase _ph("mvplan"); // the fh + plan-descriptor + upload-staging transient, by name
-    const bool prof = bsprof_on();
-    ensure_gpu_plan(tight);
-    // RSS peak candidate: fh (h.sys/env, the dot-extended matvec ops) AND the just-built O(nterm)
-    // plan descriptors (g1/g2/red) are BOTH live here. Mark before the upload+free so the memory
-    // summary can attribute it.
-    if (prof)
-        rss_mark();
-    gpu_bs_ = std::make_unique<GpuCompBs>(*bsplan_, op_ctx_); // ctor self-times CtorAlloc/CtorGroup;
-                                                              // op_ctx_ → resident sys/env ops
-    if (prof)
-        rss_mark(); // + the device upload staging, still fh+plan live
-    // The GpuCompBs ctor has uploaded the whole plan to the device; the heavy host descriptor
-    // vectors (~O(nterm)) are now dead weight, but bsplan_ is held for the bond's Davidson
-    // iterations — free everything pack/unpack don't need (they only read the layout), so the
-    // held host footprint is O(blocks).
-    bsplan_->release_build_arrays();
-    // fh-streaming: the OPERATOR BLOCK DATA — h.sys/h.env DotOps, the µ list and the units — is the
-    // tens-of-GB per-bond fh transient, and the plan's ops only pointed INTO it. d_op now
-    // holds a device copy, and the rest of this bond (Davidson loop + decimate + grow, the
-    // RSS-peak phases) never touches the host operators again: pack/unpack use only
-    // h.sysSecs/envSecs/target (kept). Release it now so fh doesn't sit resident through those
-    // phases. (GPU path only — the CPU apply_bs branch still reads h.sys/env, but it is not
-    // taken when use_gpu_ is set.)
-    h.sys = SysDotOps{};
-    h.env = EnvDotOps{};
-    h.terms = {};
-    ex_->release_units();
-    h.comp_forms = {}; // comp-op forming recipe + its operands: consumed by the ctor (formed
-    h.keep = {};       // into d_op) → dead weight now, free with fh
-    if (prof)
-        rss_mark(); // fh + plan descriptors freed → steady-state RSS
-}
-
-// Device-Davidson subspace cap (Config::dav_maxdim, floor 8). The U/V budget reserve and
-// davidson_bs_gpu must agree on the same value — they do, since the config is fixed for the
-// whole run. gpu_davidson_ground grows V/W lazily toward the cap, so lowering the knob shrinks
-// both the reserve and the peak.
+// Device-Davidson subspace cap (Config::dav_maxdim, floor 8). The U/V budget reserve and the bond
+// solve must agree on the same value — they do, since the config is fixed for the whole run.
+// gpu_davidson_ground grows V/W lazily toward the cap, so lowering the knob shrinks both the
+// reserve and the peak.
 static int dav_maxdim_cfg() {
     const int m = compop_cfg().dav_maxdim;
     return m < 8 ? 8 : m;
-}
-
-// Device-resident Davidson entry: pack the diagonal + guess once, run the whole Krylov loop on
-// the GPU (gpu_davidson_ground), unpack the converged vector. Returns NaN when the device path
-// is unavailable (no GPU mode, kill switch, VRAM too tight, any CUDA error) — the caller falls
-// back to the host davidson_ground_bs.
-double CompBatched::davidson_bs_gpu(const DotBlockVec& diag,
-                                    DotBlockVec& psi,
-                                    int max_it,
-                                    double rtol,
-                                    bool diag_partial) const {
-    // Collective path decision: the device loop contains per-iteration collectives, so EVERY
-    // rank must take the same branch. A rank that cannot run the device path (CPU mode, kill
-    // switch, setup/VRAM failure) vetoes it for all ranks — they fall back to the host loop
-    // together (where each rank's apply_bs still uses its own best executor).
-    int ok = (use_gpu_ && !compop_cfg().host_davidson) ? 1 : 0;
-    // A streamed cre/des region is read once, by a resident forming. Every rank plans first; one
-    // rolling plan anywhere turns the layout into the whole region, and the plans are made again
-    // against it.
-    if (compop_cd_stream_active()) {
-        int full = 0;
-        if (ok) {
-            try {
-                ensure_gpu_plan();
-                full = bsplan_->form_resident ? 0 : 1;
-            }
-            catch (const std::exception&) {
-                full = 1;
-                bsplan_.reset();
-            }
-        }
-        dist_->agree_max(full);
-        if (full) {
-            bsplan_.reset();
-            if (GpuBondCtx* cd = compop_cd_ctx_get())
-                compop_cd_stream_full(*cd);
-            else
-                compop_cd_stream_end();
-        }
-    }
-    bool build_failed = false;
-    if (ok) {
-        // A rank whose executor does not fit the device builds it once more with the tight plan:
-        // rolling forming and U/V sized from the VRAM actually free. Plan and executor
-        // construction run no collectives, so only the failing ranks repeat them.
-        for (int attempt = 0; attempt < 2; ++attempt) {
-            try {
-                ensure_gpu_bs(/*tight=*/attempt > 0);
-                if (bsplan_->total_psi <= 0 || bsplan_->total_sig != bsplan_->total_psi)
-                    ok = 0;
-                break;
-            }
-            catch (const std::exception& ex) {
-                const bool oom = std::strstr(ex.what(), "out of memory") != nullptr;
-                if (attempt == 0 && oom) {
-                    std::fprintf(stderr,
-                                 "[davidson-gpu] rank %d executor does not fit the device (%s), rebuilding it with "
-                                 "rolling forming\n",
-                                 dist_->rank(),
-                                 ex.what());
-                    gpu_bs_.reset();
-                    bsplan_.reset();
-                    gpu_bs_release_matvec_buffers();
-                    continue;
-                }
-                std::fprintf(stderr, "[davidson-gpu] rank %d host fallback: %s\n", dist_->rank(), ex.what());
-                ok = 0;
-                build_failed = true;
-                break;
-            }
-        }
-    }
-    // One vote carries both outcomes: 2 = device path on this rank, 1 = host path with a usable
-    // executor, 0 = the executor could not be built here.
-    int vote = ok ? 2 : (build_failed ? 0 : 1);
-    dist_->agree_min(vote);
-    ok = vote == 2 ? 1 : 0;
-    // A rank without an executor runs the host matvec, which needs host cre/des values; device-
-    // hydrated cre/des have none, so every rank stops here together.
-    if (vote == 0 && compop_cd_device_mode())
-        throw std::runtime_error("the matvec executor does not fit the device on some rank and the cre/des live on "
-                                 "the device only, so the host matvec cannot run");
-    // The executors read the streamed region now, slice by slice (collective: every rank runs the
-    // slices, with or without an executor).
-    if (compop_cd_stream_active())
-        compop_cd_stream_run(static_cast<std::size_t>(std::max(1L, compop_cfg().cd_stream_slice)),
-                             [this](const double* dev, std::size_t lo, std::size_t hi) {
-                                 if (gpu_bs_)
-                                     gpu_bs_->stream_slice(dev, lo, hi);
-                             });
-    if (!ok) {
-        // The host loop follows on every rank. A rank whose executor could not be built still holds
-        // its host operators (they are released only after a successful build), so it runs the host
-        // matvec instead of retrying the build inside the loop.
-        if (build_failed) {
-            host_matvec_ = true;
-            gpu_bs_.reset();
-            bsplan_.reset();
-        }
-        return std::numeric_limits<double>::quiet_NaN();
-    }
-    try {
-        const int n = bsplan_->total_psi;
-        std::vector<double> pdiag = bsplan_->psi.pack(diag);
-        std::vector<double> ppsi = bsplan_->psi.pack(psi);
-        mem_ledger_phase(MemPhase::Davidson);
-        const double e = gpu_davidson_ground(*gpu_bs_,
-                                             *dist_,
-                                             n,
-                                             pdiag.data(),
-                                             ppsi.data(),
-                                             max_it,
-                                             dav_maxdim_cfg(),
-                                             rtol,
-                                             diag_partial);
-        psi = bsplan_->psi.unpack(ppsi);
-        return e;
-    }
-    catch (const GpuDavidsonFallback& ex) {
-        // Thrown COLLECTIVELY (all ranks together, before any per-iteration collective) — a
-        // synchronized fall-back to the host loop.
-        // Device-hydrated cre/des have NO host values — the host loop would read stubs and
-        // silently corrupt σ. Fail loud with the way out instead.
-        if (compop_cd_device_mode())
-            throw std::runtime_error(std::string("gpu davidson fallback with device-resident cre/des (") + ex.what()
-                                     + ") — rerun with COMPOP_CD_DEVICE=0 or free VRAM");
-        std::fprintf(stderr, "[davidson-gpu] rank %d host fallback: %s\n", dist_->rank(), ex.what());
-        return std::numeric_limits<double>::quiet_NaN();
-    }
-    catch (const std::exception& ex) {
-        std::fprintf(stderr, "[davidson-gpu] rank %d host fallback: %s\n", dist_->rank(), ex.what());
-        // Mid-loop failure: with multiple ranks the others are inside the collective sequence —
-        // a rank-local fallback would deadlock them. Propagate instead (fatal under MPI).
-        if (dist_->distributed())
-            throw;
-        return std::numeric_limits<double>::quiet_NaN();
-    }
 }
 
 namespace {
@@ -325,42 +129,35 @@ OperandCensus operand_census(const U1ChainExpander& ex,
 
 } // namespace
 
-PlanBudget CompBatched::plan_budget_for(bool tight, long n) const {
+PlanBudget U1Matvec::plan_budget_for(bool tight, long n) const {
     const MatvecMemory mem = matvec_memory(tight);
     const OperandCensus census = operand_census(*ex_, h, op_ctx_, mem.stash > 0 ? compop_park_stash_get() : nullptr);
     PlanRequest req;
     req.tight = tight;
-    req.device_davidson = use_gpu_ && !compop_cfg().host_davidson;
+    req.device_davidson = device() && !compop_cfg().host_davidson;
     req.dav_maxdim = dav_maxdim_cfg();
     req.chunk_budget = chunk_budget_;
     req.ranks = compop_mpi().size;
     return plan_budget(census, mem, n, n, req);
 }
 
-GpuCompBsPlan CompBatched::make_gpu_comp_plan_bs(bool tight) const {
+GpuCompBsPlan U1Matvec::make_gpu_comp_plan_bs(bool tight) const {
     if (!ex_)
-        throw std::logic_error("CompBatched: the plan of a bond that was not built");
+        throw std::logic_error("U1Matvec: the plan of a bond that was not built");
     ex_->prepare();
     const PlanBudget pb = plan_budget_for(tight, ex_->layout().total);
     prepare_matvec_residency(pb);
     return compile_plan(pb);
 }
 
-GpuCompBsPlan CompBatched::make_host_plan() const {
+GpuCompBsPlan U1Matvec::make_host_plan() const {
     if (!ex_)
-        throw std::logic_error("CompBatched: the plan of a bond that was not built");
+        throw std::logic_error("U1Matvec: the plan of a bond that was not built");
     ex_->prepare();
     return compile_plan(host_plan_budget(chunk_budget_));
 }
 
-void CompBatched::ensure_host_exec() const {
-    if (host_exec_)
-        return;
-    host_plan_ = std::make_unique<GpuCompBsPlan>(make_host_plan());
-    host_exec_ = std::make_unique<HostExecutor>(*host_plan_);
-}
-
-GpuCompBsPlan CompBatched::compile_plan(const PlanBudget& pb) const {
+GpuCompBsPlan U1Matvec::compile_plan(const PlanBudget& pb) const {
     // The units are this rank's (build): under MPI each rank's plan (and its d_op upload/forming
     // set) covers its own units — the σ it produces is partial and the driver completes it.
     // Content dedup: the factors feeding the matvec store their blocks as separate copies, so

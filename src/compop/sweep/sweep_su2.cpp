@@ -18,6 +18,7 @@
 #include "compop/matvec/plan_su2.hpp"
 #include "compop/measure/abelian_view.hpp"
 #include "compop/renorm/grow_su2.hpp"
+#include "compop/solver/bond_solve.hpp"
 #include "compop/solver/davidson.hpp"
 #include "compop/solver/davidson_host.hpp"
 #include "compop/store/block_pager.hpp"
@@ -723,49 +724,25 @@ SU2SweepResult run_dmrg_su2(const FCIDUMP& fd,
         CProfScope _t("su2/solve");
         if (o.dense_solve)
             return ground(h, psi, dist) + fd.ecore;
-        const DotBlockVec diag = diagonal_su2(h);
+        SU2Matvec mv(h, dist);
+        DotBlockVec diag = mv.diagonal();
         psi = transported.empty() ? canonical_psi_su2(h) : match_structure(transported, canonical_psi_su2(h));
         if (psi.empty()) // the target sector is unreachable at this bond: the sentinel, no solve
             return 1e18;
         // Above one rank the terms are distributed: each rank's application is a partial σ that
         // is summed (the device loop sums inside), and rank 0's converged state and energy are
         // made authoritative so every rank decimates and grows bit-identical blocks.
-        double e;
-        bool solved = false;
-        if (o.gpu) { // the device Davidson on the plan of this bond; NaN = unavailable → host
-            e = davidson_su2_gpu(h, diag, psi, 120, o.dav_rtol, dist);
-            solved = !std::isnan(e);
-            if (!solved && h.shells)
-                throw std::runtime_error("run_dmrg_su2: the device bond solve is unavailable and the bond's "
-                                         "operators are device-formed — rerun on the host (gpu=False)");
-        }
-        if (!solved) {
-            // the host solve runs the bond's compiled plan (built once) with BLAS — the same
-            // GEMM chains the device runs, not the per-chain reference application
-            std::unique_ptr<SU2DevicePlan> d;
-            {
-                CProfScope _t("su2/solve/plan");
-                d = std::make_unique<SU2DevicePlan>(make_plan_su2(h, 0, dist));
-            }
-            const HostExecutor exec(d->plan);
-            CProfScope _t("su2/solve/davidson-host");
-            e = davidson_ground_bs(
-                [&](const DotBlockVec& v) {
-                    DotBlockVec w = d->plan.psi.unpack(exec.apply(d->plan.psi.pack(v)));
-                    allreduce_dbv(w, dist);
-                    return w;
-                },
-                diag,
-                psi,
-                dist,
-                120,
-                o.dav_rtol);
-        }
-        if (dist.distributed()) {
-            bcast_dbv(psi, dist);
-            dist.authoritative(e);
-        }
-        return e + fd.ecore;
+        mv.set_device(o.gpu && gpu_available());
+        BondSolveOptions so;
+        so.rtol = o.dav_rtol;
+        so.attempt_device = o.gpu;
+        so.bcast_device_psi = true;
+        if (h.shells)
+            so.host_refusal = "run_dmrg_su2: the device bond solve is unavailable and the bond's operators are "
+                              "device-formed — rerun on the host (gpu=False)";
+        so.device_scope = "su2/solve/davidson";
+        so.host_scope = "su2/solve/davidson-host";
+        return bond_solve(mv, diag, psi, dist, so).energy + fd.ecore;
     };
     // decimate the sys side of bond b and grow L[b]; return the isometry
     auto grow_sys = [&](int b, const DotBlockVec& psi, const SU2Heff& h, double* dw) {

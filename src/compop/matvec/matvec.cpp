@@ -1,0 +1,98 @@
+// The bond matvec (matvec/matvec.hpp): the device and host plans and their executors.
+#include "compop/matvec/matvec.hpp"
+
+#include <optional>
+#include <vector>
+
+#include "compop/backend/device.hpp"
+#include "compop/util/bsprof.hpp"
+#include "compop/util/cprof.hpp"
+#include "compop/util/rssmark.hpp"
+
+namespace compop {
+
+Matvec::~Matvec() = default;
+
+void Matvec::set_device(bool on) {
+    device_ = on;
+    if (!on)
+        drop_device();
+}
+
+const GpuCompBsPlan& Matvec::device_plan(bool tight) {
+    if (!plan_) {
+        const bool prof = bsprof_on();
+        gpu_res_release_buffers(); // the previous bond's grow pool is free for this bond's matvec
+        const double t0 = prof ? bsprof_now() : 0.0;
+        plan_ = std::make_unique<GpuCompBsPlan>(compile_device(tight));
+        if (prof)
+            bsprof_add(BsPhase::PlanEnum, bsprof_now() - t0);
+    }
+    return *plan_;
+}
+
+void Matvec::build_device(bool tight) {
+    if (exec_)
+        return;
+    RssPhase _ph("mvplan"); // the operands + plan descriptors + upload staging, by name
+    const bool prof = bsprof_on();
+    device_plan(tight);
+    // the RSS peak candidate: the host operands and the plan descriptors are both live here
+    if (prof)
+        rss_mark();
+    {
+        std::optional<CProfScope> sc;
+        if (const char* name = build_scope())
+            sc.emplace(name);
+        exec_ = std::make_unique<GpuCompBs>(*plan_, op_ctx());
+    }
+    if (prof)
+        rss_mark();
+    // the device holds the plan now: pack/unpack read only the layout
+    plan_->release_build_arrays();
+    release_host_operands();
+    if (prof)
+        rss_mark();
+}
+
+void Matvec::drop_device() {
+    exec_.reset();
+    plan_.reset();
+}
+
+void Matvec::prepare_apply() {
+    if (device_ && !host_) {
+        build_device();
+        return;
+    }
+    if (!host_exec_) {
+        host_plan_ = std::make_unique<GpuCompBsPlan>(compile_host());
+        host_exec_ = std::make_unique<HostExecutor>(*host_plan_);
+    }
+}
+
+void Matvec::serve_on_host() {
+    host_ = true;
+    drop_device();
+}
+
+DotBlockVec Matvec::apply(const DotBlockVec& psi) {
+    const bool prof = bsprof_on();
+    prepare_apply();
+    if (device_ && !host_) {
+        const double t0 = prof ? bsprof_now() : 0.0;
+        std::vector<double> ppsi = plan_->psi.pack(psi);
+        std::vector<double> psig(static_cast<std::size_t>(plan_->total_sig), 0.0);
+        if (prof)
+            bsprof_add(BsPhase::Pack, bsprof_now() - t0);
+        exec_->apply(ppsi.data(), psig.data()); // H2D / Gemm / Kern / D2H timed inside
+        const double t2 = prof ? bsprof_now() : 0.0;
+        DotBlockVec out = plan_->psi.unpack(psig);
+        if (prof)
+            bsprof_add(BsPhase::Unpack, bsprof_now() - t2);
+        return out;
+    }
+    return host_plan_->psi.unpack(host_exec_->apply(host_plan_->psi.pack(psi)));
+}
+
+} // namespace compop

@@ -1,0 +1,68 @@
+#pragma once
+
+#include <memory>
+
+#include "compop/core/blockvec.hpp"
+#include "compop/matvec/executor.hpp"
+#include "compop/matvec/plan.hpp"
+
+// The matvec of one bond: this rank's units of the bond's term list compiled into a plan and run
+// on the device (GpuCompBs) or on the host (HostExecutor). One subclass per symmetry supplies the
+// compiles, the diagonal and what the device executor lets the host free.
+
+namespace compop {
+
+class GpuBondCtx;
+
+class Matvec {
+public:
+    virtual ~Matvec();
+    Matvec(const Matvec&) = delete;
+    Matvec& operator=(const Matvec&) = delete;
+
+    // σ = H·Ψ over this rank's units (a partial σ above one rank): the device executor while the
+    // bond runs on the device (built on first use), else the host plan (compiled on first use).
+    DotBlockVec apply(const DotBlockVec& psi);
+    // Builds what apply runs with (no collectives).
+    void prepare_apply();
+    // The preconditioner diagonal over the canonical structure.
+    virtual DotBlockVec diagonal() const = 0;
+    // The diagonal holds this rank's term share; the solve completes it across the ranks.
+    virtual bool diagonal_partial() const = 0;
+    // The host matvec can read this rank's operands (a device-resident operator has no host values).
+    virtual bool host_capable() const { return true; }
+
+    // Run on the device: the device plan and executor serve apply.
+    void set_device(bool on);
+    bool device() const { return device_; }
+    // The device plan, built once: the budget is decided first and its residency changes applied.
+    // tight: the request after an executor that did not fit.
+    const GpuCompBsPlan& device_plan(bool tight = false);
+    // The device plan and executor, then the host operand storage the executor holds copies of is
+    // released. Runs no collectives; throws when the executor cannot be built.
+    void build_device(bool tight = false);
+    GpuCompBs* executor() const { return exec_.get(); }
+    // Drops the device plan and executor (an executor that did not fit).
+    void drop_device();
+    // The host serves the bond from now on: this rank could not build its executor.
+    void serve_on_host();
+
+protected:
+    Matvec() = default;
+    virtual GpuCompBsPlan compile_device(bool tight) = 0;
+    virtual GpuCompBsPlan compile_host() = 0;
+    // The resident operator context the executor references (nullptr: upload every operand).
+    virtual const GpuBondCtx* op_ctx() const { return nullptr; }
+    // The profile bucket of the executor build (nullptr: none).
+    virtual const char* build_scope() const { return nullptr; }
+    // Frees the host operand storage once the device executor holds its copies.
+    virtual void release_host_operands() {}
+
+private:
+    bool device_ = false, host_ = false;
+    std::unique_ptr<GpuCompBsPlan> plan_, host_plan_;
+    std::unique_ptr<GpuCompBs> exec_;
+    std::unique_ptr<HostExecutor> host_exec_;
+};
+
+} // namespace compop

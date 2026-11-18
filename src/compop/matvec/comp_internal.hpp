@@ -1,4 +1,4 @@
-// Internals shared by the CompBatched translation units (comp.cpp / comp_plan.cpp).
+// Internals shared by the U1Matvec translation units (comp.cpp / comp_plan.cpp).
 // Not installed — private to src/compop.
 #pragma once
 
@@ -13,7 +13,7 @@ namespace compop {
 // Iterate the CANONICAL target-sector block structure of a DotBlockVec: for every dot pair
 // cc = dot_pair(c1, c2) (in c1-major order) all (l-sector li, r-sector rj) pairs that couple to
 // the target sector, in (li, rj)-lexicographic order.
-// This single order defines the packed Ψ/σ layout, the apply_bs/diagonal_bs output structure
+// This single order defines the packed Ψ/σ layout, the apply_bs/diagonal output structure
 // and pack/unpack — every consumer MUST iterate identically so vectors in the same target
 // sector align block-by-block (Davidson dot/axpy align by index). fn(cc, li, rj).
 template <class Fn>

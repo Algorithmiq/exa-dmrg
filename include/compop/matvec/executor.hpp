@@ -65,7 +65,7 @@ public:
     GpuCompBs& operator=(const GpuCompBs&) = delete;
 
     // psi = packed input (plan.total_psi doubles, canonical order); sig = packed output
-    // (plan.total_sig doubles). The caller packs/unpacks the DotBlockVec (CompBatched helpers).
+    // (plan.total_sig doubles). The caller packs/unpacks the DotBlockVec (plan.psi).
     void apply(const double* psi, double* sig);
     // Device-pointer variant (device Davidson): d_psi/d_sig are DEVICE buffers; no PCIe
     // transfer. The ctor's pointer arrays bake in the internal buffers, so this D2D-copies

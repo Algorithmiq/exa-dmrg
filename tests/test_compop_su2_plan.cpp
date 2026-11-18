@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <vector>
 
 #include "compop/backend/gpu_runtime.hpp"
@@ -20,12 +21,26 @@
 #include "compop/matvec/executor.hpp"
 #include "compop/matvec/plan_su2.hpp"
 #include "compop/renorm/grow_su2.hpp"
+#include "compop/solver/bond_solve.hpp"
 #include "compop/util/config.hpp"
 #include "test_util.hpp"
 
 using namespace compop;
 
 namespace {
+
+// The device Davidson of a bond through the bond solve (NaN when the solve fell back to the host).
+double device_solve(const SU2Heff& h, DotBlockVec& psi) {
+    SU2Matvec mv(h);
+    mv.set_device(true);
+    DotBlockVec diag = mv.diagonal();
+    BondSolveOptions o;
+    o.max_it = 200;
+    o.rtol = 1e-9;
+    o.attempt_device = true;
+    const BondSolveResult r = bond_solve(mv, diag, psi, dist_1d(), o);
+    return r.device ? r.energy : std::numeric_limits<double>::quiet_NaN();
+}
 
 double maxdiff(const DotBlockVec& a, const DotBlockVec& b) {
     double d = 0.0;
@@ -228,7 +243,7 @@ int main(int argc, char** argv) {
             // the device Davidson on the formed Hamiltonian reaches the same ground state
             const SU2Heff hf = build_heff_su2(L, 2, R, 3, ints, SZ{3, 1}, true);
             DotBlockVec devf = canonical_psi_su2(hf);
-            const double ef = davidson_su2_gpu(hf, diagonal_su2(hf), devf, 200, 1e-9);
+            const double ef = device_solve(hf, devf);
             std::printf("  Li bond doublet, device-formed: device Davidson %.12f\n", ef);
             CHECK(!std::isnan(ef));
 
@@ -250,7 +265,7 @@ int main(int argc, char** argv) {
             eigh(H, w, nullptr);
             const double e0 = *std::min_element(w.begin(), w.end());
             DotBlockVec dev = canonical_psi_su2(h);
-            const double ed = davidson_su2_gpu(h, diagonal_su2(h), dev, 200, 1e-9);
+            const double ed = device_solve(h, dev);
             std::printf("  Li bond doublet: dense ground state %.12f  device Davidson %.12f\n", e0, ed);
             CHECK(!std::isnan(ed));
             CHECK_CLOSE(e0, ed, 1e-8);

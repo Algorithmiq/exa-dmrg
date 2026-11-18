@@ -1,7 +1,6 @@
-// CompBatched — the bond's units and the matvec entry: build (µ-terms → the units of the U(1)
-// chain expander), apply (the compiled plan on the device or the host), the map-based reference
-// apply_bs and the CPU plan replay the executors are gated against, and the block-sparse
-// preconditioner diagonal. The plan and executor glue lives in comp_plan.cpp.
+// U1Matvec — the bond's units: build (µ-terms → the units of the U(1) chain expander), the map-based
+// reference apply_bs and the CPU plan replay the executors are gated against, and the block-sparse
+// preconditioner diagonal. The plans live in comp_plan.cpp.
 #include "compop/heff/comp.hpp"
 #include "compop/core/coupled.hpp" // dot_pair / n_dot_states — the centre-site index space
 
@@ -15,6 +14,7 @@
 #include <vector>
 
 #include "compop/matvec/comp_internal.hpp"
+#include "compop/store/renorm_block.hpp" // compop_cd_device_mode
 #include "compop/util/bsprof.hpp"
 #include "compop/util/cprof.hpp" // prof_level — per-bond [COMPB] term-count line at profiling>=2
 
@@ -43,7 +43,7 @@ std::array<std::map<std::pair<int, int>, const DenseMatrix*>, 16> psi_block_look
 }
 } // namespace
 
-void CompBatched::build(CompH&& src, const Distribution& dist) {
+void U1Matvec::build(CompH&& src, const Distribution& dist) {
     dist_ = &dist;
     // the run's chain expansion (throws in SU(2) mode, which has its own)
     ex_ = std::make_unique<U1ChainExpander>(symmetry_rules(), src.target, src.sysSecs, src.envSecs, src.ML, src.MR);
@@ -56,27 +56,7 @@ void CompBatched::build(CompH&& src, const Distribution& dist) {
         std::fprintf(stderr, "[COMPB] ML=%d MR=%d mu=%zu nterm=%d\n", ML, MR, h.terms.size(), nterm);
 }
 
-DotBlockVec CompBatched::apply(const DotBlockVec& psi) const {
-    const bool prof = bsprof_on();
-    if (use_gpu_ && !host_matvec_) { // block-sparse device executor (plan + GpuCompBs built once per bond)
-        ensure_gpu_bs();
-        const double t0 = prof ? bsprof_now() : 0.0;
-        std::vector<double> ppsi = bsplan_->psi.pack(psi);
-        std::vector<double> psig(bsplan_->total_sig, 0.0);
-        if (prof)
-            bsprof_add(BsPhase::Pack, bsprof_now() - t0);
-        gpu_bs_->apply(ppsi.data(), psig.data()); // H2D / Gemm / Kern / D2H timed inside
-        const double t2 = prof ? bsprof_now() : 0.0;
-        DotBlockVec out = bsplan_->psi.unpack(psig);
-        if (prof)
-            bsprof_add(BsPhase::Unpack, bsprof_now() - t2);
-        return out;
-    }
-    ensure_host_exec();
-    return host_plan_->psi.unpack(host_exec_->apply(host_plan_->psi.pack(psi)));
-}
-
-DotBlockVec CompBatched::apply_bs(const DotBlockVec& psi) const {
+DotBlockVec U1Matvec::apply_bs(const DotBlockVec& psi) const {
     const std::vector<SecRange>& Ls = h.sysSecs; // L-block sectors (O^L bra/ket index)
     const std::vector<SecRange>& Rs = h.envSecs; // R-block sectors (O^R bra/ket index)
     const auto in = psi_block_lookup(psi, Ls, Rs);
@@ -128,7 +108,7 @@ DotBlockVec CompBatched::apply_bs(const DotBlockVec& psi) const {
             }
         }
         // stage 2: V(l'-sec, r'-sec) = op(O^L) on U(l-sec, r'-sec). sOL: the odd-h.c. output
-        // column parity (-1)^{N_L(ket)}, applied per block (see CompBatched::build).
+        // column parity (-1)^{N_L(ket)}, applied per block (see U1Matvec::build).
         const bool sOL = tm.hc && tm.odd && tm.OL;
         BMap V;
         for (const auto& [key, Um] : U) {
@@ -170,12 +150,25 @@ DotBlockVec CompBatched::apply_bs(const DotBlockVec& psi) const {
 // CPU replay of a GpuCompBsPlan (validates the plan == apply_bs; also the GPU executor's
 // reference). Packs psi, runs the stage-1/stage-2 GEMMs + ζ-reduction on raw packed buffers
 // (exactly the device kernels' arithmetic), unpacks σ.
-DotBlockVec CompBatched::apply_bs_via_plan(const GpuCompBsPlan& plan, const DotBlockVec& psi) const {
+DotBlockVec U1Matvec::apply_bs_via_plan(const GpuCompBsPlan& plan, const DotBlockVec& psi) const {
     return plan.psi.unpack(replay_plan_host(plan, plan.psi.pack(psi)));
 }
 
-DotBlockVec CompBatched::diagonal_bs() const {
+DotBlockVec U1Matvec::diagonal() const {
     return ex_->diagonal();
+}
+
+bool U1Matvec::host_capable() const {
+    return !compop_cd_device_mode();
+}
+
+void U1Matvec::release_host_operands() {
+    h.sys = SysDotOps{};
+    h.env = EnvDotOps{};
+    h.terms = {};
+    ex_->release_units();
+    h.comp_forms = {};
+    h.keep = {};
 }
 
 } // namespace compop

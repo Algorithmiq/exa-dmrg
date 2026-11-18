@@ -15,7 +15,7 @@ namespace compop {
 // Block-sparse matvec plan for the device executor: Ψ/σ and the stage intermediates U/V are
 // BLOCK-SPARSE (packed per (sector,sector) block) instead of dense per-term M_L×M_R — VRAM is
 // ~S× smaller (the operators are block-diagonal in the SZ sectors). It is the device form of
-// CompBatched::apply_bs: per term, stage-1 GEMMs U = op(Ψ_block)·op(O^R_block), stage-2
+// U1Matvec::apply_bs: per term, stage-1 GEMMs U = op(Ψ_block)·op(O^R_block), stage-2
 // V = op(O^L_block)·U, then ζ-reduction into the canonical σ blocks. Ψ/σ are packed in
 // DotBlockVec canonical order; U/V slots are assigned per (term, sector-pair). All offsets are
 // 64-bit element offsets into the packed buffers, the GEMM dimensions 32-bit. Validated on the CPU

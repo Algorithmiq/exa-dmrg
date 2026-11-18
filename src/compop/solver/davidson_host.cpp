@@ -74,7 +74,7 @@ void bcast_dbv(DotBlockVec &v, const Distribution &dist) {
 
 // Block-sparse Davidson eigensolver: the wavefunction and the
 // whole Krylov subspace are DotBlockVec (only the target-sector blocks exist —
-// the mask is structural, hence free). matvec = CompBatched::apply_bs; `diag`
+// the mask is structural, hence free). matvec = the bond matvec (Matvec::apply); `diag`
 // is the preconditioner diagonal as a DotBlockVec with the SAME canonical block
 // structure. This is the RAM win: the subspace holds the wavefunction
 // block-sparse instead of dense 4M_L×4M_R. Psi is the warm-start guess

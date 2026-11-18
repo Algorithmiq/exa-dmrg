@@ -92,7 +92,7 @@ struct SysDotOps {
     // Identity / JW-parity diagonal on X's basis, owned ONCE per side so borrow-facs can reference
     // them. HEAP-owned (shared_ptr):
     // Fac::src stores the OBJECT address, and Sys/EnvDotOps is moved (return-by-value, CompH →
-    // CompBatched::build(std::move)) — a direct member would relocate and dangle every borrow.
+    // U1Matvec::build(std::move)) — a direct member would relocate and dangle every borrow.
     // Filled only in the factor build (with_factors); null on the grow/materialize paths.
     std::shared_ptr<const BlockSparseOp> IX, PX;
 };

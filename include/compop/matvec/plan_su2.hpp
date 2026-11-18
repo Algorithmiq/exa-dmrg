@@ -8,6 +8,7 @@
 #include "compop/dist/distribution.hpp"
 #include "compop/heff/matvec_su2.hpp"
 #include "compop/matvec/expander.hpp"
+#include "compop/matvec/matvec.hpp"
 #include "compop/matvec/plan.hpp"
 
 namespace compop {
@@ -46,8 +47,9 @@ struct SU2DevicePlan {
 using UvBudget = std::function<long(const GpuCompBsPlan&)>;
 
 // The run's U/V budget of a spin-adapted plan: requested > 0, else the chunk setting, else the
-// free device memory next to the operators, Ψ/σ and the Davidson subspace.
-long su2_uv_budget(const GpuCompBsPlan& p, long requested);
+// free device memory next to the operators, Ψ/σ and the Davidson subspace. tight: at most what the
+// VRAM free now holds next to them (the request after an executor that did not fit).
+long su2_uv_budget(const GpuCompBsPlan& p, long requested, bool tight = false);
 
 // Build the plan of a bond Hamiltonian. uv_budget (doubles per stage buffer) bounds the reused
 // U/V buffers by chunking the terms; the compile calls it once its operand table is known.
@@ -58,15 +60,25 @@ SU2DevicePlan make_plan_su2(const SU2Heff& h, const UvBudget& uv_budget, const D
 // The same with su2_uv_budget(requested).
 SU2DevicePlan make_plan_su2(const SU2Heff& h, long uv_budget = 0, const Distribution& dist = dist_1d());
 
-// The device Davidson on a bond: builds the plan and the executor, runs gpu_davidson_ground
-// with the packed preconditioner diagonal and guess, and returns the energy with `psi` holding
-// the converged vector. NaN when the device path is unavailable (no device, the host-Davidson
-// kill switch, a resource bail-out) — the caller then solves on the host.
-double davidson_su2_gpu(const SU2Heff& h,
-                        const DotBlockVec& diag,
-                        DotBlockVec& psi,
-                        int max_it,
-                        double rtol,
-                        const Distribution& dist = dist_1d());
+// The spin-adapted bond matvec over a term list, which must outlive it: the device plan and the
+// host plan are the same compile (su2_uv_budget), and the executors run them.
+class SU2Matvec final : public Matvec {
+public:
+    SU2Matvec(const SU2Heff& h, const Distribution& dist = dist_1d());
+    // Over every term of the bond (replicated, not owner-sliced).
+    DotBlockVec diagonal() const override;
+    bool diagonal_partial() const override { return false; }
+
+protected:
+    GpuCompBsPlan compile_device(bool tight) override;
+    GpuCompBsPlan compile_host() override;
+    const char* build_scope() const override { return "su2/solve/upload+form"; }
+
+private:
+    const SU2Heff& h_;
+    const Distribution& dist_;
+    // the expanders hold the identity operand each plan reads
+    std::unique_ptr<SU2ChainExpander> device_ex_, host_ex_;
+};
 
 } // namespace compop

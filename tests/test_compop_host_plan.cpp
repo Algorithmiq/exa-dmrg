@@ -111,13 +111,13 @@ int main(int argc, char** argv) {
                 R = cap_block(grow_renorm_left(R, q, ints, complement(K, q, K - 1), none), cap, fill * (K - q));
         }
         for (const bool sys_normal : {true, false}) {
-            CompBatched oracle; // materialized factors
+            U1Matvec oracle; // materialized factors
             oracle.build(
                 build_comp(L, b, R, b + 1, ints, fd.nelec, fd.ms2, sys_normal, false, nullptr, dist_1d(), false));
-            CompBatched shells; // the production host build
+            U1Matvec shells; // the production host build
             shells.build(
                 build_comp(L, b, R, b + 1, ints, fd.nelec, fd.ms2, sys_normal, true, nullptr, dist_1d(), false));
-            DotBlockVec psi = oracle.diagonal_bs(); // the canonical structure, filled below
+            DotBlockVec psi = oracle.diagonal(); // the canonical structure, filled below
             unsigned long s = 0x9e3779b97f4a7c15UL + static_cast<unsigned long>(b) * 977 + (sys_normal ? 1 : 0);
             for (BlockVec& bv : psi.blk)
                 for (BlockVec::Blk& blk : bv.blocks)
@@ -138,7 +138,7 @@ int main(int argc, char** argv) {
             const double d_mat = max_diff(oracle.apply(psi), ref) / scale;
             const double d_replay = max_diff(shells.apply_bs_via_plan(plan, psi), ref) / scale;
             const double d_diag =
-                max_diff(shells.diagonal_bs(), oracle.diagonal_bs()) / std::max(max_abs(oracle.diagonal_bs()), 1e-300);
+                max_diff(shells.diagonal(), oracle.diagonal()) / std::max(max_abs(oracle.diagonal()), 1e-300);
             const double d = std::max({d_shell, d_mat, d_replay, d_diag});
             worst = std::max(worst, d);
             std::printf("bond %d %s ML %d MR %d: max|σ| %.3e, %zu forming entries · rel |σ_shell − σ_ref| %.3e · "

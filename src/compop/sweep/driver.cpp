@@ -41,6 +41,7 @@
 #include "compop/matvec/executor.hpp"    // gpu_bs_vram_peak_bytes()
 #include "compop/measure/observable.hpp" // BondVisitor — the measurement sweep's observables
 #include "compop/memory/forecast.hpp"
+#include "compop/solver/bond_solve.hpp"
 #include "compop/solver/davidson.hpp"
 #include "compop/store/async_ooc.hpp"   // async write-back + prefetch (arXiv:2311.02854 §3, Fig. 1c)
 #include "compop/store/block_pager.hpp" // out-of-core renorm-block paging
@@ -624,7 +625,7 @@ double solve_bond(SweepCtx &c, int b, DotBlockVec &psiBv, std::vector<SZ> &qL, s
     // (structure + diagonal only) — the matvec executor forms their values (the
     // GPU in d_op, the host executor once per bond), so build_comp skips the
     // O(K³·M²) host bs_axpy consolidation. Safe because the executors read the
-    // formed blocks and the Davidson preconditioner (diagonal_bs) reads only
+    // formed blocks and the Davidson preconditioner (U1Matvec::diagonal) reads only
     // operator diagonals, which the shell keeps. cfg.no_compshell materializes
     // fully. The resident executor's device brackets are captured
     // around build_comp (its only executor user is the comp-S device forming) →
@@ -698,13 +699,13 @@ double solve_bond(SweepCtx &c, int b, DotBlockVec &psiBv, std::vector<SZ> &qL, s
         std::fprintf(stderr, "  R block  %6.0f MB\n", MB(R.total()));
         std::fprintf(stderr, "  fh ops   %6.0f MB   [sys %.0f · env %.0f MB]\n", MB(fs + fe), MB(fs), MB(fe));
     }
-    CompBatched plan; // built once per bond, reused across Davidson iterations
+    U1Matvec plan; // built once per bond, reused across Davidson iterations
     mem_ledger_phase(MemPhase::Matvec);
     plan.build(std::move(fh), c.dist);
     if (c.prof)
         rss_mark();
     rss_phase_pop();
-    plan.set_use_gpu(c.use_gpu);
+    plan.set_device(c.use_gpu);
     plan.set_chunk_budget(c.opts.gpu_chunk_doubles); // <=0 → cfg/adaptive (handled in comp_plan)
     plan.set_plan_batch(c.opts.plan_batch);
     // Reference the A,B stash in the MATVEC too. The stash holds the predecessor
@@ -801,7 +802,7 @@ double solve_bond(SweepCtx &c, int b, DotBlockVec &psiBv, std::vector<SZ> &qL, s
         c.tim.build += steady_now() - tb0;
     const double tm0 = c.prof ? steady_now() : 0;
     // Fully block-sparse Davidson (the paper's eigensolver, §2.1): the
-    // wavefunction (DotBlockVec) AND the diagonal preconditioner (diagonal_bs)
+    // wavefunction (DotBlockVec) AND the diagonal preconditioner (U1Matvec::diagonal)
     // are block-sparse — no dense Ψ, no dense 4M×4M diagonal. The σ-vector matvec
     // (apply, Eqs. 9-13) is the GPU-able part; the subspace algebra
     // (Rayleigh-Ritz, residual, Gram-Schmidt) is on CPU, as in the paper (§3,
@@ -826,7 +827,7 @@ double solve_bond(SweepCtx &c, int b, DotBlockVec &psiBv, std::vector<SZ> &qL, s
     }
     rss_phase_push("davidson"); // diagonal + Krylov solve (the device plan build
                                 // lands inside)
-    DotBlockVec dvDiag = plan.diagonal_bs();
+    DotBlockVec dvDiag = plan.diagonal();
     if (c.use_gpu)
         c.forecast.add(MemTag::Davidson,
                        dav_device_bytes(std::max(compop_cfg().dav_maxdim, 8),
@@ -835,21 +836,8 @@ double solve_bond(SweepCtx &c, int b, DotBlockVec &psiBv, std::vector<SZ> &qL, s
                        MemPhase::Davidson,
                        MemPhase::Davidson);
     // Multi-rank: the diagonal is term-sliced like the matvec (each contribution counted once
-    // globally) and has to be summed before it can precondition anything. Its BLOCK STRUCTURE is
-    // rank-uniform already, so the uses that only read the structure (canonicalizing the guess)
-    // need no completion, and the device solver completes the values itself into the slice it
-    // preconditions with. Only the host loop needs the whole sum on the host — completed lazily
-    // below, on the path that actually takes it.
-    bool diag_summed = false;
-    const auto complete_diag = [&] {
-        if (diag_summed)
-            return;
-        CProfScope _dg("mv/diag-reduce");
-        allreduce_dbv(dvDiag, c.dist);
-        diag_summed = true;
-    };
-    if (c.dist.distributed() && !(c.use_gpu && !compop_cfg().host_davidson))
-        complete_diag();
+    // globally); the bond solve completes it. Its BLOCK STRUCTURE is rank-uniform already, so the
+    // uses below that only read the structure (canonicalizing the guess) need no completion.
     if (rss_trace)
         std::fprintf(stderr, "[rss] b=%d diag  rss=%.0fMB diag=%.0fMB\n", b, rss_vmrss_mb(), rmb(dvDiag));
     // Canonicalize the guess to THIS bond's block structure (dim-checked): a
@@ -870,58 +858,20 @@ double solve_bond(SweepCtx &c, int b, DotBlockVec &psiBv, std::vector<SZ> &qL, s
         std::fprintf(stderr, "  [SEED-DROP] b=%d guess norm %.3e -> %.3e (stale layout)\n", b, seed_n0, seed_n1);
     // Perturbative guess jitter (noise.hpp); cfg.noise_jitter = 0 leaves the guess alone.
     noise_jitter(psiBv, c.opts.cfg.noise_jitter != 0 ? c.noise_lam : 0.0, seed_n1, b, c.noise_seed);
-    // Multi-rank: apply covers only this rank's µ-term slice → partial σ,
-    // summed here.
-    const auto mvbs = [&](const DotBlockVec &v) {
-        DotBlockVec w = plan.apply(v);
-        allreduce_dbv(w, c.dist);
-        return w;
-    };
-    // On the GPU run the WHOLE Davidson on the device (V/W resident; σ round-trips only for the
-    // multi-rank Allreduce). NaN ⇒ device path unavailable (VRAM / kill switch / CPU build) →
-    // the host loop below. Under MPI the device-vs-host decision is COLLECTIVE (davidson_bs_gpu
-    // votes internally), so every rank must enter the call — including CPU-only ranks.
-    double e = (c.use_gpu || c.dist.distributed()) ? plan.davidson_bs_gpu(dvDiag,
-                                                                          psiBv,
-                                                                          /*max_it=*/120,
-                                                                          c.dav_rtol,
-                                                                          /*diag_partial=*/!diag_summed)
-                                                   : std::numeric_limits<double>::quiet_NaN();
-    const bool device_solved = !std::isnan(e);
-    if (device_solved)
-        g_bond_dav_iters = gpu_davidson_last_iters();
-    else {
-        // A/B host-offload: with A/B stubs in play the HOST executor would read
-        // stub bytes as operator values (the plan's operands point at them) —
-        // corrupt silently. The offload requires the device path end-to-end; fail
-        // loudly instead.
-        if (Lb.ab_stub || Rb.ab_stub)
-            throw std::runtime_error("compop: host Davidson fallback at a bond with A/B stubs (ab_offload) "
-                                     "— "
-                                     "rerun with COMPOP_AB_OFFLOAD=0 or free more VRAM");
-        complete_diag(); // the host loop preconditions with the whole sum
-        e = davidson_ground_bs(mvbs,
-                               dvDiag,
-                               psiBv,
-                               c.dist,
-                               /*max_it=*/120,
-                               c.dav_rtol,
-                               /*trace=*/c.opts.cfg.debug && b == 0);
-        g_bond_dav_iters = davidson_host_last_iters();
-    }
-    if (c.dist.distributed()) {
-        // Make rank 0's converged Ψ and energy authoritative: decimation, grow and
-        // prediction then run on bit-identical data on every rank, so per-solve FP
-        // drift across ranks can never accumulate across bonds (the
-        // replicated-operator model depends on this). The device Davidson already
-        // returns the same bits on every rank (its answer is the all-gather of the
-        // ranks' slices), so only the host loop's per-rank result is broadcast.
-        if (!device_solved) {
-            CProfScope _pb("mv/psi-bcast");
-            bcast_dbv(psiBv, c.dist);
-        }
-        c.dist.authoritative(e);
-    }
+    // The bond solve: the device Davidson on the device path (V/W resident; σ completed on the
+    // device), else the host loop. Under MPI the device-vs-host decision is COLLECTIVE, so every
+    // rank takes part in the vote — including host runs. With A/B stubs in play the host matvec
+    // would read stub bytes as operator values; the offload requires the device path end to end.
+    BondSolveOptions so;
+    so.rtol = c.dav_rtol;
+    so.attempt_device = c.use_gpu || c.dist.distributed();
+    if (Lb.ab_stub || Rb.ab_stub)
+        so.host_refusal = "compop: host Davidson fallback at a bond with A/B stubs (ab_offload) — rerun with "
+                          "COMPOP_AB_OFFLOAD=0 or free more VRAM";
+    so.trace = c.opts.cfg.debug && b == 0;
+    const BondSolveResult solved = bond_solve(plan, dvDiag, psiBv, c.dist, so);
+    const double e = solved.energy;
+    g_bond_dav_iters = solved.iterations;
     if (c.prof) {
         c.tim.mv += steady_now() - tm0;
         rss_mark();

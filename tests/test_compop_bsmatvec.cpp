@@ -1,5 +1,5 @@
-// Gate: the block-sparse matvec CompBatched::apply_bs
-// (DotBlockVec → DotBlockVec, no dense M_L×M_R intermediates) reproduces the dense CompBatched
+// Gate: the block-sparse matvec U1Matvec::apply_bs
+// (DotBlockVec → DotBlockVec, no dense M_L×M_R intermediates) reproduces the dense U1Matvec
 // ::apply bit-for-bit (up to summation-order roundoff) on real renormalized bonds, including the
 // truncated / multi-Δq case. This is the core of the complementary-operator "dense intermediates
 // are never formed" guarantee; the dense apply is the oracle.
@@ -89,7 +89,7 @@ double bs_diff(int K,
                int nel,
                int sz,
                unsigned long seed) {
-    CompBatched fb;
+    U1Matvec fb;
     fb.build(build_comp(Lb, c1, Rb, c2, ints, nel, sz));
     const int nr = 4 * fb.ML, nc = 4 * fb.MR;
     const std::vector<SZ>& qsys = fb.h.sys.qn;
@@ -121,7 +121,7 @@ double bs_diff(int K,
     const double drs = maxdiff(density_sys(psi, fb.ML, fb.MR), matmul(Psi, transpose(Psi)));
     const double dre = maxdiff(density_env(psi, fb.ML, fb.MR), matmul(transpose(Psi), Psi));
     // Block-sparse Davidson preconditioner diagonal == from_dense(dense diagonal reference).
-    const DotBlockVec dvd = fb.diagonal_bs();
+    const DotBlockVec dvd = fb.diagonal();
     const DotBlockVec dvdRef = DotBlockVec::from_dense(heff_diagonal(SS, EE), fb.h.sysSecs, fb.h.envSecs, target);
     const double ddiag = maxdiff(dvd.to_dense(nr, nc), dvdRef.to_dense(nr, nc));
     // Block-sparse GPU plan replayed on the CPU == apply_bs (validates the static GEMM list).

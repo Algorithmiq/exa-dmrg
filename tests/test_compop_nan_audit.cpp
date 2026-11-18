@@ -78,10 +78,10 @@ int main(int argc, char** argv) {
     RenormBlock R = init_renorm_block(K - 1, ints, complement(K, K - 1, K - 1));
     for (int q = K - 2; q >= b + 2; --q)
         R = cap_block(grow_renorm_left(R, q, ints, complement(K, q, K - 1), none), 24);
-    CompBatched fb;
+    U1Matvec fb;
     fb.build(build_comp(L, b, R, b + 1, ints, fd.nelec, fd.ms2, true, false));
     const GpuCompBsPlan plan = fb.make_gpu_comp_plan_bs();
-    const DotBlockVec diag = fb.diagonal_bs();
+    const DotBlockVec diag = fb.diagonal();
     const std::vector<double> pdiag = plan.psi.pack(diag);
     std::vector<double> nanpsi(static_cast<std::size_t>(plan.total_psi), 0.0);
     nanpsi[0] = std::numeric_limits<double>::quiet_NaN();
