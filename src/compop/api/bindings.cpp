@@ -165,16 +165,11 @@ nb::ndarray<nb::numpy, double> square_to_numpy(std::vector<double> v, int n) {
 using Arr3 = nb::ndarray<const double, nb::ndim<3>, nb::c_contig>;
 using Arr4c = nb::ndarray<const double, nb::ndim<4>, nb::c_contig>;
 
-// A state::Mps as the block-layout dict, its blocks handed over without a copy.
-nb::dict mps_to_dict(state::Mps&& m) {
-    nb::dict d;
-    d["layout"] = "blocks";
-    d["sym"] = m.sym == SymMode::SU2 ? "su2" : "u1";
-    d["norb"] = m.norb;
-    d["target"] = nb::make_tuple(m.target.n, m.target.two_sz);
-    d["gauge"] = state::gauge_name(m.gauge);
-    d["order"] = m.order.empty() ? nb::none() : nb::cast(m.order);
-    nb::list bonds, sites, centre;
+// The block-layout dicts of a state::Mps, one per root (one without a centre for an isometry
+// chain), its blocks handed over without a copy: the dicts share the arrays of the bonds and the
+// sites, each with lists of its own.
+nb::list mps_to_dicts(state::Mps&& m) {
+    nb::list bonds, sites;
     for (const std::vector<SecRange>& t : m.bonds) {
         if (t.empty()) {
             bonds.append(nb::none());
@@ -196,16 +191,48 @@ nb::dict mps_to_dict(state::Mps&& m) {
         sites.append(blocks);
         std::vector<state::SiteBlock>().swap(site); // each site's blocks live once, in Python
     }
-    for (state::CentreBlock& b : m.centre) {
-        if (m.sym == SymMode::SU2)
-            centre.append(nb::make_tuple(b.l, b.c1, b.c2, b.r, b.two_s1, b.two_s2, dense_to_numpy(std::move(b.m))));
-        else
-            centre.append(nb::make_tuple(b.l, b.c1, b.c2, b.r, dense_to_numpy(std::move(b.m))));
+    const auto copy = [](const nb::list& l) {
+        nb::list c;
+        for (nb::handle h : l)
+            c.append(h);
+        return c;
+    };
+    nb::list out;
+    for (int i = 0; i < std::max(m.nroots(), 1); ++i) {
+        nb::list centre;
+        if (m.has_centre())
+            for (state::CentreBlock& b : m.root(i)) {
+                if (m.sym == SymMode::SU2)
+                    centre.append(
+                        nb::make_tuple(b.l, b.c1, b.c2, b.r, b.two_s1, b.two_s2, dense_to_numpy(std::move(b.m))));
+                else
+                    centre.append(nb::make_tuple(b.l, b.c1, b.c2, b.r, dense_to_numpy(std::move(b.m))));
+            }
+        nb::dict d;
+        d["layout"] = "blocks";
+        d["sym"] = m.sym == SymMode::SU2 ? "su2" : "u1";
+        d["norb"] = m.norb;
+        d["target"] = nb::make_tuple(m.target.n, m.target.two_sz);
+        d["gauge"] = state::gauge_name(m.gauge);
+        d["order"] = m.order.empty() ? nb::none() : nb::cast(m.order);
+        d["bonds"] = i == 0 ? bonds : copy(bonds);
+        d["sites"] = i == 0 ? sites : copy(sites);
+        d["centre"] = centre;
+        out.append(d);
     }
-    d["bonds"] = bonds;
-    d["sites"] = sites;
-    d["centre"] = centre;
-    return d;
+    return out;
+}
+
+// The block-layout dict of a state::Mps with the centre of root `root`.
+nb::dict mps_to_dict(state::Mps&& m, int root = 0) {
+    if (m.has_centre()) {
+        if (root < 0 || root >= m.nroots())
+            throw nb::index_error(
+                ("no root " + std::to_string(root) + " (the state holds " + std::to_string(m.nroots()) + ")").c_str());
+        std::vector<state::CentreBlock> keep = std::move(m.root(root));
+        m.set_centre(std::move(keep));
+    }
+    return nb::cast<nb::dict>(mps_to_dicts(std::move(m))[0]);
 }
 
 // The dense part of a dict entry, copied.
@@ -321,21 +348,25 @@ state::Mps mps_from_dict(const nb::dict& d, double tol, const char* what) {
                                                   matrix(t[3], std::string(what) + " site " + std::to_string(k))});
         }
     }
-    if (d.contains("centre") && !d["centre"].is_none())
+    if (d.contains("centre") && !d["centre"].is_none()) {
+        std::vector<state::CentreBlock> centre;
         for (const nb::handle e : nb::cast<nb::list>(d["centre"])) {
             const nb::tuple t = nb::cast<nb::tuple>(e);
             const bool spins = t.size() == 7;
             if (t.size() != 5 && !spins)
                 throw std::invalid_argument(std::string(what)
                                             + ": a centre block is not (l, c1, c2, r[, 2S1, 2S2], array)");
-            m.centre.push_back(state::CentreBlock{nb::cast<int>(t[0]),
-                                                  nb::cast<int>(t[1]),
-                                                  nb::cast<int>(t[2]),
-                                                  nb::cast<int>(t[3]),
-                                                  spins ? nb::cast<int>(t[4]) : 0,
-                                                  spins ? nb::cast<int>(t[5]) : 0,
-                                                  matrix(t[spins ? 6 : 4], std::string(what) + " centre")});
+            centre.push_back(state::CentreBlock{nb::cast<int>(t[0]),
+                                                nb::cast<int>(t[1]),
+                                                nb::cast<int>(t[2]),
+                                                nb::cast<int>(t[3]),
+                                                spins ? nb::cast<int>(t[4]) : 0,
+                                                spins ? nb::cast<int>(t[5]) : 0,
+                                                matrix(t[spins ? 6 : 4], std::string(what) + " centre")});
         }
+        if (!centre.empty())
+            m.set_centre(std::move(centre));
+    }
     nb::gil_scoped_release rel;
     state::validate(m, tol);
     return m;
@@ -880,17 +911,18 @@ NB_MODULE(_compop, m) {
             "fresh session is the round trip that gates the trial path. Throws without a retained MPS.")
         .def(
             "export_state",
-            [](const Session& s) {
+            [](const Session& s, int root) {
                 state::Mps m;
                 {
                     nb::gil_scoped_release rel;
                     m = s.export_state();
                 }
-                nb::dict d = mps_to_dict(std::move(m));
+                nb::dict d = mps_to_dict(std::move(m), root);
                 d["reorder"] = reorder_mode_name(s.reorder_mode());
                 return d;
             },
-            "The retained MPS as a state dict (layout 'blocks'): 'sym', 'norb', 'target' (N, 2Sz), "
+            nb::arg("root") = 0,
+            "Root `root` of the retained MPS as a state dict (layout 'blocks'): 'sym', 'norb', 'target' (N, 2Sz), "
             "'gauge', 'order' (the orbital each site holds, None without reordering) and 'reorder' (the "
             "setting that chose it); 'bonds', per bond None or its sector table [(N, 2Sz, len), ...]; "
             "'sites', per site None or its isometry blocks [(n, block, kept, array), ...], array "
@@ -902,6 +934,21 @@ NB_MODULE(_compop, m) {
             "centre's left, those right of it on its right. gpu_dmrg.state.Mps.from_engine() assembles "
             "the right-canonical dense MPS. A spin-adapted session exports the U(1) MPS of the state's "
             "2Sz = 2S member. Throws without a retained MPS and on a centre that is not at a chain end.")
+        .def(
+            "export_states",
+            [](const Session& s) {
+                state::Mps m;
+                {
+                    nb::gil_scoped_release rel;
+                    m = s.export_state();
+                }
+                nb::list out = mps_to_dicts(std::move(m));
+                for (nb::handle d : out)
+                    nb::cast<nb::dict>(d)["reorder"] = reorder_mode_name(s.reorder_mode());
+                return out;
+            },
+            "Every root of the retained MPS as export_state() gives it, in energy order: one state dict per "
+            "root over the same isometries.")
         .def(
             "trial_mps",
             [](Session& s,

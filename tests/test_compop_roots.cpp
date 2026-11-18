@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <limits>
+#include <memory>
 #include <random>
 #include <stdexcept>
 #include <utility>
@@ -24,6 +25,8 @@
 #include "compop/measure/rdm12.hpp"
 #include "compop/measure/sink.hpp"
 #include "compop/solver/linear_operator.hpp"
+#include "compop/state/mps.hpp"
+#include "compop/state/overlap.hpp"
 #include "test_util.hpp"
 
 using namespace compop;
@@ -413,6 +416,105 @@ void sink_pairs() {
     CHECK(threw);
 }
 
+// A four-orbital state in the right gauge: the centre over sites 0, 1 onto the 16 states of
+// orbitals 2, 3, and site 2 the lossless isometry onto them (a permutation of (n2, r3)).
+state::DenseMps four_orbital_state(std::mt19937& rng) {
+    state::DenseMps d;
+    d.gauge = state::Gauge::Right;
+    d.norb = 4;
+    d.target = SZ{4, 0};
+    d.bonds.resize(5);
+    d.sites.resize(4);
+    d.bonds[0] = {SZ{0, 0}};
+    d.bonds[4] = {SZ{0, 0}};
+    d.bonds[3] = {kSiteQN[0], kSiteQN[1], kSiteQN[2], kSiteQN[3]};
+    // bond 2: the pairs (n2, n3) grouped by label, first appearance first
+    std::vector<std::pair<int, int>> pairs;
+    std::vector<SZ> labels;
+    for (int a = 0; a < 4; ++a)
+        for (int b = 0; b < 4; ++b) {
+            const SZ q = kSiteQN[a] + kSiteQN[b];
+            if (std::find(labels.begin(), labels.end(), q) == labels.end())
+                labels.push_back(q);
+        }
+    for (const SZ& q : labels)
+        for (int a = 0; a < 4; ++a)
+            for (int b = 0; b < 4; ++b)
+                if (kSiteQN[a] + kSiteQN[b] == q) {
+                    pairs.push_back({a, b});
+                    d.bonds[2].push_back(q);
+                }
+    state::DenseTensor& t = d.sites[2];
+    t.shape = {16, 4, 4};
+    t.data.assign(16 * 4 * 4, 0.0);
+    for (int l = 0; l < 16; ++l)
+        t.data[(static_cast<std::size_t>(l) * 4 + pairs[static_cast<std::size_t>(l)].first) * 4
+               + pairs[static_cast<std::size_t>(l)].second] = 1.0;
+    d.centre.shape = {1, 4, 4, 16};
+    d.centre.data.assign(4 * 4 * 16, 0.0);
+    std::uniform_real_distribution<double> u(-1.0, 1.0);
+    for (int c1 = 0; c1 < 4; ++c1)
+        for (int c2 = 0; c2 < 4; ++c2)
+            for (int r = 0; r < 16; ++r)
+                if (kSiteQN[c1] + kSiteQN[c2] + d.bonds[2][static_cast<std::size_t>(r)] == d.target)
+                    d.centre.data[(static_cast<std::size_t>(c1) * 4 + c2) * 16 + r] = u(rng);
+    return d;
+}
+
+// Two roots over one isometry chain: both validate, each root reads back as its own dense centre,
+// the overlap of root i with root j is the dot product of their centres (the chain is shared and
+// orthonormal), and a missing weight or an empty root is refused.
+void mps_roots() {
+    std::printf("[roots] Mps with two roots\n");
+    std::mt19937 rng(11);
+    const state::DenseMps d0 = four_orbital_state(rng), d1 = four_orbital_state(rng);
+    state::Mps m = state::from_dense(d0);
+    CHECK(m.nroots() == 1 && m.weights == std::vector<double>{1.0});
+    m.roots.push_back(state::from_dense(d1).root(0));
+    m.weights = {0.5, 0.5};
+    state::validate(m);
+    CHECK(state::to_dense(m, -1, 0).data == d0.centre.data);
+    CHECK(state::to_dense(m, -1, 1).data == d1.centre.data);
+    auto sp = std::make_shared<const state::Mps>(m);
+    double ref[2][2] = {{0, 0}, {0, 0}};
+    const state::DenseTensor* c[2] = {&d0.centre, &d1.centre};
+    for (int i = 0; i < 2; ++i)
+        for (int j = 0; j < 2; ++j)
+            for (std::size_t e = 0; e < c[i]->data.size(); ++e)
+                ref[i][j] += c[i]->data[e] * c[j]->data[e];
+    for (int i = 0; i < 2; ++i)
+        for (int j = 0; j < 2; ++j) {
+            const double ov = mps_overlap(state::to_chain(sp, i), state::to_chain(sp, j), false);
+            CHECK(std::fabs(ov - ref[i][j]) <= 1e-12 * std::max(1.0, std::fabs(ref[i][j])));
+        }
+    auto refused = [](const state::Mps& x) {
+        try {
+            state::validate(x);
+        }
+        catch (const std::runtime_error&) {
+            return true;
+        }
+        return false;
+    };
+    state::Mps w = m;
+    w.weights.pop_back();
+    CHECK(refused(w));
+    w = m;
+    w.weights[1] = -1.0;
+    CHECK(refused(w));
+    w = m;
+    w.roots[1].clear();
+    CHECK(refused(w));
+    bool threw = false;
+    try {
+        state::to_chain(sp, 2);
+    }
+    catch (const std::runtime_error&) {
+        threw = true;
+    }
+    CHECK(threw);
+}
+
 } // namespace
 
 int main() {
@@ -420,5 +522,6 @@ int main() {
     state_block();
     wide_layout();
     sink_pairs();
+    mps_roots();
     return dmrg_test::summary();
 }

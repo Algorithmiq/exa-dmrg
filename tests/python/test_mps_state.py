@@ -232,6 +232,52 @@ def test_the_block_index_does_not_leak_into_the_metadata(tmp_path):
     assert "blocks" not in Mps.load(tmp_path / "c.npz").meta
 
 
+@pytest.mark.parametrize("ncas,na,nb", CASES)
+def test_several_roots_round_trip_through_the_file(ncas, na, nb, tmp_path):
+    """Several roots of one chain: each root comes back exactly, the weights normalized, and a
+    one-root Mps writes no root count."""
+    a, _, _ = mps_of(ncas, na, nb, seed=0)
+    b, _, _ = mps_of(ncas, na, nb, seed=1)
+    m = Mps.from_roots([a, b], [3.0, 1.0])
+    assert m.nroots == 2 and m.weights == [0.75, 0.25]
+    head = m.save(tmp_path / "r.npz", source="unit test")
+    assert head["version"] == 3 and head["nroots"] == 2
+    back = Mps.load(tmp_path / "r.npz")
+    assert back.nroots == 2 and back.weights == [0.75, 0.25]
+    assert back.meta["source"] == "unit test"
+    for i, want in enumerate((a, b)):
+        got = back.root(i)
+        assert got.nroots == 1 and got.bond_qs == want.bond_qs
+        for k in range(ncas):
+            assert np.array_equal(got.tensors[k], want.tensors[k]), f"root {i} site {k} differs"
+    one = a.save(tmp_path / "one.npz")
+    assert "nroots" not in one and "weights" not in one
+
+
+def test_a_shared_site_is_stored_once(tmp_path):
+    """A root that differs from root 0 at one site stores that site only."""
+    a, _, _ = mps_of(6, 3, 3)
+    t = list(a.tensors)
+    t[0] = -t[0]
+    b = Mps(t, a.bond_qs)
+    head = Mps.from_roots([a, b]).save(tmp_path / "r.npz")
+    assert {r["site"] for r in head["blocks"] if r.get("root") == 1} == {0}
+    back = Mps.load(tmp_path / "r.npz")
+    assert np.array_equal(back.root(1).tensors[0], t[0])
+    assert back.root(1).tensors[3] is back.root(0).tensors[3]
+
+
+def test_roots_must_share_their_chain():
+    a, _, _ = mps_of(4, 2, 2)
+    other, _, _ = mps_of(4, 3, 1)
+    with pytest.raises(ValueError, match="root 1"):
+        Mps.from_roots([a, other])
+    with pytest.raises(ValueError, match="weights"):
+        Mps.from_roots([a, a], [1.0, -1.0])
+    with pytest.raises(IndexError):
+        a.root(1)
+
+
 def test_repr_says_complete_or_not():
     m, _, _ = mps_of(6, 3, 3)
     assert "complete" in repr(m) and "6e 2Sz=0" in repr(m)

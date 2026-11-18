@@ -50,8 +50,9 @@ public:
     SZ target() const { return target_; }
     void site(int k, OverlapSite& out) const;
 
-    // Over a U(1) state::Mps with a centre, read in place; the chain shares its ownership.
-    explicit MpsChain(std::shared_ptr<const state::Mps> m);
+    // Over root `root` of a U(1) state::Mps with a centre, read in place; the chain shares its
+    // ownership.
+    explicit MpsChain(std::shared_ptr<const state::Mps> m, int root = 0);
 
     // Over a retained state's pieces (Session::chain). `iso(k)` returns site k's isometry of
     // the fresh side.
@@ -72,6 +73,7 @@ private:
     std::vector<SecRange> far_; // Ψ's other basis: the env one at bond 2, or the sys one at bond K-2
     std::function<std::shared_ptr<const BlockC>(int)> iso_;
     std::shared_ptr<const state::Mps> mps_;
+    int root_ = 0;
 };
 
 // ⟨a|b⟩. On the device when `gpu` is set and one is present, else with host BLAS. Throws on

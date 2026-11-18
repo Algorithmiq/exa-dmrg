@@ -23,6 +23,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "compop/core/blocksparse.hpp"
@@ -77,9 +78,21 @@ struct Mps {
     int norb = 0;
     std::vector<std::vector<SecRange>> bonds;  // norb + 1, empty where the MPS has no basis
     std::vector<std::vector<SiteBlock>> sites; // norb, empty where the site carries no isometry
-    std::vector<CentreBlock> centre;           // empty: an isometry chain
+    // The centres of the roots over the one isometry chain, in energy order, and their weights in
+    // the averaged state; no root: an isometry chain.
+    std::vector<std::vector<CentreBlock>> roots;
+    std::vector<double> weights;
 
-    bool has_centre() const { return !centre.empty(); }
+    bool has_centre() const { return !roots.empty(); }
+    int nroots() const { return static_cast<int>(roots.size()); }
+    // Root i's centre.
+    const std::vector<CentreBlock>& root(int i) const { return roots.at(static_cast<std::size_t>(i)); }
+    std::vector<CentreBlock>& root(int i) { return roots.at(static_cast<std::size_t>(i)); }
+    // One root of weight 1 with this centre.
+    void set_centre(std::vector<CentreBlock> c) {
+        roots.assign(1, std::move(c));
+        weights.assign(1, 1.0);
+    }
     // The bond left of the centre: 0 in the right gauge, norb - 2 in the left one.
     int centre_bond() const { return gauge == Gauge::Right ? 0 : norb - 2; }
     // The sites that carry an isometry (see the table above).
@@ -94,7 +107,8 @@ Mps make_mps(SymMode sym, Gauge gauge, int norb, SZ target, std::vector<int> ord
 // and the centre put them and nowhere else, the edge bonds being the vacuum and the site basis,
 // every bond a sector table without a repeated label, every block inside its tables, of its
 // sectors' shape and allowed by the labels, no block twice, every entry finite, every isometry
-// orthonormal (per kept sector, to `tol`), the order a permutation.
+// orthonormal (per kept sector, to `tol`), the order a permutation, every root's centre with a
+// block, one finite and not negative weight per root.
 void validate(const Mps& m, double tol = 1e-10);
 
 // A dense site tensor T[l, n, r], row-major dl x d x dr; the centre is Psi[l, c1, c2, r],
@@ -117,18 +131,19 @@ struct DenseMps {
     DenseTensor centre;
 };
 
-// The block-sparse MPS of a dense one. Every entry outside the blocks its labels allow has to be
-// within `tol` of zero, since the blocks cannot hold it. Validated.
+// The block-sparse MPS of a dense one, its centre one root. Every entry outside the blocks its
+// labels allow has to be within `tol` of zero, since the blocks cannot hold it. Validated.
 Mps from_dense(const DenseMps& d, double tol = 1e-10);
-// Site k (or the centre, k = -1) as a dense tensor, the inverse of from_dense.
-DenseTensor to_dense(const Mps& m, int k);
+// Site k (or the centre of root `root`, k = -1) as a dense tensor, the inverse of from_dense.
+DenseTensor to_dense(const Mps& m, int k, int root = 0);
 
 // What a retained state is read as: the state (the centre and the fresh side's isometries, see
 // the gauge table) or the environment chain (sites 1..K-2).
 enum class Part { State, Chain };
 
-// The retained MPS of a session, copied (loaded through the pager under OOC). Throws on a centre
-// that is not at a chain end, and where an isometry the part needs is missing.
+// The retained MPS of a session, copied (loaded through the pager under OOC), every retained root
+// with its weight. Throws on a centre that is not at a chain end, and where an isometry the part
+// needs is missing.
 Mps from_retained(const RetainedState& st, const std::vector<int>& order, Part part);
 
 // An isometry chain from the engine's per-site isometries (norb entries, sites 1..K-2 set), their
@@ -140,7 +155,7 @@ BlockC site_isometry(const Mps& m, int k);
 // An isometry chain's sites as the engine's per-site isometries (norb entries).
 std::vector<BlockC> to_blockc(const Mps& chain);
 
-// The MPS as mps_overlap reads it, in place. U(1) only.
-MpsChain to_chain(std::shared_ptr<const Mps> m);
+// Root `root` of the MPS as mps_overlap reads it, in place. U(1) only.
+MpsChain to_chain(std::shared_ptr<const Mps> m, int root = 0);
 
 } // namespace compop::state

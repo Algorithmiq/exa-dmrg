@@ -22,6 +22,10 @@ file records which sites it holds.
 
 `tensors` is a list of length ``norb`` with ``None`` at absent sites, so ``tensors[k]`` is always
 the site index and a gap stays visible.
+
+A file holds one state or several roots over one isometry chain (`save_mps_roots` /
+`load_mps_roots`): root 0 as a one-state file stores it, and of every other root the sites and
+bond tables that differ from root 0's, with the root count and the weights of the roots.
 """
 
 from __future__ import annotations
@@ -48,16 +52,20 @@ __all__ = [
     "isometries_to_tensors",
     "load_isometries",
     "load_mps",
+    "load_mps_roots",
     "save_isometries",
     "save_mps",
+    "save_mps_roots",
     "sparsity",
     "state_tensors",
     "tensors_to_isometries",
 ]
 
 FORMAT = "gpu-dmrg.mps"
-VERSION = 2
+VERSION = 3
+"""The file version written; version 2, one state without a root count, is read too."""
 SYM = "u1"
+_READS = (2, 3)
 
 
 def _sectors(qn: list[QN] | np.ndarray) -> list[tuple[QN, int, int]]:
@@ -246,6 +254,49 @@ def tensors_to_isometries(tensors: Tensors, bond_qs: BondQs) -> Isometries:
 STRUCTURE_KEYS = ("format", "version", "sym", "norb", "phys_qn", "sites", "blocks")
 
 
+def _site_records(
+    k: int, t: np.ndarray, ql: list[QN], qr: list[QN], tol: float, arrays: list, records: list, off: int, **tag: Any
+) -> int:
+    """Append site k's charge-allowed blocks to ``arrays``/``records`` from offset ``off``; returns the next offset.
+
+    Everything outside the blocks has to weigh at most ``tol`` (squared norm), or the file would hold a
+    different state.
+    """
+    t = np.ascontiguousarray(t, dtype=np.float64)
+    outside = np.ones(t.shape, dtype=bool)
+    for n, (l0, l1), (r0, r1) in blocks_of(ql, qr):
+        blk = np.ascontiguousarray(t[l0:l1, n, r0:r1])
+        arrays.append(blk.ravel())
+        records.append({"site": k, "n": n, "l": [l0, l1], "r": [r0, r1], "off": off, **tag})
+        off += blk.size
+        outside[l0:l1, n, r0:r1] = False
+    dropped = float(np.sum(np.square(t[outside])))
+    if dropped > tol:
+        raise ValueError(
+            f"save_mps: site {k} has weight {dropped:.3e} outside its charge-allowed blocks; "
+            "the bond tables do not describe this tensor"
+        )
+    return off
+
+
+def _header(meta: dict[str, Any], norb: int, present: list[int], records: list, version: int) -> dict[str, Any]:
+    head = {key: v for key, v in meta.items() if key not in STRUCTURE_KEYS}
+    head.update(
+        {
+            "format": FORMAT,
+            "version": version,
+            "sym": SYM,
+            "norb": norb,
+            "canonical": meta.get("canonical", "right"),
+            "phys_qn": [list(q) for q in QLOC],
+            "sites": present,
+            "center": meta.get("center"),
+            "blocks": records,
+        }
+    )
+    return head
+
+
 def save_mps(path: str | Path, tensors: Tensors, bond_qs: BondQs, tol: float = 1e-10, **meta: Any) -> dict[str, Any]:
     """Write site tensors + bond tables as blocks. Extra keywords go into the header verbatim.
 
@@ -260,35 +311,8 @@ def save_mps(path: str | Path, tensors: Tensors, bond_qs: BondQs, tol: float = 1
 
     arrays, records, off = [], [], 0
     for k in present:
-        t = np.ascontiguousarray(tensors[k], dtype=np.float64)
-        outside = np.ones(t.shape, dtype=bool)
-        for n, (l0, l1), (r0, r1) in blocks_of(bond_qs[k], bond_qs[k + 1]):
-            blk = np.ascontiguousarray(t[l0:l1, n, r0:r1])
-            arrays.append(blk.ravel())
-            records.append({"site": k, "n": n, "l": [l0, l1], "r": [r0, r1], "off": off})
-            off += blk.size
-            outside[l0:l1, n, r0:r1] = False
-        dropped = float(np.sum(np.square(t[outside])))
-        if dropped > tol:
-            raise ValueError(
-                f"save_mps: site {k} has weight {dropped:.3e} outside its charge-allowed blocks; "
-                "the bond tables do not describe this tensor"
-            )
-
-    head = {key: v for key, v in meta.items() if key not in STRUCTURE_KEYS}
-    head.update(
-        {
-            "format": FORMAT,
-            "version": VERSION,
-            "sym": SYM,
-            "norb": norb,
-            "canonical": meta.get("canonical", "right"),
-            "phys_qn": [list(q) for q in QLOC],
-            "sites": present,
-            "center": meta.get("center"),
-            "blocks": records,
-        }
-    )
+        off = _site_records(k, tensors[k], bond_qs[k], bond_qs[k + 1], tol, arrays, records, off)
+    head = _header(meta, norb, present, records, VERSION)
 
     out = {"meta": np.array(json.dumps(head)), "data": np.concatenate(arrays) if arrays else np.zeros(0)}
     for k, q in enumerate(bond_qs):
@@ -300,19 +324,70 @@ def save_mps(path: str | Path, tensors: Tensors, bond_qs: BondQs, tol: float = 1
     return head
 
 
-def load_mps(path: str | Path) -> tuple[Tensors, BondQs, dict[str, Any]]:
-    """Read a file `save_mps` wrote. Returns ``(tensors, bond_qs, meta)``.
+def save_mps_roots(
+    path: str | Path, roots: list[tuple[Tensors, BondQs]], weights: list[float], tol: float = 1e-10, **meta: Any
+) -> dict[str, Any]:
+    """Write several roots over one isometry chain: ``roots[i]`` is root i's ``(tensors, bond_qs)``.
+
+    Root 0 goes in as `save_mps` writes it; of every other root only the bond tables and the sites
+    that differ from root 0's, so a shared chain is stored once. Every root holds the same sites.
+    One root is a `save_mps` file.
+    """
+    if not roots:
+        raise ValueError("save_mps_roots: no root")
+    if len(weights) != len(roots):
+        raise ValueError(f"save_mps_roots: {len(weights)} weights for {len(roots)} roots")
+    if len(roots) == 1:
+        return save_mps(path, *roots[0], tol=tol, **meta)
+    tensors0, qs0 = roots[0]
+    norb = int(meta.pop("norb", len(tensors0)))
+    present = check_shapes(tensors0, qs0)
+    arrays, records, off = [], [], 0
+    for k in present:
+        off = _site_records(k, tensors0[k], qs0[k], qs0[k + 1], tol, arrays, records, off)
+    out: dict[str, np.ndarray] = {}
+    for k, q in enumerate(qs0):
+        if q is not None:
+            out[f"bond{k}"] = np.asarray(q, dtype=np.int32).reshape(-1, 2)
+    for i, (tensors, qs) in enumerate(roots[1:], start=1):
+        if len(tensors) != norb or check_shapes(tensors, qs) != present:
+            raise ValueError(f"save_mps_roots: root {i} does not hold the sites of root 0")
+        for k, q in enumerate(qs):
+            if q != qs0[k]:
+                if q is None:
+                    raise ValueError(f"save_mps_roots: root {i} has no bond {k}")
+                out[f"bond{k}_r{i}"] = np.asarray(q, dtype=np.int32).reshape(-1, 2)
+        for k in present:
+            same = qs[k] == qs0[k] and qs[k + 1] == qs0[k + 1] and np.array_equal(tensors[k], tensors0[k])
+            if not same:
+                off = _site_records(k, tensors[k], qs[k], qs[k + 1], tol, arrays, records, off, root=i)
+    head = _header(meta, norb, present, records, VERSION)
+    head["nroots"] = len(roots)
+    head["weights"] = [float(w) for w in weights]
+    out["meta"] = np.array(json.dumps(head))
+    out["data"] = np.concatenate(arrays) if arrays else np.zeros(0)
+    np.savez(Path(path), **out)
+    return head
+
+
+def _bond_table(z: np.lib.npyio.NpzFile, key: str) -> list[QN]:
+    return [(int(n), int(s)) for n, s in z[key]]
+
+
+def load_mps_roots(path: str | Path) -> tuple[list[tuple[Tensors, BondQs]], dict[str, Any]]:
+    """Read a file `save_mps` or `save_mps_roots` wrote. Returns ``([(tensors, bond_qs), ...], meta)``, one per root.
 
     Blocks are placed into zeroed arrays, so charge-forbidden entries come back as the zeros they
     are. The charge rule is re-derived from the bond tables rather than trusted: a stored block
-    that is not charge-allowed raises.
+    that is not charge-allowed raises. A root shares root 0's arrays where the file holds none of
+    its own.
     """
     with np.load(Path(path), allow_pickle=False) as z:
         head = json.loads(str(z["meta"]))
         if head.get("format") != FORMAT:
             raise ValueError(f"load_mps: not a {FORMAT} file (format={head.get('format')!r})")
-        if head.get("version") != VERSION:
-            raise ValueError(f"load_mps: version {head.get('version')}, this reads {VERSION}")
+        if head.get("version") not in _READS:
+            raise ValueError(f"load_mps: version {head.get('version')}, this reads {' and '.join(map(str, _READS))}")
         if head.get("sym") != SYM:
             raise ValueError(f"load_mps: a {head.get('sym')!r} state, this reads {SYM!r}")
         if [tuple(q) for q in head["phys_qn"]] != QLOC:
@@ -321,30 +396,58 @@ def load_mps(path: str | Path) -> tuple[Tensors, BondQs, dict[str, Any]]:
                 f"{QLOC}; the site index means something else"
             )
         norb = int(head["norb"])
+        nroots = int(head.get("nroots", 1))
         data = z["data"]
-        bond_qs = [None] * (norb + 1)
+        qs0: BondQs = [None] * (norb + 1)
         for k in range(norb + 1):
             if f"bond{k}" in z:
-                bond_qs[k] = [(int(n), int(s)) for n, s in z[f"bond{k}"]]
+                qs0[k] = _bond_table(z, f"bond{k}")
+        roots_qs = [qs0] + [
+            [_bond_table(z, f"bond{k}_r{i}") if f"bond{k}_r{i}" in z else qs0[k] for k in range(norb + 1)]
+            for i in range(1, nroots)
+        ]
 
-    tensors = [None] * norb
-    for k in head["sites"]:
-        tensors[k] = np.zeros((len(bond_qs[k]), 4, len(bond_qs[k + 1])))
-    allowed = {
-        k: {(n, tuple(lr), tuple(rr)) for n, lr, rr in blocks_of(bond_qs[k], bond_qs[k + 1])} for k in head["sites"]
-    }
+    own: list[set[int]] = [set(head["sites"])] + [set() for _ in range(1, nroots)]
     for rec in head["blocks"]:
-        k, n = int(rec["site"]), int(rec["n"])
+        i = int(rec.get("root", 0))
+        if not 0 <= i < nroots:
+            raise ValueError(f"load_mps: a block of root {i} in a file of {nroots} roots")
+        if i:
+            own[i].add(int(rec["site"]))
+    roots: list[tuple[Tensors, BondQs]] = []
+    for i, qs in enumerate(roots_qs):
+        tensors: Tensors = [None] * norb if i == 0 else list(roots[0][0])
+        for k in own[i]:
+            tensors[k] = np.zeros((len(qs[k]), 4, len(qs[k + 1])))
+        roots.append((tensors, qs))
+    allowed = [
+        {k: {(n, tuple(lr), tuple(rr)) for n, lr, rr in blocks_of(qs[k], qs[k + 1])} for k in own[i]}
+        for i, (_, qs) in enumerate(roots)
+    ]
+    for rec in head["blocks"]:
+        i, k, n = int(rec.get("root", 0)), int(rec["site"]), int(rec["n"])
         l0, l1 = rec["l"]
         r0, r1 = rec["r"]
-        if (n, (l0, l1), (r0, r1)) not in allowed[k]:
+        if (n, (l0, l1), (r0, r1)) not in allowed[i][k]:
             raise ValueError(
                 f"load_mps: site {k} block (n={n}, rows {l0}:{l1}, cols {r0}:{r1}) "
                 "is not charge-allowed by the bond tables in the same file"
             )
         size = (l1 - l0) * (r1 - r0)
         off = int(rec["off"])
-        tensors[k][l0:l1, n, r0:r1] = data[off : off + size].reshape(l1 - l0, r1 - r0)
+        roots[i][0][k][l0:l1, n, r0:r1] = data[off : off + size].reshape(l1 - l0, r1 - r0)
+    return roots, head
+
+
+def load_mps(path: str | Path) -> tuple[Tensors, BondQs, dict[str, Any]]:
+    """Read a file `save_mps` wrote. Returns ``(tensors, bond_qs, meta)``; of a file of several roots, root 0.
+
+    Blocks are placed into zeroed arrays, so charge-forbidden entries come back as the zeros they
+    are. The charge rule is re-derived from the bond tables rather than trusted: a stored block
+    that is not charge-allowed raises.
+    """
+    roots, head = load_mps_roots(path)
+    tensors, bond_qs = roots[0]
     return tensors, bond_qs, head
 
 

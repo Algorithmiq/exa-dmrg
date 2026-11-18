@@ -87,6 +87,11 @@ back = Mps.load('h2o.mps.npz')
 
 `examples/python/mps/00-save_and_load.py` and `01-inspect_a_file.py`.
 
+Several roots of one chain are one `Mps` too: `Mps.from_roots([a, b], weights)` holds them,
+`mps.root(i)` gives root `i` back as a one-root `Mps`, and the file stores what the roots share
+once (file version 3; a version 2 file of one state still loads).
+`Mps.from_engine(drv, root=i)` reads root `i` of a session.
+
 ## What truncation costs
 
 Same wavefunction stored at a series of `Dmax` (`03-truncation_cost.py`). The energy error tracks

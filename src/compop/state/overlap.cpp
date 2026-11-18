@@ -45,11 +45,13 @@ MpsChain::MpsChain(int K,
     centre_secs();
 }
 
-MpsChain::MpsChain(std::shared_ptr<const state::Mps> m) : mps_(std::move(m)) {
+MpsChain::MpsChain(std::shared_ptr<const state::Mps> m, int root) : mps_(std::move(m)), root_(root) {
     if (!mps_ || mps_->sym != SymMode::U1)
         bad("reads a U(1) state; uncouple an SU(2) one first");
     if (!mps_->has_centre())
         bad("an isometry chain is a basis, not a state: it has no centre");
+    if (root < 0 || root >= mps_->nroots())
+        bad("no root " + std::to_string(root) + " (the state holds " + std::to_string(mps_->nroots()) + ")");
     K_ = mps_->norb;
     target_ = mps_->target;
     sys_fresh_ = mps_->gauge == state::Gauge::Left;
@@ -71,7 +73,7 @@ void MpsChain::mps_site(int k, OverlapSite& out) const {
     else if (k == (left ? K_ - 2 : 1)) { // the centre
         const std::vector<SecRange>& lb = m.bonds[static_cast<std::size_t>(m.centre_bond())];
         const std::vector<SecRange>& rb = m.bonds[static_cast<std::size_t>(m.centre_bond() + 2)];
-        for (const state::CentreBlock& b : m.centre) {
+        for (const state::CentreBlock& b : m.root(root_)) {
             const SecRange& x = lb[static_cast<std::size_t>(b.l)];
             const SecRange& y = rb[static_cast<std::size_t>(b.r)];
             const SZ q1 = m.basis.qn[static_cast<std::size_t>(b.c1)], q2 = m.basis.qn[static_cast<std::size_t>(b.c2)];

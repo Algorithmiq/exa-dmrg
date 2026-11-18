@@ -9,6 +9,7 @@ owns the file, `state.ci` owns the CI conversion, and this is the interface over
     Mps.from_engine(drv)                 the engine's retained state, centre included
     Mps.from_isometries(iso, norb)       `Dmrg.export_isometries()`'s chain: a basis, not a state
     Mps.load(path)                       a file
+    Mps.from_roots([a, b], weights)      several roots over one isometry chain
 
     mps.isometries()                     the isometry chain `Dmrg.trial_mps` takes
     mps.overlap(other)                   <mps|other> in the engine; other an Mps or a Dmrg
@@ -16,6 +17,7 @@ owns the file, `state.ci` owns the CI conversion, and this is the interface over
     mps.save(path)                       the block-sparse file
     mps.to_fcivec()                      a PySCF FCI-shaped array, size permitting
     mps.amplitude(occ)                   one coefficient
+    mps.root(i)                          root i of a several-root Mps, as a one-root Mps
 
 Two engine routes. `export_isometries()` gives sites 1..K-2, no edges and no centre. That is a
 change of basis, so it starts a run, but `to_fcivec`/`amplitude` refuse it. `export_state()`
@@ -106,6 +108,54 @@ class Mps:
         self.tensors = [None if t is None else np.ascontiguousarray(t, dtype=np.float64) for t in tensors]
         self.bond_qs = [None if b is None else [(int(n), int(s)) for n, s in b] for b in bond_qs]
         self.meta = dict(meta)
+        # Roots 1.. of a several-root Mps (this object is root 0) and the weights of all roots.
+        self._others: list[Mps] = []
+        self._weights: list[float] = [1.0]
+
+    # ---------------------------------------------------------------------------------- roots
+
+    @property
+    def nroots(self) -> int:
+        """The roots held: 1, or several over one isometry chain (`from_roots`)."""
+        return 1 + len(self._others)
+
+    @property
+    def weights(self) -> list[float]:
+        """The weights of the roots in the averaged state, summing to 1."""
+        return list(self._weights)
+
+    def root(self, i: int) -> Mps:
+        """Root ``i`` as a one-root `Mps`, sharing its arrays with this one."""
+        if not 0 <= i < self.nroots:
+            raise IndexError(f"Mps.root: no root {i} (the Mps holds {self.nroots})")
+        if i:
+            return self._others[i - 1]
+        return Mps(self.tensors, self.bond_qs, **self.meta) if self._others else self
+
+    @classmethod
+    def from_roots(cls, roots: Sequence[Mps], weights: Sequence[float] | None = None) -> Mps:
+        """Several one-root states of one chain as one `Mps`: root 0 is ``roots[0]``.
+
+        The roots must span the same orbitals and target. ``weights`` defaults to equal ones and
+        is normalized to sum 1. The file stores what the roots share once (`state.io.save_mps_roots`).
+        """
+        if not roots:
+            raise ValueError("Mps.from_roots: no root")
+        if any(r.nroots != 1 for r in roots):
+            raise ValueError("Mps.from_roots: every root must be a one-root Mps")
+        w = np.ones(len(roots)) if weights is None else np.asarray(weights, dtype=np.float64).ravel()
+        if len(w) != len(roots) or not np.all(np.isfinite(w)) or np.any(w < 0) or not np.sum(w) > 0:
+            raise ValueError(
+                f"Mps.from_roots: {len(roots)} roots need as many finite, non-negative weights with a positive sum"
+            )
+        first = roots[0]
+        for i, r in enumerate(roots[1:], start=1):
+            if r.norb != first.norb or r.qtot != first.qtot or r.sites != first.sites:
+                raise ValueError(f"Mps.from_roots: root {i} does not span the orbitals, sites and target of root 0")
+        m = cls(first.tensors, first.bond_qs, **first.meta)
+        m._others = list(roots[1:])
+        m._weights = [float(x) for x in w / np.sum(w)]
+        return m
 
     # ------------------------------------------------------------------------------- identity
 
@@ -197,7 +247,8 @@ class Mps:
         what = "complete" if self.is_complete else f"sites {self.sites[0]}..{self.sites[-1]}"
         who = "" if q is None else f", {q[0]}e 2Sz={q[1]}"
         src = "" if self.origin is None else f", {self.origin}"
-        return f"<Mps norb={self.norb}{who}, max_bond={self.max_bond}, {what}{src}>"
+        roots = "" if self.nroots == 1 else f", {self.nroots} roots"
+        return f"<Mps norb={self.norb}{who}, max_bond={self.max_bond}, {what}{src}{roots}>"
 
     # --------------------------------------------------------------------------- construction
 
@@ -230,11 +281,12 @@ class Mps:
         return cls(tensors, bond_qs, **meta)
 
     @classmethod
-    def from_engine(cls, state: Session | dict[str, Any], tol: float = 1e-12, **meta: Any) -> Mps:
+    def from_engine(cls, state: Session | dict[str, Any], tol: float = 1e-12, root: int = 0, **meta: Any) -> Mps:
         """From the engine: the converged state, centre included. Takes the session or its dict.
 
             Mps.from_engine(drv)                  # asks it for the state
             Mps.from_engine(drv.export_state())   # when you want the dict too
+            Mps.from_engine(drv, root=1)          # root 1 of a several-root run
 
         ``origin`` comes out `ENGINE`, so everything on the object works, `to_fcivec` included.
         A reordered run's ``order`` and ``reorder`` are recorded in ``meta``.
@@ -262,7 +314,9 @@ class Mps:
         """
         owned = not isinstance(state, dict)
         if owned:
-            state = state.export_state()  # a session; anything else raises here, naming the call
+            state = state.export_state(root)  # a session; anything else raises here, naming the call
+        elif root:
+            raise ValueError("from_engine: root applies to a session; a state dict is one root already")
         if state.get("sym", "u1") != "u1":
             raise ValueError(f"from_engine: a {state['sym']} state; the engine exports SU(2) through its U(1) view")
         if not state.get("centre"):
@@ -336,11 +390,15 @@ class Mps:
 
     @classmethod
     def load(cls, path: str | Path) -> Mps:
-        """From a `mps_io` file."""
-        tensors, bond_qs, head = mps_io.load_mps(path)
+        """From a `mps_io` file, every root of it."""
+        roots, head = mps_io.load_mps_roots(path)
         for key in mps_io.STRUCTURE_KEYS:  # the file's own description, recomputed on save
             head.pop(key, None)
-        return cls(tensors, bond_qs, **head)
+        if len(roots) == 1:
+            return cls(*roots[0], **head)
+        head.pop("nroots", None)
+        weights = head.pop("weights")
+        return cls.from_roots([cls(t, q, **head) for t, q in roots], weights)
 
     # --------------------------------------------------------------------------------- export
 
@@ -447,6 +505,9 @@ class Mps:
             head.setdefault("n_elec", q[0])
             head.setdefault("two_sz", q[1])
         head.update(meta)
+        if self.nroots > 1:
+            roots = [(r.tensors, r.bond_qs) for r in (self, *self._others)]
+            return mps_io.save_mps_roots(path, roots, self.weights, norb=self.norb, **head)
         return mps_io.save_mps(path, self.tensors, self.bond_qs, norb=self.norb, **head)
 
     def fci_dim(self) -> int | None:

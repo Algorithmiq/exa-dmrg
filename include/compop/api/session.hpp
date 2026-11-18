@@ -99,8 +99,8 @@ public:
     // Read-only. Throws without a retained state.
     state::Mps export_isometries() const;
 
-    // The retained MPS as a state: the centre and the isometries of the side the last sweep half
-    // left fresh (the right gauge after a backward half, the left gauge after a forward one).
+    // The retained MPS as a state: the centres of its roots and the isometries of the side the last
+    // sweep half left fresh (the right gauge after a backward half, the left gauge after a forward one).
     // Exact because a retained centre sits at a chain end, where the side not exported is empty.
     // A spin-adapted state comes out as the U(1) MPS of its 2Sz = 2S member (state::uncouple).
     // Throws without a retained state and on a centre elsewhere.

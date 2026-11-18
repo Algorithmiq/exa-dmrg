@@ -266,6 +266,17 @@ def _rewrite_head(p, edit):
     np.savez(p, **d)
 
 
+def test_a_version_2_file_still_loads(tmp_path):
+    """Version 3 adds the roots; a one-state file of version 2 reads as before."""
+    tensors, bond_qs, _ = mps_of(4, 2, 2)
+    p = tmp_path / "c.npz"
+    save_mps(p, tensors, bond_qs)
+    _rewrite_head(p, lambda h: h.update(version=2))
+    got, got_qs, head = load_mps(p)
+    assert head["version"] == 2 and got_qs == bond_qs
+    assert all(np.array_equal(a, b) for a, b in zip(got, tensors))
+
+
 def test_a_first_format_file_is_refused(tmp_path):
     """No legacy reader: a file of the first format, without a symmetry tag, is refused rather than
     taken for a U(1) state."""

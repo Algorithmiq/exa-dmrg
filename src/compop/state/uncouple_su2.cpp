@@ -475,13 +475,14 @@ Mps uncouple(const Mps& m, int two_m) {
             out.push_back({a, uo, ui, std::move(x)});
         });
     }
-    if (m.has_centre()) {
+    for (int root = 0; root < m.nroots(); ++root) {
         // Psi_M(l M_l, c1 m1, c2 m2, r M_r) = Σ <s1 ms; s2 me | S M> <S_l M_l; s_c1 m1 | s1 ms>
         //                                       <s_c2 m2; S_r M_r | s2 me> · Psi(l, c1 s1, c2 s2, r)
         const int lb = m.centre_bond(), rb = lb + 2;
         const Members &ml = mem[static_cast<std::size_t>(lb)], &mr = mem[static_cast<std::size_t>(rb)];
         std::map<std::array<int, 4>, DenseMatrix> got; // (a1, a2, l, r)
-        for (const CentreBlock& b : m.centre) {
+        std::vector<CentreBlock>& centre = u.roots.emplace_back();
+        for (const CentreBlock& b : m.root(root)) {
             const SZ ql = m.bonds[static_cast<std::size_t>(lb)][static_cast<std::size_t>(b.l)].q;
             const SZ qr = m.bonds[static_cast<std::size_t>(rb)][static_cast<std::size_t>(b.r)].q;
             const int s1 = dot_spin(b.c1), s2 = dot_spin(b.c2);
@@ -531,15 +532,16 @@ Mps uncouple(const Mps& m, int two_m) {
                         if (x.q + kSiteQN[a1] + kSiteQN[a2] + y.q != u.target)
                             continue;
                         const auto it = got.find({a1, a2, ul, ur});
-                        u.centre.push_back({ul,
-                                            a1,
-                                            a2,
-                                            ur,
-                                            0,
-                                            0,
-                                            it != got.end() ? std::move(it->second) : DenseMatrix(x.len, y.len, 0.0)});
+                        centre.push_back({ul,
+                                          a1,
+                                          a2,
+                                          ur,
+                                          0,
+                                          0,
+                                          it != got.end() ? std::move(it->second) : DenseMatrix(x.len, y.len, 0.0)});
                     }
     }
+    u.weights = m.weights;
     return u;
 }
 

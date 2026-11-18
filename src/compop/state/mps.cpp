@@ -230,8 +230,21 @@ void validate(const Mps& m, double tol) {
     for (int k = 0; k < K; ++k)
         for (const SiteBlock& b : m.sites[static_cast<std::size_t>(k)])
             finite(b.m, "site " + std::to_string(k));
-    for (const CentreBlock& b : m.centre)
-        finite(b.m, "the centre");
+    // A single state's centre is "the centre", one of several roots' "root i's centre".
+    const auto centre_name = [&](int i) {
+        return m.nroots() == 1 ? std::string("the centre") : "root " + std::to_string(i) + "'s centre";
+    };
+    if (m.weights.size() != m.roots.size())
+        bad(std::to_string(m.weights.size()) + " weights for " + std::to_string(m.roots.size()) + " roots");
+    for (int i = 0; i < m.nroots(); ++i) {
+        const double w = m.weights[static_cast<std::size_t>(i)];
+        if (!std::isfinite(w) || w < 0.0)
+            bad("root " + std::to_string(i) + " has the weight " + sci(w));
+        if (m.root(i).empty())
+            bad(centre_name(i) + " has no block");
+        for (const CentreBlock& b : m.root(i))
+            finite(b.m, centre_name(i));
+    }
 
     // Isometries: blocks inside their tables and allowed, then orthonormal per kept sector.
     for (int k = m.first_site(); k <= m.last_site(); ++k) {
@@ -279,24 +292,27 @@ void validate(const Mps& m, double tol) {
         }
     }
 
-    // The centre: blocks inside their tables, of the target, each once.
+    // The centres: blocks inside their tables, of the target, each once.
     if (m.has_centre()) {
         const std::vector<SecRange>& lb = m.bonds[static_cast<std::size_t>(m.centre_bond())];
         const std::vector<SecRange>& rb = m.bonds[static_cast<std::size_t>(m.centre_bond() + 2)];
-        std::map<std::array<int, 6>, int> seen;
-        for (const CentreBlock& b : m.centre) {
-            if (b.l < 0 || b.l >= static_cast<int>(lb.size()) || b.r < 0 || b.r >= static_cast<int>(rb.size())
-                || b.c1 < 0 || b.c1 >= m.basis.size() || b.c2 < 0 || b.c2 >= m.basis.size())
-                bad("the centre: a block is outside the bond tables");
-            if (b.m.rows() != lb[static_cast<std::size_t>(b.l)].len
-                || b.m.cols() != rb[static_cast<std::size_t>(b.r)].len)
-                bad("the centre: a block does not have its sectors' shape");
-            if (!centre_allowed(m, b))
-                bad("the centre: the block (" + label(lb[static_cast<std::size_t>(b.l)].q) + ", " + std::to_string(b.c1)
-                    + ", " + std::to_string(b.c2) + ", " + label(rb[static_cast<std::size_t>(b.r)].q)
-                    + ") is outside the target " + label(m.target));
-            if (seen[{b.l, b.c1, b.c2, b.r, b.two_s1, b.two_s2}]++)
-                bad("the centre: a block appears twice");
+        for (int i = 0; i < m.nroots(); ++i) {
+            const std::string at = centre_name(i) + ": ";
+            std::map<std::array<int, 6>, int> seen;
+            for (const CentreBlock& b : m.root(i)) {
+                if (b.l < 0 || b.l >= static_cast<int>(lb.size()) || b.r < 0 || b.r >= static_cast<int>(rb.size())
+                    || b.c1 < 0 || b.c1 >= m.basis.size() || b.c2 < 0 || b.c2 >= m.basis.size())
+                    bad(at + "a block is outside the bond tables");
+                if (b.m.rows() != lb[static_cast<std::size_t>(b.l)].len
+                    || b.m.cols() != rb[static_cast<std::size_t>(b.r)].len)
+                    bad(at + "a block does not have its sectors' shape");
+                if (!centre_allowed(m, b))
+                    bad(at + "the block (" + label(lb[static_cast<std::size_t>(b.l)].q) + ", " + std::to_string(b.c1)
+                        + ", " + std::to_string(b.c2) + ", " + label(rb[static_cast<std::size_t>(b.r)].q)
+                        + ") is outside the target " + label(m.target));
+                if (seen[{b.l, b.c1, b.c2, b.r, b.two_s1, b.two_s2}]++)
+                    bad(at + "a block appears twice");
+            }
         }
     }
 }
@@ -341,6 +357,7 @@ Mps from_dense(const DenseMps& d, double tol) {
                     }
         const std::vector<SecRange>&ls = m.bonds[static_cast<std::size_t>(lb)],
               &rs = m.bonds[static_cast<std::size_t>(rb)];
+        std::vector<CentreBlock> centre;
         for (int c1 = 0; c1 < nd; ++c1)
             for (int c2 = 0; c2 < nd; ++c2)
                 for (int i = 0; i < static_cast<int>(ls.size()); ++i)
@@ -353,10 +370,11 @@ Mps from_dense(const DenseMps& d, double tol) {
                         for (int a = 0; a < x.len; ++a)
                             for (int c = 0; c < y.len; ++c)
                                 b.m(a, c) = at(x.start + a, c1, c2, y.start + c);
-                        m.centre.push_back(std::move(b));
+                        centre.push_back(std::move(b));
                     }
-        if (m.centre.empty())
+        if (centre.empty())
             bad("the centre has no block in the target " + label(m.target));
+        m.set_centre(std::move(centre));
     }
 
     for (int k = 0; k < K; ++k) {
@@ -409,16 +427,18 @@ Mps from_dense(const DenseMps& d, double tol) {
     return m;
 }
 
-DenseTensor to_dense(const Mps& m, int k) {
+DenseTensor to_dense(const Mps& m, int k, int root) {
     const int nd = m.basis.size();
     DenseTensor t;
     if (k < 0) {
+        if (root < 0 || root >= m.nroots())
+            bad("no root " + std::to_string(root) + " (the MPS holds " + std::to_string(m.nroots()) + ")");
         const int lb = m.centre_bond(), rb = lb + 2;
         const int dl = dim_of(m.bonds[static_cast<std::size_t>(lb)]),
                   dr = dim_of(m.bonds[static_cast<std::size_t>(rb)]);
         t.shape = {dl, nd, nd, dr};
         t.data.assign(static_cast<std::size_t>(dl) * nd * nd * dr, 0.0);
-        for (const CentreBlock& b : m.centre) {
+        for (const CentreBlock& b : m.root(root)) {
             const SecRange& x = m.bonds[static_cast<std::size_t>(lb)][static_cast<std::size_t>(b.l)];
             const SecRange& y = m.bonds[static_cast<std::size_t>(rb)][static_cast<std::size_t>(b.r)];
             for (int a = 0; a < x.len; ++a)
@@ -520,6 +540,45 @@ void put_site(Mps& m, int k, BlockC&& c) {
     m.sites[static_cast<std::size_t>(k)] = blocks_of(std::move(c));
 }
 
+// The centre blocks of a retained two-site state psi over the centre bonds of m.
+std::vector<CentreBlock> retained_centre(const DotBlockVec& psi, const Mps& m, bool su2) {
+    const std::vector<SecRange>& ls = m.bonds[static_cast<std::size_t>(m.centre_bond())];
+    const std::vector<SecRange>& rs = m.bonds[static_cast<std::size_t>(m.centre_bond() + 2)];
+    const int nd = m.basis.size();
+    std::vector<CentreBlock> centre;
+    if (!su2) {
+        for (int c1 = 0; c1 < nd; ++c1)
+            for (int c2 = 0; c2 < nd; ++c2)
+                for (const BlockVec::Blk& b : psi.blk[static_cast<std::size_t>(c1 * nd + c2)].blocks)
+                    centre.push_back(
+                        {sector_starting(ls, b.r0, "left"), c1, c2, sector_starting(rs, b.c0, "right"), 0, 0, b.m});
+    }
+    else {
+        // The SU(2) centre is indexed by the entries of the two dot-extended coupled bases.
+        const SymModeScope scope(SymMode::SU2);
+        const CoupledBasis cbL = couple(ls, dim_of(ls), /*sysSide=*/true);
+        const CoupledBasis cbR = couple(rs, dim_of(rs), /*sysSide=*/false);
+        std::map<int, const CoupledEntry*> eL, eR;
+        for (const CoupledEntry& e : cbL.e)
+            eL[e.start] = &e;
+        for (const CoupledEntry& e : cbR.e)
+            eR[e.start] = &e;
+        for (int c1 = 0; c1 < nd; ++c1)
+            for (int c2 = 0; c2 < nd; ++c2)
+                for (const BlockVec::Blk& b : psi.blk[static_cast<std::size_t>(c1 * nd + c2)].blocks) {
+                    const auto il = eL.find(b.r0), ir = eR.find(b.c0);
+                    if (il == eL.end() || ir == eR.end() || il->second->dot != c1 || ir->second->dot != c2)
+                        bad("the retained centre has a block that is no pair of coupled entries");
+                    centre.push_back(
+                        {il->second->bsec, c1, c2, ir->second->bsec, il->second->q.two_sz, ir->second->q.two_sz, b.m});
+                }
+    }
+    for (const CentreBlock& b : centre)
+        if (b.m.rows() != ls[static_cast<std::size_t>(b.l)].len || b.m.cols() != rs[static_cast<std::size_t>(b.r)].len)
+            bad("the retained centre has a block that does not fit its sectors");
+    return centre;
+}
+
 } // namespace
 
 Mps from_retained(const RetainedState& st, const std::vector<int>& order, Part part) {
@@ -554,7 +613,7 @@ Mps from_retained(const RetainedState& st, const std::vector<int>& order, Part p
     Mps m = make_mps(st.sym, gauge, K, SZ{st.n_elec, st.two_sz}, order);
     const bool sys = gauge == Gauge::Left;
     if (part == Part::State)
-        m.centre.push_back({}); // first_site/last_site read whether there is one
+        m.roots.emplace_back(); // first_site/last_site read whether there is one
     for (int k = m.first_site(); k <= m.last_site(); ++k)
         put_site(m, k, load(sys, k));
     // The chain end: the site basis, possibly behind an SU(2) run's relabelling of it.
@@ -570,47 +629,9 @@ Mps from_retained(const RetainedState& st, const std::vector<int>& order, Part p
     }
     m.bonds[sys ? 0 : static_cast<std::size_t>(K)] = vacuum();
     if (part == Part::State) {
-        m.centre.clear();
+        m.roots.clear();
         m.bonds[sys ? static_cast<std::size_t>(K) : 0] = vacuum();
-        const std::vector<SecRange>& ls = m.bonds[static_cast<std::size_t>(m.centre_bond())];
-        const std::vector<SecRange>& rs = m.bonds[static_cast<std::size_t>(m.centre_bond() + 2)];
-        const int nd = m.basis.size();
-        if (!su2) {
-            for (int c1 = 0; c1 < nd; ++c1)
-                for (int c2 = 0; c2 < nd; ++c2)
-                    for (const BlockVec::Blk& b : st.psi0.blk[static_cast<std::size_t>(c1 * nd + c2)].blocks)
-                        m.centre.push_back(
-                            {sector_starting(ls, b.r0, "left"), c1, c2, sector_starting(rs, b.c0, "right"), 0, 0, b.m});
-        }
-        else {
-            // The SU(2) centre is indexed by the entries of the two dot-extended coupled bases.
-            const SymModeScope scope(SymMode::SU2);
-            const CoupledBasis cbL = couple(ls, dim_of(ls), /*sysSide=*/true);
-            const CoupledBasis cbR = couple(rs, dim_of(rs), /*sysSide=*/false);
-            std::map<int, const CoupledEntry*> eL, eR;
-            for (const CoupledEntry& e : cbL.e)
-                eL[e.start] = &e;
-            for (const CoupledEntry& e : cbR.e)
-                eR[e.start] = &e;
-            for (int c1 = 0; c1 < nd; ++c1)
-                for (int c2 = 0; c2 < nd; ++c2)
-                    for (const BlockVec::Blk& b : st.psi0.blk[static_cast<std::size_t>(c1 * nd + c2)].blocks) {
-                        const auto il = eL.find(b.r0), ir = eR.find(b.c0);
-                        if (il == eL.end() || ir == eR.end() || il->second->dot != c1 || ir->second->dot != c2)
-                            bad("the retained centre has a block that is no pair of coupled entries");
-                        m.centre.push_back({il->second->bsec,
-                                            c1,
-                                            c2,
-                                            ir->second->bsec,
-                                            il->second->q.two_sz,
-                                            ir->second->q.two_sz,
-                                            b.m});
-                    }
-        }
-        for (const CentreBlock& b : m.centre)
-            if (b.m.rows() != ls[static_cast<std::size_t>(b.l)].len
-                || b.m.cols() != rs[static_cast<std::size_t>(b.r)].len)
-                bad("the retained centre has a block that does not fit its sectors");
+        m.set_centre(retained_centre(st.psi0, m, su2));
     }
     return m;
 }
@@ -651,8 +672,8 @@ std::vector<BlockC> to_blockc(const Mps& chain) {
     return out;
 }
 
-MpsChain to_chain(std::shared_ptr<const Mps> m) {
-    return MpsChain(std::move(m));
+MpsChain to_chain(std::shared_ptr<const Mps> m, int root) {
+    return MpsChain(std::move(m), root);
 }
 
 } // namespace compop::state
