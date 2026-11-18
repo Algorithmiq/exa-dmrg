@@ -102,6 +102,8 @@ public:
     // through the block Hamiltonian's low-energy multiplets around the proportional filling; the
     // isometry is stored as the chain's.
     void warm_env(int k, const BlockC* given);
+    // Warm-up step k of a system chain: L[k] grown from L[k-1] through the chain's isometry C.
+    void warm_sys(int k, const BlockC& C);
 
 private:
     SU2Heff build_heff(const RenormBlock& Lb, int c1, const RenormBlock& Rb, int c2) const;

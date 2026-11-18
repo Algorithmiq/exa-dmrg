@@ -191,16 +191,14 @@ BondRules Su2Compat::rules() const {
 }
 
 // The start of the run (start_state.hpp): a resume takes over the retained chains and skips the
-// warm-up; a trial start keeps only the retained environment isometries and rebuilds the blocks
-// through them; a fresh run grows the environment blocks of sites K-2..1, each through the
+// warm-up; a trial start keeps only the retained isometries of one side and rebuilds that side's
+// blocks through them; a fresh run grows the environment blocks of sites K-2..1, each through the
 // isometry the warm-up derives and stores for the first sweep's prediction.
 void Su2Compat::start() {
     const int K = K_;
     const int cap = test_ && test_->lossless_warmup
                         ? (1 << 30)
                         : (opts_.warmup_bond > 0 ? std::min(opts_.warmup_bond, max_bond_) : max_bond_);
-    if (start_.trial_sys())
-        throw std::runtime_error("run_dmrg: a spin-adapted run cannot start from a system chain yet");
     store_ = std::make_unique<ChainStore>(ctx_, K, opts_, start_.retained() ? keep_ : nullptr);
     if (start_.retained())
         store_->adopt_chains(*keep_, start_.trial(), start_.trial_sys());
@@ -214,6 +212,27 @@ void Su2Compat::start() {
     ops.init_ends();
     if (summary_)
         meter_->open();
+    if (start_.trial_sys()) {
+        // The system chain's blocks, rebuilt through its isometries; the run starts backward.
+        CProfScope _tw("su2/warmup");
+        for (int k = 1; k <= K - 3; ++k) {
+            const BlockC C = store.isometry(/*sys=*/true, k);
+            if (C.empty() || !C.sysSide || C.blockDim != ops.ensure_l(k - 1).dim())
+                throw std::runtime_error("run_dmrg: the trial chain's isometry at site " + std::to_string(k)
+                                         + " does not fit the rebuilt block");
+            ops.warm_sys(k, C);
+            if (summary_)
+                meter_->bond(ops.ensure_l(k - 1), store.Lblk[static_cast<std::size_t>(k)]);
+            ops.save_l(k);
+            ops.free_l(k - 1);
+            store.save_free_cs(k); // the backward prediction reloads it
+        }
+        ops.free_r(K - 1); // loaded on demand at backward bond K-3
+        ops.free_l(K - 3); // the last warm-up block, on disk; the sweep loads L blocks on demand
+        if (summary_)
+            meter_->summary(ctx_.comm, "Warm-up");
+        return;
+    }
     {
         CProfScope _tw("su2/warmup");
         for (int k = K - 2; k >= 1; --k) {
@@ -266,7 +285,13 @@ RunResult Su2Compat::run() {
         bt.check_prediction = true;
         bt.prediction_error = &test_->prediction_error;
     }
-    BondStep step(ctx_, cfg, rules(), *ops_, *this, store_.get(), nullptr, nullptr, nullptr, bt);
+    // The isometries of every half of a solving run, saved as it ends (checkpoint.hpp).
+    const Checkpointer ckpt(ctx_,
+                            measure_ ? std::string() : opts_.checkpoint_dir,
+                            K_,
+                            SZ{n_elec_, two_s_},
+                            opts_.site_order);
+    BondStep step(ctx_, cfg, rules(), *ops_, *this, store_.get(), &ckpt, nullptr, nullptr, bt);
     run_sweeps(ctx_, step, *ops_, *this, noise_, K_, n_sweeps_, start_.dir0, /*frozen=*/false, /*measure=*/false);
     RunResult res;
     conv_.fill(res);

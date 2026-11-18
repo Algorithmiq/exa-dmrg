@@ -530,6 +530,14 @@ void Su2Ops::warm_env(int k, const BlockC* given) {
     store_.CenvBc[static_cast<std::size_t>(k)] = C;
 }
 
+void Su2Ops::warm_sys(int k, const BlockC& C) {
+    std::vector<int> orbs;
+    for (int q = 0; q <= k; ++q)
+        orbs.push_back(q);
+    store_.Lblk[static_cast<std::size_t>(k)] = grow_to(ensure_l(k - 1), k, orbs, true, &C);
+    store_.CsysBc[static_cast<std::size_t>(k)] = C;
+}
+
 void Su2Ops::shape_of(int b, const DotBlockVec& /*psi*/, BondShape& s) {
     build(b, 0, s);
 }

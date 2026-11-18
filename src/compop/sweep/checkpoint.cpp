@@ -45,7 +45,7 @@ void Checkpointer::save_retained(const std::string& dir,
                                  const Comm& comm) {
     if (!comm.root())
         return;
-    const ChainManifest m{SymMode::U1, st.K, SZ{st.n_elec, st.two_sz}, /*sys=*/false, order};
+    const ChainManifest m{st.sym, st.K, SZ{st.n_elec, st.two_sz}, /*sys=*/false, order};
     write_isometry_dir(dir, m, [&st](int k) {
         return st.use_ooc ? st.pager->load_blockc("Ce", k) : st.CenvBc[static_cast<std::size_t>(k)];
     });

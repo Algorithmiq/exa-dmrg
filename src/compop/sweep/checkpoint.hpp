@@ -22,8 +22,8 @@ public:
     // The chain the half that just ended produced (fwd: a forward half, the system chain).
     void half_done(bool fwd, ChainStore& store) const;
 
-    // The environment chain of a retained U(1) state to `dir` (Session::save_isometries). The root
-    // of `comm` writes; not collective.
+    // The environment chain of a retained state to `dir` (Session::save_isometries). The root of
+    // `comm` writes; not collective.
     static void save_retained(const std::string& dir,
                               const RetainedState& st,
                               const std::vector<int>& order,

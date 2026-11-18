@@ -430,6 +430,7 @@ double Session::trial_start(std::vector<BlockC> chain,
     st_.two_sz = two_sz_;
     st_.max_bond = max_bond;
     st_.use_ooc = opts_.ooc;
+    st_.sym = opts_.sym == SymMode::SU2 ? SymMode::SU2 : SymMode::U1;
     (sys ? st_.CsysBc : st_.CenvBc) = std::move(chain);
     st_.trial_sys = sys;
     // The trial start carries isometries and nothing else: no operator blocks (there was no previous
@@ -457,8 +458,6 @@ double Session::trial_start(std::vector<BlockC> chain,
 }
 
 void Session::save_isometries(const std::string& dir) const {
-    if (session_is_su2(st_))
-        throw std::runtime_error("Session: save_isometries is not available in SU(2) mode yet");
     if (!st_.valid())
         throw std::runtime_error("Session: no retained MPS — call compute() first");
     Checkpointer::save_retained(dir, st_, order_, comm_);
@@ -469,9 +468,8 @@ double Session::trial_isometries(const std::string& dir,
                                  int n_sweeps,
                                  double e_conv,
                                  std::vector<double> noise) {
-    if (opts_.sym == SymMode::SU2)
-        throw std::runtime_error("Session: trial_isometries is not available in SU(2) mode yet");
     const int K = fd_.norb;
+    const SymMode labels = opts_.sym == SymMode::SU2 ? SymMode::SU2 : SymMode::U1;
     state::Mps chain;
     agree_on([&] {
         if (n_sweeps < 1)
@@ -480,9 +478,10 @@ double Session::trial_isometries(const std::string& dir,
             throw std::runtime_error("Session: trial_isometries: the 'fiedler-mi' order is not chosen yet — call "
                                      "resolve_order() first");
         const ChainManifest m = read_chain_manifest(dir);
-        if (m.sym != SymMode::U1)
-            throw std::runtime_error("Session: trial_isometries: the save in " + dir
-                                     + " is an SU(2) chain, this session is U(1)");
+        if (m.sym != labels)
+            throw std::runtime_error("Session: trial_isometries: the save in " + dir + " is "
+                                     + (m.sym == SymMode::SU2 ? "an SU(2)" : "a U(1)") + " chain, this session is "
+                                     + (labels == SymMode::SU2 ? "SU(2)" : "U(1)"));
         if (m.norb != K || m.target != SZ{n_elec_, two_sz_})
             throw std::runtime_error("Session: trial_isometries: the save in " + dir + " is for "
                                      + std::to_string(m.norb) + " orbitals, N = " + std::to_string(m.target.n)
