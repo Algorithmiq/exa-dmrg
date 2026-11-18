@@ -487,7 +487,7 @@ RenormBlock Su2Ops::grow_to(const RenormBlock& X,
 void Su2Ops::init_ends() {
     store_.Lblk[0] = init_renorm_block(0, ints_, externals_of(K_, {0}));
     save_l(0);
-    store_.Rblk[static_cast<std::size_t>(K_ - 1)] = init_renorm_block(K_ - 1, ints_, externals_of(K_, {K_ - 1}));
+    store_.Rblk[static_cast<std::size_t>(K_ - 1)] = init_renorm_block(K_ - 1, ints_, externals_of(K_, {K_ - 1}), 'R');
     save_r(K_ - 1);
 }
 

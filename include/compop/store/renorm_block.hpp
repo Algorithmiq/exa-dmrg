@@ -225,6 +225,8 @@ inline std::vector<std::array<int, 2>> pair_channels() {
 // All operators are stored block-sparse. INVARIANT: des = cre^T exactly (every producer
 // constructs it that way), which lets the serializer regenerate des on load.
 struct RenormBlock {
+    BlockId id;                             // this instance: issued by its producer, kept by moves, copies and
+                                            // the pager
     ExplicitBlock e;                        // orbs, dim; e.des/e.cre are the DENSE explicit ops, populated only
                                             // during the explicit construction (init m=1) — NOT for renormalized
                                             // blocks, which carry the block-sparse cre/des/H below.
@@ -318,8 +320,8 @@ inline Fetched2 fetch_B(const RenormBlock& X, std::array<int, 4> k) {
 }
 
 // Initial single-orbital block (explicit), with complementary operators built for
-// the given external orbitals.
-RenormBlock init_renorm_block(int orb, const Integrals& ints, const std::vector<int>& externals);
+// the given external orbitals. side: the chain side its identity names ('L' or 'R').
+RenormBlock init_renorm_block(int orb, const Integrals& ints, const std::vector<int>& externals, char side = 'L');
 
 // Vacuum boundary block (dim 1, |0>, no orbitals): the "L block" before bond 0 and the
 // "R block" after bond K-2, so edge bonds become regular dot-block builds and the matvec

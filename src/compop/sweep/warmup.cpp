@@ -251,7 +251,7 @@ void Warmup::forecast(bool sys, int k, const BlockC& C, const std::vector<int>& 
 }
 
 void Warmup::grow_env(WarmupSeeder& seeder) {
-    store_.Rblk[K_ - 1] = init_renorm_block(K_ - 1, ints_, complement_orbs(K_, K_ - 1, K_ - 1));
+    store_.Rblk[K_ - 1] = init_renorm_block(K_ - 1, ints_, complement_orbs(K_, K_ - 1, K_ - 1), 'R');
     store_.save_r(K_ - 1); // out of core every R block is on the pager; the sweep reloads them on demand
     for (int k = K_ - 2; k >= 1; --k) {
         RenormBlock& X = store_.ensure_r(k + 1);
@@ -319,7 +319,7 @@ void Warmup::grow_sys(WarmupSeeder& seeder) {
         store_.save_free_cs(k); // the backward prediction reloads the isometry
     }
     // The backward start at bond K-2 reads L[K-3] and the init block {K-1}.
-    store_.Rblk[K_ - 1] = init_renorm_block(K_ - 1, ints_, complement_orbs(K_, K_ - 1, K_ - 1));
+    store_.Rblk[K_ - 1] = init_renorm_block(K_ - 1, ints_, complement_orbs(K_, K_ - 1, K_ - 1), 'R');
     store_.save_r(K_ - 1);
     store_.free_r(K_ - 1); // loaded on demand at backward bond K-3
     store_.free_l(K_ - 3); // the last warm-up block, on disk; the sweep loads L blocks on demand

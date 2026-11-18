@@ -156,6 +156,7 @@ RenormBlock grow_su2(const RenormBlock& X,
     }
 
     RenormBlock Y;
+    Y.id = issue_block_id(sysSide ? 'L' : 'R', p);
     Y.e.orbs = X.e.orbs;
     if (sysSide)
         Y.e.orbs.push_back(p);

@@ -1,6 +1,9 @@
 #pragma once
 
+#include <map>
+#include <mutex>
 #include <string>
+#include <utility>
 
 #include "compop/core/blockvec.hpp"
 #include "compop/decimate/renorm_bs.hpp"
@@ -27,7 +30,9 @@ public:
     BlockPager(const BlockPager&) = delete;
     BlockPager& operator=(const BlockPager&) = delete;
 
-    void save(char side, int idx, const RenormBlock& b) const; // side 'L' or 'R'
+    // side 'L' or 'R'. The block's identity stays with the pager, so a loaded block is the instance
+    // that was saved.
+    void save(char side, int idx, const RenormBlock& b) const;
     RenormBlock load(char side, int idx) const;
 
     // The MPS/renormalization side: truncation matrices (BlockC) and warm-start wavefunctions
@@ -69,6 +74,8 @@ private:
     std::string dir_;
     std::string root_dir_; // rank 0's directory once the truncation matrices are shared, else empty
     bool root_writer_ = true;
+    mutable std::mutex ids_mu_;                        // the asynchronous front-end saves on its own thread
+    mutable std::map<std::pair<char, int>, BlockId> ids_; // the identity of each saved block
     std::string path(char side, int idx) const;
     std::string path(const std::string& tag, int idx) const;
     static bool shared_tag(const std::string& tag) { return tag == "Cs" || tag == "Ce"; }

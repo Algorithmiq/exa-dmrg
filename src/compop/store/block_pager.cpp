@@ -231,9 +231,17 @@ auto load_file(const std::string& p, const char* what, Reader&& read) {
 
 void BlockPager::save(char side, int idx, const RenormBlock& b) const {
     save_file(path(side, idx), "BlockPager::save", [&](std::ostream& os) { write_renorm_block(os, b); });
+    std::lock_guard<std::mutex> lk(ids_mu_);
+    ids_[{side, idx}] = b.id;
 }
 RenormBlock BlockPager::load(char side, int idx) const {
-    return load_file(path(side, idx), "BlockPager::load", [](std::istream& is) { return read_renorm_block(is); });
+    RenormBlock b =
+        load_file(path(side, idx), "BlockPager::load", [](std::istream& is) { return read_renorm_block(is); });
+    std::lock_guard<std::mutex> lk(ids_mu_);
+    const auto it = ids_.find({side, idx});
+    if (it != ids_.end())
+        b.id = it->second;
+    return b;
 }
 
 void BlockPager::share_root_entries() {
@@ -425,6 +433,8 @@ void BlockPager::remove(char side, int idx) const {
     std::error_code ec;
     fs::remove(path(side, idx), ec);
     fs::remove(path(ab_tag(side), idx), ec);
+    std::lock_guard<std::mutex> lk(ids_mu_);
+    ids_.erase({side, idx});
 }
 
 // ---- AbWriter ---------------------------------------------------------------------------------

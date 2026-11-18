@@ -167,6 +167,7 @@ RenormBlock uncouple_block(const RenormBlock& X) {
             }
     const SymModeScope scope(SymMode::U1);
     RenormBlock Y;
+    Y.id = issue_block_id(X.id.side, X.id.site);
     Y.e.orbs = X.e.orbs;
     Y.e.dim = L.dim;
     Y.qn = L.qn;

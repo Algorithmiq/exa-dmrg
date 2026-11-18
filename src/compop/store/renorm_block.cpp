@@ -317,10 +317,14 @@ RenormBlock init_renorm_block_su2(int orb, const Integrals& ints, const std::vec
 
 } // namespace
 
-RenormBlock init_renorm_block(int orb, const Integrals& ints, const std::vector<int>& externals) {
-    if (sym_mode() == SymMode::SU2)
-        return init_renorm_block_su2(orb, ints, externals);
+RenormBlock init_renorm_block(int orb, const Integrals& ints, const std::vector<int>& externals, char side) {
+    if (sym_mode() == SymMode::SU2) {
+        RenormBlock B = init_renorm_block_su2(orb, ints, externals);
+        B.id = issue_block_id(side, orb);
+        return B;
+    }
     RenormBlock B;
+    B.id = issue_block_id(side, orb);
     B.e = build_explicit_block({orb});
     B.qn.clear();
     for (int a = 0; a < n_dot_states(); ++a)
@@ -370,6 +374,7 @@ RenormBlock init_renorm_block(int orb, const Integrals& ints, const std::vector<
 // dot extension then adds only the dot-site contributions.
 RenormBlock init_vacuum_block(const std::vector<int>& externals) {
     RenormBlock B;
+    B.id = issue_block_id('V', -1);
     B.e.orbs = {}; // no orbitals
     B.e.dim = 1;   // the vacuum state |0>
     B.qn = {SZ(0, 0)};
@@ -1126,6 +1131,7 @@ RenormBlock grow_renorm_project(const DotOpsT& S, int Dx, const DenseMatrix& C, 
     };
 
     RenormBlock Y;
+    Y.id = issue_block_id(sysSide ? 'L' : 'R', sysSide ? S.orbs.back() : S.orbs.front());
     Y.e.orbs = S.orbs;
     Y.e.dim = Mnew;
     Y.qn = lossless ? S.qn : dominant_qn(C, S.qn); // lossless: superblock (X ⊗ site) quanta
@@ -1220,6 +1226,7 @@ std::vector<SZ> qn_from_secs(const std::vector<SecRange>& secs, int dim) {
 // order is the recipes' order, which the cre/des index alignment relies on.
 RenormBlock grown_basis(const RenormBlock& X, int p, const BlockC& C, bool sysSide) {
     RenormBlock Y;
+    Y.id = issue_block_id(sysSide ? 'L' : 'R', p);
     Y.e.orbs = X.e.orbs;
     if (sysSide)
         Y.e.orbs.push_back(p);
@@ -1594,6 +1601,7 @@ RenormBlock truncate_block(const RenormBlock& B, const DenseMatrix& C) {
     if (C.rows() == 0)
         return B; // lossless
     RenormBlock Y;
+    Y.id = issue_block_id(B.id.side, B.id.site);
     Y.e.orbs = B.e.orbs;
     Y.e.dim = C.cols();
     Y.qn = dominant_qn(C, B.qn); // kept-state QN: dominant component of each kept column
