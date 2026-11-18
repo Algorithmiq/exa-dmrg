@@ -515,6 +515,13 @@ add_executable(test_gpu_resident test_gpu_resident.cpp)
 target_link_libraries(test_gpu_resident PRIVATE compop)
 add_test(NAME gpu_resident COMMAND test_gpu_resident)
 
+# Residency by operand id: copies and stubs of a registered operator resolve to its slot, decoys at
+# its address do not, a purge removes the id, the regions resolve at the chain's tail. Skips
+# without a CUDA device.
+add_executable(test_operand_residency test_operand_residency.cpp)
+target_link_libraries(test_operand_residency PRIVATE compop)
+add_test(NAME operand_residency COMMAND test_operand_residency)
+
 # Memory ledger: tag bookkeeping, and on a GPU the backend's bookings against the device.
 add_executable(test_mem_ledger test_mem_ledger.cpp)
 target_link_libraries(test_mem_ledger PRIVATE compop)
@@ -797,6 +804,14 @@ add_test(NAME compop_sweep_gpu_handback_mpi2
                  ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635)
 set_tests_properties(compop_sweep_gpu_handback_mpi2 PROPERTIES
     ENVIRONMENT "COMPOP_GPU=1;COMPOP_S_DEVICE_REDUCE=1;COMPOP_CD_RELEASE=1;COMPOP_WASTACK_CHUNK_DOUBLES=32;COMPOP_COMPS_SLAB_DOUBLES=2048;${COMPOP_MPI_ENV}")
+# The residency check on the streamed and released cre/des region: every lookup also resolves by
+# operand id and a disagreement aborts the run.
+add_test(NAME compop_sweep_gpu_resid_check_mpi2
+         COMMAND ${COMPOP_MPI_GATE} --np 2 --timeout 300 --
+                 $<TARGET_FILE:test_compop_sweep>
+                 ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635)
+set_tests_properties(compop_sweep_gpu_resid_check_mpi2 PROPERTIES
+    ENVIRONMENT "COMPOP_GPU=1;COMPOP_RESID_CHECK=1;COMPOP_CD_STREAM=1;COMPOP_CD_RELEASE=1;${COMPOP_MPI_ENV}")
 # The distributed Davidson subspace: at np=2 every rank owns half of each Krylov vector, so the
 # matvec input comes from an all-gather and σ from a reduce-scatter. The energy must match the
 # single-rank reference — the slicing changes which rank sums which rows, and the completions are

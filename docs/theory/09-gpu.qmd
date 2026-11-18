@@ -42,9 +42,13 @@ fail if they are reached with work. The engine then runs CPU-only.
 ## Device residency: the bond context and the A/B stash
 
 The largest data volumes are the operator blocks. The engine avoids re-uploading them with
-a per-bond **device context**: distinct host blocks are registered once (deduplicated by
-pointer), uploaded in one incremental bulk transfer through a pinned staging window, and
-afterwards referenced by device offset from every consumer. Two refinements carry the
+a per-bond **device context**: distinct blocks are registered once, uploaded in one incremental
+bulk transfer through a pinned staging window, and afterwards referenced by device offset from
+every consumer. A block is known by its **operand id** — the block instance (a generation issued
+by the block's producer and kept through moves, stubbing and paging), the family, the store key,
+the view (des is the adjoint view of cre) and the sector pair — so a stub or a reloaded
+block of the same operator resolves to the same slot; a derived block without an id (a factor
+formed for one bond, a wavefunction block) is known by its host buffer. Two refinements carry the
 residency across bond boundaries:
 
 - **Producer-filled buffers:** A context can pre-allocate a zeroed device buffer that a
@@ -62,7 +66,8 @@ residency across bond boundaries:
 ::: {.callout-note title="In the code"}
 `GpuBondCtx`
 ([`include/compop/store/residency.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/store/residency.hpp)):
-`add`/`finalize` (upload-once), `alloc_resident`/`register_resident` (producer-filled),
+`add`/`finalize` (upload-once), `alloc_resident`/`register_resident` (producer-filled), the
+ids in `include/compop/core/operand_id.hpp` (stamped by `seal_ids`, carried by `OperandHandle`),
 `set_parent` (chaining), `release_buffer`. The ping-pong lives in the U(1) bond work
 ([`src/compop/sweep/ops_u1.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/ops_u1.cpp)):
 the two stash slots of `U1Ops` with `stash_advance` (flip and release the consumed slot) and

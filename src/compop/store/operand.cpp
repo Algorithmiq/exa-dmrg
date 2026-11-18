@@ -91,8 +91,8 @@ bool operand_in_ab_region(const OperandHandle& h) {
     return compop_ab_lookup(h) != nullptr;
 }
 
-bool resolves_by_id(const OperandHandle&) {
-    return false;
+bool resolves_by_id(const OperandHandle& h) {
+    return h.id.named() && h.off == 0;
 }
 
 CdRegionFate cd_region_fate() {

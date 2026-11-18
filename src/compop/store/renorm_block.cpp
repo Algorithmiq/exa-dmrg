@@ -945,8 +945,11 @@ long cds_slot(const OperandHandle& h) {
         const auto ii = g_cds.slot_of_id.find(h.id);
         is = ii == g_cds.slot_of_id.end() ? -1 : static_cast<long>(ii->second);
     }
-    compop_resid_check_flat(h, ps, is, ps >= 0 && g_cds.lay.reg[static_cast<std::size_t>(ps)].id.named());
-    return resolves_by_id(h) ? is : ps;
+    const bool ptr_named = ps >= 0 && g_cds.lay.reg[static_cast<std::size_t>(ps)].id.named();
+    compop_resid_check_flat(h, ps, is, ptr_named);
+    if (resolves_by_id(h))
+        return is;
+    return h.id.named() || !ptr_named ? ps : -1; // an anonymous handle never resolves to a named slot
 }
 } // namespace
 

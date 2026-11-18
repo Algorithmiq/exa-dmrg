@@ -321,9 +321,11 @@ struct GpuBondCtx::Impl {
         }
         return Hit{};
     }
-    static bool own_ptr(const Impl* c, const double* p, Hit& h) {
+    // skip_named: only a buffer registered without an id answers (an anonymous handle never
+    // resolves to a named block).
+    static bool own_ptr(const Impl* c, const double* p, Hit& h, bool skip_named = false) {
         const auto it = c->off.find(p);
-        if (it == c->off.end())
+        if (it == c->off.end() || (skip_named && c->ptr_id.count(p) != 0))
             return false;
         h.off = it->second;
         h.tr = c->tr_keys.count(p) != 0;
@@ -337,26 +339,29 @@ struct GpuBondCtx::Impl {
         h.tr = it->second.tr;
         return true;
     }
-    // The key a handle resolves by: its id once ids are authoritative.
+    // The key a handle resolves by: its id, or the host buffer of an anonymous handle or a row slice.
     static bool by_id(const OperandHandle& h) { return resolves_by_id(h); }
+    static bool own_key(const Impl* c, const OperandHandle& h, bool idkey, Hit& x) {
+        return idkey ? own_id(c, h.id, x) : own_ptr(c, h.host, x, !h.id.named());
+    }
     // The handle's slot along the walk. bind: the contexts are read (a parked one throws, pending
     // uploads go up first).
     Hit resolve(const OperandHandle& h, bool bind) const {
         const bool idkey = by_id(h);
-        auto own_key = [&](const Impl* c, bool region, Hit& x) {
+        auto key = [&](const Impl* c, bool region, Hit& x) {
             if (bind && !region) {
                 if (c->parked)
                     throw std::runtime_error("GpuBondCtx: a parked context was read before unpark()");
                 const_cast<Impl*>(c)->finalize();
             }
-            return idkey ? own_id(c, h.id, x) : own_ptr(c, h.host, x);
+            return own_key(c, h, idkey, x);
         };
-        const Hit a = walk(own_key);
+        const Hit a = walk(key);
         if (rcheck().mode) {
-            const Hit p = idkey ? walk([&](const Impl* c, bool, Hit& x) { return own_ptr(c, h.host, x); }) : a;
-            const Hit i = idkey ? a
-                          : h.id.named() ? walk([&](const Impl* c, bool, Hit& x) { return own_id(c, h.id, x); })
-                                         : Hit{};
+            const Hit p = walk([&](const Impl* c, bool, Hit& x) { return own_ptr(c, h.host, x); });
+            const Hit i = !h.id.named() ? Hit{}
+                          : idkey       ? a
+                                        : walk([&](const Impl* c, bool, Hit& x) { return own_id(c, h.id, x); });
             check(h, p, i);
         }
         return a;
@@ -456,12 +461,7 @@ struct GpuBondCtx::Impl {
     // Resident in the parent chain or, with no parent, in a process-wide region.
     bool resident_elsewhere(const OperandHandle& h) const {
         const bool idkey = by_id(h);
-        auto own_key = [&](const Impl* c, bool, Hit& x) {
-            if (c == this)
-                return false;
-            return idkey ? own_id(c, h.id, x) : own_ptr(c, h.host, x);
-        };
-        const bool a = static_cast<bool>(walk(own_key));
+        const bool a = static_cast<bool>(walk([&](const Impl* c, bool, Hit& x) { return c != this && own_key(c, h, idkey, x); }));
         if (rcheck().mode && h.id.named()) {
             const bool other = static_cast<bool>(walk([&](const Impl* c, bool, Hit& x) {
                 return c != this && (idkey ? own_ptr(c, h.host, x) : own_id(c, h.id, x));
@@ -485,7 +485,7 @@ struct GpuBondCtx::Impl {
     bool has_own(const OperandHandle& h) const {
         Hit x;
         const bool idkey = by_id(h);
-        const bool a = idkey ? own_id(this, h.id, x) : own_ptr(this, h.host, x);
+        const bool a = own_key(this, h, idkey, x);
         if (rcheck().mode && h.id.named() && h.off == 0) {
             const bool other = idkey ? own_ptr(this, h.host, x) : own_id(this, h.id, x);
             if (!a && !other)
@@ -511,7 +511,8 @@ struct GpuBondCtx::Impl {
                 continue;
             if (resident_elsewhere(b))
                 continue; // resident in the predecessor or a region → reference, no upload
-            off.emplace(b.host, total);
+            off[b.host] = total; // replaces the key of a block that died at this address
+            tr_keys.erase(b.host);
             name(b.host, b.id, total, false);
             total += static_cast<std::size_t>(b.size);
             hp.push_back(b.host);
@@ -626,12 +627,14 @@ struct GpuBondCtx::Impl {
     const double* region_lookup(const OperandHandle& h, bool* transposed) const {
         const bool idkey = by_id(h);
         Hit a;
-        if (idkey ? own_id(this, h.id, a) : own_ptr(this, h.host, a))
+        if (own_key(this, h, idkey, a))
             a.at = this;
         if (rcheck().mode) {
-            Hit p = idkey ? Hit{} : a, i = idkey ? a : Hit{};
-            if (idkey ? own_ptr(this, h.host, p) : (h.id.named() && own_id(this, h.id, i)))
-                (idkey ? p : i).at = this;
+            Hit p, i;
+            if (own_ptr(this, h.host, p))
+                p.at = this;
+            if (h.id.named() && own_id(this, h.id, i))
+                i.at = this;
             check_region(h, p, i);
         }
         if (transposed)
