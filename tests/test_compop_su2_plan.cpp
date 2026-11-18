@@ -196,7 +196,6 @@ int main(int argc, char** argv) {
                         if (psi.empty())
                             continue;
                         CHECK(hf.shells && !hf.stacks.empty());
-                        CHECK(hf.forms.empty());
                         worst_diag = std::fmax(worst_diag, maxdiff(diagonal_su2(hm), diagonal_su2(hf)));
                         randomize(psi, seed);
                         const DotBlockVec ref = apply_su2(hm, psi);

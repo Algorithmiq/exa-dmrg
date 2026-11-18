@@ -272,9 +272,8 @@ RenormBlock grow_su2(const RenormBlock& X,
     }
     else {
         CProfScope _t("su2/grow/host");
-        const auto ops = reduce_recipe_su2(recipe, dots, bx);
-        for (const auto& [fk, O] : ops)
-            place(fk.first, fk.second, trunc_dot_facs_su2(O.facs, C, bx.secs));
+        for (auto& [fk, R] : form_and_project_facs_host(recipe, dots, bx.secs, C))
+            place(fk[0], {fk[1], fk[2], fk[3], fk[4]}, std::move(R));
     }
     if (!pq_recursive && form_pq && !h_only)
         form_PQ_su2(Y, ints, externals);

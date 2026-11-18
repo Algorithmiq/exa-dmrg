@@ -116,8 +116,9 @@ with `grow_renorm_bs` / `grow_renorm_left_bs` the host equivalents and `grow_ren
 `grow_renorm_left` the dense reference path. The host grow runs the same recipes through the host
 executor `form_project_all_host`
 ([`src/compop/renorm/grow_host.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/renorm/grow_host.cpp)),
-which reduces each output's contributions per dot and sector pair in recipe order and projects
-the result with `trunc_dot_bs`. The `on_sources_done` callback implements the
+which reduces each output's contributions per dot and sector pair in recipe order with the
+factor-list reducer `reduce_recipe` and projects the result with `trunc_dot_bs` (the spin-adapted
+host grow with `trunc_dot_facs_su2`). The `on_sources_done` callback implements the
 mid-grow free.
 :::
 

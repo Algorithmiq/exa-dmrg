@@ -240,7 +240,7 @@ struct SContrib {
     // untransposed term.
     bool hc_pair = false;
     // The contribution is a stored operator on its own (X's P/Q on the identity dot): the factor-list
-    // reducer borrows it instead of forming it. The grow executors treat it as any contribution.
+    // reducer borrows it instead of forming it. The device grow treats it as any contribution.
     bool borrow = false;
 };
 
@@ -295,22 +295,6 @@ void comp_PQ_recipe_su2(const RenormBlock& X,
                         bool sysSide,
                         std::vector<SContrib>& recipe,
                         std::vector<DenseMatrix>& dots);
-
-// The factor lists of an SU(2) recipe. Contributions merge by (family, key, dot, ranks, partner
-// class); a merged factor of a single trivial contribution BORROWS its stored operator. With
-// `forms` set, every other factor is a compact SHELL (structure + block diagonals) and `forms`
-// receives, per shell block (its data pointer), the weighted reductions of stored blocks that
-// produce it (the device forming); otherwise it is materialized on the host. With `stacks` set
-// instead, the shells' forming goes there as stacked GEMMs (SU2StackForm), one per factor class
-// and sector pair. `live` (per block sector) restricts the shells to the blocks between live
-// sectors — those a wavefunction can reach; the others are never read.
-std::map<std::pair<int, std::array<int, 4>>, DotOp> reduce_recipe_su2(
-    const std::vector<SContrib>& recipe,
-    const std::vector<DenseMatrix>& dots,
-    const BSBlock& bx,
-    std::map<const double*, std::vector<SU2FormEntry>>* forms = nullptr,
-    std::vector<SU2StackForm>* stacks = nullptr,
-    const std::vector<char>* live = nullptr);
 
 // The complementary-S forming recipe (Eq. 24), env/sys dot order. Env order: the JW parity lives
 // in the 4×4 dot → pure reduction (one transpose flag for X.A^T). Sys order: the dot folds the JW
@@ -412,22 +396,46 @@ void comp_grow_recipe(const RenormBlock& X,
                       std::vector<SContrib>& recipe,
                       std::vector<DenseMatrix>& dots);
 
-// The factor lists of a U(1) recipe, keyed (family, key). Per output operator the factors follow the
-// first appearance of their dot: a borrow contribution becomes a factor that references its stored
-// operator, the other contributions with the same dot sum into one formed factor. A formed factor is
-// materialized on the host, Σ w · op(src) in recipe order with the sector parities applied, or with
-// `shells` a compact shell (block structure and block diagonals). `forms` receives, per formed block
-// (its data pointer), the reductions that produce it on the device; shells require it. A zero-weight
-// contribution adds its blocks to the structure and never reads its source.
-std::map<std::pair<int, std::array<int, 4>>, DotOp> reduce_recipe_u1(
-    const std::vector<SContrib>& recipe,
-    const std::vector<DenseMatrix>& dots,
-    const BSBlock& bx,
-    bool shells,
-    std::map<const double*, std::vector<CompFormRed>>* forms = nullptr);
+// The output operator of a recipe contribution: (family, key).
+using RecipeKey = std::pair<int, std::array<int, 4>>;
+
+// The factor lists of a recipe, keyed (family, key), in either symmetry. The contributions of an
+// output operator merge into one factor per (dot, ranks, partner class), (Σ_k w_k B_k) ⊗ D, the
+// factors in the order of first appearance. A borrow contribution is a factor of its own that
+// references its stored operator; in SU(2) mode so is a factor of a single trivial contribution
+// (weight 1, no transpose, parity or partner). Every other factor is formed, per block
+// Σ w · scale · op(src) in recipe order (FormEntry): op(src) the stored block or its transpose
+// (adjoint, partner), w the weight with the sector parities of the stored block, scale the
+// adjoint's per-block scale.
+// Without `shells` the factor is materialized on the host (form_block_host); `forms` may receive
+// the reductions as well. With `shells` it is a compact shell (block structure and block
+// diagonals) whose values the device forms, from the reductions per block in `forms` (keyed by
+// the block's data pointer) or from the stacked GEMMs in `stacks` (one per factor class and
+// sector pair). A zero weight adds the block to the structure and never reads the source. `live`
+// (per block sector) restricts the formed blocks to those between live sectors.
+std::map<RecipeKey, DotOp> reduce_recipe(const std::vector<SContrib>& recipe,
+                                         const std::vector<DenseMatrix>& dots,
+                                         const std::vector<SecRange>& secs,
+                                         int M,
+                                         bool shells = false,
+                                         std::map<const double*, std::vector<FormEntry>>* forms = nullptr,
+                                         std::vector<StackForm>* stacks = nullptr,
+                                         const std::vector<char>* live = nullptr);
+
+// The materialized reduce_recipe, every output operator handed to `take` as soon as it is formed,
+// with the dot id of each factor. `take` runs once per operator, on several threads at once.
+void reduce_recipe_each(const std::vector<SContrib>& recipe,
+                        const std::vector<DenseMatrix>& dots,
+                        const std::vector<SecRange>& secs,
+                        int M,
+                        const std::function<void(const RecipeKey&, DotOp&, const std::vector<int>&)>& take);
+
+// The host forming of one block: out = Σ_e w_e · (scale_e · op(src_e)) over the entries in order,
+// the first written and the others added. out keeps its shape and is zero without entries.
+void form_block_host(DenseMatrix& out, const std::vector<FormEntry>& es);
 
 // The complementary S of the block X grown by the site p (sysSide: p last) as factor lists, keyed
-// {i, s} for every external orbital: comp_S_recipe_* reduced by reduce_recipe_u1. Above one rank the
+// {i, s} for every external orbital: comp_S_recipe_* reduced by reduce_recipe. Above one rank the
 // contributions this rank does not own keep their structure at zero weight (filter_sh_recipe), so a
 // rank merge completes S. `bx` must outlive the factors while `forms` is in use.
 std::map<std::array<int, 2>, DotOp> comp_S_facs(const RenormBlock& X,
@@ -437,10 +445,10 @@ std::map<std::array<int, 2>, DotOp> comp_S_facs(const RenormBlock& X,
                                                 const BSBlock& bx,
                                                 bool sysSide,
                                                 bool shells,
-                                                std::map<const double*, std::vector<CompFormRed>>* forms);
+                                                std::map<const double*, std::vector<FormEntry>>* forms);
 
 // The complementary P/Q of the block X grown by the site p as factor lists: comp_PQ_recipe_* reduced
-// by reduce_recipe_u1. Every canonical external pair has an entry; above one rank another rank's
+// by reduce_recipe. Every canonical external pair has an entry; above one rank another rank's
 // pairs stay empty.
 struct CompPQFacs {
     std::map<std::array<int, 4>, DotOp> P, Q;
@@ -452,7 +460,7 @@ CompPQFacs comp_PQ_facs(const RenormBlock& X,
                         const BSBlock& bx,
                         bool sysSide,
                         bool shells,
-                        std::map<const double*, std::vector<CompFormRed>>* forms);
+                        std::map<const double*, std::vector<FormEntry>>* forms);
 
 // The fused device forming + projection of a recipe (grow_gpu.cpp) for a caller that builds its own
 // recipe — the spin-adapted grow: every family formed from the stored operators and projected with
@@ -468,10 +476,11 @@ std::map<std::array<int, 5>, BlockSparseOp> form_project_facs_gpu(const std::vec
                                                                   const std::function<void()>& on_sources_planned = {},
                                                                   const GpuBondCtx* src_ctx = nullptr);
 
-// The host executor of a U(1) recipe (grow_host.cpp): every output operator formed from the stored
-// operators, Σ w · op(src) per (dot, sector pair) in recipe order with the parity flags applied per
-// source block, and projected with C. Returns the projected operators keyed {family, k0..3}, one per
-// distinct key of the recipe, on every rank. Same result as the device executor up to roundoff.
+// The host executor of a recipe (grow_host.cpp): every output operator materialized by
+// reduce_recipe and projected with C, U(1) through its dot-transfer blocks (factors in ascending
+// dot id) and trunc_dot_bs, SU(2) by trunc_dot_facs_su2. Returns the projected operators keyed
+// {family, k0..3}, one per distinct key of the recipe, on every rank. Same result as the device
+// executor up to roundoff.
 std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_host(const std::vector<SContrib>& recipe,
                                                                        const std::vector<DenseMatrix>& dots,
                                                                        const std::vector<SecRange>& secs,

@@ -114,10 +114,10 @@ DenseMatrix densify(const DotOp& O, const RenormBlock& X, bool sys, const CompH&
             }
             const int rows = B.brows(x), cols = B.bcols(x);
             DenseMatrix R(rows, cols, 0.0);
-            for (const CompFormRed& r : it->second)
+            for (const FormEntry& r : it->second)
                 for (int rr = 0; rr < rows; ++rr)
                     for (int cc = 0; cc < cols; ++cc)
-                        R(rr, cc) += r.w * (r.transpose ? r.src[cc * rows + rr] : r.src[rr * cols + cc]);
+                        R(rr, cc) += r.w * r.scale * (r.transpose ? r.src[cc * rows + rr] : r.src[rr * cols + cc]);
             if (!B.shell()) {
                 dev = std::max(dev, maxdiff(R, B.blk[x]));
                 continue;

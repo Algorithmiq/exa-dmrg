@@ -1,6 +1,6 @@
 // U(1) forming recipes: the normal cre/A/B, complementary S/P/Q and folded-H contributions of a grown block
 // as SContrib reductions over the stored operators, the multi-rank owner filter of the S/H contributions,
-// and the reducer that turns a recipe into the matvec's factor lists.
+// and the matvec's complementary factor lists reduced from them.
 #include "compop/algebra/dotblocks_internal.hpp"
 
 #include <algorithm>
@@ -721,151 +721,6 @@ void comp_grow_recipe(const RenormBlock& X,
     filter_sh_recipe(recipe, X); // multi-rank: partial S/H (owned contributions only)
 }
 
-std::map<std::pair<int, std::array<int, 4>>, DotOp> reduce_recipe_u1(
-    const std::vector<SContrib>& recipe,
-    const std::vector<DenseMatrix>& dots,
-    const BSBlock& bx,
-    bool shells,
-    std::map<const double*, std::vector<CompFormRed>>* forms) {
-    if (shells && !forms)
-        throw std::invalid_argument("reduce_recipe_u1: shells need their forming reductions");
-    // The contributions of each output operator, in recipe order (a recipe emits the contributions
-    // of one output mostly in a row, so the last group is tried first).
-    std::map<std::pair<int, std::array<int, 4>>, int> gidx;
-    std::vector<std::vector<const SContrib*>> groups;
-    int last = -1;
-    std::pair<int, std::array<int, 4>> last_key;
-    for (const SContrib& c : recipe) {
-        if (last < 0 || c.family != last_key.first || c.key != last_key.second) {
-            last_key = {c.family, c.key};
-            const auto [it, fresh] = gidx.try_emplace(last_key, static_cast<int>(groups.size()));
-            if (fresh)
-                groups.emplace_back();
-            last = it->second;
-        }
-        groups[static_cast<std::size_t>(last)].push_back(&c);
-    }
-    const int ng = static_cast<int>(groups.size());
-    const long nsec = static_cast<long>(bx.secs.size());
-    auto odd = [&](int sec) { return (bx.secs[static_cast<std::size_t>(sec)].q.n & 1) != 0; };
-    std::vector<DotOp> ops(static_cast<std::size_t>(ng));
-    std::vector<std::vector<std::pair<const double*, std::vector<CompFormRed>>>> gforms(forms ? ng : 0);
-    // A formed factor: its dot, its place in the factor list, its block per sector pair and the
-    // reductions per block.
-    struct Formed {
-        int did, fac;
-        std::unordered_map<long, int> at;
-        std::vector<std::vector<CompFormRed>> red;
-    };
-#pragma omp parallel for schedule(dynamic, 1)
-    for (int g = 0; g < ng; ++g) {
-        DotOp& O = ops[static_cast<std::size_t>(g)];
-        O.secs = bx.secs;
-        O.M = bx.M;
-        std::vector<Formed> formed;
-        for (const SContrib* cp : groups[static_cast<std::size_t>(g)]) {
-            const SContrib& c = *cp;
-            if (c.borrow) {
-                Fac f;
-                f.src = c.src;
-                f.dot = dots[static_cast<std::size_t>(c.did)];
-                f.coeff = c.w;
-                O.facs.push_back(std::move(f));
-                continue;
-            }
-            int fi = -1;
-            for (std::size_t e = 0; e < formed.size(); ++e)
-                if (formed[e].did == c.did) {
-                    fi = static_cast<int>(e);
-                    break;
-                }
-            if (fi < 0) {
-                Fac f;
-                f.dot = dots[static_cast<std::size_t>(c.did)];
-                f.coeff = 1.0;
-                O.facs.push_back(std::move(f));
-                formed.push_back({c.did, static_cast<int>(O.facs.size()) - 1, {}, {}});
-                fi = static_cast<int>(formed.size()) - 1;
-            }
-            Formed& F = formed[static_cast<std::size_t>(fi)];
-            BlockSparseOp& dst = O.facs[static_cast<std::size_t>(F.fac)].block;
-            const BlockSparseOp& src = *c.src;
-            if (!shells && c.w != 0.0 && src.shell())
-                throw std::runtime_error("reduce_recipe_u1: a stub source has no values to materialize");
-            for (int x = 0; x < src.nblocks(); ++x) {
-                const int sb = src.bra[static_cast<std::size_t>(x)], sk = src.ket[static_cast<std::size_t>(x)];
-                const int ob = c.tr ? sk : sb, ok = c.tr ? sb : sk;
-                const int rows = c.tr ? src.bcols(x) : src.brows(x);
-                const int cols = c.tr ? src.brows(x) : src.bcols(x);
-                // the weight with the sector parities of the stored block
-                const double w = ((c.parBra && odd(sb)) != (c.parKet && odd(sk))) ? -c.w : c.w;
-                const DenseMatrix& m = src.blk[static_cast<std::size_t>(x)];
-                const auto [it, fresh] = F.at.try_emplace(ob * nsec + ok, dst.nblocks());
-                const int b = it->second;
-                if (fresh) {
-                    dst.bra.push_back(ob);
-                    dst.ket.push_back(ok);
-                    if (forms)
-                        F.red.emplace_back();
-                    if (shells) {
-                        dst.blk.emplace_back(std::min(rows, cols), 1, 0.0);
-                        dst.vrows.push_back(rows);
-                        dst.vcols.push_back(cols);
-                    }
-                    else if (c.w == 0.0) {
-                        dst.blk.emplace_back(rows, cols, 0.0);
-                    }
-                    else {
-                        DenseMatrix nb(rows, cols, 0.0);
-                        for (int r = 0; r < rows; ++r)
-                            for (int q = 0; q < cols; ++q)
-                                nb(r, q) = (c.tr ? m(q, r) : m(r, q)) * w;
-                        dst.blk.push_back(std::move(nb));
-                    }
-                }
-                else if (!shells && c.w != 0.0) {
-                    DenseMatrix& d = dst.blk[static_cast<std::size_t>(b)];
-                    for (int r = 0; r < rows; ++r)
-                        for (int q = 0; q < cols; ++q)
-                            d(r, q) += w * (c.tr ? m(q, r) : m(r, q));
-                }
-                // A zero weight (a contribution another rank owns) keeps the structure only and
-                // never reads the source.
-                if (c.w == 0.0)
-                    continue;
-                if (shells && ob == ok) { // the block diagonal (the preconditioner)
-                    DenseMatrix& d = dst.blk[static_cast<std::size_t>(b)];
-                    const int n = std::min(d.rows(), std::min(rows, cols));
-                    if (src.shell())
-                        for (int i = 0; i < n; ++i)
-                            d(i, 0) += w * m(i, 0);
-                    else
-                        for (int i = 0; i < n; ++i)
-                            d(i, 0) += w * m(i, i);
-                }
-                if (forms)
-                    F.red[static_cast<std::size_t>(b)].push_back(
-                        {m.data().data(), w, c.tr ? 1 : 0, dst.brows(b), dst.bcols(b)});
-            }
-        }
-        if (forms)
-            for (Formed& F : formed) {
-                const BlockSparseOp& blk = O.facs[static_cast<std::size_t>(F.fac)].block;
-                for (int b = 0; b < blk.nblocks(); ++b)
-                    gforms[static_cast<std::size_t>(g)].emplace_back(blk.blk[static_cast<std::size_t>(b)].data().data(),
-                                                                     std::move(F.red[static_cast<std::size_t>(b)]));
-            }
-    }
-    std::map<std::pair<int, std::array<int, 4>>, DotOp> out;
-    for (const auto& [k, g] : gidx)
-        out.emplace_hint(out.end(), k, std::move(ops[static_cast<std::size_t>(g)]));
-    if (forms)
-        for (auto& gf : gforms)
-            for (auto& [ptr, red] : gf)
-                (*forms)[ptr] = std::move(red);
-    return out;
-}
-
 std::map<std::array<int, 2>, DotOp> comp_S_facs(const RenormBlock& X,
                                                 int p,
                                                 const Integrals& ints,
@@ -873,7 +728,7 @@ std::map<std::array<int, 2>, DotOp> comp_S_facs(const RenormBlock& X,
                                                 const BSBlock& bx,
                                                 bool sysSide,
                                                 bool shells,
-                                                std::map<const double*, std::vector<CompFormRed>>* forms) {
+                                                std::map<const double*, std::vector<FormEntry>>* forms) {
     std::vector<SContrib> recipe;
     std::vector<DenseMatrix> dots;
     {
@@ -886,7 +741,7 @@ std::map<std::array<int, 2>, DotOp> comp_S_facs(const RenormBlock& X,
         filter_sh_recipe(recipe, X, /*zero_weight=*/true);
     }
     CProfScope _t("compS/reduce");
-    auto ops = reduce_recipe_u1(recipe, dots, bx, shells, forms);
+    auto ops = reduce_recipe(recipe, dots, bx.secs, bx.M, shells, forms);
     std::map<std::array<int, 2>, DotOp> S;
     for (auto& [fk, O] : ops)
         S.emplace_hint(S.end(), std::array<int, 2>{fk.second[0], fk.second[1]}, std::move(O));
@@ -900,7 +755,7 @@ CompPQFacs comp_PQ_facs(const RenormBlock& X,
                         const BSBlock& bx,
                         bool sysSide,
                         bool shells,
-                        std::map<const double*, std::vector<CompFormRed>>* forms) {
+                        std::map<const double*, std::vector<FormEntry>>* forms) {
     std::vector<SContrib> recipe;
     std::vector<DenseMatrix> dots;
     {
@@ -912,7 +767,7 @@ CompPQFacs comp_PQ_facs(const RenormBlock& X,
             comp_PQ_recipe_env(X, p, ints, externals, bx, so, recipe, dots);
     }
     CProfScope _t("compPQ/reduce");
-    auto ops = reduce_recipe_u1(recipe, dots, bx, shells, forms);
+    auto ops = reduce_recipe(recipe, dots, bx.secs, bx.M, shells, forms);
     // every canonical key is present; another rank's pairs stay empty
     CompPQFacs out;
     for (int i : externals)

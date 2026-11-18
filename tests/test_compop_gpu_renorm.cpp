@@ -255,11 +255,11 @@ int main(int argc, char** argv) {
                     DenseMatrix R(rows, cols, 0.0);
                     auto it = hs.comp_forms.find(fs.block.blk[x].data().data());
                     if (it != hs.comp_forms.end())
-                        for (const CompFormRed& r : it->second)
+                        for (const FormEntry& r : it->second)
                             for (int rr = 0; rr < rows; ++rr)
                                 for (int cc = 0; cc < cols; ++cc)
                                     R(rr, cc) +=
-                                        r.transpose ? r.w * r.src[cc * rows + rr] : r.w * r.src[rr * cols + cc];
+                                        r.w * r.scale * (r.transpose ? r.src[cc * rows + rr] : r.src[rr * cols + cc]);
                     dSform = std::max(dSform, maxdiff(R, B));
                     if (fs.block.bra[x] == fs.block.ket[x])
                         for (int i = 0; i < std::min(rows, cols); ++i)

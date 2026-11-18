@@ -269,23 +269,6 @@ SU2DevicePlan make_plan_su2(const SU2Heff& h, long uv_budget) {
         for (std::size_t i = 0; i < tps[ti].ops.size(); ++i)
             gmap[ti].push_back(global_op(tps[ti].ops[i]->data().data(), tps[ti].opsz[i]));
     p.op_formed.assign(p.op_data.size(), 0);
-    // Device forming: a shell block among the operands is FORMED in its d_op slot from the stored
-    // blocks its recipe names (uploaded as ordinary operands), once per bond; a source is never a
-    // shell itself, so no forming reads a block being formed. Entries are contiguous per formed block.
-    if (!h.forms.empty()) {
-        const int n0 = static_cast<int>(p.op_data.size());
-        for (int i = 0; i < n0; ++i) {
-            const auto it = h.forms.find(p.op_data[static_cast<std::size_t>(i)]);
-            if (it == h.forms.end())
-                continue;
-            p.op_formed[static_cast<std::size_t>(i)] = 1;
-            for (const SU2FormEntry& f : it->second)
-                p.form.push_back(
-                    {i, global_op(f.src, f.src_rows * f.src_cols), f.w, f.transpose ? 1 : 0, f.rows, f.cols});
-        }
-        p.op_formed.resize(p.op_data.size(), 0);
-        p.form_resident = true;
-    }
     // Stacked forming: the rows whose shell block a term reads (the others are never formed) and
     // the sources those rows weigh, uploaded as ordinary operands. A stack runs as a GEMM where its
     // outputs share the sources and it carries enough weights (or work) to outweigh a launch —
@@ -301,7 +284,7 @@ SU2DevicePlan make_plan_su2(const SU2Heff& h, long uv_budget) {
         std::unordered_map<const double*, int> opi; // the operand blocks the terms read
         for (int i = 0; i < n0; ++i)
             opi.emplace(p.op_data[static_cast<std::size_t>(i)], i);
-        for (const SU2StackForm& f : h.stacks) {
+        for (const StackForm& f : h.stacks) {
             const std::size_t ns = f.src.size();
             std::vector<int> rows, rop; // kept rows and their operand index
             for (std::size_t g = 0; g < f.out.size(); ++g) {

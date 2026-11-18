@@ -155,9 +155,12 @@ sources are the already-uploaded $A/B$ blocks. Two execution modes exist:
 `build_comp` takes the complementary factor lists from their forming recipes
 (`comp_S_recipe_*`, `comp_PQ_recipe_*` in
 [`src/compop/algebra/recipes_u1.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/algebra/recipes_u1.cpp)).
-The reducer `reduce_recipe_u1` turns each recipe into factor lists: a single stored operator on
-the identity dot is borrowed, every other factor becomes a shell, and the reductions that form it
-are emitted as `CompFormRed` lists (`CompH::comp_forms`), one per shell output block. `wire_device_forming` in
+The reducer `reduce_recipe`
+([`src/compop/algebra/recipe_reduce.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/algebra/recipe_reduce.cpp),
+shared with the spin-adapted matvec and the host grow) turns each recipe into factor lists: a single
+stored operator on the identity dot is borrowed, every other factor becomes a shell, and the
+reductions that form it are emitted as `FormEntry` lists (`CompH::comp_forms`), one per shell
+output block. The spin-adapted matvec takes the same forming as stacked GEMMs (`StackForm`). `wire_device_forming` in
 [`src/compop/matvec/comp_plan.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/matvec/comp_plan.cpp)
 turns them into the plan's `Form` (resident) and `CForm` (rolling, per chunk) entries and
 decides the mode (`form_resident`, adaptive by default). The promotion budget is
@@ -244,7 +247,7 @@ solver's peak.
 | GPU executor | @eq-twostage | `GpuCompBs` (`pipeline_`, `red_gather_kernel`, `form_grouped_kernel`) | `src/compop/backend/gpu/comp_bs.cu` |
 | plan replay oracle | — | `apply_bs_via_plan`, `pack_psi` / `unpack_sig` | `src/compop/heff/comp.cpp` |
 | canonical block order | — | `for_each_canonical_block` | `src/compop/matvec/comp_internal.hpp` |
-| shells / device forming | — | `reduce_recipe_u1`, `wire_device_forming`, `CompFormRed`, `ensure_block_pq` | `src/compop/algebra/recipes_u1.cpp`, `src/compop/matvec/comp_plan.cpp`, `src/compop/sweep/driver.cpp` |
+| shells / device forming | — | `reduce_recipe`, `wire_device_forming`, `FormEntry`, `StackForm`, `ensure_block_pq` | `src/compop/algebra/recipe_reduce.cpp`, `src/compop/matvec/comp_plan.cpp`, `src/compop/sweep/driver.cpp` |
 | Davidson (host / device) | — | `davidson_ground_bs`, `gpu_davidson_ground` | `src/compop/sweep/driver.cpp`, `src/compop/backend/gpu/davidson.cu` |
 | preconditioner | — | `CompBatched::diagonal_bs` | `src/compop/heff/comp.cpp` |
 | wavefunction algebra | — | `DotBlockVec` `dot`/`axpy`/`norm`, `match_structure` | `include/compop/core/blockvec.hpp` |

@@ -369,7 +369,7 @@ PlanBudget choose_plan_budget(const GpuCompBsPlan& p,
     // budget below hands its VRAM to U/V and the formed set.
     if (!ab_used)
         for (const auto& kv : h.comp_forms) {
-            for (const CompFormRed& r : kv.second)
+            for (const FormEntry& r : kv.second)
                 if (compop_ab_lookup(r.src)) {
                     ab_used = true;
                     break;
@@ -396,7 +396,7 @@ PlanBudget choose_plan_budget(const GpuCompBsPlan& p,
         for (const auto& kv : h.comp_forms) {
             if (used)
                 break;
-            for (const CompFormRed& r : kv.second)
+            for (const FormEntry& r : kv.second)
                 if (st->has_own(r.src)) {
                     used = true;
                     break;
@@ -609,8 +609,8 @@ void wire_device_forming(GpuCompBsPlan& p,
         if (!p.op_formed[i])
             continue;
         const int lo = static_cast<int>(p.form.size());
-        for (const CompFormRed& r : h.comp_forms.at(p.op_data[i]))
-            p.form.push_back({i, add_src(r.src, r.rows * r.cols), r.w, r.transpose, r.rows, r.cols});
+        for (const FormEntry& r : h.comp_forms.at(p.op_data[i]))
+            p.form.push_back({i, add_src(r.src, r.rows * r.cols), r.w * r.scale, r.transpose ? 1 : 0, r.rows, r.cols});
         frange.emplace(i, std::make_pair(lo, static_cast<int>(p.form.size())));
     }
     // PARTIAL RESIDENCY (rolling mode): promote the formed blocks with the largest WINDOW

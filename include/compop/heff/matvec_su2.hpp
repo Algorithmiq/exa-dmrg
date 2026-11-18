@@ -70,13 +70,11 @@ struct SU2Heff {
     std::vector<DotOp> ops;
     // Device forming (built with device_forming): a factor that is a weighted sum of stored
     // operators is a compact SHELL — its block structure and the block diagonals (for the
-    // preconditioner), no values — and `forms` holds, per shell block (keyed by its data pointer),
-    // the reductions that produce it from the stored operators; the device plan forms those blocks
-    // in place of uploading them. A factor that IS one stored operator borrows it. Such a
-    // Hamiltonian cannot be applied on the host (apply_su2 refuses it).
-    std::map<const double*, std::vector<SU2FormEntry>> forms;
-    // The same forming as stacked GEMMs (Config::su2_form_stack); `forms` stays empty then.
-    std::vector<SU2StackForm> stacks;
+    // preconditioner), no values — and `stacks` holds the stacked GEMMs that produce the shell
+    // blocks (keyed by their data pointers) from the stored operators; the device plan forms those
+    // blocks in place of uploading them (Config::su2_form_stack). A factor that IS one stored
+    // operator borrows it. Such a Hamiltonian cannot be applied on the host (apply_su2 refuses it).
+    std::vector<StackForm> stacks;
     std::vector<std::shared_ptr<BSBlock>> keep; // the identity/parity operands the recipes point into
     bool shells = false;
 };
@@ -114,7 +112,7 @@ double chain_weight_su2(const SU2Heff& h,
                         int rk);
 
 // Build the term list for the bond L | c1 | c2 | R in the target sector. device_forming: the
-// complementary factors as shells with a forming recipe (see SU2Heff::forms) for the device plan.
+// complementary factors as shells with a forming recipe (see SU2Heff::stacks) for the device plan.
 SU2Heff build_heff_su2(const RenormBlock& L,
                        int c1,
                        const RenormBlock& R,

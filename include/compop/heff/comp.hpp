@@ -93,7 +93,7 @@ struct CompH {
     // those op_data blocks FORMED and emits plan.form so GpuCompBs builds them IN d_op (no upload). Empty
     // ⇒ every operator uploaded. `keep` holds the identity/parity operands of the two blocks the
     // reductions read besides the stored ops. Both are freed with the fh transient after the upload.
-    std::map<const double*, std::vector<CompFormRed>> comp_forms;
+    std::map<const double*, std::vector<FormEntry>> comp_forms;
     std::vector<std::shared_ptr<BSBlock>> keep;
 };
 

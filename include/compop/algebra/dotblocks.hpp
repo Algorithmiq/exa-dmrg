@@ -137,15 +137,33 @@ OpStore<std::array<int, 4>> form_comp_Q_gpu(const RenormBlock& X,
 // two formings lay them out.
 std::size_t comp_pq_resident_doubles(const RenormBlock& X, const std::vector<int>& externals, bool p);
 
-// Device-resident matvec forming: one forming reduction for a complementary-operator OUTPUT block —
-// out += w · op(src) (transpose ⇒ out[r,c] += w·src[c,r]). GpuCompBs forms the comp-op IN d_op from the
-// stored operators via these instead of uploading host values. The matvec build emits them with the
-// complementary factor lists (CompH::comp_forms).
-struct CompFormRed {
-    const double* src; // host ptr of a forming-input sector block (uploaded to d_op)
-    double w;          // recipe weight × sector parity (parBra/parKet folded to a scalar)
-    int transpose;
-    int rows, cols; // OUTPUT block dims
+// One weighted reduction of the forming of a factor block: out += w · scale · op(src), op(src) the
+// stored source block (src_rows × src_cols) or its transpose (transpose ⇒ out[r, c] += w · scale ·
+// src[c, r]); rows × cols are the formed block's. w is the recipe weight with the sector parities of
+// the stored block, scale the adjoint's per-block scale (1 for a plain block and in U(1) mode). The
+// recipe reducer emits them per formed block; the device forms the block with the weight w · scale
+// in place of an upload, the host materializes it as w · (scale · op(src)) (form_block_host).
+struct FormEntry {
+    const double* src;
+    double w;
+    double scale;
+    bool transpose;
+    int rows, cols;
+    int src_rows, src_cols;
+};
+
+// The stacked form of the device forming. Every formed block of one factor class (the factors of
+// one family, dot and rank pattern, e.g. the complementary P'^k of all external pairs) and one
+// sector pair is a weighted sum over the same set of stored source blocks, so the class forms as
+// one GEMM, out_g += Σ_s W[g, s] · op(src_s), instead of one block reduction per (g, s) pair.
+// op(src) is the source block brought into the output's rows × cols layout (its transpose when
+// `tr`); every weight is the w · scale of a FormEntry, summed over the entries of one source.
+struct StackForm {
+    int rows = 0, cols = 0;
+    std::vector<const double*> out; // formed blocks, by their data pointer
+    std::vector<const double*> src; // stored source blocks
+    std::vector<char> tr;           // per source: op(src) = srcᵀ
+    std::vector<double> W;          // out.size() × src.size(), row-major
 };
 
 // GPU forming of the complementary S factor list (ENV dot order) — "form intermediates on the
@@ -325,29 +343,5 @@ struct SU2Dots {
     DenseMatrix b0, b2;   // [a† ⊗ ~a]^0, ^1  (rank 0, 1)
 };
 const SU2Dots& su2_dots();
-
-// One weighted reduction of the device forming: out += w · op(src) over a stored source block of
-// src_rows × src_cols (transpose ⇒ out[r, c] += w · src[c, r]); rows × cols are the formed block's.
-struct SU2FormEntry {
-    const double* src;
-    double w;
-    bool transpose;
-    int rows, cols;
-    int src_rows, src_cols;
-};
-
-// The stacked form of the device forming. Every shell block of one factor CLASS (the factors of
-// one family, dot and rank pattern — e.g. the complementary P'^k of all external pairs) and one
-// sector pair is a weighted sum over the same set of stored source blocks, so the class forms as
-// one GEMM, out_g += Σ_s W[g, s] · op(src_s), instead of one block reduction per (g, s) pair.
-// op(src) is the source block brought into the output's rows × cols layout (its transpose when
-// `tr`); every weight already carries the sector parities and the adjoint's per-block scale.
-struct SU2StackForm {
-    int rows = 0, cols = 0;
-    std::vector<const double*> out; // shell blocks, by their data pointer (as SU2Heff::forms)
-    std::vector<const double*> src; // stored source blocks
-    std::vector<char> tr;           // per source: op(src) = srcᵀ
-    std::vector<double> W;          // out.size() × src.size(), row-major
-};
 
 } // namespace compop

@@ -45,6 +45,7 @@ add_library(compop STATIC
   src/compop/algebra/comp_pq_forming.cpp
   src/compop/algebra/dotblocks_build.cpp
   src/compop/algebra/dotblocks_project.cpp
+  src/compop/algebra/recipe_reduce.cpp
   src/compop/algebra/recipes_su2.cpp
   src/compop/algebra/recipes_u1.cpp
   src/compop/api/session.cpp
