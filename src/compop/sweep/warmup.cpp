@@ -19,6 +19,7 @@
 #include "compop/core/matrix.hpp"
 #include "compop/decimate/renorm_bs.hpp" // blockc_from_dense
 #include "compop/dist/distribution.hpp"
+#include "compop/matvec/executor.hpp" // gpu_bs_dop_slot_doubles
 #include "compop/memory/planner.hpp"
 #include "compop/memory/query.hpp"
 #include "compop/memory/report.hpp"
@@ -230,6 +231,11 @@ void Warmup::forecast(bool sys, int k, const BlockC& C, const std::vector<int>& 
     in.grow.grow_res = plan_grow_res_budget(PlannerKnobs::of(cfg));
     in.grow.comps_slab = ctx_.mem.comps_slab_budget();
     in.grow.scratch_hwm = gpu_region_scratch_hwm_bytes();
+    BondInputs st;
+    st.ab_offload = store_.ab_off();
+    st.total = mem_device_total();
+    st.dop_slot = gpu_bs_dop_slot_doubles();
+    in.grow.stash_cap = plan_stash_budget(st, PlannerKnobs::of(cfg));
     in.total = mem_device_total();
     in.staging_pinned = mem_ledger_get(MemTag::Staging, MemKind::Pinned).now;
     in.carry_exec = mem_ledger_get(MemTag::ExecPool, MemKind::Device).now;

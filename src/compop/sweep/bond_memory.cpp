@@ -206,12 +206,13 @@ void forecast_warmup_grow(const Config& cfg,
         if (!stream)
             f.add(MemTag::CdRegion, need, w, w, MemFigure::Exact);
     }
-    // the grow's sets, moved into the warm-up phase
+    // the grow's sets, moved into the warm-up phase; without a stash slot the grown A/B stay in a
+    // context of the grow, booked as one
     MemForecast g;
     forecast_grow(X, ext_x, Y, ext_y, in.grow, g);
     for (const MemSet& s : g.sets())
         if (s.first == MemPhase::Grow)
-            f.add(s.tag, s.bytes, w, w, s.fig, s.kind);
+            f.add(s.tag == MemTag::Stash ? MemTag::BondCtx : s.tag, s.bytes, w, w, s.fig, s.kind);
 }
 
 void forecast_su2_bond(const Su2BondIn& in, MemForecast& f) {

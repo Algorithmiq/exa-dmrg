@@ -77,7 +77,8 @@ void forecast_grow(const BlockShape& X,
 
 // A warm-up grow of X into Y on the device, all of it in the warm-up phase: what the previous grow
 // left (its executor pool and slab scratch), the staging, the cre/des region of X the grow reads
-// unless it streams, and the grow's own sets without an outgoing stash.
+// unless it streams, and the grow's own sets; the grown A/B that fit the stash budget stay in the
+// grow's own context until it ends.
 struct WarmupGrowIn {
     GrowIn grow;
     std::size_t total = 0;          // device memory (bytes), for the size rules
