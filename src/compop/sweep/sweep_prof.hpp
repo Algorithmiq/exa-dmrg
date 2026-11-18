@@ -183,7 +183,8 @@ void prof_emit_summary(const char* label,
                        const char* energy_note = nullptr);
 
 // "# bond <sweep> fwd|bwd <b>" in the collective trace (COMPOP_COLL_TRACE), so a trace difference
-// can be placed at its bond; sweep -1 marks a bond of a measurement pass.
+// can be placed at its bond; sweep -1 marks a bond of a measurement pass. The memory report
+// (memory/report.hpp) starts its record of the bond here.
 void trace_bond_mark(int sweep, bool fwd, int b);
 
 } // namespace compop

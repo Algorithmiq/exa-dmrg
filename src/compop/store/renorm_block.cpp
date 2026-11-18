@@ -745,11 +745,11 @@ CdLayout cd_layout(const RenormBlock* A, const RenormBlock* B) {
     }
     return lay;
 }
+} // namespace
 
 std::size_t compop_cd_region_doubles(const RenormBlock* L, const RenormBlock* R) {
     return cd_layout(L, R).cre_tot;
 }
-} // namespace
 
 void compop_hydrate_cd_device(const RenormBlock* A, const RenormBlock* B, GpuBondCtx& cd) {
     compop_cd_stream_end();

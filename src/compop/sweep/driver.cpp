@@ -41,6 +41,7 @@
 #include "compop/measure/observable.hpp" // BondVisitor — the measurement sweep's observables
 #include "compop/memory/forecast.hpp"
 #include "compop/solver/bond_solve.hpp"
+#include "compop/memory/report.hpp"
 #include "compop/solver/davidson.hpp"
 #include "compop/store/async_ooc.hpp"   // async write-back + prefetch (arXiv:2311.02854 §3, Fig. 1c)
 #include "compop/store/block_pager.hpp" // out-of-core renorm-block paging
@@ -938,6 +939,7 @@ RunResult run_dmrg(const FCIDUMP &fd,
                          names.c_str());
         }
     }
+    mem_report_run_begin(compop_mpi().rank);
     RunOptions opts = opts_in; // local copy: receives rank 0's broadcast fields below
     if (compop_mpi().size > 1) {
         struct Payload { // the rank-0-authoritative POD slice of RunOptions
@@ -1162,6 +1164,7 @@ RunResult run_dmrg(const FCIDUMP &fd,
         so.measure = measure;
         so.measure_observables = measure != nullptr; // a measuring run wants ⟨S²⟩/entropies too
         const SU2SweepResult r = run_dmrg_su2(fd, n_elec, two_sz, so, dist);
+        mem_report_run_end();
         rss_sampler_stop();
         RunResult res;
         res.energy = r.energy;
@@ -1413,6 +1416,11 @@ RunResult run_dmrg(const FCIDUMP &fd,
                   dist,       use_gpu, comp_shell,      use_ooc,        prof,        per_bond,
                   Lblk,       Rblk,    store.ooc.get(), formpq_ctx,     formpq_pout, formpq_qout,
                   formpq_blk, g1prev,  cd_ctx,          store.ab_ctx(), g1prevBond,  tim};
+    // The memory report reads the forecast of every bond; the run's end writes the last one.
+    mem_report_set_forecast(&sctx.forecast);
+    struct ReportEnd {
+        ~ReportEnd() { mem_report_run_end(); }
+    } report_end;
 
     RunResult res;
     // The run's energies and its e_conv stop (convergence.hpp).

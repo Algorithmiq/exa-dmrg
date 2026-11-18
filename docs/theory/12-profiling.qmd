@@ -63,7 +63,8 @@ After every sweep the engine prints one block containing:
 - **`[mem-forecast]`** — per bond, the device sets the engine predicted before allocating
   them (the cre/des and A/B regions, the incoming stash, the formed $P/Q$, the Davidson
   working set) against what the ledger measured, then the predicted and measured totals per
-  phase. Sets without a prediction yet appear on the measured side only.
+  phase. Sets without a prediction yet appear on the measured side only. The same figures go to
+  a file of JSON lines with `COMPOP_MEM_REPORT=<path>`, at any profiling level.
 - **`[pqform]`** — the price of mode B: the forming time spent this sweep and the volume of
   stored $P/Q$ it avoided (chapter 5).
 - **`[bondT]`** — per-bond phase timings, printed as the sweep proceeds (so a run killed by

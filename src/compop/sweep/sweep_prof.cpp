@@ -1,5 +1,6 @@
 #include "compop/sweep/sweep_prof.hpp"
 #include "compop/backend/memory.hpp"
+#include "compop/memory/report.hpp"
 #include "compop/util/malloc_compat.hpp"
 
 #include <algorithm>
@@ -1003,6 +1004,7 @@ void sweep_vram2_report_and_reset() {
 // The ledger's device peaks per bond phase over the sweep, with the tags that made them, on rank 0;
 // then the phase peaks start over.
 void sweep_ledger_phase_report() {
+    mem_report_flush(); // the last bond's peaks, before they are cleared
     if (compop_mpi().rank == 0) {
         const std::string t = mem_ledger_phase_table(MemKind::Device);
         std::size_t at = 0;
@@ -1019,6 +1021,7 @@ void trace_bond_mark(int sweep, bool fwd, int b) {
     char text[64];
     std::snprintf(text, sizeof text, "bond %d %s %d", sweep, fwd ? "fwd" : "bwd", b);
     comm_trace_mark(text);
+    mem_report_bond(sweep, fwd, b);
 }
 
 } // namespace compop
