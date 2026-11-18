@@ -48,6 +48,7 @@
 #include "compop/store/block_pager.hpp" // out-of-core renorm-block paging
 #include "compop/store/renorm_block.hpp"
 #include "compop/store/residency.hpp"
+#include "compop/sweep/bond_step.hpp"
 #include "compop/sweep/caps.hpp"
 #include "compop/sweep/chain_store.hpp"
 #include "compop/sweep/checkpoint.hpp"
@@ -85,28 +86,6 @@ namespace {
 // Host resident-memory peak tracking lives in common/rssmark (sweep-local
 // rss_peak_mb next to the monotonic VmHWM). Shared so the matvec plan build
 // (comp_plan) can also mark the fh+plan transient.
-
-// COMPOP_COST_DUMP: append this bond's matvec GEMM work per term key (HTerm::cost_key) to
-// cost_r<rank>.tsv: sweep, direction, bond, key, flops. Keys -1 and -2 carry the rank's measured
-// matvec GEMM and kernel seconds of the bond (bsprof, profiling >= 1).
-void cost_dump_bond(int sweep, char dir, int b) {
-    if (!compop_cfg().cost_dump)
-        return;
-    static double prev[kBsPhases] = {};
-    double now[kBsPhases];
-    bsprof_snapshot(now);
-    std::vector<std::pair<int, double>> kf = gpu_comp_take_key_flops();
-    std::sort(kf.begin(), kf.end());
-    kf.push_back({-1, now[2] - prev[2]});
-    kf.push_back({-2, now[3] - prev[3]});
-    std::copy(now, now + kBsPhases, prev);
-    const std::string name = "cost_r" + std::to_string(compop_mpi().rank) + ".tsv";
-    if (FILE *f = std::fopen(name.c_str(), "a")) {
-        for (const auto &e : kf)
-            std::fprintf(f, "%d\t%c\t%d\t%d\t%.6e\n", sweep, dir, b, e.first, e.second);
-        std::fclose(f);
-    }
-}
 
 // Sector-resolved eigenvector selection. A is symmetric and block-diagonal in
 // the (N,2Sz) sectors of `qn` (a density matrix ΨΨᵀ/ΨᵀΨ, or a block
@@ -676,25 +655,6 @@ RunResult run_dmrg(const FCIDUMP &fd,
     if (start.retained())
         store.adopt_chains(*keep, start.trial(), start.trial_sys());
     const bool use_ooc = store.ooc_on();
-    const bool ab_off = store.ab_off();
-    std::vector<RenormBlock> &Lblk = store.Lblk, &Rblk = store.Rblk;
-    std::vector<BlockC> &CsysBc = store.CsysBc, &CenvBc = store.CenvBc;
-    // COMPOP_RSS_TRACE: the bond's host-memory peaks by phase (rank 0) — the
-    // sampler's attribution, so a within-phase transient shows up here with its
-    // name even when no mark point sees it.
-    const bool rss_trace = std::getenv("COMPOP_RSS_TRACE") && root;
-    auto rss_bond_peaks_line = [&](int b) {
-        if (!rss_trace)
-            return;
-        const RssPeaks pk = rss_phase_peaks_bond();
-        std::string line;
-        for (std::size_t i = 0; i < pk.size() && i < 6; ++i) {
-            char e[160];
-            std::snprintf(e, sizeof e, "%s%s %.0f", i ? " · " : "", pk[i].first.c_str(), pk[i].second);
-            line += e;
-        }
-        std::fprintf(stderr, "[rss] b=%d peaks(MB): %s\n", b, line.c_str());
-    };
     // ---- Profiling summary (profiling>=1): a per-sweep / warm-up block with
     // mem/VRAM + a timing tree, printed by sweep_prof.cpp. The wrappers close
     // over the sweep state the printer cannot see: the ooc waits, the resident
@@ -838,11 +798,9 @@ RunResult run_dmrg(const FCIDUMP &fd,
     RunResult res;
     // The run's energies and its e_conv stop (convergence.hpp).
     ConvergenceMonitor conv(opts.e_conv, opts.e_conv_min_sweeps, start.mixed_first, n_sweeps, measure != nullptr);
-    // Warm-start storage: the converged two-site wavefunction at each bond, kept
-    // per sweep DIRECTION (forward and backward visit a bond in different L/R
-    // bases) and reused as the Davidson initial guess on the next sweep
-    // (block-sparse DotBlockVec).
-    std::vector<DotBlockVec> &guessFbv = store.guessF, &guessBbv = store.guessB;
+    // Warm-start storage (store.warm): the converged two-site wavefunction at each bond, kept per
+    // sweep DIRECTION (forward and backward visit a bond in different L/R bases) and reused as the
+    // Davidson initial guess on the next sweep.
     // A fresh run starts forward; a resumed run continues the alternation of its state.
     const int dir0 = start.dir0;
     // Measurement-sweep contract (BondVisitor): the visitor runs on the run's LAST
@@ -857,58 +815,6 @@ RunResult run_dmrg(const FCIDUMP &fd,
     // A retained state's warm starts and Ψ seed the first sweep.
     if (start.retained())
         start.seed(*keep, store, K);
-    // Per-bond timing line (profiling>=2): deltas of the cumulative phase timers
-    // around one bond iteration, printed as one [bondT] row — so a
-    // walltime-killed run's partial log still shows exactly WHERE the time went,
-    // bond by bond (the per-sweep summary never prints then).
-    double bond_dw = std::numeric_limits<double>::quiet_NaN(); // this bond's decimation DW
-    double bond_e = std::numeric_limits<double>::quiet_NaN();  // this bond's solve energy
-    double sweep_dw = 0.0;                                     // max discarded weight over this sweep's decimations
-    struct BondSnap {
-        double w, b, m, d, g, p, os, ol, ms;
-    };
-    auto bond_snap = [&]() -> BondSnap {
-        return {now(),
-                tim.build,
-                tim.mv,
-                tim.decimate,
-                tim.grow,
-                tim.predict,
-                store.save_wait_s(),
-                store.load_wait_s(),
-                tim.measure};
-    };
-    auto bond_line = [&](char dir, int b, const BondSnap &a) {
-        if (!per_bond)
-            return;
-        const BondSnap z = bond_snap();
-        char dwbuf[24] = "";
-        if (!std::isnan(bond_dw))
-            std::snprintf(dwbuf, sizeof(dwbuf), " · dw %.2e", bond_dw);
-        char ebuf[32] = ""; // solve energy (incl. ecore); a state JUMP between bonds is the
-                            // wrong-root signature (frozen halves solve nothing → omitted)
-        if (!std::isnan(bond_e))
-            std::snprintf(ebuf, sizeof(ebuf), " · E %.10f", bond_e);
-        char mbuf[32] = ""; // the measurement visit, when this bond is measured
-        if (z.ms - a.ms > 0.0)
-            std::snprintf(mbuf, sizeof(mbuf), " · measure %.1f", z.ms - a.ms);
-        std::fprintf(stderr,
-                     "  [bondT] %c b=%d  wall %.1f s · build %.1f · matvec %.1f (%d its) · "
-                     "decimate %.1f · grow %.1f · predict %.1f · ooc-wait %.1f%s%s%s\n",
-                     dir,
-                     b,
-                     z.w - a.w,
-                     z.b - a.b,
-                     z.m - a.m,
-                     ops.last_iterations(),
-                     z.d - a.d,
-                     z.g - a.g,
-                     z.p - a.p,
-                     (z.os - a.os) + (z.ol - a.ol),
-                     mbuf,
-                     dwbuf,
-                     ebuf);
-    };
     // Collective-throughput report (opt-in): the reference an exchange rate is
     // read against. Once per process, before the sweeps, so a killed diagnostic
     // run still has the numbers.
@@ -928,6 +834,18 @@ RunResult run_dmrg(const FCIDUMP &fd,
                             opts.site_order,
                             root,
                             prof);
+    // The bond step of both directions (bond_step.hpp).
+    BondStepConfig step_cfg;
+    step_cfg.K = K;
+    step_cfg.max_bond = max_bond;
+    step_cfg.n_sweeps = n_sweeps;
+    step_cfg.root = root;
+    step_cfg.prof = prof;
+    step_cfg.per_bond = per_bond;
+    step_cfg.deep = deep;
+    step_cfg.debug = opts.cfg.debug;
+    step_cfg.use_gpu = use_gpu;
+    BondStep step(step_cfg, ops, store, conv, ckpt, tim, res, measure);
     for (int sweep = 0; sweep < n_sweeps; ++sweep) {
         // Per-sweep Davidson threshold: the leading dav_warm_sweeps sweeps run at
         // the looser dav_rtol_warm (opt-in; 0 = off), the rest at dav_rtol (default
@@ -958,7 +876,6 @@ RunResult run_dmrg(const FCIDUMP &fd,
         ProfSnap sw_a;
         if (prof)
             take_snap(sw_a);
-        sweep_dw = 0.0; // per-sweep max discarded weight (reported next to the energy)
         conv.begin_sweep(sweep);
         g_store_dist_peak = g_store_repl_peak = 0.0; // the block-store capacity figures
         g_store_repl_cd = g_store_repl_s = 0.0;
@@ -979,331 +896,9 @@ RunResult run_dmrg(const FCIDUMP &fd,
         // schedule exhausted) leaves every path byte-identical.
         const double noise_lam = noise.at(sweep, frozen);
         ops.begin_sweep(dav_rtol, noise_lam, sweep); // the guess jitter uses the same amplitude
-        DotBlockVec predBv;                          // White prediction for the current bond (from the previous one)
-        ops.begin_half(); // the block chain starts fresh each half (the seed block is not GPU-grown)
-        if (fwd_half) {
-            // forward (b = 0 .. K-2): solve each bond, grow the left block L[b]
-            // (b≥1).
-            for (int b = 0; b <= K - 2; ++b) {
-                bond_dw = std::numeric_limits<double>::quiet_NaN(); // set by this
-                                                                    // bond's decimation
-                trace_bond_mark(sweep, /*fwd=*/true, b);
-                rss_set_bond(b);
-                mem_ledger_end_bond();
-                ops.begin_bond();
-                mem_ledger_phase(MemPhase::Hydrate);
-                bond_e = std::numeric_limits<double>::quiet_NaN(); // set by this bond's
-                                                                   // solve
-                const BondSnap bsnap = bond_snap();
-                // OOC: reload this bond's cross-sweep warm-start from disk — skipped
-                // when the White prediction overwrites it below anyway (one disk load
-                // saved per interior bond). Frozen mode: only the half's FIRST bond may
-                // seed from the store (the retained Ψ); every later bond must receive
-                // the transported state (guarded in ops.shape_of).
-                if (predBv.empty() && (!frozen || b == 0))
-                    store.load_warm(true, b);
-                // Prefetch the NEXT bond's env block BEFORE this bond's solve — the
-                // load overlaps the FULL bond (build + Davidson + decimate + grow), not
-                // just decimate/grow/predict. This bond's own store.ensure_r(b+2) was queued
-                // at bond b-1, so FIFO keeps it first.
-                if (use_ooc && b <= K - 4)
-                    store.ooc->prefetch('R', b + 3);
-                DotBlockVec &psiBv = guessFbv[b];
-                if (!predBv.empty())
-                    psiBv = predBv; // prediction beats stale guess
-                if (ab_off) {
-                    // Hydrate the bond's A/B unless the device stash covers them: the
-                    // just-grown side (L(b-1), stashed by grow(b-1)) keeps its stubs —
-                    // every consumer (the matvec plan, the P/Q forming, the next grow's
-                    // projection) reads the resident device copies. THIS is the offload's
-                    // RAM saving: the grown side's A/B never re-enter host memory. The
-                    // other side (R, grown in the previous backward half) has no live
-                    // stash → hydrated per bond (a bounded transient, freed at freeR).
-                    RssPhase _h("hydrate");
-                    const bool covL = ops.stash_covers(b - 1);
-                    store.hydrate_ab_bond(b >= 1 ? &store.ensure_l(b - 1) : nullptr,
-                                          b - 1,
-                                          covL,
-                                          b <= K - 3 ? &store.ensure_r(b + 2) : nullptr,
-                                          b + 2,
-                                          false);
-                }
-                BondBases bases;
-                if (frozen) {
-                    ops.shape_of(b, psiBv, bases); // no solve — Ψ is the transported retained state
-                }
-                else {
-                    arrival_mark(kArrPre);
-                    ops.build(b, b >= 1 ? 1 : 0, bases);
-                    const double eb = ops.solve(b, psiBv);
-                    bond_e = eb;
-                    if (opts.cfg.debug && root)
-                        std::fprintf(stderr, "  [E] F s=%d b=%d eb=%.10f\n", sweep, b, eb);
-                    conv.bond(eb);
-                }
-                ops.release();
-                // Measuring: the R block must stay live for the visit — freeR moves into
-                // ops.measure.
-                if (!measuring && b <= K - 3)
-                    store.free_r(b + 2); // OOC: env block only needed by solve()
-                if (b >= 1) {
-                    double t0 = prof ? now() : 0;
-                    rss_phase_push("decimate");
-                    mem_ledger_phase(MemPhase::Decimate);
-                    CsysBc[b] = ops.decimate(b, /*sys=*/true, psiBv, bases, max_bond, &bond_dw, noise_lam);
-                    sweep_dw = std::max(sweep_dw, bond_dw);
-                    res.states_kept = std::max(res.states_kept, CsysBc[b].keptDim);
-                    rss_phase_pop();
-                    if (prof) {
-                        tim.decimate += now() - t0;
-                        t0 = now();
-                    }
-                    if (measuring)
-                        ops.measure(b, psiBv, &CsysBc[b], *measure);
-                    if (prof && measuring)
-                        t0 = now(); // keep the grow timer clean of the visit
-                    rss_phase_push("grow");
-                    mem_ledger_phase(MemPhase::Grow);
-                    ops.grow(b, /*sys=*/true, CsysBc[b]);
-                    if (prof) {
-                        tim.grow += now() - t0;
-                        rss_mark();
-                    }
-                    if (std::getenv("COMPOP_RSS_TRACE") && root)
-                        std::fprintf(stderr,
-                                     "[rss] b=%d grow  rss=%.0fMB psi=%.0fMB pred=%.0fMB\n",
-                                     b,
-                                     rss_vmrss_mb(),
-                                     dbv_doubles(psiBv) * 8.0 / 1048576.0,
-                                     dbv_doubles(predBv) * 8.0 / 1048576.0);
-                    if (deep && use_ooc) // leak probe (profiling=3): growing counts over bonds =
-                                         // a prefetch not ensure'd / save not freed
-                        std::fprintf(stderr,
-                                     "    [debug] ooc b=%d ready=%zu pending-saves=%zu\n",
-                                     b,
-                                     store.ooc->ready_count(),
-                                     store.ooc->pending_saves());
-                    store.save_l(b);     // OOC: persist the freshly grown system block (carried into
-                                         // bond b+1)
-                    store.free_l(b - 1); // predecessor done this sweep (on disk)
-                    rss_phase_pop();
-                }
-                else if (measuring) {
-                    ops.measure(0, psiBv, nullptr, *measure); // bond 0: no decimation — edge isometry
-                }
-                const double tp0 = prof ? now() : 0;
-                rss_phase_push("predict");
-                mem_ledger_phase(MemPhase::Predict);
-                // White wavefunction transformation: project the converged Ψ into the
-                // next bond's basis as a near-exact Davidson guess (block-sparse;
-                // harmless if wrong — Davidson reconverges). The untruncated chain
-                // edges use the identity isometry, for the OPTIMIZER too: skipping the
-                // edge bonds would leave their next solve to a STALE cross-sweep guess
-                // whose sector layout the re-grown opposite side no longer matches —
-                // match_structure then zeroes it and the edge Davidson starts from
-                // noise, converging to a stable wrong fixed point that poisons the edge
-                // decimation — invisible in the reported energy, because a too-HIGH
-                // bond energy never sets the sweep minimum, but fatal for a low-M
-                // resume (the down-projection re-optimization gets trapped in the
-                // poisoned basis).
-                if (b == K - 2)
-                    predBv = DotBlockVec(); // the half ends here
-                else {
-                    const BlockC cs = (b == 0) ? ops.edge_isometry(/*sys=*/true) : CsysBc[b];
-                    const BlockC ce = (b + 2 >= K - 1) ? ops.edge_isometry(/*sys=*/false)
-                                                       : (use_ooc ? store.load_ce(b + 2) : CenvBc[b + 2]);
-                    predBv = ops.predict(b, /*fwd=*/true, psiBv, cs, ce);
-                    if (opts.cfg.debug && root && !psiBv.empty() && (predBv.empty() || norm(predBv) < 1e-12))
-                        std::fprintf(stderr,
-                                     "  [PRED-EMPTY] F s=%d b=%d->%d  structural=%d cs.empty=%d "
-                                     "ce.empty=%d in-norm=%.3e\n",
-                                     sweep,
-                                     b,
-                                     b + 1,
-                                     predBv.empty() ? 1 : 0,
-                                     cs.empty() ? 1 : 0,
-                                     ce.empty() ? 1 : 0,
-                                     norm(psiBv));
-                }
-                if (prof)
-                    tim.predict += now() - tp0;
-                rss_phase_pop();
-                rss_bond_peaks_line(b);
-                if (b >= 1)
-                    store.save_free_cs(b); // OOC: persist CsysBc[b] (backward predict reloads
-                                           // it), free RAM
-                // Half hand-off: a following backward half STARTS at this bond with
-                // unchanged bases (bond K-2's bases were last touched at bond K-3), so
-                // the converged Ψ is its exact seed — the cross-sweep "Gb" entry is a
-                // full sweep staler and its sys-side sector layout no longer matches
-                // after this half's re-grows.
-                if (b == K - 2) {
-                    if (use_ooc)
-                        store.save_guess("Gb", K - 2, psiBv);
-                    else
-                        guessBbv[K - 2] = psiBv;
-                }
-                store.save_free_warm(true, b); // OOC: persist this bond's converged warm-start, free RAM
-                // Per-bond trim: the bond's freed transients (OOC deserialization, fap
-                // downloads, plan build) would otherwise be RETAINED by the glibc arena
-                // and stack into a host peak that dwarfs the tiny live set. Cheap (one
-                // madvise walk per bond) and returns the churn before it accumulates.
-                arrival_mark(kArrSave);
-                malloc_trim_if_supported();
-                arrival_mark(kArrTrim);
-                cost_dump_bond(sweep, 'F', b);
-                store.drop('R', b + 2);
-                if (use_gpu && per_bond)
-                    std::fprintf(stderr,
-                                 "  [mem-forecast] b=%d predicted/measured GiB: %s\n",
-                                 b,
-                                 mem_forecast_line(ops.forecast(), MemPhase::Hydrate, MemPhase::Grow).c_str());
-                bond_line('F', b, bsnap);
-            }
-            // End of the forward half. OOC: free the last system block (Lblk[K-2], a
-            // full ~M block) — a following backward half only ever loads Lblk[b-1]
-            // (index ≤ K-3) via ensureL, so it would sit resident+unused otherwise
-            // (and freeing avoids the turn's "two full L blocks at once" spike).
-            // Prefetch the next half's first read (store.ensure_l(K-3)) when one follows.
-            store.free_l(K - 2);
-            if (use_ooc && sweep + 1 < n_sweeps && K - 3 >= 0)
-                store.ooc->prefetch('L', K - 3);
-            ckpt.half_done(/*fwd=*/true, store);
-            report_disk(sweep, /*fwd=*/true);
-        }
-        else {
-            // backward (b = K-2 .. 0): solve each bond, grow the right block R[b+1]
-            // (b ≤ K-3).
-            for (int b = K - 2; b >= 0; --b) {
-                bond_dw = std::numeric_limits<double>::quiet_NaN();
-                trace_bond_mark(sweep, /*fwd=*/false, b);
-                rss_set_bond(b);
-                mem_ledger_end_bond();
-                ops.begin_bond();
-                mem_ledger_phase(MemPhase::Hydrate);
-                bond_e = std::numeric_limits<double>::quiet_NaN();
-                const BondSnap bsnap = bond_snap();
-                if (predBv.empty() && (!frozen || b == K - 2))
-                    store.load_warm(false, b); // see forward
-                // Prefetch the NEXT backward bond's sys block BEFORE this bond's solve
-                // (see forward).
-                if (use_ooc && b >= 2)
-                    store.ooc->prefetch('L', b - 2);
-                DotBlockVec &psiBv = guessBbv[b];
-                if (!predBv.empty())
-                    psiBv = predBv;
-                if (ab_off) { // mirror of the forward hydration (see there)
-                    RssPhase _h("hydrate");
-                    const bool covR = ops.stash_covers(b + 2);
-                    store.hydrate_ab_bond(b >= 1 ? &store.ensure_l(b - 1) : nullptr,
-                                          b - 1,
-                                          false,
-                                          b <= K - 3 ? &store.ensure_r(b + 2) : nullptr,
-                                          b + 2,
-                                          covR);
-                }
-                BondBases bases;
-                if (frozen) {
-                    ops.shape_of(b, psiBv, bases); // no solve — frozen transport (see the forward loop)
-                }
-                else {
-                    arrival_mark(kArrPre);
-                    ops.build(b, b <= K - 3 ? -1 : 0, bases);
-                    const double eb = ops.solve(b, psiBv);
-                    bond_e = eb;
-                    if (opts.cfg.debug && root)
-                        std::fprintf(stderr, "  [E] B s=%d b=%d eb=%.10f\n", sweep, b, eb);
-                    conv.bond(eb);
-                }
-                ops.release();
-                if (b >= 1)
-                    store.free_l(b - 1); // OOC: sys block was only needed during solve()
-                                         // (backward grow uses R)
-                if (b <= K - 3) {
-                    double t0 = prof ? now() : 0;
-                    rss_phase_push("decimate");
-                    mem_ledger_phase(MemPhase::Decimate);
-                    CenvBc[b + 1] = ops.decimate(b, /*sys=*/false, psiBv, bases, max_bond, &bond_dw, noise_lam);
-                    sweep_dw = std::max(sweep_dw, bond_dw);
-                    res.states_kept = std::max(res.states_kept, CenvBc[b + 1].keptDim);
-                    rss_phase_pop();
-                    if (prof) {
-                        tim.decimate += now() - t0;
-                        t0 = now();
-                    }
-                    rss_phase_push("grow");
-                    mem_ledger_phase(MemPhase::Grow);
-                    ops.grow(b, /*sys=*/false, CenvBc[b + 1]);
-                    if (prof) {
-                        tim.grow += now() - t0;
-                        rss_mark();
-                    }
-                    if (deep && use_ooc) // leak probe (profiling=3): growing counts over bonds =
-                                         // a prefetch not ensure'd / save not freed
-                        std::fprintf(stderr,
-                                     "    [debug] ooc b=%d ready=%zu pending-saves=%zu\n",
-                                     b,
-                                     store.ooc->ready_count(),
-                                     store.ooc->pending_saves());
-                    store.save_r(b + 1); // OOC: persist the freshly grown env block (carried
-                                         // into bond b-1)
-                    store.free_r(b + 2); // predecessor done this sweep (on disk)
-                    rss_phase_pop();
-                }
-                const double tp0 = prof ? now() : 0;
-                rss_phase_push("predict");
-                mem_ledger_phase(MemPhase::Predict);
-                // White wavefunction transformation (backward): block-sparse near-exact
-                // Davidson guess. Mirror of the forward case — identity isometries at
-                // the untruncated chain edges, for the optimizer too (see the forward
-                // loop: a skipped edge prediction leaves the edge solve to an
-                // annihilated stale guess).
-                if (b == 0)
-                    predBv = DotBlockVec(); // the half ends here
-                else {
-                    const BlockC cs = (b - 1 == 0) ? ops.edge_isometry(/*sys=*/true)
-                                                   : (use_ooc ? store.load_cs(b - 1) : CsysBc[b - 1]);
-                    const BlockC ce = (b + 1 >= K - 1) ? ops.edge_isometry(/*sys=*/false) : CenvBc[b + 1];
-                    predBv = ops.predict(b, /*fwd=*/false, psiBv, cs, ce);
-                }
-                if (prof)
-                    tim.predict += now() - tp0;
-                rss_phase_pop();
-                rss_bond_peaks_line(b);
-                if (b <= K - 3)
-                    store.save_free_ce(b + 1); // OOC: persist CenvBc[b+1] (forward predict reloads it)
-                // Half hand-off (mirror of the forward loop's, and the frozen half's Gf
-                // seed): a following forward half starts at THIS bond with unchanged
-                // bases — the converged (frozen: transported) Ψ is its exact seed; the
-                // cross-sweep "Gf" entry is a full sweep staler.
-                if (b == 0) {
-                    if (use_ooc)
-                        store.save_guess("Gf", 0, psiBv);
-                    else
-                        guessFbv[0] = psiBv;
-                }
-                store.save_free_warm(false, b); // OOC: persist this bond's converged warm-start, free RAM
-                arrival_mark(kArrSave);
-                malloc_trim_if_supported(); // per-bond trim (see the forward loop)
-                arrival_mark(kArrTrim);
-                cost_dump_bond(sweep, 'B', b);
-                store.drop('L', b - 1);
-                if (use_gpu && per_bond)
-                    std::fprintf(stderr,
-                                 "  [mem-forecast] b=%d predicted/measured GiB: %s\n",
-                                 b,
-                                 mem_forecast_line(ops.forecast(), MemPhase::Hydrate, MemPhase::Grow).c_str());
-                bond_line('B', b, bsnap);
-            }
-            // End of the backward half. Free Rblk[1] (a following forward half only
-            // loads Rblk[b+2], index ≥ 2) and prefetch the next half's first read
-            // (store.ensure_r(2)).
-            store.free_r(1);
-            if (use_ooc && sweep + 1 < n_sweeps && K - 1 >= 2)
-                store.ooc->prefetch('R', 2);
-            ckpt.half_done(/*fwd=*/false, store);
-            report_disk(sweep, /*fwd=*/false);
-        }
+        step.half(Mirror(fwd_half, K), sweep, measuring, noise_lam);
+        report_disk(sweep, fwd_half);
+        const double sweep_dw = step.sweep_dw();
         // The sweep's energy against its same-direction predecessor and the stop decision
         // (collective).
         const bool converged = conv.end_sweep(noise_lam, sweep_dw);
