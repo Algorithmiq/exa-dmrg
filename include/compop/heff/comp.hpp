@@ -59,8 +59,8 @@ struct CompH {
     // owns its key — the [vram-ledger] attribution of what the bond's matvec holds on the device.
     std::unordered_map<const double*, OpTag> op_tag;
     // Device-resident comp-ops: per host comp-op OUTPUT block (keyed by its data ptr) the
-    // forming reductions Σ w·op(src) that reproduce it from the stored ops. make_gpu_comp_plan_bs marks
-    // those plan operands FORMED and emits plan.form so GpuCompBs builds them IN d_op (no upload). Empty
+    // forming reductions Σ w·op(src) that reproduce it from the stored ops. make_device_plan marks
+    // those plan operands FORMED and emits plan.form so GpuExecutor builds them IN d_op (no upload). Empty
     // ⇒ every operator uploaded. `keep` holds the identity/parity operands of the two blocks the
     // reductions read besides the stored ops. Both are freed with the fh transient after the upload.
     std::map<const double*, std::vector<FormEntry>> comp_forms;
@@ -112,7 +112,7 @@ public:
     // coupling parity (-1)^{N_L(ket)} is NOT folded into operator copies — it is derived from
     // (hc && odd && OL) + the ket sector's particle-number parity wherever a unit is applied (CPU
     // apply, plan replay, diagonal) and rides as the per-GEMM sign on the device (see
-    // GpuCompBsPlan::G2::sgn). dist: the unit slice and, for the device Davidson, the vector slices
+    // MatvecPlan::G2::sgn). dist: the unit slice and, for the device Davidson, the vector slices
     // and completions; it must outlive this object.
     void build(CompH&& src, const Distribution& dist = dist_1d());
     // The reference matvec (Eqs. 9-13) straight from the units, block by block through maps, the
@@ -124,18 +124,18 @@ public:
     // policy, Ψ/σ/U/V packed per (sector,sector) block. The budget is decided first and its
     // residency changes applied (prepare_matvec_residency); tight: the request after an executor
     // that did not fit (rolling forming, U/V from the VRAM free now).
-    GpuCompBsPlan make_gpu_comp_plan_bs(bool tight = false) const;
+    MatvecPlan make_device_plan(bool tight = false) const;
     // The plan the host executes: the same compile under the host budget (host_plan_budget), no
     // device memory read and no residency change.
-    GpuCompBsPlan make_host_plan() const;
+    MatvecPlan make_host_plan() const;
     // The CPU replay of a plan (replay_plan_host) on a DotBlockVec.
-    DotBlockVec apply_bs_via_plan(const GpuCompBsPlan& plan, const DotBlockVec& psi) const;
+    DotBlockVec apply_bs_via_plan(const MatvecPlan& plan, const DotBlockVec& psi) const;
     // Override the GPU U/V chunk budget (doubles per buffer) and the tps build-batch size from the
     // caller (Python) instead of the COMPOP_* environment variables. <=0 keeps the env/adaptive default.
     void set_chunk_budget(long doubles) { chunk_budget_ = doubles; }
     void set_plan_batch(int n) { plan_batch_ = n; }
     // Device-resident operator context holding the sys/env block's just-grown operators
-    // (cre/des/A/B/S/H). When set, the GpuCompBs ctor REFERENCES these blocks instead of
+    // (cre/des/A/B/S/H). When set, the GpuExecutor ctor REFERENCES these blocks instead of
     // re-uploading them (op_ctx->device(host_ptr) resolves the resident device address) — the
     // renormalized operators stay on the GPU across the bond boundary. nullptr → upload all.
     void set_op_ctx(const GpuBondCtx* c) { op_ctx_ = c; }
@@ -149,8 +149,8 @@ public:
     bool host_capable() const override;
 
 protected:
-    GpuCompBsPlan compile_device(bool tight) override { return make_gpu_comp_plan_bs(tight); }
-    GpuCompBsPlan compile_host() override { return make_host_plan(); }
+    MatvecPlan compile_device(bool tight) override { return make_device_plan(tight); }
+    MatvecPlan compile_host() override { return make_host_plan(); }
     const GpuBondCtx* op_ctx() const override { return op_ctx_; }
     // The operator block data (h.sys/h.env DotOps, the term list, the units, the forming entries —
     // the tens-of-GB per-bond transient): the device holds its copies, and pack/unpack read only
@@ -160,7 +160,7 @@ protected:
 private:
     // The bond's plan budget (operand census, device memory, request; n = the packed Ψ length).
     PlanBudget plan_budget_for(bool tight, long n) const;
-    GpuCompBsPlan compile_plan(const PlanBudget& pb) const;
+    MatvecPlan compile_plan(const PlanBudget& pb) const;
 
     const Distribution* dist_ = &dist_1d(); // set by build
     std::unique_ptr<U1ChainExpander> ex_;   // this rank's units (set by build; released after the upload)

@@ -1,37 +1,24 @@
 // U1Matvec — the plans: the packed block-sparse GEMM plan (operator dedup, U/V chunking, forming
 // wiring) under the device or the host budget. The reference matvec and the CPU plan replay live
 // in comp.cpp.
-#include "compop/backend/memory.hpp"
-#include "compop/core/coupled.hpp" // dot_pair / n_dot_states — the centre-site index space
 #include "compop/heff/comp.hpp"
-#include "compop/matvec/budget.hpp"
-#include "compop/matvec/compiler.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstdio>
-#include <cstdlib>
-#include <cstring>
-#include <limits>
-#include <map>
-#include <set>
 #include <stdexcept>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
-#include <cmath>
-#include "compop/matvec/comp_internal.hpp"
-#include "compop/util/bsprof.hpp"
-#include "compop/util/cprof.hpp"   // prof_level (deep-debug prints)
-#include "compop/util/rssmark.hpp" // RSS peak marks (memory attribution of the fh+plan transient)
-
-#include "compop/backend/device.hpp"
 #include "compop/comm/mpi.hpp" // compop_mpi — the rank count of the plan request
-#include "compop/solver/davidson.hpp"
+#include "compop/matvec/budget.hpp"
+#include "compop/matvec/compiler.hpp"
+#include "compop/store/operand.hpp"
 #include "compop/store/residency.hpp"
 #include "compop/util/config.hpp" // compop_cfg — plan/chunking tuning knobs
+#include "compop/util/cprof.hpp"  // prof_level (deep-debug prints)
 
 namespace compop {
 
@@ -141,7 +128,7 @@ PlanBudget U1Matvec::plan_budget_for(bool tight, long n) const {
     return plan_budget(census, mem, n, n, req);
 }
 
-GpuCompBsPlan U1Matvec::make_gpu_comp_plan_bs(bool tight) const {
+MatvecPlan U1Matvec::make_device_plan(bool tight) const {
     if (!ex_)
         throw std::logic_error("U1Matvec: the plan of a bond that was not built");
     ex_->prepare();
@@ -150,14 +137,14 @@ GpuCompBsPlan U1Matvec::make_gpu_comp_plan_bs(bool tight) const {
     return compile_plan(pb);
 }
 
-GpuCompBsPlan U1Matvec::make_host_plan() const {
+MatvecPlan U1Matvec::make_host_plan() const {
     if (!ex_)
         throw std::logic_error("U1Matvec: the plan of a bond that was not built");
     ex_->prepare();
     return compile_plan(host_plan_budget(chunk_budget_));
 }
 
-GpuCompBsPlan U1Matvec::compile_plan(const PlanBudget& pb) const {
+MatvecPlan U1Matvec::compile_plan(const PlanBudget& pb) const {
     // The units are this rank's (build): under MPI each rank's plan (and its d_op upload/forming
     // set) covers its own units — the σ it produces is partial and the driver completes it.
     // Content dedup: the factors feeding the matvec store their blocks as separate copies, so
@@ -179,7 +166,7 @@ GpuCompBsPlan U1Matvec::compile_plan(const PlanBudget& pb) const {
     FormingSet forming;
     forming.entries = &h.comp_forms;
     CompileStats st;
-    GpuCompBsPlan p = PlanCompiler(pol, operands, forming).compile(*ex_, pb, &st);
+    MatvecPlan p = PlanCompiler(pol, operands, forming).compile(*ex_, pb, &st);
 
     if (prof_level() >= 3) // plan phase timings — deep debug only
         std::fprintf(stderr,
@@ -203,11 +190,11 @@ GpuCompBsPlan U1Matvec::compile_plan(const PlanBudget& pb) const {
                      nterm,
                      mb(static_cast<std::size_t>(ex_->total()), sizeof(U1ChainExpander::Unit)),
                      p.g1.size(),
-                     mb(p.g1.size(), sizeof(GpuCompBsPlan::G1)),
+                     mb(p.g1.size(), sizeof(MatvecPlan::G1)),
                      p.g2.size(),
-                     mb(p.g2.size(), sizeof(GpuCompBsPlan::G2)),
+                     mb(p.g2.size(), sizeof(MatvecPlan::G2)),
                      p.red.size(),
-                     mb(p.red.size(), sizeof(GpuCompBsPlan::Red)),
+                     mb(p.red.size(), sizeof(MatvecPlan::Red)),
                      st.pass_peak_bytes / 1048576.0,
                      op_b / 1048576.0,
                      p.total_U,

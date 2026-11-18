@@ -62,11 +62,11 @@ double maxdiff(const DenseMatrix& a, const DenseMatrix& b) {
 
 // The batching key of a stage entry under the storage orientations.
 using Key = std::tuple<int, int, int, int, int, int, int>;
-Key key_of(const GpuCompBsPlan::G1& e, const std::vector<char>& tr) {
+Key key_of(const MatvecPlan::G1& e, const std::vector<char>& tr) {
     const bool str = tr[static_cast<std::size_t>(e.b_op)] != 0, t = e.transB != str;
     return {e.color, t, e.rows, e.cols, e.k, str ? (t ? e.k : e.cols) : e.b_ld, e.sgn < 0};
 }
-Key key_of(const GpuCompBsPlan::G2& e, const std::vector<char>& tr) {
+Key key_of(const MatvecPlan::G2& e, const std::vector<char>& tr) {
     const bool str = tr[static_cast<std::size_t>(e.a_op)] != 0, t = e.transA != str;
     return {e.color, t, e.rows, e.cols, e.k, str ? (t ? e.rows : e.k) : e.a_ld, e.sgn < 0};
 }
@@ -107,7 +107,7 @@ bool stage_ok(const std::vector<E>& ent,
 }
 
 // The device schedule of a plan, with every other operand stored transposed.
-bool schedule_ok(const GpuCompBsPlan& plan) {
+bool schedule_ok(const MatvecPlan& plan) {
     OperandStorage st;
     st.transposed.assign(plan.ops.size(), 0);
     for (std::size_t i = 0; i < plan.ops.size(); i += 2)
@@ -117,7 +117,7 @@ bool schedule_ok(const GpuCompBsPlan& plan) {
     bool ok = s.chunks.size() == plan.chunks.size() && s.g1_order.size() == plan.g1.size()
               && s.g2_order.size() == plan.g2.size() && s.red_order.size() == plan.red.size();
     for (std::size_t c = 0; ok && c < plan.chunks.size(); ++c) {
-        const GpuCompBsPlan::Chunk& pc = plan.chunks[c];
+        const MatvecPlan::Chunk& pc = plan.chunks[c];
         const ExecChunk& ec = s.chunks[c];
         ok = ok && ec.u_used == pc.u_used && ec.v_used == pc.v_used;
         ok = ok && stage_ok(plan.g1, s.g1, s.g1_order, ec.g1_lo, ec.g1_hi, pc.g1_lo, pc.g1_hi, lanes, st.transposed);
@@ -179,11 +179,11 @@ bool colours_ok(const std::vector<E>& ent,
     return ok && seen == ehi - elo;
 }
 
-bool host_schedule_ok(const GpuCompBsPlan& plan) {
+bool host_schedule_ok(const MatvecPlan& plan) {
     const ExecSchedule s = GemmScheduler(ScheduleStrategy::HostColour).schedule(plan);
     bool ok = s.chunks.size() == plan.chunks.size();
     for (std::size_t c = 0; ok && c < plan.chunks.size(); ++c) {
-        const GpuCompBsPlan::Chunk& pc = plan.chunks[c];
+        const MatvecPlan::Chunk& pc = plan.chunks[c];
         const ExecChunk& ec = s.chunks[c];
         ok = ok && colours_ok(plan.g1, s.g1, s.g1_order, ec.g1_lo, ec.g1_hi, pc.g1_lo, pc.g1_hi, [](const auto& e) {
                  return e.u_off;
@@ -232,7 +232,7 @@ int main(int argc, char** argv) {
             const DenseMatrix ref = fb.apply_bs(psi).to_dense(4 * fb.ML, 4 * fb.MR);
             for (const long budget : {1L, 64L, 4096L, 65536L, 1L << 24}) {
                 fb.set_chunk_budget(budget);
-                const GpuCompBsPlan plan = fb.make_gpu_comp_plan_bs();
+                const MatvecPlan plan = fb.make_device_plan();
                 const double d = maxdiff(fb.apply_bs_via_plan(plan, psi).to_dense(4 * fb.ML, 4 * fb.MR), ref);
                 worst = std::max(worst, d);
                 bad_schedules += schedule_ok(plan) && host_schedule_ok(plan) ? 0 : 1;
@@ -244,7 +244,7 @@ int main(int argc, char** argv) {
                 // is the weaker one that no chunk exceeds the budget by more than the bond's largest
                 // possible single-term extent (ML·MR per stage)
                 const long single = static_cast<long>(fb.ML) * fb.MR;
-                for (const GpuCompBsPlan::Chunk& c : plan.chunks) {
+                for (const MatvecPlan::Chunk& c : plan.chunks) {
                     ++checked;
                     if (c.u_used > budget + single || c.v_used > budget + single)
                         ++over;

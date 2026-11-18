@@ -34,7 +34,7 @@ bool plan_hash_on() {
 
 } // namespace
 
-std::uint64_t plan_fingerprint(const GpuCompBsPlan& p) {
+std::uint64_t plan_fingerprint(const MatvecPlan& p) {
     Fnv f;
     f.i(p.total_psi);
     f.i(p.total_U);
@@ -57,7 +57,7 @@ std::uint64_t plan_fingerprint(const GpuCompBsPlan& p) {
         }
     }
     f.i(static_cast<long long>(p.g1.size()));
-    for (const GpuCompBsPlan::G1& e : p.g1) {
+    for (const MatvecPlan::G1& e : p.g1) {
         f.i(e.color);
         f.i(e.rows);
         f.i(e.cols);
@@ -71,7 +71,7 @@ std::uint64_t plan_fingerprint(const GpuCompBsPlan& p) {
         f.i(e.u_off);
     }
     f.i(static_cast<long long>(p.g2.size()));
-    for (const GpuCompBsPlan::G2& e : p.g2) {
+    for (const MatvecPlan::G2& e : p.g2) {
         f.i(e.color);
         f.i(e.rows);
         f.i(e.cols);
@@ -85,7 +85,7 @@ std::uint64_t plan_fingerprint(const GpuCompBsPlan& p) {
         f.i(e.b_psi);
     }
     f.i(static_cast<long long>(p.red.size()));
-    for (const GpuCompBsPlan::Red& e : p.red) {
+    for (const MatvecPlan::Red& e : p.red) {
         f.i(e.v_off);
         f.i(e.s_off);
         f.i(e.rows);
@@ -94,7 +94,7 @@ std::uint64_t plan_fingerprint(const GpuCompBsPlan& p) {
         f.i(e.from_u);
     }
     f.i(static_cast<long long>(p.chunks.size()));
-    for (const GpuCompBsPlan::Chunk& c : p.chunks) {
+    for (const MatvecPlan::Chunk& c : p.chunks) {
         for (long long x : {static_cast<long long>(c.g1_lo),
                             static_cast<long long>(c.g1_hi),
                             static_cast<long long>(c.g2_lo),
@@ -111,7 +111,7 @@ std::uint64_t plan_fingerprint(const GpuCompBsPlan& p) {
         f.i(c.win_doubles);
     }
     f.i(static_cast<long long>(p.form.size()));
-    for (const GpuCompBsPlan::Form& e : p.form) {
+    for (const MatvecPlan::Form& e : p.form) {
         f.i(e.out_op);
         f.i(e.src_op);
         f.d(e.w);
@@ -120,7 +120,7 @@ std::uint64_t plan_fingerprint(const GpuCompBsPlan& p) {
         f.i(e.cols);
     }
     f.i(static_cast<long long>(p.sform.size()));
-    for (const GpuCompBsPlan::SForm& s : p.sform) {
+    for (const MatvecPlan::SForm& s : p.sform) {
         f.i(s.rows);
         f.i(s.cols);
         f.i(static_cast<long long>(s.out_op.size()));
@@ -142,7 +142,7 @@ std::uint64_t plan_fingerprint(const GpuCompBsPlan& p) {
     for (long x : p.cwin_off)
         f.i(x);
     f.i(static_cast<long long>(p.cform.size()));
-    for (const GpuCompBsPlan::CForm& e : p.cform) {
+    for (const MatvecPlan::CForm& e : p.cform) {
         f.i(e.out_off);
         f.i(e.src_op);
         f.d(e.w);
@@ -154,7 +154,7 @@ std::uint64_t plan_fingerprint(const GpuCompBsPlan& p) {
     return f.h;
 }
 
-void plan_fingerprint_report(const GpuCompBsPlan& p, const char* sym) {
+void plan_fingerprint_report(const MatvecPlan& p, const char* sym) {
     if (!plan_hash_on())
         return;
     static int seq = 0;

@@ -1,4 +1,4 @@
-// Gate: the device-resident block-sparse executor GpuCompBs reproduces the CPU block-sparse complementary-operator
+// Gate: the device-resident block-sparse executor GpuExecutor reproduces the CPU block-sparse complementary-operator
 // matvec apply_bs (Eqs. 9-13) to FP64 roundoff (<1e-10) on real renormalized bonds, including
 // multi-chunk / multi-Δq Q (the colored beta=1 accumulation + atomicAdd reduction must be correct).
 // Skips itself cleanly when no CUDA device is present, so CPU-only / cloud-without-GPU runs stay green.
@@ -83,15 +83,15 @@ double gpu_diff(int K,
     const DotBlockVec refbs = fb.apply_bs(psi);
     const DenseMatrix ref = refbs.to_dense(4 * fb.ML, 4 * fb.MR);
 
-    // Path 1 (materialized + device-formed, the 3b-2 default): GpuCompBs forms the comp-ops in d_op; the
+    // Path 1 (materialized + device-formed, the 3b-2 default): GpuExecutor forms the comp-ops in d_op; the
     // host-materialized comp-op data is present but unused (formed blocks are not uploaded).
-    const GpuCompBsPlan plan = fb.make_gpu_comp_plan_bs();
+    const MatvecPlan plan = fb.make_device_plan();
     std::vector<double> ppsi = plan.psi.pack(psi), psig(plan.total_sig, 0.0);
-    GpuCompBs gfb(plan);
+    GpuExecutor gfb(plan);
     gfb.apply_host(ppsi.data(), psig.data());
     const double d_up = maxdiff(plan.psi.unpack(psig).to_dense(4 * fb.ML, 4 * fb.MR), ref);
 
-    // A ctx holding ALL operand blocks → GpuCompBs REFERENCES them (uploads nothing to d_op) — must
+    // A ctx holding ALL operand blocks → GpuExecutor REFERENCES them (uploads nothing to d_op) — must
     // reproduce the upload path (same device bytes). Validates the device-resident-operator path.
     GpuBondCtx ctx;
     {
@@ -105,19 +105,19 @@ double gpu_diff(int K,
         ctx.ensure_uploaded();
     }
     std::vector<double> psig2(plan.total_sig, 0.0);
-    GpuCompBs gfb_ctx(plan, &ctx);
+    GpuExecutor gfb_ctx(plan, &ctx);
     gfb_ctx.apply_host(ppsi.data(), psig2.data());
     const double d_ctx = maxdiff(plan.psi.unpack(psig2).to_dense(4 * fb.ML, 4 * fb.MR), ref);
 
     // Path 2 (STEP-3: comp_shell=true): build_comp builds the comp-op facs as ZERO SHELLS (no host bs_axpy);
-    // GpuCompBs forms their values in d_op from the recipe. Structure is identical to the materialized build,
+    // GpuExecutor forms their values in d_op from the recipe. Structure is identical to the materialized build,
     // so σ must match the materialized oracle bit-for-bit (up to FP roundoff). This is what gates the
     // build_comp-CPU / fh-RAM win: the shelled comp-op data is NEVER computed on the host.
     U1Matvec fbS;
     fbS.build(build_comp(Lb, c1, Rb, c2, ints, nel, sz, sys_normal, /*comp_shell=*/true));
-    const GpuCompBsPlan planS = fbS.make_gpu_comp_plan_bs();
+    const MatvecPlan planS = fbS.make_device_plan();
     std::vector<double> ppsiS = planS.psi.pack(psi), psigS(planS.total_sig, 0.0);
-    GpuCompBs gfbS(planS);
+    GpuExecutor gfbS(planS);
     gfbS.apply_host(ppsiS.data(), psigS.data());
     const double d_shell = maxdiff(planS.psi.unpack(psigS).to_dense(4 * fbS.ML, 4 * fbS.MR), ref);
 
@@ -163,7 +163,7 @@ int main(int argc, char** argv) {
         const double dNC = gpu_diff(K, L, b, Rb, b + 1, ints, fd.nelec, fd.ms2, 12345u + b, /*sys_normal=*/true);
         const double dCN = gpu_diff(K, L, b, Rb, b + 1, ints, fd.nelec, fd.ms2, 12345u + b, /*sys_normal=*/false);
         const double d = std::max(dNC, dCN);
-        std::printf("bond %d: Ldim %d Rdim %d  max|GpuCompBs − apply_bs| = %.3e (NC %.1e CN %.1e)\n",
+        std::printf("bond %d: Ldim %d Rdim %d  max|GpuExecutor − apply_bs| = %.3e (NC %.1e CN %.1e)\n",
                     b,
                     L.dim(),
                     Rb.dim(),

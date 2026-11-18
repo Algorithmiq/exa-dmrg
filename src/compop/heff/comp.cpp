@@ -4,19 +4,14 @@
 #include "compop/heff/comp.hpp"
 #include "compop/core/coupled.hpp" // dot_pair / n_dot_states — the centre-site index space
 
-#include <algorithm>
 #include <array>
 #include <cstdio>
-#include <cstdlib>
 #include <map>
-#include <stdexcept>
-#include <string>
 #include <vector>
 
 #include "compop/matvec/comp_internal.hpp"
 #include "compop/store/renorm_block.hpp" // compop_cd_device_mode
-#include "compop/util/bsprof.hpp"
-#include "compop/util/cprof.hpp" // prof_level — per-bond [COMPB] term-count line at profiling>=2
+#include "compop/util/cprof.hpp"         // prof_level — per-bond [COMPB] term-count line at profiling>=2
 
 namespace compop {
 
@@ -147,10 +142,10 @@ DotBlockVec U1Matvec::apply_bs(const DotBlockVec& psi) const {
     return sig;
 }
 
-// CPU replay of a GpuCompBsPlan (validates the plan == apply_bs; also the GPU executor's
+// CPU replay of a MatvecPlan (validates the plan == apply_bs; also the GPU executor's
 // reference). Packs psi, runs the stage-1/stage-2 GEMMs + ζ-reduction on raw packed buffers
 // (exactly the device kernels' arithmetic), unpacks σ.
-DotBlockVec U1Matvec::apply_bs_via_plan(const GpuCompBsPlan& plan, const DotBlockVec& psi) const {
+DotBlockVec U1Matvec::apply_bs_via_plan(const MatvecPlan& plan, const DotBlockVec& psi) const {
     return plan.psi.unpack(replay_plan_host(plan, plan.psi.pack(psi)));
 }
 

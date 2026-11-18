@@ -1,19 +1,11 @@
 #include "compop/matvec/plan_su2.hpp"
-#include "compop/backend/memory.hpp"
 
 #include <algorithm>
-#include <cmath>
 #include <cstdio>
-#include <limits>
-#include <map>
-#include <stdexcept>
-#include <tuple>
-#include <unordered_map>
+#include <memory>
+#include <utility>
 
-#include <cstdio>
 #include "compop/backend/device.hpp"
-#include "compop/backend/gpu_runtime.hpp"
-#include "compop/comm/mpi.hpp"
 #include "compop/matvec/budget.hpp"
 #include "compop/matvec/compiler.hpp"
 #include "compop/matvec/executor.hpp"
@@ -26,7 +18,7 @@ namespace compop {
 // The U/V budget (doubles per stage buffer): the caller's value, the run's chunk setting, or the
 // adaptive default carved from the free device memory after the operators, Ψ/σ and the Davidson
 // subspace reserve — with the same 32-bit offset clamp as the Abelian plan.
-long su2_uv_budget(const GpuCompBsPlan& p, long requested, bool tight) {
+long su2_uv_budget(const MatvecPlan& p, long requested, bool tight) {
     long b = requested > 0 ? requested : compop_cfg().gpu_chunk_doubles;
     std::size_t ops = 0;
     for (const OperandHandle& o : p.ops)
@@ -50,7 +42,7 @@ long su2_uv_budget(const GpuCompBsPlan& p, long requested, bool tight) {
 }
 
 SU2DevicePlan make_plan_su2(const SU2Heff& h, long uv_budget, const Distribution& dist) {
-    return make_plan_su2(h, [uv_budget](const GpuCompBsPlan& p) { return su2_uv_budget(p, uv_budget); }, dist);
+    return make_plan_su2(h, [uv_budget](const MatvecPlan& p) { return su2_uv_budget(p, uv_budget); }, dist);
 }
 
 SU2DevicePlan make_plan_su2(const SU2Heff& h, const UvBudget& uv_budget, const Distribution& dist) {
@@ -75,22 +67,22 @@ DotBlockVec SU2Matvec::diagonal() const {
     return diagonal_su2(h_);
 }
 
-GpuCompBsPlan SU2Matvec::compile_device(bool tight) {
+MatvecPlan SU2Matvec::compile_device(bool tight) {
     SU2DevicePlan d;
     {
         CProfScope _t("su2/solve/plan");
-        d = make_plan_su2(h_, [tight](const GpuCompBsPlan& p) { return su2_uv_budget(p, 0, tight); }, dist_);
+        d = make_plan_su2(h_, [tight](const MatvecPlan& p) { return su2_uv_budget(p, 0, tight); }, dist_);
     }
     if (prof_level() >= 2) { // the plan's shape: what the executor batches
         long long work = 0;
-        for (const GpuCompBsPlan::G1& g : d.plan.g1)
+        for (const MatvecPlan::G1& g : d.plan.g1)
             work += 2LL * g.rows * g.cols * g.k;
-        for (const GpuCompBsPlan::G2& g : d.plan.g2)
+        for (const MatvecPlan::G2& g : d.plan.g2)
             work += 2LL * g.rows * g.cols * g.k;
         std::size_t nshell = 0, nweight = 0;
         for (char f : d.plan.op_formed)
             nshell += f != 0;
-        for (const GpuCompBsPlan::SForm& f : d.plan.sform)
+        for (const MatvecPlan::SForm& f : d.plan.sform)
             nweight += f.W.size();
         double up_mb = 0.0; // the operand blocks the ctor uploads (the formed ones are built on the device)
         for (std::size_t i = 0; i < d.plan.ops.size(); ++i)
@@ -119,7 +111,7 @@ GpuCompBsPlan SU2Matvec::compile_device(bool tight) {
     return std::move(d.plan);
 }
 
-GpuCompBsPlan SU2Matvec::compile_host() {
+MatvecPlan SU2Matvec::compile_host() {
     CProfScope _t("su2/solve/plan");
     SU2DevicePlan d = make_plan_su2(h_, 0, dist_);
     host_ex_ = std::move(d.expander);

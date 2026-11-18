@@ -82,7 +82,7 @@ int main(int argc, char** argv) {
         R = cap_block(grow_renorm_left(R, q, ints, complement(K, q, K - 1), none), 24);
     U1Matvec fb;
     fb.build(build_comp(L, b, R, b + 1, ints, fd.nelec, fd.ms2, true, false));
-    const GpuCompBsPlan plan = fb.make_gpu_comp_plan_bs();
+    const MatvecPlan plan = fb.make_device_plan();
     const DotBlockVec diag = fb.diagonal();
     const std::vector<double> pdiag = plan.psi.pack(diag);
     std::vector<double> nanpsi(static_cast<std::size_t>(plan.total_psi), 0.0);
@@ -90,7 +90,7 @@ int main(int argc, char** argv) {
 
     // (1) audit off: the Davidson names the non-finite projection
     {
-        GpuCompBs exec(plan);
+        GpuExecutor exec(plan);
         std::vector<double> psi = nanpsi;
         const std::string m = thrown([&] {
             DavidsonOptions o;
@@ -107,7 +107,7 @@ int main(int argc, char** argv) {
     c.nan_check = 1;
     compop_cfg_set(c);
     {
-        GpuCompBs exec(plan); // clean operands: the per-bond scan passes
+        GpuExecutor exec(plan); // clean operands: the per-bond scan passes
         std::vector<double> sig(static_cast<std::size_t>(plan.total_sig), 0.0);
         const std::string m = thrown([&] { exec.apply_host(nanpsi.data(), sig.data()); });
         std::printf("  audited apply on a non-finite Ψ: \"%s\"\n", m.c_str());
@@ -115,7 +115,7 @@ int main(int argc, char** argv) {
     }
     {
         // poison one uploaded operand block: the executor's per-bond scan stops at construction
-        GpuCompBsPlan bad = plan;
+        MatvecPlan bad = plan;
         int victim = -1;
         for (std::size_t i = 0; i < bad.ops.size() && victim < 0; ++i)
             if (i >= bad.op_formed.size() || !bad.op_formed[i])
@@ -125,7 +125,7 @@ int main(int argc, char** argv) {
         std::vector<double> poisoned(vo.host, vo.host + vo.size);
         poisoned[poisoned.size() / 2] = std::numeric_limits<double>::infinity();
         vo.host = poisoned.data();
-        const std::string m = thrown([&] { GpuCompBs exec(bad); });
+        const std::string m = thrown([&] { GpuExecutor exec(bad); });
         std::printf("  executor over a non-finite operand: \"%s\"\n", m.c_str());
         CHECK(m.find("non-finite matvec operands") != std::string::npos);
     }

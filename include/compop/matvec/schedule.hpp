@@ -87,7 +87,7 @@ enum class ScheduleStrategy : signed char {
 class GemmScheduler {
 public:
     explicit GemmScheduler(ScheduleStrategy strategy, int lanes = 1) : strategy_(strategy), lanes_(lanes) {}
-    ExecSchedule schedule(const GpuCompBsPlan& plan, const OperandStorage& storage = {}) const;
+    ExecSchedule schedule(const MatvecPlan& plan, const OperandStorage& storage = {}) const;
 
 private:
     ScheduleStrategy strategy_;

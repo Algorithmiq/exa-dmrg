@@ -49,7 +49,7 @@ struct PlanBudget {
     long uv_budget = 0; // per reused U/V buffer (doubles)
     // The U/V budget from the plan's operand table and Ψ/σ sizes, read once the table is complete
     // and before the merge (empty: uv_budget).
-    std::function<long(const GpuCompBsPlan&)> uv;
+    std::function<long(const MatvecPlan&)> uv;
     bool form_resident = true;
     long window_budget = 0;      // the rolling window cap (doubles)
     std::size_t up_doubles = 0;  // distinct uploaded operand doubles
@@ -58,7 +58,7 @@ struct PlanBudget {
     bool arm_cd = false;         // the cre/des region is released before the U/V allocation
     std::size_t external = 0;    // the ledger once the A/B region, the stash and the region leave it
     // The rolling plan's partial residency budget, from the chunked plan (doubles).
-    std::function<long(const GpuCompBsPlan&)> persist;
+    std::function<long(const MatvecPlan&)> persist;
     // The [plan] lines.
     struct Report {
         bool form_line = false, armed = false, forced = false;

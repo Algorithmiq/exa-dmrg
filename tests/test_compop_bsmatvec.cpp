@@ -125,7 +125,7 @@ double bs_diff(int K,
     const DotBlockVec dvdRef = DotBlockVec::from_dense(heff_diagonal(SS, EE), fb.h.sysSecs, fb.h.envSecs, target);
     const double ddiag = maxdiff(dvd.to_dense(nr, nc), dvdRef.to_dense(nr, nc));
     // Block-sparse GPU plan replayed on the CPU == apply_bs (validates the static GEMM list).
-    const GpuCompBsPlan plan = fb.make_gpu_comp_plan_bs();
+    const MatvecPlan plan = fb.make_device_plan();
     const DotBlockVec sigp = fb.apply_bs_via_plan(plan, psi);
     const double dplan = maxdiff(sigp.to_dense(nr, nc), sig.to_dense(nr, nc));
     return std::max({dmv, drs, dre, ddiag, dplan});

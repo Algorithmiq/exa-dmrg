@@ -26,15 +26,15 @@ blocks are executed in cuBLAS's column-major convention by the standard operand 
 ($C = A B \Leftrightarrow C^{\mathsf T} = B^{\mathsf T} A^{\mathsf T}$).
 
 ::: {.callout-note title="In the code"}
-`GpuCompBs` ([`src/compop/backend/gpu/comp_bs.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/backend/gpu/comp_bs.cu))
+`GpuExecutor` ([`src/compop/backend/gpu/comp_bs.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/backend/gpu/comp_bs.cu))
 and `gpu_resident_batched_gemm`
 ([`src/compop/backend/gpu/resident_exec.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/backend/gpu/resident_exec.cu))
 with the descriptor structs `ResidentGemm` / `ResidentRed`
 ([`include/compop/algebra/resident_exec.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/algebra/resident_exec.hpp)).
-The `GpuCompBs` constructor runs in phases: operand resolution, upload, the schedule
+The `GpuExecutor` constructor runs in phases: operand resolution, upload, the schedule
 (`GemmScheduler`, [`src/compop/matvec/schedule.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/matvec/schedule.cpp)),
 device forming, the region and park policy, the buffers, and the binding of its pointer arrays
-to the schedule. `pipeline_` then issues the schedule's runs on their streams. Builds without
+to the schedule. `pipeline` then issues the schedule's runs on their streams. Builds without
 CUDA link `src/compop/backend/host/gpu_stub.cpp`, where the GPU entry points report no device and
 fail if they are reached with work. The engine then runs CPU-only.
 :::
@@ -153,7 +153,7 @@ not reproducibility breaks.
 
 | concept | function / type | file |
 |---|---|---|
-| matvec executor + pool | `GpuCompBs`, `pool_get`, `gpu_bs_release_matvec_buffers` | `src/compop/backend/gpu/comp_bs.cu` |
+| matvec executor + pool | `GpuExecutor`, `pool_get`, `gpu_bs_release_matvec_buffers` | `src/compop/backend/gpu/comp_bs.cu` |
 | resident executor + pools | `gpu_resident_batched_gemm`, `res_get`, `gpu_res_release_buffers` | `src/compop/backend/gpu/resident_exec.cu`, `src/compop/backend/gpu/pool.cu` |
 | bond context / stash | `GpuBondCtx`, `stash_advance` / `g1_reset`, `register_ops_resident` | `include/compop/store/residency.hpp`, `src/compop/sweep/driver.cpp`, `src/compop/store/renorm_block.cpp` |
 | deterministic reductions | `red_gather_kernel`, `resident_red_gather_kernel`, `keep_strided_gather_kernel` | `src/compop/backend/gpu/comp_bs.cu`, `src/compop/backend/gpu/resident_exec.cu` |

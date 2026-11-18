@@ -584,7 +584,7 @@ void gpu_resident_batched_gemm(const std::vector<OperandHandle>& ops,
 
     // Device pointer arrays (into the resident pools — many GEMMs may point at the same block: NO copy).
     const double _hp_pb = g_res_prof ? gemm_now() : 0.0;
-    // Reused across calls (grow is called sequentially, one live GpuCompBs at a time — the same
+    // Reused across calls (grow is called sequentially, one live GpuExecutor at a time — the same
     // single-threaded reuse model as the `hop` staging buffer above). Avoids re-allocating + value-
     // initializing these per call; every slot is overwritten below.
     static std::vector<const double*> hAp, hBp;

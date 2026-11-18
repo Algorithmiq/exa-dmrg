@@ -224,7 +224,7 @@ int main(int argc, char** argv) {
         }
 
         // Device forming: the shell build's forming reductions (comp_forms) reproduce the materialized
-        // complementary factors — every shell block rebuilt as Σ w·op(src) (what GpuCompBs's form
+        // complementary factors — every shell block rebuilt as Σ w·op(src) (what GpuExecutor's form
         // kernel replays on the device) against the host block, S on both sides and P/Q on the
         // complementary side for both NC and CN, and every shell diagonal against its rebuilt block.
         double dSform = 0.0;

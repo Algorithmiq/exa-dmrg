@@ -5,7 +5,7 @@ namespace compop {
 // Fine-grained wall-clock profiler for the block-sparse + GPU σ-vector pipeline. Accumulated
 // only when profiling is enabled (bsprof_set_enabled from RunOptions, else COMPOP_PROFILING);
 // consumed via bsprof_snapshot by run_dmrg's per-sweep timing summary. Splits one matvec
-// (σ = H·Ψ) into the device-resident GpuCompBs phases and the host phases, so the CPU vs GEMM
+// (σ = H·Ψ) into the device-resident GpuExecutor phases and the host phases, so the CPU vs GEMM
 // cost is visible. Phases:
 //   Pack   — host: DotBlockVec → packed Ψ (PsiLayout::pack)
 //   H2D    — upload packed Ψ to the device
@@ -15,11 +15,11 @@ namespace compop {
 //   Unpack — host: packed σ → DotBlockVec (PsiLayout::unpack)
 //   Krylov — Davidson subspace work outside the matvec (Rayleigh–Ritz, residual, preconditioner,
 //            Gram–Schmidt) — all host, single-threaded
-// The once-per-bond lazy GpuCompBs plan + executor build, split four ways:
-//   PlanEnum  — make_gpu_comp_plan_bs: enumerate the g1/g2 GEMM descriptors (host)
-//   CtorAlloc — GpuCompBs ctor: cudaMalloc the device buffers + upload operators/descriptors
-//   CtorGroup — GpuCompBs ctor: build_stage (group GEMMs by shape/color, build + upload pointer arrays)
-//   CtorForm  — GpuCompBs ctor: the device forming pass (zero + form kernel: comp-ops built IN
+// The once-per-bond lazy GpuExecutor plan + executor build, split four ways:
+//   PlanEnum  — make_device_plan: enumerate the g1/g2 GEMM descriptors (host)
+//   CtorAlloc — GpuExecutor ctor: cudaMalloc the device buffers + upload operators/descriptors
+//   CtorGroup — GpuExecutor ctor: build_stage (group GEMMs by shape/color, build + upload pointer arrays)
+//   CtorForm  — GpuExecutor ctor: the device forming pass (zero + form kernel: comp-ops built IN
 //               d_op from the stored ops). Split out of CtorAlloc so the forming cost is visible.
 enum class BsPhase { Pack = 0, H2D, Gemm, Kern, D2H, Unpack, Krylov, PlanEnum, CtorAlloc, CtorGroup, CtorForm };
 

@@ -132,7 +132,7 @@ int main(int argc, char** argv) {
                 ++empty;
             const double scale = std::max(max_abs(ref), 1e-300);
             const DotBlockVec got = shells.apply(psi);
-            const GpuCompBsPlan plan = shells.make_host_plan();
+            const MatvecPlan plan = shells.make_host_plan();
             formed += static_cast<long>(HostOperands(plan).formed_doubles());
             const double d_shell = max_diff(got, ref) / scale;
             const double d_mat = max_diff(oracle.apply(psi), ref) / scale;

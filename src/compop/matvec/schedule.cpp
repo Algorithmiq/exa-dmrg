@@ -29,7 +29,7 @@ bool flag(const std::vector<char>& v, int op) {
 }
 
 // Stage 1, C(U) = sgn · A(Ψ) · op(B = O^R): the stored operand is B.
-Key key_g1(const GpuCompBsPlan::G1& e, const OperandStorage& st) {
+Key key_g1(const MatvecPlan::G1& e, const OperandStorage& st) {
     const bool str = flag(st.transposed, e.b_op);
     const bool tB = e.transB != str;
     return {e.color, tB, e.rows, e.cols, e.k, str ? (tB ? e.k : e.cols) : e.b_ld, e.sgn < 0 ? 1 : 0};
@@ -37,7 +37,7 @@ Key key_g1(const GpuCompBsPlan::G1& e, const OperandStorage& st) {
 
 // Stage 2, C(V) = sgn · op(A = O^L) · B(U or Ψ): the stored operand is A. A Ψ-backed B has the
 // shape and ld of a U slot, so b_psi is not part of the key.
-Key key_g2(const GpuCompBsPlan& plan, const GpuCompBsPlan::G2& e, const OperandStorage& st) {
+Key key_g2(const MatvecPlan& plan, const MatvecPlan::G2& e, const OperandStorage& st) {
     if (compop_cfg().poison_foreign)
         if ((!e.transA && e.a_ld < e.k) || (e.transA && e.a_ld < e.rows)) {
             const auto fit = plan.op_fam_dbg.find(static_cast<std::size_t>(e.a_op) < plan.ops.size()
@@ -118,7 +118,7 @@ struct RedFrag {
     std::vector<int> order;
 };
 
-void reduce_runs(const GpuCompBsPlan& plan, int lo, int hi, RedFrag& f) {
+void reduce_runs(const MatvecPlan& plan, int lo, int hi, RedFrag& f) {
     std::unordered_map<int, int> gidx; // σ offset → group (first occurrence)
     std::vector<std::vector<int>> ent; // per group: the plan entries in plan order
     for (int i = lo; i < hi; ++i) {
@@ -128,7 +128,7 @@ void reduce_runs(const GpuCompBsPlan& plan, int lo, int hi, RedFrag& f) {
         ent[it->second].push_back(i);
     }
     for (const std::vector<int>& g : ent) {
-        const GpuCompBsPlan::Red& r0 = plan.red[g.front()];
+        const MatvecPlan::Red& r0 = plan.red[g.front()];
         ReduceRun run;
         run.s_off = r0.s_off;
         run.len = r0.rows * r0.cols; // all entries of a group share the σ block
@@ -141,7 +141,7 @@ void reduce_runs(const GpuCompBsPlan& plan, int lo, int hi, RedFrag& f) {
 
 } // namespace
 
-ExecSchedule GemmScheduler::schedule(const GpuCompBsPlan& plan, const OperandStorage& st) const {
+ExecSchedule GemmScheduler::schedule(const MatvecPlan& plan, const OperandStorage& st) const {
     ExecSchedule s;
     const int lanes = strategy_ == ScheduleStrategy::DeviceBatched ? std::max(1, lanes_) : 1;
     s.lanes = lanes;
@@ -153,7 +153,7 @@ ExecSchedule GemmScheduler::schedule(const GpuCompBsPlan& plan, const OperandSto
     // entries whose source streams in (the slices add those).
     long prev_out = -1;
     for (std::size_t j = 0; j < plan.form.size(); ++j) {
-        const GpuCompBsPlan::Form& f = plan.form[j];
+        const MatvecPlan::Form& f = plan.form[j];
         if (!plan.form_resident && plan.op_formed[static_cast<std::size_t>(f.out_op)] != 2)
             continue;
         if (flag(st.streamed, f.src_op))
@@ -172,10 +172,10 @@ ExecSchedule GemmScheduler::schedule(const GpuCompBsPlan& plan, const OperandSto
     }
     // The rolling forming: per chunk, one run per window block (its entries are contiguous).
     for (int c = 0; c < nck && !plan.form_resident; ++c) {
-        const GpuCompBsPlan::Chunk& ck = plan.chunks[static_cast<std::size_t>(c)];
+        const MatvecPlan::Chunk& ck = plan.chunks[static_cast<std::size_t>(c)];
         s.chunks[static_cast<std::size_t>(c)].cform_lo = static_cast<int>(s.cform.size());
         for (int j = ck.f_lo; j < ck.f_hi; ++j) {
-            const GpuCompBsPlan::CForm& f = plan.cform[static_cast<std::size_t>(j)];
+            const MatvecPlan::CForm& f = plan.cform[static_cast<std::size_t>(j)];
             if (j == ck.f_lo || plan.cform[static_cast<std::size_t>(j) - 1].out_off != f.out_off) {
                 FormRun run;
                 run.out = f.out_off;
@@ -195,7 +195,7 @@ ExecSchedule GemmScheduler::schedule(const GpuCompBsPlan& plan, const OperandSto
     std::vector<RedFrag> fr(static_cast<std::size_t>(nck));
 #pragma omp parallel for schedule(dynamic, 1)
     for (int c = 0; c < nck; ++c) {
-        const GpuCompBsPlan::Chunk& ck = plan.chunks[static_cast<std::size_t>(c)];
+        const MatvecPlan::Chunk& ck = plan.chunks[static_cast<std::size_t>(c)];
         stage_runs(
             strategy_,
             lanes,
@@ -229,7 +229,7 @@ ExecSchedule GemmScheduler::schedule(const GpuCompBsPlan& plan, const OperandSto
     };
     for (int c = 0; c < nck; ++c) {
         ExecChunk& ec = s.chunks[static_cast<std::size_t>(c)];
-        const GpuCompBsPlan::Chunk& ck = plan.chunks[static_cast<std::size_t>(c)];
+        const MatvecPlan::Chunk& ck = plan.chunks[static_cast<std::size_t>(c)];
         append(s.g1, s.g1_order, f1[static_cast<std::size_t>(c)], ec.g1_lo, ec.g1_hi);
         append(s.g2, s.g2_order, f2[static_cast<std::size_t>(c)], ec.g2_lo, ec.g2_hi);
         RedFrag& r = fr[static_cast<std::size_t>(c)];

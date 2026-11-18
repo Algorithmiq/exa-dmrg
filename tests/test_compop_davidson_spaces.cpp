@@ -65,7 +65,7 @@ struct Worst {
 };
 
 // Both spaces on one packed eigenproblem (plan, diagonal), from the same cold start.
-void compare(const char* name, const GpuCompBsPlan& plan, const DotBlockVec& diag, Worst& w) {
+void compare(const char* name, const MatvecPlan& plan, const DotBlockVec& diag, Worst& w) {
     const int n = plan.total_psi;
     if (n <= 0)
         return;
@@ -82,7 +82,7 @@ void compare(const char* name, const GpuCompBsPlan& plan, const DotBlockVec& dia
     ++w.problems;
     std::printf("  %s: n %d · host %.12f (%d it)", name, n, eh, davidson_last_iters());
     if (gpu_available()) {
-        GpuCompBs dev(plan);
+        GpuExecutor dev(plan);
         std::vector<double> xd = guess;
         const double ed = davidson(dev, *make_device_space(n, dist_1d()), dist_1d(), o, pdiag.data(), xd.data());
         double ov = 0.0, nh = 0.0, nd = 0.0;
@@ -146,7 +146,7 @@ int main(int argc, char** argv) {
                 U1Matvec mv;
                 mv.build(
                     build_comp(L, b, R, b + 1, ints, fd.nelec, fd.ms2, sys_normal, true, nullptr, dist_1d(), false));
-                const GpuCompBsPlan plan = mv.make_host_plan();
+                const MatvecPlan plan = mv.make_host_plan();
                 char name[64];
                 std::snprintf(name, sizeof name, "N2 U(1) bond %d %s", b, sys_normal ? "NC" : "CN");
                 compare(name, plan, mv.diagonal(), w);

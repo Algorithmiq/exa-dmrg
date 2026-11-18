@@ -49,7 +49,7 @@ OperandHandle stack_src(const StackForm& f, int c) {
 // The plan's operand table: one slot per distinct operand block.
 class OperandTable {
 public:
-    OperandTable(GpuCompBsPlan& p, CompilePolicy::Dedup dedup, const CompileOperands& o, const FormingSet& forming)
+    OperandTable(MatvecPlan& p, CompilePolicy::Dedup dedup, const CompileOperands& o, const FormingSet& forming)
         : p_(p),
           content_(dedup == CompilePolicy::Dedup::Content),
           o_(o),
@@ -139,7 +139,7 @@ private:
         return id;
     }
 
-    GpuCompBsPlan& p_;
+    MatvecPlan& p_;
     bool content_;
     const CompileOperands& o_;
     const FormingSet& forming_;
@@ -154,7 +154,7 @@ private:
 // The stacked forming: the rows whose output block a unit reads (the others are never formed) and
 // the sources those rows weigh, uploaded as ordinary operands. A stack runs as a GEMM or as
 // per-entry reductions (stack_runs_as_gemm).
-void wire_stacks(GpuCompBsPlan& p, const std::vector<StackForm>& stacks, OperandTable& table) {
+void wire_stacks(MatvecPlan& p, const std::vector<StackForm>& stacks, OperandTable& table) {
     p.op_formed.assign(p.ops.size(), 0);
     if (stacks.empty())
         return;
@@ -199,7 +199,7 @@ void wire_stacks(GpuCompBsPlan& p, const std::vector<StackForm>& stacks, Operand
             }
             continue;
         }
-        GpuCompBsPlan::SForm sf;
+        MatvecPlan::SForm sf;
         sf.rows = f.rows;
         sf.cols = f.cols;
         for (int op : rop) {
@@ -226,7 +226,7 @@ void wire_stacks(GpuCompBsPlan& p, const std::vector<StackForm>& stacks, Operand
 // only the forming-specific sources are appended, and the output upload becomes a device
 // reduction. A rolling plan then slices the per-chunk entries (cform) out of p.form, resolved to
 // window offsets.
-void wire_entries(GpuCompBsPlan& p,
+void wire_entries(MatvecPlan& p,
                   const std::map<const double*, std::vector<FormEntry>>& entries,
                   OperandTable& table,
                   long persist_budget_doubles) {
@@ -303,7 +303,7 @@ void wire_entries(GpuCompBsPlan& p,
         const int nck = static_cast<int>(p.chunks.size());
         long tot = 0;
         for (int c = 0; c < nck; ++c) {
-            GpuCompBsPlan::Chunk& ck = p.chunks[c];
+            MatvecPlan::Chunk& ck = p.chunks[c];
             long cnt = 0;
             for (int w = ck.w_lo; w < ck.w_hi; ++w) {
                 const auto it = frange.find(p.cwin_op[w]);
@@ -317,14 +317,14 @@ void wire_entries(GpuCompBsPlan& p,
         p.cform.resize(tot);
 #pragma omp parallel for schedule(dynamic, 1)
         for (int c = 0; c < nck; ++c) {
-            const GpuCompBsPlan::Chunk& ck = p.chunks[c];
+            const MatvecPlan::Chunk& ck = p.chunks[c];
             long o = ck.f_lo;
             for (int w = ck.w_lo; w < ck.w_hi; ++w) {
                 const auto it = frange.find(p.cwin_op[w]);
                 if (it == frange.end())
                     continue; // no contributions: the zeroed window slot is the value
                 for (int j = it->second.first; j < it->second.second; ++j) {
-                    const GpuCompBsPlan::Form& f = p.form[j];
+                    const MatvecPlan::Form& f = p.form[j];
                     p.cform[o++] = {p.cwin_off[w], f.src_op, f.w, f.transpose, f.rows, f.cols};
                 }
             }
@@ -384,8 +384,8 @@ CompilePolicy compile_policy(const SymmetryRules& rules) {
     return pol;
 }
 
-GpuCompBsPlan PlanCompiler::compile(const ChainExpander& src, const PlanBudget& pb, CompileStats* stats) const {
-    GpuCompBsPlan p;
+MatvecPlan PlanCompiler::compile(const ChainExpander& src, const PlanBudget& pb, CompileStats* stats) const {
+    MatvecPlan p;
     p.psi = src.layout();
     p.total_psi = p.total_sig = p.psi.total;
     p.form_resident = pb.form_resident;
@@ -417,12 +417,12 @@ GpuCompBsPlan PlanCompiler::compile(const ChainExpander& src, const PlanBudget& 
     std::vector<int> cw_op;
     std::vector<long> cw_off;
     auto close_chunk = [&] {
-        GpuCompBsPlan::Chunk ck{g1lo,
-                                static_cast<int>(g1cnt),
-                                g2lo,
-                                static_cast<int>(g2cnt),
-                                redlo,
-                                static_cast<int>(redcnt)};
+        MatvecPlan::Chunk ck{g1lo,
+                             static_cast<int>(g1cnt),
+                             g2lo,
+                             static_cast<int>(g2cnt),
+                             redlo,
+                             static_cast<int>(redcnt)};
         ck.u_used = uoff; // this chunk's U/V extents (the executor zeroes only these)
         ck.v_used = voff;
         ck.win_doubles = cw;
@@ -557,13 +557,13 @@ GpuCompBsPlan PlanCompiler::compile(const ChainExpander& src, const PlanBudget& 
             const long bU = baseU[k], bV = baseV[k];
             const int* gm = gflat.data() + gmoff[k];
             long w = o1[k];
-            for (GpuCompBsPlan::G1 e : tp.g1) {
+            for (MatvecPlan::G1 e : tp.g1) {
                 e.u_off += bU;
                 e.b_op = gm[e.b_op];
                 p.g1[w++] = e;
             }
             w = o2[k];
-            for (GpuCompBsPlan::G2 e : tp.g2) {
+            for (MatvecPlan::G2 e : tp.g2) {
                 if (!e.b_psi)
                     e.b_off += bU; // chunk-local U (Ψ offsets are global)
                 e.v_off += bV;
@@ -571,7 +571,7 @@ GpuCompBsPlan PlanCompiler::compile(const ChainExpander& src, const PlanBudget& 
                 p.g2[w++] = e;
             }
             w = orr[k];
-            for (GpuCompBsPlan::Red e : tp.red) {
+            for (MatvecPlan::Red e : tp.red) {
                 // the source is V, or U for an identity on the L block; σ offsets stay global
                 e.v_off += e.from_u ? bU : bV;
                 p.red[w++] = e;
@@ -582,8 +582,8 @@ GpuCompBsPlan PlanCompiler::compile(const ChainExpander& src, const PlanBudget& 
         if (dbg) {
             std::size_t b = 0;
             for (const UnitChains& tp : tps)
-                b += tp.g1.size() * sizeof(GpuCompBsPlan::G1) + tp.g2.size() * sizeof(GpuCompBsPlan::G2)
-                     + tp.red.size() * sizeof(GpuCompBsPlan::Red) + tp.ops.size() * sizeof(OperandHandle);
+                b += tp.g1.size() * sizeof(MatvecPlan::G1) + tp.g2.size() * sizeof(MatvecPlan::G2)
+                     + tp.red.size() * sizeof(MatvecPlan::Red) + tp.ops.size() * sizeof(OperandHandle);
             st.pass_peak_bytes = std::max(st.pass_peak_bytes, b);
         }
     }

@@ -13,8 +13,8 @@
 
 namespace compop {
 
-// The spin-adapted matvec as a GpuCompBsPlan — the SAME plan the Abelian block-sparse executor
-// (GpuCompBs) runs, so the device matvec and the device Davidson need no spin-adapted device
+// The spin-adapted matvec as a MatvecPlan — the SAME plan the Abelian block-sparse executor
+// (GpuExecutor) runs, so the device matvec and the device Davidson need no spin-adapted device
 // code. Every GEMM chain of apply_su2 — a term, a Ψ block (e1, e2), an effective L block
 // lk → lb and an effective R block rk → rb — becomes stage 1  U = Ψ · op(R block), stage 2
 // V = op(L block) · U and a ζ-reduction σ(o1, o2) += ζ · V.
@@ -33,23 +33,23 @@ namespace compop {
 // Ψ-backed slot); one with the identity on the L block reduces its stage-1 slot directly
 // (U-backed). A term with the identity on BOTH blocks — the centre-site-only pieces of the two
 // block Hamiltonians — uses an explicit identity operator on the L block, which the expander owns.
-// The packed vectors of the plan (GpuCompBs::apply operands) come from and go to the canonical
+// The packed vectors of the plan (GpuExecutor::apply operands) come from and go to the canonical
 // structure through plan.psi (psi_layout_su2).
 //
 // The chains come from the SU2ChainExpander and the plan from the PlanCompiler under the SU(2)
 // compile policy.
 struct SU2DevicePlan {
-    GpuCompBsPlan plan;
+    MatvecPlan plan;
     std::unique_ptr<SU2ChainExpander> expander; // holds the identity the plan's operands point into
 };
 
 // The U/V budget of a plan (doubles per stage buffer), from its operand table and Ψ/σ sizes.
-using UvBudget = std::function<long(const GpuCompBsPlan&)>;
+using UvBudget = std::function<long(const MatvecPlan&)>;
 
 // The run's U/V budget of a spin-adapted plan: requested > 0, else the chunk setting, else the
 // free device memory next to the operators, Ψ/σ and the Davidson subspace. tight: at most what the
 // VRAM free now holds next to them (the request after an executor that did not fit).
-long su2_uv_budget(const GpuCompBsPlan& p, long requested, bool tight = false);
+long su2_uv_budget(const MatvecPlan& p, long requested, bool tight = false);
 
 // Build the plan of a bond Hamiltonian. uv_budget (doubles per stage buffer) bounds the reused
 // U/V buffers by chunking the terms; the compile calls it once its operand table is known.
@@ -70,8 +70,8 @@ public:
     bool diagonal_partial() const override { return false; }
 
 protected:
-    GpuCompBsPlan compile_device(bool tight) override;
-    GpuCompBsPlan compile_host() override;
+    MatvecPlan compile_device(bool tight) override;
+    MatvecPlan compile_host() override;
     const char* build_scope() const override { return "su2/solve/upload+form"; }
 
 private:

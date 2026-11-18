@@ -101,7 +101,7 @@ struct ProfSnap {
     double wall = 0, build = 0, mv = 0, dec = 0, grow = 0, pred = 0, os = 0, ol = 0;
     double meas = 0, msh = 0; // measurement hook total / its hydration share
     double bs[11] = {0}, rg[5] = {0}, hp[7] = {0};
-    double mvf = 0, gwf = 0;       // cumulative FP64 GEMM flops: matvec (GpuCompBs) / grow (resident executor)
+    double mvf = 0, gwf = 0;       // cumulative FP64 GEMM flops: matvec (GpuExecutor) / grow (resident executor)
     double mvff[8] = {0};          // matvec flops by operand family (profiling >= 3)
     double fpq[5] = {0}, fpqf = 0; // formPQ's executor share of rg[] / gwf (grow de-pollution)
     double fpq_sd = 0;             // mode-B would-be-stored P/Q doubles (this rank; [pqform] line)

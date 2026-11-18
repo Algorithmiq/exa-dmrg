@@ -94,7 +94,7 @@ void U1ChainExpander::units(const TermList& terms, const Distribution& dist) {
     // Odd h.c. OUTPUT coupling parity: the column scale (-1)^{N_L(ket)} is constant per O^L
     // KET SECTOR, i.e. constant per stage-2 GEMM operand block — so every consumer derives it
     // from (hc && odd && OL) + the ket sector's particle-number parity, and on the device it
-    // rides as the per-GEMM sign (batched-GEMM alpha, see GpuCompBsPlan::G2::sgn). Units keep
+    // rides as the per-GEMM sign (batched-GEMM alpha, see MatvecPlan::G2::sgn). Units keep
     // pointing at the ORIGINAL operator — no parity-scaled operator copies exist anywhere.
     // Only the c1'-dot part of the parity is constant per unit, so it folds into the weight here.
     {

@@ -12,15 +12,15 @@
 
 namespace compop {
 
-// Block-sparse matvec plan for the device executor: Ψ/σ and the stage intermediates U/V are
-// BLOCK-SPARSE (packed per (sector,sector) block) instead of dense per-term M_L×M_R — VRAM is
-// ~S× smaller (the operators are block-diagonal in the SZ sectors). It is the device form of
-// U1Matvec::apply_bs: per term, stage-1 GEMMs U = op(Ψ_block)·op(O^R_block), stage-2
+// Block-sparse matvec plan for the executors (GpuExecutor, HostExecutor): Ψ/σ and the stage
+// intermediates U/V are BLOCK-SPARSE (packed per (sector,sector) block) instead of dense per-term
+// M_L×M_R — ~S× smaller (the operators are block-diagonal in the SZ sectors). It is the compiled
+// form of U1Matvec::apply_bs: per term, stage-1 GEMMs U = op(Ψ_block)·op(O^R_block), stage-2
 // V = op(O^L_block)·U, then ζ-reduction into the canonical σ blocks. Ψ/σ are packed in
 // DotBlockVec canonical order; U/V slots are assigned per (term, sector-pair). All offsets are
 // 64-bit element offsets into the packed buffers, the GEMM dimensions 32-bit. Validated on the CPU
-// (apply_bs_via_plan == apply_bs) before the device executor consumes it.
-struct GpuCompBsPlan {
+// against apply_bs (apply_bs_via_plan, the executors).
+struct MatvecPlan {
     int total_psi = 0, total_sig = 0; // packed Ψ / σ sizes (doubles)
     long total_U = 0, total_V = 0;    // the reused U / V buffer sizes (doubles)
 
@@ -149,7 +149,7 @@ struct GpuCompBsPlan {
     std::vector<CForm> cform;
     long window_doubles = 0; // window buffer size = max over chunks of win_doubles
 
-    // Free the heavy build-time descriptor arrays once the GpuCompBs ctor has uploaded them to
+    // Free the heavy build-time descriptor arrays once the GpuExecutor ctor has uploaded them to
     // the device; pack/unpack only need the layout afterwards.
     void release_build_arrays() {
         g1 = {};
@@ -164,9 +164,9 @@ struct GpuCompBsPlan {
 // A hash of everything the executor reads from a compiled plan (entries, chunks, operand sizes,
 // forming entries and stacks, colours; not the operand addresses). Two plans with the same
 // fingerprint run the same GEMMs and reductions.
-std::uint64_t plan_fingerprint(const GpuCompBsPlan& plan);
+std::uint64_t plan_fingerprint(const MatvecPlan& plan);
 // With COMPOP_PLAN_HASH set, one [planhash] line per compiled plan on stderr: rank, symmetry, a
 // per-process sequence number, the entry counts and the fingerprint.
-void plan_fingerprint_report(const GpuCompBsPlan& plan, const char* sym);
+void plan_fingerprint_report(const MatvecPlan& plan, const char* sym);
 
 } // namespace compop

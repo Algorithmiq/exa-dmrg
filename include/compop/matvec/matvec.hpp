@@ -7,7 +7,7 @@
 #include "compop/matvec/plan.hpp"
 
 // The matvec of one bond: this rank's units of the bond's term list compiled into a plan and run
-// on the device (GpuCompBs) or on the host (HostExecutor). One subclass per symmetry supplies the
+// on the device (GpuExecutor) or on the host (HostExecutor). One subclass per symmetry supplies the
 // compiles, the diagonal and what the device executor lets the host free.
 
 namespace compop {
@@ -41,11 +41,11 @@ public:
     bool device() const { return device_; }
     // The device plan, built once: the budget is decided first and its residency changes applied.
     // tight: the request after an executor that did not fit.
-    const GpuCompBsPlan& device_plan(bool tight = false);
+    const MatvecPlan& device_plan(bool tight = false);
     // The device plan and executor, then the host operand storage the executor holds copies of is
     // released. Runs no collectives; throws when the executor cannot be built.
     void build_device(bool tight = false);
-    GpuCompBs* executor() const { return exec_.get(); }
+    GpuExecutor* executor() const { return exec_.get(); }
     // Drops the device plan and executor (an executor that did not fit).
     void drop_device();
     // The host serves the bond from now on: this rank could not build its executor.
@@ -53,8 +53,8 @@ public:
 
 protected:
     Matvec() = default;
-    virtual GpuCompBsPlan compile_device(bool tight) = 0;
-    virtual GpuCompBsPlan compile_host() = 0;
+    virtual MatvecPlan compile_device(bool tight) = 0;
+    virtual MatvecPlan compile_host() = 0;
     // The resident operator context the executor references (nullptr: upload every operand).
     virtual const GpuBondCtx* op_ctx() const { return nullptr; }
     // The profile bucket of the executor build (nullptr: none).
@@ -64,8 +64,8 @@ protected:
 
 private:
     bool device_ = false, host_ = false;
-    std::unique_ptr<GpuCompBsPlan> plan_, host_plan_;
-    std::unique_ptr<GpuCompBs> exec_;
+    std::unique_ptr<MatvecPlan> plan_, host_plan_;
+    std::unique_ptr<GpuExecutor> exec_;
     std::unique_ptr<HostExecutor> host_exec_;
 };
 

@@ -142,12 +142,13 @@ typically require only a few iterations.
 ::: {.callout-note title="In the code"}
 
 [`solve_bond`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/driver.cpp)
-builds the bond's operator/term structure (`build_comp`), then runs the device-resident
-Davidson (`davidson_bs_gpu` →
-[`gpu_davidson_ground`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/backend/gpu/davidson.cu))
-with the block-sparse diagonal preconditioner (`CompBatched::diagonal_bs`). The host loop
-`davidson_ground_bs` is the CPU fallback and the bit-exact reference. Chapter 7 analyzes the
-matvec in detail — the engine's most performance-critical path.
+builds the bond's operator/term structure (`build_comp`) and its matvec (`U1Matvec`), then
+[`bond_solve`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/solver/bond_solve.cpp)
+runs the Davidson solver
+([`davidson`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/solver/davidson.cpp))
+over the device vector space, or over the host one on a CPU run or as the fallback, with the
+block-sparse diagonal preconditioner (`U1Matvec::diagonal`). Chapter 7 analyzes the matvec in
+detail — the engine's most performance-critical path.
 :::
 
 ## Step 2 — Decimate
@@ -274,7 +275,7 @@ intercept.](figures/fig-extrapolation.svg){#fig-extrap}
 |---|---|---|---|
 | superblock wavefunction | @eq-twosite | `DotBlockVec` | `include/compop/core/blockvec.hpp` |
 | warm-up | — | `Warmup`, `BlockHSeeder`, `ChainSeeder`, `lowest_h_eigvecs` | `src/compop/sweep/warmup.cpp`, `src/compop/sweep/driver.cpp` |
-| bond solve | @eq-eigen | `solve_bond`, `davidson_bs_gpu`, `davidson_ground_bs` | `src/compop/sweep/driver.cpp`, `src/compop/matvec/comp_plan.cpp`, `src/compop/solver/davidson_host.cpp` |
+| bond solve | @eq-eigen | `solve_bond`, `bond_solve`, `davidson` | `src/compop/sweep/driver.cpp`, `src/compop/solver/bond_solve.cpp`, `src/compop/solver/davidson.cpp` |
 | decimation | @eq-rho | `decimate_sys_bs`, `decimate_env_bs` → `BlockC` | `src/compop/decimate/renorm_bs.cpp` |
 | growth / renormalization | @eq-renorm | `grow_renorm_bs_gpu`, `form_project_all_*_gpu` | `src/compop/store/renorm_block.cpp`, `src/compop/renorm/grow_gpu.cpp` |
 | prediction | — | `predict_forward_bs`, `predict_backward_bs` | `src/compop/decimate/renorm_bs.cpp` |

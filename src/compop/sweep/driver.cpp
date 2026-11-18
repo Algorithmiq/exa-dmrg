@@ -712,7 +712,7 @@ double solve_bond(SweepCtx &c, int b, DotBlockVec &psiBv, std::vector<SZ> &qL, s
     // reads Lblk[b-1], stashed by grow(b-1) ⇒ g1prevBond == b-1; backward bond b
     // reads Rblk[b+2], stashed by the previous backward grow ⇒ g1prevBond ==
     // b+2). The borrow-facs make the plan's operand pointers the stored blocks'
-    // host pointers = the stash's registry keys, so GpuCompBs references the
+    // host pointers = the stash's registry keys, so GpuExecutor references the
     // resident device copies instead of uploading ~GBs of A,B per bond. A
     // non-matching stash simply yields no registry hits (harmless); formed
     // (shell) blocks never consult the ctx (is_formed guard). The stash's device
@@ -1105,7 +1105,7 @@ RunResult run_dmrg(const FCIDUMP &fd,
     const bool prof = profiling >= 1;             // timers run on every rank (cheap)
     const bool per_bond = root && profiling >= 2; // all PRINTS are rank-0-gated
     const bool deep = root && profiling >= 3;
-    // Opt-in device-resident block-sparse path (GpuCompBs matvec + GPU
+    // Opt-in device-resident block-sparse path (GpuExecutor matvec + GPU
     // renormalization). Falls back to the CPU block-sparse executor automatically
     // when no GPU is present, so the flag is safe to leave set (the CPU executor
     // is also the bit-exact verification oracle for the GPU path).

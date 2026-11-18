@@ -18,7 +18,7 @@ class GpuBondCtx; // per-bond device-resident operator context (store/residency.
 // no host values (a stub of more than one element).
 class HostOperands {
 public:
-    explicit HostOperands(const GpuCompBsPlan& plan);
+    explicit HostOperands(const MatvecPlan& plan);
     const double* operator[](int op) const { return ptr_[static_cast<std::size_t>(op)]; }
     std::size_t formed_doubles() const { return formed_.size(); }
 
@@ -30,16 +30,16 @@ private:
 // Host replay of a plan on packed buffers — the stage-1/stage-2 GEMMs and the ζ-reduction in
 // exactly the device kernels' arithmetic, chunk by chunk over the reused U/V buffers. The
 // executor's reference, and the validation of every plan builder against its matvec.
-std::vector<double> replay_plan_host(const GpuCompBsPlan& plan, const std::vector<double>& packed_psi);
+std::vector<double> replay_plan_host(const MatvecPlan& plan, const std::vector<double>& packed_psi);
 
 // The plan run on the HOST for production: BLAS GEMMs over the HostColour schedule. Per chunk and
 // stage the colours run in order and the entries of one colour in parallel (they write distinct
 // slots); a colour-0 GEMM is the first write of its slot and overwrites it. The reductions run
 // per σ block in parallel, in plan order inside a block. Built once per bond, which forms the
-// formed operands on the host (HostOperands); apply() is the bond's matvec.
+// formed operands on the host (HostOperands); apply_host is the bond's matvec.
 class HostExecutor final : public LinearOperator {
 public:
-    explicit HostExecutor(const GpuCompBsPlan& plan);
+    explicit HostExecutor(const MatvecPlan& plan);
     std::vector<double> apply(const std::vector<double>& packed_psi) const;
     int size() const override { return plan_.total_psi; }
     // psi: plan.total_psi doubles; sig: plan.total_sig doubles, overwritten.
@@ -48,27 +48,27 @@ public:
 private:
     void run(const double* psi, double* sig) const;
 
-    const GpuCompBsPlan& plan_;
+    const MatvecPlan& plan_;
     ExecSchedule sched_;
     HostOperands ops_;
 };
 
-// Block-sparse GPU executor: runs a GpuCompBsPlan on the device. The ctor uploads the operator
+// Block-sparse GPU executor: runs a MatvecPlan on the device. The ctor uploads the operator
 // blocks + builds the colored/scaled batched-GEMM pointer arrays and the identity/reduction
-// descriptor arrays once; apply() transfers only the PACKED Ψ (in) and σ (out) — VRAM is the
+// descriptor arrays once; an apply transfers only the PACKED Ψ (in) and σ (out) — VRAM is the
 // packed block-sparse U/V (~S× smaller than a flat per-term nterm×M_L×M_R layout). Parity signs
 // are carried as the per-group GEMM alpha (cublasDgemmBatched shares one alpha, so GEMMs are
 // grouped by sign too).
-class GpuCompBs final : public LinearOperator {
+class GpuExecutor final : public LinearOperator {
 public:
     // op_ctx (optional): operator blocks whose host ptr is in the ctx are REFERENCED at their
     // resident device address instead of being uploaded to d_op — comp-ops formed on the GPU are
     // never host-materialized. nullptr ⇒ upload everything. Bit-identical either way (same
     // device bytes).
-    explicit GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx = nullptr);
-    ~GpuCompBs();
-    GpuCompBs(const GpuCompBs&) = delete;
-    GpuCompBs& operator=(const GpuCompBs&) = delete;
+    explicit GpuExecutor(const MatvecPlan& plan, const GpuBondCtx* op_ctx = nullptr);
+    ~GpuExecutor();
+    GpuExecutor(const GpuExecutor&) = delete;
+    GpuExecutor& operator=(const GpuExecutor&) = delete;
 
     // The packed Ψ length (plan.total_psi == plan.total_sig for a bond matvec).
     int size() const override;
@@ -84,9 +84,9 @@ public:
     void stream_slice(const double* dev, std::size_t lo, std::size_t hi);
 
 private:
-    void pipeline_();    // the chunked stage-1/stage-2/ζ pipeline over the internal buffers
-    void audit_apply_(); // config nan_check
-    void report_nonfinite_ops_(const std::vector<int>& bad, const char* when) const; // config nan_check
+    void pipeline();    // the chunked stage-1/stage-2/ζ pipeline over the internal buffers
+    void audit_apply(); // config nan_check
+    void report_nonfinite_ops(const std::vector<int>& bad, const char* when) const; // config nan_check
     struct Impl;
     Impl* impl_;
 };
@@ -96,7 +96,7 @@ private:
 // context — the true VRAM, WSL2-reliable unlike the nvidia-smi CLI). Both in bytes.
 std::size_t gpu_bs_pool_peak_bytes();
 std::size_t gpu_bs_vram_peak_bytes();
-double gpu_comp_gemm_flops(); // cumulative 2mnk executed by GpuCompBs::apply (TFLOPS counter)
+double gpu_comp_gemm_flops(); // cumulative 2mnk executed by GpuExecutor applies (TFLOPS counter)
 // The same work split by the operand family of each GEMM (stage 1: the env operator, stage 2: the
 // sys operator; a A B S P Q H, index 7 = untagged). Profiling >= 3 only (the plan's op_tag).
 void gpu_comp_gemm_flops_by_family(double out[8]);

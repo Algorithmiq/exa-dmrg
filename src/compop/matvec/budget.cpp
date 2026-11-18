@@ -194,7 +194,7 @@ PlanBudget plan_budget(const OperandCensus& c,
     // Config::form_persist_doubles overrides; 0 disables.
     const bool tight = r.tight;
     const std::size_t clean = m.clean_free;
-    b.persist = [up_doubles, dav_reserve, ext, clean, tight](const GpuCompBsPlan& p) -> long {
+    b.persist = [up_doubles, dav_reserve, ext, clean, tight](const MatvecPlan& p) -> long {
         long persist = 0;
         const std::size_t cf = (tight ? gpu_free_vram_bytes() : clean) / sizeof(double);
         if (cf) {

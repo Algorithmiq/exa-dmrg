@@ -9,7 +9,7 @@
 #include "compop/matvec/plan.hpp"
 #include "compop/store/operand.hpp"
 
-// The plan compiler: merges the GEMM chains of a bond's units into one GpuCompBsPlan (the operand
+// The plan compiler: merges the GEMM chains of a bond's units into one MatvecPlan (the operand
 // table, the chunks over the reused U/V buffers and the forming of the formed operands), for both
 // symmetries, under a CompilePolicy. It measures nothing and has no side effects; the budget it
 // compiles under is decided before (matvec/budget.hpp).
@@ -25,9 +25,9 @@ struct SymmetryRules;
 // The GEMM chains of one unit: its stage-1 and stage-2 entries and reductions with U/V offsets
 // local to the unit, operand ids into its own operand list, and its U/V extents.
 struct UnitChains {
-    std::vector<GpuCompBsPlan::G1> g1;
-    std::vector<GpuCompBsPlan::G2> g2;
-    std::vector<GpuCompBsPlan::Red> red;
+    std::vector<MatvecPlan::G1> g1;
+    std::vector<MatvecPlan::G2> g2;
+    std::vector<MatvecPlan::Red> red;
     std::vector<OperandHandle> ops;
     long uloc = 0, vloc = 0;
     bool empty() const { return g1.empty() && g2.empty() && red.empty(); }
@@ -88,7 +88,7 @@ public:
           forming_(forming) {}
     // The plan of the expander's units under the budget: the units' chains in unit order, a chunk
     // closing where the next unit would pass the U/V budget or the rolling window budget.
-    GpuCompBsPlan compile(const ChainExpander& units, const PlanBudget& budget, CompileStats* stats = nullptr) const;
+    MatvecPlan compile(const ChainExpander& units, const PlanBudget& budget, CompileStats* stats = nullptr) const;
 
 private:
     CompilePolicy policy_;

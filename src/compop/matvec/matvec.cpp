@@ -19,12 +19,12 @@ void Matvec::set_device(bool on) {
         drop_device();
 }
 
-const GpuCompBsPlan& Matvec::device_plan(bool tight) {
+const MatvecPlan& Matvec::device_plan(bool tight) {
     if (!plan_) {
         const bool prof = bsprof_on();
         gpu_res_release_buffers(); // the previous bond's grow pool is free for this bond's matvec
         const double t0 = prof ? bsprof_now() : 0.0;
-        plan_ = std::make_unique<GpuCompBsPlan>(compile_device(tight));
+        plan_ = std::make_unique<MatvecPlan>(compile_device(tight));
         if (prof)
             bsprof_add(BsPhase::PlanEnum, bsprof_now() - t0);
     }
@@ -44,7 +44,7 @@ void Matvec::build_device(bool tight) {
         std::optional<CProfScope> sc;
         if (const char* name = build_scope())
             sc.emplace(name);
-        exec_ = std::make_unique<GpuCompBs>(*plan_, op_ctx());
+        exec_ = std::make_unique<GpuExecutor>(*plan_, op_ctx());
     }
     if (prof)
         rss_mark();
@@ -66,7 +66,7 @@ void Matvec::prepare_apply() {
         return;
     }
     if (!host_exec_) {
-        host_plan_ = std::make_unique<GpuCompBsPlan>(compile_host());
+        host_plan_ = std::make_unique<MatvecPlan>(compile_host());
         host_exec_ = std::make_unique<HostExecutor>(*host_plan_);
     }
 }

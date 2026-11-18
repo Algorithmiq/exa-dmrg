@@ -351,7 +351,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
         ctx.add(cb, cs);
     }
 
-    // PHASE 1 (parallel over operators, mirrors make_gpu_comp_plan_bs): each operator key is independent
+    // PHASE 1 (parallel over operators, mirrors make_device_plan): each operator key is independent
     // (every dedup map below is per-operator), so build each one's complete descriptor bundle LOCALLY —
     // op blocks as (ptr,size), res/out indices 0-based, stage-1 colors = occ, stage-2 colors stored as the
     // bare occurrence `o` (the chunk-global C1MAX offset is added at merge time). PHASE 2 (sequential) packs

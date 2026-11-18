@@ -75,7 +75,7 @@ double device_attempt(Matvec& mv,
         for (int attempt = 0; attempt < 2; ++attempt) {
             try {
                 mv.build_device(/*tight=*/attempt > 0);
-                const GpuCompBsPlan& p = mv.device_plan();
+                const MatvecPlan& p = mv.device_plan();
                 if (p.total_psi <= 0 || p.total_sig != p.total_psi)
                     ok = 0;
                 break;
@@ -114,7 +114,7 @@ double device_attempt(Matvec& mv,
     if (compop_cd_stream_active())
         compop_cd_stream_run(static_cast<std::size_t>(std::max(1L, compop_cfg().cd_stream_slice)),
                              [&mv](const double* dev, std::size_t lo, std::size_t hi) {
-                                 if (GpuCompBs* ex = mv.executor())
+                                 if (GpuExecutor* ex = mv.executor())
                                      ex->stream_slice(dev, lo, hi);
                              });
     if (!ok) {
@@ -126,7 +126,7 @@ double device_attempt(Matvec& mv,
         return kNaN;
     }
     try {
-        const GpuCompBsPlan& p = mv.device_plan();
+        const MatvecPlan& p = mv.device_plan();
         std::vector<double> pdiag = p.psi.pack(diag);
         std::vector<double> ppsi = p.psi.pack(psi);
         std::optional<CProfScope> sc;

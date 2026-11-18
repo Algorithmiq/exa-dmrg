@@ -262,24 +262,20 @@ std::size_t GpuBondCtx::resident_bytes() const {
     return 0;
 }
 
-struct GpuCompBs::Impl {};
-GpuCompBs::GpuCompBs(const GpuCompBsPlan&, const GpuBondCtx*) : impl_(nullptr) {
-    throw std::runtime_error("GpuCompBs: built without the GPU backend");
+GpuExecutor::GpuExecutor(const MatvecPlan&, const GpuBondCtx*) : impl_(nullptr) {
+    throw std::runtime_error("GpuExecutor: built without the GPU backend");
 }
-GpuCompBs::~GpuCompBs() = default;
-int GpuCompBs::size() const {
+GpuExecutor::~GpuExecutor() = default;
+int GpuExecutor::size() const {
     return 0;
 }
-void GpuCompBs::apply_host(const double*, double*) {
-    throw std::runtime_error("GpuCompBs: built without the GPU backend");
+void GpuExecutor::apply_host(const double*, double*) {
+    throw std::runtime_error("GpuExecutor: built without the GPU backend");
 }
-void GpuCompBs::apply_device(const double*, double*) {
-    throw std::runtime_error("GpuCompBs: built without the GPU backend");
+void GpuExecutor::apply_device(const double*, double*) {
+    throw std::runtime_error("GpuExecutor: built without the GPU backend");
 }
-void GpuCompBs::stream_slice(const double*, std::size_t, std::size_t) {}
-void GpuCompBs::pipeline_() {}
-void GpuCompBs::audit_apply_() {}
-void GpuCompBs::report_nonfinite_ops_(const std::vector<int>&, const char*) const {}
+void GpuExecutor::stream_slice(const double*, std::size_t, std::size_t) {}
 std::size_t gpu_bs_formed_peak_bytes() {
     return 0;
 }
@@ -381,15 +377,6 @@ void gpu_block_dots(const double*,
         no_gpu(__func__);
 }
 void gpu_bs_cd_release_arm() {}
-bool gpu_bs_cd_release_armed() {
-    return false;
-}
-bool gpu_bs_cd_release_take() {
-    return false;
-}
-bool gpu_bs_cd_region_referenced() {
-    return false;
-}
 void gpu_mv_kern_split(double out[4], long cnt[4]) {
     for (int i = 0; i < 4; ++i) {
         out[i] = 0.0;

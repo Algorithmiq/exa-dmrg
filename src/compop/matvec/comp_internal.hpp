@@ -1,4 +1,4 @@
-// Internals shared by the U1Matvec translation units (comp.cpp / comp_plan.cpp).
+// Internals shared by the U(1) matvec translation units (comp.cpp, expand_u1.cpp, psi_layout.cpp).
 // Not installed — private to src/compop.
 #pragma once
 
@@ -15,7 +15,7 @@ namespace compop {
 // the target sector, in (li, rj)-lexicographic order.
 // This single order defines the packed Ψ/σ layout, the apply_bs/diagonal output structure
 // and pack/unpack — every consumer MUST iterate identically so vectors in the same target
-// sector align block-by-block (Davidson dot/axpy align by index). fn(cc, li, rj).
+// sector align block-by-block. fn(cc, li, rj).
 template <class Fn>
 inline void for_each_canonical_block(const SZ& target,
                                      const std::vector<SecRange>& Ls,
