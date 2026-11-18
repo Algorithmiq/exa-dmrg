@@ -48,11 +48,10 @@ estimate). The sweeps refine it variationally. The seed dimension is the `warmup
 parameter — a smaller seed is often faster overall.
 
 ::: {.callout-note title="In the code"}
-The warm-up loop at the top of
-[`run_dmrg`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/driver.cpp)
-(`src/compop/sweep/driver.cpp`): `build_env_dotblocks(..., only_h=true)` builds the grown block
-Hamiltonian, `lowest_h_eigvecs` picks the seed basis, `grow_renorm_left_bs` projects the
-operator set into it.
+`Warmup` with the cold seeder `BlockHSeeder`
+([`src/compop/sweep/warmup.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/warmup.cpp)):
+`build_env_dotblocks(..., only_h=true)` builds the grown block Hamiltonian, `lowest_h_eigvecs`
+picks the seed basis, `grow_renorm_left_bs` projects the operator set into it.
 :::
 
 ### Starting the chain from an existing MPS
@@ -274,14 +273,14 @@ intercept.](figures/fig-extrapolation.svg){#fig-extrap}
 | step | equation | function | file |
 |---|---|---|---|
 | superblock wavefunction | @eq-twosite | `DotBlockVec` | `include/compop/core/blockvec.hpp` |
-| warm-up | — | warm-up loop in `run_dmrg`, `lowest_h_eigvecs` | `src/compop/sweep/driver.cpp` |
+| warm-up | — | `Warmup`, `BlockHSeeder`, `ChainSeeder`, `lowest_h_eigvecs` | `src/compop/sweep/warmup.cpp`, `src/compop/sweep/driver.cpp` |
 | bond solve | @eq-eigen | `solve_bond`, `davidson_bs_gpu`, `davidson_ground_bs` | `src/compop/sweep/driver.cpp`, `src/compop/matvec/comp_plan.cpp`, `src/compop/solver/davidson_host.cpp` |
 | decimation | @eq-rho | `decimate_sys_bs`, `decimate_env_bs` → `BlockC` | `src/compop/decimate/renorm_bs.cpp` |
 | growth / renormalization | @eq-renorm | `grow_renorm_bs_gpu`, `form_project_all_*_gpu` | `src/compop/store/renorm_block.cpp`, `src/compop/renorm/grow_gpu.cpp` |
 | prediction | — | `predict_forward_bs`, `predict_backward_bs` | `src/compop/decimate/renorm_bs.cpp` |
-| sweep driver, `e_conv` | — | `run_dmrg` | `src/compop/sweep/driver.cpp` |
+| sweep driver, `e_conv` | — | `run_dmrg`, `RunResult`, `StartState`, `ConvergenceMonitor` | `src/compop/sweep/driver.cpp`, `src/compop/sweep/start_state.cpp`, `src/compop/sweep/convergence.cpp` |
 | extrapolation ladder | @eq-extrapolation | `Session::project` | `src/compop/api/session.cpp` |
-| MPS trial / restart on a new $H$ | — | `Session::restart`, the trial-start branch of the warm-up | `src/compop/api/session.cpp`, `src/compop/sweep/driver.cpp` |
+| MPS trial / restart on a new $H$ | — | `Session::restart`, `StartState`, `ChainSeeder` | `src/compop/api/session.cpp`, `src/compop/sweep/start_state.cpp`, `src/compop/sweep/warmup.cpp` |
 | Taking an externally built chain | Li [-@li2021] eqs. 5–13 | `Session::export_isometries` / `trial_mps`, `gpu_dmrg.state.ci.dets_to_mps` | `src/compop/api/session.cpp`, `python/gpu_dmrg/state/ci.py` |
 
 ## References {.unnumbered}
