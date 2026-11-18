@@ -53,7 +53,8 @@ int main() {
             set.insert(make_operand_id(cre, i, j));
     set.insert(make_operand_id(des, 2, 5));
     CHECK(set.size() == 401);
-    CHECK(set.count(x) == 1 && set.count(make_operand_id(des, 2, 5)) == 1 && set.count(make_operand_id(des, 5, 2)) == 0);
+    CHECK(set.count(x) == 1 && set.count(make_operand_id(des, 2, 5)) == 1
+          && set.count(make_operand_id(des, 5, 2)) == 0);
     CHECK(OperandIdHash{}(x) != OperandIdHash{}(y));
 
     // --- range checks ---------------------------------------------------------

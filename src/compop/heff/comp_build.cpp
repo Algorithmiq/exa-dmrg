@@ -117,7 +117,10 @@ void tag_operands(CompH& h, const RenormBlock& Lb, const RenormBlock& Rb, const 
             const signed char og = side == 0 ? OpTag::StoredL : OpTag::StoredR;
             for (std::size_t a = 0; a < B.cre.size(); ++a)
                 for (int sp = 0; sp < static_cast<int>(B.cre[a].size()); ++sp)
-                    put(B.cre[a][static_cast<std::size_t>(sp)], og, fam_code(Fam::Cre), dist.s_key_owner(B.e.orbs[a], sp));
+                    put(B.cre[a][static_cast<std::size_t>(sp)],
+                        og,
+                        fam_code(Fam::Cre),
+                        dist.s_key_owner(B.e.orbs[a], sp));
             for (const auto& kv : B.A.m)
                 put(kv.second, og, fam_code(Fam::A), pair_own(kv.first));
             for (const auto& kv : B.B.m)

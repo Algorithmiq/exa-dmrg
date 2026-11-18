@@ -82,8 +82,7 @@ SideOp materialize(const SideView& vw) {
     if (src->shell()) {
         if (vw.pair)
             for (int x = 0; x < src->nblocks(); ++x)
-                if (src->brows(x) > 0 && src->bcols(x) > 0
-                    && !compop_ab_lookup(operand_handle(*src, x)))
+                if (src->brows(x) > 0 && src->bcols(x) > 0 && !compop_ab_lookup(operand_handle(*src, x)))
                     throw std::runtime_error(kStubMsg);
         r.own = vw.pair ? compop_ab_fetch_host(*src) : compop_cd_fetch_host(*src);
         r.fetched = r.own.elems();

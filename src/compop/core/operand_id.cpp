@@ -93,8 +93,9 @@ OperandId make_operand_id(const OpId& op, int bra, int ket) {
 
 std::size_t OperandIdHash::operator()(const OperandId& x) const noexcept {
     std::uint64_t h = x.op.blk.gen;
-    h = mix(h, (static_cast<std::uint64_t>(static_cast<std::uint16_t>(x.op.blk.site)) << 16)
-                   | (static_cast<std::uint64_t>(static_cast<unsigned char>(x.op.blk.side)) << 8) | x.op.blk.chain);
+    h = mix(h,
+            (static_cast<std::uint64_t>(static_cast<std::uint16_t>(x.op.blk.site)) << 16)
+                | (static_cast<std::uint64_t>(static_cast<unsigned char>(x.op.blk.side)) << 8) | x.op.blk.chain);
     h = mix(h, (static_cast<std::uint64_t>(x.op.fam) << 8) | x.op.view);
     for (int k = 0; k < 4; ++k)
         h = mix(h, static_cast<std::uint16_t>(x.op.key[k]));

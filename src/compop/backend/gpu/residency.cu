@@ -25,7 +25,6 @@ namespace compop {
 
 using namespace detail;
 
-
 namespace {
 // COMPOP_RESID_CHECK: every lookup resolves by pointer and by id and the two are compared. 1 aborts
 // on a mismatch, 2 only counts it. The counts are reported at exit, one line per rank.
@@ -67,24 +66,25 @@ struct ResidCheck {
                           shadow[s].load());
             g += buf;
         }
-        std::fprintf(stderr,
-                     "[resid-check] rank %d lookups %ld agree %ld anon %ld anon-named %ld mismatch %ld id-only-live %ld "
-                     "slices %ld slice-id %ld add-diff %ld flat %ld comps-stacks %ld/%ld-reordered "
-                     "site(purged/purged-pending/purged-anon/ghost/ghost-pending/shadow):%s\n",
-                     rank,
-                     lookups.load(),
-                     agree.load(),
-                     anon.load(),
-                     anon_named.load(),
-                     mismatch.load(),
-                     id_only_live.load(),
-                     slices.load(),
-                     slice_id.load(),
-                     add_diff.load(),
-                     flat.load(),
-                     stacks.load(),
-                     stacks_reordered.load(),
-                     g.c_str());
+        std::fprintf(
+            stderr,
+            "[resid-check] rank %d lookups %ld agree %ld anon %ld anon-named %ld mismatch %ld id-only-live %ld "
+            "slices %ld slice-id %ld add-diff %ld flat %ld comps-stacks %ld/%ld-reordered "
+            "site(purged/purged-pending/purged-anon/ghost/ghost-pending/shadow):%s\n",
+            rank,
+            lookups.load(),
+            agree.load(),
+            anon.load(),
+            anon_named.load(),
+            mismatch.load(),
+            id_only_live.load(),
+            slices.load(),
+            slice_id.load(),
+            add_diff.load(),
+            flat.load(),
+            stacks.load(),
+            stacks_reordered.load(),
+            g.c_str());
     }
 };
 ResidCheck& rcheck() {
@@ -127,7 +127,10 @@ void compop_resid_check_flat(const OperandHandle& h, long ptr_slot, long id_slot
     if (ptr_slot < 0) {
         ++rc.id_only_live;
         if (rc.note())
-            std::fprintf(stderr, "[resid-check] rank %d id-only-live %s in the streamed layout\n", rc.rank, to_string(h.id).c_str());
+            std::fprintf(stderr,
+                         "[resid-check] rank %d id-only-live %s in the streamed layout\n",
+                         rc.rank,
+                         to_string(h.id).c_str());
         return;
     }
     ++rc.mismatch;
@@ -461,7 +464,8 @@ struct GpuBondCtx::Impl {
     // Resident in the parent chain or, with no parent, in a process-wide region.
     bool resident_elsewhere(const OperandHandle& h) const {
         const bool idkey = by_id(h);
-        const bool a = static_cast<bool>(walk([&](const Impl* c, bool, Hit& x) { return c != this && own_key(c, h, idkey, x); }));
+        const bool a =
+            static_cast<bool>(walk([&](const Impl* c, bool, Hit& x) { return c != this && own_key(c, h, idkey, x); }));
         if (rcheck().mode && h.id.named()) {
             const bool other = static_cast<bool>(walk([&](const Impl* c, bool, Hit& x) {
                 return c != this && (idkey ? own_ptr(c, h.host, x) : own_id(c, h.id, x));
@@ -510,7 +514,7 @@ struct GpuBondCtx::Impl {
             if (has_own(b))
                 continue;
             if (resident_elsewhere(b))
-                continue; // resident in the predecessor or a region → reference, no upload
+                continue;        // resident in the predecessor or a region → reference, no upload
             off[b.host] = total; // replaces the key of a block that died at this address
             tr_keys.erase(b.host);
             name(b.host, b.id, total, false);
@@ -667,7 +671,10 @@ struct GpuBondCtx::Impl {
         if (!p) {
             ++rc.id_only_live;
             if (rc.note())
-                std::fprintf(stderr, "[resid-check] rank %d id-only-live %s in a region\n", rc.rank, to_string(h.id).c_str());
+                std::fprintf(stderr,
+                             "[resid-check] rank %d id-only-live %s in a region\n",
+                             rc.rank,
+                             to_string(h.id).c_str());
             return;
         }
         ++rc.mismatch;

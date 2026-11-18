@@ -47,8 +47,8 @@ public:
     // and whether that slot holds it TRANSPOSED (register_resident).
     const double* device(const OperandHandle& h, bool* transposed = nullptr) const;
     bool has(const OperandHandle& h) const; // resident here or in the parent chain (no finalize/upload)
-    double* resident_base() const;      // raw device buffer (alloc_resident target; keep_dev for the executor)
-    std::size_t resident_bytes() const; // allocated device stash size (VRAM accounting; 0 without CUDA)
+    double* resident_base() const;          // raw device buffer (alloc_resident target; keep_dev for the executor)
+    std::size_t resident_bytes() const;     // allocated device stash size (VRAM accounting; 0 without CUDA)
 
     // Device-RESIDENT stash mode (no host concat/H2D): instead of uploading host blocks, the ctx
     // owns a device buffer that a producer fills IN PLACE (e.g. the grow's fap executor D2D-accumulates the
@@ -62,7 +62,10 @@ public:
     // invariant), which removes half of that per-bond ~4·K·M² region — the largest device
     // allocation that does NOT shrink with the rank count. Consumers resolve stored operators
     // through one point per executor and XOR their per-operand transpose flag there.
-    void register_resident(const double* host, const OperandId& id, std::size_t offset_doubles, bool transposed = false);
+    void register_resident(const double* host,
+                           const OperandId& id,
+                           std::size_t offset_doubles,
+                           bool transposed = false);
     void register_resident(const double* host, std::size_t offset_doubles, bool transposed = false); // anonymous
 
     // Cross-bond chaining: chain a PARENT ctx = the predecessor block's resident stash. add()

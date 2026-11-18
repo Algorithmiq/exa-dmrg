@@ -102,7 +102,8 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
     std::vector<char> structOnly(nop, 0);
     if (distribute && compop_mpi().size > 1)
         for (int i = 0; i < nop; ++i)
-            if (keyList[i][0] == recipe_code(Fam::Cre) && compop_s_term_owner(keyList[i][1], keyList[i][2]) != compop_mpi().rank)
+            if (keyList[i][0] == recipe_code(Fam::Cre)
+                && compop_s_term_owner(keyList[i][1], keyList[i][2]) != compop_mpi().rank)
                 structOnly[i] = 1;
 
     // Res-pool cap (formed facs + P1 + M) — the actual d_res device allocation. Chunks close when
@@ -186,7 +187,8 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
         long off = 0;
         for (std::size_t q = 0; q < shk.size(); ++q) {
             const bool isH = shk[q].key[0] == recipe_code(Fam::H);
-            if (shs.empty() || isH || shk[shs.back().k0].key[0] == recipe_code(Fam::H) || shs.back().len + shk[q].len > budget) {
+            if (shs.empty() || isH || shk[shs.back().k0].key[0] == recipe_code(Fam::H)
+                || shs.back().len + shk[q].len > budget) {
                 ShSlab sl;
                 sl.k0 = static_cast<int>(q);
                 sl.off0 = off;
@@ -213,7 +215,8 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
     long sh_stage_total = 0;
     for (std::size_t q = 0; q < shk.size(); ++q) {
         const ShKey& k = shk[q];
-        const bool owned = k.key[0] == recipe_code(Fam::H) || compop_s_term_owner(k.key[1], k.key[2]) == compop_mpi().rank;
+        const bool owned =
+            k.key[0] == recipe_code(Fam::H) || compop_s_term_owner(k.key[1], k.key[2]) == compop_mpi().rank;
         if (!owned || k.len == 0)
             continue;
         sh_stage_off[q] = sh_stage_total;
@@ -259,7 +262,8 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
         for (std::size_t q = 0; q < shk.size(); ++q) {
             const ShKey& k = shk[q];
             const long o0 = sh_stage_off[q];
-            const bool owned = k.key[0] == recipe_code(Fam::H) || compop_s_term_owner(k.key[1], k.key[2]) == compop_mpi().rank;
+            const bool owned =
+                k.key[0] == recipe_code(Fam::H) || compop_s_term_owner(k.key[1], k.key[2]) == compop_mpi().rank;
             BlockSparseOp bs;
             if (owned) {
                 for (const auto& b : k.blocks) {

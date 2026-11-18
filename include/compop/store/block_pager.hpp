@@ -74,7 +74,7 @@ private:
     std::string dir_;
     std::string root_dir_; // rank 0's directory once the truncation matrices are shared, else empty
     bool root_writer_ = true;
-    mutable std::mutex ids_mu_;                        // the asynchronous front-end saves on its own thread
+    mutable std::mutex ids_mu_;                           // the asynchronous front-end saves on its own thread
     mutable std::map<std::pair<char, int>, BlockId> ids_; // the identity of each saved block
     std::string path(char side, int idx) const;
     std::string path(const std::string& tag, int idx) const;

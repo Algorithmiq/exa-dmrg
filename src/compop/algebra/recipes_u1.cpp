@@ -77,7 +77,8 @@ void comp_S_recipe_env(const RenormBlock& X,
     DotIndex didx(dots);
     auto dotid = [&](const DenseMatrix& D) { return didx.id(D); };
     auto rec = [&](int i, int s, const BlockSparseOp& src, const DenseMatrix& D, double w, bool tr) {
-        recipe.push_back({{i, s, 0, 0}, dotid(D), &src, w, tr, false, false, recipe_code(Fam::S)}); // env: parity in dot
+        recipe.push_back(
+            {{i, s, 0, 0}, dotid(D), &src, w, tr, false, false, recipe_code(Fam::S)}); // env: parity in dot
     };
     for (int ii = 0; ii < ne; ++ii)
         for (int s = 0; s < 2; ++s) {

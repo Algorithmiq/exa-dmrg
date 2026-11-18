@@ -677,8 +677,8 @@ static std::vector<BlockSparseOp> wastack_gpu(const std::vector<const BlockSpars
                 if (!transpose_src) { // gather the contiguous source-row slice [r0,r1) (r0=0 ⇒ block's own ptr)
                     const OperandId sid = operand_id(sop, pr.cb[pc.c0 + r][1]);
                     if (stub) {
-                        g.res_src = op.add_ptr(
-                            sblk.data().data(), static_cast<int>(static_cast<long>(rows) * cols), true, sid);
+                        g.res_src =
+                            op.add_ptr(sblk.data().data(), static_cast<int>(static_cast<long>(rows) * cols), true, sid);
                         g.src_off = static_cast<long>(pc.r0) * cols;
                     }
                     else {
@@ -1047,6 +1047,14 @@ OpStore<std::array<int, 4>> form_comp_P_gpu(const RenormBlock& X,
                 ops.push_back(&o);
         dist.sum_ops_host(ops);
     }
+    // The store key and the id of output k of group (s, t).
+    auto shell_key = [&](const auto& C, auto k, int s, int t) {
+        return std::array<int, 4>{externals[C.outs[k][0]], externals[C.outs[k][1]], s, t};
+    };
+    auto shell_id = [&](Fam f, const auto& C, auto k, int s, int t) {
+        const std::array<int, 4> key = shell_key(C, k, s, t);
+        return make_op_id(X.id, f, kViewPlain, key[0], key[1], key[2], key[3]);
+    };
     for (int s = 0; s < 2; ++s)
         for (int t = 0; t < 2; ++t) {
             STC& C = stc[s * 2 + t];
@@ -1060,14 +1068,25 @@ OpStore<std::array<int, 4>> form_comp_P_gpu(const RenormBlock& X,
             const OpSymSet dq = op_sym(OpKind::P, s, t);
             if (mpi) // owned outputs only, into the compact region
                 for (int k = C.lo; k < C.hi; ++k)
-                    P.m.emplace(std::array<int, 4>{externals[C.outs[k][0]], externals[C.outs[k][1]], s, t},
-                                make_diag_shell(make_op_id(X.id, Fam::P, kViewPlain, externals[C.outs[k][0]], externals[C.outs[k][1]], s, t),
-                                                X.secs, dq, C.coff, k - C.lo, out_ctx, /*download_diag=*/false));
+                    P.m.emplace(shell_key(C, k, s, t),
+                                make_diag_shell(shell_id(Fam::P, C, k, s, t),
+                                                X.secs,
+                                                dq,
+                                                C.coff,
+                                                k - C.lo,
+                                                out_ctx,
+                                                /*download_diag=*/false));
             else // np=1: all outputs, group-local offsets shifted by the group base
                 for (std::size_t k = 0; k < C.outs.size(); ++k)
-                    P.m.emplace(std::array<int, 4>{externals[C.outs[k][0]], externals[C.outs[k][1]], s, t},
-                                make_diag_shell(make_op_id(X.id, Fam::P, kViewPlain, externals[C.outs[k][0]], externals[C.outs[k][1]], s, t),
-                                                X.secs, dq, C.off, k, out_ctx, /*download_diag=*/false, C.base));
+                    P.m.emplace(shell_key(C, k, s, t),
+                                make_diag_shell(shell_id(Fam::P, C, k, s, t),
+                                                X.secs,
+                                                dq,
+                                                C.off,
+                                                k,
+                                                out_ctx,
+                                                /*download_diag=*/false,
+                                                C.base));
         }
     // Multi-rank: EMPTY entries for the non-owned pairs — only owned outputs stay resident,
     // so foreign pairs are absent; the matvec build looks the operators up by canonical key. The
@@ -1295,6 +1314,14 @@ OpStore<std::array<int, 4>> form_comp_Q_gpu(const RenormBlock& X,
                 ops.push_back(&o);
         dist.sum_ops_host(ops);
     }
+    // The store key and the id of output k of group (s, t).
+    auto shell_key = [&](const auto& C, auto k, int s, int t) {
+        return std::array<int, 4>{externals[C.outs[k][0]], externals[C.outs[k][1]], s, t};
+    };
+    auto shell_id = [&](Fam f, const auto& C, auto k, int s, int t) {
+        const std::array<int, 4> key = shell_key(C, k, s, t);
+        return make_op_id(X.id, f, kViewPlain, key[0], key[1], key[2], key[3]);
+    };
     for (int s = 0; s < 2; ++s)
         for (int t = 0; t < 2; ++t) {
             STC& C = stc[s * 2 + t];
@@ -1308,14 +1335,25 @@ OpStore<std::array<int, 4>> form_comp_Q_gpu(const RenormBlock& X,
             const OpSymSet dq = op_sym(OpKind::Q, s, t);
             if (mpi) // owned outputs only, compact region
                 for (int k = C.lo; k < C.hi; ++k)
-                    Q.m.emplace(std::array<int, 4>{externals[C.outs[k][0]], externals[C.outs[k][1]], s, t},
-                                make_diag_shell(make_op_id(X.id, Fam::Q, kViewPlain, externals[C.outs[k][0]], externals[C.outs[k][1]], s, t),
-                                                X.secs, dq, C.coff, k - C.lo, out_ctx, /*download_diag=*/true));
+                    Q.m.emplace(shell_key(C, k, s, t),
+                                make_diag_shell(shell_id(Fam::Q, C, k, s, t),
+                                                X.secs,
+                                                dq,
+                                                C.coff,
+                                                k - C.lo,
+                                                out_ctx,
+                                                /*download_diag=*/true));
             else
                 for (std::size_t k = 0; k < C.outs.size(); ++k)
-                    Q.m.emplace(std::array<int, 4>{externals[C.outs[k][0]], externals[C.outs[k][1]], s, t},
-                                make_diag_shell(make_op_id(X.id, Fam::Q, kViewPlain, externals[C.outs[k][0]], externals[C.outs[k][1]], s, t),
-                                                X.secs, dq, C.off, k, out_ctx, /*download_diag=*/true, C.base));
+                    Q.m.emplace(shell_key(C, k, s, t),
+                                make_diag_shell(shell_id(Fam::Q, C, k, s, t),
+                                                X.secs,
+                                                dq,
+                                                C.off,
+                                                k,
+                                                out_ctx,
+                                                /*download_diag=*/true,
+                                                C.base));
         }
     // Multi-rank: EMPTY entries for the non-owned pairs (see form_comp_P_gpu).
     if (dist.distributed())

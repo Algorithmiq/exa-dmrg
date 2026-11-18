@@ -121,8 +121,9 @@ int main(int argc, char** argv) {
             for (auto& kv : S.A.m) {
                 BlockSparseOp full = std::move(kv.second);
                 kv.second = bs_stub_of(full, StubWhy::Offloaded);
-                spill.emplace_back(std::array<int, 5>{recipe_code(Fam::A), kv.first[0], kv.first[1], kv.first[2], kv.first[3]},
-                                   std::move(full));
+                spill.emplace_back(
+                    std::array<int, 5>{recipe_code(Fam::A), kv.first[0], kv.first[1], kv.first[2], kv.first[3]},
+                    std::move(full));
             }
             S.ab_stub = true;
             CHECK(sealed(S));

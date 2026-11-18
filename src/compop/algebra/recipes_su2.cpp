@@ -125,7 +125,16 @@ void comp_normal_recipe_su2(const RenormBlock& X,
     // --- a†: block orbitals extended by the identity on the dot; the dot's own a†_p with the
     //         parity of the first factor when it is second (sys: a†_p is second → PX on the block).
     for (int i : Sorb)
-        rec(recipe_code(Fam::Cre), {i, 0, 0, 0}, bx.cre(loc(X, i), 0), 1, sysSide ? sd.I : sd.P, 0, 1.0, false, false, false);
+        rec(recipe_code(Fam::Cre),
+            {i, 0, 0, 0},
+            bx.cre(loc(X, i), 0),
+            1,
+            sysSide ? sd.I : sd.P,
+            0,
+            1.0,
+            false,
+            false,
+            false);
     if (sysSide)
         rec(recipe_code(Fam::Cre), {p, 0, 0, 0}, bx.PX, 0, sd.cre, 1, 1.0, false, false, false);
     else
@@ -150,14 +159,41 @@ void comp_normal_recipe_su2(const RenormBlock& X,
                 if (!ip && !jp) {
                     // both in X: lift by the identity on the dot
                     if (wantA)
-                        rec(recipe_code(Fam::A), {gi, gj, k, 0}, X.A.m.at({gi, gj, k, 0}), k, sd.I, 0, 1.0, false, false, false);
-                    rec(recipe_code(Fam::B), {gi, gj, k, 0}, X.B.m.at({gi, gj, k, 0}), k, sd.I, 0, 1.0, false, false, false);
+                        rec(recipe_code(Fam::A),
+                            {gi, gj, k, 0},
+                            X.A.m.at({gi, gj, k, 0}),
+                            k,
+                            sd.I,
+                            0,
+                            1.0,
+                            false,
+                            false,
+                            false);
+                    rec(recipe_code(Fam::B),
+                        {gi, gj, k, 0},
+                        X.B.m.at({gi, gj, k, 0}),
+                        k,
+                        sd.I,
+                        0,
+                        1.0,
+                        false,
+                        false,
+                        false);
                 }
                 else if (ip && jp) {
                     // both the dot: the site's own pair operators on the identity of X
                     if (k == 0)
                         rec(recipe_code(Fam::A), {gi, gj, 0, 0}, bx.IX, 0, sd.a0, 0, 1.0, false, false, false);
-                    rec(recipe_code(Fam::B), {gi, gj, k, 0}, bx.IX, 0, k == 0 ? sd.b0 : sd.b2, k, 1.0, false, false, false);
+                    rec(recipe_code(Fam::B),
+                        {gi, gj, k, 0},
+                        bx.IX,
+                        0,
+                        k == 0 ? sd.b0 : sd.b2,
+                        k,
+                        1.0,
+                        false,
+                        false,
+                        false);
                 }
                 else if (sysSide) {
                     // block first. jp: A_{i p} = [a†_i ⊗ a†_p]^k (operator order == spatial), the odd
@@ -165,8 +201,26 @@ void comp_normal_recipe_su2(const RenormBlock& X,
                     // diag_mul_right(cre, PX) → parKet). B_{i p} = [a†_i ⊗ ~a_p]^k likewise.
                     // ip (gi = p < gj impossible on the sys side, p is the largest orbital).
                     if (wantA)
-                        rec(recipe_code(Fam::A), {gi, gj, k, 0}, bx.cre(loc(X, gi), 0), 1, sd.cre, 1, 1.0, false, false, true);
-                    rec(recipe_code(Fam::B), {gi, gj, k, 0}, bx.cre(loc(X, gi), 0), 1, sd.des, 1, 1.0, false, false, true);
+                        rec(recipe_code(Fam::A),
+                            {gi, gj, k, 0},
+                            bx.cre(loc(X, gi), 0),
+                            1,
+                            sd.cre,
+                            1,
+                            1.0,
+                            false,
+                            false,
+                            true);
+                    rec(recipe_code(Fam::B),
+                        {gi, gj, k, 0},
+                        bx.cre(loc(X, gi), 0),
+                        1,
+                        sd.des,
+                        1,
+                        1.0,
+                        false,
+                        false,
+                        true);
                 }
                 else {
                     // env, dot first (ip: gi = p < gj). A_{p j} = [a†_p ⊗ a†_j]^k: the block a†_j is
@@ -183,7 +237,16 @@ void comp_normal_recipe_su2(const RenormBlock& X,
                             false,
                             false,
                             false);
-                    rec(recipe_code(Fam::B), {gi, gj, k, 0}, bx.des(loc(X, gj), 0), 1, matmul(sd.cre, sd.P), 1, 1.0, false, false, false);
+                    rec(recipe_code(Fam::B),
+                        {gi, gj, k, 0},
+                        bx.des(loc(X, gj), 0),
+                        1,
+                        matmul(sd.cre, sd.P),
+                        1,
+                        1.0,
+                        false,
+                        false,
+                        false);
                 }
                 (void)ph;
             }
@@ -531,7 +594,16 @@ void comp_PQ_recipe_su2(const RenormBlock& X,
                     own_P(key, i, j, k); // X's own
                     const std::map<int, DenseMatrix> Pp = comp_P_su2(dp, ints, i, j, k);
                     if (!Pp.empty())
-                        rec(recipe_code(Fam::P), key, bx.IX, 0, false, dense_dot(su2_reduce(basis1, Pp, k, -2)), k, false, 1.0, false);
+                        rec(recipe_code(Fam::P),
+                            key,
+                            bx.IX,
+                            0,
+                            false,
+                            dense_dot(su2_reduce(basis1, Pp, k, -2)),
+                            k,
+                            false,
+                            1.0,
+                            false);
                     for (int l : Sorb) { // ~a_l(X) ⊗ ~a_p, two integral patterns
                         const double vB = ints.v(i, p, j, l), vC = ints.v(i, l, j, p);
                         const double w = W.pB[ki] * vB + W.pC[ki] * vC;
@@ -543,7 +615,16 @@ void comp_PQ_recipe_su2(const RenormBlock& X,
                 own_Q(key, i, j, k); // X's own
                 const std::map<int, DenseMatrix> Qp = comp_Q_su2(dp, ints, i, j, k);
                 if (!Qp.empty())
-                    rec(recipe_code(Fam::Q), key, bx.IX, 0, false, dense_dot(su2_reduce(basis1, Qp, k, 0)), k, false, 1.0, false);
+                    rec(recipe_code(Fam::Q),
+                        key,
+                        bx.IX,
+                        0,
+                        false,
+                        dense_dot(su2_reduce(basis1, Qp, k, 0)),
+                        k,
+                        false,
+                        1.0,
+                        false);
                 for (int l : Sorb) {
                     // ~a_l(X) ⊗ a†_p : exchange (il|pj) and, at rank 0, Coulomb (ij|pl)
                     double w = W.qB[ki] * ints.v(i, l, p, j);

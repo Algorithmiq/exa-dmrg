@@ -779,12 +779,14 @@ void each_op_id(Block& X, F&& f) {
         for (int s = 0; s < 2; ++s) {
             f(static_cast<Op&>(X.cre[a][static_cast<std::size_t>(s)]), make_op_id(X.id, Fam::Cre, kViewPlain, orb, s));
             if (a < X.des.size())
-                f(static_cast<Op&>(X.des[a][static_cast<std::size_t>(s)]), make_op_id(X.id, Fam::Cre, kViewAdj, orb, s));
+                f(static_cast<Op&>(X.des[a][static_cast<std::size_t>(s)]),
+                  make_op_id(X.id, Fam::Cre, kViewAdj, orb, s));
         }
     }
     auto pairs = [&](auto& st, Fam fam) {
         for (auto& kv : st.m)
-            f(static_cast<Op&>(kv.second), make_op_id(X.id, fam, kViewPlain, kv.first[0], kv.first[1], kv.first[2], kv.first[3]));
+            f(static_cast<Op&>(kv.second),
+              make_op_id(X.id, fam, kViewPlain, kv.first[0], kv.first[1], kv.first[2], kv.first[3]));
     };
     pairs(X.A, Fam::A);
     pairs(X.B, Fam::B);
@@ -930,9 +932,9 @@ struct CdStream {
     bool active = false; // the layout is kept and the bond's matvec streams it
     bool served = false; // the stream ran for this bond: the grow reads the need region
     CdLayout lay;
-    std::unordered_map<const double*, std::size_t> slot_of; // key → index into lay.reg
+    std::unordered_map<const double*, std::size_t> slot_of;               // key → index into lay.reg
     std::unordered_map<OperandId, std::size_t, OperandIdHash> slot_of_id; // the same by id
-    std::vector<std::size_t> need;                          // indices into lay.reg (cre and des keys)
+    std::vector<std::size_t> need;                                        // indices into lay.reg (cre and des keys)
 };
 CdStream g_cds;
 

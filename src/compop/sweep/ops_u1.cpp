@@ -462,7 +462,11 @@ void U1Ops::build(int b, int grow_dir, BondShape& s) {
         for (const RenormBlock* X : {&Lb, &Rb}) {
             std::string first;
             if (const int bad = verify_ids(*X, &first))
-                std::fprintf(stderr, "[ids] bond %d: %d operators off their identity, first %s\n", b, bad, first.c_str());
+                std::fprintf(stderr,
+                             "[ids] bond %d: %d operators off their identity, first %s\n",
+                             b,
+                             bad,
+                             first.c_str());
         }
     arrival_mark(ctx_, kArrStart);
     const double tb0 = prof_ ? steady_now() : 0; // start build timing AFTER the OOC loads

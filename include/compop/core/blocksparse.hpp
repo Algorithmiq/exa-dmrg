@@ -82,7 +82,7 @@ struct BlockSparseOp {
     // matrix (formed blocks skip the upload; the diagonal is read by the matvec diagonal only). Written by
     // the matvec's recipe reducers and by bs_to_stub / bs_stub_of.
     std::vector<int> vrows, vcols;
-    OpIdTag id;                   // the operator this is (anonymous unless stamped)
+    OpIdTag id;                  // the operator this is (anonymous unless stamped)
     StubWhy why = StubWhy::None; // set with the stub or shell form
 
     int nblocks() const { return static_cast<int>(blk.size()); }
