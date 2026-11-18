@@ -86,8 +86,8 @@ The string of @eq-jw never exists as a stored operator. Because $\hat P$ is sect
 it is applied as a set of per-block sign flips (`bs_diag_mul_left` / `bs_diag_mul_right`,
 or a sign folded into a GEMM weight — chapter 6 gives the block-scaling rules). Against the
 sign-error risk the engine (a) normal-orders every operator string once, at a single site
-([`rdm_eval`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/measure/rdm.cpp) in
-`src/compop/measure/rdm.cpp` illustrates the pattern most clearly), and (b) gates every operator
+([`rdm_eval`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/measure/element.cpp) in
+`src/compop/measure/element.cpp` illustrates the pattern most clearly), and (b) gates every operator
 family element-wise against exact diagonalization in the test suite.
 :::
 

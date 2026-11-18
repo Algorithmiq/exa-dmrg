@@ -74,9 +74,12 @@ which is a roundoff-level guard in sweep mode.
 ::: {.callout-note title="In the code"}
 The frozen transport lives in the sweep driver
 ([`src/compop/sweep/driver.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/driver.cpp)):
-a run with a `MeasureHook` skips `solve_bond` (`frozen_qn` supplies the superblock sector
-lists), crosses the untruncated chain edges with identity isometries, and fires the hook
-once per bond after the decimation, with both blocks live. Under the A/B offload a stubbed
+a run with a `BondVisitor` skips `solve_bond` (`frozen_qn` supplies the superblock sector
+lists), crosses the untruncated chain edges with identity isometries, and hands every bond to
+the visitor once after the decimation, with both blocks live. The visitor passes a
+`BondContext` to each `Observable` (`needs()`, `enumerate()`, `finish()`;
+[`include/compop/measure/observable.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/measure/observable.hpp)),
+and `Needs::env_pairs` decides whether the environment block's pairs are read back. Under the A/B offload a stubbed
 block is read where the solve reads it: the environment block's pairs in the A/B device
 window, the system block's in the grow stash. A block that neither holds is hydrated on the
 host first (`meas_ab_device`, `COMPOP_MEAS_AB_DEVICE`). `Session::measurement_sweep`
@@ -121,13 +124,13 @@ same spatial orbitals. For spin-unrestricted (UHF) orbital sets the value is not
 physical $\langle \hat S^2 \rangle$ — the RDM-based route below is.
 
 ::: {.callout-note title="In the code"}
-`MeasureSweep` in
-[`src/compop/measure/measure.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/measure/measure.cpp):
-`bond()` contracts, per bond, the centre-site terms, the dot-pair term, and the
+`SpinEntropy` in
+[`src/compop/measure/spin_entropy.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/measure/spin_entropy.cpp):
+`enumerate()` contracts, per bond, the centre-site terms, the dot-pair term, and the
 $(L, \text{dot})$ pair terms of @eq-s2, using @eq-spin-from-b via `fetch_B`. `finish()`
 performs the MPI allreduce, fills the entropy arrays, and logs
 $\langle \hat S^2 \rangle$ together with the implied $S$ from
-$S(S{+}1) = \langle \hat S^2 \rangle$. Results are cached in the `Measurements` struct and
+$S(S{+}1) = \langle \hat S^2 \rangle$. Its `Measurements` result is cached by the session and
 served by `measure_s2()`, `orbital_entropy()`, `spin_orbital_entropy()`. The 4×4 spin
 matrices are derived from `make_site_operators()` (chapter 4) — one source of truth for all
 sign conventions.
@@ -186,12 +189,16 @@ summed with one allreduce before the mirrors, so every rank finishes with the id
 RDMs at serial-level peak memory and $\sim 1/n_p$ of the work.
 
 ::: {.callout-note title="In the code"}
-[`RdmPass`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/measure/rdm.cpp)
-(`src/compop/measure/rdm.cpp`): `bond()` enumerates the elements assigned to the bond (OpenMP over
-elements) and calls `rdm_eval`, which performs the factorization, normal ordering and sign
-bookkeeping and hands the four factor views to the shared contractor `bond_sandwich`. Side
+[`Rdm12`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/measure/rdm12.cpp)
+(`src/compop/measure/rdm12.cpp`): `enumerate()` collects the elements assigned to the bond,
+factorizes them (`factor_element`: normal ordering and sign bookkeeping) and evaluates them in
+groups that share a side operator (OpenMP over groups, or batched on the device); `rdm_eval`
+with the shared contractor `bond_sandwich` is the per-element reference
+([`src/compop/measure/element.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/measure/element.cpp)). Side
 factors are resolved to single stored operators by `resolve_side` (`fetch_A` / `fetch_B` +
-transpose for the double-annihilation case). `finish()` allreduces, mirrors, and repackages
+transpose for the double-annihilation case,
+[`src/compop/measure/operator_source.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/measure/operator_source.cpp)).
+Every element goes into an `ElementSink`; the `DenseSink` allreduces, mirrors, and repackages
 into `dm1a/dm1b/dm2aa/dm2ab/dm2bb`. Every element is gated against pyscf FCI in the test
 suite. The Python entry points are `make_rdm1()` / `make_rdm2()`, cached by `ensure_rdm()`.
 :::
@@ -243,7 +250,7 @@ entropies $S_2$ — the von-Neumann entropy of the reduced density matrix of the
 `Session::mutual_information(spin_orbital=...)`
 ([`src/compop/api/session.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/api/session.cpp)).
 The spatial mode runs
-[`SpatialMiPass`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/measure/rdm.cpp): its
+[`PairEntropy`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/measure/pair_entropy.cpp): its
 auxiliary operators grow with the sweep (fresh transitions of the newly passed orbital,
 existing ones projected through `BlockC`), each pair matrix is completed to the symmetric
 pair RDM and diagonalized per pair. The aux recursion grows the left side, so the pass runs
@@ -268,10 +275,11 @@ $(E, \varepsilon)$ pair.
 | object | equation | function / type | file |
 |---|---|---|---|
 | retained state | — | `SessionState`, keep-hook in `run_dmrg` | `include/compop/api/session.hpp`, `src/compop/sweep/driver.cpp` |
-| measurement sweep | @eq-walk-norm | `measurement_sweep`, `frozen_qn` hook | `src/compop/api/session.cpp`, `src/compop/sweep/driver.cpp` |
-| $\langle \hat S^2\rangle$ (same basis) + entropies | @eq-s2, @eq-spin-from-b | `MeasureSweep`, `Measurements` | `src/compop/measure/measure.cpp` |
-| RDMs | @eq-rdm-def, @eq-rdm-bond | `RdmPass`, `rdm_eval`, `resolve_side`, `bond_sandwich` | `src/compop/measure/rdm.cpp` |
+| measurement sweep | @eq-walk-norm | `measurement_sweep`, `frozen_qn`, `BondVisitor`, `Observable` | `src/compop/api/session.cpp`, `src/compop/sweep/driver.cpp`, `include/compop/measure/observable.hpp` |
+| $\langle \hat S^2\rangle$ (same basis) + entropies | @eq-s2, @eq-spin-from-b | `SpinEntropy`, `Measurements` | `src/compop/measure/spin_entropy.cpp` |
+| RDMs | @eq-rdm-def, @eq-rdm-bond | `Rdm12`, `DenseSink`, `rdm_eval`, `resolve_side`, `bond_sandwich` | `src/compop/measure/rdm12.cpp`, `src/compop/measure/sink.cpp`, `src/compop/measure/element.cpp`, `src/compop/measure/operator_source.cpp` |
+| SU(2) measurements | — | `abelian_view`, `uncouple_block`, `uncouple_psi` | `src/compop/measure/abelian_view.cpp`, `src/compop/state/uncouple_su2.cpp` |
 | physical $\langle \hat S^2\rangle$ (UHF) | — | `measure_s2_ovlp` | `src/compop/api/session.cpp` |
-| mutual information | @eq-mi | `mutual_information`, `SpatialMiPass` | `src/compop/api/session.cpp`, `src/compop/measure/rdm.cpp` |
+| mutual information | @eq-mi | `mutual_information`, `PairEntropy` | `src/compop/api/session.cpp`, `src/compop/measure/pair_entropy.cpp` |
 | extrapolation rung | — | `Session::project` | `src/compop/api/session.cpp` |
 | Python surface | — | `Dmrg` bindings | `src/compop/api/bindings.cpp` |
