@@ -1,4 +1,4 @@
-#include "compop/matvec/gpu_comp.hpp"
+#include "compop/matvec/executor.hpp"
 
 #include "compop/backend/device.hpp"
 #include "compop/backend/gpu/util.hpp"

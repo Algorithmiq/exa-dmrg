@@ -25,7 +25,7 @@
 #include "compop/comm/mpi.hpp"        // compop_mpi_gpu_aware / compop_nccl_skip_reason
 #include "compop/core/fcidump.hpp"
 #include "compop/core/reorder.hpp"
-#include "compop/matvec/gpu_comp.hpp" // gpu_bs_{vram,pool}_peak_bytes()
+#include "compop/matvec/executor.hpp" // gpu_bs_{vram,pool}_peak_bytes()
 #include "compop/measure/measure.hpp" // compop_measurements — run-end observables
 #include "compop/sweep/driver.hpp"
 #include "compop/util/version.hpp"

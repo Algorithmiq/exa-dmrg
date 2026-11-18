@@ -15,7 +15,7 @@
 #include "compop/core/fcidump.hpp"
 #include "compop/core/matrix.hpp"
 #include "compop/heff/comp.hpp"
-#include "compop/matvec/gpu_comp.hpp"
+#include "compop/matvec/executor.hpp"
 #include "compop/store/renorm_block.hpp"
 #include "compop/store/residency.hpp"
 

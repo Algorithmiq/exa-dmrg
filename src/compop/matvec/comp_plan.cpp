@@ -28,6 +28,7 @@
 
 #include "compop/backend/device.hpp"
 #include "compop/comm/mpi.hpp" // collective device-path vote (davidson_bs_gpu)
+#include "compop/solver/davidson.hpp"
 #include "compop/store/residency.hpp"
 #include "compop/util/config.hpp" // compop_cfg — plan/chunking tuning knobs
 

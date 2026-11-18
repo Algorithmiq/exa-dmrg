@@ -17,6 +17,7 @@
 #include "compop/core/linalg.hpp"
 #include "compop/core/symmetry.hpp"
 #include "compop/heff/matvec_su2.hpp"
+#include "compop/matvec/executor.hpp"
 #include "compop/matvec/plan_su2.hpp"
 #include "compop/renorm/grow_su2.hpp"
 #include "compop/util/config.hpp"

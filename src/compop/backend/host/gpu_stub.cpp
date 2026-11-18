@@ -4,7 +4,8 @@
 #include "compop/backend/transfer.hpp"
 #include "compop/comm/device_coll.hpp"
 #include "compop/comm/mpi.hpp"
-#include "compop/matvec/gpu_comp.hpp"
+#include "compop/matvec/executor.hpp"
+#include "compop/solver/davidson.hpp"
 #include "compop/state/gpu_overlap.hpp"
 #include "compop/store/residency.hpp"
 

@@ -15,9 +15,11 @@
 #include "compop/core/linalg.hpp"
 #include "compop/core/symmetry.hpp"
 #include "compop/heff/matvec_su2.hpp"
-#include "compop/matvec/gpu_comp.hpp" // gpu_bs_*_peak_bytes — the device peaks of the summary
+#include "compop/matvec/executor.hpp" // gpu_bs_*_peak_bytes — the device peaks of the summary
 #include "compop/matvec/plan_su2.hpp"
 #include "compop/renorm/grow_su2.hpp"
+#include "compop/solver/davidson.hpp"
+#include "compop/solver/davidson_host.hpp"
 #include "compop/state/uncouple_su2.hpp"
 #include "compop/store/block_pager.hpp"
 #include "compop/sweep/solver_internal.hpp"

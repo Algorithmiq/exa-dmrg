@@ -275,7 +275,7 @@ intercept.](figures/fig-extrapolation.svg){#fig-extrap}
 |---|---|---|---|
 | superblock wavefunction | @eq-twosite | `DotBlockVec` | `include/compop/core/blockvec.hpp` |
 | warm-up | — | warm-up loop in `run_dmrg`, `lowest_h_eigvecs` | `src/compop/sweep/driver.cpp` |
-| bond solve | @eq-eigen | `solve_bond`, `davidson_bs_gpu`, `davidson_ground_bs` | `src/compop/sweep/driver.cpp`, `src/compop/heff/comp.cpp` |
+| bond solve | @eq-eigen | `solve_bond`, `davidson_bs_gpu`, `davidson_ground_bs` | `src/compop/sweep/driver.cpp`, `src/compop/matvec/comp_plan.cpp`, `src/compop/solver/davidson_host.cpp` |
 | decimation | @eq-rho | `decimate_sys_bs`, `decimate_env_bs` → `BlockC` | `src/compop/decimate/renorm_bs.cpp` |
 | growth / renormalization | @eq-renorm | `grow_renorm_bs_gpu`, `form_project_all_*_gpu` | `src/compop/store/renorm_block.cpp`, `src/compop/renorm/grow_gpu.cpp` |
 | prediction | — | `predict_forward_bs`, `predict_backward_bs` | `src/compop/decimate/renorm_bs.cpp` |

@@ -25,7 +25,7 @@
 #include "compop/comm/mpi.hpp" // compop_pair_owner — the distributed grow's A/B output split
 #include "compop/core/site.hpp"
 #include "compop/decimate/renorm_bs.hpp" // BlockC
-#include "compop/matvec/gpu_comp.hpp"    // gpu_bs_release_matvec_buffers (free the matvec pool before the grow)
+#include "compop/matvec/executor.hpp"    // gpu_bs_release_matvec_buffers (free the matvec pool before the grow)
 #include "compop/store/residency.hpp"
 #include "compop/util/config.hpp" // compop_cfg — grow_res_chunk_doubles / ab_stash_doubles
 #include "compop/util/cprof.hpp"

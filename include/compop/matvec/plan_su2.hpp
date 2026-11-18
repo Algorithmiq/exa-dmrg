@@ -4,7 +4,7 @@
 
 #include "compop/core/blockvec.hpp"
 #include "compop/heff/matvec_su2.hpp"
-#include "compop/matvec/gpu_comp.hpp"
+#include "compop/matvec/plan.hpp"
 
 namespace compop {
 

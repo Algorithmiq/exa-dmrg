@@ -14,6 +14,8 @@
 #include "compop/backend/device.hpp"
 #include "compop/backend/gpu_runtime.hpp"
 #include "compop/comm/mpi.hpp"
+#include "compop/matvec/executor.hpp"
+#include "compop/solver/davidson.hpp"
 #include "compop/util/config.hpp"
 #include "compop/util/cprof.hpp"
 

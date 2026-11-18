@@ -6,7 +6,7 @@
 #include <cstring>
 
 #include "compop/comm/mpi.hpp"
-#include "compop/matvec/gpu_comp.hpp"
+#include "compop/matvec/plan.hpp"
 
 namespace compop {
 

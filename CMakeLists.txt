@@ -75,6 +75,7 @@ add_library(compop STATIC
   src/compop/heff/comp_s.cpp
   src/compop/heff/matvec_su2.cpp
   src/compop/matvec/comp_plan.cpp
+  src/compop/matvec/host_exec.cpp
   src/compop/matvec/plan_hash.cpp
   src/compop/matvec/plan_su2.cpp
   src/compop/measure/measure.cpp
@@ -83,6 +84,7 @@ add_library(compop STATIC
   src/compop/renorm/grow_gpu.cpp
   src/compop/renorm/grow_host.cpp
   src/compop/renorm/grow_su2.cpp
+  src/compop/solver/davidson_host.cpp
   src/compop/state/overlap.cpp
   src/compop/state/uncouple_su2.cpp
   src/compop/store/async_ooc.cpp

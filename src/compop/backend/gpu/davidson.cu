@@ -16,7 +16,8 @@
 // concatenation.
 #include "compop/backend/transfer.hpp"
 #include "compop/comm/device_coll.hpp"
-#include "compop/matvec/gpu_comp.hpp"
+#include "compop/matvec/executor.hpp"
+#include "compop/solver/davidson.hpp"
 #include "compop/store/residency.hpp"
 #include "compop/util/config.hpp"
 #include "compop/util/cprof.hpp" // CProfScope — attribute the two per-iteration device collectives

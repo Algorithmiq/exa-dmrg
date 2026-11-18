@@ -26,7 +26,7 @@
 #include "compop/core/site.hpp"
 #include "compop/core/symmetry.hpp"
 #include "compop/heff/forming_internal.hpp"
-#include "compop/matvec/gpu_comp.hpp" // gpu_bs_clean_free_bytes
+#include "compop/matvec/executor.hpp" // gpu_bs_clean_free_bytes
 #include "compop/store/residency.hpp"
 #include "compop/util/config.hpp"
 #include "compop/util/cprof.hpp"

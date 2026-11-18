@@ -16,7 +16,7 @@
 #include "compop/comm/commledger.hpp" // comm_ledger_report — the per-collective communication table
 #include "compop/comm/device_coll.hpp"
 #include "compop/comm/mpi.hpp"        // compop_mpi / compop_gather_double / compop_allreduce_sum (per-rank summary)
-#include "compop/matvec/gpu_comp.hpp" // gpu_bs_*_peak_bytes, gpu_comp_gemm_flops
+#include "compop/matvec/executor.hpp" // gpu_bs_*_peak_bytes, gpu_comp_gemm_flops
 #include "compop/util/bsprof.hpp"
 #include "compop/util/config.hpp"
 #include "compop/util/cprof.hpp"
