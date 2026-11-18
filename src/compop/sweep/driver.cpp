@@ -55,19 +55,11 @@
 #include "compop/sweep/start_state.hpp"
 #include "compop/sweep/sweep_prof.hpp"
 #include "compop/sweep/sweep_su2.hpp" // the spin-adapted sweep driver
+#include "compop/sweep/warmup.hpp"
 #include "compop/util/bsprof.hpp"
 #include "compop/util/config.hpp" // compop_cfg_set — publish opts.cfg process-wide at run entry
 #include "compop/util/cprof.hpp"
 #include "compop/util/rssmark.hpp"
-
-// Drive BLAS threading explicitly. The one-time warm-up (the block-sparse
-// grow_renorm_left_bs + the dense per-sector eigh of the block Hamiltonian, not
-// OpenMP-parallelized) benefits from threaded BLAS, but the sweep pins BLAS to
-// ONE thread because we parallelize the block-sparse grow/Krylov ourselves with
-// OpenMP — threaded BLAS nested inside those regions would oversubscribe.
-// OpenBLAS only (weak symbol: absent under a different BLAS → the call is a
-// no-op). matrix.cpp pins to 1 at load; we bump it just for warm-up.
-extern "C" void openblas_set_num_threads(int) __attribute__((weak));
 
 namespace compop {
 
@@ -86,10 +78,6 @@ double g_store_repl_cd = 0.0, g_store_repl_s = 0.0;
 double g_store_stub_cd = 0.0, g_store_stub_s = 0.0;
 
 namespace {
-inline void set_blas_threads(int n) {
-    if (openblas_set_num_threads)
-        openblas_set_num_threads(n);
-}
 
 // Host resident-memory peak tracking lives in common/rssmark (sweep-local
 // rss_peak_mb next to the monotonic VmHWM). Shared so the matvec plan build
@@ -352,17 +340,6 @@ DenseMatrix lowest_h_eigvecs(const DenseMatrix &H, int M, const std::vector<SZ> 
 }
 
 namespace {
-
-// All orbitals OUTSIDE {lo..hi} — complementary operators are kept for the full
-// complement of a block. lo=-1,hi=-1 yields every orbital (the vacuum block's
-// complement).
-std::vector<int> complement_orbs(int K, int lo, int hi) {
-    std::vector<int> v;
-    for (int o = 0; o < K; ++o)
-        if (o < lo || o > hi)
-            v.push_back(o);
-    return v;
-}
 
 // Steady-clock wall seconds (phase timing).
 double steady_now() {
@@ -1367,265 +1344,29 @@ RunResult run_dmrg(const FCIDUMP &fd,
         take_snap(snap_run0);
 
     mem_ledger_phase(MemPhase::Warmup);
-    // Warm-up: build all right blocks by growing leftward from {K-1}, capping
-    // each freshly grown (4*M) block back to M via the block-Hamiltonian
-    // low-energy basis. This keeps the warm-up O(M) instead of the intractable
-    // lossless 4^(K-k). This is the dense path (not OpenMP-parallelized), so
-    // let BLAS use threads here; the sweep resets it to 1. A plain resume skips it
-    // entirely — the retained state already carries the full block chain. A trial
-    // start runs it, rebuilding the blocks, but takes the isometries.
-    // A trial start from a system chain is the mirror image: the left blocks are grown rightward
-    // from {0} with the supplied isometries, as the forward sweep grows them, and the run starts
-    // backward at bond K-2, which reads L[K-3] and the init block {K-1}.
-    if (start.trial_sys()) {
-        set_blas_threads(omp_get_max_threads());
-        Lblk[0] = init_renorm_block(0, ints, complement(0, 0));
-        store.save_l(0);
-        for (int k = 1; k <= K - 3; ++k) {
-            double tp = prof ? now() : 0;
-            if (use_ooc)
-                CsysBc[k] = store.load_cs(k);
-            RenormBlock &X = store.ensure_l(k - 1);
-            if (CsysBc[k].empty())
-                throw std::runtime_error("run_dmrg: the trial chain is missing the isometry at site "
-                                         + std::to_string(k));
-            if (CsysBc[k].blockDim != X.dim() || !CsysBc[k].sysSide)
-                throw std::runtime_error("run_dmrg: trial chain isometry at site " + std::to_string(k) + " is "
-                                         + (CsysBc[k].sysSide ? "sys-side" : "env-side")
-                                         + " with blockDim=" + std::to_string(CsysBc[k].blockDim)
-                                         + ", expected sys-side blockDim=" + std::to_string(X.dim()));
-            if (prof) {
-                tim.decimate += now() - tp;
-                tp = now();
-            }
-            if (use_gpu) {
-                // As the forward sweep grows: this rank keeps its own A/B only (spilled to the
-                // pager, stubs in the block) and the P/Q are left to the consuming bond.
-                if (ab_off && X.ab_stub)
-                    store.hydrate_ab(X, 'L', k - 1, false);
-                cd_grow_window_open(X, /*sysSide=*/true, k);
-                compop_purge_block_keys(Lblk[k]);
-                std::vector<std::pair<std::array<int, 5>, BlockSparseOp>> spill;
-                Lblk[k] = grow_renorm_bs_gpu(X,
-                                             k,
-                                             ints,
-                                             complement(0, k),
-                                             CsysBc[k],
-                                             nullptr,
-                                             nullptr,
-                                             {},
-                                             /*form_pq=*/false,
-                                             ab_off ? &spill : nullptr);
-                compop_localize_stores(X);
-                compop_cd_stream_end();
-                compop_cd_region_release();
-                if (ab_off && !spill.empty())
-                    store.abw->submit('L', k, std::move(spill));
-            }
-            else {
-                Lblk[k] = grow_renorm_bs(X, k, ints, complement(0, k), CsysBc[k], /*form_pq=*/false);
-            }
-            if (prof)
-                tim.grow += now() - tp;
-            store.save_l(k);
-            store.free_l(k - 1);
-            store.save_free_cs(k); // OOC: persist the isometry; the backward predict reloads it
-        }
-        Rblk[K - 1] = init_renorm_block(K - 1, ints, complement(K - 1, K - 1));
-        store.save_r(K - 1);
-        store.free_r(K - 1); // loaded on demand at backward bond K-3
-        store.free_l(K - 3); // last warm-up block, on disk; the sweep loads L blocks on demand
-        if (prof) {          // ALL ranks (emit_summary runs collectives; only rank 0 prints)
+    // The warm-up the start needs (warmup.hpp): a cold one derives each isometry from the block
+    // Hamiltonian, capped at the seed dimension (RunOptions::warmup_bond, else max_bond), a trial
+    // start takes its chain's.
+    {
+        BlockHSeeder cold(ints,
+                          K,
+                          n_elec,
+                          opts.warmup_bond > 0 ? std::min(opts.warmup_bond, max_bond) : max_bond,
+                          root && opts.cfg.debug,
+                          prof,
+                          tim);
+        ChainSeeder chain;
+        Warmup warmup(K, ints, store, use_gpu, prof, tim, cd_grow_window_open);
+        if (warmup.run(start, start.trial() ? static_cast<WarmupSeeder &>(chain) : cold) && prof) {
+            // ALL ranks (emit_summary runs collectives; only rank 0 prints). The warm-up is the
+            // phase that runs out of memory or stalls at large M, so its summary doubles as the
+            // progress marker.
             ProfSnap snap_w;
             take_snap(snap_w);
             emit_summary("Warmup", std::nan(""), snap_run0, snap_w);
         }
+        warmup.finish();
     }
-    if (start.kind == StartKind::Fresh || start.kind == StartKind::TrialEnv) {
-        set_blas_threads(omp_get_max_threads());
-        Rblk[K - 1] = init_renorm_block(K - 1, ints, complement(K - 1, K - 1));
-        store.save_r(K - 1); // OOC: persist every R block; the sweep reloads them on demand
-        const bool dbg_warm = root && opts.cfg.debug;
-        // Warm-up seed dimension cap (COMPOP_WARMUP_BOND /
-        // RunOptions::warmup_bond). The warm-up is only a seed for the first
-        // sweep, so capping it below max_bond avoids the lossless "knee" block
-        // whose cost grows ∝dim², without changing the final (variational) energy —
-        // the sweep refines the basis to max_bond regardless. 0 = use max_bond (no
-        // cap).
-        const int warmup_cap = opts.warmup_bond > 0 ? std::min(opts.warmup_bond, max_bond) : max_bond;
-        for (int k = K - 2; k >= 1; --k) {
-            // Target block filling proportional to the global target: block {k..K-1}
-            // has (K-k) of the K orbitals, so n_target = round(n_elec·(K-k)/K). Keeps
-            // the warm-up chain proportional.
-            const int n_target = (int)std::lround(double(n_elec) * (K - k) / K);
-            const RenormBlock &Xr = store.ensure_r(k + 1);
-            std::vector<SZ> rawqn; // freshly-grown (untruncated) 4M-basis QN — only
-                                   // for the [DBG] line
-            int rawdim = 0;
-            // Warm-up grows R leftward and caps each block to the seed dimension.
-            // Build ONLY the block Hamiltonian (only_h — one operator, not the full
-            // O(K²) compop set, Eq. 19), densify it for the per-sector eigh (decimation
-            // is on CPU per the paper, §3 "the decimation step is simply done on
-            // CPU"), derive the chemical-potential basis C, then grow by the recipes
-            // (grow_renorm_left_bs: each operator formed from Xr's stored operators and
-            // projected Cᵀ·O·C on its own, Eqs. 15-18, so the full 4M-dim operator set
-            // is never materialized). Covers both truncating (4·dim > cap) and
-            // lossless (4·dim ≤ cap) steps: a lossless C keeps all 4·dim states but is
-            // non-empty, so the recipe grow still runs.
-            double tp = prof ? now() : 0; // attribute the warm-up to the same phase
-                                          // timers as the sweep, so
-            if (start.trial()) {          // its summary tree reads
-                // Take the supplied isometry instead of deriving one from this
-                // Hamiltonian's block-H eigenbasis. Skipping build_env_dotblocks +
-                // lowest_h_eigvecs is what makes a trial warm-up cheaper than a cold one.
-                if (use_ooc)
-                    CenvBc[k] = store.load_ce(k);
-                // The chain is self-consistent by construction (CenvBc[k].blockDim ==
-                // CenvBc[k+1].keptDim, 4 at the K-1 edge), so a mismatch means the chain
-                // does not belong to this run. Hard error, not a silent renormalization
-                // against the wrong basis.
-                if (CenvBc[k].empty())
-                    throw std::runtime_error("run_dmrg: the trial chain is missing the isometry at site "
-                                             + std::to_string(k));
-                if (CenvBc[k].blockDim != Xr.dim() || CenvBc[k].sysSide)
-                    throw std::runtime_error("run_dmrg: trial chain isometry at site " + std::to_string(k) + " is "
-                                             + (CenvBc[k].sysSide ? "sys-side" : "env-side")
-                                             + " with blockDim=" + std::to_string(CenvBc[k].blockDim)
-                                             + ", expected env-side blockDim=" + std::to_string(Xr.dim()));
-            }
-            else {
-                const EnvDotOps Hs = build_env_dotblocks(Xr,
-                                                         k,
-                                                         ints,
-                                                         /*with_factors=*/false,
-                                                         /*with_pairs=*/false,
-                                                         /*only_h=*/true);
-                if (prof) {
-                    tim.build += now() - tp;
-                    tp = now();
-                }
-                // The warm-up step is dense by design: one (4·dim)² matrix per orbital,
-                // eigen-decomposed whole. dim is the warm-up cap, so an unset warmup_bond
-                // makes it the production bond dimension — 10 GB of matrix and an O((4M)³)
-                // eigensolve per orbital. Fail with the reason instead of thrashing.
-                if (const std::size_t dd = static_cast<std::size_t>(4 * Xr.dim())) {
-                    const double gb = static_cast<double>(dd) * dd * sizeof(double) / 1e9;
-                    if (gb > 8.0) {
-                        char msg[256];
-                        std::snprintf(msg,
-                                      sizeof msg,
-                                      "[compop] warm-up: the dense H fold at orbital %d would be %.1f "
-                                      "GB "
-                                      "(4·dim = %zu) — set warmup_bond (a few hundred) so the "
-                                      "warm-up "
-                                      "truncates before the main sweeps grow the bond dimension",
-                                      k,
-                                      gb,
-                                      dd);
-                        throw std::runtime_error(msg);
-                    }
-                }
-                // Multi-rank: the H fold above is partial (off-owner contributions are
-                // zero-weighted), so complete it — every rank must derive the same basis.
-                DenseMatrix Hd = materialize_env(Hs.H);
-                compop_allreduce_sum(Hd.data().data(), Hd.data().size());
-                const DenseMatrix Cd = lowest_h_eigvecs(Hd, warmup_cap, Hs.qn, n_target);
-                CenvBc[k] = blockc_from_dense(Cd, Hs.qn, Xr.dim(), /*sysSide=*/false);
-                if (dbg_warm) {
-                    rawqn = Hs.qn;
-                    rawdim = static_cast<int>(Hs.qn.size());
-                }
-            }
-            if (prof) {
-                tim.decimate += now() - tp;
-                tp = now();
-            }
-            if (use_gpu && start.trial()) {
-                // A trial start takes its isometries from the chain, so no step needs the grown
-                // block's full operators (a cold start builds the next step's block Hamiltonian
-                // from them). It grows as the backward sweep does: this rank keeps its own A/B
-                // only (spilled to the pager, stubs in the block) and the P/Q are left to the
-                // consuming bond, so the warm-up blocks take the scratch the sweep's blocks take.
-                RenormBlock &X = store.ensure_r(k + 1);
-                if (ab_off && X.ab_stub)
-                    store.hydrate_ab(X, 'R', k + 1, false);
-                cd_grow_window_open(X, /*sysSide=*/false, k);
-                compop_purge_block_keys(Rblk[k]);
-                std::vector<std::pair<std::array<int, 5>, BlockSparseOp>> spill;
-                Rblk[k] = grow_renorm_left_bs_gpu(X,
-                                                  k,
-                                                  ints,
-                                                  complement(k, K - 1),
-                                                  CenvBc[k],
-                                                  nullptr,
-                                                  nullptr,
-                                                  {},
-                                                  /*form_pq=*/false,
-                                                  ab_off ? &spill : nullptr);
-                compop_localize_stores(X);
-                compop_cd_stream_end();
-                compop_cd_region_release();
-                if (ab_off && !spill.empty())
-                    store.abw->submit('R', k, std::move(spill));
-            }
-            else {
-                // A cold warm-up grows on the host on both paths. The blocks carry no P/Q: the
-                // consuming bond forms them from A/B (ensure_block_pq), on the device on the GPU path.
-                Rblk[k] = grow_renorm_left_bs(Xr, k, ints, complement(k, K - 1), CenvBc[k], /*form_pq=*/false);
-            }
-            if (prof)
-                tim.grow += now() - tp;
-            if (dbg_warm && !rawqn.empty()) { // warm-up sector-coverage diagnostic
-                                              // (derived sites only)
-                auto nrange = [](const std::vector<SZ> &qn) {
-                    int lo = 1 << 30, hi = -(1 << 30);
-                    for (const SZ &q : qn) {
-                        lo = std::min(lo, q.n);
-                        hi = std::max(hi, q.n);
-                    }
-                    return std::pair<int, int>{lo, hi};
-                };
-                const auto [rlo, rhi] = nrange(rawqn);
-                const auto [klo, khi] = nrange(Rblk[k].qn);
-                std::fprintf(stderr,
-                             "[DBG] Rblk[%2d]={%2d..%d} raw dim=%5d N[%d,%d] -> kept "
-                             "dim=%4d N[%d,%d]\n",
-                             k,
-                             k,
-                             K - 1,
-                             rawdim,
-                             rlo,
-                             rhi,
-                             Rblk[k].dim(),
-                             klo,
-                             khi);
-            }
-            store.save_r(k);
-            store.free_r(k + 1);   // predecessor done (on disk); keep only the freshly grown
-                                   // Rblk[k] resident
-            store.save_free_ce(k); // OOC: persist the warm-up truncation matrix; forward
-                                   // predict reloads it
-        }
-        Lblk[0] = init_renorm_block(0, ints, complement(0, 0));
-        store.save_l(0);
-        store.free_l(0); // loaded on demand at forward bond 1
-        store.free_r(1); // last warm-up block, on disk; the sweep loads R blocks on demand
-        if (prof) {      // ALL ranks (emit_summary runs collectives; only rank 0 prints)
-            // The warm-up is the phase that OOMs / stalls at large M, so its summary
-            // doubles as the "not stuck" progress marker (mem/VRAM is the key info
-            // here — the limiter at high bond dimension).
-            ProfSnap snap_w;
-            take_snap(snap_w);
-            emit_summary("Warmup", std::nan(""), snap_run0, snap_w);
-        }
-    }
-    // Return the warm-up's freed-but-retained heap to the OS before the sweep:
-    // the warm-up is a clean phase boundary (its grow transients are freed,
-    // little is live), so malloc_trim reclaims them and the sweep starts at its
-    // true floor instead of inheriting the warm-up high-water.
-    malloc_trim_if_supported();
-    set_blas_threads(1); // sweep: our OpenMP parallelizes grow/Krylov; keep BLAS
-                         // single-threaded
 
     // Two centre sites at (b, b+1): system {0..b-1}, env {b+2..K-1}; superblocks
     // sysSuper={0..b}, envSuper={b+1..K-1}. SVD of Ψ splits the b|b+1 bond.

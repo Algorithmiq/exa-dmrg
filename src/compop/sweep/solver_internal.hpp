@@ -16,4 +16,14 @@ namespace compop {
 // rest of the chain cannot balance to the target.
 DenseMatrix lowest_h_eigvecs(const DenseMatrix& H, int M, const std::vector<SZ>& qn, int n_target, int two_s_cap = -1);
 
+// All orbitals outside {lo..hi}: complementary operators are kept for the full complement of a
+// block. lo = hi = -1 yields every orbital (the vacuum block's complement).
+inline std::vector<int> complement_orbs(int K, int lo, int hi) {
+    std::vector<int> v;
+    for (int o = 0; o < K; ++o)
+        if (o < lo || o > hi)
+            v.push_back(o);
+    return v;
+}
+
 } // namespace compop

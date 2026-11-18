@@ -114,6 +114,7 @@ add_library(compop STATIC
   src/compop/sweep/start_state.cpp
   src/compop/sweep/sweep_prof.cpp
   src/compop/sweep/sweep_su2.cpp
+  src/compop/sweep/warmup.cpp
   src/compop/util/bsprof.cpp
   src/compop/util/config.cpp
   src/compop/util/cprof.cpp

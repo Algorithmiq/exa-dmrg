@@ -1,0 +1,107 @@
+// The U(1) warm-up: the blocks a run's first sweep reads, built before it. Private to src/compop.
+#pragma once
+
+#include <functional>
+#include <vector>
+
+#include "compop/core/quantum_number.hpp"
+#include "compop/store/renorm_block.hpp"
+#include "compop/sweep/chain_store.hpp"
+#include "compop/sweep/start_state.hpp"
+#include "compop/sweep/sweep_prof.hpp"
+
+namespace compop {
+
+// Where a warm-up step's isometry comes from. It caps the block grown by site k from X (the
+// environment block R[k+1], or the system block L[k-1] when sys) and is stored in the chain as the
+// isometry of site k.
+class WarmupSeeder {
+public:
+    virtual ~WarmupSeeder() = default;
+    // tp: the start of the step's timing; a seeder that builds books its share to the build timer
+    // and moves tp on.
+    virtual void seed(ChainStore& store, const RenormBlock& X, int k, bool sys, double& tp) = 0;
+    // Whether the isometries are given (a trial chain) rather than derived from the blocks: then no
+    // step needs a grown block's full operators.
+    virtual bool given() const = 0;
+    // The untruncated basis labels of the last derived step, for the debug line; empty without.
+    virtual const std::vector<SZ>& raw_qn() const { return none_; }
+
+private:
+    std::vector<SZ> none_;
+};
+
+// The cold seed, environment side: the low-energy basis of the grown block's Hamiltonian, at most
+// `cap` states chosen around the target filling (lowest_h_eigvecs). Only that one operator is
+// built (Eq. 19), densified for the per-sector eigensolve, which runs on the CPU as in the paper
+// (§3); a lossless step keeps every state but still yields a real isometry.
+class BlockHSeeder : public WarmupSeeder {
+public:
+    // debug: keep each step's untruncated labels for the debug line.
+    BlockHSeeder(const Integrals& ints, int K, int n_elec, int cap, bool debug, bool prof, SweepTimers& tim);
+    void seed(ChainStore& store, const RenormBlock& X, int k, bool sys, double& tp) override;
+    bool given() const override { return false; }
+    const std::vector<SZ>& raw_qn() const override { return raw_qn_; }
+
+private:
+    const Integrals& ints_;
+    int K_, n_elec_, cap_;
+    bool debug_, prof_;
+    SweepTimers& tim_;
+    std::vector<SZ> raw_qn_;
+};
+
+// The trial seed: the isometries of a supplied chain, read from the pager out of core. The chain is
+// self-consistent by construction (the block dimension of site k is the kept dimension of the site
+// before it, 4 at the chain end), so an isometry that does not fit its block means the chain does
+// not belong to this run: a hard error, not a renormalization against the wrong basis.
+class ChainSeeder : public WarmupSeeder {
+public:
+    void seed(ChainStore& store, const RenormBlock& X, int k, bool sys, double& tp) override;
+    bool given() const override { return true; }
+};
+
+// Builds the blocks the first sweep reads and leaves them on the pager out of core. A fresh run
+// grows the environment blocks leftward from {K-1}, capping each grown block to the seed
+// dimension, which keeps the warm-up O(M) instead of the lossless 4^(K-k); a trial start from an
+// environment chain does the same with the given isometries. A trial start from a system chain is
+// the mirror image: it grows the left blocks rightward from {0} with the given isometries, as the
+// forward sweep grows them, and the run starts backward at bond K-2. A plain resume needs no
+// warm-up. With given isometries the grow runs as the sweep's does (on the device, this rank's
+// A/B only, the P/Q left to the consuming bond); a cold warm-up grows on the host.
+//
+// The warm-up's dense steps are not OpenMP-parallelized, so it runs with threaded BLAS; the
+// sweep, which parallelizes its own block-sparse work, runs BLAS on one thread.
+class Warmup {
+public:
+    // The cre/des window of a grow from X onto `site` (sys: a system block).
+    using GrowWindow = std::function<void(RenormBlock& X, bool sys, int site)>;
+    Warmup(int K,
+           const Integrals& ints,
+           ChainStore& store,
+           bool use_gpu,
+           bool prof,
+           SweepTimers& tim,
+           GrowWindow window);
+
+    // The warm-up `start` needs, with its isometries from `seeder`; whether one ran.
+    bool run(const StartState& start, WarmupSeeder& seeder);
+    // The phase boundary before the sweep: the warm-up's freed heap goes back to the OS, BLAS to
+    // one thread.
+    void finish();
+
+private:
+    void grow_env(WarmupSeeder& seeder);
+    void grow_sys(WarmupSeeder& seeder);
+    // Grow block k of one side from X through its isometry.
+    void grow(bool sys, int k, RenormBlock& X, bool given);
+
+    int K_;
+    const Integrals& ints_;
+    ChainStore& store_;
+    bool use_gpu_, prof_;
+    SweepTimers& tim_;
+    GrowWindow window_;
+};
+
+} // namespace compop
