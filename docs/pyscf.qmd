@@ -95,7 +95,9 @@ PySCF duck-types its CI solvers, so what makes this work is as much about the me
 `kernel` returns `(e_tot, civec)` where `e_tot` **includes** `ecore` and `civec` is an opaque
 token — a `RootToken`, the run counter as an int that also names a root (`token.root`, 0). The
 state itself lives in the engine session, and PySCF hands the token back as the first argument of
-every `make_rdm*` call, which the session ignores in favour of the retained MPS.
+every `make_rdm*` call, which reads the root the token names from the retained MPS. With several
+roots `e_tot` is the array of the root energies and `civec` the list of their tokens
+(@sec-roots).
 
 `approx_kernel` is the cheaper CI update for CASSCF micro-iterations (fewer sweeps, looser
 `e_conv`). **Its mere presence is load-bearing**: it short-circuits `solve_approx_ci`
@@ -121,11 +123,10 @@ so a PySCF upgrade that changes one fails there with an explanation instead of d
 wrong number.
 :::
 
-Four guards raise rather than proceed, each because the alternative is silent:
+Three guards raise rather than proceed, each because the alternative is silent:
 
 | condition | why it cannot be allowed through |
 |---|---|
-| `nroots > 1`, `state_average_()`, `state_specific_()` | single-root engine |
 | a `contract_2e` appears on the object | almost always `fci.addons.fix_spin_()`: it asks for an $\hat S^2$ penalty an SZ engine cannot apply *and* takes the guard rail down, both invisibly. Recover with `mc.fcisolver = mc.fcisolver.undo_fix_spin()` — it returns a **new** object |
 | `ncas < 2` | a two-site sweep needs at least one bond. The engine does not fail on it — it returns a 1e18 sentinel energy while `has_mps()` still reports `True` |
 | point-group symmetry requested | *warns* once per run, does not raise: the engine targets $(N, 2S_z)$ only and has no irrep gate |
@@ -135,7 +136,7 @@ Four guards raise rather than proceed, each because the alternative is silent:
 ```python
 DMRGCI(mol=None, max_bond=1000, e_conv=1e-7, n_sweeps=20, warmup_bond=0,
        ooc=None, n_threads=None, gpu_device=None, profiling=0,
-       scratch_dir=None, tuning=None)
+       scratch_dir=None, tuning=None, comm=None, sym="u1", nroots=1, weights=None)
 ```
 
 ::: {.callout-warning title="A signature trap"}
@@ -156,6 +157,8 @@ For "6 orbitals, 8 electrons" you want `DMRGCASCI(mf, 6, 8)`. The parameter orde
 | `comm` | `None` | mpi4py communicator; `None` = `MPI_COMM_WORLD` |
 | `reorder` | `'off'` | orbital reordering: `'off'`, `'fiedler'`, `'fiedler-mi'` or a permutation — see below |
 | `reorder_bond` | `None` | `'fiedler-mi'` probe $M$; `None` = `max(16, max_bond // 8)` |
+| `nroots` | 1 | the roots of the target sector to solve for, at most 10, state-averaged (@sec-roots) |
+| `weights` | `None` | their weights in the averaged density matrix, `None` for equal ones, normalized by the engine |
 
 ### Orbital reordering {#sec-reorder}
 
@@ -578,6 +581,88 @@ better at spotting it. The two are separate problems and only the second is solv
 whose answer matters, prefer paying for a schedule over trusting a clean report.
 :::
 
+## Several roots and state averaging {#sec-roots}
+
+`DMRGCI` solves the $k$ lowest roots of the target sector in one state-averaged run when `nroots`
+is above one (at most 10). The engine optimizes one chain of isometries for all of them, with the
+weights in the averaged density matrix of the decimation, and solves every bond for the $k$
+roots together ([chapter 15](theory/15-excited-states.qmd)). `kernel()` and `approx_kernel()` then
+return the root energies as an array, in energy order and with `ecore`, and one `RootToken` per
+root:
+
+```python
+mc = mcscf.CASCI(mf, 6, 6)
+mc.fcisolver = DMRGCI(mol, max_bond=64, e_conv=1e-9, nroots=3)
+mc.kernel()
+mc.e_tot                                    # three root energies
+tok = mc.ci[1]                              # RootToken(n, root=1)
+dm1s, dm2s = mc.fcisolver.make_rdm12s(tok, 6, mc.nelecas)    # root 1's RDMs
+ss, mult = mc.fcisolver.spin_square(tok, 6, mc.nelecas)       # root 1's <S^2>
+dm1 = mc.fcisolver.make_rdm1(mc.ci, 6, mc.nelecas)            # the list: the averaged RDM
+```
+
+The RDM methods and `spin_square` read the root a token names. The list of every token of the run
+asks for the state average, which the engine forms with the run's weights (`spin_square`: the
+weighted averages of $\langle \hat S^2\rangle$ and $2S+1$). A list that misses a root is refused.
+The U(1) engine has no spin filter, so a target of $2S_z = 0$ holds every spin and
+`spin_square` per root tells the roots apart.
+
+### PySCF's state averaging
+
+`mcscf.state_average_(mc, weights)` and `mc.state_average_(weights)` work unchanged. The solver
+is copied into PySCF's state-average class, and on PySCF 2.15 that class
+
+- passes `nroots = len(weights)` to `kernel()` and `approx_kernel()` and averages the returned
+  energies with its weights itself,
+- writes its `weights` onto the solver, which hands them to the engine for the averaged density
+  matrix of the decimation,
+- asks for the RDMs and $\langle \hat S^2\rangle$ of each root through its token and averages
+  them with the same weights.
+
+```python
+mc = DMRGSCF(mf, 6, 6, max_bond=64, e_conv=1e-9).state_average_([0.5, 0.5])
+mc.kernel()
+mc.e_tot, mc.e_states                       # the averaged energy and the root energies
+```
+
+On N₂/6-31G CAS(6,6) the state-averaged CASSCF with two and with three equal weights,
+the state-averaged `UCASSCF` with two and `state_average_mix_` over a two-root solver of
+$2S_z = 0$ and a one-root solver of $2S_z = 2$ match PySCF's own with its FCI solver to $10^{-7}$
+in `e_tot` and `e_states`. `state_average_mix_` calls each solver for its own roots with its own
+`weights`, and the mix weights enter only PySCF's averages. `state_specific_(mc, state)` asks the
+solver for `state + 1` roots and keeps root `state`, so it runs a state-averaged DMRG with equal
+weights and not a state-specific one.
+
+With `mps_restart` a changed `nroots` or `weights` restarts the retained state with the new ones:
+the isometries and the first $\min(k_{\text{old}}, k_{\text{new}})$ roots carry over, the
+others start cold.
+
+::: {.callout-warning title="A cut through a degenerate pair"}
+When the root above the $k$-th lies within $10^{-4}$ Ha of it, the engine prints
+`near-degenerate at the cut` on stderr. The averaged state then depends on which member of the
+pair the solve keeps, so the averaged RDMs, and with them the orbitals of a state-averaged
+CASSCF, are not unique. Choose $k$ so that a gap follows the last root. The warning is a hint and
+not a test: it sees the next root only as far as the Davidson subspace holds it, and the partner
+of a degenerate pair of another spatial symmetry may never enter it. Check the cut with a CASCI of
+one root more.
+:::
+
+`examples/python/excited_states.py` runs the state-averaged CASSCF of N₂ with two and three roots
+next to PySCF's.
+
+::: {.callout-note title="In the code"}
+`DMRGCI._solve` forwards `nroots` and `weights` to the engine session and `_finish` returns the
+energies and tokens, `DMRGCI._target` maps a token or a token list to the engine's `root=` or
+`average=True`
+([`python/gpu_dmrg/pyscf/fcisolver.py`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/python/gpu_dmrg/pyscf/fcisolver.py)),
+and `RootToken` is
+[`python/gpu_dmrg/pyscf/root_token.py`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/python/gpu_dmrg/pyscf/root_token.py).
+The gates are
+[`tests/python/test_state_average.py`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/tests/python/test_state_average.py)
+and, for the restart with another root count,
+[`tests/python/test_roots_restart.py`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/tests/python/test_roots_restart.py).
+:::
+
 ## Beyond the contract — the engine's own observables
 
 PySCF never calls these; they are forwarded so you need not reach past `mc.fcisolver`. All take
@@ -658,9 +743,10 @@ is already there. A test fails if anything here ever shadows a PySCF method.
 | `mc.frozen`, `mc.density_fit()` | restricted only | ~1e-09 vs PySCF's matching *DF* CASSCF — compare against DF, never the conventional result. Unrestricted DF raises upstream (`mcscf/df.py:307` cannot unpack an (α, β) `mo_coeff`) |
 | `mc.get_grad()` | restricted only | built from our `make_rdm12s`; $|\text{grad}| \sim 3\text{e-}06$ at convergence. `UCASSCF` has no `get_grad` upstream |
 | `mc.nuc_grad_method()` | yes | CASCI matched PySCF to 4.9e-10, CASSCF to 2.7e-06 (its orbitals differ at `conv_tol`) |
-| `state_average_mix_()`, **one root per solver** | yes | one solver per spin sector, each single-root — nothing multi-root is asked of us. Each state matches its own PySCF CASCI exactly |
+| `state_average_mix_()` | yes | one solver per spin sector, each with one root or several. Each state matches its own PySCF CASCI exactly |
+| `state_average_()`, `nroots > 1` | yes | one state-averaged DMRG over the roots (@sec-roots). Restricted and unrestricted match PySCF's FCI-based SA-CASSCF to 1e-7 |
+| `state_specific_()` | runs | `state + 1` roots state-averaged with equal weights, root `state` kept. No state-specific DMRG |
 | `mcscf.spin_square(mc)` | **no** | use `gpu_dmrg_scf.spin_square(mc)`, above |
-| `state_average_()`, `state_specific_()`, `nroots > 1` | **no** | single-root engine |
 | `fci.addons.fix_spin_()` | **no** | see the guard table above |
 | `mrpt.NEVPT(mc)`, `large_ci` | **no** | no `nevpt_intermediate`, and no dense CI vector to inspect |
 
@@ -888,7 +974,8 @@ Deliberately out, all by design:
 
 | dmrgscf feature | status | why |
 |---|---|---|
-| `nroots > 1`, state-average, state-specific | raises | single-root engine (but `state_average_mix_()` with one root per solver works) |
+| `nroots > 1`, state-average | supported | up to 10 roots of one sector, state-averaged, @sec-roots |
+| state-specific | not implemented | `state_specific_` runs `state + 1` roots state-averaged and keeps one |
 | point-group symmetry | ignored, warned once | no irrep gate in `compop` |
 | 3-/4-RDMs, `trans_rdm12`, NEVPT2 | unsupported | not in the engine |
 | in-process MPS restart | supported, opt-in | `mps_restart`, @sec-restart — a CASSCF macroiteration reuses the previous isometries instead of warming up cold |
@@ -943,7 +1030,7 @@ Install, troubleshooting and the full validation record are in
 [`python/README.md`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/python/README.md) and
 [`python/VALIDATION.md`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/python/VALIDATION.md).
 Runnable examples — plain CASCI/CASSCF, a defined `caslst`, spin multiplicities, a UHF-based
-`UCASSCF`, a PySCF-vs-GPU comparison, and for the starting guesses `mps_restart.py`,
+`UCASSCF`, a PySCF-vs-GPU comparison, a state-averaged CASSCF (`excited_states.py`), and for the starting guesses `mps_restart.py`,
 `mps_export_trial.py` and `ci_guess_cisd.py` — live in
 [`examples/python/`](https://github.com/Algorithmiq/gpu-dmrg/tree/main/examples/python), with MPS
 storage in
