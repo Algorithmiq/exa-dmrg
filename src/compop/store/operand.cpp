@@ -92,7 +92,7 @@ bool operand_in_ab_region(const OperandHandle& h) {
 }
 
 bool resolves_by_id(const OperandHandle& h) {
-    return h.id.named() && h.off == 0;
+    return h.id.named();
 }
 
 CdRegionFate cd_region_fate() {

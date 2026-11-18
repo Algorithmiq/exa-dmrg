@@ -1,8 +1,8 @@
 // Residency by operand id: a block registered under its id is found through any handle that names
 // it (a copy of the operator, a stub of it) and its slot is read back with the right orientation; an
-// anonymous handle never reaches a named block, also not at a recycled address (a decoy); a purged
-// id is gone from every registry; the process-wide regions resolve at the chain's tail.
-// Skips without a CUDA device.
+// anonymous handle never reaches a named block, also not at a recycled address (a decoy); a row
+// slice resolves into its block's slot; a purged id is gone from every registry; the process-wide
+// regions resolve at the chain's tail. Skips without a CUDA device.
 //
 // Usage: test_operand_residency   (no args)
 
@@ -68,12 +68,13 @@ int main() {
     other.id = make_operand_id(make_op_id(blk, Fam::B, kViewPlain, 0, 1, 0, 1), 0, 1);
     CHECK(ctx.device(other) == nullptr);
 
-    // --- a row slice resolves by its buffer: its id names the whole block -----------------------
+    // --- a row slice resolves to its block's slot plus its offset ------------------------------
     OperandHandle slice = ha;
     slice.host += 4;
     slice.off = 4;
     slice.size = 8;
-    CHECK(ctx.device(slice) == nullptr);
+    CHECK(ctx.device(slice) == da + 4);
+    CHECK(back(ctx.device(slice), 8)[0] == 5.0);
 
     // --- a purge takes the id away from every registry ------------------------------------------
     compop_gpu_purge_host_keys({a.blk[0].data().data()}, PurgeSite::FreeL);

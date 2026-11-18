@@ -32,7 +32,7 @@ struct ResidCheck {
     int mode = 0;
     int rank = -1;
     std::atomic<long> lookups{0}, agree{0}, anon{0}, anon_named{0}, mismatch{0}, id_only_live{0}, slices{0},
-        slice_id{0}, add_diff{0}, flat{0}, stacks{0}, stacks_reordered{0};
+        slice_id{0}, slice_doubles{0}, add_diff{0}, flat{0}, stacks{0}, stacks_reordered{0};
     // per purge site: lookups only a ghost answers (and of those, ghosts of a slot that was never
     // filled), ghosts ahead of a later hit; ids a purge moved to the ghosts (and of those, pending
     // uploads), anonymous keys it removed
@@ -69,7 +69,7 @@ struct ResidCheck {
         std::fprintf(
             stderr,
             "[resid-check] rank %d lookups %ld agree %ld anon %ld anon-named %ld mismatch %ld id-only-live %ld "
-            "slices %ld slice-id %ld add-diff %ld flat %ld comps-stacks %ld/%ld-reordered "
+            "slices %ld slice-id %ld (%ld doubles) add-diff %ld flat %ld comps-stacks %ld/%ld-reordered "
             "site(purged/purged-pending/purged-anon/ghost/ghost-pending/shadow):%s\n",
             rank,
             lookups.load(),
@@ -80,6 +80,7 @@ struct ResidCheck {
             id_only_live.load(),
             slices.load(),
             slice_id.load(),
+            slice_doubles.load(),
             add_diff.load(),
             flat.load(),
             stacks.load(),
@@ -334,18 +335,20 @@ struct GpuBondCtx::Impl {
         h.tr = c->tr_keys.count(p) != 0;
         return true;
     }
-    static bool own_id(const Impl* c, const OperandId& id, Hit& h) {
+    // The slot of id, or of the row slice starting `off` elements into the block (a slot that holds
+    // the block transposed holds no row slice).
+    static bool own_id(const Impl* c, const OperandId& id, Hit& h, long off = 0) {
         const auto it = c->id_off.find(id);
-        if (it == c->id_off.end())
+        if (it == c->id_off.end() || (off != 0 && it->second.tr))
             return false;
-        h.off = it->second.off;
+        h.off = it->second.off + static_cast<std::size_t>(off);
         h.tr = it->second.tr;
         return true;
     }
-    // The key a handle resolves by: its id, or the host buffer of an anonymous handle or a row slice.
+    // The key a handle resolves by: its id, or the host buffer of an anonymous handle.
     static bool by_id(const OperandHandle& h) { return resolves_by_id(h); }
     static bool own_key(const Impl* c, const OperandHandle& h, bool idkey, Hit& x) {
-        return idkey ? own_id(c, h.id, x) : own_ptr(c, h.host, x, !h.id.named());
+        return idkey ? own_id(c, h.id, x, h.off) : own_ptr(c, h.host, x, !h.id.named());
     }
     // The handle's slot along the walk. bind: the contexts are read (a parked one throws, pending
     // uploads go up first).
@@ -364,7 +367,7 @@ struct GpuBondCtx::Impl {
             const Hit p = walk([&](const Impl* c, bool, Hit& x) { return own_ptr(c, h.host, x); });
             const Hit i = !h.id.named() ? Hit{}
                           : idkey       ? a
-                                        : walk([&](const Impl* c, bool, Hit& x) { return own_id(c, h.id, x); });
+                                        : walk([&](const Impl* c, bool, Hit& x) { return own_id(c, h.id, x, h.off); });
             check(h, p, i);
         }
         return a;
@@ -418,8 +421,10 @@ struct GpuBondCtx::Impl {
         }
         if (h.off != 0) { // a row slice: its pointer is inside the block
             ++rc.slices;
-            if (i && !p)
+            if (i && !p) {
                 ++rc.slice_id;
+                rc.slice_doubles += h.size;
+            }
             return;
         }
         Ghost g{};
@@ -637,7 +642,7 @@ struct GpuBondCtx::Impl {
             Hit p, i;
             if (own_ptr(this, h.host, p))
                 p.at = this;
-            if (h.id.named() && own_id(this, h.id, i))
+            if (h.id.named() && own_id(this, h.id, i, h.off))
                 i.at = this;
             check_region(h, p, i);
         }

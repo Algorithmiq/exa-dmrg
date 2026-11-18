@@ -47,8 +47,9 @@ bulk transfer through a pinned staging window, and afterwards referenced by devi
 every consumer. A block is known by its **operand id** — the block instance (a generation issued
 by the block's producer and kept through moves, stubbing and paging), the family, the store key,
 the view (des is the adjoint view of cre) and the sector pair — so a stub or a reloaded
-block of the same operator resolves to the same slot; a derived block without an id (a factor
-formed for one bond, a wavefunction block) is known by its host buffer. Two refinements carry the
+block of the same operator resolves to the same slot, and a row slice of a block to the block's
+slot plus the slice's offset; a derived block without an id (a factor formed for one bond, a
+wavefunction block) is known by its host buffer. Two refinements carry the
 residency across bond boundaries:
 
 - **Producer-filled buffers:** A context can pre-allocate a zeroed device buffer that a
