@@ -2,6 +2,9 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdint>
+#include <unordered_map>
+#include <map>
 
 #include "compop/comm/mpi.hpp"
 #include "compop/core/coupled.hpp" // n_dot_pairs
@@ -51,24 +54,63 @@ void each_ab_key(const BlockShape& X, int rank, int np, Visit&& visit) {
             }
 }
 
+// The owned A/B keys of X counted per (family, s, t): the sizes depend only on these.
+std::map<std::array<int, 3>, std::size_t> ab_key_counts(const BlockShape& X, int rank, int np) {
+    std::map<std::array<int, 3>, std::size_t> count;
+    each_ab_key(X, rank, np, [&](OpKind kind, const std::array<int, 4>& k) {
+        ++count[{static_cast<int>(kind), k[2], k[3]}];
+    });
+    return count;
+}
+
+} // namespace
+
+namespace {
+
+// The three sums of the allowed sector pairs of (secs, sym), memoized: the estimates ask for the
+// same sector list and symmetry many times (every key of a family, every rank of a forecast).
+struct Allowed {
+    std::size_t doubles = 0, blocks = 0, diag = 0;
+};
+const Allowed& allowed(const std::vector<SecRange>& secs, const OpSymSet& sym) {
+    std::uint64_t h = 1469598103934665603ull;
+    const auto mix = [&h](long v) { h = (h ^ static_cast<std::uint64_t>(v)) * 1099511628211ull; };
+    for (const SecRange& r : secs) {
+        mix(r.q.n);
+        mix(r.q.two_sz);
+        mix(r.len);
+    }
+    mix(-1);
+    for (const OpSym& o : sym) {
+        mix(o.dn);
+        mix(o.two_k);
+    }
+    mix(static_cast<long>(sym_mode()));
+    thread_local std::unordered_map<std::uint64_t, Allowed> memo;
+    if (memo.size() > (1u << 16))
+        memo.clear();
+    const auto [it, fresh] = memo.try_emplace(h);
+    if (fresh)
+        each_allowed(secs, sym, [&](int r, int c) {
+            it->second.doubles += static_cast<std::size_t>(r) * c;
+            ++it->second.blocks;
+            it->second.diag += static_cast<std::size_t>(std::min(r, c));
+        });
+    return it->second;
+}
+
 } // namespace
 
 std::size_t allowed_doubles(const std::vector<SecRange>& secs, const OpSymSet& sym) {
-    std::size_t n = 0;
-    each_allowed(secs, sym, [&](int r, int c) { n += static_cast<std::size_t>(r) * c; });
-    return n;
+    return allowed(secs, sym).doubles;
 }
 
 std::size_t allowed_blocks(const std::vector<SecRange>& secs, const OpSymSet& sym) {
-    std::size_t n = 0;
-    each_allowed(secs, sym, [&](int, int) { ++n; });
-    return n;
+    return allowed(secs, sym).blocks;
 }
 
 std::size_t allowed_diag_doubles(const std::vector<SecRange>& secs, const OpSymSet& sym) {
-    std::size_t n = 0;
-    each_allowed(secs, sym, [&](int r, int c) { n += static_cast<std::size_t>(std::min(r, c)); });
-    return n;
+    return allowed(secs, sym).diag;
 }
 
 std::size_t estimate_cd_region_doubles(const BlockShape* L, const BlockShape* R) {
@@ -76,36 +118,36 @@ std::size_t estimate_cd_region_doubles(const BlockShape* L, const BlockShape* R)
     for (const BlockShape* X : {L, R}) {
         if (!X)
             continue;
-        for (std::size_t a = 0; a < X->orbs.size(); ++a)
-            for (int sp = 0; sp < n_one_channels(); ++sp)
-                n += allowed_doubles(X->secs, sym_cre(sp));
+        for (int sp = 0; sp < n_one_channels(); ++sp)
+            n += X->orbs.size() * allowed_doubles(X->secs, sym_cre(sp));
     }
     return n;
 }
 
 std::size_t estimate_ab_owned_doubles(const BlockShape& X, int rank, int np) {
     std::size_t n = 0;
-    each_ab_key(X, rank, np, [&](OpKind kind, const std::array<int, 4>& k) {
-        n += allowed_doubles(X.secs, op_sym(kind, k[2], k[3]));
-    });
+    for (const auto& [c, m] : ab_key_counts(X, rank, np))
+        n += m * allowed_doubles(X.secs, op_sym(static_cast<OpKind>(c[0]), c[1], c[2]));
     return n;
 }
 
 BlockDoubles estimate_block_doubles(const BlockShape& X, const std::vector<int>& externals, int rank, int np) {
     BlockDoubles d;
-    for (int i : X.orbs)
-        for (int sp = 0; sp < n_one_channels(); ++sp) // cre and des: des is the adjoint of cre
-            d.cd += 2
-                    * (owned_key(i, sp, rank, np) ? allowed_doubles(X.secs, sym_cre(sp))
-                                                  : allowed_diag_doubles(X.secs, sym_cre(sp)));
-    each_ab_key(X, rank, np, [&](OpKind kind, const std::array<int, 4>& k) {
-        (kind == OpKind::A ? d.A : d.B) += allowed_doubles(X.secs, op_sym(kind, k[2], k[3]));
-    });
-    for (int i : externals)
-        for (int s = 0; s < n_one_channels(); ++s) {
-            const OpSymSet sym = op_sym(OpKind::S, s, 0);
-            d.S += owned_key(i, s, rank, np) ? allowed_doubles(X.secs, sym) : allowed_diag_doubles(X.secs, sym);
-        }
+    for (int sp = 0; sp < n_one_channels(); ++sp) { // cre and des: des is the adjoint of cre
+        const OpSymSet sym = sym_cre(sp);
+        const std::size_t full = allowed_doubles(X.secs, sym), diag = allowed_diag_doubles(X.secs, sym);
+        for (int i : X.orbs)
+            d.cd += 2 * (owned_key(i, sp, rank, np) ? full : diag);
+    }
+    for (const auto& [c, m] : ab_key_counts(X, rank, np))
+        (c[0] == static_cast<int>(OpKind::A) ? d.A : d.B) +=
+            m * allowed_doubles(X.secs, op_sym(static_cast<OpKind>(c[0]), c[1], c[2]));
+    for (int s = 0; s < n_one_channels(); ++s) {
+        const OpSymSet sym = op_sym(OpKind::S, s, 0);
+        const std::size_t full = allowed_doubles(X.secs, sym), diag = allowed_diag_doubles(X.secs, sym);
+        for (int i : externals)
+            d.S += owned_key(i, s, rank, np) ? full : diag;
+    }
     d.H = allowed_doubles(X.secs, op_sym(OpKind::H, 0, 0));
     return d;
 }
@@ -114,11 +156,11 @@ std::size_t estimate_block_file_bytes(const BlockShape& X, const std::vector<int
     const std::size_t dim = static_cast<std::size_t>(X.dim());
     std::size_t n = 5 + (8 + 4 * X.orbs.size()) + 4 + (8 + 8 * dim); // magic, mode, orbitals, dim, labels
     std::size_t ab[2] = {8, 8};                                      // A and B stores
-    each_ab_key(X, rank, np, [&](OpKind kind, const std::array<int, 4>& k) {
-        const OpSymSet sym = op_sym(kind, k[2], k[3]);
-        ab[kind == OpKind::A ? 0 : 1] +=
-            16 + bsop_bytes(allowed_blocks(X.secs, sym), allowed_doubles(X.secs, sym), false);
-    });
+    for (const auto& [c, m] : ab_key_counts(X, rank, np)) {
+        const OpSymSet sym = op_sym(static_cast<OpKind>(c[0]), c[1], c[2]);
+        ab[c[0] == static_cast<int>(OpKind::A) ? 0 : 1] +=
+            m * (16 + bsop_bytes(allowed_blocks(X.secs, sym), allowed_doubles(X.secs, sym), false));
+    }
     n += ab[0] + ab[1] + 8 + 8; // empty P and Q stores
     n += 8;                     // S store
     for (int i : externals)
@@ -150,10 +192,10 @@ std::size_t estimate_block_file_bytes(const BlockShape& X, const std::vector<int
 
 std::size_t estimate_ab_spill_bytes(const BlockShape& X, int rank, int np) {
     std::size_t n = 8;
-    each_ab_key(X, rank, np, [&](OpKind kind, const std::array<int, 4>& k) {
-        const OpSymSet sym = op_sym(kind, k[2], k[3]);
-        n += 20 + bsop_bytes(allowed_blocks(X.secs, sym), allowed_doubles(X.secs, sym), false);
-    });
+    for (const auto& [c, m] : ab_key_counts(X, rank, np)) {
+        const OpSymSet sym = op_sym(static_cast<OpKind>(c[0]), c[1], c[2]);
+        n += m * (20 + bsop_bytes(allowed_blocks(X.secs, sym), allowed_doubles(X.secs, sym), false));
+    }
     return n;
 }
 

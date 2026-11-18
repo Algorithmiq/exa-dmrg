@@ -3,6 +3,8 @@
 // (wastack_gpu) and its GPU entry points (form_comp_P/Q_gpu, incl. the device-resident
 // output mode). Consumers: the sweep driver (on-demand P/Q at the consuming bond) and the
 // GPU grow (renorm_block.cpp, form_pq=true).
+#include "compop/memory/run_memory.hpp"
+#include "compop/util/run_context.hpp"
 #include "compop/algebra/dotblocks.hpp"
 
 #include <cstdint> // INT32_MAX — the executor descriptor guard
@@ -417,7 +419,19 @@ long piped_slab_budget() {
     long b = static_cast<long>(compop_forming_budget_doubles());
     if (const std::size_t cf = gpu_bs_clean_free_bytes())
         b = std::min(b, static_cast<long>(cf / sizeof(double) / 4));
+    if (const RunContext* run = current_run())
+        if (const BondBudget* plan = run->mem.bond_plan())
+            run->mem.shadow("P/Q slab budget", static_cast<double>(b), static_cast<double>(plan->pq_slab_budget));
     return b;
+}
+
+// The resident decision of the P (p) or Q outputs against the bond's plan.
+void shadow_pq(const char* what, bool resident, bool decided, bool p) {
+    if (!decided)
+        return;
+    if (const RunContext* run = current_run())
+        if (const BondBudget* plan = run->mem.bond_plan())
+            run->mem.shadow(what, resident ? 1.0 : 0.0, (p ? plan->p_resident : plan->q_resident) ? 1.0 : 0.0);
 }
 
 [[noreturn]] void throw_no_resident(const char* fn, long need, long ctotal, long max_slab) {
@@ -963,6 +977,7 @@ OpStore<std::array<int, 4>> form_comp_P_gpu(const RenormBlock& X,
         dist.agree_min(res_vote);
     } // the bond's first blocking rendezvous
     const bool resident = res_vote != 0;
+    shadow_pq("P outputs on the device", resident, out_ctx && total > 0, true);
     if (mpi && !resident && out_ctx && total > 0 && compop_cfg().formpq_resident < 0)
         throw_no_resident("form_comp_P_gpu", need, ctotal, max_slab);
     // MPI: allocate at least ONE double so a rank owning NO outputs at this bond (small external
@@ -1187,6 +1202,7 @@ OpStore<std::array<int, 4>> form_comp_Q_gpu(const RenormBlock& X,
         dist.agree_min(res_vote);
     } // the bond's first blocking rendezvous
     const bool resident = res_vote != 0;
+    shadow_pq("Q outputs on the device", resident, out_ctx && total > 0, false);
     if (mpi && !resident && out_ctx && total > 0 && compop_cfg().formpq_resident < 0)
         throw_no_resident("form_comp_Q_gpu", need, ctotal, max_slab);
     // MPI: allocate at least ONE double so a rank owning NO outputs at this bond (small external

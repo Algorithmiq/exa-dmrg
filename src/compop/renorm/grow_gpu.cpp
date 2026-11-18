@@ -1,5 +1,7 @@
 // Device-resident GPU grow: the fused form+project executor (form_and_project_facs_gpu) behind the entry
 // points form_project_all_sys/env_gpu (renorm_block.cpp) and form_project_facs_gpu (the SU(2) grow).
+#include "compop/memory/run_memory.hpp"
+#include "compop/util/run_context.hpp"
 #include "compop/algebra/dotblocks.hpp"
 #include "compop/core/coupled.hpp" // dot_pair / n_dot_states — the centre-site index space
 #include "compop/core/symmetry.hpp"
@@ -176,6 +178,9 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
         long budget = static_cast<long>(compop_comps_slab_doubles());
         if (const std::size_t cf = gpu_bs_clean_free_bytes())
             budget = std::min(budget, static_cast<long>(cf / sizeof(double) / 4));
+        if (const RunContext* run = current_run())
+            if (const BondBudget* plan = run->mem.bond_plan())
+                run->mem.shadow("S/H slab budget", static_cast<double>(budget), static_cast<double>(plan->comps_slab_budget));
         long off = 0;
         for (std::size_t q = 0; q < shk.size(); ++q) {
             const bool isH = shk[q].key[0] == 4;

@@ -58,6 +58,13 @@ public:
     MemFigure phase_tag_figure(MemPhase phase, MemTag tag, MemKind kind = MemKind::Device) const;
     // Whether a set of `tag` and `kind` is alive in `phase`.
     bool alive(MemPhase phase, MemTag tag, MemKind kind = MemKind::Device) const;
+    // The device sets of `tag` alive through `from`..`to` move to host memory for those phases (a
+    // buffer parked on the host): the device keeps them before and after, a host set `name` (a
+    // string literal) holds them in between.
+    void move_to_host(MemTag tag, MemPhase from, MemPhase to, const char* name);
+    // Whether the host sets cover the bond's resident host memory (the process and its blocks).
+    void set_host_complete(bool on) { host_complete_ = on; }
+    bool host_complete() const { return host_complete_; }
     // Forgets the sets of `tag` (a component that predicts its sets again).
     void drop(MemTag tag);
     // Whether a set of `tag` and `kind` is predicted at all.
@@ -74,11 +81,13 @@ public:
     void clear() {
         sets_.clear();
         named_.clear();
+        host_complete_ = false;
     }
 
 private:
     std::vector<MemSet> sets_;
     std::vector<MemNamedSet> named_;
+    bool host_complete_ = false;
 };
 
 // "tag predicted/measured ..." in GiB for every device tag the forecast holds, in the phase of the

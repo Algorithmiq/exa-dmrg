@@ -1,5 +1,7 @@
 // Device forming of the matvec's complementary S: the reduce-only factor builders and the Δq device-region
 // reduce with its slab pipeline, plus the forming counters of the profile.
+#include "compop/memory/run_memory.hpp"
+#include "compop/util/run_context.hpp"
 #include "compop/algebra/dotblocks.hpp"
 
 #include <algorithm>
@@ -489,6 +491,9 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RenormBlock& X,
     // the slabs shrink instead of the two slots overrunning VRAM.
     if (const std::size_t cf = gpu_bs_clean_free_bytes())
         budget = std::min(budget, static_cast<long>(cf / sizeof(double) / 4));
+    if (const RunContext* run = current_run())
+        if (const BondBudget* plan = run->mem.bond_plan())
+            run->mem.shadow("comp-S slab budget", static_cast<double>(budget), static_cast<double>(plan->comps_slab_budget));
     // Key order of the partition. Only ONE rank ever reads a key's values (Distribution::s_key_owner —
     // the same function build_comp keys the µ S-coupling terms by), so grouping the keys by owner
     // makes every slab the property of a single rank: its completion is then a DIRECTED reduce to

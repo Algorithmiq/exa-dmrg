@@ -54,6 +54,7 @@ void forecast_davidson(int maxdim, int n, int np, MemForecast& f);
 struct GrowIn {
     int rank = 0, np = 1;
     bool stash_in = false;       // X's A/B are read from the incoming stash
+    bool cd_region = false;      // X's cre/des are read from the cre/des region
     std::size_t stash_cap = 0;   // the stash budget (doubles)
     long grow_res = 0;           // the grow executor's chunk budget (doubles)
     long comps_slab = 0;         // the S/H slab budget (doubles)

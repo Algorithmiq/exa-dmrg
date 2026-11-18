@@ -295,6 +295,32 @@ void single_rules() {
     CHECK(plan_managed_op(0, 0, 0, 0, 0, k));
 }
 
+// The plan from a bond's agreed figures: the slab budgets from the smallest baseline, the P/Q and
+// A/B fits from the largest lack, the knobs winning.
+void agreed_plans() {
+    PlannerKnobs k;
+    BondAgreement a; // one rank: the agreement is its own figures
+    CHECK(agree_bond(a).v[BondAgreement::PLack] == a.v[BondAgreement::PLack]);
+    a.v[BondAgreement::NegBaseline] = -static_cast<double>(4 * GiB);
+    BondBudget b = plan_agreed(a, k);
+    CHECK(b.pq_slab_budget == static_cast<long>(4 * GiB / 8 / 4)); // the small card caps the slab
+    CHECK(b.comps_slab_budget == static_cast<long>(4 * GiB / 8 / 4));
+    CHECK(!b.p_resident && !b.q_resident && !b.ab_window_device); // nothing to decide
+    a.v[BondAgreement::PLack] = -1.0;
+    a.v[BondAgreement::QLack] = 1.0;
+    a.v[BondAgreement::AbLack] = 0.0;
+    b = plan_agreed(a, k);
+    CHECK(b.p_resident && !b.q_resident && b.ab_window_device);
+    k.formpq_resident = 1;
+    CHECK(plan_agreed(a, k).q_resident);
+    k.formpq_resident = 0;
+    CHECK(!plan_agreed(a, k).p_resident);
+    // the need of the resident outputs: one rank holds every output, more the owned share with a
+    // slab and the slab budget; a quarter and 512 MiB to spare
+    CHECK(plan_pq_need_bytes(1000, 10, 20, 1, 30) == 8000 + 2000 + (std::size_t{512} << 20));
+    CHECK(plan_pq_need_bytes(1000, 10, 20, 4, 30) == 480 + 120 + (std::size_t{512} << 20));
+}
+
 } // namespace
 
 int main() {
@@ -302,6 +328,7 @@ int main() {
         check_row(r);
     live_sets();
     single_rules();
+    agreed_plans();
     compop_cfg_set(Config{});
     return dmrg_test::summary();
 }

@@ -1,3 +1,5 @@
+#include "compop/memory/run_memory.hpp"
+#include "compop/util/run_context.hpp"
 #include "compop/sweep/chain_store.hpp"
 
 #include <array>
@@ -347,6 +349,8 @@ void ChainStore::hydrate_ab_bond(RenormBlock* L, int li, bool covL, RenormBlock*
         const std::size_t need = (total + gpu_bs_dop_slot_doubles() + (std::size_t{128} << 20)) * sizeof(double);
         if (total == 0 || freeB == 0 || need > freeB)
             dev = false;
+        if (const BondBudget* plan = ctx_.mem.bond_plan(); plan && total > 0)
+            ctx_.mem.shadow("A/B window on the device", dev ? 1.0 : 0.0, plan->ab_window_device ? 1.0 : 0.0);
     }
     if (!dev) {
         for (int s = 0; s < 2; ++s)

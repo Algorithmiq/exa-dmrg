@@ -294,9 +294,22 @@ RunResult run_dmrg(const FCIDUMP &fd,
     // the last one.
     if (!su2)
         ctx.mem.set_forecast(&ops.forecast());
+    // The run's end: the report writes the last bond, the bond's plan and forecast go with the
+    // ops, and the decisions checked against the plans are summed up.
     struct ReportEnd {
-        ~ReportEnd() { mem_report_run_end(); }
-    } report_end;
+        const RunContext &ctx;
+        ~ReportEnd() {
+            mem_report_run_end();
+            ctx.mem.set_bond_plan(nullptr);
+            ctx.mem.set_bond_forecast(nullptr);
+            if (ctx.mem.shadow_checks() > 0 && (ctx.comm.root() || ctx.mem.shadow_differs() > 0))
+                std::fprintf(stderr,
+                             "[plan-shadow] rank %d: %ld decisions checked against the bond plans, %ld differ\n",
+                             ctx.comm.rank,
+                             ctx.mem.shadow_checks(),
+                             ctx.mem.shadow_differs());
+        }
+    } report_end{ctx};
     // This rank's scratch files by kind after a half sweep, into the report.
     auto report_disk = [&](int sweep, bool fwd) {
         if (!mem_report_on())

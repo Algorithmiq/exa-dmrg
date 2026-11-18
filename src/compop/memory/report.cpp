@@ -192,7 +192,7 @@ void write_pending() {
         r = std::max(r, static_cast<long long>(std::llround(pk.second * 1048576.0)));
     }
     // the predicted resident host memory: the forecast's host and pinned sets
-    const bool host_pred = g_forecast && !g_forecast->named_sets().empty();
+    const bool host_pred = g_forecast && g_forecast->host_complete();
     for (int ph = 0; ph < static_cast<int>(MemPhase::Count); ++ph)
         if (rss[ph] > 0) {
             const MemPhase phase = static_cast<MemPhase>(ph);

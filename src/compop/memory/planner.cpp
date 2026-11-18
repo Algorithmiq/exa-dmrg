@@ -2,6 +2,8 @@
 
 #include <algorithm>
 
+#include "compop/comm/mpi.hpp"
+
 namespace compop {
 
 namespace {
@@ -88,6 +90,12 @@ bool plan_managed_op(std::size_t op_doubles,
     return !plain;
 }
 
+std::size_t plan_pq_need_bytes(std::size_t total, std::size_t owned, std::size_t max_slab, int ranks, long slab_budget) {
+    const std::size_t need = (ranks > 1 ? owned + max_slab + static_cast<std::size_t>(std::max(slab_budget, 0L)) : total)
+                             * sizeof(double);
+    return need + need / 4 + (std::size_t{512} << 20);
+}
+
 bool plan_pq_resident(std::size_t total,
                       std::size_t owned,
                       std::size_t max_slab,
@@ -99,10 +107,7 @@ bool plan_pq_resident(std::size_t total,
         return false;
     if (k.formpq_resident >= 0)
         return k.formpq_resident != 0;
-    const std::size_t need =
-        (ranks > 1 ? owned + max_slab + static_cast<std::size_t>(plan_pq_slab_budget(k, clean_free)) : total)
-        * sizeof(double);
-    return free_bytes >= need + need / 4 + (std::size_t{512} << 20);
+    return free_bytes >= plan_pq_need_bytes(total, owned, max_slab, ranks, plan_pq_slab_budget(k, clean_free));
 }
 
 std::size_t plan_stash_budget(const BondInputs& in, const PlannerKnobs& k) {
@@ -216,6 +221,36 @@ BondBudget plan_bond(const BondInputs& in, const PlannerKnobs& k, PlannerPolicy)
     b.grow_res_budget = plan_grow_res_budget(k);
     b.stash_budget = plan_stash_budget(in, k);
     b.stash = in.ab_grown <= b.stash_budget;
+    return b;
+}
+
+BondAgreement::BondAgreement() {
+    for (double& x : v)
+        x = 0.0;
+    v[PLack] = v[QLack] = v[AbLack] = -1e300;
+}
+
+BondAgreement agree_bond(const BondAgreement& local) {
+    BondAgreement a = local;
+    compop_allreduce_max_doubles(a.v, BondAgreement::Count);
+    return a;
+}
+
+BondBudget plan_agreed(const BondAgreement& a, const PlannerKnobs& k, PlannerPolicy) {
+    BondBudget b;
+    const double base = -a.v[BondAgreement::NegBaseline];
+    const std::size_t cf = base > 0 ? static_cast<std::size_t>(base) : 0;
+    b.pq_slab_budget = plan_pq_slab_budget(k, cf);
+    b.comps_slab_budget = plan_comps_slab_budget(k, cf);
+    b.grow_res_budget = plan_grow_res_budget(k);
+    const auto fits = [&](double lack, int knob) {
+        if (knob >= 0)
+            return knob != 0;
+        return lack <= 0.0;
+    };
+    b.p_resident = a.v[BondAgreement::PLack] > -1e299 && fits(a.v[BondAgreement::PLack], k.formpq_resident);
+    b.q_resident = a.v[BondAgreement::QLack] > -1e299 && fits(a.v[BondAgreement::QLack], k.formpq_resident);
+    b.ab_window_device = a.v[BondAgreement::AbLack] > -1e299 && a.v[BondAgreement::AbLack] <= 0.0;
     return b;
 }
 

@@ -9,6 +9,7 @@
 #include "compop/core/fcidump.hpp"
 #include "compop/dist/distribution.hpp"
 #include "compop/measure/observable.hpp"
+#include "compop/memory/budget.hpp"
 #include "compop/memory/forecast.hpp"
 #include "compop/store/residency.hpp"
 #include "compop/sweep/chain_store.hpp"
@@ -103,6 +104,7 @@ private:
     int noise_seed_ = 0;
     int grow_dir_ = 0;
     MemForecast forecast_;
+    BondBudget plan_; // the bond's agreed plan
     int cd_window_bond_ = -100; // the bond whose measurement visit opened the cre/des window
     // The grow stash: two slots, the one holding the last grown block and its index.
     GpuBondCtx g1slot_[2];

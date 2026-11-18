@@ -17,6 +17,7 @@
 #include "compop/comm/mpi.hpp"
 #include "compop/core/coupled.hpp" // couple/coupled_labels — the dot-extended basis of a block
 #include "compop/heff/comp.hpp"
+#include "compop/matvec/estimate.hpp"
 #include "compop/matvec/executor.hpp"
 #include "compop/memory/planner.hpp"
 #include "compop/memory/run_memory.hpp"
@@ -129,6 +130,7 @@ void U1Ops::begin_half() {
 void U1Ops::begin_bond() {
     forecast_.clear();
     ctx_.mem.set_bond_forecast(use_gpu_ && !frozen_ ? &forecast_ : nullptr);
+    ctx_.mem.set_bond_plan(nullptr);
 }
 
 BlockShape U1Ops::known_shape(char side, int i) const {
@@ -143,81 +145,134 @@ void U1Ops::forecast_bond(int b, int /*grow_dir*/, bool fwd) {
     const int rank = dist_.rank(), np = dist_.size();
     const BlockShape L = b == 0 ? BlockShape() : known_shape('L', b - 1);
     const BlockShape R = b == K_ - 2 ? BlockShape() : known_shape('R', b + 2);
-    if ((b != 0 && L.empty()) || (b != K_ - 2 && R.empty()))
-        return; // a block of unknown shape: no forecast for this bond
-    // host memory: the process at the run's start, the blocks the bond holds and the solve's vectors
-    std::size_t blocks = 0;
-    const auto add_block = [&](const BlockShape& X, char side, int i) {
-        if (X.empty())
-            return;
-        const std::vector<int> ext = side == 'L' ? complement_orbs(K_, 0, i) : complement_orbs(K_, i, K_ - 1);
-        blocks += estimate_block_doubles(X, ext, rank, np).total() * sizeof(double);
-    };
-    if (use_ooc_) {
-        add_block(L, 'L', b - 1);
-        add_block(R, 'R', b + 2);
-    }
-    else {
-        for (int i = 0; i < K_; ++i) {
-            add_block(store_.shape('L', i), 'L', i);
-            add_block(store_.shape('R', i), 'R', i);
+    const bool shaped = (b == 0 || !L.empty()) && (b == K_ - 2 || !R.empty()); // no forecast without
+    if (shaped) {
+        // host memory: the process at the run's start, the blocks the bond holds and the solve's
+        // vectors
+        std::size_t blocks = 0;
+        const auto add_block = [&](const BlockShape& X, char side, int i) {
+            if (X.empty())
+                return;
+            const std::vector<int> ext = side == 'L' ? complement_orbs(K_, 0, i) : complement_orbs(K_, i, K_ - 1);
+            blocks += estimate_block_doubles(X, ext, rank, np).total() * sizeof(double);
+        };
+        if (use_ooc_) {
+            add_block(L, 'L', b - 1);
+            add_block(R, 'R', b + 2);
         }
+        else {
+            for (int i = 0; i < K_; ++i) {
+                add_block(store_.shape('L', i), 'L', i);
+                add_block(store_.shape('R', i), 'R', i);
+            }
+        }
+        forecast_host(ctx_.mem.host_base(), blocks, estimate_psi_doubles(L, R, SZ(n_elec_, two_sz_)), forecast_);
     }
-    forecast_host(ctx_.mem.host_base(), blocks, estimate_psi_doubles(L, R, SZ(n_elec_, two_sz_)), forecast_);
     if (!use_gpu_ || frozen_)
         return;
     const Config& cfg = ctx_.cfg;
+    const PlannerKnobs knobs = PlannerKnobs::of(cfg);
     // the baseline free device memory the budgets are capped by: measured at its first use, until
     // then the run's capacity (a forecast must not take the measurement)
     const std::size_t known = gpu_bs_clean_free_known();
     const std::size_t baseline = known ? known : ctx_.mem.capacity().device_free;
-    BondBlocksIn in;
-    in.rank = rank;
-    in.np = np;
-    in.total = gpu_total_vram_bytes();
-    in.staging_pinned = mem_ledger_get(MemTag::Staging, MemKind::Pinned).now;
-    in.dense = mem_ledger_get(MemTag::Dense, MemKind::Device).now;
-    in.carry_exec = mem_ledger_get(MemTag::ExecPool, MemKind::Device).now;
-    in.carry_scratch = mem_ledger_get(MemTag::RegionScratch, MemKind::Device).now;
-    in.scratch_hwm = gpu_region_scratch_hwm_bytes();
-    in.cd_device = !(cfg.poison_foreign & 16) && cd_device_mode(cfg, ctx_.comm.size);
-    in.cd_cap = cd_ctx_.resident_bytes();
-    // the A/B window: the stubbed blocks the stash does not cover, on the device when it fits next
-    // to the retained d_op slot and a U/V floor
-    const bool cov = g1prev_ && !g1prev_->empty() && g1prev_bond_ == (fwd ? b - 1 : b + 2);
-    if (store_.ab_off()) {
-        in.ab[0] = b >= 1 && !(fwd && cov) ? &L : nullptr;
-        in.ab[1] = b <= K_ - 3 && !(!fwd && cov) ? &R : nullptr;
+    BondAgreement agree;
+    agree.v[BondAgreement::NegBaseline] = -static_cast<double>(baseline);
+    agree.v[BondAgreement::DopSlot] = static_cast<double>(gpu_bs_dop_slot_doubles());
+    if (shaped) {
+        BondBlocksIn in;
+        in.rank = rank;
+        in.np = np;
+        in.total = gpu_total_vram_bytes();
+        in.staging_pinned = mem_ledger_get(MemTag::Staging, MemKind::Pinned).now;
+        in.dense = mem_ledger_get(MemTag::Dense, MemKind::Device).now;
+        in.carry_exec = mem_ledger_get(MemTag::ExecPool, MemKind::Device).now;
+        in.carry_scratch = mem_ledger_get(MemTag::RegionScratch, MemKind::Device).now;
+        in.scratch_hwm = gpu_region_scratch_hwm_bytes();
+        in.cd_device = !(cfg.poison_foreign & 16) && cd_device_mode(cfg, ctx_.comm.size);
+        in.cd_cap = cd_ctx_.resident_bytes();
+        // the A/B window: the stubbed blocks the stash does not cover, on the device when it fits
+        // next to the retained d_op slot and a U/V floor
+        const bool cov = g1prev_ && !g1prev_->empty() && g1prev_bond_ == (fwd ? b - 1 : b + 2);
         std::size_t ab = 0;
-        for (const BlockShape* X : in.ab)
-            if (X)
-                ab += estimate_ab_owned_doubles(*X, rank, np);
-        const std::size_t cf = baseline;
-        in.ab_device = store_.ab_device() && ab > 0 && cf > 0
-                       && (ab + gpu_bs_dop_slot_doubles() + (std::size_t{128} << 20)) * sizeof(double) <= cf;
+        if (store_.ab_off()) {
+            in.ab[0] = b >= 1 && !(fwd && cov) ? &L : nullptr;
+            in.ab[1] = b <= K_ - 3 && !(!fwd && cov) ? &R : nullptr;
+            for (const BlockShape* X : in.ab)
+                if (X)
+                    ab += estimate_ab_owned_doubles(*X, rank, np);
+            const double lack = static_cast<double>((ab + gpu_bs_dop_slot_doubles() + (std::size_t{128} << 20))
+                                                    * sizeof(double))
+                                - static_cast<double>(baseline);
+            if (store_.ab_device() && ab > 0)
+                agree.v[BondAgreement::AbLack] = baseline > 0 ? lack : 1e300;
+            in.ab_device = store_.ab_device() && ab > 0 && baseline > 0 && lack <= 0.0;
+        }
+        in.stash_in = cov ? g1prev_->resident_bytes() : 0;
+        // the complementary block of the bond and the orbitals outside it
+        const bool sys_normal = (b + 1) <= (K_ - 1 - b);
+        BlockShape comp;
+        if (sys_normal && b != K_ - 2) {
+            comp = R;
+            in.comp_ext = complement_orbs(K_, b + 2, K_ - 1);
+        }
+        else if (!sys_normal && b != 0) {
+            comp = L;
+            in.comp_ext = complement_orbs(K_, 0, b - 1);
+        }
+        if (!comp.empty() && !comp.orbs.empty() && !in.comp_ext.empty())
+            in.comp = &comp;
+        in.comp_ab_stashed = store_.ab_off();
+        in.forming_budget = static_cast<long>(compop_forming_budget_doubles());
+        in.pq_slab = plan_pq_slab_budget(knobs, baseline);
+        in.comps_slab = plan_comps_slab_budget(knobs, baseline);
+        in.comps_residual = cfg.comps_residual_budget_doubles > 0 ? cfg.comps_residual_budget_doubles : (1L << 28);
+        in.stack_budget = cfg.stack_budget_doubles;
+        in.s_inflight = cfg.s_inflight;
+        forecast_bond_blocks(cfg, L, R, in, forecast_);
+        // the matvec's d_op from the shapes alone (the compiled plan's figure replaces it)
+        if (!L.empty() || !R.empty()) {
+            const BlockShape& N = sys_normal ? L : R;
+            const BlockShape& C = sys_normal ? R : L;
+            const std::vector<int> ext_c = sys_normal ? complement_orbs(K_, b + 1, K_ - 1) : complement_orbs(K_, 0, b);
+            const bool n_stashed = cov && (sys_normal == fwd);
+            const MatvecOpShape op = estimate_matvec_op(N, C, ext_c, in.cd_device, n_stashed, rank, np);
+            forecast_.add_named(MemSpace::Device,
+                                "op-shape",
+                                (op.formed + op.upload) * sizeof(double),
+                                MemPhase::Matvec,
+                                MemPhase::Matvec);
+        }
+        for (int p = 0; p < static_cast<int>(MemPhase::Count); ++p)
+            agree.v[BondAgreement::Phase0 + p] = static_cast<double>(forecast_.phase_bytes(static_cast<MemPhase>(p)));
+        // the P and the Q outputs' fit against the memory free once the forming starts: the
+        // baseline less what the bond holds by then
+        if (in.comp) {
+            const std::size_t held = forecast_.phase_tag_bytes(MemPhase::FormPQ, MemTag::CdRegion)
+                                     + forecast_.phase_tag_bytes(MemPhase::FormPQ, MemTag::AbRegion)
+                                     + forecast_.phase_tag_bytes(MemPhase::FormPQ, MemTag::Stash)
+                                     + forecast_.phase_tag_bytes(MemPhase::FormPQ, MemTag::BondCtx)
+                                     + forecast_.phase_tag_bytes(MemPhase::FormPQ, MemTag::Dense)
+                                     + mem_ledger_get(MemTag::Staging, MemKind::Device).now
+                                     + std::min(in.carry_scratch, std::size_t{4} << 30);
+            std::size_t p_held = 0;
+            for (bool p : {true, false}) {
+                const std::size_t owned = comp_pq_resident_doubles(comp.secs, in.comp_ext, p, rank, np);
+                const std::size_t total = np > 1 ? comp_pq_resident_doubles(comp.secs, in.comp_ext, p, -1, 1) : owned;
+                if (total == 0)
+                    continue;
+                const std::size_t slab = comp_pq_max_slab_doubles(comp.secs, in.comp_ext, p, in.pq_slab);
+                const std::size_t need = plan_pq_need_bytes(total, owned, slab, np, in.pq_slab);
+                agree.v[p ? BondAgreement::PLack : BondAgreement::QLack] =
+                    static_cast<double>(need + held + p_held) - static_cast<double>(baseline);
+                p_held = (np > 1 ? std::max<std::size_t>(owned, 1) : total) * sizeof(double);
+            }
+        }
     }
-    in.stash_in = cov ? g1prev_->resident_bytes() : 0;
-    // the complementary block of the bond and the orbitals outside it
-    const bool sys_normal = (b + 1) <= (K_ - 1 - b);
-    BlockShape comp;
-    if (sys_normal && b != K_ - 2) {
-        comp = R;
-        in.comp_ext = complement_orbs(K_, b + 2, K_ - 1);
-    }
-    else if (!sys_normal && b != 0) {
-        comp = L;
-        in.comp_ext = complement_orbs(K_, 0, b - 1);
-    }
-    if (!comp.empty() && !comp.orbs.empty() && !in.comp_ext.empty())
-        in.comp = &comp;
-    in.comp_ab_stashed = store_.ab_off();
-    in.forming_budget = static_cast<long>(compop_forming_budget_doubles());
-    in.pq_slab = plan_pq_slab_budget(PlannerKnobs::of(cfg), baseline);
-    in.comps_slab = plan_comps_slab_budget(PlannerKnobs::of(cfg), baseline);
-    in.comps_residual = cfg.comps_residual_budget_doubles > 0 ? cfg.comps_residual_budget_doubles : (1L << 28);
-    in.stack_budget = cfg.stack_budget_doubles;
-    in.s_inflight = cfg.s_inflight;
-    forecast_bond_blocks(cfg, L, R, in, forecast_);
+    if (np > 1)
+        agree = agree_bond(agree);
+    plan_ = plan_agreed(agree, knobs);
+    ctx_.mem.set_bond_plan(&plan_);
 }
 
 bool U1Ops::stash_covers(int block) const {
@@ -777,6 +832,7 @@ void U1Ops::grow(int b, bool sys, const BlockC& C) {
             gi.rank = dist_.rank();
             gi.np = dist_.size();
             gi.stash_in = in != nullptr;
+            gi.cd_region = !(ctx_.cfg.poison_foreign & 16) && cd_device_mode(ctx_.cfg, ctx_.comm.size);
             BondInputs bi;
             bi.ab_offload = store_.ab_off();
             bi.total = gpu_total_vram_bytes();

@@ -72,4 +72,31 @@ std::size_t estimate_formed_pq_doubles(const BlockShape& X, const std::vector<in
     return n;
 }
 
+MatvecOpShape estimate_matvec_op(const BlockShape& N,
+                                 const BlockShape& C,
+                                 const std::vector<int>& ext_c,
+                                 bool cd_region,
+                                 bool ab_stashed,
+                                 int rank,
+                                 int np) {
+    MatvecOpShape m;
+    m.formed = estimate_formed_pq_doubles(C, ext_c, rank, np);
+    if (!cd_region)
+        for (std::size_t a = 0; a < N.orbs.size(); ++a)
+            for (int sp = 0; sp < 2; ++sp)
+                m.upload += 2 * allowed_doubles(N.secs, sym_cre(sp));
+    if (!ab_stashed)
+        m.upload += estimate_ab_owned_doubles(N, rank, np);
+    for (int i : ext_c)
+        for (int s = 0; s < 2; ++s)
+            if (np <= 1 || compop_s_term_owner(i, s) == rank)
+                m.upload += allowed_doubles(C.secs, op_sym(OpKind::S, s, 0));
+    for (const BlockShape* X : {&N, &C}) {
+        m.upload += allowed_doubles(X->secs, op_sym(OpKind::H, 0, 0));
+        for (const SecRange& r : X->secs)
+            m.upload += 2 * static_cast<std::size_t>(r.len) * r.len;
+    }
+    return m;
+}
+
 } // namespace compop

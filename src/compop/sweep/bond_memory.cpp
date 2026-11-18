@@ -144,7 +144,8 @@ void forecast_grow(const BlockShape& X,
     std::size_t ident = 0; // the block's identity and parity per sector
     for (const SecRange& r : X.secs)
         ident += 2 * static_cast<std::size_t>(r.len) * r.len;
-    const std::size_t ctx = x.cd + x.S + x.H + (in.stash_in ? 0 : x.A + x.B) + isometry_doubles(X, Y) + ident;
+    const std::size_t ctx =
+        (in.cd_region ? 0 : x.cd) + x.S + x.H + (in.stash_in ? 0 : x.A + x.B) + isometry_doubles(X, Y) + ident;
     f.add(MemTag::BondCtx, ctx * kD, MemPhase::Grow, MemPhase::Grow, MemFigure::Bound);
     // Its executor pool (the results and the outputs of a chunk), held into the next bond's
     // hydration, and above one rank the S/H completion's two slab slots.
@@ -170,6 +171,7 @@ void forecast_host(std::size_t base, std::size_t blocks, std::size_t psi, MemFor
     f.add_named(MemSpace::Host, "blocks", blocks, MemPhase::Hydrate, MemPhase::Predict);
     // the guess, the diagonal, the state and the residual of the solve
     f.add_named(MemSpace::Host, "psi", 4 * psi * kD, MemPhase::Davidson, MemPhase::Predict);
+    f.set_host_complete(true);
 }
 
 } // namespace compop

@@ -38,8 +38,17 @@ void forecast_spaces() {
     CHECK(f.phase_space_bytes(MemPhase::Predict, MemSpace::Disk) == 5000);
     CHECK(f.named_sets().size() == 3);
     CHECK(std::string(mem_space_name(MemSpace::Disk)) == "disk");
+    // a parked set leaves the device for the solve
+    f.add(MemTag::Stash, 30, MemPhase::Hydrate, MemPhase::Grow, MemFigure::Exact);
+    f.move_to_host(MemTag::Stash, MemPhase::Davidson, MemPhase::Measure, "parked");
+    CHECK(f.phase_tag_bytes(MemPhase::Matvec, MemTag::Stash) == 30);
+    CHECK(f.phase_tag_bytes(MemPhase::Davidson, MemTag::Stash) == 0);
+    CHECK(f.phase_tag_bytes(MemPhase::Grow, MemTag::Stash) == 30);
+    CHECK(f.alive(MemPhase::Grow, MemTag::Stash) && !f.alive(MemPhase::Decimate, MemTag::Stash));
+    CHECK(f.phase_tag_figure(MemPhase::Grow, MemTag::Stash) == MemFigure::Exact);
+    CHECK(f.phase_space_bytes(MemPhase::Decimate, MemSpace::Host) == 30 + 1000);
     f.clear();
-    CHECK(f.sets().empty() && f.named_sets().empty());
+    CHECK(f.sets().empty() && f.named_sets().empty() && !f.host_complete());
 }
 
 void rss_paths() {

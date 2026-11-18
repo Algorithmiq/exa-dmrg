@@ -2,6 +2,7 @@
 
 #include "compop/backend/memory.hpp"
 #include "compop/memory/capacity.hpp"
+#include "compop/memory/budget.hpp"
 #include "compop/memory/forecast.hpp"
 
 // The memory side of a run: its capacities, measured once at its start, the bond phases the ledger
@@ -26,6 +27,14 @@ public:
     // allocating them (null: none is kept).
     void set_bond_forecast(MemForecast* f) { bond_ = f; }
     MemForecast* bond_forecast() const { return bond_; }
+    // The plan of the bond in progress, agreed by every rank (null: none, the components decide
+    // by themselves).
+    void set_bond_plan(const BondBudget* p) { plan_ = p; }
+    const BondBudget* bond_plan() const { return plan_; }
+    // A decision a component took against the plan's: a difference is reported and counted.
+    void shadow(const char* what, double runtime, double planned) const;
+    long shadow_checks() const { return checks_; }
+    long shadow_differs() const { return differs_; }
     // The process's resident host memory when the run started (bytes).
     void set_host_base(std::size_t b) { host_base_ = b; }
     std::size_t host_base() const { return host_base_; }
@@ -35,6 +44,8 @@ private:
     const MemForecast* forecast_ = nullptr;
     MemForecast* bond_ = nullptr;
     std::size_t host_base_ = 0;
+    const BondBudget* plan_ = nullptr;
+    mutable long checks_ = 0, differs_ = 0;
 };
 
 } // namespace compop

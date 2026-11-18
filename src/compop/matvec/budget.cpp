@@ -6,10 +6,12 @@
 #include "compop/backend/device.hpp"
 #include "compop/comm/mpi.hpp"
 #include "compop/matvec/executor.hpp"
+#include "compop/memory/run_memory.hpp"
 #include "compop/solver/davidson.hpp"
 #include "compop/store/residency.hpp"
 #include "compop/util/config.hpp"
 #include "compop/util/cprof.hpp"
+#include "compop/util/run_context.hpp"
 
 namespace compop {
 
@@ -227,6 +229,10 @@ PlanBudget host_plan_budget(long chunk_budget) {
 void prepare_matvec_residency(const PlanBudget& b) {
     gpu_bs_set_external_resident_bytes(b.external);
     compop_park_plan(b.park_stash);
+    // a parked grow source waits in host memory from the solve until the grow
+    if (const RunContext* run = current_run(); b.park_stash && run)
+        if (MemForecast* f = run->mem.bond_forecast())
+            f->move_to_host(MemTag::Stash, MemPhase::Davidson, MemPhase::Measure, "parked stash");
     if (b.arm_cd)
         gpu_bs_cd_release_arm();
     const PlanBudget::Report& rp = b.report;

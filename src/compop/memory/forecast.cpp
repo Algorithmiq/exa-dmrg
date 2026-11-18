@@ -85,6 +85,23 @@ bool MemForecast::alive(MemPhase phase, MemTag tag, MemKind kind) const {
     return false;
 }
 
+void MemForecast::move_to_host(MemTag tag, MemPhase from, MemPhase to, const char* name) {
+    std::vector<MemSet> keep;
+    for (const MemSet& s : sets_) {
+        if (s.tag != tag || s.kind != MemKind::Device || static_cast<int>(s.first) > static_cast<int>(from)
+            || static_cast<int>(s.last) < static_cast<int>(to)) {
+            keep.push_back(s);
+            continue;
+        }
+        if (s.first != from)
+            keep.push_back({s.tag, s.bytes, s.first, static_cast<MemPhase>(static_cast<int>(from) - 1), s.fig, s.kind});
+        if (s.last != to)
+            keep.push_back({s.tag, s.bytes, static_cast<MemPhase>(static_cast<int>(to) + 1), s.last, s.fig, s.kind});
+        add_named(MemSpace::Host, name, s.bytes, from, to);
+    }
+    sets_.swap(keep);
+}
+
 void MemForecast::drop(MemTag tag) {
     sets_.erase(std::remove_if(sets_.begin(), sets_.end(), [tag](const MemSet& s) { return s.tag == tag; }),
                 sets_.end());

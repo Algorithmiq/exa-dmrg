@@ -33,4 +33,20 @@ void forecast_matvec(const MatvecDevice& d, MemForecast& f);
 // labels.
 std::size_t estimate_formed_pq_doubles(const BlockShape& X, const std::vector<int>& externals, int rank, int np);
 
+// d_op of a bond's matvec from its block shapes, before the bond is built: the formed P/Q factors
+// of the complementary block C over the orbitals outside it and its dot, and the uploaded
+// operands — the normal block N's cre/des (unless the cre/des region holds them) and owned A/B
+// (unless the stash holds them), the complementary S of C, both blocks' H, identity and parity.
+// An estimate, not a bound: the formed and uploaded sets follow the term structure.
+struct MatvecOpShape {
+    std::size_t formed = 0, upload = 0; // doubles
+};
+MatvecOpShape estimate_matvec_op(const BlockShape& N,
+                                 const BlockShape& C,
+                                 const std::vector<int>& ext_c,
+                                 bool cd_region,
+                                 bool ab_stashed,
+                                 int rank,
+                                 int np);
+
 } // namespace compop
