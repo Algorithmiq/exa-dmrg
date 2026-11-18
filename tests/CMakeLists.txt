@@ -146,6 +146,11 @@ add_executable(test_block_matrix test_block_matrix.cpp)
 target_link_libraries(test_block_matrix PRIVATE compop)
 add_test(NAME block_matrix COMMAND test_block_matrix)
 
+# Stable operand identities: family codes, block generations, operand ids and their hash.
+add_executable(test_operand_id test_operand_id.cpp)
+target_link_libraries(test_operand_id PRIVATE compop)
+add_test(NAME operand_id COMMAND test_operand_id)
+
 # Single-site states and second-quantized operators (fermion algebra).
 add_executable(test_site test_site.cpp)
 target_link_libraries(test_site PRIVATE compop)
