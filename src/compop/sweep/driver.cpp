@@ -52,6 +52,7 @@
 #include "compop/sweep/convergence.hpp"
 #include "compop/sweep/noise.hpp"
 #include "compop/sweep/retained.hpp"
+#include "compop/sweep/start_state.hpp"
 #include "compop/sweep/sweep_prof.hpp"
 #include "compop/sweep/sweep_su2.hpp" // the spin-adapted sweep driver
 #include "compop/util/bsprof.hpp"
@@ -1255,36 +1256,9 @@ RunResult run_dmrg(const FCIDUMP &fd,
         }
         return res;
     }
-    // RESUME mode: `keep` doubles as the INPUT when it already holds a retained
-    // state — the run then starts from that MPS instead of the warm-up (the
-    // session's project(): re-decimating to a DIFFERENT max_bond at every bond of
-    // the first sweep IS the bond-dimension projection, up or down; the remaining
-    // sweeps re-optimize in the new basis). The retained chains/pager are moved
-    // in below and handed back through the same keep hook at return.
-    const bool resume = keep && keep->valid();
-    // A trial start is a resume whose retained operator blocks are void because the
-    // Hamiltonian changed under them. Only the isometry chain carries over, so the
-    // warm-up still runs — it takes each CenvBc[k] instead of deriving it, and
-    // grow_renorm_left_bs below rebuilds Rblk against the new `ints`.
-    const bool trial_start = resume && keep->isometries_only;
-    // A trial start from the system chain (a save after a forward half) rebuilds the left blocks
-    // instead and starts with a backward half.
-    const bool trial_sys = trial_start && keep->trial_sys;
-    if (resume) {
-        if (keep->K != K || keep->n_elec != n_elec || keep->two_sz != two_sz)
-            throw std::runtime_error("run_dmrg: retained MPS belongs to a different system");
-        if (keep->use_ooc != opts.ooc)
-            throw std::runtime_error("run_dmrg: retained MPS has a different OOC mode");
-        if (n_sweeps < 1)
-            throw std::runtime_error("run_dmrg: resume needs n_sweeps >= 1");
-        if (trial_start && static_cast<int>((trial_sys ? keep->CsysBc : keep->CenvBc).size()) != K)
-            throw std::runtime_error("run_dmrg: a trial start needs a full-length isometry chain");
-    }
-    // A plain resume's first sweep solves in mixed bases — the side it re-decimates
-    // first is already at the new max_bond while the other is still in the old one —
-    // so its bond energies are not variational and must not set the sweep minimum.
-    // A trial start rebuilt the whole environment chain, so its sweep 0 counts.
-    const bool mixed_first = resume && !trial_start;
+    // How the run starts: from scratch, or from the retained state in `keep` (a resume or a trial
+    // start, start_state.hpp), which the run hands back through the same hook at return.
+    const StartState start = StartState::of(keep, K, n_elec, two_sz, opts.ooc, n_sweeps);
     // Comp-op device forming (comp_shell): on by default on the GPU path.
     // cfg.no_compshell forces the materialized build (comp-ops built + uploaded
     // on the host, GPU never forms) — same binary, so a single run toggles the
@@ -1304,9 +1278,9 @@ RunResult run_dmrg(const FCIDUMP &fd,
     // The chain's blocks (Lblk[k] = {0..k}, Rblk[k] = {k..K-1}), isometries and warm starts, out
     // of core on the pager with the A/B spill of the host offload (chain_store.hpp). A resume takes
     // over the retained pager, whose scratch holds the retained blocks, and the retained chains.
-    ChainStore store(K, opts, root, prof, tim, resume ? keep : nullptr);
-    if (resume)
-        store.adopt_chains(*keep, trial_start, trial_sys);
+    ChainStore store(K, opts, root, prof, tim, start.retained() ? keep : nullptr);
+    if (start.retained())
+        store.adopt_chains(*keep, start.trial(), start.trial_sys());
     const bool use_ooc = store.ooc_on();
     const bool ab_off = store.ab_off();
     std::vector<RenormBlock> &Lblk = store.Lblk, &Rblk = store.Rblk;
@@ -1403,7 +1377,7 @@ RunResult run_dmrg(const FCIDUMP &fd,
     // A trial start from a system chain is the mirror image: the left blocks are grown rightward
     // from {0} with the supplied isometries, as the forward sweep grows them, and the run starts
     // backward at bond K-2, which reads L[K-3] and the init block {K-1}.
-    if (trial_sys) {
+    if (start.trial_sys()) {
         set_blas_threads(omp_get_max_threads());
         Lblk[0] = init_renorm_block(0, ints, complement(0, 0));
         store.save_l(0);
@@ -1467,7 +1441,7 @@ RunResult run_dmrg(const FCIDUMP &fd,
             emit_summary("Warmup", std::nan(""), snap_run0, snap_w);
         }
     }
-    if (!resume || (trial_start && !trial_sys)) {
+    if (start.kind == StartKind::Fresh || start.kind == StartKind::TrialEnv) {
         set_blas_threads(omp_get_max_threads());
         Rblk[K - 1] = init_renorm_block(K - 1, ints, complement(K - 1, K - 1));
         store.save_r(K - 1); // OOC: persist every R block; the sweep reloads them on demand
@@ -1500,7 +1474,7 @@ RunResult run_dmrg(const FCIDUMP &fd,
             // non-empty, so the recipe grow still runs.
             double tp = prof ? now() : 0; // attribute the warm-up to the same phase
                                           // timers as the sweep, so
-            if (trial_start) {            // its summary tree reads
+            if (start.trial()) {          // its summary tree reads
                 // Take the supplied isometry instead of deriving one from this
                 // Hamiltonian's block-H eigenbasis. Skipping build_env_dotblocks +
                 // lowest_h_eigvecs is what makes a trial warm-up cheaper than a cold one.
@@ -1566,7 +1540,7 @@ RunResult run_dmrg(const FCIDUMP &fd,
                 tim.decimate += now() - tp;
                 tp = now();
             }
-            if (use_gpu && trial_start) {
+            if (use_gpu && start.trial()) {
                 // A trial start takes its isometries from the chain, so no step needs the grown
                 // block's full operators (a cold start builds the next step's block Hamiltonian
                 // from them). It grows as the backward sweep does: this rank keeps its own A/B
@@ -1644,7 +1618,7 @@ RunResult run_dmrg(const FCIDUMP &fd,
             take_snap(snap_w);
             emit_summary("Warmup", std::nan(""), snap_run0, snap_w);
         }
-    } // if (!resume)
+    }
     // Return the warm-up's freed-but-retained heap to the OS before the sweep:
     // the warm-up is a clean phase boundary (its grow transients are freed,
     // little is live), so malloc_trim reclaims them and the sweep starts at its
@@ -1750,23 +1724,14 @@ RunResult run_dmrg(const FCIDUMP &fd,
 
     RunResult res;
     // The run's energies and its e_conv stop (convergence.hpp).
-    ConvergenceMonitor conv(opts.e_conv, opts.e_conv_min_sweeps, mixed_first, n_sweeps, measure != nullptr);
+    ConvergenceMonitor conv(opts.e_conv, opts.e_conv_min_sweeps, start.mixed_first, n_sweeps, measure != nullptr);
     // Warm-start storage: the converged two-site wavefunction at each bond, kept
     // per sweep DIRECTION (forward and backward visit a bond in different L/R
     // bases) and reused as the Davidson initial guess on the next sweep
     // (block-sparse DotBlockVec).
     std::vector<DotBlockVec> &guessFbv = store.guessF, &guessBbv = store.guessB;
-    // A trial start drops the cross-sweep warm starts: they were converged against
-    // the previous Hamiltonian at bonds whose L-side basis no longer exists.
-    // solve_bond would dim-check and discard most of them anyway.
-    if (resume && !trial_start)
-        store.adopt_warm(*keep); // in RAM; out of core they are on the pager
-    // Sweep-direction offset: a fresh run starts forward; a resumed run starts
-    // opposite to the half its retained state ended on, continuing the alternation.
-    // A trial start begins forward from bond 0 — its warm-up rebuilt the env chain
-    // right-to-left and left the sys chain empty, a fresh run's configuration — or,
-    // from a system chain, backward from bond K-2 after rebuilding the left blocks.
-    const int dir0 = ((resume && !trial_start && keep->psi_fwd) || trial_sys) ? 1 : 0;
+    // A fresh run starts forward; a resumed run continues the alternation of its state.
+    const int dir0 = start.dir0;
     // Measurement-sweep contract (BondVisitor): the visitor runs on the run's LAST
     // sweep, which must be a forward half, and the run must not stop early — the
     // caller (the session's measurement sweep) sizes n_sweeps accordingly and
@@ -1776,25 +1741,9 @@ RunResult run_dmrg(const FCIDUMP &fd,
                                  "last sweep to be forward");
     if (measure && opts.e_conv > 0)
         throw std::runtime_error("run_dmrg: the measurement visitor requires e_conv off");
-    // Seed the resumed run's first bond with the retained converged Ψ — exact in the
-    // current bases, since it was saved at that bond. Later bonds are seeded by the
-    // White prediction chain; a stale cross-sweep guess is dim-checked and dropped
-    // in solve_bond. A trial start restarts forward from bond 0, so it can only use
-    // a Ψ already sitting there; that one is structurally valid because bond 0's L
-    // side is the Hamiltonian-independent init block and its R side was rebuilt from
-    // the same isometries. Its values are the previous Hamiltonian's, which is fine
-    // for a guess.
-    if (resume && (!trial_start || keep->psi_bond == 0)) {
-        const bool start_fwd = dir0 == 0;
-        const char *gtag = start_fwd ? "Gf" : "Gb";
-        const int gb = start_fwd ? 0 : K - 2;
-        if (use_ooc)
-            store.save_guess(gtag, gb, keep->psi0); // load_warm picks it up at the first bond
-        else
-            (start_fwd ? guessFbv : guessBbv)[static_cast<std::size_t>(gb)] = std::move(keep->psi0);
-    }
-    if (resume)
-        keep->psi0 = DotBlockVec(); // consumed above, or unusable at this end — drop it
+    // A retained state's warm starts and Ψ seed the first sweep.
+    if (start.retained())
+        start.seed(*keep, store, K);
     // Per-bond timing line (profiling>=2): deltas of the cumulative phase timers
     // around one bond iteration, printed as one [bondT] row — so a
     // walltime-killed run's partial log still shows exactly WHERE the time went,

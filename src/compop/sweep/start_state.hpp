@@ -1,0 +1,44 @@
+// How a U(1) run starts: from scratch or from a retained state. Private to src/compop.
+#pragma once
+
+#include "compop/sweep/chain_store.hpp"
+#include "compop/sweep/retained.hpp"
+
+namespace compop {
+
+enum class StartKind {
+    Fresh,    // the warm-up builds the environment chain, the first half runs forward
+    Resume,   // the retained blocks and chains carry over (the session's project())
+    TrialEnv, // a retained environment chain on a new Hamiltonian: the warm-up rebuilds its blocks
+    TrialSys, // a retained system chain: the warm-up rebuilds the left blocks, the first half runs backward
+};
+
+// A valid retained state is the run's input: a plain resume skips the warm-up and starts opposite
+// to the half the state ended on, re-decimating to the run's max_bond at every bond of its first
+// sweep — the bond-dimension projection, up or down. A trial start is a resume whose operator
+// blocks are void because the Hamiltonian changed under them: only the isometry chain carries
+// over, and the warm-up takes it instead of deriving one.
+struct StartState {
+    StartKind kind = StartKind::Fresh;
+    int dir0 = 0; // 1: the first half runs backward
+    // The first sweep of a plain resume solves in mixed bases: the side it re-decimates first is
+    // already at the new bond dimension while the other is still in the old one. A trial start
+    // rebuilt the whole chain, so its first sweep counts.
+    bool mixed_first = false;
+
+    bool retained() const { return kind != StartKind::Fresh; }
+    bool trial() const { return kind == StartKind::TrialEnv || kind == StartKind::TrialSys; }
+    bool trial_sys() const { return kind == StartKind::TrialSys; }
+
+    // The start a run of n_sweeps on a K-site chain takes from `keep` (null or invalid: fresh).
+    // Throws when the retained state does not fit the run.
+    static StartState of(const RetainedState* keep, int K, int n_elec, int two_sz, bool ooc, int n_sweeps);
+
+    // Hand the retained warm starts to the store and seed the first bond with the retained Ψ,
+    // exact in the current bases since it was saved at that bond; the retained Ψ is dropped either
+    // way. A trial start keeps no warm starts (they were converged against the previous
+    // Hamiltonian) and takes the Ψ only when it sits at bond 0, where it starts.
+    void seed(RetainedState& keep, ChainStore& store, int K) const;
+};
+
+} // namespace compop

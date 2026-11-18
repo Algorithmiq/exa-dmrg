@@ -1,0 +1,51 @@
+#include "compop/sweep/start_state.hpp"
+
+#include <stdexcept>
+#include <utility>
+
+namespace compop {
+
+StartState StartState::of(const RetainedState* keep, int K, int n_elec, int two_sz, bool ooc, int n_sweeps) {
+    StartState s;
+    if (!keep || !keep->valid())
+        return s;
+    s.kind = !keep->isometries_only ? StartKind::Resume : (keep->trial_sys ? StartKind::TrialSys : StartKind::TrialEnv);
+    if (keep->K != K || keep->n_elec != n_elec || keep->two_sz != two_sz)
+        throw std::runtime_error("run_dmrg: retained MPS belongs to a different system");
+    if (keep->use_ooc != ooc)
+        throw std::runtime_error("run_dmrg: retained MPS has a different OOC mode");
+    if (n_sweeps < 1)
+        throw std::runtime_error("run_dmrg: resume needs n_sweeps >= 1");
+    if (s.trial() && static_cast<int>((s.trial_sys() ? keep->CsysBc : keep->CenvBc).size()) != K)
+        throw std::runtime_error("run_dmrg: a trial start needs a full-length isometry chain");
+    s.mixed_first = s.kind == StartKind::Resume;
+    // A resume continues the alternation: it starts opposite to the half its state ended on. A
+    // trial start begins forward from bond 0 — its warm-up rebuilt the environment chain right to
+    // left and left the system chain empty, a fresh run's configuration — or, from a system chain,
+    // backward from bond K-2 after rebuilding the left blocks.
+    s.dir0 = ((s.kind == StartKind::Resume && keep->psi_fwd) || s.trial_sys()) ? 1 : 0;
+    return s;
+}
+
+void StartState::seed(RetainedState& keep, ChainStore& store, int K) const {
+    if (!retained())
+        return;
+    if (!trial())
+        store.adopt_warm(keep);
+    // Later bonds are seeded by the White prediction chain; a stale cross-sweep guess is
+    // dim-checked and dropped in the solve. A trial start's Ψ at bond 0 is structurally valid:
+    // that bond's left side is the Hamiltonian-independent init block and its right side was
+    // rebuilt from the same isometries. Its values are the previous Hamiltonian's, which is fine
+    // for a guess.
+    if (!trial() || keep.psi_bond == 0) {
+        const bool start_fwd = dir0 == 0;
+        const int gb = start_fwd ? 0 : K - 2;
+        if (store.ooc_on())
+            store.save_guess(start_fwd ? "Gf" : "Gb", gb, keep.psi0); // load_warm picks it up at the first bond
+        else
+            store.warm(start_fwd)[static_cast<std::size_t>(gb)] = std::move(keep.psi0);
+    }
+    keep.psi0 = DotBlockVec(); // consumed above, or unusable at this end
+}
+
+} // namespace compop

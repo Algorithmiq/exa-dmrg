@@ -111,6 +111,7 @@ add_library(compop STATIC
   src/compop/sweep/driver.cpp
   src/compop/sweep/noise.cpp
   src/compop/sweep/retained.cpp
+  src/compop/sweep/start_state.cpp
   src/compop/sweep/sweep_prof.cpp
   src/compop/sweep/sweep_su2.cpp
   src/compop/util/bsprof.cpp
