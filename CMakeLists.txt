@@ -94,6 +94,7 @@ add_library(compop STATIC
   src/compop/measure/rdm12.cpp
   src/compop/measure/sink.cpp
   src/compop/measure/spin_entropy.cpp
+  src/compop/memory/capacity.cpp
   src/compop/memory/forecast.cpp
   src/compop/memory/report.cpp
   src/compop/renorm/grow_gpu.cpp

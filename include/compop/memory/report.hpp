@@ -1,5 +1,6 @@
 #pragma once
 
+#include "compop/memory/capacity.hpp"
 #include "compop/memory/forecast.hpp"
 
 #include <cstddef>
@@ -12,7 +13,8 @@
 // measured side the ledger's phase peaks of the bond (spaces device, pinned, managed) and the
 // sampled resident host memory of its phases (space host, tag rss). The forecast's named host and
 // disk sets have a predicted figure only. Every half sweep adds this rank's scratch files by kind
-// (bond -1, phase "sweep", space disk). Rank 0 writes <path>, rank r <path>.<r>. Writing only;
+// (bond -1, phase "sweep", space disk), and every run its capacities (sweep -1, bond -1, phase
+// "run", tags capacity, free and overhead). Rank 0 writes <path>, rank r <path>.<r>. Writing only;
 // nothing decides on it.
 
 namespace compop {
@@ -33,6 +35,8 @@ void mem_report_flush();
 // isometries, warm starts, other.
 constexpr int kScratchKinds = 5;
 void mem_report_disk(int sweep, bool fwd, const std::size_t (&bytes)[kScratchKinds]);
+// The run's capacities.
+void mem_report_capacity(const Capacity& c);
 
 // The bond phase a host-memory phase path of the sampler (util/rssmark.hpp, "plan>build/formPQ")
 // belongs to; false for a path outside the bond phases (the run's teardown, a pass's finish).

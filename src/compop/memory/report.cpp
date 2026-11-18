@@ -16,10 +16,11 @@ namespace compop {
 
 namespace {
 
+// The record a line belongs to: a bond of a sweep, a half sweep (bond -1) or the run (dir "-").
 struct Pending {
     bool on = false;
     int sweep = 0, bond = 0;
-    bool fwd = true;
+    const char* dir = "fwd";
 };
 
 std::FILE* g_file = nullptr;
@@ -39,7 +40,7 @@ void line(const Pending& p, const char* phase, const char* space, const char* ta
                  "\"predicted\":%s,\"measured\":%s}\n",
                  g_run,
                  p.sweep,
-                 p.fwd ? "fwd" : "bwd",
+                 p.dir,
                  p.bond,
                  phase,
                  space,
@@ -230,7 +231,7 @@ void mem_report_bond(int sweep, bool fwd, int b) {
         return;
     g_pending.on = true;
     g_pending.sweep = sweep;
-    g_pending.fwd = fwd;
+    g_pending.dir = fwd ? "fwd" : "bwd";
     g_pending.bond = b;
     rss_set_bond(b); // the sampler's bond peaks start over (a driver may do it again)
 }
@@ -243,10 +244,22 @@ void mem_report_disk(int sweep, bool fwd, const std::size_t (&bytes)[kScratchKin
     if (!g_file)
         return;
     static const char* const kinds[kScratchKinds] = {"blocks", "ab", "isometries", "warm", "other"};
-    const Pending p{true, sweep, -1, fwd};
+    const Pending p{true, sweep, -1, fwd ? "fwd" : "bwd"};
     for (int k = 0; k < kScratchKinds; ++k)
         if (bytes[k])
             line(p, "sweep", "disk", kinds[k], -1, static_cast<long long>(bytes[k]));
+    std::fflush(g_file);
+}
+
+void mem_report_capacity(const Capacity& c) {
+    if (!g_file)
+        return;
+    const Pending p{true, -1, -1, "-"};
+    line(p, "run", "device", "capacity", -1, static_cast<long long>(c.device_total));
+    line(p, "run", "device", "free", -1, static_cast<long long>(c.device_free));
+    line(p, "run", "device", "overhead", -1, static_cast<long long>(c.device_overhead));
+    line(p, "run", "host", "capacity", -1, static_cast<long long>(c.host));
+    line(p, "run", "disk", "capacity", -1, static_cast<long long>(c.disk));
     std::fflush(g_file);
 }
 

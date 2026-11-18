@@ -488,6 +488,11 @@ add_executable(test_mem_model test_mem_model.cpp)
 target_link_libraries(test_mem_model PRIVATE compop)
 add_test(NAME mem_model COMMAND test_mem_model)
 
+# Memory capacities from a stand-in /proc and cgroup v1/v2 tree, a free-space stub and the knobs.
+add_executable(test_mem_capacity test_mem_capacity.cpp)
+target_link_libraries(test_mem_capacity PRIVATE compop)
+add_test(NAME mem_capacity COMMAND test_mem_capacity)
+
 # A test's PYTHONPATH extends the one CMake was configured under instead of replacing it:
 # module-based installations (Lmod/EasyBuild) provide numpy, scipy and mpi4py only through
 # PYTHONPATH.

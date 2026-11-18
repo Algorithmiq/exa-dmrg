@@ -39,6 +39,7 @@
 #include "compop/heff/comp.hpp"
 #include "compop/matvec/executor.hpp"    // gpu_bs_vram_peak_bytes()
 #include "compop/measure/observable.hpp" // BondVisitor — the measurement sweep's observables
+#include "compop/memory/capacity.hpp"
 #include "compop/memory/forecast.hpp"
 #include "compop/solver/bond_solve.hpp"
 #include "compop/memory/report.hpp"
@@ -1138,6 +1139,20 @@ RunResult run_dmrg(const FCIDUMP &fd,
                      compop_mpi().size,
                      use_gpu ? "on" : "off",
                      transport);
+    }
+    // The memory the run may use, measured once before the warm-up (one collective above one rank).
+    {
+        CapacityProbe probe;
+        probe.scratch = opts.scratch_dir.empty() ? ooc_scratch_root() : opts.scratch_dir;
+        probe.sharing = compop_node_local_size();
+        const Capacity cap = capacity_reduce(capacity_local(probe,
+                                                            use_gpu ? gpu_total_vram_bytes() : 0,
+                                                            use_gpu ? gpu_free_vram_bytes() : 0,
+                                                            mem_ledger_total(MemKind::Device).now));
+        mem_capacity_set(cap);
+        mem_report_capacity(cap);
+        if (root && prof)
+            std::fprintf(stderr, "[mem-capacity] %s\n", mem_capacity_line(cap).c_str());
     }
     if (sym_mode() == SymMode::SU2) {
         // The spin-adapted sweep: its own driver over the coupled-basis pieces, with the same
