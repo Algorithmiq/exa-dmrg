@@ -24,6 +24,8 @@ struct BondBlocksIn {
     std::size_t dense = 0;                        // the device eigensolver's buffers held (bytes)
     std::size_t carry_exec = 0;                   // the executor pool held from the previous bond (bytes)
     std::size_t carry_scratch = 0;                // the region scratch held from the previous bond (bytes)
+    std::size_t carry_op = 0, carry_work = 0;     // the previous bond's matvec pool when it did not grow (bytes)
+    std::size_t carry_window = 0;                 // and its rolling window (bytes)
     std::size_t scratch_hwm = 0;                  // the largest region scratch slot so far (bytes)
     bool cd_device = false;                       // the cre/des region of the solve window lives on the device
     std::size_t cd_cap = 0;                       // bytes the cre/des region holds from an earlier bond

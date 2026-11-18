@@ -107,6 +107,19 @@ void MemForecast::drop(MemTag tag) {
                 sets_.end());
 }
 
+void MemForecast::drop(MemTag tag, MemPhase first) {
+    sets_.erase(std::remove_if(sets_.begin(),
+                               sets_.end(),
+                               [tag, first](const MemSet& s) { return s.tag == tag && s.first == first; }),
+                sets_.end());
+}
+
+void MemForecast::extend(MemTag tag, MemPhase first, MemPhase last) {
+    for (MemSet& s : sets_)
+        if (s.tag == tag && s.first == first)
+            s.last = last;
+}
+
 bool MemForecast::has(MemTag tag, MemKind kind) const {
     for (const MemSet& s : sets_)
         if (s.tag == tag && s.kind == kind)

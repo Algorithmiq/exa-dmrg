@@ -187,6 +187,8 @@ void clear_peaks(bool sweep) {
 void mem_ledger_end_bond() {
     const std::lock_guard<std::mutex> lock(g_mtx);
     fold_bond();
+    // what the next bond finds at its top belongs to its first phase
+    g_phase = static_cast<int>(MemPhase::Hydrate);
     clear_peaks(false);
 }
 

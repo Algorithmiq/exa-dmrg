@@ -65,8 +65,12 @@ public:
     // Whether the host sets cover the bond's resident host memory (the process and its blocks).
     void set_host_complete(bool on) { host_complete_ = on; }
     bool host_complete() const { return host_complete_; }
-    // Forgets the sets of `tag` (a component that predicts its sets again).
+    // Forgets the sets of `tag` (a component that predicts its sets again), or those of them that
+    // start in phase `first`.
     void drop(MemTag tag);
+    void drop(MemTag tag, MemPhase first);
+    // The sets of `tag` that start in phase `first` live through `last` instead.
+    void extend(MemTag tag, MemPhase first, MemPhase last);
     // Whether a set of `tag` and `kind` is predicted at all.
     bool has(MemTag tag, MemKind kind = MemKind::Device) const;
     // A set of `space` named `name` (a string literal).

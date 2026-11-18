@@ -191,6 +191,9 @@ void U1Ops::forecast_bond(int b, int /*grow_dir*/, bool fwd) {
         in.dense = mem_ledger_get(MemTag::Dense, MemKind::Device).now;
         in.carry_exec = mem_ledger_get(MemTag::ExecPool, MemKind::Device).now;
         in.carry_scratch = mem_ledger_get(MemTag::RegionScratch, MemKind::Device).now;
+        in.carry_op = mem_ledger_get(MemTag::OpPool, MemKind::Device).now;
+        in.carry_work = mem_ledger_get(MemTag::MatvecWork, MemKind::Device).now;
+        in.carry_window = mem_ledger_get(MemTag::FormWindow, MemKind::Device).now;
         in.scratch_hwm = gpu_region_scratch_hwm_bytes();
         in.cd_device = !(cfg.poison_foreign & 16) && cd_device_mode(cfg, ctx_.comm.size);
         in.cd_cap = cd_ctx_.resident_bytes();
@@ -204,9 +207,9 @@ void U1Ops::forecast_bond(int b, int /*grow_dir*/, bool fwd) {
             for (const BlockShape* X : in.ab)
                 if (X)
                     ab += estimate_ab_owned_doubles(*X, rank, np);
-            const double lack = static_cast<double>((ab + gpu_bs_dop_slot_doubles() + (std::size_t{128} << 20))
-                                                    * sizeof(double))
-                                - static_cast<double>(baseline);
+            const double lack =
+                static_cast<double>((ab + gpu_bs_dop_slot_doubles() + (std::size_t{128} << 20)) * sizeof(double))
+                - static_cast<double>(baseline);
             if (store_.ab_device() && ab > 0)
                 agree.v[BondAgreement::AbLack] = baseline > 0 ? lack : 1e300;
             in.ab_device = store_.ab_device() && ab > 0 && baseline > 0 && lack <= 0.0;
@@ -734,6 +737,10 @@ double U1Ops::solve_root(int b, DotBlockVec& psi) {
         so.trace = opts_.cfg.debug && b == 0;
         const BondSolveResult solved = bond_solve(plan, dvDiag, psi, dist_, so);
         e = solved.energy;
+        // a bond that does not grow keeps its matvec pool until the next bond's build
+        if (use_gpu_ && grow_dir_ == 0)
+            for (MemTag t : {MemTag::OpPool, MemTag::MatvecWork, MemTag::FormWindow})
+                forecast_.extend(t, MemPhase::Matvec, MemPhase::Predict);
         ctx_.prof.bond_iterations = solved.iterations;
         if (prof_) {
             tim_.mv += steady_now() - tm0;

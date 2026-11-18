@@ -51,6 +51,10 @@ void forecast_bond_blocks(const Config& cfg,
     f.add_phases(MemTag::Dense, in.dense, bond, MemFigure::Exact);
     f.add(MemTag::ExecPool, in.carry_exec, MemPhase::Hydrate, MemPhase::Hydrate, MemFigure::Exact);
     f.add(MemTag::RegionScratch, in.carry_scratch, MemPhase::Hydrate, MemPhase::Hydrate, MemFigure::Exact);
+    // A bond that did not grow leaves its matvec pool to this bond's build.
+    f.add(MemTag::OpPool, in.carry_op, MemPhase::Hydrate, MemPhase::Hydrate, MemFigure::Exact);
+    f.add(MemTag::MatvecWork, in.carry_work, MemPhase::Hydrate, MemPhase::Hydrate, MemFigure::Exact);
+    f.add(MemTag::FormWindow, in.carry_window, MemPhase::Hydrate, MemPhase::Hydrate, MemFigure::Exact);
     // The cre/des region of the solve window: whole, or streamed slice by slice; released before
     // the solve by the configuration or its size. It keeps the capacity of an earlier bond.
     if (in.cd_device) {
