@@ -1118,7 +1118,34 @@ NB_MODULE(_compop, m) {
                 s.cleanup();
             },
             "Drop the retained MPS (frees RAM and removes the OOC scratch directory).")
-        .def("has_mps", &Session::has_mps, "Whether a converged MPS is currently retained.");
+        .def("has_mps", &Session::has_mps, "Whether a converged MPS is currently retained.")
+        .def(
+            "can_restart",
+            [](const Session& s,
+               int norb,
+               int n_elec,
+               int two_sz,
+               const std::string& sym,
+               bool uhf,
+               std::optional<std::vector<int>> order) {
+                return s.can_restart(RetainedKey{norb,
+                                                 n_elec,
+                                                 two_sz,
+                                                 sym_mode_from_name(sym.c_str()),
+                                                 uhf,
+                                                 order.value_or(std::vector<int>())});
+            },
+            nb::arg("norb"),
+            nb::arg("n_elec"),
+            nb::arg("two_sz"),
+            nb::arg("sym") = "u1",
+            nb::arg("uhf") = false,
+            nb::arg("order") = std::optional<std::vector<int>>(),
+            "Whether restart() may reuse the retained MPS for a solve of this active space (norb), "
+            "target (n_elec, two_sz; 2S for sym=\"su2\"), symmetry, integral flavour (uhf) and orbital "
+            "order (site k holds orbital order[k]; None or the identity for the orbitals' own order). "
+            "False without a retained MPS. A different order would make every isometry describe "
+            "another orbital with the dimensions still lining up, which the run cannot detect.");
 
     m.def(
         "overlap",

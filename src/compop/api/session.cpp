@@ -235,9 +235,7 @@ double Session::compute(int max_bond,
     o.e_conv_min_sweeps = e_conv_min_sweeps;
     o.noise = std::move(noise);
     const double e = run_dmrg(fd_, n_elec_, two_sz_, max_bond, n_sweeps, o, &st_);
-    dw_ = compop_last_dw(); // the final sweep's max — pairs with `e` for extrapolation
-    sweeps_done_ = compop_last_sweeps();
-    converged_ = compop_last_converged();
+    retained_();
     return e;
 }
 
@@ -261,9 +259,7 @@ double Session::project(int max_bond, int n_sweeps, double e_conv, std::vector<d
     // st_ holds a valid state → run_dmrg RESUMES from it (skips the warm-up, starts in the
     // direction the retained state ended on, re-decimates to the new max_bond) and re-retains.
     const double e = run_dmrg(fd_, n_elec_, two_sz_, max_bond, n_sweeps, o, &st_);
-    dw_ = compop_last_dw();
-    sweeps_done_ = compop_last_sweeps();
-    converged_ = compop_last_converged();
+    retained_();
     return e;
 }
 
@@ -309,9 +305,7 @@ double Session::restart(FCIDUMP fd,
     // it from this Hamiltonian's block-H eigenbasis. See the `trial start` flag in driver.cpp.
     st_.isometries_only = true;
     const double e = run_dmrg(fd_, n_elec_, two_sz_, max_bond, n_sweeps, o, &st_);
-    dw_ = compop_last_dw();
-    sweeps_done_ = compop_last_sweeps();
-    converged_ = compop_last_converged();
+    retained_();
     return e;
 }
 
@@ -467,9 +461,7 @@ double Session::trial_start_(std::vector<BlockC> chain,
     o.e_conv = e_conv;
     o.noise = std::move(noise);
     const double e = run_dmrg(fd_, n_elec_, two_sz_, max_bond, n_sweeps, o, &st_);
-    dw_ = compop_last_dw();
-    sweeps_done_ = compop_last_sweeps();
-    converged_ = compop_last_converged();
+    retained_();
     return e;
 }
 
@@ -677,6 +669,36 @@ std::vector<double> Session::mutual_information(bool spin_orbital) {
             I[static_cast<std::size_t>(qq) * K + p] = mi;
         }
     return I;
+}
+
+void Session::retained_() {
+    dw_ = compop_last_dw(); // the final sweep's max — pairs with the energy for extrapolation
+    sweeps_done_ = compop_last_sweeps();
+    converged_ = compop_last_converged();
+    if (st_.valid()) {
+        st_.uhf = fd_.uhf;
+        st_.order = order_;
+    }
+}
+
+namespace {
+// The order as a key: the identity is the empty order.
+std::vector<int> order_key(const std::vector<int>& o) {
+    for (std::size_t k = 0; k < o.size(); ++k)
+        if (o[k] != static_cast<int>(k))
+            return o;
+    return {};
+}
+} // namespace
+
+bool RetainedKey::operator==(const RetainedKey& o) const {
+    const auto labels = [](SymMode s) { return s == SymMode::SU2 ? SymMode::SU2 : SymMode::U1; };
+    return norb == o.norb && n_elec == o.n_elec && two_sz == o.two_sz && labels(sym) == labels(o.sym) && uhf == o.uhf
+           && order_key(order) == order_key(o.order);
+}
+
+bool Session::can_restart(const RetainedKey& want) const {
+    return st_.valid() && st_.key() == want;
 }
 
 void Session::cleanup() {

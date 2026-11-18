@@ -241,6 +241,32 @@ void saves(const FCIDUMP& fd, int n_elec, int two_sz) {
     fs::remove_all(dir);
 }
 
+// The restart key: a retained MPS is reusable only for the same chain, target, labels and flavour.
+void restart_key(const FCIDUMP& fd, int n_elec, int two_sz) {
+    std::printf("[reorder] restart key\n");
+    const int K = fd.norb;
+    const std::vector<int> order{3, 1, 0, 2};
+    Session a(fd, n_elec, two_sz, opts(ReorderMode::Explicit, order));
+    CHECK(!a.can_restart(RetainedKey{K, n_elec, two_sz, SymMode::U1, false, order}));
+    a.compute(kM, kSweeps);
+    CHECK(a.can_restart(RetainedKey{K, n_elec, two_sz, SymMode::U1, false, order}));
+    CHECK(!a.can_restart(RetainedKey{K, n_elec, two_sz, SymMode::U1, false, {}}));
+    CHECK(!a.can_restart(RetainedKey{K, n_elec, two_sz, SymMode::U1, true, order}));
+    CHECK(!a.can_restart(RetainedKey{K, n_elec, two_sz + 2, SymMode::U1, false, order}));
+    CHECK(!a.can_restart(RetainedKey{K, n_elec + 1, two_sz, SymMode::U1, false, order}));
+    CHECK(!a.can_restart(RetainedKey{K, n_elec, two_sz, SymMode::SU2, false, order}));
+    Session b(fd, n_elec, two_sz, opts());
+    b.compute(kM, kSweeps);
+    CHECK(b.can_restart(RetainedKey{K, n_elec, two_sz, SymMode::U1, false, {}}));
+    CHECK(b.can_restart(RetainedKey{K, n_elec, two_sz, SymMode::U1, false, {0, 1, 2, 3}})); // the identity
+    b.cleanup();
+    CHECK(!b.can_restart(RetainedKey{K, n_elec, two_sz, SymMode::U1, false, {}}));
+    Session c(fd, n_elec, 0, opts(ReorderMode::Off, {}, SymMode::SU2));
+    c.compute(kM, kSweeps);
+    CHECK(c.can_restart(RetainedKey{K, n_elec, 0, SymMode::SU2, false, {}}));
+    CHECK(!c.can_restart(RetainedKey{K, n_elec, 0, SymMode::U1, false, {}}));
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -269,6 +295,7 @@ int main(int argc, char** argv) {
     derived_orders(h4, h4.nelec, h4.ms2);
     derived_orders(li, li.nelec, li.ms2);
     saves(h4, h4.nelec, h4.ms2);
+    restart_key(h4, h4.nelec, h4.ms2);
 
     std::printf("[reorder] SU(2) refuses 'fiedler-mi'\n");
     CHECK(throws([&] { Session s(h4, h4.nelec, 0, opts(ReorderMode::FiedlerMi, {}, SymMode::SU2)); }, "SU(2)"));

@@ -6,7 +6,6 @@ from __future__ import annotations
 import contextlib
 import os
 import sys
-from collections.abc import Sequence
 from pathlib import Path
 from types import ModuleType
 from typing import TYPE_CHECKING, Any
@@ -129,11 +128,6 @@ def _is_off(reorder: object) -> bool:
 def _is_mode(reorder: object, mode: str) -> bool:
     """Whether a ``reorder`` setting is the named mode (and not a permutation)."""
     return isinstance(reorder, str) and reorder == mode
-
-
-def _key(order: Sequence[int] | None) -> tuple[int, ...] | None:
-    """An orbital order as a hashable part of the restart key."""
-    return None if order is None else tuple(int(i) for i in order)
 
 
 # ------------------------------------------------------------------------ solver
@@ -314,7 +308,6 @@ class DMRGCI(lib.StreamObject):
 
         self._drv = None  # the live session; holds the MPS
         self._order = None  # the session's chain order: site i holds orbital _order[i]
-        self._mps_key = None  # (norb, na, nb, order, uhf) the retained MPS describes
         self._last = {}
         self._ncall = 0
         self._warned_sym = False
@@ -404,7 +397,6 @@ class DMRGCI(lib.StreamObject):
 
     def cleanup(self) -> DMRGCI:
         """Drop the retained MPS and its scratch directory."""
-        self._mps_key = None  # nothing left to restart from
         if self._drv is not None:
             drv, self._drv = self._drv, None
             drv.cleanup()
@@ -579,13 +571,9 @@ class DMRGCI(lib.StreamObject):
         self._ncall += 1
 
         # A retained MPS is only a legal trial on the same chain — same active space, same spin
-        # sector, same orbital order, same integral flavour. A re-derived permutation makes every
-        # isometry describe a different orbital with the dimensions still lining up, which the
-        # engine cannot detect; hence the key rather than a bare has_mps() check. The flavour is
-        # in the key because restart() cannot switch it: the two overloads take different
-        # arguments, so a restricted-then-unrestricted reuse of one solver would hand the UHF
-        # overload a session built restricted. A 'fiedler' order is known once a session is built
-        # on these integrals; a 'fiedler-mi' one only after a probe solve, so it never restarts.
+        # sector, same orbital order, same integral flavour; the engine keeps what it describes and
+        # decides (can_restart). A 'fiedler' order is known once a session is built on these
+        # integrals; a 'fiedler-mi' one only after a probe solve, so it never restarts.
         drv = None
         reuse = self.mps_restart and self._drv is not None and self._drv.has_mps() and reorder != "fiedler-mi"
         if reuse and reorder == "fiedler":
@@ -593,7 +581,9 @@ class DMRGCI(lib.StreamObject):
             order = drv.order()
         else:
             order = None if isinstance(reorder, str) else reorder
-        if reuse and self._mps_key == (norb, na, nb, _key(order), uhf):
+        sym = "su2" if self.spin_adapted else "u1"
+        key_order = None if order is None else [int(i) for i in order]
+        if reuse and self._drv.can_restart(norb, na + nb, na - nb, sym=sym, uhf=uhf, order=key_order):
             if drv is not None:
                 drv.cleanup()
                 drv = None
@@ -624,7 +614,6 @@ class DMRGCI(lib.StreamObject):
         self._order = None if order is None else np.asarray(order, dtype=int)
         if tag == "kernel" and order is not None:
             log.info("reorder[%s] = %s", self.reorder, list(order))
-        self._mps_key = (norb, na, nb, _key(order), uhf)
         return self._finish(e, dw, e_conv, norb, (na, nb), float(ecore), tag, log)
 
     def _reorder_setting(self, norb: int, tag: str, log: Logger) -> str | list[int]:
@@ -896,9 +885,8 @@ class DMRGCI(lib.StreamObject):
         """
         if self.spin_adapted:
             raise NotImplementedError('sym="su2" has no isometry-chain export yet')
-        session = self._session()
-        norb = int(self._mps_key[0])
-        return self._stamp(Mps.from_isometries(session.export_isometries(), norb))
+        iso = self._session().export_isometries()
+        return self._stamp(Mps.from_isometries(iso, int(iso["norb"])))
 
     def _stamp(self, mps: Mps) -> Mps:
         """Record the run's orbital map and how it was chosen, so it reads back in the caller's labels."""

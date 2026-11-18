@@ -138,6 +138,7 @@ the order they produce.
 | `converged()` | bool | whether the last `compute()` met its `e_conv` criterion (`False` when `e_conv` was off) |
 | `cleanup()` | — | drop the retained MPS (frees RAM, removes the scratch directory) |
 | `has_mps()` | bool | whether a converged MPS is currently retained |
+| `can_restart(norb, n_elec, two_sz, sym="u1", uhf=False, order=None)` | bool | whether `restart()` may reuse the retained MPS for a solve of this active space, target (`two_sz` is 2S for `sym="su2"`), symmetry, integral flavour and orbital order (`None` and the identity are the same order). The retained MPS records what it describes; a different order would make every isometry describe another orbital with the dimensions still lining up, which the run cannot detect. `False` without a retained MPS. What `DMRGCI.mps_restart` asks |
 
 The discarded weight is also logged: per sweep in the summary (`Discarded weight …  (max over
 this sweep's decimations)`) and per bond in the `[bondT]` line (`· dw 1.23e-04`, profiling ≥ 2).

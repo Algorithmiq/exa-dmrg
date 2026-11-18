@@ -27,6 +27,16 @@
 
 namespace compop {
 
+// What a retained state describes: its chain (orbital count, orbital order), its target and its
+// labels, and the integral flavour it was built with. A restart reuses it only on the same key.
+struct RetainedKey {
+    int norb = 0, n_elec = 0, two_sz = 0; // two_sz is 2S in SU(2) mode
+    SymMode sym = SymMode::U1;            // U1 or SU2: the labels
+    bool uhf = false;
+    std::vector<int> order; // site k holds orbital order[k]; empty = the orbital order
+    bool operator==(const RetainedKey& o) const;
+};
+
 // The retained end-of-run state (run_dmrg's `keep`). The MPS is the two isometry sides
 // (CsysBc/CenvBc) plus the final two-site state psi0; the renormalized blocks carry the operators
 // the measurements read. With OOC these live in the pager's scratch.
@@ -60,7 +70,11 @@ struct SessionState {
     // Which symmetry the retained blocks were built in: their labels are (N, 2Sz) in U1/UHF mode
     // and (N, 2S) over multiplet bases in SU2 mode, so a cross-mode reuse is refused.
     SymMode sym = SymMode::U1;
+    // The integral flavour and the orbital order the state was built with (set by the session).
+    bool uhf = false;
+    std::vector<int> order;
     bool valid() const { return K > 0; }
+    RetainedKey key() const { return RetainedKey{K, n_elec, two_sz, sym, uhf, order}; }
 };
 
 // Orbital reordering (RunOptions::reorder): the session solves on a chain whose site k holds orbital
@@ -222,6 +236,10 @@ public:
     // Drop the retained MPS: frees the blocks/isometries and removes the OOC scratch directory.
     void cleanup();
     bool has_mps() const { return st_.valid(); }
+    // Whether restart() may reuse the retained MPS for a solve described by `want`: there is one,
+    // and it describes the same chain, target, labels and integral flavour. An identity order and
+    // an empty one are the same order.
+    bool can_restart(const RetainedKey& want) const;
 
 private:
     struct Shared {}; // the integrals and options are already every rank's
@@ -240,6 +258,8 @@ private:
                         double e_conv,
                         std::vector<double> noise);
     void ensure_measured(); // the post-run forward measurement pass (see session.cpp)
+    // A run retained a state: record what it describes and the run's figures.
+    void retained_();
     // The measurement sweep: one extra frozen resume sweep ending forward (no bond is solved),
     // measuring each bond's Ψ against the live blocks. All cached results refresh in the same
     // sweep so they describe one state; the retained MPS is the one the sweep leaves behind.

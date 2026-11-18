@@ -46,6 +46,13 @@ def stub_order(args, reorder):
     return [int(i) for i in numpy.argsort(vecs[:, 1])]
 
 
+def identity_free(order):
+    """An order as the engine compares it: the identity is no order."""
+    if order is None or list(order) == list(range(len(order))):
+        return None
+    return tuple(int(i) for i in order)
+
+
 class StubDmrg:
     """`_compop.Dmrg` reduced to what `_solve` touches, recording init/compute/restart.
 
@@ -59,6 +66,15 @@ class StubDmrg:
         StubDmrg.calls.append({"kind": "init", "args": args, "kwargs": kwargs})
         self._alive = False
         self._order = stub_order(args, kwargs.get("reorder"))
+        uhf = len(args) == 8  # h_a, h_b, g_aa, g_ab, g_bb, ecore, n_elec, two_sz
+        self._key = (
+            numpy.asarray(args[0]).shape[0],
+            int(args[-2]),
+            int(args[-1]),
+            kwargs.get("sym", "u1") or "u1",
+            uhf,
+            identity_free(self._order),
+        )
 
     def order(self):
         return self._order
@@ -75,6 +91,10 @@ class StubDmrg:
 
     def has_mps(self):
         return self._alive
+
+    def can_restart(self, norb, n_elec, two_sz, sym="u1", uhf=False, order=None):
+        """The engine's rule (gated in compop_restart): a retained MPS of the same key."""
+        return self._alive and self._key == (norb, n_elec, two_sz, sym, uhf, identity_free(order))
 
     def sweeps_done(self):
         return 2
