@@ -87,6 +87,9 @@ public:
     // The d_op doubles the executor of `plan` over `op_ctx` holds (the operands it uploads, forms
     // into d_op or copies from a released cre/des region), without allocating them.
     static std::size_t op_doubles(const MatvecPlan& plan, const GpuBondCtx* op_ctx = nullptr);
+    // The doubles of the pinned host cache the executor of a rolling `plan` keeps its chunks' windows
+    // in (the windows that fit the cache budget, in chunk order), without allocating it.
+    static std::size_t form_cache_doubles(const MatvecPlan& plan);
     // The packed Ψ length (plan.total_psi == plan.total_sig for a bond matvec).
     int size() const override;
     // psi = packed input (plan.total_psi doubles, canonical order); sig = packed output

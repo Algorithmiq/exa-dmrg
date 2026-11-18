@@ -21,6 +21,7 @@ struct MatvecDevice {
     std::size_t work = 0;   // Ψ, σ, U and V
     std::size_t desc = 0;   // the GEMM, reduction and forming descriptors (bytes)
     std::size_t window = 0; // the rolling forming window
+    std::size_t fcache = 0; // the pinned host cache of the rolling window
 };
 // kcap: the columns per apply (Ψ, σ, U and V held that many times, and the stage pointers of more
 // than one column).

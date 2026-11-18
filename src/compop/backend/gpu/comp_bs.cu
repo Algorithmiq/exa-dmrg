@@ -795,6 +795,36 @@ GpuExecutor::GpuExecutor(const MatvecPlan& plan, const GpuBondCtx* op_ctx, int k
     }
 }
 
+namespace {
+
+// Bytes of the pinned cache of the rolling window: an explicit byte count, or a conservative share
+// of this rank's slice of the machine's memory. The cache is held while the rest of the working set
+// still grows with the bond dimension, so the share is taken from the total (a fraction of what is
+// momentarily available would grow with how early it is asked).
+std::size_t form_cache_budget() {
+    const long cfg = compop_cfg().form_cache_bytes;
+    if (cfg >= 0)
+        return static_cast<std::size_t>(cfg);
+    const double tot_mb = rss_mem_total_mb();
+    const int per_host = std::max(1, compop_node_local_size());
+    return tot_mb > 0 ? static_cast<std::size_t>(tot_mb / per_host / 8.0) * 1048576ull : (std::size_t{8} << 30);
+}
+
+} // namespace
+
+std::size_t GpuExecutor::form_cache_doubles(const MatvecPlan& plan) {
+    if (plan.form_resident)
+        return 0;
+    const std::size_t budget = form_cache_budget();
+    std::size_t need = 0;
+    for (const MatvecPlan::Chunk& c : plan.chunks) {
+        const std::size_t w = static_cast<std::size_t>(c.win_doubles);
+        if (w && (need + w) * sizeof(double) <= budget)
+            need += w;
+    }
+    return need;
+}
+
 std::size_t GpuExecutor::op_doubles(const MatvecPlan& plan, const GpuBondCtx* op_ctx) {
     const bool referenced = g_cd_referenced; // a scratch Impl must not clear the live executor's mark
     std::size_t n = 0;
@@ -1478,20 +1508,9 @@ void GpuExecutor::Impl::alloc_buffers(const MatvecPlan& plan, const ExecSchedule
     im.cache_off.clear();
     im.cache_filled = false;
     if (!plan.form_resident) {
-        // Budget: an explicit byte count, or a conservative share of THIS RANK's slice of the
-        // machine's memory. The cache is held for the process lifetime while the rest of the
-        // working set still grows with the bond dimension, so the share is taken from the total
-        // (a fraction of what is momentarily available would grow with how early it is asked).
-        const long cfg = compop_cfg().form_cache_bytes;
-        std::size_t budget = static_cast<std::size_t>(cfg > 0 ? cfg : 0);
-        if (cfg < 0) {
-            const double tot_mb = rss_mem_total_mb();
-            const int per_host = std::max(1, compop_node_local_size());
-            budget =
-                tot_mb > 0 ? static_cast<std::size_t>(tot_mb / per_host / 8.0) * 1048576ull : (std::size_t{8} << 30);
-        }
         std::size_t need = 0;
         im.cache_off.assign(sched.chunks.size(), -1);
+        const std::size_t budget = form_cache_budget();
         for (std::size_t c = 0; c < sched.chunks.size(); ++c) {
             const std::size_t w = static_cast<std::size_t>(sched.chunks[c].win_doubles);
             if (!w || (need + w) * sizeof(double) > budget)

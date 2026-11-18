@@ -270,6 +270,9 @@ GpuExecutor::~GpuExecutor() = default;
 std::size_t GpuExecutor::op_doubles(const MatvecPlan&, const GpuBondCtx*) {
     return 0;
 }
+std::size_t GpuExecutor::form_cache_doubles(const MatvecPlan&) {
+    return 0;
+}
 int GpuExecutor::size() const {
     return 0;
 }

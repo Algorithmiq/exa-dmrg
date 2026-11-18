@@ -50,6 +50,7 @@ MatvecDevice estimate_matvec_device(const MatvecPlan& p, const GpuBondCtx* op_ct
     if (compop_cd_stream_active()) // the alignment pad of a streamed slice's forming descriptors
         d.desc += 64;
     d.window = p.form_resident ? 0 : static_cast<std::size_t>(p.window_doubles);
+    d.fcache = GpuExecutor::form_cache_doubles(p);
     return d;
 }
 
@@ -76,11 +77,18 @@ SolveAgreement solve_figures(const MatvecPlan& p, const MatvecDevice& d) {
 }
 
 void forecast_matvec(const MatvecDevice& d, MemForecast& f) {
-    for (MemTag t : {MemTag::OpPool, MemTag::MatvecWork, MemTag::FormWindow})
+    for (MemTag t : {MemTag::OpPool, MemTag::MatvecWork, MemTag::FormWindow, MemTag::FormCache})
         f.drop(t, MemPhase::Matvec);
     f.add(MemTag::OpPool, d.op * sizeof(double), MemPhase::Matvec, MemPhase::Grow, MemFigure::Exact);
     f.add(MemTag::MatvecWork, d.work * sizeof(double) + d.desc, MemPhase::Matvec, MemPhase::Grow, MemFigure::Bound);
     f.add(MemTag::FormWindow, d.window * sizeof(double), MemPhase::Matvec, MemPhase::Grow, MemFigure::Exact);
+    if (d.fcache > 0)
+        f.add(MemTag::FormCache,
+              d.fcache * sizeof(double),
+              MemPhase::Matvec,
+              MemPhase::Davidson,
+              MemFigure::Exact,
+              MemKind::Pinned);
 }
 
 namespace {
