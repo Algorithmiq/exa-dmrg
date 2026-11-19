@@ -197,6 +197,9 @@ public:
     // Sweeps the last compute() executed (< n_sweeps on early convergence) and whether its
     // e_conv criterion was met (always false when e_conv was off / before any compute).
     int sweeps_done() const { return sweeps_done_; }
+    // The last solving run's sweeps, each its lowest state-averaged bond energy (incl. ecore), in
+    // order; empty before any.
+    const std::vector<double>& sweep_energies() const { return sweep_energies_; }
     bool converged() const { return converged_; }
 
     // Drop the retained MPS: frees the blocks/isometries and removes the OOC scratch directory.
@@ -249,7 +252,7 @@ private:
     bool rdm_done_ = false;
     std::vector<RdmResults> rdms_; // per root
     RdmResults sa_rdm_;            // the averaged ones, once asked for
-    std::vector<double> energies_, weights_;
+    std::vector<double> energies_, weights_, sweep_energies_;
     bool mi_done_ = false;      // spatial two-orbital entropies cached (sweep mode)
     std::vector<double> mi_s2_; // pairwise S2[p·K+q] from the last measurement sweep, orbital order
 };

@@ -140,6 +140,7 @@ the order they produce.
 | `energies()` | list[float] | the last `compute()`'s root energies (incl. ecore) at its bond of the lowest state-averaged energy, in energy order; `compute()` returns their weighted sum (the energy for one root). Empty before any |
 | `weights()` | list[float] | the weights of the last `compute()`'s roots, normalized |
 | `sweeps_done()` | int | sweeps the last `compute()` actually executed (< `n_sweeps` on early convergence) |
+| `sweep_energies()` | list[float] | the last `compute()`'s executed sweeps, each its lowest state-averaged bond energy (incl. `ecore`), in order; `compute()`'s energy is the lowest of them, except where a resumed run's first sweep (`project()`) solves in mixed bases and does not count. A run from a save (`trial_isometries()`) lists its own sweeps only. Empty before any |
 | `converged()` | bool | whether the last `compute()` met its `e_conv` criterion (`False` when `e_conv` was off) |
 | `cleanup()` | — | drop the retained MPS (frees RAM, removes the scratch directory) |
 | `has_mps()` | bool | whether a converged MPS is currently retained |

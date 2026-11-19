@@ -682,6 +682,7 @@ double Session::run(int max_bond, int n_sweeps, const RunOptions& o) {
     dw_ = r.discarded; // the final sweep's max — pairs with the energy for extrapolation
     energies_ = r.energies;
     weights_ = r.weights;
+    sweep_energies_ = r.sweep_energies;
     sweeps_done_ = r.sweeps;
     converged_ = r.converged;
     return r.energy;

@@ -1220,6 +1220,11 @@ NB_MODULE(_compop, m) {
         .def("sweeps_done",
              &Session::sweeps_done,
              "Sweeps the last compute() actually executed (< n_sweeps on early convergence).")
+        .def(
+            "sweep_energies",
+            [](const Session& s) { return s.sweep_energies(); },
+            "The last compute()'s sweeps, each its lowest state-averaged bond energy (incl. ecore), in order; "
+            "a run from a save lists its own sweeps only. Empty before any.")
         .def("converged",
              &Session::converged,
              "Whether the last compute() met its e_conv criterion (False when e_conv was off).")
