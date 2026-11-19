@@ -242,7 +242,8 @@ The bond step
 solve → decimate → grow → predict, plus the out-of-core paging hooks (chapter 9). A `Mirror`
 (`src/compop/sweep/mirror.hpp`) gives the direction's rules, the symmetry's `SymmetryOps`
 (`U1Ops`, `Su2Ops`) do the work, and `run_sweeps` alternates the halves. Both symmetries share
-the start, the chain ends, the stop, the measurement and the profiling summaries; the SU(2) run has
+the start, the chain ends, the stop, the decimation, the prediction, the measurement and the
+profiling summaries; the SU(2) run has
 its own warm-up seed (`Su2Ops::warmup`) and adds its per-bond lines in multiplets and states
 (`Su2Report`, `src/compop/sweep/su2_report.cpp`).
 :::

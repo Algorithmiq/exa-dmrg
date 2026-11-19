@@ -79,7 +79,6 @@ bool top_phase(const std::string& c, MemPhase* p) {
         {"su2/uncouple+measure", MemPhase::Measure},
         {"grow", MemPhase::Grow},
         {"predict", MemPhase::Predict},
-        {"su2/predict", MemPhase::Predict},
         {"su2/build_heff", MemPhase::CompS},
         {"su2/warmup", MemPhase::Warmup},
     };

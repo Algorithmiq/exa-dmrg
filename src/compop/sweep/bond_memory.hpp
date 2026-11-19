@@ -116,6 +116,7 @@ struct Su2BondIn {
     std::size_t carry_exec = 0;               // the executor pool held (bytes)
     std::size_t carry_op = 0, carry_work = 0; // the matvec pool held (bytes)
     std::size_t carry_window = 0;             // its rolling window (bytes)
+    std::size_t dense = 0;                    // the device eigensolver's buffers held (bytes)
 };
 void forecast_su2_bond(const Su2BondIn& in, MemForecast& f);
 // The spin-adapted grow of a source block of `source` stored doubles: its device context (at most

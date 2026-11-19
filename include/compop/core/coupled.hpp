@@ -29,6 +29,9 @@ struct DotLayout {
 // the label `q`, occupying the `len` flat indices start, start + stride, start + 2*stride, ...
 // In U1 mode one (bsec, dot) pair gives exactly one entry; in SU2 mode it gives one entry per
 // total spin the triangle allows (two, for a block of nonzero spin combined with the dot doublet).
+// `psi` is the offset a wavefunction block of the entry carries on this side (BlockVec::Blk r0 for
+// the system, c0 for the environment), the dot pair's slot holding the dot: the block sector's start
+// in U1 mode, the entry's own start in SU2 mode, where one block sector and dot give two labels.
 struct CoupledEntry {
     int bsec = 0;
     int dot = 0;
@@ -36,16 +39,22 @@ struct CoupledEntry {
     int start = 0;
     int stride = 1;
     int len = 0;
+    int psi = 0;
 };
 
-// The dot-extended basis: its entries, its layout, and where a block sector's entries start.
+// The dot-extended basis: its entries, its layout, and the entries of each block sector. The
+// entries ascend in (psi, dot).
 struct CoupledBasis {
     std::vector<CoupledEntry> e;
-    std::vector<int> first_of_bsec; // index into e of the first entry of each block sector
+    std::vector<std::vector<int>> of_bsec; // the indices into e of each block sector's entries, ascending
     DotLayout lay;
     int dim = 0;
 
     int flat(int x, int d) const { return lay.flat(x, d); }
+    // The entry a wavefunction block at offset psi addresses at dot d, or -1.
+    int at_psi(int psi, int d) const;
+    // The entry of block sector bsec at dot d with label q, or -1.
+    int find(int bsec, int d, const SZ& q) const;
 };
 
 // The 16-slot index of a dot pair (sys dot c1, env dot c2) in a DotBlockVec, and how many of
@@ -97,9 +106,18 @@ CoupledBasis couple(const std::vector<SecRange>& blockSecs, int blockDim, bool s
 // The same from a block's per-state label list (sector-ordered, as every renormalized basis is).
 CoupledBasis couple(const std::vector<SZ>& blockQn, bool sysSide);
 
-// The label of every state of the dot-extended basis, in flat-index order — the `qn` vector the
-// decimation and the dot-operator builds carry. U1 mode only: in SU2 mode a basis index is a
-// multiplet and a coupled sector's states are not in bijection with (block state, dot state).
+// The label of every basis vector of the dot-extended basis, in flat-index order: a state in U1
+// mode, a multiplet in SU2 mode.
 std::vector<SZ> coupled_labels(const CoupledBasis& cb);
+
+// The recoupling scalar of White's prediction, where the centre dot `dot` changes sides: the
+// coupling (left ⊗ dot) ⊗ right with the intermediate label left_dot against left ⊗ (dot ⊗ right)
+// with the intermediate label dot_right, both to the target. Exactly 1.0 in U1 mode; f3 in SU2 mode.
+double dot_move_factor(const SZ& left,
+                       int dot,
+                       const SZ& left_dot,
+                       const SZ& right,
+                       const SZ& dot_right,
+                       const SZ& target);
 
 } // namespace compop

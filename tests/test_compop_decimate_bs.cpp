@@ -105,11 +105,11 @@ int main(int argc, char** argv) {
         const DotBlockVec psi = DotBlockVec::from_dense(Psi, Lsecs, Rsecs, target);
 
         const BlockC rs = ref_sys(psi, fh.ML, fh.MR, fh.sys.qn, Mkeep);
-        const BlockC bs = decimate_sys_bs(psi, fh.ML, fh.MR, fh.sys.qn, Mkeep);
+        const BlockC bs = decimate_sys_bs(psi, Lsecs, Mkeep);
         const double dsys = (rs.keptDim == bs.keptDim) ? maxdiff(rs.to_dense(), bs.to_dense()) : 1e9;
 
         const BlockC re = ref_env(psi, fh.ML, fh.MR, fh.env.qn, Mkeep);
-        const BlockC be = decimate_env_bs(psi, fh.ML, fh.MR, fh.env.qn, Mkeep);
+        const BlockC be = decimate_env_bs(psi, Rsecs, Mkeep);
         const double denv = (re.keptDim == be.keptDim) ? maxdiff(re.to_dense(), be.to_dense()) : 1e9;
 
         // Roots: one of weight 1 (bitwise), two copies at 1/2 each (the same density up to
@@ -117,8 +117,8 @@ int main(int argc, char** argv) {
         double droots = 0.0;
         {
             const StateBlock one = StateBlock::single(psi);
-            const BlockC s1 = decimate_sys_bs(one, fh.ML, fh.MR, fh.sys.qn, Mkeep);
-            const BlockC e1 = decimate_env_bs(one, fh.ML, fh.MR, fh.env.qn, Mkeep);
+            const BlockC s1 = decimate_sys_bs(one, Lsecs, Mkeep);
+            const BlockC e1 = decimate_env_bs(one, Rsecs, Mkeep);
             if (s1.keptDim != bs.keptDim || e1.keptDim != be.keptDim || maxdiff(s1.to_dense(), bs.to_dense()) != 0.0
                 || maxdiff(e1.to_dense(), be.to_dense()) != 0.0)
                 droots = 1e9;
@@ -138,8 +138,8 @@ int main(int argc, char** argv) {
             StateBlock two = one;
             two.roots.push_back(psi);
             two.weights = {0.5, 0.5};
-            const BlockC s2 = decimate_sys_bs(two, fh.ML, fh.MR, fh.sys.qn, Ms);
-            const BlockC e2 = decimate_env_bs(two, fh.ML, fh.MR, fh.env.qn, Me);
+            const BlockC s2 = decimate_sys_bs(two, Lsecs, Ms);
+            const BlockC e2 = decimate_env_bs(two, Rsecs, Me);
             const auto abs_diff = [](const BlockC& x, const BlockC& y) {
                 if (x.keptDim != y.keptDim)
                     return 1e9;
@@ -156,9 +156,9 @@ int main(int argc, char** argv) {
                 }
                 return d;
             };
-            droots = std::max(droots,
-                              std::max(abs_diff(s2, decimate_sys_bs(psi, fh.ML, fh.MR, fh.sys.qn, Ms)),
-                                       abs_diff(e2, decimate_env_bs(psi, fh.ML, fh.MR, fh.env.qn, Me))));
+            droots = std::max(
+                droots,
+                std::max(abs_diff(s2, decimate_sys_bs(psi, Lsecs, Ms)), abs_diff(e2, decimate_env_bs(psi, Rsecs, Me))));
             // a second root: the dense reference of the averaged density
             DenseMatrix Psi2(fourML, fourMR, 0.0);
             for (int i = 0; i < fourML; ++i)
@@ -176,7 +176,7 @@ int main(int argc, char** argv) {
             const int Mab = kept(rho);
             const BlockC ref2 =
                 blockc_from_dense(sector_vecs(rho, fh.sys.qn, Mab, /*lowest=*/false), fh.sys.qn, fh.ML, true);
-            droots = std::max(droots, abs_diff(decimate_sys_bs(ab, fh.ML, fh.MR, fh.sys.qn, Mab), ref2));
+            droots = std::max(droots, abs_diff(decimate_sys_bs(ab, Lsecs, Mab), ref2));
         }
 
         std::printf("bond %d: roots diff=%.1e\n", b, droots);

@@ -296,6 +296,7 @@ void forecast_su2_bond(const Su2BondIn& in, MemForecast& f) {
     f.add(MemTag::OpPool, in.carry_op, MemPhase::Hydrate, MemPhase::Hydrate, MemFigure::Exact);
     f.add(MemTag::MatvecWork, in.carry_work, MemPhase::Hydrate, MemPhase::Hydrate, MemFigure::Exact);
     f.add(MemTag::FormWindow, in.carry_window, MemPhase::Hydrate, MemPhase::Hydrate, MemFigure::Exact);
+    f.add_phases(MemTag::Dense, in.dense, bond, MemFigure::Exact);
 }
 
 void forecast_su2_grow(std::size_t source, std::size_t extra, long grow_res, MemForecast& f) {

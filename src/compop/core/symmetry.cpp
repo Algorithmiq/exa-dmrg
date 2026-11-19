@@ -211,9 +211,9 @@ double SymmetryRules::s_key_weight() const {
 }
 
 const SymmetryRules& symmetry_rules() {
-    static const SymmetryRules u1{SymMode::U1, 4, &block_dot_factor, &term_factor, &c_adj};
-    static const SymmetryRules uhf{SymMode::UHF_U1, 4, &block_dot_factor, &term_factor, &c_adj};
-    static const SymmetryRules su2{SymMode::SU2, 3, &block_dot_factor, &term_factor, &c_adj};
+    static const SymmetryRules u1{SymMode::U1, 4, &block_dot_factor, &term_factor, &c_adj, &dot_move_factor};
+    static const SymmetryRules uhf{SymMode::UHF_U1, 4, &block_dot_factor, &term_factor, &c_adj, &dot_move_factor};
+    static const SymmetryRules su2{SymMode::SU2, 3, &block_dot_factor, &term_factor, &c_adj, &dot_move_factor};
     switch (g_mode) {
         case SymMode::SU2:
             return su2;

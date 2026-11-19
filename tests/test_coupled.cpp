@@ -46,9 +46,20 @@ void u1_layout() {
         }
         for (int v : seen)
             CHECK(v == 1); // the entries tile the basis exactly once
-        // first_of_bsec points at a sector's first entry.
-        for (int b = 0; b < static_cast<int>(secs.size()); ++b)
-            CHECK(cb.e[static_cast<std::size_t>(cb.first_of_bsec[static_cast<std::size_t>(b)])].bsec == b);
+        // of_bsec lists a sector's entries; a wavefunction block finds its entry by the sector's
+        // start and the dot, and a (sector, dot, label) by the sum label only.
+        for (int b = 0; b < static_cast<int>(secs.size()); ++b) {
+            CHECK(cb.of_bsec[static_cast<std::size_t>(b)].size() == 4u);
+            for (int d = 0; d < 4; ++d) {
+                const int i = cb.of_bsec[static_cast<std::size_t>(b)][static_cast<std::size_t>(d)];
+                const CoupledEntry& en = cb.e[static_cast<std::size_t>(i)];
+                CHECK(en.bsec == b && en.dot == d && en.psi == secs[static_cast<std::size_t>(b)].start);
+                CHECK(cb.at_psi(en.psi, d) == i);
+                CHECK(cb.find(b, d, en.q) == i);
+                CHECK(cb.find(b, d, en.q + SZ(0, 2)) == -1);
+            }
+        }
+        CHECK(cb.at_psi(secs[1].start + 1, 0) == -1);
         // The per-state labels are what the qn builders produced before the table existed.
         const std::vector<SZ> qn = coupled_labels(cb);
         CHECK(static_cast<int>(qn.size()) == 4 * M);
@@ -123,15 +134,27 @@ void su2_sectors() {
         secs = as_secs(cb);
         dim = cb.dim;
     }
-    // A per-state label list has no meaning in this mode.
-    bool threw = false;
-    try {
-        coupled_labels(couple(secs, dim, true));
+    // The labels are per multiplet, sector by sector; an entry is found by its own start and by
+    // (sector, dot, label), and a block sector lists the entries of every spin it couples to.
+    const CoupledBasis cb = couple(secs, dim, true);
+    const std::vector<SZ> qn = coupled_labels(cb);
+    CHECK(static_cast<int>(qn.size()) == cb.dim);
+    std::vector<int> per_bsec(secs.size(), 0);
+    for (int i = 0; i < static_cast<int>(cb.e.size()); ++i) {
+        const CoupledEntry& en = cb.e[static_cast<std::size_t>(i)];
+        for (int k = 0; k < en.len; ++k)
+            CHECK(qn[static_cast<std::size_t>(en.start + k)] == en.q);
+        CHECK(en.psi == en.start);
+        CHECK(cb.at_psi(en.psi, en.dot) == i);
+        CHECK(cb.at_psi(en.psi, (en.dot + 1) % 3) == -1);
+        CHECK(cb.find(en.bsec, en.dot, en.q) == i);
+        ++per_bsec[static_cast<std::size_t>(en.bsec)];
     }
-    catch (const std::runtime_error&) {
-        threw = true;
+    for (std::size_t b = 0; b < secs.size(); ++b) {
+        CHECK(static_cast<int>(cb.of_bsec[b].size()) == per_bsec[b]);
+        // the dot doublet couples a block sector of nonzero spin to two spins
+        CHECK(per_bsec[b] == (secs[b].q.two_sz > 0 ? 4 : 3));
     }
-    CHECK(threw);
     set_sym_mode(SymMode::U1);
 }
 

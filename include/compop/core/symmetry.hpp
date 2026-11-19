@@ -122,7 +122,8 @@ struct PairTerms {
 // The symmetry's rules as one runtime object for the builders of plans and recipes (never read
 // inside a GEMM): the mode, the centre site's states and the recoupling scalars a chain expansion
 // applies — the block ⊗ dot recoupling (block_dot_factor), the sys·env scalar product
-// (term_factor) and the adjoint of a tensor (c_adj), each exactly 1 in U1 mode.
+// (term_factor), the adjoint of a tensor (c_adj) and the dot changing sides in the prediction
+// (dot_move_factor), each exactly 1 in U1 mode.
 struct SymmetryRules {
     SymMode kind = SymMode::U1;
     int n_dot_states = 4;
@@ -139,6 +140,12 @@ struct SymmetryRules {
     double (*term)(int two_k, const SZ& lBra, const SZ& lKet, const SZ& rBra, const SZ& rKet, const SZ& target) =
         nullptr;
     double (*adjoint)(int two_s_bra, int two_s_ket, int two_k) = nullptr;
+    double (*dot_move)(const SZ& left,
+                       int dot,
+                       const SZ& left_dot,
+                       const SZ& right,
+                       const SZ& dot_right,
+                       const SZ& target) = nullptr;
     bool spin_adapted() const { return kind == SymMode::SU2; }
 
     // The sites of the pair owner map (Distribution::pair_owner): a spin orbital 2·orbital + spin

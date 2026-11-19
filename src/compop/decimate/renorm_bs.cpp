@@ -8,13 +8,14 @@
 #include <limits>
 #include <map>
 #include <set>
+#include <stdexcept>
 #include <utility>
 
 #include "compop/backend/device.hpp"
 #include "compop/backend/kernels.hpp"
 #include "compop/comm/device_coll.hpp"
 #include "compop/comm/mpi.hpp"     // MPI: distribute the per-sector density build + eigh
-#include "compop/core/coupled.hpp" // DotLayout — the flat index of a (block state, dot state) pair
+#include "compop/core/coupled.hpp" // couple — the dot-extended bases of the decimation and the prediction
 #include "compop/core/linalg.hpp"  // eigh (per-sector density-matrix diagonalization)
 #include "compop/memory/query.hpp"
 #include "compop/sweep/sweep_prof.hpp" // arrival probe
@@ -68,16 +69,24 @@ void shape_block(BMap& M, std::pair<int, int> key, int rows, int cols) {
         M.emplace(key, DenseMatrix(rows, cols, 0.0));
 }
 
-void acc_block(BMap& M, std::pair<int, int> key, const DenseMatrix& P) {
+// M[key] += f·P.
+void acc_block(BMap& M, std::pair<int, int> key, const DenseMatrix& P, double f = 1.0) {
     auto it = M.find(key);
     if (it == M.end()) {
-        M.emplace(key, P);
+        it = M.emplace(key, P).first;
+        if (f != 1.0)
+            for (double& x : it->second.data())
+                x *= f;
         return;
     }
     auto& d = it->second.data();
     const auto& s = P.data();
-    for (std::size_t n = 0; n < d.size(); ++n)
-        d[n] += s[n];
+    if (f == 1.0)
+        for (std::size_t n = 0; n < d.size(); ++n)
+            d[n] += s[n];
+    else
+        for (std::size_t n = 0; n < d.size(); ++n)
+            d[n] += f * s[n];
 }
 
 // Device dense GEMM batches (GpuDenseBatch) for the ρ build and the prediction: the host BLAS runs
@@ -256,15 +265,16 @@ std::vector<int> decimate_owners(const QnGroups& g) {
 
 // Per-sector eigh of the (block-diagonal) ρ blocks → BlockC of the M largest-weight eigenvectors,
 // assembled directly into the dot-slices (no dense C). Mirrors sector_vecs' keep/sort rule exactly.
+// cb: the dot-extended basis over the block's sectors blockSecs, the rows of ρ.
 BlockC decimate_core(std::vector<DenseMatrix>& rhoB,
                      const QnGroups& g,
-                     const std::vector<SZ>& qn,
-                     int blockDim,
-                     bool sysSide,
+                     const CoupledBasis& cb,
+                     const std::vector<SecRange>& blockSecs,
                      int M,
                      const std::vector<int>& owner,
                      double* dw) {
-    const int n = static_cast<int>(qn.size());
+    const bool sysSide = cb.lay.sysSide;
+    const int n = cb.dim;
     const int nsec = static_cast<int>(g.sq.size());
     const int rank = compop_mpi().rank, np = compop_mpi().size;
     struct Pick {
@@ -423,20 +433,17 @@ BlockC decimate_core(std::vector<DenseMatrix>& rhoB,
         colSec[c] = picks[c].sec;
         colEig[c] = picks[c].col;
     }
-    const DotLayout lay{n_dot_states(), blockDim, sysSide};
-    std::vector<SZ> blockQN(blockDim);
-    for (int x = 0; x < blockDim; ++x)
-        blockQN[x] = qn[static_cast<std::size_t>(lay.flat(x, 0))];
 
     BlockC bc;
-    bc.blockDim = blockDim;
+    bc.blockDim = cb.lay.blockDim;
     bc.keptDim = keep;
     bc.sysSide = sysSide;
-    bc.blockSecs = sector_ranges(blockQN);
+    bc.blockSecs = blockSecs;
     bc.keptSecs = sector_ranges(keptQN);
-    // Slice a couples block sector q to kept sector q + q_dot(a). Build each (block-sec, kept-sec)
-    // block directly from the sector eigenvectors: row x → its dot-extended index, whose
-    // intra-sector position indexes V[sector]. No dense (dot-extended)×M_kept C ever exists.
+    // Slice a couples block sector ps to kept sector ks through the entry (ps, a) of label ks.q.
+    // Build each (block-sec, kept-sec) block directly from the sector eigenvectors: row x → its
+    // dot-extended index, whose intra-sector position indexes V[sector]. No dense
+    // (dot-extended)×M_kept C ever exists.
     for (int a = 0; a < n_dot_states(); ++a) {
         BlockSparseOp& sl = bc.slice[a];
         for (int ki = 0; ki < (int)bc.keptSecs.size(); ++ki) {
@@ -444,11 +451,13 @@ BlockC decimate_core(std::vector<DenseMatrix>& rhoB,
             const int s = colSec[ks.start]; // qL-sector of this kept-sec (all its cols share it)
             for (int pi = 0; pi < (int)bc.blockSecs.size(); ++pi) {
                 const SecRange& ps = bc.blockSecs[pi];
-                if (!(ps.q + dot_qn(a) == ks.q))
-                    continue; // QN selection (= to_blocksparse rule)
+                const int ei = cb.find(pi, a, ks.q);
+                if (ei < 0)
+                    continue; // no entry of this label (= to_blocksparse rule)
+                const CoupledEntry& en = cb.e[static_cast<std::size_t>(ei)];
                 DenseMatrix blk(ps.len, ks.len, 0.0);
                 for (int x = 0; x < ps.len; ++x) {
-                    const int i4 = lay.flat(ps.start + x, a);
+                    const int i4 = en.start + x * en.stride;
                     if (g.sec_of[i4] != s)
                         continue; // defensive (QN match ⇒ always in sector s)
                     const int loc = g.pos[i4];
@@ -821,31 +830,66 @@ void mix_noise_density(std::vector<DenseMatrix>& rhoB,
 
 } // namespace
 
-std::size_t rho_dense_doubles(const DotBlockVec& psi, int ML, int MR, const std::vector<SZ>& qn, bool sys) {
-    const DotLayout lay{n_dot_states(), sys ? ML : MR, sys};
-    const QnGroups g = group_by_qn(qn);
+namespace {
+
+// The states (U1) or multiplets (SU2) the sectors span.
+int block_dim(const std::vector<SecRange>& secs) {
+    int d = 0;
+    for (const SecRange& r : secs)
+        d += r.len;
+    return d;
+}
+
+// The entry of the dot-extended basis cb every block of psi addresses on cb's side (-1: none), per
+// dot pair in block order.
+std::array<std::vector<int>, 16> block_entries(const DotBlockVec& psi, const CoupledBasis& cb) {
+    const bool sys = cb.lay.sysSide;
+    std::array<std::vector<int>, 16> ent;
+    for (int c1 = 0; c1 < n_dot_states(); ++c1)
+        for (int c2 = 0; c2 < n_dot_states(); ++c2) {
+            const int cc = dot_pair(c1, c2);
+            for (const BlockVec::Blk& b : psi.blk[cc].blocks)
+                ent[cc].push_back(sys ? cb.at_psi(b.r0, c1) : cb.at_psi(b.c0, c2));
+        }
+    return ent;
+}
+
+} // namespace
+
+std::size_t rho_dense_doubles(const DotBlockVec& psi, const std::vector<SecRange>& blockSecs, bool sys) {
+    const CoupledBasis cb = couple(blockSecs, block_dim(blockSecs), sys);
+    const QnGroups g = group_by_qn(coupled_labels(cb));
     const std::vector<int> owner = decimate_owners(g);
     const int rank = compop_mpi().rank;
+    const std::array<std::vector<int>, 16> ent = block_entries(psi, cb);
     // the tasks of the owned sectors, as the density build enumerates them
     double flops = 0.0;
     std::set<const BlockVec::Blk*> operands;
     for (int a = 0; a < n_dot_states(); ++a)
         for (int c = 0; c < n_dot_states(); ++c)
             for (int cp = 0; cp < n_dot_states(); ++cp) {
-                const BlockVec& A = psi.blk[sys ? dot_pair(c, a) : dot_pair(a, c)];
-                const BlockVec& B = psi.blk[sys ? dot_pair(cp, a) : dot_pair(a, cp)];
-                for (const BlockVec::Blk& ba : A.blocks)
-                    for (const BlockVec::Blk& bb : B.blocks) {
+                const int ca = sys ? dot_pair(c, a) : dot_pair(a, c), cb2 = sys ? dot_pair(cp, a) : dot_pair(a, cp);
+                const BlockVec& A = psi.blk[ca];
+                const BlockVec& B = psi.blk[cb2];
+                for (std::size_t i = 0; i < A.blocks.size(); ++i) {
+                    const BlockVec::Blk& ba = A.blocks[i];
+                    const int ea = ent[ca][i];
+                    if (ea < 0)
+                        continue;
+                    const int s = g.sec_of[cb.e[static_cast<std::size_t>(ea)].start];
+                    for (std::size_t j = 0; j < B.blocks.size(); ++j) {
+                        const BlockVec::Blk& bb = B.blocks[j];
                         if (sys ? ba.c0 != bb.c0 : ba.r0 != bb.r0)
                             continue;
-                        const int s = g.sec_of[sys ? lay.flat(ba.r0, c) : lay.flat(ba.c0, c)];
-                        if (owner[s] != rank)
+                        const int eb = ent[cb2][j];
+                        if (eb < 0 || g.sec_of[cb.e[static_cast<std::size_t>(eb)].start] != s || owner[s] != rank)
                             continue;
                         flops += sys ? 2.0 * ba.m.rows() * bb.m.rows() * ba.m.cols()
                                      : 2.0 * ba.m.cols() * bb.m.cols() * ba.m.rows();
                         operands.insert(&ba);
                         operands.insert(&bb);
                     }
+                }
             }
     if (!gpu_dense_wanted(flops))
         return 0;
@@ -869,58 +913,76 @@ std::vector<const DotBlockVec*> root_list(const StateBlock& psi) {
     return r;
 }
 
-BlockC decimate_sys(const std::vector<const DotBlockVec*>& roots,
-                    const std::vector<double>& w,
-                    int ML,
-                    const std::vector<SZ>& qn,
-                    int M,
-                    double* dw,
-                    const NoiseSource* noise) {
-    const DotLayout lay{n_dot_states(), ML, /*sysSide=*/true};
-    const QnGroups g = group_by_qn(qn);                // over the dot-extended sys basis
-    const std::vector<int> owner = decimate_owners(g); // sector→rank (all 0 at np=1)
+// One side's decimation. ρ over the dot-extended basis cb of the block's sectors, the contracted
+// index the other side's: sys ρ((l,c1),(l',c1')) = Σ_{c2,r} Ψ Ψ, env ρ((c2,r),(c2',r')) =
+// Σ_{l,c1} Ψ Ψ — routed into per-sector blocks (block-diagonal in the labels), no dense matrix.
+// Two blocks pair when they share the contracted entry and their own entries share a sector.
+// Parallel ρ build: every task writes exactly one sector, so tasks grouped by sector run
+// concurrently with no races; within a sector the tasks keep the enumeration order → per-element
+// FP accumulation order is unchanged → bit-identical. The GEMMs (the D³ part) run inside the
+// sector-parallel loop; BLAS stays 1-thread per call. Several roots add their weighted densities,
+// root after root.
+BlockC decimate_side(const std::vector<const DotBlockVec*>& roots,
+                     const std::vector<double>& w,
+                     const std::vector<SecRange>& blockSecs,
+                     bool sys,
+                     int M,
+                     double* dw,
+                     const NoiseSource* noise) {
+    const CoupledBasis cb = couple(blockSecs, block_dim(blockSecs), sys);
+    const QnGroups g = group_by_qn(coupled_labels(cb)); // over the dot-extended basis
+    const std::vector<int> owner = decimate_owners(g);  // sector→rank (all 0 at np=1)
     const int rank = compop_mpi().rank;
     std::vector<DenseMatrix> rhoB(g.sq.size());
     for (int s = 0; s < (int)g.sq.size(); ++s)
         rhoB[s] = DenseMatrix((int)g.idx[s].size(), (int)g.idx[s].size(), 0.0);
-    // ρ_sys((l,c1),(l',c1')) = Σ_{c2,r} Ψ Ψ, contracting the env index — routed into per-sector
-    // blocks (block-diagonal in qn). Same arithmetic as density_sys, no dense 4M_L×4M_L matrix.
-    // Parallel ρ build: every (c1,c1p,ba,bb) task writes exactly one sector s (an L-sector
-    // × fixed c1 has one extended QN, and block-diagonality forces col-sector == row-sector), so
-    // tasks grouped by sector run concurrently with no races; within a sector the tasks keep the
-    // original enumeration order → per-element FP accumulation order is unchanged → bit-identical.
-    // The GEMMs (the D³ part) run inside the sector-parallel loop; BLAS stays 1-thread per call.
-    // Several roots add their weighted densities, root after root.
     struct Task {
         const BlockVec::Blk *ba, *bb;
-        int c1, c1p;
+        const CoupledEntry *ea, *eb; // the rows (sys) / columns (env) of the two blocks
         double w;
     };
     std::vector<std::vector<Task>> bySec(g.sq.size());
     {
         CProfScope _r("dec/rho");
-        for (std::size_t root = 0; root < roots.size(); ++root)
-            for (int c2 = 0; c2 < n_dot_states(); ++c2)
-                for (int c1 = 0; c1 < n_dot_states(); ++c1)
-                    for (int c1p = 0; c1p < n_dot_states(); ++c1p) {
-                        const BlockVec& A = roots[root]->blk[dot_pair(c1, c2)];
-                        const BlockVec& B = roots[root]->blk[dot_pair(c1p, c2)];
-                        for (const BlockVec::Blk& ba : A.blocks)
-                            for (const BlockVec::Blk& bb : B.blocks) {
-                                if (ba.c0 != bb.c0)
-                                    continue; // same R-block sector (contracted r)
-                                bySec[g.sec_of[lay.flat(ba.r0, c1)]].push_back({&ba, &bb, c1, c1p, w[root]});
+        for (std::size_t root = 0; root < roots.size(); ++root) {
+            const std::array<std::vector<int>, 16> ent = block_entries(*roots[root], cb);
+            // x: the contracted dot (c2 for sys, c1 for env); c, cp: this side's dots
+            for (int x = 0; x < n_dot_states(); ++x)
+                for (int c = 0; c < n_dot_states(); ++c)
+                    for (int cp = 0; cp < n_dot_states(); ++cp) {
+                        const int ca = sys ? dot_pair(c, x) : dot_pair(x, c);
+                        const int cb2 = sys ? dot_pair(cp, x) : dot_pair(x, cp);
+                        const BlockVec& A = roots[root]->blk[ca];
+                        const BlockVec& B = roots[root]->blk[cb2];
+                        for (std::size_t i = 0; i < A.blocks.size(); ++i) {
+                            const BlockVec::Blk& ba = A.blocks[i];
+                            const int ia = ent[ca][i];
+                            if (ia < 0)
+                                continue;
+                            const CoupledEntry* ea = &cb.e[static_cast<std::size_t>(ia)];
+                            const int s = g.sec_of[ea->start];
+                            for (std::size_t j = 0; j < B.blocks.size(); ++j) {
+                                const BlockVec::Blk& bb = B.blocks[j];
+                                if (sys ? ba.c0 != bb.c0 : ba.r0 != bb.r0)
+                                    continue; // the same contracted entry
+                                const int ib = ent[cb2][j];
+                                if (ib < 0 || g.sec_of[cb.e[static_cast<std::size_t>(ib)].start] != s)
+                                    continue; // another sector (SU2: another spin of this side)
+                                bySec[s].push_back({&ba, &bb, ea, &cb.e[static_cast<std::size_t>(ib)], w[root]});
                             }
+                        }
                     }
+        }
         // Device path: every owned sector's tasks as one GEMM batch straight into the sector
-        // matrices — a task's rows (r0+a)·4+c1 map to consecutive sector positions (the four dot
-        // states carry distinct QNs, so no other state interleaves), hence each product is a
+        // matrices — an entry's basis vectors are consecutive sector positions (the dot states
+        // carry distinct labels, so no other vector interleaves), hence each product is a
         // contiguous sub-block accumulate at (pos[row0], pos[col0]) with ldc = the sector dim.
         double flops = 0.0;
         for (int s = 0; s < (int)g.sq.size(); ++s)
             if (owner[s] == rank)
                 for (const Task& t : bySec[s])
-                    flops += 2.0 * t.ba->m.rows() * t.bb->m.rows() * t.ba->m.cols();
+                    flops += sys ? 2.0 * t.ba->m.rows() * t.bb->m.rows() * t.ba->m.cols()
+                                 : 2.0 * t.ba->m.cols() * t.bb->m.cols() * t.ba->m.rows();
         if (gpu_dense_wanted(flops)) {
             GpuDenseBatch gb;
             std::vector<int> rid(g.sq.size(), -1);
@@ -930,21 +992,18 @@ BlockC decimate_sys(const std::vector<const DotBlockVec*>& roots,
                 const int dim = rhoB[s].rows();
                 rid[s] = gb.out(static_cast<std::size_t>(dim) * dim);
                 for (const Task& t : bySec[s]) {
-                    const int La = t.ba->m.rows(), Lb = t.bb->m.rows(), K = t.ba->m.cols();
-                    const int pr = g.pos[lay.flat(t.ba->r0, t.c1)], pc = g.pos[lay.flat(t.bb->r0, t.c1p)];
-                    gb.gemm(gb.host(t.ba->m.data().data(), t.ba->m.data().size()),
-                            false,
-                            K,
-                            gb.host(t.bb->m.data().data(), t.bb->m.data().size()),
-                            true,
-                            K,
-                            La,
-                            Lb,
-                            K,
-                            rid[s],
-                            static_cast<long>(pr) * dim + pc,
-                            dim,
-                            t.w);
+                    const int pr = g.pos[t.ea->start], pc = g.pos[t.eb->start];
+                    const int A = gb.host(t.ba->m.data().data(), t.ba->m.data().size());
+                    const int B = gb.host(t.bb->m.data().data(), t.bb->m.data().size());
+                    const long off = static_cast<long>(pr) * dim + pc;
+                    if (sys) { // Ψ_a Ψ_bᵀ
+                        const int La = t.ba->m.rows(), Lb = t.bb->m.rows(), K = t.ba->m.cols();
+                        gb.gemm(A, false, K, B, true, K, La, Lb, K, rid[s], off, dim, t.w);
+                    }
+                    else { // Ψ_aᵀ Ψ_b
+                        const int Ra = t.ba->m.cols(), Rb = t.bb->m.cols(), K = t.ba->m.rows();
+                        gb.gemm(A, true, Ra, B, false, Rb, Ra, Rb, K, rid[s], off, dim, t.w);
+                    }
                 }
             }
             gb.run();
@@ -958,16 +1017,17 @@ BlockC decimate_sys(const std::vector<const DotBlockVec*>& roots,
                         continue;
                     DenseMatrix ref(rhoB[s].rows(), rhoB[s].cols(), 0.0);
                     for (const Task& t : bySec[s]) {
-                        const DenseMatrix P = matmul(t.ba->m, transpose(t.bb->m));
+                        const DenseMatrix P =
+                            sys ? matmul(t.ba->m, transpose(t.bb->m)) : matmul(transpose(t.ba->m), t.bb->m);
                         for (int a = 0; a < P.rows(); ++a)
                             for (int b = 0; b < P.cols(); ++b)
-                                ref(g.pos[lay.flat(t.ba->r0 + a, t.c1)], g.pos[lay.flat(t.bb->r0 + b, t.c1p)]) +=
+                                ref(g.pos[t.ea->start + a * t.ea->stride], g.pos[t.eb->start + b * t.eb->stride]) +=
                                     t.w * P(a, b);
                     }
                     ma = std::max(ma, dense_maxabs(ref, rhoB[s]));
                     mr = std::max(mr, dense_maxref(ref));
                 }
-                gpu_dense_report("rho(sys)", ma, mr);
+                gpu_dense_report(sys ? "rho(sys)" : "rho(env)", ma, mr);
             }
         }
         else {
@@ -976,11 +1036,12 @@ BlockC decimate_sys(const std::vector<const DotBlockVec*>& roots,
                 if (owner[s] != rank)
                     continue; // build only this rank's sectors' ρ (eigh'd here too)
                 for (const Task& t : bySec[s]) {
-                    const DenseMatrix P = matmul(t.ba->m, transpose(t.bb->m)); // L_a × L_b
+                    const DenseMatrix P =
+                        sys ? matmul(t.ba->m, transpose(t.bb->m)) : matmul(transpose(t.ba->m), t.bb->m);
                     for (int a = 0; a < P.rows(); ++a)
                         for (int b = 0; b < P.cols(); ++b) {
-                            const int row = lay.flat(t.ba->r0 + a, t.c1);
-                            const int col = lay.flat(t.bb->r0 + b, t.c1p);
+                            const int row = t.ea->start + a * t.ea->stride;
+                            const int col = t.eb->start + b * t.eb->stride;
                             if (s != g.sec_of[col])
                                 continue; // block-diagonal (always true)
                             rhoB[s](g.pos[row], g.pos[col]) += t.w * P(a, b);
@@ -990,174 +1051,46 @@ BlockC decimate_sys(const std::vector<const DotBlockVec*>& roots,
         }
     }
     if (noise && noise->lambda > 0.0 && noise->secs) { // collective when active (rank-uniform λ)
+        if (symmetry_rules().spin_adapted())
+            throw std::logic_error("decimate: the noise density of SU(2) tensor operators is not available");
         CProfScope _n("dec/noise");
-        mix_noise_density(rhoB, roots, w, g, owner, lay, *noise);
+        mix_noise_density(rhoB, roots, w, g, owner, cb.lay, *noise);
     }
-    return decimate_core(rhoB, g, qn, ML, /*sysSide=*/true, M, owner, dw);
-}
-
-BlockC decimate_env(const std::vector<const DotBlockVec*>& roots,
-                    const std::vector<double>& w,
-                    int MR,
-                    const std::vector<SZ>& qn,
-                    int M,
-                    double* dw,
-                    const NoiseSource* noise) {
-    const DotLayout lay{n_dot_states(), MR, /*sysSide=*/false};
-    const QnGroups g = group_by_qn(qn);                // over the dot-extended env basis
-    const std::vector<int> owner = decimate_owners(g); // sector→rank (all 0 at np=1)
-    const int rank = compop_mpi().rank;
-    std::vector<DenseMatrix> rhoB(g.sq.size());
-    for (int s = 0; s < (int)g.sq.size(); ++s)
-        rhoB[s] = DenseMatrix((int)g.idx[s].size(), (int)g.idx[s].size(), 0.0);
-    // ρ_env((c2,r),(c2',r')) = Σ_{l,c1} Ψ Ψ, contracting the sys index — per-sector blocks.
-    // Parallel ρ build, sector-grouped tasks (see decimate_sys_bs — bit-identical order).
-    struct Task {
-        const BlockVec::Blk *ba, *bb;
-        int c2, c2p;
-        double w;
-    };
-    std::vector<std::vector<Task>> bySec(g.sq.size());
-    {
-        CProfScope _r("dec/rho");
-        for (std::size_t root = 0; root < roots.size(); ++root)
-            for (int c1 = 0; c1 < n_dot_states(); ++c1)
-                for (int c2 = 0; c2 < n_dot_states(); ++c2)
-                    for (int c2p = 0; c2p < n_dot_states(); ++c2p) {
-                        const BlockVec& A = roots[root]->blk[dot_pair(c1, c2)];
-                        const BlockVec& B = roots[root]->blk[dot_pair(c1, c2p)];
-                        for (const BlockVec::Blk& ba : A.blocks)
-                            for (const BlockVec::Blk& bb : B.blocks) {
-                                if (ba.r0 != bb.r0)
-                                    continue; // same L-block sector (contracted l)
-                                bySec[g.sec_of[lay.flat(ba.c0, c2)]].push_back({&ba, &bb, c2, c2p, w[root]});
-                            }
-                    }
-        // Device path (see decimate_sys_bs): rows c2·MR + c0 + a are consecutive sector positions.
-        double flops = 0.0;
-        for (int s = 0; s < (int)g.sq.size(); ++s)
-            if (owner[s] == rank)
-                for (const Task& t : bySec[s])
-                    flops += 2.0 * t.ba->m.cols() * t.bb->m.cols() * t.ba->m.rows();
-        if (gpu_dense_wanted(flops)) {
-            GpuDenseBatch gb;
-            std::vector<int> rid(g.sq.size(), -1);
-            for (int s = 0; s < (int)g.sq.size(); ++s) {
-                if (owner[s] != rank)
-                    continue;
-                const int dim = rhoB[s].rows();
-                rid[s] = gb.out(static_cast<std::size_t>(dim) * dim);
-                for (const Task& t : bySec[s]) {
-                    const int Ra = t.ba->m.cols(), Rb = t.bb->m.cols(), K = t.ba->m.rows();
-                    const int pr = g.pos[lay.flat(t.ba->c0, t.c2)], pc = g.pos[lay.flat(t.bb->c0, t.c2p)];
-                    gb.gemm(gb.host(t.ba->m.data().data(), t.ba->m.data().size()),
-                            true,
-                            Ra,
-                            gb.host(t.bb->m.data().data(), t.bb->m.data().size()),
-                            false,
-                            Rb,
-                            Ra,
-                            Rb,
-                            K,
-                            rid[s],
-                            static_cast<long>(pr) * dim + pc,
-                            dim,
-                            t.w);
-                }
-            }
-            gb.run();
-            for (int s = 0; s < (int)g.sq.size(); ++s)
-                if (rid[s] >= 0)
-                    gb.download(rid[s], rhoB[s].data().data(), rhoB[s].data().size());
-            if (gpu_dense_selfcheck()) {
-                double ma = 0.0, mr = 0.0;
-                for (int s = 0; s < (int)g.sq.size(); ++s) {
-                    if (rid[s] < 0)
-                        continue;
-                    DenseMatrix ref(rhoB[s].rows(), rhoB[s].cols(), 0.0);
-                    for (const Task& t : bySec[s]) {
-                        const DenseMatrix P = matmul(transpose(t.ba->m), t.bb->m);
-                        for (int a = 0; a < P.rows(); ++a)
-                            for (int b = 0; b < P.cols(); ++b)
-                                ref(g.pos[lay.flat(t.ba->c0 + a, t.c2)], g.pos[lay.flat(t.bb->c0 + b, t.c2p)]) +=
-                                    t.w * P(a, b);
-                    }
-                    ma = std::max(ma, dense_maxabs(ref, rhoB[s]));
-                    mr = std::max(mr, dense_maxref(ref));
-                }
-                gpu_dense_report("rho(env)", ma, mr);
-            }
-        }
-        else {
-#pragma omp parallel for schedule(dynamic, 1)
-            for (int s = 0; s < (int)g.sq.size(); ++s) {
-                if (owner[s] != rank)
-                    continue; // build only this rank's sectors' ρ
-                for (const Task& t : bySec[s]) {
-                    const DenseMatrix P = matmul(transpose(t.ba->m), t.bb->m); // R_a × R_b
-                    for (int a = 0; a < P.rows(); ++a)
-                        for (int b = 0; b < P.cols(); ++b) {
-                            const int row = lay.flat(t.ba->c0 + a, t.c2);
-                            const int col = lay.flat(t.bb->c0 + b, t.c2p);
-                            if (s != g.sec_of[col])
-                                continue;
-                            rhoB[s](g.pos[row], g.pos[col]) += t.w * P(a, b);
-                        }
-                }
-            }
-        }
-    }
-    if (noise && noise->lambda > 0.0 && noise->secs) { // collective when active (rank-uniform λ)
-        CProfScope _n("dec/noise");
-        mix_noise_density(rhoB, roots, w, g, owner, lay, *noise);
-    }
-    return decimate_core(rhoB, g, qn, MR, /*sysSide=*/false, M, owner, dw);
+    return decimate_core(rhoB, g, cb, blockSecs, M, owner, dw);
 }
 
 } // namespace
 
 BlockC decimate_sys_bs(const DotBlockVec& psi,
-                       int ML,
-                       int MR,
-                       const std::vector<SZ>& qn,
+                       const std::vector<SecRange>& blockSecs,
                        int M,
                        double* dw,
                        const NoiseSource* noise) {
-    (void)MR;
-    return decimate_sys({&psi}, {1.0}, ML, qn, M, dw, noise);
+    return decimate_side({&psi}, {1.0}, blockSecs, /*sys=*/true, M, dw, noise);
 }
 
 BlockC decimate_env_bs(const DotBlockVec& psi,
-                       int ML,
-                       int MR,
-                       const std::vector<SZ>& qn,
+                       const std::vector<SecRange>& blockSecs,
                        int M,
                        double* dw,
                        const NoiseSource* noise) {
-    (void)ML;
-    return decimate_env({&psi}, {1.0}, MR, qn, M, dw, noise);
+    return decimate_side({&psi}, {1.0}, blockSecs, /*sys=*/false, M, dw, noise);
 }
 
 BlockC decimate_sys_bs(const StateBlock& psi,
-                       int ML,
-                       int MR,
-                       const std::vector<SZ>& qn,
+                       const std::vector<SecRange>& blockSecs,
                        int M,
                        double* dw,
                        const NoiseSource* noise) {
-    (void)MR;
-    return decimate_sys(root_list(psi), psi.weights, ML, qn, M, dw, noise);
+    return decimate_side(root_list(psi), psi.weights, blockSecs, /*sys=*/true, M, dw, noise);
 }
 
 BlockC decimate_env_bs(const StateBlock& psi,
-                       int ML,
-                       int MR,
-                       const std::vector<SZ>& qn,
+                       const std::vector<SecRange>& blockSecs,
                        int M,
                        double* dw,
                        const NoiseSource* noise) {
-    (void)ML;
-    return decimate_env(root_list(psi), psi.weights, MR, qn, M, dw, noise);
+    return decimate_side(root_list(psi), psi.weights, blockSecs, /*sys=*/false, M, dw, noise);
 }
 
 // Multi-rank split of the prediction. It is a pure function of Ψ and the two truncation matrices,
@@ -1193,33 +1126,113 @@ std::map<PredUnit, int> predict_unit_owners(const std::map<PredUnit, double>& co
 
 namespace {
 
+// The index of the sector starting at each offset of secs (-1 elsewhere).
+std::vector<int> sector_at(const std::vector<SecRange>& secs) {
+    int end = 0;
+    for (const SecRange& r : secs)
+        end = std::max(end, r.start + r.len);
+    std::vector<int> at(static_cast<std::size_t>(end) + 1, -1);
+    for (int i = 0; i < static_cast<int>(secs.size()); ++i)
+        at[static_cast<std::size_t>(secs[static_cast<std::size_t>(i)].start)] = i;
+    return at;
+}
+
+// Does block o of the isometry slice S take the entry e of the dot-extended basis over C's block
+// sectors: its block sector and its kept sector's label?
+bool takes(const BlockC& C, const BlockSparseOp& S, int o, const CoupledEntry& e) {
+    return S.bra[static_cast<std::size_t>(o)] == e.bsec && C.keptSecs[static_cast<std::size_t>(S.ket[o])].q == e.q;
+}
+
+// The output blocks of one intermediate block on the side the moved dot joins: the entries of the
+// next bond's basis nb over block sector bsec at dot d, as (Ψ offset, recoupling weight), the
+// weights nonzero. The weight is the rules' dot_move with the other arguments bound by `weight`.
+template <class W>
+std::vector<std::pair<int, double>> moved_entries(const CoupledBasis& nb, int bsec, int d, W weight) {
+    std::vector<std::pair<int, double>> out;
+    for (const int i : nb.of_bsec[static_cast<std::size_t>(bsec)]) {
+        const CoupledEntry& o = nb.e[static_cast<std::size_t>(i)];
+        if (o.dot != d)
+            continue;
+        const double f = weight(o.q);
+        if (f != 0.0)
+            out.push_back({o.psi, f});
+    }
+    return out;
+}
+
+// One intermediate block's fixed entry (the one not decimated) and its output blocks.
+struct Fan {
+    const CoupledEntry* e = nullptr;
+    std::vector<std::pair<int, double>> to;
+};
+
 // This rank's part of the forward prediction (the blocks of the units it owns, zeros elsewhere).
-DotBlockVec predict_forward_part(const DotBlockVec& psi, const BlockC& Csys, const BlockC& Cenv) {
+DotBlockVec predict_forward_part(const SymmetryRules& rules,
+                                 const DotBlockVec& psi,
+                                 const BlockC& Csys,
+                                 const BlockC& Cenv,
+                                 const SZ& target) {
     DotBlockVec out;
     const int rank = compop_mpi().rank;
+    const int nd = n_dot_states();
+    // This bond's sys basis (Csys's block ⊗ dot) and env basis (dot ⊗ Cenv's kept block); the next
+    // bond's sys basis (Csys's kept block ⊗ dot) and env basis (dot ⊗ Cenv's block).
+    const CoupledBasis sys = couple(Csys.blockSecs, Csys.blockDim, true);
+    const CoupledBasis env = couple(Cenv.keptSecs, Cenv.keptDim, false);
+    const CoupledBasis nsys = couple(Csys.keptSecs, Csys.keptDim, true);
+    const CoupledBasis nenv = couple(Cenv.blockSecs, Cenv.blockDim, false);
+    const std::array<std::vector<int>, 16> ent = block_entries(psi, sys);
+    const std::vector<int> kept_at = sector_at(Csys.keptSecs);
     // Units (c1', G block): stage 1 forms the block, stage 2 its σ contributions, by GEMM work.
     std::map<PredUnit, double> ucost;
     std::array<std::map<std::pair<int, int>, std::pair<int, int>>, 4> gshape; // G block → (rows, cols)
-    for (int c1p = 0; c1p < n_dot_states(); ++c1p)
-        for (int c1 = 0; c1 < n_dot_states(); ++c1) {
+    for (int c1p = 0; c1p < nd; ++c1p)
+        for (int c1 = 0; c1 < nd; ++c1) {
             const BlockSparseOp& S = Csys.slice[c1];
-            const BlockVec& P = psi.blk[dot_pair(c1, c1p)];
+            const int cc = dot_pair(c1, c1p);
+            const BlockVec& P = psi.blk[cc];
             for (int o = 0; o < S.nblocks(); ++o) {
                 const int lnStart = Csys.keptSecs[S.ket[o]].start;
-                for (const BlockVec::Blk& pb : P.blocks)
-                    if (pb.r0 == Csys.blockSecs[S.bra[o]].start) {
+                for (std::size_t i = 0; i < P.blocks.size(); ++i) {
+                    const BlockVec::Blk& pb = P.blocks[i];
+                    if (ent[cc][i] >= 0 && takes(Csys, S, o, sys.e[static_cast<std::size_t>(ent[cc][i])])) {
                         ucost[{c1p, lnStart, pb.c0}] += 2.0 * S.blk[o].cols() * pb.m.cols() * S.blk[o].rows();
                         gshape[c1p][{lnStart, pb.c0}] = {S.blk[o].cols(), pb.m.cols()};
                     }
+                }
             }
         }
-    for (int c1p = 0; c1p < n_dot_states(); ++c1p)
-        for (int c2p = 0; c2p < n_dot_states(); ++c2p) {
+    // A G block (kept sys sector, env entry e2) reaches the next sys entries of its sector at the
+    // dot c1' with the weight of the dot moving from (c1' ⊗ R) to (L' ⊗ c1').
+    std::array<std::map<std::pair<int, int>, Fan>, 4> fan;
+    for (int c1p = 0; c1p < nd; ++c1p)
+        for (const auto& kv : gshape[c1p]) {
+            Fan& f = fan[c1p][kv.first];
+            const int i2 = env.at_psi(kv.first.second, c1p);
+            if (i2 < 0)
+                continue;
+            f.e = &env.e[static_cast<std::size_t>(i2)];
+            const int ks = kept_at[static_cast<std::size_t>(kv.first.first)];
+            const SZ& lq = Csys.keptSecs[static_cast<std::size_t>(ks)].q;
+            const SZ& rq = Cenv.keptSecs[static_cast<std::size_t>(f.e->bsec)].q;
+            const SZ& eq = f.e->q;
+            f.to =
+                moved_entries(nsys, ks, c1p, [&](const SZ& q) { return rules.dot_move(lq, c1p, q, rq, eq, target); });
+        }
+    // The next env entry of block o of Cenv's slice c2' (-1: none).
+    auto env_out = [&](const BlockSparseOp& E, int o, int c2p) {
+        return nenv.find(E.bra[o], c2p, Cenv.keptSecs[E.ket[o]].q);
+    };
+    for (int c1p = 0; c1p < nd; ++c1p)
+        for (int c2p = 0; c2p < nd; ++c2p) {
             const BlockSparseOp& E = Cenv.slice[c2p];
-            for (const auto& [key, sh] : gshape[c1p])
+            for (const auto& [key, sh] : gshape[c1p]) {
+                const Fan& f = fan[c1p].at(key);
                 for (int o = 0; o < E.nblocks(); ++o)
-                    if (Cenv.keptSecs[E.ket[o]].start == key.second)
-                        ucost[{c1p, key.first, key.second}] += 2.0 * sh.first * E.blk[o].rows() * E.blk[o].cols();
+                    if (f.e && E.ket[o] == f.e->bsec && env_out(E, o, c2p) >= 0)
+                        ucost[{c1p, key.first, key.second}] +=
+                            2.0 * sh.first * E.blk[o].rows() * E.blk[o].cols() * static_cast<double>(f.to.size());
+            }
         }
     const std::map<PredUnit, int> uown = predict_unit_owners(ucost);
     auto mine_u = [&](int c, int a, int b) {
@@ -1240,88 +1253,39 @@ DotBlockVec predict_forward_part(const DotBlockVec& psi, const BlockC& Csys, con
     // Stage 1: G[c1'](Lnew, Rold) = Σ_{c1} Csys_c1ᵀ · Ψ[c1*4+c1'].  (contract the old sys sector)
     std::array<BMap, 4> G;
     std::array<std::map<std::pair<int, int>, int>, 4> Gid; // device-path: G block → batch output
-    for (int c1p = 0; c1p < n_dot_states(); ++c1p)
-        for (int c1 = 0; c1 < n_dot_states(); ++c1) {
+    for (int c1p = 0; c1p < nd; ++c1p)
+        for (int c1 = 0; c1 < nd; ++c1) {
             const BlockSparseOp& S = Csys.slice[c1];
-            const BlockVec& P = psi.blk[dot_pair(c1, c1p)];
+            const int cc = dot_pair(c1, c1p);
+            const BlockVec& P = psi.blk[cc];
             for (int o = 0; o < S.nblocks(); ++o) {
-                const int loStart = Csys.blockSecs[S.bra[o]].start; // old L sector
-                const int lnStart = Csys.keptSecs[S.ket[o]].start;  // new (kept) L sector
-                for (const BlockVec::Blk& pb : P.blocks)
-                    if (pb.r0 == loStart) {
-                        const bool mine = mine_u(c1p, lnStart, pb.c0);
-                        const int rows = S.blk[o].cols(), cols = pb.m.cols(), K = S.blk[o].rows();
-                        if (!mine) {
-                            shape_block(G[c1p], {lnStart, pb.c0}, rows, cols);
-                            continue;
-                        }
-                        if (!dev) {
-                            acc_block(G[c1p], {lnStart, pb.c0}, matmul(transpose(S.blk[o]), pb.m));
-                            continue;
-                        }
-                        const std::pair<int, int> key{lnStart, pb.c0};
-                        auto it = Gid[c1p].find(key);
-                        if (it == Gid[c1p].end()) {
-                            it = Gid[c1p].emplace(key, gb.out(static_cast<std::size_t>(rows) * cols)).first;
-                            G[c1p].emplace(key, DenseMatrix(rows, cols, 0.0)); // shape holder
-                        }
-                        gb.gemm(gb.host(S.blk[o].data().data(), S.blk[o].data().size()),
-                                true,
-                                rows,
-                                gb.host(pb.m.data().data(), pb.m.data().size()),
-                                false,
-                                cols,
-                                rows,
-                                cols,
-                                K,
-                                it->second,
-                                0,
-                                cols,
-                                1.0);
-                    }
-            }
-        }
-
-    // Stage 2: σ[c1'*4+c2'](Lnew, Renew) = G[c1'] · Cenv_c2'ᵀ.  (expand the old env sector)
-    struct OutRef {
-        int c, key_r, key_c;
-        int id;
-    };
-    std::vector<OutRef> outs;
-    for (int c1p = 0; c1p < n_dot_states(); ++c1p)
-        for (int c2p = 0; c2p < n_dot_states(); ++c2p) {
-            const BlockSparseOp& E = Cenv.slice[c2p];
-            BMap acc;
-            std::map<std::pair<int, int>, int> aid;
-            for (const auto& [key, Gm] : G[c1p])
-                for (int o = 0; o < E.nblocks(); ++o) {
-                    const bool mine = mine_u(c1p, key.first, key.second);
-                    const int reStart = Cenv.blockSecs[E.bra[o]].start; // new env sector
-                    const int roStart = Cenv.keptSecs[E.ket[o]].start;  // old env sector (kept)
-                    if (roStart != key.second)
+                const int lnStart = Csys.keptSecs[S.ket[o]].start; // new (kept) L sector
+                for (std::size_t i = 0; i < P.blocks.size(); ++i) {
+                    const BlockVec::Blk& pb = P.blocks[i];
+                    if (ent[cc][i] < 0 || !takes(Csys, S, o, sys.e[static_cast<std::size_t>(ent[cc][i])]))
                         continue;
-                    const int rows = Gm.rows(), cols = E.blk[o].rows(), K = E.blk[o].cols();
+                    const bool mine = mine_u(c1p, lnStart, pb.c0);
+                    const int rows = S.blk[o].cols(), cols = pb.m.cols(), K = S.blk[o].rows();
                     if (!mine) {
-                        shape_block(acc, {key.first, reStart}, rows, cols);
+                        shape_block(G[c1p], {lnStart, pb.c0}, rows, cols);
                         continue;
                     }
                     if (!dev) {
-                        acc_block(acc, {key.first, reStart}, matmul(Gm, transpose(E.blk[o])));
+                        acc_block(G[c1p], {lnStart, pb.c0}, matmul(transpose(S.blk[o]), pb.m));
                         continue;
                     }
-                    const std::pair<int, int> okey{key.first, reStart};
-                    auto it = aid.find(okey);
-                    if (it == aid.end()) {
-                        it = aid.emplace(okey, gb.out(static_cast<std::size_t>(rows) * cols)).first;
-                        acc.emplace(okey, DenseMatrix(rows, cols, 0.0));
-                        outs.push_back({dot_pair(c1p, c2p), okey.first, okey.second, it->second});
+                    const std::pair<int, int> key{lnStart, pb.c0};
+                    auto it = Gid[c1p].find(key);
+                    if (it == Gid[c1p].end()) {
+                        it = Gid[c1p].emplace(key, gb.out(static_cast<std::size_t>(rows) * cols)).first;
+                        G[c1p].emplace(key, DenseMatrix(rows, cols, 0.0)); // shape holder
                     }
-                    gb.gemm(Gid[c1p].at(key),
-                            false,
-                            Gm.cols(),
-                            gb.host(E.blk[o].data().data(), E.blk[o].data().size()),
+                    gb.gemm(gb.host(S.blk[o].data().data(), S.blk[o].data().size()),
                             true,
-                            K,
+                            rows,
+                            gb.host(pb.m.data().data(), pb.m.data().size()),
+                            false,
+                            cols,
                             rows,
                             cols,
                             K,
@@ -1330,6 +1294,67 @@ DotBlockVec predict_forward_part(const DotBlockVec& psi, const BlockC& Csys, con
                             cols,
                             1.0);
                 }
+            }
+        }
+
+    // Stage 2: σ[c1'*4+c2'](Lnew, Renew) = Σ_w w · G[c1'] · Cenv_c2'ᵀ over the G block's fan.
+    // (expand the old env sector)
+    struct OutRef {
+        int c, key_r, key_c;
+        int id;
+    };
+    std::vector<OutRef> outs;
+    for (int c1p = 0; c1p < nd; ++c1p)
+        for (int c2p = 0; c2p < nd; ++c2p) {
+            const BlockSparseOp& E = Cenv.slice[c2p];
+            BMap acc;
+            std::map<std::pair<int, int>, int> aid;
+            for (const auto& [key, Gm] : G[c1p]) {
+                const Fan& f = fan[c1p].at(key);
+                for (int o = 0; o < E.nblocks(); ++o) {
+                    const bool mine = mine_u(c1p, key.first, key.second);
+                    if (!f.e || E.ket[o] != f.e->bsec) // the old env sector (kept)
+                        continue;
+                    const int io = env_out(E, o, c2p);
+                    if (io < 0)
+                        continue;
+                    const int reStart = nenv.e[static_cast<std::size_t>(io)].psi; // new env entry
+                    const int rows = Gm.rows(), cols = E.blk[o].rows(), K = E.blk[o].cols();
+                    if (!mine) {
+                        for (const auto& [row, w] : f.to)
+                            shape_block(acc, {row, reStart}, rows, cols);
+                        continue;
+                    }
+                    if (!dev) {
+                        const DenseMatrix P = matmul(Gm, transpose(E.blk[o]));
+                        for (const auto& [row, w] : f.to)
+                            acc_block(acc, {row, reStart}, P, w);
+                        continue;
+                    }
+                    for (const auto& [row, w] : f.to) {
+                        const std::pair<int, int> okey{row, reStart};
+                        auto it = aid.find(okey);
+                        if (it == aid.end()) {
+                            it = aid.emplace(okey, gb.out(static_cast<std::size_t>(rows) * cols)).first;
+                            acc.emplace(okey, DenseMatrix(rows, cols, 0.0));
+                            outs.push_back({dot_pair(c1p, c2p), okey.first, okey.second, it->second});
+                        }
+                        gb.gemm(Gid[c1p].at(key),
+                                false,
+                                Gm.cols(),
+                                gb.host(E.blk[o].data().data(), E.blk[o].data().size()),
+                                true,
+                                K,
+                                rows,
+                                cols,
+                                K,
+                                it->second,
+                                0,
+                                cols,
+                                w);
+                    }
+                }
+            }
             for (auto& [key, m] : acc)
                 out.blk[dot_pair(c1p, c2p)].blocks.push_back({key.first, key.second, std::move(m)});
         }
@@ -1343,7 +1368,7 @@ DotBlockVec predict_forward_part(const DotBlockVec& psi, const BlockC& Csys, con
                 }
         if (gpu_dense_selfcheck()) { // host recomputation of this rank's blocks (before the share)
             set_gpu_dense_mode(0);
-            const DotBlockVec ref = predict_forward_bs(psi, Csys, Cenv);
+            const DotBlockVec ref = predict_forward_part(rules, psi, Csys, Cenv, target);
             set_gpu_dense_mode(2);
             double ma = 0.0, mr = 0.0;
             for (const OutRef& r : outs)
@@ -1361,31 +1386,70 @@ DotBlockVec predict_forward_part(const DotBlockVec& psi, const BlockC& Csys, con
 }
 
 // This rank's part of the backward prediction.
-DotBlockVec predict_backward_part(const DotBlockVec& psi, const BlockC& Csys, const BlockC& Cenv) {
+DotBlockVec predict_backward_part(const SymmetryRules& rules,
+                                  const DotBlockVec& psi,
+                                  const BlockC& Csys,
+                                  const BlockC& Cenv,
+                                  const SZ& target) {
     DotBlockVec out;
     const int rank = compop_mpi().rank;
+    const int nd = n_dot_states();
+    // This bond's sys basis (Csys's kept block ⊗ dot) and env basis (dot ⊗ Cenv's block); the next
+    // bond's sys basis (Csys's block ⊗ dot) and env basis (dot ⊗ Cenv's kept block).
+    const CoupledBasis sys = couple(Csys.keptSecs, Csys.keptDim, true);
+    const CoupledBasis env = couple(Cenv.blockSecs, Cenv.blockDim, false);
+    const CoupledBasis nsys = couple(Csys.blockSecs, Csys.blockDim, true);
+    const CoupledBasis nenv = couple(Cenv.keptSecs, Cenv.keptDim, false);
+    const std::array<std::vector<int>, 16> ent = block_entries(psi, env);
+    const std::vector<int> kept_at = sector_at(Cenv.keptSecs);
     // Units (c1, H block): stage 1 forms the block, stage 2 its σ contributions, by GEMM work.
     std::map<PredUnit, double> ucost;
     std::array<std::map<std::pair<int, int>, std::pair<int, int>>, 4> hshape; // H block → (rows, cols)
-    for (int c1 = 0; c1 < n_dot_states(); ++c1)
-        for (int c2 = 0; c2 < n_dot_states(); ++c2) {
+    for (int c1 = 0; c1 < nd; ++c1)
+        for (int c2 = 0; c2 < nd; ++c2) {
             const BlockSparseOp& E = Cenv.slice[c2];
-            const BlockVec& P = psi.blk[dot_pair(c1, c2)];
-            for (const BlockVec::Blk& pb : P.blocks)
+            const int cc = dot_pair(c1, c2);
+            const BlockVec& P = psi.blk[cc];
+            for (std::size_t i = 0; i < P.blocks.size(); ++i) {
+                const BlockVec::Blk& pb = P.blocks[i];
                 for (int o = 0; o < E.nblocks(); ++o)
-                    if (pb.c0 == Cenv.blockSecs[E.bra[o]].start) {
+                    if (ent[cc][i] >= 0 && takes(Cenv, E, o, env.e[static_cast<std::size_t>(ent[cc][i])])) {
                         const int rnStart = Cenv.keptSecs[E.ket[o]].start;
                         ucost[{c1, pb.r0, rnStart}] += 2.0 * pb.m.rows() * E.blk[o].cols() * pb.m.cols();
                         hshape[c1][{pb.r0, rnStart}] = {pb.m.rows(), E.blk[o].cols()};
                     }
+            }
         }
-    for (int c1pp = 0; c1pp < n_dot_states(); ++c1pp)
-        for (int c1 = 0; c1 < n_dot_states(); ++c1) {
+    // An H block (sys entry e1, kept env sector) reaches the next env entries of its sector at the
+    // dot c1 with the weight of the dot moving from (L ⊗ c1) to (c1 ⊗ R'').
+    std::array<std::map<std::pair<int, int>, Fan>, 4> fan;
+    for (int c1 = 0; c1 < nd; ++c1)
+        for (const auto& kv : hshape[c1]) {
+            Fan& f = fan[c1][kv.first];
+            const int i1 = sys.at_psi(kv.first.first, c1);
+            if (i1 < 0)
+                continue;
+            f.e = &sys.e[static_cast<std::size_t>(i1)];
+            const int ke = kept_at[static_cast<std::size_t>(kv.first.second)];
+            const SZ& lq = Csys.keptSecs[static_cast<std::size_t>(f.e->bsec)].q;
+            const SZ& eq = f.e->q;
+            const SZ& rq = Cenv.keptSecs[static_cast<std::size_t>(ke)].q;
+            f.to = moved_entries(nenv, ke, c1, [&](const SZ& q) { return rules.dot_move(lq, c1, eq, rq, q, target); });
+        }
+    // The next sys entry of block o of Csys's slice c1'' (-1: none).
+    auto sys_out = [&](const BlockSparseOp& S, int o, int c1pp) {
+        return nsys.find(S.bra[o], c1pp, Csys.keptSecs[S.ket[o]].q);
+    };
+    for (int c1pp = 0; c1pp < nd; ++c1pp)
+        for (int c1 = 0; c1 < nd; ++c1) {
             const BlockSparseOp& S = Csys.slice[c1pp];
-            for (const auto& [key, sh] : hshape[c1])
+            for (const auto& [key, sh] : hshape[c1]) {
+                const Fan& f = fan[c1].at(key);
                 for (int o = 0; o < S.nblocks(); ++o)
-                    if (Csys.keptSecs[S.ket[o]].start == key.first)
-                        ucost[{c1, key.first, key.second}] += 2.0 * S.blk[o].rows() * sh.second * sh.first;
+                    if (f.e && S.ket[o] == f.e->bsec && sys_out(S, o, c1pp) >= 0)
+                        ucost[{c1, key.first, key.second}] +=
+                            2.0 * S.blk[o].rows() * sh.second * sh.first * static_cast<double>(f.to.size());
+            }
         }
     const std::map<PredUnit, int> uown = predict_unit_owners(ucost);
     auto mine_u = [&](int c, int a, int b) {
@@ -1393,8 +1457,8 @@ DotBlockVec predict_backward_part(const DotBlockVec& psi, const BlockC& Csys, co
         return it != uown.end() && it->second == rank;
     };
 
-    // Device batch (mirror of predict_forward_bs): stage 1 outputs H device-resident, stage 2
-    // reads them there; only σ comes down.
+    // Device batch (mirror of the forward one): stage 1 outputs H device-resident, stage 2 reads
+    // them there; only σ comes down.
     double flops = 0.0;
     for (const auto& [u, c] : ucost)
         if (mine_u(u[0], u[1], u[2]))
@@ -1405,15 +1469,16 @@ DotBlockVec predict_backward_part(const DotBlockVec& psi, const BlockC& Csys, co
     // Stage 1: H[c1](Lold, Rnew) = Σ_{c2} Ψ[c1*4+c2] · Cenv_c2.  (contract the old env sector)
     std::array<BMap, 4> H;
     std::array<std::map<std::pair<int, int>, int>, 4> Hid;
-    for (int c1 = 0; c1 < n_dot_states(); ++c1)
-        for (int c2 = 0; c2 < n_dot_states(); ++c2) {
+    for (int c1 = 0; c1 < nd; ++c1)
+        for (int c2 = 0; c2 < nd; ++c2) {
             const BlockSparseOp& E = Cenv.slice[c2];
-            const BlockVec& P = psi.blk[dot_pair(c1, c2)];
-            for (const BlockVec::Blk& pb : P.blocks)
+            const int cc = dot_pair(c1, c2);
+            const BlockVec& P = psi.blk[cc];
+            for (std::size_t i = 0; i < P.blocks.size(); ++i) {
+                const BlockVec::Blk& pb = P.blocks[i];
                 for (int o = 0; o < E.nblocks(); ++o) {
-                    const int roStart = Cenv.blockSecs[E.bra[o]].start; // old env sector
-                    const int rnStart = Cenv.keptSecs[E.ket[o]].start;  // new (kept) env sector
-                    if (pb.c0 != roStart)
+                    const int rnStart = Cenv.keptSecs[E.ket[o]].start; // new (kept) env sector
+                    if (ent[cc][i] < 0 || !takes(Cenv, E, o, env.e[static_cast<std::size_t>(ent[cc][i])]))
                         continue;
                     const int rows = pb.m.rows(), cols = E.blk[o].cols(), K = pb.m.cols();
                     const bool mine = mine_u(c1, pb.r0, rnStart);
@@ -1444,57 +1509,67 @@ DotBlockVec predict_backward_part(const DotBlockVec& psi, const BlockC& Csys, co
                             cols,
                             1.0);
                 }
+            }
         }
 
-    // Stage 2: σ[c1''*4 + c1](Lnew, Rnew) = Csys_c1'' · H[c1].  (expand the old sys sector; the old
-    // sys dot c1 becomes the new env dot c2'.)
+    // Stage 2: σ[c1''*4 + c1](Lnew, Rnew) = Σ_w w · Csys_c1'' · H[c1] over the H block's fan.
+    // (expand the old sys sector; the old sys dot c1 becomes the new env dot c2'.)
     struct OutRef {
         int c, key_r, key_c;
         int id;
     };
     std::vector<OutRef> outs;
-    for (int c1pp = 0; c1pp < n_dot_states(); ++c1pp)
-        for (int c1 = 0; c1 < n_dot_states(); ++c1) {
+    for (int c1pp = 0; c1pp < nd; ++c1pp)
+        for (int c1 = 0; c1 < nd; ++c1) {
             const BlockSparseOp& S = Csys.slice[c1pp];
             BMap acc;
             std::map<std::pair<int, int>, int> aid;
-            for (const auto& [key, Hm] : H[c1])
+            for (const auto& [key, Hm] : H[c1]) {
+                const Fan& f = fan[c1].at(key);
                 for (int o = 0; o < S.nblocks(); ++o) {
                     const bool mine = mine_u(c1, key.first, key.second);
-                    const int lnStart = Csys.blockSecs[S.bra[o]].start; // new sys sector
-                    const int loStart = Csys.keptSecs[S.ket[o]].start;  // old sys sector (kept)
-                    if (loStart != key.first)
+                    if (!f.e || S.ket[o] != f.e->bsec) // the old sys sector (kept)
                         continue;
+                    const int io = sys_out(S, o, c1pp);
+                    if (io < 0)
+                        continue;
+                    const int lnStart = nsys.e[static_cast<std::size_t>(io)].psi; // new sys entry
                     const int rows = S.blk[o].rows(), cols = Hm.cols(), K = Hm.rows();
                     if (!mine) {
-                        shape_block(acc, {lnStart, key.second}, rows, cols);
+                        for (const auto& [col, w] : f.to)
+                            shape_block(acc, {lnStart, col}, rows, cols);
                         continue;
                     }
                     if (!dev) {
-                        acc_block(acc, {lnStart, key.second}, matmul(S.blk[o], Hm));
+                        const DenseMatrix P = matmul(S.blk[o], Hm);
+                        for (const auto& [col, w] : f.to)
+                            acc_block(acc, {lnStart, col}, P, w);
                         continue;
                     }
-                    const std::pair<int, int> okey{lnStart, key.second};
-                    auto it = aid.find(okey);
-                    if (it == aid.end()) {
-                        it = aid.emplace(okey, gb.out(static_cast<std::size_t>(rows) * cols)).first;
-                        acc.emplace(okey, DenseMatrix(rows, cols, 0.0));
-                        outs.push_back({dot_pair(c1pp, c1), okey.first, okey.second, it->second});
+                    for (const auto& [col, w] : f.to) {
+                        const std::pair<int, int> okey{lnStart, col};
+                        auto it = aid.find(okey);
+                        if (it == aid.end()) {
+                            it = aid.emplace(okey, gb.out(static_cast<std::size_t>(rows) * cols)).first;
+                            acc.emplace(okey, DenseMatrix(rows, cols, 0.0));
+                            outs.push_back({dot_pair(c1pp, c1), okey.first, okey.second, it->second});
+                        }
+                        gb.gemm(gb.host(S.blk[o].data().data(), S.blk[o].data().size()),
+                                false,
+                                K,
+                                Hid[c1].at(key),
+                                false,
+                                cols,
+                                rows,
+                                cols,
+                                K,
+                                it->second,
+                                0,
+                                cols,
+                                w);
                     }
-                    gb.gemm(gb.host(S.blk[o].data().data(), S.blk[o].data().size()),
-                            false,
-                            K,
-                            Hid[c1].at(key),
-                            false,
-                            cols,
-                            rows,
-                            cols,
-                            K,
-                            it->second,
-                            0,
-                            cols,
-                            1.0);
                 }
+            }
             for (auto& [key, m] : acc)
                 out.blk[dot_pair(c1pp, c1)].blocks.push_back({key.first, key.second, std::move(m)});
         }
@@ -1508,7 +1583,7 @@ DotBlockVec predict_backward_part(const DotBlockVec& psi, const BlockC& Csys, co
                 }
         if (gpu_dense_selfcheck()) { // host recomputation of this rank's blocks (before the share)
             set_gpu_dense_mode(0);
-            const DotBlockVec ref = predict_backward_bs(psi, Csys, Cenv);
+            const DotBlockVec ref = predict_backward_part(rules, psi, Csys, Cenv, target);
             set_gpu_dense_mode(2);
             double ma = 0.0, mr = 0.0;
             for (const OutRef& r : outs)
@@ -1525,19 +1600,23 @@ DotBlockVec predict_backward_part(const DotBlockVec& psi, const BlockC& Csys, co
     return out;
 }
 
+using PredictPart = DotBlockVec (*)(const SymmetryRules&, const DotBlockVec&, const BlockC&, const BlockC&, const SZ&);
+
 // Every root's part, then one completion across the ranks over all roots. Empty roots without an
 // isometry (lossless: the caller falls back).
-StateBlock predict_roots(const StateBlock& psi,
+StateBlock predict_roots(const SymmetryRules& rules,
+                         const StateBlock& psi,
                          const BlockC& Csys,
                          const BlockC& Cenv,
-                         DotBlockVec (*part)(const DotBlockVec&, const BlockC&, const BlockC&)) {
+                         const SZ& target,
+                         PredictPart part) {
     StateBlock out;
     out.roots.resize(psi.roots.size());
     out.weights = psi.weights;
     if (Csys.empty() || Cenv.empty())
         return out;
     for (std::size_t i = 0; i < psi.roots.size(); ++i)
-        out.roots[i] = part(psi.roots[i], Csys, Cenv);
+        out.roots[i] = part(rules, psi.roots[i], Csys, Cenv, target);
     if (compop_mpi().size > 1) {
         CProfScope _p("pred/share");
         allreduce_dbv_flat(out.roots);
@@ -1546,21 +1625,16 @@ StateBlock predict_roots(const StateBlock& psi,
     return out;
 }
 
-} // namespace
-
-StateBlock predict_forward_bs(const StateBlock& psi, const BlockC& Csys, const BlockC& Cenv) {
-    return predict_roots(psi, Csys, Cenv, predict_forward_part);
-}
-
-StateBlock predict_backward_bs(const StateBlock& psi, const BlockC& Csys, const BlockC& Cenv) {
-    return predict_roots(psi, Csys, Cenv, predict_backward_part);
-}
-
-DotBlockVec predict_forward_bs(const DotBlockVec& psi, const BlockC& Csys, const BlockC& Cenv) {
+DotBlockVec predict_one(const SymmetryRules& rules,
+                        const DotBlockVec& psi,
+                        const BlockC& Csys,
+                        const BlockC& Cenv,
+                        const SZ& target,
+                        PredictPart part) {
     if (Csys.empty() || Cenv.empty())
         return DotBlockVec(); // lossless → caller falls back
     std::vector<DotBlockVec> out(1);
-    out[0] = predict_forward_part(psi, Csys, Cenv);
+    out[0] = part(rules, psi, Csys, Cenv, target);
     if (compop_mpi().size > 1) {
         CProfScope _p("pred/share");
         allreduce_dbv_flat(out);
@@ -1569,17 +1643,38 @@ DotBlockVec predict_forward_bs(const DotBlockVec& psi, const BlockC& Csys, const
     return std::move(out[0]);
 }
 
-DotBlockVec predict_backward_bs(const DotBlockVec& psi, const BlockC& Csys, const BlockC& Cenv) {
-    if (Csys.empty() || Cenv.empty())
-        return DotBlockVec();
-    std::vector<DotBlockVec> out(1);
-    out[0] = predict_backward_part(psi, Csys, Cenv);
-    if (compop_mpi().size > 1) {
-        CProfScope _p("pred/share");
-        allreduce_dbv_flat(out);
-    }
-    arrival_reset();
-    return std::move(out[0]);
+} // namespace
+
+StateBlock predict_forward_bs(const SymmetryRules& rules,
+                              const StateBlock& psi,
+                              const BlockC& Csys,
+                              const BlockC& Cenv,
+                              const SZ& target) {
+    return predict_roots(rules, psi, Csys, Cenv, target, predict_forward_part);
+}
+
+StateBlock predict_backward_bs(const SymmetryRules& rules,
+                               const StateBlock& psi,
+                               const BlockC& Csys,
+                               const BlockC& Cenv,
+                               const SZ& target) {
+    return predict_roots(rules, psi, Csys, Cenv, target, predict_backward_part);
+}
+
+DotBlockVec predict_forward_bs(const SymmetryRules& rules,
+                               const DotBlockVec& psi,
+                               const BlockC& Csys,
+                               const BlockC& Cenv,
+                               const SZ& target) {
+    return predict_one(rules, psi, Csys, Cenv, target, predict_forward_part);
+}
+
+DotBlockVec predict_backward_bs(const SymmetryRules& rules,
+                                const DotBlockVec& psi,
+                                const BlockC& Csys,
+                                const BlockC& Cenv,
+                                const SZ& target) {
+    return predict_one(rules, psi, Csys, Cenv, target, predict_backward_part);
 }
 
 } // namespace compop

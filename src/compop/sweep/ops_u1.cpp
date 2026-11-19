@@ -16,7 +16,6 @@
 #include "compop/backend/transfer.hpp"
 #include "compop/comm/device_coll.hpp"
 #include "compop/comm/mpi.hpp"
-#include "compop/core/coupled.hpp" // couple/coupled_labels — the dot-extended basis of a block
 #include "compop/heff/comp.hpp"
 #include "compop/matvec/estimate.hpp"
 #include "compop/matvec/executor.hpp"
@@ -425,8 +424,6 @@ void U1Ops::shape_of(int b, const StateBlock& psi, BondShape& s) {
     const RenormBlock& Lb = (b == 0) ? vac_ : ensure_l(b - 1);
     const RenormBlock& Rb = (b == K_ - 2) ? vac_ : ensure_r(b + 2);
     block_shapes(b, 0, Lb, Rb, s);
-    s.sys_labels = coupled_labels(couple(Lb.qn, /*sysSide=*/true));
-    s.env_labels = coupled_labels(couple(Rb.qn, /*sysSide=*/false));
 }
 
 // Builds the two-site problem at bond b: the four-operator matvec,
@@ -562,8 +559,6 @@ void U1Ops::build(int b, int grow_dir, BondShape& s) {
         tim_.csf_flops += gpu_res_gemm_flops() - _csf0;
     }
     block_shapes(b, grow_dir, Lb, Rb, s);
-    s.sys_labels = fh.sys.qn;
-    s.env_labels = fh.env.qn;
     if (prof_)
         rss_mark();
     if (prof_) // per-sweep peak of the resident block-store split (the capacity figures)
@@ -813,19 +808,18 @@ void U1Ops::release() {
 // owned operators into ρ — the integral-weighted S and pair A/B point the injected directions along
 // H (see NoiseSource). Owner-partitioned like every store consumer; the mix allreduces across ranks.
 BlockC U1Ops::decimate(int b, bool sys, const StateBlock& psi, const BondShape& s, int M, double* dw, double lam) {
-    const int ML = (int)s.sys_labels.size() / rules().n_dot_states;
-    const int MR = (int)s.env_labels.size() / rules().n_dot_states;
+    const std::vector<SecRange>& secs = sys ? s.L.secs : s.R.secs;
     NoiseSource ns;
     if (lam > 0.0)
         noise_channels(sys ? ensure_l(b - 1) : ensure_r(b + 2), dist_, ns, lam);
     if (use_gpu_ && !frozen_) { // the density build's device batch, root by root
         std::size_t dense = 0;
         for (const DotBlockVec& r : psi.roots)
-            dense += rho_dense_doubles(r, ML, MR, sys ? s.sys_labels : s.env_labels, sys);
+            dense += rho_dense_doubles(r, secs, sys);
         forecast_.add(MemTag::Dense, dense * sizeof(double), MemPhase::Decimate, MemPhase::Decimate, MemFigure::Exact);
     }
-    return sys ? decimate_sys_bs(psi, ML, MR, s.sys_labels, M, dw, ns.lambda > 0.0 ? &ns : nullptr)
-               : decimate_env_bs(psi, ML, MR, s.env_labels, M, dw, ns.lambda > 0.0 ? &ns : nullptr);
+    return sys ? decimate_sys_bs(psi, secs, M, dw, ns.lambda > 0.0 ? &ns : nullptr)
+               : decimate_env_bs(psi, secs, M, dw, ns.lambda > 0.0 ? &ns : nullptr);
 }
 
 // Renormalization: grow the block by the centre site next to it and project Cᵀ·O·C per
@@ -979,7 +973,8 @@ void U1Ops::grow(int b, bool sys, const BlockC& C) {
 }
 
 StateBlock U1Ops::predict(int /*b*/, bool fwd, const StateBlock& psi, const BlockC& cs, const BlockC& ce) {
-    return fwd ? predict_forward_bs(psi, cs, ce) : predict_backward_bs(psi, cs, ce);
+    const SZ target(n_elec_, two_sz_);
+    return fwd ? predict_forward_bs(rules(), psi, cs, ce, target) : predict_backward_bs(rules(), psi, cs, ce, target);
 }
 
 // The single-site init blocks were never truncated: their isometry is the identity.

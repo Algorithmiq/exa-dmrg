@@ -183,6 +183,11 @@ formed as a dense $4M \times 4M$ matrix:
 Under MPI, sectors are deterministically assigned to ranks, each rank diagonalizes its own,
 and one flat allreduce shares the spectra and eigenvectors (chapter 11).
 
+The spin-adapted engine runs the same decimation over the coupled dot-extended basis
+(`couple`). Its basis vectors are multiplets and $\rho$ is the reduced density matrix, whose
+eigenvalue is the weight of a whole multiplet. The multiplets are ranked by it as the states
+are in the Abelian engine.
+
 ::: {.callout-note title="In the code"}
 `decimate_sys_bs` / `decimate_env_bs` and the shared `decimate_core` in
 [`src/compop/decimate/renorm_bs.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/decimate/renorm_bs.cpp).
@@ -200,6 +205,12 @@ transposed *environment* slices (the old environment basis is re-expressed one s
 further right) — and mirrored for the backward direction. The result is a starting guess in
 exactly the next bond's block structure, up to blocks the truncation removed (the Davidson
 canonicalization of chapter 7 fills those with zeros).
+
+Both bonds' bases follow from the isometries' sectors. In the spin-adapted engine the dot that
+changes sides is recoupled: the coupling $(L \otimes c) \otimes R$ becomes
+$L \otimes (c \otimes R)$ or back, and each pair of intermediate block and output entry picks up
+a 6j scalar, `dot_move_factor` in `SymmetryRules` (exactly 1 in the Abelian engine). The units of
+work go to the ranks by their GEMM cost and one allreduce completes the guess.
 
 ::: {.callout-note title="In the code"}
 `predict_forward_bs` / `predict_backward_bs`

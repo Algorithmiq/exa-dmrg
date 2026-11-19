@@ -144,16 +144,22 @@ int main(int argc, char** argv) {
         const DenseMatrix Csf = sector_pure(qL, distinct(qL), rng);
         const DenseMatrix Cef = sector_pure(qR, qRb, rng);
         const DenseMatrix reff = predict_forward_dense(Psi, Csf, Cef);
-        const DotBlockVec bsf =
-            predict_forward_bs(psi, blockc_from_dense(Csf, qL, ML, true), blockc_from_dense(Cef, qR, MR, false));
+        const DotBlockVec bsf = predict_forward_bs(symmetry_rules(),
+                                                   psi,
+                                                   blockc_from_dense(Csf, qL, ML, true),
+                                                   blockc_from_dense(Cef, qR, MR, false),
+                                                   target);
         const double df = maxdiff(bsf.to_dense(reff.rows(), reff.cols()), reff);
 
         // backward: Csys [4ML × ML] (cols = qLb), Cenv [4MR × nKeptEnv] (cols = distinct qR).
         const DenseMatrix Csb = sector_pure(qL, qLb, rng);
         const DenseMatrix Ceb = sector_pure(qR, distinct(qR), rng);
         const DenseMatrix refb = predict_backward_dense(Psi, Csb, Ceb);
-        const DotBlockVec bsb =
-            predict_backward_bs(psi, blockc_from_dense(Csb, qL, ML, true), blockc_from_dense(Ceb, qR, MR, false));
+        const DotBlockVec bsb = predict_backward_bs(symmetry_rules(),
+                                                    psi,
+                                                    blockc_from_dense(Csb, qL, ML, true),
+                                                    blockc_from_dense(Ceb, qR, MR, false),
+                                                    target);
         const double db = maxdiff(bsb.to_dense(refb.rows(), refb.cols()), refb);
 
         // Two roots transported together equal two separate transports, bit for bit, with the
@@ -170,11 +176,11 @@ int main(int argc, char** argv) {
             two.roots = {psi, psi2};
             two.weights = {0.25, 0.75};
             const BlockC cs = blockc_from_dense(Csf, qL, ML, true), ce = blockc_from_dense(Cef, qR, MR, false);
-            const StateBlock tf = predict_forward_bs(two, cs, ce);
-            const DotBlockVec f2 = predict_forward_bs(psi2, cs, ce);
+            const StateBlock tf = predict_forward_bs(symmetry_rules(), two, cs, ce, target);
+            const DotBlockVec f2 = predict_forward_bs(symmetry_rules(), psi2, cs, ce, target);
             const BlockC cb = blockc_from_dense(Csb, qL, ML, true), eb = blockc_from_dense(Ceb, qR, MR, false);
-            const StateBlock tb = predict_backward_bs(two, cb, eb);
-            const DotBlockVec b2 = predict_backward_bs(psi2, cb, eb);
+            const StateBlock tb = predict_backward_bs(symmetry_rules(), two, cb, eb, target);
+            const DotBlockVec b2 = predict_backward_bs(symmetry_rules(), psi2, cb, eb, target);
             if (tf.nroots() != 2 || tb.nroots() != 2 || tf.weights != two.weights || tb.weights != two.weights)
                 dr = 1e9;
             else {
@@ -186,7 +192,7 @@ int main(int argc, char** argv) {
                                same(tb.root(0), bsb, refb.rows(), refb.cols()),
                                same(tb.root(1), b2, refb.rows(), refb.cols())});
             }
-            const StateBlock lossless = predict_forward_bs(two, BlockC(), ce);
+            const StateBlock lossless = predict_forward_bs(symmetry_rules(), two, BlockC(), ce, target);
             if (lossless.nroots() != 2 || !lossless.empty())
                 dr = 1e9;
         }
