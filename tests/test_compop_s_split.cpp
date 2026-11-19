@@ -106,6 +106,34 @@ int main() {
             check(covered == 6, "rows() covers the key once");
         }
     }
+    // By host (two hosts of four ranks): every key's parts share a host, the forced minimum still
+    // cuts the keys inside it, and both hosts get S work.
+    {
+        const std::vector<int> host = {0, 0, 0, 0, 4, 4, 4, 4};
+        const SSplit sp = place_s_parts(c, 8, 4, nullptr, &host);
+        const std::vector<double> w = verify(c, sp, 8);
+        int one_host = 0, cut = 0;
+        for (const auto& kv : sp.all()) {
+            bool same = true;
+            for (const SPart& p : kv.second)
+                same =
+                    same && host[static_cast<std::size_t>(p.rank)] == host[static_cast<std::size_t>(kv.second[0].rank)];
+            one_host += same;
+            cut += kv.second.size() >= 2;
+        }
+        double h0 = 0.0, h1 = 0.0;
+        for (int r = 0; r < 8; ++r)
+            (r < 4 ? h0 : h1) += w[static_cast<std::size_t>(r)];
+        std::printf("by host: %d of %zu keys on one host, %d cut, host S work %.1f / %.1f\n",
+                    one_host,
+                    sp.all().size(),
+                    cut,
+                    h0,
+                    h1);
+        check(one_host == static_cast<int>(sp.all().size()), "a key's parts share a host");
+        check(cut == static_cast<int>(sp.all().size()), "keys cut inside their host");
+        check(h0 > 0.0 && h1 > 0.0, "both hosts get S work");
+    }
     // Deterministic: the same input gives the same parts.
     {
         const SSplit a = place_s_parts(c, 16, 0), b = place_s_parts(c, 16, 0);

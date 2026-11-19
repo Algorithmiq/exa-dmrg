@@ -124,6 +124,10 @@ bool Dist1D::s_slab_landed(int group) const {
     return !s_slab_directed() || group == kAllRanks || group == compop_node_leader(rank());
 }
 
+int Dist1D::host_of(int rank) const {
+    return compop_node_leader(rank);
+}
+
 int Dist1D::s_parts_group(const std::vector<SPart>& parts) const {
     if (!s_slab_directed() || parts.empty())
         return 0;

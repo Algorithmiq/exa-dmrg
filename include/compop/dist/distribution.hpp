@@ -57,10 +57,16 @@ private:
 
 // The parts of a bond's comp-S keys at np ranks: every key cut at row-sector boundaries into parts
 // of about a quarter of the even share of the S work (with min_parts > 0 at least that many where
-// its nonzero rows and np allow), the parts placed largest first on the rank with the least load
-// (its other terms plus the parts placed so far), ties to the lower key, row and rank. load_out:
-// the ranks' loads with the parts.
-SSplit place_s_parts(const SCost& cost, int np, int min_parts, std::vector<double>* load_out = nullptr);
+// its nonzero rows and the ranks allow), the parts placed largest first on the rank with the least
+// load (its other terms plus the parts placed so far), ties to the lower key, row and rank. With
+// host (the host of every rank, each host holding two ranks or more) whole keys go to hosts first,
+// largest first on the host with the least load, and each host cuts and places its keys over its
+// own ranks, so a key's parts share a host. load_out: the ranks' loads with the parts.
+SSplit place_s_parts(const SCost& cost,
+                     int np,
+                     int min_parts,
+                     std::vector<double>* load_out = nullptr,
+                     const std::vector<int>* host = nullptr);
 // Whether a bond with n_keys comp-S keys splits them at np ranks under COMPOP_S_SPLIT (0 never,
 // 1 when np > n_keys, 2 above one rank).
 bool s_split_at(int np, int n_keys);
@@ -158,8 +164,10 @@ public:
     // Rank-uniform: it depends on the rank count, n_keys and the broadcast configuration only.
     bool s_split_on(int n_keys) const;
     // The parts of a bond's comp-S keys from their structural cost at this rank count (load_out as
-    // place_s_parts).
-    SSplit s_split(const SCost& cost, std::vector<double>* load_out = nullptr) const;
+    // place_s_parts); by_host: a key's parts share a host (its slab keeps the directed completion).
+    SSplit s_split(const SCost& cost, std::vector<double>* load_out = nullptr, bool by_host = false) const;
+    // The host of a rank: the lowest rank sharing it.
+    virtual int host_of(int rank) const = 0;
     // A slab group for keys whose consumers span hosts: completed by an all-reduce, landed everywhere.
     static constexpr int kAllRanks = -1;
     // The slab group of a key cut into parts: the host leader of their ranks when they share one,
@@ -226,6 +234,7 @@ public:
     void s_slab_hand_on(double* d_slab, std::size_t n, int group) const override;
     bool s_slab_landed(int group) const override;
     int s_parts_group(const std::vector<SPart>& parts) const override;
+    int host_of(int rank) const override;
     int pq_slab_begin(double* d_slab, std::size_t n) const override;
     void pq_slab_end(int ticket) const override;
 

@@ -221,6 +221,9 @@ void form_split_s(CompH& h, const TermList& post, Form&& form, bool region, cons
     std::vector<double> load(static_cast<std::size_t>(dist.size()), 0.0);
     dist.allgather_host(&own, load.data(), 1);
     using FacMap = std::map<std::array<int, 2>, const std::vector<Fac>*>;
+    // On the device region with a directed completion a key's parts share a host, so its slab
+    // still completes on that host only.
+    const bool by_host = region && dist.s_slab_directed();
     SSplit sp[2]; // 0: the sys half (S on L, keys i of env), 1: the env half
     auto place = [&](int side, const FacMap& sf) -> const SSplit* {
         const bool s_left = side == 0;
@@ -248,7 +251,7 @@ void form_split_s(CompH& h, const TermList& post, Form&& form, bool region, cons
                         tc.s_rows(t, s_left, rows);
                     }
         }
-        sp[side] = dist.s_split(c, &load);
+        sp[side] = dist.s_split(c, &load, by_host);
         return &sp[side];
     };
     if (region) {
