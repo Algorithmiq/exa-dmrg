@@ -518,7 +518,7 @@ RunResult run_dmrg(const FCIDUMP &fd,
             std::vector<BondFit> rows = forecast_sweep(fc, dir0 == 0);
             const std::vector<BondFit> back = forecast_sweep(fc, dir0 != 0);
             rows.insert(rows.end(), back.begin(), back.end());
-            std::fprintf(stderr, "[mem-plan] conservative:\n%s", forecast_table(rows, fc, false).c_str());
+            std::fprintf(stderr, "[mem-plan] conservative:\n%s", forecast_table(rows, fc, ctx.prof.per_bond()).c_str());
         }
         SweepForecastIn fi = forecast_in(-1);
         extrapolated_chain(K, fi.target, max_bond, ctx.cfg.plan_forecast, fi);

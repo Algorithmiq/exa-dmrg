@@ -59,8 +59,8 @@ std::vector<BondFit> forecast_sweep(const SweepForecastIn& in, bool fwd);
 // conservative; 2: scaled from the warm-up's blocks where it built them, conservative elsewhere).
 void extrapolated_chain(int K, SZ target, int max_bond, int mode, SweepForecastIn& in);
 
-// "[mem-plan]" lines: a header with the room, one line per bond that needs a mode beyond the
-// resident one or does not fit (every bond with `all`), and a summary.
+// "[mem-plan]" lines: a header with the room, one line per bond (with `all`; else only the bonds
+// that fit in no mode, and those only on the sweeps' own shapes), and a summary.
 std::string forecast_table(const std::vector<BondFit>& rows, const SweepForecastIn& in, bool all);
 
 // Forecasts the next sweep (both directions before the first sweep), prints the [mem-plan] lines on

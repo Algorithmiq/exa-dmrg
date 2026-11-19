@@ -312,7 +312,7 @@ std::string forecast_table(const std::vector<BondFit>& rows, const SweepForecast
         moved += r.mode != BondMode::Resident ? 1 : 0;
         misfit += r.fits ? 0 : 1;
         peak = std::max(peak, r.device);
-        if (!all && r.fits && r.mode == BondMode::Resident)
+        if (!all && (r.fits || in.extrapolated))
             continue;
         std::snprintf(buf,
                       sizeof buf,
