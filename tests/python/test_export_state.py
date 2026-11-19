@@ -4,10 +4,11 @@
 plus `Mps.from_engine()` reproduce the retained state. What is left over is the pyscf layer, and
 it fails in ways that layer cannot see:
 
-  * The stamp. A reordered run's sites describe permuted orbitals, and `_stamp` is the only
-    record of which. Nothing in the tensors disagrees when it is missing -- the shapes, the
-    energy and the quantum numbers are all identical -- so a dropped stamp surfaces as an MPS
-    that cannot say what it describes, months later.
+  * The stamp. A reordered run's sites describe permuted orbitals, and the order the engine
+    records with its export (plus `_stamp`'s label) is the only record of which. Nothing in the
+    tensors disagrees when it is missing -- the shapes, the energy and the quantum numbers are
+    all identical -- so a dropped stamp surfaces as an MPS that cannot say what it describes,
+    months later.
   * The delegation. `DMRGSCF`/`DMRGCASCI` return a pyscf object, not ours, and the export is
     attached in `_install`. A CAS object built any other way simply would not have it.
   * The round trip back in. The exported state is what `ci_guess` takes, so the two halves of
@@ -25,14 +26,14 @@ import numpy as np
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _common import HAVE_CUDA, HAVE_QOPS
+from _common import HAVE_COMPOP, HAVE_CUDA
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "python"))
-from gpu_dmrg.mps_state import ENGINE, ENGINE_ENV, Mps
+from gpu_dmrg.state.mps import ENGINE, ENGINE_ENV, Mps
 
 pytestmark = pytest.mark.skipif(
-    not (HAVE_CUDA and HAVE_QOPS),
-    reason="needs a CUDA device and an importable _dmrg_qops (GPU-only engine; the CPU path is "
+    not (HAVE_CUDA and HAVE_COMPOP),
+    reason="needs a CUDA device and an importable _compop (GPU-only engine; the CPU path is "
     "not a valid stand-in — its energies differ)",
 )
 
@@ -47,7 +48,7 @@ def cell():
     mol = gto.M(atom="O 0 0 0; H 0 -0.757 0.587; H 0 0.757 0.587", basis="sto-3g", verbose=0)
     mf = scf.RHF(mol).run()
     norb = mf.mo_coeff.shape[1]
-    # issue #6: a threaded integral transform is not bit-reproducible, and the energy below is
+    # A threaded integral transform is not bit-reproducible, and the energy below is
     # built from these same arrays.
     with lib.with_omp_threads(1):
         h1e = np.ascontiguousarray(mf.mo_coeff.T @ mf.get_hcore() @ mf.mo_coeff)
@@ -157,6 +158,11 @@ def test_a_reordered_run_stamps_the_order_it_ran_in(cell):
         assert mps.order == [int(i) for i in sol._order]
         assert mps.meta["reorder"] == "fiedler"
         assert sorted(mps.order) == list(range(mps.norb)), "the stamp is not a permutation"
+        # The engine's own export carries it, so a bare Mps.from_engine(session) keeps it too.
+        state = sol._session().export_state()
+        assert state["order"] == mps.order
+        assert state["reorder"] == "fiedler"
+        assert Mps.from_engine(state).order == mps.order
     finally:
         sol.cleanup()
 

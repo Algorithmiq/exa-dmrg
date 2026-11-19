@@ -1,19 +1,19 @@
 # Validation — PySCF `fcisolver` interface (`gpu_dmrg_scf`)
 
 A pure-Python DMRGCI/DMRGSCF interface letting stock `mcscf.CASCI` / `CASSCF` / `UCASCI` /
-`UCASSCF` drive the `qops` GPU DMRG engine, as [pyscf/dmrgscf](https://github.com/pyscf/dmrgscf)
+`UCASSCF` drive the `compop` GPU DMRG engine, as [pyscf/dmrgscf](https://github.com/pyscf/dmrgscf)
 does for Block/StackBlock.
 
-- `python/gpu_dmrg/scf.py` — `DMRGCI` solver class + `DMRGSCF` / `DMRGCASCI` shortcuts
-- `python/gpu_dmrg/{utils,ci_to_mps,ci_guess,analysis}.py` — everything that is not the
-  fcisolver contract (see `python/README.md` §2 for the split)
+- `python/gpu_dmrg/pyscf/` — `DMRGCI` solver class + `DMRGSCF` / `DMRGCASCI` shortcuts
+- the rest of `python/gpu_dmrg/` (`launch`, `reorder`, `state`, `analysis`, ...) — everything
+  that is not the fcisolver contract (see `python/README.md` §2 for the split)
 - `python/gpu_dmrg_scf.py` — shim for the pre-package import name
 - `examples/python/dmrgscf_h8.py` (108 lines) — upstream dmrgscf self-test, adapted
 
-Backend is **in-process**: it imports `_dmrg_qops` lazily and keeps the session (and its MPS)
+Backend is **in-process**: it imports `_compop` lazily and keeps the session (and its MPS)
 alive, so the RDMs and ⟨S²⟩ PySCF asks for afterwards are measured against the state that
 produced the energy. `gpu=True` is passed explicitly to `q.Dmrg(...)` rather than left to
-`DMRG_QOPS_GPU` (which session code paths ignore); no CPU-DMRG fallback.
+`COMPOP_GPU` (which session code paths ignore); no CPU-DMRG fallback.
 
 ## Environment
 
@@ -53,20 +53,20 @@ external solver than `mc1step`.
 
 Asserts §1 structurally, so a refactor cannot silently break the duck typing. Now a committed
 gate — [tests/python/test_contract.py](../tests/python/test_contract.py), 38 tests, ctest
-`pyscf_contract` — and it needs **no GPU and no built extension** (`_dmrg_qops` is imported
+`pyscf_contract` — and it needs **no GPU and no built extension** (`_compop` is imported
 lazily inside `_solve`, after every guard below), so it runs in ~0.6 s and cannot be masked by
-a build failure. Verified: with `CUDA_VISIBLE_DEVICES=""` all 38 pass and `_dmrg_qops` is never
+a build failure. Verified: with `CUDA_VISIBLE_DEVICES=""` all 38 pass and `_compop` is never
 imported.
 
 | check | result |
 |---|---|
 | 8 required members callable — `kernel`, `approx_kernel`, `make_rdm12`, `make_rdm12s`, `make_rdm1`, `make_rdm1s`, `spin_square`, `dump_flags` | OK |
 | 11 forbidden members **absent** — `absorb_h1e`, `contract_2e`, `pspace_size`, `transform_ci_for_orbital_rotation`, `large_ci`, `states_large_ci`, `states_transform_ci_for_orbital_rotation`, `trans_rdm1`, `trans_rdm12`, `make_rdm123`, `nevpt_intermediate` | OK |
-| 8 attributes exist **and predate the `_keys` freeze** — `mol`, `orbsym`, `nroots`, `converged`, `spin`, `conv_tol`, `max_cycle`, `lindep` | OK |
+| 9 attributes exist **and predate the `_keys` freeze** — `mol`, `orbsym`, `nroots`, `weights`, `converged`, `spin`, `conv_tol`, `max_cycle`, `lindep` | OK |
 | both `approx_kernel` call shapes bind (with and without `ecore`/`tol`/`max_memory`) | OK |
 | `kernel` binds `verbose=<Logger>`, `max_memory=`, `ecore=` | OK |
 | `lib.StreamObject.check_sanity()` silent after PySCF writes `orbsym`/`mol` | OK |
-| `nroots > 1` raises `NotImplementedError` — from both entry points, **before** the engine import | OK |
+| `nroots > 1` passes every guard, as the attribute and as the `nroots` keyword, from both entry points | OK |
 | RDM access with no retained MPS raises a clear `RuntimeError` (all five accessors) | OK |
 | `want_s2 = False` raises `NotImplementedError`, which is the documented opt-out PySCF catches | OK |
 | restricted ERI unpacked via `restore(1)`; unrestricted blocks passed through untouched; packed blocks on the UHF path rejected; wrong block counts rejected | OK |
@@ -74,7 +74,7 @@ imported.
 | `_unpack_nelec` for tuple, int, and int with `2Sz < 0` (β-rich) | OK |
 | `gpu` is `True` by default **and** reaches the binding explicitly (never left to the environment) | OK |
 | `_engine_kwargs()` drops unset gates rather than passing `None` over the engine's defaults | OK |
-| `gpu_device = None` resolves to −1 with no launcher, to the MPI local rank under one; explicit wins | OK |
+| `gpu_device = None` resolves to −1 with one rank and to the engine's choice (`"auto"`, one card per rank on each node) above one; explicit wins | OK |
 | `DMRGSCF`/`DMRGCASCI` dispatch RHF → `CASSCF`/`CASCI` and UHF → `UCASSCF`/`UCASCI`, install the solver, forward `solver_kwargs` | OK |
 | `DMRGCASCI` on a class with no `chkfile` attribute does not raise; `DMRGSCF` moves off the SCF's temp chkfile | OK |
 | `gpu_dmrg_scf.spin_square` matches `mcscf.spin_square`'s keyword signature and restores `ab_ovlp` even when the measurement raises | OK |
@@ -222,7 +222,7 @@ Two supporting facts, both measured:
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DUSE_CUDA=ON -DDMRG_CUDA_ARCH=86 \
       -DCMAKE_CXX_COMPILER=/usr/bin/g++-12 -DCMAKE_CUDA_HOST_COMPILER=/usr/bin/g++-12 \
       -DPython_EXECUTABLE=$PWD/.venv/bin/python
-cmake --build build --target _dmrg_qops -j8
+cmake --build build --target _compop -j8
 
 # the contract gate: needs neither the build above nor a GPU (~0.6 s)
 OMP_NUM_THREADS=4 python -m pytest -q tests/python/test_contract.py
@@ -233,10 +233,10 @@ ctest --test-dir build -R "pyscf_contract|pyscf_dmrgci" --output-on-failure
 
 # the H8 example (writes out-dmrgci / out-casscf into the cwd; both now gitignored)
 mkdir -p /tmp/dmrgscf-h8 && cd /tmp/dmrgscf-h8
-OMP_NUM_THREADS=4 QOPS_MODULEPATH=<repo>/build python -u <repo>/examples/python/dmrgscf_h8.py
+OMP_NUM_THREADS=4 COMPOP_MODULEPATH=<repo>/build python -u <repo>/examples/python/dmrgscf_h8.py
 
 # the module's own built-in demo (H6 CAS(6,6) vs pyscf CASCI + CASSCF)
-OMP_NUM_THREADS=4 QOPS_MODULEPATH=$PWD/build PYTHONPATH=$PWD/python python -u -m gpu_dmrg.scf
+OMP_NUM_THREADS=4 COMPOP_MODULEPATH=$PWD/build PYTHONPATH=$PWD/python python -u -m gpu_dmrg.pyscf.shortcuts
 ```
 
 ## 8. Scope — deliberately not in this change
@@ -245,8 +245,9 @@ All by design:
 
 | dmrgscf feature | status | why |
 |---|---|---|
-| `nroots > 1`, `weights`, state-average, state-specific | raises | single-root engine |
-| point-group symmetry (`orbsym`, `wfnsym`, `irrep`) | ignored, warned | no irrep gate in qops |
+| `nroots > 1`, `weights`, state-average | supported | up to 10 roots of one sector, state-averaged (`tests/python/test_state_average.py`) |
+| state-specific | not state-specific | `state_specific_` runs `state + 1` roots state-averaged and keeps root `state` |
+| point-group symmetry (`orbsym`, `wfnsym`, `irrep`) | ignored, warned | no irrep gate in compop |
 | 3-/4-RDMs, `trans_rdm12`, NEVPT2 | unsupported | not in the engine; omitting `nevpt_intermediate` is what makes `mrpt.NEVPT(mc)` unavailable |
 | in-process MPS restart | supported, opt-in | `DMRGCI.mps_restart`; reuses the retained chain across CASSCF macroiterations |
 | dmrgscf's `fullrestart` | not implemented | it restarts from block2's MPS files; no portable on-disk format in C++ |
@@ -272,6 +273,6 @@ existed only because the npz protocol kills the MPS with the child process, whic
 backend does not.
 
 **Follow-up work this change does not include:** the `subprocess` backend, and the GPU
-coverage gap for `test_qops_{project,measure,rdm,conv}` — which construct
-`QopsSession` with a hardcoded `QopsOptions{}` (`gpu=false`) and so still have no GPU gate on the
+coverage gap for `test_compop_{project,measure,rdm,conv}` — which construct
+`Session` with a hardcoded `RunOptions{}` (`gpu=false`) and so still have no GPU gate on the
 very surface this interface drives.

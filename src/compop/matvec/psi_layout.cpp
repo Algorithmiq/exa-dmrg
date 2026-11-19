@@ -1,0 +1,162 @@
+#include "compop/matvec/psi_layout.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <limits>
+#include <stdexcept>
+#include <string>
+#include <unordered_map>
+
+#include "compop/core/blockvec.hpp"
+#include "compop/core/coupled.hpp"
+#include "compop/heff/matvec_su2.hpp"
+#include "compop/matvec/comp_internal.hpp"
+#include "compop/solver/linear_operator.hpp"
+
+namespace compop {
+
+namespace {
+std::uint64_t block_key(int r0, int c0) {
+    return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(r0)) << 32) | static_cast<std::uint32_t>(c0);
+}
+} // namespace
+
+std::vector<double> PsiLayout::pack(const DotBlockVec& v) const {
+    // (r0, c0) → block of v per dot pair: one pass over v, not a search per layout block
+    std::array<std::unordered_map<std::uint64_t, const DenseMatrix*>, 16> in;
+    for (std::size_t cc = 0; cc < v.blk.size(); ++cc)
+        for (const BlockVec::Blk& b : v.blk[cc].blocks)
+            in[cc].emplace(block_key(b.r0, b.c0), &b.m);
+    std::vector<double> P(static_cast<std::size_t>(total), 0.0);
+    for (const Blk& b : blk) {
+        const auto& m = in[static_cast<std::size_t>(b.cc)];
+        const auto it = m.find(block_key(b.r0, b.c0));
+        if (it != m.end())
+            std::copy(it->second->data().begin(), it->second->data().end(), P.begin() + b.off);
+    }
+    return P;
+}
+
+DotBlockVec PsiLayout::unpack(const std::vector<double>& packed) const {
+    DotBlockVec v;
+    for (const Blk& b : blk) {
+        DenseMatrix m(b.rows, b.cols, 0.0);
+        std::copy(packed.begin() + b.off, packed.begin() + b.off + b.rows * b.cols, m.data().begin());
+        v.blk[static_cast<std::size_t>(b.cc)].blocks.push_back({b.r0, b.c0, std::move(m)});
+    }
+    return v;
+}
+
+std::size_t PsiLayout::wide_pos(int b, int a, int i, int r, int c) const {
+    const Blk& k = blk[static_cast<std::size_t>(b)];
+    const std::size_t na = static_cast<std::size_t>(a);
+    const std::size_t row = static_cast<std::size_t>(r) * na + static_cast<std::size_t>(i);
+    return na * static_cast<std::size_t>(k.off) + row * static_cast<std::size_t>(k.cols) + static_cast<std::size_t>(c);
+}
+
+namespace {
+
+// Calls f(first wide position, first source position, count) for every run of entries that is
+// contiguous on both sides: a row of a block in one column, cut at the slice boundaries of l.
+template <class F>
+void wide_runs(const PsiLayout& L, const BlockLayout& l, F&& f) {
+    const std::size_t na = static_cast<std::size_t>(l.a);
+    for (const PsiLayout::Blk& b : L.blk) {
+        const std::size_t w = static_cast<std::size_t>(b.cols);
+        for (int r = 0; r < b.rows; ++r)
+            for (int i = 0; i < l.a; ++i) {
+                std::size_t wpos = na * static_cast<std::size_t>(b.off) + (static_cast<std::size_t>(r) * na + i) * w;
+                std::size_t j = static_cast<std::size_t>(b.off) + static_cast<std::size_t>(r) * w;
+                std::size_t left = w;
+                while (left > 0) {
+                    const std::size_t run = std::min(left, l.slice - j % l.slice);
+                    f(wpos, l.pos(i, j), run);
+                    wpos += run;
+                    j += run;
+                    left -= run;
+                }
+            }
+    }
+}
+
+} // namespace
+
+void PsiLayout::gather_wide(const double* X, const BlockLayout& l, double* wide) const {
+    wide_runs(*this, l, [&](std::size_t w, std::size_t x, std::size_t n) { std::copy(X + x, X + x + n, wide + w); });
+}
+
+void PsiLayout::scatter_wide(const double* wide, const BlockLayout& l, double* Y) const {
+    wide_runs(*this, l, [&](std::size_t w, std::size_t y, std::size_t n) { std::copy(wide + w, wide + w + n, Y + y); });
+}
+
+void PsiLayout::pack_cols(const double* cols, int a, double* wide) const {
+    const std::size_t n = static_cast<std::size_t>(total), na = static_cast<std::size_t>(a);
+    for (const Blk& b : blk) {
+        const std::size_t w = static_cast<std::size_t>(b.cols);
+        double* out = wide + na * static_cast<std::size_t>(b.off);
+        for (int r = 0; r < b.rows; ++r)
+            for (std::size_t i = 0; i < na; ++i, out += w) {
+                const double* in = cols + i * n + static_cast<std::size_t>(b.off) + static_cast<std::size_t>(r) * w;
+                std::copy(in, in + w, out);
+            }
+    }
+}
+
+void PsiLayout::unpack_cols(const double* wide, int a, double* cols) const {
+    const std::size_t n = static_cast<std::size_t>(total), na = static_cast<std::size_t>(a);
+    for (const Blk& b : blk) {
+        const std::size_t w = static_cast<std::size_t>(b.cols);
+        const double* in = wide + na * static_cast<std::size_t>(b.off);
+        for (int r = 0; r < b.rows; ++r)
+            for (std::size_t i = 0; i < na; ++i, in += w)
+                std::copy(in, in + w, cols + i * n + static_cast<std::size_t>(b.off) + static_cast<std::size_t>(r) * w);
+    }
+}
+
+PsiLayout psi_layout_u1(const SZ& target, const std::vector<SecRange>& Ls, const std::vector<SecRange>& Rs) {
+    PsiLayout L;
+    long long off = 0;
+    for_each_canonical_block(target, Ls, Rs, [&](int cc, int li, int rj) {
+        const SecRange& l = Ls[static_cast<std::size_t>(li)];
+        const SecRange& r = Rs[static_cast<std::size_t>(rj)];
+        L.blk.push_back({cc, li, rj, l.start, r.start, l.len, r.len, static_cast<int>(off)});
+        off += static_cast<long long>(l.len) * r.len;
+    });
+    // A wrap would corrupt every block offset silently, so it aborts instead: the bond's
+    // variational space needs 64-bit offsets throughout the plan and the packing kernels.
+    if (off > static_cast<long long>(std::numeric_limits<int>::max()))
+        throw std::runtime_error(
+            "comp plan: the packed psi/sigma vector needs " + std::to_string(off)
+            + " doubles, past the 32-bit offset limit of " + std::to_string(std::numeric_limits<int>::max())
+            + " — the plan descriptors and pack/unpack kernels require 64-bit offsets for this bond");
+    L.total = static_cast<int>(off);
+    return L;
+}
+
+PsiLayout psi_layout_su2(const SU2Heff& h) {
+    // canonical_psi_su2's order: per dot pair, the (L entry, R entry) pairs in the target
+    std::array<std::vector<std::array<int, 2>>, 16> per_cc;
+    for (int a = 0; a < static_cast<int>(h.cbL.e.size()); ++a)
+        for (int b = 0; b < static_cast<int>(h.cbR.e.size()); ++b) {
+            const CoupledEntry& ea = h.cbL.e[static_cast<std::size_t>(a)];
+            const CoupledEntry& eb = h.cbR.e[static_cast<std::size_t>(b)];
+            if (in_target_su2(ea, eb, h.target))
+                per_cc[static_cast<std::size_t>(dot_pair(ea.dot, eb.dot))].push_back({a, b});
+        }
+    PsiLayout L;
+    long long off = 0;
+    for (int cc = 0; cc < 16; ++cc)
+        for (const auto& [a, b] : per_cc[static_cast<std::size_t>(cc)]) {
+            const CoupledEntry& ea = h.cbL.e[static_cast<std::size_t>(a)];
+            const CoupledEntry& eb = h.cbR.e[static_cast<std::size_t>(b)];
+            L.blk.push_back({cc, a, b, ea.start, eb.start, ea.len, eb.len, static_cast<int>(off)});
+            off += static_cast<long long>(ea.len) * eb.len;
+        }
+    if (off > static_cast<long long>(std::numeric_limits<int>::max()))
+        throw std::runtime_error("su2 plan: the packed wavefunction exceeds the 32-bit offsets of the plan");
+    L.total = static_cast<int>(off);
+    return L;
+}
+
+} // namespace compop

@@ -16,10 +16,10 @@ $D$ that does, the per-rank peak is $R + D/n_p$, so the bound asks for half the 
 
     worst < (0.5 + 0.5/np) * solo
 
-That is 0.75 at two ranks, which is what this gate required when it was two-rank only, and
-0.5625 at eight. A clean $1/n_p$ would fail on $R$ alone; a fixed 0.75 would pass an eight-rank
-run that distributed no more than two ranks already did. $R$ and $D$ are solved from the two
-arms and reported, never asserted: two points are a fit, not a measurement.
+That is 0.75 at two ranks and 0.5625 at eight. A clean $1/n_p$ would fail on $R$ alone; a fixed
+0.75 would pass an eight-rank run that distributed no more than two ranks already did. $R$ and
+$D$ are solved from the two arms and reported, never asserted: two points are a fit, not a
+measurement.
 
 Catches ranks that all touched a device and then did nothing on it, two ranks sharing a card,
 and a working set that stops distributing as ranks are added. Device distinctness is checked per
@@ -31,7 +31,7 @@ can be slower, and gating a speedup would encode a property of the machine. Warm
 (warmup_bond), never cold: a cold start lands on a different fixed point.
 
 Not pytest and no `test_` prefix: the `pyscf_dmrgci` gate globs this directory and must not
-collect a file that needs a launcher. The filename says 2 for history.
+collect a file that needs a launcher. The filename names the two-rank launch; any np >= 2 runs.
 """
 
 from __future__ import annotations
@@ -43,10 +43,10 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "python"))
 
 from _common import (
-    cuda_device_count,
+    compop_importable,
+    device_bus,
     node_gather,
-    node_rank_count,
-    qops_importable,
+    one_card_per_rank,
 )
 from mpi4py import MPI
 
@@ -91,20 +91,16 @@ def main():
         return 0
 
     # Unanimous skip: one rank skipping while another proceeds into a collective is a hang.
-    #
-    # Against nlocal, not SIZE: `ndev` counts the cards on this node, so on 2 nodes x 2 GPUs
-    # `ndev >= SIZE` reads 2 >= 4 and the gate would skip the multi-node layout entirely.
-    ndev = cuda_device_count()
-    nlocal = node_rank_count(COMM)
-    ready = 1 if (ndev >= nlocal and qops_importable()) else 0
+    # Judged per node: device ordinals and card counts are node-local.
+    ready = 1 if (compop_importable() and one_card_per_rank(COMM)) else 0
     if COMM.allreduce(ready, op=MPI.MIN) == 0:
         say(
-            "SKIP: needs >= %d CUDA devices (one per rank on this node) and an importable "
-            "_dmrg_qops on every rank (this rank sees %d for %d local rank(s))." % (nlocal, ndev, nlocal)
+            "SKIP: needs a card of its own for every rank on each node (all cards visible, or "
+            "each rank masked to a different one) and an importable _compop on every rank."
         )
         return 0
 
-    import _dmrg_qops as q
+    import _compop as q
     from gpu_dmrg_scf import DMRGCASCI, DMRGCI
     from pyscf import gto, mcscf, scf
 
@@ -127,13 +123,13 @@ def main():
     pool_par = float(q.gpu_pool_peak_mib())
 
     devs = COMM.allgather(dev)
-    # Distinct within the node: ordinals are node-local, so a correct 2x2 layout is
-    # [0, 1, 0, 1] globally and only the per-node view can judge it.
-    devs_node = node_gather(COMM, dev)
+    # Distinct cards within the node, by PCI bus id: ordinals are node-local, and ranks masked
+    # to one card each all resolve ordinal 0.
+    buses_node = node_gather(COMM, device_bus(dev))
     check(
-        len(set(devs_node)) == len(devs_node),
-        "the ranks resolve distinct devices per node",
-        "this node: %s   all ranks: %s" % (devs_node, devs),
+        len(set(buses_node)) == len(buses_node),
+        "the ranks run on distinct cards per node",
+        "this node: %s   devices of all ranks: %s" % (buses_node, devs),
     )
     check(all(d >= 0 for d in devs), "no rank fell through to -1 (which puts every rank on card 0)")
 

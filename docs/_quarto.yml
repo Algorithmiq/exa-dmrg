@@ -45,6 +45,7 @@ website:
             - theory/12-profiling.qmd
             - theory/13-measurements.qmd
             - theory/14-starting-guesses.qmd
+            - theory/15-excited-states.qmd
     - id: pyscf
       title: "PySCF interface"
       contents:

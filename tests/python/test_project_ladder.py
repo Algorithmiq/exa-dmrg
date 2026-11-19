@@ -1,21 +1,21 @@
-"""`_dmrg_qops.Dmrg.project()` — re-optimizing a retained MPS at a different bond dimension.
+"""`_compop.Dmrg.project()` — re-optimizing a retained MPS at a different bond dimension.
 
 This is the bond-dimension extrapolation ladder: `project()` resumes from the retained state
 with **no warm-up** — the first sweep's decimation performs the projection and the rest
 re-optimize — so a ladder costs one warm-up total rather than one per rung.
 
 WHY THIS IS TESTED ON THE SESSION AND NOT THROUGH `DMRGCI`. A `DMRGCI.project()` passthrough
-was added and removed the same day. It cannot be made safe: the solver has no reference to
-the `mcscf.CASCI` that owns it, so after `mc.fcisolver.project(64)` the driver silently
-desynchronizes — `mc.e_tot` and `mc.ci` keep the pre-projection values while `make_rdm*`
-returns the projected state, because the engine's measurement cache follows the MPS.
-Measured on N2/cc-pVDZ CAS(8,8), 16 → 64: `mc.e_tot` ends **35.5 mHa** away from the state
-its own RDMs describe, and `mc.cas_natorb()` consumes that mixture without complaint.
+cannot be made safe: the solver has no reference to the `mcscf.CASCI` that owns it, so after
+`mc.fcisolver.project(64)` the driver silently desynchronizes — `mc.e_tot` and `mc.ci` keep
+the pre-projection values while `make_rdm*` returns the projected state, because the engine's
+measurement cache follows the MPS. On N2/cc-pVDZ CAS(8,8), 16 → 64, that leaves `mc.e_tot`
+**35.5 mHa** away from the state its own RDMs describe, and `mc.cas_natorb()` consumes that
+mixture without complaint.
 
 Driving the session directly is also the *correct* way to run a ladder for a second reason:
 `mc.get_h1eff()` is not byte-reproducible for a fixed `mf`, so re-deriving the integrals per
 rung would put every rung on a slightly different Hamiltonian. Compute them once, hand them
-to one session, and project — which is what `examples/qops/convergence_ladder.py` does.
+to one session, and project — which is what `examples/compop/convergence_ladder.py` does.
 
 WHAT THIS FILE IS CAREFUL ABOUT. A projected ladder is cheaper than independent runs, and
 the temptation is to treat it as equivalent. It is not, in either direction:
@@ -39,7 +39,7 @@ from _common import requires_engine
 from pyscf import ao2mo, fci, gto, lib, mcscf, scf
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "python"))
-from gpu_dmrg_scf import _import_qops
+from gpu_dmrg_scf import _import_compop
 
 
 def _hamiltonian(atom, basis, ncas, nelecas):
@@ -47,24 +47,21 @@ def _hamiltonian(atom, basis, ncas, nelecas):
     takes. Computed once: `mc.get_h1eff()` is not byte-reproducible, and a ladder must stay
     on one Hamiltonian or the rungs are not comparable.
 
-    Single-threaded for the same reason `test_truncated_convergence.py:54` is. Computing it
-    once fixes the Hamiltonian *within* a run but not *between* runs — issue #6 measured
-    19/20 repeat calls differing at `OMP_NUM_THREADS=4` against 0/20 at 1 — and this file's
-    cells are chosen precisely because they sit near a basin boundary, so that last-bit
-    variation decides the answer rather than perturbing it.
+    Single-threaded for the same reason as `_hamiltonian` in `test_truncated_convergence.py`.
+    Computing it once fixes the Hamiltonian *within* a run but not *between* runs: under
+    threaded BLAS repeat calls differ in the last bits, and this file's cells are chosen
+    precisely because they sit near a basin boundary, so that last-bit variation decides the
+    answer rather than perturbing it.
 
-    Left threaded, `test_projection_and_cold_runs_can_disagree` was measured failing 1 run in
-    5 in isolation and 1 in 2 full-suite runs: the projected ladder landed in a TRIPLET
-    (<S^2> = 2.0) instead of reaching the exact singlet, so `e_ramp` missed `exact` and line
-    265 fired. Pinned, 6/6 clean, and the wall time stops varying (~49.5s +/- 0.4 against
-    35-56s), which is the same fact seen from the side: a fixed Hamiltonian means a fixed
-    sweep count.
+    Left threaded, the projected ladder in `test_projection_and_cold_runs_can_disagree` can
+    land in a TRIPLET (<S^2> = 2.0) instead of reaching the exact singlet. Pinned, the
+    Hamiltonian is fixed between runs, and so is the sweep count.
 
-    This is the right fix rather than a conditional skip, because unlike the trap cells in
+    Pinned rather than conditionally skipped, because unlike the trap cells in
     `test_convergence_analysis.py` the trap is not what is under test here — the SEPARATION
     between a cold run and a projected one is, and that separation is real and reproducible
-    once the Hamiltonian stops moving. The systems are small (STO-3G, one CASCI
-    transformation), so the pin costs nothing; the DMRG runs are unaffected.
+    on a fixed Hamiltonian. The systems are small (STO-3G, one CASCI transformation), so the
+    pin costs nothing; the DMRG runs are unaffected.
     """
     with lib.with_omp_threads(1):
         mol = gto.M(atom=atom, basis=basis, verbose=0)
@@ -84,7 +81,7 @@ def _hamiltonian(atom, basis, ncas, nelecas):
 
 
 def _session(ham):
-    q = _import_qops()
+    q = _import_compop()
     na, nb = ham["nelecas"]
     return q.Dmrg(ham["h1e"], ham["eri"], ham["ecore"], na + nb, na - nb, gpu=True)
 
@@ -204,7 +201,7 @@ class ProjectionPlumbing(unittest.TestCase):
         would silently belong to the pre-projection state — and the energy-reconstruction
         invariant is what detects that, because it ties the RDMs to the reported energy.
 
-        This is also the exact mechanism that made a `DMRGCI.project()` passthrough unsafe:
+        This is also the exact mechanism that makes a `DMRGCI.project()` passthrough unsafe:
         the RDMs move with the projection while a driver's `e_tot` does not.
         """
         drv, e_low, _ = self.base()

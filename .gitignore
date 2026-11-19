@@ -35,7 +35,7 @@ out-casscf
 
 # DMRG / OOC scratch (renormalized operators, temporary dumps, pager pages, Block2 output)
 scratch/
-qops_ooc_*/
+compop_ooc_*/
 nodex/
 
 # Built Singularity/Apptainer image (multi-GB) — never commit
@@ -46,7 +46,7 @@ nodex/
 /*.fcidump
 /FCIDUMP
 
-# Note: FCIDUMP test fixtures under tests/data/ are intentionally tracked; paper.pdf is tracked.
+# Note: FCIDUMP test fixtures under tests/data/ are intentionally tracked.
 
 # Quarto site build (docs/ renders in CI; see .github/workflows/docs.yml)
 docs/_site/

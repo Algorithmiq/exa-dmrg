@@ -8,7 +8,7 @@ available as the exact reference. The example does three things:
   3. runs DMRGCI with the guess computed internally ('cisd') and with the same determinants
      written to a file and handed back — the route an external selected-CI code would take.
 
-    OMP_NUM_THREADS=1 QOPS_MODULEPATH=<repo>/build \\
+    OMP_NUM_THREADS=1 COMPOP_MODULEPATH=<repo>/build \\
         python -u <repo>/examples/python/ci_guess_cisd.py
 
 What you should get: the MPS energy equals E(CISD) to ~1e-13, and at max_bond = 16 the trial
@@ -25,9 +25,9 @@ import numpy
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, os.pardir, "python"))
 
-from gpu_dmrg import ci_to_mps
-from gpu_dmrg.mps_state import Mps
-from gpu_dmrg.utils import _import_qops
+from gpu_dmrg._engine import _import_compop
+from gpu_dmrg.state import Mps
+from gpu_dmrg.state import ci as ci_to_mps
 from gpu_dmrg_scf import DMRGCI
 from pyscf import ao2mo, ci, fci, gto, lib, scf
 from pyscf.fci import direct_spin1
@@ -75,8 +75,8 @@ for Dmax in (16, 8, 4):
 
 
 # ---- 2. the engine: trial_mps against a cold start
-q = _import_qops()
-iso = Mps.from_ci(dets, norb, Dmax=M).isometries()  # the binding takes the triples, not the object
+q = _import_compop()
+iso = Mps.from_ci(dets, norb, Dmax=M).isometries()  # the binding takes the chain dict, not the object
 
 
 def engine(trial, n_sweeps, e_conv=0.0):

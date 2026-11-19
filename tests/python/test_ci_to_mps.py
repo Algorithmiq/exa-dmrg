@@ -6,9 +6,8 @@ the risk, and neither one crashes when it breaks:
 
   * RIGHT-canonicality. `CenvBc[k]` is a truncation matrix; if its columns are not orthonormal the
     trial warm-up renormalizes the operators against a non-orthonormal basis and returns a wrong
-    energy, quietly. A left-canonical chain -- which is what a left-to-right SVD sweep produces,
-    and what this function used to return -- has exactly this failure mode, and its tensors have
-    plausible shapes throughout.
+    energy, quietly. A left-canonical chain -- which is what a left-to-right SVD sweep produces --
+    has exactly this failure mode, and its tensors have plausible shapes throughout.
   * The LAYOUT. The env row index is `c*blockDim + r`. Getting the two indices the wrong way round
     is a permutation of a square-ish matrix: still an isometry, still the right shape, still
     silently wrong.
@@ -31,9 +30,9 @@ import itertools
 
 import numpy as np
 import pytest
-from gpu_dmrg import ci_to_mps
-from gpu_dmrg.ci_to_mps import QLOC, dets_to_mps, mps_amplitude, mps_canonical_error, mps_env_isometries
-from gpu_dmrg.utils import invert_order, reorder_integrals
+from gpu_dmrg.reorder import invert_order, reorder_integrals
+from gpu_dmrg.state import ci as ci_to_mps
+from gpu_dmrg.state.ci import QLOC, dets_to_mps, mps_amplitude, mps_canonical_error, mps_env_isometries
 
 
 def sector_dets(ncas, na, nb, seed=0, drop=None):
@@ -81,8 +80,8 @@ def test_reconstructs_the_ci_vector(ncas, na, nb):
 @pytest.mark.parametrize("ncas,na,nb", CASES)
 def test_is_right_canonical_not_left(ncas, na, nb):
     """The property the engine actually consumes, plus the negative control: a chain that is
-    right-canonical is NOT simultaneously left-canonical, so a regression that silently restores
-    the old sweep direction fails here rather than passing both ways."""
+    right-canonical is NOT simultaneously left-canonical, so a chain built by a left-to-right
+    sweep fails here rather than passing both ways."""
     dets, vals = sector_dets(ncas, na, nb, seed=1)
     tensors, _, _ = dets_to_mps(dets, vals, ncas)
 
@@ -129,62 +128,56 @@ def test_single_site_bond_matches_engine_site_order():
 
 @pytest.mark.parametrize("ncas,na,nb", CASES)
 def test_env_isometry_layout(ncas, na, nb):
-    """C[n*Dr + r, l] == T[l, n, r], columns orthonormal, and the chain of dimensions closes."""
+    """The chain holds sites 1..K-2 as they are, right-canonical, and the chain of dimensions closes."""
     dets, vals = sector_dets(ncas, na, nb, seed=4)
     tensors, bond_qs, _ = dets_to_mps(dets, vals, ncas)
-    isos = mps_env_isometries(tensors, bond_qs)
+    iso = mps_env_isometries(tensors, bond_qs)
 
-    assert len(isos) == ncas - 2  # k = 1 .. K-2, the warm-up's loop range
-    for j, (C, block_qs, kept_qs) in enumerate(isos):
-        k = j + 1
-        Dl, _, Dr = tensors[k].shape
-        assert C.shape == (4 * Dr, Dl)
-        assert len(block_qs) == Dr and len(kept_qs) == Dl
-        for n in range(4):
-            for r in range(Dr):
-                np.testing.assert_allclose(C[n * Dr + r, :], tensors[k][:, n, r], atol=0, rtol=0)
-        np.testing.assert_allclose(C.T @ C, np.eye(Dl), atol=1e-11)
-
-    # blockDim of CenvBc[k] is keptDim of CenvBc[k+1] -- the self-consistency the trial-start path
-    # validates with a hard error.
-    for j in range(len(isos) - 1):
-        assert isos[j][0].shape[0] // 4 == isos[j + 1][0].shape[1]
+    assert iso["layout"] == "dense" and iso["gauge"] == "right"
+    held = [k for k, t in enumerate(iso["sites"]) if t is not None]
+    assert held == list(range(1, ncas - 1))  # k = 1 .. K-2, the warm-up's loop range
+    for k in held:
+        t = iso["sites"][k]
+        Dl, _, Dr = t.shape
+        assert len(iso["bonds"][k]) == Dl and len(iso["bonds"][k + 1]) == Dr
+        if k < ncas - 2 or [tuple(q) for q in bond_qs[ncas - 1]] == QLOC:
+            np.testing.assert_array_equal(t, tensors[k])
+        m = t.reshape(Dl, -1)
+        np.testing.assert_allclose(m @ m.T, np.eye(Dl), atol=1e-11)
+    assert iso["bonds"][ncas - 1] == QLOC and iso["bonds"][ncas] == [(0, 0)]
 
 
 def test_a_short_final_bond_is_padded_onto_the_init_block():
     """An (na, 0) sector can never doubly-occupy the last orbital, so the chain does not reach
     init_renorm_block's 4-state basis on its own. The missing states carry no weight, so they go
-    back as zero rows rather than the whole chain being refused.
+    back as zero entries rather than the whole chain being refused.
 
-    Checked against the unpadded matrix rather than by shape: the padding has to put each
-    surviving block state at ITS OWN index in QLOC, within its dot-index run. Getting that
-    wrong leaves a matrix of the right size whose rows name the wrong occupations, which is the
-    silent renormalization the old refusal existed to avoid.
+    Checked against the unpadded tensor rather than by shape: the padding has to put each
+    surviving right state at ITS OWN index in QLOC. Getting that wrong leaves a tensor of the
+    right size whose entries name the wrong occupations, and the engine renormalizes against them
+    without a word.
     """
     dets, vals = sector_dets(4, 2, 0, seed=5)
     tensors, bond_qs, _ = dets_to_mps(dets, vals, 4)
     short = [tuple(q) for q in bond_qs[3]]
     assert short != QLOC and set(short) < set(QLOC), "this cell no longer has a short last bond"
 
-    isos = mps_env_isometries(tensors, bond_qs)
-    C, block_qs, _ = isos[-1]
-    assert block_qs == QLOC
-    assert C.shape == (4 * len(QLOC), tensors[2].shape[0])
+    iso = mps_env_isometries(tensors, bond_qs)
+    t = iso["sites"][2]
+    assert iso["bonds"][3] == QLOC
+    assert t.shape == (tensors[2].shape[0], 4, len(QLOC))
 
-    # every surviving row, where the padding says it now lives; everything else exactly zero
-    Dl, _, Dr = tensors[2].shape
-    ref = np.transpose(tensors[2], (1, 2, 0)).reshape(4 * Dr, Dl)
+    # every surviving state, where the padding says it now lives; everything else exactly zero
     seen = set()
     for r, q in enumerate(short):
-        for n in range(4):
-            row = n * len(QLOC) + QLOC.index(q)
-            assert np.array_equal(C[row], ref[n * Dr + r]), f"row for (n={n}, {q}) moved wrongly"
-            seen.add(row)
-    for row in set(range(4 * len(QLOC))) - seen:
-        assert not C[row].any(), f"row {row} is a state the CI vector never populated"
+        assert np.array_equal(t[:, :, QLOC.index(q)], tensors[2][:, :, r]), f"state {q} moved wrongly"
+        seen.add(QLOC.index(q))
+    for r in set(range(len(QLOC))) - seen:
+        assert not t[:, :, r].any(), f"state {r} is one the CI vector never populated"
 
-    # the isometry is what the engine relies on, and zero rows must not have disturbed it
-    assert np.allclose(C.T @ C, np.eye(Dl), atol=1e-12)
+    # the isometry is what the engine relies on, and zero entries must not have disturbed it
+    m = t.reshape(t.shape[0], -1)
+    assert np.allclose(m @ m.T, np.eye(t.shape[0]), atol=1e-12)
 
 
 def test_env_isometries_still_refuse_a_last_bond_that_is_not_single_orbital():
@@ -401,8 +394,8 @@ def test_truncated_cisd_energy_tracks_the_discarded_weight():
 #
 # Every cell here is compared against that dense oracle, so every cell has to be one a laptop
 # and a CI runner can hold. N2/6-31g is exactly the case that is not: its 7.7 GB intermediate
-# is the number quoted above, and it was dropped for that. H2O/6-31g keeps a double-zeta basis
-# in the comparison at 13 MB.
+# is the number quoted above, so it is not among them. H2O/6-31g keeps a double-zeta basis in
+# the comparison at 13 MB.
 
 _CISD_CELLS = [
     ("H 0 0 0; H 0 0 0.74", "sto-3g", 0),
@@ -420,7 +413,7 @@ def _cisd_cell(atom, basis, spin):
     from pyscf import ci, gto, lib, scf
 
     mol = gto.M(atom=atom, basis=basis, spin=spin, verbose=0)
-    # Threaded BLAS makes the integral transform non-reproducible (issue #6). It does not
+    # Threaded BLAS makes the integral transform non-reproducible. It does not
     # matter for a bit-comparison of two routes through ONE set of amplitudes, but pinning it
     # keeps a failure here about the conversion rather than about the Hamiltonian.
     with lib.with_omp_threads(1):
@@ -617,9 +610,9 @@ def test_dets_to_mps_is_the_three_call_pipeline():
 
     got, disc = ci_to_mps.dets_to_isometries(dets, norb, Dmax=8)
     assert disc == disc_ref
-    assert len(got) == len(ref)
-    for (Ca, qa, ka), (Cb, qb, kb) in zip(ref, got):
-        assert np.array_equal(Ca, Cb) and qa == qb and ka == kb
+    assert got["bonds"] == ref["bonds"] and got["target"] == ref["target"]
+    for ta, tb in zip(ref["sites"], got["sites"]):
+        assert (ta is None and tb is None) or np.array_equal(ta, tb)
 
 
 # ------------------------------------------------------- the occupation encoding, and the cuts
@@ -655,8 +648,9 @@ def test_the_two_encodings_are_the_same_determinant_list():
 
     ca, _ = ci_to_mps.dets_to_isometries(dets, norb, Dmax=8, order=order)
     cb, _ = ci_to_mps.dets_to_isometries(occ, norb, Dmax=8, order=order)
-    for (Ca, qa, ka), (Cb, qb, kb) in zip(ca, cb):
-        assert np.array_equal(Ca, Cb) and qa == qb and ka == kb
+    assert ca["bonds"] == cb["bonds"] and ca["order"] == cb["order"] == [int(i) for i in order]
+    for ta, tb in zip(ca["sites"], cb["sites"]):
+        assert (ta is None and tb is None) or np.array_equal(ta, tb)
 
 
 def test_the_string_encoding_warns_past_its_width_and_occupations_do_not():
@@ -719,10 +713,9 @@ def test_dmax_is_a_hard_cap_even_with_degenerate_singular_values():
         _, bond_qs, _ = dets_to_mps(dets, vals, 8, Dmax=Dmax)
         assert max(len(b) for b in bond_qs) <= Dmax, f"Dmax={Dmax} overshot"
 
-    # The case that actually caught it: LiH/STO-3G CISD at Dmax = 8 came out at 9, and which of
-    # the two tied states won depended on 1e-16 differences between the internal active-space
-    # CISD and the molecular one -- so two sources of the same wavefunction produced chains of
-    # DIFFERENT SHAPE.
+    # A molecular case with the tie: in LiH/STO-3G CISD at Dmax = 8, which of two tied states
+    # wins depends on 1e-16 differences between the internal active-space CISD and the molecular
+    # one, so an overshoot gives two sources of the same wavefunction chains of DIFFERENT SHAPE.
     _, _, myci, norb = _cisd_cell("Li 0 0 0; H 0 0 1.6", "sto-3g", 0)
     occ, val = ci_to_mps.ci_encoding(ci_to_mps.cisd_dets(myci, tol=1e-12), norb)
     for Dmax in (4, 6, 8, 10):
@@ -818,7 +811,7 @@ def test_regauging_from_a_site_leaves_the_bonds_above_it_alone():
 
 def test_regauging_copies_nothing_it_does_not_rewrite():
     """Sites above `from_site` come back as the caller's own arrays, and no input is written. A
-    copy of the whole chain is what held `Mps.from_engine`'s export twice at D=5000."""
+    copy of the whole chain would hold `Mps.from_engine`'s export in memory twice."""
     dets, vals = sector_dets(6, 3, 3, seed=4)
     tensors, bond_qs, _ = dets_to_mps(dets, vals, 6)
     scrambled = gauge_scramble(tensors, bond_qs, seed=9)
@@ -847,8 +840,8 @@ def test_regauging_in_place_gives_the_same_chain_in_the_callers_list():
 
 
 def test_canonical_error_and_schmidt_weights_match_their_einsum_definitions():
-    """Both run as GEMMs. The einsums they replaced are the definitions, checked here on a chain
-    that is out of gauge, so the canonical error is far from zero."""
+    """Both run as GEMMs. The einsums below are the definitions, checked on a chain that is out
+    of gauge, so the canonical error is far from zero."""
     dets, vals = sector_dets(6, 3, 3, seed=4)
     tensors, bond_qs, _ = dets_to_mps(dets, vals, 6)
     scrambled = gauge_scramble(tensors, bond_qs, seed=9)

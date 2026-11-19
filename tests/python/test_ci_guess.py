@@ -31,11 +31,10 @@ from _common import requires_engine
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "python"))
 import gpu_dmrg_scf
-from gpu_dmrg import (
-    ci_guess,
-    ci_to_mps,
-)
-from gpu_dmrg.mps_state import Mps
+from gpu_dmrg.pyscf import fcisolver
+from gpu_dmrg.pyscf import guess as ci_guess
+from gpu_dmrg.state import ci as ci_to_mps
+from gpu_dmrg.state.mps import Mps
 from gpu_dmrg_scf import DMRGCI
 
 MAX_BOND = 16
@@ -53,14 +52,32 @@ def _lih():
     from pyscf import ci, gto, lib, scf
 
     mol = gto.M(atom="Li 0 0 0; H 0 0 1.6", basis="sto-3g", verbose=0)
-    with lib.with_omp_threads(1):  # issue #6: threaded get_h1eff is not reproducible
+    with lib.with_omp_threads(1):  # threaded get_h1eff is not reproducible
         mf = scf.RHF(mol).run()
         myci = ci.CISD(mf).run()
     return mol, mf, myci, mf.mo_coeff.shape[1]
 
 
+def stub_order(args, reorder):
+    """What the engine's `order()` reports: None when off, else the Fiedler order of the exchange integrals."""
+    if reorder is None:
+        return None
+    if not isinstance(reorder, str):
+        return [int(i) for i in reorder]
+    h, g = np.asarray(args[0]), np.asarray(args[1])
+    k = np.abs(h) * 1e-7 + np.abs(np.einsum("ijji->ij", g))
+    vecs = np.linalg.eigh(np.diag(k.sum(axis=1)) - k)[1]
+    return [int(i) for i in np.argsort(vecs[:, 1])]
+
+
+def per_site(iso):
+    """An isometry chain as ``[(T, block_qn, kept_qn), ...]`` for sites 1..K-2, ``T[kept, n, block]``."""
+    k_last = int(iso["norb"]) - 2
+    return [(iso["sites"][k], list(iso["bonds"][k + 1]), list(iso["bonds"][k])) for k in range(1, k_last + 1)]
+
+
 class StubDmrg:
-    """Enough of `_dmrg_qops.Dmrg` for `_solve` to complete, recording every call.
+    """Enough of `_compop.Dmrg` for `_solve` to complete, recording every call.
 
     Same shape as `test_approx_schedule.StubDmrg` and for the same reason — a real object keeps
     the recorded arguments readable in a failure message — plus `trial_mps`, which is the call
@@ -71,6 +88,10 @@ class StubDmrg:
 
     def __init__(self, *args, **kwargs):
         StubDmrg.calls.append({"kind": "init", "args": args, "kwargs": kwargs})
+        self._order = stub_order(args, kwargs.get("reorder"))
+
+    def order(self):
+        return self._order
 
     def compute(self, max_bond, n_sweeps, warmup_bond=0, e_conv=0.0, noise=()):
         StubDmrg.calls.append(
@@ -89,7 +110,7 @@ class StubDmrg:
         StubDmrg.calls.append(
             {
                 "kind": "trial_mps",
-                "isometries": iso,
+                "isometries": per_site(iso),
                 "max_bond": max_bond,
                 "n_sweeps": n_sweeps,
                 "e_conv": e_conv,
@@ -114,6 +135,10 @@ class StubDmrg:
 class StubModule:
     Dmrg = StubDmrg
 
+    @staticmethod
+    def fit_noise_schedule(noise, n_sweeps, cut=True):  # noqa: ARG004 -- the engine's rule is gated in C++
+        return list(noise)[: max(0, n_sweeps - 1)]
+
 
 class CiGuessReachesTheEngine(unittest.TestCase):
     """Which engine call each form of guess produces. No GPU, no extension."""
@@ -131,7 +156,7 @@ class CiGuessReachesTheEngine(unittest.TestCase):
 
     def setUp(self):
         StubDmrg.calls = []
-        p = mock.patch.object(gpu_dmrg_scf, "_import_qops", return_value=StubModule)
+        p = mock.patch.object(fcisolver, "_import_compop", return_value=StubModule)
         p.start()
         self.addCleanup(p.stop)
 
@@ -152,9 +177,8 @@ class CiGuessReachesTheEngine(unittest.TestCase):
 
     def test_no_guess_still_calls_compute(self):
         """The default must be bit-identical to having none of this code: `compute`, with the
-        warm-up bond dimension intact. A trial changes which basin a noiseless sweep settles in
-        (issue #5), so switching it on by accident would silently change results, not just
-        timings."""
+        warm-up bond dimension intact. A trial changes which basin a noiseless sweep settles in,
+        so switching it on by accident would silently change results, not just timings."""
         call = self.solve()
         self.assertEqual(call["kind"], "compute")
         self.assertEqual(call["warmup_bond"], WARMUP_BOND)
@@ -212,12 +236,12 @@ class CiGuessReachesTheEngine(unittest.TestCase):
                 )
 
     def test_the_trial_is_shaped_the_way_trial_mps_requires(self):
-        """`C` is (4*|block_qn|, |kept_qn|) and adjacent sites name the same basis. The engine
+        """`T` is (|kept_qn|, 4, |block_qn|) and adjacent sites name the same basis. The engine
         re-validates all of this, but a failure there is a raise from C++ with none of the
         Python context that says which guess produced it."""
         iso = self.solve(ci_guess="cisd")["isometries"]
         for k, (C, block_qn, kept_qn) in enumerate(iso):
-            self.assertEqual(C.shape, (4 * len(block_qn), len(kept_qn)), msg=f"site {k}")
+            self.assertEqual(C.shape, (len(kept_qn), 4, len(block_qn)), msg=f"site {k}")
             if k:
                 # Entry k covers site k+1, whose kept basis (orbitals k+1..K-1) is the
                 # previous entry's block basis. The two name the same thing, so a mismatch
@@ -236,14 +260,14 @@ class CiGuessReachesTheEngine(unittest.TestCase):
 
     def test_the_trial_bond_dimension_is_max_bond_not_the_warm_up_one(self):
         """The guess's bond dimension is the trial run's warm-up dimension — the trial-start branch
-        of `run_dmrg_qops` adopts each `CenvBc[k]` instead of deriving one from a block-H
+        of `run_dmrg` adopts each `CenvBc[k]` instead of deriving one from a block-H
         eigenbasis, so `warmup_bond` is bypassed and this number replaces it — and it defaults
         to `max_bond`, not to `warmup_bond`.
 
         That is the surprising half, so it is the half under test. `warmup_bond` exists to bound
         the dense per-site eigensolve, which a trial start does not perform, so carrying it over
-        would cap the trial to save a cost that is not incurred; measured, H2O/6-31g CAS(8,8)
-        pays +1.8e-04 and six extra sweeps for it.
+        would cap the trial to save a cost that is not incurred; on H2O/6-31g CAS(8,8) the cap
+        costs +1.8e-04 and six extra sweeps.
         """
         call = self.solve(ci_guess="cisd")
         self.assertEqual(call["kind"], "trial_mps")
@@ -274,6 +298,8 @@ class CiGuessReachesTheEngine(unittest.TestCase):
         full = self.solve(ci_guess=self.dets)["isometries"]
 
         want, _ = ci_to_mps.dets_to_isometries(self.dets, self.norb, Dmax=TRIAL_BOND, max_dets=12)
+
+        want = per_site(want)
         got = self.solve(ci_guess=self.dets, ci_guess_max_dets=12)["isometries"]
         for k, ((Ca, _, _), (Cb, _, _)) in enumerate(zip(want, got)):
             np.testing.assert_allclose(
@@ -288,6 +314,7 @@ class CiGuessReachesTheEngine(unittest.TestCase):
         want_tol, _ = ci_to_mps.dets_to_isometries(
             ci_to_mps.ci_to_dets(self.civec, self.norb, self.nelec, tol=cut), self.norb, Dmax=TRIAL_BOND, min_coeff=cut
         )
+        want_tol = per_site(want_tol)
         lean = self.solve(ci_guess=self.civec, ci_guess_tol=cut)["isometries"]
         self.assertEqual(shapes(lean), shapes(want_tol), "ci_guess_tol did not reach the conversion")
         self.assertNotEqual(
@@ -337,7 +364,7 @@ class CiGuessReachesTheEngine(unittest.TestCase):
 
     def test_and_not_warned_about_when_the_two_orders_agree(self):
         """What `mps.order` buys. A guess built under the run's own permutation is not suspect,
-        and before the order travelled with the object it was warned about anyway."""
+        so it is not warned about."""
         self._mps_under_reorder("fiedler")
         order = self.last_solver._order
         self.assertIsNotNone(order, 'reorder="fiedler" did not produce a permutation')
@@ -355,6 +382,15 @@ class CiGuessReachesTheEngine(unittest.TestCase):
         """The case the previous test exists to protect: a CASSCF macroiteration passes the
         token and `ci_guess` is set. The trial must still happen."""
         call = self.solve(ci_guess="cisd", _ci0=7)
+        self.assertEqual(call["kind"], "trial_mps")
+
+    def test_root_tokens_are_ignored_not_rejected(self):
+        """What `kernel` returns as `mc.ci` is a `RootToken`, and a several-root solve hands back a
+        list of them: neither is a starting guess."""
+        tok = fcisolver.RootToken(7)
+        self.assertFalse(ci_guess.looks_like_ci_guess(tok))
+        self.assertFalse(ci_guess.looks_like_ci_guess([tok, fcisolver.RootToken(7, root=1)]))
+        call = self.solve(ci_guess="cisd", _ci0=[tok, fcisolver.RootToken(7, root=1)])
         self.assertEqual(call["kind"], "trial_mps")
 
     def test_ci0_overrides_the_attribute_for_one_call(self):
@@ -429,7 +465,10 @@ class CiGuessReachesTheEngine(unittest.TestCase):
         self.assertIsNotNone(order, 'reorder="fiedler" did not produce a permutation')
 
         want, _ = ci_to_mps.dets_to_isometries(self.dets, self.norb, Dmax=TRIAL_BOND, order=order)
+
+        want = per_site(want)
         plain, _ = ci_to_mps.dets_to_isometries(self.dets, self.norb, Dmax=TRIAL_BOND)
+        plain = per_site(plain)
         got = call["isometries"]
 
         for k, ((Ca, _, _), (Cb, _, _)) in enumerate(zip(want, got)):
@@ -524,12 +563,12 @@ class _Comm:
 
 
 class BuildTrialUnderMpi(unittest.TestCase):
-    """The two ways `build_trial` used to be wrong without crashing."""
+    """A CISD failure on rank 0 must reach every rank: a raise on rank 0 alone is a hang."""
 
     ARGS: ClassVar[dict] = {"h": np.zeros((2, 2)), "g": np.zeros((2, 2, 2, 2)), "norb": 2, "nelec": (1, 1), "Dmax": 4}
 
     def test_a_cisd_failure_on_rank_0_raises_there(self):
-        """It used to raise on rank 0 only, leaving every other rank in the bcast forever."""
+        """Rank 0 raises its own failure; the next test covers the ranks waiting in the bcast."""
         with (
             mock.patch.object(ci_guess, "_cas_cisd_dets", side_effect=RuntimeError("boom")),
             self.assertRaises(RuntimeError) as cm,
@@ -572,14 +611,14 @@ class CiGuessBeatsAColdStart(unittest.TestCase):
 
     LiH/STO-3G CAS(4,6) at M=8 is chosen because it is a documented-style trap, not because it
     is easy: a noiseless two-site sweep has no mechanism to leave a basin, so where a run ends
-    up is decided by where it starts (issue #5). The cold run settles ~1.7e-01 above the exact
-    answer and stays there; the CISD trial starts in the right basin and lands ~1e-05 out. That
-    is a change of result, which is exactly why `ci_guess` is off by default.
+    up is decided by where it starts. The cold run settles ~1.7e-01 above the exact answer and
+    stays there; the CISD trial starts in the right basin and lands ~1e-05 out. That is a
+    change of result, which is exactly why `ci_guess` is off by default.
 
     The trap premise is checked rather than described, so the test cannot quietly go vacuous —
-    but it skips instead of failing, because the cell traps on Leonardo and on CI's three CPU
-    legs and not on its T4. Asserting it would fail on the hardware, not on the code. Which
-    cells trap where is issue #15.
+    but it skips instead of failing, because whether the cell traps depends on the platform:
+    which truncated fixed point a run reaches follows the integral bytes. Asserting it would
+    fail on the hardware, not on the code.
     """
 
     def _run(self, guess):
@@ -609,7 +648,7 @@ class CiGuessBeatsAColdStart(unittest.TestCase):
         if err_cold <= 1e-2:
             self.skipTest(
                 f"the cold run landed {err_cold:.3e} from exact, so this cell does not trap "
-                "here and the comparison below would prove nothing — see issue #15"
+                "here and the comparison below would prove nothing"
             )
         self.assertLess(
             err_trial,
@@ -624,6 +663,25 @@ class CiGuessBeatsAColdStart(unittest.TestCase):
             sweeps_cold,
             msg=(f"the trial cost sweeps rather than saving them: {sweeps_trial} vs {sweeps_cold}"),
         )
+
+
+class RootTokens(unittest.TestCase):
+    """The ``ci`` token: the run counter as an int, naming a root."""
+
+    def test_a_token_is_the_counter_and_names_its_root(self):
+        import pickle
+
+        from gpu_dmrg.pyscf import RootToken
+
+        tok = RootToken(3)
+        self.assertEqual(tok, 3)
+        self.assertIsInstance(tok, int)
+        self.assertEqual(tok.root, 0)
+        two = RootToken(3, root=2)
+        self.assertEqual((int(two), two.root), (3, 2))
+        back = pickle.loads(pickle.dumps(two))  # noqa: S301 -- the bytes are this test's own
+        self.assertEqual((int(back), back.root, type(back)), (3, 2, RootToken))
+        self.assertEqual(repr(two), "RootToken(3, root=2)")
 
 
 if __name__ == "__main__":

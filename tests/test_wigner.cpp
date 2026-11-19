@@ -1,16 +1,16 @@
 // The C++ Wigner symbols and the recoupling scalars reproduce the oracle's exact-rational values
-// (local/su2/oracle/ref/*.json, cross-checked against sympy): 2000 sampled CG/6j/9j arguments, and
+// (tests/data/su2_ref/*.json, cross-checked against sympy): 2000 sampled CG/6j/9j arguments, and
 // EVERY nonzero entry of the four recoupling tables and of the adjoint factor.
 
 #include <cmath>
 #include <cstdio>
 
-#include "common/symmetry.hpp"
-#include "common/wigner.hpp"
+#include "compop/core/symmetry.hpp"
+#include "compop/core/wigner.hpp"
 #include "su2_ref.hpp"
 #include "test_util.hpp"
 
-using namespace dmrg;
+using namespace compop;
 
 namespace {
 
@@ -24,8 +24,7 @@ void cmp(double got, double want) {
 
 void symbols() {
     su2ref::Value t;
-    if (!su2ref::load("wigner.json", t))
-        return;
+    t = su2ref::load("wigner.json");
     for (const su2ref::Value& r : t["cg"].a())
         cmp(clebsch_gordan(r[0].i(), r[1].i(), r[2].i(), r[3].i(), r[4].i(), r[5].i()), r[6].d());
     for (const su2ref::Value& r : t["six_j"].a())
@@ -46,10 +45,11 @@ void scalars() {
     };
     const double before = worst;
     su2ref::Value t;
-    if (su2ref::load("f1.json", t))
-        for (const su2ref::Value& r : t.a())
-            cmp(f1(r[0].i(), r[1].i(), r[2].i(), r[3].i(), r[4].i(), r[5].i(), r[6].i(), r[7].i(), r[8].i()), r[9].d());
-    if (su2ref::load("f1_large.json", t)) {
+    t = su2ref::load("f1.json");
+    for (const su2ref::Value& r : t.a())
+        cmp(f1(r[0].i(), r[1].i(), r[2].i(), r[3].i(), r[4].i(), r[5].i(), r[6].i(), r[7].i(), r[8].i()), r[9].d());
+    t = su2ref::load("f1_large.json");
+    {
         double w = 0.0;
         for (const su2ref::Value& r : t.a()) {
             const double got =
@@ -62,18 +62,18 @@ void scalars() {
         std::printf("  large-spin f1: worst deviation %.3e\n", w);
         CHECK(w < 1e-13);
     }
-    if (su2ref::load("f2.json", t))
-        for (const su2ref::Value& r : t.a())
-            cmp(f2(r[0].i(), r[1].i(), r[2].i(), r[3].i(), r[4].i(), r[5].i()), r[6].d());
-    if (su2ref::load("f3.json", t))
-        for (const su2ref::Value& r : t.a())
-            cmp(f3(r[0].i(), r[1].i(), r[2].i(), r[3].i(), r[4].i(), r[5].i()), r[6].d());
-    if (su2ref::load("f4.json", t))
-        for (const su2ref::Value& r : t.a())
-            cmp(f4(r[0].i(), r[1].i(), r[2].i(), r[3].i(), r[4].i(), r[5].i()), r[6].d());
-    if (su2ref::load("c_adj.json", t))
-        for (const su2ref::Value& r : t.a())
-            cmp(c_adj(r[0].i(), r[1].i(), r[2].i()), r[3].d());
+    t = su2ref::load("f2.json");
+    for (const su2ref::Value& r : t.a())
+        cmp(f2(r[0].i(), r[1].i(), r[2].i(), r[3].i(), r[4].i(), r[5].i()), r[6].d());
+    t = su2ref::load("f3.json");
+    for (const su2ref::Value& r : t.a())
+        cmp(f3(r[0].i(), r[1].i(), r[2].i(), r[3].i(), r[4].i(), r[5].i()), r[6].d());
+    t = su2ref::load("f4.json");
+    for (const su2ref::Value& r : t.a())
+        cmp(f4(r[0].i(), r[1].i(), r[2].i(), r[3].i(), r[4].i(), r[5].i()), r[6].d());
+    t = su2ref::load("c_adj.json");
+    for (const su2ref::Value& r : t.a())
+        cmp(c_adj(r[0].i(), r[1].i(), r[2].i()), r[3].d());
     std::printf("  with the recoupling tables: %d rows, worst deviation %.3e\n", rows, worst);
     CHECK(worst < 1e-13);
     CHECK(worst >= before); // the tables were actually read

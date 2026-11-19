@@ -37,7 +37,7 @@ signs, orbital order) follow in chapter 4.
 ::: {.callout-note title="In the code"}
 The chain itself is implicit — there is no lattice object. The engine keeps two arrays of
 block representations
-([`RenormBlock`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/qops/qops.hpp)),
+([`RenormBlock`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/store/renorm_block.hpp)),
 the left blocks `Lblk[b]` $= \{0..b\}$ and the right blocks `Rblk[b]` $= \{b..K-1\}$, one
 entry per cut position. What a "block representation" contains is the subject of the rest
 of this chapter and of Part II.
@@ -128,8 +128,8 @@ truncation, it bounds the wavefunction error, and the energy error is *linear* i
 ::: {.callout-note title="In the code"}
 The per-bond truncation — build $\rho$ from the two-site wavefunction,
 diagonalize per quantum-number sector, retain the $M$ dominant states, report $\varepsilon$ — is
-[`decimate_sys_bs` / `decimate_env_bs`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/renorm_bs.cpp)
-(`src/qops/renorm_bs.cpp`). The per-sweep maximum of $\varepsilon$ is returned by
+[`decimate_sys_bs` / `decimate_env_bs`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/decimate/renorm_bs.cpp)
+(`src/compop/decimate/renorm_bs.cpp`). The per-sweep maximum of $\varepsilon$ is returned by
 `compute()` together with the energy.
 :::
 
@@ -185,12 +185,12 @@ states of that cut — and improves the bases iteratively while solving for the 
 ::: {.callout-note title="In the code"}
 A renormalized basis is never stored as explicit vectors in the $4^K$-dimensional space —
 that would reintroduce the exponential object. A block
-([`RenormBlock`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/qops/qops.hpp))
+([`RenormBlock`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/store/renorm_block.hpp))
 consists of (a) the quantum-number labels of its $M$ basis states (`qn`, `secs`) and (b) the
 matrices of its operators *expressed in that basis*, each an $M \times M$ block-sparse
 matrix (chapter 5 lists which operators, chapter 6 the matrix format). The isometry $C$ of
 each growth step is kept as a
-[`BlockC`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/qops/renorm_bs.hpp) —
+[`BlockC`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/decimate/renorm_bs.hpp) —
 the only bridge between consecutive bases, used to transport wavefunctions (prediction,
 measurements).
 :::

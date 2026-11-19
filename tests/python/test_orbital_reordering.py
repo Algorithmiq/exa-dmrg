@@ -5,11 +5,12 @@ Two things are being gated here and they fail in completely different ways:
 
 The ordering is a heuristic. It cannot be gated on "is this the best order" because there is
 no such reference — only on structural properties (it is a permutation, it lowers the cost
-function it claims to minimize) and on agreement with Block2's independent implementation of
-the same algorithm. That is `OrderingPrimitives`, which needs neither a GPU nor the engine.
+function it claims to minimize), on agreement with the numpy formulation it replaced, and on
+agreement with Block2's independent implementation of the same algorithm. That is
+`OrderingPrimitives` and `EngineOrderIsNumpyOrder`, which need the extension but no GPU.
 
 The pull-back is not a heuristic, and it is where this feature can do real damage. The engine
-indexes everything it returns by chain site. If a reordered run hands those back unpermuted,
+runs on a chain indexed by site. If a reordered run hands its results back unpermuted,
 the shapes are right, the traces are right, the entropies satisfy every bound they have, and a
 CASSCF orbital gradient built from them is silently for a different molecule. So the gates that
 matter compare a reordered run against a canonical one element for element, at a bond dimension
@@ -17,31 +18,92 @@ where both are exact: same energy, same RDMs, same entropies, same mutual inform
 
     One precondition on the cells used for that: both orders must reach the same state. At
     `max_bond = 4**(ncas//2)` the MPS can represent the full CI space, but representable is not
-    reached: run without a `noise` schedule, a sweep can sit on a non-global fixed
-    point (issue #5). N2/STO-3G CAS(6,6) stretched to 1.6 A does exactly that — canonical
-    traps 48 mHa above FCI at the exact ceiling while the Fiedler order converges. A cell like
-    that would make this file fail for a reason that has nothing to do with the pull-back, so
-    every cell here is checked against its own CASCI energy first, and that check is part of
-    the test rather than an assumption about the cell.
+    reached: run without a `noise` schedule, a sweep can sit on a non-global fixed point.
+    N2/STO-3G CAS(6,6) stretched to 1.6 A does exactly that — canonical traps 48 mHa above
+    FCI at the exact ceiling while the Fiedler order converges. A cell like that would make
+    this file fail for a reason that has nothing to do with the pull-back, so every cell here
+    is checked against its own CASCI energy first, and that check is part of the test rather
+    than an assumption about the cell.
 """
 
 import unittest
 
 import numpy
-from _common import requires_engine
+from _common import HAVE_COMPOP, requires_engine, requires_engine_cpu
 
-# The primitives are imported from where they live, not through gpu_dmrg_scf's re-export, so
+# The index algebra is imported from where it lives, not through gpu_dmrg_scf's re-export, so
 # this file breaks if the split ever silently un-splits.
-from gpu_dmrg.utils import (
-    exchange_interaction_matrix,
-    fiedler_order,
-    invert_order,
-    ordering_cost,
-    reorder_integrals,
-    spin_orbital_index,
-)
-from gpu_dmrg_scf import DMRGCI
+from gpu_dmrg.reorder import invert_order, ordering_cost, reorder_integrals
+from gpu_dmrg_scf import DMRGCI, _import_compop
 from pyscf import ao2mo, gto, lib, mcscf, scf
+
+# The engine's ordering: what `reorder='fiedler'` / `'fiedler-mi'` run.
+if HAVE_COMPOP:
+    _q = _import_compop()
+
+    def fiedler_order(interaction_matrix):
+        """The engine's Fiedler order, as an array."""
+        return numpy.asarray(_q.fiedler_order(numpy.ascontiguousarray(interaction_matrix, dtype=float)))
+
+    def exchange_interaction_matrix(h1e, eri):
+        """The engine's exchange matrix, restricted `(h, g)` or unrestricted `((ha, hb), (gaa, gab, gbb))`."""
+        if isinstance(h1e, (tuple, list)):
+            return _q.exchange_interaction_matrix(*(numpy.ascontiguousarray(x) for x in (*h1e, *eri)))
+        return _q.exchange_interaction_matrix(numpy.ascontiguousarray(h1e), numpy.ascontiguousarray(eri))
+
+
+# ------------------------------------------------- the numpy formulation, kept as the oracle
+
+
+FIEDLER_SIGN_TOL = 1e-10
+
+
+def canonical_fiedler_sign(f):
+    """`f` with the engine's sign: the chain runs along the input order.
+
+    Negated when `s = sum_i (i - (n-1)/2) f_i < 0`; when `|s|` is zero within roundoff, the
+    largest-magnitude component (the lowest index among the tied ones) is made positive.
+    """
+    f = numpy.array(f, dtype=float)
+    n = len(f)
+    c = 0.5 * (n - 1) if n > 0 else 0.0
+    s = scale = 0.0
+    for i in range(n):
+        s += (i - c) * f[i]
+        scale += abs(i - c) * abs(f[i])
+    flip = s < 0.0
+    if abs(s) <= FIEDLER_SIGN_TOL * scale:
+        big = float(numpy.max(numpy.abs(f))) if n else 0.0
+        for i in range(n):
+            if abs(f[i]) >= big - FIEDLER_SIGN_TOL * big:
+                flip = f[i] < 0.0
+                break
+    return -f if flip else f
+
+
+def numpy_fiedler_order(interaction_matrix):
+    """`argsort` of the second eigenvector of the graph Laplacian with the canonical sign, in numpy."""
+    mi = numpy.asarray(interaction_matrix, dtype=float)
+    _, vecs = numpy.linalg.eigh(numpy.diag(mi.sum(axis=1)) - mi)
+    return numpy.argsort(canonical_fiedler_sign(vecs[:, 1]), kind="stable")
+
+
+def numpy_fiedler_gap(interaction_matrix):
+    """The closest two Fiedler components: below roundoff, two eigensolvers may tie them differently."""
+    mi = numpy.asarray(interaction_matrix, dtype=float)
+    f = numpy.linalg.eigh(numpy.diag(mi.sum(axis=1)) - mi)[1][:, 1]
+    return numpy.diff(numpy.sort(f)).min()
+
+
+def numpy_exchange_interaction_matrix(h1e, eri):
+    """`|h1e| * 1e-7 + |(pq|qp)|`, unrestricted blocks reduced to `h_a + h_b`, `g_aa + 2 g_ab + g_bb`."""
+    if isinstance(h1e, (tuple, list)):
+        h = numpy.asarray(h1e[0]) + numpy.asarray(h1e[1])
+        g = numpy.asarray(eri[0]) + 2.0 * numpy.asarray(eri[1]) + numpy.asarray(eri[2])
+    else:
+        h, g = numpy.asarray(h1e), numpy.asarray(eri)
+    return numpy.abs(h) * 1e-7 + numpy.abs(numpy.einsum("ijji->ij", g, optimize=True))
+
 
 try:
     import block2
@@ -59,13 +121,13 @@ requires_block2 = unittest.skipUnless(
 # It is not the energy tolerance, and it must not be tightened to match one. The energy is
 # variational — second order in the state error — while an RDM element or an entropy is first
 # order, so an energy converged to 1e-11 still leaves a state error of order 1e-6 and RDM
-# elements that disagree at ~1e-7. Measured on the O2 cell below: the diagonals of dm1b agree
-# to 1e-15 while two off-diagonals between symmetry-degenerate orbitals sit at +1.1e-07 in one
-# run and -7.0e-08 in the other. Those elements are zero by symmetry and what differs is the
-# convergence residual, not the ordering.
+# elements that disagree at ~1e-7. On the O2 cell below the diagonals of dm1b agree to 1e-15
+# while two off-diagonals between symmetry-degenerate orbitals sit at ~1e-7, with opposite signs
+# in the two runs. Those elements are zero by symmetry and what differs is the convergence
+# residual, not the ordering.
 #
-# The same argument, independently confirmed: qops and Block2 at the exact ceiling agree to
-# 3.8e-13 in energy and 2.1e-07 in S1 (examples/qops/reorder_vs_block2.py).
+# The same argument holds against an independent code: compop and Block2 at the exact ceiling
+# agree to ~1e-13 in energy and ~1e-7 in S1 (examples/compop/reorder_vs_block2.py).
 #
 # A pull-back bug does not hide under this. Getting the permutation wrong moves O(1) weight to
 # the wrong orbital — the failures look like 0.96 where 0.037 belongs, not like 1e-7.
@@ -87,8 +149,9 @@ def chain_mi(n, blocks):
 # ------------------------------------------------------------------ no engine, no GPU needed
 
 
+@requires_engine_cpu
 class OrderingPrimitives(unittest.TestCase):
-    """The pure functions. These run everywhere, including on a machine with no card."""
+    """The ordering functions. These need the extension, not a card."""
 
     def setUp(self):
         rng = numpy.random.default_rng(20260817)
@@ -106,24 +169,29 @@ class OrderingPrimitives(unittest.TestCase):
         after = ordering_cost(mi, fiedler_order(mi))
         self.assertLess(after, before)
 
+    def test_fiedler_runs_along_the_input_order(self):
+        """A weighted path and its reversal both give the identity: the sign is not LAPACK's."""
+        n = 7
+        path = numpy.zeros((n, n))
+        for p in range(n - 1):
+            path[p, p + 1] = path[p + 1, p] = 1.0 + 0.1 * p
+        for mi in (path, path[::-1, ::-1]):
+            numpy.testing.assert_array_equal(fiedler_order(mi), numpy.arange(n))
+            numpy.testing.assert_array_equal(numpy_fiedler_order(mi), numpy.arange(n))
+
+    def test_fiedler_matches_numpy_on_a_generic_matrix(self):
+        """No two Fiedler components tie on a random matrix, so the permutation itself agrees."""
+        self.assertGreater(numpy_fiedler_gap(self.mi), 1e-8)
+        numpy.testing.assert_array_equal(fiedler_order(self.mi), numpy_fiedler_order(self.mi))
+
     def test_invert_order_round_trips(self):
         order = fiedler_order(self.mi)
         inv = invert_order(order)
         numpy.testing.assert_array_equal(numpy.asarray(order)[inv], numpy.arange(7))
-        # And the pull-back identity the solver relies on: X_eng[ix_(inv,inv)] == X.
+        # And the pull-back identity: X_site[ix_(inv,inv)] == X.
         x = self.mi
-        x_eng = x[numpy.ix_(order, order)]
-        numpy.testing.assert_allclose(x_eng[numpy.ix_(inv, inv)], x, atol=0, rtol=0)
-
-    def test_spin_orbital_index_lifts_the_permutation(self):
-        """Spin-orbital quantities are indexed p*2+s, so `inv` lifts as 2*inv[p]+s."""
-        order = numpy.array([2, 0, 3, 1])
-        inv = invert_order(order)
-        sidx = spin_orbital_index(inv)
-        self.assertEqual(sidx.shape, (8,))
-        for p in range(4):
-            for s in range(2):
-                self.assertEqual(sidx[2 * p + s], 2 * inv[p] + s)
+        x_site = x[numpy.ix_(order, order)]
+        numpy.testing.assert_allclose(x_site[numpy.ix_(inv, inv)], x, atol=0, rtol=0)
 
     def test_reorder_integrals_round_trips_restricted(self):
         rng = numpy.random.default_rng(7)
@@ -167,14 +235,13 @@ class OrderingPrimitives(unittest.TestCase):
         the non-degenerate cell below, where it is actually true.
 
         Two things worth recording, because the failure mode looks alarming and is not.
-        `fiedler_order` is deterministic: 6/6 identical across separate processes at
-        OMP_NUM_THREADS=4 on a frozen matrix, so nothing downstream of a fixed set of integrals
-        moves, and `DMRGCI` — which is handed integrals — is unaffected. What does move run to
-        run is `mf.mo_coeff`: RHF may return any rotation within a degenerate subspace and a
-        threaded diagonalization picks a different one each time. That cancels out of this
-        comparison (both matrices come from the same `mf`) but it is why the tie is sometimes
-        an exact one between two rotated pi orbitals and sometimes between the two sigma
-        orbitals at ~1e-15.
+        `fiedler_order` is deterministic on a frozen matrix, across processes and with threads,
+        so nothing downstream of a fixed set of integrals moves, and `DMRGCI` — which is handed
+        integrals — is unaffected. What does move run to run is `mf.mo_coeff`: RHF may return
+        any rotation within a degenerate subspace and a threaded diagonalization picks a
+        different one each time. That cancels out of this comparison (both matrices come from
+        the same `mf`) but it is why the tie is sometimes an exact one between two rotated pi
+        orbitals and sometimes between the two sigma orbitals at ~1e-15.
         """
         mol = gto.M(atom="N 0 0 0; N 0 0 1.3", basis="sto-3g", verbose=0)
         mf = scf.RHF(mol).run()
@@ -208,8 +275,8 @@ class OrderingPrimitives(unittest.TestCase):
         coverage of exactly the molecules this feature is aimed at.
 
         The no-ties premise is asserted rather than assumed — if this cell ever develops a near
-        degeneracy the test says so instead of failing intermittently, which is the trap the
-        N2 case fell into.
+        degeneracy the test says so instead of failing intermittently, as a strict assertion
+        does on the N2 case.
         """
         # C2v has only one-dimensional irreps, so no two valence orbitals are degenerate.
         # CAS(6,5), not (6,6): STO-3G gives water 7 MOs and ncore is 2.
@@ -235,8 +302,10 @@ class OrderingPrimitives(unittest.TestCase):
     def test_exchange_matrix_rejects_packed_eri(self):
         """4-fold-packed integrals from get_h2eff() are the easy mistake; it must not be
         silent, because a (npair, npair) array would index without complaint in places."""
-        with self.assertRaises(ValueError):
+        with self.assertRaises(TypeError):
             exchange_interaction_matrix(numpy.zeros((6, 6)), numpy.zeros((21, 21)))
+        with self.assertRaises(ValueError):
+            exchange_interaction_matrix(numpy.zeros((6, 6)), numpy.zeros((5, 5, 5, 5)))
 
     @requires_block2
     def test_fiedler_matches_block2(self):
@@ -278,6 +347,61 @@ class OrderingPrimitives(unittest.TestCase):
         numpy.testing.assert_allclose(g_ours, numpy.array(fd.g2e_1fold()).reshape((6,) * 4), rtol=0, atol=0)
 
 
+# The cells the engine's order is checked on against numpy: (atom, basis, spin, ncas, nelecas).
+NUMPY_CELLS = [
+    ("N 0 0 0; N 0 0 1.3", "sto-3g", 0, 6, 6),
+    ("N 0 0 0; N 0 0 1.1", "6-31g", 0, 6, 6),
+    ("N 0 0 0; N 0 0 2.4", "6-31g", 0, 8, 10),
+    ("H 0 0 0; H 0 0 1.0; H 0 0 2.0; H 0 0 3.0", "sto-3g", 0, 4, 4),
+    ("H 0 0 0; H 0 0 1.0; H 0 0 2.0; H 0 0 3.0; H 0 0 4.0; H 0 0 5.0", "sto-3g", 0, 6, 6),
+    ("H 0 0 0; H 0 0 1.2; H 0 0 2.4; H 0 0 3.6; H 0 0 4.8; H 0 0 6.0; H 0 0 7.2; H 0 0 8.4", "sto-3g", 0, 8, 8),
+    ("O 0 0 0; H 0 0.757 0.587; H 0 -0.757 0.587", "sto-3g", 0, 5, 6),
+]
+
+
+@requires_engine_cpu
+class EngineOrderIsNumpyOrder(unittest.TestCase):
+    """The engine's exchange matrix and Fiedler order against the numpy formulation, cell by cell.
+
+    The exchange matrix is element arithmetic and must agree to the bit. The order must be the
+    same permutation, direction included (a reversed chain is the same chain but not the same
+    run; both fix the Fiedler vector's sign the same way), except where two Fiedler components
+    are tied to roundoff: two LAPACK builds may break such a tie differently, and then the cost
+    is the invariant.
+    """
+
+    def check(self, h1e, eri, what):
+        k_np = numpy_exchange_interaction_matrix(h1e, eri)
+        k_q = exchange_interaction_matrix(h1e, eri)
+        numpy.testing.assert_array_equal(k_q, k_np, err_msg=f"{what}: the exchange matrix differs")
+        ours, want = numpy.asarray(fiedler_order(k_np)), numpy_fiedler_order(k_np)
+        if numpy_fiedler_gap(k_np) > 1e-10:
+            numpy.testing.assert_array_equal(ours, want, err_msg=f"{what}: the Fiedler order differs from numpy's")
+        else:
+            self.assertAlmostEqual(ordering_cost(k_np, ours), ordering_cost(k_np, want), places=9, msg=what)
+
+    def test_restricted_cells(self):
+        for atom, basis, spin, ncas, nelecas in NUMPY_CELLS:
+            with self.subTest(atom=atom, basis=basis, ncas=ncas):
+                mol = gto.M(atom=atom, basis=basis, spin=spin, verbose=0)
+                with lib.with_omp_threads(1):
+                    mf = scf.RHF(mol).run()
+                    mc = mcscf.CASCI(mf, ncas, nelecas)
+                    h1e, _ = mc.get_h1eff()
+                    eri = ao2mo.restore(1, mc.get_h2eff(), ncas)
+                self.check(numpy.ascontiguousarray(h1e), numpy.ascontiguousarray(eri), f"{atom}/{basis}")
+
+    def test_unrestricted_cell(self):
+        mol = gto.M(atom="O 0 0 0; O 0 0 1.2", basis="cc-pvdz", spin=2, verbose=0)
+        with lib.with_omp_threads(1):
+            mf = scf.UHF(mol).run()
+            mc = mcscf.UCASCI(mf, 6, (5, 3))
+            h1e, _ = mc.get_h1eff()
+            eri = mc.get_h2eff()
+        h1e = tuple(numpy.ascontiguousarray(x) for x in h1e)
+        self.check(h1e, tuple(numpy.ascontiguousarray(x) for x in eri), "O2 UHF")
+
+
 class ReorderKnobContract(unittest.TestCase):
     """The knob's own contract, checked without solving anything."""
 
@@ -285,7 +409,6 @@ class ReorderKnobContract(unittest.TestCase):
         sol = DMRGCI(max_bond=64)
         self.assertEqual(sol.reorder, "off")
         self.assertIsNone(sol._order)
-        self.assertIsNone(sol._order_inv)
 
     def test_attributes_predate_the_keys_freeze(self):
         """`lib.StreamObject.check_sanity` warns about any attribute set after `_keys`."""
@@ -297,14 +420,50 @@ class ReorderKnobContract(unittest.TestCase):
         sol = DMRGCI(max_bond=16)
         sol.reorder = "gaopt"  # a real Block2 method, but not one we implement
         with self.assertRaises(ValueError):
-            sol._reorder_integrals(
-                None, numpy.zeros((4, 4)), numpy.zeros((4,) * 4), 4, 2, 2, 0.0, "kernel", lib.logger.new_logger(sol, 0)
-            )
+            sol._reorder_setting(4, "kernel", lib.logger.new_logger(sol, 0))
 
-    def test_pull_back_is_a_no_op_when_off(self):
+    def test_off_reaches_the_engine_as_nothing(self):
+        """'off' sends no reorder setting, so the engine call is the one without the feature."""
+        kw = DMRGCI(max_bond=16)._engine_kwargs()
+        self.assertFalse([k for k in kw if k.startswith("reorder")])
+
+    def test_the_probe_takes_the_approx_schedule(self):
+        """'fiedler-mi' hands the engine its probe: reorder_bond and the approx_kernel schedule."""
+        sol = DMRGCI(max_bond=64)
+        sol.reorder, sol.reorder_bond, sol.approx_n_sweeps, sol.approx_e_conv = "fiedler-mi", 12, 6, 1e-4
+        kw = sol._engine_kwargs(sol._reorder_setting(4, "kernel", lib.logger.new_logger(sol, 0)))
+        self.assertEqual(
+            (kw["reorder"], kw["reorder_probe_bond"], kw["reorder_probe_sweeps"], kw["reorder_probe_e_conv"]),
+            ("fiedler-mi", 12, 6, 1e-4),
+        )
+        sol.reorder_bond = None  # the engine's default, max(16, max_bond // 8)
+        self.assertNotIn("reorder_probe_bond", sol._engine_kwargs("fiedler-mi"))
+
+    def test_approx_kernel_passes_the_kept_order(self):
         sol = DMRGCI(max_bond=16)
-        x = numpy.arange(16.0).reshape(4, 4)
-        self.assertIs(sol._pull_back(x), x)
+        sol.reorder = "fiedler-mi"
+        sol._order = numpy.array([2, 0, 3, 1])
+        log = lib.logger.new_logger(sol, 0)
+        self.assertEqual(sol._reorder_setting(4, "approx_kernel", log), [2, 0, 3, 1])
+        self.assertEqual(sol._reorder_setting(4, "kernel", log), "fiedler-mi")
+        self.assertEqual(sol._reorder_setting(5, "approx_kernel", log), "fiedler-mi")  # another active space
+
+    @requires_engine_cpu
+    def test_the_engine_refuses_what_is_not_a_permutation(self):
+        h, g = numpy.zeros((4, 4)), numpy.zeros((4,) * 4)
+        for bad in ([0, 0, 1, 2], [0, 1, 2], [0, 1, 2, 4]):
+            with self.subTest(order=bad), self.assertRaises(ValueError):
+                _q.Dmrg(h, g, 0.0, 2, 0, reorder=bad)
+        with self.assertRaises(ValueError):
+            _q.Dmrg(h, g, 0.0, 2, 0, reorder="gaopt")
+
+    @requires_engine_cpu
+    def test_the_engine_reports_its_order(self):
+        h, g = numpy.zeros((4, 4)), numpy.zeros((4,) * 4)
+        self.assertIsNone(_q.Dmrg(h, g, 0.0, 2, 0).order())
+        self.assertEqual(_q.Dmrg(h, g, 0.0, 2, 0, reorder=[2, 0, 3, 1]).order(), [2, 0, 3, 1])
+        with self.assertRaises(RuntimeError):  # chosen by the first solve
+            _q.Dmrg(h, g, 0.0, 2, 0, reorder="fiedler-mi").order()
 
 
 # ------------------------------------------------------- the pull-back, against the engine
@@ -339,10 +498,9 @@ class ReorderedRunMatchesCanonical(unittest.TestCase):
     """A reordered run must be indistinguishable from a canonical one at the exact ceiling.
 
     Everything the solver exposes is compared, because the pull-back is per-quantity: the
-    RDMs go through `_pull_back`, `orbital_entropy` through a plain fancy index, and
-    `spin_orbital_entropy` through the `2*inv+s` lift. A bug in any one of them is invisible
-    in the other two, and invisible in the energy — which is invariant under the permutation
-    whether or not the pull-back is right.
+    RDMs, the spatial entropies and the spin-orbital ones (the `2*p+s` lift) are each moved on
+    their own. A bug in any one of them is invisible in the others, and invisible in the energy
+    — which is invariant under the permutation whether or not the pull-back is right.
     """
 
     ATOM, BASIS, NCAS, NELECAS = "N 0 0 0; N 0 0 1.1", "6-31g", 6, 6
@@ -431,6 +589,29 @@ class ReorderedRunMatchesCanonical(unittest.TestCase):
             with self.subTest(mode=mode):
                 compare_to_canonical(self.runs, mode, "mi")
                 compare_to_canonical(self.runs, mode, "mi_so")
+
+    def test_the_orders_are_the_numpy_orders(self):
+        """The engine's choice, against the numpy formulation on the same inputs.
+
+        'fiedler' from the exchange integrals; 'fiedler-mi' from the mutual information of the
+        probe solve the engine runs (reorder_bond = 8, the approx_kernel schedule, cold warm-up),
+        repeated here as an ordinary session.
+        """
+        h1e, eri, ecore, nelecas = cas_integrals(self.mf, self.NCAS, self.NELECAS)
+        sol = DMRGCI(self.mol)
+        probe = _q.Dmrg(h1e, eri, ecore, sum(nelecas), nelecas[0] - nelecas[1], **sol._engine_kwargs())
+        try:
+            probe.compute(8, sol.approx_n_sweeps, e_conv=sol.approx_e_conv)
+            mi = numpy.asarray(probe.mutual_information())
+        finally:
+            probe.cleanup()
+        for mode, m in (("fiedler", numpy_exchange_interaction_matrix(h1e, eri)), ("fiedler-mi", mi)):
+            with self.subTest(mode=mode):
+                got, want = self.runs[mode]["order"], numpy_fiedler_order(m)
+                if numpy_fiedler_gap(m) > 1e-10:
+                    numpy.testing.assert_array_equal(got, want)
+                else:  # a pair tied to roundoff (N2's pi pair): the cost is the invariant
+                    self.assertAlmostEqual(ordering_cost(m, got), ordering_cost(m, want), places=9)
 
     def test_approx_kernel_reuses_the_kernel_permutation(self):
         """Re-deriving it per micro-iteration would move the active space underneath the

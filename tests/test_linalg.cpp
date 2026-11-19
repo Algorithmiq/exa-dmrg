@@ -1,10 +1,10 @@
 #include <cmath>
 #include <vector>
 
-#include "common/linalg.hpp"
+#include "compop/core/linalg.hpp"
 #include "test_util.hpp"
 
-using namespace dmrg;
+using namespace compop;
 
 int main() {
     // Diagonal matrix -> eigenvalues are the (sorted) diagonal.

@@ -1,0 +1,610 @@
+#include "compop/comm/device_coll.hpp"
+
+#include "compop/backend/gpu/internal.cuh"
+#include "compop/backend/gpu/util.hpp"
+#include "compop/backend/gpu_runtime.hpp"
+#include "compop/comm/commledger.hpp"
+#include "compop/comm/mpi.hpp"
+#include "compop/util/cprof.hpp"
+
+#include "compop/backend/gpu/port.hpp"
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdio>
+#include <cstring>
+#include <functional>
+#include <map>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace compop {
+
+using namespace detail;
+
+namespace {
+// Region-broadcast accounting: bytes moved and collectives posted. The pair tells latency-bound
+// (many tiny collectives) from bandwidth-bound (few large ones) apart without a profiler.
+double g_bcast_bytes = 0.0;
+long g_bcast_calls = 0;
+} // namespace
+
+// ---- NCCL device-collective transport -----------------------------------------------------------
+#ifdef COMPOP_USE_NCCL
+static_assert(NCCL_UNIQUE_ID_BYTES == kCompopNcclIdBytes, "ncclUniqueId size drift");
+namespace {
+// The device communicators of one MPI communicator (one rank ↔ one GPU): over all its ranks, and
+// restricted to the ranks sharing this host.
+struct NcclComms {
+    ncclComm_t all = nullptr;
+    ncclComm_t node = nullptr;
+};
+std::map<long, NcclComms> g_ncc; // by the MPI communicator's handle
+NcclComms& nc() {
+    return g_ncc[compop_mpi().handle];
+}
+void abort_comms(NcclComms& c) {
+    if (c.node) {
+        ncclCommAbort(c.node);
+        c.node = nullptr;
+    }
+    if (c.all) {
+        ncclCommAbort(c.all);
+        c.all = nullptr;
+    }
+}
+void check_nccl(ncclResult_t r, const char* what) {
+    if (r != ncclSuccess)
+        throw std::runtime_error(std::string("NCCL: ") + what + ": " + ncclGetErrorString(r));
+}
+} // namespace
+void compop_nccl_gen_unique_id(char* out) {
+    std::memset(out, 0, kCompopNcclIdBytes);
+    ncclGetUniqueId(reinterpret_cast<ncclUniqueId*>(out)); // best-effort; a bad id fails init → fallback
+}
+// Graceful: NCCL init can fail on a cluster (container blocks CUDA IPC/P2P, topology, /dev/shm, …).
+// A failure is not fatal — it leaves nc().all null so gpu_allreduce_region falls back to CUDA-aware
+// MPI / host staging. The caller (compop_nccl_bootstrap) makes the disable collective. No throw here.
+void compop_nccl_comm_init(int rank, int size, const char* id128) {
+    if (size <= 1 || !gpu_available())
+        return; // single rank / no device → stay on the host path
+    ncclUniqueId id;
+    std::memcpy(&id, id128, sizeof id);
+    if (ncclCommInitRank(&nc().all, size, id, rank) != ncclSuccess)
+        nc().all = nullptr;
+}
+void compop_nccl_node_comm_init(int local_rank, int local_size, const char* id128) {
+    if (local_size <= 1 || !gpu_available())
+        return; // alone on this host → nothing to scope
+    ncclUniqueId id;
+    std::memcpy(&id, id128, sizeof id);
+    if (ncclCommInitRank(&nc().node, local_size, id, local_rank) != ncclSuccess)
+        nc().node = nullptr;
+}
+// Preferred over the id-based init: a communicator created from its own unique id allocates its own
+// channels, buffers and proxy threads, and then competes with the global communicator for them —
+// the cost lands on whichever collective moves the most bytes, not on the one that caused it. A
+// split derives the sub-communicator from the parent and shares those resources instead. Collective
+// over the parent: every rank of the global comm must call it, passing NCCL_SPLIT_NOCOLOR when it
+// wants no sub-communicator.
+bool compop_nccl_node_comm_split(int color, int key) {
+#if defined(NCCL_VERSION_CODE) && NCCL_VERSION_CODE >= 21800
+    if (!nc().all || !gpu_available())
+        return false;
+    if (ncclCommSplit(nc().all, color, key, &nc().node, nullptr) != ncclSuccess)
+        nc().node = nullptr;
+    return nc().node != nullptr;
+#else
+    (void)color;
+    (void)key;
+    return false;
+#endif
+}
+bool compop_nccl_available() {
+    return nc().all != nullptr;
+}
+bool compop_nccl_node_available() {
+    return nc().node != nullptr;
+}
+// Contract in device_coll.hpp: the node leader is local rank 0.
+void gpu_bcast_region_node(double* d_region, std::size_t n) {
+    if (!nc().node || n == 0)
+        return;
+    comm_trace(__func__, n * sizeof(double));
+    // The second half of a directed completion: the owner's node leader hands the result to its
+    // local peers. Charged separately so the directed path's node-local cost is visible next to the
+    // inter-node reduce it replaces.
+    const double t0 = gemm_now();
+    check_nccl(ncclBroadcast(d_region, d_region, n, ncclDouble, 0, nc().node, 0), "Broadcast (node)");
+    check_gpu(cudaStreamSynchronize(0), "sync node bcast");
+    const double d = gemm_now() - t0;
+    comm_record_at("compSg/bcast-node", n * sizeof(double), d, d, 0.0);
+}
+void compop_nccl_finalize() {
+    // ncclCommAbort (not Destroy): a non-collective teardown — safe both at clean process exit and
+    // in the collective-fallback path where init failed on some ranks (Destroy would block waiting
+    // for peers that never entered it). Nulls the handles so compop_nccl_available() flips off.
+    abort_comms(nc());
+}
+void compop_nccl_finalize_all() {
+    for (auto& kv : g_ncc)
+        abort_comms(kv.second);
+}
+#else
+void compop_nccl_gen_unique_id(char* out) {
+    std::memset(out, 0, kCompopNcclIdBytes);
+}
+void compop_nccl_comm_init(int, int, const char*) {}
+void compop_nccl_node_comm_init(int, int, const char*) {}
+bool compop_nccl_node_comm_split(int, int) {
+    return false;
+}
+bool compop_nccl_available() {
+    return false;
+}
+bool compop_nccl_node_available() {
+    return false;
+}
+void gpu_bcast_region_node(double*, std::size_t) {}
+void compop_nccl_finalize() {}
+void compop_nccl_finalize_all() {}
+#endif
+
+namespace {
+// Host-staged fallback of the region collectives, chunked: these regions are tens of GB at
+// production scale, so a full-size host buffer here would OOM exactly when the fast transports are
+// unavailable — the one situation in which the fallback runs. `op` receives one chunk at a time.
+template <class Op>
+void region_host_staged(double* d_region, std::size_t n, Op&& op) {
+    constexpr std::size_t CH = std::size_t{64} << 20; // doubles (512 MiB per chunk)
+    std::vector<double> h(std::min(n, CH));
+    for (std::size_t off = 0; off < n; off += CH) {
+        const std::size_t m = std::min(CH, n - off);
+        if (cudaMemcpy(h.data(), d_region + off, m * sizeof(double), cudaMemcpyDeviceToHost) != cudaSuccess) {
+            cudaPointerAttributes at{};
+            const cudaError_t pe = cudaPointerGetAttributes(&at, d_region);
+            char msg[200];
+            std::snprintf(msg,
+                          sizeof msg,
+                          "D2H region (ptr=%p off=%zu m=%zu n=%zu ptr-type=%d/%s)",
+                          static_cast<const void*>(d_region),
+                          off,
+                          m,
+                          n,
+                          pe == cudaSuccess ? (int)at.type : -1,
+                          cudaGetErrorString(pe));
+            check_gpu(cudaGetLastError(), msg);
+        }
+        op(h.data(), m);
+        check_gpu(cudaMemcpy(d_region + off, h.data(), m * sizeof(double), cudaMemcpyHostToDevice), "H2D region");
+    }
+    // A host-to-device copy from pageable memory returns once the source is staged, not when the
+    // DMA has landed; only work on the legacy stream is ordered behind it. The region's consumers
+    // (the executors' GEMM streams, the download lane) are non-blocking streams, so the transport
+    // completes here — the same fence the download lane keeps against this stream.
+    check_gpu(cudaStreamSynchronize(0), "region H2D landed");
+}
+// Ledger bracket for a blocking transport: optionally rendezvous first (so the wait for the
+// latest rank is booked as skew rather than as transfer), then charge the whole call to the
+// caller's label. A destructor, because every transport has fallback paths that return early.
+struct CommTime {
+    std::size_t bytes;
+    double skew = 0.0, t0 = 0.0;
+    explicit CommTime(const char* what, std::size_t b) : bytes(b) {
+        comm_trace(what, b);
+        if (comm_skew_probe()) {
+            const double s0 = gemm_now();
+            compop_barrier();
+            skew = gemm_now() - s0;
+        }
+        t0 = gemm_now();
+    }
+    ~CommTime() {
+        const double d = gemm_now() - t0;
+        comm_record(bytes, d, d, skew);
+    }
+    CommTime(const CommTime&) = delete;
+    CommTime& operator=(const CommTime&) = delete;
+};
+
+// Transport of the device-region collectives, in order of preference: NCCL once its communicator
+// is up, MPI on device pointers when the MPI library is GPU-aware, host staging otherwise. Every
+// input is rank-uniform, so all ranks take the same transport.
+enum class Transport { Nccl, GpuMpi, HostStaged };
+Transport transport() {
+    if (compop_nccl_available())
+        return Transport::Nccl;
+    return compop_mpi_gpu_aware() ? Transport::GpuMpi : Transport::HostStaged;
+}
+
+const char* transport_name() {
+    switch (transport()) {
+        case Transport::Nccl:
+            return "NCCL";
+        case Transport::GpuMpi:
+            return "CUDA-aware MPI";
+        case Transport::HostStaged:
+            return "host-staged";
+    }
+    return "";
+}
+
+// The in-place collectives on a region, by transport.
+enum class InPlace { AllReduce, Reduce, Bcast };
+void mpi_in_place(InPlace op, int root, double* p, std::size_t n) {
+    switch (op) {
+        case InPlace::AllReduce:
+            compop_allreduce_sum(p, n);
+            return;
+        case InPlace::Reduce:
+            compop_reduce_doubles(p, n, root);
+            return;
+        case InPlace::Bcast:
+            compop_bcast_bytes(p, n * sizeof(double), root);
+            return;
+    }
+}
+#ifdef COMPOP_USE_NCCL
+ncclResult_t nccl_in_place(InPlace op, int root, double* d, std::size_t n, cudaStream_t s) {
+    switch (op) {
+        case InPlace::AllReduce:
+            return ncclAllReduce(d, d, n, ncclDouble, ncclSum, nc().all, s);
+        case InPlace::Reduce:
+            return ncclReduce(d, d, n, ncclDouble, ncclSum, root, nc().all, s);
+        case InPlace::Bcast:
+            return ncclBroadcast(d, d, n, ncclDouble, root, nc().all, s);
+    }
+    return ncclInvalidArgument;
+}
+#endif
+// A blocking in-place collective: NCCL on the default stream, MPI on the device region, or MPI on
+// host chunks of it.
+void region_blocking(InPlace op, int root, double* d_region, std::size_t n, const char* what) {
+    switch (transport()) {
+        case Transport::Nccl:
+#ifdef COMPOP_USE_NCCL
+            // Default stream: the rest of the pipeline is stream-0 too, so the sync serialises correctly.
+            check_nccl(nccl_in_place(op, root, d_region, n, 0), what);
+            check_gpu(cudaStreamSynchronize(0), what);
+#endif
+            return;
+        case Transport::GpuMpi:
+            check_gpu(cudaDeviceSynchronize(), what);
+            mpi_in_place(op, root, d_region, n);
+            return;
+        case Transport::HostStaged:
+            region_host_staged(d_region, n, [op, root](double* p, std::size_t m) { mpi_in_place(op, root, p, m); });
+            return;
+    }
+}
+} // namespace
+
+// Contract in device_coll.hpp: rank-sum of the forming's partial union region (identical layout on
+// every rank).
+void gpu_allreduce_region(double* d_region, std::size_t n) {
+    if (compop_mpi().size <= 1 || n == 0)
+        return;
+    CommTime _ct(__func__, n * sizeof(double));
+    region_blocking(InPlace::AllReduce, 0, d_region, n, __func__);
+}
+
+// Contract in device_coll.hpp. The host-staged fallbacks stage in chunks so the bounce stays
+// bounded at production vector sizes: reduce-scatter falls back to an all-reduce of the whole
+// vector followed by taking this rank's block (identical result, and the fallback path is the one
+// where wire volume is not the binding cost anyway), allgather stages one chunk of the local
+// block at a time and scatters the gathered copies into place.
+void gpu_reduce_scatter_region(const double* d_send, double* d_recv, std::size_t n_loc) {
+    if (!gpu_available())
+        throw std::runtime_error("gpu_reduce_scatter_region: no GPU device");
+    const int np = compop_mpi().size;
+    if (np <= 1 || n_loc == 0) {
+        if (n_loc && d_recv != d_send)
+            check_gpu(cudaMemcpy(d_recv, d_send, n_loc * sizeof(double), cudaMemcpyDeviceToDevice),
+                      "D2D reduce-scatter singleton");
+        return;
+    }
+    CommTime _ct(__func__, n_loc * sizeof(double));
+    switch (transport()) {
+        case Transport::Nccl:
+#ifdef COMPOP_USE_NCCL
+            check_nccl(ncclReduceScatter(d_send, d_recv, n_loc, ncclDouble, ncclSum, nc().all, 0), __func__);
+            check_gpu(cudaStreamSynchronize(0), __func__);
+#endif
+            return;
+        case Transport::GpuMpi:
+            check_gpu(cudaDeviceSynchronize(), __func__);
+            compop_reduce_scatter_doubles(d_send, d_recv, n_loc);
+            return;
+        case Transport::HostStaged: {
+            const std::size_t total = n_loc * static_cast<std::size_t>(np);
+            std::vector<double> h(total);
+            check_gpu(cudaMemcpy(h.data(), d_send, total * sizeof(double), cudaMemcpyDeviceToHost),
+                      "D2H reduce-scatter");
+            compop_allreduce_sum(h.data(), total);
+            check_gpu(cudaMemcpy(d_recv,
+                                 h.data() + static_cast<std::size_t>(compop_mpi().rank) * n_loc,
+                                 n_loc * sizeof(double),
+                                 cudaMemcpyHostToDevice),
+                      "H2D reduce-scatter");
+            check_gpu(cudaStreamSynchronize(0), "reduce-scatter H2D landed"); // see region_host_staged
+            return;
+        }
+    }
+}
+
+void gpu_allgather_region(const double* d_send, double* d_recv, std::size_t n_loc) {
+    if (!gpu_available())
+        throw std::runtime_error("gpu_allgather_region: no GPU device");
+    const int np = compop_mpi().size;
+    if (np <= 1 || n_loc == 0) {
+        if (n_loc && d_recv != d_send)
+            check_gpu(cudaMemcpy(d_recv, d_send, n_loc * sizeof(double), cudaMemcpyDeviceToDevice),
+                      "D2D allgather singleton");
+        return;
+    }
+    CommTime _ct(__func__, n_loc * sizeof(double));
+    switch (transport()) {
+        case Transport::Nccl:
+#ifdef COMPOP_USE_NCCL
+            check_nccl(ncclAllGather(d_send, d_recv, n_loc, ncclDouble, nc().all, 0), __func__);
+            check_gpu(cudaStreamSynchronize(0), __func__);
+#endif
+            return;
+        case Transport::GpuMpi:
+            check_gpu(cudaDeviceSynchronize(), __func__);
+            compop_allgather_doubles(d_send, d_recv, n_loc);
+            return;
+        case Transport::HostStaged: {
+            constexpr std::size_t CH = std::size_t{8} << 20; // doubles of the local block per stage
+            std::vector<double> hs(std::min(n_loc, CH));
+            std::vector<double> hr(std::min(n_loc, CH) * static_cast<std::size_t>(np));
+            for (std::size_t off = 0; off < n_loc; off += CH) {
+                const std::size_t m = std::min(CH, n_loc - off);
+                check_gpu(cudaMemcpy(hs.data(), d_send + off, m * sizeof(double), cudaMemcpyDeviceToHost),
+                          "D2H allgather");
+                compop_allgather_doubles(hs.data(), hr.data(), m);
+                for (int r = 0; r < np; ++r)
+                    check_gpu(cudaMemcpy(d_recv + static_cast<std::size_t>(r) * n_loc + off,
+                                         hr.data() + static_cast<std::size_t>(r) * m,
+                                         m * sizeof(double),
+                                         cudaMemcpyHostToDevice),
+                              "H2D allgather");
+            }
+            check_gpu(cudaStreamSynchronize(0), "allgather H2D landed"); // see region_host_staged
+            return;
+        }
+    }
+}
+
+namespace {
+#ifdef COMPOP_USE_NCCL
+cudaStream_t g_red_stream = nullptr; // the collective's own lane, so forming overlaps it
+cudaEvent_t g_red_done[kMaxInflight] = {};
+int g_red_next = 0;
+// The lane is created at the device's greatest stream priority. The forming it overlaps saturates
+// memory bandwidth with gather kernels; at equal priority the collective's kernels are scheduled
+// alongside them and the whole ring waits at the pace of its most-starved participant. Priority
+// lets the collective's blocks be scheduled first whenever both are runnable.
+void ensure_red_stream() {
+    if (g_red_stream)
+        return;
+    int least = 0, greatest = 0;
+    check_gpu(cudaDeviceGetStreamPriorityRange(&least, &greatest), "stream priority range");
+    const int prio = greatest;
+    check_gpu(cudaStreamCreateWithPriority(&g_red_stream, cudaStreamNonBlocking, prio), "create reduce stream");
+    if (compop_mpi().rank == 0 && prof_level() >= 3)
+        std::fprintf(stderr, "[nccl] collective lane at stream priority %d (range %d..%d)\n", prio, least, greatest);
+    for (auto& e : g_red_done)
+        check_gpu(cudaEventCreateWithFlags(&e, cudaEventDisableTiming), "create reduce event");
+}
+// Ledger state per outstanding ticket: when it was issued, how many bytes it carries, and which
+// phase issued it. The wait at the end is the exposed cost; issue-to-completion minus that wait is
+// what the forming managed to hide.
+double g_red_t0[kMaxInflight] = {};
+double g_red_skew[kMaxInflight] = {};
+std::size_t g_red_bytes[kMaxInflight] = {};
+const char* g_red_lbl[kMaxInflight] = {};
+
+// Issue an in-place collective on the collective lane, ordered after the producer's default-stream
+// work, and record `done` behind it. The same event first serves as the producer fence.
+void issue_on_lane(InPlace op, int root, double* d_region, std::size_t n, cudaEvent_t done, const char* what) {
+    check_gpu(cudaEventRecord(done, 0), "record producer fence");
+    check_gpu(cudaStreamWaitEvent(g_red_stream, done, 0), "order after producer");
+    check_nccl(nccl_in_place(op, root, d_region, n, g_red_stream), what);
+    check_gpu(cudaEventRecord(done, g_red_stream), "record collective done");
+}
+
+// A ticket of the shared ring for an asynchronous collective. No rendezvous ahead of it: a barrier
+// would serialise the collective against its producer and destroy the very overlap that "hidden"
+// measures. The exposed/hidden split already says what this transfer costs; skew is probed only
+// where a barrier changes nothing, i.e. ahead of the blocking transports.
+int ring_issue(InPlace op, int root, double* d_region, std::size_t n, const char* what) {
+    ensure_red_stream();
+    const int t = g_red_next;
+    g_red_next = (g_red_next + 1) % kMaxInflight;
+    g_red_skew[t] = 0.0;
+    g_red_t0[t] = gemm_now();
+    g_red_bytes[t] = n * sizeof(double);
+    g_red_lbl[t] = comm_label_top();
+    issue_on_lane(op, root, d_region, n, g_red_done[t], what);
+    return t;
+}
+#endif
+} // namespace
+
+// Contract in device_coll.hpp: the async begin/end pair. Up to kMaxInflight-1 tickets may be
+// outstanding; a caller ends a slab's ticket before it reuses that slab's buffer. The directed
+// reduce shares the all-reduce's lane and ticket ring.
+int gpu_reduce_region_begin(double* d_region, std::size_t n, int root) {
+    if (compop_mpi().size <= 1 || n == 0)
+        return -1;
+    comm_trace(__func__, n * sizeof(double));
+#ifdef COMPOP_USE_NCCL
+    if (transport() == Transport::Nccl)
+        return ring_issue(InPlace::Reduce, root, d_region, n, __func__);
+#endif
+    region_blocking(InPlace::Reduce, root, d_region, n, __func__);
+    return -1;
+}
+
+int gpu_allreduce_region_begin(double* d_region, std::size_t n) {
+    if (compop_mpi().size <= 1 || n == 0)
+        return -1;
+    comm_trace(__func__, n * sizeof(double));
+#ifdef COMPOP_USE_NCCL
+    if (transport() == Transport::Nccl)
+        return ring_issue(InPlace::AllReduce, 0, d_region, n, __func__);
+#endif
+    gpu_allreduce_region(d_region, n); // blocking fallbacks (GPU-aware MPI / host staging)
+    return -1;
+}
+void gpu_allreduce_region_end(int ticket) {
+    if (ticket < 0)
+        return;
+#ifdef COMPOP_USE_NCCL
+    const double w0 = gemm_now();
+    check_gpu(cudaEventSynchronize(g_red_done[ticket]), "wait reduce done");
+    const double now = gemm_now();
+    // Blocked = what the wait actually cost. Window = issue to completion, so window − blocked is
+    // the share the producer's own work covered.
+    comm_record_at(g_red_lbl[ticket], g_red_bytes[ticket], now - w0, now - g_red_t0[ticket], g_red_skew[ticket]);
+    g_red_lbl[ticket] = nullptr;
+#endif
+}
+
+// Contract in device_coll.hpp: rank-sum a host buffer through the device collective. Chunked staging
+// bounds the VRAM footprint at any operator size; the chunk count derives from `n`, which is
+// rank-uniform (the caller's flat layout hashed equal on every rank), so the collective call
+// sequence stays aligned.
+void gpu_allreduce_host_region(double* h_region, std::size_t n) {
+    if (compop_mpi().size <= 1 || n == 0)
+        return;
+    hr_ensure(n);
+    for (std::size_t off = 0; off < n; off += g_hr_cap) {
+        const std::size_t m = std::min(g_hr_cap, n - off);
+        const double* up = h_region + off;
+        if (g_hr_pin) {
+            hr_copy(g_hr_pin, up, m);
+            up = g_hr_pin;
+        }
+        check_gpu(cudaMemcpy(g_hr_dev, up, m * sizeof(double), cudaMemcpyHostToDevice), "H2D host-region");
+        gpu_allreduce_region(g_hr_dev, m);
+        if (g_hr_pin) {
+            check_gpu(cudaMemcpy(g_hr_pin, g_hr_dev, m * sizeof(double), cudaMemcpyDeviceToHost), "D2H host-region");
+            hr_copy(h_region + off, g_hr_pin, m);
+        }
+        else {
+            check_gpu(cudaMemcpy(h_region + off, g_hr_dev, m * sizeof(double), cudaMemcpyDeviceToHost),
+                      "D2H host-region");
+        }
+    }
+}
+
+// Contract in device_coll.hpp: measure this machine's collective throughput at several sizes, so a
+// rate in the sweep summary has a reference on the same hardware. The patterns are the ones the
+// engine posts: an in-place region allreduce (the comp-S and P/Q forming completions) and a region
+// broadcast (the Krylov vectors). Collective: every rank must call it.
+void compop_net_probe() {
+    const int np = compop_mpi().size, rank = compop_mpi().rank;
+    if (np <= 1 || !gpu_available())
+        return;
+    if (rank == 0)
+        std::fprintf(stderr, "[net] probe: np=%d transport=%s\n", np, transport_name());
+    const std::size_t sizes[] = {128ul << 10, 2ul << 20, 32ul << 20}; // 1 MB, 16 MB, 256 MB
+    for (std::size_t n : sizes) {
+        double* buf = nullptr;
+        if (gpu_malloc(&buf, n * sizeof(double), MemTag::Probe) != cudaSuccess) {
+            cudaGetLastError();
+            continue;
+        }
+        cudaMemset(buf, 0, n * sizeof(double));
+        const double gb = static_cast<double>(n) * sizeof(double) / 1e9;
+        auto sync_ranks = [] {
+            double z = 0.0;
+            compop_allreduce_sum(&z, 1);
+        };
+        auto timed = [&](const std::function<void()>& op) {
+            op(); // warm-up (connection setup / buffer registration)
+            sync_ranks();
+            const double t0 = gemm_now();
+            for (int i = 0; i < 3; ++i)
+                op();
+            sync_ranks();
+            return (gemm_now() - t0) / 3.0;
+        };
+        const double t_ar = timed([&] { gpu_allreduce_region(buf, n); });
+        const double t_bc = timed([&] { gpu_bcast_region(buf, n, 0); });
+        if (rank == 0)
+            std::fprintf(stderr,
+                         "[net] %6.0f MB | allreduce %.1f GB/s · broadcast %.1f GB/s\n",
+                         gb * 1e3,
+                         gb / t_ar,
+                         gb / t_bc);
+        gpu_free(buf);
+    }
+    g_bcast_bytes = 0.0; // the probe's traffic must not pollute the sweep accounting
+    g_bcast_calls = 0;
+}
+
+// Contract in device_coll.hpp: broadcast a device region from root.
+void gpu_bcast_region(double* d_region, std::size_t n, int root) {
+    if (compop_mpi().size <= 1 || n == 0)
+        return;
+    g_bcast_bytes += static_cast<double>(n) * sizeof(double);
+    ++g_bcast_calls;
+    CommTime _ct(__func__, n * sizeof(double));
+    region_blocking(InPlace::Bcast, root, d_region, n, __func__);
+}
+
+// ---- Dedicated ticket for the cre/des hydration -------------------------------------------------
+// The hydration's collective runs beside the P/Q forming, whose own completions rotate through the
+// shared ticket ring; a ring slot re-recorded under it would make the wait fall on a later
+// collective. Its own event keeps the wait — and the ledger entry — on the right transfer.
+namespace {
+#ifdef COMPOP_USE_NCCL
+cudaEvent_t g_cd_done = nullptr;
+double g_cd_t0 = 0.0;
+std::size_t g_cd_bytes = 0;
+bool g_cd_pending = false;
+#endif
+} // namespace
+bool gpu_cd_allreduce_begin(double* d_region, std::size_t n) {
+    if (compop_mpi().size <= 1 || n == 0)
+        return false;
+    comm_trace(__func__, n * sizeof(double));
+#ifdef COMPOP_USE_NCCL
+    if (transport() == Transport::Nccl) {
+        ensure_red_stream();
+        if (!g_cd_done)
+            check_gpu(cudaEventCreateWithFlags(&g_cd_done, cudaEventDisableTiming), "create cd event");
+        g_cd_t0 = gemm_now();
+        g_cd_bytes = n * sizeof(double);
+        issue_on_lane(InPlace::AllReduce, 0, d_region, n, g_cd_done, __func__);
+        g_cd_pending = true;
+        return true;
+    }
+#endif
+    gpu_allreduce_region(d_region, n); // blocking transports: nothing to wait for later
+    return false;
+}
+void gpu_cd_allreduce_end() {
+#ifdef COMPOP_USE_NCCL
+    if (!g_cd_pending)
+        return;
+    const double w0 = gemm_now();
+    check_gpu(cudaEventSynchronize(g_cd_done), "wait cd done");
+    const double now = gemm_now();
+    comm_record_at("cd/reduce", g_cd_bytes, now - w0, now - g_cd_t0, 0.0);
+    g_cd_pending = false;
+#endif
+}
+
+double gpu_bcast_bytes_total() {
+    return g_bcast_bytes;
+}
+long gpu_bcast_call_count() {
+    return g_bcast_calls;
+}
+
+} // namespace compop

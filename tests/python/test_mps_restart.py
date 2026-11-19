@@ -1,6 +1,6 @@
 """MPS restart across solver calls (`DMRGCI.mps_restart`, engine `Dmrg.restart`).
 
-The engine gate for the restart itself is `qops_restart` (tests/test_qops_restart.cpp), which
+The engine gate for the restart itself is `compop_restart` (tests/test_compop_restart.cpp), which
 proves the rebuild against the rotation-invariance oracle. What is tested here is the solver
 policy on top of it: when a restart is legal, when it must not happen, and that turning it on
 does not change the answer.
@@ -9,7 +9,8 @@ The "must not happen" half is the load-bearing one. The retained MPS is a chain,
 i holds orbital `_order[i]`; reusing it for a Hamiltonian on a different orbital order makes
 every isometry describe a different orbital, and the engine cannot detect that -- the dimensions
 still line up, the sweep still converges, and the energy is silently for a different chain. So
-the eligibility key is checked here with a recording stub rather than inferred from timings.
+the eligibility key is checked here with a recording stub rather than inferred from timings. The
+stub reports the order the engine would choose (`stub_order`).
 """
 
 import os
@@ -24,7 +25,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _common import requires_engine
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "python"))
-import gpu_dmrg_scf
+from gpu_dmrg.pyscf import fcisolver
 from gpu_dmrg_scf import DMRGCI
 
 NORB, NELEC = 4, (2, 2)
@@ -33,8 +34,27 @@ NORB, NELEC = 4, (2, 2)
 # ------------------------------------------------------------------ the recording stub
 
 
+def stub_order(args, reorder):
+    """What the engine's `order()` reports: None when off, else the Fiedler order of the exchange integrals."""
+    if reorder is None:
+        return None
+    if not isinstance(reorder, str):
+        return [int(i) for i in reorder]
+    h, g = numpy.asarray(args[0]), numpy.asarray(args[1])
+    k = numpy.abs(h) * 1e-7 + numpy.abs(numpy.einsum("ijji->ij", g))
+    vecs = numpy.linalg.eigh(numpy.diag(k.sum(axis=1)) - k)[1]
+    return [int(i) for i in numpy.argsort(vecs[:, 1])]
+
+
+def identity_free(order):
+    """An order as the engine compares it: the identity is no order."""
+    if order is None or list(order) == list(range(len(order))):
+        return None
+    return tuple(int(i) for i in order)
+
+
 class StubDmrg:
-    """`_dmrg_qops.Dmrg` reduced to what `_solve` touches, recording init/compute/restart.
+    """`_compop.Dmrg` reduced to what `_solve` touches, recording init/compute/restart.
 
     Same shape as `test_approx_schedule.StubDmrg` (see its docstring for why a real object
     beats a Mock here) plus `restart` and `has_mps`, which is what this file is about.
@@ -45,6 +65,19 @@ class StubDmrg:
     def __init__(self, *args, **kwargs):
         StubDmrg.calls.append({"kind": "init", "args": args, "kwargs": kwargs})
         self._alive = False
+        self._order = stub_order(args, kwargs.get("reorder"))
+        uhf = len(args) == 8  # h_a, h_b, g_aa, g_ab, g_bb, ecore, n_elec, two_sz
+        self._key = (
+            numpy.asarray(args[0]).shape[0],
+            int(args[-2]),
+            int(args[-1]),
+            kwargs.get("sym", "u1") or "u1",
+            uhf,
+            identity_free(self._order),
+        )
+
+    def order(self):
+        return self._order
 
     def compute(self, max_bond, n_sweeps, warmup_bond=0, e_conv=0.0, noise=()):  # noqa: ARG002
         StubDmrg.calls.append({"kind": "compute", "max_bond": max_bond, "n_sweeps": n_sweeps, "noise": list(noise)})
@@ -59,6 +92,10 @@ class StubDmrg:
     def has_mps(self):
         return self._alive
 
+    def can_restart(self, norb, n_elec, two_sz, sym="u1", uhf=False, order=None):
+        """The engine's rule (gated in compop_restart): a retained MPS of the same key."""
+        return self._alive and self._key == (norb, n_elec, two_sz, sym, uhf, identity_free(order))
+
     def sweeps_done(self):
         return 2
 
@@ -72,13 +109,17 @@ class StubDmrg:
 class StubModule:
     Dmrg = StubDmrg
 
+    @staticmethod
+    def fit_noise_schedule(noise, n_sweeps, cut=True):  # noqa: ARG004 -- the engine's rule is gated in C++
+        return list(noise)[: max(0, n_sweeps - 1)]
+
 
 class RestartEligibility(unittest.TestCase):
     """When the solver reuses a retained MPS and when it refuses to. No GPU, no extension."""
 
     def setUp(self):
         StubDmrg.calls = []
-        patcher = mock.patch.object(gpu_dmrg_scf, "_import_qops", return_value=StubModule)
+        patcher = mock.patch.object(fcisolver, "_import_compop", return_value=StubModule)
         patcher.start()
         self.addCleanup(patcher.stop)
         self.h1e = numpy.zeros((NORB, NORB))
@@ -205,7 +246,23 @@ class RestartEligibility(unittest.TestCase):
             self.skipTest(
                 "the two exchange matrices gave the same Fiedler order; the case this test is about did not arise"
             )
+        # The second session is built to learn its order, which differs, so it solves cold.
         self.assertEqual(self.kinds(), ["init", "compute", "init", "compute"])
+
+    def test_a_rederived_unchanged_order_still_restarts(self):
+        """kernel() re-derives a 'fiedler' order; when it comes out the same, the retained MPS is
+        still a legal trial, and the session built to find that out is dropped."""
+        sol = DMRGCI()
+        sol.mps_restart = True
+        sol.reorder = "fiedler"
+        eri = numpy.zeros((NORB,) * 4)
+        for i in range(NORB):
+            for j in range(NORB):
+                eri[i, j, j, i] = 1.0 / (1 + abs(i - j))
+        h = numpy.zeros((NORB, NORB))
+        sol.kernel(h, eri, NORB, NELEC, ecore=0.0)
+        sol.kernel(h, eri, NORB, NELEC, ecore=0.0)
+        self.assertEqual(self.kinds(), ["init", "compute", "init", "restart"])
 
     def test_a_stable_orbital_order_still_restarts(self):
         """The complement: reordering is not by itself a reason to refuse. approx_kernel reuses
@@ -242,7 +299,7 @@ class RestartAgreesWithCold(unittest.TestCase):
         mol = gto.M(atom="N 0 0 0; N 0 0 1.1", basis="6-31g", verbose=0)
         mf = scf.RHF(mol).run()
         mc = mcscf.CASCI(mf, 6, 6)
-        with lib.with_omp_threads(1):  # issue #6: get_h1eff is not reproducible threaded
+        with lib.with_omp_threads(1):  # get_h1eff is not reproducible threaded
             h1, ecore = mc.get_h1eff()
             g2 = ao2mo.restore(1, mc.get_h2eff(), 6)
         cls.h1 = numpy.ascontiguousarray(h1)

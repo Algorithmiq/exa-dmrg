@@ -2,11 +2,10 @@
 """`analyze_convergence` — does the post-run analysis separate a trap from a clean run?
 
 The point of the function is that a DMRG sweep can settle on a non-global fixed point and
-report every sign of health (issue #5), so a diagnostic that passes everything is worthless.
-These cells are chosen so each one exercises a different detector, and one of them is the
-documented blind spot, asserted as such. The `noise` schedule has since made that cell
-escapable, which did not make it detectable — the blind-spot class now gates both halves, and
-the distinction is the reason this file did not shrink when the escape landed.
+report every sign of health, so a diagnostic that passes everything is worthless. These cells
+are chosen so each one exercises a different detector, and one of them is the documented
+blind spot, asserted as such. A `noise` schedule makes that cell escapable, which does not
+make it detectable, so the blind-spot class gates both halves: the miss and the escape.
 """
 
 import unittest
@@ -66,7 +65,7 @@ class CleanRun(unittest.TestCase):
 
 @requires_engine
 class SeptetTrapIsCaught(unittest.TestCase):
-    """Stretched N2/STO-3G CAS(6,6) at M=64 with the default seed — issue #5's septet trap.
+    """Stretched N2/STO-3G CAS(6,6) at M=64 with the default seed — a septet trap.
     The sweep lands 54 mHa high in a spin state that was never requested. Two independent
     detectors must fire: <S^2>, and a reseed that finds a lower energy."""
 
@@ -89,10 +88,9 @@ class SeptetTrapIsCaught(unittest.TestCase):
     def _require_trapped(self):
         """Every assertion here is conditional on the cell actually trapping in THIS process.
 
-        It normally does, deterministically — but only single-threaded. Under threaded BLAS
-        `get_h1eff()` is not byte-reproducible (#6), and near a degenerate basin a 1e-13
-        change of integrals flips which fixed point the sweep finds (#5 measured the OH cell
-        failing 2 runs in 3 that way). The suite runs at OMP_NUM_THREADS=4, so asserting
+        Single-threaded it does, deterministically. Under threaded BLAS `get_h1eff()` is not
+        byte-reproducible, and near a degenerate basin a 1e-13 change of integrals flips which
+        fixed point the sweep finds. The suite runs at OMP_NUM_THREADS=4, so asserting
         unconditionally makes a FLAKY test — which is worse than none, because it teaches the
         next person to re-run until green.
 
@@ -102,10 +100,7 @@ class SeptetTrapIsCaught(unittest.TestCase):
         """
         dE = self.mc.e_tot - self.e_ref
         if dE < 1e-3:
-            self.skipTest(
-                "cell did not trap in this process (dE = %+.2e); threaded BLAS "
-                "moves this fixed point — see issues #5 and #6" % dE
-            )
+            self.skipTest("cell did not trap in this process (dE = %+.2e); threaded BLAS moves this fixed point" % dE)
         return dE
 
     def test_spin_detector_fires(self):
@@ -126,16 +121,15 @@ class SeptetTrapIsCaught(unittest.TestCase):
 @requires_engine
 class TheDocumentedBlindSpot(unittest.TestCase):
     """OH/6-31G CAS(6,7) at M=32 is trapped 2.6 mHa high, and every detector passes: the
-    converged flags, <S^2> = 0.75 (correct), RDM residual 0, dw = 0. The clean seeds measured
-    for this cell in #5 are {56, 64, max}, all above the bond dimension, so reseed has nowhere
-    to escape to either.
+    converged flags, <S^2> = 0.75 (correct), RDM residual 0, dw = 0. The clean warm-up seeds
+    for this cell are {56, 64, max}, all above the bond dimension, so reseed has nowhere to
+    escape to either.
 
-    The escape mechanism has since landed — `DMRGCI.noise` fixes this exact cell at every bond
-    dimension of the issue's ladder (`test_noise_escape.py::DmrgciNoise`). What did not change
-    is this class's subject: a noiseless run still traps here, and `analyze_convergence` still
-    cannot see it. So the two halves are gated together — the miss, and the fact that a
-    schedule removes the thing being missed. Detecting a trap and escaping one are different
-    problems, and only the second is solved."""
+    A `noise` schedule escapes this exact cell at every bond dimension of the OH ladder
+    (`test_noise_escape.py::OhTrapBand`, and through `DMRGCI.noise` in `DmrgciNoise`). A
+    noiseless run still traps here, and `analyze_convergence` cannot see it. So the two halves
+    are gated together — the miss, and the fact that a schedule removes the thing being missed.
+    Detecting a trap and escaping one are different problems, and only the second is solved."""
 
     @classmethod
     def setUpClass(cls):
@@ -154,21 +148,17 @@ class TheDocumentedBlindSpot(unittest.TestCase):
 
     def test_when_it_traps_the_analysis_does_not_see_it(self):
         """Conditional on trapping in this process, for the same reason as the septet cell:
-        under the suite's OMP_NUM_THREADS=4 this fixed point moves (#5 measured 2 failures in
-        3 on the neighbouring bond dimension), so an unconditional assertion here is flaky
-        rather than strict. The claim being gated is the implication, not the premise."""
+        under the suite's OMP_NUM_THREADS=4 this fixed point moves, so an unconditional
+        assertion here is flaky rather than strict. The claim being gated is the implication,
+        not the premise."""
         dE = self.mc.e_tot - self.e_ref
         if dE < 1e-4:
-            self.skipTest(
-                "cell did not trap in this process (dE = %+.2e); threaded BLAS "
-                "moves this fixed point — see issues #5 and #6" % dE
-            )
+            self.skipTest("cell did not trap in this process (dE = %+.2e); threaded BLAS moves this fixed point" % dE)
         rep = analyze_convergence(self.mc, verbose=False)
         self.assertEqual(
             rep["failed"],
             [],
-            "the blind spot closed — update analyze_convergence.__doc__, "
-            "docs/pyscf.qmd and issue #5; got %s" % rep["verdict"],
+            "the blind spot closed — update analyze_convergence.__doc__ and docs/pyscf.qmd; got %s" % rep["verdict"],
         )
 
     def test_but_a_noise_schedule_removes_the_trap(self):
@@ -224,10 +214,7 @@ class ReseedProbesTheRunsOwnOrder(unittest.TestCase):
             )
         dE = self.mc.e_tot - self.e_ref
         if dE < 1e-3:
-            self.skipTest(
-                "cell did not trap in this process (dE = %+.2e); threaded BLAS "
-                "moves this fixed point — see issues #5 and #6" % dE
-            )
+            self.skipTest("cell did not trap in this process (dE = %+.2e); threaded BLAS moves this fixed point" % dE)
         rep = analyze_convergence(self.mc, reseed=True, verbose=False)
         self.assertIn(
             "reseed",

@@ -3,7 +3,7 @@
 Short, one idea each, all on the same cell — H2O/STO-3G with every orbital active, so pyscf's own
 CISD and FCI are available as independent references.
 
-They import `mps_state` / `ci_to_mps` directly, so either install the interface once
+They import `gpu_dmrg.state` directly, so either install the interface once
 
 ```bash
 pip install -e python/

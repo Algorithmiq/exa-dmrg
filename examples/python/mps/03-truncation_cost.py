@@ -13,8 +13,8 @@ from __future__ import annotations
 import os
 import tempfile
 
-from gpu_dmrg.ci_to_mps import cisd_dets
-from gpu_dmrg.mps_state import Mps
+from gpu_dmrg.state import Mps
+from gpu_dmrg.state.ci import cisd_dets
 from pyscf import ao2mo, ci, gto, scf
 from pyscf.fci import direct_spin1
 

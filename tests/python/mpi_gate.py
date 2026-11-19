@@ -9,20 +9,21 @@ Every multi-rank gate in tests/CMakeLists.txt goes through this. It does three t
 1. Skips instead of failing when the launcher does not work. `mpirun` present is not `mpirun`
    working: inside a Slurm allocation OpenMPI selects its Slurm RAS/PLM and then, from inside a
    container, cannot read the allocation, dying in ras_base_allocate.c before any test code
-   runs. Eight gates went red for that. They now skip.
+   runs. That is a broken launcher, not a failing gate, so it skips.
 
 2. Bounds the run, so a deadlock fails in minutes instead of sitting on ctest's 1500 s default.
-   Issue #25 deadlocks rather than crashing, so a timeout is always a failure, never a skip.
+   A rank that skips a collective the others run (one that owns none of the P/Q outputs, say)
+   deadlocks rather than crashing, so a timeout is always a failure, never a skip.
 
-3. Lets a gate ask for more than one node (--nodes), and say why it cannot have one. Every
-   multi-rank gate here ran on one node, because `mpirun -n 2` cannot span a boundary, and that
-   is how a cross-node deadlock and a cross-node wrong energy both went unnoticed (issue #25).
+3. Lets a gate ask for more than one node (--nodes), and say why it cannot have one.
+   `mpirun -n 2` cannot span a node boundary, so a single-node gate cannot see a deadlock or a
+   wrong energy that appears only across nodes.
 
 Multi-node is not tied to one batch system. Two mechanisms cover the field: a resource-manager
 launcher that knows the allocation on its own (srun), and a hostfile handed to mpirun or mpiexec,
-which is what PBS, LSF and a bare cluster provide (DMRG_TEST_HOSTFILE names one directly). The
+which is what PBS, LSF and a bare cluster provide (GPU_DMRG_TEST_HOSTFILE names one directly). The
 candidates are probed in order, so a site whose flag spellings differ falls through to the next
-rather than failing the gate, and DMRG_TEST_MULTINODE=srun|hostfile forces one.
+rather than failing the gate, and GPU_DMRG_TEST_MULTINODE=srun|hostfile forces one.
 
 It still usually skips, because a cross-node layout has to be created from outside a container
 (`srun` wraps `singularity exec`, and an image ships no Slurm client), so a gate running inside
@@ -43,8 +44,8 @@ import signal
 import subprocess
 import sys
 
-# Skips print this so ctest's SKIP_REGULAR_EXPRESSION picks them up (issue #13: a self-skipping
-# gate must not be counted as a pass).
+# Skips print this so ctest's SKIP_REGULAR_EXPRESSION reports them as Skipped: a self-skipping
+# gate must not be counted as a pass.
 SKIP = "SKIP:"
 
 
@@ -63,8 +64,8 @@ def _int_env(*names):
 
 
 # Where a batch system leaves the list of nodes this job owns, one host per line. Checked in
-# order, and DMRG_TEST_HOSTFILE first so a site with none of the others can still say what to use.
-HOSTFILE_ENV = ("DMRG_TEST_HOSTFILE", "PBS_NODEFILE", "LSB_DJOB_HOSTFILE", "HOSTFILE")
+# order, and GPU_DMRG_TEST_HOSTFILE first so a site with none of the others can still say what to use.
+HOSTFILE_ENV = ("GPU_DMRG_TEST_HOSTFILE", "PBS_NODEFILE", "LSB_DJOB_HOSTFILE", "HOSTFILE")
 
 # Node counts the same systems export, for the case where the hostfile is absent but a count is
 # not. Slurm exports a count and a compressed nodelist that only `scontrol` can expand, which is
@@ -103,11 +104,10 @@ def node_count():
 def in_slurm_step():
     """Whether this process is already inside an srun step, which srun must not be nested in.
 
-    Keyed off srun's own comm endpoint rather than SLURM_STEP_ID. Measured on Slurm 25.05: the
-    batch step sets SLURM_PROCID/LOCALID/NODEID/TASK_PID and no SLURM_STEP_* at all, while srun
-    adds SLURM_STEP_ID plus the endpoint. slurmd launches the batch step, so the endpoint cannot
-    appear there, whereas a site that exports SLURM_STEP_ID in the batch step would make the gate
-    skip from the place it is meant to be run.
+    Keyed off srun's own comm endpoint rather than SLURM_STEP_ID. srun sets SLURM_STEP_ID plus
+    the endpoint. slurmd launches the batch step, so the endpoint cannot appear there, whereas
+    SLURM_STEP_ID may: a site that exports it in the batch step would make the gate skip from
+    the place it is meant to be run.
     """
     return bool(os.environ.get("SLURM_STEP_LAUNCHER_PORT") or os.environ.get("SLURM_SRUN_COMM_HOST"))
 
@@ -121,9 +121,9 @@ def multinode_launches(np_, nodes, launcher):
     returned in preference order and probed by the caller, so a site whose flag spellings differ
     falls through to the next rather than failing the gate.
 
-    DMRG_TEST_MULTINODE=srun|hostfile forces one mechanism.
+    GPU_DMRG_TEST_MULTINODE=srun|hostfile forces one mechanism.
     """
-    want = os.environ.get("DMRG_TEST_MULTINODE", "").strip().lower()
+    want = os.environ.get("GPU_DMRG_TEST_MULTINODE", "").strip().lower()
     per_node = -(-np_ // nodes)  # ceil, so an uneven split still fills
     out = []
 
@@ -138,7 +138,7 @@ def multinode_launches(np_, nodes, launcher):
         srun = ["srun", "--nodes=%d" % nodes, "--ntasks=%d" % np_, "--ntasks-per-node=%d" % per_node, "--label"]
         # Site-specific and overridable; an empty value asks srun for its own default rather than
         # forcing a PMI flavour that may not be built in.
-        pmi = os.environ.get("DMRG_TEST_SRUN_MPI", "pmix_v3")
+        pmi = os.environ.get("GPU_DMRG_TEST_SRUN_MPI", "pmix_v3")
         out.append(srun + (["--mpi=%s" % pmi] if pmi else []))
 
     path, _ = hostfile()
@@ -211,7 +211,7 @@ def run(argv, timeout):
     except subprocess.TimeoutExpired:
         print(
             "[mpi_gate] FAILED: no exit after %d s, killing the rank tree. A hang here is a "
-            "deadlock, not slowness; see issue #25." % timeout,
+            "deadlock, not slowness." % timeout,
             flush=True,
         )
         for sig in (signal.SIGTERM, signal.SIGKILL):

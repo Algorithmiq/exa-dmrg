@@ -1,14 +1,14 @@
 #pragma once
 
-#include "common/matrix.hpp"
-#include "qops/qops.hpp"
+#include "compop/core/matrix.hpp"
+#include "compop/store/renorm_block.hpp"
 
 // Dense per-µ effective-Hamiltonian matvec — the TEST ORACLE: clear, materialized, validated
-// against FCI. The production engine uses the block-sparse matvec (CompBatched, comp.hpp);
+// against FCI. The production engine uses the block-sparse matvec (U1Matvec, comp.hpp);
 // apply_heff_dense is the bit-exact reference the tests compare that kernel against. Compiled
 // only into the test binaries (not the library).
 
-namespace dmrg {
+namespace compop {
 
 // Effective Hamiltonian: σ = H^L Ψ + Ψ H^Rᵀ + Σ a†_i^L·S_i^R + Σ S_i^L·a†_i^R + (2-index).
 // The 2-index (A·P + B·Q) family can range over either block: sys_normal=true keeps the
@@ -20,4 +20,4 @@ DenseMatrix apply_heff_dense(const RenormBlock& L,
                              const DenseMatrix& Psi,
                              bool sys_normal = true);
 
-} // namespace dmrg
+} // namespace compop

@@ -29,9 +29,9 @@ variant is prone to becoming trapped in local minima [@wouters2014].
 
 ::: {.callout-note title="In the code"}
 The blocks are
-[`RenormBlock`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/qops/qops.hpp)
+[`RenormBlock`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/store/renorm_block.hpp)
 chains `Lblk[k]`, `Rblk[k]`. The wavefunction @eq-twosite is a
-[`DotBlockVec`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/qops/blockvec.hpp):
+[`DotBlockVec`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/core/blockvec.hpp):
 16 channels, one per dot-state pair $(c_1, c_2)$, each holding the allowed $(l, r)$ sector
 blocks of $\Psi$ as dense matrices. A block is represented entirely by its operator set
 (chapter 5), expressed in its $M$-dimensional renormalized basis.
@@ -48,11 +48,10 @@ estimate). The sweeps refine it variationally. The seed dimension is the `warmup
 parameter — a smaller seed is often faster overall.
 
 ::: {.callout-note title="In the code"}
-The warm-up loop at the top of
-[`run_dmrg_qops`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/dmrg_qops.cpp)
-(`src/qops/dmrg_qops.cpp`): `build_env_dotblocks(..., only_h=true)` builds the grown block
-Hamiltonian, `lowest_h_eigvecs` picks the seed basis, `grow_renorm_left_bs` projects the
-operator set into it.
+`Warmup` with the cold seeder `BlockHSeeder`
+([`src/compop/sweep/warmup.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/warmup.cpp)):
+`build_env_dotblocks(..., only_h=true)` builds the grown block Hamiltonian, `lowest_h_eigvecs`
+picks the seed basis, `grow_renorm_left_bs` projects the operator set into it.
 :::
 
 ### Starting the chain from an existing MPS
@@ -65,7 +64,7 @@ handed. The chain is self-consistent by construction, since $C_k$'s row space is
 $C_{k+1}$'s kept dimension and by the 4-dimensional single-orbital basis at the $K-1$ edge, so
 the trial carries isometries only; no operator data crosses the boundary.
 
-This is what `QopsSession::restart` does, and it is the natural fit for a CASSCF
+This is what `Session::restart` does, and it is the natural fit for a CASSCF
 macroiteration: after an orbital rotation the renormalized operators *must* be rebuilt — they
 were renormalized against the old orbitals — but the correlation structure barely moves, so the
 previous chain is a far better starting point than a block-Hamiltonian estimate. It is also
@@ -84,7 +83,7 @@ the *system* side — has the same shapes at every site and would be accepted by
 check, then renormalize the operators against a non-orthonormal basis. The failure is a wrong
 energy, not an exception. This is the same convention Li [-@li2021] adopts when decomposing a CI
 wavefunction into an MPS (their eq. 11), which is why that decomposition drops onto this trial
-point without a re-canonicalization step; `ci_to_mps.dets_to_mps` implements it.
+point without a re-canonicalization step; `gpu_dmrg.state.ci.dets_to_mps` implements it.
 
 One consequence worth stating explicitly, because it is easy to read the trial as a mere
 initialization: the trial-start branch **adopts** each supplied isometry rather than deriving one, so
@@ -96,7 +95,7 @@ which an approximate factorization would have to restore with a QR anyway. It is
 truncating, since a CI wavefunction of bounded excitation rank has a small exact MPS rank — 197
 for the 20543-determinant CISD of C₂H₄/cc-pVDZ, at which point the decomposition is lossless.
 
-`QopsSession::trial_mps` is that entry point: it takes the chain as dense matrices plus the
+`Session::trial_mps` is that entry point: it takes the chain as dense matrices plus the
 quantum numbers of the two bases each one connects, rebuilds the block structure, and hands the
 result to the same trial-start branch. A chain from a previous run cannot be wrong in the ways an
 external one can, so the trial validates before it commits — sector-ordering, adjacent sites naming
@@ -142,13 +141,15 @@ typically require only a few iterations.
 
 ::: {.callout-note title="In the code"}
 
-[`solve_bond`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/dmrg_qops.cpp)
-builds the bond's operator/term structure (`build_comp`), then runs the device-resident
-Davidson (`davidson_bs_gpu` →
-[`gpu_davidson_ground`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/cuda_davidson.cu))
-with the block-sparse diagonal preconditioner (`CompBatched::diagonal_bs`). The host loop
-`davidson_ground_bs` is the CPU fallback and the bit-exact reference. Chapter 7 analyzes the
-matvec in detail — the engine's most performance-critical path.
+[`U1Ops::build`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/ops_u1.cpp)
+builds the bond's operator/term structure (`build_comp`) and its matvec (`U1Matvec`), then
+`U1Ops::solve` calls
+[`bond_solve`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/solver/bond_solve.cpp)
+runs the Davidson solver
+([`davidson`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/solver/davidson.cpp))
+over the device vector space, or over the host one on a CPU run or as the fallback, with the
+block-sparse diagonal preconditioner (`U1Matvec::diagonal`). Chapter 7 analyzes the matvec in
+detail — the engine's most performance-critical path.
 :::
 
 ## Step 2 — Decimate
@@ -166,10 +167,10 @@ remainder is this bond's discarded weight $\varepsilon_b$ ([chapter 2](02-compre
 
 ::: {.callout-note title="In the code"}
 
-[`decimate_sys_bs`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/renorm_bs.cpp)
+[`decimate_sys_bs`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/decimate/renorm_bs.cpp)
 (forward) / `decimate_env_bs` (backward) build the sector-blocked $\rho$ directly from the
 `DotBlockVec` (no dense matrix is formed) and return the block-sparse isometry
-[`BlockC`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/qops/renorm_bs.hpp)
+[`BlockC`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/decimate/renorm_bs.hpp)
 plus $\varepsilon_b$. Per-sector diagonalization is not an optimization but a *correctness*
 requirement: kept states must carry definite quantum numbers for the block-sparse machinery
 (chapter 6).
@@ -196,9 +197,9 @@ growth recipes follow this rule throughout.
 
 ::: {.callout-note title="In the code"}
 
-[`grow_renorm_bs_gpu` / `grow_renorm_left_bs_gpu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/qops.cpp)
+[`grow_renorm_bs_gpu` / `grow_renorm_left_bs_gpu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/store/renorm_block.cpp)
 drive the fused device build+projection `form_project_all_sys_gpu` / `..._env_gpu`
-([`src/qops/grow_gpu.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/grow_gpu.cpp)).
+([`src/compop/renorm/grow_gpu.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/renorm/grow_gpu.cpp)).
 Chapter 8 covers the execution details (recipes, chunking, device residency).
 :::
 
@@ -212,8 +213,8 @@ sweep earlier) cover the bonds for which no forward prediction is available.
 
 ::: {.callout-note title="In the code"}
 
-[`predict_forward_bs` / `predict_backward_bs`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/qops/renorm_bs.hpp)
-(`src/qops/renorm_bs.cpp`). The per-bond/per-direction warm-start store lives in the sweep
+[`predict_forward_bs` / `predict_backward_bs`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/decimate/renorm_bs.hpp)
+(`src/compop/decimate/renorm_bs.cpp`). The per-bond/per-direction warm-start store lives in the sweep
 driver.
 :::
 
@@ -235,11 +236,14 @@ see the measurements chapter).
 dimensions.](figures/fig-convergence.svg){#fig-convergence}
 
 ::: {.callout-note title="In the code"}
-The two sweep loops of
-[`run_dmrg_qops`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/dmrg_qops.cpp)
-(`src/qops/dmrg_qops.cpp`) — all steps of this chapter appear there within roughly 40 lines
-per direction: `solve_bond` → `decimate_*` → `grow_renorm_*` → `predict_*`, plus the
-out-of-core paging hooks (chapter 9) and the per-sweep summary.
+The bond step
+[`BondStep`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/bond_step.cpp)
+(`src/compop/sweep/bond_step.cpp`) holds all steps of this chapter for both directions: build and
+solve → decimate → grow → predict, plus the out-of-core paging hooks (chapter 9). A `Mirror`
+(`src/compop/sweep/mirror.hpp`) gives the direction's rules, the symmetry's `SymmetryOps`
+(`U1Ops`, `Su2Ops`) do the work, and `run_sweeps` alternates the halves. Both symmetries share
+the start, the chain ends, the stop and the measurement; the SU(2) run has its own warm-up seed
+(`Su2Ops::warmup`) and reports (`Su2Report`, `src/compop/sweep/su2_report.cpp`).
 :::
 
 ## Extrapolation: from finite $M$ to the exact limit
@@ -257,8 +261,8 @@ uncertainty estimate is one fifth of the distance between the lowest-$\varepsilo
 the extrapolated value [@olivares2015].
 
 ::: {.callout-note title="In the code"}
-The session method `QopsSession::project`
-([`src/qops/session.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/session.cpp),
+The session method `Session::project`
+([`src/compop/api/session.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/api/session.cpp),
 Python: `Dmrg.project()`) implements exactly this workflow: it re-decimates the retained
 state down to a smaller $M$, re-optimizes with a few sweeps, and returns the $(E,
 \varepsilon)$ pair — called once per rung of the descending ladder.
@@ -273,16 +277,16 @@ intercept.](figures/fig-extrapolation.svg){#fig-extrap}
 
 | step | equation | function | file |
 |---|---|---|---|
-| superblock wavefunction | @eq-twosite | `DotBlockVec` | `include/qops/blockvec.hpp` |
-| warm-up | — | warm-up loop in `run_dmrg_qops`, `lowest_h_eigvecs` | `src/qops/dmrg_qops.cpp` |
-| bond solve | @eq-eigen | `solve_bond`, `davidson_bs_gpu`, `davidson_ground_bs` | `src/qops/dmrg_qops.cpp`, `src/qops/comp.cpp` |
-| decimation | @eq-rho | `decimate_sys_bs`, `decimate_env_bs` → `BlockC` | `src/qops/renorm_bs.cpp` |
-| growth / renormalization | @eq-renorm | `grow_renorm_bs_gpu`, `form_project_all_*_gpu` | `src/qops/qops.cpp`, `src/qops/grow_gpu.cpp` |
-| prediction | — | `predict_forward_bs`, `predict_backward_bs` | `src/qops/renorm_bs.cpp` |
-| sweep driver, `e_conv` | — | `run_dmrg_qops` | `src/qops/dmrg_qops.cpp` |
-| extrapolation ladder | @eq-extrapolation | `QopsSession::project` | `src/qops/session.cpp` |
-| MPS trial / restart on a new $H$ | — | `QopsSession::restart`, the trial-start branch of the warm-up | `src/qops/session.cpp`, `src/qops/dmrg_qops.cpp` |
-| Taking an externally built chain | Li [-@li2021] eqs. 5–13 | `QopsSession::export_isometries` / `trial_mps`, `ci_to_mps.dets_to_mps` | `src/qops/session.cpp`, `python/gpu_dmrg/ci_to_mps.py` |
+| superblock wavefunction | @eq-twosite | `DotBlockVec` | `include/compop/core/blockvec.hpp` |
+| warm-up | — | `Warmup`, `BlockHSeeder`, `ChainSeeder`, `Su2Ops::warmup`, `lowest_h_eigvecs` | `src/compop/sweep/warmup.cpp`, `src/compop/sweep/ops_su2.cpp`, `src/compop/sweep/seed.cpp` |
+| bond solve | @eq-eigen | `SymmetryOps::build` / `solve`, `bond_solve`, `davidson` | `src/compop/sweep/ops_u1.cpp`, `src/compop/sweep/ops_su2.cpp`, `src/compop/solver/bond_solve.cpp`, `src/compop/solver/davidson.cpp` |
+| decimation | @eq-rho | `decimate_sys_bs`, `decimate_env_bs` → `BlockC` | `src/compop/decimate/renorm_bs.cpp` |
+| growth / renormalization | @eq-renorm | `grow_renorm_bs_gpu`, `form_project_all_*_gpu` | `src/compop/store/renorm_block.cpp`, `src/compop/renorm/grow_gpu.cpp` |
+| prediction | — | `predict_forward_bs`, `predict_backward_bs` | `src/compop/decimate/renorm_bs.cpp` |
+| sweep driver, `e_conv` | — | `run_dmrg`, `run_sweeps`, `BondStep`, `Mirror`, `RunResult`, `StartState`, `ConvergenceMonitor`, `Su2Report` | `src/compop/sweep/driver.cpp`, `src/compop/sweep/bond_step.cpp`, `src/compop/sweep/start_state.cpp`, `src/compop/sweep/convergence.cpp`, `src/compop/sweep/su2_report.cpp` |
+| extrapolation ladder | @eq-extrapolation | `Session::project` | `src/compop/api/session.cpp` |
+| MPS trial / restart on a new $H$ | — | `Session::restart`, `StartState`, `ChainSeeder` | `src/compop/api/session.cpp`, `src/compop/sweep/start_state.cpp`, `src/compop/sweep/warmup.cpp` |
+| Taking an externally built chain | Li [-@li2021] eqs. 5–13 | `Session::export_isometries` / `trial_mps`, `gpu_dmrg.state.ci.dets_to_mps` | `src/compop/api/session.cpp`, `python/gpu_dmrg/state/ci.py` |
 
 ## References {.unnumbered}
 

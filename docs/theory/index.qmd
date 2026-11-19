@@ -43,3 +43,7 @@ Reiher 2020). **Part II** describes the engine itself in detail. The method refe
     lines, the block-store capacity model.
 13. [Measurements](13-measurements.qmd) — the retained MPS, $\langle \hat S^2\rangle$,
     RDMs, entropies and mutual information.
+14. [Starting guesses](14-starting-guesses.qmd) — orbital order, a retained MPS and a CI
+    wavefunction as the start of a run.
+15. [Excited states](15-excited-states.qmd) — state-averaged DMRG over several roots, the block
+    Davidson-Liu iteration, the widened matvec executor and its memory.

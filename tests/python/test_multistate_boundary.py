@@ -1,20 +1,16 @@
 #!/usr/bin/env python
-"""Where the single-root engine stops — and the one multi-state path that does work.
+"""The boundaries of one solve: one `(N, 2Sz)` sector, no spin penalty, no point group.
 
-The engine solves for one root in one `(N, 2Sz)` sector. PySCF has four ways to ask for
-more than that, and the failure mode of each is silence rather than an error, which is why
-they get a file instead of a line in the docs:
+A solve covers the lowest roots of one `(N, 2Sz)` sector (several roots are
+test_state_average.py's). PySCF has three ways to ask for more than that, and the failure
+mode of each is silence rather than an error, which is why they get a file instead of a
+line in the docs:
 
-- `state_average_()` / `nroots > 1` — would return the ground state while PySCF believes it
-  holds an average over several. Guarded; gated here end to end rather than only as a
-  signature check.
-- `state_average_mix_()` with **one root per solver** — genuinely works, and is exact. This
-  is the useful case: one solver per spin sector, each single-root. The interface docs said
-  state-average was out of scope full stop, which cost users a real capability; that claim
-  is now qualified and this file is what holds it to it.
+- `state_average_mix_()` with one solver per spin sector — genuinely works, and is exact.
+  PySCF averages over the solvers, each of which solves its own sector.
 - `fci.addons.fix_spin_()` — see `FixSpinIsRejected` below. The interesting one.
-- point-group symmetry — accepted and *ignored*, with a warning. Only `_requests_symmetry`
-  was unit-tested; the path through a real symmetric CASCI never ran.
+- point-group symmetry — accepted and *ignored*, with a warning. Gated through a real
+  symmetric CASCI, not only through the `_requests_symmetry` predicate.
 
 WHY fix_spin_ IS REJECTED RATHER THAN IGNORED
 ----------------------------------------------
@@ -30,11 +26,11 @@ WHY fix_spin_ IS REJECTED RATHER THAN IGNORED
    which no MPS can serve. `test_contract.py::ForbiddenSurface` asserts it stays absent, and
    `fix_spin_` puts it back.
 
-Verified inert today — a patched solver still returns the correct CASCI energy, because our
-`kernel` ignores the patch and nothing downstream reached for `contract_2e`. That makes it a
-loaded gun rather than a live bug, which is the case for guarding it now rather than after
-someone hits it. The guard triggers on the injected `contract_2e`, not on `ss_value`, so it
-catches any patcher rather than this one function.
+Inert on its own — a patched solver still returns the correct CASCI energy, because our
+`kernel` ignores the patch and nothing downstream reaches for `contract_2e`. That makes it a
+loaded gun rather than a live bug, which is the case for guarding it before someone hits it.
+The guard triggers on the injected `contract_2e`, not on `ss_value`, so it catches any
+patcher rather than this one function.
 """
 
 import io
@@ -70,43 +66,9 @@ def mean_field(symmetry=False):
 
 
 @requires_engine
-class MultiRootIsRefused(unittest.TestCase):
-    """`nroots > 1` must fail, and must fail *through the wrappers users actually reach
-    for* — `test_contract.py` only sets the attribute directly."""
-
-    def test_state_average_raises_rather_than_returning_one_state(self):
-        """The silent failure this prevents: PySCF would store the ground-state energy in
-        `mc.e_tot` and the caller would read it as a two-state average."""
-        mc = DMRGCASCI(mean_field(), NCAS, NELECAS, max_bond=MAX_BOND, e_conv=1e-10)
-        mc.verbose = 0
-        mcscf.state_average_(mc, [0.5, 0.5])
-        with self.assertRaises(NotImplementedError):
-            mc.kernel()
-
-    def test_nroots_set_after_construction_raises(self):
-        """The guard lives in `_solve`, not `__init__`, so setting it late must still be
-        caught — which is how every PySCF wrapper sets it."""
-        mc = DMRGCASCI(mean_field(), NCAS, NELECAS, max_bond=MAX_BOND, e_conv=1e-10)
-        mc.verbose = 0
-        mc.fcisolver.nroots = 3
-        with self.assertRaises(NotImplementedError):
-            mc.kernel()
-
-    def test_the_error_names_the_path_that_does_work(self):
-        """A user who hits this is one sentence away from the supported alternative, so the
-        message has to carry it — the class below is that alternative."""
-        sol = DMRGCI(mean_field().mol)
-        sol.nroots = 2
-        with self.assertRaises(NotImplementedError) as caught:
-            sol.kernel(None, None, NCAS, NELECAS)
-        self.assertIn("state_average_mix_", str(caught.exception))
-
-
-@requires_engine
 class StateAverageMixWorks(unittest.TestCase):
     """One solver per spin sector, each single-root, averaged by PySCF. Nothing about that
-    needs multi-root support from us, and it is exact — so the blanket "state-average is out
-    of scope" claim was wrong. This is the gate that keeps it from being re-asserted."""
+    needs several roots from one solver, and it is exact."""
 
     @classmethod
     def setUpClass(cls):
@@ -150,8 +112,7 @@ class StateAverageMixWorks(unittest.TestCase):
         self.assertAlmostEqual(self.mc.e_tot, want, 10)
 
     def test_every_solver_stayed_single_root(self):
-        """The premise of the whole class: PySCF asked each solver for one root, so the
-        engine's single-root limit was never in play."""
+        """The premise of the whole class: PySCF asked each solver for one root."""
         for sol in self.solvers:
             self.assertEqual(sol.nroots, 1)
 
@@ -222,8 +183,8 @@ class FixSpinIsRejected(unittest.TestCase):
 class SymmetryIsIgnoredLoudly(unittest.TestCase):
     """Symmetry is accepted and dropped — the solve targets `(N, 2Sz)` only. That is a
     deliberate scope decision, so the requirement is that it *warns*, once, and still gives
-    the right answer. Only the `_requests_symmetry` predicate was unit-tested before; this
-    is the path through a real symmetric CASCI."""
+    the right answer. Gated through a real symmetric CASCI, not only through the
+    `_requests_symmetry` predicate."""
 
     def test_wfnsym_warns_and_still_solves(self):
         """Note where the warning lands. CASCI passes its own Logger as the `verbose`

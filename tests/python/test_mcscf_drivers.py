@@ -1,14 +1,13 @@
 #!/usr/bin/env python
 """The stock-PySCF driver surfaces that consume our RDMs, end to end.
 
-Everything gated here *already works*. That is the point: these are the paths PySCF walks
-after the CI solve — `cas_natorb`, `canonicalize`, `analyze`, `as_scanner`, `density_fit`,
-`frozen`, `get_grad` — and every one of them is fed by `make_rdm1s` / `make_rdm12s`. They
-are exercised end to end by no other gate in the suite, and none of them fails loudly when
-the RDM conventions drift: a swapped alpha/beta block gives plausible natural occupations,
-a mis-scaled 2-RDM gives an orbital gradient that merely converges somewhere else. So this
-file is regression value rather than bug-hunting, and it is deliberately the *driver's*
-view of our output rather than ours.
+These are the paths PySCF walks after the CI solve — `cas_natorb`, `canonicalize`,
+`analyze`, `as_scanner`, `density_fit`, `frozen`, `get_grad` — and every one of them is fed by
+`make_rdm1s` / `make_rdm12s`. They are exercised end to end by no other gate in the suite, and
+none of them fails loudly when the RDM conventions drift: a swapped alpha/beta block gives
+plausible natural occupations, a mis-scaled 2-RDM gives an orbital gradient that merely
+converges somewhere else. So this file guards against drift rather than hunting bugs, and it
+is deliberately the *driver's* view of our output rather than ours.
 
 Selected from the upstream suites a swapped fcisolver has to survive:
 `mcscf/test/test_casci.py` (`cas_natorb`, `reset`), `test_mc1step.py` (`get_grad`,
@@ -18,9 +17,9 @@ Selected from the upstream suites a swapped fcisolver has to survive:
 WHY N2/cc-pVDZ AND NOT SOMETHING SMALLER
 ----------------------------------------
 The CASSCF cases need a system whose orbital optimization actually converges, and that is
-not automatic here: **there is no MPS restart, so every macroiteration is a fresh DMRG run**
-and the CI update is not perfectly smooth across iterations. On N2/STO-3G CAS(4,4) the
-optimizer was still 4.7e-03 above pyscf with `|grad| = 1.7e-03` after 12 macroiterations.
+not automatic here: **MPS restart is off by default, so every macroiteration is a fresh DMRG
+run** and the CI update is not perfectly smooth across iterations. On N2/STO-3G CAS(4,4) the
+optimizer is still 4.7e-03 above pyscf with `|grad| = 1.7e-03` after 12 macroiterations.
 On N2/cc-pVDZ CAS(4,4) — the system `test_restricted_dmrgci_N2.py` already uses, at the
 published dmrgscf reference — plain, DF and frozen CASSCF all converge to pyscf within
 1.4e-09 with `|grad| ~ 3e-06`. So the molecule is chosen for a converging orbital surface,
@@ -49,7 +48,7 @@ The middle one has a wrinkle worth keeping in view. Stock pyscf fails it *early*
 UHF-FCI density matrices.`) because alpha and beta RDMs are expressed in different orbital
 bases for a UHF reference. Our `make_rdm1` does return the trace — deliberately, and
 `test_unrestricted_dmrgci_O2.py` gates it — so with our solver `canonicalize` gets *further*
-before dying on the `ncore` tuple. No wrong number today, and nothing in the driver's
+before dying on the `ncore` tuple. No wrong number comes out, and nothing in the driver's
 unrestricted path calls it (`UCASSCF` uses `make_rdm12s` exclusively, umc1step.py:262). But
 if upstream ever fixes the `ncore` bug, that path would start producing a spin-traced
 natural-orbital basis for UHF orbitals, which is exactly what pyscf's guard exists to
@@ -151,8 +150,8 @@ class RestrictedPostProcessing(unittest.TestCase):
         self.assertLessEqual(occ.max(), 2.0 + 1e-10)
 
     def test_canonicalize_returns_a_full_mo_set(self):
-        """CASCI.kernel already calls this by default (`canonicalization = True`), so it is
-        load-bearing today and has never been asserted."""
+        """CASCI.kernel calls this by default (`canonicalization = True`), so it is
+        load-bearing on every CASCI run."""
         mo, _ci, occ = self.mc.canonicalize()
         self.assertEqual(numpy.shape(mo), numpy.shape(self.mc.mo_coeff))
         self.assertEqual(numpy.shape(occ), (self.mc.mo_coeff.shape[1],))
@@ -291,8 +290,8 @@ class Scanner(unittest.TestCase):
         freed session and its replacement routinely land at the same address. Rebuilding
         the energy from the RDMs against the *current* geometry's integrals is decisive —
         a stale state from the previous geometry is off by the whole binding-curve
-        difference, not by a tolerance. Measured: the correct state reconstructs to 4.3e-14
-        against a 1e-09 tolerance, while geometry 1's state would leave a 4.3e-02 residual.
+        difference, not by a tolerance. The correct state reconstructs to roundoff against a
+        1e-09 tolerance, while geometry 1's state would leave a 4.3e-02 residual.
         The two geometries are 0.15 A apart for exactly that reason."""
         mc = DMRGCASCI(restricted_mf(), NCAS, NELECAS, max_bond=MAX_BOND, e_conv=1e-10)
         mc.verbose = 0
@@ -408,13 +407,12 @@ class CasscfPlumbing(unittest.TestCase):
 
 @requires_engine
 class DensityFitting(unittest.TestCase):
-    """DF reaches the solver by two routes, and only one of them was ever gated.
+    """DF reaches the solver by two routes, and this class gates the one the shortcuts take.
 
     `CasscfPlumbing.test_density_fit_casscf` covers `mc.density_fit()` — DF applied to the
     *CASSCF object*, on a conventional mean field. The commoner spelling is a density-fitted
     *mean field* (`scf.RHF(mol).density_fit()`), which the `DMRGSCF`/`DMRGCASCI` shortcuts
-    route to `DFCASSCF`/`DFCASCI` on their `getattr(mf, 'with_df', None)` branch. That branch
-    had no test at all.
+    route to `DFCASSCF`/`DFCASCI` on their `getattr(mf, 'with_df', None)` branch, gated here.
 
     Why it holds: DF does not change what `get_h2eff()` hands us. It rebuilds the active-space
     ERI from the 3-centre integrals but returns it in the *same* 4-fold packed `(npair, npair)`
@@ -491,8 +489,8 @@ class DensityFitting(unittest.TestCase):
 
         So the `isinstance(mf, scf.uhf.UHF)` test has to come before the `with_df` test in
         `DMRGSCF`/`DMRGCASCI`. Reordering those two branches is a silent wrong answer, which
-        is exactly the kind of change a test has to catch; the docstrings assert it, nothing
-        gated it.
+        is exactly the kind of change a test has to catch; the docstrings state the order and
+        this test holds it.
 
         No DMRG runs on the upstream half — the hazard is entirely pyscf's, and pinning it
         with stock pyscf keeps this honest about whose behaviour it is."""

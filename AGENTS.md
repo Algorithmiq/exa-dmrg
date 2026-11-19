@@ -1,8 +1,8 @@
 # gpu-dmrg agent guide
 
-A DMRG solver for quantum-chemistry ground states. `qops` is the block-sparse C++20/CUDA engine,
-`mpo` is a CPU engine kept as a verification oracle, and `python/gpu_dmrg` is the Python package
-with the PySCF interface. `README.md` covers the build and the features.
+A DMRG solver for quantum-chemistry ground states. `compop` is the block-sparse C++20/CUDA engine and
+`python/gpu_dmrg` is the Python package with the PySCF interface. `mpo/` holds an earlier MPO-based
+CPU engine as a separate subproject. `README.md` covers the build and the features.
 
 ## Writing on GitHub
 
@@ -17,8 +17,8 @@ with the PySCF interface. `README.md` covers the build and the features.
 - New work on an open PR goes in a new comment. Do not rewrite the description.
 - Commits and PR titles: `<type>(<optional scope>): <gitmoji> <description>`. Types: `feat` (minor),
   `fix` (patch), `docs`, `style`, `refactor`, `test`, `chore`; `!` for breaking changes.
-  The scope can be related to the part of the code (e.g. `qops`, `pyscf`, `mps_dets`, `python`, `examples`). Example:
-  `feat(qops): compare same-direction sweeps for convergence`.
+  The scope can be related to the part of the code (e.g. `compop`, `pyscf`, `mps_dets`, `python`, `examples`). Example:
+  `feat(compop): compare same-direction sweeps for convergence`.
 - Agent commits carry `Assisted-by: <harness>:<model>` and no `Co-authored-by`.
 
 ## Rules
@@ -31,6 +31,8 @@ with the PySCF interface. `README.md` covers the build and the features.
 - Google-style Python docstrings, type hints in the code.
 - New engine features go in C++, on the engine's block-sparse form and GPU-aware. Python only
   forwards the call.
+- Vendor GPU code (CUDA runtime, cuBLAS, cuSOLVER, NCCL) lives only in `src/compop/backend/gpu` and
+  reaches the libraries through `backend/gpu/port.hpp`; a hook checks this.
 - Under MPI, every decision that changes control flow must come out the same on all ranks.
 - Run `prek run --from-ref origin/<base> --to-ref HEAD` and the relevant tests before pushing, and
   fix every finding. `lint.yml` runs the same hooks over the PR's commit range.
@@ -38,8 +40,13 @@ with the PySCF interface. `README.md` covers the build and the features.
 
 ## Layout
 
-- `src/` and `include/` hold the shared block-sparse core (`common`) and the two engines (`qops`,
-  `mpo`).
+- `include/compop/<component>/` and `src/compop/<component>/` hold the engine (`compop`), one
+  directory per component (core, util, backend, comm, memory, store, dist, algebra, renorm, heff,
+  matvec, solver, decimate, sweep, measure, state, api). `src/` is also the include root of the
+  headers private to the engine. `src/compop/backend/gpu` holds the GPU implementations,
+  `src/compop/backend/host` what a build without a GPU links instead.
+- `mpo/` is the MPO/MPS engine with its own copy of the numerics it needs, built only with
+  `-DGPU_DMRG_BUILD_MPO=ON` (ctest label `mpo`).
 - `python/gpu_dmrg` is the Python package.
 - `tests/*.cpp` are the C++ tests and `tests/python` the pytest files; ctest runs both.
 - `docs/` is the Quarto site, `examples/` the PySCF-driven runs.

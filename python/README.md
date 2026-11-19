@@ -1,16 +1,16 @@
 # Installing `gpu_dmrg_scf` — the PySCF DMRGCI / DMRGSCF interface
 
-`gpu_dmrg_scf` lets stock `mcscf.CASCI` / `CASSCF` / `UCASCI` / `UCASSCF` use the `qops`
+`gpu_dmrg_scf` lets stock `mcscf.CASCI` / `CASSCF` / `UCASCI` / `UCASSCF` use the `compop`
 GPU DMRG engine as their FCI solver, the way [pyscf/dmrgscf][dmrgscf] swaps in
-Block/StackBlock. It is pure Python — [gpu_dmrg_scf.py](gpu_dmrg_scf.py) is the interface, with
-five sibling modules beside it (listed in [§2](#2-install-the-interface)); the compute lives in
-the `_dmrg_qops` C++/CUDA extension built by CMake.
+Block/StackBlock. It is pure Python — [gpu_dmrg/pyscf/](gpu_dmrg/pyscf) is the interface, with
+the rest of the `gpu_dmrg` package beside it (listed in [§2](#2-install-the-interface)); the
+compute lives in the `_compop` C++/CUDA extension built by CMake.
 
 So installation is two separate things:
 
 | | what | how |
 |---|---|---|
-| 1 | the **extension** `_dmrg_qops` | built by CMake, never pip-installed (it is a build artifact) |
+| 1 | the **extension** `_compop` | built by CMake, never pip-installed (it is a build artifact) |
 | 2 | the **interface** `gpu_dmrg_scf` | `pip install -e python/` |
 
 Step 2 is optional but recommended: without it you must put `python/` on `PYTHONPATH`
@@ -42,10 +42,10 @@ Step 2 is optional but recommended: without it you must put `python/` on `PYTHON
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DUSE_CUDA=ON -DDMRG_CUDA_ARCH=native \
       -DPython_EXECUTABLE=$PWD/.venv/bin/python
-cmake --build build --target _dmrg_qops -j8
+cmake --build build --target _compop -j8
 ```
 
-- `--target _dmrg_qops` builds just the Python module and skips the C++ test binaries.
+- `--target _compop` builds just the Python module and skips the C++ test binaries.
 - `DMRG_CUDA_ARCH` defaults to `native`. Set it explicitly to cross-compile or when
   `native` misdetects: `86` (RTX 3090), `80` (A100), `90` (H100).
 - **`Python_EXECUTABLE` must point at the interpreter you will run with**, or configure
@@ -58,7 +58,7 @@ cmake --build build --target _dmrg_qops -j8
   -DCMAKE_CXX_COMPILER=/usr/bin/g++-12 -DCMAKE_CUDA_HOST_COMPILER=/usr/bin/g++-12
   ```
 
-Success looks like `build/_dmrg_qops.cpython-3XX-<platform>.so`.
+Success looks like `build/_compop.cpython-3XX-<platform>.so`.
 
 ## 2. Install the interface
 
@@ -78,30 +78,40 @@ VIRTUAL_ENV=$PWD/.venv uv pip install -e python/
 keeps `__file__` pointing at `python/gpu_dmrg/`: edits take effect with no
 reinstall, *and* the relative lookup in step 3 keeps working.
 
-**One package, eight modules.** The split rule is that code stays in `gpu_dmrg.scf` only if it
-touches a PySCF API *and* is part of the fcisolver surface; everything else has its own file,
-so the interface module is the interface and nothing else.
+**One package, one module per concern.** The split rule is that code goes in `gpu_dmrg.pyscf`
+only if it touches a PySCF API *and* is part of the fcisolver surface; everything else has its
+own module, so the interface package is the interface and nothing else.
 
 | module | holds | imports pyscf? |
 |---|---|---|
-| `gpu_dmrg.scf` | `DMRGCI`, `DMRGSCF`/`DMRGCASCI`, `sync_orbitals` | yes |
-| `gpu_dmrg.utils` | finding the built extension, the launcher/device layout, MPI array broadcasts, the orbital-reordering algebra | no |
-| `gpu_dmrg.ci_to_mps` | CI wavefunction → right-canonical isometries | no |
-| `gpu_dmrg.ci_guess` | the internal (U)CISD and the `ci_guess` form adapter | yes |
-| `gpu_dmrg.analysis` | `spin_square`, `analyze_convergence`, `rdm_energy_residual` | yes |
-| `gpu_dmrg.unrestricted_fcidump` | writing an active space out for an external SCI solver | no |
-| `gpu_dmrg.mps_io` | the block-sparse MPS file — save/load | no |
-| `gpu_dmrg.mps_state` | the `Mps` object over the tensors and the QN tables | no |
+| `gpu_dmrg.pyscf.fcisolver` | `DMRGCI`, the integral normalizers, the default scratch root | yes |
+| `gpu_dmrg.pyscf.shortcuts` | `DMRGSCF`/`DMRGCASCI` | yes |
+| `gpu_dmrg.pyscf.sync` | `sync_orbitals` and the CAS-object hooks that keep every rank on rank 0's orbitals | yes |
+| `gpu_dmrg.pyscf.spin` | `spin_square` of the whole CAS wavefunction | yes |
+| `gpu_dmrg.pyscf.guess` | the internal (U)CISD and the `ci_guess` form adapter | yes |
+| `gpu_dmrg.analysis` | `analyze_convergence`, `rdm_energy_residual` | yes |
+| `gpu_dmrg.fcidump` | writing an active space out for an external SCI solver | yes |
+| `gpu_dmrg.launch` | the launcher and the communicator a run uses | no |
+| `gpu_dmrg.reorder` | orbital-order algebra for analysis (`ordering_cost`, `reorder_integrals`, `invert_order`); the engine chooses and applies the order | no |
+| `gpu_dmrg._engine` | finding and importing the built extension | no |
+| `gpu_dmrg.state.ci` | CI wavefunction → right-canonical isometries | no |
+| `gpu_dmrg.state.io` | the block-sparse MPS file — save/load | no |
+| `gpu_dmrg.state.mps` | the `Mps` object over the tensors and the QN tables | no |
+| `gpu_dmrg.state.dets` | a converged MPS read back out as its leading determinants | no |
+| `gpu_dmrg.state.quimb` | the MPS as a quimb network of symmray arrays, and back | no |
 
 `gpu_dmrg` re-exports the fcisolver surface, so `from gpu_dmrg import DMRGCI, spin_square`
-resolves. `gpu_dmrg.scf` re-exports the public names of `utils` and `analysis`, so
-`from gpu_dmrg.scf import local_rank, spin_square, analyze_convergence` does too.
-`utils`, `ci_to_mps`, `mps_io` and `mps_state` import neither `pyscf` nor `_dmrg_qops` at module
-scope and can be used and tested on a machine with neither.
+resolves, and `gpu_dmrg.pyscf`, `gpu_dmrg.analysis` and `gpu_dmrg.state` (`Mps`) re-export their
+public names. `gpu_dmrg.scf` is an alias that re-exports `gpu_dmrg.pyscf` with the helpers it
+uses, public and private, so `from gpu_dmrg.scf import launcher_size, spin_square,
+analyze_convergence` resolves too. `launch`, `reorder`, `_engine` and the `state` modules import
+neither `pyscf` nor `_compop` at module scope.
 
 `gpu_dmrg_scf` stays as a top-level shim: it rebinds `sys.modules` to `gpu_dmrg.scf`, so
-`import gpu_dmrg_scf` hands back that same module object and every existing import, attribute
-and `mock.patch.object` keeps working. It is the only top-level name installed — before the
+`import gpu_dmrg_scf` hands back that same module object and every existing import and
+attribute keeps working. `mock.patch.object` replaces a name only where it is looked up: to
+swap the extension the solver loads, patch `gpu_dmrg.pyscf.fcisolver._import_compop`, not the
+alias. It is the only top-level name installed — before the
 package, all six went in flat and claimed `utils`, `ci_guess`, `ci_to_mps` and `dmrg_analysis`
 in whatever environment they landed in.
 
@@ -109,7 +119,7 @@ A module with a `__main__` demo runs with `-m`, since the imports inside the pac
 relative:
 
 ```bash
-PYTHONPATH=$PWD/python python -m gpu_dmrg.ci_to_mps
+PYTHONPATH=$PWD/python python -m gpu_dmrg.state.ci
 ```
 
 `unrestricted_FCIDUMP` is the outbound half of the starting-guess path: it writes an active
@@ -119,7 +129,7 @@ and `(eri_aa, eri_ab, eri_bb)` that `UCASCI.get_h1eff()`/`get_h2eff()` return, n
 between.
 
 ```python
-from unrestricted_fcidump import unrestricted_FCIDUMP
+from gpu_dmrg.fcidump import unrestricted_FCIDUMP
 
 mc = mcscf.UCASCI(mf, ncas, nelecas)
 h1, ecore = mc.get_h1eff()
@@ -135,17 +145,17 @@ happily and answers wrongly, so it is round-trip gated by
 [tests/python/test_unrestricted_fcidump.py](../tests/python/test_unrestricted_fcidump.py) against a
 parser that places values by permutational symmetry rather than replaying the writer's loops.
 
-## 3. How `_dmrg_qops` is located
+## 3. How `_compop` is located
 
 The interface imports the extension lazily, on the first `kernel()` call, searching in
 this order:
 
-1. an ordinary `import _dmrg_qops` — i.e. already on `PYTHONPATH`;
+1. an ordinary `import _compop` — i.e. already on `PYTHONPATH`;
 2. the `DMRGCI.module_path` attribute;
-3. the `QOPS_MODULEPATH` environment variable;
-4. **`<repo>/build`**, resolved relative to `gpu_dmrg_scf.py`.
+3. the `COMPOP_MODULEPATH` environment variable;
+4. **`<repo>/build`**, resolved relative to `python/gpu_dmrg/_engine.py`.
 
-Step 4 is why a plain checkout needs no environment variables at all. Use `QOPS_MODULEPATH`
+Step 4 is why a plain checkout needs no environment variables at all. Use `COMPOP_MODULEPATH`
 when the build tree lives somewhere else (a container image, a shared scratch build).
 
 ## 4. Verify
@@ -154,8 +164,8 @@ when the build tree lives somewhere else (a container image, a shared scratch bu
 python -c "
 import gpu_dmrg_scf as G
 print('interface:', G.__file__)
-print('extension:', G._import_qops().__file__)
-print('version:  ', G._import_qops().version())
+print('extension:', G._import_compop().__file__)
+print('version:  ', G._import_compop().version())
 "
 ```
 
@@ -252,11 +262,12 @@ them failing loudly when a convention drifts. Four things that file records:
 
 **The multi-state boundary**
 ([tests/python/test_multistate_boundary.py](../tests/python/test_multistate_boundary.py))
-gates the four ways PySCF can ask for more than one root, each of which fails *silently*
-rather than loudly. `state_average_()` and a late `nroots > 1` must raise;
-`state_average_mix_()` with one root per solver must keep working and stay exact;
-`fix_spin_()` must now raise (see §7 and §8); a symmetry request must warn exactly once per
-run and still give the right energy. Two notes from building it:
+gates the ways PySCF can ask for more than one solve covers, each of which would fail
+*silently* rather than loudly. `state_average_mix_()` with one root per solver must keep
+working and stay exact; `fix_spin_()` must raise (see §7 and §8); a symmetry request must warn
+exactly once per run and still give the right energy. Several roots of one sector
+(`nroots`, `state_average_()`) are [tests/python/test_state_average.py](../tests/python/test_state_average.py)'s.
+Two notes from building it:
 
 * The symmetry warning lands on the **driver's** stdout at the **driver's** verbosity, not
   the solver's — `CASCI` passes its own Logger as the `verbose` kwarg and
@@ -271,15 +282,9 @@ run and still give the right energy. Two notes from building it:
 are worth calling out, because `test_contract.py` only proves the gate kwargs are *accepted*
 — a signature check passes just as well if `_engine_kwargs()` drops one on the floor. That
 file sets each gate, runs a real solve, and holds it to what the gate promises: `ooc`,
-`ab_offload`, `form_resident`, `no_compshell`, `gemm_streams`, `async_ooc` and a 1-rank
-`comm` must be **bit-identical** to the default (`==` on the energy, exact 0 on the RDMs);
-`measure_sweep` and `dav_rtol` must move the result by the documented amount. Two results
-there are worth knowing:
-
-* `pq_stored=1` (mode A) is the one same-math gate that is **not** bit-identical. It reaches
-  the same P/Q by different arithmetic, so on a truncated state it can move the energy by
-  ~1e-14 and the RDMs by ~1e-12. It is gated at a tolerance for that reason.
-* Chunk budgets (`gpu_chunk_doubles`, `plan_batch`) are deliberately gated only on
+`ab_offload`, `form_resident`, `no_compshell` and a 1-rank `comm` must be **bit-identical**
+to the default (`==` on the energy, exact 0 on the RDMs); `dav_rtol` must move the result by
+the documented amount. Chunk budgets (`gpu_chunk_doubles`, `plan_batch`) are deliberately gated only on
   correctness, never bit-identity — different chunk boundaries are allowed to change FP
   summation order.
 
@@ -338,9 +343,10 @@ mc.fcisolver.noise = [1e-3]*4 + [1e-4]*2 + [1e-5]*2    # sweep s at noise[s]; th
 It fixes the OH/6-31G CAS(6,7) band that nothing else here could: +2.64e-03 at M = 16/32/40
 without it, CASCI to 1.4e-14 with that schedule at every rung — and the already-clean rungs
 (24, 48) stay clean. It applies to every path a solve can take — cold,
-`mps_restart`, `ci_guess`, and the `'fiedler-mi'` probe — and must be SHORTER than the sweep
-budget, or the retained MPS comes off a noisy sweep and is not the optimum of its own basis
-(refused, not warned). Detection did not improve: `analyze_convergence` still cannot see the trap
+`mps_restart`, `ci_guess`, and the `'fiedler-mi'` probe — and its final sweep is always clean,
+or the retained MPS would come off a noisy sweep and not be the optimum of its own basis: the
+engine cuts a longer schedule to `n_sweeps - 1` entries, and `kernel()` refuses one that is not
+SHORTER than `n_sweeps` (refused, not warned). Detection did not improve: `analyze_convergence` still cannot see the trap
 that the schedule removes.
 
 **How it combines with the two starting guesses was measured, and the two answers differ.** With `ci_guess`
@@ -365,7 +371,7 @@ So the caution belongs on `noise` alone: that cold run goes from +3.4e-03 (`<S²
 +2.9e-02 (`<S²>` = 6) when a schedule is switched on, and stays there through 22 clean sweeps.
 Block2 at the same bond dimension, forced to `SymmetryTypes.SZ` so it has the same freedom to
 leave the singlet, does not — same schedule, `<S²>` = 0, slightly improved. The two engines
-agree to 3e-04 on this cell without noise. `examples/qops/restart_trap_sweep.py` reruns the
+agree to 3e-04 on this cell without noise. `examples/compop/restart_trap_sweep.py` reruns the
 comparison (`NOISE=1e-3,1e-3,...`) and reports the trial's own on-H energy as its own column, so
 a trapped precondition cannot be misread as a restart effect again.
 
@@ -374,7 +380,7 @@ available: it catches the septet traps above, but the OH trap sits at the correc
 `<S²>` = 0.75 throughout.
 
 The interactive counterpart is
-[examples/qops/convergence_ladder.py](../examples/qops/convergence_ladder.py) — run a
+[examples/compop/convergence_ladder.py](../examples/compop/convergence_ladder.py) — run a
 bond-dimension ladder, get the verdict and the dw-extrapolation, and diff two runs with
 `--json` / `--baseline` to tell whether an escaping method actually escapes.
 
@@ -384,7 +390,7 @@ bond-dimension ladder, get the verdict and the dw-extrapolation, and diff two ru
   ([test_approx_schedule.py](../tests/python/test_approx_schedule.py)). `test_contract.py`
   proves `approx_kernel` exists and binds; nothing proved it was *cheaper*. A solver whose
   `approx_kernel` quietly ran the full schedule passes every existing test and every energy
-  assertion — it is just slower, in the inner loop of every CASSCF. A stub `_dmrg_qops`
+  assertion — it is just slower, in the inner loop of every CASSCF. A stub `_compop`
   records the exact `compute(...)` each entry point issues (the only way to observe `e_conv`,
   which is not stored anywhere), and a real solve at `max_bond = 24` confirms fewer sweeps is
   less work. It also pins the `tol` arithmetic, which reads backwards: pyscf passes
@@ -411,7 +417,7 @@ bond-dimension ladder, get the verdict and the dw-extrapolation, and diff two ru
 **Is the GPU actually being used?** `TheGpuPathIsActuallyTaken` in
 [test_engine_gates.py](../tests/python/test_engine_gates.py) is the only gate that answers
 this, and it exists because the demotion is silent by construction: the engine computes
-`use_gpu = opts.gpu && cuda_available()`, so a build without CUDA, a broken driver or a
+`use_gpu = opts.gpu && gpu_available()`, so a build without CUDA, a broken driver or a
 stray `CUDA_VISIBLE_DEVICES=` gives *correct* energies on the CPU block-sparse executor with
 no warning — that executor is both the deliberate fallback and the correctness oracle, so
 nothing downstream looks wrong. Only the wall clock changes. Note that `requires_engine`
@@ -432,7 +438,7 @@ process holding device memory. The two paths agree on the energy to 1.4e-14, ins
 `< 1e-10` GPU-vs-CPU tolerance the layered-oracle discipline specifies.
 
 `gpu` is deliberately **not** a constructor keyword — it is hardcoded `self.gpu = True` and
-passed explicitly to the engine rather than left to `DMRG_QOPS_GPU`, which several session
+passed explicitly to the engine rather than left to `COMPOP_GPU`, which several session
 code paths ignore. There is no `gpu` key in the `tuning` table either, so the only way to
 reach the CPU executor is to assign the attribute by hand, which is what the control arm of
 that gate does and the one legitimate use.
@@ -511,23 +517,29 @@ sol.mutual_information(spin_orbital=True)   # 2*norb x 2*norb
 
 DMRG represents a 1D chain, so entangled orbitals placed far apart cost bond dimension. The
 exact CI energy is invariant under an orbital permutation, so any gain at fixed `max_bond` is
-free. The engine has no ordering concept — the site order **is** the integral index order — so
-`DMRGCI` permutes the integrals going in and pulls every result back coming out:
+free. The engine chooses the order, permutes the integrals into it and returns every result in
+your orbital order; `DMRGCI` forwards the setting:
 
 ```python
 sol.reorder = 'fiedler'       # order from the exchange integrals |(pq|qp)|. Free.
 sol.reorder = 'fiedler-mi'    # order from the MI of a probe solve. One extra small DMRG.
 sol.reorder_bond = 32         # that probe's M; default max(16, max_bond // 8)
+sol.reorder = [2, 0, 3, 1]    # an explicit order: site k holds orbital order[k]
+sol._order                    # the order the last run used
 ```
 
-`'off'` is the default and is bit-identical to the solver without the feature. Restricted and
-unrestricted both. On stretched N₂/6-31G CAS(10e,8o) at `max_bond = 24`, the two modes reach
-−108.6748 and −108.8175 against −108.6406 canonical and −108.8205 exact.
+`'off'` is the default and is bit-identical to the solver without the feature. Restricted,
+unrestricted and `sym='su2'` (except `'fiedler-mi'`, whose probe needs the two-orbital mutual
+information). `kernel()` chooses the order, `approx_kernel()` reuses it. The engine-level
+interface is `Dmrg(reorder=...)` and `Dmrg.order()` ([docs/api.md](../docs/api.md)).
+
+On stretched N₂/6-31G CAS(10e,8o) at `max_bond = 24`, the two modes reach −108.6748 and
+−108.8175 against −108.6406 canonical and −108.8205 exact.
 
 Every RDM and entropy comes back in **your** orbital order, so this is a drop-in change;
-`ab_ovlp` is the one input that goes the other way and the solver permutes it in for you. See
+`ab_ovlp` is given in your order too. See
 [docs/pyscf.qmd](../docs/pyscf.qmd) for the trade between the two sources, and
-`examples/qops/reorder_vs_block2.py` for the Block2 cross-check.
+`examples/compop/reorder_vs_block2.py` for the Block2 cross-check.
 
 ### MPS restart across macroiterations
 
@@ -547,7 +559,7 @@ On N₂/cc-pVDZ CAS(10,10) at 1.6 Å, `max_bond = 64`, 8 macroiterations: **462 
 
 It is **off by default because on a hard cell the trial costs accuracy.** A trial decides which
 basin a noiseless sweep settles into (issue #5), so it changes *where* a run converges, not just
-how fast it gets there. `examples/qops/restart_trap_sweep.py` measures that directly — converge
+how fast it gets there. `examples/compop/restart_trap_sweep.py` measures that directly — converge
 on `H`, rotate the orbitals, solve `H'` cold and from a trial, compare both to the rotation-invariant
 exact energy. Over ten cells including every documented trap: 6 identical, 1 trapped identically
 either way (stretched N₂/STO-3G at +5.4e-02, ⟨S²⟩ = 12 — a septet), and **3 where the trial run
@@ -591,7 +603,7 @@ Five forms, all funnelling through one interchange format — the determinant li
 | dense CI vector | a CASCI/FCI vector, or a PySCF `SCIvector` |
 | `Mps` | `Mps.load(path)`, `solver.export_state()`, or `Mps.from_isometries(drv.export_isometries(), norb)` |
 
-Raw `(C, block_qn, kept_qn)` triples raise, pointing at `Mps.from_isometries`. They do not
+A raw isometry chain (a state dict) raises, pointing at `Mps.from_isometries`. It need not
 record the orbital order it was built under, so one from a `reorder`ed run describes a different
 orbital at every site with the dimensions still lining up; `mps.order` carries it, and the solver
 warns only when it disagrees with the run's.
@@ -648,7 +660,7 @@ in: `'cisd'` computed internally, and a determinant list written to a file and p
 
 ### CI wavefunction → MPS
 
-`ci_to_mps` is the whole path from a CI wavefunction to a starting guess the engine accepts. The
+`gpu_dmrg.state.ci` is the whole path from a CI wavefunction to a starting guess the engine accepts. The
 decomposition follows Li 2021 ([Electron. Struct. **3** 014001](https://doi.org/10.1088/2516-1075/abe192))
 §2.2: bipartition at each bond, SVD the coefficient matrix per `(N, 2Sz)` sector, and keep the
 *right* renormalized states — the paper's right-canonical form, eq. 11.
@@ -658,7 +670,7 @@ computed CISD, a Dice/Arrow output and a hand-built guess share every line of co
 point — and therefore every test.
 
 ```python
-from gpu_dmrg.ci_to_mps import as_dets, cisd_dets, ci_to_dets, dets_to_isometries
+from gpu_dmrg.state.ci import as_dets, cisd_dets, ci_to_dets, dets_to_isometries
 
 dets = cisd_dets(myci)                         # (U)CISD amplitudes, no dense FCI vector
 dets = ci_to_dets(civec, norb, nelec)          # ... or a dense CI/CASCI vector, or an SCIvector
@@ -717,9 +729,10 @@ tensors, bond_qs, disc = dets_to_mps(d, dv, ncas, Dmax=64)
 `[qtot]` down to `[(0,0)]`; `disc` is the total discarded weight.
 
 Right-canonical is the form that matters here, because that is what the engine's environment
-stores and what `restart()` adopts. `mps_env_isometries(tensors, bond_qs)` returns them in the
-engine's own layout — the `(4·blockDim × keptDim)` matrices for `CenvBc[1..K-2]`, row index
-`c*blockDim + r` — which is eq. 11 transposed and needs no re-canonicalization step.
+stores and what `restart()` adopts. `mps_env_isometries(tensors, bond_qs)` returns sites 1..K−2 as
+the isometry chain `Dmrg.trial_mps` takes — the engine's state dict in its dense layout, the site
+tensors as they are and the label of every bond state — and the engine cuts the blocks out and
+checks them. It needs no re-canonicalization step.
 
 Four checkers come with it, and they are worth using: `mps_amplitude(tensors, occ)` contracts the
 MPS down to one determinant's coefficient, `mps_canonical_error(tensors, side)` reports
@@ -773,12 +786,12 @@ never the trial energy (`test_ci_trial.test_the_trial_is_blind_to_the_eq13_phase
 an invariant). The numpy energy check above is the only place that error is ever visible.
 
 Gates: `ctest -R ci_to_mps` for the decomposition (pure numpy — neither a GPU nor the built
-extension), `ctest -R qops_trial` for the engine side (no pyscf), and `test_ci_trial.py` for the
+extension), `ctest -R compop_trial` for the engine side (no pyscf), and `test_ci_trial.py` for the
 join.
 
 ### Storing an MPS
 
-`mps_io` is the file and `mps_state.Mps` is the object over it. Both are pure numpy, so an MPS
+`gpu_dmrg.state.io` is the file and `gpu_dmrg.state.Mps` is the object over it. Both are pure numpy, so an MPS
 can be written, read and inspected on a machine with neither pyscf nor the extension.
 
 **Block-sparse, because the symmetry already says most of the array is zero.**
@@ -790,7 +803,7 @@ and the compressor's own overhead are most of the file, so the fill is the numbe
 the format and the KiB is not.
 
 ```python
-from gpu_dmrg.mps_io import save_mps, load_mps, save_isometries, load_isometries
+from gpu_dmrg.state.io import save_mps, load_mps, save_isometries, load_isometries
 
 save_mps(path, tensors, bond_qs, n_elec=14, two_sz=0)     # dets_to_mps's output
 tensors, bond_qs, meta = load_mps(path)
@@ -811,7 +824,7 @@ rather than trusting the block records, and refuses a physical basis that is not
 **The object.**
 
 ```python
-from gpu_dmrg.mps_state import Mps
+from gpu_dmrg.state import Mps
 
 mps = Mps.from_ci(dets, norb, Dmax=64)     # a state; also .from_engine(...) or .load(path)
 Mps.from_isometries(export_isometries(), norb)     # a basis — see below; it will not measure
@@ -839,7 +852,7 @@ mps = mc.export_state()          # DMRGSCF/DMRGCASCI, straight through to the fc
 That is the whole public surface: what comes out is a wavefunction. The isometries are reachable
 as `mps.isometries()`, which is what `Dmrg.trial_mps` takes.
 
-It reimplements nothing — `mps_io` owns the file, `ci_to_mps` owns the conversion — so there is
+It reimplements nothing — `state.io` owns the file, `state.ci` owns the conversion — so there is
 one code path under the gates.
 
 **One class covers both, because they are all MPS.** A wavefunction and an environment basis have
@@ -889,20 +902,22 @@ needed. [`docs/examples/mps.qmd`](../docs/examples/mps.qmd) carries the reasonin
 comes back at the engine's env widths and a forward-ending one at the Schmidt ranks — on
 H2O/STO-3G at `max_bond = 64` that is `[1, 4, 64, 64, 64, 16, 4, 1]` against
 `[1, 4, 16, 29, 19, 16, 4, 1]` for the same state. Both are right-canonical, the energies agree to
-1e-14 and the Schmidt spectra agree bond for bond; `ci_to_mps.mps_schmidt_weights(tensors)` shows
+1e-14 and the Schmidt spectra agree bond for bond; `state.ci.mps_schmidt_weights(tensors)` shows
 the padding as zeros at the tail of a bond.
 
 **Overlaps run in the engine, not here.** `drv.overlap(a, b)` takes two runs, two stored states or
 one of each, and contracts them on the engine's own block-sparse form: a run is read in place (its
-isometries and centre, from the pager under OOC), a stored state is copied in once through
-`Mps.export_state()`, and nothing is densified. It runs on the session's GPU when there is one.
-`mps.overlap(other)` is the same call without a session. The typical use is a lower bond dimension
-against a higher one:
+isometries and centre, from the pager under OOC), a stored state goes in as its state dict
+(`Mps.export_state()`), copied in once, and nothing is densified. It runs on the session's GPU when
+there is one. `mps.overlap(other)` is the same call without a session, and takes an `Mps` or a run.
+A spin-adapted run is read as the U(1) state of its 2Sz = 2S member. The typical use is a lower bond
+dimension against a higher one:
 
 ```python
 lo = Mps.load('d500.mps.npz')
 drv.compute(max_bond=1200, n_sweeps=20)
-drv.overlap(lo, drv)                          # signed and not normalized; both are normalized here
+drv.overlap(lo.export_state(), drv)          # signed and not normalized; both are normalized here
+lo.overlap(drv)                               # the same
 ```
 
 Different `(N, 2Sz)` gives 0. Different orbital counts raise, and so do two recorded orbital orders
@@ -914,8 +929,8 @@ pairs in 0.13 s, 63,504 pairs in 13 s. The cap is 100,000 pairs, `max_dim=` over
 isometries instead of enumerating the sector, so its cost follows the number of determinants above
 the cutoff rather than the size of the FCI space. The file's `center` slot stays reserved and
 unused: a canonicalized state carries its weight in site 0, so an engine state is an ordinary
-complete MPS
-on disk and the format needs no version bump.
+complete MPS on disk. The file is format version 2 and records its symmetry (`"u1"`); files of
+another version are refused, not converted.
 
 **What truncation actually costs.** H2O/STO-3G, all 7 orbitals active so pyscf's own CISD is the
 reference (E(CISD) = −75.011941214207), the same wavefunction converted, stored and read back at
@@ -1014,9 +1029,9 @@ and phase convention are separate choices.
 `order[k]`, so a determinant printed off it is in a labelling only that run knows.
 
 ```python
-mps.dets()                       # as held -- site order
-mps.dets(order=solver._order)    # original orbital order, sign included
-mps.order    mps.reorder         # the map, and how it was produced, when the MPS kept them
+mps.order    mps.reorder         # the map, and how it was produced (solver.export_state() records them)
+mps.dets()                       # original orbital order through mps.order, sign included
+mps.dets(order=order)            # the same for an MPS that kept no map
 ```
 
 `Mps.order` is used automatically when recorded, so a stored MPS reads back in orbital order with
@@ -1029,7 +1044,7 @@ PySCF's convention. A closed-shell determinant is always `+1` — alpha and beta
 orbitals, so the two counts cancel — so an unsigned permutation is right on closed shells and
 wrong on open ones. LiH/STO-3G solved twice, once on integrals permuted by `[5, 2, 0, 4, 1, 3]`,
 both runs at FCI to 1e-14, over the 60 determinants above 1e-4
-(`mps/08-orbital_order.py`):
+(`mps/09-orbital_order.py`):
 
 | read-out | determinants shared | coefficients agreeing |
 |---|---|---|
@@ -1090,10 +1105,10 @@ extra. `ctest -R mps_dets_mpi` runs `comm=` at 2 and 3 ranks against the serial 
 `project()` re-optimizes a retained MPS at a new `max_bond`, up or down, resuming with **no
 warm-up** — the first sweep's decimation performs the projection and the rest re-optimize —
 so a ladder costs one warm-up in total rather than one per rung. It lives on the engine
-session, `_dmrg_qops.Dmrg`, and **there is deliberately no `DMRGCI.project()`**:
+session, `_compop.Dmrg`, and **there is deliberately no `DMRGCI.project()`**:
 
 ```python
-import numpy, _dmrg_qops as q
+import numpy, _compop as q
 from pyscf import ao2mo
 
 h1e, ecore = mc.get_h1eff()                                  # ONCE — see below
@@ -1124,7 +1139,7 @@ direction: ramping up carries a trap on stretched N2/cc-pVDZ CAS(10,10) (32 → 
 where a cold M=64 run lands in a septet 5.4e-02 high while the projected ladder reaches exact
 CI. Both are gated in
 [test_project_ladder.py](../tests/python/test_project_ladder.py). Compare the two before
-trusting either — [examples/qops/convergence_ladder.py](../examples/qops/convergence_ladder.py)
+trusting either — [examples/compop/convergence_ladder.py](../examples/compop/convergence_ladder.py)
 does exactly that as its `cold` and `ramp` strategies.
 
 **These describe whatever state the sweep retained, so validate the state first.** All three
@@ -1239,8 +1254,9 @@ Measured on N2/6-31G CAS(4,4) and H4/6-31G CAS(2,2):
 | `mc.nuc_grad_method().kernel()` | yes | CASCI matched pyscf to **4.9e-10**, CASSCF to 2.7e-06 (its orbitals differ at `conv_tol`). **But see the caveat below** |
 | `mc.dump_chk(...)` | CASSCF only | pyscf's own API: `CASCI` has no `dump_chk`, and `CASSCF.dump_chk` takes a required positional argument |
 | `mcscf.spin_square(mc)` | **no** | use `gpu_dmrg_scf.spin_square(mc)` — see §8 |
-| `state_average_()`, `state_specific_()`, `nroots > 1` | **no** | `NotImplementedError` by design, single-root engine |
-| `state_average_mix_()`, **one root per solver** | **yes** | one solver per spin sector, each single-root — nothing multi-root is asked of us. Exact: each state matches its own pyscf CASCI to 0.0e+00 |
+| `nroots > 1`, `state_average_()` | **yes** | up to 10 roots of one sector in one state-averaged DMRG run, the weights of `state_average_` the engine's. CASCI roots match FCI to 1e-9, SA-CASSCF (restricted and `UCASSCF`) pyscf's FCI-based one to 1e-7 |
+| `state_average_mix_()` | **yes** | each solver solves its own sector, with one root or several (with its slice of the mix weights). Exact: each state matches its own pyscf CASCI to 0.0e+00 |
+| `state_specific_()` | runs, not state-specific | pyscf asks for `state + 1` roots, which run state-averaged with equal weights, and keeps root `state`; a warning says so |
 | `fci.addons.fix_spin_()` | **no** | `NotImplementedError`. It injects a `contract_2e` (the one member that must stay absent) and asks for an S² penalty an SZ-only engine cannot apply — silently, both. Rebind the undo: `mc.fcisolver = mc.fcisolver.undo_fix_spin()` |
 | a one-orbital active space (`ncas < 2`) | **no** | `NotImplementedError`: a two-site sweep needs at least one bond. Rejected explicitly because the engine does *not* fail on it — it returns a 1e18 sentinel energy while `has_mps()` still reports True |
 | `mrpt.NEVPT(mc)`, `large_ci`, CI-vector inspection | **no** | no `nevpt_intermediate`, and no dense CI vector exists to inspect |
@@ -1256,7 +1272,7 @@ energy-reconstruction invariant before trusting a gradient; the snippet is in §
 running a different interpreter than the one you installed into. Check with
 `python -c "import sys; print(sys.executable)"`.
 
-**`ImportError: _dmrg_qops is not importable`** — step 1 was skipped or the `.so` is
+**`ImportError: _compop is not importable`** — step 1 was skipped or the `.so` is
 elsewhere. The message lists every directory that was searched. Note that a *sandboxed* or
 container build can report success while leaving no artifact behind: confirm with
 `ls build/*.so` before believing it.
@@ -1266,12 +1282,13 @@ its signature is `DMRGCI(mol=None, max_bond=1000, e_conv=1e-7, ...)`, so that ca
 means `max_bond=6, e_conv=8`. For "6 orbitals, 8 electrons" you want
 `DMRGCASCI(mf, 6, 8)`.
 
-**`NotImplementedError: the qops engine is single-root`** — `nroots > 1`, `state_average_()`
-and `state_specific_()` are out of scope, as are `trans_rdm12` and NEVPT2. **But
-`state_average_mix_()` with one root per solver does work**, and is the supported way to get
-several states: give it one `DMRGCI` per spin sector, each left at `nroots = 1`, and PySCF
-averages them. `tests/python/test_multistate_boundary.py` gates it against pyscf's own CASCI
-per state.
+**Several roots** — `DMRGCI(nroots=k, weights=...)` or `mc.state_average_(weights)` solves the
+k lowest roots of the target sector (at most 10) in one state-averaged run. `kernel()` then
+returns the root energies and one `RootToken` per root, and `mc.ci` holds the tokens. A
+U(1) target of 2Sz = 0 holds every spin, so read `spin_square` per root. A warning on stderr
+(`near-degenerate at the cut`) means the root above the k-th lies within 1e-4 Ha of it: the
+averaged state then depends on which member of the pair the solve keeps, so move the cut.
+`trans_rdm12` and NEVPT2 stay out of scope.
 
 **`NotImplementedError: this solver deliberately has no contract_2e`** — something patched
 the solver, almost always `fci.addons.fix_spin_()`. An S² penalty cannot be applied by an
@@ -1286,18 +1303,18 @@ mc.fcisolver.undo_fix_spin()`.
 that is not a `bool`. `tuning={'no_compshell': 1}` raises; `tuning={'no_compshell': True}`
 works. The message names neither the key nor the expected type, so check the type column of
 the gate table in [docs/api.md](../docs/api.md). Tristate gates (`ab_offload`,
-`form_resident`, `gemm_streams`, `measure_sweep`) *do* take ints — −1/0/1.
+`form_resident`) *do* take ints — −1/0/1.
 
 **Where do the temporary files go, and what do I clean up after a killed job?** Two places.
 
-*The OOC pages* — one directory per session, `qops_ooc_<host>_<pid>_<8hex>/`, holding every
+*The OOC pages* — one directory per session, `compop_ooc_<host>_<pid>_<8hex>/`, holding every
 renormalized block (`blk_L_*.bin`, `blk_R_*.bin`) plus the A/B spill. Many GB at production
 sizes. Its root is resolved by this interface as
 
 | order | source |
 |---|---|
 | 1 | an explicit `DMRGCI(..., scratch_dir=...)` |
-| 2 | `$DMRG_QOPS_SCRATCH` |
+| 2 | `$COMPOP_SCRATCH` |
 | 3 | **`pyscf.lib.param.TMPDIR + "/dmrg"`** — i.e. `$PYSCF_TMPDIR` → `$TMPDIR` → `/tmp` |
 
 `mc.fcisolver.resolved_scratch_dir()` returns it and `dump_flags()` prints it. Note the
@@ -1311,7 +1328,7 @@ a node failure never runs it, and the directory survives:
 
 ```bash
 find "$(python -c 'import gpu_dmrg_scf as g; print(g.default_scratch_root())')" \
-     -maxdepth 1 -name 'qops_ooc_*' -type d -printf '%T@ %p\n' | sort -n
+     -maxdepth 1 -name 'compop_ooc_*' -type d -printf '%T@ %p\n' | sort -n
 ```
 
 The name carries the PID, so `ps -p <pid>` distinguishes a live run from a corpse. The random
@@ -1327,7 +1344,7 @@ point, but nothing reaps it and the name does not say which molecule it belongs 
 find "${PYSCF_TMPDIR:-/tmp}" -maxdepth 1 -name 'dmrgscf-*' -user "$USER" -mtime +1 -delete
 ```
 
-**`DMRG_QOPS_WARMUP_BD` seems to be ignored.** It is, through this interface. `warmup_bond`
+**`COMPOP_WARMUP_BOND` seems to be ignored.** It is, through this interface. `warmup_bond`
 travels on `compute()` rather than the constructor and `DMRGCI` always passes it explicitly,
 so the explicit kwarg wins over the environment default every time. Set
 `solver.warmup_bond` instead — and see the next entry for what it defaults to.
@@ -1423,7 +1440,7 @@ assert abs(e_rec - mc.e_tot) < max(1e-9, 50 * mc.fcisolver.discarded_weight())
 ```
 
 Both sides of the old BeH2 CAS(4,4) bracket (bond 12 vs 16, same integrals) are now permanent
-C++ gates in `qops_rdm`, together with Li/def2-SVP CAS(5,3); the four atoms in
+C++ gates in `compop_rdm`, together with Li/def2-SVP CAS(5,3); the four atoms in
 `tests/python/test_rdm1s.py` are the Python-side regression. See
 [examples/python/spin_multiplicities.py](../examples/python/spin_multiplicities.py),
 which runs the check on every row.
@@ -1438,10 +1455,12 @@ energy-reconstruction invariant above does **not**
 detect it: a trapped state is perfectly self-consistent, so the residual stays at O(dw). Two
 things do, and neither needs a reference energy — `measure_s2()`, since the trapped states
 here are septets reached from a 2Sz = 0 request, and a second run at a different
-`warmup_bond`. [examples/qops/convergence_ladder.py](../examples/qops/convergence_ladder.py)
+`warmup_bond`. [examples/compop/convergence_ladder.py](../examples/compop/convergence_ladder.py)
 runs both as a ladder.
 
 **Which GPU is it using?** `mc.fcisolver.dump_flags()` prints the *resolved* device.
-`gpu_device=None` (the default) means the MPI local rank under a launcher, else `-1` =
-the runtime default = device 0 — so on a multi-GPU box everything lands on card 0 unless
-you set `gpu_device` explicitly.
+`gpu_device=None` (the default) leaves the choice to the engine (`gpu_device="auto"`): above
+one rank each rank takes its index on its node, or 0 when the launcher masked it down to one
+card, and the run checks that no two ranks share a card; with one rank it is `-1`, the runtime
+default = device 0 — so a serial run on a multi-GPU box lands on card 0 unless you set
+`gpu_device` explicitly.

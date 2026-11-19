@@ -18,12 +18,11 @@ empty / α / β / doubly, one row per determinant, plus a coefficient each. An S
 (Dice, Arrow), an internal CISD and a hand-written guess are the same object from here on, so
 they share every line of code below this point — and therefore every test.
 
-**Isometries** are the engine's exchange form: one truncation matrix per site, sites $1..K-2$,
-in the layout `Dmrg.trial_mps()` consumes and `Dmrg.export_isometries()` emits. They are a change
-of basis, and a detail of the binding rather than a currency — everything above passes an `Mps`,
-and `isometries()` is called at the one call that needs the triples. They also carry no record of
-the orbital order they were built under, which is why `ci_guess` takes an `Mps` and refuses raw
-triples.
+**Isometries** are an isometry chain: one truncation per site, sites $1..K-2$, as the state dict
+`Dmrg.trial_mps()` consumes and `Dmrg.export_isometries()` emits. They are a change of basis, and a
+detail of the binding rather than a currency — everything above passes an `Mps`, and
+`isometries()` is called at the one call that needs the chain. A raw chain need not record the
+orbital order it was built under, which is why `ci_guess` takes an `Mps` and refuses raw chains.
 
 **A state** is a wavefunction — every site present, the amplitudes included. `to_fcivec()` and
 `amplitude()` work on one.
@@ -31,7 +30,7 @@ triples.
 ## They are all MPS. Only one thing separates them
 
 Same tensors `T[l, n, r]`, same $(N, 2S_z)$ table per bond, same right-canonical form, same file
-on disk. One class, `mps_state.Mps`, covers all of it, and everything structural — `isometries()`,
+on disk. One class, `gpu_dmrg.state.Mps`, covers all of it, and everything structural — `isometries()`,
 `save()`, `sparsity()`, `canonical_error()`, `bond_dims` — works on any of them.
 
 What differs is whether the collection is a wavefunction or a frame of isometries, and **that is
@@ -79,7 +78,7 @@ plus one $(N, 2S_z)$ table per bond, as an `.npz` with a JSON header — numpy o
 dependency. On CISD states that is 13–20% of the dense elements, and the round trip is bit-exact.
 
 ```python
-from gpu_dmrg.mps_state import Mps
+from gpu_dmrg.state import Mps
 
 mps = Mps.from_ci(dets, norb, Dmax=64)
 mps.save('h2o.mps.npz', source='CISD')     # extra keywords go into the header verbatim
@@ -87,6 +86,11 @@ back = Mps.load('h2o.mps.npz')
 ```
 
 `examples/python/mps/00-save_and_load.py` and `01-inspect_a_file.py`.
+
+Several roots of one chain are one `Mps` too: `Mps.from_roots([a, b], weights)` holds them,
+`mps.root(i)` gives root `i` back as a one-root `Mps`, and the file stores what the roots share
+once (file version 3; a version 2 file of one state still loads).
+`Mps.from_engine(drv, root=i)` reads root `i` of a session.
 
 ## What truncation costs
 
@@ -110,7 +114,7 @@ form. What makes the export exact either way is that a retained centre always si
 
 Bond widths do differ by parity while the state does not — re-gauging an already right-canonical
 set trims nothing, since such a tensor's singular values are all 1 and the weight that never
-reaches a padded direction is in the tensors to its *left*. `ci_to_mps.mps_schmidt_weights` is
+reaches a padded direction is in the tensors to its *left*. `gpu_dmrg.state.ci.mps_schmidt_weights` is
 what shows that.
 
 ## Reading it back out as determinants
@@ -208,14 +212,14 @@ convention are separate choices, and conflating them is the mistake the next sec
 
 `reorder` permutes the orbitals before the solve, so the MPS is in **site** order: site $k$
 holds original orbital `order[k]`. A determinant printed straight off it is therefore in a
-labelling only that run knows.
+labelling only that run knows, unless the map travels with it. The engine's export records it.
 
 ```python
 mps = Mps.from_engine(drv.export_state())
 
-mps.dets()                    # as the MPS holds it -- site order
-mps.dets(order=solver._order)  # original orbital order, sign included
-mps.order, mps.reorder         # the map and how it was produced, when the MPS kept them
+mps.order, mps.reorder         # the map and how it was produced: drv.order() and its setting
+mps.dets()                    # original orbital order, sign included, through mps.order
+mps.dets(order=order)          # the same for an MPS that kept no map
 ```
 
 `Mps.order` is used automatically when the MPS recorded one, so a stored one reads back in
@@ -234,7 +238,7 @@ A closed-shell determinant is always $+1$ — α and β occupy the same orbitals
 are equal and their sum is even. Only open shells can flip. That is what makes an unsigned
 permutation dangerous: it is correct on exactly the determinants anyone checks by eye.
 
-`08-orbital_order.py` solves LiH/STO-3G twice, once on integrals permuted by
+`09-orbital_order.py` solves LiH/STO-3G twice, once on integrals permuted by
 `[5, 2, 0, 4, 1, 3]`. Both runs reach FCI to $10^{-14}$, so the state is never in question:
 
 ```
@@ -262,7 +266,7 @@ Two ways to judge a truncated list, and they differ. Keeping the MPS coefficient
 rest gives an energy that converges but need not improve at every step, since dropping a
 determinant is not a variational operation on the others. Rediagonalizing $H$ in the span of the
 selected determinants — the selected-CI question — falls monotonically: the sets are nested, and a
-larger subspace cannot raise the lowest eigenvalue. `07-determinants_from_an_mps.py` prints both.
+larger subspace cannot raise the lowest eigenvalue. `08-determinants_from_an_mps.py` prints both.
 
 The procedure keeps block2's name, sampling, although nothing is drawn at random. block2's author
 says the same of theirs, in

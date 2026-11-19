@@ -1,0 +1,176 @@
+#pragma once
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+#include "compop/matvec/psi_layout.hpp"
+#include "compop/store/operand.hpp"
+
+namespace compop {
+
+// Block-sparse matvec plan for the executors (GpuExecutor, HostExecutor): Ψ/σ and the stage
+// intermediates U/V are block-sparse (packed per (sector,sector) block) instead of dense per-term
+// M_L×M_R — ~S× smaller (the operators are block-diagonal in the SZ sectors). It is the compiled
+// form of U1Matvec::apply_bs: per term, stage-1 GEMMs U = op(Ψ_block)·op(O^R_block), stage-2
+// V = op(O^L_block)·U, then ζ-reduction into the canonical σ blocks. Ψ/σ are packed in
+// DotBlockVec canonical order; U/V slots are assigned per (term, sector-pair). All offsets are
+// 64-bit element offsets into the packed buffers, the GEMM dimensions 32-bit. Validated on the CPU
+// against apply_bs (apply_bs_via_plan, the executors).
+struct MatvecPlan {
+    int total_psi = 0, total_sig = 0; // packed Ψ / σ sizes (doubles)
+    long total_U = 0, total_V = 0;    // the reused U / V buffer sizes (doubles)
+
+    std::vector<OperandHandle> ops; // deduped operator blocks (host row-major)
+    // d_op bytes (doubles) per operator family, for the [BSMEM] diagnostic / VRAM tuning (which
+    // family dominates d_op), indexed by fam_code (cre A B S P Q H). Accumulated as each distinct
+    // block is added to d_op (post content-dedup), so it sums to the operand sizes.
+    long op_fam[7] = {0, 0, 0, 0, 0, 0, 0};
+    std::unordered_map<const double*, signed char> op_fam_dbg; // audit only: ptr → family
+    // Profiling ≥ 3, parallel to ops: (origin, family, owned) of each operand (OpTag in
+    // store/operand.hpp; origin −1 = untagged) — the executor's [vram-ledger] attribution.
+    std::vector<std::array<signed char, 3>> op_tag;
+    // COMPOP_COST_DUMP: (HTerm::cost_key, Σ 2·m·n·k of the key's g1/g2 entries) per apply.
+    std::vector<std::pair<int, double>> key_flops;
+
+    PsiLayout psi; // the packed Ψ and σ layout (canonical order; ld = cols); pack/unpack read it
+
+    // Stage-1: U[u_off] (rows×cols, ld=cols) = sgn · A · op(B). A = packed Ψ block at a_off
+    // (rows×k, ld=a_ld); B = ops[b_op] (b_ld-wide), transB. Identity O^R terms emit no stage-1
+    // entry — their stage-2 GEMMs read the packed Ψ directly (G2::b_psi), so b_op is always ≥ 0.
+    struct G1 {
+        int color, rows, cols, k;
+        long a_off;
+        int a_ld;
+        double sgn;
+        int b_op, b_ld;
+        bool transB;
+        long u_off;
+    };
+    std::vector<G1> g1;
+
+    // Stage-2: V[v_off] (rows×cols, ld=cols) = sgn · op(A) · B. A = ops[a_op] (a_ld-wide),
+    // transA; B = U[b_off] (k×cols, ld=cols) — or the packed Ψ at b_off when b_psi (identity-O^R
+    // term: the stage-1 copy is skipped; the input coupling parity rides in sgn). Identity O^L
+    // terms emit no stage-2 entry (the reduction reads U, Red::from_u), so a_op is always ≥ 0.
+    // sgn = the odd-h.c. column parity (-1)^{N_L(ket)} × the b_psi input parity — constant per
+    // operand block — as the batched-GEMM group alpha; no parity-scaled operator copies exist.
+    struct G2 {
+        int color, rows, cols, k;
+        int a_op, a_ld;
+        bool transA;
+        long b_off, v_off;
+        double sgn = 1.0;
+        bool b_psi = false;
+    };
+    std::vector<G2> g2;
+
+    // ζ-reduction: sig[s_off] (rows×cols) += zeta · SRC[v_off]; SRC = V, or U when from_u
+    // (identity-O^L term — its stage-2 copy is skipped; O^R is non-null there, so the U slot is
+    // a real GEMM output, never Ψ-backed).
+    struct Red {
+        long v_off, s_off;
+        int rows, cols;
+        double zeta;
+        bool from_u = false;
+    };
+    std::vector<Red> red;
+
+    // Term chunking (the VRAM bound): terms are processed in chunks so the U/V intermediates are
+    // reused across chunks — total_U/total_V is one chunk's worth (bounded), not Σ over all nterm.
+    // Within a chunk the g1/g2 u_off/v_off are local to the reused [0,total_U)/[0,total_V) buffers;
+    // s_off (into σ) and a_off (into Ψ) stay global. Each Chunk is a contiguous [lo,hi) range into
+    // g1/g2/red. A consumer zeroes U/V, runs the chunk's g1→U / g2→V / red(+=ζV→σ), reuses, repeats.
+    // Rolling forming: formed comp-op blocks are chunk-local too — win_doubles is the chunk's
+    // window footprint, [w_lo,w_hi) slices cwin_op/cwin_off (this chunk's formed op ids + their
+    // window offsets) and [f_lo,f_hi) slices cform (the forming entries the executor re-runs into
+    // the window right before this chunk's GEMMs, inside every apply).
+    struct Chunk {
+        int g1_lo, g1_hi, g2_lo, g2_hi, red_lo, red_hi;
+        long u_used = 0, v_used = 0; // this chunk's U/V extents — the executor zeroes only these
+                                     // prefixes (total_U/total_V is the max, most chunks use less)
+        long win_doubles = 0;
+        int w_lo = 0, w_hi = 0, f_lo = 0, f_hi = 0;
+    };
+    std::vector<Chunk> chunks;
+
+    // Device forming: ops blocks flagged op_formed are not uploaded — they are formed in d_op
+    // from other ops blocks (the forming inputs, which are uploaded) via weighted reductions,
+    // before the σ-GEMMs. out_op is a formed block = Σ over its Form entries of w · op(ops[src_op])
+    // (transpose ⇒ out[r,c] += w·src[c,r]). This is the complementary-operator forming
+    // (P/Q/S = Σ integral·stored-op) done on the GPU from the resident operators — no host
+    // materialization, no separate forming-input round-trip. Empty ⇒ every op block is uploaded.
+    struct Form {
+        int out_op; // ops index of the formed block (op_formed[out_op] == 1)
+        int src_op; // ops index of an uploaded source block
+        double w;
+        int transpose;  // 1 ⇒ out[r,c] += w·src[c,r] (src is cols×rows)
+        int rows, cols; // out block dims
+    };
+    std::vector<Form> form;
+    // Stacked device forming (the spin-adapted plan): every out_op block (rows × cols, formed) of
+    // one SForm is out_g += Σ_s W[g, s] · op(ops[src_op[s]]), op = transpose when src_tr[s] —
+    // one gather + GEMM + scatter instead of n_out × n_src Form entries. W is row-major
+    // out_op.size() × src_op.size(). Ctor-formed like `form` (resident forming only).
+    struct SForm {
+        int rows = 0, cols = 0;
+        std::vector<int> out_op, src_op;
+        std::vector<char> src_tr;
+        std::vector<double> W;
+    };
+    std::vector<SForm> sform;
+    // Per ops block: 0 = uploaded; 1 = formed in the rolling window (re-formed per chunk
+    // inside every apply); 2 = formed once into its d_op slot by the executor ctor (the partial
+    // residency of rolling mode — see form_resident below).
+    std::vector<char> op_formed;
+
+    // Resident (default whenever it fits) vs rolling forming. Resident: formed blocks get d_op
+    // slots and one forming pass per bond in the ctor (cwin/cform stay empty). Rolling
+    // (form_resident=false): formed blocks live in a reused window buffer (window_doubles = max
+    // chunk footprint) that each chunk re-forms as part of every apply — the forming
+    // step, run per contraction batch so the formed comp-ops never sit resident
+    // through the Davidson. Partial residency softens the re-forming cost: the plan promotes
+    // the formed blocks with the largest window footprint (size × chunk appearances) to
+    // ctor-formed d_op residents (op_formed == 2) within the spare-VRAM budget, so a block that
+    // many chunks reference is formed once per bond, not once per chunk per apply.
+    bool form_resident = true;
+    std::vector<int> cwin_op;   // per-chunk formed op ids (sliced by Chunk.w_lo/w_hi)
+    std::vector<long> cwin_off; // parallel: the op's offset in the chunk window
+    struct CForm {              // per-chunk forming entries (sliced by Chunk.f_lo/f_hi)
+        long out_off;           // window offset of the formed block (chunk-local)
+        int src_op;             // ops index of an uploaded source block
+        double w;
+        int transpose;
+        int rows, cols;
+    };
+    std::vector<CForm> cform;
+    long window_doubles = 0; // window buffer size = max over chunks of win_doubles
+    // Device bytes the executor hands back before the solve: the regions and the grow source its
+    // operands do not live in.
+    std::size_t released_bytes = 0;
+
+    // Free the heavy build-time descriptor arrays once the GpuExecutor ctor has uploaded them to
+    // the device; pack/unpack only need the layout afterwards.
+    void release_build_arrays() {
+        g1 = {};
+        g2 = {};
+        red = {};
+        sform = {};
+        ops = {};
+        chunks = {};
+    }
+};
+
+// A hash of everything the executor reads from a compiled plan (entries, chunks, operand sizes and
+// identities without their generation, forming entries and stacks, colours; not the operand
+// addresses). Two plans with the same
+// fingerprint run the same GEMMs and reductions.
+std::uint64_t plan_fingerprint(const MatvecPlan& plan);
+// With COMPOP_PLAN_HASH set, one [planhash] line per compiled plan on stderr: rank, symmetry, a
+// per-process sequence number, the entry counts and the fingerprint.
+void plan_fingerprint_report(const MatvecPlan& plan, const char* sym);
+
+} // namespace compop

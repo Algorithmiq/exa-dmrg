@@ -1,0 +1,330 @@
+#include "compop/sweep/bond_memory.hpp"
+
+#include <algorithm>
+
+#include "compop/algebra/dotblocks.hpp" // comp_pq_resident_doubles, comp_pq_max_slab_doubles
+#include "compop/core/coupled.hpp"      // n_dot_states, dot_qn
+#include "compop/memory/phase_table.hpp"
+#include "compop/renorm/estimate.hpp"
+#include "compop/solver/davidson.hpp"
+#include "compop/store/estimate.hpp"
+#include "compop/util/config.hpp"
+
+namespace compop {
+
+namespace {
+
+constexpr std::size_t kD = sizeof(double);
+constexpr std::size_t kTrim = std::size_t{4} << 30;                // the region scratch kept at a bond's top
+constexpr std::size_t kHostRegionStaging = std::size_t{512} << 20; // the device staging's cap
+constexpr std::size_t kUploadLane = std::size_t{128} << 20;        // the A/B upload lane's two pinned buffers
+constexpr std::size_t kOpStage = std::size_t{32} << 20;            // one buffer of the d_op upload's pinned pair
+
+// The phases from `first` through `last`.
+constexpr unsigned span(MemPhase first, MemPhase last) {
+    return phase_span(first, last);
+}
+
+// Doubles of the isometry blocks from X to Y: the (block sector, kept sector) pairs a dot state
+// joins.
+std::size_t isometry_doubles(const BlockShape& X, const BlockShape& Y) {
+    std::size_t n = 0;
+    for (int a = 0; a < n_dot_states(); ++a)
+        for (const SecRange& x : X.secs)
+            for (const SecRange& y : Y.secs)
+                if (x.len && y.len && y.q == x.q + dot_qn(a))
+                    n += static_cast<std::size_t>(x.len) * y.len;
+    return n;
+}
+
+} // namespace
+
+void forecast_bond_blocks(const Config& cfg,
+                          const BlockShape& L,
+                          const BlockShape& R,
+                          const BondBlocksIn& in,
+                          MemForecast& f) {
+    const unsigned bond = span(MemPhase::Hydrate, MemPhase::Predict);
+    // What the bond finds on the device and in pinned memory: the staging (the device buffer grows
+    // up to its cap), the device eigensolver's buffers, and the previous grow's pool and slab
+    // scratch until this bond's top frees the pool and trims the scratch.
+    f.add_phases(MemTag::Staging, kHostRegionStaging, bond, MemFigure::Cap);
+    if (in.np > 1) { // the regions of the bond pass the pinned bounce
+        f.add_phases(MemTag::Staging, in.staging_pinned + kHostRegionStaging, bond, MemFigure::Cap, MemKind::Pinned);
+    }
+    else {
+        // one rank: the A/B upload lane, from the matvec the d_op upload's pair, from the solve the
+        // bounce the Davidson reads its diagonal through (the grow's downloads may grow it)
+        std::size_t blk = 0; // the largest operand block
+        for (const BlockShape* X : {&L, &R})
+            for (const SecRange& r : X->secs)
+                blk = std::max(blk, static_cast<std::size_t>(r.len) * r.len);
+        const std::size_t lane = in.ab_offload ? kUploadLane : 0;
+        const std::size_t pair = 2 * std::max(kOpStage, blk * kD);
+        const std::size_t diag = std::min(kHostRegionStaging, in.psi * kD);
+        const std::size_t held = in.staging_pinned;
+        f.add(MemTag::Staging,
+              std::max(held, lane),
+              MemPhase::Hydrate,
+              MemPhase::CompS,
+              MemFigure::Cap,
+              MemKind::Pinned);
+        f.add(MemTag::Staging,
+              std::max(held, lane + pair),
+              MemPhase::Matvec,
+              MemPhase::Matvec,
+              MemFigure::Cap,
+              MemKind::Pinned);
+        f.add(MemTag::Staging,
+              std::max(held, lane + pair + diag),
+              MemPhase::Davidson,
+              MemPhase::Measure,
+              MemFigure::Cap,
+              MemKind::Pinned);
+        f.add(MemTag::Staging,
+              std::max(held, lane + pair + diag),
+              MemPhase::Grow,
+              MemPhase::Predict,
+              MemFigure::Cap,
+              MemKind::Pinned);
+    }
+    f.add_phases(MemTag::Dense, in.dense, bond, MemFigure::Exact);
+    f.add(MemTag::ExecPool, in.carry_exec, MemPhase::Hydrate, MemPhase::Hydrate, MemFigure::Exact);
+    f.add(MemTag::RegionScratch, in.carry_scratch, MemPhase::Hydrate, MemPhase::Hydrate, MemFigure::Exact);
+    // A bond that did not grow leaves its matvec pool to this bond's build.
+    f.add(MemTag::OpPool, in.carry_op, MemPhase::Hydrate, MemPhase::Hydrate, MemFigure::Exact);
+    f.add(MemTag::MatvecWork, in.carry_work, MemPhase::Hydrate, MemPhase::Hydrate, MemFigure::Exact);
+    f.add(MemTag::FormWindow, in.carry_window, MemPhase::Hydrate, MemPhase::Hydrate, MemFigure::Exact);
+    // The cre/des region of the solve window: whole, or streamed slice by slice; released before
+    // the solve by the configuration or its size. It keeps the capacity of an earlier bond.
+    if (in.cd_device) {
+        const std::size_t need = estimate_cd_region_doubles(L.empty() ? nullptr : &L, R.empty() ? nullptr : &R) * kD;
+        const bool stream = cfg.cd_stream != 0 && in.np > 1 && (cfg.cd_stream == 1 || need * 8 >= in.total);
+        if (!stream) {
+            const bool release = in.np > 1 && cfg.cd_release != 0 && (cfg.cd_release == 1 || need * 8 >= in.total);
+            f.add_phases(MemTag::CdRegion,
+                         std::max(in.cd_cap, need),
+                         release ? span(MemPhase::Hydrate, MemPhase::Matvec) : bond,
+                         MemFigure::Exact);
+        }
+    }
+    // The A/B window: the owned A/B pairs of the blocks the host does not hold whole.
+    if (in.ab_device) {
+        std::size_t ab = 0;
+        for (const BlockShape* X : in.ab)
+            if (X)
+                ab += estimate_ab_owned_doubles(*X, in.rank, in.np);
+        f.add_phases(MemTag::AbRegion,
+                     ab * kD,
+                     in.ab_released ? span(MemPhase::Hydrate, MemPhase::Matvec) : bond,
+                     MemFigure::Bound);
+    }
+    // The incoming stash, until the grow consumes it (a parked one leaves the device for the solve).
+    f.add(MemTag::Stash, in.stash_in, MemPhase::Hydrate, MemPhase::Grow, MemFigure::Bound);
+    if (!in.comp)
+        return;
+    // The complementary block's formed P and Q and their A/B sources, from the forming through the
+    // solve; above one rank this rank's share (at least one double each).
+    const BlockShape& X = *in.comp;
+    std::size_t pq = 0;
+    for (bool p : {true, false}) {
+        const std::size_t d = comp_pq_resident_doubles(X.secs, in.comp_ext, p, in.rank, in.np);
+        pq += in.np > 1 ? std::max<std::size_t>(d, 1) : d;
+    }
+    f.add(MemTag::FormedPQ, pq * kD, MemPhase::FormPQ, MemPhase::Davidson, MemFigure::Exact);
+    if (!in.comp_ab_stashed)
+        f.add(MemTag::BondCtx,
+              estimate_ab_owned_doubles(X, in.rank, in.np) * kD,
+              MemPhase::FormPQ,
+              MemPhase::Davidson,
+              MemFigure::Bound);
+    // The forming's executor pool and, above one rank, the slab slots of the P/Q forming and the
+    // comp-S completion (one pool of slots, trimmed only once the matvec is set up), the comp-S
+    // context and the stacked-forming scratch. Budgets cap them.
+    const std::size_t hwm = in.scratch_hwm;
+    f.add(MemTag::ExecPool,
+          2 * static_cast<std::size_t>(std::max(in.forming_budget, 0L)) * kD,
+          MemPhase::FormPQ,
+          MemPhase::Matvec,
+          MemFigure::Cap);
+    if (in.np > 1) {
+        std::size_t slab = 0;
+        for (bool p : {true, false})
+            slab = std::max(slab, comp_pq_max_slab_doubles(X.secs, in.comp_ext, p, in.pq_slab) * kD);
+        const std::size_t slots = static_cast<std::size_t>(std::max(2, std::min(in.s_inflight, 8)));
+        const std::size_t comps = static_cast<std::size_t>(std::max(in.comps_slab, 0L)) * kD;
+        f.add(MemTag::RegionScratch,
+              std::max({std::min(in.carry_scratch, kTrim), 2 * std::max(hwm, slab), slots * std::max(hwm, comps)}),
+              MemPhase::FormPQ,
+              MemPhase::Matvec,
+              MemFigure::Cap);
+        f.add(MemTag::BondCtx,
+              static_cast<std::size_t>(std::max(in.comps_residual, 0L)) * kD,
+              MemPhase::CompS,
+              MemPhase::CompS,
+              MemFigure::Cap);
+    }
+    // the stacked-forming scratch of the comp-S completion (which raises it to its real size
+    // before allocating it) and of the matvec's forming
+    const std::size_t stack = static_cast<std::size_t>(std::max(in.stack_budget, 0L)) * kD;
+    f.add(MemTag::StackScratch, stack, MemPhase::CompS, MemPhase::CompS, MemFigure::Cap);
+    f.add(MemTag::StackScratch, stack, MemPhase::Matvec, MemPhase::Matvec, MemFigure::Cap);
+}
+
+void forecast_davidson(int maxdim, int n, int np, MemForecast& f, int k, int kcap) {
+    f.drop(MemTag::Davidson);
+    f.add(MemTag::Davidson,
+          dav_peak_bytes(maxdim, n, np, k, kcap),
+          MemPhase::Davidson,
+          MemPhase::Davidson,
+          MemFigure::Cap);
+}
+
+void forecast_grow(const BlockShape& X,
+                   const std::vector<int>& ext_x,
+                   const BlockShape& Y,
+                   const std::vector<int>& ext_y,
+                   const GrowIn& in,
+                   MemForecast& f) {
+    // The outgoing stash: the grown block's owned A/B, when they fit the stash budget.
+    const std::size_t stash = estimate_stash_doubles(Y, in.rank, in.np);
+    const bool stashed = stash <= in.stash_cap;
+    if (stashed)
+        f.add(MemTag::Stash, stash * kD, MemPhase::Grow, MemPhase::Predict, MemFigure::Bound);
+    // The grown block in host memory next to the blocks the bond holds: its operators, the A/B
+    // too when they do not stay on the device. A parked stash's host copy leaves before they
+    // arrive, so the grow holds the larger of the two.
+    const BlockDoubles y = estimate_block_doubles(Y, ext_y, in.rank, in.np);
+    // One rank: the grow downloads the grown block's operators through the pinned bounce, which
+    // grows past the Davidson's diagonal up to its cap.
+    if (in.np <= 1) {
+        const std::size_t dl = std::min(kHostRegionStaging, y.total() * kD);
+        const std::size_t had = std::min(kHostRegionStaging, in.psi * kD);
+        if (dl > had)
+            f.raise(MemTag::Staging, MemPhase::Grow, f.phase_bytes(MemPhase::Grow, MemKind::Pinned) + dl - had);
+    }
+    const bool streamed = !stashed && in.ab_streamed;
+    const std::size_t grown = (y.total() - (stashed || streamed ? y.A + y.B : 0)) * kD;
+    const std::size_t parked = f.named_bytes(MemPhase::Grow, MemSpace::Host, "parked stash");
+    f.add_named(MemSpace::Host, "grown block", grown > parked ? grown - parked : 0, MemPhase::Grow, MemPhase::Grow);
+    f.add_named(MemSpace::Host, "grown block", grown, MemPhase::Predict, MemPhase::Predict);
+    // streamed: the operators of a chunk on their way to the pager, and the part in flight
+    if (streamed)
+        f.add_named(MemSpace::Host,
+                    "streamed A/B",
+                    std::min(y.A + y.B, 2 * estimate_grow_res_doubles(X, Y, in.grow_res)) * kD,
+                    MemPhase::Grow,
+                    MemPhase::Grow);
+    // The grow's context: the source block's operands the stash does not hold and the isometry.
+    const BlockDoubles x = estimate_block_doubles(X, ext_x, in.rank, in.np);
+    std::size_t ident = 0; // the block's identity and parity per sector
+    for (const SecRange& r : X.secs)
+        ident += 2 * static_cast<std::size_t>(r.len) * r.len;
+    const std::size_t ctx =
+        (in.cd_region ? 0 : x.cd) + x.S + x.H + (in.stash_in ? 0 : x.A + x.B) + isometry_doubles(X, Y) + ident;
+    f.add(MemTag::BondCtx, ctx * kD, MemPhase::Grow, MemPhase::Grow, MemFigure::Bound);
+    // Its executor pool (the results and the outputs of a chunk), held into the next bond's
+    // hydration, and above one rank the S/H completion's two slab slots.
+    f.add(MemTag::ExecPool,
+          2 * estimate_grow_res_doubles(X, Y, in.grow_res) * kD,
+          MemPhase::Grow,
+          MemPhase::Predict,
+          MemFigure::Cap);
+    if (in.np > 1) {
+        long slab = 0;
+        for (long s : estimate_sh_slabs(Y, ext_y, std::max(in.comps_slab, 1L)))
+            slab = std::max(slab, s);
+        f.add(MemTag::RegionScratch,
+              2 * std::max(in.scratch_hwm, static_cast<std::size_t>(slab) * kD),
+              MemPhase::Grow,
+              MemPhase::Predict,
+              MemFigure::Cap);
+    }
+}
+
+std::size_t forecast_grow_placed(const BlockShape& X,
+                                 const std::vector<int>& ext_x,
+                                 const BlockShape& Y,
+                                 const std::vector<int>& ext_y,
+                                 GrowIn in,
+                                 MemForecast& f,
+                                 std::size_t device) {
+    if (device > 0) {
+        MemForecast probe = f;
+        forecast_grow(X, ext_x, Y, ext_y, in, probe);
+        if (probe.phase_bytes(MemPhase::Grow) > device)
+            in.stash_cap = 0;
+    }
+    forecast_grow(X, ext_x, Y, ext_y, in, f);
+    return in.stash_cap;
+}
+
+void forecast_warmup_grow(const Config& cfg,
+                          const BlockShape& X,
+                          const std::vector<int>& ext_x,
+                          const BlockShape& Y,
+                          const std::vector<int>& ext_y,
+                          const WarmupGrowIn& in,
+                          MemForecast& f) {
+    const MemPhase w = MemPhase::Warmup;
+    f.add(MemTag::Staging, kHostRegionStaging, w, w, MemFigure::Cap);
+    f.add(MemTag::Staging, in.staging_pinned + kHostRegionStaging, w, w, MemFigure::Cap, MemKind::Pinned);
+    f.add(MemTag::ExecPool, in.carry_exec, w, w, MemFigure::Exact);
+    f.add(MemTag::RegionScratch, in.carry_scratch, w, w, MemFigure::Exact);
+    if (in.cd_device) {
+        const std::size_t need =
+            estimate_cd_region_doubles(X.side == 'L' ? &X : nullptr, X.side == 'L' ? nullptr : &X) * kD;
+        const int np = in.grow.np;
+        const bool stream = cfg.cd_stream != 0 && np > 1 && (cfg.cd_stream == 1 || need * 8 >= in.total);
+        if (!stream)
+            f.add(MemTag::CdRegion, need, w, w, MemFigure::Exact);
+    }
+    // the grow's sets, moved into the warm-up phase; without a stash slot the grown A/B stay in a
+    // context of the grow, booked as one
+    MemForecast g;
+    forecast_grow(X, ext_x, Y, ext_y, in.grow, g);
+    for (const MemSet& s : g.sets())
+        if (s.first == MemPhase::Grow)
+            f.add(s.tag == MemTag::Stash ? MemTag::BondCtx : s.tag, s.bytes, w, w, s.fig, s.kind);
+}
+
+void forecast_su2_bond(const Su2BondIn& in, MemForecast& f) {
+    const unsigned bond = span(MemPhase::Hydrate, MemPhase::Predict);
+    f.add_phases(MemTag::Staging, kHostRegionStaging, bond, MemFigure::Cap);
+    f.add_phases(MemTag::Staging, in.staging_pinned + kHostRegionStaging, bond, MemFigure::Cap, MemKind::Pinned);
+    f.add(MemTag::ExecPool, in.carry_exec, MemPhase::Hydrate, MemPhase::Hydrate, MemFigure::Exact);
+    f.add(MemTag::OpPool, in.carry_op, MemPhase::Hydrate, MemPhase::Hydrate, MemFigure::Exact);
+    f.add(MemTag::MatvecWork, in.carry_work, MemPhase::Hydrate, MemPhase::Hydrate, MemFigure::Exact);
+    f.add(MemTag::FormWindow, in.carry_window, MemPhase::Hydrate, MemPhase::Hydrate, MemFigure::Exact);
+}
+
+void forecast_su2_grow(std::size_t source, std::size_t extra, long grow_res, MemForecast& f) {
+    f.add(MemTag::BondCtx, (source + extra) * kD, MemPhase::Grow, MemPhase::Grow, MemFigure::Cap);
+    f.add(MemTag::ExecPool,
+          2 * static_cast<std::size_t>(std::max(grow_res, 0L)) * kD,
+          MemPhase::Grow,
+          MemPhase::Predict,
+          MemFigure::Cap);
+}
+
+void forecast_host(std::size_t base, std::size_t blocks, std::size_t psi, MemForecast& f, int k) {
+    f.add_named(MemSpace::Host, "process", base, MemPhase::Hydrate, MemPhase::Predict);
+    f.add_named(MemSpace::Host, "blocks", blocks, MemPhase::Hydrate, MemPhase::Predict);
+    // the guesses, the diagonal, the states and the residual of the solve
+    f.add_named(MemSpace::Host,
+                "psi",
+                (2 * static_cast<std::size_t>(k) + 2) * psi * kD,
+                MemPhase::Davidson,
+                MemPhase::Predict);
+    f.set_host_complete(true);
+}
+
+bool cd_region_leaves(const Config& cfg, const BlockShape& L, const BlockShape& R, int np, std::size_t total) {
+    if (np <= 1)
+        return false;
+    const std::size_t need = estimate_cd_region_doubles(L.empty() ? nullptr : &L, R.empty() ? nullptr : &R) * kD;
+    const bool big = need * 8 >= total;
+    return (cfg.cd_stream != 0 && (cfg.cd_stream == 1 || big)) || (cfg.cd_release != 0 && (cfg.cd_release == 1 || big));
+}
+
+} // namespace compop

@@ -1,0 +1,63 @@
+#pragma once
+
+#include <cstddef>
+
+namespace compop {
+
+// Per-collective accounting for a sweep's communication.
+//
+// A wall-clock scope around a collective cannot distinguish three unrelated costs: the wire time of
+// the volume it moves, the time the earliest rank spends waiting for the latest one to arrive, and
+// (for the asynchronous region completions) the part of the transfer that was hidden behind
+// forming. A ledger entry carries all of them, attributed to the phase that issued the collective,
+// so a bandwidth problem, a load-imbalance problem and a lost overlap look different in the report.
+//
+// The label is a scoped, nestable name set by the caller: the transport functions are shared by
+// every phase, so only the caller knows which one is paying.
+
+void comm_label_push(const char* name);
+void comm_label_pop();
+
+struct CommLabel {
+    explicit CommLabel(const char* n) { comm_label_push(n); }
+    ~CommLabel() { comm_label_pop(); }
+    CommLabel(const CommLabel&) = delete;
+    CommLabel& operator=(const CommLabel&) = delete;
+};
+
+// Record one collective under the innermost active label; a record with no active label is dropped.
+//   bytes   payload of this rank's call
+//   blocked seconds the caller was actually held up (the exposed cost)
+//   window  seconds from issue to completion (equals `blocked` for a blocking collective; larger
+//           when an asynchronous completion ran beside other work — window − blocked was hidden)
+//   skew    seconds spent in the rendezvous barrier ahead of the transfer, 0 when not probed
+void comm_record(std::size_t bytes, double blocked, double window, double skew);
+// Same, under an explicitly named label. An asynchronous completion is charged to the phase that
+// issued it, which is not necessarily the scope that later waits for it.
+void comm_record_at(const char* name, std::size_t bytes, double blocked, double window, double skew);
+const char* comm_label_top(); // innermost active label, nullptr when none
+
+// True when the run asks for the arrival-skew probe (COMPOP_COMM_SKEW): a barrier ahead of each
+// blocking transfer, which moves the wait for the latest rank out of the transfer and into a figure
+// of its own without changing what the run does. Asynchronous completions are never probed — a
+// barrier there would serialise them against their producer and destroy the overlap that the
+// exposed/hidden split exists to measure.
+bool comm_skew_probe();
+
+// Collective trace for comparing two runs: with COMPOP_COLL_TRACE=<dir>, every collective call
+// appends "<function> <bytes>" to <dir>/coll.<rank>.txt in call order.
+void comm_trace(const char* what, std::size_t bytes);
+// A "# text" line in the same trace, e.g. the bond a run is at; not a collective.
+void comm_trace_mark(const char* text);
+
+int comm_ledger_size();
+void comm_ledger_row(int i,
+                     const char** name,
+                     double* calls,
+                     double* bytes,
+                     double* blocked,
+                     double* window,
+                     double* skew);
+void comm_ledger_report(); // one table to stderr, rank 0, most expensive first
+
+} // namespace compop

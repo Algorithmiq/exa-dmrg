@@ -1,0 +1,59 @@
+#!/usr/bin/env python
+"""Orbital-order algebra for analysis and hand-made permutations.
+
+The engine chooses and applies the order of a run itself (``Dmrg(reorder=...)``,
+``DMRGCI.reorder``), and ``_compop.fiedler_order`` / ``_compop.exchange_interaction_matrix`` are
+its ordering. What stays here is index algebra on top of that: the cost an order is chosen by,
+permuting integrals by hand, and inverting an order.
+
+Nothing here imports ``pyscf`` or ``_compop``.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+import numpy.typing as npt
+
+from .launch import ERI, H1e, _c
+
+__all__ = [
+    "invert_order",
+    "ordering_cost",
+    "reorder_integrals",
+]
+
+
+def ordering_cost(interaction_matrix: npt.ArrayLike, order: npt.ArrayLike | None = None) -> float:
+    """`sum_pq I_pq |p - q|` evaluated in `order` — what the Fiedler order minimizes.
+
+    Lower means less entanglement has to cross any given cut, which is what sets the bond
+    dimension a chain needs.
+    """
+    mi = np.asarray(interaction_matrix, dtype=float)
+    if order is not None:
+        order = np.asarray(order, dtype=int)
+        mi = mi[np.ix_(order, order)]
+    dist = np.abs(np.subtract.outer(np.arange(len(mi)), np.arange(len(mi))))
+    return float((mi * dist).sum())
+
+
+def reorder_integrals(h1e: H1e, eri: ERI, order: npt.ArrayLike) -> tuple[H1e, ERI]:
+    """Permute the active orbitals of restricted or unrestricted integrals: index k reads orbital ``order[k]``.
+
+    The same permutation the engine applies for ``reorder``. Every unrestricted block takes it on
+    all of its axes, the mixed ``g_ab`` included.
+    """
+    order = np.asarray(order, dtype=int)
+    ix2, ix4 = np.ix_(order, order), np.ix_(order, order, order, order)
+    if isinstance(h1e, (tuple, list)):
+        return (tuple(_c(np.asarray(x)[ix2]) for x in h1e), tuple(_c(np.asarray(x)[ix4]) for x in eri))
+    return _c(np.asarray(h1e)[ix2]), _c(np.asarray(eri)[ix4])
+
+
+def invert_order(order: npt.ArrayLike) -> np.ndarray:
+    """``argsort(order)``: position ``p`` holds the site of orbital ``p``.
+
+    With ``order[i]`` the orbital at chain site ``i``, a site-indexed ``X_site`` reads back as
+    ``X = X_site[np.ix_(inv, inv)]``.
+    """
+    return np.argsort(np.asarray(order, dtype=int))

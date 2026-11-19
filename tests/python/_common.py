@@ -34,11 +34,11 @@ def cuda_device_count():
         return count.value
 
 
-def qops_importable():
+def compop_importable():
     try:
         # An actual import, not importlib.util.find_spec: a built-but-unloadable extension
         # (wrong CUDA, missing libmpi) must skip the gate too, and find_spec would say yes.
-        import _dmrg_qops  # noqa: F401
+        import _compop  # noqa: F401
     except ImportError:
         return False
     else:
@@ -51,8 +51,8 @@ def qops_importable():
 # on its own node, so comparing it against the global rank count is right only on one node: at
 # 2 nodes x 2 GPUs `ndev >= SIZE` reads 2 >= 4 and the gate self-skips, and a global allgather
 # of the resolved devices returns [0, 1, 0, 1] and calls a correct layout a duplicate.
-# `_check_one_gpu_per_rank` (utils.py:140) already splits on COMM_TYPE_SHARED; these two bring
-# the gates in line with it.
+# The engine's one-GPU-per-rank check (comm/gpu_layout.hpp) already splits on COMM_TYPE_SHARED; these
+# two bring the gates in line with it.
 #
 # Both are collective on `comm` and free the node communicator, so callers cannot leak one.
 
@@ -79,16 +79,38 @@ def node_gather(comm, value):
         node.Free()
 
 
+def device_bus(device):
+    """PCI bus id of the card `device` names (the runtime default card for -1)."""
+    import _compop
+
+    return _compop.gpu_pci_bus_id(max(device, 0))
+
+
+def one_card_per_rank(comm):
+    """Whether every rank on this rank's node can run on a card of its own.
+
+    The two layouts the engine's device choice accepts: every rank sees at least as many cards
+    as the node has ranks, or each rank is masked to one card and the cards differ. Collective
+    on `comm`; the answer is per node, so callers reduce it over `comm` for a unanimous skip.
+    """
+    ndev = cuda_device_count()
+    bus = device_bus(0) if ndev >= 1 and compop_importable() else ""
+    claims = node_gather(comm, (ndev, bus))
+    if any(n < 1 or not b for n, b in claims):
+        return False
+    return all(n >= len(claims) for n, _ in claims) or len({b for _, b in claims}) == len(claims)
+
+
 HAVE_CUDA = cuda_device_count() > 0
-HAVE_QOPS = qops_importable()
+HAVE_COMPOP = compop_importable()
 
 # The spin-adapted (sym='su2') mode solves on the host unless a device is present, so its gates
 # need the extension but no device.
-requires_engine_cpu = unittest.skipUnless(HAVE_QOPS, "needs an importable _dmrg_qops")
+requires_engine_cpu = unittest.skipUnless(HAVE_COMPOP, "needs an importable _compop")
 
 requires_engine = unittest.skipUnless(
-    HAVE_CUDA and HAVE_QOPS,
-    "needs a CUDA device and an importable _dmrg_qops (GPU-only engine; the CPU path is "
+    HAVE_CUDA and HAVE_COMPOP,
+    "needs a CUDA device and an importable _compop (GPU-only engine; the CPU path is "
     "not a valid stand-in — its energies differ)",
 )
 
@@ -112,7 +134,7 @@ def rdm_energy_residual(mc):
     `Sum h.gamma + 1/2 Sum g.Gamma + ecore == E` is a documented engine invariant
     (docs/api.md). It needs no reference wavefunction, which is what makes it usable at
     active-space sizes where no oracle exists, and it is the only check that catches every
-    case of the retained-state defect fixed on 2026-08-05 — <S^2> and the entropies do not.
+    retained state that is not the one the energy belongs to — <S^2> and the entropies do not.
 
     Both conventions, because the unrestricted path never spin-traces: UCASSCF uses
     `make_rdm12s` exclusively (umc1step.py:262). The spin-resolved expression is
@@ -149,7 +171,7 @@ def rdm_energy_residual(mc):
 
 def rdm_tolerance(mc, floor=1e-9, dw_factor=50.0):
     """The invariant must be dw-AWARE: a truncated MPS is only self-consistent to O(dw)
-    (measured: residual 2-4x dw over five decades), so a flat tolerance would flag ordinary
+    (the residual is 2-4x dw over five decades of dw), so a flat tolerance would flag ordinary
     truncation as a defect. The defect's signature is dw == 0 with a Ha-scale residual."""
     return max(floor, dw_factor * (mc.fcisolver.discarded_weight() or 0.0))
 
@@ -193,8 +215,8 @@ def assert_entanglement_consistent(case, mc, atol=1e-10):
     one-spin-orbital reduced density matrix is `diag(1-n, n)`, so each spin-orbital entropy
     must equal the binary entropy of the matching `make_rdm1s` diagonal. That ties the
     entropy pass to the RDM pass, and it is the only assertion here with teeth: every
-    structural bound below also holds on a run where the RDMs are wrong (verified either
-    side of the BeH2 bracket of the retained-state defect), so they cannot detect it.
+    structural bound below also holds on a run where the RDMs are wrong, so they cannot
+    detect it.
     """
     import numpy
 

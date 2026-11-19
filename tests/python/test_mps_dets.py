@@ -20,9 +20,10 @@ import sys
 
 import numpy as np
 import pytest
-from gpu_dmrg import ci_to_mps, mps_dets
-from gpu_dmrg.ci_to_mps import QLOC, dets_to_mps, interleave_sign, mps_amplitude
-from gpu_dmrg.mps_dets import dets_from_mps
+from gpu_dmrg.state import ci as ci_to_mps
+from gpu_dmrg.state import dets as mps_dets
+from gpu_dmrg.state.ci import QLOC, dets_to_mps, interleave_sign, mps_amplitude
+from gpu_dmrg.state.dets import dets_from_mps
 from test_ci_to_mps import CASES, _rayleigh, sector_dets
 
 CASES = [*CASES, (6, 2, 4), (5, 1, 2)]  # and two with more beta than alpha electrons
@@ -1268,11 +1269,11 @@ def test_the_free_memory_of_this_process():
     assert got is not None and 0 < got < total * 1024
 
 
-# `_evaluate` against its full-width form, kept here as the reference.
+# `_evaluate` against its full-width form, written out here as the reference.
 
 
 def _full_width_evaluate(tensors, occ):
-    """The read-out before the sector split: one full-width GEMM per digit, one block."""
+    """The read-out without the sector split: one full-width GEMM per digit, one block."""
     order = np.lexsort(occ.T[::-1])
     srt = occ[order]
     v, row = np.ones((1, 1)), np.zeros(len(srt), dtype=np.int64)

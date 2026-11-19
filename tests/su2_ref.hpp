@@ -1,13 +1,12 @@
 #pragma once
 
-// Reader for the SU(2) reference tables of local/su2/oracle/ref (see ref/SCHEMA.md): a minimal
+// Reader for the SU(2) reference tables in tests/data/su2_ref (see SCHEMA.md there): a minimal
 // JSON value type and parser — enough for the subset the oracle writes (objects, arrays, numbers,
 // strings) — plus the helpers every SU(2) gate needs: locating the directory, and turning an
 // exported reduced operator into the engine's (bra sector, ket sector) -> matrix form.
 //
-// The directory comes from the environment variable DMRG_SU2_REF_DIR; a test whose tables are
-// missing reports that and skips rather than failing, so a checkout without the (gitignored)
-// oracle still runs the suite.
+// The directory comes from the environment variable GPU_DMRG_SU2_REF_DIR, which the test registration
+// sets. A missing table is an error, never a skip.
 
 #include <cctype>
 #include <cstdio>
@@ -202,28 +201,18 @@ private:
     }
 };
 
-// The reference directory, or an empty string if it is not configured/present.
-inline std::string dir() {
-    const char* env = std::getenv("DMRG_SU2_REF_DIR");
-    return env ? std::string(env) : std::string();
-}
-
-// Load one table. Returns false (with a message) when the directory or file is absent.
-inline bool load(const std::string& name, Value& out) {
-    const std::string d = dir();
-    if (d.empty()) {
-        std::printf("DMRG_SU2_REF_DIR is not set — skipping the oracle comparison\n");
-        return false;
-    }
-    std::ifstream f(d + "/" + name);
-    if (!f) {
-        std::printf("reference table %s/%s is missing — skipping\n", d.c_str(), name.c_str());
-        return false;
-    }
+// Load one table from the directory in GPU_DMRG_SU2_REF_DIR.
+inline Value load(const std::string& name) {
+    const char* env = std::getenv("GPU_DMRG_SU2_REF_DIR");
+    if (!env)
+        throw std::runtime_error("GPU_DMRG_SU2_REF_DIR is not set");
+    const std::string path = std::string(env) + "/" + name;
+    std::ifstream f(path);
+    if (!f)
+        throw std::runtime_error("reference table " + path + " is missing");
     std::stringstream buf;
     buf << f.rdbuf();
-    out = Parser(buf.str()).parse();
-    return true;
+    return Parser(buf.str()).parse();
 }
 
 // A sector key "N,2S" of the exported tables.

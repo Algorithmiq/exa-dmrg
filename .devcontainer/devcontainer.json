@@ -8,7 +8,7 @@
   // GPU path — and, at more than one rank, NCCL as the device-collective transport — is
   // reachable from the container. Without this the CUDA probe finds no device and every run
   // silently falls back to the CPU executor, which at np>1 is a COLLECTIVE demotion: one rank
-  // without a visible device drops the whole job to CPU (src/qops/dmrg_qops.cpp:827-834).
+  // without a visible device drops the whole job to CPU (src/compop/sweep/driver.cpp).
   "runArgs": ["--gpus", "all"],
   "workspaceFolder": "/workspaces/gpu-dmrg",
   "workspaceMount": "source=${localWorkspaceFolder},target=/workspaces/gpu-dmrg,type=bind",

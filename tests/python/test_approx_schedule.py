@@ -9,7 +9,7 @@ CASSCF run.
 
 So this file asserts the schedule itself, in two layers:
 
-  * `ScheduleReachesTheEngine` — no GPU and no extension. A stub `_dmrg_qops` records the
+  * `ScheduleReachesTheEngine` — no GPU and no extension. A stub `_compop` records the
     exact `compute(max_bond, n_sweeps, warmup_bond, e_conv)` each entry point issues, which
     is the only way to see `e_conv` at all: it is not stored on the solver, and the observable
     consequences (sweeps used, `converged`) are indirect and system-dependent. This layer is
@@ -40,7 +40,7 @@ from _common import requires_engine
 from pyscf import gto, mcscf, scf
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "python"))
-import gpu_dmrg_scf
+from gpu_dmrg.pyscf import fcisolver
 from gpu_dmrg_scf import DMRGCI
 
 NORB, NELEC = 4, (2, 2)
@@ -50,7 +50,7 @@ NORB, NELEC = 4, (2, 2)
 
 
 class StubDmrg:
-    """Enough of `_dmrg_qops.Dmrg` for `DMRGCI._solve` to complete, recording every call.
+    """Enough of `_compop.Dmrg` for `DMRGCI._solve` to complete, recording every call.
 
     Deliberately not a `mock.Mock`: `_solve` unpacks `compute()`'s return value and `_finish`
     calls three more methods, so an auto-speccing mock would need all of that configured
@@ -88,13 +88,17 @@ class StubDmrg:
 class StubModule:
     Dmrg = StubDmrg
 
+    @staticmethod
+    def fit_noise_schedule(noise, n_sweeps, cut=True):  # noqa: ARG004 -- the engine's rule is gated in C++
+        return list(noise)[: max(0, n_sweeps - 1)]
+
 
 class ScheduleReachesTheEngine(unittest.TestCase):
     """What each entry point actually asks the engine for. No GPU, no extension."""
 
     def setUp(self):
         StubDmrg.calls = []
-        patcher = mock.patch.object(gpu_dmrg_scf, "_import_qops", return_value=StubModule)
+        patcher = mock.patch.object(fcisolver, "_import_compop", return_value=StubModule)
         patcher.start()
         self.addCleanup(patcher.stop)
         self.h1e = numpy.zeros((NORB, NORB))
@@ -189,7 +193,7 @@ class ScheduleCostsLessOnRealSolves(unittest.TestCase):
 
     N2/cc-pVDZ CAS(8,8) at `max_bond = 24` — well below the 4**4 = 256 ceiling, because at or
     above it every solve converges in two sweeps and no schedule is observable at all. That
-    null is exactly how `approx_n_sweeps = 4` survived as a default until 2026-08-06.
+    null would let a wrong default `approx_n_sweeps` pass unseen.
     """
 
     MAX_BOND = 24

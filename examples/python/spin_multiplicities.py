@@ -253,7 +253,7 @@ if bad:
     for r in bad:
         print("       %-11s %-5s  residual %.2e  (should be ~1e-14)" % (r["label"], r["ref"], r["resid"]))
     print("       Known engine defect, intermittent run to run — see")
-    print("       tests/python/repro_qops_rdm_atoms.py.")
+    print("       tests/python/repro_compop_rdm_atoms.py.")
 
 print('\n--- 1. "RHF" is not available for an open shell ---')
 for r in rows:

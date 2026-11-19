@@ -1,0 +1,299 @@
+// Gate (out-of-core): write_renorm_block / read_renorm_block round-trip a block-
+// sparse renormalized block (qn, orbs/dim, A/B/P/Q/S, cre/des, H) BIT-FOR-BIT through a binary
+// stream. Serialization is a pure copy — no arithmetic — so the reconstructed block must equal the
+// original EXACTLY (maxdiff == 0). This is the foundation for paging blocks to disk so peak RAM is
+// O(1-2 bonds) instead of O(K bonds). secs is not stored; it is rebuilt from qn via setbasis().
+//
+// Usage: test_compop_serialize <fcidump>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include <unistd.h> // getpid
+
+#include "compop/core/fcidump.hpp"
+#include "compop/core/matrix.hpp"
+#include "compop/core/symmetry.hpp"
+#include "compop/store/block_pager.hpp"
+#include "compop/store/renorm_block.hpp"
+#include "compop/store/serialize.hpp"
+
+using namespace compop;
+
+namespace {
+std::vector<int> complement(int K, int lo, int hi) {
+    std::vector<int> v;
+    for (int o = 0; o < K; ++o)
+        if (o < lo || o > hi)
+            v.push_back(o);
+    return v;
+}
+RenormBlock cap_block(RenormBlock blk, int Mmax) {
+    if (blk.dim() <= Mmax)
+        return blk;
+    const int stride = (blk.dim() + Mmax - 1) / Mmax;
+    std::vector<int> keep;
+    for (int i = 0; i < blk.dim(); i += stride)
+        keep.push_back(i);
+    DenseMatrix C(blk.dim(), static_cast<int>(keep.size()), 0.0);
+    for (int c = 0; c < static_cast<int>(keep.size()); ++c)
+        C(keep[c], c) = 1.0;
+    return truncate_block(blk, C);
+}
+double maxdiff(const DenseMatrix& a, const DenseMatrix& b) {
+    if (a.rows() != b.rows() || a.cols() != b.cols())
+        return 1e9;
+    double d = 0.0;
+    for (std::size_t n = 0; n < a.data().size(); ++n)
+        d = std::max(d, std::fabs(a.data()[n] - b.data()[n]));
+    return d;
+}
+template <class Store>
+double cmp_store(const Store& a, const Store& b) {
+    if (a.m.size() != b.m.size())
+        return -1.0;
+    double d = 0.0;
+    for (const auto& kv : a.m) {
+        if (!b.m.count(kv.first))
+            return -1.0;
+        d = std::max(d, maxdiff(a.at(kv.first), b.at(kv.first)));
+    }
+    return d;
+}
+// Largest |A - B| over every operator family + structural checks; -1 on any structural mismatch.
+double cmp_block(const RenormBlock& A, const RenormBlock& B) {
+    if (A.e.dim != B.e.dim || A.e.orbs != B.e.orbs || A.qn != B.qn || A.secs.size() != B.secs.size())
+        return -1.0;
+    double d = 0.0;
+    for (double x :
+         {cmp_store(A.A, B.A), cmp_store(A.B, B.B), cmp_store(A.P, B.P), cmp_store(A.Q, B.Q), cmp_store(A.S, B.S)}) {
+        if (x < 0)
+            return -1.0;
+        d = std::max(d, x);
+    }
+    d = std::max(d, maxdiff(A.Hd(), B.Hd()));
+    if (A.cre.size() != B.cre.size() || A.des.size() != B.des.size())
+        return -1.0;
+    for (std::size_t i = 0; i < A.cre.size(); ++i)
+        for (int s = 0; s < 2; ++s) {
+            d = std::max(d, maxdiff(A.cred((int)i, s), B.cred((int)i, s)));
+            d = std::max(d, maxdiff(A.desd((int)i, s), B.desd((int)i, s)));
+        }
+    return d;
+}
+bool same_dotvec(const DotBlockVec& a, const DotBlockVec& b) {
+    for (int cc = 0; cc < 16; ++cc) {
+        if (a.blk[cc].blocks.size() != b.blk[cc].blocks.size())
+            return false;
+        for (std::size_t i = 0; i < a.blk[cc].blocks.size(); ++i)
+            if (a.blk[cc].blocks[i].r0 != b.blk[cc].blocks[i].r0 || a.blk[cc].blocks[i].c0 != b.blk[cc].blocks[i].c0
+                || maxdiff(a.blk[cc].blocks[i].m, b.blk[cc].blocks[i].m) != 0.0)
+                return false;
+    }
+    return true;
+}
+} // namespace
+
+int main(int argc, char** argv) {
+    if (argc < 2) {
+        std::printf("usage: %s <fcidump>\n", argv[0]);
+        return 2;
+    }
+    const FCIDUMP fd = read_fcidump(argv[1]);
+    const int K = fd.norb;
+    const Integrals ints{&fd};
+    const DenseMatrix none;
+    const int Mmax = 24;
+    int failures = 0;
+
+    // Grow a left block a few orbitals (capped like the sweep) → non-trivial A/B (normal) +
+    // P/Q/S (complementary, for the external orbitals) + cre/des + H. Round-trip each via a binary
+    // stringstream and require an EXACT match (serialization is a pure copy).
+    for (int upto = 0; upto <= std::min(3, K - 2); ++upto) {
+        RenormBlock L = init_renorm_block(0, ints, complement(K, 0, 0));
+        for (int p = 1; p <= upto; ++p)
+            L = cap_block(grow_renorm(L, p, ints, complement(K, 0, p), none), Mmax);
+
+        std::stringstream ss(std::ios::in | std::ios::out | std::ios::binary);
+        write_renorm_block(ss, L);
+        const RenormBlock L2 = read_renorm_block(ss);
+
+        const double d = cmp_block(L, L2);
+        const bool ok = (d == 0.0); // pure copy → bit-identical
+        std::printf("[serialize] L(orbs 0..%d) dim=%3d  maxdiff=%.3e  %s\n", upto, L.dim(), d, ok ? "OK" : "FAIL");
+        if (!ok)
+            ++failures;
+    }
+
+    // BlockPager: same round-trip through a real on-disk file (validates file I/O + dir lifecycle).
+    {
+        RenormBlock L = init_renorm_block(0, ints, complement(K, 0, 0));
+        for (int p = 1; p <= std::min(2, K - 2); ++p)
+            L = cap_block(grow_renorm(L, p, ints, complement(K, 0, p), none), Mmax);
+        const std::string root = std::filesystem::temp_directory_path().string();
+        double d;
+        {
+            BlockPager pager(root);
+            pager.save('L', 3, L);
+            const RenormBlock L2 = pager.load('L', 3);
+            d = cmp_block(L, L2);
+        } // pager destructor removes its scratch subdir
+        const bool ok = (d == 0.0);
+        std::printf("[pager] file round-trip dim=%3d  maxdiff=%.3e  %s\n", L.dim(), d, ok ? "OK" : "FAIL");
+        if (!ok)
+            ++failures;
+    }
+
+    // Saved isometry files: the header round-trips, and a file without it, of the other side, of
+    // another site or of the other symmetry is refused.
+    {
+        RenormBlock L = init_renorm_block(0, ints, complement(K, 0, 0));
+        for (int p = 1; p <= std::min(2, K - 2); ++p)
+            L = cap_block(grow_renorm(L, p, ints, complement(K, 0, p), none), Mmax);
+        const int m = std::min(6, 4 * L.dim());
+        DenseMatrix C(4 * L.dim(), m, 0.0);
+        for (int j = 0; j < m; ++j)
+            C(j, j) = 1.0;
+        const BlockC bc = blockc_from_dense(C, L.qn, L.dim(), /*sysSide=*/true);
+        const auto bytes = [&](bool header) {
+            std::stringstream ss(std::ios::in | std::ios::out | std::ios::binary);
+            if (header)
+                write_isometry_file(ss, bc, SymMode::U1, 3);
+            else
+                write_blockc(ss, bc);
+            return ss.str();
+        };
+        {
+            std::stringstream in(bytes(true), std::ios::in | std::ios::binary);
+            const BlockC bc2 = read_isometry_file(in, SymMode::U1, /*sys=*/true, 3);
+            const bool same = bc2.blockDim == bc.blockDim && bc2.keptDim == bc.keptDim && bc2.sysSide == bc.sysSide
+                              && maxdiff(bc.to_dense(), bc2.to_dense()) == 0.0;
+            std::printf("[isometry file] round trip  %s\n", same ? "OK" : "FAIL");
+            if (!same)
+                ++failures;
+        }
+        struct Case {
+            const char* what;
+            bool header;
+            SymMode sym;
+            bool sys;
+            int site;
+        };
+        for (const Case& c : {Case{"headerless", false, SymMode::U1, true, 3},
+                              Case{"other side", true, SymMode::U1, false, 3},
+                              Case{"other site", true, SymMode::U1, true, 4},
+                              Case{"other symmetry", true, SymMode::SU2, true, 3}}) {
+            std::stringstream in(bytes(c.header), std::ios::in | std::ios::binary);
+            bool refused = false;
+            try {
+                (void)read_isometry_file(in, c.sym, c.sys, c.site);
+            }
+            catch (const std::runtime_error&) {
+                refused = true;
+            }
+            std::printf("[isometry file] %-14s %s\n", c.what, refused ? "refused" : "ACCEPTED");
+            if (!refused)
+                ++failures;
+        }
+    }
+
+    // A stored wavefunction: the header round-trips, and the other mode is refused.
+    {
+        DotBlockVec v;
+        v.blk[1].blocks.push_back({0, 2, DenseMatrix(2, 3, 0.25)});
+        v.blk[15].blocks.push_back({1, 0, DenseMatrix(1, 1, -1.0)});
+        std::stringstream ss(std::ios::in | std::ios::out | std::ios::binary);
+        write_dotblockvec(ss, v);
+        const DotBlockVec w = read_dotblockvec(ss);
+        const bool same = same_dotvec(w, v);
+        bool refused = false;
+        {
+            const SymModeScope su2(SymMode::SU2);
+            std::stringstream in(ss.str(), std::ios::in | std::ios::binary);
+            try {
+                (void)read_dotblockvec(in);
+            }
+            catch (const std::runtime_error&) {
+                refused = true;
+            }
+        }
+        std::printf("[wavefunction file] round trip %s, other mode %s\n",
+                    same ? "OK" : "FAIL",
+                    refused ? "refused" : "ACCEPTED");
+        if (!same || !refused)
+            ++failures;
+    }
+
+    // A saved chain: the energy record, the centre and the order round-trip exactly, a save without
+    // them reads back without them, and a save of the previous format is refused with its version.
+    {
+        namespace fs = std::filesystem;
+        RenormBlock L = init_renorm_block(0, ints, complement(K, 0, 0));
+        L = cap_block(grow_renorm(L, 1, ints, complement(K, 0, 1), none), Mmax);
+        DenseMatrix C(4 * L.dim(), 4, 0.0);
+        for (int j = 0; j < 4; ++j)
+            C(j, j) = 1.0;
+        const BlockC bc = blockc_from_dense(C, L.qn, L.dim(), /*sysSide=*/true);
+        const fs::path dir = fs::temp_directory_path() / ("compop_save_" + std::to_string(::getpid()));
+        StateBlock centre;
+        centre.roots.resize(2);
+        centre.roots[0].blk[1].blocks.push_back({0, 2, DenseMatrix(2, 3, 1.0 / 3.0)});
+        centre.roots[1].blk[6].blocks.push_back({1, 0, DenseMatrix(1, 2, -2.0 / 7.0)});
+        centre.weights = {0.25, 0.75};
+        ChainManifest m{SymMode::U1, K, SZ{4, 0}, /*sys=*/true, {}};
+        m.best.energy = -107.0 - 1.0 / 3.0;
+        m.best.energies = {-107.4 - 1e-13 / 3.0, -107.3 + 1.0 / 7.0};
+        m.best.weights = centre.weights;
+        m.best.max_bond = 24;
+        m.best.integrals = integral_fingerprint(fd);
+        write_isometry_dir(dir.string(), m, [&](int) { return bc; }, &centre);
+        const ChainManifest r = read_chain_manifest(dir.string());
+        const StateBlock c = read_centre(dir.string(), r);
+        const bool same = r.sys && r.centre_roots == 2 && r.best.energy == m.best.energy
+                          && r.best.energies == m.best.energies && r.best.weights == m.best.weights
+                          && r.best.continued_by(integral_fingerprint(fd), centre.weights, 24)
+                          && !r.best.continued_by(integral_fingerprint(fd), centre.weights, 32)
+                          && static_cast<int>(r.order.size()) == K && c.weights == centre.weights && c.nroots() == 2
+                          && same_dotvec(c.root(0), centre.root(0)) && same_dotvec(c.root(1), centre.root(1));
+        write_isometry_dir(dir.string(), ChainManifest{SymMode::U1, K, SZ{4, 0}, /*sys=*/true, {}}, [&](int) {
+            return bc;
+        });
+        const ChainManifest bare = read_chain_manifest(dir.string());
+        const bool none_back = !bare.best.valid() && bare.centre_roots == 0 && read_centre(dir.string(), bare).empty()
+                               && !fs::exists(dir / "centre.bin");
+        std::string text;
+        {
+            std::ifstream h(dir / "manifest");
+            std::getline(h, text, '\0');
+        }
+        {
+            std::ofstream h(dir / "manifest");
+            h << "compop-isometries 2" << text.substr(text.find('\n'));
+        }
+        std::string why;
+        try {
+            (void)read_chain_manifest(dir.string());
+        }
+        catch (const std::runtime_error& e) {
+            why = e.what();
+        }
+        const bool refused = why.find("format version 2") != std::string::npos;
+        fs::remove_all(dir);
+        std::printf("[saved chain] round trip %s, without record and centre %s, format 2 %s\n",
+                    same ? "OK" : "FAIL",
+                    none_back ? "OK" : "FAIL",
+                    refused ? "refused" : "ACCEPTED");
+        if (!same || !none_back || !refused)
+            ++failures;
+    }
+
+    std::printf(failures ? "FAIL (%d)\n" : "PASS\n", failures);
+    return failures ? 1 : 0;
+}

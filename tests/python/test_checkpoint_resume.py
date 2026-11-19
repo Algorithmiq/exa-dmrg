@@ -1,9 +1,17 @@
 """Checkpoint continuation (`set_checkpoint` -> `trial_isometries`), N2/STO-3G at M = 24.
 
 A run split after a forward half continues from the system chain with a backward half, one split
-after a backward half from the environment chain with a forward half. Both must end on the
-uninterrupted run's energy: the blocks are rebuilt from the same isometries, and the only change
-is the Davidson start of the first resumed bond.
+after a backward half from the environment chain with a forward half; save_isometries() after a
+backward half saves the environment chain as well. A save holds the isometries, the state at the
+chain end the next half starts from and the run's lowest energy so far, so the continued sweeps
+are the uninterrupted run's:
+
+- every continued sweep's energy (`sweep_energies`) is the same sweep's of the uninterrupted run;
+- the continued run's energy, the lowest over both parts, is the uninterrupted run's;
+- at another bond dimension the save's energy is not taken: the energy is the run's own.
+
+The splits run on the device and on the host, with plain sweeps, with a noise schedule in the
+first sweeps (NOISE, whose lowest bond energy lies before the splits) and with two roots.
 """
 
 import os
@@ -14,14 +22,28 @@ import unittest
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _common import requires_engine
+from _common import requires_engine, requires_engine_cpu
 
 FCIDUMP = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data", "n2_sto3g.fcidump")
 M = 24
+TOTAL = 8  # sweeps of the uninterrupted run
+NOISE = (1e-4,) * 3 + (1e-5,)  # sweeps 1-4; the first part of every split runs it
+TOL = 1e-9
 
 
-@requires_engine
-class CheckpointResume(unittest.TestCase):
+def manifest(chain: str) -> dict[str, list[str]]:
+    """The manifest of a save, its values by key."""
+    with open(os.path.join(chain, "manifest")) as f:
+        return {k: v for k, *v in (line.split() for line in f.read().splitlines()[1:])}
+
+
+class Splits:
+    """The uninterrupted run and the two splits of it."""
+
+    GPU = True
+    NOISE: tuple[float, ...] = ()
+    NROOTS = 1
+
     @classmethod
     def setUpClass(cls):
         from pyscf import ao2mo
@@ -38,7 +60,9 @@ class CheckpointResume(unittest.TestCase):
         )
         cls.tmp = tempfile.TemporaryDirectory()
         s = cls.session("ref")
-        cls.e_ref, _ = s.compute(M, 4)
+        cls.e_ref, _ = s.compute(M, TOTAL, noise=list(cls.NOISE))
+        cls.sweeps_ref = list(s.sweep_energies())
+        cls.roots_ref = list(s.energies())
         s.cleanup()
 
     @classmethod
@@ -46,33 +70,122 @@ class CheckpointResume(unittest.TestCase):
         cls.tmp.cleanup()
 
     @classmethod
-    def session(cls, tag):
-        import _dmrg_qops
+    def session(cls, tag, **kw):
+        import _compop
 
-        return _dmrg_qops.Dmrg(*cls.args, gpu=True, ooc=True, scratch_dir=os.path.join(cls.tmp.name, "scr_" + tag))
+        if cls.NROOTS > 1:
+            kw["nroots"] = cls.NROOTS
+        return _compop.Dmrg(
+            *cls.args, gpu=cls.GPU, ooc=True, scratch_dir=os.path.join(cls.tmp.name, "scr_" + tag), **kw
+        )
 
-    def split(self, first, side):
-        """`first` sweeps with checkpoints, then the remaining 4 - first from the saved chain."""
-        chain = os.path.join(self.tmp.name, "chain_" + side)
-        a = self.session("a_" + side)
-        a.set_checkpoint(chain)
-        a.compute(M, first)
+    def checkpointed(self, first, tag, save=False, **kw):
+        """`first` sweeps with checkpoints, or then save_isometries(): their sweep energies and the
+        save."""
+        chain = os.path.join(self.tmp.name, "chain_" + tag)
+        a = self.session("a_" + tag, **kw)
+        if not save:
+            a.set_checkpoint(chain)
+        a.compute(M, first, noise=list(self.NOISE))
+        if save:
+            a.save_isometries(chain)
+        before = list(a.sweep_energies())
         a.cleanup()
-        with open(os.path.join(chain, "chain.txt")) as f:
-            self.assertEqual(f.read().split()[3], side)
-        b = self.session("b_" + side)
-        e, _ = b.trial_isometries(chain, M, 4 - first)
-        self.assertEqual(b.sweeps_done(), 4 - first)
+        return before, chain
+
+    def check_split(self, first, side, sweeps_ref, e_ref, roots_ref=None, tag="", save=False, **kw):
+        """`first` sweeps, then the remaining TOTAL - first from the save, against the
+        uninterrupted run's sweeps, energy and root energies. Returns the save."""
+        before, chain = self.checkpointed(first, side + tag, save, **kw)
+        saved = manifest(chain)
+        self.assertEqual(saved["side"], [side])
+        self.assertEqual(saved["centre"], [str(self.NROOTS)])
+        b = self.session("b_" + side + tag, **kw)
+        e, _ = b.trial_isometries(chain, M, TOTAL - first)
+        self.assertEqual(b.sweeps_done(), TOTAL - first)
+        after = list(b.sweep_energies())
+        roots = list(b.energies())
         b.cleanup()
-        return e
+        np.testing.assert_allclose(before, sweeps_ref[:first], rtol=0, atol=TOL)
+        np.testing.assert_allclose(after, sweeps_ref[first:], rtol=0, atol=TOL)
+        # the lowest over both parts: the saved run's (written to the last bit) or the continued one's
+        self.assertEqual(e, min(float(saved["energy"][0]), min(after)))
+        self.assertAlmostEqual(e, e_ref, delta=TOL)
+        if roots_ref is not None:
+            np.testing.assert_allclose(roots, roots_ref, rtol=0, atol=TOL)
+        return chain
 
     def test_system_chain(self):
-        # After the forward sweep 3: the system chain, continued by the backward sweep 4.
-        self.assertAlmostEqual(self.split(3, "sys"), self.e_ref, delta=1e-9)
+        # After the forward sweep 7: the system chain, continued by the backward sweep 8.
+        self.check_split(7, "sys", self.sweeps_ref, self.e_ref, self.roots_ref)
 
     def test_environment_chain(self):
-        # After the backward sweep 2: the environment chain, continued by sweeps 3 and 4.
-        self.assertAlmostEqual(self.split(2, "env"), self.e_ref, delta=1e-9)
+        # After the backward sweep 6: the environment chain, continued by sweeps 7 and 8.
+        self.check_split(6, "env", self.sweeps_ref, self.e_ref, self.roots_ref)
+
+    def test_saved_state(self):
+        # save_isometries() after the backward sweep 6, continued by sweeps 7 and 8.
+        self.check_split(6, "env", self.sweeps_ref, self.e_ref, self.roots_ref, tag="_saved", save=True)
+
+
+class Reordered:
+    """A reordered run's save is in its chain order: it continues only in that order."""
+
+    def test_the_save_records_its_orbital_order(self):
+        ref = self.session("ref_reordered", reorder="fiedler")
+        order = ref.order()
+        self.assertIsNotNone(order)
+        e_ref, _ = ref.compute(M, TOTAL, noise=list(self.NOISE))
+        sweeps_ref = list(ref.sweep_energies())
+        ref.cleanup()
+        chain = self.check_split(6, "env", sweeps_ref, e_ref, tag="_reordered", reorder=order)
+        self.assertEqual(manifest(chain)["order"], [str(o) for o in order])
+        with self.assertRaisesRegex(RuntimeError, "orbital order"):
+            self.session("b_unordered").trial_isometries(chain, M, 2)
+
+
+class OtherBondDimension:
+    def test_another_bond_dimension_reports_its_own(self):
+        """A save continues the run of its bond dimension only: at another one the energy is the
+        lowest of the run's own sweeps."""
+        _, chain = self.checkpointed(6, "other")
+        b = self.session("b_other")
+        e, _ = b.trial_isometries(chain, M - 4, 2)
+        own = list(b.sweep_energies())
+        b.cleanup()
+        self.assertEqual(e, min(own))
+
+
+@requires_engine
+class DevicePlain(Splits, Reordered, OtherBondDimension, unittest.TestCase):
+    pass
+
+
+@requires_engine
+class DeviceNoise(Splits, Reordered, unittest.TestCase):
+    NOISE = NOISE
+
+
+@requires_engine
+class DeviceRoots(Splits, unittest.TestCase):
+    NROOTS = 2
+
+
+@requires_engine_cpu
+class HostPlain(Splits, Reordered, OtherBondDimension, unittest.TestCase):
+    GPU = False
+
+
+@requires_engine_cpu
+class HostNoise(Splits, Reordered, unittest.TestCase):
+    GPU = False
+    NOISE = NOISE
+
+
+@requires_engine_cpu
+class HostRoots(Splits, unittest.TestCase):
+    GPU = False
+    NROOTS = 2
 
 
 if __name__ == "__main__":

@@ -6,11 +6,11 @@
 #include <map>
 #include <vector>
 
-#include "qops/coupled.hpp"
+#include "compop/core/coupled.hpp"
 #include "su2_ref.hpp"
 #include "test_util.hpp"
 
-using namespace dmrg;
+using namespace compop;
 
 namespace {
 
@@ -101,7 +101,8 @@ void su2_sectors() {
             CHECK(!(cb.e[i].q < cb.e[i - 1].q));
         // The multiplet count per sector is the oracle's explicit CG coupling of m orbitals.
         su2ref::Value t;
-        if (su2ref::load("couple_m" + std::to_string(m) + ".json", t)) {
+        t = su2ref::load("couple_m" + std::to_string(m) + ".json");
+        {
             const std::map<std::pair<int, int>, int> got = counts(cb);
             int checked = 0;
             for (const auto& [key, val] : t["sectors"].o()) {

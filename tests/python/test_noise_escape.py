@@ -1,8 +1,7 @@
 #!/usr/bin/env python
-"""Perturbative noise escapes the two-site fixed points of issue #5.
+"""Perturbative noise escapes two-site fixed points that are not the ground state.
 
-The two published reproducers, used as the regression gate for the `noise` schedule on
-`Dmrg.compute()`:
+Two trapped cells gate the `noise` schedule on `Dmrg.compute()`:
 
 - OH doublet / 6-31G / CAS(6,7). Without noise, a band of bond dimensions converges to a
   fixed point 2.641 mHa above CASCI with `dw == 0` — a lossless representation of the wrong
@@ -11,7 +10,7 @@ The two published reproducers, used as the regression gate for the `noise` sched
   H_eff, its residual is ~0, and the solve accepts it without ever expanding — which is why
   neither more sweeps nor a tighter `dav_rtol` can help, and why the noise must jitter the
   Guess as well as enrich the density matrix. With a decaying schedule, every bond dimension
-  in the issue's table must reach CASCI to eigh-level accuracy.
+  of the band must reach CASCI to eigh-level accuracy.
 
 - O2 triplet / STO-3G / CAS(8,6) at bd 8, whose noiseless run sits on an exact excited
   eigenstate (the second, 221 mHa up). The schedule must leave it.
@@ -21,12 +20,12 @@ The two published reproducers, used as the regression gate for the `noise` sched
 
 A truncated cell is no gate for the schedule: noise is not bound to beat a noiseless run that
 is not trapped, and which of two truncated fixed points a run reaches follows the integral
-bytes (#15). The OH band pins determinism too: the same schedule twice must give the same
+bytes. The OH band pins determinism too: the same schedule twice must give the same
 energy to the bit (the noise is hash- and operator-built — there is no RNG state anywhere).
 
 A third gate covers the interaction with `e_conv`, which is the way a schedule silently fails
-to run: the criterion compares consecutive sweeps and two noisy ones can coincide, so before
-the guard the OH cell above stopped at sweep 2 of 8 entries and called itself converged.
+to run: the criterion compares consecutive sweeps and two noisy ones can coincide, so a run
+that does not wait out its schedule can stop early and call itself converged.
 """
 
 import unittest
@@ -35,10 +34,9 @@ from _common import requires_engine
 from pyscf import ao2mo, gto, lib, mcscf, scf
 
 # Pin the thread count for the whole module: under threaded BLAS, pyscf's integral
-# transformation is not byte-reproducible (issue #6) and WHICH basin a heavily truncated run
-# lands in follows the integral bytes — the trap gates below need the issue's own
-# reproducibility condition ("pin OMP_NUM_THREADS=1 first") to be a property of the code rather
-# than of the launcher environment.
+# transformation is not byte-reproducible and WHICH basin a heavily truncated run lands in
+# follows the integral bytes — the trap gates below need a single thread to be a property of
+# the code rather than of the launcher environment.
 lib.num_threads(1)
 
 NOISE = [1e-3] * 4 + [1e-4] * 2 + [1e-5] * 2
@@ -63,14 +61,14 @@ def _cas_ints(atom, basis, spin, ncas, nelecas):
 
 @requires_engine
 class OhTrapBand(unittest.TestCase):
-    """The interleaved trapped band of issue #5 reaches CASCI at every bond dimension."""
+    """The OH band, trapped and clean bond dimensions interleaved, reaches CASCI at every one."""
 
     @classmethod
     def setUpClass(cls):
         cls.h1e, cls.g2e, cls.ecore, cls.e_casci = _cas_ints("O 0 0 0; H 0 0 .97", "6-31G", 1, 6, 7)
 
     def _run(self, bd, noise, tuning=None):
-        import _dmrg_qops as q
+        import _compop as q
 
         d = q.Dmrg(self.h1e, self.g2e, self.ecore, 7, 1, gpu=True, n_threads=1, tuning=tuning)
         try:
@@ -80,8 +78,8 @@ class OhTrapBand(unittest.TestCase):
             d.cleanup()
 
     def test_noise_reaches_casci_across_the_band(self):
-        # Includes every trapped AND every clean point of the issue's ladder: the schedule
-        # must fix the trapped ones without degrading the exact ones.
+        # Includes every trapped AND every clean point of the band: the schedule must fix the
+        # trapped ones without degrading the exact ones.
         for bd in (16, 24, 32, 40, 48):
             with self.subTest(bd=bd):
                 e, s2 = self._run(bd, NOISE)
@@ -89,10 +87,9 @@ class OhTrapBand(unittest.TestCase):
 
     def test_deterministic(self):
         # No RNG state anywhere: the same schedule is the same run, to the bit. The bond dimension
-        # is not a cost knob here, though it looks like one: measured at
-        # 16 instead of 40 this test moved 57.3 s -> 56.9 s. The schedule forces >= len(NOISE) + 2
-        # sweeps whatever M is, and on a 7-orbital cell the per-bond work is far below the
-        # per-launch overhead, so the sweep count is the cost and M is noise in it.
+        # is not a cost knob here, though it looks like one: the schedule forces
+        # >= len(NOISE) + 2 sweeps whatever M is, and on a 7-orbital cell the per-bond work is far
+        # below the per-launch overhead, so the sweep count is the cost and M is noise in it.
         e1, _ = self._run(40, NOISE)
         e2, _ = self._run(40, NOISE)
         self.assertEqual(e1, e2)
@@ -118,13 +115,13 @@ class OhTrapBand(unittest.TestCase):
 class O2ExcitedStateTrap(unittest.TestCase):
     """O2 triplet / STO-3G / CAS(8,6) at bd 8: the noiseless run sits on the second eigenstate.
 
-    It replaces a gate that asked noise to beat the noiseless run on a truncated N2 cell, which
-    noise does not guarantee (#15). Here the noiseless fixed point is an exact excited
+    Noise is not bound to beat a noiseless run on a truncated cell, where which fixed point a
+    run reaches follows the integral bytes. Here the noiseless fixed point is an exact excited
     eigenstate, 221 mHa up, so the claim has an exact target.
     """
 
     def test_noise_leaves_the_excited_state(self):
-        import _dmrg_qops as q
+        import _compop as q
 
         h1e, g2e, ecore, e_casci = _cas_ints("O 0 0 0; O 0 0 1.21", "sto-3g", 2, 6, 8)
         d = q.Dmrg(h1e, g2e, ecore, 8, 2, gpu=True, n_threads=1)
@@ -153,13 +150,13 @@ class EConvWaitsOutTheSchedule(unittest.TestCase):
     outright) and silently truncates the schedule: decaying amplitudes are worthless without the
     clean sweeps they decay into.
 
-    Not hypothetical. On this cell the criterion fired at sweep 2 of an 8-entry schedule at every
-    `e_conv` down to 1e-10 — the first two noisy sweeps happened to land on the same energy to
-    2.8e-14 — so six entries never ran and the run reported itself converged.
+    This cell exposes it: its first two noisy sweeps land on the same energy to ~1e-14, so a
+    criterion that ignored the schedule would stop at sweep 2 of an 8-entry schedule at every
+    `e_conv` down to 1e-10, with six entries never run and the run reported as converged.
     """
 
     def _sweeps(self, e_conv):
-        import _dmrg_qops as q
+        import _compop as q
 
         h1e, g2e, ecore, e_casci = _cas_ints("O 0 0 0; H 0 0 .97", "6-31G", 1, 6, 7)
         d = q.Dmrg(h1e, g2e, ecore, 7, 1, gpu=True, n_threads=1)
@@ -172,7 +169,7 @@ class EConvWaitsOutTheSchedule(unittest.TestCase):
     def test_it_cannot_stop_before_the_schedule_has_run_out(self):
         # Sweeps 1..8 are noisy, so sweep 9's dE still has a perturbed endpoint: the earliest
         # sweep that may converge is 10. A loose criterion must not buy an early exit either —
-        # 1e-5 is 5 orders above the default and would have stopped at sweep 2.
+        # 1e-5 is 5 orders above the default and, without the wait, stops at sweep 2.
         for e_conv in (1e-5, 1e-10):
             with self.subTest(e_conv=e_conv):
                 done, conv, de = self._sweeps(e_conv)
@@ -224,16 +221,16 @@ class DmrgciNoise(unittest.TestCase):
         # schedule and 24 is already exact, so this still shows the schedule fixing a trap without
         # degrading a clean point. The full 16/24/32/40/48 ladder is OhTrapBand's job — that gate
         # owns the claim about the band, this one owns the claim that the attribute reaches the
-        # engine, and re-running the other three rungs through a second path cost 110 s to
-        # re-prove something already proven.
+        # engine, and re-running the other three rungs through a second path would only re-prove
+        # something already proven.
         for bd in (16, 24):
             with self.subTest(bd=bd):
                 self.assertLess(abs(self._casci(bd, NOISE) - self.e_casci), 1e-8)
 
     def test_it_reaches_the_ci_guess_path_too(self):
-        """`ci_guess` and `noise` answer issue #5 in different ways and must compose: the trial
-        picks the starting basin, the schedule is what can still leave it. A trial solve that
-        quietly dropped the schedule would trap exactly where a cold one does."""
+        """`ci_guess` and `noise` answer the two-site trap in different ways and must compose:
+        the trial picks the starting basin, the schedule is what can still leave it. A trial
+        solve that quietly dropped the schedule would trap exactly where a cold one does."""
         self.assertLess(abs(self._casci(32, NOISE, ci_guess="cisd") - self.e_casci), 1e-8)
 
     def test_a_schedule_that_would_end_noisy_is_refused(self):

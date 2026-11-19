@@ -22,8 +22,8 @@ TPN=4
 EXEC=""
 OUT="${PWD}/multinode-${SLURM_JOB_ID:-${PBS_JOBID:-${LSB_JOBID:-local}}}"
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-PMI="${DMRG_TEST_SRUN_MPI:-pmix_v3}"
-HOSTFILE="${DMRG_TEST_HOSTFILE:-}"
+PMI="${GPU_DMRG_TEST_SRUN_MPI:-pmix_v3}"
+HOSTFILE="${GPU_DMRG_TEST_HOSTFILE:-}"
 
 while [[ $# -gt 0 ]]; do
     case $1 in
@@ -42,8 +42,8 @@ TESTS="$REPO/tests/python"
 
 # Which launcher can make a cross-node layout here. Not tied to one batch system: srun where the
 # resource manager provides it, otherwise mpirun with a hostfile, which is what PBS, LSF and a
-# bare cluster give. DMRG_TEST_MULTINODE=srun|hostfile forces one.
-: "${DMRG_TEST_MULTINODE:=}"
+# bare cluster give. GPU_DMRG_TEST_MULTINODE=srun|hostfile forces one.
+: "${GPU_DMRG_TEST_MULTINODE:=}"
 [[ $HOSTFILE ]] || for v in "${PBS_NODEFILE:-}" "${LSB_DJOB_HOSTFILE:-}" "${HOSTFILE:-}"; do
     [[ -r ${v:-} ]] && { HOSTFILE=$v; break; }
 done
@@ -51,16 +51,16 @@ HOSTS=0
 [[ -r ${HOSTFILE:-} ]] && HOSTS=$(awk '{print $1}' "$HOSTFILE" | sort -u | grep -c .)
 
 LAUNCH=()
-if [[ ${DMRG_TEST_MULTINODE} != hostfile ]] && command -v srun >/dev/null \
+if [[ ${GPU_DMRG_TEST_MULTINODE} != hostfile ]] && command -v srun >/dev/null \
    && (( ${SLURM_JOB_NUM_NODES:-${SLURM_NNODES:-0}} >= NODES )); then
     LAUNCH=(srun --label --nodes="$NODES" --ntasks="$NP" --ntasks-per-node="$TPN")
     [[ $PMI ]] && LAUNCH+=(--mpi="$PMI")
-elif [[ ${DMRG_TEST_MULTINODE} != srun ]] && (( HOSTS >= NODES )) \
+elif [[ ${GPU_DMRG_TEST_MULTINODE} != srun ]] && (( HOSTS >= NODES )) \
      && command -v mpirun >/dev/null; then
     LAUNCH=(mpirun -np "$NP" --hostfile "$HOSTFILE" --map-by "ppr:$TPN:node" --bind-to none)
 else
     echo "SKIP: no way to place $NP ranks on $NODES nodes from here. Needs either an allocation"
-    echo "      srun can use, or a hostfile naming >= $NODES hosts (DMRG_TEST_HOSTFILE,"
+    echo "      srun can use, or a hostfile naming >= $NODES hosts (GPU_DMRG_TEST_HOSTFILE,"
     echo "      PBS_NODEFILE, LSB_DJOB_HOSTFILE) and mpirun on PATH."
     exit 0
 fi
@@ -101,18 +101,16 @@ rung() {
 # Both cells, named here as the ctest gates name them. Everything the single-node gate proves,
 # on a layout where the integral broadcast crosses the fabric. The small one skips: CAS(4,4)
 # comes out 5.7e-4 Ha below exact at 8 ranks (#42).
-rung mpi2       900 DMRG_TEST_CELL=10,10,512 -- "$TESTS/mpi2_driver.py"
-rung mpi2_small 900 DMRG_TEST_CELL=4,4,200   -- "$TESTS/mpi2_driver.py"
+rung mpi2       900 GPU_DMRG_TEST_CELL=10,10,512 -- "$TESTS/mpi2_driver.py"
+rung mpi2_small 900 GPU_DMRG_TEST_CELL=4,4,200   -- "$TESTS/mpi2_driver.py"
 
 # The working set must still distribute when the ranks are not on one box. Bound is np-generic.
 rung distrib 900 -- "$TESTS/twogpu_2rank.py"
 
 # ------------------------------------------------------------------------------------- #25
-# CAS(8,8) at np=8 leaves two ranks without an edge-bond P/Q output. Before the fix the default
-# mode deadlocked there; pq_stored=1 is the control. Both run the whole file, including a CAS(8,8)
-# CASSCF of ~100 solves, hence the cap.
-rung pq_25       1500 DMRG_TEST_CELL=8,8,256                          -- "$TESTS/mpi2_driver.py"
-rung pq_25_modeA 1500 DMRG_TEST_CELL=8,8,256 DMRG_QOPS_PQ_STORED=1   -- "$TESTS/mpi2_driver.py"
+# CAS(8,8) at np=8 leaves two ranks without an edge-bond P/Q output; before the fix this
+# deadlocked. It runs the whole file, including a CAS(8,8) CASSCF of ~100 solves, hence the cap.
+rung pq_25 1500 GPU_DMRG_TEST_CELL=8,8,256 -- "$TESTS/mpi2_driver.py"
 
 echo
 echo "############ summary ############"

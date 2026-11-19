@@ -11,7 +11,7 @@ in the wrong parameter.
 
 Two properties make this the cheapest gate in the suite and the one worth running first:
 
-1. **It needs no CUDA device and no `_dmrg_qops`.** The extension is imported lazily inside
+1. **It needs no CUDA device and no `_compop`.** The extension is imported lazily inside
    `_solve`, *after* the guards checked here, so the whole file runs on a GPU-less machine
    in well under a second. It imports `_common` for nothing and deliberately carries no
    `requires_engine`.
@@ -20,7 +20,7 @@ Two properties make this the cheapest gate in the suite and the one worth runnin
    computes an energy, it just reroutes CASSCF into dense CI algebra that no MPS can
    support. `ForbiddenSurface` is the only thing standing in front of that.
 
-The claims are the ones tabulated in python/VALIDATION.md §"fcisolver contract", plus the
+The claims are the ones tabulated in python/VALIDATION.md (§1, §2), plus the
 integral-convention asymmetry that `_normalize_integrals` exists for. `UpstreamContract`
 turns the load-bearing assumptions about *PySCF itself* into assertions, so a pyscf upgrade
 that changes them fails here with an explanation instead of somewhere downstream.
@@ -35,6 +35,7 @@ from unittest import mock
 
 import gpu_dmrg_scf
 import numpy
+from gpu_dmrg.pyscf import fcisolver, sync
 from gpu_dmrg_scf import DMRGCASCI, DMRGCI, DMRGSCF, spin_square
 from pyscf import ao2mo, gto, lib, mcscf, scf
 
@@ -69,7 +70,7 @@ FORBIDDEN = (
 
 # Attributes PySCF writes onto the installed solver. Each must exist *before* the _keys
 # freeze in __init__, or lib.StreamObject.check_sanity() warns on every run.
-PYSCF_WRITES = ("mol", "orbsym", "nroots", "converged", "spin", "conv_tol", "max_cycle", "lindep")
+PYSCF_WRITES = ("mol", "orbsym", "nroots", "weights", "converged", "spin", "conv_tol", "max_cycle", "lindep")
 
 NORB = 4
 
@@ -128,6 +129,12 @@ class RequiredSurface(unittest.TestCase):
         self.assertIs(sol.gpu, True)
         self.assertIs(sol._engine_kwargs()["gpu"], True)
 
+    def test_the_symmetry_is_passed_explicitly(self):
+        """The engine falls back to the environment for an unset symmetry, so a U(1) solver must
+        name it: otherwise a spin-adapted setting in the environment would turn it into SU(2)."""
+        self.assertEqual(DMRGCI()._engine_kwargs()["sym"], "u1")
+        self.assertEqual(DMRGCI(sym="su2")._engine_kwargs()["sym"], "su2")
+
     def test_engine_kwargs_drops_unset_gates(self):
         """None means "let the engine decide", so it must not reach the binding as a
         keyword — otherwise every default in docs/api.md is overridden with a null.
@@ -137,7 +144,7 @@ class RequiredSurface(unittest.TestCase):
         we never want that. See `ScratchDirResolution`.
         """
         kw = DMRGCI()._engine_kwargs()
-        for name in ("ooc", "n_threads", "pq_stored", "tuning", "comm"):
+        for name in ("ooc", "n_threads", "tuning", "comm"):
             self.assertNotIn(name, kw)
 
 
@@ -203,7 +210,7 @@ class SignatureBinding(unittest.TestCase):
 
     def test_solver_signature_is_not_the_active_space_shape(self):
         """`DMRGCI(mol, 6, 8)` reads as "6 orbitals, 8 electrons" and silently means
-        max_bond=6, e_conv=8. Documented in python/README.md §8; pinned here so the
+        max_bond=6, e_conv=8. Documented in python/README.md; pinned here so the
         positional order is never rearranged into something that looks right."""
         params = list(inspect.signature(DMRGCI).parameters)
         self.assertEqual(params[:3], ["mol", "max_bond", "e_conv"])
@@ -211,18 +218,20 @@ class SignatureBinding(unittest.TestCase):
 
 class Guards(unittest.TestCase):
     """Unsupported requests must raise, before anything expensive and before the engine is
-    even imported. Silently returning the ground state for `nroots=4` would be worse than
-    failing, because PySCF would go on to use it."""
+    even imported."""
 
-    def test_nroots_guard_raises_without_touching_the_engine(self):
+    def test_several_roots_pass_the_guards(self):
+        """Several roots are the engine's: `nroots` as the attribute and as the keyword
+        `mcscf.state_average_` passes gets past every guard to the integrals (None here)."""
         sol = DMRGCI()
         sol.nroots = 4
-        # Integrals are None on purpose: if this raised anything but NotImplementedError,
-        # the guard would not be the first thing kernel() does.
-        with self.assertRaises(NotImplementedError):
-            sol.kernel(None, None, NORB, (2, 2))
-        with self.assertRaises(NotImplementedError):
-            sol.approx_kernel(None, None, NORB, (2, 2))
+        for call in (sol.kernel, sol.approx_kernel):
+            with self.assertRaises(Exception) as caught:
+                call(None, None, NORB, (2, 2))
+            self.assertNotIsInstance(caught.exception, NotImplementedError)
+        with self.assertRaises(Exception) as caught:
+            DMRGCI().kernel(None, None, NORB, (2, 2), nroots=3)
+        self.assertNotIsInstance(caught.exception, NotImplementedError)
 
     def test_one_orbital_active_space_is_rejected_before_the_engine(self):
         """A one-orbital active space has no bond, and the engine does not fail on it: it
@@ -310,15 +319,32 @@ class Guards(unittest.TestCase):
                 sol.dump_flags()
                 self.assertIn("noise", sol.stdout.getvalue())
 
+    class _Rule:
+        """Stands in for `_compop.fit_noise_schedule`, whose rule test_compop_session_inputs gates;
+        here only what the solver asks of it and what it logs are under test."""
+
+        def __init__(self):
+            self.calls = []
+
+        def fit_noise_schedule(self, noise, n_sweeps, cut=True):
+            self.calls.append((list(noise), n_sweeps, cut))
+            if len(noise) < n_sweeps:
+                return list(noise)
+            if not cut:
+                raise ValueError("refused")
+            return list(noise)[: n_sweeps - 1]
+
     def _schedule(self, noise, n_sweeps, **kw):
         sol = DMRGCI()
         sol.noise = noise
         sol.stdout = io.StringIO()
         sol.verbose = lib.logger.INFO
-        got = sol._noise_schedule(n_sweeps, 0.0, lib.logger.new_logger(sol), **kw)
-        return got, sol.stdout.getvalue()
+        rule = self._Rule()
+        got = sol._noise_schedule(rule, n_sweeps, 0.0, lib.logger.new_logger(sol), **kw)
+        return got, sol.stdout.getvalue(), rule.calls
 
     def test_a_schedule_too_long_for_the_sweeps_is_refused(self):
+        """`kernel()` asks the engine to refuse rather than cut."""
         with self.assertRaises(ValueError):
             self._schedule([1e-4] * 8, 8)
 
@@ -326,16 +352,24 @@ class Guards(unittest.TestCase):
         """`approx_kernel` runs `approx_n_sweeps`, which is shorter than `n_sweeps`. Raising
         there would fail a CASSCF mid-run, after the first `kernel()` already succeeded — the
         schedule is sized for the full budget and the micro-iterations get less of it."""
-        got, out = self._schedule([1e-4] * 8, 8, truncate=True)
-        self.assertEqual(len(got), 7, "the cut must still leave the final sweep clean")
-        self.assertIn("do not fit", out, "the truncation has to be visible in the log")
+        got, out, calls = self._schedule([1e-4] * 8, 8, truncate=True)
+        self.assertEqual(calls, [([1e-4] * 8, 8, True)], "the engine is asked to cut")
+        self.assertEqual(got, [1e-4] * 8, "the caller's list goes to the engine, which cuts it")
+        self.assertIn("do not fit 8 sweeps, using the first 7", out, "the truncation has to be visible in the log")
 
     def test_a_schedule_that_already_fits_is_untouched_either_way(self):
         """The negative control: `truncate` must not shorten a schedule that fits."""
         for kw in ({}, {"truncate": True}):
             with self.subTest(**kw):
-                got, _ = self._schedule([1e-3, 1e-4], 8, **kw)
+                got, out, _ = self._schedule([1e-3, 1e-4], 8, **kw)
                 self.assertEqual(got, [1e-3, 1e-4])
+                self.assertNotIn("do not fit", out)
+
+    def test_an_unset_schedule_never_reaches_the_engine(self):
+        for noise in (None, []):
+            with self.subTest(noise=noise):
+                got, _, calls = self._schedule(noise, 8)
+                self.assertEqual((got, calls), ([], []))
 
 
 class Normalizers(unittest.TestCase):
@@ -419,45 +453,43 @@ class Normalizers(unittest.TestCase):
 
 
 class DeviceResolution(unittest.TestCase):
-    """`gpu_device = None` means "decide at run time", which is the multi-GPU footgun in
-    python/README.md §8: without a launcher it resolves to -1, the runtime default, so
-    every rank would land on card 0.
-
-    Resolution reads the visible device count, so these tests mock it. Left to the host, the
-    local-rank case asserts a different contract on every machine: it passed on a 4-GPU node
-    and on the CPU legs, and failed on CI's single-GPU T4 with 0 != 3.
+    """`gpu_device = None` leaves the device to the engine (`gpu_device="auto"`), which takes one
+    card per rank on each node and checks it. The rule itself is gated in C++
+    (test_compop_gpu_layout); here, what the solver asks of the engine and passes on.
     """
 
+    class _Engine:
+        def __init__(self, device):
+            self.device, self.comms = device, []
+
+        def local_gpu_device(self, comm=None):
+            self.comms.append(comm)
+            return self.device
+
     def test_none_resolves_to_minus_one_without_a_launcher(self):
-        launcher_vars = ("OMPI_COMM_WORLD_LOCAL_RANK", "SLURM_LOCALID", "MV2_COMM_WORLD_LOCAL_RANK", "MPI_LOCALRANKID")
-        env = {k: v for k, v in os.environ.items() if k not in launcher_vars}
-        with mock.patch.dict(os.environ, env, clear=True):
+        """One rank: the runtime default, decided without the engine (or MPI) at all."""
+        with (
+            mock.patch.object(fcisolver, "_import_compop", side_effect=AssertionError("engine consulted")),
+            mock.patch.object(fcisolver, "_resolve_comm", return_value=None),
+        ):
             self.assertEqual(DMRGCI().resolved_gpu_device(), -1)
 
-    def test_none_resolves_to_the_mpi_local_rank(self):
-        """The whole node is visible, so the local rank is the card to take."""
+    def test_none_above_one_rank_asks_the_engine_on_the_solver_communicator(self):
+        comm, engine = object(), self._Engine(3)
         with (
-            mock.patch.dict(os.environ, {"OMPI_COMM_WORLD_LOCAL_RANK": "3"}),
-            mock.patch.object(gpu_dmrg_scf, "cuda_device_count", return_value=4),
+            mock.patch.object(fcisolver, "_resolve_comm", return_value=comm),
+            mock.patch.object(fcisolver, "_import_compop", return_value=engine),
         ):
             self.assertEqual(DMRGCI().resolved_gpu_device(), 3)
+        self.assertEqual(engine.comms, [comm])
 
-    def test_one_visible_card_resolves_to_zero(self):
-        """Under `CUDA_VISIBLE_DEVICES=$LOCAL_RANK` a rank sees one card, numbered 0, so the
-        local rank is an ordinal that does not exist."""
-        with (
-            mock.patch.dict(os.environ, {"OMPI_COMM_WORLD_LOCAL_RANK": "3"}),
-            mock.patch.object(gpu_dmrg_scf, "cuda_device_count", return_value=1),
-        ):
-            self.assertEqual(DMRGCI().resolved_gpu_device(), 0)
+    def test_none_reaches_the_engine_as_auto(self):
+        """The engine resolves and checks the device itself, at the start of the run."""
+        self.assertEqual(DMRGCI()._engine_kwargs()["gpu_device"], "auto")
 
-    def test_an_explicit_device_wins_over_the_launcher(self):
-        """The device count is not consulted at all — an explicit index is a placement
-        decision, and one visible card must not rewrite it to 0."""
-        with (
-            mock.patch.dict(os.environ, {"OMPI_COMM_WORLD_LOCAL_RANK": "3"}),
-            mock.patch.object(gpu_dmrg_scf, "cuda_device_count", return_value=1),
-        ):
+    def test_an_explicit_device_wins(self):
+        """The engine is not consulted at all — an explicit index is a placement decision."""
+        with mock.patch.object(fcisolver, "_import_compop", side_effect=AssertionError("engine consulted")):
             self.assertEqual(DMRGCI(gpu_device=1).resolved_gpu_device(), 1)
             self.assertEqual(DMRGCI(gpu_device=1)._engine_kwargs()["gpu_device"], 1)
 
@@ -465,8 +497,8 @@ class DeviceResolution(unittest.TestCase):
 class ScratchDirResolution(unittest.TestCase):
     """Where the OOC pages land, and why it is never the working directory.
 
-    The engine's own chain is `$DMRG_QOPS_SCRATCH` → `$TMPDIR` → `.`, and the last entry is
-    a real hazard: with no `TMPDIR`, an OOC run drops a `qops_ooc_<host>_<pid>_<rand>/`
+    The engine's own chain is `$COMPOP_SCRATCH` → `$TMPDIR` → `.`, and the last entry is
+    a real hazard: with no `TMPDIR`, an OOC run drops a `compop_ooc_<host>_<pid>_<rand>/`
     directory holding every renormalized block into wherever the job was launched — many GB
     at production sizes, and left behind entirely when the job is killed, since the pager
     removes it from a destructor that SIGKILL never runs.
@@ -491,7 +523,7 @@ class ScratchDirResolution(unittest.TestCase):
         """`lib.param.TMPDIR = ...` in a script must be honoured — reading it at import time
         would freeze whatever the environment was when the module was first imported.
 
-        `clear=True` because this asserts the TMPDIR rung and `$DMRG_QOPS_SCRATCH` outranks it:
+        `clear=True` because this asserts the TMPDIR rung and `$COMPOP_SCRATCH` outranks it:
         without clearing, the test passes where that variable is unset and fails on every
         cluster that sets it.
         """
@@ -503,14 +535,14 @@ class ScratchDirResolution(unittest.TestCase):
                 self.assertEqual(sol.resolved_scratch_dir(), os.path.join("/second", "dmrg"))
 
     def test_the_env_gate_is_not_shadowed(self):
-        """`$DMRG_QOPS_SCRATCH` is a documented engine gate. Resolving in Python must respect
+        """`$COMPOP_SCRATCH` is a documented engine gate. Resolving in Python must respect
         it rather than silently override it with the new default."""
-        with mock.patch.dict(os.environ, {"DMRG_QOPS_SCRATCH": "/fast/nvme"}):
+        with mock.patch.dict(os.environ, {"COMPOP_SCRATCH": "/fast/nvme"}):
             self.assertEqual(DMRGCI().resolved_scratch_dir(), "/fast/nvme")
 
     def test_an_explicit_scratch_dir_wins_over_the_environment(self):
         """environment < explicit kwargs, the repo-wide precedence rule."""
-        with mock.patch.dict(os.environ, {"DMRG_QOPS_SCRATCH": "/fast/nvme"}):
+        with mock.patch.dict(os.environ, {"COMPOP_SCRATCH": "/fast/nvme"}):
             self.assertEqual(DMRGCI(scratch_dir="/mine").resolved_scratch_dir(), "/mine")
 
     def test_the_resolved_value_reaches_the_engine_kwargs(self):
@@ -536,7 +568,7 @@ class ScratchDirResolution(unittest.TestCase):
         is actually on.
 
         `clear=True` because the claim is that resolution has no side effect, which only means
-        anything if resolution lands where this test put it. With `$DMRG_QOPS_SCRATCH` set it
+        anything if resolution lands where this test put it. With `$COMPOP_SCRATCH` set it
         outranks TMPDIR and `resolved` is the cluster's scratch directory, which the job script
         has usually created already.
         """
@@ -582,7 +614,7 @@ class Shortcuts(unittest.TestCase):
 
     def test_the_spin_line_goes_on_unrestricted_objects_only(self):
         """`_SpinSquareLogged` is on a U-CAS object and not a restricted one, and a scanner
-        copy keeps it (#43)."""
+        copy keeps it."""
         for factory in (DMRGCASCI, DMRGSCF):
             with self.subTest(factory=factory.__name__):
                 u, r = factory(self.uhf, NORB, (2, 2)), factory(self.rhf, NORB, 4)
@@ -593,8 +625,8 @@ class Shortcuts(unittest.TestCase):
                 self.assertIsInstance(u.as_scanner(), gpu_dmrg_scf._SpinSquareLogged)
 
     def test_casci_without_a_chkfile_attribute_does_not_raise(self):
-        """Regression: `_install` used `mc.chkfile` unguarded and CASCI/UCASCI have no
-        such attribute, so every DMRGCASCI construction died with AttributeError."""
+        """CASCI/UCASCI have no `chkfile` attribute, so `_install` must not read it
+        unguarded, or every DMRGCASCI construction dies with AttributeError."""
         for mf, nelec in ((self.rhf, 4), (self.uhf, (2, 2))):
             mc = DMRGCASCI(mf, NORB, nelec)
             self._drop_chkfile(mc)
@@ -625,7 +657,8 @@ class SyncHookInstall(unittest.TestCase):
     environment. An explicit ``solver_kwargs={'comm': ...}`` is a supported way to be
     multi-rank, and `launcher_size()` reads an unrecognized launcher as serial on purpose --
     either would skip the hooks on a run that is really parallel, and the ranks would then
-    diverge in exactly the two places #27 and the orbital sync exist to hold together.
+    diverge in exactly the two places the hooks hold together: the CASSCF micro-iteration
+    count, which must come from rank 0, and the orbitals.
 
     What runs here is the install decision alone; the hooks themselves need 2 ranks and are
     measured by `mpi2_driver.py`.
@@ -666,7 +699,7 @@ class SyncHookInstall(unittest.TestCase):
 
     def test_an_explicit_communicator_installs_them_with_no_launcher(self):
         mc = self.mc(self.Comm(2))
-        self.assertIsInstance(mc, gpu_dmrg_scf._RotateSynced, "_sync_micro_ did not install (#27)")
+        self.assertIsInstance(mc, gpu_dmrg_scf._RotateSynced, "_sync_micro_ did not install")
         self.assertIsInstance(mc, gpu_dmrg_scf._FinalizeSynced, "_sync_macro_ did not install")
         self.assertIn("callback", vars(mc), "_sync_macro_ did not install")
 
@@ -683,7 +716,7 @@ class SyncHookInstall(unittest.TestCase):
 
 
 class SyncHooksFollowACopy(unittest.TestCase):
-    """#43: the sync hooks run on the copy ``as_scanner()`` or ``density_fit()`` makes."""
+    """The sync hooks run on the copy ``as_scanner()`` or ``density_fit()`` makes."""
 
     Comm = SyncHookInstall.Comm
     mc = SyncHookInstall.mc
@@ -698,7 +731,7 @@ class SyncHooksFollowACopy(unittest.TestCase):
         scan.verbose = 0
         scan.e_tot = scan.e_cas = 0.0  # set by a solve; the original's stay None
         synced = []
-        with mock.patch.object(gpu_dmrg_scf, "sync_orbitals", side_effect=synced.append):
+        with mock.patch.object(sync, "sync_orbitals", side_effect=synced.append):
             scan._finalize()
         self.assertEqual(len(synced), 1)
         self.assertIs(synced[0], scan)
@@ -771,8 +804,8 @@ class SyncMicroUnderMpi(unittest.TestCase):
         self.assertIn("boom", str(cm.exception))
 
     def test_a_failure_on_rank_0_raises_on_the_other_ranks_too(self):
-        """The half that used to hang: a rank that never ran the generator still has to fail,
-        not carry on with the None it would otherwise have received."""
+        """The other half: a rank that never ran the generator still has to fail, not carry
+        on with the None it would otherwise have received."""
 
         def rota(*a, **k):
             raise AssertionError("a non-root rank must not run the orbital rotation")
@@ -805,7 +838,7 @@ class StockPyscfHelpers(unittest.TestCase):
     wrapper class with `__getattr__`, or a subclass that shadowed one of these, would keep
     every other test in this file passing while silently breaking all of them.
 
-    Measured behaviour of the ones with a caveat (python/README.md §8 tabulates it):
+    Measured behaviour of the ones with a caveat (python/README.md lists it):
     `cas_natorb()` costs one EXTRA DMRG run because `transform_ci_for_orbital_rotation` is
     deliberately absent, and `mcscf.spin_square` cannot be used at all.
     """

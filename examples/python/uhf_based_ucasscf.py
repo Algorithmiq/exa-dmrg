@@ -189,7 +189,7 @@ print("         as examples/python/defined_caslst.py does) instead of letting or
 print("         ordering choose it.")
 print("         This run: pyscf %.11f vs GPU %.11f  (dE %.2e)" % (e_s_ref, e_s_gpu, abs(e_s_gpu - e_s_ref)))
 print("\nEither way the number is MEASURED, not imposed. An SU(2)-adapted solver returns the")
-print("exact S(S+1) by construction and so cannot show you this at all; qops is SZ, which is")
+print("exact S(S+1) by construction and so cannot show you this at all; compop is SZ, which is")
 print("why <S^2> is a diagnostic here rather than a known constant.")
 print("\nNote mcscf.spin_square(mc) itself CANNOT be used here: it builds RDMs from mc.ci")
 print("as a dense CI vector (addons.py:833 omits the fcisolver argument) and raises")

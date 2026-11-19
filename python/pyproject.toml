@@ -7,35 +7,41 @@
 # Editable on purpose: this is developed in-tree, and an editable install keeps `__file__`
 # pointing at python/gpu_dmrg/ so edits take effect with no reinstall.
 #
-# One package, nine modules, deliberately separate rather than one. The rule: code stays in
-# `scf` only if it touches a PySCF API AND is part of the fcisolver surface, so that module is
-# the interface and nothing else. `gpu_dmrg` re-exports the fcisolver names from `scf`.
+# One package with three subpackages, deliberately separate modules rather than one. The rule:
+# code goes in `gpu_dmrg.pyscf` only if it touches a PySCF API AND is part of the fcisolver
+# surface, so that subpackage is the interface and nothing else. `gpu_dmrg` re-exports the
+# fcisolver names from it.
 #
-#   utils                 not about PySCF at all — locating the built extension, the
-#                         launcher/device layout, MPI array broadcasts, the reordering algebra
-#   ci_to_mps             CI wavefunction -> right-canonical isometry chain (pure numpy)
-#   ci_guess              the internal (U)CISD and the `ci_guess` form adapter above it
-#   analysis              spin_square / analyze_convergence / rdm_energy_residual — post-run
-#                         diagnostics PySCF never calls
-#   unrestricted_fcidump  the OUTBOUND half of the starting-guess path: an active space
+#   pyscf/                the fcisolver interface: `fcisolver` (DMRGCI), `shortcuts`
+#                         (DMRGSCF/DMRGCASCI), `sync` (rank 0's orbitals on every rank),
+#                         `spin` (spin_square) and `guess` (the internal (U)CISD and the
+#                         `ci_guess` form adapter)
+#   analysis/             analyze_convergence / rdm_energy_residual — post-run diagnostics
+#                         PySCF never calls
+#   state/                the MPS: `mps` (the Mps object), `io` (the block-sparse file),
+#                         `ci` (CI wavefunction -> right-canonical isometry chain, pure
+#                         numpy), `dets` (a converged chain read back out as its leading
+#                         determinants) and `quimb` (to and from a quimb network)
+#   launch                the launcher/device layout and the MPI array broadcasts
+#   reorder               orbital-order algebra for analysis; the engine reorders
+#   _engine               locating and importing the built extension
+#   fcidump               the OUTBOUND half of the starting-guess path: an active space
 #                         written for an external SCI solver, in SBD's interleaved
 #                         spin-orbital convention rather than anything this engine reads
-#   mps_io                the block-sparse MPS file — save/load a chain (pure numpy)
-#   mps_state             the Mps object over the tensors and the QN tables
-#   mps_dets              a converged chain read back out as its leading determinants
+#   scf                   an alias re-exporting `pyscf` with the helpers it uses
 #
-# `utils`, `ci_to_mps`, `mps_io`, `mps_state` and `mps_dets` import neither `pyscf` nor
-# `_dmrg_qops` at module scope, which is what lets them be tested on a machine with neither.
+# `launch`, `reorder`, `_engine` and the `state` modules import neither `pyscf` nor `_compop`
+# at module scope.
 #
 # `gpu_dmrg_scf` is the one top-level name, a shim rebinding `sys.modules` to `gpu_dmrg.scf`.
 # Before this the six modules installed FLAT and claimed top-level `utils`, `ci_guess`,
 # `ci_to_mps` and `dmrg_analysis` in whatever environment they landed in.
 #
-# `_dmrg_qops` is deliberately NOT a dependency here — it is a CMake build artifact, not a
+# `_compop` is deliberately NOT a dependency here — it is a CMake build artifact, not a
 # distributable wheel. The module finds it via, in order: an ordinary import (PYTHONPATH),
-# `DMRGCI.module_path`, `$QOPS_MODULEPATH`, then a `build/` directory beside the repo's
+# `DMRGCI.module_path`, `$COMPOP_MODULEPATH`, then a `build/` directory beside the repo's
 # `python/`. That last fallback is what makes a plain checkout work with no environment at
-# all; point QOPS_MODULEPATH at the real build tree for anything else.
+# all; point COMPOP_MODULEPATH at the real build tree for anything else.
 
 [build-system]
 requires = ["setuptools>=64"]
@@ -44,7 +50,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "gpu-dmrg-scf"
 version = "0.1.0"
-description = "PySCF fcisolver interface to the gpu-dmrg qops GPU DMRG engine"
+description = "PySCF fcisolver interface to the gpu-dmrg compop GPU DMRG engine"
 readme = "VALIDATION.md"
 requires-python = ">=3.10"
 dependencies = ["numpy", "pyscf>=2.5"]
@@ -54,5 +60,5 @@ dependencies = ["numpy", "pyscf>=2.5"]
 gpu = ["cupy-cuda12x"]
 
 [tool.setuptools]
-packages = ["gpu_dmrg"]
+packages = ["gpu_dmrg", "gpu_dmrg.analysis", "gpu_dmrg.pyscf", "gpu_dmrg.state"]
 py-modules = ["gpu_dmrg_scf"]    # the compatibility shim, nothing else at top level

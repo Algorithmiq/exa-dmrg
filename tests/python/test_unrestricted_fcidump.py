@@ -18,7 +18,7 @@ So the gate is a round trip through an **independent** parser — one that place
 by permutational symmetry rather than by replaying the writer's loop bounds, so a wrong
 bound in the writer cannot cancel against the same wrong bound in the reader.
 
-Needs no GPU and no `_dmrg_qops`: this is pure file format, so it runs everywhere, like
+Needs no GPU and no `_compop`: this is pure file format, so it runs everywhere, like
 `test_contract.py`.
 """
 
@@ -28,7 +28,7 @@ import tempfile
 import unittest
 
 import numpy as np
-from gpu_dmrg.unrestricted_fcidump import TOL, _interleaved, unrestricted_FCIDUMP
+from gpu_dmrg.fcidump import TOL, _interleaved, unrestricted_FCIDUMP
 
 # --------------------------------------------------------------- independent reader
 #

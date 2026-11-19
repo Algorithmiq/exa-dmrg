@@ -31,20 +31,18 @@ import numpy as np
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _common import HAVE_CUDA, HAVE_QOPS
+from _common import HAVE_COMPOP, HAVE_CUDA
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "python"))
-from gpu_dmrg import (
-    ci_to_mps,
-    mps_io,
-)
-from gpu_dmrg.mps_state import CI, ENGINE, ENGINE_ENV, Mps
+from gpu_dmrg.state import ci as ci_to_mps
+from gpu_dmrg.state import io as mps_io
+from gpu_dmrg.state.mps import CI, ENGINE, ENGINE_ENV, Mps
 
 # `_common.requires_engine` is a unittest decorator and this file is plain pytest, so the same
 # condition is spelled as a mark rather than reused.
 pytestmark = pytest.mark.skipif(
-    not (HAVE_CUDA and HAVE_QOPS),
-    reason="needs a CUDA device and an importable _dmrg_qops (GPU-only engine; the CPU path is "
+    not (HAVE_CUDA and HAVE_COMPOP),
+    reason="needs a CUDA device and an importable _compop (GPU-only engine; the CPU path is "
     "not a valid stand-in — its energies differ)",
 )
 
@@ -63,14 +61,14 @@ def cell():
     """H2O/STO-3G, all 7 orbitals active: FCI is 441 determinants, so it is the exact reference
     and `LOSSLESS` holds the ground state exactly -- which is what lets the energy assertions be
     equalities. A closed-shell equilibrium geometry on purpose: nothing here should be testing
-    the engine's basin behaviour (issue #5) at the same time as its export."""
+    the engine's basin behaviour at the same time as its export."""
     from pyscf import ao2mo, fci, gto, lib, scf
     from pyscf.fci import direct_spin1
 
     mol = gto.M(atom="O 0 0 0; H 0 -0.757 0.587; H 0 0.757 0.587", basis="sto-3g", verbose=0)
     mf = scf.RHF(mol).run()
     norb = mf.mo_coeff.shape[1]
-    # issue #6: threaded integral transforms are not bit-reproducible, and everything here is
+    # Threaded integral transforms are not bit-reproducible, and everything here is
     # compared against numbers built from these same arrays.
     with lib.with_omp_threads(1):
         h1e = np.ascontiguousarray(mf.mo_coeff.T @ mf.get_hcore() @ mf.mo_coeff)
@@ -90,9 +88,9 @@ def cell():
 def run(cell, max_bond, n_sweeps):
     """(the engine's energy, its 1-RDMs, the exported state) for one run. The state is exported
     before anything is measured, so a measurement pass cannot be what makes it agree."""
-    import _dmrg_qops
+    import _compop
 
-    s = _dmrg_qops.Dmrg(cell["h1e"], cell["eri"], cell["ecore"], sum(cell["nelec"]), 0, gpu=True)
+    s = _compop.Dmrg(cell["h1e"], cell["eri"], cell["ecore"], sum(cell["nelec"]), 0, gpu=True)
     try:
         e = s.compute(max_bond, n_sweeps)[0]
         state = s.export_state()
@@ -120,8 +118,9 @@ def test_the_exported_state_is_right_canonical_at_both_parities(cell, n_sweeps, 
     one canonical form this engine defines. A forward-ending half hands over a left-canonical
     side, so on that parity the assertion below holds only because it was re-gauged."""
     _, _, mps, state = run(cell, LOSSLESS, n_sweeps)
-    assert state["sys_fresh"] is fwd, "the sweep parity did not decide the fresh side"
-    assert state["center_bond"] == (cell["norb"] - 2 if fwd else 0)
+    assert (state["gauge"] == "left") is fwd, "the sweep parity did not decide the fresh side"
+    held = [k for k, b in enumerate(state["sites"]) if b is not None]
+    assert held == (list(range(1, cell["norb"] - 2)) if fwd else list(range(2, cell["norb"] - 1)))
     assert mps.meta["regauged"] is fwd
     assert mps.is_complete and mps.sites == list(range(cell["norb"]))
     err = max(mps.canonical_error("right"))
@@ -218,10 +217,10 @@ def test_it_starts_a_fresh_session_with_its_own_energy(cell, n_sweeps):
     This is also the check that the re-gauged bases are the engine's own convention and not
     merely self-consistent -- `trial_mps` validates sector ordering, sector purity and C^T C = 1,
     and refuses anything else."""
-    import _dmrg_qops
+    import _compop
 
     e_engine, _, mps, _ = run(cell, LOSSLESS, n_sweeps)
-    s = _dmrg_qops.Dmrg(cell["h1e"], cell["eri"], cell["ecore"], sum(cell["nelec"]), 0, gpu=True)
+    s = _compop.Dmrg(cell["h1e"], cell["eri"], cell["ecore"], sum(cell["nelec"]), 0, gpu=True)
     try:
         e_trial = s.trial_mps(mps.isometries(), LOSSLESS, 1)[0]
     finally:
@@ -251,9 +250,9 @@ def rdm_energy(cell, s):
 @pytest.fixture(scope="module", params=STORED_SWEEPS)
 def stored(cell, request, tmp_path_factory):
     """A converged run at `STORED`: its energy, its retained state's energy, and the file."""
-    import _dmrg_qops
+    import _compop
 
-    s = _dmrg_qops.Dmrg(cell["h1e"], cell["eri"], cell["ecore"], sum(cell["nelec"]), 0, gpu=True)
+    s = _compop.Dmrg(cell["h1e"], cell["eri"], cell["ecore"], sum(cell["nelec"]), 0, gpu=True)
     try:
         e_engine = float(s.compute(STORED, request.param)[0])
         e_retained = rdm_energy(cell, s)
@@ -276,10 +275,10 @@ def test_a_stored_state_has_the_energy_of_the_run_it_came_from(cell, stored):
 def test_a_stored_state_restarts_where_the_run_left_off(cell, stored):
     """A fresh session started from the file is back at the run's energy after one sweep, where
     one cold sweep is not."""
-    import _dmrg_qops
+    import _compop
 
     def one_sweep(trial):
-        s = _dmrg_qops.Dmrg(cell["h1e"], cell["eri"], cell["ecore"], sum(cell["nelec"]), 0, gpu=True)
+        s = _compop.Dmrg(cell["h1e"], cell["eri"], cell["ecore"], sum(cell["nelec"]), 0, gpu=True)
         try:
             return float((s.compute(STORED, 1) if trial is None else s.trial_mps(trial, STORED, 1))[0])
         finally:
@@ -320,12 +319,12 @@ def test_the_two_parities_give_the_same_state_at_different_widths(cell):
 
 
 def test_an_env_basis_is_still_refused(cell):
-    """The negative control for the whole file: `export_isometries()` has not changed meaning. What
-    it gives is a basis, so it is still ENGINE_ENV and still refuses to be measured -- what got added is a
-    second route, not a relaxation of this one."""
-    import _dmrg_qops
+    """The negative control for the whole file: `export_isometries()` gives a basis, so it is
+    ENGINE_ENV and refuses to be measured. `export_state()` is a second route, not a relaxation of
+    this one."""
+    import _compop
 
-    s = _dmrg_qops.Dmrg(cell["h1e"], cell["eri"], cell["ecore"], sum(cell["nelec"]), 0, gpu=True)
+    s = _compop.Dmrg(cell["h1e"], cell["eri"], cell["ecore"], sum(cell["nelec"]), 0, gpu=True)
     try:
         s.compute(LOSSLESS, 2)
         env = Mps.from_isometries(s.export_isometries(), cell["norb"])
@@ -337,9 +336,9 @@ def test_an_env_basis_is_still_refused(cell):
 
 
 def test_export_state_needs_a_retained_state(cell):
-    import _dmrg_qops
+    import _compop
 
-    s = _dmrg_qops.Dmrg(cell["h1e"], cell["eri"], cell["ecore"], sum(cell["nelec"]), 0, gpu=True)
+    s = _compop.Dmrg(cell["h1e"], cell["eri"], cell["ecore"], sum(cell["nelec"]), 0, gpu=True)
     try:
         with pytest.raises(RuntimeError, match="no retained MPS"):
             s.export_state()
@@ -360,9 +359,9 @@ def test_the_two_engine_routes_overlap_from_site_two_and_not_at_site_one(cell):
     different objects. If this ever started matching, `from_isometries`'s docstring would be wrong
     and so would `export_state()`'s decision to export its own.
     """
-    import _dmrg_qops
+    import _compop
 
-    s = _dmrg_qops.Dmrg(cell["h1e"], cell["eri"], cell["ecore"], sum(cell["nelec"]), 0, gpu=True)
+    s = _compop.Dmrg(cell["h1e"], cell["eri"], cell["ecore"], sum(cell["nelec"]), 0, gpu=True)
     try:
         s.compute(LOSSLESS, 2)
         state = Mps.from_engine(s.export_state())
@@ -382,11 +381,11 @@ def test_the_two_engine_routes_overlap_from_site_two_and_not_at_site_one(cell):
 @pytest.mark.parametrize("n_sweeps,fwd", PARITY)
 def test_the_session_itself_is_accepted_in_place_of_its_dict(cell, n_sweeps, fwd):
     """`Mps.from_engine(drv)` asks the session for the state. The dict form stays for a caller
-    who wants to read `sys_fresh` or the centre as well, and the two must not diverge. Only the
+    who wants to read the gauge or the centre as well, and the two must not diverge. Only the
     export it made itself is emptied as it is read; a caller's dict comes back whole."""
-    import _dmrg_qops
+    import _compop
 
-    s = _dmrg_qops.Dmrg(cell["h1e"], cell["eri"], cell["ecore"], sum(cell["nelec"]), 0, gpu=True)
+    s = _compop.Dmrg(cell["h1e"], cell["eri"], cell["ecore"], sum(cell["nelec"]), 0, gpu=True)
     try:
         s.compute(LOSSLESS, n_sweeps)
         short = Mps.from_engine(s)
@@ -394,8 +393,9 @@ def test_the_session_itself_is_accepted_in_place_of_its_dict(cell, n_sweeps, fwd
         long = Mps.from_engine(state)
     finally:
         s.cleanup()
-    assert state["sys_fresh"] == fwd
-    assert all(item is not None for item in state["isometries"]), "the caller's dict was emptied"
+    assert (state["gauge"] == "left") == fwd
+    assert sum(b is not None for b in state["sites"]) == cell["norb"] - 3, "the caller's dict was emptied"
+    assert state["centre"], "the caller's dict was emptied"
     assert short.origin == long.origin == ENGINE
     assert short.bond_qs == long.bond_qs
     for k, (a, b) in enumerate(zip(short.tensors, long.tensors)):

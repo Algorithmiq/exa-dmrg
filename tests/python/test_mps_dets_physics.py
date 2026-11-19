@@ -18,11 +18,11 @@ hold the same vector. Three things decide the cell list and the tolerances:
     the leading determinant, so the signs of the rest decide the state.
   * a non-degenerate ground state. OH is the natural sto-3g doublet and is ruled out by this: its
     X2Pi ground state is orbitally degenerate, the two solvers pick different members of the pair,
-    and the leading determinant comes back 2222a0 against pyscf's 222a20. BeH (X2Sigma+) replaces
-    it, and the FCI gap is asserted so a degenerate cell says so.
+    and the leading determinant comes back 2222a0 against pyscf's 222a20. BeH (X2Sigma+) is the
+    doublet instead, and the FCI gap is asserted so a degenerate cell says so.
   * coefficients compared at 1e-6, not 1e-10. The energy is variational and so second order in the
     state error where a coefficient is first order -- the relation `test_orbital_reordering.py`
-    records for RDM elements. Measured: energies to <1e-8, coefficients to ~1e-7 on the stretched
+    records for RDM elements. Energies agree to <1e-8 and coefficients to ~1e-7 on the stretched
     chain, whose gap is the smallest.
 
 Without FCI, every state, exact or truncated, is also read against itself: the whole sector
@@ -40,11 +40,11 @@ import numpy as np
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _common import HAVE_CUDA, HAVE_QOPS
+from _common import HAVE_COMPOP, HAVE_CUDA
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "python"))
-from gpu_dmrg import ci_to_mps
-from gpu_dmrg.mps_state import Mps
+from gpu_dmrg.state import ci as ci_to_mps
+from gpu_dmrg.state.mps import Mps
 
 # The subspace diagonalization lives with the pure-numpy gate; it needs no device, and having one
 # implementation of it means the two ladders cannot disagree about what they are measuring.
@@ -60,16 +60,16 @@ except ImportError:
     HAVE_BLOCK2 = False
 
 pytestmark = pytest.mark.skipif(
-    not (HAVE_CUDA and HAVE_QOPS),
-    reason="needs a CUDA device and an importable _dmrg_qops (GPU-only engine; the CPU path is "
+    not (HAVE_CUDA and HAVE_COMPOP),
+    reason="needs a CUDA device and an importable _compop (GPU-only engine; the CPU path is "
     "not a valid stand-in — its energies differ)",
 )
 
 # (id, geometry, spin, bond dimension). The bond is above the middle-bond Schmidt rank of the
 # sector in every case, so the MPS holds the FCI ground state exactly and nothing here is
 # measuring truncation. O2 is the suite's own triplet; BeH stands in for the doublet, since OH is
-# degenerate — see the module docstring. H2S replaced N2, whose noiseless solve lands on its first
-# excited root about half the time. A negative spin is the M_S = -S component: the same orbitals,
+# degenerate — see the module docstring. H2S rather than N2, whose noiseless solve can land on its
+# first excited root. A negative spin is the M_S = -S component: the same orbitals,
 # alpha and beta counts swapped. H8 stretched to 2.0 A does not reach FCI noiselessly, so H6.
 CELLS = [
     ("lih-singlet", "Li 0 0 0; H 0 0 1.6", 0, 256),
@@ -127,7 +127,7 @@ def build(atom, spin, uhf=False):
         mf = (scf.RHF(mol) if spin == 0 else scf.ROHF(mol)).run()
     nelec = mol.nelec if spin >= 0 else mol.nelec[::-1]
     hcore = mf.get_hcore()
-    # issue #6: threaded integral transforms are not bit-reproducible, and both sides below are
+    # Threaded integral transforms are not bit-reproducible, and both sides below are
     # built from these same arrays.
     with lib.with_omp_threads(1):
         if uhf:
@@ -170,11 +170,11 @@ def cell_and_mps(name, atom, spin, bond):
     """One solve per cell, reused by every test below -- they are read-only on it. The cell also
     keeps `e_retained`, the energy of the state the engine retained, from its RDMs."""
     if name not in _CACHE:
-        import _dmrg_qops
+        import _compop
 
         c = build(atom, spin, uhf=name in UHF)
         ints = (*c["h1e"], *c["eri"]) if c["uhf"] else (c["h1e"], c["eri"])
-        s = _dmrg_qops.Dmrg(*ints, c["ecore"], sum(c["nelec"]), c["two_sz"], gpu=True)
+        s = _compop.Dmrg(*ints, c["ecore"], sum(c["nelec"]), c["two_sz"], gpu=True)
         try:
             e = s.compute(bond, SWEEPS)[0]
             c["e_retained"] = retained_energy(c, s)
@@ -460,14 +460,14 @@ def test_a_reordered_run_reads_back_in_the_original_orbital_order():
     state is never wrong -- so what is being gated is only the labelling, which is exactly the
     failure that returns a plausible list nobody can check by eye.
     """
-    import _dmrg_qops
+    import _compop
 
     cell = build("Li 0 0 0; H 0 0 1.6", 0)
     norb, nelec = cell["norb"], cell["nelec"]
     order = np.random.default_rng(7).permutation(norb)
 
     def solve(h, g):
-        s = _dmrg_qops.Dmrg(
+        s = _compop.Dmrg(
             np.ascontiguousarray(h), np.ascontiguousarray(g), cell["ecore"], sum(nelec), cell["two_sz"], gpu=True
         )
         try:
@@ -511,13 +511,13 @@ def test_the_packed_encoding_is_built_after_the_relabelling():
     Packing first would give bit positions in site order -- still valid-looking integers,
     addressing the wrong determinants.
     """
-    import _dmrg_qops
+    import _compop
     from pyscf.fci import cistring
 
     cell = build("Li 0 0 0; H 0 0 1.6", 0)
     norb, nelec = cell["norb"], cell["nelec"]
     order = np.random.default_rng(7).permutation(norb)
-    s = _dmrg_qops.Dmrg(
+    s = _compop.Dmrg(
         np.ascontiguousarray(cell["h1e"][np.ix_(order, order)]),
         np.ascontiguousarray(cell["eri"][np.ix_(order, order, order, order)]),
         cell["ecore"],

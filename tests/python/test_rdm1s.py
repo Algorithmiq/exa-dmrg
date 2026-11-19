@@ -5,29 +5,25 @@ Same four atoms (Li, Be, N, F), same active spaces, same assertions: the spin-re
 1-RDM from DMRG-CASCI must match the CASCI one, carry the right electron counts, and be
 symmetric.
 
-Two adaptations forced by scope, plus a note on what these four cases now gate:
+Two adaptations, plus a note on what these four cases gate:
 
-- **`nroots > 1` is unsupported** — the engine is single-root. Upstream selects root 0 of 2
-  for Li and root 3 of 4 for F. Here every case is the *ground* state of its `(N, 2Sz)`
-  sector at `nroots = 1`, and `test_nroots_guard` asserts the excited-state request raises
-  `NotImplementedError` rather than quietly returning the ground state. The F system is kept
-  as its sector's ground state, so all four atoms still contribute.
-- **All four atoms pass.** Li/Be/N were `expectedFailure` against a known engine defect
-  (exact sweep energy and `dw == 0`, yet RDMs inconsistent with the retained MPS) until that
-  was fixed on the engine side: the root cause was a *retained-state* defect, not a
-  measurement one — a fully lossless warm-up produced no White transport in the first sweep,
-  so every bond cold-started, and the cold start's fixed-pattern seed could converge onto an
-  excited eigenstate that later sweeps then reproduced self-consistently. These four cases
-  are now the regression gate for that fix, which is why the energy-reconstruction invariant
-  is asserted alongside the RDM comparison rather than instead of it: it is what caught the
-  defect in the first place, and Li had a *correct* ⟨S²⟩ while its RDMs were wrong, so ⟨S²⟩
-  alone was never a sufficient canary.
+- **The roots.** Upstream selects root 0 of 2 for Li and root 3 of 4 for F. Here the four
+  `_check` cases are the *ground* state of their `(N, 2Sz)` sector at `nroots = 1`, and
+  `test_excited_root_F` takes upstream's root 3 of 4 for F through its root token: the
+  `(4, 3)` sector of 2s2p holds exactly four states, the 2P triplet and the 2S state.
+- **All four atoms gate a *retained-state* failure, not a measurement one.** A fully lossless
+  warm-up gives the first sweep no White transport, so every bond cold-starts, and a cold
+  start can converge onto an excited eigenstate that later sweeps reproduce
+  self-consistently: exact sweep energy and `dw == 0`, yet RDMs of a different state. That is
+  why the energy-reconstruction invariant is asserted alongside the RDM comparison rather
+  than instead of it: it catches every case of that failure, and a wrong state can carry a
+  *correct* ⟨S²⟩, as on Li, so ⟨S²⟩ alone is not a sufficient canary.
 - **No `fix_spin(shift=10.0)` on the reference.** A spin penalty has no counterpart in an SZ
   engine, so applying it to the oracle but not the solver would compare different
   Hamiltonians. Instead each case *asserts* ⟨S²⟩ against the expected `S(S+1)` — for these
   S-state ground states the lowest state at the target Sz already has the target
   multiplicity, and this proves it instead of assuming it. That check is only possible
-  because qops measures ⟨S²⟩; dmrgscf returns the exact value by construction (Block is
+  because compop measures ⟨S²⟩; dmrgscf returns the exact value by construction (Block is
   SU(2)-adapted) and so cannot make the same assertion.
 """
 
@@ -57,10 +53,10 @@ def dmrgci_rdm1s(mf, norb, nelec):
     return numpy.array(rdm1s), mc
 
 
-# `rdm_energy_residual` / `rdm_tolerance` moved to _common.py: the unrestricted gate needs the
+# `rdm_energy_residual` / `rdm_tolerance` live in _common.py: the unrestricted gate needs the
 # same invariant through the 5-block spin-resolved energy expression, and one definition of it
-# beats two. It was the ONLY check that caught every case of the retained-state defect — Li
-# had a correct ⟨S²⟩ while its RDMs were wrong — so it stays asserted here as the regression.
+# beats two. It is the ONLY check that catches every case of the retained-state failure — a
+# wrong state can carry a correct ⟨S²⟩ — so it is asserted here alongside the RDM comparison.
 
 
 @requires_engine
@@ -89,7 +85,7 @@ class KnownValues(unittest.TestCase):
         self.assertTrue(numpy.allclose(dm1, rdm1s_dmrgci[0] + rdm1s_dmrgci[1], atol=1e-12, rtol=0.0))
 
         # The RDMs must reconstruct the energy they were measured from. dw-aware: a
-        # truncated MPS is only self-consistent to O(dw) (~2-4x dw, measured), so a flat
+        # truncated MPS is only self-consistent to O(dw) (~2-4x dw), so a flat
         # tolerance would flag legitimate truncation. These fixtures run at dw == 0.
         self.assertLess(rdm_energy_residual(mc), rdm_tolerance(mc))
 
@@ -123,17 +119,27 @@ class KnownValues(unittest.TestCase):
         # seven electrons in four orbitals (2s2p); doublet -> S(S+1) = 0.75
         self._check(mf, 4, 7, 4.0, 3.0, 0.75)
 
-    def test_nroots_guard(self):
-        """The excited-state request upstream makes must raise, not silently return the
-        ground state. PySCF does not getattr-guard nroots, so a wrong answer here would
-        propagate into whatever the caller does with mc.ci."""
+    def test_excited_root_F(self):
+        """Upstream's excited state, root 3 of 4 (the 2S state above the 2P triplet), through
+        its root token: the energies of all four roots and root 3's spin-1-RDM against CASCI."""
         mol = gto.Mole(atom="F 0 0 0", basis="def2-SVP", spin=1).build()
         mf = scf.ROHF(mol).run()
+        ref = mcscf.CASCI(mf, 4, 7)
+        ref.fcisolver.nroots = 4
+        ref.fcisolver.conv_tol = 1e-12
+        ref.kernel()
         mc = mcscf.CASCI(mf, 4, 7)
-        mc.fcisolver = DMRGCI(mol, max_bond=500)
-        mc.fcisolver.nroots = 4
-        with self.assertRaises(NotImplementedError):
+        mc.fcisolver = DMRGCI(mol, max_bond=500, e_conv=1e-10, nroots=4)
+        try:
             mc.kernel()
+            self.assertTrue(numpy.allclose(mc.e_tot, ref.e_tot, atol=1e-8, rtol=0.0))
+            got = numpy.array(mc.fcisolver.make_rdm1s(mc.ci[3], mc.ncas, mc.nelecas))
+            want = numpy.array(ref.fcisolver.make_rdm1s(ref.ci[3], ref.ncas, ref.nelecas))
+            self.assertTrue(numpy.allclose(got, want, atol=1.0e-5, rtol=0.0))
+            self.assertAlmostEqual(numpy.trace(got[0]), 4.0, delta=1e-9)
+            self.assertAlmostEqual(numpy.trace(got[1]), 3.0, delta=1e-9)
+        finally:
+            mc.fcisolver.cleanup()
 
     def test_rdm1s_without_a_run_raises(self):
         """The RDMs live in the engine session, not in a cache keyed by the civec token, so

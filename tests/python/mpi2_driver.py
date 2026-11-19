@@ -5,10 +5,10 @@
     srun --mpi=pmix_v3 -n 8 python -u tests/python/mpi2_driver.py   # 2 nodes x 4 GPUs
 
 Covers `gpu_dmrg_scf` above one rank: the integral broadcast, the device mapping, the energy and
-both RDM families, out-of-core, orbital synchronization, and a CASSCF through the
-micro-iteration path. Every check is written over the rank count with an allreduce or an
-allgather, so any np works. The cell comes from DMRG_TEST_CELL, set by the gate, and the run
-skips above ncas ranks, where small cells stop being reliable (#42).
+both RDM families, out-of-core, orbital reordering, orbital synchronization, and a CASSCF through
+the micro-iteration path. Every check is written over the rank count with an allreduce or an
+allgather, so any np works. The cell comes from GPU_DMRG_TEST_CELL, set by the gate, and the run
+skips above ncas ranks, where small cells stop being reliable.
 
 Expects, at every rank count: the DMRG-CASCI energy equal to pyscf's own CASCI for the same
 cell, the same energy and RDMs on every rank bit for bit, the out-of-core energy equal to the
@@ -17,11 +17,12 @@ in-memory one, and a converged CASSCF equal to pyscf's own CASSCF for the same c
 Catches:
 
   1. Ranks solving different Hamiltonians. Under the documented launch every rank calls
-     `get_h1eff()` for itself, and that is not byte-reproducible under threaded BLAS (issue #6),
-     so the non-root ranks are handed integrals corrupted by 1e-3 Ha and must still return rank
-     0's energy. Without `_sync_integrals` they build mu-terms from different integrals.
-  2. A silent demotion to the CPU executor. `use_gpu` is an `qops_allreduce_min`
-     (dmrg_qops.cpp:827-834), so one rank without a visible device demotes every rank, with
+     `get_h1eff()` for itself, and that is not byte-reproducible under threaded BLAS, so the
+     non-root ranks are handed integrals corrupted by 1e-3 Ha and must still return rank
+     0's energy. Without the engine's integral broadcast they build mu-terms from different
+     integrals.
+  2. A silent demotion to the CPU executor. `use_gpu` is an `compop_allreduce_min`
+     (sweep/driver.cpp), so one rank without a visible device demotes every rank, with
      correct energies at a fraction of the speed.
   3. A broadcast that does not cover something: any drift between ranks in the energy, either
      RDM family, the discarded weight or the optimized orbitals.
@@ -30,6 +31,8 @@ Catches:
      it above one rank.
   5. A rank taking a different branch and deadlocking. The CASSCF micro-iterations call
      `approx_kernel` many times with a changing Hamiltonian, which is where that is most likely.
+  6. Ranks running different orbital orders. The engine chooses the order on rank 0, from rank
+     0's integrals or its probe solve, and broadcasts it.
 
 Not a pytest file, and named so pytest does not collect it: the `pyscf_dmrgci` gate globs this
 directory and would import it into a serial run.
@@ -50,10 +53,10 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "python"))
 
 from _common import (
-    cuda_device_count,
+    compop_importable,
+    device_bus,
     node_gather,
-    node_rank_count,
-    qops_importable,
+    one_card_per_rank,
 )
 from mpi4py import MPI
 
@@ -113,7 +116,7 @@ def corrupt(x, scale=1e-3):
 
 # The cell, named by the gate and not derived from the rank count, so what is tested does not
 # depend on how it is run. "ncas,nelecas,M".
-CELL = tuple(int(f) for f in os.environ.get("DMRG_TEST_CELL", "4,4,200").split(","))
+CELL = tuple(int(f) for f in os.environ.get("GPU_DMRG_TEST_CELL", "4,4,200").split(","))
 
 
 def main():
@@ -125,37 +128,29 @@ def main():
         print("SKIP: needs at least 2 ranks; launch with mpirun -n 2", flush=True)
         return 0
 
-    # Small cells stop working as ranks are added (#42): CAS(4,4) M=200 is correct to np=7 and
-    # 5.7e-4 Ha below exact at 8. ncas is the guard. Every rank reads the same CELL and SIZE, so
-    # the skip is unanimous.
+    # Small cells stop being reliable above ncas ranks: CAS(4,4) M=200 lands below exact at
+    # np=8. ncas is the guard. Every rank reads the same CELL and SIZE, so the skip is unanimous.
     if CELL[0] < SIZE:
         print(
-            "SKIP: CAS(%d,%d) over %d ranks: small cells lose accuracy above ncas ranks (#42)"
-            % (CELL[0], CELL[1], SIZE),
+            "SKIP: CAS(%d,%d) over %d ranks: small cells lose accuracy above ncas ranks" % (CELL[0], CELL[1], SIZE),
             flush=True,
         )
         return 0
 
     # The skip decision must be unanimous: one rank skipping while another proceeds into a
-    # collective is the hang this file exists to avoid.
-    #
-    # Against nlocal, not SIZE. One GPU per rank is a per-node property and `ndev` counts only
-    # this node's cards, so on 2 nodes x 2 GPUs `ndev >= SIZE` reads 2 >= 4 and the gate would
-    # self-skip on the layout it is most worth running on. nlocal is what the engine itself
-    # compares (utils.py:140).
-    ndev = cuda_device_count()
-    nlocal = node_rank_count(COMM)
-    ready = 1 if (ndev >= nlocal and qops_importable()) else 0
+    # collective is the hang this file exists to avoid. One GPU per rank is a per-node property,
+    # judged as the engine's own check does (comm/gpu_layout.hpp).
+    ready = 1 if (compop_importable() and one_card_per_rank(COMM)) else 0
     if COMM.allreduce(ready, op=MPI.MIN) == 0:
         say(
-            "SKIP: needs >= %d CUDA devices (one per rank on this node) and an importable "
-            "_dmrg_qops on every rank (this rank sees %d devices for %d local rank(s)). The "
-            "GPU path is the only supported one; the CPU executor is not a valid stand-in." % (nlocal, ndev, nlocal)
+            "SKIP: needs a card of its own for every rank on each node (all cards visible, or "
+            "each rank masked to a different one) and an importable _compop on every rank. The "
+            "GPU path is the only supported one; the CPU executor is not a valid stand-in."
         )
         return 0
 
     import gpu_dmrg_scf
-    from gpu_dmrg_scf import DMRGCI, DMRGSCF, local_rank
+    from gpu_dmrg_scf import DMRGCI, DMRGSCF
     from pyscf import gto, mcscf, scf
 
     # ---------------------------------------------------------------- the system
@@ -175,14 +170,13 @@ def main():
     sol = DMRGCI(mol)
     dev = sol.resolved_gpu_device()
     devs = COMM.allgather(dev)
-    # Distinct within the node, not globally: device ordinals are node-local, so a correct
-    # 2-node x 2-GPU layout gathers [0, 1, 0, 1] and `len(set(devs)) == SIZE` would call that a
-    # duplicate and fail a launch that is right.
-    devs_node = node_gather(COMM, dev)
+    # Distinct cards within the node, by PCI bus id: device ordinals are node-local, and ranks
+    # masked to one card each all resolve ordinal 0.
+    buses_node = node_gather(COMM, device_bus(dev))
     check(
-        len(set(devs_node)) == len(devs_node),
-        "each rank resolves a distinct gpu_device on its own node",
-        "this node: %s   all ranks: %s (local_rank()=%d)" % (devs_node, devs, local_rank()),
+        len(set(buses_node)) == len(buses_node),
+        "each rank runs on a distinct card on its own node",
+        "this node: %s   devices of all ranks: %s" % (buses_node, devs),
     )
     check(
         all(d >= 0 for d in devs), "no rank fell through to -1 (which puts every rank on card 0)", "devs=%s" % (devs,)
@@ -213,7 +207,7 @@ def main():
         "that energy is the correct one, not a consistent wrong one",
         "dE = %+.3e vs pyscf CASCI" % (e_bcast - e_pyscf),
     )
-    # The caller's arrays must survive: _bcast_integrals receives into copies on non-root.
+    # The caller's arrays must survive: the engine broadcasts into its own copy.
     untouched = numpy.array_equal(h1e_in, corrupt(h1e)) if RANK != 0 else numpy.array_equal(h1e_in, h1e)
     check(untouched, "the broadcast did not overwrite the caller's integral arrays")
 
@@ -285,6 +279,35 @@ def main():
         "max |dRDM| = %.3e, |d<S^2>| = %.3e" % (d_ab, abs(s2_host - s2_ooc)),
     )
 
+    # ------------------------------------------------- 9. orbital reordering at np ranks
+    #
+    # The engine chooses the order on rank 0 and broadcasts it, and the 'fiedler-mi' probe is a
+    # solve of its own inside the constructor's session: the corrupted ranks must run rank 0's
+    # chain, and every rank must return the same results in the caller's order.
+    say("\n[9] orbital reordering at %d ranks (non-root ranks handed corrupted integrals)" % SIZE)
+    for mode in ("fiedler", "fiedler-mi"):
+        sol_r = DMRGCI(mol)
+        sol_r.max_bond, sol_r.n_sweeps = max_bond, 8
+        sol_r.warmup_bond = max_bond // 2
+        sol_r.reorder = mode
+        e_r = sol_r.kernel(h1e_in, eri_in, ncas, nelecas, ecore=ecore_in)[0]
+        agree(
+            None if sol_r._order is None else sol_r._order.tolist(), "reorder=%s: the same order on every rank" % mode
+        )
+        agree(e_r, "reorder=%s: energy identical on every rank" % mode)
+        check(
+            abs(e_r - e_pyscf) < 1e-8,
+            "reorder=%s: the energy is pyscf's CASCI" % mode,
+            "dE = %+.3e, order %s" % (e_r - e_pyscf, None if sol_r._order is None else sol_r._order.tolist()),
+        )
+        _r1, r2 = sol_r.make_rdm12(None, ncas, nelecas)
+        agree(r2, "reorder=%s: 2-RDM identical on every rank" % mode)
+        # Another chain converges to the same state only to first order in the energy residual,
+        # ~1e-5 on the large cell; a pull-back error moves O(1) weight.
+        d_r = float(numpy.max(numpy.abs(r2 - dm2)))
+        check(d_r < 1e-4, "reorder=%s: the 2-RDM is the unreordered one" % mode, "max |dRDM| = %.3e" % d_r)
+        sol_r.cleanup()
+
     # ------------------------------------------------- 7. orbital synchronization
     #
     # Section [3,4] uses the dmrgscf-native pattern (a bare mcscf.CASCI with .fcisolver
@@ -341,23 +364,23 @@ def main():
     mcscf_run = DMRGSCF(m, ncas, nelecas)
     mcscf_run.fcisolver.max_bond, mcscf_run.fcisolver.n_sweeps = max_bond, 8
     mcscf_run.fcisolver.warmup_bond = max_bond // 2
-    # #27: the micro-iteration count must come from rank 0, or each rank decides it from its own
-    # drifting floats. _sync_micro_ wraps rotate_orb_cc to do that and returns quietly if pyscf
-    # renames it, so check the wrapper is really on. Waiting for the ranks to drift apart takes
-    # ~14 macroiterations and is a race.
+    # The micro-iteration count must come from rank 0, or each rank decides it from its own
+    # drifting floats and the ranks deadlock. _sync_micro_ wraps rotate_orb_cc to do that and
+    # returns quietly if pyscf renames it, so check the wrapper is really on. Waiting for the
+    # ranks to drift apart takes many macroiterations and is a race.
     check(
         isinstance(mcscf_run, gpu_dmrg_scf._RotateSynced),
-        "the micro-iteration count is rank-0 authoritative (#27): _sync_micro_ wrapped rotate_orb_cc",
+        "the micro-iteration count is rank-0 authoritative: _sync_micro_ wrapped rotate_orb_cc",
     )
     # Manual reproducer, not used by any gate: cap the macroiterations to keep a run short.
-    macro_cap = int(os.environ.get("DMRG_TEST_MACRO", "0"))
+    macro_cap = int(os.environ.get("GPU_DMRG_TEST_MACRO", "0"))
     if macro_cap:
         mcscf_run.max_cycle_macro = macro_cap
         say("       max_cycle_macro = %d, lockstep only, convergence not asserted" % macro_cap)
     e_scf = mcscf_run.kernel()[0]
-    # pyscf's own CASSCF on the same mean field, measured once and pinned. Pinned and not
-    # computed here: calling mcscf.CASSCF would gate on which basin its optimizer finds (#4).
-    # An unlisted cell keeps the variational bound instead.
+    # pyscf's own CASSCF on the same mean field, pinned and not computed here: calling
+    # mcscf.CASSCF would gate on which basin its optimizer finds. An unlisted cell keeps the
+    # variational bound instead.
     E_SCF_REF = {
         (4, 4): -108.913786407955,  # dmrgscf's published reference for this system
         (10, 10): -109.014807335891,  # pyscf CASSCF, N2/cc-pVDZ at 1.4 A
@@ -369,7 +392,7 @@ def main():
         say("       E = %.12f (not a converged value; capped run)" % e_scf)
     elif ref is not None:
         check(bool(mcscf_run.converged), "DMRGSCF converged")
-        # 1e-7 and no tighter: two rank counts of the same cell differ from each other by 2e-08.
+        # 1e-7 and no tighter: two rank counts of the same cell differ at the 1e-8 level.
         check(
             abs(e_scf - ref) < 1e-7,
             "DMRGSCF reaches the pyscf CASSCF reference",
@@ -410,9 +433,9 @@ def main():
 
 def _probe(name):
     try:
-        import _dmrg_qops
+        import _compop
 
-        return float(getattr(_dmrg_qops, name)())
+        return float(getattr(_compop, name)())
     except Exception:
         return 0.0
 

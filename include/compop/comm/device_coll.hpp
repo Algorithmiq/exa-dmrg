@@ -1,0 +1,104 @@
+#pragma once
+
+#include <cstddef>
+
+// Device-region collectives (NCCL, CUDA-aware MPI or host staging) and the NCCL bootstrap.
+
+namespace compop {
+
+// The transport of a run's device collectives, the same on every rank: NCCL when its communicator
+// came up, else device pointers straight into a GPU-aware MPI, else staging through the host.
+struct DeviceColl {
+    enum class Transport { None, Nccl, GpuAwareMpi, HostStaged };
+    Transport transport = Transport::None; // None: one rank, no device collective runs
+    const char* name() const {
+        switch (transport) {
+            case Transport::Nccl:
+                return "NCCL (NVLink/GPUDirect)";
+            case Transport::GpuAwareMpi:
+                return "CUDA-aware MPI (device-direct)";
+            case Transport::HostStaged:
+                return "host-staged MPI";
+            case Transport::None:
+                break;
+        }
+        return "none";
+    }
+};
+
+// Sum a device-resident region across MPI ranks in place (the distributed P/Q + comp-S forming's
+// partial union region — the layout is identical on every rank). Transport preference: NCCL (NVLink/
+// GPUDirect) if a comm was bootstrapped, else CUDA-aware MPI (device pointers direct), else host
+// staging. No-op at 1 rank / n == 0.
+void gpu_allreduce_region(double* d_region, std::size_t n);
+
+// The cre/des hydration's collective on its own ticket: begin returns true when it was issued
+// asynchronously (NCCL) and end must be called before the region's values are read; false means
+// it completed inside begin (blocking transports).
+bool gpu_cd_allreduce_begin(double* d_region, std::size_t n);
+void gpu_cd_allreduce_end();
+
+// Asynchronous variant (the compS slab pipeline): begin() enqueues the NCCL sum on a dedicated
+// stream, ordered after the producer's stream-0 work, and returns a ticket; end() waits it out.
+// The non-NCCL fallbacks are blocking inside begin() and return -1 (end(-1) is a no-op) -- the
+// pipeline degrades to the blocking transports' serial order, never to a wrong sum.
+int gpu_allreduce_region_begin(double* d_region, std::size_t n);
+
+// Directed variant: the sum lands on `root` only, so the collective moves half of what an
+// all-reduce moves. Use it wherever a single rank consumes the region. Same ticket protocol —
+// gpu_allreduce_region_end waits for either begin.
+int gpu_reduce_region_begin(double* d_region, std::size_t n, int root);
+void gpu_allreduce_region_end(int ticket);
+
+// Broadcast a device-resident region from `root` in place — the device-Davidson Krylov vector each
+// iteration (rank 0 authoritative → the subspaces stay in lockstep). Same transport preference as
+// gpu_allreduce_region: NCCL → CUDA-aware MPI → host staging. No-op at 1 rank / n == 0.
+void gpu_bcast_region(double* d_region, std::size_t n, int root = 0);
+
+// Broadcast within this rank's host only, from its node leader. Pairs with a directed reduce to
+// that leader: the two together complete a region for one node at half an all-reduce's wire cost,
+// and the second hop stays on the node's own links. True only when the node-local device
+// communicator came up (else the caller must fall back to an all-reduce).
+bool compop_nccl_node_available();
+void gpu_bcast_region_node(double* d_region, std::size_t n);
+
+// Distributed-vector pair of the region collectives, same transports (NCCL → CUDA-aware MPI →
+// host-staged): reduce-scatter sums n_loc·size device doubles and leaves this rank's block in
+// d_recv; allgather concatenates every rank's n_loc doubles into d_recv (n_loc·size long). At one
+// rank both are a device-to-device copy. The distributed Davidson subspace uses them in place of
+// the σ all-reduce and the Krylov broadcast — same wire volume, 1/size of the memory.
+void gpu_reduce_scatter_region(const double* d_send, double* d_recv, std::size_t n_loc);
+void gpu_allgather_region(const double* d_send, double* d_recv, std::size_t n_loc);
+
+// Sum a host buffer across MPI ranks through the device collective: stage a chunk H2D, NCCL-sum it
+// on the device (NVLink/GPUDirect), stage back — the flat rank-merges of host-assembled operators
+// (grow S/H, matvec-S fallback). Beats the host MPI_Allreduce when the MPI transport is the
+// containerized shared-memory copy-in/copy-out path while the GPUs share NVLink.
+// Call only when compop_nccl_available() — there is no gain routing through the GPU otherwise, and
+// the caller keeps the plain host allreduce as its general path.
+void gpu_allreduce_host_region(double* h_region, std::size_t n);
+
+// NCCL device-collective transport. ncclUniqueId is 128 bytes (stable across
+// NCCL 2.x; a static_assert in the .cu pins it). The comm is bootstrapped over MPI: rank 0 generates
+// the id, it is broadcast, every rank ncclCommInitRank's on its already-set GPU. No-ops (id zeroed,
+// available=false) when built without NCCL (COMPOP_USE_NCCL) → gpu_allreduce_region falls back.
+inline constexpr int kCompopNcclIdBytes = 128;
+void compop_nccl_gen_unique_id(char* out /* kCompopNcclIdBytes */); // rank 0
+void compop_nccl_comm_init(int rank, int size, const char* id128);  // all ranks (device must be set)
+bool compop_nccl_available();
+void compop_nccl_finalize();     // the active communicator's
+void compop_nccl_finalize_all(); // every communicator's (at exit)
+
+// Region-broadcast volume/count: bytes moved and collectives posted. Together with the elapsed
+// time they separate a latency-bound transfer (many small collectives, poor effective rate) from a
+// bandwidth-bound one.
+double gpu_bcast_bytes_total();
+long gpu_bcast_call_count();
+
+// Measure this machine's collective throughput for the patterns the engine posts (in-place region
+// allreduce and broadcast, at several sizes) and print an [net] report on rank 0 — the reference a
+// rate in the sweep summary is read against.
+// Collective; resets the broadcast counters so the probe's own traffic stays out of the sweep.
+void compop_net_probe();
+
+} // namespace compop

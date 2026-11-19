@@ -1,0 +1,86 @@
+#pragma once
+
+#include "compop/util/bsprof.hpp" // kBsPhases
+
+// The profiling of one run: its verbosity, the phase timers of its sweeps and the figures its
+// summaries print. Pure observation: nothing here changes the computation.
+
+namespace compop {
+
+// The run's cumulative phase timers (wall seconds since its start). The process-wide counters
+// (cprof buckets, bsprof phases, executor brackets, GEMM flops) are read beside them by the
+// summaries.
+struct SweepTimers {
+    double build = 0, mv = 0, decimate = 0, grow = 0, predict = 0;
+    // Measurement-hook wall (the frozen sweep's per-bond RDM/observable evaluation) and its
+    // hydration share — kept out of the grow row (see the driver) so it needs its own row, or
+    // the hook's hours vanish from the tree and only show in the sweep wall.
+    double measure = 0, meas_hyd = 0;
+    // The on-demand P/Q forming runs inside gpu_resident_batched_gemm, whose device brackets are
+    // global — this captured share gives the formPQ row its own GPU/IO/CPU split, and the grow
+    // row subtracts it (de-pollution). [h2d, gemm, kern, d2h, host-prep] + its GEMM flops.
+    double fpq_rg[5] = {0, 0, 0, 0, 0}, fpq_flops = 0;
+    // Same capture around build_comp (its only executor user is the comp-S device forming) —
+    // the compS-form-gpu row's split + the grow row's second de-pollution term.
+    double csf_rg[5] = {0, 0, 0, 0, 0}, csf_flops = 0;
+    // Mode-B (P/Q never stored) accounting: the virtual doubles of every on-demand-formed block
+    // P/Q store (this rank's share) — the bytes a stored-P/Q run would carry through every block
+    // save/load instead. Feeds the per-sweep [pqform] price line (profiling>=2).
+    double fpq_stored_doubles = 0;
+    double ooc_save = 0, ooc_load = 0; // sync-OOC disk I/O (async runs report residual waits instead)
+};
+
+// The sweep's peak of the resident block-store split at a bond (L + R of the solve, this rank,
+// doubles), the capacity figures of the sweep summary. dist: the distributed families, A/B (+P/Q
+// when stored), the owned share that scales as K²M²/np. repl: cre/des + S + block H; under store
+// distribution the full cre/des and S values are the owner's share (~KM²/np) and only their stubs
+// (~KM) and H (~M²) sit on every rank, the floor that adding ranks cannot lower. The stub shares
+// are those of the same bond.
+struct StorePeaks {
+    double dist = 0, repl = 0, repl_cd = 0, repl_s = 0, stub_cd = 0, stub_s = 0;
+};
+
+// The steps of the arrival probe (sweep/sweep_prof.hpp).
+enum ArrivalStep { kArrSave = 0, kArrTrim, kArrPre, kArrStart, kArrBuild, kArrSteps };
+
+struct ArrivalProbe {
+    double last = -1.0;                // time of the last mark (< 0: no open interval)
+    double step[kArrSteps] = {};       // this bond's step times on this rank
+    double excess[kArrSteps + 1] = {}; // Σ over the bonds of (max − mean), last entry the total
+    int bonds = 0;
+};
+
+// The sweep's maxima of the [vram2] components and the least free device memory seen.
+struct Vram2Peaks {
+    double max[8] = {};
+    double min_free = -1.0;
+    bool any = false;
+};
+
+class Profiler {
+public:
+    Profiler() = default;
+    // level: 0 silent, 1 the warm-up and per-sweep summaries, 2 also the per-bond lines, 3 also the
+    // deep diagnostics; root: this rank prints.
+    Profiler(int level, bool root) : level_(level), root_(root) {}
+
+    int level() const { return level_; }
+    bool on() const { return level_ >= 1; } // the timers, on every rank
+    bool per_bond() const { return root_ && level_ >= 2; }
+    bool deep() const { return root_ && level_ >= 3; }
+    // The level the per-bond markers of this rank print at: the run's on rank 0, else 0.
+    int print_level() const { return root_ ? level_ : 0; }
+
+    SweepTimers tim;
+    StorePeaks store;
+    ArrivalProbe arrival;
+    Vram2Peaks vram2;
+    double cost_prev[kBsPhases] = {}; // the bsprof phases at the previous cost dump
+    int bond_iterations = 0;          // the Davidson iterations of the last bond solve
+
+private:
+    int level_ = 0;
+    bool root_ = false;
+};
+
+} // namespace compop

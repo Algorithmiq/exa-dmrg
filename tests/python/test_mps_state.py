@@ -21,8 +21,10 @@ import itertools
 
 import numpy as np
 import pytest
-from gpu_dmrg import ci_to_mps, mps_dets, mps_state
-from gpu_dmrg.mps_state import Mps
+from gpu_dmrg.state import ci as ci_to_mps
+from gpu_dmrg.state import dets as mps_dets
+from gpu_dmrg.state import mps as mps_state
+from gpu_dmrg.state.mps import Mps
 
 CASES = [(4, 2, 2), (6, 3, 3), (6, 4, 2), (8, 4, 4)]
 
@@ -165,32 +167,33 @@ def test_origin_survives_the_file(tmp_path):
 
 
 def test_engine_origin_is_the_escape_hatch():
-    """Reserved for one whose centre travels with it. Nothing produces one yet, so this is
-    what the day it does will look like."""
+    """`ENGINE` marks a complete state whose centre travels with it, as `from_engine` builds; a
+    chain completed by hand and labelled so is measurable too."""
     m, dets, vals = mps_of(6, 3, 3)
     completed = Mps(m.tensors, m.bond_qs, origin=mps_state.ENGINE)
     assert completed.is_measurable
     assert abs(completed.amplitude(dets[0]) - vals[0]) < 1e-12
 
 
+def _same_chain(a, b):
+    assert a["bonds"] == b["bonds"], "the bond tables differ"
+    for k, (x, y) in enumerate(zip(a["sites"], b["sites"])):
+        assert (x is None) == (y is None), f"site {k} present on one side only"
+        assert x is None or np.array_equal(x, y), f"site {k} differs"
+
+
 @pytest.mark.parametrize("ncas,na,nb", CASES)
 def test_a_partial_state_is_still_a_trial_start(ncas, na, nb):
-    """`isometries` needs sites 1..K-2 only, so it gives back the identical triples."""
+    """`isometries` needs sites 1..K-2 only, so it gives back the identical chain."""
     m, _, _ = mps_of(ncas, na, nb)
     iso = m.isometries()
-    again = Mps.from_isometries(iso, ncas).isometries()
-    for k, (x, y) in enumerate(zip(iso, again)):
-        assert np.array_equal(x[0], y[0]), f"site {k + 1} differs"
-        assert [tuple(q) for q in x[1]] == [tuple(q) for q in y[1]]
-        assert [tuple(q) for q in x[2]] == [tuple(q) for q in y[2]]
+    _same_chain(iso, Mps.from_isometries(iso, ncas).isometries())
 
 
 def test_isometries_is_the_same_object_the_functions_produce():
     """The façade must not fork the code path."""
     m, _, _ = mps_of(6, 3, 3)
-    direct = ci_to_mps.mps_env_isometries(m.tensors, m.bond_qs)
-    for k, (x, y) in enumerate(zip(direct, m.isometries())):
-        assert np.array_equal(x[0], y[0]), f"entry {k} differs"
+    _same_chain(ci_to_mps.mps_env_isometries(m.tensors, m.bond_qs), m.isometries())
 
 
 # ------------------------------------------------------------------------------------ the file
@@ -227,6 +230,52 @@ def test_the_block_index_does_not_leak_into_the_metadata(tmp_path):
     m, _, _ = mps_of(4, 2, 2)
     m.save(tmp_path / "c.npz")
     assert "blocks" not in Mps.load(tmp_path / "c.npz").meta
+
+
+@pytest.mark.parametrize("ncas,na,nb", CASES)
+def test_several_roots_round_trip_through_the_file(ncas, na, nb, tmp_path):
+    """Several roots of one chain: each root comes back exactly, the weights normalized, and a
+    one-root Mps writes no root count."""
+    a, _, _ = mps_of(ncas, na, nb, seed=0)
+    b, _, _ = mps_of(ncas, na, nb, seed=1)
+    m = Mps.from_roots([a, b], [3.0, 1.0])
+    assert m.nroots == 2 and m.weights == [0.75, 0.25]
+    head = m.save(tmp_path / "r.npz", source="unit test")
+    assert head["version"] == 3 and head["nroots"] == 2
+    back = Mps.load(tmp_path / "r.npz")
+    assert back.nroots == 2 and back.weights == [0.75, 0.25]
+    assert back.meta["source"] == "unit test"
+    for i, want in enumerate((a, b)):
+        got = back.root(i)
+        assert got.nroots == 1 and got.bond_qs == want.bond_qs
+        for k in range(ncas):
+            assert np.array_equal(got.tensors[k], want.tensors[k]), f"root {i} site {k} differs"
+    one = a.save(tmp_path / "one.npz")
+    assert "nroots" not in one and "weights" not in one
+
+
+def test_a_shared_site_is_stored_once(tmp_path):
+    """A root that differs from root 0 at one site stores that site only."""
+    a, _, _ = mps_of(6, 3, 3)
+    t = list(a.tensors)
+    t[0] = -t[0]
+    b = Mps(t, a.bond_qs)
+    head = Mps.from_roots([a, b]).save(tmp_path / "r.npz")
+    assert {r["site"] for r in head["blocks"] if r.get("root") == 1} == {0}
+    back = Mps.load(tmp_path / "r.npz")
+    assert np.array_equal(back.root(1).tensors[0], t[0])
+    assert back.root(1).tensors[3] is back.root(0).tensors[3]
+
+
+def test_roots_must_share_their_chain():
+    a, _, _ = mps_of(4, 2, 2)
+    other, _, _ = mps_of(4, 3, 1)
+    with pytest.raises(ValueError, match="root 1"):
+        Mps.from_roots([a, other])
+    with pytest.raises(ValueError, match="weights"):
+        Mps.from_roots([a, a], [1.0, -1.0])
+    with pytest.raises(IndexError):
+        a.root(1)
 
 
 def test_repr_says_complete_or_not():

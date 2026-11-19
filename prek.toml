@@ -28,7 +28,7 @@ hooks = [
     # editing the CMake gates and the docs that name them, for no gain.
     { id = "name-tests-test", args = [
         "--pytest-test-first",
-    ], exclude = "^tests/cases\\.py$|^tests/python/(_common|mpi2_driver|mpi_gate|mps_dets_mpi|twogpu_2rank|nccl_masked_2rank|parentless_grow_2rank|repro_qops_rdm_atoms)\\.py$|.*\\.json$" },
+    ], exclude = "^tests/cases\\.py$|^tests/python/(_common|comm_self_mpi|excited_states_mpi|mpi2_driver|mpi_gate|mps_dets_mpi|twogpu_2rank|nccl_masked_2rank|parentless_grow_2rank|repro_compop_rdm_atoms)\\.py$|.*\\.json$" },
     { id = "forbid-submodules" },
 ]
 
@@ -61,4 +61,11 @@ hooks = [
     ], verbose = true, args = [
         "--verbose",
     ] },
+]
+
+[[repos]]
+repo = "local"
+hooks = [
+    { id = "gpu-code-in-backend", name = "vendor GPU code only in src/compop/backend/gpu", language = "pygrep", entry = "\\b(cuda|cublas|cusolver|nccl|hip|hipblas|hipsolver)[A-Z]\\w*\\(|#include\\s*[<\"](cuda|cublas|cusolver|nccl|hip|rccl)", files = "^(src|include)/compop/", exclude = "^src/compop/backend/gpu/" },
+    { id = "memory-queries-in-memory", name = "free and total memory queried only in src/compop/memory and backend", language = "pygrep", entry = "\\b(gpu_free_vram_bytes|gpu_total_vram_bytes|gpu_bs_clean_free_bytes|gpu_bs_clean_free_known|compop_park_fits|rss_mem_available_mb|rss_mem_total_mb)\\s*\\(|\\bsysconf\\s*\\(\\s*_SC_(PHYS|AVPHYS)_PAGES", files = "^src/compop/.*\\.(cpp|cu)$", exclude = "^src/compop/(memory|backend)/|^src/compop/util/rssmark\\.cpp$" },
 ]

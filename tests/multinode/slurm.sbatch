@@ -42,8 +42,8 @@ export SINGULARITYENV_OMP_NUM_THREADS=${SLURM_CPUS_PER_TASK:-8}
 # CASSCF produced 40k of these lines in one log. Off skips the attempt rather than reporting it.
 export OMPI_MCA_btl_vader_single_copy_mechanism=none
 export OMPI_MCA_btl_sm_single_copy_mechanism=none      # the OpenMPI 5 spelling
-export DMRG_QOPS_SCRATCH=${SCRATCH:?}/dmrg_scratch/$SLURM_JOB_ID
-mkdir -p "$DMRG_QOPS_SCRATCH"
+export COMPOP_SCRATCH=${SCRATCH:?}/dmrg_scratch/$SLURM_JOB_ID
+mkdir -p "$COMPOP_SCRATCH"
 
 "$REPO/tests/multinode/run.sh" \
     --repo "$REPO" \
@@ -53,5 +53,5 @@ mkdir -p "$DMRG_QOPS_SCRATCH"
     --out "$SLURM_SUBMIT_DIR/multinode-$SLURM_JOB_ID"
 rc=$?
 
-rm -rf "$DMRG_QOPS_SCRATCH"
+rm -rf "$COMPOP_SCRATCH"
 exit $rc

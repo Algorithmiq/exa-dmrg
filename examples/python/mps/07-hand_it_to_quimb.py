@@ -22,9 +22,9 @@ from __future__ import annotations
 import numpy
 import quimb
 import symmray
-from gpu_dmrg import ci_to_mps
-from gpu_dmrg.ci_to_mps import cisd_dets
-from gpu_dmrg.mps_state import Mps
+from gpu_dmrg.state import Mps
+from gpu_dmrg.state import ci as ci_to_mps
+from gpu_dmrg.state.ci import cisd_dets
 from pyscf import ci, gto, scf
 
 print("quimb %s, symmray %s\n" % (quimb.__version__, symmray.__version__))

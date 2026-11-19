@@ -1,0 +1,253 @@
+// The GEMM scheduler (matvec/schedule.hpp): the runs, reduction groups and forming groups of a
+// compiled plan, chunk by chunk.
+#include "compop/matvec/schedule.hpp"
+
+#include <algorithm>
+#include <cstdio>
+#include <tuple>
+#include <unordered_map>
+#include <utility>
+
+#include "compop/comm/mpi.hpp"
+#include "compop/util/config.hpp"
+
+namespace compop {
+
+namespace {
+
+// The batching key of a GEMM entry; runs are the equal-key ranges of the sorted entries.
+struct Key {
+    int color, trans, m, n, k, opld, sgnbit;
+    bool operator<(const Key& o) const {
+        return std::tie(color, trans, m, n, k, opld, sgnbit)
+               < std::tie(o.color, o.trans, o.m, o.n, o.k, o.opld, o.sgnbit);
+    }
+};
+
+bool flag(const std::vector<char>& v, int op) {
+    return op >= 0 && static_cast<std::size_t>(op) < v.size() && v[static_cast<std::size_t>(op)] != 0;
+}
+
+// Stage 1, C(U) = sgn · A(Ψ) · op(B = O^R): the stored operand is B.
+Key key_g1(const MatvecPlan::G1& e, const OperandStorage& st) {
+    const bool str = flag(st.transposed, e.b_op);
+    const bool tB = e.transB != str;
+    return {e.color, tB, e.rows, e.cols, e.k, str ? (tB ? e.k : e.cols) : e.b_ld, e.sgn < 0 ? 1 : 0};
+}
+
+// Stage 2, C(V) = sgn · op(A = O^L) · B(U or Ψ): the stored operand is A. A Ψ-backed B has the
+// shape and ld of a U slot, so b_psi is not part of the key.
+Key key_g2(const MatvecPlan& plan, const MatvecPlan::G2& e, const OperandStorage& st) {
+    if (compop_cfg().poison_foreign)
+        if ((!e.transA && e.a_ld < e.k) || (e.transA && e.a_ld < e.rows)) {
+            const auto fit = plan.op_fam_dbg.find(static_cast<std::size_t>(e.a_op) < plan.ops.size()
+                                                      ? plan.ops[static_cast<std::size_t>(e.a_op)].host
+                                                      : nullptr);
+            std::fprintf(stderr,
+                         "[cd-dev] rank %d BAD G2 ENTRY: rows=%d cols=%d k=%d a_ld=%d transA=%d a_op=%d fam=%d\n",
+                         compop_mpi().rank,
+                         e.rows,
+                         e.cols,
+                         e.k,
+                         e.a_ld,
+                         e.transA,
+                         e.a_op,
+                         fit != plan.op_fam_dbg.end() ? fit->second : -1);
+        }
+    const bool str = flag(st.transposed, e.a_op);
+    const bool tA = e.transA != str;
+    return {e.color, tA, e.rows, e.cols, e.k, str ? (tA ? e.rows : e.k) : e.a_ld, e.sgn < 0 ? 1 : 0};
+}
+
+// One chunk's runs and entry order, local to the chunk until the concatenation rebases them.
+struct Frag {
+    std::vector<GemmRun> runs;
+    std::vector<int> order;
+};
+
+// The runs of one chunk's entries [lo, hi) of a stage. DeviceBatched: stable sort by the full
+// key, one run per equal key, lanes round-robin, joins at colour changes. HostColour: stable sort
+// by colour, one run per colour.
+template <class KeyOf>
+void stage_runs(ScheduleStrategy strategy, int lanes, int lo, int hi, KeyOf key_of, Frag& f) {
+    std::vector<std::pair<Key, int>> ent;
+    ent.reserve(static_cast<std::size_t>(hi - lo));
+    for (int i = lo; i < hi; ++i)
+        ent.push_back({key_of(i), i});
+    const bool batched = strategy == ScheduleStrategy::DeviceBatched;
+    if (batched)
+        std::stable_sort(ent.begin(), ent.end(), [](const auto& x, const auto& y) { return x.first < y.first; });
+    else
+        std::stable_sort(ent.begin(), ent.end(), [](const auto& x, const auto& y) {
+            return x.first.color < y.first.color;
+        });
+    // the entries are sorted, so "not less" is "equal"
+    auto same = [batched](const Key& a, const Key& b) { return batched ? !(a < b) : a.color == b.color; };
+    f.order.reserve(ent.size());
+    for (std::size_t r0 = 0; r0 < ent.size();) {
+        std::size_t r1 = r0;
+        while (r1 < ent.size() && same(ent[r0].first, ent[r1].first))
+            ++r1;
+        const Key& key = ent[r0].first;
+        const int idx = static_cast<int>(f.runs.size());
+        GemmRun run;
+        run.color = key.color;
+        run.lo = static_cast<int>(f.order.size());
+        run.hi = run.lo + static_cast<int>(r1 - r0);
+        run.lane = batched ? idx % lanes : 0;
+        run.join = idx > 0 && key.color != f.runs.back().color;
+        if (batched) {
+            run.trans = key.trans != 0;
+            run.m = key.m;
+            run.n = key.n;
+            run.k = key.k;
+            run.op_ld = key.opld;
+            run.alpha = key.sgnbit ? -1.0 : 1.0;
+        }
+        for (std::size_t r = r0; r < r1; ++r)
+            f.order.push_back(ent[r].second);
+        f.runs.push_back(run);
+        r0 = r1;
+    }
+}
+
+// The ζ-reductions of one chunk grouped by σ block, in first-occurrence order, plan order inside a
+// group: every σ element accumulates its contributions in plan order.
+struct RedFrag {
+    std::vector<ReduceRun> runs;
+    std::vector<int> order;
+};
+
+void reduce_runs(const MatvecPlan& plan, int lo, int hi, RedFrag& f) {
+    std::unordered_map<int, int> gidx; // σ offset → group (first occurrence)
+    std::vector<std::vector<int>> ent; // per group: the plan entries in plan order
+    for (int i = lo; i < hi; ++i) {
+        const auto [it, ins] = gidx.emplace(static_cast<int>(plan.red[i].s_off), static_cast<int>(ent.size()));
+        if (ins)
+            ent.emplace_back();
+        ent[it->second].push_back(i);
+    }
+    for (const std::vector<int>& g : ent) {
+        const MatvecPlan::Red& r0 = plan.red[g.front()];
+        ReduceRun run;
+        run.s_off = r0.s_off;
+        run.len = r0.rows * r0.cols; // all entries of a group share the σ block
+        run.lo = static_cast<int>(f.order.size());
+        f.order.insert(f.order.end(), g.begin(), g.end());
+        run.hi = static_cast<int>(f.order.size());
+        f.runs.push_back(run);
+    }
+}
+
+} // namespace
+
+ExecSchedule GemmScheduler::schedule(const MatvecPlan& plan, const OperandStorage& st) const {
+    ExecSchedule s;
+    const int lanes = strategy_ == ScheduleStrategy::DeviceBatched ? std::max(1, lanes_) : 1;
+    s.lanes = lanes;
+    const int nck = static_cast<int>(plan.chunks.size());
+    s.chunks.resize(static_cast<std::size_t>(nck));
+
+    // The constructor forming: the entries of the blocks formed once (every formed block of a
+    // resident plan, the promoted ones of a rolling plan), one run per formed block, without the
+    // entries whose source streams in (the slices add those).
+    long prev_out = -1;
+    for (std::size_t j = 0; j < plan.form.size(); ++j) {
+        const MatvecPlan::Form& f = plan.form[j];
+        if (!plan.form_resident && plan.op_formed[static_cast<std::size_t>(f.out_op)] != 2)
+            continue;
+        if (flag(st.streamed, f.src_op))
+            continue;
+        if (f.out_op != prev_out) {
+            FormRun run;
+            run.out = f.out_op;
+            run.rows = f.rows;
+            run.cols = f.cols;
+            run.lo = static_cast<int>(s.form_order.size());
+            s.form.push_back(run);
+        }
+        prev_out = f.out_op;
+        s.form_order.push_back(static_cast<int>(j));
+        s.form.back().hi = static_cast<int>(s.form_order.size());
+    }
+    // The rolling forming: per chunk, one run per window block (its entries are contiguous).
+    for (int c = 0; c < nck && !plan.form_resident; ++c) {
+        const MatvecPlan::Chunk& ck = plan.chunks[static_cast<std::size_t>(c)];
+        s.chunks[static_cast<std::size_t>(c)].cform_lo = static_cast<int>(s.cform.size());
+        for (int j = ck.f_lo; j < ck.f_hi; ++j) {
+            const MatvecPlan::CForm& f = plan.cform[static_cast<std::size_t>(j)];
+            if (j == ck.f_lo || plan.cform[static_cast<std::size_t>(j) - 1].out_off != f.out_off) {
+                FormRun run;
+                run.out = f.out_off;
+                run.rows = f.rows;
+                run.cols = f.cols;
+                run.lo = j;
+                s.cform.push_back(run);
+            }
+            s.cform.back().hi = j + 1;
+        }
+        s.chunks[static_cast<std::size_t>(c)].cform_hi = static_cast<int>(s.cform.size());
+    }
+
+    // The GEMM runs and the reduction groups, chunk by chunk in parallel (chunks reuse the same
+    // U/V offsets, so nothing groups across them), concatenated in chunk order.
+    std::vector<Frag> f1(static_cast<std::size_t>(nck)), f2(static_cast<std::size_t>(nck));
+    std::vector<RedFrag> fr(static_cast<std::size_t>(nck));
+#pragma omp parallel for schedule(dynamic, 1)
+    for (int c = 0; c < nck; ++c) {
+        const MatvecPlan::Chunk& ck = plan.chunks[static_cast<std::size_t>(c)];
+        stage_runs(
+            strategy_,
+            lanes,
+            ck.g1_lo,
+            ck.g1_hi,
+            [&](int i) { return key_g1(plan.g1[static_cast<std::size_t>(i)], st); },
+            f1[static_cast<std::size_t>(c)]);
+        stage_runs(
+            strategy_,
+            lanes,
+            ck.g2_lo,
+            ck.g2_hi,
+            [&](int i) { return key_g2(plan, plan.g2[static_cast<std::size_t>(i)], st); },
+            f2[static_cast<std::size_t>(c)]);
+        reduce_runs(plan, ck.red_lo, ck.red_hi, fr[static_cast<std::size_t>(c)]);
+    }
+    s.g1_order.reserve(plan.g1.size());
+    s.g2_order.reserve(plan.g2.size());
+    s.red_order.reserve(plan.red.size());
+    auto append = [](std::vector<GemmRun>& runs, std::vector<int>& order, Frag& f, int& lo, int& hi) {
+        const int base = static_cast<int>(order.size());
+        lo = static_cast<int>(runs.size());
+        for (GemmRun r : f.runs) {
+            r.lo += base;
+            r.hi += base;
+            runs.push_back(r);
+        }
+        hi = static_cast<int>(runs.size());
+        order.insert(order.end(), f.order.begin(), f.order.end());
+        f = {};
+    };
+    for (int c = 0; c < nck; ++c) {
+        ExecChunk& ec = s.chunks[static_cast<std::size_t>(c)];
+        const MatvecPlan::Chunk& ck = plan.chunks[static_cast<std::size_t>(c)];
+        append(s.g1, s.g1_order, f1[static_cast<std::size_t>(c)], ec.g1_lo, ec.g1_hi);
+        append(s.g2, s.g2_order, f2[static_cast<std::size_t>(c)], ec.g2_lo, ec.g2_hi);
+        RedFrag& r = fr[static_cast<std::size_t>(c)];
+        const int base = static_cast<int>(s.red_order.size());
+        ec.red_lo = static_cast<int>(s.red.size());
+        for (ReduceRun run : r.runs) {
+            run.lo += base;
+            run.hi += base;
+            s.red.push_back(run);
+        }
+        ec.red_hi = static_cast<int>(s.red.size());
+        s.red_order.insert(s.red_order.end(), r.order.begin(), r.order.end());
+        r = {};
+        ec.u_used = ck.u_used;
+        ec.v_used = ck.v_used;
+        ec.win_doubles = plan.form_resident ? 0 : ck.win_doubles;
+    }
+    return s;
+}
+
+} // namespace compop

@@ -7,19 +7,19 @@ set, a real solve runs, and the result is checked against what the gate PROMISES
 
 Two promises, and they are not the same strength:
 
-  * SAME MATH, different storage or schedule (`ooc`, `pq_stored`, `ab_offload`,
-    `form_resident`, `no_compshell`, `gemm_streams`, `async_ooc`, a 1-rank `comm`). The
+  * SAME MATH, different storage or schedule (`ooc`, `ab_offload`, `form_resident`,
+    `no_compshell`, a 1-rank `comm`). The
     repo's invariant is that these are BIT-IDENTICAL, not merely close, so that is what is
     asserted — `==` on the energy, exact 0 on the RDMs. A tolerance here would let a real
     reordering through.
-  * CHANGES THE NUMBERS (`measure_sweep`, `dav_rtol`). Asserting bit-identity would be
+  * CHANGES THE NUMBERS (`dav_rtol`). Asserting bit-identity would be
     wrong; instead the change is gated against the size it is documented to have.
 
 Chunk-budget gates (`gpu_chunk_doubles`, `plan_batch`) are deliberately NOT in the
-bit-identical set even though they come out exact on this case: CLAUDE.md is explicit that
-"different chunk boundaries change FP summation order into bit-divergence", so bit-identity
-here is an artifact of a case small enough that the chunk never binds. They are gated on
-running correctly instead — anything stronger would be a promise the engine does not make.
+bit-identical set even though they come out exact on this case: different chunk boundaries
+change the FP summation order, so bit-identity here is an artifact of a case small enough that
+the chunk never binds. They are gated on running correctly instead — anything stronger would be
+a promise the engine does not make.
 
 WHY THE INTEGRALS ARE COMPUTED ONCE. `mc.get_h1eff()` is NOT byte-reproducible for a fixed
 `mf` — two consecutive calls return different bytes (multithreaded reduction order in the
@@ -48,9 +48,9 @@ NCAS, NELECAS = 6, 6
 # band. Bond dimensions 8-12 on this case are sensitive at the mHa level to things that
 # should not matter (tightening `dav_rtol` from 1e-7 to 1e-9 makes the bd=8 energy 5.4 mHa
 # WORSE, and whether bd=12 reproduces at all flips with the integral realization). That is
-# the known open intermediate-bond-dimension effect, not something these gates should be
-# asserting around: a storage-mode comparison run inside that band tests the instability
-# rather than the gate. At 16 the energy is CASCI-exact and every gate below is stable.
+# an intermediate-bond-dimension effect of the truncated optimization, not something these
+# gates should be asserting around: a storage-mode comparison run inside that band tests the
+# instability rather than the gate. At 16 the energy is CASCI-exact and every gate below is stable.
 MAX_BOND = 16
 LOSSLESS_BOND = 64  # 4**(ncas//2): the MPS is exact, dw == 0
 # A MAXIMUM; e_conv stops earlier. Enough that no comparison is between two runs
@@ -139,7 +139,7 @@ class TestSameMathGatesAreBitIdentical(unittest.TestCase):
         self.assert_bit_identical(self.case(ooc=True), "ooc=True")
 
     def test_ab_offload_kill_switch(self):
-        # auto-ON under gpu+ooc+mode B, so this pair is the offload's real A/B
+        # auto-ON under gpu+ooc, so this pair is the offload's real A/B
         self.assert_bit_identical(self.case(ooc=True, tuning={"ab_offload": 0}), "ooc + ab_offload=0")
 
     def test_rolling_forming_matches_resident(self):
@@ -147,31 +147,6 @@ class TestSameMathGatesAreBitIdentical(unittest.TestCase):
 
     def test_host_materialized_comp_ops_match_device_forming(self):
         self.assert_bit_identical(self.case(tuning={"no_compshell": True}), "no_compshell")
-
-    def test_sequential_streams_match_concurrent(self):
-        self.assert_bit_identical(self.case(tuning={"gemm_streams": 0}), "gemm_streams=0")
-
-    def test_async_ooc_matches_synchronous(self):
-        self.assert_bit_identical(self.case(ooc=True, tuning={"async_ooc": True}), "ooc + async_ooc")
-
-    def test_mode_a_matches_mode_b(self):
-        """`pq_stored=1` is the one same-math gate that is NOT bit-identical — deliberately
-        gated at a tolerance, and that weaker promise is the finding, not an oversight.
-
-        Mode A renormalizes P/Q recursively; mode B forms them on demand at the consuming
-        bond. Both are exact, but they reach the same operator by different arithmetic, so
-        rounding differs in the last bits. On a TRUNCATED state that can steer a decimation
-        to a marginally different basis and move the energy too: measured up to ~3e-14 here,
-        and whether it lands on exactly 0 flips with the integral realization (`get_h1eff`
-        is not byte-reproducible), so `==` would be a flaky assertion, not a strict one.
-        At lossless bond dimension the difference collapses to ~1e-30.
-        """
-        self.assert_bit_identical(self.case(pq_stored=1), "pq_stored=1", energy_atol=1e-11, rdm_atol=1e-10)
-
-    def test_mode_a_and_ooc_compose(self):
-        self.assert_bit_identical(
-            self.case(ooc=True, pq_stored=1), "ooc + pq_stored=1", energy_atol=1e-11, rdm_atol=1e-10
-        )
 
 
 @requires_engine
@@ -183,17 +158,6 @@ class TestGatesThatChangeTheNumbers(unittest.TestCase):
         cls.mol, cls.h1e, cls.eri, cls.ecore = _integrals()
         cls.base = GateCase(cls.mol, cls.h1e, cls.eri, cls.ecore)
 
-    def test_legacy_measurement_walk_differs_at_the_discarded_weight(self):
-        """`measure_sweep=0` is documented as "one chain is a half-sweep stale → ~DW-level
-        residuals". So its RDMs must differ — a zero difference would mean the gate never
-        reached the engine — but by O(dw), not more."""
-        case = GateCase(self.mol, self.h1e, self.eri, self.ecore, tuning={"measure_sweep": 0})
-        d1 = float(numpy.abs(case.dm1 - self.base.dm1).max())
-        self.assertGreater(d1, 1e-12, "measure_sweep=0 changed nothing — gate not applied?")
-        self.assertLess(d1, 10.0 * self.base.dw, "legacy walk residual %.3e exceeds 10x dw = %.3e" % (d1, self.base.dw))
-        # The energy is the sweep's own, not a measured quantity, so it must NOT move.
-        self.assertEqual(case.energy, self.base.energy)
-
     def test_tighter_davidson_keeps_the_energy_and_refines_the_rdms(self):
         """`dav_rtol` caps RDM accuracy (VALIDATION §6): tightening it refines the RDMs
         while the energy, already converged, does not move.
@@ -201,8 +165,8 @@ class TestGatesThatChangeTheNumbers(unittest.TestCase):
         Run at the LOSSLESS bond dimension deliberately. Tightening the Davidson threshold
         is only a pure refinement once the MPS can represent the state exactly; inside the
         truncated band the tighter solve can steer decimation onto a different basis and
-        land several mHa away (measured: bd=8 on this case gets 5.4 mHa WORSE at
-        dav_rtol=1e-9). Gating that behaviour here would be gating a known open defect.
+        land several mHa away (bd=8 on this case gets 5.4 mHa WORSE at dav_rtol=1e-9).
+        Gating that behaviour here would gate the truncated optimization, not the refinement.
         """
         base = GateCase(self.mol, self.h1e, self.eri, self.ecore, max_bond=LOSSLESS_BOND)
         self.assertLess(base.dw, 1e-12, "bond %d was expected to be lossless, got dw = %.3e" % (LOSSLESS_BOND, base.dw))
@@ -217,8 +181,8 @@ class TestGatesThatChangeTheNumbers(unittest.TestCase):
 class TestChunkBudgetsRun(unittest.TestCase):
     """Chunk budgets are valid configurations, but bit-identity is NOT promised for them.
 
-    CLAUDE.md: "different chunk boundaries change FP summation order into bit-divergence".
-    So these are gated on producing a correct energy, not an identical one.
+    Different chunk boundaries change the FP summation order, so these are gated on producing
+    a correct energy, not an identical one.
     """
 
     @classmethod
@@ -248,38 +212,38 @@ class TestGatePlumbing(unittest.TestCase):
         """A gate left at None must not be forwarded at all — the engine's own default has
         to win, not a Python-side guess at what it is.
 
-        Two gates are exceptions, and both are RESOLVED rather than guessed, so each is
-        compared against its resolver rather than a literal:
+        Three gates are exceptions. `sym` is always named, because the engine would otherwise
+        read the symmetry from the environment. The other two are always forwarded on purpose:
 
-        * `gpu_device` — the resolution is rank-dependent (the MPI local rank under a
-          launcher), so pinning -1 would fail under `mpirun` for the wrong reason.
-        * `scratch_dir` — always forwarded on purpose. The engine's own chain ends at `.`,
-          the working directory, which is where an interrupted OOC run would leave GB of
-          pages; this interface resolves to `pyscf.lib.param.TMPDIR/dmrg` instead. See
-          `test_contract.ScratchDirResolution`.
+        * `gpu_device` — `"auto"`, the engine's own choice of one card per rank on each node,
+          so that a `COMPOP_GPU_DEVICE` in the environment does not decide it.
+        * `scratch_dir` — the engine's own chain ends at `.`, the working directory, which is
+          where an interrupted OOC run would leave GB of pages; this interface resolves to
+          `pyscf.lib.param.TMPDIR/dmrg` instead. See `test_contract.ScratchDirResolution`.
         """
         sol = self.solver()
         self.assertEqual(
             sol._engine_kwargs(),
             {
+                "sym": "u1",
                 "gpu": True,
                 "profiling": 0,
-                "gpu_device": sol.resolved_gpu_device(),
+                "gpu_device": "auto",
                 "scratch_dir": sol.resolved_scratch_dir(),
             },
         )
 
     def test_every_set_gate_reaches_the_payload(self):
         # "/tmp/x" is a marker, never opened: the gate is that the string reaches the payload.
-        sol = self.solver(ooc=True, pq_stored=1, n_threads=2, scratch_dir="/tmp/x", tuning={"dav_rtol": 1e-9})  # noqa: S108
+        sol = self.solver(ooc=True, n_threads=2, scratch_dir="/tmp/x", tuning={"dav_rtol": 1e-9})  # noqa: S108
         self.assertEqual(
             sol._engine_kwargs(),
             {
+                "sym": "u1",
                 "gpu": True,
                 "profiling": 0,
-                "gpu_device": sol.resolved_gpu_device(),
+                "gpu_device": "auto",
                 "ooc": True,
-                "pq_stored": 1,
                 "n_threads": 2,
                 "scratch_dir": "/tmp/x",  # noqa: S108
                 "tuning": {"dav_rtol": 1e-9},
@@ -296,7 +260,7 @@ class TestGatePlumbing(unittest.TestCase):
     def test_warmup_bond_is_not_an_engine_kwarg(self):
         """It travels on `compute()`, not the constructor. Stated as a test because the
         consequence is surprising: the interface always passes it explicitly, so the
-        DMRG_QOPS_WARMUP_BD environment default can never take effect through DMRGCI."""
+        COMPOP_WARMUP_BOND environment default can never take effect through DMRGCI."""
         self.assertNotIn("warmup_bond", self.solver(warmup_bond=4)._engine_kwargs())
 
     @requires_engine
@@ -305,6 +269,19 @@ class TestGatePlumbing(unittest.TestCase):
         with self.assertRaises(RuntimeError) as caught:
             self.solver(tuning={"not_a_real_gate": 1}).kernel(h1e, eri, NCAS, NELECAS, ecore=ecore)
         self.assertIn("not_a_real_gate", str(caught.exception))
+
+    @requires_engine
+    def test_integral_shapes_are_checked(self):
+        import _compop
+
+        cases = [
+            (numpy.zeros((4, 3)), numpy.zeros((4, 4, 4, 4))),
+            (numpy.zeros((4, 4)), numpy.zeros((4, 4, 4, 3))),
+            (numpy.zeros((4, 4)), numpy.zeros((3, 3, 3, 3))),
+        ]
+        for h, g in cases:
+            with self.subTest(h=h.shape, g=g.shape), self.assertRaises(ValueError):
+                _compop.Dmrg(h, g, 0.0, 2, 0)
 
     @requires_engine
     def test_bool_gates_reject_non_bool_values(self):
@@ -325,8 +302,8 @@ class TestGatePlumbing(unittest.TestCase):
             sol = self.solver(ooc=True, scratch_dir=scratch)
             sol.kernel(h1e, eri, NCAS, NELECAS, ecore=ecore)
             entries = os.listdir(scratch)
-            self.assertEqual(len(entries), 1, "expected one qops scratch subdirectory, got %r" % (entries,))
-            self.assertTrue(entries[0].startswith("qops_ooc_"))
+            self.assertEqual(len(entries), 1, "expected one compop scratch subdirectory, got %r" % (entries,))
+            self.assertTrue(entries[0].startswith("compop_ooc_"))
             self.assertTrue(
                 os.listdir(os.path.join(scratch, entries[0])), "scratch subdirectory is empty — nothing was paged"
             )
@@ -347,8 +324,8 @@ class TestGatePlumbing(unittest.TestCase):
 class TestMpiCommunicator(unittest.TestCase):
     """A 1-rank communicator must be bit-identical to no communicator at all.
 
-    That is the engine's stated MPI invariant ("a 1-rank communicator makes every collective
-    a no-op and is bit-identical to serial"). Gating it here is what makes `comm` safe to
+    That is the engine's MPI invariant: a 1-rank communicator makes every collective a no-op
+    and is bit-identical to serial. Gating it here is what makes `comm` safe to
     pass in a serial script: the same code path runs whether or not the caller is under a
     launcher. Multi-rank behaviour is gated by the C++ `*_mpi2` tests, not from Python.
     """
@@ -410,8 +387,8 @@ class TestIntegralReproducibility(unittest.TestCase):
 _PROBE = """
 import sys, numpy
 from pyscf import gto, mcscf, scf
-from gpu_dmrg_scf import DMRGCI, _import_qops
-q = _import_qops()
+from gpu_dmrg_scf import DMRGCI, _import_compop
+q = _import_compop()
 mol = gto.M(atom='N 0 0 0; N 0 0 1.1', basis='sto-3g', verbose=0)
 mf = scf.RHF(mol); mf.verbose = 0; mf.kernel()
 mc = mcscf.CASCI(mf, 6, 6); mc.verbose = 0
@@ -430,8 +407,8 @@ print('RESULT %%.17g %%.6f %%.6f' %% (e, q.gpu_vram_peak_mib(), q.gpu_pool_peak_
 class TheGpuPathIsActuallyTaken(unittest.TestCase):
     """Does the shipped configuration reach the GPU, or is it quietly on the CPU executor?
 
-    Worth a gate because the demotion is SILENT by construction. `dmrg_qops.cpp:827` reads
-    `use_gpu = opts.gpu && cuda_available()`, so a build without CUDA, a broken driver or a
+    Worth a gate because the demotion is SILENT by construction. `sweep/driver.cpp` reads
+    `use_gpu = opts.gpu && gpu_available()`, so a build without CUDA, a broken driver or a
     hidden `CUDA_VISIBLE_DEVICES=` gives correct energies on the CPU block-sparse executor
     with no warning — and that executor is the deliberate fallback *and* the correctness
     oracle, so nothing downstream looks wrong. Only the wall clock changes, which no
@@ -441,9 +418,8 @@ class TheGpuPathIsActuallyTaken(unittest.TestCase):
     engine used it. This class closes that gap, and it is the one place in the suite that
     does.
 
-    Measured here: 15.1 s on GPU against 56.8 s forced to CPU on N2/cc-pVDZ CAS(10,10) at
-    `max_bond = 200` — a 3.8x difference that would otherwise pass unnoticed as "the box is
-    busy today".
+    On a cell like N2/cc-pVDZ CAS(10,10) at `max_bond = 200` the CPU executor is several times
+    slower, a difference that would otherwise pass unnoticed as "the box is busy today".
     """
 
     @classmethod
@@ -471,7 +447,7 @@ class TheGpuPathIsActuallyTaken(unittest.TestCase):
 
     def test_the_shipped_configuration_allocates_device_memory(self):
         """`gpu` is hardcoded True in `__init__` and passed explicitly rather than left to
-        `DMRG_QOPS_GPU`, which several session code paths ignore. This is the evidence that
+        `COMPOP_GPU`, which several session code paths ignore. This is the evidence that
         the flag does something: a fresh process running one default solve must come out
         with a non-zero device high-water mark."""
         self.assertGreater(
@@ -496,9 +472,9 @@ class TheGpuPathIsActuallyTaken(unittest.TestCase):
         self.assertEqual(self.pool_cpu, 0.0)
 
     def test_both_paths_agree_on_the_energy(self):
-        """The layered-oracle discipline (CLAUDE.md): the CPU block-sparse path is the
-        correctness oracle for the GPU one, gated at `< 1e-10` rather than bit-identity
-        because the two do the same math in a different order."""
+        """The layered-oracle discipline: the CPU block-sparse path is the correctness oracle
+        for the GPU one, gated at `< 1e-10` rather than bit-identity because the two do the same
+        math in a different order."""
         self.assertAlmostEqual(
             self.e_gpu,
             self.e_cpu,

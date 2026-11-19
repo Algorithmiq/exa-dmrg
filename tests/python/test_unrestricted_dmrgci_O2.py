@@ -26,9 +26,9 @@ gated at the arithmetic floor rather than to a tolerance.
 
 WHY THIS ACTIVE SPACE
 ---------------------
-`(4, (4,2))` is the one pyscf's own `examples/mcscf/60-uhf_based_ucasscf.py` uses, and it was
-chosen here after measuring stability, because UHF-based orbital optimization does not have
-one minimum in general. Four candidates, `mc1step` vs `mc2step` from the same reference:
+`(4, (4,2))` is the one pyscf's own `examples/mcscf/60-uhf_based_ucasscf.py` uses, and it is
+chosen here for its stability, because UHF-based orbital optimization does not have one
+minimum in general. Four candidates, `mc1step` vs `mc2step` from the same reference:
 
     O2 cc-pVDZ CAS(4,(4,2))   |dE| 1.3e-10   <S^2> 3.9105 / 3.9105    stable   <- chosen
     O2 cc-pVDZ CAS(4,4)       |dE| 3.6e-04   <S^2> 4.0110 / 3.9880    SPLITS
@@ -124,10 +124,10 @@ class UnrestrictedCASCI(unittest.TestCase):
 
         # dav_rtol tightened from its 1e-7 default because this file compares RDMs
         # ELEMENTWISE against exact FCI, and the Davidson residual is what caps that: at the
-        # default, 1-RDM elements land ~2e-08 from FCI and individual 2-RDM elements have been
-        # seen at 2.3e-07 — enough to make a 1e-7 assertion fail intermittently. At 1e-9 the
-        # measured accuracy is ~2e-10 (python/VALIDATION.md §6), so the tolerances below have
-        # real margin. The energy needs none of this; it is second order in the same error.
+        # default, 1-RDM elements land ~2e-08 from FCI and individual 2-RDM elements reach
+        # ~2e-07 — enough to make a 1e-7 assertion fail intermittently. At 1e-9 the accuracy
+        # is ~2e-10 (python/VALIDATION.md §6), so the tolerances below have real margin. The
+        # energy needs none of this; it is second order in the same error.
         cls.mc = DMRGCASCI(
             m, NCAS, NELECAS, max_bond=MAX_BOND, e_conv=1e-10, solver_kwargs={"tuning": {"dav_rtol": 1e-9}}
         )
@@ -258,7 +258,7 @@ class UnrestrictedCASCI(unittest.TestCase):
         assert_entanglement_consistent(self, self.mc)
 
     def test_converged_flag_is_not_the_engine_value_verbatim(self):
-        """qops' `converged()` means "met its e_conv criterion", so it is False whenever
+        """compop' `converged()` means "met its e_conv criterion", so it is False whenever
         e_conv was off. Mirroring that verbatim makes CASCI report a false "not converged"
         (casci.py:1172 does `numpy.all(fcisolver.converged)`)."""
         mc = mcscf.UCASCI(m, NCAS, NELECAS)
@@ -333,10 +333,10 @@ class UnrestrictedActiveSpaceEdges(unittest.TestCase):
 
       * **`ncore_a != ncore_b`.** `UCASCI.ncore` is a PAIR, and pyscf lets the two spins
         freeze different numbers of orbitals. The two `h1eff` blocks then differ by more than
-        the UHF orbitals alone would explain (measured `max|ha - hb| = 1.5` here), so a
-        solver that spin-traced anywhere, or that reused one block for both spins, would give
-        a plausible wrong energy rather than crash. `pyscf/mcscf/test/test_ucasci.py` has a
-        case for this upstream; nothing here did.
+        the UHF orbitals alone would explain (`max|ha - hb| = 1.5` here), so a solver that
+        spin-traced anywhere, or that reused one block for both spins, would give a plausible
+        wrong energy rather than crash. `pyscf/mcscf/test/test_ucasci.py` has the same case
+        upstream.
       * **zero core** — the active space starts at orbital 0, so `energy_core` is the bare
         nuclear repulsion and there is no core Fock contribution to fold into `h1eff`.
       * **zero virtual** — `ncas == nao`, so CAS == FCI and there is nothing outside the
@@ -347,8 +347,7 @@ class UnrestrictedActiveSpaceEdges(unittest.TestCase):
     other, and `get_h2eff` returns dense blocks against a 4-fold-packed array).
 
     H4/STO-3G: four orbitals, so `ncas = nao = 4` is reachable and `max_bond = 256` is the
-    exact ceiling — every energy below should match pyscf to machine precision, and does
-    (measured 1.8e-15).
+    exact ceiling — every energy below must match pyscf to machine precision.
     """
 
     EDGE_BOND = 256  # 4**(4//2) = 256: exact for four active orbitals
@@ -398,7 +397,7 @@ class UnrestrictedActiveSpaceEdges(unittest.TestCase):
             mc.fcisolver.cleanup()
 
     def test_spin_asymmetric_ncore(self):
-        """`ncore = (2, 1)` and `(1, 2)` on OH — the layout upstream gates and we did not.
+        """`ncore = (2, 1)` and `(1, 2)` on OH — the layout upstream's `test_ucasci.py` gates.
 
         OH/6-31G rather than H4: it needs an odd electron count for the asymmetry to leave a
         consistent `nelecas`, and pyscf asserts (with an empty message) on any inconsistent

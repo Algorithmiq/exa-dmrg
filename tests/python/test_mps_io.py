@@ -6,9 +6,10 @@ Three things here fail silently, so they are what the assertions are on.
     the file quietly loses amplitude and still loads into a plausible state. Gated by requiring
     everything outside the claimed blocks to be exactly zero, and the round trip to be exact --
     not close.
-  * The transpose. `isometries_to_tensors` inverts `C[n*Dr + r, l] = T[l, n, r]`. Swapping the
-    two indices permutes a square-ish matrix: right shape, still an isometry, silently wrong.
-    Gated elementwise on the index map, not on shapes.
+  * The transpose. The engine's block layout stores a right-gauge isometry block as
+    (right x left), and `isometries_to_tensors` puts it back as `T[l, n, r]`. Swapping the two
+    indices permutes a square-ish matrix: right shape, still an isometry, silently wrong. Gated
+    elementwise on the index map, not on shapes.
   * The bond index order. Bonds are sector-contiguous in `ci_to_mps._qkey` order and the engine
     builds onto that order. A loader that re-sorted would give a trial that starts against a
     mislabelled basis. Gated by requiring the tables back verbatim.
@@ -23,9 +24,10 @@ import json
 
 import numpy as np
 import pytest
-from gpu_dmrg import ci_to_mps, mps_io
-from gpu_dmrg.ci_to_mps import QLOC, dets_to_mps, mps_env_isometries
-from gpu_dmrg.mps_io import (
+from gpu_dmrg.state import ci as ci_to_mps
+from gpu_dmrg.state import io as mps_io
+from gpu_dmrg.state.ci import QLOC, dets_to_mps, mps_env_isometries
+from gpu_dmrg.state.io import (
     blocks_of,
     isometries_to_tensors,
     load_isometries,
@@ -89,7 +91,7 @@ def test_round_trip_is_exact(ncas, na, nb, tmp_path):
 
 
 def test_the_file_is_stored_uncompressed(tmp_path):
-    """The blocks are nonzero doubles: deflate took ~3 % off them at ~30 MB/s on one core."""
+    """The blocks are nonzero doubles, which deflate barely shrinks at a high cost in time."""
     import zipfile
 
     tensors, bond_qs, _ = mps_of(6, 3, 3)
@@ -109,31 +111,73 @@ def test_bond_tables_come_back_verbatim(ncas, na, nb, tmp_path):
         assert [tuple(q) for q in a] == [tuple(q) for q in b], f"bond {k} reordered"
 
 
+def _runs(qn):
+    """[(charge, start, stop), ...] of a bond table."""
+    out, i = [], 0
+    while i < len(qn):
+        j = i
+        while j < len(qn) and tuple(qn[j]) == tuple(qn[i]):
+            j += 1
+        out.append((tuple(qn[i]), i, j))
+        i = j
+    return out
+
+
+def _engine_blocks(tensors, bond_qs, norb):
+    """The engine's block layout of a right-gauge chain, written out by hand: per site and state
+    the (block = right, kept = left) sector pairs whose charges add up, each block (right x left)."""
+    bonds = [None] * (norb + 1)
+    sites = [None] * norb
+    for k in range(1, norb + 1):
+        bonds[k] = [(q[0], q[1], b - a) for q, a, b in _runs(bond_qs[k])]
+    for k in range(1, norb - 1):
+        blocks = []
+        rr, ll = _runs(bond_qs[k + 1]), _runs(bond_qs[k])
+        for n, (dn, ds) in enumerate(QLOC):
+            for bi, (qb, b0, b1) in enumerate(rr):
+                for ki, (qk, k0, k1) in enumerate(ll):
+                    if qk == (qb[0] + dn, qb[1] + ds):
+                        blocks.append((n, bi, ki, np.ascontiguousarray(tensors[k][k0:k1, n, b0:b1].T)))
+        sites[k] = blocks
+    return {
+        "layout": "blocks",
+        "sym": "u1",
+        "norb": norb,
+        "target": None,
+        "gauge": "right",
+        "order": None,
+        "bonds": bonds,
+        "sites": sites,
+        "centre": [],
+    }
+
+
 @pytest.mark.parametrize("ncas,na,nb", CASES)
 def test_isometries_to_tensors_is_the_inverse_transpose(ncas, na, nb):
-    """The index map elementwise: C[n*Dr + r, l] == T[l, n, r]."""
+    """The index map elementwise: a (right x left) block lands at T[l, n, r]."""
     tensors, bond_qs, _ = mps_of(ncas, na, nb)
-    iso = mps_env_isometries(tensors, bond_qs)
-    got, got_qs = isometries_to_tensors(iso, ncas)
+    got, got_qs = isometries_to_tensors(_engine_blocks(tensors, bond_qs, ncas), ncas)
     for k in range(1, ncas - 1):
         assert np.array_equal(tensors[k], got[k]), f"site {k} came back permuted"
         assert [tuple(q) for q in got_qs[k]] == [tuple(q) for q in bond_qs[k]]
     assert got[0] is None and got[ncas - 1] is None, "an export has no site 0 or K-1"
-    # and the map itself, spelled out once rather than trusted to the pair of transposes
-    c, block_qn, kept_qn = iso[0]
-    t = tensors[1]
-    dr = len(block_qn)
-    for n, r, ll in itertools.product(range(4), range(dr), range(len(kept_qn))):
-        assert c[n * dr + r, ll] == t[ll, n, r]
+    # and the dense layout is the tensors themselves
+    dense, dense_qs = isometries_to_tensors(mps_env_isometries(tensors, bond_qs), ncas)
+    for k in range(1, ncas - 1):
+        assert np.array_equal(dense[k], got[k]) and dense_qs[k] == got_qs[k]
+
+
+def _same_chain(a, b):
+    assert a["bonds"] == b["bonds"], "the bond tables differ"
+    for k, (x, y) in enumerate(zip(a["sites"], b["sites"])):
+        assert (x is None) == (y is None), f"site {k} present on one side only"
+        assert x is None or np.array_equal(x, y), f"site {k} differs"
 
 
 @pytest.mark.parametrize("ncas,na,nb", CASES)
 def test_tensors_to_isometries_round_trips(ncas, na, nb):
     tensors, bond_qs, _ = mps_of(ncas, na, nb)
-    a = mps_env_isometries(tensors, bond_qs)
-    b = tensors_to_isometries(tensors, bond_qs)
-    for k, (x, y) in enumerate(zip(a, b)):
-        assert np.array_equal(x[0], y[0]), f"entry {k} differs"
+    _same_chain(mps_env_isometries(tensors, bond_qs), tensors_to_isometries(tensors, bond_qs))
 
 
 @pytest.mark.parametrize("ncas,na,nb", CASES)
@@ -144,24 +188,18 @@ def test_a_trial_start_survives_the_file(ncas, na, nb, tmp_path):
     save_isometries(tmp_path / "s.npz", iso, ncas, n_elec=na + nb, two_sz=na - nb)
     got, meta = load_isometries(tmp_path / "s.npz")
     assert meta["sites"] == list(range(1, ncas - 1))
-    assert len(got) == len(iso)
-    for k, (x, y) in enumerate(zip(iso, got)):
-        assert np.array_equal(x[0], y[0]), f"site {k + 1} C differs"
-        assert [tuple(q) for q in x[1]] == [tuple(q) for q in y[1]], f"site {k + 1} block_qn"
-        assert [tuple(q) for q in x[2]] == [tuple(q) for q in y[2]], f"site {k + 1} kept_qn"
+    _same_chain(iso, got)
 
 
 def test_a_partial_file_still_makes_a_trial_start(tmp_path):
     """A trial start is sites 1..K-2, which is exactly what a partial file holds -- so it converts,
-    and the identical triples come back. Sites 0 and K-1 are never read."""
+    and the identical chain comes back. Sites 0 and K-1 are never read."""
     tensors, bond_qs, _ = mps_of(6, 3, 3)
     iso = mps_env_isometries(tensors, bond_qs)
     save_isometries(tmp_path / "s.npz", iso, 6)
     got, got_qs, _ = load_mps(tmp_path / "s.npz")
     assert got[0] is None and got[5] is None
-    again = tensors_to_isometries(got, got_qs)
-    for k, (x, y) in enumerate(zip(iso, again)):
-        assert np.array_equal(x[0], y[0]), f"site {k + 1} differs"
+    _same_chain(iso, tensors_to_isometries(got, got_qs))
 
 
 def test_a_gap_inside_the_trial_range_is_refused():
@@ -216,6 +254,52 @@ def test_a_future_version_is_rejected(tmp_path):
     d["meta"] = np.array(json.dumps(head))
     np.savez_compressed(p, **d)
     with pytest.raises(ValueError, match="version"):
+        load_mps(p)
+
+
+def _rewrite_head(p, edit):
+    with np.load(p, allow_pickle=False) as z:
+        d = {k: z[k] for k in z.files}
+    head = json.loads(str(d["meta"]))
+    edit(head)
+    d["meta"] = np.array(json.dumps(head))
+    np.savez(p, **d)
+
+
+def test_a_version_2_file_still_loads(tmp_path):
+    """Version 3 adds the roots; a one-state file of version 2 reads as before."""
+    tensors, bond_qs, _ = mps_of(4, 2, 2)
+    p = tmp_path / "c.npz"
+    save_mps(p, tensors, bond_qs)
+    _rewrite_head(p, lambda h: h.update(version=2))
+    got, got_qs, head = load_mps(p)
+    assert head["version"] == 2 and got_qs == bond_qs
+    assert all(np.array_equal(a, b) for a, b in zip(got, tensors))
+
+
+def test_a_first_format_file_is_refused(tmp_path):
+    """No legacy reader: a file of the first format, without a symmetry tag, is refused rather than
+    taken for a U(1) state."""
+    tensors, bond_qs, _ = mps_of(4, 2, 2)
+    p = tmp_path / "c.npz"
+    save_mps(p, tensors, bond_qs)
+
+    def first(head):
+        head["version"] = 1
+        head.pop("sym")
+
+    _rewrite_head(p, first)
+    with pytest.raises(ValueError, match="version 1"):
+        load_mps(p)
+
+
+def test_another_symmetry_is_refused(tmp_path):
+    tensors, bond_qs, _ = mps_of(4, 2, 2)
+    p = tmp_path / "c.npz"
+    head = save_mps(p, tensors, bond_qs)
+    assert head["sym"] == "u1"
+    _rewrite_head(p, lambda h: h.update(sym="su2"))
+    with pytest.raises(ValueError, match="su2"):
         load_mps(p)
 
 
@@ -280,7 +364,7 @@ def test_weight_outside_the_charge_rule_is_refused(tmp_path):
 def test_the_file_describes_itself(tmp_path):
     """The structure keys are computed on every save: a caller's values, or a loaded file's carried
     into a new save, never reach the header."""
-    from gpu_dmrg.mps_state import Mps
+    from gpu_dmrg.state.mps import Mps
 
     tensors, bond_qs, _ = mps_of(4, 2, 2)
     p = tmp_path / "c.npz"

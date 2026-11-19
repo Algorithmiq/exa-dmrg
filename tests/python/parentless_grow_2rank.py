@@ -1,10 +1,10 @@
 #!/usr/bin/env python
-"""A grow with no parent context gives the same energy as one with a parent (#25).
+"""A grow with no parent context gives the same energy as one with a parent.
 
     mpirun -n 2 --bind-to none python tests/python/parentless_grow_2rank.py
 
-With the A/B stash off, no GPU grow has a parent context. At np > 1 such a grow used to read
-the host's stub cre/des blocks instead of the device region, and H8 came out 2.8e-2 Ha high.
+With the A/B stash off, no GPU grow has a parent context. At np > 1 such a grow must still read
+the device region, not the host's stub cre/des blocks; reading the stubs puts H8 2.8e-2 Ha high.
 The ranks may share a card.
 
 Not pytest: the `pyscf_dmrgci` gate globs this directory and must not collect a file that needs
@@ -19,7 +19,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import numpy as np
-from _common import cuda_device_count, qops_importable
+from _common import compop_importable, cuda_device_count
 from mpi4py import MPI
 
 COMM = MPI.COMM_WORLD
@@ -60,12 +60,12 @@ def main():
         print("SKIP: needs at least 2 ranks; launch with mpirun -n 2", flush=True)
         return 0
     ndev = cuda_device_count()
-    ready = 1 if (ndev > 0 and qops_importable() and pyscf_importable()) else 0
+    ready = 1 if (ndev > 0 and compop_importable() and pyscf_importable()) else 0
     if COMM.allreduce(ready, op=MPI.MIN) == 0:
-        say("SKIP: needs a CUDA device, an importable _dmrg_qops and pyscf on every rank")
+        say("SKIP: needs a CUDA device, an importable _compop and pyscf on every rank")
         return 0
 
-    import _dmrg_qops as q
+    import _compop as q
 
     h1, g2, ecore, nelec = integrals()
     energies = []

@@ -19,10 +19,9 @@ the engine for two concrete jobs, and this example does both on one system.
    physics: permuting the orbitals leaves the FCI energy invariant, so any improvement at
    fixed `max_bond` is a pure win. This example measures that improvement.
 
-The engine takes the orbital order as given by the integrals, so reordering means permuting
-`h1e` and `eri` and re-solving. This example does that by hand to show both orderings side by
-side; in ordinary use you set `DMRGCI.reorder` and the solver does it for you, pulling every
-result back into your orbital order (`docs/pyscf.qmd`).
+Reordering means permuting `h1e` and `eri` and re-solving. This example does that by hand to show
+both orderings side by side; in ordinary use you set `DMRGCI.reorder` and the engine does it for
+you, returning every result in your orbital order (`docs/pyscf.qmd`).
 
 One caveat, and it is why this example prints the energy check first. All three quantities
 describe whatever state the sweep retained, and none of them has a self-check: every
@@ -44,18 +43,27 @@ from __future__ import annotations
 import argparse
 
 import numpy
-from gpu_dmrg.utils import (
-    exchange_interaction_matrix,
-    fiedler_order,
-)
-from gpu_dmrg.utils import (
+from gpu_dmrg._engine import _import_compop
+from gpu_dmrg.reorder import (
     ordering_cost as cost,
 )
-from gpu_dmrg.utils import (
+from gpu_dmrg.reorder import (
     reorder_integrals as reorder,
 )
 from gpu_dmrg_scf import DMRGCI
 from pyscf import ao2mo, gto, mcscf, scf
+
+# The engine's ordering: what `DMRGCI.reorder` runs.
+_compop = _import_compop()
+
+
+def fiedler_order(interaction_matrix):
+    return numpy.asarray(_compop.fiedler_order(numpy.ascontiguousarray(interaction_matrix, dtype=float)))
+
+
+def exchange_interaction_matrix(h1e, eri):
+    return numpy.asarray(_compop.exchange_interaction_matrix(h1e, eri))
+
 
 # N2 at 1.6 A: stretched enough that the pi system is genuinely multireference, so the S1
 # profile has something to say. At equilibrium almost every S1 is ~0 and the picture is dull.
@@ -99,10 +107,11 @@ def energy_residual(sol, token, h1e, eri, ecore, energy, nelecas):
 
 # ------------------------------------------------------------------------ Fiedler ordering
 #
-# The ordering algebra is not redefined here. It ships in `python/gpu_dmrg/utils.py` and is what
-# `DMRGCI.reorder` uses, gated against Block2 by `examples/qops/reorder_vs_block2.py` and by
-# `tests/python/test_orbital_reordering.py`. An example that carried its own copy would be
-# demonstrating something other than what the solver does.
+# The ordering is not redefined here. It is the engine's (`_compop.fiedler_order`,
+# `_compop.exchange_interaction_matrix`) and is what `DMRGCI.reorder` uses, gated against numpy and
+# Block2 by `tests/python/test_orbital_reordering.py` and `examples/compop/reorder_vs_block2.py`.
+# An example that carried its own copy would be demonstrating something other than what the
+# solver does.
 #
 # `exchange_interaction_matrix` is the DMRG-free alternative to the measured MI below —
 # K_pq = |(pq|qp)|, no state needed, restricted or unrestricted. On this system the measured MI
@@ -226,7 +235,7 @@ def main():
     )
     print(
         "    These are `DMRGCI.reorder = 'fiedler-mi'` and `= 'fiedler'` respectively; "
-        "the\n    solver applies the permutation itself and pulls every result back."
+        "the\n    engine applies the permutation itself and returns every result in your order."
     )
 
     print("\n    comparing at max_bond = %d, which is BELOW the ceiling so truncation is real:" % args.bond)

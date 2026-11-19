@@ -1,0 +1,380 @@
+#pragma once
+
+#include <array>
+#include <cstddef>
+#include <map>
+#include <memory>
+#include <vector>
+
+#include "compop/core/coupled.hpp" // dot_pair / n_dot_states — the centre-site index space
+#include "compop/core/matrix.hpp"
+#include "compop/dist/distribution.hpp"
+#include "compop/store/renorm_block.hpp"
+
+// Dot-transfer blocks: build a renormalized block's operators as dot-transfer blocks,
+// directly from the M-dimensional block + one explicit dot site, without ever
+// forming the 4M-dimensional combined operator. A combined operator on (block ⊗ dot)
+// decomposes uniquely as O = Σ_{a,b} kron(O_{ab}, |a⟩⟨b|), where a,b are the dot
+// states and each O_{ab} is an M×M block-level operator. The blocking recursion
+// (grow_renorm) builds O = Σ kron(blockpart, dotpart); we instead accumulate
+// dotpart(a,b)·blockpart into O_{ab}. This is the construction that removes the
+// per-bond 4M materialization. Verified by materialize(DotOp) == grow_renorm output.
+
+namespace compop {
+
+class GpuBondCtx; // per-bond device-resident operator context (store/residency.hpp)
+
+// A single (block ⊗ dot) factor of an operator: O += coeff · kron(block, dot) (for
+// the system, dot is the least-significant factor; for the environment, most-
+// significant). Used to build the complementary-operator 4-separate-operator term list without
+// re-deriving the blocking recursion. The block-side / dot-side Jordan-Wigner parity
+// operators are already folded into `block` / `dot`.
+struct Fac {
+    BlockSparseOp block; // owned M × M block-sparse storage (multi-term reductions, shells)
+    // Borrow-fac: a trivial single-term factor
+    // references the stored operator of the renormalized block (X.A/X.B/X.P/X.Q/X.cre/X.H, or the
+    // build's once-owned IX/PX) instead of deep-copying it into `block` — the loaded compop are the
+    // GEMM operands of the matvec. `coeff` then carries the scalar (owned facs fold it into the
+    // data on insert and keep coeff == 1.0; every consumer multiplies by coeff, so both modes read
+    // identically). Lifetime: the source RenormBlock outlives the CompH + plan — both die inside
+    // solve() before the block is OOC-freed. Written by addf_ref; addf_impl materializes a borrow
+    // on a dot-collision merge (never hit by the trivial dots — defensive only).
+    const BlockSparseOp* src = nullptr;
+    DenseMatrix dot; // 4 × 4 (on the centre site)
+    double coeff = 1.0;
+    // Spin ranks (doubled) of block, dot and their coupled product (see SContrib); 0 in U1 mode.
+    // Factors are merged by dot on insert; in SU(2) mode the ranks are part of that merge key.
+    int two_k_src = 0, two_k_dot = 0, two_k_out = 0;
+    bool hc_pair = false; // the literal-transpose partner of a rank-0 cross term (SContrib::hc_pair)
+    // Borrowed operand carries an open (-1)^{N_L} ket scale (the sys JW parity a fold would otherwise
+    // bake into the block via ·PX): the fac means (src·PX) ⊗ dot with `dot` kept pure. The µ emission
+    // realizes it as the term's sys_jw flag plus a dot·oP copy (sys_jw's (-1)^{N_L+N_c1} times oP's
+    // (-1)^{N_c1} = (-1)^{N_L} — the c1-coupling identity); the factor projection realizes it as a
+    // per-source-block ket-parity sign in its stage-A weights. Keeps dot-pair facs pure borrows, so a
+    // distributed store's values never materialize on a foreign rank.
+    bool oddL = false;
+    const BlockSparseOp& ref() const { return src ? *src : block; } // borrow-transparent read
+    const BlockSparseOp* ptr() const { return src ? src : &block; }
+};
+
+// One operator on (block ⊗ dot) as its 16 dot-transfer blocks (most are empty). Each
+// dot-transfer block O_{ab} is block-sparse (M×M) over the block's (N,2Sz) sector ranges
+// `secs` — the operator pipeline never materializes a dense M×M.
+struct DotOp {
+    int M = 0;                         // block dimension
+    std::vector<SecRange> secs;        // block (M-dim) sector ranges (bra == ket basis)
+    std::array<BlockSparseOp, 16> blk; // blk[dot_pair(a, b)] = O_{ab} (block-sparse, M×M)
+    std::vector<Fac> facs;             // (block,dot) factors (only if with_factors)
+    bool has(int a, int b) const { return blk[dot_pair(a, b)].nblocks() > 0; }
+    DenseMatrix dense(int a, int b) const { // reconstruct the (a,b) M×M block, dense
+        return blk[dot_pair(a, b)].to_dense(secs, M, secs, M);
+    }
+};
+
+// System block S = X ⊗ {p} (p the dot, to the right of X — the rightward-grown
+// system L+c1). Operators carried, in dot-transfer form on (X ⊗ dot):
+//   cre[{i,s}]      a†_{iσ}        for i ∈ X.orbs ∪ {p}      (normal)
+//   A[{i,j,s,t}]    a†_iσ a†_jτ     for i,j ∈ X.orbs ∪ {p}    (normal)
+//   B[{i,j,s,t}]    a†_iσ a_jτ      for i,j ∈ X.orbs ∪ {p}    (normal)
+//   S[{i,s}]        complementary S_{iσ}  for i ∈ externals   (complementary)
+//   P,Q[{i,j,s,t}]  complementary  for i,j ∈ externals (for dynamic NC/CN — let the
+//                   env carry the normal A,B and the sys the complementary P,Q)
+//   H               block Hamiltonian
+// build_sys_dotblocks fills cre, A, B and H; S, P and Q come from the complementary recipes
+// (comp_S_facs / comp_PQ_facs), filled by the matvec build and the dense grow.
+struct SysDotOps {
+    std::vector<int> orbs; // X.orbs ∪ {p}
+    std::vector<SZ> qn;    // quantum number of each (X ⊗ dot) state
+    int M = 0;             // = X.dim() (block dim, not 4M)
+    std::map<std::array<int, 2>, DotOp> cre, S;
+    std::map<std::array<int, 4>, DotOp> A, B, P, Q;
+    DotOp H;
+    // Identity / JW-parity diagonal on X's basis, owned once per side so borrow-facs can reference
+    // them. Heap-owned (shared_ptr):
+    // Fac::src stores the object address, and Sys/EnvDotOps is moved (return-by-value, CompH →
+    // U1Matvec::build(std::move)) — a direct member would relocate and dangle every borrow.
+    // Filled only in the factor build (with_factors); null on the grow/materialize paths.
+    std::shared_ptr<const BlockSparseOp> IX, PX;
+};
+
+struct BlockC; // renorm_bs.hpp — block-sparse truncation matrix (forward decl; pointer/ref only here)
+
+// Block-sparse truncation of a grown dot-operator: R = Σ_{a,b} C_aᵀ · O_{ab} · C_b, entirely via
+// bs_matmul (no dense intermediate). The host executor of the grow recipes projects each formed
+// operator with it. Result indexes the kept-basis sectors (== C.keptSecs).
+BlockSparseOp trunc_dot_bs(const DotOp& O, const BlockC& C);
+
+// Complementary-operator forming: the complementary P,Q are linear in the stored
+// normal A,B, so the engine forms them on the fly instead of storing/recursing them:
+//   P_ij^{st} = ½ Σ_{kl∈X.orbs} (ik|jl)·A_kl^{st,T}
+//   Q_ij^{st} = δ_st Σ_kl (ij|kl) Σ_λ B_kl^{λλ}  −  Σ_kl (il|kj)·B_kl^{ts}
+// i,j ∈ externals; k,l ∈ X.orbs. CPU reference (weighted block-sparse sum) — the oracle the GPU
+// W·Astack GEMM is gated against, and the no-CUDA fallback. Bit-faithful to the recursion-grown
+// X.P/X.Q (P,Q renormalize as A,B do and are linear in them).
+OpStore<std::array<int, 4>> form_comp_P(const RenormBlock& X, const Integrals& ints, const std::vector<int>& externals);
+OpStore<std::array<int, 4>> form_comp_Q(const RenormBlock& X, const Integrals& ints, const std::vector<int>& externals);
+
+// GPU counterparts (the P/Q forming, the W·Astack batched GEMM): for each (s,t) all external (i,j)
+// outputs reduce over the same stored-block stack and differ only in the integral weight rows W, so
+// they form as one batched matrix-matrix product per output sector pair (compute-bound, batchable)
+// rather than N_out bandwidth-bound GEMVs. Integral weights baked into W on the host (no integrals on
+// the GPU); block-parts are the stored A,B (streaming model preserved). Bit-faithful to form_comp_P/Q
+// up to GPU-vs-CPU dgemm roundoff. Require a CUDA device.
+// ctx (optional): a per-bond device-resident context holding the block's A,B qop blocks (uploaded once).
+// When given, the W·Astack executor references the resident A,B blocks instead of re-uploading them on
+// each of the 8 (P/Q × s,t) calls, so the upload is paid once per bond. Bit-identical to ctx=nullptr (reference-only).
+// See GpuBondCtx in store/residency.hpp.
+OpStore<std::array<int, 4>> form_comp_P_gpu(const RenormBlock& X,
+                                            const Integrals& ints,
+                                            const std::vector<int>& externals,
+                                            const GpuBondCtx* ctx = nullptr,
+                                            GpuBondCtx* out_ctx = nullptr,
+                                            const Distribution& dist = dist_1d());
+OpStore<std::array<int, 4>> form_comp_Q_gpu(const RenormBlock& X,
+                                            const Integrals& ints,
+                                            const std::vector<int>& externals,
+                                            const GpuBondCtx* ctx = nullptr,
+                                            GpuBondCtx* out_ctx = nullptr,
+                                            const Distribution& dist = dist_1d());
+// Doubles the resident P (or Q) outputs of a block with sectors `secs` occupy on `rank` of `np`:
+// every (s,t) group's output pairs (the rank's owned share above one rank) times the group's
+// allowed sector pairs, as the two formings lay them out. The block overload is this rank's.
+std::size_t comp_pq_resident_doubles(const std::vector<SecRange>& secs,
+                                     const std::vector<int>& externals,
+                                     bool p,
+                                     int rank,
+                                     int np);
+std::size_t comp_pq_resident_doubles(const RenormBlock& X, const std::vector<int>& externals, bool p);
+// The largest slab of the multi-rank resident P (or Q) forming under a slab budget of `budget`
+// doubles: every group's region cut as the forming cuts it.
+std::size_t comp_pq_max_slab_doubles(const std::vector<SecRange>& secs,
+                                     const std::vector<int>& externals,
+                                     bool p,
+                                     long budget);
+
+// One weighted reduction of the forming of a factor block: out += w · scale · op(src), op(src) the
+// stored source block (src_rows × src_cols) or its transpose (transpose ⇒ out[r, c] += w · scale ·
+// src[c, r]); rows × cols are the formed block's. w is the recipe weight with the sector parities of
+// the stored block, scale the adjoint's per-block scale (1 for a plain block and in U(1) mode). The
+// recipe reducer emits them per formed block; the device forms the block with the weight w · scale
+// in place of an upload, the host materializes it as w · (scale · op(src)) (form_block_host).
+// src_stub: the source's host buffer holds only its diagonal (its values live on the device).
+struct FormEntry {
+    const double* src;
+    double w;
+    double scale;
+    bool transpose;
+    int rows, cols;
+    int src_rows, src_cols;
+    bool src_stub = false;
+    OperandId src_id{}; // the source block
+};
+
+// The stacked form of the device forming. Every formed block of one factor class (the factors of
+// one family, dot and rank pattern, e.g. the complementary P'^k of all external pairs) and one
+// sector pair is a weighted sum over the same set of stored source blocks, so the class forms as
+// one GEMM, out_g += Σ_s W[g, s] · op(src_s), instead of one block reduction per (g, s) pair.
+// op(src) is the source block brought into the output's rows × cols layout (its transpose when
+// `tr`); every weight is the w · scale of a FormEntry, summed over the entries of one source.
+struct StackForm {
+    int rows = 0, cols = 0;
+    std::vector<const double*> out; // formed blocks, by their data pointer
+    std::vector<const double*> src; // stored source blocks
+    std::vector<OperandId> src_id;  // per source: its id
+    std::vector<char> tr;           // per source: op(src) = srcᵀ
+    std::vector<char> src_stub;     // per source: the host buffer holds only the diagonal
+    std::vector<double> W;          // out.size() × src.size(), row-major
+};
+
+// Whether a stack with n_out outputs read by the plan over n_src used sources runs as one GEMM: where
+// its outputs share the sources and it carries enough weights (or work) to outweigh a launch,
+// whatever the block size (a class of many outputs over many sources on one-element blocks is a GEMV
+// that per-entry reductions would walk entry by entry). A stack of one output, or a small one, runs
+// as per-entry reductions. Config::su2_form_stack = 2 sends every stack to the GEMM.
+bool stack_runs_as_gemm(const StackForm& f, std::size_t n_out, std::size_t n_src);
+
+// GPU forming of the complementary S factor list (env dot order) — formed on the
+// fly. Same result as the host S factor lists of the matvec build (comp_S_recipe_env
+// reduced on the host) — the per-dot consolidated (block,dot) factors — but the Σ_k coeff_k·src_k
+// consolidation is a device-resident weighted reduction over the stored compop (X.S, X.B, X.A^T,
+// bx.cre/des/IX) instead of the host sum.
+// In the env order the JW parity lives in the dot, so S is a pure reduction (no parity-scaled blocks).
+// Keyed {i,s} (i ∈ externals). Bit-faithful up to GPU-reduction roundoff; requires a CUDA device.
+// `ctx` (optional): the A/B device stash — source blocks found in it are referenced instead of
+// re-uploaded (the executor's ctx resolution), killing the per-bond H2D of the stored sources.
+std::map<std::array<int, 2>, DotOp> build_comp_S_facs_env_gpu(const RenormBlock& X,
+                                                              int p,
+                                                              const Integrals& ints,
+                                                              const std::vector<int>& externals,
+                                                              const GpuBondCtx* ctx = nullptr,
+                                                              const Distribution& dist = dist_1d());
+// The sys dot order counterpart: the dot folds JW parity into the block (bs_diag_mul), which is sector-
+// constant ((-1)^N) → a per-block ±1 in the reduction weight (comp_S_recipe_sys).
+std::map<std::array<int, 2>, DotOp> build_comp_S_facs_sys_gpu(const RenormBlock& X,
+                                                              int p,
+                                                              const Integrals& ints,
+                                                              const std::vector<int>& externals,
+                                                              const GpuBondCtx* ctx = nullptr,
+                                                              const Distribution& dist = dist_1d());
+
+// Multi-rank device-region-reduced comp-S: forms the owner-partial S into a
+// rank-uniform Δq device region, completes it slab by slab through `dist` (NCCL/CUDA-aware
+// — the transfer win), and returns the owned (i,s) sub-regions as host DotOps (foreign ones stay
+// empty — see Distribution::s_key_owner). Replaces the host compop_allreduce_bsops merge on the owner-
+// partial S (build_comp's compS-merge). The owner-partial S never materializes on the host.
+// Requires a CUDA device; multi-rank only (at 1 rank the reduce is a no-op, but the plain
+// build_comp_S_facs_*_gpu is used there). `ctx` as above (A/B stash source resolution).
+std::map<std::array<int, 2>, DotOp> build_comp_S_facs_env_gpu_reduced(const RenormBlock& X,
+                                                                      int p,
+                                                                      const Integrals& ints,
+                                                                      const std::vector<int>& externals,
+                                                                      const GpuBondCtx* ctx = nullptr,
+                                                                      const Distribution& dist = dist_1d());
+std::map<std::array<int, 2>, DotOp> build_comp_S_facs_sys_gpu_reduced(const RenormBlock& X,
+                                                                      int p,
+                                                                      const Integrals& ints,
+                                                                      const std::vector<int>& externals,
+                                                                      const GpuBondCtx* ctx = nullptr,
+                                                                      const Distribution& dist = dist_1d());
+
+// GPU forming of the folded block Hamiltonian H factor list (keep_h_fold=true) — the centre-site h, the
+// renormalized H^L/R, and the internal coupling (cre·comp_S, S_p·cre, A·comp_P, B·comp_Q + h.c.) as a
+// device-resident reduction over the stored compop. Same result as the H of build_{env,sys}_dotblocks with
+// keep_h_fold=true. Single DotOp; requires a CUDA device.
+DotOp build_comp_H_facs_env_gpu(const RenormBlock& X, int p, const Integrals& ints);
+DotOp build_comp_H_facs_sys_gpu(const RenormBlock& X, int p, const Integrals& ints);
+
+// The normal families (cre, and with with_pairs the base-only A, B) and the block Hamiltonian H of
+// X ⊗ {p} on the 4·M product basis: the factor lists of the matvec (with_factors) or the
+// dot-transfer blocks of the dense grow. keep_h_fold: the factor build also folds the block-site
+// coupling into H (the reference of the device H forming).
+SysDotOps build_sys_dotblocks(const RenormBlock& X,
+                              int p,
+                              const Integrals& ints,
+                              bool with_factors = false,
+                              bool with_pairs = true,
+                              bool keep_h_fold = false);
+
+// Environment block E = {p} ⊗ X (p the dot, to the left of X — the leftward-grown
+// environment c2+R). Mirror of SysDotOps; the dot is now the most significant tensor
+// factor, so operators decompose as O = Σ_{c,d} kron(|c⟩⟨d|, O_{cd}) and reassemble
+// with materialize_env (build_env_dotblocks fills cre, A, B and H). Carries the NC
+// complementary set on the environment:
+//   cre[{i,s}]      a†_{iσ}        for i ∈ {p} ∪ X.orbs       (normal)
+//   A,B[{i,j,s,t}]  a†a†, a†a       for i,j ∈ {p} ∪ X.orbs    (normal — for CN)
+//   S[{i,s}]        complementary S_{iσ}  for i ∈ externals
+//   P[{i,j,s,t}]    complementary P        for i,j ∈ externals
+//   Q[{i,j,s,t}]    complementary Q        for i,j ∈ externals
+//   H               block Hamiltonian
+struct EnvDotOps {
+    std::vector<int> orbs; // {p} ∪ X.orbs
+    std::vector<SZ> qn;    // quantum number of each (dot ⊗ X) state
+    int M = 0;             // = X.dim()
+    std::map<std::array<int, 2>, DotOp> cre, S;
+    std::map<std::array<int, 4>, DotOp> P, Q, A, B;
+    DotOp H;
+    // Identity / JW-parity diagonal on X's basis (see SysDotOps::IX/PX — heap-owned borrow targets).
+    std::shared_ptr<const BlockSparseOp> IX, PX;
+};
+
+// The environment counterpart of build_sys_dotblocks. only_h builds only the block Hamiltonian H
+// (+ qn), skipping cre/A/B — used by the warm-up to get H cheaply for the truncation C before it
+// grows the block with grow_renorm_left_bs.
+EnvDotOps build_env_dotblocks(const RenormBlock& X,
+                              int p,
+                              const Integrals& ints,
+                              bool with_factors = false,
+                              bool with_pairs = true,
+                              bool only_h = false,
+                              bool keep_h_fold = false);
+
+// Full unified fused form+project: all families (normal cre/A/B + complementary S + the
+// folded H) formed directly from X's stored compop (no host build_*_dotblocks / bs_axpy materialization) and
+// projected in one chunked device-resident pass that shares the op pool. Returns the projected
+// (renormalized) ops keyed {family, k0..3}: cre=0, A=1, B=2, S=3, H=4 — the grow demuxes into Y. Same
+// result as the host grow; requires a CUDA device. Y.orbs = {p}∪X.orbs (env) or X.orbs∪{p} (sys).
+// ab_ctx / ab_layout (optional): keep the projected A,B (families 1,2) device-resident in ab_ctx's
+// buffer and report {family,k0..3,bra,ket}→offset(doubles) in ab_layout, so the grow hands A,B straight to
+// the complementary P,Q forming without a GPU→host→GPU round-trip. A,B still download to the returned map.
+// src_ctx (optional): the predecessor block's resident stash (from the previous grow). Its A,B blocks
+// are referenced as projection sources instead of being re-staged+re-uploaded — renormalized operators
+// stay on the GPU across bonds. Bit-identical (the resident copy == the host source).
+// stash_cap: the doubles the A/B stash may take (the grown A/B stay on the device when they fit).
+// ab_sink: takes the A/B the stash does not hold, each operator once the projection has completed
+// it; the returned map keeps its stub.
+// Device-resident S/H completion of the grow (multi-rank): the projected S and H output blocks
+// are accumulated into rank-uniform device regions (slabs of whole keys, laid out from the
+// output basis by Δq), completed with a device allreduce, and only this rank's owned S keys
+// plus the replicated H come back to the host — no per-bond K·M² download of every partial
+// and no host union merge. Foreign S keys return as structural stubs. The caller
+// fills `externals` and `out_secs` (the kept basis); `used` reports that the device path ran
+// (else the outputs are in the returned map and need the host merge).
+struct ShDevice {
+    std::vector<int> externals;
+    std::vector<SecRange> out_secs;
+    std::map<std::array<int, 2>, BlockSparseOp> S;
+    BlockSparseOp H;
+    bool used = false;
+};
+std::map<std::array<int, 5>, BlockSparseOp> form_project_all_sys_gpu(
+    const RenormBlock& X,
+    int p,
+    const Integrals& ints,
+    const std::vector<int>& externals,
+    const BlockC& C,
+    GpuBondCtx* ab_ctx = nullptr,
+    std::map<std::array<int, 7>, std::size_t>* ab_layout = nullptr,
+    const GpuBondCtx* src_ctx = nullptr,
+    std::size_t stash_cap = 0,
+    ShDevice* shd = nullptr,
+    const AbSink* ab_sink = nullptr);
+std::map<std::array<int, 5>, BlockSparseOp> form_project_all_env_gpu(
+    const RenormBlock& X,
+    int p,
+    const Integrals& ints,
+    const std::vector<int>& externals,
+    const BlockC& C,
+    GpuBondCtx* ab_ctx = nullptr,
+    std::map<std::array<int, 7>, std::size_t>* ab_layout = nullptr,
+    const GpuBondCtx* src_ctx = nullptr,
+    std::size_t stash_cap = 0,
+    ShDevice* shd = nullptr,
+    const AbSink* ab_sink = nullptr);
+
+// Host counterpart of form_project_all_sys_gpu / form_project_all_env_gpu (sysSide selects the dot
+// order): the same recipe, formed and projected by the host executor. Returns the projected cre/A/B/S/H
+// keyed {family, k0..3} as the device version does, but every output on every rank; at more than one
+// rank S and H are partial (owned contributions only) and the caller completes them.
+std::map<std::array<int, 5>, BlockSparseOp> form_project_all_host(const RenormBlock& X,
+                                                                  int p,
+                                                                  const Integrals& ints,
+                                                                  const std::vector<int>& externals,
+                                                                  const BlockC& C,
+                                                                  bool sysSide);
+
+// Per-sweep counters of the comp-S stack former, for the profile's forming rows: 0 = gather
+// pieces, 1 = gather segments, 2 = doubles gathered, 3 = entries left to the executor (thin +
+// unresolved), 4 = executor residual calls. Accumulated in comp_S_region_reduce; the per-sweep
+// print takes deltas.
+void comps_form_counts(double out[8]);
+// This rank's matvec comp-S forming work so far by source class [A/B, cre/des, S, replicated]:
+// Σ over its weighted contributions of the elements of the region slot each is formed into.
+void comps_form_work(double out[4]);
+
+// Reassemble a DotOp into the full 4M×4M operator (for gating). materialize: dot is
+// the least significant factor (system, X⊗dot); materialize_env: dot most significant
+// (environment, dot⊗X).
+DenseMatrix materialize(const DotOp& O);
+DenseMatrix materialize_env(const DotOp& O);
+
+// The centre site's reduced matrices over its three multiplets, in dot_qn() order.
+struct SU2Dots {
+    DenseMatrix I, P;     // identity, (-1)^N
+    DenseMatrix cre, des; // a†, ~a          (rank 1/2)
+    DenseMatrix a0;       // [a† ⊗ a†]^0      (rank 0; the rank-1 pair vanishes on one orbital)
+    DenseMatrix aa0;      // [~a ⊗ ~a]^0      (= −adj(a0), the pinned annihilator-pair relation)
+    DenseMatrix b0, b2;   // [a† ⊗ ~a]^0, ^1  (rank 0, 1)
+};
+const SU2Dots& su2_dots();
+
+} // namespace compop

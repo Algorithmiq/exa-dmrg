@@ -3,16 +3,16 @@
 `test_engine_gates.py` already gates `ooc=1` for bit-identity — on N2/STO-3G CAS(6,6) at
 `max_bond = 16`. That is the right *property* checked at a size where nothing happens: the
 renormalized operators for six orbitals at M=16 fit in a few MB, so the pager can be
-correct-by-doing-almost-nothing and the gate still passes. Nothing in the suite has ever put
-a page under memory pressure, spilled A/B, or checked that the scratch tree is cleaned up.
+correct-by-doing-almost-nothing and the gate still passes. It puts no page under memory
+pressure, spills no A/B, and does not check that the scratch tree is cleaned up.
 
 This file uses N2/cc-pVDZ CAS(10,10) at `max_bond = 256`, which writes ~95 MiB across ~70
 files — three orders of magnitude more paging than the existing gate — and asserts:
 
   * the same two properties, but with real data movement behind them: **bit-identical**
     energies, `dw` and RDMs against the in-RAM run. Not "close": OOC vs in-RAM is the same
-    arithmetic in a different storage order, and CLAUDE.md is explicit that this class of
-    gate is bit-identical. A tolerance here would hide a genuine reordering.
+    arithmetic in a different storage order, so the results are bit-identical. A tolerance
+    here would hide a genuine reordering.
   * that paging **actually happened** — the byte count is asserted, not assumed. Without it
     every assertion in this file is satisfied by an `ooc` flag that silently did nothing,
     which is precisely the hole the existing gate leaves open.
@@ -40,7 +40,7 @@ NCAS, NELECAS = 10, 10
 MAX_BOND = 256  # below the 4**5 = 1024 ceiling, so dw > 0 and blocks are full
 N_SWEEPS = 10
 E_CONV = 1e-9
-MIN_PAGED_BYTES = 8 << 20  # 8 MiB: far under the ~95 MiB observed, far over "nothing"
+MIN_PAGED_BYTES = 8 << 20  # 8 MiB: far under the ~95 MiB this case writes, far over "nothing"
 
 
 def _scratch_bytes(path):
@@ -131,8 +131,8 @@ class OocAtScale(unittest.TestCase):
 
     def test_energy_is_bit_identical(self):
         """Same arithmetic, different storage order. `==`, not `assertAlmostEqual`: a
-        tolerance would let a genuine change in summation order through, and CLAUDE.md makes
-        OOC-vs-in-RAM one of the bit-identical guarantees."""
+        tolerance would let a genuine change in summation order through, and OOC-vs-in-RAM is
+        one of the engine's bit-identical guarantees."""
         self.assertEqual(
             self.ooc.energy,
             self.ram.energy,
