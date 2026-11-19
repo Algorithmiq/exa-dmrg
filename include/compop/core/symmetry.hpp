@@ -106,6 +106,19 @@ double f3(int two_ssys, int two_s2, int two_ssys_new, int two_sr, int two_S, int
 double f4(int two_s_bra, int two_s_mid, int two_s_ket, int two_k1, int two_k2, int two_k);
 double c_adj(int two_s_bra, int two_s_ket, int two_k);
 
+// The terms a canonical key (i, j) of the two-index family emits: the (j, i) term folds into the
+// (i, j) one. A·P exists off the diagonal and where SymmetryRules::diagonal_a holds, counts twice
+// off the diagonal and carries its transpose. B·Q: U1 sums the ordered pairs, whose (j, i) term is
+// the transpose of the (i, j) one; SU2 also adds the transpose of every ordered pair (its Q' holds
+// half of a pair's sum), so the off-diagonal term counts twice and the diagonal one has a
+// transpose too.
+struct PairTerms {
+    bool a = false;
+    double a_mult = 0.0;
+    double b_mult = 0.0;
+    bool b_hc = false;
+};
+
 // The symmetry's rules as one runtime object for the builders of plans and recipes (never read
 // inside a GEMM): the mode, the centre site's states and the recoupling scalars a chain expansion
 // applies — the block ⊗ dot recoupling (block_dot_factor), the sys·env scalar product
@@ -145,6 +158,12 @@ struct SymmetryRules {
     // Whether the A of a site with itself exists in rank channel `slot`: the partner rule
     // A_ji = ±A_ij keeps it only with the + sign (SU2 rank 0); in U1 such a pair is zero.
     bool diagonal_a(int slot) const { return spin_adapted() && (slot / 2) % 2 == 0; }
+    // The two-index terms of a canonical site pair mi <= mj in rank channel `slot`.
+    PairTerms pair_terms(int mi, int mj, int slot) const;
+    // The sign of the S couplings S_i(sys) · a†_i(env) against a†_i(sys) · S_i(env): -1 for the
+    // exchange of two odd operators in U1; SU2 couples the two rank-1/2 tensors in the other order
+    // too, which takes the sign back.
+    double s_env_sign() const { return spin_adapted() ? 1.0 : -1.0; }
 };
 
 // The rules of the run's mode.

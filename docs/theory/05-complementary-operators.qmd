@@ -258,11 +258,16 @@ $L$-operator and one stored $R$-operator.
 ::: {.callout-note title="In the code"}
 The $\mu$-term list of a bond is emitted by
 [`build_comp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/heff/comp_build.cpp)
-(`src/compop/heff/comp_build.cpp`). Its `two_index()` helper walks the canonical $(i\sigma) <
-(j\tau)$ half and emits the $A\otimes P$ pairs with weight ×2 and the $B\otimes Q$ pairs with
-an explicit conjugate twin — the conjugate partners of @eq-decomposition. The one-index
-coupling emits $a^\dagger_i \otimes S_i$ with $+1$ and $S_i \otimes
-a^\dagger_i$ with $-1$ (a fermionic reordering sign). Each emitted
+(`src/compop/heff/comp_build.cpp`), the spin-adapted one by `build_heff_su2`
+(`src/compop/heff/matvec_su2.cpp`). Both enumerate the cross terms through the same emitters
+(`src/compop/heff/term_emit.hpp`), driven by `SymmetryRules`. `emit_pair_terms` walks the
+canonical $(i\sigma) \le (j\tau)$ half of the store keys and emits the $A\otimes P$ pairs with
+weight ×2 and the $B\otimes Q$ pairs with an explicit conjugate twin — the conjugate partners of
+@eq-decomposition (`SymmetryRules::pair_terms`; the spin-adapted $Q'$ holds half of a pair's sum,
+so its diagonal terms carry a twin too). `emit_s_terms` emits $a^\dagger_i \otimes S_i$ with
+$+1$ and $S_i \otimes a^\dagger_i$ with $-1$, a fermionic reordering sign (`s_env_sign`; $+1$ in
+SU(2), where the scalar coupling of the two rank-½ tensors in the other order gives the sign
+back). Each emitted
 [`HTerm`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/heff/term_list.hpp)
 carries the operand pointers, the weight $\zeta_\mu$, and the parity flags chapter 7 consumes.
 :::
@@ -272,16 +277,19 @@ carries the operand pointers, the weight $\zeta_\mu$, and the parity flags chapt
 The pair indices $(i, j)$ in @eq-decomposition can be chosen from either side of the bond
 (folding the integrals into the left instead of the right block). The engine assigns the
 normal pair operators to the **shorter** block, whose orbital count determines the
-$K_\text{short}^2$ term count, and decides per bond:
+$K_\text{short}^2$ term count, and decides per bond, in both symmetries:
 
 - $b + 1 \le K - 1 - b$ (system side shorter): **NC** — normal $A/B$ on $L$,
   complementary $P/Q$ on $R$, pairs indexed by system orbitals.
 - otherwise: **CN** — complementary $P/Q$ on $L$, normal $A/B$ on $R$.
 
 ::: {.callout-note title="In the code"}
-The `sys_normal` flag at the top of
-[`U1Ops::build`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/ops_u1.cpp). The
-per-bond header (profiling ≥ 2) prints `sys-normal(NC)` / `env-normal(CN)`.
+`sys_normal_at` (`include/compop/memory/shape.hpp`), passed as `sys_normal` to `build_comp` from
+[`U1Ops::build`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/ops_u1.cpp) and to
+`build_heff_su2` from `Su2Ops::build_heff`. The spin-adapted CN layout forms $P'/Q'$ of the system
+block from its $A^k/B^k$ (`comp_PQ_recipe_su2` on the system side) and extends the environment's
+$A^k/B^k$ by the dot (`comp_normal_recipe_su2` on the environment side). The per-bond header
+(profiling ≥ 2) prints `sys-normal(NC)` / `env-normal(CN)`.
 :::
 
 ## Storage: the triangle, and the two P/Q modes
@@ -320,8 +328,8 @@ This halves the stored/serialized block bytes. The per-sweep forming cost is pri
 | $S$ | @eq-s | `RenormBlock::S` | `include/compop/store/renorm_block.hpp` |
 | block Hamiltonians $\hat H_L$, $\hat H_R$ | @eq-decomposition | `RenormBlock::H` | `include/compop/store/renorm_block.hpp` |
 | partner reconstruction | — | `fetch_A`, `fetch_B` | `include/compop/store/renorm_block.hpp` |
-| $\mu$-term emission | @eq-decomposition | `build_comp`, `HTerm` | `src/compop/heff/comp_build.cpp` |
-| NC/CN switch | — | `sys_normal` in `U1Ops::build` | `src/compop/sweep/ops_u1.cpp` |
+| $\mu$-term emission | @eq-decomposition | `build_comp`, `build_heff_su2`, `emit_pair_terms`, `emit_s_terms`, `HTerm` | `src/compop/heff/comp_build.cpp`, `src/compop/heff/matvec_su2.cpp`, `src/compop/heff/term_emit.hpp` |
+| NC/CN switch | — | `sys_normal_at` | `include/compop/memory/shape.hpp` |
 | on-demand $P/Q$ forming | @eq-p, @eq-q | `U1Ops::ensure_block_pq`, `form_comp_P_gpu`, `wastack_gpu` | `src/compop/sweep/ops_u1.cpp`, `src/compop/algebra/comp_pq_forming.cpp` |
 
 ## References {.unnumbered}

@@ -111,15 +111,22 @@ void check_diagonal(const SU2Heff& h, double& worst_diag, double& worst_share) {
 }
 
 // Every target sector of the bond that has a nonempty structure: replay == apply_su2, and the
-// device executor == replay when a device is present; the diagonal as check_diagonal.
-void check_bond(const char* name, const RenormBlock& L, int c1, const RenormBlock& R, int c2, const Integrals& ints) {
+// device executor == replay when a device is present; the diagonal as check_diagonal. sys_normal:
+// the layout of the two-index terms (the normal pairs on sys or on env).
+void check_bond(const char* name,
+                const RenormBlock& L,
+                int c1,
+                const RenormBlock& R,
+                int c2,
+                const Integrals& ints,
+                bool sys_normal) {
     unsigned long seed = 0x9e3779b97f4a7c15UL;
     int nsec = 0;
     double worst = 0.0, worst_dev = 0.0, worst_diag = 0.0, worst_share = 0.0;
     std::size_t chains = 0;
     for (int n = 1; n <= 2 * (L.e.orbs.size() + R.e.orbs.size() + 2) - 1; ++n)
         for (int two_s = n % 2; two_s <= n; two_s += 2) {
-            const SU2Heff h = build_heff_su2(L, c1, R, c2, ints, SZ{n, two_s});
+            const SU2Heff h = build_heff_su2(L, c1, R, c2, ints, SZ{n, two_s}, sys_normal);
             DotBlockVec psi = canonical_psi_su2(h);
             if (psi.empty())
                 continue;
@@ -142,9 +149,10 @@ void check_bond(const char* name, const RenormBlock& L, int c1, const RenormBloc
             }
             ++nsec;
         }
-    std::printf("  %s: %d sectors, %zu reductions, worst replay deviation %.3e, worst diagonal deviation %.3e "
+    std::printf("  %s %s: %d sectors, %zu reductions, worst replay deviation %.3e, worst diagonal deviation %.3e "
                 "(term shares %.3e)",
                 name,
+                sys_normal ? "NC" : "CN",
                 nsec,
                 chains,
                 worst,
@@ -173,7 +181,8 @@ int main(int argc, char** argv) {
         const Integrals ints{&fd};
         const RenormBlock L = init_renorm_block(0, ints, {1, 2, 3});
         const RenormBlock R = init_renorm_block(3, ints, {0, 1, 2});
-        check_bond("H4 {0}|1|2|{3}", L, 1, R, 2, ints);
+        for (const bool nc : {true, false})
+            check_bond("H4 {0}|1|2|{3}", L, 1, R, 2, ints, nc);
     }
     {
         const FCIDUMP fd = read_fcidump(argv[2]);
@@ -182,10 +191,12 @@ int main(int argc, char** argv) {
         const CoupledBasis cb0 = couple(X0.secs, X0.dim(), true);
         const RenormBlock L = grow_su2(X0, 1, ints, {2, 3, 4}, blockc_identity_su2(cb0, X0.secs), true, true);
         const RenormBlock R = init_renorm_block(4, ints, {0, 1, 2, 3});
-        check_bond("Li {0,1}|2|3|{4}", L, 2, R, 3, ints);
+        for (const bool nc : {true, false})
+            check_bond("Li {0,1}|2|3|{4}", L, 2, R, 3, ints, nc);
         {
             // The block without stored P'/Q' (the production storage): the consumer expands them
-            // from A^k/B^k, and the bond Hamiltonian is the same operator.
+            // from A^k/B^k, and the bond Hamiltonian is the same operator. So is the mirrored layout
+            // (the normal pairs on env, P'/Q' of L on sys), from stored and from expanded P'/Q'.
             const RenormBlock Lb = grow_su2(X0,
                                             1,
                                             ints,
@@ -197,7 +208,7 @@ int main(int argc, char** argv) {
                                             /*form_pq=*/false);
             CHECK(Lb.P.m.empty() && Lb.Q.m.empty() && !L.P.m.empty());
             unsigned long seed = 0x1234567UL;
-            double worst = 0.0;
+            double worst = 0.0, worst_cn = 0.0;
             int nsec = 0;
             for (int n = 1; n <= 9; ++n)
                 for (int two_s = n % 2; two_s <= n; two_s += 2) {
@@ -207,12 +218,23 @@ int main(int argc, char** argv) {
                     if (psi.empty())
                         continue;
                     randomize(psi, seed);
-                    worst = std::fmax(worst, maxdiff(apply_su2(ha, psi), apply_su2(hb, psi)));
+                    const DotBlockVec ref = apply_su2(ha, psi);
+                    worst = std::fmax(worst, maxdiff(ref, apply_su2(hb, psi)));
+                    for (const RenormBlock* X : {&L, &Lb}) {
+                        const SU2Heff hc = build_heff_su2(*X, 2, R, 3, ints, SZ{n, two_s}, /*sys_normal=*/false);
+                        CHECK(hc.terms.size() != ha.terms.size());
+                        worst_cn = std::fmax(worst_cn, maxdiff(ref, apply_su2(hc, psi)));
+                    }
                     ++nsec;
                 }
-            std::printf("  Li P/Q formed on demand vs stored: %d sectors, worst σ deviation %.3e\n", nsec, worst);
+            std::printf("  Li P/Q formed on demand vs stored: %d sectors, worst σ deviation %.3e; normal pairs on "
+                        "env: %.3e\n",
+                        nsec,
+                        worst,
+                        worst_cn);
             CHECK(nsec >= 5);
             CHECK(worst < 1e-12);
+            CHECK(worst_cn < 1e-12);
         }
         if (gpu_available()) {
             // Device forming: the same bond with its complementary factors as shells the device
@@ -241,29 +263,31 @@ int main(int argc, char** argv) {
                 int nsec = 0;
                 std::size_t nformed = 0;
                 for (int n = 1; n <= 9; ++n)
-                    for (int two_s = n % 2; two_s <= n; two_s += 2) {
-                        const SU2Heff hm = build_heff_su2(L, 2, R, 3, ints, SZ{n, two_s});
-                        const SU2Heff hf = build_heff_su2(L, 2, R, 3, ints, SZ{n, two_s}, /*device_forming=*/true);
-                        DotBlockVec psi = canonical_psi_su2(hm);
-                        if (psi.empty())
-                            continue;
-                        CHECK(hf.shells && !hf.stacks.empty());
-                        worst_diag = std::fmax(worst_diag, maxdiff(diagonal_su2(hm), diagonal_su2(hf)));
-                        randomize(psi, seed);
-                        const DotBlockVec ref = apply_su2(hm, psi);
-                        SU2DevicePlan d = make_plan_su2(hf, 4096);
-                        CHECK(mode.stack == 2 ? !d.plan.sform.empty() && d.plan.form.empty()
-                                              : !d.plan.form.empty() || !d.plan.sform.empty());
-                        nformed = 0;
-                        for (char f : d.plan.op_formed)
-                            nformed += f != 0;
-                        GpuExecutor exec(d.plan, nullptr);
-                        std::vector<double> P = d.plan.psi.pack(psi),
-                                            S(static_cast<std::size_t>(d.plan.total_sig), 0.0);
-                        exec.apply_host(P.data(), S.data());
-                        worst_sig = std::fmax(worst_sig, maxdiff(ref, d.plan.psi.unpack(S)));
-                        ++nsec;
-                    }
+                    for (int two_s = n % 2; two_s <= n; two_s += 2)
+                        for (const bool nc : {true, false}) {
+                            const SU2Heff hm = build_heff_su2(L, 2, R, 3, ints, SZ{n, two_s}, nc);
+                            const SU2Heff hf =
+                                build_heff_su2(L, 2, R, 3, ints, SZ{n, two_s}, nc, /*device_forming=*/true);
+                            DotBlockVec psi = canonical_psi_su2(hm);
+                            if (psi.empty())
+                                continue;
+                            CHECK(hf.shells && !hf.stacks.empty());
+                            worst_diag = std::fmax(worst_diag, maxdiff(diagonal_su2(hm), diagonal_su2(hf)));
+                            randomize(psi, seed);
+                            const DotBlockVec ref = apply_su2(hm, psi);
+                            SU2DevicePlan d = make_plan_su2(hf, 4096);
+                            CHECK(mode.stack == 2 ? !d.plan.sform.empty() && d.plan.form.empty()
+                                                  : !d.plan.form.empty() || !d.plan.sform.empty());
+                            nformed = 0;
+                            for (char f : d.plan.op_formed)
+                                nformed += f != 0;
+                            GpuExecutor exec(d.plan, nullptr);
+                            std::vector<double> P = d.plan.psi.pack(psi),
+                                                S(static_cast<std::size_t>(d.plan.total_sig), 0.0);
+                            exec.apply_host(P.data(), S.data());
+                            worst_sig = std::fmax(worst_sig, maxdiff(ref, d.plan.psi.unpack(S)));
+                            ++nsec;
+                        }
                 std::printf("  Li device forming (%s): %d sectors, %zu formed blocks, worst σ deviation %.3e, "
                             "worst diagonal deviation %.3e\n",
                             mode.name,
@@ -277,7 +301,7 @@ int main(int argc, char** argv) {
             }
             compop_cfg_set(cfg0);
             // the device Davidson on the formed Hamiltonian reaches the same ground state
-            const SU2Heff hf = build_heff_su2(L, 2, R, 3, ints, SZ{3, 1}, true);
+            const SU2Heff hf = build_heff_su2(L, 2, R, 3, ints, SZ{3, 1}, /*sys_normal=*/true, /*device_forming=*/true);
             DotBlockVec devf = canonical_psi_su2(hf);
             const double ef = device_solve(hf, devf);
             std::printf("  Li bond doublet, device-formed: device Davidson %.12f\n", ef);

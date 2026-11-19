@@ -69,7 +69,7 @@ RankPeaks bond_peaks(const SweepForecastIn& in, int b, bool fwd, int rank) {
                 ab += estimate_ab_owned_doubles(*X, rank, np) * kD;
         bi.ab_device = ab > 0;
     }
-    const bool sys_normal = (b + 1) <= (K - 1 - b);
+    const bool sys_normal = sys_normal_at(b, K);
     // above one rank the matvec reads only the normal block's A/B: a window of the complementary
     // block is released before the solve
     bi.ab_released = np > 1 && (fwd ? sys_normal : !sys_normal);

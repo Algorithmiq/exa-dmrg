@@ -225,7 +225,7 @@ void U1Ops::forecast_bond(int b, int /*grow_dir*/, bool fwd) {
         }
         in.stash_in = cov ? g1prev_->resident_bytes() : 0;
         // the complementary block of the bond and the orbitals outside it
-        const bool sys_normal = (b + 1) <= (K_ - 1 - b);
+        const bool sys_normal = sys_normal_at(b, K_);
         BlockShape comp;
         if (sys_normal && b != K_ - 2) {
             comp = R;
@@ -435,7 +435,7 @@ void U1Ops::shape_of(int b, const StateBlock& psi, BondShape& s) {
 // normal 2-index ops on the shorter block.
 void U1Ops::build(int b, int grow_dir, BondShape& s) {
     grow_dir_ = grow_dir;
-    const bool sys_normal = (b + 1) <= (K_ - 1 - b);
+    const bool sys_normal = sys_normal_at(b, K_);
     rss_phase_push("plan"); // bond preparation through plan.build: hydration, P/Q forming, fh, plan
     // Distributed cre/des: the dot-extension facs borrow stored cre/des host pointers across
     // ownership, so the solve runs inside a hydration window. Device mode (default): both blocks

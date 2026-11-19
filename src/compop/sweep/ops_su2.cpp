@@ -482,7 +482,7 @@ void Su2Ops::free_block(bool sys, int k) {
 
 SU2Heff Su2Ops::build_heff(const RenormBlock& Lb, int c1, const RenormBlock& Rb, int c2) const {
     CProfScope _t("su2/build_heff");
-    return build_heff_su2(Lb, c1, Rb, c2, ints_, target_, device_forming_, dist_);
+    return build_heff_su2(Lb, c1, Rb, c2, ints_, target_, sys_normal_at(c1, K_), device_forming_, dist_);
 }
 
 RenormBlock Su2Ops::grow_to(const RenormBlock& X,
@@ -830,8 +830,10 @@ BlockC Su2Ops::edge_isometry(bool sys) const {
 }
 
 double Su2Ops::guess_energy(int b, bool fwd, const DotBlockVec& g) {
-    const SU2Heff hg = fwd ? build_heff_su2(ensure_l(b), b + 1, right_of(b + 1), b + 2, ints_, target_, false, dist_)
-                           : build_heff_su2(left_of(b - 1), b - 1, ensure_r(b + 1), b, ints_, target_, false, dist_);
+    const int c1 = fwd ? b + 1 : b - 1;
+    const bool nc = sys_normal_at(c1, K_);
+    const SU2Heff hg = fwd ? build_heff_su2(ensure_l(b), c1, right_of(c1), c1 + 1, ints_, target_, nc, false, dist_)
+                           : build_heff_su2(left_of(c1), c1, ensure_r(b + 1), b, ints_, target_, nc, false, dist_);
     const double nn = dot(g, g);
     DotBlockVec hgg = apply_su2(hg, g, dist_);
     allreduce_dbv(hgg, dist_);

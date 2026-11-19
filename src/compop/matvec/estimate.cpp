@@ -193,7 +193,7 @@ MatvecOpShape estimate_matvec_op(const MatvecOpIn& in) {
     const BlockShape& R = in.R && !in.R->empty() ? *in.R : vr;
     const int c1 = in.b, c2 = in.b + 1, rank = in.rank, np = in.np;
     const bool split = s_split_at(np, 2 * in.K);
-    const bool sys_normal = (in.b + 1) <= (in.K - 1 - in.b);
+    const bool sys_normal = sys_normal_at(in.b, in.K);
     // the externals of the dot-extended halves: sys = L ⊗ c1, env = c2 ⊗ R
     std::vector<int> sys_ext = {c2};
     sys_ext.insert(sys_ext.end(), R.orbs.begin(), R.orbs.end());

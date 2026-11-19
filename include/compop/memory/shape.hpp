@@ -56,14 +56,20 @@ struct BondShape {
     const CoupledBasis* env_coupled = nullptr;
 };
 
-// A bond's shape from its blocks; sys_normal follows the engine's rule (b+1 ≤ K-1-b).
+// The NC/CN rule of bond b on a chain of K orbitals: the normal pairs go on the shorter
+// dot-extended half, sys = {0..b} against env = {b+1..K-1}, sys on a tie.
+inline bool sys_normal_at(int b, int K) {
+    return (b + 1) <= (K - 1 - b);
+}
+
+// A bond's shape from its blocks; sys_normal follows the engine's rule (sys_normal_at).
 inline BondShape bond_shape(int b, int K, BlockShape L, BlockShape R, SZ target, int np, int grow_dir) {
     BondShape s;
     s.b = b;
     s.K = K;
     s.L = std::move(L);
     s.R = std::move(R);
-    s.sys_normal = (b + 1) <= (K - 1 - b);
+    s.sys_normal = sys_normal_at(b, K);
     s.grow_dir = grow_dir;
     s.target = target;
     s.np = np;

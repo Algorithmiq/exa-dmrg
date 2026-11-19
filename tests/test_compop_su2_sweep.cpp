@@ -2,7 +2,8 @@
 // lossless sweep equals FCI for the singlet and matches the U(1) engine's lossless run for the
 // singlet and the triplet; truncated sweeps are variational and improve with the multiplet count.
 // Li CAS(5,3): the lossless SU(2) sweep equals the U(1) engine's lossless sweep on the same
-// integrals for the doublet ground state.
+// integrals for the doublet ground state. A lossless production sweep is exact at every bond of the
+// last sweep, on either layout of the two-index terms (the normal pairs on the shorter half).
 
 #include <algorithm>
 #include <cmath>
@@ -46,6 +47,15 @@ RunResult su2_checked(const FCIDUMP& fd, int n_elec, int two_s, int M, int n_swe
     return r;
 }
 
+// The largest deviation of a bond energy of the last sweep from `ref`.
+double bond_deviation(const RunResult& r, double ref) {
+    CHECK(!r.last_bond_energies.empty());
+    double w = 0.0;
+    for (double e : r.last_bond_energies)
+        w = std::fmax(w, std::fabs(e - ref));
+    return w;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -76,9 +86,20 @@ int main(int argc, char** argv) {
     {
         RunOptions su2 = o;
         su2.sym = SymMode::SU2;
-        const double e = run_dmrg(h4, 4, 0, 64, 2, su2).energy;
-        std::printf("  H4 S=0 production SU(2) sweep: %.10f\n", e);
+        const RunResult r0 = run_dmrg(h4, 4, 0, 64, 2, su2);
+        const double e = r0.energy;
+        std::printf("  H4 S=0 production SU(2) sweep: %.10f  worst bond %.2e\n", e, bond_deviation(r0, efci));
         CHECK_CLOSE(e, efci, 1e-9);
+        CHECK(bond_deviation(r0, efci) < 1e-10);
+        // an odd-electron quartet: 3 electrons, 2S = 3, against the U(1) engine at 2Sz = 3
+        const double u1_q = run_dmrg(h4, 3, 3, 64, 2, o).energy;
+        const RunResult rq = run_dmrg(h4, 3, 3, 64, 2, su2);
+        std::printf("  H4 3e S=3/2 lossless: SU(2) %.10f  U(1) %.10f  worst bond %.2e\n",
+                    rq.energy,
+                    u1_q,
+                    bond_deviation(rq, u1_q));
+        CHECK_CLOSE(rq.energy, u1_q, 1e-9);
+        CHECK(bond_deviation(rq, u1_q) < 1e-10);
         double perr = 0.0;
         const RunResult pr = su2_checked(h4, 4, 0, 64, 2, perr);
         std::printf("  H4 S=0 lossless: prediction error %.2e\n", perr);
@@ -113,8 +134,12 @@ int main(int argc, char** argv) {
         CHECK_CLOSE(s.energy, u1, 1e-9);
         double perr = 0.0;
         const RunResult pr = su2_checked(li, li.nelec, li.ms2, 256, 2, perr);
-        std::printf("  Li lossless production sweep: %.10f  prediction error %.2e\n", pr.energy, perr);
+        std::printf("  Li lossless production sweep: %.10f  prediction error %.2e  worst bond %.2e\n",
+                    pr.energy,
+                    perr,
+                    bond_deviation(pr, u1));
         CHECK_CLOSE(pr.energy, u1, 1e-9);
+        CHECK(bond_deviation(pr, u1) < 1e-10);
         CHECK(perr < 1e-9);
         // truncated production sweeps with a truncated warm-up: variational and monotone
         double prev2 = 1e9;

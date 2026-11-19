@@ -16,6 +16,7 @@
 
 #include "compop/comm/mpi.hpp"  // compop_pair_index — the cost keys
 #include "compop/core/site.hpp" // make_site_operators (centre-site parity dot for the relocated coupling)
+#include "compop/heff/term_emit.hpp"
 #include "compop/matvec/term_cost.hpp"
 #include "compop/store/residency.hpp"
 #include "compop/util/config.hpp" // compop_cfg().poison_foreign — the audit print
@@ -653,50 +654,29 @@ CompH build_comp(const RenormBlock& Lb,
     // With the S split a rank's S(i,s) holds the rows of its parts, and its terms are its own
     // (owner this rank).
     auto emit_s = [&]() {
-        auto one = [&](const std::vector<Fac>& sf, const std::vector<Fac>& ef, double sign, int i, int s) {
-            emit(sf, ef, sign, true, true, split_on ? dist.rank() : dist.s_key_owner(i, s), skey(i, s, 1));
-        };
-        for (int i : h.sys.orbs)
-            for (int s = 0; s < 2; ++s)
-                one(h.sys.cre.at({i, s}).facs, h.env.S.at({i, s}).facs, +1.0, i, s);
-        // −(S_i^S · a†_i^E + h.c.)   (i ∈ env) — same keyed owner (see above).
-        for (int i : h.env.orbs)
-            for (int s = 0; s < 2; ++s)
-                one(h.sys.S.at({i, s}).facs, h.env.cre.at({i, s}).facs, -1.0, i, s);
+        emit_s_terms(h.sys.orbs, h.env.orbs, [&](bool sys_cre, int i, int s, double sign) {
+            const int ow = split_on ? dist.rank() : dist.s_key_owner(i, s);
+            if (sys_cre)
+                emit(h.sys.cre.at({i, s}).facs, h.env.S.at({i, s}).facs, sign, true, true, ow, skey(i, s, 1));
+            else
+                emit(h.sys.S.at({i, s}).facs, h.env.cre.at({i, s}).facs, sign, true, true, ow, skey(i, s, 1));
+        });
     };
-    // 2-index family (dynamic NC/CN). NC: normal A,B on sys, complementary P,Q on env,
-    // indexed by sys orbitals (k_sys² terms). CN: flip — complementary P,Q on sys, normal
-    // A,B on env, indexed by env orbitals (k_env² terms). Pick the shorter block.
-    // Base-only storage (KY09 §III.A): only the canonical half (μ=2·orb+spin) of A,B,P,Q is built.
-    // The (q,p) partner of each ordered (p,q) term is regenerated here from the (p,q) one:
-    //   A⊗P : A_qp=−A_pq and P_qp=−P_pq ⇒ the (q,p) term ≡ the (p,q) term. Emit the canonical μ_i<μ_j
-    //         once with coeff ×2 (the original summed both orderings); A_pp=P_pp=0 → no diagonal.
-    //   B⊗Q : B_qp=B_pq† and Q_qp=Q_pq† ⇒ the (q,p) term ≡ (p,q)†. Emit the canonical μ_i<μ_j with
-    //         with_hc=true (the h.c. term is the (q,p) term), and the diagonal μ_i=μ_j once without h.c.
-    // Summing the canonical half this way is exactly the all-ordered-pairs sum; only the stored
-    // operator set halves. NC/CN swap which side holds the normal (A,B) vs complementary (P,Q) factor.
-    auto two_index =
-        [&](const auto& Asf, const auto& Aef, const auto& Bsf, const auto& Bef, const std::vector<int>& orbs) {
-            for (int i : orbs)
-                for (int j : orbs)
-                    for (int s = 0; s < 2; ++s)
-                        for (int t = 0; t < 2; ++t) {
-                            const int mi = i * 2 + s, mj = j * 2 + t;
-                            if (mi > mj)
-                                continue; // (i,j) partner covered by the ×2 / h.c. of (j,i)
-                            const std::array<int, 4> k{i, j, s, t};
-                            const int ow = dist.pair_owner(mi, mj);
-                            if (mi < mj) // A⊗P: A_pp=P_pp=0 → strict off-diagonal only, ×2 + h.c.
-                                emit(Asf.at(k).facs, Aef.at(k).facs, +2.0, false, true, ow, pkey(mi, mj, 0));
-                            // B⊗Q: off-diagonal with h.c. (covers (q,p)); diagonal once without h.c.
-                            emit(Bsf.at(k).facs, Bef.at(k).facs, +1.0, false, mi < mj, ow, pkey(mi, mj, 0));
-                        }
-        };
+    // 2-index family (dynamic NC/CN): the normal A,B on the shorter half, the complementary P,Q on the
+    // other, indexed by the normal half's orbitals. Base-only storage (KY09 §III.A): only the canonical
+    // half (μ=2·orb+spin) of A,B,P,Q is built; the (q,p) partner of each ordered (p,q) term is the
+    // (p,q) one (A⊗P: A_qp=−A_pq and P_qp=−P_pq ⇒ ×2) or its h.c. (B⊗Q), SymmetryRules::pair_terms.
     auto emit_two_index = [&]() {
-        if (sys_normal) // normal A,B on sys; complementary P,Q on env
-            two_index(h.sys.A, h.env.P, h.sys.B, h.env.Q, h.sys.orbs);
-        else // complementary P,Q on sys; normal A,B on env
-            two_index(h.sys.P, h.env.A, h.sys.Q, h.env.B, h.env.orbs);
+        emit_pair_terms(sys_normal ? h.sys.orbs : h.env.orbs,
+                        dist,
+                        [&](const std::array<int, 4>& k, Fam f, double mult, bool hc, int ow, int mi, int mj) {
+                            const bool a = f == Fam::A;
+                            const std::vector<Fac>& sf =
+                                sys_normal ? (a ? h.sys.A : h.sys.B).at(k).facs : (a ? h.sys.P : h.sys.Q).at(k).facs;
+                            const std::vector<Fac>& ef =
+                                sys_normal ? (a ? h.env.P : h.env.Q).at(k).facs : (a ? h.env.A : h.env.B).at(k).facs;
+                            emit(sf, ef, mult, false, hc, ow, pkey(mi, mj, 0));
+                        });
     };
 
     if (!split_on) {

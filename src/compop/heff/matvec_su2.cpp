@@ -10,6 +10,7 @@
 #include "compop/comm/mpi.hpp"
 #include "compop/core/explicit_su2.hpp"
 #include "compop/core/symmetry.hpp"
+#include "compop/heff/term_emit.hpp"
 #include "compop/renorm/grow_su2.hpp"
 #include "compop/util/config.hpp"
 
@@ -28,20 +29,21 @@ SideOps reduce_side(SU2Heff& h,
                     const Integrals& ints,
                     const std::vector<int>& externals,
                     bool sysSide,
+                    bool normal,
                     bool device_forming,
                     const std::vector<char>& live) {
     // the identity/parity operands live as long as the Hamiltonian: borrowed factors and the
     // forming recipe point into them
     h.keep.push_back(std::make_shared<BSBlock>(bs_block(X)));
     const BSBlock& bx = *h.keep.back();
-    // Only what the terms read: the sys side carries the normal pairs A^k/B^k (no P'/Q'), the env
-    // side the complementary P'^k/Q'^k (no A^k/B^k); both carry cre, S' and H.
+    // Only what the terms read: the normal half carries the pairs A^k/B^k (no P'/Q'), the
+    // complementary half P'^k/Q'^k (no A^k/B^k); both carry cre, S' and H.
     std::vector<SContrib> recipe;
     std::vector<DenseMatrix> dots;
-    comp_normal_recipe_su2(X, p, bx, sysSide, recipe, dots, /*with_pairs=*/sysSide);
+    comp_normal_recipe_su2(X, p, bx, sysSide, recipe, dots, /*with_pairs=*/normal);
     comp_S_recipe_su2(X, p, ints, externals, bx, sysSide, recipe, dots);
     comp_H_recipe_su2(X, p, ints, bx, sysSide, recipe, dots);
-    if (!sysSide)
+    if (!normal)
         comp_PQ_recipe_su2(X, p, ints, externals, bx, sysSide, recipe, dots);
     auto ops = reduce_recipe(recipe,
                              dots,
@@ -90,6 +92,7 @@ SU2Heff build_heff_su2(const RenormBlock& L,
                        int c2,
                        const Integrals& ints,
                        SZ target,
+                       bool sys_normal,
                        bool device_forming,
                        const Distribution& dist) {
     SU2Heff h;
@@ -114,8 +117,8 @@ SU2Heff build_heff_su2(const RenormBlock& L,
                 liveR[static_cast<std::size_t>(b.bsec)] = 1;
             }
     // The two dot-extended blocks as factor lists (every family the bond needs).
-    const SideOps S = reduce_side(h, L, c1, ints, sysExt, /*sysSide=*/true, device_forming, liveL);
-    const SideOps E = reduce_side(h, R, c2, ints, envExt, /*sysSide=*/false, device_forming, liveR);
+    const SideOps S = reduce_side(h, L, c1, ints, sysExt, /*sysSide=*/true, sys_normal, device_forming, liveL);
+    const SideOps E = reduce_side(h, R, c2, ints, envExt, /*sysSide=*/false, !sys_normal, device_forming, liveR);
     std::vector<int> sysOrbs = L.e.orbs;
     sysOrbs.push_back(c1);
     std::vector<int> envOrbs = R.e.orbs;
@@ -184,39 +187,34 @@ SU2Heff build_heff_su2(const RenormBlock& L,
             h.terms.push_back(t);
         }
     // Σ_{i ∈ sys} [a†_i ⊗ S'_i(env)]⁰ + transpose ; Σ_{i ∈ env} [S'_i(sys) ⊗ a†_i]⁰ + transpose
-    for (int i : sysOrbs)
-        emit(find(h, S, 0, {i, 0, 0, 0}),
-             find(h, E, 3, {i, 0, 0, 0}),
+    emit_s_terms(sysOrbs, envOrbs, [&](bool sys_cre, int i, int /*s*/, double sign) {
+        const int cre = recipe_code(Fam::Cre), sp = recipe_code(Fam::S);
+        emit(find(h, S, sys_cre ? cre : sp, {i, 0, 0, 0}),
+             find(h, E, sys_cre ? sp : cre, {i, 0, 0, 0}),
              1,
-             1.0,
+             sign,
              /*env_odd=*/true,
              true,
              dist.s_key_owner(i, 0));
-    for (int i : envOrbs)
-        emit(find(h, S, 3, {i, 0, 0, 0}),
-             find(h, E, 0, {i, 0, 0, 0}),
-             1,
-             1.0,
-             /*env_odd=*/true,
-             true,
-             dist.s_key_owner(i, 0));
-    // Σ_{ij ∈ sys, ordered} Σ_k [A^k_ij ⊗ P'^k_ij(env)]⁰ + transpose, [B^k_ij ⊗ Q'^k_ij(env)]⁰ + transpose.
-    // The stores are base-only (i <= j); the (j, i) term is the (i, j) one with both partners'
-    // signs (A: (−1)^k each, P: (−1)^k each → +1; B/Q: adjoints → the transpose partner, which the
-    // with_hc emission of the canonical term already is). Diagonal i = j: once, B·Q with its
-    // partner, A·P (rank 0) with its partner.
-    for (int i : sysOrbs)
-        for (int j : sysOrbs) {
-            if (i > j)
-                continue;
-            for (const int k : {0, 2}) {
-                const double mult = (i == j) ? 1.0 : 2.0; // the (j, i) term equals the (i, j) one
-                const int ow = dist.pair_key_owner(i, j, k, 0);
-                if (!(k == 2 && i == j))
-                    emit(find(h, S, 1, {i, j, k, 0}), find(h, E, 5, {i, j, k, 0}), k, mult, false, true, ow);
-                emit(find(h, S, 2, {i, j, k, 0}), find(h, E, 6, {i, j, k, 0}), k, mult, false, true, ow);
-            }
-        }
+    });
+    // Σ_{ij ∈ normal half, ordered} Σ_k [A^k_ij ⊗ P'^k_ij]⁰ + transpose, [B^k_ij ⊗ Q'^k_ij]⁰ + transpose,
+    // the normal operator on the shorter half and the complementary one on the other. The stores are
+    // base-only (i <= j); the (j, i) term is the (i, j) one with both partners' signs (A: (−1)^k each,
+    // P: (−1)^k each → +1; B/Q: adjoints → the transpose partner, which the with_hc emission of the
+    // canonical term already is). Diagonal i = j: once, B·Q with its partner, A·P (rank 0) with its
+    // partner.
+    emit_pair_terms(sys_normal ? sysOrbs : envOrbs,
+                    dist,
+                    [&](const std::array<int, 4>& key, Fam f, double mult, bool hc, int ow, int, int) {
+                        const int fn = recipe_code(f), fc = recipe_code(f == Fam::A ? Fam::P : Fam::Q);
+                        emit(find(h, S, sys_normal ? fn : fc, key),
+                             find(h, E, sys_normal ? fc : fn, key),
+                             key[2],
+                             mult,
+                             false,
+                             hc,
+                             ow);
+                    });
     agree_terms(h, dist);
     return h;
 }

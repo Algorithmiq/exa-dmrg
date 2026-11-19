@@ -149,6 +149,26 @@ void pair_line() {
     CHECK(su2.diagonal_a(0) && !su2.diagonal_a(2));
 }
 
+bool same(const PairTerms& t, bool a, double a_mult, double b_mult, bool b_hc) {
+    return t.a == a && t.a_mult == a_mult && t.b_mult == b_mult && t.b_hc == b_hc;
+}
+
+// The terms of a canonical two-index key: U1 sums the ordered pairs (A·P ×2 with its transpose,
+// B·Q with its transpose off the diagonal); SU2 adds the transpose of every ordered pair.
+void pair_terms() {
+    const SymmetryRules& u1 = symmetry_rules();
+    CHECK(same(u1.pair_terms(2, 5, 1), true, 2.0, 1.0, true));
+    CHECK(same(u1.pair_terms(4, 4, 0), false, 1.0, 1.0, false));
+    CHECK(u1.s_env_sign() == -1.0);
+
+    const SymModeScope scope(SymMode::SU2);
+    const SymmetryRules& su2 = symmetry_rules();
+    CHECK(same(su2.pair_terms(2, 5, 2), true, 2.0, 2.0, true));
+    CHECK(same(su2.pair_terms(4, 4, 0), true, 1.0, 1.0, true));
+    CHECK(same(su2.pair_terms(4, 4, 2), false, 1.0, 1.0, true));
+    CHECK(su2.s_env_sign() == 1.0);
+}
+
 } // namespace
 
 int main() {
@@ -164,6 +184,7 @@ int main() {
     u1_mode();
     su2_mode();
     pair_line();
+    pair_terms();
     // The mode is process-global and must be back where it started.
     CHECK(sym_mode() == SymMode::U1);
     return dmrg_test::summary();

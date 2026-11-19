@@ -105,16 +105,20 @@ double chain_weight_su2(const SymmetryRules& rules,
                         int rb,
                         int rk);
 
-// Build the term list for the bond L | c1 | c2 | R in the target sector. device_forming: the
-// complementary factors as shells with a forming recipe (see SU2Heff::stacks) for the device plan.
-// The term owners follow the Abelian rule: a pair term its key's pair owner, an S coupling its
-// S-key owner, the one-side H terms round robin. Every rank builds the same list (checked).
+// Build the term list for the bond L | c1 | c2 | R in the target sector. sys_normal: the normal
+// pairs A^k/B^k on sys and the complementary P'^k/Q'^k on env, the two-index terms over the sys
+// orbitals; otherwise the mirror over the env orbitals (the engine takes the shorter half,
+// sys_normal_at). device_forming: the complementary factors as shells with a forming recipe (see
+// SU2Heff::stacks) for the device plan. The term owners follow the Abelian rule: a pair term its
+// key's pair owner, an S coupling its S-key owner, the one-side H terms round robin. Every rank
+// builds the same list (checked).
 SU2Heff build_heff_su2(const RenormBlock& L,
                        int c1,
                        const RenormBlock& R,
                        int c2,
                        const Integrals& ints,
                        SZ target,
+                       bool sys_normal = true,
                        bool device_forming = false,
                        const Distribution& dist = dist_1d());
 

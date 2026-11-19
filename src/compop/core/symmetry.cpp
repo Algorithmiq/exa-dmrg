@@ -196,6 +196,16 @@ std::vector<double> SymmetryRules::pair_class_weights() const {
     return {off / unit, diag / unit};
 }
 
+PairTerms SymmetryRules::pair_terms(int mi, int mj, int slot) const {
+    const bool off = mi < mj;
+    PairTerms t;
+    t.a = off || diagonal_a(slot);
+    t.a_mult = off ? 2.0 : 1.0;
+    t.b_mult = off && spin_adapted() ? 2.0 : 1.0;
+    t.b_hc = off || spin_adapted();
+    return t;
+}
+
 double SymmetryRules::s_key_weight() const {
     return spin_adapted() ? bra_spins(1) : 1.0;
 }
