@@ -465,8 +465,10 @@ MatvecPlan PlanCompiler::compile(const ChainExpander& src, const PlanBudget& pb,
         const int grain = policy_.grain > 0 ? policy_.grain : 1;
         const double t_expand = timed ? bsprof_now() : 0.0;
 #pragma omp parallel for schedule(dynamic, grain)
-        for (long u = u0; u < u1; ++u)
+        for (long u = u0; u < u1; ++u) {
             src.expand(u, tps[static_cast<std::size_t>(u - u0)]);
+            prune_chains(tps[static_cast<std::size_t>(u - u0)]);
+        }
         if (timed)
             st.expand += bsprof_now() - t_expand;
         // Reserve the entries once, extrapolated from the first pass: a reallocation near the
@@ -502,9 +504,9 @@ MatvecPlan PlanCompiler::compile(const ChainExpander& src, const PlanBudget& pb,
             budget = pb.uv ? pb.uv(p) : pb.uv_budget;
         }
         // Placement (sequential): each unit's chunk, its U/V bases and its entry offsets. A chunk
-        // is open once it holds any entry, not only once it has a U extent: a unit with the
-        // identity on the R block writes no U, and a run of them must still close the chunk on its
-        // V extent and window.
+        // is open once it holds any entry or extent: a unit with the identity on the R block writes
+        // no U, and a run of them must still close the chunk on its V extent and window; a unit
+        // whose stage-1 entries were all pruned keeps its U extent.
         std::vector<long> baseU(static_cast<std::size_t>(nb)), baseV(static_cast<std::size_t>(nb));
         std::vector<long> o1(static_cast<std::size_t>(nb)), o2(static_cast<std::size_t>(nb)),
             orr(static_cast<std::size_t>(nb));
@@ -518,7 +520,7 @@ MatvecPlan PlanCompiler::compile(const ChainExpander& src, const PlanBudget& pb,
                 for (const OperandHandle& oh : tp.ops)
                     if (!cseen.count(oh.host) && forming_.formed(oh.host))
                         newf += oh.size;
-            const bool open = g1cnt > g1lo || g2cnt > g2lo || redcnt > redlo;
+            const bool open = g1cnt > g1lo || g2cnt > g2lo || redcnt > redlo || uoff > 0 || voff > 0;
             if (open && (uoff + tp.uloc > budget || voff + tp.vloc > budget || cw + newf > form_budget))
                 close_chunk();
             baseU[k] = uoff;

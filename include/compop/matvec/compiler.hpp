@@ -34,6 +34,10 @@ struct UnitChains {
     bool empty() const { return g1.empty() && g2.empty() && red.empty(); }
 };
 
+// Drops the stage-1 entries whose U slot no stage-2 entry or reduction reads (the left operator has
+// no block in that sector) and the operands only they read. The U offsets stay.
+void prune_chains(UnitChains& tp);
+
 // How the compile merges the units.
 struct CompilePolicy {
     // Content: byte-identical uploaded blocks share one slot (verified by memcmp); resident and
