@@ -434,9 +434,10 @@ std::size_t BlockPager::load_ab_device(char side,
                     in.read(reinterpret_cast<char*>(stage + sfill), static_cast<std::streamsize>(nel * sizeof(double)));
                     sfill += nel;
                 }
-                reg.register_resident(
-                    make_operand_id(op_id, stub.bra[static_cast<std::size_t>(x)], stub.ket[static_cast<std::size_t>(x)]),
-                    cursor);
+                reg.register_resident(make_operand_id(op_id,
+                                                      stub.bra[static_cast<std::size_t>(x)],
+                                                      stub.ket[static_cast<std::size_t>(x)]),
+                                      cursor);
                 cursor += nel;
             });
             if (nb != stub.nblocks())

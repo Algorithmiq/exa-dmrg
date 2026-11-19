@@ -98,10 +98,10 @@ std::string ooc_scratch_root();
 class AbWriter {
 public:
     explicit AbWriter(const BlockPager& pager);
-    ~AbWriter(); // drains the in-flight job
+    ~AbWriter();                                                       // drains the in-flight job
     void submit(char side, int idx, AbOps&& ops, bool append = false); // append: see BlockPager::save_ab
-    void wait(char side, int idx); // no-op unless (side, idx) is the in-flight job
-    void drain();                  // wait for any in-flight job
+    void wait(char side, int idx);                                     // no-op unless (side, idx) is the in-flight job
+    void drain();                                                      // wait for any in-flight job
 
 private:
     struct Impl;

@@ -905,7 +905,8 @@ void U1Ops::grow(int b, bool sys, const BlockC& C) {
             // back to the host, or out of core go to the pager as the projection completes them
             // when the grow's host memory would pass the room.
             const Capacity& cap = ctx_.mem.capacity();
-            const std::size_t device = cap.device_total > cap.device_overhead ? cap.device_total - cap.device_overhead : 0;
+            const std::size_t device =
+                cap.device_total > cap.device_overhead ? cap.device_total - cap.device_overhead : 0;
             const MemForecast before = forecast_;
             gi.stash_cap = forecast_grow_placed(X, ext_x, Y, ext, gi, forecast_, device);
             ab.stash_cap = gi.stash_cap;

@@ -134,7 +134,8 @@ RankPeaks bond_peaks(const SweepForecastIn& in, int b, bool fwd, int rank) {
     const bool grows = !Y.empty() && !src.empty();
     GrowIn gi;
     std::vector<int> ext_x, ext_y;
-    const std::size_t device = in.cap.device_total > in.cap.device_overhead ? in.cap.device_total - in.cap.device_overhead : 0;
+    const std::size_t device =
+        in.cap.device_total > in.cap.device_overhead ? in.cap.device_total - in.cap.device_overhead : 0;
     if (grows) {
         gi.rank = rank;
         gi.np = np;

@@ -1128,8 +1128,18 @@ std::map<std::array<int, 5>, BlockSparseOp> form_project_all_sys_gpu(
         comp_grow_recipe(X, p, ints, externals, bx, /*sysSide=*/true, recipe, dots);
     }
     gpu_bs_release_matvec_buffers(); // matvec done for this bond → free its pool so the grow reuses the VRAM
-    return form_and_project_facs_gpu(
-        recipe, dots, bx.secs, C, ab_ctx, ab_layout, src_ctx, stash_cap, shd, /*distribute=*/true, {}, ab_sink);
+    return form_and_project_facs_gpu(recipe,
+                                     dots,
+                                     bx.secs,
+                                     C,
+                                     ab_ctx,
+                                     ab_layout,
+                                     src_ctx,
+                                     stash_cap,
+                                     shd,
+                                     /*distribute=*/true,
+                                     {},
+                                     ab_sink);
 }
 std::map<std::array<int, 5>, BlockSparseOp> form_project_all_env_gpu(
     const RenormBlock& X,
@@ -1151,8 +1161,18 @@ std::map<std::array<int, 5>, BlockSparseOp> form_project_all_env_gpu(
         comp_grow_recipe(X, p, ints, externals, bx, /*sysSide=*/false, recipe, dots);
     }
     gpu_bs_release_matvec_buffers(); // matvec done for this bond → free its pool so the grow reuses the VRAM
-    return form_and_project_facs_gpu(
-        recipe, dots, bx.secs, C, ab_ctx, ab_layout, src_ctx, stash_cap, shd, /*distribute=*/true, {}, ab_sink);
+    return form_and_project_facs_gpu(recipe,
+                                     dots,
+                                     bx.secs,
+                                     C,
+                                     ab_ctx,
+                                     ab_layout,
+                                     src_ctx,
+                                     stash_cap,
+                                     shd,
+                                     /*distribute=*/true,
+                                     {},
+                                     ab_sink);
 }
 
 } // namespace compop
