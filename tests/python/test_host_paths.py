@@ -1,4 +1,4 @@
-"""A run on the host stays on the host."""
+"""A run on the host stays on the host, and measure_s2 checks the shape of its overlap matrix."""
 
 from __future__ import annotations
 
@@ -51,6 +51,31 @@ class HostRunKeepsDenseBatchesOnTheHost(unittest.TestCase):
 
     def test_su2(self):
         self.assertEqual(self.energy("su2", 1), self.energy("su2", 0))
+
+
+@requires_engine_cpu
+class MeasureS2OverlapShape(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import _compop
+
+        args = integrals()
+        cls.norb = args[0].shape[0]
+        cls.s = _compop.Dmrg(*args, gpu=False)
+        cls.s.compute(M, SWEEPS)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.s.cleanup()
+
+    def test_identity_is_the_same_basis_value(self):
+        self.assertAlmostEqual(self.s.measure_s2(ab_ovlp=np.eye(self.norb)), self.s.measure_s2(), places=8)
+
+    def test_non_square_raises(self):
+        n = self.norb
+        for shape in ((n, n - 1), (n, n + 1), (n - 1, n)):
+            with self.subTest(shape=shape), self.assertRaises(ValueError):
+                self.s.measure_s2(ab_ovlp=np.zeros(shape))
 
 
 if __name__ == "__main__":

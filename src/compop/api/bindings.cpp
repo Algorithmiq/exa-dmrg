@@ -1158,8 +1158,12 @@ NB_MODULE(_compop, m) {
             "measure_s2",
             [](Session& s, std::optional<Arr2> ab_ovlp, int root) {
                 if (ab_ovlp) {
-                    const int K = static_cast<int>(ab_ovlp->shape(0));
-                    std::vector<double> W(ab_ovlp->data(), ab_ovlp->data() + static_cast<std::size_t>(K) * K);
+                    if (ab_ovlp->shape(0) != ab_ovlp->shape(1))
+                        throw std::invalid_argument("measure_s2: ab_ovlp must be norb x norb, got "
+                                                    + std::to_string(ab_ovlp->shape(0)) + " x "
+                                                    + std::to_string(ab_ovlp->shape(1)));
+                    const std::size_t K = ab_ovlp->shape(0);
+                    std::vector<double> W(ab_ovlp->data(), ab_ovlp->data() + K * K);
                     nb::gil_scoped_release rel;
                     return s.measure_s2_ovlp(W, root);
                 }
