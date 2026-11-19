@@ -3,10 +3,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import sys
 import warnings
-from collections.abc import Sequence
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from types import ModuleType
 from typing import TYPE_CHECKING, Any
@@ -142,6 +143,26 @@ def _is_state_specific(solver: object) -> bool:
     except ImportError:
         return False
     return isinstance(solver, StateSpecificFCISolver)
+
+
+@contextlib.contextmanager
+def _mix_weights_handed(mix: DMRGCI) -> Iterator[None]:
+    """Each several-root `DMRGCI` of a ``state_average_mix_`` holds its slice of the mix weights."""
+    w = np.asarray(mix.weights, dtype=float)
+    handed = []
+    p0 = 0
+    for solver in mix.fcisolvers:
+        n = int(solver.nroots)
+        if isinstance(solver, DMRGCI) and n > 1:
+            part = w[p0 : p0 + n]
+            solver._mix_weights = [float(x) for x in part / part.sum()] if part.sum() > 0 else None
+            handed.append(solver)
+        p0 += n
+    try:
+        yield
+    finally:
+        for solver in handed:
+            solver._mix_weights = None
 
 
 class DMRGCI(lib.StreamObject):
@@ -333,6 +354,7 @@ class DMRGCI(lib.StreamObject):
         self.lindep = 1e-14  # ... onto whichever solver is installed
 
         self._drv = None  # the live session; holds the MPS
+        self._mix_weights = None  # this solver's slice of a state_average_mix_ weights, during its solve
         self._warned_ss = False
         self._order = None  # the session's chain order: site i holds orbital _order[i]
         self._last = {}
@@ -667,9 +689,32 @@ class DMRGCI(lib.StreamObject):
         return self._finish(e, dw, e_conv, norb, (na, nb), float(ecore), tag, log, nroots)
 
     def _weights(self) -> list[float] | None:
-        """``weights`` as the engine takes them: a list of floats, or None for equal ones."""
-        w = getattr(self, "weights", None)
+        """The weights as the engine takes them: a list of floats, or None for equal ones.
+
+        Inside ``state_average_mix_`` the solver's slice of the mix weights, else ``weights``.
+        """
+        w = self._mix_weights if self._mix_weights is not None else getattr(self, "weights", None)
         return None if w is None else [float(x) for x in np.ravel(w)]
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        """A PySCF ``state_average_mix_`` class built on this solver hands each solver its weights.
+
+        The mix calls every solver's own ``kernel``/``approx_kernel`` with its own root count;
+        before it does, each several-root `DMRGCI` among them takes its slice of the mix weights,
+        normalized (equal weights where the slice sums to zero).
+        """
+        super().__init_subclass__(**kwargs)
+        if not any(b.__name__ == "StateAverageMixFCISolver" for b in cls.__mro__):
+            return
+        for name in ("kernel", "approx_kernel"):
+            run = getattr(cls, name)
+
+            def handed(self: DMRGCI, *args: object, _run: Callable[..., object] = run, **kw: object) -> object:
+                with _mix_weights_handed(self):
+                    return _run(self, *args, **kw)
+
+            handed.__doc__ = run.__doc__
+            setattr(cls, name, handed)
 
     def _reorder_setting(self, norb: int, tag: str, log: Logger) -> str | list[int]:
         """What this call asks the engine for: ``'off'``, ``'fiedler'``, ``'fiedler-mi'`` or a permutation.

@@ -7,9 +7,10 @@ which no block of 6 orbitals exceeds: every solve is exact for any root count.
   * The interface without the engine (a stub session): `nroots` and `weights` reach the session, the
     `nroots` keyword overrides the attribute, `kernel()` returns the root energies and one
     `RootToken` per root, a token names its root in the RDM and <S^2> calls and the list of all
-    tokens the state average, `state_average_` hands its weights to the engine, `state_specific_`
-    warns that it runs state-averaged, a copy of the solver keeps the session its original lets go,
-    and a changed root count restarts the retained state with the new one.
+    tokens the state average, `state_average_` hands its weights to the engine, `state_average_mix_`
+    a several-root solver its slice of the mix weights, `state_specific_` warns that it runs
+    state-averaged, a copy of the solver keeps the session its original lets go, and a changed root
+    count restarts the retained state with the new one.
   * CASCI with nroots = 3: every root energy equals the dense FCI one (no spin filter) to 1e-9, its
     1- and 2-RDMs (`make_rdm12s` through its token) PySCF's `make_rdm12s` of the FCI root to 1e-8
     and its <S^2> (`spin_square`) `spin_square0` to 1e-8; the token list gives the weighted sum.
@@ -279,6 +280,25 @@ def test_a_new_root_count_restarts_the_retained_state(stub):
     restart = next(kw for kind, kw in stub if kind == "restart")
     assert restart["nroots"] == 2 and restart["weights"] is None
     assert len(e) == 2 and len(toks) == 2
+
+
+def test_state_average_mix_hands_each_solver_its_weights(stub, mf):
+    from pyscf import mcscf
+
+    mc = mcscf.CASCI(mf, NCAS, NELEC)
+    mc.verbose = 0
+    two = DMRGCI(mf.mol, nroots=2)
+    one = DMRGCI(mf.mol)
+    one.spin = 2
+    for s in (two, one):
+        s.verbose = 0
+    mc = mcscf.state_average_mix_(mc, [two, one], [0.5, 0.3, 0.2])
+    mc.kernel()
+    kws = init_kwargs(stub)
+    assert kws[0]["nroots"] == 2 and np.allclose(kws[0]["weights"], [0.625, 0.375])
+    assert "weights" not in kws[1]
+    assert two._mix_weights is None  # handed for the solve only
+    assert len(mc.e_states) == 3
 
 
 def test_state_specific_warns_that_it_runs_state_averaged(stub, mf):

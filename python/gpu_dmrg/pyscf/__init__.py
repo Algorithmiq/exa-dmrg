@@ -45,6 +45,7 @@ Limitations, all deliberate:
 ``nroots > 1``, ``state_average_``,              up to 10 roots of one sector in one
 ``state_average_mix_``                           state-averaged run; each solver of
                                                  ``state_average_mix_`` runs its own
+                                                 with its slice of the mix weights
 ``state_specific_``                              no state-specific DMRG: PySCF asks
                                                  for state+1 roots, which run
                                                  state-averaged, and keeps root state

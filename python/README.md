@@ -1255,7 +1255,7 @@ Measured on N2/6-31G CAS(4,4) and H4/6-31G CAS(2,2):
 | `mc.dump_chk(...)` | CASSCF only | pyscf's own API: `CASCI` has no `dump_chk`, and `CASSCF.dump_chk` takes a required positional argument |
 | `mcscf.spin_square(mc)` | **no** | use `gpu_dmrg_scf.spin_square(mc)` — see §8 |
 | `nroots > 1`, `state_average_()` | **yes** | up to 10 roots of one sector in one state-averaged DMRG run, the weights of `state_average_` the engine's. CASCI roots match FCI to 1e-9, SA-CASSCF (restricted and `UCASSCF`) pyscf's FCI-based one to 1e-7 |
-| `state_average_mix_()` | **yes** | each solver solves its own sector, with one root or several. Exact: each state matches its own pyscf CASCI to 0.0e+00 |
+| `state_average_mix_()` | **yes** | each solver solves its own sector, with one root or several (with its slice of the mix weights). Exact: each state matches its own pyscf CASCI to 0.0e+00 |
 | `state_specific_()` | runs, not state-specific | pyscf asks for `state + 1` roots, which run state-averaged with equal weights, and keeps root `state`; a warning says so |
 | `fci.addons.fix_spin_()` | **no** | `NotImplementedError`. It injects a `contract_2e` (the one member that must stay absent) and asks for an S² penalty an SZ-only engine cannot apply — silently, both. Rebind the undo: `mc.fcisolver = mc.fcisolver.undo_fix_spin()` |
 | a one-orbital active space (`ncas < 2`) | **no** | `NotImplementedError`: a two-site sweep needs at least one bond. Rejected explicitly because the engine does *not* fail on it — it returns a 1e18 sentinel energy while `has_mps()` still reports True |

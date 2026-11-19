@@ -628,10 +628,10 @@ mc.e_tot, mc.e_states                       # the averaged energy and the root e
 On N₂/6-31G CAS(6,6) the state-averaged CASSCF with two and with three equal weights,
 the state-averaged `UCASSCF` with two and `state_average_mix_` over a two-root solver of
 $2S_z = 0$ and a one-root solver of $2S_z = 2$ match PySCF's own with its FCI solver to $10^{-7}$
-in `e_tot` and `e_states`. `state_average_mix_` calls each solver for its own roots with its own
-`weights`, and the mix weights enter only PySCF's averages. `state_specific_(mc, state)` asks the
-solver for `state + 1` roots and keeps root `state`, so it runs a state-averaged DMRG with equal
-weights and not a state-specific one, and says so in a warning.
+in `e_tot` and `e_states`. `state_average_mix_` calls each solver for its own roots, and a solver
+with several roots solves them with its slice of the mix weights, normalized. `state_specific_(mc,
+state)` asks the solver for `state + 1` roots and keeps root `state`, so it runs a state-averaged
+DMRG with equal weights and not a state-specific one, and says so in a warning.
 
 With `mps_restart` a changed `nroots` or `weights` restarts the retained state with the new ones:
 the isometries and the first $\min(k_{\text{old}}, k_{\text{new}})$ roots carry over, the
@@ -743,7 +743,7 @@ is already there. A test fails if anything here ever shadows a PySCF method.
 | `mc.frozen`, `mc.density_fit()` | restricted only | ~1e-09 vs PySCF's matching *DF* CASSCF — compare against DF, never the conventional result. Unrestricted DF raises upstream (`mcscf/df.py:307` cannot unpack an (α, β) `mo_coeff`) |
 | `mc.get_grad()` | restricted only | built from our `make_rdm12s`; $|\text{grad}| \sim 3\text{e-}06$ at convergence. `UCASSCF` has no `get_grad` upstream |
 | `mc.nuc_grad_method()` | yes | CASCI matched PySCF to 4.9e-10, CASSCF to 2.7e-06 (its orbitals differ at `conv_tol`) |
-| `state_average_mix_()` | yes | one solver per spin sector, each with one root or several. Each state matches its own PySCF CASCI exactly |
+| `state_average_mix_()` | yes | one solver per spin sector, each with one root or several (solved with its slice of the mix weights). Each state matches its own PySCF CASCI exactly |
 | `state_average_()`, `nroots > 1` | yes | one state-averaged DMRG over the roots (@sec-roots). Restricted and unrestricted match PySCF's FCI-based SA-CASSCF to 1e-7 |
 | `state_specific_()` | runs, warns | `state + 1` roots state-averaged with equal weights, root `state` kept. No state-specific DMRG |
 | `mcscf.spin_square(mc)` | **no** | use `gpu_dmrg_scf.spin_square(mc)`, above |
