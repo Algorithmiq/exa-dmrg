@@ -7,7 +7,8 @@ The core engine (`compop`) is a fully **block-sparse, GPU-device-resident** impl
 σ = HΨ matvec and the block renormalization. It uses **complementary operators** to keep the
 operator count at O(K²) and forms the effective Hamiltonian on the fly (batched cuBLAS GEMMs over
 quantum-number sector blocks). An earlier MPO / Block2-style CPU engine lives in [`mpo/`](mpo), built
-only with `-DGPU_DMRG_BUILD_MPO=ON`. `paper.pdf` is the method reference (arXiv:2311.02854).
+only with `-DGPU_DMRG_BUILD_MPO=ON`. The method reference is Xiang et al.,
+[arXiv:2311.02854](https://arxiv.org/abs/2311.02854).
 
 ## Documentation
 
@@ -104,4 +105,3 @@ by CI on every push to `main`; [`docs/api.md`](docs/api.md) is the API reference
 | `examples/` | PySCF-driven example runs |
 | `docs/` | user documentation |
 | `gpu_dmrg.def`, `gpu_dmrg_h100.def` | Singularity/Apptainer container recipes |
-| `paper.pdf` | method reference (arXiv:2311.02854) |
