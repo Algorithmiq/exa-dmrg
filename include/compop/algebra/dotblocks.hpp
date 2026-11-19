@@ -300,6 +300,8 @@ EnvDotOps build_env_dotblocks(const RenormBlock& X,
 // are REFERENCED as projection sources instead of being re-staged+re-uploaded — renormalized operators
 // stay on the GPU across bonds. Bit-identical (the resident copy == the host source).
 // stash_cap: the doubles the A/B stash may take (the grown A/B stay on the device when they fit).
+// ab_sink: takes the A/B the stash does not hold, each operator once the projection has completed
+// it; the returned map keeps its stub.
 // Device-resident S/H completion of the grow (multi-rank): the projected S and H output blocks
 // are accumulated into rank-uniform device regions (slabs of whole keys, laid out from the
 // output basis by Δq), completed with a device allreduce, and only this rank's owned S keys
@@ -324,7 +326,8 @@ std::map<std::array<int, 5>, BlockSparseOp> form_project_all_sys_gpu(
     std::map<std::array<int, 7>, std::size_t>* ab_layout = nullptr,
     const GpuBondCtx* src_ctx = nullptr,
     std::size_t stash_cap = 0,
-    ShDevice* shd = nullptr);
+    ShDevice* shd = nullptr,
+    const AbSink* ab_sink = nullptr);
 std::map<std::array<int, 5>, BlockSparseOp> form_project_all_env_gpu(
     const RenormBlock& X,
     int p,
@@ -335,7 +338,8 @@ std::map<std::array<int, 5>, BlockSparseOp> form_project_all_env_gpu(
     std::map<std::array<int, 7>, std::size_t>* ab_layout = nullptr,
     const GpuBondCtx* src_ctx = nullptr,
     std::size_t stash_cap = 0,
-    ShDevice* shd = nullptr);
+    ShDevice* shd = nullptr,
+    const AbSink* ab_sink = nullptr);
 
 // Host counterpart of form_project_all_sys_gpu / form_project_all_env_gpu (sysSide selects the dot
 // order): the same recipe, formed and projected by the host executor. Returns the projected cre/A/B/S/H

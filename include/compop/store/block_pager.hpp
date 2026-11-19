@@ -49,9 +49,11 @@ public:
     // ---- A/B host-offload (RenormBlock::ab_stub): the per-block A/B DATA file. save_ab writes
     // the spilled full operators (key + shell-capable bsop stream); load_ab replaces the block's
     // A/B stubs with the real operators (hydration). One file per (side, bond); owned-share ops
-    // only under MPI (each rank spills what it grew). The pager keeps the identity of the block a
-    // spill belongs to; reading it into another instance throws.
-    void save_ab(char side, int idx, const std::vector<std::pair<std::array<int, 5>, BlockSparseOp>>& ops) const;
+    // only under MPI (each rank spills what it grew). `append` adds the operators to the file as
+    // one more segment (a grow that streams its A/B); the first save of a block starts the file.
+    // The pager keeps the identity of the block a spill belongs to; reading it into another
+    // instance throws.
+    void save_ab(char side, int idx, const AbOps& ops, bool append = false) const;
     void load_ab(char side, int idx, RenormBlock& b) const;
     // Device hydration (A/B host-offload + GPU): stream the spill file straight into the
     // run's A/B device region -- the host store KEEPS its stubs. Each full operator is
@@ -89,15 +91,15 @@ private:
 // Scratch root for out-of-core paging: COMPOP_SCRATCH, else TMPDIR, else ".".
 std::string ooc_scratch_root();
 
-// Background writer for the A/B spill (one job per grow: the block's full A/B operators, MOVED
-// out of the grow — the host keeps only stubs). Bounded to ONE job in flight: submit() blocks
-// until the previous job is on disk, so the transient host copy never stacks across bonds.
+// Background writer for the A/B spill (one job per grow, or one per streamed part: the block's full
+// A/B operators, moved out of the grow — the host keeps only stubs). Bounded to one job in flight:
+// submit() blocks until the previous job is on disk, so the transient host copy never stacks.
 // wait(side, idx) must precede any load_ab of that entry (hydration of a still-pending spill).
 class AbWriter {
 public:
     explicit AbWriter(const BlockPager& pager);
     ~AbWriter(); // drains the in-flight job
-    void submit(char side, int idx, std::vector<std::pair<std::array<int, 5>, BlockSparseOp>>&& ops);
+    void submit(char side, int idx, AbOps&& ops, bool append = false); // append: see BlockPager::save_ab
     void wait(char side, int idx); // no-op unless (side, idx) is the in-flight job
     void drain();                  // wait for any in-flight job
 

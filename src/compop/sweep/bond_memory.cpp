@@ -203,10 +203,18 @@ void forecast_grow(const BlockShape& X,
         if (dl > had)
             f.raise(MemTag::Staging, MemPhase::Grow, f.phase_bytes(MemPhase::Grow, MemKind::Pinned) + dl - had);
     }
-    const std::size_t grown = (y.total() - (stashed ? y.A + y.B : 0)) * kD;
+    const bool streamed = !stashed && in.ab_streamed;
+    const std::size_t grown = (y.total() - (stashed || streamed ? y.A + y.B : 0)) * kD;
     const std::size_t parked = f.named_bytes(MemPhase::Grow, MemSpace::Host, "parked stash");
     f.add_named(MemSpace::Host, "grown block", grown > parked ? grown - parked : 0, MemPhase::Grow, MemPhase::Grow);
     f.add_named(MemSpace::Host, "grown block", grown, MemPhase::Predict, MemPhase::Predict);
+    // streamed: the operators of a chunk on their way to the pager, and the part in flight
+    if (streamed)
+        f.add_named(MemSpace::Host,
+                    "streamed A/B",
+                    std::min(y.A + y.B, 2 * estimate_grow_res_doubles(X, Y, in.grow_res)) * kD,
+                    MemPhase::Grow,
+                    MemPhase::Grow);
     // The grow's context: the source block's operands the stash does not hold and the isometry.
     const BlockDoubles x = estimate_block_doubles(X, ext_x, in.rank, in.np);
     std::size_t ident = 0; // the block's identity and parity per sector

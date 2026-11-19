@@ -70,6 +70,7 @@ struct GrowIn {
     long comps_slab = 0;         // the S/H slab budget (doubles)
     std::size_t scratch_hwm = 0; // the largest region scratch slot so far (bytes)
     std::size_t psi = 0;         // the bond's two-site state (doubles)
+    bool ab_streamed = false;    // the A/B the stash does not hold go to the pager as they complete
 };
 void forecast_grow(const BlockShape& X,
                    const std::vector<int>& ext_x,

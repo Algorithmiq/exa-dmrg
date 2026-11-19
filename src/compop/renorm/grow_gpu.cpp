@@ -79,7 +79,8 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
     std::size_t stash_cap = 0,
     ShDevice* shd = nullptr,
     bool distribute = true,
-    const std::function<void()>& on_sources_planned = {}) {
+    const std::function<void()>& on_sources_planned = {},
+    const AbSink* ab_sink = nullptr) {
     auto parity = [&](int sec) { return (secs[sec].q.n & 1) ? -1.0 : 1.0; };
     // Group the recipe by (family, output operator key). The family tag keeps e.g. S {i,s,0,0} distinct
     // from A {i,0,0,0} in the UNIFIED call. keyList is SORTED so a chunk is a contiguous range of operators
@@ -829,6 +830,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
     }
 
     std::map<std::array<int, 3>, int> accmap; // (keyidx, bra, ket) → block index in result[key]
+    int ab_next = 0;                          // the first operator key not yet handed to ab_sink
     int lo = 0;
     while (lo < nplan) {
         int hi = lo;
@@ -1001,6 +1003,26 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
                 }
             }
         }
+        if (ab_sink && !ab_stashed) {
+            // The A/B operators whose last sub-plan ran go to the sink; the map keeps their stubs.
+            const int next_key = hi < nplan ? plans[hi].keyidx : nop;
+            AbOps done;
+            for (; ab_next < next_key; ++ab_next) {
+                const std::array<int, 5>& k = keyList[ab_next];
+                if (k[0] != recipe_code(Fam::A) && k[0] != recipe_code(Fam::B))
+                    continue;
+                BlockSparseOp& op = result[k];
+                if (op.nblocks() == 0)
+                    continue;
+                BlockSparseOp full = std::move(op);
+                op = bs_stub_of(full, StubWhy::Offloaded);
+                done.emplace_back(k, std::move(full));
+            }
+            if (!done.empty()) {
+                CProfScope _s("grow/ab_stream");
+                (*ab_sink)(std::move(done));
+            }
+        }
         if (sh_dev) {
             // Slabs whose last key lies before the next chunk's first key are complete here.
             int next_q = static_cast<int>(shk.size());
@@ -1096,7 +1118,8 @@ std::map<std::array<int, 5>, BlockSparseOp> form_project_all_sys_gpu(
     std::map<std::array<int, 7>, std::size_t>* ab_layout,
     const GpuBondCtx* src_ctx,
     std::size_t stash_cap,
-    ShDevice* shd) {
+    ShDevice* shd,
+    const AbSink* ab_sink) {
     const BSBlock bx = bs_block(X);
     std::vector<SContrib> recipe;
     std::vector<DenseMatrix> dots; // shared across families (each comp_*_recipe dedups dots into it)
@@ -1105,7 +1128,8 @@ std::map<std::array<int, 5>, BlockSparseOp> form_project_all_sys_gpu(
         comp_grow_recipe(X, p, ints, externals, bx, /*sysSide=*/true, recipe, dots);
     }
     gpu_bs_release_matvec_buffers(); // matvec done for this bond → free its pool so the grow reuses the VRAM
-    return form_and_project_facs_gpu(recipe, dots, bx.secs, C, ab_ctx, ab_layout, src_ctx, stash_cap, shd);
+    return form_and_project_facs_gpu(
+        recipe, dots, bx.secs, C, ab_ctx, ab_layout, src_ctx, stash_cap, shd, /*distribute=*/true, {}, ab_sink);
 }
 std::map<std::array<int, 5>, BlockSparseOp> form_project_all_env_gpu(
     const RenormBlock& X,
@@ -1117,7 +1141,8 @@ std::map<std::array<int, 5>, BlockSparseOp> form_project_all_env_gpu(
     std::map<std::array<int, 7>, std::size_t>* ab_layout,
     const GpuBondCtx* src_ctx,
     std::size_t stash_cap,
-    ShDevice* shd) {
+    ShDevice* shd,
+    const AbSink* ab_sink) {
     const BSBlock bx = bs_block(X);
     std::vector<SContrib> recipe;
     std::vector<DenseMatrix> dots;
@@ -1126,7 +1151,8 @@ std::map<std::array<int, 5>, BlockSparseOp> form_project_all_env_gpu(
         comp_grow_recipe(X, p, ints, externals, bx, /*sysSide=*/false, recipe, dots);
     }
     gpu_bs_release_matvec_buffers(); // matvec done for this bond → free its pool so the grow reuses the VRAM
-    return form_and_project_facs_gpu(recipe, dots, bx.secs, C, ab_ctx, ab_layout, src_ctx, stash_cap, shd);
+    return form_and_project_facs_gpu(
+        recipe, dots, bx.secs, C, ab_ctx, ab_layout, src_ctx, stash_cap, shd, /*distribute=*/true, {}, ab_sink);
 }
 
 } // namespace compop

@@ -130,6 +130,7 @@ RankPeaks bond_peaks(const SweepForecastIn& in, int b, bool fwd, int rank) {
     // the grow of this half's block
     const std::size_t gi_y = fwd ? static_cast<std::size_t>(b) : static_cast<std::size_t>(b) + 1;
     const BlockShape& Y = fwd ? in.L[gi_y] : in.R[gi_y];
+    const MemForecast before_grow = f;
     const bool grows = !Y.empty() && !src.empty();
     GrowIn gi;
     std::vector<int> ext_x, ext_y;
@@ -164,6 +165,19 @@ RankPeaks bond_peaks(const SweepForecastIn& in, int b, bool fwd, int rank) {
         }
     }
     forecast_host(in.host_base, blocks, psi, f, k);
+    // out of core the A/B the stash does not hold go to the pager when the grow's host memory would
+    // pass the room
+    const std::size_t room_host = plan_host_room(in.cap);
+    const auto grow_host = [&] {
+        return f.phase_space_bytes(MemPhase::Grow, MemSpace::Host) + f.phase_bytes(MemPhase::Grow, MemKind::Pinned);
+    };
+    if (grows && in.ooc && in.ab_offload && room_host > 0 && grow_host() > room_host
+        && estimate_stash_doubles(Y, rank, np) > gi.stash_cap) {
+        f = before_grow;
+        gi.ab_streamed = true;
+        forecast_grow(src, ext_x, Y, ext_y, gi, f);
+        forecast_host(in.host_base, blocks, psi, f, k);
+    }
     // the modes, each adding its change to the previous ones
     const std::size_t grown = f.named_bytes(MemPhase::Grow, MemSpace::Host, "grown block");
     const std::size_t window = static_cast<std::size_t>(plan_window_budget(knobs)) * kD;

@@ -102,8 +102,8 @@ constexpr std::size_t kPagerBuf = std::size_t(32) << 20;
 
 class PagerFile : public std::streambuf {
 public:
-    PagerFile(const std::string& p, bool out) : out_(out), buf_(new char[kPagerBuf]) {
-        fd_ = out ? ::open(p.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644)
+    PagerFile(const std::string& p, bool out, bool append = false) : out_(out), buf_(new char[kPagerBuf]) {
+        fd_ = out ? ::open(p.c_str(), O_WRONLY | O_CREAT | (append ? O_APPEND : O_TRUNC) | O_CLOEXEC, 0644)
                   : ::open(p.c_str(), O_RDONLY | O_CLOEXEC);
         if (out_)
             setp(buf_.get(), buf_.get() + kPagerBuf);
@@ -311,11 +311,9 @@ T rd_raw(std::istream& is) {
 }
 } // namespace
 
-void BlockPager::save_ab(char side,
-                         int idx,
-                         const std::vector<std::pair<std::array<int, 5>, BlockSparseOp>>& ops) const {
+void BlockPager::save_ab(char side, int idx, const AbOps& ops, bool append) const {
     const std::string p = path(ab_tag(side), idx);
-    PagerFile fb(p, /*out=*/true);
+    PagerFile fb(p, /*out=*/true, append);
     if (!fb.is_open())
         throw std::runtime_error("BlockPager: cannot write " + p);
     std::ostream os(&fb);
@@ -353,20 +351,24 @@ void BlockPager::load_ab(char side, int idx, RenormBlock& b) const {
         throw std::runtime_error("BlockPager: missing A/B spill " + p);
     std::istream is(&fb);
     check_ab_owner(side, idx, b);
-    const auto n = rd_raw<std::int64_t>(is);
-    for (std::int64_t i = 0; i < n; ++i) {
-        const int fam = static_cast<int>(rd_raw<std::int32_t>(is));
-        std::array<int, 4> k;
-        for (int e = 0; e < 4; ++e)
-            k[static_cast<std::size_t>(e)] = static_cast<int>(rd_raw<std::int32_t>(is));
-        BlockSparseOp op = read_bsop(is);
-        auto& store = fam == recipe_code(Fam::A) ? b.A : b.B;
-        const auto it = store.m.find(k);
-        if (it == store.m.end())
-            throw std::runtime_error("BlockPager: A/B spill key not in the block");
-        op.id.set(it->second.id.get()); // the stub's operator
-        it->second = std::move(op);     // replace the stub with the real operator
+    while (is.peek() != std::istream::traits_type::eof()) { // one segment per save
+        const auto n = rd_raw<std::int64_t>(is);
+        for (std::int64_t i = 0; i < n; ++i) {
+            const int fam = static_cast<int>(rd_raw<std::int32_t>(is));
+            std::array<int, 4> k;
+            for (int e = 0; e < 4; ++e)
+                k[static_cast<std::size_t>(e)] = static_cast<int>(rd_raw<std::int32_t>(is));
+            BlockSparseOp op = read_bsop(is);
+            auto& store = fam == recipe_code(Fam::A) ? b.A : b.B;
+            const auto it = store.m.find(k);
+            if (it == store.m.end())
+                throw std::runtime_error("BlockPager: A/B spill key not in the block");
+            op.id.set(it->second.id.get()); // the stub's operator
+            it->second = std::move(op);     // replace the stub with the real operator
+        }
     }
+    if (!is)
+        throw std::runtime_error("BlockPager: short read " + p);
     b.ab_stub = false;
 }
 
@@ -398,46 +400,48 @@ std::size_t BlockPager::load_ab_device(char side,
         sdev = cursor;
     };
     check_ab_owner(side, idx, b);
-    const auto n = rd_raw<std::int64_t>(is);
-    for (std::int64_t i = 0; i < n; ++i) {
-        const int fam = static_cast<int>(rd_raw<std::int32_t>(is));
-        std::array<int, 4> k;
-        for (int e = 0; e < 4; ++e)
-            k[static_cast<std::size_t>(e)] = static_cast<int>(rd_raw<std::int32_t>(is));
-        const auto& store = fam == recipe_code(Fam::A) ? b.A : b.B;
-        const auto it = store.m.find(k);
-        if (it == store.m.end())
-            throw std::runtime_error("BlockPager: A/B spill key not in the block");
-        const BlockSparseOp& stub = it->second;
-        const OpId op_id = make_op_id(b.id, recipe_fam(fam), kViewPlain, k[0], k[1], k[2], k[3]);
-        const std::int64_t nb = stream_bsop_values(is, [&](std::int64_t x, int rows, int cols, std::istream& in) {
-            if (x >= stub.nblocks() || rows != stub.brows(static_cast<int>(x))
-                || cols != stub.bcols(static_cast<int>(x)))
-                throw std::runtime_error("BlockPager: A/B spill block shape differs from the stub");
-            const std::size_t nel = static_cast<std::size_t>(rows) * static_cast<std::size_t>(cols);
-            if (nel == 0)
-                return; // an empty payload has no stable pointer to register
-            if (nel > cap) {
-                flush();
-                std::unique_ptr<double[]> tmp(new double[nel]);
-                in.read(reinterpret_cast<char*>(tmp.get()), static_cast<std::streamsize>(nel * sizeof(double)));
-                CProfScope _u("ooc/ab-upload");
-                gpu_region_upload(dev + cursor, tmp.get(), nel);
-                sdev = cursor + nel;
-            }
-            else {
-                if (sfill + nel > cap)
+    while (is.peek() != std::istream::traits_type::eof()) { // one segment per save
+        const auto n = rd_raw<std::int64_t>(is);
+        for (std::int64_t i = 0; i < n; ++i) {
+            const int fam = static_cast<int>(rd_raw<std::int32_t>(is));
+            std::array<int, 4> k;
+            for (int e = 0; e < 4; ++e)
+                k[static_cast<std::size_t>(e)] = static_cast<int>(rd_raw<std::int32_t>(is));
+            const auto& store = fam == recipe_code(Fam::A) ? b.A : b.B;
+            const auto it = store.m.find(k);
+            if (it == store.m.end())
+                throw std::runtime_error("BlockPager: A/B spill key not in the block");
+            const BlockSparseOp& stub = it->second;
+            const OpId op_id = make_op_id(b.id, recipe_fam(fam), kViewPlain, k[0], k[1], k[2], k[3]);
+            const std::int64_t nb = stream_bsop_values(is, [&](std::int64_t x, int rows, int cols, std::istream& in) {
+                if (x >= stub.nblocks() || rows != stub.brows(static_cast<int>(x))
+                    || cols != stub.bcols(static_cast<int>(x)))
+                    throw std::runtime_error("BlockPager: A/B spill block shape differs from the stub");
+                const std::size_t nel = static_cast<std::size_t>(rows) * static_cast<std::size_t>(cols);
+                if (nel == 0)
+                    return; // an empty payload has no stable pointer to register
+                if (nel > cap) {
                     flush();
-                in.read(reinterpret_cast<char*>(stage + sfill), static_cast<std::streamsize>(nel * sizeof(double)));
-                sfill += nel;
-            }
-            reg.register_resident(
-                make_operand_id(op_id, stub.bra[static_cast<std::size_t>(x)], stub.ket[static_cast<std::size_t>(x)]),
-                cursor);
-            cursor += nel;
-        });
-        if (nb != stub.nblocks())
-            throw std::runtime_error("BlockPager: A/B spill block count differs from the stub");
+                    std::unique_ptr<double[]> tmp(new double[nel]);
+                    in.read(reinterpret_cast<char*>(tmp.get()), static_cast<std::streamsize>(nel * sizeof(double)));
+                    CProfScope _u("ooc/ab-upload");
+                    gpu_region_upload(dev + cursor, tmp.get(), nel);
+                    sdev = cursor + nel;
+                }
+                else {
+                    if (sfill + nel > cap)
+                        flush();
+                    in.read(reinterpret_cast<char*>(stage + sfill), static_cast<std::streamsize>(nel * sizeof(double)));
+                    sfill += nel;
+                }
+                reg.register_resident(
+                    make_operand_id(op_id, stub.bra[static_cast<std::size_t>(x)], stub.ket[static_cast<std::size_t>(x)]),
+                    cursor);
+                cursor += nel;
+            });
+            if (nb != stub.nblocks())
+                throw std::runtime_error("BlockPager: A/B spill block count differs from the stub");
+        }
     }
     if (!is)
         throw std::runtime_error("BlockPager: short read " + p);
@@ -471,7 +475,8 @@ struct AbWriter::Impl {
     bool busy = false; // exactly one job in flight (submit backpressure)
     char side = 0;
     int idx = -1;
-    std::vector<std::pair<std::array<int, 5>, BlockSparseOp>> job;
+    bool append = false;
+    AbOps job;
     std::exception_ptr error; // the first failed write; rethrown to the next submit/wait/drain
 
     explicit Impl(const BlockPager& p) : pager(p) {
@@ -485,10 +490,11 @@ struct AbWriter::Impl {
                     job.clear();
                     const char sd = side;
                     const int ix = idx;
+                    const bool app = append;
                     lk.unlock();
                     std::exception_ptr failed;
                     try {
-                        pager.save_ab(sd, ix, ops); // the write; ops free on scope exit
+                        pager.save_ab(sd, ix, ops, app); // the write; ops free on scope exit
                     }
                     catch (...) {
                         failed = std::current_exception();
@@ -520,13 +526,14 @@ AbWriter::~AbWriter() {
     delete impl_;
 }
 
-void AbWriter::submit(char side, int idx, std::vector<std::pair<std::array<int, 5>, BlockSparseOp>>&& ops) {
+void AbWriter::submit(char side, int idx, AbOps&& ops, bool append) {
     std::unique_lock<std::mutex> lk(impl_->mu);
     impl_->cv.wait(lk, [this] { return !impl_->busy; }); // backpressure: one job in flight
     if (impl_->error)
         std::rethrow_exception(impl_->error);
     impl_->side = side;
     impl_->idx = idx;
+    impl_->append = append;
     impl_->job = std::move(ops);
     impl_->busy = true;
     impl_->cv.notify_all();

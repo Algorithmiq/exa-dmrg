@@ -411,7 +411,9 @@ struct Config;
 // the working copy. The stubs keep the operators' ids, under which the stash registers them, so the
 // resident chain keeps working; Y.ab_stub is set.
 // ab (optional): where the grown A/B go. stash_cap bounds the device stash (doubles; the default
-// applies plan_stash_budget).
+// applies plan_stash_budget). A sink takes the A/B the stash does not hold, operator by operator as
+// the projection completes them, and the block keeps stubs (Y.ab_stub): the host never holds them
+// whole.
 // Distributed-store window management (multi-rank GPU engine): the truncating grow keeps full
 // cre/des/S values only on their owner (compop_s_term_owner) — compop_hydrate_cd transiently restores
 // the foreign cre/des VALUES for a consumer that needs them (the grow's new-site cross terms, the
@@ -459,9 +461,12 @@ BlockSparseOp compop_ctx_fetch_host(const BlockSparseOp& stub, const GpuBondCtx&
 
 // A grow's A/B operators keyed {family, k0..3}, as the A/B offload writes them to the pager.
 using AbOps = std::vector<std::pair<std::array<int, 5>, BlockSparseOp>>;
+// Takes A/B operators the projection has completed.
+using AbSink = std::function<void(AbOps&&)>;
 constexpr std::size_t kStashByBudget = static_cast<std::size_t>(-1);
 struct GrowAb {
     std::size_t stash_cap = kStashByBudget; // doubles the device stash may take
+    const AbSink* sink = nullptr;           // the A/B the stash does not hold, streamed
 };
 
 RenormBlock grow_renorm_bs_gpu(const RenormBlock& X,

@@ -1436,7 +1436,7 @@ void register_ops_resident(const RenormBlock& Y,
 // Gated on the stash: an op is stubbed only when the device stash holds it (its blocks are in
 // `layout` — all-or-nothing per grow, see the stash cap) — every consumer of a stub (the matvec
 // plan, the P/Q forming, the next grow's projection) reads the resident device copy, never host
-// bytes. A grow whose stash did not fit keeps full host A/B.
+// bytes. A grow whose stash did not fit keeps its A/B, on the host or streamed to the caller's sink.
 void spill_ab(RenormBlock& Y, AbOps& spill, const std::map<std::array<int, 7>, std::size_t>& layout) {
     if (layout.empty())
         return; // stash skipped → the A/B stay where the projection left them
@@ -1524,6 +1524,16 @@ RenormBlock grow_renorm_gpu(const RenormBlock& X,
         bi.dop_slot = gpu_bs_dop_slot_doubles();
         stash_cap = plan_stash_budget(bi, PlannerKnobs::of(compop_cfg()));
     }
+    // The streamed A/B carry the grown block's identities.
+    bool streamed = false;
+    const AbSink sink = [&](AbOps&& ops) {
+        for (auto& kv : ops) {
+            const std::array<int, 5>& k = kv.first;
+            kv.second.id.set(make_op_id(Y.id, recipe_fam(k[0]), kViewPlain, k[1], k[2], k[3], k[4]));
+        }
+        streamed = true;
+        (*ab.sink)(std::move(ops));
+    };
     {
         CProfScope _t("grow/gpu_proj");
         R = sysSide ? form_project_all_sys_gpu(X,
@@ -1535,7 +1545,8 @@ RenormBlock grow_renorm_gpu(const RenormBlock& X,
                                                &ab_layout,
                                                in_ctx,
                                                stash_cap,
-                                               sh_dev ? &shd : nullptr)
+                                               sh_dev ? &shd : nullptr,
+                                               ab.sink ? &sink : nullptr)
                     : form_project_all_env_gpu(X,
                                                p,
                                                ints,
@@ -1545,13 +1556,16 @@ RenormBlock grow_renorm_gpu(const RenormBlock& X,
                                                &ab_layout,
                                                in_ctx,
                                                stash_cap,
-                                               sh_dev ? &shd : nullptr);
+                                               sh_dev ? &shd : nullptr,
+                                               ab.sink ? &sink : nullptr);
     }
     // X's host data is fully consumed by the projection (everything below reads R / Y / abctx);
     // let the caller free the old block NOW instead of holding it next to the fully-built Y.
     if (on_sources_done)
         on_sources_done();
     take_projected(Y, R, externals, &shd);
+    if (streamed)
+        Y.ab_stub = true;
     seal_ids(Y); // the spill's stubs and the stash registration carry the identities
     // Renormalize the stored complementary compop P,Q (Eq. 19). P,Q are LINEAR in A,B (Eqs. 22-23),
     // so renormalizing them (Eqs. 15-18) equals forming them from the already-renormalized A,B —

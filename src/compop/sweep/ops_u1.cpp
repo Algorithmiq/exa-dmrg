@@ -873,6 +873,7 @@ void U1Ops::grow(int b, bool sys, const BlockC& C) {
         }
         GpuBondCtx* out = &g1slot_[g1fill_];
         GrowAb ab; // the budget's stash cap unless the forecast places the A/B
+        bool stream = false;
         if (!frozen_ && !C.empty()) { // the grow's sets, before it allocates them
             BlockShape X, Y;
             X.side = Y.side = sys ? 'L' : 'R';
@@ -901,14 +902,27 @@ void U1Ops::grow(int b, bool sys, const BlockC& C) {
             gi.scratch_hwm = gpu_region_scratch_hwm_bytes();
             const std::vector<int> ext_x = sys ? complement_orbs(K_, 0, src) : complement_orbs(K_, src, K_ - 1);
             // The grown A/B stay on the device only where the grow fits with them; the others come
-            // back to the host.
+            // back to the host, or out of core go to the pager as the projection completes them
+            // when the grow's host memory would pass the room.
             const Capacity& cap = ctx_.mem.capacity();
             const std::size_t device = cap.device_total > cap.device_overhead ? cap.device_total - cap.device_overhead : 0;
+            const MemForecast before = forecast_;
             gi.stash_cap = forecast_grow_placed(X, ext_x, Y, ext, gi, forecast_, device);
             ab.stash_cap = gi.stash_cap;
             const std::size_t room = plan_host_room(cap);
-            const std::size_t host = forecast_.phase_space_bytes(MemPhase::Grow, MemSpace::Host)
-                                     + forecast_.phase_bytes(MemPhase::Grow, MemKind::Pinned);
+            const auto grow_host = [&] {
+                return forecast_.phase_space_bytes(MemPhase::Grow, MemSpace::Host)
+                       + forecast_.phase_bytes(MemPhase::Grow, MemKind::Pinned);
+            };
+            std::size_t host = grow_host();
+            if (store_.ab_off() && forecast_.host_complete() && room > 0 && host > room
+                && estimate_stash_doubles(Y, gi.rank, gi.np) > gi.stash_cap) {
+                forecast_ = before;
+                gi.ab_streamed = true;
+                forecast_grow(X, ext_x, Y, ext, gi, forecast_);
+                stream = true;
+                host = grow_host();
+            }
             // a grow whose host memory passes the room runs regardless and says so
             if (forecast_.host_complete() && room > 0 && host > room)
                 std::fprintf(stderr,
@@ -924,6 +938,13 @@ void U1Ops::grow(int b, bool sys, const BlockC& C) {
         // block next to the fully built new one. Release the consumed in-slot at the same point so
         // no stale host-ptr keys can false-hit blocks the grow allocates at reused addresses.
         AbOps spill;
+        bool first_part = true;
+        const AbSink to_pager = [&](AbOps&& part) {
+            store_.abw->submit(sys ? 'L' : 'R', site, std::move(part), /*append=*/!first_part);
+            first_part = false;
+        };
+        if (stream)
+            ab.sink = &to_pager;
         // Distributed cre/des: the grow's new-site cross terms read foreign values. A solving bond's
         // device region covers the grow; a frozen (measurement) bond never solves, so the window is
         // opened here (or was, by this bond's measurement visit): without it the re-grown blocks'
