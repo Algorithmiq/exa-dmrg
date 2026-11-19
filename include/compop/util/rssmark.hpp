@@ -38,8 +38,9 @@ void rss_phase_clear(); // run entry: drop stale entries left by an exception un
 // caller having to thread a label through.
 const char* rss_phase_top();
 // Fatal-signal report: on SIGSEGV/SIGBUS print the tag, the innermost phase, the faulting address
-// and the call stack, then let the default action run (the process still dies with the signal,
-// so the launcher sees it). Without it a launcher shows only which task died, not where.
+// and the call stack once per process, then let the default action run (the process still dies
+// with the signal, so the launcher sees it). Without it a launcher shows only which task died, not
+// where. Installing it again keeps the handler it hands on to.
 void rss_install_crash_handler(const std::string& tag);
 struct RssPhase {
     explicit RssPhase(const char* n) { rss_phase_push(n); }

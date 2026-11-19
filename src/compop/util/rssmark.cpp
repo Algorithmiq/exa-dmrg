@@ -297,7 +297,15 @@ void rss_phase_clear() {
 namespace {
 char g_crash_tag[64] = "";
 struct sigaction g_prev_segv, g_prev_bus;
+std::atomic<int> g_crash_entered{0};
 void crash_report(int sig, siginfo_t *si, void *uc_) {
+    // One report per process: a fault while reporting, or in a handler this one hands on to, takes
+    // the default action at once.
+    if (g_crash_entered.exchange(1) != 0) {
+        signal(sig, SIG_DFL);
+        raise(sig);
+        return;
+    }
     // Only async-signal-safe calls. The faulting instruction comes from the signal context and is
     // resolved with dladdr — that names the module and symbol even when the stack cannot be walked
     // (a foreign frame, a helper thread, a smashed stack). The phase stack is thread-local, so a
@@ -352,7 +360,7 @@ void crash_report(int sig, siginfo_t *si, void *uc_) {
         (void)!write(2, "[crash] (no frames: the unwinder could not walk this stack)\n", 61);
     // Hand on to whatever was installed before (the interpreter's fault handler, or the default).
     const struct sigaction &prev = sig == SIGBUS ? g_prev_bus : g_prev_segv;
-    if ((prev.sa_flags & SA_SIGINFO) && prev.sa_sigaction) {
+    if ((prev.sa_flags & SA_SIGINFO) && prev.sa_sigaction && prev.sa_sigaction != crash_report) {
         sigaction(sig, &prev, nullptr);
         prev.sa_sigaction(sig, si, uc_);
     }
@@ -372,8 +380,16 @@ void rss_install_crash_handler(const std::string &tag) {
     sa.sa_sigaction = crash_report;
     sa.sa_flags = SA_SIGINFO | SA_RESETHAND;
     sigemptyset(&sa.sa_mask);
-    sigaction(SIGSEGV, &sa, &g_prev_segv);
-    sigaction(SIGBUS, &sa, &g_prev_bus);
+    // A later run installs it again: the handler found then is this one, and the one it hands on
+    // to stays the one found first.
+    for (const int sig : {SIGSEGV, SIGBUS}) {
+        struct sigaction cur;
+        sigaction(sig, nullptr, &cur);
+        if ((cur.sa_flags & SA_SIGINFO) && cur.sa_sigaction == crash_report)
+            sigaction(sig, &sa, nullptr);
+        else
+            sigaction(sig, &sa, sig == SIGBUS ? &g_prev_bus : &g_prev_segv);
+    }
 }
 
 const char *rss_phase_top() {
