@@ -102,6 +102,22 @@ void primitives() {
     CHECK(!throws([&] { check_order(f, n); }, ""));
     CHECK(cost(m, f) < cost(m, id));
     CHECK(fiedler_order(std::vector<double>(1, 0.0), 1) == std::vector<int>{0});
+    // The sign: a weighted path runs along the input order, and so does its reversal.
+    std::vector<double> path(n * n, 0.0), rpath(n * n, 0.0);
+    for (int p = 0; p + 1 < n; ++p) {
+        const double w = 1.0 + 0.1 * p;
+        path[static_cast<std::size_t>(p) * n + p + 1] = path[static_cast<std::size_t>(p + 1) * n + p] = w;
+        const int r = n - 1 - p;
+        rpath[static_cast<std::size_t>(r) * n + r - 1] = rpath[static_cast<std::size_t>(r - 1) * n + r] = w;
+    }
+    CHECK(fiedler_order(path, n) == id);
+    CHECK(fiedler_order(rpath, n) == id);
+    std::vector<double> back{0.3, 0.1, -0.1, -0.3};
+    canonical_fiedler_sign(back);
+    CHECK((back == std::vector<double>{-0.3, -0.1, 0.1, 0.3}));
+    std::vector<double> mirror{-0.5, 0.5, 0.5, -0.5}; // Σ (i − c)·f_i = 0: the first largest becomes positive
+    canonical_fiedler_sign(mirror);
+    CHECK((mirror == std::vector<double>{0.5, -0.5, -0.5, 0.5}));
     CHECK(throws([] { check_order({0, 0, 1}, 3); }, "not a permutation"));
     CHECK(throws([] { check_order({0, 1}, 3); }, "not a permutation"));
     CHECK(throws([] { check_order({0, 1, 3}, 3); }, "not a permutation"));

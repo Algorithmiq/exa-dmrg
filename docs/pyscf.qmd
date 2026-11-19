@@ -176,7 +176,8 @@ into it and returns every result in your orbital order; `DMRGCI` only forwards t
 | a permutation | — | site $k$ holds orbital `order[k]`; how a kept order is reused |
 
 Both take the [Fiedler order](https://doi.org/10.1063/1.4939000) — the second eigenvector of the
-interaction graph's Laplacian — and both work on the unrestricted path, where the surrogate uses
+interaction graph's Laplacian, its sign fixed so the chain runs along the input order and every
+LAPACK build takes the same order — and both work on the unrestricted path, where the surrogate uses
 Block2's reduction ($h_\alpha + h_\beta$, $g_{\alpha\alpha} + 2g_{\alpha\beta} + g_{\beta\beta}$).
 `sym='su2'` takes `'fiedler'` and a permutation; `'fiedler-mi'` needs the two-orbital mutual
 information, which the spin-adapted mode does not have yet. `_compop.fiedler_order` and

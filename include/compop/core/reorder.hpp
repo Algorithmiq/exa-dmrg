@@ -38,10 +38,20 @@ int reorder_probe_bond(const ReorderOptions& r, int max_bond);
 // h_a + h_b and g_aa + 2·g_ab + g_bb first. The 1e-7 term separates pairs whose exchange vanishes.
 std::vector<double> exchange_interaction_matrix(const FCIDUMP& fd);
 
+// Relative tolerance of the sign choice in canonical_fiedler_sign.
+inline constexpr double kFiedlerSignTol = 1e-10;
+
+// Fixes the sign of a Fiedler vector f so the chain runs along the input order: f is negated when
+// s = Σ_i (i − (n−1)/2)·f_i < 0. When |s| ≤ kFiedlerSignTol·Σ_i |i − (n−1)/2|·|f_i|, the
+// largest-magnitude component is made positive instead (the lowest index among those within
+// kFiedlerSignTol of the largest).
+void canonical_fiedler_sign(std::vector<double>& f);
+
 // The indices 0..n-1 sorted by the Fiedler vector, the eigenvector of the second-smallest
-// eigenvalue of the Laplacian L = diag(Σ_q I_pq) − I of the n×n interaction matrix I (row-major).
-// Computed as numpy.argsort(numpy.linalg.eigh(L)[1][:, 1]) is: the same row sums, LAPACK dsyevd
-// on the lower triangle, ascending; equal components keep the lower index first.
+// eigenvalue of the Laplacian L = diag(Σ_q I_pq) − I of the n×n interaction matrix I (row-major),
+// with its sign fixed by canonical_fiedler_sign. Computed as numpy.argsort of
+// numpy.linalg.eigh(L)[1][:, 1] with that sign is: the same row sums, LAPACK dsyevd on the lower
+// triangle, ascending; equal components keep the lower index first.
 std::vector<int> fiedler_order(const std::vector<double>& interaction, int n);
 
 // Throws std::invalid_argument unless `order` is a permutation of 0..n-1.

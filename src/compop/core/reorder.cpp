@@ -98,6 +98,30 @@ double pairwise_sum(const double* a, std::size_t n) {
 }
 } // namespace
 
+void canonical_fiedler_sign(std::vector<double>& f) {
+    const std::size_t n = f.size();
+    const double c = 0.5 * static_cast<double>(n > 0 ? n - 1 : 0);
+    double s = 0.0, scale = 0.0;
+    for (std::size_t i = 0; i < n; ++i) {
+        s += (static_cast<double>(i) - c) * f[i];
+        scale += std::fabs(static_cast<double>(i) - c) * std::fabs(f[i]);
+    }
+    bool flip = s < 0.0;
+    if (std::fabs(s) <= kFiedlerSignTol * scale) {
+        double big = 0.0;
+        for (const double v : f)
+            big = std::max(big, std::fabs(v));
+        for (std::size_t i = 0; i < n; ++i)
+            if (std::fabs(f[i]) >= big - kFiedlerSignTol * big) {
+                flip = f[i] < 0.0;
+                break;
+            }
+    }
+    if (flip)
+        for (double& v : f)
+            v = -v;
+}
+
 std::vector<int> fiedler_order(const std::vector<double>& interaction, int n) {
     if (n < 0 || interaction.size() != static_cast<std::size_t>(n) * static_cast<std::size_t>(n))
         throw std::invalid_argument("fiedler_order: the interaction matrix must be n x n");
@@ -131,8 +155,11 @@ std::vector<int> fiedler_order(const std::vector<double>& interaction, int n) {
     dsyevd_(&jobz, &uplo, &n, a.data(), &n, w.data(), work.data(), &lwork, iwork.data(), &liwork, &info);
     if (info != 0)
         throw std::runtime_error("fiedler_order: dsyevd failed (info " + std::to_string(info) + ")");
-    const double* f = &a[N]; // eigenvector 1, ascending eigenvalues
-    std::stable_sort(order.begin(), order.end(), [f](int x, int y) { return f[x] < f[y]; });
+    std::vector<double> f(a.begin() + static_cast<std::ptrdiff_t>(N), a.begin() + static_cast<std::ptrdiff_t>(2 * N));
+    canonical_fiedler_sign(f);
+    std::stable_sort(order.begin(), order.end(), [&f](int x, int y) {
+        return f[static_cast<std::size_t>(x)] < f[static_cast<std::size_t>(y)];
+    });
     return order;
 }
 

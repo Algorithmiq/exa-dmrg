@@ -55,11 +55,37 @@ if HAVE_COMPOP:
 # ------------------------------------------------- the numpy formulation, kept as the oracle
 
 
+FIEDLER_SIGN_TOL = 1e-10
+
+
+def canonical_fiedler_sign(f):
+    """`f` with the engine's sign: the chain runs along the input order.
+
+    Negated when `s = sum_i (i - (n-1)/2) f_i < 0`; when `|s|` is zero within roundoff, the
+    largest-magnitude component (the lowest index among the tied ones) is made positive.
+    """
+    f = numpy.array(f, dtype=float)
+    n = len(f)
+    c = 0.5 * (n - 1) if n > 0 else 0.0
+    s = scale = 0.0
+    for i in range(n):
+        s += (i - c) * f[i]
+        scale += abs(i - c) * abs(f[i])
+    flip = s < 0.0
+    if abs(s) <= FIEDLER_SIGN_TOL * scale:
+        big = float(numpy.max(numpy.abs(f))) if n else 0.0
+        for i in range(n):
+            if abs(f[i]) >= big - FIEDLER_SIGN_TOL * big:
+                flip = f[i] < 0.0
+                break
+    return -f if flip else f
+
+
 def numpy_fiedler_order(interaction_matrix):
-    """`argsort` of the second eigenvector of the graph Laplacian, in numpy."""
+    """`argsort` of the second eigenvector of the graph Laplacian with the canonical sign, in numpy."""
     mi = numpy.asarray(interaction_matrix, dtype=float)
     _, vecs = numpy.linalg.eigh(numpy.diag(mi.sum(axis=1)) - mi)
-    return numpy.argsort(vecs[:, 1])
+    return numpy.argsort(canonical_fiedler_sign(vecs[:, 1]), kind="stable")
 
 
 def numpy_fiedler_gap(interaction_matrix):
@@ -142,6 +168,16 @@ class OrderingPrimitives(unittest.TestCase):
         before = ordering_cost(mi)
         after = ordering_cost(mi, fiedler_order(mi))
         self.assertLess(after, before)
+
+    def test_fiedler_runs_along_the_input_order(self):
+        """A weighted path and its reversal both give the identity: the sign is not LAPACK's."""
+        n = 7
+        path = numpy.zeros((n, n))
+        for p in range(n - 1):
+            path[p, p + 1] = path[p + 1, p] = 1.0 + 0.1 * p
+        for mi in (path, path[::-1, ::-1]):
+            numpy.testing.assert_array_equal(fiedler_order(mi), numpy.arange(n))
+            numpy.testing.assert_array_equal(numpy_fiedler_order(mi), numpy.arange(n))
 
     def test_fiedler_matches_numpy_on_a_generic_matrix(self):
         """No two Fiedler components tie on a random matrix, so the permutation itself agrees."""
@@ -328,9 +364,10 @@ class EngineOrderIsNumpyOrder(unittest.TestCase):
     """The engine's exchange matrix and Fiedler order against the numpy formulation, cell by cell.
 
     The exchange matrix is element arithmetic and must agree to the bit. The order must be the
-    same permutation, sign convention included (a reversed chain is the same chain but not the
-    same run), except where two Fiedler components are tied to roundoff: two LAPACK builds may
-    break such a tie differently, and then the cost is the invariant.
+    same permutation, direction included (a reversed chain is the same chain but not the same
+    run; both fix the Fiedler vector's sign the same way), except where two Fiedler components
+    are tied to roundoff: two LAPACK builds may break such a tie differently, and then the cost
+    is the invariant.
     """
 
     def check(self, h1e, eri, what):
