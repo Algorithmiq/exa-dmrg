@@ -12,6 +12,7 @@
 #include <utility>
 
 #include "compop/backend/device.hpp"
+#include "compop/backend/gpu_runtime.hpp"
 #include "compop/backend/kernels.hpp"
 #include "compop/comm/device_coll.hpp"
 #include "compop/comm/mpi.hpp"     // MPI: distribute the per-sector density build + eigh
@@ -21,6 +22,7 @@
 #include "compop/sweep/sweep_prof.hpp" // arrival probe
 #include "compop/util/config.hpp"      // compop_cfg().debug — [DEC] sector-coverage diagnostic
 #include "compop/util/cprof.hpp"       // dec/rho|eigh|share|assemble — the decimate sub-splits
+#include "compop/util/run_context.hpp" // current_run — whether the run computes on the device
 
 namespace compop {
 
@@ -92,9 +94,13 @@ void acc_block(BMap& M, std::pair<int, int> key, const DenseMatrix& P, double f 
 // Device dense GEMM batches (GpuDenseBatch) for the ρ build and the prediction: the host BLAS runs
 // these as a handful of large single-threaded GEMMs per rank once the sectors/blocks are
 // owner-partitioned, so they do not shrink with the rank count. The batch runs where its GEMM work
-// is worth the transfer (auto threshold), keeping small systems on the bit-stable host path.
+// is worth the transfer (auto threshold), keeping small systems on the bit-stable host path. A run
+// on the host, or a process without a device, takes the host path in every mode.
 constexpr double kGpuDenseMinFlop = 1e8;
 bool gpu_dense_wanted(double flops) {
+    const RunContext* run = current_run();
+    if ((run && !run->dev.gpu) || !gpu_available())
+        return false;
     const int mode = compop_cfg().gpu_dense;
     if (mode == 0)
         return false;

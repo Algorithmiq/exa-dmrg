@@ -457,7 +457,7 @@ compare, and diagnostics.
 
 | tuning key | env var | type (default) | function |
 |---|---|---|---|
-| `gpu_dense` | `COMPOP_GPU_DENSE` | int (−1 = auto) | the decimation's ρ build and the White prediction as device GEMM batches; auto = from a minimum GEMM work up; 1 = always, 2 = always with a host self-check, 0 = host only |
+| `gpu_dense` | `COMPOP_GPU_DENSE` | int (−1 = auto) | the decimation's ρ build and the White prediction as device GEMM batches; auto = from a minimum GEMM work up; 1 = always, 2 = always with a host self-check, 0 = host only. A run with `gpu=False`, or a process without a device, takes the host path in every mode |
 | `gpu_eigh` | `COMPOP_GPU_EIGH` | tristate (−1 = auto) | the decimation's eigensolves on the device; auto = sectors of dimension ≥ 1024; 1 = from dimension 64 up, 0 = host only |
 
 ### Diagnostics
