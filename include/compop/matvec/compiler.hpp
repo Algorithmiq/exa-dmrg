@@ -37,6 +37,11 @@ struct UnitChains {
 // Drops the stage-1 entries whose U slot no stage-2 entry or reduction reads (the left operator has
 // no block in that sector) and the operands only they read. The U offsets stay.
 void prune_chains(UnitChains& tp);
+// Per chain (a U slot with one stage-1 writer, read by stage-2 entries only), the contraction order
+// with fewer FLOPs: U = Ψ · op(O^R) then V = op(O^L) · U, or U'_c = op(O^L_c) · Ψ per reader c then
+// V_c = U'_c · op(O^R) (G1::op_left, G2::op_right). The U slots are laid out afresh in stage-1 order.
+// A function of the entries' shapes alone.
+void order_chains(UnitChains& tp);
 
 // How the compile merges the units.
 struct CompilePolicy {

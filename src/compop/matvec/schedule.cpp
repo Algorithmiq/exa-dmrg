@@ -17,10 +17,10 @@ namespace {
 
 // The batching key of a GEMM entry; runs are the equal-key ranges of the sorted entries.
 struct Key {
-    int color, trans, m, n, k, opld, sgnbit;
+    int color, left, trans, m, n, k, opld, sgnbit;
     bool operator<(const Key& o) const {
-        return std::tie(color, trans, m, n, k, opld, sgnbit)
-               < std::tie(o.color, o.trans, o.m, o.n, o.k, o.opld, o.sgnbit);
+        return std::tie(color, left, trans, m, n, k, opld, sgnbit)
+               < std::tie(o.color, o.left, o.trans, o.m, o.n, o.k, o.opld, o.sgnbit);
     }
 };
 
@@ -28,18 +28,27 @@ bool flag(const std::vector<char>& v, int op) {
     return op >= 0 && static_cast<std::size_t>(op) < v.size() && v[static_cast<std::size_t>(op)] != 0;
 }
 
-// Stage 1, C(U) = sgn · A(Ψ) · op(B = O^R): the stored operand is B.
-Key key_g1(const MatvecPlan::G1& e, const OperandStorage& st) {
-    const bool str = flag(st.transposed, e.b_op);
-    const bool tB = e.transB != str;
-    return {e.color, tB, e.rows, e.cols, e.k, str ? (tB ? e.k : e.cols) : e.b_ld, e.sgn < 0 ? 1 : 0};
+// The key of C (m×n) = sgn · op(O) · X (left) or sgn · X · op(O): the transpose and ld of the
+// stored operand O in its storage orientation (str: its slot holds Oᵀ).
+Key key_of(int color, bool left, bool trans, int ld, int m, int n, int k, double sgn, bool str) {
+    const bool t = trans != str;
+    const int opld = !str ? ld : left ? (t ? m : k) : (t ? k : n);
+    return {color, left ? 1 : 0, t, m, n, k, opld, sgn < 0 ? 1 : 0};
 }
 
-// Stage 2, C(V) = sgn · op(A = O^L) · B(U or Ψ): the stored operand is A. A Ψ-backed B has the
-// shape and ld of a U slot, so b_psi is not part of the key.
+// Stage 1, C(U) = sgn · A(Ψ) · op(B = O^R), or sgn · op(B = O^L) · Ψ (op_left): the stored operand
+// is B.
+Key key_g1(const MatvecPlan::G1& e, const OperandStorage& st) {
+    return key_of(e.color, e.op_left, e.transB, e.b_ld, e.rows, e.cols, e.k, e.sgn, flag(st.transposed, e.b_op));
+}
+
+// Stage 2, C(V) = sgn · op(A = O^L) · B(U or Ψ), or sgn · U · op(A = O^R) (op_right): the stored
+// operand is A. A Ψ-backed B has the shape and ld of a U slot, so b_psi is not part of the key.
 Key key_g2(const MatvecPlan& plan, const MatvecPlan::G2& e, const OperandStorage& st) {
+    // the row length of the stored operand: op(A) is rows × k, or k × cols (op_right)
+    const int min_ld = e.op_right ? (e.transA ? e.k : e.cols) : (e.transA ? e.rows : e.k);
     if (compop_cfg().poison_foreign)
-        if ((!e.transA && e.a_ld < e.k) || (e.transA && e.a_ld < e.rows)) {
+        if (e.a_ld < min_ld) {
             const auto fit = plan.op_fam_dbg.find(static_cast<std::size_t>(e.a_op) < plan.ops.size()
                                                       ? plan.ops[static_cast<std::size_t>(e.a_op)].host
                                                       : nullptr);
@@ -54,9 +63,7 @@ Key key_g2(const MatvecPlan& plan, const MatvecPlan::G2& e, const OperandStorage
                          e.a_op,
                          fit != plan.op_fam_dbg.end() ? fit->second : -1);
         }
-    const bool str = flag(st.transposed, e.a_op);
-    const bool tA = e.transA != str;
-    return {e.color, tA, e.rows, e.cols, e.k, str ? (tA ? e.rows : e.k) : e.a_ld, e.sgn < 0 ? 1 : 0};
+    return key_of(e.color, !e.op_right, e.transA, e.a_ld, e.rows, e.cols, e.k, e.sgn, flag(st.transposed, e.a_op));
 }
 
 // One chunk's runs and entry order, local to the chunk until the concatenation rebases them.
@@ -97,6 +104,7 @@ void stage_runs(ScheduleStrategy strategy, int lanes, int lo, int hi, KeyOf key_
         run.lane = batched ? idx % lanes : 0;
         run.join = idx > 0 && key.color != f.runs.back().color;
         if (batched) {
+            run.op_left = key.left != 0;
             run.trans = key.trans != 0;
             run.m = key.m;
             run.n = key.n;

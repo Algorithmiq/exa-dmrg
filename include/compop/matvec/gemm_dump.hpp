@@ -14,7 +14,9 @@
 namespace compop {
 
 struct GemmDump {
-    static constexpr std::int64_t kVersion = 1;
+    // 2: the operand sides of the runs (g1side / g2side); a version-1 file reads with the stage's
+    // own side
+    static constexpr std::int64_t kVersion = 2;
 
     struct Header {
         std::int64_t version = kVersion;
@@ -47,14 +49,16 @@ struct GemmDump {
         std::int32_t op, pad;
     };
     // A batched GEMM as the executor issues it: the entries [lo, hi) of its stage, the shape, the
-    // transpose and leading dimension of the stored operand, the sign, the lane and the join.
+    // transpose and leading dimension of the stored operand, the sign, the lane and the join. Its
+    // operand side (g1side / g2side, one per run): 1 when the stored operand is the left factor.
     struct Run {
         double alpha;
         std::int32_t color, lo, hi, lane, join, trans, m, n, k, op_ld;
     };
     // Stage-1 entry U[u_off] = sgn · Ψ[a_off] · op(ops[b_op]) and stage-2 entry
     // V[v_off] = sgn · op(ops[a_op]) · (Ψ | U)[b_off], in run order; plan = the plan index, unit =
-    // the term unit (−1 unknown).
+    // the term unit (−1 unknown). In a run of the other side: U[u_off] = sgn · op(ops[b_op]) ·
+    // Ψ[a_off] (Ψ k × cols, ld a_ld) and V[v_off] = sgn · U[b_off] · op(ops[a_op]) (U rows × k).
     struct G1 {
         std::int64_t a_off, u_off;
         double sgn;
@@ -88,6 +92,7 @@ struct GemmDump {
     std::vector<Chunk> chunks;
     std::vector<Win> win;
     std::vector<Run> g1run, g2run;
+    std::vector<std::int32_t> g1side, g2side;
     std::vector<G1> g1;
     std::vector<G2> g2;
     std::vector<RedRun> redrun;

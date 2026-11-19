@@ -149,8 +149,10 @@ struct Bond {
     std::vector<long> buf_len;
     bool op_wrapped = false;
     std::vector<std::unordered_map<int, long>> wmap; // per chunk: window operand → offset
-    // Per stage and entry (dump order): its effective transpose and the stored operand's ld.
-    std::vector<int> g1_tb, g1_ld, g2_ta, g2_ld;
+    // Per stage and entry (dump order): its effective transpose and the stored operand's ld, and
+    // whether the stored operand is the left factor.
+    std::vector<int> g1_tb, g1_ld, g2_ta, g2_ld, g1_left, g2_left;
+    bool other_order = false; // a chain runs in the other order (op(O^L) · Ψ first)
     std::vector<double> g1_alpha, g2_alpha;
     std::vector<int> g1_chunk, g2_chunk;
 
@@ -213,10 +215,15 @@ Bond load(const Args& a) {
     b.g2_ld.assign(d.g2.size(), 0);
     b.g2_alpha.assign(d.g2.size(), 1.0);
     b.g2_chunk.assign(d.g2.size(), 0);
+    b.g1_left.assign(d.g1.size(), 0);
+    b.g2_left.assign(d.g2.size(), 1);
     for (std::size_t c = 0; c < d.chunks.size(); ++c) {
         for (int r = d.chunks[c].g1_lo; r < d.chunks[c].g1_hi; ++r) {
             const GemmDump::Run& run = d.g1run[static_cast<std::size_t>(r)];
+            const int left = d.g1side[static_cast<std::size_t>(r)];
+            b.other_order = b.other_order || left != 0;
             for (int e = run.lo; e < run.hi; ++e) {
+                b.g1_left[static_cast<std::size_t>(e)] = left;
                 b.g1_tb[static_cast<std::size_t>(e)] = run.trans;
                 b.g1_ld[static_cast<std::size_t>(e)] = run.op_ld;
                 b.g1_alpha[static_cast<std::size_t>(e)] = run.alpha;
@@ -225,7 +232,10 @@ Bond load(const Args& a) {
         }
         for (int r = d.chunks[c].g2_lo; r < d.chunks[c].g2_hi; ++r) {
             const GemmDump::Run& run = d.g2run[static_cast<std::size_t>(r)];
+            const int left = d.g2side[static_cast<std::size_t>(r)];
+            b.other_order = b.other_order || left == 0;
             for (int e = run.lo; e < run.hi; ++e) {
+                b.g2_left[static_cast<std::size_t>(e)] = left;
                 b.g2_ta[static_cast<std::size_t>(e)] = run.trans;
                 b.g2_ld[static_cast<std::size_t>(e)] = run.op_ld;
                 b.g2_alpha[static_cast<std::size_t>(e)] = run.alpha;
@@ -250,39 +260,58 @@ std::pair<int, int> g2_range(const GemmDump& d, std::size_t c) {
     return {d.g2run[static_cast<std::size_t>(k.g2_lo)].lo, d.g2run[static_cast<std::size_t>(k.g2_hi - 1)].hi};
 }
 
-Gemm g1_gemm(const Bond& b, int e) {
-    const GemmDump::G1& x = b.d.g1[static_cast<std::size_t>(e)];
+// C = X · op(O), or op(O) · X when the stored operand O is the left factor; X is Ψ or U.
+Gemm side_gemm(bool left, int t, int op_ld, int m, int n, int k, rp::Ref x, rp::Ref o) {
     Gemm g;
+    g.m = m;
+    g.n = n;
+    g.k = k;
+    g.ldc = n;
+    if (left) {
+        g.ta = t;
+        g.lda = op_ld;
+        g.ldb = n;
+        g.a = o;
+        g.b = x;
+    }
+    else {
+        g.tb = t;
+        g.lda = k;
+        g.ldb = op_ld;
+        g.a = x;
+        g.b = o;
+    }
+    return g;
+}
+Gemm g1_gemm(const Bond& b, int e) {
+    const std::size_t i = static_cast<std::size_t>(e);
+    const GemmDump::G1& x = b.d.g1[i];
+    Gemm g = side_gemm(b.g1_left[i] != 0,
+                       b.g1_tb[i],
+                       b.g1_ld[i],
+                       x.rows,
+                       x.cols,
+                       x.k,
+                       {kPsi, x.a_off},
+                       b.opref(x.b_op, b.g1_chunk[i]));
     g.color = x.color;
-    g.ta = 0;
-    g.tb = b.g1_tb[static_cast<std::size_t>(e)];
-    g.m = x.rows;
-    g.n = x.cols;
-    g.k = x.k;
-    g.lda = x.k;
-    g.ldb = b.g1_ld[static_cast<std::size_t>(e)];
-    g.ldc = x.cols;
-    g.alpha = b.g1_alpha[static_cast<std::size_t>(e)];
-    g.a = {kPsi, x.a_off};
-    g.b = b.opref(x.b_op, b.g1_chunk[static_cast<std::size_t>(e)]);
+    g.alpha = b.g1_alpha[i];
     g.c = {kU, x.u_off};
     return g;
 }
 Gemm g2_gemm(const Bond& b, int e) {
-    const GemmDump::G2& x = b.d.g2[static_cast<std::size_t>(e)];
-    Gemm g;
+    const std::size_t i = static_cast<std::size_t>(e);
+    const GemmDump::G2& x = b.d.g2[i];
+    Gemm g = side_gemm(b.g2_left[i] != 0,
+                       b.g2_ta[i],
+                       b.g2_ld[i],
+                       x.rows,
+                       x.cols,
+                       x.k,
+                       {x.b_psi ? kPsi : kU, x.b_off},
+                       b.opref(x.a_op, b.g2_chunk[i]));
     g.color = x.color;
-    g.ta = b.g2_ta[static_cast<std::size_t>(e)];
-    g.tb = 0;
-    g.m = x.rows;
-    g.n = x.cols;
-    g.k = x.k;
-    g.lda = b.g2_ld[static_cast<std::size_t>(e)];
-    g.ldb = x.cols;
-    g.ldc = x.cols;
-    g.alpha = b.g2_alpha[static_cast<std::size_t>(e)];
-    g.a = b.opref(x.a_op, b.g2_chunk[static_cast<std::size_t>(e)]);
-    g.b = {x.b_psi ? kPsi : kU, x.b_off};
+    g.alpha = b.g2_alpha[i];
     g.c = {kV, x.v_off};
     return g;
 }
@@ -301,14 +330,15 @@ rp::Program base_program(const Bond& b) {
             const auto [e0, e1] = stage ? g2_range(d, c) : g1_range(d, c);
             for (int r = rlo; r < rhi; ++r) {
                 const GemmDump::Run& x = (stage ? d.g2run : d.g1run)[static_cast<std::size_t>(r)];
+                const bool left = (stage ? d.g2side : d.g1side)[static_cast<std::size_t>(r)] != 0;
                 rp::Run run;
-                run.ta = stage ? x.trans : 0;
-                run.tb = stage ? 0 : x.trans;
+                run.ta = left ? x.trans : 0;
+                run.tb = left ? 0 : x.trans;
                 run.m = x.m;
                 run.n = x.n;
                 run.k = x.k;
-                run.lda = stage ? x.op_ld : x.k;
-                run.ldb = stage ? x.n : x.op_ld;
+                run.lda = left ? x.op_ld : x.k;
+                run.ldb = left ? x.n : x.op_ld;
                 run.ldc = x.n;
                 run.alpha = x.alpha;
                 run.lane = x.lane;
@@ -1149,8 +1179,18 @@ Args parse(int argc, char** argv) {
 }
 
 int run(int argc, char** argv) {
-    const Args a = parse(argc, argv);
+    Args a = parse(argc, argv);
     Bond b = load(a);
+    // the stacking, reordering and cuTENSOR variants model chains in the first order only
+    if (b.other_order) {
+        if (a.only.empty())
+            a.only = {"base", "sync", "micro", "bound", "lanes", "single", "grouped", "resched", "prune"};
+        for (const char* v : {"stack", "order", "cutensor", "term"})
+            a.only.erase(v);
+        if (a.only.empty())
+            a.only = {"base"};
+        std::printf("   (chains in the other order: no stack, order, cutensor or term variants)\n");
+    }
     const GemmDump& d = b.d;
     const rp::Program base = base_program(b);
     const double fl = flops(base);

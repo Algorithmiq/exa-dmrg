@@ -142,10 +142,14 @@ void gemm_dump_write(const std::string& path,
     }
     for (std::size_t w = 0; w < p.cwin_op.size(); ++w)
         d.win.push_back({p.cwin_off[w], p.cwin_op[w], 0});
-    for (const GemmRun& r : s.g1)
+    for (const GemmRun& r : s.g1) {
         d.g1run.push_back(dump_run(r));
-    for (const GemmRun& r : s.g2)
+        d.g1side.push_back(r.op_left ? 1 : 0);
+    }
+    for (const GemmRun& r : s.g2) {
         d.g2run.push_back(dump_run(r));
+        d.g2side.push_back(r.op_left ? 1 : 0);
+    }
 
     const std::vector<std::int32_t> u1 = unit_of(p, 0, p.g1.size()), u2 = unit_of(p, 1, p.g2.size()),
                                     ur = unit_of(p, 2, p.red.size());
@@ -203,6 +207,8 @@ void gemm_dump_write(const std::string& path,
     put(f, "win", d.win);
     put(f, "g1run", d.g1run);
     put(f, "g2run", d.g2run);
+    put(f, "g1side", d.g1side);
+    put(f, "g2side", d.g2side);
     put(f, "g1", d.g1);
     put(f, "g2", d.g2);
     put(f, "redrun", d.redrun);
@@ -248,7 +254,7 @@ GemmDump gemm_dump_read(const std::string& path) {
             if (tag == "CPGDUMP") {
                 std::vector<GemmDump::Header> h;
                 get(h);
-                if (h.size() != 1 || h[0].version != GemmDump::kVersion)
+                if (h.size() != 1 || h[0].version < 1 || h[0].version > GemmDump::kVersion)
                     throw std::runtime_error("gemm dump: unknown version");
                 d.head = h[0];
                 head = true;
@@ -265,6 +271,10 @@ GemmDump gemm_dump_read(const std::string& path) {
                 get(d.g1run);
             else if (tag == "g2run")
                 get(d.g2run);
+            else if (tag == "g1side")
+                get(d.g1side);
+            else if (tag == "g2side")
+                get(d.g2side);
             else if (tag == "g1")
                 get(d.g1);
             else if (tag == "g2")
@@ -286,6 +296,8 @@ GemmDump gemm_dump_read(const std::string& path) {
     std::fclose(f);
     if (!head)
         throw std::runtime_error("gemm dump: " + path + " has no header");
+    d.g1side.resize(d.g1run.size(), 0);
+    d.g2side.resize(d.g2run.size(), 1);
     return d;
 }
 

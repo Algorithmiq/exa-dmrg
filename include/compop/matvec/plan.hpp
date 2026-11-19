@@ -16,7 +16,8 @@ namespace compop {
 // intermediates U/V are block-sparse (packed per (sector,sector) block) instead of dense per-term
 // M_L×M_R — ~S× smaller (the operators are block-diagonal in the SZ sectors). It is the compiled
 // form of U1Matvec::apply_bs: per term, stage-1 GEMMs U = op(Ψ_block)·op(O^R_block), stage-2
-// V = op(O^L_block)·U, then ζ-reduction into the canonical σ blocks. Ψ/σ are packed in
+// V = op(O^L_block)·U, then ζ-reduction into the canonical σ blocks; a chain whose other order
+// takes fewer FLOPs runs U = op(O^L_block)·Ψ_block, V = U·op(O^R_block). Ψ/σ are packed in
 // DotBlockVec canonical order; U/V slots are assigned per (term, sector-pair). All offsets are
 // 64-bit element offsets into the packed buffers, the GEMM dimensions 32-bit. Validated on the CPU
 // against apply_bs (apply_bs_via_plan, the executors).
@@ -43,6 +44,8 @@ struct MatvecPlan {
     // Stage-1: U[u_off] (rows×cols, ld=cols) = sgn · A · op(B). A = packed Ψ block at a_off
     // (rows×k, ld=a_ld); B = ops[b_op] (b_ld-wide), transB. Identity O^R terms emit no stage-1
     // entry — their stage-2 GEMMs read the packed Ψ directly (G2::b_psi), so b_op is always ≥ 0.
+    // op_left: the other contraction order of a chain, U = sgn · op(ops[b_op]) · Ψ — the operator
+    // (rows×k, the left operator of the term) is the A factor, Ψ (k×cols, ld=a_ld) the B factor.
     struct G1 {
         int color, rows, cols, k;
         long a_off;
@@ -51,6 +54,7 @@ struct MatvecPlan {
         int b_op, b_ld;
         bool transB;
         long u_off;
+        bool op_left = false;
     };
     std::vector<G1> g1;
 
@@ -60,6 +64,9 @@ struct MatvecPlan {
     // terms emit no stage-2 entry (the reduction reads U, Red::from_u), so a_op is always ≥ 0.
     // sgn = the odd-h.c. column parity (-1)^{N_L(ket)} × the b_psi input parity — constant per
     // operand block — as the batched-GEMM group alpha; no parity-scaled operator copies exist.
+    // op_right: the other contraction order of a chain, V = sgn · U[b_off] · op(ops[a_op]) — U
+    // (rows×k, ld=k, an op_left stage-1 slot) is the A factor, the operator (k×cols, the right
+    // operator of the term) the B factor.
     struct G2 {
         int color, rows, cols, k;
         int a_op, a_ld;
@@ -67,6 +74,7 @@ struct MatvecPlan {
         long b_off, v_off;
         double sgn = 1.0;
         bool b_psi = false;
+        bool op_right = false;
     };
     std::vector<G2> g2;
 

@@ -86,6 +86,7 @@ std::uint64_t plan_fingerprint(const MatvecPlan& p) {
         f.i(e.b_ld);
         f.i(e.transB);
         f.i(e.u_off);
+        f.i(e.op_left);
     }
     f.i(static_cast<long long>(p.g2.size()));
     for (const MatvecPlan::G2& e : p.g2) {
@@ -100,6 +101,7 @@ std::uint64_t plan_fingerprint(const MatvecPlan& p) {
         f.i(e.v_off);
         f.d(e.sgn);
         f.i(e.b_psi);
+        f.i(e.op_right);
     }
     f.i(static_cast<long long>(p.red.size()));
     for (const MatvecPlan::Red& e : p.red) {

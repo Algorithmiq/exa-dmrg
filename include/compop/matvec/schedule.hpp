@@ -23,6 +23,9 @@ struct GemmRun {
     bool trans = false;
     int m = 0, n = 0, k = 0, op_ld = 0;
     double alpha = 1.0;
+    // the stored operand is the left factor (C = op(O) · X), else the right one (C = X · op(O)):
+    // stage 1 normally right, stage 2 normally left
+    bool op_left = false;
 };
 
 // The ζ-reduction entries [lo, hi) of the reduction order into the σ block at s_off (len doubles).
@@ -75,8 +78,8 @@ struct OperandStorage {
 };
 
 enum class ScheduleStrategy : signed char {
-    // Per chunk and stage, the entries grouped by (colour, transpose, shape, operand ld, sign) in
-    // ascending key order, plan order inside a group, the runs dealt round-robin to the lanes and
+    // Per chunk and stage, the entries grouped by (colour, operand side, transpose, shape, operand
+    // ld, sign) in ascending key order, plan order inside a group, the runs dealt round-robin to the lanes and
     // the lanes joined at each colour boundary: one batched GEMM per run.
     DeviceBatched,
     // Per chunk and stage, one run per colour in ascending order: the entries of a run write

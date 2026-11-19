@@ -468,6 +468,7 @@ MatvecPlan PlanCompiler::compile(const ChainExpander& src, const PlanBudget& pb,
         for (long u = u0; u < u1; ++u) {
             src.expand(u, tps[static_cast<std::size_t>(u - u0)]);
             prune_chains(tps[static_cast<std::size_t>(u - u0)]);
+            order_chains(tps[static_cast<std::size_t>(u - u0)]);
         }
         if (timed)
             st.expand += bsprof_now() - t_expand;
