@@ -141,7 +141,11 @@ void block_estimates(const FCIDUMP& fd, const RetainedState& st) {
         if (sL.fill == 1.0)
             CHECK(hd.cd == cd_elems(L));
         CHECK(hd.A >= store_velems(L.A) && hd.B >= store_velems(L.B));
-        CHECK(hd.S == store_velems(L.S) && hd.H == L.H.elems());
+        // After a truncation a sector pair of S can lack every path through the kept sectors, so the
+        // estimate bounds S; it is exact while the block holds its full space.
+        CHECK(hd.S >= store_velems(L.S) && hd.H == L.H.elems());
+        if (sL.fill == 1.0)
+            CHECK(hd.S == store_velems(L.S));
         RenormBlock Lnopq = L; // the sweep forms P/Q on demand: they never reach the scratch
         Lnopq.P.m.clear();
         Lnopq.Q.m.clear();
@@ -198,7 +202,9 @@ void grown_estimates(const FCIDUMP& fd, const RetainedState& st) {
         }
         const std::size_t sh = estimate_sh_region_doubles(sY, extY);
         report("S/H region", sh, store_velems(Y.S) + Y.H.velems());
-        CHECK(sh == store_velems(Y.S) + Y.H.velems());
+        CHECK(sh >= store_velems(Y.S) + Y.H.velems());
+        if (sY.fill == 1.0)
+            CHECK(sh == store_velems(Y.S) + Y.H.velems());
         for (long budget : {1L, 1000L, 1L << 40}) {
             const std::vector<long> slabs = estimate_sh_slabs(sY, extY, budget);
             long sum = 0;
