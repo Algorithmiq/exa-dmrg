@@ -322,7 +322,7 @@ This halves the stored/serialized block bytes. The per-sweep forming cost is pri
 | partner reconstruction | — | `fetch_A`, `fetch_B` | `include/compop/store/renorm_block.hpp` |
 | $\mu$-term emission | @eq-decomposition | `build_comp`, `HTerm` | `src/compop/heff/comp_build.cpp` |
 | NC/CN switch | — | `sys_normal` in `U1Ops::build` | `src/compop/sweep/ops_u1.cpp` |
-| on-demand $P/Q$ forming | @eq-p, @eq-q | `ensure_block_pq`, `form_comp_P_gpu`, `wastack_gpu` | `src/compop/algebra/comp_pq_forming.cpp` |
+| on-demand $P/Q$ forming | @eq-p, @eq-q | `U1Ops::ensure_block_pq`, `form_comp_P_gpu`, `wastack_gpu` | `src/compop/sweep/ops_u1.cpp`, `src/compop/algebra/comp_pq_forming.cpp` |
 
 ## References {.unnumbered}
 

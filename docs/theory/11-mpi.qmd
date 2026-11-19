@@ -167,7 +167,7 @@ collective on it.
 | host collectives | — | `compop_allreduce_sum` / `_min` / `_max`, `compop_bcast_bytes`, `compop_all_agree_u64` | `src/compop/comm/mpi.cpp` |
 | block-sparse merge | — | `compop_allreduce_bsops` (flat / pad-to-union / broadcast fallback) | `src/compop/comm/mpi_ops.cpp` |
 | matvec term slice + σ reduce | — | owner tags in `build_comp`, `allreduce_dbv`, `gpu_allreduce_region` | `src/compop/heff/comp_build.cpp`, `src/compop/solver/davidson_host.cpp` |
-| Krylov lockstep | — | `bcast_dbv`, `gpu_bcast_region`, voted restarts | `src/compop/solver/davidson_host.cpp`, `src/compop/backend/gpu/davidson.cu` |
+| Krylov lockstep | — | `bcast_dbv`, `Distribution::allgather_device` / `reduce_scatter_device`, voted restarts | `src/compop/solver/davidson_host.cpp`, `src/compop/backend/gpu/davidson.cu`, `src/compop/dist/dist_1d.cpp` |
 | grow distribution | — | `filter_sh_recipe`, `allreduce_grow_sh`, owned-pair output filter | `src/compop/algebra/recipes_u1.cpp`, `src/compop/renorm/grow_gpu.cpp`, `src/compop/store/renorm_block.cpp` |
 | Δq-region reduce | — | `comp_S_region_reduce`, region paths in `form_comp_P/Q_gpu` | `src/compop/heff/comp_s.cpp`, `src/compop/algebra/comp_pq_forming.cpp` |
 | distributed decimation | — | sector owners + share in `decimate_core` | `src/compop/decimate/renorm_bs.cpp` |

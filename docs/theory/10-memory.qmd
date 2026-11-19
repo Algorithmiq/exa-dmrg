@@ -48,8 +48,10 @@ which halves the serialized bytes — the avoided volume is reported by the `[pq
 owns the scratch directory and the file formats (`blk_L_<i>.bin`, `Cs_<b>.bin`,
 `Gf_<b>.bin`, `ab_L_<i>.bin`, …). `AsyncOoc`
 ([`src/compop/store/async_ooc.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/store/async_ooc.cpp))
-adds the save/load worker threads. The sweep driver wires them through small closures (`saveL`, `ensureR`,
-`freeL`, `saveFreeCs`, …) at the paging hooks visible in the sweep loops of chapter 3.
+adds the save/load worker threads. `ChainStore`
+([`src/compop/sweep/chain_store.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/chain_store.cpp))
+holds both for the sweep (`save_l`, `ensure_r`, `free_l`, `save_free_cs`, …) at the paging hooks
+of the bond step of chapter 3.
 :::
 
 ## The A/B host-offload
@@ -72,6 +74,11 @@ therefore redundant while the stash lives. The offload exploits this exactly:
 4. **Rehydrate:** The *opposite* half's blocks (grown in the previous sweep half, their
    stash long released) are rehydrated from the spill file per bond — a bounded transient,
    freed with the block.
+5. **Stream:** A grown block whose $A/B$ the stash does not hold (the grow's device peak with
+   them would pass the device, the forecast of chapter 9) brings them back to the host whole.
+   When the grow's host forecast passes the host room, the projection hands each $A/B$
+   operator to the spill writer as soon as its last chunk has run and the block keeps stubs;
+   the spill file then holds one segment per write, and the later bonds read it as any spill.
 
 The offload is exact and bit-identical: it moves bytes, never approximates. It activates
 automatically when its premises hold — GPU path, out-of-core enabled, mode B — and is
@@ -141,6 +148,7 @@ retain it and resident memory would ratchet upward.
 | paging hooks | `ChainStore` (`save_l`/`ensure_l`/`free_l`/`save_free_cs`/…) | `src/compop/sweep/chain_store.cpp` |
 | stub format | `bs_to_stub`, `vrows`/`vcols`, `velems` | `src/compop/core/blocksparse.cpp` |
 | spill + rehydration | `spill_ab`, `AbWriter`, `ChainStore::hydrate_ab` / `load_ab` | `src/compop/store/renorm_block.cpp`, `src/compop/store/block_pager.cpp`, `src/compop/sweep/chain_store.cpp` |
-| in-bond releases | fh release in `ensure_gpu_bs`, `on_sources_done`, `malloc_trim` | `src/compop/matvec/comp_plan.cpp`, `src/compop/store/renorm_block.cpp`, `src/compop/sweep/bond_step.cpp` |
+| in-bond releases | `U1Matvec::release_host_operands`, `on_sources_done`, `malloc_trim_if_supported` | `src/compop/heff/comp.cpp`, `src/compop/store/renorm_block.cpp`, `src/compop/sweep/bond_step.cpp` |
+| grown $A/B$ placement | `forecast_grow_placed`, `GrowAb` (stash cap, `AbSink`), `AbWriter::submit(…, append)` | `src/compop/sweep/bond_memory.cpp`, `src/compop/sweep/ops_u1.cpp`, `src/compop/renorm/grow_gpu.cpp`, `src/compop/store/block_pager.cpp` |
 | several roots: Davidson working set, `kcap` ladder | `dav_working_bytes`, `dav_peak_bytes`, `plan_solve`, `SolvePlan::kcap` | `include/compop/solver/davidson.hpp`, `src/compop/memory/planner.cpp` |
 | warm starts per root | `ChainStore::save_guess` / `load_guess` / `drop_guesses_from` | `src/compop/sweep/chain_store.cpp` |

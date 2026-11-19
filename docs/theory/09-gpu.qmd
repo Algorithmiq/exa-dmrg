@@ -76,9 +76,11 @@ the two stash slots of `U1Ops` with `stash_advance` (flip and release the consum
 `register_ops_resident`
 ([`src/compop/store/renorm_block.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/store/renorm_block.cpp))
 maps each host block to its stash offset. The stash budget is VRAM-aware and configurable
-(`ab_stash_doubles`, `COMPOP_AB_STASH_DOUBLES` — 0 disables): if the A/B footprint does not fit, the
-layout stays empty and consumers upload per chunk instead — graceful degradation, never
-corruption.
+(`ab_stash_doubles`, `COMPOP_AB_STASH_DOUBLES` — 0 disables), and the sweep's grow keeps the stash
+only where its forecast device peak with it, the incoming stash, the cre/des region and the
+grow's own pool and context included, stays within the device (`forecast_grow_placed`): if the
+A/B footprint does not fit, the layout stays empty and consumers upload per chunk instead —
+graceful degradation, never corruption.
 :::
 
 ## Pools and their lifetimes

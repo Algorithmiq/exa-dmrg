@@ -70,7 +70,7 @@ so $n_\text{blocks} \le$ the number of sectors. Two refinements become relevant 
 Families of operators are grouped in an
 [`OpStore`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/store/renorm_block.hpp) — a keyed
 map (`{i, j, s, t}` for $A/B/P/Q$, `{i, s}` for $S$) with the basis metadata attached. The
-allowed $\Delta q$ of each family is a fixed structural rule (`op_allowed_dq`, keyed by the
+allowed $\Delta q$ of each family is a fixed structural rule (`op_sym`, keyed by the
 `OpKind` and the spin labels — e.g. $A$ shifts $N$ by $+2$, $S$ by $-1$), so the block
 structure of every stored operator is known before any value is computed.
 
@@ -185,6 +185,6 @@ the per-block GEMM weight (chapters 7 and 8 indicate each occurrence). The site-
 | sector list | @eq-secs | `SZ`, `SecRange`, `sector_ranges` | `include/compop/core/blocksparse.hpp` |
 | block-sparse operator | @eq-blocksparsity | `BlockSparseOp` (+ shells `vrows`/`vcols`) | `include/compop/core/blocksparse.hpp` |
 | operator family store | — | `OpStore<key>` | `include/compop/store/renorm_block.hpp` |
-| block-sparse $\Psi$ | @eq-target | `DotBlockVec`, `for_each_canonical_block` | `include/compop/core/blockvec.hpp` |
+| block-sparse $\Psi$ | @eq-target | `DotBlockVec`, `for_each_canonical_block` | `include/compop/core/blockvec.hpp`, `src/compop/matvec/comp_internal.hpp` |
 | block-sparse isometry | @eq-blockc | `BlockC::slice[4]` | `include/compop/decimate/renorm_bs.hpp` |
 | parity folding | @eq-parity | `bs_diag_mul_left/right`, `bs_transpose` | `src/compop/core/blocksparse.cpp` |

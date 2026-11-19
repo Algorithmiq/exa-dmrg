@@ -43,6 +43,8 @@ each of these can do with one.
 | `05-start_a_run_from_a_file.py` | start a fresh run from a stored MPS, against a cold start |
 | `06-export_the_engine_state.py` | take the engine's converged state out and measure it |
 | `07-hand_it_to_quimb.py` | the MPS as a quimb network of symmray fermionic arrays |
+| `08-determinants_from_an_mps.py` | the largest determinants of an MPS and the selected-CI energy they reach |
+| `09-orbital_order.py` | the same state on permuted integrals: the engine's order in the caller's order |
 
 ## The engine directly
 

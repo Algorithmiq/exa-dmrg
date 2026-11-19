@@ -1,6 +1,6 @@
 """An MPS read back out as the determinants it is made of, and what a cutoff costs.
 
-    python 07-determinants_from_an_mps.py
+    python 08-determinants_from_an_mps.py
 
 Four columns per cutoff: how many determinants, how much weight they carry, and two energies.
 `dE (frozen)` keeps the MPS coefficients and drops the rest. `dE (subspace)` rediagonalizes H in

@@ -51,8 +51,9 @@ the lowest eigenstates of that sector whatever their $S$.
 ::: {.callout-note title="In the code"}
 The roots of a bond are a `StateBlock`, $k$ centres and their weights
 ([`include/compop/core/state_block.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/core/state_block.hpp)).
-`run_weights` normalizes the caller's weights and `weighted_sum` forms @eq-sa-energy
-([`src/compop/sweep/driver.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/driver.cpp)).
+`run_weights`
+([`src/compop/sweep/driver.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/driver.cpp))
+normalizes the caller's weights and `weighted_sum` (`state_block.hpp`) forms @eq-sa-energy.
 @eq-sa-rho is `decimate_sys_bs` and `decimate_env_bs` over a `StateBlock`, which accumulate each
 root into the same sector matrices with its weight
 ([`src/compop/decimate/renorm_bs.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/decimate/renorm_bs.cpp)),
@@ -270,7 +271,7 @@ and `Session::restart` takes the new root count and weights
 | block Davidson-Liu | @eq-block-rr, @eq-block-ritz, @eq-block-precond | `davidson_block`, `DavidsonRoots`, `VectorSpace` | `src/compop/solver/davidson.cpp`, `include/compop/solver/vector_space.hpp` |
 | block CGS2 and SVQB | @eq-bcgs2, @eq-svqb | `project_block`, `subtract_block`, `gram_block`, `svqb` | `src/compop/solver/davidson.cpp`, `src/compop/backend/gpu/davidson.cu`, `src/compop/solver/davidson_host.cpp` |
 | thick restart, cold start | — | `restart_block`, `dav_min_subspace`, `lowest_diagonal`, `cold_seed` | `src/compop/solver/davidson.cpp`, `include/compop/solver/davidson.hpp` |
-| near-degeneracy warning | — | `DavidsonRoots::theta_next`, `BondStep::half`, `kRootGapWarn` | `src/compop/sweep/bond_step.cpp`, `src/compop/sweep/bond_step.hpp` |
+| near-degeneracy warning | — | `DavidsonRoots::theta_next`, `BondStep::half`, `BondStep::root_gap_check`, `kRootGapWarn` | `include/compop/solver/davidson.hpp`, `src/compop/sweep/bond_step.cpp`, `src/compop/sweep/bond_step.hpp` |
 | widened executor | @eq-wide-stage1, @eq-wide-stage2 | `PsiLayout::wide_pos`, `gather_wide`, `scatter_wide`, `GpuExecutor::bind_cols`, `HostExecutor::apply_block_host` | `src/compop/matvec/psi_layout.cpp`, `src/compop/backend/gpu/comp_bs.cu`, `src/compop/matvec/host_exec.cpp` |
 | block apply interface | — | `LinearOperator::max_cols`, `apply_block_host`, `apply_block_device`, `BlockLayout` | `include/compop/solver/linear_operator.hpp` |
 | Davidson memory, `kcap` ladder | @eq-dav-bytes, @eq-kcap | `dav_working_bytes`, `dav_peak_bytes`, `plan_solve`, `SolvePlan::kcap` | `include/compop/solver/davidson.hpp`, `src/compop/memory/planner.cpp` |

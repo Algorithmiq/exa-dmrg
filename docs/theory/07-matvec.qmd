@@ -171,9 +171,9 @@ The reducer `reduce_recipe`
 shared with the spin-adapted matvec and the host grow) turns each recipe into factor lists: a single
 stored operator on the identity dot is borrowed, every other factor becomes a shell, and the
 reductions that form it are emitted as `FormEntry` lists (`CompH::comp_forms`), one per shell
-output block. The spin-adapted matvec takes the same forming as stacked GEMMs (`StackForm`). `wire_device_forming` in
+output block. The spin-adapted matvec takes the same forming as stacked GEMMs (`StackForm`). `U1Matvec::compile_plan` in
 [`src/compop/matvec/comp_plan.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/matvec/comp_plan.cpp)
-turns them into the plan's `Form` (resident) and `CForm` (rolling, per chunk) entries and
+collects them in a `FormingSet` and `PlanCompiler::compile` turns them into the plan's `Form` (resident) and `CForm` (rolling, per chunk) entries and
 decides the mode (`form_resident`, adaptive by default). The promotion budget is
 `form_persist_doubles` (`COMPOP_FORM_PERSIST_DOUBLES`, −1 = adaptive, 0 = off). The device kernel
 is `form_grouped_kernel`. The block-level $P/Q$ of the complementary side (mode B of
@@ -292,5 +292,5 @@ solver's peak.
 | Davidson | — | `davidson`, `LinearOperator`, `VectorSpace`, `make_host_space`, `make_device_space` | `src/compop/solver/davidson.cpp`, `src/compop/solver/davidson_host.cpp`, `src/compop/backend/gpu/davidson.cu` |
 | executor widening | [chapter 15](15-excited-states.qmd#sec-wide) | `GpuExecutor` (`kcap`, `bind_cols`, `apply_block_device`), `HostExecutor::apply_block_host`, `PsiLayout::wide_pos`, `gather_wide`, `scatter_wide` | `src/compop/backend/gpu/comp_bs.cu`, `src/compop/matvec/host_exec.cpp`, `src/compop/matvec/psi_layout.cpp` |
 | block apply layout | — | `BlockLayout`, `LinearOperator::max_cols`, `apply_block_host`, `apply_block_device` | `include/compop/solver/linear_operator.hpp` |
-| preconditioner | — | `U1Matvec::diagonal` → `U1ChainExpander::diagonal` | `src/compop/matvec/expand_u1.cpp` |
+| preconditioner | — | `U1Matvec::diagonal` → `U1ChainExpander::diagonal` | `src/compop/heff/comp.cpp`, `src/compop/matvec/expand_u1.cpp` |
 | wavefunction structure | — | `DotBlockVec`, `match_structure`, `PsiLayout::pack` / `unpack` | `include/compop/core/blockvec.hpp`, `src/compop/matvec/psi_layout.cpp` |

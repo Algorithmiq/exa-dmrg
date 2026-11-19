@@ -1044,7 +1044,7 @@ PySCF's convention. A closed-shell determinant is always `+1` — alpha and beta
 orbitals, so the two counts cancel — so an unsigned permutation is right on closed shells and
 wrong on open ones. LiH/STO-3G solved twice, once on integrals permuted by `[5, 2, 0, 4, 1, 3]`,
 both runs at FCI to 1e-14, over the 60 determinants above 1e-4
-(`mps/08-orbital_order.py`):
+(`mps/09-orbital_order.py`):
 
 | read-out | determinants shared | coefficients agreeing |
 |---|---|---|

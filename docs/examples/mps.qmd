@@ -238,7 +238,7 @@ A closed-shell determinant is always $+1$ — α and β occupy the same orbitals
 are equal and their sum is even. Only open shells can flip. That is what makes an unsigned
 permutation dangerous: it is correct on exactly the determinants anyone checks by eye.
 
-`08-orbital_order.py` solves LiH/STO-3G twice, once on integrals permuted by
+`09-orbital_order.py` solves LiH/STO-3G twice, once on integrals permuted by
 `[5, 2, 0, 4, 1, 3]`. Both runs reach FCI to $10^{-14}$, so the state is never in question:
 
 ```
@@ -266,7 +266,7 @@ Two ways to judge a truncated list, and they differ. Keeping the MPS coefficient
 rest gives an energy that converges but need not improve at every step, since dropping a
 determinant is not a variational operation on the others. Rediagonalizing $H$ in the span of the
 selected determinants — the selected-CI question — falls monotonically: the sets are nested, and a
-larger subspace cannot raise the lowest eigenvalue. `07-determinants_from_an_mps.py` prints both.
+larger subspace cannot raise the lowest eigenvalue. `08-determinants_from_an_mps.py` prints both.
 
 The procedure keeps block2's name, sampling, although nothing is drawn at random. block2's author
 says the same of theirs, in

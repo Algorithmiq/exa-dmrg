@@ -1,6 +1,6 @@
 """A run on reordered orbitals, read back out in the original order.
 
-    python -m examples.python.mps.08-orbital_order
+    python -m examples.python.mps.09-orbital_order
 
 LiH/STO-3G with every orbital active, solved twice: once on pyscf's integrals, once on a randomly
 permuted copy. Both reach the same energy, so the state is never in question -- what differs is
