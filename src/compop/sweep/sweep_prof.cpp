@@ -722,9 +722,8 @@ void prof_emit_summary(const RunContext &ctx,
                  mv_xfer = dl(a.bs[1], b.bs[1]) + dl(a.bs[4], b.bs[4]);
     split(sbuf, sizeof(sbuf), mv_gemm + mv_kern, mv_xfer, d_mv);
     row(0, "matvec", "[GPU·CPU·IO]", d_mv, sbuf);
-    // gemm row with the achieved FP64 throughput: delta flops / gemm seconds. The
-    // paper's batched GEMMs run close to the FP64 tensor-core peak — far below that
-    // means math mode/batching issues.
+    // gemm row with the achieved FP64 throughput: delta flops / gemm seconds. Far below
+    // the FP64 tensor-core peak points to math-mode or batching issues.
     {
         char tf[48] = "";
         tflops(tf, sizeof(tf), tfr[0]);

@@ -515,7 +515,7 @@ long comm_handle(const std::optional<nb::object>& comm) {
 } // namespace
 
 NB_MODULE(_compop, m) {
-    m.doc() = "gpu-dmrg compop engine: complementary-operator DMRG (arXiv:2311.02854) — two-site,\n"
+    m.doc() = "gpu-dmrg compop engine: complementary-operator DMRG — two-site,\n"
               "SZ sector, block-sparse throughout, device-resident matvec/renormalization on gpu=True";
     m.def("version", &compop::version, "Return the library version string.");
     m.def(
@@ -797,7 +797,7 @@ NB_MODULE(_compop, m) {
             nb::arg("noise") = std::vector<double>(),
             nb::arg("e_conv_min_sweeps") = 0,
             "Run the DMRG and retain the converged MPS (drops a previous one). One sweep = one "
-            "direction (Block2/Focus counting); a full round trip is 2 sweeps. Returns "
+            "direction (Block2 counting); a full round trip is 2 sweeps. Returns "
             "(energy, discarded_weight): the lowest sweep energy (incl. ecore) and the final "
             "sweep's max discarded weight — the pair a bond-dimension extrapolation needs. "
             "e_conv > 0: stop early once BOTH sweep directions move less than it against their "

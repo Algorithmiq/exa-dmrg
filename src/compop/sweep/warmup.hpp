@@ -34,8 +34,8 @@ private:
 
 // The cold seed, environment side: the low-energy basis of the grown block's Hamiltonian, at most
 // `cap` states chosen around the target filling (lowest_h_eigvecs). Only that one operator is
-// built (Eq. 19), densified for the per-sector eigensolve, which runs on the CPU as in the paper
-// (§3); a lossless step keeps every state but still yields a real isometry.
+// built, densified for the per-sector eigensolve, which runs on the CPU; a lossless step keeps every state but still
+// yields a real isometry.
 class BlockHSeeder : public WarmupSeeder {
 public:
     // With the configuration's debug switch, rank 0 keeps each step's untruncated labels for the

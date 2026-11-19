@@ -13,7 +13,7 @@
 
 namespace compop {
 
-// Per-bond device-resident operator context (paper Fig. 1c): the bond's stored qop blocks
+// Per-bond device-resident operator context: the bond's stored qop blocks
 // uploaded once to a resident device buffer, then shared by the matvec and the grow (one upload/bond
 // instead of each re-uploading). add() bulk-copies the distinct blocks (deduplicated by operand id)
 // and records where each lands;

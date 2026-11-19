@@ -19,8 +19,8 @@ struct SymPayload {
     bool swapL = false, swapR = false;
 };
 
-// One term µ of the bond Hamiltonian H = Σ_µ coeff · Ô^L ⊗ D1 ⊗ D2 ⊗ Ô^R (arXiv:2311.02854,
-// Eq. 5) over L | c1 | c2 | R. The block operands are operators whose block x is the operand
+// One term µ of the bond Hamiltonian H = Σ_µ coeff · Ô^L ⊗ D1 ⊗ D2 ⊗ Ô^R
+// over L | c1 | c2 | R. The block operands are operators whose block x is the operand
 // operand_handle(*L, x) (store/operand.hpp); the dots are the centre-site operators (4 × 4 in U(1),
 // the 3 × 3 reduced matrices in SU(2)). The internal Jordan-Wigner strings of each side are in its
 // operators; sys_jw is the sys|env coupling parity (-1)^{N_sys}, taken on the input side of the

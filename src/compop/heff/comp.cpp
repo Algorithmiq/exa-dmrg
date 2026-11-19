@@ -122,7 +122,7 @@ DotBlockVec U1Matvec::apply_bs(const DotBlockVec& psi) const {
                 }
             }
         }
-        // reduction (Eq. 13): σ(c1',c2')(l'-sec, r'-sec) += ζ_t · V.
+        // reduction: σ(c1',c2')(l'-sec, r'-sec) += ζ_t · V.
         for (const auto& [key, Vm] : V)
             acc(out[ccp], key, scaled(Vm, tm.w));
     }

@@ -159,13 +159,13 @@ struct RunResult {
     bool retained_fwd = false;
 };
 
-// Complementary-operator ("compop") DMRG (arXiv:2311.02854). Two-site finite sweeps; one sweep =
-// one direction (the Block2/Focus convention) — sweeps alternate forward/backward starting
+// Complementary-operator ("compop") DMRG. Two-site finite sweeps; one sweep =
+// one direction (the Block2 convention) — sweeps alternate forward/backward starting
 // forward, so a full round trip counts as 2 and a run may end on either chain end. Left/right
-// renormalized blocks grow toward two centre sites; the factorized H_eff (Eq. 5) is solved by a
+// renormalized blocks grow toward two centre sites; the factorized H_eff is solved by a
 // block-sparse Davidson restricted to the (n_elec, two_sz) sector (the restriction is structural —
 // only target-sector blocks exist); Ψ is split by a per-sector density-matrix decimation to
-// max_bond, renormalizing the block on each side (Eqs. 15-18). A truncated warm-up (block-
+// max_bond, renormalizing the block on each side. A truncated warm-up (block-
 // Hamiltonian basis) seeds the right blocks. Everything is block-sparse; with opts.gpu the matvec
 // and renormalization run on the GPU.
 // `keep` (optional): hand the end-of-run state (retained MPS + stored blocks/scratch) to the caller

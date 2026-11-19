@@ -656,8 +656,8 @@ void comp_normal_recipe_sys(const RenormBlock& X,
 // host and device): drop the S/H contributions this rank does not own — an A/B (2-index)-sourced
 // contribution belongs to its pair's owner rank, one from a replicated source (cre/des/S/H/IX/PX/site
 // pieces) to rank 0 — so every contribution is counted exactly once across ranks. The projected/formed
-// S/H come out partial and are completed by a rank merge / device reduce (grow: allreduce_grow_sh —
-// the paper's "communication of Ŝp and Ĥ"; matvec-S: build_comp's S merge). The A/B outputs (family
+// S/H come out partial and are completed by a rank merge / device reduce (grow: allreduce_grow_sh;
+// matvec-S: build_comp's S merge). The A/B outputs (family
 // 1/2) are output-filtered in form_and_project_facs_gpu; cre stays replicated-compute. No-op at
 // 1 rank. A source's owner follows from its identity: X's stored A/B, cre/des and S by their keys
 // (every rank then reads only stores it owns — the precondition for dropping the foreign replicas),

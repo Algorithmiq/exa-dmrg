@@ -27,7 +27,7 @@
 
 namespace compop {
 
-// Block-sparse device executor for one bond's complementary-operator matvec (Eqs. 9-13) — the device form of
+// Block-sparse device executor for one bond's complementary-operator matvec — the device form of
 // U1Matvec::apply_bs. Ψ/σ and the stage intermediates U/V are packed per (sector,sector) block
 // (VRAM ~S× smaller than a flat per-term nterm×M_L×M_R layout). Per apply: colored/scaled O^R GEMMs
 // into U, O^L GEMMs into V, ζ-reduction into σ. Identity factors are never materialized: an
@@ -264,7 +264,7 @@ GemmArgs gemm_args(const GemmRun& r, bool stage2, int a = 1) {
     return {r.trans ? CUBLAS_OP_T : CUBLAS_OP_N, CUBLAS_OP_N, r.op_ld, r.n * a, r.n * a};
 }
 
-// Concurrent-GEMM streams (paper §2.3: "combine the use of batched GEMM with CUDA streams" — at
+// Concurrent-GEMM streams: batched GEMMs on several streams (at
 // small batchCounts/block sizes a single stream leaves the device underfilled between launches).
 // One cuBLAS handle per stream: a shared handle's workspace must not be used from concurrent
 // streams. Lazy init, process lifetime; any failure → sequential fallback (default stream/handle).
@@ -1793,7 +1793,7 @@ GpuExecutor::~GpuExecutor() {
 
 // Cumulative FP64 GEMM work executed by GpuExecutor::apply: Σ 2·m·n·k over the plan's real
 // GEMMs (identity copies excluded), accumulated per apply. The sweep summary divides the delta by
-// the gemm seconds → achieved TFLOPS (the paper runs close to the FP64 tensor-core peak).
+// the gemm seconds → achieved TFLOPS.
 namespace {
 double g_comp_flops = 0.0;
 double g_comp_fam_flops[8] = {};

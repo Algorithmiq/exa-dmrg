@@ -16,13 +16,13 @@
 #include "compop/matvec/matvec.hpp"
 #include "compop/store/renorm_block.hpp"
 
-// Four-operator effective Hamiltonian of the complementary-operator algorithm
-// (arXiv:2311.02854, Eq. 5/7/9-13). Each Hamiltonian term µ is a product of four
+// Four-operator effective Hamiltonian of the complementary-operator algorithm.
+// Each Hamiltonian term µ is a product of four
 // separate operators, one per coarse site of the two-site superblock  L | C1 | C2 | R :
-//     H = Σ_µ  Ô^L_µ ⊗ Ô^{C1}_µ ⊗ Ô^{C2}_µ ⊗ Ô^R_µ        (Eq. 5)
+//     H = Σ_µ  Ô^L_µ ⊗ Ô^{C1}_µ ⊗ Ô^{C2}_µ ⊗ Ô^R_µ
 // O^L, O^R act on the renormalized blocks (dim M_L, M_R); O^{C1}, O^{C2} are the bare
 // 4×4 operators on the two centre sites. The matvec applies them index-by-index with
-// the fermion sign ζ_{µ l c1 c2} (Eq. 7).
+// the fermion sign ζ_{µ l c1 c2}.
 //
 // Ψ is stored as a 4M_L × 4M_R matrix: row = l*4 + c1, column = c2*M_R + r. The layout
 // and the sign conventions are gated bit-exact against the dense reference matvec
@@ -41,7 +41,7 @@ struct CompH {
     std::vector<SecRange> sysSecs, envSecs; // sector ranges of the L / R block bases
     SysDotOps sys;                          // owns the sys factors (.facs) the terms point into
     EnvDotOps env;                          // owns the env factors
-    // The µ-term list (Eq. 5), each term a (sys = O^L ⊗ D1 | env = D2 ⊗ O^R) factored product
+    // The µ-term list, each term a (sys = O^L ⊗ D1 | env = D2 ⊗ O^R) factored product
     // with 4 × 4 dots; its owner comes from the Distribution (build_comp).
     TermList terms;
     // Internal coupling (Lb↔c1 / c2↔Rb): the O^L/O^R blocks of these terms point at the
@@ -93,19 +93,18 @@ CompH build_comp(const RenormBlock& Lb,
                  const Distribution& dist = dist_1d(),
                  bool device = true);
 
-// The U(1) bond matvec (arXiv:2311.02854, Eqs. 9-13). Each Hamiltonian term µ (Eq. 5) is expanded
-// into its centre-site dot-state transitions (c1,c2)→(c1',c2') with a scalar weight — the Abelian-SZ
-// case where "O^μ_{C₁'C₁} and O^μ_{C₂'C₂} are just numbers, and Eqs. (9),(10) can be omitted" (paper
-// §2.2). The block operators O^L/O^R stay at dimension M_L/M_R (no 4M_L×4M_R materialization); the
-// L↔c1 and c2↔R Jordan-Wigner coupling is folded into the stored operators at build time
-// (dot-transfer form, see dotblocks.hpp), then factored back into the four separate factors (O^L
-// block, O^C1/O^C2 4×4 dots, O^R block). The term list (CompH) is moved in and owned here (the
-// term operator pointers stay valid); the device executor lets it go (release_host_operands).
+// The U(1) bond matvec. Each Hamiltonian term µ is expanded into its centre-site dot-state
+// transitions (c1,c2)→(c1',c2') with a scalar weight: with Abelian symmetry a site operator connects
+// single site states, so its matrix elements are numbers. The block operators O^L/O^R stay at dimension M_L/M_R (no
+// 4M_L×4M_R materialization); the L↔c1 and c2↔R Jordan-Wigner coupling is folded into the stored operators at build
+// time (dot-transfer form, see dotblocks.hpp), then factored back into the four separate factors (O^L block, O^C1/O^C2
+// 4×4 dots, O^R block). The term list (CompH) is moved in and owned here (the term operator pointers stay valid); the
+// device executor lets it go (release_host_operands).
 class U1Matvec final : public Matvec {
 public:
     int ML = 0, MR = 0, nterm = 0; // left/right block dims, number of dot-resolved terms (all ranks)
     CompH h;                       // owns the operators the terms point into
-    // Build the per-bond units from the four-operator term list (Eq. 5): the run's chain expander
+    // Build the per-bond units from the four-operator term list: the run's chain expander
     // (U1ChainExpander, from the SymmetryRules) splits each µ-term into its dot-state transitions,
     // sorted by output block, and keeps this rank's owner range of them (MPI: each rank produces a
     // partial σ / diagonal that the solve completes; one rank: every unit). The odd-h.c. output
@@ -115,7 +114,7 @@ public:
     // MatvecPlan::G2::sgn). dist: the unit slice and, for the device Davidson, the vector slices
     // and completions; it must outlive this object.
     void build(CompH&& src, const Distribution& dist = dist_1d());
-    // The reference matvec (Eqs. 9-13) straight from the units, block by block through maps, the
+    // The reference matvec straight from the units, block by block through maps, the
     // two-stage U/V intermediates kept block-sparse; the oracle of the compiled plan. It reads every
     // operator's host values, so it needs materialized factors (comp_shell = false).
     DotBlockVec apply_bs(const DotBlockVec& psi) const;

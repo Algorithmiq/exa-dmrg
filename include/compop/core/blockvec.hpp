@@ -12,8 +12,7 @@ namespace compop {
 // Block-sparse two-index vector — the DMRG two-site wavefunction Ψ over a row (sys) basis and a
 // column (env) basis, each partitioned into QN sectors. Only the (row-sector, col-sector) blocks
 // whose QN sum equals the target sector are stored as dense sub-blocks; everything else is
-// structurally zero, and the full dense 4M_L×4M_R Ψ is never materialized. (The paper,
-// arXiv:2311.02854, batches dense per-sector-block GEMMs; we additionally keep Ψ block-sparse.)
+// structurally zero, and the full dense 4M_L×4M_R Ψ is never materialized.
 //
 // Only ~S of the S² sector pairs are populated (for each sys sector exactly one env sector
 // couples to the target), so the footprint is ~M²/S instead of dense M². BlockVecs built over

@@ -34,7 +34,7 @@ struct Fac {
     // Borrow-fac: a trivial single-term factor
     // references the stored operator of the renormalized block (X.A/X.B/X.P/X.Q/X.cre/X.H, or the
     // build's once-owned IX/PX) instead of deep-copying it into `block` — the loaded compop are the
-    // GEMM operands (paper Eqs. 9-13). `coeff` then carries the scalar (owned facs fold it into the
+    // GEMM operands of the matvec. `coeff` then carries the scalar (owned facs fold it into the
     // data on insert and keep coeff == 1.0; every consumer multiplies by coeff, so both modes read
     // identically). Lifetime: the source RenormBlock outlives the CompH + plan — both die inside
     // solve() before the block is OOC-freed. Written by addf_ref; addf_impl materializes a borrow
@@ -104,8 +104,8 @@ struct BlockC; // renorm_bs.hpp — block-sparse truncation matrix (forward decl
 // operator with it. Result indexes the kept-basis sectors (== C.keptSecs).
 BlockSparseOp trunc_dot_bs(const DotOp& O, const BlockC& C);
 
-// Complementary-operator forming (P,Q are linear in A,B — Eqs. 22-23): the complementary P,Q are linear in the stored
-// normal A,B (Eqs. 22-24), so the engine forms them on the fly instead of storing/recursing them:
+// Complementary-operator forming: the complementary P,Q are linear in the stored
+// normal A,B, so the engine forms them on the fly instead of storing/recursing them:
 //   P_ij^{st} = ½ Σ_{kl∈X.orbs} (ik|jl)·A_kl^{st,T}
 //   Q_ij^{st} = δ_st Σ_kl (ij|kl) Σ_λ B_kl^{λλ}  −  Σ_kl (il|kj)·B_kl^{ts}
 // i,j ∈ externals; k,l ∈ X.orbs. CPU reference (weighted block-sparse sum) — the oracle the GPU
@@ -122,8 +122,8 @@ OpStore<std::array<int, 4>> form_comp_Q(const RenormBlock& X, const Integrals& i
 // up to GPU-vs-CPU dgemm roundoff. Require a CUDA device.
 // ctx (optional): a per-bond device-resident context holding the block's A,B qop blocks (uploaded once).
 // When given, the W·Astack executor references the resident A,B blocks instead of re-uploading them on
-// each of the 8 (P/Q × s,t) calls — the paper Fig. 1c "operators resident, form intermediates on GPU"
-// upload amortization. Bit-identical to ctx=nullptr (reference-only). See GpuBondCtx in store/residency.hpp.
+// each of the 8 (P/Q × s,t) calls, so the upload is paid once per bond. Bit-identical to ctx=nullptr (reference-only).
+// See GpuBondCtx in store/residency.hpp.
 OpStore<std::array<int, 4>> form_comp_P_gpu(const RenormBlock& X,
                                             const Integrals& ints,
                                             const std::vector<int>& externals,
@@ -193,8 +193,8 @@ struct StackForm {
 // as per-entry reductions. Config::su2_form_stack = 2 sends every stack to the GEMM.
 bool stack_runs_as_gemm(const StackForm& f, std::size_t n_out, std::size_t n_src);
 
-// GPU forming of the complementary S factor list (env dot order) — "form intermediates on the
-// fly" (Eq. 24). Same result as the host S factor lists of the matvec build (comp_S_recipe_env
+// GPU forming of the complementary S factor list (env dot order) — formed on the
+// fly. Same result as the host S factor lists of the matvec build (comp_S_recipe_env
 // reduced on the host) — the per-dot consolidated (block,dot) factors — but the Σ_k coeff_k·src_k
 // consolidation is a device-resident weighted reduction over the stored compop (X.S, X.B, X.A^T,
 // bx.cre/des/IX) instead of the host sum.
@@ -288,7 +288,7 @@ EnvDotOps build_env_dotblocks(const RenormBlock& X,
                               bool only_h = false,
                               bool keep_h_fold = false);
 
-// Full unified fused form+project (Eqs. 15-18): all families (normal cre/A/B + complementary S + the
+// Full unified fused form+project: all families (normal cre/A/B + complementary S + the
 // folded H) formed directly from X's stored compop (no host build_*_dotblocks / bs_axpy materialization) and
 // projected in one chunked device-resident pass that shares the op pool. Returns the projected
 // (renormalized) ops keyed {family, k0..3}: cre=0, A=1, B=2, S=3, H=4 — the grow demuxes into Y. Same

@@ -1,5 +1,5 @@
 // Gate: the device-resident block-sparse executor GpuExecutor reproduces the CPU block-sparse complementary-operator
-// matvec apply_bs (Eqs. 9-13) to FP64 roundoff (<1e-10) on real renormalized bonds, including
+// matvec apply_bs to FP64 roundoff (<1e-10) on real renormalized bonds, including
 // multi-chunk / multi-Δq Q (the colored beta=1 accumulation + atomicAdd reduction must be correct).
 // Skips itself cleanly when no CUDA device is present, so CPU-only / cloud-without-GPU runs stay green.
 //

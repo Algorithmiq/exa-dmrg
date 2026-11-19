@@ -20,8 +20,8 @@
 namespace compop {
 
 // The renormalized blocks of both sides, the isometries and the per-bond warm starts of a run
-// and, out of core (the paper's operator streaming, arXiv:2311.02854 §3), the pager that holds
-// them, its asynchronous front-end (Fig. 1c), and the A/B spill of the host offload with its device
+// and, out of core, the pager that holds
+// them, its asynchronous front-end, and the A/B spill of the host offload with its device
 // window. Only a sliding window of blocks is resident; a block is freed only after it is saved,
 // and ensure_l/ensure_r reload on demand, so over-eviction costs a reload, never a wrong result.
 // The isometries and the warm starts are saved and loaded synchronously.

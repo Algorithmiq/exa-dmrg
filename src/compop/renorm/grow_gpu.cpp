@@ -343,7 +343,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
         return it == sh_index.end() ? -1 : it->second;
     };
 
-    // Per-bond device-resident operator context (paper Fig. 1c): upload the bond's stored-qop source blocks
+    // Per-bond device-resident operator context: upload the bond's stored-qop source blocks
     // (referenced by every fac's pre_reds) and the 4 C.slice blocks once, resident, so each chunk's executor
     // references them instead of re-uploading + host-copying them per chunk. Kills the per-chunk transfer
     // and the per-chunk host-staging copy. The matvec
@@ -405,8 +405,8 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
     // for any operator, not just the small ones. The projection is a sum over facs, so splitting it is
     // math-invariant (a reordered FP sum, within executor roundoff).
     std::vector<std::vector<SubPlan>> perKey(nop); // ≥1 sub-plan per operator key
-    // Phase 1 (parallel descriptor build) — the paper's CPU "expansion of the equations into
-    // matrix-matrix multiplications". Scope created by the master before the parallel region → wall time.
+    // Phase 1 (parallel descriptor build): the operator sums expanded into matrix products on the
+    // host. Scope created by the master before the parallel region → wall time.
     auto _p1 = std::make_unique<CProfScope>("grow/fap_plan1");
 #pragma omp parallel for schedule(dynamic, 1)
     for (int op = 0; op < nop; ++op) {
@@ -1103,7 +1103,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_project_facs_gpu(const std::vec
                                      on_sources_planned);
 }
 
-// Full unified fused form+project (Eqs. 15-18): all families (normal cre/A/B + complementary S + the
+// Full unified fused form+project: all families (normal cre/A/B + complementary S + the
 // folded H) formed directly from X's stored compop (no host build_*_dotblocks / bs_axpy materialization —
 // complementary-operator references the stored operators) and projected in one chunked device-resident pass that shares
 // the op pool. Returns the projected ops keyed {recipe_code, k0..3} (cre, A, B, S, H) — the caller

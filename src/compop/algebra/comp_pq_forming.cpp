@@ -1,4 +1,4 @@
-// Complementary P,Q forming from the stored A,B (paper Eqs. 22-24): the CPU reference
+// Complementary P,Q forming from the stored A,B: the CPU reference
 // (form_comp_P/Q — the oracle and no-CUDA fallback), the W·Astack batched-GEMM executor
 // (wastack_gpu) and its GPU entry points (form_comp_P/Q_gpu, incl. the device-resident
 // output mode). Consumers: the sweep driver (on-demand P/Q at the consuming bond) and the
@@ -34,9 +34,9 @@
 
 namespace compop {
 
-// =====================  Complementary-operator forming (P,Q are linear in A,B — Eqs. 22-23)  =====================
-// The complementary P,Q are linear in the stored normal A,B blocks (Eqs. 22-24), so they
-// need not be stored or recursed — the engine forms them on the fly "to reduce memory cost". From the
+// =====================  Complementary-operator forming (P,Q are linear in A,B)  =====================
+// The complementary P,Q are linear in the stored normal A,B blocks, so they
+// need not be stored or recursed — the engine forms them on the fly. From the
 // algebra (verified bit-exact against comp_P/comp_Q and the recursion-grown X.P/X.Q):
 //   P_ij^{st} = ½ Σ_{kl∈X.orbs} (ik|jl) · A_kl^{st,T}      (A_kl^{st}=a†_kσ a†_lτ ⇒ A^T = a_lτ a_kσ)
 //   Q_ij^{st} = δ_st Σ_{kl} (ij|kl) Σ_λ B_kl^{λλ}  −  Σ_{kl} (il|kj) · B_kl^{ts}  (B_kl^{λμ}=a†_kλ a_lμ)

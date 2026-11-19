@@ -329,7 +329,7 @@ void U1Ops::stash_advance(GpuBondCtx* out, int bond) {
     }
 }
 
-// Form the missing block-level P,Q of block X on demand from its A,B (Eqs. 22-24), for the
+// Form the missing block-level P,Q of block X on demand from its A,B, for the
 // comp-side block of the current bond (`ext` = the complement orbitals). The grow does not form or
 // store P,Q; they are formed here, right before the matvec build, on the device when use_gpu. No-op
 // if X already has P/Q (or is the vacuum/edge block).
@@ -431,7 +431,7 @@ void U1Ops::shape_of(int b, const StateBlock& psi, BondShape& s) {
     s.env_labels = coupled_labels(couple(Rb.qn, /*sysSide=*/false));
 }
 
-// Builds the two-site problem at bond b: the four-operator matvec (arXiv:2311.02854, Eq. 5/7/9-13),
+// Builds the two-site problem at bond b: the four-operator matvec,
 // build-once/apply-many, batched per-symmetry-block O^R / O^L GEMMs, no 4M materialization. Edge
 // bonds use the vacuum boundary block, so every bond runs through this one path. Dynamic NC/CN:
 // normal 2-index ops on the shorter block.
@@ -700,7 +700,7 @@ void U1Ops::build(int b, int grow_dir, BondShape& s) {
         tim_.build += steady_now() - tb0;
 }
 
-// The fully block-sparse Davidson (the paper's eigensolver, §2.1): the wavefunction and the
+// The fully block-sparse Davidson: the wavefunction and the
 // diagonal preconditioner are block-sparse. psi carries the prediction/cross-sweep guess in and the
 // converged vector out; the sector restriction is structural (only target-sector blocks exist).
 // COMPOP_RSS_TRACE: per-bond host-residency attribution — VmRSS plus the ψ-sized object footprints
@@ -829,8 +829,8 @@ void U1Ops::release() {
     formpq_qout_.release_buffer();
 }
 
-// Decimation: per-sector ρ = Ψ Ψᵀ (sys) / Ψᵀ Ψ (env) → BlockC, no dense ρ, no dense C; on the CPU,
-// as in the paper (§3). Perturbative noise mixes the per-channel densities of the consumed block's
+// Decimation: per-sector ρ = Ψ Ψᵀ (sys) / Ψᵀ Ψ (env) → BlockC, no dense ρ, no dense C; on the CPU.
+// Perturbative noise mixes the per-channel densities of the consumed block's
 // owned operators into ρ — the integral-weighted S and pair A/B point the injected directions along
 // H (see NoiseSource). Owner-partitioned like every store consumer; the mix allreduces across ranks.
 BlockC U1Ops::decimate(int b, bool sys, const StateBlock& psi, const BondShape& s, int M, double* dw, double lam) {
@@ -849,7 +849,7 @@ BlockC U1Ops::decimate(int b, bool sys, const StateBlock& psi, const BondShape& 
                : decimate_env_bs(psi, ML, MR, s.env_labels, M, dw, ns.lambda > 0.0 ? &ns : nullptr);
 }
 
-// Renormalization (Eqs. 15-18): grow the block by the centre site next to it and project Cᵀ·O·C per
+// Renormalization: grow the block by the centre site next to it and project Cᵀ·O·C per
 // operator, no dense 4M materialization; on the GPU when use_gpu, else on the CPU, bit-faithful.
 void U1Ops::grow(int b, bool sys, const BlockC& C) {
     const int src = sys ? b - 1 : b + 2;   // the consumed block

@@ -14,9 +14,8 @@
 
 namespace compop {
 
-// Async out-of-core engine (arXiv:2311.02854 §3, Fig. 1c: "loading compop from disk to CPU ... can be
-// hidden by the Davidson diagonalization and renormalization steps ... after the renormalized operators
-// are formed, they are copied back to CPU and then stored on disk asynchronously"). A save worker and a
+// Async out-of-core engine: blocks are read from disk while the Davidson and the renormalization run,
+// and renormalized blocks are copied to the host and written to disk in the background. A save worker and a
 // load worker each serve their own FIFO queue — with a single shared queue a multi-GB write-back queued
 // ahead of the next prefetch would delay the load past its hide window. So the sweep's blocking waits
 // overlap the compute instead of serializing after it, and writes never delay reads.

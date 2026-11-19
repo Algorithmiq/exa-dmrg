@@ -41,7 +41,7 @@
 #include "compop/memory/run_memory.hpp"
 #include "compop/solver/bond_solve.hpp"
 #include "compop/solver/davidson.hpp"
-#include "compop/store/async_ooc.hpp"   // async write-back + prefetch (arXiv:2311.02854 §3, Fig. 1c)
+#include "compop/store/async_ooc.hpp"   // async write-back + prefetch
 #include "compop/store/block_pager.hpp" // out-of-core renorm-block paging
 #include "compop/store/renorm_block.hpp"
 #include "compop/store/residency.hpp"

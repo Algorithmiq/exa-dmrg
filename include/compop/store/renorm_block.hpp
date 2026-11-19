@@ -19,7 +19,7 @@
 // operator algebra (dense 4^m Fock space — the exact reference the whole engine is unit-tested
 // against, and the source of the 1-orbital site/dot operators), and the renormalized-block
 // construction (RenormBlock: the per-block normal a/A/B and complementary S/P/Q operator stores,
-// grow + truncate). Spin-unrestricted with explicit α/β labels (KY09; arXiv:2311.02854),
+// grow + truncate). Spin-unrestricted with explicit α/β labels (KY09),
 // SZ symmetry.
 
 namespace compop {

@@ -302,7 +302,7 @@ void comp_PQ_recipe_su2(const RenormBlock& X,
                         std::vector<SContrib>& recipe,
                         std::vector<DenseMatrix>& dots);
 
-// The complementary-S forming recipe (Eq. 24), env/sys dot order. Env order: the JW parity lives
+// The complementary-S forming recipe, env/sys dot order. Env order: the JW parity lives
 // in the 4×4 dot → pure reduction (one transpose flag for X.A^T). Sys order: the dot folds the JW
 // block parity via bs_diag_mul(PX,·) — sector-constant ±1 folded into the weight (parBra/parKet).
 // `bx` must outlive the recipe (it holds the srcs).

@@ -130,8 +130,8 @@ struct MatvecPlan {
     // Resident (default whenever it fits) vs rolling forming. Resident: formed blocks get d_op
     // slots and one forming pass per bond in the ctor (cwin/cform stay empty). Rolling
     // (form_resident=false): formed blocks live in a reused window buffer (window_doubles = max
-    // chunk footprint) that each chunk re-forms as part of every apply — the paper's "form
-    // intermediates" step, run per contraction batch so the formed comp-ops never sit resident
+    // chunk footprint) that each chunk re-forms as part of every apply — the forming
+    // step, run per contraction batch so the formed comp-ops never sit resident
     // through the Davidson. Partial residency softens the re-forming cost: the plan promotes
     // the formed blocks with the largest window footprint (size × chunk appearances) to
     // ctor-formed d_op residents (op_formed == 2) within the spare-VRAM budget, so a block that

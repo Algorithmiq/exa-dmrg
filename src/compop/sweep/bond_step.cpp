@@ -456,7 +456,7 @@ void run_sweeps(const RunContext& ctx,
             (cfg.dav_rtol_warm > 0 && sweep < cfg.dav_warm_sweeps) ? cfg.dav_rtol_warm : cfg.dav_rtol;
         run.begin_sweep(sweep);
         // One half-sweep per iteration, alternating direction (even = forward for a fresh run; dir0
-        // flips a resumed run) — the Block2/Focus sweep-counting convention. Each half visits every
+        // flips a resumed run) — the Block2 sweep-counting convention. Each half visits every
         // bond once; energy, discarded weight and timings are reported per half, labelled with its
         // direction. A run may end on either chain end.
         const bool fwd = ((sweep + dir0) % 2 == 0);

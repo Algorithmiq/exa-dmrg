@@ -404,7 +404,7 @@ namespace {
 // Multi-rank completion of the grow's partial S/H: the grow paths assemble S/H from owned
 // contribution subsets only (the CPU/dense builders via zero-weighted off-owner calls, the GPU
 // grow via filter_sh_recipe); the rank-ordered union merge completes every S_p and H
-// identically on every rank (the paper's "communication of Ŝp and Ĥ"). No-op at 1 rank.
+// identically on every rank. No-op at 1 rank.
 //
 // Completed in budget-sized groups of keys rather than in one call: the set is ~K·M² doubles and the
 // flat merge packs a second copy of whatever it is handed, so a single call held the whole set twice
@@ -1567,8 +1567,8 @@ RenormBlock grow_renorm_gpu(const RenormBlock& X,
     if (streamed)
         Y.ab_stub = true;
     seal_ids(Y); // the spill's stubs and the stash registration carry the identities
-    // Renormalize the stored complementary compop P,Q (Eq. 19). P,Q are linear in A,B (Eqs. 22-23),
-    // so renormalizing them (Eqs. 15-18) equals forming them from the already-renormalized A,B —
+    // Renormalize the stored complementary compop P,Q. P,Q are linear in A,B,
+    // so renormalizing them equals forming them from the already-renormalized A,B —
     // the W·Astack GEMM on the GPU. The A,B it reads are the device-resident copies
     // (register_ops_resident) → no GPU→host→GPU round-trip. Bit-identical to the direct
     // Eqs.-15-18 projection; P,Q stay stored compop.
