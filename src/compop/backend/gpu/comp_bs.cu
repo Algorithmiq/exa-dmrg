@@ -714,8 +714,8 @@ struct GpuExecutor::Impl {
     int* d_fg_clo = nullptr;
     int* d_fg_chi = nullptr;
     // Streamed cre/des region (compop_cd_stream_run): what the ctor left to the slices. Term operands
-    // land in their d_op slots by device copy, forming contributions accumulate into the formed
-    // slots, and the stacked formings run their region columns per slice.
+    // land in their d_op slots by device copy and forming contributions accumulate into the formed
+    // slots.
     struct StreamCopy {
         std::size_t off, n, dst; // cre-prefix [off, off+n) → d_op + dst
     };
@@ -727,14 +727,6 @@ struct GpuExecutor::Impl {
         double w;
     };
     std::vector<StreamForm> s_form; // in plan order: contiguous per output
-    struct StreamStack {
-        int rows, cols;
-        std::vector<double*> out;
-        std::vector<std::size_t> off; // per region column: its cre-prefix offset
-        std::vector<char> tr;
-        std::vector<double> W; // out × region columns, row-major
-    };
-    std::vector<StreamStack> s_stack;
 
     double plan_flops = 0.0;                       // Σ 2·m·n·k over the plan's real GEMMs (per apply; TFLOPS counter)
     std::string dump_path;                         // COMPOP_GEMM_DUMP: this executor's dump file
@@ -1374,61 +1366,6 @@ void GpuExecutor::Impl::form(const MatvecPlan& plan, const OperandRoutes& r, con
                 // its own (the comp-S allreduce would absorb it).
                 check_gpu(cudaDeviceSynchronize(), "sync form");
             }
-            if (!plan.sform.empty()) {
-                // The stacked forming: per class and sector pair one gather + GEMM + scatter. The
-                // storage orientation of a source composes with its own transpose, as above.
-                std::vector<GpuStackForm> sf(plan.sform.size());
-                // A stacked forming with streamed columns keeps them for the slices: its W is
-                // split by column, and both parts add into the zeroed outputs.
-                std::vector<std::vector<double>> w_kept(plan.sform.size());
-                for (std::size_t i = 0; i < plan.sform.size(); ++i) {
-                    const MatvecPlan::SForm& f = plan.sform[i];
-                    GpuStackForm& g = sf[i];
-                    g.rows = f.rows;
-                    g.cols = f.cols;
-                    std::vector<std::size_t> keep_c, str_c;
-                    for (std::size_t c = 0; c < f.src_op.size(); ++c)
-                        (r.streamed(f.src_op[c]) ? str_c : keep_c).push_back(c);
-                    const std::size_t nout = f.out_op.size(), ncol = f.src_op.size();
-                    for (std::size_t c : keep_c) {
-                        const std::size_t op = static_cast<std::size_t>(f.src_op[c]);
-                        g.src.push_back(r.dev[op]);
-                        g.tr.push_back((f.src_tr[c] != 0) != (r.op_tr[op] != 0) ? 1 : 0);
-                    }
-                    for (int o : f.out_op)
-                        g.out.push_back(im.d_op + r.opoff[static_cast<std::size_t>(o)]);
-                    if (str_c.empty()) {
-                        g.W = f.W.data();
-                        continue;
-                    }
-                    auto sub_w = [&](const std::vector<std::size_t>& cols) {
-                        std::vector<double> w(nout * cols.size());
-                        for (std::size_t row = 0; row < nout; ++row)
-                            for (std::size_t k = 0; k < cols.size(); ++k)
-                                w[row * cols.size() + k] = f.W[row * ncol + cols[k]];
-                        return w;
-                    };
-                    w_kept[i] = sub_w(keep_c);
-                    g.W = w_kept[i].data();
-                    Impl::StreamStack st;
-                    st.rows = f.rows;
-                    st.cols = f.cols;
-                    st.out = g.out;
-                    for (std::size_t c : str_c) {
-                        const std::size_t op = static_cast<std::size_t>(f.src_op[c]);
-                        st.off.push_back(r.s_src[op]);
-                        st.tr.push_back((f.src_tr[c] != 0) != (r.op_tr[op] != 0) ? 1 : 0);
-                    }
-                    st.W = sub_w(str_c);
-                    im.s_stack.push_back(std::move(st));
-                }
-                const std::size_t budget =
-                    std::min<std::size_t>(static_cast<std::size_t>(std::max(1L, compop_cfg().stack_budget_doubles)),
-                                          gpu_free_vram_bytes() / sizeof(double) / 4);
-                gpu_stack_form(sf, budget);
-                check_gpu(cudaDeviceSynchronize(), "sync stack form");
-                gpu_stack_scratch_release();
-            }
         }
     }
 }
@@ -1766,42 +1703,6 @@ void GpuExecutor::stream_slice(const double* dev, std::size_t lo, std::size_t hi
         check_gpu(cudaGetLastError(), "form_grouped stream");
         check_gpu(cudaDeviceSynchronize(), "sync stream form");
         gpu_free(buf);
-    }
-    // Stacked formings: the region columns that live in this slice.
-    std::vector<GpuStackForm> sf;
-    std::vector<std::vector<double>> wsub;
-    wsub.reserve(im.s_stack.size());
-    for (const Impl::StreamStack& st : im.s_stack) {
-        std::vector<std::size_t> cols;
-        for (std::size_t k = 0; k < st.off.size(); ++k)
-            if (in(st.off[k]))
-                cols.push_back(k);
-        if (cols.empty())
-            continue;
-        GpuStackForm g;
-        g.rows = st.rows;
-        g.cols = st.cols;
-        g.out = st.out;
-        for (std::size_t k : cols) {
-            g.src.push_back(dev + (st.off[k] - lo));
-            g.tr.push_back(st.tr[k]);
-        }
-        const std::size_t nout = st.out.size(), ncol = st.off.size();
-        std::vector<double> w(nout * cols.size());
-        for (std::size_t r = 0; r < nout; ++r)
-            for (std::size_t k = 0; k < cols.size(); ++k)
-                w[r * cols.size() + k] = st.W[r * ncol + cols[k]];
-        wsub.push_back(std::move(w));
-        g.W = wsub.back().data();
-        sf.push_back(std::move(g));
-    }
-    if (!sf.empty()) {
-        const std::size_t budget =
-            std::min<std::size_t>(static_cast<std::size_t>(std::max(1L, compop_cfg().stack_budget_doubles)),
-                                  gpu_free_vram_bytes() / sizeof(double) / 4);
-        gpu_stack_form(sf, budget);
-        check_gpu(cudaDeviceSynchronize(), "sync stream stack form");
-        gpu_stack_scratch_release();
     }
     check_gpu(cudaDeviceSynchronize(), "stream slice done");
 }

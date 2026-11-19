@@ -29,22 +29,6 @@ void gpu_stack_gemm(int elems,
                     double beta = 1.0,
                     int ld_v = 0); // V's leading dimension (0: nc)
 
-// Stacked forming (the spin-adapted complementary factors): for every form, each output block g
-// (rows × cols, row-major, on the device) gets += Σ_s W[g, s] · op(src_s), op(src_s) the device
-// source brought into the output's layout — its memory is rows × cols, or cols × rows when tr[s]
-// (transposed on the gather). Sources are gathered into a stack piece by piece and contracted with
-// the weights in one GEMM per piece; the result columns are added onto the outputs. The pieces
-// stay within budget_doubles of the stack scratch (one source and one output at least). Fixed
-// piece order and one writer per output element per launch → deterministic.
-struct GpuStackForm {
-    int rows = 0, cols = 0;
-    std::vector<const double*> src;
-    std::vector<char> tr;
-    std::vector<double*> out;
-    const double* W = nullptr; // host, out.size() × src.size(), row-major
-};
-void gpu_stack_form(const std::vector<GpuStackForm>& forms, std::size_t budget_doubles);
-
 // Scatter-add of a piece product T[sum × nkeys] (column-major, ld = sum) into the slab region:
 // block b's rows [rowoff_b, rowoff_b + elems_b) of every key column k go to
 // out + dstoff_b + k·col_stride, scaled by alpha_b. One writer per element (deterministic).

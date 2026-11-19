@@ -12,7 +12,7 @@
 #include <unordered_set>
 #include <utility>
 
-#include "compop/algebra/dotblocks.hpp" // FormEntry, StackForm, stack_runs_as_gemm
+#include "compop/algebra/dotblocks.hpp" // FormEntry
 #include "compop/comm/mpi.hpp"
 #include "compop/core/symmetry.hpp"
 #include "compop/matvec/budget.hpp"
@@ -38,15 +38,6 @@ std::uint64_t content_hash(const double* d, int n) {
         h = (h ^ u[idx]) * 1099511628211ull;
     }
     return h;
-}
-
-// Source c of a stacked forming as an operand.
-OperandHandle stack_src(const StackForm& f, int c) {
-    const std::size_t i = static_cast<std::size_t>(c);
-    return {f.src[i],
-            static_cast<long>(f.rows) * f.cols,
-            i < f.src_stub.size() && f.src_stub[i] != 0,
-            i < f.src_id.size() ? f.src_id[i] : OperandId{}};
 }
 
 // The plan's operand table: one slot per distinct operand block.
@@ -153,75 +144,6 @@ private:
     std::unordered_map<std::uint64_t, std::vector<int>> buckets_; // content hash → candidate slots
     std::unordered_map<const double*, int> src_;                  // forming source → its uploaded slot
 };
-
-// The stacked forming: the rows whose output block a unit reads (the others are never formed) and
-// the sources those rows weigh, uploaded as ordinary operands. A stack runs as a GEMM or as
-// per-entry reductions (stack_runs_as_gemm).
-void wire_stacks(MatvecPlan& p, const std::vector<StackForm>& stacks, OperandTable& table) {
-    p.op_formed.assign(p.ops.size(), 0);
-    if (stacks.empty())
-        return;
-    const int n0 = static_cast<int>(p.ops.size());
-    std::unordered_map<const double*, int> opi; // the operand blocks the units read
-    for (int i = 0; i < n0; ++i)
-        opi.emplace(p.ops[static_cast<std::size_t>(i)].host, i);
-    for (const StackForm& f : stacks) {
-        const std::size_t ns = f.src.size();
-        std::vector<int> rows, rop; // kept rows and their operand index
-        for (std::size_t g = 0; g < f.out.size(); ++g) {
-            const auto it = opi.find(f.out[g]);
-            if (it == opi.end())
-                continue;
-            rows.push_back(static_cast<int>(g));
-            rop.push_back(it->second);
-        }
-        if (rows.empty())
-            continue;
-        std::vector<char> used(ns, 0);
-        for (int g : rows)
-            for (std::size_t c = 0; c < ns; ++c)
-                used[c] = used[c] || f.W[static_cast<std::size_t>(g) * ns + c] != 0.0;
-        std::vector<int> cols;
-        for (std::size_t c = 0; c < ns; ++c)
-            if (used[c])
-                cols.push_back(static_cast<int>(c));
-        if (!stack_runs_as_gemm(f, rows.size(), cols.size())) {
-            for (std::size_t r = 0; r < rows.size(); ++r) { // contiguous per formed block, as the executor requires
-                const int g = rows[r], op = rop[r];
-                p.op_formed[static_cast<std::size_t>(op)] = 1;
-                for (int c : cols) {
-                    const double w = f.W[static_cast<std::size_t>(g) * ns + static_cast<std::size_t>(c)];
-                    if (w != 0.0)
-                        p.form.push_back({op,
-                                          table.add(stack_src(f, c)),
-                                          w,
-                                          f.tr[static_cast<std::size_t>(c)] ? 1 : 0,
-                                          f.rows,
-                                          f.cols});
-                }
-            }
-            continue;
-        }
-        MatvecPlan::SForm sf;
-        sf.rows = f.rows;
-        sf.cols = f.cols;
-        for (int op : rop) {
-            p.op_formed[static_cast<std::size_t>(op)] = 1;
-            sf.out_op.push_back(op);
-        }
-        for (int c : cols) {
-            sf.src_op.push_back(table.add(stack_src(f, c)));
-            sf.src_tr.push_back(f.tr[static_cast<std::size_t>(c)]);
-        }
-        sf.W.reserve(rows.size() * cols.size());
-        for (int g : rows)
-            for (int c : cols)
-                sf.W.push_back(f.W[static_cast<std::size_t>(g) * ns + static_cast<std::size_t>(c)]);
-        p.sform.push_back(std::move(sf));
-    }
-    p.op_formed.resize(p.ops.size(), 0);
-    p.form_resident = true;
-}
 
 // The forming entries: operands that are formed outputs (in `entries`) are marked formed (the
 // executor builds them in d_op from the stored operators) instead of uploaded. Each source goes
@@ -383,14 +305,7 @@ CompilePolicy compile_policy(const SymmetryRules& rules) {
 PlanCompiler::PlanCompiler(const CompilePolicy& policy, const CompileOperands& operands, const FormingSet& forming)
     : policy_(policy),
       operands_(operands),
-      forming_(forming) {
-    // a stacked forming is wired once the operand table is complete: one pass
-    if (forming_.stacks) {
-        policy_.batch = 0;
-        for (const StackForm& f : *forming_.stacks)
-            forming_.stack_out.insert(f.out.begin(), f.out.end());
-    }
-}
+      forming_(forming) {}
 
 MatvecPlan PlanCompiler::compile(const ChainExpander& src, const PlanBudget& pb, CompileStats* stats) const {
     MatvecPlan p;
@@ -401,8 +316,6 @@ MatvecPlan PlanCompiler::compile(const ChainExpander& src, const PlanBudget& pb,
     const bool has_entries = forming_.entries && !forming_.entries->empty();
     const long n = src.size();
     const long step = policy_.batch > 0 ? policy_.batch : std::max(n, 1L);
-    if (forming_.stacks && n > step)
-        throw std::logic_error("plan compiler: a stacked forming needs a one-pass compile");
     // A rolling plan also closes a chunk when the formed blocks it references would pass the window
     // budget; a resident plan never closes on forming and builds no window.
     const long form_budget = pb.form_resident ? std::numeric_limits<long>::max() : pb.window_budget;
@@ -456,7 +369,7 @@ MatvecPlan PlanCompiler::compile(const ChainExpander& src, const PlanBudget& pb,
     // The units in passes of policy.batch: the chains of a pass are the largest host transient and
     // coexist with the plan's entries, so a pass is expanded (in parallel), merged and freed before
     // the next. The merge carries its state across passes, so the plan does not depend on the pass
-    // size. One pass runs even without units: it wires the stacks and reads the budget.
+    // size. One pass runs even without units: it reads the budget.
     long budget = 0;
     for (long u0 = 0; u0 == 0 || u0 < n; u0 += step) {
         const long u1 = std::min(u0 + step, n);
@@ -499,11 +412,8 @@ MatvecPlan PlanCompiler::compile(const ChainExpander& src, const PlanBudget& pb,
                 gflat.push_back(table.add(oh));
             }
         }
-        if (u0 == 0) {
-            if (forming_.stacks)
-                wire_stacks(p, *forming_.stacks, table);
+        if (u0 == 0)
             budget = pb.uv ? pb.uv(p) : pb.uv_budget;
-        }
         // Placement (sequential): each unit's chunk, its U/V bases and its entry offsets. A chunk
         // is open once it holds any entry or extent: a unit with the identity on the R block writes
         // no U, and a run of them must still close the chunk on its V extent and window; a unit

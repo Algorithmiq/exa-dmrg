@@ -121,17 +121,6 @@ struct MatvecPlan {
         int rows, cols; // out block dims
     };
     std::vector<Form> form;
-    // Stacked device forming (the spin-adapted plan): every out_op block (rows × cols, formed) of
-    // one SForm is out_g += Σ_s W[g, s] · op(ops[src_op[s]]), op = transpose when src_tr[s] —
-    // one gather + GEMM + scatter instead of n_out × n_src Form entries. W is row-major
-    // out_op.size() × src_op.size(). Ctor-formed like `form` (resident forming only).
-    struct SForm {
-        int rows = 0, cols = 0;
-        std::vector<int> out_op, src_op;
-        std::vector<char> src_tr;
-        std::vector<double> W;
-    };
-    std::vector<SForm> sform;
     // Per ops block: 0 = uploaded; 1 = formed in the rolling window (re-formed per chunk
     // inside every apply); 2 = formed once into its d_op slot by the executor ctor (the partial
     // residency of rolling mode — see form_resident below).
@@ -168,7 +157,6 @@ struct MatvecPlan {
         g1 = {};
         g2 = {};
         red = {};
-        sform = {};
         ops = {};
         chunks = {};
         units = {};

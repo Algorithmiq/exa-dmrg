@@ -150,8 +150,8 @@ struct Config {
                                             // launched without the driver argument (0 = leave it to the caller).
     long stack_budget_doubles = 128L << 20; // COMPOP_STACK_BUDGET_DOUBLES: scratch of the comp-S
                                             // stack-GEMM former (weights, a gather piece and its
-                                            // output; doubles) and of the stacked matvec forming;
-                                            // small values are the multi-piece test lever.
+                                            // output; doubles); small values are the multi-piece
+                                            // test lever.
     long su2_grow_batch = 50000;            // COMPOP_SU2_GROW_BATCH: recipe contributions per batch of the
                                             // spin-adapted device grow's complementary S (it scales as
                                             // externals × pairs of the block — the grow's dominant host
@@ -167,10 +167,6 @@ struct Config {
                                             // that one per-entry executor piece may upload; 0 = 2 GB resident
                                             // and a quarter of the free device memory per piece (small values:
                                             // the test lever for the piecewise path).
-    int su2_form_stack = 1;                 // the spin-adapted device forming of the complementary factors
-                                            // runs as stacked GEMMs (one per factor class and sector pair)
-                                            // where the stack is large enough, per-entry reductions below;
-                                            // 2 = every stack as a GEMM (a test lever, set programmatically).
     int gpu_dense = -1;                     // COMPOP_GPU_DENSE: run the decimation's ρ build and the White
                                             // prediction as device GEMM batches. -1 auto = when a call carries at
                                             // least kGpuDenseMinFlop of GEMM work (below that the host is faster and

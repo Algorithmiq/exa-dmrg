@@ -13,8 +13,8 @@ namespace compop {
 class GpuBondCtx; // per-bond device-resident operator context (store/residency.hpp)
 
 // The host values of a plan's operands: an uploaded operand reads its host buffer, a formed one is
-// formed here once, out = Σ w · op(src) over its forming entries (plan.form) or its stacked rows
-// (plan.sform) in plan order, whatever the plan's residency mode. Throws when a block it reads has
+// formed here once, out = Σ w · op(src) over its forming entries (plan.form) in plan order,
+// whatever the plan's residency mode. Throws when a block it reads has
 // no host values (a stub of more than one element).
 class HostOperands {
 public:

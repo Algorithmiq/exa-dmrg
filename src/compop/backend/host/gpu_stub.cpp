@@ -132,9 +132,6 @@ void GpuDenseBatch::run() {
     throw std::runtime_error("GpuDenseBatch: built without the GPU backend");
 }
 void GpuDenseBatch::download(int, double*, std::size_t) const {}
-void gpu_stack_form(const std::vector<GpuStackForm>&, std::size_t) {
-    throw std::runtime_error("gpu_stack_form: built without the GPU backend");
-}
 void gpu_stack_gemm(int, int, int, double, const double*, long, const double*, double*, long, double, int) {
     throw std::runtime_error("gpu_stack_gemm: built without the GPU backend");
 }

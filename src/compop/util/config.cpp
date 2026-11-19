@@ -20,7 +20,7 @@ namespace compop {
 namespace {
 
 // One entry per Config field; the name is the tuning key and, in capitals behind COMPOP_, the
-// environment variable. su2_form_stack is a test lever set programmatically, not listed here.
+// environment variable.
 const ConfigField kFields[] = {
     {"debug", ConfigType::Bool, offsetof(Config, debug)},
     {"cd_device", ConfigType::Tristate, offsetof(Config, cd_device)},

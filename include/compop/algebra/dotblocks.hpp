@@ -171,29 +171,6 @@ struct FormEntry {
     OperandId src_id{}; // the source block
 };
 
-// The stacked form of the device forming. Every formed block of one factor class (the factors of
-// one family, dot and rank pattern, e.g. the complementary P'^k of all external pairs) and one
-// sector pair is a weighted sum over the same set of stored source blocks, so the class forms as
-// one GEMM, out_g += Σ_s W[g, s] · op(src_s), instead of one block reduction per (g, s) pair.
-// op(src) is the source block brought into the output's rows × cols layout (its transpose when
-// `tr`); every weight is the w · scale of a FormEntry, summed over the entries of one source.
-struct StackForm {
-    int rows = 0, cols = 0;
-    std::vector<const double*> out; // formed blocks, by their data pointer
-    std::vector<const double*> src; // stored source blocks
-    std::vector<OperandId> src_id;  // per source: its id
-    std::vector<char> tr;           // per source: op(src) = srcᵀ
-    std::vector<char> src_stub;     // per source: the host buffer holds only the diagonal
-    std::vector<double> W;          // out.size() × src.size(), row-major
-};
-
-// Whether a stack with n_out outputs read by the plan over n_src used sources runs as one GEMM: where
-// its outputs share the sources and it carries enough weights (or work) to outweigh a launch,
-// whatever the block size (a class of many outputs over many sources on one-element blocks is a GEMV
-// that per-entry reductions would walk entry by entry). A stack of one output, or a small one, runs
-// as per-entry reductions. Config::su2_form_stack = 2 sends every stack to the GEMM.
-bool stack_runs_as_gemm(const StackForm& f, std::size_t n_out, std::size_t n_src);
-
 // GPU forming of the complementary S factor list (env dot order) — formed on the
 // fly. Same result as the host S factor lists of the matvec build (comp_S_recipe_env
 // reduced on the host) — the per-dot consolidated (block,dot) factors — but the Σ_k coeff_k·src_k

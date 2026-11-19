@@ -423,17 +423,15 @@ using RecipeKey = std::pair<int, std::array<int, 4>>;
 // adjoint's per-block scale.
 // Without `shells` the factor is materialized on the host (form_block_host); `forms` may receive
 // the reductions as well. With `shells` it is a compact shell (block structure and block
-// diagonals) whose values the device forms, from the reductions per block in `forms` (keyed by
-// the block's data pointer) or from the stacked GEMMs in `stacks` (one per factor class and
-// sector pair). A zero weight adds the block to the structure and never reads the source. `live`
-// (per block sector) restricts the formed blocks to those between live sectors.
+// diagonals) whose values the device forms from the reductions per block in `forms` (keyed by
+// the block's data pointer). A zero weight adds the block to the structure and never reads the
+// source. `live` (per block sector) restricts the formed blocks to those between live sectors.
 std::map<RecipeKey, DotOp> reduce_recipe(const std::vector<SContrib>& recipe,
                                          const std::vector<DenseMatrix>& dots,
                                          const std::vector<SecRange>& secs,
                                          int M,
                                          bool shells = false,
                                          std::map<const double*, std::vector<FormEntry>>* forms = nullptr,
-                                         std::vector<StackForm>* stacks = nullptr,
                                          const std::vector<char>* live = nullptr);
 
 // The materialized reduce_recipe, every output operator handed to `take` as soon as it is formed,

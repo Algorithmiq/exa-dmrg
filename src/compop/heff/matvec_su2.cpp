@@ -103,7 +103,6 @@ SideOps reduce_side(SU2Heff& h,
                              bx.M,
                              /*shells=*/device_forming,
                              &h.forms,
-                             /*stacks=*/nullptr,
                              device_forming ? &live : nullptr);
     SideOps out;
     for (auto& [fk, O] : ops) {

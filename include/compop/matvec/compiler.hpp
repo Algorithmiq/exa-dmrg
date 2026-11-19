@@ -4,7 +4,6 @@
 #include <functional>
 #include <map>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 #include "compop/matvec/plan.hpp"
@@ -19,7 +18,6 @@ namespace compop {
 
 class ChainExpander;
 struct FormEntry;
-struct StackForm;
 struct PlanBudget;
 struct SymmetryRules;
 
@@ -59,16 +57,10 @@ struct CompilePolicy {
 
 // The forming of the formed operands. entries: per formed block (keyed by its host buffer) the
 // weighted sources it is the sum of, wired after the merge and rolled through the chunk windows of
-// a rolling plan. stacks: stacked formings over the blocks the units read, wired once the operand
-// table is complete and before the merge (one-pass compiles only); a plan with a stack list sizes
-// op_formed even when the list is empty.
+// a rolling plan.
 struct FormingSet {
     const std::map<const double*, std::vector<FormEntry>>* entries = nullptr;
-    const std::vector<StackForm>* stacks = nullptr;
-    std::unordered_set<const double*> stack_out; // the stacks' formed blocks (the compiler fills it)
-    bool formed(const double* host) const {
-        return (entries && entries->count(host) != 0) || stack_out.count(host) != 0;
-    }
+    bool formed(const double* host) const { return entries && entries->count(host) != 0; }
 };
 
 // The source of a forming entry as an operand.
@@ -83,8 +75,7 @@ struct CompileOperands {
 };
 
 // The compile policy of a symmetry's plans, the same for both: content dedup, batches of
-// Config::plan_batch units (32768 by default) with a 20% reserve, the rolling window. A plan with
-// stacked formings compiles in one pass.
+// Config::plan_batch units (32768 by default) with a 20% reserve, the rolling window.
 CompilePolicy compile_policy(const SymmetryRules& rules);
 
 // Wall times of the compile phases (bsprof only) and the largest pass of unit chains (debug only).
