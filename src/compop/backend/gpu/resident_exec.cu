@@ -24,11 +24,11 @@ using namespace detail;
 
 namespace {
 // Download the executor result blocks from the device pool into their own host vectors. The
-// blocks are contiguous in offs order, so the download runs as pinned-bounce CHUNKS: one D2H per
+// blocks are contiguous in offs order, so the download runs as pinned-bounce chunks: one D2H per
 // chunk (pinned DMA, ~2-3× the pageable per-block rate) + a parallel host split into the block
 // vectors. A block larger than the pin cap copies directly (pageable, rare); no pinned buffer at
 // all → the parallel per-block pageable path.
-// skip (optional): blocks flagged there stay on the device (empty host vector) — and they BREAK
+// skip (optional): blocks flagged there stay on the device (empty host vector) — and they break
 // the bounce spans, so their bytes never cross PCIe (the routed grow S/H are the large blocks).
 void download_blocks(std::vector<std::vector<double>>& out,
                      const std::vector<int>& sizes,
@@ -100,8 +100,8 @@ void download_blocks(std::vector<std::vector<double>>& out,
 }
 } // namespace
 
-// Strided keep (resident wastack outputs), GROUPED per destination: entries sharing dst_off
-// (partial pieces of one wastack pair; a repeated A/B-stash block) accumulate SEQUENTIALLY per
+// Strided keep (resident wastack outputs), grouped per destination: entries sharing dst_off
+// (partial pieces of one wastack pair; a repeated A/B-stash block) accumulate sequentially per
 // element in their keep-list order — deterministic, one destination read-modify-write per group
 // (a per-entry atomicAdd would make the add order scheduler-dependent). Groups sharing a dst
 // share the meta by construction (same pair ⇒ same geometry); distinct groups cover element-disjoint
@@ -112,7 +112,7 @@ void download_blocks(std::vector<std::vector<double>>& out,
 // group, out[r·DP + c] += Σ_j src_j[r·SP + c] over the group's entries. Work unit = one row segment
 // of kKeepSeg columns, located through the per-group chunk prefix — so the grid follows the work
 // (group heights and widths differ by orders of magnitude), threads of a block walk consecutive
-// columns (coalesced), and the row/column split costs ONE integer division per block instead of a
+// columns (coalesced), and the row/column split costs one integer division per block instead of a
 // 64-bit division and modulo per element (which the device emulates in software).
 constexpr int kKeepSeg = 1024;
 __global__ void keep_strided_gather_kernel(const double* const* src,
@@ -152,24 +152,24 @@ __global__ void keep_strided_gather_kernel(const double* const* src,
 }
 
 namespace {
-// Weighted reduction, GROUPED per output block: out[g_dst[g]] gathers all its entries' w·src
-// (element-wise, OR transposed for the complementary P = Σ w·A^T forming) SEQUENTIALLY in their
+// Weighted reduction, grouped per output block: out[g_dst[g]] gathers all its entries' w·src
+// (element-wise, or transposed for the complementary P = Σ w·A^T forming) sequentially in their
 // list order — deterministic, one output read-modify-write per element (a per-entry atomicAdd
 // would make the add order, and with it the grow/forming result, scheduler-dependent). s_ptr[j]
-// is the source block's DEVICE pointer (op pool — possibly a per-bond ctx block — or a GEMM
+// is the source block's device pointer (op pool — possibly a per-bond ctx block — or a GEMM
 // result in res); per-term coefficients live in w so the GEMMs stay alpha=1.
 // All entries of a group share the output dims: len = the block's elements; tr[j] ⇒ the source
 // holds the transpose (cols×rows) of the rows×cols output.
-// Both reduction kernels below map BLOCKS TO WORK, not to output groups: the groups' lengths
+// Both reduction kernels below map blocks to work, not to output groups: the groups' lengths
 // differ by orders of magnitude (a sector-pair block of a large bond against a tiny edge block),
 // so a fixed grid per group leaves the device idle on the long ones. Each block claims one fixed
 // -size chunk of the total work and binary-searches a prefix table for the group it belongs to —
-// every thread in a block then works on the SAME group, keeping the accesses coalesced.
+// every thread in a block then works on the same group, keeping the accesses coalesced.
 
-// Transposed single-source gather, SHARED-MEMORY TILED: out[r·C + c] += w · src[c·R + r].
+// Transposed single-source gather, shared-memory tiled: out[r·C + c] += w · src[c·R + r].
 // The generic kernel reads a transposed source with a per-thread stride of R doubles, so
 // consecutive threads touch different cache lines — one 128-byte line fetched per 8 useful bytes.
-// Staging 32×32 tiles makes BOTH the read and the write coalesced (+1 padding avoids bank
+// Staging 32×32 tiles makes both the read and the write coalesced (+1 padding avoids bank
 // conflicts). Work unit = one tile; g_tile0 is the per-group tile prefix.
 __global__ void red_transpose_tiled_kernel(const double* const* s_ptr,
                                            double* out,
@@ -278,9 +278,9 @@ void gpu_resident_batched_gemm(const std::vector<OperandHandle>& ops,
     for (const ResidentGemm& g : gemms)
         g_res_flops += 2.0 * g.m * g.n * g.k; // TFLOPS counter
 
-    // Host-prep accounting: wall of THIS call minus the device brackets it adds = the CPU descriptor work
+    // Host-prep accounting: wall of this call minus the device brackets it adds = the CPU descriptor work
     // (op-pool dedup, staging concat, GEMM sort, pointer-array build). Accumulated into g_res_t[4] by a
-    // scope guard so BOTH return paths (reds-empty early return and the final one) are covered.
+    // scope guard so both return paths (reds-empty early return and the final one) are covered.
     const double _tw0 = g_res_prof ? gemm_now() : 0.0;
     double _dev0 = 0.0;
     if (g_res_prof)
@@ -298,19 +298,19 @@ void gpu_resident_batched_gemm(const std::vector<OperandHandle>& ops,
         }
     } _hpg{_tw0, _dev0};
 
-    // Force the ctx's lazy bulk H2D NOW (outside the op_dptr host bracket) so its concat/transfer are
+    // Force the ctx's lazy bulk H2D now (outside the op_dptr host bracket) so its concat/transfer are
     // timed as staging/transfer, not lumped into the op_dptr loop's host time.
     if (ctx)
         ctx->ensure_uploaded();
 
-    // op_tr[i]: the resolved slot stores block i TRANSPOSED (a des key riding on its cre slot —
+    // op_tr[i]: the resolved slot stores block i transposed (a des key riding on its cre slot —
     // see GpuBondCtx::register_resident). The reduction reads such a source with its transpose flag
     // XORed; cre/des never reach this executor as GEMM operands (only C.slice and formed blocks do),
     // so no leading dimension needs adjusting here.
     std::vector<char> op_tr(ops.size(), 0);
     // op_dptr[i] = device ptr of operator block i. Blocks already in a resident set (the cre/des
-    // region, the ctx chain, the A/B region) are REFERENCED (not re-uploaded); the rest are uploaded
-    // ONCE to the op pool (bulk H2D). A key of a streamed cre/des layout is not resident here.
+    // region, the ctx chain, the A/B region) are referenced (not re-uploaded); the rest are uploaded
+    // once to the op pool (bulk H2D). A key of a streamed cre/des layout is not resident here.
     const double _hp_od = g_res_prof ? gemm_now() : 0.0;
     std::vector<const double*> op_dptr(ops.size(), nullptr);
     std::vector<std::size_t> upoff(ops.size(), 0); // d_op offset of the uploaded (non-ctx) blocks
@@ -338,8 +338,8 @@ void gpu_resident_batched_gemm(const std::vector<OperandHandle>& ops,
 
     double* d_op = static_cast<double*>(res_get(0, uptot * sizeof(double)));
     double* d_res = static_cast<double*>(res_get(1, restot * sizeof(double)));
-    // Upload the non-ctx blocks ONCE — concatenated into a host staging buffer + ONE bulk H2D (NOT
-    // per-block). The DEVICE copy is single-per-block (VRAM-minimal); ctx blocks aren't re-uploaded.
+    // Upload the non-ctx blocks once — concatenated into a host staging buffer + one bulk H2D (not
+    // per-block). The device copy is single-per-block (VRAM-minimal); ctx blocks aren't re-uploaded.
     if (uptot) {
         const double _hp_st = g_res_prof ? gemm_now() : 0.0;
         static std::vector<double> hop; // reused across calls (grow-only); bounded by the chunk op pool
@@ -373,11 +373,11 @@ void gpu_resident_batched_gemm(const std::vector<OperandHandle>& ops,
         }
     }
 
-    // Weighted-reduction launcher, GROUPED per output block (resident_red_gather_kernel):
+    // Weighted-reduction launcher, grouped per output block (resident_red_gather_kernel):
     // out[base + off[k]] += Σ w·(src | srcᵀ) over the entries with out_idx == k, in their rs
-    // order. A STABLE COUNTING SORT by out_idx (dense ids — no hash) builds the permutation, so
+    // order. A stable counting sort by out_idx (dense ids — no hash) builds the permutation, so
     // every output element accumulates in a fixed order (deterministic run-to-run). Used for
-    // BOTH the pre-GEMM forming (base = d_res, off = resoff, nout = #res) and the final
+    // both the pre-GEMM forming (base = d_res, off = resoff, nout = #res) and the final
     // post-GEMM reduction (base = d_out, off = outoff, nout = #out); the two uses are sequenced.
     auto run_reduction = [&](double* base,
                              const std::vector<std::size_t>& off,
@@ -413,8 +413,8 @@ void gpu_resident_batched_gemm(const std::vector<OperandHandle>& ops,
             gelo.push_back(cnt[k]);
             gehi.push_back(cnt[k + 1]);
         }
-        // Permuted per-entry arrays, written STRAIGHT into ONE staging buffer (single H2D):
-        // separate per-array uploads cost ~10 µs of launch latency EACH, and a caller that
+        // Permuted per-entry arrays, written straight into one staging buffer (single H2D):
+        // separate per-array uploads cost ~10 µs of launch latency each, and a caller that
         // chunks its work into many small executor calls (the on-demand P/Q forming at large M)
         // pays that fixed cost per call — the transfer must be one batched copy.
         // Layout (8-byte fields first, int block padded to 8): sptr | gdst | w | gi[3ng] | tri[3nr].
@@ -455,7 +455,7 @@ void gpu_resident_batched_gemm(const std::vector<OperandHandle>& ops,
         int* hcpre = reinterpret_cast<int*>(stage.data() + o_cpre);
         if (g_res_prof)
             g_hp[hp_bucket] += gemm_now() - _tk;
-        // ONE descriptor upload (transfer, not kern) + the gather kernel. No device-wide sync
+        // One descriptor upload (transfer, not kern) + the gather kernel. No device-wide sync
         // unless profiling needs the bracket: the default stream orders the kernel against the
         // following cuBLAS GEMMs / D2H copies, and the next call's synchronous H2D into the
         // reused slot serializes behind this kernel too.
@@ -470,7 +470,7 @@ void gpu_resident_batched_gemm(const std::vector<OperandHandle>& ops,
         const double _tk2 = g_res_prof ? gemm_now() : 0.0;
         if (g_res_prof)
             g_res_t[0] += _tk2 - _tu; // h2d (descriptor staging)
-        // Route the groups that are a SINGLE transposed source (the dominant shape of the
+        // Route the groups that are a single transposed source (the dominant shape of the
         // complementary-P forming: one Aᵀ block per stacked row) to the tiled-transpose kernel;
         // its strided read is what makes the generic path bandwidth-starved. Everything else —
         // plain copies and true multi-source reductions — keeps the generic kernel. Both write
@@ -563,12 +563,12 @@ void gpu_resident_batched_gemm(const std::vector<OperandHandle>& ops,
         }
     };
 
-    // FORM-on-GPU fusion: run the pre-GEMM forming reductions into the res pool (src = op blocks), synced
+    // Form-on-GPU fusion: run the pre-GEMM forming reductions into the res pool (src = op blocks), synced
     // before the GEMMs so the formed res blocks are ready as GEMM inputs (a_pool/b_pool=1). No-op if empty.
     run_reduction(d_res, resoff, pre_reds, /*hp_bucket=*/4, static_cast<int>(res_size.size()));
 
     // Order GEMMs by (color, shape) so equal (color, transA, transB, m, n, k, beta) runs are
-    // contiguous AND colors ascend (cross-color beta=1 accumulation is then ordered/safe).
+    // contiguous and colors ascend (cross-color beta=1 accumulation is then ordered/safe).
     const int N = static_cast<int>(gemms.size());
     auto key = [&](int i) {
         const ResidentGemm& g = gemms[i];
@@ -582,7 +582,7 @@ void gpu_resident_batched_gemm(const std::vector<OperandHandle>& ops,
     if (g_res_prof)
         g_hp[2] += gemm_now() - _hp_so;
 
-    // Device pointer arrays (into the resident pools — many GEMMs may point at the same block: NO copy).
+    // Device pointer arrays (into the resident pools — many GEMMs may point at the same block: no copy).
     const double _hp_pb = g_res_prof ? gemm_now() : 0.0;
     // Reused across calls (grow is called sequentially, one live GpuExecutor at a time — the same
     // single-threaded reuse model as the `hop` staging buffer above). Avoids re-allocating + value-
@@ -660,10 +660,10 @@ void gpu_resident_batched_gemm(const std::vector<OperandHandle>& ops,
         return;
     }
 
-    // keep_only DIRECT-TO-REGION fast path: when every keep entry is a whole-block (height-1)
+    // keep_only direct-to-region fast path: when every keep entry is a whole-block (height-1)
     // copy of a distinct out block to a distinct region offset, run the reduction straight at
     // the region offsets (the region is pre-zeroed by the caller) and skip the d_out staging
-    // pool entirely — the staging would DUPLICATE the whole region in VRAM (the comp-S ML²
+    // pool entirely — the staging would duplicate the whole region in VRAM (the comp-S ML²
     // region at a high-bond-dimension CN bond is tens of GB, and region + staging together can
     // overrun VRAM). Bit-identical: 1:1 blocks, the same read-modify-write on zeroes.
     // Pitched/multi-piece keeps (the wastack's strided partial sums) keep the staging path.
@@ -698,8 +698,8 @@ void gpu_resident_batched_gemm(const std::vector<OperandHandle>& ops,
         check_gpu(cudaMemset(d_out, 0, outtot * sizeof(double)), "memset out");
     run_reduction(d_out, outoff, reds, /*hp_bucket=*/5, static_cast<int>(out_size.size()));
 
-    // Stash keep: ACCUMULATE selected output blocks (device) into the caller's persistent stash — no host
-    // round-trip. keep[i] = {out_idx, keep_dev offset, height, src_pitch, dst_pitch}. Entries are GROUPED
+    // Stash keep: accumulate selected output blocks (device) into the caller's persistent stash — no host
+    // round-trip. keep[i] = {out_idx, keep_dev offset, height, src_pitch, dst_pitch}. Entries are grouped
     // by destination offset (first-occurrence order, entry order kept): pieces sharing a dst (a wastack
     // pair's partial pieces; a repeated stash block) sum sequentially in the gather kernel — deterministic
     // across chunks too (sequential launches).

@@ -21,7 +21,7 @@ struct BSBlock; // the identity / parity operators of a block the recipes refere
 // the spin-adapted matvec, written for correctness: one GEMM chain per (µ-term, Ψ block, operator
 // block pair), every chain weighted by its own recoupling scalars.
 //
-// Wavefunction layout. Ψ lives on pairs of COUPLED ENTRIES (coupled.hpp): a sys entry
+// Wavefunction layout. Ψ lives on pairs of coupled entries (coupled.hpp): a sys entry
 // (L sector, c1, S_sys) and an env entry (c2, R sector, S_env) whose total spins fuse to the
 // target. DotBlockVec::blk[dot_pair(c1, c2)] holds one block per such pair, addressed by the
 // entries' start offsets in the dot-extended coupled bases (r0 = sys entry start, c0 = env entry
@@ -40,7 +40,7 @@ struct BSBlock; // the identity / parity operators of a block the recipes refere
 
 // The terms are HTerms (heff/term_list.hpp) with the 3 × 3 reduced dot matrices and the SU(2)
 // payload: the ranks of the two factors, the adjoint and swap flags. hc is the literal-transpose
-// partner of a rank-0 CROSS term — operator blocks and dots are transposed, every recoupling scalar
+// partner of a rank-0 cross term — operator blocks and dots are transposed, every recoupling scalar
 // and the JW sign are those of the untransposed chain. sys_jw: an odd env-side operator (env dot +
 // R operator) passes the sys block ⊗ c1; the sign is (-1)^{N_sys} of the chain's ket (the Ψ block
 // for a base term, the output for its transpose); the parities inside a side are already in the
@@ -56,10 +56,10 @@ struct SU2Heff {
     // the operator storage the terms point into (the two dot-extended blocks' factor lists)
     std::vector<DotOp> ops;
     // Device forming (built with device_forming): a factor that is a weighted sum of stored
-    // operators is a compact SHELL — its block structure and the block diagonals (for the
+    // operators is a compact shell — its block structure and the block diagonals (for the
     // preconditioner), no values — and `stacks` holds the stacked GEMMs that produce the shell
     // blocks (keyed by their data pointers) from the stored operators; the device plan forms those
-    // blocks in place of uploading them (Config::su2_form_stack). A factor that IS one stored
+    // blocks in place of uploading them (Config::su2_form_stack). A factor that is one stored
     // operator borrows it. Such a Hamiltonian cannot be applied on the host (apply_su2 refuses it).
     std::vector<StackForm> stacks;
     std::vector<std::shared_ptr<BSBlock>> keep; // the identity/parity operands the recipes point into
@@ -69,7 +69,7 @@ struct SU2Heff {
 // Does the pair (sys entry, env entry) belong to the target sector?
 bool in_target_su2(const CoupledEntry& a, const CoupledEntry& b, const SZ& target);
 
-// One block of a term's EFFECTIVE side operator — the stored operator with the term's adjoint
+// One block of a term's effective side operator — the stored operator with the term's adjoint
 // and literal-transpose flags applied — without materializing it: the block is
 // scale · (tr ? mᵀ : m) for the stored block m, and maps the block sector `ket` to `bra`. An
 // identity side yields the identity block of every sector (m == nullptr, scale 1).
@@ -78,7 +78,7 @@ struct EffBlock {
     const DenseMatrix* m = nullptr;
     bool tr = false;
     double scale = 1.0;
-    int rows = 0, cols = 0; // the STORED block's dimensions (a shell stores only its diagonal)
+    int rows = 0, cols = 0; // the stored block's dimensions (a shell stores only its diagonal)
     bool stub = false;      // the host block holds only the diagonal
     OperandId id{};         // the stored block
 };
@@ -91,7 +91,7 @@ std::vector<EffBlock> effective_blocks_su2(const SymmetryRules& rules,
 // The weight of one GEMM chain of a term: the Ψ block (e1, e2) reaches the output block (o1, o2)
 // through the effective operator blocks L: lk → lb and R: rk → rb (block sectors), with the weight
 //   coeff · D_1(o1.dot, e1.dot) · D_2(o2.dot, e2.dot) · f1_sys · f1_env · f2 · JW,
-// the recoupling scalars taken for the UNTRANSPOSED chain (see the file comment) from the rules.
+// the recoupling scalars taken for the untransposed chain (see the file comment) from the rules.
 // Zero when the chain does not contribute.
 double chain_weight_su2(const SymmetryRules& rules,
                         const SU2Heff& h,

@@ -501,7 +501,7 @@ void GpuDenseBatch::run() {
             check_gpu(cudaMemset(dev_ + o.off, 0, o.n * sizeof(double)), "zero dense out");
     }
     // Row-major C = op(A)·op(B) is column-major Cᵀ = op(B)ᵀ·op(A)ᵀ. The memory of a row-major
-    // block IS its column-major transpose, so op(B)ᵀ is the stored B itself when B enters plain
+    // block is its column-major transpose, so op(B)ᵀ is the stored B itself when B enters plain
     // (op N) and its transpose when B enters transposed (op T) — same for A — with the operand
     // order swapped and each leading dimension the stored row length (the executor's mapping).
     const double one = 1.0;

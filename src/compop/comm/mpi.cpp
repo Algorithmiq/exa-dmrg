@@ -415,7 +415,7 @@ void compop_allgather_doubles(const double* send, double* recv, std::size_t n_lo
 }
 
 void compop_gather_double(const double* send, int n, double* recv, int root) {
-    if (compop_mpi().size <= 1) { // singleton: recv IS the send block
+    if (compop_mpi().size <= 1) { // singleton: recv is the send block
         for (int i = 0; i < n; ++i)
             recv[i] = send[i];
         return;
@@ -497,19 +497,19 @@ void compop_bcast_double(double& v, int root) {
 void compop_nccl_bootstrap() {
     if (compop_mpi().size <= 1)
         return; // single rank: no device collectives to choose
-    // The reason describes THIS attempt. Cleared before every one, because bootstrap runs again
+    // The reason describes this attempt. Cleared before every one, because bootstrap runs again
     // on a second solve in the same process: a stale "share GPU" left over from an attempt that
     // failed would read as a live verdict while NCCL is up, and that is exactly what
     // nccl_masked_2rank.py asserts against.
     cur().nccl_skip.clear();
     if (compop_nccl_available())
         return; // already up
-    // NCCL needs a UNIQUE GPU per rank — ncclCommInitRank returns "invalid usage" when two ranks
+    // NCCL needs a unique GPU per rank — ncclCommInitRank returns "invalid usage" when two ranks
     // share a device (e.g. a single-GPU multi-rank test). Check node-locally: split into per-node
-    // comms, gather each rank's device, skip NCCL if any node has a device collision. COLLECTIVE
+    // comms, gather each rank's device, skip NCCL if any node has a device collision. Collective
     // (allreduce-minloc over the whole comm) so every rank takes the same branch (no deadlock).
     //
-    // The identity compared is the PCI BUS ID, not the ordinal. Under CUDA_VISIBLE_DEVICES — the
+    // The identity compared is the PCI bus ID, not the ordinal. Under CUDA_VISIBLE_DEVICES — the
     // standard 1:1 rank→card binding, and what several launchers and container runtimes do by
     // default — every rank's own card is ordinal 0, so ordinals would report a collision for the
     // one configuration that is actually correct and skip NCCL silently.
@@ -560,14 +560,14 @@ void compop_nccl_bootstrap() {
         compop_nccl_gen_unique_id(id);
     compop_bcast_bytes(id, kCompopNcclIdBytes, 0);
     compop_nccl_comm_init(compop_mpi().rank, compop_mpi().size, id);
-    // COLLECTIVE fallback: NCCL init can fail on a cluster (container blocks CUDA IPC/P2P, topology,
-    // /dev/shm). If it failed on ANY rank, ALL disable it — else the per-rank transports diverge and
+    // Collective fallback: NCCL init can fail on a cluster (container blocks CUDA IPC/P2P, topology,
+    // /dev/shm). If it failed on any rank, all disable it — else the per-rank transports diverge and
     // the device collectives deadlock. The run then uses CUDA-aware MPI / host staging (correct, just
     // no NVLink). COMPOP_DEVICE_MPI=0 skips NCCL up front.
     int ok = compop_nccl_available() ? 1 : 0;
     MPI_Allreduce(MPI_IN_PLACE, &ok, 1, MPI_INT, MPI_MIN, cc());
     if (!ok) {
-        compop_nccl_finalize(); // tear down where it DID init (the rest are already null)
+        compop_nccl_finalize(); // tear down where it did init (the rest are already null)
         cur().nccl_skip = "ncclCommInitRank failed";
         if (cur().ctx.rank == 0)
             std::fprintf(stderr,
@@ -585,7 +585,7 @@ void compop_nccl_bootstrap() {
         int lr = 0, ls = 1;
         MPI_Comm_rank(local, &lr);
         MPI_Comm_size(local, &ls);
-        // Splitting the global communicator is collective over it, so EVERY rank calls it — the
+        // Splitting the global communicator is collective over it, so every rank calls it — the
         // ones alone on a host ask for nothing (NCCL_SPLIT_NOCOLOR). The host's lowest global rank
         // is the colour. Only an NCCL too old for the split needs the per-host id broadcast.
         int colour = cur().ctx.rank;

@@ -45,7 +45,7 @@ SideView resolve_side_view(const RenormBlock& X, const std::vector<ElemOp>& v) {
     r.pair = true;
     const ElemOp &x = v[0], &y = v[1];
     Fetched2 f{nullptr, 1.0, false};
-    bool post_tr = false; // transpose the FETCHED result (des·des = (cre·cre)†)
+    bool post_tr = false; // transpose the fetched result (des·des = (cre·cre)†)
     if (x.dag && y.dag) {
         f = fetch_A(X, {x.orb, y.orb, x.spin, y.spin});
     }

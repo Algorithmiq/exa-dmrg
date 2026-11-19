@@ -37,7 +37,7 @@ const Comm& compop_mpi();
 
 // The communicator comm_f, ready for runs: comm_f is the Fortran handle (mpi4py comm.py2f()); < 0
 // is MPI_COMM_WORLD. Initializes MPI (MPI_THREAD_FUNNELED) if the process has not done so (mpi4py
-// usually has); MPI_Finalize is registered atexit only when the init was ours. COLLECTIVE over the
+// usually has); MPI_Finalize is registered atexit only when the init was ours. Collective over the
 // communicator the first time: it computes its node topology.
 const Comm& compop_mpi_open(long comm_f);
 // The same, and the communicator of this process outside runs and scopes from now on.
@@ -54,9 +54,9 @@ public:
 
 // Deterministic owner of a canonical spin-orbital pair (m = 2·orbital + spin, unordered): the
 // run's owner table (compop_owner_map_setup) or, without one, the upper-triangle pair index
-// round-robin over the ranks. This ONE map drives the whole distribution — the µ-term
+// round-robin over the ranks. This one map drives the whole distribution — the µ-term
 // partition, the on-demand P/Q forming split and the grow's A/B output split — so a pair's
-// stored A/B, its formed P/Q and every term touching them live on the SAME rank
+// stored A/B, its formed P/Q and every term touching them live on the same rank
 // (device-residency/stash locality, no cross-rank operand traffic). With a 1-rank
 // communicator everything is owned locally.
 inline long long compop_pair_index(int mi, int mj) {
@@ -86,10 +86,10 @@ void compop_owner_map_setup(int n_orb, double s_weight);
 
 // Deterministic owner of a matvec comp-S coupling term (the a†_i·S_i / S_i·a†_i µ-terms and the
 // S(i,s) operator values they read): the spin-orbital round robin with an owner table (the S keys
-// spread as evenly as their count allows), else the DIAGONAL pair of the pair map. Keyed by
-// (i, s), so the S-value ownership is known WHERE the S is formed (comp_S_region_reduce downloads and
+// spread as evenly as their count allows), else the diagonal pair of the pair map. Keyed by
+// (i, s), so the S-value ownership is known where the S is formed (comp_S_region_reduce downloads and
 // unpacks only the owned (i,s) sub-regions — the plan's term slice reads no other S values).
-// build_comp's assembly and the region unpack MUST use this same function.
+// build_comp's assembly and the region unpack must use this same function.
 inline int compop_s_term_owner(int i, int s) {
     if (!compop_pair_owner_table().empty())
         return (i * 2 + s) % compop_mpi().size;
@@ -108,7 +108,7 @@ void compop_allreduce_sum(double* data, std::size_t n); // in-place elementwise 
 void compop_reduce_doubles(double* data, std::size_t n, int root);
 // Node topology of the active communicator: which ranks share a host. A collective whose result
 // only one rank consumes costs half an all-reduce on the wire, but only if it can still aggregate
-// inside the node first — so a directed completion targets the OWNER'S NODE LEADER and the node
+// inside the node first — so a directed completion targets the owner's node leader and the node
 // hands the result on over its local links. Computed by compop_mpi_open; outside a run the first
 // query computes it, collectively.
 int compop_node_leader(int rank); // the lowest rank sharing `rank`'s host (itself when alone)
@@ -132,14 +132,14 @@ void compop_allreduce_max(int& v);
 // Rendezvous with no payload. A collective's measured duration mixes two unrelated costs: the wire
 // time of its own volume, and the time the earliest rank spends waiting for the latest one to
 // arrive. Timing a bare barrier immediately before a collective separates them — the barrier holds
-// the arrival SKEW, what follows is the transfer.
+// the arrival skew, what follows is the transfer.
 void compop_barrier();
 // Elementwise max / min of n doubles across the communicator, in place. The comp-S pipeline
 // reduces its per-slab issue timestamps and forming seconds this way: the spread across ranks
 // is the arrival skew each slab's collective absorbs, measured without a barrier.
 void compop_allreduce_max_doubles(double* data, std::size_t n);
 void compop_allreduce_min_doubles(double* data, std::size_t n);
-// True iff every rank passed the SAME value (min == max across the communicator). Used to check
+// True iff every rank passed the same value (min == max across the communicator). Used to check
 // that a block-sparse structure is rank-uniform before taking a flat (layout-aligned) reduction.
 bool compop_all_agree_u64(unsigned long long v);
 void compop_bcast_bytes(void* data, std::size_t bytes, int root = 0);
@@ -166,7 +166,7 @@ void compop_nccl_node_comm_init(int local_rank, int local_size, const char* id12
 // False when the NCCL in use predates ncclCommSplit — the caller then falls back to the id path.
 bool compop_nccl_node_comm_split(int color, int key);
 
-// Why the device collectives are NOT on NCCL — "" when they are, or when it was never attempted
+// Why the device collectives are not on NCCL — "" when they are, or when it was never attempted
 // (1 rank, no GPU, COMPOP_DEVICE_MPI=0). Rank-local observation; distinguishes a shared card
 // from an init failure, which is what a gate needs to tell a regression from an unwilling host.
 const char* compop_nccl_skip_reason();

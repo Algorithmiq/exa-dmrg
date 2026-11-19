@@ -9,7 +9,7 @@
 namespace compop {
 
 // A sweep's energy is the lowest of its bond energies. The run stops early once that moves less
-// than e_conv between two sweeps of the SAME DIRECTION, in both directions; if it never does
+// than e_conv between two sweeps of the same direction, in both directions; if it never does
 // within n_sweeps, a warning is printed at the end. With several roots a bond's energy is the
 // state-averaged one, Σ_i w_i E_i, the sweep's root energies are those of its lowest averaged bond,
 // and the run stops once every root's energy moves less than e_conv.

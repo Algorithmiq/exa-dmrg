@@ -106,7 +106,7 @@ void BondStep::bond_line(char dir, int b, const Snap& a) const {
     char dwbuf[24] = "";
     if (!std::isnan(bond_dw_))
         std::snprintf(dwbuf, sizeof(dwbuf), " · dw %.2e", bond_dw_);
-    char ebuf[32] = ""; // solve energy (incl. ecore); a state JUMP between bonds is the
+    char ebuf[32] = ""; // solve energy (incl. ecore); a state jump between bonds is the
                         // wrong-root signature (frozen halves solve nothing → omitted)
     if (!std::isnan(bond_e_))
         std::snprintf(ebuf, sizeof(ebuf), " · E %.10f", bond_e_);
@@ -197,11 +197,11 @@ void BondStep::bond(const Mirror& m, int b) {
     bond_e_ = std::numeric_limits<double>::quiet_NaN(); // set by this bond's solve
     const Snap bsnap = snap();
     // OOC: reload this bond's cross-sweep warm start from disk — skipped when the White prediction
-    // overwrites it anyway. A frozen half seeds only its FIRST bond from the store (the retained
+    // overwrites it anyway. A frozen half seeds only its first bond from the store (the retained
     // Ψ); every later bond must receive the transported state (guarded in ops.shape_of).
     if (store_ && pred_.empty() && (!frozen_ || b == m.first()))
         store_->load_warm(fwd, b);
-    // Prefetch the NEXT bond's opposite block BEFORE this bond's solve — the load overlaps the full
+    // Prefetch the next bond's opposite block before this bond's solve — the load overlaps the full
     // bond. This bond's own opposite block was queued at the previous bond, so FIFO keeps it first.
     if (use_ooc_ && m.has_other(m.next(b)))
         store_->ooc->prefetch(m.other_side(), m.other(m.next(b)));
@@ -352,7 +352,7 @@ void BondStep::bond(const Mirror& m, int b) {
             else
                 store_->save_free_ce(m.grown(b));
         }
-        // Half hand-off: the opposite half that follows STARTS at this bond with unchanged bases,
+        // Half hand-off: the opposite half that follows starts at this bond with unchanged bases,
         // so the converged (frozen: transported) Ψ is its exact seed; its cross-sweep warm start is
         // a full sweep staler and its sector layout no longer matches after this half's re-grows.
         if (b == m.last()) {
@@ -451,14 +451,14 @@ void run_sweeps(const RunContext& ctx,
         const double dav_rtol =
             (cfg.dav_rtol_warm > 0 && sweep < cfg.dav_warm_sweeps) ? cfg.dav_rtol_warm : cfg.dav_rtol;
         run.begin_sweep(sweep);
-        // ONE HALF-SWEEP per iteration, alternating direction (even = forward for a fresh run; dir0
+        // One half-sweep per iteration, alternating direction (even = forward for a fresh run; dir0
         // flips a resumed run) — the Block2/Focus sweep-counting convention. Each half visits every
         // bond once; energy, discarded weight and timings are reported per half, labelled with its
-        // direction. A run may end on EITHER chain end.
+        // direction. A run may end on either chain end.
         const bool fwd = ((sweep + dir0) % 2 == 0);
         // The measurement visit runs only on the run's last sweep (a forward half).
         const bool measuring = measure && fwd && sweep == n_sweeps - 1;
-        // The perturbative-noise amplitude of THIS sweep (rank-uniform, so the noise mix in the
+        // The perturbative-noise amplitude of this sweep (rank-uniform, so the noise mix in the
         // decimation stays collective); a frozen sweep transports a finished state, never perturbed.
         const double lam = noise.at(sweep, frozen);
         ops.begin_sweep(dav_rtol, lam, sweep); // the guess jitter uses the same amplitude

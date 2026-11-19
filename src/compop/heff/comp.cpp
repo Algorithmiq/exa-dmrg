@@ -78,7 +78,7 @@ DotBlockVec U1Matvec::apply_bs(const DotBlockVec& psi) const {
     };
     std::array<BMap, 16> out;
 
-    // This rank's units only (see build): under MPI the result is a PARTIAL σ that the caller
+    // This rank's units only (see build): under MPI the result is a partial σ that the caller
     // completes; with a 1-rank communicator every unit.
     for (long t = 0; t < ex_->size(); ++t) {
         const U1ChainExpander::Unit& tm = ex_->unit(t);
@@ -127,7 +127,7 @@ DotBlockVec U1Matvec::apply_bs(const DotBlockVec& psi) const {
             acc(out[ccp], key, scaled(Vm, tm.w));
     }
 
-    // Emit the CANONICAL target-sector structure (all allowed (l-sec, r-sec) blocks per output dot
+    // Emit the canonical target-sector structure (all allowed (l-sec, r-sec) blocks per output dot
     // pair, zero where no term contributed) — identical block list to DotBlockVec::from_dense, so
     // every vector in the target sector shares one structure (Davidson dot/axpy align by index).
     DotBlockVec sig;

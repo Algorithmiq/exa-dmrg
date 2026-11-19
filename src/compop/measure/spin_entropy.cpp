@@ -1,11 +1,11 @@
 // ⟨Ŝ²⟩ and the single-orbital entropies — see spin_entropy.hpp for the design. Ŝ² splits as
 // Σ_ij S⃗_i·S⃗_j into single-orbital terms and pair correlators; a pair (i < j) is evaluated
 // exactly at a bond separating i and j, where it is one operator per side. The left-side
-// per-orbital spin operators are linear in the STORED (exactly renormalized) B blocks —
+// per-orbital spin operators are linear in the stored (exactly renormalized) B blocks —
 // S_z^i = ½(B_ii^{↑↑} − B_ii^{↓↓}), S₊^i = B_ii^{↑↓} — and only their sum over i enters, so the
 // summed block operators are assembled on the fly per bond. Everything here is particle-number
 // conserving (even): no Jordan-Wigner strings. The single-orbital entropies come from the dot
-// RDM, which is DIAGONAL by symmetry (the four dot states carry distinct (N, 2Sz), so the
+// RDM, which is diagonal by symmetry (the four dot states carry distinct (N, 2Sz), so the
 // off-diagonal elements vanish in a fixed-sector state): S₁ = −Σ_k p_k ln p_k over the four
 // occupation probabilities.
 //
@@ -132,7 +132,7 @@ void SpinEntropy::enumerate(const BondContext& bond) {
             bs_axpy(acc, *op, w * f.sign);
     };
     // Explicit per-component owner gate: grown stores are owned-share (the gate is then a
-    // no-op), but the INIT single-orbital blocks are replicated on every rank — without the
+    // no-op), but the init single-orbital blocks are replicated on every rank — without the
     // gate their B_ii would enter the allreduced sum once per rank (an np-fold over-count of
     // the pairs anchored on them). Mirrors Rdm12's eval_owner.
     const Distribution& dist = bond.run.dist;

@@ -1,12 +1,12 @@
 // Central engine tuning configuration. Every knob lives here rather than in a scattered getenv()
 // read, so one trivially-copyable struct fully determines the engine's plan/chunking
 // decisions. This is a hard prerequisite for multi-process (MPI) runs: ranks whose environments
-// differ would otherwise silently build DIFFERENT plans, and different chunk boundaries change
+// differ would otherwise silently build different plans, and different chunk boundaries change
 // the FP summation order — operators would become bit-divergent across ranks. An MPI driver
 // broadcasts rank 0's RunOptions (which embeds this struct as plain bytes — no pointers, no
 // strings) and every rank computes identical plans.
 //
-// Semantics: each field stores the RAW override with a sentinel ("unset"); the consumer keeps
+// Semantics: each field stores the raw override with a sentinel ("unset"); the consumer keeps
 // its own default/adaptive resolution. from_env() fills the fields from the environment.
 // This header is intentionally light (no engine types) so CUDA (.cu) and host (.cpp)
 // translation units can both include it.
@@ -18,12 +18,12 @@
 namespace compop {
 
 struct Config {
-    // (The run's symmetry mode is NOT a tuning knob: it is RunOptions::sym — a property of the
+    // (The run's symmetry mode is not a tuning knob: it is RunOptions::sym — a property of the
     // problem, not of the engine's plan choices.)
     // --- Diagnostics ---------------------------------------------------------------------
     bool debug = false;      // COMPOP_DEBUG: warm-up sector-coverage lines + per-bond [PLAN]
                              // host-memory breakdown dumps
-    int cd_device = -1;      // COMPOP_CD_DEVICE: distributed cre/des hydrate to the DEVICE region
+    int cd_device = -1;      // COMPOP_CD_DEVICE: distributed cre/des hydrate to the device region
                              // only (stub block pointers resolve through the GpuBondCtx chains; no
                              // foreign values ever enter host RAM — removes the cre/des share of the
                              // per-rank peak). -1 = auto (on whenever the cre/des distribution is
@@ -44,12 +44,12 @@ struct Config {
                              // the non-finite values (rank, family, formed/referenced, the GEMM that
                              // wrote them) and stop. The formed operator set is also scanned once per
                              // bond right after it is formed. Audit only — it reads every operand back.
-    int poison_foreign = 0;  // COMPOP_POISON_FOREIGN (np>1): overwrite the VALUES of
+    int poison_foreign = 0;  // COMPOP_POISON_FOREIGN (np>1): overwrite the values of
                              // foreign-owned stores with NaN after every grow — the distribution
                              // audit. A consumer that reads a foreign value poisons its result and
                              // the gates fail loudly, enumerating exactly the reads a distributed
                              // store must eliminate. Bit mask: 1 = cre/des, 2 = S, 3 = both. A
-                             // family whose gates are poison-green is PROVEN free of
+                             // family whose gates are poison-green is proven free of
                              // foreign-value reads — the precondition for actually dropping it.
     int cost_dump = 0;       // COMPOP_COST_DUMP: after every bond, append the matvec GEMM work of
                              // each of this rank's term keys (HTerm::cost_key, Σ over the bond's applies)
@@ -68,7 +68,7 @@ struct Config {
                                 // Davidson loop (device matvec per iteration, subspace on CPU)
     double dav_rtol = 1e-7;     // COMPOP_DAV_RTOL: residual-norm convergence threshold
                                 // (host and device loops)
-    double dav_rtol_warm = 0.0; // COMPOP_DAV_RTOL_WARM: LOOSER rtol for the first
+    double dav_rtol_warm = 0.0; // COMPOP_DAV_RTOL_WARM: looser rtol for the first
                                 // dav_warm_sweeps sweeps (early sweeps refine the basis anyway —
                                 // tight per-bond convergence there buys nothing but matvecs).
                                 // 0 = off (every sweep uses dav_rtol).
@@ -109,7 +109,7 @@ struct Config {
     long comps_slab_doubles = 0;     // COMPOP_COMPS_SLAB_DOUBLES: slab size (doubles) of the matvec comp-S
                                      // region — the unit of its completion collective. Separate
                                      // from the forming budget because it trades collective
-                                     // BANDWIDTH (bigger slabs = fewer, larger calls) against
+                                     // bandwidth (bigger slabs = fewer, larger calls) against
                                      // device scratch only, while the forming budget also sizes
                                      // the P/Q output slab and the S/H merge's host buffer.
                                      // 0 = follow the forming budget.
@@ -123,10 +123,10 @@ struct Config {
     // --- P/Q storage mode ------------------------------------------------------------------
     // COMPOP_AB_OFFLOAD (tristate): host-offload of the A/B block stores. The grow spills the
     // freshly renormalized A/B to the pager's per-op file (background AbWriter) and keeps compact
-    // diagonal STUBS on the host; consumers use the device stash (fast path) or hydrate the
+    // diagonal stubs on the host; consumers use the device stash (fast path) or hydrate the
     // owned share back per bond (same bytes the OOC block load carried before the split).
-    // −1 = AUTO (ON whenever gpu && ooc && mode B — the offload is exact and bit-identical);
-    // 0 = force OFF (kill switch); 1 = force ON. The grown side's A/B live as stubs + device
+    // −1 = auto (on whenever gpu && ooc && mode B — the offload is exact and bit-identical);
+    // 0 = force off (kill switch); 1 = force on. The grown side's A/B live as stubs + device
     // stash + pager spill and never re-enter host RAM; the other half hydrates per bond.
     int ab_offload = -1;
     long form_cache_bytes = -1;             // COMPOP_FORM_CACHE_BYTES: pinned-host cache for the comp-op set
@@ -166,12 +166,12 @@ struct Config {
                                             // the small gates stay on the bit-stable host path); 1 = always (test
                                             // mode); 2 = always + host self-check with a [gpudense] report; 0 = host
                                             // only.
-    int dav_reserve_dim = -1;               // COMPOP_DAV_RESERVE_DIM: how many Krylov vectors the PLAN
+    int dav_reserve_dim = -1;               // COMPOP_DAV_RESERVE_DIM: how many Krylov vectors the plan
                                             // reserves VRAM for (the residency and U/V budgets). -1 auto =
                                             // the runtime's own hard minimum (kDavMinSubspace): reserving the
                                             // full dav_maxdim (40) at plan time would force the rolling window at
                                             // exactly the expensive bonds — the per-apply re-forming — while
-                                            // the runtime clamps its subspace into the REAL leftover VRAM
+                                            // the runtime clamps its subspace into the real leftover VRAM
                                             // anyway (and releases the cre/des region first when even the
                                             // minimum does not fit), so the working subspace self-scales with
                                             // the system instead of a tuned constant. N > 0 = reserve N;
@@ -205,7 +205,7 @@ struct Config {
                                             // reduce without a device transport (host-staged allreduce —
                                             // test/CI knob). Normally auto: on when NCCL or CUDA-aware MPI
                                             // is up. Broadcast with the config — the flag selects between
-                                            // two DIFFERENT collective sequences, so ranks must agree.
+                                            // two different collective sequences, so ranks must agree.
     int plan_forecast = 1;    // COMPOP_PLAN_FORECAST: the forecast before the first sweep: 1 = every block
                               // sector at its full-space dimension, at most max_bond (conservative), 2 = the
                               // warm-up's sectors scaled to max_bond, 0 = none
@@ -267,7 +267,7 @@ inline std::size_t compop_forming_budget_doubles() {
 // Slab size of the matvec comp-S region (COMPOP_COMPS_SLAB_DOUBLES, doubles; falls back to the forming
 // budget). Its completion collective is the largest single cost of a distributed sweep and the
 // achievable rate depends strongly on the call size: across many nodes, sub-GB calls reach only a
-// fraction of the rate of multi-GB ones. This knob varies that granularity WITHOUT changing
+// fraction of the rate of multi-GB ones. This knob varies that granularity without changing
 // the P/Q output slab (device residency) or the S/H merge buffer (host).
 inline std::size_t compop_comps_slab_doubles() {
     return compop_cfg().comps_slab_doubles > 0 ? static_cast<std::size_t>(compop_cfg().comps_slab_doubles)

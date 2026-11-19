@@ -12,7 +12,7 @@ namespace compop {
 // x site on the system side (the block is the more significant factor), site x block on the
 // environment side. Every layer that resolves a (block state, dot state) pair into a basis index
 // goes through the layout below instead of writing the arithmetic out, and every layer that needs
-// the SECTORS of the combined basis goes through couple().
+// the sectors of the combined basis goes through couple().
 
 // How a (block state, dot state) pair maps to a flat basis index. This is the layout the whole
 // engine indexes: sys = x * n_dot + d, env = d * blockDim + x.
@@ -62,13 +62,13 @@ inline int n_dot_pairs() {
 // target sector?
 //   U1:  the four labels add up to the target.
 //   SU2: some total spin of the sys coupling and some of the env coupling fuse to the target —
-//        WHICH ones, i.e. the block structure inside the quadruple, is the coupled table's job.
+//        which ones, i.e. the block structure inside the quadruple, is the coupled table's job.
 bool dot_pair_couples(const SZ& lq, int c1, int c2, const SZ& rq, const SZ& target);
 
 // The recoupling scalar of one (source block, dot transition) → output block GEMM of a
 // block ⊗ dot contribution: the block operator of rank k_src maps block sector srcKet → srcBra,
 // the dot operator of rank k_dot maps dot state b → a, and their coupled product of rank k_out
-// maps the coupled sector outKet → outBra. The coupling order is SPATIAL: block first on the
+// maps the coupled sector outKet → outBra. The coupling order is spatial: block first on the
 // system side (block ⊗ dot), dot first on the environment side (dot ⊗ block). Exactly 1.0 in U1
 // mode (a Kronecker product is a plain product); f1 in SU2 mode. Ranks doubled.
 double block_dot_factor(int two_k_src,
@@ -84,7 +84,7 @@ double block_dot_factor(int two_k_src,
 
 // The recoupling scalar of one matvec chain Ψ(l, r) → σ(l', r') of a µ-term whose sys and env
 // operators have rank k and couple to a scalar, in the target sector. Exactly 1.0 in U1 mode; f2
-// in SU2 mode. It depends on the CONTRACTED sectors l and r as well as on l' and r', so it cannot
+// in SU2 mode. It depends on the contracted sectors l and r as well as on l' and r', so it cannot
 // be folded into a weight that a summed intermediate carries: the SU(2) plan keys its stage-1
 // intermediates by the input sector too and applies this scalar as the stage-2 GEMM alpha.
 double term_factor(int two_k, const SZ& lBra, const SZ& lKet, const SZ& rBra, const SZ& rKet, const SZ& target);

@@ -9,14 +9,14 @@
 namespace compop {
 
 // Spatial two-orbital RDMs and their entropies, the input of the mutual information.
-// The 16×16 two-ORBITAL RDM needs up-to-4-operator single-orbital correlators on BOTH orbitals
+// The 16×16 two-orbital RDM needs up-to-4-operator single-orbital correlators on both orbitals
 // (⟨n_pα n_pβ · n_qα n_qβ⟩ is a 4-body element — beyond the 2-RDM). The pass therefore anchors
 // orbital q on the c2 dot of bond q−1 (exact 4×4 transition matrices) and keeps, for every
-// already-passed orbital p, its 16 renormalized TRANSITION operators E_xy(p) in the CURRENT
+// already-passed orbital p, its 16 renormalized transition operators E_xy(p) in the current
 // L basis — grown bond by bond through the same Cs isometries the state transport uses
 // (O_Y = Σ_ab m(a,b)·C_aᵀ·[P^|m|]·C_b, exactly the engine's own renormalization rule, so the
 // aux operators are what stored families would have been). Fermionic cross-factor parities are
-// tracked exactly as in rdm_eval. Must be driven in FORWARD bond order.
+// tracked exactly as in rdm_eval. Must be driven in forward bond order.
 class PairEntropy final : public Observable {
 public:
     explicit PairEntropy(int K);

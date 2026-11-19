@@ -55,10 +55,10 @@ void Rdm12::enumerate_root(const BondContext& bond) {
     comm_ = bond.run.comm;
     verify_ = bond.run.cfg.rdm_verify;
     print_level_ = bond.run.prof.print_level();
-    // MPI distribution WITHOUT completing any store: the bond assignment min(o[1], K-2) puts
-    // at most ONE elementary op (replicated cre/des) on L and at most ONE stored pair op
+    // MPI distribution without completing any store: the bond assignment min(o[1], K-2) puts
+    // at most one elementary op (replicated cre/des) on L and at most one stored pair op
     // (owned-share A/B) on R — so an element's only owned-share dependence is its R-side pair,
-    // and it can be evaluated ENTIRELY on that pair's owner rank. (nL = 2 requires the K-2
+    // and it can be evaluated entirely on that pair's owner rank. (nL = 2 requires the K-2
     // clamp, which forces the remaining ops onto the dots — never together with an R pair.)
     // Elements touching only replicated data round-robin for load balance; finish() sums the
     // per-rank partial arrays. No cross-rank operator traffic, no completed-store RAM.
@@ -309,7 +309,7 @@ void Rdm12::finish() {
     sink_.finish(comm_);
     { // What the pass cost: groups are wavefunction traversals, demands are small traces, and
         // the fetches are the operators pulled out of the device region. The collective is
-        // UNCONDITIONAL: the profiling level is a rank-0 quantity (prof_set_level), so gating a
+        // unconditional: the profiling level is a rank-0 quantity (prof_set_level), so gating a
         // collective on it hangs the run.
         double tot[4] = {group_n_, demand_n_, fetch_n_, fetch_doubles_};
         if (comm_.size > 1)

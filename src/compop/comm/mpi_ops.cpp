@@ -16,7 +16,7 @@ namespace compop {
 
 namespace {
 
-// FNV-1a over the block STRUCTURE (op count + per-block bra/ket/dims) — NOT the values. If every
+// FNV-1a over the block structure (op count + per-block bra/ket/dims) — not the values. If every
 // rank hashes the same, the ops share one layout and the flat reduction below aligns element-for-
 // element. Folds in the total element count so a buffer-size mismatch can never slip through.
 unsigned long long structure_hash(const std::vector<BlockSparseOp*>& ops, std::size_t& total) {
@@ -39,8 +39,8 @@ unsigned long long structure_hash(const std::vector<BlockSparseOp*>& ops, std::s
     return h;
 }
 
-// Union merge (general fallback): rank-ordered accumulation with ONE rank's serialized blob in
-// flight at a time (chunked Bcast — no MPI int-count ceiling). Handles structurally DIVERGENT
+// Union merge (general fallback): rank-ordered accumulation with one rank's serialized blob in
+// flight at a time (chunked Bcast — no MPI int-count ceiling). Handles structurally divergent
 // partials (different block sets per rank), at the cost of serialize/parse/bs_axpy per rank.
 void union_merge(const std::vector<BlockSparseOp*>& ops) {
     const Comm& mpi = compop_mpi();
@@ -74,10 +74,10 @@ void union_merge(const std::vector<BlockSparseOp*>& ops) {
         *ops[i] = std::move(acc[i]);
 }
 
-// Structural key-union padding: exchange every rank's block KEY lists (bra,ket,rows,cols — a few
-// KB, NOT the values), pad each local op with ZERO blocks up to the union, and order every op's
+// Structural key-union padding: exchange every rank's block key lists (bra,ket,rows,cols — a few
+// KB, not the values), pad each local op with zero blocks up to the union, and order every op's
 // blocks canonically by (bra,ket). Afterwards each rank holds the identical structure in the
-// identical order, so the FLAT reduction applies (a missing contribution sums as zero). Needed
+// identical order, so the flat reduction applies (a missing contribution sums as zero). Needed
 // for the grow-S/H merge: the owner-filtered grow forming drops foreign contributions and the
 // projection does not fully re-uniformize the block set, and a serialize+bcast+bs_axpy union walk
 // over such divergent partials is far slower than padding the keys.
@@ -151,22 +151,22 @@ void compop_allreduce_bsops(const std::vector<BlockSparseOp*>& ops) {
     const Comm& mpi = compop_mpi();
     if (mpi.size <= 1 || ops.empty())
         return;
-    // FLAT path when every rank passes the SAME block structure (the common case: S and the grow
+    // Flat path when every rank passes the same block structure (the common case: S and the grow
     // S/H are built structure-complete on every rank via zero-weighted off-owner contributions, so
-    // only the VALUES are partial). Pack each block's data contiguously in list order — an
+    // only the values are partial). Pack each block's data contiguously in list order — an
     // identical layout on every rank — then one MPI_Allreduce sums the partials in place. No
     // serialization, no per-rank union scan; bit-identical everywhere (float sum is commutative
-    // over the ranks and the summation ORDER is the fixed MPI reduction order per np).
+    // over the ranks and the summation order is the fixed MPI reduction order per np).
     std::size_t total = 0;
     unsigned long long h = 0;
     bool flat = false;
     {
-        CProfScope _s("bsmerge/sync"); // structure hash + the agree RENDEZVOUS — rank skew waits here
+        CProfScope _s("bsmerge/sync"); // structure hash + the agree rendezvous — rank skew waits here
         h = structure_hash(ops, total);
         flat = compop_all_agree_u64(h);
     }
     if (!flat) {
-        // Divergent partial structures: pad every rank to the block-key UNION (zero fills) and
+        // Divergent partial structures: pad every rank to the block-key union (zero fills) and
         // order canonically, then take the flat path below — missing contributions sum as zeros.
         {
             CProfScope _pd("bsmerge/pad");
@@ -181,7 +181,7 @@ void compop_allreduce_bsops(const std::vector<BlockSparseOp*>& ops) {
     if (flat) {
         // Per-block offsets once (sequential prefix scan), then the pack/unpack copies run
         // OpenMP-parallel — a single-thread memcpy over the GB-scale S/H merge is itself seconds
-        // per sweep. The buffer is deliberately UNINITIALIZED (the pack writes every double).
+        // per sweep. The buffer is deliberately uninitialized (the pack writes every double).
         struct Seg {
             double* p;
             std::size_t n, off;

@@ -25,7 +25,7 @@ namespace compop {
 namespace {
 
 // Content hash for the operator-block dedup: FNV-1a over ~64 evenly-spaced doubles + the size —
-// NOT the whole block (a full-block scan would be O(block) per operator and dominate the
+// not the whole block (a full-block scan would be O(block) per operator and dominate the
 // sequential plan merge). A hash collision is still fully verified by a memcmp at the caller
 // (bit-identical dedup preserved); the sampling only risks a few extra memcmps (rare — distinct
 // operator blocks almost always differ in the 64-point sample). Small blocks (n<64) hash in full.
@@ -223,7 +223,7 @@ void wire_stacks(MatvecPlan& p, const std::vector<StackForm>& stacks, OperandTab
     p.form_resident = true;
 }
 
-// The forming entries: operands that are formed outputs (in `entries`) are marked FORMED (the
+// The forming entries: operands that are formed outputs (in `entries`) are marked formed (the
 // executor builds them in d_op from the stored operators) instead of uploaded. Each source goes
 // through the operand table, so a source that is already a unit operand is not uploaded twice;
 // only the forming-specific sources are appended, and the output upload becomes a device
@@ -235,7 +235,7 @@ void wire_entries(MatvecPlan& p,
                   long persist_budget_doubles) {
     const int n0 = static_cast<int>(p.ops.size());
     p.op_formed.assign(n0, 0);
-    // Pass A: mark EVERY formed output first, so a forming source can never land on a formed
+    // Pass A: mark every formed output first, so a forming source can never land on a formed
     // block (the forming would read a block written in the same launch).
     for (int i = 0; i < n0; ++i)
         if (entries.count(p.ops[i].host))

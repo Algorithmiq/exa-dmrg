@@ -7,11 +7,11 @@
 // Host resident-memory tracking.
 //
 // VmRSS / VmHWM readers give the kernel's current and lifetime-peak resident size. On top of them a
-// PHASE-ATTRIBUTED PEAK SAMPLER: a background thread reads VmRSS at a fixed period and credits every
+// phase-attributed peak sampler: a background thread reads VmRSS at a fixed period and credits every
 // sample to the host-memory phase the sampled thread is in at that moment — a stack of names pushed
 // by RssPhase (the sweep driver's top-level phases) and CProfScope (the construction sub-phases).
-// Peaks are kept per phase PATH ("grow>fap_unpack"), per bond and per sweep. A transient that lives
-// entirely INSIDE a phase — between any two points a caller could sample by hand — therefore still
+// Peaks are kept per phase path ("grow>fap_unpack"), per bond and per sweep. A transient that lives
+// entirely inside a phase — between any two points a caller could sample by hand — therefore still
 // shows up under its phase name; with the sweep summary's max-over-ranks table this is what
 // localizes a host-memory peak on a many-rank run. The same thread drives the escalation alarm and
 // the RSS-limit abort, so both see within-phase growth as well.
@@ -23,7 +23,7 @@ double rss_vmhwm_mb(); // peak VmRSS (VmHWM) in MB — kernel high-water, monoto
 void rss_mark();      // fold the current VmRSS into the sweep peak (the sampler does this too)
 void rss_reset();     // per sweep: reset the sweep peak and the per-phase sweep table
 double rss_peak_mb(); // peak VmRSS since the last rss_reset (marks + samples)
-// Host memory of the MACHINE, in MB (0 if /proc is unavailable): total installed and currently
+// Host memory of the machine, in MB (0 if /proc is unavailable): total installed and currently
 // available. A cache that must not push a rank into swap sizes itself against a share of these.
 double rss_mem_total_mb();
 double rss_mem_available_mb();

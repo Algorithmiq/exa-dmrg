@@ -19,7 +19,7 @@ namespace compop {
 //   PlanEnum  — make_device_plan: enumerate the g1/g2 GEMM descriptors (host)
 //   CtorAlloc — GpuExecutor ctor: cudaMalloc the device buffers + upload operators/descriptors
 //   CtorGroup — GpuExecutor ctor: build_stage (group GEMMs by shape/color, build + upload pointer arrays)
-//   CtorForm  — GpuExecutor ctor: the device forming pass (zero + form kernel: comp-ops built IN
+//   CtorForm  — GpuExecutor ctor: the device forming pass (zero + form kernel: comp-ops built in
 //               d_op from the stored ops). Split out of CtorAlloc so the forming cost is visible.
 enum class BsPhase { Pack = 0, H2D, Gemm, Kern, D2H, Unpack, Krylov, PlanEnum, CtorAlloc, CtorGroup, CtorForm };
 

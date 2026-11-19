@@ -15,7 +15,7 @@ std::string to_upper(std::string s) {
     return s;
 }
 
-// True for the namelist terminator line (&END, $END or a lone '/').
+// True for the namelist terminator line (&end, $end or a lone '/').
 bool is_header_end(const std::string& line) {
     std::string t;
     for (char c : line)
@@ -102,7 +102,7 @@ FCIDUMP read_fcidump(const std::string& path) {
     };
     auto idx4 = [n](int p, int q, int r, int s) { return ((static_cast<std::size_t>(p) * n + q) * n + r) * n + s; };
     // Fill (pq|rs) into H with the given permutational symmetry. eightfold: αα/ββ and the restricted
-    // case (full 8-fold, real). fourfold: the αβ block — only e1 pair (p↔q) and e2 pair (r↔s), NOT the
+    // case (full 8-fold, real). fourfold: the αβ block — only e1 pair (p↔q) and e2 pair (r↔s), not the
     // e1↔e2 swap (that maps to the βα block = h2ab(r,s,p,q), resolved in the accessor).
     auto fill2 = [&](std::vector<double>& H, int p, int q, int r, int s, double val, bool eightfold) {
         H[idx4(p, q, r, s)] = val;

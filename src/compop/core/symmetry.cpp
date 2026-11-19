@@ -93,7 +93,7 @@ int dot_dim(int a) {
     return g_mode == SymMode::SU2 ? kDotSU2[a].two_sz + 1 : 1;
 }
 
-// The recoupling scalars. In U1/UHF mode a coupled product IS a plain product and every scalar
+// The recoupling scalars. In U1/UHF mode a coupled product is a plain product and every scalar
 // is exactly one; the SU(2) forms agree with the explicit Fock-space construction (reference
 // tables in tests/data/su2_ref).
 

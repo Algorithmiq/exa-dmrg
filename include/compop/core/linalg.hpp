@@ -13,7 +13,7 @@ namespace compop {
 void eigh(const DenseMatrix& A, std::vector<double>& evals, DenseMatrix* evecs = nullptr);
 
 // Set the BLAS backend's thread count (OpenBLAS; no-op on other backends). The process pins BLAS
-// to 1 thread at load (matrix.cpp) and parallelizes at the task level; raise this ONLY around a
+// to 1 thread at load (matrix.cpp) and parallelizes at the task level; raise this only around a
 // single large LAPACK call on otherwise idle cores (the dominant decimation eigh) and restore 1
 // right after. Deterministic for a fixed count.
 void blas_set_threads(int n);

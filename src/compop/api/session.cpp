@@ -1,5 +1,5 @@
 // Session — see session.hpp. compute() delegates to the sweep driver with the keep hook.
-// Measurements run as a MEASUREMENT SWEEP: one extra frozen resume sweep ending forward. No bond is
+// Measurements run as a measurement sweep: one extra frozen resume sweep ending forward. No bond is
 // solved; the retained Ψ is carried across the bonds by the sweep's decimation and prediction, and
 // every requested observable measures it against the live blocks through the driver's BondVisitor — bases
 // consistent per bond (integer 1-RDM traces, E_rec residuals at the canonical-MPS level). The
@@ -227,7 +227,7 @@ double Session::compute(int max_bond,
                         std::vector<double> noise,
                         int e_conv_min_sweeps) {
     const CommScope comm_scope(comm_); // this session's communicator outside its runs
-    cleanup();                         // at most ONE retained MPS — drop the previous state (and its scratch) first
+    cleanup();                         // at most one retained MPS — drop the previous state (and its scratch) first
     resolve_order(max_bond, warmup_bond, noise);
     RunOptions o = opts_;
     o.warmup_bond = warmup_bond;
@@ -256,7 +256,7 @@ double Session::project(int max_bond, int n_sweeps, double e_conv, std::vector<d
     o.e_conv = e_conv;
     o.e_conv_min_sweeps = e_conv_min_sweeps;
     o.noise = std::move(noise);
-    // st_ holds a valid state → run_dmrg RESUMES from it (skips the warm-up, starts in the
+    // st_ holds a valid state → run_dmrg resumes from it (skips the warm-up, starts in the
     // direction the retained state ended on, re-decimates to the new max_bond) and re-retains.
     return run(max_bond, n_sweeps, o);
 }
@@ -297,7 +297,7 @@ double Session::restart(FCIDUMP fd,
     share_integrals(comm_, fd, n_elec_, two_sz_);
     if (!order_.empty())
         permute_orbitals(fd, order_);
-    // The retained observables describe the OLD Hamiltonian's state — drop them before the state
+    // The retained observables describe the old Hamiltonian's state — drop them before the state
     // they belong to disappears, exactly as project() does.
     measured_ = false;
     meas_ = Measurements();
@@ -313,7 +313,7 @@ double Session::restart(FCIDUMP fd,
     o.e_conv = e_conv;
     o.e_conv_min_sweeps = e_conv_min_sweeps;
     o.noise = std::move(noise);
-    // isometries_only makes the driver TRIAL START: it runs the warm-up (the blocks must be rebuilt
+    // isometries_only makes the driver trial start: it runs the warm-up (the blocks must be rebuilt
     // for the new integrals) but takes each isometry from the retained state instead of deriving
     // it from this Hamiltonian's block-H eigenbasis. See the `trial start` flag in driver.cpp.
     st_.isometries_only = true;
@@ -448,7 +448,7 @@ double Session::trial_start(std::vector<BlockC> chain,
                             std::vector<double> noise) {
     const CommScope comm_scope(comm_); // this session's communicator outside its runs
     const int K = fd_.norb;
-    cleanup(); // at most ONE retained MPS, exactly as compute() does
+    cleanup(); // at most one retained MPS, exactly as compute() does
     st_.K = K;
     st_.n_elec = n_elec_;
     st_.two_sz = two_sz_;
@@ -464,7 +464,7 @@ double Session::trial_start(std::vector<BlockC> chain,
     st_.isometries_only = true;
     if (st_.use_ooc) {
         // The trial-start warm-up reads the chain back from the pager under OOC, so it has
-        // to be THERE, not just in RAM. Creating the scratch here (instead of letting the driver
+        // to be there, not just in RAM. Creating the scratch here (instead of letting the driver
         // create it, which it only does for a non-resume run) is the one piece a fresh trial
         // start needs
         // that a restart() gets for free from the previous run's pager.
@@ -559,7 +559,7 @@ void Session::measurement_sweep(bool want_rdm, bool want_mi) {
     const CommScope comm_scope(comm_); // this session's communicator outside its runs
     if (!st_.valid() || st_.psi.empty())
         throw std::runtime_error("Session: no retained MPS — call compute() first");
-    // One warm resume sweep that ends FORWARD: a forward-retained state resumes backward first
+    // One warm resume sweep that ends forward: a forward-retained state resumes backward first
     // (the driver's alternation), so it needs two halves; a backward-retained one needs one.
     const int nswp = st_.psi_fwd ? 2 : 1;
     SpinEntropy meas(st_.K, fd_.uhf);
@@ -577,7 +577,7 @@ void Session::measurement_sweep(bool want_rdm, bool want_mi) {
         visit.add(*mi);
     RunOptions o = opts_;
     o.e_conv = 0.0; // the measuring run must execute exactly nswp sweeps (driver contract)
-    // The measurement solves nothing: its result is not recorded, and E/DW/sweeps/converged keep
+    // The measurement solves nothing: its result is not recorded, and E/dw/sweeps/converged keep
     // describing the compute.
     run_dmrg(fd_, n_elec_, two_sz_, st_.max_bond, nswp, o, &st_, &visit);
     { // Named phases, so a fault in these completions is reported against them.
@@ -620,7 +620,7 @@ std::vector<double> Session::mutual_information(bool spin_orbital) {
     if (spin_orbital) {
         ensure_rdm(); // this variant assembles exactly from the 1-/2-RDMs
         const RdmResults& r0 = rdms_.at(0);
-        // Two-SPIN-orbital RDMs assemble EXACTLY from the 1-/2-RDMs: in a fixed (N, 2Sz) sector
+        // Two-spin-orbital RDMs assemble exactly from the 1-/2-RDMs: in a fixed (N, 2Sz) sector
         // the 4×4 pair matrix is diagonal except the single-occupation off-diagonal γ^σ_pq (only
         // for equal spins). Eigenvalues: ⟨nn⟩, 1−n_u−n_v+⟨nn⟩, and the 2×2 block
         // [[n_u−⟨nn⟩, γ],[γ, n_v−⟨nn⟩]]. The pairs run in site order (o maps a site to its
@@ -738,8 +738,8 @@ void Session::ensure_rdm() {
     const CommScope comm_scope(comm_); // this session's communicator outside its runs
     if (rdm_done_)
         return;
-    // Multi-rank: NO store is ever completed or transferred. The element→bond assignment
-    // guarantees at most ONE owned-share object per element (the R-side A/B pair; the L side
+    // Multi-rank: no store is ever completed or transferred. The element→bond assignment
+    // guarantees at most one owned-share object per element (the R-side A/B pair; the L side
     // uses replicated cre/des only), so Rdm12 evaluates each element on that pair's owner
     // rank from its own share, and finish() sums the per-rank partial arrays (a ~K^4-double
     // allreduce). Peak memory equals the serial pass; the work parallelizes ~1/np.

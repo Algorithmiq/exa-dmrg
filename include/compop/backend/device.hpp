@@ -13,7 +13,7 @@ struct Device {
     int index = -1;   // this rank's card (-1: the runtime's default)
 };
 
-// Select the CUDA device for this process (cudaSetDevice). Must run BEFORE the first CUDA call:
+// Select the CUDA device for this process (cudaSetDevice). Must run before the first CUDA call:
 // the shared cuBLAS handle is a first-use static that pins the then-current device, and all
 // device pools are per-process singletons on that device. Under MPI this is the local-rank →
 // device mapping hook (one call per rank, before the engine touches the GPU). Returns false
@@ -48,29 +48,29 @@ std::size_t gpu_bs_clean_free_known();
 bool compop_park_fits(std::size_t bytes);
 
 // Dense symmetric eigensolve on the device (cusolverDnDsyevd): ascending eigenvalues in w[n],
-// eigenvectors as COLUMNS of the column-major v[n*n] (the CPU eigh's LAPACK convention). `a` is
+// eigenvectors as columns of the column-major v[n*n] (the CPU eigh's LAPACK convention). `a` is
 // read as column-major, which equals the row-major bytes for a symmetric matrix. Returns false
 // without a device -- the caller falls back to the host eigh. Deterministic per device model.
 bool gpu_eigh(int n, const double* a, double* w, double* v);
 
-// Block until the work queued on the DEFAULT stream is done. Device launches are asynchronous, so
+// Block until the work queued on the default stream is done. Device launches are asynchronous, so
 // a wall-clock scope around them measures only the launch unless the scope also waits — call this
 // at the end of a scope that is meant to time GPU work. Deliberately not a device-wide sync: the
 // region collectives run on their own stream so a phase's timing must not absorb — nor serialize —
 // a collective that is meant to overlap it. No-op without CUDA.
 void gpu_sync_for_profile();
 
-// Measured host-to-device rate over a PINNED staging buffer, in GB/s (0 when it cannot be
+// Measured host-to-device rate over a pinned staging buffer, in GB/s (0 when it cannot be
 // measured). One probe per process, cached. This is the rate that decides whether an operator set
 // held in host memory can be streamed to the device per solve iteration instead of being resident.
 double gpu_pinned_h2d_gbs();
 
-// Free the resident-executor device pool (gpu_resident_batched_gemm's g_res buffers) so the GROW phase
-// (which uses it) and the matvec phase SHARE VRAM. Call at the start of the matvec GPU plan build. No-op
+// Free the resident-executor device pool (gpu_resident_batched_gemm's g_res buffers) so the grow phase
+// (which uses it) and the matvec phase share VRAM. Call at the start of the matvec GPU plan build. No-op
 // without CUDA. (Peak VRAM ≈ max(matvec, grow), not their sum.)
 void gpu_res_release_buffers();
 
-// Resident-executor (the GROW's GPU work) device-time profiling — the analogue of the matvec's [BSGPU].
+// Resident-executor (the grow's GPU work) device-time profiling — the analogue of the matvec's [BSGPU].
 // Enable accumulation (driven by COMPOP_PROFILING), then read the cumulative seconds [h2d, gemm, kern, d2h]
 // (gemm+kern = GPU compute; h2d+d2h = transfer; host prep = grow-phase wall minus these). No-op w/o CUDA.
 void gpu_res_prof_set_enabled(bool on);

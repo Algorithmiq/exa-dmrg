@@ -12,7 +12,7 @@ namespace compop {
 // forming. A ledger entry carries all of them, attributed to the phase that issued the collective,
 // so a bandwidth problem, a load-imbalance problem and a lost overlap look different in the report.
 //
-// The label is a scoped, nestable name set by the CALLER: the transport functions are shared by
+// The label is a scoped, nestable name set by the caller: the transport functions are shared by
 // every phase, so only the caller knows which one is paying.
 
 void comm_label_push(const char* name);
@@ -27,18 +27,18 @@ struct CommLabel {
 
 // Record one collective under the innermost active label; a record with no active label is dropped.
 //   bytes   payload of this rank's call
-//   blocked seconds the caller was actually held up (the EXPOSED cost)
+//   blocked seconds the caller was actually held up (the exposed cost)
 //   window  seconds from issue to completion (equals `blocked` for a blocking collective; larger
 //           when an asynchronous completion ran beside other work — window − blocked was hidden)
 //   skew    seconds spent in the rendezvous barrier ahead of the transfer, 0 when not probed
 void comm_record(std::size_t bytes, double blocked, double window, double skew);
 // Same, under an explicitly named label. An asynchronous completion is charged to the phase that
-// ISSUED it, which is not necessarily the scope that later waits for it.
+// issued it, which is not necessarily the scope that later waits for it.
 void comm_record_at(const char* name, std::size_t bytes, double blocked, double window, double skew);
 const char* comm_label_top(); // innermost active label, nullptr when none
 
 // True when the run asks for the arrival-skew probe (COMPOP_COMM_SKEW): a barrier ahead of each
-// BLOCKING transfer, which moves the wait for the latest rank out of the transfer and into a figure
+// blocking transfer, which moves the wait for the latest rank out of the transfer and into a figure
 // of its own without changing what the run does. Asynchronous completions are never probed — a
 // barrier there would serialise them against their producer and destroy the overlap that the
 // exposed/hidden split exists to measure.

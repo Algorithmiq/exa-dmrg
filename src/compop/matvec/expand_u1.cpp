@@ -91,11 +91,11 @@ void U1ChainExpander::units(const TermList& terms, const Distribution& dist) {
                 units_.push_back(t);
             }
     }
-    // Odd h.c. OUTPUT coupling parity: the column scale (-1)^{N_L(ket)} is constant per O^L
-    // KET SECTOR, i.e. constant per stage-2 GEMM operand block — so every consumer derives it
+    // Odd h.c. output coupling parity: the column scale (-1)^{N_L(ket)} is constant per O^L
+    // ket sector, i.e. constant per stage-2 GEMM operand block — so every consumer derives it
     // from (hc && odd && OL) + the ket sector's particle-number parity, and on the device it
     // rides as the per-GEMM sign (batched-GEMM alpha, see MatvecPlan::G2::sgn). Units keep
-    // pointing at the ORIGINAL operator — no parity-scaled operator copies exist anywhere.
+    // pointing at the original operator — no parity-scaled operator copies exist anywhere.
     // Only the c1'-dot part of the parity is constant per unit, so it folds into the weight here.
     {
         const double sdot[4] = {1.0, -1.0, -1.0, 1.0}; // (-1)^{N_dot(c)}
@@ -169,7 +169,7 @@ void U1ChainExpander::expand(long u, UnitChains& tp) const {
     const int cc = dot_pair(tm.c1, tm.c2), ccp = dot_pair(tm.c1p, tm.c2p);
     const bool negIn = tm.odd && !tm.hc;
     std::unordered_map<const double*, int> lop; // per-unit op dedup → local index
-    // Registers the VIRTUAL size: for a compact shell the d_op slot must be the full
+    // Registers the virtual size: for a compact shell the d_op slot must be the full
     // brows×bcols block (the GPU forms the values there); the host holds only the diag.
     auto ladd = [&](const BlockSparseOp& O, int o) -> int {
         const OperandHandle oh = operand_handle(O, o);
@@ -181,13 +181,13 @@ void U1ChainExpander::expand(long u, UnitChains& tp) const {
         lop.emplace(oh.host, id);
         return id;
     };
-    // Slot maps. NEGATIVE values are the identity-skip encodings (~offset): a uslot entry
-    // < 0 is Ψ-BACKED (identity O^R — stage 2 reads the packed Ψ there, no stage-1 copy);
-    // a vslot entry < 0 is U-BACKED (identity O^L — the reduction reads U there, no
+    // Slot maps. Negative values are the identity-skip encodings (~offset): a uslot entry
+    // < 0 is Ψ-backed (identity O^R — stage 2 reads the packed Ψ there, no stage-1 copy);
+    // a vslot entry < 0 is U-backed (identity O^L — the reduction reads U there, no
     // stage-2 copy). At most one side of a unit is the identity (build_comp emits no
     // 1⊗1 µ), so a Ψ-backed slot never reaches the reduction directly.
     std::map<std::pair<int, int>, long> uslot, vslot;
-    std::set<std::pair<int, int>> upsgn; // Ψ-backed slots with a NEGATIVE input parity
+    std::set<std::pair<int, int>> upsgn; // Ψ-backed slots with a negative input parity
     std::map<long, int> colorU, colorV;
     auto getU = [&](int li, int rj2, int rows, int cols) {
         auto it = uslot.find({li, rj2});
@@ -277,7 +277,7 @@ void U1ChainExpander::expand(long u, UnitChains& tp) const {
 DotBlockVec U1ChainExpander::diagonal() const {
     // Per-operator diagonal extraction, cached by (pointer, parity flag). par: the odd-h.c.
     // column parity (-1)^{N(sec)} applied per diagonal sector (see units() — units point at the
-    // ORIGINAL operator, so the sign is applied here, not stored in the data).
+    // original operator, so the sign is applied here, not stored in the data).
     auto bsdiag = [](const BlockSparseOp* p, const std::vector<SecRange>& secs, int dim, bool par) {
         std::vector<double> v(dim, 0.0);
         if (!p) {
@@ -290,7 +290,7 @@ DotBlockVec U1ChainExpander::diagonal() const {
                 const double sg = (par && (sr.q.n & 1)) ? -1.0 : 1.0;
                 for (int x = 0; x < sr.len; ++x)
                     v[sr.start + x] =
-                        sg * (p->shell() ? p->blk[i](x, 0) : p->blk[i](x, x)); // compact shell: blk IS the diag
+                        sg * (p->shell() ? p->blk[i](x, 0) : p->blk[i](x, x)); // compact shell: blk is the diag
             }
         return v;
     };
@@ -310,7 +310,7 @@ DotBlockVec U1ChainExpander::diagonal() const {
     for_each_canonical_block(target_, Ls_, Rs_, [&](int cc, int li, int rj) {
         dv.blk[cc].blocks.push_back({Ls_[li].start, Rs_[rj].start, DenseMatrix(Ls_[li].len, Rs_[rj].len, 0.0)});
     });
-    // Accumulate the diagonal units straight into the blocks. PARALLEL OVER BLOCKS: group the
+    // Accumulate the diagonal units straight into the blocks. Parallel over blocks: group the
     // diagonal dot-transition units per cc and pre-fill the diag caches sequentially (the maps
     // are not thread-safe; the parallel region then only find()s), so each block is written by
     // exactly one thread with the per-unit accumulation order unchanged → bit-identical to the

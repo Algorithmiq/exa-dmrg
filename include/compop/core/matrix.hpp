@@ -15,7 +15,7 @@ public:
         : rows_(rows),
           cols_(cols),
           data_(static_cast<std::size_t>(rows) * cols, init) {}
-    // Adopt an existing row-major buffer (must hold exactly rows*cols doubles) by MOVE — no copy, no
+    // Adopt an existing row-major buffer (must hold exactly rows*cols doubles) by move — no copy, no
     // zero-fill. Used to hand a GPU download straight into a block without the intermediate std::copy.
     DenseMatrix(int rows, int cols, std::vector<double>&& data) : rows_(rows), cols_(cols), data_(std::move(data)) {}
 

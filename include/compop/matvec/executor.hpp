@@ -37,7 +37,7 @@ private:
 // executor's reference, and the validation of every plan builder against its matvec.
 std::vector<double> replay_plan_host(const MatvecPlan& plan, const std::vector<double>& packed_psi);
 
-// The plan run on the HOST for production: BLAS GEMMs over the HostColour schedule. Per chunk and
+// The plan run on the host for production: BLAS GEMMs over the HostColour schedule. Per chunk and
 // stage the colours run in order and the entries of one colour in parallel (they write distinct
 // slots); a colour-0 GEMM is the first write of its slot and overwrites it. The reductions run
 // per σ block in parallel, in plan order inside a block. Built once per bond, which forms the
@@ -68,13 +68,13 @@ private:
 
 // Block-sparse GPU executor: runs a MatvecPlan on the device. The ctor uploads the operator
 // blocks + builds the colored/scaled batched-GEMM pointer arrays and the identity/reduction
-// descriptor arrays once; an apply transfers only the PACKED Ψ (in) and σ (out) — VRAM is the
+// descriptor arrays once; an apply transfers only the packed Ψ (in) and σ (out) — VRAM is the
 // packed block-sparse U/V (~S× smaller than a flat per-term nterm×M_L×M_R layout). Parity signs
 // are carried as the per-group GEMM alpha (cublasDgemmBatched shares one alpha, so GEMMs are
 // grouped by sign too).
 class GpuExecutor final : public LinearOperator {
 public:
-    // op_ctx (optional): operator blocks whose id is in the ctx are REFERENCED at their
+    // op_ctx (optional): operator blocks whose id is in the ctx are referenced at their
     // resident device address instead of being uploaded to d_op — comp-ops formed on the GPU are
     // never host-materialized. nullptr ⇒ upload everything. Bit-identical either way (same
     // device bytes).
@@ -95,7 +95,7 @@ public:
     // psi = packed input (plan.total_psi doubles, canonical order); sig = packed output
     // (plan.total_sig doubles). The caller packs/unpacks the DotBlockVec (plan.psi).
     void apply_host(const double* psi, double* sig) override;
-    // Device-pointer variant (device Davidson): d_psi/d_sig are DEVICE buffers; no PCIe
+    // Device-pointer variant (device Davidson): d_psi/d_sig are device buffers; no PCIe
     // transfer. The ctor's pointer arrays bake in the internal buffers, so this D2D-copies
     // in/out of them — negligible next to the GEMMs.
     void apply_device(const double* d_psi, double* d_sig) override;
@@ -146,17 +146,17 @@ void gpu_mv_kern_split(double out[4], long cnt[4]); // free VRAM baseline captur
 std::size_t gpu_bs_dop_slot_doubles(); // grow-only d_op pool-slot size (doubles); the U/V budget reserves it
 
 // Free the matvec device-buffer pool (between the matvec and the grow) so the matvec and grow phases
-// SHARE VRAM — peak ≈ max(matvec, grow) ≈ operators+U/V, not their sum. Keeps the d_op reserve for the
+// share VRAM — peak ≈ max(matvec, grow) ≈ operators+U/V, not their sum. Keeps the d_op reserve for the
 // U/V budget. Call at the start of the GPU grow. No-op without CUDA.
 void gpu_bs_release_matvec_buffers();
 
-// Ledger of the resident device buffers that live OUTSIDE the executor pool through the solve
+// Ledger of the resident device buffers that live outside the executor pool through the solve
 // window (formed P/Q outputs, the cre/des and A/B regions, the A/B stash, the forming scratch).
 // The driver sets it before each bond's GPU plan; the plan reserves it next to d_op, Ψ/σ and
 // the Davidson subspace so the U/V budget never hands out VRAM these buffers already hold.
 void gpu_bs_set_external_resident_bytes(std::size_t bytes);
 std::size_t gpu_bs_external_resident_bytes();
-// Largest per-bond FORMED operator set seen so far (bytes). This is the set a solve either holds
+// Largest per-bond formed operator set seen so far (bytes). This is the set a solve either holds
 // resident on the device or would have to stream in per apply, so it is the numerator of the
 // streaming bandwidth demand the profile reports.
 std::size_t gpu_bs_formed_peak_bytes();

@@ -13,7 +13,7 @@
 namespace compop {
 
 // Block-sparse matvec plan for the executors (GpuExecutor, HostExecutor): Ψ/σ and the stage
-// intermediates U/V are BLOCK-SPARSE (packed per (sector,sector) block) instead of dense per-term
+// intermediates U/V are block-sparse (packed per (sector,sector) block) instead of dense per-term
 // M_L×M_R — ~S× smaller (the operators are block-diagonal in the SZ sectors). It is the compiled
 // form of U1Matvec::apply_bs: per term, stage-1 GEMMs U = op(Ψ_block)·op(O^R_block), stage-2
 // V = op(O^L_block)·U, then ζ-reduction into the canonical σ blocks. Ψ/σ are packed in
@@ -39,7 +39,7 @@ struct MatvecPlan {
     PsiLayout psi; // the packed Ψ and σ layout (canonical order; ld = cols); pack/unpack read it
 
     // Stage-1: U[u_off] (rows×cols, ld=cols) = sgn · A · op(B). A = packed Ψ block at a_off
-    // (rows×k, ld=a_ld); B = ops[b_op] (b_ld-wide), transB. Identity O^R terms emit NO stage-1
+    // (rows×k, ld=a_ld); B = ops[b_op] (b_ld-wide), transB. Identity O^R terms emit no stage-1
     // entry — their stage-2 GEMMs read the packed Ψ directly (G2::b_psi), so b_op is always ≥ 0.
     struct G1 {
         int color, rows, cols, k;
@@ -55,7 +55,7 @@ struct MatvecPlan {
     // Stage-2: V[v_off] (rows×cols, ld=cols) = sgn · op(A) · B. A = ops[a_op] (a_ld-wide),
     // transA; B = U[b_off] (k×cols, ld=cols) — or the packed Ψ at b_off when b_psi (identity-O^R
     // term: the stage-1 copy is skipped; the input coupling parity rides in sgn). Identity O^L
-    // terms emit NO stage-2 entry (the reduction reads U, Red::from_u), so a_op is always ≥ 0.
+    // terms emit no stage-2 entry (the reduction reads U, Red::from_u), so a_op is always ≥ 0.
     // sgn = the odd-h.c. column parity (-1)^{N_L(ket)} × the b_psi input parity — constant per
     // operand block — as the batched-GEMM group alpha; no parity-scaled operator copies exist.
     struct G2 {
@@ -80,14 +80,14 @@ struct MatvecPlan {
     std::vector<Red> red;
 
     // Term chunking (the VRAM bound): terms are processed in chunks so the U/V intermediates are
-    // REUSED across chunks — total_U/total_V is one chunk's worth (bounded), not Σ over all nterm.
-    // Within a chunk the g1/g2 u_off/v_off are LOCAL to the reused [0,total_U)/[0,total_V) buffers;
+    // reused across chunks — total_U/total_V is one chunk's worth (bounded), not Σ over all nterm.
+    // Within a chunk the g1/g2 u_off/v_off are local to the reused [0,total_U)/[0,total_V) buffers;
     // s_off (into σ) and a_off (into Ψ) stay global. Each Chunk is a contiguous [lo,hi) range into
     // g1/g2/red. A consumer zeroes U/V, runs the chunk's g1→U / g2→V / red(+=ζV→σ), reuses, repeats.
     // Rolling forming: formed comp-op blocks are chunk-local too — win_doubles is the chunk's
     // window footprint, [w_lo,w_hi) slices cwin_op/cwin_off (this chunk's formed op ids + their
     // window offsets) and [f_lo,f_hi) slices cform (the forming entries the executor re-runs into
-    // the window right before this chunk's GEMMs, inside EVERY apply).
+    // the window right before this chunk's GEMMs, inside every apply).
     struct Chunk {
         int g1_lo, g1_hi, g2_lo, g2_hi, red_lo, red_hi;
         long u_used = 0, v_used = 0; // this chunk's U/V extents — the executor zeroes only these
@@ -97,21 +97,21 @@ struct MatvecPlan {
     };
     std::vector<Chunk> chunks;
 
-    // Device FORMING: ops blocks flagged op_formed are NOT uploaded — they are formed IN d_op
-    // from OTHER ops blocks (the forming inputs, which ARE uploaded) via weighted reductions,
-    // BEFORE the σ-GEMMs. out_op is a formed block = Σ over its Form entries of w · op(ops[src_op])
+    // Device forming: ops blocks flagged op_formed are not uploaded — they are formed in d_op
+    // from other ops blocks (the forming inputs, which are uploaded) via weighted reductions,
+    // before the σ-GEMMs. out_op is a formed block = Σ over its Form entries of w · op(ops[src_op])
     // (transpose ⇒ out[r,c] += w·src[c,r]). This is the complementary-operator forming
     // (P/Q/S = Σ integral·stored-op) done on the GPU from the resident operators — no host
     // materialization, no separate forming-input round-trip. Empty ⇒ every op block is uploaded.
     struct Form {
-        int out_op; // ops index of the FORMED block (op_formed[out_op] == 1)
+        int out_op; // ops index of the formed block (op_formed[out_op] == 1)
         int src_op; // ops index of an uploaded source block
         double w;
         int transpose;  // 1 ⇒ out[r,c] += w·src[c,r] (src is cols×rows)
         int rows, cols; // out block dims
     };
     std::vector<Form> form;
-    // STACKED device forming (the spin-adapted plan): every out_op block (rows × cols, formed) of
+    // Stacked device forming (the spin-adapted plan): every out_op block (rows × cols, formed) of
     // one SForm is out_g += Σ_s W[g, s] · op(ops[src_op[s]]), op = transpose when src_tr[s] —
     // one gather + GEMM + scatter instead of n_out × n_src Form entries. W is row-major
     // out_op.size() × src_op.size(). Ctor-formed like `form` (resident forming only).
@@ -123,16 +123,16 @@ struct MatvecPlan {
     };
     std::vector<SForm> sform;
     // Per ops block: 0 = uploaded; 1 = formed in the rolling window (re-formed per chunk
-    // inside every apply); 2 = formed ONCE into its d_op slot by the executor ctor (the partial
+    // inside every apply); 2 = formed once into its d_op slot by the executor ctor (the partial
     // residency of rolling mode — see form_resident below).
     std::vector<char> op_formed;
 
-    // RESIDENT (default whenever it fits) vs ROLLING forming. Resident: formed blocks get d_op
-    // slots and ONE forming pass per bond in the ctor (cwin/cform stay empty). Rolling
+    // Resident (default whenever it fits) vs rolling forming. Resident: formed blocks get d_op
+    // slots and one forming pass per bond in the ctor (cwin/cform stay empty). Rolling
     // (form_resident=false): formed blocks live in a reused window buffer (window_doubles = max
-    // chunk footprint) that each chunk RE-FORMS as part of every apply — the paper's "form
+    // chunk footprint) that each chunk re-forms as part of every apply — the paper's "form
     // intermediates" step, run per contraction batch so the formed comp-ops never sit resident
-    // through the Davidson. PARTIAL residency softens the re-forming cost: the plan promotes
+    // through the Davidson. Partial residency softens the re-forming cost: the plan promotes
     // the formed blocks with the largest window footprint (size × chunk appearances) to
     // ctor-formed d_op residents (op_formed == 2) within the spare-VRAM budget, so a block that
     // many chunks reference is formed once per bond, not once per chunk per apply.

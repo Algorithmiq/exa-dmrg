@@ -28,7 +28,7 @@
 namespace compop {
 
 // Block-sparse device executor for one bond's complementary-operator matvec (Eqs. 9-13) — the device form of
-// U1Matvec::apply_bs. Ψ/σ and the stage intermediates U/V are PACKED per (sector,sector) block
+// U1Matvec::apply_bs. Ψ/σ and the stage intermediates U/V are packed per (sector,sector) block
 // (VRAM ~S× smaller than a flat per-term nterm×M_L×M_R layout). Per apply: colored/scaled O^R GEMMs
 // into U, O^L GEMMs into V, ζ-reduction into σ. Identity factors are never materialized: an
 // identity-O^R term's stage-2 GEMM reads the packed Ψ directly (G2::b_psi) and an identity-O^L
@@ -38,17 +38,17 @@ namespace compop {
 
 namespace {
 
-// ζ-reduction, GROUPED per output σ block: σ[soff+e] += Σ_j ζ_j·V[voff_j+e]. One group = all of a
+// ζ-reduction, grouped per output σ block: σ[soff+e] += Σ_j ζ_j·V[voff_j+e]. One group = all of a
 // chunk's reduction entries targeting the same σ block; each element is read-modified-written by
-// exactly ONE thread and the ζ-sum runs in the fixed entry order (the CPU replay's per-element
-// order) → the σ sum is DETERMINISTIC run-to-run. Replaces a per-entry atomicAdd kernel whose
+// exactly one thread and the ζ-sum runs in the fixed entry order (the CPU replay's per-element
+// order) → the σ sum is deterministic run-to-run. Replaces a per-entry atomicAdd kernel whose
 // scheduler-dependent add order caused roundoff-level run-to-run energy flips — and which paid a
-// σ read-modify-write per ENTRY instead of per group (~multiplicity× more σ traffic). σ
+// σ read-modify-write per entry instead of per group (~multiplicity× more σ traffic). σ
 // accumulates across chunks through the sequential same-stream launches.
-// voff entries < 0 are U-BACKED (~offset — an identity-O^L term reduces its stage-1 output
+// voff entries < 0 are U-backed (~offset — an identity-O^L term reduces its stage-1 output
 // directly, no stage-2 copy).
-// σ block lengths span orders of magnitude (a dominant sector against an edge one), so BLOCKS
-// CLAIM FIXED-SIZE CHUNKS OF THE TOTAL WORK and binary-search the per-group chunk prefix for their
+// σ block lengths span orders of magnitude (a dominant sector against an edge one), so blocks
+// claim fixed-size chunks of the total work and binary-search the per-group chunk prefix for their
 // group — a fixed grid per group would give the longest block the same threads as the shortest and
 // leave the device idle on it. All threads of a block stay in one group (coalesced), and each
 // element keeps exactly one owner, so the accumulation order is unchanged (deterministic).
@@ -190,7 +190,7 @@ std::vector<int> nonfinite_slots(const std::vector<const double*>& ptr, const st
     return flags;
 }
 
-// Zero the formed op slots in ONE launch (one block per slot) — replaces a per-slot cudaMemset loop,
+// Zero the formed op slots in one launch (one block per slot) — replaces a per-slot cudaMemset loop,
 // which on WSL2 is hundreds of separate API calls per bond (dominant launch overhead in the forming pass).
 __global__ void zero_kernel(double* const* slot, const int* len, int n) {
     // grid.y spreads a long slot over several blocks; the slot lengths differ by orders of
@@ -203,9 +203,9 @@ __global__ void zero_kernel(double* const* slot, const int* len, int n) {
         p[e] = 0.0;
 }
 
-// Device forming, GROUPED: one OUTPUT block per grid.x (element tiles over grid.y), sequential
-// register accumulation over its [clo,chi) contributions, then ONE write. A per-contribution
-// atomicAdd kernel would serialize exactly where a comp-op's ~K² contributions hit the SAME
+// Device forming, grouped: one output block per grid.x (element tiles over grid.y), sequential
+// register accumulation over its [clo,chi) contributions, then one write. A per-contribution
+// atomicAdd kernel would serialize exactly where a comp-op's ~K² contributions hit the same
 // elements — with per-apply (rolling) forming that serialization dominates the kernel time.
 // Write semantics: entry-carrying outputs need no pre-zeroing; zero-contribution
 // outputs are covered by zero_kernel (resident) / the window memset (rolling).
@@ -228,7 +228,7 @@ __global__ void form_grouped_kernel(double* const* dst,
     double* d = dst[o];
     if (rw > 0 && cl > 0 && static_cast<long>(rw) * cl == n) {
         // Iterate (row, column) instead of a flat index: the transposed source needs r and c, and
-        // deriving them from a flat index costs an integer division AND modulo per element (the
+        // deriving them from a flat index costs an integer division and modulo per element (the
         // device emulates both). Rows over grid.y, columns over the threads (coalesced).
         for (int r = blockIdx.y; r < rw; r += gridDim.y)
             for (int c = threadIdx.x; c < cl; c += blockDim.x) {
@@ -266,7 +266,7 @@ GemmArgs gemm_args(const GemmRun& r, bool stage2, int a = 1) {
 
 // Concurrent-GEMM streams (paper §2.3: "combine the use of batched GEMM with CUDA streams" — at
 // small batchCounts/block sizes a single stream leaves the device underfilled between launches).
-// One cuBLAS handle PER stream: a shared handle's workspace must not be used from concurrent
+// One cuBLAS handle per stream: a shared handle's workspace must not be used from concurrent
 // streams. Lazy init, process lifetime; any failure → sequential fallback (default stream/handle).
 struct GemmStreams {
     static constexpr int N = 4;
@@ -306,7 +306,7 @@ struct PoolSlot {
     std::size_t cap = 0;
 };
 PoolSlot g_pool[29];
-// Persistent PINNED staging pair for the d_op upload (process lifetime, like the pool): fill
+// Persistent pinned staging pair for the d_op upload (process lifetime, like the pool): fill
 // one buffer while the other's async H2D is in flight, instead of fill→sync-copy serialized
 // through one pageable buffer. Falls back to the pageable path when cudaHostAlloc is unavailable.
 struct PinnedPair {
@@ -344,8 +344,8 @@ struct PinnedPair {
 };
 PinnedPair g_pin;
 std::size_t g_pool_peak = 0; // peak Σ slot caps (the data buffers — isolates the chunking effect)
-// The grow-only d_op slot (slot 0) RESERVE in bytes — the running max d_op size. Tracked separately
-// from g_pool[0].cap so it SURVIVES gpu_bs_release_matvec_buffers() (which frees the buffers between the
+// The grow-only d_op slot (slot 0) reserve in bytes — the running max d_op size. Tracked separately
+// from g_pool[0].cap so it survives gpu_bs_release_matvec_buffers() (which frees the buffers between the
 // matvec and the grow to share VRAM): the U/V-budget reservation (make_device_plan) must still see
 // the largest d_op even when the buffer is momentarily freed, else U/V is over-budgeted → OOM at high D.
 std::size_t g_dop_reserve = 0;
@@ -366,7 +366,7 @@ void pool_track_peak() {
 MemTag pool_tag(int slot) {
     return slot == 0 ? MemTag::OpPool : (slot == 22 ? MemTag::FormWindow : MemTag::MatvecWork);
 }
-void* pool_get(int slot, std::size_t bytes) { // GROW-ONLY: d_op (slot 0), Ψ/σ, descriptors
+void* pool_get(int slot, std::size_t bytes) { // grow-only: d_op (slot 0), Ψ/σ, descriptors
     PoolSlot& s = g_pool[slot];
     if (slot == 0 && bytes > g_dop_reserve)
         g_dop_reserve = bytes; // running max d_op (survives release)
@@ -378,8 +378,8 @@ void* pool_get(int slot, std::size_t bytes) { // GROW-ONLY: d_op (slot 0), Ψ/σ
     }
     return s.p;
 }
-// EXACT-FIT (grows AND shrinks): for the U/V stage buffers only. They must track the per-bond
-// reserve-aware budget, NOT retain a peak — the budget reserves the (grow-only) d_op slot, so as d_op
+// Exact-fit (grows and shrinks): for the U/V stage buffers only. They must track the per-bond
+// reserve-aware budget, not retain a peak — the budget reserves the (grow-only) d_op slot, so as d_op
 // grows over the sweeps the U/V budget shrinks and these buffers must shrink with it to keep
 // d_op + U + V ≤ VRAM (a retained U/V peak from an early low-d_op bond would overrun the card).
 // Reallocs only when the size actually changes (cheap: 2 slots; stable once the basis converges).
@@ -413,13 +413,13 @@ void upload_doubles(double* d, const std::vector<double>& v) {
         check_gpu(cudaMemcpy(d, v.data(), v.size() * sizeof(double), cudaMemcpyHostToDevice), "H2D double");
 }
 
-// Managed (Unified Memory) buffer for the operator block data (d_op), used ONLY when the bond would
+// Managed (Unified Memory) buffer for the operator block data (d_op), used only when the bond would
 // not fit VRAM as plain device allocations (see the GpuExecutor ctor). The renormalized operators are
 // the dominant per-bond VRAM consumer and grow ∝M²; at high bond dimension they exceed a single
 // GPU's VRAM. Held
 // as managed memory the driver keeps them resident while they fit (no migration → as fast as a plain
 // device buffer) and only pages them in/out when over-subscribed (graceful degradation, not an OOM).
-// The operators are READ-ONLY during the matvec and re-used across the bond's ~40 Davidson applies, so
+// The operators are read-only during the matvec and re-used across the bond's ~40 Davidson applies, so
 // ReadMostly + a device preferred-location keep them device-side without write-back. A dedicated grow-
 // only buffer (the g_pool slots are all in use); cudaFree handles managed memory too.
 // Managed-memory hints on the current device. From CUDA 13 on the hint APIs take a cudaMemLocation
@@ -476,16 +476,16 @@ void pool_release(int slot) { // drop a plain pool slot when a bond switches to 
     }
 }
 
-// Clean free VRAM (≈ total − CUDA/cuBLAS context), captured ONCE the first time it is queried — which
+// Clean free VRAM (≈ total − CUDA/cuBLAS context), captured once the first time it is queried — which
 // is the first plan build / first bond ctor, before any pool allocation. Because the device-buffer
-// pool is grow-only and REUSED across bonds, the peak per-bond footprint (d_op + U/V + Ψ/σ + descriptor
-// arrays) is what must fit here. 0 without a device. FREE (not TOTAL) is the MPI/MPS-safe baseline.
-// The ONCE-CACHED baseline free VRAM. Deliberately not live: a live figure (free + the matvec's
+// pool is grow-only and reused across bonds, the peak per-bond footprint (d_op + U/V + Ψ/σ + descriptor
+// arrays) is what must fit here. 0 without a device. Free (not total) is the MPI/MPS-safe baseline.
+// The once-cached baseline free VRAM. Deliberately not live: a live figure (free + the matvec's
 // own pool holds) collapses the U/V and window budgets once the pool holds most of the card — the reserves are
 // worst-case overestimates that the downstream mechanisms absorb (the Davidson clamps its
 // subspace, the U/V pool shrink-fits, managed is the last resort), so subtracting the live
 // regions on top double-punishes and drives the rolling window to ~1000 chunks per apply. The one
-// true overcommit hole — the Davidson subspace abort — is healed AT that check instead (it
+// true overcommit hole — the Davidson subspace abort — is healed at that check instead (it
 // releases the cre/des region and re-measures before giving up).
 bool g_clean_free_done = false;
 std::size_t clean_free_bytes() {
@@ -545,18 +545,18 @@ bool gpu_bs_cd_release_take() {
     return a;
 }
 // Current d_op pool-slot capacity in doubles (grow-only running max of op_tot). make_device_plan
-// reserves this — not just the current bond's d_op — so the U/V budget leaves room for the LARGEST
+// reserves this — not just the current bond's d_op — so the U/V budget leaves room for the largest
 // d_op the grow-only slot will hold (d_op grows over the sweeps as the basis converges). 0 = slot empty.
 std::size_t gpu_bs_dop_slot_doubles() {
     return g_dop_reserve / sizeof(double);
 }
 
-// Free the matvec device-buffer pool (g_pool slots + the managed d_op) but KEEP the d_op reserve
+// Free the matvec device-buffer pool (g_pool slots + the managed d_op) but keep the d_op reserve
 // (g_dop_reserve) for the U/V budget. Called at the start of the GPU grow: the matvec is done for this
-// bond and the grow's resident-executor pool needs the VRAM — so the two phases SHARE device memory
+// bond and the grow's resident-executor pool needs the VRAM — so the two phases share device memory
 // (peak VRAM ≈ max(matvec, grow) ≈ operators+U/V, not their sum). Each pool slot re-allocs lazily on the
 // next bond's matvec (pool_get reallocs when bytes>cap, and cap is now 0). Safe: exactly one GpuExecutor
-// is alive per bond and it is NOT applied during the grow (its borrowed pointers are rebuilt next bond).
+// is alive per bond and it is not applied during the grow (its borrowed pointers are rebuilt next bond).
 void gpu_bs_release_matvec_buffers() {
     for (PoolSlot& s : g_pool) {
         if (s.p)
@@ -604,21 +604,21 @@ struct OperandRoutes {
     std::vector<std::size_t> opoff;     // d_op offset (uploaded, constructor-formed, region copies)
     std::vector<const double*> ctx_ptr; // resident device address read in place, or null
     std::vector<const double*> dev;     // the device address of every operand (after the upload)
-    // op_tr[i]: the resolved slot stores block i TRANSPOSED — a des key riding on its cre slot in
+    // op_tr[i]: the resolved slot stores block i transposed — a des key riding on its cre slot in
     // the hydrated cre/des region (GpuBondCtx::register_resident). Every consumer of a stored
     // operand carries its own transpose flag, so the storage orientation is XORed into it and the
     // operand's leading dimension becomes the other of its two dims (the invariant
     // ld == (trans ? k : cols) for stage 1, ld == (trans ? rows : k) for stage 2 makes that
     // derivable from the entry itself).
     std::vector<char> op_tr;
-    // cre/des-region hits are COPIED into d_op (D2D after the host uploads) instead of referenced
+    // cre/des-region hits are copied into d_op (D2D after the host uploads) instead of referenced
     // when the region is handed to this bond's Davidson (COMPOP_CD_RELEASE): the plan then holds
     // no live pointer into it. The rank's stored cre/des slice is small (its 1-index term share).
     std::vector<char> cd_copy;
     std::vector<std::pair<std::size_t, const double*>> cd_copies; // (operand, region address) per copy
     // The operands a σ-GEMM reads in every apply. The others are forming sources: with the formed
     // set resident they are read once, by the constructor's forming, before any region goes — so a
-    // region that is released only needs copies of its TERM operands.
+    // region that is released only needs copies of its term operands.
     std::vector<char> term_op;
     std::vector<std::size_t> s_src; // streamed operand: its cre-prefix offset (npos: not streamed)
     // [vram-ledger] route of each operand: 0 uploaded, 1 formed, 2 cre/des region, 3 the bond's
@@ -638,7 +638,7 @@ struct GpuExecutor::Impl {
     int total_psi = 0, total_sig = 0;
     long total_U = 0, total_V = 0;
     // Pinned-host copy of the rolling window (config form_cache_bytes). The formed comp-op set is
-    // a function of the BOND only — it does not depend on Ψ — so re-forming it inside every apply
+    // a function of the bond only — it does not depend on Ψ — so re-forming it inside every apply
     // is repeated work. The first apply keeps each chunk's window in host memory and the later
     // ones copy it back over the link, which is the same trade as holding the set resident except
     // that the memory is host memory. Chunks that did not fit the budget keep re-forming.
@@ -662,7 +662,7 @@ struct GpuExecutor::Impl {
     double* d_U = nullptr;
     double* d_V = nullptr;
     double* d_sig = nullptr;
-    // ζ-reduction in GATHER form: per-entry (v_off, ζ) permuted into group order (v_off < 0 =
+    // ζ-reduction in gather form: per-entry (v_off, ζ) permuted into group order (v_off < 0 =
     // U-backed, ~offset); per group (= one σ block per chunk) the packed
     // [σ-offset | len | entry-lo | entry-hi] descriptors.
     int* d_red_voff = nullptr;
@@ -694,8 +694,8 @@ struct GpuExecutor::Impl {
     double** d_C2 = nullptr;
 
     // Forming descriptors: contribution arrays (src/w/tr) + output-grouped arrays for
-    // form_grouped_kernel. RESIDENT mode: one launch in the ctor over the constructor groups
-    // (dst = d_op slots). ROLLING mode: the schedule's per-chunk runs, at fg_base + their run
+    // form_grouped_kernel. Resident mode: one launch in the ctor over the constructor groups
+    // (dst = d_op slots). Rolling mode: the schedule's per-chunk runs, at fg_base + their run
     // index, launched inside every apply (dst = window offsets).
     double* d_win = nullptr;
     const double** d_cf_src = nullptr;
@@ -703,7 +703,7 @@ struct GpuExecutor::Impl {
     int* d_cf_tr = nullptr;
     double** d_fg_dst = nullptr;
     int fg_base = 0;           // the constructor forming groups come first
-    int* d_fg_elems = nullptr; // segments of ONE packed pool slot: [elems|rows|cols|clo|chi]
+    int* d_fg_elems = nullptr; // segments of one packed pool slot: [elems|rows|cols|clo|chi]
     int* d_fg_rows = nullptr;
     int fg_max_rows = 1; // tallest forming group — sizes the kernel's row parallelism
     int* d_fg_cols = nullptr;
@@ -871,8 +871,8 @@ OperandRoutes GpuExecutor::Impl::resolve(const MatvecPlan& plan, const GpuBondCt
     // 64-bit offsets into d_op: r.op_tot, the total operator doubles, passes INT_MAX (2^31 doubles ≈
     // 17 GB) at large bond dimension, so the offsets are size_t. Individual operand sizes (one
     // sector block) are small.
-    // A block is FORMED in d_op (op_formed[i]: a d_op slot filled by the forming pass, not uploaded),
-    // REFERENCED at its resident device address (ctx_ptr; no d_op space, no upload) or UPLOADED (the
+    // A block is formed in d_op (op_formed[i]: a d_op slot filled by the forming pass, not uploaded),
+    // referenced at its resident device address (ctx_ptr; no d_op space, no upload) or uploaded (the
     // default; concatenated into d_op). Forming inputs are ordinary uploaded blocks. Formed blocks are
     // never referenced (they live in this bond's d_op).
     Impl& im = *this;
@@ -884,14 +884,14 @@ OperandRoutes GpuExecutor::Impl::resolve(const MatvecPlan& plan, const GpuBondCt
     r.op_tr.assign(n, 0);
     r.cd_copy.assign(n, 0);
     // The region is handed to the Davidson (see config.hpp cd_release) when forced, when the plan
-    // armed it, or when it is a large slice of the card — decided HERE, before resolution: only a
+    // armed it, or when it is a large slice of the card — decided here, before resolution: only a
     // region that goes away needs its operands copied; a kept region is referenced like any
     // resident set. Rank-uniform: the policy is config, the region's size the rank-uniform union
     // layout and the arming a rank-uniform plan decision.
     r.cd_fate = cd_region_fate();
     r.cd_armed = gpu_bs_cd_release_armed();
     r.cd_release = r.cd_fate.release(r.cd_armed);
-    // A des key resolves to its cre slot (transposed): both share ONE d_op copy.
+    // A des key resolves to its cre slot (transposed): both share one d_op copy.
     std::unordered_map<const double*, std::size_t> cd_slot;
     r.term_op.assign(n, 0);
     for (const MatvecPlan::G1& e : plan.g1)
@@ -911,7 +911,7 @@ OperandRoutes GpuExecutor::Impl::resolve(const MatvecPlan& plan, const GpuBondCt
             case OperandSite::Formed:
                 r.route[i] = 1;
                 if (!plan.form_resident && plan.op_formed[i] != 2)
-                    break;             // rolling-window block: lives in the reused window, NOT d_op
+                    break;             // rolling-window block: lives in the reused window, not d_op
                 r.opoff[i] = r.op_tot; // ctor-formed: a d_op slot, filled by the ctor forming pass below
                 r.op_tot += sz;
                 break;
@@ -937,7 +937,7 @@ OperandRoutes GpuExecutor::Impl::resolve(const MatvecPlan& plan, const GpuBondCt
             case OperandSite::CdRegion:
                 r.route[i] = 2;
                 if (loc.transposed)
-                    r.op_tr[i] = 1; // the slot (and a D2D copy of it) stores this block TRANSPOSED
+                    r.op_tr[i] = 1; // the slot (and a D2D copy of it) stores this block transposed
                 if (r.cd_release && r.read_after_forming(i)) {
                     r.cd_copy[i] = 1;
                     const auto [slot, fresh] = cd_slot.try_emplace(loc.dev, r.op_tot);
@@ -954,7 +954,7 @@ OperandRoutes GpuExecutor::Impl::resolve(const MatvecPlan& plan, const GpuBondCt
             case OperandSite::AbRegion:
                 r.route[i] = loc.site == OperandSite::BondCtx ? 3 : 4;
                 if (loc.transposed)
-                    r.op_tr[i] = 1; // the slot stores this block TRANSPOSED (a des key on its cre slot)
+                    r.op_tr[i] = 1; // the slot stores this block transposed (a des key on its cre slot)
                 r.ctx_ptr[i] = loc.dev;
                 break;
             case OperandSite::Upload:
@@ -1022,9 +1022,9 @@ OperandRoutes GpuExecutor::Impl::resolve(const MatvecPlan& plan, const GpuBondCt
 
 void GpuExecutor::Impl::upload(const MatvecPlan& plan, OperandRoutes& r) {
     Impl& im = *this;
-    // d_op allocation: PREFER plain device memory (slot 0 is reused across bonds, so growing it frees
-    // the prior bond's d_op first — no double-hold). Managed (Unified Memory) is a LAST RESORT, taken
-    // only when d_op + Ψ/σ + the floor U/V cannot fit the card even plain: it allocates a SEPARATE
+    // d_op allocation: prefer plain device memory (slot 0 is reused across bonds, so growing it frees
+    // the prior bond's d_op first — no double-hold). Managed (Unified Memory) is a last resort, taken
+    // only when d_op + Ψ/σ + the floor U/V cannot fit the card even plain: it allocates a separate
     // buffer (the stale plain slot 0 must be released, see below) and, on systems without managed
     // over-subscription, still OOMs — so it buys nothing once d_op alone exceeds VRAM.
     // The clean free VRAM is the baseline: the grow-only reused pool means the peak per-bond footprint
@@ -1048,7 +1048,7 @@ void GpuExecutor::Impl::upload(const MatvecPlan& plan, OperandRoutes& r) {
         cudaMemGetInfo(&cf, &ct); // current free (reveals pool occupancy vs the clean baseline)
         cudaGetLastError();
         const double fmb = sizeof(double) / 1048576.0; // doubles → MB
-        // The family split covers the PLAN's operator set, so it sums to more than d_op by
+        // The family split covers the plan's operator set, so it sums to more than d_op by
         // exactly the blocks the ctor resolved in a resident context (formed P/Q outputs, the A/B
         // stash, the cre/des and A/B regions) — those occupy no d_op space. ctx-ref names that gap.
         std::size_t ctx_ref = 0;
@@ -1085,9 +1085,9 @@ void GpuExecutor::Impl::upload(const MatvecPlan& plan, OperandRoutes& r) {
         managed_op_release(); // release any stale managed buffer from a prior bond
         im.d_op = static_cast<double*>(pool_get(0, op_bytes));
     }
-    // Operator blocks: upload via a BOUNDED host staging buffer (one memcpy per filled span), not a
+    // Operator blocks: upload via a bounded host staging buffer (one memcpy per filled span), not a
     // full host duplicate of d_op. A single big memcpy needs a host copy as large as d_op (GBs at
-    // large M — a dominant per-bond HOST RSS spike); one memcpy per block avoids the copy but is
+    // large M — a dominant per-bond host RSS spike); one memcpy per block avoids the copy but is
     // ~1e5 tiny H2D calls. Chunked staging keeps both wins: O(STAGE) host transient and only
     // ~r.op_tot/STAGE memcpys. Blocks are concatenated in ops order, so a run of consecutive blocks
     // maps to the contiguous device span [opoff[span_blk], opoff[span_blk]+filled).
@@ -1114,7 +1114,7 @@ void GpuExecutor::Impl::upload(const MatvecPlan& plan, OperandRoutes& r) {
                                           cudaMemcpyHostToDevice),
                           "H2D op (async)");
                 check_gpu(cudaEventRecord(g_pin.ev[cur]), "H2D op event");
-                cur ^= 1; // switch buffers; wait until ITS previous copy drained before refilling
+                cur ^= 1; // switch buffers; wait until its previous copy drained before refilling
                 check_gpu(cudaEventSynchronize(g_pin.ev[cur]), "H2D op drain");
                 stage = g_pin.p[cur];
             }
@@ -1153,7 +1153,7 @@ void GpuExecutor::Impl::upload(const MatvecPlan& plan, OperandRoutes& r) {
         if (pinned)
             check_gpu(cudaDeviceSynchronize(), "H2D op final drain");
         // Managed only: stage the operators device-side up front (avoids a page-fault storm on the
-        // first apply's GEMMs). A migration HINT — if op_tot exceeds free VRAM the driver brings what
+        // first apply's GEMMs). A migration hint — if op_tot exceeds free VRAM the driver brings what
         // fits and pages the rest on demand, so a failure here is non-fatal; clear it and demand-page.
         if (managed_op) {
             int dev = 0;
@@ -1217,18 +1217,18 @@ ExecSchedule GpuExecutor::Impl::schedule(const MatvecPlan& plan, const OperandRo
 void GpuExecutor::Impl::form(const MatvecPlan& plan, const OperandRoutes& r, const ExecSchedule& sched) {
     Impl& im = *this;
     // Device forming — two modes (plan.form_resident, decided in the plan build):
-    //   RESIDENT: formed blocks own d_op slots; ONE zero_kernel + ONE grouped forming launch here
+    //   Resident: formed blocks own d_op slots; one zero_kernel + one grouped forming launch here
     //             in the ctor; every apply just reads them (kern-cheap).
-    //   ROLLING:  formed blocks live in the reused window (slot 22); the ctor bakes per-chunk
-    //             GROUP descriptor slices and pipeline re-forms each chunk inside every apply.
+    //   Rolling:  formed blocks live in the reused window (slot 22); the ctor bakes per-chunk
+    //             group descriptor slices and pipeline re-forms each chunk inside every apply.
     // Both use form_grouped_kernel (register accumulation — no atomics). Sources are uploaded/ctx
     // blocks (never formed) → r.dev is valid for them.
     im.d_win = (!plan.form_resident && plan.window_doubles)
                    ? static_cast<double*>(pool_get(22, static_cast<std::size_t>(plan.window_doubles) * sizeof(double)))
                    : nullptr;
     {
-        // Contribution + output-group descriptors. CTOR-FORMED groups come first (dst = a d_op
-        // slot; formed ONCE below): every formed block in resident mode, or the promoted
+        // Contribution + output-group descriptors. Ctor-formed groups come first (dst = a d_op
+        // slot; formed once below): every formed block in resident mode, or the promoted
         // op_formed == 2 subset in rolling mode. The rolling per-chunk groups follow (dst = a
         // window offset; re-formed inside every apply) — their chunk ranges start after the
         // ctor groups, which pipeline never touches.
@@ -1303,7 +1303,7 @@ void GpuExecutor::Impl::form(const MatvecPlan& plan, const OperandRoutes& r, con
             check_gpu(cudaMemcpy(im.d_cf_tr, htr.data(), nf * sizeof(int), cudaMemcpyHostToDevice), "H2D ft");
             check_gpu(cudaMemcpy(im.d_fg_dst, gd.data(), ng * sizeof(double*), cudaMemcpyHostToDevice), "H2D gd");
             // The tallest group decides how much row parallelism the launch needs: sizing grid.y
-            // by the group COUNT would give a 7000-row output the same threads as a 10-row
+            // by the group count would give a 7000-row output the same threads as a 10-row
             // one. Short groups only leave block slots idle, which is cheap.
             im.fg_max_rows = 1;
             for (int v : gr)
@@ -1315,7 +1315,7 @@ void GpuExecutor::Impl::form(const MatvecPlan& plan, const OperandRoutes& r, con
             upload_ints(im.d_fg_chi, ghi);
         }
         if (!plan.op_formed.empty()) {
-            // Zero all CTOR-FORMED slots once (covers zero-contribution outputs), then form them.
+            // Zero all ctor-formed slots once (covers zero-contribution outputs), then form them.
             std::vector<double*> zo;
             std::vector<int> zn;
             for (std::size_t i = 0; i < plan.ops.size(); ++i)
@@ -1352,7 +1352,7 @@ void GpuExecutor::Impl::form(const MatvecPlan& plan, const OperandRoutes& r, con
                                                                 ng_ctor,
                                                                 /*accumulate=*/0);
                 check_gpu(cudaGetLastError(), "form_grouped ctor");
-                // Keep the constructor's forming INSIDE this phase. Dropping this sync does not
+                // Keep the constructor's forming inside this phase. Dropping this sync does not
                 // save the work — it lets it run past the phase boundary, where the next
                 // collective (which synchronises the stream) waits for it and reports the time as
                 // its own (the comp-S allreduce would absorb it).
@@ -1480,7 +1480,7 @@ void GpuExecutor::Impl::alloc_buffers(const MatvecPlan& plan, const ExecSchedule
     Impl& im = *this;
     const std::size_t kc = static_cast<std::size_t>(im.kcap);
     im.d_psi = pool_doubles(1, static_cast<std::size_t>(im.total_psi) * kc);
-    // U/V use the EXACT-FIT allocator (shrink as well as grow): the reserve-aware budget reserves the
+    // U/V use the exact-fit allocator (shrink as well as grow): the reserve-aware budget reserves the
     // grow-only d_op slot, so as d_op grows over the sweeps the U/V budget shrinks and these buffers
     // must shrink too, else a retained U/V peak + the grown d_op overruns VRAM.
     im.d_U = static_cast<double*>(pool_get_shrink(2, static_cast<std::size_t>(im.total_U) * kc * sizeof(double)));
@@ -1574,7 +1574,7 @@ void GpuExecutor::Impl::bind(const MatvecPlan& plan, const OperandRoutes& r, Exe
         }
         im.d_red_voff = pool_ints(5, voff.size());
         im.d_red_zeta = pool_doubles(6, zeta.size());
-        // Chunk prefix over ALL groups (the kernel's work map; a chunk range slices it like the
+        // Chunk prefix over all groups (the kernel's work map; a chunk range slices it like the
         // other descriptors).
         std::vector<int> gcp(ng + 1, 0);
         long acc_ch = 0;
@@ -1599,8 +1599,8 @@ void GpuExecutor::Impl::bind(const MatvecPlan& plan, const OperandRoutes& r, Exe
         im.h_rg_cpre = gcp;
     }
 
-    // A stage's device pointer arrays, in run order. ROLLING formed operands resolve to their
-    // chunk's window offsets; RESIDENT formed blocks own d_op slots, so r.dev already points at them.
+    // A stage's device pointer arrays, in run order. Rolling formed operands resolve to their
+    // chunk's window offsets; resident formed blocks own d_op slots, so r.dev already points at them.
     auto bind_stage = [&](bool stage2,
                           const std::vector<GemmRun>& runs,
                           const std::vector<int>& order,
@@ -1850,7 +1850,7 @@ void GpuExecutor::pipeline(int a) {
     // One GEMM stage's runs of a chunk, one batched GEMM each, issued on the schedule's lanes (the
     // concurrent streams; fork from / join back into the default stream, so the memsets/kernels
     // around the stage stay ordered). Same-color runs write disjoint C slots; a run marked join
-    // starts a new color, whose GEMMs accumulate into the SAME slots, so the lanes join first. The
+    // starts a new color, whose GEMMs accumulate into the same slots, so the lanes join first. The
     // lane assignment never changes any C slot's accumulation order → bit-identical to the
     // sequential issue. A failed stream setup falls back to the default stream.
     const bool multi = g_gs.ensure();
@@ -1935,7 +1935,7 @@ void GpuExecutor::pipeline(int a) {
     // GPU execution, not just the async launch. The syncs serialize the (already non-overlapped)
     // pipeline — profiling-mode only; correctness/result unchanged.
     const bool prof = bsprof_on();
-    // The label names the PRECEDING async phase — an illegal-access fault surfacing at this sync
+    // The label names the preceding async phase — an illegal-access fault surfacing at this sync
     // then identifies the faulting kernel (async errors are reported at the next sync point).
     auto mark = [&](const char* phase) -> double {
         if (prof)
@@ -1947,7 +1947,7 @@ void GpuExecutor::pipeline(int a) {
     // σ accumulates across chunks → zero it once, up front.
     check_gpu(cudaMemset(im.d_sig, 0, im.total_sig * wa * sizeof(double)), "memset sig");
 
-    // Process terms chunk-by-chunk, REUSING the bounded U/V buffers: per chunk, zero
+    // Process terms chunk-by-chunk, reusing the bounded U/V buffers: per chunk, zero
     // U/V, run the chunk's identity copies + colored GEMMs (stage 1 → U, stage 2 → V), then
     // accumulate ζ·V into σ. Equivalent to an all-terms pass, but VRAM ~ one chunk, not nterm.
     for (std::size_t kc = 0; kc < im.run_schedule.chunks.size(); ++kc) {
@@ -1956,7 +1956,7 @@ void GpuExecutor::pipeline(int a) {
         double* const vb = im.d_V;
         // Rolling forming (resident mode: win_doubles == 0 and no forming runs → no-ops): zero
         // the chunk's window prefix (covers zero-contribution outputs), then re-form this chunk's
-        // comp-op blocks (grouped kernel, register accumulation). Runs inside EVERY apply.
+        // comp-op blocks (grouped kernel, register accumulation). Runs inside every apply.
         double* const wb = im.d_win;
         const int fg_lo = im.fg_base + c.cform_lo;
         const int nfo = c.cform_hi - c.cform_lo;
@@ -2009,7 +2009,7 @@ void GpuExecutor::pipeline(int a) {
             }
         }
         // Stage 1: U = sgn · Ψ_block · op(O^R). (Identity-O^R terms have no stage-1 entries —
-        // their stage-2 GEMMs read the packed Ψ directly.) Zero only THIS chunk's U extent.
+        // their stage-2 GEMMs read the packed Ψ directly.) Zero only this chunk's U extent.
         if (c.u_used)
             check_gpu(cudaMemsetAsync(ub, 0, c.u_used * wa * sizeof(double), 0), "memset U");
         {
@@ -2030,7 +2030,7 @@ void GpuExecutor::pipeline(int a) {
         }
 
         // Stage 2: V = op(O^L) · (U | packed Ψ). (Identity-O^L terms have no stage-2 entries —
-        // the reduction reads their U slots directly.) Zero only THIS chunk's V extent.
+        // the reduction reads their U slots directly.) Zero only this chunk's V extent.
         if (c.v_used)
             check_gpu(cudaMemsetAsync(vb, 0, c.v_used * wa * sizeof(double), 0), "memset V");
         {
@@ -2227,7 +2227,7 @@ void GpuExecutor::report_nonfinite_ops(const std::vector<int>& bad, const char* 
                 if (cls_name[k] == c)
                     ++by_cls[k];
             ++by_fam[im.aud_fam[i] >= 0 && im.aud_fam[i] < 7 ? im.aud_fam[i] : 7];
-            // name a SOURCE first: a formed operand inherits non-finite values from its inputs
+            // name a source first: a formed operand inherits non-finite values from its inputs
             if (first < 0 || (im.aud_cls[static_cast<std::size_t>(first)] == 'f' && c != 'f'))
                 first = static_cast<int>(i);
         }
@@ -2275,7 +2275,7 @@ void GpuExecutor::audit_apply() {
     long n_op = 0;
     for (int b : bad_op)
         n_op += b;
-    // the stage buffers hold the LAST chunk only
+    // the stage buffers hold the last chunk only
     const MatvecPlan::Chunk* lc = im.aud_chunks.empty() ? nullptr : &im.aud_chunks.back();
     const long u_used = lc ? lc->u_used : 0, v_used = lc ? lc->v_used : 0;
     auto first_bad = [](const double* d, long n) -> long {

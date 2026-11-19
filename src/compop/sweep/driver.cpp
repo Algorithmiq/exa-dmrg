@@ -163,7 +163,7 @@ RunResult run_dmrg(const FCIDUMP &fd,
     // over the sweep state the printer cannot see: the ooc waits, the resident
     // block arrays and the scratch directory.
     auto take_snap = [&](ProfSnap &snap) { prof_take_snap(snap, tim, store.save_wait_s(), store.load_wait_s()); };
-    // Called on EVERY rank (prof_emit_summary runs the per-rank mem gather + the
+    // Called on every rank (prof_emit_summary runs the per-rank mem gather + the
     // aggregate-GPU throughput allreduce as collectives, then prints on rank 0
     // only). scratch_mb walks this rank's scratch subdir; the summary sums the
     // per-rank sizes to the run's total footprint.
@@ -179,7 +179,7 @@ RunResult run_dmrg(const FCIDUMP &fd,
         store.scratch_by_kind(root);
     };
     // Distributed cre/des device region (cd_device mode): re-filled per bond by the bond build or
-    // cd_window_open, resolved by EVERY GpuBondCtx chain as its last resort (compop_cd_ctx_set
+    // cd_window_open, resolved by every GpuBondCtx chain as its last resort (compop_cd_ctx_set
     // below). Cleared on exit, before the context it names goes.
     GpuBondCtx cd_ctx;
     cd_ctx.set_mem_tag(MemTag::CdRegion);
@@ -245,7 +245,7 @@ RunResult run_dmrg(const FCIDUMP &fd,
         ChainSeeder chain;
         Warmup warmup(ctx, K, ints, store, cd_grow_window_open);
         if (warmup.run(start, start.trial() ? static_cast<WarmupSeeder &>(chain) : cold) && prof) {
-            // ALL ranks (emit_summary runs collectives; only rank 0 prints). The warm-up is the
+            // All ranks (emit_summary runs collectives; only rank 0 prints). The warm-up is the
             // phase that runs out of memory or stalls at large M, so its summary doubles as the
             // progress marker.
             ProfSnap snap_w;
@@ -319,8 +319,8 @@ RunResult run_dmrg(const FCIDUMP &fd,
     // of what any edge bond requests).
     const RenormBlock vac = init_vacuum_block(complement(-1, -1));
 
-    // A measuring run is a FROZEN canonicalization sweep: the Davidson solve is skipped entirely
-    // and Ψ is only TRANSPORTED, bond by bond, through its own freshly decimated isometries. The
+    // A measuring run is a frozen canonicalization sweep: the Davidson solve is skipped entirely
+    // and Ψ is only transported, bond by bond, through its own freshly decimated isometries. The
     // decimation of the transported two-site state is exact (the retained MPS already has rank ≤
     // max_bond across every cut, so the discarded weight is roundoff) and yields the state's own
     // Schmidt basis — the blocks re-grown through it are basis-consistent with Ψ at every bond. The
@@ -377,11 +377,11 @@ RunResult run_dmrg(const FCIDUMP &fd,
 
     RunResult res;
     // Warm-start storage (store.warm): the converged two-site wavefunction at each bond, kept per
-    // sweep DIRECTION (forward and backward visit a bond in different L/R bases) and reused as the
+    // sweep direction (forward and backward visit a bond in different L/R bases) and reused as the
     // Davidson initial guess on the next sweep.
     // A fresh run starts forward; a resumed run continues the alternation of its state.
     const int dir0 = start.dir0;
-    // Measurement-sweep contract (BondVisitor): the visitor runs on the run's LAST
+    // Measurement-sweep contract (BondVisitor): the visitor runs on the run's last
     // sweep, which must be a forward half, and the run must not stop early — the
     // caller (the session's measurement sweep) sizes n_sweeps accordingly and
     // keeps e_conv off.
@@ -410,7 +410,7 @@ RunResult run_dmrg(const FCIDUMP &fd,
     ProfSnap sw_a;
     SweepRunFns hooks;
     hooks.begin = [&](int sweep) {
-        // Sweep-entry VRAM ledger (profiling>=2): what is HELD as the sweep begins — the figure
+        // Sweep-entry VRAM ledger (profiling>=2): what is held as the sweep begins — the figure
         // that decides whether the coming mid-chain bonds keep their formed sets resident. A
         // climb across sweeps here is a retention bug's first symptom.
         if (ctx.prof.per_bond() && use_gpu) {
@@ -429,7 +429,7 @@ RunResult run_dmrg(const FCIDUMP &fd,
                          u1_ops->stash_mb());
         }
         // Per-sweep summary: snapshot every accumulator at the sweep top; the delta at the bottom
-        // (emit_summary) is THIS sweep's cost. Reads are cheap (once/sweep) — no perf impact.
+        // (emit_summary) is this sweep's cost. Reads are cheap (once/sweep) — no perf impact.
         if (prof)
             take_snap(sw_a);
         conv.begin_sweep(sweep);
@@ -442,7 +442,7 @@ RunResult run_dmrg(const FCIDUMP &fd,
         // The sweep's energy against its same-direction predecessor and the stop decision
         // (collective).
         const bool converged = conv.end_sweep(noise_lam, sweep_dw);
-        if (prof) { // per-half summary: ALL ranks (collectives inside); rank 0 prints the tree
+        if (prof) { // per-half summary: all ranks (collectives inside); rank 0 prints the tree
             const std::string label =
                 NoiseSchedule::label(sweep, n_sweeps, fwd_half, noise_lam, opts.cfg.noise_jitter != 0);
             ProfSnap sw_b;
@@ -450,7 +450,7 @@ RunResult run_dmrg(const FCIDUMP &fd,
             // During an excluded (mixed-basis) resumed first sweep the run has no energy yet — the
             // sweep's own minimum is shown instead, and said so next to it: the two sides sit at
             // different bond dimensions there, so the effective Hamiltonian is not a projection of
-            // H and its lowest eigenvalue is no upper bound. Such a sweep can print BELOW the
+            // H and its lowest eigenvalue is no upper bound. Such a sweep can print below the
             // variational energy, and nothing else in the log would explain it.
             emit_summary(label.c_str(),
                          conv.summary_energy(),
@@ -476,10 +476,10 @@ RunResult run_dmrg(const FCIDUMP &fd,
             malloc_trim_if_supported();
             return true;
         }
-        // Sweep-boundary trim (UNCONDITIONAL — outside the prof guard, so production runs benefit
+        // Sweep-boundary trim (unconditional — outside the prof guard, so production runs benefit
         // too). Return the sweep's freed per-bond transients to the OS: without it the glibc arena
-        // RETAINS them and RSS climbs sweep-over-sweep while only a fraction is live. The sweep
-        // boundary is a low point, and malloc_trim madvise-releases free pages across the WHOLE
+        // retains them and RSS climbs sweep-over-sweep while only a fraction is live. The sweep
+        // boundary is a low point, and malloc_trim madvise-releases free pages across the whole
         // arena, so it reclaims the scattered block-sparse frees. Reclaim reported at profiling>=3.
         const double rss_before_trim = deep ? rss_vmrss_mb() : 0.0;
         malloc_trim_if_supported();
@@ -532,7 +532,7 @@ RunResult run_dmrg(const FCIDUMP &fd,
     conv.fill(res);
     if (su2) // the spin-adapted run counts its bond dimension in states
         res.states_kept = su2_report->states_kept();
-    // The final state sits at the END of the last EXECUTED sweep (early convergence stops before
+    // The final state sits at the end of the last executed sweep (early convergence stops before
     // n_sweeps - 1): bond K-2 after a forward half, bond 0 after a backward one.
     res.retained_fwd = res.sweeps > 0 && ((res.sweeps - 1 + dir0) % 2 == 0);
     res.retained_bond = res.retained_fwd ? K - 2 : 0;
@@ -624,7 +624,7 @@ RunOptions RunOptions::from_env() {
     o.gpu = on("COMPOP_GPU");
     o.ooc = on("COMPOP_OOC");
     o.ooc_auto = std::getenv("COMPOP_OOC") == nullptr;
-    // profiling is a Python-kwarg-only knob (int 0-3) — intentionally NOT read
+    // profiling is a Python-kwarg-only knob (int 0-3) — intentionally not read
     // from the environment.
     if (const char *e = std::getenv("COMPOP_WARMUP_BOND"))
         o.warmup_bond = std::atoi(e);

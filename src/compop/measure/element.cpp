@@ -161,7 +161,7 @@ double bond_sandwich(const DotBlockVec& psi,
                     for (const BlockVec::Blk& bk : psi.blk[c1 * 4 + c2].blocks) {
                         // Enumerate the (l→l') and (r→r') channels of O_L / O_R (identity when
                         // no operator; the residual P^k is a bra-sector parity). Channels carry
-                        // the OUTPUT start offset; identity keeps the block's own.
+                        // the output start offset; identity keeps the block's own.
                         auto channel = [&](const BlockSparseOp* O,
                                            bool need,
                                            int ket_start,
@@ -296,7 +296,7 @@ bool build_device_batch(const BondView& V,
     };
     std::vector<int> res_size, out_size;
     std::size_t res_doubles = 0; // the batch's real residual footprint, not an estimate: W
-                                 // lives on the CONTRACTED side, so at a bond whose shared
+                                 // lives on the contracted side, so at a bond whose shared
                                  // side is short a W block dwarfs the wavefunction blocks
                                  // that produce it, and any estimate from Ψ is far too low.
     auto res_new = [&](int n) {
@@ -398,7 +398,7 @@ bool build_device_batch(const BondView& V,
             continue;
 
         // W[(c',c)] per shared-side parity, folded into one output block by the reduction.
-        // The colours of the W products sit in a HIGHER band than the T products': colours run
+        // The colours of the W products sit in a higher band than the T products': colours run
         // in ascending order, so that band is what orders the second stage after the first.
         // Equal colours are one batched call with no internal ordering, and a W product reads
         // the T block a T product writes.
@@ -577,7 +577,7 @@ bool rdm_groups_device(bool device,
             up.push_back({bk.m, static_cast<long>(V.slen(bk.s)) * V.clen(bk.c), false, bk.id, 0});
     // An operator whose values live in a device region (the distributed cre/des, the frozen A/B
     // window) is referenced there. One that is full on the host is uploaded with the wavefunction;
-    // a STUB that no region resolves has no values anywhere, so the caller must run the host path.
+    // a stub that no region resolves has no values anywhere, so the caller must run the host path.
     bool resolved = true;
     auto want_device = [&](const SideView& vw) {
         if (!vw.src)
@@ -661,7 +661,7 @@ void eval_group(const BondView& V,
     const BlockSparseOp* S = Sop.get();
     sc.reset(V.nS, V.nC);
 
-    // ---- T[(s',c)] = Σ_s O_S[(s',s)]·Ψ[(s,c)]; an identity operator REFERENCES Ψ (no copy).
+    // ---- T[(s',c)] = Σ_s O_S[(s',s)]·Ψ[(s,c)]; an identity operator references Ψ (no copy).
     for (const BondView::Blk& k : kb) {
         const int ns = V.slen(k.s), nc = V.clen(k.c);
         if (!S) {

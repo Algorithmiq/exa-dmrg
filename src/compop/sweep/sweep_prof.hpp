@@ -15,12 +15,12 @@
 
 namespace compop {
 
-// --- Host-memory accounting: STORED doubles (block-sparse footprint) of the dominant host
+// --- Host-memory accounting: stored doubles (block-sparse footprint) of the dominant host
 // structures; ×8 = bytes. Answers whether the host footprint is per-bond (fh + Davidson
 // subspace → OOC-friendly) or per-all-bonds (resident operators that OOC must page).
 
 // Per-family stored doubles of a persistent renormalized block (OOC-paged across bonds).
-// cd/S additionally split their STUB share (shell entries: compact diagonals of the foreign,
+// cd/S additionally split their stub share (shell entries: compact diagonals of the foreign,
 // distributed entries) from the owner-full remainder — under store distribution the full cd/S
 // values scale as ~KM²/np (owner share) while only the stubs (~KM) and H are on every rank.
 struct RbB {
@@ -81,7 +81,7 @@ void arrival_reset();
 void arrival_settle();
 
 // Capture of every cumulative profiling accumulator at a point in time; the summary prints the
-// DELTA between two snapshots, so each block shows only that sweep's (or the warm-up's) cost.
+// delta between two snapshots, so each block shows only that sweep's (or the warm-up's) cost.
 struct ProfSnap {
     double wall = 0, build = 0, mv = 0, dec = 0, grow = 0, pred = 0, os = 0, ol = 0;
     double meas = 0, msh = 0; // measurement hook total / its hydration share
@@ -146,10 +146,10 @@ struct ProfSnap {
 void prof_take_snap(ProfSnap& s, const SweepTimers& t, double ooc_save_wait, double ooc_load_wait);
 
 // Print one summary block (per-rank mem/VRAM + the per-phase timing tree) for the delta b − a.
-// MUST be called on EVERY rank: it runs collectives (a per-rank memory gather + an aggregate-GPU
+// Must be called on every rank: it runs collectives (a per-rank memory gather + an aggregate-GPU
 // throughput allreduce) and then prints on rank 0 only. ooc_scratch_mb is the caller's per-rank
 // scratch size — summed across ranks inside (each rank pages its own share to its own scratch
-// directory), so the printed figure is the run's TOTAL disk footprint. The profiler's deep level
+// directory), so the printed figure is the run's total disk footprint. The profiler's deep level
 // adds the profiling=3 diagnostics.
 // dw (optional): the sweep's max discarded weight, printed next to the energy (NaN = no line —
 // the warm-up has no wavefunction truncation). de (optional): the energy difference vs the

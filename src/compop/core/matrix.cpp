@@ -8,7 +8,7 @@
 
 namespace {
 // BLAS backend init (matrix.o is linked into anything that multiplies, so this runs at load).
-// We pin BLAS to a SINGLE thread and parallelize ourselves with OpenMP at the sweep/grow level —
+// We pin BLAS to a single thread and parallelize ourselves with OpenMP at the sweep/grow level —
 // this avoids nested BLAS-vs-OpenMP oversubscription and keeps behaviour portable across BLAS
 // builds (we ship OpenBLAS for compatibility; see CMakeLists). Respect an explicit user override
 // (OPENBLAS_NUM_THREADS). MKL_THREADING_LAYER=GNU is kept harmless-if-OpenBLAS in case an MKL
@@ -24,7 +24,7 @@ extern "C" void openblas_set_num_threads(int) __attribute__((weak));
 
 namespace compop {
 // Scoped BLAS-thread override (contract in linalg.hpp): the single-thread pin above is right for
-// the sweep's own OpenMP parallelism, but a single LARGE LAPACK call on otherwise idle cores (the
+// the sweep's own OpenMP parallelism, but a single large LAPACK call on otherwise idle cores (the
 // dominant decimation-sector eigh) wants them all. Callers must restore 1 afterwards. No-op when
 // the weak symbol is absent (a non-OpenBLAS build keeps its own threading).
 void blas_set_threads(int n) {

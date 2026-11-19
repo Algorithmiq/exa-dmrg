@@ -16,20 +16,20 @@ namespace compop {
 
 // Async out-of-core engine (arXiv:2311.02854 §3, Fig. 1c: "loading compop from disk to CPU ... can be
 // hidden by the Davidson diagonalization and renormalization steps ... after the renormalized operators
-// are formed, they are copied back to CPU and then stored on disk asynchronously"). A SAVE worker and a
-// LOAD worker each serve their own FIFO queue — with a single shared queue a multi-GB write-back queued
+// are formed, they are copied back to CPU and then stored on disk asynchronously"). A save worker and a
+// load worker each serve their own FIFO queue — with a single shared queue a multi-GB write-back queued
 // ahead of the next prefetch would delay the load past its hide window. So the sweep's blocking waits
 // overlap the compute instead of serializing after it, and writes never delay reads.
 //
-//  - save(side, idx, block): enqueue a WRITE-BACK. The block is read by-reference by the worker, so the
-//    caller MUST keep it resident (unmodified) until wait_saved() — the sweep frees it (freeL/R) only after
+//  - save(side, idx, block): enqueue a write-back. The block is read by-reference by the worker, so the
+//    caller must keep it resident (unmodified) until wait_saved() — the sweep frees it (freeL/R) only after
 //    wait_saved(), which blocks just for the residual not already hidden behind the next bond's compute.
-//  - prefetch(side, idx): enqueue a LOAD into an internal staging slot (fire-and-forget).
+//  - prefetch(side, idx): enqueue a load into an internal staging slot (fire-and-forget).
 //  - ensure(side, idx): return the block — moved out of the staging slot if it was prefetched (waiting only
 //    for the residual), else a synchronous pager load (fallback when no prefetch was issued).
 //
 // Only the big L/R renorm blocks route through here; the small BlockC/warm-start tags stay synchronous.
-// Bit-faithful: async I/O moves the SAME bytes, only the timing changes; correctness rests on the caller's
+// Bit-faithful: async I/O moves the same bytes, only the timing changes; correctness rests on the caller's
 // keep-until-wait_saved contract and the take-on-ensure hand-off (no block is read while being written).
 class AsyncOoc {
 public:
@@ -62,7 +62,7 @@ private:
     };
 
     void worker_loop(bool saves); // saves=true → the save queue, else the load queue
-    // Move `k`'s still-queued save to the queue front (caller holds m_): waiters on a SPECIFIC
+    // Move `k`'s still-queued save to the queue front (caller holds m_): waiters on a specific
     // key must not sit behind every unrelated write in the FIFO. No-op if absent or running.
     void bump_save(const Key& k);
 

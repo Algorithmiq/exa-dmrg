@@ -63,9 +63,9 @@ void compop_nccl_gen_unique_id(char* out) {
     std::memset(out, 0, kCompopNcclIdBytes);
     ncclGetUniqueId(reinterpret_cast<ncclUniqueId*>(out)); // best-effort; a bad id fails init → fallback
 }
-// GRACEFUL: NCCL init can fail on a cluster (container blocks CUDA IPC/P2P, topology, /dev/shm, …).
-// A failure is NOT fatal — it leaves nc().all null so gpu_allreduce_region falls back to CUDA-aware
-// MPI / host staging. The caller (compop_nccl_bootstrap) makes the disable COLLECTIVE. No throw here.
+// Graceful: NCCL init can fail on a cluster (container blocks CUDA IPC/P2P, topology, /dev/shm, …).
+// A failure is not fatal — it leaves nc().all null so gpu_allreduce_region falls back to CUDA-aware
+// MPI / host staging. The caller (compop_nccl_bootstrap) makes the disable collective. No throw here.
 void compop_nccl_comm_init(int rank, int size, const char* id128) {
     if (size <= 1 || !gpu_available())
         return; // single rank / no device → stay on the host path
@@ -85,7 +85,7 @@ void compop_nccl_node_comm_init(int local_rank, int local_size, const char* id12
 // Preferred over the id-based init: a communicator created from its own unique id allocates its own
 // channels, buffers and proxy threads, and then competes with the global communicator for them —
 // the cost lands on whichever collective moves the most bytes, not on the one that caused it. A
-// split derives the sub-communicator from the parent and shares those resources instead. COLLECTIVE
+// split derives the sub-communicator from the parent and shares those resources instead. Collective
 // over the parent: every rank of the global comm must call it, passing NCCL_SPLIT_NOCOLOR when it
 // wants no sub-communicator.
 bool compop_nccl_node_comm_split(int color, int key) {
@@ -122,7 +122,7 @@ void gpu_bcast_region_node(double* d_region, std::size_t n) {
     comm_record_at("compSg/bcast-node", n * sizeof(double), d, d, 0.0);
 }
 void compop_nccl_finalize() {
-    // ncclCommAbort (not Destroy): a NON-collective teardown — safe both at clean process exit and
+    // ncclCommAbort (not Destroy): a non-collective teardown — safe both at clean process exit and
     // in the collective-fallback path where init failed on some ranks (Destroy would block waiting
     // for peers that never entered it). Nulls the handles so compop_nccl_available() flips off.
     abort_comms(nc());
@@ -152,7 +152,7 @@ void compop_nccl_finalize_all() {}
 #endif
 
 namespace {
-// Host-staged fallback of the region collectives, CHUNKED: these regions are tens of GB at
+// Host-staged fallback of the region collectives, chunked: these regions are tens of GB at
 // production scale, so a full-size host buffer here would OOM exactly when the fast transports are
 // unavailable — the one situation in which the fallback runs. `op` receives one chunk at a time.
 template <class Op>
@@ -185,7 +185,7 @@ void region_host_staged(double* d_region, std::size_t n, Op&& op) {
     // completes here — the same fence the download lane keeps against this stream.
     check_gpu(cudaStreamSynchronize(0), "region H2D landed");
 }
-// Ledger bracket for a BLOCKING transport: optionally rendezvous first (so the wait for the
+// Ledger bracket for a blocking transport: optionally rendezvous first (so the wait for the
 // latest rank is booked as skew rather than as transfer), then charge the whole call to the
 // caller's label. A destructor, because every transport has fallback paths that return early.
 struct CommTime {
@@ -382,7 +382,7 @@ namespace {
 cudaStream_t g_red_stream = nullptr; // the collective's own lane, so forming overlaps it
 cudaEvent_t g_red_done[kMaxInflight] = {};
 int g_red_next = 0;
-// The lane is created at the device's GREATEST stream priority. The forming it overlaps saturates
+// The lane is created at the device's greatest stream priority. The forming it overlaps saturates
 // memory bandwidth with gather kernels; at equal priority the collective's kernels are scheduled
 // alongside them and the whole ring waits at the pace of its most-starved participant. Priority
 // lets the collective's blocks be scheduled first whenever both are runnable.
@@ -399,7 +399,7 @@ void ensure_red_stream() {
         check_gpu(cudaEventCreateWithFlags(&e, cudaEventDisableTiming), "create reduce event");
 }
 // Ledger state per outstanding ticket: when it was issued, how many bytes it carries, and which
-// phase issued it. The wait at the end is the EXPOSED cost; issue-to-completion minus that wait is
+// phase issued it. The wait at the end is the exposed cost; issue-to-completion minus that wait is
 // what the forming managed to hide.
 double g_red_t0[kMaxInflight] = {};
 double g_red_skew[kMaxInflight] = {};
@@ -473,7 +473,7 @@ void gpu_allreduce_region_end(int ticket) {
 #endif
 }
 
-// Contract in device_coll.hpp: rank-sum a HOST buffer through the device collective. Chunked staging
+// Contract in device_coll.hpp: rank-sum a host buffer through the device collective. Chunked staging
 // bounds the VRAM footprint at any operator size; the chunk count derives from `n`, which is
 // rank-uniform (the caller's flat layout hashed equal on every rank), so the collective call
 // sequence stays aligned.
@@ -501,10 +501,10 @@ void gpu_allreduce_host_region(double* h_region, std::size_t n) {
     }
 }
 
-// Contract in device_coll.hpp: measure THIS machine's collective throughput at several sizes, so a
+// Contract in device_coll.hpp: measure this machine's collective throughput at several sizes, so a
 // rate in the sweep summary has a reference on the same hardware. The patterns are the ones the
-// engine posts: an in-place region ALLREDUCE (the comp-S and P/Q forming completions) and a region
-// BROADCAST (the Krylov vectors). Collective: every rank must call it.
+// engine posts: an in-place region allreduce (the comp-S and P/Q forming completions) and a region
+// broadcast (the Krylov vectors). Collective: every rank must call it.
 void compop_net_probe() {
     const int np = compop_mpi().size, rank = compop_mpi().rank;
     if (np <= 1 || !gpu_available())

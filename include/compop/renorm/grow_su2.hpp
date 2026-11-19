@@ -13,14 +13,14 @@
 namespace compop {
 
 // The SU(2) growth step X ⊗ p (system side) / p ⊗ X (environment side): the operators of the
-// grown block as reduced matrix elements over the COUPLED sectors, built from X's stored reduced
+// grown block as reduced matrix elements over the coupled sectors, built from X's stored reduced
 // operators and the centre site's reduced matrices. The algebra is written once, as a recipe of
 // (block operator, dot matrix, weight, ranks) contributions — the same SContrib the device forming
 // consumes — and every contribution is placed into the grown operator with the recoupling scalar
 // f1 of its (block sector pair, dot transition, coupled sector pair) as the GEMM weight of the
 // projection stage that knows all of those labels.
 //
-// Conventions: coupled products in SPATIAL order — block ⊗ dot on the system side, dot ⊗ block
+// Conventions: coupled products in spatial order — block ⊗ dot on the system side, dot ⊗ block
 // on the environment side; an operator pair whose operator order is the reverse of the spatial
 // order picks up (-1)^k (A^k_ji = (-1)^k A^k_ij,
 // B^k_ji = (-1)^k [~a_i ⊗ a†_j]^k); the Jordan-Wigner parity of the first factor multiplies odd
@@ -33,7 +33,7 @@ namespace compop {
 BlockSparseOp trunc_dot_facs_su2(const std::vector<Fac>& facs, const BlockC& C, const std::vector<SecRange>& blockSecs);
 
 // The lossless isometry of a dot-extended basis: every coupled entry kept, C = 1 over the entries,
-// so the kept sectors ARE the coupled sectors (in label order, chunks in (block sector, dot) order).
+// so the kept sectors are the coupled sectors (in label order, chunks in (block sector, dot) order).
 BlockC blockc_identity_su2(const CoupledBasis& cb, const std::vector<SecRange>& blockSecs);
 
 // The complementary P'^k_ij / Q'^k_ij of a block for external i, j, formed from its stored A^k / B^k
@@ -43,14 +43,14 @@ BlockC blockc_identity_su2(const CoupledBasis& cb, const std::vector<SecRange>& 
 void form_PQ_su2(RenormBlock& Y, const Integrals& ints, const std::vector<int>& externals);
 
 // Grow X by orbital p (sys: X ⊗ p, p > every orbital of X; env: p ⊗ X, p < every orbital of X)
-// and project with C (blockc_identity_su2 for the lossless case). Fills the NORMAL operators
+// and project with C (blockc_identity_su2 for the lossless case). Fills the normal operators
 // cre/des/A/B of the grown block; the complementary and Hamiltonian families follow.
 // pq_recursive: renormalize P'/Q' recursively from X's stored ones (mode A, comp_PQ_recipe_su2);
 // otherwise form them from the grown block's A/B (mode B, form_PQ_su2).
 // gpu: form and project the recipe on the device (the engine's fused device projection, with the
 // recoupling scalar of every chain on its reduction — form_project_facs_gpu) instead of the host
 // reduction and trunc_dot_facs_su2; the host path when no device is present. Same result.
-// form_pq (only without pq_recursive): false leaves the P'/Q' stores EMPTY — the consumers then
+// form_pq (only without pq_recursive): false leaves the P'/Q' stores empty — the consumers then
 // form them from the block's A^k/B^k on demand (comp_PQ_recipe_su2 expands them), which is the
 // production mode: nothing of size K² · M² is ever stored.
 // h_only: the grown block's basis and Hamiltonian only, every other store empty — what choosing

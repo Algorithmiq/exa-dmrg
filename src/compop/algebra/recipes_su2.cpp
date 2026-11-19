@@ -113,7 +113,7 @@ void comp_normal_recipe_su2(const RenormBlock& X,
         c.two_k_out = rank_of_family(fam, key);
         recipe.push_back(c);
     };
-    // The parity of the FIRST spatial factor multiplies an odd operator of the second: sys → the
+    // The parity of the first spatial factor multiplies an odd operator of the second: sys → the
     // block is first (PX on the block side of the dot operator = parKet/parBra flags on the src
     // when the src is the identity... the U(1) recipes fold PX into the src for the dot-odd
     // terms), env → the dot is first (its (-1)^N goes into the dot matrix).
@@ -142,7 +142,7 @@ void comp_normal_recipe_su2(const RenormBlock& X,
 
     if (!with_pairs)
         return;
-    // --- A^k, B^k for canonical pairs i <= j over X.orbs ∪ {p}, in SPATIAL coupling order.
+    // --- A^k, B^k for canonical pairs i <= j over X.orbs ∪ {p}, in spatial coupling order.
     std::vector<int> orbs = Sorb;
     if (sysSide)
         orbs.push_back(p);
@@ -197,7 +197,7 @@ void comp_normal_recipe_su2(const RenormBlock& X,
                 }
                 else if (sysSide) {
                     // block first. jp: A_{i p} = [a†_i ⊗ a†_p]^k (operator order == spatial), the odd
-                    // dot operator sees the block's parity: PX on the KET side of a†_i (the U(1)
+                    // dot operator sees the block's parity: PX on the ket side of a†_i (the U(1)
                     // diag_mul_right(cre, PX) → parKet). B_{i p} = [a†_i ⊗ ~a_p]^k likewise.
                     // ip (gi = p < gj impossible on the sys side, p is the largest orbital).
                     if (wantA)
@@ -294,8 +294,8 @@ void comp_S_recipe_su2(const RenormBlock& X,
         dots.push_back(D);
         return static_cast<int>(dots.size()) - 1;
     };
-    // Parity rule: the FIRST spatial factor's (-1)^N multiplies an odd operator of the second. sys
-    // (X first): an odd dot operator → PX on X's KET, anchored to the stored matrix (a transposed
+    // Parity rule: the first spatial factor's (-1)^N multiplies an odd operator of the second. sys
+    // (X first): an odd dot operator → PX on X's ket, anchored to the stored matrix (a transposed
     // source carries it on its bra); env (p first): an odd X operator → the dot matrix times the
     // dot parity on its ket (D · P).
     auto rec = [&](int i,
@@ -403,7 +403,7 @@ void comp_H_recipe_su2(const RenormBlock& X,
     };
     // One rank-0 term and, when asked, its literal transpose: the same source (transposed
     // plainly), the parity-included dot transposed, the parity flags unchanged (they anchor to
-    // the ket side of the STORED matrix, as every recipe's do; on the adjoint tensor that is the
+    // the ket side of the stored matrix, as every recipe's do; on the adjoint tensor that is the
     // effective operator's bra), the recoupling scalar of the untransposed labels (hc_pair).
     auto rec = [&](const BlockSparseOp& src,
                    int k_src,
@@ -429,7 +429,7 @@ void comp_H_recipe_su2(const RenormBlock& X,
         recipe.push_back(c);
         if (!with_partner)
             return;
-        SContrib t = c; // same source and base flags: the transpose acts on the ASSEMBLED term
+        SContrib t = c; // same source and base flags: the transpose acts on the assembled term
         t.hc_pair = true;
         t.did = dotid(transpose(dot));
         recipe.push_back(t);

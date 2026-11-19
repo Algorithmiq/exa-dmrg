@@ -20,7 +20,7 @@ bool gpu_set_device(int device) {
 }
 
 // Diagnostic sibling of gpu_set_device: nullptr on success, else the CUDA error string — so a
-// failing node can be IDENTIFIED (a broken driver/cgroup on one node of a large allocation
+// failing node can be identified (a broken driver/cgroup on one node of a large allocation
 // looks like a plain "failed" on 4 anonymous ranks otherwise).
 const char* gpu_set_device_error(int device) {
     if (!gpu_available())
@@ -64,7 +64,7 @@ bool gpu_device_pci_bus_id(int ordinal, char* out, int len) {
     return false;
 }
 
-// Current FREE device memory (bytes), 0 if no CUDA — the resident-forming backoff gate.
+// Current free device memory (bytes), 0 if no CUDA — the resident-forming backoff gate.
 std::size_t gpu_free_vram_bytes() {
     std::size_t fr = 0, tt = 0;
     if (!gpu_available() || cudaMemGetInfo(&fr, &tt) != cudaSuccess)
@@ -72,7 +72,7 @@ std::size_t gpu_free_vram_bytes() {
     return fr;
 }
 
-// TOTAL device memory (bytes), 0 if no CUDA. Bounds the resident A,B stash (leaving room for the
+// Total device memory (bytes), 0 if no CUDA. Bounds the resident A,B stash (leaving room for the
 // following matvec's d_op + U/V) so it auto-backs-off where VRAM is tight.
 
 std::size_t gpu_total_vram_bytes() {
@@ -132,7 +132,7 @@ void gpu_sync_for_profile() {
 }
 
 // Contract in device.hpp. One lazily created handle + grow-only device buffers (the
-// decimation calls this once per LARGE sector, sequentially): upload rho, syevd in place,
+// decimation calls this once per large sector, sequentially): upload rho, syevd in place,
 // download w and the eigenvector columns. devInfo != 0 falls back to the host eigh.
 namespace {
 cusolverDnHandle_t g_eig_handle = nullptr;

@@ -18,7 +18,7 @@ namespace compop {
 // block-sparse data is written — qn, e.orbs/e.dim, the site operators cre/des/H and the operator
 // stores A/B/P/Q/S. The dense ExplicitBlock ops (e.cre/e.des) are empty for renormalized blocks
 // (bs_block reads the block-sparse cre/des), and `secs` is recomputed from qn via setbasis() on
-// read. The format is a same-host scratch cache (NOT portable across endianness); it carries a
+// read. The format is a same-host scratch cache (not portable across endianness); it carries a
 // magic header so a stale/foreign file is rejected rather than misread.
 void write_renorm_block(std::ostream& os, const RenormBlock& rb);
 RenormBlock read_renorm_block(std::istream& is);

@@ -31,7 +31,7 @@ std::unique_ptr<RunEnv> make_run_context(const FCIDUMP& fd, int n_sweeps, const 
     // Activate the run's MPI communicator (mpi4py handle, or MPI_COMM_WORLD; a
     // 1-rank world is the serial case) and make rank 0's engine configuration
     // authoritative: the broadcast fields determine plan construction and FP
-    // summation order, which must be IDENTICAL on every rank. gpu_device /
+    // summation order, which must be identical on every rank. gpu_device /
     // scratch_dir / comm_f stay per-rank. Only the run's ranks take part; the
     // communicator of the process outside its runs stays as it is.
     const Comm& comm = compop_mpi_open(opts_in.comm_f);
@@ -117,7 +117,7 @@ std::unique_ptr<RunEnv> make_run_context(const FCIDUMP& fd, int n_sweeps, const 
     // The final sweep runs without noise: a longer schedule is cut to fit (rank-uniform, the
     // schedule is broadcast above).
     env->noise.emplace(opts.noise, n_sweeps, root);
-    // Publish the tuning configuration process-wide BEFORE anything consults it.
+    // Publish the tuning configuration process-wide before anything consults it.
     // From here on the engine reads compop_cfg(), never the environment.
     compop_cfg_set(opts.cfg);
     Dist1D::install(fd.norb, opts.cfg.owner_s_weight);
@@ -147,7 +147,7 @@ std::unique_ptr<RunEnv> make_run_context(const FCIDUMP& fd, int n_sweeps, const 
     char msg[384] = "";
     if (opts.gpu_device >= 0) {
         if (const char* err = gpu_set_device_error(opts.gpu_device)) {
-            // Identify the failing HOST: on a large allocation this is typically ONE
+            // Identify the failing host: on a large allocation this is typically one
             // broken node (driver/cgroup), and an anonymous warning cannot say which
             // one to exclude.
             char host[128] = "?";
@@ -163,7 +163,7 @@ std::unique_ptr<RunEnv> make_run_context(const FCIDUMP& fd, int n_sweeps, const 
                           err,
                           gpu_device_count());
             // GPU requested + multi-rank: a rank without its device silently demotes
-            // the WHOLE job to the CPU executor (use_gpu is an allreduce-min) — fail
+            // the whole job to the CPU executor (use_gpu is an allreduce-min) — fail
             // loudly instead so the broken node is excluded rather than the job
             // burning its allocation on CPU.
             if (mpi_gpu)
@@ -183,12 +183,12 @@ std::unique_ptr<RunEnv> make_run_context(const FCIDUMP& fd, int n_sweeps, const 
         omp_set_num_threads(opts.n_threads); // else inherit OMP_NUM_THREADS
     // Bound host RSS against glibc arena retention. The per-bond transients
     // (block payloads of the OOC block lifecycle, plan staging, forming scratch —
-    // GBs at high M) are built and freed EVERY bond, but freed arena chunks get
+    // GBs at high M) are built and freed every bond, but freed arena chunks get
     // pinned by interleaved younger live allocations, so neither the per-bond
-    // malloc_trim nor glibc's own heuristics return them — RSS then RATCHETS by
+    // malloc_trim nor glibc's own heuristics return them — RSS then ratchets by
     // ~the transient size per bond (live `use` stays flat while the
     // freed-but-retained part climbs every bond, fatal at production scale).
-    // The policy: a FIXED M_MMAP_THRESHOLD (disables glibc's dynamic ratchet)
+    // The policy: a fixed M_MMAP_THRESHOLD (disables glibc's dynamic ratchet)
     // low enough to catch the byte-dominant sector-block payloads — everything
     // above it is mmap'd and munmap'd straight back to the OS on free. 128 KB
     // covers the mid-M ramp blocks that 1 MB would leave in the arenas; it turns
@@ -244,7 +244,7 @@ std::unique_ptr<RunEnv> make_run_context(const FCIDUMP& fd, int n_sweeps, const 
     // is also the bit-exact verification oracle for the GPU path).
     bool use_gpu = opts.gpu && gpu_available();
     // Collective: the distributed grow (allgather inside the GPU grow) and the
-    // Davidson protocol assume every rank takes the SAME CPU/GPU branch — a rank
+    // Davidson protocol assume every rank takes the same CPU/GPU branch — a rank
     // without a usable device demotes all ranks to the CPU path instead of
     // deadlocking the collectives.
     if (comm.size > 1) {

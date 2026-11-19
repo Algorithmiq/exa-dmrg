@@ -55,7 +55,7 @@ public:
         double w;                // coeff · D1(c1', c1) · D2(c2', c2), with the odd-h.c. c1' parity
         const BlockSparseOp* OL; // M_L × M_L block-sparse (nullptr = identity on l)
         const BlockSparseOp* OR; // M_R × M_R block-sparse (nullptr = identity on r)
-        bool hc;                 // O^L, O^R transposed; coupling parity on the OUTPUT
+        bool hc;                 // O^L, O^R transposed; coupling parity on the output
         bool odd;                // apply the N(sys) coupling parity
         int owner;               // the rank that applies it
         int key = -1;            // cost key

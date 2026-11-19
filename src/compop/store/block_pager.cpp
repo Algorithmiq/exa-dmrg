@@ -40,7 +40,7 @@ std::string ooc_scratch_root() {
 }
 
 namespace {
-// Unique per-instance scratch suffix "<host>_<pid>_<token>". pid alone is unique per NODE only —
+// Unique per-instance scratch suffix "<host>_<pid>_<token>". pid alone is unique per node only —
 // two processes on different nodes sharing a scratch root (e.g. MPI ranks with a shared-FS
 // TMPDIR) would land in the same directory, and ~BlockPager's remove_all would delete the other
 // process's live scratch. The hostname separates nodes; the random token separates this run from

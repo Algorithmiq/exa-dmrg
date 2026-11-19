@@ -33,7 +33,7 @@ struct DeviceColl {
 void gpu_allreduce_region(double* d_region, std::size_t n);
 
 // The cre/des hydration's collective on its own ticket: begin returns true when it was issued
-// asynchronously (NCCL) and end must be called before the region's VALUES are read; false means
+// asynchronously (NCCL) and end must be called before the region's values are read; false means
 // it completed inside begin (blocking transports).
 bool gpu_cd_allreduce_begin(double* d_region, std::size_t n);
 void gpu_cd_allreduce_end();
@@ -55,7 +55,7 @@ void gpu_allreduce_region_end(int ticket);
 // gpu_allreduce_region: NCCL → CUDA-aware MPI → host staging. No-op at 1 rank / n == 0.
 void gpu_bcast_region(double* d_region, std::size_t n, int root = 0);
 
-// Broadcast within this rank's HOST only, from its node leader. Pairs with a directed reduce to
+// Broadcast within this rank's host only, from its node leader. Pairs with a directed reduce to
 // that leader: the two together complete a region for one node at half an all-reduce's wire cost,
 // and the second hop stays on the node's own links. True only when the node-local device
 // communicator came up (else the caller must fall back to an all-reduce).
@@ -70,11 +70,11 @@ void gpu_bcast_region_node(double* d_region, std::size_t n);
 void gpu_reduce_scatter_region(const double* d_send, double* d_recv, std::size_t n_loc);
 void gpu_allgather_region(const double* d_send, double* d_recv, std::size_t n_loc);
 
-// Sum a HOST buffer across MPI ranks THROUGH the device collective: stage a chunk H2D, NCCL-sum it
+// Sum a host buffer across MPI ranks through the device collective: stage a chunk H2D, NCCL-sum it
 // on the device (NVLink/GPUDirect), stage back — the flat rank-merges of host-assembled operators
 // (grow S/H, matvec-S fallback). Beats the host MPI_Allreduce when the MPI transport is the
 // containerized shared-memory copy-in/copy-out path while the GPUs share NVLink.
-// Call ONLY when compop_nccl_available() — there is no gain routing through the GPU otherwise, and
+// Call only when compop_nccl_available() — there is no gain routing through the GPU otherwise, and
 // the caller keeps the plain host allreduce as its general path.
 void gpu_allreduce_host_region(double* h_region, std::size_t n);
 
@@ -98,7 +98,7 @@ long gpu_bcast_call_count();
 // Measure this machine's collective throughput for the patterns the engine posts (in-place region
 // allreduce and broadcast, at several sizes) and print an [net] report on rank 0 — the reference a
 // rate in the sweep summary is read against.
-// COLLECTIVE; resets the broadcast counters so the probe's own traffic stays out of the sweep.
+// Collective; resets the broadcast counters so the probe's own traffic stays out of the sweep.
 void compop_net_probe();
 
 } // namespace compop

@@ -2,19 +2,19 @@
 // tracked through the DMRG itself: the session's post-run pass (Session::ensure_measured)
 // re-visits every bond of the retained MPS and hands it to the observables (observable.hpp); each
 // extracts its contributions from what is exact there —
-// the converged two-site Ψ, the centre-site (dot) operators, and the STORED renormalized block
-// operators. The governing rule: a SINGLE renormalized operator per block side is exact in
-// expectation; only same-side operator PRODUCTS suffer truncation — so pair quantities are
+// the converged two-site Ψ, the centre-site (dot) operators, and the stored renormalized block
+// operators. The governing rule: a single renormalized operator per block side is exact in
+// expectation; only same-side operator products suffer truncation — so pair quantities are
 // evaluated at a bond that separates the pair (each pair/orbital is covered exactly once per
 // sweep, in either sweep direction).
 //
-// ⚠️ ⟨Ŝ²⟩ CONVENTION: Ŝ₊ = Σ_i a†_{iα}a_{iβ} assumes the α and β spin orbitals share the SAME
+// ⚠️ ⟨Ŝ²⟩ convention: Ŝ₊ = Σ_i a†_{iα}a_{iβ} assumes the α and β spin orbitals share the same
 // spatial orbitals — the convention of every orbital-basis-only code (Block2's native
-// spin-square MPO gives the identical value; verified). With UHF orbitals (Cα ≠ Cβ) this is NOT
+// spin-square MPO gives the identical value; verified). With UHF orbitals (Cα ≠ Cβ) this is not
 // the physical Ŝ²: the true operator needs the α/β MO overlap W = CαᵀS_AO Cβ (Ŝ₊(W) =
 // Σ_pq W_pq a†_pα a_qβ), whose ⟨Ŝ₋Ŝ₊⟩ is a W⊗W-contracted αβ two-particle correlator, i.e. a
 // contraction of the 1-/2-RDMs (rdm12.hpp). For physical ⟨Ŝ²⟩ with a UHF reference from this pass,
-// run the DMRG in a COMMON spatial basis (e.g. UHF natural orbitals) — there the two conventions
+// run the DMRG in a common spatial basis (e.g. UHF natural orbitals) — there the two conventions
 // coincide.
 //
 // Computed here: ⟨Ŝ²⟩ (spin contamination check — essential for UHF references) and the
@@ -37,8 +37,8 @@ namespace compop {
 // the owned-share partials; the entropies come from the replicated Ψ).
 struct Measurements {
     double s2;                           // ⟨Ŝ²⟩ (NaN = not measured)
-    std::vector<double> orbital_entropy; // S₁(i) in nats, one per SPATIAL orbital
-    // Per SPIN orbital (2K values, index i·2 + s with s: 0 = α, 1 = β — the engine's spin
+    std::vector<double> orbital_entropy; // S₁(i) in nats, one per spatial orbital
+    // Per spin orbital (2K values, index i·2 + s with s: 0 = α, 1 = β — the engine's spin
     // convention). The 2×2 spin-orbital RDM is diagonal by symmetry: p(n_iσ = 1) follows from
     // the same dot-state probabilities as the spatial entropy.
     std::vector<double> spin_orbital_entropy;

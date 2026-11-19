@@ -43,7 +43,7 @@ double davidson(LinearOperator& op,
     sp.allocate(maxdim);
     sp.load_guess(h_psi);
     sp.load_diag(h_diag, o.diag_partial);
-    // Norms and subspace projections are sums over the WHOLE vector, so every slice reduction
+    // Norms and subspace projections are sums over the whole vector, so every slice reduction
     // needs one small all-reduce. Rank 0's value then decides for everyone (identical in exact
     // lockstep; the broadcast guards against last-digit cross-rank drift desynchronizing the loop).
     auto norm = [&](Vec v) {
@@ -70,8 +70,8 @@ double davidson(LinearOperator& op,
             x = ((sd % 20001) / 10000.0 - 1.0) * 1e-3;
         }
         // Seed index = the lowest-diagonal basis state. The caller may hand over only this rank's
-        // TERM SHARE of the diagonal, whose minimum is rank-dependent — and a seed that differs
-        // between ranks makes their slices belong to DIFFERENT vectors, which the completions then
+        // term share of the diagonal, whose minimum is rank-dependent — and a seed that differs
+        // between ranks makes their slices belong to different vectors, which the completions then
         // mix into nonsense. Agree on it: the completed slice is in the space, so take the global
         // minimum value and, among the ranks attaining it, the smallest index.
         int mi = 0;
@@ -115,7 +115,7 @@ double davidson(LinearOperator& op,
         // Hss = Vᵀ·W (k×k, column-major): one GEMM over the local rows and one k² all-reduce.
         std::vector<double> hss(static_cast<std::size_t>(k) * k);
         sp.gram(k, hss.data());
-        if (nranks > 1) { // every rank must run the Rayleigh problem on the SAME matrix
+        if (nranks > 1) { // every rank must run the Rayleigh problem on the same matrix
             dist.sum_small(hss.data(), hss.size());
             dist.authoritative(hss.data(), hss.size() * sizeof(double));
         }
@@ -149,8 +149,8 @@ double davidson(LinearOperator& op,
         if (rn < o.rtol)
             break;
         sp.precondition(lam);
-        // Restart when the subspace hits maxdim OR it cannot grow (memory exhausted mid-solve —
-        // degrade to a restart, never die): V = {x}, W = {Hx}. VOTED across ranks: one rank's
+        // Restart when the subspace hits maxdim or it cannot grow (memory exhausted mid-solve —
+        // degrade to a restart, never die): V = {x}, W = {Hx}. Voted across ranks: one rank's
         // exhausted grow restarts everyone, keeping k identical on all ranks.
         int restart = (k >= maxdim || !sp.grow(k + 1, k)) ? 1 : 0;
         dist.agree_max(restart);

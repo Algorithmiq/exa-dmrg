@@ -19,7 +19,7 @@ namespace compop {
 
 using namespace detail;
 
-// Per-bond resident operator context: the bond's stored qop blocks uploaded ONCE, shared by the matvec
+// Per-bond resident operator context: the bond's stored qop blocks uploaded once, shared by the matvec
 // and the grow. Every block is known by its operand id: add() accumulates distinct blocks with their
 // slots; the bulk H2D is lazy (on the first read after the last add) into a grow-only pooled buffer.
 // reset() starts a new bond (buffer kept). device() returns the resident device ptr of a block, else
@@ -32,7 +32,7 @@ struct GpuBondCtx::Impl {
     // hydrated cre/des region holds cre only, and des = creᵀ exactly (the grow's own invariant), so
     // the des keys resolve to the cre slots and half of the per-bond ~4·K·M² region, the one that
     // does not shrink with the rank count, is never allocated. Every consumer resolves stored
-    // operators through ONE point per executor and XORs its per-operand transpose flag there (and
+    // operators through one point per executor and XORs its per-operand transpose flag there (and
     // the operand's leading dimension is the other of its two dims).
     struct Slot {
         std::size_t off;
@@ -50,12 +50,12 @@ struct GpuBondCtx::Impl {
     bool parked = false; // the device buffer sits in `hpark` (park())
     std::vector<double> hpark;
     std::size_t up_total = 0; // doubles already on the device (prefix of the layout) — incremental finalize
-    // Cross-bond chaining: a fallback ctx = the PREDECESSOR block's resident stash. add() skips
-    // blocks already resident there (they are NOT re-uploaded), and device() falls back to it — so
-    // grow(b+1)'s projection REFERENCES grow(b)'s device-resident A,B instead of re-staging and
+    // Cross-bond chaining: a fallback ctx = the predecessor block's resident stash. add() skips
+    // blocks already resident there (they are not re-uploaded), and device() falls back to it — so
+    // grow(b+1)'s projection references grow(b)'s device-resident A,B instead of re-staging and
     // re-uploading them (renormalized operators stay on the GPU across bonds).
     Impl* parent = nullptr;
-    // The run's LAST-RESORT contexts (the per-bond distributed cre/des region and the frozen side's
+    // The run's last-resort contexts (the per-bond distributed cre/des region and the frozen side's
     // A/B window, compop_residency()): every chain ends there, so the regions need no per-call-site
     // wiring. Guarded against self-lookup.
     static const Impl* region(const GpuBondCtx* c) { return c ? c->impl_ : nullptr; }
@@ -170,8 +170,8 @@ struct GpuBondCtx::Impl {
     void finalize() {
         if (uploaded)
             return;
-        // INCREMENTAL: add() after a finalize (A/B uploaded for the forming, then the fresh P/Q
-        // registered on top) only uploads the NEW tail; the already-uploaded prefix moves by D2D
+        // Incremental: add() after a finalize (A/B uploaded for the forming, then the fresh P/Q
+        // registered on top) only uploads the new tail; the already-uploaded prefix moves by D2D
         // on a realloc instead of being re-copied from the host.
         if (total > cap) {
             double* nd = nullptr;
@@ -184,7 +184,7 @@ struct GpuBondCtx::Impl {
         }
         // Bounded staging window (mirrors the matvec op upload): copy blocks into a 32 MB span and
         // flush each span with one bulk H2D. Per-block cudaMemcpy from pageable memory is far slower
-        // (thousands of tiny synchronous H2D launches), and ONE full-size concat needs an O(sources)
+        // (thousands of tiny synchronous H2D launches), and one full-size concat needs an O(sources)
         // host transient — the window keeps the bulk-copy transfer profile with an O(32 MB) transient. Blocks are laid
         // out in insertion order, so consecutive pending entries form contiguous device spans. Timed: concat -> g_hp[1]
         // (host staging), H2D flushes -> g_res_t[0] (transfer).

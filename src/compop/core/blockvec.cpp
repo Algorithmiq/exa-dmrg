@@ -124,7 +124,7 @@ long DotBlockVec::stored() const {
 // (OpenMP max-active-levels defaults to 1 → no oversubscription).
 double dot(const DotBlockVec& a, const DotBlockVec& b) {
     // The 16 block-dots run in parallel (the expensive part); their partial sums are then combined
-    // SERIALLY in fixed block order. A reduction(+:s) would combine them in non-deterministic thread
+    // serially in fixed block order. A reduction(+:s) would combine them in non-deterministic thread
     // order — ULP noise (~1e-6 at E~200) that is harmless in itself but tips a fragile sweep into a
     // different local minimum, making runs irreproducible. The serial combine of 16 doubles is free.
     double p[16] = {0};
@@ -161,7 +161,7 @@ DotBlockVec match_structure(const DotBlockVec& v, const DotBlockVec& ref) {
             lk[{vb.r0, vb.c0}] = &vb.m;
         for (const BlockVec::Blk& rb : ref.blk[cc].blocks) {
             auto it = lk.find({rb.r0, rb.c0});
-            // Take v's block only if it matches ref's (r0,c0) AND dimensions — a stale cross-sweep
+            // Take v's block only if it matches ref's (r0,c0) and dimensions — a stale cross-sweep
             // guess may share a start offset but have a different sector length in the new basis.
             const bool ok = it != lk.end() && it->second->rows() == rb.m.rows() && it->second->cols() == rb.m.cols();
             out.blk[cc].blocks.push_back({rb.r0, rb.c0, ok ? *it->second : DenseMatrix(rb.m.rows(), rb.m.cols(), 0.0)});

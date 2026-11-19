@@ -3,7 +3,7 @@
 // k² doubles cross PCIe; the k×k eigh stays on the host); the preconditioner as an elementwise
 // kernel.
 //
-// Above one rank the subspace is DISTRIBUTED BY ROWS: each rank stores one contiguous slice of
+// Above one rank the subspace is distributed by rows: each rank stores one contiguous slice of
 // every vector, so the subspace VRAM per rank falls with the rank count instead of being
 // replicated. Everything the algorithm needs from a whole vector is a sum over the rows —
 // norms, the k×k projection, the Gram-Schmidt coefficients — so each becomes one small
@@ -68,7 +68,7 @@ struct DevBufD {
 };
 // Growable column-major (n rows) device matrix for the Krylov basis V/W. A warm-started solve
 // converges in far fewer than maxdim iterations, so committing 2·maxdim·n upfront wastes the
-// peak; instead start at a few columns and double on demand (D2D move). A failed grow is NOT
+// peak; instead start at a few columns and double on demand (D2D move). A failed grow is not
 // fatal — the caller restarts the subspace from the current Ritz vector and keeps iterating.
 struct DevGrowBufD {
     double* p = nullptr;
@@ -140,8 +140,8 @@ public:
     // Clamp the dimension to what the free VRAM holds — the matvec's U/V and pools are already
     // allocated by the executor and V/W growth is capped at maxdim, so nothing else claims VRAM
     // during the solve, and the plan reserved the same quantity for the minimum subspace.
-    // COLLECTIVE: per-rank free VRAM differs (e.g. ranks sharing a device), so all ranks agree on
-    // the MINIMUM fit — restart points stay in lockstep, and a too-tight rank bails out ALL ranks
+    // Collective: per-rank free VRAM differs (e.g. ranks sharing a device), so all ranks agree on
+    // the minimum fit — restart points stay in lockstep, and a too-tight rank bails out all ranks
     // together (GpuDavidsonFallback → synchronized host fallback).
     int fit(int maxdim) override {
         std::size_t free_b = 0, tot_b = 0;
@@ -170,7 +170,7 @@ public:
                          free_b / 1e9,
                          fitI);
         }
-        if (fitI < min_dim) // name the tight rank BEFORE the collective decides
+        if (fitI < min_dim) // name the tight rank before the collective decides
             std::fprintf(stderr,
                          "[dav] rank %d subspace does not fit: free %.2f GB / total %.2f GB, n=%d "
                          "(one subspace vector = %.2f GB on this rank's %zu of %d rows)\n",
@@ -237,7 +237,7 @@ public:
     }
 
     // Lazy Krylov basis: commit 8 columns, grow on demand (a VRAM-exhausted grow restarts the
-    // subspace instead of falling back to the host). Allocation failures are VOTED: if any rank
+    // subspace instead of falling back to the host). Allocation failures are voted: if any rank
     // cannot allocate, every rank throws GpuDavidsonFallback — never one rank alone.
     void allocate(int maxdim) override {
         const std::size_t cols0 = static_cast<std::size_t>(dav_first_cols(maxdim, static_cast<int>(k_)));
@@ -306,7 +306,7 @@ public:
 
     void scale(Vec v, double s) override { check_blas(cublasDscal(h_, nli_, &s, vec(v), 1), "dscal t"); }
 
-    // Distributed: the matvec reads the assembled input and writes a full PARTIAL σ (the µ-terms
+    // Distributed: the matvec reads the assembled input and writes a full partial σ (the µ-terms
     // are rank-distributed), and the reduce-scatter completes it directly into this rank's slice of
     // W — the only part of σ this rank ever needs.
     void apply(LinearOperator& op, int k) override {

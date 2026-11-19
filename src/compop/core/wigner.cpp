@@ -24,7 +24,7 @@ const std::vector<double>& log_fact() {
     return table;
 }
 
-// log((x/2)!) for a doubled, non-negative, EVEN argument. Callers check those properties first.
+// log((x/2)!) for a doubled, non-negative, even argument. Callers check those properties first.
 inline double lf2(int two_x) {
     return log_fact()[static_cast<std::size_t>(two_x / 2)];
 }
@@ -84,7 +84,7 @@ double wigner_6j_eval(int j1, int j2, int j3, int j4, int j5, int j6) {
     for (int i = 1; i < 3; ++i)
         hi = b[i] < hi ? b[i] : hi;
     const std::vector<double>& lg = log_fact();
-    // The prefactor goes INTO each term's exponent: separately, sqrt(pref) overflows and the sum
+    // The prefactor goes into each term's exponent: separately, sqrt(pref) overflows and the sum
     // underflows long before the (order-one) result would.
     double sum = 0.0;
     for (int t = lo; t <= hi; ++t) {

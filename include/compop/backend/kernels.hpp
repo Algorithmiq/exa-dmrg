@@ -58,7 +58,7 @@ void gpu_stack_scatter(const std::vector<long>& rowoff,
                        double* out,
                        long col_stride);
 
-// A batch of dense ROW-MAJOR GEMMs with host operands, run on the device in one pass: register
+// A batch of dense row-major GEMMs with host operands, run on the device in one pass: register
 // the host blocks (uploaded once each), declare zero-initialized device outputs, queue
 // C[m×n](ldc) += alpha · op(A)[m×k] · op(B)[k×n] with A/B/C any registered host block or output
 // (outputs feed later GEMMs device-side — the two-stage prediction never round-trips), run, and
@@ -115,7 +115,7 @@ private:
 };
 
 // Weighted Frobenius traces against a resident region. For output slot i the entries
-// [beg[i], beg[i+1]) are summed IN ORDER, each contributing weight·Σ_ab op[a,b]·W[a,b], where W is
+// [beg[i], beg[i+1]) are summed in order, each contributing weight·Σ_ab op[a,b]·W[a,b], where W is
 // the (rows × cols) block at region offset spec[0] and spec = {offset, rows, cols}. A null operator
 // sums the block's diagonal instead (an identity side), and trans reads the operator transposed (a
 // des key riding on its cre slot). One thread block per slot with a fixed reduction tree, so the

@@ -38,7 +38,7 @@ ElemFact factor_element(const std::vector<ElemOp>& ops, int b);
 //
 // One element's sandwich is
 //   Σ_{c1',c1,c2',c2} D1(c1',c1)·D2(c2',c2) · Σ_blocks ± tr(Ψ'ᵀ · O_S · Ψ · O_Cᵀ)
-// with one stored operator per side. Elements that share the SHARED-side operator and the dot
+// with one stored operator per side. Elements that share the shared-side operator and the dot
 // quadruple share everything but the final contraction:
 //
 //   T[(s',c)] = Σ_s  O_S[(s',s)] · Ψ[(s,c)]           apply the shared-side operator
@@ -47,7 +47,7 @@ ElemFact factor_element(const std::vector<ElemOp>& ops, int b);
 //
 // The last line is the identity ⟨A, B·Cᵀ⟩ = ⟨C, AᵀB⟩: the contracted-side operator never touches
 // the wavefunction, and W carries the contracted side's sectors only — a small fraction of Ψ. So
-// the wavefunction is traversed once per GROUP instead of once per element, and the element count
+// the wavefunction is traversed once per group instead of once per element, and the element count
 // enters only through the small contraction. The number of groups is set by the number of distinct
 // operators on the shared side, which is why the caller picks the side with fewer of them.
 //

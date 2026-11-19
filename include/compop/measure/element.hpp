@@ -1,16 +1,16 @@
 // The exact element evaluator of the measurements.
 //
 // Every 1-/2-RDM element is an expectation of 2 or 4 elementary operators ⟨Ψ| a^(†)_{o₁σ₁} …
-// |Ψ⟩. At the bond assigned to the element (its SECOND-SMALLEST orbital, clamped to K−2 — so
+// |Ψ⟩. At the bond assigned to the element (its second-smallest orbital, clamped to K−2 — so
 // any orbital carrying more than 2 operators sits on a centre dot, where products are exact
 // 4×4 matrix algebra), the operator string factorizes over (L | c1 | c2 | R) with
-//   · at most ONE elementary operator on L  → the stored per-orbital cre/des of the L block,
-//   · at most TWO on R, normal-ordered      → ONE stored A/B family operator (or a transpose)
+//   · at most one elementary operator on L  → the stored per-orbital cre/des of the L block,
+//   · at most two on R, normal-ordered      → one stored A/B family operator (or a transpose)
 //     of the R block — never a product of two renormalized operators, so no truncation error
 //     beyond the state's own,
 //   · anything on the dots                  → exact site-matrix products.
-// Fermionic bookkeeping: the stored block operators carry their Jordan-Wigner strings INSIDE
-// the block (renorm_block.hpp); the CROSS-factor strings are tracked explicitly — every elementary
+// Fermionic bookkeeping: the stored block operators carry their Jordan-Wigner strings inside
+// the block (renorm_block.hpp); the cross-factor strings are tracked explicitly — every elementary
 // operator inserts a parity marker P on each factor left of its own, and normal-ordering the
 // per-factor sequences (P moved left past odd locals) yields the exact sign and a residual
 // P^k per factor, applied as a bra-sector parity at contraction time.

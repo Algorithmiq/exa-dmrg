@@ -3,7 +3,7 @@
 // (through the pager under OOC), or a state::Mps.
 //
 // Both are read left to right as one block-sparse tensor per site, every bond labelled by the
-// charge to its LEFT. The engine's env bases carry the charge to the right, so they are relabelled
+// charge to its left. The engine's env bases carry the charge to the right, so they are relabelled
 // target − q; the centre sits at a chain end next to the untruncated 4-state site basis, so it
 // becomes a site tensor as it is, with nothing to factor. The environment E is one block per
 // charge, and each site adds, per local state n and per block, E'[q'] += Aᵀ·E[q]·B.

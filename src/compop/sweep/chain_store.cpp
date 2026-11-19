@@ -357,7 +357,7 @@ void ChainStore::hydrate_ab(RenormBlock& X, char side, int idx, bool stash_cover
         tim_.ooc_load += steady_now() - t0;
 }
 
-// The rank's owned A/B share of one block (VIRTUAL doubles) — exactly what spill_ab wrote to the
+// The rank's owned A/B share of one block (virtual doubles) — exactly what spill_ab wrote to the
 // pager, so it sizes the device window the spill stream will fill.
 std::size_t ChainStore::ab_owned_doubles(const RenormBlock& X) const {
     const Distribution& dist = ctx_.dist;

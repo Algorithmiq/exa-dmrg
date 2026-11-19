@@ -208,7 +208,7 @@ void prof_emit_summary(const RunContext &ctx,
     const bool deep = ctx.prof.deep();
     const StorePeaks &st = ctx.prof.store;
 
-    // --- Collectives (EVERY rank must reach these — the print below is rank-0
+    // --- Collectives (every rank must reach these — the print below is rank-0
     // only) ----------- Per-rank memory footprints gathered to rank 0 → one
     // combined Host-RAM/VRAM line per rank, plus this rank's per-sweep
     // block-store peaks (distributed share / replicated floor).
@@ -228,7 +228,7 @@ void prof_emit_summary(const RunContext &ctx,
     // Host-RAM peak by phase (the rssmark sampler): rank 0's phase paths are the
     // reference list; every rank reports its own peak under each (0 where it
     // never entered that phase) → max over ranks and the rank holding it. This is
-    // what localizes a host-memory peak that lives INSIDE a phase on a many-rank
+    // what localizes a host-memory peak that lives inside a phase on a many-rank
     // run — the per-rank lines above only say how high, not where.
     constexpr int kPh = 24, kPhLen = 64;
     const RssPeaks phmine = rss_phase_peaks_sweep();
@@ -352,7 +352,7 @@ void prof_emit_summary(const RunContext &ctx,
             std::fprintf(stderr, "\n");
         }
     }
-    // Aggregate device-GEMM throughput: sum each rank's flop-rate → TOTAL across all GPUs; /np →
+    // Aggregate device-GEMM throughput: sum each rank's flop-rate → total across all GPUs; /np →
     // per-GPU average (read efficiency vs the device's FP64 peak directly). Three figures:
     // matvec / formPQ forming / grow. The grow rate de-pollutes the shared executor counters by
     // subtracting formPQ's + comp-S's captured shares (as the grow row does below).
@@ -368,7 +368,7 @@ void prof_emit_summary(const RunContext &ctx,
     // would carry through the block stores).
     double pq_sd = dl(a.fpq_sd, b.fpq_sd);
     compop_allreduce_sum(&pq_sd, 1);
-    // OOC scratch: each rank pages its own share to its OWN scratch directory —
+    // OOC scratch: each rank pages its own share to its own scratch directory —
     // sum the per-rank sizes so the printed figure is the run's total on-disk
     // footprint.
     compop_allreduce_sum(&ooc_scratch_mb, 1);
@@ -441,9 +441,9 @@ void prof_emit_summary(const RunContext &ctx,
     }
     { // Block-store capacity line: the peak resident (Lb+Rb) store split of this
         // sweep. The
-        // DISTRIBUTED A/B share shrinks with ranks (∝ K²M²/np — max over ranks
+        // distributed A/B share shrinks with ranks (∝ K²M²/np — max over ranks
         // printed). Under store distribution the full cre/des+S values are the
-        // OWNER's share (∝ KM²/np too); only their structural stubs (∝ KM) and H (∝
+        // owner's share (∝ KM²/np too); only their structural stubs (∝ KM) and H (∝
         // M²) sit on every rank — the true per-rank floor that adding ranks cannot
         // reduce. Without distribution (stubs absent: np=1, kill switch, CPU) the
         // whole cre/des+S+H bucket is replicated (∝ KM²) and the line says so.
@@ -544,7 +544,7 @@ void prof_emit_summary(const RunContext &ctx,
     row(0, "build", "[CPU]", d_build, "");
     // formPQ (on-demand block-P/Q forming): the wastack executor's device
     // brackets are captured per-scope (SweepTimers::fpq_rg) so this row gets a
-    // real GPU/IO/CPU split — and the grow row below SUBTRACTS the same share
+    // real GPU/IO/CPU split — and the grow row below subtracts the same share
     // (the executor counters are global).
     const double f_h2d = dl(a.fpq[0], b.fpq[0]), f_gemm = dl(a.fpq[1], b.fpq[1]), f_kern = dl(a.fpq[2], b.fpq[2]),
                  f_d2h = dl(a.fpq[3], b.fpq[3]),
@@ -586,8 +586,8 @@ void prof_emit_summary(const RunContext &ctx,
         "[CPU]",
         b_fpq - f_gemm - f_kern - f_h2d - f_d2h - f_hp - dl(a.b_fp1, b.b_fp1) - dl(a.fq_prep, b.fq_prep)
             - dl(a.fq_cmp, b.fq_cmp) - dl(a.fq_wait, b.fq_wait) - dl(a.fq_desc, b.fq_desc) - dl(a.fq_vote, b.fq_vote));
-    { // Executor reduction kernels, summed over ALL its users (formPQ + grow + comp-S): the four
-        // parts have different fixes, and this is a process-global counter — NOT a sub-split of the
+    { // Executor reduction kernels, summed over all its users (formPQ + grow + comp-S): the four
+        // parts have different fixes, and this is a process-global counter — not a sub-split of the
         // formPQ row above.
         const double z = dl(a.ks[0], b.ks[0]), g = dl(a.ks[1], b.ks[1]), r = dl(a.ks[2], b.ks[2]),
                      ac = dl(a.ks[3], b.ks[3]);
@@ -618,9 +618,9 @@ void prof_emit_summary(const RunContext &ctx,
                          ap,
                          ap > 0 ? ch / ap : 0.0);
     }
-    // Price tag (profiling>=2): the whole formPQ bracket above IS what forming P/Q on demand
+    // Price tag (profiling>=2): the whole formPQ bracket above is what forming P/Q on demand
     // costs this sweep at the consumer (incl. its ooc-wait). The GB figure is the P/Q data kept
-    // OUT of every block store — what storing P/Q would write/read per sweep through the
+    // out of every block store — what storing P/Q would write/read per sweep through the
     // serializer, the OOC scratch and the save/load queues instead.
     if (ctx.prof.print_level() >= 2 && b_fpq > 0.05)
         std::fprintf(stderr,
@@ -742,7 +742,7 @@ void prof_emit_summary(const RunContext &ctx,
                  h_form = dl(a.bs[10], b.bs[10]);
     kid(2, "host", "[CPU]", mv_host);
     // The two per-iteration device collectives of the distributed Davidson: their
-    // volume is |σ| per rank per iteration and does NOT shrink with the rank
+    // volume is |σ| per rank per iteration and does not shrink with the rank
     // count.
     const double mv_sig = dl(a.mv_sig, b.mv_sig), mv_kb = dl(a.mv_kb, b.mv_kb);
     if (mv_sig > 0.05)
@@ -751,7 +751,7 @@ void prof_emit_summary(const RunContext &ctx,
         kid(4, "krylov-gather (MPI)", "[IO]", mv_kb);
     // Streaming budget for the formed operator set: holding it resident on the device is what
     // costs the VRAM; the alternative is to keep it in pinned host memory and copy the window in
-    // per apply. Whether that hides behind the GEMMs is decided by a BANDWIDTH DEMAND — the set's
+    // per apply. Whether that hides behind the GEMMs is decided by a bandwidth demand — the set's
     // bytes divided by the GEMM seconds one apply spends — against the measured link rate. The
     // demand falls as the bond dimension grows (the set scales with M², the arithmetic with M³).
     if (b.formed_pk > 0 && dl(a.mkc[0], b.mkc[0]) > 0.5 && mv_gemm > 0.05) {
@@ -768,7 +768,7 @@ void prof_emit_summary(const RunContext &ctx,
                      link,
                      link > 0 ? (demand < link ? " (hides)" : " (link-bound)") : " (unmeasured)");
     }
-    // Per-BOND Ψ-sized collectives: the term-sliced diagonal's completion and rank 0's Ψ hand-off.
+    // Per-bond Ψ-sized collectives: the term-sliced diagonal's completion and rank 0's Ψ hand-off.
     const double mv_dg = dl(a.mv_dg, b.mv_dg), mv_pb = dl(a.mv_pb, b.mv_pb);
     if (mv_dg > 0.05)
         kid(4, "diag-reduce (MPI)", "[IO]", mv_dg);
@@ -811,8 +811,8 @@ void prof_emit_summary(const RunContext &ctx,
     const double d_grow = dl(a.grow, b.grow);
     const double g_proj = dl(a.g_proj, b.g_proj), g_fq = dl(a.g_fq, b.g_fq), g_fp = dl(a.g_fp, b.g_fp),
                  g_con = dl(a.g_con, b.g_con);
-    // De-pollute: the executor counters are global — subtract formPQ's AND the
-    // comp-S forming's captured shares so this row shows the GROW's own
+    // De-pollute: the executor counters are global — subtract formPQ's and the
+    // comp-S forming's captured shares so this row shows the grow's own
     // device/transfer time only. (nz defined above.)
     const double gr_gpu = nz(dl(a.rg[1], b.rg[1]) + dl(a.rg[2], b.rg[2]) - f_gemm - f_kern - cs_gemm - cs_kern),
                  gr_xfer = nz(dl(a.rg[0], b.rg[0]) + dl(a.rg[3], b.rg[3]) - f_h2d - f_d2h - cs_h2d - cs_d2h);
@@ -846,11 +846,11 @@ void prof_emit_summary(const RunContext &ctx,
     if (g_sh > 0.05) {
         kid(2, "reduceSH (MPI)", "[CPU·IO]", g_sh);
         // Merge split (bsmerge/* — on the np>1 GPU path the grow S/H merge is the
-        // only compop_allreduce_bsops consumer, so these ARE reduceSH's internals):
+        // only compop_allreduce_bsops consumer, so these are reduceSH's internals):
         // sync = structure hash + the agree rendezvous (rank skew waits here),
         // pack/unpack = host block copies, xfer = the allreduce (NCCL-staged or
         // host MPI — the transport decision number). A fat "union (fallback)" row
-        // means the partial structures DIVERGED — fix that, not transport.
+        // means the partial structures diverged — fix that, not transport.
         kid(4, "sync (hash+wait)", "[CPU·IO]", dl(a.sh_sy, b.sh_sy));
         kid(4, "pad (struct-union)", "[CPU·IO]", dl(a.sh_pad, b.sh_pad));
         kid(4, "pack", "[CPU]", dl(a.sh_pk, b.sh_pk));
@@ -874,7 +874,7 @@ void prof_emit_summary(const RunContext &ctx,
     }
     // predict [CPU] — White wavefunction transformation
     row(0, "predict", "[CPU]", dl(a.pred, b.pred), "");
-    // ooc [IO] — disk save + load (async residual: the wait NOT hidden behind
+    // ooc [IO] — disk save + load (async residual: the wait not hidden behind
     // compute)
     // The A/B spill of the block a bond does not grow is read back before its solve, synchronously.
     const double d_os = dl(a.os, b.os), d_ol = dl(a.ol, b.ol), d_ab = dl(a.ab_load, b.ab_load);

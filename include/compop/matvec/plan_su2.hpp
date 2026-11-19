@@ -13,7 +13,7 @@
 
 namespace compop {
 
-// The spin-adapted matvec as a MatvecPlan — the SAME plan the Abelian block-sparse executor
+// The spin-adapted matvec as a MatvecPlan — the same plan the Abelian block-sparse executor
 // (GpuExecutor) runs, so the device matvec and the device Davidson need no spin-adapted device
 // code. Every GEMM chain of apply_su2 — a term, a Ψ block (e1, e2), an effective L block
 // lk → lb and an effective R block rk → rb — becomes stage 1  U = Ψ · op(R block), stage 2
@@ -21,7 +21,7 @@ namespace compop {
 //
 // Where the recoupling scalar rides. The chain weight (chain_weight_su2: the dot transitions,
 // the three recoupling scalars, the JW sign, the adjoint scales of both blocks) depends on the
-// input AND output entries of both sides, so it cannot be applied to an intermediate that is
+// input and output entries of both sides, so it cannot be applied to an intermediate that is
 // summed over one of them. The plan therefore keys the stage-1 slot by (Ψ block, output R
 // block sector) — the same intermediate for every output entry that shares the R block — and
 // the stage-2 slot by (output entry pair, weight): chains into the same output with the same
@@ -31,7 +31,7 @@ namespace compop {
 //
 // Identities. A term with the identity on the R block reads Ψ directly in stage 2 (the plan's
 // Ψ-backed slot); one with the identity on the L block reduces its stage-1 slot directly
-// (U-backed). A term with the identity on BOTH blocks — the centre-site-only pieces of the two
+// (U-backed). A term with the identity on both blocks — the centre-site-only pieces of the two
 // block Hamiltonians — uses an explicit identity operator on the L block, which the expander owns.
 // The packed vectors of the plan (GpuExecutor::apply operands) come from and go to the canonical
 // structure through plan.psi (psi_layout_su2).

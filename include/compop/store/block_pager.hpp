@@ -20,7 +20,7 @@ namespace compop {
 // shared filesystem), and a crashed run's leftovers are never mistaken for this run's files.
 // The directory is removed on destruction (a crashed run leaves its directory behind — clean
 // the scratch root externally). Block (de)serialization is write_renorm_block /
-// read_renorm_block; the format is same-host scratch, NOT a cross-process wire format.
+// read_renorm_block; the format is same-host scratch, not a cross-process wire format.
 class BlockPager {
 public:
     // Creates "<scratch_root>/compop_ooc_<host>_<pid>_<token>/". Throws if the directory cannot
@@ -46,7 +46,7 @@ public:
     // Delete an entry if it exists.
     void remove(const std::string& tag, int idx) const;
 
-    // ---- A/B host-offload (RenormBlock::ab_stub): the per-block A/B DATA file. save_ab writes
+    // ---- A/B host-offload (RenormBlock::ab_stub): the per-block A/B data file. save_ab writes
     // the spilled full operators (key + shell-capable bsop stream); load_ab replaces the block's
     // A/B stubs with the real operators (hydration). One file per (side, bond); owned-share ops
     // only under MPI (each rank spills what it grew). `append` adds the operators to the file as
@@ -56,7 +56,7 @@ public:
     void save_ab(char side, int idx, const AbOps& ops, bool append = false) const;
     void load_ab(char side, int idx, RenormBlock& b) const;
     // Device hydration (A/B host-offload + GPU): stream the spill file straight into the
-    // run's A/B device region -- the host store KEEPS its stubs. Each full operator is
+    // run's A/B device region -- the host store keeps its stubs. Each full operator is
     // a bounded transient (read -> pinned upload -> freed); its blocks land at `cursor`
     // (doubles) in `dev` and are registered under the block's operand ids, so every GPU
     // consumer resolves them through the region fallback (compop_ab_ctx_set). Returns the

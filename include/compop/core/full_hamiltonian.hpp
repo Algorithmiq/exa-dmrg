@@ -8,7 +8,7 @@ namespace compop {
 // Builds the full-space (4^norb dimensional) electronic Hamiltonian from the
 // integrals via Kronecker products of the on-site operators with Jordan-Wigner
 // strings, then restricts it to the (n_elec, two_sz) symmetry sector. The
-// constant ecore is NOT included (add it to an eigenvalue afterwards).
+// constant ecore is not included (add it to an eigenvalue afterwards).
 //
 // This is a brute-force FCI cross-check for tiny systems only: the working
 // dimension is 4^norb, so norb is capped at a small value.

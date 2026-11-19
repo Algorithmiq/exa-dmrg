@@ -22,9 +22,9 @@ namespace compop {
 // (addf_impl lives in dotblocks_internal.hpp — a template shared across operand kinds,
 // kept in the header so the builders below instantiate it for owned and moved operands.)
 
-// Borrow-fac insert (factor mode only): the fac REFERENCES the stored operator instead of
+// Borrow-fac insert (factor mode only): the fac references the stored operator instead of
 // bs_axpy-copying it — the trivial single-term facs (identity/dot-extensions of stored compop)
-// would otherwise be the bulk of the per-bond fh bytes AND the build/sys+env host time. The
+// would otherwise be the bulk of the per-bond fh bytes and the build/sys+env host time. The
 // consumers read through Fac::ref()/ptr() and multiply by Fac::coeff, so a borrow is
 // value-identical to an owned copy. B must outlive the CompH/plan (stored RenormBlock ops, or the
 // build's Y.IX/Y.PX).
@@ -73,7 +73,7 @@ int loc(const RenormBlock& X, int g) {
 }
 
 // Exact value-equality of two dot matrices. The dots within one operator's factor list are
-// produced by identical matmul()/site-op calls, so factors that share a dot are BIT-identical
+// produced by identical matmul()/site-op calls, so factors that share a dot are bit-identical
 // — exact equality is the correct, robust merge key (no tolerance needed).
 bool dot_eq(const DenseMatrix& a, const DenseMatrix& b) {
     if (a.rows() != b.rows() || a.cols() != b.cols())
@@ -98,7 +98,7 @@ BSBlock bs_block(const RenormBlock& X) {
     b.PX = bs_diag(par, b.secs);
     b.IX.id.set(make_op_id(X.id, Fam::IX, kViewPlain));
     b.PX.id.set(make_op_id(X.id, Fam::PX, kViewPlain));
-    // H and the site cre/des are ALREADY block-sparse on RenormBlock (over X.secs == b.secs) — read
+    // H and the site cre/des are already block-sparse on RenormBlock (over X.secs == b.secs) — read
     // them directly, no dense round-trip (X.e.cre/des are empty for renormalized blocks).
     b.Hp = &X.H;
     const int nl = X.e.nloc();
@@ -169,8 +169,8 @@ EnvDotOps build_env_dotblocks(const RenormBlock& X,
     auto addf = [&](DotOp& O, auto&& B, const DenseMatrix& D, double c) {
         addf_impl(O, std::forward<decltype(B)>(B), D, c, with_factors, bx.secs, bx.M);
     };
-    // Borrow variant for the trivial single-term facs: B must be a STORED operator of X (or Y.IX/PX
-    // below) — NOT a bx.* local or a computed product. Falls back to the copying addf outside the
+    // Borrow variant for the trivial single-term facs: B must be a stored operator of X (or Y.IX/PX
+    // below) — not a bx.* local or a computed product. Falls back to the copying addf outside the
     // factor build so the grow/materialize (blk[16]) paths are untouched.
     auto addr = [&](DotOp& O, const BlockSparseOp& B, const DenseMatrix& D, double c) {
         if (borrow)
@@ -186,7 +186,7 @@ EnvDotOps build_env_dotblocks(const RenormBlock& X,
     const int M = bx.M;
     const std::vector<int>& Sorb = X.e.orbs;
     // Multi-rank H partial assembly: 2-index-sourced contributions keep their weight only on
-    // the pair's OWNER rank, replicated-sourced ones only on rank 0 — as ZERO-WEIGHT calls, so
+    // the pair's owner rank, replicated-sourced ones only on rank 0 — as zero-weight calls, so
     // the fac/block structure stays identical on every rank and the rank merges
     // (allreduce_grow_sh, the warm-up's dense-H Allreduce) can complete the values. Exactly 1.0
     // at one rank — the serial path is bit-identical (×1.0).
@@ -208,7 +208,7 @@ EnvDotOps build_env_dotblocks(const RenormBlock& X,
     Y.orbs = Sorb;
     Y.orbs.insert(Y.orbs.begin(), p);
     Y.qn = coupled_labels(couple(X.qn, /*sysSide=*/false));
-    // Heap-owned once (ADDRESS-STABLE across the Y/CompH moves — a direct member would relocate
+    // Heap-owned once (address-stable across the Y/CompH moves — a direct member would relocate
     // on return-by-value/move and dangle every borrow); borrow-fac targets.
     if (borrow) {
         Y.IX = std::make_shared<BlockSparseOp>(bx.IX);
@@ -264,7 +264,7 @@ EnvDotOps build_env_dotblocks(const RenormBlock& X,
                         const bool wantA = !dedup || lt(gi, gj, s, t);
                         const bool wantB = !dedup || le(gi, gj, s, t);
                         DotOp A, B;       // local, moved into the pre-created entry below
-                        if (!ip && !jp) { // env order: parity in the DOT → all pure borrows
+                        if (!ip && !jp) { // env order: parity in the dot → all pure borrows
                             if (wantA)
                                 addr(A, X.A.m.at({gi, gj, s, t}), oI, 1.0);
                             if (wantB)
@@ -299,16 +299,16 @@ EnvDotOps build_env_dotblocks(const RenormBlock& X,
     // --- block Hamiltonian (mirror grow_renorm_left rH). ---
     {
         const ExplicitBlock dp = build_explicit_block({p});
-        // The two H head facs ARE the matvec's whole H operator (the coupling is unfolded into
-        // terms there) and its terms have no completion merge — keep them FULL in the matvec
+        // The two H head facs are the matvec's whole H operator (the coupling is unfolded into
+        // terms there) and its terms have no completion merge — keep them full in the matvec
         // build; only the dense grow and the warm-up H (both completed across ranks) take the
         // partial weight.
         const double hw = with_factors ? 1.0 : shw0;
         addr(Y.H, rIX, block_hamiltonian(dp, ints), hw); // h_c2 (centre-site Hamiltonian)
         addr(Y.H, borrow ? X.H : bx.H(), oI, hw);        // H^Rb (single renormalized matrix)
         // c2<->Rb internal coupling (cre.S, S_p, A.comp_P, B.comp_Q) — env mirror of the sys relocation.
-        // In the MATVEC build (with_factors) it is NOT folded into Y.H; build_comp emits it as
-        // explicit terms reusing Rb's STORED cre/S/A/B as O^R (disk-streamable). The dense
+        // In the matvec build (with_factors) it is not folded into Y.H; build_comp emits it as
+        // explicit terms reusing Rb's stored cre/S/A/B as O^R (disk-streamable). The dense
         // materialize keeps folding it here.
         if (!with_factors || keep_h_fold) { // keep_h_fold: full folded H as facs (GPU grow)
             for (int gi : Sorb)
@@ -376,7 +376,7 @@ SysDotOps build_sys_dotblocks(const RenormBlock& X,
     const int M = bx.M;
     const std::vector<int>& Sorb = X.e.orbs;
     // Multi-rank H partial assembly: 2-index-sourced contributions keep their weight only on
-    // the pair's OWNER rank, replicated-sourced ones only on rank 0 — as ZERO-WEIGHT calls, so
+    // the pair's owner rank, replicated-sourced ones only on rank 0 — as zero-weight calls, so
     // the fac/block structure stays identical on every rank and the rank merges
     // (allreduce_grow_sh, the warm-up's dense-H Allreduce) can complete the values. Exactly 1.0
     // at one rank — the serial path is bit-identical (×1.0).
@@ -417,7 +417,7 @@ SysDotOps build_sys_dotblocks(const RenormBlock& X,
 
     // --- normal A=a†a†, B=a†a (i,j ∈ X ∪ {p}) ---
     // Pre-create the map entries (serial), then fill them in parallel: each (gi,gj,s,t) writes its
-    // OWN DotOp, and .at() does not modify the map, so concurrent .at()+write is data-race-free.
+    // own DotOp, and .at() does not modify the map, so concurrent .at()+write is data-race-free.
     // collapse(2) over the orbital pair gives ~no^2 work units; BLAS is pinned to one thread.
     if (with_pairs) {
         CProfScope _r("dot/normalAB");
@@ -453,7 +453,7 @@ SysDotOps build_sys_dotblocks(const RenormBlock& X,
                                 addr(B, X.B.m.at({gi, gj, s, t}), Idot, 1.0);
                         }
                         else if (!ip && jp) {
-                            // Matvec build: pure BORROW — op·PX becomes the fac's open (-1)^{N_L}
+                            // Matvec build: pure borrow — op·PX becomes the fac's open (-1)^{N_L}
                             // ket scale (oddL) with the oP column scale folded into the dot; the
                             // grow/materialize paths keep the explicit product (their consumers
                             // read block values directly and their sources are always full).
@@ -507,15 +507,15 @@ SysDotOps build_sys_dotblocks(const RenormBlock& X,
         addr(Y.H, borrow ? X.H : bx.H(), Idot, hw);      // H^Lb (single renormalized matrix)
         addr(Y.H, rIX, block_hamiltonian(dp, ints), hw); // h_c1 (centre-site Hamiltonian)
         // Lb<->c1 internal coupling (cre.S, S_p, A.comp_P, B.comp_Q). Relocation: in the
-        // MATVEC build (with_factors) it is NOT folded into Y.H — build_comp emits it as explicit
-        // terms that REUSE Lb's STORED cre/S/A/B as O^L (disk-streamable; no copy/transpose/parity-scale)
+        // matvec build (with_factors) it is not folded into Y.H — build_comp emits it as explicit
+        // terms that reuse Lb's stored cre/S/A/B as O^L (disk-streamable; no copy/transpose/parity-scale)
         // with the c1 comp dots + parity carried by the odd flag / dot. So the matvec Y.H is just the two
         // facs above (single-matrix H + site H). The dense materialize (with_factors==false) keeps
         // folding it here — it renormalizes Y.H into the next block / compares to the dense Hd().
         if (!with_factors || keep_h_fold) { // keep_h_fold: full folded H as facs (GPU grow)
             for (int gi : Sorb)
                 for (int s = 0; s < 2; ++s) {
-                    // Owner-gated BEFORE the product: bs_diag_mul materializes from the operand,
+                    // Owner-gated before the product: bs_diag_mul materializes from the operand,
                     // and a foreign entry holds no values (stub under distribution).
                     if (shws(gi, s) == 0.0) {
                         addf(Y.H, bx.cre(loc(X, gi), s), comp_S(dp, ints, gi, s), 0.0);

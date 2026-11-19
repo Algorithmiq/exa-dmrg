@@ -29,7 +29,7 @@ enum SpinLabel { ALPHA = 0, BETA = 1 };
 
 // Integral access in chemist notation. h(p,q,σ) = t_pq^σ; v(p,q,r,s,σ,τ) = (pq|rs)^στ, where σ is the
 // spin of the electron-1 pair (p,q) and τ of the electron-2 pair (r,s). Thin non-owning view over an
-// FCIDUMP. RESTRICTED (fd->uhf=false): the spin args are IGNORED (one block), so callers that pass no
+// FCIDUMP. Restricted (fd->uhf=false): the spin args are ignored (one block), so callers that pass no
 // spin get the restricted value bit-for-bit — the compatibility seam for the UHF extension. UHF: the
 // spins select the α/β one-electron and αα/ββ/αβ two-electron blocks (see FCIDUMP).
 struct Integrals {
@@ -39,7 +39,7 @@ struct Integrals {
 };
 
 // Elementary second-quantized operators of one block (a contiguous set of
-// orbitals), built EXPLICITLY in the block's full Fock space (dim 4^m). Creation
+// orbitals), built explicitly in the block's full Fock space (dim 4^m). Creation
 // operators are the transpose of the annihilation operators. Jordan-Wigner
 // convention matches build_full_hamiltonian: the first orbital of the block is the
 // most significant tensor factor, the parity string sits on orbitals to the left.
@@ -67,8 +67,8 @@ ExplicitBlock build_explicit_block(const std::vector<int>& orbs);
 // oracle the tests gate against.
 //
 // NL: particle number per state of L, used for the new site's Jordan-Wigner parity
-// P^L = diag((-1)^N). For a TRUNCATED/renormalized L the basis index is NOT an
-// occupation pattern, so the caller MUST pass the qn-derived N here; nullptr falls
+// P^L = diag((-1)^N). For a truncated/renormalized L the basis index is not an
+// occupation pattern, so the caller must pass the qn-derived N here; nullptr falls
 // back to decoding the index (valid only for an untruncated, occupation-indexed L).
 ExplicitBlock grow_block(const ExplicitBlock& L, int new_orb, const std::vector<int>* NL = nullptr);
 
@@ -82,11 +82,11 @@ DenseMatrix block_hamiltonian(const ExplicitBlock& blk, const Integrals& ints);
 // Jordan-Wigner parity sign when combining a left- and a right-block operator.
 std::vector<int> block_particle_numbers(const ExplicitBlock& blk);
 
-// Complementary operators on block X for EXTERNAL orbital indices i,j (global,
+// Complementary operators on block X for external orbital indices i,j (global,
 // living in the other block), built explicitly (dense), per KY09 Table I / Block2
 // Eq. B7, spin-resolved:
 //   S_iσ^X = ½ Σ_{j∈X} h_ij a_jσ + Σ_{jkl∈X,τ} (ij|kl) a†_kτ a_lτ a_jσ
-//   P_ij^{X,στ} = ½ Σ_{kl∈X} (ik|jl) a_lτ a_kσ   (FLAT ½, not KY09's (1−½δ_στ): the full operator
+//   P_ij^{X,στ} = ½ Σ_{kl∈X} (ik|jl) a_lτ a_kσ   (flat ½, not KY09's (1−½δ_στ): the full operator
 //                is recovered by the unrestricted Σ_{ij,στ} assembly, which sums both (i,j,σ,τ)
 //                and (j,i,τ,σ) → ½+½=1 for σ=τ and σ≠τ alike)
 //   Q_ij^{X,στ} = δ_στ Σ_{kl∈X,λ} (ij|kl) a†_kλ a_lλ − Σ_{kl∈X} (il|kj) a†_kτ a_lσ
@@ -95,7 +95,7 @@ DenseMatrix comp_S(const ExplicitBlock& X, const Integrals& ints, int i, int sig
 DenseMatrix comp_P(const ExplicitBlock& X, const Integrals& ints, int i, int j, int s, int t);
 DenseMatrix comp_Q(const ExplicitBlock& X, const Integrals& ints, int i, int j, int s, int t);
 
-// Operator family and its symmetry (the STRUCTURAL block-sparsity pattern; no magnitude
+// Operator family and its symmetry (the structural block-sparsity pattern; no magnitude
 // tolerance). a† adds (ΔN,Δ2Sz) = (+1, σ), with σ(↑)=+1, σ(↓)=−1.
 //   A=a†a† : (+2, σs+σt)   B=a†a : (0, σs−σt)   P=aa : (−2, −σs−σt)   S : (−1, −σs)
 //   Q = Σ_λ a†_λ a_λ − a†_t a_s : {(0,0), (0, σt−σs)}  (two shifts unless s=t)   H : (0,0)
@@ -160,7 +160,7 @@ inline void op_key_spins(const std::array<int, 2>& k, int& s, int& t) {
     t = 0;
 }
 
-// Block-sparse store for a family of operators that all share ONE renormalized
+// Block-sparse store for a family of operators that all share one renormalized
 // basis on both indices (bra == ket): the block's (N,2Sz)-sectored M-dim basis.
 // Each operator is held as a BlockSparseOp keyed by symmetry (its QN selection rule;
 // no magnitude tolerance) over the basis's contiguous sector ranges (the persistent
@@ -184,7 +184,7 @@ struct OpStore {
         op_key_spins(k, s, t);
         m[k] = to_blocksparse(dense, secs, secs, op_sym(kind, s, t));
     }
-    // Store a pre-built block-sparse operator directly (NO dense intermediate). The op's
+    // Store a pre-built block-sparse operator directly (no dense intermediate). The op's
     // bra/ket must already index `secs` (the renormalized-basis sector ranges). Used by the
     // block-sparse renormalization (grow_renorm_bs) where Cᵀ O C is formed via bs_matmul.
     void set(const Key& k, BlockSparseOp op) { m[k] = std::move(op); }
@@ -222,14 +222,14 @@ inline std::vector<std::array<int, 2>> pair_channels() {
 // A renormalized DMRG block: the operators carried by a block of orbitals in its
 // (possibly truncated, M-dimensional) renormalized many-body basis. Normal
 // operators a,A,B are kept for in-block orbitals; complementary operators S,P,Q for
-// EXTERNAL orbitals (those on the other side). Keyed by global orbital indices.
-// All operators are stored block-sparse. INVARIANT: des = cre^T exactly (every producer
+// external orbitals (those on the other side). Keyed by global orbital indices.
+// All operators are stored block-sparse. Invariant: des = cre^T exactly (every producer
 // constructs it that way), which lets the serializer regenerate des on load.
 struct RenormBlock {
     BlockId id;                             // this instance: issued by its producer, kept by moves, copies and
                                             // the pager
-    ExplicitBlock e;                        // orbs, dim; e.des/e.cre are the DENSE explicit ops, populated only
-                                            // during the explicit construction (init m=1) — NOT for renormalized
+    ExplicitBlock e;                        // orbs, dim; e.des/e.cre are the dense explicit ops, populated only
+                                            // during the explicit construction (init m=1) — not for renormalized
                                             // blocks, which carry the block-sparse cre/des/H below.
     std::vector<SZ> qn;                     // SZ quantum number of each basis state (length dim)
     std::vector<SecRange> secs;             // sector ranges of the renormalized basis
@@ -239,9 +239,9 @@ struct RenormBlock {
     // renormalized block is ~M²/S, not dense M²). cre[i][s] = a†, des[i][s] = a, over `secs`.
     std::vector<std::array<BlockSparseOp, 2>> cre, des;
     BlockSparseOp H; // block H, block-sparse (Δq = 0)
-    // A/B host-offload marker: the A/B stores hold compact STUBS (diag column + true dims,
+    // A/B host-offload marker: the A/B stores hold compact stubs (diag column + true dims,
     // bs_to_stub) — the real data lives in the pager's per-op AB file and/or the device stash.
-    // Consumers that read A/B VALUES from the host must hydrate first (driver hydrate rule /
+    // Consumers that read A/B values from the host must hydrate first (driver hydrate rule /
     // Session::load_*); structural readers (term lists, forming layouts, fetch dims) work
     // on stubs unchanged.
     bool ab_stub = false;
@@ -252,13 +252,13 @@ struct RenormBlock {
     int dim() const { return e.dim; }
 
     // Dense-on-read reconstructions for the remaining dense consumers (the dense reference
-    // matvec in the tests, truncate_block) — the STORAGE stays block-sparse.
+    // matvec in the tests, truncate_block) — the storage stays block-sparse.
     DenseMatrix Hd() const { return H.to_dense(secs, e.dim, secs, e.dim); }
     DenseMatrix cred(int i, int s) const { return cre[i][s].to_dense(secs, e.dim, secs, e.dim); }
     DenseMatrix desd(int i, int s) const { return des[i][s].to_dense(secs, e.dim, secs, e.dim); }
 
     // Set the (N,2Sz) sector ranges of the renormalized basis on all op stores from
-    // qn. Call AFTER e.dim and qn are final, BEFORE storing any operator via set().
+    // qn. Call after e.dim and qn are final, before storing any operator via set().
     void setbasis() {
         secs = sector_ranges(qn);
         A.setbasis(secs, e.dim, OpKind::A);
@@ -282,8 +282,8 @@ BlockShape block_shape(const RenormBlock& X, char side);
 
 // Base-only (triangle) access to a stored two-index family (KY09 §III.A): the store keeps
 // only the canonical half (μ = 2·orb+spin; antisymmetric A/P: μ_i < μ_j; hermitian-paired B/Q:
-// μ_i ≤ μ_j) and the partner is regenerated AT THE READ SITE via
-//   A_ji^{ts} = −A_ij^{st} (pure sign, SAME matrix — no transpose),
+// μ_i ≤ μ_j) and the partner is regenerated at the read site via
+//   A_ji^{ts} = −A_ij^{st} (pure sign, same matrix — no transpose),
 //   B_ji^{ts} = (B_ij^{st})^T (transpose flag).
 // Returns {op, sign, tr}; op == nullptr ⇒ the key is structurally zero / absent (skip the
 // contribution). `tr` composes with a caller's own transpose as XOR; `sign` multiplies the
@@ -342,7 +342,7 @@ RenormBlock init_vacuum_block(const std::vector<int>& externals);
 // C is (4*X.dim x M): the kept basis (e.g. density-matrix eigenvectors); pass an
 // empty matrix (rows==0) for the lossless case (keep all 4*X.dim states).
 // `externals` are the orbitals to keep complementary operators for (not in X∪{p}).
-// The (X ⊗ p) superblock operators are built in dot-transfer-block form (dim-sized, NO
+// The (X ⊗ p) superblock operators are built in dot-transfer-block form (dim-sized, no
 // 4·dim materialization) and renormalized by the factored truncation
 //     O_Y = Σ_{a,b} C_aᵀ O_{ab} C_b ,   C_a[x,m] = C[x*4 + a, m]
 // which equals Cᵀ·(4·dim operator)·C bit-for-bit but never forms it.
@@ -352,7 +352,7 @@ RenormBlock grow_renorm(const RenormBlock& X,
                         const std::vector<int>& externals,
                         const DenseMatrix& C);
 
-// Grow a block to the LEFT by orbital p (must be smaller than all of X.e.orbs):
+// Grow a block to the left by orbital p (must be smaller than all of X.e.orbs):
 // X' = {p} ⊗ X, with p the most-significant (leftmost) tensor factor. The mirror of
 // grow_renorm — the environment block of a backward two-site sweep. Same C / externals
 // conventions; env dot slices are C_c[r,m] = C[c*dim + r, m] (dot most significant).
@@ -386,27 +386,27 @@ RenormBlock grow_renorm_left_bs(const RenormBlock& X,
 class GpuBondCtx; // per-bond device-resident operator context (store/residency.hpp)
 struct Config;
 
-// GPU renormalization: same result as grow_renorm_bs / grow_renorm_left_bs, but ALL operator
+// GPU renormalization: same result as grow_renorm_bs / grow_renorm_left_bs, but all operator
 // families (cre/A/B + S + H) are formed directly from X's stored compop and projected in one
 // chunked device-resident pass (form_project_all_sys/env_gpu) — no host dot-block build.
 // Bit-faithful to the CPU grow up to GPU dgemm roundoff. Requires a CUDA device.
 //
-// Device-resident operator chaining (no operator round-trip): out_ctx (if given) KEEPS this
-// block's just-projected A,B device-resident — the sweep passes it as the NEXT grow's in_ctx,
-// whose projection then REFERENCES the predecessor's resident A,B instead of re-uploading them.
+// Device-resident operator chaining (no operator round-trip): out_ctx (if given) keeps this
+// block's just-projected A,B device-resident — the sweep passes it as the next grow's in_ctx,
+// whose projection then references the predecessor's resident A,B instead of re-uploading them.
 // The same resident A,B feed this block's own P,Q forming. Bit-identical either way.
 //
 // on_sources_done (if given) fires right after the projection pass — the moment X's host data
 // has been fully consumed — so the caller can free X's host families mid-grow instead of
 // holding the old block next to the fully-built new one (X+Y coexistence is the dominant
-// host-RAM peak of the grow). NOT fired on the lossless (C.empty) CPU path.
+// host-RAM peak of the grow). Not fired on the lossless (C.empty) CPU path.
 //
-// form_pq=false: do NOT form/store the complementary P,Q into Y — the sweep driver re-forms
+// form_pq=false: do not form/store the complementary P,Q into Y — the sweep driver re-forms
 // the comp side's block-level P,Q on demand at the consuming bond (form_comp_P/Q_gpu from the
 // then-resident A,B: pure device GEMM), so P,Q never hit the host block, the serializer, or
 // the OOC scratch. Default true keeps the standalone/test behaviour.
 // ab_spill (optional, the A/B host-offload): when non-null, the freshly grown A/B operators are
-// MOVED into it (key {fam, gi, gj, s, t}; fam 1 = A, 2 = B) and the block keeps compact STUBS
+// moved into it (key {fam, gi, gj, s, t}; fam 1 = A, 2 = B) and the block keeps compact stubs
 // (bs_to_stub) — the caller streams the spill to disk (AbWriter) while the device stash keeps
 // the working copy. The stubs keep the operators' ids, under which the stash registers them, so the
 // resident chain keeps working; Y.ab_stub is set.
@@ -416,14 +416,14 @@ struct Config;
 // whole.
 // Distributed-store window management (multi-rank GPU engine): the truncating grow keeps full
 // cre/des/S values only on their owner (compop_s_term_owner) — compop_hydrate_cd transiently restores
-// the foreign cre/des VALUES for a consumer that needs them (the grow's new-site cross terms, the
+// the foreign cre/des values for a consumer that needs them (the grow's new-site cross terms, the
 // measurement/RDM passes; owner broadcast, des rebuilt as the transpose), compop_localize_stores
 // closes the window (foreign values back to stubs / audit NaN). Both are collective when the
 // distribution or the poison audit is active, and no-ops otherwise.
 
 void compop_hydrate_cd(RenormBlock& X, bool force_host = false);
 void compop_localize_stores(RenormBlock& X);
-// Device-side variant (cd_device mode): both solve blocks into ONE per-bond device region; the
+// Device-side variant (cd_device mode): both solve blocks into one per-bond device region; the
 // host stores stay stubs permanently — the cre/des share leaves the host peak entirely. The mode of
 // a run with configuration cfg on `ranks` ranks, and that of the active configuration.
 bool cd_device_mode(const Config& cfg, int ranks);
@@ -446,12 +446,12 @@ bool compop_cd_prepare(const RenormBlock* L,
 void compop_cd_stream_full(GpuBondCtx& cd);
 void compop_cd_stream_end(); // drops the kept layout and the served mark
 // Complete a hydration that compop_hydrate_cd_device issued asynchronously. Must run before the
-// region's VALUES are read (the comp-S forming, the matvec plan); a no-op when nothing is pending.
+// region's values are read (the comp-S forming, the matvec plan); a no-op when nothing is pending.
 void compop_hydrate_cd_wait();
-// A host copy of ONE device-resident cre/des operator whose store entry is a structure-only stub:
+// A host copy of one device-resident cre/des operator whose store entry is a structure-only stub:
 // the values sit in the open device window (compop_hydrate_cd_device). O(M²) per call — how a
 // host-side consumer reads single operators without hydrating the K·M² union on the host.
-// SINGLE-THREADED BY CONTRACT: the download bounces through one shared pinned staging buffer.
+// Single-threaded by contract: the download bounces through one shared pinned staging buffer.
 // A caller that needs many operators materializes them in a serial pass before its threads start.
 BlockSparseOp compop_cd_fetch_host(const BlockSparseOp& stub);
 // The same for a stubbed pair in the A/B device window, and for an operator held by a device

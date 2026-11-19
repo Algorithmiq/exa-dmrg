@@ -56,10 +56,10 @@ PlanBudget plan_budget(const OperandCensus& c,
     std::size_t ext = m.external;
     const std::size_t cols = static_cast<std::size_t>(r.cols < 1 ? 1 : r.cols);
     const std::size_t psi_sig = (static_cast<std::size_t>(total_psi) + static_cast<std::size_t>(total_sig)) * cols;
-    // Davidson reserve: the device Davidson holds V/W (2 × maxdim × n) NEXT to d_op + U/V.
+    // Davidson reserve: the device Davidson holds V/W (2 × maxdim × n) next to d_op + U/V.
     // Without it the adaptive budget hands all remaining VRAM to U/V and the device Davidson
     // falls back to the host at exactly the most expensive bonds.
-    // Reserved for a WORKING subspace, not the full cap: the full cap at plan time puts a
+    // Reserved for a working subspace, not the full cap: the full cap at plan time puts a
     // 2·maxdim·psi hole into the residency arithmetic and flips the formed set to rolling at
     // exactly the expensive bonds. The runtime Davidson clamps its subspace to the real free VRAM
     // (and releases the cre/des region first when even the minimum does not fit), so the plan only
@@ -112,7 +112,7 @@ PlanBudget plan_budget(const OperandCensus& c,
         const bool fit_res = form_res;
         // The solve window's cre/des region is releasable (the executor copies its few region
         // operands into d_op and the grow re-hydrates its side): when residency fails by no more
-        // than the region's size, arm the release and plan RESIDENT — rolling mode re-forms the
+        // than the region's size, arm the release and plan resident — rolling mode re-forms the
         // whole comp set every Davidson iteration, which costs far more than one extra
         // half-hydration per bond.
         if (!form_res && cd_rb && !cd_policy_release && r.may_arm_cd) {
@@ -132,7 +132,7 @@ PlanBudget plan_budget(const OperandCensus& c,
             form_res = compop_cfg().form_resident != 0;
         if (r.tight)
             form_res = false;
-        // Reported AFTER every step that can change it — the fit, the cre/des arming and the
+        // Reported after every step that can change it — the fit, the cre/des arming and the
         // config override — so the line names the residency the bond actually runs with.
         PlanBudget::Report& rp = b.report;
         rp.form_line = true;
@@ -156,12 +156,12 @@ PlanBudget plan_budget(const OperandCensus& c,
     }
     else {
         // (3) adaptive default. Reserve what the executor will put on the device — the uploaded
-        // stored blocks + (resident formed set | rolling window) — so U/V fills the REST of
+        // stored blocks + (resident formed set | rolling window) — so U/V fills the rest of
         // the card without crowding d_op.
         const std::size_t op_doubles = up_doubles + (form_res ? c.formed_doubles : static_cast<std::size_t>(fb));
-        // Reserve the LARGER of this bond's d_op and the grow-only d_op pool slot (the running
+        // Reserve the larger of this bond's d_op and the grow-only d_op pool slot (the running
         // max over bonds/sweeps): the retained pool slot holds the biggest d_op seen so far, so
-        // the U/V budget must leave room for THAT, not just this bond — else a small-d_op bond
+        // the U/V budget must leave room for that, not just this bond — else a small-d_op bond
         // hands out big U/V that, together with the retained slot, overruns VRAM.
         const std::size_t op_reserve = std::max(op_doubles, m.dop_slot);
         // Plus the resident buffers outside the pool (the ledger): they hold their VRAM through
@@ -169,7 +169,7 @@ PlanBudget plan_budget(const OperandCensus& c,
         const std::size_t reserve = op_reserve + dav_reserve + psi_sig + ext / sizeof(double);
         const std::size_t adaptive = adaptive_uv_budget_doubles(reserve, m.clean_free);
         if (adaptive > 16UL << 20)
-            budget = static_cast<long>(adaptive); // only ever RAISE above the floor
+            budget = static_cast<long>(adaptive); // only ever raise above the floor
     }
     // Tight plan (an executor that did not fit): size U/V from the VRAM actually free now, after
     // the failed attempt's buffers were released, instead of from the clean-free bookkeeping.
@@ -183,7 +183,7 @@ PlanBudget plan_budget(const OperandCensus& c,
         b.report.tight_budget = budget;
         b.report.free_b = freeB;
     }
-    // INT-SAFETY CLAMP (applies to all three budget sources): the executor's reduction descriptors
+    // Int-safety clamp (applies to all three budget sources): the executor's reduction descriptors
     // hold 32-bit U/V offsets, so one chunk's buffer must stay below 2^31 doubles — cap at 1<<30
     // doubles (8.6 GB/buffer), more than any bond needs.
     constexpr long kMaxChunkDoubles = 1L << 30;

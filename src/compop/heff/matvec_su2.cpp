@@ -273,7 +273,7 @@ double chain_weight_su2(const SymmetryRules& rules,
     const double d2 = dot(t.D2, o2.dot, e2.dot);
     if (d1 == 0.0 || d2 == 0.0)
         return 0.0;
-    // Recoupling scalars of the UNTRANSPOSED chain: a side whose data is transposed (hc, or an
+    // Recoupling scalars of the untransposed chain: a side whose data is transposed (hc, or an
     // hc_pair factor) takes the swapped labels; f2 and the JW ket follow the cross hc.
     const SZ &lbq = h.Lsecs[static_cast<std::size_t>(lb)].q, &lkq = h.Lsecs[static_cast<std::size_t>(lk)].q,
              &rbq = h.Rsecs[static_cast<std::size_t>(rb)].q, &rkq = h.Rsecs[static_cast<std::size_t>(rk)].q;

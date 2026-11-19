@@ -113,7 +113,7 @@ SU2Basis explicit_su2_basis(int m) {
     if (col != dim)
         throw std::runtime_error("explicit_su2_basis: the coupled basis is not complete");
 
-    // Sectors over the MULTIPLET index: the multiplets of one (N, 2S) label, in coupling order.
+    // Sectors over the multiplet index: the multiplets of one (N, 2S) label, in coupling order.
     out.sec_of_mult.assign(out.mults.size(), -1);
     out.pos_of_mult.assign(out.mults.size(), -1);
     std::vector<SZ> labels;
@@ -180,7 +180,7 @@ ReducedOp su2_reduce(const SU2Basis& b, const std::map<int, DenseMatrix>& comps,
             if (count == 0)
                 continue;
             const double red = sum / count;
-            // The ratio must be the SAME for every (M, q, M') — that is the tensor property.
+            // The ratio must be the same for every (M, q, M') — that is the tensor property.
             for (const auto& [two_q, o] : oc)
                 for (const int cb : b.cols_of_mult[static_cast<std::size_t>(mb)])
                     for (const int ck : b.cols_of_mult[static_cast<std::size_t>(mk)]) {

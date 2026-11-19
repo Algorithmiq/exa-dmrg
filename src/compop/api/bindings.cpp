@@ -476,7 +476,7 @@ FCIDUMP fd_from_arrays_uhf(const Arr2& h1e_a,
 // same one its COMPOP_<KEY> environment variable sets; docs/api.md has the table), and a key that
 // names none fails loud instead of running untuned. Bool fields take a Python bool; tristate
 // fields (-1 = adaptive) and the other integer fields take ints. Applied after the explicit kwargs,
-// so a tuning entry wins over both the environment and the kwargs. Runs WITH the GIL.
+// so a tuning entry wins over both the environment and the kwargs. Runs with the GIL.
 void apply_tuning(Config& c, const nb::dict& tuning) {
     for (const auto& kv : tuning) {
         const std::string key = nb::cast<std::string>(kv.first);
@@ -505,7 +505,7 @@ void apply_tuning(Config& c, const nb::dict& tuning) {
 
 // Extract the MPI communicator from the `comm` kwarg: any object with a py2f() method (an
 // mpi4py communicator) or a plain integer Fortran handle. None/-1 → MPI_COMM_WORLD. Must run
-// WITH the GIL held (it calls back into Python) — hence the manual gil_scoped_release in the
+// with the GIL held (it calls back into Python) — hence the manual gil_scoped_release in the
 // entry lambdas instead of a call_guard.
 long comm_handle(const std::optional<nb::object>& comm) {
     if (!comm || comm->is_none())
@@ -558,10 +558,10 @@ NB_MODULE(_compop, m) {
         },
         "The engine configuration fields: tuning key, environment variable, type and default.");
     // ---- The session driver: compute → measure on demand → cleanup (compop/session.hpp) -------
-    // The constructor fixes the SYSTEM (integrals, target sector) and the COMPUTATIONAL
+    // The constructor fixes the system (integrals, target sector) and the computational
     // parameters; compute() takes the per-run knobs (bond dimension, sweeps, warm-up seed) and
-    // RETAINS the converged MPS — on disk with ooc=True (the pager scratch), in RAM otherwise —
-    // so observables run on demand afterwards. The session holds at most ONE MPS (a new
+    // retains the converged MPS — on disk with ooc=True (the pager scratch), in RAM otherwise —
+    // so observables run on demand afterwards. The session holds at most one MPS (a new
     // compute() drops the previous one); cleanup() (or garbage collection) deletes it. At np>1
     // the constructor and every method are collective across the run's communicator: the
     // constructor (and restart()) make rank 0's integrals every rank's.

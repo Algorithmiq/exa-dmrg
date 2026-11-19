@@ -252,7 +252,7 @@ add_test(NAME compop_rdm COMMAND test_compop_rdm
          ${CMAKE_CURRENT_SOURCE_DIR}/data/h2_sto3g.fcidump
          ${CMAKE_CURRENT_SOURCE_DIR}/data/li_def2svp_cas53.fcidump
          ${CMAKE_CURRENT_SOURCE_DIR}/data/beh2_631g_cas44.fcidump)
-# The same RDMs on the DEVICE path (grouped sandwich on the GPU, gpu + out-of-core + A/B offload),
+# The same RDMs on the device path (grouped sandwich on the GPU, gpu + out-of-core + A/B offload),
 # every element cross-checked against the per-element reference, once with the automatic batch
 # budget and once with a 1 MB budget so the batch boundaries are exercised. Skips without CUDA.
 add_executable(test_compop_rdm_gpu test_compop_rdm_gpu.cpp)
@@ -275,7 +275,7 @@ target_link_libraries(test_compop_project PRIVATE compop)
 add_test(NAME compop_project COMMAND test_compop_project
          ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump
          ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump)
-# MPS restart (session restart): the blocks are REBUILT against a new Hamiltonian while the
+# MPS restart (session restart): the blocks are rebuilt against a new Hamiltonian while the
 # retained isometries are reused as the warm-up seed — the CASSCF macroiteration path, and the
 # trial-MPS primitive an external import lands on. Oracle: the exact energy is invariant under an
 # orthogonal orbital rotation, so on lossless H4 cold(rotated) == trial(rotated) == FCI. Truncated
@@ -285,7 +285,7 @@ add_test(NAME compop_project COMMAND test_compop_project
 # how fast a run converges, not where. Both retention paths + the guard rails.
 add_executable(test_compop_restart test_compop_restart.cpp)
 target_link_libraries(test_compop_restart PRIVATE compop)
-# M=96 / 12 sweeps for the truncated N2 half: BELOW that the two-site sweep traps in a non-global
+# M=96 / 12 sweeps for the truncated N2 half: below that the two-site sweep traps in a non-global
 # fixed point and cold vs trial measures the trapping, not the restart — 1.7e-02 apart at M=24,
 # 1.3e-04 at M=48, 2e-11 at M=96. The binary asserts convergence rather than assuming it, so a
 # failure here reports "did not converge" instead of a misleading energy gap.
@@ -307,11 +307,11 @@ set_tests_properties(compop_reorder PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1;MK
 # becomes the warm-up's isometries — the landing site for the CI/CISD starting guess that
 # gpu_dmrg.state.ci produces. Oracle: restart(). Both routes trial start the driver with the
 # same isometries, one passing the BlockC through and one round-tripping it via dense + QNs, and
-# compop_blockc already proves that round trip bit-identical — so the gate is EQUALITY, no
+# compop_blockc already proves that round trip bit-identical — so the gate is equality, no
 # tolerance. A tolerance would hide precisely the failures that matter here (a permuted sector
 # list, a mislabelled kept state) since they move the energy by less than any convergence
 # threshold while corrupting the basis. Also gates the validation, including the negative control
-# for SECTOR PURITY: an orthogonal mixing of two kept states from different sectors leaves the
+# for sector purity: an orthogonal mixing of two kept states from different sectors leaves the
 # isometries normalized, orthonormal, sector-ordered, correctly labelled and even dominant-row
 # identical — so blockc_from_dense's QN inference cannot see it — and the test asserts both that
 # it is rejected and that disarming the check changes the energy.
@@ -328,7 +328,7 @@ add_test(NAME compop_sweep_gpu COMMAND test_compop_sweep
          ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635)
 set_tests_properties(compop_sweep_gpu PROPERTIES
                      ENVIRONMENT "COMPOP_GPU=1;OMP_NUM_THREADS=1;MKL_NUM_THREADS=1")
-# Same GPU sweep with ROLLING forming FORCED (COMPOP_FORM_RESIDENT=0) — small systems always
+# Same GPU sweep with rolling forming forced (COMPOP_FORM_RESIDENT=0) — small systems always
 # fit resident, so without this the rolling-mode plan machinery (the per-chunk cform build + its
 # parallel scatter) is never exercised locally. Bit-identical energy to resident mode (rolling only
 # changes the forming schedule/VRAM, not the math). OMP threads left free so the parallel cform
@@ -569,14 +569,14 @@ endif()
 # pyscf_contract — the duck-typed fcisolver contract, mechanically. PySCF has no ABC for a
 # solver: every requirement is a getattr probe, a keyword-binding assumption, or an attribute
 # PySCF writes onto the object, and none of them fail loudly when broken — the run just takes
-# a different code path. Proves required members present; getattr-probed ones ABSENT (a stub
+# a different code path. Proves required members present; getattr-probed ones absent (a stub
 # there routes CASSCF into the dense CI algebra an MPS cannot do); every upstream call shape
 # still binds; check_sanity silent after PySCF writes orbsym/mol; the guards (nroots > 1, RDMs
-# with no retained MPS) raise BEFORE the engine is reached; both integral conventions
+# with no retained MPS) raise before the engine is reached; both integral conventions
 # normalized the right way round — CASCI hands a 4-fold-packed ERI, UCASCI hands already-dense
 # blocks, and restoring the latter changes the Hamiltonian silently. Plus the assumptions about
-# pyscf ITSELF that the design rests on, so an upstream change fails here with a reason.
-# Needs NEITHER a CUDA device NOR a built _compop (the extension is imported lazily, after
+# pyscf itself that the design rests on, so an upstream change fails here with a reason.
+# Needs neither a CUDA device nor a built _compop (the extension is imported lazily, after
 # every guard checked here), hence no target dependency and no PYTHONPATH: it is fast, and it
 # cannot be masked by a build failure.
 add_test(
@@ -593,15 +593,15 @@ set_tests_properties(pyscf_contract PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=4")
 # not left-canonical (a left-canonical one has the right shapes everywhere and would start the
 # env warm-up against a non-orthonormal basis — wrong energy, no crash); the env row index really
 # is c*blockDim + r, checked element by element rather than by shape, since swapping the two
-# indices leaves an isometry of the same size; bonds are sector-CONTIGUOUS and in kSiteQN order,
+# indices leaves an isometry of the same size; bonds are sector-contiguous and in kSiteQN order,
 # which is what makes the last bond chain onto init_renorm_block's 4-state basis; and a CI vector
 # that does not reach all 4 gets the missing states back as zero rows, each at its own index in
 # that basis, rather than being renormalized against a smaller block. Also gates that truncation keeps the isometry and that output is deterministic.
-# And an ENERGY: a real CISD wavefunction is encoded, decoded through mps_to_fcivec and contracted
+# And an energy: a real CISD wavefunction is encoded, decoded through mps_to_fcivec and contracted
 # with pyscf's own Hamiltonian, untruncated (an equality, 1.8e-15) and truncated (degrading in
-# step with the discarded weight). That is not redundant with the checks above — it is the ONLY
+# step with the discarded weight). That is not redundant with the checks above — it is the only
 # one that sees the Eq. 13 sign convention. Dropping that phase leaves the discarded weight, the
-# amplitude reconstruction and the right-canonicality BIT-FOR-BIT identical while moving the
+# amplitude reconstruction and the right-canonicality bit-for-bit identical while moving the
 # energy by 1.18e-02 Ha, which test_the_energy_gate_detects_a_sign_error asserts as a negative
 # control so that weakening the energy check fails the suite. The pyscf cases skip without pyscf.
 # No PYTHONPATH is passed, deliberately: tests/python/conftest.py puts <root>/python on sys.path,
@@ -680,10 +680,10 @@ set_tests_properties(mps_dets_block2 PROPERTIES
 # against pyscf's own make_rdm1s, and the N2 CAS(4,4) energy against dmrgscf's published
 # reference (an independent number, not a self-comparison). Engine-driving cases self-skip
 # without a CUDA device (GPU-only engine), so this stays green on a CPU-only box. The four
-# make_rdm1s ATOM cases gate that the RDMs belong to the retained state: a cold start that
+# make_rdm1s atom cases gate that the RDMs belong to the retained state: a cold start that
 # converges onto an excited state reports the right energy with the wrong RDMs.
 # repro_compop_rdm_atoms.py is the wider standalone diagnostic.
-# test_ci_trial.py is the JOIN between ci_to_mps and compop_trial — those two gate the conversion
+# test_ci_trial.py is the join between ci_to_mps and compop_trial — those two gate the conversion
 # and the engine separately, and neither answers whether what pyscf produced gives the right
 # energy on the first sweep. It needs pyscf and a device, so it is generated here, not beside
 # ci_to_mps.
@@ -741,7 +741,7 @@ endforeach()
 
 # --- MPI gates: the same sweep/OOC binaries distributed over 2 ranks. The µ-terms are
 # rank-sliced with a σ-Allreduce per Davidson iteration, so the energies must still hit their
-# references on EVERY rank (the launcher propagates any rank's failure). CPU-deterministic
+# references on every rank (the launcher propagates any rank's failure). CPU-deterministic
 # settings; the GPU variant falls back to the CPU executor on machines without a device. The
 # root-as-user overrides are inert outside root containers.
 #
@@ -778,7 +778,7 @@ add_test(NAME compop_sweep_gpu_mpi2
                  $<TARGET_FILE:test_compop_sweep>
                  ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635)
 set_tests_properties(compop_sweep_gpu_mpi2 PROPERTIES ENVIRONMENT "COMPOP_GPU=1;${COMPOP_MPI_ENV}")
-# Same, but forcing the comp-S DEVICE-REGION reduce (build_comp_S_facs_*_gpu_reduced +
+# Same, but forcing the comp-S device-region reduce (build_comp_S_facs_*_gpu_reduced +
 # gpu_allreduce_region) on top of a non-CUDA-aware MPI (host-staged) — exercises the device-region
 # forming/layout/reduce path in CI. In production the path is gated on compop_mpi_gpu_aware().
 add_test(NAME compop_sweep_gpu_devred_mpi2
@@ -788,9 +788,9 @@ add_test(NAME compop_sweep_gpu_devred_mpi2
 set_tests_properties(compop_sweep_gpu_devred_mpi2 PROPERTIES
     ENVIRONMENT "COMPOP_GPU=1;COMPOP_S_DEVICE_REDUCE=1;${COMPOP_MPI_ENV}")
 # Same, with a forming budget so small that the on-demand P/Q output regions and the comp-S region
-# must be SLABBED, and — the point of this budget — the P/Q partition MIXES whole sector pairs with
+# must be slabbed, and — the point of this budget — the P/Q partition mixes whole sector pairs with
 # output ranges of a pair too large to fit. A mismatch between a slab's output range and what its
-# entries expect corrupts the complementary operators, which shows up as an energy BELOW FCI (the
+# entries expect corrupts the complementary operators, which shows up as an energy below FCI (the
 # lossless assertion above catches it).
 # The other budgets in the suite exercise only all-whole or all-range partitions.
 add_test(NAME compop_sweep_gpu_slabmix_mpi2
@@ -872,16 +872,16 @@ set_tests_properties(parentless_grow_2rank PROPERTIES
 
 # pyscf_dmrgci_mpi2 — the PySCF interface at 2 ranks. Everything above it is C++; nothing in
 # the suite drove gpu_dmrg_scf.py above one rank, which is where its distinctive failure lives:
-# under the documented launch (srun -n <ranks> ... python driver.py) EVERY rank runs the whole
+# under the documented launch (srun -n <ranks> ... python driver.py) every rank runs the whole
 # script and calls mc.get_h1eff() for itself, and that call is not byte-reproducible under
 # threaded BLAS. Ranks would then build µ-terms from different
 # Hamiltonians while rank 0's Ψ/energy broadcast papers over the difference — a plausible wrong
 # number, not a crash.
 #
-# What it proves, and why each needs the process layout: (a) the integrals ARE broadcast, tested
+# What it proves, and why each needs the process layout: (a) the integrals are broadcast, tested
 # adversarially — the non-root ranks are handed integrals corrupted by ~1e-3 Ha and must still
 # return rank 0's energy, which fails without _sync_integrals; (b) one GPU per rank and the GPU
-# actually taken, since use_gpu is an allreduce-min and ONE device-less rank demotes the WHOLE
+# actually taken, since use_gpu is an allreduce-min and one device-less rank demotes the whole
 # job to the CPU executor silently; (c) energy and RDMs bit-identical on every rank; (d) OOC +
 # scratch_dir at 2 ranks; (e) CASSCF completing without deadlock, the micro-iteration path being
 # the one most likely to have a rank take a different branch. Not pytest and not named test_*:
@@ -919,7 +919,7 @@ set_tests_properties(pyscf_dmrgci_mpi2_large PROPERTIES
 # checks that the wrapper enforcing it is installed. GPU_DMRG_TEST_MACRO caps the macroiterations
 # for a manual reproducer.
 
-# twogpu_2rank — ONE GPU PER RANK, on a run large enough for that claim to have content.
+# twogpu_2rank — one GPU per rank, on a run large enough for that claim to have content.
 # pyscf_dmrgci_mpi2 above gates correctness on a CAS(4,4) chosen to be fast, where the device
 # pool peaks around 0.1 MiB; it can honestly say "the GPU executor was reached" and no more.
 # This runs CAS(10,10) at M=400, where each rank allocates hundreds of MiB, and asserts the
@@ -935,7 +935,7 @@ add_test(NAME twogpu_2rank
 set_tests_properties(twogpu_2rank PROPERTIES
     ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:_compop>${TEST_PYTHONPATH_TAIL};OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1")
 
-# nccl_masked_2rank — the OTHER way to bind one card per rank must reach the same transport.
+# nccl_masked_2rank — the other way to bind one card per rank must reach the same transport.
 # twogpu_2rank above binds by ordinal, the whole node visible; this one masks with
 # CUDA_VISIBLE_DEVICES=$LOCAL_RANK, which is what most launchers and container runtimes do and
 # which leaves every rank's card at ordinal 0. Ordinals cannot tell that correct 1:1 binding
@@ -947,7 +947,7 @@ set_tests_properties(twogpu_2rank PROPERTIES
 # shared card" rather than "NCCL is up" — NCCL can fail to init for host reasons (no CUDA IPC, a
 # 64 MB /dev/shm) that are not an engine fault, and nccl_skip_reason() separates those, so an
 # unwilling host skips instead of going red. Skips itself unless the two ranks mask to two
-# DISTINCT cards.
+# distinct cards.
 add_test(NAME nccl_masked_2rank
          COMMAND ${COMPOP_MPI_GATE} --np 2 --timeout 600 --
                  ${Python_EXECUTABLE} -u ${CMAKE_CURRENT_SOURCE_DIR}/python/nccl_masked_2rank.py)
@@ -1008,7 +1008,7 @@ set_tests_properties(
   compop_truncate compop_sweep compop_bsmatvec_h4 compop_dotblocks
   PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1;MKL_NUM_THREADS=1")
 
-# Report every self-skipping gate HONESTLY. All of these exit 0 when the hardware they need is
+# Report every self-skipping gate honestly. All of these exit 0 when the hardware they need is
 # absent, so without this ctest would count green rows for runs that measured nothing and still
 # print "100% tests passed" — the difference between a suite that is green and one that is green
 # *because nothing ran*. SKIP_REGULAR_EXPRESSION leaves the skip mechanics alone: the row becomes
@@ -1022,10 +1022,10 @@ set_tests_properties(
 #     device when the environment asks for one.
 #
 # Safe against false positives: "SKIP:" is printed only on the skip paths, never during a real run.
-# NOT the compop_ooc* gates, despite sharing the pattern — test_compop_ooc unsets COMPOP_GPU in its
+# Not the compop_ooc* gates, despite sharing the pattern — test_compop_ooc unsets COMPOP_GPU in its
 # own main(), so it is a CPU determinism gate by construction with no device claim to break.
 #
-# A FOURTH FAMILY, through mpi_gate.py: every multi-rank gate can skip for a LAUNCHER reason as
+# A fourth family, through mpi_gate.py: every multi-rank gate can skip for a launcher reason as
 # well as a hardware one — no usable mpirun, or (for the *_multinode gates) no second node in the
 # allocation. That is why compop_sweep_mpi2 and compop_ooc_mpi2 appear here: their only self-skip
 # is the launcher's.

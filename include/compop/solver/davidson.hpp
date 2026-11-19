@@ -15,7 +15,7 @@ namespace compop {
 class LinearOperator;
 class VectorSpace;
 
-// Collective-safe device-Davidson bail-out: the device space throws THIS type only at points where
+// Collective-safe device-Davidson bail-out: the device space throws this type only at points where
 // all MPI ranks throw together (the resource votes at subspace setup), so the caller can fall back
 // to the host loop in lockstep. Any other exception from the device loop is
 // rank-local and must not be swallowed under MPI (the other ranks sit in collectives).
@@ -91,7 +91,7 @@ std::unique_ptr<VectorSpace> make_device_space(int n, const Distribution& dist);
 std::unique_ptr<VectorSpace> make_host_space(int n, const Distribution& dist);
 
 // The device Davidson's hard minimum subspace: below this it falls back to the host (see the
-// fit of the device space). The PLAN reserves VRAM for exactly this many Krylov
+// fit of the device space). The plan reserves VRAM for exactly this many Krylov
 // vectors — the runtime clamp then grows the subspace opportunistically into whatever is
 // really free, so the reserve needs no per-system tuning.
 inline constexpr int kDavMinSubspace = 8;
@@ -108,11 +108,11 @@ inline int dav_first_cols(int maxdim, int k) {
 // the runtime fit subtracts it from the free VRAM — the two must agree, or the plan hands U/V a
 // budget that the solve cannot live in.
 constexpr std::size_t kDavVramMarginBytes = std::size_t{1} << 30;
-// The device Davidson distributes its subspace by ROWS: every rank owns one contiguous slice of
+// The device Davidson distributes its subspace by rows: every rank owns one contiguous slice of
 // each vector, so the replicated V/W cost (2·dim·n per rank) becomes 2·dim·n/np. The packed
 // length is padded up to a multiple of np — the tail entries are zero everywhere and drop out of
 // every dot product — so all slices have equal length and the collectives take equal counts.
-// Above one rank the solver additionally holds two FULL vectors: the matvec reads a whole input
+// Above one rank the solver additionally holds two full vectors: the matvec reads a whole input
 // and writes a whole partial output. At one rank there is no slicing and no full pair (the
 // Krylov columns are passed to the matvec directly).
 inline std::size_t dav_slice_len(int n, int np) {

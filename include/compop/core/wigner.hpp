@@ -2,7 +2,7 @@
 
 namespace compop {
 
-// Clebsch-Gordan coefficients and Wigner 6j/9j symbols on DOUBLED angular momenta: every
+// Clebsch-Gordan coefficients and Wigner 6j/9j symbols on doubled angular momenta: every
 // argument is 2j or 2m as an int, so half-integer spins stay exact. Condon-Shortley phase
 // convention (the one every quantum-chemistry and DMRG code uses):
 //   <j1 j1; j2 (J-j1) | J J>  >  0.

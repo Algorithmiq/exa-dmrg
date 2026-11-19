@@ -99,7 +99,7 @@ void SU2ChainExpander::expand(long u, UnitChains& tp) const {
     int lidx = -1; // index of the current L block in BL (part of the V slot key)
     // stage-1 slots: (Ψ block, output R block sector) → local U offset, ~Ψ offset when Ψ-backed
     std::map<std::pair<int, int>, long> uslot;
-    // stage-2 slots: one per PRODUCT op(L block) · U slot — every output entry pair the chain
+    // stage-2 slots: one per product op(L block) · U slot — every output entry pair the chain
     // reaches reads the same product, weighted on its own reduction
     std::map<std::pair<int, long>, long> vslot; // (L block index, U slot) → local V offset
     std::map<long, int> colorU, colorV;
@@ -196,7 +196,7 @@ DotBlockVec SU2ChainExpander::diagonal() const {
                                                           secs[static_cast<std::size_t>(sec)].q.two_sz,
                                                           two_k)
                                          : 1.0;
-                const bool compact = O->shell(); // a shell block IS its diagonal, as a column
+                const bool compact = O->shell(); // a shell block is its diagonal, as a column
                 for (int i = 0; i < m.rows(); ++i)
                     v[static_cast<std::size_t>(i)] = c * (compact ? m(i, 0) : m(i, i));
             }

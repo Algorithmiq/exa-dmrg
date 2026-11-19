@@ -72,7 +72,7 @@ std::size_t DenseSink::output_bytes() const {
 void DenseSink::finish(const Comm& comm) {
     const int K = K_;
     // Multi-rank: sum the per-rank partial element arrays (each element was evaluated on
-    // exactly one rank) BEFORE the hermitian mirrors/repack — every rank then holds the full,
+    // exactly one rank) before the hermitian mirrors/repack — every rank then holds the full,
     // identical result. Collective; a 1-rank communicator makes these no-ops.
     if (comm.size > 1)
         for (Arrays& a : a_) {

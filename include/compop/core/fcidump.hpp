@@ -22,11 +22,11 @@ struct FCIDUMP {
     std::vector<int> orbsym; // point-group irreps (parsed but ignored)
 
     // One-electron integrals h(p,q): dense norb*norb, symmetric. In the UHF (uhf=true) case h1e is the
-    // ALPHA block and h1b holds BETA; in the restricted case h1e is the single block and h1b is empty.
+    // alpha block and h1b holds beta; in the restricted case h1e is the single block and h1b is empty.
     std::vector<double> h1e;
     std::vector<double> h1b; // UHF only: beta one-electron block (dense norb*norb)
     // Two-electron integrals (pq|rs) in chemist notation: dense norb^4, 8-fold real symmetry. In the UHF
-    // case h2e is the ALPHA-ALPHA block, h2bb the BETA-BETA block, and h2ab the mixed block with electron-1
+    // case h2e is the alpha-alpha block, h2bb the beta-beta block, and h2ab the mixed block with electron-1
     // = alpha and electron-2 = beta (its (pq|rs)^βα is recovered as h2ab(r,s,p,q)); restricted: only h2e.
     std::vector<double> h2e;
     std::vector<double> h2bb, h2ab; // UHF only

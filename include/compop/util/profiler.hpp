@@ -13,17 +13,17 @@ namespace compop {
 struct SweepTimers {
     double build = 0, mv = 0, decimate = 0, grow = 0, predict = 0;
     // Measurement-hook wall (the frozen sweep's per-bond RDM/observable evaluation) and its
-    // hydration share — kept OUT of the grow row (see the driver) so it needs its own row, or
+    // hydration share — kept out of the grow row (see the driver) so it needs its own row, or
     // the hook's hours vanish from the tree and only show in the sweep wall.
     double measure = 0, meas_hyd = 0;
     // The on-demand P/Q forming runs inside gpu_resident_batched_gemm, whose device brackets are
-    // GLOBAL — this captured share gives the formPQ row its own GPU/IO/CPU split, and the grow
+    // global — this captured share gives the formPQ row its own GPU/IO/CPU split, and the grow
     // row subtracts it (de-pollution). [h2d, gemm, kern, d2h, host-prep] + its GEMM flops.
     double fpq_rg[5] = {0, 0, 0, 0, 0}, fpq_flops = 0;
     // Same capture around build_comp (its only executor user is the comp-S device forming) —
     // the compS-form-gpu row's split + the grow row's second de-pollution term.
     double csf_rg[5] = {0, 0, 0, 0, 0}, csf_flops = 0;
-    // Mode-B (P/Q never stored) accounting: the VIRTUAL doubles of every on-demand-formed block
+    // Mode-B (P/Q never stored) accounting: the virtual doubles of every on-demand-formed block
     // P/Q store (this rank's share) — the bytes a stored-P/Q run would carry through every block
     // save/load instead. Feeds the per-sweep [pqform] price line (profiling>=2).
     double fpq_stored_doubles = 0;

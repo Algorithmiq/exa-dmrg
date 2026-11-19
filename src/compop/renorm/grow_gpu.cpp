@@ -36,20 +36,20 @@
 namespace compop {
 
 namespace {
-// FUSED form+project — the complementary-operator renormalization (Eqs 15-18) as a device-resident pass, no host
+// Fused form+project — the complementary-operator renormalization (Eqs 15-18) as a device-resident pass, no host
 // round-trip: (1) the "step for intermediates" forms each operator's factor blocks Σ_k coeff_k·src_k
-// from the stored compop via pre_reds INTO the res pool; (2) the GEMM step projects C†(fac⊗dot)C reading
-// the FORMED res blocks (stage 1 fac·C_b → P1, stage 2 C_a^T·P1 → M); (3) the reduction R += dot(a,b)·M.
+// from the stored compop via pre_reds into the res pool; (2) the GEMM step projects C†(fac⊗dot)C reading
+// the formed res blocks (stage 1 fac·C_b → P1, stage 2 C_a^T·P1 → M); (3) the reduction R += dot(a,b)·M.
 // Same result as reduce_facs_gpu(recipe) → trunc_dot_facs(C) but the formed facs never leave the GPU.
 // recipe: SContrib with key = output operator, did = dot index; coeff folded into the forming weight (so
 // the projection weight is dot(a,b)). Returns one renormalized BlockSparseOp per distinct output key.
-// Operators are processed in BYTE-BOUNDED CHUNKS (the res pool — formed facs + P1 + M — stays O(CHUNK),
+// Operators are processed in byte-bounded chunks (the res pool — formed facs + P1 + M — stays O(chunk),
 // VRAM ≈ operator size + bounded intermediates); COMPOP_GROW_RES_CHUNK_DOUBLES overrides the budget. Requires CUDA.
-// ab_ctx / ab_layout (optional): stash the projected A,B (families 1,2) DEVICE-resident. When
+// ab_ctx / ab_layout (optional): stash the projected A,B (families 1,2) device-resident. When
 // given, allocate the ctx's device buffer, D2D-accumulate each A,B output block into it during the chunk
 // loop (keep), and fill ab_layout: {family,k0..3,bra,ket} → offset (doubles) in the buffer — so the caller
 // can register the host A,B block ptrs and hand the ctx to the complementary P,Q forming without a
-// GPU→host→GPU round-trip. A,B ALSO still download to the returned host map (they are stored operators).
+// GPU→host→GPU round-trip. A,B also still download to the returned host map (they are stored operators).
 // Cumulative projection GEMM FLOPs per output family (indexed by recipe_code) —
 // debug-only tally printed per grow; answers how much of fap_exec each family carries.
 double g_fap_family_flops[7] = {0, 0, 0, 0, 0, 0, 0};
@@ -83,15 +83,15 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
     const AbSink* ab_sink = nullptr) {
     auto parity = [&](int sec) { return (secs[sec].q.n & 1) ? -1.0 : 1.0; };
     // Group the recipe by (family, output operator key). The family tag keeps e.g. S {i,s,0,0} distinct
-    // from A {i,0,0,0} in the UNIFIED call. keyList is SORTED so a chunk is a contiguous range of operators
+    // from A {i,0,0,0} in the unified call. keyList is sorted so a chunk is a contiguous range of operators
     // and the grouping is deterministic.
     std::unordered_map<std::array<int, 5>, std::vector<const SContrib*>, ArrayHash> bykey;
     for (const SContrib& c : recipe) {
         // Multi-rank: drop the A/B (and P/Q) outputs owned by other ranks — this rank forms
-        // and projects only ITS 2-index share (the K²·M³-dominant grow work). The missing keys
-        // come back as empty take()s and the stores stay OWNED-SHARE (every downstream consumer
+        // and projects only its 2-index share (the K²·M³-dominant grow work). The missing keys
+        // come back as empty take()s and the stores stay owned-share (every downstream consumer
         // is ownership-aligned); cre/S/H stay replicated-compute (their inputs are all local).
-        // A caller with REPLICATED stores (distribute = false) keeps every output on every rank.
+        // A caller with replicated stores (distribute = false) keeps every output on every rank.
         if (distribute
             && (c.family == recipe_code(Fam::A) || c.family == recipe_code(Fam::B) || c.family == recipe_code(Fam::P)
                 || c.family == recipe_code(Fam::Q))
@@ -105,10 +105,10 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
     std::sort(keyList.begin(), keyList.end());
     const int nop = static_cast<int>(keyList.size());
 
-    // Foreign-owned cre is STRUCTURE-ONLY under distributed stores: its values are never
+    // Foreign-owned cre is structure-only under distributed stores: its values are never
     // read on this rank — distribute_stores stubs them the moment the grow returns, and a consumer
     // that needs a foreign value hydrates it from the owner — so projecting them is pure waste
-    // (K·M³ of GEMMs plus a K·M² download per bond, on EVERY rank, i.e. a cost that does not shrink
+    // (K·M³ of GEMMs plus a K·M² download per bond, on every rank, i.e. a cost that does not shrink
     // with the rank count). The plan is still built for them: their block keys and dims must stay
     // rank-uniform, because the hydration layout and the recipe/region enumerations read the
     // structure. Only the execution is dropped (see the flattening below). des follows cre — it is
@@ -135,7 +135,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
         result[k]; // ensure every operator key is present (maybe empty)
 
     // ---- Device-resident S/H completion (ShDevice; see dotblocks.hpp) --------------------------
-    // Rank-uniform key set (externals × spin, then H) and region layout over the OUTPUT basis:
+    // Rank-uniform key set (externals × spin, then H) and region layout over the output basis:
     // S(i,s) holds every Δq-allowed sector pair (Δq = one annihilated electron of spin s), H the
     // diagonal ones. Keys pack into slabs of whole keys (H alone — it accumulates until the last
     // chunk); a slab's completion starts on the collective stream as soon as this rank's plans
@@ -343,9 +343,9 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
         return it == sh_index.end() ? -1 : it->second;
     };
 
-    // Per-bond device-resident operator context (paper Fig. 1c): upload the bond's stored-qop SOURCE blocks
-    // (referenced by every fac's pre_reds) and the 4 C.slice blocks ONCE, resident, so each chunk's executor
-    // REFERENCES them instead of re-uploading + host-copying them per chunk. Kills the per-chunk transfer
+    // Per-bond device-resident operator context (paper Fig. 1c): upload the bond's stored-qop source blocks
+    // (referenced by every fac's pre_reds) and the 4 C.slice blocks once, resident, so each chunk's executor
+    // references them instead of re-uploading + host-copying them per chunk. Kills the per-chunk transfer
     // and the per-chunk host-staging copy. The matvec
     // pool is already freed before the grow, so the resident set ≈ operator size; reference-only ⇒
     // bit-identical to ctx=nullptr.
@@ -378,10 +378,10 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
         ctx.add(cb);
     }
 
-    // PHASE 1 (parallel over operators, mirrors make_device_plan): each operator key is independent
-    // (every dedup map below is per-operator), so build each one's complete descriptor bundle LOCALLY —
+    // Phase 1 (parallel over operators, mirrors make_device_plan): each operator key is independent
+    // (every dedup map below is per-operator), so build each one's complete descriptor bundle locally —
     // op blocks as (ptr,size), res/out indices 0-based, stage-1 colors = occ, stage-2 colors stored as the
-    // bare occurrence `o` (the chunk-global C1MAX offset is added at merge time). PHASE 2 (sequential) packs
+    // bare occurrence `o` (the chunk-global C1MAX offset is added at merge time). Phase 2 (sequential) packs
     // operators into byte-bounded chunks and remaps the local indices to the global pools — producing the
     // same executor arrays as a serial build (the executor sorts GEMMs by color, so only the color
     // values and the per-block accumulation order matter, both preserved here) → bit-identical.
@@ -397,15 +397,15 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
         int c1max = 1;
         std::size_t res_doubles = 0;
     };
-    // INTRA-OPERATOR chunking: a SUB-PLAN is a res-bounded BATCH of ONE operator's facs (form + project +
+    // Intra-operator chunking: a sub-plan is a res-bounded batch of one operator's facs (form + project +
     // reduce into the operator's output). cre/A/B/S need a single sub-plan; the folded Hamiltonian H — a
     // single operator whose projection intermediates reach tens of GB at high M (it folds Σ A·P + Σ B·Q + …
-    // over the whole block) — is split into MANY. The output ACCUMULATES across a key's sub-plans (PHASE-2
-    // unpack ADDS), so NO single operator can blow the d_res pool past the budget → VRAM ≈ operators holds
-    // for ANY operator, not just the small ones. The projection is a sum over facs, so splitting it is
+    // over the whole block) — is split into many. The output accumulates across a key's sub-plans (phase-2
+    // unpack adds), so no single operator can blow the d_res pool past the budget → VRAM ≈ operators holds
+    // for any operator, not just the small ones. The projection is a sum over facs, so splitting it is
     // math-invariant (a reordered FP sum, within executor roundoff).
     std::vector<std::vector<SubPlan>> perKey(nop); // ≥1 sub-plan per operator key
-    // PHASE 1 (parallel descriptor build) — the paper's CPU "expansion of the equations into
+    // Phase 1 (parallel descriptor build) — the paper's CPU "expansion of the equations into
     // matrix-matrix multiplications". Scope created by the master before the parallel region → wall time.
     auto _p1 = std::make_unique<CProfScope>("grow/fap_plan1");
 #pragma omp parallel for schedule(dynamic, 1)
@@ -435,7 +435,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
             const BlockSparseOp& src = *c.src;
             for (int x = 0; x < src.nblocks(); ++x) {
                 double w = c.w;
-                // the parity flags anchor to the STORED matrix's sectors (sector-constant ±1)
+                // the parity flags anchor to the stored matrix's sectors (sector-constant ±1)
                 if (c.parBra)
                     w *= parity(src.bra[x]);
                 if (c.parKet)
@@ -448,7 +448,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
                 const bool tr = c.tr != c.hc_pair;
                 const int ob = tr ? src.ket[x] : src.bra[x];
                 const int ok = tr ? src.bra[x] : src.ket[x];
-                // VIRTUAL dims (brows/bcols == blk dims for full blocks): a stub A/B source
+                // Virtual dims (brows/bcols == blk dims for full blocks): a stub A/B source
                 // (host-offload) stores only its diagonal — its real shape must come from the
                 // virtual dims, and its data from the ctx-resident device copy.
                 const int rows = tr ? src.bcols(x) : src.brows(x);
@@ -504,7 +504,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
             f.est = e;
         }
         // (3) greedily batch facs (Σ est ≤ RES_BUDGET, always ≥1 fac — one fac always fits); each batch is a
-        // sub-plan built by the SAME proven 3-pass (STEP A/B/STAGE 2), restricted to the batch's facs.
+        // sub-plan built by the same proven 3-pass (step A/B/stage 2), restricted to the batch's facs.
         for (std::size_t flo = 0; flo < facs.size();) {
             std::size_t fhi = flo, est = 0;
             while (fhi < facs.size()) {
@@ -533,7 +533,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
                 return idx;
             };
 
-            // STEP A — form this batch's facs (each contrib summed into its fac via pre_reds).
+            // Step A — form this batch's facs (each contrib summed into its fac via pre_reds).
             std::map<int, std::vector<std::array<int, 5>>> opfacs; // did → [(ob,ok,res,rows,fac)] (drives emission)
             for (std::size_t fi = flo; fi < fhi; ++fi) {
                 const FacDesc& f = facs[fi];
@@ -552,11 +552,11 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
                 }
             }
 
-            // STEP B — projection STAGE 1: P1(ob, C_b.ket[j]) += formed_res[ob,ok] · C_b.blk[j]. In SU(2)
-            // mode the slot is keyed by the FAC instead of its dot: the recoupling scalar applied at the
+            // Step B — projection stage 1: P1(ob, C_b.ket[j]) += formed_res[ob,ok] · C_b.blk[j]. In SU(2)
+            // mode the slot is keyed by the fac instead of its dot: the recoupling scalar applied at the
             // reduction depends on the fac's ket sector, so two block sectors coupling into the same kept
             // sector (S ± ½ through one dot) must not sum here. The Abelian slots stay keyed by the dot
-            // — an Abelian basis may carry one label in several sector runs, and those DO sum here.
+            // — an Abelian basis may carry one label in several sector runs, and those do sum here.
             std::unordered_map<std::array<int, 4>, int, ArrayHash> p1map; // (did | fac, b, ob, Cket) → res idx
             std::unordered_map<std::array<int, 2>, std::vector<std::array<int, 4>>, ArrayHash> p1_by_fb;
             std::unordered_map<int, int> occ;
@@ -596,7 +596,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
                             g.k = fcols;
                             g.n = Cb.blk[j].cols();
                             g.a_pool = 1;
-                            g.a_idx = fres; // FORMED fac block (res pool, local)
+                            g.a_idx = fres; // formed fac block (res pool, local)
                             g.b_pool = 0;
                             g.b_idx = add_op_ptr(iso_handle(C, b, j)); // C.slice block (op pool, local)
                             g.c_idx = ridx;
@@ -610,7 +610,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
             for (const auto& kv : occ)
                 pl.c1max = std::max(pl.c1max, kv.second);
 
-            // STAGE 2 + REDUCTION: M(C_a.ket[ip], Pket) += C_a^T·P1 ; R(Mbra,Mket) += w·M with w =
+            // Stage 2 + reduction: M(C_a.ket[ip], Pket) += C_a^T·P1 ; R(Mbra,Mket) += w·M with w =
             // dot(a,b) times, in SU(2) mode, the recoupling scalar of the chain — a function of the
             // fac's block sectors and ranks, the dot transition and the kept sector pair, all known
             // here and nowhere earlier (which is why the SU(2) M slot is keyed by the fac as well).
@@ -705,7 +705,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
                                 g.b_idx = p1res; // P1 block (res pool, local)
                                 g.c_idx = mres;
                                 g.beta = o == 0 ? 0.0 : 1.0;
-                                g.color = o; // bare occurrence; PHASE 2 adds the chunk C1MAX offset
+                                g.color = o; // bare occurrence; phase 2 adds the chunk C1MAX offset
                                 pl.g2.push_back(g);
                             }
                         }
@@ -715,8 +715,8 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
             flo = fhi;
         } // end fac-batch loop
     } // end per-key loop
-    _p1.reset(); // close grow/fap_plan1 (PHASE 1 wall)
-    // PHASE 1 was the last reader of the sources' host structure, and the chunks below resolve them
+    _p1.reset(); // close grow/fap_plan1 (phase 1 wall)
+    // Phase 1 was the last reader of the sources' host structure, and the chunks below resolve them
     // on the device by key: once `ctx` holds them (its upload is otherwise deferred to the first
     // chunk), the caller may release their host copies.
     if (on_sources_planned) {
@@ -724,8 +724,8 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
         on_sources_planned();
     }
 
-    // Flatten the per-key sub-plans into one list (the unit PHASE 2 chunks over). A structure-only
-    // key never reaches it: its output is emitted here as a STUB (block keys + true dims from the
+    // Flatten the per-key sub-plans into one list (the unit phase 2 chunks over). A structure-only
+    // key never reaches it: its output is emitted here as a stub (block keys + true dims from the
     // plan, zero payload). The stub's compact bytes are the diagonals of the blocks, which carry no
     // meaning for cre (ΔN = ±1 ⇒ no diagonal sector blocks at all), so zeros are exact. Block order
     // matches the executor unpack's first-seen order, keeping the structure byte-comparable to the
@@ -787,14 +787,14 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
         }
     }
 
-    // PHASE 2 (sequential): pack sub-plans into byte-bounded chunks (d_res ≤ ~RES_BUDGET), remap local
+    // Phase 2 (sequential): pack sub-plans into byte-bounded chunks (d_res ≤ ~RES_BUDGET), remap local
     // indices to the chunk-global pools, run the executor, unpack. A key's sub-plans may span chunks, so the
-    // unpack ACCUMULATES into result[key] (add to an existing (bra,ket) block, else push) — accmap tracks
+    // unpack accumulates into result[key] (add to an existing (bra,ket) block, else push) — accmap tracks
     // which result block each (keyidx, bra, ket) lives in across chunks.
     // Device-resident A,B stash: pre-assign a device offset (doubles) for every A,B
     // output block, so the chunk loop can D2D-accumulate them into ab_ctx's buffer instead of the wastack
     // re-uploading them from host. Offset is by cumulative out-block size; a block seen in >1 sub-plan
-    // (cross-chunk accumulate) gets ONE offset (the keep gather sums the contributions, matching the
+    // (cross-chunk accumulate) gets one offset (the keep gather sums the contributions, matching the
     // host unpack). ab_layout (keyed {family,k0..3,bra,ket}) lets the caller map its host A,B blocks here.
     // The A,B device stash is conditional on stash_cap. If the full A,B footprint fits, stash it
     // device-resident (D2D from the fap output) so the wastack references it — no round-trip. If not,
@@ -882,7 +882,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
         };
         std::vector<Unp> unp;
         {
-            CProfScope _m("grow/fap_merge"); // PHASE 2 sequential remap (local→global pool indices)
+            CProfScope _m("grow/fap_merge"); // phase 2 sequential remap (local→global pool indices)
             for (int p = lo; p < hi; ++p) {
                 SubPlan& pl = plans[p];
                 if (compop_cfg().debug) { // per-family GEMM work — sizes what distributing a family buys
@@ -989,7 +989,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
                 auto it = accmap.find(ak);
                 if (it == accmap.end()) { // first contribution to this output block
                     accmap.emplace(ak, static_cast<int>(bs.blk.size()));
-                    // MOVE the executor's download buffer straight into the block (it already holds exactly
+                    // Move the executor's download buffer straight into the block (it already holds exactly
                     // out_rows·out_cols doubles) — no std::copy, no zero-fill.
                     bs.bra.push_back(u.bra);
                     bs.ket.push_back(u.ket);
@@ -1103,9 +1103,9 @@ std::map<std::array<int, 5>, BlockSparseOp> form_project_facs_gpu(const std::vec
                                      on_sources_planned);
 }
 
-// FULL UNIFIED fused form+project (Eqs. 15-18): ALL families (normal cre/A/B + complementary S + the
-// folded H) formed DIRECTLY from X's stored compop (no host build_*_dotblocks / bs_axpy materialization —
-// complementary-operator references the stored operators) and projected in ONE chunked device-resident pass that shares
+// Full unified fused form+project (Eqs. 15-18): all families (normal cre/A/B + complementary S + the
+// folded H) formed directly from X's stored compop (no host build_*_dotblocks / bs_axpy materialization —
+// complementary-operator references the stored operators) and projected in one chunked device-resident pass that shares
 // the op pool. Returns the projected ops keyed {recipe_code, k0..3} (cre, A, B, S, H) — the caller
 // demuxes into Y. == the per-family calls / the host grow, but with the host fac construction gone.
 std::map<std::array<int, 5>, BlockSparseOp> form_project_all_sys_gpu(

@@ -4,14 +4,14 @@
 
 #include "compop/util/rssmark.hpp" // the scope name doubles as the memory-sampler phase
 
-// Named-scope wall-clock profiler for the HOST-bound construction phases (build_comp / grow_renorm
-// — the parts that are NOT the GPU matvec, see [BSGPU] for that). Build and grow carry a large
-// share of the wall time and are CPU-bound; this profiler buckets them by name to show WHERE the
+// Named-scope wall-clock profiler for the host-bound construction phases (build_comp / grow_renorm
+// — the parts that are not the GPU matvec, see [BSGPU] for that). Build and grow carry a large
+// share of the wall time and are CPU-bound; this profiler buckets them by name to show where the
 // host time goes (construction vs the C·O·Cᵀ projection; normal A/B vs complementary P/Q/S vs H
 // vs consolidate).
 //
 // Buckets are accumulated only when enabled (driven by RunOptions.profile, like bsprof). Scopes
-// are entered/exited single-threaded (the OpenMP parallelism lives INSIDE each region), so the
+// are entered/exited single-threaded (the OpenMP parallelism lives inside each region), so the
 // global accumulator is touched only at scope boundaries — no race. Printed once by run_dmrg.
 
 namespace compop {
@@ -20,7 +20,7 @@ bool cprof_on();
 void cprof_set_enabled(bool on);
 // Shared profiling verbosity (RunOptions.profiling): 0 silent, 1 per-sweep summary, 2 + per-bond blocks,
 // 3 + deep debug. Lets the scattered per-bond markers (comp.cpp/dotblocks.cpp) gate on the level
-// independently of cprof_on (accumulation is on at level>=1, but the per-bond PRINTS only at level>=2).
+// independently of cprof_on (accumulation is on at level>=1, but the per-bond prints only at level>=2).
 void prof_set_level(int lvl);
 int prof_level();
 double cprof_now(); // steady-clock seconds

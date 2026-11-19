@@ -2,7 +2,7 @@
 
 // Internal helpers shared by the GPU sources: error checks, the process-wide BLAS handle and the
 // ledger-booked allocations. The handle is an inline function's local static, so all translation
-// units share ONE. Not a public API.
+// units share one. Not a public API.
 
 #include "compop/backend/gpu/port.hpp"
 #include "compop/backend/memory.hpp"

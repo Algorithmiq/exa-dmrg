@@ -15,7 +15,7 @@ namespace compop {
 namespace detail {
 
 // Persistent staging for gpu_allreduce_host_region (process lifetime, like the executor pools):
-// one device chunk buffer + one PINNED host bounce. A per-call cudaMalloc/cudaFree synchronizes
+// one device chunk buffer + one pinned host bounce. A per-call cudaMalloc/cudaFree synchronizes
 // the device on every merge and a pageable cudaMemcpy is several times slower than pinned DMA;
 // cached buffers + pinned DMA + OpenMP-parallel host<->pin copies avoid both. 64 Mi doubles
 // (512 MiB) per side: large enough to amortize latency, small enough to hold for the process
@@ -106,7 +106,7 @@ int gpu_region_max_inflight() {
 }
 
 // ---- Owned-key download lane ----------------------------------------------------------------
-// The comp-S pipeline moves each slab's OWNED keys to the host after the slab's completion. Done
+// The comp-S pipeline moves each slab's owned keys to the host after the slab's completion. Done
 // synchronously between one completion's end and the next one's issue, that download is
 // rank-dependent work on the critical path of every slab (each rank owns a different share of a
 // slab), so the next collective is issued late by exactly the slowest rank's download. Here it is
@@ -148,7 +148,7 @@ void gpu_region_download_async(double* host_pinned, const double* dev, std::size
     ensure_dl_stream();
     // The lane is non-blocking, so it has no implicit ordering against the legacy stream — and a
     // slab completed by the blocking transports arrives through a pageable host-to-device copy on
-    // that stream, which returns to the host BEFORE its DMA has landed. Fence the download behind
+    // that stream, which returns to the host before its DMA has landed. Fence the download behind
     // whatever stream 0 still holds, or it reads the slab mid-transfer.
     check_gpu(cudaEventRecord(g_dl_order, 0), "record stream-0 order");
     check_gpu(cudaStreamWaitEvent(g_dl_stream, g_dl_order, 0), "order download after stream 0");

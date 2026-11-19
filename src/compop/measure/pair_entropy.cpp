@@ -29,7 +29,7 @@ DenseMatrix trans_mat(int x, int y) { // E_xy = |x⟩⟨y|
 }
 
 // Sector-parity diagonal over `secs` (the block-basis (−1)^N — the JW factor of an odd site
-// operator joining to the RIGHT of the block).
+// operator joining to the right of the block).
 BlockSparseOp parity_diag(const std::vector<SecRange>& secs, int dim) {
     std::vector<double> d(static_cast<std::size_t>(dim), 1.0);
     for (const SecRange& s : secs)
@@ -139,7 +139,7 @@ void PairEntropy::enumerate(const BondContext& bond) {
 
     // ---- Absorb orbital b into the aux set: aux ops of p < b are carried through Cs[b]
     // (O_Y = Σ_a C_aᵀ O C_a — the dot is a spectator), orbital b's transitions are created as
-    // O_Y = Σ_{a,c} E(a,c)·C_aᵀ·[P_L if odd]·C_c (the site op joins RIGHT of L → JW parity on L).
+    // O_Y = Σ_{a,c} E(a,c)·C_aᵀ·[P_L if odd]·C_c (the site op joins right of L → JW parity on L).
     if (!cs_next || cs_next->empty())
         return;
     const BlockC& C = *cs_next;

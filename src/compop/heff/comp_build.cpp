@@ -1,7 +1,7 @@
 // build_comp: assemble the per-bond four-operator µ-term list (CompH) for the two-site
 // superblock L | c1 | c2 | R — the dot-extended sys/env factors (the complementary ones reduced
 // from their recipes, with the device-forming reductions), the internal-coupling terms that reuse
-// the STORED block operators and the cross sys⊗env families. Pure host term assembly; the
+// the stored block operators and the cross sys⊗env families. Pure host term assembly; the
 // executor/plan side lives in comp.cpp / comp_plan.cpp.
 #include "compop/heff/comp.hpp"
 
@@ -186,7 +186,7 @@ CompH build_comp(const RenormBlock& Lb,
         h.env = build_env_dotblocks(Rb, c2, ints, /*with_factors=*/true, /*with_pairs=*/!sys_normal);
     }
     // The complementary factor lists come from the recipes over the stored operators. comp_shell: the
-    // formed factors are compact SHELLS (structure + block diagonals) whose values the matvec executor
+    // formed factors are compact shells (structure + block diagonals) whose values the matvec executor
     // forms from comp_forms, which skips the host sums; else they are materialized on the host. The
     // forming reductions are emitted in both modes (the executors form the values either way).
     // The identity/parity operands they read live in h.keep.
@@ -196,9 +196,9 @@ CompH build_comp(const RenormBlock& Lb,
     const BSBlock& bxR = *h.keep[1];
     // Multi-rank comp-S. With comp_shell it is formed on the device (owner-partial):
     //   • device region (Distribution::s_completion: CUDA-aware transport or the COMPOP_S_DEVICE_REDUCE force flag):
-    //     build_comp_S_facs_*_gpu_reduced forms owner-partial into a rank-uniform Δq DEVICE region
-    //     and completes it with ONE gpu_allreduce_region (device-direct over NVLink under CUDA-aware
-    //     MPI) → the returned S is already full; NO host merge.
+    //     build_comp_S_facs_*_gpu_reduced forms owner-partial into a rank-uniform Δq device region
+    //     and completes it with one gpu_allreduce_region (device-direct over NVLink under CUDA-aware
+    //     MPI) → the returned S is already full; no host merge.
     //   • else: build_comp_S_facs_*_gpu forms owner-partial (rank-uniform via zero-weight + pad_facs)
     //     and the host compop_allreduce_bsops merge below completes it.
     // Otherwise (no shells, or a host bond) the host factor lists are owner-partial (zero weights for
@@ -224,7 +224,7 @@ CompH build_comp(const RenormBlock& Lb,
         h.sys.S = comp_S_facs(Lb, c1, ints, sysExt, bxL, /*sysSide=*/true, s_shell, forms);
         h.env.S = comp_S_facs(Rb, c2, ints, envExt, bxR, /*sysSide=*/false, s_shell, forms);
     }
-    // Host merge — completes the comp-S ONLY when it is owner-partial on the host (owner-filtered
+    // Host merge — completes the comp-S only when it is owner-partial on the host (owner-filtered
     // device forming at np>1 GPU without device-reduce, or the zero-weighted host materialization
     // for CPU np>1). The device-region path already completed it on the GPU.
     if (s_done == Distribution::SCompletion::HostMerge) {
@@ -283,7 +283,7 @@ CompH build_comp(const RenormBlock& Lb,
     const DenseMatrix oPmu = make_site_operators().parity.to_dense(); // the oddL dot·oP fold
 
     // sys⊗env factor product → term. contract + optional h.c. Fac::ptr() is borrow-transparent:
-    // a borrow-fac contributes the STORED operator pointer — the plan's add_op dedups by
+    // a borrow-fac contributes the stored operator pointer — the plan's add_op dedups by
     // host pointer, so every fac sharing a stored block uploads it once.
     auto emit = [&](const std::vector<Fac>& sf,
                     const std::vector<Fac>& ef,
@@ -325,7 +325,7 @@ CompH build_comp(const RenormBlock& Lb,
 
     // Lb↔c1 internal coupling (1-index a†·S and S·a†, 2-index A·comp_P and B·comp_Q),
     // relocated out of the folded H (gated off the matvec build in build_sys_dotblocks). Every O^L
-    // REUSES one of Lb's STORED operators (cre/S/A/B) — disk-streamable, never a copy/transpose/
+    // reuses one of Lb's stored operators (cre/S/A/B) — disk-streamable, never a copy/transpose/
     // parity-scaled block. The per-bond work is only the 4×4 c1 dots (owned by h.mu_dots) + flags:
     // the fold's bs_transpose partner is the hc=true term (apply transposes O^L and O^C1); the sys
     // JW parity that the fold baked into the block (·PX) is carried by odd=true + the dot's oP
@@ -335,7 +335,7 @@ CompH build_comp(const RenormBlock& Lb,
     // equals, term class by term class, the complementary form over the dot's pairs — X's own
     // P^X_pq/Q^X_pq for the dot's spin-orbitals (p, q) times the dot's A^d_pq = a†_p a†_q /
     // B^d_pq = a†_p a_q, with the same ×2 / h.c. rules as the 2-index family. On the
-    // COMPLEMENTARY side the block carries exactly those operators (formed for every external,
+    // complementary side the block carries exactly those operators (formed for every external,
     // the dot included), so the coupling then reads them instead of X's normal A/B — the matvec
     // needs no normal pair operator of the complementary block at all, only 4 terms instead of
     // one per pair of X. The test is on the canonical keys, present on every rank (foreign ones
@@ -391,7 +391,7 @@ CompH build_comp(const RenormBlock& Lb,
                 h.terms.back().cost_key = skey(Lb.e.orbs[a], s, 3);
             }
         // S^Lb · a†^c1  (the S_p term, coeff −1): OL = raw Lb.S[c1], OC1 = a†_c1·oP, odd=true.
-        // KEYED owner (not round-robin): the term reads the stored S(c1,s) VALUES, so it must sit
+        // Keyed owner (not round-robin): the term reads the stored S(c1,s) values, so it must sit
         // on the rank that owns that store — the alignment a distributed S depends on.
         for (int s = 0; s < 2; ++s) {
             const BlockSparseOp* S = &Lb.S.m.at({c1, s});
@@ -407,7 +407,7 @@ CompH build_comp(const RenormBlock& Lb,
             emit_dot_comp(Lb, c1, dpc1, /*sys=*/true);
         // A^Lb · comp_P^c1  and  B^Lb · comp_Q^c1  (even, odd=false; A·P h.c. via hc=true).
         // Base-only storage (KY09 §III.A), mirroring the 2-index family emission below: the (q,p)
-        // term of the full ordered sum equals the (p,q) one for A·P (A_qp=−A_pq AND P^c1_qp=−P^c1_pq
+        // term of the full ordered sum equals the (p,q) one for A·P (A_qp=−A_pq and P^c1_qp=−P^c1_pq
         // ⇒ ×2) and its h.c. for B·Q (B_qp=B_pq^T, Q^c1_qp=Q^c1_pq^T ⇒ the hc=true term). Diagonal μ:
         // A_ii^{ss}=0 (skip); B_ii^{ss}·Q_ii^{ss} appears once (self-hermitian, no hc entry).
         for (int gi : sys_dot_comp ? std::vector<int>{} : Lb.e.orbs)
@@ -439,7 +439,7 @@ CompH build_comp(const RenormBlock& Lb,
                         }
                     }
     }
-    // env mirror: c2↔Rb internal coupling. O^R reuses Rb's STORED cre/S/A/B (disk-streamable); env is
+    // env mirror: c2↔Rb internal coupling. O^R reuses Rb's stored cre/S/A/B (disk-streamable); env is
     // dot-most-significant so the parity sits in the dot (oP·comp_S / a†·oP) ⇒ odd=false; hc=true is
     // the transpose partner. Mirrors the build_env_dotblocks fold.
     {
@@ -498,11 +498,11 @@ CompH build_comp(const RenormBlock& Lb,
                         }
                     }
     }
-    // a†_i^S · S_i^E + h.c.   (i ∈ sys). KEYED owner (Distribution::s_key_owner, not round-robin): the
-    // owner is the only rank whose term slice reads S(i,s) VALUES, and the same function drives
+    // a†_i^S · S_i^E + h.c.   (i ∈ sys). Keyed owner (Distribution::s_key_owner, not round-robin): the
+    // owner is the only rank whose term slice reads S(i,s) values, and the same function drives
     // comp_S_region_reduce's owned-only download/unpack — a foreign rank's S(i,s) stays an empty
     // (value-less) DotOp there, so its emit produces no terms: each rank's µ list carries the
-    // shared terms plus exactly ITS S-coupling terms. That is precisely the owner slice the plan
+    // shared terms plus exactly its S-coupling terms. That is precisely the owner slice the plan
     // would have cut — collectives never key on the µ list (σ/diag are element-wise allreduces).
     for (int i : h.sys.orbs)
         for (int s = 0; s < 2; ++s)
@@ -528,10 +528,10 @@ CompH build_comp(const RenormBlock& Lb,
     // A,B on env, indexed by env orbitals (k_env² terms). Pick the shorter block.
     // Base-only storage (KY09 §III.A): only the canonical half (μ=2·orb+spin) of A,B,P,Q is built.
     // The (q,p) partner of each ordered (p,q) term is regenerated here from the (p,q) one:
-    //   A⊗P : A_qp=−A_pq AND P_qp=−P_pq ⇒ the (q,p) term ≡ the (p,q) term. Emit the canonical μ_i<μ_j
+    //   A⊗P : A_qp=−A_pq and P_qp=−P_pq ⇒ the (q,p) term ≡ the (p,q) term. Emit the canonical μ_i<μ_j
     //         once with coeff ×2 (the original summed both orderings); A_pp=P_pp=0 → no diagonal.
-    //   B⊗Q : B_qp=B_pq† AND Q_qp=Q_pq† ⇒ the (q,p) term ≡ (p,q)†. Emit the canonical μ_i<μ_j with
-    //         with_hc=true (the h.c. term IS the (q,p) term), and the diagonal μ_i=μ_j once without h.c.
+    //   B⊗Q : B_qp=B_pq† and Q_qp=Q_pq† ⇒ the (q,p) term ≡ (p,q)†. Emit the canonical μ_i<μ_j with
+    //         with_hc=true (the h.c. term is the (q,p) term), and the diagonal μ_i=μ_j once without h.c.
     // Summing the canonical half this way is exactly the all-ordered-pairs sum; only the stored
     // operator set halves. NC/CN swap which side holds the normal (A,B) vs complementary (P,Q) factor.
     auto two_index =

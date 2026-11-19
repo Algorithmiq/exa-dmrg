@@ -88,7 +88,7 @@ double device_attempt(Matvec& mv,
                       BondSolveResult& res) {
     const int k = t.k();
     int* iterations = &res.iterations;
-    // Collective path decision: the device loop contains per-iteration collectives, so EVERY rank
+    // Collective path decision: the device loop contains per-iteration collectives, so every rank
     // must take the same branch. A rank that cannot run the device path (host run, kill switch,
     // setup/VRAM failure) vetoes it for all ranks — they fall back to the host loop together
     // (where each rank's apply still uses its own best executor).
@@ -243,7 +243,7 @@ double device_attempt(Matvec& mv,
         return e;
     }
     catch (const GpuDavidsonFallback& ex) {
-        // Thrown COLLECTIVELY (all ranks together, before any per-iteration collective) — a
+        // Thrown collectively (all ranks together, before any per-iteration collective) — a
         // synchronized fall-back to the host loop, which needs host operator values.
         if (!mv.host_capable())
             throw std::runtime_error(std::string("gpu davidson fallback with device-resident cre/des (") + ex.what()

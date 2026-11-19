@@ -27,7 +27,7 @@ namespace {
 using BMap = std::map<std::pair<int, int>, DenseMatrix>; // (row-start, col-start) → dense block
 // Packed allreduce of a DotBlockVec — the completion of a rank-partitioned prediction. The block
 // structure is rank-uniform by construction there (every rank enumerates every block; only the
-// VALUES are one producer's), so the flat layout is identical everywhere and the sum adds zeros
+// values are one producer's), so the flat layout is identical everywhere and the sum adds zeros
 // except at the producer.
 // Several vectors (the roots of a prediction) go in one buffer, root after root.
 void allreduce_dbv_flat(std::vector<DotBlockVec>& vs) {
@@ -192,9 +192,9 @@ DenseMatrix BlockC::to_dense() const {
 }
 
 namespace {
-// Group basis indices by DISTINCT QN (the dot-extended QN is NOT sector-contiguous), mirroring
+// Group basis indices by distinct QN (the dot-extended QN is not sector-contiguous), mirroring
 // sector_vecs: sq[s] = the QN, idx[s] = its basis indices (ascending), sec_of[i]/pos[i] = the
-// sector and intra-sector position of index i. ρ is block-DIAGONAL in this grouping.
+// sector and intra-sector position of index i. ρ is block-diagonal in this grouping.
 struct QnGroups {
     std::vector<SZ> sq;
     std::vector<std::vector<int>> idx;
@@ -276,14 +276,14 @@ BlockC decimate_core(std::vector<DenseMatrix>& rhoB,
     // Per-sector eigh, parallel over sectors: sectors are independent, each eigh runs
     // single-threaded (BLAS is pinned to 1 thread during sweeps) — deterministic per sector, and
     // picks are assembled sequentially below in the original (s, k) order → bit-identical.
-    // MPI: each rank eighs only its OWNED sectors (owner[]); the flat Allreduce below then
+    // MPI: each rank eighs only its owned sectors (owner[]); the flat Allreduce below then
     // shares every sector's (ws, Vs) so the selection + assembly stay replicated and identical
     // (each sector computed by exactly one rank → no cross-rank eigenbasis ambiguity).
     std::vector<std::vector<double>> ws(nsec);
     {
         CProfScope _e("dec/eigh");
         // Two tiers (one dominant sector can carry most of dec/eigh — a d³ owner split cannot
-        // divide a single dsyev, and BLAS is pinned to 1 thread): the LARGE sectors run
+        // divide a single dsyev, and BLAS is pinned to 1 thread): the large sectors run
         // sequentially with the process's full thread count inside LAPACK, the many small ones keep
         // the sector-parallel loop over 1-thread eighs. Deterministic for a fixed thread count; the
         // 512 threshold is where threaded dsyev clearly beats the parallel-loop slot it would occupy.
@@ -295,7 +295,7 @@ BlockC decimate_core(std::vector<DenseMatrix>& rhoB,
         const int eig_mode = compop_cfg().gpu_eigh;
         const int gpu_dim =
             eig_mode == 0 ? std::numeric_limits<int>::max() : (eig_mode == 1 ? 64 : 1024); // 1 = force (A/B + tests)
-        // The force mode pulls the big-tier boundary down with it: a sector must LEAVE the
+        // The force mode pulls the big-tier boundary down with it: a sector must leave the
         // parallel small-eigh loop to reach the device branch at all.
         const int big_cut = std::min(kBigDim, gpu_dim);
         std::vector<int> small;
@@ -380,7 +380,7 @@ BlockC decimate_core(std::vector<DenseMatrix>& rhoB,
     std::sort(picks.begin(), picks.end(), [](const Pick& a, const Pick& b) { return a.val > b.val; }); // largest weight
     const int keep = std::min(M, n);
     if (dw) {
-        // Discarded weight = the trace share NOT kept (all values replicated after the share
+        // Discarded weight = the trace share not kept (all values replicated after the share
         // above, so every rank reports the identical number). Tiny negative eigenvalues are
         // ΨΨ† roundoff — clamp the ratio at 0.
         double tot = 0.0, kept_w = 0.0;
@@ -471,7 +471,7 @@ namespace {
 // Perturbative-noise density (see NoiseSource in renorm_bs.hpp): Σ over this rank's channels O
 // of the sys/env trace of (O ⊗ 1)|Ψ⟩ — the same per-sector accumulation as the ψ density
 // build, with each ψ block replaced by its O-transform (sys moves rows, env moves columns to
-// O's bra sector; the dot indices ride along untouched). Built into FULL per-sector matrices on
+// O's bra sector; the dot indices ride along untouched). Built into full per-sector matrices on
 // every rank (the channel set is owner-partitioned), allreduced in fixed order, normalized, and
 // added to ρ with weight λ by the sector owners. The channel loop, the block enumeration and
 // the reduction order are all fixed → deterministic.
@@ -560,8 +560,8 @@ std::vector<DenseMatrix> noise_density(const DotBlockVec& psi,
         return ch;
     };
     // The host path: per channel, transform Ψ (independent GEMMs, parallel — each w written
-    // exactly once), then accumulate the density SECTOR-GROUPED in the ψ-ρ build's pattern: a
-    // task's target sector is unique, so sectors run concurrently with NO races, and within a
+    // exactly once), then accumulate the density sector-grouped in the ψ-ρ build's pattern: a
+    // task's target sector is unique, so sectors run concurrently with no races, and within a
     // sector the enumeration order is fixed → bit-identical for any thread count. The channel
     // loop itself stays serial (the transient w stays one channel large).
     auto host_channel = [&](Channel& ch, std::vector<DenseMatrix>& dst) {
@@ -774,7 +774,7 @@ void mix_noise_density(std::vector<DenseMatrix>& rhoB,
         }
     }
     // Complete across ranks (op sets are owner-partitioned), normalize to λ·tr(ρ_ψ) = λ·Σ_i w_i⟨Ψ_i|Ψ_i⟩,
-    // and let each sector's OWNER mix it in (only owner sectors are eigendecomposed).
+    // and let each sector's owner mix it in (only owner sectors are eigendecomposed).
     if (compop_mpi().size > 1) {
         std::size_t tot = 0;
         for (const DenseMatrix& m : nB)
@@ -885,9 +885,9 @@ BlockC decimate_sys(const std::vector<const DotBlockVec*>& roots,
         rhoB[s] = DenseMatrix((int)g.idx[s].size(), (int)g.idx[s].size(), 0.0);
     // ρ_sys((l,c1),(l',c1')) = Σ_{c2,r} Ψ Ψ, contracting the env index — routed into per-sector
     // blocks (block-diagonal in qn). Same arithmetic as density_sys, no dense 4M_L×4M_L matrix.
-    // Parallel ρ build: every (c1,c1p,ba,bb) task writes EXACTLY ONE sector s (an L-sector
+    // Parallel ρ build: every (c1,c1p,ba,bb) task writes exactly one sector s (an L-sector
     // × fixed c1 has one extended QN, and block-diagonality forces col-sector == row-sector), so
-    // tasks grouped by sector run concurrently with NO races; within a sector the tasks keep the
+    // tasks grouped by sector run concurrently with no races; within a sector the tasks keep the
     // original enumeration order → per-element FP accumulation order is unchanged → bit-identical.
     // The GEMMs (the D³ part) run inside the sector-parallel loop; BLAS stays 1-thread per call.
     // Several roots add their weighted densities, root after root.
@@ -989,7 +989,7 @@ BlockC decimate_sys(const std::vector<const DotBlockVec*>& roots,
             }
         }
     }
-    if (noise && noise->lambda > 0.0 && noise->secs) { // COLLECTIVE when active (rank-uniform λ)
+    if (noise && noise->lambda > 0.0 && noise->secs) { // collective when active (rank-uniform λ)
         CProfScope _n("dec/noise");
         mix_noise_density(rhoB, roots, w, g, owner, lay, *noise);
     }
@@ -1107,7 +1107,7 @@ BlockC decimate_env(const std::vector<const DotBlockVec*>& roots,
             }
         }
     }
-    if (noise && noise->lambda > 0.0 && noise->secs) { // COLLECTIVE when active (rank-uniform λ)
+    if (noise && noise->lambda > 0.0 && noise->secs) { // collective when active (rank-uniform λ)
         CProfScope _n("dec/noise");
         mix_noise_density(rhoB, roots, w, g, owner, lay, *noise);
     }
@@ -1227,7 +1227,7 @@ DotBlockVec predict_forward_part(const DotBlockVec& psi, const BlockC& Csys, con
         return it != uown.end() && it->second == rank;
     };
 
-    // The two stages as ONE device batch when the work warrants it: stage 1 writes the G blocks
+    // The two stages as one device batch when the work warrants it: stage 1 writes the G blocks
     // as device outputs, stage 2 reads them there (no round-trip), only σ comes down. Non-owned
     // blocks stay zero-shaped on the host exactly as in the host path.
     double flops = 0.0;

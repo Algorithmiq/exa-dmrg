@@ -19,7 +19,7 @@ namespace {
 
 // "QBS3": the block header carries the run's symmetry mode, because the labels (N, 2Sz) vs
 // (N, 2S) and the des-from-cre relation (a transpose vs the adjoint tensor) differ between them.
-// des is NOT stored — it is regenerated from cre through bs_adjoint, which IS the transpose in
+// des is not stored — it is regenerated from cre through bs_adjoint, which is the transpose in
 // the Abelian mode.
 constexpr std::uint32_t kMagic = 0x51425333;
 
@@ -129,7 +129,7 @@ std::vector<SecRange> rd_secs(std::istream& is) {
 
 void write_bsop(std::ostream& os, const BlockSparseOp& op) {
     // Full operators keep the original format (count, bra, ket, blocks). Shells/stubs (the A/B
-    // host-offload writes stub stores through the block file) are tagged by a NEGATIVE count and
+    // host-offload writes stub stores through the block file) are tagged by a negative count and
     // additionally carry vrows/vcols — a round-trip preserves shell-ness exactly.
     if (op.shell()) {
         wr<std::int64_t>(os, -static_cast<std::int64_t>(op.nblocks()) - 1);
@@ -205,7 +205,7 @@ void write_renorm_block(std::ostream& os, const RenormBlock& rb) {
     for (std::int64_t a = 0; a < nl; ++a)
         for (int s = 0; s < 2; ++s)
             write_bsop(os, rb.cre[static_cast<std::size_t>(a)][s]);
-    // des is NOT written: des = adjoint(cre) is a construction invariant of every block producer
+    // des is not written: des = adjoint(cre) is a construction invariant of every block producer
     // (grow_renorm_*, truncate_block, grow_su2), so the reader regenerates
     // it bit-identically instead of paying scratch space and load traffic for it.
     write_bsop(os, rb.H);
@@ -226,7 +226,7 @@ RenormBlock read_renorm_block(std::istream& is) {
         q.n = rd<std::int32_t>(is);
         q.two_sz = rd<std::int32_t>(is);
     }
-    rb.setbasis(); // rebuild secs + A/B/P/Q/S basis (secs/dim/kind) from qn BEFORE inserting ops
+    rb.setbasis(); // rebuild secs + A/B/P/Q/S basis (secs/dim/kind) from qn before inserting ops
     rd_store<4>(is, rb.A);
     rd_store<4>(is, rb.B);
     rd_store<4>(is, rb.P);
@@ -247,7 +247,7 @@ RenormBlock read_renorm_block(std::istream& is) {
     return rb;
 }
 
-// A checkpoint holds the FULL centre-site slot range (four dot slices, sixteen dot pairs) whatever
+// A checkpoint holds the full centre-site slot range (four dot slices, sixteen dot pairs) whatever
 // the run's symmetry mode, so the layout is mode-independent; the slots a mode does not use are
 // empty and cost their length field.
 void write_blockc(std::ostream& os, const BlockC& c) {

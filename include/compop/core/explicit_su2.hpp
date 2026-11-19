@@ -11,7 +11,7 @@
 
 namespace compop {
 
-// The spin-adapted view of an EXPLICIT (dense Fock-space) block: the unitary onto the coupled
+// The spin-adapted view of an explicit (dense Fock-space) block: the unitary onto the coupled
 // (N, S, M) basis, and the extraction of reduced matrix elements from a dense operator. This is
 // the exact reference the SU(2) paths are gated against — the same construction that wrote the
 // tables in tests/data/su2_ref, so the two compare element by element.
@@ -45,7 +45,7 @@ struct SU2Basis {
     std::vector<int> mult_of_col;               // column -> multiplet
     std::vector<int> two_m_of_col;              // column -> 2M
     std::vector<std::vector<int>> cols_of_mult; // multiplet -> its columns, 2M descending
-    std::vector<SecRange> secs;                 // (N, 2S) sectors over the MULTIPLET index (start/len)
+    std::vector<SecRange> secs;                 // (N, 2S) sectors over the multiplet index (start/len)
     std::vector<int> sec_of_mult;               // multiplet -> sector
     std::vector<int> pos_of_mult;               // multiplet -> position inside its sector
 
@@ -84,14 +84,14 @@ std::map<int, DenseMatrix> couple_tensors(const std::map<int, DenseMatrix>& x,
 // The rank-1/2 tensors of an explicit block's elementary operators:
 //   a†_i : T_{+1/2} = a†_{i,alpha},  T_{-1/2} = a†_{i,beta}
 //   ~a_i : T_{+1/2} = a_{i,beta},    T_{-1/2} = -a_{i,alpha}
-// (the tilde combination is the one that IS a tensor; the plain (a_up, a_dn) pair is not).
+// (the tilde combination is the one that is a tensor; the plain (a_up, a_dn) pair is not).
 std::map<int, DenseMatrix> cre_tensor(const ExplicitBlock& blk, int i);
 std::map<int, DenseMatrix> des_tensor(const ExplicitBlock& blk, int i);
 
 // A rank-0 tensor from a scalar operator (a block Hamiltonian, a number operator).
 std::map<int, DenseMatrix> scalar_tensor(const DenseMatrix& o);
 
-// The complementary tensor operators of an explicit block X for EXTERNAL orbitals i, j, in the
+// The complementary tensor operators of an explicit block X for external orbitals i, j, in the
 // form the SU(2) block stores them — the Hamiltonian scalars of the spin-adapted decomposition
 // folded in, so every cross term of the two-site Hamiltonian carries the scalar 1:
 //   S'_i   = c_S · ( ½ Σ_{j∈X} h_ij ã_j + Σ_{jkl∈X} (ij|kl) n_kl ã_j )        rank 1/2, dN = −1

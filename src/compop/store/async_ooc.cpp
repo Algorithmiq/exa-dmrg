@@ -25,8 +25,8 @@ AsyncOoc::~AsyncOoc() {
         w_load_.join();
 }
 
-// Workers: pop a task under the lock, then do the (slow) disk I/O WITHOUT the lock so it overlaps the
-// main thread's compute + enqueues, then re-lock to publish completion. SEPARATE save and load
+// Workers: pop a task under the lock, then do the (slow) disk I/O without the lock so it overlaps the
+// main thread's compute + enqueues, then re-lock to publish completion. Separate save and load
 // workers — with one shared FIFO a multi-GB write-back queued ahead of the next prefetch would delay
 // the load past its hide window. Each queue stays FIFO; on stop a worker drains its remaining tasks
 // (saves must reach disk) before exiting.
@@ -67,7 +67,7 @@ void AsyncOoc::worker_loop(bool saves) {
         }
         else { // kLoad
             {
-                // Cross-queue ordering: a pending save of the SAME key must reach disk before the
+                // Cross-queue ordering: a pending save of the same key must reach disk before the
                 // load reads the file (a single FIFO would serialize this implicitly; two workers
                 // would race a half-written file). Saves never wait on loads → no cycle. The bump
                 // keeps this wait from spanning unrelated queued writes (see wait_saved).
@@ -98,7 +98,7 @@ void AsyncOoc::worker_loop(bool saves) {
 void AsyncOoc::save(char side, int idx, const RenormBlock& b) {
     {
         std::lock_guard<std::mutex> lk(m_);
-        // A save writes a NEW version → drop any completed prefetch of this key (defensive: in the sweep a
+        // A save writes a new version → drop any completed prefetch of this key (defensive: in the sweep a
         // prefetch is always consumed by ensure() within its half, before the other half re-saves that key,
         // so this is a no-op in practice — but it guarantees ensure() can never hand back a stale version).
         ready_.erase(key(side, idx));
@@ -118,12 +118,12 @@ void AsyncOoc::wait_saved(char side, int idx) {
         std::rethrow_exception(error_);
 }
 
-// Priority bump (caller holds m_): a waiter blocks until THIS key's write reaches disk, but the
+// Priority bump (caller holds m_): a waiter blocks until this key's write reaches disk, but the
 // save queue is FIFO — so the wait would span every unrelated write queued ahead of it (multi-GB
 // write-backs during build/formPQ, and the whole warm-up save tail at the first bond). Moving
 // the key's still-queued task to the front bounds any wait by the currently-running write plus
-// this block's own. Reordering INDEPENDENT keys' writes is free
-// (separate files); the FIRST match moves, so two pending writes of the same key (never happens
+// this block's own. Reordering independent keys' writes is free
+// (separate files); the first match moves, so two pending writes of the same key (never happens
 // in the sweep, defensively handled) keep their relative order.
 void AsyncOoc::bump_save(const Key& k) {
     if (!saving_.count(k))

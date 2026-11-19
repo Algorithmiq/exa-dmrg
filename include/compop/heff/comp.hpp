@@ -17,7 +17,7 @@
 #include "compop/store/renorm_block.hpp"
 
 // Four-operator effective Hamiltonian of the complementary-operator algorithm
-// (arXiv:2311.02854, Eq. 5/7/9-13). Each Hamiltonian term µ is a product of FOUR
+// (arXiv:2311.02854, Eq. 5/7/9-13). Each Hamiltonian term µ is a product of four
 // separate operators, one per coarse site of the two-site superblock  L | C1 | C2 | R :
 //     H = Σ_µ  Ô^L_µ ⊗ Ô^{C1}_µ ⊗ Ô^{C2}_µ ⊗ Ô^R_µ        (Eq. 5)
 // O^L, O^R act on the renormalized blocks (dim M_L, M_R); O^{C1}, O^{C2} are the bare
@@ -45,22 +45,22 @@ struct CompH {
     // with 4 × 4 dots; its owner comes from the Distribution (build_comp).
     TermList terms;
     // Internal coupling (Lb↔c1 / c2↔Rb): the O^L/O^R blocks of these terms point at the
-    // STORED RenormBlock operators (Lb/Rb.{A,B,…}) — disk-streamable, exactly the
+    // stored RenormBlock operators (Lb/Rb.{A,B,…}) — disk-streamable, exactly the
     // serialized set — so only the small 4×4 centre-site dots are built per bond and must be
-    // OWNED here. std::deque: push_back never invalidates element addresses, and a deque move
+    // owned here. std::deque: push_back never invalidates element addresses, and a deque move
     // (U1Matvec::build does h = std::move(src)) preserves them — the terms hold pointers in.
     std::deque<DenseMatrix> mu_dots;
     // Block-data-ptr → operator family (0=a 1=A 2=B 3=S 4=P 5=Q 6=H) for the [BSMEM] d_op breakdown.
-    // Populated by build_comp (which has Lb/Rb in scope) over BOTH the dot-extended sys/env facs AND
-    // the STORED Lb/Rb operators that the relocated coupling terms reference — so the plan compile
+    // Populated by build_comp (which has Lb/Rb in scope) over both the dot-extended sys/env facs and
+    // the stored Lb/Rb operators that the relocated coupling terms reference — so the plan compile
     // attributes a relocated block correctly even when it is uploaded before its content-dedup partner.
     std::unordered_map<const double*, signed char> op_family;
     // Profiling ≥ 3: per block data ptr its origin (OpTag::Origin), family and whether this rank
     // owns its key — the [vram-ledger] attribution of what the bond's matvec holds on the device.
     std::unordered_map<const double*, OpTag> op_tag;
-    // Device-resident comp-ops: per host comp-op OUTPUT block (keyed by its data ptr) the
+    // Device-resident comp-ops: per host comp-op output block (keyed by its data ptr) the
     // forming reductions Σ w·op(src) that reproduce it from the stored ops. make_device_plan marks
-    // those plan operands FORMED and emits plan.form so GpuExecutor builds them IN d_op (no upload). Empty
+    // those plan operands formed and emits plan.form so GpuExecutor builds them in d_op (no upload). Empty
     // ⇒ every operator uploaded. `keep` holds the identity/parity operands of the two blocks the
     // reductions read besides the stored ops. Both are freed with the fh transient after the upload.
     std::map<const double*, std::vector<FormEntry>> comp_forms;
@@ -97,7 +97,7 @@ CompH build_comp(const RenormBlock& Lb,
 // into its centre-site dot-state transitions (c1,c2)→(c1',c2') with a scalar weight — the Abelian-SZ
 // case where "O^μ_{C₁'C₁} and O^μ_{C₂'C₂} are just numbers, and Eqs. (9),(10) can be omitted" (paper
 // §2.2). The block operators O^L/O^R stay at dimension M_L/M_R (no 4M_L×4M_R materialization); the
-// L↔c1 and c2↔R Jordan-Wigner coupling is folded into the stored operators at BUILD time
+// L↔c1 and c2↔R Jordan-Wigner coupling is folded into the stored operators at build time
 // (dot-transfer form, see dotblocks.hpp), then factored back into the four separate factors (O^L
 // block, O^C1/O^C2 4×4 dots, O^R block). The term list (CompH) is moved in and owned here (the
 // term operator pointers stay valid); the device executor lets it go (release_host_operands).
@@ -108,8 +108,8 @@ public:
     // Build the per-bond units from the four-operator term list (Eq. 5): the run's chain expander
     // (U1ChainExpander, from the SymmetryRules) splits each µ-term into its dot-state transitions,
     // sorted by output block, and keeps this rank's owner range of them (MPI: each rank produces a
-    // PARTIAL σ / diagonal that the solve completes; one rank: every unit). The odd-h.c. output
-    // coupling parity (-1)^{N_L(ket)} is NOT folded into operator copies — it is derived from
+    // partial σ / diagonal that the solve completes; one rank: every unit). The odd-h.c. output
+    // coupling parity (-1)^{N_L(ket)} is not folded into operator copies — it is derived from
     // (hc && odd && OL) + the ket sector's particle-number parity wherever a unit is applied (CPU
     // apply, plan replay, diagonal) and rides as the per-GEMM sign on the device (see
     // MatvecPlan::G2::sgn). dist: the unit slice and, for the device Davidson, the vector slices
@@ -135,13 +135,13 @@ public:
     void set_chunk_budget(long doubles) { chunk_budget_ = doubles; }
     void set_plan_batch(int n) { plan_batch_ = n; }
     // Device-resident operator context holding the sys/env block's just-grown operators
-    // (cre/des/A/B/S/H). When set, the GpuExecutor ctor REFERENCES these blocks instead of
+    // (cre/des/A/B/S/H). When set, the GpuExecutor ctor references these blocks instead of
     // re-uploading them (op_ctx->device(host_ptr) resolves the resident device address) — the
     // renormalized operators stay on the GPU across the bond boundary. nullptr → upload all.
     void set_op_ctx(const GpuBondCtx* c) { op_ctx_ = c; }
 
     // Block-sparse diagonal of H_eff: the Davidson preconditioner directly as a DotBlockVec over the
-    // canonical target structure — NO dense 4M_L×4M_R matrix is formed. Only N-conserving terms
+    // canonical target structure — no dense 4M_L×4M_R matrix is formed. Only N-conserving terms
     // contribute (a†/A/P/S are off-diagonal in N): cheap, parity-free. This rank's units only.
     DotBlockVec diagonal() const override;
     bool diagonal_partial() const override { return true; }

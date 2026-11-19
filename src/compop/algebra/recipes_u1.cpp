@@ -21,10 +21,10 @@
 namespace compop {
 
 namespace {
-// Hash index over the shared `dots` pool. A LINEAR scan × dot_eq per recipe entry would be
+// Hash index over the shared `dots` pool. A linear scan × dot_eq per recipe entry would be
 // millions of entries × hundreds of dots at large K, the dominant grow/recipe host cost. The
 // index hashes the dot's content (zero-normalized: matmul products carry -0.0 where sums carry
-// +0.0, and dot_eq compares by VALUE) and verifies bucket hits with
+// +0.0, and dot_eq compares by value) and verifies bucket hits with
 // dot_eq — ids match the linear scan exactly (first equal wins; the pool never holds value
 // duplicates), so the recipes stay bit-identical. Each recipe builder constructs a local index
 // over the shared pool (re-indexing the prefix earlier builders appended — cheap, ~100s of dots).
@@ -58,7 +58,7 @@ struct DotIndex {
 };
 } // namespace
 
-// The complementary S forming recipe (ENV dot order, Eq 24): X.S extended + the dot-site integral terms.
+// The complementary S forming recipe (env dot order, Eq 24): X.S extended + the dot-site integral terms.
 // Env order: parity is in the 4×4 dot → pure reduction (one transpose flag for X.A^T). `bx` must outlive
 // the recipe (it holds the srcs).
 void comp_S_recipe_env(const RenormBlock& X,
@@ -137,8 +137,8 @@ void comp_S_recipe_env(const RenormBlock& X,
         }
 }
 
-// SYS dot order counterpart: the dot folds the JW block parity via bs_diag_mul_left/right(bx.PX,·); since
-// bx.PX is sector-constant ((-1)^N), that is a per-sector-block scalar ±1 folded into the WEIGHT
+// The sys dot order counterpart: the dot folds the JW block parity via bs_diag_mul_left/right(bx.PX,·); since
+// bx.PX is sector-constant ((-1)^N), that is a per-sector-block scalar ±1 folded into the weight
 // (parBra/parKet) — still a pure reduction over the stored compop.
 void comp_S_recipe_sys(const RenormBlock& X,
                        int p,
@@ -168,8 +168,8 @@ void comp_S_recipe_sys(const RenormBlock& X,
                 rec(i, s, bx.PX, oa[s], 0.5 * hip, false, false, false);
             for (int t = 0; t < 2; ++t) {
                 // Base-only store (KY09 §III.A): non-canonical B reads become canonical + transpose; the
-                // par flags anchor to the STORED matrix (M = op_tr(P_pb·S·P_pk)), so a fetched
-                // transpose flips tr AND swaps parBra↔parKet. A partners are a pure sign.
+                // par flags anchor to the stored matrix (M = op_tr(P_pb·S·P_pk)), so a fetched
+                // transpose flips tr and swaps parBra↔parKet. A partners are a pure sign.
                 for (int gk : Sorb)
                     for (int gl : Sorb) { // j=p : diag_mul_right(X.B, PX) → parKet
                         const double v = ints.v(i, p, gk, gl, s, t);
@@ -308,7 +308,7 @@ void comp_PQ_terms(const RenormBlock& X,
 }
 } // namespace
 
-// The complementary P/Q forming recipe (ENV dot order): the parity lives in the 4×4 dot, so every
+// The complementary P/Q forming recipe (env dot order): the parity lives in the 4×4 dot, so every
 // cross term is a plain reduction over X's cre/des and the identity.
 void comp_PQ_recipe_env(const RenormBlock& X,
                         int p,
@@ -375,7 +375,7 @@ void comp_PQ_recipe_env(const RenormBlock& X,
     comp_PQ_terms(X, p, ints, externals, /*l_first=*/false, rec, borrow);
 }
 
-// SYS dot order counterpart: a cross term with one index in X carries the block parity on the side
+// The sys dot order counterpart: a cross term with one index in X carries the block parity on the side
 // of the site operator, a per-sector sign folded into the weight (parBra/parKet).
 void comp_PQ_recipe_sys(const RenormBlock& X,
                         int p,
@@ -430,7 +430,7 @@ void comp_PQ_recipe_sys(const RenormBlock& X,
     comp_PQ_terms(X, p, ints, externals, /*l_first=*/true, rec, borrow);
 }
 
-// The folded block Hamiltonian H forming recipe (ENV dot order, keep_h_fold=true): the centre-site h, the
+// The folded block Hamiltonian H forming recipe (env dot order, keep_h_fold=true): the centre-site h, the
 // renormalized H^Rb, and the c2<->Rb internal coupling (cre·comp_S, S_p·cre, A·comp_P, B·comp_Q + their
 // h.c. transposes). Env order: parity is in the dot → pure reduction (transpose flag only). The 4×4 dots
 // (block_hamiltonian / comp_S/P/Q on the centre site) carry the integrals. Mirrors the H of
@@ -483,7 +483,7 @@ void comp_H_recipe_env(const RenormBlock& X,
                 }
 }
 
-// SYS dot order counterpart: the internal coupling folds the JW block parity (bs_diag_mul_right(·,PX) on
+// The sys dot order counterpart: the internal coupling folds the JW block parity (bs_diag_mul_right(·,PX) on
 // the cre/S_p sources) → per-block ±1 in the weight (parKet), with the same transpose-h.c. terms.
 void comp_H_recipe_sys(const RenormBlock& X,
                        int p,
@@ -530,10 +530,10 @@ void comp_H_recipe_sys(const RenormBlock& X,
                 }
 }
 
-// The NORMAL families (cre, A=a†a†, B=a†a) forming recipe — appended DIRECTLY from the stored compop of X
+// The normal families (cre, A=a†a†, B=a†a) forming recipe — appended directly from the stored compop of X
 // (no host bs_axpy / build_*_dotblocks materialization; complementary-operator references the stored operators). Each
-// is SINGLE-contribution (one source × dot per key): the dot-extension of X's operators by the new site p. family tags
-// cre=0, A=1, B=2. Mirrors the cre/A/B loops of build_{env,sys}_dotblocks term-for-term. ENV dot order (p first):
+// is single-contribution (one source × dot per key): the dot-extension of X's operators by the new site p. family tags
+// cre=0, A=1, B=2. Mirrors the cre/A/B loops of build_{env,sys}_dotblocks term-for-term. The env dot order (p first):
 // parity lives in the dot → no parity flags.
 void comp_normal_recipe_env(const RenormBlock& X,
                             int p,
@@ -560,7 +560,7 @@ void comp_normal_recipe_env(const RenormBlock& X,
         for (int s = 0; s < 2; ++s)
             rec(recipe_code(Fam::Cre), {i, s, 0, 0}, bx.cre(loc(X, i), s), oP);
     // --- normal A=a†a†, B=a†a (i,j ∈ {p}∪X), base-only (KY09 §III.A): only the canonical half is
-    // formed/projected/stored (source X.A/X.B at the SAME key is canonical too); consumers
+    // formed/projected/stored (source X.A/X.B at the same key is canonical too); consumers
     // regenerate partners via fetch_A/fetch_B. ---
     for (int gi : orbs)
         for (int gj : orbs)
@@ -593,7 +593,7 @@ void comp_normal_recipe_env(const RenormBlock& X,
                 }
 }
 
-// SYS dot order (p last): the dot folds the JW block parity via bs_diag_mul_left/right(bx.PX,·) → a
+// The sys dot order (p last): the dot folds the JW block parity via bs_diag_mul_left/right(bx.PX,·) → a
 // per-sector-block scalar ±1 in the weight (parBra/parKet). Mirrors build_sys_dotblocks' cre/A/B loops.
 void comp_normal_recipe_sys(const RenormBlock& X,
                             int p,
@@ -652,11 +652,11 @@ void comp_normal_recipe_sys(const RenormBlock& X,
                 }
 }
 
-// filter_sh_recipe (declared in dotblocks_internal.hpp — SHARED by the grow and the matvec's comp-S,
+// filter_sh_recipe (declared in dotblocks_internal.hpp — shared by the grow and the matvec's comp-S,
 // host and device): drop the S/H contributions this rank does not own — an A/B (2-index)-sourced
-// contribution belongs to its pair's OWNER rank, one from a replicated source (cre/des/S/H/IX/PX/site
+// contribution belongs to its pair's owner rank, one from a replicated source (cre/des/S/H/IX/PX/site
 // pieces) to rank 0 — so every contribution is counted exactly once across ranks. The projected/formed
-// S/H come out PARTIAL and are completed by a rank merge / device reduce (grow: allreduce_grow_sh —
+// S/H come out partial and are completed by a rank merge / device reduce (grow: allreduce_grow_sh —
 // the paper's "communication of Ŝp and Ĥ"; matvec-S: build_comp's S merge). The A/B outputs (family
 // 1/2) are output-filtered in form_and_project_facs_gpu; cre stays replicated-compute. No-op at
 // 1 rank. A source's owner follows from its identity: X's stored A/B, cre/des and S by their keys
@@ -674,8 +674,8 @@ void filter_sh_recipe(std::vector<SContrib>& recipe, const RenormBlock& X, bool 
             const int ow = own >= 0 ? own : dist.replicated_owner();
             if (ow != dist.rank()) {
                 if (!zero_weight)
-                    continue; // DROP (grow: the projection uniformizes the structure)
-                c.w = 0.0;    // KEEP as zero (matvec: unprojected S needs rank-uniform structure → flat merge)
+                    continue; // drop (grow: the projection uniformizes the structure)
+                c.w = 0.0;    // keep as zero (matvec: unprojected S needs rank-uniform structure → flat merge)
             }
         }
         kept.push_back(c);

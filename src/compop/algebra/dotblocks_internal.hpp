@@ -23,8 +23,8 @@ namespace compop {
 
 // Block-sparse building blocks of a renormalized block X for the dot-block recursion:
 // sector ranges, identity, parity diag, and the elementary site ops a†/a as block-sparse.
-// Block-sparse VIEW of a renormalized block: the site-extended identity/parity are built here
-// (diagonals, cheap), while the block Hamiltonian and the per-orbital cre/des are REFERENCED — they
+// Block-sparse view of a renormalized block: the site-extended identity/parity are built here
+// (diagonals, cheap), while the block Hamiltonian and the per-orbital cre/des are referenced — they
 // already are block-sparse over the same sector ranges. Copying them instead would duplicate the
 // whole cre/des store on every call (gigabytes at production bond dimension, several calls per
 // bond). The view therefore must not outlive the block it was built from; every consumer takes it
@@ -45,7 +45,7 @@ BSBlock bs_block(const RenormBlock& X);
 int loc(const RenormBlock& X, int g);
 
 // Exact value-equality of two dot matrices. The dots within one operator's factor list are
-// produced by identical matmul()/site-op calls, so factors that share a dot are BIT-identical
+// produced by identical matmul()/site-op calls, so factors that share a dot are bit-identical
 // — exact equality is the correct, robust merge key (no tolerance needed).
 bool dot_eq(const DenseMatrix& a, const DenseMatrix& b);
 
@@ -53,7 +53,7 @@ bool dot_eq(const DenseMatrix& a, const DenseMatrix& b);
 // factor, and drop the factors (the dense grow's form of an operator).
 void expand_dot_blocks(DotOp& O);
 
-// Borrow-fac insert (factor mode only): the fac REFERENCES the stored operator instead of
+// Borrow-fac insert (factor mode only): the fac references the stored operator instead of
 // copying it. B must outlive the CompH/plan (stored RenormBlock ops, or the build's Y.IX/Y.PX).
 void addf_ref(DotOp& O,
               const BlockSparseOp& B,
@@ -63,7 +63,7 @@ void addf_ref(DotOp& O,
               int M);
 
 // Structure-only factor insert (zero-weight contribution above one rank, factor mode): find or
-// create the fac for dot D and add src's (tr-mapped) block STRUCTURE as zeros — the blocks a
+// create the fac for dot D and add src's (tr-mapped) block structure as zeros — the blocks a
 // zero-weight bs_axpy would create, without the O(M²) work, so the fac stays rank-uniform for
 // the order-aligned rank merge.
 inline void addf_struct(DotOp& O,
@@ -101,7 +101,7 @@ inline void addf_struct(DotOp& O,
 }
 
 // O += coeff · kron(block, dot) in dot-transfer-block form: O_{ab} += coeff·dot(a,b)·block,
-// accumulated BLOCK-SPARSE (no dense M×M ever formed). Optionally (rec) records the (block,dot)
+// accumulated block-sparse (no dense M×M ever formed). Optionally (rec) records the (block,dot)
 // factor for the four-operator term list instead of filling blk[16] — see the body.
 template <class BlockT>
 void addf_impl(DotOp& O,
@@ -123,13 +123,13 @@ void addf_impl(DotOp& O,
             addf_struct(O, B, D, /*tr=*/false, secs, M);
             return;
         }
-        // Factor mode (build_comp → the matvec): the σ-vector consumes ONLY .facs (the
+        // Factor mode (build_comp → the matvec): the σ-vector consumes only .facs (the
         // (block,dot) factor list, via the term list and its units). The materialized dot-transfer blocks
         // blk[16] are never read on this path, so skip the bs_axpy that fills them — it is
         // the bulk of build_comp and also the bulk of its host RAM. blk[16] is built only in
         // block mode (rec=false: grow_renorm/project + the warm-up materialize path).
         //
-        // CONSOLIDATE ON INSERT: merge into the existing factor that shares this dot —
+        // Consolidate on insert: merge into the existing factor that shares this dot —
         // O_{·} = (Σ_k c_k·B_k) ⊗ D — instead of appending a fresh factor per term, so .facs
         // stays at O(distinct dots). Bit-exactness: factors arrive in a fixed order (each
         // operator is filled by a single thread), so the first-seen-dot ordering and per-dot
@@ -157,7 +157,7 @@ void addf_impl(DotOp& O,
         return;
     }
     // Block mode: O_{ab} += coeff·D(a,b)·B, one scalar per dot transition. In SU(2) mode the
-    // output is indexed by the COUPLED sector, which (block sector, dot) does not determine, and
+    // output is indexed by the coupled sector, which (block sector, dot) does not determine, and
     // every (block sector pair, coupled sector pair) block carries its own recoupling scalar
     // (block_dot_factor) — a different output structure, not a different weight.
     if (sym_mode() == SymMode::SU2)
@@ -201,7 +201,7 @@ struct OpPool {
         const DenseMatrix& m = op.blk[static_cast<std::size_t>(x)];
         return add_ptr(m.data().data(), static_cast<int>(m.data().size()), false, operand_id(op, x));
     }
-    // Register a raw (sub-)pointer + length — for gathering a contiguous ROW SLICE of a source block
+    // Register a raw (sub-)pointer + length — for gathering a contiguous row slice of a source block
     // (the wastack row-chunking) without materializing the slice. Deduped by pointer like add(); a
     // full-block slice (offset 0, full length) yields the block's own pointer, so it still matches a
     // ctx-resident copy. stub: the host buffer holds only the block's diagonal (sz is the full block).
@@ -223,9 +223,9 @@ struct OpPool {
 // One recorded factor contribution for a family operator (cre/A/B/S/H/P/Q): reduce `src` (transposed
 // for an A^T term) into the output operator `key` — the family key: {i,s,0,0} for cre/S,
 // {i,j,s,t} for A/B/P/Q, {0,0,0,0} for the single H — at dot-id `did`, with weight w. parBra/parKet
-// fold the SYS-order block parity (bx.PX = diag((-1)^N), sector-constant) into the weight per
+// fold the sys-order block parity (bx.PX = diag((-1)^N), sector-constant) into the weight per
 // sector block: bs_diag_mul_left(PX,·) scales rows by parity(src.bra), _right(·,PX) scales cols
-// by parity(src.ket); with a transpose the post-transpose bra is src.ket. ENV order needs neither
+// by parity(src.ket); with a transpose the post-transpose bra is src.ket. The env order needs neither
 // flag. src is a stored block-sparse op (alive through the reduction).
 struct SContrib {
     std::array<int, 4> key;
@@ -233,14 +233,14 @@ struct SContrib {
     const BlockSparseOp* src;
     double w;
     bool tr, parBra, parKet;
-    int family = 0; // recipe_code of the output family — disambiguates keys in the UNIFIED fused call
+    int family = 0; // recipe_code of the output family — disambiguates keys in the unified fused call
                     // (S {i,s,0,0} would collide with A {i,0,0,0}); ignored by reduce_facs_gpu
                     // (single-family).
     // Spin ranks (doubled) of the source block operator, the dot operator and their coupled
     // product — the labels the SU(2) recoupling scalar of each (source block, dot transition) →
     // output block GEMM is computed from (block_dot_factor, coupled.hpp). All 0 in U1 mode.
     int two_k_src = 0, two_k_dot = 0, two_k_out = 0;
-    // The hermitian partner of a rank-0 cross term is the LITERAL transpose of the assembled term:
+    // The hermitian partner of a rank-0 cross term is the literal transpose of the assembled term:
     // the effective block operator (adjoint if `tr`, parities applied) and the parity-included dot
     // plainly transposed, and the recoupling scalar evaluated with the bra/ket roles of the
     // untransposed term.
@@ -377,15 +377,15 @@ void comp_normal_recipe_sys(const RenormBlock& X,
                             std::vector<DenseMatrix>& dots);
 
 // Multi-rank owner filter for the S/H recipe: a 2-index (A/B)-sourced contribution
-// belongs to its pair's OWNER rank, a replicated-sourced one to rank 0 — so every contribution is
-// summed exactly once across ranks and the device forming produces a per-rank PARTIAL S/H
-// (completed by a rank merge / device reduce). No-op at 1 rank. Sources matched by ADDRESS against
+// belongs to its pair's owner rank, a replicated-sourced one to rank 0 — so every contribution is
+// summed exactly once across ranks and the device forming produces a per-rank partial S/H
+// (completed by a rank merge / device reduce). No-op at 1 rank. Sources matched by address against
 // X's stored A/B.
-//   zero_weight=false (grow): DROP the non-owned contributions. Valid where the result is PROJECTED
+//   zero_weight=false (grow): drop the non-owned contributions. Valid where the result is projected
 //     (Cᵀ·S·C — C is rank-identical), which uniformizes the block structure regardless of which
 //     partial blocks each rank formed.
-//   zero_weight=true (matvec): KEEP every contribution but ZERO the non-owned weights. The raw
-//     (unprojected) comp-S needs a rank-uniform block structure for the FLAT merge — the replicated
+//   zero_weight=true (matvec): keep every contribution but zero the non-owned weights. The raw
+//     (unprojected) comp-S needs a rank-uniform block structure for the flat merge — the replicated
 //     X.S base term (kept, w=0 off rank 0) lays down the full structure on every rank, values stay
 //     owner-partial.
 // The owners come from `dist`.

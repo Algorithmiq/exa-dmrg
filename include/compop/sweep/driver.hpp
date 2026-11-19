@@ -18,7 +18,7 @@ namespace compop {
 // block-sparse throughout (the only path); set gpu for the device-resident matvec/renormalization
 // (it falls back to the CPU block-sparse executor when no GPU is present).
 //
-// This struct is the COMPLETE engine configuration: together with the embedded Config (all
+// This struct is the complete engine configuration: together with the embedded Config (all
 // tuning knobs) it fully determines every plan/chunking decision. A multi-process (MPI) driver
 // broadcasts rank 0's instance so all ranks compute identical plans — nothing else is read from
 // the environment once the run starts (scratch location aside, which may differ per rank).
@@ -26,7 +26,7 @@ struct RunOptions {
     // The symmetry the renormalized bases are labelled by (COMPOP_SYM=u1|su2, Python kwarg
     // `sym`). U1: the Abelian (N, 2Sz) labels, and `two_sz` is 2*S_z; unrestricted integrals
     // select UHF_U1 by themselves. SU2: spin-adapted (N, S) multiplets — `two_sz` is then 2*S,
-    // the total spin of the target, and the bond dimension counts MULTIPLETS. Restricted
+    // the total spin of the target, and the bond dimension counts multiplets. Restricted
     // integrals only. Setting UHF_U1 here is an error: the integrals decide that.
     SymMode sym = SymMode::U1;
     bool gpu = false; // COMPOP_GPU — device-resident matvec (falls back to CPU if none)
@@ -47,7 +47,7 @@ struct RunOptions {
                                 // basis anyway. A smaller seed may need a few more sweeps to
                                 // converge but not a worse final energy.
     double e_conv = 0.0;        // COMPOP_E_CONV — energy convergence criterion in Ha (0 = off):
-                                // stop once BOTH directions move less than e_conv against their
+                                // stop once both directions move less than e_conv against their
                                 // own predecessor (per-sweep min bond energies; with several roots
                                 // every root's energy at the sweep's lowest averaged bond). Each comparison
                                 // spans a full round trip because consecutive halves end at
@@ -81,17 +81,17 @@ struct RunOptions {
                              // default (device 0 of the visible set); kGpuDeviceAuto
                              // (COMPOP_GPU_DEVICE=auto) = the engine chooses one card per rank
                              // on each node and checks it (comm/gpu_layout.hpp). Applied before
-                             // the first device call. PER-PROCESS: this field (like
+                             // the first device call. Per-process: this field (like
                              // scratch_dir/comm_f) is not part of the rank-0 broadcast payload.
     long comm_f = -1;        // MPI communicator as the FORTRAN handle (mpi4py comm.py2f() /
                              // MPI_Comm_c2f); < 0 = MPI_COMM_WORLD. The run executes on all
                              // ranks of this communicator (µ-term-distributed matvec with
                              // σ-Allreduce); a 1-rank communicator reproduces the serial
-                             // behaviour bit-identically. PER-RANK field.
+                             // behaviour bit-identically. Per-rank field.
     std::string scratch_dir; // OOC scratch root; empty = default (COMPOP_SCRATCH / TMPDIR / cwd)
     // After every half of a solving sweep rank 0 saves the isometries that half produced here (the
     // system isometries after a forward half, the environment isometries after a backward one;
-    // write_isometry_dir, the format trial_isometries() reads); empty = no checkpoints. PER-RANK.
+    // write_isometry_dir, the format trial_isometries() reads); empty = no checkpoints. Per-rank.
     std::string checkpoint_dir;
     // Orbital reordering, applied by the Session: it chooses the chain order, solves on the
     // integrals permuted into it and returns every orbital-indexed result in the caller's order.
@@ -123,7 +123,7 @@ std::vector<double> run_weights(const RunOptions& opts);
 std::vector<double> fit_noise_schedule(const std::vector<double>& noise, int n_sweeps, bool cut);
 
 // Sector-resolved decimation eigenvectors: diagonalize the (block-diagonal) matrix A separately in
-// EACH (N,2Sz) sector of basis qn and keep the M extreme eigenvectors across all sectors (largest
+// each (N,2Sz) sector of basis qn and keep the M extreme eigenvectors across all sectors (largest
 // weight for a density matrix → lowest=false; lowest energy for H → lowest=true). Each kept column
 // lives in one sector (definite QN), sector-contiguous. Dense reference for the block-sparse
 // decimation (decimate_sys_bs/decimate_env_bs); exposed for that bit-exactness test.
@@ -160,8 +160,8 @@ struct RunResult {
     bool retained_fwd = false;
 };
 
-// Complementary-operator ("compop") DMRG (arXiv:2311.02854). Two-site finite sweeps; ONE sweep =
-// ONE direction (the Block2/Focus convention) — sweeps alternate forward/backward starting
+// Complementary-operator ("compop") DMRG (arXiv:2311.02854). Two-site finite sweeps; one sweep =
+// one direction (the Block2/Focus convention) — sweeps alternate forward/backward starting
 // forward, so a full round trip counts as 2 and a run may end on either chain end. Left/right
 // renormalized blocks grow toward two centre sites; the factorized H_eff (Eq. 5) is solved by a
 // block-sparse Davidson restricted to the (n_elec, two_sz) sector (the restriction is structural —
@@ -183,10 +183,10 @@ struct SweepTestOptions {
     double prediction_error = 0.0; // out: the largest |E(guess) − E(bond)| over the run
 };
 
-// `measure` (optional): the observables of a MEASUREMENT SWEEP (session.cpp), visited on the LAST
-// sweep of the run, which must be a FORWARD half (the caller sizes n_sweeps so exactly one forward
+// `measure` (optional): the observables of a measurement sweep (session.cpp), visited on the last
+// sweep of the run, which must be a forward half (the caller sizes n_sweeps so exactly one forward
 // half ends the run; e_conv must be off). Each bond is visited once after the solve and (b >= 1)
-// the decimation, while BOTH blocks are still live (under the A/B offload a stubbed pair is read on
+// the decimation, while both blocks are still live (under the A/B offload a stubbed pair is read on
 // the device: R's in the A/B window, L's in BondContext::sys_stash): psi = the freshly converged
 // two-site state (rank-0 broadcast, normalized), L/R = the blocks the solve used ({0..b-1} /
 // {b+2..K-1}, vacuum at the edges), cs = the isometry this bond's decimation just produced

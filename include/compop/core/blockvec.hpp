@@ -45,7 +45,7 @@ void scal(BlockVec& v, double alpha);                    // v *= alpha
 double norm(const BlockVec& v);                          // sqrt(dot(v,v))
 
 // Dot-resolved block-sparse wavefunction: the centre-dot blocks B[dot_pair(c1,c2)], each a BlockVec
-// over the L-block / R-block QN sectors (the M_L / M_R block bases, NOT the dot-extended 4M
+// over the L-block / R-block QN sectors (the M_L / M_R block bases, not the dot-extended 4M
 // bases). This is the representation the matvec operates on: the operator O^L/O^R GEMMs are
 // already per (l-sector, r-sector) block over exactly these sectors. Equivalent to the dense
 // 4M_L×4M_R Ψ (row l*4+c1, col c2*M_R+r), block-sparse — only QN-allowed (l-sec, r-sec) blocks

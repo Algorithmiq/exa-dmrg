@@ -177,7 +177,7 @@ if(USE_CUDA AND CMAKE_CUDA_COMPILER)
                                 src/compop/backend/gpu/overlap.cu)
   target_link_libraries(compop PUBLIC CUDA::cublas CUDA::cusolver CUDA::cudart)
   set_target_properties(compop PROPERTIES CUDA_ARCHITECTURES "${DMRG_CUDA_ARCH}")
-  # NCCL (optional): NVLink/GPUDirect GPU collectives, INDEPENDENT of the MPI's CUDA-awareness — the
+  # NCCL (optional): NVLink/GPUDirect GPU collectives, independent of the MPI's CUDA-awareness — the
   # transport for the device-region S/σ reductions. Auto-detected; the code
   # falls back to CUDA-aware MPI / host-staging when absent. -DUSE_NCCL=OFF to force it off.
   option(USE_NCCL "Use NCCL for the device GPU collectives (falls back to MPI when off/absent)" ON)
@@ -193,7 +193,7 @@ if(USE_CUDA AND CMAKE_CUDA_COMPILER)
   endif()
   # The grow's host-side marshalling in the executor (staging-concat before the bulk H2D, output-split
   # after the D2H) is embarrassingly parallel per operator block and dominates the grow host-prep at
-  # scale. Forward -fopenmp to nvcc's HOST compiler so those `#pragma omp` loops thread: the
+  # scale. Forward -fopenmp to nvcc's host compiler so those `#pragma omp` loops thread: the
   # OpenMP::OpenMP_CXX interface flag is gated on COMPILE_LANGUAGE:CXX, so the .cu host pass misses it
   # (the runtime, libgomp, is already linked through OpenMP::OpenMP_CXX).
   target_compile_options(compop PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-fopenmp>)

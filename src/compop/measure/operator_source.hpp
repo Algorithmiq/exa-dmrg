@@ -16,11 +16,11 @@ namespace compop::measure_detail {
 // Position of a global orbital in the block, -1 when the block does not hold it.
 int local_index(const RenormBlock& X, int orb);
 
-// ≤2 normal-ordered elementary ops on a block, resolved to ONE block-sparse operator view.
+// ≤2 normal-ordered elementary ops on a block, resolved to one block-sparse operator view.
 struct SideOp {
     const BlockSparseOp* op = nullptr; // a store entry; null with !owns && !zero → identity
     BlockSparseOp own;                 // storage when a transpose or a region fetch made one
-    bool owns = false;                 // read `own`, not `op` — NEVER a self-pointer, which would
+    bool owns = false;                 // read `own`, not `op` — never a self-pointer, which would
                                        // not survive a move of this object
     double sign = 1.0;
     bool zero = false;
@@ -28,7 +28,7 @@ struct SideOp {
     const BlockSparseOp* get() const { return owns ? &own : op; }
 };
 
-// The stored operator a side of one element resolves to, WITHOUT touching its values: the store
+// The stored operator a side of one element resolves to, without touching its values: the store
 // entry, whether the element needs its transpose, and the reordering sign. Structure is all the
 // device path needs (the values are already in a device region), and it is what the host path
 // materializes from.

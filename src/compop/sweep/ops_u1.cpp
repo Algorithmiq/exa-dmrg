@@ -334,7 +334,7 @@ void U1Ops::stash_advance(GpuBondCtx* out, int bond) {
 // store P,Q; they are formed here, right before the matvec build, on the device when use_gpu. No-op
 // if X already has P/Q (or is the vacuum/edge block).
 void U1Ops::ensure_block_pq(RenormBlock& X, const std::vector<int>& ext, const GpuBondCtx* stash) {
-    // Reuse only a COMPLETE P/Q pair (recursion-grown or a kept host forming). A half store (one
+    // Reuse only a complete P/Q pair (recursion-grown or a kept host forming). A half store (one
     // family present) is re-formed as a unit — see release()'s paired clear.
     if ((!X.P.m.empty() && !X.Q.m.empty()) || X.e.orbs.empty() || ext.empty())
         return;
@@ -342,10 +342,10 @@ void U1Ops::ensure_block_pq(RenormBlock& X, const std::vector<int>& ext, const G
         // The scratch trim and the executor-pool release run at the top of the bond, not here,
         // ahead of the cre/des hydration (see build): both synchronise the device, and issued after
         // the hydration's asynchronous collective they would block the host on it.
-        // Upload the A/B sources ONCE, shared by the P and the Q forming. The ctx is the PERSISTENT
+        // Upload the A/B sources once, shared by the P and the Q forming. The ctx is the persistent
         // per-bond one: after forming, the P/Q blocks are added too, and the matvec ctor references
         // everything in it.
-        // A/B host-offload: STUB blocks have no host bytes to upload — they stay resident in the
+        // A/B host-offload: stub blocks have no host bytes to upload — they stay resident in the
         // predecessor grow's device stash (`stash`, chained as the ctx parent below), which is kept
         // alive exactly while the block is stubbed.
         formpq_ctx_.reset();
@@ -386,18 +386,18 @@ void U1Ops::ensure_block_pq(RenormBlock& X, const std::vector<int>& ext, const G
     seal_ids(X);
     if (use_gpu_)
         // The forming's per-group transient scratch can reach tens of GB at a CN bond (the comp side
-        // is the BIG block there). Keep the cache only at comp-S-region size — retaining a monster
+        // is the big block there). Keep the cache only at comp-S-region size — retaining a monster
         // region through the sweep starves the matvec/Davidson of VRAM.
         gpu_region_scratch_trim(std::size_t(4) << 30);
     if (prof_) { // mode-B accounting: the P/Q bytes a stored-P/Q run would carry instead
-        // Count OWNED pairs only, so the cross-rank sum in the [pqform] line counts each pair ONCE:
+        // Count owned pairs only, so the cross-rank sum in the [pqform] line counts each pair once:
         // the resident owned-only path holds only owned pairs, but the CPU path and the
         // non-resident GPU fallback replicate the completed P/Q on every rank.
         const int rank = dist_.rank();
         auto owned = [&](const std::array<int, 4>& k) {
             return dist_.pair_owner(k[0] * 2 + k[2], k[1] * 2 + k[3]) == rank;
         };
-        std::size_t d = 0; // VIRTUAL doubles — resident-mode diag shells count their full block
+        std::size_t d = 0; // virtual doubles — resident-mode diag shells count their full block
         for (const auto& kv : X.P.m)
             if (owned(kv.first))
                 d += kv.second.velems();
@@ -440,12 +440,12 @@ void U1Ops::build(int b, int grow_dir, BondShape& s) {
     const bool sys_normal = (b + 1) <= (K_ - 1 - b);
     rss_phase_push("plan"); // bond preparation through plan.build: hydration, P/Q forming, fh, plan
     // Distributed cre/des: the dot-extension facs borrow stored cre/des host pointers across
-    // ownership, so the SOLVE runs inside a hydration window. Device mode (default): both blocks
-    // hydrate into ONE device region, the host stores stay stubs. Host mode (cd_device=0 kill
+    // ownership, so the solve runs inside a hydration window. Device mode (default): both blocks
+    // hydrate into one device region, the host stores stay stubs. Host mode (cd_device=0 kill
     // switch): in-place windows. Audit bit 16 skips the solve window to map host-side readers.
     // The bond's device housekeeping first: the previous grow's executor pool and a region the
     // preceding grow/compS left cached must not sit captive while this bond's forming allocates its
-    // context. Both frees synchronise the whole device, so they run BEFORE the cre/des hydration
+    // context. Both frees synchronise the whole device, so they run before the cre/des hydration
     // issues its asynchronous collective, whose wait the P/Q forming then covers.
     if (use_gpu_) {
         gpu_res_release_buffers();
@@ -479,14 +479,14 @@ void U1Ops::build(int b, int grow_dir, BondShape& s) {
                              first.c_str());
         }
     arrival_mark(ctx_, kArrStart);
-    const double tb0 = prof_ ? steady_now() : 0; // start build timing AFTER the OOC loads
-    // Free the PREVIOUS bond's matvec device pool (d_op + U/V, idle since its Davidson ended)
-    // BEFORE this bond's build: the P/Q forming and the comp-S region reduce are the per-bond VRAM
+    const double tb0 = prof_ ? steady_now() : 0; // start build timing after the OOC loads
+    // Free the previous bond's matvec device pool (d_op + U/V, idle since its Davidson ended)
+    // before this bond's build: the P/Q forming and the comp-S region reduce are the per-bond VRAM
     // peaks and must not compete with a stale pool. The d_op budget reserve survives the release.
     if (use_gpu_)
         gpu_bs_release_matvec_buffers();
-    // A/B stash validity — the predecessor grow's device-resident A/B output IS this bond's stored
-    // Lb/Rb A/B. Computed BEFORE the P/Q forming: under the A/B host-offload the comp side's stubs
+    // A/B stash validity — the predecessor grow's device-resident A/B output is this bond's stored
+    // Lb/Rb A/B. Computed before the P/Q forming: under the A/B host-offload the comp side's stubs
     // resolve against this stash during the forming, and build_comp's comp-S device forming
     // resolves its stored sources against it too.
     const GpuBondCtx* g1ok =
@@ -494,8 +494,8 @@ void U1Ops::build(int b, int grow_dir, BondShape& s) {
     // The same stash is the source of this bond's grow: the matvec may park it for the solve
     // (compop_park_stash_set); the grow brings it back.
     compop_park_stash_set(g1ok ? g1prev_ : nullptr);
-    // Form the COMP side's block-level P,Q on demand from its A,B (the normal side never needs
-    // them). Timed INSIDE the build bracket + its own summary row (build/formPQ).
+    // Form the comp side's block-level P,Q on demand from its A,B (the normal side never needs
+    // them). Timed inside the build bracket + its own summary row (build/formPQ).
     {
         CProfScope _fpq("build/formPQ");
         ctx_.mem.phase(MemPhase::FormPQ);
@@ -520,7 +520,7 @@ void U1Ops::build(int b, int grow_dir, BondShape& s) {
                 fl += gpu_res_gemm_flops() - f0;
             }
         } _fpqcap{prof_, tim_.fpq_rg, tim_.fpq_flops, _fpq0, _fpqf0};
-        // The async OOC save reads the block BY REFERENCE — wait out a pending save of this block
+        // The async OOC save reads the block by reference — wait out a pending save of this block
         // before mutating it (wait_saved is a no-op when nothing is pending).
         if (sys_normal) {
             if (b != K_ - 2) {
@@ -619,8 +619,8 @@ void U1Ops::build(int b, int grow_dir, BondShape& s) {
     plan.set_device(use_gpu_);
     plan.set_chunk_budget(opts_.gpu_chunk_doubles); // <=0 → cfg/adaptive (handled in comp_plan)
     plan.set_plan_batch(opts_.plan_batch);
-    // Reference the A,B stash in the MATVEC too. The stash holds the predecessor grow's output A,B
-    // — which IS this bond's stored Lb/Rb A,B (forward bond b reads Lblk[b-1], stashed by grow(b-1);
+    // Reference the A,B stash in the matvec too. The stash holds the predecessor grow's output A,B
+    // — which is this bond's stored Lb/Rb A,B (forward bond b reads Lblk[b-1], stashed by grow(b-1);
     // backward bond b reads Rblk[b+2], stashed by the previous backward grow). The borrow-facs make
     // the plan's operand pointers the stored blocks' host pointers = the stash's registry keys, so
     // GpuExecutor references the resident device copies instead of uploading the A,B per bond. A
@@ -643,7 +643,7 @@ void U1Ops::build(int b, int grow_dir, BondShape& s) {
         gpu_region_scratch_trim(0);
         // Ledger for the plan (see gpu_bs_set_external_resident_bytes): every resident device buffer
         // outside the pool that stays through the solve window. The cre/des region counts only when
-        // it SURVIVES the solve — under the release policy the matvec ctor frees it right after
+        // it survives the solve — under the release policy the matvec ctor frees it right after
         // copying its operands, and reserving it anyway would leave that VRAM idle for the bond.
         const std::size_t cd_b = cd_ctx_.resident_bytes();
         const bool cd_freed = cd_b && cd_region_fate().by_policy(); // the executor's rule
@@ -653,7 +653,7 @@ void U1Ops::build(int b, int grow_dir, BondShape& s) {
                                            + gpu_region_scratch_bytes() + compop_cd_stream_reserve_bytes());
     }
     if (use_gpu_ && per_bond_) {
-        // [vram2]: the RESIDENT device buffers that live OUTSIDE the executor pool — the [vram]
+        // [vram2]: the resident device buffers that live outside the executor pool — the [vram]
         // "pool-peak" only counts d_op/U/V. Their sum is the "consumed − pool-peak" gap: the formed
         // P/Q, the hydrated cre/des region, the A/B stash, the forming scratch and the host-collective
         // staging. The cd region does not shrink with the rank count.
@@ -700,7 +700,7 @@ void U1Ops::build(int b, int grow_dir, BondShape& s) {
         tim_.build += steady_now() - tb0;
 }
 
-// The fully block-sparse Davidson (the paper's eigensolver, §2.1): the wavefunction AND the
+// The fully block-sparse Davidson (the paper's eigensolver, §2.1): the wavefunction and the
 // diagonal preconditioner are block-sparse. psi carries the prediction/cross-sweep guess in and the
 // converged vector out; the sector restriction is structural (only target-sector blocks exist).
 // COMPOP_RSS_TRACE: per-bond host-residency attribution — VmRSS plus the ψ-sized object footprints
@@ -743,13 +743,13 @@ std::vector<double> U1Ops::solve_roots(int b, StateBlock& roots) {
         // block structure is rank-uniform already, so canonicalizing the guess needs no completion.
         if (rss_trace)
             std::fprintf(stderr, "[rss] b=%d diag  rss=%.0fMB diag=%.0fMB\n", b, rss_vmrss_mb(), rmb(dvDiag));
-        // Canonicalize each guess to THIS bond's block structure (dim-checked): a stale cross-sweep
+        // Canonicalize each guess to this bond's block structure (dim-checked): a stale cross-sweep
         // guess lives in a different basis and must be dropped, not mis-shaped.
         for (int i = 0; i < roots.nroots(); ++i) {
             DotBlockVec& psi = roots.root(i);
             const double seed_n0 = opts_.cfg.debug ? norm(psi) : 0.0;
             psi = match_structure(psi, dvDiag);
-            // A guess that match_structure ANNIHILATED (only roundoff debris survived) must not seed
+            // A guess that match_structure annihilated (only roundoff debris survived) must not seed
             // the Davidson: zero it, and both Davidson paths re-seed deterministically. A genuine
             // transported guess has norm ≈ 1 and never trips this.
             const double seed_n1 = norm(psi);
@@ -767,7 +767,7 @@ std::vector<double> U1Ops::solve_roots(int b, StateBlock& roots) {
             noise_jitter(psi, opts_.cfg.noise_jitter != 0 ? noise_lam_ : 0.0, seed_n1, b, noise_seed_, i);
         }
         // The device Davidson on the device path, else the host loop. Under MPI the device-vs-host
-        // decision is COLLECTIVE, so every rank takes part in the vote — including host runs. With
+        // decision is collective, so every rank takes part in the vote — including host runs. With
         // A/B stubs in play the host matvec would read stub bytes as operator values; the offload
         // requires the device path end to end.
         BondSolveOptions so;
@@ -815,7 +815,7 @@ std::vector<double> U1Ops::solve_roots(int b, StateBlock& roots) {
 // later consumer re-forms.
 void U1Ops::release() {
     if (formpq_blk_) {
-        // Clear BOTH stores when EITHER went device-resident: the release kills the device data, and
+        // Clear both stores when either went device-resident: the release kills the device data, and
         // ensure_block_pq's reuse check treats P/Q as a unit — a half store would be mistaken for
         // complete. The allocation, not the registry: a rank owning no output registers nothing.
         if (formpq_pout_.resident_base() || formpq_qout_.resident_base()) {
@@ -830,7 +830,7 @@ void U1Ops::release() {
 }
 
 // Decimation: per-sector ρ = Ψ Ψᵀ (sys) / Ψᵀ Ψ (env) → BlockC, no dense ρ, no dense C; on the CPU,
-// as in the paper (§3). Perturbative noise mixes the per-channel densities of the CONSUMED block's
+// as in the paper (§3). Perturbative noise mixes the per-channel densities of the consumed block's
 // owned operators into ρ — the integral-weighted S and pair A/B point the injected directions along
 // H (see NoiseSource). Owner-partitioned like every store consumer; the mix allreduces across ranks.
 BlockC U1Ops::decimate(int b, bool sys, const StateBlock& psi, const BondShape& s, int M, double* dw, double lam) {
@@ -861,7 +861,7 @@ void U1Ops::grow(int b, bool sys, const BlockC& C) {
     auto ensure_src = [&]() -> RenormBlock& { return sys ? ensure_l(src) : ensure_r(src); };
     if (use_gpu_) {
         // Reference the source's resident A,B (if the previous grow stashed them) as the projection
-        // source; KEEP the grown block's A,B resident in the other ping-pong slot.
+        // source; keep the grown block's A,B resident in the other ping-pong slot.
         const GpuBondCtx* in = (g1prev_bond_ == src) ? g1prev_ : nullptr;
         // Offload safety net: a stubbed source without a live stash cannot feed the projection (its
         // host bytes are diag-only) — hydrate first. Unreachable in the steady sweep.
@@ -933,7 +933,7 @@ void U1Ops::grow(int b, bool sys, const BlockC& C) {
                              host / 1073741824.0,
                              room / 1073741824.0);
         }
-        // The projection pass is the source's LAST host reader (it is on disk since its own save and
+        // The projection pass is the source's last host reader (it is on disk since its own save and
         // its sources are on the device) — free the host copy mid-grow instead of holding the old
         // block next to the fully built new one. Release the consumed in-slot at the same point so
         // no stale host-ptr keys can false-hit blocks the grow allocates at reused addresses.

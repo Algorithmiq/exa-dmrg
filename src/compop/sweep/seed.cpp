@@ -64,7 +64,7 @@ DenseMatrix sector_vecs(const DenseMatrix &A, const std::vector<SZ> &qn, int M, 
     });
     const int keep = std::min(M, n);
     // Group the kept states by sector (stable) so the renormalized basis is
-    // sector-CONTIGUOUS. The kept SET is unchanged (same M extreme eigenvectors)
+    // sector-contiguous. The kept set is unchanged (same M extreme eigenvectors)
     // — this is a basis permutation (energies invariant) that lets the dot-block
     // matvec use contiguous sector sub-blocks (no gather/scatter).
     std::stable_sort(picks.begin(), picks.begin() + keep, [](const Pick &a, const Pick &b) { return a.sec < b.sec; });
@@ -87,12 +87,12 @@ DenseMatrix sector_vecs(const DenseMatrix &A, const std::vector<SZ> &qn, int M, 
 // whole grown chain proportional.
 DenseMatrix lowest_h_eigvecs(const DenseMatrix &H, int M, const std::vector<SZ> &qn, int n_target, int two_s_cap) {
     const int n = H.rows();
-    // Lossless steps (n ≤ M) run through the SAME path with keep = n: the result
-    // is the full sector-pure block-H eigenbasis — a real isometry, NOT the empty
+    // Lossless steps (n ≤ M) run through the same path with keep = n: the result
+    // is the full sector-pure block-H eigenbasis — a real isometry, not the empty
     // "lossless marker" BlockC. The marker would make predict_forward/backward bail
     // out ("caller falls back"), so a run whose warm-up is entirely lossless would
-    // have NO White transport in its first sweep: every bond would solve from a
-    // random start, and the Davidson can lock onto an EXCITED state that the
+    // have no White transport in its first sweep: every bond would solve from a
+    // random start, and the Davidson can lock onto an excited state that the
     // following sweeps then reproduce self-consistently — the retained MPS (what
     // the measurements see) then disagrees with the reported best-bond energy.
 
@@ -147,15 +147,15 @@ DenseMatrix lowest_h_eigvecs(const DenseMatrix &H, int M, const std::vector<SZ> 
         if (hi > lo)
             mu = (en[hi].second - en[lo].second) / double(en[hi].first - en[lo].first);
     }
-    // Coverage-first selection. A plain global (E − μN) cut COLLAPSES the kept
+    // Coverage-first selection. A plain global (E − μN) cut collapses the kept
     // particle-number range to a single N sector at low M (even where the lossless
     // block spans several) → the wavefunction cannot represent the ground state's
-    // block entanglement → local-minimum trap. Instead fill the basis ROUND-ROBIN
+    // block entanglement → local-minimum trap. Instead fill the basis round-robin
     // over particle numbers N (ordered by |N − n_target|), taking each N's
     // lowest-(E − μN) state in turn, so the kept basis spans the full N-range from
     // the first round. Within an N, states are taken in (E − μN) order (favouring
-    // the relevant 2Sz). Sector-complete seed (NOT noise): legitimate block-H
-    // eigenvectors, only SELECTED to preserve the particle-number spread.
+    // the relevant 2Sz). Sector-complete seed (not noise): legitimate block-H
+    // eigenvectors, only selected to preserve the particle-number spread.
     // The round-robin bucket is the particle number; within an N the states compete on energy (the
     // 2Sz sectors of an N in the Abelian labels — the relevant projection wins). In SU(2) mode a
     // multiplet whose spin exceeds two_s_cap is not a candidate at all: a block's lowest multiplets

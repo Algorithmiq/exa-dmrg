@@ -7,7 +7,7 @@
 
 namespace compop {
 
-// The symmetry seam. Everything in the engine that depends on WHICH symmetry labels the
+// The symmetry seam. Everything in the engine that depends on which symmetry labels the
 // renormalized bases goes through this header: which blocks of an operator exist, how the labels
 // of two subsystems combine, how many many-body states one label stands for, what the centre
 // site's states are, and the recoupling scalars a coupled operator product picks up. Nothing
@@ -42,7 +42,7 @@ private:
 //   * U1 / UHF_U1: the exact 2*S_z shift it carries,
 //   * SU2:         twice the spin rank k of the tensor operator (2k = 0, 1 or 2).
 // A U(1) Q operator carries two S_z shifts (its Coulomb and its exchange part), so an operator's
-// symmetry is described by a small SET of these rather than by a single one.
+// symmetry is described by a small set of these rather than by a single one.
 struct OpSym {
     int dn = 0;
     int two_k = 0;
@@ -90,7 +90,7 @@ int dot_dim(int a);
 //     rank k, between the coupled states (S_L s) S -> (S_L' s') S'.
 // f2: the scalar product of a rank-k system and a rank-k environment operator (the matvec term).
 // f3: recoupling of the centre dot from the environment to the system side (the prediction).
-// f4: a coupled product of two operators on the SAME block, through the intermediate spin S''.
+// f4: a coupled product of two operators on the same block, through the intermediate spin S''.
 // c_adj: the adjoint of a rank-k tensor, <S'||T+||S> = c_adj * <S||T||S'>.
 double f1(int two_sl_bra,
           int two_sl_ket,

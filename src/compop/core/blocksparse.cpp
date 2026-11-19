@@ -43,7 +43,7 @@ BlockSparseOp to_blocksparse(const DenseMatrix& O,
                              const std::vector<SecRange>& braS,
                              const std::vector<SecRange>& ketS,
                              const OpSymSet& allowed) {
-    // Block-sparse DMRG sparsity is STRUCTURAL — no magnitude tolerance. A (bra-sector,
+    // Block-sparse DMRG sparsity is structural — no magnitude tolerance. A (bra-sector,
     // ket-sector) block exists iff the operator's symmetry allows that transition (sym_allows).
     // Symmetry-forbidden blocks (zero up to GEMM roundoff in the densely-computed operator)
     // are simply not allowed and are dropped; every allowed block is kept in full, regardless of
@@ -114,9 +114,9 @@ void bs_axpy(BlockSparseOp& dst, const BlockSparseOp& src, double scale) {
 }
 
 void bs_axpy_structure(BlockSparseOp& dst, const BlockSparseOp& src, bool tr) {
-    // Byte-for-byte the STRUCTURE that bs_axpy(dst, tr ? bs_transpose(src) : src, 0.0) would
+    // Byte-for-byte the structure that bs_axpy(dst, tr ? bs_transpose(src) : src, 0.0) would
     // leave — absent (bra,ket) blocks appended zero-filled, in src order, existing ones
-    // untouched — but WITHOUT transposing src or touching any element. The MPI zero-weight
+    // untouched — but without transposing src or touching any element. The MPI zero-weight
     // fast path: a non-owned S contribution must still create its blocks (so the structure is
     // rank-uniform for the flat merge) yet do none of the O(M²) transpose/parity/axpy work.
     for (int s = 0; s < src.nblocks(); ++s) {

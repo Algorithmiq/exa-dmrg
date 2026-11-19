@@ -9,7 +9,7 @@ namespace compop {
 
 // The centre site in SU(2) mode: its three multiplets |0> (0,0), the doublet (1,1/2) and
 // |updn> (2,0), and the reduced matrix elements of every operator family the engine stores on a
-// single orbital. The table is built ONCE by Wigner-Eckart extraction from the site's own
+// single orbital. The table is built once by Wigner-Eckart extraction from the site's own
 // second-quantized 4x4 matrices (build_explicit_block + su2_reduce), so the dot's conventions have
 // no second source of truth; tests/data/su2_ref/dot_reduced.json is the gate.
 struct SiteSU2 {

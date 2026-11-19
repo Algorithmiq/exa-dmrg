@@ -34,16 +34,16 @@
 
 namespace compop {
 
-// =====================  Complementary-operator FORMING (P,Q are linear in A,B — Eqs. 22-23)  =====================
-// The complementary P,Q are LINEAR in the stored normal A,B blocks (Eqs. 22-24), so they
-// need NOT be stored or recursed — the engine forms them on the fly "to reduce memory cost". From the
+// =====================  Complementary-operator forming (P,Q are linear in A,B — Eqs. 22-23)  =====================
+// The complementary P,Q are linear in the stored normal A,B blocks (Eqs. 22-24), so they
+// need not be stored or recursed — the engine forms them on the fly "to reduce memory cost". From the
 // algebra (verified bit-exact against comp_P/comp_Q and the recursion-grown X.P/X.Q):
 //   P_ij^{st} = ½ Σ_{kl∈X.orbs} (ik|jl) · A_kl^{st,T}      (A_kl^{st}=a†_kσ a†_lτ ⇒ A^T = a_lτ a_kσ)
 //   Q_ij^{st} = δ_st Σ_{kl} (ij|kl) Σ_λ B_kl^{λλ}  −  Σ_{kl} (il|kj) · B_kl^{ts}  (B_kl^{λμ}=a†_kλ a_lμ)
 // i,j ∈ externals; k,l ∈ X.orbs. This CPU reference (a weighted block-sparse sum, bs_axpy of the
 // transposed/plain stored blocks) is the obviously-correct oracle the GPU W·Astack GEMM
 // (form_comp_*_gpu) is gated against, and the no-CUDA fallback. Because P,Q renormalize exactly as
-// A,B do (Cᵀ·O·C) and are LINEAR in them, forming from the renormalized A,B reproduces the
+// A,B do (Cᵀ·O·C) and are linear in them, forming from the renormalized A,B reproduces the
 // recursion-grown X.P/X.Q bit-for-bit (up to FP summation order).
 OpStore<std::array<int, 4>> form_comp_P(const RenormBlock& X,
                                         const Integrals& ints,
@@ -59,7 +59,7 @@ OpStore<std::array<int, 4>> form_comp_P(const RenormBlock& X,
                     BlockSparseOp acc; // P's Δq = −Δq_A is carried by the transposed A blocks
                     for (int gk : X.e.orbs)
                         for (int gl : X.e.orbs) {
-                            // Multi-rank: sum the OWNED source pairs only → a per-rank PARTIAL
+                            // Multi-rank: sum the owned source pairs only → a per-rank partial
                             // for every output pair; the rank merge below completes it.
                             if (compop_pair_owner(gk * 2 + s, gl * 2 + t) != compop_mpi().rank)
                                 continue;
@@ -140,10 +140,10 @@ OpStore<std::array<int, 4>> form_comp_Q(const RenormBlock& X,
     return Q;
 }
 
-// ---- GPU forming (device-resident, VRAM-minimal): the complementary P,Q are weighted SUMS of the
-// stored A,B blocks (P_ij=½Σ(ik|jl)A_kl^T, Q_ij=δ_st Σ(ij|kl)Σ_λ B_kl^λλ − Σ(il|kj)B_kl^ts) — NO matrix
-// product, so NO Astack gather/packing. The A/B blocks are uploaded ONCE (resident, single copy) and
-// the weighted sum is a REDUCTION read directly from the op pool (transpose for P's A^T) via
+// ---- GPU forming (device-resident, VRAM-minimal): the complementary P,Q are weighted sums of the
+// stored A,B blocks (P_ij=½Σ(ik|jl)A_kl^T, Q_ij=δ_st Σ(ij|kl)Σ_λ B_kl^λλ − Σ(il|kj)B_kl^ts) — no matrix
+// product, so no Astack gather/packing. The A/B blocks are uploaded once (resident, single copy) and
+// the weighted sum is a reduction read directly from the op pool (transpose for P's A^T) via
 // gpu_resident_batched_gemm (no GEMMs). VRAM = A,B + P,Q (operator size); the ½(ik|jl)/(ij|kl)/(il|kj)
 // integral weights live in the reduction (no integrals on the GPU). Bit-faithful to form_comp_P/Q.
 
@@ -198,7 +198,7 @@ BlockSparseOp make_diag_shell(const OpId& id,
     return sh;
 }
 
-// Owned-output compaction plan for ONE (s,t) forming group. `outs` is already owner-ordered,
+// Owned-output compaction plan for one (s,t) forming group. `outs` is already owner-ordered,
 // so this rank's owned outputs are the contiguous range [lo,hi). Builds `coff` (compact region
 // offsets, same (ob·nsec+ok) indexing as the group layout `off`) and advances `ctotal` (running
 // compact size). The D2D copies that gather the owned blocks out of a reduced slab are built per
@@ -240,12 +240,12 @@ void compact_group_plan(const std::vector<std::array<int, 2>>& outs,
         }
 }
 
-// Slab partition of ONE (s,t) group's region: the layout's sector pairs (rank-uniform enumeration
+// Slab partition of one (s,t) group's region: the layout's sector pairs (rank-uniform enumeration
 // order) packed greedily to ≤ budget doubles per slab. A pair whose whole output set (nout blocks)
-// exceeds the budget is split along its OUTPUT RANGE — nout grows with the external-pair count, so
+// exceeds the budget is split along its output range — nout grows with the external-pair count, so
 // at a mid-chain bond of a large run one sector pair alone reaches many GB and would otherwise be
 // the slab floor. A range slab holds that one pair; a whole-pair slab holds any number of pairs, all
-// with the full range. So every slab has ONE output range [k0,k1) shared by its entries, which is
+// with the full range. So every slab has one output range [k0,k1) shared by its entries, which is
 // what the forming call needs (it slices the weight rows to that range). The MPI resident path
 // forms, reduces and compacts one slab at a time — its device transient is the slab, never the
 // group or the full union.
@@ -272,8 +272,8 @@ std::vector<Slab> slab_partition(const std::vector<long>& off,
                 continue;
             const long bs = static_cast<long>(secs[ob].len) * secs[ok].len;
             if (static_cast<long>(nout) * bs <= budget) { // whole pair: pack with other whole pairs
-                // Only a FULL-RANGE slab may take it. Testing the range bounds instead would let a
-                // whole pair join the LAST range slab of a split pair (that range ends at nout too),
+                // Only a full-range slab may take it. Testing the range bounds instead would let a
+                // whole pair join the last range slab of a split pair (that range ends at nout too),
                 // and the slab's single range then governs both the forming and the compaction —
                 // the pair would be formed partially and compacted from the wrong offsets.
                 if (slabs.empty() || !slabs.back().whole
@@ -334,7 +334,7 @@ void form_group_slabbed(const std::vector<Slab>& slabs,
     }
     std::vector<long> soff(static_cast<std::size_t>(nsec) * nsec, -1);
     // Pipeline over the slabs (the compS twin): slab k's completion runs on the collective's own
-    // stream WHILE slab k+1 forms into the other scratch slot; the drain (wait + owned-segment
+    // stream while slab k+1 forms into the other scratch slot; the drain (wait + owned-segment
     // copy) happens one slab later. The visible "complete" time is what the forming could not
     // hide; the non-NCCL fallbacks finish inside begin(), degrading to a serial order.
     long prev = -1;
@@ -414,7 +414,7 @@ void form_group_slabbed(const std::vector<Slab>& slabs,
 }
 
 // The collective resident decision failed at np>1 under the automatic policy: the classic path would
-// complete FULL-UNION host partials on every rank (no /np) — at scale the host OOM. Stop with the
+// complete full-union host partials on every rank (no /np) — at scale the host OOM. Stop with the
 // numbers instead; COMPOP_FORMPQ_RESIDENT=0 forces the classic path explicitly.
 // The forming slab budget under the ping-pong pipeline (two live slots): the configured budget,
 // capped so both slots together stay within half the clean-free baseline.
@@ -443,19 +443,19 @@ long piped_slab_budget() {
 }
 } // namespace
 
-// W·Astack batched GEMM — the complementary P,Q forming (Eqs 22-23) done as the CONTRACTION it actually
+// W·Astack batched GEMM — the complementary P,Q forming (Eqs 22-23) done as the contraction it actually
 // is: Q_ij = Σ_kl W_{(ij),(kl)}·B_kl is a matrix product (W = integrals). For each output sector pair
 // (ob,ok), stack the source blocks over the contracted index kl into Astack[nc × rows·cols] and GEMM the
-// weight matrix Wsub[nout × nc] against it → Out[nout × rows·cols] — ONE GEMM per (s,t, sector pair).
-// A weighted REDUCTION would build O(externals²·orbs²·blocks) scalar reds on the host — the grow-host
+// weight matrix Wsub[nout × nc] against it → Out[nout × rows·cols] — one GEMM per (s,t, sector pair).
+// A weighted reduction would build O(externals²·orbs²·blocks) scalar reds on the host — the grow-host
 // bottleneck at large M — and reduce them via millions of atomicAdds; ~tens of GEMMs instead mean
 // far less host work and an efficient GPU contraction. transpose_src: P stacks A^T (source block at the
-// SWAPPED pair (ok,ob) transposes into (ob,ok)).
-// RESIDENT-OUTPUT mode (out_base != nullptr): outputs never touch the host — one strided
+// swapped pair (ok,ob) transposes into (ob,ok)).
+// Resident-output mode (out_base != nullptr): outputs never touch the host — one strided
 // keep entry per piece accumulates the [nout × rcs] result into the caller's device region at
 // fixed_off[(ob·nsec+ok)] + r0·cols (dst_pitch = rc interleaves the oi rows). The keep gather
 // groups same-destination pieces (P's nc-piece partial sums) and sums them in order; a second
-// (transpose) batch into the SAME layout accumulates through its own sequential launch; the
+// (transpose) batch into the same layout accumulates through its own sequential launch; the
 // region must be zero-initialized by the caller (alloc_resident). A pair whose fixed_off entry is
 // −1 is skipped — the MPI caller forms the region one slab of pairs at a time. Returns empty ops —
 // the caller builds diag shells over the layout. Classic mode (out_base == nullptr) is untouched.
@@ -479,8 +479,8 @@ static std::vector<BlockSparseOp> wastack_gpu(const std::vector<const BlockSpars
         std::vector<std::array<int, 2>> cb; // (source column c, block index bi in src[c])
     };
     // Single pass over the sources, bucketed by (ob,ok) — a pair-outer scan would be
-    // O(nsec²·nsrc·nblocks) HOST work per call (and this runs many times per bond in the
-    // on-demand P/Q forming). Only the FIRST block of a source per pair counts (a sector pair
+    // O(nsec²·nsrc·nblocks) host work per call (and this runs many times per bond in the
+    // on-demand P/Q forming). Only the first block of a source per pair counts (a sector pair
     // appears at most once per op anyway); pairs emit in ob-major ascending order.
     std::vector<Pair> pairs;
     {
@@ -512,34 +512,34 @@ static std::vector<BlockSparseOp> wastack_gpu(const std::vector<const BlockSpars
     if (pairs.empty())
         return out;
 
-    // Pass 2 (DEVICE-RESIDENT, CHUNKED over output pairs): no host element gather/scatter. Per output
-    // sector-pair (ob,ok), the Astack[nc×rc] gather (each source block → a stacked row, TRANSPOSED for P)
+    // Pass 2 (device-resident, chunked over output pairs): no host element gather/scatter. Per output
+    // sector-pair (ob,ok), the Astack[nc×rc] gather (each source block → a stacked row, transposed for P)
     // is a resident_red_kernel copy on the GPU (pre_reds, weight 1) reading the resident operand blocks;
     // the W·Astack GEMM (Wsub[nout×nc]·Astack → Out[nout×rc]) runs pointer-referenced on the device; a
     // reduction brings only the per-pair Out back. Host builds descriptors only. Layout: per pair, nc
-    // consecutive res row-blocks (rc each) ARE the [nc×rc] Astack, then a res Out block (nout·rc). The
+    // consecutive res row-blocks (rc each) are the [nc×rc] Astack, then a res Out block (nout·rc). The
     // resident_red_kernel transpose (out[a,b]=src[b,a]) matches the host gather.
     //
-    // The pairs are INDEPENDENT outputs (disjoint (ob,ok) blocks), so we process them in GROUPS bounded by
+    // The pairs are independent outputs (disjoint (ob,ok) blocks), so we process them in groups bounded by
     // a VRAM budget on the per-group res pool (Astack + Out) and scatter each group immediately — bounding
-    // BOTH the device res pool AND the host output transient at ANY M. A,B source blocks are referenced from `ctx`
+    // both the device res pool and the host output transient at any M. A,B source blocks are referenced from `ctx`
     // (device-resident, the "fits" / Route-B case) or uploaded per group by the executor (bounded to the group).
     // Bit-identical to one call: each pair's GEMM is beta=0 into its own Out (no cross-pair/cross-group accumulation).
     const std::size_t BUDGET = compop_forming_budget_doubles(); // per-group res pool cap (COMPOP_WASTACK_CHUNK_DOUBLES)
     // A single output pair's Astack is nc×rc (nc = contributing source blocks). At a far grow this is a
     // multi-GB gather that must be chunked — but chunked so the W·Astack GEMM stays
-    // EFFICIENT. A naive split of the CONTRACTION dim (nc) degenerates to rank-1 GEMMs the moment the Out
-    // block (nout·rc) alone exceeds BUDGET (memory-bound rank-1 GEMMs — a ~M^5 blowup). So:
-    //   - non-transpose (Q): chunk the OUTPUT ROWS. Each piece keeps the FULL contraction nc over a row
+    // efficient. A naive split of the contraction dim (nc) degenerates to rank-1 GEMMs the moment the Out
+    // block (nout·rc) alone exceeds budget (memory-bound rank-1 GEMMs — a ~M^5 blowup). So:
+    //   - non-transpose (Q): chunk the output rows. Each piece keeps the full contraction nc over a row
     //     range [r0,r1); the source rows are a contiguous slice (pointer offset, no materialization) and the
-    //     GEMM is nout×nc·(rch·cols) — full-depth, efficient at ANY chunk size. BIT-EXACT: each output
+    //     GEMM is nout×nc·(rch·cols) — full-depth, efficient at any chunk size. Bit-exact: each output
     //     element is one full nc contraction, placed by row (no reduction reorder).
     //   - transpose (P): chunk the sources (nc) — a transposed row slice is a strided source read (would need
-    //     a kernel offset) — PLUS the outputs: the Out block is nout·rc with the FULL rc, and nout grows
+    //     a kernel offset) — plus the outputs: the Out block is nout·rc with the full rc, and nout grows
     //     with the external-pair count, so past a large-K/large-M threshold it alone exceeds any budget
     //     (and past 2^31 doubles its int size would silently wrap into a ~2^64-byte cudaMalloc).
     //     The output window [o0,o1) bounds it: same Astack per window, W row-sliced, partial Outs placed
-    //     at the window offset. A multi-piece pair SUMS its source-chunks per window (associative, <1e-10).
+    //     at the window offset. A multi-piece pair sums its source-chunks per window (associative, <1e-10).
     // A pair that fits in one piece is scattered directly — bit-identical to the un-split path (and a
     // single non-transpose piece uses the block's own pointer, so a ctx-resident source still matches).
     struct Piece {
@@ -555,13 +555,13 @@ static std::vector<BlockSparseOp> wastack_gpu(const std::vector<const BlockSpars
         const int rows = secs[pr.ob].len, cols = secs[pr.ok].len;
         const std::size_t rc = static_cast<std::size_t>(rows) * cols;
         const int nc = static_cast<int>(pr.cb.size());
-        // Output window [o0,o1): bounds the Out res block AND the host assembly transient of a
-        // multi-piece pair to ~BUDGET (one output block, ow=1, is the irreducible floor). nout
+        // Output window [o0,o1): bounds the Out res block and the host assembly transient of a
+        // multi-piece pair to ~budget (one output block, ow=1, is the irreducible floor). nout
         // grows with the external-pair count, so at large K × large M an unwindowed nout·rc
         // exceeds any budget — and past 2^31 doubles its int size silently wrapped.
         const std::size_t nw_cap = rc ? std::max<std::size_t>(1, (BUDGET / 2) / rc) : static_cast<std::size_t>(nout);
         const int nw = static_cast<int>(std::min<std::size_t>(static_cast<std::size_t>(nout), nw_cap));
-        if (!transpose_src) { // Q: output window × row-chunk (full nc). (nc+ow)·rpc·cols ≤ BUDGET.
+        if (!transpose_src) { // Q: output window × row-chunk (full nc). (nc+ow)·rpc·cols ≤ budget.
             for (int o0 = 0; o0 < nout; o0 += nw) {
                 const int ow = std::min(nout, o0 + nw) - o0;
                 const std::size_t denom = static_cast<std::size_t>(nc + ow) * cols;
@@ -571,7 +571,7 @@ static std::vector<BlockSparseOp> wastack_gpu(const std::vector<const BlockSpars
                 }
             }
         }
-        else { // P: output window × nc-chunk (full rows). (spp+ow)·rc ≤ BUDGET, ≥1 each.
+        else { // P: output window × nc-chunk (full rows). (spp+ow)·rc ≤ budget, ≥1 each.
             const std::size_t out_need = static_cast<std::size_t>(nw) * rc;
             const std::size_t room = (rc && BUDGET > out_need) ? (BUDGET - out_need) / rc : 1;
             const int spp = static_cast<int>(std::max<std::size_t>(1, room));
@@ -582,10 +582,10 @@ static std::vector<BlockSparseOp> wastack_gpu(const std::vector<const BlockSpars
         }
     }
 
-    // Scatter one OUTPUT WINDOW of a pair: O holds outputs [o0, o0+ow) as ow rows of rc. Every
-    // output belongs to exactly ONE window per pair and the pieces are pair-major, so each
+    // Scatter one output window of a pair: O holds outputs [o0, o0+ow) as ow rows of rc. Every
+    // output belongs to exactly one window per pair and the pieces are pair-major, so each
     // out[oi] still receives its blocks in pair order — identical structure to the unwindowed
-    // scatter. Parallel over the window's outputs: each oi appends to its OWN out[oi], so there
+    // scatter. Parallel over the window's outputs: each oi appends to its own out[oi], so there
     // is no shared state. The scan + copy is pure memory traffic (~GBs per bond at large M).
     auto scatter_window = [&](int pi, int o0, int ow, const std::vector<double>& O) {
         const int ob = pairs[pi].ob, ok = pairs[pi].ok;
@@ -610,9 +610,9 @@ static std::vector<BlockSparseOp> wastack_gpu(const std::vector<const BlockSpars
             out[o0 + oi].blk.push_back(std::move(blk));
         }
     };
-    // Multi-piece assembly PER WINDOW: (pair, o0) → the window's ow·rc output (row-placed /
+    // Multi-piece assembly per window: (pair, o0) → the window's ow·rc output (row-placed /
     // summed) + its remaining piece count. Scattered and freed as soon as its last piece lands,
-    // so the host transient is bounded by the window (~BUDGET), never the full nout·rc pair.
+    // so the host transient is bounded by the window (~budget), never the full nout·rc pair.
     std::map<std::pair<int, int>, std::vector<double>> wbuf;
     std::map<std::pair<int, int>, int> wleft;
     for (const Piece& pc : pieces)
@@ -620,8 +620,8 @@ static std::vector<BlockSparseOp> wastack_gpu(const std::vector<const BlockSpars
 
     std::size_t plo = 0;
     while (plo < pieces.size()) {
-        // Grow the group [plo, phi) until the res pool (Astack + Out per piece) would exceed BUDGET (≥1 piece;
-        // each piece is ≤ BUDGET by construction).
+        // Grow the group [plo, phi) until the res pool (Astack + Out per piece) would exceed budget (≥1 piece;
+        // each piece is ≤ budget by construction).
         std::size_t phi = plo, res_acc = 0;
         while (phi < pieces.size()) {
             const Piece& pc = pieces[phi];
@@ -662,8 +662,8 @@ static std::vector<BlockSparseOp> wastack_gpu(const std::vector<const BlockSpars
                 res_size.push_back(rcs);
                 const BlockSparseOp& sop = *src[pr.cb[pc.c0 + r][0]];
                 const DenseMatrix& sblk = sop.blk[pr.cb[pc.c0 + r][1]];
-                // STUB source (A/B host-offload): the host holds only the diagonal — the full
-                // data lives in the predecessor grow's device stash. Reference the block's BASE
+                // Stub source (A/B host-offload): the host holds only the diagonal — the full
+                // data lives in the predecessor grow's device stash. Reference the block's base
                 // ptr (the registered ctx key) at its full virtual size and carry any row-slice
                 // as a device offset (ResidentRed::src_off); a host sub-pointer into the stub
                 // would be out of bounds. The driver guarantees residency (spill ⇔ stash kept).
@@ -781,7 +781,7 @@ static std::vector<BlockSparseOp> wastack_gpu(const std::vector<const BlockSpars
         }
 
         // A single-piece pair scatters directly (bit-identical). A multi-piece pair assembles in `buf`:
-        // non-transpose PLACES each row-chunk's rows [r0,r1) (bit-exact); transpose SUMS its source-chunks.
+        // non-transpose places each row-chunk's rows [r0,r1) (bit-exact); transpose sums its source-chunks.
         for (int gi = 0; gi < ng; ++gi) {
             const Piece& pc = pieces[plo + gi];
             const int pi = pc.pair;
@@ -804,7 +804,7 @@ static std::vector<BlockSparseOp> wastack_gpu(const std::vector<const BlockSpars
                 b.assign(static_cast<std::size_t>(ow) * rc, 0.0);
             const std::vector<double>& g = gout[gi];
             // Piece rows land at their [r0,r1) row slice (Q, bit-exact placement) inside their
-            // output window; a transpose (P) piece SUMS its source-chunk partials there.
+            // output window; a transpose (P) piece sums its source-chunk partials there.
             for (int oi = 0; oi < ow; ++oi) {
                 const std::size_t dst = static_cast<std::size_t>(oi) * rc + static_cast<std::size_t>(pc.r0) * cols;
                 if (!transpose_src)
@@ -847,8 +847,8 @@ OpStore<std::array<int, 4>> form_comp_P_gpu(const RenormBlock& X,
                                             const Distribution& dist) {
     // P_ij^{st} = ½ Σ_kl (ik|jl) · A_kl^{st T}  (contraction over kl; A^T; i,j external). One W·Astack GEMM
     // batch per (s,t): src[c] = A_kl (column c = a kl pair), W[ij][c] = ½(ik|jl).
-    // RESIDENT mode (out_ctx): outputs stay on the device (union layout in out_ctx,
-    // filled by the wastack's strided keep); the returned store holds DIAG SHELLS whose host
+    // Resident mode (out_ctx): outputs stay on the device (union layout in out_ctx,
+    // filled by the wastack's strided keep); the returned store holds diag shells whose host
     // ptrs are registered at their region offsets. P (ΔN=−2) has no diagonal sector blocks,
     // so the shells carry structure only. Falls back to the classic host path when the
     // region would not fit free VRAM (or COMPOP_FORMPQ_RESIDENT=0).
@@ -857,14 +857,14 @@ OpStore<std::array<int, 4>> form_comp_P_gpu(const RenormBlock& X,
     const int ne = static_cast<int>(externals.size());
     const int nsec = static_cast<int>(X.secs.size());
     struct STC {
-        std::vector<const BlockSparseOp*> src; // STACKED sources: this rank's OWNED A pairs
+        std::vector<const BlockSparseOp*> src; // stacked sources: this rank's owned A pairs
         std::vector<std::array<int, 2>> kl;
         std::vector<double> sgn;
-        std::vector<const BlockSparseOp*> src_all; // layout metadata: ALL sources (rank-uniform)
-        std::vector<std::array<int, 2>> outs;      // ALL canonical output pairs
+        std::vector<const BlockSparseOp*> src_all; // layout metadata: all sources (rank-uniform)
+        std::vector<std::array<int, 2>> outs;      // all canonical output pairs
         std::vector<std::vector<double>> W;
         std::vector<BlockSparseOp> host; // classic-mode partial outputs
-        std::vector<long> off;           // (ob·nsec+ok) → GROUP-LOCAL region offset (−1 = absent); resident
+        std::vector<long> off;           // (ob·nsec+ok) → group-local region offset (−1 = absent); resident
         std::vector<long> coff;          // compact region offsets (owned-only residency); mpi resident
         std::vector<Slab> slabs;         // the group's region in slabs (mpi resident: formed/reduced per slab)
         long base = 0, gtotal = 0;       // np=1 out_ctx offset of this group / the group's region doubles
@@ -872,7 +872,7 @@ OpStore<std::array<int, 4>> form_comp_P_gpu(const RenormBlock& X,
     };
     std::array<STC, 4> stc;
     long total = 0;    // Σ group regions (the np=1 persistent residency)
-    long max_slab = 0; // largest slab — the MPI TRANSIENT bound (formed/reduced per slab)
+    long max_slab = 0; // largest slab — the MPI transient bound (formed/reduced per slab)
     std::unique_ptr<CProfScope> _prep(new CProfScope("formPQ/prep")); // sources+outs+W+layout
     for (int s = 0; s < 2; ++s)
         for (int t = 0; t < 2; ++t) {
@@ -882,9 +882,9 @@ OpStore<std::array<int, 4>> form_comp_P_gpu(const RenormBlock& X,
                     const Fetched2 f = fetch_A(X, {gk, gl, s, t});
                     if (!f.op || f.op->nblocks() == 0)
                         continue;
-                    // Layout metadata covers EVERY source (identical region on every rank — the
-                    // flat reduction below relies on it); the stack takes the OWNED pairs only,
-                    // so this rank's GEMMs produce a PARTIAL sum for every output pair.
+                    // Layout metadata covers every source (identical region on every rank — the
+                    // flat reduction below relies on it); the stack takes the owned pairs only,
+                    // so this rank's GEMMs produce a partial sum for every output pair.
                     C.src_all.push_back(f.op);
                     if (dist.pq_source_owner(gk * 2 + s, gl * 2 + t) != dist.rank())
                         continue;
@@ -915,13 +915,13 @@ OpStore<std::array<int, 4>> form_comp_P_gpu(const RenormBlock& X,
                         0.5 * C.sgn[c]
                         * ints.v(externals[C.outs[k][0]], C.kl[c][0], externals[C.outs[k][1]], C.kl[c][1], s, t);
             if (out_ctx && !C.outs.empty()) { // union pair layout of this (s,t): (ket,bra) of A^T
-                // RANK-UNIFORM layout: enumerate every Δq-ALLOWED (ket,bra) sector pair of the
-                // A^{st} sources instead of the union of blocks PRESENT in the local store —
+                // Rank-uniform layout: enumerate every Δq-allowed (ket,bra) sector pair of the
+                // A^{st} sources instead of the union of blocks present in the local store —
                 // under owned-share stores the present set differs per rank, and the flat
                 // rank reduction of the region requires identical layouts. Never-written pairs
                 // stay zero (harmless). Deterministic order; 1-rank results are unchanged
-                // (same values, only the packing order differs). Offsets are GROUP-LOCAL: the
-                // MPI path forms/reduces ONE group at a time in a bounded scratch (the CN-bond
+                // (same values, only the packing order differs). Offsets are group-local: the
+                // MPI path forms/reduces one group at a time in a bounded scratch (the CN-bond
                 // full-union transient does not fit the device); np=1 shifts by C.base into out_ctx.
                 C.off.assign(static_cast<std::size_t>(nsec) * nsec, -1);
                 const SZ dqA(2, 2 - 2 * s - 2 * t); // A^{st} = a†_s a†_t
@@ -943,10 +943,10 @@ OpStore<std::array<int, 4>> form_comp_P_gpu(const RenormBlock& X,
         }
     _prep.reset();
     const bool mpi = dist.distributed();
-    // Owned-only residency (mpi resident): form + reduce the (s,t) groups ONE SLAB at a time in
+    // Owned-only residency (mpi resident): form + reduce the (s,t) groups one slab at a time in
     // a bounded transient scratch (each rank contributes to every output from its owned sources,
     // so a cross-rank reduce is unavoidable — but only the slab being formed needs device space),
-    // compacting this rank's OWNED outputs into out_ctx as each slab completes. The persistent
+    // compacting this rank's owned outputs into out_ctx as each slab completes. The persistent
     // residency that coexists with the matvec's U/V is owned-only (~1/np); the transient is one
     // slab (≤ the forming budget), not a group or the full union. Pre-plan the compaction (pure
     // host) so out_ctx is sized before the first copy. Serial / np=1: form straight into out_ctx
@@ -987,7 +987,7 @@ OpStore<std::array<int, 4>> form_comp_P_gpu(const RenormBlock& X,
     const bool resident = res_vote != 0;
     if (mpi && !resident && out_ctx && total > 0 && compop_cfg().formpq_resident < 0)
         throw_no_resident("form_comp_P_gpu", need, ctotal, max_slab);
-    // MPI: allocate at least ONE double so a rank owning NO outputs at this bond (small external
+    // MPI: allocate at least one double so a rank owning no outputs at this bond (small external
     // sets near the chain edge at high rank counts) still gets a non-null resident base — a null
     // base would silently divert it to the host path while the other ranks stay on the device one.
     if (resident)
@@ -1086,7 +1086,7 @@ OpStore<std::array<int, 4>> form_comp_P_gpu(const RenormBlock& X,
                                                 /*download_diag=*/false,
                                                 C.base));
         }
-    // Multi-rank: EMPTY entries for the non-owned pairs — only owned outputs stay resident,
+    // Multi-rank: empty entries for the non-owned pairs — only owned outputs stay resident,
     // so foreign pairs are absent; the matvec build looks the operators up by canonical key. The
     // data lives on the owners; foreign terms are sliced out of this rank's matvec.
     if (dist.distributed())
@@ -1107,8 +1107,8 @@ OpStore<std::array<int, 4>> form_comp_Q_gpu(const RenormBlock& X,
                                             const Distribution& dist) {
     // Q_ij^{st} = δ_st Σ_kl (ij|kl) Σ_λ B_kl^{λλ}  −  Σ_kl (il|kj) B_kl^{ts}. Base-only store:
     // canonical outputs only; non-canonical B sources split into a plain and a transposed
-    // wastack batch. RESIDENT mode (out_ctx): both batches accumulate into ONE union
-    // device layout (strided keep, grouped gather); the returned store holds DIAG SHELLS (the
+    // wastack batch. Resident mode (out_ctx): both batches accumulate into one union
+    // device layout (strided keep, grouped gather); the returned store holds diag shells (the
     // ob==ok diagonals are downloaded — the Davidson preconditioner reads them); classic
     // host path as fallback (VRAM backoff / COMPOP_FORMPQ_RESIDENT=0).
     OpStore<std::array<int, 4>> Q;
@@ -1116,13 +1116,13 @@ OpStore<std::array<int, 4>> form_comp_Q_gpu(const RenormBlock& X,
     const int ne = static_cast<int>(externals.size());
     const int nsec = static_cast<int>(X.secs.size());
     struct STC {
-        std::vector<const BlockSparseOp*> src[2]; // OWNED sources: [0]=plain, [1]=transposed
+        std::vector<const BlockSparseOp*> src[2]; // owned sources: [0]=plain, [1]=transposed
         std::vector<std::array<int, 4>> tag[2];
-        std::vector<const BlockSparseOp*> src_all[2]; // layout metadata: ALL sources (uniform)
-        std::vector<std::array<int, 2>> outs;         // ALL canonical output pairs
+        std::vector<const BlockSparseOp*> src_all[2]; // layout metadata: all sources (uniform)
+        std::vector<std::array<int, 2>> outs;         // all canonical output pairs
         std::vector<std::vector<double>> W[2];
         std::vector<BlockSparseOp> host; // classic-mode partial outputs
-        std::vector<long> off;           // GROUP-LOCAL region offsets (see form_comp_P_gpu)
+        std::vector<long> off;           // group-local region offsets (see form_comp_P_gpu)
         std::vector<long> coff;          // compact region offsets (owned-only residency); mpi resident
         std::vector<Slab> slabs;         // the group's region in slabs (mpi resident: formed/reduced per slab)
         long base = 0, gtotal = 0;       // np=1 out_ctx offset / this group's region doubles
@@ -1130,7 +1130,7 @@ OpStore<std::array<int, 4>> form_comp_Q_gpu(const RenormBlock& X,
     };
     std::array<STC, 4> stc;
     long total = 0;
-    long max_slab = 0; // largest slab — the MPI TRANSIENT bound (formed/reduced per slab)
+    long max_slab = 0; // largest slab — the MPI transient bound (formed/reduced per slab)
     std::unique_ptr<CProfScope> _prep(new CProfScope("formPQ/prep")); // sources+outs+W+layout
     for (int s = 0; s < 2; ++s)
         for (int t = 0; t < 2; ++t) {
@@ -1142,7 +1142,7 @@ OpStore<std::array<int, 4>> form_comp_Q_gpu(const RenormBlock& X,
                 const int b = f.tr ? 1 : 0;
                 C.src_all[b].push_back(f.op); // layout covers every source (see form_comp_P_gpu)
                 if (dist.pq_source_owner(key[0] * 2 + key[2], key[1] * 2 + key[3]) != dist.rank())
-                    return; // stack the OWNED pairs only → partial outputs
+                    return; // stack the owned pairs only → partial outputs
                 C.src[b].push_back(f.op);
                 C.tag[b].push_back({key[0], key[1], kind, e2});
             };
@@ -1177,10 +1177,10 @@ OpStore<std::array<int, 4>> form_comp_Q_gpu(const RenormBlock& X,
                     }
                 }
             }
-            if (out_ctx && !C.outs.empty()) { // union layout over BOTH batches' pair sets
-                // RANK-UNIFORM layout over the Δq-ALLOWED (ob,ok) pairs (see form_comp_P_gpu):
+            if (out_ctx && !C.outs.empty()) { // union layout over both batches' pair sets
+                // Rank-uniform layout over the Δq-allowed (ob,ok) pairs (see form_comp_P_gpu):
                 // sources are B^{λλ} (Δq 0, only s==t) and B^{ts} plain/transposed (Δq ±2(s−t)).
-                // Offsets are GROUP-LOCAL (bounded MPI per-group transient — see form_comp_P_gpu).
+                // Offsets are group-local (bounded MPI per-group transient — see form_comp_P_gpu).
                 C.off.assign(static_cast<std::size_t>(nsec) * nsec, -1);
                 const SZ dq0(0, 0), dqp(0, 2 * (s - t)), dqm(0, 2 * (t - s));
                 for (int ob = 0; ob < nsec; ++ob)
@@ -1204,7 +1204,7 @@ OpStore<std::array<int, 4>> form_comp_Q_gpu(const RenormBlock& X,
         }
     _prep.reset();
     const bool mpi = dist.distributed();
-    // Owned-only residency with a BOUNDED per-slab transient (see form_comp_P_gpu): pre-plan
+    // Owned-only residency with a bounded per-slab transient (see form_comp_P_gpu): pre-plan
     // the owned compaction, size out_ctx, then form+reduce+compact one slab at a time.
     long ctotal = 0;
     if (mpi && out_ctx)
@@ -1239,7 +1239,7 @@ OpStore<std::array<int, 4>> form_comp_Q_gpu(const RenormBlock& X,
     const bool resident = res_vote != 0;
     if (mpi && !resident && out_ctx && total > 0 && compop_cfg().formpq_resident < 0)
         throw_no_resident("form_comp_Q_gpu", need, ctotal, max_slab);
-    // MPI: allocate at least ONE double so a rank owning NO outputs at this bond (small external
+    // MPI: allocate at least one double so a rank owning no outputs at this bond (small external
     // sets near the chain edge at high rank counts) still gets a non-null resident base — a null
     // base would silently divert it to the host path while the other ranks stay on the device one.
     if (resident)
@@ -1353,7 +1353,7 @@ OpStore<std::array<int, 4>> form_comp_Q_gpu(const RenormBlock& X,
                                                 /*download_diag=*/true,
                                                 C.base));
         }
-    // Multi-rank: EMPTY entries for the non-owned pairs (see form_comp_P_gpu).
+    // Multi-rank: empty entries for the non-owned pairs (see form_comp_P_gpu).
     if (dist.distributed())
         for (int s = 0; s < 2; ++s)
             for (int t = 0; t < 2; ++t)
