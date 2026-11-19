@@ -94,7 +94,7 @@ void tag_operands(CompH& h, const RenormBlock& Lb, const RenormBlock& Rb, const 
             for (const DenseMatrix& m : o.blk)
                 h.op_tag[m.data().data()] = OpTag{origin, fam, own};
         };
-        auto pair_own = [&](const std::array<int, 4>& k) { return dist.pair_owner(k[0] * 2 + k[2], k[1] * 2 + k[3]); };
+        auto pair_own = [&](const std::array<int, 4>& k) { return dist.pair_key_owner(k); };
         auto facs = [&](const auto& m, signed char origin, signed char fam, auto own_of) {
             for (const auto& kv : m)
                 for (const Fac& f : kv.second.facs)

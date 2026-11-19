@@ -118,7 +118,6 @@ std::unique_ptr<RunEnv> make_run_context(const FCIDUMP& fd, int n_sweeps, const 
     // Publish the tuning configuration process-wide before anything consults it.
     // From here on the engine reads compop_cfg(), never the environment.
     compop_cfg_set(opts.cfg);
-    Dist1D::install(fd.norb, opts.cfg.owner_s_weight);
     // The symmetry mode for this run, from the broadcast config and the integrals: spin-adapted
     // labels need a spin-independent Hamiltonian, so unrestricted integrals and "su2" exclude each
     // other. Held for the run, restored when the run's objects go (the mode is process-global).
@@ -131,6 +130,8 @@ std::unique_ptr<RunEnv> make_run_context(const FCIDUMP& fd, int n_sweeps, const 
     env->sym_scope.emplace(opts.sym == SymMode::SU2 ? SymMode::SU2 : (fd.uhf ? SymMode::UHF_U1 : SymMode::U1));
     const SymmetryRules& sym = symmetry_rules();
     require_caps(sym.kind, env->noise->given());
+    // The pair owner map on the sites of the run's symmetry.
+    Dist1D::install(sym, fd.norb, opts.cfg.owner_s_weight);
     // Explicit CUDA device selection. Must precede the first CUDA call of the
     // process — the cuBLAS handle and the device pools pin the then-current
     // device (see backend/device.hpp).

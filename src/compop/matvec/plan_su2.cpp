@@ -104,14 +104,21 @@ MatvecPlan SU2Matvec::compile_device(bool tight) {
             nshell += f != 0;
         for (const MatvecPlan::SForm& f : d.plan.sform)
             nweight += f.W.size();
-        double up_mb = 0.0; // the operand blocks the ctor uploads (the formed ones are built on the device)
+        // the operand blocks the ctor uploads (the formed ones are built on the device): read by
+        // the GEMMs, or forming sources only
+        std::vector<char> read(d.plan.ops.size(), 0);
+        for (const MatvecPlan::G1& g : d.plan.g1)
+            read[static_cast<std::size_t>(g.b_op)] = 1;
+        for (const MatvecPlan::G2& g : d.plan.g2)
+            read[static_cast<std::size_t>(g.a_op)] = 1;
+        double up_mb = 0.0, src_mb = 0.0;
         for (std::size_t i = 0; i < d.plan.ops.size(); ++i)
             if (i >= d.plan.op_formed.size() || d.plan.op_formed[i] == 0)
-                up_mb += d.plan.ops[i].size * 8.0 / 1048576.0;
+                (read[i] ? up_mb : src_mb) += d.plan.ops[i].size * 8.0 / 1048576.0;
         std::fprintf(stderr,
                      "[su2-plan] psi %d doubles · terms %zu · g1 %zu g2 %zu red %zu · chunks %zu · GEMM work %.3g "
                      "flop · U/V %ld/%ld · shells %zu formed from %zu entries · %zu stacks of %.3g weights · "
-                     "upload %.0f MB\n",
+                     "upload %.0f MB, forming sources %.0f MB\n",
                      d.plan.total_psi,
                      h_.terms.size(),
                      d.plan.g1.size(),
@@ -125,7 +132,8 @@ MatvecPlan SU2Matvec::compile_device(bool tight) {
                      d.plan.form.size(),
                      d.plan.sform.size(),
                      static_cast<double>(nweight),
-                     up_mb);
+                     up_mb,
+                     src_mb);
     }
     device_ex_ = std::move(d.expander);
     return std::move(d.plan);

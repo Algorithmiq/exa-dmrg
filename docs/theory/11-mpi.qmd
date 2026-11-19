@@ -46,6 +46,14 @@ point of using *one* map for everything is
 that consumes them, and every RDM element that contracts them all live on the same rank —
 so no operator store is ever sent between ranks.
 
+The spin-adapted engine uses the same map on a line of orbitals instead of spin-orbitals. A
+site is an orbital, and both rank channels of a pair ($A^0$ and $A^1$, $B^0$ and $B^1$) as well as
+the one channel of a creator or an $S$ key sit on it, so one rank holds them together. The table
+then has two classes, off-diagonal and diagonal pairs. Their weights count the bra sectors their
+$A$ and $B$ channels reach per ket sector, one for rank 0 and three for rank 1, and an $S$ key
+counts the two its creator reaches. The spin-adapted terms take their owners by the same rule as
+the Abelian ones.
+
 The stores split into two classes:
 
 - **Owned-share (distributed):** The pair families. After a growth, each rank keeps only
@@ -80,7 +88,8 @@ a serialize-and-broadcast fallback as the last resort.
 
 The term list of chapter 7 is built identically on every rank, with each term carrying its
 owner (the pair map above for two-index terms, the $S$ key for the $S$ couplings, round-robin for
-the terms over replicated operators).
+the terms over replicated operators). The spin-adapted engine checks this by a structure hash
+of its term list and the owners, agreed over the ranks at every bond.
 A rank executes only its own slice and obtains a *partial* $\sigma$, and one allreduce per
 Davidson iteration completes it. The preconditioner diagonal is taken over the same slice, in both
 symmetries, and completed once per bond. Three lockstep rules keep the ranks bit-identical:

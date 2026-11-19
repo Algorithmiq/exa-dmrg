@@ -309,6 +309,7 @@ struct PoolSlot {
     std::size_t cap = 0;
 };
 PoolSlot g_pool[29];
+double g_comp_upload = 0.0; // cumulative operand bytes uploaded by the executor constructors
 // Persistent pinned staging pair for the d_op upload (process lifetime, like the pool): fill
 // one buffer while the other's async H2D is in flight, instead of fill→sync-copy serialized
 // through one pageable buffer. Falls back to the pageable path when cudaHostAlloc is unavailable.
@@ -1162,6 +1163,7 @@ void GpuExecutor::Impl::upload(const MatvecPlan& plan, OperandRoutes& r) {
                 span_blk = static_cast<int>(i);
             std::copy(plan.ops[i].host, plan.ops[i].host + sz, stage + filled);
             filled += sz;
+            g_comp_upload += static_cast<double>(sz) * sizeof(double);
         }
         flush();
         if (pinned)
@@ -1818,6 +1820,9 @@ std::unordered_map<int, double> g_comp_key_flops;
 } // namespace
 double gpu_comp_gemm_flops() {
     return g_comp_flops;
+}
+double gpu_comp_upload_bytes() {
+    return g_comp_upload;
 }
 void gpu_comp_gemm_flops_by_family(double out[8]) {
     for (int i = 0; i < 8; ++i)

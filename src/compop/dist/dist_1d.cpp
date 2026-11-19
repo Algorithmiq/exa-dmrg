@@ -3,6 +3,7 @@
 #include "compop/comm/device_coll.hpp"
 #include "compop/comm/mpi.hpp"
 #include "compop/comm/mpi_ops.hpp"
+#include "compop/core/symmetry.hpp"
 #include "compop/dist/distribution.hpp"
 #include "compop/util/config.hpp"
 #include "compop/util/run_context.hpp"
@@ -43,6 +44,10 @@ void Dist1D::agree_min(double& v) const {
 
 void Dist1D::agree_max(int& v) const {
     compop_allreduce_max(v);
+}
+
+bool Dist1D::all_agree(std::uint64_t v) const {
+    return compop_all_agree_u64(v);
 }
 
 // Ψ-sized, so it takes the device transport when one is up: the host MPI moves such buffers
@@ -146,8 +151,23 @@ void Dist1D::pq_slab_end(int ticket) const {
     gpu_allreduce_region_end(ticket);
 }
 
-void Dist1D::install(int n_orb, double s_weight) {
-    compop_owner_map_setup(n_orb, s_weight);
+void Dist1D::install(const SymmetryRules& rules, int n_orb, double s_weight) {
+    PairLine line;
+    line.n_sites = rules.pair_sites(n_orb);
+    line.sites_per_orbital = rules.pair_sites(1);
+    line.weight = rules.pair_class_weights();
+    line.s_key_weight = rules.s_key_weight();
+    line.cls.resize(static_cast<std::size_t>(line.n_sites) * (line.n_sites + 1) / 2);
+    for (int mj = 0; mj < line.n_sites; ++mj)
+        for (int mi = 0; mi <= mj; ++mi)
+            line.cls[static_cast<std::size_t>(compop_pair_index(mi, mj))] =
+                static_cast<signed char>(rules.pair_class(mi, mj));
+    compop_owner_map_setup(line, s_weight);
+}
+
+int Distribution::pair_key_owner(int i, int j, int slot_i, int slot_j) const {
+    const SymmetryRules& rules = symmetry_rules();
+    return pair_owner(rules.pair_site(i, slot_i), rules.pair_site(j, slot_j));
 }
 
 const Distribution& dist_1d() {

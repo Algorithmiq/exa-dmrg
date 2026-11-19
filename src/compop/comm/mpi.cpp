@@ -65,6 +65,7 @@ struct CommState {
     std::string nccl_skip;      // why the device collectives are not on NCCL ("" = they are)
     bool node_directed = false; // compop_node_directed_ok
     std::vector<int> pair_owner;
+    int sites_per_orbital = 2;
 };
 std::map<long, CommState> g_states; // by the communicator's Fortran handle
 long g_default = 0;                 // the communicator outside a run and a scope
@@ -162,18 +163,21 @@ CommScope::~CommScope() {
 
 namespace {
 
-// Greedy balanced pair map over M = 2·n_orb spin-orbitals and n ranks. A pair (mi ≤ mj) lies in
-// the left blocks [0, a) with a > mj and in the right blocks [b, M) with b ≤ mi. Each block keeps
-// two balances: the pair count of every class (same-spin off-diagonal, opposite-spin, diagonal —
-// their matvec terms differ in cost), and the cost-weighted total, into which the blocks up to the
-// middle also count the S keys (s_weight each, spin-orbital round robin as in compop_s_term_owner).
-// Pairs are placed most constrained first (smallest block that holds them); each goes to the rank
-// whose worst block, relative to that block's even share, stays lowest.
-std::vector<int> balanced_pair_owners(int n_orb, int n, double s_weight) {
-    constexpr int kCls = 3;
-    const double wc[kCls] = {2.0, 1.0, 0.9}; // matvec cost per class relative to an opposite-spin pair
-    auto cls = [](int mi, int mj) { return mi == mj ? 2 : ((mi & 1) == (mj & 1) ? 0 : 1); };
-    const int M = 2 * n_orb;
+// Greedy balanced pair map over the M sites of the line and n ranks. A pair (mi ≤ mj) lies in the
+// left blocks [0, a) with a > mj and in the right blocks [b, M) with b ≤ mi. Each block keeps two
+// balances: the pair count of every class (their matvec terms differ in cost), and the
+// cost-weighted total, into which the blocks up to the middle also count the S keys (their weight
+// each, site round robin as in compop_s_term_owner). Pairs are placed most constrained first
+// (smallest block that holds them); each goes to the rank whose worst block, relative to that
+// block's even share, stays lowest.
+std::vector<int> balanced_pair_owners(const PairLine& line, int n, double s_weight) {
+    const int kCls = static_cast<int>(line.weight.size());
+    const double* wc = line.weight.data();
+    auto cls = [&line](int mi, int mj) {
+        return static_cast<int>(line.cls[static_cast<std::size_t>(compop_pair_index(mi, mj))]);
+    };
+    s_weight *= line.s_key_weight;
+    const int M = line.n_sites;
     const std::size_t S = static_cast<std::size_t>(M + 1);
     // Per block (left a or right b): class counts, the even shares, and the per-rank tallies.
     std::vector<double> nL(S * kCls, 0.0), nR(S * kCls, 0.0);
@@ -254,15 +258,20 @@ const std::vector<int>& compop_pair_owner_table() {
     return cur().pair_owner;
 }
 
-void compop_owner_map_setup(int n_orb, double s_weight) {
+int compop_pair_sites_per_orbital() {
+    return cur().sites_per_orbital;
+}
+
+void compop_owner_map_setup(const PairLine& line, double s_weight) {
     cur().pair_owner.clear();
+    cur().sites_per_orbital = line.sites_per_orbital;
     const int n = compop_mpi().size;
     if (n <= 1)
         return;
     std::vector<int> t;
     if (compop_mpi().rank == 0) {
         const double t0 = cprof_now();
-        t = balanced_pair_owners(n_orb, n, s_weight);
+        t = balanced_pair_owners(line, n, s_weight);
         std::fprintf(stderr,
                      "[compop] pair owner map: balanced over %d ranks (S weight %.2f), %.2f s\n",
                      n,

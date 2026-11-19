@@ -14,6 +14,7 @@
 #include "compop/core/linalg.hpp"
 #include "compop/core/symmetry.hpp"
 #include "compop/renorm/grow_su2.hpp"
+#include "compop/store/estimate.hpp"
 #include "su2_ref.hpp"
 #include "test_util.hpp"
 
@@ -290,6 +291,16 @@ void three_orbitals(const Integrals& ints, const su2ref::Value& ops3) {
     worst = std::fmax(wH, worst);
     std::printf("  {0,1} + 2 lossless: worst deviation %.3e (eigenvalues per block)\n", worst);
     CHECK(worst < 1e-11);
+
+    // The store estimate enumerates exactly the stored A/B keys: B^1_ii and A^k_{i,i+1} included.
+    const BlockDoubles est = estimate_block_doubles(block_shape(Y, 'L'), {3}, 0, 1);
+    std::size_t a = 0, b = 0;
+    for (const auto& kv : Y.A.m)
+        a += allowed_doubles(Y.secs, op_sym(OpKind::A, kv.first[2], kv.first[3]));
+    for (const auto& kv : Y.B.m)
+        b += allowed_doubles(Y.secs, op_sym(OpKind::B, kv.first[2], kv.first[3]));
+    std::printf("  {0,1} + 2: A/B estimate %zu/%zu, stored keys %zu/%zu\n", est.A, est.B, a, b);
+    CHECK(est.A == a && est.B == b);
 
     // truncated: the same growth through a sector-pure isometry
     std::vector<DenseMatrix> U;

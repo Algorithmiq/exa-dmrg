@@ -121,7 +121,8 @@ private:
 // context — the true VRAM, WSL2-reliable unlike the nvidia-smi CLI). Both in bytes.
 std::size_t gpu_bs_pool_peak_bytes();
 std::size_t gpu_bs_vram_peak_bytes();
-double gpu_comp_gemm_flops(); // cumulative 2mnk executed by GpuExecutor applies (TFLOPS counter)
+double gpu_comp_gemm_flops();   // cumulative 2mnk executed by GpuExecutor applies (TFLOPS counter)
+double gpu_comp_upload_bytes(); // cumulative operand bytes the GpuExecutor constructors uploaded
 // The same work split by the operand family of each GEMM (stage 1: the env operator, stage 2: the
 // sys operator; a A B S P Q H, index 7 = untagged). Profiling >= 3 only (the plan's op_tag).
 void gpu_comp_gemm_flops_by_family(double out[8]);

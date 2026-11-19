@@ -394,9 +394,7 @@ void U1Ops::ensure_block_pq(RenormBlock& X, const std::vector<int>& ext, const G
         // the resident owned-only path holds only owned pairs, but the CPU path and the
         // non-resident GPU fallback replicate the completed P/Q on every rank.
         const int rank = dist_.rank();
-        auto owned = [&](const std::array<int, 4>& k) {
-            return dist_.pair_owner(k[0] * 2 + k[2], k[1] * 2 + k[3]) == rank;
-        };
+        auto owned = [&](const std::array<int, 4>& k) { return dist_.pair_key_owner(k) == rank; };
         std::size_t d = 0; // virtual doubles — resident-mode diag shells count their full block
         for (const auto& kv : X.P.m)
             if (owned(kv.first))

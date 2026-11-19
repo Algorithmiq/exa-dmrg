@@ -111,6 +111,7 @@ void prof_take_snap(ProfSnap &s, const SweepTimers &t, double ooc_save_wait, dou
     gpu_res_prof_seconds(s.rg);
     gpu_res_prof_hpsplit(s.hp);
     s.mvf = gpu_comp_gemm_flops();
+    s.mvup = gpu_comp_upload_bytes();
     gpu_comp_gemm_flops_by_family(s.mvff);
     s.gwf = gpu_res_gemm_flops();
     for (int i = 0; i < 5; ++i)
@@ -311,17 +312,19 @@ void prof_emit_summary(const RunContext &ctx,
     }
     // Matvec work per rank: the GEMM flops this rank's term share executed, min/mean/max over the
     // ranks — the work behind the arrival skew the σ reduce waits for. Split by the operand family
-    // of each GEMM when the plan carries tags (profiling >= 3). Collective: every rank reaches it.
+    // of each GEMM when the plan carries tags (profiling >= 3), and the operand bytes this rank
+    // uploaded. Collective: every rank reaches it.
     if (np > 1) {
-        double w[9], wmin[9], wmax[9], wsum[9];
+        double w[10], wmin[10], wmax[10], wsum[10];
         w[0] = dl(a.mvf, b.mvf);
         for (int i = 0; i < 8; ++i)
             w[i + 1] = dl(a.mvff[i], b.mvff[i]);
-        for (int i = 0; i < 9; ++i)
+        w[9] = dl(a.mvup, b.mvup);
+        for (int i = 0; i < 10; ++i)
             wmin[i] = wmax[i] = wsum[i] = w[i];
-        compop_allreduce_min_doubles(wmin, 9);
-        compop_allreduce_max_doubles(wmax, 9);
-        compop_allreduce_sum(wsum, 9);
+        compop_allreduce_min_doubles(wmin, 10);
+        compop_allreduce_max_doubles(wmax, 10);
+        compop_allreduce_sum(wsum, 10);
         if (rank == 0) {
             std::fprintf(stderr,
                          "  [mvload] matvec GEMM work per rank min/mean/max (Tflop): %.0f/%.0f/%.0f",
@@ -337,7 +340,11 @@ void prof_emit_summary(const RunContext &ctx,
                                  wmin[i + 1] / 1e12,
                                  wsum[i + 1] / np / 1e12,
                                  wmax[i + 1] / 1e12);
-            std::fprintf(stderr, "\n");
+            std::fprintf(stderr,
+                         " · operand upload (GB) %.1f/%.1f/%.1f\n",
+                         wmin[9] / 1e9,
+                         wsum[9] / np / 1e9,
+                         wmax[9] / 1e9);
         }
     }
     // comp-S forming work per rank by source class (A/B, cre/des, S, replicated), min/mean/max over

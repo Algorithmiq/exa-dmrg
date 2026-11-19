@@ -8,6 +8,7 @@
 
 #include "compop/comm/mpi.hpp"
 #include "compop/core/coupled.hpp" // n_dot_pairs
+#include "compop/core/symmetry.hpp"
 #include "compop/store/renorm_block.hpp"
 
 namespace compop {
@@ -38,17 +39,19 @@ bool owned_key(int i, int s, int rank, int np) {
     return np <= 1 || compop_s_term_owner(i, s) == rank;
 }
 
-// The A/B keys of X: (i, j, s, t) over the block's orbitals and spins, A for μ_i < μ_j, B for
-// μ_i ≤ μ_j; visit(kind, key) for those `rank` owns.
+// The A/B keys of X: (i, j, s, t) over the block's orbitals and key channels on the pair sites
+// μ_i ≤ μ_j (SymmetryRules::pair_site), B always, A off the diagonal and on it where it exists;
+// visit(kind, key) for those `rank` owns.
 template <class Visit>
 void each_ab_key(const BlockShape& X, int rank, int np, Visit&& visit) {
+    const SymmetryRules& rules = symmetry_rules();
     for (int i : X.orbs)
         for (int j : X.orbs)
             for (const std::array<int, 2>& st : pair_channels()) {
-                const int mi = i * 2 + st[0], mj = j * 2 + st[1];
+                const int mi = rules.pair_site(i, st[0]), mj = rules.pair_site(j, st[1]);
                 if (mi > mj || !owned_pair(mi, mj, rank, np))
                     continue;
-                if (mi < mj)
+                if (mi < mj || rules.diagonal_a(st[0]))
                     visit(OpKind::A, std::array<int, 4>{i, j, st[0], st[1]});
                 visit(OpKind::B, std::array<int, 4>{i, j, st[0], st[1]});
             }

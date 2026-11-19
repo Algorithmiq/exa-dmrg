@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <map>
 #include <stdexcept>
 
@@ -63,6 +64,24 @@ const DotOp* find(const SU2Heff& h, const SideOps& s, int fam, const std::array<
     return it == s.idx.end() ? nullptr : &h.ops[static_cast<std::size_t>(it->second)];
 }
 
+// The term list and its owners are the same on every rank: one hash of their structure, agreed.
+void agree_terms(const SU2Heff& h, const Distribution& dist) {
+    if (!dist.distributed())
+        return;
+    std::uint64_t x = 1469598103934665603ull;
+    auto mix = [&x](long long v) { x = (x ^ static_cast<std::uint64_t>(v)) * 1099511628211ull; };
+    mix(static_cast<long long>(h.terms.size()));
+    for (const HTerm& t : h.terms) {
+        mix(t.owner);
+        mix(t.L ? t.L->nblocks() : -1);
+        mix(t.R ? t.R->nblocks() : -1);
+        mix(t.sym.kL * 64 + t.sym.kSys * 16 + t.sym.kR * 4 + t.sym.kEnv);
+        mix((t.hc ? 2 : 0) + (t.sys_jw ? 1 : 0));
+    }
+    if (!dist.all_agree(x))
+        throw std::runtime_error("build_heff_su2: the term list or its owners differ between the ranks");
+}
+
 } // namespace
 
 SU2Heff build_heff_su2(const RenormBlock& L,
@@ -102,11 +121,14 @@ SU2Heff build_heff_su2(const RenormBlock& L,
     std::vector<int> envOrbs = R.e.orbs;
     envOrbs.insert(envOrbs.begin(), c2);
 
+    // The term owners, as in the Abelian term list: the one-side H terms round robin over their
+    // own count, the S couplings by the S-key owner, the pair terms by the pair owner of their key.
+    int rrobin = 0;
     // One µ-term per (sys factor, env factor) pair, coupled to a scalar: coefficient = the two
     // factor coefficients (the Hamiltonian scalars are folded into the complementary operators);
     // with_hc adds the literal-transpose partner. The identity on a side (H ⊗ 1, 1 ⊗ H) is a
     // null operator with an identity dot.
-    auto emit = [&](const DotOp* sf, const DotOp* ef, int k, double sign, bool env_odd, bool with_hc) {
+    auto emit = [&](const DotOp* sf, const DotOp* ef, int k, double sign, bool env_odd, bool with_hc, int owner) {
         if (!sf || !ef)
             return;
         for (const Fac& s : sf->facs)
@@ -128,6 +150,7 @@ SU2Heff build_heff_su2(const RenormBlock& L,
                 t.sym.swapL = s.hc_pair;
                 t.sym.swapR = e.hc_pair;
                 t.sys_jw = env_odd;
+                t.owner = owner;
                 h.terms.push_back(t);
                 if (with_hc) {
                     t.hc = true;
@@ -145,6 +168,7 @@ SU2Heff build_heff_su2(const RenormBlock& L,
             t.sym.kL = static_cast<signed char>(s.two_k_src);
             t.sym.kC1 = static_cast<signed char>(s.two_k_dot);
             t.sym.swapL = s.hc_pair;
+            t.owner = dist.position_owner(rrobin++);
             h.terms.push_back(t);
         }
     if (const DotOp* HE = find(h, E, 4, {0, 0, 0, 0}))
@@ -156,13 +180,26 @@ SU2Heff build_heff_su2(const RenormBlock& L,
             t.sym.kC2 = static_cast<signed char>(e.two_k_dot);
             t.sym.kR = static_cast<signed char>(e.two_k_src);
             t.sym.swapR = e.hc_pair;
+            t.owner = dist.position_owner(rrobin++);
             h.terms.push_back(t);
         }
     // Σ_{i ∈ sys} [a†_i ⊗ S'_i(env)]⁰ + transpose ; Σ_{i ∈ env} [S'_i(sys) ⊗ a†_i]⁰ + transpose
     for (int i : sysOrbs)
-        emit(find(h, S, 0, {i, 0, 0, 0}), find(h, E, 3, {i, 0, 0, 0}), 1, 1.0, /*env_odd=*/true, true);
+        emit(find(h, S, 0, {i, 0, 0, 0}),
+             find(h, E, 3, {i, 0, 0, 0}),
+             1,
+             1.0,
+             /*env_odd=*/true,
+             true,
+             dist.s_key_owner(i, 0));
     for (int i : envOrbs)
-        emit(find(h, S, 3, {i, 0, 0, 0}), find(h, E, 0, {i, 0, 0, 0}), 1, 1.0, /*env_odd=*/true, true);
+        emit(find(h, S, 3, {i, 0, 0, 0}),
+             find(h, E, 0, {i, 0, 0, 0}),
+             1,
+             1.0,
+             /*env_odd=*/true,
+             true,
+             dist.s_key_owner(i, 0));
     // Σ_{ij ∈ sys, ordered} Σ_k [A^k_ij ⊗ P'^k_ij(env)]⁰ + transpose, [B^k_ij ⊗ Q'^k_ij(env)]⁰ + transpose.
     // The stores are base-only (i <= j); the (j, i) term is the (i, j) one with both partners'
     // signs (A: (−1)^k each, P: (−1)^k each → +1; B/Q: adjoints → the transpose partner, which the
@@ -174,14 +211,13 @@ SU2Heff build_heff_su2(const RenormBlock& L,
                 continue;
             for (const int k : {0, 2}) {
                 const double mult = (i == j) ? 1.0 : 2.0; // the (j, i) term equals the (i, j) one
+                const int ow = dist.pair_key_owner(i, j, k, 0);
                 if (!(k == 2 && i == j))
-                    emit(find(h, S, 1, {i, j, k, 0}), find(h, E, 5, {i, j, k, 0}), k, mult, false, true);
-                emit(find(h, S, 2, {i, j, k, 0}), find(h, E, 6, {i, j, k, 0}), k, mult, false, true);
+                    emit(find(h, S, 1, {i, j, k, 0}), find(h, E, 5, {i, j, k, 0}), k, mult, false, true, ow);
+                emit(find(h, S, 2, {i, j, k, 0}), find(h, E, 6, {i, j, k, 0}), k, mult, false, true, ow);
             }
         }
-    // the term partition: round-robin over the (rank-uniform) list
-    for (std::size_t t = 0; t < h.terms.size(); ++t)
-        h.terms[t].owner = dist.position_owner(static_cast<long long>(t));
+    agree_terms(h, dist);
     return h;
 }
 

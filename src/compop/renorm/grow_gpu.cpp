@@ -86,6 +86,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
     // from A {i,0,0,0} in the unified call. keyList is sorted so a chunk is a contiguous range of operators
     // and the grouping is deterministic.
     std::unordered_map<std::array<int, 5>, std::vector<const SContrib*>, ArrayHash> bykey;
+    const SymmetryRules& rules = symmetry_rules();
     for (const SContrib& c : recipe) {
         // Multi-rank: drop the A/B (and P/Q) outputs owned by other ranks — this rank forms
         // and projects only its 2-index share (the K²·M³-dominant grow work). The missing keys
@@ -95,7 +96,8 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
         if (distribute
             && (c.family == recipe_code(Fam::A) || c.family == recipe_code(Fam::B) || c.family == recipe_code(Fam::P)
                 || c.family == recipe_code(Fam::Q))
-            && compop_pair_owner(c.key[0] * 2 + c.key[2], c.key[1] * 2 + c.key[3]) != compop_mpi().rank)
+            && compop_pair_owner(rules.pair_site(c.key[0], c.key[2]), rules.pair_site(c.key[1], c.key[3]))
+                   != compop_mpi().rank)
             continue;
         bykey[{c.family, c.key[0], c.key[1], c.key[2], c.key[3]}].push_back(&c);
     }

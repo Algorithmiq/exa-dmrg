@@ -95,10 +95,10 @@ void noise_channels(const RenormBlock& X, const Distribution& dist, NoiseSource&
         if (dist.s_key_owner(kv.first[0], kv.first[1]) == rank)
             ns.ops.push_back(&kv.second);
     for (const auto& kv : X.A.m)
-        if (dist.pair_owner(kv.first[0] * 2 + kv.first[2], kv.first[1] * 2 + kv.first[3]) == rank)
+        if (dist.pair_key_owner(kv.first) == rank)
             ns.ops.push_back(&kv.second);
     for (const auto& kv : X.B.m)
-        if (dist.pair_owner(kv.first[0] * 2 + kv.first[2], kv.first[1] * 2 + kv.first[3]) == rank)
+        if (dist.pair_key_owner(kv.first) == rank)
             ns.ops.push_back(&kv.second);
     if (dist.replicated_owner() == rank)
         ns.ops.push_back(&X.H);

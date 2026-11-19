@@ -127,6 +127,24 @@ struct SymmetryRules {
         nullptr;
     double (*adjoint)(int two_s_bra, int two_s_ket, int two_k) = nullptr;
     bool spin_adapted() const { return kind == SymMode::SU2; }
+
+    // The sites of the pair owner map (Distribution::pair_owner): a spin orbital 2·orbital + spin
+    // in U1 mode; an orbital in SU2 mode, whose site both rank channels of a pair and the one
+    // channel of a creator or an S key share. slot: the spin or rank-channel slot of a store key.
+    int pair_site(int orbital, int slot) const { return spin_adapted() ? orbital : 2 * orbital + slot; }
+    int pair_sites(int n_orb) const { return spin_adapted() ? n_orb : 2 * n_orb; }
+    // The cost class of a site pair mi <= mj and the weights of the classes: the matvec cost of a
+    // pair's terms relative to a pair whose A and B each reach one bra sector per ket sector. U1:
+    // same-spin, opposite-spin and diagonal pairs at measured costs. SU2: off-diagonal and
+    // diagonal pairs at the bra sectors their A and B channels reach.
+    int pair_class(int mi, int mj) const;
+    std::vector<double> pair_class_weights() const;
+    // The weight of an S key relative to one of a single spin orbital: the bra sectors its
+    // creator reaches per ket sector.
+    double s_key_weight() const;
+    // Whether the A of a site with itself exists in rank channel `slot`: the partner rule
+    // A_ji = ±A_ij keeps it only with the + sign (SU2 rank 0); in U1 such a pair is zero.
+    bool diagonal_a(int slot) const { return spin_adapted() && (slot / 2) % 2 == 0; }
 };
 
 // The rules of the run's mode.

@@ -160,6 +160,46 @@ double c_adj(int two_s_bra, int two_s_ket, int two_k) {
     return phase(two_s_ket - two_s_bra + two_k) * std::sqrt((two_s_ket + 1.0) / (two_s_bra + 1.0));
 }
 
+namespace {
+
+// The bra spins a rank-k tensor reaches from a ket spin of k, the least that no triangle cuts:
+// 2k + 1.
+int bra_spins(int two_k) {
+    int n = 0;
+    for (int two_s = 0; two_s <= 2 * two_k; ++two_s)
+        n += triangle(two_k, two_k, two_s) ? 1 : 0;
+    return n;
+}
+
+// The rank channels 2k of a two-index tensor operator.
+constexpr int kPairRanks[2] = {0, 2};
+
+} // namespace
+
+int SymmetryRules::pair_class(int mi, int mj) const {
+    if (spin_adapted())
+        return mi == mj ? 1 : 0;
+    return mi == mj ? 2 : ((mi & 1) == (mj & 1) ? 0 : 1);
+}
+
+std::vector<double> SymmetryRules::pair_class_weights() const {
+    if (!spin_adapted())
+        return {2.0, 1.0, 0.9};
+    // A and B in every rank channel, the diagonal A only where it exists
+    double off = 0.0, diag = 0.0;
+    for (const int two_k : kPairRanks) {
+        const double n = bra_spins(two_k);
+        off += 2.0 * n;
+        diag += (diagonal_a(two_k) ? 2.0 : 1.0) * n;
+    }
+    const double unit = 2.0 * bra_spins(0);
+    return {off / unit, diag / unit};
+}
+
+double SymmetryRules::s_key_weight() const {
+    return spin_adapted() ? bra_spins(1) : 1.0;
+}
+
 const SymmetryRules& symmetry_rules() {
     static const SymmetryRules u1{SymMode::U1, 4, &block_dot_factor, &term_factor, &c_adj};
     static const SymmetryRules uhf{SymMode::UHF_U1, 4, &block_dot_factor, &term_factor, &c_adj};

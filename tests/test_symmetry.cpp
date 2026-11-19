@@ -127,6 +127,28 @@ void su2_mode() {
     set_sym_mode(SymMode::U1);
 }
 
+// The pair owner map's line: U1 spin orbitals at measured class costs; SU2 orbitals, both rank
+// channels on one site, classes weighted by the bra sectors their A and B channels reach.
+void pair_line() {
+    const SymmetryRules& u1 = symmetry_rules();
+    CHECK(!u1.spin_adapted());
+    CHECK(u1.pair_site(3, 1) == 7 && u1.pair_sites(5) == 10);
+    CHECK(u1.pair_class(2, 4) == 0 && u1.pair_class(2, 5) == 1 && u1.pair_class(4, 4) == 2);
+    CHECK((u1.pair_class_weights() == std::vector<double>{2.0, 1.0, 0.9}));
+    CHECK(u1.s_key_weight() == 1.0);
+    CHECK(!u1.diagonal_a(0));
+
+    const SymModeScope scope(SymMode::SU2);
+    const SymmetryRules& su2 = symmetry_rules();
+    CHECK(su2.spin_adapted());
+    CHECK(su2.pair_site(3, 0) == 3 && su2.pair_site(3, 2) == 3 && su2.pair_sites(5) == 5);
+    CHECK(su2.pair_class(2, 4) == 0 && su2.pair_class(4, 4) == 1);
+    // off-diagonal: A and B in rank 0 (1 sector each) and rank 1 (3 each); diagonal: no A^1
+    CHECK((su2.pair_class_weights() == std::vector<double>{4.0, 2.5}));
+    CHECK(su2.s_key_weight() == 2.0);
+    CHECK(su2.diagonal_a(0) && !su2.diagonal_a(2));
+}
+
 } // namespace
 
 int main() {
@@ -141,6 +163,7 @@ int main() {
 
     u1_mode();
     su2_mode();
+    pair_line();
     // The mode is process-global and must be back where it started.
     CHECK(sym_mode() == SymMode::U1);
     return dmrg_test::summary();

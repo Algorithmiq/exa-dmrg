@@ -44,8 +44,8 @@ struct BSBlock; // the identity / parity operators of a block the recipes refere
 // and the JW sign are those of the untransposed chain. sys_jw: an odd env-side operator (env dot +
 // R operator) passes the sys block ⊗ c1; the sign is (-1)^{N_sys} of the chain's ket (the Ψ block
 // for a base term, the output for its transpose); the parities inside a side are already in the
-// factor blocks. owner: the rank that applies the term (round robin over the list; 0 at one rank),
-// so the plan's and apply_su2's σ is a partial the caller sums.
+// factor blocks. owner: the rank that applies the term (0 at one rank), so the plan's and
+// apply_su2's σ is a partial the caller sums.
 
 struct SU2Heff {
     SZ target;
@@ -107,7 +107,8 @@ double chain_weight_su2(const SymmetryRules& rules,
 
 // Build the term list for the bond L | c1 | c2 | R in the target sector. device_forming: the
 // complementary factors as shells with a forming recipe (see SU2Heff::stacks) for the device plan.
-// The term owners are positions of the list (Distribution::position_owner).
+// The term owners follow the Abelian rule: a pair term its key's pair owner, an S coupling its
+// S-key owner, the one-side H terms round robin. Every rank builds the same list (checked).
 SU2Heff build_heff_su2(const RenormBlock& L,
                        int c1,
                        const RenormBlock& R,
