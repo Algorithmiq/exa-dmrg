@@ -50,10 +50,14 @@ solve skipped entirely:
 
 - $\Psi$ starts as the retained two-site state and is only *transported*, bond by bond,
   with the White prediction of chapter 3.
-- At each bond, the transported $\Psi$ is decimated as usual. This decimation is **exact**:
-  the retained MPS already has rank $\le M$ across every cut, so the discarded weight is
-  roundoff — and the resulting isometry is the state's own Schmidt basis (a
-  canonicalization).
+- At each bond, the transported $\Psi$ is decimated as usual, except that the decimation
+  keeps every eigenvector of $\rho$ above $10^{-14}$ of its largest weight, and at least
+  $M$. It is therefore **exact**: the discarded weight is roundoff, and the resulting
+  isometry is the state's own Schmidt basis (a canonicalization). A U(1) MPS has rank
+  $\le M$ across every cut, so the sweep keeps $M$ states as the solve did. A spin-adapted
+  state with $S > 0$ can need more: a multiplet of spin $S_\mathrm{sys}$ pairs with the
+  environment spins $|S_\mathrm{sys} - S|, \dots, S_\mathrm{sys} + S$, so the multiplet rank
+  of one side can exceed the $M$ multiplets of the other.
 - The blocks are re-grown through these fresh isometries (the full growth machinery of
   chapter 8), so at every bond the operators and $\Psi$ are expressed in *exactly the same
   bases*.

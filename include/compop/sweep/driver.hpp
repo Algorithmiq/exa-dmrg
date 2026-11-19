@@ -149,6 +149,7 @@ struct RunResult {
     std::vector<double> sweep_energies;                   // per sweep, its lowest state-averaged bond energy
     std::vector<std::vector<double>> sweep_root_energies; // per sweep, the roots' energies at that bond
     std::vector<double> sweep_noise;                      // per sweep, the noise amplitude it ran at
+    std::vector<double> sweep_discarded;                  // per sweep, its largest discarded weight
     std::vector<double> last_bond_energies; // every state-averaged bond energy of the last sweep, in sweep order
     int states_kept = 0;                    // the largest number of states a decimation kept
     // Where the final two-site state sits: bond K-2 after a forward half, bond 0 after a backward one.

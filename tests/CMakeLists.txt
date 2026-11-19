@@ -246,11 +246,13 @@ add_test(NAME compop_sweep COMMAND test_compop_sweep
 # Measurement pass (session post-run observables): the converged sector states are exact Ŝ²
 # eigenstates at lossless bond dimension — singlet sector → 0, triplet sector → 2 — the
 # single-orbital entropies obey their invariants, and the discarded weight is gated at both
-# ends (lossless → 0, truncated → positive). In-RAM and OOC retention paths.
+# ends (lossless → 0, truncated → positive). In-RAM and OOC retention paths. Truncated N2 states
+# (U(1), SU(2) with S = 0 and S > 0) pass the measurement sweep without truncation.
 add_executable(test_compop_measure test_compop_measure.cpp)
 target_link_libraries(test_compop_measure PRIVATE compop)
 add_test(NAME compop_measure COMMAND test_compop_measure
-         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump)
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump)
 # RDMs + mutual information (session rdm pass): 1-/2-RDM anchors + sum rules + energy
 # reconstruction, spatial MI vs the mode-reordering partial-trace truth (== Block2), pure-state
 # identities on H2; in-RAM + OOC retention, project cache invalidation. The Li/def2-SVP CAS(5,3)

@@ -807,7 +807,14 @@ void U1Ops::release() {
 // Perturbative noise mixes the per-channel densities of the consumed block's
 // owned operators into ρ — the integral-weighted S and pair A/B point the injected directions along
 // H (see NoiseSource). Owner-partitioned like every store consumer; the mix allreduces across ranks.
-BlockC U1Ops::decimate(int b, bool sys, const StateBlock& psi, const BondShape& s, int M, double* dw, double lam) {
+BlockC U1Ops::decimate(int b,
+                       bool sys,
+                       const StateBlock& psi,
+                       const BondShape& s,
+                       int M,
+                       double* dw,
+                       double lam,
+                       double rank_tol) {
     const std::vector<SecRange>& secs = sys ? s.L.secs : s.R.secs;
     NoiseSource ns;
     if (lam > 0.0)
@@ -818,8 +825,9 @@ BlockC U1Ops::decimate(int b, bool sys, const StateBlock& psi, const BondShape& 
             dense += rho_dense_doubles(r, secs, sys);
         forecast_.add(MemTag::Dense, dense * sizeof(double), MemPhase::Decimate, MemPhase::Decimate, MemFigure::Exact);
     }
-    return sys ? decimate_sys_bs(psi, secs, M, dw, ns.lambda > 0.0 ? &ns : nullptr)
-               : decimate_env_bs(psi, secs, M, dw, ns.lambda > 0.0 ? &ns : nullptr);
+    const NoiseSource* noise = ns.lambda > 0.0 ? &ns : nullptr;
+    return sys ? decimate_sys_bs(psi, secs, M, dw, noise, rank_tol)
+               : decimate_env_bs(psi, secs, M, dw, noise, rank_tol);
 }
 
 // Renormalization: grow the block by the centre site next to it and project Cᵀ·O·C per

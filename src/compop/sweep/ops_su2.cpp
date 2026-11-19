@@ -630,8 +630,14 @@ std::vector<double> Su2Ops::solve_roots(int /*b*/, StateBlock& roots) {
 }
 
 // The shared decimation over the coupled basis of the block's sectors. Noise is refused (caps).
-BlockC
-Su2Ops::decimate(int /*b*/, bool sys, const StateBlock& psi, const BondShape& s, int M, double* dw, double /*lam*/) {
+BlockC Su2Ops::decimate(int /*b*/,
+                        bool sys,
+                        const StateBlock& psi,
+                        const BondShape& s,
+                        int M,
+                        double* dw,
+                        double /*lam*/,
+                        double rank_tol) {
     const std::vector<SecRange>& secs = sys ? s.L.secs : s.R.secs;
     if (ctx_.mem.bond_forecast() == &forecast_) { // the density build's device batch, root by root
         std::size_t dense = 0;
@@ -639,7 +645,8 @@ Su2Ops::decimate(int /*b*/, bool sys, const StateBlock& psi, const BondShape& s,
             dense += rho_dense_doubles(r, secs, sys);
         forecast_.add(MemTag::Dense, dense * sizeof(double), MemPhase::Decimate, MemPhase::Decimate, MemFigure::Exact);
     }
-    return sys ? decimate_sys_bs(psi, secs, M, dw) : decimate_env_bs(psi, secs, M, dw);
+    return sys ? decimate_sys_bs(psi, secs, M, dw, nullptr, rank_tol)
+               : decimate_env_bs(psi, secs, M, dw, nullptr, rank_tol);
 }
 
 // Out of core the source block is on the pager: it leaves host memory as soon as the device holds

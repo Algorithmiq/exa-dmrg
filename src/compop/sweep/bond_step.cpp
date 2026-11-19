@@ -24,6 +24,11 @@ namespace compop {
 
 namespace {
 
+// A frozen decimation keeps every eigenvector of ρ above this share of its largest weight, at least
+// max_bond: the transported state's whole Schmidt rank. The weights of a rank-deficient ρ sit at
+// roundoff (about 1e-16 of the largest), two orders below.
+constexpr double kFrozenRankTol = 1e-14;
+
 double steady_now() {
     return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
@@ -254,7 +259,7 @@ void BondStep::bond(const Mirror& m, int b) {
         rss_phase_push("decimate");
         ctx_.mem.phase(MemPhase::Decimate);
         BlockC& C = ops_.isometries(fwd)[static_cast<std::size_t>(m.grown(b))];
-        C = ops_.decimate(b, fwd, psi, shape, cfg_.max_bond, &bond_dw_, lam_);
+        C = ops_.decimate(b, fwd, psi, shape, cfg_.max_bond, &bond_dw_, lam_, frozen_ ? kFrozenRankTol : 0.0);
         sweep_dw_ = std::max(sweep_dw_, bond_dw_);
         if (res_)
             res_->states_kept = std::max(res_->states_kept, C.keptDim);

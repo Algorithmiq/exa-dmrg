@@ -50,7 +50,14 @@ public:
     std::vector<double> solve(int b, StateBlock& psi) override;
     std::vector<double> solve_roots(int b, StateBlock& roots) override;
     void release() override;
-    BlockC decimate(int b, bool sys, const StateBlock& psi, const BondShape& s, int M, double* dw, double lam) override;
+    BlockC decimate(int b,
+                    bool sys,
+                    const StateBlock& psi,
+                    const BondShape& s,
+                    int M,
+                    double* dw,
+                    double lam,
+                    double rank_tol) override;
     StateBlock predict(int b, bool fwd, const StateBlock& psi, const BlockC& cs, const BlockC& ce) override;
     void grow(int b, bool sys, const BlockC& C) override;
     BlockC edge_isometry(bool sys) const override;

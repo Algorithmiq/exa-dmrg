@@ -56,9 +56,16 @@ public:
     virtual void release() = 0;
     // The isometry of side sys of bond b, at most M states, from the weighted density of the roots
     // of psi; dw receives the discarded weight; lam > 0 mixes the perturbative noise of the consumed
-    // block into the density.
-    virtual BlockC
-    decimate(int b, bool sys, const StateBlock& psi, const BondShape& s, int M, double* dw, double lam) = 0;
+    // block into the density; rank_tol > 0 keeps more than M where the density's numerical rank
+    // needs it (decimate_sys_bs).
+    virtual BlockC decimate(int b,
+                            bool sys,
+                            const StateBlock& psi,
+                            const BondShape& s,
+                            int M,
+                            double* dw,
+                            double lam,
+                            double rank_tol) = 0;
     // Grows the next block of side sys after bond b through the isometry C into the chain: L[b]
     // from L[b-1] by site b, or R[b+1] from R[b+2] by site b+1.
     virtual void grow(int b, bool sys, const BlockC& C) = 0;

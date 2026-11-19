@@ -271,12 +271,14 @@ std::vector<int> decimate_owners(const QnGroups& g) {
 
 // Per-sector eigh of the (block-diagonal) ρ blocks → BlockC of the M largest-weight eigenvectors,
 // assembled directly into the dot-slices (no dense C). Mirrors sector_vecs' keep/sort rule exactly.
+// rank_tol > 0 raises the count to every weight above rank_tol times the largest.
 // cb: the dot-extended basis over the block's sectors blockSecs, the rows of ρ.
 BlockC decimate_core(std::vector<DenseMatrix>& rhoB,
                      const QnGroups& g,
                      const CoupledBasis& cb,
                      const std::vector<SecRange>& blockSecs,
                      int M,
+                     double rank_tol,
                      const std::vector<int>& owner,
                      double* dw) {
     const bool sysSide = cb.lay.sysSide;
@@ -394,7 +396,14 @@ BlockC decimate_core(std::vector<DenseMatrix>& rhoB,
         for (int k = 0; k < (int)ws[s].size(); ++k)
             picks.push_back({ws[s][k], s, k});
     std::sort(picks.begin(), picks.end(), [](const Pick& a, const Pick& b) { return a.val > b.val; }); // largest weight
-    const int keep = std::min(M, n);
+    int keep = std::min(M, n);
+    if (rank_tol > 0.0 && !picks.empty()) { // the numerical rank: the weights replicate on every rank
+        const double cut = rank_tol * picks[0].val;
+        int rank_n = keep;
+        while (rank_n < static_cast<int>(picks.size()) && picks[static_cast<std::size_t>(rank_n)].val > cut)
+            ++rank_n;
+        keep = rank_n;
+    }
     if (dw) {
         // Discarded weight = the trace share not kept (all values replicated after the share
         // above, so every rank reports the identical number). Tiny negative eigenvalues are
@@ -934,7 +943,8 @@ BlockC decimate_side(const std::vector<const DotBlockVec*>& roots,
                      bool sys,
                      int M,
                      double* dw,
-                     const NoiseSource* noise) {
+                     const NoiseSource* noise,
+                     double rank_tol) {
     const CoupledBasis cb = couple(blockSecs, block_dim(blockSecs), sys);
     const QnGroups g = group_by_qn(coupled_labels(cb)); // over the dot-extended basis
     const std::vector<int> owner = decimate_owners(g);  // sector→rank (all 0 at np=1)
@@ -1062,7 +1072,7 @@ BlockC decimate_side(const std::vector<const DotBlockVec*>& roots,
         CProfScope _n("dec/noise");
         mix_noise_density(rhoB, roots, w, g, owner, cb.lay, *noise);
     }
-    return decimate_core(rhoB, g, cb, blockSecs, M, owner, dw);
+    return decimate_core(rhoB, g, cb, blockSecs, M, rank_tol, owner, dw);
 }
 
 } // namespace
@@ -1071,32 +1081,36 @@ BlockC decimate_sys_bs(const DotBlockVec& psi,
                        const std::vector<SecRange>& blockSecs,
                        int M,
                        double* dw,
-                       const NoiseSource* noise) {
-    return decimate_side({&psi}, {1.0}, blockSecs, /*sys=*/true, M, dw, noise);
+                       const NoiseSource* noise,
+                       double rank_tol) {
+    return decimate_side({&psi}, {1.0}, blockSecs, /*sys=*/true, M, dw, noise, rank_tol);
 }
 
 BlockC decimate_env_bs(const DotBlockVec& psi,
                        const std::vector<SecRange>& blockSecs,
                        int M,
                        double* dw,
-                       const NoiseSource* noise) {
-    return decimate_side({&psi}, {1.0}, blockSecs, /*sys=*/false, M, dw, noise);
+                       const NoiseSource* noise,
+                       double rank_tol) {
+    return decimate_side({&psi}, {1.0}, blockSecs, /*sys=*/false, M, dw, noise, rank_tol);
 }
 
 BlockC decimate_sys_bs(const StateBlock& psi,
                        const std::vector<SecRange>& blockSecs,
                        int M,
                        double* dw,
-                       const NoiseSource* noise) {
-    return decimate_side(root_list(psi), psi.weights, blockSecs, /*sys=*/true, M, dw, noise);
+                       const NoiseSource* noise,
+                       double rank_tol) {
+    return decimate_side(root_list(psi), psi.weights, blockSecs, /*sys=*/true, M, dw, noise, rank_tol);
 }
 
 BlockC decimate_env_bs(const StateBlock& psi,
                        const std::vector<SecRange>& blockSecs,
                        int M,
                        double* dw,
-                       const NoiseSource* noise) {
-    return decimate_side(root_list(psi), psi.weights, blockSecs, /*sys=*/false, M, dw, noise);
+                       const NoiseSource* noise,
+                       double rank_tol) {
+    return decimate_side(root_list(psi), psi.weights, blockSecs, /*sys=*/false, M, dw, noise, rank_tol);
 }
 
 // Multi-rank split of the prediction. It is a pure function of Ψ and the two truncation matrices,

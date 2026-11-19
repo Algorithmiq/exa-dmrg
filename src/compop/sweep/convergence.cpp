@@ -73,6 +73,7 @@ bool ConvergenceMonitor::end_sweep(double lam, double dw) {
     sweep_e_.push_back(cur_e_);
     sweep_roots_.push_back(cur_roots_);
     sweep_lam_.push_back(lam);
+    sweep_dw_.push_back(dw);
     // Sweep s against its same-direction predecessor s-2, and whether that pair may be believed:
     // both endpoints noise-free, neither a resumed run's mixed-basis first sweep. The amplitudes
     // are rank-uniform, so this keeps the stop decision collective.
@@ -150,6 +151,7 @@ void ConvergenceMonitor::fill(RunResult& res) const {
     res.last_de = last_de_;
     res.sweep_energies = sweep_e_;
     res.sweep_noise = sweep_lam_;
+    res.sweep_discarded = sweep_dw_;
     res.last_bond_energies = bond_e_;
 }
 

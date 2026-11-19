@@ -301,9 +301,10 @@ RunResult run_dmrg(const FCIDUMP &fd,
 
     // A measuring run is a frozen canonicalization sweep: the Davidson solve is skipped entirely
     // and Ψ is only transported, bond by bond, through its own freshly decimated isometries. The
-    // decimation of the transported two-site state is exact (the retained MPS already has rank ≤
-    // max_bond across every cut, so the discarded weight is roundoff) and yields the state's own
-    // Schmidt basis — the blocks re-grown through it are basis-consistent with Ψ at every bond. The
+    // decimation of the transported two-site state keeps its whole numerical rank, so it is exact
+    // (the discarded weight is roundoff) and yields the state's own Schmidt basis — the blocks
+    // re-grown through it are basis-consistent with Ψ at every bond. A U(1) MPS has rank ≤ max_bond
+    // across every cut; a spin-adapted one with S > 0 can need more multiplets on one side. The
     // visitor therefore measures the retained MPS itself, with no re-optimization and no additional
     // truncation (and no matvec cost). Both halves of a two-half measurement run (forward-retained
     // states transport back first) are frozen.

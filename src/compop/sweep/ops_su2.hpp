@@ -49,7 +49,14 @@ public:
     std::vector<double> solve_roots(int b, StateBlock& roots) override;
     // The bond's Hamiltonian goes, then the formed P'/Q' and their device buffers.
     void release() override;
-    BlockC decimate(int b, bool sys, const StateBlock& psi, const BondShape& s, int M, double* dw, double lam) override;
+    BlockC decimate(int b,
+                    bool sys,
+                    const StateBlock& psi,
+                    const BondShape& s,
+                    int M,
+                    double* dw,
+                    double lam,
+                    double rank_tol) override;
     void grow(int b, bool sys, const BlockC& C) override;
     StateBlock predict(int b, bool fwd, const StateBlock& psi, const BlockC& cs, const BlockC& ce) override;
     BlockC edge_isometry(bool sys) const override;

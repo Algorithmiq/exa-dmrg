@@ -48,6 +48,8 @@ BlockC blockc_from_dense(const DenseMatrix& C, const std::vector<SZ>& qn, int bl
 // density-matrix eigenvalues not kept, Σ_discarded λ / Σ_all λ (clamped at 0 against roundoff
 // negatives). The standard two-site truncation error; its per-sweep maximum is what pairs with
 // the energy for bond-dimension extrapolation.
+// `rank_tol` > 0: also keep every eigenvector whose weight exceeds rank_tol times the largest, so
+// the kept count is max(M, the numerical rank of ρ); 0 keeps exactly M.
 // Perturbative-noise source for a decimation. Two-site sweeps have fixed points that are not
 // the ground state (every local solve optimal given its neighbours) — with nothing mixed into
 // ρ the kept basis can never grow into the directions such a state is missing, and the sweep
@@ -81,12 +83,14 @@ BlockC decimate_sys_bs(const DotBlockVec& psi,
                        const std::vector<SecRange>& blockSecs,
                        int M,
                        double* dw = nullptr,
-                       const NoiseSource* noise = nullptr);
+                       const NoiseSource* noise = nullptr,
+                       double rank_tol = 0.0);
 BlockC decimate_env_bs(const DotBlockVec& psi,
                        const std::vector<SecRange>& blockSecs,
                        int M,
                        double* dw = nullptr,
-                       const NoiseSource* noise = nullptr);
+                       const NoiseSource* noise = nullptr,
+                       double rank_tol = 0.0);
 // The same over the roots of psi: ρ = Σ_i w_i ρ_i in root order, the noise that of the weighted
 // ensemble, Σ_i w_i Σ_O ρ(O Ψ_i), and dw from the averaged ρ. One root of weight 1 decimates
 // bit-identically to the one-state call. Throws std::invalid_argument on weights psi.validate()
@@ -95,12 +99,14 @@ BlockC decimate_sys_bs(const StateBlock& psi,
                        const std::vector<SecRange>& blockSecs,
                        int M,
                        double* dw = nullptr,
-                       const NoiseSource* noise = nullptr);
+                       const NoiseSource* noise = nullptr,
+                       double rank_tol = 0.0);
 BlockC decimate_env_bs(const StateBlock& psi,
                        const std::vector<SecRange>& blockSecs,
                        int M,
                        double* dw = nullptr,
-                       const NoiseSource* noise = nullptr);
+                       const NoiseSource* noise = nullptr,
+                       double rank_tol = 0.0);
 
 // Block-sparse White wavefunction prediction (no dense Ψ), using the BlockC dot-slices:
 //   forward : G_{c1'} = Σ_{c1} Csys_c1ᵀ·Ψ[c1,c1'];  σ[c1',c2'] = G_{c1'}·Cenv_c2'ᵀ
