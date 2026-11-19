@@ -6,8 +6,8 @@
 //   compop_gemm_replay <file.gdump> [--reps N] [--device D] [--only v1,v2,...] [--csv prefix]
 //                      [--peak-tf 67] [--bw-tbs 4.0] [--op-cap-gb 40] [--term-units 128]
 //
-// Variants (--only): base, sync, lanes, grouped, resched, stack, order, cutensor, term. The default
-// runs all of them.
+// Variants (--only): base, sync, micro, bound, lanes, single, grouped, resched, prune, stack, order, cutensor, term.
+// The default runs all of them.
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -461,6 +461,50 @@ rp::Program stack_program(const Bond& b, bool st1, bool st2, int lanes, StackSta
     return p;
 }
 
+// GEMMs whose result no reduction reads: stage-2 entries into a V slot without a reduction, and
+// stage-1 entries into a U slot that only such entries (or nothing) read.
+struct Dead {
+    long g1 = 0, g2 = 0;
+    double f1 = 0, f2 = 0;
+    std::vector<char> d1, d2; // per entry (dump order): dead
+};
+
+Dead dead_gemms(const Bond& b) {
+    const GemmDump& d = b.d;
+    Dead out;
+    out.d1.assign(d.g1.size(), 0);
+    out.d2.assign(d.g2.size(), 0);
+    for (std::size_t c = 0; c < d.chunks.size(); ++c) {
+        std::unordered_set<long> red_v, red_u, live_u;
+        for (int r = d.chunks[c].red_lo; r < d.chunks[c].red_hi; ++r) {
+            const GemmDump::RedRun& rr = d.redrun[static_cast<std::size_t>(r)];
+            for (int e = rr.lo; e < rr.hi; ++e)
+                (d.red[static_cast<std::size_t>(e)].from_u ? red_u : red_v)
+                    .insert(d.red[static_cast<std::size_t>(e)].v_off);
+        }
+        live_u = red_u;
+        for (auto [e0, e1] = g2_range(d, c); e0 < e1; ++e0) {
+            const GemmDump::G2& x = d.g2[static_cast<std::size_t>(e0)];
+            if (!red_v.count(x.v_off)) {
+                out.d2[static_cast<std::size_t>(e0)] = 1;
+                ++out.g2;
+                out.f2 += 2.0 * x.rows * x.cols * x.k;
+            }
+            else if (!x.b_psi)
+                live_u.insert(x.b_off);
+        }
+        for (auto [e0, e1] = g1_range(d, c); e0 < e1; ++e0) {
+            const GemmDump::G1& x = d.g1[static_cast<std::size_t>(e0)];
+            if (!live_u.count(x.u_off)) {
+                out.d1[static_cast<std::size_t>(e0)] = 1;
+                ++out.g1;
+                out.f1 += 2.0 * x.rows * x.cols * x.k;
+            }
+        }
+    }
+    return out;
+}
+
 // The other contraction order of a chain Ψ → U = Ψ·op(O^R) → V = op(O^L)·U: U' = op(O^L)·Ψ first,
 // then V = U'·op(O^R). A U slot qualifies when one colour-0 stage-1 entry writes it and stage-2
 // entries read it; each reader then gets its own U' (written past the chunk's U extent). policy:
@@ -471,7 +515,7 @@ struct OrderStats {
     long u_extra = 0; // the most U' doubles one chunk adds
 };
 
-rp::Program order_program(const Bond& b, int policy, int lanes, OrderStats& os) {
+rp::Program order_program(const Bond& b, int policy, int lanes, OrderStats& os, const Dead* dead = nullptr) {
     const GemmDump& d = b.d;
     rp::Program p;
     for (std::size_t c = 0; c < d.chunks.size(); ++c) {
@@ -479,7 +523,8 @@ rp::Program order_program(const Bond& b, int policy, int lanes, OrderStats& os) 
         const auto [b0, b1] = g2_range(d, c);
         std::unordered_map<long, std::vector<int>> prod, cons;
         for (int e = a0; e < a1; ++e)
-            prod[d.g1[static_cast<std::size_t>(e)].u_off].push_back(e);
+            if (!dead || !dead->d1[static_cast<std::size_t>(e)])
+                prod[d.g1[static_cast<std::size_t>(e)].u_off].push_back(e);
         for (int e = b0; e < b1; ++e)
             if (!d.g2[static_cast<std::size_t>(e)].b_psi)
                 cons[d.g2[static_cast<std::size_t>(e)].b_off].push_back(e);
@@ -551,10 +596,10 @@ rp::Program order_program(const Bond& b, int policy, int lanes, OrderStats& os) 
             }
         }
         for (int e = a0; e < a1; ++e)
-            if (!drop1[static_cast<std::size_t>(e - a0)])
+            if (!drop1[static_cast<std::size_t>(e - a0)] && (!dead || !dead->d1[static_cast<std::size_t>(e)]))
                 s1.push_back(g1_gemm(b, e));
         for (int e = b0; e < b1; ++e)
-            if (!drop2[static_cast<std::size_t>(e - b0)])
+            if (!drop2[static_cast<std::size_t>(e - b0)] && (!dead || !dead->d2[static_cast<std::size_t>(e)]))
                 s2.push_back(g2_gemm(b, e));
         os.u_extra = std::max(os.u_extra, ucur - d.chunks[c].u_used);
         p.push_back(schedule(std::move(s1), lanes, {kU, 0}, ucur));
@@ -875,43 +920,40 @@ void term_programs(const Bond& b, int units, std::vector<rp::BsStep>& ct, rp::Pr
     }
 }
 
-// GEMMs whose result no reduction reads: stage-2 entries into a V slot without a reduction, and
-// stage-1 entries into a U slot that only such entries (or nothing) read.
-struct Dead {
-    long g1 = 0, g2 = 0;
-    double f1 = 0, f2 = 0;
-};
-
-Dead dead_gemms(const Bond& b) {
+// The executor's batching of the entries some reduction reads.
+rp::Program pruned_program(const Bond& b, const Dead& dg, int lanes) {
     const GemmDump& d = b.d;
-    Dead out;
+    rp::Program p;
     for (std::size_t c = 0; c < d.chunks.size(); ++c) {
-        std::unordered_set<long> red_v, red_u, live_u;
-        for (int r = d.chunks[c].red_lo; r < d.chunks[c].red_hi; ++r) {
-            const GemmDump::RedRun& rr = d.redrun[static_cast<std::size_t>(r)];
-            for (int e = rr.lo; e < rr.hi; ++e)
-                (d.red[static_cast<std::size_t>(e)].from_u ? red_u : red_v)
-                    .insert(d.red[static_cast<std::size_t>(e)].v_off);
-        }
-        live_u = red_u;
-        for (auto [e0, e1] = g2_range(d, c); e0 < e1; ++e0) {
-            const GemmDump::G2& x = d.g2[static_cast<std::size_t>(e0)];
-            if (!red_v.count(x.v_off)) {
-                ++out.g2;
-                out.f2 += 2.0 * x.rows * x.cols * x.k;
-            }
-            else if (!x.b_psi)
-                live_u.insert(x.b_off);
-        }
-        for (auto [e0, e1] = g1_range(d, c); e0 < e1; ++e0) {
-            const GemmDump::G1& x = d.g1[static_cast<std::size_t>(e0)];
-            if (!live_u.count(x.u_off)) {
-                ++out.g1;
-                out.f1 += 2.0 * x.rows * x.cols * x.k;
-            }
-        }
+        std::vector<Gemm> s1, s2;
+        for (auto [e0, e1] = g1_range(d, c); e0 < e1; ++e0)
+            if (!dg.d1[static_cast<std::size_t>(e0)])
+                s1.push_back(g1_gemm(b, e0));
+        for (auto [e0, e1] = g2_range(d, c); e0 < e1; ++e0)
+            if (!dg.d2[static_cast<std::size_t>(e0)])
+                s2.push_back(g2_gemm(b, e0));
+        p.push_back(schedule(std::move(s1), lanes, {kU, 0}, d.chunks[c].u_used));
+        p.push_back(schedule(std::move(s2), lanes, {kV, 0}, d.chunks[c].v_used));
     }
-    return out;
+    return p;
+}
+
+// A bound for batching alone: every entry of the bond in one step, one batched call per shape
+// (colours, signs and chunks ignored, so the result is not the matvec's).
+rp::Program shape_bound_program(const Bond& b, int lanes) {
+    const GemmDump& d = b.d;
+    std::vector<Gemm> all;
+    for (std::size_t c = 0; c < d.chunks.size(); ++c) {
+        for (auto [e0, e1] = g1_range(d, c); e0 < e1; ++e0)
+            all.push_back(g1_gemm(b, e0));
+        for (auto [e0, e1] = g2_range(d, c); e0 < e1; ++e0)
+            all.push_back(g2_gemm(b, e0));
+    }
+    for (Gemm& g : all) {
+        g.color = 0;
+        g.alpha = 1.0;
+    }
+    return {schedule(std::move(all), lanes, {kU, 0}, 0)};
 }
 
 // ---- report ------------------------------------------------------------------------------------
@@ -1148,8 +1190,8 @@ int run(int argc, char** argv) {
                 d.g1run.size(),
                 d.g2run.size(),
                 fl * 1e-9);
+    const Dead dg = dead_gemms(b);
     {
-        const Dead dg = dead_gemms(b);
         std::printf("   GEMMs no reduction reads: %ld + %ld (%.2f%% of the work)\n",
                     dg.g1,
                     dg.g2,
@@ -1174,8 +1216,8 @@ int run(int argc, char** argv) {
 
     // buffers for every variant
     StackStats st1, st2, st12;
-    OrderStats or0, or1;
-    rp::Program p_st1, p_st2, p_st12, p_or0, p_or1;
+    OrderStats or0, or1, or2;
+    rp::Program p_st1, p_st2, p_st12, p_or0, p_or1, p_or2;
     const int lanes = static_cast<int>(d.head.lanes);
     if (a.want("stack")) {
         p_st1 = stack_program(b, true, false, lanes, st1);
@@ -1186,10 +1228,11 @@ int run(int argc, char** argv) {
     if (a.want("order")) {
         p_or0 = order_program(b, 0, lanes, or0);
         p_or1 = order_program(b, 1, lanes, or1);
-        b.buf_len[kU] = std::max(b.buf_len[kU], d.head.total_U + std::max(or0.u_extra, or1.u_extra));
+        p_or2 = order_program(b, 1, lanes, or2, &dg);
+        b.buf_len[kU] = std::max(b.buf_len[kU], d.head.total_U + std::max({or0.u_extra, or1.u_extra, or2.u_extra}));
     }
     rp::Device dev(b.buf_len, a.device, 16);
-    std::printf("   device: %s\n", dev.describe().c_str());
+    std::printf("   device: %s · dense 8192^3 DGEMM %.1f TF\n", dev.describe().c_str(), dev.dense_tf(8192));
 
     rp::Options o;
     o.reps = a.reps;
@@ -1219,11 +1262,57 @@ int run(int argc, char** argv) {
     }
     if (a.want("resched"))
         timed("rescheduled by the replay (check)", resched_program(b, lanes), rp::Issue::Batched, "");
+    if (a.want("prune") && dg.g1 + dg.g2 > 0) {
+        char note[96];
+        std::snprintf(note, sizeof note, "without the %ld + %ld GEMMs no reduction reads", dg.g1, dg.g2);
+        const rp::Program pp = pruned_program(b, dg, lanes);
+        rows.push_back({"pruned: batched, 4 lanes", dev.run(pp, o).best_s, fl, note});
+        rp::Options q = o;
+        q.issue = rp::Issue::Grouped;
+        rows.push_back({"pruned: grouped GEMM", dev.run(pp, q).best_s, fl, note});
+    }
+    if (a.want("micro")) {
+        std::printf("\n== cuBLAS DGEMM alone (TF): 4096^3 %.2f · 8192^3 %.2f · 16384^3 %.2f\n",
+                    dev.dense_tf(4096),
+                    dev.dense_tf(8192),
+                    dev.dense_tf(16384));
+        std::printf("== cuBLAS on square GEMMs (TF): batched call / one call per GEMM / grouped call\n");
+        for (int nn : {128, 256, 512, 1024, 2048})
+            for (int cnt : {8, 32, 128}) {
+                if (static_cast<double>(nn) * nn * cnt * 24 > 12e9)
+                    continue;
+                std::printf("   %4d^3 x %3d: %6.2f / %6.2f / %6.2f\n",
+                            nn,
+                            cnt,
+                            dev.batch_tf(nn, nn, nn, cnt, 0),
+                            dev.batch_tf(nn, nn, nn, cnt, 1),
+                            dev.batch_tf(nn, nn, nn, cnt, 2));
+            }
+    }
+    if (a.want("bound")) {
+        const rp::Program p = shape_bound_program(b, lanes);
+        char note[96];
+        std::snprintf(note,
+                      sizeof note,
+                      "%zu batched calls (wrong result: colours and signs ignored)",
+                      p[0].runs.size());
+        timed("bound: one batched call per shape over the bond", p, rp::Issue::Batched, note);
+    }
     if (a.want("lanes")) {
         for (int L : {1, 2, 8, 16})
             timed(("batched, " + std::to_string(L) + " lanes").c_str(), relane(base, L, false), rp::Issue::Batched, "");
         timed("batched, 4 lanes balanced", relane(base, 4, true), rp::Issue::Batched, "");
         timed("batched, 8 lanes balanced", relane(base, 8, true), rp::Issue::Batched, "");
+    }
+    if (a.want("single")) {
+        for (double thr : {2e9, 2e8, 0.0}) {
+            rp::Options q = o;
+            q.issue = rp::Issue::Hybrid;
+            q.single_flops = thr;
+            char nm[96];
+            std::snprintf(nm, sizeof nm, "single cublasDgemm from %.0e FLOP per GEMM, 4 lanes", thr);
+            rows.push_back({nm, dev.run(base, q).best_s, fl, thr > 0 ? "smaller GEMMs batched" : "every GEMM single"});
+        }
     }
     if (a.want("grouped")) {
         timed("grouped GEMM per colour (cublasDgemmGroupedBatched)", base, rp::Issue::Grouped, "");
@@ -1257,6 +1346,7 @@ int run(int argc, char** argv) {
     }
     if (a.want("order")) {
         for (auto [pp, os, nm] : {std::tuple{&p_or1, &or1, "order: other order where it saves FLOPs"},
+                                  std::tuple{&p_or2, &or2, "order where it saves FLOPs, pruned"},
                                   std::tuple{&p_or0, &or0, "order: other order on every chain"}}) {
             char note[200];
             std::snprintf(note,
@@ -1269,6 +1359,11 @@ int run(int argc, char** argv) {
                           os->u_extra * 8e-6);
             timed(nm, *pp, rp::Issue::Batched, note);
         }
+    }
+    if (a.want("cutensor") && rp::Device::cutensor_version()) {
+        std::string pr = dev.cutensor_probe();
+        for (std::size_t i; (i = pr.find('\n')) != std::string::npos; pr.erase(0, i + 1))
+            std::printf("   cuTENSOR probe: %s\n", pr.substr(0, i).c_str());
     }
     if ((a.want("cutensor") || a.want("term")) && rp::Device::cutensor_version()) {
         const std::vector<std::tuple<CtForm, bool, const char*>> forms{

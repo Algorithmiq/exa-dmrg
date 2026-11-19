@@ -36,7 +36,10 @@ struct Step {
 
 using Program = std::vector<Step>;
 
-enum class Issue { Batched, Grouped };
+// Batched: one batched GEMM per run (the executor). Grouped: one grouped GEMM per colour segment.
+// Hybrid: the runs whose GEMMs have at least Options::single_flops as single GEMMs, one call per
+// entry on the run's lane, the others batched.
+enum class Issue { Batched, Grouped, Hybrid };
 
 struct Options {
     Issue issue = Issue::Batched;
@@ -44,6 +47,7 @@ struct Options {
     // Host-synchronize after every zero fill and every step and time the steps on the host clock,
     // as the run's profiling does; otherwise time whole passes with events.
     bool sync_steps = false;
+    double single_flops = 2e9;
 };
 
 struct Timing {
@@ -94,9 +98,17 @@ public:
     // Each run alone on one stream, between events: the seconds of every run, step by step (the
     // fastest of reps).
     std::vector<std::vector<double>> per_run(const Program& p, int reps);
+    // The rate of one dense n × n × n GEMM (TF), the device's practical FP64 peak.
+    double dense_tf(int n);
+    // The rate (TF) of count independent m × n × k GEMMs: mode 0 one batched call, 1 one call per
+    // GEMM on one stream, 2 one grouped call of one group.
+    double batch_tf(int m, int n, int k, int count, int mode);
     // The library version, 0 without cuTENSOR.
     static std::size_t cutensor_version();
     BsTiming run_cutensor(const std::vector<BsStep>& steps, const Options& o, bool reproducible);
+    // Whether cuTENSOR accepts a minimal block-sparse matrix product, and the same with a batch
+    // mode (a mode of A, B and C): one line per case with the status.
+    std::string cutensor_probe();
     // One untimed execution of step s (its zero fill and its GEMMs or contractions), for the
     // checks of a variant against the executor's result.
     void exec_step(const Program& p, std::size_t s, Issue issue = Issue::Batched);

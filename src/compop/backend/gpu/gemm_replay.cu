@@ -65,7 +65,10 @@ struct Device::Impl {
     const double** dB = nullptr;
     double** dC = nullptr;
     std::size_t cap = 0;
-    std::vector<std::size_t> base; // per step: its first entry
+    std::vector<std::size_t> base;      // per step: its first entry
+    std::vector<const double*> ha, hbp; // the same pointers on the host (single GEMMs)
+    std::vector<double*> hc;
+    double single_flops = 2e9;
 
     double* at(const Ref& r) const {
         if (r.buf < 0 || static_cast<std::size_t>(r.buf) >= buf.size())
@@ -88,8 +91,9 @@ struct Device::Impl {
             ck(cudaMalloc(&dC, std::max<std::size_t>(n, 1) * sizeof(double*)), "malloc ptr C");
             cap = n;
         }
-        std::vector<const double*> ha, hbp;
-        std::vector<double*> hc;
+        ha.clear();
+        hbp.clear();
+        hc.clear();
         ha.reserve(n);
         hbp.reserve(n);
         hc.reserve(n);
@@ -131,6 +135,34 @@ struct Device::Impl {
             "batched gemm");
     }
 
+    void single(cublasHandle_t h, const Run& r, std::size_t b) {
+        const double one = 1.0;
+        for (int e = r.lo; e < r.hi; ++e) {
+            const std::size_t i = b + static_cast<std::size_t>(e);
+            ckb(cublasDgemm(h,
+                            op(r.tb),
+                            op(r.ta),
+                            r.n,
+                            r.m,
+                            r.k,
+                            &r.alpha,
+                            hbp[i],
+                            r.ldb,
+                            ha[i],
+                            r.lda,
+                            &one,
+                            hc[i],
+                            r.ldc),
+                "single gemm");
+        }
+    }
+    void issue_run(cublasHandle_t h, const Run& r, std::size_t b, bool hybrid) {
+        if (hybrid && 2.0 * r.m * r.n * r.k >= single_flops)
+            single(h, r, b);
+        else
+            batched(h, r, b);
+    }
+
     void fork() {
         ck(cudaEventRecord(fork_ev, 0), "fork");
         for (int s = 0; s < lanes; ++s)
@@ -145,11 +177,11 @@ struct Device::Impl {
 
     // A step's runs as the executor issues them: one batched GEMM per run on its lane, the lanes
     // joined at colour boundaries; a single run goes to the default stream.
-    void issue_batched(const Step& s, std::size_t b) {
+    void issue_batched(const Step& s, std::size_t b, bool hybrid = false) {
         if (s.runs.empty())
             return;
         if (s.runs.size() == 1) {
-            batched(h0, s.runs[0], b);
+            issue_run(h0, s.runs[0], b, hybrid);
             return;
         }
         fork();
@@ -158,9 +190,15 @@ struct Device::Impl {
                 join();
                 fork();
             }
-            batched(hb[static_cast<std::size_t>(r.lane % lanes)], r, b);
+            issue_run(hb[static_cast<std::size_t>(r.lane % lanes)], r, b, hybrid);
         }
         join();
+    }
+    void issue(const Step& s, std::size_t b, Issue is) {
+        if (is == Issue::Grouped)
+            issue_grouped(s, b);
+        else
+            issue_batched(s, b, is == Issue::Hybrid);
     }
 
     // One grouped GEMM per colour segment of the step, on the default stream: every run a group.
@@ -268,6 +306,7 @@ std::string Device::describe() const {
 Timing Device::run(const Program& p, const Options& o) {
     Impl& im = *impl_;
     im.bind(p);
+    im.single_flops = o.single_flops;
     Timing t;
     t.best_s = std::numeric_limits<double>::infinity();
     double sum = 0;
@@ -281,10 +320,7 @@ Timing Device::run(const Program& p, const Options& o) {
                 im.zero(p[s].zero, p[s].zero_len);
                 ck(cudaStreamSynchronize(0), "sync");
                 const double s0 = now();
-                if (o.issue == Issue::Grouped)
-                    im.issue_grouped(p[s], im.base[s]);
-                else
-                    im.issue_batched(p[s], im.base[s]);
+                im.issue(p[s], im.base[s], o.issue);
                 ck(cudaStreamSynchronize(0), "sync");
                 st[s] = now() - s0;
                 gemm += st[s];
@@ -295,10 +331,7 @@ Timing Device::run(const Program& p, const Options& o) {
             ck(cudaEventRecord(im.t0, 0), "t0");
             for (std::size_t s = 0; s < p.size(); ++s) {
                 im.zero(p[s].zero, p[s].zero_len);
-                if (o.issue == Issue::Grouped)
-                    im.issue_grouped(p[s], im.base[s]);
-                else
-                    im.issue_batched(p[s], im.base[s]);
+                im.issue(p[s], im.base[s], o.issue);
             }
             ck(cudaEventRecord(im.t1, 0), "t1");
             ck(cudaEventSynchronize(im.t1), "sync t1");
@@ -353,6 +386,105 @@ std::vector<std::vector<double>> Device::per_run(const Program& p, int reps) {
     for (cudaEvent_t& e : ev)
         cudaEventDestroy(e);
     return out;
+}
+
+double Device::dense_tf(int n) {
+    Impl& im = *impl_;
+    double *a = nullptr, *b = nullptr, *c = nullptr;
+    const std::size_t sz = static_cast<std::size_t>(n) * n;
+    ck(cudaMalloc(&a, sz * sizeof(double)), "malloc dense");
+    ck(cudaMalloc(&b, sz * sizeof(double)), "malloc dense");
+    ck(cudaMalloc(&c, sz * sizeof(double)), "malloc dense");
+    fill_kernel<<<1024, 256>>>(a, static_cast<long>(sz), 11);
+    fill_kernel<<<1024, 256>>>(b, static_cast<long>(sz), 13);
+    const double one = 1.0, zero = 0.0;
+    float best = std::numeric_limits<float>::infinity();
+    for (int rep = 0; rep < 4; ++rep) {
+        ck(cudaEventRecord(im.t0, 0), "t0");
+        ckb(cublasDgemm(im.h0, CUBLAS_OP_N, CUBLAS_OP_N, n, n, n, &one, a, n, b, n, &zero, c, n), "dense gemm");
+        ck(cudaEventRecord(im.t1, 0), "t1");
+        ck(cudaEventSynchronize(im.t1), "sync");
+        float ms = 0;
+        ck(cudaEventElapsedTime(&ms, im.t0, im.t1), "elapsed");
+        if (rep)
+            best = std::min(best, ms);
+    }
+    cudaFree(a);
+    cudaFree(b);
+    cudaFree(c);
+    return 2.0 * n * double(n) * n / (best * 1e-3) / 1e12;
+}
+
+double Device::batch_tf(int m, int n, int k, int count, int mode) {
+    Impl& im = *impl_;
+    const std::size_t sa = static_cast<std::size_t>(m) * k, sb = static_cast<std::size_t>(k) * n,
+                      sc = static_cast<std::size_t>(m) * n;
+    double *a = nullptr, *b = nullptr, *c = nullptr;
+    ck(cudaMalloc(&a, sa * count * sizeof(double)), "malloc batch");
+    ck(cudaMalloc(&b, sb * count * sizeof(double)), "malloc batch");
+    ck(cudaMalloc(&c, sc * count * sizeof(double)), "malloc batch");
+    fill_kernel<<<1024, 256>>>(a, static_cast<long>(sa * count), 17);
+    fill_kernel<<<1024, 256>>>(b, static_cast<long>(sb * count), 19);
+    std::vector<const double*> ha(static_cast<std::size_t>(count)), hb(static_cast<std::size_t>(count));
+    std::vector<double*> hc(static_cast<std::size_t>(count));
+    for (int i = 0; i < count; ++i) {
+        ha[static_cast<std::size_t>(i)] = a + sa * i;
+        hb[static_cast<std::size_t>(i)] = b + sb * i;
+        hc[static_cast<std::size_t>(i)] = c + sc * i;
+    }
+    const double** da = nullptr;
+    const double** db = nullptr;
+    double** dc = nullptr;
+    ck(cudaMalloc(&da, count * sizeof(double*)), "malloc ptr");
+    ck(cudaMalloc(&db, count * sizeof(double*)), "malloc ptr");
+    ck(cudaMalloc(&dc, count * sizeof(double*)), "malloc ptr");
+    ck(cudaMemcpy(da, ha.data(), count * sizeof(double*), cudaMemcpyHostToDevice), "H2D");
+    ck(cudaMemcpy(db, hb.data(), count * sizeof(double*), cudaMemcpyHostToDevice), "H2D");
+    ck(cudaMemcpy(dc, hc.data(), count * sizeof(double*), cudaMemcpyHostToDevice), "H2D");
+    const double one = 1.0;
+    float best = std::numeric_limits<float>::infinity();
+    for (int rep = 0; rep < 4; ++rep) {
+        ck(cudaEventRecord(im.t0, 0), "t0");
+        if (mode == 0)
+            ckb(cublasDgemmBatched(im.h0, CUBLAS_OP_N, CUBLAS_OP_N, n, m, k, &one, db, n, da, k, &one, dc, n, count),
+                "batch");
+        else if (mode == 1)
+            for (int i = 0; i < count; ++i)
+                ckb(cublasDgemm(im.h0,
+                                CUBLAS_OP_N,
+                                CUBLAS_OP_N,
+                                n,
+                                m,
+                                k,
+                                &one,
+                                hb[static_cast<std::size_t>(i)],
+                                n,
+                                ha[static_cast<std::size_t>(i)],
+                                k,
+                                &one,
+                                hc[static_cast<std::size_t>(i)],
+                                n),
+                    "single");
+        else {
+            const cublasOperation_t t = CUBLAS_OP_N;
+            ckb(cublasDgemmGroupedBatched(im.h0, &t, &t, &n, &m, &k, &one, db, &n, da, &k, &one, dc, &n, 1, &count),
+                "grouped");
+        }
+        ck(cudaEventRecord(im.t1, 0), "t1");
+        ck(cudaEventSynchronize(im.t1), "sync");
+        float ms = 0;
+        ck(cudaEventElapsedTime(&ms, im.t0, im.t1), "elapsed");
+        if (rep)
+            best = std::min(best, ms);
+    }
+    for (void* p : {static_cast<void*>(a),
+                    static_cast<void*>(b),
+                    static_cast<void*>(c),
+                    static_cast<void*>(da),
+                    static_cast<void*>(db),
+                    static_cast<void*>(dc)})
+        cudaFree(p);
+    return 2.0 * m * double(n) * k * count / (best * 1e-3) / 1e12;
 }
 
 void Device::exec_step(const Program& p, std::size_t s, Issue issue) {
@@ -549,7 +681,103 @@ BsTiming Device::run_cutensor(const std::vector<BsStep>& steps, const Options& o
     return out;
 }
 
+std::string Device::cutensor_probe() {
+    // C(m, n) += A(m, k) B(k, n) over 2 x 2 sections of extent 2, blocks (0,0) and (1,1) of each;
+    // then C(t, m, n) += A(t, m, k) B(t, k, n) with a batch mode t of 2 sections of extent 1.
+    std::string out;
+    cutensorHandle_t th = nullptr;
+    if (cutensorCreate(&th) != CUTENSOR_STATUS_SUCCESS)
+        return "cutensorCreate failed";
+    for (int batch = 0; batch < 2; ++batch) {
+        const std::uint32_t nm = batch ? 3 : 2;
+        std::vector<std::uint32_t> sec(nm, 2);
+        std::vector<std::int64_t> ext;
+        for (std::uint32_t m = 0; m < nm; ++m) {
+            const std::int64_t e = batch && m == 0 ? 1 : 2;
+            ext.push_back(e);
+            ext.push_back(e);
+        }
+        std::vector<std::int32_t> coord;
+        std::vector<std::int64_t> stride;
+        for (int b = 0; b < 2; ++b) {
+            for (std::uint32_t m = 0; m < nm; ++m)
+                coord.push_back(b);
+            if (batch)
+                stride.push_back(4);
+            stride.push_back(2);
+            stride.push_back(1);
+        }
+        cutensorBlockSparseTensorDescriptor_t da = nullptr, db = nullptr, dc = nullptr;
+        cutensorStatus_t st = cutensorCreateBlockSparseTensorDescriptor(th,
+                                                                        &da,
+                                                                        nm,
+                                                                        2,
+                                                                        sec.data(),
+                                                                        ext.data(),
+                                                                        coord.data(),
+                                                                        stride.data(),
+                                                                        CUDA_R_64F);
+        if (st == CUTENSOR_STATUS_SUCCESS)
+            st = cutensorCreateBlockSparseTensorDescriptor(th,
+                                                           &db,
+                                                           nm,
+                                                           2,
+                                                           sec.data(),
+                                                           ext.data(),
+                                                           coord.data(),
+                                                           stride.data(),
+                                                           CUDA_R_64F);
+        if (st == CUTENSOR_STATUS_SUCCESS)
+            st = cutensorCreateBlockSparseTensorDescriptor(th,
+                                                           &dc,
+                                                           nm,
+                                                           2,
+                                                           sec.data(),
+                                                           ext.data(),
+                                                           coord.data(),
+                                                           stride.data(),
+                                                           CUDA_R_64F);
+        const std::string where = st == CUTENSOR_STATUS_SUCCESS ? "contraction" : "descriptor";
+        cutensorOperationDescriptor_t op = nullptr;
+        // modes: t = 0, m = 1, k = 2, n = 3
+        const std::vector<std::int32_t> ma =
+            batch ? std::vector<std::int32_t>{0, 1, 2} : std::vector<std::int32_t>{1, 2};
+        const std::vector<std::int32_t> mb =
+            batch ? std::vector<std::int32_t>{0, 2, 3} : std::vector<std::int32_t>{2, 3};
+        const std::vector<std::int32_t> mc =
+            batch ? std::vector<std::int32_t>{0, 1, 3} : std::vector<std::int32_t>{1, 3};
+        if (st == CUTENSOR_STATUS_SUCCESS)
+            st = cutensorCreateBlockSparseContraction(th,
+                                                      &op,
+                                                      da,
+                                                      ma.data(),
+                                                      CUTENSOR_OP_IDENTITY,
+                                                      db,
+                                                      mb.data(),
+                                                      CUTENSOR_OP_IDENTITY,
+                                                      dc,
+                                                      mc.data(),
+                                                      CUTENSOR_OP_IDENTITY,
+                                                      dc,
+                                                      mc.data(),
+                                                      CUTENSOR_COMPUTE_DESC_64F);
+        out += std::string(batch ? "batch mode t in A, B and C: " : "block-sparse GEMM: ") + where + " "
+               + cutensorGetErrorString(st) + "\n";
+        if (op)
+            cutensorDestroyOperationDescriptor(op);
+        for (auto d : {da, db, dc})
+            if (d)
+                cutensorDestroyBlockSparseTensorDescriptor(d);
+    }
+    cutensorDestroy(th);
+    return out;
+}
+
 #else
+
+std::string Device::cutensor_probe() {
+    return "built without cuTENSOR\n";
+}
 
 std::size_t Device::cutensor_version() {
     return 0;
