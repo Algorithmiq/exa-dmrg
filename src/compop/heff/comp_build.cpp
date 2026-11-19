@@ -205,12 +205,19 @@ template <class Form>
 void form_split_s(CompH& h, const TermList& post, Form&& form, bool region, const Distribution& dist) {
     CProfScope _sp("build/compS-split");
     const U1TermCost tc(h.target, h.sysSecs, h.envSecs);
-    double own = 0.0;
-    const TermList* lists[2] = {&h.terms, &post};
-    for (const TermList* tl : lists)
+    // Costed in parallel, summed in a fixed order: the placement must not move from run to run.
+    std::vector<const HTerm*> mine;
+    for (const TermList* tl : {static_cast<const TermList*>(&h.terms), &post})
         for (const HTerm& t : *tl)
             if (t.owner == dist.rank())
-                own += tc.flops(t);
+                mine.push_back(&t);
+    std::vector<double> fl(mine.size(), 0.0);
+#pragma omp parallel for schedule(dynamic, 16)
+    for (long k = 0; k < static_cast<long>(mine.size()); ++k)
+        fl[static_cast<std::size_t>(k)] = tc.flops(*mine[static_cast<std::size_t>(k)]);
+    double own = 0.0;
+    for (double x : fl)
+        own += x;
     std::vector<double> load(static_cast<std::size_t>(dist.size()), 0.0);
     dist.allgather_host(&own, load.data(), 1);
     using FacMap = std::map<std::array<int, 2>, const std::vector<Fac>*>;
@@ -219,11 +226,20 @@ void form_split_s(CompH& h, const TermList& post, Form&& form, bool region, cons
         const bool s_left = side == 0;
         SCost c;
         c.load = load;
+        std::vector<std::pair<const std::array<int, 2>*, const std::vector<Fac>*>> keys;
+        std::vector<std::vector<double>*> out;
         for (const auto& kv : sf) {
-            const std::vector<Fac>& cre = (s_left ? h.env.cre : h.sys.cre).at(kv.first).facs;
-            std::vector<double>& rows = c.rows[kv.first];
+            keys.push_back({&kv.first, kv.second});
+            out.push_back(&c.rows[kv.first]);
+        }
+        // one key per thread, its rows summed in a fixed order
+#pragma omp parallel for schedule(dynamic, 1)
+        for (long k = 0; k < static_cast<long>(keys.size()); ++k) {
+            const auto& [key, facs] = keys[static_cast<std::size_t>(k)];
+            const std::vector<Fac>& cre = (s_left ? h.env.cre : h.sys.cre).at(*key).facs;
+            std::vector<double>& rows = *out[static_cast<std::size_t>(k)];
             rows.assign((s_left ? h.sysSecs : h.envSecs).size(), 0.0);
-            for (const Fac& a : *kv.second)
+            for (const Fac& a : *facs)
                 for (const Fac& b : cre)
                     for (const bool hc : {false, true}) {
                         HTerm t = s_left ? u1_term(a.ptr(), &a.dot, &b.dot, b.ptr(), 1.0, hc, true, 0)
