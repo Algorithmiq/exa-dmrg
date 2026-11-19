@@ -59,7 +59,6 @@ public:
         bool odd;                // apply the N(sys) coupling parity
         int owner;               // the rank that applies it
         int key = -1;            // cost key
-        bool part = false;       // HTerm::part
     };
     // Ls / Rs: the L / R block sectors the operators index (ML / MR states); target: the sector of
     // Ψ and σ.

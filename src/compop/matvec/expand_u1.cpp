@@ -88,7 +88,6 @@ void U1ChainExpander::units(const TermList& terms, const Distribution& dist) {
                 t.odd = q.sys_jw;
                 t.owner = q.owner;
                 t.key = q.cost_key;
-                t.part = q.part;
                 units_.push_back(t);
             }
     }
@@ -208,18 +207,8 @@ void U1ChainExpander::expand(long u, UnitChains& tp) const {
         tp.vloc += rows * cols;
         return o;
     };
-    // A part unit's O^L holds the rows of one rank's parts: stage 1 skips the Ψ blocks none of
-    // its blocks reads.
-    std::vector<char> read_l;
-    if (tm.part && tm.OL && tm.OR) {
-        read_l.assign(static_cast<std::size_t>(nL), 0);
-        for (int o = 0; o < tm.OL->nblocks(); ++o)
-            read_l[static_cast<std::size_t>(tm.hc ? tm.OL->bra[o] : tm.OL->ket[o])] = 1;
-    }
     // Stage 1: U(li, r'-sec) = sgn · Ψ(li,rj) · op(O^R).
     for (const Cb& cb : cohort_[static_cast<std::size_t>(cc)]) {
-        if (!read_l.empty() && !read_l[static_cast<std::size_t>(cb.li)])
-            continue;
         const int li = cb.li, rj = cb.rj, a_off = cb.off, Ll = Ls[li].len, Rrj = Rs[rj].len;
         const double sgn = (negIn && ((Ls[li].q.n + dot_qn(tm.c1).n) & 1)) ? -1.0 : 1.0;
         if (!tm.OR) {

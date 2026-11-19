@@ -247,7 +247,6 @@ void form_split_s(CompH& h, const TermList& post, Form&& form, bool region, cons
                     for (const bool hc : {false, true}) {
                         HTerm t = s_left ? u1_term(a.ptr(), &a.dot, &b.dot, b.ptr(), 1.0, hc, true, 0)
                                          : u1_term(b.ptr(), &b.dot, &a.dot, a.ptr(), 1.0, hc, true, 0);
-                        t.part = true;
                         tc.s_rows(t, s_left, rows);
                     }
         }
@@ -652,14 +651,10 @@ CompH build_comp(const RenormBlock& Lb,
     // shared terms plus exactly its S-coupling terms. That is precisely the owner slice the plan
     // would have cut — collectives never key on the µ list (σ/diag are element-wise allreduces).
     // With the S split a rank's S(i,s) holds the rows of its parts, and its terms are its own
-    // (owner this rank, HTerm::part).
+    // (owner this rank).
     auto emit_s = [&]() {
         auto one = [&](const std::vector<Fac>& sf, const std::vector<Fac>& ef, double sign, int i, int s) {
-            const std::size_t n0 = h.terms.size();
             emit(sf, ef, sign, true, true, split_on ? dist.rank() : dist.s_key_owner(i, s), skey(i, s, 1));
-            if (split_on)
-                for (std::size_t k = n0; k < h.terms.size(); ++k)
-                    h.terms[k].part = true;
         };
         for (int i : h.sys.orbs)
             for (int s = 0; s < 2; ++s)

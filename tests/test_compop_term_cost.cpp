@@ -1,8 +1,8 @@
-// Gate: the structural term cost of the S split (U1TermCost) counts the GEMM flops the U(1)
-// expander emits, per cost key, for every term of real bonds of N2/STO-3G (both 2-index
-// decompositions); for the comp-S coupling terms as part units (HTerm::part) its per-row split
-// sums to the same flops, and where the S side's sectors have distinct quantum numbers (the
-// decimated bases) a part unit restricted to some rows costs exactly those rows. Host only.
+// Gate: the structural term cost of the S split (U1TermCost) counts the GEMM flops the plan runs
+// (the U(1) expander's chains after prune_chains and order_chains), per cost key, for every term of
+// real bonds of N2/STO-3G (both 2-index decompositions); for the comp-S coupling terms its per-row
+// split sums to the same flops, and where the S side's sectors have distinct quantum numbers (the
+// decimated bases) a term restricted to some rows of its S costs exactly those rows. Host only.
 //
 // Usage: test_compop_term_cost <fcidump>
 
@@ -54,7 +54,7 @@ RenormBlock cap_block(RenormBlock blk, int Mmax, bool sorted) {
     return truncate_block(blk, C);
 }
 
-// The expander's GEMM flops per cost key of a term list.
+// The plan's GEMM flops per cost key of a term list.
 std::map<int, double> expanded(const CompH& h, const TermList& terms) {
     U1ChainExpander ex(symmetry_rules(), h.target, h.sysSecs, h.envSecs, h.ML, h.MR);
     ex.units(terms, dist_1d());
@@ -63,6 +63,8 @@ std::map<int, double> expanded(const CompH& h, const TermList& terms) {
     for (long u = 0; u < ex.size(); ++u) {
         UnitChains tp;
         ex.expand(u, tp);
+        prune_chains(tp);
+        order_chains(tp);
         double x = 0.0;
         for (const auto& g : tp.g1)
             x += 2.0 * g.rows * g.cols * g.k;
@@ -125,7 +127,7 @@ int main(int argc, char** argv) {
                                     kv.second);
                     }
                 }
-                // the comp-S couplings as part units: whole, and restricted to their even rows
+                // the comp-S couplings: whole, and restricted to their even rows
                 std::set<const BlockSparseOp*> s_left;
                 for (const auto& kv : h.sys.S)
                     for (const Fac& f : kv.second.facs)
@@ -138,7 +140,6 @@ int main(int argc, char** argv) {
                     if (!S)
                         continue;
                     HTerm t = t0;
-                    t.part = true;
                     std::vector<double> rows((left ? h.sysSecs : h.envSecs).size(), 0.0);
                     tc.s_rows(t, left, rows);
                     double sum = 0.0;

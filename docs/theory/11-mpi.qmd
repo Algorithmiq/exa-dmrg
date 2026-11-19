@@ -108,8 +108,8 @@ extra FLOPs. A *part* of the complementary $S_{i\sigma}$ of one half is a range 
 sectors of its operator (over all of its dot factors). Its rank downloads only those rows of the
 completed operator and applies the key's coupling terms with them, so every block of $S$ is
 applied exactly once, and the non-transposed terms of different parts write disjoint rows of
-$\sigma$. Where the operator stands on the left block, the stage-1 GEMMs of a part skip the
-wavefunction blocks none of its rows reads, so the parts do not repeat them either.
+$\sigma$. Where the operator stands on the left block, the plan drops the stage-1 GEMMs whose
+result no row of the part reads (chapter 7), so the parts do not repeat them either.
 
 Parts are chosen per bond by cost, from structure only. Every rank counts the GEMM flops of its
 own other terms exactly as the plan will lay them out, and one all-gather of these numbers makes
@@ -203,7 +203,7 @@ collective on it.
 | Krylov lockstep | — | `bcast_dbv`, `Distribution::allgather_device` / `reduce_scatter_device`, voted restarts | `src/compop/solver/davidson_host.cpp`, `src/compop/backend/gpu/davidson.cu`, `src/compop/dist/dist_1d.cpp` |
 | grow distribution | — | `filter_sh_recipe`, `allreduce_grow_sh`, owned-pair output filter | `src/compop/algebra/recipes_u1.cpp`, `src/compop/renorm/grow_gpu.cpp`, `src/compop/store/renorm_block.cpp` |
 | Δq-region reduce | — | `comp_S_region_reduce`, region paths in `form_comp_P/Q_gpu` | `src/compop/heff/comp_s.cpp`, `src/compop/algebra/comp_pq_forming.cpp` |
-| S split | — | `Distribution::s_split`, `place_s_parts`, `U1TermCost`, `form_split_s`, `HTerm::part` | `src/compop/dist/s_split.cpp`, `src/compop/matvec/term_cost.cpp`, `src/compop/heff/comp_build.cpp` |
+| S split | — | `Distribution::s_split`, `place_s_parts`, `U1TermCost`, `form_split_s` | `src/compop/dist/s_split.cpp`, `src/compop/matvec/term_cost.cpp`, `src/compop/heff/comp_build.cpp` |
 | distributed decimation | — | sector owners + share in `decimate_core` | `src/compop/decimate/renorm_bs.cpp` |
 | NCCL bootstrap + transports | — | `compop_nccl_bootstrap`, `gpu_allreduce_region` / `_host_region` | `src/compop/comm/mpi.cpp`, `src/compop/backend/gpu/device_coll.cu` |
 | run context, config broadcast | — | `RunContext` (configuration, symmetry, device, communicator, device collectives, distribution, memory, profiler), payload broadcast in `make_run_context` | `include/compop/util/run_context.hpp`, `src/compop/sweep/run_setup.cpp` |

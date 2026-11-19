@@ -59,16 +59,20 @@ U1TermCost::U1TermCost(const SZ& target, const std::vector<SecRange>& Ls, const 
       nL_(static_cast<int>(Ls.size())),
       nR_(static_cast<int>(Rs.size())),
       cohort_(16) {
-    for (const PsiLayout::Blk& b : psi_layout_u1(target, Ls_, Rs_).blk)
+    sigma_.assign(static_cast<std::size_t>(16) * nL_ * nR_, 0);
+    for (const PsiLayout::Blk& b : psi_layout_u1(target, Ls_, Rs_).blk) {
         cohort_[static_cast<std::size_t>(b.cc)].push_back({b.li, b.rj});
+        sigma_[(static_cast<std::size_t>(b.cc) * nL_ + b.li) * nR_ + b.rj] = 1;
+    }
 }
 
-// Every GEMM of t's chains: visit(flops, R block of the stage-1 GEMM that writes the U slot or −1,
-// L block of a stage-2 GEMM or, for a stage-1 GEMM, the first L block that reads its U slot or −1).
-// Stage 2 runs once per U slot, as in the expander. A part unit's stage 1 skips the Ψ blocks no L
-// block reads, as the expander does for HTerm::part.
+// Every GEMM the plan runs for t, after prune_chains and order_chains (matvec/chains.cpp), as
+// visit(flops, R block, L block): the R block of the stage-1 GEMM that writes the U slot (−1 for an
+// identity O^R) and the L block of a stage-2 GEMM or, for a stage-1 GEMM, the first L block that
+// reads its slot (−1 for an identity O^L). A U slot nothing reads has no stage-1 GEMM; a slot with
+// one writer, read by stage-2 GEMMs only, runs the contraction order with fewer FLOPs.
 template <class Visit>
-void U1TermCost::walk(const HTerm& t, bool part, Visit&& visit) const {
+void U1TermCost::walk(const HTerm& t, Visit&& visit) const {
     if (t.coeff == 0.0)
         return;
     std::vector<std::array<int, 2>> io1, io2;
@@ -79,51 +83,86 @@ void U1TermCost::walk(const HTerm& t, bool part, Visit&& visit) const {
         rin.build(*t.R, t.hc, nR_);
     if (t.L)
         lin.build(*t.L, t.hc, nL_);
-    const bool filter = part && t.L && t.R;
-    std::vector<std::array<int, 4>> slots; // (l sector, r' sector, order, producing R block)
+    const auto L = [this](int x) { return Ls_[static_cast<std::size_t>(x)].len; };
+    const auto R = [this](int x) { return Rs_[static_cast<std::size_t>(x)].len; };
+    std::vector<std::array<int, 5>> w; // stage-1 writers: (l sector, r' sector, order, R block, rj)
     for (const auto& a : io1)
         for (const auto& b : io2) {
-            slots.clear();
-            for (const auto& lr : cohort_[static_cast<std::size_t>(dot_pair(a[0], b[0]))]) {
-                const int li = lr[0], rj = lr[1];
-                const int l0 = t.L ? lin.start[static_cast<std::size_t>(li)] : 0;
-                const int l1 = t.L ? lin.start[static_cast<std::size_t>(li) + 1] : 0;
-                if (filter && l0 == l1)
-                    continue;
-                if (!t.R) {
-                    slots.push_back({li, rj, static_cast<int>(slots.size()), -1});
-                    continue;
-                }
-                const double dl = Ls_[static_cast<std::size_t>(li)].len, drj = Rs_[static_cast<std::size_t>(rj)].len;
-                const int lfirst = l0 < l1 ? lin.items[static_cast<std::size_t>(l0)][0] : -1;
-                for (int k = rin.start[static_cast<std::size_t>(rj)]; k < rin.start[static_cast<std::size_t>(rj) + 1];
+            const auto& coh = cohort_[static_cast<std::size_t>(dot_pair(a[0], b[0]))];
+            const std::size_t outp = static_cast<std::size_t>(dot_pair(a[1], b[1]));
+            if (!t.R) { // stage 2 reads Ψ: no stage 1, no chain
+                for (const auto& lr : coh)
+                    for (int j = lin.start[static_cast<std::size_t>(lr[0])];
+                         j < lin.start[static_cast<std::size_t>(lr[0]) + 1];
+                         ++j) {
+                        const auto& it = lin.items[static_cast<std::size_t>(j)];
+                        visit(2.0 * L(it[1]) * R(lr[1]) * L(lr[0]), -1, it[0]);
+                    }
+                continue;
+            }
+            w.clear();
+            for (const auto& lr : coh)
+                for (int k = rin.start[static_cast<std::size_t>(lr[1])];
+                     k < rin.start[static_cast<std::size_t>(lr[1]) + 1];
                      ++k) {
                     const auto& it = rin.items[static_cast<std::size_t>(k)];
-                    visit(2.0 * dl * Rs_[static_cast<std::size_t>(it[1])].len * drj, it[0], lfirst);
-                    slots.push_back({li, it[1], static_cast<int>(slots.size()), it[0]});
+                    w.push_back({lr[0], it[1], static_cast<int>(w.size()), it[0], lr[1]});
                 }
-            }
-            if (!t.L)
-                continue;
-            std::sort(slots.begin(), slots.end());
-            for (std::size_t k = 0; k < slots.size(); ++k) {
-                if (k > 0 && slots[k][0] == slots[k - 1][0] && slots[k][1] == slots[k - 1][1])
-                    continue; // one stage-2 pass per U slot, credited to its first stage-1 GEMM
-                const int li = slots[k][0];
-                const double dl = Ls_[static_cast<std::size_t>(li)].len,
-                             dr = Rs_[static_cast<std::size_t>(slots[k][1])].len;
-                for (int j = lin.start[static_cast<std::size_t>(li)]; j < lin.start[static_cast<std::size_t>(li) + 1];
-                     ++j) {
-                    const auto& it = lin.items[static_cast<std::size_t>(j)];
-                    visit(2.0 * Ls_[static_cast<std::size_t>(it[1])].len * dl * dr, slots[k][3], it[0]);
+            std::sort(w.begin(), w.end());
+            for (std::size_t a0 = 0; a0 < w.size();) {
+                std::size_t a1 = a0 + 1;
+                while (a1 < w.size() && w[a1][0] == w[a0][0] && w[a1][1] == w[a0][1])
+                    ++a1;
+                const int li = w[a0][0], rp = w[a0][1];
+                const auto writer = [&](std::size_t q) { return 2.0 * L(li) * R(rp) * R(w[q][4]); };
+                if (!t.L) { // the reduction reads the slot when σ has its block
+                    if (sigma_[(outp * nL_ + li) * nR_ + rp])
+                        for (std::size_t q = a0; q < a1; ++q)
+                            visit(writer(q), w[q][3], -1);
+                    a0 = a1;
+                    continue;
                 }
+                const int l0 = lin.start[static_cast<std::size_t>(li)],
+                          l1 = lin.start[static_cast<std::size_t>(li) + 1];
+                if (l0 == l1) { // nothing reads the slot: pruned
+                    a0 = a1;
+                    continue;
+                }
+                const int lfirst = lin.items[static_cast<std::size_t>(l0)][0];
+                bool swapped = false;
+                if (a1 == a0 + 1) { // one writer: the order with fewer FLOPs
+                    const int rj = w[a0][4];
+                    double f0 = 2.0 * L(li) * R(rp) * R(rj), f1 = 0.0;
+                    for (int j = l0; j < l1; ++j) {
+                        const int lp = lin.items[static_cast<std::size_t>(j)][1];
+                        f0 += 2.0 * L(lp) * R(rp) * L(li);
+                        f1 += 2.0 * L(lp) * R(rj) * L(li) + 2.0 * L(lp) * R(rp) * R(rj);
+                    }
+                    if (f1 < f0) {
+                        swapped = true;
+                        for (int j = l0; j < l1; ++j) {
+                            const auto& it = lin.items[static_cast<std::size_t>(j)];
+                            visit(2.0 * L(it[1]) * R(rj) * L(li), w[a0][3], it[0]);
+                            visit(2.0 * L(it[1]) * R(rp) * R(rj), w[a0][3], it[0]);
+                        }
+                    }
+                }
+                if (!swapped) {
+                    for (std::size_t q = a0; q < a1; ++q)
+                        visit(writer(q), w[q][3], lfirst);
+                    for (int j = l0; j < l1; ++j) {
+                        const auto& it = lin.items[static_cast<std::size_t>(j)];
+                        visit(2.0 * L(it[1]) * R(rp) * L(li), w[a0][3], it[0]);
+                    }
+                }
+                a0 = a1;
             }
         }
 }
 
 double U1TermCost::flops(const HTerm& t) const {
     double f = 0.0;
-    walk(t, t.part, [&](double x, int, int) { f += x; });
+    walk(t, [&](double x, int, int) { f += x; });
     return f;
 }
 
@@ -131,7 +170,7 @@ void U1TermCost::s_rows(const HTerm& t, bool s_left, std::vector<double>& rows) 
     const BlockSparseOp* S = s_left ? t.L : t.R;
     if (!S)
         return;
-    walk(t, true, [&](double x, int ro, int lo) {
+    walk(t, [&](double x, int ro, int lo) {
         const int o = s_left ? lo : ro;
         if (o >= 0)
             rows[static_cast<std::size_t>(S->bra[static_cast<std::size_t>(o)])] += x;
