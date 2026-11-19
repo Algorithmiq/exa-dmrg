@@ -79,6 +79,7 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
       -DUSE_CUDA=ON -DDMRG_CUDA_ARCH=native      # USE_CUDA=OFF for a CPU-only build
 cmake --build build -j
 ctest --test-dir build                            # energy vs Full-CI, GPU==CPU checks
+ctest --test-dir build -LE long                   # without the long cases (what CI runs)
 ```
 
 A [`.devcontainer/`](.devcontainer) is provided for VS Code / Docker.

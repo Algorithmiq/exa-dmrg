@@ -110,7 +110,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          ctest --test-dir build --output-on-failure --no-tests=error --output-junit build/ctest-results.xml
+          # without the long cases (label long)
+          ctest --test-dir build --output-on-failure --no-tests=error --output-junit build/ctest-results.xml -LE long
 
       - name: Upload test artifacts
         if: always()

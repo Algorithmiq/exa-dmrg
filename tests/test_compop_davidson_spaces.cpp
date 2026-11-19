@@ -1,19 +1,21 @@
 // Gate: the host Davidson runs the device Davidson's algorithm. On fixed bond eigenproblems — the
-// bonds of N2/STO-3G in U(1) (blocks capped, both decompositions) and bonds of H4/STO-3G and Li
-// CAS(5,3) in SU(2) — the Davidson over the host space and over the device space reach the same
-// lowest eigenpair from the same cold start: eigenvalues within 1e-10 and |<ψ_host|ψ_device>| ≥
-// 1 − 1e-10. The host eigenvalue also matches the dense lowest eigenvalue of every bond small
-// enough to assemble. Without a device only the dense comparison runs.
+// bonds 2, 4 and 6 of N2/STO-3G in U(1), with --full every bond 1..K-3 (blocks capped, both
+// decompositions), and bonds of H4/STO-3G and Li CAS(5,3) in SU(2) — the Davidson over the host
+// space and over the device space reach the same lowest eigenpair from the same cold start:
+// eigenvalues within 1e-10 and |<ψ_host|ψ_device>| ≥ 1 − 1e-10. The host eigenvalue also matches
+// the dense lowest eigenvalue of every bond small enough to assemble. Without a device only the
+// dense comparison runs.
 // The block solve of k = 3 and k = 10 roots at its smallest subspace (3k, so it restarts often, and a
 // problem smaller than it fills it): every root's residual and the orthonormality of the roots to
 // 1e-8 and 1e-10, the k lowest dense eigenvalues to 1e-10, and the device energies equal to the host
 // ones to 1e-10.
 //
-// Usage: test_compop_davidson_spaces <n2 fcidump> <h4 fcidump> <li fcidump>
+// Usage: test_compop_davidson_spaces <n2 fcidump> <h4 fcidump> <li fcidump> [--full]
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <memory>
 #include <vector>
 
@@ -196,9 +198,10 @@ void compare(const char* name, const MatvecPlan& plan, const DotBlockVec& diag, 
 
 int main(int argc, char** argv) {
     if (argc < 4) {
-        std::printf("usage: %s <n2 fcidump> <h4 fcidump> <li fcidump>\n", argv[0]);
+        std::printf("usage: %s <n2 fcidump> <h4 fcidump> <li fcidump> [--full]\n", argv[0]);
         return 2;
     }
+    const bool full = argc > 4 && std::strcmp(argv[4], "--full") == 0;
     Worst w;
     {
         const FCIDUMP fd = read_fcidump(argv[1]);
@@ -206,7 +209,13 @@ int main(int argc, char** argv) {
         const Integrals ints{&fd};
         const DenseMatrix none;
         const double fill = static_cast<double>(fd.nelec) / K;
-        for (int b = 1; b <= K - 3; ++b) {
+        std::vector<int> bonds{2, 4, 6};
+        if (full) {
+            bonds.clear();
+            for (int b = 1; b <= K - 3; ++b)
+                bonds.push_back(b);
+        }
+        for (const int b : bonds) {
             RenormBlock L = init_renorm_block(0, ints, complement(K, 0, 0));
             for (int p = 1; p <= b - 1; ++p)
                 L = cap_block(grow_renorm(L, p, ints, complement(K, 0, p), none), 24, fill * (p + 1));
@@ -272,13 +281,13 @@ int main(int argc, char** argv) {
                 w.blk_dev,
                 w.blk_dense_checked,
                 w.blk_dense);
-    CHECK(w.blk >= 36);
+    CHECK(w.blk >= (full ? 36 : 20));
     CHECK(w.blk_res <= 1e-8);
     CHECK(w.blk_orth <= 1e-10);
     CHECK(w.blk_dev <= 1e-10);
     CHECK(w.blk_dense_checked >= 3);
     CHECK(w.blk_dense <= 1e-10);
-    CHECK(w.problems >= 20);
+    CHECK(w.problems >= (full ? 20 : 12));
     CHECK(w.de <= 1e-10);
     CHECK(w.overlap <= 1e-10);
     CHECK(w.dense_checked >= 5);

@@ -1,17 +1,19 @@
 // Gate: the executors apply a columns in one pass as they apply one at a time. On bond plans of
-// N2/STO-3G in U(1) (three bonds, both decompositions, one U/V chunk and many) and of H4 and Li in
-// SU(2) (one chunk and many), for a = 1..10 and the column layouts of one rank and of two ranks
-// (slices of n and of ⌈n/2⌉), the block apply of the HostExecutor and of the GpuExecutor (from host
-// and from device columns) equals the column loop of the same executor's apply_host to 1e-13
-// relative, bit for bit at a = 1, and leaves the padding of the layout untouched. The U(1) bonds
-// form their complementary operators; the test runs once with resident and once with rolling
-// forming (COMPOP_FORM_RESIDENT=0). Without a device only the host executor runs.
+// N2/STO-3G in U(1) (bonds 2 and K-4, with --full also K/2; both decompositions, one U/V chunk and
+// many) and of H4 and Li in SU(2) (one chunk and many), for a = 1..10 and the column layouts of one
+// rank and of two ranks (slices of n and of ⌈n/2⌉), the block apply of the HostExecutor and of the
+// GpuExecutor (from host and from device columns) equals the column loop of the same executor's
+// apply_host to 1e-13 relative, bit for bit at a = 1, and leaves the padding of the layout
+// untouched. The U(1) bonds form their complementary operators; the test runs once with resident
+// and once with rolling forming (COMPOP_FORM_RESIDENT=0). Without a device only the host executor
+// runs.
 //
-// Usage: test_compop_wide_apply <n2 fcidump> <h4 fcidump> <li fcidump>
+// Usage: test_compop_wide_apply <n2 fcidump> <h4 fcidump> <li fcidump> [--full]
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <random>
 #include <vector>
 
@@ -152,9 +154,10 @@ void check_plan(const char* name, const MatvecPlan& plan, Worst& w) {
 
 int main(int argc, char** argv) {
     if (argc < 4) {
-        std::printf("usage: %s <n2 fcidump> <h4 fcidump> <li fcidump>\n", argv[0]);
+        std::printf("usage: %s <n2 fcidump> <h4 fcidump> <li fcidump> [--full]\n", argv[0]);
         return 2;
     }
+    const bool full = argc > 4 && std::strcmp(argv[4], "--full") == 0;
     Worst w;
     {
         const FCIDUMP fd = read_fcidump(argv[1]);
@@ -162,7 +165,8 @@ int main(int argc, char** argv) {
         const Integrals ints{&fd};
         const DenseMatrix none;
         const double fill = static_cast<double>(fd.nelec) / K;
-        for (const int b : {2, K / 2, K - 4}) {
+        const std::vector<int> bonds = full ? std::vector<int>{2, K / 2, K - 4} : std::vector<int>{2, K - 4};
+        for (const int b : bonds) {
             RenormBlock L = init_renorm_block(0, ints, complement(K, 0, 0));
             for (int p = 1; p <= b - 1; ++p)
                 L = cap_block(grow_renorm(L, p, ints, complement(K, 0, p), none), 24, fill * (p + 1));
@@ -221,7 +225,7 @@ int main(int argc, char** argv) {
                 w.rel,
                 w.a1_not_bitwise,
                 w.pad_touched);
-    CHECK(w.cases >= 400);
+    CHECK(w.cases >= (full ? 400 : 320));
     CHECK(w.rel <= 1e-13);
     CHECK(w.a1_not_bitwise == 0);
     CHECK(w.pad_touched == 0);

@@ -438,14 +438,22 @@ add_test(NAME compop_host_plan_h4 COMMAND test_compop_host_plan
 set_tests_properties(compop_host_plan compop_host_plan_h4 PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=2")
 
 # The Davidson over the host space == over the device space on fixed bond eigenproblems (U(1) N2,
-# SU(2) H4 and Li): eigenvalues 1e-10, |<ψ|ψ'>| ≥ 1 − 1e-10; the host one also vs dense.
+# SU(2) H4 and Li): eigenvalues 1e-10, |<ψ|ψ'>| ≥ 1 − 1e-10; the host one also vs dense. The _full
+# variant (label long) takes every N2 bond, the middle ones being the costly ones.
 add_executable(test_compop_davidson_spaces test_compop_davidson_spaces.cpp)
 target_link_libraries(test_compop_davidson_spaces PRIVATE compop)
-add_test(NAME compop_davidson_spaces COMMAND test_compop_davidson_spaces
-         ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump
-         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump
-         ${CMAKE_CURRENT_SOURCE_DIR}/data/li_def2svp_cas53.fcidump)
-set_tests_properties(compop_davidson_spaces PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=2")
+foreach(variant "" "_full")
+  set(full_arg "")
+  if(variant STREQUAL "_full")
+    set(full_arg --full)
+  endif()
+  add_test(NAME compop_davidson_spaces${variant} COMMAND test_compop_davidson_spaces
+           ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump
+           ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump
+           ${CMAKE_CURRENT_SOURCE_DIR}/data/li_def2svp_cas53.fcidump ${full_arg})
+  set_tests_properties(compop_davidson_spaces${variant} PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=2")
+endforeach()
+set_tests_properties(compop_davidson_spaces_full PROPERTIES LABELS long)
 
 # The interfaces for several roots of one target sector: the block apply equals the apply column by
 # column, a state block checks the weights of its roots, and the wide layout of a columns packs
@@ -461,20 +469,30 @@ set_tests_properties(compop_roots PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1;MKL_
 
 # The executors apply a = 1..10 columns in one pass as the column loop does (1e-13 relative, a = 1
 # bit for bit), in the column layouts of one and of two ranks, host and device, on U(1) and SU(2)
-# bond plans of one U/V chunk and of many; once with resident and once with rolling forming.
+# bond plans of one U/V chunk and of many; once with resident and once with rolling forming. The
+# _full variants (label long) add the costly middle N2 bond.
 add_executable(test_compop_wide_apply test_compop_wide_apply.cpp)
 target_link_libraries(test_compop_wide_apply PRIVATE compop)
-add_test(NAME compop_wide_apply COMMAND test_compop_wide_apply
-         ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump
-         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump
-         ${CMAKE_CURRENT_SOURCE_DIR}/data/li_def2svp_cas53.fcidump)
-add_test(NAME compop_wide_apply_rolling COMMAND test_compop_wide_apply
-         ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump
-         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump
-         ${CMAKE_CURRENT_SOURCE_DIR}/data/li_def2svp_cas53.fcidump)
-set_tests_properties(compop_wide_apply PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=2")
-set_tests_properties(compop_wide_apply_rolling PROPERTIES ENVIRONMENT
-                     "OMP_NUM_THREADS=2;COMPOP_FORM_RESIDENT=0;COMPOP_FORM_CHUNK_DOUBLES=20000")
+foreach(variant "" "_full")
+  set(full_arg "")
+  if(variant STREQUAL "_full")
+    set(full_arg --full)
+  endif()
+  foreach(forming "" "_rolling")
+    set(name compop_wide_apply${forming}${variant})
+    add_test(NAME ${name} COMMAND test_compop_wide_apply
+             ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump
+             ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump
+             ${CMAKE_CURRENT_SOURCE_DIR}/data/li_def2svp_cas53.fcidump ${full_arg})
+    if(forming STREQUAL "_rolling")
+      set_tests_properties(${name} PROPERTIES ENVIRONMENT
+                           "OMP_NUM_THREADS=2;COMPOP_FORM_RESIDENT=0;COMPOP_FORM_CHUNK_DOUBLES=20000")
+    else()
+      set_tests_properties(${name} PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=2")
+    endif()
+  endforeach()
+endforeach()
+set_tests_properties(compop_wide_apply_full compop_wide_apply_rolling_full PROPERTIES LABELS long)
 
 # The device-resident GpuComp executor == CPU U1Matvec to FP64 roundoff (<1e-10) on real bonds.
 # Skips itself when no CUDA device is present.
