@@ -115,7 +115,7 @@ RunResult run_dmrg(const FCIDUMP &fd,
     mem_report_roots(static_cast<int>(weights.size()));
     const bool use_gpu = ctx.dev.gpu;
     // The spin-adapted run: the same sweeps over the coupled-basis pieces (ops_su2.hpp), with its
-    // own warm-up seed and reports (su2_report.hpp); the observables see every bond uncoupled. Its
+    // own warm-up seed and per-bond lines (su2_report.hpp); the observables see every bond uncoupled. Its
     // bond solve and grow run on the device when asked; above one rank the terms are distributed
     // over replicated blocks. The A/B offload, the cre/des windows, the device stash and the
     // distributed stores are the Abelian run's.
@@ -152,9 +152,8 @@ RunResult run_dmrg(const FCIDUMP &fd,
     // (build_comp / matvec cost + VRAM).
     const bool comp_shell = !opts.cfg.no_compshell;
     // The run's verbosity drives the matvec's and the grow's device timers, the host construction
-    // buckets and the level the scattered per-bond markers ([vram]/[COMPB]/[PLAN]...) print at; the
-    // spin-adapted run reports its own phase buckets.
-    publish_profiling(ctx.prof, /*device_timers=*/!su2);
+    // buckets and the level the scattered per-bond markers ([vram]/[COMPB]/[PLAN]...) print at.
+    publish_profiling(ctx.prof);
     const bool prof = ctx.prof.on();
     const bool deep = ctx.prof.deep();
     const auto now = steady_now;     // wall-clock helper
@@ -238,31 +237,35 @@ RunResult run_dmrg(const FCIDUMP &fd,
     ctx.mem.phase(MemPhase::Warmup);
     // The warm-up the start needs (warmup.hpp): a cold one derives each isometry from the block
     // Hamiltonian, capped at the seed dimension (RunOptions::warmup_bond, else max_bond), a trial
-    // start takes its chain's. The spin-adapted ops do their own (Su2Ops::warmup).
+    // start takes its chain's. The spin-adapted ops do their own (Su2Ops::warmup), whose blocks
+    // count in the summary's block-store peaks.
     const int warmup_cap = opts.warmup_bond > 0 ? std::min(opts.warmup_bond, max_bond) : max_bond;
     const bool verbose_su2 = su2 && ((ctx.prof.on() && root) || std::getenv("COMPOP_SU2_VERBOSE"));
     const bool dense = test && test->dense_solve;
+    // All ranks (emit_summary runs collectives; only rank 0 prints). The warm-up is the phase that
+    // runs out of memory or stalls at large M, so its summary doubles as the progress marker.
+    auto warmup_summary = [&](bool warmed) {
+        if (!warmed || !prof)
+            return;
+        ProfSnap snap_w;
+        take_snap(snap_w);
+        emit_summary("Warmup", std::nan(""), snap_run0, snap_w);
+    };
     std::unique_ptr<Su2Ops> su2_ops;
-    std::unique_ptr<Su2Report> su2_report;
     if (su2) {
         const int cap = test && test->lossless_warmup ? (1 << 30) : warmup_cap;
         su2_ops = std::make_unique<Su2Ops>(ctx, ints, K, SZ{n_elec, two_sz}, fd.ecore, cap, dense, verbose_su2, store);
         su2_ops->set_rtol(opts.cfg.dav_rtol);
-        su2_report = std::make_unique<Su2Report>(ctx, *su2_ops, conv, n_sweeps, verbose_su2);
-        su2_report->warmup(start);
+        warmup_summary(su2_ops->warmup(start, [&](const RenormBlock &from, const RenormBlock &grown) {
+            if (prof)
+                store_peaks_note(ctx.prof.store, from, grown);
+        }));
     }
     else {
         BlockHSeeder cold(ctx, ints, K, n_elec, warmup_cap);
         ChainSeeder chain;
         Warmup warmup(ctx, K, ints, store, cd_grow_window_open);
-        if (warmup.run(start, start.trial() ? static_cast<WarmupSeeder &>(chain) : cold) && prof) {
-            // All ranks (emit_summary runs collectives; only rank 0 prints). The warm-up is the
-            // phase that runs out of memory or stalls at large M, so its summary doubles as the
-            // progress marker.
-            ProfSnap snap_w;
-            take_snap(snap_w);
-            emit_summary("Warmup", std::nan(""), snap_run0, snap_w);
-        }
+        warmup_summary(warmup.run(start, start.trial() ? static_cast<WarmupSeeder &>(chain) : cold));
         warmup.finish();
     }
     // The memory forecast: the chain's shapes as the store holds them.
@@ -410,7 +413,7 @@ RunResult run_dmrg(const FCIDUMP &fd,
                          gpu_hr_staging_bytes() / 1048576.0,
                          cd_ctx.resident_bytes() / 1048576.0,
                          store.ab_ctx().resident_bytes() / 1048576.0,
-                         u1_ops->stash_mb());
+                         u1_ops ? u1_ops->stash_mb() : 0.0);
         }
         // Per-sweep summary: snapshot every accumulator at the sweep top; the delta at the bottom
         // (emit_summary) is this sweep's cost. Reads are cheap (once/sweep) — no perf impact.
@@ -447,9 +450,9 @@ RunResult run_dmrg(const FCIDUMP &fd,
                                            : nullptr);
         }
         // The next sweep's memory on the shapes the sweeps left, once a sweep has grown the side the
-        // next one grows.
+        // next one grows. The forecast models the Abelian stores.
         swept[fwd_half ? 0 : 1] = true;
-        if (use_gpu && !frozen && !converged && sweep + 1 < n_sweeps && swept[fwd_half ? 1 : 0])
+        if (!su2 && use_gpu && !frozen && !converged && sweep + 1 < n_sweeps && swept[fwd_half ? 1 : 0])
             plan_forecast(forecast_in(), !fwd_half, root, ctx.prof.per_bond());
         if (converged) {
             conv.note_converged(n_sweeps, root);
@@ -482,13 +485,15 @@ RunResult run_dmrg(const FCIDUMP &fd,
     step_cfg.verbose = verbose_su2;
     BondRules rules;
     BondTest bt;
+    // The spin-adapted run adds its per-bond lines to the hooks.
+    std::unique_ptr<Su2Report> su2_report;
     if (su2) {
         rules.predict = !dense;
-        rules.decimate_grow_scope = "su2/decimate+grow";
         if (test && test->check_prediction) {
             bt.check_prediction = true;
             bt.prediction_error = &test->prediction_error;
         }
+        su2_report = std::make_unique<Su2Report>(ctx, *su2_ops, hooks, n_sweeps, verbose_su2);
         su2_report->run_begin(K, n_elec, two_sz, max_bond);
     }
     SweepRun &run = su2 ? static_cast<SweepRun &>(*su2_report) : hooks;
@@ -504,10 +509,7 @@ RunResult run_dmrg(const FCIDUMP &fd,
     res.retained_fwd = res.sweeps > 0 && ((res.sweeps - 1 + dir0) % 2 == 0);
     res.retained_bond = res.retained_fwd ? K - 2 : 0;
     conv.warn_unconverged(n_sweeps, root);
-    if (su2)
-        su2_report->run_end();
-    else if (prof && root) { // compact run total (the per-sweep summaries above carry
-                             // the breakdown)
+    if (prof && root) { // compact run total (the per-sweep summaries above carry the breakdown)
         const double T_total = now() - t_all0;
         const double t_os = store.save_wait_s();
         const double t_ol = store.load_wait_s();

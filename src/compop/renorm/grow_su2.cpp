@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <optional>
 #include <stdexcept>
 
 #include "compop/algebra/dotblocks_internal.hpp"
@@ -144,8 +145,12 @@ RenormBlock grow_su2(const RenormBlock& X,
     const bool batched_s = device && !h_only && s_batch > 0 && !externals.empty();
     std::vector<SContrib> recipe;
     std::vector<DenseMatrix> dots;
+    // On the device the projection's bucket spans the recipe, as the Abelian grow's does.
+    std::optional<CProfScope> proj;
+    if (device)
+        proj.emplace("grow/gpu_proj");
     {
-        CProfScope _t("su2/grow/recipe");
+        CProfScope _t("grow/recipe");
         if (!h_only)
             comp_normal_recipe_su2(X, p, bx, sysSide, recipe, dots);
         if (!h_only && !batched_s)
@@ -202,7 +207,6 @@ RenormBlock grow_su2(const RenormBlock& X,
     if (device) {
         // the fused device forming + projection; blocks that are exactly zero are dropped as the
         // host projection drops them
-        CProfScope _t("su2/grow/device");
         // With S in batches, X's operators are uploaded once and every batch references them.
         GpuBondCtx xctx;
         if (batched_s) {
@@ -264,17 +268,18 @@ RenormBlock grow_su2(const RenormBlock& X,
             std::vector<SContrib> rs;
             std::vector<DenseMatrix> ds;
             {
-                CProfScope _r("su2/grow/recipe");
+                CProfScope _r("grow/recipe");
                 comp_S_recipe_su2(X, p, ints, s_groups[g], bx, sysSide, rs, ds);
             }
             project(rs, ds, g + 1 == s_groups.size() ? release_source : std::function<void()>());
         }
     }
     else {
-        CProfScope _t("su2/grow/host");
+        CProfScope _t("grow/construct");
         for (auto& [fk, R] : form_and_project_facs_host(recipe, dots, bx.secs, C))
             place(fk[0], {fk[1], fk[2], fk[3], fk[4]}, std::move(R));
     }
+    proj.reset();
     if (!pq_recursive && form_pq && !h_only)
         form_PQ_su2(Y, ints, externals);
     seal_ids(Y);

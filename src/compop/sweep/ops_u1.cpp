@@ -568,21 +568,8 @@ void U1Ops::build(int b, int grow_dir, BondShape& s) {
     s.env_labels = fh.env.qn;
     if (prof_)
         rss_mark();
-    if (prof_) { // per-sweep peak of the resident block-store split (the capacity figures)
-        const RbB L = renorm_doubles(Lb), R = renorm_doubles(Rb);
-        const double dist = static_cast<double>(L.A + L.B + L.P + L.Q + R.A + R.B + R.P + R.Q);
-        const double repl = static_cast<double>(L.cd + L.S + L.H + R.cd + R.S + R.H);
-        StorePeaks& pk = ctx_.prof.store;
-        if (dist > pk.dist)
-            pk.dist = dist;
-        if (repl > pk.repl) {
-            pk.repl = repl;
-            pk.repl_cd = static_cast<double>(L.cd + R.cd);
-            pk.repl_s = static_cast<double>(L.S + R.S);
-            pk.stub_cd = static_cast<double>(L.cd_stub + R.cd_stub);
-            pk.stub_s = static_cast<double>(L.s_stub + R.s_stub);
-        }
-    }
+    if (prof_) // per-sweep peak of the resident block-store split (the capacity figures)
+        store_peaks_note(ctx_.prof.store, Lb, Rb);
     if (per_bond_) { // per-bond block: renorm-block sizes (with units) + the fh matvec-operator footprint
         auto MB = [](std::size_t d) { return d * 8.0 / 1048576.0; };
         const RbB L = renorm_doubles(Lb), R = renorm_doubles(Rb);

@@ -58,6 +58,21 @@ RbB renorm_doubles(const RenormBlock &X) {
     return r;
 }
 
+void store_peaks_note(StorePeaks &pk, const RenormBlock &L, const RenormBlock &R) {
+    const RbB l = renorm_doubles(L), r = renorm_doubles(R);
+    const double dist = static_cast<double>(l.A + l.B + l.P + l.Q + r.A + r.B + r.P + r.Q);
+    const double repl = static_cast<double>(l.cd + l.S + l.H + r.cd + r.S + r.H);
+    if (dist > pk.dist)
+        pk.dist = dist;
+    if (repl > pk.repl) {
+        pk.repl = repl;
+        pk.repl_cd = static_cast<double>(l.cd + r.cd);
+        pk.repl_s = static_cast<double>(l.S + r.S);
+        pk.stub_cd = static_cast<double>(l.cd_stub + r.cd_stub);
+        pk.stub_s = static_cast<double>(l.s_stub + r.s_stub);
+    }
+}
+
 std::size_t dotop_doubles(const DotOp &o) {
     std::size_t n = 0;
     for (const auto &b : o.blk)
@@ -186,6 +201,7 @@ void prof_take_snap(ProfSnap &s, const SweepTimers &t, double ooc_save_wait, dou
     s.mv_kb = cprof_get("mv/krylov-gather");
     s.mv_dg = cprof_get("mv/diag-reduce");
     s.mv_pb = cprof_get("mv/psi-bcast");
+    s.mv_diag = cprof_get("mv/diagonal");
     s.d_rho = cprof_get("dec/rho");
     s.d_eig = cprof_get("dec/eigh");
     s.d_shr = cprof_get("dec/share");
@@ -774,6 +790,8 @@ void prof_emit_summary(const RunContext &ctx,
         kid(4, "diag-reduce (MPI)", "[IO]", mv_dg);
     if (mv_pb > 0.05)
         kid(4, "psi-bcast (MPI)", "[IO]", mv_pb);
+    const double mv_diag = dl(a.mv_diag, b.mv_diag);
+    kid(4, "diagonal", "[CPU]", mv_diag);
     kid(4, "pack+unpack", "[CPU]", h_pack);
     kid(4, "krylov", "[CPU]", h_kry);
     kid(4, "planEnum", "[CPU]", h_plan);
@@ -783,7 +801,7 @@ void prof_emit_summary(const RunContext &ctx,
     kid(4,
         "(other)",
         "[CPU]",
-        mv_host - h_pack - h_kry - h_plan - h_alloc - h_grp - h_form - mv_sig - mv_kb - mv_dg - mv_pb);
+        mv_host - h_pack - h_kry - h_plan - h_alloc - h_grp - h_form - mv_sig - mv_kb - mv_dg - mv_pb - mv_diag);
     // decimate [CPU] — density matrix + per-sector eigh. rho/eigh are the
     // F3-distributed shares; share is the (ws,Vs) rendezvous (transfer + wait on
     // the slowest rank — the owner split balances the eigh d³, not the ρ d²·M);

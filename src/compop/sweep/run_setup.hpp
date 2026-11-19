@@ -51,9 +51,8 @@ struct RunEnv {
 // verbosity, the device vote, the device collectives and the capacities. Collective.
 std::unique_ptr<RunEnv> make_run_context(const FCIDUMP& fd, int n_sweeps, const RunOptions& opts_in);
 
-// Makes the run's verbosity the process's: the host buckets (cprof_on) and the level the per-bond
-// markers print at (prof_level); device_timers also the matvec's (bsprof_on) and the grow's device
-// timers.
-void publish_profiling(const Profiler& prof, bool device_timers);
+// Makes the run's verbosity the process's: the host buckets (cprof_on), the matvec's (bsprof_on) and
+// the grow's device timers, and the level the per-bond markers print at (prof_level).
+void publish_profiling(const Profiler& prof);
 
 } // namespace compop

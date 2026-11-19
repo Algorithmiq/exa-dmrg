@@ -31,8 +31,6 @@ struct BondStepConfig {
 // The rules of a bond step.
 struct BondRules {
     bool predict = true; // White's prediction
-    // The cprof bucket around a decimation and its grow (null: none).
-    const char* decimate_grow_scope = nullptr;
 };
 
 // The run's side of its sweeps: what it records of a solved bond and what it does around each bond

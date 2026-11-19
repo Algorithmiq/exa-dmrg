@@ -32,6 +32,22 @@
 namespace compop {
 namespace {
 
+// Adds the wall seconds of its scope to `acc` (null: nothing).
+class WallTimer {
+public:
+    explicit WallTimer(double* acc) : acc_(acc), t0_(acc ? cprof_now() : 0.0) {}
+    ~WallTimer() {
+        if (acc_)
+            *acc_ += cprof_now() - t0_;
+    }
+    WallTimer(const WallTimer&) = delete;
+    WallTimer& operator=(const WallTimer&) = delete;
+
+private:
+    double* acc_;
+    double t0_;
+};
+
 std::vector<double> flat(const DotBlockVec& v) {
     std::vector<double> out;
     for (const BlockVec& bv : v.blk)
@@ -502,26 +518,36 @@ void Su2Ops::warm_env(int k, const BlockC* given) {
         orbs.push_back(q);
     const RenormBlock& X = ensure_r(k + 1);
     RenormBlock& Y = store_.Rblk[static_cast<std::size_t>(k)];
+    // The step's phases are timed into the sweep's timers, as the Abelian warm-up's are.
+    SweepTimers& tim = ctx_.prof.tim;
+    const bool prof = ctx_.prof.on();
     if (given) {
+        WallTimer _tg(prof ? &tim.grow : nullptr);
         Y = grow_to(X, k, orbs, false, given);
         store_.CenvBc[static_cast<std::size_t>(k)] = *given;
         return;
     }
     const BlockC lossless = blockc_identity_su2(couple(X.secs, X.dim(), false), X.secs);
     if (lossless.keptDim <= cap_) {
+        WallTimer _tg(prof ? &tim.grow : nullptr);
         Y = grow_to(X, k, orbs, false, &lossless);
         store_.CenvBc[static_cast<std::size_t>(k)] = lossless;
         return;
     }
-    const RenormBlock full =
-        grow_su2(X, k, ints_, externals_of(K_, orbs), lossless, false, false, gpu_, false, /*h_only=*/true);
+    const RenormBlock full = [&] {
+        WallTimer _tg(prof ? &tim.grow : nullptr);
+        return grow_su2(X, k, ints_, externals_of(K_, orbs), lossless, false, false, gpu_, false, /*h_only=*/true);
+    }();
     const int n_target = static_cast<int>(std::lround(double(target_.n) * orbs.size() / K_));
     // the rest of the chain (K − |block| orbitals) carries at most one unpaired electron per
     // orbital, so a block spin beyond 2S_target + that count can never couple to the target
     const int two_s_cap = target_.two_sz + (K_ - static_cast<int>(orbs.size()));
-    const DenseMatrix Cd = lowest_h_eigvecs(dense_h(full), cap_, full.qn, n_target, two_s_cap);
-    const CoupledBasis cb = couple(X.secs, X.dim(), false);
-    const BlockC C = blockc_from_columns(blockc_identity_su2(cb, X.secs), Cd, full.qn);
+    const BlockC C = [&] {
+        WallTimer _td(prof ? &tim.decimate : nullptr);
+        const DenseMatrix Cd = lowest_h_eigvecs(dense_h(full), cap_, full.qn, n_target, two_s_cap);
+        const CoupledBasis cb = couple(X.secs, X.dim(), false);
+        return blockc_from_columns(blockc_identity_su2(cb, X.secs), Cd, full.qn);
+    }();
     if (verbose_) { // the kept multiplets per (N, 2S) — the seed's sector coverage
         std::string cov;
         char buf[48];
@@ -538,6 +564,7 @@ void Su2Ops::warm_env(int k, const BlockC* given) {
                      n_target,
                      cov.c_str());
     }
+    WallTimer _tg(prof ? &tim.grow : nullptr);
     Y = grow_to(X, k, orbs, false, &C);
     store_.CenvBc[static_cast<std::size_t>(k)] = C;
 }
@@ -592,6 +619,7 @@ void Su2Ops::warm_sys(int k, const BlockC& C) {
     std::vector<int> orbs;
     for (int q = 0; q <= k; ++q)
         orbs.push_back(q);
+    WallTimer _tg(ctx_.prof.on() ? &ctx_.prof.tim.grow : nullptr);
     store_.Lblk[static_cast<std::size_t>(k)] = grow_to(ensure_l(k - 1), k, orbs, true, &C);
     store_.CsysBc[static_cast<std::size_t>(k)] = C;
 }
@@ -629,6 +657,7 @@ void Su2Ops::begin_bond() {
 }
 
 void Su2Ops::build(int b, int grow_dir, BondShape& s) {
+    WallTimer _tb(ctx_.prof.on() ? &ctx_.prof.tim.build : nullptr);
     grow_dir_ = grow_dir;
     if (gpu_) {
         // What the previous bond left goes before this bond's build: its grow's executor pool and
@@ -664,6 +693,8 @@ void Su2Ops::build(int b, int grow_dir, BondShape& s) {
     s = bond_shape(b, K_, std::move(Ls), std::move(Rs), target_, dist_.size(), grow_dir);
     s.sys_coupled = &cur_->cbL;
     s.env_coupled = &cur_->cbR;
+    if (ctx_.prof.on()) // the sweep's block-store peaks
+        store_peaks_note(ctx_.prof.store, left_of(b), right_of(b));
 }
 
 std::vector<double> Su2Ops::solve(int b, StateBlock& psi) {
@@ -672,6 +703,7 @@ std::vector<double> Su2Ops::solve(int b, StateBlock& psi) {
 }
 
 std::vector<double> Su2Ops::solve_roots(int /*b*/, StateBlock& roots) {
+    WallTimer _tm(ctx_.prof.on() ? &ctx_.prof.tim.mv : nullptr);
     CProfScope _t("su2/solve");
     const SU2Heff& h = *cur_;
     const int k = roots.nroots();
@@ -686,7 +718,10 @@ std::vector<double> Su2Ops::solve_roots(int /*b*/, StateBlock& roots) {
         return {ground(h, roots.root(0), dist_) + ecore_};
     }
     SU2Matvec mv(h, dist_);
-    const DotBlockVec diag = mv.diagonal();
+    const DotBlockVec diag = [&] {
+        CProfScope _d("mv/diagonal");
+        return mv.diagonal();
+    }();
     if (ctx_.mem.bond_forecast() == &forecast_)
         forecast_davidson(std::max(ctx_.cfg.dav_maxdim, dav_min_subspace(k)),
                           static_cast<int>(diag.stored()),
@@ -772,10 +807,13 @@ void Su2Ops::grow(int b, bool sys, const BlockC& C) {
 }
 
 StateBlock Su2Ops::predict(int b, bool fwd, const StateBlock& psi, const BlockC& cs, const BlockC& ce) {
-    if (fwd)
-        next_.reset(new SU2Heff(build_heff(ensure_l(b), b + 1, right_of(b + 1), b + 2)));
-    else
-        next_.reset(new SU2Heff(build_heff(left_of(b - 1), b - 1, ensure_r(b + 1), b)));
+    {
+        WallTimer _tb(ctx_.prof.on() ? &ctx_.prof.tim.build : nullptr);
+        if (fwd)
+            next_.reset(new SU2Heff(build_heff(ensure_l(b), b + 1, right_of(b + 1), b + 2)));
+        else
+            next_.reset(new SU2Heff(build_heff(left_of(b - 1), b - 1, ensure_r(b + 1), b)));
+    }
     ctx_.mem.phase(MemPhase::Predict);
     CProfScope _t("su2/predict");
     StateBlock out;

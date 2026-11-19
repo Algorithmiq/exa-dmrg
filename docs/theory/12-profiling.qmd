@@ -7,7 +7,9 @@ at runtime. The `profiling` setting (a Python keyword of the `Dmrg` session, not
 environment variable) selects the verbosity: level 0 prints only the final energy, level 1
 adds the warm-up progress and a per-sweep summary, level 2 adds per-bond lines, and level 3
 adds deep diagnostics. All output is printed by rank 0, with the per-rank quantities
-gathered collectively first.
+gathered collectively first. U(1) and SU(2) runs print the same summaries and per-bond
+lines from the same timers. An SU(2) run adds `[su2]` lines, one per bond and one per
+sweep, with the bond dimension in multiplets and in the states they span.
 
 ## The per-sweep summary (`profiling=1`)
 
@@ -39,7 +41,8 @@ After every sweep the engine prints one block containing:
 - **The timing tree:** the per-phase wall times (term build, $P/Q$ forming, matvec with its
   GEMM/kernel/transfer/host split, decimation, growth with its projection and reduction
   shares, prediction, out-of-core save/load) with GPU/IO/CPU splits and the achieved TFLOPS
-  in total and per GPU. Under out-of-core operation, the *residual* (unhidden) asynchronous
+  in total and per GPU. The matvec's host share lists the Davidson diagonal when the run
+  computes it on the host (SU(2)). Under out-of-core operation, the *residual* (unhidden) asynchronous
   save/load waits are reported — the hidden ones cost nothing.
 
 ## Per-bond lines (`profiling=2`)
@@ -68,7 +71,8 @@ After every sweep the engine prints one block containing:
 - **`[pqform]`** — the price of mode B: the forming time spent this sweep and the volume of
   stored $P/Q$ it avoided (chapter 5).
 - **`[bondT]`** — per-bond phase timings, printed as the sweep proceeds (so a run killed by
-  a wall-time limit still leaves its timing trace).
+  a wall-time limit still leaves its timing trace). An SU(2) bond builds the next bond's
+  Hamiltonian during its prediction, so that time counts as build of the bond that predicts.
 
 ## Deep diagnostics (`profiling=3` and gates)
 
@@ -105,7 +109,8 @@ replicated floor marks the point beyond which adding ranks stops helping memory-
 
 | output | function | file |
 |---|---|---|
-| per-sweep summary + capacity line | `prof_emit_summary`, store peaks in `U1Ops::build`, kept by the run's `Profiler` | `src/compop/sweep/sweep_prof.cpp`, `src/compop/sweep/ops_u1.cpp`, `include/compop/util/profiler.hpp` |
+| per-sweep summary + capacity line | `prof_emit_summary`, store peaks by `store_peaks_note` from `U1Ops::build` and `Su2Ops::build`, kept by the run's `Profiler` | `src/compop/sweep/sweep_prof.cpp`, `src/compop/sweep/ops_u1.cpp`, `src/compop/sweep/ops_su2.cpp`, `include/compop/util/profiler.hpp` |
+| `[su2]` lines | `Su2Report` | `src/compop/sweep/su2_report.cpp` |
 | `[vram]` | matvec executor constructor | `src/compop/backend/gpu/comp_bs.cu` |
 | `[vram2]`, bond headers | `U1Ops::build` | `src/compop/sweep/ops_u1.cpp` |
 | `[bondT]`, `[mem-forecast]` (U(1) and SU(2)) | `BondStep` | `src/compop/sweep/bond_step.cpp` |

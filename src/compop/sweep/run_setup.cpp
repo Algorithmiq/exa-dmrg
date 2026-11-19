@@ -298,12 +298,10 @@ std::unique_ptr<RunEnv> make_run_context(const FCIDUMP& fd, int n_sweeps, const 
     return env;
 }
 
-void publish_profiling(const Profiler& prof, bool device_timers) {
-    if (device_timers)
-        bsprof_set_enabled(prof.on());
+void publish_profiling(const Profiler& prof) {
+    bsprof_set_enabled(prof.on());
     cprof_set_enabled(prof.on());
-    if (device_timers)
-        gpu_res_prof_set_enabled(prof.on());
+    gpu_res_prof_set_enabled(prof.on());
     prof_set_level(prof.print_level());
 }
 

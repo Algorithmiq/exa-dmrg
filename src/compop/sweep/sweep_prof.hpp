@@ -29,6 +29,8 @@ struct RbB {
     std::size_t total() const { return cd + A + B + P + Q + S + H; }
 };
 RbB renorm_doubles(const RenormBlock& X);
+// Raises the sweep's block-store peaks `pk` to the split of a bond's two blocks L and R.
+void store_peaks_note(StorePeaks& pk, const RenormBlock& L, const RenormBlock& R);
 
 // Stored doubles of one dot-extended operator (16 block-sparse dot-blocks + factors).
 std::size_t dotop_doubles(const DotOp& o);
@@ -135,6 +137,7 @@ struct ProfSnap {
     double sh_sy = 0, sh_uni = 0, sh_pad = 0;                   // merge rendezvous / union-fallback / key-union pad
     double mv_sig = 0, mv_kb = 0; // the distributed Davidson's per-iteration device collectives
     double mv_dg = 0, mv_pb = 0;  // per-bond Ψ-sized collectives (diagonal completion, Ψ hand-off)
+    double mv_diag = 0;           // the Davidson diagonal on the host
 
     double d_rho = 0, d_eig = 0, d_shr = 0, d_asm = 0; // decimate sub-splits (ρ/eigh/F3-share/assemble)
     double d_noi = 0; // decimate/noise — the perturbative-noise density mix (noisy sweeps only)

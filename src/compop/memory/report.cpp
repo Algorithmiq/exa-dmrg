@@ -75,7 +75,6 @@ bool top_phase(const std::string& c, MemPhase* p) {
         {"davidson", MemPhase::Davidson},
         {"su2/solve", MemPhase::Davidson},
         {"decimate", MemPhase::Decimate},
-        {"su2/decimate+grow", MemPhase::Decimate},
         {"measure/bond", MemPhase::Measure},
         {"su2/uncouple+measure", MemPhase::Measure},
         {"grow", MemPhase::Grow},
@@ -98,7 +97,6 @@ bool top_phase(const std::string& c, MemPhase* p) {
         {"build/", MemPhase::CompS},
         {"mv/", MemPhase::Davidson},
         {"dec/", MemPhase::Decimate},
-        {"su2/grow/", MemPhase::Grow},
         {"grow/", MemPhase::Grow},
         {"pred/", MemPhase::Predict},
     };
@@ -123,12 +121,8 @@ bool nested_phase(const std::string& outer, const std::string& c, MemPhase* p) {
             *p = MemPhase::CompS;
         return true;
     }
-    if (outer == "su2/solve") { // the plan build and the Davidson
-        *p = (c == "plan" || c == "upload+form") ? MemPhase::Matvec : MemPhase::Davidson;
-        return true;
-    }
-    if (outer == "su2/decimate+grow" && starts(c, "su2/grow")) {
-        *p = MemPhase::Grow;
+    if (outer == "su2/solve") { // the plan build and the executor's upload, then the Davidson
+        *p = (c == "plan" || c == "mvplan" || c == "upload+form") ? MemPhase::Matvec : MemPhase::Davidson;
         return true;
     }
     return false;
@@ -309,7 +303,7 @@ bool mem_phase_of_rss_path(const std::string& path, MemPhase* phase) {
         if (outer.empty()) {
             if (!top_phase(c, phase))
                 return false;
-            if (c != "plan" && c != "su2/solve" && c != "su2/decimate+grow")
+            if (c != "plan" && c != "su2/solve")
                 return true;
             outer = c;
         }
