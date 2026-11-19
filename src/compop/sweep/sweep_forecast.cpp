@@ -130,8 +130,11 @@ RankPeaks bond_peaks(const SweepForecastIn& in, int b, bool fwd, int rank) {
     // the grow of this half's block
     const std::size_t gi_y = fwd ? static_cast<std::size_t>(b) : static_cast<std::size_t>(b) + 1;
     const BlockShape& Y = fwd ? in.L[gi_y] : in.R[gi_y];
-    if (!Y.empty() && !src.empty()) {
-        GrowIn gi;
+    const bool grows = !Y.empty() && !src.empty();
+    GrowIn gi;
+    std::vector<int> ext_x, ext_y;
+    const std::size_t device = in.cap.device_total > in.cap.device_overhead ? in.cap.device_total - in.cap.device_overhead : 0;
+    if (grows) {
         gi.rank = rank;
         gi.np = np;
         gi.stash_in = stashed;
@@ -140,9 +143,9 @@ RankPeaks bond_peaks(const SweepForecastIn& in, int b, bool fwd, int rank) {
         gi.stash_cap = plan_stash_budget(st, knobs);
         gi.grow_res = plan_grow_res_budget(knobs);
         gi.comps_slab = bi.comps_slab;
-        const std::vector<int> ext_x = fwd ? orbs_between(b, K - 1) : orbs_between(0, b + 1);
-        const std::vector<int> ext_y = fwd ? orbs_between(b + 1, K - 1) : orbs_between(0, b);
-        forecast_grow(src, ext_x, Y, ext_y, gi, f);
+        ext_x = fwd ? orbs_between(b, K - 1) : orbs_between(0, b + 1);
+        ext_y = fwd ? orbs_between(b + 1, K - 1) : orbs_between(0, b);
+        gi.stash_cap = forecast_grow_placed(src, ext_x, Y, ext_y, gi, f, device);
     }
     // host: the blocks the bond holds and the solve's vectors
     std::size_t blocks = 0;

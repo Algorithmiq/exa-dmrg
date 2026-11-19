@@ -77,6 +77,16 @@ void forecast_grow(const BlockShape& X,
                    const std::vector<int>& ext_y,
                    const GrowIn& in,
                    MemForecast& f);
+// forecast_grow with the outgoing stash only where the grow's device peak with it stays within
+// `device` (the device memory the run's allocations may take; 0: no bound). Returns the stash cap
+// the grow takes: in.stash_cap, or 0.
+std::size_t forecast_grow_placed(const BlockShape& X,
+                                 const std::vector<int>& ext_x,
+                                 const BlockShape& Y,
+                                 const std::vector<int>& ext_y,
+                                 GrowIn in,
+                                 MemForecast& f,
+                                 std::size_t device);
 
 // A warm-up grow of X into Y on the device, all of it in the warm-up phase: what the previous grow
 // left (its executor pool and slab scratch), the staging, the cre/des region of X the grow reads

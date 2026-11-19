@@ -3,7 +3,6 @@
 #include "compop/algebra/dotblocks.hpp"
 #include "compop/core/coupled.hpp" // dot_pair / n_dot_states — the centre-site index space
 #include "compop/core/symmetry.hpp"
-#include "compop/memory/planner.hpp"
 #include "compop/memory/query.hpp"
 #include "compop/memory/run_memory.hpp"
 #include "compop/util/run_context.hpp"
@@ -77,7 +76,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
     GpuBondCtx* ab_ctx = nullptr,
     std::map<std::array<int, 7>, std::size_t>* ab_layout = nullptr,
     const GpuBondCtx* src_ctx = nullptr,
-    bool ab_offload = false,
+    std::size_t stash_cap = 0,
     ShDevice* shd = nullptr,
     bool distribute = true,
     const std::function<void()>& on_sources_planned = {}) {
@@ -796,11 +795,10 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
     // re-uploading them from host. Offset is by cumulative out-block size; a block seen in >1 sub-plan
     // (cross-chunk accumulate) gets ONE offset (the keep gather sums the contributions, matching the
     // host unpack). ab_layout (keyed {family,k0..3,bra,ket}) lets the caller map its host A,B blocks here.
-    // The A,B device stash is CONDITIONAL on a VRAM budget. If the full A,B
-    // footprint ≤ budget, stash it device-resident (D2D from the fap output) so the wastack references it
-    // — no round-trip. If NOT (large M, where the full A,B would be the VRAM ceiling), skip the stash: ab_off stays
-    // empty ⇒ no keep, no layout ⇒ the wastack uploads its A,B slices per output-pair chunk (bounded).
-    // COMPOP_AB_STASH_DOUBLES overrides the budget (0 = never stash).
+    // The A,B device stash is conditional on stash_cap. If the full A,B footprint fits, stash it
+    // device-resident (D2D from the fap output) so the wastack references it — no round-trip. If not,
+    // skip the stash: ab_off stays empty ⇒ no keep, no layout ⇒ the wastack uploads its A,B slices per
+    // output-pair chunk (bounded).
     std::map<std::array<int, 3>, std::size_t> ab_off; // (keyidx,bra,ket) → offset (doubles) in ab_ctx
     if (ab_ctx) {
         std::map<std::array<int, 3>, std::size_t> cand;
@@ -818,16 +816,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
                     ab_total += plans[p].out_size[li];
             }
         }
-        // The stash budget (memory/planner.hpp plan_stash_budget): 1 Gi doubles, unbounded under the
-        // A/B offload (the stash gates the spill there), the knob's when set; at most what the device
-        // leaves next to the retained d_op slot and a U/V floor, so the stash backs off exactly when
-        // the next matvec would need the memory.
-        BondInputs bi;
-        bi.ab_offload = ab_offload;
-        bi.total = mem_device_total();
-        bi.dop_slot = gpu_bs_dop_slot_doubles();
-        const std::size_t STASH_BUDGET = plan_stash_budget(bi, PlannerKnobs::of(compop_cfg()));
-        if (ab_total <= STASH_BUDGET) { // fits ⇒ stash device-resident
+        if (ab_total <= stash_cap) { // fits ⇒ stash device-resident
             ab_off = std::move(cand);
             ab_ctx->alloc_resident(ab_total);
             if (ab_layout)
@@ -1086,7 +1075,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_project_facs_gpu(const std::vec
                                      /*ab_ctx=*/nullptr,
                                      /*ab_layout=*/nullptr,
                                      src_ctx,
-                                     /*ab_offload=*/false,
+                                     /*stash_cap=*/0,
                                      /*shd=*/nullptr,
                                      /*distribute=*/false,
                                      on_sources_planned);
@@ -1106,7 +1095,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_project_all_sys_gpu(
     GpuBondCtx* ab_ctx,
     std::map<std::array<int, 7>, std::size_t>* ab_layout,
     const GpuBondCtx* src_ctx,
-    bool ab_offload,
+    std::size_t stash_cap,
     ShDevice* shd) {
     const BSBlock bx = bs_block(X);
     std::vector<SContrib> recipe;
@@ -1116,7 +1105,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_project_all_sys_gpu(
         comp_grow_recipe(X, p, ints, externals, bx, /*sysSide=*/true, recipe, dots);
     }
     gpu_bs_release_matvec_buffers(); // matvec done for this bond → free its pool so the grow reuses the VRAM
-    return form_and_project_facs_gpu(recipe, dots, bx.secs, C, ab_ctx, ab_layout, src_ctx, ab_offload, shd);
+    return form_and_project_facs_gpu(recipe, dots, bx.secs, C, ab_ctx, ab_layout, src_ctx, stash_cap, shd);
 }
 std::map<std::array<int, 5>, BlockSparseOp> form_project_all_env_gpu(
     const RenormBlock& X,
@@ -1127,7 +1116,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_project_all_env_gpu(
     GpuBondCtx* ab_ctx,
     std::map<std::array<int, 7>, std::size_t>* ab_layout,
     const GpuBondCtx* src_ctx,
-    bool ab_offload,
+    std::size_t stash_cap,
     ShDevice* shd) {
     const BSBlock bx = bs_block(X);
     std::vector<SContrib> recipe;
@@ -1137,7 +1126,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_project_all_env_gpu(
         comp_grow_recipe(X, p, ints, externals, bx, /*sysSide=*/false, recipe, dots);
     }
     gpu_bs_release_matvec_buffers(); // matvec done for this bond → free its pool so the grow reuses the VRAM
-    return form_and_project_facs_gpu(recipe, dots, bx.secs, C, ab_ctx, ab_layout, src_ctx, ab_offload, shd);
+    return form_and_project_facs_gpu(recipe, dots, bx.secs, C, ab_ctx, ab_layout, src_ctx, stash_cap, shd);
 }
 
 } // namespace compop

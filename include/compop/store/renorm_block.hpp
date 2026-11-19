@@ -410,6 +410,8 @@ struct Config;
 // (bs_to_stub) — the caller streams the spill to disk (AbWriter) while the device stash keeps
 // the working copy. The stubs keep the operators' ids, under which the stash registers them, so the
 // resident chain keeps working; Y.ab_stub is set.
+// ab (optional): where the grown A/B go. stash_cap bounds the device stash (doubles; the default
+// applies plan_stash_budget).
 // Distributed-store window management (multi-rank GPU engine): the truncating grow keeps full
 // cre/des/S values only on their owner (compop_s_term_owner) — compop_hydrate_cd transiently restores
 // the foreign cre/des VALUES for a consumer that needs them (the grow's new-site cross terms, the
@@ -455,6 +457,13 @@ BlockSparseOp compop_cd_fetch_host(const BlockSparseOp& stub);
 BlockSparseOp compop_ab_fetch_host(const BlockSparseOp& stub);
 BlockSparseOp compop_ctx_fetch_host(const BlockSparseOp& stub, const GpuBondCtx& ctx);
 
+// A grow's A/B operators keyed {family, k0..3}, as the A/B offload writes them to the pager.
+using AbOps = std::vector<std::pair<std::array<int, 5>, BlockSparseOp>>;
+constexpr std::size_t kStashByBudget = static_cast<std::size_t>(-1);
+struct GrowAb {
+    std::size_t stash_cap = kStashByBudget; // doubles the device stash may take
+};
+
 RenormBlock grow_renorm_bs_gpu(const RenormBlock& X,
                                int p,
                                const Integrals& ints,
@@ -464,7 +473,8 @@ RenormBlock grow_renorm_bs_gpu(const RenormBlock& X,
                                GpuBondCtx* out_ctx = nullptr,
                                const std::function<void()>& on_sources_done = {},
                                bool form_pq = true,
-                               std::vector<std::pair<std::array<int, 5>, BlockSparseOp>>* ab_spill = nullptr);
+                               AbOps* ab_spill = nullptr,
+                               const GrowAb& ab = {});
 RenormBlock grow_renorm_left_bs_gpu(const RenormBlock& X,
                                     int p,
                                     const Integrals& ints,
@@ -474,7 +484,8 @@ RenormBlock grow_renorm_left_bs_gpu(const RenormBlock& X,
                                     GpuBondCtx* out_ctx = nullptr,
                                     const std::function<void()>& on_sources_done = {},
                                     bool form_pq = true,
-                                    std::vector<std::pair<std::array<int, 5>, BlockSparseOp>>* ab_spill = nullptr);
+                                    AbOps* ab_spill = nullptr,
+                                    const GrowAb& ab = {});
 
 // Apply a truncation C (dim x M) to every operator of an already-built block:
 // O -> Cᵀ O C. Used by the warm-up to cap a freshly grown (untruncated) block at M.

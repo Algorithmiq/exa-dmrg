@@ -28,6 +28,8 @@
 #include "compop/comm/mpi_ops.hpp" // compop_allreduce_bsops — S/H partial completion
 #include "compop/core/site.hpp"
 #include "compop/dist/distribution.hpp"
+#include "compop/matvec/executor.hpp" // gpu_bs_dop_slot_doubles
+#include "compop/memory/planner.hpp"
 #include "compop/memory/query.hpp"
 #include "compop/memory/run_memory.hpp"
 #include "compop/store/residency.hpp"
@@ -1431,16 +1433,13 @@ void register_ops_resident(const RenormBlock& Y,
 // The A/B host-offload step of the GPU grow: move the real operators into *spill (the caller's
 // AbWriter streams them to disk), keep compact diagonal stubs in the block (the stubs keep the
 // operators' ids, under which the stash registers them). Runs BEFORE register_ops_resident.
-// GATED ON THE STASH: an op is stubbed ONLY when the device stash holds it (its blocks are in
-// `layout` — all-or-nothing per grow, see the STASH_BUDGET decision) — every consumer of a stub
-// (the matvec plan, the P/Q forming, the next grow's projection) reads the resident device copy,
-// never host bytes. A grow whose stash did not fit keeps full host A/B (no spill, no saving —
-// graceful degradation, never corruption).
-void spill_ab(RenormBlock& Y,
-              std::vector<std::pair<std::array<int, 5>, BlockSparseOp>>& spill,
-              const std::map<std::array<int, 7>, std::size_t>& layout) {
+// Gated on the stash: an op is stubbed only when the device stash holds it (its blocks are in
+// `layout` — all-or-nothing per grow, see the stash cap) — every consumer of a stub (the matvec
+// plan, the P/Q forming, the next grow's projection) reads the resident device copy, never host
+// bytes. A grow whose stash did not fit keeps full host A/B.
+void spill_ab(RenormBlock& Y, AbOps& spill, const std::map<std::array<int, 7>, std::size_t>& layout) {
     if (layout.empty())
-        return; // stash skipped (VRAM budget) → keep full host A/B
+        return; // stash skipped → the A/B stay where the projection left them
     auto one = [&](int fam, OpStore<std::array<int, 4>>& S) {
         for (auto& kv : S.m) {
             if (kv.second.nblocks() == 0)
@@ -1469,7 +1468,8 @@ RenormBlock grow_renorm_gpu(const RenormBlock& X,
                             const std::function<void()>& on_sources_done,
                             bool form_pq,
                             bool sysSide,
-                            std::vector<std::pair<std::array<int, 5>, BlockSparseOp>>* ab_spill) {
+                            AbOps* ab_spill,
+                            const GrowAb& ab) {
     if (out_ctx)
         out_ctx->reset(); // clear stale ping-pong contents FIRST, so even the early-return
                           // (lossless) path leaves out_ctx empty ⇒ the caller sees no valid stash
@@ -1514,9 +1514,18 @@ RenormBlock grow_renorm_gpu(const RenormBlock& X,
     shd.externals = externals;
     shd.out_secs = Y.secs;
     const bool sh_dev = compop_mpi().size > 1;
+    // The stash cap: the caller's, else the budget (ab_spill ⇒ the offload is active, which lifts the
+    // budget's default: the stash gates the spill).
+    std::size_t stash_cap = ab.stash_cap;
+    if (stash_cap == kStashByBudget) {
+        BondInputs bi;
+        bi.ab_offload = ab_spill != nullptr;
+        bi.total = mem_device_total();
+        bi.dop_slot = gpu_bs_dop_slot_doubles();
+        stash_cap = plan_stash_budget(bi, PlannerKnobs::of(compop_cfg()));
+    }
     {
         CProfScope _t("grow/gpu_proj");
-        // ab_spill ⇒ the offload is active: lift the stash's perf budget (the stash gates the spill).
         R = sysSide ? form_project_all_sys_gpu(X,
                                                p,
                                                ints,
@@ -1525,7 +1534,7 @@ RenormBlock grow_renorm_gpu(const RenormBlock& X,
                                                &abctx,
                                                &ab_layout,
                                                in_ctx,
-                                               ab_spill != nullptr,
+                                               stash_cap,
                                                sh_dev ? &shd : nullptr)
                     : form_project_all_env_gpu(X,
                                                p,
@@ -1535,7 +1544,7 @@ RenormBlock grow_renorm_gpu(const RenormBlock& X,
                                                &abctx,
                                                &ab_layout,
                                                in_ctx,
-                                               ab_spill != nullptr,
+                                               stash_cap,
                                                sh_dev ? &shd : nullptr);
     }
     // X's host data is fully consumed by the projection (everything below reads R / Y / abctx);
@@ -1583,7 +1592,8 @@ RenormBlock grow_renorm_bs_gpu(const RenormBlock& X,
                                GpuBondCtx* out_ctx,
                                const std::function<void()>& on_sources_done,
                                bool form_pq,
-                               std::vector<std::pair<std::array<int, 5>, BlockSparseOp>>* ab_spill) {
+                               AbOps* ab_spill,
+                               const GrowAb& ab) {
     return grow_renorm_gpu(X,
                            p,
                            ints,
@@ -1594,7 +1604,8 @@ RenormBlock grow_renorm_bs_gpu(const RenormBlock& X,
                            on_sources_done,
                            form_pq,
                            /*sysSide=*/true,
-                           ab_spill);
+                           ab_spill,
+                           ab);
 }
 
 RenormBlock grow_renorm_left_bs_gpu(const RenormBlock& X,
@@ -1606,7 +1617,8 @@ RenormBlock grow_renorm_left_bs_gpu(const RenormBlock& X,
                                     GpuBondCtx* out_ctx,
                                     const std::function<void()>& on_sources_done,
                                     bool form_pq,
-                                    std::vector<std::pair<std::array<int, 5>, BlockSparseOp>>* ab_spill) {
+                                    AbOps* ab_spill,
+                                    const GrowAb& ab) {
     return grow_renorm_gpu(X,
                            p,
                            ints,
@@ -1617,7 +1629,8 @@ RenormBlock grow_renorm_left_bs_gpu(const RenormBlock& X,
                            on_sources_done,
                            form_pq,
                            /*sysSide=*/false,
-                           ab_spill);
+                           ab_spill,
+                           ab);
 }
 
 RenormBlock truncate_block(const RenormBlock& B, const DenseMatrix& C) {

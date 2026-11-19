@@ -234,6 +234,23 @@ void forecast_grow(const BlockShape& X,
     }
 }
 
+std::size_t forecast_grow_placed(const BlockShape& X,
+                                 const std::vector<int>& ext_x,
+                                 const BlockShape& Y,
+                                 const std::vector<int>& ext_y,
+                                 GrowIn in,
+                                 MemForecast& f,
+                                 std::size_t device) {
+    if (device > 0) {
+        MemForecast probe = f;
+        forecast_grow(X, ext_x, Y, ext_y, in, probe);
+        if (probe.phase_bytes(MemPhase::Grow) > device)
+            in.stash_cap = 0;
+    }
+    forecast_grow(X, ext_x, Y, ext_y, in, f);
+    return in.stash_cap;
+}
+
 void forecast_warmup_grow(const Config& cfg,
                           const BlockShape& X,
                           const std::vector<int>& ext_x,

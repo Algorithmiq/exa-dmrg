@@ -872,6 +872,7 @@ void U1Ops::grow(int b, bool sys, const BlockC& C) {
             g1prev_->unpark();
         }
         GpuBondCtx* out = &g1slot_[g1fill_];
+        GrowAb ab; // the budget's stash cap unless the forecast places the A/B
         if (!frozen_ && !C.empty()) { // the grow's sets, before it allocates them
             BlockShape X, Y;
             X.side = Y.side = sys ? 'L' : 'R';
@@ -899,11 +900,16 @@ void U1Ops::grow(int b, bool sys, const BlockC& C) {
                 plan_comps_slab_budget(PlannerKnobs::of(ctx_.cfg), known ? known : ctx_.mem.capacity().device_free);
             gi.scratch_hwm = gpu_region_scratch_hwm_bytes();
             const std::vector<int> ext_x = sys ? complement_orbs(K_, 0, src) : complement_orbs(K_, src, K_ - 1);
-            forecast_grow(X, ext_x, Y, ext, gi, forecast_);
-            // a grow whose host memory passes the room runs regardless and says so
-            const std::size_t room = plan_host_room(ctx_.mem.capacity());
+            // The grown A/B stay on the device only where the grow fits with them; the others come
+            // back to the host.
+            const Capacity& cap = ctx_.mem.capacity();
+            const std::size_t device = cap.device_total > cap.device_overhead ? cap.device_total - cap.device_overhead : 0;
+            gi.stash_cap = forecast_grow_placed(X, ext_x, Y, ext, gi, forecast_, device);
+            ab.stash_cap = gi.stash_cap;
+            const std::size_t room = plan_host_room(cap);
             const std::size_t host = forecast_.phase_space_bytes(MemPhase::Grow, MemSpace::Host)
                                      + forecast_.phase_bytes(MemPhase::Grow, MemKind::Pinned);
+            // a grow whose host memory passes the room runs regardless and says so
             if (forecast_.host_complete() && room > 0 && host > room)
                 std::fprintf(stderr,
                              "[mem-plan] warning: rank %d b=%d the grow holds %.1f GiB of host memory, %.1f GiB to "
@@ -917,7 +923,7 @@ void U1Ops::grow(int b, bool sys, const BlockC& C) {
         // its sources are on the device) — free the host copy mid-grow instead of holding the old
         // block next to the fully built new one. Release the consumed in-slot at the same point so
         // no stale host-ptr keys can false-hit blocks the grow allocates at reused addresses.
-        std::vector<std::pair<std::array<int, 5>, BlockSparseOp>> spill;
+        AbOps spill;
         // Distributed cre/des: the grow's new-site cross terms read foreign values. A solving bond's
         // device region covers the grow; a frozen (measurement) bond never solves, so the window is
         // opened here (or was, by this bond's measurement visit): without it the re-grown blocks'
@@ -943,7 +949,8 @@ void U1Ops::grow(int b, bool sys, const BlockC& C) {
                                              out,
                                              sources_done,
                                              /*form_pq=*/false, // P,Q formed on demand at the consumer
-                                             store_.ab_off() ? &spill : nullptr)
+                                             store_.ab_off() ? &spill : nullptr,
+                                             ab)
                         : grow_renorm_left_bs_gpu(ensure_src(),
                                                   site,
                                                   ints_,
@@ -953,7 +960,8 @@ void U1Ops::grow(int b, bool sys, const BlockC& C) {
                                                   out,
                                                   sources_done,
                                                   /*form_pq=*/false,
-                                                  store_.ab_off() ? &spill : nullptr);
+                                                  store_.ab_off() ? &spill : nullptr,
+                                                  ab);
         compop_localize_stores(blk[src]); // close the windows (no-op if freed)
         if (has_other)
             compop_localize_stores((sys ? store_.Rblk : store_.Lblk)[other]);
