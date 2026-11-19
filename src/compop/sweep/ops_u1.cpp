@@ -733,12 +733,12 @@ std::vector<double> U1Ops::solve_roots(int b, StateBlock& roots) {
         rss_phase_push("davidson"); // diagonal + Krylov solve (the device plan build lands inside)
         DotBlockVec dvDiag = plan.diagonal();
         if (use_gpu_)
-            forecast_davidson(std::max(ctx_.cfg.dav_maxdim, dav_min_subspace(nroots())),
+            forecast_davidson(std::max(ctx_.cfg.dav_maxdim, dav_min_subspace(roots.nroots())),
                               static_cast<int>(dvDiag.stored()),
                               ctx_.comm.size,
                               forecast_,
-                              nroots(),
-                              nroots());
+                              roots.nroots(),
+                              roots.nroots());
         // Multi-rank: the diagonal is term-sliced like the matvec; the bond solve completes it. Its
         // block structure is rank-uniform already, so canonicalizing the guess needs no completion.
         if (rss_trace)

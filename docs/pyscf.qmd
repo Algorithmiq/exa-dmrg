@@ -641,10 +641,12 @@ others start cold.
 When the root above the $k$-th lies within $10^{-4}$ Ha of it, the engine prints
 `near-degenerate at the cut` on stderr. The averaged state then depends on which member of the
 pair the solve keeps, so the averaged RDMs, and with them the orbitals of a state-averaged
-CASSCF, are not unique. Choose $k$ so that a gap follows the last root. The warning is a hint and
-not a test: it sees the next root only as far as the Davidson subspace holds it, and the partner
-of a degenerate pair of another spatial symmetry may never enter it. Check the cut with a CASCI of
-one root more.
+CASSCF, are not unique. Choose $k$ so that a gap follows the last root. The warning of a half is a
+hint: it sees the next root only as far as the Davidson subspace holds it, and the partner of a
+degenerate pair of another spatial symmetry may never enter it. At the end of each run one solve
+for $k + 1$ roots at the bond of the final state checks the cut in that bond's basis and warns
+below $10^{-4}$ Ha; a partner the truncation discarded escapes it too. Check a doubtful cut with
+a CASCI of one root more.
 :::
 
 `examples/python/excited_states.py` runs the state-averaged CASSCF of N₂ with two and three roots

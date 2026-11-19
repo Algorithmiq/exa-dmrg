@@ -48,6 +48,7 @@ public:
     void shape_of(int b, const StateBlock& psi, BondShape& s) override;
     void build(int b, int grow_dir, BondShape& s) override;
     std::vector<double> solve(int b, StateBlock& psi) override;
+    std::vector<double> solve_roots(int b, StateBlock& roots) override;
     void release() override;
     BlockC decimate(int b, bool sys, const StateBlock& psi, const BondShape& s, int M, double* dw, double lam) override;
     StateBlock predict(int b, bool fwd, const StateBlock& psi, const BlockC& cs, const BlockC& ce) override;
@@ -74,9 +75,6 @@ public:
 
 private:
     struct Impl;
-    // The lowest eigenpairs of the built bond, one per root of psi (fit to the run's weights): psi in
-    // = the guesses, out = the roots; their energies with the core energy.
-    std::vector<double> solve_roots(int b, StateBlock& psi);
     RenormBlock& ensure_l(int i);
     RenormBlock& ensure_r(int i);
     // The shape of bond b with its blocks Lb and Rb, without the dot-extended bases.

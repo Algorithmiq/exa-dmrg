@@ -14,6 +14,7 @@
 #include "compop/backend/memory.hpp"
 #include "compop/comm/mpi.hpp"
 #include "compop/matvec/executor.hpp" // gpu_comp_take_key_flops
+#include "compop/memory/report.hpp"
 #include "compop/memory/run_memory.hpp"
 #include "compop/util/bsprof.hpp"
 #include "compop/util/config.hpp"
@@ -380,6 +381,58 @@ void BondStep::bond(const Mirror& m, int b) {
     ops_.end_bond();
 }
 
+void BondStep::root_gap_check(const Mirror& m) {
+    if (frozen_ || !store_ || ops_.nroots() < 2)
+        return;
+    const int b = m.last();
+    const bool fwd = m.fwd();
+    // The final state is the copy the half handed on to the opposite one.
+    if (use_ooc_)
+        store_->load_warm(!fwd, b);
+    StateBlock probe = store_->warm(!fwd)[static_cast<std::size_t>(b)];
+    if (use_ooc_)
+        store_->warm(!fwd)[static_cast<std::size_t>(b)] = StateBlock();
+    if (probe.empty())
+        return;
+    RssPhase _p("root-gap");
+    mem_report_flush(); // the last bond's record; the check is no bond of the sweeps
+    ctx_.mem.end_bond();
+    ops_.begin_bond();
+    ctx_.mem.phase(MemPhase::Hydrate);
+    if (store_->ab_off())
+        store_->hydrate_ab_bond(b >= 1 ? &store_->ensure_l(b - 1) : nullptr,
+                                b - 1,
+                                false,
+                                b <= cfg_.K - 3 ? &store_->ensure_r(b + 2) : nullptr,
+                                b + 2,
+                                false);
+    BondShape shape;
+    ops_.build(b, 0, shape);
+    const int k = probe.nroots();
+    probe.roots.emplace_back(); // the root above starts from the lowest diagonal
+    probe.weights.push_back(0.0);
+    const std::vector<double> e = ops_.solve_roots(b, probe);
+    ops_.release();
+    ops_.end_bond();
+    if (m.has_other(b))
+        ops_.free_block(!fwd, m.other(b));
+    ops_.free_block(fwd, m.source(b));
+    const double gap = e[static_cast<std::size_t>(k)] - e[static_cast<std::size_t>(k) - 1];
+    if (res_)
+        res_->root_gap = gap;
+    if (!ctx_.comm.root())
+        return;
+    if (gap < kRootGapWarn)
+        std::fprintf(stderr,
+                     "[compop] warning: the root above the %d solved ones lies %.2e Ha above the highest at the "
+                     "final bond %d: the state average depends on which of the two the run keeps\n",
+                     k,
+                     gap,
+                     b);
+    else if (ctx_.prof.on())
+        std::fprintf(stderr, "  root gap at the final bond %d: %.6e Ha above root %d\n", b, gap, k - 1);
+}
+
 void run_sweeps(const RunContext& ctx,
                 BondStep& step,
                 SymmetryOps& ops,
@@ -390,6 +443,7 @@ void run_sweeps(const RunContext& ctx,
                 int dir0,
                 bool frozen,
                 bool measure) {
+    int last = -1; // the direction of the last half: 1 forward, 0 backward
     for (int sweep = 0; sweep < n_sweeps; ++sweep) {
         // Per-sweep Davidson threshold: the leading dav_warm_sweeps sweeps run at the looser
         // dav_rtol_warm (opt-in; 0 = off), the rest at dav_rtol.
@@ -409,9 +463,12 @@ void run_sweeps(const RunContext& ctx,
         const double lam = noise.at(sweep, frozen);
         ops.begin_sweep(dav_rtol, lam, sweep); // the guess jitter uses the same amplitude
         step.half(Mirror(fwd, K), sweep, measuring, lam);
+        last = fwd ? 1 : 0;
         if (run.end_sweep(sweep, fwd, lam, step.sweep_dw()))
             break;
     }
+    if (last >= 0 && !frozen)
+        step.root_gap_check(Mirror(last == 1, K));
 }
 
 } // namespace compop

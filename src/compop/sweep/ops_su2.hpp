@@ -62,6 +62,7 @@ public:
     void shape_of(int b, const StateBlock& psi, BondShape& s) override;
     void build(int b, int grow_dir, BondShape& s) override;
     std::vector<double> solve(int b, StateBlock& psi) override;
+    std::vector<double> solve_roots(int b, StateBlock& roots) override;
     void release() override {}
     BlockC decimate(int b, bool sys, const StateBlock& psi, const BondShape& s, int M, double* dw, double lam) override;
     void grow(int b, bool sys, const BlockC& C) override;
@@ -114,9 +115,6 @@ public:
     bool warmup(const StartState& start, const WarmupStep& step);
 
 private:
-    // The lowest eigenpairs of the built bond, one per root of psi (fit to the run's weights): psi in
-    // = the guesses, out = the roots; their energies with the core energy.
-    std::vector<double> solve_roots(int b, StateBlock& psi);
     // The single-site blocks at both chain ends.
     void init_ends();
     // Warm-up step k: R[k] grown from R[k+1], through `given` (a trial chain's isometry) or else

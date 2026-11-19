@@ -110,7 +110,7 @@ the order they produce.
 | `reorder_probe_bond` | int (0) | the `"fiedler-mi"` probe's bond dimension; 0 = `max(16, max_bond // 8)` of the solve that runs it, never above that `max_bond` |
 | `reorder_probe_sweeps` | int (8) | the probe's sweep budget |
 | `reorder_probe_e_conv` | float (1e-5) | the probe's `e_conv`. Its warm-up and noise schedule are those of the `compute()` (or `resolve_order()`) that runs it |
-| `nroots` | int (1) | the roots of the target sector to solve for, in energy order, at most 10: state-averaged two-site DMRG over one isometry chain. One root is the ground-state run, bit-identical to a session without the option. More are solved together at every bond by a block Davidson (one Davidson `rtol` for all roots; a root below it stays in the subspace but adds no direction; the subspace holds at least 3·`nroots` vectors, `dav_maxdim` raised to it), and one matvec apply takes several roots at once (as many as fit next to the subspace, else fewer; the device Davidson falls back to the host one as for one root). A cold start seeds root i from the i-th lowest diagonal entry; warm starts are kept at the half-start bonds only. `compute()` returns the state-averaged energy and stops on the largest change of a root energy (`e_conv`). A warning on stderr names a half whose Ritz value above the highest root came within 1e-4 Ha of it (near-degenerate at the cut, see [Several roots](#several-roots)). `restart(nroots=)` changes the count. U(1) roots carry no spin filter: a target of 2Sz = 0 holds every S, and `measure_s2(root=)` tells them apart |
+| `nroots` | int (1) | the roots of the target sector to solve for, in energy order, at most 10: state-averaged two-site DMRG over one isometry chain. One root is the ground-state run, bit-identical to a session without the option. More are solved together at every bond by a block Davidson (one Davidson `rtol` for all roots; a root below it stays in the subspace but adds no direction; the subspace holds at least 3·`nroots` vectors, `dav_maxdim` raised to it), and one matvec apply takes several roots at once (as many as fit next to the subspace, else fewer; the device Davidson falls back to the host one as for one root). A cold start seeds root i from the i-th lowest diagonal entry; warm starts are kept at the half-start bonds only. `compute()` returns the state-averaged energy and stops on the largest change of a root energy (`e_conv`). A warning on stderr names a half whose Ritz value above the highest root came within 1e-4 Ha of it, and at the run's end one solve for one root more at the bond the final state sits on warns when that root lies within 1e-4 Ha of the highest (near-degenerate at the cut, see [Several roots](#several-roots)). `restart(nroots=)` changes the count. U(1) roots carry no spin filter: a target of 2Sz = 0 holds every S, and `measure_s2(root=)` tells them apart |
 | `weights` | list[float] (equal) | the roots' weights in the state-averaged density matrix, one per root, finite and not negative; the engine normalizes them to sum 1 |
 
 ### Methods
@@ -273,6 +273,13 @@ e2, dw2 = drv.restart(h1e_new, g2e_new, ecore, n_elec, two_sz, max_bond=1000, n_
   silent. A run of N2/6-31G CAS(8,8) whose three roots end inside a degenerate Π pair prints it
   on two ranks and not on one. Compare the root energies with a run of one root more when the cut
   matters.
+- The check at the run's end: after the last sweep the bond the final state sits on is solved
+  once for k + 1 roots, and a root k + 1 within 1e-4 Ha of root k prints `[compop] warning: the
+  root above the k solved ones lies … Ha above the highest at the final bond …`; with
+  `profiling ≥ 1` the gap is printed either way. The sweeps are unchanged. The solve sees the
+  states of that bond's basis, which the decimation kept for the k roots, so a partner the
+  truncation discarded escapes it (the CAS(8,8) pair above is found with every state kept,
+  `max_bond = 4096`, and not at 1024).
 - Memory: the matvec executor takes up to `kcap` columns per apply and the Davidson keeps at
   least 3k vectors, see [chapter 15](theory/15-excited-states.qmd#sec-memory-k).
 

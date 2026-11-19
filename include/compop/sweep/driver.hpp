@@ -154,6 +154,9 @@ struct RunResult {
     int states_kept = 0;                    // the largest number of states a decimation kept
     // Where the final two-site state sits: bond K-2 after a forward half, bond 0 after a backward one.
     int retained_bond = 0;
+    // Several roots: how far the root above the solved ones lies above the highest at that bond
+    // (Ha, from a solve for one root more; NaN for one root).
+    double root_gap = std::numeric_limits<double>::quiet_NaN();
     bool retained_fwd = false;
 };
 

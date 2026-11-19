@@ -47,6 +47,9 @@ public:
     // The lowest eigenpairs of the built bond, one per root: psi in = the guesses, out = the roots
     // with the run's weights; the energies include the core energy.
     virtual std::vector<double> solve(int b, StateBlock& psi) = 0;
+    // The lowest eigenpairs of the built bond, one per root of `roots` whatever the run's root
+    // count: the guesses in, the eigenvectors out; the energies include the core energy.
+    virtual std::vector<double> solve_roots(int b, StateBlock& roots) = 0;
     // The last solve's Ritz value above its roots, with the core energy (several roots; NaN: none).
     double theta_next() const { return theta_next_; }
     // Releases what the build holds once the solve's results are taken.

@@ -17,8 +17,9 @@
 
 namespace compop {
 
-// The distance (Ha) below which the Ritz value above the solved roots counts as near-degenerate
-// with the highest of them, a warning per half.
+// The distance (Ha) below which the root above the solved ones counts as near-degenerate with the
+// highest of them: a warning per half from the Ritz value above the roots, and one at the run's end
+// from a solve for one root more.
 inline constexpr double kRootGapWarn = 1e-4;
 
 // What a bond step reads of the run besides its context.
@@ -82,6 +83,10 @@ public:
     void half(const Mirror& m, int sweep, bool measuring, double lam);
     // The largest discarded weight of the last half.
     double sweep_dw() const { return sweep_dw_; }
+    // Several roots, after the last half m: one solve for one root more at the bond its final state
+    // sits on, and a warning when the root above the solved ones lies within kRootGapWarn of the
+    // highest. The sweeps' state is left as it was.
+    void root_gap_check(const Mirror& m);
 
 private:
     void bond(const Mirror& m, int b);

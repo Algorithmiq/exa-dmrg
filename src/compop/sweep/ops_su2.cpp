@@ -688,12 +688,12 @@ std::vector<double> Su2Ops::solve_roots(int /*b*/, StateBlock& roots) {
     SU2Matvec mv(h, dist_);
     const DotBlockVec diag = mv.diagonal();
     if (ctx_.mem.bond_forecast() == &forecast_)
-        forecast_davidson(std::max(ctx_.cfg.dav_maxdim, dav_min_subspace(nroots())),
+        forecast_davidson(std::max(ctx_.cfg.dav_maxdim, dav_min_subspace(k)),
                           static_cast<int>(diag.stored()),
                           dist_.size(),
                           forecast_,
-                          nroots(),
-                          nroots());
+                          k,
+                          k);
     const DotBlockVec canonical = canonical_psi_su2(h);
     for (int i = 0; i < k; ++i) {
         const DotBlockVec& t = transported[static_cast<std::size_t>(i)];

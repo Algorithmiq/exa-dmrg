@@ -131,6 +131,12 @@ Four rules complete the iteration:
   nothing, and the corrections of the $k$ roots do not bring in a partner the Hamiltonian does
   not couple to them, such as the second member of a degenerate pair of another spatial
   symmetry. The warning is therefore a hint and not a test of the cut.
+- The cut at the run's end: once the sweeps are done, the bond the final state sits on is built
+  again and solved for $k + 1$ roots, the $k$ roots as guesses and the extra one from the cold
+  start. A root $k + 1$ within $10^{-4}$ Ha of root $k$ is a warning. The solve sees the states
+  of that bond's basis, which the decimation chose for the $k$ roots: a partner the truncation
+  discarded is not among them, so the check finds no false cut but can miss one when the bond
+  dimension truncates.
 
 One root runs the single-vector Davidson of chapter 7 unchanged. Under MPI the subspace is
 distributed by rows as in chapter 11, every small matrix is completed by an all-reduce whose
