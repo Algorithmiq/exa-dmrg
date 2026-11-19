@@ -48,6 +48,8 @@ const ConfigField kFields[] = {
     {"gpu_managed", ConfigType::Tristate, offsetof(Config, gpu_managed)},
     {"formpq_resident", ConfigType::Tristate, offsetof(Config, formpq_resident)},
     {"owner_s_weight", ConfigType::Double, offsetof(Config, owner_s_weight)},
+    {"s_split", ConfigType::Int, offsetof(Config, s_split)},
+    {"s_split_parts", ConfigType::Int, offsetof(Config, s_split_parts)},
     {"s_inflight", ConfigType::Int, offsetof(Config, s_inflight)},
     {"comps_slab_doubles", ConfigType::Long, offsetof(Config, comps_slab_doubles)},
     {"wastack_chunk_doubles", ConfigType::Long, offsetof(Config, wastack_chunk_doubles)},

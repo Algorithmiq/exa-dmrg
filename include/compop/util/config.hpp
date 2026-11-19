@@ -106,6 +106,13 @@ struct Config {
     // COMPOP_OWNER_S_WEIGHT: matvec cost of one S key in opposite-spin pair terms, which the
     // balanced map offsets against the pairs of the blocks up to the middle (0 = S keys not counted).
     double owner_s_weight = 1.5;
+    // COMPOP_S_SPLIT: split the matvec comp-S keys of a bond into parts by row sectors and place the
+    // parts by cost: 0 = never, 1 = when the ranks outnumber the S keys of the bond, 2 = at every rank
+    // count above one.
+    int s_split = 1;
+    // COMPOP_S_SPLIT_PARTS: with the split on, cut every comp-S key into at least this many parts
+    // where its rows and the ranks allow (0 = by cost alone).
+    int s_split_parts = 0;
     // COMPOP_S_INFLIGHT: slab completions the comp-S pipeline keeps in flight while forming the
     // next slab (2 = ping-pong). Deeper amortises rank-to-rank jitter in the forming at the cost of
     // one slab buffer per extra step. Bounded by gpu_region_max_inflight().

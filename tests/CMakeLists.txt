@@ -262,6 +262,10 @@ add_test(NAME compop_rdm_gpu COMMAND test_compop_rdm_gpu
 # Energy-convergence criterion (e_conv): early stop at the reference energy with the measurement
 # pass finished, an unreachable criterion exhausts n_sweeps (warning path), and the session
 # retains the early-stopped state correctly.
+# The S-split placement: parts tile every key, keep its cost, fill the least loaded ranks first.
+add_executable(test_compop_s_split test_compop_s_split.cpp)
+target_link_libraries(test_compop_s_split PRIVATE compop)
+add_test(NAME compop_s_split COMMAND test_compop_s_split)
 add_executable(test_compop_conv test_compop_conv.cpp)
 target_link_libraries(test_compop_conv PRIVATE compop)
 add_test(NAME compop_conv COMMAND test_compop_conv

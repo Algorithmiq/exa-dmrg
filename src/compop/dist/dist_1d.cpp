@@ -107,7 +107,8 @@ int Dist1D::s_slab_group(int i, int s) const {
 }
 
 int Dist1D::s_slab_begin(double* d_slab, std::size_t n, int group) const {
-    return s_slab_directed() ? gpu_reduce_region_begin(d_slab, n, group) : gpu_allreduce_region_begin(d_slab, n);
+    return s_slab_directed() && group != kAllRanks ? gpu_reduce_region_begin(d_slab, n, group)
+                                                   : gpu_allreduce_region_begin(d_slab, n);
 }
 
 void Dist1D::s_slab_end(int ticket) const {
@@ -115,12 +116,22 @@ void Dist1D::s_slab_end(int ticket) const {
 }
 
 void Dist1D::s_slab_hand_on(double* d_slab, std::size_t n, int group) const {
-    if (s_slab_directed() && d_slab && group == compop_node_leader(rank()))
+    if (s_slab_directed() && d_slab && group != kAllRanks && group == compop_node_leader(rank()))
         gpu_bcast_region_node(d_slab, n);
 }
 
 bool Dist1D::s_slab_landed(int group) const {
-    return !s_slab_directed() || group == compop_node_leader(rank());
+    return !s_slab_directed() || group == kAllRanks || group == compop_node_leader(rank());
+}
+
+int Dist1D::s_parts_group(const std::vector<SPart>& parts) const {
+    if (!s_slab_directed() || parts.empty())
+        return 0;
+    const int host = compop_node_leader(parts.front().rank);
+    for (const SPart& p : parts)
+        if (compop_node_leader(p.rank) != host)
+            return kAllRanks;
+    return host;
 }
 
 int Dist1D::pq_slab_begin(double* d_slab, std::size_t n) const {

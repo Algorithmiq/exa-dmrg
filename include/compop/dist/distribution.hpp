@@ -5,7 +5,9 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
+#include <map>
 #include <utility>
 #include <vector>
 
@@ -21,6 +23,43 @@ inline std::size_t row_slice_len(int n, int np) {
     return np <= 1 ? static_cast<std::size_t>(n)
                    : (static_cast<std::size_t>(n) + np - 1) / static_cast<std::size_t>(np);
 }
+
+// One part of a matvec comp-S key: the rank that downloads and applies it and the row sectors
+// [lo, hi) of the key's operator on its block basis, over all of the key's factors.
+struct SPart {
+    int rank = 0;
+    int lo = 0, hi = 0;
+};
+
+// The structural input of a bond's S split: per comp-S key (i, s) the GEMM flops of its coupling
+// terms by row sector of its operator, and per rank the GEMM flops of its other matvec terms.
+struct SCost {
+    std::map<std::array<int, 2>, std::vector<double>> rows;
+    std::vector<double> load;
+};
+
+// The comp-S parts of one bond, the same on every rank. Every key of the bond is in the map, a key
+// that is not cut as one part.
+class SSplit {
+public:
+    bool empty() const { return parts_.empty(); }
+    // The parts of key (i, s), ascending in rows; nullptr for a key outside the map.
+    const std::vector<SPart>* parts(int i, int s) const;
+    // The row ranges of key (i, s) that `rank` applies, ascending and merged; empty if none.
+    std::vector<std::pair<int, int>> rows(int i, int s, int rank) const;
+    bool holds(int i, int s, int rank) const { return !rows(i, s, rank).empty(); }
+    void set(int i, int s, std::vector<SPart> parts) { parts_[{i, s}] = std::move(parts); }
+    const std::map<std::array<int, 2>, std::vector<SPart>>& all() const { return parts_; }
+
+private:
+    std::map<std::array<int, 2>, std::vector<SPart>> parts_;
+};
+
+// The parts of a bond's comp-S keys at np ranks: every key cut at row-sector boundaries into parts
+// of about a quarter of the even share of the S work (with min_parts > 0 at least that many where
+// its nonzero rows and np allow), the parts placed largest first on the rank with the least load
+// (its other terms plus the parts placed so far), ties to the lower key, row and rank.
+SSplit place_s_parts(const SCost& cost, int np, int min_parts);
 
 class Distribution {
 public:
@@ -110,13 +149,25 @@ public:
     // Complete rank-partial block-sparse operators on the host (rank-ordered union merge).
     virtual void sum_ops_host(const std::vector<BlockSparseOp*>& ops) const = 0;
 
+    // ---- The S split
+    // Whether the comp-S keys of a bond with n_keys keys are split over the ranks (COMPOP_S_SPLIT).
+    // Rank-uniform: it depends on the rank count, n_keys and the broadcast configuration only.
+    bool s_split_on(int n_keys) const;
+    // The parts of a bond's comp-S keys from their structural cost at this rank count.
+    SSplit s_split(const SCost& cost) const;
+    // A slab group for keys whose consumers span hosts: completed by an all-reduce, landed everywhere.
+    static constexpr int kAllRanks = -1;
+    // The slab group of a key cut into parts: the host leader of their ranks when they share one,
+    // kAllRanks otherwise.
+    virtual int s_parts_group(const std::vector<SPart>& parts) const = 0;
+
     // ---- comp-S of the matvec
     // How the formed S partials of a bond are completed: not at all (one rank), in a device region
     // by the slab pipeline, or by the host merge. device_formed: the S is formed on the device.
     enum class SCompletion { None, DeviceRegion, HostMerge };
     virtual SCompletion s_completion(bool device_formed) const = 0;
     // The slab pipeline of the device-region completion. Keys of one group share their slabs; a
-    // directed completion delivers a slab to its group's consumer only.
+    // directed completion delivers a slab to its group's consumer only, a kAllRanks slab to all.
     virtual bool s_slab_directed() const = 0;
     virtual int s_slab_group(int i, int s) const = 0;
     // This rank reads the values of S key (i, s).
@@ -169,6 +220,7 @@ public:
     void s_slab_end(int ticket) const override;
     void s_slab_hand_on(double* d_slab, std::size_t n, int group) const override;
     bool s_slab_landed(int group) const override;
+    int s_parts_group(const std::vector<SPart>& parts) const override;
     int pq_slab_begin(double* d_slab, std::size_t n) const override;
     void pq_slab_end(int ticket) const override;
 
