@@ -1,13 +1,14 @@
 // compop_gemm_replay: replays the matvec GEMMs of a COMPOP_GEMM_DUMP file on one GPU exactly as the
 // device executor issues them, reports their shapes and achieved rates, and times variants of the
 // issue on the same shapes: other lane counts, grouped GEMMs, stacked sector blocks, the other
-// contraction order and cuTENSOR block-sparse contractions.
+// contraction order, cuTENSOR block-sparse contractions, cuBLASLt with an algorithm search per
+// shape, strided batched GEMMs, and the batching of transposed twin runs.
 //
 //   compop_gemm_replay <file.gdump> [--reps N] [--device D] [--only v1,v2,...] [--csv prefix]
-//                      [--peak-tf 67] [--bw-tbs 4.0] [--op-cap-gb 40] [--term-units 128]
+//                      [--peak-tf 67] [--bw-tbs 4.0] [--op-cap-gb 40] [--term-units 128] [--lt-top 16]
 //
-// Variants (--only): base, sync, micro, bound, lanes, single, grouped, resched, prune, stack, order, cutensor, term.
-// The default runs all of them.
+// Variants (--only): base, sync, micro, bound, lanes, single, grouped, resched, prune, stack, order, cutensor, term,
+// lt, strided, keys, twins. The default runs all of them but lt, strided, keys and twins.
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -37,11 +38,15 @@ enum : int { kPsi = 0, kU, kV, kOp, kWin, kScr, kNBuf };
 
 struct Args {
     std::string file;
-    int reps = 5, device = 0, term_units = 128;
+    int reps = 5, device = 0, term_units = 128, lt_top = 16;
+    bool check_overlap = false;
     std::set<std::string> only;
     std::string csv;
     double peak_tf = 67.0, bw_tbs = 4.0, op_cap_gb = 40.0;
-    bool want(const char* v) const { return only.empty() || only.count(v); }
+    bool want(const char* v) const {
+        static const std::set<std::string> opt_in{"lt", "strided", "keys", "twins"};
+        return only.empty() ? !opt_in.count(v) : only.count(v) > 0;
+    }
 };
 
 // One GEMM for the replay's own scheduling, row-major as replay::Run.
@@ -986,6 +991,224 @@ rp::Program shape_bound_program(const Bond& b, int lanes) {
     return {schedule(std::move(all), lanes, {kU, 0}, 0)};
 }
 
+// Per step and run of base_program: whether the stored operand is the left factor.
+std::vector<std::vector<char>> base_sides(const Bond& b) {
+    const GemmDump& d = b.d;
+    std::vector<std::vector<char>> out;
+    for (std::size_t c = 0; c < d.chunks.size(); ++c)
+        for (int stage = 0; stage < 2; ++stage) {
+            std::vector<char> v;
+            const int rlo = stage ? d.chunks[c].g2_lo : d.chunks[c].g1_lo;
+            const int rhi = stage ? d.chunks[c].g2_hi : d.chunks[c].g1_hi;
+            for (int r = rlo; r < rhi; ++r)
+                v.push_back((stage ? d.g2side : d.g1side)[static_cast<std::size_t>(r)] != 0);
+            out.push_back(std::move(v));
+        }
+    return out;
+}
+
+// The same program with every run's C blocks laid out one after the other in the scratch buffer
+// (each step from offset 0): the layout a compiler that places U/V slots in run order would give.
+// Timing only: stage 2 then reads U slots that stage 1 did not write. need = the doubles it uses.
+rp::Program relaid_program(const rp::Program& p, long& need) {
+    rp::Program q = p;
+    for (rp::Step& s : q) {
+        long off = 0;
+        for (const rp::Run& r : s.runs)
+            for (int e = r.lo; e < r.hi; ++e) {
+                s.c[static_cast<std::size_t>(e)] = {kScr, off};
+                off += static_cast<long>(r.m) * r.n;
+            }
+        need = std::max(need, off);
+    }
+    return q;
+}
+
+// Twins: within one colour segment of a step, runs that agree in operand side, shape and sign and
+// differ in the stored operand's transpose (a term and its transposed partner issue such pairs).
+struct TwinGroup {
+    std::vector<int> t0, t1; // runs with the stored operand untransposed / transposed
+};
+std::vector<std::vector<TwinGroup>> twin_groups(const rp::Program& p, const std::vector<std::vector<char>>& side) {
+    std::vector<std::vector<TwinGroup>> out(p.size());
+    for (std::size_t s = 0; s < p.size(); ++s) {
+        std::map<std::tuple<int, int, int, int, int, double>, TwinGroup> g;
+        int seg = 0;
+        for (std::size_t r = 0; r < p[s].runs.size(); ++r) {
+            const rp::Run& x = p[s].runs[r];
+            if (x.join)
+                ++seg;
+            const bool left = side[s][r] != 0;
+            TwinGroup& t = g[{seg, left ? 1 : 0, x.m, x.n, x.k, x.alpha}];
+            ((left ? x.ta : x.tb) ? t.t1 : t.t0).push_back(static_cast<int>(r));
+        }
+        for (auto& [k, t] : g)
+            if (!t.t0.empty() && !t.t1.empty())
+                out[s].push_back(std::move(t));
+    }
+    return out;
+}
+
+long entries_of(const rp::Run& r) {
+    return r.hi - r.lo;
+}
+int largest(const rp::Step& s, const std::vector<int>& runs) {
+    int best = runs.front();
+    for (int r : runs)
+        if (entries_of(s.runs[static_cast<std::size_t>(r)]) > entries_of(s.runs[static_cast<std::size_t>(best)]))
+            best = r;
+    return best;
+}
+
+// Rebuilds a step from runs in the given order; each run keeps its entries. Lanes round-robin over
+// the issued calls (a partner shares its lead's lane), joins where a colour segment starts.
+rp::Step rebuild(const rp::Step& s, const std::vector<std::pair<int, int>>& order, int lanes) {
+    rp::Step o;
+    o.zero = s.zero;
+    o.zero_len = s.zero_len;
+    int calls = 0;
+    for (std::size_t i = 0; i < order.size(); ++i) {
+        const auto [r, pair] = order[i];
+        rp::Run x = s.runs[static_cast<std::size_t>(r)];
+        const bool partner = pair == -2;
+        const int n = x.hi - x.lo;
+        const int lo = static_cast<int>(o.a.size());
+        for (int e = x.lo; e < x.hi; ++e) {
+            o.a.push_back(s.a[static_cast<std::size_t>(e)]);
+            o.b.push_back(s.b[static_cast<std::size_t>(e)]);
+            o.c.push_back(s.c[static_cast<std::size_t>(e)]);
+        }
+        x.lo = lo;
+        x.hi = lo + n;
+        if (partner)
+            x.lane = o.runs.back().lane;
+        else
+            x.lane = calls++ % std::max(1, lanes);
+        x.pair = pair >= 0 ? static_cast<int>(o.runs.size()) + 1 : pair;
+        o.runs.push_back(x);
+    }
+    return o;
+}
+
+// Each twin group's largest untransposed and largest transposed run as one grouped GEMM of two
+// groups (Issue::Twins), the other runs as they were.
+rp::Program twin_pair_program(const rp::Program& p,
+                              const std::vector<std::vector<TwinGroup>>& tg,
+                              int lanes,
+                              long& pairs) {
+    rp::Program q;
+    for (std::size_t s = 0; s < p.size(); ++s) {
+        std::map<int, int> partner_of; // lead → partner
+        std::set<int> partners;
+        for (const TwinGroup& t : tg[s]) {
+            int a = largest(p[s], t.t0), b = largest(p[s], t.t1);
+            if (b < a)
+                std::swap(a, b);
+            partner_of[a] = b;
+            partners.insert(b);
+            ++pairs;
+        }
+        std::vector<std::pair<int, int>> order;
+        for (int r = 0; r < static_cast<int>(p[s].runs.size()); ++r) {
+            if (partners.count(r))
+                continue;
+            const auto it = partner_of.find(r);
+            order.push_back({r, it == partner_of.end() ? -1 : 0});
+            if (it != partner_of.end())
+                order.push_back({it->second, -2});
+        }
+        q.push_back(rebuild(p[s], order, lanes));
+    }
+    return q;
+}
+
+// Each twin group as one batched run: the orientation with more entries keeps its largest run; the
+// runs of the other orientation join it and read their stored operand from a copy in the target
+// orientation and leading dimension (one copy slot per distinct operand block, in the scratch
+// buffer). Other runs as they were. need = the scratch doubles; copy = the doubles copied.
+rp::Program twin_merge_program(const rp::Program& p,
+                               const std::vector<std::vector<char>>& side,
+                               const std::vector<std::vector<TwinGroup>>& tg,
+                               int lanes,
+                               long& need,
+                               double& copy,
+                               long& merged) {
+    rp::Program q;
+    long slot_off = 0;
+    std::map<std::tuple<int, long, int, int>, long> slot; // (buf, off, rows, ld) → copy offset
+    for (std::size_t s = 0; s < p.size(); ++s) {
+        rp::Step src = p[s];
+        std::map<int, std::vector<int>> joins; // target run → flipped runs
+        std::set<int> flipped;
+        for (const TwinGroup& t : tg[s]) {
+            long n0 = 0, n1 = 0;
+            for (int r : t.t0)
+                n0 += entries_of(src.runs[static_cast<std::size_t>(r)]);
+            for (int r : t.t1)
+                n1 += entries_of(src.runs[static_cast<std::size_t>(r)]);
+            const std::vector<int>& keep = n0 >= n1 ? t.t0 : t.t1;
+            const std::vector<int>& flip = n0 >= n1 ? t.t1 : t.t0;
+            const int tgt = largest(src, keep);
+            const rp::Run& tr = src.runs[static_cast<std::size_t>(tgt)];
+            const bool left = side[s][static_cast<std::size_t>(tgt)] != 0;
+            const int trans = left ? tr.ta : tr.tb;
+            const int ld = left ? tr.lda : tr.ldb;
+            // the stored operand's rows in the target orientation
+            const int rows = left ? (trans ? tr.k : tr.m) : (trans ? tr.n : tr.k);
+            for (int r : flip) {
+                const rp::Run& fr = src.runs[static_cast<std::size_t>(r)];
+                for (int e = fr.lo; e < fr.hi; ++e) {
+                    rp::Ref& o = left ? src.a[static_cast<std::size_t>(e)] : src.b[static_cast<std::size_t>(e)];
+                    const auto [it, fresh] = slot.try_emplace({o.buf, o.off, rows, ld}, slot_off);
+                    if (fresh) {
+                        slot_off += static_cast<long>(rows) * ld;
+                        copy += static_cast<double>(rows) * (left ? (trans ? tr.m : tr.k) : (trans ? tr.k : tr.n));
+                    }
+                    o = {kScr, it->second};
+                }
+                joins[tgt].push_back(r);
+                flipped.insert(r);
+                ++merged;
+            }
+        }
+        // the target runs absorb their flipped runs' entries; the first kept run of a colour segment
+        // joins the lanes
+        rp::Step o;
+        o.zero = src.zero;
+        o.zero_len = src.zero_len;
+        int calls = 0, seg = 0, emitted_seg = 0;
+        for (int r = 0; r < static_cast<int>(src.runs.size()); ++r) {
+            if (src.runs[static_cast<std::size_t>(r)].join)
+                ++seg;
+            if (flipped.count(r))
+                continue;
+            rp::Run x = src.runs[static_cast<std::size_t>(r)];
+            x.join = seg > emitted_seg;
+            emitted_seg = seg;
+            std::vector<int> members{r};
+            const auto it = joins.find(r);
+            if (it != joins.end())
+                members.insert(members.end(), it->second.begin(), it->second.end());
+            const int lo = static_cast<int>(o.a.size());
+            for (int m : members) {
+                const rp::Run& mr = src.runs[static_cast<std::size_t>(m)];
+                for (int e = mr.lo; e < mr.hi; ++e) {
+                    o.a.push_back(src.a[static_cast<std::size_t>(e)]);
+                    o.b.push_back(src.b[static_cast<std::size_t>(e)]);
+                    o.c.push_back(src.c[static_cast<std::size_t>(e)]);
+                }
+            }
+            x.lo = lo;
+            x.hi = static_cast<int>(o.a.size());
+            x.lane = calls++ % std::max(1, lanes);
+            o.runs.push_back(x);
+        }
+        q.push_back(std::move(o));
+    }
+    need = std::max(need, slot_off);
+    return q;
+}
+
 // ---- report ------------------------------------------------------------------------------------
 
 int bucket(int x) {
@@ -1148,6 +1371,10 @@ Args parse(int argc, char** argv) {
             a.device = std::atoi(val().c_str());
         else if (s == "--term-units")
             a.term_units = std::atoi(val().c_str());
+        else if (s == "--lt-top")
+            a.lt_top = std::atoi(val().c_str());
+        else if (s == "--check-overlap")
+            a.check_overlap = true;
         else if (s == "--csv")
             a.csv = val();
         else if (s == "--peak-tf")
@@ -1178,9 +1405,132 @@ Args parse(int argc, char** argv) {
     return a;
 }
 
+// The batching of the bond: per stage the calls, their entries and the share of the work in twin
+// runs (the same shape in both transposes of the stored operand), and how much the lanes overlap
+// (the runs' isolated seconds over the per-stage synchronized seconds).
+void keys_report(const rp::Program& base,
+                 const std::vector<std::vector<TwinGroup>>& tg,
+                 const std::vector<std::vector<double>>& tr,
+                 rp::Device& dev,
+                 const rp::Options& o) {
+    rp::Options q = o;
+    q.sync_steps = true;
+    const rp::Timing ts = dev.run(base, q);
+    std::printf("\n== keys (batching per stage; twins = the same shape in both transposes of the stored operand)\n");
+    std::printf("   %-5s %7s %9s %10s %9s %9s %7s %7s %7s %7s %9s %9s %8s\n",
+                "stage",
+                "steps",
+                "calls",
+                "entries",
+                "ent/call",
+                "t-wt bat",
+                "twinG",
+                "twinR%",
+                "twinE%",
+                "twinT%",
+                "iso ms",
+                "sync ms",
+                "overlap");
+    for (int stage = 1; stage <= 2; ++stage) {
+        long steps = 0, calls = 0, ent = 0, twin_groups = 0, twin_runs = 0, twin_ent = 0;
+        double iso = 0, sync = 0, twin_t = 0, wbatch = 0;
+        for (std::size_t s = static_cast<std::size_t>(stage - 1); s < base.size(); s += 2) {
+            ++steps;
+            std::set<int> in_twin;
+            for (const TwinGroup& t : tg[s]) {
+                ++twin_groups;
+                in_twin.insert(t.t0.begin(), t.t0.end());
+                in_twin.insert(t.t1.begin(), t.t1.end());
+            }
+            for (std::size_t r = 0; r < base[s].runs.size(); ++r) {
+                const long n = entries_of(base[s].runs[r]);
+                const double sec = s < tr.size() && r < tr[s].size() ? tr[s][r] : 0.0;
+                ++calls;
+                ent += n;
+                iso += sec;
+                wbatch += sec * n;
+                if (in_twin.count(static_cast<int>(r))) {
+                    ++twin_runs;
+                    twin_ent += n;
+                    twin_t += sec;
+                }
+            }
+            if (s < ts.step_s.size())
+                sync += ts.step_s[s];
+        }
+        std::printf("   %-5d %7ld %9ld %10ld %9.1f %9.1f %7ld %6.1f%% %6.1f%% %6.1f%% %9.3f %9.3f %8.2f\n",
+                    stage,
+                    steps,
+                    calls,
+                    ent,
+                    calls ? double(ent) / calls : 0.0,
+                    iso > 0 ? wbatch / iso : 0.0,
+                    twin_groups,
+                    calls ? 100.0 * twin_runs / calls : 0.0,
+                    ent ? 100.0 * twin_ent / ent : 0.0,
+                    iso > 0 ? 100.0 * twin_t / iso : 0.0,
+                    iso * 1e3,
+                    sync * 1e3,
+                    sync > 0 ? iso / sync : 0.0);
+    }
+}
+
+// Host check of the executor's contract: inside one colour segment of a stage, no two GEMMs write
+// overlapping C extents (the lanes run them concurrently). Prints the conflicts per stage.
+int overlap_report(const Bond& b) {
+    const rp::Program base = base_program(b);
+    long conflicts = 0, same_run = 0;
+    for (std::size_t s = 0; s < base.size(); ++s) {
+        int seg = 0;
+        std::map<int, std::vector<std::tuple<long, long, int>>> ext; // segment → (lo, hi, run)
+        for (std::size_t r = 0; r < base[s].runs.size(); ++r) {
+            const rp::Run& x = base[s].runs[r];
+            if (x.join)
+                ++seg;
+            for (int e = x.lo; e < x.hi; ++e) {
+                const rp::Ref& c = base[s].c[static_cast<std::size_t>(e)];
+                const long lo = c.off, hi = c.off + static_cast<long>(x.m - 1) * x.ldc + x.n;
+                ext[seg].push_back({lo, hi, static_cast<int>(r)});
+            }
+        }
+        for (auto& [g, v] : ext) {
+            std::sort(v.begin(), v.end());
+            long reach = -1;
+            int reach_run = -1;
+            for (const auto& [lo, hi, r] : v) {
+                if (lo < reach) {
+                    if (r == reach_run)
+                        ++same_run;
+                    else {
+                        if (conflicts < 5)
+                            std::printf("   overlap: step %zu (stage %zu) segment %d: runs %d and %d at offset %ld\n",
+                                        s,
+                                        s % 2 + 1,
+                                        g,
+                                        reach_run,
+                                        r,
+                                        lo);
+                        ++conflicts;
+                    }
+                }
+                if (hi > reach) {
+                    reach = hi;
+                    reach_run = r;
+                }
+            }
+        }
+    }
+    std::printf("== overlap check: %ld C overlaps between runs of one colour segment, %ld inside one run\n",
+                conflicts,
+                same_run);
+    return conflicts || same_run ? 2 : 0;
+}
+
 int run(int argc, char** argv) {
     Args a = parse(argc, argv);
     Bond b = load(a);
+    if (a.check_overlap)
+        return overlap_report(b);
     // the stacking, reordering and cuTENSOR variants model chains in the first order only
     if (b.other_order) {
         if (a.only.empty())
@@ -1271,20 +1621,60 @@ int run(int argc, char** argv) {
         p_or2 = order_program(b, 1, lanes, or2, &dg);
         b.buf_len[kU] = std::max(b.buf_len[kU], d.head.total_U + std::max({or0.u_extra, or1.u_extra, or2.u_extra}));
     }
+    // cuBLASLt, strided and twin programs: the scratch they read or write is sized before the device
+    const std::vector<std::vector<char>> sides = base_sides(b);
+    long scr_need = 0, twin_pairs = 0, twin_merged = 0;
+    double twin_copy = 0;
+    rp::Program p_relaid, p_tpair, p_tmerge;
+    std::vector<std::vector<TwinGroup>> tg;
+    if (a.want("strided"))
+        p_relaid = relaid_program(base, scr_need);
+    if (a.want("keys") || a.want("twins"))
+        tg = twin_groups(base, sides);
+    if (a.want("twins")) {
+        p_tpair = twin_pair_program(base, tg, lanes, twin_pairs);
+        p_tmerge = twin_merge_program(base, sides, tg, lanes, scr_need, twin_copy, twin_merged);
+    }
+    b.buf_len[kScr] = std::max(b.buf_len[kScr], scr_need);
     rp::Device dev(b.buf_len, a.device, 16);
     std::printf("   device: %s · dense 8192^3 DGEMM %.1f TF\n", dev.describe().c_str(), dev.dense_tf(8192));
 
     rp::Options o;
     o.reps = a.reps;
     std::vector<Row> rows;
-    const auto timed = [&](const char* name, const rp::Program& p, rp::Issue is, const std::string& note) {
-        rp::Options q = o;
-        q.issue = is;
-        const rp::Timing t = dev.run(p, q);
-        rows.push_back({name, t.best_s, flops(p), note});
-        return t;
+    const auto timed =
+        [&](const char* name, const rp::Program& p, rp::Issue is, const std::string& note, int lt_tuned = 1) {
+            rp::Options q = o;
+            q.issue = is;
+            q.lt_tuned = lt_tuned;
+            const rp::Timing t = dev.run(p, q);
+            rows.push_back({name, t.best_s, flops(p), note});
+            return t;
+        };
+    // the first chunk's stage-2 output of a variant against the executor's (relative max difference)
+    const auto check = [&](rp::Issue is, int lt_tuned = 1) {
+        if (base.size() < 2)
+            return std::string();
+        dev.exec_step(base, 0);
+        dev.exec_step(base, 1);
+        const std::vector<double> v0 = dev.read({kV, 0}, d.chunks[0].v_used);
+        dev.exec_step(base, 0, is, lt_tuned);
+        dev.exec_step(base, 1, is, lt_tuned);
+        const std::vector<double> v1 = dev.read({kV, 0}, d.chunks[0].v_used);
+        std::size_t diff = 0;
+        for (std::size_t i = 0; i < v0.size() && i < v1.size(); ++i)
+            diff += v0[i] != v1[i];
+        char c[96];
+        std::snprintf(c,
+                      sizeof c,
+                      "chunk-0 V vs batched: rel %.1e, %zu of %zu bits differ",
+                      max_rel(v0, v1),
+                      diff,
+                      v0.size());
+        return std::string(c);
     };
-    const rp::Timing tb = timed("base: batched, 4 lanes (the executor)", base, rp::Issue::Batched, "");
+    std::vector<std::vector<double>> tr_base; // per-run isolated seconds of the base (base / keys)
+    rp::Timing tb = timed("base: batched, 4 lanes (the executor)", base, rp::Issue::Batched, "");
     if (a.want("sync")) {
         rp::Options q = o;
         q.sync_steps = true;
@@ -1296,10 +1686,12 @@ int run(int argc, char** argv) {
                         meas_g / meas_cols,
                         meas_g / meas_cols / t.gemm_s);
     }
-    if (a.want("base")) {
-        const std::vector<std::vector<double>> tr = dev.per_run(base, std::max(2, a.reps / 2));
-        shape_report(base, tr, a);
-    }
+    if (a.want("base") || a.want("keys"))
+        tr_base = dev.per_run(base, std::max(2, a.reps / 2));
+    if (a.want("base"))
+        shape_report(base, tr_base, a);
+    if (a.want("keys"))
+        keys_report(base, tg, tr_base, dev, o);
     if (a.want("resched"))
         timed("rescheduled by the replay (check)", resched_program(b, lanes), rp::Issue::Batched, "");
     if (a.want("prune") && dg.g1 + dg.g2 > 0) {
@@ -1400,6 +1792,88 @@ int run(int argc, char** argv) {
             timed(nm, *pp, rp::Issue::Batched, note);
         }
     }
+    if (a.want("lt")) {
+        const rp::LtTuning lt = dev.tune_lt(base, a.lt_top, std::max(2, a.reps / 2));
+        char note[320];
+        std::snprintf(note,
+                      sizeof note,
+                      "%d keys, %d unsupported, %d candidates timed, fastest not the first at %d; search %.1f s; "
+                      "per key one run alone: batched %.2f ms, first %.2f ms, fastest %.2f ms",
+                      lt.keys,
+                      lt.unsupported,
+                      lt.candidates,
+                      lt.not_first,
+                      lt.search_s,
+                      lt.batched_s * 1e3,
+                      lt.first_s * 1e3,
+                      lt.best_s * 1e3);
+        std::printf("   cuBLASLt search: %s\n", note);
+        timed("cuBLASLt pointer array, heuristic's first algorithm", base, rp::Issue::Lt, check(rp::Issue::Lt, 0), 0);
+        timed("cuBLASLt pointer array, fastest of the candidates", base, rp::Issue::Lt, check(rp::Issue::Lt, 1), 1);
+        rows.back().note += std::string("; ") + note;
+        timed("cuBLASLt where it beats batched (per key, alone)", base, rp::Issue::Lt, check(rp::Issue::Lt, 2), 2);
+    }
+    if (a.want("strided")) {
+        const rp::StrideStats s0 = dev.strides(base), s1 = dev.strides(p_relaid);
+        auto share = [](const rp::StrideStats& x) {
+            char n[200];
+            std::snprintf(
+                n,
+                sizeof n,
+                "strided runs %ld of %ld (%.1f%% of the entries, %.1f%% of the FLOPs); A %ld, B %ld, C %ld runs",
+                x.strided_runs,
+                x.runs,
+                x.entries ? 100.0 * x.strided_entries / x.entries : 0.0,
+                x.flops > 0 ? 100.0 * x.strided_flops / x.flops : 0.0,
+                x.a_ok,
+                x.b_ok,
+                x.c_ok);
+            return std::string(n);
+        };
+        std::printf("   strides as dumped: %s\n   strides with C laid out per run: %s\n",
+                    share(s0).c_str(),
+                    share(s1).c_str());
+        timed("strided batched where a run steps by strides",
+              base,
+              rp::Issue::Strided,
+              share(s0) + "; " + check(rp::Issue::Strided));
+        timed("strided, C laid out per run (layout free)", p_relaid, rp::Issue::Strided, share(s1));
+        timed("strided everywhere, A/B/C gathered", base, rp::Issue::Gather, check(rp::Issue::Gather));
+        timed("strided everywhere, C laid out, A/B gathered", p_relaid, rp::Issue::Gather, "");
+        if (a.want("lt")) {
+            dev.tune_lt(p_relaid, a.lt_top, std::max(2, a.reps / 2));
+            timed("cuBLASLt fastest, strided where it steps, C laid out", p_relaid, rp::Issue::LtStrided, "");
+            dev.tune_lt(base, a.lt_top, std::max(2, a.reps / 2));
+            timed("cuBLASLt fastest, strided where it steps", base, rp::Issue::LtStrided, check(rp::Issue::LtStrided));
+        }
+    }
+    if (a.want("twins")) {
+        char n1[160], n2[200];
+        std::snprintf(n1, sizeof n1, "%ld twin pairs as grouped GEMMs of two groups", twin_pairs);
+        std::snprintf(n2,
+                      sizeof n2,
+                      "%ld runs merged into their twin, operand copies %.1f MB (%.1f MB slots)",
+                      twin_merged,
+                      twin_copy * 8e-6,
+                      scr_need * 8e-6);
+        timed("twins: each pair one grouped GEMM", p_tpair, rp::Issue::Twins, n1);
+        timed("twins: adjacent on the next lane, batched (same calls)",
+              relane(p_tpair, lanes, false),
+              rp::Issue::Batched,
+              n1);
+        timed("twins: merged through transposed operand copies", p_tmerge, rp::Issue::Batched, n2);
+        timed("twins merged, 8 lanes", relane(p_tmerge, 8, false), rp::Issue::Batched, n2);
+        if (a.want("lt")) {
+            dev.tune_lt(p_tmerge, a.lt_top, std::max(2, a.reps / 2));
+            timed("twins merged, cuBLASLt fastest", p_tmerge, rp::Issue::Lt, n2);
+            timed("twins merged, cuBLASLt where it beats batched", p_tmerge, rp::Issue::Lt, n2, 2);
+            timed("twins merged, 8 lanes, cuBLASLt where it beats batched",
+                  relane(p_tmerge, 8, false),
+                  rp::Issue::Lt,
+                  n2,
+                  2);
+        }
+    }
     if (a.want("cutensor") && rp::Device::cutensor_version()) {
         std::string pr = dev.cutensor_probe();
         for (std::size_t i; (i = pr.find('\n')) != std::string::npos; pr.erase(0, i + 1))
@@ -1478,7 +1952,18 @@ int run(int argc, char** argv) {
     else if (a.want("cutensor"))
         std::printf("   cuTENSOR: not built in\n");
 
-    std::printf("\n== variants (best of %d passes over the bond's applies; GEMM work %.3f GFLOP)\n", a.reps, fl * 1e-9);
+    // the base again after the variants: the first timing can run on a cold device; the faster of
+    // the two is the reference
+    {
+        const rp::Timing t2 = dev.run(base, o);
+        rows.push_back({"base again, after the variants", t2.best_s, fl, ""});
+        if (t2.best_s < tb.best_s)
+            tb = t2;
+    }
+    std::printf("\n== variants (best of %d passes over the bond's applies; GEMM work %.3f GFLOP; speedups against the "
+                "faster base)\n",
+                a.reps,
+                fl * 1e-9);
     std::printf("   %-58s %10s %8s %8s  %s\n", "variant", "ms", "TF", "speedup", "note");
     for (const Row& r : rows) {
         char sp[16] = "-";
