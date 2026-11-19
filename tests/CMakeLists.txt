@@ -76,6 +76,16 @@ add_test(NAME compop_su2_plan COMMAND test_compop_su2_plan
          ${CMAKE_CURRENT_SOURCE_DIR}/data/li_def2svp_cas53.fcidump)
 set_tests_properties(compop_su2_plan PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=2")
 
+# The SU(2) complementary operators on the shared forming route (P'/Q' by W·Astack, S' by the comp-S
+# region) against the host oracles, per block; the device part skips without a device.
+add_executable(test_compop_su2_form test_compop_su2_form.cpp)
+target_link_libraries(test_compop_su2_form PRIVATE compop)
+target_include_directories(test_compop_su2_form PRIVATE ${PROJECT_SOURCE_DIR}/src) # the S' recipe oracle
+add_test(NAME compop_su2_form COMMAND test_compop_su2_form
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/li_def2svp_cas53.fcidump)
+set_tests_properties(compop_su2_form PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=2")
+
 # The spin-adapted growth step on the device (the fused device projection on the SU(2) recipe) equals
 # the host one, lossless and through a converged sweep's retained isometries. Skips without a device.
 add_executable(test_compop_su2_grow_gpu test_compop_su2_grow_gpu.cpp)
@@ -801,6 +811,14 @@ add_test(NAME compop_su2_sweep_mpi2
                  ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635
                  ${CMAKE_CURRENT_SOURCE_DIR}/data/li_def2svp_cas53.fcidump)
 set_tests_properties(compop_su2_sweep_mpi2 PROPERTIES ENVIRONMENT "${COMPOP_MPI_ENV}")
+# The SU(2) formings above one rank: owned sources only (the foreign ones poisoned), the outputs
+# completed across the ranks.
+add_test(NAME compop_su2_form_mpi2
+         COMMAND ${COMPOP_MPI_GATE} --np 2 --timeout 300 --
+                 $<TARGET_FILE:test_compop_su2_form>
+                 ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump
+                 ${CMAKE_CURRENT_SOURCE_DIR}/data/li_def2svp_cas53.fcidump)
+set_tests_properties(compop_su2_form_mpi2 PROPERTIES ENVIRONMENT "${COMPOP_MPI_ENV}")
 add_test(NAME compop_sweep_gpu_mpi2
          COMMAND ${COMPOP_MPI_GATE} --np 2 --timeout 300 --
                  $<TARGET_FILE:test_compop_sweep>

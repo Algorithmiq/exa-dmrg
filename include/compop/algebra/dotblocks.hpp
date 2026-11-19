@@ -251,6 +251,18 @@ std::map<std::array<int, 2>, DotOp> build_comp_S_facs_sys_gpu_reduced(const Reno
                                                                       const Distribution& dist = dist_1d(),
                                                                       const SPlacer& place = {});
 
+// The SU(2) complementary S' of the block X grown by the site p (sysSide: p last) by the same
+// device-region forming and completion, keyed {i, 0}: the rank's S-key-owned keys with their
+// factors (one per dot and rank pattern, ranks set), every other key empty. Every rank forms its
+// share from the sources it owns. Requires a CUDA device; any rank count.
+std::map<std::array<int, 2>, DotOp> comp_S_facs_su2_gpu_reduced(const RenormBlock& X,
+                                                                int p,
+                                                                const Integrals& ints,
+                                                                const std::vector<int>& externals,
+                                                                bool sysSide,
+                                                                const GpuBondCtx* ctx = nullptr,
+                                                                const Distribution& dist = dist_1d());
+
 // GPU forming of the folded block Hamiltonian H factor list (keep_h_fold=true) — the centre-site h, the
 // renormalized H^L/R, and the internal coupling (cre·comp_S, S_p·cre, A·comp_P, B·comp_Q + h.c.) as a
 // device-resident reduction over the stored compop. Same result as the H of build_{env,sys}_dotblocks with

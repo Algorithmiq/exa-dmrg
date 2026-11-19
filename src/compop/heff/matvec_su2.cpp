@@ -17,6 +17,41 @@
 namespace compop {
 namespace {
 
+// The owner of a recipe source: the owner of a stored operator of X (Distribution::owner), -1 for
+// one every rank holds (the identity, the parity, the block H, an operator of another block).
+int source_owner(const BlockSparseOp* src, const RenormBlock& X, const Distribution& dist) {
+    const OpId& id = src->id.get();
+    return id.blk == X.id ? dist.owner(id) : -1;
+}
+
+// Above one rank, contributions of one dot whose sources have different owners go to different
+// factors (a copy of the dot per further owner), so every factor of [lo, hi) reads the sources of
+// one owner.
+void split_by_owner(std::vector<SContrib>& recipe,
+                    std::size_t lo,
+                    std::size_t hi,
+                    std::vector<DenseMatrix>& dots,
+                    const RenormBlock& X,
+                    const Distribution& dist) {
+    if (!dist.distributed())
+        return;
+    std::map<int, int> first;
+    std::map<std::pair<int, int>, int> copy;
+    for (std::size_t c = lo; c < hi; ++c) {
+        SContrib& x = recipe[c];
+        const int ow = source_owner(x.src, X, dist);
+        const auto [fit, fresh] = first.try_emplace(x.did, ow);
+        if (fresh || fit->second == ow)
+            continue;
+        const auto [cit, cnew] = copy.try_emplace({x.did, ow}, static_cast<int>(dots.size()));
+        if (cnew) {
+            DenseMatrix d = dots[static_cast<std::size_t>(x.did)];
+            dots.push_back(std::move(d));
+        }
+        x.did = cit->second;
+    }
+}
+
 // Reduce a side's recipe into its factor lists and keep them alive in h.ops; return the DotOps
 // by (family, key) as indices into h.ops.
 struct SideOps {
@@ -31,9 +66,12 @@ SideOps reduce_side(SU2Heff& h,
                     bool sysSide,
                     bool normal,
                     bool device_forming,
-                    const std::vector<char>& live) {
+                    const std::vector<char>& live,
+                    std::map<std::array<int, 2>, DotOp>* formed_s,
+                    const SU2Formed* formed,
+                    const Distribution& dist) {
     // the identity/parity operands live as long as the Hamiltonian: borrowed factors and the
-    // forming recipe point into them
+    // forming entries point into them
     h.keep.push_back(std::make_shared<BSBlock>(bs_block(X)));
     const BSBlock& bx = *h.keep.back();
     // Only what the terms read: the normal half carries the pairs A^k/B^k (no P'/Q'), the
@@ -41,23 +79,44 @@ SideOps reduce_side(SU2Heff& h,
     std::vector<SContrib> recipe;
     std::vector<DenseMatrix> dots;
     comp_normal_recipe_su2(X, p, bx, sysSide, recipe, dots, /*with_pairs=*/normal);
-    comp_S_recipe_su2(X, p, ints, externals, bx, sysSide, recipe, dots);
+    if (!formed_s)
+        comp_S_recipe_su2(X, p, ints, externals, bx, sysSide, recipe, dots);
+    const std::size_t h0 = recipe.size();
     comp_H_recipe_su2(X, p, ints, bx, sysSide, recipe, dots);
+    split_by_owner(recipe, h0, recipe.size(), dots, X, dist);
     if (!normal)
-        comp_PQ_recipe_su2(X, p, ints, externals, bx, sysSide, recipe, dots);
+        comp_PQ_recipe_su2(X,
+                           p,
+                           ints,
+                           externals,
+                           bx,
+                           sysSide,
+                           recipe,
+                           dots,
+                           formed ? formed->P : nullptr,
+                           formed ? formed->Q : nullptr);
+    // The forming entries are kept in both modes: the device plan forms the shells from them, and
+    // the term owners read the sources of a formed factor from them.
     auto ops = reduce_recipe(recipe,
                              dots,
                              bx.secs,
                              bx.M,
                              /*shells=*/device_forming,
-                             /*forms=*/nullptr,
-                             device_forming ? &h.stacks : nullptr,
+                             &h.forms,
+                             /*stacks=*/nullptr,
                              device_forming ? &live : nullptr);
     SideOps out;
     for (auto& [fk, O] : ops) {
         out.idx[fk] = static_cast<int>(h.ops.size());
         h.ops.push_back(std::move(O));
     }
+    if (formed_s)
+        for (auto& [key, O] : *formed_s) {
+            if (key[1] != 0)
+                continue; // one channel
+            out.idx[{recipe_code(Fam::S), {key[0], 0, 0, 0}}] = static_cast<int>(h.ops.size());
+            h.ops.push_back(std::move(O));
+        }
     return out;
 }
 
@@ -66,17 +125,38 @@ const DotOp* find(const SU2Heff& h, const SideOps& s, int fam, const std::array<
     return it == s.idx.end() ? nullptr : &h.ops[static_cast<std::size_t>(it->second)];
 }
 
-// The term list and its owners are the same on every rank: one hash of their structure, agreed.
-void agree_terms(const SU2Heff& h, const Distribution& dist) {
+// The owner of a factor's stored source (a borrowed operator or the first source of a formed one),
+// -1 for a factor over replicated operators.
+int fac_owner(const SU2Heff& h, const Fac& f, const Distribution& dist) {
+    const OpId* id = nullptr;
+    if (f.src)
+        id = &f.src->id.get();
+    else
+        for (const DenseMatrix& m : f.block.blk) {
+            const auto it = h.forms.find(m.data().data());
+            if (it != h.forms.end() && !it->second.empty()) {
+                id = &it->second.front().src_id.op;
+                break;
+            }
+        }
+    return id ? dist.owner(*id) : -1;
+}
+
+// The terms every rank builds alike — all but the S couplings [s_lo, s_hi), which a rank holds for
+// its own S keys only when the S' was formed ahead — and their owners: one hash of their structure,
+// agreed. The operator fill is left out: a complementary operator another rank owns is empty here.
+void agree_terms(const SU2Heff& h, const Distribution& dist, std::size_t s_lo, std::size_t s_hi) {
     if (!dist.distributed())
         return;
     std::uint64_t x = 1469598103934665603ull;
     auto mix = [&x](long long v) { x = (x ^ static_cast<std::uint64_t>(v)) * 1099511628211ull; };
-    mix(static_cast<long long>(h.terms.size()));
-    for (const HTerm& t : h.terms) {
+    mix(static_cast<long long>(h.terms.size() - (s_hi - s_lo)));
+    for (std::size_t i = 0; i < h.terms.size(); ++i) {
+        if (i >= s_lo && i < s_hi)
+            continue;
+        const HTerm& t = h.terms[i];
         mix(t.owner);
-        mix(t.L ? t.L->nblocks() : -1);
-        mix(t.R ? t.R->nblocks() : -1);
+        mix((t.L ? 1 : 0) + (t.R ? 2 : 0));
         mix(t.sym.kL * 64 + t.sym.kSys * 16 + t.sym.kR * 4 + t.sym.kEnv);
         mix((t.hc ? 2 : 0) + (t.sys_jw ? 1 : 0));
     }
@@ -94,7 +174,8 @@ SU2Heff build_heff_su2(const RenormBlock& L,
                        SZ target,
                        bool sys_normal,
                        bool device_forming,
-                       const Distribution& dist) {
+                       const Distribution& dist,
+                       SU2Formed* formed) {
     SU2Heff h;
     h.target = target;
     h.shells = device_forming;
@@ -117,16 +198,43 @@ SU2Heff build_heff_su2(const RenormBlock& L,
                 liveR[static_cast<std::size_t>(b.bsec)] = 1;
             }
     // The two dot-extended blocks as factor lists (every family the bond needs).
-    const SideOps S = reduce_side(h, L, c1, ints, sysExt, /*sysSide=*/true, sys_normal, device_forming, liveL);
-    const SideOps E = reduce_side(h, R, c2, ints, envExt, /*sysSide=*/false, !sys_normal, device_forming, liveR);
+    const SideOps S = reduce_side(h,
+                                  L,
+                                  c1,
+                                  ints,
+                                  sysExt,
+                                  /*sysSide=*/true,
+                                  sys_normal,
+                                  device_forming,
+                                  liveL,
+                                  formed && formed->s ? &formed->s_sys : nullptr,
+                                  formed,
+                                  dist);
+    const SideOps E = reduce_side(h,
+                                  R,
+                                  c2,
+                                  ints,
+                                  envExt,
+                                  /*sysSide=*/false,
+                                  !sys_normal,
+                                  device_forming,
+                                  liveR,
+                                  formed && formed->s ? &formed->s_env : nullptr,
+                                  formed,
+                                  dist);
     std::vector<int> sysOrbs = L.e.orbs;
     sysOrbs.push_back(c1);
     std::vector<int> envOrbs = R.e.orbs;
     envOrbs.insert(envOrbs.begin(), c2);
 
-    // The term owners, as in the Abelian term list: the one-side H terms round robin over their
-    // own count, the S couplings by the S-key owner, the pair terms by the pair owner of their key.
+    // The term owners: a one-side H term the owner of the stored operator it reads, round robin over
+    // the H terms on replicated operators; the S couplings by the S-key owner; the pair terms by
+    // the pair owner of their key.
     int rrobin = 0;
+    auto h_owner = [&](const Fac& f) {
+        const int ow = fac_owner(h, f, dist);
+        return ow >= 0 ? ow : dist.position_owner(rrobin++);
+    };
     // One µ-term per (sys factor, env factor) pair, coupled to a scalar: coefficient = the two
     // factor coefficients (the Hamiltonian scalars are folded into the complementary operators);
     // with_hc adds the literal-transpose partner. The identity on a side (H ⊗ 1, 1 ⊗ H) is a
@@ -171,7 +279,7 @@ SU2Heff build_heff_su2(const RenormBlock& L,
             t.sym.kL = static_cast<signed char>(s.two_k_src);
             t.sym.kC1 = static_cast<signed char>(s.two_k_dot);
             t.sym.swapL = s.hc_pair;
-            t.owner = dist.position_owner(rrobin++);
+            t.owner = h_owner(s);
             h.terms.push_back(t);
         }
     if (const DotOp* HE = find(h, E, 4, {0, 0, 0, 0}))
@@ -183,10 +291,11 @@ SU2Heff build_heff_su2(const RenormBlock& L,
             t.sym.kC2 = static_cast<signed char>(e.two_k_dot);
             t.sym.kR = static_cast<signed char>(e.two_k_src);
             t.sym.swapR = e.hc_pair;
-            t.owner = dist.position_owner(rrobin++);
+            t.owner = h_owner(e);
             h.terms.push_back(t);
         }
     // Σ_{i ∈ sys} [a†_i ⊗ S'_i(env)]⁰ + transpose ; Σ_{i ∈ env} [S'_i(sys) ⊗ a†_i]⁰ + transpose
+    const std::size_t s_lo = h.terms.size();
     emit_s_terms(sysOrbs, envOrbs, [&](bool sys_cre, int i, int /*s*/, double sign) {
         const int cre = recipe_code(Fam::Cre), sp = recipe_code(Fam::S);
         emit(find(h, S, sys_cre ? cre : sp, {i, 0, 0, 0}),
@@ -197,6 +306,11 @@ SU2Heff build_heff_su2(const RenormBlock& L,
              true,
              dist.s_key_owner(i, 0));
     });
+    const std::size_t s_hi = h.terms.size();
+    if (formed && formed->s && dist.distributed())
+        for (std::size_t i = s_lo; i < s_hi; ++i)
+            if (h.terms[i].owner != dist.rank())
+                throw std::logic_error("build_heff_su2: an S coupling of a key this rank does not own");
     // Σ_{ij ∈ normal half, ordered} Σ_k [A^k_ij ⊗ P'^k_ij]⁰ + transpose, [B^k_ij ⊗ Q'^k_ij]⁰ + transpose,
     // the normal operator on the shorter half and the complementary one on the other. The stores are
     // base-only (i <= j); the (j, i) term is the (i, j) one with both partners' signs (A: (−1)^k each,
@@ -215,7 +329,7 @@ SU2Heff build_heff_su2(const RenormBlock& L,
                              hc,
                              ow);
                     });
-    agree_terms(h, dist);
+    agree_terms(h, dist, s_lo, s_hi);
     return h;
 }
 

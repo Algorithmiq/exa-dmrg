@@ -504,7 +504,11 @@ void comp_PQ_recipe_su2(const RenormBlock& X,
                         const BSBlock& bx,
                         bool sysSide,
                         std::vector<SContrib>& recipe,
-                        std::vector<DenseMatrix>& dots) {
+                        std::vector<DenseMatrix>& dots,
+                        const OpStore<std::array<int, 4>>* P,
+                        const OpStore<std::array<int, 4>>* Q) {
+    const OpStore<std::array<int, 4>>& Ps = P ? *P : X.P;
+    const OpStore<std::array<int, 4>>& Qs = Q ? *Q : X.Q;
     const SU2Dots& sd = su2_dots();
     const PQRecipeWeights& W = pq_weights(sysSide);
     const std::vector<int>& Sorb = X.e.orbs;
@@ -544,15 +548,16 @@ void comp_PQ_recipe_su2(const RenormBlock& X,
     };
     const ExplicitBlock dp = build_explicit_block({p});
     const SU2Basis basis1 = explicit_su2_basis(1);
-    // X's own P'/Q': the stored operators when the block carries them, otherwise their linear
-    // expansion in X's stored A^k / B^k (form_PQ_su2's relations, contribution by contribution —
-    // the block never stores them, the consumer forms them):
+    // X's own P'/Q': the formed or stored operators when there are any (borrowed as factors of their
+    // own), otherwise their linear expansion in X's stored A^k / B^k (form_PQ_su2's relations,
+    // contribution by contribution):
     //   P'^k_ij = c_A[k] · ½ Σ_kl (ik|jl) · (−adj(A^k_lk)),
     //   Q'^k_ij = Σ_kl [c_QX[k] (il|kj) + δ_k0 c_QC (−√2) (ij|kl)] · B^k_kl.
-    const bool stored = !X.P.m.empty() || !X.Q.m.empty();
+    const bool stored = !Ps.m.empty() || !Qs.m.empty();
     auto own_P = [&](const std::array<int, 4>& key, int i, int j, int k) {
         if (stored) {
-            rec(recipe_code(Fam::P), key, X.P.m.at(key), k, false, sd.I, 0, false, 1.0, false);
+            rec(recipe_code(Fam::P), key, Ps.m.at(key), k, false, sd.I, 0, false, 1.0, false);
+            recipe.back().borrow = true;
             return;
         }
         const double cA = k == 0 ? SU2Coeffs::A0 : SU2Coeffs::A1;
@@ -568,7 +573,8 @@ void comp_PQ_recipe_su2(const RenormBlock& X,
     };
     auto own_Q = [&](const std::array<int, 4>& key, int i, int j, int k) {
         if (stored) {
-            rec(recipe_code(Fam::Q), key, X.Q.m.at(key), k, false, sd.I, 0, false, 1.0, false);
+            rec(recipe_code(Fam::Q), key, Qs.m.at(key), k, false, sd.I, 0, false, 1.0, false);
+            recipe.back().borrow = true;
             return;
         }
         for (int kk : Sorb)

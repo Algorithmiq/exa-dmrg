@@ -293,6 +293,8 @@ void comp_S_recipe_su2(const RenormBlock& X,
 // X's own operator extended by the identity, the site's own on the identity of X, and the cross
 // pairs with one index on p in their rank channels — weights fitted per side and rank
 // (ref/su2_recipe_coeffs.json). Families P = 5, Q = 6; keys (i, j, 2k, 0), base-only i <= j.
+// X's own P'^k/Q'^k are read from P and Q (default: X's stores) when they hold any, else expanded
+// from X's A^k/B^k.
 void comp_PQ_recipe_su2(const RenormBlock& X,
                         int p,
                         const Integrals& ints,
@@ -300,7 +302,9 @@ void comp_PQ_recipe_su2(const RenormBlock& X,
                         const BSBlock& bx,
                         bool sysSide,
                         std::vector<SContrib>& recipe,
-                        std::vector<DenseMatrix>& dots);
+                        std::vector<DenseMatrix>& dots,
+                        const OpStore<std::array<int, 4>>* P = nullptr,
+                        const OpStore<std::array<int, 4>>* Q = nullptr);
 
 // The complementary-S forming recipe, env/sys dot order. Env order: the JW parity lives
 // in the 4×4 dot → pure reduction (one transpose flag for X.A^T). Sys order: the dot folds the JW

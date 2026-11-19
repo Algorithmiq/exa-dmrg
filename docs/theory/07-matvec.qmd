@@ -182,7 +182,7 @@ The reducer `reduce_recipe`
 shared with the spin-adapted matvec and the host grow) turns each recipe into factor lists: a single
 stored operator on the identity dot is borrowed, every other factor becomes a shell, and the
 reductions that form it are emitted as `FormEntry` lists (`CompH::comp_forms`), one per shell
-output block. The spin-adapted matvec takes the same forming as stacked GEMMs (`StackForm`). `U1Matvec::compile_plan` in
+output block. The spin-adapted matvec takes the same forming (`SU2Heff::forms`). `U1Matvec::compile_plan` in
 [`src/compop/matvec/comp_plan.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/matvec/comp_plan.cpp)
 collects them in a `FormingSet` and `PlanCompiler::compile` turns them into the plan's `Form` (resident) and `CForm` (rolling, per chunk) entries and
 decides the mode (`form_resident`, adaptive by default). The promotion budget is

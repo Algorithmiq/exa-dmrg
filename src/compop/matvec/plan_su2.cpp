@@ -13,6 +13,7 @@
 #include "compop/memory/query.hpp"
 #include "compop/memory/run_memory.hpp"
 #include "compop/solver/davidson.hpp"
+#include "compop/store/operand.hpp"
 #include "compop/util/config.hpp"
 #include "compop/util/cprof.hpp"
 #include "compop/util/run_context.hpp"
@@ -55,27 +56,36 @@ long su2_uv_budget(const MatvecPlan& p, long requested, bool tight, int roots, i
     return std::min(b, 1L << 30);
 }
 
-SU2DevicePlan make_plan_su2(const SU2Heff& h, long uv_budget, const Distribution& dist) {
-    return make_plan_su2(h, [uv_budget](const MatvecPlan& p) { return su2_uv_budget(p, uv_budget); }, dist);
+SU2DevicePlan make_plan_su2(const SU2Heff& h, long uv_budget, const Distribution& dist, const GpuBondCtx* op_ctx) {
+    return make_plan_su2(h, [uv_budget](const MatvecPlan& p) { return su2_uv_budget(p, uv_budget); }, dist, op_ctx);
 }
 
-SU2DevicePlan make_plan_su2(const SU2Heff& h, const UvBudget& uv_budget, const Distribution& dist) {
+SU2DevicePlan make_plan_su2(const SU2Heff& h,
+                            const UvBudget& uv_budget,
+                            const Distribution& dist,
+                            const GpuBondCtx* op_ctx) {
     const SymmetryRules& rules = symmetry_rules();
     SU2DevicePlan d;
     d.expander = std::make_unique<SU2ChainExpander>(rules, h);
     d.expander->prepare();
     d.expander->units(h.terms, dist);
-    // the stacked forming of the shell blocks the terms read, then the U/V budget from the complete
-    // operand table
+    // The operands resolve against the bond's context chain (the formed complementary operators are
+    // resident there); the formed factor blocks are formed from their entries.
+    const OperandResolver resolver(op_ctx);
+    CompileOperands operands;
+    operands.resolver = &resolver;
     FormingSet forming;
-    forming.stacks = &h.stacks;
+    forming.entries = h.shells ? &h.forms : nullptr;
     PlanBudget pb;
     pb.uv = uv_budget;
-    d.plan = PlanCompiler(compile_policy(rules), CompileOperands{}, forming).compile(*d.expander, pb);
+    d.plan = PlanCompiler(compile_policy(rules), operands, forming).compile(*d.expander, pb);
     return d;
 }
 
-SU2Matvec::SU2Matvec(const SU2Heff& h, const Distribution& dist) : h_(h), dist_(dist) {}
+SU2Matvec::SU2Matvec(const SU2Heff& h, const Distribution& dist, const GpuBondCtx* op_ctx)
+    : h_(h),
+      dist_(dist),
+      op_ctx_(op_ctx) {}
 
 DotBlockVec SU2Matvec::diagonal() const {
     SU2ChainExpander ex(symmetry_rules(), h_);
@@ -91,7 +101,8 @@ MatvecPlan SU2Matvec::compile_device(bool tight) {
         d = make_plan_su2(
             h_,
             [tight, k, kc](const MatvecPlan& p) { return std::max(1L, su2_uv_budget(p, 0, tight, k, kc) / k); },
-            dist_);
+            dist_,
+            op_ctx_);
     }
     if (prof_level() >= 2) { // the plan's shape: what the executor batches
         long long work = 0;
@@ -99,26 +110,31 @@ MatvecPlan SU2Matvec::compile_device(bool tight) {
             work += 2LL * g.rows * g.cols * g.k;
         for (const MatvecPlan::G2& g : d.plan.g2)
             work += 2LL * g.rows * g.cols * g.k;
-        std::size_t nshell = 0, nweight = 0;
+        std::size_t nshell = 0;
         for (char f : d.plan.op_formed)
             nshell += f != 0;
-        for (const MatvecPlan::SForm& f : d.plan.sform)
-            nweight += f.W.size();
-        // the operand blocks the ctor uploads (the formed ones are built on the device): read by
-        // the GEMMs, or forming sources only
+        // the operand blocks the ctor uploads (the formed ones are built on the device, the resident
+        // ones referenced in place): read by the GEMMs, or forming sources only
         std::vector<char> read(d.plan.ops.size(), 0);
         for (const MatvecPlan::G1& g : d.plan.g1)
             read[static_cast<std::size_t>(g.b_op)] = 1;
         for (const MatvecPlan::G2& g : d.plan.g2)
             read[static_cast<std::size_t>(g.a_op)] = 1;
-        double up_mb = 0.0, src_mb = 0.0;
-        for (std::size_t i = 0; i < d.plan.ops.size(); ++i)
-            if (i >= d.plan.op_formed.size() || d.plan.op_formed[i] == 0)
-                (read[i] ? up_mb : src_mb) += d.plan.ops[i].size * 8.0 / 1048576.0;
+        const OperandResolver resolver(op_ctx_);
+        double up_mb = 0.0, src_mb = 0.0, res_mb = 0.0;
+        for (std::size_t i = 0; i < d.plan.ops.size(); ++i) {
+            if (i < d.plan.op_formed.size() && d.plan.op_formed[i] != 0)
+                continue;
+            const double mb = d.plan.ops[i].size * 8.0 / 1048576.0;
+            if (resolver.site(d.plan.ops[i]) != OperandSite::Upload)
+                res_mb += mb;
+            else
+                (read[i] ? up_mb : src_mb) += mb;
+        }
         std::fprintf(stderr,
                      "[su2-plan] psi %d doubles · terms %zu · g1 %zu g2 %zu red %zu · chunks %zu · GEMM work %.3g "
-                     "flop · U/V %ld/%ld · shells %zu formed from %zu entries · %zu stacks of %.3g weights · "
-                     "upload %.0f MB, forming sources %.0f MB\n",
+                     "flop · U/V %ld/%ld · shells %zu formed from %zu entries · upload %.0f MB, forming sources "
+                     "%.0f MB, resident %.0f MB\n",
                      d.plan.total_psi,
                      h_.terms.size(),
                      d.plan.g1.size(),
@@ -130,10 +146,9 @@ MatvecPlan SU2Matvec::compile_device(bool tight) {
                      d.plan.total_V,
                      nshell,
                      d.plan.form.size(),
-                     d.plan.sform.size(),
-                     static_cast<double>(nweight),
                      up_mb,
-                     src_mb);
+                     src_mb,
+                     res_mb);
     }
     device_ex_ = std::move(d.expander);
     return std::move(d.plan);
@@ -141,7 +156,7 @@ MatvecPlan SU2Matvec::compile_device(bool tight) {
 
 MatvecPlan SU2Matvec::compile_host() {
     CProfScope _t("su2/solve/plan");
-    SU2DevicePlan d = make_plan_su2(h_, 0, dist_);
+    SU2DevicePlan d = make_plan_su2(h_, 0, dist_, op_ctx_);
     host_ex_ = std::move(d.expander);
     return std::move(d.plan);
 }

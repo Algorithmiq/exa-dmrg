@@ -56,16 +56,24 @@ long su2_uv_budget(const MatvecPlan& p, long requested, bool tight = false, int 
 // U/V buffers by chunking the terms; the compile calls it once its operand table is known.
 // The plan points into the operators the term list references, so the SU2Heff (and the blocks
 // its borrowed factors point into) must outlive the plan's consumers.
-// Only this rank's terms (dist) enter the plan.
-SU2DevicePlan make_plan_su2(const SU2Heff& h, const UvBudget& uv_budget, const Distribution& dist = dist_1d());
+// Only this rank's terms (dist) enter the plan. op_ctx: the bond's resident operators (the formed
+// complementary P'/Q'), which the plan references in place.
+SU2DevicePlan make_plan_su2(const SU2Heff& h,
+                            const UvBudget& uv_budget,
+                            const Distribution& dist = dist_1d(),
+                            const GpuBondCtx* op_ctx = nullptr);
 // The same with su2_uv_budget(requested).
-SU2DevicePlan make_plan_su2(const SU2Heff& h, long uv_budget = 0, const Distribution& dist = dist_1d());
+SU2DevicePlan make_plan_su2(const SU2Heff& h,
+                            long uv_budget = 0,
+                            const Distribution& dist = dist_1d(),
+                            const GpuBondCtx* op_ctx = nullptr);
 
 // The spin-adapted bond matvec over a term list, which must outlive it: the device plan and the
-// host plan are the same compile (su2_uv_budget), and the executors run them.
+// host plan are the same compile (su2_uv_budget), and the executors run them. op_ctx: the bond's
+// resident operators (the executor references them in place; it must outlive the matvec).
 class SU2Matvec final : public Matvec {
 public:
-    SU2Matvec(const SU2Heff& h, const Distribution& dist = dist_1d());
+    SU2Matvec(const SU2Heff& h, const Distribution& dist = dist_1d(), const GpuBondCtx* op_ctx = nullptr);
     // Over this rank's terms: above one rank a partial that the solve completes.
     DotBlockVec diagonal() const override;
     bool diagonal_partial() const override { return true; }
@@ -73,11 +81,13 @@ public:
 protected:
     MatvecPlan compile_device(bool tight) override;
     MatvecPlan compile_host() override;
+    const GpuBondCtx* op_ctx() const override { return op_ctx_; }
     const char* build_scope() const override { return "su2/solve/upload+form"; }
 
 private:
     const SU2Heff& h_;
     const Distribution& dist_;
+    const GpuBondCtx* op_ctx_;
     // the expanders hold the identity operand each plan reads
     std::unique_ptr<SU2ChainExpander> device_ex_, host_ex_;
 };

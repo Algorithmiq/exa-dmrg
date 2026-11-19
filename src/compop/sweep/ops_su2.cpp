@@ -8,9 +8,11 @@
 #include <string>
 #include <utility>
 
+#include "compop/algebra/dotblocks.hpp"
 #include "compop/backend/device.hpp"
 #include "compop/backend/gpu_runtime.hpp"
 #include "compop/backend/memory.hpp"
+#include "compop/backend/transfer.hpp"
 #include "compop/core/linalg.hpp"
 #include "compop/core/symmetry.hpp"
 #include "compop/decimate/renorm_bs.hpp"
@@ -205,6 +207,8 @@ Su2Ops::Su2Ops(const RunContext& ctx,
       // materialization); such a Hamiltonian has no host fallback.
       device_forming_(ctx.dev.gpu && gpu_available() && !dense),
       dist_(ctx.dist) {
+    formpq_pout_.set_mem_tag(MemTag::FormedPQ); // the forming's outputs; its sources are BondCtx
+    formpq_qout_.set_mem_tag(MemTag::FormedPQ);
     std::vector<int> all(K);
     for (int q = 0; q < K; ++q)
         all[static_cast<std::size_t>(q)] = q;
@@ -239,9 +243,50 @@ void Su2Ops::free_block(bool sys, int k) {
         free_r(k);
 }
 
-SU2Heff Su2Ops::build_heff(const RenormBlock& Lb, int c1, const RenormBlock& Rb, int c2) const {
-    CProfScope _t("su2/build_heff");
-    return build_heff_su2(Lb, c1, Rb, c2, ints_, target_, sys_normal_at(c1, K_), device_forming_, dist_);
+void Su2Ops::form_block_pq(const RenormBlock& X, const std::vector<int>& ext) {
+    if (X.e.orbs.empty() || ext.empty())
+        return;
+    if (device_forming_) {
+        // The A^k/B^k this rank owns, uploaded once for both formings: the only sources they stack.
+        std::vector<OperandHandle> cb;
+        for (const OpStore<std::array<int, 4>>* S : {&X.A, &X.B})
+            for (const auto& kv : S->m) {
+                if (kv.second.shell() || dist_.pair_key_owner(kv.first) != dist_.rank())
+                    continue;
+                for (int x = 0; x < kv.second.nblocks(); ++x)
+                    cb.push_back({kv.second.blk[static_cast<std::size_t>(x)].data().data(),
+                                  static_cast<long>(kv.second.blk[static_cast<std::size_t>(x)].data().size()),
+                                  false,
+                                  operand_id(kv.second, x)});
+            }
+        formpq_ctx_.add(cb);
+        formpq_P_ = form_comp_P_gpu(X, ints_, ext, &formpq_ctx_, &formpq_pout_, dist_);
+        formpq_Q_ = form_comp_Q_gpu(X, ints_, ext, &formpq_ctx_, &formpq_qout_, dist_);
+        // the matvec's context chain: Q' → P' → the sources
+        formpq_pout_.set_parent(&formpq_ctx_);
+        formpq_qout_.set_parent(&formpq_pout_);
+        // The forming's transient scratch can reach many GB at a CN bond (the comp side is the long
+        // block there): only a comp-S-sized cache stays for the rest of the build.
+        gpu_region_scratch_trim(std::size_t(4) << 30);
+    }
+    else {
+        formpq_P_ = form_comp_P(X, ints_, ext);
+        formpq_Q_ = form_comp_Q(X, ints_, ext);
+    }
+    // the operators carry the block's identity (a resident one has it already)
+    for (const auto& [store, fam] : {std::pair{&formpq_P_, Fam::P}, std::pair{&formpq_Q_, Fam::Q}})
+        for (auto& [key, op] : store->m)
+            if (!op.id.named())
+                op.id.set(make_op_id(X.id, fam, kViewPlain, key[0], key[1], key[2], key[3]));
+}
+
+void Su2Ops::release() {
+    cur_.reset(); // its terms read the formed operators
+    formpq_P_.m.clear();
+    formpq_Q_.m.clear();
+    formpq_ctx_.release_buffer();
+    formpq_pout_.release_buffer();
+    formpq_qout_.release_buffer();
 }
 
 RenormBlock Su2Ops::grow_to(const RenormBlock& X,
@@ -451,8 +496,48 @@ void Su2Ops::build(int b, int grow_dir, BondShape& s) {
         gpu_res_release_buffers();
         gpu_bs_release_matvec_buffers();
     }
+    const bool sys_normal = sys_normal_at(b, K_);
+    // The complementary half's block-level P'/Q', formed from the owned A^k/B^k for the orbitals of
+    // the other half (the normal half needs none). The block itself is not changed: a pending save
+    // of it may read it meanwhile.
+    {
+        CProfScope _f("build/formPQ");
+        ctx_.mem.phase(MemPhase::FormPQ);
+        formpq_ctx_.reset();
+        formpq_pout_.reset();
+        formpq_qout_.reset();
+        formpq_P_.m.clear();
+        formpq_Q_.m.clear();
+        if (sys_normal && b != K_ - 2)
+            form_block_pq(ensure_r(b + 2), complement_orbs(K_, b + 1, K_ - 1));
+        else if (!sys_normal && b != 0)
+            form_block_pq(ensure_l(b - 1), complement_orbs(K_, 0, b));
+    }
+    const RenormBlock& Lb = left_of(b);
+    const RenormBlock& Rb = right_of(b);
+    // The S' of both halves on the device: owner-partial from the owned sources, completed in slabs,
+    // this rank's keys downloaded.
+    SU2Formed fs;
+    fs.P = &formpq_P_;
+    fs.Q = &formpq_Q_;
+    if (device_forming_) {
+        CProfScope _s("build/compS-form-gpu");
+        ctx_.mem.phase(MemPhase::CompS);
+        std::vector<int> sysExt = {b + 1};
+        for (int o : Rb.e.orbs)
+            sysExt.push_back(o);
+        std::vector<int> envExt = Lb.e.orbs;
+        envExt.push_back(b);
+        fs.s = true;
+        fs.s_sys = comp_S_facs_su2_gpu_reduced(Lb, b, ints_, sysExt, /*sysSide=*/true, &formpq_ctx_, dist_);
+        fs.s_env = comp_S_facs_su2_gpu_reduced(Rb, b + 1, ints_, envExt, /*sysSide=*/false, &formpq_ctx_, dist_);
+    }
     ctx_.mem.phase(MemPhase::Matvec);
-    cur_ = std::make_unique<SU2Heff>(build_heff(left_of(b), b, right_of(b), b + 1));
+    {
+        CProfScope _t("su2/build_heff");
+        cur_.reset(
+            new SU2Heff(build_heff_su2(Lb, b, Rb, b + 1, ints_, target_, sys_normal, device_forming_, dist_, &fs)));
+    }
     s = shape(b, grow_dir);
     if (ctx_.prof.on()) // the sweep's block-store peaks
         store_peaks_note(ctx_.prof.store, left_of(b), right_of(b));
@@ -478,7 +563,7 @@ std::vector<double> Su2Ops::solve_roots(int /*b*/, StateBlock& roots) {
             throw std::logic_error("run_dmrg: the dense SU(2) test solve holds one root");
         return {ground(h, roots.root(0), dist_) + ecore_};
     }
-    SU2Matvec mv(h, dist_);
+    SU2Matvec mv(h, dist_, device_forming_ ? &formpq_qout_ : nullptr);
     const DotBlockVec diag = [&] {
         CProfScope _d("mv/diagonal");
         return mv.diagonal();

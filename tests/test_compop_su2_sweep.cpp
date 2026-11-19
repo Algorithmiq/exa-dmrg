@@ -120,6 +120,17 @@ int main(int argc, char** argv) {
             std::printf("  H4 S=0 M=%2d: host %.10f  device %.10f\n", M, ecpu, egpu);
             CHECK_CLOSE(egpu, ecpu, 1e-9);
         }
+        // the device route (the complementary operators formed on the device) exact at every bond
+        RunOptions gp = su2;
+        gp.gpu = true;
+        const RunResult d0 = run_dmrg(h4, 4, 0, 64, 2, gp);
+        const double u1_q = run_dmrg(h4, 3, 3, 64, 2, o).energy;
+        const RunResult dq = run_dmrg(h4, 3, 3, 64, 2, gp);
+        std::printf("  H4 lossless device: S=0 worst bond %.2e, 3e S=3/2 worst bond %.2e\n",
+                    bond_deviation(d0, efci),
+                    bond_deviation(dq, u1_q));
+        CHECK(bond_deviation(d0, efci) < 1e-10);
+        CHECK(bond_deviation(dq, u1_q) < 1e-10);
     }
     else
         std::printf("  (no device: the device bond solve is not exercised)\n");
@@ -141,6 +152,14 @@ int main(int argc, char** argv) {
         CHECK_CLOSE(pr.energy, u1, 1e-9);
         CHECK(bond_deviation(pr, u1) < 1e-10);
         CHECK(perr < 1e-9);
+        if (gpu_available()) {
+            RunOptions gp = o;
+            gp.sym = SymMode::SU2;
+            gp.gpu = true;
+            const RunResult d = run_dmrg(li, li.nelec, li.ms2, 256, 2, gp);
+            std::printf("  Li lossless device sweep: %.10f  worst bond %.2e\n", d.energy, bond_deviation(d, u1));
+            CHECK(bond_deviation(d, u1) < 1e-10);
+        }
         // truncated production sweeps with a truncated warm-up: variational and monotone
         double prev2 = 1e9;
         for (const int M : {2, 4, 10}) {

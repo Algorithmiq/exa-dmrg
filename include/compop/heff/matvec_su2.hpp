@@ -55,15 +55,26 @@ struct SU2Heff {
     std::vector<DenseMatrix> dots; // owned dot matrices the terms point into
     // the operator storage the terms point into (the two dot-extended blocks' factor lists)
     std::vector<DotOp> ops;
-    // Device forming (built with device_forming): a factor that is a weighted sum of stored
-    // operators is a compact shell — its block structure and the block diagonals (for the
-    // preconditioner), no values — and `stacks` holds the stacked GEMMs that produce the shell
-    // blocks (keyed by their data pointers) from the stored operators; the device plan forms those
-    // blocks in place of uploading them (Config::su2_form_stack). A factor that is one stored
-    // operator borrows it. Such a Hamiltonian cannot be applied on the host (apply_su2 refuses it).
-    std::vector<StackForm> stacks;
+    // The forming of every formed factor block, keyed by its data pointer: the weighted stored
+    // source blocks it is the sum of (FormEntry). Built with device_forming, a formed factor is a
+    // compact shell — its block structure and the block diagonals (for the preconditioner), no
+    // values — and the device plan forms its blocks from these entries in place of uploading them;
+    // such a Hamiltonian cannot be applied on the host (apply_su2 refuses it). A factor that is one
+    // stored operator borrows it.
+    std::map<const double*, std::vector<FormEntry>> forms;
     std::vector<std::shared_ptr<BSBlock>> keep; // the identity/parity operands the recipes point into
     bool shells = false;
+};
+
+// The complementary operators formed ahead of the build: the S' of both halves
+// (comp_S_facs_su2_gpu_reduced: the keys {i, 0} this rank owns with their factors, every other key
+// empty) and the block-level P'^k/Q'^k of the complementary half's block (form_comp_P/Q_gpu), which
+// must outlive the Hamiltonian.
+struct SU2Formed {
+    bool s = false; // s_sys / s_env hold the S'
+    std::map<std::array<int, 2>, DotOp> s_sys, s_env;
+    const OpStore<std::array<int, 4>>* P = nullptr;
+    const OpStore<std::array<int, 4>>* Q = nullptr;
 };
 
 // Does the pair (sys entry, env entry) belong to the target sector?
@@ -108,10 +119,15 @@ double chain_weight_su2(const SymmetryRules& rules,
 // Build the term list for the bond L | c1 | c2 | R in the target sector. sys_normal: the normal
 // pairs A^k/B^k on sys and the complementary P'^k/Q'^k on env, the two-index terms over the sys
 // orbitals; otherwise the mirror over the env orbitals (the engine takes the shorter half,
-// sys_normal_at). device_forming: the complementary factors as shells with a forming recipe (see
-// SU2Heff::stacks) for the device plan. The term owners follow the Abelian rule: a pair term its
-// key's pair owner, an S coupling its S-key owner, the one-side H terms round robin. Every rank
-// builds the same list (checked).
+// sys_normal_at). The complementary half reads the block-level P'^k/Q'^k of its block formed ahead
+// (SU2Formed) or stored on the block, else it expands them from A^k/B^k; only the dot extensions are
+// formed per entry. device_forming: the formed factors as shells with their forming entries
+// (SU2Heff::forms) for the device plan. formed: the S' of both halves formed ahead (taken over) and
+// the P'/Q' (SU2Formed), else the S' recipes are reduced here. The term owners: a pair term its key's pair
+// owner, an S coupling its S-key owner, a one-side H term the owner of the stored operator it reads
+// (round robin over the replicated ones), so every rank's terms read only the sources it owns.
+// The terms other than the S couplings are the same on every rank (checked); with formed S' a rank
+// holds the S couplings of its own keys only.
 SU2Heff build_heff_su2(const RenormBlock& L,
                        int c1,
                        const RenormBlock& R,
@@ -120,7 +136,8 @@ SU2Heff build_heff_su2(const RenormBlock& L,
                        SZ target,
                        bool sys_normal = true,
                        bool device_forming = false,
-                       const Distribution& dist = dist_1d());
+                       const Distribution& dist = dist_1d(),
+                       SU2Formed* formed = nullptr);
 
 // The canonical Ψ structure of the target sector (all allowed entry pairs, zero blocks).
 DotBlockVec canonical_psi_su2(const SU2Heff& h);

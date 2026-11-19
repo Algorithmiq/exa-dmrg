@@ -12,6 +12,7 @@
 #include "compop/dist/distribution.hpp"
 #include "compop/heff/matvec_su2.hpp"
 #include "compop/store/renorm_block.hpp"
+#include "compop/store/residency.hpp"
 #include "compop/sweep/chain_store.hpp"
 #include "compop/sweep/start_state.hpp"
 #include "compop/sweep/symmetry_ops.hpp"
@@ -46,7 +47,8 @@ public:
     void build(int b, int grow_dir, BondShape& s) override;
     std::vector<double> solve(int b, StateBlock& psi) override;
     std::vector<double> solve_roots(int b, StateBlock& roots) override;
-    void release() override {}
+    // The bond's Hamiltonian goes, then the formed P'/Q' and their device buffers.
+    void release() override;
     BlockC decimate(int b, bool sys, const StateBlock& psi, const BondShape& s, int M, double* dw, double lam) override;
     void grow(int b, bool sys, const BlockC& C) override;
     StateBlock predict(int b, bool fwd, const StateBlock& psi, const BlockC& cs, const BlockC& ce) override;
@@ -72,7 +74,7 @@ public:
     // frees R[b+2] after it.
     void measure(int b, const StateBlock& psi, const BlockC* cs, const BondVisitor& visit) override;
 
-    // The bond's Hamiltonian, from its build until the end of the bond.
+    // The bond's Hamiltonian, from its build until its release.
     const SU2Heff& heff() const { return *cur_; }
 
     // The chain.
@@ -104,7 +106,11 @@ private:
     void warm_env(int k, const BlockC* given);
     // Warm-up step k of a system chain: L[k] grown from L[k-1] through the chain's isometry C.
     void warm_sys(int k, const BlockC& C);
-    SU2Heff build_heff(const RenormBlock& Lb, int c1, const RenormBlock& Rb, int c2) const;
+    // The block-level P'^k/Q'^k of the complementary block X for the externals `ext`, formed from
+    // the A^k/B^k this rank owns (form_comp_P/Q_gpu, completed in slabs, this rank's outputs
+    // resident; the host forming without a device), into formpq_P_/formpq_Q_. No-op for a block
+    // without orbitals.
+    void form_block_pq(const RenormBlock& X, const std::vector<int>& ext);
     // Grows the block X by site p into the block of orbitals `orbs_after` through C (lossless: the
     // identity of X's coupled basis).
     RenormBlock grow_to(const RenormBlock& X,
@@ -128,6 +134,10 @@ private:
     MemForecast forecast_;
     RenormBlock vac_;
     std::unique_ptr<SU2Heff> cur_;
+    // The bond's formed complementary operators: the owned A^k/B^k sources, the resident P'^k and Q'^k
+    // (the matvec's context chain Q' → P' → sources), and the stores of their (shell) operators.
+    GpuBondCtx formpq_ctx_, formpq_pout_, formpq_qout_;
+    OpStore<std::array<int, 4>> formpq_P_, formpq_Q_;
 };
 
 } // namespace compop

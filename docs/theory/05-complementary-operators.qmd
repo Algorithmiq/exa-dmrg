@@ -286,10 +286,10 @@ $K_\text{short}^2$ term count, and decides per bond, in both symmetries:
 ::: {.callout-note title="In the code"}
 `sys_normal_at` (`include/compop/memory/shape.hpp`), passed as `sys_normal` to `build_comp` from
 [`U1Ops::build`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/ops_u1.cpp) and to
-`build_heff_su2` from `Su2Ops::build_heff`. The spin-adapted CN layout forms $P'/Q'$ of the system
-block from its $A^k/B^k$ (`comp_PQ_recipe_su2` on the system side) and extends the environment's
-$A^k/B^k$ by the dot (`comp_normal_recipe_su2` on the environment side). The per-bond header
-(profiling ≥ 2) prints `sys-normal(NC)` / `env-normal(CN)`.
+`build_heff_su2` from `Su2Ops::build`. The spin-adapted CN layout reads $P'/Q'$ of the system
+block (`comp_PQ_recipe_su2` on the system side) and extends the environment's $A^k/B^k$ by the dot
+(`comp_normal_recipe_su2` on the environment side). The per-bond header (profiling ≥ 2) prints
+`sys-normal(NC)` / `env-normal(CN)`.
 :::
 
 ## Storage: the triangle, and the two P/Q modes
@@ -314,9 +314,23 @@ equivalent to forming them from the renormalized inputs. The forming is one
 weight-matrix-times-stacked-blocks GEMM per output sector pair
 ([`form_comp_P_gpu` / `form_comp_Q_gpu` → `wastack_gpu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/algebra/comp_pq_forming.cpp),
 `src/compop/algebra/comp_pq_forming.cpp`), triggered per bond by `U1Ops::ensure_block_pq()`
-([`src/compop/sweep/ops_u1.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/ops_u1.cpp)).
+([`src/compop/sweep/ops_u1.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/ops_u1.cpp))
+and `Su2Ops::form_block_pq()` (`src/compop/sweep/ops_su2.cpp`).
 This halves the stored/serialized block bytes. The per-sweep forming cost is printed as
 `[pqform]`.
+
+Both symmetries run the same forming. Its outputs come in groups, one per channel class: a spin
+pair $(s, t)$ in U(1), a rank $k$ in SU(2), where $P'^k$ and $Q'^k$ carry the scalars of the
+spin-adapted decomposition (`SU2Coeffs`) in their weights. A group stacks its sources plainly or
+transposed; a transposed SU(2) source is the adjoint tensor, whose per-block factor
+$c_	ext{adj}(S_	ext{bra}, S_	ext{ket}, k)$ depends only on the output sector pair and scales that
+pair's weights. Each rank stacks only the $A/B$ it owns (the pair owner of their orbitals) and so
+forms a partial of every output. The partials are completed slab by slab in a device region, and each
+rank keeps the outputs it owns, the pairs its terms read. The complementary $S$ goes the same way in
+both symmetries: owner-partial in a device region from the owned sources, completed in slabs, the
+owned keys downloaded (`comp_S_region_reduce`, `src/compop/heff/comp_s.cpp`). In SU(2) its region
+slots are keyed by the dot and the rank pattern of a factor, and its blocks follow the triangle rule
+of the source rank.
 
 ## Code map
 
@@ -330,7 +344,8 @@ This halves the stored/serialized block bytes. The per-sweep forming cost is pri
 | partner reconstruction | — | `fetch_A`, `fetch_B` | `include/compop/store/renorm_block.hpp` |
 | $\mu$-term emission | @eq-decomposition | `build_comp`, `build_heff_su2`, `emit_pair_terms`, `emit_s_terms`, `HTerm` | `src/compop/heff/comp_build.cpp`, `src/compop/heff/matvec_su2.cpp`, `src/compop/heff/term_emit.hpp` |
 | NC/CN switch | — | `sys_normal_at` | `include/compop/memory/shape.hpp` |
-| on-demand $P/Q$ forming | @eq-p, @eq-q | `U1Ops::ensure_block_pq`, `form_comp_P_gpu`, `wastack_gpu` | `src/compop/sweep/ops_u1.cpp`, `src/compop/algebra/comp_pq_forming.cpp` |
+| on-demand $P/Q$ forming | @eq-p, @eq-q | `U1Ops::ensure_block_pq`, `Su2Ops::form_block_pq`, `form_comp_P_gpu`, `wastack_gpu` | `src/compop/sweep/ops_u1.cpp`, `src/compop/sweep/ops_su2.cpp`, `src/compop/algebra/comp_pq_forming.cpp` |
+| complementary $S$ forming | @eq-s | `comp_S_region_reduce`, `comp_S_facs_su2_gpu_reduced` | `src/compop/heff/comp_s.cpp` |
 
 ## References {.unnumbered}
 
