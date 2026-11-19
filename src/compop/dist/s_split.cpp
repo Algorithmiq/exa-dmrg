@@ -101,11 +101,15 @@ SSplit place_s_parts(const SCost& cost, int np, int min_parts, std::vector<doubl
     return out;
 }
 
-bool Distribution::s_split_on(int n_keys) const {
+bool s_split_at(int np, int n_keys) {
     const int mode = compop_cfg().s_split;
-    if (!distributed() || mode <= 0)
+    if (np <= 1 || mode <= 0)
         return false;
-    return mode >= 2 || size() > n_keys;
+    return mode >= 2 || np > n_keys;
+}
+
+bool Distribution::s_split_on(int n_keys) const {
+    return s_split_at(size(), n_keys);
 }
 
 SSplit Distribution::s_split(const SCost& cost, std::vector<double>* load_out) const {

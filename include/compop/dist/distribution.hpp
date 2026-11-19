@@ -61,6 +61,9 @@ private:
 // (its other terms plus the parts placed so far), ties to the lower key, row and rank. load_out:
 // the ranks' loads with the parts.
 SSplit place_s_parts(const SCost& cost, int np, int min_parts, std::vector<double>* load_out = nullptr);
+// Whether a bond with n_keys comp-S keys splits them at np ranks under COMPOP_S_SPLIT (0 never,
+// 1 when np > n_keys, 2 above one rank).
+bool s_split_at(int np, int n_keys);
 
 class Distribution {
 public:
