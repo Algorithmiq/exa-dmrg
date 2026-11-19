@@ -29,7 +29,7 @@ std::vector<std::pair<int, int>> SSplit::rows(int i, int s, int rank) const {
     return out;
 }
 
-SSplit place_s_parts(const SCost& cost, int np, int min_parts) {
+SSplit place_s_parts(const SCost& cost, int np, int min_parts, std::vector<double>* load_out) {
     np = std::max(np, 1);
     double total = 0.0;
     for (const auto& kv : cost.rows)
@@ -91,6 +91,8 @@ SSplit place_s_parts(const SCost& cost, int np, int min_parts) {
         load[static_cast<std::size_t>(r)] += it.cost;
         parts[static_cast<std::size_t>(it.key)].push_back({r, it.lo, it.hi});
     }
+    if (load_out)
+        *load_out = load;
     SSplit out;
     for (std::size_t k = 0; k < keys.size(); ++k) {
         std::sort(parts[k].begin(), parts[k].end(), [](const SPart& a, const SPart& b) { return a.lo < b.lo; });
@@ -106,8 +108,8 @@ bool Distribution::s_split_on(int n_keys) const {
     return mode >= 2 || size() > n_keys;
 }
 
-SSplit Distribution::s_split(const SCost& cost) const {
-    return place_s_parts(cost, size(), compop_cfg().s_split_parts);
+SSplit Distribution::s_split(const SCost& cost, std::vector<double>* load_out) const {
+    return place_s_parts(cost, size(), compop_cfg().s_split_parts, load_out);
 }
 
 } // namespace compop

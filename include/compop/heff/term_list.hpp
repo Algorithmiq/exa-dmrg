@@ -40,6 +40,9 @@ struct HTerm {
     // 0 two-index term, 1 S coupling, 2 internal two-index coupling, 3 internal S coupling,
     // 4 round-robin term (the running index in place of the pair index).
     int cost_key = -1;
+    // A comp-S coupling term of a split bond: its S factor holds the rows of this rank's parts only,
+    // and its stage 1 skips the Ψ blocks no block of its O^L reads (U(1)).
+    bool part = false;
 };
 
 using TermList = std::vector<HTerm>;

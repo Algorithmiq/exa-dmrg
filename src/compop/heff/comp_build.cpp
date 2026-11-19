@@ -16,6 +16,7 @@
 
 #include "compop/comm/mpi.hpp"  // compop_pair_index — the cost keys
 #include "compop/core/site.hpp" // make_site_operators (centre-site parity dot for the relocated coupling)
+#include "compop/matvec/term_cost.hpp"
 #include "compop/store/residency.hpp"
 #include "compop/util/config.hpp" // compop_cfg().poison_foreign — the audit print
 #include "compop/util/cprof.hpp"
@@ -154,6 +155,125 @@ void tag_operands(CompH& h, const RenormBlock& Lb, const RenormBlock& Rb, const 
     tag_block(Rb);
 }
 
+// Keep the blocks of the factors whose row sector lies in `rows`; factors left without a block go.
+// A kept factor owns its blocks (anonymous, uploaded from the host).
+void keep_rows(std::vector<Fac>& facs, const std::vector<std::pair<int, int>>& rows) {
+    auto in = [&](int x) {
+        for (const std::pair<int, int>& r : rows)
+            if (x >= r.first && x < r.second)
+                return true;
+        return false;
+    };
+    std::vector<Fac> kept;
+    for (Fac& f : facs) {
+        const BlockSparseOp& o = f.ref();
+        bool all = true;
+        for (int x = 0; x < o.nblocks() && all; ++x)
+            all = in(o.bra[x]);
+        if (all) {
+            if (o.nblocks())
+                kept.push_back(std::move(f));
+            continue;
+        }
+        BlockSparseOp b;
+        for (int x = 0; x < o.nblocks(); ++x) {
+            if (!in(o.bra[x]))
+                continue;
+            b.bra.push_back(o.bra[x]);
+            b.ket.push_back(o.ket[x]);
+            b.blk.push_back(o.blk[x]);
+            if (o.shell()) {
+                b.vrows.push_back(o.vrows[x]);
+                b.vcols.push_back(o.vcols[x]);
+            }
+        }
+        if (b.blk.empty())
+            continue;
+        f.block = std::move(b);
+        f.src = nullptr;
+        kept.push_back(std::move(f));
+    }
+    facs = std::move(kept);
+}
+
+// The S split of a bond: every rank's GEMM flops of its other terms (h.terms and post; each rank
+// its own, one all-gather), the comp-S keys costed by row sector from their structure against the
+// other half's cre factors, the parts of the sys half and then of the env half placed on top of
+// the loads. form(place_sys, place_env) forms the comp-S: on the device region the placers see the
+// region layout and the rank downloads its rows; otherwise the completed factors are cut to them.
+template <class Form>
+void form_split_s(CompH& h, const TermList& post, Form&& form, bool region, const Distribution& dist) {
+    CProfScope _sp("build/compS-split");
+    const U1TermCost tc(h.target, h.sysSecs, h.envSecs);
+    double own = 0.0;
+    const TermList* lists[2] = {&h.terms, &post};
+    for (const TermList* tl : lists)
+        for (const HTerm& t : *tl)
+            if (t.owner == dist.rank())
+                own += tc.flops(t);
+    std::vector<double> load(static_cast<std::size_t>(dist.size()), 0.0);
+    dist.allgather_host(&own, load.data(), 1);
+    using FacMap = std::map<std::array<int, 2>, const std::vector<Fac>*>;
+    SSplit sp[2]; // 0: the sys half (S on L, keys i of env), 1: the env half
+    auto place = [&](int side, const FacMap& sf) -> const SSplit* {
+        const bool s_left = side == 0;
+        SCost c;
+        c.load = load;
+        for (const auto& kv : sf) {
+            const std::vector<Fac>& cre = (s_left ? h.env.cre : h.sys.cre).at(kv.first).facs;
+            std::vector<double>& rows = c.rows[kv.first];
+            rows.assign((s_left ? h.sysSecs : h.envSecs).size(), 0.0);
+            for (const Fac& a : *kv.second)
+                for (const Fac& b : cre)
+                    for (const bool hc : {false, true}) {
+                        HTerm t = s_left ? u1_term(a.ptr(), &a.dot, &b.dot, b.ptr(), 1.0, hc, true, 0)
+                                         : u1_term(b.ptr(), &b.dot, &a.dot, a.ptr(), 1.0, hc, true, 0);
+                        t.part = true;
+                        tc.s_rows(t, s_left, rows);
+                    }
+        }
+        sp[side] = dist.s_split(c, &load);
+        return &sp[side];
+    };
+    if (region) {
+        // The structure of every key from the region layout: one shape-only factor per dot id.
+        auto from_layout = [&](int side) {
+            return [&place, side](const SLayout& lay, const std::vector<DenseMatrix>& dots) -> const SSplit* {
+                std::map<std::array<int, 2>, std::vector<Fac>> shapes;
+                for (const auto& kv : lay) {
+                    std::map<int, Fac> by;
+                    for (const SSlot& sl : kv.second) {
+                        Fac& f = by[sl.did];
+                        if (f.block.bra.empty())
+                            f.dot = dots[static_cast<std::size_t>(sl.did)];
+                        f.block.bra.push_back(sl.ob);
+                        f.block.ket.push_back(sl.ok);
+                    }
+                    std::vector<Fac>& v = shapes[kv.first];
+                    for (auto& d : by)
+                        v.push_back(std::move(d.second));
+                }
+                FacMap sf;
+                for (const auto& kv : shapes)
+                    sf[kv.first] = &kv.second;
+                return place(side, sf);
+            };
+        };
+        form(SPlacer(from_layout(0)), SPlacer(from_layout(1)));
+        return;
+    }
+    form(SPlacer(), SPlacer());
+    for (int side = 0; side < 2; ++side) {
+        std::map<std::array<int, 2>, DotOp>& S = side == 0 ? h.sys.S : h.env.S;
+        FacMap sf;
+        for (const auto& kv : S)
+            sf[kv.first] = &kv.second.facs;
+        const SSplit* s = place(side, sf);
+        for (auto& kv : S)
+            keep_rows(kv.second.facs, s->rows(kv.first[0], kv.first[1], dist.rank()));
+    }
+}
+
 } // namespace
 
 CompH build_comp(const RenormBlock& Lb,
@@ -206,39 +326,47 @@ CompH build_comp(const RenormBlock& Lb,
     // them. The forming of comp-S from comp_forms runs at one rank only.
     const bool s_device = comp_shell && device;
     const Distribution::SCompletion s_done = dist.s_completion(s_device);
-    if (dist.distributed() && s_device) {
-        CProfScope _sf("build/compS-form-gpu");
-        if (s_done == Distribution::SCompletion::DeviceRegion) {
-            h.sys.S = build_comp_S_facs_sys_gpu_reduced(Lb, c1, ints, sysExt, ab_ctx, dist);
-            h.env.S = build_comp_S_facs_env_gpu_reduced(Rb, c2, ints, envExt, ab_ctx, dist);
+    // The S split: with it the comp-S is formed after the other terms, whose loads the parts fill.
+    const bool split_on = dist.s_split_on(2 * static_cast<int>(h.sys.orbs.size() + h.env.orbs.size()));
+    // The comp-S of both halves: formed and completed (with the S split, the rows of this rank's
+    // parts only).
+    auto form_comp_s = [&](const SPlacer& place_sys, const SPlacer& place_env) {
+        if (dist.distributed() && s_device) {
+            CProfScope _sf("build/compS-form-gpu");
+            if (s_done == Distribution::SCompletion::DeviceRegion) {
+                h.sys.S = build_comp_S_facs_sys_gpu_reduced(Lb, c1, ints, sysExt, ab_ctx, dist, place_sys);
+                h.env.S = build_comp_S_facs_env_gpu_reduced(Rb, c2, ints, envExt, ab_ctx, dist, place_env);
+            }
+            else {
+                h.sys.S = build_comp_S_facs_sys_gpu(Lb, c1, ints, sysExt, ab_ctx, dist);
+                h.env.S = build_comp_S_facs_env_gpu(Rb, c2, ints, envExt, ab_ctx, dist);
+            }
         }
         else {
-            h.sys.S = build_comp_S_facs_sys_gpu(Lb, c1, ints, sysExt, ab_ctx, dist);
-            h.env.S = build_comp_S_facs_env_gpu(Rb, c2, ints, envExt, ab_ctx, dist);
+            CProfScope _csf("build/compS-form");
+            auto* forms = dist.size() == 1 ? &h.comp_forms : nullptr;
+            const bool s_shell = comp_shell && !dist.distributed();
+            h.sys.S = comp_S_facs(Lb, c1, ints, sysExt, bxL, /*sysSide=*/true, s_shell, forms);
+            h.env.S = comp_S_facs(Rb, c2, ints, envExt, bxR, /*sysSide=*/false, s_shell, forms);
         }
-    }
-    else {
-        CProfScope _csf("build/compS-form");
-        auto* forms = dist.size() == 1 ? &h.comp_forms : nullptr;
-        const bool s_shell = comp_shell && !dist.distributed();
-        h.sys.S = comp_S_facs(Lb, c1, ints, sysExt, bxL, /*sysSide=*/true, s_shell, forms);
-        h.env.S = comp_S_facs(Rb, c2, ints, envExt, bxR, /*sysSide=*/false, s_shell, forms);
-    }
-    // Host merge — completes the comp-S only when it is owner-partial on the host (owner-filtered
-    // device forming at np>1 GPU without device-reduce, or the zero-weighted host materialization
-    // for CPU np>1). The device-region path already completed it on the GPU.
-    if (s_done == Distribution::SCompletion::HostMerge) {
-        CProfScope _sm("build/compS-merge");
-        std::vector<BlockSparseOp*> ops;
-        auto collect = [&](auto& S) {
-            for (auto& kv : S)
-                for (Fac& f : kv.second.facs)
-                    ops.push_back(&f.block);
-        };
-        collect(h.sys.S);
-        collect(h.env.S);
-        dist.sum_ops_host(ops);
-    }
+        // Host merge — completes the comp-S only when it is owner-partial on the host (owner-filtered
+        // device forming at np>1 GPU without device-reduce, or the zero-weighted host materialization
+        // for CPU np>1). The device-region path already completed it on the GPU.
+        if (s_done == Distribution::SCompletion::HostMerge) {
+            CProfScope _sm("build/compS-merge");
+            std::vector<BlockSparseOp*> ops;
+            auto collect = [&](auto& S) {
+                for (auto& kv : S)
+                    for (Fac& f : kv.second.facs)
+                        ops.push_back(&f.block);
+            };
+            collect(h.sys.S);
+            collect(h.env.S);
+            dist.sum_ops_host(ops);
+        }
+    };
+    if (!split_on)
+        form_comp_s({}, {});
     {
         CProfScope _cpqf("build/compPQ-form");
         // comp-P/Q live on the complementary side only: sys_normal ⇒ env carries P/Q, else sys does.
@@ -504,25 +632,24 @@ CompH build_comp(const RenormBlock& Lb,
     // (value-less) DotOp there, so its emit produces no terms: each rank's µ list carries the
     // shared terms plus exactly its S-coupling terms. That is precisely the owner slice the plan
     // would have cut — collectives never key on the µ list (σ/diag are element-wise allreduces).
-    for (int i : h.sys.orbs)
-        for (int s = 0; s < 2; ++s)
-            emit(h.sys.cre.at({i, s}).facs,
-                 h.env.S.at({i, s}).facs,
-                 +1.0,
-                 true,
-                 true,
-                 dist.s_key_owner(i, s),
-                 skey(i, s, 1));
-    // −(S_i^S · a†_i^E + h.c.)   (i ∈ env) — same keyed owner (see above).
-    for (int i : h.env.orbs)
-        for (int s = 0; s < 2; ++s)
-            emit(h.sys.S.at({i, s}).facs,
-                 h.env.cre.at({i, s}).facs,
-                 -1.0,
-                 true,
-                 true,
-                 dist.s_key_owner(i, s),
-                 skey(i, s, 1));
+    // With the S split a rank's S(i,s) holds the rows of its parts, and its terms are its own
+    // (owner this rank, HTerm::part).
+    auto emit_s = [&]() {
+        auto one = [&](const std::vector<Fac>& sf, const std::vector<Fac>& ef, double sign, int i, int s) {
+            const std::size_t n0 = h.terms.size();
+            emit(sf, ef, sign, true, true, split_on ? dist.rank() : dist.s_key_owner(i, s), skey(i, s, 1));
+            if (split_on)
+                for (std::size_t k = n0; k < h.terms.size(); ++k)
+                    h.terms[k].part = true;
+        };
+        for (int i : h.sys.orbs)
+            for (int s = 0; s < 2; ++s)
+                one(h.sys.cre.at({i, s}).facs, h.env.S.at({i, s}).facs, +1.0, i, s);
+        // −(S_i^S · a†_i^E + h.c.)   (i ∈ env) — same keyed owner (see above).
+        for (int i : h.env.orbs)
+            for (int s = 0; s < 2; ++s)
+                one(h.sys.S.at({i, s}).facs, h.env.cre.at({i, s}).facs, -1.0, i, s);
+    };
     // 2-index family (dynamic NC/CN). NC: normal A,B on sys, complementary P,Q on env,
     // indexed by sys orbitals (k_sys² terms). CN: flip — complementary P,Q on sys, normal
     // A,B on env, indexed by env orbitals (k_env² terms). Pick the shorter block.
@@ -551,10 +678,28 @@ CompH build_comp(const RenormBlock& Lb,
                             emit(Bsf.at(k).facs, Bef.at(k).facs, +1.0, false, mi < mj, ow, pkey(mi, mj, 0));
                         }
         };
-    if (sys_normal) // normal A,B on sys; complementary P,Q on env
-        two_index(h.sys.A, h.env.P, h.sys.B, h.env.Q, h.sys.orbs);
-    else // complementary P,Q on sys; normal A,B on env
-        two_index(h.sys.P, h.env.A, h.sys.Q, h.env.B, h.env.orbs);
+    auto emit_two_index = [&]() {
+        if (sys_normal) // normal A,B on sys; complementary P,Q on env
+            two_index(h.sys.A, h.env.P, h.sys.B, h.env.Q, h.sys.orbs);
+        else // complementary P,Q on sys; normal A,B on env
+            two_index(h.sys.P, h.env.A, h.sys.Q, h.env.B, h.env.orbs);
+    };
+
+    if (!split_on) {
+        emit_s();
+        emit_two_index();
+    }
+    else {
+        // The other terms first (the two-index family set aside to keep the term order), the comp-S
+        // split over their loads, then the S couplings.
+        const std::size_t n_pre = h.terms.size();
+        emit_two_index();
+        TermList post(h.terms.begin() + static_cast<std::ptrdiff_t>(n_pre), h.terms.end());
+        h.terms.resize(n_pre);
+        form_split_s(h, post, form_comp_s, s_device && s_done == Distribution::SCompletion::DeviceRegion, dist);
+        emit_s();
+        h.terms.insert(h.terms.end(), post.begin(), post.end());
+    }
 
     tag_operands(h, Lb, Rb, dist);
     return h;

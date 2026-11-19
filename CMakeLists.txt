@@ -91,6 +91,7 @@ add_library(compop STATIC
   src/compop/matvec/plan_su2.cpp
   src/compop/matvec/psi_layout.cpp
   src/compop/matvec/schedule.cpp
+  src/compop/matvec/term_cost.cpp
   src/compop/measure/abelian_view.cpp
   src/compop/measure/element.cpp
   src/compop/measure/observable.cpp

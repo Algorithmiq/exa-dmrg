@@ -58,8 +58,9 @@ private:
 // The parts of a bond's comp-S keys at np ranks: every key cut at row-sector boundaries into parts
 // of about a quarter of the even share of the S work (with min_parts > 0 at least that many where
 // its nonzero rows and np allow), the parts placed largest first on the rank with the least load
-// (its other terms plus the parts placed so far), ties to the lower key, row and rank.
-SSplit place_s_parts(const SCost& cost, int np, int min_parts);
+// (its other terms plus the parts placed so far), ties to the lower key, row and rank. load_out:
+// the ranks' loads with the parts.
+SSplit place_s_parts(const SCost& cost, int np, int min_parts, std::vector<double>* load_out = nullptr);
 
 class Distribution {
 public:
@@ -153,8 +154,9 @@ public:
     // Whether the comp-S keys of a bond with n_keys keys are split over the ranks (COMPOP_S_SPLIT).
     // Rank-uniform: it depends on the rank count, n_keys and the broadcast configuration only.
     bool s_split_on(int n_keys) const;
-    // The parts of a bond's comp-S keys from their structural cost at this rank count.
-    SSplit s_split(const SCost& cost) const;
+    // The parts of a bond's comp-S keys from their structural cost at this rank count (load_out as
+    // place_s_parts).
+    SSplit s_split(const SCost& cost, std::vector<double>* load_out = nullptr) const;
     // A slab group for keys whose consumers span hosts: completed by an all-reduce, landed everywhere.
     static constexpr int kAllRanks = -1;
     // The slab group of a key cut into parts: the host leader of their ranks when they share one,
