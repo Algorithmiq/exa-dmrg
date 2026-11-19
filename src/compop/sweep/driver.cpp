@@ -134,6 +134,17 @@ RunResult run_dmrg(const FCIDUMP &fd,
                             n_sweeps,
                             measure != nullptr,
                             weights);
+    // A trial start from a save continues the saved run when it runs on the save's integrals, roots,
+    // weights and bond dimension: it then reports the lowest energy over both parts. Every rank reads
+    // the same save and holds rank 0's integrals, so the ranks agree without a collective.
+    if (start.trial() && keep->record.valid()) {
+        if (keep->record.continued_by(integral_fingerprint(fd), weights, max_bond))
+            conv.carry(keep->record.energy, keep->record.energies);
+        else if (root && ctx.prof.on())
+            std::fprintf(stderr,
+                         "[compop] the save's energy belongs to other integrals, weights or bond dimension; "
+                         "the run reports its own\n");
+    }
     // Comp-op shells (comp_shell): on by default; the matvec executor forms the
     // comp-op values (the GPU in d_op, the host executor once per bond).
     // cfg.no_compshell forces the materialized build (comp-ops built on the
@@ -405,7 +416,14 @@ RunResult run_dmrg(const FCIDUMP &fd,
     }
     store.set_sweep_phase(); // from here, OOC disk I/O is the recurring (async-hidable) sweep traffic
     // The isometries of every half of a solving sweep, saved as it ends (checkpoint.hpp).
-    const Checkpointer ckpt(ctx, frozen ? std::string() : opts.checkpoint_dir, K, SZ{n_elec, two_sz}, opts.site_order);
+    const Checkpointer ckpt(ctx,
+                            frozen ? std::string() : opts.checkpoint_dir,
+                            K,
+                            SZ{n_elec, two_sz},
+                            opts.site_order,
+                            conv,
+                            fd,
+                            max_bond);
     // The run around its sweeps: the convergence monitor, the profiling summaries and the trims.
     ProfSnap sw_a;
     SweepRunFns hooks;
@@ -578,6 +596,7 @@ RunResult run_dmrg(const FCIDUMP &fd,
         keep->vac = vac;
         keep->isometries_only = false; // the run rebuilt the blocks — a complete state again
         keep->trial_sys = false;
+        keep->record = EnergyRecord();                // consumed: a later run does not continue the save
         keep->sym = su2 ? SymMode::SU2 : SymMode::U1; // the labels; unrestricted integrals do not change them
         keep->uhf = fd.uhf;
         keep->order = opts.site_order;

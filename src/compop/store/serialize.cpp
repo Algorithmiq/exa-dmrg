@@ -1,7 +1,10 @@
 #include "compop/store/serialize.hpp"
 
 #include <array>
+#include <cmath>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <istream>
@@ -354,6 +357,13 @@ std::string site_file(const ChainManifest& m, int k) {
 int centre_bond(const ChainManifest& m) {
     return m.sys ? m.norb - 2 : 0;
 }
+
+// A double that reads back to the same bits.
+std::string exact(double v) {
+    char b[32];
+    std::snprintf(b, sizeof b, "%.17g", v);
+    return b;
+}
 } // namespace
 
 void write_isometry_dir(const std::string& dir,
@@ -399,13 +409,26 @@ void write_isometry_dir(const std::string& dir,
     {
         // Written last: a directory without it is an interrupted save.
         std::ofstream h(tmp / "manifest");
+        const EnergyRecord& e = m.best;
+        const bool rec = e.valid();
+        char ints[24];
+        std::snprintf(ints, sizeof ints, "%016llx", static_cast<unsigned long long>(rec ? e.integrals : 0));
         h << kManifestMagic << ' ' << kManifestVersion << '\n'
           << "sym " << (label_mode(m.sym) == SymMode::SU2 ? "su2" : "u1") << '\n'
           << "norb " << m.norb << '\n'
           << "target " << m.target.n << ' ' << m.target.two_sz << '\n'
           << "side " << (m.sys ? "sys" : "env") << '\n'
           << "centre " << roots << '\n'
-          << "order";
+          << "energy " << (rec ? exact(e.energy) : std::string("none")) << '\n'
+          << "energies";
+        if (rec)
+            for (const double x : e.energies)
+                h << ' ' << exact(x);
+        h << "\nweights";
+        if (rec)
+            for (const double x : e.weights)
+                h << ' ' << exact(x);
+        h << "\nmax_bond " << (rec ? e.max_bond : 0) << '\n' << "integrals " << ints << '\n' << "order";
         for (int k = 0; k < m.norb; ++k)
             h << ' ' << (m.order.empty() ? k : m.order[static_cast<std::size_t>(k)]);
         h << '\n';
@@ -448,6 +471,13 @@ ChainManifest read_chain_manifest(const std::string& dir) {
         if (!(is >> key) || key != k)
             fail(std::string("no '") + k + "' line");
     };
+    const auto number = [&](const std::string& w, const char* what) {
+        char* end = nullptr;
+        const double v = std::strtod(w.c_str(), &end);
+        if (w.empty() || *end != '\0' || !std::isfinite(v))
+            fail(std::string("unreadable ") + what);
+        return v;
+    };
     ChainManifest m;
     next("sym");
     if (!(is >> word) || (word != "u1" && word != "su2"))
@@ -466,6 +496,31 @@ ChainManifest read_chain_manifest(const std::string& dir) {
     next("centre");
     if (!(is >> m.centre_roots) || m.centre_roots < 0)
         fail("unreadable centre");
+    EnergyRecord& e = m.best;
+    next("energy");
+    if (!(is >> word))
+        fail("unreadable energy");
+    const bool rec = word != "none";
+    if (rec)
+        e.energy = number(word, "energy");
+    next("energies");
+    while (is >> word)
+        e.energies.push_back(number(word, "root energy"));
+    next("weights");
+    while (is >> word)
+        e.weights.push_back(number(word, "weight"));
+    next("max_bond");
+    if (!(is >> e.max_bond))
+        fail("unreadable bond dimension");
+    next("integrals");
+    if (!(is >> word) || word.size() != 16)
+        fail("unreadable integral fingerprint");
+    char* end = nullptr;
+    e.integrals = std::strtoull(word.c_str(), &end, 16);
+    if (*end != '\0')
+        fail("unreadable integral fingerprint");
+    if (rec != e.valid() || (!rec && !(e.energies.empty() && e.weights.empty())))
+        fail("an inconsistent energy record");
     next("order");
     m.order.resize(static_cast<std::size_t>(m.norb));
     for (int& o : m.order)

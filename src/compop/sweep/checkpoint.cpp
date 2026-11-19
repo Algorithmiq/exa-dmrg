@@ -15,24 +15,36 @@ double steady_now() {
 }
 } // namespace
 
-Checkpointer::Checkpointer(const RunContext& ctx, std::string dir, int K, SZ target, std::vector<int> order)
+Checkpointer::Checkpointer(const RunContext& ctx,
+                           std::string dir,
+                           int K,
+                           SZ target,
+                           std::vector<int> order,
+                           const ConvergenceMonitor& conv,
+                           const FCIDUMP& fd,
+                           int max_bond)
     : dir_(std::move(dir)),
       sym_(ctx.sym.kind),
       K_(K),
       target_(target),
       order_(std::move(order)),
+      conv_(conv),
+      max_bond_(max_bond),
       on_(!dir_.empty() && ctx.comm.root()),
-      prof_(ctx.prof.on()) {}
+      prof_(ctx.prof.on()) {
+    if (on_)
+        integrals_ = integral_fingerprint(fd);
+}
 
 void Checkpointer::half_done(bool fwd, ChainStore& store, const StateBlock& centre) const {
     if (!on_)
         return;
     const double t = prof_ ? steady_now() : 0;
-    write_isometry_dir(
-        dir_,
-        ChainManifest{sym_, K_, target_, /*sys=*/fwd, order_},
-        [&](int k) { return store.isometry(fwd, k); },
-        &centre);
+    ChainManifest m{sym_, K_, target_, /*sys=*/fwd, order_};
+    m.best = conv_.best();
+    m.best.max_bond = max_bond_;
+    m.best.integrals = integrals_;
+    write_isometry_dir(dir_, m, [&](int k) { return store.isometry(fwd, k); }, &centre);
     if (prof_)
         std::fprintf(stderr,
                      "  [checkpoint] %s isometries saved to %s (%.1f s)\n",
@@ -44,10 +56,12 @@ void Checkpointer::half_done(bool fwd, ChainStore& store, const StateBlock& cent
 void Checkpointer::save_retained(const std::string& dir,
                                  const RetainedState& st,
                                  const std::vector<int>& order,
+                                 const EnergyRecord& best,
                                  const Comm& comm) {
     if (!comm.root())
         return;
-    const ChainManifest m{st.sym, st.K, SZ{st.n_elec, st.two_sz}, /*sys=*/false, order};
+    ChainManifest m{st.sym, st.K, SZ{st.n_elec, st.two_sz}, /*sys=*/false, order};
+    m.best = best;
     // The retained state belongs to the environment chain only at bond 0 after a backward half.
     const bool centre = !st.psi_fwd && st.psi_bond == 0;
     const SymModeScope labels(st.sym); // the centre is written in the state's mode

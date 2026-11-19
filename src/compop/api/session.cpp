@@ -117,7 +117,8 @@ Session::Session(FCIDUMP fd, int n_elec, int two_sz, RunOptions opts)
       n_elec_(n_elec),
       two_sz_(two_sz),
       comm_(compop_mpi_set(opts_.comm_f)),
-      dw_(std::numeric_limits<double>::quiet_NaN()) {
+      dw_(std::numeric_limits<double>::quiet_NaN()),
+      energy_(std::numeric_limits<double>::quiet_NaN()) {
     share_integrals(comm_, fd_, n_elec_, two_sz_);
     share_reorder(comm_, opts_.reorder, opts_.sym);
     init_order();
@@ -129,7 +130,8 @@ Session::Session(FCIDUMP fd, int n_elec, int two_sz, RunOptions opts, Shared)
       n_elec_(n_elec),
       two_sz_(two_sz),
       comm_(compop_mpi_set(opts_.comm_f)),
-      dw_(std::numeric_limits<double>::quiet_NaN()) {
+      dw_(std::numeric_limits<double>::quiet_NaN()),
+      energy_(std::numeric_limits<double>::quiet_NaN()) {
     init_order();
 }
 
@@ -446,7 +448,8 @@ double Session::trial_start(std::vector<BlockC> chain,
                             int n_sweeps,
                             double e_conv,
                             std::vector<double> noise,
-                            StateBlock centre) {
+                            StateBlock centre,
+                            EnergyRecord record) {
     const CommScope comm_scope(comm_); // this session's communicator outside its runs
     const int K = fd_.norb;
     cleanup(); // at most one retained MPS, exactly as compute() does
@@ -466,6 +469,7 @@ double Session::trial_start(std::vector<BlockC> chain,
     st_.psi = std::move(centre);
     st_.psi_fwd = sys;
     st_.psi_bond = sys ? K - 2 : 0;
+    st_.record = std::move(record);
     if (st_.use_ooc) {
         // The trial-start warm-up reads the chain back from the pager under OOC, so it has
         // to be there, not just in RAM. Creating the scratch here (instead of letting the driver
@@ -489,7 +493,15 @@ void Session::save_isometries(const std::string& dir) const {
     const CommScope comm_scope(comm_); // this session's communicator outside its runs
     if (!st_.valid())
         throw std::runtime_error("Session: no retained MPS — call compute() first");
-    Checkpointer::save_retained(dir, st_, order_, comm_);
+    EnergyRecord best;
+    if (std::isfinite(energy_) && !energies_.empty()) {
+        best.energy = energy_;
+        best.energies = energies_;
+        best.weights = weights_;
+        best.max_bond = st_.max_bond;
+        best.integrals = integral_fingerprint(fd_);
+    }
+    Checkpointer::save_retained(dir, st_, order_, best, comm_);
 }
 
 double Session::trial_isometries(const std::string& dir,
@@ -502,6 +514,7 @@ double Session::trial_isometries(const std::string& dir,
     const SymMode labels = opts_.sym == SymMode::SU2 ? SymMode::SU2 : SymMode::U1;
     state::Mps chain;
     StateBlock centre;
+    EnergyRecord record;
     agree_on([&] {
         if (n_sweeps < 1)
             throw std::runtime_error("Session: trial_isometries needs n_sweeps >= 1");
@@ -533,6 +546,7 @@ double Session::trial_isometries(const std::string& dir,
         state::validate(chain);
         const SymModeScope scope(labels); // the centre is read in the session's mode
         centre = read_centre(dir, m);
+        record = m.best;
     });
     // The side decides the direction of the first half, so every rank must have read the same one.
     const bool sys = chain.gauge == state::Gauge::Left;
@@ -541,7 +555,14 @@ double Session::trial_isometries(const std::string& dir,
     compop_allreduce_max(sys_any);
     if (sys_all != sys_any)
         throw std::runtime_error("Session: trial_isometries: the ranks read different chain sides from " + dir);
-    return trial_start(state::to_blockc(chain), sys, max_bond, n_sweeps, e_conv, std::move(noise), std::move(centre));
+    return trial_start(state::to_blockc(chain),
+                       sys,
+                       max_bond,
+                       n_sweeps,
+                       e_conv,
+                       std::move(noise),
+                       std::move(centre),
+                       std::move(record));
 }
 
 namespace {
@@ -687,6 +708,7 @@ double Session::run(int max_bond, int n_sweeps, const RunOptions& o) {
     const CommScope comm_scope(comm_); // this session's communicator outside its runs
     const RunResult r = run_dmrg(fd_, n_elec_, two_sz_, max_bond, n_sweeps, o, &st_);
     dw_ = r.discarded; // the final sweep's max — pairs with the energy for extrapolation
+    energy_ = r.energy;
     energies_ = r.energies;
     weights_ = r.weights;
     sweep_energies_ = r.sweep_energies;

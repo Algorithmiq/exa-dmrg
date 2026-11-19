@@ -23,6 +23,21 @@ ConvergenceMonitor::ConvergenceMonitor(double e_conv,
       frozen_(frozen),
       weights_(std::move(weights)) {}
 
+void ConvergenceMonitor::carry(double energy, const std::vector<double>& energies) {
+    best_ = energy;
+    best_roots_ = energies;
+}
+
+EnergyRecord ConvergenceMonitor::best() const {
+    EnergyRecord r;
+    if (frozen_ || best_roots_.empty())
+        return r;
+    r.energy = best_;
+    r.energies = best_roots_;
+    r.weights = weights_;
+    return r;
+}
+
 void ConvergenceMonitor::begin_sweep(int sweep) {
     sweep_ = sweep;
     cur_e_ = frozen_ ? std::numeric_limits<double>::quiet_NaN() : std::numeric_limits<double>::infinity();

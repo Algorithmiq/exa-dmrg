@@ -133,18 +133,19 @@ public:
 
     // The retained MPS's environment isometries in their stored block-sparse form, one file per
     // site under `dir` (replaced as a whole) — the restart point of a run longer than one job —
-    // with the retained state when it sits at bond 0 (the last run ended backward). Only rank 0
-    // writes; not collective.
+    // with the retained state when it sits at bond 0 (the last run ended backward) and the last
+    // run's energy (EnergyRecord). Only rank 0 writes; not collective.
     void save_isometries(const std::string& dir) const;
     // Checkpoints for the runs that follow: after every half of a solving sweep, rank 0 saves the
     // isometries that half produced to `dir` (the environment chain after a backward half, as
-    // save_isometries() writes it, the system chain after a forward one) and the state at the
-    // half's last bond. Empty turns them off.
+    // save_isometries() writes it, the system chain after a forward one), the state at the half's
+    // last bond and the run's lowest energy so far. Empty turns them off.
     void set_checkpoint(const std::string& dir) { opts_.checkpoint_dir = dir; }
     // trial_mps() from save_isometries()'s or a checkpoint's files: every rank reads them, and they
     // must come from a session of the same orbital count, target and orbital order. A system chain
     // (a checkpoint after a forward half) rebuilds the left blocks and starts with a backward half.
-    // A saved state seeds the first bond.
+    // A saved state seeds the first bond. On the saved run's integrals, weights and bond dimension
+    // the run continues the saved one and returns the lowest energy over both parts.
     double trial_isometries(const std::string& dir,
                             int max_bond,
                             int n_sweeps,
@@ -222,14 +223,16 @@ private:
     // site → orbital: order_, or the identity when it is empty.
     std::vector<int> site_map() const;
     // The common tail of the trial starts: the isometries of one side (sys = the system chain)
-    // become the retained state, with the state at the chain end the run starts from (empty: none).
+    // become the retained state, with the state at the chain end the run starts from (empty: none)
+    // and the energy of the run it continues (invalid: none).
     double trial_start(std::vector<BlockC> chain,
                        bool sys,
                        int max_bond,
                        int n_sweeps,
                        double e_conv,
                        std::vector<double> noise,
-                       StateBlock centre = StateBlock());
+                       StateBlock centre = StateBlock(),
+                       EnergyRecord record = EnergyRecord());
     void ensure_measured(); // the post-run forward measurement pass (see session.cpp)
     // A solving run on the retained state: records the run's figures and what the state describes,
     // returns the energy.
@@ -248,7 +251,8 @@ private:
     std::vector<int> order_; // site k holds orbital order_[k]; empty = the orbital order
     bool order_fixed_ = true;
     RetainedState st_;
-    double dw_; // last compute()'s final-sweep max discarded weight
+    double dw_;     // last compute()'s final-sweep max discarded weight
+    double energy_; // last compute()'s energy
     int sweeps_done_ = 0;
     bool converged_ = false;
     bool measured_ = false;

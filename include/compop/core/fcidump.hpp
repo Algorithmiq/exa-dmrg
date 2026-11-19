@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -55,5 +56,9 @@ private:
 
 // Parse an FCIDUMP file. Throws std::runtime_error on malformed input.
 FCIDUMP read_fcidump(const std::string& path);
+
+// A 64-bit hash of the integrals as stored: the orbital count, the flavour, ecore and every block,
+// bit for bit, in their order. Two Hamiltonians that differ in any bit get different hashes.
+std::uint64_t integral_fingerprint(const FCIDUMP& fd);
 
 } // namespace compop

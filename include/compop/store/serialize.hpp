@@ -1,8 +1,10 @@
 #pragma once
 
+#include <cmath>
 #include <cstdint>
 #include <functional>
 #include <iosfwd>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -40,6 +42,25 @@ std::int64_t stream_bsop_values(std::istream& is,
 void write_blockc(std::ostream& os, const BlockC& c);
 BlockC read_blockc(std::istream& is);
 
+// The lowest energy of a run so far. A save carries it, so that the run continued from the save
+// reports the lowest over both parts. It belongs to one Hamiltonian (integral_fingerprint), one set
+// of roots and weights and one bond dimension; a continuation that differs in any of them does not
+// take it.
+struct EnergyRecord {
+    double energy = std::numeric_limits<double>::quiet_NaN(); // Σ_i w_i E_i, incl. ecore
+    std::vector<double> energies;                             // the roots' energies at that bond
+    std::vector<double> weights;                              // the roots' weights
+    int max_bond = 0;
+    std::uint64_t integrals = 0; // integral_fingerprint() of the run's integrals
+
+    bool valid() const { return std::isfinite(energy) && !energies.empty() && energies.size() == weights.size(); }
+    // Whether a run on integrals of this fingerprint, with these weights and this bond dimension,
+    // continues the recorded one.
+    bool continued_by(std::uint64_t ints, const std::vector<double>& w, int bond) const {
+        return valid() && integrals == ints && weights == w && max_bond == bond;
+    }
+};
+
 // A saved isometry chain: a directory with one file per site 1..K-2 (Ce_k.bin for the environment
 // chain, Cs_k.bin for the system chain), optionally the two-site state at the chain's end
 // (centre.bin), and a text manifest written last, so a directory without one is an interrupted
@@ -50,6 +71,11 @@ BlockC read_blockc(std::istream& is);
 //     target N 2Sz|2S
 //     side env|sys
 //     centre R                      (the roots in centre.bin; 0 = no centre)
+//     energy E|none                 (EnergyRecord; values with 17 significant digits)
+//     energies e_1 ... e_R
+//     weights w_1 ... w_R
+//     max_bond M
+//     integrals h                   (16 hex digits)
 //     order o_0 ... o_{K-1}         (site k holds orbital o_k; the identity when not reordered)
 // Each site file carries a header (magic, version, symmetry, side, site) before the BlockC. The
 // centre sits at bond 0 of an environment chain and at bond K-2 of a system chain, where the other
@@ -62,6 +88,7 @@ struct ChainManifest {
     bool sys = false;       // the system chain instead of the environment one
     std::vector<int> order; // empty = the orbital order
     int centre_roots = 0;   // the roots of the saved centre (0: none); set by write_isometry_dir
+    EnergyRecord best;      // the run's lowest energy when it saved (invalid: none)
 };
 // Writes the directory as a whole (through dir.new, replacing dir). at(k) gives site k; centre
 // (null or empty: none) is the state at the chain's end, written in the current symmetry mode.

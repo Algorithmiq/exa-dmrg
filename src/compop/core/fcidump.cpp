@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstring>
 #include <fstream>
 #include <sstream>
 #include <stdexcept>
@@ -175,6 +176,29 @@ FCIDUMP read_fcidump(const std::string& path) {
     }
 
     return fd;
+}
+
+std::uint64_t integral_fingerprint(const FCIDUMP& fd) {
+    // FNV-1a over 64-bit words
+    std::uint64_t h = 1469598103934665603ull;
+    const auto mix = [&h](std::uint64_t w) {
+        h ^= w;
+        h *= 1099511628211ull;
+    };
+    const auto bits = [](double v) {
+        std::uint64_t w = 0;
+        std::memcpy(&w, &v, sizeof w);
+        return w;
+    };
+    mix(static_cast<std::uint64_t>(fd.norb));
+    mix(fd.uhf ? 1 : 0);
+    mix(bits(fd.ecore));
+    for (const std::vector<double>* v : {&fd.h1e, &fd.h1b, &fd.h2e, &fd.h2ab, &fd.h2bb}) {
+        mix(static_cast<std::uint64_t>(v->size()));
+        for (const double x : *v)
+            mix(bits(x));
+    }
+    return h;
 }
 
 } // namespace compop

@@ -13,6 +13,7 @@
 #include "compop/store/async_ooc.hpp"
 #include "compop/store/block_pager.hpp"
 #include "compop/store/renorm_block.hpp"
+#include "compop/store/serialize.hpp" // EnergyRecord
 
 namespace compop {
 
@@ -58,6 +59,9 @@ struct RetainedState {
     // Trial mode from the system chain instead (a save after a forward half): only CsysBc is
     // meaningful, the warm-up rebuilds the left blocks from it and the run starts backward.
     bool trial_sys = false;
+    // The lowest energy of the run a trial start continues (a save's, see EnergyRecord). The run
+    // takes it when it continues that run and clears it on the way out.
+    EnergyRecord record;
     // The labels of the retained blocks: (N, 2Sz) in U1 mode, (N, 2S) over multiplet bases in SU2
     // mode, so a cross-mode reuse is refused. Set by the run.
     SymMode sym = SymMode::U1;

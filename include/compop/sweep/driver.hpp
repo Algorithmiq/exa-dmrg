@@ -91,8 +91,8 @@ struct RunOptions {
     std::string scratch_dir; // OOC scratch root; empty = default (COMPOP_SCRATCH / TMPDIR / cwd)
     // After every half of a solving sweep rank 0 saves the isometries that half produced here (the
     // system isometries after a forward half, the environment isometries after a backward one;
-    // write_isometry_dir, the format trial_isometries() reads), with the half's final state; empty =
-    // no checkpoints. Per-rank.
+    // write_isometry_dir, the format trial_isometries() reads), with the half's final state and the
+    // run's lowest energy so far; empty = no checkpoints. Per-rank.
     std::string checkpoint_dir;
     // Orbital reordering, applied by the Session: it chooses the chain order, solves on the
     // integrals permuted into it and returns every orbital-indexed result in the caller's order.
@@ -134,7 +134,8 @@ DenseMatrix sector_vecs(const DenseMatrix& A, const std::vector<SZ>& qn, int M, 
 struct RunResult {
     // The lowest state-averaged bond energy of the run, Σ_i w_i E_i (incl. ecore; one root's energy
     // for one root); a resumed run's first sweep, which solves in mixed bases, does not count unless
-    // it is the only one.
+    // it is the only one. A trial start that continues a save (RetainedState::record) counts the
+    // saved run's lowest too.
     double energy = std::numeric_limits<double>::quiet_NaN();
     // The energies of the roots at that bond, in energy order (empty in a frozen run), and their
     // weights.

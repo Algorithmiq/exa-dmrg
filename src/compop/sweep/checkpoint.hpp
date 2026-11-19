@@ -2,14 +2,18 @@
 // checkpoints of a run and the saves of a retained state. Private to src/compop.
 #pragma once
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
 #include "compop/comm/mpi.hpp"
+#include "compop/core/fcidump.hpp"
 #include "compop/core/quantum_number.hpp"
 #include "compop/core/state_block.hpp"
 #include "compop/core/symmetry.hpp"
+#include "compop/store/serialize.hpp"
 #include "compop/sweep/chain_store.hpp"
+#include "compop/sweep/convergence.hpp"
 #include "compop/sweep/retained.hpp"
 
 namespace compop {
@@ -17,10 +21,18 @@ namespace compop {
 // After every half of a solving sweep rank 0 saves the isometries that half produced: the system
 // chain after a forward half, the environment chain after a backward one, each of which then
 // belongs to this sweep. The save also holds the half's final state, at the chain end where the
-// next half starts. An empty directory writes nothing.
+// next half starts, and the run's lowest energy so far (conv's, for the integrals fd at max_bond).
+// An empty directory writes nothing.
 class Checkpointer {
 public:
-    Checkpointer(const RunContext& ctx, std::string dir, int K, SZ target, std::vector<int> order);
+    Checkpointer(const RunContext& ctx,
+                 std::string dir,
+                 int K,
+                 SZ target,
+                 std::vector<int> order,
+                 const ConvergenceMonitor& conv,
+                 const FCIDUMP& fd,
+                 int max_bond);
     // Whether this rank writes checkpoints.
     bool on() const { return on_; }
     // The chain the half that just ended produced (fwd: a forward half, the system chain) and the
@@ -28,11 +40,12 @@ public:
     void half_done(bool fwd, ChainStore& store, const StateBlock& centre) const;
 
     // The environment chain of a retained state to `dir` (Session::save_isometries), with the
-    // retained state when it sits at bond 0 after a backward half. The root of `comm` writes; not
-    // collective.
+    // retained state when it sits at bond 0 after a backward half, and `best`. The root of `comm`
+    // writes; not collective.
     static void save_retained(const std::string& dir,
                               const RetainedState& st,
                               const std::vector<int>& order,
+                              const EnergyRecord& best,
                               const Comm& comm);
 
 private:
@@ -41,6 +54,9 @@ private:
     int K_;
     SZ target_;
     std::vector<int> order_;
+    const ConvergenceMonitor& conv_;
+    int max_bond_;
+    std::uint64_t integrals_ = 0;
     bool on_, prof_;
 };
 

@@ -4,6 +4,7 @@
 #include <limits>
 #include <vector>
 
+#include "compop/store/serialize.hpp" // EnergyRecord
 #include "compop/sweep/driver.hpp"
 
 namespace compop {
@@ -29,7 +30,8 @@ namespace compop {
 // sweep's energy is not a converged variational number. A resumed run's first sweep solves in
 // mixed bases — the side it re-decimates first is already at the new bond dimension while the
 // other is still in the old one — so its energies are not variational: it is excluded from the
-// comparison and from the run's energy, unless it is the only sweep.
+// comparison and from the run's energy, unless it is the only sweep. A run that continues a save
+// starts from the save's lowest energy (carry), so its energy is the lowest over both parts.
 class ConvergenceMonitor {
 public:
     // frozen: a measurement run, which solves no bond and has no energies; weights: the roots'.
@@ -39,6 +41,14 @@ public:
                        int n_sweeps,
                        bool frozen,
                        std::vector<double> weights = {1.0});
+
+    // The lowest averaged energy of the run this one continues and its roots' energies: the run's
+    // energy is the lower of it and its own. Before the first sweep.
+    void carry(double energy, const std::vector<double>& energies);
+    // The run's lowest averaged bond energy so far with its roots' energies and the weights, the
+    // carried one included; invalid before there is one. The bond dimension and the integrals are
+    // the caller's to fill in.
+    EnergyRecord best() const;
 
     void begin_sweep(int sweep);
     void bond(const std::vector<double>& e); // a solved bond's root energies (incl. ecore)
