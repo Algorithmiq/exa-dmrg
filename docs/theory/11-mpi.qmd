@@ -99,6 +99,39 @@ Davidson iteration completes it. Three lockstep rules keep the ranks bit-identic
   all-gather of the ranks' slices, which is already identical everywhere. After the host
   loop rank 0's $\Psi$ is broadcast.
 
+## The S split
+
+There are only two $S$ keys per orbital, so once the ranks outnumber them the ranks without a key
+wait for the ones with one, and near the chain ends, where the $S$ couplings are most of a bond's
+work, a few keys carry it all. The **S split** cuts the work of a key over several ranks without
+extra FLOPs. A *part* of the complementary $S_{i\sigma}$ of one half is a range $[lo, hi)$ of the row
+sectors of its operator (over all of its dot factors). Its rank downloads only those rows of the
+completed operator and applies the key's coupling terms with them, so every block of $S$ is
+applied exactly once, and the non-transposed terms of different parts write disjoint rows of
+$\sigma$. Where the operator stands on the left block, the stage-1 GEMMs of a part skip the
+wavefunction blocks none of its rows reads, so the parts do not repeat them either.
+
+Parts are chosen per bond by cost, from structure only. Every rank counts the GEMM flops of its
+own other terms exactly as the plan will lay them out, and one all-gather of these numbers makes
+the loads rank-uniform. Every key is costed by row sector the same way, cut at sector boundaries
+into parts of about a quarter of the even $S$ share per rank, and the parts are placed largest
+first on the rank with the least load. The $S$ work therefore also fills the gaps the pair map
+leaves, which an even split of $S$ alone would not.
+
+The split is on when the ranks outnumber the $S$ keys of a bond (`s_split`, `COMPOP_S_SPLIT`: 0
+never, 1 that rule, 2 at every rank count above one). Below that rank count nothing changes. A key
+whose parts sit on one host keeps the directed completion of its slab; a key spread over hosts is
+completed by an all-reduce. The stored `cre`/`des`/$S$ of a key, the internal couplings and the
+spin-adapted engine keep the map $m \bmod n_p$.
+
+::: {.callout-note title="In the code"}
+`Distribution::s_split` and `place_s_parts`
+([`src/compop/dist/s_split.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/dist/s_split.cpp)),
+the cost `U1TermCost`
+([`src/compop/matvec/term_cost.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/matvec/term_cost.cpp)),
+the wiring `form_split_s` in `build_comp` and the part downloads in `comp_S_region_reduce`.
+:::
+
 ## The growth under MPI
 
 One growth step distributes as follows: every rank forms and projects only its owned pair
@@ -170,6 +203,7 @@ collective on it.
 | Krylov lockstep | — | `bcast_dbv`, `Distribution::allgather_device` / `reduce_scatter_device`, voted restarts | `src/compop/solver/davidson_host.cpp`, `src/compop/backend/gpu/davidson.cu`, `src/compop/dist/dist_1d.cpp` |
 | grow distribution | — | `filter_sh_recipe`, `allreduce_grow_sh`, owned-pair output filter | `src/compop/algebra/recipes_u1.cpp`, `src/compop/renorm/grow_gpu.cpp`, `src/compop/store/renorm_block.cpp` |
 | Δq-region reduce | — | `comp_S_region_reduce`, region paths in `form_comp_P/Q_gpu` | `src/compop/heff/comp_s.cpp`, `src/compop/algebra/comp_pq_forming.cpp` |
+| S split | — | `Distribution::s_split`, `place_s_parts`, `U1TermCost`, `form_split_s`, `HTerm::part` | `src/compop/dist/s_split.cpp`, `src/compop/matvec/term_cost.cpp`, `src/compop/heff/comp_build.cpp` |
 | distributed decimation | — | sector owners + share in `decimate_core` | `src/compop/decimate/renorm_bs.cpp` |
 | NCCL bootstrap + transports | — | `compop_nccl_bootstrap`, `gpu_allreduce_region` / `_host_region` | `src/compop/comm/mpi.cpp`, `src/compop/backend/gpu/device_coll.cu` |
 | run context, config broadcast | — | `RunContext` (configuration, symmetry, device, communicator, device collectives, distribution, memory, profiler), payload broadcast in `make_run_context` | `include/compop/util/run_context.hpp`, `src/compop/sweep/run_setup.cpp` |
