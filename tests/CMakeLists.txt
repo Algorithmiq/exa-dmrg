@@ -896,8 +896,9 @@ add_test(NAME pyscf_dmrgci_mpi2
 set_tests_properties(pyscf_dmrgci_mpi2 PROPERTIES
     ENVIRONMENT "GPU_DMRG_TEST_CELL=4,4,200;PYTHONPATH=$<TARGET_FILE_DIR:_compop>${TEST_PYTHONPATH_TAIL};OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1")
 
-# State-averaged runs of several roots over 2 ranks (U(1) device and host, SU(2) device): every root
-# is PySCF FCI's to 1e-9, and the two-rank energies and roots are the one-rank ones (1e-10).
+# State-averaged runs of several roots over 2 ranks (U(1) device and host, SU(2) device; U(1) and SU(2)
+# on the host unless every rank has a card of its own): every root is PySCF FCI's to 1e-9, and the
+# two-rank energies and roots are the one-rank ones (1e-10).
 add_test(NAME compop_excited_states_mpi2
          COMMAND ${COMPOP_MPI_GATE} --np 2 --timeout 1800 --
                  ${Python_EXECUTABLE} -u ${CMAKE_CURRENT_SOURCE_DIR}/python/excited_states_mpi.py)
