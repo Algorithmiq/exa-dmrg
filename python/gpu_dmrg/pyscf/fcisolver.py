@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import sys
+import warnings
 from collections.abc import Sequence
 from pathlib import Path
 from types import ModuleType
@@ -132,6 +133,15 @@ def _is_mode(reorder: object, mode: str) -> bool:
 
 
 # ------------------------------------------------------------------------ solver
+
+
+def _is_state_specific(solver: object) -> bool:
+    """Whether PySCF's ``state_specific_`` wrapped the solver."""
+    try:
+        from pyscf.mcscf.addons import StateSpecificFCISolver
+    except ImportError:
+        return False
+    return isinstance(solver, StateSpecificFCISolver)
 
 
 class DMRGCI(lib.StreamObject):
@@ -323,6 +333,7 @@ class DMRGCI(lib.StreamObject):
         self.lindep = 1e-14  # ... onto whichever solver is installed
 
         self._drv = None  # the live session; holds the MPS
+        self._warned_ss = False
         self._order = None  # the session's chain order: site i holds orbital _order[i]
         self._last = {}
         self._ncall = 0
@@ -586,6 +597,14 @@ class DMRGCI(lib.StreamObject):
         reorder = self._reorder_setting(norb, tag, log)
         args = (h + g) if isinstance(h, tuple) else (h, g)
         uhf = isinstance(h, tuple)
+        if nroots > 1 and _is_state_specific(self) and not self._warned_ss:
+            self._warned_ss = True
+            msg = (
+                "state_specific_: there is no state-specific DMRG yet; the %d roots PySCF asks for are "
+                "solved state-averaged with equal weights and root %d is kept" % (nroots, nroots - 1)
+            )
+            log.warn(msg)
+            warnings.warn(msg, stacklevel=3)
         weights = self._weights()
         kw = self._engine_kwargs(reorder)
         if nroots != 1 or weights is not None:

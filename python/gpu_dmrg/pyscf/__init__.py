@@ -48,6 +48,7 @@ Limitations, all deliberate:
 ``state_specific_``                              no state-specific DMRG: PySCF asks
                                                  for state+1 roots, which run
                                                  state-averaged, and keeps root state
+                                                 (with a warning)
 ``fci.addons.fix_spin_``                         rejected — it injects a
                                                  ``contract_2e`` and asks for an S²
                                                  penalty the engine cannot apply
