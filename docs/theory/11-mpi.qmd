@@ -82,7 +82,8 @@ The term list of chapter 7 is built identically on every rank, with each term ca
 owner (the pair map above for two-index terms, the $S$ key for the $S$ couplings, round-robin for
 the terms over replicated operators).
 A rank executes only its own slice and obtains a *partial* $\sigma$, and one allreduce per
-Davidson iteration completes it. Three lockstep rules keep the ranks bit-identical:
+Davidson iteration completes it. The preconditioner diagonal is taken over the same slice, in both
+symmetries, and completed once per bond. Three lockstep rules keep the ranks bit-identical:
 
 - **The Krylov vector is broadcast every iteration.** The preconditioned residual differs
   across ranks in the last bits (its diagonal was assembled with rank-local reductions).
@@ -95,9 +96,9 @@ Davidson iteration completes it. Three lockstep rules keep the ranks bit-identic
   every rank takes the same branch of every collective sequence.
 - **After each bond solve every rank holds the same converged $\Psi$ and energy**, so
   decimation, growth and prediction run on bit-identical data everywhere and per-solve
-  floating-point drift can never accumulate across bonds. The device Davidson returns the
-  all-gather of the ranks' slices, which is already identical everywhere. After the host
-  loop rank 0's $\Psi$ is broadcast.
+  floating-point drift can never accumulate across bonds. Both Davidson spaces return the
+  all-gather of the ranks' slices, which is already identical everywhere, and rank 0's energy
+  is broadcast.
 
 ## The S split
 
@@ -200,7 +201,7 @@ collective on it.
 | host collectives | — | `compop_allreduce_sum` / `_min` / `_max`, `compop_bcast_bytes`, `compop_all_agree_u64` | `src/compop/comm/mpi.cpp` |
 | block-sparse merge | — | `compop_allreduce_bsops` (flat / pad-to-union / broadcast fallback) | `src/compop/comm/mpi_ops.cpp` |
 | matvec term slice + σ reduce | — | owner tags in `build_comp`, `allreduce_dbv`, `gpu_allreduce_region` | `src/compop/heff/comp_build.cpp`, `src/compop/solver/davidson_host.cpp` |
-| Krylov lockstep | — | `bcast_dbv`, `Distribution::allgather_device` / `reduce_scatter_device`, voted restarts | `src/compop/solver/davidson_host.cpp`, `src/compop/backend/gpu/davidson.cu`, `src/compop/dist/dist_1d.cpp` |
+| Krylov lockstep | — | `Distribution::allgather_device` / `reduce_scatter_device` (and their host forms), voted restarts | `src/compop/solver/davidson_host.cpp`, `src/compop/backend/gpu/davidson.cu`, `src/compop/dist/dist_1d.cpp` |
 | grow distribution | — | `filter_sh_recipe`, `allreduce_grow_sh`, owned-pair output filter | `src/compop/algebra/recipes_u1.cpp`, `src/compop/renorm/grow_gpu.cpp`, `src/compop/store/renorm_block.cpp` |
 | Δq-region reduce | — | `comp_S_region_reduce`, region paths in `form_comp_P/Q_gpu` | `src/compop/heff/comp_s.cpp`, `src/compop/algebra/comp_pq_forming.cpp` |
 | S split | — | `Distribution::s_split`, `place_s_parts`, `U1TermCost`, `form_split_s` | `src/compop/dist/s_split.cpp`, `src/compop/matvec/term_cost.cpp`, `src/compop/heff/comp_build.cpp` |

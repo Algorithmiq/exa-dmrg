@@ -123,8 +123,8 @@ DotBlockVec canonical_psi_su2(const SU2Heff& h);
 // σ = H Ψ over the canonical structure — this rank's terms (a partial σ above one rank).
 DotBlockVec apply_su2(const SU2Heff& h, const DotBlockVec& psi, const Distribution& dist = dist_1d());
 
-// The diagonal of H over the canonical structure (Davidson preconditioner): the diagonal of the
-// run's SU2ChainExpander (matvec/expander.hpp).
+// The diagonal of H over the canonical structure, every term of the bond (the Davidson
+// preconditioner of one rank): the diagonal of the run's SU2ChainExpander (matvec/expander.hpp).
 DotBlockVec diagonal_su2(const SU2Heff& h);
 
 } // namespace compop

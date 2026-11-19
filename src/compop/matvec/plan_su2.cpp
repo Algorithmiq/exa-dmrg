@@ -78,7 +78,9 @@ SU2DevicePlan make_plan_su2(const SU2Heff& h, const UvBudget& uv_budget, const D
 SU2Matvec::SU2Matvec(const SU2Heff& h, const Distribution& dist) : h_(h), dist_(dist) {}
 
 DotBlockVec SU2Matvec::diagonal() const {
-    return diagonal_su2(h_);
+    SU2ChainExpander ex(symmetry_rules(), h_);
+    ex.units(h_.terms, dist_);
+    return ex.diagonal();
 }
 
 MatvecPlan SU2Matvec::compile_device(bool tight) {

@@ -12,6 +12,7 @@
 
 #include "compop/core/coupled.hpp" // dot_pair / n_dot_pairs — the centre-site index space
 #include "compop/matvec/comp_internal.hpp"
+#include "compop/matvec/diagonal_internal.hpp"
 #include "compop/matvec/expander.hpp"
 
 namespace compop {
@@ -275,35 +276,14 @@ void U1ChainExpander::expand(long u, UnitChains& tp) const {
 }
 
 DotBlockVec U1ChainExpander::diagonal() const {
-    // Per-operator diagonal extraction, cached by (pointer, parity flag). par: the odd-h.c.
-    // column parity (-1)^{N(sec)} applied per diagonal sector (see units() — units point at the
-    // original operator, so the sign is applied here, not stored in the data).
-    auto bsdiag = [](const BlockSparseOp* p, const std::vector<SecRange>& secs, int dim, bool par) {
-        std::vector<double> v(dim, 0.0);
-        if (!p) {
-            std::fill(v.begin(), v.end(), 1.0); // identity
-            return v;
-        }
-        for (int i = 0; i < p->nblocks(); ++i)
-            if (p->bra[i] == p->ket[i]) {
-                const SecRange& sr = secs[p->bra[i]];
-                const double sg = (par && (sr.q.n & 1)) ? -1.0 : 1.0;
-                for (int x = 0; x < sr.len; ++x)
-                    v[sr.start + x] =
-                        sg * (p->shell() ? p->blk[i](x, 0) : p->blk[i](x, x)); // compact shell: blk is the diag
-            }
-        return v;
+    // The operator diagonals (diagonal_internal.hpp). The L diagonal of an odd-h.c. unit carries the
+    // column parity (-1)^{N(sec)} per sector (see units() — units point at the original operator,
+    // so the sign is applied here, not stored in the data).
+    OpDiagonals Ld(Ls_, ML_), Rd(Rs_, MR_);
+    auto parity = [this](bool par) {
+        return [this, par](int s) { return (par && (Ls_[static_cast<std::size_t>(s)].q.n & 1)) ? -1.0 : 1.0; };
     };
-    std::map<std::pair<const BlockSparseOp*, bool>, std::vector<double>> Lc;
-    std::map<const BlockSparseOp*, std::vector<double>> Rc;
-    auto getL = [&](const BlockSparseOp* p, bool par) -> const std::vector<double>& {
-        auto it = Lc.find({p, par});
-        return it != Lc.end() ? it->second : Lc.emplace(std::make_pair(p, par), bsdiag(p, Ls_, ML_, par)).first->second;
-    };
-    auto getR = [&](const BlockSparseOp* p) -> const std::vector<double>& {
-        auto it = Rc.find(p);
-        return it != Rc.end() ? it->second : Rc.emplace(p, bsdiag(p, Rs_, MR_, false)).first->second;
-    };
+    auto one = [](int) { return 1.0; };
 
     // Canonical target structure (== apply_bs's output block set), zeroed.
     DotBlockVec dv;
@@ -311,41 +291,34 @@ DotBlockVec U1ChainExpander::diagonal() const {
         dv.blk[cc].blocks.push_back({Ls_[li].start, Rs_[rj].start, DenseMatrix(Ls_[li].len, Rs_[rj].len, 0.0)});
     });
     // Accumulate the diagonal units straight into the blocks. Parallel over blocks: group the
-    // diagonal dot-transition units per cc and pre-fill the diag caches sequentially (the maps
-    // are not thread-safe; the parallel region then only find()s), so each block is written by
-    // exactly one thread with the per-unit accumulation order unchanged → bit-identical to the
-    // sequential loop.
+    // diagonal dot-transition units per cc with their operator diagonals (filled sequentially), so
+    // each block is written by exactly one thread with the per-unit accumulation order unchanged →
+    // bit-identical to the sequential loop.
     // This rank's units only (each diagonal contribution counted exactly once across ranks; the
-    // driver completes the partial diagonal — the full list at one rank).
-    std::array<std::vector<const Unit*>, 16> diag_units;
+    // solve completes the partial diagonal — the full list at one rank).
+    struct DiagUnit {
+        double w;
+        const std::vector<double>*OL, *OR;
+    };
+    std::array<std::vector<DiagUnit>, 16> diag_units;
     for (long ti = lo_; ti < hi_; ++ti) {
         const Unit& t = units_[static_cast<std::size_t>(ti)];
         if (t.c1 != t.c1p || t.c2 != t.c2p)
-            continue;                      // only diagonal dot transitions
-        getL(t.OL, t.hc && t.odd && t.OL); // pre-fill the caches (sequential)
-        getR(t.OR);
-        diag_units[dot_pair(t.c1, t.c2)].push_back(&t);
+            continue; // only diagonal dot transitions
+        const bool par = t.hc && t.odd && t.OL;
+        diag_units[dot_pair(t.c1, t.c2)].push_back(
+            {t.w, &Ld.get(t.OL, par ? 1 : 0, parity(par)), &Rd.get(t.OR, 0, one)});
     }
     for (int cc = 0; cc < n_dot_pairs(); ++cc) {
-        const std::vector<const Unit*>& tl = diag_units[cc];
+        const std::vector<DiagUnit>& tl = diag_units[cc];
         if (tl.empty())
             continue;
         BlockVec& bv = dv.blk[cc];
 #pragma omp parallel for schedule(dynamic, 1)
         for (std::size_t bi = 0; bi < bv.blocks.size(); ++bi) {
             BlockVec::Blk& blk = bv.blocks[bi];
-            for (const Unit* tp : tl) {
-                const Unit& t = *tp;
-                const std::vector<double>& OL = getL(t.OL, t.hc && t.odd && t.OL);
-                const std::vector<double>& OR = getR(t.OR);
-                for (int i = 0; i < blk.m.rows(); ++i) {
-                    const double wl = t.w * OL[blk.r0 + i];
-                    if (wl == 0.0)
-                        continue;
-                    for (int j = 0; j < blk.m.cols(); ++j)
-                        blk.m(i, j) += wl * OR[blk.c0 + j];
-                }
-            }
+            for (const DiagUnit& t : tl)
+                add_outer(blk.m, t.w, t.OL->data() + blk.r0, t.OR->data() + blk.c0);
         }
     }
     return dv;

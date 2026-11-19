@@ -245,9 +245,10 @@ the host space in
 decides between them for both symmetries: it builds the device executor (once more with the
 tight plan when it does not fit), takes one vote of every rank and falls back to the host
 space when the device cannot host the bond or its subspace (a collective decision under MPI).
-The preconditioner is `U1Matvec::diagonal`. Warm-start guesses are canonicalized onto
-the bond's block structure by `match_structure`
-([`include/compop/core/blockvec.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/core/blockvec.hpp)),
+The preconditioner is `U1Matvec::diagonal` (`SU2Matvec::diagonal` in SU(2)), over the rank's
+own terms; the vector space completes it. Warm-start guesses are canonicalized onto
+the bond's block structure by `match_guess`, which drops a guess the match left as roundoff debris
+([`include/compop/solver/bond_solve.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/solver/bond_solve.hpp)),
 and the plan's `PsiLayout` packs them for the solver. The convergence knobs are `dav_rtol`
 (`COMPOP_DAV_RTOL`, default $10^{-7}$), the warm-sweep relaxation `dav_rtol_warm`/`dav_warm_sweeps`,
 the subspace cap `dav_maxdim` (`COMPOP_DAV_MAXDIM`, default 40), and the switch to the host space
@@ -303,5 +304,5 @@ solver's peak.
 | Davidson | — | `davidson`, `LinearOperator`, `VectorSpace`, `make_host_space`, `make_device_space` | `src/compop/solver/davidson.cpp`, `src/compop/solver/davidson_host.cpp`, `src/compop/backend/gpu/davidson.cu` |
 | executor widening | [chapter 15](15-excited-states.qmd#sec-wide) | `GpuExecutor` (`kcap`, `bind_cols`, `apply_block_device`), `HostExecutor::apply_block_host`, `PsiLayout::wide_pos`, `gather_wide`, `scatter_wide` | `src/compop/backend/gpu/comp_bs.cu`, `src/compop/matvec/host_exec.cpp`, `src/compop/matvec/psi_layout.cpp` |
 | block apply layout | — | `BlockLayout`, `LinearOperator::max_cols`, `apply_block_host`, `apply_block_device` | `include/compop/solver/linear_operator.hpp` |
-| preconditioner | — | `U1Matvec::diagonal` → `U1ChainExpander::diagonal` | `src/compop/heff/comp.cpp`, `src/compop/matvec/expand_u1.cpp` |
+| preconditioner | — | `U1Matvec::diagonal` → `U1ChainExpander::diagonal`, `SU2Matvec::diagonal` → `SU2ChainExpander::diagonal` (operator diagonals: `OpDiagonals`) | `src/compop/heff/comp.cpp`, `src/compop/matvec/expand_u1.cpp`, `src/compop/matvec/plan_su2.cpp`, `src/compop/matvec/expand_su2.cpp`, `src/compop/matvec/diagonal_internal.hpp` |
 | wavefunction structure | — | `DotBlockVec`, `match_structure`, `PsiLayout::pack` / `unpack` | `include/compop/core/blockvec.hpp`, `src/compop/matvec/psi_layout.cpp` |

@@ -731,19 +731,18 @@ std::vector<double> Su2Ops::solve_roots(int /*b*/, StateBlock& roots) {
                           k);
     const DotBlockVec canonical = canonical_psi_su2(h);
     for (int i = 0; i < k; ++i) {
-        const DotBlockVec& t = transported[static_cast<std::size_t>(i)];
-        roots.root(i) = t.empty() ? canonical : match_structure(t, canonical);
+        roots.root(i) = std::move(transported[static_cast<std::size_t>(i)]);
+        match_guess(roots.root(i), canonical);
     }
     if (canonical.empty()) // the target sector is unreachable at this bond: the sentinel, no solve
         return std::vector<double>(static_cast<std::size_t>(k), 1e18);
-    // Above one rank the terms are distributed: each rank's application is a partial σ that is
-    // summed (the device loop sums inside), and rank 0's converged state and energy are made
-    // authoritative so every rank decimates and grows bit-identical blocks.
+    // Above one rank the terms are distributed: each rank's application and diagonal are partials
+    // the Davidson completes, its converged state is the same on every rank and rank 0's energy is
+    // made authoritative, so every rank decimates and grows bit-identical blocks.
     mv.set_device(gpu_ && gpu_available());
     BondSolveOptions so;
     so.rtol = rtol_;
     so.attempt_device = gpu_;
-    so.bcast_psi = true;
     if (h.shells)
         so.host_refusal = "run_dmrg: the SU(2) device bond solve is unavailable and the bond's operators are "
                           "device-formed — rerun on the host (gpu=False)";

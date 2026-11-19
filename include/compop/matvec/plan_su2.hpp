@@ -66,9 +66,9 @@ SU2DevicePlan make_plan_su2(const SU2Heff& h, long uv_budget = 0, const Distribu
 class SU2Matvec final : public Matvec {
 public:
     SU2Matvec(const SU2Heff& h, const Distribution& dist = dist_1d());
-    // Over every term of the bond (replicated, not owner-sliced).
+    // Over this rank's terms: above one rank a partial that the solve completes.
     DotBlockVec diagonal() const override;
-    bool diagonal_partial() const override { return false; }
+    bool diagonal_partial() const override { return true; }
 
 protected:
     MatvecPlan compile_device(bool tight) override;

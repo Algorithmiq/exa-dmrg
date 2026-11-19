@@ -200,7 +200,6 @@ void prof_take_snap(ProfSnap &s, const SweepTimers &t, double ooc_save_wait, dou
     s.mv_sig = cprof_get("mv/sigma-reduce");
     s.mv_kb = cprof_get("mv/krylov-gather");
     s.mv_dg = cprof_get("mv/diag-reduce");
-    s.mv_pb = cprof_get("mv/psi-bcast");
     s.mv_diag = cprof_get("mv/diagonal");
     s.d_rho = cprof_get("dec/rho");
     s.d_eig = cprof_get("dec/eigh");
@@ -784,12 +783,10 @@ void prof_emit_summary(const RunContext &ctx,
                      link,
                      link > 0 ? (demand < link ? " (hides)" : " (link-bound)") : " (unmeasured)");
     }
-    // Per-bond Ψ-sized collectives: the term-sliced diagonal's completion and rank 0's Ψ hand-off.
-    const double mv_dg = dl(a.mv_dg, b.mv_dg), mv_pb = dl(a.mv_pb, b.mv_pb);
+    // The per-bond Ψ-sized collective: the term-sliced diagonal's completion.
+    const double mv_dg = dl(a.mv_dg, b.mv_dg);
     if (mv_dg > 0.05)
         kid(4, "diag-reduce (MPI)", "[IO]", mv_dg);
-    if (mv_pb > 0.05)
-        kid(4, "psi-bcast (MPI)", "[IO]", mv_pb);
     const double mv_diag = dl(a.mv_diag, b.mv_diag);
     kid(4, "diagonal", "[CPU]", mv_diag);
     kid(4, "pack+unpack", "[CPU]", h_pack);
@@ -801,7 +798,7 @@ void prof_emit_summary(const RunContext &ctx,
     kid(4,
         "(other)",
         "[CPU]",
-        mv_host - h_pack - h_kry - h_plan - h_alloc - h_grp - h_form - mv_sig - mv_kb - mv_dg - mv_pb - mv_diag);
+        mv_host - h_pack - h_kry - h_plan - h_alloc - h_grp - h_form - mv_sig - mv_kb - mv_dg - mv_diag);
     // decimate [CPU] — density matrix + per-sector eigh. rho/eigh are the
     // F3-distributed shares; share is the (ws,Vs) rendezvous (transfer + wait on
     // the slowest rank — the owner split balances the eigh d³, not the ρ d²·M);

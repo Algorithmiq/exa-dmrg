@@ -735,13 +735,7 @@ std::vector<double> U1Ops::solve_roots(int b, StateBlock& roots) {
         for (int i = 0; i < roots.nroots(); ++i) {
             DotBlockVec& psi = roots.root(i);
             const double seed_n0 = opts_.cfg.debug ? norm(psi) : 0.0;
-            psi = match_structure(psi, dvDiag);
-            // A guess that match_structure annihilated (only roundoff debris survived) must not seed
-            // the Davidson: zero it, and both Davidson paths re-seed deterministically. A genuine
-            // transported guess has norm ≈ 1 and never trips this.
-            const double seed_n1 = norm(psi);
-            if (seed_n1 > 0.0 && seed_n1 < 1e-8)
-                scal(psi, 0.0);
+            const double seed_n1 = match_guess(psi, dvDiag);
             if (opts_.cfg.debug && ctx_.comm.root() && seed_n0 > 1e-8 && seed_n1 < 0.5 * seed_n0)
                 std::fprintf(stderr,
                              "  [SEED-DROP] b=%d root %d guess norm %.3e -> %.3e (stale layout)\n",

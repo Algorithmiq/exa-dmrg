@@ -2,8 +2,9 @@
 // reproduce apply_su2 on random wavefunctions in every target sector of two bonds — H4 at the
 // 2|2 split (both blocks lossless single-site) and Li CAS(5,3) with a lossless two-orbital sys
 // block (spins up to 1, so both entries of a doublet coupling and the rank-1 channels are live).
-// With a device present, the executor's σ must match the replay and the device Davidson must
-// reproduce the host Davidson's energy.
+// The preconditioner diagonal must be H's diagonal, also as the sum over term shares. With a device
+// present, the executor's σ must match the replay and the device Davidson must reproduce the host
+// Davidson's energy.
 //
 // Usage: test_compop_su2_plan <h4.fcidump> <li_cas53.fcidump>
 
@@ -84,12 +85,37 @@ void randomize(DotBlockVec& v, unsigned long& seed) {
             }
 }
 
+// The preconditioner diagonal against H's diagonal from apply_su2 on unit vectors, and the sum of
+// the diagonals over three complementary term shares against it.
+void check_diagonal(const SU2Heff& h, double& worst_diag, double& worst_share) {
+    const DotBlockVec diag = diagonal_su2(h);
+    const std::vector<double> d = flat(diag);
+    DotBlockVec e = canonical_psi_su2(h);
+    std::vector<double> x(d.size(), 0.0);
+    for (std::size_t i = 0; i < x.size(); ++i) {
+        x[i] = 1.0;
+        unflat(e, x);
+        worst_diag = std::fmax(worst_diag, std::fabs(flat(apply_su2(h, e))[i] - d[i]));
+        x[i] = 0.0;
+    }
+    TermList share = h.terms;
+    DotBlockVec sum = canonical_psi_su2(h);
+    for (std::size_t r = 0; r < 3; ++r) {
+        for (std::size_t t = 0; t < share.size(); ++t)
+            share[t].owner = t % 3 == r ? 0 : 1;
+        SU2ChainExpander ex(symmetry_rules(), h);
+        ex.units(share, dist_1d());
+        axpy(sum, 1.0, ex.diagonal());
+    }
+    worst_share = std::fmax(worst_share, maxdiff(sum, diag));
+}
+
 // Every target sector of the bond that has a nonempty structure: replay == apply_su2, and the
-// device executor == replay when a device is present.
+// device executor == replay when a device is present; the diagonal as check_diagonal.
 void check_bond(const char* name, const RenormBlock& L, int c1, const RenormBlock& R, int c2, const Integrals& ints) {
     unsigned long seed = 0x9e3779b97f4a7c15UL;
     int nsec = 0;
-    double worst = 0.0, worst_dev = 0.0;
+    double worst = 0.0, worst_dev = 0.0, worst_diag = 0.0, worst_share = 0.0;
     std::size_t chains = 0;
     for (int n = 1; n <= 2 * (L.e.orbs.size() + R.e.orbs.size() + 2) - 1; ++n)
         for (int two_s = n % 2; two_s <= n; two_s += 2) {
@@ -107,6 +133,7 @@ void check_bond(const char* name, const RenormBlock& L, int c1, const RenormBloc
             const HostExecutor hx(d.plan);
             worst = std::fmax(worst, maxdiff(ref, d.plan.psi.unpack(hx.apply(d.plan.psi.pack(psi)))));
             chains += d.plan.red.size();
+            check_diagonal(h, worst_diag, worst_share);
             if (gpu_available()) {
                 GpuExecutor exec(d.plan, nullptr);
                 std::vector<double> P = d.plan.psi.pack(psi), S(static_cast<std::size_t>(d.plan.total_sig), 0.0);
@@ -115,12 +142,21 @@ void check_bond(const char* name, const RenormBlock& L, int c1, const RenormBloc
             }
             ++nsec;
         }
-    std::printf("  %s: %d sectors, %zu reductions, worst replay deviation %.3e", name, nsec, chains, worst);
+    std::printf("  %s: %d sectors, %zu reductions, worst replay deviation %.3e, worst diagonal deviation %.3e "
+                "(term shares %.3e)",
+                name,
+                nsec,
+                chains,
+                worst,
+                worst_diag,
+                worst_share);
     if (gpu_available())
         std::printf(", worst device deviation %.3e", worst_dev);
     std::printf("\n");
     CHECK(nsec >= 5);
     CHECK(worst < 1e-12);
+    CHECK(worst_diag < 1e-12);
+    CHECK(worst_share < 1e-12);
     CHECK(worst_dev < 1e-10);
 }
 

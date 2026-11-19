@@ -1,12 +1,15 @@
 // The spin-adapted chain expansion (matvec/expander.hpp): a bond's terms, their GEMM chains with the
-// recoupling weight on each reduction, and the replicated preconditioner diagonal.
+// recoupling weight on each reduction, and the preconditioner diagonal over the rank's terms.
 #include <algorithm>
+#include <array>
 #include <map>
+#include <numeric>
 #include <stdexcept>
 #include <unordered_map>
 #include <utility>
 
 #include "compop/heff/matvec_su2.hpp"
+#include "compop/matvec/diagonal_internal.hpp"
 #include "compop/matvec/expander.hpp"
 
 namespace compop {
@@ -19,10 +22,16 @@ struct EntryIndex {
         for (int i = 0; i < static_cast<int>(cb.e.size()); ++i)
             by_start[cb.e[static_cast<std::size_t>(i)].start] = i;
     }
-    const CoupledEntry& at(const CoupledBasis& cb, int start) const {
-        return cb.e[static_cast<std::size_t>(by_start.at(start))];
-    }
+    int at(int start) const { return by_start.at(start); }
 };
+
+// The states of a block over its sectors.
+int block_dim(const std::vector<SecRange>& secs) {
+    int n = 0;
+    for (const SecRange& s : secs)
+        n = std::max(n, s.start + s.len);
+    return n;
+}
 } // namespace
 
 SU2ChainExpander::SU2ChainExpander(const SymmetryRules& rules, const SU2Heff& h) : rules_(rules), h_(h) {
@@ -74,6 +83,12 @@ void SU2ChainExpander::units(const TermList& terms, const Distribution& dist) {
     for (std::size_t t = 0; t < terms.size(); ++t)
         if (terms[t].owner == rank)
             owned_.push_back(static_cast<long>(t));
+}
+
+void SU2ChainExpander::units(const TermList& terms) {
+    terms_ = &terms;
+    owned_.resize(terms.size());
+    std::iota(owned_.begin(), owned_.end(), 0L);
 }
 
 // One term's chains, with U/V offsets local to the term and its operator blocks as local ids.
@@ -175,64 +190,121 @@ void SU2ChainExpander::expand(long u, UnitChains& tp) const {
 }
 
 DotBlockVec SU2ChainExpander::diagonal() const {
-    // The diagonal of every Ψ block from the term list: only chains that return to the same
+    // The diagonal of every Ψ block over this rank's units: only chains that return to the same
     // entry pair contribute — diagonal dot transitions, the diagonal (bra == ket) operator
     // blocks, the same coupled sectors — with the same weight as in apply_su2 (a transposed
     // partner has the same diagonal as its base term, and on the diagonal the swapped labels
     // coincide with the unswapped ones).
     const SU2Heff& h = h_;
-    const EntryIndex iL(h.cbL), iR(h.cbR);
-    DotBlockVec d = canonical_psi_su2(h);
-    auto diag_of = [&](const BlockSparseOp* O, bool adjoint, int two_k, const std::vector<SecRange>& secs, int sec) {
-        // the diagonal of the effective operator's (sec, sec) block; identity → ones
-        std::vector<double> v(static_cast<std::size_t>(secs[static_cast<std::size_t>(sec)].len), 1.0);
-        if (!O)
-            return v;
-        std::fill(v.begin(), v.end(), 0.0);
-        for (int b = 0; b < O->nblocks(); ++b)
-            if (O->bra[static_cast<std::size_t>(b)] == sec && O->ket[static_cast<std::size_t>(b)] == sec) {
-                const DenseMatrix& m = O->blk[static_cast<std::size_t>(b)];
-                const double c = adjoint ? rules_.adjoint(secs[static_cast<std::size_t>(sec)].q.two_sz,
-                                                          secs[static_cast<std::size_t>(sec)].q.two_sz,
-                                                          two_k)
-                                         : 1.0;
-                const bool compact = O->shell(); // a shell block is its diagonal, as a column
-                for (int i = 0; i < m.rows(); ++i)
-                    v[static_cast<std::size_t>(i)] = c * (compact ? m(i, 0) : m(i, i));
-            }
-        return v;
-    };
-    for (BlockVec& bv : d.blk)
-        for (BlockVec::Blk& blk : bv.blocks) {
-            const CoupledEntry& e1 = iL.at(h.cbL, blk.r0);
-            const CoupledEntry& e2 = iR.at(h.cbR, blk.c0);
-            const double jw_odd = e1.q.is_odd() ? -1.0 : 1.0;
-            for (const HTerm& t : h.terms) {
-                const double d1 = t.D1 ? (*t.D1)(e1.dot, e1.dot) : 1.0;
-                const double d2 = t.D2 ? (*t.D2)(e2.dot, e2.dot) : 1.0;
-                if (d1 == 0.0 || d2 == 0.0)
-                    continue;
-                const SZ& lq = h.Lsecs[static_cast<std::size_t>(e1.bsec)].q;
-                const SZ& rq = h.Rsecs[static_cast<std::size_t>(e2.bsec)].q;
-                const SymPayload& y = t.sym;
-                const double f = rules_.block_dot(y.kL, y.kC1, y.kSys, lq, lq, e1.dot, e1.dot, e1.q, e1.q, true)
-                                 * rules_.block_dot(y.kR, y.kC2, y.kEnv, rq, rq, e2.dot, e2.dot, e2.q, e2.q, false)
-                                 * rules_.term(y.kSys, e1.q, e1.q, e2.q, e2.q, h.target);
-                const double w = t.coeff * d1 * d2 * f * (t.sys_jw ? jw_odd : 1.0);
-                if (w == 0.0)
-                    continue;
-                const std::vector<double> dl = diag_of(t.L, y.trL, y.kL, h.Lsecs, e1.bsec);
-                const std::vector<double> dr = diag_of(t.R, y.trR, y.kR, h.Rsecs, e2.bsec);
-                for (int i = 0; i < blk.m.rows(); ++i)
-                    for (int j = 0; j < blk.m.cols(); ++j)
-                        blk.m(i, j) += w * dl[static_cast<std::size_t>(i)] * dr[static_cast<std::size_t>(j)];
+    const int nd = rules_.n_dot_states;
+    OpDiagonals Ld(h.Lsecs, block_dim(h.Lsecs)), Rd(h.Rsecs, block_dim(h.Rsecs));
+    // The block ⊗ dot recoupling of a diagonal chain over the entries of one side, per factor
+    // ranks (block operator, dot, coupled).
+    std::map<std::array<int, 3>, std::vector<double>> fL, fR;
+    auto recoupling = [&](bool sys, int kb, int kd, int k) {
+        auto [it, fresh] = (sys ? fL : fR).try_emplace(std::array<int, 3>{kb, kd, k});
+        if (fresh) {
+            const CoupledBasis& cb = sys ? h.cbL : h.cbR;
+            const std::vector<SecRange>& secs = sys ? h.Lsecs : h.Rsecs;
+            for (const CoupledEntry& e : cb.e) {
+                const SZ& q = secs[static_cast<std::size_t>(e.bsec)].q;
+                it->second.push_back(rules_.block_dot(kb, kd, k, q, q, e.dot, e.dot, e.q, e.q, sys));
             }
         }
+        return &it->second;
+    };
+    // The adjoint of a rank-k tensor scales its diagonal block per sector.
+    auto adjoint = [this](bool on, int two_k, const std::vector<SecRange>* secs) {
+        return [this, on, two_k, secs](int s) {
+            const int two_s = (*secs)[static_cast<std::size_t>(s)].q.two_sz;
+            return on ? rules_.adjoint(two_s, two_s, two_k) : 1.0;
+        };
+    };
+    // The units with a diagonal: their dot diagonals, recoupling tables, sys rank (as a slot of
+    // ksys) and operator diagonals; per dot pair the units whose dot diagonals are nonzero there,
+    // in list order.
+    struct DiagUnit {
+        const HTerm* t;
+        std::array<double, 4> d1{}, d2{};
+        const std::vector<double>*fl = nullptr, *fr = nullptr, *dl = nullptr, *dr = nullptr;
+        int ks = 0;
+    };
+    std::vector<DiagUnit> du;
+    std::vector<int> ksys;
+    std::array<std::vector<int>, 16> by_pair;
+    for (const long u : owned_) {
+        const HTerm& t = (*terms_)[static_cast<std::size_t>(u)];
+        if (!has_diagonal(t.L) || !has_diagonal(t.R))
+            continue;
+        DiagUnit x{&t};
+        bool any1 = false, any2 = false;
+        for (int c = 0; c < nd; ++c) {
+            x.d1[static_cast<std::size_t>(c)] = t.D1 ? (*t.D1)(c, c) : 1.0;
+            x.d2[static_cast<std::size_t>(c)] = t.D2 ? (*t.D2)(c, c) : 1.0;
+            any1 = any1 || x.d1[static_cast<std::size_t>(c)] != 0.0;
+            any2 = any2 || x.d2[static_cast<std::size_t>(c)] != 0.0;
+        }
+        if (!any1 || !any2)
+            continue;
+        const SymPayload& y = t.sym;
+        x.fl = recoupling(true, y.kL, y.kC1, y.kSys);
+        x.fr = recoupling(false, y.kR, y.kC2, y.kEnv);
+        auto ki = std::find(ksys.begin(), ksys.end(), static_cast<int>(y.kSys));
+        x.ks = static_cast<int>(ki - ksys.begin());
+        if (ki == ksys.end())
+            ksys.push_back(y.kSys);
+        x.dl = &Ld.get(t.L, y.trL ? 1 + y.kL : 0, adjoint(y.trL, y.kL, &h.Lsecs));
+        x.dr = &Rd.get(t.R, y.trR ? 1 + y.kR : 0, adjoint(y.trR, y.kR, &h.Rsecs));
+        for (int c1 = 0; c1 < nd; ++c1)
+            for (int c2 = 0; c2 < nd; ++c2)
+                if (x.d1[static_cast<std::size_t>(c1)] != 0.0 && x.d2[static_cast<std::size_t>(c2)] != 0.0)
+                    by_pair[static_cast<std::size_t>(dot_pair(c1, c2))].push_back(static_cast<int>(du.size()));
+        du.push_back(x);
+    }
+    // Parallel over the blocks of a dot pair: each block is written by one thread and sums its
+    // units in list order.
+    DotBlockVec d = canonical_psi_su2(h);
+    const EntryIndex iL(h.cbL), iR(h.cbR);
+    for (int cc = 0; cc < n_dot_pairs(); ++cc) {
+        const std::vector<int>& tl = by_pair[static_cast<std::size_t>(cc)];
+        BlockVec& bv = d.blk[static_cast<std::size_t>(cc)];
+        if (tl.empty() || bv.blocks.empty())
+            continue;
+        const int c1 = cc / nd, c2 = cc % nd;
+        std::vector<std::array<int, 2>> ent(bv.blocks.size());
+        for (std::size_t bi = 0; bi < bv.blocks.size(); ++bi)
+            ent[bi] = {iL.at(bv.blocks[bi].r0), iR.at(bv.blocks[bi].c0)};
+#pragma omp parallel for schedule(dynamic, 1)
+        for (std::size_t bi = 0; bi < bv.blocks.size(); ++bi) {
+            BlockVec::Blk& blk = bv.blocks[bi];
+            const int a = ent[bi][0], b = ent[bi][1];
+            const CoupledEntry& e1 = h.cbL.e[static_cast<std::size_t>(a)];
+            const CoupledEntry& e2 = h.cbR.e[static_cast<std::size_t>(b)];
+            const double jw_odd = e1.q.is_odd() ? -1.0 : 1.0;
+            std::vector<double> ft(ksys.size()); // the sys·env scalar product per sys rank
+            for (std::size_t k = 0; k < ksys.size(); ++k)
+                ft[k] = rules_.term(ksys[k], e1.q, e1.q, e2.q, e2.q, h.target);
+            const int l0 = h.Lsecs[static_cast<std::size_t>(e1.bsec)].start;
+            const int r0 = h.Rsecs[static_cast<std::size_t>(e2.bsec)].start;
+            for (const int i : tl) {
+                const DiagUnit& x = du[static_cast<std::size_t>(i)];
+                const double f = (*x.fl)[static_cast<std::size_t>(a)] * (*x.fr)[static_cast<std::size_t>(b)]
+                                 * ft[static_cast<std::size_t>(x.ks)];
+                const double w = x.t->coeff * x.d1[static_cast<std::size_t>(c1)] * x.d2[static_cast<std::size_t>(c2)]
+                                 * f * (x.t->sys_jw ? jw_odd : 1.0);
+                if (w == 0.0)
+                    continue;
+                add_outer(blk.m, w, x.dl->data() + l0, x.dr->data() + r0);
+            }
+        }
+    }
     return d;
 }
 
 DotBlockVec diagonal_su2(const SU2Heff& h) {
-    return SU2ChainExpander(symmetry_rules(), h).diagonal();
+    SU2ChainExpander ex(symmetry_rules(), h);
+    ex.units(h.terms);
+    return ex.diagonal();
 }
 
 } // namespace compop

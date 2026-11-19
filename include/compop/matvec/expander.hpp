@@ -120,9 +120,11 @@ public:
     // The units: the terms of the list this rank owns (dist), in list order. The list must outlive
     // the expander.
     void units(const TermList& terms, const Distribution& dist);
+    // Every term of the list as a unit.
+    void units(const TermList& terms);
     long size() const override { return static_cast<long>(owned_.size()); }
     void expand(long u, UnitChains& out) const override;
-    // Over every term of the bond: the diagonal is replicated, not owner-sliced.
+    // Over this rank's units: above one rank a partial that the solve completes.
     DotBlockVec diagonal() const override;
 
 private:
