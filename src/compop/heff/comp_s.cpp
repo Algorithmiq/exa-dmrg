@@ -344,7 +344,8 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RenormBlock& X,
                                                          int M,
                                                          const std::vector<int>& externals,
                                                          const GpuBondCtx* ctx_in,
-                                                         const Distribution& dist) {
+                                                         const Distribution& dist,
+                                                         const SPlacer& place) {
     // Sources the recipe references but no bond context can resolve — the block's own S(i,s) (the
     // carry-over of the frozen side's complementary operators, host-resident on the owner), the
     // parity operator of the one-body carry-over, an A/B block the device window did not keep —
@@ -392,12 +393,8 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RenormBlock& X,
     }
     const GpuBondCtx* ctx = &s_ctx;
     const int nsec = static_cast<int>(secs.size());
-    struct Slot {
-        int did, ob, ok;
-        long off;
-        int rows, cols;
-    };
-    std::map<std::array<int, 2>, std::vector<Slot>> layout;
+    using Slot = SSlot;
+    SLayout layout;
     long total = 0;
     {
         CProfScope _r("compSg/recipe"); // owner filter + Δq region layout (host, replicated per rank)
@@ -469,6 +466,16 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RenormBlock& X,
         recipe.erase(std::remove_if(recipe.begin(), recipe.end(), [](const SContrib& c) { return c.w == 0.0; }),
                      recipe.end());
     }
+    // The S split of the call's keys (none: every key whole on its S-key owner) and the rows of a
+    // key this rank downloads: its parts, or the whole key when it owns it.
+    const SSplit* split = place ? place(layout, dots) : nullptr;
+    const auto own_rows = [&](const std::array<int, 2>& k) -> std::vector<std::pair<int, int>> {
+        if (split && split->parts(k[0], k[1]))
+            return split->rows(k[0], k[1], dist.rank());
+        if (dist.s_key_owned(k[0], k[1]))
+            return {{0, nsec}};
+        return {};
+    };
 
     // Slab partition: each (i,s) key's slots were appended contiguously above (in the rank-uniform
     // didsPer order), so consecutive keys form a contiguous sub-region that can be formed, completed
@@ -515,7 +522,12 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RenormBlock& X,
     korder.reserve(layout.size());
     for (const auto& kv : layout)
         korder.push_back(&kv.first);
-    const auto host_of = [&](const std::array<int, 2>* k) { return dist.s_slab_group((*k)[0], (*k)[1]); };
+    const auto host_of = [&](const std::array<int, 2>* k) {
+        if (split)
+            if (const std::vector<SPart>* ps = split->parts((*k)[0], (*k)[1]))
+                return dist.s_parts_group(*ps);
+        return dist.s_slab_group((*k)[0], (*k)[1]);
+    };
     if (directed)
         std::stable_sort(korder.begin(), korder.end(), [&](const std::array<int, 2>* a, const std::array<int, 2>* b) {
             const int ha = host_of(a), hb = host_of(b);
@@ -609,16 +621,42 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RenormBlock& X,
     // once, after the pipeline. Per call every rank owns the same share (region/np), so that
     // deferred rebuild is uniform across ranks — the per-slab share is not, which is why it must
     // not sit between one completion's end and the next one's issue.
-    std::map<const std::array<int, 2>*, long> own_off;
+    // A downloaded run: the slots [s0, s1) of a key's layout, koff doubles after the key's first
+    // slot, len doubles long, staged at `stage`. The slots of the key's rows form one run per dot id
+    // (the layout is ordered by dot id, then row); a whole key is one run.
+    struct ORun {
+        int s0, s1;
+        long koff, len, stage;
+    };
+    std::map<const std::array<int, 2>*, std::vector<ORun>> own_runs;
     long own_total = 0;
     for (const RSlab& sb : slabs)
         for (const RKey& rk : sb.keys) {
-            if (!dist.s_key_owned((*rk.key)[0], (*rk.key)[1]))
+            const std::vector<std::pair<int, int>> rows = own_rows(*rk.key);
+            if (rows.empty())
                 continue;
+            const auto in_rows = [&](int ob) {
+                for (const std::pair<int, int>& r : rows)
+                    if (ob >= r.first && ob < r.second)
+                        return true;
+                return false;
+            };
             const std::vector<Slot>& sl = layout.at(*rk.key);
-            const long len = sl.back().off + static_cast<long>(sl.back().rows) * sl.back().cols - sl.front().off;
-            own_off[rk.key] = own_total;
-            own_total += len;
+            const int n = static_cast<int>(sl.size());
+            std::vector<ORun>& runs = own_runs[rk.key];
+            for (int a = 0; a < n;) {
+                if (!in_rows(sl[a].ob)) {
+                    ++a;
+                    continue;
+                }
+                int b = a + 1;
+                while (b < n && in_rows(sl[b].ob))
+                    ++b;
+                const long len = sl[b - 1].off + static_cast<long>(sl[b - 1].rows) * sl[b - 1].cols - sl[a].off;
+                runs.push_back({a, b, sl[a].off - sl.front().off, len, own_total});
+                own_total += len;
+                a = b;
+            }
         }
     double* stage = gpu_pinned_stage(static_cast<std::size_t>(std::max(own_total, 1L)));
     std::unique_ptr<double[]> stage_fallback; // no pinned memory: plain host + synchronous copies
@@ -626,8 +664,8 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RenormBlock& X,
         stage_fallback.reset(new double[static_cast<std::size_t>(std::max(own_total, 1L))]);
         stage = stage_fallback.get();
     }
-    std::vector<std::pair<const std::array<int, 2>*, long>> own_items; // (key, stage offset)
-    long call_unres = 0;     // residual entries whose source had no device copy, this call
+    std::vector<const std::array<int, 2>*> own_items; // the keys downloaded, in download order
+    long call_unres = 0;                              // residual entries whose source had no device copy, this call
     long call_unres_val = 0; // of those, the ones whose source carries values (a host upload each)
     // The value-carrying unresolved sources by identity (the recipe's family tag names the recipe,
     // not the source): the block's own S store, its cre/des, its A/B, or anything else.
@@ -657,28 +695,29 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RenormBlock& X,
         if (!dist.s_slab_landed(sb.host))
             return; // another host's keys: nothing landed here
         for (const RKey& rk : sb.keys) {
-            if (!dist.s_key_owned((*rk.key)[0], (*rk.key)[1]))
-                continue; // foreign (i,s): no download, no values
-            const std::vector<Slot>& sl = layout.at(*rk.key);
-            const long len = sl.back().off + static_cast<long>(sl.back().rows) * sl.back().cols - sl.front().off;
-            if (rk.slab_off < 0 || rk.slab_off + len > sb.len) {
-                char msg[160];
-                std::snprintf(msg,
-                              sizeof msg,
-                              "comp_S_region_reduce: key {%d,%d} span %ld+%ld outside its slab (%ld)",
-                              (*rk.key)[0],
-                              (*rk.key)[1],
-                              rk.slab_off,
-                              len,
-                              sb.len);
-                throw std::runtime_error(msg);
+            const auto it = own_runs.find(rk.key);
+            if (it == own_runs.end() || it->second.empty())
+                continue; // foreign (i,s) or rows: no download, no values
+            for (const ORun& run : it->second) {
+                if (rk.slab_off < 0 || rk.slab_off + run.koff + run.len > sb.len) {
+                    char msg[160];
+                    std::snprintf(msg,
+                                  sizeof msg,
+                                  "comp_S_region_reduce: key {%d,%d} span %ld+%ld outside its slab (%ld)",
+                                  (*rk.key)[0],
+                                  (*rk.key)[1],
+                                  rk.slab_off + run.koff,
+                                  run.len,
+                                  sb.len);
+                    throw std::runtime_error(msg);
+                }
+                const double* src = base + rk.slab_off + run.koff;
+                if (stage_fallback)
+                    gpu_region_download(stage + run.stage, src, static_cast<std::size_t>(run.len));
+                else
+                    gpu_region_download_async(stage + run.stage, src, static_cast<std::size_t>(run.len), slot);
             }
-            const long o = own_off.at(rk.key);
-            if (stage_fallback)
-                gpu_region_download(stage + o, base + rk.slab_off, static_cast<std::size_t>(len));
-            else
-                gpu_region_download_async(stage + o, base + rk.slab_off, static_cast<std::size_t>(len), slot);
-            own_items.push_back({rk.key, o});
+            own_items.push_back(rk.key);
         }
     };
     // Parallel rebuild over the owned (i,s) keys of the whole call: every Sout entry is pre-created
@@ -690,31 +729,34 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RenormBlock& X,
         long nz_slots = 0, all_slots = 0;
 #pragma omp parallel for schedule(dynamic, 1) reduction(+ : nz_slots, all_slots)
         for (long li = 0; li < static_cast<long>(own_items.size()); ++li) {
-            DotOp& O = Sout.at(*own_items[li].first); // key ⊂ externals×2 by construction of the recipe
-            const long kbeg = layout.at(*own_items[li].first).front().off;
-            const long sbase = own_items[li].second;
+            const std::array<int, 2>* key = own_items[static_cast<std::size_t>(li)];
+            DotOp& O = Sout.at(*key); // key ⊂ externals×2 by construction of the recipe
+            const std::vector<Slot>& sls = layout.at(*key);
+            const long kbeg = sls.front().off;
             std::map<int, Fac> facByDid;
-            for (const Slot& sl : layout.at(*own_items[li].first)) {
-                const long o = sbase + (sl.off - kbeg);
-                const long n = static_cast<long>(sl.rows) * sl.cols;
-                bool nz = false;
-                for (long e = 0; e < n && !nz; ++e)
-                    nz = stage[o + e] != 0.0;
-                ++all_slots;
-                if (!nz)
-                    continue;
-                ++nz_slots;
-                Fac& f = facByDid[sl.did];
-                if (f.block.nblocks() == 0) {
-                    f.dot = dots[sl.did];
-                    f.coeff = 1.0;
+            for (const ORun& run : own_runs.at(key))
+                for (int k = run.s0; k < run.s1; ++k) {
+                    const Slot& sl = sls[static_cast<std::size_t>(k)];
+                    const long o = run.stage + (sl.off - kbeg - run.koff);
+                    const long n = static_cast<long>(sl.rows) * sl.cols;
+                    bool nz = false;
+                    for (long e = 0; e < n && !nz; ++e)
+                        nz = stage[o + e] != 0.0;
+                    ++all_slots;
+                    if (!nz)
+                        continue;
+                    ++nz_slots;
+                    Fac& f = facByDid[sl.did];
+                    if (f.block.nblocks() == 0) {
+                        f.dot = dots[sl.did];
+                        f.coeff = 1.0;
+                    }
+                    DenseMatrix m(sl.rows, sl.cols, 0.0);
+                    std::copy(stage + o, stage + o + n, m.data().begin());
+                    f.block.bra.push_back(sl.ob);
+                    f.block.ket.push_back(sl.ok);
+                    f.block.blk.push_back(std::move(m));
                 }
-                DenseMatrix m(sl.rows, sl.cols, 0.0);
-                std::copy(stage + o, stage + o + n, m.data().begin());
-                f.block.bra.push_back(sl.ob);
-                f.block.ket.push_back(sl.ok);
-                f.block.blk.push_back(std::move(m));
-            }
             for (auto& fd : facByDid)
                 O.facs.push_back(std::move(fd.second));
         }
@@ -1306,7 +1348,8 @@ std::map<std::array<int, 2>, DotOp> build_comp_S_facs_env_gpu_reduced(const Reno
                                                                       const Integrals& ints,
                                                                       const std::vector<int>& externals,
                                                                       const GpuBondCtx* ctx,
-                                                                      const Distribution& dist) {
+                                                                      const Distribution& dist,
+                                                                      const SPlacer& place) {
     std::unique_ptr<CProfScope> _b(new CProfScope("compSg/bsblock")); // see the sys twin
     const BSBlock bx = bs_block(X);
     const SiteOperators so = make_site_operators();
@@ -1317,14 +1360,15 @@ std::map<std::array<int, 2>, DotOp> build_comp_S_facs_env_gpu_reduced(const Reno
         CProfScope _r("compSg/recipe");
         comp_S_recipe_env(X, p, ints, externals, bx, so, recipe, dots);
     }
-    return comp_S_region_reduce(X, recipe, dots, bx.secs, bx.M, externals, ctx, dist);
+    return comp_S_region_reduce(X, recipe, dots, bx.secs, bx.M, externals, ctx, dist, place);
 }
 std::map<std::array<int, 2>, DotOp> build_comp_S_facs_sys_gpu_reduced(const RenormBlock& X,
                                                                       int p,
                                                                       const Integrals& ints,
                                                                       const std::vector<int>& externals,
                                                                       const GpuBondCtx* ctx,
-                                                                      const Distribution& dist) {
+                                                                      const Distribution& dist,
+                                                                      const SPlacer& place) {
     // bs_block views the stored operators as block-sparse: at large bond dimension this walk over
     // the whole store is real host work, so it gets its own profiled scope.
     std::unique_ptr<CProfScope> _b(new CProfScope("compSg/bsblock"));
@@ -1337,7 +1381,7 @@ std::map<std::array<int, 2>, DotOp> build_comp_S_facs_sys_gpu_reduced(const Reno
         CProfScope _r("compSg/recipe");
         comp_S_recipe_sys(X, p, ints, externals, bx, so, recipe, dots);
     }
-    return comp_S_region_reduce(X, recipe, dots, bx.secs, bx.M, externals, ctx, dist);
+    return comp_S_region_reduce(X, recipe, dots, bx.secs, bx.M, externals, ctx, dist, place);
 }
 
 } // namespace compop
