@@ -313,7 +313,7 @@ class DMRGCI(lib.StreamObject):
 
         # --- engine gates (docs/api.md) ---
         self.gpu = True  # ALWAYS the GPU engine, passed explicitly
-        self.ooc = ooc  # None: in memory, out of core on the host forecast with COMPOP_PLAN_STRICT=1
+        self.ooc = ooc  # None: COMPOP_OOC decides, in memory without it
         self.profiling = profiling
         self.n_threads = n_threads
         self.gpu_device = gpu_device  # None = the engine's choice, gpu_device="auto"

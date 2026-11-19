@@ -1,11 +1,10 @@
-// The memory model: forecast sets per space and phase, the bond phase of the host sampler's phase
-// paths, and the block shapes of a sweep that has not run yet.
+// The memory model: forecast sets per space and phase, and the bond phase of the host sampler's
+// phase paths.
 //
 // Usage: test_mem_model   (no args)
 
 #include <string>
 
-#include "compop/memory/extrapolate.hpp"
 #include "compop/memory/forecast.hpp"
 #include "compop/memory/report.hpp"
 #include "test_util.hpp"
@@ -87,58 +86,10 @@ void rss_paths() {
     CHECK(phase_of("ooc/ab-writer") == MemPhase::Count);
 }
 
-// N2 (14 electrons in 10 orbitals, singlet) and a P-cluster-sized chain.
-void extrapolated_shapes() {
-    CHECK(full_space_dim(4, SZ(4, 0), 1000) == 36); // C(4,2)^2
-    CHECK(full_space_dim(4, SZ(3, 1), 1000) == 24); // C(4,2)·C(4,1)
-    CHECK(full_space_dim(4, SZ(3, 0), 1000) == 0);  // odd N with even 2Sz
-    CHECK(full_space_dim(73, SZ(72, 0), 8000) == 8000);
-    // two orbitals at the left end of N2: every sector of two orbitals can be completed
-    BlockShape L = conservative_block_shape('L', 2, 10, SZ(14, 0), 64);
-    CHECK(L.orbs.size() == 2 && L.orbs[1] == 1);
-    CHECK(L.dim() == 16);
-    CHECK(L.secs.size() == 9);
-    // seven orbitals at the right end: at least 14 - 6 electrons, at most max_bond per sector
-    BlockShape R = conservative_block_shape('R', 7, 10, SZ(14, 0), 64);
-    CHECK(R.orbs.front() == 3 && R.orbs.back() == 9);
-    bool all_capped = true, enough = true;
-    for (const SecRange& r : R.secs) {
-        all_capped &= r.len <= 64;
-        enough &= r.q.n >= 8;
-    }
-    CHECK(all_capped && enough);
-    // the P-cluster middle: 289 sectors (Nα, Nβ in 20..36), the large ones capped
-    BlockShape P = conservative_block_shape('L', 36, 73, SZ(114, 0), 8000);
-    CHECK(P.secs.size() == 289);
-    // scaled: the warm-up's sectors times max_bond / its dimension, capped; the conservative
-    // block's other sectors at their conservative dimension
-    BlockShape w;
-    w.side = 'L';
-    w.orbs = L.orbs;
-    w.secs = {SecRange{SZ(2, 0), 0, 2}, SecRange{SZ(1, 1), 2, 1}, SecRange{SZ(3, 3), 3, 1}};
-    const BlockShape sc = scaled_block_shape(w, 10, SZ(14, 0), 8);
-    const auto len_of = [&](SZ q) {
-        for (const SecRange& r : sc.secs)
-            if (r.q == q)
-                return r.len;
-        return -1;
-    };
-    CHECK(sc.secs.size() == 9);    // every (Nα, Nβ) of two orbitals; (3, 3) does not exist there
-    CHECK(len_of(SZ(2, 0)) == 4);  // 2·8/3 rounded up = 6, capped at C(2,1)^2 = 4
-    CHECK(len_of(SZ(1, 1)) == 2);  // 1·8/3 rounded up = 3, capped at 2
-    CHECK(len_of(SZ(1, -1)) == 2); // not in the warm-up: its conservative dimension
-    CHECK(len_of(SZ(4, 0)) == 1);
-    CHECK(sc.secs.back().start + sc.secs.back().len == sc.dim());
-    ForecastMode m = ForecastMode::Off;
-    CHECK(parse_forecast_mode("scaled", &m) && m == ForecastMode::Scaled);
-    CHECK(!parse_forecast_mode("tight", &m));
-}
-
 } // namespace
 
 int main() {
     forecast_spaces();
     rss_paths();
-    extrapolated_shapes();
     return dmrg_test::summary();
 }

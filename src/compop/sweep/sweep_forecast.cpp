@@ -7,7 +7,6 @@
 
 #include "compop/backend/memory.hpp"
 #include "compop/matvec/estimate.hpp"
-#include "compop/memory/extrapolate.hpp"
 #include "compop/memory/planner.hpp"
 #include "compop/renorm/estimate.hpp"
 #include "compop/solver/davidson.hpp"
@@ -280,32 +279,16 @@ std::vector<BondFit> forecast_sweep(const SweepForecastIn& in, bool fwd) {
     return rows;
 }
 
-void extrapolated_chain(int K, SZ target, int max_bond, int mode, SweepForecastIn& in) {
-    in.L.resize(static_cast<std::size_t>(K));
-    in.R.resize(static_cast<std::size_t>(K));
-    for (int i = 0; i < K; ++i) {
-        BlockShape& l = in.L[static_cast<std::size_t>(i)];
-        BlockShape& r = in.R[static_cast<std::size_t>(i)];
-        l = mode == 2 && !l.empty() ? scaled_block_shape(l, K, target, max_bond)
-                                    : conservative_block_shape('L', i + 1, K, target, max_bond);
-        r = mode == 2 && !r.empty() ? scaled_block_shape(r, K, target, max_bond)
-                                    : conservative_block_shape('R', K - i, K, target, max_bond);
-    }
-    in.extrapolated = true;
-}
-
 std::string forecast_table(const std::vector<BondFit>& rows, const SweepForecastIn& in, bool all) {
     const double gib = 1073741824.0;
     std::string out;
     char buf[256];
-    std::snprintf(
-        buf,
-        sizeof buf,
-        "[mem-plan] %s shapes · device room %.1f GiB (free %.1f less the margin) · host room %.1f GiB per rank\n",
-        in.extrapolated ? "extrapolated" : "the sweeps'",
-        plan_device_room(in.cap) / gib,
-        in.cap.device_free / gib,
-        plan_host_room(in.cap) / gib);
+    std::snprintf(buf,
+                  sizeof buf,
+                  "[mem-plan] device room %.1f GiB (free %.1f less the margin) · host room %.1f GiB per rank\n",
+                  plan_device_room(in.cap) / gib,
+                  in.cap.device_free / gib,
+                  plan_host_room(in.cap) / gib);
     out += buf;
     int moved = 0, misfit = 0;
     std::size_t peak = 0;
@@ -313,7 +296,7 @@ std::string forecast_table(const std::vector<BondFit>& rows, const SweepForecast
         moved += r.mode != BondMode::Resident ? 1 : 0;
         misfit += r.fits ? 0 : 1;
         peak = std::max(peak, r.device);
-        if (!all && (r.fits || in.extrapolated))
+        if (!all && r.fits)
             continue;
         std::snprintf(buf,
                       sizeof buf,
@@ -340,12 +323,8 @@ std::string forecast_table(const std::vector<BondFit>& rows, const SweepForecast
     return out;
 }
 
-int plan_forecast(const SweepForecastIn& in, bool fwd, bool both, bool root, bool all) {
-    std::vector<BondFit> rows = forecast_sweep(in, fwd);
-    if (both) {
-        const std::vector<BondFit> back = forecast_sweep(in, !fwd);
-        rows.insert(rows.end(), back.begin(), back.end());
-    }
+int plan_forecast(const SweepForecastIn& in, bool fwd, bool root, bool all) {
+    const std::vector<BondFit> rows = forecast_sweep(in, fwd);
     int misfit = 0;
     for (const BondFit& r : rows)
         misfit += r.fits ? 0 : 1;
@@ -358,9 +337,8 @@ int plan_forecast(const SweepForecastIn& in, bool fwd, bool both, bool root, boo
                                    "the sweep boundary — COMPOP_PLAN_STRICT=0 runs on regardless");
     if (misfit > 0 && root)
         std::fprintf(stderr,
-                     "[mem-plan] warning: %d bonds fit in no memory mode%s (COMPOP_PLAN_STRICT=1 stops here)\n",
-                     misfit,
-                     in.extrapolated ? " on the extrapolated shapes" : "");
+                     "[mem-plan] warning: %d bonds fit in no memory mode (COMPOP_PLAN_STRICT=1 stops here)\n",
+                     misfit);
     return misfit;
 }
 

@@ -1,6 +1,6 @@
-// The memory forecast of whole sweeps: every bond's device and host peak from the chain's block
-// shapes — the sweeps' own, or extrapolated to max_bond before the first sweep — on the worst rank,
-// and the first memory mode of the preference order it fits in. Private to src/compop.
+// The memory forecast of whole sweeps: every bond's device and host peak from the block shapes the
+// sweeps left, on the worst rank, and the first memory mode of the preference order it fits in.
+// Private to src/compop.
 #pragma once
 
 #include <cstddef>
@@ -30,7 +30,6 @@ struct SweepForecastIn {
     bool ooc = false, ab_offload = false, cd_device = false;
     Capacity cap;              // this rank's capacities, reduced over the ranks
     std::size_t host_base = 0; // the process's resident host memory at the run's start
-    bool extrapolated = false; // the shapes are extrapolated, not the sweeps' own
     // The chain's blocks: L[i] the block {0..i}, R[i] the block {i..K-1} (empty: unknown).
     std::vector<BlockShape> L, R;
 };
@@ -55,18 +54,13 @@ std::size_t plan_host_room(const Capacity& cap);
 // The bonds of one sweep in direction fwd.
 std::vector<BondFit> forecast_sweep(const SweepForecastIn& in, bool fwd);
 
-// The block shapes before the first sweep: every block extrapolated to max_bond (plan_forecast 1:
-// conservative; 2: scaled from the warm-up's blocks where it built them, conservative elsewhere).
-void extrapolated_chain(int K, SZ target, int max_bond, int mode, SweepForecastIn& in);
-
 // "[mem-plan]" lines: a header with the room, one line per bond (with `all`; else only the bonds
-// that fit in no mode, and those only on the sweeps' own shapes), and a summary.
+// that fit in no mode), and a summary.
 std::string forecast_table(const std::vector<BondFit>& rows, const SweepForecastIn& in, bool all);
 
-// Forecasts the next sweep (both directions before the first sweep), prints the [mem-plan] lines on
-// rank 0 and stops the run when a bond fits in no mode under Config::plan_strict = 1 (a warning
-// otherwise). `extrapolated` marks shapes that are not the sweeps' own. Rank-uniform:
-// every rank computes every rank's figures. Returns the bonds that fit in no mode.
-int plan_forecast(const SweepForecastIn& in, bool fwd, bool both, bool root, bool all);
+// Forecasts the next sweep, in direction fwd, prints the [mem-plan] lines on rank 0 and stops the
+// run when a bond fits in no mode under Config::plan_strict = 1 (a warning otherwise).
+// Rank-uniform: every rank computes every rank's figures. Returns the bonds that fit in no mode.
+int plan_forecast(const SweepForecastIn& in, bool fwd, bool root, bool all);
 
 } // namespace compop

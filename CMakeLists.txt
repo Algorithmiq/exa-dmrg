@@ -97,7 +97,6 @@ add_library(compop STATIC
   src/compop/measure/sink.cpp
   src/compop/measure/spin_entropy.cpp
   src/compop/memory/capacity.cpp
-  src/compop/memory/extrapolate.cpp
   src/compop/memory/forecast.cpp
   src/compop/memory/planner.cpp
   src/compop/memory/query.cpp

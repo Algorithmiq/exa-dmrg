@@ -168,7 +168,7 @@ RunResult run_dmrg(const FCIDUMP &fd,
     ChainStore store(ctx, K, opts, start.retained() ? keep : nullptr, weights);
     if (start.retained())
         store.adopt_chains(*keep, start.trial(), start.trial_sys());
-    bool use_ooc = store.ooc_on();
+    const bool use_ooc = store.ooc_on();
     // ---- Profiling summary (profiling>=1): a per-sweep / warm-up block with
     // mem/VRAM + a timing tree, printed by sweep_prof.cpp. The wrappers close
     // over the sweep state the printer cannot see: the ooc waits, the resident
@@ -265,10 +265,9 @@ RunResult run_dmrg(const FCIDUMP &fd,
         }
         warmup.finish();
     }
-    // The memory forecast: the chain's shapes as the store holds them; `regrow` replaces the side a
-    // sweep has not grown yet by its extrapolation to max_bond.
+    // The memory forecast: the chain's shapes as the store holds them.
     bool swept[2] = {false, false}; // a sweep has grown the L / R side
-    auto forecast_in = [&](int regrow) {
+    auto forecast_in = [&]() {
         SweepForecastIn fi;
         fi.cfg = &ctx.cfg;
         fi.K = K;
@@ -286,41 +285,8 @@ RunResult run_dmrg(const FCIDUMP &fd,
             fi.L[static_cast<std::size_t>(i)] = store.shape('L', i);
             fi.R[static_cast<std::size_t>(i)] = store.shape('R', i);
         }
-        if (regrow >= 0) {
-            SweepForecastIn ex = fi;
-            extrapolated_chain(K, fi.target, max_bond, ctx.cfg.plan_forecast, ex);
-            (regrow == 0 ? fi.L : fi.R) = regrow == 0 ? ex.L : ex.R;
-            fi.extrapolated = true;
-        }
         return fi;
     };
-    // ooc not given: the forecast before the first sweep reads extrapolated shapes, so a host peak
-    // above the host room turns out of core only under plan_strict = 1 and is a warning otherwise
-    if (opts.ooc_auto && !use_ooc && use_gpu && !su2 && measure == nullptr && !start.retained()
-        && ctx.cfg.plan_forecast != 0 && n_sweeps > 0) {
-        SweepForecastIn fi = forecast_in(-1);
-        extrapolated_chain(K, fi.target, max_bond, ctx.cfg.plan_forecast, fi);
-        std::size_t host = 0;
-        for (const bool fwd : {true, false})
-            for (const BondFit &r : forecast_sweep(fi, fwd))
-                host = std::max(host, r.host);
-        const std::size_t room = plan_host_room(fi.cap);
-        if (room > 0 && host > room) {
-            const bool turn = ctx.cfg.plan_strict == 1;
-            if (root)
-                std::fprintf(stderr,
-                             "[mem-plan] %s: the forecast before the first sweep holds %.1f GiB of host memory "
-                             "with every block in memory, %.1f GiB to plan with%s\n",
-                             turn ? "out of core" : "warning",
-                             host / 1073741824.0,
-                             room / 1073741824.0,
-                             turn ? "" : " (extrapolated shapes; ooc=True or COMPOP_PLAN_STRICT=1 runs out of core)");
-            if (turn) {
-                store.enable_ooc(opts.scratch_dir);
-                use_ooc = true;
-            }
-        }
-    }
 
     // Two centre sites at (b, b+1): system {0..b-1}, env {b+2..K-1}; superblocks
     // sysSuper={0..b}, envSuper={b+1..K-1}. SVD of Ψ splits the b|b+1 bond.
@@ -480,13 +446,11 @@ RunResult run_dmrg(const FCIDUMP &fd,
                                              "dimensions until the resume completes"
                                            : nullptr);
         }
-        // The next sweep's memory on the shapes this one left; a side no sweep has grown yet is
-        // extrapolated.
+        // The next sweep's memory on the shapes the sweeps left, once a sweep has grown the side the
+        // next one grows.
         swept[fwd_half ? 0 : 1] = true;
-        if (use_gpu && !frozen && !converged && sweep + 1 < n_sweeps) {
-            const int next = fwd_half ? 1 : 0; // the side the next sweep grows
-            plan_forecast(forecast_in(swept[next] ? -1 : next), !fwd_half, /*both=*/false, root, ctx.prof.per_bond());
-        }
+        if (use_gpu && !frozen && !converged && sweep + 1 < n_sweeps && swept[fwd_half ? 1 : 0])
+            plan_forecast(forecast_in(), !fwd_half, root, ctx.prof.per_bond());
         if (converged) {
             conv.note_converged(n_sweeps, root);
             // The sweep-boundary trim below still runs via the loop exit path — break
@@ -526,21 +490,6 @@ RunResult run_dmrg(const FCIDUMP &fd,
             bt.prediction_error = &test->prediction_error;
         }
         su2_report->run_begin(K, n_elec, two_sz, max_bond);
-    }
-    // Before the first sweep: both directions on the extrapolated shapes (the scaled forecast shows
-    // the conservative one's summary first).
-    if (use_gpu && !su2 && !frozen && ctx.cfg.plan_forecast != 0 && n_sweeps > 0) {
-        if (ctx.cfg.plan_forecast == 2 && root) {
-            SweepForecastIn fc = forecast_in(-1);
-            extrapolated_chain(K, fc.target, max_bond, 1, fc);
-            std::vector<BondFit> rows = forecast_sweep(fc, dir0 == 0);
-            const std::vector<BondFit> back = forecast_sweep(fc, dir0 != 0);
-            rows.insert(rows.end(), back.begin(), back.end());
-            std::fprintf(stderr, "[mem-plan] conservative:\n%s", forecast_table(rows, fc, ctx.prof.per_bond()).c_str());
-        }
-        SweepForecastIn fi = forecast_in(-1);
-        extrapolated_chain(K, fi.target, max_bond, ctx.cfg.plan_forecast, fi);
-        plan_forecast(fi, dir0 == 0, /*both=*/true, root, ctx.prof.per_bond());
     }
     SweepRun &run = su2 ? static_cast<SweepRun &>(*su2_report) : hooks;
     BondStep step(ctx, step_cfg, rules, ops, run, &store, &ckpt, &res, measure, bt);
@@ -642,7 +591,6 @@ RunOptions RunOptions::from_env() {
     };
     o.gpu = on("COMPOP_GPU");
     o.ooc = on("COMPOP_OOC");
-    o.ooc_auto = std::getenv("COMPOP_OOC") == nullptr;
     // profiling is a Python-kwarg-only knob (int 0-3) — intentionally not read
     // from the environment.
     if (const char *e = std::getenv("COMPOP_WARMUP_BOND"))

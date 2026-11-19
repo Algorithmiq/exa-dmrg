@@ -91,10 +91,8 @@ RunOptions make_options(const std::optional<std::string>& sym,
         o.sym = sym_mode_from_name(sym->c_str());
     if (gpu)
         o.gpu = *gpu;
-    if (ooc) {
+    if (ooc)
         o.ooc = *ooc;
-        o.ooc_auto = false;
-    }
     if (profiling)
         o.profiling = *profiling;
     if (gpu_chunk_doubles)
