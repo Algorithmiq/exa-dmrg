@@ -177,8 +177,10 @@ void BondStep::half(const Mirror& m, int sweep, bool measuring, double lam) {
         if (use_ooc_ && sweep + 1 < cfg_.n_sweeps && back.has_other(back.first()))
             store_->ooc->prefetch(back.other_side(), back.other(back.first()));
     }
-    if (ckpt_)
-        ckpt_->half_done(m.fwd(), *store_);
+    if (ckpt_) {
+        ckpt_->half_done(m.fwd(), *store_, centre_);
+        centre_ = StateBlock();
+    }
 }
 
 void BondStep::bond(const Mirror& m, int b) {
@@ -345,6 +347,8 @@ void BondStep::bond(const Mirror& m, int b) {
                          bond_e_);
     }
     rss_peaks_line(b);
+    if (b == m.last() && ckpt_ && ckpt_->on())
+        centre_ = psi; // the state the next half starts from
     if (store_) {
         if (m.grows(b)) { // OOC: persist the fresh isometry (the opposite half's prediction reloads it)
             if (fwd)

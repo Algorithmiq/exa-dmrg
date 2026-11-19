@@ -42,13 +42,13 @@ void StartState::seed(RetainedState& keep, ChainStore& store, int K) const {
     if (!trial())
         store.adopt_warm(keep);
     // Later bonds are seeded by the White prediction chain; a stale cross-sweep guess is
-    // dim-checked and dropped in the solve. A trial start's Ψ at bond 0 is structurally valid:
-    // that bond's left side is the Hamiltonian-independent init block and its right side was
-    // rebuilt from the same isometries. Its values are the previous Hamiltonian's, which is fine
-    // for a guess.
-    if (!trial() || keep.psi_bond == 0) {
-        const bool start_fwd = dir0 == 0;
-        const int gb = start_fwd ? 0 : K - 2;
+    // dim-checked and dropped in the solve. A trial start's Ψ at the bond it starts on (bond 0
+    // forward, K-2 backward) is structurally valid: that bond's outer side is the
+    // Hamiltonian-independent init block and its inner side was rebuilt from the same isometries.
+    // Its values may be a previous Hamiltonian's, which is fine for a guess.
+    const bool start_fwd = dir0 == 0;
+    const int gb = start_fwd ? 0 : K - 2;
+    if (!trial() || keep.psi_bond == gb) {
         fit_roots(keep.psi, store.weights());
         if (store.ooc_on())
             store.save_guess(start_fwd ? "Gf" : "Gb", gb, keep.psi); // load_warm picks it up at the first bond

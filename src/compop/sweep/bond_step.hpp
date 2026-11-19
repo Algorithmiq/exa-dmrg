@@ -123,8 +123,9 @@ private:
     // and its bond.
     double gap_ = std::numeric_limits<double>::infinity();
     int gap_bond_ = -1;
-    StateBlock pred_; // White's prediction for the next bond
-    StateBlock psi_;  // the bond's state without a warm-start store
+    StateBlock pred_;   // White's prediction for the next bond
+    StateBlock psi_;    // the bond's state without a warm-start store
+    StateBlock centre_; // the half's final state, for the checkpoint
     // The bond in progress: its decimation's discarded weight and its solve's state-averaged energy.
     double bond_dw_ = std::numeric_limits<double>::quiet_NaN();
     double bond_e_ = std::numeric_limits<double>::quiet_NaN();

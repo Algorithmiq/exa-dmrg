@@ -1039,7 +1039,8 @@ NB_MODULE(_compop, m) {
             nb::arg("dir"),
             "Write the retained MPS's environment isometries in their stored block-sparse form, one "
             "file per site under `dir` (replaced as a whole) — the restart point of a run longer "
-            "than one job. Only rank 0 writes; not collective. Throws without a retained MPS.")
+            "than one job — with the retained state when the last run ended backward (at bond 0). "
+            "Only rank 0 writes; not collective. Throws without a retained MPS.")
         .def(
             "set_checkpoint",
             [](Session& s, const std::string& dir) { s.set_checkpoint(dir); },
@@ -1047,7 +1048,7 @@ NB_MODULE(_compop, m) {
             "Checkpoints for the runs that follow: after every half of a solving sweep, rank 0 saves "
             "the isometries that half produced to `dir` (the system isometries after a forward half, "
             "the environment isometries after a backward one; trial_isometries() continues from "
-            "either). An empty string turns them off.")
+            "either) and the state at the half's last bond. An empty string turns them off.")
         .def(
             "trial_isometries",
             [](Session& s,
@@ -1068,9 +1069,9 @@ NB_MODULE(_compop, m) {
             nb::arg("n_sweeps"),
             nb::arg("e_conv") = 0.0,
             nb::arg("noise") = std::vector<double>(),
-            "trial_mps() from save_isometries()'s files: every rank reads them, and they must come "
-            "from a session of the same orbital count and target. Returns (energy, "
-            "discarded_weight).")
+            "trial_mps() from save_isometries()'s or a checkpoint's files: every rank reads them, and "
+            "they must come from a session of the same orbital count, target and orbital order. A "
+            "saved state seeds the first bond. Returns (energy, discarded_weight).")
         .def(
             "overlap",
             [](const Session& s, nb::object a, nb::object b, std::optional<bool> gpu, double tol) {

@@ -24,13 +24,15 @@ Checkpointer::Checkpointer(const RunContext& ctx, std::string dir, int K, SZ tar
       on_(!dir_.empty() && ctx.comm.root()),
       prof_(ctx.prof.on()) {}
 
-void Checkpointer::half_done(bool fwd, ChainStore& store) const {
+void Checkpointer::half_done(bool fwd, ChainStore& store, const StateBlock& centre) const {
     if (!on_)
         return;
     const double t = prof_ ? steady_now() : 0;
-    write_isometry_dir(dir_, ChainManifest{sym_, K_, target_, /*sys=*/fwd, order_}, [&](int k) {
-        return store.isometry(fwd, k);
-    });
+    write_isometry_dir(
+        dir_,
+        ChainManifest{sym_, K_, target_, /*sys=*/fwd, order_},
+        [&](int k) { return store.isometry(fwd, k); },
+        &centre);
     if (prof_)
         std::fprintf(stderr,
                      "  [checkpoint] %s isometries saved to %s (%.1f s)\n",
@@ -46,9 +48,14 @@ void Checkpointer::save_retained(const std::string& dir,
     if (!comm.root())
         return;
     const ChainManifest m{st.sym, st.K, SZ{st.n_elec, st.two_sz}, /*sys=*/false, order};
-    write_isometry_dir(dir, m, [&st](int k) {
-        return st.use_ooc ? st.pager->load_blockc("Ce", k) : st.CenvBc[static_cast<std::size_t>(k)];
-    });
+    // The retained state belongs to the environment chain only at bond 0 after a backward half.
+    const bool centre = !st.psi_fwd && st.psi_bond == 0;
+    const SymModeScope labels(st.sym); // the centre is written in the state's mode
+    write_isometry_dir(
+        dir,
+        m,
+        [&st](int k) { return st.use_ooc ? st.pager->load_blockc("Ce", k) : st.CenvBc[static_cast<std::size_t>(k)]; },
+        centre ? &st.psi : nullptr);
 }
 
 } // namespace compop

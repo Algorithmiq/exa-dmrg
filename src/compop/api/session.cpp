@@ -445,7 +445,8 @@ double Session::trial_start(std::vector<BlockC> chain,
                             int max_bond,
                             int n_sweeps,
                             double e_conv,
-                            std::vector<double> noise) {
+                            std::vector<double> noise,
+                            StateBlock centre) {
     const CommScope comm_scope(comm_); // this session's communicator outside its runs
     const int K = fd_.norb;
     cleanup(); // at most one retained MPS, exactly as compute() does
@@ -457,11 +458,14 @@ double Session::trial_start(std::vector<BlockC> chain,
     st_.sym = opts_.sym == SymMode::SU2 ? SymMode::SU2 : SymMode::U1;
     (sys ? st_.CsysBc : st_.CenvBc) = std::move(chain);
     st_.trial_sys = sys;
-    // The trial start carries isometries and nothing else: no operator blocks (there was no previous
-    // Hamiltonian to renormalize any against) and no Ψ. That is exactly restart()'s trial start
-    // contract, so the driver's existing path applies unchanged — an empty psi lands in an
-    // already-empty guess slot and the first bond starts from Davidson's deterministic seed.
+    // The trial start carries isometries, no operator blocks (there was no previous Hamiltonian to
+    // renormalize any against) and, from a save, the state at the chain end the run starts from.
+    // That is restart()'s trial start contract: the first bond starts from the state, or without
+    // one from Davidson's deterministic seed.
     st_.isometries_only = true;
+    st_.psi = std::move(centre);
+    st_.psi_fwd = sys;
+    st_.psi_bond = sys ? K - 2 : 0;
     if (st_.use_ooc) {
         // The trial-start warm-up reads the chain back from the pager under OOC, so it has
         // to be there, not just in RAM. Creating the scratch here (instead of letting the driver
@@ -497,6 +501,7 @@ double Session::trial_isometries(const std::string& dir,
     const int K = fd_.norb;
     const SymMode labels = opts_.sym == SymMode::SU2 ? SymMode::SU2 : SymMode::U1;
     state::Mps chain;
+    StateBlock centre;
     agree_on([&] {
         if (n_sweeps < 1)
             throw std::runtime_error("Session: trial_isometries needs n_sweeps >= 1");
@@ -526,6 +531,8 @@ double Session::trial_isometries(const std::string& dir,
                                   m.target,
                                   order_);
         state::validate(chain);
+        const SymModeScope scope(labels); // the centre is read in the session's mode
+        centre = read_centre(dir, m);
     });
     // The side decides the direction of the first half, so every rank must have read the same one.
     const bool sys = chain.gauge == state::Gauge::Left;
@@ -534,7 +541,7 @@ double Session::trial_isometries(const std::string& dir,
     compop_allreduce_max(sys_any);
     if (sys_all != sys_any)
         throw std::runtime_error("Session: trial_isometries: the ranks read different chain sides from " + dir);
-    return trial_start(state::to_blockc(chain), sys, max_bond, n_sweeps, e_conv, std::move(noise));
+    return trial_start(state::to_blockc(chain), sys, max_bond, n_sweeps, e_conv, std::move(noise), std::move(centre));
 }
 
 namespace {

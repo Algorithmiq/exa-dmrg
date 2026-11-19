@@ -91,7 +91,8 @@ struct RunOptions {
     std::string scratch_dir; // OOC scratch root; empty = default (COMPOP_SCRATCH / TMPDIR / cwd)
     // After every half of a solving sweep rank 0 saves the isometries that half produced here (the
     // system isometries after a forward half, the environment isometries after a backward one;
-    // write_isometry_dir, the format trial_isometries() reads); empty = no checkpoints. Per-rank.
+    // write_isometry_dir, the format trial_isometries() reads), with the half's final state; empty =
+    // no checkpoints. Per-rank.
     std::string checkpoint_dir;
     // Orbital reordering, applied by the Session: it chooses the chain order, solves on the
     // integrals permuted into it and returns every orbital-indexed result in the caller's order.

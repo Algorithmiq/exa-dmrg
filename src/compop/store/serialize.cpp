@@ -6,6 +6,7 @@
 #include <fstream>
 #include <istream>
 #include <ostream>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -31,9 +32,14 @@ constexpr std::uint8_t kIsometryVersion = 2;
 constexpr std::uint32_t kDotVecMagic = 0x31564244;
 constexpr std::uint8_t kDotVecVersion = 1;
 
+// "CEN1": the header of a save's centre: magic, format version, symmetry, side, bond, roots.
+constexpr std::uint32_t kCentreMagic = 0x314E4543;
+constexpr std::uint8_t kCentreVersion = 1;
+constexpr const char* kCentreFile = "centre.bin";
+
 // The first line of a save's manifest.
 constexpr const char* kManifestMagic = "compop-isometries";
-constexpr int kManifestVersion = 2;
+constexpr int kManifestVersion = 3;
 
 // The label family a mode writes: an unrestricted run has the U(1) labels.
 SymMode label_mode(SymMode s) {
@@ -343,9 +349,17 @@ namespace {
 std::string site_file(const ChainManifest& m, int k) {
     return (m.sys ? "Cs_" : "Ce_") + std::to_string(k) + ".bin";
 }
+
+// The bond a save's centre sits at: the end of the chain where the other side is a single site.
+int centre_bond(const ChainManifest& m) {
+    return m.sys ? m.norb - 2 : 0;
+}
 } // namespace
 
-void write_isometry_dir(const std::string& dir, const ChainManifest& m, const std::function<BlockC(int)>& at) {
+void write_isometry_dir(const std::string& dir,
+                        const ChainManifest& m,
+                        const std::function<BlockC(int)>& at,
+                        const StateBlock* centre) {
     namespace fs = std::filesystem;
     const fs::path out(dir), tmp(dir + ".new"), old(dir + ".old");
     std::error_code ec;
@@ -361,6 +375,27 @@ void write_isometry_dir(const std::string& dir, const ChainManifest& m, const st
         if (!f)
             throw std::runtime_error("write_isometry_dir: cannot write site " + std::to_string(k) + " under " + dir);
     }
+    const int roots = centre && !centre->empty() ? centre->nroots() : 0;
+    if (roots > 0) {
+        if (label_mode(sym_mode()) != label_mode(m.sym))
+            throw std::logic_error("write_isometry_dir: the centre must be written in the chain's symmetry mode");
+        if (static_cast<int>(centre->weights.size()) != roots)
+            throw std::invalid_argument("write_isometry_dir: the centre has " + std::to_string(centre->weights.size())
+                                        + " weights for " + std::to_string(roots) + " roots");
+        std::ofstream f(tmp / kCentreFile, std::ios::binary);
+        wr<std::uint32_t>(f, kCentreMagic);
+        wr<std::uint8_t>(f, kCentreVersion);
+        wr<std::uint8_t>(f, static_cast<std::uint8_t>(label_mode(m.sym)));
+        wr<std::uint8_t>(f, m.sys ? 1 : 0);
+        wr<std::int32_t>(f, centre_bond(m));
+        wr<std::int32_t>(f, roots);
+        for (const double w : centre->weights)
+            wr<double>(f, w);
+        for (const DotBlockVec& r : centre->roots)
+            write_dotblockvec(f, r);
+        if (!f)
+            throw std::runtime_error("write_isometry_dir: cannot write the centre under " + dir);
+    }
     {
         // Written last: a directory without it is an interrupted save.
         std::ofstream h(tmp / "manifest");
@@ -369,6 +404,7 @@ void write_isometry_dir(const std::string& dir, const ChainManifest& m, const st
           << "norb " << m.norb << '\n'
           << "target " << m.target.n << ' ' << m.target.two_sz << '\n'
           << "side " << (m.sys ? "sys" : "env") << '\n'
+          << "centre " << roots << '\n'
           << "order";
         for (int k = 0; k < m.norb; ++k)
             h << ' ' << (m.order.empty() ? k : m.order[static_cast<std::size_t>(k)]);
@@ -391,37 +427,87 @@ ChainManifest read_chain_manifest(const std::string& dir) {
     const auto fail = [&](const std::string& what) {
         throw std::runtime_error("read_chain_manifest: " + what + " in " + dir);
     };
-    std::string magic, key, word;
-    int version = 0;
-    if (!(h >> magic >> version) || magic != kManifestMagic)
-        fail("not a compop isometry save");
-    if (version != kManifestVersion)
-        fail("format version " + std::to_string(version) + ", this reads " + std::to_string(kManifestVersion));
-    const auto expect = [&](const char* k) {
-        if (!(h >> key) || key != k)
+    std::string line, key, word;
+    {
+        std::string magic;
+        int version = 0;
+        std::istringstream first(std::getline(h, line) ? line : std::string());
+        if (!(first >> magic >> version) || magic != kManifestMagic)
+            fail("not a compop isometry save");
+        if (version != kManifestVersion)
+            fail("a save of format version " + std::to_string(version) + ", this build reads version "
+                 + std::to_string(kManifestVersion) + " only; continue it with the build that wrote it");
+    }
+    // One line per key, in the order the writer puts them: `is` holds the values of the line.
+    std::istringstream is;
+    const auto next = [&](const char* k) {
+        if (!std::getline(h, line))
+            fail(std::string("no '") + k + "' line");
+        is.clear();
+        is.str(line);
+        if (!(is >> key) || key != k)
             fail(std::string("no '") + k + "' line");
     };
     ChainManifest m;
-    expect("sym");
-    if (!(h >> word) || (word != "u1" && word != "su2"))
+    next("sym");
+    if (!(is >> word) || (word != "u1" && word != "su2"))
         fail("unknown symmetry");
     m.sym = word == "su2" ? SymMode::SU2 : SymMode::U1;
-    expect("norb");
-    if (!(h >> m.norb) || m.norb < 4)
+    next("norb");
+    if (!(is >> m.norb) || m.norb < 4)
         fail("unreadable orbital count");
-    expect("target");
-    if (!(h >> m.target.n >> m.target.two_sz))
+    next("target");
+    if (!(is >> m.target.n >> m.target.two_sz))
         fail("unreadable target");
-    expect("side");
-    if (!(h >> word) || (word != "env" && word != "sys"))
+    next("side");
+    if (!(is >> word) || (word != "env" && word != "sys"))
         fail("unknown chain side");
     m.sys = word == "sys";
-    expect("order");
+    next("centre");
+    if (!(is >> m.centre_roots) || m.centre_roots < 0)
+        fail("unreadable centre");
+    next("order");
     m.order.resize(static_cast<std::size_t>(m.norb));
     for (int& o : m.order)
-        if (!(h >> o))
+        if (!(is >> o))
             fail("unreadable orbital order");
     return m;
+}
+
+StateBlock read_centre(const std::string& dir, const ChainManifest& m) {
+    namespace fs = std::filesystem;
+    StateBlock c;
+    if (m.centre_roots == 0)
+        return c;
+    std::ifstream f(fs::path(dir) / kCentreFile, std::ios::binary);
+    const auto fail = [&](const std::string& what) { throw std::runtime_error("read_centre: " + what + " in " + dir); };
+    if (!f)
+        fail("no centre");
+    if (rd<std::uint32_t>(f) != kCentreMagic)
+        fail("not a centre file");
+    const int version = rd<std::uint8_t>(f);
+    if (version != kCentreVersion)
+        fail("format version " + std::to_string(version) + ", this reads " + std::to_string(kCentreVersion));
+    if (static_cast<SymMode>(rd<std::uint8_t>(f)) != label_mode(m.sym))
+        fail("a centre of a different symmetry mode than the chain");
+    if ((rd<std::uint8_t>(f) != 0) != m.sys)
+        fail("the centre of the other side");
+    const int bond = rd<std::int32_t>(f);
+    const int roots = rd<std::int32_t>(f);
+    if (bond != centre_bond(m) || roots != m.centre_roots)
+        fail("a centre at bond " + std::to_string(bond) + " with " + std::to_string(roots)
+             + " roots, the manifest says bond " + std::to_string(centre_bond(m)) + " with "
+             + std::to_string(m.centre_roots));
+    c.weights.resize(static_cast<std::size_t>(roots));
+    for (double& w : c.weights)
+        w = rd<double>(f);
+    c.roots.reserve(static_cast<std::size_t>(roots));
+    for (int i = 0; i < roots; ++i)
+        c.roots.push_back(read_dotblockvec(f));
+    if (!f)
+        fail("a truncated centre");
+    c.validate();
+    return c;
 }
 
 std::vector<BlockC> read_isometry_dir(const std::string& dir, const ChainManifest& m) {

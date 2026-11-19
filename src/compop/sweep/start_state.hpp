@@ -38,7 +38,7 @@ struct StartState {
     // Hand the retained warm starts to the store and seed the first bond with the retained Ψ,
     // exact in the current bases since it was saved at that bond; the retained Ψ is dropped either
     // way. A trial start keeps no warm starts (they were converged against the previous
-    // Hamiltonian) and takes the Ψ only when it sits at bond 0, where it starts. The run's roots
+    // Hamiltonian) and takes the Ψ only when it sits at the bond it starts on. The run's roots
     // (the store's weights) take the first min(old, new) retained roots; the others start empty,
     // and the warm starts of retained roots beyond the run's are removed from the pager.
     void seed(RetainedState& keep, ChainStore& store, int K) const;

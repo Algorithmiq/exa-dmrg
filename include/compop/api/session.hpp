@@ -132,16 +132,19 @@ public:
                      std::vector<double> noise = {});
 
     // The retained MPS's environment isometries in their stored block-sparse form, one file per
-    // site under `dir` (replaced as a whole) — the restart point of a run longer than one job.
-    // Only rank 0 writes; not collective.
+    // site under `dir` (replaced as a whole) — the restart point of a run longer than one job —
+    // with the retained state when it sits at bond 0 (the last run ended backward). Only rank 0
+    // writes; not collective.
     void save_isometries(const std::string& dir) const;
     // Checkpoints for the runs that follow: after every half of a solving sweep, rank 0 saves the
     // isometries that half produced to `dir` (the environment chain after a backward half, as
-    // save_isometries() writes it, the system chain after a forward one). Empty turns them off.
+    // save_isometries() writes it, the system chain after a forward one) and the state at the
+    // half's last bond. Empty turns them off.
     void set_checkpoint(const std::string& dir) { opts_.checkpoint_dir = dir; }
     // trial_mps() from save_isometries()'s or a checkpoint's files: every rank reads them, and they
     // must come from a session of the same orbital count, target and orbital order. A system chain
     // (a checkpoint after a forward half) rebuilds the left blocks and starts with a backward half.
+    // A saved state seeds the first bond.
     double trial_isometries(const std::string& dir,
                             int max_bond,
                             int n_sweeps,
@@ -219,13 +222,14 @@ private:
     // site → orbital: order_, or the identity when it is empty.
     std::vector<int> site_map() const;
     // The common tail of the trial starts: the isometries of one side (sys = the system chain)
-    // become the retained state.
+    // become the retained state, with the state at the chain end the run starts from (empty: none).
     double trial_start(std::vector<BlockC> chain,
                        bool sys,
                        int max_bond,
                        int n_sweeps,
                        double e_conv,
-                       std::vector<double> noise);
+                       std::vector<double> noise,
+                       StateBlock centre = StateBlock());
     void ensure_measured(); // the post-run forward measurement pass (see session.cpp)
     // A solving run on the retained state: records the run's figures and what the state describes,
     // returns the energy.
