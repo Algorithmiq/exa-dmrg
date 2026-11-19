@@ -10,9 +10,13 @@
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <sstream>
 #include <stdexcept>
+#include <string>
 #include <vector>
+
+#include <unistd.h> // getpid
 
 #include "compop/core/fcidump.hpp"
 #include "compop/core/matrix.hpp"
@@ -83,6 +87,17 @@ double cmp_block(const RenormBlock& A, const RenormBlock& B) {
             d = std::max(d, maxdiff(A.desd((int)i, s), B.desd((int)i, s)));
         }
     return d;
+}
+bool same_dotvec(const DotBlockVec& a, const DotBlockVec& b) {
+    for (int cc = 0; cc < 16; ++cc) {
+        if (a.blk[cc].blocks.size() != b.blk[cc].blocks.size())
+            return false;
+        for (std::size_t i = 0; i < a.blk[cc].blocks.size(); ++i)
+            if (a.blk[cc].blocks[i].r0 != b.blk[cc].blocks[i].r0 || a.blk[cc].blocks[i].c0 != b.blk[cc].blocks[i].c0
+                || maxdiff(a.blk[cc].blocks[i].m, b.blk[cc].blocks[i].m) != 0.0)
+                return false;
+    }
+    return true;
 }
 } // namespace
 
@@ -197,14 +212,7 @@ int main(int argc, char** argv) {
         std::stringstream ss(std::ios::in | std::ios::out | std::ios::binary);
         write_dotblockvec(ss, v);
         const DotBlockVec w = read_dotblockvec(ss);
-        bool same = true;
-        for (int cc = 0; cc < 16; ++cc) {
-            same = same && w.blk[cc].blocks.size() == v.blk[cc].blocks.size();
-            for (std::size_t i = 0; same && i < v.blk[cc].blocks.size(); ++i)
-                same = w.blk[cc].blocks[i].r0 == v.blk[cc].blocks[i].r0
-                       && w.blk[cc].blocks[i].c0 == v.blk[cc].blocks[i].c0
-                       && maxdiff(w.blk[cc].blocks[i].m, v.blk[cc].blocks[i].m) == 0.0;
-        }
+        const bool same = same_dotvec(w, v);
         bool refused = false;
         {
             const SymModeScope su2(SymMode::SU2);
@@ -220,6 +228,69 @@ int main(int argc, char** argv) {
                     same ? "OK" : "FAIL",
                     refused ? "refused" : "ACCEPTED");
         if (!same || !refused)
+            ++failures;
+    }
+
+    // A saved chain: the energy record, the centre and the order round-trip exactly, a save without
+    // them reads back without them, and a save of the previous format is refused with its version.
+    {
+        namespace fs = std::filesystem;
+        RenormBlock L = init_renorm_block(0, ints, complement(K, 0, 0));
+        L = cap_block(grow_renorm(L, 1, ints, complement(K, 0, 1), none), Mmax);
+        DenseMatrix C(4 * L.dim(), 4, 0.0);
+        for (int j = 0; j < 4; ++j)
+            C(j, j) = 1.0;
+        const BlockC bc = blockc_from_dense(C, L.qn, L.dim(), /*sysSide=*/true);
+        const fs::path dir = fs::temp_directory_path() / ("compop_save_" + std::to_string(::getpid()));
+        StateBlock centre;
+        centre.roots.resize(2);
+        centre.roots[0].blk[1].blocks.push_back({0, 2, DenseMatrix(2, 3, 1.0 / 3.0)});
+        centre.roots[1].blk[6].blocks.push_back({1, 0, DenseMatrix(1, 2, -2.0 / 7.0)});
+        centre.weights = {0.25, 0.75};
+        ChainManifest m{SymMode::U1, K, SZ{4, 0}, /*sys=*/true, {}};
+        m.best.energy = -107.0 - 1.0 / 3.0;
+        m.best.energies = {-107.4 - 1e-13 / 3.0, -107.3 + 1.0 / 7.0};
+        m.best.weights = centre.weights;
+        m.best.max_bond = 24;
+        m.best.integrals = integral_fingerprint(fd);
+        write_isometry_dir(dir.string(), m, [&](int) { return bc; }, &centre);
+        const ChainManifest r = read_chain_manifest(dir.string());
+        const StateBlock c = read_centre(dir.string(), r);
+        const bool same = r.sys && r.centre_roots == 2 && r.best.energy == m.best.energy
+                          && r.best.energies == m.best.energies && r.best.weights == m.best.weights
+                          && r.best.continued_by(integral_fingerprint(fd), centre.weights, 24)
+                          && !r.best.continued_by(integral_fingerprint(fd), centre.weights, 32)
+                          && static_cast<int>(r.order.size()) == K && c.weights == centre.weights && c.nroots() == 2
+                          && same_dotvec(c.root(0), centre.root(0)) && same_dotvec(c.root(1), centre.root(1));
+        write_isometry_dir(dir.string(), ChainManifest{SymMode::U1, K, SZ{4, 0}, /*sys=*/true, {}}, [&](int) {
+            return bc;
+        });
+        const ChainManifest bare = read_chain_manifest(dir.string());
+        const bool none_back = !bare.best.valid() && bare.centre_roots == 0 && read_centre(dir.string(), bare).empty()
+                               && !fs::exists(dir / "centre.bin");
+        std::string text;
+        {
+            std::ifstream h(dir / "manifest");
+            std::getline(h, text, '\0');
+        }
+        {
+            std::ofstream h(dir / "manifest");
+            h << "compop-isometries 2" << text.substr(text.find('\n'));
+        }
+        std::string why;
+        try {
+            (void)read_chain_manifest(dir.string());
+        }
+        catch (const std::runtime_error& e) {
+            why = e.what();
+        }
+        const bool refused = why.find("format version 2") != std::string::npos;
+        fs::remove_all(dir);
+        std::printf("[saved chain] round trip %s, without record and centre %s, format 2 %s\n",
+                    same ? "OK" : "FAIL",
+                    none_back ? "OK" : "FAIL",
+                    refused ? "refused" : "ACCEPTED");
+        if (!same || !none_back || !refused)
             ++failures;
     }
 
