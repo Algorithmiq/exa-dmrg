@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import os
 import sys
 from collections.abc import Sequence
@@ -417,10 +416,14 @@ class DMRGCI(lib.StreamObject):
         return self
 
     def cleanup(self) -> DMRGCI:
-        """Drop the retained MPS and its scratch directory."""
-        if self._drv is not None:
-            drv, self._drv = self._drv, None
-            drv.cleanup()
+        """Let go of the retained MPS.
+
+        The engine session frees the MPS and its scratch directory once no solver holds it. The
+        copies PySCF's wrappers make (``state_average_``, ``state_specific_`` copy the solver's
+        attributes) share the session, so one copy's cleanup, or its collection, leaves the
+        other's state alone.
+        """
+        self._drv = None
         return self
 
     def discarded_weight(self) -> float | None:
@@ -437,11 +440,6 @@ class DMRGCI(lib.StreamObject):
             self.mol = mol
         self.cleanup()
         return self
-
-    def __del__(self) -> None:
-        """Best-effort `cleanup` at collection; an interpreter already tearing down may not manage it."""
-        with contextlib.suppress(Exception):
-            self.cleanup()
 
     # --------------------------------------------------------------- the solver
 

@@ -7,8 +7,9 @@ which no block of 6 orbitals exceeds: every solve is exact for any root count.
   * The interface without the engine (a stub session): `nroots` and `weights` reach the session, the
     `nroots` keyword overrides the attribute, `kernel()` returns the root energies and one
     `RootToken` per root, a token names its root in the RDM and <S^2> calls and the list of all
-    tokens the state average, `state_average_` hands its weights to the engine, and a changed root
-    count restarts the retained state with the new one.
+    tokens the state average, `state_average_` hands its weights to the engine, a copy of the solver
+    keeps the session its original lets go, and a changed root count restarts the retained state
+    with the new one.
   * CASCI with nroots = 3: every root energy equals the dense FCI one (no spin filter) to 1e-9, its
     1- and 2-RDMs (`make_rdm12s` through its token) PySCF's `make_rdm12s` of the FCI root to 1e-8
     and its <S^2> (`spin_square`) `spin_square0` to 1e-8; the token list gives the weighted sum.
@@ -278,6 +279,24 @@ def test_a_new_root_count_restarts_the_retained_state(stub):
     restart = next(kw for kind, kw in stub if kind == "restart")
     assert restart["nroots"] == 2 and restart["weights"] is None
     assert len(e) == 2 and len(toks) == 2
+
+
+@pytest.mark.usefixtures("stub")
+def test_a_copy_keeps_the_session_its_original_lets_go():
+    import gc
+
+    sol = DMRGCI()
+    _, tok = sol.kernel(*zeros_cas(), NCAS, (3, 3))
+    copy = DMRGCI.__new__(DMRGCI)
+    copy.__dict__.update(sol.__dict__)  # what the state-average and state-specific wrappers do
+    drv = sol._drv
+    sol.cleanup()
+    assert drv.alive and copy._drv is drv
+    copy.make_rdm1(tok, NCAS, (3, 3))
+    del sol
+    gc.collect()
+    assert drv.alive
+    copy.make_rdm1(tok, NCAS, (3, 3))
 
 
 # --------------------------------------------------------------------------------- CASCI
