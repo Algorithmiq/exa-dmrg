@@ -152,8 +152,6 @@ private:
     void ensure_block_pq(RenormBlock& X, const std::vector<int>& ext, const GpuBondCtx* stash);
     void stash_reset();
     void stash_advance(GpuBondCtx* out, int bond);
-    // The grow's sets on the device in SU(2), before it allocates them.
-    void forecast_grow_su2(int b, bool sys, const BlockC& C);
 
     const RunContext& ctx_;
     int K_, n_elec_, two_sz_;

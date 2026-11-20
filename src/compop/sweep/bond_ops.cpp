@@ -202,8 +202,6 @@ BlockShape BondOps::known_shape(char side, int i) const {
 }
 
 void BondOps::forecast_bond(int b, int /*grow_dir*/, bool fwd) {
-    if (rules().spin_adapted())
-        return; // the spin-adapted bond books its device sets at its build (forecast_su2_bond)
     const int rank = dist_.rank(), np = dist_.size();
     const BlockShape L = b == 0 ? BlockShape() : known_shape('L', b - 1);
     const BlockShape R = b == K_ - 2 ? BlockShape() : known_shape('R', b + 2);
@@ -261,7 +259,7 @@ void BondOps::forecast_bond(int b, int /*grow_dir*/, bool fwd) {
         in.carry_work = mem_ledger_get(MemTag::MatvecWork, MemKind::Device).now;
         in.carry_window = mem_ledger_get(MemTag::FormWindow, MemKind::Device).now;
         in.scratch_hwm = gpu_region_scratch_hwm_bytes();
-        in.cd_device = !(cfg.poison_foreign & 16) && cd_device_mode(cfg, ctx_.comm.size);
+        in.cd_device = cd_dist_ && !(cfg.poison_foreign & 16) && cd_device_mode(cfg, ctx_.comm.size);
         in.cd_cap = cd_ctx_.resident_bytes();
         // the A/B window: the stubbed blocks the stash does not cover, on the device when it fits
         // next to the retained d_op slot and a U/V floor
@@ -301,20 +299,23 @@ void BondOps::forecast_bond(int b, int /*grow_dir*/, bool fwd) {
         in.comps_residual = cfg.comps_residual_budget_doubles > 0 ? cfg.comps_residual_budget_doubles : (1L << 28);
         in.stack_budget = cfg.stack_budget_doubles;
         in.s_inflight = cfg.s_inflight;
+        MatvecOpIn mi;
+        mi.L = &L;
+        mi.R = &R;
+        mi.b = b;
+        mi.K = K_;
+        mi.cd_region = in.cd_device;
+        mi.cd_copies = in.cd_device && cd_region_leaves(cfg, L, R, np, in.total);
+        mi.ab_resident[0] = (cov && fwd) || (in.ab_device && in.ab[0]);
+        mi.ab_resident[1] = (cov && !fwd) || (in.ab_device && in.ab[1]);
+        mi.rank = rank;
+        mi.np = np;
+        in.comps_device = comp_s_before_matvec(np);
+        if (in.comps_device && np <= 1)
+            in.comps_download = estimate_comp_s_download(mi);
         forecast_bond_blocks(cfg, L, R, in, forecast_);
         // the matvec's d_op from the shapes alone (the compiled plan's figure replaces it)
         if (!L.empty() || !R.empty()) {
-            MatvecOpIn mi;
-            mi.L = &L;
-            mi.R = &R;
-            mi.b = b;
-            mi.K = K_;
-            mi.cd_region = in.cd_device;
-            mi.cd_copies = in.cd_device && cd_region_leaves(cfg, L, R, np, in.total);
-            mi.ab_resident[0] = (cov && fwd) || (in.ab_device && in.ab[0]);
-            mi.ab_resident[1] = (cov && !fwd) || (in.ab_device && in.ab[1]);
-            mi.rank = rank;
-            mi.np = np;
             const MatvecOpShape op = estimate_matvec_op(mi);
             forecast_.add_named(MemSpace::Device,
                                 "op-shape",
@@ -492,18 +493,6 @@ void BondOps::build(int b, int grow_dir, BondShape& s) {
     grow_dir_ = grow_dir;
     const bool sys_normal = sys_normal_at(b, K_);
     rss_phase_push("plan"); // bond preparation through plan.build: hydration, P/Q forming, fh, plan
-    if (use_gpu_ && !frozen_ && rules().spin_adapted()) {
-        // What the previous bond left before this bond's build: its grow's executor pool and its
-        // matvec pool.
-        Su2BondIn in;
-        in.staging_pinned = mem_ledger_get(MemTag::Staging, MemKind::Pinned).now;
-        in.carry_exec = mem_ledger_get(MemTag::ExecPool, MemKind::Device).now;
-        in.carry_op = mem_ledger_get(MemTag::OpPool, MemKind::Device).now;
-        in.carry_work = mem_ledger_get(MemTag::MatvecWork, MemKind::Device).now;
-        in.carry_window = mem_ledger_get(MemTag::FormWindow, MemKind::Device).now;
-        in.dense = mem_ledger_get(MemTag::Dense, MemKind::Device).now;
-        forecast_su2_bond(in, forecast_);
-    }
     // Distributed cre/des: the dot-extension facs borrow stored cre/des host pointers across
     // ownership, so the solve runs inside a hydration window. Device mode (default): both blocks
     // hydrate into one device region, the host stores stay stubs. Host mode (cd_device=0 kill
@@ -944,9 +933,7 @@ void BondOps::grow(int b, bool sys, const BlockC& C) {
         GpuBondCtx* out = &g1slot_[g1fill_];
         GrowAb ab; // the budget's stash cap unless the forecast places the A/B
         bool stream = false;
-        if (!frozen_ && !C.empty() && rules().spin_adapted())
-            forecast_grow_su2(b, sys, C);
-        else if (!frozen_ && !C.empty()) { // the grow's sets, before it allocates them
+        if (!frozen_ && !C.empty()) { // the grow's sets, before it allocates them
             BlockShape X, Y;
             X.side = Y.side = sys ? 'L' : 'R';
             X.secs = C.blockSecs;
@@ -961,7 +948,7 @@ void BondOps::grow(int b, bool sys, const BlockC& C) {
             gi.np = dist_.size();
             gi.stash_in = in != nullptr;
             gi.psi = psi_doubles_;
-            gi.cd_region = !(ctx_.cfg.poison_foreign & 16) && cd_device_mode(ctx_.cfg, ctx_.comm.size);
+            gi.cd_region = cd_dist_ && !(ctx_.cfg.poison_foreign & 16) && cd_device_mode(ctx_.cfg, ctx_.comm.size);
             BondInputs bi;
             bi.ab_offload = store_.ab_off();
             bi.total = mem_device_total();
@@ -1099,6 +1086,18 @@ BlockC BondOps::edge_isometry(bool sys) const {
 void BondOps::measure(int b, const StateBlock& psi, const BlockC* cs, const BondVisitor& visit) {
     const double m0 = prof_ ? steady_now() : 0;
     if (rules().spin_adapted()) {
+        // The uncoupled view reads the A/B values of both blocks on the host: stubbed ones are
+        // hydrated, after the stash chain is reset.
+        if (store_.ab_off()) {
+            RenormBlock* X[2] = {b >= 1 ? &ensure_l(b - 1) : nullptr, b <= K_ - 3 ? &ensure_r(b + 2) : nullptr};
+            if ((X[0] && X[0]->ab_stub) || (X[1] && X[1]->ab_stub)) {
+                stash_reset();
+                if (X[0] && X[0]->ab_stub)
+                    store_.hydrate_ab(*X[0], 'L', b - 1, false);
+                if (X[1] && X[1]->ab_stub)
+                    store_.hydrate_ab(*X[1], 'R', b + 2, false);
+            }
+        }
         {
             CProfScope _tu("su2/uncouple+measure");
             ctx_.mem.phase(MemPhase::Measure);
@@ -1163,6 +1162,9 @@ double BondOps::guess_energy(int b, bool fwd, const DotBlockVec& g) {
     if (use_gpu_ && dist_.distributed())
         throw std::runtime_error("run_dmrg: the prediction check builds a host Hamiltonian, which a device run "
                                  "above one rank cannot — run it on the host or on one rank");
+    if (store_.ab_off())
+        throw std::runtime_error("run_dmrg: the prediction check reads the host A/B values, which the A/B host "
+                                 "offload stubs — run it with ab_offload=0");
     const int c1 = fwd ? b + 1 : b - 1;
     const bool nc = sys_normal_at(c1, K_);
     const SZ target(n_elec_, two_sz_);
@@ -1173,34 +1175,6 @@ double BondOps::guess_energy(int b, bool fwd, const DotBlockVec& g) {
     DotBlockVec hgg = apply_su2(hg, gc, dist_);
     allreduce_dbv(hgg, dist_);
     return dot(gc, hgg) / nn + ecore_;
-}
-
-// The grow's sets on the device: the source block's operators, the isometry with the source's
-// identity and parity per sector and, above one rank, the S/H completion's two slab slots.
-void BondOps::forecast_grow_su2(int b, bool sys, const BlockC& C) {
-    if (ctx_.mem.bond_forecast() != &forecast_)
-        return;
-    const RenormBlock& X = sys ? left_of(b) : right_of(b);
-    std::size_t iso = 0;
-    for (const BlockSparseOp& o : C.slice)
-        iso += o.velems();
-    for (const SecRange& r : X.secs)
-        iso += 2 * static_cast<std::size_t>(r.len) * static_cast<std::size_t>(r.len);
-    std::size_t sh_slots = 0;
-    if (dist_.distributed()) {
-        BlockShape Y;
-        Y.secs = C.keptSecs;
-        long slab = 0;
-        const std::vector<int> ext = sys ? complement_orbs(K_, 0, b) : complement_orbs(K_, b + 1, K_ - 1);
-        for (long sl : estimate_sh_slabs(Y, ext, std::max(ctx_.mem.comps_slab_budget(), 1L)))
-            slab = std::max(slab, sl);
-        sh_slots = 2 * std::max(gpu_region_scratch_hwm_bytes(), static_cast<std::size_t>(slab) * sizeof(double));
-    }
-    forecast_su2_grow(renorm_doubles(X).total(),
-                      iso,
-                      plan_grow_res_budget(PlannerKnobs::of(ctx_.cfg)),
-                      sh_slots,
-                      forecast_);
 }
 
 } // namespace compop

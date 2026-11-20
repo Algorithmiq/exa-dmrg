@@ -1391,32 +1391,43 @@ OpStore<std::array<int, 4>> form_comp_Q_gpu(const RenormBlock& X,
 }
 
 namespace {
-// The output pairs of the (s,t) group (P: ext_i·2+s < ext_j·2+t, Q: ≤), all of them or, with
-// rank ≥ 0 above one rank, the rank's owned share.
-std::size_t pq_group_outputs(const std::vector<int>& externals, int s, int t, bool p, int rank, int np) {
+// The output pairs of the group of key channel ch, at the pair sites mi = pair_site(i, ch[0]),
+// mj = pair_site(j, ch[1]) (P: mi < mj, and mi = mj where the A of a site with itself exists; Q:
+// mi <= mj), all of them or, with rank >= 0 above one rank, the rank's owned share.
+std::size_t pq_group_outputs(const std::vector<int>& externals,
+                             const std::array<int, 2>& ch,
+                             bool p,
+                             int rank,
+                             int np) {
+    const SymmetryRules& rules = symmetry_rules();
     std::size_t nout = 0;
     for (int i : externals)
         for (int j : externals) {
-            const int a = i * 2 + s, b = j * 2 + t;
-            if (p ? a < b : a <= b)
+            const int a = rules.pair_site(i, ch[0]), b = rules.pair_site(j, ch[1]);
+            if (p ? a < b || (a == b && rules.diagonal_a(ch[0])) : a <= b)
                 if (rank < 0 || np <= 1 || compop_pair_owner(a, b) == rank)
                     ++nout;
         }
     return nout;
 }
 
-// The (s,t) group's sector-pair layout as the forming enumerates it: off[i·nsec + j] ≥ 0 for an
-// allowed pair (P: ket i, bra j with q_j = q_i + Δq(A^{st}); Q: (ob i, ok j) of the Q groups).
-std::vector<long> pq_group_pairs(const std::vector<SecRange>& secs, int s, int t, bool p) {
+// The group's sector-pair layout as the forming enumerates it: off[i·nsec + j] >= 0 for an
+// allowed pair (bra i, ket j). U1: P the shift of A^{st}ᵀ, Q those of its B sources; SU2: the
+// operator's rank (op_sym).
+std::vector<long> pq_group_pairs(const std::vector<SecRange>& secs, const std::array<int, 2>& ch, bool p) {
     const int nsec = static_cast<int>(secs.size());
     std::vector<long> off(static_cast<std::size_t>(nsec) * nsec, -1);
+    const int s = ch[0], t = ch[1];
+    const bool su2 = symmetry_rules().spin_adapted();
+    const OpSymSet sym = op_sym(p ? OpKind::P : OpKind::Q, s, t);
     const SZ dqA(2, 2 - 2 * s - 2 * t), dq0(0, 0), dqp(0, 2 * (s - t)), dqm(0, 2 * (t - s));
     long at = 0;
     for (int i = 0; i < nsec; ++i)
         for (int j = 0; j < nsec; ++j) {
-            const bool allowed = p ? secs[j].q == secs[i].q + dqA
-                                   : ((s == t && secs[i].q == secs[j].q + dq0) || secs[i].q == secs[j].q + dqp
-                                      || secs[i].q == secs[j].q + dqm);
+            const bool allowed = su2 ? sym_allows(sym, secs[i].q, secs[j].q)
+                                 : p ? secs[j].q == secs[i].q + dqA
+                                     : ((s == t && secs[i].q == secs[j].q + dq0) || secs[i].q == secs[j].q + dqp
+                                        || secs[i].q == secs[j].q + dqm);
             if (allowed)
                 off[static_cast<std::size_t>(i) * nsec + j] = at++;
         }
@@ -1425,8 +1436,8 @@ std::vector<long> pq_group_pairs(const std::vector<SecRange>& secs, int s, int t
 } // namespace
 
 // Contract in dotblocks.hpp. Mirrors the output enumeration and the union layout of
-// form_comp_P_gpu / form_comp_Q_gpu (outputs ext_i·2+s < ext_j·2+t for P, ≤ for Q; the Δq rule of
-// A^{st} or of the Q groups).
+// form_comp_P_gpu / form_comp_Q_gpu: one group per key channel, its canonical outputs and the
+// sector pairs of its allowed rule.
 std::size_t comp_pq_resident_doubles(const std::vector<SecRange>& secs,
                                      const std::vector<int>& externals,
                                      bool p,
@@ -1434,19 +1445,18 @@ std::size_t comp_pq_resident_doubles(const std::vector<SecRange>& secs,
                                      int np) {
     const int nsec = static_cast<int>(secs.size());
     std::size_t total = 0;
-    for (int s = 0; s < 2; ++s)
-        for (int t = 0; t < 2; ++t) {
-            const std::size_t nout = pq_group_outputs(externals, s, t, p, rank, np);
-            if (!nout)
-                continue;
-            const std::vector<long> off = pq_group_pairs(secs, s, t, p);
-            std::size_t pairs = 0;
-            for (int i = 0; i < nsec; ++i)
-                for (int j = 0; j < nsec; ++j)
-                    if (off[static_cast<std::size_t>(i) * nsec + j] >= 0)
-                        pairs += static_cast<std::size_t>(secs[i].len) * secs[j].len;
-            total += nout * pairs;
-        }
+    for (const std::array<int, 2>& ch : pair_channels()) {
+        const std::size_t nout = pq_group_outputs(externals, ch, p, rank, np);
+        if (!nout)
+            continue;
+        const std::vector<long> off = pq_group_pairs(secs, ch, p);
+        std::size_t pairs = 0;
+        for (int i = 0; i < nsec; ++i)
+            for (int j = 0; j < nsec; ++j)
+                if (off[static_cast<std::size_t>(i) * nsec + j] >= 0)
+                    pairs += static_cast<std::size_t>(secs[i].len) * secs[j].len;
+        total += nout * pairs;
+    }
     return total;
 }
 
@@ -1459,14 +1469,13 @@ std::size_t comp_pq_max_slab_doubles(const std::vector<SecRange>& secs,
                                      bool p,
                                      long budget) {
     long m = 0;
-    for (int s = 0; s < 2; ++s)
-        for (int t = 0; t < 2; ++t) {
-            const std::size_t nout = pq_group_outputs(externals, s, t, p, -1, 1);
-            if (nout)
-                m = std::max(m,
-                             max_slab_doubles(
-                                 slab_partition(pq_group_pairs(secs, s, t, p), secs, static_cast<int>(nout), budget)));
-        }
+    for (const std::array<int, 2>& ch : pair_channels()) {
+        const std::size_t nout = pq_group_outputs(externals, ch, p, -1, 1);
+        if (nout)
+            m = std::max(
+                m,
+                max_slab_doubles(slab_partition(pq_group_pairs(secs, ch, p), secs, static_cast<int>(nout), budget)));
+    }
     return static_cast<std::size_t>(m);
 }
 

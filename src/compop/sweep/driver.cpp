@@ -270,7 +270,7 @@ RunResult run_dmrg(const FCIDUMP &fd,
         fi.np = ctx.comm.size;
         fi.ooc = store.ooc_on();
         fi.ab_offload = store.ab_off();
-        fi.cd_device = use_gpu && cd_device_mode(ctx.cfg, ctx.comm.size);
+        fi.cd_device = use_gpu && cd_distributed(ctx.sym, ctx.comm.size) && cd_device_mode(ctx.cfg, ctx.comm.size);
         fi.cap = ctx.mem.capacity();
         fi.host_base = ctx.mem.host_base();
         fi.L.resize(static_cast<std::size_t>(K));
@@ -440,9 +440,9 @@ RunResult run_dmrg(const FCIDUMP &fd,
                                            : nullptr);
         }
         // The next sweep's memory on the shapes the sweeps left, once a sweep has grown the side the
-        // next one grows. The forecast models the Abelian stores.
+        // next one grows.
         swept[fwd_half ? 0 : 1] = true;
-        if (!su2 && use_gpu && !frozen && !converged && sweep + 1 < n_sweeps && swept[fwd_half ? 1 : 0])
+        if (use_gpu && !frozen && !converged && sweep + 1 < n_sweeps && swept[fwd_half ? 1 : 0])
             plan_forecast(forecast_in(), !fwd_half, root, ctx.prof.per_bond());
         if (converged) {
             conv.note_converged(n_sweeps, root);

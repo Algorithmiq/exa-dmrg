@@ -77,6 +77,12 @@ std::vector<SZ> fuse(const SZ& a, const SZ& b) {
     return out;
 }
 
+bool fuses_to(const SZ& a, const SZ& b, const SZ& c) {
+    if (g_mode == SymMode::SU2)
+        return c.n == a.n + b.n && triangle(a.two_sz, b.two_sz, c.two_sz);
+    return c == a + b;
+}
+
 int mult(const SZ& q) {
     return g_mode == SymMode::SU2 ? q.two_sz + 1 : 1;
 }

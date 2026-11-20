@@ -100,6 +100,8 @@ private:
     void grow_sys(WarmupSeeder& seeder);
     // Grow block k of one side from X through its isometry.
     void grow(bool sys, int k, RenormBlock& X, bool given);
+    // Restores the A/B values of block i of `side` that the A/B offload stubbed.
+    void hydrate(RenormBlock& X, char side, int i);
     // The device grow's forecast: the memory report's warm-up record (sweep -1) and a warning when it
     // exceeds the device memory the planner may use.
     void forecast(bool sys, int k, const BlockC& C, const std::vector<int>& ext);

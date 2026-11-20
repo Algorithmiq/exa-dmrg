@@ -10,7 +10,9 @@
 // them out: the cre/des region of a solve window, the owned A/B share, a block in host memory and
 // the scratch files. Every symmetry-allowed sector pair counts: an operator family of a
 // renormalized block need not hold all of them, so the family sizes are upper bounds, exact for
-// cre/des where the shape's fill is 1. The Abelian labels (U1, UHF).
+// cre/des where the shape's fill is 1. Both kinds of labels: in SU2 mode the blocks are reduced
+// matrices over multiplets, the allowed pairs follow the triangle rule and the keys the rules' key
+// channels.
 
 namespace compop {
 
@@ -29,8 +31,9 @@ std::size_t estimate_cd_region_doubles(const BlockShape* L, const BlockShape* R)
 // stash of a grown block hold at most this share.
 std::size_t estimate_ab_owned_doubles(const BlockShape& X, int rank, int np);
 
-// A block in host memory, doubles per family: full values for the operators `rank` holds (the owned
-// cre/des and S, the owned A/B pairs, H), the diagonals of the stubs it keeps for the others.
+// A block in host memory, doubles per family: full values for the operators `rank` holds (the cre/des
+// it owns, or all of them where they are not distributed, the owned S and A/B pairs, H), the
+// diagonals of the stubs it keeps for the others.
 struct BlockDoubles {
     std::size_t cd = 0, A = 0, B = 0, S = 0, H = 0;
     std::size_t total() const { return cd + A + B + S + H; }
@@ -46,8 +49,9 @@ std::size_t estimate_ab_spill_bytes(const BlockShape& X, int rank, int np);
 std::size_t estimate_isometry_file_bytes(const BlockShape& X, const BlockShape& Y);
 std::size_t estimate_dotvec_file_bytes(const BlockShape& L, const BlockShape& R, SZ target);
 
-// Doubles of the two-site wavefunction of the bond between L and R in sector `target`: every
-// (L sector, dot, dot, R sector) whose labels add up to the target.
+// Doubles of the two-site wavefunction of the bond between L and R in sector `target`: every pair of
+// coupled entries (L sector, dot) and (dot, R sector) whose labels combine to the target (in SU2
+// mode an entry per spin the triangle rule allows, a pair where its spins couple to the target's).
 std::size_t estimate_psi_doubles(const BlockShape& L, const BlockShape& R, SZ target);
 
 } // namespace compop

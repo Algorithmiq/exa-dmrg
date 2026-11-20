@@ -273,10 +273,7 @@ void Warmup::grow(bool sys, int k, RenormBlock& X, bool given) {
         // block) and the P/Q are left to the consuming bond, so the warm-up blocks take the scratch
         // the sweep's blocks take.
         const bool ab_off = store_.ab_off();
-        if (ab_off && X.ab_stub)
-            store_.hydrate_ab(X, sys ? 'L' : 'R', sys ? k - 1 : k + 1, false);
-        if (!ctx_.sym.spin_adapted()) // the forecast models the Abelian stores
-            forecast(sys, k, C, ext);
+        forecast(sys, k, C, ext);
         window_(X, sys, k);
         std::vector<std::pair<std::array<int, 5>, BlockSparseOp>> spill;
         if (sys)
@@ -315,6 +312,12 @@ void Warmup::grow(bool sys, int k, RenormBlock& X, bool given) {
     }
 }
 
+// The seeder and the grow read the values of X's A/B.
+void Warmup::hydrate(RenormBlock& X, char side, int i) {
+    if (store_.ab_off() && X.ab_stub)
+        store_.hydrate_ab(X, side, i, false);
+}
+
 void Warmup::forecast(bool sys, int k, const BlockC& C, const std::vector<int>& ext) {
     if (C.empty())
         return;
@@ -336,7 +339,8 @@ void Warmup::forecast(bool sys, int k, const BlockC& C, const std::vector<int>& 
     WarmupGrowIn in;
     in.grow.rank = ctx_.dist.rank();
     in.grow.np = ctx_.dist.size();
-    in.grow.cd_region = !(cfg.poison_foreign & 16) && cd_device_mode(cfg, ctx_.comm.size);
+    in.grow.cd_region =
+        cd_distributed(ctx_.sym, ctx_.comm.size) && !(cfg.poison_foreign & 16) && cd_device_mode(cfg, ctx_.comm.size);
     in.grow.grow_res = plan_grow_res_budget(PlannerKnobs::of(cfg));
     in.grow.comps_slab = ctx_.mem.comps_slab_budget();
     in.grow.scratch_hwm = gpu_region_scratch_hwm_bytes();
@@ -369,6 +373,7 @@ void Warmup::grow_env(WarmupSeeder& seeder) {
     store_.save_r(K_ - 1); // out of core every R block is on the pager; the sweep reloads them on demand
     for (int k = K_ - 2; k >= 1; --k) {
         RenormBlock& X = store_.ensure_r(k + 1);
+        hydrate(X, 'R', k + 1);
         // The warm-up's phases are timed into the sweep's timers, so its summary reads alike.
         double tp = prof_ ? steady_now() : 0;
         seeder.seed(store_, X, k, /*sys=*/false, tp);
@@ -420,6 +425,7 @@ void Warmup::grow_sys(WarmupSeeder& seeder) {
     for (int k = 1; k <= K_ - 3; ++k) {
         double tp = prof_ ? steady_now() : 0;
         RenormBlock& X = store_.ensure_l(k - 1);
+        hydrate(X, 'L', k - 1);
         seeder.seed(store_, X, k, /*sys=*/true, tp);
         if (prof_) {
             tim_.decimate += steady_now() - tp;

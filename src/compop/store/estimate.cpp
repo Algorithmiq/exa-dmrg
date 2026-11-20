@@ -39,6 +39,46 @@ bool owned_key(int i, int s, int rank, int np) {
     return np <= 1 || compop_s_term_owner(i, s) == rank;
 }
 
+// Whether `rank` holds the values of the cre/des of key (i, s): every rank where the cre/des are
+// replicated (cd_distributed), else the key's owner.
+bool owned_cd(int i, int s, int rank, int np) {
+    return !cd_distributed(symmetry_rules(), np) || owned_key(i, s, rank, np);
+}
+
+// The coupled entries of a block extended by its dot (couple(): sys = X ⊗ dot, env = dot ⊗ X)
+// grouped by label: their summed length and their count.
+struct EntrySum {
+    std::size_t len = 0, count = 0;
+};
+std::map<SZ, EntrySum> dot_entries(const BlockShape& X) {
+    std::map<SZ, EntrySum> by;
+    for (const SecRange& s : X.secs)
+        for (int d = 0; d < n_dot_states(); ++d)
+            for (const SZ& q : fuse(s.q, dot_qn(d))) {
+                EntrySum& e = by[q];
+                e.len += static_cast<std::size_t>(s.len);
+                ++e.count;
+            }
+    return by;
+}
+
+// The two-site wavefunction of the bond between L and R in sector `target` over the coupled entry
+// pairs (L ⊗ dot, dot ⊗ R) that combine to it: its doubles and its blocks.
+struct PsiCount {
+    std::size_t doubles = 0, blocks = 0;
+};
+PsiCount psi_count(const BlockShape& L, const BlockShape& R, SZ target) {
+    PsiCount c;
+    const std::map<SZ, EntrySum> l = dot_entries(L), r = dot_entries(R);
+    for (const auto& [ql, el] : l)
+        for (const auto& [qr, er] : r)
+            if (fuses_to(ql, qr, target)) {
+                c.doubles += el.len * er.len;
+                c.blocks += el.count * er.count;
+            }
+    return c;
+}
+
 // The A/B keys of X: (i, j, s, t) over the block's orbitals and key channels on the pair sites
 // μ_i ≤ μ_j (SymmetryRules::pair_site), B always, A off the diagonal and on it where it exists;
 // visit(kind, key) for those `rank` owns.
@@ -140,7 +180,7 @@ BlockDoubles estimate_block_doubles(const BlockShape& X, const std::vector<int>&
         const OpSymSet sym = sym_cre(sp);
         const std::size_t full = allowed_doubles(X.secs, sym), diag = allowed_diag_doubles(X.secs, sym);
         for (int i : X.orbs)
-            d.cd += 2 * (owned_key(i, sp, rank, np) ? full : diag);
+            d.cd += 2 * (owned_cd(i, sp, rank, np) ? full : diag);
     }
     for (const auto& [c, m] : ab_key_counts(X, rank, np))
         (c[0] == static_cast<int>(OpKind::A) ? d.A : d.B) +=
@@ -183,7 +223,7 @@ std::size_t estimate_block_file_bytes(const BlockShape& X, const std::vector<int
                 continue;
             }
             const OpSymSet sym = sym_cre(sp);
-            const bool own = owned_key(i, sp, rank, np);
+            const bool own = owned_cd(i, sp, rank, np);
             n += bsop_bytes(allowed_blocks(X.secs, sym),
                             own ? allowed_doubles(X.secs, sym) : allowed_diag_doubles(X.secs, sym),
                             !own);
@@ -209,7 +249,7 @@ std::size_t estimate_isometry_file_bytes(const BlockShape& X, const BlockShape& 
         if (a < n_dot_states())
             for (const SecRange& x : X.secs)
                 for (const SecRange& y : Y.secs)
-                    if (x.len && y.len && y.q == x.q + dot_qn(a)) {
+                    if (x.len && y.len && fuses_to(x.q, dot_qn(a), y.q)) {
                         ++nb;
                         v += static_cast<std::size_t>(x.len) * y.len;
                     }
@@ -219,27 +259,13 @@ std::size_t estimate_isometry_file_bytes(const BlockShape& X, const BlockShape& 
 }
 
 std::size_t estimate_dotvec_file_bytes(const BlockShape& L, const BlockShape& R, SZ target) {
-    std::size_t n = 7 + 8 * static_cast<std::size_t>(n_dot_pairs()); // header, block count per dot pair
-    const int nd = n_dot_states();
-    for (int c1 = 0; c1 < nd; ++c1)
-        for (int c2 = 0; c2 < nd; ++c2)
-            for (const SecRange& l : L.secs)
-                for (const SecRange& r : R.secs)
-                    if (l.q + r.q == target - dot_qn(c1) - dot_qn(c2))
-                        n += 24 + 8 * static_cast<std::size_t>(l.len) * r.len;
-    return n;
+    const PsiCount c = psi_count(L, R, target);
+    // the header and the block count per dot pair, then per block its offsets and dims and values
+    return 7 + 8 * static_cast<std::size_t>(n_dot_pairs()) + 24 * c.blocks + 8 * c.doubles;
 }
 
 std::size_t estimate_psi_doubles(const BlockShape& L, const BlockShape& R, SZ target) {
-    std::size_t n = 0;
-    const int nd = n_dot_states();
-    for (int c1 = 0; c1 < nd; ++c1)
-        for (int c2 = 0; c2 < nd; ++c2)
-            for (const SecRange& l : L.secs)
-                for (const SecRange& r : R.secs)
-                    if (l.q + r.q == target - dot_qn(c1) - dot_qn(c2))
-                        n += static_cast<std::size_t>(l.len) * r.len;
-    return n;
+    return psi_count(L, R, target).doubles;
 }
 
 } // namespace compop

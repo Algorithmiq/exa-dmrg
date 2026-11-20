@@ -3,7 +3,8 @@
 // singlet and the triplet; truncated sweeps are variational and improve with the multiplet count.
 // Li CAS(5,3): the lossless SU(2) sweep equals the U(1) engine's lossless sweep on the same
 // integrals for the doublet ground state. A lossless production sweep is exact at every bond of the
-// last sweep, on either layout of the two-index terms (the normal pairs on the shorter half).
+// last sweep, on either layout of the two-index terms (the normal pairs on the shorter half). On a
+// device, out of core, the A/B host offload leaves every energy unchanged to the bit.
 
 #include <algorithm>
 #include <cmath>
@@ -45,6 +46,30 @@ RunResult su2_checked(const FCIDUMP& fd, int n_elec, int two_s, int M, int n_swe
     const RunResult r = su2_run(fd, n_elec, two_s, M, n_sweeps, &t);
     prediction_error = t.prediction_error;
     return r;
+}
+
+// A device run out of core with the A/B host offload on equals the same run with it off, every bond
+// energy to the bit: the offload only moves the A/B between the host, the pager and the device.
+// Returns the offload run.
+RunResult offload_same(const FCIDUMP& fd, int n_elec, int two_s, int M, int warmup_bond, const char* what) {
+    RunOptions o;
+    o.n_threads = 1;
+    o.sym = SymMode::SU2;
+    o.gpu = true;
+    o.ooc = true;
+    o.warmup_bond = warmup_bond;
+    o.cfg.ab_offload = 0;
+    const RunResult off = run_dmrg(fd, n_elec, two_s, M, 2, o);
+    o.cfg.ab_offload = 1;
+    const RunResult on = run_dmrg(fd, n_elec, two_s, M, 2, o);
+    std::printf("  %s A/B offload: on %.12f  off %.12f  (%s)\n",
+                what,
+                on.energy,
+                off.energy,
+                on.energy == off.energy && on.last_bond_energies == off.last_bond_energies ? "bitwise" : "differs");
+    CHECK(on.energy == off.energy);
+    CHECK(on.last_bond_energies == off.last_bond_energies);
+    return on;
 }
 
 // The largest deviation of a bond energy of the last sweep from `ref`.
@@ -131,6 +156,8 @@ int main(int argc, char** argv) {
                     bond_deviation(dq, u1_q));
         CHECK(bond_deviation(d0, efci) < 1e-10);
         CHECK(bond_deviation(dq, u1_q) < 1e-10);
+        CHECK(bond_deviation(offload_same(h4, 4, 0, 64, 0, "H4 S=0"), efci) < 1e-10);
+        CHECK(bond_deviation(offload_same(h4, 3, 3, 64, 0, "H4 3e S=3/2"), u1_q) < 1e-10);
     }
     else
         std::printf("  (no device: the device bond solve is not exercised)\n");
@@ -159,6 +186,8 @@ int main(int argc, char** argv) {
             const RunResult d = run_dmrg(li, li.nelec, li.ms2, 256, 2, gp);
             std::printf("  Li lossless device sweep: %.10f  worst bond %.2e\n", d.energy, bond_deviation(d, u1));
             CHECK(bond_deviation(d, u1) < 1e-10);
+            CHECK(bond_deviation(offload_same(li, li.nelec, li.ms2, 256, 0, "Li lossless"), u1) < 1e-10);
+            offload_same(li, li.nelec, li.ms2, 4, 4, "Li M=4"); // a truncated warm-up seeds from the block H
         }
         // truncated production sweeps with a truncated warm-up: variational and monotone
         double prev2 = 1e9;

@@ -26,13 +26,13 @@ constexpr unsigned span(MemPhase first, MemPhase last) {
 }
 
 // Doubles of the isometry blocks from X to Y: the (block sector, kept sector) pairs a dot state
-// joins.
+// joins (the kept label among those the block and the dot labels combine to).
 std::size_t isometry_doubles(const BlockShape& X, const BlockShape& Y) {
     std::size_t n = 0;
     for (int a = 0; a < n_dot_states(); ++a)
         for (const SecRange& x : X.secs)
             for (const SecRange& y : Y.secs)
-                if (x.len && y.len && y.q == x.q + dot_qn(a))
+                if (x.len && y.len && fuses_to(x.q, dot_qn(a), y.q))
                     n += static_cast<std::size_t>(x.len) * y.len;
     return n;
 }
@@ -63,26 +63,37 @@ void forecast_bond_blocks(const Config& cfg,
         const std::size_t pair = 2 * std::max(kOpStage, blk * kD);
         const std::size_t diag = std::min(kHostRegionStaging, in.psi * kD);
         const std::size_t held = in.staging_pinned;
+        // the comp-S forming before the matvec downloads its factors through a pinned stage of its
+        // own, which grows next to the pinned buffers held already
+        const std::size_t sdl = in.comps_device ? std::min(kHostRegionStaging, in.comps_download * kD) : 0;
+        const std::size_t held_s = held + sdl;
         f.add(MemTag::Staging,
               std::max(held, lane),
               MemPhase::Hydrate,
-              MemPhase::CompS,
+              sdl > 0 ? MemPhase::FormPQ : MemPhase::CompS,
               MemFigure::Cap,
               MemKind::Pinned);
+        if (sdl > 0)
+            f.add(MemTag::Staging,
+                  std::max(held_s, lane + pair + sdl),
+                  MemPhase::CompS,
+                  MemPhase::CompS,
+                  MemFigure::Cap,
+                  MemKind::Pinned);
         f.add(MemTag::Staging,
-              std::max(held, lane + pair),
+              std::max(held_s, lane + pair + sdl),
               MemPhase::Matvec,
               MemPhase::Matvec,
               MemFigure::Cap,
               MemKind::Pinned);
         f.add(MemTag::Staging,
-              std::max(held, lane + pair + diag),
+              std::max(held_s, lane + pair + diag + sdl),
               MemPhase::Davidson,
               MemPhase::Measure,
               MemFigure::Cap,
               MemKind::Pinned);
         f.add(MemTag::Staging,
-              std::max(held, lane + pair + diag),
+              std::max(held_s, lane + pair + diag + sdl),
               MemPhase::Grow,
               MemPhase::Predict,
               MemFigure::Cap,
@@ -158,12 +169,14 @@ void forecast_bond_blocks(const Config& cfg,
               MemPhase::FormPQ,
               MemPhase::Matvec,
               MemFigure::Cap);
+    }
+    // the comp-S forming's residual sources
+    if (in.comps_device)
         f.add(MemTag::BondCtx,
               static_cast<std::size_t>(std::max(in.comps_residual, 0L)) * kD,
               MemPhase::CompS,
               MemPhase::CompS,
               MemFigure::Cap);
-    }
     // the stacked-forming scratch of the comp-S completion (which raises it to its real size
     // before allocating it) and of the matvec's forming
     const std::size_t stack = static_cast<std::size_t>(std::max(in.stack_budget, 0L)) * kD;
@@ -286,28 +299,6 @@ void forecast_warmup_grow(const Config& cfg,
     for (const MemSet& s : g.sets())
         if (s.first == MemPhase::Grow)
             f.add(s.tag == MemTag::Stash ? MemTag::BondCtx : s.tag, s.bytes, w, w, s.fig, s.kind);
-}
-
-void forecast_su2_bond(const Su2BondIn& in, MemForecast& f) {
-    const unsigned bond = span(MemPhase::Hydrate, MemPhase::Predict);
-    f.add_phases(MemTag::Staging, kHostRegionStaging, bond, MemFigure::Cap);
-    f.add_phases(MemTag::Staging, in.staging_pinned + kHostRegionStaging, bond, MemFigure::Cap, MemKind::Pinned);
-    f.add(MemTag::ExecPool, in.carry_exec, MemPhase::Hydrate, MemPhase::Hydrate, MemFigure::Exact);
-    f.add(MemTag::OpPool, in.carry_op, MemPhase::Hydrate, MemPhase::Hydrate, MemFigure::Exact);
-    f.add(MemTag::MatvecWork, in.carry_work, MemPhase::Hydrate, MemPhase::Hydrate, MemFigure::Exact);
-    f.add(MemTag::FormWindow, in.carry_window, MemPhase::Hydrate, MemPhase::Hydrate, MemFigure::Exact);
-    f.add_phases(MemTag::Dense, in.dense, bond, MemFigure::Exact);
-}
-
-void forecast_su2_grow(std::size_t source, std::size_t extra, long grow_res, std::size_t sh_slots, MemForecast& f) {
-    f.add(MemTag::BondCtx, (source + extra) * kD, MemPhase::Grow, MemPhase::Grow, MemFigure::Cap);
-    f.add(MemTag::ExecPool,
-          2 * static_cast<std::size_t>(std::max(grow_res, 0L)) * kD,
-          MemPhase::Grow,
-          MemPhase::Predict,
-          MemFigure::Cap);
-    if (sh_slots > 0)
-        f.add(MemTag::RegionScratch, sh_slots, MemPhase::Grow, MemPhase::Predict, MemFigure::Cap);
 }
 
 void forecast_host(std::size_t base, std::size_t blocks, std::size_t psi, MemForecast& f, int k) {

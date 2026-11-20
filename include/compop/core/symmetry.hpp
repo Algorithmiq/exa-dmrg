@@ -69,6 +69,8 @@ bool sym_allows(const OpSymSet& s, const SZ& bra, const SZ& ket);
 // The labels that arise when two subsystems carrying labels a and b are combined.
 //   U1: the single label a + b.   SU2: one label per total spin |S_a - S_b| ... S_a + S_b.
 std::vector<SZ> fuse(const SZ& a, const SZ& b);
+// Whether c is among the labels fuse(a, b).
+bool fuses_to(const SZ& a, const SZ& b, const SZ& c);
 
 // How many many-body states one label stands for: 1 in U1 mode, the multiplet dimension 2S+1
 // in SU2 mode. A bond dimension counts labels' worth of basis vectors, so it counts states in

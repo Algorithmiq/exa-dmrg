@@ -91,7 +91,6 @@ RankPeaks bond_peaks(const SweepForecastIn& in, int b, bool fwd, int rank) {
     bi.comps_residual = cfg.comps_residual_budget_doubles > 0 ? cfg.comps_residual_budget_doubles : (1L << 28);
     bi.stack_budget = cfg.stack_budget_doubles;
     bi.s_inflight = cfg.s_inflight;
-    forecast_bond_blocks(cfg, L, R, bi, f);
     // the matvec: d_op from the shapes, Ψ and σ, the U/V floor; the Davidson's working subspace
     MatvecOpIn mi;
     mi.L = &L;
@@ -104,6 +103,10 @@ RankPeaks bond_peaks(const SweepForecastIn& in, int b, bool fwd, int rank) {
     mi.ab_resident[1] = (bi.stash_in > 0 && !fwd) || bi.ab[1] != nullptr;
     mi.rank = rank;
     mi.np = np;
+    bi.comps_device = comp_s_before_matvec(np);
+    if (bi.comps_device && np <= 1)
+        bi.comps_download = estimate_comp_s_download(mi);
+    forecast_bond_blocks(cfg, L, R, bi, f);
     const MatvecOpShape op = estimate_matvec_op(mi);
     const std::size_t psi = estimate_psi_doubles(L, R, in.target);
     MatvecDevice md;

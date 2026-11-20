@@ -1,4 +1,4 @@
-// The memory model of a U(1) bond: the sets a bond allocates on the device and in host memory,
+// The memory model of a bond: the sets a bond allocates on the device and in host memory,
 // each sized from the block shapes, the budgets and what is resident already, and the phases it
 // lives through. The bond fills it in steps as the figures become known, each before the sets it
 // adds are allocated: the blocks at the bond's start, the matvec once its plan is compiled
@@ -44,6 +44,8 @@ struct BondBlocksIn {
     long comps_residual = 0;                      // the comp-S residual source budget (doubles)
     long stack_budget = 0;                        // the stacked forming budget (doubles)
     int s_inflight = 2;                           // comp-S slabs in flight
+    bool comps_device = false;                    // the comp-S is formed on the device before the matvec
+    std::size_t comps_download = 0;               // what that forming downloads on one rank (doubles)
 };
 void forecast_bond_blocks(const Config& cfg,
                           const BlockShape& L,
@@ -108,22 +110,6 @@ void forecast_warmup_grow(const Config& cfg,
                           const std::vector<int>& ext_y,
                           const WarmupGrowIn& in,
                           MemForecast& f);
-
-// A spin-adapted bond's device sets at its top: the staging, and what the previous bond left until
-// the build frees it (its grow's executor pool; a bond that did not grow, its matvec pool).
-struct Su2BondIn {
-    std::size_t staging_pinned = 0;           // pinned staging held (bytes)
-    std::size_t carry_exec = 0;               // the executor pool held (bytes)
-    std::size_t carry_op = 0, carry_work = 0; // the matvec pool held (bytes)
-    std::size_t carry_window = 0;             // its rolling window (bytes)
-    std::size_t dense = 0;                    // the device eigensolver's buffers held (bytes)
-};
-void forecast_su2_bond(const Su2BondIn& in, MemForecast& f);
-// The spin-adapted grow of a source block of `source` stored doubles: its device context (at most
-// the block's operators and the `extra` doubles of the isometry, the identity and the parity), the
-// executor pool its budget caps, held into the next bond's top, and above one rank the S/H
-// completion's two slab slots (`sh_slots` bytes).
-void forecast_su2_grow(std::size_t source, std::size_t extra, long grow_res, std::size_t sh_slots, MemForecast& f);
 
 // Host memory of a bond: the process's resident memory at the run's start, the blocks the bond
 // holds in host memory and the Ψ-sized vectors of the solve.

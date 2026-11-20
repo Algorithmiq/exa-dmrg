@@ -140,7 +140,7 @@ OpStore<std::array<int, 4>> form_comp_Q_gpu(const RenormBlock& X,
                                             GpuBondCtx* out_ctx = nullptr,
                                             const Distribution& dist = dist_1d());
 // Doubles the resident P (or Q) outputs of a block with sectors `secs` occupy on `rank` of `np`:
-// every (s,t) group's output pairs (the rank's owned share above one rank) times the group's
+// every key channel's group: its output pairs (the rank's owned share above one rank) times the group's
 // allowed sector pairs, as the two formings lay them out. The block overload is this rank's.
 std::size_t comp_pq_resident_doubles(const std::vector<SecRange>& secs,
                                      const std::vector<int>& externals,
