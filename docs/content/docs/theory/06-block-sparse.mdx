@@ -1,0 +1,241 @@
+---
+title: "6 · Block-sparse representation"
+description: "Sectors, block-sparse operators, the wavefunction, isometries and parity in block-sparse form."
+---
+
+Everything the engine stores or contracts — operators, wavefunction, isometries — is
+**block-sparse over quantum-number sectors**. This chapter defines that structure precisely
+and introduces the four data structures used throughout the remainder of this documentation:
+`BlockSparseOp`, `OpStore`, `DotBlockVec`, `BlockC`.
+
+## Sectors
+
+Every basis state of a block carries the conserved quantum number $q = (N, 2S_z)$
+([chapter 4](/theory/04-molecules)). (In a spin-adapted run the label is $(N, S)$ and a basis
+state stands for a multiplet. The structures of this chapter are the same, and
+[chapter 16](/theory/16-spin-adaptation) states what changes.) Bases are kept **sector-ordered**,
+so a basis is fully described by its sector list
+
+<Equation id="eq-secs">
+
+$$
+\text{secs} = \big[\, (q_1, \text{start}_1, \text{len}_1),\; (q_2, \dots), \dots \big],
+$$
+
+</Equation>
+
+with each sector a contiguous index range: $\text{start}_i$ is the position of the sector's
+first basis state within the block basis, and $\text{len}_i$ is the number of states in the
+sector. A basis of dimension $M$ is thereby partitioned into consecutive slices, one per
+quantum number, and $\sum_i \text{len}_i = M$.
+
+<Callout title="In the code">
+
+`SZ` in
+[`include/compop/core/quantum_number.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/core/quantum_number.hpp)
+and `SecRange` in
+[`include/compop/core/blocksparse.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/core/blocksparse.hpp).
+A `RenormBlock` carries its basis as `qn` (per-state labels) and `secs` (the ranges).
+
+</Callout>
+
+## Operators: one dense block per allowed sector pair
+
+A physical operator changes $q$ by a fixed amount $\Delta q = (\Delta N, \Delta 2S_z)$.
+For example, $a^\dagger_\alpha$ has $\Delta q = (+1, +1)$ (one electron added, $2S_z$ raised
+by one), $A^{\alpha\beta}$ has $(+2, 0)$, and $B^{\sigma\tau}$ has
+$(0, \sigma - \tau)$ — the particle number is unchanged and the spin projection shifts by
+the difference of the two spin labels ($0$ for $\sigma = \tau$, $\pm 2$ for the
+spin-flipping combinations). In a sector-ordered basis an operator's matrix is therefore
+zero except for one dense block per allowed sector pair:
+
+<Equation id="eq-blocksparsity">
+
+$$
+\langle q_\text{bra} |\, \hat O \,| q_\text{ket} \rangle \neq 0
+\quad\Longleftrightarrow\quad
+q_\text{bra} = q_\text{ket} + \Delta q .
+$$
+
+</Equation>
+
+With $S$ sectors of similar size, storage and GEMM cost drop by $\sim S$ relative to a dense
+representation. Moreover, the sparsity is exact, not thresholded: no accuracy is sacrificed.
+
+<Callout title="In the code">
+
+[`BlockSparseOp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/core/blocksparse.hpp)
+stores only the non-zero blocks, as three parallel arrays indexed by a running block counter
+$k = 0, \dots, n_\text{blocks}-1$: entry $k$ is the dense sub-matrix `blk[k]`, and it
+connects ket sector `ket[k]` to bra sector `bra[k]` (both are indices into the `secs` lists
+@eq-secs of the two bases). The matrix dimensions of `blk[k]` are the `len`s of those two
+sectors. For an operator with one $\Delta q$ there is at most one block per ket sector,
+so $n_\text{blocks} \le$ the number of sectors. (A complementary $Q$ of two different spins
+contains two shifts and has up to two blocks per sector.) Whether a block is allowed is
+decided by `sym_allows`
+([`include/compop/core/symmetry.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/core/symmetry.hpp)).
+Two refinements become relevant later:
+
+- **Shells** (`vrows`/`vcols` non-empty): a block stores only its *diagonal* as a compact
+  column, while the true dimensions are carried as virtual metadata. A shell stands for an
+  operator whose values are elsewhere, for one of three reasons (`StubWhy`): the values are
+  formed in device memory (chapter 7), they were written to the spill file of the A/B
+  host-offload ([chapter 10](/theory/10-memory#sec-mem-offload)), or another rank owns the
+  operator ([chapter 11](/theory/11-mpi#sec-mpi-stores)). Structural consumers (term lists,
+  dimension queries via `brows`/`bcols`) work on shells unchanged, and the diagonal feeds the
+  Davidson preconditioner.
+- **Transposes are never stored**: `bs_transpose` materializes one transiently where needed.
+  The canonical-half convention of [chapter 5](/theory/05-complementary-operators) keeps the stores minimal.
+- **Identity**: every operator carries a name (`OpId`: which block, which family, which
+  indices) that it keeps when it is moved, written to disk or replaced by a shell. The copies
+  of an operator in device memory are found by this name ([chapter 9](/theory/09-gpu)).
+
+</Callout>
+
+Families of operators are grouped in an
+[`OpStore`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/store/renorm_block.hpp) — a keyed
+map (`{i, j, s, t}` for $A/B/P/Q$, `{i, s}` for $S$) with the basis metadata attached. The
+allowed $\Delta q$ of each family is a fixed structural rule (`op_sym`, keyed by the
+`OpKind` and the spin labels — e.g. $A$ shifts $N$ by $+2$, $S$ by $-1$), so the block
+structure of every stored operator is known before any value is computed.
+
+<Callout title="In the code">
+
+The block-sparse *algebra* lives in
+[`src/compop/core/blocksparse.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/core/blocksparse.cpp):
+`bs_axpy` (accumulate), `bs_matmul` (sector-matched product), `bs_transpose` and its
+spin-adapted form `bs_adjoint`, `bs_diag_mul_left` / `_right` (sector-diagonal scaling, the
+parity folding below), `to_blocksparse` / `to_dense` (structural conversion — blocks are
+selected by quantum numbers, never by magnitude), `bs_diag`, `sector_ranges`, and the
+structure/stub variants `bs_axpy_structure`, `bs_to_stub`, `bs_stub_of` used by the MPI
+merges and the host-offload (chapters 10, 11). The comp-operator shells of the device forming
+are built by the recipe reducers (chapter 7). The host paths of the engine are compositions
+of these primitives. The GPU paths work on the same blocks in packed device buffers.
+
+</Callout>
+
+## The wavefunction
+
+The two-site $\Psi$ ([chapter 3](/theory/03-algorithm#eq-twosite)) factorizes over the dot states: for each pair
+$(c_1, c_2)$ of dot occupations, the coefficient matrix $\Psi^{(c_1 c_2)}_{l r}$ is
+block-sparse in $(l, r)$ — a block is allowed only if the sector sum equals the **target**:
+
+<Equation id="eq-target">
+
+$$
+q_L(l) + q_{c_1} + q_{c_2} + q_R(r) \;=\; q_\text{target}.
+$$
+
+</Equation>
+
+This constraint is the *entire* sector restriction of the ground-state search: forbidden
+blocks simply do not exist, so no projector or penalty term is required.
+
+<Callout title="In the code">
+
+[`DotBlockVec`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/core/blockvec.hpp)
+holds 16 channels `blk[dot_pair(c1, c2)]`, with `dot_pair(c1, c2)` equal to `c1*4 + c2`. Each
+channel is a `BlockVec`, a list of allowed $(l, r)$
+sector blocks `{r0, c0, m}` with `m` the dense sub-matrix. The canonical block enumeration
+(the packed layout every GPU kernel uses) is `for_each_canonical_block()`.
+
+</Callout>
+
+## Isometries
+
+The decimation step ([chapter 3](/theory/03-algorithm#eq-rho)) keeps $M$ of the $4 M_L$ states
+of the grown block $L' = L \cup \{b\}$. Collecting the kept density-matrix eigenvectors as
+columns gives a matrix $C$ of dimension $4 M_L \times M$ with $C^\dagger C = 1$ — an
+**isometry**. It is the object through which *everything* follows the truncation: expressing
+an operator in the new, smaller basis is the projection $O \mapsto C^\dagger O C$ (the
+growth step of chapter 3), and expressing a state in the new basis is the contraction
+$\Psi \mapsto C^\dagger \Psi$ (the prediction step, and the measurement walk over a stored
+state).
+
+Two structural facts shape its representation. First, kept states have definite $q$
+(chapter 2), so $C$ is block-sparse like every operator. Second, the grown basis is a
+product basis $|l\rangle \otimes |c_1\rangle$, so the *rows* of $C$ group naturally into
+four slabs, one per dot state $c_1 \in \{0, \uparrow, \downarrow, \uparrow\downarrow\}$.
+Slicing along this grouping,
+
+<Equation id="eq-blockc">
+
+$$
+C \;=\; \begin{bmatrix} C^{(0)} \\ C^{(\uparrow)} \\ C^{(\downarrow)} \\
+C^{(\uparrow\downarrow)} \end{bmatrix},
+\qquad
+C^{(a)}_{l, m} \;=\; \big\langle\, l \otimes (c_1 = a) \,\big|\, m \,\big\rangle ,
+$$
+
+</Equation>
+
+each slice $C^{(a)}$ is an $M_L \times M$ block-sparse matrix connecting old-block sectors
+$q_l$ to kept sectors $q_m = q_l + q_a$ (the dot state shifts the quantum number, so each
+slice has its own $\Delta q$). The full $4 M_L \times M$ matrix is never materialized:
+every consumer loops over dot states anyway. A projection of a grown-block operator, for
+example, decomposes into per-dot-pair GEMMs,
+
+<Equation id="eq-blockc-project">
+
+$$
+C^\dagger \big( O_L \otimes o \big)\, C
+\;=\; \sum_{a b} o_{a b}\;\; C^{(a)\dagger}\, O_L\, C^{(b)} ,
+$$
+
+</Equation>
+
+with $o_{ab}$ the $4 \times 4$ site matrix element of chapter 4 — exactly the batched-GEMM
+shape the GPU executes (chapter 8).
+
+<Callout title="In the code">
+
+[`BlockC`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/decimate/renorm_bs.hpp)
+holds `slice[a]` (four `BlockSparseOp`s, @eq-blockc) plus the metadata of the *new* basis:
+`keptSecs` and `keptDim` become the `secs`/dimension of the next `RenormBlock`, so the
+`BlockC` is literally the bridge between two consecutive bases. `decimate_sys_bs` /
+`decimate_env_bs` produce it, the growth recipes consume it as @eq-blockc-project, and
+`predict_forward_bs` / `predict_backward_bs` apply the slices to the wavefunction, and
+`trunc_dot_bs` is the host form of @eq-blockc-project. One
+`BlockC` per bond and direction is retained across the run — this stored sequence of
+isometries is the engine's matrix product state (chapter 2), the basis of all measurements
+(chapter 13).
+
+</Callout>
+
+## Jordan–Wigner parity in block-sparse form
+
+The parity operator $\hat P = (-1)^{\hat N}$ is diagonal and sector-constant: on a sector
+with particle number $N(q)$ it is the scalar $(-1)^{N(q)}$. Folding a Jordan–Wigner string
+into a block-sparse operator therefore never touches matrix data, but merely scales whole
+blocks:
+
+<Equation id="eq-parity">
+
+$$
+\big( \hat P\, \hat O \big)_{\text{block } k} = (-1)^{N(q_{\text{bra}(k)})}\, O_k,
+\qquad
+\big( \hat O\, \hat P \big)_{\text{block } k} = (-1)^{N(q_{\text{ket}(k)})}\, O_k .
+$$
+
+</Equation>
+
+<Callout title="In the code">
+
+`bs_diag_mul_left` / `bs_diag_mul_right` with the block's parity diagonal
+(built per sector), or — in the performance-critical paths — the sign is folded directly into
+the per-block GEMM weight (chapters 7 and 8 indicate each occurrence). The site-level parity is
+`SiteOperators::parity`.
+
+</Callout>
+
+## Code map
+
+| concept | equation | type / function | file |
+|---|---|---|---|
+| sector list | @eq-secs | `SZ`, `SecRange`, `sector_ranges` | `include/compop/core/quantum_number.hpp`, `include/compop/core/blocksparse.hpp` |
+| block-sparse operator | @eq-blocksparsity | `BlockSparseOp` (+ shells `vrows`/`vcols`, `StubWhy`), `sym_allows`, `OpId` | `include/compop/core/blocksparse.hpp`, `include/compop/core/symmetry.hpp`, `include/compop/core/operand_id.hpp` |
+| operator family store | — | `OpStore<key>` | `include/compop/store/renorm_block.hpp` |
+| block-sparse $\Psi$ | @eq-target | `DotBlockVec`, `for_each_canonical_block` | `include/compop/core/blockvec.hpp`, `src/compop/matvec/comp_internal.hpp` |
+| block-sparse isometry | @eq-blockc | `BlockC::slice[4]` | `include/compop/decimate/renorm_bs.hpp` |
+| parity folding | @eq-parity | `bs_diag_mul_left/right` | `src/compop/core/blocksparse.cpp` |
+| block-sparse algebra | — | `bs_axpy`, `bs_matmul`, `bs_transpose`, `bs_adjoint`, `bs_diag`, `to_blocksparse`, `bs_to_stub`, `bs_stub_of` | `src/compop/core/blocksparse.cpp` |

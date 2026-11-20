@@ -1,0 +1,24 @@
+{
+  "title": "Theory & Implementation",
+  "pages": [
+    "index",
+    "---Part I — Understanding DMRG---",
+    "01-why-dmrg",
+    "02-compression",
+    "03-algorithm",
+    "04-molecules",
+    "---Part II — The engine---",
+    "05-complementary-operators",
+    "06-block-sparse",
+    "07-matvec",
+    "08-growth",
+    "09-gpu",
+    "10-memory",
+    "11-mpi",
+    "12-profiling",
+    "13-measurements",
+    "14-starting-guesses",
+    "15-excited-states",
+    "16-spin-adaptation"
+  ]
+}

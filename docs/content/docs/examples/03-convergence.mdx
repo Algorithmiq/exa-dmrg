@@ -1,0 +1,235 @@
+---
+title: "Convergence and starting points"
+description: "Convergence criteria, warm-up, noise, orbital order, a start from determinants, checkpoints and new integrals."
+---
+
+The sweeps improve a state step by step, and what they converge to depends on where they
+start ([chapter 14](/theory/14-starting-guesses)). In the [2Fe-2S] cluster the six spin states
+lie close together, so that a calculation for the sector $2S_z = 0$ can end in a state of
+higher spin or in a mixture. This page shows the checks that reveal such a result and the
+settings that prevent it. The examples start from
+
+```python
+import numpy as np
+from fe2s2 import E_REF_SINGLET, NELEC, NORB, integrals
+from gpu_dmrg import Dmrg
+
+h1e, eri, ecore = integrals()
+```
+
+## Checking a run [#sec-ex-check]
+
+Four quantities describe how a run ended:
+
+```python
+s = Dmrg(h1e, eri, ecore, NELEC, 0, gpu=True)
+energy, dw = s.compute(max_bond=250, n_sweeps=20, e_conv=1e-8)
+
+print(s.converged())          # whether e_conv was reached within n_sweeps
+print(s.sweeps_done())        # the number of sweeps that ran
+print(s.sweep_energies())     # the energy of every sweep
+print(s.measure_s2())         # 0 for a singlet
+print(dw)                     # the discarded weight of the last sweep
+```
+
+A run that reached `e_conv` is converged in the sense that further sweeps do not change the
+energy. This does not show that the state is the ground state: the sweeps can come to rest in
+a local minimum. For this cluster $\langle \hat S^2\rangle$ is the most informative check,
+since a run that ended in a state of higher spin shows a value far from 0. A second
+calculation from another starting point that reaches a lower energy shows the same.
+
+## The convergence criterion [#sec-ex-econv]
+
+`e_conv` compares the energies of sweeps in the same direction, the forward sweep with the
+previous forward sweep and the backward sweep with the previous backward one. The run stops
+when both changes are below `e_conv`. `n_sweeps` is then the upper limit, and
+`e_conv_min_sweeps` a lower one:
+
+```python
+energy, dw = s.compute(max_bond=250, n_sweeps=40, e_conv=1e-8, e_conv_min_sweeps=10)
+```
+
+With `e_conv=0`, the default, exactly `n_sweeps` sweeps run.
+
+## The warm-up [#sec-ex-warmup]
+
+Before the first sweep, the warm-up builds a first basis for every bond
+([chapter 14](/theory/14-starting-guesses#sec-start-warmup)). It uses `max_bond` states unless
+`warmup_bond` sets a smaller number, which shortens the warm-up of a large calculation:
+
+```python
+energy, dw = s.compute(max_bond=1000, n_sweeps=20, warmup_bond=250, e_conv=1e-8)
+```
+
+The warm-up is the starting point of the sweeps, and a different `warmup_bond` can lead them
+to a different result. Comparing the energies and $\langle \hat S^2\rangle$ of two values is
+therefore a simple test for a trapped run.
+
+## Noise [#sec-ex-noise]
+
+A noise schedule perturbs the first sweeps so that they can leave a local minimum
+([chapter 8](/theory/08-growth)). The list gives one amplitude per sweep, and the sweeps
+after the end of the list run without noise:
+
+```python
+s = Dmrg(h1e, eri, ecore, NELEC, 0, gpu=True)
+energy, dw = s.compute(max_bond=250, n_sweeps=20, e_conv=1e-8, noise=[1e-4] * 4 + [1e-5] * 2)
+print(f"E - E_ref = {energy - ecore - E_REF_SINGLET:.2e}   <S^2> = {s.measure_s2():.3f}")
+```
+
+- The schedule should end well before the last sweeps, since the energy of a sweep with noise
+  is not final. `n_sweeps` must therefore be larger than the length of the list.
+- The last sweep always runs without noise. A list with `n_sweeps` or more entries is cut.
+- `e_conv` cannot stop the run while noise is active. With a list of six entries the tenth
+  sweep is the first one that can meet the criterion.
+- A schedule is not an improvement in every case. Where the result matters, compare the
+  energies and $\langle \hat S^2\rangle$ of a run with and a run without noise.
+
+`fit_noise_schedule()` returns the schedule that a run of a given length uses:
+
+```python
+import gpu_dmrg
+
+print(gpu_dmrg.fit_noise_schedule([1e-4] * 4 + [1e-5] * 2, 5))
+```
+
+The noise schedule requires `sym="u1"`.
+
+## The order of the orbitals [#sec-ex-order]
+
+DMRG arranges the orbitals on a chain, and the accuracy at a given bond dimension depends on
+their order ([chapter 14](/theory/14-starting-guesses#sec-start-order)). `reorder` lets the
+engine choose it:
+
+```python
+for reorder in ("off", "fiedler", "fiedler-mi"):
+    s = Dmrg(h1e, eri, ecore, NELEC, 0, gpu=True, reorder=reorder)
+    energy, dw = s.compute(max_bond=250, n_sweeps=30, e_conv=1e-8, noise=[1e-4] * 4 + [1e-5] * 2)
+    print(f"{reorder:10s}  E - E_ref = {energy - ecore - E_REF_SINGLET:.2e}   order = {s.order()}")
+    s.cleanup()
+```
+
+- `"off"` keeps the order of the integrals. `order()` then returns `None`.
+- `"fiedler"` derives the order from the exchange integrals, which are large between orbitals
+  that interact strongly. Its cost is negligible, and it is chosen when the session is created.
+- `"fiedler-mi"` derives the order from the mutual information of a short calculation at a
+  small bond dimension, which `compute()` runs first. The arguments `reorder_probe_bond`,
+  `reorder_probe_sweeps` and `reorder_probe_e_conv` of the session control this calculation.
+  It requires `sym="u1"`.
+
+The published integrals of the cluster are already in a favourable order. The effect of
+`reorder` shows on integrals in an arbitrary order, here a random relabelling:
+
+```python
+perm = np.random.default_rng(1).permutation(NORB)
+h1e_p = np.ascontiguousarray(h1e[np.ix_(perm, perm)])
+eri_p = np.ascontiguousarray(eri[np.ix_(perm, perm, perm, perm)])
+
+s = Dmrg(h1e_p, eri_p, ecore, NELEC, 0, gpu=True, reorder="fiedler")
+```
+
+The engine applies the order internally. `order()[k]` is the orbital on site `k` of the
+chain, and all results that carry orbital indices, such as the density matrices, come back
+in the order of the integrals that were passed. An order can be reused by passing the list:
+
+```python
+order = s.order()
+s_again = Dmrg(h1e_p, eri_p, ecore, NELEC, 0, gpu=True, reorder=order)
+```
+
+The two steps of `"fiedler"` are also available as functions:
+
+```python
+order = gpu_dmrg.fiedler_order(gpu_dmrg.exchange_interaction_matrix(h1e, eri))
+```
+
+## Starting from determinants [#sec-ex-ci]
+
+Chemical knowledge about the state can be given to the sweeps as a starting point
+([chapter 14](/theory/14-starting-guesses#sec-start-ci)). In the singlet of the cluster the
+five unpaired electrons of one iron atom have spin up and those of the other spin down. The
+two determinants of this kind, with equal coefficients, form the starting state. A determinant
+is written as one digit per orbital: 0 for an empty orbital, 1 for spin up, 2 for spin down
+and 3 for a doubly occupied one:
+
+```python
+from gpu_dmrg.state import Mps
+
+# thiolate S, Fe 3d, bridging S, Fe 3d, thiolate S in the order of the published integrals
+guess = ["33" + "22222" + "333333" + "11111" + "33", "33" + "11111" + "333333" + "22222" + "33"]
+occ = np.array([[int(c) for c in det] for det in guess], dtype=np.uint8)
+coeff = np.full(len(guess), 1 / np.sqrt(len(guess)))
+
+chain = Mps.from_ci((occ, coeff), NORB).isometries()
+
+s = Dmrg(h1e, eri, ecore, NELEC, 0, gpu=True)
+energy, dw = s.trial_mps(chain, max_bond=250, n_sweeps=20, e_conv=1e-8)
+print(f"E - E_ref = {energy - ecore - E_REF_SINGLET:.2e}   <S^2> = {s.measure_s2():.3f}")
+```
+
+`Mps.from_ci()` writes the determinants as a matrix product state and `isometries()` extracts
+the bases of its bonds. `trial_mps()` replaces `compute()`: it takes these bases in place of
+the warm-up and then runs the sweeps at `max_bond`. A list of determinants from a
+configuration interaction calculation is passed in the same way.
+
+A starting state chooses where the sweeps begin, and noise lets them leave a minimum. The two
+can be combined, since `trial_mps()` takes the same `noise` argument as `compute()`.
+
+In a session with `reorder`, the determinants must be given in the order of the chain. Pass
+the order of the session to the conversion:
+
+```python
+s = Dmrg(h1e, eri, ecore, NELEC, 0, gpu=True, reorder="fiedler")
+chain = Mps.from_ci((occ, coeff), NORB, order=s.order()).isometries()
+energy, dw = s.trial_mps(chain, max_bond=250, n_sweeps=20, e_conv=1e-8)
+```
+
+A start from determinants requires `sym="u1"`.
+
+## Checkpoints [#sec-ex-checkpoint]
+
+A long calculation can be split over several jobs. With `set_checkpoint()` the session saves
+its bases to a directory after every sweep:
+
+```python
+s = Dmrg(h1e, eri, ecore, NELEC, 0, gpu=True, reorder="fiedler")
+s.set_checkpoint("checkpoint")
+energy, dw = s.compute(max_bond=500, n_sweeps=10)
+```
+
+A later job creates the session with the same settings and continues from the directory
+with `trial_isometries()`:
+
+```python
+s = Dmrg(h1e, eri, ecore, NELEC, 0, gpu=True, reorder="fiedler")
+s.set_checkpoint("checkpoint")
+energy, dw = s.trial_isometries("checkpoint", max_bond=500, n_sweeps=10, e_conv=1e-8)
+```
+
+The run continues with the sweep after the last saved one, in the direction in which the
+interrupted run would have continued. On the same integrals and with the same `max_bond`, the
+energy that is returned is the lowest of both parts. The directory must describe the session:
+the number of orbitals, the sector, the symmetry and the order of the orbitals have to agree.
+
+`save_isometries()` writes the same files once, for the state that the session holds at the
+end of a run:
+
+```python
+s.save_isometries("fe2s2_m500")
+```
+
+Checkpoints are available with both symmetries.
+
+## New integrals [#sec-ex-restart]
+
+When the orbitals change slightly, as between two steps of an orbital optimization, the state
+of the previous integrals is a good starting point for the new ones. `restart()` takes the new
+integrals and reuses the bases of the state in the session:
+
+```python
+energy, dw = s.restart(h1e_new, eri_new, ecore_new, NELEC, 0, max_bond=500, n_sweeps=10, e_conv=1e-8)
+```
+
+The active space, the sector and the kind of orbitals must stay the same. The solver of the
+PySCF interface uses this call between the steps of a CASSCF calculation
+([CASCI and CASSCF with PySCF](/examples/07-pyscf#sec-ex-casscf)).

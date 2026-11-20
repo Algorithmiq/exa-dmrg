@@ -1,0 +1,205 @@
+---
+title: "CASCI and CASSCF with PySCF"
+description: "The solver inside PySCF: CASCI, orbital optimization in two stages, several GPUs and state averaging."
+---
+
+The previous pages pass the integrals of an active space to the engine directly. In a PySCF
+calculation the package takes the place of the solver for the active space: PySCF selects the
+orbitals, builds the integrals and optimizes the orbitals, and the engine solves the active
+space in every step ([PySCF interface](/pyscf)). The objects that the functions of this page
+return are the CASCI and CASSCF objects of PySCF itself, so that all their methods remain
+available.
+
+## The molecule [#sec-ex-mol]
+
+The calculations use the full cluster $[\mathrm{Fe_2S_2(SCH_3)_4}]^{2-}$ in the TZP-DKH basis
+with scalar-relativistic corrections. The helper module `fe2s2_mol.py` holds the geometry and
+reads the orbitals that Li and Chan published together with their integrals [@li2017], the
+file `mole.h5` of their repository. These orbitals, 78 doubly occupied and 20 active ones, are
+the starting orbitals:
+
+```python
+from fe2s2_mol import NCAS, NELECAS, complete_orbitals, molecule, published_orbitals
+from pyscf import scf
+
+mol = molecule()
+mf = scf.RHF(mol).sfx2c1e()
+mf.mo_coeff = complete_orbitals(published_orbitals("mole.h5"), mf.get_ovlp())
+```
+
+The mean-field object provides the Hamiltonian here, and its orbitals are set by hand.
+`complete_orbitals()` adds the virtual orbitals that the published file does not contain. For
+another molecule a converged mean-field calculation, `mf = scf.RHF(mol).run()`, takes the
+place of these lines, followed by the selection of the active orbitals with the tools of
+PySCF.
+
+## CASCI [#sec-ex-casci]
+
+`DMRGCASCI` creates a CASCI object of PySCF with the DMRG solver. It takes the mean field, the
+number of active orbitals and the number of active electrons:
+
+```python
+from gpu_dmrg import DMRGCASCI
+
+mc = DMRGCASCI(mf, NCAS, NELECAS, max_bond=500, e_conv=1e-7)
+mc.fcisolver.reorder = "fiedler"
+mc.fcisolver.noise = [1e-4] * 4 + [1e-5] * 2
+mc.kernel()
+
+print(mc.e_tot)                                                   # the total energy
+print(mc.fcisolver.spin_square(mc.ci, mc.ncas, mc.nelecas))       # <S^2> and 2S + 1
+print(mc.fcisolver.discarded_weight(), mc.fcisolver.converged)
+```
+
+The solver is the attribute `mc.fcisolver`. Its attributes carry the settings of the previous
+pages under the same names: `max_bond`, `e_conv`, `n_sweeps`, `warmup_bond`, `noise`,
+`reorder`, `ooc`, `n_threads`, `profiling`, `scratch_dir` and `tuning`. The solver runs on the
+GPU.
+
+The spin state follows from the molecule and the active electrons as in every PySCF
+calculation: `NELECAS = 30` with `mol.spin = 0` requests the sector $2S_z = 0$, and a tuple
+such as `(16, 14)` the sector $2S_z = 2$.
+
+The density matrices and all quantities that PySCF derives from them are available as usual.
+The measurements of the engine are methods of the solver:
+
+```python
+dm1_ao = mc.make_rdm1()                                           # in the atomic-orbital basis
+dm1, dm2 = mc.fcisolver.make_rdm12(mc.ci, mc.ncas, mc.nelecas)    # in the active orbitals
+
+entropy = mc.fcisolver.orbital_entropy()
+mi = mc.fcisolver.mutual_information()
+```
+
+The solver can also be assigned to a CASCI or CASSCF object that was created with PySCF:
+
+```python
+from gpu_dmrg import DMRGCI
+from pyscf import mcscf
+
+mc = mcscf.CASCI(mf, NCAS, NELECAS)
+mc.fcisolver = DMRGCI(mol, max_bond=500, e_conv=1e-7)
+mc.kernel()
+```
+
+## CASSCF in two stages [#sec-ex-casscf]
+
+`DMRGSCF` creates the CASSCF object. PySCF then alternates between a solution of the active
+space and a step of the orbitals. Two settings keep the cost of the many solutions low:
+
+- **Restart from the previous state:** With `mps_restart` every solution after the first
+  starts from the state of the previous one instead of a warm-up. The orbitals change little
+  between two steps, so that few sweeps suffice
+  ([Convergence and starting points](/examples/03-convergence#sec-ex-restart)).
+- **Two stages:** The first stage optimizes the orbitals at a small bond dimension, where a
+  solution is cheap. The second stage starts from these orbitals and refines them at the
+  bond dimension of the final calculation.
+
+The first stage:
+
+```python
+from gpu_dmrg import DMRGSCF
+
+mc = DMRGSCF(mf, NCAS, NELECAS, max_bond=250, solver_kwargs={"sym": "su2"})
+mc.fcisolver.mps_restart = True
+mc.conv_tol = 5e-5
+mc.conv_tol_grad = 0.1
+mc.chkfile = "stage1.chk"
+mc.kernel()
+```
+
+A solver with a small bond dimension leaves an error in the energy and the orbital gradient
+that the orbital optimization cannot remove. The thresholds `conv_tol` and `conv_tol_grad` of
+the first stage are therefore looser than the defaults of PySCF.
+
+`solver_kwargs` passes arguments to the solver when it is created. `{"sym": "su2"}` selects
+the spin-adapted calculation, for which `max_bond` counts multiplets
+([Ground state](/examples/02-ground-state#sec-ex-su2)). The spin is then fixed, and the
+orbital optimization cannot drift to another spin state.
+
+The second stage reads the orbitals of the first from its checkpoint file:
+
+```python
+from pyscf import lib
+
+mf.mo_coeff = lib.chkfile.load("stage1.chk", "mcscf/mo_coeff")
+
+mc = DMRGSCF(mf, NCAS, NELECAS, max_bond=1000, solver_kwargs={"sym": "su2"})
+mc.fcisolver.mps_restart = True
+mc.chkfile = "stage2.chk"
+mc.kernel()
+
+print(mc.converged, mc.e_tot)
+```
+
+## Several GPUs [#sec-ex-pyscf-mpi]
+
+The script runs on several GPUs without changes to the solver when it is started with the
+MPI launcher ([Several GPUs and MPI](/examples/04-parallel)):
+
+```bash
+mpirun -n 4 python casscf.py
+```
+
+Every rank executes the PySCF calculation, and the ranks share the work of the solver. The
+package keeps the orbitals of the ranks identical during the optimization. Two rules apply to
+the script:
+
+- `DMRGCASCI` and `DMRGSCF` must be called on every rank, not inside `if rank == 0:`.
+- Files should be written by one rank only:
+
+```python
+from mpi4py import MPI
+
+first_rank = MPI.COMM_WORLD.Get_rank() == 0
+mc.chkfile = "stage1.chk" if first_rank else None
+mc.kernel()
+if first_rank:
+    print(mc.e_tot)
+```
+
+## State averaging [#sec-ex-pyscf-sa]
+
+The state averaging of PySCF works unchanged. The solver then optimizes the requested number
+of states together ([Excited states](/examples/05-excited-states)), and PySCF optimizes the
+orbitals for their average:
+
+```python
+mc = DMRGSCF(mf, NCAS, NELECAS, max_bond=250)
+mc.fcisolver.mps_restart = True
+mc = mc.state_average_([0.5, 0.5])
+mc.kernel()
+
+print(mc.e_tot)               # the averaged energy
+print(mc.e_states)            # the energy of each state
+```
+
+For a CASCI calculation of several states, set `nroots` of the solver:
+
+```python
+mc = DMRGCASCI(mf, NCAS, NELECAS, max_bond=250, solver_kwargs={"nroots": 3})
+mc.fcisolver.reorder = "fiedler"
+mc.kernel()
+
+print(mc.e_tot)                                                   # three energies
+for state in mc.ci:
+    print(mc.fcisolver.spin_square(state, mc.ncas, mc.nelecas))
+```
+
+## Checking the result [#sec-ex-pyscf-check]
+
+`analyze_convergence()` collects the indicators of a finished calculation in one report: the
+convergence of the orbital optimization and of the solver, the orbital gradient,
+$\langle \hat S^2\rangle$ against the requested spin state, the energy from the density
+matrices and the discarded weight:
+
+```python
+from gpu_dmrg import analyze_convergence
+
+report = analyze_convergence(mc)
+if report["failed"]:
+    print("check:", report["failed"])
+```
+
+With `reseed=True` the function additionally repeats the solution from other starting points
+and reports whether one of them reaches a lower energy.

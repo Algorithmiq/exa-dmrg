@@ -1,0 +1,14 @@
+{
+  "title": "Examples",
+  "pages": [
+    "index",
+    "01-setup",
+    "02-ground-state",
+    "03-convergence",
+    "04-parallel",
+    "05-excited-states",
+    "06-measurements",
+    "07-pyscf",
+    "mps"
+  ]
+}

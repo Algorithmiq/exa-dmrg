@@ -21,7 +21,7 @@ the engine for two concrete jobs, and this example does both on one system.
 
 Reordering means permuting `h1e` and `eri` and re-solving. This example does that by hand to show
 both orderings side by side; in ordinary use you set `DMRGCI.reorder` and the engine does it for
-you, returning every result in your orbital order (`docs/pyscf.qmd`).
+you, returning every result in your orbital order (`docs/content/docs/pyscf.mdx`).
 
 One caveat, and it is why this example prints the energy check first. All three quantities
 describe whatever state the sweep retained, and none of them has a self-check: every

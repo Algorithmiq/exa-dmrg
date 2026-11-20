@@ -1,0 +1,3 @@
+{
+  "pages": ["index", "theory", "pyscf", "api", "examples", "performance", "references"]
+}

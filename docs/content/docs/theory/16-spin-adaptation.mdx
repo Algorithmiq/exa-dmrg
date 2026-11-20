@@ -1,0 +1,480 @@
+---
+title: "16 · Spin adaptation"
+description: "Multiplets, reduced matrix elements, coupling factors as weights and what the spin-adapted path shares with the U(1) path."
+---
+
+The preceding chapters label every basis state by its particle number and its spin
+projection, $q = (N, 2S_z)$. The non-relativistic Hamiltonian of
+[chapter 4](/theory/04-molecules) conserves more than the projection: it commutes with all three
+components of the total spin, and therefore with $\hat S^2$. This is its SU(2) symmetry. A
+calculation that uses it is called **spin-adapted**. It is selected with `sym="su2"` and
+requires spin-restricted orbitals.
+
+This chapter derives what changes when the symmetry is used, following the formulation of
+spin-adapted DMRG for quantum chemistry [@sharma2012; @wouters2014]. The result can be stated
+in one sentence: every matrix product of the algorithm remains what it was, the matrices
+become smaller, and each product acquires one additional numerical factor that depends only
+on spin quantum numbers.
+
+## Multiplets [#sec-su2-multiplets]
+
+The eigenstates of a spin-conserving Hamiltonian come in **multiplets**: for a total spin
+$S$ there are $2S + 1$ states with projections $M = -S, \dots, S$, all with the same energy
+and related to each other by the spin ladder operators. A doublet has two members, a
+triplet three. The members of a multiplet carry no independent information. If one is known,
+the others follow by symmetry.
+
+The same holds for the basis states of a block. With U(1) symmetry a block basis of
+dimension $M$ contains every member of every multiplet as a separate state. A spin-adapted
+basis keeps one representative per multiplet,
+
+<Equation id="eq-su2-basis">
+
+$$
+|\, N\, S\, i \,\rangle , \qquad i = 1, \dots, m_{(N,S)} ,
+$$
+
+</Equation>
+
+where the sector label is now $q = (N, S)$ and $i$ counts the multiplets of the sector. The
+bond dimension counts multiplets. A spin-adapted basis of $M$ multiplets stands for
+$\sum (2S + 1)$ states of the U(1) description, typically between two and four times as
+many. Because the cost of DMRG grows as $M^3$ ([chapter 1](/theory/01-why-dmrg)), the same
+accuracy is reached at a fraction of the cost. The state is also an exact eigenstate of
+$\hat S^2$, which a U(1) calculation does not guarantee.
+
+In the code the label of a sector has the same two integers in both modes. The second one
+holds $2S_z$ for U(1) and $2S$ for SU(2), and the argument `two_sz` of a run is accordingly
+$2S$ of the target state.
+
+<Callout title="In the code">
+
+The mode is `SymMode` and the label `SZ`
+([`include/compop/core/quantum_number.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/core/quantum_number.hpp),
+[`include/compop/core/symmetry.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/core/symmetry.hpp)).
+`SymmetryRules` collects everything that differs between the two modes: the number of site
+states, the selection rule of an operator and the coupling factors of this chapter.
+`su2_state_count`
+([`src/compop/sweep/ops_su2.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/ops_su2.cpp))
+returns the number of states $\sum (2S+1)$ that a basis of multiplets stands for.
+
+</Callout>
+
+## Operators between multiplets [#sec-su2-we]
+
+If the basis keeps only one representative per multiplet, the operators must be expressed
+between multiplets as well. This is possible for operators that themselves transform like a
+spin. A set of $2k + 1$ operators $T^k_q$, $q = -k, \dots, k$, that transforms under
+rotations like the states of a spin $k$ is a **tensor operator** of rank $k$. For such
+operators the Wigner–Eckart theorem states that every matrix element is the product of two
+factors,
+
+<Equation id="eq-su2-we">
+
+$$
+\langle N' S' M' i' |\, T^k_q \,| N S M i \rangle
+\;=\; \langle S M ;\, k q \,|\, S' M' \rangle \;\cdot\;
+\langle N' S' i' \,\|\, T^k \,\|\, N S i \rangle .
+$$
+
+</Equation>
+
+The first factor is a Clebsch–Gordan coefficient. It contains all dependence on the
+projections $M$, $M'$ and $q$, and it is known from the theory of angular momentum. The
+second factor, the **reduced matrix element**, is one number per pair of multiplets. The
+spin-adapted engine stores only reduced matrix elements. An operator between two sectors of
+$m'$ and $m$ multiplets is an $m' \times m$ matrix, instead of a matrix between all
+$(2S'+1)\,m'$ and $(2S+1)\,m$ states.
+
+The selection rule of [chapter 6](/theory/06-block-sparse#eq-blocksparsity) changes
+accordingly. An operator of rank $k$ that changes the particle number by $\Delta N$ connects
+the sector $(N, S)$ to the sectors $(N + \Delta N, S')$ with
+
+<Equation id="eq-su2-triangle">
+
+$$
+|S - k| \;\le\; S' \;\le\; S + k ,
+$$
+
+</Equation>
+
+the triangle rule of angular momentum. An operator of rank $\tfrac12$ thus has up to two
+blocks per sector and an operator of rank 1 up to three, where a U(1) operator has one.
+
+The creation operators of an orbital form a tensor of rank $\tfrac12$ with the components
+$a^\dagger_{i\uparrow}$ and $a^\dagger_{i\downarrow}$. The two annihilation operators do not,
+because they transform like the conjugate of a spin. The combination that does is
+
+<Equation id="eq-su2-atilde">
+
+$$
+\tilde a_{i,+\frac12} = a_{i\downarrow} , \qquad
+\tilde a_{i,-\frac12} = -\,a_{i\uparrow} .
+$$
+
+</Equation>
+
+Products of two tensor operators are combined into tensors of definite rank with the same
+Clebsch–Gordan coefficients that couple two spins,
+
+<Equation id="eq-su2-couple-op">
+
+$$
+\big[ X^{k_1} \otimes Y^{k_2} \big]^k_q \;=\;
+\sum_{q_1 q_2} \langle k_1 q_1 ;\, k_2 q_2 \,|\, k q \rangle \; X^{k_1}_{q_1}\, Y^{k_2}_{q_2} .
+$$
+
+</Equation>
+
+Two operators of rank $\tfrac12$ give a singlet ($k = 0$) and a triplet ($k = 1$)
+combination.
+
+<Callout title="In the code">
+
+The selection rule @eq-su2-triangle is `sym_allows`
+([`src/compop/core/symmetry.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/core/symmetry.cpp)).
+The Clebsch–Gordan coefficients and the 6j and 9j symbols used below are `clebsch_gordan`,
+`wigner_6j` and `wigner_9j`
+([`src/compop/core/wigner.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/core/wigner.cpp)).
+The definitions of this section exist in explicit form for small blocks, as the reference
+the tests compare with: `explicit_su2_basis` builds a coupled basis of a few orbitals,
+`cre_tensor` and `des_tensor` are the two tensors of rank $\tfrac12$, `couple_tensors` is
+@eq-su2-couple-op, and `su2_reduce` extracts the reduced matrix elements by @eq-su2-we
+([`src/compop/core/explicit_su2.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/core/explicit_su2.cpp)).
+
+</Callout>
+
+## The site and the stored operators [#sec-su2-operators]
+
+A single orbital has four states. They form three multiplets: the empty orbital
+($N = 0$, $S = 0$), the singly occupied orbital, a doublet ($N = 1$, $S = \tfrac12$) whose
+two members are the two spin orientations, and the doubly occupied orbital
+($N = 2$, $S = 0$). A site therefore has three states instead of four, and its operators are
+$3 \times 3$ matrices of reduced matrix elements.
+
+The operators of a block are the same families as in
+[chapter 5](/theory/05-complementary-operators), with the pair of spin labels replaced by a
+rank:
+
+| operator | definition | rank | $\Delta N$ |
+|---|---|---|---|
+| $a^\dagger_i$ | creation operator | $\tfrac12$ | $+1$ |
+| $A^k_{ij}$ | $[a^\dagger_i \otimes a^\dagger_j]^k$ | 0, 1 | $+2$ |
+| $B^k_{ij}$ | $[a^\dagger_i \otimes \tilde a_j]^k$ | 0, 1 | $0$ |
+| $S'_i$ | complementary to $a^\dagger_i$ | $\tfrac12$ | $-1$ |
+| $P'^k_{ij}$ | complementary to $A^k_{ij}$ | 0, 1 | $-2$ |
+| $Q'^k_{ij}$ | complementary to $B^k_{ij}$ | 0, 1 | $0$ |
+| $H^X$ | block Hamiltonian | 0 | $0$ |
+
+One creation operator per orbital replaces the two of the U(1) description, and the four
+spin combinations of a pair operator become two ranks. The complementary operators are
+defined as in [chapter 5](/theory/05-complementary-operators), as the sums over the orbitals of
+the block weighted with the integrals. They are written with a prime because each contains a
+fixed numerical factor ($-\sqrt2$ for $S'$, $-1$ and $\sqrt3$ for the two ranks of $P'$,
+and so on). The factors are chosen such that every term of the Hamiltonian that couples the
+two halves of the chain is a product of a normal operator and its complementary operator,
+coupled to rank 0, with the coefficient one.
+
+An annihilation operator is not stored. It follows from the creation operator by the
+adjoint, which for reduced matrix elements is the transpose multiplied by a factor that
+depends on the two spins,
+
+<Equation id="eq-su2-adj">
+
+$$
+\langle S' \,\|\, (T^k)^\dagger \,\|\, S \rangle \;=\;
+(-1)^{S - S' + k} \sqrt{\frac{2S + 1}{2S' + 1}} \;\;
+\langle S \,\|\, T^k \,\|\, S' \rangle .
+$$
+
+</Equation>
+
+The same relation gives the pair operators with exchanged indices,
+$A^k_{ji} = (-1)^k A^k_{ij}$ and $B^k_{ji} = (-1)^k (B^k_{ij})^\dagger$, so that only the
+half with $i \le j$ is stored, as in the U(1) case.
+
+<Callout title="In the code">
+
+The reduced site operators are built by `site_su2`
+([`src/compop/core/site_su2.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/core/site_su2.cpp))
+and turned into the $3 \times 3$ matrices of the recipes by `su2_dots`
+([`src/compop/algebra/recipes_su2.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/algebra/recipes_su2.cpp)).
+The fixed factors of the complementary operators are `SU2Coeffs`
+([`include/compop/core/explicit_su2.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/core/explicit_su2.hpp)).
+@eq-su2-adj is `c_adj`, applied to a block-sparse operator by `bs_adjoint`
+([`src/compop/core/blocksparse.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/core/blocksparse.cpp)).
+The operators are kept in the same `RenormBlock` as the U(1) operators, with the doubled
+rank in the place of the spin labels of a key
+([`include/compop/store/renorm_block.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/store/renorm_block.hpp)).
+
+</Callout>
+
+## The basis of a block and a site [#sec-su2-coupled]
+
+When a block is enlarged by a site, the U(1) basis of the enlarged block is the product
+basis $|x\rangle \otimes |d\rangle$ ([chapter 6](/theory/06-block-sparse)). A product of two
+multiplets is not a multiplet. The spins of the block and of the site have to be coupled to
+a total spin,
+
+<Equation id="eq-su2-coupled">
+
+$$
+|\, (x\, S_b ,\, d\, s_d)\, S\, M \,\rangle \;=\;
+\sum_{M_b\, m} \langle S_b M_b ;\, s_d m \,|\, S M \rangle \;
+|\, x\, S_b M_b \,\rangle \, |\, d\, s_d m \,\rangle ,
+\qquad |S_b - s_d| \le S \le S_b + s_d .
+$$
+
+</Equation>
+
+A block sector with $m_b$ multiplets of spin $S_b$ contributes $m_b$ multiplets to the
+sector $(N_b, S_b)$ of the enlarged block through the empty site, $m_b$ to
+$(N_b + 2, S_b)$ through the doubly occupied site, and $m_b$ each to
+$(N_b + 1, S_b + \tfrac12)$ and $(N_b + 1, S_b - \tfrac12)$ through the singly occupied
+site. For $S_b = 0$ the last one does not exist. The enlarged basis thus has slightly fewer
+than $4M$ multiplets.
+
+The two-site wavefunction is defined on the coupled bases of the two halves. It has a block
+wherever the total spin of the left half (block and site) and that of the right half can be
+coupled to the target spin $S$ by the triangle rule @eq-su2-triangle. For a singlet target
+the two spins must be equal. For a target with $S > 0$ several spins of the right half are
+allowed for each spin of the left half, and the wavefunction has correspondingly more
+blocks.
+
+<Callout title="In the code">
+
+`couple` builds the coupled basis `CoupledBasis` with one `CoupledEntry` per combination of
+block sector, site state and total spin
+([`src/compop/core/coupled.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/core/coupled.cpp)).
+`dot_pair_couples` decides whether two site states can occur together in the wavefunction,
+and `psi_layout_su2`
+([`src/compop/matvec/psi_layout.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/matvec/psi_layout.cpp))
+lists its blocks.
+
+</Callout>
+
+## Coupling factors as weights [#sec-su2-weights]
+
+In the U(1) algorithm the matrix element of an operator on block and site is the product of
+the matrix element on the block and the matrix element on the site. This simple rule is the
+basis of the growth of [chapter 8](/theory/08-growth) and of the matrix–vector product of
+[chapter 7](/theory/07-matvec). In the coupled basis @eq-su2-coupled the rule holds up to a
+factor that depends only on the spins involved. Three such factors occur.
+
+**Operator on block and site.** For an operator $X$ of rank $k_1$ on the block and an
+operator $Y$ of rank $k_2$ on the site, coupled to rank $k$, the reduced matrix element
+between two coupled states is
+
+$$
+\big\langle (S_b' s') S' \,\big\|\, [X \otimes Y]^k \,\big\|\, (S_b s) S \big\rangle
+\;=\; f_1 \;\langle S_b' \| X \| S_b \rangle \,\langle s' \| Y \| s \rangle ,
+$$
+
+<Equation id="eq-su2-f1">
+
+$$
+f_1 \;=\; \sqrt{(2S+1)(2k+1)(2S_b'+1)(2s'+1)}\;
+\begin{Bmatrix} S_b' & S_b & k_1 \\ s' & s & k_2 \\ S' & S & k \end{Bmatrix} ,
+$$
+
+</Equation>
+
+with a 9j symbol. This factor enters the growth of a block and, in the matrix–vector
+product, the operators of a half of the chain.
+
+**Left half times right half.** A term of the effective Hamiltonian is a product of an
+operator of rank $k$ on the left half and its partner of rank $k$ on the right half, coupled
+to rank 0. Applied to a wavefunction of total spin $S$ it carries
+
+<Equation id="eq-su2-f2">
+
+$$
+f_2 \;=\; (-1)^{S_s + S_e' + S + k}\,
+\sqrt{\frac{(2S_s'+1)(2S_e'+1)}{2k+1}}\;
+\begin{Bmatrix} S_s' & S_s & k \\ S_e & S_e' & S \end{Bmatrix} ,
+$$
+
+</Equation>
+
+with a 6j symbol, where $S_s$ and $S_e$ are the spins of the left and the right half and the
+primes mark the bra.
+
+**Moving a site from one half to the other.** The prediction of the wavefunction for the
+next bond ([chapter 3](/theory/03-algorithm)) regroups the four parts of the chain: a site that
+was coupled with the right block is now coupled with the left block. The two ways of
+coupling the same three spins are related by
+
+<Equation id="eq-su2-f3">
+
+$$
+f_3 \;=\; (-1)^{S_\text{sys} + s_2 + S_R + S}\,
+\sqrt{(2S_\text{sys}'+1)(2S_\text{env}+1)}\;
+\begin{Bmatrix} S_\text{sys} & s_2 & S_\text{sys}' \\ S_R & S & S_\text{env} \end{Bmatrix} ,
+$$
+
+</Equation>
+
+where $S_\text{sys}'$ is the spin of the left half including the site $s_2$ and
+$S_\text{env}$ the spin of the right half including it.
+
+All three factors are numbers per combination of sectors. They are computed once per bond
+from tables of the symbols and enter as scalar weights of the matrix products. The matrix
+products themselves, and the GPU routines that execute them, are those of the U(1)
+algorithm. With U(1) symmetry all three factors are one.
+
+<Callout title="In the code">
+
+@eq-su2-f1, @eq-su2-f2 and @eq-su2-f3 are `f1`, `f2` and `f3`
+([`src/compop/core/symmetry.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/core/symmetry.cpp)),
+which return one in U(1) mode. The plan builders receive them through `SymmetryRules` as
+`block_dot`, `term` and `adjoint`. For a coupled basis they are evaluated by
+`block_dot_factor` and `term_factor`
+([`src/compop/core/coupled.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/core/coupled.cpp)).
+
+</Callout>
+
+## The steps of a bond [#sec-su2-bond]
+
+With these ingredients every step of the sweep has its spin-adapted form.
+
+**Effective Hamiltonian.** The decomposition of [chapter 5](/theory/05-complementary-operators)
+becomes
+
+<Equation id="eq-su2-heff">
+
+$$
+\hat H \;=\; H^L + H^R
++ \sum_{i \in L} \big[ a^\dagger_i \otimes S'_i \big]^0
++ \sum_{i \in R} \big[ S'_i \otimes a^\dagger_i \big]^0
++ \sum_{i \le j \in L} \sum_{k = 0, 1} m_{ij}
+  \Big( \big[ A^k_{ij} \otimes P'^k_{ij} \big]^0 + \big[ B^k_{ij} \otimes Q'^k_{ij} \big]^0 \Big)
++ \text{h.c.} ,
+$$
+
+</Equation>
+
+with $m_{ij} = 1$ for $i = j$ and 2 otherwise, and with $L$ and $R$ the two halves of the
+chain including their sites. Each term is applied to the wavefunction by the two-stage
+product of [chapter 7](/theory/07-matvec), with the weight $f_1$ of each half and $f_2$ of the
+term. The normal operators $A$ and $B$ are always taken from the left half. The U(1) path
+takes them from the shorter half, which is cheaper.
+
+**Growth.** The operators of the enlarged block are the sums over products (block
+operator) ⊗ (site operator) of [chapter 8](/theory/08-growth), each with its factor $f_1$,
+projected onto the kept multiplets.
+
+**Decimation.** The reduced density matrix is formed over the coupled basis of the half
+that grows, one block per sector $(N, S)$, and diagonalized per sector. The $M$ largest
+eigenvalues over all sectors are kept. Each kept eigenvector is a multiplet, so $M$ counts
+multiplets.
+
+**Prediction.** The wavefunction of the next bond is obtained from the current one with the
+isometries and the factor $f_3$.
+
+**Warm-up.** The first blocks are selected from the lowest eigenstates of the block
+Hamiltonian ([chapter 14](/theory/14-starting-guesses)). A block spin that the rest of the chain
+cannot couple to the target is excluded. The remaining $K - K_X$ orbitals can contribute at
+most one unpaired electron each, so only sectors with $2S_b \le 2S + (K - K_X)$ are kept.
+
+<Callout title="In the code">
+
+The class `Su2Ops`
+([`src/compop/sweep/ops_su2.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/ops_su2.cpp))
+implements the steps of a bond for the shared sweep driver. @eq-su2-heff is built by
+`build_heff_su2` into an `SU2Heff`
+([`src/compop/heff/matvec_su2.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/heff/matvec_su2.cpp)).
+`SU2ChainExpander`
+([`src/compop/matvec/expand_su2.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/matvec/expand_su2.cpp))
+turns its terms into the two-stage products, `make_plan_su2` compiles them with the shared
+plan compiler, and `SU2Matvec` is the operator the Davidson solver applies
+([`src/compop/matvec/plan_su2.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/matvec/plan_su2.cpp)).
+The operators of the enlarged block are described by the recipes `comp_normal_recipe_su2`,
+`comp_S_recipe_su2`, `comp_H_recipe_su2` and `comp_PQ_recipe_su2`
+([`src/compop/algebra/recipes_su2.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/algebra/recipes_su2.cpp))
+and evaluated by `grow_su2`
+([`src/compop/renorm/grow_su2.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/renorm/grow_su2.cpp)),
+on the GPU with the kernel of the U(1) growth. The numerical weights of the cross terms in
+these recipes are fixed by reference data of the tests
+(`tests/data/su2_ref/su2_recipe_coeffs.json`). The decimation is `decimate_su2`, the
+prediction `predict_forward_su2` and `predict_backward_su2`, and the warm-up `Su2Ops::warmup`,
+all in `ops_su2.cpp`.
+
+</Callout>
+
+## Measurements [#sec-su2-measure]
+
+The observables of [chapter 13](/theory/13-measurements) are defined with the operators
+$a^\dagger_{i\sigma}$ and $a_{i\sigma}$ of definite spin projection. To evaluate them, each
+bond of the measurement sweep is converted from the basis of multiplets back to a basis of
+states with definite projection:
+
+- **Basis:** Every multiplet $(N, S)$ is replaced by its $2S + 1$ members.
+- **Operators:** The matrix elements between the members follow from the reduced matrix
+  elements by @eq-su2-we. The creation operators of the two spins are the two components of
+  the reduced creation operator, and the pair operators with spin labels are obtained from
+  the pair operators of rank 0 and 1 by inverting @eq-su2-couple-op.
+- **Wavefunction:** The member with the highest projection, $M = S$, is expanded with the
+  Clebsch–Gordan coefficients of @eq-su2-coupled for both halves and for the coupling of the
+  two halves to the target.
+
+The observables are then evaluated exactly as in the U(1) case. The density matrices that
+are returned are those of the $M = S$ member of the target multiplet. This is the state that
+the spin-resolved arrays of [chapter 13](/theory/13-measurements#eq-rdm-def) describe for a
+high-spin reference.
+
+The conversion multiplies the size of every object by the number of members per multiplet.
+A measurement of a spin-adapted state therefore needs the memory of the corresponding U(1)
+calculation.
+
+<Callout title="In the code">
+
+`uncouple_block` converts the operators of a block, `uncouple_psi` the wavefunction and
+`uncouple` an isometry or a whole `state::Mps`
+([`src/compop/state/uncouple_su2.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/state/uncouple_su2.cpp)).
+`abelian_view`
+([`src/compop/measure/abelian_view.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/measure/abelian_view.cpp))
+assembles the converted bond for the observables. A Clebsch–Gordan coefficient that cannot
+be evaluated accurately at very high spin stops the measurement with an error
+(`cg_precise`).
+
+</Callout>
+
+## What is shared with the U(1) path [#sec-su2-status]
+
+The spin-adapted path uses the sweep driver, the bond step, the plan compiler and the
+executors of the matrix–vector product, the Davidson solver, the GPU kernel of the growth,
+the out-of-core paging and the retained state of the U(1) path. The following parts of the
+U(1) path are not available to it:
+
+| | U(1) | SU(2) |
+|---|---|---|
+| operators per rank ([chapter 11](/theory/11-mpi#sec-mpi-stores)) | the owned share | all, on every rank |
+| terms of the matrix–vector product | by pair owner | dealt in turn |
+| growth, decimation, prediction | divided among the ranks | by every rank in full |
+| normal operators of the solve | from the shorter half | from the left half |
+| pair operators between bonds ([chapter 10](/theory/10-memory#sec-mem-offload)) | on the device, host-offload | through host memory |
+| memory plan ([chapter 10](/theory/10-memory#sec-mem-plan)) | both agreements and the forecast of the next sweep | the second agreement |
+| decimation | host or device | host |
+| noise ([chapter 3](/theory/03-algorithm)) | yes | no |
+
+The time of the matrix–vector product thus decreases with the number of ranks, while the
+memory per rank does not.
+
+## Code map
+
+| concept | equation | function / type | file |
+|---|---|---|---|
+| symmetry mode and rules | @eq-su2-triangle | `SymMode`, `SymmetryRules`, `sym_allows` | `include/compop/core/symmetry.hpp`, `src/compop/core/symmetry.cpp` |
+| coupling symbols | — | `clebsch_gordan`, `wigner_6j`, `wigner_9j`, `cg_precise` | `src/compop/core/wigner.cpp` |
+| explicit reference for small blocks | @eq-su2-we, @eq-su2-couple-op | `explicit_su2_basis`, `cre_tensor`, `des_tensor`, `couple_tensors`, `su2_reduce` | `src/compop/core/explicit_su2.cpp` |
+| site | — | `site_su2`, `site_su2_hamiltonian`, `su2_dots` | `src/compop/core/site_su2.cpp`, `src/compop/algebra/recipes_su2.cpp` |
+| factors of the complementary operators | — | `SU2Coeffs` | `include/compop/core/explicit_su2.hpp` |
+| adjoint | @eq-su2-adj | `c_adj`, `bs_adjoint` | `src/compop/core/symmetry.cpp`, `src/compop/core/blocksparse.cpp` |
+| coupled basis | @eq-su2-coupled | `couple`, `CoupledBasis`, `CoupledEntry`, `dot_pair_couples` | `src/compop/core/coupled.cpp` |
+| coupling factors | @eq-su2-f1, @eq-su2-f2, @eq-su2-f3 | `f1`, `f2`, `f3`, `block_dot_factor`, `term_factor` | `src/compop/core/symmetry.cpp`, `src/compop/core/coupled.cpp` |
+| effective Hamiltonian | @eq-su2-heff | `build_heff_su2`, `SU2Heff`, `psi_layout_su2` | `src/compop/heff/matvec_su2.cpp`, `src/compop/matvec/psi_layout.cpp` |
+| matrix–vector product | — | `SU2ChainExpander`, `make_plan_su2`, `SU2Matvec` | `src/compop/matvec/expand_su2.cpp`, `src/compop/matvec/plan_su2.cpp` |
+| recipes of the enlarged block | — | `comp_normal_recipe_su2`, `comp_S_recipe_su2`, `comp_H_recipe_su2`, `comp_PQ_recipe_su2` | `src/compop/algebra/recipes_su2.cpp` |
+| growth | @eq-su2-f1 | `grow_su2` | `src/compop/renorm/grow_su2.cpp` |
+| steps of a bond | — | `Su2Ops`, `decimate_su2`, `predict_forward_su2`, `predict_backward_su2`, `Su2Ops::warmup`, `su2_state_count` | `src/compop/sweep/ops_su2.cpp` |
+| measurements | @eq-su2-we | `uncouple_block`, `uncouple_psi`, `uncouple`, `abelian_view` | `src/compop/state/uncouple_su2.cpp`, `src/compop/measure/abelian_view.cpp` |

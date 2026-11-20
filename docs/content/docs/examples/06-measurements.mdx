@@ -1,0 +1,183 @@
+---
+title: "Measurements"
+description: "Spin, reduced density matrices, entanglement, overlaps and determinants of an optimized state."
+---
+
+After `compute()` the session holds the optimized state, and the measurements of this page
+evaluate it ([chapter 13](/theory/13-measurements)). A measurement runs when it is first
+requested, and its result is kept until the next calculation of the session. All examples
+refer to the ground state from
+
+```python
+import numpy as np
+from fe2s2 import NELEC, integrals
+from gpu_dmrg import Dmrg
+
+h1e, eri, ecore = integrals()
+
+s = Dmrg(h1e, eri, ecore, NELEC, 0, gpu=True, reorder="fiedler")
+energy, dw = s.compute(max_bond=500, n_sweeps=30, e_conv=1e-8, noise=[1e-4] * 4 + [1e-5] * 2)
+```
+
+All results with orbital indices are returned in the order of the integrals that were passed
+to the session, also when the session has reordered the orbitals.
+
+## Total spin [#sec-ex-s2]
+
+```python
+s2 = s.measure_s2()
+print(f"<S^2> = {s2:.6f}   S = {(np.sqrt(1 + 4 * s2) - 1) / 2:.3f}")
+```
+
+In a U(1) calculation the total spin is not fixed, and $\langle \hat S^2\rangle$ is the first
+check of every result ([Convergence and starting points](/examples/03-convergence#sec-ex-check)).
+For unrestricted orbitals the measurement needs the overlap of the two orbital sets
+([Ground state](/examples/02-ground-state#sec-ex-uhf)).
+
+## Reduced density matrices [#sec-ex-rdm]
+
+The one- and two-particle reduced density matrices are returned either summed over the spins
+or resolved by spin:
+
+```python
+dm1 = s.make_rdm1(spin_traced=True)               # (norb, norb)
+dm2 = s.make_rdm2(spin_traced=True)               # (norb, norb, norb, norb)
+
+dm1a, dm1b = s.make_rdm1()                        # spin up, spin down
+dm2aa, dm2ab, dm2bb = s.make_rdm2()
+```
+
+The arrays follow the conventions of PySCF, $\gamma_{pq} = \langle a^\dagger_q a_p\rangle$
+for `dm1` and $\Gamma_{pqrs} = \langle a^\dagger_p a^\dagger_r a_s a_q\rangle$ for `dm2`, so
+that they can be passed to PySCF functions directly.
+
+The density matrices contain the energy. Its agreement with the energy of the sweeps is a
+test of the calculation and of the conventions:
+
+```python
+e_rdm = ecore + np.einsum("pq,qp", h1e, dm1) + 0.5 * np.einsum("pqrs,pqrs", eri, dm2)
+print(f"E(sweeps) = {energy:.10f}   E(RDM) = {e_rdm:.10f}   difference = {e_rdm - energy:.1e}")
+```
+
+The eigenvalues of the one-particle density matrix are the occupation numbers of the natural
+orbitals. Values far from 0 and 2 show the open-shell character of the cluster:
+
+```python
+occupations = np.linalg.eigvalsh(dm1)[::-1]
+print(np.trace(dm1), occupations.round(3))        # the trace is the number of electrons
+```
+
+## Entanglement of the orbitals [#sec-ex-entanglement]
+
+The entropy of an orbital measures how strongly it is entangled with the rest of the system,
+and the mutual information of two orbitals how strongly they are correlated with each other
+([chapter 13](/theory/13-measurements#sec-meas-mi)). Both are given in natural units:
+
+```python
+entropy = np.asarray(s.orbital_entropy())                 # one value per orbital, at most ln 4
+mi = np.asarray(s.mutual_information())                   # (norb, norb), zero diagonal
+
+p, q = np.unravel_index(np.argmax(mi), mi.shape)
+print(f"largest mutual information: orbitals {p} and {q}, I = {mi[p, q]:.3f}")
+```
+
+The two quantities are a common basis for the choice of an active space and of an orbital
+order. `reorder="fiedler-mi"` uses the mutual information in this way
+([Convergence and starting points](/examples/03-convergence#sec-ex-order)).
+
+Both quantities are also available for spin orbitals. The index of spin orbital $(p, \sigma)$
+is $2p$ for spin up and $2p + 1$ for spin down:
+
+```python
+entropy_so = np.asarray(s.spin_orbital_entropy())             # 2 norb values, at most ln 2
+mi_so = np.asarray(s.mutual_information(spin_orbital=True))   # (2 norb, 2 norb)
+```
+
+## The overlap of two states [#sec-ex-overlap]
+
+`overlap()` evaluates $\langle a | b\rangle$ of the states of two sessions. The overlap of
+the states of two bond dimensions shows how much the state still changes with the bond
+dimension:
+
+```python
+small = Dmrg(h1e, eri, ecore, NELEC, 0, gpu=True, reorder="fiedler")
+small.compute(max_bond=250, n_sweeps=30, e_conv=1e-8, noise=[1e-4] * 4 + [1e-5] * 2)
+
+print(abs(s.overlap(s, small)))
+small.cleanup()
+```
+
+The overall sign of a state is arbitrary, so that the overlap of two calculations is
+meaningful up to its sign. The two states must describe the same orbitals in the same order.
+
+## Determinants [#sec-ex-dets]
+
+The state can be read out as a list of its most important Slater determinants. `Mps` takes
+the state out of the session, and `dets()` searches all determinants whose coefficient
+exceeds a threshold:
+
+```python
+from gpu_dmrg.state import Mps
+
+mps = Mps.from_engine(s)
+occ, coeff = mps.dets(coeff_cutoff=1e-3)
+
+print(f"{len(coeff)} determinants carry {np.sum(coeff**2):.4f} of the weight")
+for o, c in zip(occ[:5], coeff[:5]):
+    print("".join(map(str, o)), f"{c:+.4f}")
+```
+
+`occ` holds one row per determinant with one digit per orbital: 0 for an empty orbital, 1 for
+spin up, 2 for spin down and 3 for a doubly occupied one. The determinants are sorted by the
+magnitude of their coefficients.
+
+The number of determinants grows quickly when the threshold is lowered. `max_dets` limits
+the list, and `device="gpu"` runs the search on the GPU, which requires the package `cupy`:
+
+```python
+occ, coeff = mps.dets(coeff_cutoff=1e-5, device="gpu")
+occ, coeff = mps.dets(coeff_cutoff=None, max_dets=1000)      # the 1000 largest
+mps.print_dets(coeff_cutoff=1e-2)                            # as a table
+```
+
+The coefficients of given determinants are evaluated without a search:
+
+```python
+occ_ref, coeff_ref = mps.dets(reference_set=occ[:10])
+```
+
+## Storing a state [#sec-ex-store]
+
+An `Mps` can be written to a file and loaded in a later script, where it can be read out as
+determinants or compared with the state of a session:
+
+```python
+mps.save("fe2s2_m500.mps.npz")
+
+stored = Mps.load("fe2s2_m500.mps.npz")
+print(s.overlap(s, stored.export_state()))
+```
+
+To continue a calculation in a later job, use the checkpoints of
+[Convergence and starting points](/examples/03-convergence#sec-ex-checkpoint).
+
+## Spin-adapted states and several ranks [#sec-ex-meas-modes]
+
+All measurements of this page are available for a session with `sym="su2"`. The spin-resolved
+results describe the member of the multiplet with the highest spin projection, $S_z = S$.
+For the measurement the state is converted to the U(1) form, so that a measurement needs the
+memory of the corresponding U(1) calculation
+([chapter 16](/theory/16-spin-adaptation#sec-su2-measure)).
+
+In a calculation on several ranks every rank calls the measurements
+([Several GPUs and MPI](/examples/04-parallel)). The search for determinants is distributed
+when it receives the communicator, and rank 0 then holds the result:
+
+```python
+found = Mps.from_engine(s).dets(coeff_cutoff=1e-5, device="gpu", comm=comm)
+if comm.Get_rank() == 0:
+    occ, coeff = found
+```
+
+When the session holds several states, the measurements take the index of the state
+([Excited states](/examples/05-excited-states#sec-ex-roots-rdm)).

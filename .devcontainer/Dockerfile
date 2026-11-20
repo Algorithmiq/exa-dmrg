@@ -20,7 +20,19 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libopenmpi-dev \
     openmpi-bin \
     libopenblas-dev \
+    xz-utils \
  && rm -rf /var/lib/apt/lists/*
+
+# Node.js for the documentation site (docs/, Fumadocs on Next.js), from the official archive
+# with its checksum.
+ARG NODE_VERSION=22.23.5
+RUN case "$(dpkg --print-architecture)" in amd64) arch=x64 ;; arm64) arch=arm64 ;; esac \
+ && tarball="node-v${NODE_VERSION}-linux-${arch}.tar.xz" \
+ && wget -q "https://nodejs.org/dist/v${NODE_VERSION}/${tarball}" \
+ && wget -q -O - "https://nodejs.org/dist/v${NODE_VERSION}/SHASUMS256.txt" | grep " ${tarball}\$" | sha256sum -c - \
+ && tar -xJf "${tarball}" -C /usr/local --strip-components=1 \
+        --exclude=CHANGELOG.md --exclude=LICENSE --exclude=README.md \
+ && rm "${tarball}"
 
 # Python virtual environment.
 # Ubuntu 24.04 marks the system Python as externally managed (PEP 668), so we

@@ -1,0 +1,337 @@
+---
+title: "9 · GPU architecture"
+description: "Batched products, operators that stay on the GPU, shared device memory, budgets and reproducibility."
+---
+
+Chapters 7 and 8 described which arithmetic runs on the GPU. This chapter describes how the
+data get there and stay there: how the many small matrix products are issued, how an
+operator is kept in GPU memory across the steps that use it, how the memory is shared
+between the consumers, and why the results are the same in every run.
+
+## Two memories [#sec-gpu-memories]
+
+A GPU has its own memory, separate from the memory of the host computer. The engine
+distinguishes three kinds of memory:
+
+| kind | where | property |
+|---|---|---|
+| host memory | the main memory of the node | large, but the GPU cannot compute with it |
+| device memory | on the GPU | fast for arithmetic, limited in size |
+| pinned memory | host memory at a fixed address | copies to and from the GPU are fastest from here |
+
+A copy between host and device takes much longer than the arithmetic on the same amount of
+data. The design of the GPU path follows from this one fact: an operator is copied to the
+device once, or computed there, and afterwards every step refers to it by its place in
+device memory.
+
+## Many small products as one call [#sec-gpu-batch]
+
+A product of two block-sparse operators is a set of products of their dense blocks
+([chapter 6](/theory/06-block-sparse)), often thousands of small matrices. Issuing each product
+to the GPU separately would spend more time on starting the operations than on the
+arithmetic. The products are therefore sorted by shape, and all products of equal shape are
+issued as one **batched** call that receives the addresses of all operands and results.
+
+Batching requires that the operands are used as they are stored. A factor that differs from
+product to product would otherwise require a scaled copy of the operand for each. The
+engine keeps such factors out of the products. A sign is passed as the scalar $\alpha$ of
+the product ([chapter 7](/theory/07-matvec#eq-twostage)), and a general weight $w$ is applied
+afterwards, in a **reduction** that adds several results into one output,
+
+<Equation id="eq-gpu-reduction">
+
+$$
+\text{out} \;=\; \sum_{j} w_j \;\text{res}_j .
+$$
+
+</Equation>
+
+The pattern is the same everywhere: bring the operands to the device once, run batched
+products, combine their results by weighted sums.
+
+Two **executors** implement it. The executor of the matrix–vector product carries out the
+plan of a bond ([chapter 7](/theory/07-matvec#sec-mv-pipeline)) with its packed buffers for
+$\Psi$, the two intermediates and $\sigma$. The second, more general executor serves the
+growth and the forming of the complementary operators
+([chapter 8](/theory/08-growth#sec-grow-gpu)). It takes a list of sums that prepare operands, a
+list of products and a list of reductions @eq-gpu-reduction, and can leave its results in
+device memory for the next consumer.
+
+Further GPU work uses the same building blocks without an executor: the vectors of the
+Davidson solver ([chapter 7](/theory/07-matvec#sec-mv-davidson)), the products of the density
+matrix and of the prediction and the eigensolver of the decimation
+([chapter 8](/theory/08-growth#sec-grow-decimate)), the contractions of the measurements and the
+overlap ([chapter 13](/theory/13-measurements)), and the collectives of a parallel run
+([chapter 11](/theory/11-mpi#sec-mpi-transport)).
+
+<Callout title="In the code">
+
+The matrix–vector executor is `GpuExecutor`
+([`src/compop/backend/gpu/comp_bs.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/backend/gpu/comp_bs.cu)).
+Its constructor resolves and uploads the operands, takes the schedule from the
+`GemmScheduler`, forms the complementary operators and allocates the buffers, and `pipeline`
+then issues the batches of an application on four parallel streams (`GemmStreams`). The
+general executor is `gpu_resident_batched_gemm`
+([`src/compop/backend/gpu/resident_exec.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/backend/gpu/resident_exec.cu))
+with the descriptors `ResidentGemm` and `ResidentRed`
+([`include/compop/algebra/resident_exec.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/algebra/resident_exec.hpp)).
+The blocks are stored row by row, while the GPU library expects columns. Since
+$C = AB$ is equivalent to $C^{\mathsf T} = B^{\mathsf T} A^{\mathsf T}$, the operands are
+passed in exchanged order and nothing is copied. The other GPU routines are `DeviceSpace`
+([`src/compop/backend/gpu/davidson.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/backend/gpu/davidson.cu)),
+`GpuDenseBatch`, `gpu_stack_form` and `gpu_block_dots`
+([`src/compop/backend/gpu/kernels.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/backend/gpu/kernels.cu),
+declared in
+[`include/compop/backend/kernels.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/backend/kernels.hpp)),
+the eigensolver `gpu_eigh`
+([`src/compop/backend/gpu/device.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/backend/gpu/device.cu)),
+and `GpuOverlap`
+([`src/compop/backend/gpu/overlap.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/backend/gpu/overlap.cu)).
+
+</Callout>
+
+## Keeping operators on the GPU [#sec-gpu-residency]
+
+The operators of the blocks are by far the largest data. The same operator is used by
+several steps in succession: a pair operator that the growth of one bond produces is read by
+the forming of $P$ and $Q$ at the next bond, by the matrix–vector product there, and by the
+growth after it. Copying it to the device for each of them, and back to the host in between,
+would dominate the run time.
+
+**Names.** To find an operator in device memory, every block of an operator has a name, its
+**identity**: the block it belongs to, the family, the orbital and spin indices, and the
+pair of sectors. The identity stays the same when the operator is moved in host memory,
+written to disk and read back, or replaced by a stub
+([chapter 10](/theory/10-memory#sec-mem-offload)). A step that needs an operator asks for it by
+this name.
+
+**Contexts.** A **context** is a buffer in device memory together with a table from
+identities to positions in the buffer. An operator enters a context in one of two ways. It
+is copied from the host once, or the buffer is reserved in advance and the step that
+computes the operator writes it there directly. The growth uses the second way for the pair
+operators it produces. They are registered without ever having been in host memory.
+
+**Chains.** A context can refer to a parent context, in which a lookup continues when the
+name is not found. This gives the alternation of the stash described in
+[chapter 8](/theory/08-growth#sec-grow-gpu): the stash written by one growth step is the parent
+of the context of the next bond, and it is released when the growth of that bond has
+produced its successor. At the end of a half sweep the chain is started anew.
+
+**Regions.** Two buffers exist once per run and are found by every lookup: the working copy
+of the creation operators of the two blocks, and the pair operators that were read back
+from disk for the block on the opposite side ([chapter 10](/theory/10-memory#sec-mem-phases)).
+
+A lookup therefore proceeds in a fixed order: operators the executor forms itself, the
+region of the creation operators, the contexts of the bond with their parents, the region of
+the pair operators, and only when the operator is in none of them a copy from the host.
+
+A context that no step reads for a while can be moved to host memory and brought back
+later. The memory plan uses this to make room for the Davidson solver
+([chapter 10](/theory/10-memory#sec-mem-plan)).
+
+<Callout title="In the code">
+
+The identities are `BlockId`, `OpId` and `OperandId`
+([`include/compop/core/operand_id.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/core/operand_id.hpp)),
+set by `seal_ids` when a block is completed and passed to the executors in an
+`OperandHandle`. A context is a `GpuBondCtx`
+([`include/compop/store/residency.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/store/residency.hpp)):
+`add` and `ensure_uploaded` copy from the host, `alloc_resident` and `register_resident`
+serve a step that writes in place, `set_parent` builds the chain, `park` and `unpark` move
+the buffer to host memory and back, and `release_buffer` frees it. `Residency` holds the two
+regions of the run. The lookup order is `OperandResolver::resolve`
+([`src/compop/store/operand.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/store/operand.cpp)).
+The alternation of the stash is `stash_advance` and `stash_reset` of `U1Ops`
+([`src/compop/sweep/ops_u1.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/ops_u1.cpp)),
+and `register_ops_resident`
+([`src/compop/store/renorm_block.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/store/renorm_block.cpp))
+enters the grown operators into the stash.
+
+</Callout>
+
+## Sharing the device memory [#sec-gpu-pools]
+
+Allocating and freeing device memory is slow, so the executors keep their buffers in
+**pools** and reuse them. The executor of the matrix–vector product has a pool for the
+packed operators, the vectors and the two intermediates. The general executor has one for
+its operands and results.
+
+The two pools are never full at the same time. The growth releases the pool of the
+matrix–vector product when it starts, and the building of the next matrix–vector product
+releases the pool of the growth. The device memory a bond needs is therefore the larger of
+the two and not their sum,
+
+<Equation id="eq-gpu-peak">
+
+$$
+B_\text{device} \;\approx\; \max\big( B_\text{matvec},\; B_\text{growth} \big) ,
+$$
+
+</Equation>
+
+which is the rule behind the phases of [chapter 10](/theory/10-memory#eq-mem-peak).
+
+When the packed operators of a bond do not fit next to the vectors and the smallest
+intermediates, they are placed in memory that the system moves between device and host on
+demand. This is slow and serves as the last resort
+([chapter 10](/theory/10-memory#sec-mem-plan)).
+
+<Callout title="In the code">
+
+The pool of the matrix–vector product is `pool_get` and `pool_get_shrink` in
+[`src/compop/backend/gpu/comp_bs.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/backend/gpu/comp_bs.cu),
+that of the general executor `res_get` in
+[`src/compop/backend/gpu/pool.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/backend/gpu/pool.cu).
+The releases are `gpu_bs_release_matvec_buffers` and `gpu_res_release_buffers`. Every
+allocation is entered in the ledger of [chapter 10](/theory/10-memory#sec-mem-ledger) by
+`gpu_malloc` and its variants
+([`src/compop/backend/gpu/alloc.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/backend/gpu/alloc.cpp)).
+The peaks of a run are `gpu_bs_pool_peak_bytes` and `gpu_bs_vram_peak_bytes`. The scratch
+buffers of the collectives are `gpu_region_scratch_slot` and `gpu_region_scratch_trim`
+([`src/compop/backend/gpu/transfer.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/backend/gpu/transfer.cu)).
+
+</Callout>
+
+## Budgets [#sec-gpu-budgets]
+
+The intermediates of a step grow with the number of terms it processes at once. Each step
+therefore works through its terms in pieces whose intermediates fit a **budget**:
+
+| intermediates | setting | default |
+|---|---|---|
+| the two intermediates of the matrix–vector product | `gpu_chunk_doubles` | from the free device memory |
+| window of the rolling forming ([chapter 7](/theory/07-matvec#sec-mv-forming)) | `form_chunk_doubles` | 1 GiB |
+| host copies of that window | `form_cache_bytes` | automatic |
+| permanently kept blocks of that window | `form_persist_doubles` | automatic |
+| intermediates of the growth | `grow_res_chunk_doubles` | 2 GiB |
+| forming of $P$, $Q$ | `wastack_chunk_doubles` | 2 GiB |
+| completion of $S$ across ranks | `comps_slab_doubles`, `stack_budget_doubles` | as the forming of $P$, $Q$, 1 GiB |
+| slice of the creation operators when read in slices | `cd_stream_slice` | 2 GiB |
+| stash of the grown pair operators | `ab_stash_doubles` | bounded by the device |
+| batch of the density-matrix evaluation | `rdm_batch_mb` | automatic |
+
+A setting named `x` is read from the environment variable `COMPOP_X` or passed in the
+`tuning` argument of the Python interface. The pieces always divide a sum or a set of
+outputs and never a single matrix product, and partial results accumulate. The budgets
+change when the work is done and not what is computed.
+
+The budgets bound the intermediates. The operators of the bond, the vectors and the
+Davidson subspace are as large as the problem makes them, and it is the memory plan of
+[chapter 10](/theory/10-memory#sec-mem-plan) that decides how they are held.
+
+## Reproducibility [#sec-gpu-determinism]
+
+Computer arithmetic with real numbers is not associative: $(a + b) + c$ and $a + (b + c)$
+can differ in the last digit. A sum that is formed by many threads of a GPU in an order
+that depends on their timing gives slightly different results from run to run. In an
+iterative method such differences can grow. The engine is built so that the order of every
+sum on the GPU is fixed:
+
+- **One writer per element.** In every reduction each element of the output is written by
+  exactly one thread, which adds the contributions in the order of the plan. Operations in
+  which several threads add to the same element are not used.
+- **Fixed order between products.** Products that add to the same block are executed in the
+  order of their colours ([chapter 7](/theory/07-matvec#sec-mv-determinism)).
+- **Structure from the symmetry alone.** Which blocks exist follows from the quantum
+  numbers and never from the size of matrix elements ([chapter 6](/theory/06-block-sparse)). The
+  sequence of operations does not depend on the data.
+- **Identical settings on all ranks.** In a parallel run all ranks build the same plans
+  from the configuration that rank 0 distributes ([chapter 11](/theory/11-mpi#sec-mpi-decisions)).
+
+A GPU run therefore repeats exactly. Runs that take different paths are equal only to
+rounding accuracy: a run on the host and one on the GPU, or two runs in which a step is
+executed on the GPU in one and on the host in the other because its size lies on either
+side of a threshold (the products of the density matrix above $10^8$ operations, the
+eigensolver from sector dimension 1024).
+
+<Callout title="In the code">
+
+The reductions are `red_gather_kernel` and `form_grouped_kernel` of the matrix–vector
+executor and `resident_red_gather_kernel` and `keep_strided_gather_kernel` of the general
+executor.
+
+</Callout>
+
+## Runs without a GPU and the choice of the device [#sec-gpu-build]
+
+Whether a GPU is used is decided when a run starts. A build without GPU support contains a
+replacement for every GPU routine that reports that no device exists, and the engine then
+computes on the host with the same algorithms. In a parallel run a single rank without a
+GPU moves all ranks to the host ([chapter 11](/theory/11-mpi#sec-mpi-decisions)).
+
+All code that addresses the GPU libraries of a vendor is confined to one directory and
+reaches them through one header, so that the rest of the engine is independent of the
+vendor.
+
+<Callout title="In the code">
+
+`gpu_available`
+([`src/compop/backend/gpu/runtime.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/backend/gpu/runtime.cpp))
+answers whether a device can be used. The replacements are in
+[`src/compop/backend/host/gpu_stub.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/backend/host/gpu_stub.cpp).
+The GPU code is in `src/compop/backend/gpu` and includes the vendor libraries only through
+[`src/compop/backend/gpu/port.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/backend/gpu/port.hpp).
+A run selects its device with `gpu_set_device_error`, from the argument `gpu_device` or
+`COMPOP_GPU_DEVICE` ([chapter 11](/theory/11-mpi#sec-mpi-transport)), before the first GPU
+operation. `gpu_free_vram_bytes` and `gpu_total_vram_bytes` return the memory of the
+device.
+
+</Callout>
+
+## The run context and the configuration [#sec-gpu-context]
+
+Every component of a run needs the same few objects: the settings, the symmetry, the
+device, the communicator and the distribution of a parallel run, the memory plan and the
+profiler. They are collected in the **run context**, which is created when a run starts and
+handed to every component. Two runs in the same process, for example a calculation and a
+preliminary one for the orbital order, each have their own.
+
+The **configuration** holds all settings of the table above and of the other chapters as
+plain values. Each setting has a name, and the environment variable of a setting `x` is
+`COMPOP_X`. A variable that begins with `COMPOP_` and names no setting stops the run, so
+that a mistyped name cannot go unnoticed.
+
+<Callout title="In the code">
+
+`RunContext`
+([`include/compop/util/run_context.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/util/run_context.hpp))
+with the members `cfg`, `sym`, `dev`, `comm`, `coll`, `dist`, `mem`, `res` and `prof`.
+`RunScope` makes a context the one of the run in progress, and `current_run` returns it.
+`Config`
+([`include/compop/util/config.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/util/config.hpp))
+is read from the environment by `Config::from_env`, and `compop_cfg` returns the
+configuration of the run in progress. The table `config_fields` lists every setting with
+its name and type. It drives the reading of the environment, the `tuning` argument and the
+check `config_unknown_env`.
+
+</Callout>
+
+## Spin-adapted runs
+
+A spin-adapted run uses both executors, the pools and the rule @eq-gpu-peak. It has no
+stash and no contexts that persist from bond to bond: the operators of a bond are copied to
+the device when the bond is built ([chapter 16](/theory/16-spin-adaptation#sec-su2-status)).
+Its complementary operators are formed on the GPU by `gpu_stack_form`, as one product per
+group of operators that share their sources.
+
+## Code map
+
+| concept | equation | function / type | file |
+|---|---|---|---|
+| executor of the matrix–vector product | [chapter 7](/theory/07-matvec#eq-twostage) | `GpuExecutor`, `pipeline`, `GemmStreams` | `src/compop/backend/gpu/comp_bs.cu` |
+| general executor | @eq-gpu-reduction | `gpu_resident_batched_gemm`, `ResidentGemm`, `ResidentRed` | `src/compop/backend/gpu/resident_exec.cu`, `include/compop/algebra/resident_exec.hpp` |
+| Davidson vectors on the GPU | — | `DeviceSpace`, `make_device_space` | `src/compop/backend/gpu/davidson.cu` |
+| dense products, stacked forming, block scalar products | — | `GpuDenseBatch`, `gpu_stack_form`, `gpu_block_dots` | `src/compop/backend/gpu/kernels.cu`, `include/compop/backend/kernels.hpp` |
+| eigensolver | — | `gpu_eigh` | `src/compop/backend/gpu/device.cu` |
+| overlap | — | `GpuOverlap` | `src/compop/backend/gpu/overlap.cu` |
+| identities of operators | — | `BlockId`, `OpId`, `OperandId`, `seal_ids`, `OperandHandle` | `include/compop/core/operand_id.hpp`, `src/compop/store/renorm_block.cpp`, `include/compop/store/operand.hpp` |
+| contexts and regions | — | `GpuBondCtx`, `Residency`, `OperandResolver` | `include/compop/store/residency.hpp`, `src/compop/backend/gpu/residency.cu`, `src/compop/store/operand.cpp` |
+| stash | — | `stash_advance`, `stash_reset`, `register_ops_resident` | `src/compop/sweep/ops_u1.cpp`, `src/compop/store/renorm_block.cpp` |
+| pools | @eq-gpu-peak | `pool_get`, `pool_get_shrink`, `res_get`, `gpu_bs_release_matvec_buffers`, `gpu_res_release_buffers` | `src/compop/backend/gpu/comp_bs.cu`, `src/compop/backend/gpu/pool.cu` |
+| allocation and ledger | — | `gpu_malloc`, `mem_ledger_add` | `src/compop/backend/gpu/alloc.cpp`, `src/compop/backend/memory.cpp` |
+| scratch of the collectives | — | `gpu_region_scratch_slot`, `gpu_region_scratch_trim` | `src/compop/backend/gpu/transfer.cu` |
+| reductions with one writer per element | — | `red_gather_kernel`, `form_grouped_kernel`, `resident_red_gather_kernel`, `keep_strided_gather_kernel` | `src/compop/backend/gpu/comp_bs.cu`, `src/compop/backend/gpu/resident_exec.cu` |
+| device queries and selection | — | `gpu_available`, `gpu_set_device_error`, `gpu_free_vram_bytes`, `gpu_total_vram_bytes` | `src/compop/backend/gpu/runtime.cpp`, `src/compop/backend/gpu/device.cu` |
+| build without GPU, vendor libraries | — | — | `src/compop/backend/host/gpu_stub.cpp`, `src/compop/backend/gpu/port.hpp` |
+| run context | — | `RunContext`, `RunScope`, `current_run` | `include/compop/util/run_context.hpp` |
+| configuration | — | `Config`, `Config::from_env`, `compop_cfg`, `config_fields`, `config_unknown_env` | `include/compop/util/config.hpp`, `src/compop/util/config.cpp` |

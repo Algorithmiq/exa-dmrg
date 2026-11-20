@@ -9,7 +9,7 @@ only as an integral source and an exact FCI oracle. This is a DIAGNOSTIC, not a 
 
 The invariant and what it guards against
 ----------------------------------------
-The engine's own documented invariant (docs/api.md: "energy reconstruction Sum h.gamma +
+The engine's own documented invariant (docs/content/docs/api.mdx: "energy reconstruction Sum h.gamma +
 1/2 Sum g.Gamma = E is a suite gate")
 
     E_rec = Sum_pq h[p,q] gamma[p,q] + 1/2 Sum_pqrs g[p,q,r,s] Gamma[p,q,r,s] + ecore  ==  E

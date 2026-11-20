@@ -36,7 +36,7 @@ CPU engine as a separate subproject. `README.md` covers the build and the featur
 - Under MPI, every decision that changes control flow must come out the same on all ranks.
 - Run `prek run --from-ref origin/<base> --to-ref HEAD` and the relevant tests before pushing, and
   fix every finding. `lint.yml` runs the same hooks over the PR's commit range.
-- API changes go in `docs/api.md` (written by hand) and, if relevant, the `README.md`.
+- API changes go in `docs/content/docs/api.mdx` (written by hand) and, if relevant, the `README.md`.
 
 ## Layout
 
@@ -49,7 +49,9 @@ CPU engine as a separate subproject. `README.md` covers the build and the featur
   `-DGPU_DMRG_BUILD_MPO=ON` (ctest label `mpo`).
 - `python/gpu_dmrg` is the Python package.
 - `tests/*.cpp` are the C++ tests and `tests/python` the pytest files; ctest runs both.
-- `docs/` is the Quarto site, `examples/` the PySCF-driven runs.
+- `docs/` is the documentation site (Fumadocs on Next.js): the pages are MDX files in
+  `docs/content/docs`, the figures in `docs/public/figures` with their generators in
+  `docs/figures`. `docs/README.md` has the conventions. `examples/` holds the PySCF-driven runs.
 - `local/` is ignored and not part of the repository.
 
 ## Notes
@@ -61,3 +63,6 @@ CPU engine as a separate subproject. `README.md` covers the build and the featur
 - An old `.ruff_cache` can let `ruff format` pass locally when CI fails it. Delete it when in doubt.
 - Branch names may only use letters, digits, `_`, `/` and `-`; the `no-commit-to-branch` hook
   refuses others.
+- The docs build (`npm run build` in `docs/`) starts one worker per core, each with its own heap.
+  On a machine with little memory set `DOCS_BUILD_CPUS=1` and cap the Node heap
+  (`NODE_OPTIONS=--max-old-space-size=1400`), or let CI build.

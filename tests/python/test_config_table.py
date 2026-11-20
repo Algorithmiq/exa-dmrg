@@ -1,4 +1,4 @@
-"""The engine's configuration table, the `tuning` dict and docs/api.md name the same gates."""
+"""The engine's configuration table, the `tuning` dict and docs/content/docs/api.mdx name the same gates."""
 
 from __future__ import annotations
 
@@ -8,11 +8,11 @@ import unittest
 
 from _common import requires_engine_cpu
 
-API_MD = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "docs", "api.md")
+API_MD = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "docs", "content", "docs", "api.mdx")
 
 
 def _documented() -> dict[str, str]:
-    """tuning key -> environment variable, from the gate tables of docs/api.md."""
+    """tuning key -> environment variable, from the gate tables of docs/content/docs/api.mdx."""
     with open(API_MD) as f:
         text = f.read()
     return dict(re.findall(r"^\| `([a-z_0-9]+)` \| `(COMPOP_[A-Z_0-9]+)` \|", text, re.MULTILINE))

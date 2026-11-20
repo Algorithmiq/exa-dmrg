@@ -5,7 +5,7 @@ The pyscf-facing layer above `gpu_dmrg.state.ci`: runs (U)CISD on the active-spa
 recognizes the forms a caller may pass as ``DMRGCI.ci_guess`` / PySCF's ``ci0``.
 
 Everything except an already-built MPS is funnelled through the determinant list, so an
-internal CISD and an external SCI solver share every line below. See `docs/pyscf.qmd`
+internal CISD and an external SCI solver share every line below. See `docs/content/docs/pyscf.mdx`
 @sec-ciguess for the user-facing description.
 """
 

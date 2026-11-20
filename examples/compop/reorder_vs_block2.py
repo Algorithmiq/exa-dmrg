@@ -1,7 +1,7 @@
 """Validating the orbital-reordering pieces against Block2, one layer at a time.
 
 This is the harness behind `DMRGCI.reorder` (the engine's `_compop.fiedler_order` and
-`_compop.exchange_interaction_matrix`, documented in `docs/pyscf.qmd`).
+`_compop.exchange_interaction_matrix`, documented in `docs/content/docs/pyscf.mdx`).
 Three things have to be right before an ordering is worth trusting, and they are checked in this
 order because each one is only meaningful if the previous one held:
 
