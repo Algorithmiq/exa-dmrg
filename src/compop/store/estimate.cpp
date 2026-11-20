@@ -115,31 +115,37 @@ namespace {
 struct Allowed {
     std::size_t doubles = 0, blocks = 0, diag = 0;
 };
+// The memo key: the sector list, the symmetry set and the mode, each list after its length.
+struct KeyHash {
+    std::size_t operator()(const std::vector<int>& k) const {
+        std::uint64_t h = 1469598103934665603ull;
+        for (const int v : k)
+            h = (h ^ static_cast<std::uint32_t>(v)) * 1099511628211ull;
+        return static_cast<std::size_t>(h ^ (h >> 32));
+    }
+};
 const Allowed& allowed(const std::vector<SecRange>& secs, const OpSymSet& sym) {
-    std::uint64_t h = 1469598103934665603ull;
-    const auto mix = [&h](long v) { h = (h ^ static_cast<std::uint64_t>(v)) * 1099511628211ull; };
-    for (const SecRange& r : secs) {
-        mix(r.q.n);
-        mix(r.q.two_sz);
-        mix(r.len);
-    }
-    mix(-1);
-    for (const OpSym& o : sym) {
-        mix(o.dn);
-        mix(o.two_k);
-    }
-    mix(static_cast<long>(sym_mode()));
-    thread_local std::unordered_map<std::uint64_t, Allowed> memo;
+    thread_local std::vector<int> key;
+    key.clear();
+    key.push_back(static_cast<int>(secs.size()));
+    for (const SecRange& r : secs)
+        key.insert(key.end(), {r.q.n, r.q.two_sz, r.len});
+    key.push_back(static_cast<int>(sym.size()));
+    for (const OpSym& o : sym)
+        key.insert(key.end(), {o.dn, o.two_k});
+    key.push_back(static_cast<int>(sym_mode()));
+    thread_local std::unordered_map<std::vector<int>, Allowed, KeyHash> memo;
+    if (const auto it = memo.find(key); it != memo.end())
+        return it->second;
     if (memo.size() > (1u << 16))
         memo.clear();
-    const auto [it, fresh] = memo.try_emplace(h);
-    if (fresh)
-        each_allowed(secs, sym, [&](int r, int c) {
-            it->second.doubles += static_cast<std::size_t>(r) * c;
-            ++it->second.blocks;
-            it->second.diag += static_cast<std::size_t>(std::min(r, c));
-        });
-    return it->second;
+    Allowed a;
+    each_allowed(secs, sym, [&](int r, int c) {
+        a.doubles += static_cast<std::size_t>(r) * c;
+        ++a.blocks;
+        a.diag += static_cast<std::size_t>(std::min(r, c));
+    });
+    return memo.emplace(key, a).first->second;
 }
 
 } // namespace

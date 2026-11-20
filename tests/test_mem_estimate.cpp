@@ -71,6 +71,17 @@ void shapes(const RetainedState& st) {
     CHECK(!bond_shape(7, 10, v, v, SZ(14, 0), 1, 0).sys_normal);
 }
 
+// The allowed-pair sums of keys that differ only in values a hash could mix up.
+void memo_keys() {
+    const std::vector<SecRange> vac = vacuum_shape('L').secs;
+    const std::vector<SecRange> low{SecRange{SZ(-2, -2), 0, 1}};
+    CHECK(allowed_doubles(vac, OpSymSet{OpSym{-2, -2}}) == 0);
+    CHECK(allowed_doubles(vac, OpSymSet{OpSym{0, 0}}) == 1);
+    CHECK(allowed_diag_doubles(vac, OpSymSet{OpSym{0, 0}}) == 1);
+    CHECK(allowed_doubles(low, OpSymSet{OpSym{-2, -2}}) == 0);
+    CHECK(allowed_blocks(low, OpSymSet{OpSym{0, 0}}) == 1);
+}
+
 std::vector<int> complement(int K, int lo, int hi) {
     std::vector<int> v;
     for (int o = 0; o < K; ++o)
@@ -306,6 +317,7 @@ int main(int argc, char** argv) {
     RunOptions o;
     o.n_threads = 2;
     RetainedState st;
+    memo_keys();
     run_dmrg(fd, fd.nelec, fd.ms2, 24, 2, o, &st);
     shapes(st);
     block_estimates(fd, st);
