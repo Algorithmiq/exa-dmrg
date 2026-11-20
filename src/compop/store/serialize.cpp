@@ -194,9 +194,9 @@ BlockSparseOp read_bsop(std::istream& is) {
     return op;
 }
 
-void write_renorm_block(std::ostream& os, const RenormBlock& rb) {
+void write_renorm_block(std::ostream& os, const RenormBlock& rb, SymMode sym) {
     wr<std::uint32_t>(os, kMagic);
-    wr<std::uint8_t>(os, static_cast<std::uint8_t>(sym_mode()));
+    wr<std::uint8_t>(os, static_cast<std::uint8_t>(sym));
     wr_vec<int>(os, rb.e.orbs);
     wr<std::int32_t>(os, static_cast<std::int32_t>(rb.e.dim));
     wr<std::int64_t>(os, static_cast<std::int64_t>(rb.qn.size()));
@@ -221,11 +221,11 @@ void write_renorm_block(std::ostream& os, const RenormBlock& rb) {
     wr<std::uint8_t>(os, rb.ab_stub ? 1 : 0); // A/B host-offload marker (stubs in A/B stores)
 }
 
-RenormBlock read_renorm_block(std::istream& is) {
+RenormBlock read_renorm_block(std::istream& is, SymMode sym) {
     RenormBlock rb;
     if (rd<std::uint32_t>(is) != kMagic)
         throw std::runtime_error("read_renorm_block: bad magic");
-    if (static_cast<SymMode>(rd<std::uint8_t>(is)) != sym_mode())
+    if (static_cast<SymMode>(rd<std::uint8_t>(is)) != sym)
         throw std::runtime_error("read_renorm_block: the block was written in a different symmetry mode");
     rb.e.orbs = rd_vec<int>(is);
     rb.e.dim = rd<std::int32_t>(is);
@@ -249,7 +249,7 @@ RenormBlock read_renorm_block(std::istream& is) {
             rb.cre[a][s] = read_bsop(is);
             // regenerated, not stored (see the writer): the adjoint tensor of a†, which is its
             // plain transpose in the Abelian mode and carries c_adj per block in SU(2) mode
-            rb.des[a][s] = bs_adjoint(rb.cre[a][s], 1, rb.secs);
+            rb.des[a][s] = bs_adjoint(rb.cre[a][s], 1, rb.secs, sym);
         }
     rb.H = read_bsop(is);
     rb.ab_stub = rd<std::uint8_t>(is) != 0;

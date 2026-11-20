@@ -56,7 +56,8 @@ ChainStore::ChainStore(const RunContext& ctx,
             ooc = std::move(adopt->ooc);
         }
         else {
-            pager = std::make_unique<BlockPager>(opts.scratch_dir.empty() ? ooc_scratch_root() : opts.scratch_dir);
+            pager = std::make_unique<BlockPager>(opts.scratch_dir.empty() ? ooc_scratch_root() : opts.scratch_dir,
+                                                 ctx.sym.kind);
             pager->share_root_entries();
             ooc = std::make_unique<AsyncOoc>(*pager);
         }
@@ -79,7 +80,7 @@ ChainStore::ChainStore(const RunContext& ctx,
 void ChainStore::enable_ooc(const std::string& scratch_dir) {
     if (use_ooc_)
         return;
-    pager = std::make_unique<BlockPager>(scratch_dir.empty() ? ooc_scratch_root() : scratch_dir);
+    pager = std::make_unique<BlockPager>(scratch_dir.empty() ? ooc_scratch_root() : scratch_dir, ctx_.sym.kind);
     pager->share_root_entries();
     ooc = std::make_unique<AsyncOoc>(*pager);
     use_ooc_ = true;

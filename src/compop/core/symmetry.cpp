@@ -152,7 +152,11 @@ double f4(int two_s_bra, int two_s_mid, int two_s_ket, int two_k1, int two_k2, i
 }
 
 double c_adj(int two_s_bra, int two_s_ket, int two_k) {
-    if (g_mode != SymMode::SU2)
+    return c_adj(two_s_bra, two_s_ket, two_k, g_mode);
+}
+
+double c_adj(int two_s_bra, int two_s_ket, int two_k, SymMode sym) {
+    if (sym != SymMode::SU2)
         return 1.0;
     if (!triangle(two_s_ket, two_k, two_s_bra))
         return 0.0;

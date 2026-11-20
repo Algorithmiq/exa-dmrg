@@ -122,8 +122,8 @@ int main(int argc, char** argv) {
             L = cap_block(grow_renorm(L, p, ints, complement(K, 0, p), none), Mmax);
 
         std::stringstream ss(std::ios::in | std::ios::out | std::ios::binary);
-        write_renorm_block(ss, L);
-        const RenormBlock L2 = read_renorm_block(ss);
+        write_renorm_block(ss, L, SymMode::U1);
+        const RenormBlock L2 = read_renorm_block(ss, SymMode::U1);
 
         const double d = cmp_block(L, L2);
         const bool ok = (d == 0.0); // pure copy → bit-identical
@@ -140,7 +140,7 @@ int main(int argc, char** argv) {
         const std::string root = std::filesystem::temp_directory_path().string();
         double d;
         {
-            BlockPager pager(root);
+            BlockPager pager(root, SymMode::U1);
             pager.save('L', 3, L);
             const RenormBlock L2 = pager.load('L', 3);
             d = cmp_block(L, L2);

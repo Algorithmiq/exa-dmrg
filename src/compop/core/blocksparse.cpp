@@ -69,14 +69,19 @@ BlockSparseOp to_blocksparse(const DenseMatrix& O,
 }
 
 BlockSparseOp bs_adjoint(const BlockSparseOp& A, int two_k, const std::vector<SecRange>& secs) {
+    return bs_adjoint(A, two_k, secs, sym_mode());
+}
+
+BlockSparseOp bs_adjoint(const BlockSparseOp& A, int two_k, const std::vector<SecRange>& secs, SymMode sym) {
     BlockSparseOp C = bs_transpose(A);
-    if (sym_mode() != SymMode::SU2)
+    if (sym != SymMode::SU2)
         return C;
     for (int b = 0; b < C.nblocks(); ++b) {
         // C's block b maps ket = A's bra → bra = A's ket; c_adj(S', S, k) with S' = the new bra.
         const double c = c_adj(secs[static_cast<std::size_t>(C.bra[static_cast<std::size_t>(b)])].q.two_sz,
                                secs[static_cast<std::size_t>(C.ket[static_cast<std::size_t>(b)])].q.two_sz,
-                               two_k);
+                               two_k,
+                               sym);
         for (double& x : C.blk[static_cast<std::size_t>(b)].data())
             x *= c;
     }

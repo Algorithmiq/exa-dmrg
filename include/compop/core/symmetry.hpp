@@ -105,6 +105,8 @@ double f2(int two_ss_bra, int two_ss_ket, int two_se_bra, int two_se_ket, int tw
 double f3(int two_ssys, int two_s2, int two_ssys_new, int two_sr, int two_S, int two_senv);
 double f4(int two_s_bra, int two_s_mid, int two_s_ket, int two_k1, int two_k2, int two_k);
 double c_adj(int two_s_bra, int two_s_ket, int two_k);
+// c_adj in mode `sym` instead of the run's mode.
+double c_adj(int two_s_bra, int two_s_ket, int two_k, SymMode sym);
 
 // The terms a canonical key (i, j) of the two-index family emits: the (j, i) term folds into the
 // (i, j) one. A·P exists off the diagonal and where SymmetryRules::diagonal_a holds, counts twice

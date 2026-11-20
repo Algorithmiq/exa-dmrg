@@ -149,7 +149,7 @@ void block_estimates(const FCIDUMP& fd, const RetainedState& st) {
         RenormBlock Lnopq = L; // the sweep forms P/Q on demand: they never reach the scratch
         Lnopq.P.m.clear();
         Lnopq.Q.m.clear();
-        const std::size_t fb = bytes_of([&](std::ostream& os) { write_renorm_block(os, Lnopq); });
+        const std::size_t fb = bytes_of([&](std::ostream& os) { write_renorm_block(os, Lnopq, SymMode::U1); });
         report("block file (bytes, bound)", estimate_block_file_bytes(sL, extL, 0, 1), fb);
         CHECK(estimate_block_file_bytes(sL, extL, 0, 1) >= fb);
         report("A/B spill file (bytes, bound)", estimate_ab_spill_bytes(sL, 0, 1), spill_bytes(L));

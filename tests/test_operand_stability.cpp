@@ -108,7 +108,7 @@ int main(int argc, char** argv) {
         const std::string root = (std::filesystem::temp_directory_path() / "compop_t2").string();
         std::filesystem::create_directories(root);
         {
-            BlockPager pager(root);
+            BlockPager pager(root, SymMode::U1);
             pager.save('L', 1, L1);
             RenormBlock back = pager.load('L', 1);
             CHECK(back.id == L1.id && sealed(back));

@@ -164,6 +164,8 @@ BlockSparseOp bs_transpose(const BlockSparseOp& A);
 // transposed and scaled by c_adj(S_bra, S_ket, k) of the seam — exactly bs_transpose in U1 mode
 // (c_adj ≡ 1), the des-from-cre / partner-from-canonical relation in SU2 mode.
 BlockSparseOp bs_adjoint(const BlockSparseOp& A, int two_k, const std::vector<SecRange>& secs);
+// The same in mode `sym` instead of the run's mode.
+BlockSparseOp bs_adjoint(const BlockSparseOp& A, int two_k, const std::vector<SecRange>& secs, SymMode sym);
 
 // Shrink a full operator in place to a compact stub: each block becomes its diagonal column
 // (min(rows,cols) × 1 — the only host data any consumer reads from a shell: the matvec diagonal), the

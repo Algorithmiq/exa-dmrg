@@ -22,9 +22,12 @@ namespace compop {
 // stores A/B/P/Q/S. The dense ExplicitBlock ops (e.cre/e.des) are empty for renormalized blocks
 // (bs_block reads the block-sparse cre/des), and `secs` is recomputed from qn via setbasis() on
 // read. The format is a same-host scratch cache (not portable across endianness); it carries a
-// magic header so a stale/foreign file is rejected rather than misread.
-void write_renorm_block(std::ostream& os, const RenormBlock& rb);
-RenormBlock read_renorm_block(std::istream& is);
+// magic header so a stale/foreign file is rejected rather than misread. `sym` is the mode the
+// block's labels are in: the writer records it, the reader refuses a block recorded in another mode
+// and regenerates des in it. Neither reads the run's mode, so the out-of-core workers stay correct
+// while the calling thread holds another mode.
+void write_renorm_block(std::ostream& os, const RenormBlock& rb, SymMode sym);
+RenormBlock read_renorm_block(std::istream& is, SymMode sym);
 
 // Lower-level block-sparse operator I/O (the building block; also used for BlockC slices).
 // A compact-shell operator (vrows/vcols set) is written with its row and column extents.
