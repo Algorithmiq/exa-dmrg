@@ -14,8 +14,14 @@
 #include "compop/core/matrix.hpp"
 #include "compop/heff/comp.hpp"
 #include "compop/store/renorm_block.hpp"
+#include "test_run.hpp"
 
 using namespace compop;
+using dmrg_test::test_run;
+
+namespace {
+const SymmetryRules& u1 = symmetry_rules(SymMode::U1);
+} // namespace
 
 namespace {
 std::vector<int> complement(int K, int lo, int hi) {
@@ -35,7 +41,7 @@ RenormBlock cap_block(RenormBlock blk, int Mmax) {
     DenseMatrix C(blk.dim(), static_cast<int>(keep.size()), 0.0);
     for (int c = 0; c < static_cast<int>(keep.size()); ++c)
         C(keep[c], c) = 1.0;
-    return truncate_block(blk, C);
+    return truncate_block(u1, blk, C);
 }
 double maxdiff(const DenseMatrix& a, const DenseMatrix& b) {
     double d = 0.0;
@@ -81,14 +87,14 @@ int main(int argc, char** argv) {
     int failures = 0;
 
     for (int b = 1; b <= K - 3; ++b) {
-        RenormBlock L = init_renorm_block(0, ints, complement(K, 0, 0));
+        RenormBlock L = init_renorm_block(u1, 0, ints, complement(K, 0, 0));
         for (int p = 1; p <= b - 1; ++p)
-            L = cap_block(grow_renorm(L, p, ints, complement(K, 0, p), none), Mmax);
-        RenormBlock Rb = init_renorm_block(K - 1, ints, complement(K, K - 1, K - 1));
+            L = cap_block(grow_renorm(test_run(), L, p, ints, complement(K, 0, p), none), Mmax);
+        RenormBlock Rb = init_renorm_block(u1, K - 1, ints, complement(K, K - 1, K - 1));
         for (int q = K - 2; q >= b + 2; --q)
-            Rb = cap_block(grow_renorm_left(Rb, q, ints, complement(K, q, K - 1), none), Mmax);
+            Rb = cap_block(grow_renorm_left(test_run(), Rb, q, ints, complement(K, q, K - 1), none), Mmax);
 
-        const CompH fh = build_comp(L, b, Rb, b + 1, ints, fd.nelec, fd.ms2);
+        const CompH fh = build_comp(test_run(), L, b, Rb, b + 1, ints, fd.nelec, fd.ms2);
         const std::vector<SZ>& qsys = fh.sys.qn; // dot-extended sys basis (4·M_L)
         const std::vector<SZ>& qenv = fh.env.qn; // dot-extended env basis (4·M_R)
         const std::vector<SecRange> rowSecs = sector_ranges(qsys);
@@ -144,13 +150,13 @@ int main(int argc, char** argv) {
         const std::vector<SecRange> Lsecs = sector_ranges(qLb);
         const std::vector<SecRange> Rsecs = sector_ranges(qRb);
 
-        const DotBlockVec dv = DotBlockVec::from_dense(D, Lsecs, Rsecs, target);
-        const DotBlockVec dw = DotBlockVec::from_dense(D2, Lsecs, Rsecs, target);
-        const double drt = maxdiff(dv.to_dense(nr, nc), D);
+        const DotBlockVec dv = DotBlockVec::from_dense(u1, D, Lsecs, Rsecs, target);
+        const DotBlockVec dw = DotBlockVec::from_dense(u1, D2, Lsecs, Rsecs, target);
+        const double drt = maxdiff(dv.to_dense(u1, nr, nc), D);
         const double dddot = std::fabs(dot(dv, dw) - dense_dot(D, D2));
         DotBlockVec dy = dv;
         axpy(dy, 2.5, dw);
-        const double ddaxpy = maxdiff(dy.to_dense(nr, nc), Dy);
+        const double ddaxpy = maxdiff(dy.to_dense(u1, nr, nc), Dy);
         const double ddnorm = std::fabs(norm(dv) - std::sqrt(dense_dot(D, D)));
         std::printf("        DotBlockVec (%d L-sec, %d R-sec): roundtrip=%.1e dot=%.1e axpy=%.1e "
                     "norm=%.1e  stored=%ld\n",

@@ -274,14 +274,14 @@ DotBlockVec SU2ChainExpander::diagonal() const {
         for (int c1 = 0; c1 < nd; ++c1)
             for (int c2 = 0; c2 < nd; ++c2)
                 if (x.d1[static_cast<std::size_t>(c1)] != 0.0 && x.d2[static_cast<std::size_t>(c2)] != 0.0)
-                    by_pair[static_cast<std::size_t>(dot_pair(c1, c2))].push_back(static_cast<int>(du.size()));
+                    by_pair[static_cast<std::size_t>(rules_.dot_pair(c1, c2))].push_back(static_cast<int>(du.size()));
         du.push_back(x);
     }
     // Parallel over the blocks of a dot pair: each block is written by one thread and sums its
     // units in list order.
     DotBlockVec d = canonical_psi_su2(h);
     const EntryIndex iL(h.cbL), iR(h.cbR);
-    for (int cc = 0; cc < n_dot_pairs(); ++cc) {
+    for (int cc = 0; cc < rules_.n_dot_pairs(); ++cc) {
         const std::vector<int>& tl = by_pair[static_cast<std::size_t>(cc)];
         BlockVec& bv = d.blk[static_cast<std::size_t>(cc)];
         if (tl.empty() || bv.blocks.empty())
@@ -318,7 +318,7 @@ DotBlockVec SU2ChainExpander::diagonal() const {
 }
 
 DotBlockVec diagonal_su2(const CompH& h) {
-    SU2ChainExpander ex(symmetry_rules(), h);
+    SU2ChainExpander ex(symmetry_rules(SymMode::SU2), h);
     ex.units(h.terms);
     return ex.diagonal();
 }

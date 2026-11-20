@@ -12,7 +12,7 @@
 #include <vector>
 
 #include "compop/algebra/dotblocks.hpp"
-#include "compop/core/coupled.hpp" // dot_pair / n_dot_states — the centre-site index space
+#include "compop/core/coupled.hpp" // the dot-extended basis of a block
 #include "compop/core/site.hpp"    // SiteOperators (recipe signatures)
 #include "compop/dist/distribution.hpp"
 #include "compop/store/operand.hpp"
@@ -156,19 +156,13 @@ void addf_impl(DotOp& O,
         O.facs.push_back(std::move(nf));
         return;
     }
-    // Block mode: O_{ab} += coeff·D(a,b)·B, one scalar per dot transition. In SU(2) mode the
-    // output is indexed by the coupled sector, which (block sector, dot) does not determine, and
-    // every (block sector pair, coupled sector pair) block carries its own recoupling scalar
-    // (block_dot_factor) — a different output structure, not a different weight.
-    if (sym_mode() == SymMode::SU2)
-        throw std::runtime_error("compop: the dot-transfer block build "
-                                 + std::string("is not available in SU(2) mode yet"));
-    for (int a = 0; a < n_dot_states(); ++a)
-        for (int b = 0; b < n_dot_states(); ++b) {
+    // Block mode (U(1) only, see DotOp): O_{ab} += coeff·D(a,b)·B, one scalar per dot transition.
+    for (int a = 0; a < DotOp::kDots; ++a)
+        for (int b = 0; b < DotOp::kDots; ++b) {
             const double d = D(a, b);
             if (d == 0.0)
                 continue;
-            bs_axpy(O.blk[dot_pair(a, b)], B, coeff * d);
+            bs_axpy(O.blk[DotOp::slot(a, b)], B, coeff * d);
         }
 }
 
@@ -238,7 +232,7 @@ struct SContrib {
                     // (single-family).
     // Spin ranks (doubled) of the source block operator, the dot operator and their coupled
     // product — the labels the SU(2) recoupling scalar of each (source block, dot transition) →
-    // output block GEMM is computed from (block_dot_factor, coupled.hpp). All 0 in U1 mode.
+    // output block GEMM is computed from (SymmetryRules::block_dot). All 0 in U1 mode.
     int two_k_src = 0, two_k_dot = 0, two_k_out = 0;
     // The hermitian partner of a rank-0 cross term is the literal transpose of the assembled term:
     // the effective block operator (adjoint if `tr`, parities applied) and the parity-included dot
@@ -331,7 +325,8 @@ void comp_S_recipe_sys(const RenormBlock& X,
 // μ_i < μ_j, Q for μ_i ≤ μ_j with μ = 2·orb + spin; above one rank this rank's pairs) X's own P/Q on
 // the identity dot (a borrow) and the cross terms with one or two summed indices on the site p.
 // Families P = 5, Q = 6; keys {i, j, s, t}. `bx` must outlive the recipe.
-void comp_PQ_recipe_env(const RenormBlock& X,
+void comp_PQ_recipe_env(const Distribution& dist,
+                        const RenormBlock& X,
                         int p,
                         const Integrals& ints,
                         const std::vector<int>& externals,
@@ -339,7 +334,8 @@ void comp_PQ_recipe_env(const RenormBlock& X,
                         const SiteOperators& so,
                         std::vector<SContrib>& recipe,
                         std::vector<DenseMatrix>& dots);
-void comp_PQ_recipe_sys(const RenormBlock& X,
+void comp_PQ_recipe_sys(const Distribution& dist,
+                        const RenormBlock& X,
                         int p,
                         const Integrals& ints,
                         const std::vector<int>& externals,
@@ -393,16 +389,17 @@ void comp_normal_recipe_sys(const RenormBlock& X,
 //     X.S base term (kept, w=0 off rank 0) lays down the full structure on every rank, values stay
 //     owner-partial.
 // The owners come from `dist`.
-void filter_sh_recipe(std::vector<SContrib>& recipe,
+void filter_sh_recipe(const Distribution& dist,
+                      std::vector<SContrib>& recipe,
                       const RenormBlock& X,
-                      bool zero_weight = false,
-                      const Distribution& dist = dist_1d());
+                      bool zero_weight = false);
 
 // The growth recipe of the block X grown by the site p (sysSide: p last, else p first) in the run's
 // symmetry: the normal cre/A/B, the complementary S for every external orbital and the folded H, the
 // S/H contributions owner-filtered across ranks (filter_sh_recipe, dropping). h_only: the H
 // contributions alone. `bx` must outlive the recipe.
-void comp_grow_recipe(const RenormBlock& X,
+void comp_grow_recipe(const RunContext& run,
+                      const RenormBlock& X,
                       int p,
                       const Integrals& ints,
                       const std::vector<int>& externals,
@@ -428,7 +425,8 @@ using RecipeKey = std::pair<int, std::array<int, 4>>;
 // diagonals) whose values the device forms from the reductions per block in `forms` (keyed by
 // the block's data pointer). A zero weight adds the block to the structure and never reads the
 // source. `live` (per block sector) restricts the formed blocks to those between live sectors.
-std::map<RecipeKey, DotOp> reduce_recipe(const std::vector<SContrib>& recipe,
+std::map<RecipeKey, DotOp> reduce_recipe(const SymmetryRules& rules,
+                                         const std::vector<SContrib>& recipe,
                                          const std::vector<DenseMatrix>& dots,
                                          const std::vector<SecRange>& secs,
                                          int M,
@@ -438,7 +436,8 @@ std::map<RecipeKey, DotOp> reduce_recipe(const std::vector<SContrib>& recipe,
 
 // The materialized reduce_recipe, every output operator handed to `take` as soon as it is formed,
 // with the dot id of each factor. `take` runs once per operator, on several threads at once.
-void reduce_recipe_each(const std::vector<SContrib>& recipe,
+void reduce_recipe_each(const SymmetryRules& rules,
+                        const std::vector<SContrib>& recipe,
                         const std::vector<DenseMatrix>& dots,
                         const std::vector<SecRange>& secs,
                         int M,
@@ -452,7 +451,8 @@ void form_block_host(DenseMatrix& out, const std::vector<FormEntry>& es);
 // {i, s} for every external orbital: comp_S_recipe_* reduced by reduce_recipe. Above one rank the
 // contributions this rank does not own keep their structure at zero weight (filter_sh_recipe), so a
 // rank merge completes S. `bx` must outlive the factors while `forms` is in use.
-std::map<std::array<int, 2>, DotOp> comp_S_facs(const RenormBlock& X,
+std::map<std::array<int, 2>, DotOp> comp_S_facs(const RunContext& run,
+                                                const RenormBlock& X,
                                                 int p,
                                                 const Integrals& ints,
                                                 const std::vector<int>& externals,
@@ -467,7 +467,8 @@ std::map<std::array<int, 2>, DotOp> comp_S_facs(const RenormBlock& X,
 struct CompPQFacs {
     std::map<std::array<int, 4>, DotOp> P, Q;
 };
-CompPQFacs comp_PQ_facs(const RenormBlock& X,
+CompPQFacs comp_PQ_facs(const RunContext& run,
+                        const RenormBlock& X,
                         int p,
                         const Integrals& ints,
                         const std::vector<int>& externals,
@@ -482,7 +483,8 @@ CompPQFacs comp_PQ_facs(const RenormBlock& X,
 // one rank this rank keeps its own A/B/P/Q outputs only, and the S/H outputs are completed by the
 // device slabs into `shd` when given. Returns the projected operators keyed {family, k0..3}.
 // Requires a device.
-std::map<std::array<int, 5>, BlockSparseOp> form_project_facs_gpu(const std::vector<SContrib>& recipe,
+std::map<std::array<int, 5>, BlockSparseOp> form_project_facs_gpu(const RunContext& run,
+                                                                  const std::vector<SContrib>& recipe,
                                                                   const std::vector<DenseMatrix>& dots,
                                                                   const std::vector<SecRange>& secs,
                                                                   const BlockC& C,
@@ -493,7 +495,8 @@ std::map<std::array<int, 5>, BlockSparseOp> form_project_facs_gpu(const std::vec
 // dot id) and trunc_dot_bs, SU(2) by trunc_dot_facs_su2. Returns the projected operators keyed
 // {family, k0..3}, one per distinct key of the recipe, on every rank. Same result as the device
 // executor up to roundoff.
-std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_host(const std::vector<SContrib>& recipe,
+std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_host(const SymmetryRules& rules,
+                                                                       const std::vector<SContrib>& recipe,
                                                                        const std::vector<DenseMatrix>& dots,
                                                                        const std::vector<SecRange>& secs,
                                                                        const BlockC& C);

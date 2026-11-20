@@ -545,7 +545,6 @@ double Session::trial_isometries(const std::string& dir,
                                   m.target,
                                   order_);
         state::validate(chain);
-        const SymModeScope scope(labels); // the centre is read in the session's mode
         centre = read_centre(dir, m);
         record = m.best;
     });

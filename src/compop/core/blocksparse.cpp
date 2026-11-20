@@ -39,13 +39,6 @@ DenseMatrix BlockSparseOp::to_dense(const std::vector<SecRange>& braS,
     return O;
 }
 
-BlockSparseOp to_blocksparse(const DenseMatrix& O,
-                             const std::vector<SecRange>& braS,
-                             const std::vector<SecRange>& ketS,
-                             const OpSymSet& allowed) {
-    return to_blocksparse(symmetry_rules(), O, braS, ketS, allowed);
-}
-
 BlockSparseOp to_blocksparse(const SymmetryRules& rules,
                              const DenseMatrix& O,
                              const std::vector<SecRange>& braS,
@@ -74,14 +67,6 @@ BlockSparseOp to_blocksparse(const SymmetryRules& rules,
             bs.blk.push_back(std::move(m));
         }
     return bs;
-}
-
-BlockSparseOp bs_adjoint(const BlockSparseOp& A, int two_k, const std::vector<SecRange>& secs) {
-    return bs_adjoint(symmetry_rules(), A, two_k, secs);
-}
-
-BlockSparseOp bs_adjoint(const BlockSparseOp& A, int two_k, const std::vector<SecRange>& secs, SymMode sym) {
-    return bs_adjoint(symmetry_rules(sym), A, two_k, secs);
 }
 
 BlockSparseOp bs_adjoint(const SymmetryRules& rules,

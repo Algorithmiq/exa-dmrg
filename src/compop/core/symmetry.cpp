@@ -7,8 +7,6 @@
 namespace compop {
 namespace {
 
-SymMode g_mode = SymMode::U1;
-
 // The centre site per mode. The U(1) entries are the four Fock states in the order of
 // site_basis() (common/site.hpp); the SU(2) entries are the three multiplets, the middle one
 // standing for the two states of the doublet.
@@ -21,10 +19,6 @@ inline double phase(int two_x) {
 }
 
 } // namespace
-
-SymMode sym_mode() {
-    return g_mode;
-}
 
 const char* sym_mode_name(SymMode m) {
     switch (m) {
@@ -47,97 +41,6 @@ SymMode sym_mode_from_name(const char* name) {
     if (s == "uhf" || s == "UHF")
         return SymMode::UHF_U1;
     throw std::runtime_error("sym: expected \"u1\" or \"su2\", got \"" + s + "\"");
-}
-
-void set_sym_mode(SymMode m) {
-    g_mode = m;
-}
-
-bool sym_allows(const OpSym& s, const SZ& bra, const SZ& ket) {
-    return symmetry_rules(g_mode).allows(s, bra, ket);
-}
-
-bool sym_allows(const OpSymSet& s, const SZ& bra, const SZ& ket) {
-    return symmetry_rules(g_mode).allows(s, bra, ket);
-}
-
-std::vector<SZ> fuse(const SZ& a, const SZ& b) {
-    return symmetry_rules(g_mode).fuse(a, b);
-}
-
-bool fuses_to(const SZ& a, const SZ& b, const SZ& c) {
-    return symmetry_rules(g_mode).fuses_to(a, b, c);
-}
-
-int mult(const SZ& q) {
-    return symmetry_rules(g_mode).mult(q);
-}
-
-int n_dot_states() {
-    return symmetry_rules(g_mode).n_dot_states;
-}
-
-SZ dot_qn(int a) {
-    return symmetry_rules(g_mode).dot_qn(a);
-}
-
-SZ dot_qn(int a, SymMode sym) {
-    return symmetry_rules(sym).dot_qn(a);
-}
-
-int dot_dim(int a) {
-    return symmetry_rules(g_mode).dot_dim(a);
-}
-
-double f1(int two_sl_bra,
-          int two_sl_ket,
-          int two_k1,
-          int two_s_bra,
-          int two_s_ket,
-          int two_k2,
-          int two_S_bra,
-          int two_S_ket,
-          int two_k) {
-    return symmetry_rules(g_mode)
-        .f1(two_sl_bra, two_sl_ket, two_k1, two_s_bra, two_s_ket, two_k2, two_S_bra, two_S_ket, two_k);
-}
-
-double f1(int two_sl_bra,
-          int two_sl_ket,
-          int two_k1,
-          int two_s_bra,
-          int two_s_ket,
-          int two_k2,
-          int two_S_bra,
-          int two_S_ket,
-          int two_k,
-          SymMode sym) {
-    return symmetry_rules(sym)
-        .f1(two_sl_bra, two_sl_ket, two_k1, two_s_bra, two_s_ket, two_k2, two_S_bra, two_S_ket, two_k);
-}
-
-double f2(int two_ss_bra, int two_ss_ket, int two_se_bra, int two_se_ket, int two_S, int two_k) {
-    return symmetry_rules(g_mode).f2(two_ss_bra, two_ss_ket, two_se_bra, two_se_ket, two_S, two_k);
-}
-
-double f3(int two_ssys, int two_s2, int two_ssys_new, int two_sr, int two_S, int two_senv) {
-    return symmetry_rules(g_mode).f3(two_ssys, two_s2, two_ssys_new, two_sr, two_S, two_senv);
-}
-
-double f4(int two_s_bra, int two_s_mid, int two_s_ket, int two_k1, int two_k2, int two_k) {
-    return symmetry_rules(g_mode).f4(two_s_bra, two_s_mid, two_s_ket, two_k1, two_k2, two_k);
-}
-
-double c_adj(int two_s_bra, int two_s_ket, int two_k) {
-    return symmetry_rules(g_mode).c_adj(two_s_bra, two_s_ket, two_k);
-}
-
-double c_adj(int two_s_bra, int two_s_ket, int two_k, SymMode sym) {
-    return symmetry_rules(sym).c_adj(two_s_bra, two_s_ket, two_k);
-}
-
-const SymmetryRules& symmetry_rules() {
-    return symmetry_rules(g_mode);
 }
 
 bool SymmetryRules::allows(const OpSym& s, const SZ& bra, const SZ& ket) const {

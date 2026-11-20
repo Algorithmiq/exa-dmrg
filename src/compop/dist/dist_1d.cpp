@@ -6,7 +6,6 @@
 #include "compop/core/symmetry.hpp"
 #include "compop/dist/distribution.hpp"
 #include "compop/util/config.hpp"
-#include "compop/util/run_context.hpp"
 
 namespace compop {
 
@@ -166,15 +165,7 @@ void Dist1D::install(const SymmetryRules& rules, int n_orb, double s_weight) {
 }
 
 int Distribution::pair_key_owner(int i, int j, int slot_i, int slot_j) const {
-    const SymmetryRules& rules = symmetry_rules();
-    return pair_owner(rules.pair_site(i, slot_i), rules.pair_site(j, slot_j));
-}
-
-const Distribution& dist_1d() {
-    if (const RunContext* run = current_run())
-        return run->dist;
-    static const Dist1D d;
-    return d;
+    return pair_owner(rules_.pair_site(i, slot_i), rules_.pair_site(j, slot_j));
 }
 
 } // namespace compop

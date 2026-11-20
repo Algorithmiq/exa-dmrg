@@ -14,6 +14,7 @@ namespace compop {
 
 class GpuBondCtx;
 struct MatvecDevice;
+struct RunContext;
 struct SolveAgreement;
 
 class Matvec {
@@ -79,6 +80,8 @@ protected:
     virtual const char* build_scope() const { return nullptr; }
     // Frees the host operand storage once the device executor holds its copies.
     virtual void release_host_operands() {}
+
+    const RunContext* run_ = nullptr; // the run the operator serves, set by the derived build
 
 private:
     // The device plan's sets, estimated once per plan.

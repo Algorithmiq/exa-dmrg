@@ -101,7 +101,7 @@ void gemm_dump_write(const std::string& path,
     d.head.sweep = g_sweep + 1;
     d.head.fwd = g_fwd ? 1 : 0;
     d.head.bond = g_bond;
-    d.head.sym = symmetry_rules().spin_adapted() ? 1 : 0;
+    d.head.sym = p.spin_adapted ? 1 : 0;
     d.head.lanes = lanes;
     d.head.kcap = kcap;
     d.head.total_psi = p.total_psi;

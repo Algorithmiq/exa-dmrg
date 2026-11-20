@@ -15,7 +15,15 @@
 
 namespace compop {
 
-BlockSparseOp trunc_dot_facs_su2(const std::vector<Fac>& facs,
+namespace {
+// The grow below is the spin-adapted one; its labels are read under the SU(2) rules.
+const SymmetryRules& su2_rules() {
+    return symmetry_rules(SymMode::SU2);
+}
+} // namespace
+
+BlockSparseOp trunc_dot_facs_su2(const SymmetryRules& rules,
+                                 const std::vector<Fac>& facs,
                                  const BlockC& C,
                                  const std::vector<SecRange>& blockSecs) {
     const std::vector<SecRange>& kept = C.keptSecs;
@@ -24,8 +32,8 @@ BlockSparseOp trunc_dot_facs_su2(const std::vector<Fac>& facs,
         const BlockSparseOp& B = f.ref();
         for (int x = 0; x < B.nblocks(); ++x) {
             const int bb = B.bra[static_cast<std::size_t>(x)], bk = B.ket[static_cast<std::size_t>(x)];
-            for (int a = 0; a < n_dot_states(); ++a)
-                for (int b = 0; b < n_dot_states(); ++b) {
+            for (int a = 0; a < rules.n_dot_states; ++a)
+                for (int b = 0; b < rules.n_dot_states; ++b) {
                     const double d = f.coeff * f.dot(a, b);
                     if (d == 0.0)
                         continue;
@@ -39,26 +47,26 @@ BlockSparseOp trunc_dot_facs_su2(const std::vector<Fac>& facs,
                             if (Cb.bra[static_cast<std::size_t>(ib)] != bk)
                                 continue;
                             const int kk = Cb.ket[static_cast<std::size_t>(ib)];
-                            const double f1w = f.hc_pair ? block_dot_factor(f.two_k_src,
-                                                                            f.two_k_dot,
-                                                                            f.two_k_out,
-                                                                            blockSecs[static_cast<std::size_t>(bk)].q,
-                                                                            blockSecs[static_cast<std::size_t>(bb)].q,
-                                                                            b,
-                                                                            a,
-                                                                            kept[static_cast<std::size_t>(kk)].q,
-                                                                            kept[static_cast<std::size_t>(kb)].q,
-                                                                            C.sysSide)
-                                                         : block_dot_factor(f.two_k_src,
-                                                                            f.two_k_dot,
-                                                                            f.two_k_out,
-                                                                            blockSecs[static_cast<std::size_t>(bb)].q,
-                                                                            blockSecs[static_cast<std::size_t>(bk)].q,
-                                                                            a,
-                                                                            b,
-                                                                            kept[static_cast<std::size_t>(kb)].q,
-                                                                            kept[static_cast<std::size_t>(kk)].q,
-                                                                            C.sysSide);
+                            const double f1w = f.hc_pair ? rules.block_dot(f.two_k_src,
+                                                                           f.two_k_dot,
+                                                                           f.two_k_out,
+                                                                           blockSecs[static_cast<std::size_t>(bk)].q,
+                                                                           blockSecs[static_cast<std::size_t>(bb)].q,
+                                                                           b,
+                                                                           a,
+                                                                           kept[static_cast<std::size_t>(kk)].q,
+                                                                           kept[static_cast<std::size_t>(kb)].q,
+                                                                           C.sysSide)
+                                                         : rules.block_dot(f.two_k_src,
+                                                                           f.two_k_dot,
+                                                                           f.two_k_out,
+                                                                           blockSecs[static_cast<std::size_t>(bb)].q,
+                                                                           blockSecs[static_cast<std::size_t>(bk)].q,
+                                                                           a,
+                                                                           b,
+                                                                           kept[static_cast<std::size_t>(kb)].q,
+                                                                           kept[static_cast<std::size_t>(kk)].q,
+                                                                           C.sysSide);
                             if (f1w == 0.0)
                                 continue;
                             DenseMatrix T = matmul(
@@ -165,7 +173,8 @@ RenormBlock grow_su2(const RenormBlock& X,
             case recipe_code(Fam::Cre): {
                 const int l = loc(Y, key[0]);
                 Y.cre[static_cast<std::size_t>(l)][0] = std::move(R);
-                Y.des[static_cast<std::size_t>(l)][0] = bs_adjoint(Y.cre[static_cast<std::size_t>(l)][0], 1, Y.secs);
+                Y.des[static_cast<std::size_t>(l)][0] =
+                    bs_adjoint(su2_rules(), Y.cre[static_cast<std::size_t>(l)][0], 1, Y.secs);
                 break;
             }
             case recipe_code(Fam::A):
@@ -192,7 +201,7 @@ RenormBlock grow_su2(const RenormBlock& X,
     };
     {
         CProfScope _t("grow/construct");
-        for (auto& [fk, R] : form_and_project_facs_host(recipe, dots, bx.secs, C))
+        for (auto& [fk, R] : form_and_project_facs_host(su2_rules(), recipe, dots, bx.secs, C))
             place(fk[0], {fk[1], fk[2], fk[3], fk[4]}, std::move(R));
     }
     if (!pq_recursive && form_pq && !h_only)
@@ -202,20 +211,21 @@ RenormBlock grow_su2(const RenormBlock& X,
 }
 
 void form_PQ_su2(RenormBlock& Y, const Integrals& ints, const std::vector<int>& externals) {
+    const SymmetryRules& rules = su2_rules();
     const std::vector<int>& orbs = Y.e.orbs;
     // Adjoint reads of the stored A: (ã_l ⊗ ã_k)^k = −adj(A^k_lk), the partner of a non-canonical
     // key being (−1)^k A^k_kl.
     auto aa = [&](int l, int k, int two_k, BlockSparseOp& acc, double w) {
-        const Fetched2 f = fetch_A(Y, {l, k, two_k, 0});
+        const Fetched2 f = fetch_A(rules, Y, {l, k, two_k, 0});
         if (!f.op)
             return;
-        bs_axpy(acc, bs_adjoint(*f.op, two_k, Y.secs), -w * f.sign);
+        bs_axpy(acc, bs_adjoint(rules, *f.op, two_k, Y.secs), -w * f.sign);
     };
     auto bb = [&](int k, int l, int two_k, BlockSparseOp& acc, double w) {
-        const Fetched2 f = fetch_B(Y, {k, l, two_k, 0});
+        const Fetched2 f = fetch_B(rules, Y, {k, l, two_k, 0});
         if (!f.op)
             return;
-        bs_axpy(acc, f.tr ? bs_adjoint(*f.op, two_k, Y.secs) : *f.op, w * f.sign);
+        bs_axpy(acc, f.tr ? bs_adjoint(rules, *f.op, two_k, Y.secs) : *f.op, w * f.sign);
     };
     for (int i : externals)
         for (int j : externals) {

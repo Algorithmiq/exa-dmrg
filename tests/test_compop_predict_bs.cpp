@@ -17,8 +17,14 @@
 #include "compop/decimate/renorm_bs.hpp"
 #include "compop/heff/comp.hpp"
 #include "compop/store/renorm_block.hpp"
+#include "test_run.hpp"
 
 using namespace compop;
+using dmrg_test::test_run;
+
+namespace {
+const SymmetryRules& u1 = symmetry_rules(SymMode::U1);
+} // namespace
 
 namespace {
 std::vector<int> complement(int K, int lo, int hi) {
@@ -38,7 +44,7 @@ RenormBlock cap_block(RenormBlock blk, int Mmax) {
     DenseMatrix C(blk.dim(), static_cast<int>(keep.size()), 0.0);
     for (int c = 0; c < static_cast<int>(keep.size()); ++c)
         C(keep[c], c) = 1.0;
-    return truncate_block(blk, C);
+    return truncate_block(u1, blk, C);
 }
 double maxdiff(const DenseMatrix& a, const DenseMatrix& b) {
     if (a.rows() != b.rows() || a.cols() != b.cols())
@@ -114,14 +120,14 @@ int main(int argc, char** argv) {
     int failures = 0;
 
     for (int b = 1; b <= K - 3; ++b) {
-        RenormBlock L = init_renorm_block(0, ints, complement(K, 0, 0));
+        RenormBlock L = init_renorm_block(u1, 0, ints, complement(K, 0, 0));
         for (int p = 1; p <= b - 1; ++p)
-            L = cap_block(grow_renorm(L, p, ints, complement(K, 0, p), none), Mmax);
-        RenormBlock Rb = init_renorm_block(K - 1, ints, complement(K, K - 1, K - 1));
+            L = cap_block(grow_renorm(test_run(), L, p, ints, complement(K, 0, p), none), Mmax);
+        RenormBlock Rb = init_renorm_block(u1, K - 1, ints, complement(K, K - 1, K - 1));
         for (int q = K - 2; q >= b + 2; --q)
-            Rb = cap_block(grow_renorm_left(Rb, q, ints, complement(K, q, K - 1), none), Mmax);
+            Rb = cap_block(grow_renorm_left(test_run(), Rb, q, ints, complement(K, q, K - 1), none), Mmax);
 
-        const CompH fh = build_comp(L, b, Rb, b + 1, ints, fd.nelec, fd.ms2);
+        const CompH fh = build_comp(test_run(), L, b, Rb, b + 1, ints, fd.nelec, fd.ms2);
         const int ML = fh.ML, MR = fh.MR;
         const std::vector<SZ>& qL = fh.sys.qn; // 4*ML
         const std::vector<SZ>& qR = fh.env.qn; // 4*MR
@@ -138,29 +144,29 @@ int main(int argc, char** argv) {
             for (int c = 0; c < 4 * MR; ++c)
                 if (qL[a] + qR[c] == target)
                     Psi(a, c) = rng();
-        const DotBlockVec psi = DotBlockVec::from_dense(Psi, Lsecs, Rsecs, target);
+        const DotBlockVec psi = DotBlockVec::from_dense(u1, Psi, Lsecs, Rsecs, target);
 
         // forward: Csys [4ML × nKeptSys] (cols = distinct qL), Cenv [4MR × MR] (cols = qRb).
         const DenseMatrix Csf = sector_pure(qL, distinct(qL), rng);
         const DenseMatrix Cef = sector_pure(qR, qRb, rng);
         const DenseMatrix reff = predict_forward_dense(Psi, Csf, Cef);
-        const DotBlockVec bsf = predict_forward_bs(symmetry_rules(),
+        const DotBlockVec bsf = predict_forward_bs(test_run(),
                                                    psi,
                                                    blockc_from_dense(Csf, qL, ML, true),
                                                    blockc_from_dense(Cef, qR, MR, false),
                                                    target);
-        const double df = maxdiff(bsf.to_dense(reff.rows(), reff.cols()), reff);
+        const double df = maxdiff(bsf.to_dense(u1, reff.rows(), reff.cols()), reff);
 
         // backward: Csys [4ML × ML] (cols = qLb), Cenv [4MR × nKeptEnv] (cols = distinct qR).
         const DenseMatrix Csb = sector_pure(qL, qLb, rng);
         const DenseMatrix Ceb = sector_pure(qR, distinct(qR), rng);
         const DenseMatrix refb = predict_backward_dense(Psi, Csb, Ceb);
-        const DotBlockVec bsb = predict_backward_bs(symmetry_rules(),
+        const DotBlockVec bsb = predict_backward_bs(test_run(),
                                                     psi,
                                                     blockc_from_dense(Csb, qL, ML, true),
                                                     blockc_from_dense(Ceb, qR, MR, false),
                                                     target);
-        const double db = maxdiff(bsb.to_dense(refb.rows(), refb.cols()), refb);
+        const double db = maxdiff(bsb.to_dense(u1, refb.rows(), refb.cols()), refb);
 
         // Two roots transported together equal two separate transports, bit for bit, with the
         // weights kept; a lossless isometry gives empty roots.
@@ -171,28 +177,28 @@ int main(int argc, char** argv) {
                 for (int c = 0; c < 4 * MR; ++c)
                     if (qL[a] + qR[c] == target)
                         Psi2(a, c) = rng();
-            const DotBlockVec psi2 = DotBlockVec::from_dense(Psi2, Lsecs, Rsecs, target);
+            const DotBlockVec psi2 = DotBlockVec::from_dense(u1, Psi2, Lsecs, Rsecs, target);
             StateBlock two;
             two.roots = {psi, psi2};
             two.weights = {0.25, 0.75};
             const BlockC cs = blockc_from_dense(Csf, qL, ML, true), ce = blockc_from_dense(Cef, qR, MR, false);
-            const StateBlock tf = predict_forward_bs(symmetry_rules(), two, cs, ce, target);
-            const DotBlockVec f2 = predict_forward_bs(symmetry_rules(), psi2, cs, ce, target);
+            const StateBlock tf = predict_forward_bs(test_run(), two, cs, ce, target);
+            const DotBlockVec f2 = predict_forward_bs(test_run(), psi2, cs, ce, target);
             const BlockC cb = blockc_from_dense(Csb, qL, ML, true), eb = blockc_from_dense(Ceb, qR, MR, false);
-            const StateBlock tb = predict_backward_bs(symmetry_rules(), two, cb, eb, target);
-            const DotBlockVec b2 = predict_backward_bs(symmetry_rules(), psi2, cb, eb, target);
+            const StateBlock tb = predict_backward_bs(test_run(), two, cb, eb, target);
+            const DotBlockVec b2 = predict_backward_bs(test_run(), psi2, cb, eb, target);
             if (tf.nroots() != 2 || tb.nroots() != 2 || tf.weights != two.weights || tb.weights != two.weights)
                 dr = 1e9;
             else {
                 const auto same = [](const DotBlockVec& x, const DotBlockVec& y, int r, int c) {
-                    return maxdiff(x.to_dense(r, c), y.to_dense(r, c));
+                    return maxdiff(x.to_dense(u1, r, c), y.to_dense(u1, r, c));
                 };
                 dr = std::max({same(tf.root(0), bsf, reff.rows(), reff.cols()),
                                same(tf.root(1), f2, reff.rows(), reff.cols()),
                                same(tb.root(0), bsb, refb.rows(), refb.cols()),
                                same(tb.root(1), b2, refb.rows(), refb.cols())});
             }
-            const StateBlock lossless = predict_forward_bs(symmetry_rules(), two, BlockC(), ce, target);
+            const StateBlock lossless = predict_forward_bs(test_run(), two, BlockC(), ce, target);
             if (lossless.nroots() != 2 || !lossless.empty())
                 dr = 1e9;
         }

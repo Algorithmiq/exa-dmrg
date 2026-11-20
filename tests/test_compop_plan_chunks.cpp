@@ -27,9 +27,15 @@
 #include "compop/matvec/executor.hpp"
 #include "compop/matvec/schedule.hpp"
 #include "compop/store/renorm_block.hpp"
+#include "test_run.hpp"
 #include "test_util.hpp"
 
 using namespace compop;
+using dmrg_test::test_run;
+
+namespace {
+const SymmetryRules& u1 = symmetry_rules(SymMode::U1);
+} // namespace
 
 namespace {
 
@@ -51,7 +57,7 @@ RenormBlock cap_block(RenormBlock blk, int Mmax) {
     DenseMatrix C(blk.dim(), static_cast<int>(keep.size()), 0.0);
     for (int c = 0; c < static_cast<int>(keep.size()); ++c)
         C(keep[c], c) = 1.0;
-    return truncate_block(blk, C);
+    return truncate_block(u1, blk, C);
 }
 
 double maxdiff(const DenseMatrix& a, const DenseMatrix& b) {
@@ -229,15 +235,15 @@ int main(int argc, char** argv) {
     double worst = 0.0;
     long over = 0, checked = 0, bad_schedules = 0, other = 0;
     for (const int b : {2, K / 2, K - 4}) {
-        RenormBlock L = init_renorm_block(0, ints, complement(K, 0, 0));
+        RenormBlock L = init_renorm_block(u1, 0, ints, complement(K, 0, 0));
         for (int p = 1; p <= b - 1; ++p)
-            L = cap_block(grow_renorm(L, p, ints, complement(K, 0, p), none), 24);
-        RenormBlock R = init_renorm_block(K - 1, ints, complement(K, K - 1, K - 1));
+            L = cap_block(grow_renorm(test_run(), L, p, ints, complement(K, 0, p), none), 24);
+        RenormBlock R = init_renorm_block(u1, K - 1, ints, complement(K, K - 1, K - 1));
         for (int q = K - 2; q >= b + 2; --q)
-            R = cap_block(grow_renorm_left(R, q, ints, complement(K, q, K - 1), none), 24);
+            R = cap_block(grow_renorm_left(test_run(), R, q, ints, complement(K, q, K - 1), none), 24);
         for (const bool sys_normal : {true, false}) {
             CompMatvec fb;
-            fb.build(build_comp(L, b, R, b + 1, ints, fd.nelec, fd.ms2, sys_normal, false));
+            fb.build(test_run(), build_comp(test_run(), L, b, R, b + 1, ints, fd.nelec, fd.ms2, sys_normal, false));
             const SZ target{fd.nelec, fd.ms2};
             DotBlockVec psi = fb.diagonal(); // any vector on the canonical structure
             unsigned long s = 0x9e3779b97f4a7c15UL + static_cast<unsigned long>(b);
@@ -249,18 +255,18 @@ int main(int argc, char** argv) {
                         s ^= s << 17;
                         x = static_cast<double>(s % 20001) / 10000.0 - 1.0;
                     }
-            const DenseMatrix ref = fb.apply_bs(psi).to_dense(4 * fb.ML, 4 * fb.MR);
+            const DenseMatrix ref = fb.apply_bs(psi).to_dense(u1, 4 * fb.ML, 4 * fb.MR);
             for (const long budget : {1L, 64L, 4096L, 65536L, 1L << 24}) {
                 fb.set_chunk_budget(budget);
                 const MatvecPlan plan = fb.make_device_plan();
-                const double d = maxdiff(fb.apply_bs_via_plan(plan, psi).to_dense(4 * fb.ML, 4 * fb.MR), ref);
+                const double d = maxdiff(fb.apply_bs_via_plan(plan, psi).to_dense(u1, 4 * fb.ML, 4 * fb.MR), ref);
                 worst = std::max(worst, d);
                 bad_schedules += schedule_ok(plan) && host_schedule_ok(plan) ? 0 : 1;
                 for (const MatvecPlan::G1& e : plan.g1)
                     other += e.op_left ? 1 : 0;
                 const HostExecutor hx(plan);
                 const DotBlockVec hs = plan.psi.unpack(hx.apply(plan.psi.pack(psi)));
-                worst = std::max(worst, maxdiff(hs.to_dense(4 * fb.ML, 4 * fb.MR), ref));
+                worst = std::max(worst, maxdiff(hs.to_dense(u1, 4 * fb.ML, 4 * fb.MR), ref));
                 // extents: a chunk above the budget must be a single term — recognisable as a chunk
                 // whose entries all come from one term; the plan does not record terms, so the check
                 // is the weaker one that no chunk exceeds the budget by more than the bond's largest

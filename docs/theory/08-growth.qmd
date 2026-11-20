@@ -209,7 +209,7 @@ canonicalization of chapter 7 fills those with zeros).
 Both bonds' bases follow from the isometries' sectors. In the spin-adapted engine the dot that
 changes sides is recoupled: the coupling $(L \otimes c) \otimes R$ becomes
 $L \otimes (c \otimes R)$ or back, and each pair of intermediate block and output entry picks up
-a 6j scalar, `dot_move_factor` in `SymmetryRules` (exactly 1 in the Abelian engine). The units of
+a 6j scalar, `SymmetryRules::dot_move` (exactly 1 in the Abelian engine). The units of
 work go to the ranks by their GEMM cost and one allreduce completes the guess.
 
 ::: {.callout-note title="In the code"}

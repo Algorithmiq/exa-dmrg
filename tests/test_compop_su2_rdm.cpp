@@ -25,6 +25,10 @@
 using namespace compop;
 
 namespace {
+const SymmetryRules& su2 = symmetry_rules(SymMode::SU2);
+} // namespace
+
+namespace {
 
 double maxabs(const std::vector<double>& a, const std::vector<double>& b) {
     double m = 0.0;
@@ -39,16 +43,12 @@ void uncoupled_block_vs_explicit(const Integrals& ints) {
     RenormBlock Y;
     SU2Basis b;
     {
-        const SymModeScope su2(SymMode::SU2);
-        const RenormBlock X = init_renorm_block(0, ints, {1, 2, 3});
-        const CoupledBasis cb = couple(X.secs, X.dim(), true);
+        const RenormBlock X = init_renorm_block(su2, 0, ints, {1, 2, 3});
+        const CoupledBasis cb = couple(su2, X.secs, X.dim(), true);
         Y = grow_su2(X, 1, ints, {2, 3}, blockc_identity_su2(cb, X.secs), true, true);
         b = explicit_su2_basis(2);
     }
-    const RenormBlock Yu = [&] {
-        const SymModeScope su2(SymMode::SU2);
-        return uncouple_block(Y);
-    }();
+    const RenormBlock Yu = [&] { return uncouple_block(Y); }();
     CHECK(Yu.dim() == 16);
     // column k of U carries (N, 2S, 2M, mult); the uncoupled state of that column: its (N, 2M)
     // sector run for (SU(2) sector of (N,2S), 2M) + the multiplet's position in its sector.
@@ -56,7 +56,6 @@ void uncoupled_block_vs_explicit(const Integrals& ints) {
     // growth of a single orbital, so the multiplet index inside a sector is the coupling index.
     std::vector<int> perm(16, -1); // explicit column → uncoupled state
     {
-        const SymModeScope su2(SymMode::SU2);
         const UncoupledLayout L = uncoupled_layout(Y.secs);
         std::map<std::pair<int, int>, int> pos_in_sec; // mult → position (per sector), by order
         std::vector<int> count(Y.secs.size(), 0);
@@ -252,6 +251,5 @@ int main(int argc, char** argv) {
         rdms_vs_u1(li, li.ms2, 256, "Li S=1/2");
         observables_vs_u1(li, li.ms2, 256, "Li S=1/2");
     }
-    CHECK(sym_mode() == SymMode::U1);
     return dmrg_test::summary();
 }

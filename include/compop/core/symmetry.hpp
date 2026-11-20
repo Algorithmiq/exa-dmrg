@@ -15,28 +15,14 @@ namespace compop {
 //
 // In U1/UHF_U1 mode the second label of SZ is 2*S_z and fusion is addition; in SU2 mode it is
 // 2*S, a label stands for a whole multiplet of 2S+1 states, and fusion is the Clebsch-Gordan
-// triangle. The mode is set once per run and is uniform across MPI ranks.
-
-SymMode sym_mode();
-void set_sym_mode(SymMode m);
+// triangle. A run picks its mode once (RunContext::sym), uniform across its MPI ranks, and every
+// call that depends on the mode is handed the rules.
 
 // The user-facing names of the modes: "u1" (Abelian, the default), "su2" (spin-adapted) and
 // "uhf" (Abelian with unrestricted integrals — selected by the integrals, not by the caller).
 // sym_mode_from_name throws on anything else, naming what it accepts.
 const char* sym_mode_name(SymMode m);
 SymMode sym_mode_from_name(const char* name);
-
-// Holds a mode for one scope (a run) and restores the previous one on exit, including on a throw.
-class SymModeScope {
-public:
-    explicit SymModeScope(SymMode m) : prev_(sym_mode()) { set_sym_mode(m); }
-    ~SymModeScope() { set_sym_mode(prev_); }
-    SymModeScope(const SymModeScope&) = delete;
-    SymModeScope& operator=(const SymModeScope&) = delete;
-
-private:
-    SymMode prev_;
-};
 
 // Symmetry of one stored operator: its particle-number shift `dn`, and
 //   * U1 / UHF_U1: the exact 2*S_z shift it carries,
@@ -58,70 +44,6 @@ using OpSymSet = std::vector<OpSym>;
 constexpr OpSym u1_sym(const SZ& dq) {
     return OpSym{dq.n, dq.two_sz};
 }
-
-// Does the (bra sector, ket sector) block of an operator with this symmetry exist? This is the
-// structural block-sparsity rule — symmetry only, no magnitude tolerance.
-//   U1:  bra == ket + (dn, two_k)
-//   SU2: bra.n == ket.n + dn and triangle(2S_ket, 2k, 2S_bra)
-bool sym_allows(const OpSym& s, const SZ& bra, const SZ& ket);
-bool sym_allows(const OpSymSet& s, const SZ& bra, const SZ& ket);
-
-// The labels that arise when two subsystems carrying labels a and b are combined.
-//   U1: the single label a + b.   SU2: one label per total spin |S_a - S_b| ... S_a + S_b.
-std::vector<SZ> fuse(const SZ& a, const SZ& b);
-// Whether c is among the labels fuse(a, b).
-bool fuses_to(const SZ& a, const SZ& b, const SZ& c);
-
-// How many many-body states one label stands for: 1 in U1 mode, the multiplet dimension 2S+1
-// in SU2 mode. A bond dimension counts labels' worth of basis vectors, so it counts states in
-// U1 mode and multiplets in SU2 mode.
-int mult(const SZ& q);
-
-// The centre site ("dot"): its four Fock states |0>, |up>, |dn>, |updn> in U1 mode; its three
-// multiplets |0> (0,0), the doublet (1,1/2) and |updn> (2,0) in SU2 mode. dot_dim is the number
-// of Fock states behind one dot index (1 or, for the SU(2) doublet, 2).
-int n_dot_states();
-SZ dot_qn(int a);
-// dot_qn in mode `sym` instead of the run's mode.
-SZ dot_qn(int a, SymMode sym);
-int dot_dim(int a);
-
-// Recoupling scalars of the spin adaptation — all exactly 1.0 in U1/UHF mode, where a coupled
-// product of operators is a plain product. Angular momenta are doubled. The reference values
-// that pin them are in tests/data/su2_ref.
-//
-// f1: a rank-k1 operator on a block and a rank-k2 operator on the next site, coupled to total
-//     rank k, between the coupled states (S_L s) S -> (S_L' s') S'.
-// f2: the scalar product of a rank-k system and a rank-k environment operator (the matvec term).
-// f3: recoupling of the centre dot from the environment to the system side (the prediction).
-// f4: a coupled product of two operators on the same block, through the intermediate spin S''.
-// c_adj: the adjoint of a rank-k tensor, <S'||T+||S> = c_adj * <S||T||S'>.
-double f1(int two_sl_bra,
-          int two_sl_ket,
-          int two_k1,
-          int two_s_bra,
-          int two_s_ket,
-          int two_k2,
-          int two_S_bra,
-          int two_S_ket,
-          int two_k);
-// f1 in mode `sym` instead of the run's mode.
-double f1(int two_sl_bra,
-          int two_sl_ket,
-          int two_k1,
-          int two_s_bra,
-          int two_s_ket,
-          int two_k2,
-          int two_S_bra,
-          int two_S_ket,
-          int two_k,
-          SymMode sym);
-double f2(int two_ss_bra, int two_ss_ket, int two_se_bra, int two_se_ket, int two_S, int two_k);
-double f3(int two_ssys, int two_s2, int two_ssys_new, int two_sr, int two_S, int two_senv);
-double f4(int two_s_bra, int two_s_mid, int two_s_ket, int two_k1, int two_k2, int two_k);
-double c_adj(int two_s_bra, int two_s_ket, int two_k);
-// c_adj in mode `sym` instead of the run's mode.
-double c_adj(int two_s_bra, int two_s_ket, int two_k, SymMode sym);
 
 // The terms a canonical key (i, j) of the two-index family emits: the (j, i) term folds into the
 // (i, j) one. A·P exists off the diagonal and where SymmetryRules::diagonal_a holds, counts twice
@@ -254,8 +176,5 @@ struct SymmetryRules {
 
 // The rules of mode m (one instance per mode, for the life of the process).
 const SymmetryRules& symmetry_rules(SymMode m);
-
-// The rules of the run's mode.
-const SymmetryRules& symmetry_rules();
 
 } // namespace compop

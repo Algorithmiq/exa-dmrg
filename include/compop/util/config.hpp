@@ -260,23 +260,13 @@ void compop_cfg_set(const Config& c);
 // with the external-pair count × M², so at production bond dimension none of them may be
 // materialized whole — they are formed, cross-rank completed and consumed one budget-sized slab at
 // a time. One output block is the irreducible floor. COMPOP_WASTACK_CHUNK_DOUBLES overrides.
+inline std::size_t forming_budget_doubles(const Config& c) {
+    return c.wastack_chunk_doubles > 0 ? static_cast<std::size_t>(c.wastack_chunk_doubles)
+                                       : (std::size_t{256} << 20); // 2 GB
+}
+
 inline bool compop_meas_ab_device_mode() {
     return compop_cfg().meas_ab_device != 0;
-}
-
-inline std::size_t compop_forming_budget_doubles() {
-    return compop_cfg().wastack_chunk_doubles > 0 ? static_cast<std::size_t>(compop_cfg().wastack_chunk_doubles)
-                                                  : (std::size_t{256} << 20); // 2 GB
-}
-
-// Slab size of the matvec comp-S region (COMPOP_COMPS_SLAB_DOUBLES, doubles; falls back to the forming
-// budget). Its completion collective is the largest single cost of a distributed sweep and the
-// achievable rate depends strongly on the call size: across many nodes, sub-GB calls reach only a
-// fraction of the rate of multi-GB ones. This knob varies that granularity without changing
-// the P/Q output slab (device residency) or the S/H merge buffer (host).
-inline std::size_t compop_comps_slab_doubles() {
-    return compop_cfg().comps_slab_doubles > 0 ? static_cast<std::size_t>(compop_cfg().comps_slab_doubles)
-                                               : compop_forming_budget_doubles();
 }
 
 } // namespace compop

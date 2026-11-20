@@ -14,7 +14,7 @@ namespace compop {
 int su2_state_count(const RenormBlock& X) {
     int n = 0;
     for (const SecRange& s : X.secs)
-        n += s.len * mult(s.q);
+        n += s.len * symmetry_rules(SymMode::SU2).mult(s.q);
     return n;
 }
 

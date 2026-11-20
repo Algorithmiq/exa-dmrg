@@ -204,14 +204,14 @@ RunResult run_dmrg(const FCIDUMP &fd,
     // in place.
     auto cd_window_open = [&](RenormBlock *L, RenormBlock *R) {
         if (use_gpu && cd_device_mode(ctx.cfg, ctx.comm.size)) {
-            compop_hydrate_cd_device(L, R, cd_ctx);
+            compop_hydrate_cd_device(ctx, L, R, cd_ctx);
             compop_hydrate_cd_wait();
         }
         else {
             if (L)
-                compop_hydrate_cd(*L, /*force_host=*/true);
+                compop_hydrate_cd(ctx, *L, /*force_host=*/true);
             if (R)
-                compop_hydrate_cd(*R, /*force_host=*/true);
+                compop_hydrate_cd(ctx, *R, /*force_host=*/true);
         }
     };
     // The cre/des window of a trial warm-up grow from X onto site p. In device mode it is the
@@ -221,7 +221,7 @@ RunResult run_dmrg(const FCIDUMP &fd,
         if (!cd_distributed(ctx.sym, ctx.comm.size))
             return;
         if (use_gpu && cd_device_mode(ctx.cfg, ctx.comm.size)) {
-            if (compop_cd_prepare(sysSide ? &X : nullptr, sysSide ? nullptr : &X, &X, p, cd_ctx))
+            if (compop_cd_prepare(ctx, sysSide ? &X : nullptr, sysSide ? nullptr : &X, &X, p, cd_ctx))
                 compop_cd_stream_run(static_cast<std::size_t>(std::max(1L, ctx.cfg.cd_stream_slice)),
                                      [](const double *, std::size_t, std::size_t) {});
             else
@@ -263,7 +263,7 @@ RunResult run_dmrg(const FCIDUMP &fd,
     bool swept[2] = {false, false}; // a sweep has grown the L / R side
     auto forecast_in = [&]() {
         SweepForecastIn fi;
-        fi.cfg = &ctx.cfg;
+        fi.run = &ctx;
         fi.K = K;
         fi.target = SZ(n_elec, two_sz);
         fi.nroots = static_cast<int>(weights.size());
@@ -288,7 +288,7 @@ RunResult run_dmrg(const FCIDUMP &fd,
     // K-2, so the edge bonds run through the same dot-block path as the interior
     // (no separate edge kernel). Complementary ops for every orbital (a superset
     // of what any edge bond requests).
-    const RenormBlock vac = init_vacuum_block(complement(-1, -1));
+    const RenormBlock vac = init_vacuum_block(ctx.sym, complement(-1, -1));
 
     // A measuring run is a frozen canonicalization sweep: the Davidson solve is skipped entirely
     // and Ψ is only transported, bond by bond, through its own freshly decimated isometries. The

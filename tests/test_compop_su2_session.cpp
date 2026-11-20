@@ -26,6 +26,10 @@
 using namespace compop;
 
 namespace {
+const SymmetryRules& su2 = symmetry_rules(SymMode::SU2);
+} // namespace
+
+namespace {
 
 bool refuses(const std::function<void()>& f, const char* needle) {
     try {
@@ -215,8 +219,7 @@ int main(int argc, char** argv) {
 
     // the serializer carries the mode: a block written in one mode is refused in the other
     {
-        const SymModeScope su2(SymMode::SU2);
-        const RenormBlock b = init_renorm_block(0, ints, {1, 2, 3});
+        const RenormBlock b = init_renorm_block(su2, 0, ints, {1, 2, 3});
         // des is regenerated through the adjoint tensor, not a plain transpose
         const auto des_dev = [&](const RenormBlock& back) {
             const DenseMatrix d0 = b.des[0][0].to_dense(b.secs, b.dim(), b.secs, b.dim());
@@ -241,9 +244,8 @@ int main(int argc, char** argv) {
         std::stringstream in2(bytes);
         CHECK(refuses([&] { (void)read_renorm_block(in2, SymMode::U1); }, "different symmetry mode"));
 
-        // The out-of-core workers write and read in the pager's mode, whatever mode the calling
-        // thread holds meanwhile (the measurement holds U(1) while blocks are paged): a save and
-        // a prefetch that run entirely while the caller is in U(1) mode give the SU(2) block back.
+        // The out-of-core workers write and read in the pager's mode: saves and prefetches on the
+        // worker threads give the SU(2) block back.
         {
             BlockPager pager(std::filesystem::temp_directory_path().string(), SymMode::SU2);
             AsyncOoc ooc(pager);
@@ -251,7 +253,6 @@ int main(int argc, char** argv) {
             ooc.wait_saved('L', 0);
             const RenormBlock early = ooc.ensure('L', 0);
             {
-                const SymModeScope u1(SymMode::U1);
                 ooc.save('L', 1, b);
                 ooc.wait_saved('L', 1);
                 ooc.prefetch('L', 0);
@@ -259,15 +260,13 @@ int main(int argc, char** argv) {
             }
             const RenormBlock late = ooc.ensure('L', 1);
             {
-                const SymModeScope u1(SymMode::U1);
                 ooc.prefetch('L', 1);
                 const RenormBlock during = ooc.ensure('L', 1);
                 const double w = std::fmax(des_dev(early), std::fmax(des_dev(late), des_dev(during)));
-                std::printf("  pager round trip while the caller is in U(1) mode: des deviation %.2e\n", w);
+                std::printf("  pager round trip on the workers: des deviation %.2e\n", w);
                 CHECK(w == 0.0);
             }
         }
     }
-    CHECK(sym_mode() == SymMode::U1);
     return dmrg_test::summary();
 }

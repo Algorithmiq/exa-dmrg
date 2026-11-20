@@ -71,6 +71,7 @@ SpinEntropy::SpinEntropy(int K, bool uhf) : K_(K), uhf_(uhf) {
 }
 
 void SpinEntropy::enumerate(const BondContext& bond) {
+    const SymmetryRules& labels = bond.labels;
     comm_ = bond.run.comm; // what finish() needs of the run
     print_level_ = bond.run.prof.print_level();
     const DotBlockVec& psi = bond.psi;
@@ -98,15 +99,15 @@ void SpinEntropy::enumerate(const BondContext& bond) {
                 a += x * x;
         return a;
     };
-    for (int k = 0; k < n_dot_states(); ++k) {
+    for (int k = 0; k < labels.n_dot_states; ++k) {
         double pc2 = 0.0;
-        for (int c1 = 0; c1 < n_dot_states(); ++c1)
-            pc2 += blk_n2(psi.blk[dot_pair(c1, k)]);
+        for (int c1 = 0; c1 < labels.n_dot_states; ++c1)
+            pc2 += blk_n2(psi.blk[labels.dot_pair(c1, k)]);
         p_[static_cast<std::size_t>(b) + 1][k] = pc2 / n2;
         if (b == 0) {
             double pc1 = 0.0;
-            for (int c2 = 0; c2 < n_dot_states(); ++c2)
-                pc1 += blk_n2(psi.blk[dot_pair(k, c2)]);
+            for (int c2 = 0; c2 < labels.n_dot_states; ++c2)
+                pc1 += blk_n2(psi.blk[labels.dot_pair(k, c2)]);
             p_[0][k] = pc1 / n2;
         }
     }
@@ -115,7 +116,7 @@ void SpinEntropy::enumerate(const BondContext& bond) {
     // Σ_{i∈L} S_z^i and Σ_{i∈L} S₊^i from the stored B_ii blocks (this rank's owned share).
     BlockSparseOp SzL, SpL;
     auto addB = [&](BlockSparseOp& acc, std::array<int, 4> k, double w) {
-        const Fetched2 f = fetch_B(Lb, k);
+        const Fetched2 f = fetch_B(labels, Lb, k);
         if (!f.op || f.op->nblocks() == 0)
             return;
         // A stubbed B_ii is read off the grow stash.
@@ -155,7 +156,7 @@ void SpinEntropy::enumerate(const BondContext& bond) {
 
     // Ψ block lookup per output dot pair, keyed by the (row, col) start offsets.
     std::array<std::map<std::pair<int, int>, const DenseMatrix*>, 16> in;
-    for (int cc = 0; cc < n_dot_pairs(); ++cc)
+    for (int cc = 0; cc < labels.n_dot_pairs(); ++cc)
         for (const BlockVec::Blk& bk : psi.blk[cc].blocks)
             in[cc][{bk.r0, bk.c0}] = &bk.m;
 
@@ -168,18 +169,18 @@ void SpinEntropy::enumerate(const BondContext& bond) {
         return f;
     };
     auto term = [&](const BlockSparseOp* OL, const DenseMatrix& D1, const DenseMatrix& D2, double w) {
-        for (int c1p = 0; c1p < n_dot_states(); ++c1p)
-            for (int c1 = 0; c1 < n_dot_states(); ++c1) {
+        for (int c1p = 0; c1p < labels.n_dot_states; ++c1p)
+            for (int c1 = 0; c1 < labels.n_dot_states; ++c1) {
                 const double w1 = D1(c1p, c1);
                 if (w1 == 0.0)
                     continue;
-                for (int c2p = 0; c2p < n_dot_states(); ++c2p)
-                    for (int c2 = 0; c2 < n_dot_states(); ++c2) {
+                for (int c2p = 0; c2p < labels.n_dot_states; ++c2p)
+                    for (int c2 = 0; c2 < labels.n_dot_states; ++c2) {
                         const double w12 = w * w1 * D2(c2p, c2);
                         if (w12 == 0.0)
                             continue;
-                        const auto& out = in[dot_pair(c1p, c2p)];
-                        for (const BlockVec::Blk& bk : psi.blk[dot_pair(c1, c2)].blocks) {
+                        const auto& out = in[labels.dot_pair(c1p, c2p)];
+                        for (const BlockVec::Blk& bk : psi.blk[labels.dot_pair(c1, c2)].blocks) {
                             if (!OL) {
                                 const auto it = out.find({bk.r0, bk.c0});
                                 if (it != out.end())
@@ -235,8 +236,7 @@ void SpinEntropy::finish() {
     for (int i = 0; i < K_; ++i) {
         // Spatial: the four dot-state probabilities (basis order |0>, |α>, |β>, |αβ>).
         double S1 = 0.0;
-        for (int k = 0; k < n_dot_states(); ++k) {
-            const double p = p_[static_cast<std::size_t>(i)][k];
+        for (const double p : p_[static_cast<std::size_t>(i)]) {
             if (p > 1e-15)
                 S1 -= p * std::log(p);
         }

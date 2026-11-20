@@ -78,9 +78,6 @@ void arrival_reset(const RunContext& ctx);
 void arrival_mark(const RunContext& ctx, int step); // closes `step`: the time since the previous mark
 void arrival_settle(const RunContext& ctx);         // collective: every rank calls it at the vote
 void arrival_report_and_reset(const RunContext& ctx);
-// The same on the run in progress, for the callers without a context (no-ops outside a run).
-void arrival_reset();
-void arrival_settle();
 
 // Capture of every cumulative profiling accumulator at a point in time; the summary prints the
 // delta between two snapshots, so each block shows only that sweep's (or the warm-up's) cost.

@@ -7,11 +7,14 @@
 #include "compop/memory/forecast.hpp"
 #include "compop/memory/planner.hpp"
 #include "compop/memory/shape.hpp"
+#include "compop/util/run_context.hpp"
 
 // Device sizes of a bond's matvec: the sets of a compiled plan as its executor allocates them, and
 // the formed complementary operators from block shapes for a bond whose matvec is not built yet.
 
 namespace compop {
+
+struct SymmetryRules;
 
 class GpuBondCtx;
 
@@ -43,7 +46,8 @@ void forecast_matvec(const MatvecDevice& d, MemForecast& f);
 // sector) where both summed orbitals sit on the dot. `sys_side`: X is the system block, whose dot
 // order merges the two same-spin P factors into one. Every allowed sector pair counts. In SU2 mode
 // the keys are the rules' key channels and the factors the reduced operators of the SU(2) recipe.
-std::size_t estimate_formed_pq_doubles(const BlockShape& X,
+std::size_t estimate_formed_pq_doubles(const RunContext& run,
+                                       const BlockShape& X,
                                        const std::vector<int>& externals,
                                        bool sys_side,
                                        int rank,
@@ -53,7 +57,8 @@ std::size_t estimate_formed_pq_doubles(const BlockShape& X,
 // spin) this rank owns, one factor per distinct dot operator of its recipe, each the sector pairs
 // its shift (SU2: its rank) allows. With the S split (split) the parts are placed by cost, so a
 // rank's share is bounded by the even share of all keys plus one key.
-std::size_t estimate_comp_s_doubles(const BlockShape& X,
+std::size_t estimate_comp_s_doubles(const RunContext& run,
+                                    const BlockShape& X,
                                     const std::vector<int>& externals,
                                     bool sys_side,
                                     int rank,
@@ -82,13 +87,13 @@ struct MatvecOpIn {
 struct MatvecOpShape {
     std::size_t formed = 0, upload = 0; // doubles
 };
-MatvecOpShape estimate_matvec_op(const MatvecOpIn& in);
+MatvecOpShape estimate_matvec_op(const RunContext& run, const MatvecOpIn& in);
 
 // Whether the bond forms the complementary S on the device before the matvec, from its residual
 // sources, and uploads the completed factors: above one rank, and in SU2 mode on any number.
-bool comp_s_before_matvec(int np);
+bool comp_s_before_matvec(const SymmetryRules& rules, int np);
 // The complementary S factors of both halves this rank holds (doubles): what that forming
 // downloads.
-std::size_t estimate_comp_s_download(const MatvecOpIn& in);
+std::size_t estimate_comp_s_download(const RunContext& run, const MatvecOpIn& in);
 
 } // namespace compop

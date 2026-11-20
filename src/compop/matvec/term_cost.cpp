@@ -85,11 +85,12 @@ void U1TermCost::walk(const HTerm& t, Visit&& visit) const {
         lin.build(*t.L, t.hc, nL_);
     const auto L = [this](int x) { return Ls_[static_cast<std::size_t>(x)].len; };
     const auto R = [this](int x) { return Rs_[static_cast<std::size_t>(x)].len; };
+    const SymmetryRules& u1 = symmetry_rules(SymMode::U1);
     std::vector<std::array<int, 5>> w; // stage-1 writers: (l sector, r' sector, order, R block, rj)
     for (const auto& a : io1)
         for (const auto& b : io2) {
-            const auto& coh = cohort_[static_cast<std::size_t>(dot_pair(a[0], b[0]))];
-            const std::size_t outp = static_cast<std::size_t>(dot_pair(a[1], b[1]));
+            const auto& coh = cohort_[static_cast<std::size_t>(u1.dot_pair(a[0], b[0]))];
+            const std::size_t outp = static_cast<std::size_t>(u1.dot_pair(a[1], b[1]));
             if (!t.R) { // stage 2 reads Ψ: no stage 1, no chain
                 for (const auto& lr : coh)
                     for (int j = lin.start[static_cast<std::size_t>(lr[0])];

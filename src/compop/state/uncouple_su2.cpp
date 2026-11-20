@@ -105,16 +105,17 @@ void axpy(DenseMatrix& y, const DenseMatrix& x, double a) {
         y.data()[e] += a * x.data()[e];
 }
 
-// Every block the symmetry allows over `secs`, in to_blocksparse's order; a block without an
+// Every block the U(1) symmetry allows over `secs`, in to_blocksparse's order; a block without an
 // entry in `m` is zero.
 BlockSparseOp assemble(BlockMap m, const std::vector<SecRange>& secs, const OpSymSet& allowed) {
+    const SymmetryRules& u1 = symmetry_rules(SymMode::U1);
     BlockSparseOp bs;
     const int ns = static_cast<int>(secs.size());
     for (int bi = 0; bi < ns; ++bi)
         for (int kj = 0; kj < ns; ++kj) {
             const SecRange& br = secs[static_cast<std::size_t>(bi)];
             const SecRange& kt = secs[static_cast<std::size_t>(kj)];
-            if (!sym_allows(allowed, br.q, kt.q))
+            if (!u1.allows(allowed, br.q, kt.q))
                 continue;
             const auto it = m.find({bi, kj});
             bs.bra.push_back(bi);
@@ -127,6 +128,9 @@ BlockSparseOp assemble(BlockMap m, const std::vector<SecRange>& secs, const OpSy
 } // namespace
 
 RenormBlock uncouple_block(const RenormBlock& X) {
+    // X's stores are read under the SU(2) rules, the uncoupled block's are written under the U(1) ones
+    const SymmetryRules& su2 = symmetry_rules(SymMode::SU2);
+    const SymmetryRules& u1 = symmetry_rules(SymMode::U1);
     const std::vector<SecRange>& S = X.secs;
     const UncoupledLayout L = uncoupled_layout(S);
     const int norb = static_cast<int>(X.e.orbs.size());
@@ -139,10 +143,10 @@ RenormBlock uncouple_block(const RenormBlock& X) {
     auto pair_components = [&](const OpStore<std::array<int, 4>>& store, int i, int j, int two_k, bool anti) {
         // the 2k+1 components of A^k_ij / B^k_ij, through the store's partner rule
         std::map<int, BlockMap> comps;
-        const Fetched2 f = fetch2(store, {i, j, two_k, 0}, anti);
+        const Fetched2 f = fetch2(su2, store, {i, j, two_k, 0}, anti);
         if (!f.op)
             return comps;
-        BlockSparseOp op = f.tr ? bs_adjoint(*f.op, two_k, S) : *f.op;
+        BlockSparseOp op = f.tr ? bs_adjoint(su2, *f.op, two_k, S) : *f.op;
         for (int two_q = -two_k; two_q <= two_k; two_q += 2) {
             BlockMap c = component(op, two_k, two_q, S, L);
             if (f.sign != 1.0)
@@ -154,9 +158,8 @@ RenormBlock uncouple_block(const RenormBlock& X) {
         return comps;
     };
 
-    // Every reduced tensor's components first, while the mode is still SU(2) (fetch2's partner
-    // rule and bs_adjoint read the mode); then the U(1) block in U(1) mode (its stores read
-    // spins off the keys).
+    // Every reduced tensor's components first (fetch2's partner rule and bs_adjoint under the SU(2)
+    // rules); then the U(1) block (its stores read spins off the keys).
     std::map<std::array<int, 3>, std::map<int, BlockMap>> Acomp, Bcomp; // (i, j, 2k) → components
     for (int gi : X.e.orbs)
         for (int gj : X.e.orbs)
@@ -165,7 +168,6 @@ RenormBlock uncouple_block(const RenormBlock& X) {
                     Acomp[{gi, gj, two_k}] = pair_components(X.A, gi, gj, two_k, /*anti=*/true);
                 Bcomp[{gi, gj, two_k}] = pair_components(X.B, gi, gj, two_k, /*anti=*/false);
             }
-    const SymModeScope scope(SymMode::U1);
     RenormBlock Y;
     Y.id = issue_block_id(X.id.side, X.id.site);
     Y.e.orbs = X.e.orbs;
@@ -178,7 +180,7 @@ RenormBlock uncouple_block(const RenormBlock& X) {
         for (int s = 0; s < 2; ++s) {
             // a†_{iα} = T_{+1/2}, a†_{iβ} = T_{-1/2}; des = creᵀ (the U(1) invariant)
             Y.cre[static_cast<std::size_t>(i)][s] =
-                assemble(std::move(cre[static_cast<std::size_t>(i)][s]), Y.secs, sym_cre(s));
+                assemble(std::move(cre[static_cast<std::size_t>(i)][s]), Y.secs, sym_cre(u1, s));
             Y.des[static_cast<std::size_t>(i)][s] = bs_transpose(Y.cre[static_cast<std::size_t>(i)][s]);
         }
     // Σ_k w_k · component_k, block by block in the order of k
@@ -211,7 +213,7 @@ RenormBlock uncouple_block(const RenormBlock& X) {
                             if (w != 0.0)
                                 add(m, it->second, w);
                         }
-                        Y.A.set({gi, gj, s, t}, assemble(std::move(m), Y.secs, op_sym(OpKind::A, s, t)));
+                        Y.A.set({gi, gj, s, t}, assemble(std::move(m), Y.secs, op_sym(u1, OpKind::A, s, t)));
                     }
                     if (canonB) {
                         // a†_{iσ} a_{jτ} = (−1)^{½+τ} Σ_K <½σ; ½ −τ | K σ−τ> [a†_i ⊗ ~a_j]^K_{σ−τ}
@@ -225,7 +227,7 @@ RenormBlock uncouple_block(const RenormBlock& X) {
                             if (w != 0.0)
                                 add(m, it->second, ph * w);
                         }
-                        Y.B.set({gi, gj, s, t}, assemble(std::move(m), Y.secs, op_sym(OpKind::B, s, t)));
+                        Y.B.set({gi, gj, s, t}, assemble(std::move(m), Y.secs, op_sym(u1, OpKind::B, s, t)));
                     }
                 }
         }
@@ -260,7 +262,8 @@ DotBlockVec uncouple_psi(const DotBlockVec& psi,
             const CoupledEntry& e2 = cbR.e[static_cast<std::size_t>(eR.at(pb.c0))];
             const SZ& ql = Lsecs[static_cast<std::size_t>(e1.bsec)].q; // (N_L, 2S_L)
             const SZ& qr = Rsecs[static_cast<std::size_t>(e2.bsec)].q;
-            const int two_s1 = dot_qn(e1.dot).two_sz, two_s2 = dot_qn(e2.dot).two_sz;
+            const SymmetryRules& su2 = symmetry_rules(SymMode::SU2);
+            const int two_s1 = su2.dot_qn(e1.dot).two_sz, two_s2 = su2.dot_qn(e2.dot).two_sz;
             for (int two_ms = e1.q.two_sz; two_ms >= -e1.q.two_sz; two_ms -= 2) {
                 const int two_me = two_S - two_ms;
                 if (std::abs(two_me) > e2.q.two_sz)
@@ -292,8 +295,7 @@ DotBlockVec uncouple_psi(const DotBlockVec& psi,
                 }
             }
         }
-    const SymModeScope scope(SymMode::U1);
-    return DotBlockVec::from_dense(Psi, Lu.secs, Ru.secs, target);
+    return DotBlockVec::from_dense(symmetry_rules(SymMode::U1), Psi, Lu.secs, Ru.secs, target);
 }
 
 namespace {

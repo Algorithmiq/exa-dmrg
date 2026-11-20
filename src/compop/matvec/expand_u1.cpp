@@ -59,7 +59,7 @@ U1ChainExpander::U1ChainExpander(const SymmetryRules& rules,
       MR_(MR) {
     // The two-stage contraction (U summed over the contracted env sector, then O^L) is exact only
     // while the per-term weight is constant over that sum. The SU(2) scalar of a (l, r) → (l', r')
-    // chain depends on the contracted sector (term_factor), so that mode has its own expansion.
+    // chain depends on the contracted sector (SymmetryRules::term), so that mode has its own expansion.
     if (rules.spin_adapted())
         throw std::runtime_error("compop: the two-stage matvec plan "
                                  + std::string("is not available in SU(2) mode yet"));
@@ -105,8 +105,8 @@ void U1ChainExpander::units(const TermList& terms, const Distribution& dist) {
                 tm.w *= sdot[tm.c1p];
     }
     // Sorted by output dot-block (c1',c2') so the per-output reduction groups are contiguous.
-    std::stable_sort(units_.begin(), units_.end(), [](const Unit& a, const Unit& b) {
-        return dot_pair(a.c1p, a.c2p) < dot_pair(b.c1p, b.c2p);
+    std::stable_sort(units_.begin(), units_.end(), [this](const Unit& a, const Unit& b) {
+        return rules_.dot_pair(a.c1p, a.c2p) < rules_.dot_pair(b.c1p, b.c2p);
     });
     // The rank's units: the (identical-on-every-rank) list grouped by owner (2-index terms follow
     // the pair owner — the map that splits the P/Q forming and the grow, so a rank's units only
@@ -167,7 +167,7 @@ void U1ChainExpander::expand(long u, UnitChains& tp) const {
     const std::vector<SecRange>& Rs = Rs_;
     const int nL = static_cast<int>(Ls.size()), nR = static_cast<int>(Rs.size());
     const Unit& tm = unit(u);
-    const int cc = dot_pair(tm.c1, tm.c2), ccp = dot_pair(tm.c1p, tm.c2p);
+    const int cc = rules_.dot_pair(tm.c1, tm.c2), ccp = rules_.dot_pair(tm.c1p, tm.c2p);
     const bool negIn = tm.odd && !tm.hc;
     std::unordered_map<const double*, int> lop; // per-unit op dedup → local index
     // Registers the virtual size: for a compact shell the d_op slot must be the full
@@ -211,7 +211,7 @@ void U1ChainExpander::expand(long u, UnitChains& tp) const {
     // Stage 1: U(li, r'-sec) = sgn · Ψ(li,rj) · op(O^R).
     for (const Cb& cb : cohort_[static_cast<std::size_t>(cc)]) {
         const int li = cb.li, rj = cb.rj, a_off = cb.off, Ll = Ls[li].len, Rrj = Rs[rj].len;
-        const double sgn = (negIn && ((Ls[li].q.n + dot_qn(tm.c1).n) & 1)) ? -1.0 : 1.0;
+        const double sgn = (negIn && ((Ls[li].q.n + rules_.dot_qn(tm.c1).n) & 1)) ? -1.0 : 1.0;
         if (!tm.OR) {
             // Identity O^R: skip the stage-1 copy — stage 2 reads the packed Ψ block
             // directly (Ψ offsets are global, so no U space is consumed); the input
@@ -287,7 +287,7 @@ DotBlockVec U1ChainExpander::diagonal() const {
 
     // Canonical target structure (== apply_bs's output block set), zeroed.
     DotBlockVec dv;
-    for_each_canonical_block(target_, Ls_, Rs_, [&](int cc, int li, int rj) {
+    for_each_canonical_block(rules_, target_, Ls_, Rs_, [&](int cc, int li, int rj) {
         dv.blk[cc].blocks.push_back({Ls_[li].start, Rs_[rj].start, DenseMatrix(Ls_[li].len, Rs_[rj].len, 0.0)});
     });
     // Accumulate the diagonal units straight into the blocks. Parallel over blocks: group the
@@ -306,10 +306,10 @@ DotBlockVec U1ChainExpander::diagonal() const {
         if (t.c1 != t.c1p || t.c2 != t.c2p)
             continue; // only diagonal dot transitions
         const bool par = t.hc && t.odd && t.OL;
-        diag_units[dot_pair(t.c1, t.c2)].push_back(
+        diag_units[rules_.dot_pair(t.c1, t.c2)].push_back(
             {t.w, &Ld.get(t.OL, par ? 1 : 0, parity(par)), &Rd.get(t.OR, 0, one)});
     }
-    for (int cc = 0; cc < n_dot_pairs(); ++cc) {
+    for (int cc = 0; cc < rules_.n_dot_pairs(); ++cc) {
         const std::vector<DiagUnit>& tl = diag_units[cc];
         if (tl.empty())
             continue;

@@ -555,9 +555,9 @@ std::vector<CentreBlock> retained_centre(const DotBlockVec& psi, const Mps& m, b
     }
     else {
         // The SU(2) centre is indexed by the entries of the two dot-extended coupled bases.
-        const SymModeScope scope(SymMode::SU2);
-        const CoupledBasis cbL = couple(ls, dim_of(ls), /*sysSide=*/true);
-        const CoupledBasis cbR = couple(rs, dim_of(rs), /*sysSide=*/false);
+        const SymmetryRules& su2 = symmetry_rules(SymMode::SU2);
+        const CoupledBasis cbL = couple(su2, ls, dim_of(ls), /*sysSide=*/true);
+        const CoupledBasis cbR = couple(su2, rs, dim_of(rs), /*sysSide=*/false);
         std::map<int, const CoupledEntry*> eL, eR;
         for (const CoupledEntry& e : cbL.e)
             eL[e.start] = &e;

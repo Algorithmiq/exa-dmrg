@@ -15,6 +15,10 @@
 using namespace compop;
 
 namespace {
+const SymmetryRules& su2 = symmetry_rules(SymMode::SU2);
+} // namespace
+
+namespace {
 
 void cmp(const char* label, const ReducedOp& op, const su2ref::Value& want) {
     const su2ref::ReducedOp w = su2ref::reduced_op(want);
@@ -45,13 +49,11 @@ int main(int argc, char** argv) {
     const SiteSU2& s = site_su2();
 
     // The sectors are the dot multiplets the seam reports in SU(2) mode, in the same order.
-    set_sym_mode(SymMode::SU2);
-    CHECK(static_cast<int>(s.secs.size()) == n_dot_states());
-    for (int a = 0; a < n_dot_states() && a < static_cast<int>(s.secs.size()); ++a) {
-        CHECK(s.secs[static_cast<std::size_t>(a)].q == dot_qn(a));
+    CHECK(static_cast<int>(s.secs.size()) == su2.n_dot_states);
+    for (int a = 0; a < su2.n_dot_states && a < static_cast<int>(s.secs.size()); ++a) {
+        CHECK(s.secs[static_cast<std::size_t>(a)].q == su2.dot_qn(a));
         CHECK(s.secs[static_cast<std::size_t>(a)].len == 1);
     }
-    set_sym_mode(SymMode::U1);
 
     su2ref::Value t;
     t = su2ref::load("dot_reduced.json");

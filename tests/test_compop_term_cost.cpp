@@ -19,9 +19,15 @@
 #include "compop/matvec/expander.hpp"
 #include "compop/matvec/term_cost.hpp"
 #include "compop/store/renorm_block.hpp"
+#include "test_run.hpp"
 #include "test_util.hpp"
 
 using namespace compop;
+using dmrg_test::test_run;
+
+namespace {
+const SymmetryRules& u1 = symmetry_rules(SymMode::U1);
+} // namespace
 
 namespace {
 
@@ -51,13 +57,13 @@ RenormBlock cap_block(RenormBlock blk, int Mmax, bool sorted) {
     DenseMatrix C(blk.dim(), static_cast<int>(keep.size()), 0.0);
     for (int c = 0; c < static_cast<int>(keep.size()); ++c)
         C(keep[c], c) = 1.0;
-    return truncate_block(blk, C);
+    return truncate_block(u1, blk, C);
 }
 
 // The plan's GEMM flops per cost key of a term list.
 std::map<int, double> expanded(const CompH& h, const TermList& terms) {
-    U1ChainExpander ex(symmetry_rules(), h.target, h.sysSecs, h.envSecs, h.ML, h.MR);
-    ex.units(terms, dist_1d());
+    U1ChainExpander ex(u1, h.target, h.sysSecs, h.envSecs, h.ML, h.MR);
+    ex.units(terms, test_run().dist);
     ex.prepare();
     std::map<int, double> f;
     for (long u = 0; u < ex.size(); ++u) {
@@ -101,14 +107,14 @@ int main(int argc, char** argv) {
     long keys = 0, bad = 0, parts = 0, bad_parts = 0, rows_checked = 0;
     for (const bool sorted : {false, true})
         for (const int b : {2, K / 2, K - 4}) {
-            RenormBlock L = init_renorm_block(0, ints, complement(K, 0, 0));
+            RenormBlock L = init_renorm_block(u1, 0, ints, complement(K, 0, 0));
             for (int p = 1; p <= b - 1; ++p)
-                L = cap_block(grow_renorm(L, p, ints, complement(K, 0, p), none), 24, sorted);
-            RenormBlock R = init_renorm_block(K - 1, ints, complement(K, K - 1, K - 1));
+                L = cap_block(grow_renorm(test_run(), L, p, ints, complement(K, 0, p), none), 24, sorted);
+            RenormBlock R = init_renorm_block(u1, K - 1, ints, complement(K, K - 1, K - 1));
             for (int q = K - 2; q >= b + 2; --q)
-                R = cap_block(grow_renorm_left(R, q, ints, complement(K, q, K - 1), none), 24, sorted);
+                R = cap_block(grow_renorm_left(test_run(), R, q, ints, complement(K, q, K - 1), none), 24, sorted);
             for (const bool sys_normal : {true, false}) {
-                const CompH h = build_comp(L, b, R, b + 1, ints, fd.nelec, fd.ms2, sys_normal, false);
+                const CompH h = build_comp(test_run(), L, b, R, b + 1, ints, fd.nelec, fd.ms2, sys_normal, false);
                 const U1TermCost tc(h.target, h.sysSecs, h.envSecs);
                 // every term, per cost key
                 std::map<int, double> model;

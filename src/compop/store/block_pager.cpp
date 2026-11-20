@@ -287,10 +287,12 @@ BlockC BlockPager::load_blockc(const std::string& tag, int idx) const {
 }
 
 void BlockPager::save_dotvec(const std::string& tag, int idx, const DotBlockVec& v) const {
-    save_file(path(tag, idx), "BlockPager::save_dotvec", [&](std::ostream& os) { write_dotblockvec(os, v); });
+    save_file(path(tag, idx), "BlockPager::save_dotvec", [&](std::ostream& os) { write_dotblockvec(os, v, sym_); });
 }
 DotBlockVec BlockPager::load_dotvec(const std::string& tag, int idx) const {
-    return load_file(path(tag, idx), "BlockPager::load_dotvec", [](std::istream& is) { return read_dotblockvec(is); });
+    return load_file(path(tag, idx), "BlockPager::load_dotvec", [this](std::istream& is) {
+        return read_dotblockvec(is, sym_);
+    });
 }
 
 // ---- A/B host-offload store (see block_pager.hpp) --------------------------------------------

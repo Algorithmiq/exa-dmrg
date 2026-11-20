@@ -5,17 +5,21 @@
 // warm-up's block Hamiltonian (driver.cpp).
 #include "compop/algebra/dotblocks.hpp"
 #include "compop/core/coupled.hpp" // couple/coupled_labels — the dot-extended basis of a block
+#include "compop/dist/distribution.hpp"
 
 #include <array>
 #include <memory>
 #include <stdexcept>
+#include <string>
 #include <utility>
 #include <vector>
 
 #include "compop/algebra/dotblocks_internal.hpp"
-#include "compop/comm/mpi.hpp" // compop_pair_owner — the multi-rank H partial weights
+#include "compop/comm/mpi.hpp"
 #include "compop/core/site.hpp"
+#include "compop/util/config.hpp"
 #include "compop/util/cprof.hpp"
+#include "compop/util/run_context.hpp"
 
 namespace compop {
 
@@ -64,6 +68,15 @@ void addf_ref_oddL(DotOp& O,
     nf.oddL = true;
     O.facs.push_back(std::move(nf));
 }
+
+namespace {
+// The dot-transfer blocks (block mode) are a U(1) form: an SU(2) block is built as factors only.
+void require_u1_blocks(const SymmetryRules& rules, bool with_factors) {
+    if (!with_factors && rules.spin_adapted())
+        throw std::runtime_error("compop: the dot-transfer block build "
+                                 + std::string("is not available in SU(2) mode yet"));
+}
+} // namespace
 
 int loc(const RenormBlock& X, int g) {
     for (int a = 0; a < X.e.nloc(); ++a)
@@ -114,10 +127,10 @@ BSBlock bs_block(const RenormBlock& X) {
 
 DenseMatrix materialize(const DotOp& O) { // sys: dot least significant (index x*4+a)
     const int M = O.M;
-    const DotLayout lay{n_dot_states(), M, /*sysSide=*/true};
+    const DotLayout lay{DotOp::kDots, M, /*sysSide=*/true};
     DenseMatrix F(lay.dim(), lay.dim(), 0.0);
-    for (int a = 0; a < n_dot_states(); ++a)
-        for (int b = 0; b < n_dot_states(); ++b) {
+    for (int a = 0; a < DotOp::kDots; ++a)
+        for (int b = 0; b < DotOp::kDots; ++b) {
             if (!O.has(a, b))
                 continue;
             const DenseMatrix blk = O.dense(a, b);
@@ -131,8 +144,8 @@ DenseMatrix materialize(const DotOp& O) { // sys: dot least significant (index x
 DenseMatrix materialize_env(const DotOp& O) { // env: dot most significant (index c*M+r)
     const int M = O.M;
     DenseMatrix F(4 * M, 4 * M, 0.0);
-    for (int c = 0; c < n_dot_states(); ++c)
-        for (int d = 0; d < n_dot_states(); ++d) {
+    for (int c = 0; c < DotOp::kDots; ++c)
+        for (int d = 0; d < DotOp::kDots; ++d) {
             if (!O.has(c, d))
                 continue;
             const DenseMatrix blk = O.dense(c, d);
@@ -147,23 +160,25 @@ void expand_dot_blocks(DotOp& O) {
     for (const Fac& f : O.facs) {
         if (f.oddL)
             throw std::runtime_error("expand_dot_blocks: a factor with an open block parity");
-        for (int a = 0; a < n_dot_states(); ++a)
-            for (int b = 0; b < n_dot_states(); ++b) {
+        for (int a = 0; a < DotOp::kDots; ++a)
+            for (int b = 0; b < DotOp::kDots; ++b) {
                 const double d = f.dot(a, b);
                 if (d != 0.0)
-                    bs_axpy(O.blk[dot_pair(a, b)], f.ref(), f.coeff * d);
+                    bs_axpy(O.blk[DotOp::slot(a, b)], f.ref(), f.coeff * d);
             }
     }
     O.facs.clear();
 }
 
-EnvDotOps build_env_dotblocks(const RenormBlock& X,
+EnvDotOps build_env_dotblocks(const RunContext& run,
+                              const RenormBlock& X,
                               int p,
                               const Integrals& ints,
                               bool with_factors,
                               bool with_pairs,
                               bool only_h,
                               bool keep_h_fold) {
+    require_u1_blocks(run.sym, with_factors);
     const BSBlock bx = bs_block(X);
     const bool borrow = with_factors; // factor (matvec) build → borrow-facs
     auto addf = [&](DotOp& O, auto&& B, const DenseMatrix& D, double c) {
@@ -190,24 +205,25 @@ EnvDotOps build_env_dotblocks(const RenormBlock& X,
     // the fac/block structure stays identical on every rank and the rank merges
     // (allreduce_grow_sh, the warm-up's dense-H Allreduce) can complete the values. Exactly 1.0
     // at one rank — the serial path is bit-identical (×1.0).
-    const double shw0 = (compop_mpi().size == 1 || compop_mpi().rank == 0) ? 1.0 : 0.0;
-    auto shwp = [](int m1, int m2) {
-        return (compop_mpi().size == 1 || compop_pair_owner(m1, m2) == compop_mpi().rank) ? 1.0 : 0.0;
+    const Distribution& dist = run.dist;
+    const double shw0 = (dist.size() == 1 || dist.rank() == 0) ? 1.0 : 0.0;
+    auto shwp = [&dist](int m1, int m2) {
+        return (dist.size() == 1 || dist.pair_owner(m1, m2) == dist.rank()) ? 1.0 : 0.0;
     };
     // Source-owner weight for contributions whose operand is a distributed single-orbital/S store
     // entry (orbital, spin): the entry's owner carries the value, every other rank keeps the
     // zero-weight structure. Aligning contribution to store ownership is what lets the foreign
     // values disappear from host RAM; rank-0-keyed shw0 stays only for truly replicated sources
     // (IX/PX/H). Exactly 1.0 at one rank — the serial path is bit-identical.
-    auto shws = [](int orb, int sp) {
-        return (compop_mpi().size == 1 || compop_s_term_owner(orb, sp) == compop_mpi().rank) ? 1.0 : 0.0;
+    auto shws = [&dist](int orb, int sp) {
+        return (dist.size() == 1 || dist.s_key_owner(orb, sp) == dist.rank()) ? 1.0 : 0.0;
     };
 
     EnvDotOps Y;
     Y.M = M;
     Y.orbs = Sorb;
     Y.orbs.insert(Y.orbs.begin(), p);
-    Y.qn = coupled_labels(couple(X.qn, /*sysSide=*/false));
+    Y.qn = coupled_labels(couple(run.sym, X.qn, /*sysSide=*/false));
     // Heap-owned once (address-stable across the Y/CompH moves — a direct member would relocate
     // on return-by-value/move and dangle every borrow); borrow-fac targets.
     if (borrow) {
@@ -330,13 +346,13 @@ EnvDotOps build_env_dotblocks(const RenormBlock& X,
                             // is covered by the swapped-pair iteration; a fetched B-transpose is
                             // materialized transiently (grow/materialize path, one block at a time).
                             const double w2 = shwp(gi * 2 + s, gj * 2 + t);
-                            const Fetched2 fa = fetch_A(X, {gi, gj, s, t});
+                            const Fetched2 fa = fetch_A(run.sym, X, {gi, gj, s, t});
                             if (fa.op) {
                                 const DenseMatrix Pd = comp_P(dp, ints, gi, gj, s, t);
                                 addf(Y.H, *fa.op, Pd, fa.sign * w2);
                                 addf(Y.H, bs_transpose(*fa.op), transpose(Pd), fa.sign * w2);
                             }
-                            const Fetched2 fb = fetch_B(X, {gi, gj, s, t});
+                            const Fetched2 fb = fetch_B(run.sym, X, {gi, gj, s, t});
                             if (fb.op) {
                                 const DenseMatrix Qd = comp_Q(dp, ints, gi, gj, s, t);
                                 if (fb.tr)
@@ -350,12 +366,14 @@ EnvDotOps build_env_dotblocks(const RenormBlock& X,
     return Y;
 }
 
-SysDotOps build_sys_dotblocks(const RenormBlock& X,
+SysDotOps build_sys_dotblocks(const RunContext& run,
+                              const RenormBlock& X,
                               int p,
                               const Integrals& ints,
                               bool with_factors,
                               bool with_pairs,
                               bool keep_h_fold) {
+    require_u1_blocks(run.sym, with_factors);
     const BSBlock bx = bs_block(X);
     const bool borrow = with_factors; // factor (matvec) build → borrow-facs
     auto addf = [&](DotOp& O, auto&& B, const DenseMatrix& D, double c) {
@@ -380,24 +398,25 @@ SysDotOps build_sys_dotblocks(const RenormBlock& X,
     // the fac/block structure stays identical on every rank and the rank merges
     // (allreduce_grow_sh, the warm-up's dense-H Allreduce) can complete the values. Exactly 1.0
     // at one rank — the serial path is bit-identical (×1.0).
-    const double shw0 = (compop_mpi().size == 1 || compop_mpi().rank == 0) ? 1.0 : 0.0;
-    auto shwp = [](int m1, int m2) {
-        return (compop_mpi().size == 1 || compop_pair_owner(m1, m2) == compop_mpi().rank) ? 1.0 : 0.0;
+    const Distribution& dist = run.dist;
+    const double shw0 = (dist.size() == 1 || dist.rank() == 0) ? 1.0 : 0.0;
+    auto shwp = [&dist](int m1, int m2) {
+        return (dist.size() == 1 || dist.pair_owner(m1, m2) == dist.rank()) ? 1.0 : 0.0;
     };
     // Source-owner weight for contributions whose operand is a distributed single-orbital/S store
     // entry (orbital, spin): the entry's owner carries the value, every other rank keeps the
     // zero-weight structure. Aligning contribution to store ownership is what lets the foreign
     // values disappear from host RAM; rank-0-keyed shw0 stays only for truly replicated sources
     // (IX/PX/H). Exactly 1.0 at one rank — the serial path is bit-identical.
-    auto shws = [](int orb, int sp) {
-        return (compop_mpi().size == 1 || compop_s_term_owner(orb, sp) == compop_mpi().rank) ? 1.0 : 0.0;
+    auto shws = [&dist](int orb, int sp) {
+        return (dist.size() == 1 || dist.s_key_owner(orb, sp) == dist.rank()) ? 1.0 : 0.0;
     };
 
     SysDotOps Y;
     Y.M = M;
     Y.orbs = Sorb;
     Y.orbs.push_back(p);
-    Y.qn = coupled_labels(couple(X.qn, /*sysSide=*/true));
+    Y.qn = coupled_labels(couple(run.sym, X.qn, /*sysSide=*/true));
     // Heap-owned once (address-stable across Y/CompH moves; see build_env_dotblocks).
     if (borrow) {
         Y.IX = std::make_shared<BlockSparseOp>(bx.IX);
@@ -457,7 +476,7 @@ SysDotOps build_sys_dotblocks(const RenormBlock& X,
                             // ket scale (oddL) with the oP column scale folded into the dot; the
                             // grow/materialize paths keep the explicit product (their consumers
                             // read block values directly and their sources are always full).
-                            if (borrow && compop_cd_device_mode()) {
+                            if (borrow && cd_device_mode(run.cfg, run.comm.size)) {
                                 if (wantA)
                                     addf_ref_oddL(A, bx.cre(loc(X, gi), s), oc[t], 1.0, bx.secs, bx.M);
                                 if (wantB)
@@ -473,7 +492,7 @@ SysDotOps build_sys_dotblocks(const RenormBlock& X,
                         else if (ip && !jp) {
                             // PX·cre = −cre·PX and PX·des = −des·PX (odd ΔN): the commutation
                             // sign rides in coeff, the rest is the same borrow identity.
-                            if (borrow && compop_cd_device_mode()) {
+                            if (borrow && cd_device_mode(run.cfg, run.comm.size)) {
                                 if (wantA)
                                     addf_ref_oddL(A, bx.cre(loc(X, gj), t), oc[s], -1.0, bx.secs, bx.M);
                                 if (wantB)
@@ -546,13 +565,13 @@ SysDotOps build_sys_dotblocks(const RenormBlock& X,
                             // is covered by the swapped-pair iteration; a fetched B-transpose is
                             // materialized transiently (grow/materialize path, one block at a time).
                             const double w2 = shwp(gi * 2 + s, gj * 2 + t);
-                            const Fetched2 fa = fetch_A(X, {gi, gj, s, t});
+                            const Fetched2 fa = fetch_A(run.sym, X, {gi, gj, s, t});
                             if (fa.op) {
                                 const DenseMatrix Pd = comp_P(dp, ints, gi, gj, s, t);
                                 addf(Y.H, *fa.op, Pd, fa.sign * w2);
                                 addf(Y.H, bs_transpose(*fa.op), transpose(Pd), fa.sign * w2);
                             }
-                            const Fetched2 fb = fetch_B(X, {gi, gj, s, t});
+                            const Fetched2 fb = fetch_B(run.sym, X, {gi, gj, s, t});
                             if (fb.op) {
                                 const DenseMatrix Qd = comp_Q(dp, ints, gi, gj, s, t);
                                 if (fb.tr)

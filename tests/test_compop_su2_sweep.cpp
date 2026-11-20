@@ -21,6 +21,11 @@
 using namespace compop;
 
 namespace {
+const SymmetryRules& u1 = symmetry_rules(SymMode::U1);
+const SymmetryRules& su2 = symmetry_rules(SymMode::SU2);
+} // namespace
+
+namespace {
 
 // An SU(2) run through run_dmrg, with the test modes `t`.
 RunResult su2_run(const FCIDUMP& fd, int n_elec, int two_s, int M, int n_sweeps, SweepTestOptions* t = nullptr) {
@@ -246,6 +251,5 @@ int main(int argc, char** argv) {
         }
         CHECK(prev - u1 < 1e-3);
     }
-    CHECK(sym_mode() == SymMode::U1);
     return dmrg_test::summary();
 }

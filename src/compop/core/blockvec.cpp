@@ -76,13 +76,6 @@ double norm(const BlockVec& v) {
 
 // ----------------------------- DotBlockVec -----------------------------
 
-DotBlockVec DotBlockVec::from_dense(const DenseMatrix& Psi,
-                                    const std::vector<SecRange>& Lsecs,
-                                    const std::vector<SecRange>& Rsecs,
-                                    SZ target) {
-    return from_dense(symmetry_rules(), Psi, Lsecs, Rsecs, target);
-}
-
 DotBlockVec DotBlockVec::from_dense(const SymmetryRules& rules,
                                     const DenseMatrix& Psi,
                                     const std::vector<SecRange>& Lsecs,
@@ -102,10 +95,6 @@ DotBlockVec DotBlockVec::from_dense(const SymmetryRules& rules,
                 BlockVec::from_dense(D, Lsecs, Rsecs, target - rules.dot_qn(c1) - rules.dot_qn(c2));
         }
     return v;
-}
-
-DenseMatrix DotBlockVec::to_dense(int sysDim, int envDim) const {
-    return to_dense(symmetry_rules(), sysDim, envDim);
 }
 
 DenseMatrix DotBlockVec::to_dense(const SymmetryRules& rules, int sysDim, int envDim) const {
@@ -185,10 +174,6 @@ DotBlockVec match_structure(const DotBlockVec& v, const DotBlockVec& ref) {
     return out;
 }
 
-DenseMatrix density_sys(const DotBlockVec& psi, int ML, int MR) {
-    return density_sys(symmetry_rules(), psi, ML, MR);
-}
-
 DenseMatrix density_sys(const SymmetryRules& rules, const DotBlockVec& psi, int ML, int MR) {
     (void)MR;
     const int nd = rules.n_dot_states;
@@ -211,10 +196,6 @@ DenseMatrix density_sys(const SymmetryRules& rules, const DotBlockVec& psi, int 
                     }
             }
     return rho;
-}
-
-DenseMatrix density_env(const DotBlockVec& psi, int ML, int MR) {
-    return density_env(symmetry_rules(), psi, ML, MR);
 }
 
 DenseMatrix density_env(const SymmetryRules& rules, const DotBlockVec& psi, int ML, int MR) {

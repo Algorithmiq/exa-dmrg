@@ -21,9 +21,15 @@
 #include "compop/solver/vector_space.hpp"
 #include "compop/store/renorm_block.hpp"
 #include "compop/util/config.hpp"
+#include "test_run.hpp"
 #include "test_util.hpp"
 
 using namespace compop;
+using dmrg_test::test_run;
+
+namespace {
+const SymmetryRules& u1 = symmetry_rules(SymMode::U1);
+} // namespace
 
 namespace {
 
@@ -45,7 +51,7 @@ RenormBlock cap_block(RenormBlock blk, int Mmax) {
     DenseMatrix C(blk.dim(), static_cast<int>(keep.size()), 0.0);
     for (int c = 0; c < static_cast<int>(keep.size()); ++c)
         C(keep[c], c) = 1.0;
-    return truncate_block(blk, C);
+    return truncate_block(u1, blk, C);
 }
 
 template <class F>
@@ -74,14 +80,14 @@ int main(int argc, char** argv) {
     const int K = fd.norb, b = K / 2;
     const Integrals ints{&fd};
     const DenseMatrix none;
-    RenormBlock L = init_renorm_block(0, ints, complement(K, 0, 0));
+    RenormBlock L = init_renorm_block(u1, 0, ints, complement(K, 0, 0));
     for (int p = 1; p <= b - 1; ++p)
-        L = cap_block(grow_renorm(L, p, ints, complement(K, 0, p), none), 24);
-    RenormBlock R = init_renorm_block(K - 1, ints, complement(K, K - 1, K - 1));
+        L = cap_block(grow_renorm(test_run(), L, p, ints, complement(K, 0, p), none), 24);
+    RenormBlock R = init_renorm_block(u1, K - 1, ints, complement(K, K - 1, K - 1));
     for (int q = K - 2; q >= b + 2; --q)
-        R = cap_block(grow_renorm_left(R, q, ints, complement(K, q, K - 1), none), 24);
+        R = cap_block(grow_renorm_left(test_run(), R, q, ints, complement(K, q, K - 1), none), 24);
     CompMatvec fb;
-    fb.build(build_comp(L, b, R, b + 1, ints, fd.nelec, fd.ms2, true, false));
+    fb.build(test_run(), build_comp(test_run(), L, b, R, b + 1, ints, fd.nelec, fd.ms2, true, false));
     const MatvecPlan plan = fb.make_device_plan();
     const DotBlockVec diag = fb.diagonal();
     const std::vector<double> pdiag = plan.psi.pack(diag);
@@ -96,8 +102,8 @@ int main(int argc, char** argv) {
             DavidsonOptions o;
             o.max_it = 20;
             o.rtol = 1e-8;
-            const std::unique_ptr<VectorSpace> space = make_device_space(plan.total_psi, dist_1d());
-            davidson(exec, *space, dist_1d(), o, pdiag.data(), psi.data());
+            const std::unique_ptr<VectorSpace> space = make_device_space(plan.total_psi, test_run().dist);
+            davidson(exec, *space, test_run().dist, o, pdiag.data(), psi.data());
         });
         std::printf("  Davidson on a non-finite guess: \"%s\"\n", m.c_str());
         CHECK(m.find("non-finite projected Hamiltonian") != std::string::npos);

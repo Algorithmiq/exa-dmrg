@@ -30,8 +30,8 @@ namespace compop {
 // coefficient is the factor coefficients' product and a sign). Applied to a Ψ block (e1, e2) it
 // produces the block (e1', e2') with the weight
 //   coeff · D_1(c1', c1) · D_2(c2', c2) · f1_sys · f1_env · f2 · JW sign,
-// f1_sys/f1_env the block ⊗ dot recouplings of the two factors (block_dot_factor) and f2 the
-// sys·env scalar product (term_factor), all of them functions of the entry labels, so the chain
+// f1_sys/f1_env the block ⊗ dot recouplings of the two factors (SymmetryRules::block_dot) and f2 the
+// sys·env scalar product (SymmetryRules::term), all of them functions of the entry labels, so the chain
 // is not split into a summed intermediate.
 //
 // The terms are HTerms (heff/term_list.hpp) with the 3 × 3 reduced dot matrices and the SU(2)
@@ -108,7 +108,8 @@ double chain_weight_su2(const SymmetryRules& rules,
 // over the replicated ones), so every rank's terms read only the sources it owns. The terms other
 // than the S couplings are the same on every rank (checked); with formed S' a rank holds the S
 // couplings of its own keys only.
-CompH build_comp_su2(const RenormBlock& L,
+CompH build_comp_su2(const Distribution& dist,
+                     const RenormBlock& L,
                      int c1,
                      const RenormBlock& R,
                      int c2,
@@ -116,7 +117,6 @@ CompH build_comp_su2(const RenormBlock& L,
                      SZ target,
                      bool sys_normal = true,
                      bool device_forming = false,
-                     const Distribution& dist = dist_1d(),
                      SU2Formed* formed = nullptr);
 
 // The canonical Ψ structure of the target sector (all allowed entry pairs, zero blocks).
@@ -124,7 +124,7 @@ DotBlockVec canonical_psi_su2(const CompH& h);
 
 // σ = H Ψ over the canonical structure, this rank's terms (a partial σ above one rank): the reference
 // of the compiled plan, which needs host values (no device-formed shells).
-DotBlockVec apply_su2(const CompH& h, const DotBlockVec& psi, const Distribution& dist = dist_1d());
+DotBlockVec apply_su2(const CompH& h, const DotBlockVec& psi, const Distribution& dist);
 
 // The diagonal of H over the canonical structure, every term of the bond (the Davidson
 // preconditioner of one rank): the diagonal of the run's SU2ChainExpander (matvec/expander.hpp).

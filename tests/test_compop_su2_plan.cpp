@@ -27,9 +27,15 @@
 #include "compop/renorm/grow_su2.hpp"
 #include "compop/solver/bond_solve.hpp"
 #include "compop/store/residency.hpp"
+#include "test_run.hpp"
 #include "test_util.hpp"
 
 using namespace compop;
+using dmrg_test::test_run;
+
+namespace {
+const SymmetryRules& su2 = symmetry_rules(SymMode::SU2);
+} // namespace
 
 namespace {
 
@@ -37,7 +43,7 @@ namespace {
 // resident operators op_ctx; it owns the Hamiltonian its plans point into.
 std::unique_ptr<CompMatvec> matvec_of(CompH&& h, long uv = 0, const GpuBondCtx* op_ctx = nullptr) {
     auto mv = std::make_unique<CompMatvec>();
-    mv->build(std::move(h));
+    mv->build(test_run(SymMode::SU2), std::move(h));
     mv->set_chunk_budget(uv);
     mv->set_op_ctx(op_ctx);
     return mv;
@@ -51,7 +57,7 @@ double device_solve(CompMatvec& mv, DotBlockVec& psi) {
     o.max_it = 200;
     o.rtol = 1e-9;
     o.attempt_device = true;
-    const BondSolveResult r = bond_solve(mv, diag, psi, dist_1d(), o);
+    const BondSolveResult r = bond_solve(mv, diag, psi, test_run(SymMode::SU2).dist, o);
     return r.device ? r.energy : std::numeric_limits<double>::quiet_NaN();
 }
 
@@ -107,7 +113,7 @@ void check_diagonal(const CompH& h, double& worst_diag, double& worst_share) {
     for (std::size_t i = 0; i < x.size(); ++i) {
         x[i] = 1.0;
         unflat(e, x);
-        worst_diag = std::fmax(worst_diag, std::fabs(flat(apply_su2(h, e))[i] - d[i]));
+        worst_diag = std::fmax(worst_diag, std::fabs(flat(apply_su2(h, e, test_run(SymMode::SU2).dist))[i] - d[i]));
         x[i] = 0.0;
     }
     TermList share = h.terms;
@@ -115,8 +121,8 @@ void check_diagonal(const CompH& h, double& worst_diag, double& worst_share) {
     for (std::size_t r = 0; r < 3; ++r) {
         for (std::size_t t = 0; t < share.size(); ++t)
             share[t].owner = t % 3 == r ? 0 : 1;
-        SU2ChainExpander ex(symmetry_rules(), h);
-        ex.units(share, dist_1d());
+        SU2ChainExpander ex(su2, h);
+        ex.units(share, test_run(SymMode::SU2).dist);
         axpy(sum, 1.0, ex.diagonal());
     }
     worst_share = std::fmax(worst_share, maxdiff(sum, diag));
@@ -139,13 +145,15 @@ void check_bond(const char* name,
     for (int n = 1; n <= 2 * (L.e.orbs.size() + R.e.orbs.size() + 2) - 1; ++n)
         for (int two_s = n % 2; two_s <= n; two_s += 2) {
             // a small U/V budget: several chunks
-            const auto mv = matvec_of(build_comp_su2(L, c1, R, c2, ints, SZ{n, two_s}, sys_normal), 4096);
+            const auto mv =
+                matvec_of(build_comp_su2(test_run(SymMode::SU2).dist, L, c1, R, c2, ints, SZ{n, two_s}, sys_normal),
+                          4096);
             const CompH& h = mv->h;
             DotBlockVec psi = canonical_psi_su2(h);
             if (psi.empty())
                 continue;
             randomize(psi, seed);
-            const DotBlockVec ref = apply_su2(h, psi);
+            const DotBlockVec ref = apply_su2(h, psi, test_run(SymMode::SU2).dist);
             const MatvecPlan plan = mv->make_host_plan();
             const DotBlockVec got = plan.psi.unpack(replay_plan_host(plan, plan.psi.pack(psi)));
             const double diff = maxdiff(ref, got);
@@ -189,22 +197,21 @@ int main(int argc, char** argv) {
         std::printf("usage: %s h4.fcidump li_cas53.fcidump\n", argv[0]);
         return 1;
     }
-    const SymModeScope scope(SymMode::SU2);
     {
         const FCIDUMP fd = read_fcidump(argv[1]);
         const Integrals ints{&fd};
-        const RenormBlock L = init_renorm_block(0, ints, {1, 2, 3});
-        const RenormBlock R = init_renorm_block(3, ints, {0, 1, 2});
+        const RenormBlock L = init_renorm_block(su2, 0, ints, {1, 2, 3});
+        const RenormBlock R = init_renorm_block(su2, 3, ints, {0, 1, 2});
         for (const bool nc : {true, false})
             check_bond("H4 {0}|1|2|{3}", L, 1, R, 2, ints, nc);
     }
     {
         const FCIDUMP fd = read_fcidump(argv[2]);
         const Integrals ints{&fd};
-        const RenormBlock X0 = init_renorm_block(0, ints, {1, 2, 3, 4});
-        const CoupledBasis cb0 = couple(X0.secs, X0.dim(), true);
+        const RenormBlock X0 = init_renorm_block(su2, 0, ints, {1, 2, 3, 4});
+        const CoupledBasis cb0 = couple(su2, X0.secs, X0.dim(), true);
         const RenormBlock L = grow_su2(X0, 1, ints, {2, 3, 4}, blockc_identity_su2(cb0, X0.secs), true, true);
-        const RenormBlock R = init_renorm_block(4, ints, {0, 1, 2, 3});
+        const RenormBlock R = init_renorm_block(su2, 4, ints, {0, 1, 2, 3});
         for (const bool nc : {true, false})
             check_bond("Li {0,1}|2|3|{4}", L, 2, R, 3, ints, nc);
         {
@@ -225,18 +232,25 @@ int main(int argc, char** argv) {
             int nsec = 0;
             for (int n = 1; n <= 9; ++n)
                 for (int two_s = n % 2; two_s <= n; two_s += 2) {
-                    const CompH ha = build_comp_su2(L, 2, R, 3, ints, SZ{n, two_s});
-                    const CompH hb = build_comp_su2(Lb, 2, R, 3, ints, SZ{n, two_s});
+                    const CompH ha = build_comp_su2(test_run(SymMode::SU2).dist, L, 2, R, 3, ints, SZ{n, two_s});
+                    const CompH hb = build_comp_su2(test_run(SymMode::SU2).dist, Lb, 2, R, 3, ints, SZ{n, two_s});
                     DotBlockVec psi = canonical_psi_su2(ha);
                     if (psi.empty())
                         continue;
                     randomize(psi, seed);
-                    const DotBlockVec ref = apply_su2(ha, psi);
-                    worst = std::fmax(worst, maxdiff(ref, apply_su2(hb, psi)));
+                    const DotBlockVec ref = apply_su2(ha, psi, test_run(SymMode::SU2).dist);
+                    worst = std::fmax(worst, maxdiff(ref, apply_su2(hb, psi, test_run(SymMode::SU2).dist)));
                     for (const RenormBlock* X : {&L, &Lb}) {
-                        const CompH hc = build_comp_su2(*X, 2, R, 3, ints, SZ{n, two_s}, /*sys_normal=*/false);
+                        const CompH hc = build_comp_su2(test_run(SymMode::SU2).dist,
+                                                        *X,
+                                                        2,
+                                                        R,
+                                                        3,
+                                                        ints,
+                                                        SZ{n, two_s},
+                                                        /*sys_normal=*/false);
                         CHECK(hc.terms.size() != ha.terms.size());
-                        worst_cn = std::fmax(worst_cn, maxdiff(ref, apply_su2(hc, psi)));
+                        worst_cn = std::fmax(worst_cn, maxdiff(ref, apply_su2(hc, psi, test_run(SymMode::SU2).dist)));
                     }
                     ++nsec;
                 }
@@ -270,10 +284,18 @@ int main(int argc, char** argv) {
                 for (int n = 1; n <= 9; ++n)
                     for (int two_s = n % 2; two_s <= n; two_s += 2)
                         for (const bool nc : {true, false}) {
-                            const CompH hm = build_comp_su2(L, 2, R, 3, ints, SZ{n, two_s}, nc);
-                            const auto mvf =
-                                matvec_of(build_comp_su2(Lb, 2, R, 3, ints, SZ{n, two_s}, nc, /*device_forming=*/true),
-                                          4096);
+                            const CompH hm =
+                                build_comp_su2(test_run(SymMode::SU2).dist, L, 2, R, 3, ints, SZ{n, two_s}, nc);
+                            const auto mvf = matvec_of(build_comp_su2(test_run(SymMode::SU2).dist,
+                                                                      Lb,
+                                                                      2,
+                                                                      R,
+                                                                      3,
+                                                                      ints,
+                                                                      SZ{n, two_s},
+                                                                      nc,
+                                                                      /*device_forming=*/true),
+                                                       4096);
                             const CompH& hf = mvf->h;
                             DotBlockVec psi = canonical_psi_su2(hm);
                             if (psi.empty())
@@ -281,7 +303,7 @@ int main(int argc, char** argv) {
                             CHECK(!hf.comp_forms.empty());
                             worst_diag = std::fmax(worst_diag, maxdiff(diagonal_su2(hm), diagonal_su2(hf)));
                             randomize(psi, seed);
-                            const DotBlockVec ref = apply_su2(hm, psi);
+                            const DotBlockVec ref = apply_su2(hm, psi, test_run(SymMode::SU2).dist);
                             const MatvecPlan plan = mvf->make_host_plan();
                             CHECK(!plan.form.empty());
                             GpuExecutor exec(plan, nullptr);
@@ -316,23 +338,37 @@ int main(int argc, char** argv) {
                     const RenormBlock& X = nc ? Rx : Lx;
                     const std::vector<int> ext = nc ? std::vector<int>{0, 1, 2} : std::vector<int>{3, 4};
                     GpuBondCtx pout, qout;
-                    const OpStore<std::array<int, 4>> P = form_comp_P_gpu(X, ints, ext, nullptr, &pout);
-                    const OpStore<std::array<int, 4>> Q = form_comp_Q_gpu(X, ints, ext, nullptr, &qout);
+                    const OpStore<std::array<int, 4>> P =
+                        form_comp_P_gpu(test_run(SymMode::SU2), X, ints, ext, nullptr, &pout);
+                    const OpStore<std::array<int, 4>> Q =
+                        form_comp_Q_gpu(test_run(SymMode::SU2), X, ints, ext, nullptr, &qout);
                     CHECK(!pout.empty() && !qout.empty());
                     qout.set_parent(&pout);
                     for (int n = 1; n <= 9; ++n)
                         for (int two_s = n % 2; two_s <= n; two_s += 2) {
-                            const CompH hm = build_comp_su2(L, 2, R, 3, ints, SZ{n, two_s}, nc);
+                            const CompH hm =
+                                build_comp_su2(test_run(SymMode::SU2).dist, L, 2, R, 3, ints, SZ{n, two_s}, nc);
                             DotBlockVec psi = canonical_psi_su2(hm);
                             if (psi.empty())
                                 continue;
                             SU2Formed fs;
                             fs.s = true;
-                            fs.s_sys = comp_S_facs_su2_gpu_reduced(Lx, 2, ints, {3, 4}, /*sysSide=*/true);
-                            fs.s_env = comp_S_facs_su2_gpu_reduced(Rx, 3, ints, {0, 1, 2}, /*sysSide=*/false);
+                            fs.s_sys = comp_S_facs_su2_gpu_reduced(test_run(SymMode::SU2),
+                                                                   Lx,
+                                                                   2,
+                                                                   ints,
+                                                                   {3, 4},
+                                                                   /*sysSide=*/true);
+                            fs.s_env = comp_S_facs_su2_gpu_reduced(test_run(SymMode::SU2),
+                                                                   Rx,
+                                                                   3,
+                                                                   ints,
+                                                                   {0, 1, 2},
+                                                                   /*sysSide=*/false);
                             fs.P = &P;
                             fs.Q = &Q;
-                            const auto mvf = matvec_of(build_comp_su2(Lx,
+                            const auto mvf = matvec_of(build_comp_su2(test_run(SymMode::SU2).dist,
+                                                                      Lx,
                                                                       2,
                                                                       Rx,
                                                                       3,
@@ -340,13 +376,12 @@ int main(int argc, char** argv) {
                                                                       SZ{n, two_s},
                                                                       nc,
                                                                       /*device_forming=*/true,
-                                                                      dist_1d(),
                                                                       &fs),
                                                        4096,
                                                        &qout);
                             worst_diag = std::fmax(worst_diag, maxdiff(diagonal_su2(hm), diagonal_su2(mvf->h)));
                             randomize(psi, seed);
-                            const DotBlockVec ref = apply_su2(hm, psi);
+                            const DotBlockVec ref = apply_su2(hm, psi, test_run(SymMode::SU2).dist);
                             const MatvecPlan plan = mvf->make_host_plan();
                             GpuExecutor exec(plan, &qout);
                             std::vector<double> P = plan.psi.pack(psi),
@@ -366,15 +401,22 @@ int main(int argc, char** argv) {
                 CHECK(worst_diag < 1e-12);
             }
             // the device Davidson on the formed Hamiltonian reaches the same ground state
-            const auto mvf =
-                matvec_of(build_comp_su2(L, 2, R, 3, ints, SZ{3, 1}, /*sys_normal=*/true, /*device_forming=*/true));
+            const auto mvf = matvec_of(build_comp_su2(test_run(SymMode::SU2).dist,
+                                                      L,
+                                                      2,
+                                                      R,
+                                                      3,
+                                                      ints,
+                                                      SZ{3, 1},
+                                                      /*sys_normal=*/true,
+                                                      /*device_forming=*/true));
             DotBlockVec devf = canonical_psi_su2(mvf->h);
             const double ef = device_solve(*mvf, devf);
             std::printf("  Li bond doublet, device-formed: device Davidson %.12f\n", ef);
             CHECK(!std::isnan(ef));
 
             // the device Davidson against the dense ground state of the bond's doublet sector
-            const auto mvh = matvec_of(build_comp_su2(L, 2, R, 3, ints, SZ{3, 1}));
+            const auto mvh = matvec_of(build_comp_su2(test_run(SymMode::SU2).dist, L, 2, R, 3, ints, SZ{3, 1}));
             const CompH& h = mvh->h;
             DotBlockVec e = canonical_psi_su2(h);
             std::vector<double> x = flat(e);
@@ -384,7 +426,7 @@ int main(int argc, char** argv) {
                 std::fill(x.begin(), x.end(), 0.0);
                 x[static_cast<std::size_t>(k)] = 1.0;
                 unflat(e, x);
-                const std::vector<double> col = flat(apply_su2(h, e));
+                const std::vector<double> col = flat(apply_su2(h, e, test_run(SymMode::SU2).dist));
                 for (int r = 0; r < dim; ++r)
                     H(r, k) = col[static_cast<std::size_t>(r)];
             }

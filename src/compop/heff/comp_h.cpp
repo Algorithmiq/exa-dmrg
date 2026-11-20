@@ -30,22 +30,22 @@ DotOp take_H(std::map<std::array<int, 4>, DotOp>& raw, const std::vector<SecRang
 
 // Build the folded H factor list on the GPU (reduce-only; for the gate + non-fused path). See
 // comp_H_recipe_{env,sys}. Bit-faithful to the CPU keep_h_fold=true H up to GPU-reduction roundoff.
-DotOp build_comp_H_facs_env_gpu(const RenormBlock& X, int p, const Integrals& ints) {
+DotOp build_comp_H_facs_env_gpu(const RunContext& run, const RenormBlock& X, int p, const Integrals& ints) {
     const BSBlock bx = bs_block(X);
     const SiteOperators so = make_site_operators();
     std::vector<SContrib> recipe;
     std::vector<DenseMatrix> dots;
     comp_H_recipe_env(X, p, ints, bx, so, recipe, dots);
-    std::map<std::array<int, 4>, DotOp> raw = reduce_facs_gpu(recipe, dots, bx.secs, bx.M);
+    std::map<std::array<int, 4>, DotOp> raw = reduce_facs_gpu(run, recipe, dots, bx.secs, bx.M);
     return take_H(raw, bx.secs, bx.M);
 }
-DotOp build_comp_H_facs_sys_gpu(const RenormBlock& X, int p, const Integrals& ints) {
+DotOp build_comp_H_facs_sys_gpu(const RunContext& run, const RenormBlock& X, int p, const Integrals& ints) {
     const BSBlock bx = bs_block(X);
     const SiteOperators so = make_site_operators();
     std::vector<SContrib> recipe;
     std::vector<DenseMatrix> dots;
     comp_H_recipe_sys(X, p, ints, bx, so, recipe, dots);
-    std::map<std::array<int, 4>, DotOp> raw = reduce_facs_gpu(recipe, dots, bx.secs, bx.M);
+    std::map<std::array<int, 4>, DotOp> raw = reduce_facs_gpu(run, recipe, dots, bx.secs, bx.M);
     return take_H(raw, bx.secs, bx.M);
 }
 

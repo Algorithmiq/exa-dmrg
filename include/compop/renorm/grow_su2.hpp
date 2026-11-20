@@ -29,7 +29,10 @@ namespace compop {
 // (source block, dot transition, kept sector pair) as the weight: R(S', S) += f1 · coeff · D(a,b) ·
 // C_a(bsec' → S')ᵀ · B(bsec', bsec) · C_b(bsec → S). CPU, small blocks; the executable
 // specification of the SU(2) renormalization.
-BlockSparseOp trunc_dot_facs_su2(const std::vector<Fac>& facs, const BlockC& C, const std::vector<SecRange>& blockSecs);
+BlockSparseOp trunc_dot_facs_su2(const SymmetryRules& rules,
+                                 const std::vector<Fac>& facs,
+                                 const BlockC& C,
+                                 const std::vector<SecRange>& blockSecs);
 
 // The lossless isometry of a dot-extended basis: every coupled entry kept, C = 1 over the entries,
 // so the kept sectors are the coupled sectors (in label order, chunks in (block sector, dot) order).

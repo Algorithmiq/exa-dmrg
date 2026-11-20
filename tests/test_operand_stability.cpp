@@ -13,9 +13,15 @@
 #include "compop/core/fcidump.hpp"
 #include "compop/store/block_pager.hpp"
 #include "compop/store/renorm_block.hpp"
+#include "test_run.hpp"
 #include "test_util.hpp"
 
 using namespace compop;
+using dmrg_test::test_run;
+
+namespace {
+const SymmetryRules& u1 = symmetry_rules(SymMode::U1);
+} // namespace
 
 namespace {
 std::vector<int> complement(int K, int lo, int hi) {
@@ -44,16 +50,16 @@ int main(int argc, char** argv) {
     const int K = fd.norb;
 
     // --- producers stamp, every rebuild is a new instance --------------------
-    RenormBlock L0 = init_renorm_block(0, ints, complement(K, 0, 0));
+    RenormBlock L0 = init_renorm_block(u1, 0, ints, complement(K, 0, 0));
     CHECK(L0.id.gen != 0 && L0.id.side == 'L' && L0.id.site == 0);
     CHECK(sealed(L0));
-    const RenormBlock R0 = init_renorm_block(K - 1, ints, complement(K, K - 1, K - 1), 'R');
+    const RenormBlock R0 = init_renorm_block(u1, K - 1, ints, complement(K, K - 1, K - 1), 'R');
     CHECK(R0.id.side == 'R' && R0.id.site == K - 1 && R0.id.gen > L0.id.gen);
-    const RenormBlock V = init_vacuum_block(complement(K, -1, -1));
+    const RenormBlock V = init_vacuum_block(u1, complement(K, -1, -1));
     CHECK(V.id.side == 'V' && sealed(V));
-    RenormBlock L1 = grow_renorm(L0, 1, ints, complement(K, 0, 1), DenseMatrix());
+    RenormBlock L1 = grow_renorm(test_run(), L0, 1, ints, complement(K, 0, 1), DenseMatrix());
     CHECK(L1.id.gen > V.id.gen && L1.id.side == 'L' && L1.id.site == 1 && sealed(L1));
-    const RenormBlock L1b = grow_renorm(L0, 1, ints, complement(K, 0, 1), DenseMatrix());
+    const RenormBlock L1b = grow_renorm(test_run(), L0, 1, ints, complement(K, 0, 1), DenseMatrix());
     CHECK(L1b.id.gen != L1.id.gen); // a rebuild of the slot
     CHECK(L1.cre[1][0].id.get() == make_op_id(L1.id, Fam::Cre, kViewPlain, 1, 0));
     CHECK(L1.des[1][1].id.get() == make_op_id(L1.id, Fam::Cre, kViewAdj, 1, 1));
@@ -64,9 +70,9 @@ int main(int argc, char** argv) {
     DenseMatrix C(L1.dim(), 4, 0.0);
     for (int m = 0; m < 4; ++m)
         C(m, m) = 1.0;
-    const RenormBlock T = truncate_block(L1, C);
+    const RenormBlock T = truncate_block(u1, L1, C);
     CHECK(T.id.gen > L1b.id.gen && T.id.side == 'L' && T.id.site == 1 && sealed(T));
-    const RenormBlock same = truncate_block(L1, DenseMatrix());
+    const RenormBlock same = truncate_block(u1, L1, DenseMatrix());
     CHECK(same.id == L1.id && sealed(same));
 
     // --- moves keep, copies are anonymous until stamped or set ----------------

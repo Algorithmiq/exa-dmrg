@@ -17,13 +17,19 @@
 namespace compop {
 namespace {
 
+// The recipes below are the spin-adapted ones; their labels are read under the SU(2) rules.
+const SymmetryRules& su2_rules() {
+    return symmetry_rules(SymMode::SU2);
+}
+
 DenseMatrix dense_dot(const ReducedOp& op) {
-    // The three single-orbital sectors hold one multiplet each, in dot_qn() order.
-    const int nd = n_dot_states();
+    // The three single-orbital sectors hold one multiplet each, in SymmetryRules::dot_qn order.
+    const SymmetryRules& rules = su2_rules();
+    const int nd = rules.n_dot_states;
     DenseMatrix d(nd, nd, 0.0);
     for (int a = 0; a < nd; ++a)
         for (int b = 0; b < nd; ++b)
-            if (const DenseMatrix* m = op.block(dot_qn(a), dot_qn(b)))
+            if (const DenseMatrix* m = op.block(rules.dot_qn(a), rules.dot_qn(b)))
                 d(a, b) = (*m)(0, 0);
     return d;
 }
@@ -45,22 +51,22 @@ int rank_of_family(int fam, const std::array<int, 4>& key) {
 
 const SU2Dots& su2_dots() {
     static const SU2Dots d = [] {
-        const SymModeScope scope(SymMode::SU2);
+        const SymmetryRules& rules = su2_rules();
         const SiteSU2& s = site_su2();
         SU2Dots out;
-        const int nd = n_dot_states();
+        const int nd = rules.n_dot_states;
         out.I = DenseMatrix(nd, nd, 0.0);
         out.P = DenseMatrix(nd, nd, 0.0);
         for (int a = 0; a < nd; ++a) {
             out.I(a, a) = 1.0;
-            out.P(a, a) = dot_qn(a).is_odd() ? -1.0 : 1.0;
+            out.P(a, a) = rules.dot_qn(a).is_odd() ? -1.0 : 1.0;
         }
         out.cre = dense_dot(s.cre);
         out.des = dense_dot(s.des);
         {
             DenseMatrix n(nd, nd, 0.0); // n is diagonal: its reduced product scales the bra row
             for (int a = 0; a < nd; ++a)
-                n(a, a) = dot_qn(a).n;
+                n(a, a) = rules.dot_qn(a).n;
             out.ndes = matmul(n, out.des);
         }
         out.a0 = dense_dot(s.a0);
@@ -70,7 +76,7 @@ const SU2Dots& su2_dots() {
             adj.dn = -2;
             for (const auto& [key, m] : s.a0.blocks) {
                 DenseMatrix t = transpose(m);
-                const double c = -c_adj(key.second.two_sz, key.first.two_sz, 0);
+                const double c = -rules.c_adj(key.second.two_sz, key.first.two_sz, 0);
                 for (double& x : t.data())
                     x *= c;
                 adj.blocks[{key.second, key.first}] = std::move(t);
@@ -343,7 +349,7 @@ void comp_S_recipe_su2(const RenormBlock& X,
                 const double v = ints.v(i, p, k, l);
                 if (v == 0.0)
                     continue;
-                const Fetched2 f = fetch_B(X, {k, l, 0, 0});
+                const Fetched2 f = fetch_B(su2_rules(), X, {k, l, 0, 0});
                 if (f.op)
                     rec(i, *f.op, 0, false, sd.des, 1, true, W.t2 * v * f.sign, f.tr);
             }
@@ -357,7 +363,7 @@ void comp_S_recipe_su2(const RenormBlock& X,
                     const double v = ints.v(i, j, p, l);
                     if (v == 0.0)
                         continue;
-                    const Fetched2 f = fetch_A(X, {l, j, h, 0});
+                    const Fetched2 f = fetch_A(su2_rules(), X, {l, j, h, 0});
                     if (f.op)
                         rec(i, *f.op, h, false, sd.cre, 1, true, -W.t3[hi] * v * f.sign, /*adjoint*/ true);
                 }
@@ -367,7 +373,7 @@ void comp_S_recipe_su2(const RenormBlock& X,
                     const double v = ints.v(i, j, k, p);
                     if (v == 0.0)
                         continue;
-                    const Fetched2 f = fetch_B(X, {k, j, h, 0});
+                    const Fetched2 f = fetch_B(su2_rules(), X, {k, j, h, 0});
                     if (f.op)
                         rec(i, *f.op, h, false, sd.des, 1, true, W.t4[hi] * v * f.sign, f.tr);
                 }
@@ -501,7 +507,7 @@ void comp_H_recipe_su2(const RenormBlock& X,
         for (int gj : Sorb)
             for (const int k : {0, 2}) {
                 if (!(k == 2 && gi == gj)) {
-                    const Fetched2 fa = fetch_A(X, {gi, gj, k, 0});
+                    const Fetched2 fa = fetch_A(su2_rules(), X, {gi, gj, k, 0});
                     const std::map<int, DenseMatrix> P = comp_P_su2(dp, ints, gi, gj, k);
                     if (fa.op && !P.empty()) {
                         const DenseMatrix D = site_dot(P, k, -2);
@@ -510,7 +516,7 @@ void comp_H_recipe_su2(const RenormBlock& X,
                         rec(*fa.op, k, false, S, k, false, fa.sign * w, fa.tr, true);
                     }
                 }
-                const Fetched2 fb = fetch_B(X, {gi, gj, k, 0});
+                const Fetched2 fb = fetch_B(su2_rules(), X, {gi, gj, k, 0});
                 const std::map<int, DenseMatrix> Q = comp_Q_su2(dp, ints, gi, gj, k);
                 if (fb.op && !Q.empty()) {
                     const DenseMatrix D = site_dot(Q, k, 0);
@@ -615,7 +621,7 @@ void comp_PQ_recipe_su2(const RenormBlock& X,
                 const double v = 0.5 * ints.v(i, kk, j, l);
                 if (v == 0.0)
                     continue;
-                const Fetched2 f = fetch_A(X, {l, kk, k, 0});
+                const Fetched2 f = fetch_A(su2_rules(), X, {l, kk, k, 0});
                 if (f.op)
                     rec(recipe_code(Fam::P), key, *f.op, k, false, sd.I, 0, false, -cA * v * f.sign, /*adjoint*/ true);
             }
@@ -633,7 +639,7 @@ void comp_PQ_recipe_su2(const RenormBlock& X,
                     w += SU2Coeffs::QC * -1.4142135623730951 * ints.v(i, j, kk, l);
                 if (w == 0.0)
                     continue;
-                const Fetched2 f = fetch_B(X, {kk, l, k, 0});
+                const Fetched2 f = fetch_B(su2_rules(), X, {kk, l, k, 0});
                 if (f.op)
                     rec(recipe_code(Fam::Q), key, *f.op, k, false, sd.I, 0, false, w * f.sign, f.tr);
             }

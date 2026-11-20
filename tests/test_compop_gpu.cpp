@@ -18,8 +18,14 @@
 #include "compop/matvec/executor.hpp"
 #include "compop/store/renorm_block.hpp"
 #include "compop/store/residency.hpp"
+#include "test_run.hpp"
 
 using namespace compop;
+using dmrg_test::test_run;
+
+namespace {
+const SymmetryRules& u1 = symmetry_rules(SymMode::U1);
+} // namespace
 
 namespace {
 std::vector<int> complement(int K, int lo, int hi) {
@@ -45,7 +51,7 @@ RenormBlock cap_block(RenormBlock blk, int Mmax) {
     DenseMatrix C(blk.dim(), static_cast<int>(keep.size()), 0.0);
     for (int c = 0; c < static_cast<int>(keep.size()); ++c)
         C(keep[c], c) = 1.0;
-    return truncate_block(blk, C);
+    return truncate_block(u1, blk, C);
 }
 
 double gpu_diff(int K,
@@ -59,8 +65,8 @@ double gpu_diff(int K,
                 unsigned long seed,
                 bool sys_normal) {
     const DenseMatrix none;
-    const RenormBlock SS = grow_renorm(Lb, c1, ints, complement(K, 0, c1), none);
-    const RenormBlock EE = grow_renorm_left(Rb, c2, ints, complement(K, c2, K - 1), none);
+    const RenormBlock SS = grow_renorm(test_run(), Lb, c1, ints, complement(K, 0, c1), none);
+    const RenormBlock EE = grow_renorm_left(test_run(), Rb, c2, ints, complement(K, c2, K - 1), none);
     DenseMatrix Psi(SS.dim(), EE.dim(), 0.0);
     auto rnd = [&]() {
         seed ^= seed << 13;
@@ -77,11 +83,11 @@ double gpu_diff(int K,
     // CPU block-sparse matvec, Eqs 9-13) is the reference σ. Both GPU paths below (materialized-forming and
     // shell-forming) must reproduce it to FP64 roundoff.
     CompMatvec fb;
-    fb.build(build_comp(Lb, c1, Rb, c2, ints, nel, sz, sys_normal, /*comp_shell=*/false));
+    fb.build(test_run(), build_comp(test_run(), Lb, c1, Rb, c2, ints, nel, sz, sys_normal, /*comp_shell=*/false));
     const SZ target{nel, sz};
-    const DotBlockVec psi = DotBlockVec::from_dense(Psi, fb.h.sysSecs, fb.h.envSecs, target);
+    const DotBlockVec psi = DotBlockVec::from_dense(u1, Psi, fb.h.sysSecs, fb.h.envSecs, target);
     const DotBlockVec refbs = fb.apply_bs(psi);
-    const DenseMatrix ref = refbs.to_dense(4 * fb.ML, 4 * fb.MR);
+    const DenseMatrix ref = refbs.to_dense(u1, 4 * fb.ML, 4 * fb.MR);
 
     // Path 1 (materialized + device-formed, the 3b-2 default): GpuExecutor forms the comp-ops in d_op; the
     // host-materialized comp-op data is present but unused (formed blocks are not uploaded).
@@ -89,7 +95,7 @@ double gpu_diff(int K,
     std::vector<double> ppsi = plan.psi.pack(psi), psig(plan.total_sig, 0.0);
     GpuExecutor gfb(plan);
     gfb.apply_host(ppsi.data(), psig.data());
-    const double d_up = maxdiff(plan.psi.unpack(psig).to_dense(4 * fb.ML, 4 * fb.MR), ref);
+    const double d_up = maxdiff(plan.psi.unpack(psig).to_dense(u1, 4 * fb.ML, 4 * fb.MR), ref);
 
     // A ctx holding ALL operand blocks → GpuExecutor REFERENCES them (uploads nothing to d_op) — must
     // reproduce the upload path (same device bytes). Validates the device-resident-operator path.
@@ -110,25 +116,25 @@ double gpu_diff(int K,
     std::vector<double> psig2(nplan.total_sig, 0.0);
     GpuExecutor gfb_ctx(nplan, &ctx);
     gfb_ctx.apply_host(ppsi.data(), psig2.data());
-    const double d_ctx = maxdiff(plan.psi.unpack(psig2).to_dense(4 * fb.ML, 4 * fb.MR), ref);
+    const double d_ctx = maxdiff(plan.psi.unpack(psig2).to_dense(u1, 4 * fb.ML, 4 * fb.MR), ref);
 
     // Path 2 (STEP-3: comp_shell=true): build_comp builds the comp-op facs as ZERO SHELLS (no host bs_axpy);
     // GpuExecutor forms their values in d_op from the recipe. Structure is identical to the materialized build,
     // so σ must match the materialized oracle bit-for-bit (up to FP roundoff). This is what gates the
     // build_comp-CPU / fh-RAM win: the shelled comp-op data is NEVER computed on the host.
     CompMatvec fbS;
-    fbS.build(build_comp(Lb, c1, Rb, c2, ints, nel, sz, sys_normal, /*comp_shell=*/true));
+    fbS.build(test_run(), build_comp(test_run(), Lb, c1, Rb, c2, ints, nel, sz, sys_normal, /*comp_shell=*/true));
     const MatvecPlan planS = fbS.make_device_plan();
     std::vector<double> ppsiS = planS.psi.pack(psi), psigS(planS.total_sig, 0.0);
     GpuExecutor gfbS(planS);
     gfbS.apply_host(ppsiS.data(), psigS.data());
-    const double d_shell = maxdiff(planS.psi.unpack(psigS).to_dense(4 * fbS.ML, 4 * fbS.MR), ref);
+    const double d_shell = maxdiff(planS.psi.unpack(psigS).to_dense(u1, 4 * fbS.ML, 4 * fbS.MR), ref);
 
     // The shell keeps the operator M-diagonal, so the block-sparse Davidson preconditioner (CompMatvec::diagonal,
     // used in the GPU solve path) must be identical to the materialized build. Guards CompMatvec::diagonal, which the
     // matvec comparison above does not exercise.
     const double d_diag =
-        maxdiff(fbS.diagonal().to_dense(4 * fbS.ML, 4 * fbS.MR), fb.diagonal().to_dense(4 * fb.ML, 4 * fb.MR));
+        maxdiff(fbS.diagonal().to_dense(u1, 4 * fbS.ML, 4 * fbS.MR), fb.diagonal().to_dense(u1, 4 * fb.ML, 4 * fb.MR));
 
     return std::max({d_up, d_ctx, d_shell, d_diag});
 }
@@ -154,12 +160,12 @@ int main(int argc, char** argv) {
     int failures = 0;
 
     for (int b = 1; b <= K - 3; ++b) {
-        RenormBlock L = init_renorm_block(0, ints, complement(K, 0, 0));
+        RenormBlock L = init_renorm_block(u1, 0, ints, complement(K, 0, 0));
         for (int p = 1; p <= b - 1; ++p)
-            L = cap_block(grow_renorm(L, p, ints, complement(K, 0, p), none), Mmax);
-        RenormBlock Rb = init_renorm_block(K - 1, ints, complement(K, K - 1, K - 1));
+            L = cap_block(grow_renorm(test_run(), L, p, ints, complement(K, 0, p), none), Mmax);
+        RenormBlock Rb = init_renorm_block(u1, K - 1, ints, complement(K, K - 1, K - 1));
         for (int q = K - 2; q >= b + 2; --q)
-            Rb = cap_block(grow_renorm_left(Rb, q, ints, complement(K, q, K - 1), none), Mmax);
+            Rb = cap_block(grow_renorm_left(test_run(), Rb, q, ints, complement(K, q, K - 1), none), Mmax);
 
         // Both 2-index decompositions (sys_normal true = NC: comp-P/Q on env; false = CN: comp-P/Q on sys)
         // yield the same H → same σ, and exercise the env- vs sys-side comp-P/Q device forming respectively.

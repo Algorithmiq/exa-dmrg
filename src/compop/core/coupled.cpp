@@ -5,47 +5,6 @@
 
 namespace compop {
 
-double block_dot_factor(int two_k_src,
-                        int two_k_dot,
-                        int two_k_out,
-                        const SZ& srcBra,
-                        const SZ& srcKet,
-                        int a,
-                        int b,
-                        const SZ& outBra,
-                        const SZ& outKet,
-                        bool sysSide) {
-    return block_dot_factor(two_k_src, two_k_dot, two_k_out, srcBra, srcKet, a, b, outBra, outKet, sysSide, sym_mode());
-}
-
-double block_dot_factor(int two_k_src,
-                        int two_k_dot,
-                        int two_k_out,
-                        const SZ& srcBra,
-                        const SZ& srcKet,
-                        int a,
-                        int b,
-                        const SZ& outBra,
-                        const SZ& outKet,
-                        bool sysSide,
-                        SymMode sym) {
-    return symmetry_rules(sym)
-        .block_dot(two_k_src, two_k_dot, two_k_out, srcBra, srcKet, a, b, outBra, outKet, sysSide);
-}
-
-double term_factor(int two_k, const SZ& lBra, const SZ& lKet, const SZ& rBra, const SZ& rKet, const SZ& target) {
-    return symmetry_rules().term(two_k, lBra, lKet, rBra, rKet, target);
-}
-
-double dot_move_factor(const SZ& left,
-                       int dot,
-                       const SZ& left_dot,
-                       const SZ& right,
-                       const SZ& dot_right,
-                       const SZ& target) {
-    return symmetry_rules().dot_move(left, dot, left_dot, right, dot_right, target);
-}
-
 bool dot_pair_couples(const SymmetryRules& rules, const SZ& lq, int c1, int c2, const SZ& rq, const SZ& target) {
     if (!rules.spin_adapted())
         return lq + rules.dot_qn(c1) + rules.dot_qn(c2) + rq == target;
@@ -55,14 +14,6 @@ bool dot_pair_couples(const SymmetryRules& rules, const SZ& lq, int c1, int c2, 
                 if (tot == target)
                     return true;
     return false;
-}
-
-bool dot_pair_couples(const SZ& lq, int c1, int c2, const SZ& rq, const SZ& target) {
-    return dot_pair_couples(symmetry_rules(), lq, c1, c2, rq, target);
-}
-
-CoupledBasis couple(const std::vector<SecRange>& blockSecs, int blockDim, bool sysSide) {
-    return couple(symmetry_rules(), blockSecs, blockDim, sysSide);
 }
 
 CoupledBasis couple(const SymmetryRules& rules, const std::vector<SecRange>& blockSecs, int blockDim, bool sysSide) {
@@ -157,10 +108,6 @@ int CoupledBasis::find(int bsec, int d, const SZ& q) const {
 
 CoupledBasis couple(const SymmetryRules& rules, const std::vector<SZ>& blockQn, bool sysSide) {
     return couple(rules, sector_ranges(blockQn), static_cast<int>(blockQn.size()), sysSide);
-}
-
-CoupledBasis couple(const std::vector<SZ>& blockQn, bool sysSide) {
-    return couple(symmetry_rules(), blockQn, sysSide);
 }
 
 std::vector<SZ> coupled_labels(const CoupledBasis& cb) {

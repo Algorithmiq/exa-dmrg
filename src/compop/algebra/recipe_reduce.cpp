@@ -76,7 +76,8 @@ using Take = std::function<void(const RecipeKey&, DotOp&, const std::vector<int>
 
 // The shared reduction: returns the output operators in order of first appearance and hands each
 // one's factor list, with the dot id of every factor, to `take` (or moves it into (*ops)[op]).
-std::vector<RecipeKey> reduce_core(const std::vector<SContrib>& recipe,
+std::vector<RecipeKey> reduce_core(const SymmetryRules& rules,
+                                   const std::vector<SContrib>& recipe,
                                    const std::vector<DenseMatrix>& dots,
                                    const std::vector<SecRange>& secs,
                                    int M,
@@ -87,7 +88,7 @@ std::vector<RecipeKey> reduce_core(const std::vector<SContrib>& recipe,
                                    const Take& take) {
     if (shells && !forms)
         throw std::invalid_argument("reduce_recipe: shells need their forming reductions");
-    const bool su2 = sym_mode() == SymMode::SU2;
+    const bool su2 = rules.spin_adapted();
 
     // Pass 1: the output operators and their factors, both in order of first appearance (a recipe
     // emits the contributions of one output mostly in a row, so the last output is tried first).
@@ -219,9 +220,9 @@ std::vector<RecipeKey> reduce_core(const std::vector<SContrib>& recipe,
                             wp = -wp;
                         if (c.parKet && secs[static_cast<std::size_t>(sk)].q.is_odd())
                             wp = -wp;
-                        const double sc = c.tr ? c_adj(secs[static_cast<std::size_t>(sk)].q.two_sz,
-                                                       secs[static_cast<std::size_t>(sb)].q.two_sz,
-                                                       c.two_k_src)
+                        const double sc = c.tr ? rules.c_adj(secs[static_cast<std::size_t>(sk)].q.two_sz,
+                                                             secs[static_cast<std::size_t>(sb)].q.two_sz,
+                                                             c.two_k_src)
                                                : 1.0;
                         const double w = wp * sc;
                         // a zero weight (a contribution another rank owns, a forbidden adjoint
@@ -284,7 +285,8 @@ std::vector<RecipeKey> reduce_core(const std::vector<SContrib>& recipe,
 
 } // namespace
 
-std::map<RecipeKey, DotOp> reduce_recipe(const std::vector<SContrib>& recipe,
+std::map<RecipeKey, DotOp> reduce_recipe(const SymmetryRules& rules,
+                                         const std::vector<SContrib>& recipe,
                                          const std::vector<DenseMatrix>& dots,
                                          const std::vector<SecRange>& secs,
                                          int M,
@@ -292,19 +294,20 @@ std::map<RecipeKey, DotOp> reduce_recipe(const std::vector<SContrib>& recipe,
                                          std::map<const double*, std::vector<FormEntry>>* forms,
                                          const std::vector<char>* live) {
     std::vector<DotOp> ops;
-    const std::vector<RecipeKey> keys = reduce_core(recipe, dots, secs, M, shells, forms, live, &ops, {});
+    const std::vector<RecipeKey> keys = reduce_core(rules, recipe, dots, secs, M, shells, forms, live, &ops, {});
     std::map<RecipeKey, DotOp> out;
     for (std::size_t op = 0; op < keys.size(); ++op)
         out.emplace(keys[op], std::move(ops[op]));
     return out;
 }
 
-void reduce_recipe_each(const std::vector<SContrib>& recipe,
+void reduce_recipe_each(const SymmetryRules& rules,
+                        const std::vector<SContrib>& recipe,
                         const std::vector<DenseMatrix>& dots,
                         const std::vector<SecRange>& secs,
                         int M,
                         const std::function<void(const RecipeKey&, DotOp&, const std::vector<int>&)>& take) {
-    reduce_core(recipe, dots, secs, M, false, nullptr, nullptr, nullptr, take);
+    reduce_core(rules, recipe, dots, secs, M, false, nullptr, nullptr, nullptr, take);
 }
 
 } // namespace compop

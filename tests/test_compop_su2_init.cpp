@@ -16,6 +16,10 @@
 using namespace compop;
 
 namespace {
+const SymmetryRules& su2 = symmetry_rules(SymMode::SU2);
+} // namespace
+
+namespace {
 
 double worst = 0.0;
 
@@ -64,10 +68,9 @@ int main(int argc, char** argv) {
     t = su2ref::load("h4_reduced.json");
     const FCIDUMP fd = read_fcidump(argv[1]);
     const Integrals ints{&fd};
-    const SymModeScope scope(SymMode::SU2);
 
     // Orbital 3 with externals {0,1,2}: the 3|1 split's complementary block.
-    const RenormBlock B = init_renorm_block(3, ints, {0, 1, 2});
+    const RenormBlock B = init_renorm_block(su2, 3, ints, {0, 1, 2});
     CHECK(B.dim() == 3);
     CHECK(B.secs.size() == 3);
     su2ref::Value dot;
@@ -103,14 +106,14 @@ int main(int argc, char** argv) {
 
     // The base-only partner relations through fetch2 on the 2-orbital block's exported A/B.
     {
-        const Fetched2 a = fetch_A(B, {1, 0, 2, 0}); // A^1_10 from the canonical A^1_01 (if stored)
+        const Fetched2 a = fetch_A(su2, B, {1, 0, 2, 0}); // A^1_10 from the canonical A^1_01 (if stored)
         CHECK(a.op == nullptr || (a.sign == -1.0 && !a.tr));
-        const Fetched2 b0 = fetch_B(B, {1, 0, 0, 0});
+        const Fetched2 b0 = fetch_B(su2, B, {1, 0, 0, 0});
         CHECK(b0.op == nullptr || (b0.sign == 1.0 && b0.tr));
     }
 
     // The vacuum block carries the SU(2) channels: one S slot per external, two ranks per pair.
-    const RenormBlock V = init_vacuum_block({0, 1});
+    const RenormBlock V = init_vacuum_block(su2, {0, 1});
     CHECK(V.S.m.count({0, 0}) == 1 && V.S.m.count({0, 1}) == 0);
     CHECK(V.P.m.count({0, 1, 0, 0}) == 1 && V.P.m.count({0, 1, 2, 0}) == 1 && V.P.m.count({0, 1, 0, 1}) == 0);
     return dmrg_test::summary();

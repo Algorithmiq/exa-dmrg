@@ -64,7 +64,6 @@ void Checkpointer::save_retained(const std::string& dir,
     m.best = best;
     // The retained state belongs to the environment chain only at bond 0 after a backward half.
     const bool centre = !st.psi_fwd && st.psi_bond == 0;
-    const SymModeScope labels(st.sym); // the centre is written in the state's mode
     write_isometry_dir(
         dir,
         m,

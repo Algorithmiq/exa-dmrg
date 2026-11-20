@@ -15,6 +15,7 @@
 namespace compop {
 
 struct Config;
+struct RunContext;
 
 // The bond's sets up to the solve.
 struct BondBlocksIn {
@@ -48,7 +49,7 @@ struct BondBlocksIn {
     bool comps_device = false;                    // the comp-S is formed on the device before the matvec
     std::size_t comps_download = 0;               // what that forming downloads on one rank (doubles)
 };
-void forecast_bond_blocks(const Config& cfg,
+void forecast_bond_blocks(const RunContext& run,
                           const BlockShape& L,
                           const BlockShape& R,
                           const BondBlocksIn& in,
@@ -56,7 +57,7 @@ void forecast_bond_blocks(const Config& cfg,
 
 // Whether the cre/des region of the solve window between L and R (empty: the vacuum) streams or is
 // released before the solve, by the configuration or its size against `total` device bytes.
-bool cd_region_leaves(const Config& cfg, const BlockShape& L, const BlockShape& R, int np, std::size_t total);
+bool cd_region_leaves(const RunContext& run, const BlockShape& L, const BlockShape& R, int np, std::size_t total);
 
 // The Davidson's subspace of up to `maxdim` columns over Ψ of n doubles, k roots and kcap columns
 // per apply.
@@ -75,7 +76,8 @@ struct GrowIn {
     std::size_t psi = 0;         // the bond's two-site state (doubles)
     bool ab_streamed = false;    // the A/B the stash does not hold go to the pager as they complete
 };
-void forecast_grow(const BlockShape& X,
+void forecast_grow(const RunContext& run,
+                   const BlockShape& X,
                    const std::vector<int>& ext_x,
                    const BlockShape& Y,
                    const std::vector<int>& ext_y,
@@ -84,7 +86,8 @@ void forecast_grow(const BlockShape& X,
 // forecast_grow with the outgoing stash only where the grow's device peak with it stays within
 // `device` (the device memory the run's allocations may take; 0: no bound). Returns the stash cap
 // the grow takes: in.stash_cap, or 0.
-std::size_t forecast_grow_placed(const BlockShape& X,
+std::size_t forecast_grow_placed(const RunContext& run,
+                                 const BlockShape& X,
                                  const std::vector<int>& ext_x,
                                  const BlockShape& Y,
                                  const std::vector<int>& ext_y,
@@ -104,7 +107,7 @@ struct WarmupGrowIn {
     std::size_t carry_scratch = 0;  // the region scratch held from the previous grow (bytes)
     bool cd_device = false;         // the cre/des region lives on the device
 };
-void forecast_warmup_grow(const Config& cfg,
+void forecast_warmup_grow(const RunContext& run,
                           const BlockShape& X,
                           const std::vector<int>& ext_x,
                           const BlockShape& Y,

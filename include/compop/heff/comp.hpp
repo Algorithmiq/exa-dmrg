@@ -81,14 +81,16 @@ struct CompH {
 // Default false = full materialization.
 // ab_ctx (optional, np>1 GPU): the predecessor grow's A/B device stash — the comp-S device
 // forming resolves its stored sources against it instead of re-uploading them every bond.
-// dist: the term owners (HTerm::owner) and the comp-S completion.
+// run: the symmetry, the configuration and the distribution (the term owners, HTerm::owner, and the
+// comp-S completion).
 // device: the bond runs on the device. Above one rank a shelled comp-S is formed there; on the
 // host it is materialized and completed by the host merge (its partials need the merge).
 // In SU(2) mode the terms come from build_comp_su2: with comp_shell on the device the S' of both
 // halves is formed there from the owned sources (resolved against ab_ctx) and the complementary
 // factors are shells; otherwise everything is materialized on the host. The comp half's P'/Q' are
 // read from its block (formed ahead) or expanded from its A/B.
-CompH build_comp(const RenormBlock& Lb,
+CompH build_comp(const RunContext& run,
+                 const RenormBlock& Lb,
                  int c1,
                  const RenormBlock& Rb,
                  int c2,
@@ -98,7 +100,6 @@ CompH build_comp(const RenormBlock& Lb,
                  bool sys_normal = true,
                  bool comp_shell = false,
                  const GpuBondCtx* ab_ctx = nullptr,
-                 const Distribution& dist = dist_1d(),
                  bool device = true);
 
 // The bond matvec over a CompH, which is moved in and owned here (the term operator pointers stay
@@ -120,9 +121,9 @@ public:
     // odd-h.c. output coupling parity (-1)^{N_L(ket)} is not folded into operator copies — it is
     // derived from (hc && odd && OL) + the ket sector's particle-number parity wherever a unit is
     // applied (CPU apply, plan replay, diagonal) and rides as the per-GEMM sign on the device (see
-    // MatvecPlan::G2::sgn). dist: the unit slice and, for the device Davidson, the vector slices and
-    // completions; it must outlive this object.
-    void build(CompH&& src, const Distribution& dist = dist_1d());
+    // MatvecPlan::G2::sgn). run: the symmetry, the configuration and the distribution (the unit slice
+    // and, for the device Davidson, the vector slices and completions); it must outlive this object.
+    void build(const RunContext& run, CompH&& src);
     // The reference matvec straight from the units (U(1): block by block through maps, the
     // two-stage U/V intermediates kept block-sparse; SU(2): apply_su2), the oracle of the compiled
     // plan. It reads every operator's host values, so it needs materialized factors
@@ -170,11 +171,10 @@ private:
     PlanBudget plan_budget_for(bool tight, long n) const;
     MatvecPlan compile_plan(const PlanBudget& pb) const;
 
-    const Distribution* dist_ = &dist_1d(); // set by build
-    std::unique_ptr<ChainExpander> ex_;     // this rank's units (set by build; released after the upload)
-    const GpuBondCtx* op_ctx_ = nullptr;    // borrowed; owned by the sweep, valid for this bond's Davidson
-    long chunk_budget_ = 0; // U/V chunk budget override; <=0 → env (COMPOP_GPU_CHUNK_DOUBLES) / adaptive
-    int plan_batch_ = 0;    // tps build-batch override;   <=0 → env (COMPOP_PLAN_BATCH) / 32768
+    std::unique_ptr<ChainExpander> ex_;  // this rank's units (set by build; released after the upload)
+    const GpuBondCtx* op_ctx_ = nullptr; // borrowed; owned by the sweep, valid for this bond's Davidson
+    long chunk_budget_ = 0;              // U/V chunk budget override; <=0 → env (COMPOP_GPU_CHUNK_DOUBLES) / adaptive
+    int plan_batch_ = 0;                 // tps build-batch override;   <=0 → env (COMPOP_PLAN_BATCH) / 32768
 };
 
 } // namespace compop

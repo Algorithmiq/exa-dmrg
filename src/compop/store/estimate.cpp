@@ -6,9 +6,8 @@
 #include <map>
 #include <unordered_map>
 
-#include "compop/comm/mpi.hpp"
-#include "compop/core/coupled.hpp" // n_dot_pairs
 #include "compop/core/symmetry.hpp"
+#include "compop/dist/distribution.hpp"
 #include "compop/store/renorm_block.hpp"
 
 namespace compop {
@@ -17,10 +16,10 @@ namespace {
 
 // One allowed sector pair of an operator: rows × cols.
 template <class Visit>
-void each_allowed(const std::vector<SecRange>& secs, const OpSymSet& sym, Visit&& visit) {
+void each_allowed(const SymmetryRules& rules, const std::vector<SecRange>& secs, const OpSymSet& sym, Visit&& visit) {
     for (const SecRange& bra : secs)
         for (const SecRange& ket : secs)
-            if (bra.len && ket.len && sym_allows(sym, bra.q, ket.q))
+            if (bra.len && ket.len && rules.allows(sym, bra.q, ket.q))
                 visit(bra.len, ket.len);
 }
 
@@ -31,18 +30,18 @@ std::size_t bsop_bytes(std::size_t nblocks, std::size_t values, bool stub) {
     return 8 + 2 * (8 + 4 * nblocks) + nblocks * 16 + 8 * values;
 }
 
-bool owned_pair(int mi, int mj, int rank, int np) {
-    return np <= 1 || compop_pair_owner(mi, mj) == rank;
+bool owned_pair(const Distribution& dist, int mi, int mj, int rank, int np) {
+    return np <= 1 || dist.pair_owner(mi, mj) == rank;
 }
 
-bool owned_key(int i, int s, int rank, int np) {
-    return np <= 1 || compop_s_term_owner(i, s) == rank;
+bool owned_key(const Distribution& dist, int i, int s, int rank, int np) {
+    return np <= 1 || dist.s_key_owner(i, s) == rank;
 }
 
 // Whether `rank` holds the values of the cre/des of key (i, s): every rank where the cre/des are
 // replicated (cd_distributed), else the key's owner.
-bool owned_cd(int i, int s, int rank, int np) {
-    return !cd_distributed(symmetry_rules(), np) || owned_key(i, s, rank, np);
+bool owned_cd(const RunContext& run, int i, int s, int rank, int np) {
+    return !cd_distributed(run.sym, np) || owned_key(run.dist, i, s, rank, np);
 }
 
 // The coupled entries of a block extended by its dot (couple(): sys = X ⊗ dot, env = dot ⊗ X)
@@ -50,11 +49,11 @@ bool owned_cd(int i, int s, int rank, int np) {
 struct EntrySum {
     std::size_t len = 0, count = 0;
 };
-std::map<SZ, EntrySum> dot_entries(const BlockShape& X) {
+std::map<SZ, EntrySum> dot_entries(const SymmetryRules& rules, const BlockShape& X) {
     std::map<SZ, EntrySum> by;
     for (const SecRange& s : X.secs)
-        for (int d = 0; d < n_dot_states(); ++d)
-            for (const SZ& q : fuse(s.q, dot_qn(d))) {
+        for (int d = 0; d < rules.n_dot_states; ++d)
+            for (const SZ& q : rules.fuse(s.q, rules.dot_qn(d))) {
                 EntrySum& e = by[q];
                 e.len += static_cast<std::size_t>(s.len);
                 ++e.count;
@@ -68,13 +67,13 @@ std::map<SZ, EntrySum> dot_entries(const BlockShape& X) {
 struct PsiCount {
     std::size_t doubles = 0, blocks = 0;
 };
-PsiCount psi_count(const BlockShape& L, const BlockShape& R, SZ target) {
+PsiCount psi_count(const SymmetryRules& rules, const BlockShape& L, const BlockShape& R, SZ target) {
     PsiCount c;
-    const std::map<SZ, EntrySum> l = dot_entries(L.empty() ? vacuum_shape('L') : L),
-                                 r = dot_entries(R.empty() ? vacuum_shape('R') : R);
+    const std::map<SZ, EntrySum> l = dot_entries(rules, L.empty() ? vacuum_shape('L') : L),
+                                 r = dot_entries(rules, R.empty() ? vacuum_shape('R') : R);
     for (const auto& [ql, el] : l)
         for (const auto& [qr, er] : r)
-            if (fuses_to(ql, qr, target)) {
+            if (rules.fuses_to(ql, qr, target)) {
                 c.doubles += el.len * er.len;
                 c.blocks += el.count * er.count;
             }
@@ -85,13 +84,13 @@ PsiCount psi_count(const BlockShape& L, const BlockShape& R, SZ target) {
 // μ_i ≤ μ_j (SymmetryRules::pair_site), B always, A off the diagonal and on it where it exists;
 // visit(kind, key) for those `rank` owns.
 template <class Visit>
-void each_ab_key(const BlockShape& X, int rank, int np, Visit&& visit) {
-    const SymmetryRules& rules = symmetry_rules();
+void each_ab_key(const RunContext& run, const BlockShape& X, int rank, int np, Visit&& visit) {
+    const SymmetryRules& rules = run.sym;
     for (int i : X.orbs)
         for (int j : X.orbs)
-            for (const std::array<int, 2>& st : pair_channels()) {
+            for (const std::array<int, 2>& st : pair_channels(rules)) {
                 const int mi = rules.pair_site(i, st[0]), mj = rules.pair_site(j, st[1]);
-                if (mi > mj || !owned_pair(mi, mj, rank, np))
+                if (mi > mj || !owned_pair(run.dist, mi, mj, rank, np))
                     continue;
                 if (mi < mj || rules.diagonal_a(st[0]))
                     visit(OpKind::A, std::array<int, 4>{i, j, st[0], st[1]});
@@ -100,9 +99,9 @@ void each_ab_key(const BlockShape& X, int rank, int np, Visit&& visit) {
 }
 
 // The owned A/B keys of X counted per (family, s, t): the sizes depend only on these.
-std::map<std::array<int, 3>, std::size_t> ab_key_counts(const BlockShape& X, int rank, int np) {
+std::map<std::array<int, 3>, std::size_t> ab_key_counts(const RunContext& run, const BlockShape& X, int rank, int np) {
     std::map<std::array<int, 3>, std::size_t> count;
-    each_ab_key(X, rank, np, [&](OpKind kind, const std::array<int, 4>& k) {
+    each_ab_key(run, X, rank, np, [&](OpKind kind, const std::array<int, 4>& k) {
         ++count[{static_cast<int>(kind), k[2], k[3]}];
     });
     return count;
@@ -126,7 +125,7 @@ struct KeyHash {
         return static_cast<std::size_t>(h ^ (h >> 32));
     }
 };
-const Allowed& allowed(const std::vector<SecRange>& secs, const OpSymSet& sym) {
+const Allowed& allowed(const SymmetryRules& rules, const std::vector<SecRange>& secs, const OpSymSet& sym) {
     thread_local std::vector<int> key;
     key.clear();
     key.push_back(static_cast<int>(secs.size()));
@@ -135,14 +134,14 @@ const Allowed& allowed(const std::vector<SecRange>& secs, const OpSymSet& sym) {
     key.push_back(static_cast<int>(sym.size()));
     for (const OpSym& o : sym)
         key.insert(key.end(), {o.dn, o.two_k});
-    key.push_back(static_cast<int>(sym_mode()));
+    key.push_back(static_cast<int>(rules.kind));
     thread_local std::unordered_map<std::vector<int>, Allowed, KeyHash> memo;
     if (const auto it = memo.find(key); it != memo.end())
         return it->second;
     if (memo.size() > (1u << 16))
         memo.clear();
     Allowed a;
-    each_allowed(secs, sym, [&](int r, int c) {
+    each_allowed(rules, secs, sym, [&](int r, int c) {
         a.doubles += static_cast<std::size_t>(r) * c;
         ++a.blocks;
         a.diag += static_cast<std::size_t>(std::min(r, c));
@@ -152,112 +151,123 @@ const Allowed& allowed(const std::vector<SecRange>& secs, const OpSymSet& sym) {
 
 } // namespace
 
-std::size_t allowed_doubles(const std::vector<SecRange>& secs, const OpSymSet& sym) {
-    return allowed(secs, sym).doubles;
+std::size_t allowed_doubles(const SymmetryRules& rules, const std::vector<SecRange>& secs, const OpSymSet& sym) {
+    return allowed(rules, secs, sym).doubles;
 }
 
-std::size_t allowed_blocks(const std::vector<SecRange>& secs, const OpSymSet& sym) {
-    return allowed(secs, sym).blocks;
+std::size_t allowed_blocks(const SymmetryRules& rules, const std::vector<SecRange>& secs, const OpSymSet& sym) {
+    return allowed(rules, secs, sym).blocks;
 }
 
-std::size_t allowed_diag_doubles(const std::vector<SecRange>& secs, const OpSymSet& sym) {
-    return allowed(secs, sym).diag;
+std::size_t allowed_diag_doubles(const SymmetryRules& rules, const std::vector<SecRange>& secs, const OpSymSet& sym) {
+    return allowed(rules, secs, sym).diag;
 }
 
-std::size_t estimate_cd_region_doubles(const BlockShape* L, const BlockShape* R) {
+std::size_t estimate_cd_region_doubles(const SymmetryRules& rules, const BlockShape* L, const BlockShape* R) {
     std::size_t n = 0;
     for (const BlockShape* X : {L, R}) {
         if (!X)
             continue;
-        for (int sp = 0; sp < n_one_channels(); ++sp)
-            n += X->orbs.size() * allowed_doubles(X->secs, sym_cre(sp));
+        for (int sp = 0; sp < n_one_channels(rules); ++sp)
+            n += X->orbs.size() * allowed_doubles(rules, X->secs, sym_cre(rules, sp));
     }
     return n;
 }
 
-std::size_t estimate_ab_owned_doubles(const BlockShape& X, int rank, int np) {
+std::size_t estimate_ab_owned_doubles(const RunContext& run, const BlockShape& X, int rank, int np) {
     std::size_t n = 0;
-    for (const auto& [c, m] : ab_key_counts(X, rank, np))
-        n += m * allowed_doubles(X.secs, op_sym(static_cast<OpKind>(c[0]), c[1], c[2]));
+    for (const auto& [c, m] : ab_key_counts(run, X, rank, np))
+        n += m * allowed_doubles(run.sym, X.secs, op_sym(run.sym, static_cast<OpKind>(c[0]), c[1], c[2]));
     return n;
 }
 
-BlockDoubles estimate_block_doubles(const BlockShape& X, const std::vector<int>& externals, int rank, int np) {
+BlockDoubles estimate_block_doubles(const RunContext& run,
+                                    const BlockShape& X,
+                                    const std::vector<int>& externals,
+                                    int rank,
+                                    int np) {
+    const SymmetryRules& rules = run.sym;
     BlockDoubles d;
-    for (int sp = 0; sp < n_one_channels(); ++sp) { // cre and des: des is the adjoint of cre
-        const OpSymSet sym = sym_cre(sp);
-        const std::size_t full = allowed_doubles(X.secs, sym), diag = allowed_diag_doubles(X.secs, sym);
+    for (int sp = 0; sp < n_one_channels(rules); ++sp) { // cre and des: des is the adjoint of cre
+        const OpSymSet sym = sym_cre(rules, sp);
+        const std::size_t full = allowed_doubles(rules, X.secs, sym), diag = allowed_diag_doubles(rules, X.secs, sym);
         for (int i : X.orbs)
-            d.cd += 2 * (owned_cd(i, sp, rank, np) ? full : diag);
+            d.cd += 2 * (owned_cd(run, i, sp, rank, np) ? full : diag);
     }
-    for (const auto& [c, m] : ab_key_counts(X, rank, np))
+    for (const auto& [c, m] : ab_key_counts(run, X, rank, np))
         (c[0] == static_cast<int>(OpKind::A) ? d.A : d.B) +=
-            m * allowed_doubles(X.secs, op_sym(static_cast<OpKind>(c[0]), c[1], c[2]));
-    for (int s = 0; s < n_one_channels(); ++s) {
-        const OpSymSet sym = op_sym(OpKind::S, s, 0);
-        const std::size_t full = allowed_doubles(X.secs, sym), diag = allowed_diag_doubles(X.secs, sym);
+            m * allowed_doubles(rules, X.secs, op_sym(rules, static_cast<OpKind>(c[0]), c[1], c[2]));
+    for (int s = 0; s < n_one_channels(rules); ++s) {
+        const OpSymSet sym = op_sym(rules, OpKind::S, s, 0);
+        const std::size_t full = allowed_doubles(rules, X.secs, sym), diag = allowed_diag_doubles(rules, X.secs, sym);
         for (int i : externals)
-            d.S += owned_key(i, s, rank, np) ? full : diag;
+            d.S += owned_key(run.dist, i, s, rank, np) ? full : diag;
     }
-    d.H = allowed_doubles(X.secs, op_sym(OpKind::H, 0, 0));
+    d.H = allowed_doubles(rules, X.secs, op_sym(rules, OpKind::H, 0, 0));
     return d;
 }
 
-std::size_t estimate_block_file_bytes(const BlockShape& X, const std::vector<int>& externals, int rank, int np) {
+std::size_t estimate_block_file_bytes(const RunContext& run,
+                                      const BlockShape& X,
+                                      const std::vector<int>& externals,
+                                      int rank,
+                                      int np) {
+    const SymmetryRules& rules = run.sym;
     const std::size_t dim = static_cast<std::size_t>(X.dim());
     std::size_t n = 5 + (8 + 4 * X.orbs.size()) + 4 + (8 + 8 * dim); // magic, mode, orbitals, dim, labels
     std::size_t ab[2] = {8, 8};                                      // A and B stores
-    for (const auto& [c, m] : ab_key_counts(X, rank, np)) {
-        const OpSymSet sym = op_sym(static_cast<OpKind>(c[0]), c[1], c[2]);
+    for (const auto& [c, m] : ab_key_counts(run, X, rank, np)) {
+        const OpSymSet sym = op_sym(rules, static_cast<OpKind>(c[0]), c[1], c[2]);
         ab[c[0] == static_cast<int>(OpKind::A) ? 0 : 1] +=
-            m * (16 + bsop_bytes(allowed_blocks(X.secs, sym), allowed_doubles(X.secs, sym), false));
+            m * (16 + bsop_bytes(allowed_blocks(rules, X.secs, sym), allowed_doubles(rules, X.secs, sym), false));
     }
     n += ab[0] + ab[1] + 8 + 8; // empty P and Q stores
     n += 8;                     // S store
     for (int i : externals)
-        for (int s = 0; s < n_one_channels(); ++s) {
-            const OpSymSet sym = op_sym(OpKind::S, s, 0);
-            const bool own = owned_key(i, s, rank, np);
+        for (int s = 0; s < n_one_channels(rules); ++s) {
+            const OpSymSet sym = op_sym(rules, OpKind::S, s, 0);
+            const bool own = owned_key(run.dist, i, s, rank, np);
             n += 8
-                 + bsop_bytes(allowed_blocks(X.secs, sym),
-                              own ? allowed_doubles(X.secs, sym) : allowed_diag_doubles(X.secs, sym),
+                 + bsop_bytes(allowed_blocks(rules, X.secs, sym),
+                              own ? allowed_doubles(rules, X.secs, sym) : allowed_diag_doubles(rules, X.secs, sym),
                               !own);
         }
     n += 8; // cre: both spin slots of every orbital
     for (int i : X.orbs)
         for (int sp = 0; sp < 2; ++sp) {
-            if (sp >= n_one_channels()) {
+            if (sp >= n_one_channels(rules)) {
                 n += bsop_bytes(0, 0, false);
                 continue;
             }
-            const OpSymSet sym = sym_cre(sp);
-            const bool own = owned_cd(i, sp, rank, np);
-            n += bsop_bytes(allowed_blocks(X.secs, sym),
-                            own ? allowed_doubles(X.secs, sym) : allowed_diag_doubles(X.secs, sym),
+            const OpSymSet sym = sym_cre(rules, sp);
+            const bool own = owned_cd(run, i, sp, rank, np);
+            n += bsop_bytes(allowed_blocks(rules, X.secs, sym),
+                            own ? allowed_doubles(rules, X.secs, sym) : allowed_diag_doubles(rules, X.secs, sym),
                             !own);
         }
-    const OpSymSet h = op_sym(OpKind::H, 0, 0);
-    n += bsop_bytes(allowed_blocks(X.secs, h), allowed_doubles(X.secs, h), false);
+    const OpSymSet h = op_sym(rules, OpKind::H, 0, 0);
+    n += bsop_bytes(allowed_blocks(rules, X.secs, h), allowed_doubles(rules, X.secs, h), false);
     return n + 1; // the A/B stub marker
 }
 
-std::size_t estimate_ab_spill_bytes(const BlockShape& X, int rank, int np) {
+std::size_t estimate_ab_spill_bytes(const RunContext& run, const BlockShape& X, int rank, int np) {
+    const SymmetryRules& rules = run.sym;
     std::size_t n = 8;
-    for (const auto& [c, m] : ab_key_counts(X, rank, np)) {
-        const OpSymSet sym = op_sym(static_cast<OpKind>(c[0]), c[1], c[2]);
-        n += m * (20 + bsop_bytes(allowed_blocks(X.secs, sym), allowed_doubles(X.secs, sym), false));
+    for (const auto& [c, m] : ab_key_counts(run, X, rank, np)) {
+        const OpSymSet sym = op_sym(rules, static_cast<OpKind>(c[0]), c[1], c[2]);
+        n += m * (20 + bsop_bytes(allowed_blocks(rules, X.secs, sym), allowed_doubles(rules, X.secs, sym), false));
     }
     return n;
 }
 
-std::size_t estimate_isometry_file_bytes(const BlockShape& X, const BlockShape& Y) {
+std::size_t estimate_isometry_file_bytes(const SymmetryRules& rules, const BlockShape& X, const BlockShape& Y) {
     std::size_t n = 0;
     for (int a = 0; a < 4; ++a) { // the four dot slices: (block sector, kept sector) pairs
         std::size_t nb = 0, v = 0;
-        if (a < n_dot_states())
+        if (a < rules.n_dot_states)
             for (const SecRange& x : X.secs)
                 for (const SecRange& y : Y.secs)
-                    if (x.len && y.len && fuses_to(x.q, dot_qn(a), y.q)) {
+                    if (x.len && y.len && rules.fuses_to(x.q, rules.dot_qn(a), y.q)) {
                         ++nb;
                         v += static_cast<std::size_t>(x.len) * y.len;
                     }
@@ -266,14 +276,17 @@ std::size_t estimate_isometry_file_bytes(const BlockShape& X, const BlockShape& 
     return n + (8 + 16 * X.secs.size()) + (8 + 16 * Y.secs.size()) + 4 + 4 + 1;
 }
 
-std::size_t estimate_dotvec_file_bytes(const BlockShape& L, const BlockShape& R, SZ target) {
-    const PsiCount c = psi_count(L, R, target);
+std::size_t estimate_dotvec_file_bytes(const SymmetryRules& rules,
+                                       const BlockShape& L,
+                                       const BlockShape& R,
+                                       SZ target) {
+    const PsiCount c = psi_count(rules, L, R, target);
     // the header and the block count per dot pair, then per block its offsets and dims and values
-    return 7 + 8 * static_cast<std::size_t>(n_dot_pairs()) + 24 * c.blocks + 8 * c.doubles;
+    return 7 + 8 * static_cast<std::size_t>(rules.n_dot_pairs()) + 24 * c.blocks + 8 * c.doubles;
 }
 
-std::size_t estimate_psi_doubles(const BlockShape& L, const BlockShape& R, SZ target) {
-    return psi_count(L, R, target).doubles;
+std::size_t estimate_psi_doubles(const SymmetryRules& rules, const BlockShape& L, const BlockShape& R, SZ target) {
+    return psi_count(rules, L, R, target).doubles;
 }
 
 } // namespace compop

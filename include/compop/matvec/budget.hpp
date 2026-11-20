@@ -11,6 +11,8 @@
 
 namespace compop {
 
+struct RunContext;
+
 // What a plan's operands occupy on the device, per distinct block of this rank's terms.
 struct OperandCensus {
     std::size_t up_doubles = 0;     // uploaded into d_op
@@ -95,7 +97,7 @@ PlanBudget host_plan_budget(long chunk_budget);
 
 // Applies the residency changes the budget assumed (the ledger, the park plan, the cre/des
 // arming) and prints its report. Runs before the compile; the executor reads all three.
-void prepare_matvec_residency(const PlanBudget& b);
+void prepare_matvec_residency(const RunContext& run, const PlanBudget& b);
 
 // The adaptive U/V budget (doubles per buffer): the reserve and a fragmentation cushion out of the
 // baseline free VRAM, the rest split between the two buffers. 0: no device or no room.

@@ -13,8 +13,14 @@
 #include "compop/core/fcidump.hpp"
 #include "compop/core/matrix.hpp"
 #include "compop/store/renorm_block.hpp"
+#include "test_run.hpp"
 
 using namespace compop;
+using dmrg_test::test_run;
+
+namespace {
+const SymmetryRules& u1 = symmetry_rules(SymMode::U1);
+} // namespace
 
 namespace {
 double mad(const DenseMatrix& A, const DenseMatrix& B) {
@@ -51,9 +57,9 @@ int main(int argc, char** argv) {
         return v;
     };
 
-    RenormBlock R = init_renorm_block(K - 1, ints, complement(K - 1, K - 1));
+    RenormBlock R = init_renorm_block(u1, K - 1, ints, complement(K - 1, K - 1));
     for (int p = K - 2; p >= 1; --p) { // prepend p; stop at 1 so {0} stays external
-        R = grow_renorm_left(R, p, ints, complement(p, K - 1), DenseMatrix());
+        R = grow_renorm_left(test_run(), R, p, ints, complement(p, K - 1), DenseMatrix());
         const ExplicitBlock E = build_explicit_block(R.e.orbs);
         const std::vector<int> ext = complement(p, K - 1);
         double dE = 0.0, dS = 0.0, dP = 0.0, dQ = 0.0, dH = 0.0;

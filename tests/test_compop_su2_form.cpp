@@ -29,9 +29,15 @@
 #include "compop/store/operand.hpp"
 #include "compop/store/residency.hpp"
 #include "compop/util/config.hpp"
+#include "test_run.hpp"
 #include "test_util.hpp"
 
 using namespace compop;
+using dmrg_test::test_run;
+
+namespace {
+const SymmetryRules& su2 = symmetry_rules(SymMode::SU2);
+} // namespace
 
 namespace {
 
@@ -100,8 +106,7 @@ int main(int argc, char** argv) {
         return 1;
     }
     std::setvbuf(stdout, nullptr, _IONBF, 0);
-    const SymModeScope scope(SymMode::SU2);
-    const Distribution& dist = dist_1d();
+    const Distribution& dist = test_run(SymMode::SU2).dist;
     const bool dev = gpu_available();
     const Config cfg0 = compop_cfg();
     for (int f = 1; f < argc; ++f) {
@@ -116,26 +121,26 @@ int main(int argc, char** argv) {
         };
         // the lossless chains: L[k] = {0..k}, R[k] = {k..K-1}
         std::vector<RenormBlock> Lc, Rc(static_cast<std::size_t>(K));
-        Lc.push_back(init_renorm_block(0, ints, range(1, K - 1)));
+        Lc.push_back(init_renorm_block(su2, 0, ints, range(1, K - 1)));
         for (int k = 1; k <= K - 2; ++k) {
             const RenormBlock& X = Lc.back();
             Lc.push_back(grow_su2(X,
                                   k,
                                   ints,
                                   range(k + 1, K - 1),
-                                  blockc_identity_su2(couple(X.secs, X.dim(), true), X.secs),
+                                  blockc_identity_su2(couple(su2, X.secs, X.dim(), true), X.secs),
                                   true,
                                   false,
                                   /*form_pq=*/false));
         }
-        Rc[static_cast<std::size_t>(K - 1)] = init_renorm_block(K - 1, ints, range(0, K - 2), 'R');
+        Rc[static_cast<std::size_t>(K - 1)] = init_renorm_block(su2, K - 1, ints, range(0, K - 2), 'R');
         for (int k = K - 2; k >= 1; --k) {
             const RenormBlock& X = Rc[static_cast<std::size_t>(k + 1)];
             Rc[static_cast<std::size_t>(k)] = grow_su2(X,
                                                        k,
                                                        ints,
                                                        range(0, k - 1),
-                                                       blockc_identity_su2(couple(X.secs, X.dim(), false), X.secs),
+                                                       blockc_identity_su2(couple(su2, X.secs, X.dim(), false), X.secs),
                                                        false,
                                                        false,
                                                        /*form_pq=*/false);
@@ -162,7 +167,8 @@ int main(int argc, char** argv) {
             form_PQ_su2(ref, ints, c.ext);
             // the host forming
             {
-                const OpStore<std::array<int, 4>> P = form_comp_P(X, ints, c.ext), Q = form_comp_Q(X, ints, c.ext);
+                const OpStore<std::array<int, 4>> P = form_comp_P(test_run(SymMode::SU2), X, ints, c.ext),
+                                                  Q = form_comp_Q(test_run(SymMode::SU2), X, ints, c.ext);
                 CHECK(P.m.size() == ref.P.m.size() && Q.m.size() == ref.Q.m.size());
                 for (const auto& [key, op] : ref.P.m)
                     w.host = std::fmax(w.host, rel_diff(P.m.at(key), op, X.secs, X.dim()));
@@ -181,8 +187,10 @@ int main(int argc, char** argv) {
                 c1.formpq_resident = 0;
                 compop_cfg_set(c1);
                 GpuBondCtx pout, qout;
-                const OpStore<std::array<int, 4>> P = form_comp_P_gpu(Xp, ints, c.ext, nullptr, &pout, dist);
-                const OpStore<std::array<int, 4>> Q = form_comp_Q_gpu(Xp, ints, c.ext, nullptr, &qout, dist);
+                const OpStore<std::array<int, 4>> P =
+                    form_comp_P_gpu(test_run(SymMode::SU2), Xp, ints, c.ext, nullptr, &pout);
+                const OpStore<std::array<int, 4>> Q =
+                    form_comp_Q_gpu(test_run(SymMode::SU2), Xp, ints, c.ext, nullptr, &qout);
                 compop_cfg_set(cfg0);
                 CHECK(pout.empty() && qout.empty());
                 for (const auto& [key, op] : ref.P.m)
@@ -196,8 +204,10 @@ int main(int argc, char** argv) {
                 c1.formpq_resident = 1;
                 compop_cfg_set(c1);
                 GpuBondCtx pout, qout;
-                const OpStore<std::array<int, 4>> P = form_comp_P_gpu(Xp, ints, c.ext, nullptr, &pout, dist);
-                const OpStore<std::array<int, 4>> Q = form_comp_Q_gpu(Xp, ints, c.ext, nullptr, &qout, dist);
+                const OpStore<std::array<int, 4>> P =
+                    form_comp_P_gpu(test_run(SymMode::SU2), Xp, ints, c.ext, nullptr, &pout);
+                const OpStore<std::array<int, 4>> Q =
+                    form_comp_Q_gpu(test_run(SymMode::SU2), Xp, ints, c.ext, nullptr, &qout);
                 compop_cfg_set(cfg0);
                 for (const auto* pr : {&P, &Q}) {
                     const OpStore<std::array<int, 4>>& R = pr == &P ? ref.P : ref.Q;
@@ -223,9 +233,9 @@ int main(int argc, char** argv) {
             std::vector<SContrib> recipe;
             std::vector<DenseMatrix> dots;
             comp_S_recipe_su2(X, c.p, ints, c.s_ext, bx, c.sys, recipe, dots);
-            const std::map<RecipeKey, DotOp> host = reduce_recipe(recipe, dots, bx.secs, bx.M);
+            const std::map<RecipeKey, DotOp> host = reduce_recipe(su2, recipe, dots, bx.secs, bx.M);
             const std::map<std::array<int, 2>, DotOp> got =
-                comp_S_facs_su2_gpu_reduced(Xp, c.p, ints, c.s_ext, c.sys, nullptr, dist);
+                comp_S_facs_su2_gpu_reduced(test_run(SymMode::SU2), Xp, c.p, ints, c.s_ext, c.sys, nullptr);
             for (int i : c.s_ext) {
                 const DotOp& g = got.at({i, 0});
                 const auto hit = host.find({recipe_code(Fam::S), {i, 0, 0, 0}});

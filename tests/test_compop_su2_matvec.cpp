@@ -17,9 +17,15 @@
 #include "compop/heff/matvec_su2.hpp"
 #include "compop/renorm/grow_su2.hpp"
 #include "su2_ref.hpp"
+#include "test_run.hpp"
 #include "test_util.hpp"
 
 using namespace compop;
+using dmrg_test::test_run;
+
+namespace {
+const SymmetryRules& su2 = symmetry_rules(SymMode::SU2);
+} // namespace
 
 namespace {
 
@@ -54,16 +60,15 @@ int main(int argc, char** argv) {
         return dmrg_test::summary();
     const FCIDUMP fd = read_fcidump(argv[1]);
     const Integrals ints{&fd};
-    const SymModeScope scope(SymMode::SU2);
-    const RenormBlock L = init_renorm_block(0, ints, {1, 2, 3});
-    const RenormBlock R = init_renorm_block(3, ints, {0, 1, 2});
+    const RenormBlock L = init_renorm_block(su2, 0, ints, {1, 2, 3});
+    const RenormBlock R = init_renorm_block(su2, 3, ints, {0, 1, 2});
     const su2ref::Object& spectra = t["bond22_spectra"]["spectra"].o();
     int nsec = 0;
     double worst = 0.0, asym = 0.0;
     for (const auto& [key, want] : spectra)
         for (const bool nc : {true, false}) {
             const su2ref::Sector sec = su2ref::sector(key);
-            const CompH h = build_comp_su2(L, 1, R, 2, ints, SZ{sec.n, sec.two_s}, nc);
+            const CompH h = build_comp_su2(test_run(SymMode::SU2).dist, L, 1, R, 2, ints, SZ{sec.n, sec.two_s}, nc);
             DotBlockVec e = canonical_psi_su2(h);
             const int dim = static_cast<int>(flat(e).size());
             if (dim == 0)
@@ -71,7 +76,7 @@ int main(int argc, char** argv) {
             DenseMatrix H(dim, dim, 0.0);
             for (int k = 0; k < dim; ++k) {
                 set_flat(e, k);
-                const std::vector<double> col = flat(apply_su2(h, e));
+                const std::vector<double> col = flat(apply_su2(h, e, test_run(SymMode::SU2).dist));
                 for (int r = 0; r < dim; ++r)
                     H(r, k) = col[static_cast<std::size_t>(r)];
             }

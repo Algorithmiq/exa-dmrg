@@ -32,9 +32,11 @@
 #include "compop/store/serialize.hpp"
 #include "compop/sweep/driver.hpp"
 #include "compop/sweep/retained.hpp"
+#include "test_run.hpp"
 #include "test_util.hpp"
 
 using namespace compop;
+using dmrg_test::test_run;
 
 namespace {
 
@@ -48,13 +50,15 @@ bool same_secs(const std::vector<SecRange>& a, const std::vector<SecRange>& b) {
 }
 
 void shapes(const RetainedState& st) {
+    const RunContext& run = test_run(st.sym);
+    const SymmetryRules& r = run.sym;
     int n = 0;
     for (int side = 0; side < 2; ++side) {
         const std::vector<RenormBlock>& blocks = side == 0 ? st.Lblk : st.Rblk;
         for (const RenormBlock& X : blocks) {
             if (X.dim() == 0)
                 continue;
-            const BlockShape s = block_shape(X, side == 0 ? 'L' : 'R');
+            const BlockShape s = block_shape(r, X, side == 0 ? 'L' : 'R');
             CHECK(s.side == (side == 0 ? 'L' : 'R'));
             CHECK(s.orbs == X.e.orbs);
             CHECK(same_secs(s.secs, X.secs));
@@ -66,25 +70,26 @@ void shapes(const RetainedState& st) {
     CHECK(n > 0);
     const BlockShape v = vacuum_shape('R');
     CHECK(v.dim() == 1 && v.orbs.empty() && v.side == 'R');
-    const BondShape b = bond_shape(1, 10, block_shape(st.Lblk[0], 'L'), v, SZ(14, 0), 1, +1);
+    const BondShape b = bond_shape(1, 10, block_shape(r, st.Lblk[0], 'L'), v, SZ(14, 0), 1, +1);
     CHECK(b.sys_normal && b.grow_dir == 1 && b.L.orbs.size() == 1);
     CHECK(!bond_shape(7, 10, v, v, SZ(14, 0), 1, 0).sys_normal);
     // an empty block in the Ψ estimate is the vacuum of a chain end: two dots, 4 (U1) or 3 (SU2)
     // entry pairs of two electrons and spin 0
-    const std::size_t two_dots = estimate_psi_doubles(vacuum_shape('L'), v, SZ(2, 0));
-    CHECK(two_dots == (sym_mode() == SymMode::SU2 ? 3u : 4u));
-    CHECK(estimate_psi_doubles(BlockShape(), BlockShape(), SZ(2, 0)) == two_dots);
+    const std::size_t two_dots = estimate_psi_doubles(r, vacuum_shape('L'), v, SZ(2, 0));
+    CHECK(two_dots == (r.spin_adapted() ? 3u : 4u));
+    CHECK(estimate_psi_doubles(r, BlockShape(), BlockShape(), SZ(2, 0)) == two_dots);
 }
 
 // The allowed-pair sums of keys that differ only in values a hash could mix up.
 void memo_keys() {
+    const SymmetryRules& r = symmetry_rules(SymMode::U1);
     const std::vector<SecRange> vac = vacuum_shape('L').secs;
     const std::vector<SecRange> low{SecRange{SZ(-2, -2), 0, 1}};
-    CHECK(allowed_doubles(vac, OpSymSet{OpSym{-2, -2}}) == 0);
-    CHECK(allowed_doubles(vac, OpSymSet{OpSym{0, 0}}) == 1);
-    CHECK(allowed_diag_doubles(vac, OpSymSet{OpSym{0, 0}}) == 1);
-    CHECK(allowed_doubles(low, OpSymSet{OpSym{-2, -2}}) == 0);
-    CHECK(allowed_blocks(low, OpSymSet{OpSym{0, 0}}) == 1);
+    CHECK(allowed_doubles(r, vac, OpSymSet{OpSym{-2, -2}}) == 0);
+    CHECK(allowed_doubles(r, vac, OpSymSet{OpSym{0, 0}}) == 1);
+    CHECK(allowed_diag_doubles(r, vac, OpSymSet{OpSym{0, 0}}) == 1);
+    CHECK(allowed_doubles(r, low, OpSymSet{OpSym{-2, -2}}) == 0);
+    CHECK(allowed_blocks(r, low, OpSymSet{OpSym{0, 0}}) == 1);
 }
 
 std::vector<int> complement(int K, int lo, int hi) {
@@ -136,42 +141,44 @@ void report(const char* what, std::size_t est, std::size_t lay) {
 
 // The two-site wavefunction of the bond between L and R in sector `target` as the engine lays it
 // out: U1 from the dense form, SU2 over the coupled entry pairs in the target (canonical_psi_su2).
-DotBlockVec psi_layout(const RenormBlock& L, const RenormBlock& R, SZ target) {
-    if (sym_mode() != SymMode::SU2) {
-        const int nd = n_dot_states();
-        return DotBlockVec::from_dense(DenseMatrix(nd * L.dim(), nd * R.dim(), 0.0), L.secs, R.secs, target);
+DotBlockVec psi_layout(const SymmetryRules& r, const RenormBlock& L, const RenormBlock& R, SZ target) {
+    if (!r.spin_adapted()) {
+        const int nd = r.n_dot_states;
+        return DotBlockVec::from_dense(r, DenseMatrix(nd * L.dim(), nd * R.dim(), 0.0), L.secs, R.secs, target);
     }
     DotBlockVec v;
-    const CoupledBasis cl = couple(L.secs, L.dim(), true), cr = couple(R.secs, R.dim(), false);
+    const CoupledBasis cl = couple(r, L.secs, L.dim(), true), cr = couple(r, R.secs, R.dim(), false);
     for (const CoupledEntry& a : cl.e)
         for (const CoupledEntry& b : cr.e)
             if (in_target_su2(a, b, target))
-                v.blk[dot_pair(a.dot, b.dot)].blocks.push_back({a.start, b.start, DenseMatrix(a.len, b.len, 0.0)});
+                v.blk[r.dot_pair(a.dot, b.dot)].blocks.push_back({a.start, b.start, DenseMatrix(a.len, b.len, 0.0)});
     return v;
 }
 
 void block_estimates(const FCIDUMP& fd, const RetainedState& st) {
+    const RunContext& run = test_run(st.sym);
+    const SymmetryRules& r = run.sym;
     const int K = fd.norb;
     const SZ target(fd.nelec, fd.ms2);
-    const SymMode mode = sym_mode();
+    const SymMode mode = r.kind;
     const bool exact_sh = mode != SymMode::SU2;
     for (int b = 1; b <= K - 3; ++b) {
         const RenormBlock& L = st.Lblk[static_cast<std::size_t>(b) - 1];
         const RenormBlock& R = st.Rblk[static_cast<std::size_t>(b) + 2];
         if (L.dim() == 0 || R.dim() == 0)
             continue;
-        const BlockShape sL = block_shape(L, 'L'), sR = block_shape(R, 'R');
+        const BlockShape sL = block_shape(r, L, 'L'), sR = block_shape(r, R, 'R');
         const std::vector<int> extL = complement(K, 0, b - 1), extR = complement(K, b + 2, K - 1);
         std::printf("bond %d (ML %d, MR %d):\n", b, L.dim(), R.dim());
-        const std::size_t cd = estimate_cd_region_doubles(&sL, &sR), cd_lay = compop_cd_region_doubles(&L, &R);
+        const std::size_t cd = estimate_cd_region_doubles(r, &sL, &sR), cd_lay = compop_cd_region_doubles(run, &L, &R);
         report("cre/des region (bound)", cd, cd_lay);
         CHECK(cd >= cd_lay);
         if (sL.fill == 1.0 && sR.fill == 1.0)
             CHECK(cd == cd_lay);
-        const std::size_t ab = estimate_ab_owned_doubles(sL, 0, 1);
+        const std::size_t ab = estimate_ab_owned_doubles(run, sL, 0, 1);
         report("A/B owned (bound)", ab, store_velems(L.A) + store_velems(L.B));
         CHECK(ab >= store_velems(L.A) + store_velems(L.B));
-        const BlockDoubles hd = estimate_block_doubles(sL, extL, 0, 1);
+        const BlockDoubles hd = estimate_block_doubles(run, sL, extL, 0, 1);
         report("host block (bound)",
                hd.total(),
                cd_elems(L) + store_velems(L.A) + store_velems(L.B) + store_velems(L.S) + L.H.elems());
@@ -192,24 +199,24 @@ void block_estimates(const FCIDUMP& fd, const RetainedState& st) {
         Lnopq.P.m.clear();
         Lnopq.Q.m.clear();
         const std::size_t fb = bytes_of([&](std::ostream& os) { write_renorm_block(os, Lnopq, mode); });
-        report("block file (bytes, bound)", estimate_block_file_bytes(sL, extL, 0, 1), fb);
-        CHECK(estimate_block_file_bytes(sL, extL, 0, 1) >= fb);
-        report("A/B spill file (bytes, bound)", estimate_ab_spill_bytes(sL, 0, 1), spill_bytes(L));
-        CHECK(estimate_ab_spill_bytes(sL, 0, 1) >= spill_bytes(L));
+        report("block file (bytes, bound)", estimate_block_file_bytes(run, sL, extL, 0, 1), fb);
+        CHECK(estimate_block_file_bytes(run, sL, extL, 0, 1) >= fb);
+        report("A/B spill file (bytes, bound)", estimate_ab_spill_bytes(run, sL, 0, 1), spill_bytes(L));
+        CHECK(estimate_ab_spill_bytes(run, sL, 0, 1) >= spill_bytes(L));
         // the two-site wavefunction's layout and its warm-start file; in SU2 mode also the targets
         // of S = 1 and S = 3/2, whose entry pairs the triangle rule widens
         std::vector<SZ> targets{target};
         if (mode == SymMode::SU2)
             targets.insert(targets.end(), {SZ(target.n, target.two_sz + 2), SZ(target.n - 1, target.two_sz + 3)});
         for (const SZ& t : targets) {
-            const DotBlockVec psi = psi_layout(L, R, t);
-            const std::size_t pe = estimate_psi_doubles(sL, sR, t);
+            const DotBlockVec psi = psi_layout(r, L, R, t);
+            const std::size_t pe = estimate_psi_doubles(r, sL, sR, t);
             char what[48];
             std::snprintf(what, sizeof what, "two-site state (N %d, 2S %d)", t.n, t.two_sz);
             report(what, pe, static_cast<std::size_t>(psi.stored()));
             CHECK(pe == static_cast<std::size_t>(psi.stored()));
-            const std::size_t wf = bytes_of([&](std::ostream& os) { write_dotblockvec(os, psi); });
-            CHECK(estimate_dotvec_file_bytes(sL, sR, t) == wf);
+            const std::size_t wf = bytes_of([&](std::ostream& os) { write_dotblockvec(os, psi, mode); });
+            CHECK(estimate_dotvec_file_bytes(r, sL, sR, t) == wf);
             CHECK(dav_device_bytes(40, static_cast<int>(pe), 1)
                   == dav_device_bytes(40, static_cast<int>(psi.stored()), 1));
         }
@@ -217,19 +224,19 @@ void block_estimates(const FCIDUMP& fd, const RetainedState& st) {
         const bool sys_normal = (b + 1) <= (K - 1 - b);
         const RenormBlock& X = sys_normal ? R : L;
         const std::vector<int>& ext = sys_normal ? extR : extL;
-        const std::size_t pq = comp_pq_resident_doubles(X.secs, ext, true, 0, 1);
-        CHECK(pq == comp_pq_resident_doubles(X, ext, true));
-        const std::size_t ph = store_velems(form_comp_P(X, Integrals{&fd}, ext));
+        const std::size_t pq = comp_pq_resident_doubles(run, X.secs, ext, true, 0, 1);
+        CHECK(pq == comp_pq_resident_doubles(run, X, ext, true));
+        const std::size_t ph = store_velems(form_comp_P(run, X, Integrals{&fd}, ext));
         report("resident P (bound of the host P)", pq, ph);
         CHECK(pq >= ph);
-        const std::size_t qq = comp_pq_resident_doubles(X.secs, ext, false, 0, 1);
-        const std::size_t qh = store_velems(form_comp_Q(X, Integrals{&fd}, ext));
+        const std::size_t qq = comp_pq_resident_doubles(run, X.secs, ext, false, 0, 1);
+        const std::size_t qh = store_velems(form_comp_Q(run, X, Integrals{&fd}, ext));
         report("resident Q (bound of the host Q)", qq, qh);
         CHECK(qq >= qh);
         // the slabs: one budget above everything holds a whole group, a tiny one a block
-        const std::size_t big = comp_pq_max_slab_doubles(X.secs, ext, true, 1L << 40);
+        const std::size_t big = comp_pq_max_slab_doubles(run, X.secs, ext, true, 1L << 40);
         CHECK(big > 0 && big <= pq);
-        const std::size_t small = comp_pq_max_slab_doubles(X.secs, ext, true, 1);
+        const std::size_t small = comp_pq_max_slab_doubles(run, X.secs, ext, true, 1);
         std::size_t blk = 0;
         for (const SecRange& a : X.secs)
             for (const SecRange& c : X.secs)
@@ -239,30 +246,32 @@ void block_estimates(const FCIDUMP& fd, const RetainedState& st) {
 }
 
 void grown_estimates(const FCIDUMP& fd, const RetainedState& st) {
+    const RunContext& run = test_run(st.sym);
+    const SymmetryRules& r = run.sym;
     const int K = fd.norb;
-    const bool exact_sh = sym_mode() != SymMode::SU2; // as in block_estimates
+    const bool exact_sh = !r.spin_adapted(); // as in block_estimates
     for (int b = 1; b <= K - 2; ++b) {
         const RenormBlock& X = st.Lblk[static_cast<std::size_t>(b) - 1];
         const RenormBlock& Y = st.Lblk[static_cast<std::size_t>(b)];
         const BlockC& C = st.CsysBc[static_cast<std::size_t>(b)];
         if (X.dim() == 0 || Y.dim() == 0)
             continue;
-        const BlockShape sX = block_shape(X, 'L'), sY = block_shape(Y, 'L');
+        const BlockShape sX = block_shape(r, X, 'L'), sY = block_shape(r, Y, 'L');
         const std::vector<int> extY = complement(K, 0, b);
         if (C.keptDim > 0) {
             const std::size_t iso = bytes_of([&](std::ostream& os) { write_blockc(os, C); });
-            report("isometry file (bytes)", estimate_isometry_file_bytes(sX, sY), iso);
-            CHECK(estimate_isometry_file_bytes(sX, sY) == iso);
+            report("isometry file (bytes)", estimate_isometry_file_bytes(r, sX, sY), iso);
+            CHECK(estimate_isometry_file_bytes(r, sX, sY) == iso);
         }
-        const std::size_t ab = estimate_stash_doubles(sY, 0, 1);
+        const std::size_t ab = estimate_stash_doubles(run, sY, 0, 1);
         report("grown A/B (bound)", ab, store_velems(Y.A) + store_velems(Y.B));
-        const std::size_t sh = estimate_sh_region_doubles(sY, extY);
+        const std::size_t sh = estimate_sh_region_doubles(r, sY, extY);
         report(exact_sh ? "S/H region" : "S/H region (bound)", sh, store_velems(Y.S) + Y.H.velems());
         CHECK(sh >= store_velems(Y.S) + Y.H.velems());
         if (sY.fill == 1.0 && exact_sh)
             CHECK(sh == store_velems(Y.S) + Y.H.velems());
         for (long budget : {1L, 1000L, 1L << 40}) {
-            const std::vector<long> slabs = estimate_sh_slabs(sY, extY, budget);
+            const std::vector<long> slabs = estimate_sh_slabs(r, sY, extY, budget);
             long sum = 0;
             for (long x : slabs)
                 sum += x;
@@ -271,14 +280,16 @@ void grown_estimates(const FCIDUMP& fd, const RetainedState& st) {
             CHECK(exact_sh ? slabs.back() == static_cast<long>(Y.H.velems())
                            : slabs.back() >= static_cast<long>(Y.H.velems()));
         }
-        CHECK(estimate_sh_slabs(sY, extY, 1L << 40).size() == 2);
-        CHECK(estimate_grow_res_doubles(sX, sY, 1000) >= 2000);
-        CHECK(estimate_stash_doubles(sY, 0, 1) >= store_velems(Y.A) + store_velems(Y.B));
+        CHECK(estimate_sh_slabs(r, sY, extY, 1L << 40).size() == 2);
+        CHECK(estimate_grow_res_doubles(r, sX, sY, 1000) >= 2000);
+        CHECK(estimate_stash_doubles(run, sY, 0, 1) >= store_velems(Y.A) + store_velems(Y.B));
     }
 }
 
 // On a device: the formed P/Q against their resident outputs, and a grow's A/B stash.
 void device_estimates(const FCIDUMP& fd, const RetainedState& st) {
+    const RunContext& run = test_run(st.sym);
+    const SymmetryRules& r = run.sym;
     if (!gpu_available()) {
         std::printf("no GPU: device checks skipped\n");
         return;
@@ -291,11 +302,11 @@ void device_estimates(const FCIDUMP& fd, const RetainedState& st) {
             continue;
         const std::vector<int> ext = complement(K, b + 2, K - 1);
         GpuBondCtx pout, qout;
-        form_comp_P_gpu(R, ints, ext, nullptr, &pout);
-        form_comp_Q_gpu(R, ints, ext, nullptr, &qout);
-        report("resident P (bytes)", comp_pq_resident_doubles(R.secs, ext, true, 0, 1) * 8, pout.resident_bytes());
-        CHECK(comp_pq_resident_doubles(R.secs, ext, true, 0, 1) * 8 == pout.resident_bytes());
-        CHECK(comp_pq_resident_doubles(R.secs, ext, false, 0, 1) * 8 == qout.resident_bytes());
+        form_comp_P_gpu(run, R, ints, ext, nullptr, &pout);
+        form_comp_Q_gpu(run, R, ints, ext, nullptr, &qout);
+        report("resident P (bytes)", comp_pq_resident_doubles(run, R.secs, ext, true, 0, 1) * 8, pout.resident_bytes());
+        CHECK(comp_pq_resident_doubles(run, R.secs, ext, true, 0, 1) * 8 == pout.resident_bytes());
+        CHECK(comp_pq_resident_doubles(run, R.secs, ext, false, 0, 1) * 8 == qout.resident_bytes());
     }
     for (int b = 1; b <= K - 2; ++b) {
         const RenormBlock& X = st.Lblk[static_cast<std::size_t>(b) - 1];
@@ -303,8 +314,8 @@ void device_estimates(const FCIDUMP& fd, const RetainedState& st) {
         if (X.dim() == 0 || C.keptDim == 0)
             continue;
         GpuBondCtx stash;
-        const RenormBlock Y = grow_renorm_bs_gpu(X, b, ints, complement(K, 0, b), C, nullptr, &stash, {}, false);
-        const std::size_t est = estimate_stash_doubles(block_shape(Y, 'L'), 0, 1) * 8;
+        const RenormBlock Y = grow_renorm_bs_gpu(run, X, b, ints, complement(K, 0, b), C, nullptr, &stash, {}, false);
+        const std::size_t est = estimate_stash_doubles(run, block_shape(r, Y, 'L'), 0, 1) * 8;
         report("A/B stash (bytes, bound)", est, stash.resident_bytes());
         CHECK(est >= stash.resident_bytes());
         CHECK(stash.resident_bytes() == (store_velems(Y.A) + store_velems(Y.B)) * 8);
@@ -334,7 +345,6 @@ int main(int argc, char** argv) {
     s.sym = SymMode::SU2;
     RetainedState su;
     run_dmrg(fd, fd.nelec, fd.ms2, 24, 2, s, &su);
-    const SymModeScope su2(SymMode::SU2);
     shapes(su);
     block_estimates(fd, su);
     grown_estimates(fd, su);

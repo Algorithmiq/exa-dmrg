@@ -1,6 +1,6 @@
 // The Abelian view of a spin-adapted bond, through which the U(1) observables measure an SU(2)
 // state: both blocks uncoupled to (N, 2M) labels and the M = S component of the bond's state
-// (state/uncouple_su2.hpp). The view is the only place the measurements switch the symmetry mode.
+// (state/uncouple_su2.hpp). The view hands the observables the U(1) labels (BondContext::labels).
 #pragma once
 
 #include <vector>
@@ -19,8 +19,8 @@ struct AbelianBond {
     StateBlock psi; // every root, uncoupled
 };
 
-// The view of a bond with blocks Lb/Rb and the roots psi over the coupled bases cbL/cbR, in the
-// SU(2) mode.
+// The view of a bond with blocks Lb/Rb (SU(2) labels) and the roots psi over the coupled bases
+// cbL/cbR.
 AbelianBond abelian_view(const StateBlock& psi,
                          const CoupledBasis& cbL,
                          const CoupledBasis& cbR,
@@ -28,15 +28,15 @@ AbelianBond abelian_view(const StateBlock& psi,
                          const RenormBlock& Rb,
                          SZ target);
 
-// Hands bond b's view to the visitor of `run` in the U(1) mode; cs: the bond's isometry, uncoupled
-// (null: none).
+// Hands bond b's view to the visitor of `run` with the U(1) labels; cs: the bond's isometry,
+// uncoupled (null: none).
 void visit_abelian(const RunContext& run,
                    const BondVisitor& visit,
                    const AbelianBond& bond,
                    int b,
                    const BlockC* cs = nullptr);
 
-// Completes observables that measured Abelian views, in order, in the U(1) mode. Collective.
+// Completes observables that measured Abelian views, in order. Collective.
 void finish_abelian(const std::vector<Observable*>& obs);
 
 } // namespace compop

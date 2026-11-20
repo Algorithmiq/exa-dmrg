@@ -129,10 +129,6 @@ BlockSparseOp to_blocksparse(const SymmetryRules& rules,
                              const std::vector<SecRange>& braS,
                              const std::vector<SecRange>& ketS,
                              const OpSymSet& allowed);
-BlockSparseOp to_blocksparse(const DenseMatrix& O,
-                             const std::vector<SecRange>& braS,
-                             const std::vector<SecRange>& ketS,
-                             const OpSymSet& allowed);
 
 // --- Block-sparse arithmetic over a single (bra==ket) sector basis -----------------------
 // Structural (no tolerance): used to build renormalized operators without ever forming the
@@ -172,8 +168,6 @@ BlockSparseOp bs_adjoint(const SymmetryRules& rules,
                          const BlockSparseOp& A,
                          int two_k,
                          const std::vector<SecRange>& secs);
-BlockSparseOp bs_adjoint(const BlockSparseOp& A, int two_k, const std::vector<SecRange>& secs);
-BlockSparseOp bs_adjoint(const BlockSparseOp& A, int two_k, const std::vector<SecRange>& secs, SymMode sym);
 
 // Shrink a full operator in place to a compact stub: each block becomes its diagonal column
 // (min(rows,cols) × 1 — the only host data any consumer reads from a shell: the matvec diagonal), the

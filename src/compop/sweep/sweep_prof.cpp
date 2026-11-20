@@ -996,15 +996,6 @@ void arrival_report_and_reset(const RunContext &ctx) {
     a.bonds = 0;
 }
 
-void arrival_reset() {
-    if (const RunContext *run = current_run())
-        arrival_reset(*run);
-}
-void arrival_settle() {
-    if (const RunContext *run = current_run())
-        arrival_settle(*run);
-}
-
 void sweep_vram2_report_and_reset(const RunContext &ctx) {
     Vram2Peaks &v = ctx.prof.vram2;
     if (v.any && ctx.comm.root())

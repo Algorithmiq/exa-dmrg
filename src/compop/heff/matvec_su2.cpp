@@ -17,6 +17,11 @@
 namespace compop {
 namespace {
 
+// The bond Hamiltonian below is the spin-adapted one; its labels are read under the SU(2) rules.
+const SymmetryRules& su2_rules() {
+    return symmetry_rules(SymMode::SU2);
+}
+
 // The owner of a recipe source: the owner of a stored operator of X (Distribution::owner), -1 for
 // one every rank holds (the identity, the parity, the block H, an operator of another block).
 int source_owner(const BlockSparseOp* src, const RenormBlock& X, const Distribution& dist) {
@@ -132,7 +137,8 @@ void reduce_side(CompH& h,
                            formed ? formed->Q : nullptr);
     // The forming entries are kept in both modes: the device plan forms the shells from them, and
     // the term owners read the sources of a formed factor from them.
-    auto ops = reduce_recipe(recipe,
+    auto ops = reduce_recipe(su2_rules(),
+                             recipe,
                              dots,
                              bx.secs,
                              bx.M,
@@ -180,7 +186,8 @@ void agree_terms(const CompH& h, const Distribution& dist, std::size_t s_lo, std
 
 } // namespace
 
-CompH build_comp_su2(const RenormBlock& L,
+CompH build_comp_su2(const Distribution& dist,
+                     const RenormBlock& L,
                      int c1,
                      const RenormBlock& R,
                      int c2,
@@ -188,16 +195,16 @@ CompH build_comp_su2(const RenormBlock& L,
                      SZ target,
                      bool sys_normal,
                      bool device_forming,
-                     const Distribution& dist,
                      SU2Formed* formed) {
+    const SymmetryRules& rules = su2_rules();
     CompH h;
     h.target = target;
     h.ML = L.dim();
     h.MR = R.dim();
     h.sysSecs = L.secs;
     h.envSecs = R.secs;
-    h.cbL = couple(L.secs, L.dim(), /*sysSide=*/true);
-    h.cbR = couple(R.secs, R.dim(), /*sysSide=*/false);
+    h.cbL = couple(rules, L.secs, L.dim(), /*sysSide=*/true);
+    h.cbR = couple(rules, R.secs, R.dim(), /*sysSide=*/false);
     std::vector<int> sysExt = {c2};
     for (int o : R.e.orbs)
         sysExt.push_back(o);
@@ -313,7 +320,7 @@ CompH build_comp_su2(const RenormBlock& L,
         }
     // Σ_{i ∈ sys} [a†_i ⊗ S'_i(env)]⁰ + transpose ; Σ_{i ∈ env} [S'_i(sys) ⊗ a†_i]⁰ + transpose
     const std::size_t s_lo = h.terms.size();
-    emit_s_terms(sysOrbs, envOrbs, [&](bool sys_cre, int i, int /*s*/, double sign) {
+    emit_s_terms(rules, sysOrbs, envOrbs, [&](bool sys_cre, int i, int /*s*/, double sign) {
         const int cre = recipe_code(Fam::Cre), sp = recipe_code(Fam::S);
         emit(side_op(h.sys, sys_cre ? cre : sp, {i, 0, 0, 0}, false),
              side_op(h.env, sys_cre ? sp : cre, {i, 0, 0, 0}, false),
@@ -334,7 +341,8 @@ CompH build_comp_su2(const RenormBlock& L,
     // P: (−1)^k each → +1; B/Q: adjoints → the transpose partner, which the with_hc emission of the
     // canonical term already is). Diagonal i = j: once, B·Q with its partner, A·P (rank 0) with its
     // partner.
-    emit_pair_terms(sys_normal ? sysOrbs : envOrbs,
+    emit_pair_terms(rules,
+                    sys_normal ? sysOrbs : envOrbs,
                     dist,
                     [&](const std::array<int, 4>& key, Fam f, double mult, bool hc, int ow, int, int) {
                         const int fn = recipe_code(f), fc = recipe_code(f == Fam::A ? Fam::P : Fam::Q);
@@ -370,7 +378,7 @@ struct EntryIndex {
 } // namespace
 
 bool in_target_su2(const CoupledEntry& a, const CoupledEntry& b, const SZ& target) {
-    for (const SZ& q : fuse(a.q, b.q))
+    for (const SZ& q : su2_rules().fuse(a.q, b.q))
         if (q == target)
             return true;
     return false;
@@ -461,7 +469,8 @@ DotBlockVec canonical_psi_su2(const CompH& h) {
     for (const CoupledEntry& a : h.cbL.e)
         for (const CoupledEntry& b : h.cbR.e)
             if (in_target(a, b, h.target))
-                v.blk[dot_pair(a.dot, b.dot)].blocks.push_back({a.start, b.start, DenseMatrix(a.len, b.len, 0.0)});
+                v.blk[su2_rules().dot_pair(a.dot, b.dot)].blocks.push_back(
+                    {a.start, b.start, DenseMatrix(a.len, b.len, 0.0)});
     return v;
 }
 
@@ -477,7 +486,7 @@ DotBlockVec apply_su2(const CompH& h, const DotBlockVec& psi, const Distribution
         for (BlockVec::Blk& b : bv.blocks)
             out[{b.r0, b.c0}] = &b.m;
 
-    const SymmetryRules& rules = symmetry_rules();
+    const SymmetryRules& rules = su2_rules();
     const int rank = dist.rank();
     for (const HTerm& t : h.terms) {
         if (t.owner != rank)

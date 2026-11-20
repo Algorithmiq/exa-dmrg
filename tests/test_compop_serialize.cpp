@@ -24,8 +24,14 @@
 #include "compop/store/block_pager.hpp"
 #include "compop/store/renorm_block.hpp"
 #include "compop/store/serialize.hpp"
+#include "test_run.hpp"
 
 using namespace compop;
+using dmrg_test::test_run;
+
+namespace {
+const SymmetryRules& u1 = symmetry_rules(SymMode::U1);
+} // namespace
 
 namespace {
 std::vector<int> complement(int K, int lo, int hi) {
@@ -45,7 +51,7 @@ RenormBlock cap_block(RenormBlock blk, int Mmax) {
     DenseMatrix C(blk.dim(), static_cast<int>(keep.size()), 0.0);
     for (int c = 0; c < static_cast<int>(keep.size()); ++c)
         C(keep[c], c) = 1.0;
-    return truncate_block(blk, C);
+    return truncate_block(u1, blk, C);
 }
 double maxdiff(const DenseMatrix& a, const DenseMatrix& b) {
     if (a.rows() != b.rows() || a.cols() != b.cols())
@@ -117,9 +123,9 @@ int main(int argc, char** argv) {
     // P/Q/S (complementary, for the external orbitals) + cre/des + H. Round-trip each via a binary
     // stringstream and require an EXACT match (serialization is a pure copy).
     for (int upto = 0; upto <= std::min(3, K - 2); ++upto) {
-        RenormBlock L = init_renorm_block(0, ints, complement(K, 0, 0));
+        RenormBlock L = init_renorm_block(u1, 0, ints, complement(K, 0, 0));
         for (int p = 1; p <= upto; ++p)
-            L = cap_block(grow_renorm(L, p, ints, complement(K, 0, p), none), Mmax);
+            L = cap_block(grow_renorm(test_run(), L, p, ints, complement(K, 0, p), none), Mmax);
 
         std::stringstream ss(std::ios::in | std::ios::out | std::ios::binary);
         write_renorm_block(ss, L, SymMode::U1);
@@ -134,9 +140,9 @@ int main(int argc, char** argv) {
 
     // BlockPager: same round-trip through a real on-disk file (validates file I/O + dir lifecycle).
     {
-        RenormBlock L = init_renorm_block(0, ints, complement(K, 0, 0));
+        RenormBlock L = init_renorm_block(u1, 0, ints, complement(K, 0, 0));
         for (int p = 1; p <= std::min(2, K - 2); ++p)
-            L = cap_block(grow_renorm(L, p, ints, complement(K, 0, p), none), Mmax);
+            L = cap_block(grow_renorm(test_run(), L, p, ints, complement(K, 0, p), none), Mmax);
         const std::string root = std::filesystem::temp_directory_path().string();
         double d;
         {
@@ -154,9 +160,9 @@ int main(int argc, char** argv) {
     // Saved isometry files: the header round-trips, and a file without it, of the other side, of
     // another site or of the other symmetry is refused.
     {
-        RenormBlock L = init_renorm_block(0, ints, complement(K, 0, 0));
+        RenormBlock L = init_renorm_block(u1, 0, ints, complement(K, 0, 0));
         for (int p = 1; p <= std::min(2, K - 2); ++p)
-            L = cap_block(grow_renorm(L, p, ints, complement(K, 0, p), none), Mmax);
+            L = cap_block(grow_renorm(test_run(), L, p, ints, complement(K, 0, p), none), Mmax);
         const int m = std::min(6, 4 * L.dim());
         DenseMatrix C(4 * L.dim(), m, 0.0);
         for (int j = 0; j < m; ++j)
@@ -210,15 +216,14 @@ int main(int argc, char** argv) {
         v.blk[1].blocks.push_back({0, 2, DenseMatrix(2, 3, 0.25)});
         v.blk[15].blocks.push_back({1, 0, DenseMatrix(1, 1, -1.0)});
         std::stringstream ss(std::ios::in | std::ios::out | std::ios::binary);
-        write_dotblockvec(ss, v);
-        const DotBlockVec w = read_dotblockvec(ss);
+        write_dotblockvec(ss, v, SymMode::U1);
+        const DotBlockVec w = read_dotblockvec(ss, SymMode::U1);
         const bool same = same_dotvec(w, v);
         bool refused = false;
         {
-            const SymModeScope su2(SymMode::SU2);
             std::stringstream in(ss.str(), std::ios::in | std::ios::binary);
             try {
-                (void)read_dotblockvec(in);
+                (void)read_dotblockvec(in, SymMode::SU2);
             }
             catch (const std::runtime_error&) {
                 refused = true;
@@ -235,8 +240,8 @@ int main(int argc, char** argv) {
     // them reads back without them, and a save of the previous format is refused with its version.
     {
         namespace fs = std::filesystem;
-        RenormBlock L = init_renorm_block(0, ints, complement(K, 0, 0));
-        L = cap_block(grow_renorm(L, 1, ints, complement(K, 0, 1), none), Mmax);
+        RenormBlock L = init_renorm_block(u1, 0, ints, complement(K, 0, 0));
+        L = cap_block(grow_renorm(test_run(), L, 1, ints, complement(K, 0, 1), none), Mmax);
         DenseMatrix C(4 * L.dim(), 4, 0.0);
         for (int j = 0; j < 4; ++j)
             C(j, j) = 1.0;

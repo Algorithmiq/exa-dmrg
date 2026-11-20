@@ -20,8 +20,14 @@
 #include "compop/heff/comp.hpp"
 #include "compop/store/renorm_block.hpp"
 #include "heff_dense_oracle.hpp"
+#include "test_run.hpp"
 
 using namespace compop;
+using dmrg_test::test_run;
+
+namespace {
+const SymmetryRules& u1 = symmetry_rules(SymMode::U1);
+} // namespace
 
 namespace {
 
@@ -49,18 +55,18 @@ double maxdiff(const DenseMatrix& a, const DenseMatrix& b) {
 // The lossless chains {0..n-1} grown to the right and {lo..K-1} grown to the left.
 RenormBlock sys_chain(int n, const Integrals& ints, int K) {
     if (n == 0)
-        return init_vacuum_block(complement(K, -1, -1));
-    RenormBlock X = init_renorm_block(0, ints, complement(K, 0, 0));
+        return init_vacuum_block(u1, complement(K, -1, -1));
+    RenormBlock X = init_renorm_block(u1, 0, ints, complement(K, 0, 0));
     for (int p = 1; p <= n - 1; ++p)
-        X = grow_renorm(X, p, ints, complement(K, 0, p), DenseMatrix());
+        X = grow_renorm(test_run(), X, p, ints, complement(K, 0, p), DenseMatrix());
     return X;
 }
 RenormBlock env_chain(int lo, const Integrals& ints, int K) {
     if (lo == K)
-        return init_vacuum_block(complement(K, -1, -1));
-    RenormBlock X = init_renorm_block(K - 1, ints, complement(K, K - 1, K - 1));
+        return init_vacuum_block(u1, complement(K, -1, -1));
+    RenormBlock X = init_renorm_block(u1, K - 1, ints, complement(K, K - 1, K - 1));
     for (int q = K - 2; q >= lo; --q)
-        X = grow_renorm_left(X, q, ints, complement(K, q, K - 1), DenseMatrix());
+        X = grow_renorm_left(test_run(), X, q, ints, complement(K, q, K - 1), DenseMatrix());
     return X;
 }
 
@@ -168,7 +174,8 @@ int main(int argc, char** argv) {
 
     // (1) The dense grow against the explicit block: sys {0..b-1} by b, env {p+1..K-1} by p.
     for (int b = 1; b <= K - 2; ++b) {
-        const RenormBlock G = grow_renorm(sys_chain(b, ints, K), b, ints, complement(K, 0, b), DenseMatrix());
+        const RenormBlock G =
+            grow_renorm(test_run(), sys_chain(b, ints, K), b, ints, complement(K, 0, b), DenseMatrix());
         std::vector<int> orbs(b + 1);
         for (int i = 0; i <= b; ++i)
             orbs[i] = i;
@@ -180,7 +187,7 @@ int main(int argc, char** argv) {
     }
     for (int p = K - 2; p >= 1; --p) {
         const RenormBlock G =
-            grow_renorm_left(env_chain(p + 1, ints, K), p, ints, complement(K, p, K - 1), DenseMatrix());
+            grow_renorm_left(test_run(), env_chain(p + 1, ints, K), p, ints, complement(K, p, K - 1), DenseMatrix());
         std::vector<int> orbs;
         for (int i = p; i < K; ++i)
             orbs.push_back(i);
@@ -201,7 +208,7 @@ int main(int argc, char** argv) {
         const ExplicitBlock Es = build_explicit_block(so), Ee = build_explicit_block(eo);
         for (const bool nc : {true, false})
             for (const bool shell : {false, true}) {
-                const CompH h = build_comp(L, b, R, b + 1, ints, fd.nelec, fd.ms2, nc, shell);
+                const CompH h = build_comp(test_run(), L, b, R, b + 1, ints, fd.nelec, fd.ms2, nc, shell);
                 double d = 0.0, dev = 0.0;
                 auto sysd = [&](const DotOp& O) { return densify(O, L, true, h, dev); };
                 auto envd = [&](const DotOp& O) { return densify(O, R, false, h, dev); };

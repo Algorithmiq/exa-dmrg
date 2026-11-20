@@ -24,8 +24,7 @@ namespace compop {
 // read. The format is a same-host scratch cache (not portable across endianness); it carries a
 // magic header so a stale/foreign file is rejected rather than misread. `sym` is the mode the
 // block's labels are in: the writer records it, the reader refuses a block recorded in another mode
-// and regenerates des in it. Neither reads the run's mode, so the out-of-core workers stay correct
-// while the calling thread holds another mode.
+// and regenerates des in it.
 void write_renorm_block(std::ostream& os, const RenormBlock& rb, SymMode sym);
 RenormBlock read_renorm_block(std::istream& is, SymMode sym);
 
@@ -112,7 +111,7 @@ BlockC read_isometry_file(std::istream& is, SymMode sym, bool sys, int site);
 
 // A two-site wavefunction: a header (magic, version, symmetry mode, dot-pair count) and the
 // mode's dot-pair slots. The reader refuses another mode or slot count.
-void write_dotblockvec(std::ostream& os, const DotBlockVec& v);
-DotBlockVec read_dotblockvec(std::istream& is);
+void write_dotblockvec(std::ostream& os, const DotBlockVec& v, SymMode sym);
+DotBlockVec read_dotblockvec(std::istream& is, SymMode sym);
 
 } // namespace compop

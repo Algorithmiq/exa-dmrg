@@ -37,7 +37,8 @@ std::vector<int> orbs_between(int lo, int hi) {
 
 RankPeaks bond_peaks(const SweepForecastIn& in, int b, bool fwd, int rank) {
     RankPeaks pk;
-    const Config& cfg = *in.cfg;
+    const RunContext& run = *in.run;
+    const Config& cfg = run.cfg;
     const int K = in.K, np = in.np;
     const BlockShape L = b == 0 ? BlockShape() : in.L[static_cast<std::size_t>(b) - 1];
     const BlockShape R = b == K - 2 ? BlockShape() : in.R[static_cast<std::size_t>(b) + 2];
@@ -49,7 +50,7 @@ RankPeaks bond_peaks(const SweepForecastIn& in, int b, bool fwd, int rank) {
     bi.np = np;
     bi.total = in.cap.device_total;
     bi.cd_device = in.cd_device;
-    bi.psi = estimate_psi_doubles(L, R, in.target);
+    bi.psi = estimate_psi_doubles(run.sym, L, R, in.target);
     bi.ab_offload = in.ab_offload;
     // the incoming stash: the block the previous grow of this half made
     const bool stashed = fwd ? b >= 1 : b <= K - 3;
@@ -57,7 +58,7 @@ RankPeaks bond_peaks(const SweepForecastIn& in, int b, bool fwd, int rank) {
     st.ab_offload = in.ab_offload;
     st.total = in.cap.device_total;
     const BlockShape& src = fwd ? L : R;
-    const std::size_t stash_in = stashed ? estimate_stash_doubles(src, rank, np) : 0;
+    const std::size_t stash_in = stashed ? estimate_stash_doubles(run, src, rank, np) : 0;
     bi.stash_in = stash_in <= plan_stash_budget(st, knobs) ? stash_in * kD : 0;
     // the A/B window: the other block under the offload
     std::size_t ab = 0;
@@ -66,7 +67,7 @@ RankPeaks bond_peaks(const SweepForecastIn& in, int b, bool fwd, int rank) {
         bi.ab[1] = fwd && b <= K - 3 ? &R : nullptr;
         for (const BlockShape* X : bi.ab)
             if (X)
-                ab += estimate_ab_owned_doubles(*X, rank, np) * kD;
+                ab += estimate_ab_owned_doubles(run, *X, rank, np) * kD;
         bi.ab_device = ab > 0;
     }
     const bool sys_normal = sys_normal_at(b, K);
@@ -98,17 +99,17 @@ RankPeaks bond_peaks(const SweepForecastIn& in, int b, bool fwd, int rank) {
     mi.b = b;
     mi.K = K;
     mi.cd_region = in.cd_device;
-    mi.cd_copies = in.cd_device && cd_region_leaves(cfg, L, R, np, in.cap.device_total);
+    mi.cd_copies = in.cd_device && cd_region_leaves(run, L, R, np, in.cap.device_total);
     mi.ab_resident[0] = (bi.stash_in > 0 && fwd) || bi.ab[0] != nullptr;
     mi.ab_resident[1] = (bi.stash_in > 0 && !fwd) || bi.ab[1] != nullptr;
     mi.rank = rank;
     mi.np = np;
-    bi.comps_device = comp_s_before_matvec(np);
+    bi.comps_device = comp_s_before_matvec(run.sym, np);
     if (bi.comps_device && np <= 1)
-        bi.comps_download = estimate_comp_s_download(mi);
-    forecast_bond_blocks(cfg, L, R, bi, f);
-    const MatvecOpShape op = estimate_matvec_op(mi);
-    const std::size_t psi = estimate_psi_doubles(L, R, in.target);
+        bi.comps_download = estimate_comp_s_download(run, mi);
+    forecast_bond_blocks(run, L, R, bi, f);
+    const MatvecOpShape op = estimate_matvec_op(run, mi);
+    const std::size_t psi = estimate_psi_doubles(run.sym, L, R, in.target);
     MatvecDevice md;
     md.op = op.formed + op.upload;
     const int k = std::max(in.nroots, 1);
@@ -149,13 +150,13 @@ RankPeaks bond_peaks(const SweepForecastIn& in, int b, bool fwd, int rank) {
         gi.comps_slab = bi.comps_slab;
         ext_x = fwd ? orbs_between(b, K - 1) : orbs_between(0, b + 1);
         ext_y = fwd ? orbs_between(b + 1, K - 1) : orbs_between(0, b);
-        gi.stash_cap = forecast_grow_placed(src, ext_x, Y, ext_y, gi, f, device);
+        gi.stash_cap = forecast_grow_placed(run, src, ext_x, Y, ext_y, gi, f, device);
     }
     // host: the blocks the bond holds and the solve's vectors
     std::size_t blocks = 0;
     const auto add_block = [&](const BlockShape& X, const std::vector<int>& ext) {
         if (!X.empty())
-            blocks += estimate_block_doubles(X, ext, rank, np).total() * kD;
+            blocks += estimate_block_doubles(run, X, ext, rank, np).total() * kD;
     };
     if (in.ooc) {
         add_block(L, orbs_between(b, K - 1));
@@ -175,10 +176,10 @@ RankPeaks bond_peaks(const SweepForecastIn& in, int b, bool fwd, int rank) {
         return f.phase_space_bytes(MemPhase::Grow, MemSpace::Host) + f.phase_bytes(MemPhase::Grow, MemKind::Pinned);
     };
     if (grows && in.ooc && in.ab_offload && room_host > 0 && grow_host() > room_host
-        && estimate_stash_doubles(Y, rank, np) > gi.stash_cap) {
+        && estimate_stash_doubles(run, Y, rank, np) > gi.stash_cap) {
         f = before_grow;
         gi.ab_streamed = true;
-        forecast_grow(src, ext_x, Y, ext_y, gi, f);
+        forecast_grow(run, src, ext_x, Y, ext_y, gi, f);
         forecast_host(in.host_base, blocks, psi, f, k);
     }
     // the modes, each adding its change to the previous ones
@@ -238,7 +239,7 @@ std::size_t plan_host_room(const Capacity& cap) {
 std::vector<BondFit> forecast_sweep(const SweepForecastIn& in, bool fwd) {
     std::vector<BondFit> rows;
     const int K = in.K;
-    const double safety = in.cfg->plan_safety > 0 ? in.cfg->plan_safety : 1.0;
+    const double safety = in.run->cfg.plan_safety > 0 ? in.run->cfg.plan_safety : 1.0;
     const std::size_t room_dev = plan_device_room(in.cap), room_host = plan_host_room(in.cap);
     for (int i = 0; i <= K - 2; ++i) {
         const int b = fwd ? i : K - 2 - i;
@@ -333,7 +334,7 @@ int plan_forecast(const SweepForecastIn& in, bool fwd, bool root, bool all) {
         misfit += r.fits ? 0 : 1;
     if (root)
         std::fprintf(stderr, "%s", forecast_table(rows, in, all).c_str());
-    const bool stop = misfit > 0 && in.cfg->plan_strict == 1;
+    const bool stop = misfit > 0 && in.run->cfg.plan_strict == 1;
     if (stop)
         throw std::runtime_error("compop: " + std::to_string(misfit)
                                  + " bonds of the next sweep fit in no memory mode (see [mem-plan]); the run stops at "

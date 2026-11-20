@@ -99,8 +99,8 @@ int sz_of(int s) {
 }
 
 // Doubles of the sector pairs of X with bra = ket + (dn, dsz).
-std::size_t shifted(const BlockShape& X, int dn, int dsz) {
-    return allowed_doubles(X.secs, OpSymSet{OpSym{dn, dsz}});
+std::size_t shifted(const SymmetryRules& rules, const BlockShape& X, int dn, int dsz) {
+    return allowed_doubles(rules, X.secs, OpSymSet{OpSym{dn, dsz}});
 }
 
 // The sizes the factor recipes are made of: one creation per key channel (an annihilation holds as
@@ -113,21 +113,21 @@ struct FactorSizes {
     std::size_t diag = 0;
     std::size_t aa[2][2] = {{0, 0}, {0, 0}};
     std::size_t flip[2] = {0, 0};
-    explicit FactorSizes(const BlockShape& X) {
-        if (symmetry_rules().spin_adapted()) {
-            cre[0] = shifted(X, +1, 1);
-            flip[0] = shifted(X, 0, 2);
+    FactorSizes(const SymmetryRules& rules, const BlockShape& X) {
+        if (rules.spin_adapted()) {
+            cre[0] = shifted(rules, X, +1, 1);
+            flip[0] = shifted(rules, X, 0, 2);
             for (int k = 0; k < 2; ++k)
-                aa[0][k] = shifted(X, -2, 2 * k);
+                aa[0][k] = shifted(rules, X, -2, 2 * k);
         }
         else
             for (int s = 0; s < 2; ++s) {
-                cre[s] = shifted(X, +1, sz_of(s));
-                flip[s] = shifted(X, 0, sz_of(1 - s) - sz_of(s));
+                cre[s] = shifted(rules, X, +1, sz_of(s));
+                flip[s] = shifted(rules, X, 0, sz_of(1 - s) - sz_of(s));
                 for (int t = 0; t < 2; ++t)
-                    aa[s][t] = shifted(X, -2, -sz_of(s) - sz_of(t));
+                    aa[s][t] = shifted(rules, X, -2, -sz_of(s) - sz_of(t));
             }
-        diag = shifted(X, 0, 0);
+        diag = shifted(rules, X, 0, 0);
     }
 };
 
@@ -144,22 +144,23 @@ constexpr std::size_t kSplitCre = 8;
 
 } // namespace
 
-std::size_t estimate_formed_pq_doubles(const BlockShape& X,
+std::size_t estimate_formed_pq_doubles(const RunContext& run,
+                                       const BlockShape& X,
                                        const std::vector<int>& externals,
                                        bool sys_side,
                                        int rank,
                                        int np) {
-    const FactorSizes f(X);
+    const SymmetryRules& rules = run.sym;
+    const FactorSizes f(rules, X);
     std::size_t n = 0;
-    const SymmetryRules& rules = symmetry_rules();
     if (rules.spin_adapted()) {
         // per output key: P a rank-1/2 annihilation on X under the dot's and X's identity under the
         // dot's pair; Q a creation and an annihilation on X under the dot's, and X's identity
         for (int i : externals)
             for (int j : externals)
-                for (const std::array<int, 2>& ch : pair_channels()) {
+                for (const std::array<int, 2>& ch : pair_channels(rules)) {
                     const int mi = rules.pair_site(i, ch[0]), mj = rules.pair_site(j, ch[1]);
-                    if (mi > mj || (np > 1 && compop_pair_owner(mi, mj) != rank))
+                    if (mi > mj || (np > 1 && run.dist.pair_owner(mi, mj) != rank))
                         continue;
                     if (mi < mj || rules.diagonal_a(ch[0]))
                         n += f.cre[0] + f.diag;
@@ -172,7 +173,7 @@ std::size_t estimate_formed_pq_doubles(const BlockShape& X,
             for (int s = 0; s < 2; ++s)
                 for (int t = 0; t < 2; ++t) {
                     const int mi = i * 2 + s, mj = j * 2 + t;
-                    if (mi > mj || (np > 1 && compop_pair_owner(mi, mj) != rank))
+                    if (mi > mj || (np > 1 && run.dist.pair_owner(mi, mj) != rank))
                         continue;
                     // P: one annihilation on X per summed orbital on the dot; both on the dot
                     // leave X's identity (none for one spin, whose a_s a_s vanishes)
@@ -184,15 +185,16 @@ std::size_t estimate_formed_pq_doubles(const BlockShape& X,
     return n;
 }
 
-std::size_t estimate_comp_s_doubles(const BlockShape& X,
+std::size_t estimate_comp_s_doubles(const RunContext& run,
+                                    const BlockShape& X,
                                     const std::vector<int>& externals,
                                     bool sys_side,
                                     int rank,
                                     int np,
                                     bool split) {
-    const FactorSizes f(X);
+    const FactorSizes f(run.sym, X);
     std::size_t per[2] = {0, 0};
-    if (symmetry_rules().spin_adapted())
+    if (run.sym.spin_adapted())
         // X's own S and the annihilations on X under the dot's number operators and its pair, the
         // rank-0 B and X's identity under an annihilation (diagonal blocks), X's identity under
         // n ~a, the rank-1 B under an annihilation, the adjoint A of either rank under a creation,
@@ -213,8 +215,8 @@ std::size_t estimate_comp_s_doubles(const BlockShape& X,
         return (n + static_cast<std::size_t>(np) - 1) / static_cast<std::size_t>(np) + std::max(per[0], per[1]);
     }
     for (int i : externals)
-        for (int s = 0; s < n_one_channels(); ++s)
-            if (np <= 1 || compop_s_term_owner(i, s) == rank)
+        for (int s = 0; s < n_one_channels(run.sym); ++s)
+            if (np <= 1 || run.dist.s_key_owner(i, s) == rank)
                 n += per[s];
     return n;
 }
@@ -235,25 +237,26 @@ struct Halves {
         env_ext.push_back(in.b);
     }
     // the complementary S factors of each half
-    std::size_t comp_s(const MatvecOpIn& in, bool sys) const {
+    std::size_t comp_s(const RunContext& run, const MatvecOpIn& in, bool sys) const {
         const bool split = s_split_at(in.np, 2 * in.K);
-        return sys ? estimate_comp_s_doubles(L, sys_ext, true, in.rank, in.np, split)
-                   : estimate_comp_s_doubles(R, env_ext, false, in.rank, in.np, split);
+        return sys ? estimate_comp_s_doubles(run, L, sys_ext, true, in.rank, in.np, split)
+                   : estimate_comp_s_doubles(run, R, env_ext, false, in.rank, in.np, split);
     }
 };
 
 } // namespace
 
-bool comp_s_before_matvec(int np) {
-    return np > 1 || symmetry_rules().spin_adapted();
+bool comp_s_before_matvec(const SymmetryRules& rules, int np) {
+    return np > 1 || rules.spin_adapted();
 }
 
-std::size_t estimate_comp_s_download(const MatvecOpIn& in) {
+std::size_t estimate_comp_s_download(const RunContext& run, const MatvecOpIn& in) {
     const Halves h(in);
-    return h.comp_s(in, true) + h.comp_s(in, false);
+    return h.comp_s(run, in, true) + h.comp_s(run, in, false);
 }
 
-MatvecOpShape estimate_matvec_op(const MatvecOpIn& in) {
+MatvecOpShape estimate_matvec_op(const RunContext& run, const MatvecOpIn& in) {
+    const SymmetryRules& rules = run.sym;
     MatvecOpShape m;
     const Halves h(in);
     const BlockShape& L = h.L;
@@ -262,23 +265,23 @@ MatvecOpShape estimate_matvec_op(const MatvecOpIn& in) {
     const bool split = s_split_at(np, 2 * in.K);
     const bool sys_normal = sys_normal_at(in.b, in.K);
     // the complementary P/Q of the complementary half
-    m.formed += sys_normal ? estimate_formed_pq_doubles(R, h.env_ext, false, rank, np)
-                           : estimate_formed_pq_doubles(L, h.sys_ext, true, rank, np);
+    m.formed += sys_normal ? estimate_formed_pq_doubles(run, R, h.env_ext, false, rank, np)
+                           : estimate_formed_pq_doubles(run, L, h.sys_ext, true, rank, np);
     // the complementary S of both halves: formed in the matvec, or formed before it and uploaded
-    const std::size_t comp_s = h.comp_s(in, true) + h.comp_s(in, false);
-    (comp_s_before_matvec(np) ? m.upload : m.formed) += comp_s;
+    const std::size_t comp_s = h.comp_s(run, in, true) + h.comp_s(run, in, false);
+    (comp_s_before_matvec(rules, np) ? m.upload : m.formed) += comp_s;
     const BlockShape* blk[2] = {&L, &R};
     for (int x = 0; x < 2; ++x) {
         const BlockShape& X = *blk[x];
-        const FactorSizes f(X);
+        const FactorSizes f(rules, X);
         m.upload += 3 * f.diag; // identity, parity, H
         // cre/des: uploaded both, or one copy per owned term operand of a region that leaves; with
         // the S split also the cre of the keys the rank holds parts of, at most kSplitCre per block
         for (int o : X.orbs)
-            for (int s = 0; s < n_one_channels(); ++s) {
+            for (int s = 0; s < n_one_channels(rules); ++s) {
                 if (!in.cd_region)
                     m.upload += 2 * f.cre[s];
-                else if (in.cd_copies && (np <= 1 || compop_s_term_owner(o, s) == rank))
+                else if (in.cd_copies && (np <= 1 || run.dist.s_key_owner(o, s) == rank))
                     m.upload += f.cre[s];
             }
         if (in.cd_region && in.cd_copies && split)
@@ -286,9 +289,9 @@ MatvecOpShape estimate_matvec_op(const MatvecOpIn& in) {
         // the owned A/B: the normal block's pair terms; on one rank also the S forming's sources; in
         // SU2 mode also the sources of H's pair coupling
         const bool normal = sys_normal == (x == 0);
-        const bool su2 = symmetry_rules().spin_adapted();
+        const bool su2 = rules.spin_adapted();
         if ((normal || np <= 1 || su2) && !in.ab_resident[x])
-            m.upload += estimate_ab_owned_doubles(X, rank, np);
+            m.upload += estimate_ab_owned_doubles(run, X, rank, np);
         // SU2 mode: H of the dot-extended block holds the block's coupling to its dot as formed
         // factors, one set per owner: the two shared dots of the one-index coupling over cre and
         // the shared P'^0, Q'^0 and Q'^1 dots of the pair coupling, each with its transpose partner
@@ -300,9 +303,9 @@ MatvecOpShape estimate_matvec_op(const MatvecOpIn& in) {
         const std::vector<int> ext =
             np <= 1 ? (x == 0 ? range_orbs(c1, in.K - 1) : range_orbs(0, c2)) : std::vector<int>{dot};
         for (int o : ext)
-            for (int s = 0; s < n_one_channels(); ++s)
+            for (int s = 0; s < n_one_channels(rules); ++s)
                 if (std::find(X.orbs.begin(), X.orbs.end(), o) == X.orbs.end()
-                    && (np <= 1 || compop_s_term_owner(o, s) == rank))
+                    && (np <= 1 || run.dist.s_key_owner(o, s) == rank))
                     m.upload += f.cre[s];
     }
     return m;

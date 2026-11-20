@@ -22,6 +22,7 @@ namespace compop {
 // 64-bit element offsets into the packed buffers, the GEMM dimensions 32-bit. Validated on the CPU
 // against apply_bs (apply_bs_via_plan, the executors).
 struct MatvecPlan {
+    bool spin_adapted = false;        // the units carry SU(2) labels (the compile policy's)
     int total_psi = 0, total_sig = 0; // packed Ψ / σ sizes (doubles)
     long total_U = 0, total_V = 0;    // the reused U / V buffer sizes (doubles)
 

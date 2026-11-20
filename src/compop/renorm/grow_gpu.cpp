@@ -1,7 +1,7 @@
 // Device-resident GPU grow: the fused form+project executor (form_and_project_facs_gpu) behind the entry
 // points form_project_all_sys/env_gpu (renorm_block.cpp) and form_project_facs_gpu (a given recipe).
 #include "compop/algebra/dotblocks.hpp"
-#include "compop/core/coupled.hpp" // dot_pair / n_dot_states — the centre-site index space
+#include "compop/core/coupled.hpp"
 #include "compop/core/symmetry.hpp"
 #include "compop/memory/query.hpp"
 #include "compop/memory/run_memory.hpp"
@@ -26,12 +26,13 @@
 #include "compop/backend/device.hpp"
 #include "compop/backend/transfer.hpp"
 #include "compop/comm/device_coll.hpp"
-#include "compop/comm/mpi.hpp" // compop_pair_owner — the distributed grow's A/B output split
+#include "compop/comm/mpi.hpp"
 #include "compop/core/site.hpp"
 #include "compop/decimate/renorm_bs.hpp" // BlockC
+#include "compop/dist/distribution.hpp"  // the distributed grow's A/B output split
 #include "compop/matvec/executor.hpp"    // gpu_bs_release_matvec_buffers (free the matvec pool before the grow)
 #include "compop/store/residency.hpp"
-#include "compop/util/config.hpp" // compop_cfg — grow_res_chunk_doubles / ab_stash_doubles
+#include "compop/util/config.hpp" // grow_res_chunk_doubles / ab_stash_doubles
 #include "compop/util/cprof.hpp"
 
 namespace compop {
@@ -70,6 +71,7 @@ OperandHandle iso_handle(const BlockC& C, int b, int j) {
 }
 
 std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
+    const RunContext& run,
     const std::vector<SContrib>& recipe,
     const std::vector<DenseMatrix>& dots,
     const std::vector<SecRange>& secs,
@@ -85,9 +87,8 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
     // from A {i,0,0,0} in the unified call. keyList is sorted so a chunk is a contiguous range of operators
     // and the grouping is deterministic.
     std::unordered_map<std::array<int, 5>, std::vector<const SContrib*>, ArrayHash> bykey;
-    // The mode is read here, on the calling thread: the planning threads below take it from these.
-    const SymmetryRules& rules = symmetry_rules();
-    const SymMode mode = rules.kind;
+    const SymmetryRules& rules = run.sym;
+    const Distribution& dist = run.dist;
     const bool su2 = rules.spin_adapted();
     const int nds = rules.n_dot_states;
     for (const SContrib& c : recipe) {
@@ -97,8 +98,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
         // is ownership-aligned); cre/S/H stay replicated-compute (their inputs are all local).
         if ((c.family == recipe_code(Fam::A) || c.family == recipe_code(Fam::B) || c.family == recipe_code(Fam::P)
              || c.family == recipe_code(Fam::Q))
-            && compop_pair_owner(rules.pair_site(c.key[0], c.key[2]), rules.pair_site(c.key[1], c.key[3]))
-                   != compop_mpi().rank)
+            && dist.pair_owner(rules.pair_site(c.key[0], c.key[2]), rules.pair_site(c.key[1], c.key[3])) != dist.rank())
             continue;
         bykey[{c.family, c.key[0], c.key[1], c.key[2], c.key[3]}].push_back(&c);
     }
@@ -117,10 +117,9 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
     // structure. Only the execution is dropped (see the flattening below). des follows cre — it is
     // the transpose of it, and the transpose of a stub is a stub.
     std::vector<char> structOnly(nop, 0);
-    if (compop_mpi().size > 1 && compop_cd_distributed())
+    if (run.comm.size > 1 && cd_distributed(rules, run.comm.size))
         for (int i = 0; i < nop; ++i)
-            if (keyList[i][0] == recipe_code(Fam::Cre)
-                && compop_s_term_owner(keyList[i][1], keyList[i][2]) != compop_mpi().rank)
+            if (keyList[i][0] == recipe_code(Fam::Cre) && dist.s_key_owner(keyList[i][1], keyList[i][2]) != dist.rank())
                 structOnly[i] = 1;
 
     // Res-pool cap (formed facs + P1 + M) — the actual d_res device allocation. Chunks close when
@@ -130,8 +129,8 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
     // (per-operator projection is self-contained) → bit-identical. COMPOP_GROW_RES_CHUNK_DOUBLES overrides
     // (raise it on a big GPU for fewer/larger chunks, lower it on a small card).
     std::size_t RES_BUDGET = 256u << 20; // 256M doubles = 2 GB d_res — safe on large and small cards alike
-    if (compop_cfg().grow_res_chunk_doubles > 0)
-        RES_BUDGET = static_cast<std::size_t>(compop_cfg().grow_res_chunk_doubles);
+    if (run.cfg.grow_res_chunk_doubles > 0)
+        RES_BUDGET = static_cast<std::size_t>(run.cfg.grow_res_chunk_doubles);
 
     std::map<std::array<int, 5>, BlockSparseOp> result;
     for (const auto& k : keyList)
@@ -146,7 +145,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
     // rank issues the collectives in the same slab order), and it drains — owned keys down, the
     // rest as stubs — before its scratch slot is needed again. No chunk may span more than two
     // slabs (the ping-pong pair); the chunk cut below enforces that.
-    const bool sh_dev = shd && compop_mpi().size > 1;
+    const bool sh_dev = shd && run.comm.size > 1;
     struct ShKey {
         std::array<int, 5> key;                  // the S/H output key
         std::map<std::array<int, 2>, long> slot; // (bra,ket) → offset inside the key
@@ -170,11 +169,11 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
         auto add_key = [&](std::array<int, 5> key) {
             ShKey k;
             k.key = key;
-            const OpSymSet s_sym = op_sym(OpKind::S, key[2], 0);
+            const OpSymSet s_sym = op_sym(rules, OpKind::S, key[2], 0);
             for (int ob = 0; ob < nos; ++ob)
                 for (int ok = 0; ok < nos; ++ok) {
                     const bool allowed =
-                        key[0] == recipe_code(Fam::S) ? sym_allows(s_sym, os[ob].q, os[ok].q) : ob == ok;
+                        key[0] == recipe_code(Fam::S) ? rules.allows(s_sym, os[ob].q, os[ok].q) : ob == ok;
                     if (!allowed)
                         continue;
                     k.slot[{ob, ok}] = k.len;
@@ -187,15 +186,11 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
         std::vector<int> ext(shd->externals);
         std::sort(ext.begin(), ext.end());
         for (int i : ext)
-            for (int sp = 0; sp < n_one_channels(); ++sp)
+            for (int sp = 0; sp < n_one_channels(rules); ++sp)
                 add_key({recipe_code(Fam::S), i, sp, 0, 0});
         add_key({recipe_code(Fam::H), 0, 0, 0, 0});
         // Slab budget: the run's comp-S slab budget, the same on every rank (one collective per slab).
-        long budget = static_cast<long>(compop_comps_slab_doubles());
-        if (const RunContext* run = current_run())
-            budget = run->mem.comps_slab_budget();
-        else if (const std::size_t cf = mem_device_baseline())
-            budget = std::min(budget, static_cast<long>(cf / sizeof(double) / 4));
+        const long budget = run.mem.comps_slab_budget();
         long off = 0;
         for (std::size_t q = 0; q < shk.size(); ++q) {
             const bool isH = shk[q].key[0] == recipe_code(Fam::H);
@@ -212,7 +207,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
             shs.back().len += shk[q].len;
             off += shk[q].len;
         }
-        if (prof_level() >= 3 && compop_mpi().rank == 0)
+        if (prof_level() >= 3 && run.comm.rank == 0)
             std::fprintf(stderr,
                          "    [growSH] device completion: %zu keys · %.0f MB in %zu slab(s)\n",
                          shk.size(),
@@ -241,8 +236,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
     long sh_stage_total = 0;
     for (std::size_t q = 0; q < shk.size(); ++q) {
         const ShKey& k = shk[q];
-        const bool owned =
-            k.key[0] == recipe_code(Fam::H) || compop_s_term_owner(k.key[1], k.key[2]) == compop_mpi().rank;
+        const bool owned = k.key[0] == recipe_code(Fam::H) || dist.s_key_owner(k.key[1], k.key[2]) == dist.rank();
         if (!owned || k.len == 0)
             continue;
         sh_stage_off[q] = sh_stage_total;
@@ -288,8 +282,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
         for (std::size_t q = 0; q < shk.size(); ++q) {
             const ShKey& k = shk[q];
             const long o0 = sh_stage_off[q];
-            const bool owned =
-                k.key[0] == recipe_code(Fam::H) || compop_s_term_owner(k.key[1], k.key[2]) == compop_mpi().rank;
+            const bool owned = k.key[0] == recipe_code(Fam::H) || dist.s_key_owner(k.key[1], k.key[2]) == dist.rank();
             BlockSparseOp bs;
             if (owned) {
                 for (const auto& b : k.blocks) {
@@ -466,7 +459,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
                 // scaled per block by c_adj of the adjoint's (bra, ket) labels — the stored block's
                 // (ket, bra). A literal-transpose partner (hc_pair) transposes the result once more.
                 if (c.tr && su2)
-                    w *= c_adj(secs[src.ket[x]].q.two_sz, secs[src.bra[x]].q.two_sz, c.two_k_src, mode);
+                    w *= rules.c_adj(secs[src.ket[x]].q.two_sz, secs[src.bra[x]].q.two_sz, c.two_k_src);
                 const bool tr = c.tr != c.hc_pair;
                 const int ob = tr ? src.ket[x] : src.bra[x];
                 const int ok = tr ? src.bra[x] : src.ket[x];
@@ -680,17 +673,16 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
                                     if (fit == f1_memo.end())
                                         fit = f1_memo
                                                   .emplace(key,
-                                                           block_dot_factor(f.two_k_src,
-                                                                            f.two_k_dot,
-                                                                            f.two_k_out,
-                                                                            sb,
-                                                                            sk,
-                                                                            da,
-                                                                            db,
-                                                                            kb,
-                                                                            kk,
-                                                                            C.sysSide,
-                                                                            mode))
+                                                           rules.block_dot(f.two_k_src,
+                                                                           f.two_k_dot,
+                                                                           f.two_k_out,
+                                                                           sb,
+                                                                           sk,
+                                                                           da,
+                                                                           db,
+                                                                           kb,
+                                                                           kk,
+                                                                           C.sysSide))
                                                   .first;
                                     w *= fit->second;
                                     if (w == 0.0)
@@ -910,7 +902,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
             CProfScope _m("grow/fap_merge"); // phase 2 sequential remap (local→global pool indices)
             for (int p = lo; p < hi; ++p) {
                 SubPlan& pl = plans[p];
-                if (compop_cfg().debug) { // per-family GEMM work — sizes what distributing a family buys
+                if (run.cfg.debug) { // per-family GEMM work — sizes what distributing a family buys
                     double fl = 0.0;
                     for (const ResidentGemm& g : pl.g1)
                         fl += 2.0 * g.m * g.n * g.k;
@@ -1087,7 +1079,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
         sh_rebuild_all();
         shd->used = true;
     }
-    if (compop_cfg().debug && compop_mpi().rank == 0) {
+    if (run.cfg.debug && run.comm.rank == 0) {
         double t = 0.0;
         for (double f : g_fap_family_flops)
             t += f;
@@ -1107,13 +1099,15 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
 }
 } // namespace
 
-std::map<std::array<int, 5>, BlockSparseOp> form_project_facs_gpu(const std::vector<SContrib>& recipe,
+std::map<std::array<int, 5>, BlockSparseOp> form_project_facs_gpu(const RunContext& run,
+                                                                  const std::vector<SContrib>& recipe,
                                                                   const std::vector<DenseMatrix>& dots,
                                                                   const std::vector<SecRange>& secs,
                                                                   const BlockC& C,
                                                                   ShDevice* shd) {
     gpu_bs_release_matvec_buffers(); // the bond's matvec is done → its pool is the grow's VRAM
-    return form_and_project_facs_gpu(recipe,
+    return form_and_project_facs_gpu(run,
+                                     recipe,
                                      dots,
                                      secs,
                                      C,
@@ -1130,6 +1124,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_project_facs_gpu(const std::vec
 // the op pool. Returns the projected ops keyed {recipe_code, k0..3} (cre, A, B, S, H) — the caller
 // demuxes into Y. == the per-family calls / the host grow, but with the host fac construction gone.
 std::map<std::array<int, 5>, BlockSparseOp> form_project_all_sys_gpu(
+    const RunContext& run,
     const RenormBlock& X,
     int p,
     const Integrals& ints,
@@ -1146,12 +1141,23 @@ std::map<std::array<int, 5>, BlockSparseOp> form_project_all_sys_gpu(
     std::vector<DenseMatrix> dots; // shared across families (each comp_*_recipe dedups dots into it)
     {
         CProfScope _r("grow/recipe");
-        comp_grow_recipe(X, p, ints, externals, bx, /*sysSide=*/true, recipe, dots);
+        comp_grow_recipe(run, X, p, ints, externals, bx, /*sysSide=*/true, recipe, dots);
     }
     gpu_bs_release_matvec_buffers(); // matvec done for this bond → free its pool so the grow reuses the VRAM
-    return form_and_project_facs_gpu(recipe, dots, bx.secs, C, ab_ctx, ab_layout, src_ctx, stash_cap, shd, ab_sink);
+    return form_and_project_facs_gpu(run,
+                                     recipe,
+                                     dots,
+                                     bx.secs,
+                                     C,
+                                     ab_ctx,
+                                     ab_layout,
+                                     src_ctx,
+                                     stash_cap,
+                                     shd,
+                                     ab_sink);
 }
 std::map<std::array<int, 5>, BlockSparseOp> form_project_all_env_gpu(
+    const RunContext& run,
     const RenormBlock& X,
     int p,
     const Integrals& ints,
@@ -1168,10 +1174,20 @@ std::map<std::array<int, 5>, BlockSparseOp> form_project_all_env_gpu(
     std::vector<DenseMatrix> dots;
     {
         CProfScope _r("grow/recipe");
-        comp_grow_recipe(X, p, ints, externals, bx, /*sysSide=*/false, recipe, dots);
+        comp_grow_recipe(run, X, p, ints, externals, bx, /*sysSide=*/false, recipe, dots);
     }
     gpu_bs_release_matvec_buffers(); // matvec done for this bond → free its pool so the grow reuses the VRAM
-    return form_and_project_facs_gpu(recipe, dots, bx.secs, C, ab_ctx, ab_layout, src_ctx, stash_cap, shd, ab_sink);
+    return form_and_project_facs_gpu(run,
+                                     recipe,
+                                     dots,
+                                     bx.secs,
+                                     C,
+                                     ab_ctx,
+                                     ab_layout,
+                                     src_ctx,
+                                     stash_cap,
+                                     shd,
+                                     ab_sink);
 }
 
 } // namespace compop

@@ -9,6 +9,7 @@
 #include "compop/core/quantum_number.hpp"
 #include "compop/core/state_block.hpp"
 #include "compop/core/symmetry.hpp"
+#include "compop/util/run_context.hpp"
 
 namespace compop {
 
@@ -77,15 +78,20 @@ struct NoiseSource {
 
 // The doubles the density build of decimate_sys_bs (sys) or decimate_env_bs holds on the device
 // for this rank's sectors: Ψ's blocks it reads and the sector densities, 0 when it runs on the host.
-std::size_t rho_dense_doubles(const DotBlockVec& psi, const std::vector<SecRange>& blockSecs, bool sys);
+std::size_t rho_dense_doubles(const RunContext& run,
+                              const DotBlockVec& psi,
+                              const std::vector<SecRange>& blockSecs,
+                              bool sys);
 
-BlockC decimate_sys_bs(const DotBlockVec& psi,
+BlockC decimate_sys_bs(const RunContext& run,
+                       const DotBlockVec& psi,
                        const std::vector<SecRange>& blockSecs,
                        int M,
                        double* dw = nullptr,
                        const NoiseSource* noise = nullptr,
                        double rank_tol = 0.0);
-BlockC decimate_env_bs(const DotBlockVec& psi,
+BlockC decimate_env_bs(const RunContext& run,
+                       const DotBlockVec& psi,
                        const std::vector<SecRange>& blockSecs,
                        int M,
                        double* dw = nullptr,
@@ -95,13 +101,15 @@ BlockC decimate_env_bs(const DotBlockVec& psi,
 // ensemble, Σ_i w_i Σ_O ρ(O Ψ_i), and dw from the averaged ρ. One root of weight 1 decimates
 // bit-identically to the one-state call. Throws std::invalid_argument on weights psi.validate()
 // refuses.
-BlockC decimate_sys_bs(const StateBlock& psi,
+BlockC decimate_sys_bs(const RunContext& run,
+                       const StateBlock& psi,
                        const std::vector<SecRange>& blockSecs,
                        int M,
                        double* dw = nullptr,
                        const NoiseSource* noise = nullptr,
                        double rank_tol = 0.0);
-BlockC decimate_env_bs(const StateBlock& psi,
+BlockC decimate_env_bs(const RunContext& run,
+                       const StateBlock& psi,
                        const std::vector<SecRange>& blockSecs,
                        int M,
                        double* dw = nullptr,
@@ -116,23 +124,23 @@ BlockC decimate_env_bs(const StateBlock& psi,
 // intermediate and output entry. The work goes out to the ranks by blocks of the intermediate and
 // one reduction completes the result. Returns the contributed blocks (a subset of the next bond's
 // canonical structure); the caller canonicalizes. Empty Csys/Cenv → empty result (caller falls back).
-DotBlockVec predict_forward_bs(const SymmetryRules& rules,
+DotBlockVec predict_forward_bs(const RunContext& run,
                                const DotBlockVec& psi,
                                const BlockC& Csys,
                                const BlockC& Cenv,
                                const SZ& target);
-DotBlockVec predict_backward_bs(const SymmetryRules& rules,
+DotBlockVec predict_backward_bs(const RunContext& run,
                                 const DotBlockVec& psi,
                                 const BlockC& Csys,
                                 const BlockC& Cenv,
                                 const SZ& target);
 // Every root of psi, its weights kept, completed across the ranks in one reduction over all roots.
-StateBlock predict_forward_bs(const SymmetryRules& rules,
+StateBlock predict_forward_bs(const RunContext& run,
                               const StateBlock& psi,
                               const BlockC& Csys,
                               const BlockC& Cenv,
                               const SZ& target);
-StateBlock predict_backward_bs(const SymmetryRules& rules,
+StateBlock predict_backward_bs(const RunContext& run,
                                const StateBlock& psi,
                                const BlockC& Csys,
                                const BlockC& Cenv,

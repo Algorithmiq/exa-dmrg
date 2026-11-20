@@ -12,14 +12,14 @@
 #include <unordered_set>
 #include <vector>
 
-#include "compop/comm/mpi.hpp" // compop_mpi — the rank count of the plan request
+#include "compop/comm/mpi.hpp" // the rank count of the plan request
 #include "compop/matvec/budget.hpp"
 #include "compop/matvec/compiler.hpp"
 #include "compop/memory/run_memory.hpp"
 #include "compop/solver/davidson.hpp"
 #include "compop/store/operand.hpp"
 #include "compop/store/residency.hpp"
-#include "compop/util/config.hpp" // compop_cfg — plan/chunking tuning knobs
+#include "compop/util/config.hpp" // plan/chunking tuning knobs
 #include "compop/util/cprof.hpp"  // prof_level (deep-debug prints)
 #include "compop/util/run_context.hpp"
 
@@ -29,8 +29,8 @@ namespace compop {
 // solve must agree on the same value — they do, since the config is fixed for the whole run.
 // The device Davidson grows V/W lazily toward the cap, so lowering the knob shrinks both the
 // reserve and the peak.
-static int dav_maxdim_cfg() {
-    const int m = compop_cfg().dav_maxdim;
+static int dav_maxdim_cfg(const Config& cfg) {
+    const int m = cfg.dav_maxdim;
     return m < 8 ? 8 : m;
 }
 
@@ -128,34 +128,34 @@ PlanBudget CompMatvec::plan_budget_for(bool tight, long n) const {
     const OperandCensus census = operand_census(*ex_, h, op_ctx_, mem.stash > 0 ? compop_park_stash_get() : nullptr);
     PlanRequest req;
     req.tight = tight;
-    req.device_davidson = device() && !compop_cfg().host_davidson;
-    req.dav_maxdim = std::max(dav_maxdim_cfg(), dav_min_subspace(roots()));
+    const RunContext& run = *run_;
+    req.device_davidson = device() && !run.cfg.host_davidson;
+    req.dav_maxdim = std::max(dav_maxdim_cfg(run.cfg), dav_min_subspace(roots()));
     req.roots = roots();
     req.cols = columns();
     req.chunk_budget = chunk_budget_;
-    req.ranks = compop_mpi().size;
-    const RunContext* run = current_run();
+    req.ranks = run.comm.size;
     // a tight rebuild after the ranks agreed on the solve: the region is released only where they
     // agreed the grow re-hydrates it
-    if (const SolvePlan* sp = run && tight ? run->mem.solve_plan() : nullptr)
+    if (const SolvePlan* sp = tight ? run.mem.solve_plan() : nullptr)
         req.may_arm_cd = sp->rehydrate;
-    if (!run || compop_cfg().plan_policy == 0)
+    if (run.cfg.plan_policy == 0)
         return plan_budget(census, mem, n, n, req);
     // Policy V1: the run's capacity and the bond forecast's resident sets; the V0 decisions are
     // checked against them.
     MatvecMemory v1 = mem;
-    v1.clean_free = run->mem.baseline();
+    v1.clean_free = run.mem.baseline();
     std::size_t reserve = 0;
-    if (run->mem.solve_reserve(&reserve))
+    if (run.mem.solve_reserve(&reserve))
         v1.external = reserve;
     const PlanBudget b1 = plan_budget(census, v1, n, n, req);
     const PlanBudget b0 = plan_budget(census, mem, n, n, req);
-    run->mem.shadow("v1 vs v0: formed set resident", b1.form_resident ? 1 : 0, b0.form_resident ? 1 : 0);
-    run->mem.shadow("v1 vs v0: cre/des region armed", b1.arm_cd ? 1 : 0, b0.arm_cd ? 1 : 0);
-    run->mem.shadow("v1 vs v0: stash parked", b1.park_stash ? 1 : 0, b0.park_stash ? 1 : 0);
-    run->mem.shadow("v1 vs v0: U/V budget (doubles)",
-                    static_cast<double>(b1.uv_budget),
-                    static_cast<double>(b0.uv_budget));
+    run.mem.shadow("v1 vs v0: formed set resident", b1.form_resident ? 1 : 0, b0.form_resident ? 1 : 0);
+    run.mem.shadow("v1 vs v0: cre/des region armed", b1.arm_cd ? 1 : 0, b0.arm_cd ? 1 : 0);
+    run.mem.shadow("v1 vs v0: stash parked", b1.park_stash ? 1 : 0, b0.park_stash ? 1 : 0);
+    run.mem.shadow("v1 vs v0: U/V budget (doubles)",
+                   static_cast<double>(b1.uv_budget),
+                   static_cast<double>(b0.uv_budget));
     return b1;
 }
 
@@ -166,7 +166,7 @@ MatvecPlan CompMatvec::make_device_plan(bool tight) const {
     PlanBudget pb = plan_budget_for(tight, ex_->layout().total);
     if (roots() > 1) // U and V are held once per column
         pb.uv_budget = std::max(1L, pb.uv_budget / roots());
-    prepare_matvec_residency(pb);
+    prepare_matvec_residency(*run_, pb);
     MatvecPlan p = compile_plan(pb);
     p.released_bytes = pb.released;
     return p;
@@ -184,7 +184,7 @@ MatvecPlan CompMatvec::compile_plan(const PlanBudget& pb) const {
     // set) covers its own units — the σ it produces is partial and the driver completes it.
     // Content dedup: the factors feeding the matvec store their blocks as separate copies, so
     // distinct pointers often hold byte-identical operators that d_op holds once.
-    CompilePolicy pol = compile_policy(symmetry_rules());
+    CompilePolicy pol = compile_policy(run_->cfg, run_->sym);
     if (plan_batch_ > 0)
         pol.batch = plan_batch_; // the caller's override (set_plan_batch)
     // A stub reaching the content hash would read past its diagonal-only host buffer: the resolver
@@ -192,7 +192,7 @@ MatvecPlan CompMatvec::compile_plan(const PlanBudget& pb) const {
     // bond's context chain only under the A/B host offload, where stub sources must find their
     // resident device copies.
     const OperandResolver resolver(op_ctx_);
-    const OperandResolver source_resolver(compop_cfg().ab_offload != 0 ? op_ctx_ : nullptr);
+    const OperandResolver source_resolver(run_->cfg.ab_offload != 0 ? op_ctx_ : nullptr);
     CompileOperands operands;
     operands.resolver = &resolver;
     operands.source_resolver = &source_resolver;
@@ -212,7 +212,7 @@ MatvecPlan CompMatvec::compile_plan(const PlanBudget& pb) const {
                      st.write,
                      st.forming);
 
-    if (compop_cfg().debug) { // host-memory breakdown of the per-bond GPU plan
+    if (run_->cfg.debug) { // host-memory breakdown of the per-bond GPU plan
         auto mb = [](std::size_t n, std::size_t sz) { return n * sz / 1048576.0; };
         std::size_t op_b = 0;
         for (const OperandHandle& o : p.ops)

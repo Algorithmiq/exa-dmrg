@@ -18,9 +18,15 @@
 #include "compop/heff/comp.hpp"
 #include "compop/matvec/executor.hpp"
 #include "compop/store/renorm_block.hpp"
+#include "test_run.hpp"
 #include "test_util.hpp"
 
 using namespace compop;
+using dmrg_test::test_run;
+
+namespace {
+const SymmetryRules& u1 = symmetry_rules(SymMode::U1);
+} // namespace
 
 namespace {
 
@@ -50,7 +56,7 @@ RenormBlock cap_block(RenormBlock blk, int Mmax, double n_fill) {
     DenseMatrix C(blk.dim(), static_cast<int>(keep.size()), 0.0);
     for (int c = 0; c < static_cast<int>(keep.size()); ++c)
         C(keep[c], c) = 1.0;
-    return truncate_block(blk, C);
+    return truncate_block(u1, blk, C);
 }
 
 double max_abs(const DotBlockVec& v) {
@@ -92,7 +98,7 @@ int main(int argc, char** argv) {
     const int K = fd.norb;
     const Integrals ints{&fd};
     const DenseMatrix none;
-    const RenormBlock vac = init_vacuum_block(complement(K, -1, -1));
+    const RenormBlock vac = init_vacuum_block(u1, complement(K, -1, -1));
     const double fill = static_cast<double>(fd.nelec) / K; // electrons per orbital
     double worst = 0.0;
     long formed = 0;
@@ -100,23 +106,27 @@ int main(int argc, char** argv) {
     for (int b = 0; b <= K - 2; ++b) {
         RenormBlock L = vac;
         if (b > 0) {
-            L = init_renorm_block(0, ints, complement(K, 0, 0));
+            L = init_renorm_block(u1, 0, ints, complement(K, 0, 0));
             for (int p = 1; p <= b - 1; ++p)
-                L = cap_block(grow_renorm(L, p, ints, complement(K, 0, p), none), cap, fill * (p + 1));
+                L = cap_block(grow_renorm(test_run(), L, p, ints, complement(K, 0, p), none), cap, fill * (p + 1));
         }
         RenormBlock R = vac;
         if (b < K - 2) {
-            R = init_renorm_block(K - 1, ints, complement(K, K - 1, K - 1));
+            R = init_renorm_block(u1, K - 1, ints, complement(K, K - 1, K - 1));
             for (int q = K - 2; q >= b + 2; --q)
-                R = cap_block(grow_renorm_left(R, q, ints, complement(K, q, K - 1), none), cap, fill * (K - q));
+                R = cap_block(grow_renorm_left(test_run(), R, q, ints, complement(K, q, K - 1), none),
+                              cap,
+                              fill * (K - q));
         }
         for (const bool sys_normal : {true, false}) {
             CompMatvec oracle; // materialized factors
             oracle.build(
-                build_comp(L, b, R, b + 1, ints, fd.nelec, fd.ms2, sys_normal, false, nullptr, dist_1d(), false));
+                test_run(),
+                build_comp(test_run(), L, b, R, b + 1, ints, fd.nelec, fd.ms2, sys_normal, false, nullptr, false));
             CompMatvec shells; // the production host build
             shells.build(
-                build_comp(L, b, R, b + 1, ints, fd.nelec, fd.ms2, sys_normal, true, nullptr, dist_1d(), false));
+                test_run(),
+                build_comp(test_run(), L, b, R, b + 1, ints, fd.nelec, fd.ms2, sys_normal, true, nullptr, false));
             DotBlockVec psi = oracle.diagonal(); // the canonical structure, filled below
             unsigned long s = 0x9e3779b97f4a7c15UL + static_cast<unsigned long>(b) * 977 + (sys_normal ? 1 : 0);
             for (BlockVec& bv : psi.blk)

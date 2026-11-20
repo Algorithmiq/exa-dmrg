@@ -13,7 +13,8 @@ namespace detail {
 
 // Device-resident weighted reduction of a recipe into one factor list per output key (comp_s.cpp,
 // which documents keep_dev / region_off / keep_only).
-std::map<std::array<int, 4>, DotOp> reduce_facs_gpu(const std::vector<SContrib>& recipe,
+std::map<std::array<int, 4>, DotOp> reduce_facs_gpu(const RunContext& run,
+                                                    const std::vector<SContrib>& recipe,
                                                     const std::vector<DenseMatrix>& dots,
                                                     const std::vector<SecRange>& secs,
                                                     int M,

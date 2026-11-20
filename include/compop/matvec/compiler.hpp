@@ -19,6 +19,7 @@ namespace compop {
 class ChainExpander;
 struct FormEntry;
 struct PlanBudget;
+struct Config;
 struct SymmetryRules;
 
 // The GEMM chains of one unit: its stage-1 and stage-2 entries and reductions with U/V offsets
@@ -47,12 +48,13 @@ struct CompilePolicy {
     // formed blocks never merge. Pointer: equal host buffers share a slot.
     enum class Dedup : signed char { Content, Pointer };
     Dedup dedup = Dedup::Content;
-    long batch = 0;          // units expanded and merged per pass (0: all in one pass)
-    double reserve = 0.0;    // reserve the entries from the first pass, times this headroom (0: none)
-    bool window = false;     // a rolling plan records the formed blocks of each chunk (its window)
-    bool skip_empty = false; // a unit without entries takes no part in the chunk placement
-    int grain = 16;          // units per thread in the expansion
-    const char* name = "";   // the symmetry in the fingerprint line
+    long batch = 0;            // units expanded and merged per pass (0: all in one pass)
+    double reserve = 0.0;      // reserve the entries from the first pass, times this headroom (0: none)
+    bool window = false;       // a rolling plan records the formed blocks of each chunk (its window)
+    bool skip_empty = false;   // a unit without entries takes no part in the chunk placement
+    int grain = 16;            // units per thread in the expansion
+    const char* name = "";     // the symmetry in the fingerprint line
+    bool spin_adapted = false; // the plan's units carry SU(2) labels (MatvecPlan::spin_adapted)
 };
 
 // The forming of the formed operands. entries: per formed block (keyed by its host buffer) the
@@ -76,7 +78,7 @@ struct CompileOperands {
 
 // The compile policy of a symmetry's plans, the same for both: content dedup, batches of
 // Config::plan_batch units (32768 by default) with a 20% reserve, the rolling window.
-CompilePolicy compile_policy(const SymmetryRules& rules);
+CompilePolicy compile_policy(const Config& cfg, const SymmetryRules& rules);
 
 // Wall times of the compile phases (bsprof only) and the largest pass of unit chains (debug only).
 struct CompileStats {

@@ -71,12 +71,7 @@ struct DotBlockVec {
                                   const std::vector<SecRange>& Lsecs,
                                   const std::vector<SecRange>& Rsecs,
                                   SZ target);
-    static DotBlockVec from_dense(const DenseMatrix& Psi,
-                                  const std::vector<SecRange>& Lsecs,
-                                  const std::vector<SecRange>& Rsecs,
-                                  SZ target);
     DenseMatrix to_dense(const SymmetryRules& rules, int sysDim, int envDim) const;
-    DenseMatrix to_dense(int sysDim, int envDim) const;
     long stored() const;
 };
 
@@ -98,7 +93,5 @@ DotBlockVec match_structure(const DotBlockVec& v, const DotBlockVec& ref);
 // Test oracles only: production decimation builds ρ per sector (decimate_sys/env_bs).
 DenseMatrix density_sys(const SymmetryRules& rules, const DotBlockVec& psi, int ML, int MR);
 DenseMatrix density_env(const SymmetryRules& rules, const DotBlockVec& psi, int ML, int MR);
-DenseMatrix density_sys(const DotBlockVec& psi, int ML, int MR);
-DenseMatrix density_env(const DotBlockVec& psi, int ML, int MR);
 
 } // namespace compop

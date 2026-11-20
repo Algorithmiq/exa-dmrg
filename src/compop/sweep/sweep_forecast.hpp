@@ -14,6 +14,7 @@
 namespace compop {
 
 struct Config;
+struct RunContext;
 
 // The modes a bond may run in, in the order the planner prefers them: everything resident; the
 // cre/des region released before the solve; the formed comp-op set rolling through a window; the
@@ -22,7 +23,7 @@ enum class BondMode : int { Resident, CdRelease, Rolling, Park, AbHost, Count };
 const char* bond_mode_name(BondMode m);
 
 struct SweepForecastIn {
-    const Config* cfg = nullptr;
+    const RunContext* run = nullptr; // the run: its configuration, symmetry and owner maps
     int K = 0;
     SZ target;
     int nroots = 1; // the roots of the run

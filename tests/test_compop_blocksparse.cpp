@@ -15,8 +15,14 @@
 #include "compop/core/fcidump.hpp"
 #include "compop/core/matrix.hpp"
 #include "compop/store/renorm_block.hpp"
+#include "test_run.hpp"
 
 using namespace compop;
+using dmrg_test::test_run;
+
+namespace {
+const SymmetryRules& u1 = symmetry_rules(SymMode::U1);
+} // namespace
 
 namespace {
 std::vector<int> complement(int K, int lo, int hi) {
@@ -45,10 +51,10 @@ int main(int argc, char** argv) {
     const DenseMatrix none;
 
     // Build a renormalized block {0..b} (lossless grow keeps it exact).
-    RenormBlock X = init_renorm_block(0, ints, complement(K, 0, 0));
+    RenormBlock X = init_renorm_block(u1, 0, ints, complement(K, 0, 0));
     const int b = std::min(3, K - 1);
     for (int p = 1; p <= b; ++p)
-        X = grow_renorm(X, p, ints, complement(K, 0, p), none);
+        X = grow_renorm(test_run(), X, p, ints, complement(K, 0, p), none);
     const int n = X.dim();
 
     // Sector-order the basis (permute by quantum number) → contiguous sectors, as the
@@ -76,7 +82,7 @@ int main(int argc, char** argv) {
     std::size_t dense_tot = 0, bs_tot = 0;
     auto check = [&](const char* name, const DenseMatrix& Odense, const OpSymSet& allowed) {
         const DenseMatrix O = permute(Odense);
-        const BlockSparseOp bs = to_blocksparse(O, secs, secs, allowed);
+        const BlockSparseOp bs = to_blocksparse(u1, O, secs, secs, allowed);
         const DenseMatrix O2 = bs.to_dense(secs, n, secs, n);
         const double d = maxdiff(O, O2);
         dense_tot += static_cast<std::size_t>(n) * n;
@@ -94,10 +100,10 @@ int main(int argc, char** argv) {
             ++fails;
     };
     // Symmetry of an operator family stored by key (its spins).
-    auto dq4 = [](OpKind k, const std::array<int, 4>& key) { return op_sym(k, key[2], key[3]); };
+    auto dq4 = [](OpKind k, const std::array<int, 4>& key) { return op_sym(u1, k, key[2], key[3]); };
 
     std::printf("block {0..%d}:\n", b);
-    check("H", X.Hd(), op_sym(OpKind::H, 0, 0));
+    check("H", X.Hd(), op_sym(u1, OpKind::H, 0, 0));
     check("cre", X.cred(0, 0), {OpSym{+1, +1}}); // a†_↑ adds (N=+1, 2Sz=+1)
     if (!X.A.empty())
         check("A", X.A.at(X.A.m.begin()->first), dq4(OpKind::A, X.A.m.begin()->first));
@@ -109,16 +115,16 @@ int main(int argc, char** argv) {
         check("Q", X.Q.at(X.Q.m.begin()->first), dq4(OpKind::Q, X.Q.m.begin()->first));
     if (!X.S.empty()) {
         const auto sk = X.S.m.begin()->first;
-        check("S", X.S.at(sk), op_sym(OpKind::S, sk[1], 0));
+        check("S", X.S.at(sk), op_sym(u1, OpKind::S, sk[1], 0));
     }
 
     // Block-sparse arithmetic (bs_matmul / bs_transpose / bs_axpy / bs_diag) vs dense.
     {
         const DenseMatrix H = permute(X.Hd());
-        const BlockSparseOp Hs = to_blocksparse(H, secs, secs, op_sym(OpKind::H, 0, 0));
+        const BlockSparseOp Hs = to_blocksparse(u1, H, secs, secs, op_sym(u1, OpKind::H, 0, 0));
         const double dmm = maxdiff(bs_matmul(Hs, Hs).to_dense(secs, n, secs, n), matmul(H, H));
         const DenseMatrix cre = permute(X.cred(0, 0));
-        const BlockSparseOp cs = to_blocksparse(cre, secs, secs, {OpSym{+1, +1}});
+        const BlockSparseOp cs = to_blocksparse(u1, cre, secs, secs, {OpSym{+1, +1}});
         DenseMatrix creT(n, n, 0.0);
         for (int i = 0; i < n; ++i)
             for (int j = 0; j < n; ++j)

@@ -110,11 +110,11 @@ void noise_jitter(DotBlockVec& psi, double lam, double norm, int bond, int seed,
     std::uint64_t h = 0x9e3779b97f4a7c15ULL ^ (static_cast<std::uint64_t>(bond) << 20)
                       ^ (static_cast<std::uint64_t>(seed) << 40) ^ (static_cast<std::uint64_t>(root) << 58);
     std::size_t nel = 0;
-    for (int cc = 0; cc < n_dot_pairs(); ++cc)
+    for (int cc = 0; cc < kDotSlots; ++cc)
         for (const BlockVec::Blk& blk : psi.blk[cc].blocks)
             nel += blk.m.data().size();
     const double amp = lam * norm / std::sqrt(static_cast<double>(nel ? nel : 1));
-    for (int cc = 0; cc < n_dot_pairs(); ++cc)
+    for (int cc = 0; cc < kDotSlots; ++cc)
         for (BlockVec::Blk& blk : psi.blk[cc].blocks)
             for (double& v : blk.m.data()) {
                 h += 0x9e3779b97f4a7c15ULL; // splitmix64

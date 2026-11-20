@@ -75,7 +75,10 @@ bool s_split_at(int np, int n_keys);
 
 class Distribution {
 public:
+    explicit Distribution(const SymmetryRules& rules) : rules_(rules) {}
     virtual ~Distribution() = default;
+    // The symmetry whose sites the owner maps are keyed by.
+    const SymmetryRules& rules() const { return rules_; }
 
     // ---- The communicator
     virtual int rank() const = 0;
@@ -210,6 +213,9 @@ public:
     // by the host merge (classic); the slab completion is started and waited for here.
     virtual int pq_slab_begin(double* d_slab, std::size_t n) const = 0;
     virtual void pq_slab_end(int ticket) const = 0;
+
+private:
+    const SymmetryRules& rules_;
 };
 
 // One map for sources, outputs and terms over the whole communicator: the pair owner table (or the
@@ -217,6 +223,7 @@ public:
 // all-reduces, Davidson vectors by reduce-scatter and all-gather, rank 0 authoritative.
 class Dist1D final : public Distribution {
 public:
+    explicit Dist1D(const SymmetryRules& rules) : Distribution(rules) {}
     int rank() const override;
     int size() const override;
     int pair_owner(int mi, int mj) const override;
@@ -254,9 +261,5 @@ public:
     // Install the run's balanced pair owner table over the sites of n_orb orbitals (collective).
     static void install(const SymmetryRules& rules, int n_orb, double s_weight);
 };
-
-// The running run's distribution (util/run_context.hpp), else the process's Dist1D over the active
-// communicator, for the call sites that do not receive one.
-const Distribution& dist_1d();
 
 } // namespace compop

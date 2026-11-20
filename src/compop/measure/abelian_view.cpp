@@ -21,12 +21,11 @@ AbelianBond abelian_view(const StateBlock& psi,
 }
 
 void visit_abelian(const RunContext& run, const BondVisitor& visit, const AbelianBond& bond, int b, const BlockC* cs) {
-    const SymModeScope u1(SymMode::U1);
-    visit.bond(BondContext{run, bond.psi.root(0), bond.L, bond.R, b, cs, nullptr, &bond.psi, 0});
+    visit.bond(
+        BondContext{run, symmetry_rules(SymMode::U1), bond.psi.root(0), bond.L, bond.R, b, cs, nullptr, &bond.psi, 0});
 }
 
 void finish_abelian(const std::vector<Observable*>& obs) {
-    const SymModeScope u1(SymMode::U1);
     for (Observable* o : obs)
         o->finish();
 }

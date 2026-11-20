@@ -135,7 +135,7 @@ double bond_sandwich(const DotBlockVec& psi,
     auto rpar = [&](int sec) { return (Rs[sec].q.n & 1) ? -1.0 : 1.0; };
 
     std::array<std::map<std::pair<int, int>, const DenseMatrix*>, 16> in;
-    for (int cc = 0; cc < n_dot_pairs(); ++cc)
+    for (int cc = 0; cc < kDotSlots; ++cc)
         for (const BlockVec::Blk& bk : psi.blk[cc].blocks)
             in[cc][{bk.r0, bk.c0}] = &bk.m;
 
@@ -232,7 +232,7 @@ BondView make_view(const DotBlockVec& psi,
         lof[Ls[static_cast<std::size_t>(i)].start] = i;
     for (int i = 0; i < static_cast<int>(Rs.size()); ++i)
         rof[Rs[static_cast<std::size_t>(i)].start] = i;
-    for (std::size_t cc = 0; cc < static_cast<std::size_t>(n_dot_pairs()); ++cc)
+    for (std::size_t cc = 0; cc < static_cast<std::size_t>(kDotSlots); ++cc)
         for (const BlockVec::Blk& bk : psi.blk[cc].blocks) {
             const auto li = lof.find(bk.r0), ri = rof.find(bk.c0);
             if (li == lof.end() || ri == rof.end())

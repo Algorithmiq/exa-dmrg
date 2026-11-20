@@ -17,12 +17,15 @@ namespace compop {
 // for every orbital of the env half, each per one-index channel s, with the sign
 // SymmetryRules::s_env_sign on the second family. emit(sys_cre, i, s, sign).
 template <class Emit>
-void emit_s_terms(const std::vector<int>& sys_orbs, const std::vector<int>& env_orbs, Emit&& emit) {
-    const int nc = n_one_channels();
+void emit_s_terms(const SymmetryRules& rules,
+                  const std::vector<int>& sys_orbs,
+                  const std::vector<int>& env_orbs,
+                  Emit&& emit) {
+    const int nc = n_one_channels(rules);
     for (int i : sys_orbs)
         for (int s = 0; s < nc; ++s)
             emit(true, i, s, 1.0);
-    const double sign = symmetry_rules().s_env_sign();
+    const double sign = rules.s_env_sign();
     for (int i : env_orbs)
         for (int s = 0; s < nc; ++s)
             emit(false, i, s, sign);
@@ -35,9 +38,8 @@ void emit_s_terms(const std::vector<int>& sys_orbs, const std::vector<int>& env_
 // the caller takes the normal factor of the key on the normal half and the complementary one on
 // the other.
 template <class Emit>
-void emit_pair_terms(const std::vector<int>& orbs, const Distribution& dist, Emit&& emit) {
-    const SymmetryRules& rules = symmetry_rules();
-    const std::vector<std::array<int, 2>> chans = pair_channels();
+void emit_pair_terms(const SymmetryRules& rules, const std::vector<int>& orbs, const Distribution& dist, Emit&& emit) {
+    const std::vector<std::array<int, 2>> chans = pair_channels(rules);
     for (int i : orbs)
         for (int j : orbs)
             for (const std::array<int, 2>& c : chans) {

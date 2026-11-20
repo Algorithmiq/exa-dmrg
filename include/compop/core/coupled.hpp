@@ -57,68 +57,23 @@ struct CoupledBasis {
     int find(int bsec, int d, const SZ& q) const;
 };
 
-// The 16-slot index of a dot pair in the run's mode (SymmetryRules::dot_pair).
-inline int dot_pair(int c1, int c2) {
-    return c1 * n_dot_states() + c2;
-}
-inline int n_dot_pairs() {
-    const int n = n_dot_states();
-    return n * n;
-}
-
 // Does the quadruple (sys block sector, sys dot, env dot, env block sector) carry a block of the
 // target sector?
 //   U1:  the four labels add up to the target.
 //   SU2: some total spin of the sys coupling and some of the env coupling fuse to the target —
 //        which ones, i.e. the block structure inside the quadruple, is the coupled table's job.
 bool dot_pair_couples(const SymmetryRules& rules, const SZ& lq, int c1, int c2, const SZ& rq, const SZ& target);
-bool dot_pair_couples(const SZ& lq, int c1, int c2, const SZ& rq, const SZ& target);
-
-// SymmetryRules::block_dot in the run's mode, or in mode `sym`.
-double block_dot_factor(int two_k_src,
-                        int two_k_dot,
-                        int two_k_out,
-                        const SZ& srcBra,
-                        const SZ& srcKet,
-                        int a,
-                        int b,
-                        const SZ& outBra,
-                        const SZ& outKet,
-                        bool sysSide);
-double block_dot_factor(int two_k_src,
-                        int two_k_dot,
-                        int two_k_out,
-                        const SZ& srcBra,
-                        const SZ& srcKet,
-                        int a,
-                        int b,
-                        const SZ& outBra,
-                        const SZ& outKet,
-                        bool sysSide,
-                        SymMode sym);
-// SymmetryRules::term in the run's mode.
-double term_factor(int two_k, const SZ& lBra, const SZ& lKet, const SZ& rBra, const SZ& rKet, const SZ& target);
 
 // The dot-extended basis of a block whose sector ranges are `blockSecs` (blockDim states in
 // total). In U1 mode the entries come out in the order the flat layout visits them, so the
 // per-state label list below is exactly the one the engine built by hand.
 CoupledBasis couple(const SymmetryRules& rules, const std::vector<SecRange>& blockSecs, int blockDim, bool sysSide);
-CoupledBasis couple(const std::vector<SecRange>& blockSecs, int blockDim, bool sysSide);
 
 // The same from a block's per-state label list (sector-ordered, as every renormalized basis is).
 CoupledBasis couple(const SymmetryRules& rules, const std::vector<SZ>& blockQn, bool sysSide);
-CoupledBasis couple(const std::vector<SZ>& blockQn, bool sysSide);
 
 // The label of every basis vector of the dot-extended basis, in flat-index order: a state in U1
 // mode, a multiplet in SU2 mode.
 std::vector<SZ> coupled_labels(const CoupledBasis& cb);
-
-// SymmetryRules::dot_move in the run's mode.
-double dot_move_factor(const SZ& left,
-                       int dot,
-                       const SZ& left_dot,
-                       const SZ& right,
-                       const SZ& dot_right,
-                       const SZ& target);
 
 } // namespace compop

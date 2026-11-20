@@ -291,14 +291,15 @@ OperandHandle source_operand(const FormEntry& e) {
     return {e.src, static_cast<long>(e.rows) * e.cols, e.src_stub, e.src_id};
 }
 
-CompilePolicy compile_policy(const SymmetryRules& rules) {
+CompilePolicy compile_policy(const Config& cfg, const SymmetryRules& rules) {
     CompilePolicy pol;
     pol.dedup = CompilePolicy::Dedup::Content;
-    pol.batch = compop_cfg().plan_batch > 0 ? compop_cfg().plan_batch : 32768;
+    pol.batch = cfg.plan_batch > 0 ? cfg.plan_batch : 32768;
     pol.reserve = 1.2;
     pol.window = true;
     pol.grain = 16;
     pol.name = rules.spin_adapted() ? "su2" : "u1";
+    pol.spin_adapted = rules.spin_adapted();
     return pol;
 }
 
@@ -312,6 +313,7 @@ MatvecPlan PlanCompiler::compile(const ChainExpander& src, const PlanBudget& pb,
     p.psi = src.layout();
     p.total_psi = p.total_sig = p.psi.total;
     p.form_resident = pb.form_resident;
+    p.spin_adapted = policy_.spin_adapted;
     OperandTable table(p, policy_.dedup, operands_, forming_);
     const bool has_entries = forming_.entries && !forming_.entries->empty();
     const long n = src.size();
