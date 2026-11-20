@@ -24,7 +24,7 @@
 #include "compop/backend/device.hpp"
 #include "compop/backend/transfer.hpp"
 #include "compop/comm/device_coll.hpp"
-#include "compop/comm/mpi.hpp"     // compop_pair_owner / allgather — distributed-grow A/B replication
+#include "compop/comm/mpi.hpp"     // compop_mpi, the owner maps, the host reductions
 #include "compop/comm/mpi_ops.hpp" // compop_allreduce_bsops — S/H partial completion
 #include "compop/core/site.hpp"
 #include "compop/dist/distribution.hpp"
@@ -33,7 +33,7 @@
 #include "compop/memory/query.hpp"
 #include "compop/memory/run_memory.hpp"
 #include "compop/store/residency.hpp"
-#include "compop/store/serialize.hpp" // write_bsop/read_bsop — the A/B allgather wire format
+#include "compop/store/serialize.hpp"
 #include "compop/util/config.hpp"
 #include "compop/util/cprof.hpp"
 #include "compop/util/run_context.hpp"
@@ -401,15 +401,10 @@ RenormBlock init_vacuum_block(const std::vector<int>& externals) {
 
 namespace {
 
-// Multi-rank completion of the grow's partial S/H: the grow paths assemble S/H from owned
-// contribution subsets only (the CPU/dense builders via zero-weighted off-owner calls, the GPU
-// grow via filter_sh_recipe); the rank-ordered union merge completes every S_p and H
-// identically on every rank. No-op at 1 rank.
-//
-// Completed in budget-sized groups of keys rather than in one call: the set is ~K·M² doubles and the
-// flat merge packs a second copy of whatever it is handed, so a single call held the whole set twice
-// — tens of GB per bond at production scale, and neither copy shrinks with the rank count.
-// H is replicated — every rank keeps it — and rides in the final group.
+// Completes the partial S and H of a host or dense grow: every rank formed the contributions it owns
+// and the merge over the ranks gives every S and H, the same on every rank. S goes in groups of keys
+// of about the forming budget (the merge packs a second copy of what it is handed), H with the last
+// group. Collective; no-op at 1 rank.
 void allreduce_grow_sh(RenormBlock& Y) {
     if (compop_mpi().size <= 1)
         return;
@@ -454,19 +449,10 @@ int owner_of(const Distribution& dist, const BlockSparseOp& op) {
     return dist.owner(op.id.get());
 }
 
-// Distribution audit (COMPOP_POISON_FOREIGN, np>1): overwrite the values of every cre/des/S
-// entry whose (orbital, spin) this rank does not own (compop_s_term_owner — the key a distributed
-// store would use) with NaN, right after the block is completed. A consumer that reads a foreign
-// value poisons its result and the gates fail loudly — enumerating exactly the reads a
-// distributed store must eliminate or transport. Structure (keys, dims, Δq) is untouched: it
-// stays replicated under distribution, and the rank-uniform recipe/region enumeration and the
-// zero-weight completion slots depend on it. A/B are already owned-share; H stays replicated.
-// Distributed store split: foreign-owned entries drop their values and keep a structural stub
-// (keys, dims, diagonal) — the rank-uniform recipe/region enumeration reads only structure, and
-// every value consumer is owner-aligned (proven by the COMPOP_POISON_FOREIGN audit). The
-// owner keeps the full operator; the union of owners reconstructs everything. Applies only to the
-// truncating GPU grow at more than one rank — lossless and warm-up blocks are small and stay
-// replicated.
+// Distributed store split: the cre, des and S operators another rank owns drop their values and keep a
+// structural stub (keys, dims, diagonal); the owner keeps the full operator. The recipe and region
+// enumerations read only the structure, which stays the same on every rank. No-op unless the stores are
+// distributed.
 void distribute_stores(RenormBlock& Y) {
     const Distribution& dist = dist_1d();
     if (!dist.distributed())
@@ -484,6 +470,10 @@ void distribute_stores(RenormBlock& Y) {
             bs_to_stub(kv.second, StubWhy::Foreign);
 }
 
+// Distribution audit (COMPOP_POISON_FOREIGN, more than 1 rank): overwrites with NaN the values of the
+// operators whose (orbital, spin) this rank does not own (compop_s_term_owner), so that a read of a
+// foreign value shows in the result. Mask 1: cre and des (with mask 4 cre only, with mask 8 des only),
+// mask 2: S. The structure (keys, dims) is untouched.
 void poison_foreign_ops(RenormBlock& Y) {
     if (!compop_cfg().poison_foreign || compop_mpi().size <= 1)
         return;
@@ -499,10 +489,8 @@ void poison_foreign_ops(RenormBlock& Y) {
         for (DenseMatrix& b : op.blk)
             std::fill(b.data().begin(), b.data().end(), qnan);
     };
-    // Device mode: foreign cre/des are stubs whose only bytes are the bs_to_stub diagonals of
-    // off-diagonal blocks — semantically dead, and provably result-inert (the device run equals
-    // the host-window run exactly). Poisoning them just trips legitimate structural copies, so
-    // the cd audit is a no-op here; the device design's sharp audit is the stub solve itself.
+    // In cd-device mode the foreign cre/des stay stubs, which hold no operator values: the cre/des part
+    // is skipped.
     if ((compop_cfg().poison_foreign & 1) && !compop_cd_device_mode())
         for (std::size_t a = 0; a < Y.e.orbs.size(); ++a)
             for (int s = 0; s < 2; ++s)
@@ -543,8 +531,7 @@ void compop_hydrate_cd(RenormBlock& X, bool force_host) {
     // Owners memcpy their blocks into the layout, a single region sum (device collective over
     // NVLink when NCCL is up; disjoint slots + zeros = an exact broadcast) completes it, and the
     // receivers memcpy back — rebuilding des as the transpose (the grow's own invariant, halving
-    // the wire). A write_bsop/stringstream round-trip would copy every window several times
-    // through host memory and dominate the hydration cost at scale.
+    // the wire).
     const std::size_t ne = X.e.orbs.size() * 2;
     std::vector<std::size_t> off(ne + 1, 0);
     for (std::size_t i = 0; i < ne; ++i) {
@@ -607,27 +594,17 @@ void compop_hydrate_cd(RenormBlock& X, bool force_host) {
     X.cd_hydrated = true;
 }
 
-// Resolved cd-device mode: hydrate the distributed cre/des into a device region instead of the
-// host stores. Auto = on at more than one rank, where the cre/des are distributed (the whole point
-// of the distribution is removing the foreign values from host RAM); 0 = host windows.
 bool cd_device_mode(const Config& cfg, int ranks) {
     const int d = cfg.cd_device;
     if (ranks <= 1)
         return false;
-    return d < 0 ? true : d != 0; // auto = on (validated end to end; 0 = host windows)
+    return d < 0 ? true : d != 0; // auto = on, 0 = host windows
 }
 
 bool compop_cd_device_mode() {
     return cd_device_mode(compop_cfg(), compop_mpi().size);
 }
 
-// Device-side hydration of both solve blocks into one per-bond region (residency.hpp
-// compop_cd_ctx_set): rank-uniform slot layout from the stub structure — all cre slots first, then
-// all des slots — owners H2D their full cre blocks, one region sum over the cre half completes the
-// union, and the cre block ids are registered, each serving its des transposed — every GpuBondCtx
-// chain resolves them as its last resort, so the matvec plan and
-// the grow executor read the region while the host stores stay stubs for good. alloc_resident
-// re-zeroes the region and clears the registry, so one call per bond covers both blocks.
 void compop_hydrate_cd_wait() {
     if (!compop_residency().cd_pending)
         return;
@@ -1427,9 +1404,6 @@ void register_ops_resident(const RenormBlock& Y,
             off);
 }
 
-// Shared body of grow_renorm_bs_gpu / grow_renorm_left_bs_gpu (contract in renorm_block.hpp):
-// device projection of all families directly from X's stored compop, take-out into the
-// RenormBlock, A,B residency registration, optional on-device P,Q forming.
 // The A/B host-offload step of the GPU grow: move the real operators into *spill (the caller's
 // AbWriter streams them to disk), keep compact diagonal stubs in the block (the stubs keep the
 // operators' ids, under which the stash registers them). Runs before register_ops_resident.
@@ -1445,8 +1419,7 @@ void spill_ab(RenormBlock& Y, AbOps& spill, const std::map<std::array<int, 7>, s
             if (kv.second.nblocks() == 0)
                 continue; // foreign/empty pairs have nothing to spill
             // The payload moves to the spill (the writer streams it to disk) and the block keeps a
-            // stub, so the owned A/B share is never resident twice — a copy here doubled it at the
-            // grow's host peak.
+            // stub, so the owned A/B share is held once.
             BlockSparseOp full = std::move(kv.second);
             kv.second = bs_stub_of(full, StubWhy::Offloaded);
             spill.emplace_back(std::array<int, 5>{fam, kv.first[0], kv.first[1], kv.first[2], kv.first[3]},
@@ -1458,6 +1431,9 @@ void spill_ab(RenormBlock& Y, AbOps& spill, const std::map<std::array<int, 7>, s
     Y.ab_stub = true;
 }
 
+// Shared body of grow_renorm_bs_gpu / grow_renorm_left_bs_gpu (contract in renorm_block.hpp): the
+// device projection of all families from X's stored operators, the take-out into the block, the
+// registration of the stashed A/B and the optional P/Q forming on the device.
 RenormBlock grow_renorm_gpu(const RenormBlock& X,
                             int p,
                             const Integrals& ints,
@@ -1567,11 +1543,8 @@ RenormBlock grow_renorm_gpu(const RenormBlock& X,
     if (streamed)
         Y.ab_stub = true;
     seal_ids(Y); // the spill's stubs and the stash registration carry the identities
-    // Renormalize the stored complementary compop P,Q. P,Q are linear in A,B,
-    // so renormalizing them equals forming them from the already-renormalized A,B —
-    // the W·Astack GEMM on the GPU. The A,B it reads are the device-resident copies
-    // (register_ops_resident) → no GPU→host→GPU round-trip. Bit-identical to the direct
-    // Eqs.-15-18 projection; P,Q stay stored compop.
+    // P and Q are linear in A and B, so renormalizing them equals forming them from the renormalized
+    // A/B (form_comp_P/Q_gpu), which reads the device copies registered below (register_ops_resident).
     // Offload: stub the stash-covered A/B first (spill_ab is layout-gated), then register them
     // under their ids, which the stubs carry and every later consumer looks up.
     if (ab_spill) {

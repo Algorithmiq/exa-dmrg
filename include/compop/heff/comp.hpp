@@ -24,9 +24,9 @@
 // 4×4 operators on the two centre sites. The matvec applies them index-by-index with
 // the fermion sign ζ_{µ l c1 c2}.
 //
-// Ψ is stored as a 4M_L × 4M_R matrix: row = l*4 + c1, column = c2*M_R + r. The layout
-// and the sign conventions are gated bit-exact against the dense reference matvec
-// (apply_heff_dense) in the test suite.
+// The flat index of the dense form of Ψ is row = l*4 + c1, column = c2*M_R + r (DotLayout); the
+// engine holds Ψ block-sparse (DotBlockVec). The layout and the sign conventions are gated
+// bit-exact against the dense reference matvec (apply_heff_dense) in the test suite.
 
 namespace compop {
 
@@ -51,9 +51,9 @@ struct CompH {
     // (U1Matvec::build does h = std::move(src)) preserves them — the terms hold pointers in.
     std::deque<DenseMatrix> mu_dots;
     // Block-data-ptr → operator family (0=a 1=A 2=B 3=S 4=P 5=Q 6=H) for the [BSMEM] d_op breakdown.
-    // Populated by build_comp (which has Lb/Rb in scope) over both the dot-extended sys/env facs and
-    // the stored Lb/Rb operators that the relocated coupling terms reference — so the plan compile
-    // attributes a relocated block correctly even when it is uploaded before its content-dedup partner.
+    // Populated by build_comp over both the dot-extended sys/env facs and the stored Lb/Rb operators
+    // the internal-coupling terms read, so a stored block gets its own family whichever of two
+    // byte-identical blocks reaches the plan's operand table first.
     std::unordered_map<const double*, signed char> op_family;
     // Profiling ≥ 3: per block data ptr its origin (OpTag::Origin), family and whether this rank
     // owns its key — the [vram-ledger] attribution of what the bond's matvec holds on the device.
@@ -62,7 +62,7 @@ struct CompH {
     // forming reductions Σ w·op(src) that reproduce it from the stored ops. make_device_plan marks
     // those plan operands formed and emits plan.form so GpuExecutor builds them in d_op (no upload). Empty
     // ⇒ every operator uploaded. `keep` holds the identity/parity operands of the two blocks the
-    // reductions read besides the stored ops. Both are freed with the fh transient after the upload.
+    // reductions read besides the stored ops. release_host_operands frees both.
     std::map<const double*, std::vector<FormEntry>> comp_forms;
     std::vector<std::shared_ptr<BSBlock>> keep;
 };
@@ -80,6 +80,8 @@ struct CompH {
 // dist: the term owners (HTerm::owner) and the comp-S completion.
 // device: the bond runs on the device. Above one rank a shelled comp-S is formed there; on the
 // host it is materialized and completed by the host merge (its partials need the merge).
+// Collective above one rank: the comp-S completion runs collectives, so every rank calls it for the
+// same bond.
 CompH build_comp(const RenormBlock& Lb,
                  int c1,
                  const RenormBlock& Rb,
@@ -129,8 +131,9 @@ public:
     MatvecPlan make_host_plan() const;
     // The CPU replay of a plan (replay_plan_host) on a DotBlockVec.
     DotBlockVec apply_bs_via_plan(const MatvecPlan& plan, const DotBlockVec& psi) const;
-    // Override the GPU U/V chunk budget (doubles per buffer) and the tps build-batch size from the
-    // caller (Python) instead of the COMPOP_* environment variables. <=0 keeps the env/adaptive default.
+    // Override the GPU U/V chunk budget (doubles per buffer) and the units expanded per compile pass
+    // from the caller (Python) instead of the COMPOP_* environment variables. <=0 keeps the env/adaptive
+    // default.
     void set_chunk_budget(long doubles) { chunk_budget_ = doubles; }
     void set_plan_batch(int n) { plan_batch_ = n; }
     // Device-resident operator context holding the sys/env block's just-grown operators
@@ -159,13 +162,15 @@ protected:
 private:
     // The bond's plan budget (operand census, device memory, request; n = the packed Ψ length).
     PlanBudget plan_budget_for(bool tight, long n) const;
+    // The plan of this rank's units under the budget pb: content dedup against the bond's operator
+    // context, the operand families and tags of h and the forming entries h.comp_forms.
     MatvecPlan compile_plan(const PlanBudget& pb) const;
 
     const Distribution* dist_ = &dist_1d(); // set by build
     std::unique_ptr<U1ChainExpander> ex_;   // this rank's units (set by build; released after the upload)
     const GpuBondCtx* op_ctx_ = nullptr;    // borrowed; owned by the sweep, valid for this bond's Davidson
     long chunk_budget_ = 0; // U/V chunk budget override; <=0 → env (COMPOP_GPU_CHUNK_DOUBLES) / adaptive
-    int plan_batch_ = 0;    // tps build-batch override;   <=0 → env (COMPOP_PLAN_BATCH) / 32768
+    int plan_batch_ = 0;    // units per compile pass;    <=0 → env (COMPOP_PLAN_BATCH) / 32768
 };
 
 } // namespace compop

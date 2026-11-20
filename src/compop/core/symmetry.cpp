@@ -11,7 +11,7 @@ namespace {
 SymMode g_mode = SymMode::U1;
 
 // The centre site per mode. The U(1) entries are the four Fock states in the order of
-// site_basis() (common/site.hpp); the SU(2) entries are the three multiplets, the middle one
+// site_basis() (compop/core/site.hpp); the SU(2) entries are the three multiplets, the middle one
 // standing for the two states of the doublet.
 const SZ kDotU1[4] = {SZ{0, 0}, SZ{1, 1}, SZ{1, -1}, SZ{2, 0}};
 const SZ kDotSU2[3] = {SZ{0, 0}, SZ{1, 1}, SZ{2, 0}};

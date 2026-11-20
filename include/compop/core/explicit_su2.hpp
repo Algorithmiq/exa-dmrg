@@ -24,6 +24,7 @@ struct ReducedOp {
     int dn = 0;
     std::map<std::pair<SZ, SZ>, DenseMatrix> blocks;
 
+    // The block between two sectors, or nullptr when it is absent.
     const DenseMatrix* block(const SZ& bra, const SZ& ket) const {
         const auto it = blocks.find({bra, ket});
         return it == blocks.end() ? nullptr : &it->second;
@@ -49,6 +50,7 @@ struct SU2Basis {
     std::vector<int> sec_of_mult;               // multiplet -> sector
     std::vector<int> pos_of_mult;               // multiplet -> position inside its sector
 
+    // Number of Fock states (4^m), number of multiplets, label of sector s.
     int dim() const { return u.rows(); }
     int nmult() const { return static_cast<int>(mults.size()); }
     SZ sector_q(int s) const { return secs[static_cast<std::size_t>(s)].q; }
@@ -74,7 +76,8 @@ ReducedOp su2_reduce(const SU2Basis& b, const std::map<int, DenseMatrix>& comps,
 // an error (the reduction and the basis come from the same explicit block).
 BlockSparseOp from_reduced(const ReducedOp& op, const std::vector<SecRange>& secs);
 
-// The 2k+1 spherical components of the CG-coupled product [X^{k1} ⊗ Y^{k2}]^k.
+// The 2k+1 spherical components of the CG-coupled product [X^{k1} ⊗ Y^{k2}]^k, keyed by 2q: component q
+// is Σ <k1 q1; k2 q2 | k q> · x[q1] · y[q2], a matrix product with x on the left.
 std::map<int, DenseMatrix> couple_tensors(const std::map<int, DenseMatrix>& x,
                                           int two_k1,
                                           const std::map<int, DenseMatrix>& y,
@@ -91,15 +94,8 @@ std::map<int, DenseMatrix> des_tensor(const ExplicitBlock& blk, int i);
 // A rank-0 tensor from a scalar operator (a block Hamiltonian, a number operator).
 std::map<int, DenseMatrix> scalar_tensor(const DenseMatrix& o);
 
-// The complementary tensor operators of an explicit block X for external orbitals i, j, in the
-// form the SU(2) block stores them — the Hamiltonian scalars of the spin-adapted decomposition
-// folded in, so every cross term of the two-site Hamiltonian carries the scalar 1:
-//   S'_i   = c_S · ( ½ Σ_{j∈X} h_ij ã_j + Σ_{jkl∈X} (ij|kl) n_kl ã_j )        rank 1/2, dN = −1
-//   P'^k_ij = c_A[k] · ½ Σ_{kl∈X} (ik|jl) [ã_l ⊗ ã_k]^k                       rank k,   dN = −2
-//   Q'^0_ij = c_QC Σ_{kl∈X} (ij|kl) n_kl + c_QX[0] Σ_{kl∈X} (il|kj) [a†_k ⊗ ã_l]^0    rank 0
-//   Q'^1_ij = c_QX[1] Σ_{kl∈X} (il|kj) [a†_k ⊗ ã_l]^1                                rank 1
-// with n_kl = Σ_σ a†_kσ a_lσ and the scalars of su2_coeffs (S −√2, A⁰ −1, A¹ +√3, QC −1/√2,
-// QX⁰ −½, QX¹ +√3/2). Dense (dim × dim) components keyed by 2q; a small-block tool.
+// The scalars folded into the stored complementary tensors: c_S = −√2, c_A[0] = −1, c_A[1] = +√3,
+// c_QC = −1/√2, c_QX[0] = −½, c_QX[1] = +√3/2.
 struct SU2Coeffs {
     static constexpr double S = -1.4142135623730951;
     static constexpr double A0 = -1.0;
@@ -108,6 +104,15 @@ struct SU2Coeffs {
     static constexpr double QX0 = -0.5;
     static constexpr double QX1 = 0.8660254037844386;
 };
+// The complementary tensor operators of an explicit block X for external orbitals i, j, in the
+// form the SU(2) block stores them — the Hamiltonian scalars of the spin-adapted decomposition
+// folded in, so every cross term of the two-site Hamiltonian carries the scalar 1:
+//   S'_i   = c_S · ( ½ Σ_{j∈X} h_ij ã_j + Σ_{jkl∈X} (ij|kl) n_kl ã_j )        rank 1/2, dN = −1
+//   P'^k_ij = c_A[k] · ½ Σ_{kl∈X} (ik|jl) [ã_l ⊗ ã_k]^k                       rank k,   dN = −2
+//   Q'^0_ij = c_QC Σ_{kl∈X} (ij|kl) n_kl + c_QX[0] Σ_{kl∈X} (il|kj) [a†_k ⊗ ã_l]^0    rank 0
+//   Q'^1_ij = c_QX[1] Σ_{kl∈X} (il|kj) [a†_k ⊗ ã_l]^1                                rank 1
+// with n_kl = Σ_σ a†_kσ a_lσ and the scalars of SU2Coeffs. Dense (dim × dim) components keyed by 2q; a
+// small-block tool.
 std::map<int, DenseMatrix> comp_S_su2(const ExplicitBlock& X, const Integrals& ints, int i);
 std::map<int, DenseMatrix> comp_P_su2(const ExplicitBlock& X, const Integrals& ints, int i, int j, int two_k);
 std::map<int, DenseMatrix> comp_Q_su2(const ExplicitBlock& X, const Integrals& ints, int i, int j, int two_k);

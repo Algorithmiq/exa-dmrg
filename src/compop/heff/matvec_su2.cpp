@@ -58,6 +58,7 @@ SideOps reduce_side(SU2Heff& h,
     return out;
 }
 
+// The factor list (family, key) of a side, nullptr when the side has none.
 const DotOp* find(const SU2Heff& h, const SideOps& s, int fam, const std::array<int, 4>& key) {
     const auto it = s.idx.find({fam, key});
     return it == s.idx.end() ? nullptr : &h.ops[static_cast<std::size_t>(it->second)];
@@ -199,7 +200,6 @@ struct EntryIndex {
     }
 };
 
-// Does the pair (sys entry, env entry) belong to the target sector?
 } // namespace
 
 bool in_target_su2(const CoupledEntry& a, const CoupledEntry& b, const SZ& target) {

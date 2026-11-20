@@ -13,6 +13,7 @@ namespace compop {
 // Operator families and the other operand sources. The numbering is the matvec plan's family order.
 enum class Fam : std::uint8_t { Cre = 0, A, B, S, P, Q, H, IX, PX, Iso, Psi };
 
+// The number of a family in that order.
 constexpr int fam_code(Fam f) {
     return static_cast<int>(f);
 }
@@ -73,6 +74,7 @@ struct BlockId {
 };
 static_assert(sizeof(BlockId) == 8);
 
+// Equal in every field.
 inline bool operator==(const BlockId& a, const BlockId& b) {
     return a.gen == b.gen && a.site == b.site && a.side == b.side && a.chain == b.chain;
 }
@@ -85,6 +87,7 @@ BlockId issue_block_id(char side, int site);
 // The generation of a source that lives within one call only (a wavefunction view, an isometry
 // read back from disk): its ids name blocks for that call's registries and never meet a block.
 constexpr std::uint32_t kLocalGen = 0xFFFFFFFFu;
+// A block id of the generation kLocalGen.
 BlockId local_block_id(char side, int site);
 // The last generation issued (0 before the first).
 std::uint32_t last_block_gen();
@@ -102,6 +105,7 @@ struct OpId {
     std::uint8_t view = kViewPlain;
     std::int16_t key[4] = {0, 0, 0, 0};
 
+    // Whether the id names an operator (its block has a generation).
     bool named() const { return blk.gen != 0; }
 };
 static_assert(sizeof(OpId) == 20);
@@ -109,6 +113,7 @@ static_assert(sizeof(OpId) == 20);
 // The operator id of a store entry. Throws when a key does not fit the id.
 OpId make_op_id(const BlockId& blk, Fam fam, std::uint8_t view, int k0 = 0, int k1 = 0, int k2 = 0, int k3 = 0);
 
+// Equal in every field.
 inline bool operator==(const OpId& a, const OpId& b) {
     return a.blk == b.blk && a.fam == b.fam && a.view == b.view && a.key[0] == b.key[0] && a.key[1] == b.key[1]
            && a.key[2] == b.key[2] && a.key[3] == b.key[3];
@@ -122,6 +127,7 @@ struct OperandId {
     OpId op;
     std::uint16_t bra = 0, ket = 0;
 
+    // Whether its operator is named.
     bool named() const { return op.named(); }
 };
 static_assert(sizeof(OperandId) == 24);
@@ -130,6 +136,7 @@ static_assert(sizeof(OperandId) == 24);
 // index does not fit the id.
 OperandId make_operand_id(const OpId& op, int bra, int ket);
 
+// Equal in every field.
 inline bool operator==(const OperandId& a, const OperandId& b) {
     return a.op == b.op && a.bra == b.bra && a.ket == b.ket;
 }
@@ -137,6 +144,7 @@ inline bool operator!=(const OperandId& a, const OperandId& b) {
     return !(a == b);
 }
 
+// Hash over every field of the id, for the unordered registries.
 struct OperandIdHash {
     std::size_t operator()(const OperandId& x) const noexcept;
 };
@@ -147,7 +155,8 @@ struct OperandRef {
     long off = 0;
 };
 
-// "L12#345 cre† [3,0,0,0] (2,5)" — for diagnostics.
+// "L12#345 cre+ [3,0,0,0] (2,5)" — for diagnostics: side, site, generation, family ("+" marks the
+// adjoint view), key, (bra, ket).
 std::string to_string(const OperandId& x);
 
 } // namespace compop

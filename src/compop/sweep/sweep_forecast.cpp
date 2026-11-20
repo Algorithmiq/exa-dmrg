@@ -35,6 +35,7 @@ std::vector<int> orbs_between(int lo, int hi) {
     return o;
 }
 
+// The peaks of bond b in a half of direction fwd on rank `rank`, per mode.
 RankPeaks bond_peaks(const SweepForecastIn& in, int b, bool fwd, int rank) {
     RankPeaks pk;
     const Config& cfg = *in.cfg;

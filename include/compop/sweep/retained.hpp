@@ -26,6 +26,8 @@ struct RetainedKey {
     bool uhf = false;
     std::vector<int> order; // site k holds orbital order[k]; empty = the orbital order
     int nroots = 1;
+    // Equal orbital count, target, labels (U1 and UHF_U1 are the same labels), integral flavour and
+    // order (the identity equals the empty order); nroots is not compared.
     bool operator==(const RetainedKey& o) const;
 };
 
@@ -48,7 +50,7 @@ struct RetainedState {
     StateBlock psi;
     // Per-bond warm-start guesses, both directions (with OOC they live on the pager). A resumed
     // run seeds its Davidson solves from these; without them the first resumed sweep's early
-    // bonds start from random vectors and under-converge.
+    // bonds start from the Davidson's cold seed and under-converge.
     std::vector<StateBlock> guessF, guessB;
     int psi_bond = 0;
     bool psi_fwd = false; // true = the last half was forward (isometries fresh on the L side)
@@ -68,7 +70,9 @@ struct RetainedState {
     // The integral flavour and the orbital order the state was built with. Set by the run.
     bool uhf = false;
     std::vector<int> order;
+    // Whether the state describes a chain (K > 0).
     bool valid() const { return K > 0; }
+    // What the state describes, with at least one root.
     RetainedKey key() const { return RetainedKey{K, n_elec, two_sz, sym, uhf, order, std::max(psi.nroots(), 1)}; }
 };
 

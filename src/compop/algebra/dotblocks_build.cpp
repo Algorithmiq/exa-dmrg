@@ -2,7 +2,7 @@
 // the dense reassembly gates (materialize/materialize_env, expand_dot_blocks), and the two host
 // builders build_sys_dotblocks / build_env_dotblocks of the normal families and H (block and factor
 // modes). Consumers: the matvec build (comp_build.cpp), the dense grow (renorm_block.cpp) and the
-// warm-up's block Hamiltonian (driver.cpp).
+// warm-up's block Hamiltonian (sweep/warmup.cpp).
 #include "compop/algebra/dotblocks.hpp"
 #include "compop/core/coupled.hpp" // couple/coupled_labels — the dot-extended basis of a block
 
@@ -22,11 +22,10 @@ namespace compop {
 // (addf_impl lives in dotblocks_internal.hpp — a template shared across operand kinds,
 // kept in the header so the builders below instantiate it for owned and moved operands.)
 
-// Borrow-fac insert (factor mode only): the fac references the stored operator instead of
-// bs_axpy-copying it — the trivial single-term facs (identity/dot-extensions of stored compop)
-// would otherwise be the bulk of the per-bond fh bytes and the build/sys+env host time. The
-// consumers read through Fac::ref()/ptr() and multiply by Fac::coeff, so a borrow is
-// value-identical to an owned copy. B must outlive the CompH/plan (stored RenormBlock ops, or the
+// Borrowed factor (factor mode only): references the stored operator B and keeps the scalar in
+// coeff. The consumers read through Fac::ref()/ptr() and multiply by Fac::coeff, so a borrowed
+// factor has the values of an owned copy. B must outlive the factor list and the plan built from it
+// (the stored operators of a RenormBlock, or the
 // build's Y.IX/Y.PX).
 void addf_ref(DotOp& O,
               const BlockSparseOp& B,

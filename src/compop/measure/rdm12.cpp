@@ -23,6 +23,7 @@ namespace compop {
 using namespace measure_detail;
 
 namespace {
+// The pairs (i, i) of nroots roots.
 std::vector<RootPair> diagonal_pairs(int nroots) {
     std::vector<RootPair> p;
     for (int i = 0; i < nroots; ++i)
@@ -58,8 +59,8 @@ void Rdm12::enumerate_root(const BondContext& bond) {
     // MPI distribution without completing any store: the bond assignment min(o[1], K-2) puts
     // at most one elementary op (replicated cre/des) on L and at most one stored pair op
     // (owned-share A/B) on R — so an element's only owned-share dependence is its R-side pair,
-    // and it can be evaluated entirely on that pair's owner rank. (nL = 2 requires the K-2
-    // clamp, which forces the remaining ops onto the dots — never together with an R pair.)
+    // and it can be evaluated entirely on that pair's owner rank. (Only the smallest orbital can
+    // lie left of the dots, so L never holds two ops.)
     // Elements touching only replicated data round-robin for load balance; finish() sums the
     // per-rank partial arrays. No cross-rank operator traffic, no completed-store RAM.
     const Distribution& dist = bond.run.dist;
@@ -77,11 +78,8 @@ void Rdm12::enumerate_root(const BondContext& bond) {
             return dist.pair_owner(mu[0], mu[1]);
         return static_cast<int>(spread % np);
     };
-    // Normalize per bond (as SpinEntropy and PairEntropy do): the walk-transported Ψ loses
-    // norm through the truncation at every step — without the 1/⟨Ψ|Ψ⟩ every element measured at
-    // a far bond is systematically damped by that bond's accumulated norm loss (non-integer
-    // 1-RDM traces, |E| from the reconstruction too small; ~mHa on loosely converged states,
-    // catastrophic on unconverged ones). At the retention bond Ψ is normalized ⇒ inv = 1.
+    // Normalize per bond (as SpinEntropy and PairEntropy do): every element is divided by ⟨Ψ|Ψ⟩ of
+    // the bond's transported state, so a norm the transport lost does not damp the elements.
     const double n2 = dot(psi, psi);
     if (n2 <= 0.0)
         return;
@@ -124,7 +122,7 @@ void Rdm12::enumerate_root(const BondContext& bond) {
                     }
                 }
 
-    // ---- Group the elements and evaluate group by group (see the grouped sandwich above): one
+    // ---- Group the elements and evaluate group by group (the grouped sandwich, element_internal.hpp): one
     // wavefunction traversal per (shared-side operator, dot quadruple) instead of one per element.
     SideCache lc(Lb), rc(Rb);
     // An element's place in the sink: fam = σ of a 1-RDM element (idx p, q) or 2 + the channel c

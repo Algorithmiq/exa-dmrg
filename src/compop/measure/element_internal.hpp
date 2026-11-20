@@ -18,6 +18,7 @@ struct SiteMats {
     DenseMatrix id, P;
     std::array<DenseMatrix, 2> cre, des;
 };
+// The site matrices, built once from make_site_operators().
 const SiteMats& site_mats();
 
 // The operator string factorized over (L | c1 | c2 | R): the elementary ops that land on each
@@ -34,7 +35,7 @@ struct ElemFact {
 // Factorize an operator string at bond b.
 ElemFact factor_element(const std::vector<ElemOp>& ops, int b);
 
-// ============================== the grouped sandwich ==============================
+// The grouped sandwich.
 //
 // One element's sandwich is
 //   Σ_{c1',c1,c2',c2} D1(c1',c1)·D2(c2',c2) · Σ_blocks ± tr(Ψ'ᵀ · O_S · Ψ · O_Cᵀ)
@@ -67,12 +68,15 @@ struct BondView {
         OperandId id; // the wavefunction block (dot pair, shared and contracted sector)
     };
     std::array<std::vector<Blk>, 16> blk; // per dot combination c1*4+c2
+    // The length of shared (s) or contracted (c) sector i, and its parity sign: -1 for odd N.
     int slen(int i) const { return (*ssec)[static_cast<std::size_t>(i)].len; }
     int clen(int i) const { return (*csec)[static_cast<std::size_t>(i)].len; }
     double spar(int i) const { return ((*ssec)[static_cast<std::size_t>(i)].q.n & 1) ? -1.0 : 1.0; }
     double cpar(int i) const { return ((*csec)[static_cast<std::size_t>(i)].q.n & 1) ? -1.0 : 1.0; }
 };
 
+// The view of psi over the sectors Ls/Rs, with the L index shared (rowShared) or the R index. Throws on
+// a block that starts no sector.
 BondView make_view(const DotBlockVec& psi,
                    const std::vector<SecRange>& Ls,
                    const std::vector<SecRange>& Rs,
@@ -85,6 +89,7 @@ struct SandGroup {
     int kS = 0;   // shared-side residual parity
     int d0 = 0, d1 = 0;
 };
+// One element's term waiting on a group: its contracted-side operator, parity and weight.
 struct SandDemand {
     int elem = 0;
     int cid = -1; // contracted-side operator (SideCache id)
@@ -106,6 +111,7 @@ struct GroupScratch {
     std::vector<std::vector<double>> buf;
     std::size_t nbuf = 0;
 
+    // A buffer of n doubles, valid until the next reset().
     double* alloc(int n) {
         if (nbuf == buf.size())
             buf.emplace_back();
@@ -113,6 +119,7 @@ struct GroupScratch {
         v.resize(static_cast<std::size_t>(n)); // not zeroed: the first product writes with beta=0
         return v.data();
     }
+    // Empties the tables for a group over nS shared and nC contracted sectors.
     void reset(int nS, int nC) {
         if (tat.size() != static_cast<std::size_t>(nS) * nC)
             tat.assign(static_cast<std::size_t>(nS) * nC, -1);
@@ -136,8 +143,9 @@ struct GroupScratch {
 // the shared-side operators resolve in their own device regions, T and W are batched products in
 // the resident pool, and the small traces run as one reduction per batch — so nothing but the
 // per-demand scalars crosses the link. batch_mb: the device budget of a batch (config rdm_batch_mb;
-// ≤ 0: from the free device memory). Returns false when the path is off or the device is absent,
-// and the caller then runs the host evaluator (the reference for this path).
+// ≤ 0: from the free device memory). Returns false when the path is off, the device is absent, an
+// operator has no device copy or the bond does not fit the free device memory, and the caller then
+// runs the host evaluator (the reference for this path).
 bool rdm_groups_device(bool device,
                        long batch_mb,
                        const BondView& V,

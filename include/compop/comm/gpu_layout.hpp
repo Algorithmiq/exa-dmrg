@@ -37,7 +37,7 @@ std::string gpu_layout_fault(const std::vector<GpuClaim>& node);
 // for a clean node in a launch broken elsewhere.
 std::string gpu_layout_message(const std::string& fault, int nlocal);
 
-// compop_local_gpu_device() for this rank of the active communicator. Collective the first time for
+// local_gpu_device() for this rank of the active communicator. Collective the first time for
 // a communicator (the node split).
 int compop_local_gpu_device();
 

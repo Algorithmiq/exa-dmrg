@@ -23,11 +23,10 @@ namespace compop {
 using namespace detail;
 
 namespace {
-// Download the executor result blocks from the device pool into their own host vectors. The
-// blocks are contiguous in offs order, so the download runs as pinned-bounce chunks: one D2H per
-// chunk (pinned DMA, ~2-3× the pageable per-block rate) + a parallel host split into the block
-// vectors. A block larger than the pin cap copies directly (pageable, rare); no pinned buffer at
-// all → the parallel per-block pageable path.
+// Download the result blocks from the device pool into their host vectors. The blocks are
+// contiguous in offs order, so the download runs in chunks through the pinned bounce: one D2H per
+// chunk and a parallel split into the block vectors. A block larger than the bounce copies
+// directly; without a pinned bounce every block does.
 // skip (optional): blocks flagged there stay on the device (empty host vector) — and they break
 // the bounce spans, so their bytes never cross PCIe (the routed grow S/H are the large blocks).
 void download_blocks(std::vector<std::vector<double>>& out,
@@ -344,10 +343,8 @@ void gpu_resident_batched_gemm(const std::vector<OperandHandle>& ops,
         const double _hp_st = g_res_prof ? gemm_now() : 0.0;
         static std::vector<double> hop; // reused across calls (grow-only); bounded by the chunk op pool
         hop.resize(uptot);
-        // Parallel per-block concat: the hop[upoff[i]..] ranges are disjoint, so this is embarrassingly
-        // parallel. This is the grow's dominant host-prep at scale (serial RAM→RAM before the bulk H2D);
-        // threading turns it from single-memcpy-bound into aggregate-bandwidth-bound. Skip the fork for
-        // small block counts (small systems, tests) where the OpenMP overhead would dominate the tiny copy.
+        // The hop[upoff[i]..] ranges are disjoint, so the blocks are copied in parallel. A small
+        // block count copies serially.
         const long nop = static_cast<long>(ops.size());
 #pragma omp parallel for schedule(dynamic, 64) if (nop > 128)
         for (long i = 0; i < nop; ++i)
@@ -413,10 +410,7 @@ void gpu_resident_batched_gemm(const std::vector<OperandHandle>& ops,
             gelo.push_back(cnt[k]);
             gehi.push_back(cnt[k + 1]);
         }
-        // Permuted per-entry arrays, written straight into one staging buffer (single H2D):
-        // separate per-array uploads cost ~10 µs of launch latency each, and a caller that
-        // chunks its work into many small executor calls (the on-demand P/Q forming at large M)
-        // pays that fixed cost per call — the transfer must be one batched copy.
+        // Permuted per-entry arrays in one staging buffer, uploaded with a single H2D.
         // Layout (8-byte fields first, int block padded to 8): sptr | gdst | w | gi[3ng] | tri[3nr].
         const int ng = static_cast<int>(gdst.size());
         const std::size_t o_sptr = 0;
@@ -656,16 +650,15 @@ void gpu_resident_batched_gemm(const std::vector<OperandHandle>& ops,
         const double td = g_res_prof ? gemm_now() : 0.0;
         download_blocks(out, res_size, d_res, resoff); // direct per-block D2H (no host split, no hres buffer)
         if (g_res_prof)
-            g_res_t[3] += gemm_now() - td; // d2h (out-split fused in — [HPSPLIT] out-split→0)
+            g_res_t[3] += gemm_now() - td; // d2h (includes the split into the block vectors)
         return;
     }
 
     // keep_only direct-to-region fast path: when every keep entry is a whole-block (height-1)
     // copy of a distinct out block to a distinct region offset, run the reduction straight at
     // the region offsets (the region is pre-zeroed by the caller) and skip the d_out staging
-    // pool entirely — the staging would duplicate the whole region in VRAM (the comp-S ML²
-    // region at a high-bond-dimension CN bond is tens of GB, and region + staging together can
-    // overrun VRAM). Bit-identical: 1:1 blocks, the same read-modify-write on zeroes.
+    // pool, which would hold a second copy of the whole region. Bit-identical: 1:1 blocks, the
+    // same read-modify-write on zeroes.
     // Pitched/multi-piece keeps (the wastack's strided partial sums) keep the staging path.
     if (keep_dev && keep_only && !keep.empty() && keep.size() == out_size.size()) {
         bool direct = true;
@@ -788,7 +781,7 @@ void gpu_resident_batched_gemm(const std::vector<OperandHandle>& ops,
     const double td = g_res_prof ? gemm_now() : 0.0;
     download_blocks(out, out_size, d_out, outoff, skip.empty() ? nullptr : &skip);
     if (g_res_prof)
-        g_res_t[3] += gemm_now() - td; // d2h (out-split fused in — [HPSPLIT] out-split→0)
+        g_res_t[3] += gemm_now() - td; // d2h (includes the split into the block vectors)
 }
 
 } // namespace compop

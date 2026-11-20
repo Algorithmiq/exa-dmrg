@@ -253,7 +253,7 @@ void comp_normal_recipe_su2(const RenormBlock& X,
         }
 }
 
-// The fitted rank-channel weights of the S recursion (ref/su2_recipe_coeffs.json). Index: term
+// The fitted rank-channel weights of the S recursion (tests/data/su2_ref/su2_recipe_coeffs.json). Index: term
 // type as named there; [0]/[1] = the rank-0/rank-1 channel where the term has two.
 namespace {
 struct SRecipeWeights {

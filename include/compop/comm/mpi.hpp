@@ -1,16 +1,12 @@
-// MPI context of the compop engine. MPI is a hard dependency: every run executes the
-// sweep driver on all ranks of the active communicator with replicated operators, distributing
-// the matvec µ-terms within each bond (partial σ per rank + Allreduce). With a single-rank
-// communicator every collective below is a no-op and the engine behaves exactly like a serial
-// build.
+// MPI context of the compop engine. MPI is a hard dependency: every run executes the sweep driver
+// on all ranks of the active communicator. With a single-rank communicator the collectives below
+// do nothing or copy their input, and the engine behaves exactly like a serial build.
 //
-// The communicator crosses this API as the FORTRAN handle (MPI_Comm_c2f / mpi4py's comm.py2f())
+// The communicator crosses this API as the Fortran handle (MPI_Comm_c2f / mpi4py's comm.py2f())
 // so that <mpi.h> stays encapsulated in mpi.cpp — public headers and CUDA translation units
 // never include it.
 //
-// Lockstep contract: all ranks call the collectives below in the same order. The driver keeps
-// ranks bit-synchronized by broadcasting rank 0's converged wavefunction after every bond solve,
-// so per-rank FP drift within one Davidson solve can never accumulate across bonds.
+// Lockstep contract: all ranks call the collectives below in the same order.
 #pragma once
 
 #include <cstddef>
@@ -52,13 +48,8 @@ public:
     CommScope& operator=(const CommScope&) = delete;
 };
 
-// Deterministic owner of a canonical spin-orbital pair (m = 2·orbital + spin, unordered): the
-// run's owner table (compop_owner_map_setup) or, without one, the upper-triangle pair index
-// round-robin over the ranks. This one map drives the whole distribution — the µ-term
-// partition, the on-demand P/Q forming split and the grow's A/B output split — so a pair's
-// stored A/B, its formed P/Q and every term touching them live on the same rank
-// (device-residency/stash locality, no cross-rank operand traffic). With a 1-rank
-// communicator everything is owned locally.
+// Index of the unordered spin-orbital pair (mi, mj), m = 2·orbital + spin, in the upper triangle:
+// mj·(mj+1)/2 + mi for mi ≤ mj.
 inline long long compop_pair_index(int mi, int mj) {
     if (mi > mj) {
         const int t = mi;
@@ -69,6 +60,13 @@ inline long long compop_pair_index(int mi, int mj) {
 }
 // The run's owner table, indexed by compop_pair_index (empty: round robin).
 const std::vector<int>& compop_pair_owner_table();
+// Deterministic owner of a canonical spin-orbital pair (m = 2·orbital + spin, unordered): the
+// run's owner table (compop_owner_map_setup) or, without one, the upper-triangle pair index
+// round-robin over the ranks. This map drives the 2-index part of the distribution — the µ-term
+// partition, the on-demand P/Q forming split and the grow's A/B output split — so a pair's
+// stored A/B, its formed P/Q and every term touching them live on the same rank
+// (device-residency/stash locality, no cross-rank operand traffic). With a 1-rank
+// communicator everything is owned locally.
 inline int compop_pair_owner(int mi, int mj) {
     const long long p = compop_pair_index(mi, mj);
     const std::vector<int>& t = compop_pair_owner_table();
@@ -84,9 +82,10 @@ inline int compop_pair_owner(int mi, int mj) {
 // keys take fewer pairs there. Rank 0 computes the table and broadcasts it. Collective.
 void compop_owner_map_setup(int n_orb, double s_weight);
 
-// Deterministic owner of a matvec comp-S coupling term (the a†_i·S_i / S_i·a†_i µ-terms and the
-// S(i,s) operator values they read): the spin-orbital round robin with an owner table (the S keys
-// spread as evenly as their count allows), else the diagonal pair of the pair map. Keyed by
+// Deterministic owner of the S key (i, s): the S(i,s) operator values, the cre/des of (i, s) and the
+// matvec µ-terms that read them (a†_i·S_i / S_i·a†_i and the terms over a stored cre). The
+// spin-orbital round robin with an owner table (the S keys spread as evenly as their count
+// allows), else the diagonal pair of the pair map. Keyed by
 // (i, s), so the S-value ownership is known where the S is formed (comp_S_region_reduce downloads and
 // unpacks only the owned (i,s) sub-regions — the plan's term slice reads no other S values).
 // build_comp's assembly and the region unpack must use this same function.
@@ -96,15 +95,14 @@ inline int compop_s_term_owner(int i, int s) {
     return compop_pair_owner(i * 2 + s, i * 2 + s);
 }
 
-// Collectives on the active communicator. All are no-ops when compop_mpi().size == 1, so the
-// single-rank path stays bit-identical to a serial run. Counts above INT_MAX are chunked.
+// Collectives on the active communicator. When compop_mpi().size == 1 the sums, votes and
+// broadcasts do nothing and reduce-scatter, all-gather and gather copy send to recv, so the
+// single-rank path stays bit-identical to a serial run. compop_allreduce_sum, compop_reduce_doubles
+// and compop_bcast_bytes split a count above INT_MAX into chunks.
 void compop_allreduce_sum(double* data, std::size_t n); // in-place elementwise sum
-// Sum n_loc·size doubles across the communicator and keep only this rank's block: rank r gets
-// Σ_ranks send[r·n_loc … (r+1)·n_loc). The distributed Davidson completes its σ this way — each
-// rank only ever needs its own slice, so the received volume is 1/size of an all-reduce.
-// Sum n doubles across the communicator, in place, leaving the result on `root` only. Half the
-// wire volume of an all-reduce, and the right primitive whenever exactly one rank consumes the
-// result — the renormalized comp-S region is completed this way, one directed reduce per owner.
+// Sum n doubles across the communicator, in place, leaving the result on `root` only: the other
+// ranks keep their input. Half the wire volume of an all-reduce, and the right primitive whenever
+// exactly one rank consumes the result. Collective.
 void compop_reduce_doubles(double* data, std::size_t n, int root);
 // Node topology of the active communicator: which ranks share a host. A collective whose result
 // only one rank consumes costs half an all-reduce on the wire, but only if it can still aggregate
@@ -121,11 +119,17 @@ int compop_node_local_size(); // ranks sharing this host
 // The ranks on this host whose `mask` shares a bit with this rank's (itself included), 1 at one
 // rank. Collective: every rank calls it.
 int compop_node_ranks_sharing(unsigned long long mask);
+// Sum n_loc·size doubles across the communicator and keep only this rank's block: rank r gets
+// Σ_ranks send[r·n_loc … (r+1)·n_loc) in recv[0 … n_loc). The distributed Davidson completes its σ
+// this way — each rank only ever needs its own slice, so the received volume is 1/size of an
+// all-reduce. Collective. Throws when n_loc exceeds INT_MAX.
 void compop_reduce_scatter_doubles(const double* send, double* recv, std::size_t n_loc);
 // Assemble the concatenation of every rank's n_loc doubles: recv[r·n_loc … ) = rank r's send.
 // The inverse of the above — how the distributed Davidson rebuilds a full Krylov vector for the
-// matvec, which needs the whole input.
+// matvec, which needs the whole input. Collective. Throws when n_loc exceeds INT_MAX.
 void compop_allgather_doubles(const double* send, double* recv, std::size_t n_loc);
+// Replace v by its minimum (compop_allreduce_max: maximum) over the ranks: a vote that gives every
+// rank the same decision. Collective.
 void compop_allreduce_min(int& v);
 void compop_allreduce_min(double& v);
 void compop_allreduce_max(int& v);
@@ -136,13 +140,16 @@ void compop_allreduce_max(int& v);
 void compop_barrier();
 // Elementwise max / min of n doubles across the communicator, in place. The comp-S pipeline
 // reduces its per-slab issue timestamps and forming seconds this way: the spread across ranks
-// is the arrival skew each slab's collective absorbs, measured without a barrier.
+// is the arrival skew each slab's collective absorbs, measured without a barrier. Collective; n
+// must fit an int.
 void compop_allreduce_max_doubles(double* data, std::size_t n);
 void compop_allreduce_min_doubles(double* data, std::size_t n);
 // True iff every rank passed the same value (min == max across the communicator). Used to check
 // that a block-sparse structure is rank-uniform before taking a flat (layout-aligned) reduction.
 bool compop_all_agree_u64(unsigned long long v);
+// Make root's bytes every rank's, in place. Collective.
 void compop_bcast_bytes(void* data, std::size_t bytes, int root = 0);
+// Make root's value every rank's. Collective.
 void compop_bcast_double(double& v, int root = 0);
 // Gather n doubles from every rank to `root`: recv (size n·size, root only) receives rank r's
 // block at [r·n, (r+1)·n). Collective. At 1 rank it just copies send→recv. Used to collect the
@@ -154,12 +161,19 @@ void compop_gather_double(const double* send, int n, double* recv, int root = 0)
 // overrides (-1 auto, 0 force staging, 1 force device pointers).
 bool compop_mpi_gpu_aware();
 
-// Bootstrap the NCCL device-collective comm over the compop communicator:
-// rank 0 generates the ncclUniqueId, it is broadcast, every rank ncclCommInitRank's on its
-// already-set GPU. Collective — call on every rank, after gpu_set_device, only on the GPU path
-// with >1 rank. No-op when built without NCCL (→ gpu_allreduce_region stays on the MPI path).
+// Bootstrap the NCCL device-collective comm over the active communicator. The ranks first agree
+// that the ranks of every node hold distinct cards (by PCI bus id); then rank 0 generates the
+// ncclUniqueId, it is broadcast, and every rank ncclCommInitRank's on its already-set GPU. When a
+// card is shared, a rank has no device or the init fails on any rank, all ranks stay off NCCL and
+// compop_nccl_skip_reason() says why. On success the node-local device communicators follow
+// (compop_node_directed_ok). Collective — call on every rank, after gpu_set_device, only on the GPU
+// path. Returns at once with one rank or with NCCL already up. A build without NCCL runs the same
+// agreement and broadcast and ends with a skip reason (gpu_allreduce_region stays on the MPI path).
 void compop_nccl_bootstrap();
-// Device communicator restricted to the ranks sharing one host (see compop_nccl_node_available).
+// Start the device communicator of the ranks sharing this host from a unique id of its own:
+// local_rank and local_size are this rank's index and the rank count on the host, id128 the
+// kCompopNcclIdBytes its local rank 0 generated. Nothing for a rank alone on its host or without a
+// device; a failed init leaves compop_nccl_node_available() false.
 void compop_nccl_node_comm_init(int local_rank, int local_size, const char* id128);
 // The same, derived from the global communicator so the two share channels and buffers instead of
 // competing for them. Collective over the global comm; NCCL_SPLIT_NOCOLOR (-1) asks for no comm.

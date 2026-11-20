@@ -37,8 +37,8 @@ std::unique_ptr<RunEnv> make_run_context(const FCIDUMP& fd, int n_sweeps, const 
     const Comm& comm = compop_mpi_open(opts_in.comm_f);
     env->comm_scope.emplace(comm);
     const bool root = comm.root();
-    // An unknown COMPOP_* variable is an error on every rank together; DMRG_* variables, which no
-    // longer configure the engine, are named once.
+    // An unknown COMPOP_* variable is an error on every rank together; DMRG_* variables, which do
+    // not configure the engine, are named once.
     {
         const std::vector<std::string> unknown = config_unknown_env();
         int bad = unknown.empty() ? 0 : 1;
@@ -49,7 +49,7 @@ std::unique_ptr<RunEnv> make_run_context(const FCIDUMP& fd, int n_sweeps, const 
                 names += " " + n;
             throw std::runtime_error("unknown engine settings in the environment:"
                                      + (names.empty() ? std::string(" (on another rank)") : names)
-                                     + " (docs/api.md lists the COMPOP_* names)");
+                                     + " (docs/content/docs/api.mdx lists the COMPOP_* names)");
         }
         static bool warned = false;
         const std::vector<std::string> legacy = config_legacy_env();
@@ -116,7 +116,8 @@ std::unique_ptr<RunEnv> make_run_context(const FCIDUMP& fd, int n_sweeps, const 
     // schedule is broadcast above).
     env->noise.emplace(opts.noise, n_sweeps, root);
     // Publish the tuning configuration process-wide before anything consults it.
-    // From here on the engine reads compop_cfg(), never the environment.
+    // From here on the engine takes its tuning from compop_cfg(). What this function reads from the
+    // environment below (the allocator policy, the memory sampler) is per rank and enters no plan.
     compop_cfg_set(opts.cfg);
     Dist1D::install(fd.norb, opts.cfg.owner_s_weight);
     // The symmetry mode for this run, from the broadcast config and the integrals: spin-adapted
@@ -179,24 +180,16 @@ std::unique_ptr<RunEnv> make_run_context(const FCIDUMP& fd, int n_sweeps, const 
     }
     if (opts.n_threads > 0)
         omp_set_num_threads(opts.n_threads); // else inherit OMP_NUM_THREADS
-    // Bound host RSS against glibc arena retention. The per-bond transients
-    // (block payloads of the OOC block lifecycle, plan staging, forming scratch —
-    // GBs at high M) are built and freed every bond, but freed arena chunks get
-    // pinned by interleaved younger live allocations, so neither the per-bond
-    // malloc_trim nor glibc's own heuristics return them — RSS then ratchets by
-    // ~the transient size per bond (live `use` stays flat while the
-    // freed-but-retained part climbs every bond, fatal at production scale).
-    // The policy: a fixed M_MMAP_THRESHOLD (disables glibc's dynamic ratchet)
-    // low enough to catch the byte-dominant sector-block payloads — everything
-    // above it is mmap'd and munmap'd straight back to the OS on free. 128 KB
-    // covers the mid-M ramp blocks that 1 MB would leave in the arenas; it turns
-    // the monotone per-bond retention climb into a bounded plateau at a
-    // few-percent page-fault cost. An M_ARENA_MAX cap is not the default: it
-    // buys little extra RSS over the threshold alone but serializes the allocator
-    // under the OMP sections (the cost grows with threads/rank). Both knobs stay
-    // env-overridable for tuning: COMPOP_MALLOC_MMAP_KB (0 = glibc default incl.
-    // its dynamic ratchet), COMPOP_MALLOC_ARENAS (0 = glibc default). glibc-only
-    // mallopt tunables: other allocators do not expose these knobs.
+    // Bound host RSS against glibc arena retention. The per-bond transients (block payloads of the
+    // OOC block lifecycle, plan staging, forming scratch) are built and freed every bond, but freed
+    // arena chunks get pinned by interleaved younger live allocations, so neither the per-bond
+    // malloc_trim nor glibc's own heuristics return them. The policy: a fixed M_MMAP_THRESHOLD of
+    // 128 KB (which disables glibc's dynamic threshold), low enough to catch the sector-block
+    // payloads — everything above it is mmap'd and munmap'd straight back to the OS on free. No
+    // M_ARENA_MAX cap by default: it serializes the allocator under the OMP sections. Both are
+    // env-overridable: COMPOP_MALLOC_MMAP_KB (0 = glibc default incl. its dynamic threshold),
+    // COMPOP_MALLOC_ARENAS (0 = glibc default). glibc-only mallopt tunables: other allocators do
+    // not expose them.
 #if defined(__GLIBC__)
     {
         const char* mk = std::getenv("COMPOP_MALLOC_MMAP_KB");
@@ -210,7 +203,7 @@ std::unique_ptr<RunEnv> make_run_context(const FCIDUMP& fd, int n_sweeps, const 
             mallopt(M_ARENA_MAX, static_cast<int>(arenas));
     }
 #endif
-    // Host-memory sampler (common/rssmark): phase-attributed RSS peaks for the
+    // Host-memory sampler (util/rssmark.hpp): phase-attributed RSS peaks for the
     // sweep summary and the per-rank alarm/abort. COMPOP_RSS_ALARM_MB (default
     // 60000, 0 = off) prints an escalation line per 20 GB step; COMPOP_RSS_LIMIT_MB
     // (default off) ends the process with a diagnosis before the cgroup OOM

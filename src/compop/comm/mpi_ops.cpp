@@ -180,8 +180,8 @@ void compop_allreduce_bsops(const std::vector<BlockSparseOp*>& ops) {
     }
     if (flat) {
         // Per-block offsets once (sequential prefix scan), then the pack/unpack copies run
-        // OpenMP-parallel — a single-thread memcpy over the GB-scale S/H merge is itself seconds
-        // per sweep. The buffer is deliberately uninitialized (the pack writes every double).
+        // OpenMP-parallel over the blocks (the merged set reaches GB scale). The buffer is
+        // deliberately uninitialized (the pack writes every double).
         struct Seg {
             double* p;
             std::size_t n, off;
@@ -221,8 +221,8 @@ void compop_allreduce_bsops(const std::vector<BlockSparseOp*>& ops) {
         }
         return;
     }
-    // Paranoid fallback — pad_to_union must have unified the structures (a nonzero "union" row
-    // under reduceSH means the padding failed on a case it does not understand; investigate).
+    // Fallback when the padded structures still differ: the rank-by-rank union merge (the "union"
+    // row under reduceSH).
     CProfScope _u("bsmerge/union");
     union_merge(ops);
 }

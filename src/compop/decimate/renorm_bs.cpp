@@ -68,6 +68,7 @@ void shape_block(BMap& M, std::pair<int, int> key, int rows, int cols) {
         M.emplace(key, DenseMatrix(rows, cols, 0.0));
 }
 
+// Adds P to block `key` of M; the first contribution creates the block.
 void acc_block(BMap& M, std::pair<int, int> key, const DenseMatrix& P) {
     auto it = M.find(key);
     if (it == M.end()) {
@@ -273,9 +274,8 @@ BlockC decimate_core(std::vector<DenseMatrix>& rhoB,
     };
     std::vector<Pick> picks;
     std::vector<DenseMatrix> Vs(nsec);
-    // Per-sector eigh, parallel over sectors: sectors are independent, each eigh runs
-    // single-threaded (BLAS is pinned to 1 thread during sweeps) — deterministic per sector, and
-    // picks are assembled sequentially below in the original (s, k) order → bit-identical.
+    // Per-sector eigh: sectors are independent (the tiers below say how each one runs), and
+    // picks are assembled sequentially below in the original (s, k) order.
     // MPI: each rank eighs only its owned sectors (owner[]); the flat Allreduce below then
     // shares every sector's (ws, Vs) so the selection + assembly stay replicated and identical
     // (each sector computed by exactly one rank → no cross-rank eigenbasis ambiguity).
@@ -288,10 +288,10 @@ BlockC decimate_core(std::vector<DenseMatrix>& rhoB,
         // the sector-parallel loop over 1-thread eighs. Deterministic for a fixed thread count; the
         // 512 threshold is where threaded dsyev clearly beats the parallel-loop slot it would occupy.
         constexpr int kBigDim = 512;
-        // Device tier (COMPOP_GPU_EIGH): the dominant sectors go to cusolver -- same ascending
-        // order and column convention as the host dsyevd, but a different backend rotates
-        // degenerate subspaces differently, so the auto threshold starts above every local gate's
-        // sector size. gpu_eigh returning false (no device, solver failure) falls back per sector.
+        // Device tier (COMPOP_GPU_EIGH): sectors of at least gpu_dim go to the device eigensolver --
+        // same ascending order and column convention as the host dsyevd, but a different backend
+        // rotates degenerate subspaces differently. gpu_eigh returning false (no device, solver
+        // failure) falls back per sector.
         const int eig_mode = compop_cfg().gpu_eigh;
         const int gpu_dim =
             eig_mode == 0 ? std::numeric_limits<int>::max() : (eig_mode == 1 ? 64 : 1024); // 1 = force (A/B + tests)
@@ -352,7 +352,7 @@ BlockC decimate_core(std::vector<DenseMatrix>& rhoB,
                 std::copy(ws[s].begin(), ws[s].end(), wbuf.begin() + woff[s]);
                 std::copy(Vs[s].data().begin(), Vs[s].data().end(), vbuf.begin() + voff[s]);
             }
-        // Same transport gate as compop_allreduce_bsops: NVLink beats the containerized host MPI.
+        // Same transport gate as compop_allreduce_bsops: the device transport when it is available.
         if (compop_nccl_available()) {
             // The ranks arrive after eighs of different length. Across hosts, waiting for the
             // latest one inside the device collective costs many times the arrival gap; a host
@@ -869,6 +869,8 @@ std::vector<const DotBlockVec*> root_list(const StateBlock& psi) {
     return r;
 }
 
+// The decimation of the system side over the roots with weights w: the density per sector, the noise,
+// then decimate_core.
 BlockC decimate_sys(const std::vector<const DotBlockVec*>& roots,
                     const std::vector<double>& w,
                     int ML,
@@ -996,6 +998,7 @@ BlockC decimate_sys(const std::vector<const DotBlockVec*>& roots,
     return decimate_core(rhoB, g, qn, ML, /*sysSide=*/true, M, owner, dw);
 }
 
+// The same for the environment side.
 BlockC decimate_env(const std::vector<const DotBlockVec*>& roots,
                     const std::vector<double>& w,
                     int MR,
@@ -1341,7 +1344,7 @@ DotBlockVec predict_forward_part(const DotBlockVec& psi, const BlockC& Csys, con
                     gb.download(r.id, b.m.data().data(), b.m.data().size());
                     break;
                 }
-        if (gpu_dense_selfcheck()) { // host recomputation of this rank's blocks (before the share)
+        if (gpu_dense_selfcheck()) { // host recomputation, compared on this rank's blocks
             set_gpu_dense_mode(0);
             const DotBlockVec ref = predict_forward_bs(psi, Csys, Cenv);
             set_gpu_dense_mode(2);
@@ -1506,7 +1509,7 @@ DotBlockVec predict_backward_part(const DotBlockVec& psi, const BlockC& Csys, co
                     gb.download(r.id, b.m.data().data(), b.m.data().size());
                     break;
                 }
-        if (gpu_dense_selfcheck()) { // host recomputation of this rank's blocks (before the share)
+        if (gpu_dense_selfcheck()) { // host recomputation, compared on this rank's blocks
             set_gpu_dense_mode(0);
             const DotBlockVec ref = predict_backward_bs(psi, Csys, Cenv);
             set_gpu_dense_mode(2);

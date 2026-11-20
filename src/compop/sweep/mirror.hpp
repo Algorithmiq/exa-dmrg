@@ -10,15 +10,19 @@ namespace compop {
 // of its grow, the other side's block is the opposite one.
 class Mirror {
 public:
+    // A half of direction fwd over a chain of K sites.
     Mirror(bool fwd, int K) : fwd_(fwd), K_(K) {}
 
+    // Whether the half runs forward, and its tag in the log lines ('F' or 'B').
     bool fwd() const { return fwd_; }
     char tag() const { return fwd_ ? 'F' : 'B'; }
     // The block sides: the one the half grows ('L' forward) and the opposite one.
     char side() const { return fwd_ ? 'L' : 'R'; }
     char other_side() const { return fwd_ ? 'R' : 'L'; }
+    // The half of the opposite direction.
     Mirror reverse() const { return Mirror(!fwd_, K_); }
 
+    // The bonds in the half's order: the first, the last, the one after b, and whether b is past the last.
     int first() const { return fwd_ ? 0 : K_ - 2; }
     int last() const { return fwd_ ? K_ - 2 : 0; }
     int next(int b) const { return fwd_ ? b + 1 : b - 1; }

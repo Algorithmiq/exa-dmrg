@@ -14,13 +14,13 @@ namespace compop {
 
 // Disk-backed store for renormalized blocks (out-of-core compop): pages RenormBlocks to a scratch
 // directory so the sweep holds only O(1-2) blocks in RAM instead of all K. One file per
-// (side, bond index); side is 'L' (system, {0..b}) or 'R' (environment, {b..K-1}). The scratch
+// (side, block index b); side is 'L' (system, {0..b}) or 'R' (environment, {b..K-1}). The scratch
 // subdirectory name folds in hostname, pid and a random per-instance token, so concurrent
 // processes are safe even when they share a scratch root across nodes (e.g. MPI ranks on a
 // shared filesystem), and a crashed run's leftovers are never mistaken for this run's files.
 // The directory is removed on destruction (a crashed run leaves its directory behind — clean
 // the scratch root externally). Block (de)serialization is write_renorm_block /
-// read_renorm_block; the format is same-host scratch, not a cross-process wire format.
+// read_renorm_block; the format is native-endian, for the host that wrote it.
 class BlockPager {
 public:
     // Creates "<scratch_root>/compop_ooc_<host>_<pid>_<token>/". Throws if the directory cannot
@@ -63,10 +63,12 @@ public:
     // advanced cursor.
     std::size_t load_ab_device(char side, int idx, RenormBlock& b, GpuBondCtx& reg, double* dev, std::size_t cursor)
         const;
+    // Whether block (side, idx) has an A/B spill file.
     bool has_ab(char side, int idx) const;
     // Delete a block's files (the block and its A/B spill) once nothing reads them any more.
     void remove(char side, int idx) const;
 
+    // The scratch directory of this instance.
     const std::string& dir() const { return dir_; }
 
     // Truncation matrices ("Cs"/"Ce") are the same on every rank. When every rank can read rank 0's

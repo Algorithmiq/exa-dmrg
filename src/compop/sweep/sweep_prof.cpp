@@ -640,8 +640,8 @@ void prof_emit_summary(const RunContext &ctx,
     const double b_csm = dl(a.b_csm, b.b_csm); // MPI: matvec-S rank-completion (0 serially)
     if (b_csm > 0.05)
         kid(2, "compS-merge (MPI)", "[CPU·IO]", b_csm);
-    // MPI-GPU: device-form the matvec-S + (device-region or host) rank
-    // completion. Replaces the sys/env host materialization + compS-merge. recipe
+    // With several ranks on the device the matvec S is formed on the device and completed across
+    // the ranks; the sys/env and compS-merge rows are then empty. recipe
     // covers the owner filter + Δq layout (host, replicated per rank); (other) is
     // the residual (region free, scope gaps) — a growing (other) here means an
     // unattributed cost crept in.
@@ -783,8 +783,8 @@ void prof_emit_summary(const RunContext &ctx,
         "(other)",
         "[CPU]",
         mv_host - h_pack - h_kry - h_plan - h_alloc - h_grp - h_form - mv_sig - mv_kb - mv_dg - mv_pb);
-    // decimate [CPU] — density matrix + per-sector eigh. rho/eigh are the
-    // F3-distributed shares; share is the (ws,Vs) rendezvous (transfer + wait on
+    // decimate [CPU] — density matrix + per-sector eigh. rho/eigh are the shares of the sectors
+    // this rank owns; share is the (ws,Vs) rendezvous (transfer + wait on
     // the slowest rank — the owner split balances the eigh d³, not the ρ d²·M);
     // select+assemble is the replicated remainder.
     const double d_dec = dl(a.dec, b.dec);

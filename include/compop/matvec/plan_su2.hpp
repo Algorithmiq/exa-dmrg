@@ -20,12 +20,13 @@ namespace compop {
 // V = op(L block) · U and a ζ-reduction σ(o1, o2) += ζ · V.
 //
 // Where the recoupling scalar rides. The chain weight (chain_weight_su2: the dot transitions,
-// the three recoupling scalars, the JW sign, the adjoint scales of both blocks) depends on the
+// the three recoupling scalars, the JW sign; times the adjoint scales of both blocks) depends on the
 // input and output entries of both sides, so it cannot be applied to an intermediate that is
 // summed over one of them. The plan therefore keys the stage-1 slot by (Ψ block, output R
 // block sector) — the same intermediate for every output entry that shares the R block — and
-// the stage-2 slot by (output entry pair, weight): chains into the same output with the same
-// weight share the slot, and the weight is that slot's ζ. Both GEMM stages run with alpha 1.
+// the stage-2 slot by (L block, stage-1 slot): one product op(L block) · U, read by the reduction
+// of every output entry pair it reaches, each with its own weight ζ. Both GEMM stages run with
+// alpha 1.
 // In the Abelian limit every chain of a term has the same weight, and the structure collapses
 // to the Abelian plan's. Batching by shape is a property of the executor, untouched here.
 //
@@ -33,7 +34,7 @@ namespace compop {
 // Ψ-backed slot); one with the identity on the L block reduces its stage-1 slot directly
 // (U-backed). A term with the identity on both blocks — the centre-site-only pieces of the two
 // block Hamiltonians — uses an explicit identity operator on the L block, which the expander owns.
-// The packed vectors of the plan (GpuExecutor::apply operands) come from and go to the canonical
+// The packed vectors of the plan (the executors' apply operands) come from and go to the canonical
 // structure through plan.psi (psi_layout_su2).
 //
 // The chains come from the SU2ChainExpander and the plan from the PlanCompiler under the SU(2)
@@ -65,6 +66,7 @@ SU2DevicePlan make_plan_su2(const SU2Heff& h, long uv_budget = 0, const Distribu
 // host plan are the same compile (su2_uv_budget), and the executors run them.
 class SU2Matvec final : public Matvec {
 public:
+    // h and dist must outlive the matvec.
     SU2Matvec(const SU2Heff& h, const Distribution& dist = dist_1d());
     // Over every term of the bond (replicated, not owner-sliced).
     DotBlockVec diagonal() const override;

@@ -21,6 +21,7 @@ struct SiteSU2 {
     ReducedOp b2;               // B^1_pp      rank 1,   dN = 0
 };
 
+// The table, built on first use.
 const SiteSU2& site_su2();
 
 // The one-orbital Hamiltonian h_pp n_p + (pp|pp) n_{p,up} n_{p,dn} in reduced form (rank 0).

@@ -99,10 +99,9 @@ void PairEntropy::enumerate(const BondContext& bond) {
                 if (kDotSz[bp] + kDotSz[bq] != kDotSz[ap] + kDotSz[aq])
                     continue;
                 // ρ[A,B]: base value = the fermionic product ⟨E_{b_p a_p}(p)·E_{b_q a_q}(q)⟩
-                // (order p, q). For odd×odd transitions that product is ANTIsymmetric in (A,B);
-                // the true pair RDM (mode reordering + partial trace — matches Block2) is its
-                // symmetric completion: an extra (−1)^{N(a_p)} (derived against exact
-                // diagonalization; exactly one of a_p/b_p is odd, so ρ comes out symmetric).
+                // (order p, q). For odd×odd transitions that product is antisymmetric in (A,B);
+                // the pair RDM (mode reordering + partial trace) is its symmetric completion: an
+                // extra (−1)^{N(a_p)} (exactly one of a_p/b_p is odd, so ρ comes out symmetric).
                 const bool op_odd = trans_odd(bp, ap), oq_odd = trans_odd(bq, aq);
                 double sgn = (op_odd && oq_odd) ? -1.0 : 1.0;
                 if (op_odd && oq_odd && (kDotN[ap] & 1))

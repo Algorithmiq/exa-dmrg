@@ -117,16 +117,11 @@ long DotBlockVec::stored() const {
     return n;
 }
 
-// The DotBlockVec axpy/dot/scal are the Davidson (Krylov) hot path at large M. Parallelize
-// over the 16 dot-blocks; schedule(dynamic) balances their very uneven per-sector sizes. The
-// per-block BlockVec primitives stay serial, so when these are called from inside an already-
-// parallel region (the collapse(2) Hss build), the inner region serializes harmlessly
-// (OpenMP max-active-levels defaults to 1 → no oversubscription).
+// dot, axpy and scal run over the dot pairs in parallel; schedule(dynamic) balances their uneven sizes. The
+// BlockVec primitives are serial.
 double dot(const DotBlockVec& a, const DotBlockVec& b) {
-    // The 16 block-dots run in parallel (the expensive part); their partial sums are then combined
-    // serially in fixed block order. A reduction(+:s) would combine them in non-deterministic thread
-    // order — ULP noise (~1e-6 at E~200) that is harmless in itself but tips a fragile sweep into a
-    // different local minimum, making runs irreproducible. The serial combine of 16 doubles is free.
+    // The sums of the dot pairs are added serially in pair order, so the result does not depend on the thread
+    // schedule. An OpenMP reduction would add them in an order that changes from run to run.
     double p[16] = {0};
 #pragma omp parallel for schedule(dynamic, 1)
     for (int i = 0; i < n_dot_pairs(); ++i)

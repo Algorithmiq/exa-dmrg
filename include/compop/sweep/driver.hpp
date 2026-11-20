@@ -20,8 +20,9 @@ namespace compop {
 //
 // This struct is the complete engine configuration: together with the embedded Config (all
 // tuning knobs) it fully determines every plan/chunking decision. A multi-process (MPI) driver
-// broadcasts rank 0's instance so all ranks compute identical plans — nothing else is read from
-// the environment once the run starts (scratch location aside, which may differ per rank).
+// broadcasts rank 0's instance so all ranks compute identical plans — nothing else that enters a
+// plan is read from the environment once the run starts (the scratch location, the allocator
+// policy and the diagnostics are read per rank).
 struct RunOptions {
     // The symmetry the renormalized bases are labelled by (COMPOP_SYM=u1|su2, Python kwarg
     // `sym`). U1: the Abelian (N, 2Sz) labels, and `two_sz` is 2*S_z; unrestricted integrals
@@ -41,8 +42,8 @@ struct RunOptions {
     int warmup_bond = 0;        // COMPOP_WARMUP_BOND — cap the warm-up block dim (the seed) at
                                 // min(this, max_bond); 0 = use max_bond. Bounds the warm-up's
                                 // lossless "knee" block (cost ∝dim²), since the sweep refines the
-                                // basis anyway. A smaller seed may need a few more sweeps to
-                                // converge but not a worse final energy.
+                                // basis anyway. The seed dimension can change the state the sweeps
+                                // converge to.
     double e_conv = 0.0;        // COMPOP_E_CONV — energy convergence criterion in Ha (0 = off):
                                 // stop once both directions move less than e_conv against their
                                 // own predecessor (per-sweep min bond energies; with several roots
@@ -50,22 +51,23 @@ struct RunOptions {
                                 // spans a full round trip because consecutive halves end at
                                 // opposite chain ends, whose bond-energy floors differ, and both
                                 // are required because one direction can stand still while the
-                                // other descends — see run_dmrg. n_sweeps becomes the
-                                // maximum, and exhausting it prints a warning. Never
-                                // fires while `noise` is active — dE spans two sweeps and both
-                                // must be clean, so the earliest sweep that can converge is
-                                // noise.size() + 2 (1-based).
+                                // other descends — see ConvergenceMonitor (sweep/convergence.hpp).
+                                // n_sweeps becomes the maximum, and exhausting it prints a warning.
+                                // Never fires on a noisy sweep: each comparison needs noise-free
+                                // sweeps at both ends, so the earliest sweep that can converge is
+                                // 4, and noise.size() + 4 after a schedule of non-zero amplitudes
+                                // (1-based).
     int e_conv_min_sweeps = 0;  // floor on the sweep count before e_conv may fire (1-based; 0/1 =
                                 // no floor). Insurance, not the mechanism: dE compares sweeps of
                                 // the same direction, which is what makes it meaningful (see
-                                // run_dmrg). Raise it when a run must be given a minimum
+                                // ConvergenceMonitor). Raise it when a run must be given a minimum
                                 // amount of optimization whatever the criterion says.
     // Per-sweep perturbative-noise schedule: sweep s mixes the per-operator noise
     // density into every decimation with amplitude noise[s] (relative to tr ρ); sweeps beyond
     // the array run noise-free. Deterministic — built from the block operators, no RNG. The
     // final sweep always runs noise-free: run_dmrg cuts a schedule of n_sweeps entries or more
     // to its first n_sweeps - 1 (fit_noise_schedule); e_conv will not cut a schedule short.
-    // Empty = off, byte-identical to a build without the feature. Typical: a few sweeps at
+    // Empty = off: every path runs as without noise. Typical: a few sweeps at
     // 1e-4…1e-5, then zeros. Broadcast with the rank-0 options (rank-uniform λ per sweep).
     std::vector<double> noise;
     // The roots of the target sector the run solves for, in energy order, and their weights in the
@@ -156,21 +158,10 @@ struct RunResult {
     // Several roots: how far the root above the solved ones lies above the highest at that bond
     // (Ha, from a solve for one root more; NaN for one root).
     double root_gap = std::numeric_limits<double>::quiet_NaN();
-    bool retained_fwd = false;
+    bool retained_fwd = false; // the last executed sweep was a forward half
 };
 
-// Complementary-operator ("compop") DMRG. Two-site finite sweeps; one sweep =
-// one direction (the Block2 convention) — sweeps alternate forward/backward starting
-// forward, so a full round trip counts as 2 and a run may end on either chain end. Left/right
-// renormalized blocks grow toward two centre sites; the factorized H_eff is solved by a
-// block-sparse Davidson restricted to the (n_elec, two_sz) sector (the restriction is structural —
-// only target-sector blocks exist); Ψ is split by a per-sector density-matrix decimation to
-// max_bond, renormalizing the block on each side. A truncated warm-up (block-
-// Hamiltonian basis) seeds the right blocks. Everything is block-sparse; with opts.gpu the matvec
-// and renormalization run on the GPU.
-// `keep` (optional): hand the end-of-run state (retained MPS + stored blocks/scratch) to the caller
-// instead of tearing it down (sweep/retained.hpp); a valid one is the input of a resume or a trial
-// start. The session's compute-then-measure workflow rests on it.
+// The state a run leaves behind for the next one (sweep/retained.hpp).
 struct RetainedState;
 
 // Test-only modes of a run, for the gates that compare the production path with its references.
@@ -182,6 +173,23 @@ struct SweepTestOptions {
     double prediction_error = 0.0; // out: the largest |E(guess) − E(bond)| over the run
 };
 
+// The observables of a measurement sweep (measure/observable.hpp).
+class BondVisitor;
+// Complementary-operator ("compop") DMRG. Two-site finite sweeps; one sweep =
+// one direction (the Block2 convention) — sweeps alternate forward/backward starting
+// forward, so a full round trip counts as 2 and a run may end on either chain end. Left/right
+// renormalized blocks grow toward two centre sites; the factorized H_eff is solved by a
+// block-sparse Davidson restricted to the (n_elec, two_sz) sector (the restriction is structural —
+// only target-sector blocks exist); Ψ is split by a per-sector density-matrix decimation to
+// max_bond, renormalizing the block on each side. A truncated warm-up (block-
+// Hamiltonian basis) seeds the right blocks. Everything is block-sparse; with opts.gpu the matvec
+// and renormalization run on the GPU.
+// fd: the integrals, solved in the order given. two_sz is 2·S_z of the target, 2·S in SU(2) mode;
+// max_bond counts states, multiplets in SU(2) mode; n_sweeps is the largest number of sweeps.
+// Collective over the ranks of opts.comm_f.
+// `keep` (optional): hand the end-of-run state (retained MPS + stored blocks/scratch) to the caller
+// instead of tearing it down (sweep/retained.hpp); a valid one is the input of a resume or a trial
+// start. The session's compute-then-measure workflow rests on it.
 // `measure` (optional): the observables of a measurement sweep (session.cpp), visited on the last
 // sweep of the run, which must be a forward half (the caller sizes n_sweeps so exactly one forward
 // half ends the run; e_conv must be off). Each bond is visited once after the solve and (b >= 1)
@@ -195,7 +203,6 @@ struct SweepTestOptions {
 // bond's Abelian view to the observables (measure/abelian_view.hpp); their finish() is the
 // caller's, in the U(1) mode.
 // `test` (optional): the test-only modes.
-class BondVisitor;
 RunResult run_dmrg(const FCIDUMP& fd,
                    int n_elec,
                    int two_sz,

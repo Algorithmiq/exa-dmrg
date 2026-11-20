@@ -38,8 +38,10 @@ class MpsChain;
 
 namespace compop::state {
 
+// Which side's isometries an MPS carries (the table above).
 enum class Gauge : std::uint8_t { Right = 0, Left = 1 };
 const char* gauge_name(Gauge g); // "right" / "left"
+// The gauge of a name; throws std::runtime_error on any other.
 Gauge gauge_from_name(const std::string& name);
 
 // The local states of one orbital: four (N, 2Sz) states in U(1) mode, three (N, 2S) multiplets
@@ -49,6 +51,7 @@ struct SiteBasis {
     int size() const { return static_cast<int>(qn.size()); }
     bool operator==(const SiteBasis& o) const { return qn == o.qn; }
 };
+// The site basis of a mode: the three multiplets for SU2, the four U(1) states otherwise.
 SiteBasis site_basis(SymMode sym);
 
 // One block of an isometry: sector `block` of the outer bond and local state `n` onto sector
@@ -69,6 +72,8 @@ struct CentreBlock {
     DenseMatrix m;
 };
 
+// The MPS: the bond tables, the isometry blocks of the sites and the centres of its roots (see the
+// file comment for which bonds and sites are set).
 struct Mps {
     SymMode sym = SymMode::U1; // U1 or SU2; unrestricted integrals do not change the labels
     SiteBasis basis;
@@ -83,6 +88,7 @@ struct Mps {
     std::vector<std::vector<CentreBlock>> roots;
     std::vector<double> weights;
 
+    // Whether the MPS is a state (it holds at least one centre), and the roots it holds.
     bool has_centre() const { return !roots.empty(); }
     int nroots() const { return static_cast<int>(roots.size()); }
     // Root i's centre.

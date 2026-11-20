@@ -45,7 +45,7 @@ void gpu_region_upload(double* dev, const double* host, std::size_t n);
 
 // Cached, zeroed device scratch region of n doubles (process lifetime, grow-only — like the
 // executor pools). The matvec-S region reduce needs a fresh zeroed region every bond; a per-call
-// cudaMalloc/cudaFree pair costs tens of ms each (Free device-syncs) — the cached buffer reduces
+// cudaMalloc/cudaFree pair waits for the device each time — the cached buffer reduces
 // that to one cudaMemset. Contents are invalidated by the next call. Throws without CUDA.
 double* gpu_region_scratch(std::size_t n);
 
@@ -58,8 +58,8 @@ double* gpu_region_scratch_slot(std::size_t n, int slot);
 double gpu_region_scratch_alloc_seconds();
 
 // Release the cached region scratch when it grew past keep_bytes (0 = always release). The cache
-// avoids per-bond cudaMalloc churn for the ~GB comp-S regions — but the P/Q forming regions at a
-// CN bond reach tens of GB, and retaining that through the rest of the sweep starves the
+// avoids a per-bond cudaMalloc for the comp-S regions — but the P/Q forming regions at a CN bond
+// can be much larger than the rest of the bond's device memory, and retaining that starves the
 // matvec/Davidson of VRAM. Callers trim right after the monster use; a later
 // small region simply re-allocates.
 void gpu_region_scratch_trim(std::size_t keep_bytes);

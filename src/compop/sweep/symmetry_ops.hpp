@@ -23,14 +23,18 @@ namespace compop {
 // The symmetry's part of a bond step, chosen once per run. Bond b has the centre sites b and b+1,
 // the blocks {0..b-1} and {b+2..K-1} (the vacuum block at the chain ends). `sys` names the side a
 // decimation or a grow works on: the system block (a forward half) or the environment block. A
-// bond's state is a StateBlock, the roots of the run with their weights.
+// bond's state is a StateBlock, the roots of the run with their weights. Under MPI every rank makes
+// the same calls in the same order; the forecast, the build, the solve, the decimation, the grow
+// and the prediction may run collectives.
 class SymmetryOps {
 public:
+    // rules: the rules of the run's symmetry mode, which must outlive the ops.
     explicit SymmetryOps(const SymmetryRules& rules) : rules_(rules) {}
     virtual ~SymmetryOps() = default;
     SymmetryOps(const SymmetryOps&) = delete;
     SymmetryOps& operator=(const SymmetryOps&) = delete;
 
+    // The rules of the run's symmetry mode.
     const SymmetryRules& rules() const { return rules_; }
     // The weights of the run's roots (one root of weight 1 unless set).
     void set_weights(std::vector<double> w) { weights_ = std::move(w); }

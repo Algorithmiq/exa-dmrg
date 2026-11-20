@@ -10,18 +10,21 @@ namespace compop {
 namespace {
 std::atomic<std::uint32_t> g_block_gen{0};
 
+// v as a 16-bit key component. Throws when it does not fit.
 std::int16_t key16(int v) {
     if (v < std::numeric_limits<std::int16_t>::min() || v > std::numeric_limits<std::int16_t>::max())
         throw std::runtime_error("make_op_id: key component " + std::to_string(v) + " out of range");
     return static_cast<std::int16_t>(v);
 }
 
+// v as a 16-bit sector index. Throws when it does not fit.
 std::uint16_t sector16(int v) {
     if (v < 0 || v > std::numeric_limits<std::uint16_t>::max())
         throw std::runtime_error("make_operand_id: sector index " + std::to_string(v) + " out of range");
     return static_cast<std::uint16_t>(v);
 }
 
+// The hash h combined with the value v.
 std::uint64_t mix(std::uint64_t h, std::uint64_t v) {
     h ^= v + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
     return h;

@@ -6,6 +6,7 @@
 
 namespace compop {
 
+// What a run starts from.
 enum class StartKind {
     Fresh,    // the warm-up builds the environment chain, the first half runs forward
     Resume,   // the retained blocks and chains carry over (the session's project())
@@ -26,6 +27,7 @@ struct StartState {
     // rebuilt the whole chain, so its first sweep counts.
     bool mixed_first = false;
 
+    // The start reads a retained state; it is a trial start; it is a trial start from a system chain.
     bool retained() const { return kind != StartKind::Fresh; }
     bool trial() const { return kind == StartKind::TrialEnv || kind == StartKind::TrialSys; }
     bool trial_sys() const { return kind == StartKind::TrialSys; }

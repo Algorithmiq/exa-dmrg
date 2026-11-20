@@ -2,9 +2,8 @@
 
 #include "compop/backend/gpu/port.hpp"
 
-// The one CUDA symbol shared by both engines: a runtime device-presence check. Plain host C++ (the CUDA
-// runtime API cudaGetDeviceCount is callable without the CUDA language), so the engine only needs to
-// link CUDA::cudart — no device code. The CPU-only build replaces this TU with gpu_stub.cpp.
+// Whether a CUDA device is usable. Plain host C++ on the runtime API, so this file needs no device
+// compiler. A build without a GPU links gpu_stub.cpp instead.
 
 namespace compop {
 

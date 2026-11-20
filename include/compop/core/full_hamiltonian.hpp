@@ -15,7 +15,7 @@ namespace compop {
 DenseMatrix full_hamiltonian_in_sector(const FCIDUMP& fd, int n_elec, int two_sz);
 
 // The full-space (4^norb x 4^norb) electronic Hamiltonian, without ecore and
-// without sector restriction. Used to verify the MPO contraction.
+// without sector restriction: the exact reference of the tests. Throws unless 1 <= norb <= 6.
 DenseMatrix build_full_hamiltonian(const FCIDUMP& fd);
 
 } // namespace compop

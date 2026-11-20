@@ -19,6 +19,7 @@ class GpuBondCtx; // per-bond device-resident operator context (store/residency.
 class HostOperands {
 public:
     explicit HostOperands(const MatvecPlan& plan);
+    // The host values of operand op, and the doubles of all formed operands.
     const double* operator[](int op) const { return ptr_[static_cast<std::size_t>(op)]; }
     std::size_t formed_doubles() const { return formed_.size(); }
 
@@ -44,13 +45,16 @@ std::vector<double> replay_plan_host(const MatvecPlan& plan, const std::vector<d
 // formed operands on the host (HostOperands); apply_host is the bond's matvec.
 class HostExecutor final : public LinearOperator {
 public:
+    // plan must outlive the executor.
     explicit HostExecutor(const MatvecPlan& plan);
+    // σ of one packed vector: plan.total_psi doubles in, plan.total_sig doubles out.
     std::vector<double> apply(const std::vector<double>& packed_psi) const;
     int size() const override { return plan_.total_psi; }
     // psi: plan.total_psi doubles; sig: plan.total_sig doubles, overwritten.
     void apply_host(const double* psi, double* sig) override;
     // Up to max_cols() columns in one pass over the plan (any count unless capped).
     int max_cols() const override { return max_cols_; }
+    // Caps the columns of one apply (at least 1).
     void set_max_cols(int kcap) { max_cols_ = kcap < 1 ? 1 : kcap; }
     void apply_block_host(const double* X, double* Y, const BlockLayout& l) override;
     // Host bytes one column of an apply takes: Ψ, σ, U and V.
@@ -67,7 +71,7 @@ private:
 };
 
 // Block-sparse GPU executor: runs a MatvecPlan on the device. The ctor uploads the operator
-// blocks + builds the colored/scaled batched-GEMM pointer arrays and the identity/reduction
+// blocks + builds the colored/scaled batched-GEMM pointer arrays and the reduction
 // descriptor arrays once; an apply transfers only the packed Ψ (in) and σ (out) — VRAM is the
 // packed block-sparse U/V (~S× smaller than a flat per-term nterm×M_L×M_R layout). Parity signs
 // are carried as the per-group GEMM alpha (cublasDgemmBatched shares one alpha, so GEMMs are
@@ -99,6 +103,7 @@ public:
     // transfer. The ctor's pointer arrays bake in the internal buffers, so this D2D-copies
     // in/out of them — negligible next to the GEMMs.
     void apply_device(const double* d_psi, double* d_sig) override;
+    // kcap of the constructor.
     int max_cols() const override;
     // Up to max_cols() columns per pass, gathered into the wide layout and scattered back.
     void apply_block_host(const double* X, double* Y, const BlockLayout& l) override;
@@ -118,7 +123,7 @@ private:
 
 // Peak device memory observed this process (0 on the CPU-only stub). pool = Σ data-buffer slots
 // (isolates the chunking effect); vram = peak (total−free) via cudaMemGetInfo (incl. CUDA/cuBLAS
-// context — the true VRAM, WSL2-reliable unlike the nvidia-smi CLI). Both in bytes.
+// context). Both in bytes.
 std::size_t gpu_bs_pool_peak_bytes();
 std::size_t gpu_bs_vram_peak_bytes();
 double gpu_comp_gemm_flops(); // cumulative 2mnk executed by GpuExecutor applies (TFLOPS counter)
@@ -142,7 +147,7 @@ bool gpu_bs_cd_region_referenced();
 // Matvec kernel split (process-cumulative, profiling mode): seconds per class
 // [win-memset+forming | memset-U | memset-V | zeta-reduction] and counters
 // [applies | chunk iterations | forming launches | zeta launches].
-void gpu_mv_kern_split(double out[4], long cnt[4]); // free VRAM baseline captured before the pool grew (0 = no device)
+void gpu_mv_kern_split(double out[4], long cnt[4]);
 std::size_t gpu_bs_dop_slot_doubles(); // grow-only d_op pool-slot size (doubles); the U/V budget reserves it
 
 // Free the matvec device-buffer pool (between the matvec and the grow) so the matvec and grow phases

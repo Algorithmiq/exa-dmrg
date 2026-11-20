@@ -58,12 +58,12 @@ struct ResidentRed {
 // ctx (optional): an operand resident in the ctx chain or a region of the run is referenced at its
 // device block instead of being uploaded (OperandResolver); the rest upload to the op pool. A stub
 // operand found nowhere throws. Bit-identical to ctx=nullptr for non-stub operands.
-// pre_reds (optional, the form-on-GPU fusion): weighted reductions run before the GEMMs that write into
+// pre_reds (optional): weighted reductions that run before the GEMMs and write into
 // the res pool (res[pre.out_idx] += pre.weight·op_or_res[pre.res_src]) — i.e. they form intermediate res
 // blocks (e.g. the complementary operators Σ_k coeff_k·src_k) that the GEMMs then consume as inputs
 // (a_pool/b_pool=1), so a formed operator is projected without a host round-trip. Run after the res
-// memset, synced before the GEMMs. The caller must place formed blocks in res indices disjoint from the
-// GEMM outputs. Empty ⇒ unchanged behaviour.
+// memset and before the GEMMs. The caller must place formed blocks in res indices disjoint from the
+// GEMM outputs. Empty: none.
 // keep_dev / keep (optional): after the final reduction, accumulate (atomicAdd) selected output
 // blocks into a caller-owned persistent device buffer — keep[i] = {out_idx, offset_doubles}. Lets the grow
 // stash the just-formed A,B outputs device-resident (for the complementary P,Q forming) without a host

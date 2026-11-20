@@ -17,6 +17,7 @@ struct SU2Heff;
 // pair, its row and column entries, its (r0, c0) key in the block vector, its shape and its packed
 // offset. The plan's GEMM offsets, pack and unpack all read it.
 struct PsiLayout {
+    // One wavefunction block.
     struct Blk {
         int cc;     // dot pair
         int li, rj; // row / column entry: the block sector (U(1)) or the coupled entry (SU(2))
@@ -51,7 +52,8 @@ struct PsiLayout {
 // The U(1) layout: per dot pair (c1-major) the (l-sector, r-sector) pairs that couple to the
 // target, in (li, rj) order. Throws when the packed vector passes the 32-bit offsets.
 PsiLayout psi_layout_u1(const SZ& target, const std::vector<SecRange>& Ls, const std::vector<SecRange>& Rs);
-// The SU(2) layout: the blocks of canonical_psi_su2 in its order.
+// The SU(2) layout: the blocks of canonical_psi_su2 in its order. Throws when the packed vector passes
+// the 32-bit offsets.
 PsiLayout psi_layout_su2(const SU2Heff& h);
 
 } // namespace compop

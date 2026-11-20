@@ -34,6 +34,9 @@ namespace compop {
 // starts from the save's lowest energy (carry), so its energy is the lowest over both parts.
 class ConvergenceMonitor {
 public:
+    // e_conv: the threshold in Ha (0: the run never stops early); min_sweeps: no stop before this
+    // sweep (1-based); mixed_first: the first sweep is a resumed run's; n_sweeps: the sweeps the run
+    // may take.
     // frozen: a measurement run, which solves no bond and has no energies; weights: the roots'.
     ConvergenceMonitor(double e_conv,
                        int min_sweeps,
@@ -50,6 +53,7 @@ public:
     // the caller's to fill in.
     EnergyRecord best() const;
 
+    // Starts sweep `sweep` (0-based) without bond energies.
     void begin_sweep(int sweep);
     void bond(const std::vector<double>& e); // a solved bond's root energies (incl. ecore)
     // Closes the sweep, run at noise amplitude lam with largest discarded weight dw, and decides
@@ -61,6 +65,8 @@ public:
     // The current sweep's energy for its summary: the run's lowest so far, or the sweep's own
     // during an excluded mixed-basis sweep; NaN in a frozen run.
     double summary_energy() const;
+    // The last closed sweep's change against its same-direction predecessor (NaN without one), and
+    // whether that sweep met the criterion.
     double last_de() const { return last_de_; }
     bool converged() const { return converged_; }
 

@@ -50,6 +50,7 @@ public:
     const std::vector<int>& order() const;
     // Whether the chain order is chosen: always, except for 'fiedler-mi' before its probe.
     bool order_fixed() const { return order_fixed_; }
+    // The reorder setting of the session.
     ReorderMode reorder_mode() const { return opts_.reorder.mode; }
     // Choose a 'fiedler-mi' order now: a probe solve at reorder_probe_bond(max_bond) with the
     // probe's sweeps and e_conv and this warm-up and noise, then the Fiedler order of its mutual
@@ -83,8 +84,9 @@ public:
     // The operator blocks are rebuilt from `fd` — they were renormalized against the old integrals
     // — so only the MPS shape carries over. This is the CASSCF macroiteration path.
     //
-    // `fd` must describe the same active space (norb / n_elec / 2Sz) and the same
-    // restricted/unrestricted flavour; either differing is an error, not a reinterpretation. Rank
+    // `fd` must have the retained MPS's orbital count and the session's restricted/unrestricted
+    // flavour; either differing is an error, not a reinterpretation. The electron count and the
+    // target stay the session's. Rank
     // 0's `fd` becomes every rank's, as in the constructor. It is in the caller's orbital order and
     // is permuted into the session's chain order.
     // Otherwise behaves like compute(), `noise` included. Throws without a retained state.
@@ -163,12 +165,12 @@ public:
     double overlap(const MpsChain& a, const MpsChain& b, int gpu = -1) const;
 
     // On-demand observables of the retained MPS (one shared measurement pass, lazy and cached
-    // until the next compute()/cleanup()). Throws without a retained state. A root other than 0 reads
+    // until the next solving run or cleanup()). Throws without a retained state. A root other than 0 reads
     // its RDMs (measure_s2_ovlp with W = 1).
     double measure_s2(int root = 0);
 
     // Spin-resolved reduced density matrices of root `root` in the pyscf make_rdm12s conventions
-    // (see compop/rdm.hpp), lazy and cached until the next compute()/project()/cleanup(). Collective:
+    // (see compop/measure/rdm12.hpp), lazy and cached until the next solving run or cleanup(). Collective:
     // each element is evaluated on its R-pair's owner rank and the partials are allreduced, so
     // every rank returns the full result. Every root is measured in the same pass.
     const RdmResults& rdms(int root = 0);
@@ -190,7 +192,7 @@ public:
     std::vector<double> orbital_entropy();      // per spatial orbital (nats)
     std::vector<double> spin_orbital_entropy(); // per spin orbital, index i·2+s (0 = α)
 
-    // Max discarded weight of the last compute()'s final sweep (NaN before any compute) — the
+    // Max discarded weight of the last solving run's final sweep (NaN before any run) — the
     // truncation error that pairs with the energy for bond-dimension extrapolation.
     double discarded_weight() const { return dw_; }
     // The last solving run's root energies (incl. ecore) at its bond of the lowest averaged energy,
@@ -198,16 +200,17 @@ public:
     const std::vector<double>& energies() const { return energies_; }
     const std::vector<double>& weights() const { return weights_; }
 
-    // Sweeps the last compute() executed (< n_sweeps on early convergence) and whether its
-    // e_conv criterion was met (always false when e_conv was off / before any compute).
+    // Sweeps the last solving run executed (< n_sweeps on early convergence).
     int sweeps_done() const { return sweeps_done_; }
     // The last solving run's sweeps, each its lowest state-averaged bond energy (incl. ecore), in
     // order; empty before any.
     const std::vector<double>& sweep_energies() const { return sweep_energies_; }
+    // Whether the last solving run met its e_conv criterion (false when e_conv was off and before any run).
     bool converged() const { return converged_; }
 
     // Drop the retained MPS: frees the blocks/isometries and removes the OOC scratch directory.
     void cleanup();
+    // Whether an MPS is retained.
     bool has_mps() const { return st_.valid(); }
     // Whether restart() may reuse the retained MPS for a solve described by `want`: there is one,
     // and it describes the same chain, target, labels and integral flavour. An identity order and
@@ -217,6 +220,8 @@ public:
 private:
     struct Shared {}; // the integrals and options are already every rank's
     Session(FCIDUMP fd, int n_elec, int two_sz, RunOptions opts, Shared);
+    // Sets the chain order from the reorder options: 'fiedler' and an explicit order here, a
+    // 'fiedler-mi' order stays open. Collective.
     void init_order();
     // Rank 0's `order` becomes the chain order: the integrals are permuted into it.
     void set_order(std::vector<int> order);
@@ -242,6 +247,7 @@ private:
     // sweep so they describe one state; the retained MPS is the one the sweep leaves behind.
     // Collective under MPI.
     void measurement_sweep(bool want_rdm, bool want_mi);
+    // Runs the measurement sweep with the RDM pass unless the RDMs are cached. Collective.
     void ensure_rdm();
 
     FCIDUMP fd_; // in chain order
@@ -251,8 +257,8 @@ private:
     std::vector<int> order_; // site k holds orbital order_[k]; empty = the orbital order
     bool order_fixed_ = true;
     RetainedState st_;
-    double dw_;     // last compute()'s final-sweep max discarded weight
-    double energy_; // last compute()'s energy
+    double dw_;     // the last solving run's final-sweep max discarded weight
+    double energy_; // the last solving run's energy
     int sweeps_done_ = 0;
     bool converged_ = false;
     bool measured_ = false;
@@ -261,7 +267,7 @@ private:
     std::vector<RdmResults> rdms_; // per root
     RdmResults sa_rdm_;            // the averaged ones, once asked for
     std::vector<double> energies_, weights_, sweep_energies_;
-    bool mi_done_ = false;      // spatial two-orbital entropies cached (sweep mode)
+    bool mi_done_ = false;      // spatial two-orbital entropies cached
     std::vector<double> mi_s2_; // pairwise S2[p·K+q] from the last measurement sweep, orbital order
 };
 

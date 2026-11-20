@@ -48,6 +48,8 @@ class MpsChain {
 public:
     int norb() const { return K_; }
     SZ target() const { return target_; }
+    // Site k as blocks T[l, n, r], both bonds labelled by the charge to their left; `out` is cleared
+    // first. Throws on a missing isometry and on a centre block that does not fit its sector.
     void site(int k, OverlapSite& out) const;
 
     // Over root `root` of a U(1) state::Mps with a centre, read in place; the chain shares its
@@ -63,7 +65,9 @@ public:
              std::function<std::shared_ptr<const BlockC>(int)> iso);
 
 private:
+    // Reads the basis the retained Ψ shares with the isometry next to it (far_).
     void centre_secs();
+    // site() over a state::Mps.
     void mps_site(int k, OverlapSite& out) const;
 
     int K_ = 0;
@@ -78,6 +82,7 @@ private:
 
 // ⟨a|b⟩. On the device when `gpu` is set and one is present, else with host BLAS. Throws on
 // different orbital counts; states in different (N, 2Sz) sectors are orthogonal, so that is 0.
+// Signed and not normalized. Not collective: each rank computes it from its own data.
 double mps_overlap(const MpsChain& a, const MpsChain& b, bool gpu);
 
 } // namespace compop

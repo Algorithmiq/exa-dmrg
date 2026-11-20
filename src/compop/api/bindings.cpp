@@ -71,8 +71,8 @@ ReorderOptions reorder_options(const std::optional<ReorderArg>& reorder,
     return r;
 }
 
-// Engine options for the Dmrg session constructor: environment baseline (RunOptions::from_env,
-// so env-driven scripts keep working) overridden by any explicitly-passed kwarg. Per-run
+// Engine options for the Dmrg session constructor: the options the environment sets
+// (RunOptions::from_env), each overridden by its kwarg when one is passed. Per-run
 // parameters (max_bond, n_sweeps, warmup_bond, e_conv) belong to compute(), not here.
 RunOptions make_options(const std::optional<std::string>& sym,
                         const std::optional<bool>& gpu,
@@ -471,7 +471,7 @@ FCIDUMP fd_from_arrays_uhf(const Arr2& h1e_a,
 }
 
 // Apply the Dmrg `tuning` dict onto the engine configuration: every key names a Config field (the
-// same one its COMPOP_<KEY> environment variable sets; docs/api.md has the table), and a key that
+// same one its COMPOP_<KEY> environment variable sets; docs/content/docs/api.mdx has the table), and a key that
 // names none fails loud instead of running untuned. Bool fields take a Python bool; tristate
 // fields (-1 = adaptive) and the other integer fields take ints. Applied after the explicit kwargs,
 // so a tuning entry wins over both the environment and the kwargs. Runs with the GIL.
@@ -481,7 +481,8 @@ void apply_tuning(Config& c, const nb::dict& tuning) {
         const nb::handle v = kv.second;
         const ConfigField* f = config_field(key.c_str());
         if (!f)
-            throw std::runtime_error("Dmrg tuning: unknown gate '" + key + "' (see docs/api.md for the gate table)");
+            throw std::runtime_error("Dmrg tuning: unknown gate '" + key
+                                     + "' (see docs/content/docs/api.mdx for the gate table)");
         char* base = reinterpret_cast<char*>(&c) + f->offset;
         switch (f->type) {
             case ConfigType::Bool:
@@ -555,7 +556,7 @@ NB_MODULE(_compop, m) {
             return out;
         },
         "The engine configuration fields: tuning key, environment variable, type and default.");
-    // ---- The session driver: compute → measure on demand → cleanup (compop/session.hpp) -------
+    // ---- The session driver: compute → measure on demand → cleanup (compop/api/session.hpp) ---
     // The constructor fixes the system (integrals, target sector) and the computational
     // parameters; compute() takes the per-run knobs (bond dimension, sweeps, warm-up seed) and
     // retains the converged MPS — on disk with ooc=True (the pager scratch), in RAM otherwise —

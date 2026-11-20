@@ -289,7 +289,7 @@ RunResult run_dmrg(const FCIDUMP &fd,
     };
 
     // Two centre sites at (b, b+1): system {0..b-1}, env {b+2..K-1}; superblocks
-    // sysSuper={0..b}, envSuper={b+1..K-1}. SVD of Ψ splits the b|b+1 bond.
+    // sysSuper={0..b}, envSuper={b+1..K-1}. The decimation of Ψ splits the b|b+1 bond.
     // Vacuum boundary block: the "L block" of bond 0 and the "R block" of bond
     // K-2, so the edge bonds run through the same dot-block path as the interior
     // (no separate edge kernel). Complementary ops for every orbital (a superset
@@ -418,7 +418,7 @@ RunResult run_dmrg(const FCIDUMP &fd,
             take_snap(sw_a);
         conv.begin_sweep(sweep);
         ctx.prof.store = StorePeaks(); // the block-store capacity figures
-        rss_reset();                   // peak-RSS-phase tracker (shared, common/rssmark)
+        rss_reset();                   // peak-RSS-phase tracker (util/rssmark.hpp)
     };
     hooks.energy = [&](const std::vector<double> &e) { conv.bond(e); };
     hooks.end = [&](int sweep, bool fwd_half, double noise_lam, double sweep_dw) {
@@ -453,8 +453,8 @@ RunResult run_dmrg(const FCIDUMP &fd,
             plan_forecast(forecast_in(), !fwd_half, root, ctx.prof.per_bond());
         if (converged) {
             conv.note_converged(n_sweeps, root);
-            // The sweep-boundary trim below still runs via the loop exit path — break
-            // here would skip it for the final sweep's transients, so trim first.
+            // The converged sweep returns before the sweep-boundary trim below, which would skip it
+            // for the final sweep's transients, so trim first.
             malloc_trim_if_supported();
             return true;
         }
@@ -497,7 +497,7 @@ RunResult run_dmrg(const FCIDUMP &fd,
     RssPhase _teardown("run/teardown"); // names a fault in the run's own wind-down for the crash report
     store.ab_ctx().release_buffer();    // the last bond's A/B window (idle through measurement otherwise)
     conv.fill(res);
-    if (su2) // the spin-adapted run counts its bond dimension in states
+    if (su2) // the spin-adapted run reports the states of its blocks, not the multiplets
         res.states_kept = su2_report->states_kept();
     // The final state sits at the end of the last executed sweep (early convergence stops before
     // n_sweeps - 1): bond K-2 after a forward half, bond 0 after a backward one.
@@ -532,10 +532,10 @@ RunResult run_dmrg(const FCIDUMP &fd,
     rss_sampler_stop(); // the memory sampler thread ends with the run (atexit
                         // covers exception exits)
     // Session keep-hook: hand the end-of-run state to the caller instead of
-    // tearing it down — the retained MPS (isometry chains + final bond-0 Ψ) and
+    // tearing it down — the retained MPS (isometry chains + the final two-site Ψ) and
     // the stored blocks (OOC scratch or RAM) back the on-demand measurements
-    // (compop/session.hpp). Without a session everything unwinds at return as
-    // before (the pager removes the scratch directory).
+    // (api/session.hpp). Without `keep` everything unwinds at return (the pager
+    // removes the scratch directory).
     if (keep) {
         keep->K = K;
         keep->n_elec = n_elec;

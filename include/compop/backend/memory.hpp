@@ -4,7 +4,8 @@
 #include <string>
 
 // Memory ledger: every device, pinned and managed allocation of the engine is booked under a tag,
-// so the bytes held at any moment are known by purpose. Accounting only; nothing decides on it yet.
+// so the bytes held at any moment are known by purpose. A bond's forecast reads what the bond finds
+// resident, and the memory report compares the phase peaks with the predictions.
 
 namespace compop {
 

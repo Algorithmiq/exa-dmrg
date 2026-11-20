@@ -2,8 +2,8 @@
 
 // Vendor portability of the GPU sources. They are written against the CUDA runtime, cuBLAS,
 // cuSOLVER and NCCL. With COMPOP_HIP defined, the names the engine uses map to HIP, hipBLAS,
-// hipSOLVER and RCCL, so one source can serve both vendors. The build has no HIP target yet and the
-// mapping is untested: it is the starting point for AMD support.
+// hipSOLVER and RCCL, so one source can serve both vendors. The build defines no HIP target and the
+// mapping is untested.
 
 #ifdef COMPOP_HIP
 

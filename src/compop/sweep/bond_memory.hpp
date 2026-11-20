@@ -45,6 +45,7 @@ struct BondBlocksIn {
     long stack_budget = 0;                        // the stacked forming budget (doubles)
     int s_inflight = 2;                           // comp-S slabs in flight
 };
+// Adds those sets to f for the bond between the blocks L and R (empty: the vacuum).
 void forecast_bond_blocks(const Config& cfg,
                           const BlockShape& L,
                           const BlockShape& R,
@@ -56,7 +57,7 @@ void forecast_bond_blocks(const Config& cfg,
 bool cd_region_leaves(const Config& cfg, const BlockShape& L, const BlockShape& R, int np, std::size_t total);
 
 // The Davidson's subspace of up to `maxdim` columns over Ψ of n doubles, k roots and kcap columns
-// per apply.
+// per apply. It replaces a Davidson set f holds.
 void forecast_davidson(int maxdim, int n, int np, MemForecast& f, int k = 1, int kcap = 1);
 
 // The grow of X into Y over `ext` (the orbitals outside Y): the outgoing stash, the grow's
@@ -72,6 +73,7 @@ struct GrowIn {
     std::size_t psi = 0;         // the bond's two-site state (doubles)
     bool ab_streamed = false;    // the A/B the stash does not hold go to the pager as they complete
 };
+// Adds the grow's sets to f; ext_x and ext_y are the orbitals outside X and Y.
 void forecast_grow(const BlockShape& X,
                    const std::vector<int>& ext_x,
                    const BlockShape& Y,
@@ -101,6 +103,7 @@ struct WarmupGrowIn {
     std::size_t carry_scratch = 0;  // the region scratch held from the previous grow (bytes)
     bool cd_device = false;         // the cre/des region lives on the device
 };
+// Adds the warm-up grow's sets to f.
 void forecast_warmup_grow(const Config& cfg,
                           const BlockShape& X,
                           const std::vector<int>& ext_x,
@@ -117,6 +120,7 @@ struct Su2BondIn {
     std::size_t carry_op = 0, carry_work = 0; // the matvec pool held (bytes)
     std::size_t carry_window = 0;             // its rolling window (bytes)
 };
+// Adds those sets to f.
 void forecast_su2_bond(const Su2BondIn& in, MemForecast& f);
 // The spin-adapted grow of a source block of `source` stored doubles: its device context (at most
 // the block's operators and the `extra` doubles of the isometry, the identity and the parity) and

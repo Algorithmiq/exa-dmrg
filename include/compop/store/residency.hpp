@@ -13,10 +13,11 @@
 
 namespace compop {
 
-// Per-bond device-resident operator context: the bond's stored qop blocks
+// Per-bond device-resident operator context: the bond's stored operator blocks
 // uploaded once to a resident device buffer, then shared by the matvec and the grow (one upload/bond
-// instead of each re-uploading). add() bulk-copies the distinct blocks (deduplicated by operand id)
-// and records where each lands;
+// instead of each re-uploading). add() registers the distinct blocks (deduplicated by operand id; a
+// block resident in the parent chain or a region is not uploaded again) and records where each lands,
+// and the bulk upload happens at the first read;
 // gpu_resident_batched_gemm(..., ctx) references a ctx block instead of re-uploading it (blocks not in
 // the ctx — e.g. derived/transformed ones — still upload to the op pool).
 // reset() starts a new bond (the device buffer is pooled/reused). Non-copyable. No-op without CUDA.
@@ -26,6 +27,7 @@ public:
     ~GpuBondCtx();
     GpuBondCtx(const GpuBondCtx&) = delete;
     GpuBondCtx& operator=(const GpuBondCtx&) = delete;
+    // Empties the registry for a new bond; the device buffer is kept.
     void reset();
     // Register blocks for upload under their ids (a block without an id throws).
     void add(const std::vector<OperandHandle>& blocks);
@@ -38,10 +40,10 @@ public:
     std::size_t resident_bytes() const;     // allocated device stash size (VRAM accounting; 0 without CUDA)
 
     // Device-resident stash mode (no host concat/H2D): instead of uploading host blocks, the ctx
-    // owns a device buffer that a producer fills in place (e.g. the grow's fap executor D2D-accumulates the
-    // just-formed A,B outputs into it). alloc_resident sizes+zeros the buffer; stash_buffer() hands it to the
-    // producer; register_resident maps a block id → its offset (doubles) so device() resolves it. This
-    // keeps the formed A,B on the GPU for the complementary P,Q forming instead of the GPU→host→GPU round-trip.
+    // owns a device buffer that a producer fills in place (the grow's executor accumulates its projected
+    // A,B outputs into it). alloc_resident sizes+zeros the buffer and clears the registry; stash_buffer()
+    // hands it to the producer; register_resident maps a block id → its offset (doubles) so device()
+    // resolves it. The P,Q forming and the next grow read the A,B there.
     void alloc_resident(std::size_t doubles);
     double* stash_buffer();
     // adjoint: the slot also serves the adjoint view of its operator, transposed. The hydrated
@@ -60,7 +62,7 @@ public:
     // region — see compop_cd_ctx_set). Static: affects every chain's fallback.
     static void set_cd(GpuBondCtx* ctx);
     static const double* cd_lookup(const OperandHandle& h, bool* transposed = nullptr); // see compop_cd_lookup
-    // The frozen-side A/B region â see compop_ab_ctx_set. Same static-fallback mechanics as set_cd.
+    // The frozen-side A/B region: see compop_ab_ctx_set. Same static-fallback mechanics as set_cd.
     static void set_ab(GpuBondCtx* ctx);
     static const double* ab_lookup(const OperandHandle& h, bool* transposed = nullptr); // see compop_ab_lookup
     bool empty() const;
@@ -88,11 +90,17 @@ struct CdStreamState; // the streamed cre/des layout (store/renorm_block.cpp)
 // hydration and the grow source the solve may park. Each run holds its own (RunContext::res), so
 // nothing of a run's residency outlives it; outside a run a process-wide one serves.
 struct Residency {
+    // the cre/des region (compop_cd_ctx_set)
     GpuBondCtx* cd = nullptr;
+    // the frozen side's A/B window (compop_ab_ctx_set)
     GpuBondCtx* ab = nullptr;
+    // the grow source the solve may park (compop_park_stash_set)
     GpuBondCtx* park_stash = nullptr;
+    // the plan's decision to park it (compop_park_plan)
     bool park_planned = false;
+    // a region reduction of compop_hydrate_cd_device is in flight (compop_hydrate_cd_wait)
     bool cd_pending = false;
+    // the streamed cre/des layout
     std::unique_ptr<CdStreamState> cds;
     Residency();
     ~Residency();
@@ -107,7 +115,7 @@ Residency& compop_residency();
 // the sweep driver (nullptr clears). The region itself is an ordinary GpuBondCtx filled via
 // alloc_resident + gpu_region_h2d + a region all-reduce and keyed by the cre block ids
 // (register_resident); a des key resolves as the transpose of its cre slot.
-void compop_cd_ctx_set(GpuBondCtx* ctx); // implemented as GpuBondCtx::set_cd (friend access)
+void compop_cd_ctx_set(GpuBondCtx* ctx); // implemented as GpuBondCtx::set_cd
 
 // Direct lookup in the run's cd region (nullptr on miss / when unset) — the fallback for
 // resolution sites that run without a per-bond ctx object.

@@ -19,9 +19,8 @@ bool gpu_set_device(int device) {
     return gpu_available() && cudaSetDevice(device) == cudaSuccess;
 }
 
-// Diagnostic sibling of gpu_set_device: nullptr on success, else the CUDA error string — so a
-// failing node can be identified (a broken driver/cgroup on one node of a large allocation
-// looks like a plain "failed" on 4 anonymous ranks otherwise).
+// gpu_set_device that reports: nullptr on success, else the CUDA error string, so the failing node
+// can be named.
 const char* gpu_set_device_error(int device) {
     if (!gpu_available())
         return "no CUDA runtime/device visible (gpu_available() = false)";

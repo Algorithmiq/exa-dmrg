@@ -16,13 +16,13 @@
 
 namespace compop {
 
-// Binary (machine-local) serialization of a block-sparse renormalized block, for out-of-core
-// compop: stream blocks to disk so peak RAM is O(1-2 bonds) instead of O(K bonds). Only the
-// block-sparse data is written — qn, e.orbs/e.dim, the site operators cre/des/H and the operator
-// stores A/B/P/Q/S. The dense ExplicitBlock ops (e.cre/e.des) are empty for renormalized blocks
-// (bs_block reads the block-sparse cre/des), and `secs` is recomputed from qn via setbasis() on
-// read. The format is a same-host scratch cache (not portable across endianness); it carries a
-// magic header so a stale/foreign file is rejected rather than misread.
+// Binary (machine-local) serialization of a block-sparse renormalized block, for the out-of-core
+// scratch files. Only the block-sparse data is written: qn, e.orbs/e.dim, the operator stores
+// A/B/P/Q/S, the site operators cre, H and the A/B stub marker. des is not written: the reader forms
+// it as the adjoint of cre. The dense ExplicitBlock ops (e.cre/e.des) and the block identity are not
+// written, and `secs` is recomputed from qn via setbasis() on read. The format is a same-host scratch
+// cache (not portable across endianness); its header carries a magic number and the symmetry mode, so
+// a stale/foreign file or one of another mode is rejected rather than misread.
 void write_renorm_block(std::ostream& os, const RenormBlock& rb);
 RenormBlock read_renorm_block(std::istream& is);
 
@@ -104,6 +104,9 @@ StateBlock read_centre(const std::string& dir, const ChainManifest& m);
 // Sites 1..K-2 of a save (norb entries, the others empty). Throws on a missing, foreign or
 // mismatching site file.
 std::vector<BlockC> read_isometry_dir(const std::string& dir, const ChainManifest& m);
+// One site's isometry with its header (magic, version, symmetry, side, site). The reader throws on a
+// foreign file, another version, another symmetry mode, the other side, another site and a truncated
+// file.
 void write_isometry_file(std::ostream& os, const BlockC& c, SymMode sym, int site);
 BlockC read_isometry_file(std::istream& is, SymMode sym, bool sys, int site);
 

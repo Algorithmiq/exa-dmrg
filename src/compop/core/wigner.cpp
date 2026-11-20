@@ -10,8 +10,9 @@
 namespace compop {
 namespace {
 
-// log(n!) for n up to kMaxFact. Grown on demand; the largest argument a symbol needs is
-// (j1 + j2 + J)/2 + 1 in undoubled units, so a DMRG bond's spins stay far inside the table.
+// log(n!) for n = 0 … kMaxFact, built on first use and of fixed size. The largest index a symbol reads is
+// at most the sum of four of its spins (undoubled) plus one, so a DMRG bond's spins stay far inside the
+// table. An index beyond it is not checked.
 constexpr int kMaxFact = 4096;
 
 const std::vector<double>& log_fact() {

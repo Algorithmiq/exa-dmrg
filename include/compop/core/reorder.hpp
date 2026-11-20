@@ -21,6 +21,7 @@ ReorderMode reorder_mode_from_name(const std::string& name);
 // "off", "fiedler", "fiedler-mi" or "explicit".
 const char* reorder_mode_name(ReorderMode m);
 
+// The chain order a session is asked for, and the probe of FiedlerMi.
 struct ReorderOptions {
     ReorderMode mode = ReorderMode::Off;
     std::vector<int> order; // Explicit: site k holds orbital order[k]

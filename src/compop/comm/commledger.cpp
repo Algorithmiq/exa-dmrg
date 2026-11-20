@@ -23,6 +23,7 @@ struct Entry {
 std::vector<Entry> g_led;
 std::vector<const char*> g_stack;
 
+// The ledger entry of `name`, made on first use.
 Entry& slot(const char* name) {
     for (Entry& e : g_led)
         if (e.name == name)

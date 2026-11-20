@@ -33,35 +33,17 @@ struct BlockC {
 // of C). sys: row = l*4+c1 (block dot least significant); env: row = c*blockDim+r (dot most sig).
 BlockC blockc_from_dense(const DenseMatrix& C, const std::vector<SZ>& qn, int blockDim, bool sysSide);
 
-// Block-sparse decimation: the reduced density matrix ρ = ΨΨᵀ (sys) / ΨᵀΨ (env) is built and
-// diagonalized per symmetry sector directly from the DotBlockVec — no dense 4M×4M ρ is formed, and
-// the kept eigenvectors are assembled straight into the BlockC dot-slices, so no dense 4M×M_kept C
-// is formed either (block-sparse throughout). The M largest-weight eigenvectors across all sectors
-// are kept (sector-contiguous, definite QN per kept state — exactly sector_vecs' rule).
-// Bit-identical to blockc_from_dense(sector_vecs(density_sys/env(ψ),qn,M)).
-//   qn = the dot-extended QN of the grown sys/env basis (length 4·M_block; sys row l*4+c1, env c*M_b+r)
-// `dw` (optional): receives this decimation's discarded weight — the trace share of the
-// density-matrix eigenvalues not kept, Σ_discarded λ / Σ_all λ (clamped at 0 against roundoff
-// negatives). The standard two-site truncation error; its per-sweep maximum is what pairs with
-// the energy for bond-dimension extrapolation.
-// Perturbative-noise source for a decimation. Two-site sweeps have fixed points that are not
-// the ground state (every local solve optimal given its neighbours) — with nothing mixed into
-// ρ the kept basis can never grow into the directions such a state is missing, and the sweep
-// converges to it silently (dw can be exactly 0). The escape is the standard perturbative
-// noise: per Hamiltonian channel O of the decimated side's operator set, the density of
-// (O ⊗ 1)|Ψ⟩ is mixed into ρ before the eigendecomposition,
-//     ρ ← ρ + λ · Σ_O tr_env[(O⊗1)Ψ][(O⊗1)Ψ]ᵀ / tr(Σ_O …) .
-// Deterministic by construction (built from operators, not an RNG — bit-reproducibility
-// holds). Two designs that look equivalent are not: the summed σ = H|Ψ⟩ has a density ∝ ρ at
-// Davidson convergence and changes no eigenvector, and elementary cre/des alone inject
-// H-agnostic directions the next solve cannot use (such fixed points survive even λ = 0.1
-// unchanged). The stored complementary S and pair A/B operators carry the integral weights —
-// they point the injected directions along directions H actually couples, which is the whole
-// content of "perturbative"; the op set is therefore {cre, des, S, A, B, H} of the block.
-// `ops` holds the channels whose density this rank evaluates (owner-partitioned — under store
-// distribution exactly the owned entries hold complete values, and a channel's density is
-// quadratic in its values so partial channels would be wrong). The density is allreduced in
-// fixed order. λ = 0 or nullptr leaves the decimation byte-identical.
+// Perturbative-noise source for a decimation. A two-site sweep can converge to a state that is not
+// the ground state: with nothing mixed into ρ the kept basis cannot grow into the directions such a
+// state is missing. With noise, per operator O in `ops` the density of (O ⊗ 1)|Ψ⟩ is mixed into ρ
+// before the eigendecomposition,
+//     ρ ← ρ + λ · tr(ρ) · N / tr(N),   N = Σ_O tr_other[(O⊗1)Ψ][(O⊗1)Ψ]ᵀ ,
+// which adds directions the block's operators couple the state to. Deterministic (built from
+// operators, not from random numbers). `ops` holds the channels whose density this rank evaluates:
+// operators of the decimated block whose values this rank holds in full, each channel on one rank
+// only, since the densities are summed over the ranks in fixed order (a channel's density is
+// quadratic in its values, so partial values would be wrong). λ = 0 or nullptr leaves the
+// decimation byte-identical.
 struct NoiseSource {
     std::vector<const BlockSparseOp*> ops;       // this rank's complete channels of the block
     const std::vector<SecRange>* secs = nullptr; // the block's sector ranges (op row/col basis)
@@ -72,6 +54,18 @@ struct NoiseSource {
 // for this rank's sectors: Ψ's blocks it reads and the sector densities, 0 when it runs on the host.
 std::size_t rho_dense_doubles(const DotBlockVec& psi, int ML, int MR, const std::vector<SZ>& qn, bool sys);
 
+// Block-sparse decimation of the system (sys) or environment (env) side of the two-site state psi:
+// the reduced density matrix ρ = ΨΨᵀ (sys) / ΨᵀΨ (env) is built and diagonalized per symmetry sector
+// directly from the DotBlockVec, and the M eigenvectors of largest weight across all sectors are kept,
+// ordered by sector (a definite QN per kept state). Returns them as the BlockC dot-slices; neither a
+// dense ρ nor a dense C is formed.
+//   ML, MR = the dimensions of the left and right block (only the decimated side's is read)
+//   qn = the dot-extended QN of the grown sys/env basis (length 4·M_block; sys row l*4+c1, env c*M_b+r)
+// `dw` (optional): receives this decimation's discarded weight, the trace share of the
+// density-matrix eigenvalues not kept, Σ_discarded λ / Σ_all λ (clamped at 0 against roundoff
+// negatives), of the density with the noise mixed in.
+// `noise` (optional): see NoiseSource. Collective above one rank: the sectors are divided among the
+// ranks and the spectra are shared.
 BlockC decimate_sys_bs(const DotBlockVec& psi,
                        int ML,
                        int MR,
@@ -105,12 +99,13 @@ BlockC decimate_env_bs(const StateBlock& psi,
                        double* dw = nullptr,
                        const NoiseSource* noise = nullptr);
 
-// Block-sparse White wavefunction prediction (no dense Ψ). Mirrors predict_forward/backward but on
-// a DotBlockVec, using the BlockC dot-slices:
+// Block-sparse White wavefunction prediction (no dense Ψ) of the next bond's state from psi and the
+// BlockC dot-slices of the two isometries:
 //   forward : G_{c1'} = Σ_{c1} Csys_c1ᵀ·Ψ[c1,c1'];  σ[c1',c2'] = G_{c1'}·Cenv_c2'ᵀ
 //   backward: H_{c1}  = Σ_{c2} Ψ[c1,c2]·Cenv_c2;     σ[c1'',c1] = Csys_c1''·H_{c1}
-// Returns the contributed blocks (a subset of the next bond's canonical structure); the caller /
-// davidson_bs canonicalizes. Empty Csys/Cenv (lossless) → empty result (caller falls back).
+// Returns the contributed blocks (a subset of the next bond's canonical structure); the caller
+// canonicalizes. Empty Csys/Cenv (lossless) → empty result (caller falls back). Collective above one
+// rank.
 DotBlockVec predict_forward_bs(const DotBlockVec& psi, const BlockC& Csys, const BlockC& Cenv);
 DotBlockVec predict_backward_bs(const DotBlockVec& psi, const BlockC& Csys, const BlockC& Cenv);
 // Every root of psi, its weights kept, completed across the ranks in one reduction over all roots.

@@ -93,6 +93,7 @@ void forecast_matvec(const MatvecDevice& d, MemForecast& f) {
 
 namespace {
 
+// 2Sz of the spin index s: +1 for 0, −1 for 1.
 int sz_of(int s) {
     return s == 0 ? +1 : -1;
 }
@@ -120,6 +121,7 @@ struct FactorSizes {
     }
 };
 
+// The orbitals lo to hi, both included.
 std::vector<int> range_orbs(int lo, int hi) {
     std::vector<int> o;
     for (int i = lo; i <= hi; ++i)

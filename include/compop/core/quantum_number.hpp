@@ -12,16 +12,17 @@ namespace compop {
 // and every symmetry-dependent operation live in compop/core/symmetry.hpp.
 enum class SymMode { U1, UHF_U1, SU2 };
 
-// Abelian SZ quantum number: particle number N and twice the spin projection
-// (2*S_z, integer so half-integer S_z stays exact). Fusion of quantum numbers
-// is additive (an Abelian group).
+// A sector label: particle number N and a doubled spin label (an integer, so half-integer
+// values stay exact), 2*S_z in the U(1) modes and 2*S in SU2 mode. The operators + and -
+// are the fusion of the U(1) modes; fuse() (symmetry.hpp) is the mode-aware one.
 struct SZ {
     int n = 0;      // particle number
-    int two_sz = 0; // 2 * S_z
+    int two_sz = 0; // 2 * S_z (2 * S in SU2 mode)
 
     constexpr SZ() = default;
     constexpr SZ(int n_, int two_sz_) : n(n_), two_sz(two_sz_) {}
 
+    // Component-wise sum, difference and negative.
     constexpr SZ operator+(const SZ& o) const { return {n + o.n, two_sz + o.two_sz}; }
     constexpr SZ operator-(const SZ& o) const { return {n - o.n, two_sz - o.two_sz}; }
     constexpr SZ operator-() const { return {-n, -two_sz}; }
@@ -35,6 +36,7 @@ struct SZ {
     // Fermionic parity: an odd particle number flips sign on operator exchange.
     constexpr bool is_odd() const { return (n & 1) != 0; }
 
+    // "(N=…, 2Sz=…)"; the second label prints as 2Sz in every mode.
     std::string str() const { return "(N=" + std::to_string(n) + ", 2Sz=" + std::to_string(two_sz) + ")"; }
 };
 

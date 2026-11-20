@@ -5,6 +5,7 @@
 namespace compop {
 namespace {
 
+// The table of site_su2(): the reduced operators of one orbital.
 SiteSU2 build() {
     const SU2Basis b = explicit_su2_basis(1);
     const ExplicitBlock blk = build_explicit_block({0});

@@ -1,5 +1,4 @@
-// Device forming of the folded block Hamiltonian's factor list (reduce-only builders, gated against the
-// host build).
+// Device forming of the folded block Hamiltonian's factor list.
 #include "compop/algebra/dotblocks.hpp"
 
 #include <array>
@@ -28,8 +27,7 @@ DotOp take_H(std::map<std::array<int, 4>, DotOp>& raw, const std::vector<SecRang
 }
 } // namespace
 
-// Build the folded H factor list on the GPU (reduce-only; for the gate + non-fused path). See
-// comp_H_recipe_{env,sys}. Bit-faithful to the CPU keep_h_fold=true H up to GPU-reduction roundoff.
+// The device reduction of comp_H_recipe_{env,sys} (declared in algebra/dotblocks.hpp).
 DotOp build_comp_H_facs_env_gpu(const RenormBlock& X, int p, const Integrals& ints) {
     const BSBlock bx = bs_block(X);
     const SiteOperators so = make_site_operators();

@@ -124,10 +124,13 @@ CommState& cur() {
     }
     return state_of(g_default);
 }
+// The MPI handle of that communicator.
 MPI_Comm cc() {
     return cur().comm;
 }
 
+// Computes the node topology of st once: the node leader of every rank, and this rank's index and
+// the rank count on its host. Collective over st's communicator the first time.
 void topo_init(CommState& st);
 
 } // namespace
@@ -497,10 +500,8 @@ void compop_bcast_double(double& v, int root) {
 void compop_nccl_bootstrap() {
     if (compop_mpi().size <= 1)
         return; // single rank: no device collectives to choose
-    // The reason describes this attempt. Cleared before every one, because bootstrap runs again
-    // on a second solve in the same process: a stale "share GPU" left over from an attempt that
-    // failed would read as a live verdict while NCCL is up, and that is exactly what
-    // nccl_masked_2rank.py asserts against.
+    // The reason describes this attempt: it is cleared before each one, so the reason of an earlier
+    // failed attempt does not stand while NCCL is up.
     cur().nccl_skip.clear();
     if (compop_nccl_available())
         return; // already up
@@ -578,7 +579,7 @@ void compop_nccl_bootstrap() {
     }
     // Node-scoped device communicator on top, for the directed comp-S completion (a reduce to the
     // owner's host plus a broadcast on that host). It is split from the global communicator so the
-    // two share channels and buffers; only an NCCL too old for the split gives it its own id.
+    // two share channels and buffers.
     {
         MPI_Comm local = MPI_COMM_NULL;
         MPI_Comm_split_type(cc(), MPI_COMM_TYPE_SHARED, cur().ctx.rank, MPI_INFO_NULL, &local);

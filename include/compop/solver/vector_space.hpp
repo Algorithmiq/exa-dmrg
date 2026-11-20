@@ -23,6 +23,7 @@ public:
     // column methods V0 names the columns of V.
     enum class Vec : signed char { V0, X, HX, R, Diag };
     virtual ~VectorSpace() = default;
+    // The rows this rank holds of each vector.
     virtual std::size_t rows() const = 0;
     // The roots of the block solve and the most columns per operator apply (1, 1 unless set).
     virtual void set_roots(int k, int kcap) = 0;
@@ -49,6 +50,7 @@ public:
     virtual double nrm2(Vec v) const = 0;
     // V0 and the operator input times s.
     virtual void scale_guess(double s) = 0;
+    // v times s over this rank's rows (column 0 of a block).
     virtual void scale(Vec v, double s) = 0;
     // W_k = A·V_k; above one rank A reads the whole input and its output is completed into W_k.
     virtual void apply(LinearOperator& op, int k) = 0;

@@ -174,11 +174,9 @@ void addf_impl(DotOp& O,
 
 // --- GPU-forming shared helpers ---------------------------------------------------------------
 
-// FNV-1a hash for small int arrays — lets the per-block dedup tables in the GPU forming/
-// projection path use unordered_map (O(1)) instead of std::map (O(log n) tree, a dominant grow
-// host cost at large K). Pure lookup tables: the assigned indices depend only on first-seen
-// (insertion) order, which the unchanged loops fix → bit-identical to a std::map version
-// (the same GEMM/reduction arrays reach the GPU).
+// FNV-1a hash of a small int array for the unordered lookup tables of the device forming and
+// projection. The tables assign indices in first-seen order, so the hash does not affect any result
+// (the same GEMM and reduction arrays reach the device).
 struct ArrayHash {
     template <std::size_t N>
     std::size_t operator()(const std::array<int, N>& a) const {
@@ -289,10 +287,10 @@ void comp_S_recipe_su2(const RenormBlock& X,
                        std::vector<SContrib>& recipe,
                        std::vector<DenseMatrix>& dots);
 
-// The complementary P'^k / Q'^k of the grown block for external i, j (the recursion, mode A):
+// The complementary P'^k / Q'^k of the grown block for external i, j (the recursion over X's stored P'/Q'):
 // X's own operator extended by the identity, the site's own on the identity of X, and the cross
 // pairs with one index on p in their rank channels — weights fitted per side and rank
-// (ref/su2_recipe_coeffs.json). Families P = 5, Q = 6; keys (i, j, 2k, 0), base-only i <= j.
+// (tests/data/su2_ref/su2_recipe_coeffs.json). Families P = 5, Q = 6; keys (i, j, 2k, 0), base-only i <= j.
 void comp_PQ_recipe_su2(const RenormBlock& X,
                         int p,
                         const Integrals& ints,

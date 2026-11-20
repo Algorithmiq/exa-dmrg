@@ -16,7 +16,7 @@ namespace detail {
 
 // Persistent staging for gpu_allreduce_host_region (process lifetime, like the executor pools):
 // one device chunk buffer + one pinned host bounce. A per-call cudaMalloc/cudaFree synchronizes
-// the device on every merge and a pageable cudaMemcpy is several times slower than pinned DMA;
+// the device on every merge and a pageable cudaMemcpy is slower than pinned DMA;
 // cached buffers + pinned DMA + OpenMP-parallel host<->pin copies avoid both. 64 Mi doubles
 // (512 MiB) per side: large enough to amortize latency, small enough to hold for the process
 // lifetime without denting the U/V VRAM budget.
@@ -69,8 +69,8 @@ void gpu_region_copy(double* dst, const double* src, const std::vector<std::arra
 }
 
 // Contract in transfer.hpp. The H2D mirror of gpu_region_download, sharing the cached pinned
-// bounce: parallel copy-in per chunk + one DMA -- a pageable cudaMemcpy of the same stream runs
-// at roughly half the rate and stalls the calling thread throughout.
+// bounce: parallel copy-in per chunk + one DMA -- a pageable cudaMemcpy of the same stream is
+// slower and blocks the calling thread.
 void gpu_region_upload(double* dev, const double* host, std::size_t n) {
     if (n == 0)
         return;
@@ -95,7 +95,7 @@ void gpu_region_h2d(double* base, std::size_t off, const double* host, std::size
 }
 
 // Contract in transfer.hpp: cached zeroed device scratch (the per-bond matvec-S region — a fresh
-// cudaMalloc/cudaFree pair per bond costs tens of ms each; the cache needs one cudaMemset).
+// cudaMalloc/cudaFree pair per bond waits for the device each time; the cache needs one cudaMemset).
 // Slab scratch slots for the region pipelines, one per slab that may be alive at once.
 namespace {
 double* g_region_scratch[kMaxInflight] = {};

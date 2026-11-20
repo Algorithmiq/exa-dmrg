@@ -81,7 +81,7 @@ void SpinEntropy::enumerate(const BondContext& bond) {
     for (int i = 0; i < static_cast<int>(Ls.size()); ++i)
         lOf[Ls[i].start] = i;
 
-    // ⟨Ψ|Ψ⟩ of this bond's state (the Davidson returns unit vectors; guard against drift).
+    // ⟨Ψ|Ψ⟩ of this bond's transported state.
     const double n2 = dot(psi, psi);
     if (n2 <= 0.0)
         return;

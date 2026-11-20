@@ -32,6 +32,7 @@
 namespace compop {
 namespace {
 
+// The stored elements of v, block after block.
 std::vector<double> flat(const DotBlockVec& v) {
     std::vector<double> out;
     for (const BlockVec& bv : v.blk)
@@ -40,6 +41,7 @@ std::vector<double> flat(const DotBlockVec& v) {
     return out;
 }
 
+// Writes x into the blocks of v, in the order of flat.
 void unflat(DotBlockVec& v, const std::vector<double>& x) {
     std::size_t k = 0;
     for (BlockVec& bv : v.blk)
@@ -194,6 +196,7 @@ BlockC decimate_su2(const StateBlock& psi,
     return C;
 }
 
+// The orbitals of the K-site chain that are not in `inside`.
 std::vector<int> externals_of(int K, const std::vector<int>& inside) {
     std::vector<int> out;
     for (int o = 0; o < K; ++o)
@@ -333,8 +336,8 @@ DotBlockVec predict_forward_su2(const DotBlockVec& psi,
                 const DenseMatrix* Ce = ksR >= 0 ? cblock(Cenv_next, o2.dot, o2.bsec, ksR) : nullptr;
                 if (!Ce)
                     continue;
-                // Ce: (old R sector r' rows? no — Cenv_next maps (r' block sector, c2') → kept sector S_R):
-                // its block is (len(r') × len(kept S_R)); the kept S_R multiplets are the old R sector r.
+                // Ce: the block of Cenv_next from (block sector r', dot c2') to the kept sector S_R, of shape
+                // (len(r') × len(kept S_R)); the kept S_R multiplets are the old R sector r.
                 const DenseMatrix Hm = matmul(G, transpose(*Ce)); // (l' × r')
                 for (const CoupledEntry& o1 : next.cbL.e) {
                     if (o1.bsec != ks || o1.dot != e2.dot)

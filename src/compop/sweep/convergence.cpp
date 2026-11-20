@@ -97,8 +97,8 @@ bool ConvergenceMonitor::end_sweep(double lam, double dw) {
         last_de_ = root_change(static_cast<std::size_t>(s));
     last_sweep_ = s;
     dw_ = dw;
-    // The bond energies are rank-synchronized (the Davidson broadcast pins every rank to rank 0's
-    // vectors), but the decision is allreduced all the same: diverging ranks would deadlock in the
+    // The bond energies are the same on every rank (the bond solve hands every rank rank 0's
+    // energy), but the decision is allreduced all the same: diverging ranks would deadlock in the
     // collectives of the next sweep.
     int conv = (e_conv_ > 0 && s + 1 >= min_sweeps_ && settled(s) && settled(s - 1)) ? 1 : 0;
     compop_allreduce_min(conv);

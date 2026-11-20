@@ -16,6 +16,8 @@
 
 namespace compop {
 
+// The spin-resolved 1- and 2-RDMs of one root, or of a state average, row-major in pyscf's
+// make_rdm12s layout.
 struct RdmResults {
     int K = 0;
     std::vector<double> dm1a, dm1b;          // K·K, pyscf layout (see header comment)
@@ -52,7 +54,9 @@ public:
     }
     void enumerate(const BondContext& bond) override;
     void finish() override;
+    // Root `root`'s arrays, filled by finish(). Throws std::out_of_range on a root the pass does not hold.
     RdmResults& result(int root = 0) { return res_.at(static_cast<std::size_t>(root)); }
+    // The roots the pass measures.
     int nroots() const { return static_cast<int>(res_.size()); }
 
 private:

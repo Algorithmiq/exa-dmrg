@@ -7,12 +7,10 @@
 #include <vector>
 
 namespace {
-// BLAS backend init (matrix.o is linked into anything that multiplies, so this runs at load).
-// We pin BLAS to a single thread and parallelize ourselves with OpenMP at the sweep/grow level —
-// this avoids nested BLAS-vs-OpenMP oversubscription and keeps behaviour portable across BLAS
-// builds (we ship OpenBLAS for compatibility; see CMakeLists). Respect an explicit user override
-// (OPENBLAS_NUM_THREADS). MKL_THREADING_LAYER=GNU is kept harmless-if-OpenBLAS in case an MKL
-// build is ever linked instead (its default Intel OpenMP runtime is absent here).
+// BLAS backend init, run at load: pins OpenBLAS to one thread unless OPENBLAS_NUM_THREADS is set, because
+// the engine parallelizes with OpenMP above the BLAS calls and nested threading would oversubscribe the
+// cores. MKL_THREADING_LAYER=GNU, set unless the environment has a value, makes an MKL build use the GNU
+// OpenMP runtime.
 extern "C" void openblas_set_num_threads(int) __attribute__((weak));
 [[maybe_unused]] const int kBlasThreadingInit = [] {
     setenv("MKL_THREADING_LAYER", "GNU", 0);

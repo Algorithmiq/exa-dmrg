@@ -9,10 +9,8 @@
 // norms, the k×k projection, the Gram-Schmidt coefficients — so each becomes one small
 // all-reduce. The matvec is the exception: it reads a whole input and produces a whole partial
 // output, so a reduce-scatter completes σ straight into this rank's slice and an all-gather
-// reassembles the next Krylov vector. Those two carry the same wire volume as the σ all-reduce
-// and Krylov broadcast they replace, and the all-gather also guarantees the lockstep the
-// broadcast would provide: every rank contributes its own slice and receives the identical
-// concatenation.
+// reassembles the next Krylov vector. Every rank contributes its own slice and receives the
+// identical concatenation, which keeps the subspaces in lockstep.
 #include "compop/backend/transfer.hpp"
 #include "compop/comm/device_coll.hpp"
 #include "compop/matvec/executor.hpp"

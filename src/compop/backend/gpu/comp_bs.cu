@@ -10,7 +10,7 @@
 #include "compop/store/residency.hpp"
 #include "compop/util/bsprof.hpp"
 #include "compop/util/config.hpp"  // compop_cfg — gpu_managed override
-#include "compop/util/cprof.hpp"   // prof_level() — gate the per-bond [BSMEM] VRAM line at profiling>=2
+#include "compop/util/cprof.hpp"   // prof_level(): the [vram] line prints from level 2
 #include "compop/util/rssmark.hpp" // rss_mem_total_mb — the host-memory share the form cache may take
 
 #include "compop/backend/gpu/port.hpp"
@@ -41,10 +41,8 @@ namespace {
 // ζ-reduction, grouped per output σ block: σ[soff+e] += Σ_j ζ_j·V[voff_j+e]. One group = all of a
 // chunk's reduction entries targeting the same σ block; each element is read-modified-written by
 // exactly one thread and the ζ-sum runs in the fixed entry order (the CPU replay's per-element
-// order) → the σ sum is deterministic run-to-run. Replaces a per-entry atomicAdd kernel whose
-// scheduler-dependent add order caused roundoff-level run-to-run energy flips — and which paid a
-// σ read-modify-write per entry instead of per group (~multiplicity× more σ traffic). σ
-// accumulates across chunks through the sequential same-stream launches.
+// order) → the σ sum is deterministic run-to-run. A per-entry atomic add would make the order of the sum
+// depend on the scheduler. σ accumulates across chunks through the sequential same-stream launches.
 // voff entries < 0 are U-backed (~offset — an identity-O^L term reduces its stage-1 output
 // directly, no stage-2 copy).
 // σ block lengths span orders of magnitude (a dominant sector against an edge one), so blocks
@@ -190,8 +188,8 @@ std::vector<int> nonfinite_slots(const std::vector<const double*>& ptr, const st
     return flags;
 }
 
-// Zero the formed op slots in one launch (one block per slot) — replaces a per-slot cudaMemset loop,
-// which on WSL2 is hundreds of separate API calls per bond (dominant launch overhead in the forming pass).
+// Zero the formed operand slots in one launch (one block per slot) instead of one memset call per
+// slot.
 __global__ void zero_kernel(double* const* slot, const int* len, int n) {
     // grid.y spreads a long slot over several blocks; the slot lengths differ by orders of
     // magnitude, so one block per slot would let the longest one set the kernel's duration.
@@ -293,14 +291,11 @@ struct GemmStreams {
 };
 GemmStreams g_gs;
 
-// Grow-only device-buffer pool. In the sweep exactly one GpuExecutor is alive at a time, so it can
-// reuse a process-global set of buffers across bonds — killing the per-bond cudaMalloc/cudaFree
-// churn (a dominant build cost). Each slot grows monotonically to the largest size requested;
-// the GpuExecutor::Impl borrows the pointers and frees nothing. Process-lifetime peak == the
-// largest bond. 29 slots (see the GpuExecutor ctor): 0-4 = d_op/psi/U/V/sig, 5-7 = the ζ-reduction
-// gather descriptors (8-15 currently unused), 16-21 = GEMM pointer arrays, 22 = the rolling
-// forming window, 23-28 = the per-chunk forming descriptor arrays (re-run inside every apply in
-// rolling mode).
+// Device-buffer pool of the matvec. One GpuExecutor is alive at a time, so the buffers are
+// process-global and reused across bonds; the executor borrows the pointers and frees nothing.
+// Slots: 0 d_op, 1 Ψ, 2 U, 3 V, 4 σ, 5-7 reduction descriptors, 8-11 pointer arrays of the wide
+// layout, 12 the block table of the wide layout, 13-15 unused, 16-18 and 19-21 the stage-1 and
+// stage-2 pointer arrays, 22 the rolling window, 23-27 forming descriptors, 28 the zero list.
 struct PoolSlot {
     void* p = nullptr;
     std::size_t cap = 0;
@@ -349,8 +344,8 @@ std::size_t g_pool_peak = 0; // peak Σ slot caps (the data buffers — isolates
 // matvec and the grow to share VRAM): the U/V-budget reservation (make_device_plan) must still see
 // the largest d_op even when the buffer is momentarily freed, else U/V is over-budgeted → OOM at high D.
 std::size_t g_dop_reserve = 0;
-std::size_t g_vram_peak = 0; // peak (total−free) device bytes via cudaMemGetInfo (incl. CUDA/cuBLAS
-                             // context; the true VRAM, and WSL2-reliable unlike the nvidia-smi CLI)
+std::size_t g_vram_peak = 0; // peak of (total − free) device bytes from cudaMemGetInfo; includes the
+                             // CUDA context and the library handles
 void pool_track_peak() {
     std::size_t tot = 0;
     for (const PoolSlot& ps : g_pool)
@@ -413,15 +408,10 @@ void upload_doubles(double* d, const std::vector<double>& v) {
         check_gpu(cudaMemcpy(d, v.data(), v.size() * sizeof(double), cudaMemcpyHostToDevice), "H2D double");
 }
 
-// Managed (Unified Memory) buffer for the operator block data (d_op), used only when the bond would
-// not fit VRAM as plain device allocations (see the GpuExecutor ctor). The renormalized operators are
-// the dominant per-bond VRAM consumer and grow ∝M²; at high bond dimension they exceed a single
-// GPU's VRAM. Held
-// as managed memory the driver keeps them resident while they fit (no migration → as fast as a plain
-// device buffer) and only pages them in/out when over-subscribed (graceful degradation, not an OOM).
-// The operators are read-only during the matvec and re-used across the bond's ~40 Davidson applies, so
-// ReadMostly + a device preferred-location keep them device-side without write-back. A dedicated grow-
-// only buffer (the g_pool slots are all in use); cudaFree handles managed memory too.
+// Managed (unified) buffer for d_op, used only when the bond does not fit as plain device memory
+// (see upload). The driver keeps managed pages on the device while they fit and pages them when
+// they do not. The operators are read-only during the solve, so the buffer is advised read-mostly
+// with the device as preferred location. Grow-only; cudaFree releases it.
 // Managed-memory hints on the current device. From CUDA 13 on the hint APIs take a cudaMemLocation
 // (and the prefetch a flags word) instead of a device ordinal.
 void advise_on_device(const void* p, std::size_t n, cudaMemoryAdvise advice, int dev) {
@@ -456,7 +446,7 @@ void* pool_get_managed_op(std::size_t bytes) {
         cudaGetDevice(&dev);
         advise_on_device(g_managed_op, bytes, cudaMemAdviseSetReadMostly, dev);
         advise_on_device(g_managed_op, bytes, cudaMemAdviseSetPreferredLocation, dev);
-        cudaGetLastError(); // advise hints are optional (unsupported on e.g. WSL2) — clear, don't fail
+        cudaGetLastError(); // the hints are optional: clear the error
     }
     return g_managed_op;
 }
@@ -476,17 +466,10 @@ void pool_release(int slot) { // drop a plain pool slot when a bond switches to 
     }
 }
 
-// Clean free VRAM (≈ total − CUDA/cuBLAS context), captured once the first time it is queried — which
-// is the first plan build / first bond ctor, before any pool allocation. Because the device-buffer
-// pool is grow-only and reused across bonds, the peak per-bond footprint (d_op + U/V + Ψ/σ + descriptor
-// arrays) is what must fit here. 0 without a device. Free (not total) is the MPI/MPS-safe baseline.
-// The once-cached baseline free VRAM. Deliberately not live: a live figure (free + the matvec's
-// own pool holds) collapses the U/V and window budgets once the pool holds most of the card — the reserves are
-// worst-case overestimates that the downstream mechanisms absorb (the Davidson clamps its
-// subspace, the U/V pool shrink-fits, managed is the last resort), so subtracting the live
-// regions on top double-punishes and drives the rolling window to ~1000 chunks per apply. The one
-// true overcommit hole — the Davidson subspace abort — is healed at that check instead (it
-// releases the cre/des region and re-measures before giving up).
+// The free device memory at the first query of the process, which comes before any pool
+// allocation; 0 without a device. Budgets are taken against this baseline and not against the live
+// figure: the pool is reused across bonds, so a bond's whole footprint has to fit the baseline, and
+// the live figure would subtract what the pool itself holds.
 bool g_clean_free_done = false;
 std::size_t clean_free_bytes() {
     static std::size_t free_cached = 0;
@@ -502,7 +485,7 @@ std::size_t clean_free_bytes() {
 
 } // namespace
 
-// Peak device memory observed this process (see globals above). Exposed for the [BSGPU] profiler.
+// Peak device memory of the process, for the sweep summary and the Python accessors.
 std::size_t gpu_bs_pool_peak_bytes() {
     return g_pool_peak;
 }
@@ -513,7 +496,7 @@ std::size_t gpu_bs_op_peak_bytes() {
     return g_dop_reserve;
 } // running max d_op (resident operator pool)
 
-// Clean free VRAM baseline (exposed for the [BSMEM] diagnostic in the ctor / the sweep profiler).
+// The baseline free device memory, for the [vram] line and the memory queries.
 std::size_t gpu_bs_clean_free_bytes() {
     return clean_free_bytes();
 }
@@ -1085,11 +1068,9 @@ void GpuExecutor::Impl::upload(const MatvecPlan& plan, OperandRoutes& r) {
         managed_op_release(); // release any stale managed buffer from a prior bond
         im.d_op = static_cast<double*>(pool_get(0, op_bytes));
     }
-    // Operator blocks: upload via a bounded host staging buffer (one memcpy per filled span), not a
-    // full host duplicate of d_op. A single big memcpy needs a host copy as large as d_op (GBs at
-    // large M — a dominant per-bond host RSS spike); one memcpy per block avoids the copy but is
-    // ~1e5 tiny H2D calls. Chunked staging keeps both wins: O(STAGE) host transient and only
-    // ~r.op_tot/STAGE memcpys. Blocks are concatenated in ops order, so a run of consecutive blocks
+    // Operator blocks go up through a bounded host staging buffer, one copy per filled span: a host
+    // duplicate of d_op would cost as much host memory as d_op, and a copy per block one call per
+    // block. Blocks are concatenated in ops order, so a run of consecutive blocks
     // maps to the contiguous device span [opoff[span_blk], opoff[span_blk]+filled).
     if (r.op_tot) {
         std::size_t cap = 4u << 20; // 4M doubles = 32 MB host staging cap
@@ -1303,8 +1284,8 @@ void GpuExecutor::Impl::form(const MatvecPlan& plan, const OperandRoutes& r, con
             check_gpu(cudaMemcpy(im.d_cf_tr, htr.data(), nf * sizeof(int), cudaMemcpyHostToDevice), "H2D ft");
             check_gpu(cudaMemcpy(im.d_fg_dst, gd.data(), ng * sizeof(double*), cudaMemcpyHostToDevice), "H2D gd");
             // The tallest group decides how much row parallelism the launch needs: sizing grid.y
-            // by the group count would give a 7000-row output the same threads as a 10-row
-            // one. Short groups only leave block slots idle, which is cheap.
+            // by the group count would give a tall output as few threads as a short one. Short
+            // groups only leave block slots idle, which is cheap.
             im.fg_max_rows = 1;
             for (int v : gr)
                 im.fg_max_rows = std::max(im.fg_max_rows, v);
@@ -1669,7 +1650,7 @@ void GpuExecutor::Impl::bind(const MatvecPlan& plan, const OperandRoutes& r, Exe
             im.d_C2w = static_cast<double**>(pool_get(11, im.n_g2 * sizeof(double*)));
         }
     }
-    // pipeline runs the schedule; the entry orders are bound and no longer needed
+    // pipeline runs the schedule; the entry orders are bound: drop them
     sched.release_orders();
     im.run_schedule = std::move(sched);
 }
@@ -1931,7 +1912,7 @@ void GpuExecutor::pipeline(int a) {
         join();
     };
 
-    // Per-phase timing (COMPOP_PROFILING): a sync-then-clock so each region's wall-clock is its real
+    // Per-phase timing (profiling on): a sync-then-clock so each region's wall-clock is its real
     // GPU execution, not just the async launch. The syncs serialize the (already non-overlapped)
     // pipeline — profiling-mode only; correctness/result unchanged.
     const bool prof = bsprof_on();

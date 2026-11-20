@@ -47,6 +47,8 @@ struct BSBlock; // the identity / parity operators of a block the recipes refere
 // factor blocks. owner: the rank that applies the term (round robin over the list; 0 at one rank),
 // so the plan's and apply_su2's σ is a partial the caller sums.
 
+// The spin-adapted Hamiltonian of one bond: the target, the coupled bases, the term list and the
+// storage the terms point into.
 struct SU2Heff {
     SZ target;
     CoupledBasis cbL, cbR;              // the dot-extended coupled bases of sys and env
@@ -82,6 +84,8 @@ struct EffBlock {
     bool stub = false;      // the host block holds only the diagonal
     OperandId id{};         // the stored block
 };
+// The effective blocks of the term's operator on one side (sysSide: L, else R) over the block sectors
+// secs, in the order of the stored blocks; an identity side gives one identity block per sector.
 // rules: the adjoint scale (c_adj).
 std::vector<EffBlock> effective_blocks_su2(const SymmetryRules& rules,
                                            const HTerm& t,
@@ -107,7 +111,7 @@ double chain_weight_su2(const SymmetryRules& rules,
 
 // Build the term list for the bond L | c1 | c2 | R in the target sector. device_forming: the
 // complementary factors as shells with a forming recipe (see SU2Heff::stacks) for the device plan.
-// The term owners are positions of the list (Distribution::position_owner).
+// The term owners are positions of the list (Distribution::position_owner). Runs no collectives.
 SU2Heff build_heff_su2(const RenormBlock& L,
                        int c1,
                        const RenormBlock& R,

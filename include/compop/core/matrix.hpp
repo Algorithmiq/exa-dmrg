@@ -11,6 +11,7 @@ namespace compop {
 class DenseMatrix {
 public:
     DenseMatrix() = default;
+    // A rows × cols matrix with every element init.
     DenseMatrix(int rows, int cols, double init = 0.0)
         : rows_(rows),
           cols_(cols),
@@ -21,11 +22,14 @@ public:
 
     int rows() const { return rows_; }
     int cols() const { return cols_; }
+    // Whether the matrix has no element.
     bool empty() const { return rows_ == 0 || cols_ == 0; }
 
+    // Element (i, j), unchecked.
     double operator()(int i, int j) const { return data_[idx(i, j)]; }
     double& operator()(int i, int j) { return data_[idx(i, j)]; }
 
+    // The elements, row-major.
     const std::vector<double>& data() const { return data_; }
     std::vector<double>& data() { return data_; }
 
@@ -82,9 +86,9 @@ struct BatchGemm {
     int ldc = 0;
 };
 
-// Execute a batch of independent GEMMs in one call. Backed by MKL
-// cblas_dgemm_batch (GEMMs grouped by shape); this is the portable batched-GEMM
-// unit that maps to cuBLAS batched routines on the GPU. With single-thread BLAS
+// Execute a batch of independent GEMMs in one call: grouped by shape and scalars
+// through cblas_dgemm_batch where the BLAS has it, else one cblas_dgemm per
+// entry. With single-thread BLAS
 // the group members run sequentially, so accumulating (beta=1) into a shared C
 // across tasks in one batch is safe.
 void batched_gemm(const std::vector<BatchGemm>& batch);
@@ -99,16 +103,19 @@ struct BatchedPlan {
     std::vector<int> order;
     int total = 0;
 };
+// The plan of a batch: its entries grouped by shape and scalars, order listing them group by group.
 BatchedPlan plan_batched_gemm(const std::vector<BatchGemm>& batch);
 // A/B/C are flattened pointer arrays of length plan.total, in plan order.
 void run_batched_gemm(const BatchedPlan& plan, const double** A, const double** B, double** C);
 
+// A · B as a new matrix.
 inline DenseMatrix matmul(const DenseMatrix& A, const DenseMatrix& B) {
     DenseMatrix C(A.rows(), B.cols(), 0.0);
     gemm(1.0, A, B, 0.0, C);
     return C;
 }
 
+// Aᵀ as a new matrix.
 inline DenseMatrix transpose(const DenseMatrix& A) {
     DenseMatrix T(A.cols(), A.rows(), 0.0);
     for (int i = 0; i < A.rows(); ++i)
