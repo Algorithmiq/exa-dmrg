@@ -69,6 +69,11 @@ void shapes(const RetainedState& st) {
     const BondShape b = bond_shape(1, 10, block_shape(st.Lblk[0], 'L'), v, SZ(14, 0), 1, +1);
     CHECK(b.sys_normal && b.grow_dir == 1 && b.L.orbs.size() == 1);
     CHECK(!bond_shape(7, 10, v, v, SZ(14, 0), 1, 0).sys_normal);
+    // an empty block in the Ψ estimate is the vacuum of a chain end: two dots, 4 (U1) or 3 (SU2)
+    // entry pairs of two electrons and spin 0
+    const std::size_t two_dots = estimate_psi_doubles(vacuum_shape('L'), v, SZ(2, 0));
+    CHECK(two_dots == (sym_mode() == SymMode::SU2 ? 3u : 4u));
+    CHECK(estimate_psi_doubles(BlockShape(), BlockShape(), SZ(2, 0)) == two_dots);
 }
 
 // The allowed-pair sums of keys that differ only in values a hash could mix up.

@@ -63,13 +63,15 @@ std::map<SZ, EntrySum> dot_entries(const BlockShape& X) {
 }
 
 // The two-site wavefunction of the bond between L and R in sector `target` over the coupled entry
-// pairs (L ⊗ dot, dot ⊗ R) that combine to it: its doubles and its blocks.
+// pairs (L ⊗ dot, dot ⊗ R) that combine to it: its doubles and its blocks. An empty L or R is the
+// vacuum of a chain end.
 struct PsiCount {
     std::size_t doubles = 0, blocks = 0;
 };
 PsiCount psi_count(const BlockShape& L, const BlockShape& R, SZ target) {
     PsiCount c;
-    const std::map<SZ, EntrySum> l = dot_entries(L), r = dot_entries(R);
+    const std::map<SZ, EntrySum> l = dot_entries(L.empty() ? vacuum_shape('L') : L),
+                                 r = dot_entries(R.empty() ? vacuum_shape('R') : R);
     for (const auto& [ql, el] : l)
         for (const auto& [qr, er] : r)
             if (fuses_to(ql, qr, target)) {

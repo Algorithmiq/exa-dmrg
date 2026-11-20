@@ -43,7 +43,8 @@ BlockDoubles estimate_block_doubles(const BlockShape& X, const std::vector<int>&
 // Scratch file bytes: a block file (write_renorm_block; without P/Q, which the sweep forms on
 // demand), the A/B spill file of a block (BlockPager::save_ab of the owned pairs), an isometry
 // (write_blockc) from the block X it grows to the kept block Y on X's side, and a two-site
-// wavefunction (write_dotblockvec) of the bond between L and R in sector `target`.
+// wavefunction (write_dotblockvec) of the bond between L and R in sector `target` (an empty L or R:
+// the vacuum).
 std::size_t estimate_block_file_bytes(const BlockShape& X, const std::vector<int>& externals, int rank, int np);
 std::size_t estimate_ab_spill_bytes(const BlockShape& X, int rank, int np);
 std::size_t estimate_isometry_file_bytes(const BlockShape& X, const BlockShape& Y);
@@ -52,6 +53,7 @@ std::size_t estimate_dotvec_file_bytes(const BlockShape& L, const BlockShape& R,
 // Doubles of the two-site wavefunction of the bond between L and R in sector `target`: every pair of
 // coupled entries (L sector, dot) and (dot, R sector) whose labels combine to the target (in SU2
 // mode an entry per spin the triangle rule allows, a pair where its spins couple to the target's).
+// An empty L or R is the vacuum of a chain end.
 std::size_t estimate_psi_doubles(const BlockShape& L, const BlockShape& R, SZ target);
 
 } // namespace compop
