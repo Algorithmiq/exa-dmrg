@@ -168,6 +168,10 @@ struct SymmetryRules {
     // channel of a creator or an S key share. slot: the spin or rank-channel slot of a store key.
     int pair_site(int orbital, int slot) const { return spin_adapted() ? orbital : 2 * orbital + slot; }
     int pair_sites(int n_orb) const { return spin_adapted() ? n_orb : 2 * n_orb; }
+    // The largest spin (doubled) a block can carry and still couple to the target spin two_s with
+    // `outside` orbitals outside it, each of which holds at most one unpaired electron; -1 (no cap)
+    // in U1 mode.
+    int spin_cap(int two_s, int outside) const { return spin_adapted() ? two_s + outside : -1; }
     // The cost class of a site pair mi <= mj and the weights of the classes: the matvec cost of a
     // pair's terms relative to a pair whose A and B each reach one bra sector per ket sector. U1:
     // same-spin, opposite-spin and diagonal pairs at measured costs. SU2: off-diagonal and

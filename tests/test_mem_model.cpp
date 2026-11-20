@@ -71,16 +71,8 @@ void rss_paths() {
     CHECK(phase_of("measure/bond>measure/rdm-device") == MemPhase::Measure);
     CHECK(phase_of("grow>fap_exec") == MemPhase::Grow);
     CHECK(phase_of("predict") == MemPhase::Predict);
-    CHECK(phase_of("su2/solve>plan") == MemPhase::Matvec);
-    CHECK(phase_of("su2/solve>mvplan>upload+form") == MemPhase::Matvec);
-    CHECK(phase_of("su2/solve>mv/diagonal") == MemPhase::Davidson);
-    CHECK(phase_of("su2/solve>davidson>mv/sigma-reduce") == MemPhase::Davidson);
-    CHECK(phase_of("su2/solve") == MemPhase::Davidson);
-    CHECK(phase_of("su2/build_heff") == MemPhase::CompS);
     CHECK(phase_of("grow>gpu_proj>recipe") == MemPhase::Grow);
-    CHECK(phase_of("su2/warmup>grow/gpu_proj>grow/fap_exec") == MemPhase::Warmup);
     CHECK(phase_of("su2/uncouple+measure") == MemPhase::Measure);
-    CHECK(phase_of("su2/warmup") == MemPhase::Warmup);
     CHECK(phase_of("(idle)") == MemPhase::Count);
     CHECK(phase_of("run/teardown") == MemPhase::Count);
     CHECK(phase_of("measure/finish") == MemPhase::Count);

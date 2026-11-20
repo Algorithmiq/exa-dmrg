@@ -6,11 +6,19 @@
 
 #include "compop/backend/device.hpp"
 #include "compop/backend/gpu_runtime.hpp"
+#include "compop/core/symmetry.hpp"
 #include "compop/util/cprof.hpp"
 
 namespace compop {
 
-Su2Report::Su2Report(const RunContext& ctx, Su2Ops& ops, SweepRun& run, int n_sweeps, bool verbose)
+int su2_state_count(const RenormBlock& X) {
+    int n = 0;
+    for (const SecRange& s : X.secs)
+        n += s.len * mult(s.q);
+    return n;
+}
+
+Su2Report::Su2Report(const RunContext& ctx, BondOps& ops, SweepRun& run, int n_sweeps, bool verbose)
     : ctx_(ctx),
       ops_(ops),
       run_(run),

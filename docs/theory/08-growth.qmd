@@ -230,14 +230,17 @@ global cut would collapse the seed into a single $N$ sector at small seed dimens
 whereas the round-robin fill guarantees every relevant sector is represented from the first
 sweep. The seed dimension is capped by `warmup_bond`
 (chapter 3). The growth into the seed basis then runs the recipe grow on the host, on the GPU
-path as well. The grown blocks carry every operator family except $P/Q$, which the first sweep
-forms on demand like every later one.
+path as well; the spin-adapted warm-up grows on the device, owner-split like the sweep. The grown
+blocks carry every operator family except $P/Q$, which the first sweep forms on demand like every
+later one. In SU(2) the seed counts multiplets, a spin the rest of the chain cannot couple to the
+target is no candidate, and a step that fits the cap keeps its lossless coupled basis.
 
 ::: {.callout-note title="In the code"}
 `Warmup` and its cold seeder `BlockHSeeder` in
 [`src/compop/sweep/warmup.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/warmup.cpp):
 `build_env_dotblocks(..., only_h=true)` → `lowest_h_eigvecs` (the $\mu$-biased round-robin
-selection) → `blockc_from_dense` → `grow_renorm_left_bs`. The chain edges are dimension-1
+selection) → `blockc_from_dense` → `grow_renorm_left_bs`; in SU(2) `grow_h_only` over
+`blockc_identity_su2` → `lowest_h_eigvecs` with `SymmetryRules::spin_cap` → `blockc_from_columns`. The chain edges are dimension-1
 vacuum blocks (`init_vacuum_block`), which make the first and last bonds ordinary
 superblocks. Single-orbital blocks start from `init_renorm_block`. A resumed session
 (`project()`, chapter 13) skips the warm-up entirely.
@@ -255,5 +258,5 @@ superblocks. Single-orbital blocks start from `init_renorm_block`. A resumed ses
 | P/Q forming | @eq-wastack | `form_comp_P/Q_gpu`, `wastack_gpu` | `src/compop/algebra/comp_pq_forming.cpp` |
 | decimation | chapter 3 | `decimate_sys_bs` / `decimate_env_bs`, `decimate_core`, `blockc_from_dense` | `src/compop/decimate/renorm_bs.cpp` |
 | prediction | chapter 3 | `predict_forward_bs` / `predict_backward_bs` | `src/compop/decimate/renorm_bs.cpp` |
-| warm-up seeding | — | `Warmup`, `BlockHSeeder`, `Su2Ops::warmup`, `lowest_h_eigvecs`, `init_renorm_block`, `init_vacuum_block` | `src/compop/sweep/warmup.cpp`, `src/compop/sweep/ops_su2.cpp`, `src/compop/sweep/seed.cpp`, `src/compop/store/renorm_block.cpp` |
+| warm-up seeding | — | `Warmup`, `BlockHSeeder`, `lowest_h_eigvecs`, `init_renorm_block`, `init_vacuum_block` | `src/compop/sweep/warmup.cpp`, `src/compop/sweep/seed.cpp`, `src/compop/store/renorm_block.cpp` |
 | explicit small blocks | — | `build_explicit_block`, `block_hamiltonian`, `comp_S/P/Q` (dense) | `src/compop/store/renorm_block.cpp` |

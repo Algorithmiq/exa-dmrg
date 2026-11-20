@@ -16,6 +16,7 @@
 #include "compop/backend/memory.hpp"
 #include "compop/backend/transfer.hpp"
 #include "compop/comm/mpi.hpp"
+#include "compop/core/coupled.hpp"
 #include "compop/core/matrix.hpp"
 #include "compop/decimate/renorm_bs.hpp" // blockc_from_dense
 #include "compop/dist/distribution.hpp"
@@ -24,6 +25,7 @@
 #include "compop/memory/query.hpp"
 #include "compop/memory/report.hpp"
 #include "compop/memory/run_memory.hpp"
+#include "compop/renorm/grow_su2.hpp" // blockc_identity_su2
 #include "compop/store/residency.hpp" // compop_cd_region_release
 #include "compop/sweep/bond_memory.hpp"
 #include "compop/sweep/solver_internal.hpp"
@@ -47,12 +49,77 @@ void set_blas_threads(int n) {
 double steady_now() {
     return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
+
+int sector_of(const std::vector<SecRange>& secs, const SZ& q) {
+    for (int s = 0; s < static_cast<int>(secs.size()); ++s)
+        if (secs[static_cast<std::size_t>(s)].q == q)
+            return s;
+    return -1;
+}
+
+// A sector-pure dense isometry over the lossless coupled basis (rows = the identity isometry's
+// multiplets, columns sector-contiguous) as a BlockC over the coupled entries.
+BlockC blockc_from_columns(const BlockC& I, const DenseMatrix& Cd, const std::vector<SZ>& qn) {
+    BlockC C = I;
+    C.keptSecs.clear();
+    // kept sectors from the columns' labels (the dominant row's label, columns are sector-pure)
+    std::vector<int> col_sec; // column → old kept sector index (I.keptSecs)
+    for (int c = 0; c < Cd.cols(); ++c) {
+        int best = 0;
+        for (int r = 1; r < Cd.rows(); ++r)
+            if (std::fabs(Cd(r, c)) > std::fabs(Cd(best, c)))
+                best = r;
+        col_sec.push_back(sector_of(I.keptSecs, qn[static_cast<std::size_t>(best)]));
+    }
+    std::vector<std::vector<int>> cols(I.keptSecs.size());
+    for (int c = 0; c < Cd.cols(); ++c)
+        cols[static_cast<std::size_t>(col_sec[static_cast<std::size_t>(c)])].push_back(c);
+    std::vector<int> newsec(I.keptSecs.size(), -1);
+    int start = 0;
+    for (int s = 0; s < static_cast<int>(I.keptSecs.size()); ++s) {
+        if (cols[static_cast<std::size_t>(s)].empty())
+            continue;
+        newsec[static_cast<std::size_t>(s)] = static_cast<int>(C.keptSecs.size());
+        C.keptSecs.push_back(SecRange{I.keptSecs[static_cast<std::size_t>(s)].q,
+                                      start,
+                                      static_cast<int>(cols[static_cast<std::size_t>(s)].size())});
+        start += static_cast<int>(cols[static_cast<std::size_t>(s)].size());
+    }
+    C.keptDim = start;
+    for (int a = 0; a < n_dot_states(); ++a) {
+        BlockSparseOp& sl = C.slice[static_cast<std::size_t>(a)];
+        BlockSparseOp out;
+        for (int b = 0; b < sl.nblocks(); ++b) {
+            const int s = sl.ket[static_cast<std::size_t>(b)];
+            if (newsec[static_cast<std::size_t>(s)] < 0)
+                continue;
+            const DenseMatrix& e = sl.blk[static_cast<std::size_t>(b)]; // the identity's entry rows
+            int off = -1;
+            for (int c = 0; c < e.cols() && off < 0; ++c)
+                if (e(0, c) == 1.0)
+                    off = c;
+            const int row0 = I.keptSecs[static_cast<std::size_t>(s)].start + off;
+            const std::vector<int>& cs = cols[static_cast<std::size_t>(s)];
+            DenseMatrix m(e.rows(), static_cast<int>(cs.size()), 0.0);
+            for (int r = 0; r < e.rows(); ++r)
+                for (int c = 0; c < static_cast<int>(cs.size()); ++c)
+                    m(r, c) = Cd(row0 + r, cs[static_cast<std::size_t>(c)]);
+            out.bra.push_back(sl.bra[static_cast<std::size_t>(b)]);
+            out.ket.push_back(newsec[static_cast<std::size_t>(s)]);
+            out.blk.push_back(std::move(m));
+        }
+        sl = std::move(out);
+    }
+    return C;
+}
 } // namespace
 
-BlockHSeeder::BlockHSeeder(const RunContext& ctx, const Integrals& ints, int K, int n_elec, int cap)
-    : ints_(ints),
+BlockHSeeder::BlockHSeeder(const RunContext& ctx, const Integrals& ints, int K, int n_elec, int two_s, int cap)
+    : ctx_(ctx),
+      ints_(ints),
       K_(K),
       n_elec_(n_elec),
+      two_s_(two_s),
       cap_(cap),
       debug_(ctx.comm.root() && ctx.cfg.debug),
       prof_(ctx.prof.on()),
@@ -64,6 +131,10 @@ void BlockHSeeder::seed(ChainStore& store, const RenormBlock& X, int k, bool sys
     // Target block filling proportional to the global target: block {k..K-1} has (K-k) of the K
     // orbitals, so n_target = round(n_elec·(K-k)/K). Keeps the warm-up chain proportional.
     const int n_target = (int)std::lround(double(n_elec_) * (K_ - k) / K_);
+    if (ctx_.sym.spin_adapted()) {
+        seed_su2(store, X, k, n_target, tp);
+        return;
+    }
     const EnvDotOps Hs = build_env_dotblocks(X,
                                              k,
                                              ints_,
@@ -105,6 +176,43 @@ void BlockHSeeder::seed(ChainStore& store, const RenormBlock& X, int k, bool sys
         raw_qn_ = Hs.qn;
 }
 
+void BlockHSeeder::seed_su2(ChainStore& store, const RenormBlock& X, int k, int n_target, double& tp) {
+    const BlockC lossless = blockc_identity_su2(couple(X.secs, X.dim(), /*sysSide=*/false), X.secs);
+    raw_qn_.clear();
+    if (lossless.keptDim <= cap_) {
+        store.CenvBc[k] = lossless;
+        return;
+    }
+    const RenormBlock full = grow_h_only(X, k, ints_, lossless, /*sysSide=*/false, ctx_.dev.gpu);
+    if (prof_) {
+        tim_.build += steady_now() - tp;
+        tp = steady_now();
+    }
+    // the rest of the chain holds k orbitals
+    const DenseMatrix Cd = lowest_h_eigvecs(full.H.to_dense(full.secs, full.dim(), full.secs, full.dim()),
+                                            cap_,
+                                            full.qn,
+                                            n_target,
+                                            ctx_.sym.spin_cap(two_s_, k));
+    store.CenvBc[k] = blockc_from_columns(lossless, Cd, full.qn);
+    if (!debug_)
+        return;
+    raw_qn_ = full.qn;
+    std::string cov; // the kept multiplets per (N, 2S)
+    char buf[48];
+    for (const SecRange& s : store.CenvBc[k].keptSecs) {
+        std::snprintf(buf, sizeof buf, " (%d,%d):%d", s.q.n, s.q.two_sz, s.len);
+        cov += buf;
+    }
+    std::fprintf(stderr,
+                 "[su2] warm-up block of %d orbitals: %d of %d multiplets kept, n_target %d, sectors%s\n",
+                 K_ - k,
+                 store.CenvBc[k].keptDim,
+                 full.dim(),
+                 n_target,
+                 cov.c_str());
+}
+
 void ChainSeeder::seed(ChainStore& store, const RenormBlock& X, int k, bool sys, double& /*tp*/) {
     BlockC& C = sys ? store.CsysBc[k] : store.CenvBc[k];
     if (store.ooc_on())
@@ -118,12 +226,12 @@ void ChainSeeder::seed(ChainStore& store, const RenormBlock& X, int k, bool sys,
                                  + (sys ? "sys-side" : "env-side") + " blockDim=" + std::to_string(X.dim()));
 }
 
-Warmup::Warmup(const RunContext& ctx, int K, const Integrals& ints, ChainStore& store, GrowWindow window)
+Warmup::Warmup(const RunContext& ctx, int K, const Integrals& ints, ChainStore& store, bool device, GrowWindow window)
     : ctx_(ctx),
       K_(K),
       ints_(ints),
       store_(store),
-      use_gpu_(ctx.dev.gpu),
+      use_gpu_(device),
       prof_(ctx.prof.on()),
       tim_(ctx.prof.tim),
       window_(std::move(window)) {}
@@ -160,14 +268,15 @@ void Warmup::grow(bool sys, int k, RenormBlock& X, bool given) {
     std::vector<RenormBlock>& blk = sys ? store_.Lblk : store_.Rblk;
     const BlockC& C = sys ? store_.CsysBc[k] : store_.CenvBc[k];
     const std::vector<int> ext = sys ? complement_orbs(K_, 0, k) : complement_orbs(K_, k, K_ - 1);
-    if (use_gpu_ && given) {
+    if (use_gpu_ && (given || ctx_.sym.spin_adapted())) {
         // As the sweep grows: this rank keeps its own A/B only (spilled to the pager, stubs in the
         // block) and the P/Q are left to the consuming bond, so the warm-up blocks take the scratch
         // the sweep's blocks take.
         const bool ab_off = store_.ab_off();
         if (ab_off && X.ab_stub)
             store_.hydrate_ab(X, sys ? 'L' : 'R', sys ? k - 1 : k + 1, false);
-        forecast(sys, k, C, ext);
+        if (!ctx_.sym.spin_adapted()) // the forecast models the Abelian stores
+            forecast(sys, k, C, ext);
         window_(X, sys, k);
         std::vector<std::pair<std::array<int, 5>, BlockSparseOp>> spill;
         if (sys)

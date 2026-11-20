@@ -1,10 +1,13 @@
 // The SU(2) run's own lines around the shared sweep hooks. Private to src/compop.
 #pragma once
 
+#include "compop/sweep/bond_ops.hpp"
 #include "compop/sweep/bond_step.hpp"
-#include "compop/sweep/ops_su2.hpp"
 
 namespace compop {
+
+// The states a block's multiplets span: Σ (2S+1) over its basis.
+int su2_state_count(const RenormBlock& X);
 
 // The spin-adapted run's side of its sweeps: the run's shared hooks `run` (the convergence monitor
 // and the profiling summaries) and, with the run's verbosity, a line per bond and per sweep with
@@ -12,7 +15,7 @@ namespace compop {
 // the largest block of the run in states.
 class Su2Report final : public SweepRun {
 public:
-    Su2Report(const RunContext& ctx, Su2Ops& ops, SweepRun& run, int n_sweeps, bool verbose);
+    Su2Report(const RunContext& ctx, BondOps& ops, SweepRun& run, int n_sweeps, bool verbose);
 
     // The run's first line, before its sweeps (verbose).
     void run_begin(int K, int n_elec, int two_s, int max_bond) const;
@@ -28,7 +31,7 @@ public:
 
 private:
     const RunContext& ctx_;
-    Su2Ops& ops_;
+    BondOps& ops_;
     SweepRun& run_;
     int n_sweeps_;
     bool verbose_;

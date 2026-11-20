@@ -109,10 +109,10 @@ replicated floor marks the point beyond which adding ranks stops helping memory-
 
 | output | function | file |
 |---|---|---|
-| per-sweep summary + capacity line | `prof_emit_summary`, store peaks by `store_peaks_note` from `U1Ops::build` and `Su2Ops::build`, kept by the run's `Profiler` | `src/compop/sweep/sweep_prof.cpp`, `src/compop/sweep/ops_u1.cpp`, `src/compop/sweep/ops_su2.cpp`, `include/compop/util/profiler.hpp` |
+| per-sweep summary + capacity line | `prof_emit_summary`, store peaks by `store_peaks_note` from `BondOps::build`, kept by the run's `Profiler` | `src/compop/sweep/sweep_prof.cpp`, `src/compop/sweep/bond_ops.cpp`, `include/compop/util/profiler.hpp` |
 | `[su2]` lines | `Su2Report` | `src/compop/sweep/su2_report.cpp` |
 | `[vram]` | matvec executor constructor | `src/compop/backend/gpu/comp_bs.cu` |
-| `[vram2]`, bond headers | `U1Ops::build` | `src/compop/sweep/ops_u1.cpp` |
+| `[vram2]`, bond headers | `BondOps::build` | `src/compop/sweep/bond_ops.cpp` |
 | `[bondT]`, `[mem-forecast]` (U(1) and SU(2)) | `BondStep` | `src/compop/sweep/bond_step.cpp` |
 | `[pqform]` | sweep summary | `src/compop/sweep/sweep_prof.cpp` |
 | transport banner | `make_run_context` | `src/compop/sweep/run_setup.cpp` |

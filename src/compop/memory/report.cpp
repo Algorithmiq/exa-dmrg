@@ -73,14 +73,11 @@ bool top_phase(const std::string& c, MemPhase* p) {
         {"plan", MemPhase::Hydrate},
         {"mvplan", MemPhase::Matvec},
         {"davidson", MemPhase::Davidson},
-        {"su2/solve", MemPhase::Davidson},
         {"decimate", MemPhase::Decimate},
         {"measure/bond", MemPhase::Measure},
         {"su2/uncouple+measure", MemPhase::Measure},
         {"grow", MemPhase::Grow},
         {"predict", MemPhase::Predict},
-        {"su2/build_heff", MemPhase::CompS},
-        {"su2/warmup", MemPhase::Warmup},
     };
     for (const Name& n : exact)
         if (c == n.name) {
@@ -118,10 +115,6 @@ bool nested_phase(const std::string& outer, const std::string& c, MemPhase* p) {
             *p = MemPhase::Hydrate;
         else
             *p = MemPhase::CompS;
-        return true;
-    }
-    if (outer == "su2/solve") { // the plan build and the executor's upload, then the Davidson
-        *p = (c == "plan" || c == "mvplan" || c == "upload+form") ? MemPhase::Matvec : MemPhase::Davidson;
         return true;
     }
     return false;
@@ -302,7 +295,7 @@ bool mem_phase_of_rss_path(const std::string& path, MemPhase* phase) {
         if (outer.empty()) {
             if (!top_phase(c, phase))
                 return false;
-            if (c != "plan" && c != "su2/solve")
+            if (c != "plan")
                 return true;
             outer = c;
         }

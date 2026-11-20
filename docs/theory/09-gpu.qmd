@@ -70,8 +70,8 @@ residency across bond boundaries:
 `add`/`finalize` (upload-once), `alloc_resident`/`register_resident` (producer-filled), the
 ids in `include/compop/core/operand_id.hpp` (stamped by `seal_ids`, carried by `OperandHandle`),
 `set_parent` (chaining), `release_buffer`. The ping-pong lives in the U(1) bond work
-([`src/compop/sweep/ops_u1.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/ops_u1.cpp)):
-the two stash slots of `U1Ops` with `stash_advance` (flip and release the consumed slot) and
+([`src/compop/sweep/bond_ops.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/bond_ops.cpp)):
+the two stash slots of `BondOps` with `stash_advance` (flip and release the consumed slot) and
 `stash_reset` (chain break at sweep-half boundaries, and whenever a stash did not fit).
 `register_ops_resident`
 ([`src/compop/store/renorm_block.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/store/renorm_block.cpp))
@@ -164,7 +164,7 @@ not reproducibility breaks.
 |---|---|---|
 | matvec executor + pool | `GpuExecutor`, `pool_get`, `gpu_bs_release_matvec_buffers` | `src/compop/backend/gpu/comp_bs.cu` |
 | resident executor + pools | `gpu_resident_batched_gemm`, `res_get`, `gpu_res_release_buffers` | `src/compop/backend/gpu/resident_exec.cu`, `src/compop/backend/gpu/pool.cu` |
-| bond context / stash | `GpuBondCtx`, `stash_advance` / `stash_reset`, `register_ops_resident` | `include/compop/store/residency.hpp`, `src/compop/sweep/ops_u1.cpp`, `src/compop/store/renorm_block.cpp` |
+| bond context / stash | `GpuBondCtx`, `stash_advance` / `stash_reset`, `register_ops_resident` | `include/compop/store/residency.hpp`, `src/compop/sweep/bond_ops.cpp`, `src/compop/store/renorm_block.cpp` |
 | deterministic reductions | `red_gather_kernel`, `resident_red_gather_kernel`, `keep_strided_gather_kernel` | `src/compop/backend/gpu/comp_bs.cu`, `src/compop/backend/gpu/resident_exec.cu` |
 | region scratch + collectives | `gpu_region_scratch` / `_trim`, `gpu_allreduce_region` / `gpu_bcast_region` | `src/compop/backend/gpu/transfer.cu`, `src/compop/backend/gpu/device_coll.cu` |
 | VRAM accounting | `gpu_bs_*_peak_bytes`, `gpu_free_vram_bytes` | `src/compop/backend/gpu/comp_bs.cu`, `src/compop/backend/gpu/device.cu` |

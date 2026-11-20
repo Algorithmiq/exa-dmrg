@@ -7,13 +7,13 @@
 #include "compop/core/blockvec.hpp"
 #include "compop/core/state_block.hpp"
 #include "compop/measure/observable.hpp"
+#include "compop/sweep/bond_ops.hpp"
 #include "compop/sweep/chain_store.hpp"
 #include "compop/sweep/checkpoint.hpp"
 #include "compop/sweep/driver.hpp"
 #include "compop/sweep/mirror.hpp"
 #include "compop/sweep/noise.hpp"
 #include "compop/sweep/sweep_prof.hpp"
-#include "compop/sweep/symmetry_ops.hpp"
 
 namespace compop {
 
@@ -68,7 +68,7 @@ public:
     BondStep(const RunContext& ctx,
              const BondStepConfig& cfg,
              const BondRules& rules,
-             SymmetryOps& ops,
+             BondOps& ops,
              SweepRun& run,
              ChainStore* store,
              const Checkpointer* ckpt,
@@ -103,7 +103,7 @@ private:
     const RunContext& ctx_;
     BondStepConfig cfg_;
     BondRules rules_;
-    SymmetryOps& ops_;
+    BondOps& ops_;
     SweepRun& run_;
     ChainStore* store_;
     const Checkpointer* ckpt_;
@@ -134,7 +134,7 @@ private:
 // n_sweeps or until `run` stops it. The measurement visit runs on the last sweep, a forward half.
 void run_sweeps(const RunContext& ctx,
                 BondStep& step,
-                SymmetryOps& ops,
+                BondOps& ops,
                 SweepRun& run,
                 const NoiseSchedule& noise,
                 int K,

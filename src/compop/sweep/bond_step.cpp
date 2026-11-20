@@ -60,7 +60,7 @@ void cost_dump_bond(const RunContext& ctx, int sweep, char dir, int b) {
 BondStep::BondStep(const RunContext& ctx,
                    const BondStepConfig& cfg,
                    const BondRules& rules,
-                   SymmetryOps& ops,
+                   BondOps& ops,
                    SweepRun& run,
                    ChainStore* store,
                    const Checkpointer* ckpt,
@@ -440,7 +440,7 @@ void BondStep::root_gap_check(const Mirror& m) {
 
 void run_sweeps(const RunContext& ctx,
                 BondStep& step,
-                SymmetryOps& ops,
+                BondOps& ops,
                 SweepRun& run,
                 const NoiseSchedule& noise,
                 int K,

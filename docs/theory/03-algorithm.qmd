@@ -141,9 +141,9 @@ typically require only a few iterations.
 
 ::: {.callout-note title="In the code"}
 
-[`U1Ops::build`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/ops_u1.cpp)
+[`BondOps::build`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/bond_ops.cpp)
 builds the bond's operator/term structure (`build_comp`) and its matvec (`CompMatvec`), then
-`U1Ops::solve` calls
+`BondOps::solve` calls
 [`bond_solve`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/solver/bond_solve.cpp)
 runs the Davidson solver
 ([`davidson`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/solver/davidson.cpp))
@@ -240,12 +240,12 @@ The bond step
 [`BondStep`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/bond_step.cpp)
 (`src/compop/sweep/bond_step.cpp`) holds all steps of this chapter for both directions: build and
 solve → decimate → grow → predict, plus the out-of-core paging hooks (chapter 9). A `Mirror`
-(`src/compop/sweep/mirror.hpp`) gives the direction's rules, the symmetry's `SymmetryOps`
-(`U1Ops`, `Su2Ops`) do the work, and `run_sweeps` alternates the halves. Both symmetries share
-the start, the chain ends, the stop, the decimation, the prediction, the measurement and the
-profiling summaries; the SU(2) run has
-its own warm-up seed (`Su2Ops::warmup`) and adds its per-bond lines in multiplets and states
-(`Su2Report`, `src/compop/sweep/su2_report.cpp`).
+(`src/compop/sweep/mirror.hpp`) gives the direction's rules, `BondOps` does the work for either
+symmetry, and `run_sweeps` alternates the halves. Both symmetries share the start, the warm-up,
+the chain ends, the bond work, the stop and the profiling summaries; the symmetry enters through
+the run's `SymmetryRules` (the recipes, the chain expander, the coupled bases, the weight rule of
+the decimation, the dot recoupling of the prediction and the warm-up's spin cap). The SU(2) run
+adds its per-bond lines in multiplets and states (`Su2Report`, `src/compop/sweep/su2_report.cpp`).
 :::
 
 ## Extrapolation: from finite $M$ to the exact limit
@@ -280,8 +280,8 @@ intercept.](figures/fig-extrapolation.svg){#fig-extrap}
 | step | equation | function | file |
 |---|---|---|---|
 | superblock wavefunction | @eq-twosite | `DotBlockVec` | `include/compop/core/blockvec.hpp` |
-| warm-up | — | `Warmup`, `BlockHSeeder`, `ChainSeeder`, `Su2Ops::warmup`, `lowest_h_eigvecs` | `src/compop/sweep/warmup.cpp`, `src/compop/sweep/ops_su2.cpp`, `src/compop/sweep/seed.cpp` |
-| bond solve | @eq-eigen | `SymmetryOps::build` / `solve`, `bond_solve`, `davidson` | `src/compop/sweep/ops_u1.cpp`, `src/compop/sweep/ops_su2.cpp`, `src/compop/solver/bond_solve.cpp`, `src/compop/solver/davidson.cpp` |
+| warm-up | — | `Warmup`, `BlockHSeeder`, `ChainSeeder`, `lowest_h_eigvecs` | `src/compop/sweep/warmup.cpp`, `src/compop/sweep/seed.cpp` |
+| bond solve | @eq-eigen | `BondOps::build` / `solve`, `bond_solve`, `davidson` | `src/compop/sweep/bond_ops.cpp`, `src/compop/solver/bond_solve.cpp`, `src/compop/solver/davidson.cpp` |
 | decimation | @eq-rho | `decimate_sys_bs`, `decimate_env_bs` → `BlockC` | `src/compop/decimate/renorm_bs.cpp` |
 | growth / renormalization | @eq-renorm | `grow_renorm_bs_gpu`, `form_project_all_*_gpu` | `src/compop/store/renorm_block.cpp`, `src/compop/renorm/grow_gpu.cpp` |
 | prediction | — | `predict_forward_bs`, `predict_backward_bs` | `src/compop/decimate/renorm_bs.cpp` |

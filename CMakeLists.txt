@@ -122,14 +122,13 @@ add_library(compop STATIC
   src/compop/store/renorm_block.cpp
   src/compop/store/serialize.cpp
   src/compop/sweep/bond_memory.cpp
+  src/compop/sweep/bond_ops.cpp
   src/compop/sweep/bond_step.cpp
   src/compop/sweep/chain_store.cpp
   src/compop/sweep/checkpoint.cpp
   src/compop/sweep/convergence.cpp
   src/compop/sweep/driver.cpp
   src/compop/sweep/noise.cpp
-  src/compop/sweep/ops_su2.cpp
-  src/compop/sweep/ops_u1.cpp
   src/compop/sweep/retained.cpp
   src/compop/sweep/run_setup.cpp
   src/compop/sweep/seed.cpp
