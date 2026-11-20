@@ -29,35 +29,12 @@ double block_dot_factor(int two_k_src,
                         const SZ& outKet,
                         bool sysSide,
                         SymMode sym) {
-    if (sym != SymMode::SU2)
-        return 1.0;
-    if (sysSide)
-        return f1(srcBra.two_sz,
-                  srcKet.two_sz,
-                  two_k_src,
-                  dot_qn(a, sym).two_sz,
-                  dot_qn(b, sym).two_sz,
-                  two_k_dot,
-                  outBra.two_sz,
-                  outKet.two_sz,
-                  two_k_out,
-                  sym);
-    return f1(dot_qn(a, sym).two_sz,
-              dot_qn(b, sym).two_sz,
-              two_k_dot,
-              srcBra.two_sz,
-              srcKet.two_sz,
-              two_k_src,
-              outBra.two_sz,
-              outKet.two_sz,
-              two_k_out,
-              sym);
+    return symmetry_rules(sym)
+        .block_dot(two_k_src, two_k_dot, two_k_out, srcBra, srcKet, a, b, outBra, outKet, sysSide);
 }
 
 double term_factor(int two_k, const SZ& lBra, const SZ& lKet, const SZ& rBra, const SZ& rKet, const SZ& target) {
-    if (sym_mode() != SymMode::SU2)
-        return 1.0;
-    return f2(lBra.two_sz, lKet.two_sz, rBra.two_sz, rKet.two_sz, target.two_sz, two_k);
+    return symmetry_rules().term(two_k, lBra, lKet, rBra, rKet, target);
 }
 
 double dot_move_factor(const SZ& left,
@@ -66,30 +43,36 @@ double dot_move_factor(const SZ& left,
                        const SZ& right,
                        const SZ& dot_right,
                        const SZ& target) {
-    if (sym_mode() != SymMode::SU2)
-        return 1.0;
-    return f3(left.two_sz, dot_qn(dot).two_sz, left_dot.two_sz, right.two_sz, target.two_sz, dot_right.two_sz);
+    return symmetry_rules().dot_move(left, dot, left_dot, right, dot_right, target);
 }
 
-bool dot_pair_couples(const SZ& lq, int c1, int c2, const SZ& rq, const SZ& target) {
-    if (sym_mode() != SymMode::SU2)
-        return lq + dot_qn(c1) + dot_qn(c2) + rq == target;
-    for (const SZ& sys : fuse(lq, dot_qn(c1)))
-        for (const SZ& env : fuse(dot_qn(c2), rq))
-            for (const SZ& tot : fuse(sys, env))
+bool dot_pair_couples(const SymmetryRules& rules, const SZ& lq, int c1, int c2, const SZ& rq, const SZ& target) {
+    if (!rules.spin_adapted())
+        return lq + rules.dot_qn(c1) + rules.dot_qn(c2) + rq == target;
+    for (const SZ& sys : rules.fuse(lq, rules.dot_qn(c1)))
+        for (const SZ& env : rules.fuse(rules.dot_qn(c2), rq))
+            for (const SZ& tot : rules.fuse(sys, env))
                 if (tot == target)
                     return true;
     return false;
 }
 
+bool dot_pair_couples(const SZ& lq, int c1, int c2, const SZ& rq, const SZ& target) {
+    return dot_pair_couples(symmetry_rules(), lq, c1, c2, rq, target);
+}
+
 CoupledBasis couple(const std::vector<SecRange>& blockSecs, int blockDim, bool sysSide) {
+    return couple(symmetry_rules(), blockSecs, blockDim, sysSide);
+}
+
+CoupledBasis couple(const SymmetryRules& rules, const std::vector<SecRange>& blockSecs, int blockDim, bool sysSide) {
     CoupledBasis cb;
-    cb.lay = DotLayout{n_dot_states(), blockDim, sysSide};
+    cb.lay = DotLayout{rules.n_dot_states, blockDim, sysSide};
     const int nd = cb.lay.ndot;
     const int nsec = static_cast<int>(blockSecs.size());
     cb.of_bsec.assign(static_cast<std::size_t>(nsec), {});
 
-    if (sym_mode() != SymMode::SU2) {
+    if (!rules.spin_adapted()) {
         // One entry per (block sector, dot state): the block sector's states keep their flat
         // stride, so the entry is the strided run x = start .. start + len - 1 at fixed dot.
         cb.dim = cb.lay.dim();
@@ -98,7 +81,7 @@ CoupledBasis couple(const std::vector<SecRange>& blockSecs, int blockDim, bool s
                 CoupledEntry en;
                 en.bsec = b;
                 en.dot = d;
-                en.q = blockSecs[static_cast<std::size_t>(b)].q + dot_qn(d);
+                en.q = blockSecs[static_cast<std::size_t>(b)].q + rules.dot_qn(d);
                 en.start = cb.lay.flat(blockSecs[static_cast<std::size_t>(b)].start, d);
                 en.stride = sysSide ? nd : 1;
                 en.len = blockSecs[static_cast<std::size_t>(b)].len;
@@ -122,7 +105,7 @@ CoupledBasis couple(const std::vector<SecRange>& blockSecs, int blockDim, bool s
     std::vector<Chunk> chunks;
     for (int b = 0; b < nsec; ++b)
         for (int d = 0; d < nd; ++d)
-            for (const SZ& q : fuse(blockSecs[static_cast<std::size_t>(b)].q, dot_qn(d)))
+            for (const SZ& q : rules.fuse(blockSecs[static_cast<std::size_t>(b)].q, rules.dot_qn(d)))
                 chunks.push_back({q, b, d, blockSecs[static_cast<std::size_t>(b)].len});
     std::vector<SZ> labels;
     for (const Chunk& c : chunks)
@@ -172,8 +155,12 @@ int CoupledBasis::find(int bsec, int d, const SZ& q) const {
     return -1;
 }
 
+CoupledBasis couple(const SymmetryRules& rules, const std::vector<SZ>& blockQn, bool sysSide) {
+    return couple(rules, sector_ranges(blockQn), static_cast<int>(blockQn.size()), sysSide);
+}
+
 CoupledBasis couple(const std::vector<SZ>& blockQn, bool sysSide) {
-    return couple(sector_ranges(blockQn), static_cast<int>(blockQn.size()), sysSide);
+    return couple(symmetry_rules(), blockQn, sysSide);
 }
 
 std::vector<SZ> coupled_labels(const CoupledBasis& cb) {

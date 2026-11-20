@@ -402,9 +402,9 @@ std::vector<EffBlock> effective_blocks_su2(const SymmetryRules& rules,
         const int rows = secs[static_cast<std::size_t>(sb)].len, cols = secs[static_cast<std::size_t>(sk)].len;
         // the adjoint tensor: bs_adjoint's block (bra = sk, ket = sb) = c_adj(S_sk, S_sb, k) · mᵀ;
         // the literal transpose (hc) transposes once more — an even count is the stored layout
-        const double c = adjoint ? rules.adjoint(secs[static_cast<std::size_t>(sk)].q.two_sz,
-                                                 secs[static_cast<std::size_t>(sb)].q.two_sz,
-                                                 two_k)
+        const double c = adjoint ? rules.c_adj(secs[static_cast<std::size_t>(sk)].q.two_sz,
+                                               secs[static_cast<std::size_t>(sb)].q.two_sz,
+                                               two_k)
                                  : 1.0;
         const bool tr = adjoint != t.hc;
         out.push_back({tr ? sk : sb,

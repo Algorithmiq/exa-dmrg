@@ -233,7 +233,7 @@ DotBlockVec SU2ChainExpander::diagonal() const {
     auto adjoint = [this](bool on, int two_k, const std::vector<SecRange>* secs) {
         return [this, on, two_k, secs](int s) {
             const int two_s = (*secs)[static_cast<std::size_t>(s)].q.two_sz;
-            return on ? rules_.adjoint(two_s, two_s, two_k) : 1.0;
+            return on ? rules_.c_adj(two_s, two_s, two_k) : 1.0;
         };
     };
     // The units with a diagonal: their dot diagonals, recoupling tables, sys rank (as a slot of

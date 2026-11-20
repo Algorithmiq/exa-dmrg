@@ -136,34 +136,92 @@ struct PairTerms {
     bool b_hc = false;
 };
 
-// The symmetry's rules as one runtime object for the builders of plans and recipes (never read
-// inside a GEMM): the mode, the centre site's states and the recoupling scalars a chain expansion
-// applies — the block ⊗ dot recoupling (block_dot_factor), the sys·env scalar product
-// (term_factor), the adjoint of a tensor (c_adj) and the dot changing sides in the prediction
-// (dot_move_factor), each exactly 1 in U1 mode.
+// The symmetry's rules as one runtime object: the mode, the centre site's states, which blocks of
+// an operator exist, how labels fuse and the recoupling scalars a chain expansion applies — the
+// block ⊗ dot recoupling (block_dot), the sys·env scalar product (term), the adjoint of a tensor
+// (c_adj) and the dot changing sides in the prediction (dot_move), each exactly 1 in U1 mode. A run
+// holds one (RunContext::sym); every symmetry-dependent call takes it.
 struct SymmetryRules {
     SymMode kind = SymMode::U1;
     int n_dot_states = 4;
-    double (*block_dot)(int two_k_src,
-                        int two_k_dot,
-                        int two_k_out,
-                        const SZ& srcBra,
-                        const SZ& srcKet,
-                        int a,
-                        int b,
-                        const SZ& outBra,
-                        const SZ& outKet,
-                        bool sysSide) = nullptr;
-    double (*term)(int two_k, const SZ& lBra, const SZ& lKet, const SZ& rBra, const SZ& rKet, const SZ& target) =
-        nullptr;
-    double (*adjoint)(int two_s_bra, int two_s_ket, int two_k) = nullptr;
-    double (*dot_move)(const SZ& left,
-                       int dot,
-                       const SZ& left_dot,
-                       const SZ& right,
-                       const SZ& dot_right,
-                       const SZ& target) = nullptr;
     bool spin_adapted() const { return kind == SymMode::SU2; }
+
+    // Does the (bra sector, ket sector) block of an operator with this symmetry exist? This is the
+    // structural block-sparsity rule — symmetry only, no magnitude tolerance.
+    //   U1:  bra == ket + (dn, two_k)
+    //   SU2: bra.n == ket.n + dn and triangle(2S_ket, 2k, 2S_bra)
+    bool allows(const OpSym& s, const SZ& bra, const SZ& ket) const;
+    bool allows(const OpSymSet& s, const SZ& bra, const SZ& ket) const;
+    // The labels that arise when two subsystems carrying labels a and b are combined.
+    //   U1: the single label a + b.   SU2: one label per total spin |S_a - S_b| ... S_a + S_b.
+    std::vector<SZ> fuse(const SZ& a, const SZ& b) const;
+    // Whether c is among the labels fuse(a, b).
+    bool fuses_to(const SZ& a, const SZ& b, const SZ& c) const;
+    // How many many-body states one label stands for: 1 in U1 mode, the multiplet dimension 2S+1
+    // in SU2 mode. A bond dimension counts labels' worth of basis vectors, so it counts states in
+    // U1 mode and multiplets in SU2 mode.
+    int mult(const SZ& q) const { return spin_adapted() ? q.two_sz + 1 : 1; }
+
+    // The centre site ("dot"): its four Fock states |0>, |up>, |dn>, |updn> in U1 mode; its three
+    // multiplets |0> (0,0), the doublet (1,1/2) and |updn> (2,0) in SU2 mode. dot_dim is the number
+    // of Fock states behind one dot index (1 or, for the SU(2) doublet, 2).
+    SZ dot_qn(int a) const;
+    int dot_dim(int a) const;
+    // The slot of a dot pair (sys dot c1, env dot c2) in the 16 slots of a DotBlockVec or DotOp, and
+    // how many of the slots the mode uses: all sixteen in U1 mode, the first nine in SU2 mode.
+    int dot_pair(int c1, int c2) const { return c1 * n_dot_states + c2; }
+    int n_dot_pairs() const { return n_dot_states * n_dot_states; }
+
+    // Recoupling scalars of the spin adaptation — all exactly 1.0 in U1/UHF mode, where a coupled
+    // product of operators is a plain product. Angular momenta are doubled. The reference values
+    // that pin them are in tests/data/su2_ref.
+    //
+    // f1: a rank-k1 operator on a block and a rank-k2 operator on the next site, coupled to total
+    //     rank k, between the coupled states (S_L s) S -> (S_L' s') S'.
+    // f2: the scalar product of a rank-k system and a rank-k environment operator (the matvec term).
+    // f3: recoupling of the centre dot from the environment to the system side (the prediction).
+    // f4: a coupled product of two operators on the same block, through the intermediate spin S''.
+    // c_adj: the adjoint of a rank-k tensor, <S'||T+||S> = c_adj * <S||T||S'>.
+    double f1(int two_sl_bra,
+              int two_sl_ket,
+              int two_k1,
+              int two_s_bra,
+              int two_s_ket,
+              int two_k2,
+              int two_S_bra,
+              int two_S_ket,
+              int two_k) const;
+    double f2(int two_ss_bra, int two_ss_ket, int two_se_bra, int two_se_ket, int two_S, int two_k) const;
+    double f3(int two_ssys, int two_s2, int two_ssys_new, int two_sr, int two_S, int two_senv) const;
+    double f4(int two_s_bra, int two_s_mid, int two_s_ket, int two_k1, int two_k2, int two_k) const;
+    double c_adj(int two_s_bra, int two_s_ket, int two_k) const;
+
+    // The recoupling scalar of one (source block, dot transition) → output block GEMM of a
+    // block ⊗ dot contribution: the block operator of rank k_src maps block sector srcKet → srcBra,
+    // the dot operator of rank k_dot maps dot state b → a, and their coupled product of rank k_out
+    // maps the coupled sector outKet → outBra. The coupling order is spatial: block first on the
+    // system side (block ⊗ dot), dot first on the environment side (dot ⊗ block). f1 in SU2 mode.
+    double block_dot(int two_k_src,
+                     int two_k_dot,
+                     int two_k_out,
+                     const SZ& srcBra,
+                     const SZ& srcKet,
+                     int a,
+                     int b,
+                     const SZ& outBra,
+                     const SZ& outKet,
+                     bool sysSide) const;
+    // The recoupling scalar of one matvec chain Ψ(l, r) → σ(l', r') of a µ-term whose sys and env
+    // operators have rank k and couple to a scalar, in the target sector; f2 in SU2 mode. It depends
+    // on the contracted sectors l and r as well as on l' and r', so it cannot be folded into a
+    // weight that a summed intermediate carries: the SU(2) plan keys its stage-1 intermediates by
+    // the input sector too and applies this scalar as the stage-2 GEMM alpha.
+    double term(int two_k, const SZ& lBra, const SZ& lKet, const SZ& rBra, const SZ& rKet, const SZ& target) const;
+    // The recoupling scalar of White's prediction, where the centre dot `dot` changes sides: the
+    // coupling (left ⊗ dot) ⊗ right with the intermediate label left_dot against left ⊗ (dot ⊗ right)
+    // with the intermediate label dot_right, both to the target; f3 in SU2 mode.
+    double dot_move(const SZ& left, int dot, const SZ& left_dot, const SZ& right, const SZ& dot_right, const SZ& target)
+        const;
 
     // The sites of the pair owner map (Distribution::pair_owner): a spin orbital 2·orbital + spin
     // in U1 mode; an orbital in SU2 mode, whose site both rank channels of a pair and the one
@@ -193,6 +251,9 @@ struct SymmetryRules {
     // too, which takes the sign back.
     double s_env_sign() const { return spin_adapted() ? 1.0 : -1.0; }
 };
+
+// The rules of mode m (one instance per mode, for the life of the process).
+const SymmetryRules& symmetry_rules(SymMode m);
 
 // The rules of the run's mode.
 const SymmetryRules& symmetry_rules();

@@ -43,14 +43,18 @@ void axpy(BlockVec& y, double alpha, const BlockVec& x); // y += alpha·x  (matc
 void scal(BlockVec& v, double alpha);                    // v *= alpha
 double norm(const BlockVec& v);                          // sqrt(dot(v,v))
 
-// Dot-resolved block-sparse wavefunction: the centre-dot blocks B[dot_pair(c1,c2)], each a BlockVec
+// The dot-pair slots of a dot-resolved wavefunction or operator: four dot states on each side in U1
+// mode (SymmetryRules::dot_pair), of which SU2 mode uses the first nine.
+inline constexpr int kDotSlots = 16;
+
+// Dot-resolved block-sparse wavefunction: the centre-dot blocks B[rules.dot_pair(c1,c2)], each a BlockVec
 // over the L-block / R-block QN sectors (the M_L / M_R block bases, not the dot-extended 4M
 // bases). This is the representation the matvec operates on: the operator O^L/O^R GEMMs are
 // already per (l-sector, r-sector) block over exactly these sectors. Equivalent to the dense
 // 4M_L×4M_R Ψ (row l*4+c1, col c2*M_R+r), block-sparse — only QN-allowed (l-sec, r-sec) blocks
 // are stored, per dot pair. The Davidson layer carries this as the wavefunction end-to-end.
 struct DotBlockVec {
-    std::array<BlockVec, 16> blk; // blk[dot_pair(c1, c2)] — the last slots stay empty in SU2 mode
+    std::array<BlockVec, kDotSlots> blk; // blk[rules.dot_pair(c1, c2)] — the last slots stay empty in SU2 mode
     bool empty() const {
         for (const BlockVec& b : blk)
             if (!b.blocks.empty())
@@ -62,10 +66,16 @@ struct DotBlockVec {
     // ranges (over M_L / M_R) and the target QN: dot pair (c1,c2) keeps the (l-sec, r-sec) blocks
     // that couple to the target. (For the matvec Ψ is built directly; this conversion is for
     // init/validation.)
+    static DotBlockVec from_dense(const SymmetryRules& rules,
+                                  const DenseMatrix& Psi,
+                                  const std::vector<SecRange>& Lsecs,
+                                  const std::vector<SecRange>& Rsecs,
+                                  SZ target);
     static DotBlockVec from_dense(const DenseMatrix& Psi,
                                   const std::vector<SecRange>& Lsecs,
                                   const std::vector<SecRange>& Rsecs,
                                   SZ target);
+    DenseMatrix to_dense(const SymmetryRules& rules, int sysDim, int envDim) const;
     DenseMatrix to_dense(int sysDim, int envDim) const;
     long stored() const;
 };
@@ -86,6 +96,8 @@ DotBlockVec match_structure(const DotBlockVec& v, const DotBlockVec& ref);
 //   density_env = Ψᵀ Ψ  (4M_R × 4M_R), summing over the sys index (l, c1)
 // Bit-exact to matmul(Ψ, Ψᵀ) / matmul(Ψᵀ, Ψ) for Ψ = psi.to_dense(4*ML, 4*MR).
 // Test oracles only: production decimation builds ρ per sector (decimate_sys/env_bs).
+DenseMatrix density_sys(const SymmetryRules& rules, const DotBlockVec& psi, int ML, int MR);
+DenseMatrix density_env(const SymmetryRules& rules, const DotBlockVec& psi, int ML, int MR);
 DenseMatrix density_sys(const DotBlockVec& psi, int ML, int MR);
 DenseMatrix density_env(const DotBlockVec& psi, int ML, int MR);
 
