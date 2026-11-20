@@ -283,10 +283,17 @@ MatvecOpShape estimate_matvec_op(const MatvecOpIn& in) {
             }
         if (in.cd_region && in.cd_copies && split)
             m.upload += std::min<std::size_t>(2 * X.orbs.size(), kSplitCre) * std::max(f.cre[0], f.cre[1]);
-        // the owned A/B: the normal block's pair terms; on one rank also the S forming's sources
+        // the owned A/B: the normal block's pair terms; on one rank also the S forming's sources; in
+        // SU2 mode also the sources of H's pair coupling
         const bool normal = sys_normal == (x == 0);
-        if ((normal || np <= 1) && !in.ab_resident[x])
+        const bool su2 = symmetry_rules().spin_adapted();
+        if ((normal || np <= 1 || su2) && !in.ab_resident[x])
             m.upload += estimate_ab_owned_doubles(X, rank, np);
+        // SU2 mode: H of the dot-extended block holds the block's coupling to its dot as formed
+        // factors, one set per owner: the two shared dots of the one-index coupling over cre and
+        // the shared P'^0, Q'^0 and Q'^1 dots of the pair coupling, each with its transpose partner
+        if (su2)
+            m.formed += 4 * f.cre[0] + 2 * (f.aa[0][0] + f.diag + f.flip[0]);
         // the stored S: on one rank every key (the S forming's sources), above one the owned keys
         // of the dot the coupling reads
         const int dot = x == 0 ? c1 : c2;
