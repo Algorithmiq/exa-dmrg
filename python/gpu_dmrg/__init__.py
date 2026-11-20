@@ -1,6 +1,10 @@
-"""The PySCF fcisolver interface to the compop GPU DMRG engine, and the libraries under it.
+"""The compop GPU DMRG engine, its PySCF fcisolver interface, and the libraries under it.
 
-    from gpu_dmrg import DMRGCI, DMRGSCF, DMRGCASCI
+    from gpu_dmrg import Dmrg                         # the engine session
+    from gpu_dmrg import DMRGCI, DMRGSCF, DMRGCASCI   # the PySCF interface
+
+``Dmrg`` and the engine's module functions (``overlap``, ``version``, ``config_fields``, ...)
+are attributes of the package. The compiled extension is loaded when one of them is first used.
 
 The subpackages and modules stay importable by name for the code that works at their level:
 
@@ -21,8 +25,28 @@ module scope.
 
 from __future__ import annotations
 
+from ._engine import _import_compop
 from .analysis import analyze_convergence, rdm_energy_residual
 from .pyscf import DMRGCASCI, DMRGCI, DMRGSCF, spin_square, sync_orbitals
+
+# Names the package forwards to the compiled engine module.
+_ENGINE_NAMES = (
+    "Dmrg",
+    "config_fields",
+    "device_collective_transport",
+    "exchange_interaction_matrix",
+    "fiedler_order",
+    "fit_noise_schedule",
+    "gpu_device_count",
+    "gpu_gemm_flops",
+    "gpu_pci_bus_id",
+    "gpu_pool_peak_mib",
+    "gpu_vram_peak_mib",
+    "local_gpu_device",
+    "nccl_skip_reason",
+    "overlap",
+    "version",
+)
 
 __all__ = [
     "DMRGCASCI",
@@ -33,3 +57,15 @@ __all__ = [
     "spin_square",
     "sync_orbitals",
 ]
+
+
+def __getattr__(name: str) -> object:
+    """Return an engine name, importing the compiled extension on first use."""
+    if name in _ENGINE_NAMES:
+        return getattr(_import_compop(), name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__() -> list[str]:
+    """List the package's own names together with the engine names."""
+    return sorted({*globals(), *_ENGINE_NAMES})
