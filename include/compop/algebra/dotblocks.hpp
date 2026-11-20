@@ -170,6 +170,21 @@ std::size_t comp_pq_max_slab_doubles(const RunContext& run,
                                      bool p,
                                      long budget);
 
+// Whether the multi-rank P/Q forming takes the column path (a 2D grid of several columns, or the
+// pq_scatter completion onto the owners).
+bool comp_pq_columns(const RunContext& run);
+// The column path's device doubles on `rank` for the P (or Q) of a block with sectors `secs` and
+// orbitals `orbs` under a slab budget of `budget` doubles, the largest group's: {the column region
+// (formed slab, its member-major layout, the completed piece, the gathered slices), the source
+// slices (sent, received, the weights)}. {0, 0} off the column path.
+std::array<std::size_t, 2> comp_pq_column_doubles(const RunContext& run,
+                                                  const std::vector<SecRange>& secs,
+                                                  const std::vector<int>& orbs,
+                                                  const std::vector<int>& externals,
+                                                  bool p,
+                                                  long budget,
+                                                  int rank);
+
 // One weighted reduction of the forming of a factor block: out += w · scale · op(src), op(src) the
 // stored source block (src_rows × src_cols) or its transpose (transpose ⇒ out[r, c] += w · scale ·
 // src[c, r]); rows × cols are the formed block's. w is the recipe weight with the sector parities of

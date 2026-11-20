@@ -44,9 +44,10 @@ struct ResidentRed {
     int src_pool = 1;       // 0 = op pool (read a stored operator directly), 1 = res pool (a GEMM result)
     bool transpose = false; // out[r,c] += w·src[c,r] (for the complementary P = Σ w·A^T forming)
     int rows = 0, cols = 0; // out block dims — required when transpose (else element-wise over the len)
-    // Element offset applied to the resolved source pointer (op pool only). A stub source (A/B
-    // host-offload) has no host bytes to sub-point into — the pool entry carries the block's base
-    // ptr (ctx-resident) and the row-slice offset rides here instead.
+    // Element offset applied to the resolved source pointer. A stub source (A/B host-offload) has
+    // no host bytes to sub-point into — the pool entry carries the block's base ptr (ctx-resident)
+    // and the row-slice offset rides here instead; in the res pool it names a row slice of a
+    // result block.
     long src_off = 0;
 };
 

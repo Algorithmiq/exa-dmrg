@@ -53,6 +53,7 @@ const ConfigField kFields[] = {
     {"s_split_parts", ConfigType::Int, offsetof(Config, s_split_parts)},
     {"dist2d", ConfigType::Int, offsetof(Config, dist2d)},
     {"dist2d_cols", ConfigType::Int, offsetof(Config, dist2d_cols)},
+    {"pq_scatter", ConfigType::Int, offsetof(Config, pq_scatter)},
     {"s_inflight", ConfigType::Int, offsetof(Config, s_inflight)},
     {"comps_slab_doubles", ConfigType::Long, offsetof(Config, comps_slab_doubles)},
     {"wastack_chunk_doubles", ConfigType::Long, offsetof(Config, wastack_chunk_doubles)},

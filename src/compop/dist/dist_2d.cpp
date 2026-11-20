@@ -1,5 +1,7 @@
 // Dist2D: the ranks of a run as a grid of rows × columns, its row and column communicators, and the
 // collectives on the axes of a distribution.
+#include <algorithm>
+#include <cmath>
 #include <map>
 #include <set>
 #include <stdexcept>
@@ -146,6 +148,62 @@ std::string Dist2D::describe() const {
         return s + ", axis device collectives on NCCL split from the run's ("
                + (compop_nccl_shares(*row_) ? "its resources shared)" : "own resources)");
     return s + ", axis device collectives on " + (compop_mpi_gpu_aware() ? "CUDA-aware MPI" : "host-staged MPI");
+}
+
+void Distribution::row_exchange(const double* d_send,
+                                const std::vector<std::size_t>& send_off,
+                                const std::vector<std::size_t>& send_n,
+                                double* d_recv,
+                                const std::vector<std::size_t>& recv_off,
+                                const std::vector<std::size_t>& recv_n) const {
+    gpu_alltoallv_region(d_send, send_off, send_n, d_recv, recv_off, recv_n, axis_comm(Axis::Row));
+}
+
+int Distribution::col_slab_begin(const double* d_slab, double* d_piece, std::size_t n_piece) const {
+    return gpu_reduce_scatter_region_begin(d_slab, d_piece, n_piece, axis_comm(Axis::Col));
+}
+
+void Distribution::col_slab_end(int ticket) const {
+    gpu_allreduce_region_end(ticket);
+}
+
+std::vector<std::vector<RowRange>> sector_cut(const std::vector<int>& rows, const std::vector<double>& cost, int cols) {
+    const int nsec = static_cast<int>(rows.size());
+    // positions are rows counted over the sectors in order; start[s] the first row of sector s
+    std::vector<long> start(static_cast<std::size_t>(nsec) + 1, 0);
+    std::vector<double> cum(static_cast<std::size_t>(nsec) + 1, 0.0);
+    for (int s = 0; s < nsec; ++s) {
+        const double c = cost[s] > 0.0 ? cost[s] : 0.0;
+        start[s + 1] = start[s] + rows[s];
+        cum[s + 1] = cum[s] + c * rows[s];
+    }
+    const double total = cum[nsec];
+    const double target = cols > 0 ? total / cols : total;
+    std::vector<long> pos(static_cast<std::size_t>(cols) + 1, 0);
+    pos[cols] = start[nsec];
+    for (int g = 1; g < cols; ++g) {
+        const double t = target * g;
+        int s = 0;
+        while (s < nsec - 1 && cum[s + 1] <= t)
+            ++s;
+        const double sc = cost[s] > 0.0 ? cost[s] : 0.0;
+        long at;
+        if (sc * rows[s] > target) // a large sector: cut inside it
+            at = start[s] + std::min<long>(rows[s], std::max<long>(0, std::lround((t - cum[s]) / sc)));
+        else
+            at = t - cum[s] < cum[s + 1] - t ? start[s] : start[s + 1];
+        pos[g] = std::max(at, pos[g - 1]);
+    }
+    std::vector<std::vector<RowRange>> cut(static_cast<std::size_t>(cols));
+    for (int g = 0; g < cols; ++g)
+        for (int s = 0; s < nsec; ++s) {
+            if (!(cost[s] > 0.0) || rows[s] <= 0)
+                continue;
+            const long lo = std::max(pos[g], start[s]), hi = std::min(pos[g + 1], start[s + 1]);
+            if (hi > lo)
+                cut[g].push_back({s, static_cast<int>(lo - start[s]), static_cast<int>(hi - start[s])});
+        }
+    return cut;
 }
 
 void Distribution::axis_sum_host(Axis a, double* v, std::size_t n) const {

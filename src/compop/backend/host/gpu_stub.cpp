@@ -85,8 +85,36 @@ int gpu_reduce_region_begin(double*, std::size_t n, int, const Comm& comm) {
         no_gpu(__func__);
     return -1;
 }
+void gpu_region_copy_batched(double*, const double*, const std::vector<std::array<long, 3>>& segs) {
+    if (!segs.empty())
+        no_gpu(__func__);
+}
+void gpu_region_zero(double*, std::size_t n) {
+    if (n)
+        no_gpu(__func__);
+}
+double* gpu_tagged_scratch(MemTag, int, std::size_t, bool) {
+    throw std::runtime_error("gpu_tagged_scratch: built without the GPU backend");
+}
+void gpu_tagged_scratch_release(MemTag) {}
 void gpu_reduce_scatter_region(const double*, double*, std::size_t, const Comm&) {
     throw std::runtime_error("gpu_reduce_scatter_region: built without the GPU backend");
+}
+void gpu_alltoallv_region(const double*,
+                          const std::vector<std::size_t>&,
+                          const std::vector<std::size_t>& send_n,
+                          double*,
+                          const std::vector<std::size_t>&,
+                          const std::vector<std::size_t>& recv_n,
+                          const Comm&) {
+    for (std::size_t p = 0; p < send_n.size(); ++p)
+        if (send_n[p] || recv_n[p])
+            no_gpu(__func__);
+}
+int gpu_reduce_scatter_region_begin(const double*, double*, std::size_t n, const Comm&) {
+    if (n)
+        no_gpu(__func__);
+    return -1;
 }
 void gpu_allgather_region(const double*, double*, std::size_t, const Comm&) {
     throw std::runtime_error("gpu_allgather_region: built without the GPU backend");

@@ -83,6 +83,18 @@ struct Grid {
     int at(int row, int col) const { return row * cols + col; }
 };
 
+// Rows [lo, hi) of sector `sector` of an operator's row basis.
+struct RowRange {
+    int sector = 0;
+    int lo = 0, hi = 0;
+};
+
+// The sector cut of a forming group: its operator rows in `cols` column ranges of about equal cost.
+// Sector s holds rows[s] rows of cost[s] each (sectors of cost 0 belong to no column). A boundary
+// falls inside a sector whose cost exceeds the column target, else on the sector boundary nearest
+// to it. Per column its ranges, ascending. The same on every rank for the same input.
+std::vector<std::vector<RowRange>> sector_cut(const std::vector<int>& rows, const std::vector<double>& cost, int cols);
+
 class Distribution {
 public:
     explicit Distribution(const SymmetryRules& rules) : rules_(rules) {}
@@ -235,6 +247,20 @@ public:
     // by the host merge (classic); the slab completion is started and waited for here.
     virtual int pq_slab_begin(double* d_slab, std::size_t n) const = 0;
     virtual void pq_slab_end(int ticket) const = 0;
+    // The column path of the P/Q forming (a grid of several columns, or one column with the
+    // reduce-scatter onto the owners): the row exchanges of the source slices and of the completed
+    // pieces (every rank of the row sends send_n[c] device doubles at d_send + send_off[c] to the
+    // row's column c and receives recv_n[c] from it; blocking), and the completion of a column slab
+    // of rows × n_piece doubles by a reduce-scatter in the column, row r's piece to the column's
+    // rank in row r (ended by col_slab_end).
+    void row_exchange(const double* d_send,
+                      const std::vector<std::size_t>& send_off,
+                      const std::vector<std::size_t>& send_n,
+                      double* d_recv,
+                      const std::vector<std::size_t>& recv_off,
+                      const std::vector<std::size_t>& recv_n) const;
+    int col_slab_begin(const double* d_slab, double* d_piece, std::size_t n_piece) const;
+    void col_slab_end(int ticket) const;
 
 private:
     const SymmetryRules& rules_;

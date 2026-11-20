@@ -433,6 +433,36 @@ void compop_allgather_doubles(const double* send, double* recv, std::size_t n_lo
     MPI_Allgather(send, static_cast<int>(n_loc), MPI_DOUBLE, recv, static_cast<int>(n_loc), MPI_DOUBLE, c);
 }
 
+void compop_alltoallv_doubles(const double* send,
+                              const std::vector<std::size_t>& send_off,
+                              const std::vector<std::size_t>& send_n,
+                              double* recv,
+                              const std::vector<std::size_t>& recv_off,
+                              const std::vector<std::size_t>& recv_n,
+                              const Comm& comm) {
+    const int np = comm.size;
+    if (np <= 1) {
+        if (!send_n.empty() && send_n[0])
+            std::memcpy(recv + recv_off[0], send + send_off[0], send_n[0] * sizeof(double));
+        return;
+    }
+    std::vector<int> sc(np), sd(np), rc(np), rd(np);
+    std::size_t bytes = 0;
+    for (int p = 0; p < np; ++p) {
+        for (const std::size_t v : {send_off[p], send_n[p], recv_off[p], recv_n[p]})
+            if (v > static_cast<std::size_t>(INT_MAX))
+                throw std::runtime_error("compop_alltoallv_doubles: a count or offset exceeds the MPI int range");
+        sc[p] = static_cast<int>(send_n[p]);
+        sd[p] = static_cast<int>(send_off[p]);
+        rc[p] = static_cast<int>(recv_n[p]);
+        rd[p] = static_cast<int>(recv_off[p]);
+        bytes += send_n[p] * sizeof(double);
+    }
+    const MPI_Comm c = mc(comm);
+    MpiCommTime _ct(__func__, bytes, c);
+    MPI_Alltoallv(send, sc.data(), sd.data(), MPI_DOUBLE, recv, rc.data(), rd.data(), MPI_DOUBLE, c);
+}
+
 void compop_gather_double(const double* send, int n, double* recv, int root, const Comm& comm) {
     if (comm.size <= 1) { // singleton: recv is the send block
         for (int i = 0; i < n; ++i)

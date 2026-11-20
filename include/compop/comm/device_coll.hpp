@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <vector>
 
 #include "compop/comm/mpi.hpp"
 
@@ -76,6 +77,21 @@ void gpu_reduce_scatter_region(const double* d_send,
                                std::size_t n_loc,
                                const Comm& comm = compop_mpi());
 void gpu_allgather_region(const double* d_send, double* d_recv, std::size_t n_loc, const Comm& comm = compop_mpi());
+
+// Every rank sends send_n[p] device doubles at d_send + send_off[p] to rank p of comm and receives
+// recv_n[p] from it at d_recv + recv_off[p] (NCCL send/recv on the default stream, MPI_Alltoallv on
+// the device pointers, or host staging). Blocking.
+void gpu_alltoallv_region(const double* d_send,
+                          const std::vector<std::size_t>& send_off,
+                          const std::vector<std::size_t>& send_n,
+                          double* d_recv,
+                          const std::vector<std::size_t>& recv_off,
+                          const std::vector<std::size_t>& recv_n,
+                          const Comm& comm = compop_mpi());
+
+// gpu_reduce_scatter_region on the collective lane: the ticket protocol of
+// gpu_allreduce_region_begin (end with gpu_allreduce_region_end; -1 when it completed inside).
+int gpu_reduce_scatter_region_begin(const double* d_send, double* d_recv, std::size_t n_loc, const Comm& comm);
 
 // Sum a host buffer across MPI ranks through the device collective: stage a chunk H2D, NCCL-sum it
 // on the device (NVLink/GPUDirect), stage back — the flat rank-merges of host-assembled operators

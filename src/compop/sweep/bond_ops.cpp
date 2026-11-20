@@ -343,8 +343,17 @@ void BondOps::forecast_bond(int b, int /*grow_dir*/, bool fwd) {
                     np > 1 ? comp_pq_resident_doubles(ctx_, comp.secs, in.comp_ext, p, -1, 1) : owned;
                 if (total == 0)
                     continue;
-                const std::size_t slab = comp_pq_max_slab_doubles(ctx_, comp.secs, in.comp_ext, p, in.pq_slab);
-                const std::size_t need = plan_pq_need_bytes(total, owned, slab, np, in.pq_slab);
+                std::size_t slab = 0;
+                long slab_budget = in.pq_slab;
+                if (comp_pq_columns(ctx_)) { // the column path's buffers instead of the two slab slots
+                    const std::array<std::size_t, 2> c =
+                        comp_pq_column_doubles(ctx_, comp.secs, comp.orbs, in.comp_ext, p, in.pq_slab, rank);
+                    slab = c[0] + c[1];
+                    slab_budget = 0;
+                }
+                else
+                    slab = comp_pq_max_slab_doubles(ctx_, comp.secs, in.comp_ext, p, in.pq_slab);
+                const std::size_t need = plan_pq_need_bytes(total, owned, slab, np, slab_budget);
                 agree.v[p ? BondAgreement::PLack : BondAgreement::QLack] =
                     static_cast<double>(need + held + p_held) - static_cast<double>(baseline);
                 p_held = (np > 1 ? std::max<std::size_t>(owned, 1) : total) * sizeof(double);
@@ -444,11 +453,15 @@ void BondOps::ensure_block_pq(RenormBlock& X, const std::vector<int>& ext, const
         X.Q = form_comp_Q(ctx_, X, ints_, ext);
     }
     seal_ids(X);
-    if (use_gpu_)
+    if (use_gpu_) {
         // The forming's per-group transient scratch can reach tens of GB at a CN bond (the comp side
         // is the big block there). Keep the cache only at comp-S-region size — retaining a monster
-        // region through the sweep starves the matvec/Davidson of VRAM.
+        // region through the sweep starves the matvec/Davidson of VRAM. The column path's buffers
+        // go entirely.
         gpu_region_scratch_trim(std::size_t(4) << 30);
+        gpu_tagged_scratch_release(MemTag::ColRegion);
+        gpu_tagged_scratch_release(MemTag::SrcSlices);
+    }
     if (prof_) { // mode-B accounting: the P/Q bytes a stored-P/Q run would carry instead
         // Count owned pairs only, so the cross-rank sum in the [pqform] line counts each pair once:
         // the resident owned-only path holds only owned pairs, but the CPU path and the

@@ -163,10 +163,23 @@ void forecast_bond_blocks(const RunContext& run,
           MemPhase::FormPQ,
           MemPhase::Matvec,
           MemFigure::Cap);
+    const bool columns = in.np > 1 && comp_pq_columns(run);
+    if (columns) { // the column path's buffers, held through the P and the Q forming
+        std::size_t col = 0, src = 0;
+        for (bool p : {true, false}) {
+            const std::array<std::size_t, 2> d =
+                comp_pq_column_doubles(run, X.secs, X.orbs, in.comp_ext, p, in.pq_slab, in.rank);
+            col = std::max(col, d[0]);
+            src = std::max(src, d[1]);
+        }
+        f.add(MemTag::ColRegion, col * kD, MemPhase::FormPQ, MemPhase::FormPQ, MemFigure::Bound);
+        f.add(MemTag::SrcSlices, src * kD, MemPhase::FormPQ, MemPhase::FormPQ, MemFigure::Bound);
+    }
     if (in.np > 1) {
         std::size_t slab = 0;
-        for (bool p : {true, false})
-            slab = std::max(slab, comp_pq_max_slab_doubles(run, X.secs, in.comp_ext, p, in.pq_slab) * kD);
+        if (!columns)
+            for (bool p : {true, false})
+                slab = std::max(slab, comp_pq_max_slab_doubles(run, X.secs, in.comp_ext, p, in.pq_slab) * kD);
         const std::size_t slots = static_cast<std::size_t>(std::max(2, std::min(in.s_inflight, 8)));
         const std::size_t comps = static_cast<std::size_t>(std::max(in.comps_slab, 0L)) * kD;
         f.add(MemTag::RegionScratch,

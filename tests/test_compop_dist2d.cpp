@@ -2,9 +2,12 @@
 // run on every rank with the reason, a grid of one column runs bit-identical to 1D, and a grid of
 // two columns and the default grid reach the lossless energy. At an even rank count the sums and
 // gathers on the rows and columns of the two-column grid, on the host and on the device, equal the
-// ones taken from an all-gather over every rank.
+// ones taken from an all-gather over every rank. The P/Q forming of the columns (and the 1D
+// reduce-scatter onto the owners) agrees with the 1D forming at roundoff on the lossless system and
+// on a nearly lossless one, and within the band on a truncated one, also with the forming's slabs
+// forced small.
 //
-// Usage: test_compop_dist2d <fcidump> <fci_energy>
+// Usage: test_compop_dist2d <fcidump> <fci_energy> [<second fcidump>]
 
 #include <cmath>
 #include <cstdio>
@@ -34,13 +37,52 @@ void check(bool ok, const std::string& what) {
     }
 }
 
-RunResult solve(const FCIDUMP& fd, int max_bond, int dist2d, int cols, SymMode sym = SymMode::U1) {
+RunResult solve(const FCIDUMP& fd,
+                int max_bond,
+                int dist2d,
+                int cols,
+                SymMode sym = SymMode::U1,
+                int pq_scatter = 0,
+                long chunk = 0) {
     RunOptions o = RunOptions::from_env();
     o.gpu = true; // the device path where there is one, the host one otherwise
     o.sym = sym;
     o.cfg.dist2d = dist2d;
     o.cfg.dist2d_cols = cols;
+    o.cfg.pq_scatter = pq_scatter;
+    if (chunk > 0)
+        o.cfg.wastack_chunk_doubles = chunk;
     return run_dmrg(fd, fd.nelec, fd.ms2, max_bond, 4, o);
+}
+
+// The column path of the P/Q forming against the 1D forming of the same budget: the grid of two
+// columns (at an even rank count), the default grid and the 1D reduce-scatter onto the owners.
+void pq_columns(const FCIDUMP& fd, int max_bond, double tol, const char* what) {
+    const int np = compop_mpi().size;
+    struct Cell {
+        int dist2d, cols, scatter;
+        const char* name;
+    };
+    std::vector<Cell> cells = {{1, 0, 0, "2D, default columns"}, {0, 0, 1, "1D, reduce-scatter"}};
+    if (np % 2 == 0)
+        cells.push_back({1, 2, 0, "2D, two columns"});
+    for (const long chunk : {0L, 2048L}) {
+        const RunResult ref = solve(fd, max_bond, 0, 0, SymMode::U1, 0, chunk);
+        for (const Cell& c : cells) {
+            const RunResult r = solve(fd, max_bond, c.dist2d, c.cols, SymMode::U1, c.scatter, chunk);
+            const double de = r.energy - ref.energy;
+            check(std::fabs(de) <= tol,
+                  std::string(what) + ", " + c.name + (chunk ? ", small slabs" : "") + ": dE vs 1D "
+                      + std::to_string(de));
+            if (compop_mpi().root())
+                std::printf("  %s, %s%s: %.12f (dE vs 1D %.1e)\n",
+                            what,
+                            c.name,
+                            chunk ? ", small slabs" : "",
+                            r.energy,
+                            de);
+        }
+    }
 }
 
 // The run stops on every rank, and the reason names `want`.
@@ -120,7 +162,7 @@ void axis_collectives(const Distribution& d, bool device) {
 
 int main(int argc, char** argv) {
     if (argc < 3) {
-        std::printf("usage: %s <fcidump> <fci>\n", argv[0]);
+        std::printf("usage: %s <fcidump> <fci> [<second fcidump>]\n", argv[0]);
         return 2;
     }
     const FCIDUMP fd = read_fcidump(argv[1]);
@@ -155,6 +197,15 @@ int main(int argc, char** argv) {
         check(std::fabs(e - fci) < 1e-9, "dist2d_cols " + std::to_string(cols) + " misses the lossless energy");
         if (root)
             std::printf("  lossless, dist2d_cols %d: %.12f (dE %.1e)\n", cols, e, e - fci);
+    }
+
+    // The P/Q forming of the columns: lossless and nearly lossless at roundoff, truncated within
+    // the band (at M = 64 the 1D run itself moves by about 1e-4 when only its slab budget changes).
+    pq_columns(fd, 64, 1e-12, "lossless");
+    if (argc > 3) {
+        const FCIDUMP tr = read_fcidump(argv[3]);
+        pq_columns(tr, 160, 1e-11, "N2 M=160");
+        pq_columns(tr, 64, 1e-3, "N2 M=64");
     }
 
     // The axis collectives of the two-column grid, on the communicators the run above used.

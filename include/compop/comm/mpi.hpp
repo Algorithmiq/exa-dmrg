@@ -123,6 +123,15 @@ void compop_reduce_scatter_doubles(const double* send,
 // The inverse of the above — how the distributed Davidson rebuilds a full Krylov vector for the
 // matvec, which needs the whole input.
 void compop_allgather_doubles(const double* send, double* recv, std::size_t n_loc, const Comm& comm = compop_mpi());
+// Every rank sends send_n[p] doubles at send + send_off[p] to rank p and receives recv_n[p] doubles
+// from it at recv + recv_off[p] (host pointers, or device pointers under a GPU-aware MPI).
+void compop_alltoallv_doubles(const double* send,
+                              const std::vector<std::size_t>& send_off,
+                              const std::vector<std::size_t>& send_n,
+                              double* recv,
+                              const std::vector<std::size_t>& recv_off,
+                              const std::vector<std::size_t>& recv_n,
+                              const Comm& comm = compop_mpi());
 void compop_allreduce_min(int& v, const Comm& comm = compop_mpi());
 void compop_allreduce_min(double& v, const Comm& comm = compop_mpi());
 void compop_allreduce_max(int& v, const Comm& comm = compop_mpi());

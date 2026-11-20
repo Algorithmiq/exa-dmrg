@@ -26,6 +26,8 @@ enum class MemTag : int {
     Staging,       // transfer staging (host-region bounce, upload lanes, owned keys)
     FormCache,     // host cache of the rolling forming window
     Probe,         // measurement probes and diagnostics
+    SrcSlices,     // the 2D P/Q forming's source slices of the row exchange
+    ColRegion,     // the 2D P/Q forming's column slabs and their completed pieces
     Count
 };
 

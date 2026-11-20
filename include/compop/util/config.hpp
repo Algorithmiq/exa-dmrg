@@ -122,6 +122,9 @@ struct Config {
     int dist2d = 0;
     // COMPOP_DIST2D_COLS: the columns of the 2D grid, P_c (0 = the ranks per host).
     int dist2d_cols = 0;
+    // COMPOP_PQ_SCATTER: 1D completion of the P/Q forming: 0 = an all-reduce of every slab, 1 = a
+    // reduce-scatter onto the outputs' owners (the column path of the 2D grid at one column).
+    int pq_scatter = 0;
     // COMPOP_S_INFLIGHT: slab completions the comp-S pipeline keeps in flight while forming the
     // next slab (2 = ping-pong). Deeper amortises rank-to-rank jitter in the forming at the cost of
     // one slab buffer per extra step. Bounded by gpu_region_max_inflight().

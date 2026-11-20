@@ -496,6 +496,94 @@ int ring_issue(InPlace op, int root, double* d_region, std::size_t n, ncclComm_t
 #endif
 } // namespace
 
+// Contract in device_coll.hpp. The host-staged fallback moves the whole send range through the
+// host: the exchanges it serves are bounded by the forming budget.
+void gpu_alltoallv_region(const double* d_send,
+                          const std::vector<std::size_t>& send_off,
+                          const std::vector<std::size_t>& send_n,
+                          double* d_recv,
+                          const std::vector<std::size_t>& recv_off,
+                          const std::vector<std::size_t>& recv_n,
+                          const Comm& comm) {
+    const int np = comm.size;
+    std::size_t sent = 0, recvd = 0;
+    for (int p = 0; p < np; ++p) {
+        sent += send_n[p];
+        recvd += recv_n[p];
+    }
+    if (np <= 1) {
+        if (send_n[0])
+            check_gpu(cudaMemcpy(d_recv + recv_off[0],
+                                 d_send + send_off[0],
+                                 send_n[0] * sizeof(double),
+                                 cudaMemcpyDeviceToDevice),
+                      "D2D alltoallv singleton");
+        return;
+    }
+    if (!gpu_available())
+        throw std::runtime_error("gpu_alltoallv_region: no GPU device");
+    CommTime _ct(__func__, sent * sizeof(double), comm);
+    switch (transport(comm)) {
+        case Transport::Nccl:
+#ifdef COMPOP_USE_NCCL
+        {
+            // On the collective lane, after the producer's default-stream work: every collective of
+            // the forming runs there in one order, so no two communicators' kernels run at once.
+            ensure_red_stream();
+            const ncclComm_t c = nc(comm).all;
+            static cudaEvent_t done = nullptr;
+            if (!done)
+                check_gpu(cudaEventCreateWithFlags(&done, cudaEventDisableTiming), "create alltoallv event");
+            check_gpu(cudaEventRecord(done, 0), "record producer fence");
+            check_gpu(cudaStreamWaitEvent(g_red_stream, done, 0), "order after producer");
+            check_nccl(ncclGroupStart(), __func__);
+            for (int p = 0; p < np; ++p) {
+                if (send_n[p])
+                    check_nccl(ncclSend(d_send + send_off[p], send_n[p], ncclDouble, p, c, g_red_stream), __func__);
+                if (recv_n[p])
+                    check_nccl(ncclRecv(d_recv + recv_off[p], recv_n[p], ncclDouble, p, c, g_red_stream), __func__);
+            }
+            check_nccl(ncclGroupEnd(), __func__);
+            check_gpu(cudaEventRecord(done, g_red_stream), "record alltoallv done");
+            check_gpu(cudaEventSynchronize(done), __func__);
+        }
+#endif
+            return;
+        case Transport::GpuMpi:
+            check_gpu(cudaDeviceSynchronize(), __func__);
+            compop_alltoallv_doubles(d_send, send_off, send_n, d_recv, recv_off, recv_n, comm);
+            return;
+        case Transport::HostStaged: {
+            std::vector<std::size_t> hs(np), hr(np);
+            std::size_t a = 0, b = 0;
+            for (int p = 0; p < np; ++p) {
+                hs[p] = a;
+                a += send_n[p];
+                hr[p] = b;
+                b += recv_n[p];
+            }
+            std::vector<double> hsend(std::max<std::size_t>(sent, 1)), hrecv(std::max<std::size_t>(recvd, 1));
+            for (int p = 0; p < np; ++p)
+                if (send_n[p])
+                    check_gpu(cudaMemcpy(hsend.data() + hs[p],
+                                         d_send + send_off[p],
+                                         send_n[p] * sizeof(double),
+                                         cudaMemcpyDeviceToHost),
+                              "D2H alltoallv");
+            compop_alltoallv_doubles(hsend.data(), hs, send_n, hrecv.data(), hr, recv_n, comm);
+            for (int p = 0; p < np; ++p)
+                if (recv_n[p])
+                    check_gpu(cudaMemcpy(d_recv + recv_off[p],
+                                         hrecv.data() + hr[p],
+                                         recv_n[p] * sizeof(double),
+                                         cudaMemcpyHostToDevice),
+                              "H2D alltoallv");
+            check_gpu(cudaStreamSynchronize(0), "alltoallv H2D landed"); // see region_host_staged
+            return;
+        }
+    }
+}
+
 // Contract in device_coll.hpp: the async begin/end pair. Up to kMaxInflight-1 tickets may be
 // outstanding; a caller ends a slab's ticket before it reuses that slab's buffer. The directed
 // reduce shares the all-reduce's lane and ticket ring.
@@ -522,6 +610,32 @@ int gpu_allreduce_region_begin(double* d_region, std::size_t n, const Comm& comm
     gpu_allreduce_region(d_region, n, comm); // blocking fallbacks (GPU-aware MPI / host staging)
     return -1;
 }
+int gpu_reduce_scatter_region_begin(const double* d_send, double* d_recv, std::size_t n_loc, const Comm& comm) {
+    if (comm.size <= 1 || n_loc == 0) {
+        gpu_reduce_scatter_region(d_send, d_recv, n_loc, comm);
+        return -1;
+    }
+    comm_trace(__func__, n_loc * comm.size * sizeof(double));
+#ifdef COMPOP_USE_NCCL
+    if (transport(comm) == Transport::Nccl) {
+        ensure_red_stream();
+        const int t = g_red_next;
+        g_red_next = (g_red_next + 1) % kMaxInflight;
+        g_red_skew[t] = 0.0;
+        g_red_t0[t] = gemm_now();
+        g_red_bytes[t] = n_loc * comm.size * sizeof(double);
+        g_red_lbl[t] = comm_label_top();
+        check_gpu(cudaEventRecord(g_red_done[t], 0), "record producer fence");
+        check_gpu(cudaStreamWaitEvent(g_red_stream, g_red_done[t], 0), "order after producer");
+        check_nccl(ncclReduceScatter(d_send, d_recv, n_loc, ncclDouble, ncclSum, nc(comm).all, g_red_stream), __func__);
+        check_gpu(cudaEventRecord(g_red_done[t], g_red_stream), "record collective done");
+        return t;
+    }
+#endif
+    gpu_reduce_scatter_region(d_send, d_recv, n_loc, comm);
+    return -1;
+}
+
 void gpu_allreduce_region_end(int ticket) {
     if (ticket < 0)
         return;
