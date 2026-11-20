@@ -1,9 +1,10 @@
-"""The GEMM dump (COMPOP_GEMM_DUMP) and its replay.
+"""The GEMM dump (COMPOP_GEMM_DUMP), its replay and the GEMM stages as CUDA graphs.
 
 A run with the dump on gives the same energy, bit for bit, as without it; it writes one file per
 executor of the selected sweep, bonds and rank; compop_gemm_replay reads a file and replays it on
-the device: its rescheduled program batches like the executor and the grouped GEMMs reproduce the
-batched result.
+the device: its rescheduled program batches like the executor, the grouped GEMMs reproduce the
+batched result and the captured graph reproduces it bit for bit. A run with the GEMM stages as
+CUDA graphs (matvec_graph, the default) gives the same energy, bit for bit, as one with direct calls.
 """
 
 import glob
@@ -78,7 +79,7 @@ def test_dump_changes_nothing_and_replays(ham, sym, monkeypatch):
         if exe is None:
             pytest.skip("compop_gemm_replay was not built")
         out = subprocess.run(  # noqa: S603 -- the replay binary built next to _compop
-            [exe, files[-1], "--reps", "1", "--only", "sync,resched,grouped"],
+            [exe, files[-1], "--reps", "1", "--only", "sync,resched,grouped,graph"],
             capture_output=True,
             text=True,
             check=False,
@@ -87,3 +88,10 @@ def test_dump_changes_nothing_and_replays(ham, sym, monkeypatch):
         assert "applies" in out.stdout  # the run's measurement record
         rel = re.search(r"chunk-0 V vs batched: rel (\S+)", out.stdout)
         assert rel is not None and float(rel.group(1)) < 1e-12, out.stdout
+        graph = re.search(r"one CUDA graph per pass .*U and V vs batched: (\d+) of \d+ values differ", out.stdout)
+        assert graph is not None and graph.group(1) == "0", out.stdout
+
+
+@pytest.mark.parametrize("sym", ["u1", "su2"])
+def test_graph_changes_nothing(ham, sym):
+    assert solve(ham, sym, {}) == solve(ham, sym, {"matvec_graph": 0})

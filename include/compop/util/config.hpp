@@ -98,6 +98,10 @@ struct Config {
                                     // kwarg (set_chunk_budget) takes precedence over this.
     int plan_batch = 0;             // COMPOP_PLAN_BATCH: tps build batch size; <=0 = default
                                     // (32768). RunOptions.plan_batch takes precedence.
+    int matvec_graph = -1;          // COMPOP_MATVEC_GRAPH: the device matvec issues each GEMM stage
+                                    // of a chunk through a CUDA graph captured at the second apply
+                                    // of a bond (same kernels, one launch instead of one host call
+                                    // per batched GEMM). -1/1 = on, 0 = direct calls.
     // --- Device memory / chunk budgets -----------------------------------------------------
     int gpu_managed = -1;     // COMPOP_GPU_MANAGED: -1 = adaptive last-resort,
                               // 0 = force plain, 1 = force managed (unified) d_op

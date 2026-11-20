@@ -277,6 +277,7 @@ struct GemmStreams {
     cublasHandle_t hb[N] = {};
     cudaEvent_t ev[N] = {};
     cudaEvent_t fork_ev = nullptr;
+    cudaStream_t cap = nullptr; // the stream a GEMM stage is captured on (matvec_graph)
     bool ok = false, tried = false;
     bool ensure() {
         if (tried)
@@ -288,7 +289,8 @@ struct GemmStreams {
                  && cudaEventCreateWithFlags(&ev[i], cudaEventDisableTiming) == cudaSuccess
                  && cublasCreate(&hb[i]) == CUBLAS_STATUS_SUCCESS
                  && cublasSetStream(hb[i], str[i]) == CUBLAS_STATUS_SUCCESS;
-        ok = ok && cudaEventCreateWithFlags(&fork_ev, cudaEventDisableTiming) == cudaSuccess;
+        ok = ok && cudaEventCreateWithFlags(&fork_ev, cudaEventDisableTiming) == cudaSuccess
+             && cudaStreamCreateWithFlags(&cap, cudaStreamNonBlocking) == cudaSuccess;
         if (!ok)
             cudaGetLastError();
         return ok;
@@ -658,6 +660,19 @@ struct GpuExecutor::Impl {
     // Columns per apply: Ψ, σ, U and V are held kcap times, and the stage pointer arrays of a > 1
     // columns are derived from those of one (bound_a: the count they hold).
     int kcap = 1, bound_a = 1;
+    // The GEMM stages as CUDA graphs (matvec_graph): per chunk the stage-1 and stage-2 graph of
+    // graph_a columns (null until captured), the applies with graph_a columns so far, and whether a
+    // capture failed (direct calls for the rest of the executor's life).
+    std::vector<cudaGraphExec_t> graphs;
+    int graph_a = 0, graph_applies = 0;
+    bool graph_off = false;
+    void drop_graphs() {
+        for (cudaGraphExec_t& g : graphs)
+            if (g) {
+                cudaGraphExecDestroy(g);
+                g = nullptr;
+            }
+    }
     const double **d_A1w = nullptr, **d_B2w = nullptr;
     double **d_C1w = nullptr, **d_C2w = nullptr;
     int* d_blk = nullptr; // the packed blocks: offsets (and the length after them), then widths
@@ -1712,6 +1727,7 @@ void GpuExecutor::stream_slice(const double* dev, std::size_t lo, std::size_t hi
 }
 
 GpuExecutor::~GpuExecutor() {
+    impl_->drop_graphs();
     delete impl_;
 }
 
@@ -1774,20 +1790,34 @@ void GpuExecutor::pipeline(int a) {
     const double** B2 = a > 1 ? im.d_B2w : im.d_B2;
     double** C2 = a > 1 ? im.d_C2w : im.d_C2;
 
+    const bool multi = g_gs.ensure();
+    // CUDA graphs from the second apply with the same column count on: the first apply issues the
+    // stages directly, the second captures each multi-run stage once and every apply launches it.
+    const bool graphs = multi && compop_cfg().matvec_graph != 0 && !im.graph_off;
+    if (graphs && a != im.graph_a) {
+        im.drop_graphs();
+        im.graph_a = a;
+        im.graph_applies = 0;
+    }
+    if (graphs)
+        im.graphs.resize(2 * im.run_schedule.chunks.size(), nullptr);
+    const bool use_graphs = graphs && im.graph_applies > 0;
     // One GEMM stage's runs of a chunk, one batched GEMM each, issued on the schedule's lanes (the
     // concurrent streams; fork from / join back into the default stream, so the memsets/kernels
     // around the stage stay ordered). Same-color runs write disjoint C slots; a run marked join
     // starts a new color, whose GEMMs accumulate into the same slots, so the lanes join first. The
     // lane assignment never changes any C slot's accumulation order → bit-identical to the
-    // sequential issue. A failed stream setup falls back to the default stream.
-    const bool multi = g_gs.ensure();
+    // sequential issue. A failed stream setup falls back to the default stream. A stage graph
+    // holds the same calls on the same lanes, so its launches give the same bits.
+    // graph: null = direct calls; else the stage's graph slot, captured when empty, then launched.
     auto run_stage = [&](const std::vector<GemmRun>& runs,
                          int lo,
                          int hi,
                          bool stage2,
                          const double** dA,
                          const double** dB,
-                         double** dC) {
+                         double** dC,
+                         cudaGraphExec_t* graph) {
         if (lo >= hi)
             return;
         // The stage's arrays hold X (Ψ or U) in dA at stage 1 and in dB at stage 2, the stored
@@ -1819,46 +1849,73 @@ void GpuExecutor::pipeline(int a) {
             }
             return;
         }
-        auto fork = [&] {
-            check_gpu(cudaEventRecord(g_gs.fork_ev, 0), "gemm fork");
-            for (int s = 0; s < GemmStreams::N; ++s)
-                check_gpu(cudaStreamWaitEvent(g_gs.str[s], g_gs.fork_ev, 0), "gemm fork wait");
-        };
-        auto join = [&] {
-            for (int s = 0; s < GemmStreams::N; ++s) {
-                check_gpu(cudaEventRecord(g_gs.ev[s], g_gs.str[s]), "gemm join ev");
-                check_gpu(cudaStreamWaitEvent(0, g_gs.ev[s], 0), "gemm join wait");
+        // The runs forked from and joined back into `main` (the default stream, or the capture
+        // stream of a graph).
+        auto issue_on = [&](cudaStream_t main) {
+            auto fork = [&] {
+                check_gpu(cudaEventRecord(g_gs.fork_ev, main), "gemm fork");
+                for (int s = 0; s < GemmStreams::N; ++s)
+                    check_gpu(cudaStreamWaitEvent(g_gs.str[s], g_gs.fork_ev, 0), "gemm fork wait");
+            };
+            auto join = [&] {
+                for (int s = 0; s < GemmStreams::N; ++s) {
+                    check_gpu(cudaEventRecord(g_gs.ev[s], g_gs.str[s]), "gemm join ev");
+                    check_gpu(cudaStreamWaitEvent(main, g_gs.ev[s], 0), "gemm join wait");
+                }
+            };
+            fork();
+            for (int gi = lo; gi < hi; ++gi) {
+                const GemmRun& g = runs[static_cast<std::size_t>(gi)];
+                if (g.join) { // ordered accumulation
+                    join();
+                    fork();
+                }
+                const GemmArgs ga = gemm_args(g, a);
+                const cublasStatus_t st = issue(g_gs.hb[g.lane], g, ga);
+                if (st != CUBLAS_STATUS_SUCCESS) {
+                    std::fprintf(stderr,
+                                 "[cd-dev] rank %d BAD GROUP: m=%d n=%d k=%d lda=%d ldb=%d ldc=%d "
+                                 "cnt=%d opA=%d opB=%d alpha=%.3g cols=%d\n",
+                                 compop_mpi().rank,
+                                 g.m,
+                                 g.n,
+                                 g.k,
+                                 ga.lda,
+                                 ga.ldb,
+                                 ga.ldc,
+                                 g.hi - g.lo,
+                                 int(ga.opA),
+                                 int(ga.opB),
+                                 g.alpha,
+                                 a);
+                    check_blas(st, "bs stage (stream)");
+                }
             }
+            join();
         };
-        fork();
-        for (int gi = lo; gi < hi; ++gi) {
-            const GemmRun& g = runs[static_cast<std::size_t>(gi)];
-            if (g.join) { // ordered accumulation
-                join();
-                fork();
-            }
-            const GemmArgs ga = gemm_args(g, a);
-            const cublasStatus_t st = issue(g_gs.hb[g.lane], g, ga);
-            if (st != CUBLAS_STATUS_SUCCESS) {
-                std::fprintf(stderr,
-                             "[cd-dev] rank %d BAD GROUP: m=%d n=%d k=%d lda=%d ldb=%d ldc=%d "
-                             "cnt=%d opA=%d opB=%d alpha=%.3g cols=%d\n",
-                             compop_mpi().rank,
-                             g.m,
-                             g.n,
-                             g.k,
-                             ga.lda,
-                             ga.ldb,
-                             ga.ldc,
-                             g.hi - g.lo,
-                             int(ga.opA),
-                             int(ga.opB),
-                             g.alpha,
-                             a);
-                check_blas(st, "bs stage (stream)");
+        if (graph && *graph) {
+            check_gpu(cudaGraphLaunch(*graph, 0), "gemm stage graph");
+            return;
+        }
+        if (graph && cudaStreamBeginCapture(g_gs.cap, cudaStreamCaptureModeThreadLocal) == cudaSuccess) {
+            issue_on(g_gs.cap);
+            cudaGraph_t g = nullptr;
+            cudaGraphExec_t x = nullptr;
+            const bool ok =
+                cudaStreamEndCapture(g_gs.cap, &g) == cudaSuccess && g && cudaGraphInstantiate(&x, g, 0) == cudaSuccess;
+            if (g)
+                cudaGraphDestroy(g);
+            if (ok) {
+                *graph = x;
+                check_gpu(cudaGraphLaunch(x, 0), "gemm stage graph");
+                return;
             }
         }
-        join();
+        if (graph) { // the capture failed: direct calls from now on
+            cudaGetLastError();
+            im.graph_off = true;
+        }
+        issue_on(0);
     };
 
     // Per-phase timing (COMPOP_PROFILING): a sync-then-clock so each region's wall-clock is its real
@@ -1960,7 +2017,14 @@ void GpuExecutor::pipeline(int a) {
                 tp = t;
             }
         }
-        run_stage(im.run_schedule.g1, c.g1_lo, c.g1_hi, false, A1, im.d_B1, C1);
+        run_stage(im.run_schedule.g1,
+                  c.g1_lo,
+                  c.g1_hi,
+                  false,
+                  A1,
+                  im.d_B1,
+                  C1,
+                  use_graphs ? &im.graphs[2 * kc] : nullptr);
         {
             double t = prof ? mark("prof sync (stage-1 gemm)") : 0.0;
             if (prof) {
@@ -1985,7 +2049,14 @@ void GpuExecutor::pipeline(int a) {
                 tp = t;
             }
         }
-        run_stage(im.run_schedule.g2, c.g2_lo, c.g2_hi, true, im.d_A2, B2, C2);
+        run_stage(im.run_schedule.g2,
+                  c.g2_lo,
+                  c.g2_hi,
+                  true,
+                  im.d_A2,
+                  B2,
+                  C2,
+                  use_graphs ? &im.graphs[2 * kc + 1] : nullptr);
         {
             double t = prof ? mark("prof sync (stage-2 gemm)") : 0.0;
             if (prof) {
@@ -2038,6 +2109,8 @@ void GpuExecutor::pipeline(int a) {
                 ++g_mv_cnt[3];
         }
     }
+    if (graphs)
+        ++im.graph_applies;
     if (prof)
         ++g_mv_cnt[0];
     if (prof && dump)
