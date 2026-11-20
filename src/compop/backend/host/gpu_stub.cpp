@@ -455,6 +455,9 @@ std::size_t gpu_bs_clean_free_known() {
 std::size_t gpu_bs_dop_slot_doubles() {
     return 0;
 }
+std::size_t gpu_bs_upload_pair_bytes() {
+    return 0;
+}
 void gpu_bs_set_external_resident_bytes(std::size_t) {}
 std::size_t gpu_bs_external_resident_bytes() {
     return 0;

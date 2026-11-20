@@ -554,6 +554,10 @@ bool gpu_bs_cd_release_take() {
 std::size_t gpu_bs_dop_slot_doubles() {
     return g_dop_reserve / sizeof(double);
 }
+// The pinned pair the d_op upload holds (bytes, grow-only; 0 before the first upload).
+std::size_t gpu_bs_upload_pair_bytes() {
+    return 2 * g_pin.cap * sizeof(double);
+}
 
 // Free the matvec device-buffer pool (g_pool slots + the managed d_op) but keep the d_op reserve
 // (g_dop_reserve) for the U/V budget. Called at the start of the GPU grow: the matvec is done for this

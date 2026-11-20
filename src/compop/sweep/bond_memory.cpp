@@ -67,6 +67,8 @@ void forecast_bond_blocks(const Config& cfg,
         // own, which grows next to the pinned buffers held already
         const std::size_t sdl = in.comps_device ? std::min(kHostRegionStaging, in.comps_download * kD) : 0;
         const std::size_t held_s = held + sdl;
+        // the d_op upload's pair, as far as it is not held yet, comes on top of the pinned buffers held
+        const std::size_t held_mv = held_s + (pair > in.pair_pinned ? pair - in.pair_pinned : 0);
         f.add(MemTag::Staging,
               std::max(held, lane),
               MemPhase::Hydrate,
@@ -81,19 +83,19 @@ void forecast_bond_blocks(const Config& cfg,
                   MemFigure::Cap,
                   MemKind::Pinned);
         f.add(MemTag::Staging,
-              std::max(held_s, lane + pair + sdl),
+              std::max(held_mv, lane + pair + sdl),
               MemPhase::Matvec,
               MemPhase::Matvec,
               MemFigure::Cap,
               MemKind::Pinned);
         f.add(MemTag::Staging,
-              std::max(held_s, lane + pair + diag + sdl),
+              std::max(held_mv, lane + pair + diag + sdl),
               MemPhase::Davidson,
               MemPhase::Measure,
               MemFigure::Cap,
               MemKind::Pinned);
         f.add(MemTag::Staging,
-              std::max(held_s, lane + pair + diag + sdl),
+              std::max(held_mv, lane + pair + diag + sdl),
               MemPhase::Grow,
               MemPhase::Predict,
               MemFigure::Cap,

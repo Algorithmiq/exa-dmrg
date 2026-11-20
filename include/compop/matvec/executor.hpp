@@ -144,7 +144,8 @@ bool gpu_bs_cd_region_referenced();
 // [win-memset+forming | memset-U | memset-V | zeta-reduction] and counters
 // [applies | chunk iterations | forming launches | zeta launches].
 void gpu_mv_kern_split(double out[4], long cnt[4]); // free VRAM baseline captured before the pool grew (0 = no device)
-std::size_t gpu_bs_dop_slot_doubles(); // grow-only d_op pool-slot size (doubles); the U/V budget reserves it
+std::size_t gpu_bs_dop_slot_doubles();  // grow-only d_op pool-slot size (doubles); the U/V budget reserves it
+std::size_t gpu_bs_upload_pair_bytes(); // the pinned pair the d_op upload holds (bytes, grow-only)
 
 // Free the matvec device-buffer pool (between the matvec and the grow) so the matvec and grow phases
 // share VRAM — peak ≈ max(matvec, grow) ≈ operators+U/V, not their sum. Keeps the d_op reserve for the
