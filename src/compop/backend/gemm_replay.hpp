@@ -48,8 +48,9 @@ using Program = std::vector<Step>;
 // Gather: every run as strided batched GEMMs; an operand whose addresses do not step by a fixed
 // stride is first gathered into the lane's scratch (C: written there and added onto its blocks).
 // Twins: Run::pair names the run the call issues together with this one as two groups of one
-// grouped GEMM; the other runs batched.
-enum class Issue { Batched, Grouped, Hybrid, Lt, Strided, LtStrided, Gather, Twins };
+// grouped GEMM; the other runs batched. Graph: the batched issue captured once into a CUDA graph
+// (one per step when the steps are synchronized, else one per pass) and launched per pass.
+enum class Issue { Batched, Grouped, Hybrid, Lt, Strided, LtStrided, Gather, Twins, Graph };
 
 struct Options {
     Issue issue = Issue::Batched;
@@ -91,6 +92,7 @@ struct Timing {
     double best_s = 0, mean_s = 0; // one pass over the program
     double gemm_s = 0;             // sync_steps: the steps of the best pass without their zero fills
     std::vector<double> step_s;    // sync_steps: per step of the best pass
+    double capture_s = 0;          // Graph: capturing and instantiating the graphs
 };
 
 // A block-sparse tensor for cuTENSOR: the sections of each mode, the section extents mode by

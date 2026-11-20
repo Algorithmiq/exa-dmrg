@@ -7,8 +7,8 @@
 //   compop_gemm_replay <file.gdump> [--reps N] [--device D] [--only v1,v2,...] [--csv prefix]
 //                      [--peak-tf 67] [--bw-tbs 4.0] [--op-cap-gb 40] [--term-units 128] [--lt-top 16]
 //
-// Variants (--only): base, sync, micro, bound, lanes, single, grouped, resched, prune, stack, order, cutensor, term,
-// lt, strided, keys, twins. The default runs all of them but lt, strided, keys and twins.
+// Variants (--only): base, sync, micro, bound, graph, lanes, single, grouped, resched, prune, stack, order, cutensor,
+// term, lt, strided, keys, twins. The default runs all of them but lt, strided, keys and twins.
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -1729,6 +1729,39 @@ int run(int argc, char** argv) {
                       "%zu batched calls (wrong result: colours and signs ignored)",
                       p[0].runs.size());
         timed("bound: one batched call per shape over the bond", p, rp::Issue::Batched, note);
+    }
+    // every chunk's U and V of a variant against the executor's: the values that differ, of all
+    const auto check_all = [&](rp::Issue is) {
+        std::size_t diff = 0, all = 0;
+        for (std::size_t c = 0; c + 1 < base.size() && c / 2 < d.chunks.size(); c += 2) {
+            const long nu = d.chunks[c / 2].u_used, nv = d.chunks[c / 2].v_used;
+            dev.exec_step(base, c);
+            dev.exec_step(base, c + 1);
+            const std::vector<double> u0 = dev.read({kU, 0}, nu), v0 = dev.read({kV, 0}, nv);
+            dev.exec_step(base, c, is);
+            dev.exec_step(base, c + 1, is);
+            const std::vector<double> u1 = dev.read({kU, 0}, nu), v1 = dev.read({kV, 0}, nv);
+            for (std::size_t i = 0; i < u0.size(); ++i)
+                diff += u0[i] != u1[i];
+            for (std::size_t i = 0; i < v0.size(); ++i)
+                diff += v0[i] != v1[i];
+            all += u0.size() + v0.size();
+        }
+        char c[96];
+        std::snprintf(c, sizeof c, "every chunk's U and V vs batched: %zu of %zu values differ", diff, all);
+        return std::string(c);
+    };
+    if (a.want("graph")) {
+        rp::Options q = o;
+        q.issue = rp::Issue::Graph;
+        rp::Timing t = dev.run(base, q);
+        char note[256];
+        std::snprintf(note, sizeof note, "capture %.2f s; %s", t.capture_s, check_all(rp::Issue::Graph).c_str());
+        rows.push_back({"batched, captured as one CUDA graph per pass", t.best_s, fl, note});
+        q.sync_steps = true;
+        t = dev.run(base, q);
+        std::snprintf(note, sizeof note, "GEMM steps with their zero fills; capture %.2f s", t.capture_s);
+        rows.push_back({"batched, one CUDA graph per stage, synced", t.gemm_s, fl, note});
     }
     if (a.want("lanes")) {
         for (int L : {1, 2, 8, 16})

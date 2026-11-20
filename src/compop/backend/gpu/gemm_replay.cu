@@ -123,7 +123,8 @@ struct Device::Impl {
     std::vector<cublasHandle_t> hb;
     std::vector<cudaEvent_t> ev;
     cudaEvent_t fork_ev = nullptr, t0 = nullptr, t1 = nullptr;
-    cublasHandle_t h0 = nullptr; // on the default stream
+    cublasHandle_t h0 = nullptr; // on the main stream
+    cudaStream_t s0 = 0;         // the main stream: the default one, or the capture stream of a graph
     std::string name;
     // The bound pointer arrays of the last program (rebound when another program runs).
     const Program* bound = nullptr;
@@ -591,7 +592,7 @@ struct Device::Impl {
     void issue_run(int lane, const Step& s, std::size_t si, std::size_t ri, std::size_t b, Issue is) {
         const Run& r = s.runs[ri];
         cublasHandle_t h = lane < 0 ? h0 : hb[static_cast<std::size_t>(lane)];
-        cudaStream_t st = lane < 0 ? cudaStream_t(0) : str[static_cast<std::size_t>(lane)];
+        cudaStream_t st = lane < 0 ? s0 : str[static_cast<std::size_t>(lane)];
         const int slot = lane < 0 ? lanes : lane;
         switch (is) {
             case Issue::Hybrid:
@@ -647,14 +648,14 @@ struct Device::Impl {
     }
 
     void fork() {
-        ck(cudaEventRecord(fork_ev, 0), "fork");
+        ck(cudaEventRecord(fork_ev, s0), "fork");
         for (int s = 0; s < lanes; ++s)
             ck(cudaStreamWaitEvent(str[static_cast<std::size_t>(s)], fork_ev, 0), "fork wait");
     }
     void join() {
         for (int s = 0; s < lanes; ++s) {
             ck(cudaEventRecord(ev[static_cast<std::size_t>(s)], str[static_cast<std::size_t>(s)]), "join");
-            ck(cudaStreamWaitEvent(0, ev[static_cast<std::size_t>(s)], 0), "join wait");
+            ck(cudaStreamWaitEvent(s0, ev[static_cast<std::size_t>(s)], 0), "join wait");
         }
     }
 
@@ -733,7 +734,7 @@ struct Device::Impl {
 
     void zero(const Ref& r, long n) {
         if (n > 0)
-            ck(cudaMemsetAsync(at(r), 0, static_cast<std::size_t>(n) * sizeof(double), 0), "zero");
+            ck(cudaMemsetAsync(at(r), 0, static_cast<std::size_t>(n) * sizeof(double), s0), "zero");
     }
 };
 
@@ -820,6 +821,75 @@ Timing Device::run(const Program& p, const Options& o) {
     t.best_s = std::numeric_limits<double>::infinity();
     double sum = 0;
     const int reps = std::max(1, o.reps);
+    if (o.issue == Issue::Graph) {
+        cudaStream_t cs = nullptr;
+        ck(cudaStreamCreateWithFlags(&cs, cudaStreamNonBlocking), "capture stream");
+        im.s0 = cs;
+        ckb(cublasSetStream(im.h0, cs), "set stream");
+        std::vector<cudaGraphExec_t> ge;
+        const auto capture = [&](std::size_t s0, std::size_t s1) {
+            cudaGraph_t g = nullptr;
+            ck(cudaStreamBeginCapture(cs, cudaStreamCaptureModeThreadLocal), "begin capture");
+            for (std::size_t s = s0; s < s1; ++s) {
+                im.zero(p[s].zero, p[s].zero_len);
+                im.issue(p[s], s, im.base[s], Issue::Batched);
+            }
+            ck(cudaStreamEndCapture(cs, &g), "end capture");
+            cudaGraphExec_t x = nullptr;
+            ck(cudaGraphInstantiate(&x, g, 0), "instantiate graph");
+            ck(cudaGraphDestroy(g), "destroy graph");
+            ge.push_back(x);
+        };
+        const double c0 = now();
+        if (o.sync_steps)
+            for (std::size_t s = 0; s < p.size(); ++s)
+                capture(s, s + 1);
+        else
+            capture(0, p.size());
+        ck(cudaDeviceSynchronize(), "capture");
+        t.capture_s = now() - c0;
+        for (int rep = -1; rep < reps; ++rep) {
+            std::vector<double> st(p.size(), 0.0);
+            double pass = 0, gemm = 0;
+            if (o.sync_steps) {
+                const double a0 = now();
+                for (std::size_t s = 0; s < p.size(); ++s) {
+                    const double q0 = now();
+                    ck(cudaGraphLaunch(ge[s], cs), "launch graph");
+                    ck(cudaStreamSynchronize(cs), "sync");
+                    st[s] = now() - q0;
+                    gemm += st[s];
+                }
+                pass = now() - a0;
+            }
+            else {
+                ck(cudaEventRecord(im.t0, cs), "t0");
+                ck(cudaGraphLaunch(ge[0], cs), "launch graph");
+                ck(cudaEventRecord(im.t1, cs), "t1");
+                ck(cudaEventSynchronize(im.t1), "sync t1");
+                float ms = 0;
+                ck(cudaEventElapsedTime(&ms, im.t0, im.t1), "elapsed");
+                pass = ms * 1e-3;
+            }
+            ck(cudaGetLastError(), "replay pass");
+            if (rep < 0)
+                continue;
+            sum += pass;
+            if (pass < t.best_s) {
+                t.best_s = pass;
+                t.gemm_s = gemm;
+                t.step_s = st;
+            }
+        }
+        for (cudaGraphExec_t x : ge)
+            cudaGraphExecDestroy(x);
+        ck(cudaStreamSynchronize(cs), "sync");
+        im.s0 = 0;
+        ckb(cublasSetStream(im.h0, 0), "set stream");
+        ck(cudaStreamDestroy(cs), "destroy stream");
+        t.mean_s = sum / reps;
+        return t;
+    }
     for (int rep = -1; rep < reps; ++rep) { // rep −1: warm-up
         std::vector<double> st(p.size(), 0.0);
         double pass = 0, gemm = 0;

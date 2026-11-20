@@ -62,6 +62,15 @@
 #define cudaEventCreateWithFlags         hipEventCreateWithFlags
 #define cudaEventRecord                  hipEventRecord
 #define cudaEventSynchronize             hipEventSynchronize
+#define cudaGraph_t                      hipGraph_t
+#define cudaGraphExec_t                  hipGraphExec_t
+#define cudaStreamCaptureModeThreadLocal hipStreamCaptureModeThreadLocal
+#define cudaStreamBeginCapture           hipStreamBeginCapture
+#define cudaStreamEndCapture             hipStreamEndCapture
+#define cudaGraphInstantiate             hipGraphInstantiate
+#define cudaGraphLaunch                  hipGraphLaunch
+#define cudaGraphDestroy                 hipGraphDestroy
+#define cudaGraphExecDestroy             hipGraphExecDestroy
 
 // BLAS.
 #define cublasHandle_t        hipblasHandle_t
