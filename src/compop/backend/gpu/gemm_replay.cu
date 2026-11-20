@@ -213,7 +213,7 @@ struct Device::Impl {
     }
 
     cublasStatus_t batched_st(cublasHandle_t h, const Run& r, std::size_t b) {
-        const double one = 1.0;
+        const double one = 1.0, zero = 0.0;
         return cublasDgemmBatched(h,
                                   op(r.tb),
                                   op(r.ta),
@@ -225,7 +225,7 @@ struct Device::Impl {
                                   r.ldb,
                                   dA + b + r.lo,
                                   r.lda,
-                                  &one,
+                                  r.overwrite ? &zero : &one,
                                   dC + b + r.lo,
                                   r.ldc,
                                   r.hi - r.lo);

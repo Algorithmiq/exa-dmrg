@@ -118,7 +118,7 @@ struct ProfSnap {
     double fq_zalloc = 0;         // formPQ slab-zero: the scratch (re)allocation share
     double formed_pk = 0;         // largest per-bond formed operator set (bytes) — streaming numerator
     double ks[4] = {0, 0, 0, 0};  // exec-kern split [zero|gather|reduce|accumulate]
-    double mks[4] = {0, 0, 0, 0}; // matvec kern split [form|memsetU|memsetV|zeta]
+    double mks[2] = {0, 0};       // matvec kern split [form|zeta]
     double mkc[4] = {0, 0, 0, 0}; // matvec kern counters [applies|chunks|form-launch|zeta-launch]
     double bc_bytes = 0;          // region-broadcast bytes / collectives posted (all callers)
     double bc_calls = 0;

@@ -627,16 +627,13 @@ void prof_emit_summary(const RunContext &ctx,
     { // The matvec's kern bucket by kernel class + how often each launches: the chunk count per
         // apply is what the U/V budget (VRAM pressure) drives, and this line shows which class
         // pays for it. Only meaningful under the per-phase profiling syncs.
-        const double f = dl(a.mks[0], b.mks[0]), mu = dl(a.mks[1], b.mks[1]), mv = dl(a.mks[2], b.mks[2]),
-                     zt = dl(a.mks[3], b.mks[3]);
+        const double f = dl(a.mks[0], b.mks[0]), zt = dl(a.mks[1], b.mks[1]);
         const double ap = dl(a.mkc[0], b.mkc[0]), ch = dl(a.mkc[1], b.mkc[1]);
         if (ap > 0.5) // counts always; the per-class times fill only in serial mode
             std::fprintf(stderr,
-                         "      [mvkern] matvec kernels: form %.1f · memsetU %.1f · memsetV %.1f · "
-                         "zeta %.1f s · %.0f applies · %.1f chunks/apply\n",
+                         "      [mvkern] matvec kernels: form %.1f · zeta %.1f s · %.0f applies · %.1f "
+                         "chunks/apply\n",
                          f,
-                         mu,
-                         mv,
                          zt,
                          ap,
                          ap > 0 ? ch / ap : 0.0);

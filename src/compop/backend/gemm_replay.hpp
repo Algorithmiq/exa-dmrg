@@ -17,10 +17,12 @@ struct Ref {
 };
 
 // One batched GEMM over the entries [lo, hi) of its step, row-major:
-// C (m × n, ldc) += alpha · op(A) (m × k) · op(B) (k × n), op = transpose when ta / tb.
+// C (m × n, ldc) += alpha · op(A) (m × k) · op(B) (k × n), op = transpose when ta / tb; with
+// overwrite the batched issue writes C instead (beta 0: the first colour of the executor's slots).
 struct Run {
     int ta = 0, tb = 0, m = 0, n = 0, k = 0, lda = 0, ldb = 0, ldc = 0;
     double alpha = 1.0;
+    bool overwrite = false;
     int lane = 0;
     bool join = false; // the lanes join before it (a colour boundary)
     int lo = 0, hi = 0;

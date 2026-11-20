@@ -330,6 +330,8 @@ rp::Program base_program(const Bond& b) {
     rp::Program p;
     for (std::size_t c = 0; c < d.chunks.size(); ++c) {
         for (int stage = 0; stage < 2; ++stage) {
+            // the batched issue overwrites with colour 0 as the executor does; the zero fill
+            // serves the issue variants that add
             rp::Step s;
             s.zero = {stage ? kV : kU, 0};
             s.zero_len = stage ? d.chunks[c].v_used : d.chunks[c].u_used;
@@ -349,6 +351,7 @@ rp::Program base_program(const Bond& b) {
                 run.ldb = left ? x.n : x.op_ld;
                 run.ldc = x.n;
                 run.alpha = x.alpha;
+                run.overwrite = x.color == 0;
                 run.lane = x.lane;
                 run.join = x.join != 0;
                 run.lo = x.lo - e0;

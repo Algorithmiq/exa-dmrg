@@ -595,14 +595,14 @@ std::size_t gpu_bs_formed_peak_bytes() {
 // often each kernel class launches -- the chunk count per apply is the lever the VRAM budget
 // pulls, and this split says which class actually pays for it.
 namespace {
-double g_mv_kern[4] = {0, 0, 0, 0};
+double g_mv_kern[2] = {0, 0};
 long g_mv_cnt[4] = {0, 0, 0, 0};
 } // namespace
-void gpu_mv_kern_split(double out[4], long cnt[4]) {
-    for (int i = 0; i < 4; ++i) {
-        out[i] = g_mv_kern[i];
+void gpu_mv_kern_split(double out[2], long cnt[4]) {
+    out[0] = g_mv_kern[0];
+    out[1] = g_mv_kern[1];
+    for (int i = 0; i < 4; ++i)
         cnt[i] = g_mv_cnt[i];
-    }
 }
 
 namespace {
@@ -1781,7 +1781,7 @@ void GpuExecutor::pipeline(int a) {
         g_comp_fam_flops[i] += im.fam_flops[i] * a;
     for (const auto& kf : im.key_flops)
         g_comp_key_flops[kf.first] += kf.second * a;
-    const double one = 1.0;
+    const double one = 1.0, zero = 0.0;
     const long wa = a;
     if (a > 1)
         bind_cols(a);
@@ -1803,9 +1803,10 @@ void GpuExecutor::pipeline(int a) {
         im.graphs.resize(2 * im.run_schedule.chunks.size(), nullptr);
     const bool use_graphs = graphs && im.graph_applies > 0;
     // One GEMM stage's runs of a chunk, one batched GEMM each, issued on the schedule's lanes (the
-    // concurrent streams; fork from / join back into the default stream, so the memsets/kernels
-    // around the stage stay ordered). Same-color runs write disjoint C slots; a run marked join
-    // starts a new color, whose GEMMs accumulate into the same slots, so the lanes join first. The
+    // concurrent streams; fork from / join back into the default stream, so the kernels around the
+    // stage stay ordered). Same-color runs write disjoint C slots; colour 0 is every slot's first
+    // writer and covers it, so it overwrites (beta 0) and no U/V zeroing is needed; a run marked
+    // join starts a new color, whose GEMMs accumulate into the same slots, so the lanes join first. The
     // lane assignment never changes any C slot's accumulation order → bit-identical to the
     // sequential issue. A failed stream setup falls back to the default stream. A stage graph
     // holds the same calls on the same lanes, so its launches give the same bits.
@@ -1837,7 +1838,7 @@ void GpuExecutor::pipeline(int a) {
                                       ga.ldb,
                                       (swap ? dB : dA) + g.lo,
                                       ga.lda,
-                                      &one,
+                                      g.color == 0 ? &zero : &one,
                                       dC + g.lo,
                                       ga.ldc,
                                       g.hi - g.lo);
@@ -2004,19 +2005,7 @@ void GpuExecutor::pipeline(int a) {
             }
         }
         // Stage 1: U = sgn · Ψ_block · op(O^R). (Identity-O^R terms have no stage-1 entries —
-        // their stage-2 GEMMs read the packed Ψ directly.) Zero only this chunk's U extent.
-        if (c.u_used)
-            check_gpu(cudaMemsetAsync(ub, 0, c.u_used * wa * sizeof(double), 0), "memset U");
-        {
-            double t = prof ? mark("prof sync (memset U)") : 0.0;
-            if (prof) {
-                bsprof_add(BsPhase::Kern, t - tp);
-                if (dump)
-                    im.dump_meas.kern_s += t - tp;
-                g_mv_kern[1] += t - tp;
-                tp = t;
-            }
-        }
+        // their stage-2 GEMMs read the packed Ψ directly.)
         run_stage(im.run_schedule.g1,
                   c.g1_lo,
                   c.g1_hi,
@@ -2036,19 +2025,7 @@ void GpuExecutor::pipeline(int a) {
         }
 
         // Stage 2: V = op(O^L) · (U | packed Ψ). (Identity-O^L terms have no stage-2 entries —
-        // the reduction reads their U slots directly.) Zero only this chunk's V extent.
-        if (c.v_used)
-            check_gpu(cudaMemsetAsync(vb, 0, c.v_used * wa * sizeof(double), 0), "memset V");
-        {
-            double t = prof ? mark("prof sync (memset V)") : 0.0;
-            if (prof) {
-                bsprof_add(BsPhase::Kern, t - tp);
-                if (dump)
-                    im.dump_meas.kern_s += t - tp;
-                g_mv_kern[2] += t - tp;
-                tp = t;
-            }
-        }
+        // the reduction reads their U slots directly.)
         run_stage(im.run_schedule.g2,
                   c.g2_lo,
                   c.g2_hi,
@@ -2097,7 +2074,7 @@ void GpuExecutor::pipeline(int a) {
                 bsprof_add(BsPhase::Kern, t - tp);
                 if (dump)
                     im.dump_meas.kern_s += t - tp;
-                g_mv_kern[3] += t - tp;
+                g_mv_kern[1] += t - tp;
                 tp = t;
             }
         }

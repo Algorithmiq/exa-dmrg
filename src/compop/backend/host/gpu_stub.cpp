@@ -396,11 +396,10 @@ void gpu_bs_cd_release_arm() {}
 bool gpu_bs_cd_release_armed() {
     return false;
 }
-void gpu_mv_kern_split(double out[4], long cnt[4]) {
-    for (int i = 0; i < 4; ++i) {
-        out[i] = 0.0;
+void gpu_mv_kern_split(double out[2], long cnt[4]) {
+    out[0] = out[1] = 0.0;
+    for (int i = 0; i < 4; ++i)
         cnt[i] = 0;
-    }
 }
 const double* compop_ab_lookup(const OperandHandle&, bool*) {
     return nullptr;

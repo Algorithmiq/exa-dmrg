@@ -141,9 +141,9 @@ bool gpu_bs_cd_release_armed(); // the arming, read without consuming it
 // the region instead of copying them): the region must not be freed then.
 bool gpu_bs_cd_region_referenced();
 // Matvec kernel split (process-cumulative, profiling mode): seconds per class
-// [win-memset+forming | memset-U | memset-V | zeta-reduction] and counters
+// [win-memset+forming | zeta-reduction] and counters
 // [applies | chunk iterations | forming launches | zeta launches].
-void gpu_mv_kern_split(double out[4], long cnt[4]); // free VRAM baseline captured before the pool grew (0 = no device)
+void gpu_mv_kern_split(double out[2], long cnt[4]); // free VRAM baseline captured before the pool grew (0 = no device)
 std::size_t gpu_bs_dop_slot_doubles();  // grow-only d_op pool-slot size (doubles); the U/V budget reserves it
 std::size_t gpu_bs_upload_pair_bytes(); // the pinned pair the d_op upload holds (bytes, grow-only)
 
