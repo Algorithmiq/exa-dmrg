@@ -194,10 +194,10 @@ std::size_t estimate_comp_s_doubles(const BlockShape& X,
     std::size_t per[2] = {0, 0};
     if (symmetry_rules().spin_adapted())
         // X's own S and the annihilations on X under the dot's number operators and its pair, the
-        // rank-0 B (diagonal blocks) and the rank-1 B under an annihilation, the adjoint A of either
-        // rank under a creation, a creation under the dot's annihilation pair, and X's identity under
-        // the dot's S of every key: the region lays out the dots of all keys for each key
-        per[0] = 4 * f.cre[0] + (1 + externals.size()) * f.diag + f.flip[0] + f.aa[0][0] + f.aa[0][1];
+        // rank-0 B and X's identity under an annihilation (diagonal blocks), X's identity under
+        // n ~a, the rank-1 B under an annihilation, the adjoint A of either rank under a creation,
+        // and a creation under the dot's annihilation pair
+        per[0] = 4 * f.cre[0] + 2 * f.diag + f.flip[0] + f.aa[0][0] + f.aa[0][1];
     else
         for (int s = 0; s < 2; ++s) {
             const int t = 1 - s;

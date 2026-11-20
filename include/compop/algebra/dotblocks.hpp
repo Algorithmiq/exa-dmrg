@@ -376,6 +376,7 @@ DenseMatrix materialize_env(const DotOp& O);
 struct SU2Dots {
     DenseMatrix I, P;     // identity, (-1)^N
     DenseMatrix cre, des; // a†, ~a          (rank 1/2)
+    DenseMatrix ndes;     // n ~a            (rank 1/2)
     DenseMatrix a0;       // [a† ⊗ a†]^0      (rank 0; the rank-1 pair vanishes on one orbital)
     DenseMatrix aa0;      // [~a ⊗ ~a]^0      (= −adj(a0), the pinned annihilator-pair relation)
     DenseMatrix b0, b2;   // [a† ⊗ ~a]^0, ^1  (rank 0, 1)

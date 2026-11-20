@@ -57,6 +57,12 @@ const SU2Dots& su2_dots() {
         }
         out.cre = dense_dot(s.cre);
         out.des = dense_dot(s.des);
+        {
+            DenseMatrix n(nd, nd, 0.0); // n is diagonal: its reduced product scales the bra row
+            for (int a = 0; a < nd; ++a)
+                n(a, a) = dot_qn(a).n;
+            out.ndes = matmul(n, out.des);
+        }
         out.a0 = dense_dot(s.a0);
         {
             ReducedOp adj; // (~a ⊗ ~a)^0 = −adj([a† ⊗ a†]^0): transpose with c_adj, then the phase
@@ -321,14 +327,16 @@ void comp_S_recipe_su2(const RenormBlock& X,
         c.two_k_out = 1;
         recipe.push_back(c);
     };
-    const ExplicitBlock dp = build_explicit_block({p});
-    const SU2Basis basis1 = explicit_su2_basis(1);
     for (int i : externals) {
         // t0: X's own S'_i, extended by the identity on the dot
         rec(i, X.S.m.at({i, 0}), 1, true, sd.I, 0, false, 1.0, false);
-        // t1: the site's own folded S'_i(p) on the identity of X
-        const DenseMatrix Sp = dense_dot(su2_reduce(basis1, comp_S_su2(dp, ints, i), 1, -1));
-        rec(i, bx.IX, 0, false, Sp, 1, true, 1.0, false);
+        // t1: the site's own S'_i(p) = c_S (½ h_ip ~a_p + (ip|pp) n_p ~a_p) on the identity of X, its
+        // integrals in the weights of two dots every key shares
+        const double hip = ints.h(i, p), vippp = ints.v(i, p, p, p);
+        if (hip != 0.0)
+            rec(i, bx.IX, 0, false, sd.des, 1, true, SU2Coeffs::S * 0.5 * hip, false);
+        if (vippp != 0.0)
+            rec(i, bx.IX, 0, false, sd.ndes, 1, true, SU2Coeffs::S * vippp, false);
         // t2: j = p — Σ_kl (ip|kl) B⁰_kl(X) ⊗ ~a_p
         for (int k : Sorb)
             for (int l : Sorb) {
