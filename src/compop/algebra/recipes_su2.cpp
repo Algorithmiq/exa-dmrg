@@ -458,9 +458,16 @@ void comp_H_recipe_su2(const RenormBlock& X,
         1.0,
         false,
         false);
-    // Σ_i [a†_i(X) ⊗ S'_i(p)]⁰ + transpose
-    for (int i : Sorb)
-        rec(bx.cre(loc(X, i), 0), 1, true, site_dot(comp_S_su2(dp, ints, i), 1, -1), 1, true, 1.0, false, true);
+    // Σ_i [a†_i(X) ⊗ S'_i(p)]⁰ + transpose, S'_i(p) = c_S (½ h_ip ~a_p + (ip|pp) n_p ~a_p): the
+    // integrals in the weights of two dots every i shares
+    for (int i : Sorb) {
+        const BlockSparseOp& cre = bx.cre(loc(X, i), 0);
+        const double hip = ints.h(i, p), vippp = ints.v(i, p, p, p);
+        if (hip != 0.0)
+            rec(cre, 1, true, sd.des, 1, true, SU2Coeffs::S * 0.5 * hip, false, true);
+        if (vippp != 0.0)
+            rec(cre, 1, true, sd.ndes, 1, true, SU2Coeffs::S * vippp, false, true);
+    }
     // [S'_p(X) ⊗ a†_p]⁰ + transpose
     rec(X.S.m.at({p, 0}), 1, true, sd.cre, 1, true, 1.0, false, true);
     // Σ_{ij ordered} Σ_k [A^k_ij ⊗ P'^k_ij(p)]⁰ + transpose, [B^k_ij ⊗ Q'^k_ij(p)]⁰ + transpose
