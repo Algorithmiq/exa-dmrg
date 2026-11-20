@@ -312,7 +312,7 @@ void BondOps::forecast_bond(int b, int /*grow_dir*/, bool fwd) {
         mi.rank = rank;
         mi.np = np;
         in.comps_device = comp_s_before_matvec(rules(), np);
-        if (in.comps_device && np <= 1)
+        if (in.comps_device && (np <= 1 || comp_s_by_columns(ctx_)))
             in.comps_download = estimate_comp_s_download(ctx_, mi);
         forecast_bond_blocks(ctx_, L, R, in, forecast_);
         // the matvec's d_op from the shapes alone (the compiled plan's figure replaces it)

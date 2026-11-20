@@ -77,6 +77,7 @@ add_library(compop STATIC
   src/compop/heff/comp_build.cpp
   src/compop/heff/comp_h.cpp
   src/compop/heff/comp_s.cpp
+  src/compop/heff/comp_s_columns.cpp
   src/compop/heff/matvec_su2.cpp
   src/compop/matvec/budget.cpp
   src/compop/matvec/chains.cpp

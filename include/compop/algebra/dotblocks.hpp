@@ -173,6 +173,9 @@ std::size_t comp_pq_max_slab_doubles(const RunContext& run,
 // Whether the multi-rank P/Q forming takes the column path (a 2D grid of several columns, or the
 // pq_scatter completion onto the owners).
 bool comp_pq_columns(const RunContext& run);
+// Whether the multi-rank comp-S forming of the matvec takes the column path (a U(1) grid of several
+// columns).
+bool comp_s_by_columns(const RunContext& run);
 // The column path's device doubles on `rank` for the P (or Q) of a block with sectors `secs` and
 // orbitals `orbs` under a slab budget of `budget` doubles, the largest group's: {the column region
 // (formed slab, its member-major layout, the completed piece, the gathered slices), the source

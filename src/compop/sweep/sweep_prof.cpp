@@ -133,6 +133,16 @@ void prof_take_snap(ProfSnap &s, const SweepTimers &t, double ooc_save_wait, dou
     s.csg_red = cprof_get("compSg/reduce");
     s.csg_unp = cprof_get("compSg/unpack");
     s.csg_rdir = cprof_get("compSg/reduce-dir");
+    s.csg_cmp = cprof_get("compSg/complete");
+    s.csg_rowx = cprof_get("compSg/rowx");
+    s.csg_rowg = cprof_get("compSg/rowg");
+    s.csg_pack = cprof_get("compSg/pack");
+    s.csg_alloc = cprof_get("compSg/alloc");
+    s.fq_rows = cprof_get("formPQ/rows");
+    s.fq_rowx = cprof_get("formPQ/rowx");
+    s.fq_pack = cprof_get("formPQ/pack");
+    s.fq_rowg = cprof_get("formPQ/rowg");
+    s.fq_alloc = cprof_get("formPQ/alloc");
     s.csg_f[0] = cprof_get("compSg/form/gather");
     s.csg_f[1] = cprof_get("compSg/form/gemm");
     s.csg_f[2] = cprof_get("compSg/form/scatter");
@@ -604,11 +614,20 @@ void prof_emit_summary(const RunContext &ctx,
     kid(4, "slab-zero (memset)", "[GPU]", dl(a.fq_zero, b.fq_zero));
     kid(6, "scratch re-alloc (device sync)", "[GPU]", dl(a.fq_zalloc, b.fq_zalloc));
     kid(4, "own-copy (D2D)", "[GPU]", dl(a.fq_copy, b.fq_copy));
+    // the column path: the row collectives with their host and device work (the packing inside the
+    // source exchange), the buffers
+    kid(4, "rows (weights gather)", "[CPU·IO]", dl(a.fq_rows, b.fq_rows));
+    kid(4, "row exchange (sources)", "[GPU·IO]", dl(a.fq_rowx, b.fq_rowx));
+    kid(6, "pack", "[GPU·CPU]", dl(a.fq_pack, b.fq_pack));
+    kid(4, "row gather", "[GPU·IO]", dl(a.fq_rowg, b.fq_rowg));
+    kid(4, "alloc", "[GPU]", dl(a.fq_alloc, b.fq_alloc));
     kid(4,
         "(other)",
         "[CPU]",
         b_fpq - f_gemm - f_kern - f_h2d - f_d2h - f_hp - dl(a.b_fp1, b.b_fp1) - dl(a.fq_prep, b.fq_prep)
-            - dl(a.fq_cmp, b.fq_cmp) - dl(a.fq_wait, b.fq_wait) - dl(a.fq_desc, b.fq_desc) - dl(a.fq_vote, b.fq_vote));
+            - dl(a.fq_cmp, b.fq_cmp) - dl(a.fq_wait, b.fq_wait) - dl(a.fq_desc, b.fq_desc) - dl(a.fq_vote, b.fq_vote)
+            - dl(a.fq_rows, b.fq_rows) - dl(a.fq_rowx, b.fq_rowx) - dl(a.fq_rowg, b.fq_rowg)
+            - dl(a.fq_alloc, b.fq_alloc));
     { // Executor reduction kernels, summed over all its users (formPQ + grow + comp-S): the four
         // parts have different fixes, and this is a process-global counter — not a sub-split of the
         // formPQ row above.
@@ -724,6 +743,13 @@ void prof_emit_summary(const RunContext &ctx,
         }
         kid(4, "reduce (NCCL/host)", "[IO]", csg_red);
         kid(4, "reduce directed (per host)", "[IO]", dl(a.csg_rdir, b.csg_rdir));
+        const double csg_col = dl(a.csg_cmp, b.csg_cmp) + dl(a.csg_rowx, b.csg_rowx) + dl(a.csg_rowg, b.csg_rowg)
+                               + dl(a.csg_alloc, b.csg_alloc);
+        kid(4, "row exchange (sources)", "[GPU·IO]", dl(a.csg_rowx, b.csg_rowx));
+        kid(6, "pack", "[GPU·CPU]", dl(a.csg_pack, b.csg_pack));
+        kid(4, "complete (column)", "[IO]", dl(a.csg_cmp, b.csg_cmp));
+        kid(4, "row gather", "[GPU·IO]", dl(a.csg_rowg, b.csg_rowg));
+        kid(4, "alloc", "[GPU]", dl(a.csg_alloc, b.csg_alloc));
         kid(4, "unpack (D2H)", "[CPU·IO]", csg_unp);
         // Not wall-time shares of the parent: the rank-to-rank spread each slab collective absorbs.
         kid(4, "issue skew Σ(max−min)", "[skew]", dl(a.csg_skew, b.csg_skew));
@@ -732,7 +758,8 @@ void prof_emit_summary(const RunContext &ctx,
         kid(4,
             "(other)",
             "[CPU]",
-            b_csfg - dl(a.csg_bsb, b.csg_bsb) - csg_rec - csg_form - csg_red - csg_unp - dl(a.csg_rdir, b.csg_rdir));
+            b_csfg - dl(a.csg_bsb, b.csg_bsb) - csg_rec - csg_form - csg_red - csg_unp - dl(a.csg_rdir, b.csg_rdir)
+                - csg_col);
     }
     kid(2, "(other)", "[CPU]", d_build - b_fpq - b_sys - b_env - b_cS - b_cPQ - b_asm - b_csm - b_csfg);
     // matvec [GPU·CPU·IO] — Davidson; children are the resource split, echoed

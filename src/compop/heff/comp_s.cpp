@@ -432,9 +432,12 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RunContext& run,
     using Slot = SSlot;
     SLayout layout;
     long total = 0;
+    // A grid of several columns forms by columns from every contribution of the call (comp_s_columns).
+    const bool columns = comp_s_by_columns(run);
     {
         CProfScope _r("compSg/recipe"); // owner filter + Δq region layout (host, replicated per rank)
-        filter_sh_recipe(dist, recipe, X, /*zero_weight=*/true); // owned contributions only (no-op at 1 rank)
+        if (!columns)
+            filter_sh_recipe(dist, recipe, X, /*zero_weight=*/true); // owned contributions only (no-op at 1 rank)
 
         // Δq of each dot (rank-uniform: the 4×4 dot's QN change). The layout below assumes every dot
         // is a pure single-Δq tensor — verified over all non-zero entries: a mixed-Δq dot would make
@@ -506,8 +509,9 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RunContext& run,
         // bracket would not shrink with np — each rank would pay the whole structural S). What
         // remains executes ~1/np of the work from ~1/np of the sources; untouched slots stay zero
         // and the cross-rank reduce completes them.
-        recipe.erase(std::remove_if(recipe.begin(), recipe.end(), [](const SContrib& c) { return c.w == 0.0; }),
-                     recipe.end());
+        if (!columns)
+            recipe.erase(std::remove_if(recipe.begin(), recipe.end(), [](const SContrib& c) { return c.w == 0.0; }),
+                         recipe.end());
     }
     // The S split of the call's keys (none: every key whole on its S-key owner) and the rows of a
     // key this rank downloads: its parts, or the whole key when it owns it.
@@ -577,6 +581,8 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RunContext& run,
             return (*a)[0] < (*b)[0];
         });
     for (const std::array<int, 2>* kp : korder) {
+        if (columns)
+            break;
         const std::vector<Slot>& sl = layout.at(*kp);
         const Slot& last = sl.back();
         const long klen = last.off + static_cast<long>(last.rows) * last.cols - sl.front().off;
@@ -613,6 +619,8 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RunContext& run,
         for (const auto& kv : X.S.m)
             cls.emplace(&kv.second, 2);
         for (const SContrib& c : recipe) {
+            if (columns && (c.w == 0.0 || sh_contrib_owner(dist, c, X) != dist.rank()))
+                continue;
             const auto it = cls.find(c.src);
             const auto sz = slot_el.find({{c.key[0], c.key[1]}, c.did});
             g_csf_work[it == cls.end() ? 3 : it->second] += sz == slot_el.end() ? 0.0 : sz->second;
@@ -620,6 +628,8 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RunContext& run,
     }
     std::vector<std::vector<SContrib>> bySlab(slabs.size());
     for (const SContrib& c : recipe) {
+        if (columns)
+            break;
         const auto it = keySlab.find({c.key[0], c.key[1]});
         // The layout is enumerated from the same (pruned) recipe, so a key without a region has no
         // allowed block: only a source without blocks may contribute to it. Any other miss would
@@ -637,9 +647,11 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RunContext& run,
         }
         bySlab[it->second].push_back(c);
     }
-    recipe.clear();
-    recipe.shrink_to_fit(); // the buckets own the contributions now
-    if (prof_level() >= 3 && run.comm.rank == 0) {
+    if (!columns) {
+        recipe.clear();
+        recipe.shrink_to_fit(); // the buckets own the contributions now
+    }
+    if (prof_level() >= 3 && run.comm.rank == 0 && !columns) {
         long mx = 0;
         for (const RSlab& sb : slabs)
             mx = std::max(mx, sb.len);
@@ -666,40 +678,45 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RunContext& run,
     // A downloaded run: the slots [s0, s1) of a key's layout, koff doubles after the key's first
     // slot, len doubles long, staged at `stage`. The slots of the key's rows form one run per dot id
     // (the layout is ordered by dot id, then row); a whole key is one run.
-    struct ORun {
-        int s0, s1;
-        long koff, len, stage;
-    };
-    std::map<const std::array<int, 2>*, std::vector<ORun>> own_runs;
+    using ORun = detail::SOwnRun;
+    detail::SOwnRuns own_runs;
     long own_total = 0;
-    for (const RSlab& sb : slabs)
-        for (const RKey& rk : sb.keys) {
-            const std::vector<std::pair<int, int>> rows = own_rows(*rk.key);
-            if (rows.empty())
+    std::vector<const std::array<int, 2>*> own_order; // the keys in staging order
+    if (columns)
+        for (const auto& kv : layout)
+            own_order.push_back(&kv.first);
+    else
+        for (const RSlab& sb : slabs)
+            for (const RKey& rk : sb.keys)
+                own_order.push_back(rk.key);
+    for (const std::array<int, 2>* kp : own_order) {
+        const RKey rk{kp, 0};
+        const std::vector<std::pair<int, int>> rows = own_rows(*rk.key);
+        if (rows.empty())
+            continue;
+        const auto in_rows = [&](int ob) {
+            for (const std::pair<int, int>& r : rows)
+                if (ob >= r.first && ob < r.second)
+                    return true;
+            return false;
+        };
+        const std::vector<Slot>& sl = layout.at(*rk.key);
+        const int n = static_cast<int>(sl.size());
+        std::vector<ORun>& runs = own_runs[rk.key];
+        for (int a = 0; a < n;) {
+            if (!in_rows(sl[a].ob)) {
+                ++a;
                 continue;
-            const auto in_rows = [&](int ob) {
-                for (const std::pair<int, int>& r : rows)
-                    if (ob >= r.first && ob < r.second)
-                        return true;
-                return false;
-            };
-            const std::vector<Slot>& sl = layout.at(*rk.key);
-            const int n = static_cast<int>(sl.size());
-            std::vector<ORun>& runs = own_runs[rk.key];
-            for (int a = 0; a < n;) {
-                if (!in_rows(sl[a].ob)) {
-                    ++a;
-                    continue;
-                }
-                int b = a + 1;
-                while (b < n && in_rows(sl[b].ob))
-                    ++b;
-                const long len = sl[b - 1].off + static_cast<long>(sl[b - 1].rows) * sl[b - 1].cols - sl[a].off;
-                runs.push_back({a, b, sl[a].off - sl.front().off, len, own_total});
-                own_total += len;
-                a = b;
             }
+            int b = a + 1;
+            while (b < n && in_rows(sl[b].ob))
+                ++b;
+            const long len = sl[b - 1].off + static_cast<long>(sl[b - 1].rows) * sl[b - 1].cols - sl[a].off;
+            runs.push_back({a, b, sl[a].off - sl.front().off, len, own_total});
+            own_total += len;
+            a = b;
         }
+    }
     double* stage = gpu_pinned_stage(static_cast<std::size_t>(std::max(own_total, 1L)));
     std::unique_ptr<double[]> stage_fallback; // no pinned memory: plain host + synchronous copies
     if (!stage) {
@@ -819,6 +836,19 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RunContext& run,
                          all_slots,
                          100.0 * nz_slots / all_slots);
     };
+    if (columns) {
+        detail::comp_s_columns(run, X, recipe, layout, secs, split, own_runs, own_total, stage, ctx);
+        for (const std::array<int, 2>* kp : own_order)
+            if (const auto it = own_runs.find(kp); it != own_runs.end() && !it->second.empty())
+                own_items.push_back(kp);
+        {
+            CProfScope _u("compSg/unpack");
+            rebuild_all();
+        }
+        gpu_region_scratch_trim(std::size_t(4) << 30);
+        gpu_stack_scratch_release();
+        return Sout;
+    }
     // Deep-profile marks of the forming's device phases: each phase's scope must contain a
     // device sync (the launches are asynchronous), which itself costs time — so the marks only
     // happen at the deep level. The counters run always: they are what the phase times have to

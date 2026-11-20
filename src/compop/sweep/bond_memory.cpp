@@ -188,6 +188,20 @@ void forecast_bond_blocks(const RunContext& run,
               MemPhase::Matvec,
               MemFigure::Cap);
     }
+    // the column path of the comp-S forming: at most two slabs of the comp-S budget (formed and
+    // laid out by member), a row's piece of one, this rank's rows twice (gathered and placed), and
+    // the sources received and sent within the budget; the forming raises them to its layout's
+    // figures before it allocates them
+    if (in.np > 1 && in.comps_device && comp_s_by_columns(run)) {
+        const std::size_t b = static_cast<std::size_t>(std::max(in.comps_slab, 1L));
+        const std::size_t rows = static_cast<std::size_t>(std::max(run.dist.grid().rows, 1));
+        f.add(MemTag::ColRegion,
+              (2 * b + b / rows + 2 * in.comps_download) * kD,
+              MemPhase::CompS,
+              MemPhase::CompS,
+              MemFigure::Cap);
+        f.add(MemTag::SrcSlices, 2 * (b / 2) * kD, MemPhase::CompS, MemPhase::CompS, MemFigure::Cap);
+    }
     // the comp-S forming's residual sources
     if (in.comps_device)
         f.add(MemTag::BondCtx,

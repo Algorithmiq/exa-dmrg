@@ -107,10 +107,10 @@ void Dist1D::sum_ops_host(const std::vector<BlockSparseOp*>& ops) const {
 }
 
 // The device region needs a device transport, or the force flag that runs it host-staged.
-Distribution::SCompletion Dist1D::s_completion(bool device_formed) const {
+Distribution::SCompletion Dist1D::s_completion(bool device_formed, const Config& cfg) const {
     if (size() <= 1)
         return SCompletion::None;
-    if (device_formed && (compop_nccl_available(comm_) || compop_mpi_gpu_aware() || compop_cfg().s_device_reduce))
+    if (device_formed && (compop_nccl_available(comm_) || compop_mpi_gpu_aware() || cfg.s_device_reduce))
         return SCompletion::DeviceRegion;
     return SCompletion::HostMerge;
 }

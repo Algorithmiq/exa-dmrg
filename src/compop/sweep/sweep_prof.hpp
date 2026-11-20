@@ -124,6 +124,12 @@ struct ProfSnap {
     double csg_rec = 0, csg_form = 0, csg_red = 0, csg_unp = 0;
     double csg_rdir =
         0; // the directed (per-host) variant of the region completion  // its sub-splits (recipe/form/reduce/unpack)
+    // The column path of a grid: the column completion and the row exchanges of the source slices
+    // and of the completed pieces.
+    double csg_cmp = 0, csg_rowx = 0, csg_rowg = 0, csg_pack = 0, csg_alloc = 0;
+    // The column path of the P/Q forming: the row gather of the sources' weights, the row exchange
+    // of the source slices (and its packing), the row gather of the completed pieces, the buffers.
+    double fq_rows = 0, fq_rowx = 0, fq_pack = 0, fq_rowg = 0, fq_alloc = 0;
     // The forming's own device phases (deep level only — they need syncs) and the volume they
     // moved: gather / piece GEMM / scatter / weight upload / region zero / executor residual,
     // then pieces, gather segments, doubles gathered, entries left to the executor, residual calls.

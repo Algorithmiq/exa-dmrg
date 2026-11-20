@@ -15,6 +15,7 @@
 #include "compop/algebra/dotblocks_internal.hpp" // the complementary recipes and their reducer
 
 #include "compop/backend/gpu_runtime.hpp" // gpu_available
+#include "compop/backend/transfer.hpp"    // the forming buffers
 #include "compop/comm/mpi.hpp"            // compop_pair_index — the cost keys
 #include "compop/core/site.hpp"           // make_site_operators (centre-site parity dot for the relocated coupling)
 #include "compop/core/symmetry.hpp"
@@ -208,7 +209,8 @@ void keep_rows(std::vector<Fac>& facs, const std::vector<std::pair<int, int>>& r
 // the loads. form(place_sys, place_env) forms the comp-S: on the device region the placers see the
 // region layout and the rank downloads its rows; otherwise the completed factors are cut to them.
 template <class Form>
-void form_split_s(CompH& h, const TermList& post, Form&& form, bool region, const Distribution& dist) {
+void form_split_s(CompH& h, const TermList& post, Form&& form, bool region, const RunContext& run) {
+    const Distribution& dist = run.dist;
     CProfScope _sp("build/compS-split");
     const U1TermCost tc(h.target, h.sysSecs, h.envSecs);
     // Costed in parallel, summed in a fixed order: the placement must not move from run to run.
@@ -256,7 +258,7 @@ void form_split_s(CompH& h, const TermList& post, Form&& form, bool region, cons
                         tc.s_rows(t, s_left, rows);
                     }
         }
-        sp[side] = dist.s_split(c, &load, by_host);
+        sp[side] = dist.s_split(c, run.cfg, &load, by_host);
         return &sp[side];
     };
     if (region) {
@@ -364,9 +366,9 @@ CompH build_comp(const RunContext& run,
     // the contributions another rank owns, same structure everywhere) and the host merge completes
     // them. The forming of comp-S from comp_forms runs at one rank only.
     const bool s_device = comp_shell && device;
-    const Distribution::SCompletion s_done = dist.s_completion(s_device);
+    const Distribution::SCompletion s_done = dist.s_completion(s_device, run.cfg);
     // The S split: with it the comp-S is formed after the other terms, whose loads the parts fill.
-    const bool split_on = dist.s_split_on(2 * static_cast<int>(h.sys.orbs.size() + h.env.orbs.size()));
+    const bool split_on = dist.s_split_on(2 * static_cast<int>(h.sys.orbs.size() + h.env.orbs.size()), run.cfg);
     // The comp-S of both halves: formed and completed (with the S split, the rows of this rank's
     // parts only).
     auto form_comp_s = [&](const SPlacer& place_sys, const SPlacer& place_env) {
@@ -375,6 +377,9 @@ CompH build_comp(const RunContext& run,
             if (s_done == Distribution::SCompletion::DeviceRegion) {
                 h.sys.S = build_comp_S_facs_sys_gpu_reduced(run, Lb, c1, ints, sysExt, ab_ctx, place_sys);
                 h.env.S = build_comp_S_facs_env_gpu_reduced(run, Rb, c2, ints, envExt, ab_ctx, place_env);
+                // the column path's buffers serve both halves, then go
+                gpu_tagged_scratch_release(MemTag::ColRegion);
+                gpu_tagged_scratch_release(MemTag::SrcSlices);
             }
             else {
                 h.sys.S = build_comp_S_facs_sys_gpu(run, Lb, c1, ints, sysExt, ab_ctx);
@@ -711,7 +716,7 @@ CompH build_comp(const RunContext& run,
         emit_two_index();
         TermList post(h.terms.begin() + static_cast<std::ptrdiff_t>(n_pre), h.terms.end());
         h.terms.resize(n_pre);
-        form_split_s(h, post, form_comp_s, s_device && s_done == Distribution::SCompletion::DeviceRegion, dist);
+        form_split_s(h, post, form_comp_s, s_device && s_done == Distribution::SCompletion::DeviceRegion, run);
         emit_s();
         h.terms.insert(h.terms.end(), post.begin(), post.end());
     }

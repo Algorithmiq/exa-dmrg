@@ -211,6 +211,22 @@ struct OpPool {
     }
 };
 
+// One row slice of the forming's column paths: rows [r0, r1) of op(block x of src), its transpose
+// when tr, rows × cols in that orientation, scaled by w and added at dst + at.
+struct RowSlice {
+    const BlockSparseOp* src;
+    int x;
+    bool tr;
+    int r0, r1;
+    long rows, cols;
+    double w;
+    long at;
+};
+// Add the row slices into the device buffer dst (comp_pq_forming.cpp): the sources resolved on
+// the device through ctx and the run's regions, uploaded otherwise; a transposed slice cut from a
+// block forms the block's transpose first, at most `budget` doubles of them per batch.
+void pack_row_slices(const std::vector<RowSlice>& todo, double* dst, const GpuBondCtx* ctx, long budget);
+
 // --- forming recipes (defined in recipes_u1.cpp; consumed by the GPU and host grows, the matvec's
 // complementary factor lists and the comp-S/H device forming) ---
 
@@ -393,6 +409,9 @@ void filter_sh_recipe(const Distribution& dist,
                       std::vector<SContrib>& recipe,
                       const RenormBlock& X,
                       bool zero_weight = false);
+// The rank that forms an S/H contribution under filter_sh_recipe: the owner of its source when the
+// source is a stored operator of X, else the owner of the replicated sources.
+int sh_contrib_owner(const Distribution& dist, const SContrib& c, const RenormBlock& X);
 
 // The growth recipe of the block X grown by the site p (sysSide: p last, else p first) in the run's
 // symmetry: the normal cre/A/B, the complementary S for every external orbital and the folded H, the

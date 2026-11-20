@@ -19,6 +19,7 @@ namespace compop {
 
 struct BlockSparseOp;
 struct Comm;
+struct Config;
 struct SymmetryRules;
 
 // Rows per rank when a vector of length n is split into np equal slices: the length is padded up
@@ -71,9 +72,9 @@ SSplit place_s_parts(const SCost& cost,
                      int min_parts,
                      std::vector<double>* load_out = nullptr,
                      const std::vector<int>* host = nullptr);
-// Whether a bond with n_keys comp-S keys splits them at np ranks under COMPOP_S_SPLIT (0 never,
+// Whether a bond with n_keys comp-S keys splits them at np ranks under the setting s_split (0 never,
 // 1 when np > n_keys, 2 above one rank).
-bool s_split_at(int np, int n_keys);
+bool s_split_at(int np, int n_keys, int s_split);
 
 // The ranks as a grid of rows × cols: rank r sits in row r / cols and column r % cols.
 struct Grid {
@@ -209,12 +210,16 @@ public:
     virtual void sum_ops_host(const std::vector<BlockSparseOp*>& ops) const = 0;
 
     // ---- The S split
-    // Whether the comp-S keys of a bond with n_keys keys are split over the ranks (COMPOP_S_SPLIT).
+    // Whether the comp-S keys of a bond with n_keys keys are split over the ranks (the run's s_split).
     // Rank-uniform: it depends on the rank count, n_keys and the broadcast configuration only.
-    bool s_split_on(int n_keys) const;
-    // The parts of a bond's comp-S keys from their structural cost at this rank count (load_out as
-    // place_s_parts); by_host: a key's parts share a host (its slab keeps the directed completion).
-    SSplit s_split(const SCost& cost, std::vector<double>* load_out = nullptr, bool by_host = false) const;
+    bool s_split_on(int n_keys, const Config& cfg) const;
+    // The parts of a bond's comp-S keys from their structural cost at this rank count, at least the
+    // run's s_split_parts per key (load_out as place_s_parts); by_host: a key's parts share a host
+    // (its slab keeps the directed completion).
+    SSplit s_split(const SCost& cost,
+                   const Config& cfg,
+                   std::vector<double>* load_out = nullptr,
+                   bool by_host = false) const;
     // The host of a rank: the lowest rank sharing it.
     virtual int host_of(int rank) const = 0;
     // A slab group for keys whose consumers span hosts: completed by an all-reduce, landed everywhere.
@@ -225,9 +230,10 @@ public:
 
     // ---- comp-S of the matvec
     // How the formed S partials of a bond are completed: not at all (one rank), in a device region
-    // by the slab pipeline, or by the host merge. device_formed: the S is formed on the device.
+    // by the slab pipeline, or by the host merge. device_formed: the S is formed on the device; cfg
+    // the run's configuration (s_device_reduce forces the device region).
     enum class SCompletion { None, DeviceRegion, HostMerge };
-    virtual SCompletion s_completion(bool device_formed) const = 0;
+    virtual SCompletion s_completion(bool device_formed, const Config& cfg) const = 0;
     // The slab pipeline of the device-region completion. Keys of one group share their slabs; a
     // directed completion delivers a slab to its group's consumer only, a kAllRanks slab to all.
     virtual bool s_slab_directed() const = 0;
@@ -297,7 +303,7 @@ public:
     void reduce_scatter_host(const double* full, double* slice, std::size_t n_loc) const override;
     void allgather_host(const double* slice, double* full, std::size_t n_loc) const override;
     void sum_ops_host(const std::vector<BlockSparseOp*>& ops) const override;
-    SCompletion s_completion(bool device_formed) const override;
+    SCompletion s_completion(bool device_formed, const Config& cfg) const override;
     bool s_slab_directed() const override;
     int s_slab_group(int i, int s) const override;
     int s_slab_begin(double* d_slab, std::size_t n, int group) const override;
@@ -332,6 +338,8 @@ public:
     Dist2D(const SymmetryRules& rules, const Comm& comm, int cols);
     Grid grid() const override { return grid_; }
     const Comm& axis_comm(Axis a) const override;
+    // Several columns complete the comp-S slabs in their columns, not by the directed reduce.
+    bool s_slab_directed() const override { return grid_.cols == 1 && Dist1D::s_slab_directed(); }
     // Whether the axes are split from the run's communicator (more than one row and column): their
     // device communicators then come from comm's, which is made to share its resources with them.
     bool splits_axes() const { return grid_.rows > 1 && grid_.cols > 1; }

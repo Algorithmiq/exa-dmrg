@@ -2,10 +2,10 @@
 // run on every rank with the reason, a grid of one column runs bit-identical to 1D, and a grid of
 // two columns and the default grid reach the lossless energy. At an even rank count the sums and
 // gathers on the rows and columns of the two-column grid, on the host and on the device, equal the
-// ones taken from an all-gather over every rank. The P/Q forming of the columns (and the 1D
-// reduce-scatter onto the owners) agrees with the 1D forming at roundoff on the lossless system and
-// on a nearly lossless one, and within the band on a truncated one, also with the forming's slabs
-// forced small.
+// ones taken from an all-gather over every rank. The P/Q and comp-S forming of the columns (and the
+// 1D P/Q reduce-scatter onto the owners) agrees with the 1D forming at roundoff on the lossless
+// system and on a nearly lossless one, and within the band on a truncated one, also with the
+// forming's slabs forced small and, for the comp-S, with every key split.
 //
 // Usage: test_compop_dist2d <fcidump> <fci_energy> [<second fcidump>]
 
@@ -43,7 +43,8 @@ RunResult solve(const FCIDUMP& fd,
                 int cols,
                 SymMode sym = SymMode::U1,
                 int pq_scatter = 0,
-                long chunk = 0) {
+                long chunk = 0,
+                int s_split = -1) {
     RunOptions o = RunOptions::from_env();
     o.gpu = true; // the device path where there is one, the host one otherwise
     o.sym = sym;
@@ -52,6 +53,10 @@ RunResult solve(const FCIDUMP& fd,
     o.cfg.pq_scatter = pq_scatter;
     if (chunk > 0)
         o.cfg.wastack_chunk_doubles = chunk;
+    if (s_split >= 0) {
+        o.cfg.s_split = s_split;
+        o.cfg.s_split_parts = 4;
+    }
     return run_dmrg(fd, fd.nelec, fd.ms2, max_bond, 4, o);
 }
 
@@ -78,6 +83,32 @@ void pq_columns(const FCIDUMP& fd, int max_bond, double tol, const char* what) {
                 std::printf("  %s, %s%s: %.12f (dE vs 1D %.1e)\n",
                             what,
                             c.name,
+                            chunk ? ", small slabs" : "",
+                            r.energy,
+                            de);
+        }
+    }
+}
+
+// The comp-S forming of the columns with every key split (s_split = 2, at least four parts a key)
+// against the 1D forming of the same split: the parts reach their ranks through the row gather.
+void s_split_columns(const FCIDUMP& fd, int max_bond, double tol, const char* what) {
+    const int np = compop_mpi().size;
+    std::vector<int> grids = {0};
+    if (np % 2 == 0 && np > 2)
+        grids.push_back(2);
+    for (const long chunk : {0L, 2048L}) {
+        const RunResult ref = solve(fd, max_bond, 0, 0, SymMode::U1, 0, chunk, 2);
+        for (const int cols : grids) {
+            const RunResult r = solve(fd, max_bond, 1, cols, SymMode::U1, 0, chunk, 2);
+            const double de = r.energy - ref.energy;
+            check(std::fabs(de) <= tol,
+                  std::string(what) + ", S split, dist2d_cols " + std::to_string(cols) + (chunk ? ", small slabs" : "")
+                      + ": dE vs 1D " + std::to_string(de));
+            if (compop_mpi().root())
+                std::printf("  %s, S split, dist2d_cols %d%s: %.12f (dE vs 1D %.1e)\n",
+                            what,
+                            cols,
                             chunk ? ", small slabs" : "",
                             r.energy,
                             de);
@@ -202,10 +233,14 @@ int main(int argc, char** argv) {
     // The P/Q forming of the columns: lossless and nearly lossless at roundoff, truncated within
     // the band (at M = 64 the 1D run itself moves by about 1e-4 when only its slab budget changes).
     pq_columns(fd, 64, 1e-12, "lossless");
+    if (np > 1)
+        s_split_columns(fd, 64, 1e-12, "lossless");
     if (argc > 3) {
         const FCIDUMP tr = read_fcidump(argv[3]);
         pq_columns(tr, 160, 1e-11, "N2 M=160");
         pq_columns(tr, 64, 1e-3, "N2 M=64");
+        if (np > 1)
+            s_split_columns(tr, 160, 1e-11, "N2 M=160");
     }
 
     // The axis collectives of the two-column grid, on the communicators the run above used.

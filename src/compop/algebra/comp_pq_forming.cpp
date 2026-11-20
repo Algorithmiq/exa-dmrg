@@ -858,6 +858,82 @@ static std::vector<BlockSparseOp> wastack_gpu(const RunContext& run,
     return out;
 }
 
+void pack_row_slices(const std::vector<RowSlice>& todo, double* dst, const GpuBondCtx* ctx, long budget) {
+    const OperandResolver resolver(ctx, /*streamed=*/false);
+    std::size_t lo = 0;
+    while (lo < todo.size()) {
+        OpPool op;
+        std::vector<int> res_size, out_size;
+        std::vector<ResidentRed> pre, reds;
+        std::vector<std::array<long, 5>> keep;
+        std::map<std::pair<int, bool>, int> full; // (op index, transpose) → res index of the whole op(block)
+        long res_acc = 0;
+        std::size_t hi = lo;
+        for (; hi < todo.size(); ++hi) {
+            const RowSlice& t = todo[hi];
+            const BlockSparseOp& S = *t.src;
+            const DenseMatrix& blk = S.blk[static_cast<std::size_t>(t.x)];
+            const long rows = t.rows, cols = t.cols;
+            const bool cut = t.r0 != 0 || t.r1 != rows;
+            // A row slice is read in place only from a block stored as it is; one of a transpose,
+            // or of a block whose device slot holds its transpose (a des on its cre slot), comes
+            // from the whole op(block) formed first.
+            const bool stub = S.shell();
+            const OperandHandle h = operand_handle(S, t.x);
+            const bool via_full = cut && (t.tr || resolver.locate(h).transposed);
+            if (via_full && hi > lo && res_acc + rows * cols > budget)
+                break;
+            if (stub && !(ctx && ctx->has(h)) && !compop_ab_lookup(h) && !compop_cd_lookup(h))
+                throw std::runtime_error("pack_row_slices: a stub source without a device-resident copy");
+            const OperandId sid = operand_id(S, t.x);
+            ResidentRed rd;
+            rd.out_idx = static_cast<int>(out_size.size());
+            rd.weight = t.w;
+            // the whole block in the pool (the pool keys a block by its address: a block used
+            // plainly and transposed in one call is one entry), a row slice by its offset
+            const int oi =
+                stub ? op.add_ptr(blk.data().data(), static_cast<int>(rows * cols), true, sid) : op.add(S, t.x);
+            if (!cut) { // the whole op(block)
+                rd.res_src = oi;
+                rd.src_pool = 0;
+                rd.transpose = t.tr;
+            }
+            else if (!via_full) { // rows [r0, r1) of the block itself
+                rd.res_src = oi;
+                rd.src_off = t.r0 * cols;
+                rd.src_pool = 0;
+            }
+            else { // rows [r0, r1) of op(block), formed whole first
+                auto it = full.find({oi, t.tr});
+                if (it == full.end()) {
+                    ResidentRed f;
+                    f.res_src = oi;
+                    f.out_idx = static_cast<int>(res_size.size());
+                    f.src_pool = 0;
+                    f.transpose = t.tr;
+                    f.rows = static_cast<int>(rows);
+                    f.cols = static_cast<int>(cols);
+                    pre.push_back(f);
+                    it = full.emplace(std::make_pair(oi, t.tr), f.out_idx).first;
+                    res_size.push_back(static_cast<int>(rows * cols));
+                    res_acc += rows * cols;
+                }
+                rd.res_src = it->second;
+                rd.src_pool = 1;
+                rd.src_off = t.r0 * cols;
+            }
+            rd.rows = rd.transpose ? static_cast<int>(rows) : t.r1 - t.r0;
+            rd.cols = static_cast<int>(cols);
+            reds.push_back(rd);
+            out_size.push_back(static_cast<int>((t.r1 - t.r0) * cols));
+            keep.push_back({rd.out_idx, t.at, 1, 0, 0});
+        }
+        std::vector<std::vector<double>> gout;
+        gpu_resident_batched_gemm(op.ops, res_size, {}, gout, out_size, reds, ctx, pre, dst, keep, true);
+        lo = hi;
+    }
+}
+
 namespace {
 
 // One forming group of the complementary P or Q: the outputs of one channel class (U(1): a spin
@@ -1255,77 +1331,21 @@ void form_group_columns(const RunContext& run,
                 }
             }
         }
-        std::size_t lo = 0;
-        while (lo < todo.size()) {
-            OpPool op;
-            std::vector<int> res_size, out_size;
-            std::vector<ResidentRed> pre, reds;
-            std::vector<std::array<long, 5>> keep;
-            std::map<int, int> tres; // op index → res index of its full transpose
-            long res_acc = 0;
-            std::size_t hi = lo;
-            for (; hi < todo.size(); ++hi) {
-                const Slice& t = todo[hi];
-                const BlockSparseOp& S = *C.src[t.b][static_cast<std::size_t>(t.src)];
-                const DenseMatrix& blk = S.blk[static_cast<std::size_t>(t.x)];
-                const int ob = static_cast<int>(t.g / nsec);
-                const long rows = secs[static_cast<std::size_t>(ob)].len,
-                           cols = secs[static_cast<std::size_t>(t.ok)].len;
-                const bool cut = t.r0 != 0 || t.r1 != rows;
-                if (t.b == 1 && cut && hi > lo && res_acc + rows * cols > budget)
-                    break;
-                const bool stub = S.shell();
-                if (stub && (!ctx || !ctx->has(operand_handle(S, t.x))))
-                    throw std::runtime_error("form_comp_PQ (columns): stub A/B source without a device-resident copy");
-                const OperandId sid = operand_id(S, t.x);
-                ResidentRed rd;
-                rd.out_idx = static_cast<int>(out_size.size());
-                rd.weight = C.batch_scale(t.b) ? (*C.batch_scale(t.b))[static_cast<std::size_t>(t.g)] : 1.0;
-                // the whole block in the pool (the pool keys a block by its address: a block used
-                // plainly and transposed in one call is one entry), a row slice by its offset
-                const int oi =
-                    stub ? op.add_ptr(blk.data().data(), static_cast<int>(rows * cols), true, sid) : op.add(S, t.x);
-                if (t.b == 0) { // rows [r0, r1) of the block itself
-                    rd.res_src = oi;
-                    rd.src_off = t.r0 * cols;
-                    rd.src_pool = 0;
-                }
-                else { // rows [r0, r1) of the block's transpose (the block is cols × rows)
-                    if (!cut) {
-                        rd.res_src = oi;
-                        rd.src_pool = 0;
-                        rd.transpose = true;
-                    }
-                    else {
-                        auto it = tres.find(oi);
-                        if (it == tres.end()) {
-                            ResidentRed tr;
-                            tr.res_src = oi;
-                            tr.out_idx = static_cast<int>(res_size.size());
-                            tr.src_pool = 0;
-                            tr.transpose = true;
-                            tr.rows = static_cast<int>(rows);
-                            tr.cols = static_cast<int>(cols);
-                            pre.push_back(tr);
-                            it = tres.emplace(oi, tr.out_idx).first;
-                            res_size.push_back(static_cast<int>(rows * cols));
-                            res_acc += rows * cols;
-                        }
-                        rd.res_src = it->second;
-                        rd.src_pool = 1;
-                        rd.src_off = t.r0 * cols;
-                    }
-                }
-                rd.rows = rd.transpose ? static_cast<int>(rows) : t.r1 - t.r0;
-                rd.cols = static_cast<int>(cols);
-                reds.push_back(rd);
-                out_size.push_back(static_cast<int>((t.r1 - t.r0) * cols));
-                keep.push_back({rd.out_idx, t.at, 1, 0, 0});
-            }
-            std::vector<std::vector<double>> gout;
-            gpu_resident_batched_gemm(op.ops, res_size, {}, gout, out_size, reds, ctx, pre, dst, keep, true);
-            lo = hi;
+        std::vector<RowSlice> slices;
+        slices.reserve(todo.size());
+        for (const Slice& t : todo) {
+            const int ob = static_cast<int>(t.g / nsec);
+            slices.push_back({C.src[t.b][static_cast<std::size_t>(t.src)],
+                              t.x,
+                              t.b == 1,
+                              t.r0,
+                              t.r1,
+                              secs[static_cast<std::size_t>(ob)].len,
+                              secs[static_cast<std::size_t>(t.ok)].len,
+                              C.batch_scale(t.b) ? (*C.batch_scale(t.b))[static_cast<std::size_t>(t.g)] : 1.0,
+                              t.at});
         }
+        pack_row_slices(slices, dst, ctx, budget);
     };
 
     // X(s): the row exchange of the source slices of every column's slab s, all partners at once,
@@ -1371,9 +1391,12 @@ void form_group_columns(const RunContext& run,
             ro[static_cast<std::size_t>(c)] = roff[static_cast<std::size_t>(c)];
             rn[static_cast<std::size_t>(c)] = roff[static_cast<std::size_t>(c) + 1] - roff[static_cast<std::size_t>(c)];
         }
-        gpu_region_zero(send, at);
-        gpu_region_zero(recv, roff.back()); // the pack adds into both
-        pack(dests, send);
+        {
+            CProfScope _k("formPQ/pack");
+            gpu_region_zero(send, at);
+            gpu_region_zero(recv, roff.back()); // the pack adds into both
+            pack(dests, send);
+        }
         if (grid.cols > 1)
             dist.row_exchange(send, so, sn, recv, ro, rn);
     };

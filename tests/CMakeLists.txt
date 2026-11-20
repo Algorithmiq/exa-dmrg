@@ -246,9 +246,10 @@ add_test(NAME compop_sweep COMMAND test_compop_sweep
 # The 2D grid: a setting it cannot honour stops the run with the reason, one column is the 1D run
 # bit for bit, two columns and the default ones reach FCI, and at an even rank count the sums and
 # gathers on the rows and columns (host and device) equal the ones taken over every rank. The P/Q
-# forming of the columns and the 1D reduce-scatter onto the owners equal the 1D forming at
-# roundoff (H4 lossless, N2 at M = 160) and within the band (N2 at M = 64), also with small slabs.
-# The multi-rank cells are compop_dist2d_mpi2 (1 x 2) and compop_dist2d_np4 (2 x 2 and 1 x 4).
+# and comp-S forming of the columns and the 1D P/Q reduce-scatter onto the owners equal the 1D
+# forming at roundoff (H4 lossless, N2 at M = 160) and within the band (N2 at M = 64), also with
+# small slabs and, for the comp-S, with every key split. The multi-rank cells are
+# compop_dist2d_mpi2 (1 x 2) and compop_dist2d_np4 (2 x 2 and 1 x 4).
 add_executable(test_compop_dist2d test_compop_dist2d.cpp)
 target_link_libraries(test_compop_dist2d PRIVATE compop)
 add_test(NAME compop_dist2d COMMAND test_compop_dist2d
