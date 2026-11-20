@@ -793,7 +793,8 @@ endforeach()
 #   - it bounds the run, so a deadlock fails in minutes rather than sitting on ctest's 1500 s
 #     default;
 #   - it lets a gate ask for more than one node (--nodes) and say why it cannot have one.
-# The launcher still comes from CMake's own MPI discovery.
+# The launcher still comes from CMake's own MPI discovery. Python scripts run under mpi4py's runner
+# (`-m mpi4py`): an exception on one rank aborts every rank instead of leaving the others waiting.
 set(COMPOP_MPI_ENV
     "OMP_NUM_THREADS=1;MKL_NUM_THREADS=1;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1")
 # `--flag=value`, not `--flag value`: MPIEXEC_NUMPROC_FLAG is `-n`, and argparse reads a
@@ -898,7 +899,7 @@ set_tests_properties(compop_trial_mpi2 PROPERTIES ENVIRONMENT "${COMPOP_MPI_ENV}
 foreach(np 2 3)
   add_test(NAME mps_dets_mpi${np}
            COMMAND ${COMPOP_MPI_GATE} --np ${np} --timeout 300 --
-                   ${Python_EXECUTABLE} -u ${CMAKE_CURRENT_SOURCE_DIR}/python/mps_dets_mpi.py)
+                   ${Python_EXECUTABLE} -u -m mpi4py ${CMAKE_CURRENT_SOURCE_DIR}/python/mps_dets_mpi.py)
   set_tests_properties(mps_dets_mpi${np} PROPERTIES ENVIRONMENT "${COMPOP_MPI_ENV}"
                        SKIP_REGULAR_EXPRESSION "SKIP:")
 endforeach()
@@ -907,7 +908,7 @@ endforeach()
 # communicators belong to the run, not to the process).
 add_test(NAME comm_self_mpi2
          COMMAND ${COMPOP_MPI_GATE} --np 2 --timeout 300 --
-                 ${Python_EXECUTABLE} -u ${CMAKE_CURRENT_SOURCE_DIR}/python/comm_self_mpi.py)
+                 ${Python_EXECUTABLE} -u -m mpi4py ${CMAKE_CURRENT_SOURCE_DIR}/python/comm_self_mpi.py)
 set_tests_properties(comm_self_mpi2 PROPERTIES
     ENVIRONMENT "${COMPOP_MPI_ENV};PYTHONPATH=$<TARGET_FILE_DIR:_compop>${TEST_PYTHONPATH_TAIL}"
     SKIP_REGULAR_EXPRESSION "SKIP:")
@@ -944,7 +945,7 @@ set_tests_properties(compop_sweep_gpu_ssplit_np4 PROPERTIES
 # not move.
 add_test(NAME parentless_grow_2rank
          COMMAND ${COMPOP_MPI_GATE} --np 2 --timeout 600 --
-                 ${Python_EXECUTABLE} -u ${CMAKE_CURRENT_SOURCE_DIR}/python/parentless_grow_2rank.py)
+                 ${Python_EXECUTABLE} -u -m mpi4py ${CMAKE_CURRENT_SOURCE_DIR}/python/parentless_grow_2rank.py)
 set_tests_properties(parentless_grow_2rank PROPERTIES
     ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:_compop>${TEST_PYTHONPATH_TAIL};OMP_NUM_THREADS=1;MKL_NUM_THREADS=1;MKL_THREADING_LAYER=GNU;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1")
 
@@ -970,7 +971,7 @@ set_tests_properties(parentless_grow_2rank PROPERTIES
 # condition being defended against, so pinning it to 1 would test the easy case.
 add_test(NAME pyscf_dmrgci_mpi2
          COMMAND ${COMPOP_MPI_GATE} --np 2 --timeout 600 --
-                 ${Python_EXECUTABLE} -u ${CMAKE_CURRENT_SOURCE_DIR}/python/mpi2_driver.py)
+                 ${Python_EXECUTABLE} -u -m mpi4py ${CMAKE_CURRENT_SOURCE_DIR}/python/mpi2_driver.py)
 set_tests_properties(pyscf_dmrgci_mpi2 PROPERTIES
     ENVIRONMENT "GPU_DMRG_TEST_CELL=4,4,200;PYTHONPATH=$<TARGET_FILE_DIR:_compop>${TEST_PYTHONPATH_TAIL};OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1")
 
@@ -979,7 +980,7 @@ set_tests_properties(pyscf_dmrgci_mpi2 PROPERTIES
 # two-rank energies and roots are the one-rank ones (1e-10).
 add_test(NAME compop_excited_states_mpi2
          COMMAND ${COMPOP_MPI_GATE} --np 2 --timeout 1800 --
-                 ${Python_EXECUTABLE} -u ${CMAKE_CURRENT_SOURCE_DIR}/python/excited_states_mpi.py)
+                 ${Python_EXECUTABLE} -u -m mpi4py ${CMAKE_CURRENT_SOURCE_DIR}/python/excited_states_mpi.py)
 set_tests_properties(compop_excited_states_mpi2 PROPERTIES
     ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:_compop>${TEST_PYTHONPATH_TAIL};OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1")
 
@@ -988,7 +989,7 @@ set_tests_properties(compop_excited_states_mpi2 PROPERTIES
 # 512 is the smallest that converges every solve in 2 sweeps.
 add_test(NAME pyscf_dmrgci_mpi2_large
          COMMAND ${COMPOP_MPI_GATE} --np 2 --timeout 600 --
-                 ${Python_EXECUTABLE} -u ${CMAKE_CURRENT_SOURCE_DIR}/python/mpi2_driver.py)
+                 ${Python_EXECUTABLE} -u -m mpi4py ${CMAKE_CURRENT_SOURCE_DIR}/python/mpi2_driver.py)
 set_tests_properties(pyscf_dmrgci_mpi2_large PROPERTIES
     ENVIRONMENT "GPU_DMRG_TEST_CELL=10,10,512;PYTHONPATH=$<TARGET_FILE_DIR:_compop>${TEST_PYTHONPATH_TAIL};OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1")
 
@@ -1010,7 +1011,7 @@ set_tests_properties(pyscf_dmrgci_mpi2_large PROPERTIES
 # unless it sees >= 2 CUDA devices, so it stays green on 1-GPU and CPU-only machines.
 add_test(NAME twogpu_2rank
          COMMAND ${COMPOP_MPI_GATE} --np 2 --timeout 600 --
-                 ${Python_EXECUTABLE} -u ${CMAKE_CURRENT_SOURCE_DIR}/python/twogpu_2rank.py)
+                 ${Python_EXECUTABLE} -u -m mpi4py ${CMAKE_CURRENT_SOURCE_DIR}/python/twogpu_2rank.py)
 set_tests_properties(twogpu_2rank PROPERTIES
     ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:_compop>${TEST_PYTHONPATH_TAIL};OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1")
 
@@ -1029,7 +1030,7 @@ set_tests_properties(twogpu_2rank PROPERTIES
 # distinct cards.
 add_test(NAME nccl_masked_2rank
          COMMAND ${COMPOP_MPI_GATE} --np 2 --timeout 600 --
-                 ${Python_EXECUTABLE} -u ${CMAKE_CURRENT_SOURCE_DIR}/python/nccl_masked_2rank.py)
+                 ${Python_EXECUTABLE} -u -m mpi4py ${CMAKE_CURRENT_SOURCE_DIR}/python/nccl_masked_2rank.py)
 set_tests_properties(nccl_masked_2rank PROPERTIES
     ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:_compop>${TEST_PYTHONPATH_TAIL};OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1")
 
@@ -1049,13 +1050,13 @@ set_tests_properties(nccl_masked_2rank PROPERTIES
 # by the run instead of asserted here.
 add_test(NAME pyscf_dmrgci_multinode
          COMMAND ${COMPOP_MPI_GATE} --np 8 --nodes 2 --timeout 900 --
-                 ${Python_EXECUTABLE} -u ${CMAKE_CURRENT_SOURCE_DIR}/python/mpi2_driver.py)
+                 ${Python_EXECUTABLE} -u -m mpi4py ${CMAKE_CURRENT_SOURCE_DIR}/python/mpi2_driver.py)
 set_tests_properties(pyscf_dmrgci_multinode PROPERTIES
     ENVIRONMENT "GPU_DMRG_TEST_CELL=10,10,512;PYTHONPATH=$<TARGET_FILE_DIR:_compop>${TEST_PYTHONPATH_TAIL};OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU")
 
 add_test(NAME pyscf_dmrgci_multinode_small
          COMMAND ${COMPOP_MPI_GATE} --np 8 --nodes 2 --timeout 900 --
-                 ${Python_EXECUTABLE} -u ${CMAKE_CURRENT_SOURCE_DIR}/python/mpi2_driver.py)
+                 ${Python_EXECUTABLE} -u -m mpi4py ${CMAKE_CURRENT_SOURCE_DIR}/python/mpi2_driver.py)
 set_tests_properties(pyscf_dmrgci_multinode_small PROPERTIES
     ENVIRONMENT "GPU_DMRG_TEST_CELL=4,4,200;PYTHONPATH=$<TARGET_FILE_DIR:_compop>${TEST_PYTHONPATH_TAIL};OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU")
 
@@ -1063,7 +1064,7 @@ set_tests_properties(pyscf_dmrgci_multinode_small PROPERTIES
 # np-generic — worst < (0.5 + 0.5/np) * solo — and its device check is already node-scoped.
 add_test(NAME twogpu_multinode
          COMMAND ${COMPOP_MPI_GATE} --np 8 --nodes 2 --timeout 900 --
-                 ${Python_EXECUTABLE} -u ${CMAKE_CURRENT_SOURCE_DIR}/python/twogpu_2rank.py)
+                 ${Python_EXECUTABLE} -u -m mpi4py ${CMAKE_CURRENT_SOURCE_DIR}/python/twogpu_2rank.py)
 set_tests_properties(twogpu_multinode PROPERTIES
     ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:_compop>${TEST_PYTHONPATH_TAIL};OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU")
 

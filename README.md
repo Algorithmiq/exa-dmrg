@@ -65,8 +65,9 @@ Container recipes for the two production targets are checked in:
 singularity build --fakeroot gpu_dmrg.sif gpu_dmrg.def   # no GPU needed at build time
 # single GPU:
 srun singularity exec --nv gpu_dmrg.sif python -u driver.py
-# multi-GPU / multi-node (hybrid launch — the host MPI places the ranks):
-srun --mpi=pmix -n <ranks> singularity exec --nv gpu_dmrg.sif python -u driver.py
+# multi-GPU / multi-node (hybrid launch — the host MPI places the ranks; -m mpi4py aborts every
+# rank when one raises instead of leaving the others waiting):
+srun --mpi=pmix -n <ranks> singularity exec --nv gpu_dmrg.sif python -u -m mpi4py driver.py
 ```
 
 ## Local build (development / tests)
