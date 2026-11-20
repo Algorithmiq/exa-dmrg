@@ -470,20 +470,54 @@ void comp_H_recipe_su2(const RenormBlock& X,
     }
     // [S'_p(X) ⊗ a†_p]⁰ + transpose
     rec(X.S.m.at({p, 0}), 1, true, sd.cre, 1, true, 1.0, false, true);
-    // Σ_{ij ordered} Σ_k [A^k_ij ⊗ P'^k_ij(p)]⁰ + transpose, [B^k_ij ⊗ Q'^k_ij(p)]⁰ + transpose
+    // Σ_{ij ordered} Σ_k [A^k_ij ⊗ P'^k_ij(p)]⁰ + transpose, [B^k_ij ⊗ Q'^k_ij(p)]⁰ + transpose. On
+    // the one site p every P'^k_ij(p) and Q'^k_ij(p) is a pair integral times one dot per family
+    // and rank: the first dot of each is shared and the integrals go into the weights, so the pairs
+    // of X make a few factors instead of one each. A dot off that line keeps its own.
+    std::map<std::array<int, 2>, DenseMatrix> line; // (0 = P' / 1 = Q', 2k) → the shared dot
+    auto on_line = [&line](int fam, int k, const DenseMatrix& D, double& w) -> const DenseMatrix& {
+        const auto [it, fresh] = line.try_emplace({fam, k}, D);
+        w = 1.0;
+        if (fresh)
+            return it->second;
+        const std::vector<double>& d = D.data();
+        const std::vector<double>& r = it->second.data();
+        double dr = 0.0, rr = 0.0, dd = 0.0;
+        for (std::size_t x = 0; x < d.size(); ++x) {
+            dr += d[x] * r[x];
+            rr += r[x] * r[x];
+            dd += d[x] * d[x];
+        }
+        const double c = dr / rr;
+        double res = 0.0;
+        for (std::size_t x = 0; x < d.size(); ++x)
+            res += (d[x] - c * r[x]) * (d[x] - c * r[x]);
+        if (res > 1e-24 * dd)
+            return D;
+        w = c;
+        return it->second;
+    };
     for (int gi : Sorb)
         for (int gj : Sorb)
             for (const int k : {0, 2}) {
                 if (!(k == 2 && gi == gj)) {
                     const Fetched2 fa = fetch_A(X, {gi, gj, k, 0});
                     const std::map<int, DenseMatrix> P = comp_P_su2(dp, ints, gi, gj, k);
-                    if (fa.op && !P.empty())
-                        rec(*fa.op, k, false, site_dot(P, k, -2), k, false, fa.sign, fa.tr, true);
+                    if (fa.op && !P.empty()) {
+                        const DenseMatrix D = site_dot(P, k, -2);
+                        double w = 1.0;
+                        const DenseMatrix& S = on_line(0, k, D, w);
+                        rec(*fa.op, k, false, S, k, false, fa.sign * w, fa.tr, true);
+                    }
                 }
                 const Fetched2 fb = fetch_B(X, {gi, gj, k, 0});
                 const std::map<int, DenseMatrix> Q = comp_Q_su2(dp, ints, gi, gj, k);
-                if (fb.op && !Q.empty())
-                    rec(*fb.op, k, false, site_dot(Q, k, 0), k, false, fb.sign, fb.tr, true);
+                if (fb.op && !Q.empty()) {
+                    const DenseMatrix D = site_dot(Q, k, 0);
+                    double w = 1.0;
+                    const DenseMatrix& S = on_line(1, k, D, w);
+                    rec(*fb.op, k, false, S, k, false, fb.sign * w, fb.tr, true);
+                }
             }
 }
 
