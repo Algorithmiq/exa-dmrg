@@ -1,0 +1,180 @@
+// Gate: the 2D distribution's grid. At every rank count a setting the grid cannot honour stops the
+// run on every rank with the reason, a grid of one column runs bit-identical to 1D, and a grid of
+// two columns and the default grid reach the lossless energy. At an even rank count the sums and
+// gathers on the rows and columns of the two-column grid, on the host and on the device, equal the
+// ones taken from an all-gather over every rank.
+//
+// Usage: test_compop_dist2d <fcidump> <fci_energy>
+
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <exception>
+#include <string>
+#include <vector>
+
+#include "compop/backend/gpu_runtime.hpp"
+#include "compop/backend/transfer.hpp"
+#include "compop/comm/mpi.hpp"
+#include "compop/core/fcidump.hpp"
+#include "compop/core/symmetry.hpp"
+#include "compop/dist/distribution.hpp"
+#include "compop/sweep/driver.hpp"
+
+using namespace compop;
+
+namespace {
+
+int g_fail = 0;
+
+void check(bool ok, const std::string& what) {
+    if (!ok) {
+        std::printf("  rank %d FAIL: %s\n", compop_mpi().rank, what.c_str());
+        ++g_fail;
+    }
+}
+
+RunResult solve(const FCIDUMP& fd, int max_bond, int dist2d, int cols, SymMode sym = SymMode::U1) {
+    RunOptions o = RunOptions::from_env();
+    o.gpu = true; // the device path where there is one, the host one otherwise
+    o.sym = sym;
+    o.cfg.dist2d = dist2d;
+    o.cfg.dist2d_cols = cols;
+    return run_dmrg(fd, fd.nelec, fd.ms2, max_bond, 4, o);
+}
+
+// The run stops on every rank, and the reason names `want`.
+void expect_stop(const FCIDUMP& fd, int dist2d, int cols, SymMode sym, const char* want) {
+    std::string why;
+    try {
+        solve(fd, 8, dist2d, cols, sym);
+    }
+    catch (const std::exception& e) {
+        why = e.what();
+    }
+    check(why.find(want) != std::string::npos,
+          "dist2d " + std::to_string(dist2d) + " cols " + std::to_string(cols) + ": expected a stop naming '" + want
+              + "', got '" + why + "'");
+    if (compop_mpi().root())
+        std::printf("  stops: %s\n", why.c_str());
+}
+
+// The world ranks of this rank's axis, in the axis order.
+std::vector<int> axis_ranks(const Grid& g, Distribution::Axis a, int rank) {
+    std::vector<int> out;
+    if (a == Distribution::Axis::Row)
+        for (int c = 0; c < g.cols; ++c)
+            out.push_back(g.at(g.row_of(rank), c));
+    else if (a == Distribution::Axis::Col)
+        for (int r = 0; r < g.rows; ++r)
+            out.push_back(g.at(r, g.col_of(rank)));
+    else
+        for (int r = 0; r < g.rows * g.cols; ++r)
+            out.push_back(r);
+    return out;
+}
+
+// Sums and gathers on every axis against the world all-gather of every rank's values.
+void axis_collectives(const Distribution& d, bool device) {
+    constexpr std::size_t n = 5;
+    const Comm& world = d.axis_comm(Distribution::Axis::All);
+    std::vector<double> mine(n);
+    for (std::size_t i = 0; i < n; ++i)
+        mine[i] = 100.0 * world.rank + static_cast<double>(i) + 1.0;
+    std::vector<double> all(n * static_cast<std::size_t>(world.size));
+    compop_allgather_doubles(mine.data(), all.data(), n, world);
+    const char* names[] = {"all", "row", "column"};
+    for (const Distribution::Axis a : {Distribution::Axis::All, Distribution::Axis::Row, Distribution::Axis::Col}) {
+        const std::vector<int> ranks = axis_ranks(d.grid(), a, world.rank);
+        const std::string tag = std::string(device ? "device " : "host ") + names[static_cast<int>(a)];
+        const Comm& c = d.axis_comm(a);
+        check(c.size == static_cast<int>(ranks.size()), tag + ": the axis communicator's size");
+        std::vector<double> sum = mine, want(n, 0.0), got(n * ranks.size(), 0.0);
+        for (const int r : ranks)
+            for (std::size_t i = 0; i < n; ++i)
+                want[i] += all[static_cast<std::size_t>(r) * n + i];
+        if (device) {
+            double* d_v = gpu_region_scratch_slot(n * ranks.size(), 0);
+            double* d_full = gpu_region_scratch_slot(n * ranks.size(), 1);
+            gpu_region_upload(d_v, mine.data(), n);
+            d.axis_sum_device(a, d_v, n);
+            gpu_region_download(sum.data(), d_v, n);
+            gpu_region_upload(d_v, mine.data(), n);
+            d.axis_allgather_device(a, d_v, d_full, n);
+            gpu_region_download(got.data(), d_full, got.size());
+        }
+        else {
+            d.axis_sum_host(a, sum.data(), n);
+            d.axis_allgather_host(a, mine.data(), got.data(), n);
+        }
+        check(sum == want, tag + " sum");
+        bool gathered = true;
+        for (std::size_t k = 0; k < ranks.size(); ++k)
+            for (std::size_t i = 0; i < n; ++i)
+                gathered &= got[k * n + i] == all[static_cast<std::size_t>(ranks[k]) * n + i];
+        check(gathered, tag + " gather");
+    }
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    if (argc < 3) {
+        std::printf("usage: %s <fcidump> <fci>\n", argv[0]);
+        return 2;
+    }
+    const FCIDUMP fd = read_fcidump(argv[1]);
+    const double fci = std::atof(argv[2]);
+    const int np = compop_mpi().size;
+    const bool root = compop_mpi().root();
+
+    // A setting the grid cannot honour.
+    expect_stop(fd, 1, np + 1, SymMode::U1, "is not a multiple of");
+    expect_stop(fd, 1, -1, SymMode::U1, "dist2d_cols = -1");
+    expect_stop(fd, 2, 0, SymMode::U1, "dist2d = 2");
+    expect_stop(fd, 1, 0, SymMode::SU2, "su2");
+
+    // One column: the 1D run bit for bit (truncated, so the bases depend on every number).
+    const RunResult one = solve(fd, 8, 0, 0);
+    const RunResult col1 = solve(fd, 8, 1, 1);
+    check(col1.energy == one.energy && col1.discarded == one.discarded && col1.sweep_energies == one.sweep_energies,
+          "one column differs from 1D");
+    if (root)
+        std::printf("  M=8: 1D %.12f, one column %.12f (dE %.1e), discarded %.3e\n",
+                    one.energy,
+                    col1.energy,
+                    col1.energy - one.energy,
+                    one.discarded);
+
+    // Two columns and the default columns, lossless.
+    std::vector<int> grids = {0};
+    if (np % 2 == 0)
+        grids.push_back(2);
+    for (const int cols : grids) {
+        const double e = solve(fd, 64, 1, cols).energy;
+        check(std::fabs(e - fci) < 1e-9, "dist2d_cols " + std::to_string(cols) + " misses the lossless energy");
+        if (root)
+            std::printf("  lossless, dist2d_cols %d: %.12f (dE %.1e)\n", cols, e, e - fci);
+    }
+
+    // The axis collectives of the two-column grid, on the communicators the run above used.
+    if (np % 2 == 0) {
+        Dist2D d(symmetry_rules(SymMode::U1), compop_mpi(), 2);
+        d.open_device_axes();
+        if (root)
+            std::printf("  %s\n", d.describe().c_str());
+        axis_collectives(d, false);
+        int device = gpu_available() ? 1 : 0;
+        compop_allreduce_min(device);
+        if (device)
+            axis_collectives(d, true);
+        else if (root)
+            std::printf("  no device on every rank: the device collectives are not run\n");
+    }
+
+    int fail = g_fail;
+    compop_allreduce_max(fail);
+    if (root)
+        std::printf(fail ? "FAIL\n" : "test_compop_dist2d: OK (np %d)\n", np);
+    return fail ? 1 : 0;
+}

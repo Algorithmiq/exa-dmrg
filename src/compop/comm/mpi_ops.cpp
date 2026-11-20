@@ -42,8 +42,7 @@ unsigned long long structure_hash(const std::vector<BlockSparseOp*>& ops, std::s
 // Union merge (general fallback): rank-ordered accumulation with one rank's serialized blob in
 // flight at a time (chunked Bcast — no MPI int-count ceiling). Handles structurally divergent
 // partials (different block sets per rank), at the cost of serialize/parse/bs_axpy per rank.
-void union_merge(const std::vector<BlockSparseOp*>& ops) {
-    const Comm& mpi = compop_mpi();
+void union_merge(const std::vector<BlockSparseOp*>& ops, const Comm& mpi) {
     std::ostringstream os;
     for (const BlockSparseOp* op : ops)
         write_bsop(os, *op);
@@ -52,15 +51,15 @@ void union_merge(const std::vector<BlockSparseOp*>& ops) {
     std::string recv;
     for (int r = 0; r < mpi.size; ++r) {
         unsigned long long n = (r == mpi.rank) ? mine.size() : 0;
-        compop_bcast_bytes(&n, sizeof n, r);
+        compop_bcast_bytes(&n, sizeof n, r, mpi);
         const std::string* blob;
         if (r == mpi.rank) {
-            compop_bcast_bytes(const_cast<char*>(mine.data()), static_cast<std::size_t>(n), r);
+            compop_bcast_bytes(const_cast<char*>(mine.data()), static_cast<std::size_t>(n), r, mpi);
             blob = &mine;
         }
         else {
             recv.assign(static_cast<std::size_t>(n), '\0');
-            compop_bcast_bytes(recv.data(), static_cast<std::size_t>(n), r);
+            compop_bcast_bytes(recv.data(), static_cast<std::size_t>(n), r, mpi);
             blob = &recv;
         }
         std::istringstream is(*blob);
@@ -81,8 +80,7 @@ void union_merge(const std::vector<BlockSparseOp*>& ops) {
 // for the grow-S/H merge: the owner-filtered grow forming drops foreign contributions and the
 // projection does not fully re-uniformize the block set, and a serialize+bcast+bs_axpy union walk
 // over such divergent partials is far slower than padding the keys.
-void pad_to_union(const std::vector<BlockSparseOp*>& ops) {
-    const Comm& mpi = compop_mpi();
+void pad_to_union(const std::vector<BlockSparseOp*>& ops, const Comm& mpi) {
     // This rank's key lists: per op a count, then (bra, ket, rows, cols) quads.
     std::vector<int> mine;
     for (const BlockSparseOp* op : ops) {
@@ -100,15 +98,15 @@ void pad_to_union(const std::vector<BlockSparseOp*>& ops) {
     std::vector<int> recv;
     for (int r = 0; r < mpi.size; ++r) {
         unsigned long long n = (r == mpi.rank) ? mine.size() : 0;
-        compop_bcast_bytes(&n, sizeof n, r);
+        compop_bcast_bytes(&n, sizeof n, r, mpi);
         const std::vector<int>* keys = &mine;
         if (r != mpi.rank) {
             recv.assign(static_cast<std::size_t>(n), 0);
-            compop_bcast_bytes(recv.data(), recv.size() * sizeof(int), r);
+            compop_bcast_bytes(recv.data(), recv.size() * sizeof(int), r, mpi);
             keys = &recv;
         }
         else {
-            compop_bcast_bytes(mine.data(), mine.size() * sizeof(int), r);
+            compop_bcast_bytes(mine.data(), mine.size() * sizeof(int), r, mpi);
         }
         std::size_t k = 0;
         for (std::size_t i = 0; i < ops.size(); ++i) {
@@ -147,8 +145,7 @@ void pad_to_union(const std::vector<BlockSparseOp*>& ops) {
 
 } // namespace
 
-void compop_allreduce_bsops(const std::vector<BlockSparseOp*>& ops) {
-    const Comm& mpi = compop_mpi();
+void compop_allreduce_bsops(const std::vector<BlockSparseOp*>& ops, const Comm& mpi) {
     if (mpi.size <= 1 || ops.empty())
         return;
     // Flat path when every rank passes the same block structure (the common case: S and the grow
@@ -163,19 +160,19 @@ void compop_allreduce_bsops(const std::vector<BlockSparseOp*>& ops) {
     {
         CProfScope _s("bsmerge/sync"); // structure hash + the agree rendezvous — rank skew waits here
         h = structure_hash(ops, total);
-        flat = compop_all_agree_u64(h);
+        flat = compop_all_agree_u64(h, mpi);
     }
     if (!flat) {
         // Divergent partial structures: pad every rank to the block-key union (zero fills) and
         // order canonically, then take the flat path below — missing contributions sum as zeros.
         {
             CProfScope _pd("bsmerge/pad");
-            pad_to_union(ops);
+            pad_to_union(ops, mpi);
         }
         {
             CProfScope _s2("bsmerge/sync");
             h = structure_hash(ops, total);
-            flat = compop_all_agree_u64(h);
+            flat = compop_all_agree_u64(h, mpi);
         }
     }
     if (flat) {
@@ -208,10 +205,10 @@ void compop_allreduce_bsops(const std::vector<BlockSparseOp*>& ops) {
         // rank takes the same branch.
         {
             CProfScope _x("bsmerge/xfer");
-            if (compop_nccl_available())
-                gpu_allreduce_host_region(buf.get(), total);
+            if (compop_nccl_available(mpi))
+                gpu_allreduce_host_region(buf.get(), total, mpi);
             else
-                compop_allreduce_sum(buf.get(), total);
+                compop_allreduce_sum(buf.get(), total, mpi);
         }
         {
             CProfScope _u("bsmerge/unpack");
@@ -224,7 +221,7 @@ void compop_allreduce_bsops(const std::vector<BlockSparseOp*>& ops) {
     // Paranoid fallback — pad_to_union must have unified the structures (a nonzero "union" row
     // under reduceSH means the padding failed on a case it does not understand; investigate).
     CProfScope _u("bsmerge/union");
-    union_merge(ops);
+    union_merge(ops, mpi);
 }
 
 } // namespace compop

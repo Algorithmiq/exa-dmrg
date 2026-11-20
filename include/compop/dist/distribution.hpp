@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -17,6 +18,7 @@
 namespace compop {
 
 struct BlockSparseOp;
+struct Comm;
 struct SymmetryRules;
 
 // Rows per rank when a vector of length n is split into np equal slices: the length is padded up
@@ -73,6 +75,14 @@ SSplit place_s_parts(const SCost& cost,
 // 1 when np > n_keys, 2 above one rank).
 bool s_split_at(int np, int n_keys);
 
+// The ranks as a grid of rows × cols: rank r sits in row r / cols and column r % cols.
+struct Grid {
+    int rows = 1, cols = 1;
+    int row_of(int rank) const { return rank / cols; }
+    int col_of(int rank) const { return rank % cols; }
+    int at(int row, int col) const { return row * cols + col; }
+};
+
 class Distribution {
 public:
     explicit Distribution(const SymmetryRules& rules) : rules_(rules) {}
@@ -84,6 +94,18 @@ public:
     virtual int rank() const = 0;
     virtual int size() const = 0;
     bool distributed() const { return size() > 1; }
+
+    // ---- The grid
+    virtual Grid grid() const = 0;
+    // All ranks, the ranks of this rank's row, or of its column (ranked by column and by row).
+    enum class Axis { All, Row, Col };
+    virtual const Comm& axis_comm(Axis a) const = 0;
+    // Collectives on an axis: sum n values in place, or assemble the axis ranks' n_loc values in
+    // their order. On the host and on the device.
+    void axis_sum_host(Axis a, double* v, std::size_t n) const;
+    void axis_sum_device(Axis a, double* d_v, std::size_t n) const;
+    void axis_allgather_host(Axis a, const double* slice, double* full, std::size_t n_loc) const;
+    void axis_allgather_device(Axis a, const double* d_slice, double* d_full, std::size_t n_loc) const;
 
     // ---- Owner maps
     // Owner of the site pair (mi, mj), unordered (SymmetryRules::pair_site: a spin orbital
@@ -220,12 +242,15 @@ private:
 
 // One map for sources, outputs and terms over the whole communicator: the pair owner table (or the
 // pair round robin), the S keys by spin-orbital, positions round robin; partials completed by
-// all-reduces, Davidson vectors by reduce-scatter and all-gather, rank 0 authoritative.
-class Dist1D final : public Distribution {
+// all-reduces, Davidson vectors by reduce-scatter and all-gather, rank 0 authoritative. Its grid is
+// one column of single-rank rows.
+class Dist1D : public Distribution {
 public:
-    explicit Dist1D(const SymmetryRules& rules) : Distribution(rules) {}
+    Dist1D(const SymmetryRules& rules, const Comm& comm);
     int rank() const override;
     int size() const override;
+    Grid grid() const override { return {size(), 1}; }
+    const Comm& axis_comm(Axis a) const override;
     int pair_owner(int mi, int mj) const override;
     int s_key_owner(int i, int s) const override;
     int position_owner(long long pos) const override;
@@ -259,7 +284,42 @@ public:
     void pq_slab_end(int ticket) const override;
 
     // Install the run's balanced pair owner table over the sites of n_orb orbitals (collective).
-    static void install(const SymmetryRules& rules, int n_orb, double s_weight);
+    void install(int n_orb, double s_weight);
+
+protected:
+    const Comm& comm_;
+
+private:
+    const Comm& self_;
+    std::vector<int> pair_owner_; // by compop_pair_index; empty: the pair round robin
+    int sites_per_orbital_ = 2;
+};
+
+// The 2D grid: rows × cols ranks, each row the ranks [row·cols, (row+1)·cols) and inside one host, or
+// made of whole hosts when a row holds more ranks than a host. The owner maps and the completions
+// are Dist1D's over all ranks; the row and column communicators carry the axis collectives.
+class Dist2D final : public Dist1D {
+public:
+    // The grid of cols columns over comm (0: the ranks per host). Collective. Throws on every rank,
+    // with the reason, when np is not a multiple of the columns, a row is not host-aligned or an
+    // axis communicator does not work.
+    Dist2D(const SymmetryRules& rules, const Comm& comm, int cols);
+    Grid grid() const override { return grid_; }
+    const Comm& axis_comm(Axis a) const override;
+    // Whether the axes are split from the run's communicator (more than one row and column): their
+    // device communicators then come from comm's, which is made to share its resources with them.
+    bool splits_axes() const { return grid_.rows > 1 && grid_.cols > 1; }
+    // The device communicators of the axes, split from comm's once comm's device collectives are up
+    // (an axis without its own takes comm's MPI transport). Collective. Throws on every rank when an
+    // axis cannot have one while comm has one.
+    void open_device_axes();
+    // The grid and the transport of its axes, for the run's log.
+    std::string describe() const;
+
+private:
+    Grid grid_;
+    const Comm* row_ = nullptr;
+    const Comm* col_ = nullptr;
 };
 
 } // namespace compop

@@ -8,10 +8,12 @@
 
 #include <vector>
 
+#include "compop/comm/mpi.hpp"
 #include "compop/core/blocksparse.hpp"
 
 namespace compop {
 
-void compop_allreduce_bsops(const std::vector<BlockSparseOp*>& ops);
+// On the active communicator unless `comm` names another.
+void compop_allreduce_bsops(const std::vector<BlockSparseOp*>& ops, const Comm& comm = compop_mpi());
 
 } // namespace compop

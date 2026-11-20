@@ -136,7 +136,8 @@ Three guards raise rather than proceed, each because the alternative is silent:
 ```python
 DMRGCI(mol=None, max_bond=1000, e_conv=1e-7, n_sweeps=20, warmup_bond=0,
        ooc=None, n_threads=None, gpu_device=None, profiling=0,
-       scratch_dir=None, tuning=None, comm=None, sym="u1", nroots=1, weights=None)
+       scratch_dir=None, tuning=None, comm=None, sym="u1", nroots=1, weights=None,
+       distribution=None, dist2d_cols=None)
 ```
 
 ::: {.callout-warning title="A signature trap"}
@@ -159,6 +160,7 @@ For "6 orbitals, 8 electrons" you want `DMRGCASCI(mf, 6, 8)`. The parameter orde
 | `reorder_bond` | `None` | `'fiedler-mi'` probe $M$; `None` = `max(16, max_bond // 8)` |
 | `nroots` | 1 | the roots of the target sector to solve for, at most 10, state-averaged (@sec-roots) |
 | `weights` | `None` | their weights in the averaged density matrix, `None` for equal ones, normalized by the engine |
+| `distribution`, `dist2d_cols` | `None` (the engine's setting) | `'1d'` or `'2d'`, the ranks as a grid of rows × `dist2d_cols` columns (0 = the ranks per host), forwarded to `_compop.Dmrg` |
 
 ### Orbital reordering {#sec-reorder}
 

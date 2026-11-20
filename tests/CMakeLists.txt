@@ -243,6 +243,16 @@ target_link_libraries(test_compop_sweep PRIVATE compop)
 add_test(NAME compop_sweep COMMAND test_compop_sweep
          ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635)
 
+# The 2D grid: a setting it cannot honour stops the run with the reason, one column is the 1D run
+# bit for bit, two columns and the default ones reach FCI, and at an even rank count the sums and
+# gathers on the rows and columns (host and device) equal the ones taken over every rank. The
+# multi-rank cells are compop_dist2d_mpi2 and compop_dist2d_np4 (a 2 x 2 grid).
+add_executable(test_compop_dist2d test_compop_dist2d.cpp)
+target_link_libraries(test_compop_dist2d PRIVATE compop)
+add_test(NAME compop_dist2d COMMAND test_compop_dist2d
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635)
+set_tests_properties(compop_dist2d PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1;MKL_NUM_THREADS=1")
+
 # Measurement pass (session post-run observables): the converged sector states are exact Ŝ²
 # eigenstates at lossless bond dimension — singlet sector → 0, triplet sector → 2 — the
 # single-orbital entropies obey their invariants, and the discarded weight is gated at both
@@ -941,6 +951,18 @@ add_test(NAME compop_sweep_gpu_ssplit_np4
                  ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635)
 set_tests_properties(compop_sweep_gpu_ssplit_np4 PROPERTIES
     ENVIRONMENT "COMPOP_GPU=1;COMPOP_S_DEVICE_REDUCE=1;COMPOP_S_SPLIT=2;COMPOP_S_SPLIT_PARTS=4;${COMPOP_MPI_ENV}")
+# The 2D grid over 2 ranks (one row of two columns) and over 4 (two rows of two columns, the row
+# and column communicators split from the run's): see compop_dist2d.
+add_test(NAME compop_dist2d_mpi2
+         COMMAND ${COMPOP_MPI_GATE} --np 2 --timeout 300 --
+                 $<TARGET_FILE:test_compop_dist2d>
+                 ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635)
+set_tests_properties(compop_dist2d_mpi2 PROPERTIES ENVIRONMENT "${COMPOP_MPI_ENV}")
+add_test(NAME compop_dist2d_np4
+         COMMAND ${COMPOP_MPI_GATE} --np 4 --timeout 300 --
+                 $<TARGET_FILE:test_compop_dist2d>
+                 ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635)
+set_tests_properties(compop_dist2d_np4 PROPERTIES ENVIRONMENT "${COMPOP_MPI_ENV}")
 # A grow without a parent context: with the A/B stash off no grow has one, and the energy must
 # not move.
 add_test(NAME parentless_grow_2rank

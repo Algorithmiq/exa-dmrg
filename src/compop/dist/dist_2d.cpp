@@ -1,0 +1,167 @@
+// Dist2D: the ranks of a run as a grid of rows × columns, its row and column communicators, and the
+// collectives on the axes of a distribution.
+#include <map>
+#include <set>
+#include <stdexcept>
+#include <string>
+#include <utility>
+
+#include "compop/comm/device_coll.hpp"
+#include "compop/comm/mpi.hpp"
+#include "compop/dist/distribution.hpp"
+
+namespace compop {
+
+namespace {
+
+[[noreturn]] void stop(const std::string& why) {
+    throw std::runtime_error("[compop] 2D distribution: " + why);
+}
+
+// The columns: the given count, or the ranks per host when every host holds the same number.
+int resolve_cols(const Comm& comm, int cols) {
+    if (cols < 0)
+        stop("dist2d_cols = " + std::to_string(cols) + "; the columns are a count, 0 for the ranks per host");
+    if (cols > 0)
+        return cols;
+    int lo = compop_node_local_size(comm), hi = lo;
+    compop_allreduce_min(lo, comm);
+    compop_allreduce_max(hi, comm);
+    if (lo != hi)
+        stop("dist2d_cols = 0 takes the ranks per host, but the hosts hold " + std::to_string(lo) + " to "
+             + std::to_string(hi) + " ranks; set dist2d_cols");
+    return lo;
+}
+
+// Why the rows of g are not host-aligned, "" when they are: a row lies inside one host, or every
+// host it touches lies inside it. Rank-uniform: the node leaders are the same table on every rank.
+std::string row_fault(const Comm& comm, const Grid& g) {
+    std::map<int, std::set<int>> hosts_of_row, rows_of_host;
+    for (int r = 0; r < comm.size; ++r) {
+        const int host = compop_node_leader(r, comm);
+        hosts_of_row[g.row_of(r)].insert(host);
+        rows_of_host[host].insert(g.row_of(r));
+    }
+    for (const auto& [row, hosts] : hosts_of_row) {
+        if (hosts.size() == 1)
+            continue;
+        for (const int host : hosts)
+            if (rows_of_host[host].size() > 1)
+                return "row " + std::to_string(row) + " (ranks " + std::to_string(g.at(row, 0)) + " to "
+                       + std::to_string(g.at(row, g.cols - 1)) + ") spans hosts that also hold other rows; "
+                       + "place the ranks host by host, " + std::to_string(g.cols) + " consecutive ranks per row";
+    }
+    return "";
+}
+
+// The row and column communicators of a grid, by the run's communicator and the column count: split
+// once per process, so a session's runs reuse them.
+struct Axes {
+    const Comm* row = nullptr;
+    const Comm* col = nullptr;
+};
+std::map<std::pair<long, int>, Axes> g_axes;
+
+} // namespace
+
+Dist2D::Dist2D(const SymmetryRules& rules, const Comm& comm, int cols) : Dist1D(rules, comm) {
+    const int c = resolve_cols(comm, cols);
+    if (comm.size % c != 0)
+        stop("np = " + std::to_string(comm.size) + " is not a multiple of the " + std::to_string(c)
+             + " columns (dist2d_cols)");
+    grid_ = {comm.size / c, c};
+    if (const std::string why = row_fault(comm, grid_); !why.empty())
+        stop(why);
+    // An axis of one rank is this process alone, an axis of every rank the run's communicator; the
+    // others are split from it.
+    const int row = grid_.row_of(comm.rank), col = grid_.col_of(comm.rank);
+    Axes& ax = g_axes[{comm.handle, c}];
+    if (!ax.row) {
+        const Comm& self = compop_mpi_self();
+        ax.row = grid_.cols == 1 ? &self : grid_.rows == 1 ? &comm : &comm.split(row, col);
+        ax.col = grid_.rows == 1 ? &self : grid_.cols == 1 ? &comm : &comm.split(col, row);
+    }
+    row_ = ax.row;
+    col_ = ax.col;
+    if (!splits_axes())
+        return;
+    // A split axis holds the ranks of its row or column, in their order: each sums the run's ranks
+    // of the axis.
+    double row_sum = comm.rank, col_sum = comm.rank, row_want = 0.0, col_want = 0.0;
+    compop_allreduce_sum(&row_sum, 1, *row_);
+    compop_allreduce_sum(&col_sum, 1, *col_);
+    for (int k = 0; k < grid_.cols; ++k)
+        row_want += grid_.at(row, k);
+    for (int k = 0; k < grid_.rows; ++k)
+        col_want += grid_.at(k, col);
+    int ok = row_->size == grid_.cols && col_->size == grid_.rows && row_->rank == col && col_->rank == row
+                     && row_sum == row_want && col_sum == col_want
+                 ? 1
+                 : 0;
+    compop_allreduce_min(ok, comm);
+    if (!ok)
+        stop("the row and column communicators do not hold the ranks of the grid's rows and columns");
+}
+
+const Comm& Dist2D::axis_comm(Axis a) const {
+    switch (a) {
+        case Axis::Row:
+            return *row_;
+        case Axis::Col:
+            return *col_;
+        case Axis::All:
+            break;
+    }
+    return comm_;
+}
+
+void Dist2D::open_device_axes() {
+    if (!splits_axes() || !compop_nccl_available(comm_))
+        return;
+    int have = compop_nccl_available(*row_) && compop_nccl_available(*col_) ? 1 : 0;
+    compop_allreduce_min(have, comm_);
+    if (have)
+        return; // split by an earlier run on this communicator and these columns
+    compop_nccl_finalize(*row_);
+    compop_nccl_finalize(*col_);
+    const int row = grid_.row_of(rank()), col = grid_.col_of(rank());
+    const bool row_up = compop_nccl_split(comm_, *row_, row, col);
+    const bool col_up = compop_nccl_split(comm_, *col_, col, row);
+    int ok = row_up && col_up ? 1 : 0;
+    compop_allreduce_min(ok, comm_);
+    if (ok)
+        return;
+    // With shared resources the axes and comm's are one family: all of it goes, and the next run
+    // starts comm's again.
+    compop_nccl_finalize(comm_);
+    stop("the device communicators of the grid's rows and columns did not come up on every rank "
+         "(NCCL_DEBUG=INFO to diagnose; COMPOP_DEVICE_MPI=0 runs every device collective on MPI)");
+}
+
+std::string Dist2D::describe() const {
+    std::string s = std::to_string(grid_.rows) + " x " + std::to_string(grid_.cols) + " grid (rows x columns)";
+    if (!splits_axes())
+        return s + ", its axes the run's communicator and single ranks";
+    if (compop_nccl_available(*row_))
+        return s + ", axis device collectives on NCCL split from the run's ("
+               + (compop_nccl_shares(*row_) ? "its resources shared)" : "own resources)");
+    return s + ", axis device collectives on " + (compop_mpi_gpu_aware() ? "CUDA-aware MPI" : "host-staged MPI");
+}
+
+void Distribution::axis_sum_host(Axis a, double* v, std::size_t n) const {
+    compop_allreduce_sum(v, n, axis_comm(a));
+}
+
+void Distribution::axis_sum_device(Axis a, double* d_v, std::size_t n) const {
+    gpu_allreduce_region(d_v, n, axis_comm(a));
+}
+
+void Distribution::axis_allgather_host(Axis a, const double* slice, double* full, std::size_t n_loc) const {
+    compop_allgather_doubles(slice, full, n_loc, axis_comm(a));
+}
+
+void Distribution::axis_allgather_device(Axis a, const double* d_slice, double* d_full, std::size_t n_loc) const {
+    gpu_allgather_region(d_slice, d_full, n_loc, axis_comm(a));
+}
+
+} // namespace compop

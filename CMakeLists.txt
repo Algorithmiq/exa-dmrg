@@ -71,6 +71,7 @@ add_library(compop STATIC
   src/compop/core/wigner.cpp
   src/compop/decimate/renorm_bs.cpp
   src/compop/dist/dist_1d.cpp
+  src/compop/dist/dist_2d.cpp
   src/compop/dist/s_split.cpp
   src/compop/heff/comp.cpp
   src/compop/heff/comp_build.cpp

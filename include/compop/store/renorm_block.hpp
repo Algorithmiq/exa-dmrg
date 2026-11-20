@@ -439,7 +439,7 @@ struct Config;
 // the projection completes them, and the block keeps stubs (Y.ab_stub): the host never holds them
 // whole.
 // Distributed-store window management (multi-rank GPU engine): the truncating grow keeps full
-// cre/des/S values only on their owner (compop_s_term_owner) — compop_hydrate_cd transiently restores
+// cre/des/S values only on their owner (Distribution::s_key_owner) — compop_hydrate_cd transiently restores
 // the foreign cre/des values for a consumer that needs them (the grow's new-site cross terms, the
 // measurement/RDM passes; owner broadcast, des rebuilt as the transpose), compop_localize_stores
 // closes the window (foreign values back to stubs / audit NaN). Both are collective when the

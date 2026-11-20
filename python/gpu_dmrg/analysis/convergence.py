@@ -240,7 +240,19 @@ def _reseed_energy(mc: CASObject, seed: int, log: Logger) -> float | None:
         # too, or the probe is not measuring the same run:
         # another card, or out of core when the run was in memory, is a different measurement,
         # and module_path is what lets the probe find the extension at all.
-        for k in ("sym", "spin", "noise", "gpu", "ooc", "n_threads", "gpu_device", "scratch_dir", "module_path"):
+        for k in (
+            "sym",
+            "spin",
+            "noise",
+            "gpu",
+            "ooc",
+            "n_threads",
+            "gpu_device",
+            "scratch_dir",
+            "module_path",
+            "distribution",
+            "dist2d_cols",
+        ):
             setattr(probe, k, getattr(sol, k))
         order = getattr(sol, "_order", None)
         if order is not None:

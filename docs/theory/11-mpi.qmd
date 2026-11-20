@@ -71,9 +71,9 @@ distributed store shrinks with ranks, the replicated floor does not — which is
 how far a given system can be scaled out.
 
 ::: {.callout-note title="In the code"}
-`compop_pair_owner`
-([`include/compop/comm/mpi.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/comm/mpi.hpp)),
-with `compop_s_term_owner(i, s)` its diagonal specialization for the one-index $S$ couplings.
+`Dist1D::pair_owner`
+([`src/compop/dist/dist_1d.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/dist/dist_1d.cpp)),
+with `Dist1D::s_key_owner(i, s)` its diagonal specialization for the one-index $S$ couplings.
 The growth's output filter sits in `form_and_project_facs_gpu`
 ([`src/compop/renorm/grow_gpu.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/renorm/grow_gpu.cpp)),
 the S/H owner filter is `filter_sh_recipe`
@@ -207,8 +207,8 @@ collective on it.
 
 | concept | equation | function / type | file |
 |---|---|---|---|
-| ownership map | @eq-owner, balanced table | `compop_pair_owner`, `compop_s_term_owner`, `compop_owner_map_setup` | `include/compop/comm/mpi.hpp`, `src/compop/comm/mpi.cpp` |
-| owner maps and completions of the matvec, the solver and the comp-S / P/Q slabs | — | `Distribution`, `Dist1D` (forwards to the ownership map and the collectives) | `include/compop/dist/distribution.hpp`, `src/compop/dist/dist_1d.cpp` |
+| ownership map | @eq-owner, balanced table | `Dist1D::pair_owner`, `Dist1D::s_key_owner`, `Dist1D::install`, `compop_owner_map` | `src/compop/dist/dist_1d.cpp`, `src/compop/comm/mpi.cpp` |
+| owner maps and completions of the matvec, the solver and the comp-S / P/Q slabs | — | `Distribution`, `Dist1D` (the ownership map, the collectives on its communicator) | `include/compop/dist/distribution.hpp`, `src/compop/dist/dist_1d.cpp` |
 | host collectives | — | `compop_allreduce_sum` / `_min` / `_max`, `compop_bcast_bytes`, `compop_all_agree_u64` | `src/compop/comm/mpi.cpp` |
 | block-sparse merge | — | `compop_allreduce_bsops` (flat / pad-to-union / broadcast fallback) | `src/compop/comm/mpi_ops.cpp` |
 | matvec term slice + σ reduce | — | owner tags in `build_comp`, `allreduce_dbv`, `gpu_allreduce_region` | `src/compop/heff/comp_build.cpp`, `src/compop/solver/davidson_host.cpp` |

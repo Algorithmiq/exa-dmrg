@@ -59,16 +59,16 @@ bool gpu_device_pci_bus_id(int, char* out, int len) {
     return false;
 }
 
-void gpu_allreduce_region(double*, std::size_t n) {
-    if (compop_mpi().size > 1 && n)
+void gpu_allreduce_region(double*, std::size_t n, const Comm& comm) {
+    if (comm.size > 1 && n)
         no_gpu(__func__);
 }
-void gpu_allreduce_host_region(double*, std::size_t) {
+void gpu_allreduce_host_region(double*, std::size_t, const Comm&) {
     // Unreachable by contract (callers gate on compop_nccl_available() == false here).
     throw std::runtime_error("gpu_allreduce_host_region: built without the GPU backend");
 }
-void gpu_bcast_region(double*, std::size_t n, int) {
-    if (compop_mpi().size > 1 && n)
+void gpu_bcast_region(double*, std::size_t n, int, const Comm& comm) {
+    if (comm.size > 1 && n)
         no_gpu(__func__);
 }
 void gpu_region_copy(double*, const double*, const std::vector<std::array<long, 3>>& segs) {
@@ -80,15 +80,15 @@ void gpu_region_download(double*, const double*, std::size_t n) {
     if (n)
         no_gpu(__func__);
 }
-int gpu_reduce_region_begin(double*, std::size_t n, int) {
-    if (compop_mpi().size > 1 && n)
+int gpu_reduce_region_begin(double*, std::size_t n, int, const Comm& comm) {
+    if (comm.size > 1 && n)
         no_gpu(__func__);
     return -1;
 }
-void gpu_reduce_scatter_region(const double*, double*, std::size_t) {
+void gpu_reduce_scatter_region(const double*, double*, std::size_t, const Comm&) {
     throw std::runtime_error("gpu_reduce_scatter_region: built without the GPU backend");
 }
-void gpu_allgather_region(const double*, double*, std::size_t) {
+void gpu_allgather_region(const double*, double*, std::size_t, const Comm&) {
     throw std::runtime_error("gpu_allgather_region: built without the GPU backend");
 }
 double gpu_pinned_h2d_gbs() {
@@ -155,8 +155,8 @@ std::size_t gpu_region_scratch_bytes() {
 std::size_t gpu_region_scratch_hwm_bytes() {
     return 0;
 }
-int gpu_allreduce_region_begin(double* d, std::size_t n) {
-    gpu_allreduce_region(d, n);
+int gpu_allreduce_region_begin(double* d, std::size_t n, const Comm& comm) {
+    gpu_allreduce_region(d, n, comm);
     return -1;
 }
 void gpu_allreduce_region_end(int) {}
@@ -177,18 +177,24 @@ void compop_nccl_gen_unique_id(char* out) {
     for (int i = 0; i < kCompopNcclIdBytes; ++i)
         out[i] = 0;
 }
-void compop_nccl_comm_init(int, int, const char*) {}
+void compop_nccl_comm_init(int, int, const char*, bool) {}
 void compop_nccl_node_comm_init(int, int, const char*) {}
 bool compop_nccl_node_comm_split(int, int) {
     return false;
 }
-bool compop_nccl_available() {
+bool compop_nccl_split(const Comm&, const Comm&, int, int) {
     return false;
 }
-bool compop_nccl_node_available() {
+bool compop_nccl_available(const Comm&) {
     return false;
 }
-void gpu_bcast_region_node(double*, std::size_t) {}
+bool compop_nccl_shares(const Comm&) {
+    return false;
+}
+bool compop_nccl_node_available(const Comm&) {
+    return false;
+}
+void gpu_bcast_region_node(double*, std::size_t, const Comm&) {}
 std::size_t gpu_upload_stage_doubles() {
     return 0;
 }
@@ -201,7 +207,7 @@ void gpu_upload_stage_issue(int, double*, std::size_t n) {
         no_gpu(__func__);
 }
 void gpu_upload_stage_drain() {}
-void compop_nccl_finalize() {}
+void compop_nccl_finalize(const Comm&) {}
 void compop_nccl_finalize_all() {}
 
 void gpu_resident_batched_gemm(const std::vector<OperandHandle>&,

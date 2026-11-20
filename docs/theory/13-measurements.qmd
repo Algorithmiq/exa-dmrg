@@ -190,7 +190,7 @@ wavefunctions) are applied at the end.
 **Under MPI:** No operator store is ever communicated. Because @eq-rdm-bond guarantees at
 most one right-side $A/B$ pair per element, an element's only rank-local dependence is that
 pair — so it is evaluated entirely on the pair's owner rank (the same
-`compop_pair_owner` map that distributed the stores in the first place, chapter 11). Elements
+`Dist1D::pair_owner` map that distributed the stores in the first place, chapter 11). Elements
 that touch only replicated data are distributed round-robin. The per-rank partial arrays are
 summed with one allreduce before the mirrors, so every rank finishes with the identical full
 RDMs at serial-level peak memory and $\sim 1/n_p$ of the work.
