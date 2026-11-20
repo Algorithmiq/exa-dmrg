@@ -142,13 +142,13 @@ typically require only a few iterations.
 ::: {.callout-note title="In the code"}
 
 [`U1Ops::build`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/ops_u1.cpp)
-builds the bond's operator/term structure (`build_comp`) and its matvec (`U1Matvec`), then
+builds the bond's operator/term structure (`build_comp`) and its matvec (`CompMatvec`), then
 `U1Ops::solve` calls
 [`bond_solve`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/solver/bond_solve.cpp)
 runs the Davidson solver
 ([`davidson`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/solver/davidson.cpp))
 over the device vector space, or over the host one on a CPU run or as the fallback, with the
-block-sparse diagonal preconditioner (`U1Matvec::diagonal`). Chapter 7 analyzes the matvec in
+block-sparse diagonal preconditioner (`CompMatvec::diagonal`). Chapter 7 analyzes the matvec in
 detail — the engine's most performance-critical path.
 :::
 

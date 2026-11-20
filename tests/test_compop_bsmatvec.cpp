@@ -1,5 +1,5 @@
-// Gate: the block-sparse matvec U1Matvec::apply_bs
-// (DotBlockVec → DotBlockVec, no dense M_L×M_R intermediates) reproduces the dense U1Matvec
+// Gate: the block-sparse matvec CompMatvec::apply_bs
+// (DotBlockVec → DotBlockVec, no dense M_L×M_R intermediates) reproduces the dense CompMatvec
 // ::apply bit-for-bit (up to summation-order roundoff) on real renormalized bonds, including the
 // truncated / multi-Δq case. This is the core of the complementary-operator "dense intermediates
 // are never formed" guarantee; the dense apply is the oracle.
@@ -89,7 +89,7 @@ double bs_diff(int K,
                int nel,
                int sz,
                unsigned long seed) {
-    U1Matvec fb;
+    CompMatvec fb;
     fb.build(build_comp(Lb, c1, Rb, c2, ints, nel, sz));
     const int nr = 4 * fb.ML, nc = 4 * fb.MR;
     const std::vector<SZ>& qsys = fb.h.sys.qn;

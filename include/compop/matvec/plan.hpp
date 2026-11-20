@@ -15,7 +15,7 @@ namespace compop {
 // Block-sparse matvec plan for the executors (GpuExecutor, HostExecutor): Ψ/σ and the stage
 // intermediates U/V are block-sparse (packed per (sector,sector) block) instead of dense per-term
 // M_L×M_R — ~S× smaller (the operators are block-diagonal in the SZ sectors). It is the compiled
-// form of U1Matvec::apply_bs: per term, stage-1 GEMMs U = op(Ψ_block)·op(O^R_block), stage-2
+// form of CompMatvec::apply_bs: per term, stage-1 GEMMs U = op(Ψ_block)·op(O^R_block), stage-2
 // V = op(O^L_block)·U, then ζ-reduction into the canonical σ blocks; a chain whose other order
 // takes fewer FLOPs runs U = op(O^L_block)·Ψ_block, V = U·op(O^R_block). Ψ/σ are packed in
 // DotBlockVec canonical order; U/V slots are assigned per (term, sector-pair). All offsets are

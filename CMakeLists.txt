@@ -88,7 +88,6 @@ add_library(compop STATIC
   src/compop/matvec/host_exec.cpp
   src/compop/matvec/matvec.cpp
   src/compop/matvec/plan_hash.cpp
-  src/compop/matvec/plan_su2.cpp
   src/compop/matvec/psi_layout.cpp
   src/compop/matvec/schedule.cpp
   src/compop/matvec/term_cost.cpp

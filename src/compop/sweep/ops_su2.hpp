@@ -10,6 +10,7 @@
 
 #include "compop/core/fcidump.hpp"
 #include "compop/dist/distribution.hpp"
+#include "compop/heff/comp.hpp"
 #include "compop/heff/matvec_su2.hpp"
 #include "compop/store/renorm_block.hpp"
 #include "compop/store/residency.hpp"
@@ -81,9 +82,6 @@ public:
     // frees R[b+2] after it.
     void measure(int b, const StateBlock& psi, const BlockC* cs, const BondVisitor& visit) override;
 
-    // The bond's Hamiltonian, from its build until its release.
-    const SU2Heff& heff() const { return *cur_; }
-
     // The chain.
     ChainStore& store() { return store_; }
     RenormBlock& ensure_l(int k) { return store_.ensure_l(k); }
@@ -143,7 +141,7 @@ private:
     int grow_dir_ = 0;
     MemForecast forecast_;
     RenormBlock vac_;
-    std::unique_ptr<SU2Heff> cur_;
+    std::unique_ptr<CompMatvec> cur_; // the bond's Hamiltonian and matvec, from its build until its release
     // The bond's formed complementary operators: the owned A^k/B^k sources, the resident P'^k and Q'^k
     // (the matvec's context chain Q' → P' → sources), and the stores of their (shell) operators.
     GpuBondCtx formpq_ctx_, formpq_pout_, formpq_qout_;

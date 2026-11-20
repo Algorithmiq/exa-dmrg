@@ -134,7 +134,7 @@ PsiLayout psi_layout_u1(const SZ& target, const std::vector<SecRange>& Ls, const
     return L;
 }
 
-PsiLayout psi_layout_su2(const SU2Heff& h) {
+PsiLayout psi_layout_su2(const CompH& h) {
     // canonical_psi_su2's order: per dot pair, the (L entry, R entry) pairs in the target
     std::array<std::vector<std::array<int, 2>>, 16> per_cc;
     for (int a = 0; a < static_cast<int>(h.cbL.e.size()); ++a)

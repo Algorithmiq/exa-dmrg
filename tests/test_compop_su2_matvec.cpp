@@ -63,7 +63,7 @@ int main(int argc, char** argv) {
     for (const auto& [key, want] : spectra)
         for (const bool nc : {true, false}) {
             const su2ref::Sector sec = su2ref::sector(key);
-            const SU2Heff h = build_heff_su2(L, 1, R, 2, ints, SZ{sec.n, sec.two_s}, nc);
+            const CompH h = build_comp_su2(L, 1, R, 2, ints, SZ{sec.n, sec.two_s}, nc);
             DotBlockVec e = canonical_psi_su2(h);
             const int dim = static_cast<int>(flat(e).size());
             if (dim == 0)

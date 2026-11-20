@@ -1,4 +1,4 @@
-// Gate: the spin-adapted matvec as a device plan. The host replay of make_plan_su2's plan must
+// Gate: the spin-adapted matvec as a device plan. The host replay of CompMatvec's plan must
 // reproduce apply_su2 on random wavefunctions in every target sector of two bonds — H4 at the
 // 2|2 split (both blocks lossless single-site) and Li CAS(5,3) with a lossless two-orbital sys
 // block (spins up to 1, so both entries of a doublet coupling and the rank-1 channels are live).
@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstdio>
 #include <limits>
+#include <memory>
 #include <vector>
 
 #include "compop/algebra/dotblocks.hpp"
@@ -20,9 +21,9 @@
 #include "compop/core/fcidump.hpp"
 #include "compop/core/linalg.hpp"
 #include "compop/core/symmetry.hpp"
+#include "compop/heff/comp.hpp"
 #include "compop/heff/matvec_su2.hpp"
 #include "compop/matvec/executor.hpp"
-#include "compop/matvec/plan_su2.hpp"
 #include "compop/renorm/grow_su2.hpp"
 #include "compop/solver/bond_solve.hpp"
 #include "compop/store/residency.hpp"
@@ -32,9 +33,18 @@ using namespace compop;
 
 namespace {
 
+// The bond's matvec over h with the U/V budget `uv` (doubles per buffer; 0: the default) and the
+// resident operators op_ctx; it owns the Hamiltonian its plans point into.
+std::unique_ptr<CompMatvec> matvec_of(CompH&& h, long uv = 0, const GpuBondCtx* op_ctx = nullptr) {
+    auto mv = std::make_unique<CompMatvec>();
+    mv->build(std::move(h));
+    mv->set_chunk_budget(uv);
+    mv->set_op_ctx(op_ctx);
+    return mv;
+}
+
 // The device Davidson of a bond through the bond solve (NaN when the solve fell back to the host).
-double device_solve(const SU2Heff& h, DotBlockVec& psi) {
-    SU2Matvec mv(h);
+double device_solve(CompMatvec& mv, DotBlockVec& psi) {
     mv.set_device(true);
     DotBlockVec diag = mv.diagonal();
     BondSolveOptions o;
@@ -89,7 +99,7 @@ void randomize(DotBlockVec& v, unsigned long& seed) {
 
 // The preconditioner diagonal against H's diagonal from apply_su2 on unit vectors, and the sum of
 // the diagonals over three complementary term shares against it.
-void check_diagonal(const SU2Heff& h, double& worst_diag, double& worst_share) {
+void check_diagonal(const CompH& h, double& worst_diag, double& worst_share) {
     const DotBlockVec diag = diagonal_su2(h);
     const std::vector<double> d = flat(diag);
     DotBlockVec e = canonical_psi_su2(h);
@@ -128,26 +138,28 @@ void check_bond(const char* name,
     std::size_t chains = 0;
     for (int n = 1; n <= 2 * (L.e.orbs.size() + R.e.orbs.size() + 2) - 1; ++n)
         for (int two_s = n % 2; two_s <= n; two_s += 2) {
-            const SU2Heff h = build_heff_su2(L, c1, R, c2, ints, SZ{n, two_s}, sys_normal);
+            // a small U/V budget: several chunks
+            const auto mv = matvec_of(build_comp_su2(L, c1, R, c2, ints, SZ{n, two_s}, sys_normal), 4096);
+            const CompH& h = mv->h;
             DotBlockVec psi = canonical_psi_su2(h);
             if (psi.empty())
                 continue;
             randomize(psi, seed);
             const DotBlockVec ref = apply_su2(h, psi);
-            const SU2DevicePlan d = make_plan_su2(h, /*uv_budget=*/4096); // small: several chunks
-            const DotBlockVec got = d.plan.psi.unpack(replay_plan_host(d.plan, d.plan.psi.pack(psi)));
+            const MatvecPlan plan = mv->make_host_plan();
+            const DotBlockVec got = plan.psi.unpack(replay_plan_host(plan, plan.psi.pack(psi)));
             const double diff = maxdiff(ref, got);
             worst = std::fmax(worst, diff);
             // the production host executor (BLAS, slot-parallel) on the same plan
-            const HostExecutor hx(d.plan);
-            worst = std::fmax(worst, maxdiff(ref, d.plan.psi.unpack(hx.apply(d.plan.psi.pack(psi)))));
-            chains += d.plan.red.size();
+            const HostExecutor hx(plan);
+            worst = std::fmax(worst, maxdiff(ref, plan.psi.unpack(hx.apply(plan.psi.pack(psi)))));
+            chains += plan.red.size();
             check_diagonal(h, worst_diag, worst_share);
             if (gpu_available()) {
-                GpuExecutor exec(d.plan, nullptr);
-                std::vector<double> P = d.plan.psi.pack(psi), S(static_cast<std::size_t>(d.plan.total_sig), 0.0);
+                GpuExecutor exec(plan, nullptr);
+                std::vector<double> P = plan.psi.pack(psi), S(static_cast<std::size_t>(plan.total_sig), 0.0);
                 exec.apply_host(P.data(), S.data());
-                worst_dev = std::fmax(worst_dev, maxdiff(ref, d.plan.psi.unpack(S)));
+                worst_dev = std::fmax(worst_dev, maxdiff(ref, plan.psi.unpack(S)));
             }
             ++nsec;
         }
@@ -213,8 +225,8 @@ int main(int argc, char** argv) {
             int nsec = 0;
             for (int n = 1; n <= 9; ++n)
                 for (int two_s = n % 2; two_s <= n; two_s += 2) {
-                    const SU2Heff ha = build_heff_su2(L, 2, R, 3, ints, SZ{n, two_s});
-                    const SU2Heff hb = build_heff_su2(Lb, 2, R, 3, ints, SZ{n, two_s});
+                    const CompH ha = build_comp_su2(L, 2, R, 3, ints, SZ{n, two_s});
+                    const CompH hb = build_comp_su2(Lb, 2, R, 3, ints, SZ{n, two_s});
                     DotBlockVec psi = canonical_psi_su2(ha);
                     if (psi.empty())
                         continue;
@@ -222,7 +234,7 @@ int main(int argc, char** argv) {
                     const DotBlockVec ref = apply_su2(ha, psi);
                     worst = std::fmax(worst, maxdiff(ref, apply_su2(hb, psi)));
                     for (const RenormBlock* X : {&L, &Lb}) {
-                        const SU2Heff hc = build_heff_su2(*X, 2, R, 3, ints, SZ{n, two_s}, /*sys_normal=*/false);
+                        const CompH hc = build_comp_su2(*X, 2, R, 3, ints, SZ{n, two_s}, /*sys_normal=*/false);
                         CHECK(hc.terms.size() != ha.terms.size());
                         worst_cn = std::fmax(worst_cn, maxdiff(ref, apply_su2(hc, psi)));
                     }
@@ -258,23 +270,25 @@ int main(int argc, char** argv) {
                 for (int n = 1; n <= 9; ++n)
                     for (int two_s = n % 2; two_s <= n; two_s += 2)
                         for (const bool nc : {true, false}) {
-                            const SU2Heff hm = build_heff_su2(L, 2, R, 3, ints, SZ{n, two_s}, nc);
-                            const SU2Heff hf =
-                                build_heff_su2(Lb, 2, R, 3, ints, SZ{n, two_s}, nc, /*device_forming=*/true);
+                            const CompH hm = build_comp_su2(L, 2, R, 3, ints, SZ{n, two_s}, nc);
+                            const auto mvf =
+                                matvec_of(build_comp_su2(Lb, 2, R, 3, ints, SZ{n, two_s}, nc, /*device_forming=*/true),
+                                          4096);
+                            const CompH& hf = mvf->h;
                             DotBlockVec psi = canonical_psi_su2(hm);
                             if (psi.empty())
                                 continue;
-                            CHECK(hf.shells && !hf.forms.empty());
+                            CHECK(!hf.comp_forms.empty());
                             worst_diag = std::fmax(worst_diag, maxdiff(diagonal_su2(hm), diagonal_su2(hf)));
                             randomize(psi, seed);
                             const DotBlockVec ref = apply_su2(hm, psi);
-                            SU2DevicePlan d = make_plan_su2(hf, 4096);
-                            CHECK(!d.plan.form.empty());
-                            GpuExecutor exec(d.plan, nullptr);
-                            std::vector<double> P = d.plan.psi.pack(psi),
-                                                S(static_cast<std::size_t>(d.plan.total_sig), 0.0);
+                            const MatvecPlan plan = mvf->make_host_plan();
+                            CHECK(!plan.form.empty());
+                            GpuExecutor exec(plan, nullptr);
+                            std::vector<double> P = plan.psi.pack(psi),
+                                                S(static_cast<std::size_t>(plan.total_sig), 0.0);
                             exec.apply_host(P.data(), S.data());
-                            worst_sig = std::fmax(worst_sig, maxdiff(ref, d.plan.psi.unpack(S)));
+                            worst_sig = std::fmax(worst_sig, maxdiff(ref, plan.psi.unpack(S)));
                             ++nsec;
                         }
                 std::printf("  Li device forming per entry: %d sectors, worst σ deviation %.3e, worst diagonal "
@@ -308,7 +322,7 @@ int main(int argc, char** argv) {
                     qout.set_parent(&pout);
                     for (int n = 1; n <= 9; ++n)
                         for (int two_s = n % 2; two_s <= n; two_s += 2) {
-                            const SU2Heff hm = build_heff_su2(L, 2, R, 3, ints, SZ{n, two_s}, nc);
+                            const CompH hm = build_comp_su2(L, 2, R, 3, ints, SZ{n, two_s}, nc);
                             DotBlockVec psi = canonical_psi_su2(hm);
                             if (psi.empty())
                                 continue;
@@ -318,25 +332,27 @@ int main(int argc, char** argv) {
                             fs.s_env = comp_S_facs_su2_gpu_reduced(Rx, 3, ints, {0, 1, 2}, /*sysSide=*/false);
                             fs.P = &P;
                             fs.Q = &Q;
-                            const SU2Heff hf = build_heff_su2(Lx,
-                                                              2,
-                                                              Rx,
-                                                              3,
-                                                              ints,
-                                                              SZ{n, two_s},
-                                                              nc,
-                                                              /*device_forming=*/true,
-                                                              dist_1d(),
-                                                              &fs);
-                            worst_diag = std::fmax(worst_diag, maxdiff(diagonal_su2(hm), diagonal_su2(hf)));
+                            const auto mvf = matvec_of(build_comp_su2(Lx,
+                                                                      2,
+                                                                      Rx,
+                                                                      3,
+                                                                      ints,
+                                                                      SZ{n, two_s},
+                                                                      nc,
+                                                                      /*device_forming=*/true,
+                                                                      dist_1d(),
+                                                                      &fs),
+                                                       4096,
+                                                       &qout);
+                            worst_diag = std::fmax(worst_diag, maxdiff(diagonal_su2(hm), diagonal_su2(mvf->h)));
                             randomize(psi, seed);
                             const DotBlockVec ref = apply_su2(hm, psi);
-                            SU2DevicePlan d = make_plan_su2(hf, 4096, dist_1d(), &qout);
-                            GpuExecutor exec(d.plan, &qout);
-                            std::vector<double> P = d.plan.psi.pack(psi),
-                                                S(static_cast<std::size_t>(d.plan.total_sig), 0.0);
+                            const MatvecPlan plan = mvf->make_host_plan();
+                            GpuExecutor exec(plan, &qout);
+                            std::vector<double> P = plan.psi.pack(psi),
+                                                S(static_cast<std::size_t>(plan.total_sig), 0.0);
                             exec.apply_host(P.data(), S.data());
-                            worst_sig = std::fmax(worst_sig, maxdiff(ref, d.plan.psi.unpack(S)));
+                            worst_sig = std::fmax(worst_sig, maxdiff(ref, plan.psi.unpack(S)));
                             ++nsec;
                         }
                 }
@@ -350,14 +366,16 @@ int main(int argc, char** argv) {
                 CHECK(worst_diag < 1e-12);
             }
             // the device Davidson on the formed Hamiltonian reaches the same ground state
-            const SU2Heff hf = build_heff_su2(L, 2, R, 3, ints, SZ{3, 1}, /*sys_normal=*/true, /*device_forming=*/true);
-            DotBlockVec devf = canonical_psi_su2(hf);
-            const double ef = device_solve(hf, devf);
+            const auto mvf =
+                matvec_of(build_comp_su2(L, 2, R, 3, ints, SZ{3, 1}, /*sys_normal=*/true, /*device_forming=*/true));
+            DotBlockVec devf = canonical_psi_su2(mvf->h);
+            const double ef = device_solve(*mvf, devf);
             std::printf("  Li bond doublet, device-formed: device Davidson %.12f\n", ef);
             CHECK(!std::isnan(ef));
 
             // the device Davidson against the dense ground state of the bond's doublet sector
-            const SU2Heff h = build_heff_su2(L, 2, R, 3, ints, SZ{3, 1});
+            const auto mvh = matvec_of(build_comp_su2(L, 2, R, 3, ints, SZ{3, 1}));
+            const CompH& h = mvh->h;
             DotBlockVec e = canonical_psi_su2(h);
             std::vector<double> x = flat(e);
             const int dim = static_cast<int>(x.size());
@@ -374,7 +392,7 @@ int main(int argc, char** argv) {
             eigh(H, w, nullptr);
             const double e0 = *std::min_element(w.begin(), w.end());
             DotBlockVec dev = canonical_psi_su2(h);
-            const double ed = device_solve(h, dev);
+            const double ed = device_solve(*mvh, dev);
             std::printf("  Li bond doublet: dense ground state %.12f  device Davidson %.12f\n", e0, ed);
             CHECK(!std::isnan(ed));
             CHECK_CLOSE(e0, ed, 1e-8);

@@ -29,14 +29,14 @@
 namespace compop {
 
 // Block-sparse device executor for one bond's complementary-operator matvec — the device form of
-// U1Matvec::apply_bs. Ψ/σ and the stage intermediates U/V are packed per (sector,sector) block
+// CompMatvec::apply_bs. Ψ/σ and the stage intermediates U/V are packed per (sector,sector) block
 // (VRAM ~S× smaller than a flat per-term nterm×M_L×M_R layout). Per apply: colored/scaled O^R GEMMs
 // into U, O^L GEMMs into V (or, for a chain in the other order, O^L GEMMs into U and O^R GEMMs into
 // V), ζ-reduction into σ. Identity factors are never materialized: an
 // identity-O^R term's stage-2 GEMM reads the packed Ψ directly (G2::b_psi) and an identity-O^L
 // term's reduction reads U (Red::from_u) — no copy kernels, no U/V space for them. The parity
 // sign is the per-group GEMM alpha (cublasDgemmBatched shares one alpha → GEMMs are grouped by sign).
-// Validated against U1Matvec::apply_bs_via_plan (CPU replay) / apply_bs.
+// Validated against CompMatvec::apply_bs_via_plan (CPU replay) / apply_bs.
 
 namespace {
 

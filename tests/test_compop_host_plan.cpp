@@ -111,10 +111,10 @@ int main(int argc, char** argv) {
                 R = cap_block(grow_renorm_left(R, q, ints, complement(K, q, K - 1), none), cap, fill * (K - q));
         }
         for (const bool sys_normal : {true, false}) {
-            U1Matvec oracle; // materialized factors
+            CompMatvec oracle; // materialized factors
             oracle.build(
                 build_comp(L, b, R, b + 1, ints, fd.nelec, fd.ms2, sys_normal, false, nullptr, dist_1d(), false));
-            U1Matvec shells; // the production host build
+            CompMatvec shells; // the production host build
             shells.build(
                 build_comp(L, b, R, b + 1, ints, fd.nelec, fd.ms2, sys_normal, true, nullptr, dist_1d(), false));
             DotBlockVec psi = oracle.diagonal(); // the canonical structure, filled below

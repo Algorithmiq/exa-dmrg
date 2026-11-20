@@ -14,8 +14,11 @@
 
 #include "compop/algebra/dotblocks_internal.hpp" // the complementary recipes and their reducer
 
-#include "compop/comm/mpi.hpp"  // compop_pair_index — the cost keys
-#include "compop/core/site.hpp" // make_site_operators (centre-site parity dot for the relocated coupling)
+#include "compop/backend/gpu_runtime.hpp" // gpu_available
+#include "compop/comm/mpi.hpp"            // compop_pair_index — the cost keys
+#include "compop/core/site.hpp"           // make_site_operators (centre-site parity dot for the relocated coupling)
+#include "compop/core/symmetry.hpp"
+#include "compop/heff/matvec_su2.hpp"
 #include "compop/heff/term_emit.hpp"
 #include "compop/matvec/term_cost.hpp"
 #include "compop/store/residency.hpp"
@@ -307,14 +310,28 @@ CompH build_comp(const RenormBlock& Lb,
                  const GpuBondCtx* ab_ctx,
                  const Distribution& dist,
                  bool device) {
-    CompH h;
-    h.target = SZ{n_elec, two_sz};
     // sys externals = env orbitals {c2}∪R; env externals = sys orbitals L∪{c1}.
     std::vector<int> sysExt = {c2};
     for (int o : Rb.e.orbs)
         sysExt.push_back(o);
     std::vector<int> envExt = Lb.e.orbs;
     envExt.push_back(c1);
+    if (symmetry_rules().spin_adapted()) {
+        // The device forms the shells and the S' of both halves: owner-partial from the owned
+        // sources, completed in slabs, this rank's keys downloaded.
+        const bool forming = comp_shell && device && gpu_available();
+        SU2Formed fs;
+        if (forming) {
+            CProfScope _s("build/compS-form-gpu");
+            fs.s = true;
+            fs.s_sys = comp_S_facs_su2_gpu_reduced(Lb, c1, ints, sysExt, /*sysSide=*/true, ab_ctx, dist);
+            fs.s_env = comp_S_facs_su2_gpu_reduced(Rb, c2, ints, envExt, /*sysSide=*/false, ab_ctx, dist);
+        }
+        CProfScope _t("build/su2-terms");
+        return build_comp_su2(Lb, c1, Rb, c2, ints, SZ{n_elec, two_sz}, sys_normal, forming, dist, &fs);
+    }
+    CompH h;
+    h.target = SZ{n_elec, two_sz};
     // The normal families and H of both dot-extended blocks (sys_normal: the normal A,B on sys).
     {
         CProfScope _s("build/sys");

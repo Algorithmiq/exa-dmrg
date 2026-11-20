@@ -47,7 +47,7 @@ double steady_now() {
 
 // A built bond: its matvec and what the solve reads besides.
 struct U1Ops::Impl {
-    U1Matvec plan; // built once per bond, reused across Davidson iterations
+    CompMatvec plan; // built once per bond, reused across Davidson iterations
     const RenormBlock* Lb = nullptr;
     const RenormBlock* Rb = nullptr;
 };
@@ -590,7 +590,7 @@ void U1Ops::build(int b, int grow_dir, BondShape& s) {
     built_ = std::make_unique<Impl>();
     built_->Lb = &Lb;
     built_->Rb = &Rb;
-    U1Matvec& plan = built_->plan;
+    CompMatvec& plan = built_->plan;
     ctx_.mem.phase(MemPhase::Matvec);
     plan.build(std::move(fh), dist_);
     if (prof_)
@@ -693,7 +693,7 @@ std::vector<double> U1Ops::solve(int b, StateBlock& psi) {
 std::vector<double> U1Ops::solve_roots(int b, StateBlock& roots) {
     std::vector<double> e;
     {
-        U1Matvec& plan = built_->plan;
+        CompMatvec& plan = built_->plan;
         const double tm0 = prof_ ? steady_now() : 0;
         const bool rss_trace = std::getenv("COMPOP_RSS_TRACE") && ctx_.comm.root();
         auto rmb = [](const DotBlockVec& v) { return dbv_doubles(v) * 8.0 / 1048576.0; };

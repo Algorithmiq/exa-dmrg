@@ -17,7 +17,6 @@
 #include "compop/core/symmetry.hpp"
 #include "compop/decimate/renorm_bs.hpp"
 #include "compop/matvec/executor.hpp"
-#include "compop/matvec/plan_su2.hpp"
 #include "compop/measure/abelian_view.hpp"
 #include "compop/memory/planner.hpp"
 #include "compop/memory/run_memory.hpp"
@@ -69,7 +68,7 @@ void unflat(DotBlockVec& v, const std::vector<double>& x) {
 }
 
 // The lowest eigenpair of the bond Hamiltonian by dense assembly (σ of every unit vector).
-double ground(const SU2Heff& h, DotBlockVec& psi, const Distribution& dist) {
+double ground(const CompH& h, DotBlockVec& psi, const Distribution& dist) {
     psi = canonical_psi_su2(h);
     const int dim = static_cast<int>(flat(psi).size());
     if (dim == 0)
@@ -556,8 +555,9 @@ void Su2Ops::build(int b, int grow_dir, BondShape& s) {
     ctx_.mem.phase(MemPhase::Matvec);
     {
         CProfScope _t("su2/build_heff");
-        cur_.reset(
-            new SU2Heff(build_heff_su2(Lb, b, Rb, b + 1, ints_, target_, sys_normal, device_forming_, dist_, &fs)));
+        cur_ = std::make_unique<CompMatvec>();
+        cur_->build(build_comp_su2(Lb, b, Rb, b + 1, ints_, target_, sys_normal, device_forming_, dist_, &fs), dist_);
+        cur_->set_op_ctx(device_forming_ ? &formpq_qout_ : nullptr);
     }
     s = shape(b, grow_dir);
     if (ctx_.prof.on()) // the sweep's block-store peaks
@@ -572,7 +572,8 @@ std::vector<double> Su2Ops::solve(int b, StateBlock& psi) {
 std::vector<double> Su2Ops::solve_roots(int /*b*/, StateBlock& roots) {
     WallTimer _tm(ctx_.prof.on() ? &ctx_.prof.tim.mv : nullptr);
     CProfScope _t("su2/solve");
-    const SU2Heff& h = *cur_;
+    CompMatvec& mv = *cur_;
+    const CompH& h = mv.h;
     const int k = roots.nroots();
     std::vector<DotBlockVec> transported(static_cast<std::size_t>(k));
     for (int i = 0; i < k; ++i) {
@@ -584,7 +585,6 @@ std::vector<double> Su2Ops::solve_roots(int /*b*/, StateBlock& roots) {
             throw std::logic_error("run_dmrg: the dense SU(2) test solve holds one root");
         return {ground(h, roots.root(0), dist_) + ecore_};
     }
-    SU2Matvec mv(h, dist_, device_forming_ ? &formpq_qout_ : nullptr);
     const DotBlockVec diag = [&] {
         CProfScope _d("mv/diagonal");
         return mv.diagonal();
@@ -610,7 +610,7 @@ std::vector<double> Su2Ops::solve_roots(int /*b*/, StateBlock& roots) {
     BondSolveOptions so;
     so.rtol = rtol_;
     so.attempt_device = gpu_;
-    if (h.shells)
+    if (!h.comp_forms.empty())
         so.host_refusal = "run_dmrg: the SU(2) device bond solve is unavailable and the bond's operators are "
                           "device-formed — rerun on the host (gpu=False)";
     so.device_scope = "su2/solve/davidson";
@@ -715,8 +715,8 @@ BlockC Su2Ops::edge_isometry(bool sys) const {
 double Su2Ops::guess_energy(int b, bool fwd, const DotBlockVec& g) {
     const int c1 = fwd ? b + 1 : b - 1;
     const bool nc = sys_normal_at(c1, K_);
-    const SU2Heff hg = fwd ? build_heff_su2(ensure_l(b), c1, right_of(c1), c1 + 1, ints_, target_, nc, false, dist_)
-                           : build_heff_su2(left_of(c1), c1, ensure_r(b + 1), b, ints_, target_, nc, false, dist_);
+    const CompH hg = fwd ? build_comp_su2(ensure_l(b), c1, right_of(c1), c1 + 1, ints_, target_, nc, false, dist_)
+                         : build_comp_su2(left_of(c1), c1, ensure_r(b + 1), b, ints_, target_, nc, false, dist_);
     const DotBlockVec gc = match_structure(g, canonical_psi_su2(hg));
     const double nn = dot(gc, gc);
     DotBlockVec hgg = apply_su2(hg, gc, dist_);

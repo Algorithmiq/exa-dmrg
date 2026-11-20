@@ -236,7 +236,7 @@ int main(int argc, char** argv) {
         for (int q = K - 2; q >= b + 2; --q)
             R = cap_block(grow_renorm_left(R, q, ints, complement(K, q, K - 1), none), 24);
         for (const bool sys_normal : {true, false}) {
-            U1Matvec fb;
+            CompMatvec fb;
             fb.build(build_comp(L, b, R, b + 1, ints, fd.nelec, fd.ms2, sys_normal, false));
             const SZ target{fd.nelec, fd.ms2};
             DotBlockVec psi = fb.diagonal(); // any vector on the canonical structure

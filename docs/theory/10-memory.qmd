@@ -148,7 +148,7 @@ retain it and resident memory would ratchet upward.
 | paging hooks | `ChainStore` (`save_l`/`ensure_l`/`free_l`/`save_free_cs`/…) | `src/compop/sweep/chain_store.cpp` |
 | stub format | `bs_to_stub`, `vrows`/`vcols`, `velems` | `src/compop/core/blocksparse.cpp` |
 | spill + rehydration | `spill_ab`, `AbWriter`, `ChainStore::hydrate_ab` / `load_ab` | `src/compop/store/renorm_block.cpp`, `src/compop/store/block_pager.cpp`, `src/compop/sweep/chain_store.cpp` |
-| in-bond releases | `U1Matvec::release_host_operands`, `on_sources_done`, `malloc_trim_if_supported` | `src/compop/heff/comp.cpp`, `src/compop/store/renorm_block.cpp`, `src/compop/sweep/bond_step.cpp` |
+| in-bond releases | `CompMatvec::release_host_operands`, `on_sources_done`, `malloc_trim_if_supported` | `src/compop/heff/comp.cpp`, `src/compop/store/renorm_block.cpp`, `src/compop/sweep/bond_step.cpp` |
 | grown $A/B$ placement | `forecast_grow_placed`, `GrowAb` (stash cap, `AbSink`), `AbWriter::submit(…, append)` | `src/compop/sweep/bond_memory.cpp`, `src/compop/sweep/ops_u1.cpp`, `src/compop/renorm/grow_gpu.cpp`, `src/compop/store/block_pager.cpp` |
 | several roots: Davidson working set, `kcap` ladder | `dav_working_bytes`, `dav_peak_bytes`, `plan_solve`, `SolvePlan::kcap` | `include/compop/solver/davidson.hpp`, `src/compop/memory/planner.cpp` |
 | warm starts per root | `ChainStore::save_guess` / `load_guess` / `drop_guesses_from` | `src/compop/sweep/chain_store.cpp` |

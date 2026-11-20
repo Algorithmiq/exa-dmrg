@@ -11,7 +11,7 @@ struct BlockLayout;
 struct DotBlockVec;
 struct SecRange;
 struct SZ;
-struct SU2Heff;
+struct CompH;
 
 // The packed layout of Ψ (σ shares it): the wavefunction blocks in packed order, each with its dot
 // pair, its row and column entries, its (r0, c0) key in the block vector, its shape and its packed
@@ -52,6 +52,6 @@ struct PsiLayout {
 // target, in (li, rj) order. Throws when the packed vector passes the 32-bit offsets.
 PsiLayout psi_layout_u1(const SZ& target, const std::vector<SecRange>& Ls, const std::vector<SecRange>& Rs);
 // The SU(2) layout: the blocks of canonical_psi_su2 in its order.
-PsiLayout psi_layout_su2(const SU2Heff& h);
+PsiLayout psi_layout_su2(const CompH& h);
 
 } // namespace compop

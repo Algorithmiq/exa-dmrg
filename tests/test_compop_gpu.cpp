@@ -76,7 +76,7 @@ double gpu_diff(int K,
     // ORACLE: build_comp with comp_shell=false materializes the comp-op facs on the host → apply_bs (the
     // CPU block-sparse matvec, Eqs 9-13) is the reference σ. Both GPU paths below (materialized-forming and
     // shell-forming) must reproduce it to FP64 roundoff.
-    U1Matvec fb;
+    CompMatvec fb;
     fb.build(build_comp(Lb, c1, Rb, c2, ints, nel, sz, sys_normal, /*comp_shell=*/false));
     const SZ target{nel, sz};
     const DotBlockVec psi = DotBlockVec::from_dense(Psi, fb.h.sysSecs, fb.h.envSecs, target);
@@ -116,7 +116,7 @@ double gpu_diff(int K,
     // GpuExecutor forms their values in d_op from the recipe. Structure is identical to the materialized build,
     // so σ must match the materialized oracle bit-for-bit (up to FP roundoff). This is what gates the
     // build_comp-CPU / fh-RAM win: the shelled comp-op data is NEVER computed on the host.
-    U1Matvec fbS;
+    CompMatvec fbS;
     fbS.build(build_comp(Lb, c1, Rb, c2, ints, nel, sz, sys_normal, /*comp_shell=*/true));
     const MatvecPlan planS = fbS.make_device_plan();
     std::vector<double> ppsiS = planS.psi.pack(psi), psigS(planS.total_sig, 0.0);
@@ -124,8 +124,8 @@ double gpu_diff(int K,
     gfbS.apply_host(ppsiS.data(), psigS.data());
     const double d_shell = maxdiff(planS.psi.unpack(psigS).to_dense(4 * fbS.ML, 4 * fbS.MR), ref);
 
-    // The shell keeps the operator M-diagonal, so the block-sparse Davidson preconditioner (U1Matvec::diagonal,
-    // used in the GPU solve path) must be identical to the materialized build. Guards U1Matvec::diagonal, which the
+    // The shell keeps the operator M-diagonal, so the block-sparse Davidson preconditioner (CompMatvec::diagonal,
+    // used in the GPU solve path) must be identical to the materialized build. Guards CompMatvec::diagonal, which the
     // matvec comparison above does not exercise.
     const double d_diag =
         maxdiff(fbS.diagonal().to_dense(4 * fbS.ML, 4 * fbS.MR), fb.diagonal().to_dense(4 * fb.ML, 4 * fb.MR));
@@ -143,7 +143,7 @@ int main(int argc, char** argv) {
         std::printf("SKIP: test_compop_gpu (no CUDA device)\n");
         return 0;
     }
-    // Single-thread BLAS so the CPU U1Matvec reference is deterministic (matrix.hpp contract).
+    // Single-thread BLAS so the CPU CompMatvec reference is deterministic (matrix.hpp contract).
     setenv("OMP_NUM_THREADS", "1", 1);
     setenv("MKL_NUM_THREADS", "1", 1);
     const FCIDUMP fd = read_fcidump(argv[1]);

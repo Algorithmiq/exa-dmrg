@@ -24,7 +24,6 @@
 #include "compop/heff/comp.hpp"
 #include "compop/heff/matvec_su2.hpp"
 #include "compop/matvec/executor.hpp"
-#include "compop/matvec/plan_su2.hpp"
 #include "compop/renorm/grow_su2.hpp"
 #include "compop/solver/linear_operator.hpp"
 #include "compop/store/renorm_block.hpp"
@@ -174,7 +173,7 @@ int main(int argc, char** argv) {
             for (int q = K - 2; q >= b + 2; --q)
                 R = cap_block(grow_renorm_left(R, q, ints, complement(K, q, K - 1), none), 24, fill * (K - q));
             for (const bool sys_normal : {true, false}) {
-                U1Matvec mv;
+                CompMatvec mv;
                 mv.build(build_comp(L, b, R, b + 1, ints, fd.nelec, fd.ms2, sys_normal, true));
                 char name[64];
                 std::snprintf(name, sizeof name, "N2 U(1) bond %d %s", b, sys_normal ? "NC" : "CN");
@@ -193,12 +192,14 @@ int main(int argc, char** argv) {
             const RenormBlock L = init_renorm_block(0, ints, {1, 2, 3});
             const RenormBlock R = init_renorm_block(3, ints, {0, 1, 2});
             for (const SZ target : {SZ{4, 0}, SZ{4, 2}}) {
-                const SU2Heff h = build_heff_su2(L, 1, R, 2, ints, target);
+                CompMatvec mv;
+                mv.build(build_comp_su2(L, 1, R, 2, ints, target));
                 char name[64];
                 std::snprintf(name, sizeof name, "H4 SU(2) N=%d 2S=%d", target.n, target.two_sz);
-                check_plan(name, make_plan_su2(h).plan, w);
+                check_plan(name, mv.make_host_plan(), w);
+                mv.set_chunk_budget(64);
                 std::snprintf(name, sizeof name, "H4 SU(2) N=%d 2S=%d chunked", target.n, target.two_sz);
-                check_plan(name, make_plan_su2(h, 64).plan, w);
+                check_plan(name, mv.make_host_plan(), w);
             }
         }
         {
@@ -209,12 +210,14 @@ int main(int argc, char** argv) {
             const RenormBlock L = grow_su2(X0, 1, ints, {2, 3, 4}, blockc_identity_su2(cb0, X0.secs), true, true);
             const RenormBlock R = init_renorm_block(4, ints, {0, 1, 2, 3});
             for (const SZ target : {SZ{3, 1}, SZ{4, 0}}) {
-                const SU2Heff h = build_heff_su2(L, 2, R, 3, ints, target);
+                CompMatvec mv;
+                mv.build(build_comp_su2(L, 2, R, 3, ints, target));
                 char name[64];
                 std::snprintf(name, sizeof name, "Li SU(2) N=%d 2S=%d", target.n, target.two_sz);
-                check_plan(name, make_plan_su2(h).plan, w);
+                check_plan(name, mv.make_host_plan(), w);
+                mv.set_chunk_budget(256);
                 std::snprintf(name, sizeof name, "Li SU(2) N=%d 2S=%d chunked", target.n, target.two_sz);
-                check_plan(name, make_plan_su2(h, 256).plan, w);
+                check_plan(name, mv.make_host_plan(), w);
             }
         }
     }

@@ -80,7 +80,7 @@ int main(int argc, char** argv) {
     RenormBlock R = init_renorm_block(K - 1, ints, complement(K, K - 1, K - 1));
     for (int q = K - 2; q >= b + 2; --q)
         R = cap_block(grow_renorm_left(R, q, ints, complement(K, q, K - 1), none), 24);
-    U1Matvec fb;
+    CompMatvec fb;
     fb.build(build_comp(L, b, R, b + 1, ints, fd.nelec, fd.ms2, true, false));
     const MatvecPlan plan = fb.make_device_plan();
     const DotBlockVec diag = fb.diagonal();

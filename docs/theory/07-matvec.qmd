@@ -53,7 +53,7 @@ matrices never reach the GPU — they exist only inside $w$.
 ::: {.callout-note title="In the code"}
 The $\mu$-term list (`CompH::terms`, a `TermList` of `HTerm` with the four operator pointers,
 [`include/compop/heff/term_list.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/heff/term_list.hpp))
-comes from `build_comp` (chapter 5). `U1Matvec::build` hands it to the chain expander of the
+comes from `build_comp` (chapter 5). `CompMatvec::build` hands it to the chain expander of the
 run's symmetry, `U1ChainExpander::units`
 ([`src/compop/matvec/expand_u1.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/matvec/expand_u1.cpp)),
 which expands it over the dot transitions (`dot_transitions`) into the flat list of units —
@@ -100,7 +100,7 @@ buffer), `G2` (stage-2 GEMMs into $V$), `Red` (the weighted reduction
 $\sigma[\text{dst}] \mathrel{+}= \zeta \cdot V[\text{src}]$, with `from_u` marking
 identity-$O^L$ terms). It is built once per bond by the `PlanCompiler`
 ([`src/compop/matvec/compiler.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/matvec/compiler.cpp))
-from the chains `U1ChainExpander::expand` gives per unit (`U1Matvec::make_device_plan` and
+from the chains `U1ChainExpander::expand` gives per unit (`CompMatvec::make_device_plan` and
 `make_host_plan` in [`src/compop/matvec/comp_plan.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/matvec/comp_plan.cpp)
 call it), and executed by `GpuExecutor`
 ([`src/compop/backend/gpu/comp_bs.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/backend/gpu/comp_bs.cu))
@@ -111,9 +111,9 @@ drops the stage-1 GEMMs of a unit whose $U$ block nothing reads: the left operat
 in that sector. `order_chains` then picks each chain's order from the GEMM shapes alone. A chain in
 the other order carries `G1::op_left` on its stage-1 GEMMs and `G2::op_right` on its stage-2
 GEMMs, and the schedule batches the two orders apart (`GemmRun::op_left`). `Matvec` ([`include/compop/matvec/matvec.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/matvec/matvec.hpp))
-holds a bond's plans and executors for either symmetry. The map-based `U1Matvec::apply_bs`
-performs the identical contraction straight from the units over materialized factors and is
-the test oracle; `apply_bs_via_plan` replays the *plan* on the CPU, chunk by chunk, to validate
+holds a bond's plans and executors, and `CompMatvec` is its one subclass for either symmetry. The
+map-based `CompMatvec::apply_bs` performs the identical contraction straight from the units over
+materialized factors (`apply_su2` in SU(2)) and is the test oracle; `apply_bs_via_plan` replays the *plan* on the CPU, chunk by chunk, to validate
 that plan and oracle agree.
 :::
 
@@ -182,7 +182,7 @@ The reducer `reduce_recipe`
 shared with the spin-adapted matvec and the host grow) turns each recipe into factor lists: a single
 stored operator on the identity dot is borrowed, every other factor becomes a shell, and the
 reductions that form it are emitted as `FormEntry` lists (`CompH::comp_forms`), one per shell
-output block. The spin-adapted matvec takes the same forming (`SU2Heff::forms`). `U1Matvec::compile_plan` in
+output block. The spin-adapted matvec takes the same forming. `CompMatvec::compile_plan` in
 [`src/compop/matvec/comp_plan.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/matvec/comp_plan.cpp)
 collects them in a `FormingSet` and `PlanCompiler::compile` turns them into the plan's `Form` (resident) and `CForm` (rolling, per chunk) entries and
 decides the mode (`form_resident`, adaptive by default). The promotion budget is
@@ -245,7 +245,7 @@ the host space in
 decides between them for both symmetries: it builds the device executor (once more with the
 tight plan when it does not fit), takes one vote of every rank and falls back to the host
 space when the device cannot host the bond or its subspace (a collective decision under MPI).
-The preconditioner is `U1Matvec::diagonal` (`SU2Matvec::diagonal` in SU(2)), over the rank's
+The preconditioner is `CompMatvec::diagonal`, the chain expander's diagonal, over the rank's
 own terms; the vector space completes it. Warm-start guesses are canonicalized onto
 the bond's block structure by `match_guess`, which drops a guess the match left as roundoff debris
 ([`include/compop/solver/bond_solve.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/solver/bond_solve.hpp)),
@@ -291,8 +291,8 @@ solver's peak.
 |---|---|---|---|
 | $\mu$-term assembly | chapter 5 | `build_comp`, `HTerm`, `TermList`, `CompH` | `src/compop/heff/comp_build.cpp`, `include/compop/heff/term_list.hpp`, `include/compop/heff/comp.hpp` |
 | term expansion | @eq-term | `U1ChainExpander::units`, `::Unit`, `dot_transitions`, `SymmetryRules` | `src/compop/matvec/expand_u1.cpp`, `include/compop/core/symmetry.hpp` |
-| reference matvec (oracle) | @eq-twostage | `U1Matvec::apply_bs` | `src/compop/heff/comp.cpp` |
-| bond matvec | @eq-twostage | `Matvec`, `U1Matvec`, `SU2Matvec` | `src/compop/matvec/matvec.cpp`, `src/compop/matvec/comp_plan.cpp`, `src/compop/matvec/plan_su2.cpp` |
+| reference matvec (oracle) | @eq-twostage | `CompMatvec::apply_bs`, `apply_su2` | `src/compop/heff/comp.cpp`, `src/compop/heff/matvec_su2.cpp` |
+| bond matvec | @eq-twostage | `Matvec`, `CompMatvec` | `src/compop/matvec/matvec.cpp`, `src/compop/matvec/comp_plan.cpp` |
 | GPU plan | @eq-twostage | `PlanCompiler`, `CompilePolicy`, `U1ChainExpander::expand`, `prune_chains`, `order_chains`, `MatvecPlan`, `OperandResolver`, `plan_budget` | `src/compop/matvec/compiler.cpp`, `src/compop/matvec/expand_u1.cpp`, `src/compop/matvec/chains.cpp`, `src/compop/store/operand.cpp`, `src/compop/matvec/budget.cpp` |
 | GEMM schedule | — | `GemmScheduler`, `ExecSchedule`, `ScheduleStrategy` | `src/compop/matvec/schedule.cpp`, `include/compop/matvec/schedule.hpp` |
 | host plan executor | @eq-twostage | `HostExecutor` (the `HostColour` schedule with BLAS), `HostOperands` | `src/compop/matvec/host_exec.cpp` |
@@ -304,5 +304,5 @@ solver's peak.
 | Davidson | — | `davidson`, `LinearOperator`, `VectorSpace`, `make_host_space`, `make_device_space` | `src/compop/solver/davidson.cpp`, `src/compop/solver/davidson_host.cpp`, `src/compop/backend/gpu/davidson.cu` |
 | executor widening | [chapter 15](15-excited-states.qmd#sec-wide) | `GpuExecutor` (`kcap`, `bind_cols`, `apply_block_device`), `HostExecutor::apply_block_host`, `PsiLayout::wide_pos`, `gather_wide`, `scatter_wide` | `src/compop/backend/gpu/comp_bs.cu`, `src/compop/matvec/host_exec.cpp`, `src/compop/matvec/psi_layout.cpp` |
 | block apply layout | — | `BlockLayout`, `LinearOperator::max_cols`, `apply_block_host`, `apply_block_device` | `include/compop/solver/linear_operator.hpp` |
-| preconditioner | — | `U1Matvec::diagonal` → `U1ChainExpander::diagonal`, `SU2Matvec::diagonal` → `SU2ChainExpander::diagonal` (operator diagonals: `OpDiagonals`) | `src/compop/heff/comp.cpp`, `src/compop/matvec/expand_u1.cpp`, `src/compop/matvec/plan_su2.cpp`, `src/compop/matvec/expand_su2.cpp`, `src/compop/matvec/diagonal_internal.hpp` |
+| preconditioner | — | `CompMatvec::diagonal` → `U1ChainExpander::diagonal` / `SU2ChainExpander::diagonal` (operator diagonals: `OpDiagonals`) | `src/compop/heff/comp.cpp`, `src/compop/matvec/expand_u1.cpp`, `src/compop/matvec/expand_su2.cpp`, `src/compop/matvec/diagonal_internal.hpp` |
 | wavefunction structure | — | `DotBlockVec`, `match_structure`, `PsiLayout::pack` / `unpack` | `include/compop/core/blockvec.hpp`, `src/compop/matvec/psi_layout.cpp` |

@@ -1,6 +1,6 @@
-// U1Matvec — the plans: the packed block-sparse GEMM plan (operator dedup, U/V chunking, forming
-// wiring) under the device or the host budget. The reference matvec and the CPU plan replay live
-// in comp.cpp.
+// CompMatvec — the plans: the packed block-sparse GEMM plan (operator dedup, U/V chunking, forming
+// wiring) under the device or the host budget, for either symmetry's chain expander. The reference
+// matvec and the CPU plan replay live in comp.cpp.
 #include "compop/heff/comp.hpp"
 
 #include <algorithm>
@@ -43,7 +43,7 @@ namespace {
 // no d_op: those sets are in the driver's resident ledger already. cre/des-region hits count
 // apart, once per region slot (a des key shares its cre slot): the budget decides whether they
 // become d_op copies. stash: the parkable grow source (nullptr: none), searched for operands.
-OperandCensus operand_census(const U1ChainExpander& ex,
+OperandCensus operand_census(const ChainExpander& ex,
                              const CompH& h,
                              const GpuBondCtx* op_ctx,
                              const GpuBondCtx* stash) {
@@ -79,11 +79,12 @@ OperandCensus operand_census(const U1ChainExpander& ex,
             }
         };
         for (long t = 0; t < ex.size(); ++t) {
-            const U1ChainExpander::Unit& tm = ex.unit(t);
-            if (tm.OR && seen.emplace(tm.OR, 0).second)
-                count(tm.OR);
-            if (tm.OL && seen.emplace(tm.OL, 0).second)
-                count(tm.OL);
+            const BlockSparseOp *OL = nullptr, *OR = nullptr;
+            ex.operands(t, OL, OR);
+            if (OR && seen.emplace(OR, 0).second)
+                count(OR);
+            if (OL && seen.emplace(OL, 0).second)
+                count(OL);
         }
     }
     if (!c.ab_used)
@@ -98,11 +99,14 @@ OperandCensus operand_census(const U1ChainExpander& ex,
         }
     if (stash) {
         bool used = false;
-        for (long t = 0; t < ex.size() && !used; ++t)
-            for (const BlockSparseOp* O : {ex.unit(t).OL, ex.unit(t).OR})
+        for (long t = 0; t < ex.size() && !used; ++t) {
+            const BlockSparseOp *OL = nullptr, *OR = nullptr;
+            ex.operands(t, OL, OR);
+            for (const BlockSparseOp* O : {OL, OR})
                 if (O)
                     for (int x = 0; x < O->nblocks() && !used; ++x)
                         used = stash->has_own(operand_handle(*O, x));
+        }
         for (const auto& kv : h.comp_forms) {
             if (used)
                 break;
@@ -119,7 +123,7 @@ OperandCensus operand_census(const U1ChainExpander& ex,
 
 } // namespace
 
-PlanBudget U1Matvec::plan_budget_for(bool tight, long n) const {
+PlanBudget CompMatvec::plan_budget_for(bool tight, long n) const {
     const MatvecMemory mem = matvec_memory(tight);
     const OperandCensus census = operand_census(*ex_, h, op_ctx_, mem.stash > 0 ? compop_park_stash_get() : nullptr);
     PlanRequest req;
@@ -155,9 +159,9 @@ PlanBudget U1Matvec::plan_budget_for(bool tight, long n) const {
     return b1;
 }
 
-MatvecPlan U1Matvec::make_device_plan(bool tight) const {
+MatvecPlan CompMatvec::make_device_plan(bool tight) const {
     if (!ex_)
-        throw std::logic_error("U1Matvec: the plan of a bond that was not built");
+        throw std::logic_error("CompMatvec: the plan of a bond that was not built");
     ex_->prepare();
     PlanBudget pb = plan_budget_for(tight, ex_->layout().total);
     if (roots() > 1) // U and V are held once per column
@@ -168,14 +172,14 @@ MatvecPlan U1Matvec::make_device_plan(bool tight) const {
     return p;
 }
 
-MatvecPlan U1Matvec::make_host_plan() const {
+MatvecPlan CompMatvec::make_host_plan() const {
     if (!ex_)
-        throw std::logic_error("U1Matvec: the plan of a bond that was not built");
+        throw std::logic_error("CompMatvec: the plan of a bond that was not built");
     ex_->prepare();
     return compile_plan(host_plan_budget(chunk_budget_));
 }
 
-MatvecPlan U1Matvec::compile_plan(const PlanBudget& pb) const {
+MatvecPlan CompMatvec::compile_plan(const PlanBudget& pb) const {
     // The units are this rank's (build): under MPI each rank's plan (and its d_op upload/forming
     // set) covers its own units — the σ it produces is partial and the driver completes it.
     // Content dedup: the factors feeding the matvec store their blocks as separate copies, so
@@ -239,8 +243,8 @@ MatvecPlan U1Matvec::compile_plan(const PlanBudget& pb) const {
     // bond (match by ML/MR/nterm): dimH stable ⇒ full plan reuse would be possible; setH stable,
     // dimH not ⇒ structure reuse (restamp dims); both varying ⇒ no caching opportunity.
     if (prof_level() >= 3) { // plan signature (op counts + determinism hashes) — deep debug only
-        const std::vector<SecRange>& Ls = ex_->Ls();
-        const std::vector<SecRange>& Rs = ex_->Rs();
+        const std::vector<SecRange>& Ls = h.sysSecs;
+        const std::vector<SecRange>& Rs = h.envSecs;
         const int nL = static_cast<int>(Ls.size()), nR = static_cast<int>(Rs.size());
         auto hsec = [](const std::vector<SecRange>& S, bool withdim) -> std::uint64_t {
             std::vector<std::array<int, 3>> v;

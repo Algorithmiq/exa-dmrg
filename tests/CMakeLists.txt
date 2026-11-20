@@ -339,7 +339,7 @@ add_test(NAME compop_trial COMMAND test_compop_trial
 set_tests_properties(compop_trial PROPERTIES
                      ENVIRONMENT "OMP_NUM_THREADS=1;MKL_NUM_THREADS=1")
 # Same sweep through the device-resident GpuComp path (COMPOP_GPU). On a machine without a GPU
-# the gate falls back to the CPU U1Matvec, so this stays green everywhere; on a GPU it exercises
+# the gate falls back to the CPU CompMatvec, so this stays green everywhere; on a GPU it exercises
 # the wired end-to-end path (H4 = FCI).
 add_test(NAME compop_sweep_gpu COMMAND test_compop_sweep
          ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635)
@@ -517,7 +517,7 @@ foreach(variant "" "_full")
 endforeach()
 set_tests_properties(compop_wide_apply_full compop_wide_apply_rolling_full PROPERTIES LABELS long)
 
-# The device-resident GpuComp executor == CPU U1Matvec to FP64 roundoff (<1e-10) on real bonds.
+# The device-resident GpuComp executor == CPU CompMatvec to FP64 roundoff (<1e-10) on real bonds.
 # Skips itself when no CUDA device is present.
 add_executable(test_compop_gpu test_compop_gpu.cpp)
 target_link_libraries(test_compop_gpu PRIVATE compop)

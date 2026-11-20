@@ -50,9 +50,6 @@ struct PlanRequest {
 // The U/V and forming budget of one plan and the residency changes it assumes.
 struct PlanBudget {
     long uv_budget = 0; // per reused U/V buffer (doubles)
-    // The U/V budget from the plan's operand table and Ψ/σ sizes, read once the table is complete
-    // and before the merge (empty: uv_budget).
-    std::function<long(const MatvecPlan&)> uv;
     bool form_resident = true;
     long window_budget = 0;      // the rolling window cap (doubles)
     std::size_t up_doubles = 0;  // distinct uploaded operand doubles

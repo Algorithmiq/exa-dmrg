@@ -369,8 +369,8 @@ MatvecPlan PlanCompiler::compile(const ChainExpander& src, const PlanBudget& pb,
     // The units in passes of policy.batch: the chains of a pass are the largest host transient and
     // coexist with the plan's entries, so a pass is expanded (in parallel), merged and freed before
     // the next. The merge carries its state across passes, so the plan does not depend on the pass
-    // size. One pass runs even without units: it reads the budget.
-    long budget = 0;
+    // size. One pass runs even without units.
+    const long budget = pb.uv_budget;
     for (long u0 = 0; u0 == 0 || u0 < n; u0 += step) {
         const long u1 = std::min(u0 + step, n);
         const long nb = u1 - u0;
@@ -412,8 +412,6 @@ MatvecPlan PlanCompiler::compile(const ChainExpander& src, const PlanBudget& pb,
                 gflat.push_back(table.add(oh));
             }
         }
-        if (u0 == 0)
-            budget = pb.uv ? pb.uv(p) : pb.uv_budget;
         // Placement (sequential): each unit's chunk, its U/V bases and its entry offsets. A chunk
         // is open once it holds any entry or extent: a unit with the identity on the R block writes
         // no U, and a run of them must still close the chunk on its V extent and window; a unit
