@@ -1,5 +1,5 @@
 // Device-resident GPU grow: the fused form+project executor (form_and_project_facs_gpu) behind the entry
-// points form_project_all_sys/env_gpu (renorm_block.cpp) and form_project_facs_gpu (the SU(2) grow).
+// points form_project_all_sys/env_gpu (renorm_block.cpp) and form_project_facs_gpu (a given recipe).
 #include "compop/algebra/dotblocks.hpp"
 #include "compop/core/coupled.hpp" // dot_pair / n_dot_states — the centre-site index space
 #include "compop/core/symmetry.hpp"
@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdint>
 #include <cstdio>
 #include <functional>
 #include <limits>
@@ -78,24 +79,24 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
     const GpuBondCtx* src_ctx = nullptr,
     std::size_t stash_cap = 0,
     ShDevice* shd = nullptr,
-    bool distribute = true,
-    const std::function<void()>& on_sources_planned = {},
     const AbSink* ab_sink = nullptr) {
     auto parity = [&](int sec) { return (secs[sec].q.n & 1) ? -1.0 : 1.0; };
     // Group the recipe by (family, output operator key). The family tag keeps e.g. S {i,s,0,0} distinct
     // from A {i,0,0,0} in the unified call. keyList is sorted so a chunk is a contiguous range of operators
     // and the grouping is deterministic.
     std::unordered_map<std::array<int, 5>, std::vector<const SContrib*>, ArrayHash> bykey;
+    // The mode is read here, on the calling thread: the planning threads below take it from these.
     const SymmetryRules& rules = symmetry_rules();
+    const SymMode mode = rules.kind;
+    const bool su2 = rules.spin_adapted();
+    const int nds = rules.n_dot_states;
     for (const SContrib& c : recipe) {
         // Multi-rank: drop the A/B (and P/Q) outputs owned by other ranks — this rank forms
         // and projects only its 2-index share (the K²·M³-dominant grow work). The missing keys
         // come back as empty take()s and the stores stay owned-share (every downstream consumer
         // is ownership-aligned); cre/S/H stay replicated-compute (their inputs are all local).
-        // A caller with replicated stores (distribute = false) keeps every output on every rank.
-        if (distribute
-            && (c.family == recipe_code(Fam::A) || c.family == recipe_code(Fam::B) || c.family == recipe_code(Fam::P)
-                || c.family == recipe_code(Fam::Q))
+        if ((c.family == recipe_code(Fam::A) || c.family == recipe_code(Fam::B) || c.family == recipe_code(Fam::P)
+             || c.family == recipe_code(Fam::Q))
             && compop_pair_owner(rules.pair_site(c.key[0], c.key[2]), rules.pair_site(c.key[1], c.key[3]))
                    != compop_mpi().rank)
             continue;
@@ -116,7 +117,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
     // structure. Only the execution is dropped (see the flattening below). des follows cre — it is
     // the transpose of it, and the transpose of a stub is a stub.
     std::vector<char> structOnly(nop, 0);
-    if (distribute && compop_mpi().size > 1)
+    if (compop_mpi().size > 1 && compop_cd_distributed())
         for (int i = 0; i < nop; ++i)
             if (keyList[i][0] == recipe_code(Fam::Cre)
                 && compop_s_term_owner(keyList[i][1], keyList[i][2]) != compop_mpi().rank)
@@ -169,16 +170,11 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
         auto add_key = [&](std::array<int, 5> key) {
             ShKey k;
             k.key = key;
+            const OpSymSet s_sym = op_sym(OpKind::S, key[2], 0);
             for (int ob = 0; ob < nos; ++ob)
                 for (int ok = 0; ok < nos; ++ok) {
-                    bool allowed;
-                    if (key[0] == recipe_code(Fam::S)) {
-                        const SZ dq(-1, key[2] == 0 ? -1 : +1);
-                        allowed = os[ob].q == os[ok].q + dq;
-                    }
-                    else {
-                        allowed = ob == ok;
-                    }
+                    const bool allowed =
+                        key[0] == recipe_code(Fam::S) ? sym_allows(s_sym, os[ob].q, os[ok].q) : ob == ok;
                     if (!allowed)
                         continue;
                     k.slot[{ob, ok}] = k.len;
@@ -191,7 +187,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
         std::vector<int> ext(shd->externals);
         std::sort(ext.begin(), ext.end());
         for (int i : ext)
-            for (int sp = 0; sp < 2; ++sp)
+            for (int sp = 0; sp < n_one_channels(); ++sp)
                 add_key({recipe_code(Fam::S), i, sp, 0, 0});
         add_key({recipe_code(Fam::H), 0, 0, 0, 0});
         // Slab budget: the run's comp-S slab budget, the same on every rank (one collective per slab).
@@ -222,6 +218,20 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
                          shk.size(),
                          off * 8 / 1048576.0,
                          shs.size());
+        // Every rank issues the same slab collectives: the structure of every slab (its keys and
+        // their lengths) is agreed before the first one starts.
+        std::uint64_t h = 1469598103934665603ull;
+        auto mix = [&h](long long v) { h = (h ^ static_cast<std::uint64_t>(v)) * 1099511628211ull; };
+        for (const ShSlab& sl : shs) {
+            mix(sl.len);
+            for (int q = sl.k0; q < sl.k1; ++q) {
+                for (int v : shk[static_cast<std::size_t>(q)].key)
+                    mix(v);
+                mix(shk[static_cast<std::size_t>(q)].len);
+            }
+        }
+        if (!compop_all_agree_u64(h))
+            throw std::runtime_error("grow S/H: the slab structure differs between the ranks");
     }
     // Owned-key staging for the whole completion: every owned S key and the H key at a fixed
     // pinned offset, so a slab's download is queued to the download lane the moment its
@@ -371,7 +381,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
             for (int x = 0; x < c.src->nblocks(); ++x)
                 add(*c.src, x);
         }
-        for (int b = 0; b < n_dot_states(); ++b)
+        for (int b = 0; b < nds; ++b)
             for (int j = 0; j < C.slice[b].nblocks(); ++j) {
                 const OperandHandle h = iso_handle(C, b, j);
                 if (seen.emplace(h.host, 0).second)
@@ -407,6 +417,17 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
     // for any operator, not just the small ones. The projection is a sum over facs, so splitting it is
     // math-invariant (a reordered FP sum, within executor roundoff).
     std::vector<std::vector<SubPlan>> perKey(nop); // ≥1 sub-plan per operator key
+    // The recoupling scalar of a chain depends only on the side, the fac's ranks, the spins of its
+    // block sectors, the dot transition and the spins of the kept sector pair (a partner's taken in
+    // the untransposed order); each thread memoizes it by those.
+    auto f1_key = [&C](const std::array<int, 3>& ranks, int sb, int sk, int a, int b, int kb, int kk) -> std::uint64_t {
+        std::uint64_t x = static_cast<std::uint64_t>((ranks[0] * 3 + ranks[1]) * 3 + ranks[2]);
+        x = x << 1 | (C.sysSide ? 1u : 0u);
+        x = x << 4 | static_cast<std::uint64_t>(a * 3 + b);
+        for (const int v : {sb, sk, kb, kk})
+            x = x << 12 | static_cast<std::uint64_t>(v);
+        return x;
+    };
     // Phase 1 (parallel descriptor build): the operator sums expanded into matrix products on the
     // host. Scope created by the master before the parallel region → wall time.
     auto _p1 = std::make_unique<CProfScope>("grow/fap_plan1");
@@ -431,7 +452,6 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
         };
         std::vector<FacDesc> facs;
         std::unordered_map<std::array<int, 7>, int, ArrayHash> fbmap; // (did, ob, ok, ranks, hc_pair) → facs idx
-        const bool su2 = sym_mode() == SymMode::SU2;
         for (const SContrib* cp : bykey.at(keyList[op])) {
             const SContrib& c = *cp;
             const BlockSparseOp& src = *c.src;
@@ -446,7 +466,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
                 // scaled per block by c_adj of the adjoint's (bra, ket) labels — the stored block's
                 // (ket, bra). A literal-transpose partner (hc_pair) transposes the result once more.
                 if (c.tr && su2)
-                    w *= c_adj(secs[src.ket[x]].q.two_sz, secs[src.bra[x]].q.two_sz, c.two_k_src);
+                    w *= c_adj(secs[src.ket[x]].q.two_sz, secs[src.bra[x]].q.two_sz, c.two_k_src, mode);
                 const bool tr = c.tr != c.hc_pair;
                 const int ob = tr ? src.ket[x] : src.bra[x];
                 const int ok = tr ? src.bra[x] : src.ket[x];
@@ -475,9 +495,9 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
         for (FacDesc& f : facs) {
             const DenseMatrix& dot = dots[f.did];
             std::size_t e = static_cast<std::size_t>(f.rows) * f.cols; // fac
-            for (int b = 0; b < n_dot_states(); ++b) {
+            for (int b = 0; b < nds; ++b) {
                 bool need = false;
-                for (int a = 0; a < n_dot_states(); ++a)
+                for (int a = 0; a < nds; ++a)
                     if (dot(a, b) != 0.0) {
                         need = true;
                         break;
@@ -489,8 +509,8 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
                     if (f.ok == Cb.bra[j])
                         e += static_cast<std::size_t>(f.rows) * Cb.blk[j].cols(); // P1
             }
-            for (int a = 0; a < n_dot_states(); ++a)
-                for (int b = 0; b < n_dot_states(); ++b) {
+            for (int a = 0; a < nds; ++a)
+                for (int b = 0; b < nds; ++b) {
                     if (dot(a, b) == 0.0)
                         continue;
                     const BlockSparseOp& Cb = C.slice[b];
@@ -565,9 +585,9 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
             for (const auto& fkv : opfacs) {
                 const int did = fkv.first;
                 const DenseMatrix& dot = dots[did];
-                for (int b = 0; b < n_dot_states(); ++b) {
+                for (int b = 0; b < nds; ++b) {
                     bool need = false;
-                    for (int a = 0; a < n_dot_states(); ++a)
+                    for (int a = 0; a < nds; ++a)
                         if (dot(a, b) != 0.0) {
                             need = true;
                             break;
@@ -622,8 +642,8 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
             for (const auto& fkv : opfacs) {
                 const int did = fkv.first;
                 const DenseMatrix& dot = dots[did];
-                for (int a = 0; a < n_dot_states(); ++a)
-                    for (int b = 0; b < n_dot_states(); ++b) {
+                for (int a = 0; a < nds; ++a)
+                    for (int b = 0; b < nds; ++b) {
                         const double wd = dot(a, b); // fac coeff folded into forming ⇒ just dot(a,b)
                         if (wd == 0.0)
                             continue;
@@ -643,26 +663,36 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
                                     // the partner evaluates the scalar with the untransposed labels
                                     const FacDesc& f = facs[static_cast<std::size_t>(fidx)];
                                     const std::vector<SecRange>& kept = C.keptSecs;
-                                    w *= f.hc_pair ? block_dot_factor(f.two_k_src,
-                                                                      f.two_k_dot,
-                                                                      f.two_k_out,
-                                                                      secs[f.ok].q,
-                                                                      secs[f.ob].q,
-                                                                      b,
-                                                                      a,
-                                                                      kept[Mket].q,
-                                                                      kept[Mbra].q,
-                                                                      C.sysSide)
-                                                   : block_dot_factor(f.two_k_src,
-                                                                      f.two_k_dot,
-                                                                      f.two_k_out,
-                                                                      secs[f.ob].q,
-                                                                      secs[f.ok].q,
-                                                                      a,
-                                                                      b,
-                                                                      kept[Mbra].q,
-                                                                      kept[Mket].q,
-                                                                      C.sysSide);
+                                    const SZ& sb = f.hc_pair ? secs[f.ok].q : secs[f.ob].q;
+                                    const SZ& sk = f.hc_pair ? secs[f.ob].q : secs[f.ok].q;
+                                    const SZ& kb = f.hc_pair ? kept[Mket].q : kept[Mbra].q;
+                                    const SZ& kk = f.hc_pair ? kept[Mbra].q : kept[Mket].q;
+                                    const int da = f.hc_pair ? b : a, db = f.hc_pair ? a : b;
+                                    const std::uint64_t key = f1_key({f.two_k_src, f.two_k_dot, f.two_k_out},
+                                                                     sb.two_sz,
+                                                                     sk.two_sz,
+                                                                     da,
+                                                                     db,
+                                                                     kb.two_sz,
+                                                                     kk.two_sz);
+                                    static thread_local std::unordered_map<std::uint64_t, double> f1_memo;
+                                    auto fit = f1_memo.find(key);
+                                    if (fit == f1_memo.end())
+                                        fit = f1_memo
+                                                  .emplace(key,
+                                                           block_dot_factor(f.two_k_src,
+                                                                            f.two_k_dot,
+                                                                            f.two_k_out,
+                                                                            sb,
+                                                                            sk,
+                                                                            da,
+                                                                            db,
+                                                                            kb,
+                                                                            kk,
+                                                                            C.sysSide,
+                                                                            mode))
+                                                  .first;
+                                    w *= fit->second;
                                     if (w == 0.0)
                                         continue;
                                 }
@@ -718,13 +748,6 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
         } // end fac-batch loop
     } // end per-key loop
     _p1.reset(); // close grow/fap_plan1 (phase 1 wall)
-    // Phase 1 was the last reader of the sources' host structure, and the chunks below resolve them
-    // on the device by key: once `ctx` holds them (its upload is otherwise deferred to the first
-    // chunk), the caller may release their host copies.
-    if (on_sources_planned) {
-        ctx.ensure_uploaded();
-        on_sources_planned();
-    }
 
     // Flatten the per-key sub-plans into one list (the unit phase 2 chunks over). A structure-only
     // key never reaches it: its output is emitted here as a stub (block keys + true dims from the
@@ -1088,21 +1111,17 @@ std::map<std::array<int, 5>, BlockSparseOp> form_project_facs_gpu(const std::vec
                                                                   const std::vector<DenseMatrix>& dots,
                                                                   const std::vector<SecRange>& secs,
                                                                   const BlockC& C,
-                                                                  const std::function<void()>& on_sources_planned,
-                                                                  const GpuBondCtx* src_ctx) {
+                                                                  ShDevice* shd) {
     gpu_bs_release_matvec_buffers(); // the bond's matvec is done → its pool is the grow's VRAM
-    // replicated stores: every rank keeps every output (the terms are distributed instead)
     return form_and_project_facs_gpu(recipe,
                                      dots,
                                      secs,
                                      C,
                                      /*ab_ctx=*/nullptr,
                                      /*ab_layout=*/nullptr,
-                                     src_ctx,
+                                     /*src_ctx=*/nullptr,
                                      /*stash_cap=*/0,
-                                     /*shd=*/nullptr,
-                                     /*distribute=*/false,
-                                     on_sources_planned);
+                                     shd);
 }
 
 // Full unified fused form+project: all families (normal cre/A/B + complementary S + the
@@ -1130,18 +1149,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_project_all_sys_gpu(
         comp_grow_recipe(X, p, ints, externals, bx, /*sysSide=*/true, recipe, dots);
     }
     gpu_bs_release_matvec_buffers(); // matvec done for this bond → free its pool so the grow reuses the VRAM
-    return form_and_project_facs_gpu(recipe,
-                                     dots,
-                                     bx.secs,
-                                     C,
-                                     ab_ctx,
-                                     ab_layout,
-                                     src_ctx,
-                                     stash_cap,
-                                     shd,
-                                     /*distribute=*/true,
-                                     {},
-                                     ab_sink);
+    return form_and_project_facs_gpu(recipe, dots, bx.secs, C, ab_ctx, ab_layout, src_ctx, stash_cap, shd, ab_sink);
 }
 std::map<std::array<int, 5>, BlockSparseOp> form_project_all_env_gpu(
     const RenormBlock& X,
@@ -1163,18 +1171,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_project_all_env_gpu(
         comp_grow_recipe(X, p, ints, externals, bx, /*sysSide=*/false, recipe, dots);
     }
     gpu_bs_release_matvec_buffers(); // matvec done for this bond → free its pool so the grow reuses the VRAM
-    return form_and_project_facs_gpu(recipe,
-                                     dots,
-                                     bx.secs,
-                                     C,
-                                     ab_ctx,
-                                     ab_layout,
-                                     src_ctx,
-                                     stash_cap,
-                                     shd,
-                                     /*distribute=*/true,
-                                     {},
-                                     ab_sink);
+    return form_and_project_facs_gpu(recipe, dots, bx.secs, C, ab_ctx, ab_layout, src_ctx, stash_cap, shd, ab_sink);
 }
 
 } // namespace compop

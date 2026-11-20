@@ -126,7 +126,6 @@ int main(int argc, char** argv) {
                                   blockc_identity_su2(couple(X.secs, X.dim(), true), X.secs),
                                   true,
                                   false,
-                                  false,
                                   /*form_pq=*/false));
         }
         Rc[static_cast<std::size_t>(K - 1)] = init_renorm_block(K - 1, ints, range(0, K - 2), 'R');
@@ -137,7 +136,6 @@ int main(int argc, char** argv) {
                                                        ints,
                                                        range(0, k - 1),
                                                        blockc_identity_su2(couple(X.secs, X.dim(), false), X.secs),
-                                                       false,
                                                        false,
                                                        false,
                                                        /*form_pq=*/false);

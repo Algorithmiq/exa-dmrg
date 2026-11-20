@@ -22,6 +22,7 @@
 #include "compop/algebra/dotblocks.hpp"
 #include "compop/algebra/dotblocks_internal.hpp" // the complementary recipes of the dense grow
 #include "compop/backend/device.hpp"
+#include "compop/backend/gpu_runtime.hpp"
 #include "compop/backend/transfer.hpp"
 #include "compop/comm/device_coll.hpp"
 #include "compop/comm/mpi.hpp"     // compop_pair_owner / allgather — distributed-grow A/B replication
@@ -420,11 +421,11 @@ void allreduce_grow_sh(RenormBlock& Y) {
     // read each other's key streams as garbage. The Δq-allowed extent of S(i,s) over the block's
     // sectors depends only on the (rank-uniform) basis, so it is the same measure everywhere.
     const auto uniform_elems = [&Y](const std::array<int, 2>& k) {
-        const SZ dq(-1, k[1] == 0 ? -1 : +1); // comp-S annihilates one electron of spin k[1]
+        const OpSymSet sym = op_sym(OpKind::S, k[1], 0); // comp-S annihilates one electron (of spin k[1])
         std::size_t n = 0;
         for (std::size_t ob = 0; ob < Y.secs.size(); ++ob)
             for (std::size_t ok = 0; ok < Y.secs.size(); ++ok)
-                if (Y.secs[ob].q == Y.secs[ok].q + dq)
+                if (sym_allows(sym, Y.secs[ob].q, Y.secs[ok].q))
                     n += static_cast<std::size_t>(Y.secs[ob].len) * Y.secs[ok].len;
         return n;
     };
@@ -464,21 +465,22 @@ int owner_of(const Distribution& dist, const BlockSparseOp& op) {
 // Distributed store split: foreign-owned entries drop their values and keep a structural stub
 // (keys, dims, diagonal) — the rank-uniform recipe/region enumeration reads only structure, and
 // every value consumer is owner-aligned (proven by the COMPOP_POISON_FOREIGN audit). The
-// owner keeps the full operator; the union of owners reconstructs everything. Applies only to the
-// truncating GPU grow at more than one rank — lossless and warm-up blocks are small and stay
-// replicated.
+// owner keeps the full operator; the union of owners reconstructs everything. S always, cre/des
+// where compop_cd_distributed holds. Applies only to the truncating GPU grow at more than one rank —
+// lossless and warm-up blocks are small and stay replicated.
 void distribute_stores(RenormBlock& Y) {
     const Distribution& dist = dist_1d();
     if (!dist.distributed())
         return;
     auto foreign = [&](const BlockSparseOp& op) { return owner_of(dist, op) != dist.rank(); };
-    for (std::size_t a = 0; a < Y.e.orbs.size(); ++a)
-        for (int s = 0; s < 2; ++s) {
-            if (a < Y.cre.size() && foreign(Y.cre[a][s]))
-                bs_to_stub(Y.cre[a][s], StubWhy::Foreign);
-            if (a < Y.des.size() && foreign(Y.des[a][s]))
-                bs_to_stub(Y.des[a][s], StubWhy::Foreign);
-        }
+    if (compop_cd_distributed())
+        for (std::size_t a = 0; a < Y.e.orbs.size(); ++a)
+            for (int s = 0; s < 2; ++s) {
+                if (a < Y.cre.size() && foreign(Y.cre[a][s]))
+                    bs_to_stub(Y.cre[a][s], StubWhy::Foreign);
+                if (a < Y.des.size() && foreign(Y.des[a][s]))
+                    bs_to_stub(Y.des[a][s], StubWhy::Foreign);
+            }
     for (auto& kv : Y.S.m)
         if (foreign(kv.second))
             bs_to_stub(kv.second, StubWhy::Foreign);
@@ -503,7 +505,7 @@ void poison_foreign_ops(RenormBlock& Y) {
     // off-diagonal blocks — semantically dead, and provably result-inert (the device run equals
     // the host-window run exactly). Poisoning them just trips legitimate structural copies, so
     // the cd audit is a no-op here; the device design's sharp audit is the stub solve itself.
-    if ((compop_cfg().poison_foreign & 1) && !compop_cd_device_mode())
+    if ((compop_cfg().poison_foreign & 1) && !compop_cd_device_mode() && compop_cd_distributed())
         for (std::size_t a = 0; a < Y.e.orbs.size(); ++a)
             for (int s = 0; s < 2; ++s)
                 if (compop_s_term_owner(Y.e.orbs[a], s) != compop_mpi().rank) {
@@ -619,6 +621,14 @@ bool cd_device_mode(const Config& cfg, int ranks) {
 
 bool compop_cd_device_mode() {
     return cd_device_mode(compop_cfg(), compop_mpi().size);
+}
+
+bool cd_distributed(const SymmetryRules& rules, int ranks) {
+    return ranks > 1 && !rules.spin_adapted();
+}
+
+bool compop_cd_distributed() {
+    return cd_distributed(symmetry_rules(), compop_mpi().size);
 }
 
 // Device-side hydration of both solve blocks into one per-bond region (residency.hpp
@@ -1281,7 +1291,7 @@ RenormBlock grown_basis(const RenormBlock& X, int p, const BlockC& C, bool sysSi
 }
 
 // A partial S(i, spin) (is_s) or H of the host grow on the rank-uniform layout of the device S/H
-// completion: every Δq-allowed block of S (one electron of `spin` annihilated), the diagonal blocks
+// completion: every allowed block of S (one electron, of `spin`, annihilated), the diagonal blocks
 // of H, in (bra, ket) order, zero where this rank formed none. Blocks outside the layout (none
 // expected) follow in their own order.
 void to_sh_layout(BlockSparseOp& op, const std::vector<SecRange>& secs, bool is_s, int spin) {
@@ -1289,12 +1299,12 @@ void to_sh_layout(BlockSparseOp& op, const std::vector<SecRange>& secs, bool is_
     for (int b = 0; b < op.nblocks(); ++b)
         have[{op.bra[b], op.ket[b]}] = b;
     std::vector<char> used(op.blk.size(), 0);
-    const SZ dq(-1, spin == 0 ? -1 : +1);
+    const OpSymSet s_sym = op_sym(OpKind::S, spin, 0);
     const int ns = static_cast<int>(secs.size());
     BlockSparseOp out;
     for (int ob = 0; ob < ns; ++ob)
         for (int ok = 0; ok < ns; ++ok) {
-            if (is_s ? !(secs[ob].q == secs[ok].q + dq) : ob != ok)
+            if (is_s ? !sym_allows(s_sym, secs[ob].q, secs[ok].q) : ob != ok)
                 continue;
             out.bra.push_back(ob);
             out.ket.push_back(ok);
@@ -1316,16 +1326,19 @@ void to_sh_layout(BlockSparseOp& op, const std::vector<SecRange>& secs, bool is_
 }
 
 // Move the projected recipe result R (keyed {family, k0..3}: cre 0, A 1, B 2, S 3, H 4) into the
-// grown block Y: cre (des = creᵀ) for every orbital, the canonical A/B pairs, S for every external
-// orbital and H. A key missing from R (another rank's A/B pair) leaves an empty operator. `shd` is the
-// device S/H completion of the GPU grow; when it ran, S and H come from it. The host grow passes
-// none: S and H come from R and are completed across ranks here, on the device completion's layout
-// so that every rank hands the merge the same structure.
+// grown block Y: cre (des its adjoint) for every orbital, the canonical A/B pairs, S for every
+// external orbital and H, over the key channels of the run's mode. A key missing from R (another
+// rank's A/B pair) leaves an empty operator. `shd` is the device S/H completion of the GPU grow; when
+// it ran, S and H come from it. The host grow passes none: S and H come from R and are completed
+// across ranks here, on the device completion's layout so that every rank hands the merge the same
+// structure.
 void take_projected(RenormBlock& Y,
                     std::map<std::array<int, 5>, BlockSparseOp>& R,
                     const std::vector<int>& externals,
                     ShDevice* shd) {
+    const SymmetryRules& rules = symmetry_rules();
     const int nloc = static_cast<int>(Y.e.orbs.size());
+    const int n1 = n_one_channels();
     Y.cre.resize(nloc);
     Y.des.resize(nloc);
     auto take = [&](std::array<int, 5> k) {
@@ -1333,29 +1346,31 @@ void take_projected(RenormBlock& Y,
         return it != R.end() ? std::move(it->second) : BlockSparseOp();
     };
     for (int a = 0; a < nloc; ++a)
-        for (int s = 0; s < 2; ++s) {
+        for (int s = 0; s < n1; ++s) {
             Y.cre[a][s] = take({recipe_code(Fam::Cre), Y.e.orbs[a], s, 0, 0});
-            Y.des[a][s] = bs_transpose(Y.cre[a][s]);
+            Y.des[a][s] = bs_adjoint(Y.cre[a][s], 1, Y.secs);
         }
+    // Base-only store (KY09 §III.A): the recipes emit only the canonical half, the pairs of sites
+    // μ_i <= μ_j, A off the diagonal and on it where it exists.
     for (int gi : Y.e.orbs)
         for (int gj : Y.e.orbs)
-            for (int s = 0; s < 2; ++s)
-                for (int t = 0; t < 2; ++t) {
-                    // Base-only store (KY09 §III.A): the recipes emit only the canonical half.
-                    if (gi * 2 + s < gj * 2 + t)
-                        Y.A.set({gi, gj, s, t}, take({recipe_code(Fam::A), gi, gj, s, t}));
-                    if (gi * 2 + s <= gj * 2 + t)
-                        Y.B.set({gi, gj, s, t}, take({recipe_code(Fam::B), gi, gj, s, t}));
-                }
+            for (const std::array<int, 2>& st : pair_channels()) {
+                const int mi = rules.pair_site(gi, st[0]), mj = rules.pair_site(gj, st[1]);
+                if (mi > mj)
+                    continue;
+                if (mi < mj || rules.diagonal_a(st[0]))
+                    Y.A.set({gi, gj, st[0], st[1]}, take({recipe_code(Fam::A), gi, gj, st[0], st[1]}));
+                Y.B.set({gi, gj, st[0], st[1]}, take({recipe_code(Fam::B), gi, gj, st[0], st[1]}));
+            }
     if (shd && shd->used) {
         for (int i : externals)
-            for (int s = 0; s < 2; ++s)
+            for (int s = 0; s < n1; ++s)
                 Y.S.set({i, s}, std::move(shd->S.at({i, s})));
         Y.H = std::move(shd->H);
         return;
     }
     for (int i : externals)
-        for (int s = 0; s < 2; ++s)
+        for (int s = 0; s < n1; ++s)
             Y.S.set({i, s}, take({recipe_code(Fam::S), i, s, 0, 0}));
     Y.H = take({recipe_code(Fam::H), 0, 0, 0, 0});
     if (!shd) {
@@ -1409,6 +1424,32 @@ RenormBlock grow_renorm_left_bs(const RenormBlock& X,
                                 const BlockC& C,
                                 bool form_pq) {
     return grow_renorm_host(X, p, ints, externals, C, form_pq, /*sysSide=*/false);
+}
+
+RenormBlock grow_h_only(const RenormBlock& X, int p, const Integrals& ints, const BlockC& C, bool sysSide, bool gpu) {
+    RenormBlock Y = grown_basis(X, p, C, sysSide);
+    const BSBlock bx = bs_block(X);
+    std::vector<SContrib> recipe;
+    std::vector<DenseMatrix> dots;
+    {
+        CProfScope _r("grow/recipe");
+        comp_grow_recipe(X, p, ints, {}, bx, sysSide, recipe, dots, /*h_only=*/true);
+    }
+    const bool device = gpu && gpu_available();
+    ShDevice shd;
+    shd.out_secs = Y.secs;
+    std::map<std::array<int, 5>, BlockSparseOp> R;
+    if (device) {
+        CProfScope _t("grow/gpu_proj");
+        R = form_project_facs_gpu(recipe, dots, bx.secs, C, compop_mpi().size > 1 ? &shd : nullptr);
+    }
+    else {
+        CProfScope _t("grow/construct");
+        R = form_and_project_facs_host(recipe, dots, bx.secs, C);
+    }
+    take_projected(Y, R, {}, device ? &shd : nullptr);
+    seal_ids(Y);
+    return Y;
 }
 
 namespace {
@@ -1485,7 +1526,7 @@ RenormBlock grow_renorm_gpu(const RenormBlock& X,
     // (COMPOP_CD_RELEASE): the projection's recipes read X's stored cre/des through that
     // region, so rebuild it here for X's side alone (half the solve hydration's volume). A live
     // region makes this a no-op; the policy is rank-uniform, so the collective stays aligned.
-    if (compop_mpi().size > 1 && compop_cd_device_mode() && !compop_cd_stream_served()) {
+    if (compop_mpi().size > 1 && compop_cd_device_mode() && compop_cd_distributed() && !compop_cd_stream_served()) {
         // A streamed region left the cre this grow reads in its need region. Otherwise:
         // the release may be rank-local (the plan arms it from per-rank VRAM state), and the
         // hydration is collective — the ranks agreed on it with the solve's plan, else they agree

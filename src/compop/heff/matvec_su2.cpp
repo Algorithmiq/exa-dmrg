@@ -124,21 +124,11 @@ const DotOp* find(const SU2Heff& h, const SideOps& s, int fam, const std::array<
     return it == s.idx.end() ? nullptr : &h.ops[static_cast<std::size_t>(it->second)];
 }
 
-// The owner of a factor's stored source (a borrowed operator or the first source of a formed one),
-// -1 for a factor over replicated operators.
-int fac_owner(const SU2Heff& h, const Fac& f, const Distribution& dist) {
-    const OpId* id = nullptr;
-    if (f.src)
-        id = &f.src->id.get();
-    else
-        for (const DenseMatrix& m : f.block.blk) {
-            const auto it = h.forms.find(m.data().data());
-            if (it != h.forms.end() && !it->second.empty()) {
-                id = &it->second.front().src_id.op;
-                break;
-            }
-        }
-    return id ? dist.owner(*id) : -1;
+// The owner of a factor's stored source (a borrowed operator or the first source of a formed one;
+// split_by_owner gives every source of a factor one owner), -1 for a factor over replicated
+// operators. Rank-uniform: a rank that holds none of the values names the source alike.
+int fac_owner(const Fac& f, const Distribution& dist) {
+    return dist.owner(f.src ? f.src->id.get() : f.src_id);
 }
 
 // The terms every rank builds alike — all but the S couplings [s_lo, s_hi), which a rank holds for
@@ -231,7 +221,7 @@ SU2Heff build_heff_su2(const RenormBlock& L,
     // the pair owner of their key.
     int rrobin = 0;
     auto h_owner = [&](const Fac& f) {
-        const int ow = fac_owner(h, f, dist);
+        const int ow = fac_owner(f, dist);
         return ow >= 0 ? ow : dist.position_owner(rrobin++);
     };
     // One µ-term per (sys factor, env factor) pair, coupled to a scalar: coefficient = the two

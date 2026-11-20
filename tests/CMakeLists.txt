@@ -86,13 +86,14 @@ add_test(NAME compop_su2_form COMMAND test_compop_su2_form
          ${CMAKE_CURRENT_SOURCE_DIR}/data/li_def2svp_cas53.fcidump)
 set_tests_properties(compop_su2_form PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=2")
 
-# The spin-adapted growth step on the device (the fused device projection on the SU(2) recipe) equals
-# the host one, lossless and through a converged sweep's retained isometries. Skips without a device.
-add_executable(test_compop_su2_grow_gpu test_compop_su2_grow_gpu.cpp)
-target_link_libraries(test_compop_su2_grow_gpu PRIVATE compop)
-add_test(NAME compop_su2_grow_gpu COMMAND test_compop_su2_grow_gpu
+# The shared grow in SU(2) mode (on the device when present, else the host) equals the host oracle
+# grow_su2, lossless and through a converged sweep's retained isometries; above one rank (the MPI
+# gates below) each A^k/B^k and S' is compared on the rank that keeps it.
+add_executable(test_compop_su2_grow_dist test_compop_su2_grow_dist.cpp)
+target_link_libraries(test_compop_su2_grow_dist PRIVATE compop)
+add_test(NAME compop_su2_grow_dist COMMAND test_compop_su2_grow_dist
          ${CMAKE_CURRENT_SOURCE_DIR}/data/li_def2svp_cas53.fcidump)
-set_tests_properties(compop_su2_grow_gpu PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=2")
+set_tests_properties(compop_su2_grow_dist PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=2")
 
 # The SU(2) block Hamiltonian carries the physical energies: its (N, S) spectra, each counted 2S+1
 # times, equal the U(1) block's (N, 2Sz) spectra of the same orbitals.
@@ -819,6 +820,14 @@ add_test(NAME compop_su2_form_mpi2
                  ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump
                  ${CMAKE_CURRENT_SOURCE_DIR}/data/li_def2svp_cas53.fcidump)
 set_tests_properties(compop_su2_form_mpi2 PROPERTIES ENVIRONMENT "${COMPOP_MPI_ENV}")
+# The SU(2) grow above one rank: the owned A^k/B^k and S' and the completed S'/H against the oracle.
+foreach(np 2 3)
+  add_test(NAME compop_su2_grow_dist_mpi${np}
+           COMMAND ${COMPOP_MPI_GATE} --np ${np} --timeout 300 --
+                   $<TARGET_FILE:test_compop_su2_grow_dist>
+                   ${CMAKE_CURRENT_SOURCE_DIR}/data/li_def2svp_cas53.fcidump)
+  set_tests_properties(compop_su2_grow_dist_mpi${np} PROPERTIES ENVIRONMENT "${COMPOP_MPI_ENV}")
+endforeach()
 add_test(NAME compop_sweep_gpu_mpi2
          COMMAND ${COMPOP_MPI_GATE} --np 2 --timeout 300 --
                  $<TARGET_FILE:test_compop_sweep>

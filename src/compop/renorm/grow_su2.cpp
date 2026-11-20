@@ -1,20 +1,17 @@
-// SU(2) growth step: the host projection of a factor list, the lossless isometry of a dot-extended basis,
-// the grow itself (device or host) and the P'/Q' forming of a grown block.
+// SU(2) growth step on the host: the projection of a factor list, the lossless isometry of a
+// dot-extended basis, the grow itself and the P'/Q' forming of a grown block — the oracles of the
+// shared grow (store/renorm_block.hpp).
 #include "compop/renorm/grow_su2.hpp"
 
-#include "compop/backend/gpu_runtime.hpp"
 #include "compop/util/cprof.hpp"
 
 #include <algorithm>
 #include <cmath>
-#include <optional>
 #include <stdexcept>
 
 #include "compop/algebra/dotblocks_internal.hpp"
 #include "compop/core/explicit_su2.hpp"
 #include "compop/core/symmetry.hpp"
-#include "compop/store/residency.hpp"
-#include "compop/util/config.hpp"
 
 namespace compop {
 
@@ -133,27 +130,16 @@ RenormBlock grow_su2(const RenormBlock& X,
                      const BlockC& C,
                      bool sysSide,
                      bool pq_recursive,
-                     bool gpu,
                      bool form_pq,
-                     bool h_only,
-                     const std::function<void()>& release_source) {
+                     bool h_only) {
     const BSBlock bx = bs_block(X);
-    const bool device = gpu && gpu_available();
-    // On the device the complementary S goes in batches of externals: its recipe and the plan built
-    // from it scale as externals × pairs of X, the grow's dominant host transient on a long chain.
-    const long s_batch = compop_cfg().su2_grow_batch;
-    const bool batched_s = device && !h_only && s_batch > 0 && !externals.empty();
     std::vector<SContrib> recipe;
     std::vector<DenseMatrix> dots;
-    // On the device the projection's bucket spans the recipe, as the Abelian grow's does.
-    std::optional<CProfScope> proj;
-    if (device)
-        proj.emplace("grow/gpu_proj");
     {
         CProfScope _t("grow/recipe");
         if (!h_only)
             comp_normal_recipe_su2(X, p, bx, sysSide, recipe, dots);
-        if (!h_only && !batched_s)
+        if (!h_only)
             comp_S_recipe_su2(X, p, ints, externals, bx, sysSide, recipe, dots);
         comp_H_recipe_su2(X, p, ints, bx, sysSide, recipe, dots);
         if (pq_recursive && !h_only)
@@ -204,82 +190,11 @@ RenormBlock grow_su2(const RenormBlock& X,
                 throw std::runtime_error("grow_su2: unexpected family in the normal recipe");
         }
     };
-    if (device) {
-        // the fused device forming + projection; blocks that are exactly zero are dropped as the
-        // host projection drops them
-        // With S in batches, X's operators are uploaded once and every batch references them.
-        GpuBondCtx xctx;
-        if (batched_s) {
-            std::vector<OperandHandle> blocks;
-            auto add = [&](const BlockSparseOp& op) {
-                for (int x = 0; x < op.nblocks(); ++x) {
-                    const DenseMatrix& m = op.blk[static_cast<std::size_t>(x)];
-                    blocks.push_back({m.data().data(), static_cast<long>(m.data().size()), false, operand_id(op, x)});
-                }
-            };
-            for (const auto& [key, op] : X.A.m)
-                add(op);
-            for (const auto& [key, op] : X.B.m)
-                add(op);
-            for (const auto& [key, op] : X.S.m)
-                add(op);
-            for (std::size_t l = 0; l < X.cre.size(); ++l) {
-                add(X.cre[l][0]);
-                add(X.des[l][0]);
-            }
-            xctx.add(blocks);
-            xctx.ensure_uploaded();
-        }
-        auto project = [&](const std::vector<SContrib>& rec,
-                           const std::vector<DenseMatrix>& dts,
-                           const std::function<void()>& release) {
-            for (auto& [fk, R] : form_project_facs_gpu(rec, dts, bx.secs, C, release, batched_s ? &xctx : nullptr)) {
-                BlockSparseOp nz;
-                for (int b = 0; b < R.nblocks(); ++b) {
-                    bool any = false;
-                    for (double v : R.blk[static_cast<std::size_t>(b)].data())
-                        if (v != 0.0) {
-                            any = true;
-                            break;
-                        }
-                    if (!any)
-                        continue;
-                    nz.bra.push_back(R.bra[static_cast<std::size_t>(b)]);
-                    nz.ket.push_back(R.ket[static_cast<std::size_t>(b)]);
-                    nz.blk.push_back(std::move(R.blk[static_cast<std::size_t>(b)]));
-                }
-                place(fk[0], {fk[1], fk[2], fk[3], fk[4]}, std::move(nz));
-            }
-        };
-        // The S batches: about 5·|X|² contributions per external (the pair sums t2, t3, t4).
-        std::vector<std::vector<int>> s_groups;
-        if (batched_s) {
-            const long nx = static_cast<long>(X.e.orbs.size());
-            const long per_ext = 5 * nx * nx + 8 * nx + 2;
-            const std::size_t per = static_cast<std::size_t>(std::max(1L, s_batch / per_ext));
-            for (std::size_t i = 0; i < externals.size(); i += per)
-                s_groups.emplace_back(
-                    externals.begin() + static_cast<std::ptrdiff_t>(i),
-                    externals.begin() + static_cast<std::ptrdiff_t>(std::min(externals.size(), i + per)));
-        }
-        // X is released after the plan of the last pass that reads it
-        project(recipe, dots, s_groups.empty() ? release_source : std::function<void()>());
-        for (std::size_t g = 0; g < s_groups.size(); ++g) {
-            std::vector<SContrib> rs;
-            std::vector<DenseMatrix> ds;
-            {
-                CProfScope _r("grow/recipe");
-                comp_S_recipe_su2(X, p, ints, s_groups[g], bx, sysSide, rs, ds);
-            }
-            project(rs, ds, g + 1 == s_groups.size() ? release_source : std::function<void()>());
-        }
-    }
-    else {
+    {
         CProfScope _t("grow/construct");
         for (auto& [fk, R] : form_and_project_facs_host(recipe, dots, bx.secs, C))
             place(fk[0], {fk[1], fk[2], fk[3], fk[4]}, std::move(R));
     }
-    proj.reset();
     if (!pq_recursive && form_pq && !h_only)
         form_PQ_su2(Y, ints, externals);
     seal_ids(Y);

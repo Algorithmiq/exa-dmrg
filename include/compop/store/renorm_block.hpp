@@ -383,6 +383,12 @@ RenormBlock grow_renorm_left_bs(const RenormBlock& X,
                                 const BlockC& C,
                                 bool form_pq = true);
 
+// The block grown from X by the site p (sysSide: p last, else p first) through C with its basis and
+// Hamiltonian only, every other store empty: what choosing the kept states of a block needs. The H
+// recipe of the run's symmetry, formed and projected on the device when `gpu` and one is present,
+// else on the host; above one rank every rank forms its own contributions and H is completed.
+RenormBlock grow_h_only(const RenormBlock& X, int p, const Integrals& ints, const BlockC& C, bool sysSide, bool gpu);
+
 class GpuBondCtx; // per-bond device-resident operator context (store/residency.hpp)
 struct Config;
 
@@ -428,6 +434,12 @@ void compop_localize_stores(RenormBlock& X);
 // a run with configuration cfg on `ranks` ranks, and that of the active configuration.
 bool cd_device_mode(const Config& cfg, int ranks);
 bool compop_cd_device_mode();
+// Whether the truncating grow keeps the cre/des values on their S-key owners only (a consumer then
+// reads foreign ones through the windows above), for a run in symmetry `rules` on `ranks` ranks, and
+// for the active run. SU2 keeps them on every rank: its P'/Q' dot extensions and normal-side cross
+// pairs read every one.
+bool cd_distributed(const SymmetryRules& rules, int ranks);
+bool compop_cd_distributed();
 // Doubles of the whole cre/des device region of the solve window (L, R): the cre blocks, each des
 // riding on its cre slot.
 std::size_t compop_cd_region_doubles(const RenormBlock* L, const RenormBlock* R);

@@ -86,7 +86,11 @@ int n_dot_states() {
 }
 
 SZ dot_qn(int a) {
-    return g_mode == SymMode::SU2 ? kDotSU2[a] : kDotU1[a];
+    return dot_qn(a, g_mode);
+}
+
+SZ dot_qn(int a, SymMode sym) {
+    return sym == SymMode::SU2 ? kDotSU2[a] : kDotU1[a];
 }
 
 int dot_dim(int a) {
@@ -106,7 +110,20 @@ double f1(int two_sl_bra,
           int two_S_bra,
           int two_S_ket,
           int two_k) {
-    if (g_mode != SymMode::SU2)
+    return f1(two_sl_bra, two_sl_ket, two_k1, two_s_bra, two_s_ket, two_k2, two_S_bra, two_S_ket, two_k, g_mode);
+}
+
+double f1(int two_sl_bra,
+          int two_sl_ket,
+          int two_k1,
+          int two_s_bra,
+          int two_s_ket,
+          int two_k2,
+          int two_S_bra,
+          int two_S_ket,
+          int two_k,
+          SymMode sym) {
+    if (sym != SymMode::SU2)
         return 1.0;
     if (!triangle(two_sl_ket, two_k1, two_sl_bra) || !triangle(two_s_ket, two_k2, two_s_bra)
         || !triangle(two_S_ket, two_k, two_S_bra))

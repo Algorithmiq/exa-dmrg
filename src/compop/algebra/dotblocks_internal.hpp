@@ -398,9 +398,10 @@ void filter_sh_recipe(std::vector<SContrib>& recipe,
                       bool zero_weight = false,
                       const Distribution& dist = dist_1d());
 
-// The U(1) growth recipe of the block X grown by the site p (sysSide: p last, else p first): the normal
-// cre/A/B, the complementary S for every external orbital and the folded H, the S/H contributions
-// owner-filtered across ranks (filter_sh_recipe, dropping). `bx` must outlive the recipe.
+// The growth recipe of the block X grown by the site p (sysSide: p last, else p first) in the run's
+// symmetry: the normal cre/A/B, the complementary S for every external orbital and the folded H, the
+// S/H contributions owner-filtered across ranks (filter_sh_recipe, dropping). h_only: the H
+// contributions alone. `bx` must outlive the recipe.
 void comp_grow_recipe(const RenormBlock& X,
                       int p,
                       const Integrals& ints,
@@ -408,7 +409,8 @@ void comp_grow_recipe(const RenormBlock& X,
                       const BSBlock& bx,
                       bool sysSide,
                       std::vector<SContrib>& recipe,
-                      std::vector<DenseMatrix>& dots);
+                      std::vector<DenseMatrix>& dots,
+                      bool h_only = false);
 
 // The output operator of a recipe contribution: (family, key).
 using RecipeKey = std::pair<int, std::array<int, 4>>;
@@ -475,18 +477,16 @@ CompPQFacs comp_PQ_facs(const RenormBlock& X,
                         std::map<const double*, std::vector<FormEntry>>* forms);
 
 // The fused device forming + projection of a recipe (grow_gpu.cpp) for a caller that builds its own
-// recipe — the spin-adapted grow: every family formed from the stored operators and projected with
-// C in one chunked device-resident pass, the recoupling scalar of each chain on its reduction.
-// Returns the projected operators keyed {family, k0..3}. Requires a device. on_sources_planned runs
-// once every source block is resident on the device and the plan no longer reads their host copies:
-// the caller may release them there (the projection then resolves them on the device only).
-// src_ctx: a device context that already holds (some of) the sources — referenced, not re-uploaded.
+// recipe: every family formed from the stored operators and projected with C in one chunked
+// device-resident pass, the recoupling scalar of each chain on its reduction, as the grow's. Above
+// one rank this rank keeps its own A/B/P/Q outputs only, and the S/H outputs are completed by the
+// device slabs into `shd` when given. Returns the projected operators keyed {family, k0..3}.
+// Requires a device.
 std::map<std::array<int, 5>, BlockSparseOp> form_project_facs_gpu(const std::vector<SContrib>& recipe,
                                                                   const std::vector<DenseMatrix>& dots,
                                                                   const std::vector<SecRange>& secs,
                                                                   const BlockC& C,
-                                                                  const std::function<void()>& on_sources_planned = {},
-                                                                  const GpuBondCtx* src_ctx = nullptr);
+                                                                  ShDevice* shd = nullptr);
 
 // The host executor of a recipe (grow_host.cpp): every output operator materialized by
 // reduce_recipe and projected with C, U(1) through its dot-transfer blocks (factors in ascending

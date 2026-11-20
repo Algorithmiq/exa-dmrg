@@ -21,6 +21,7 @@
 #include "compop/measure/abelian_view.hpp"
 #include "compop/memory/planner.hpp"
 #include "compop/memory/run_memory.hpp"
+#include "compop/renorm/estimate.hpp"
 #include "compop/renorm/grow_su2.hpp"
 #include "compop/solver/bond_solve.hpp"
 #include "compop/solver/davidson.hpp"
@@ -295,13 +296,33 @@ RenormBlock Su2Ops::grow_to(const RenormBlock& X,
                             bool sys,
                             const BlockC* C,
                             const std::function<void()>& release_source) const {
-    // P'/Q' are never stored; the consumers form them from A^k/B^k on demand.
-    const bool pq_rec = false;
     const std::vector<int> ext = externals_of(K_, orbs_after);
-    if (C)
-        return grow_su2(X, p, ints_, ext, *C, sys, pq_rec, gpu_, /*form_pq=*/false, false, release_source);
-    const CoupledBasis cb = couple(X.secs, X.dim(), sys);
-    return grow_su2(X, p, ints_, ext, blockc_identity_su2(cb, X.secs), sys, pq_rec, gpu_, false);
+    BlockC lossless;
+    if (!C) {
+        lossless = blockc_identity_su2(couple(X.secs, X.dim(), sys), X.secs);
+        C = &lossless;
+    }
+    // P'/Q' are never stored; the consumers form them from A^k/B^k on demand. The grown A/B stay
+    // on the host (no device stash). The device grow distributes them and S' over the ranks, which
+    // only the device-formed bond reads that way: the dense reference grows on the host.
+    if (device_forming_) {
+        GrowAb ab;
+        ab.stash_cap = 0;
+        return sys ? grow_renorm_bs_gpu(X, p, ints_, ext, *C, nullptr, nullptr, release_source, false, nullptr, ab)
+                   : grow_renorm_left_bs_gpu(X,
+                                             p,
+                                             ints_,
+                                             ext,
+                                             *C,
+                                             nullptr,
+                                             nullptr,
+                                             release_source,
+                                             false,
+                                             nullptr,
+                                             ab);
+    }
+    return sys ? grow_renorm_bs(X, p, ints_, ext, *C, /*form_pq=*/false)
+               : grow_renorm_left_bs(X, p, ints_, ext, *C, /*form_pq=*/false);
 }
 
 void Su2Ops::init_ends() {
@@ -340,7 +361,7 @@ void Su2Ops::warm_env(int k, const BlockC* given) {
     }
     const RenormBlock full = [&] {
         WallTimer _tg(prof ? &tim.grow : nullptr);
-        return grow_su2(X, k, ints_, externals_of(K_, orbs), lossless, false, false, gpu_, false, /*h_only=*/true);
+        return grow_h_only(X, k, ints_, lossless, /*sysSide=*/false, gpu_);
     }();
     const int n_target = static_cast<int>(std::lround(double(target_.n) * orbs.size() / K_));
     // the rest of the chain (K − |block| orbitals) carries at most one unpaired electron per
@@ -632,7 +653,21 @@ void Su2Ops::grow(int b, bool sys, const BlockC& C) {
             iso += o.velems();
         for (const SecRange& r : X.secs)
             iso += 2 * static_cast<std::size_t>(r.len) * static_cast<std::size_t>(r.len);
-        forecast_su2_grow(renorm_doubles(X).total(), iso, plan_grow_res_budget(PlannerKnobs::of(ctx_.cfg)), forecast_);
+        std::size_t sh_slots = 0; // above one rank: the S/H completion's two slab slots
+        if (dist_.distributed()) {
+            BlockShape Y;
+            Y.secs = C.keptSecs;
+            long slab = 0;
+            const std::vector<int> ext = sys ? complement_orbs(K_, 0, b) : complement_orbs(K_, b + 1, K_ - 1);
+            for (long s : estimate_sh_slabs(Y, ext, std::max(ctx_.mem.comps_slab_budget(), 1L)))
+                slab = std::max(slab, s);
+            sh_slots = 2 * std::max(gpu_region_scratch_hwm_bytes(), static_cast<std::size_t>(slab) * sizeof(double));
+        }
+        forecast_su2_grow(renorm_doubles(X).total(),
+                          iso,
+                          plan_grow_res_budget(PlannerKnobs::of(ctx_.cfg)),
+                          sh_slots,
+                          forecast_);
     }
     std::vector<int> orbs;
     if (sys) {

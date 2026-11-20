@@ -27,6 +27,7 @@
 #include "compop/comm/mpi.hpp"      // compop_allreduce_sum — partial completion
 #include "compop/core/blockvec.hpp" // DotBlockVec — the two-site wavefunction
 #include "compop/core/site.hpp"
+#include "compop/core/symmetry.hpp"
 #include "compop/dist/distribution.hpp"
 #include "compop/util/profiler.hpp" // the full per-orbital entropy list at profiling>=1
 
@@ -135,14 +136,19 @@ void SpinEntropy::enumerate(const BondContext& bond) {
     // no-op), but the init single-orbital blocks are replicated on every rank — without the
     // gate their B_ii would enter the allreduced sum once per rank (an np-fold over-count of
     // the pairs anchored on them). Mirrors Rdm12's eval_owner.
+    // The sites of a spin-orbital are the run's (SymmetryRules::pair_site): an SU(2) run's B_ii sit
+    // whole on the owner of the orbital.
     const Distribution& dist = bond.run.dist;
-    auto owned = [&](int mi, int mj) { return !dist.distributed() || dist.pair_owner(mi, mj) == dist.rank(); };
+    const SymmetryRules& rules = bond.run.sym;
+    auto owned = [&](int i, int s, int t) {
+        return !dist.distributed() || dist.pair_owner(rules.pair_site(i, s), rules.pair_site(i, t)) == dist.rank();
+    };
     for (int i : Lb.e.orbs) {
-        if (owned(2 * i, 2 * i)) // +½ n_↑  (spin 0 = α by the site-operator convention)
+        if (owned(i, 0, 0)) // +½ n_↑  (spin 0 = α by the site-operator convention)
             addB(SzL, {i, i, 0, 0}, 0.5);
-        if (owned(2 * i + 1, 2 * i + 1)) // −½ n_↓
+        if (owned(i, 1, 1)) // −½ n_↓
             addB(SzL, {i, i, 1, 1}, -0.5);
-        if (owned(2 * i, 2 * i + 1)) // a†_↑a_↓ (canonical key — stored as-is)
+        if (owned(i, 0, 1)) // a†_↑a_↓ (canonical key — stored as-is)
             addB(SpL, {i, i, 0, 1}, 1.0);
     }
     const BlockSparseOp SmL = bs_transpose(SpL);

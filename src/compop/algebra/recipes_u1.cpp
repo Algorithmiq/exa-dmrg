@@ -690,17 +690,31 @@ void comp_grow_recipe(const RenormBlock& X,
                       const BSBlock& bx,
                       bool sysSide,
                       std::vector<SContrib>& recipe,
-                      std::vector<DenseMatrix>& dots) {
-    const SiteOperators so = make_site_operators();
-    if (sysSide) {
-        comp_normal_recipe_sys(X, p, bx, so, recipe, dots);             // cre/A/B (families 0/1/2)
-        comp_S_recipe_sys(X, p, ints, externals, bx, so, recipe, dots); // S
-        comp_H_recipe_sys(X, p, ints, bx, so, recipe, dots);            // H
+                      std::vector<DenseMatrix>& dots,
+                      bool h_only) {
+    if (symmetry_rules().spin_adapted()) {
+        if (!h_only) {
+            comp_normal_recipe_su2(X, p, bx, sysSide, recipe, dots);
+            comp_S_recipe_su2(X, p, ints, externals, bx, sysSide, recipe, dots);
+        }
+        comp_H_recipe_su2(X, p, ints, bx, sysSide, recipe, dots);
     }
     else {
-        comp_normal_recipe_env(X, p, bx, so, recipe, dots);
-        comp_S_recipe_env(X, p, ints, externals, bx, so, recipe, dots);
-        comp_H_recipe_env(X, p, ints, bx, so, recipe, dots);
+        const SiteOperators so = make_site_operators();
+        if (sysSide) {
+            if (!h_only) {
+                comp_normal_recipe_sys(X, p, bx, so, recipe, dots);             // cre/A/B (families 0/1/2)
+                comp_S_recipe_sys(X, p, ints, externals, bx, so, recipe, dots); // S
+            }
+            comp_H_recipe_sys(X, p, ints, bx, so, recipe, dots); // H
+        }
+        else {
+            if (!h_only) {
+                comp_normal_recipe_env(X, p, bx, so, recipe, dots);
+                comp_S_recipe_env(X, p, ints, externals, bx, so, recipe, dots);
+            }
+            comp_H_recipe_env(X, p, ints, bx, so, recipe, dots);
+        }
     }
     filter_sh_recipe(recipe, X); // multi-rank: partial S/H (owned contributions only)
 }

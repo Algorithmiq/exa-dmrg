@@ -90,6 +90,18 @@ double block_dot_factor(int two_k_src,
                         const SZ& outBra,
                         const SZ& outKet,
                         bool sysSide);
+// block_dot_factor in mode `sym` instead of the run's mode.
+double block_dot_factor(int two_k_src,
+                        int two_k_dot,
+                        int two_k_out,
+                        const SZ& srcBra,
+                        const SZ& srcKet,
+                        int a,
+                        int b,
+                        const SZ& outBra,
+                        const SZ& outKet,
+                        bool sysSide,
+                        SymMode sym);
 
 // The recoupling scalar of one matvec chain Ψ(l, r) → σ(l', r') of a µ-term whose sys and env
 // operators have rank k and couple to a scalar, in the target sector. Exactly 1.0 in U1 mode; f2

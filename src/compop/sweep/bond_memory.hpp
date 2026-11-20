@@ -120,9 +120,10 @@ struct Su2BondIn {
 };
 void forecast_su2_bond(const Su2BondIn& in, MemForecast& f);
 // The spin-adapted grow of a source block of `source` stored doubles: its device context (at most
-// the block's operators and the `extra` doubles of the isometry, the identity and the parity) and
-// the executor pool its budget caps, held into the next bond's top.
-void forecast_su2_grow(std::size_t source, std::size_t extra, long grow_res, MemForecast& f);
+// the block's operators and the `extra` doubles of the isometry, the identity and the parity), the
+// executor pool its budget caps, held into the next bond's top, and above one rank the S/H
+// completion's two slab slots (`sh_slots` bytes).
+void forecast_su2_grow(std::size_t source, std::size_t extra, long grow_res, std::size_t sh_slots, MemForecast& f);
 
 // Host memory of a bond: the process's resident memory at the run's start, the blocks the bond
 // holds in host memory and the Ψ-sized vectors of the solve.

@@ -15,27 +15,43 @@ double block_dot_factor(int two_k_src,
                         const SZ& outBra,
                         const SZ& outKet,
                         bool sysSide) {
-    if (sym_mode() != SymMode::SU2)
+    return block_dot_factor(two_k_src, two_k_dot, two_k_out, srcBra, srcKet, a, b, outBra, outKet, sysSide, sym_mode());
+}
+
+double block_dot_factor(int two_k_src,
+                        int two_k_dot,
+                        int two_k_out,
+                        const SZ& srcBra,
+                        const SZ& srcKet,
+                        int a,
+                        int b,
+                        const SZ& outBra,
+                        const SZ& outKet,
+                        bool sysSide,
+                        SymMode sym) {
+    if (sym != SymMode::SU2)
         return 1.0;
     if (sysSide)
         return f1(srcBra.two_sz,
                   srcKet.two_sz,
                   two_k_src,
-                  dot_qn(a).two_sz,
-                  dot_qn(b).two_sz,
+                  dot_qn(a, sym).two_sz,
+                  dot_qn(b, sym).two_sz,
                   two_k_dot,
                   outBra.two_sz,
                   outKet.two_sz,
-                  two_k_out);
-    return f1(dot_qn(a).two_sz,
-              dot_qn(b).two_sz,
+                  two_k_out,
+                  sym);
+    return f1(dot_qn(a, sym).two_sz,
+              dot_qn(b, sym).two_sz,
               two_k_dot,
               srcBra.two_sz,
               srcKet.two_sz,
               two_k_src,
               outBra.two_sz,
               outKet.two_sz,
-              two_k_out);
+              two_k_out,
+              sym);
 }
 
 double term_factor(int two_k, const SZ& lBra, const SZ& lKet, const SZ& rBra, const SZ& rKet, const SZ& target) {

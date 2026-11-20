@@ -112,7 +112,10 @@ private:
     // without orbitals.
     void form_block_pq(const RenormBlock& X, const std::vector<int>& ext);
     // Grows the block X by site p into the block of orbitals `orbs_after` through C (lossless: the
-    // identity of X's coupled basis).
+    // identity of X's coupled basis), on the shared grow: on the device (a device-formed run) above
+    // one rank this rank keeps its own A^k/B^k and S' (the others empty or stubs), cre/des and H
+    // whole; on the host every operator. release_source (device) fires once the projection no longer
+    // reads X.
     RenormBlock grow_to(const RenormBlock& X,
                         int p,
                         const std::vector<int>& orbs_after,

@@ -9,14 +9,14 @@
 namespace compop {
 
 namespace {
-// The key lengths of the S/H region in the grow's order: S(i, s) for the sorted externals and both
-// spins, then H.
+// The key lengths of the S/H region in the grow's order: S(i, s) for the sorted externals and the
+// key channels, then H.
 std::vector<long> sh_key_lengths(const BlockShape& Y, const std::vector<int>& externals) {
     std::vector<int> ext(externals);
     std::sort(ext.begin(), ext.end());
     std::vector<long> len;
     for (std::size_t i = 0; i < ext.size(); ++i)
-        for (int sp = 0; sp < 2; ++sp)
+        for (int sp = 0; sp < n_one_channels(); ++sp)
             len.push_back(static_cast<long>(allowed_doubles(Y.secs, op_sym(OpKind::S, sp, 0))));
     len.push_back(static_cast<long>(allowed_doubles(Y.secs, op_sym(OpKind::H, 0, 0))));
     return len;

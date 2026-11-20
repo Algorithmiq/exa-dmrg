@@ -80,6 +80,8 @@ int mult(const SZ& q);
 // of Fock states behind one dot index (1 or, for the SU(2) doublet, 2).
 int n_dot_states();
 SZ dot_qn(int a);
+// dot_qn in mode `sym` instead of the run's mode.
+SZ dot_qn(int a, SymMode sym);
 int dot_dim(int a);
 
 // Recoupling scalars of the spin adaptation — all exactly 1.0 in U1/UHF mode, where a coupled
@@ -101,6 +103,17 @@ double f1(int two_sl_bra,
           int two_S_bra,
           int two_S_ket,
           int two_k);
+// f1 in mode `sym` instead of the run's mode.
+double f1(int two_sl_bra,
+          int two_sl_ket,
+          int two_k1,
+          int two_s_bra,
+          int two_s_ket,
+          int two_k2,
+          int two_S_bra,
+          int two_S_ket,
+          int two_k,
+          SymMode sym);
 double f2(int two_ss_bra, int two_ss_ket, int two_se_bra, int two_se_ket, int two_S, int two_k);
 double f3(int two_ssys, int two_s2, int two_ssys_new, int two_sr, int two_S, int two_senv);
 double f4(int two_s_bra, int two_s_mid, int two_s_ket, int two_k1, int two_k2, int two_k);

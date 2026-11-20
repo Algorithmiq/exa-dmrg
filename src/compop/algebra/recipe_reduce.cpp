@@ -165,6 +165,7 @@ std::vector<RecipeKey> reduce_core(const std::vector<SContrib>& recipe,
                 f.hc_pair = g.hc_pair;
                 did.push_back(g.did);
                 const SContrib& c0 = *g.cs.front();
+                f.src_id = c0.src->id.get();
                 // the factor is a stored operator: borrow it (in SU(2) mode also a single trivial
                 // contribution)
                 if (g.borrow

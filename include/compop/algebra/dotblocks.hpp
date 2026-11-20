@@ -54,6 +54,8 @@ struct Fac {
     // per-source-block ket-parity sign in its stage-A weights. Keeps dot-pair facs pure borrows, so a
     // distributed store's values never materialize on a foreign rank.
     bool oddL = false;
+    // The identity of its first source, on every rank whether or not the rank holds its values.
+    OpId src_id;
     const BlockSparseOp& ref() const { return src ? *src : block; } // borrow-transparent read
     const BlockSparseOp* ptr() const { return src ? src : &block; }
 };

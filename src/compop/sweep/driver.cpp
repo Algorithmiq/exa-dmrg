@@ -116,9 +116,9 @@ RunResult run_dmrg(const FCIDUMP &fd,
     const bool use_gpu = ctx.dev.gpu;
     // The spin-adapted run: the same sweeps over the coupled-basis pieces (ops_su2.hpp), with its
     // own warm-up seed and per-bond lines (su2_report.hpp); the observables see every bond uncoupled. Its
-    // bond solve and grow run on the device when asked; above one rank the terms are distributed
-    // over replicated blocks. The A/B offload, the cre/des windows, the device stash and the
-    // distributed stores are the Abelian run's.
+    // bond solve and grow run on the device when asked; above one rank the terms are distributed,
+    // and so are the A^k/B^k and S' of the blocks the device grows (cre/des and H stay whole). The
+    // A/B offload, the cre/des windows and the device stash are the Abelian run's.
     const bool su2 = ctx.sym.spin_adapted();
     if (su2 && K < 4)
         throw std::runtime_error("run_dmrg: SU(2) needs at least four orbitals");

@@ -206,7 +206,6 @@ int main(int argc, char** argv) {
                                             blockc_identity_su2(cb0, X0.secs),
                                             true,
                                             false,
-                                            false,
                                             /*form_pq=*/false);
             CHECK(Lb.P.m.empty() && Lb.Q.m.empty() && !L.P.m.empty());
             unsigned long seed = 0x1234567UL;
@@ -246,7 +245,6 @@ int main(int argc, char** argv) {
                                             {2, 3, 4},
                                             blockc_identity_su2(cb0, X0.secs),
                                             true,
-                                            false,
                                             false,
                                             /*form_pq=*/false);
             // Device forming, per entry: the same bond with its formed factors as shells the device

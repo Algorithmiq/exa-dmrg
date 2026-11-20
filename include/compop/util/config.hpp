@@ -152,10 +152,6 @@ struct Config {
                                             // stack-GEMM former (weights, a gather piece and its
                                             // output; doubles); small values are the multi-piece
                                             // test lever.
-    long su2_grow_batch = 50000;            // COMPOP_SU2_GROW_BATCH: recipe contributions per batch of the
-                                            // spin-adapted device grow's complementary S (it scales as
-                                            // externals × pairs of the block — the grow's dominant host
-                                            // transient at large K); 0 = the whole recipe in one pass.
     int stash_park = 1;                     // COMPOP_STASH_PARK: park the grow source (the device stash of the
                                             // block being grown) in pinned host memory while the Davidson runs,
                                             // when the bond's matvec reads nothing from it; 0 = keep it.

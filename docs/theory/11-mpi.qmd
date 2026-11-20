@@ -52,7 +52,9 @@ the one channel of a creator or an $S$ key sit on it, so one rank holds them tog
 then has two classes, off-diagonal and diagonal pairs. Their weights count the bra sectors their
 $A$ and $B$ channels reach per ket sector, one for rank 0 and three for rank 1, and an $S$ key
 counts the two its creator reaches. The spin-adapted terms take their owners by the same rule as
-the Abelian ones.
+the Abelian ones. The spin-adapted growth runs on the same distributed grow and completes $S'$ and
+$H$ in the same slabs. Its $A^k$/$B^k$ and $S'$ are distributed like the Abelian pairs and $S$ keys,
+and its `cre`/`des` stay replicated.
 
 The stores split into two classes:
 

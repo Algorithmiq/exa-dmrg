@@ -299,13 +299,15 @@ void forecast_su2_bond(const Su2BondIn& in, MemForecast& f) {
     f.add_phases(MemTag::Dense, in.dense, bond, MemFigure::Exact);
 }
 
-void forecast_su2_grow(std::size_t source, std::size_t extra, long grow_res, MemForecast& f) {
+void forecast_su2_grow(std::size_t source, std::size_t extra, long grow_res, std::size_t sh_slots, MemForecast& f) {
     f.add(MemTag::BondCtx, (source + extra) * kD, MemPhase::Grow, MemPhase::Grow, MemFigure::Cap);
     f.add(MemTag::ExecPool,
           2 * static_cast<std::size_t>(std::max(grow_res, 0L)) * kD,
           MemPhase::Grow,
           MemPhase::Predict,
           MemFigure::Cap);
+    if (sh_slots > 0)
+        f.add(MemTag::RegionScratch, sh_slots, MemPhase::Grow, MemPhase::Predict, MemFigure::Cap);
 }
 
 void forecast_host(std::size_t base, std::size_t blocks, std::size_t psi, MemForecast& f, int k) {
