@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <deque>
 #include <map>
@@ -15,6 +16,7 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -856,7 +858,7 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RunContext& run,
     struct SgBucket {
         int did = 0, spin = 0;
         bool ctr = false, parBra = false, parKet = false;
-        std::vector<SgOp> ops;                // address order
+        std::vector<SgOp> ops;                // operator-id order (address among anonymous ones)
         std::map<std::array<int, 2>, int> ux; // (bra,ket) → union block index
         std::vector<std::array<int, 4>> ublk; // per union block: bra, ket, rows, cols
         std::vector<long> xoff;               // stack offset of union block x (nc × elems_x each)
@@ -961,8 +963,10 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RunContext& run,
                     break;
                 }
         }
-        // Buckets: (did, spin, logical transpose, parities) → distinct operators by address.
-        std::map<std::array<int, 5>, std::map<const double*, SgOp>> buckets;
+        // Buckets: (did, spin, logical transpose, parities) → distinct operators in id order (by
+        // address among anonymous ones), so the stack's columns and with them the forming's sums do
+        // not depend on where the operators sit on the device.
+        std::map<std::array<int, 5>, std::map<std::tuple<OpId, std::uintptr_t>, SgOp>> buckets;
         long n_unres = 0;
         // The device copy of block x of an operator: the context chain, then the regions.
         auto resolve = [&](const BlockSparseOp& op, int x, bool* tr) -> const double* {
@@ -992,7 +996,9 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RunContext& run,
                 }
                 continue;
             }
-            SgOp& op = buckets[{c.did, c.key[1], c.tr ? 1 : 0, c.parBra ? 1 : 0, c.parKet ? 1 : 0}][p0];
+            const OpId oid = operand_id(*c.src, 0).op;
+            SgOp& op = buckets[{c.did, c.key[1], c.tr ? 1 : 0, c.parBra ? 1 : 0, c.parKet ? 1 : 0}]
+                              [{oid, oid.named() ? 0 : reinterpret_cast<std::uintptr_t>(p0)}];
             if (!op.p0) {
                 op.p0 = p0;
                 op.src = c.src;
