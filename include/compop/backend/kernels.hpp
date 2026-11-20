@@ -29,6 +29,13 @@ void gpu_stack_gemm(int elems,
                     double beta = 1.0,
                     int ld_v = 0); // V's leading dimension (0: nc)
 
+// Device time of work on the default stream without a host wait: gpu_span_open() records a start
+// event and returns its span, gpu_span_close(span) the end event; gpu_span_seconds() waits for the
+// closed spans, returns their summed device time and forgets them. 0 without a device.
+int gpu_span_open();
+void gpu_span_close(int span);
+double gpu_span_seconds();
+
 // Scatter-add of a piece product T[sum × nkeys] (column-major, ld = sum) into the slab region:
 // block b's rows [rowoff_b, rowoff_b + elems_b) of every key column k go to
 // out + dstoff_b + k·col_stride, scaled by alpha_b. One writer per element (deterministic).

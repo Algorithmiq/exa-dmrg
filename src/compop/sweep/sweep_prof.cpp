@@ -134,15 +134,22 @@ void prof_take_snap(ProfSnap &s, const SweepTimers &t, double ooc_save_wait, dou
     s.csg_unp = cprof_get("compSg/unpack");
     s.csg_rdir = cprof_get("compSg/reduce-dir");
     s.csg_cmp = cprof_get("compSg/complete");
-    s.csg_rowx = cprof_get("compSg/rowx");
+    s.csg_rowx = cprof_get("compSg/rowx") + cprof_get("compSg/rowx0");
     s.csg_rowg = cprof_get("compSg/rowg");
     s.csg_pack = cprof_get("compSg/pack");
     s.csg_alloc = cprof_get("compSg/alloc");
     s.fq_rows = cprof_get("formPQ/rows");
-    s.fq_rowx = cprof_get("formPQ/rowx");
+    s.fq_rowx = cprof_get("formPQ/rowx") + cprof_get("formPQ/rowx0");
     s.fq_pack = cprof_get("formPQ/pack");
     s.fq_rowg = cprof_get("formPQ/rowg");
     s.fq_alloc = cprof_get("formPQ/alloc");
+    for (int f = 0; f < 2; ++f) {
+        const std::string pre = f == 0 ? "formPQ/" : "compSg/";
+        s.col_gemm[f][0] = cprof_get((pre + "col-gemm").c_str());
+        s.col_gemm[f][1] = cprof_get((pre + "col-gflop").c_str());
+        s.col_gemm[f][2] = cprof_get((pre + "col-gmn").c_str());
+        s.col_gemm[f][3] = cprof_get((pre + "col-calls").c_str());
+    }
     s.csg_f[0] = cprof_get("compSg/form/gather");
     s.csg_f[1] = cprof_get("compSg/form/gemm");
     s.csg_f[2] = cprof_get("compSg/form/scatter");
@@ -539,6 +546,21 @@ void prof_emit_summary(const RunContext &ctx,
         if (s > 0.05)
             row(indent, name, tag, s, "");
     };
+    // The GEMMs of a column path: device time, rate per GPU, flop-weighted mean depth, calls.
+    auto col_gemm_row = [&](int f) {
+        const double t = dl(a.col_gemm[f][0], b.col_gemm[f][0]), gf = dl(a.col_gemm[f][1], b.col_gemm[f][1]),
+                     gmn = dl(a.col_gemm[f][2], b.col_gemm[f][2]), calls = dl(a.col_gemm[f][3], b.col_gemm[f][3]);
+        if (t <= 0.05)
+            return;
+        char x[96];
+        std::snprintf(x,
+                      sizeof x,
+                      "%.1f TF/GPU · depth %.0f · %.0f GEMMs",
+                      gf / t * 1e-3,
+                      gmn > 0 ? gf / (2.0 * gmn) : 0.0,
+                      calls);
+        row(6, "gemm (columns)", "[GPU]", t, x);
+    };
     // GPU·IO·CPU resource-split suffix for a mixed phase (device gemm+kern /
     // transfer / the rest).
     auto split = [](char *buf, std::size_t n, double gpu, double io, double total) {
@@ -619,6 +641,7 @@ void prof_emit_summary(const RunContext &ctx,
     kid(4, "rows (weights gather)", "[CPU·IO]", dl(a.fq_rows, b.fq_rows));
     kid(4, "row exchange (sources)", "[GPU·IO]", dl(a.fq_rowx, b.fq_rowx));
     kid(6, "pack", "[GPU·CPU]", dl(a.fq_pack, b.fq_pack));
+    col_gemm_row(0);
     kid(4, "row gather", "[GPU·IO]", dl(a.fq_rowg, b.fq_rowg));
     kid(4, "alloc", "[GPU]", dl(a.fq_alloc, b.fq_alloc));
     kid(4,
@@ -747,6 +770,7 @@ void prof_emit_summary(const RunContext &ctx,
                                + dl(a.csg_alloc, b.csg_alloc);
         kid(4, "row exchange (sources)", "[GPU·IO]", dl(a.csg_rowx, b.csg_rowx));
         kid(6, "pack", "[GPU·CPU]", dl(a.csg_pack, b.csg_pack));
+        col_gemm_row(1);
         kid(4, "complete (column)", "[IO]", dl(a.csg_cmp, b.csg_cmp));
         kid(4, "row gather", "[GPU·IO]", dl(a.csg_rowg, b.csg_rowg));
         kid(4, "alloc", "[GPU]", dl(a.csg_alloc, b.csg_alloc));

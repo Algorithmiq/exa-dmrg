@@ -858,6 +858,19 @@ static std::vector<BlockSparseOp> wastack_gpu(const RunContext& run,
     return out;
 }
 
+void col_gemm_count(bool pq, double mn, double k) {
+    if (!cprof_on())
+        return;
+    cprof_add(pq ? "formPQ/col-gflop" : "compSg/col-gflop", 2.0 * mn * k * 1e-9);
+    cprof_add(pq ? "formPQ/col-gmn" : "compSg/col-gmn", mn * 1e-9);
+    cprof_add(pq ? "formPQ/col-calls" : "compSg/col-calls", 1.0);
+}
+
+void col_gemm_time(const char* name) {
+    if (cprof_on())
+        cprof_add(name, gpu_span_seconds());
+}
+
 void pack_row_slices(const std::vector<RowSlice>& todo, double* dst, const GpuBondCtx* ctx, long budget) {
     const OperandResolver resolver(ctx, /*streamed=*/false);
     std::size_t lo = 0;
@@ -1352,7 +1365,7 @@ void form_group_columns(const RunContext& run,
     // this rank's own straight into its place. The send and the receive buffer are one allocation
     // (src_send, then src_recv), so one pack fills both.
     auto exchange = [&](int s) {
-        CProfScope _x("formPQ/rowx");
+        CProfScope _x(s == 0 ? "formPQ/rowx0" : "formPQ/rowx"); // the first exchange under a label of its own
         const ColSlab* mine = slab_of(me, s);
         std::fill(roff.begin(), roff.end(), 0);
         for (int c = 0; c < grid.cols; ++c) {
@@ -1444,7 +1457,8 @@ void form_group_columns(const RunContext& run,
         }
         double* dV = buf.weights;
         gpu_region_upload(dV, V.data(), V.size());
-        for (const Gemm& g : gemms)
+        const int span = cprof_on() ? gpu_span_open() : -1;
+        for (const Gemm& g : gemms) {
             gpu_stack_gemm(static_cast<int>(g.elems),
                            static_cast<int>(nsel),
                            static_cast<int>(g.nc),
@@ -1456,6 +1470,10 @@ void form_group_columns(const RunContext& run,
                            g.elems,
                            1.0,
                            static_cast<int>(g.nc));
+            col_gemm_count(true, static_cast<double>(g.elems) * static_cast<double>(nsel), static_cast<double>(g.nc));
+        }
+        if (span >= 0)
+            gpu_span_close(span);
     };
     // The slab laid out by member for the reduce-scatter: [row][owner][entry][output][slice], each
     // row's piece padded to the slab's pad.
@@ -1764,6 +1782,8 @@ OpStore<std::array<int, 4>> form_pq_groups(const RunContext& run,
                                }
                            });
     }
+    if (resident && columns)
+        col_gemm_time("formPQ/col-gemm");
     // Multi-rank classic mode: complete the host partials (rank-ordered union merge).
     if (mpi && !resident) {
         CProfScope _c("formPQ/complete");

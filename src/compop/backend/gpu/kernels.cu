@@ -362,6 +362,43 @@ void GpuDenseBatch::download(int id, double* dst, std::size_t n) const {
 // Contract in kernels.hpp: one accumulating column-major DGEMM (beta = 1 — the slab region is
 // pre-zeroed and every run adds into it in a fixed order; cuBLAS DGEMM is run-to-run
 // deterministic for fixed shapes).
+// Contract in kernels.hpp: the events are pooled and reused once their span is read.
+namespace {
+struct Span {
+    cudaEvent_t t0 = nullptr, t1 = nullptr;
+};
+std::vector<Span> g_spans;
+std::size_t g_spans_used = 0;
+} // namespace
+
+int gpu_span_open() {
+    if (g_spans_used == g_spans.size()) {
+        Span sp;
+        check_gpu(cudaEventCreate(&sp.t0), "span event");
+        check_gpu(cudaEventCreate(&sp.t1), "span event");
+        g_spans.push_back(sp);
+    }
+    const int id = static_cast<int>(g_spans_used++);
+    check_gpu(cudaEventRecord(g_spans[static_cast<std::size_t>(id)].t0, 0), "span open");
+    return id;
+}
+
+void gpu_span_close(int span) {
+    check_gpu(cudaEventRecord(g_spans[static_cast<std::size_t>(span)].t1, 0), "span close");
+}
+
+double gpu_span_seconds() {
+    double s = 0.0;
+    for (std::size_t i = 0; i < g_spans_used; ++i) {
+        check_gpu(cudaEventSynchronize(g_spans[i].t1), "span wait");
+        float ms = 0.0f;
+        check_gpu(cudaEventElapsedTime(&ms, g_spans[i].t0, g_spans[i].t1), "span time");
+        s += ms * 1e-3;
+    }
+    g_spans_used = 0;
+    return s;
+}
+
 void gpu_stack_gemm(int elems,
                     int nkeys,
                     int nc,

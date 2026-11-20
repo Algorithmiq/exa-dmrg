@@ -130,6 +130,8 @@ struct ProfSnap {
     // The column path of the P/Q forming: the row gather of the sources' weights, the row exchange
     // of the source slices (and its packing), the row gather of the completed pieces, the buffers.
     double fq_rows = 0, fq_rowx = 0, fq_pack = 0, fq_rowg = 0, fq_alloc = 0;
+    // The GEMMs of the column paths (P/Q 0, comp-S 1): device seconds, Gflop, G(m·n), calls.
+    double col_gemm[2][4] = {{0, 0, 0, 0}, {0, 0, 0, 0}};
     // The forming's own device phases (deep level only — they need syncs) and the volume they
     // moved: gather / piece GEMM / scatter / weight upload / region zero / executor residual,
     // then pieces, gather segments, doubles gathered, entries left to the executor, residual calls.

@@ -57,6 +57,7 @@ struct SSrc {
 struct SUnit {
     int key = 0, owner = 0;
     std::vector<std::pair<int, int>> rows;
+    bool all = false; // every row
     bool holds(int ob) const {
         for (const std::pair<int, int>& r : rows)
             if (ob >= r.first && ob < r.second)
@@ -239,7 +240,7 @@ SPlan s_plan(const RunContext& run,
         const std::array<int, 2>& key = *keys[k];
         const std::vector<SPart>* parts = split ? split->parts(key[0], key[1]) : nullptr;
         if (!parts) {
-            pl.units.push_back({static_cast<int>(k), dist.s_key_owner(key[0], key[1]), {{0, nsec}}});
+            pl.units.push_back({static_cast<int>(k), dist.s_key_owner(key[0], key[1]), {{0, nsec}}, true});
             continue;
         }
         std::vector<int> ranks;
@@ -247,8 +248,11 @@ SPlan s_plan(const RunContext& run,
             ranks.push_back(p.rank);
         std::sort(ranks.begin(), ranks.end());
         ranks.erase(std::unique(ranks.begin(), ranks.end()), ranks.end());
-        for (const int r : ranks)
-            pl.units.push_back({static_cast<int>(k), r, split->rows(key[0], key[1], r)});
+        for (const int r : ranks) {
+            SUnit un{static_cast<int>(k), r, split->rows(key[0], key[1], r), false};
+            un.all = un.rows.size() == 1 && un.rows[0].first <= 0 && un.rows[0].second >= nsec;
+            pl.units.push_back(std::move(un));
+        }
     }
     std::stable_sort(pl.units.begin(), pl.units.end(), [](const SUnit& a, const SUnit& b) {
         return a.owner < b.owner;
@@ -259,6 +263,15 @@ SPlan s_plan(const RunContext& run,
     for (int r = g.rows - 1; r >= 0; --r)
         pl.row_first[static_cast<std::size_t>(r)] =
             std::min(pl.row_first[static_cast<std::size_t>(r)], pl.row_first[static_cast<std::size_t>(r) + 1]);
+
+    // Per grid row, spin and sector: the units of the row and spin that hold the sector's rows.
+    std::vector<long> holding(static_cast<std::size_t>(g.rows) * 2 * nsec, 0);
+    for (const SUnit& un : pl.units) {
+        const int sp = (*keys[static_cast<std::size_t>(un.key)])[1];
+        for (const std::pair<int, int>& r : un.rows)
+            for (int ob = std::max(r.first, 0); ob < std::min(r.second, nsec); ++ob)
+                ++holding[(static_cast<std::size_t>(g.row_of(un.owner)) * 2 + sp) * nsec + ob];
+    }
 
     // The sector cut by the forming cost of a row of each sector.
     std::vector<int> rows(static_cast<std::size_t>(nsec), 0);
@@ -337,18 +350,28 @@ SPlan s_plan(const RunContext& run,
                 sl.foff[o] = sl.form;
                 sl.form += static_cast<long>(pl.outs[o].keys.size()) * sl.rows[o];
             }
+            // per spin and sector the doubles of a key's rows there, then per unit over its rows
+            std::vector<long> at_sec(2 * static_cast<std::size_t>(nsec), 0);
+            long all_spin[2] = {0, 0};
+            for (std::size_t o = 0; o < nout; ++o)
+                for (std::size_t k = 0; k < cur.size(); ++k)
+                    if (sl.eoff[o][k] >= 0) {
+                        const SEnt& e = ent[static_cast<std::size_t>(cur[k])];
+                        at_sec[static_cast<std::size_t>(pl.outs[o].spin) * nsec + e.ob] += e.size;
+                        all_spin[pl.outs[o].spin] += e.size;
+                    }
             sl.ulen.assign(nunit, 0);
             sl.ufirst.assign(nunit, 0);
             for (std::size_t u = 0; u < nunit; ++u) {
                 const SUnit& un = pl.units[u];
                 const int sp = (*keys[static_cast<std::size_t>(un.key)])[1];
-                for (std::size_t o = 0; o < nout; ++o) {
-                    if (pl.outs[o].spin != sp)
-                        continue;
-                    for (std::size_t k = 0; k < cur.size(); ++k)
-                        if (sl.eoff[o][k] >= 0 && un.holds(ent[static_cast<std::size_t>(cur[k])].ob))
-                            sl.ulen[u] += ent[static_cast<std::size_t>(cur[k])].size;
+                if (un.all) {
+                    sl.ulen[u] = all_spin[sp];
+                    continue;
                 }
+                for (const std::pair<int, int>& r : un.rows)
+                    for (int ob = std::max(r.first, 0); ob < std::min(r.second, nsec); ++ob)
+                        sl.ulen[u] += at_sec[static_cast<std::size_t>(sp) * nsec + ob];
             }
             for (int r = 0; r < g.rows; ++r) {
                 long at = 0;
@@ -385,14 +408,9 @@ SPlan s_plan(const RunContext& run,
             std::vector<long> d_piece(static_cast<std::size_t>(g.rows), 0);
             long pad = 0;
             for (int r = 0; r < g.rows; ++r) {
-                for (int u = pl.row_first[static_cast<std::size_t>(r)];
-                     u < pl.row_first[static_cast<std::size_t>(r) + 1];
-                     ++u) {
-                    const SUnit& un = pl.units[static_cast<std::size_t>(u)];
-                    if (un.holds(e.ob))
-                        d_piece[static_cast<std::size_t>(r)] +=
-                            nspin_at[(*keys[static_cast<std::size_t>(un.key)])[1]] * e.size;
-                }
+                for (int sp = 0; sp < 2; ++sp)
+                    d_piece[static_cast<std::size_t>(r)] +=
+                        holding[(static_cast<std::size_t>(r) * 2 + sp) * nsec + e.ob] * nspin_at[sp] * e.size;
                 pad = std::max(pad, piece[static_cast<std::size_t>(r)] + d_piece[static_cast<std::size_t>(r)]);
             }
             if (!cur.empty()
@@ -562,7 +580,7 @@ void comp_s_columns(const RunContext& run,
     // X(s): the row exchange of the source slices of every column's slab s, this rank's own straight
     // into its place; per sender [source group][source][the group's rows], absent blocks zero.
     auto exchange = [&](int s) {
-        CProfScope _x("compSg/rowx");
+        CProfScope _x(s == 0 ? "compSg/rowx0" : "compSg/rowx"); // the first exchange under a label of its own
         const SSlab* mine = pl.at(me, s);
         for (int q = 0; q < g.cols; ++q) {
             long n = 0;
@@ -645,6 +663,7 @@ void comp_s_columns(const RunContext& run,
         CProfScope _f("compSg/form");
         const SSlab& sl = *pl.at(me, s);
         gpu_region_zero(F, static_cast<std::size_t>(sl.form));
+        const int span = cprof_on() ? gpu_span_open() : -1;
         std::vector<long> goff(static_cast<std::size_t>(g.cols), 0);
         for (std::size_t gi = 0; gi < pl.srcs.size(); ++gi) {
             const std::size_t o = static_cast<std::size_t>(pl.srcs[gi].o);
@@ -663,9 +682,15 @@ void comp_s_columns(const RunContext& run,
                                    R,
                                    1.0,
                                    static_cast<int>(n));
+                if (n > 0 && R > 0)
+                    col_gemm_count(false,
+                                   static_cast<double>(R) * static_cast<double>(out_keys(o)),
+                                   static_cast<double>(n));
                 goff[static_cast<std::size_t>(q)] += n * R;
             }
         }
+        if (span >= 0)
+            gpu_span_close(span);
     };
 
     // The slab laid out by member for the reduce-scatter: [grid row][unit][output group][its
@@ -692,6 +717,15 @@ void comp_s_columns(const RunContext& run,
                  ++u) {
                 const SUnit& un = pl.units[static_cast<std::size_t>(u)];
                 const long kc = pl.kpos[static_cast<std::size_t>(un.key)];
+                if (un.all) { // the key's column of every output group of its spin
+                    const int sp = (*keys[static_cast<std::size_t>(un.key)])[1];
+                    for (std::size_t o = 0; o < pl.outs.size(); ++o)
+                        if (pl.outs[o].spin == sp && sl.rows[o] > 0) {
+                            segs.push_back({at, sl.foff[o] + kc * sl.rows[o], sl.rows[o]});
+                            at += sl.rows[o];
+                        }
+                    continue;
+                }
                 unit_segs(sl, ent, un, [&](std::size_t o, std::size_t k, const SEnt& e) {
                     const long src = sl.foff[o] + kc * sl.rows[o] + sl.eoff[o][k];
                     if (!segs.empty() && segs.back()[0] + segs.back()[2] == at
@@ -785,6 +819,7 @@ void comp_s_columns(const RunContext& run,
         if (next)
             layout_slab(s + 1);
     }
+    col_gemm_time("compSg/col-gemm");
     CProfScope _u("compSg/unpack");
     if (own_total > 0)
         gpu_region_download(stage, own, static_cast<std::size_t>(own_total));

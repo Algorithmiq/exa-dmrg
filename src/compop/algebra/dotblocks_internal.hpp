@@ -211,6 +211,13 @@ struct OpPool {
     }
 };
 
+// The GEMMs of the forming's column paths for the profile: col_gemm_count adds one GEMM of m·n
+// outputs and depth k of the P/Q (pq) or the comp-S forming (<family>/col-gflop, col-gmn,
+// col-calls), col_gemm_time adds the device time of the closed spans (gpu_span_seconds) under
+// `name`. Only with the profile on.
+void col_gemm_count(bool pq, double mn, double k);
+void col_gemm_time(const char* name);
+
 // One row slice of the forming's column paths: rows [r0, r1) of op(block x of src), its transpose
 // when tr, rows × cols in that orientation, scaled by w and added at dst + at.
 struct RowSlice {
