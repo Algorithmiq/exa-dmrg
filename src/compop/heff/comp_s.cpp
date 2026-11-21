@@ -837,7 +837,7 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RunContext& run,
                          100.0 * nz_slots / all_slots);
     };
     if (columns) {
-        detail::comp_s_columns(run, X, recipe, layout, secs, split, own_runs, own_total, stage, ctx);
+        detail::comp_s_columns(run, X, recipe, layout, secs, split, own_runs, own_total, stage, !stage_fallback, ctx);
         for (const std::array<int, 2>* kp : own_order)
             if (const auto it = own_runs.find(kp); it != own_runs.end() && !it->second.empty())
                 own_items.push_back(kp);

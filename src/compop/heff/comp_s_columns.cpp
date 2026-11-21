@@ -488,6 +488,7 @@ void comp_s_columns(const RunContext& run,
                     const SOwnRuns& runs,
                     long own_total,
                     double* stage,
+                    bool stage_pinned,
                     const GpuBondCtx* ctx) {
     const Distribution& dist = run.dist;
     const Grid g = dist.grid();
@@ -842,7 +843,9 @@ void comp_s_columns(const RunContext& run,
     }
     col_gemm_time("compSg/col-gemm");
     CProfScope _u("compSg/unpack");
-    if (own_total > 0)
+    if (own_total > 0 && stage_pinned) // drained before the host reads the staging
+        gpu_region_download_async(stage, own, static_cast<std::size_t>(own_total), 0);
+    else if (own_total > 0)
         gpu_region_download(stage, own, static_cast<std::size_t>(own_total));
 }
 
