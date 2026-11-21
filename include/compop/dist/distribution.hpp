@@ -257,8 +257,8 @@ public:
     // reduce-scatter onto the owners): the row exchanges of the source slices and of the completed
     // pieces (every rank of the row sends send_n[c] device doubles at d_send + send_off[c] to the
     // row's column c and receives recv_n[c] from it; blocking), and the completion of a column slab
-    // of rows × n_piece doubles by a reduce-scatter in the column, row r's piece to the column's
-    // rank in row r (ended by col_slab_end).
+    // of rows × n_piece doubles by a reduce-scatter in the column, chunk r of n_piece doubles to the
+    // column's rank in row r (ended by col_slab_end).
     void row_exchange(const double* d_send,
                       const std::vector<std::size_t>& send_off,
                       const std::vector<std::size_t>& send_n,
@@ -267,6 +267,11 @@ public:
                       const std::vector<std::size_t>& recv_n) const;
     int col_slab_begin(const double* d_slab, double* d_piece, std::size_t n_piece) const;
     void col_slab_end(int ticket) const;
+    // After a column slab of row pieces laid out one after the other (row r's at roff[r], rows + 1
+    // offsets) was completed in equal chunks of `chunk` doubles, chunk r at the column's rank in row
+    // r: every rank sends the parts of its chunk to the rows they belong to and receives its own row's
+    // piece into d_piece (roff[r + 1] − roff[r] doubles). Blocking.
+    void col_chunks_to_rows(const std::vector<long>& roff, long chunk, const double* d_chunk, double* d_piece) const;
 
 private:
     const SymmetryRules& rules_;

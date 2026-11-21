@@ -89,6 +89,16 @@ void gpu_alltoallv_region(const double* d_send,
                           const std::vector<std::size_t>& recv_n,
                           const Comm& comm = compop_mpi());
 
+// gpu_alltoallv_region without NCCL: this rank's own part a device copy, the others over MPI (on the
+// device pointers when the MPI is CUDA-aware, else staged through the host). Collective on comm.
+void gpu_alltoallv_region_mpi(const double* d_send,
+                              const std::vector<std::size_t>& send_off,
+                              const std::vector<std::size_t>& send_n,
+                              double* d_recv,
+                              const std::vector<std::size_t>& recv_off,
+                              const std::vector<std::size_t>& recv_n,
+                              const Comm& comm);
+
 // gpu_reduce_scatter_region on the collective lane: the ticket protocol of
 // gpu_allreduce_region_begin (end with gpu_allreduce_region_end; -1 when it completed inside).
 int gpu_reduce_scatter_region_begin(const double* d_send, double* d_recv, std::size_t n_loc, const Comm& comm);

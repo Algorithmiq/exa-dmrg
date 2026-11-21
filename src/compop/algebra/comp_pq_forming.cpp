@@ -975,9 +975,10 @@ struct PQGroup {
 // ---- The column path of the P/Q forming ------------------------------------------------------------
 // The grid's column c forms the rows of every output that the group's sector cut gives it, from the
 // sources of its row: the row exchanges the slices of its ranks' own sources slab by slab (a
-// transposed source already in the outputs' orientation), the column completes each slab by a
-// reduce-scatter onto the rows of the outputs' owners, and every owner gathers the slices of its
-// outputs from its row into its compact region. At one column (1D, pq_scatter) the cut is the whole
+// transposed source already in the outputs' orientation), the column completes each slab, laid out
+// by the rows of the outputs' owners, by a reduce-scatter in equal chunks and sends each chunk's parts
+// to the rows they belong to, and every owner gathers the slices of its outputs from its row into its
+// compact region. At one column (1D, pq_scatter) the cut is the whole
 // group and the row this rank alone.
 
 // Rows [r0, r1) of the group's sector pair g = ob·nsec + ok, (r1 − r0) · cols(ok) doubles per output.
@@ -994,8 +995,10 @@ struct ColSlab {
     std::vector<int> outs;
     long esum = 0;          // Σ entry sizes
     std::vector<int> first; // per rank: its outputs in outs are [first[q], first[q + 1])
-    long pad = 0;           // the largest row piece
+    std::vector<long> roff; // per row: the start of its piece in the member-major layout (rows + 1)
+    long chunk = 0;         // the equal share of that layout each member of the column completes
     long n(int q) const { return first[static_cast<std::size_t>(q) + 1] - first[static_cast<std::size_t>(q)]; }
+    long row_len(int r) const { return roff[static_cast<std::size_t>(r) + 1] - roff[static_cast<std::size_t>(r)]; }
 };
 // The layout of one group over the grid, the same on every rank.
 struct ColPlan {
@@ -1095,12 +1098,14 @@ ColPlan col_plan(const std::vector<long>& off,
         for (int q = 0; q <= np; ++q)
             sl.first[static_cast<std::size_t>(q)] = static_cast<int>(
                 std::lower_bound(sl.outs.begin(), sl.outs.end(), olo[static_cast<std::size_t>(q)]) - sl.outs.begin());
+        sl.roff.assign(static_cast<std::size_t>(grid.rows) + 1, 0);
         for (int r = 0; r < grid.rows; ++r) {
             long n = 0;
             for (int c = 0; c < grid.cols; ++c)
                 n += sl.n(grid.at(r, c));
-            sl.pad = std::max(sl.pad, n * sl.esum);
+            sl.roff[static_cast<std::size_t>(r) + 1] = sl.roff[static_cast<std::size_t>(r)] + n * sl.esum;
         }
+        sl.chunk = (sl.roff[static_cast<std::size_t>(grid.rows)] + grid.rows - 1) / grid.rows;
     };
     for (int c = 0; c < grid.cols; ++c) {
         std::vector<ColEntry>& ent = pl.ent[static_cast<std::size_t>(c)];
@@ -1198,8 +1203,8 @@ ColNeed col_need(const ColPlan& pl, int rank) {
         if (s < static_cast<int>(mine.size())) {
             const ColSlab& sl = mine[static_cast<std::size_t>(s)];
             nd.form = std::max(nd.form, static_cast<long>(sl.outs.size()) * sl.esum);
-            nd.send = std::max(nd.send, g.rows * sl.pad);
-            nd.piece = std::max(nd.piece, sl.pad);
+            nd.send = std::max(nd.send, g.rows * sl.chunk);
+            nd.piece = std::max(nd.piece, sl.chunk + sl.row_len(g.row_of(rank)));
             nd.src_recv = std::max(nd.src_recv, pl.n_cap * sl.esum);
             nd.weights =
                 std::max(nd.weights, pl.n_cap * static_cast<long>(sl.ent.size()) * static_cast<long>(sl.outs.size()));
@@ -1490,18 +1495,19 @@ void form_group_columns(const RunContext& run,
         if (span >= 0)
             gpu_span_close(span);
     };
-    // The slab laid out by member for the reduce-scatter: [row][owner][entry][output][slice], each
-    // row's piece padded to the slab's pad.
+    // The slab laid out by member for the reduce-scatter: [row][owner][entry][output][slice], the rows'
+    // pieces one after the other and the layout padded to the column's members times the chunk.
     double* G = nullptr;
     auto layout = [&](int s) {
         CProfScope _f("formPQ/form");
         const ColSlab& sl = my_slabs[static_cast<std::size_t>(s)];
         const long nsel = static_cast<long>(sl.outs.size());
         G = buf.send;
-        gpu_region_zero(G, static_cast<std::size_t>(grid.rows * sl.pad));
+        const long used = sl.roff[static_cast<std::size_t>(grid.rows)];
+        gpu_region_zero(G + used, static_cast<std::size_t>(grid.rows * sl.chunk - used));
         std::vector<std::array<long, 3>> segs;
         for (int r = 0; r < grid.rows; ++r) {
-            long at = r * sl.pad;
+            long at = sl.roff[static_cast<std::size_t>(r)];
             for (int c = 0; c < grid.cols; ++c) {
                 const int q = grid.at(r, c);
                 const long nq = sl.n(q);
@@ -1582,14 +1588,18 @@ void form_group_columns(const RunContext& run,
         int ticket = -1;
         if (mine) {
             CProfScope _c("formPQ/complete");
-            piece = buf.piece;
-            ticket = dist.col_slab_begin(G, piece, static_cast<std::size_t>(mine->pad));
+            piece = buf.piece + mine->chunk;
+            ticket = dist.col_slab_begin(G, buf.piece, static_cast<std::size_t>(mine->chunk));
         }
         if (next)
             form(s + 1);
         if (mine) {
-            CProfScope _c("formPQ/complete");
-            dist.col_slab_end(ticket);
+            {
+                CProfScope _c("formPQ/complete");
+                dist.col_slab_end(ticket);
+            }
+            CProfScope _x("formPQ/rsx");
+            dist.col_chunks_to_rows(mine->roff, mine->chunk, buf.piece, piece);
         }
         gather(s);
         if (next)

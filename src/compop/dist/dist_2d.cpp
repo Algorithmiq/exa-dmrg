@@ -167,6 +167,36 @@ void Distribution::col_slab_end(int ticket) const {
     gpu_allreduce_region_end(ticket);
 }
 
+void Distribution::col_chunks_to_rows(const std::vector<long>& roff,
+                                      long chunk,
+                                      const double* d_chunk,
+                                      double* d_piece) const {
+    // Over MPI, not NCCL point-to-point: the parts cross hosts.
+    const Comm& col = axis_comm(Axis::Col);
+    const int rows = col.size;
+    const int me = col.rank; // the column's ranks are ranked by row
+    const std::size_t nr = static_cast<std::size_t>(rows);
+    std::vector<std::size_t> so(nr, 0), sn(nr, 0), ro(nr, 0), rn(nr, 0);
+    const long c0 = me * chunk, c1 = c0 + chunk;
+    const long p0 = roff[static_cast<std::size_t>(me)], p1 = roff[static_cast<std::size_t>(me) + 1];
+    for (int r = 0; r < rows; ++r) {
+        const std::size_t i = static_cast<std::size_t>(r);
+        // my chunk's part of row r's piece
+        const long s0 = std::max(c0, roff[i]), s1 = std::min(c1, roff[i + 1]);
+        if (s1 > s0) {
+            so[i] = static_cast<std::size_t>(s0 - c0);
+            sn[i] = static_cast<std::size_t>(s1 - s0);
+        }
+        // the part of my row's piece that row r's chunk holds
+        const long r0 = std::max(r * chunk, p0), r1 = std::min((r + 1) * chunk, p1);
+        if (r1 > r0) {
+            ro[i] = static_cast<std::size_t>(r0 - p0);
+            rn[i] = static_cast<std::size_t>(r1 - r0);
+        }
+    }
+    gpu_alltoallv_region_mpi(d_chunk, so, sn, d_piece, ro, rn, col);
+}
+
 std::vector<std::vector<RowRange>> sector_cut(const std::vector<int>& rows, const std::vector<double>& cost, int cols) {
     const int nsec = static_cast<int>(rows.size());
     // positions are rows counted over the sectors in order; start[s] the first row of sector s

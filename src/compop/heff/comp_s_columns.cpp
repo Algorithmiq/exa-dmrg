@@ -3,8 +3,8 @@
 // slab of its column region a rank receives from its row partners, in one exchange, the row slices of
 // their sources in the outputs' orientation (scaled by the block parities), forms its rows of every
 // key with one GEMM per source group and sending column, and the column completes the slab by a
-// reduce-scatter onto the rows of the keys' consumers (the S-key owners, or the parts of the S split),
-// each row's piece padded to the slab's largest. Every consumer gathers its rows from its row
+// reduce-scatter in equal chunks of the rows' pieces, each chunk's parts then sent to the rows of the
+// keys' consumers (the S-key owners, or the parts of the S split). Every consumer gathers its rows from its row
 // partners into one device buffer laid out like the host staging of the 1D path, downloaded once.
 #include <algorithm>
 #include <array>
@@ -75,14 +75,17 @@ struct SEnt {
 // One slab of a column: its entries and, per output group, its rows in the slab (the entries'
 // slices one after the other), the group's offset in the formed slab and each entry's offset in
 // the group's rows (-1: the group holds no slot there); per unit its doubles and its offset in its
-// grid row's piece.
+// grid row's piece; the rows' pieces one after the other (roff, rows + 1 offsets) and the equal share
+// of them each member of the column completes.
 struct SSlab {
     std::vector<int> ent;
     std::vector<long> rows, foff;
     std::vector<std::vector<long>> eoff;
     long form = 0;
     std::vector<long> ulen, ufirst;
-    long pad = 0;
+    std::vector<long> roff;
+    long chunk = 0;
+    long row_len(int r) const { return roff[static_cast<std::size_t>(r) + 1] - roff[static_cast<std::size_t>(r)]; }
 };
 
 // The layout of one call over the grid, the same on every rank.
@@ -373,6 +376,7 @@ SPlan s_plan(const RunContext& run,
                     for (int ob = std::max(r.first, 0); ob < std::min(r.second, nsec); ++ob)
                         sl.ulen[u] += at_sec[static_cast<std::size_t>(sp) * nsec + ob];
             }
+            sl.roff.assign(static_cast<std::size_t>(g.rows) + 1, 0);
             for (int r = 0; r < g.rows; ++r) {
                 long at = 0;
                 for (int u = pl.row_first[static_cast<std::size_t>(r)];
@@ -381,8 +385,9 @@ SPlan s_plan(const RunContext& run,
                     sl.ufirst[static_cast<std::size_t>(u)] = at;
                     at += sl.ulen[static_cast<std::size_t>(u)];
                 }
-                sl.pad = std::max(sl.pad, at);
+                sl.roff[static_cast<std::size_t>(r) + 1] = sl.roff[static_cast<std::size_t>(r)] + at;
             }
+            sl.chunk = (sl.roff[static_cast<std::size_t>(g.rows)] + g.rows - 1) / g.rows;
             slabs.push_back(std::move(sl));
             cur.clear();
             std::fill(orow.begin(), orow.end(), 0);
@@ -406,15 +411,15 @@ SPlan s_plan(const RunContext& run,
                     d_send += G.cap_rank * e.size;
                 }
             std::vector<long> d_piece(static_cast<std::size_t>(g.rows), 0);
-            long pad = 0;
+            long layout = 0;
             for (int r = 0; r < g.rows; ++r) {
                 for (int sp = 0; sp < 2; ++sp)
                     d_piece[static_cast<std::size_t>(r)] +=
                         holding[(static_cast<std::size_t>(r) * 2 + sp) * nsec + e.ob] * nspin_at[sp] * e.size;
-                pad = std::max(pad, piece[static_cast<std::size_t>(r)] + d_piece[static_cast<std::size_t>(r)]);
+                layout += piece[static_cast<std::size_t>(r)] + d_piece[static_cast<std::size_t>(r)];
             }
             if (!cur.empty()
-                && (form + d_form > b_out || recv + d_recv > b_src || send + d_send > b_snd || g.rows * pad > b_out
+                && (form + d_form > b_out || recv + d_recv > b_src || send + d_send > b_snd || layout + g.rows > b_out
                     || too_tall))
                 flush();
             cur.push_back(i);
@@ -451,8 +456,8 @@ SNeed s_need(const SPlan& pl, int rank) {
     for (int s = 0; s < pl.steps; ++s) {
         if (const SSlab* sl = pl.at(me, s)) {
             nd.form = std::max(nd.form, sl->form);
-            nd.send = std::max(nd.send, g.rows * sl->pad);
-            nd.piece = std::max(nd.piece, sl->pad);
+            nd.send = std::max(nd.send, g.rows * sl->chunk);
+            nd.piece = std::max(nd.piece, sl->chunk + sl->row_len(g.row_of(rank)));
             long recv = 0;
             for (std::size_t gi = 0; gi < pl.srcs.size(); ++gi)
                 for (int c = 0; c < g.cols; ++c)
@@ -535,15 +540,16 @@ void comp_s_columns(const RunContext& run,
         f->raise(MemTag::ColRegion, MemPhase::CompS, static_cast<std::size_t>(n_col) * sizeof(double));
         f->raise(MemTag::SrcSlices, MemPhase::CompS, static_cast<std::size_t>(n_src) * sizeof(double));
     }
-    double *F = nullptr, *G2 = nullptr, *piece = nullptr, *got = nullptr, *own = nullptr;
+    double *F = nullptr, *G2 = nullptr, *pbase = nullptr, *piece = nullptr, *got = nullptr, *own = nullptr;
     double *send = nullptr, *recv = nullptr, *stk = nullptr, *dV = nullptr;
     std::vector<long> voff(pl.srcs.size(), 0), ntot(pl.srcs.size(), 0);
     {
         CProfScope _a("compSg/alloc");
         F = gpu_tagged_scratch(MemTag::ColRegion, 0, static_cast<std::size_t>(n_col), false);
         G2 = F + nd.form;
-        piece = G2 + nd.send;
-        got = piece + nd.piece;
+        pbase = G2 + nd.send; // the completed chunk, then this rank's row piece
+        piece = pbase;
+        got = pbase + nd.piece;
         own = got + nd.gather;
         send = gpu_tagged_scratch(MemTag::SrcSlices, 0, static_cast<std::size_t>(n_src), false);
         recv = send + nd.src_send;
@@ -716,7 +722,8 @@ void comp_s_columns(const RunContext& run,
     };
 
     // The slab laid out by member for the reduce-scatter: [grid row][unit][output group][its
-    // entries' slices], each row's piece padded to the slab's pad.
+    // entries' slices], the rows' pieces one after the other, padded to the column's members times
+    // the chunk.
     auto unit_segs = [&](const SSlab& sl, const std::vector<SEnt>& ent, const SUnit& un, auto&& emit) {
         const int sp = (*keys[static_cast<std::size_t>(un.key)])[1];
         for (std::size_t o = 0; o < pl.outs.size(); ++o) {
@@ -731,10 +738,10 @@ void comp_s_columns(const RunContext& run,
         CProfScope _f("compSg/form");
         const SSlab& sl = *pl.at(me, s);
         const std::vector<SEnt>& ent = pl.ent[static_cast<std::size_t>(me)];
-        gpu_region_zero(G2, static_cast<std::size_t>(g.rows * sl.pad));
+        gpu_region_zero(G2, static_cast<std::size_t>(g.rows * sl.chunk));
         std::vector<std::array<long, 3>> segs;
         for (int r = 0; r < g.rows; ++r) {
-            long at = r * sl.pad;
+            long at = sl.roff[static_cast<std::size_t>(r)];
             for (int u = pl.row_first[static_cast<std::size_t>(r)]; u < pl.row_first[static_cast<std::size_t>(r) + 1];
                  ++u) {
                 const SUnit& un = pl.units[static_cast<std::size_t>(u)];
@@ -829,13 +836,18 @@ void comp_s_columns(const RunContext& run,
         int ticket = -1;
         if (mine) {
             CProfScope _c("compSg/complete");
-            ticket = dist.col_slab_begin(G2, piece, static_cast<std::size_t>(mine->pad));
+            piece = pbase + mine->chunk;
+            ticket = dist.col_slab_begin(G2, pbase, static_cast<std::size_t>(mine->chunk));
         }
         if (next)
             form(s + 1);
         if (mine) {
-            CProfScope _c("compSg/complete");
-            dist.col_slab_end(ticket);
+            {
+                CProfScope _c("compSg/complete");
+                dist.col_slab_end(ticket);
+            }
+            CProfScope _x("compSg/rsx");
+            dist.col_chunks_to_rows(mine->roff, mine->chunk, pbase, piece);
         }
         gather(s);
         if (next)

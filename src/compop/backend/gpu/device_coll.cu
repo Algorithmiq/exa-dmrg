@@ -584,6 +584,51 @@ void gpu_alltoallv_region(const double* d_send,
     }
 }
 
+void gpu_alltoallv_region_mpi(const double* d_send,
+                              const std::vector<std::size_t>& send_off,
+                              const std::vector<std::size_t>& send_n,
+                              double* d_recv,
+                              const std::vector<std::size_t>& recv_off,
+                              const std::vector<std::size_t>& recv_n,
+                              const Comm& comm) {
+    const int np = comm.size, me = comm.rank;
+    if (send_n[me])
+        check_gpu(cudaMemcpy(d_recv + recv_off[me],
+                             d_send + send_off[me],
+                             send_n[me] * sizeof(double),
+                             cudaMemcpyDeviceToDevice),
+                  "D2D alltoallv own part");
+    if (np <= 1)
+        return;
+    std::vector<std::size_t> sn = send_n, rn = recv_n;
+    sn[me] = rn[me] = 0;
+    if (compop_mpi_gpu_aware()) {
+        check_gpu(cudaDeviceSynchronize(), __func__);
+        compop_alltoallv_doubles(d_send, send_off, sn, d_recv, recv_off, rn, comm);
+        return;
+    }
+    std::vector<std::size_t> hs(np), hr(np);
+    std::size_t a = 0, b = 0;
+    for (int p = 0; p < np; ++p) {
+        hs[p] = a;
+        a += sn[p];
+        hr[p] = b;
+        b += rn[p];
+    }
+    std::vector<double> hsend(std::max<std::size_t>(a, 1)), hrecv(std::max<std::size_t>(b, 1));
+    for (int p = 0; p < np; ++p)
+        if (sn[p])
+            check_gpu(
+                cudaMemcpy(hsend.data() + hs[p], d_send + send_off[p], sn[p] * sizeof(double), cudaMemcpyDeviceToHost),
+                "D2H alltoallv");
+    compop_alltoallv_doubles(hsend.data(), hs, sn, hrecv.data(), hr, rn, comm);
+    for (int p = 0; p < np; ++p)
+        if (rn[p])
+            check_gpu(
+                cudaMemcpy(d_recv + recv_off[p], hrecv.data() + hr[p], rn[p] * sizeof(double), cudaMemcpyHostToDevice),
+                "H2D alltoallv");
+}
+
 // Contract in device_coll.hpp: the async begin/end pair. Up to kMaxInflight-1 tickets may be
 // outstanding; a caller ends a slab's ticket before it reuses that slab's buffer. The directed
 // reduce shares the all-reduce's lane and ticket ring.

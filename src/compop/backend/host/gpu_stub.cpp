@@ -100,6 +100,17 @@ void gpu_tagged_scratch_release(MemTag) {}
 void gpu_reduce_scatter_region(const double*, double*, std::size_t, const Comm&) {
     throw std::runtime_error("gpu_reduce_scatter_region: built without the GPU backend");
 }
+void gpu_alltoallv_region_mpi(const double*,
+                              const std::vector<std::size_t>&,
+                              const std::vector<std::size_t>& send_n,
+                              double*,
+                              const std::vector<std::size_t>&,
+                              const std::vector<std::size_t>& recv_n,
+                              const Comm&) {
+    for (std::size_t p = 0; p < send_n.size(); ++p)
+        if (send_n[p] || recv_n[p])
+            no_gpu(__func__);
+}
 void gpu_alltoallv_region(const double*,
                           const std::vector<std::size_t>&,
                           const std::vector<std::size_t>& send_n,
