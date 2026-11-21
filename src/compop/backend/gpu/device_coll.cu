@@ -600,13 +600,10 @@ void gpu_alltoallv_region_mpi(const double* d_send,
                   "D2D alltoallv own part");
     if (np <= 1)
         return;
+    // Staged through the host even under a CUDA-aware MPI: device buffers handed to it stay mapped
+    // into the peers (CUDA IPC caches), so the device memory of freed buffers is not returned.
     std::vector<std::size_t> sn = send_n, rn = recv_n;
     sn[me] = rn[me] = 0;
-    if (compop_mpi_gpu_aware()) {
-        check_gpu(cudaDeviceSynchronize(), __func__);
-        compop_alltoallv_doubles(d_send, send_off, sn, d_recv, recv_off, rn, comm);
-        return;
-    }
     std::vector<std::size_t> hs(np), hr(np);
     std::size_t a = 0, b = 0;
     for (int p = 0; p < np; ++p) {

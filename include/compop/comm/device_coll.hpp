@@ -89,8 +89,8 @@ void gpu_alltoallv_region(const double* d_send,
                           const std::vector<std::size_t>& recv_n,
                           const Comm& comm = compop_mpi());
 
-// gpu_alltoallv_region without NCCL: this rank's own part a device copy, the others over MPI (on the
-// device pointers when the MPI is CUDA-aware, else staged through the host). Collective on comm.
+// gpu_alltoallv_region without NCCL: this rank's own part a device copy, the others over MPI, staged
+// through the host. Collective on comm.
 void gpu_alltoallv_region_mpi(const double* d_send,
                               const std::vector<std::size_t>& send_off,
                               const std::vector<std::size_t>& send_n,
