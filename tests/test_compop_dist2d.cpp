@@ -61,16 +61,22 @@ RunResult solve(const FCIDUMP& fd,
 }
 
 // The column path of the P/Q forming against the 1D forming of the same budget: the grid of two
-// columns (at an even rank count), the default grid and the 1D reduce-scatter onto the owners.
+// columns (at an even rank count), the default grid and the 1D reduce-scatter onto the owners; and
+// the matvec by cells on the same grids.
 void pq_columns(const FCIDUMP& fd, int max_bond, double tol, const char* what) {
     const int np = compop_mpi().size;
     struct Cell {
         int dist2d, cols, scatter;
         const char* name;
     };
-    std::vector<Cell> cells = {{1, 0, 0, "2D, default columns"}, {0, 0, 1, "1D, reduce-scatter"}};
-    if (np % 2 == 0)
+    std::vector<Cell> cells = {{1, 0, 0, "2D, default columns"},
+                               {0, 0, 1, "1D, reduce-scatter"},
+                               {2, 0, 0, "2D cells, default columns"},
+                               {2, 1, 0, "2D cells, one column"}};
+    if (np % 2 == 0) {
         cells.push_back({1, 2, 0, "2D, two columns"});
+        cells.push_back({2, 2, 0, "2D cells, two columns"});
+    }
     for (const long chunk : {0L, 2048L}) {
         const RunResult ref = solve(fd, max_bond, 0, 0, SymMode::U1, 0, chunk);
         for (const Cell& c : cells) {
@@ -86,6 +92,7 @@ void pq_columns(const FCIDUMP& fd, int max_bond, double tol, const char* what) {
                             chunk ? ", small slabs" : "",
                             r.energy,
                             de);
+            std::fflush(stdout);
         }
     }
 }
@@ -204,7 +211,7 @@ int main(int argc, char** argv) {
     // A setting the grid cannot honour.
     expect_stop(fd, 1, np + 1, SymMode::U1, "is not a multiple of");
     expect_stop(fd, 1, -1, SymMode::U1, "dist2d_cols = -1");
-    expect_stop(fd, 2, 0, SymMode::U1, "dist2d = 2");
+    expect_stop(fd, 3, 0, SymMode::U1, "dist2d = 3");
     expect_stop(fd, 1, 0, SymMode::SU2, "su2");
 
     // One column: the 1D run bit for bit (truncated, so the bases depend on every number).

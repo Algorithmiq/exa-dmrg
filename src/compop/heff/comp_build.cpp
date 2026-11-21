@@ -6,6 +6,8 @@
 #include "compop/heff/comp.hpp"
 
 #include <cmath>
+#include <cstdlib>
+#include <map>
 
 #include <array>
 #include <memory>
@@ -446,6 +448,30 @@ CompH build_comp(const RunContext& run,
     // µ list in the same order, so the assignment is identical everywhere (all 0 at 1 rank).
     int rrobin = 0;
     auto rr_owner = [&] { return dist.position_owner(rrobin++); };
+    // The owner of a term over a formed P/Q of pair (mi, mj): its pair owner, or with the matvec by cells
+    // every rank of the pair's grid row (each holds its column's rows of the P/Q).
+    const int my_row = dist.grid().row_of(dist.rank());
+    auto pq_term_owner = [&](int mi, int mj, int ow) {
+        return dist.cells() && dist.key_row(mi, mj) == my_row ? dist.rank() : ow;
+    };
+    // The row sectors of this rank's cells of the P/Q operators of block X: those of its column in the
+    // block's one cut (cell_columns), the same cut the forming restricted the formed outputs to.
+    std::map<const RenormBlock*, std::shared_ptr<const std::vector<char>>> cell_masks;
+    auto pq_cell_mask = [&](const RenormBlock& X) {
+        std::shared_ptr<const std::vector<char>>& m = cell_masks[&X];
+        if (!m) {
+            std::vector<int> rows(X.secs.size());
+            for (std::size_t s = 0; s < rows.size(); ++s)
+                rows[s] = X.secs[s].len;
+            const std::vector<int> col = cell_columns(rows, dist.grid().cols);
+            const int my_col = dist.grid().col_of(dist.rank());
+            auto v = std::make_shared<std::vector<char>>(rows.size(), 0);
+            for (std::size_t s = 0; s < rows.size(); ++s)
+                (*v)[s] = col[s] == my_col ? 1 : 0;
+            m = std::move(v);
+        }
+        return m;
+    };
     // The cost key (HTerm::cost_key) of a pair-keyed (i·2+s, j·2+t) and of an S-keyed (i, s) term.
     auto pkey = [](int mi, int mj, int cls) { return static_cast<int>(compop_pair_index(mi, mj)) * 8 + cls; };
     auto skey = [](int i, int s, int cls) {
@@ -526,7 +552,7 @@ CompH build_comp(const RunContext& run,
             for (int t = s; t < 2; ++t) {
                 const std::array<int, 4> k{d, d, s, t};
                 const int mi = d * 2 + s, mj = d * 2 + t;
-                const int ow = dist.pair_owner(mi, mj);
+                const int ow = pq_term_owner(mi, mj, dist.pair_owner(mi, mj));
                 auto quad = [&](const BlockSparseOp* O, const DenseMatrix* D, double c, bool hc) {
                     h.terms.push_back(sys ? u1_term(O, D, nullptr, nullptr, c, hc, false, ow)
                                           : u1_term(nullptr, nullptr, D, O, c, hc, false, ow));
@@ -697,11 +723,21 @@ CompH build_comp(const RunContext& run,
                         dist,
                         [&](const std::array<int, 4>& k, Fam f, double mult, bool hc, int ow, int mi, int mj) {
                             const bool a = f == Fam::A;
+                            const std::size_t n0 = h.terms.size();
                             const std::vector<Fac>& sf =
                                 sys_normal ? (a ? h.sys.A : h.sys.B).at(k).facs : (a ? h.sys.P : h.sys.Q).at(k).facs;
                             const std::vector<Fac>& ef =
                                 sys_normal ? (a ? h.env.P : h.env.Q).at(k).facs : (a ? h.env.A : h.env.B).at(k).facs;
-                            emit(sf, ef, mult, false, hc, ow, pkey(mi, mj, 0));
+                            emit(sf, ef, mult, false, hc, pq_term_owner(mi, mj, ow), pkey(mi, mj, 0));
+                            if (dist.cells() && dist.key_row(mi, mj) == my_row) {
+                                // this rank's share: the P/Q blocks in the row sectors of its column
+                                const RenormBlock& X = sys_normal ? Rb : Lb;
+                                const auto mask = pq_cell_mask(X);
+                                for (std::size_t t = n0; t < h.terms.size(); ++t) {
+                                    h.terms[t].keep_side = sys_normal ? 1 : 0;
+                                    h.terms[t].keep_bra = mask;
+                                }
+                            }
                         });
     };
 

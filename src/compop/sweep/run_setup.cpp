@@ -131,13 +131,14 @@ std::unique_ptr<RunEnv> make_run_context(const FCIDUMP& fd, int n_sweeps, const 
         symmetry_rules(opts.sym == SymMode::SU2 ? SymMode::SU2 : (fd.uhf ? SymMode::UHF_U1 : SymMode::U1));
     require_caps(sym.kind, env->noise->given());
     // The distribution, 1D or the 2D grid, and its pair owner map on the sites of the run's symmetry.
-    if (opts.cfg.dist2d != 0 && opts.cfg.dist2d != 1)
+    if (opts.cfg.dist2d < 0 || opts.cfg.dist2d > 2)
         throw std::runtime_error("[compop] dist2d = " + std::to_string(opts.cfg.dist2d)
-                                 + ": 0 for the 1D distribution, 1 for the 2D grid");
+                                 + ": 0 for the 1D distribution, 1 for the 2D grid, 2 for the 2D grid with "
+                                   "the matvec by cells");
     if (opts.cfg.dist2d != 0 && sym.kind == SymMode::SU2)
         throw std::runtime_error("[compop] 2D distribution: the U(1) runs have it; a sym=\"su2\" run is 1D");
-    Dist1D& dist =
-        opts.cfg.dist2d != 0 ? env->dist2d.emplace(sym, comm, opts.cfg.dist2d_cols) : env->dist1d.emplace(sym, comm);
+    Dist1D& dist = opts.cfg.dist2d != 0 ? env->dist2d.emplace(sym, comm, opts.cfg.dist2d_cols, opts.cfg.dist2d == 2)
+                                        : env->dist1d.emplace(sym, comm);
     dist.install(fd.norb, opts.cfg.owner_s_weight);
     // Explicit CUDA device selection. Must precede the first CUDA call of the
     // process — the cuBLAS handle and the device pools pin the then-current

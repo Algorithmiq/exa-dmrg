@@ -241,7 +241,7 @@ void comp_PQ_terms(const Distribution& dist,
                    Rec&& rec,
                    Borrow&& borrow) {
     const std::vector<int>& Sorb = X.e.orbs;
-    const int np = dist.size(), rank = dist.rank();
+    const int np = dist.size(), rank = dist.rank(), my_row = dist.grid().row_of(rank);
     for (int i : externals)
         for (int j : externals)
             for (int s = 0; s < 2; ++s)
@@ -249,7 +249,9 @@ void comp_PQ_terms(const Distribution& dist,
                     const int mi = i * 2 + s, mj = j * 2 + t;
                     if (mi > mj)
                         continue;
-                    if (np > 1 && dist.pair_owner(mi, mj) != rank)
+                    // the pair's owner, or with the matvec by cells every rank of its row (each applies
+                    // its column's blocks of the factor)
+                    if (np > 1 && (dist.cells() ? dist.key_row(mi, mj) != my_row : dist.pair_owner(mi, mj) != rank))
                         continue;
                     const std::array<int, 4> k{i, j, s, t};
                     if (mi < mj) { // P

@@ -17,6 +17,8 @@
 
 namespace compop {
 
+struct PairLine;
+
 struct BlockSparseOp;
 struct Comm;
 struct Config;
@@ -92,9 +94,18 @@ struct RowRange {
 
 // The sector cut of a forming group: its operator rows in `cols` column ranges of about equal cost.
 // Sector s holds rows[s] rows of cost[s] each (sectors of cost 0 belong to no column). A boundary
-// falls inside a sector whose cost exceeds the column target, else on the sector boundary nearest
-// to it. Per column its ranges, ascending. The same on every rank for the same input.
-std::vector<std::vector<RowRange>> sector_cut(const std::vector<int>& rows, const std::vector<double>& cost, int cols);
+// falls inside a sector whose cost exceeds the column target (unless whole_sectors), else on the
+// sector boundary nearest to it. Per column its ranges, ascending. The same on every rank for the
+// same input.
+std::vector<std::vector<RowRange>> sector_cut(const std::vector<int>& rows,
+                                              const std::vector<double>& cost,
+                                              int cols,
+                                              bool whole_sectors = false);
+
+// The column of every row sector of a block under the matvec by cells (-1 for a sector of no rows): the
+// sectors cut at their boundaries into cols ranges of about equal rows. One cut for every operator of the
+// block, so the cells' shares of a term's operator are a partition of all its blocks.
+std::vector<int> cell_columns(const std::vector<int>& rows, int cols);
 
 class Distribution {
 public:
@@ -125,6 +136,12 @@ public:
     // 2·orbital + spin, or an orbital in SU2 mode): its stored A/B and the 2-index terms that read
     // the pair's operators.
     virtual int pair_owner(int mi, int mj) const = 0;
+    // The grid row whose ranks hold the terms of the site pair (mi, mj): its owner's row, or, with
+    // the matvec by cells (cells()), the row of the two-level map, all of whose ranks take a share.
+    virtual int key_row(int mi, int mj) const { return grid().row_of(pair_owner(mi, mj)); }
+    // The matvec by cells (2D option B): the terms of a row's keys on every rank of the row, each with
+    // the formed factors of its column's sectors.
+    virtual bool cells() const { return false; }
     // Owner of the two-index store key (i, j, slot_i, slot_j) of an A, B, P or Q: the pair owner of
     // its sites.
     int pair_key_owner(int i, int j, int slot_i, int slot_j) const;
@@ -321,15 +338,17 @@ public:
     void pq_slab_end(int ticket) const override;
 
     // Install the run's balanced pair owner table over the sites of n_orb orbitals (collective).
-    void install(int n_orb, double s_weight);
+    virtual void install(int n_orb, double s_weight);
 
 protected:
+    // The pair line of the run's symmetry over n_orb orbitals (sites, classes, weights).
+    PairLine pair_line(int n_orb) const;
     const Comm& comm_;
+    std::vector<int> pair_owner_; // by compop_pair_index; empty: the pair round robin
+    int sites_per_orbital_ = 2;
 
 private:
     const Comm& self_;
-    std::vector<int> pair_owner_; // by compop_pair_index; empty: the pair round robin
-    int sites_per_orbital_ = 2;
 };
 
 // The 2D grid: rows × cols ranks, each row the ranks [row·cols, (row+1)·cols) and inside one host, or
@@ -340,7 +359,14 @@ public:
     // The grid of cols columns over comm (0: the ranks per host). Collective. Throws on every rank,
     // with the reason, when np is not a multiple of the columns, a row is not host-aligned or an
     // axis communicator does not work.
-    Dist2D(const SymmetryRules& rules, const Comm& comm, int cols);
+    // cells: the matvec by cells (option B), the pairs on a two-level map (rows, then the storage
+    // column inside the row).
+    Dist2D(const SymmetryRules& rules, const Comm& comm, int cols, bool cells = false);
+    int key_row(int mi, int mj) const override;
+    bool cells() const override { return cells_; }
+    // With cells, the pairs' rows from the balanced map over the rows and their storage columns
+    // round robin inside each row, the pair owners the ranks at (row, column); otherwise Dist1D's map.
+    void install(int n_orb, double s_weight) override;
     Grid grid() const override { return grid_; }
     const Comm& axis_comm(Axis a) const override;
     // Several columns complete the comp-S slabs in their columns, not by the directed reduce.
@@ -357,6 +383,8 @@ public:
 
 private:
     Grid grid_;
+    bool cells_ = false;
+    std::vector<int> key_row_; // by compop_pair_index (cells)
     const Comm* row_ = nullptr;
     const Comm* col_ = nullptr;
 };

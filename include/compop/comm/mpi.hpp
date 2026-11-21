@@ -87,6 +87,9 @@ struct PairLine {
 // s_weight pair terms per S key of a rank, so the ranks holding more S keys take fewer pairs there.
 // Rank 0 computes the table and broadcasts it; empty at one rank. Collective.
 std::vector<int> compop_owner_map(const PairLine& line, double s_weight, const Comm& comm);
+// The same table over n parts (n ranks or grid rows), computed by comm's rank 0 and broadcast on comm;
+// empty for n ≤ 1. Collective on comm.
+std::vector<int> compop_owner_map(const PairLine& line, double s_weight, int n, const Comm& comm);
 
 // Collectives on a communicator, the active one unless `comm` names another. All are no-ops when
 // the communicator has one rank, so the single-rank path stays bit-identical to a serial run.

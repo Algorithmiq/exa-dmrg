@@ -66,7 +66,9 @@ std::map<std::pair<long, int>, Axes> g_axes;
 
 } // namespace
 
-Dist2D::Dist2D(const SymmetryRules& rules, const Comm& comm, int cols) : Dist1D(rules, comm) {
+Dist2D::Dist2D(const SymmetryRules& rules, const Comm& comm, int cols, bool cells)
+    : Dist1D(rules, comm),
+      cells_(cells) {
     const int c = resolve_cols(comm, cols);
     if (comm.size % c != 0)
         stop("np = " + std::to_string(comm.size) + " is not a multiple of the " + std::to_string(c)
@@ -103,6 +105,31 @@ Dist2D::Dist2D(const SymmetryRules& rules, const Comm& comm, int cols) : Dist1D(
     compop_allreduce_min(ok, comm);
     if (!ok)
         stop("the row and column communicators do not hold the ranks of the grid's rows and columns");
+}
+
+void Dist2D::install(int n_orb, double s_weight) {
+    if (!cells_) {
+        Dist1D::install(n_orb, s_weight);
+        return;
+    }
+    const PairLine line = pair_line(n_orb);
+    sites_per_orbital_ = line.sites_per_orbital;
+    key_row_ = compop_owner_map(line, s_weight, grid_.rows, comm_);
+    const std::size_t n = static_cast<std::size_t>(line.n_sites) * (line.n_sites + 1) / 2;
+    if (key_row_.empty())
+        key_row_.assign(n, 0);
+    pair_owner_.assign(n, 0);
+    std::vector<int> next(static_cast<std::size_t>(grid_.rows), 0);
+    for (std::size_t p = 0; p < n; ++p) {
+        const int row = key_row_[p];
+        pair_owner_[p] = grid_.at(row, next[static_cast<std::size_t>(row)]++ % grid_.cols);
+    }
+}
+
+int Dist2D::key_row(int mi, int mj) const {
+    if (!cells_)
+        return Distribution::key_row(mi, mj);
+    return key_row_[static_cast<std::size_t>(compop_pair_index(mi, mj))];
 }
 
 const Comm& Dist2D::axis_comm(Axis a) const {
@@ -197,7 +224,10 @@ void Distribution::col_chunks_to_rows(const std::vector<long>& roff,
     gpu_alltoallv_region_mpi(d_chunk, so, sn, d_piece, ro, rn, col);
 }
 
-std::vector<std::vector<RowRange>> sector_cut(const std::vector<int>& rows, const std::vector<double>& cost, int cols) {
+std::vector<std::vector<RowRange>> sector_cut(const std::vector<int>& rows,
+                                              const std::vector<double>& cost,
+                                              int cols,
+                                              bool whole_sectors) {
     const int nsec = static_cast<int>(rows.size());
     // positions are rows counted over the sectors in order; start[s] the first row of sector s
     std::vector<long> start(static_cast<std::size_t>(nsec) + 1, 0);
@@ -218,7 +248,7 @@ std::vector<std::vector<RowRange>> sector_cut(const std::vector<int>& rows, cons
             ++s;
         const double sc = cost[s] > 0.0 ? cost[s] : 0.0;
         long at;
-        if (sc * rows[s] > target) // a large sector: cut inside it
+        if (!whole_sectors && sc * rows[s] > target) // a large sector: cut inside it
             at = start[s] + std::min<long>(rows[s], std::max<long>(0, std::lround((t - cum[s]) / sc)));
         else
             at = t - cum[s] < cum[s + 1] - t ? start[s] : start[s + 1];
@@ -234,6 +264,16 @@ std::vector<std::vector<RowRange>> sector_cut(const std::vector<int>& rows, cons
                 cut[g].push_back({s, static_cast<int>(lo - start[s]), static_cast<int>(hi - start[s])});
         }
     return cut;
+}
+
+std::vector<int> cell_columns(const std::vector<int>& rows, int cols) {
+    const std::vector<double> cost(rows.size(), 1.0);
+    const std::vector<std::vector<RowRange>> cut = sector_cut(rows, cost, cols, /*whole_sectors=*/true);
+    std::vector<int> col(rows.size(), -1);
+    for (int c = 0; c < static_cast<int>(cut.size()); ++c)
+        for (const RowRange& r : cut[static_cast<std::size_t>(c)])
+            col[static_cast<std::size_t>(r.sector)] = c;
+    return col;
 }
 
 void Distribution::axis_sum_host(Axis a, double* v, std::size_t n) const {

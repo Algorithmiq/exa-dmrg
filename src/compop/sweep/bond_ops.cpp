@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -627,6 +628,8 @@ void BondOps::build(int b, int grow_dir, BondShape& s) {
     // The comp-S forming resolves its stored sources against the stash; the spin-adapted one also
     // against the comp side's uploaded A/B, which chain to the stash.
     const GpuBondCtx* s_ctx = rules().spin_adapted() && !formpq_ctx_.empty() ? &formpq_ctx_ : g1ok;
+    if (use_gpu_ && dist_.cells() && (sys_normal ? b != 0 : b != K_ - 2))
+        replicate_row_ab(sys_normal ? ensure_l(b - 1) : ensure_r(b + 2), g1ok);
     CompH fh = build_comp(ctx_, Lb, b, Rb, b + 1, ints_, n_elec_, two_sz_, sys_normal, comp_shell_, s_ctx, use_gpu_);
     if (prof_) {
         double _cs1[5];
@@ -693,6 +696,11 @@ void BondOps::build(int b, int grow_dir, BondShape& s) {
     }
     else {
         plan.set_op_ctx(g1ok);
+    }
+    if (use_gpu_ && dist_.cells()) { // the normal A/B of the row's pairs: the replicas head the chain
+        rowrep_ctx_.set_parent(!formpq_ctx_.empty() || !formpq_pout_.empty() || !formpq_qout_.empty() ? &formpq_qout_
+                                                                                                      : g1ok);
+        plan.set_op_ctx(&rowrep_ctx_);
     }
     if (use_gpu_) {
         // The forming scratch (comp-S and P/Q slabs) has done its work for this bond; the grow
@@ -894,6 +902,7 @@ void BondOps::release() {
     formpq_ctx_.release_buffer();
     formpq_pout_.release_buffer();
     formpq_qout_.release_buffer();
+    release_row_replicas();
 }
 
 // Decimation: per-sector ρ = Ψ Ψᵀ (sys) / Ψᵀ Ψ (env) → BlockC, no dense ρ, no dense C; on the CPU.
@@ -1170,6 +1179,156 @@ void BondOps::measure(int b, const StateBlock& psi, const BlockC* cs, const Bond
         store_.free_r(b + 2); // deferred from the post-solve point
     if (prof_)
         tim_.measure += steady_now() - m0;
+}
+
+void BondOps::replicate_row_ab(RenormBlock& N, const GpuBondCtx* own) {
+    CProfScope _r("build/row-replicas");
+    const Grid g = dist_.grid();
+    const int rank = dist_.rank(), my_row = g.row_of(rank), my_col = g.col_of(rank);
+    const Comm& row = dist_.axis_comm(Distribution::Axis::Row);
+    // One operator of a row pair: family (0 = A, 1 = B), key, identity, blocks (bra, ket, rows, cols) and
+    // their diagonals (the Davidson preconditioner reads them on the host).
+    struct Ent {
+        int fam;
+        std::array<int, 4> key;
+        OpId id;
+        std::vector<std::array<int, 4>> blk;
+        std::vector<std::vector<double>> diag;
+    };
+    std::vector<char> mine;
+    auto put = [&](const void* p, std::size_t n) {
+        mine.insert(mine.end(), static_cast<const char*>(p), static_cast<const char*>(p) + n);
+    };
+    for (int fam = 0; fam < 2; ++fam)
+        for (const auto& kv : (fam ? N.B : N.A).m) {
+            const std::array<int, 4>& k = kv.first;
+            const int mi = rules().pair_site(k[0], k[2]), mj = rules().pair_site(k[1], k[3]);
+            if (dist_.key_row(mi, mj) != my_row || dist_.pair_owner(mi, mj) != rank)
+                continue;
+            const BlockSparseOp& op = kv.second;
+            const OpId id = op.id.get();
+            const int nb = op.nblocks();
+            put(&fam, sizeof fam);
+            put(k.data(), sizeof(int) * 4);
+            put(&id, sizeof id);
+            put(&nb, sizeof nb);
+            for (int x = 0; x < nb; ++x) {
+                const int b4[4] = {op.bra[static_cast<std::size_t>(x)],
+                                   op.ket[static_cast<std::size_t>(x)],
+                                   op.brows(x),
+                                   op.bcols(x)};
+                put(b4, sizeof b4);
+                const DenseMatrix& m = op.blk[static_cast<std::size_t>(x)];
+                const int nd = std::min(b4[2], b4[3]);
+                std::vector<double> d(static_cast<std::size_t>(nd), 0.0);
+                for (int i = 0; i < nd; ++i) // a stub or shell holds the diagonal as its one column
+                    d[static_cast<std::size_t>(i)] = op.shell() ? m.data()[static_cast<std::size_t>(i)] : m(i, i);
+                put(d.data(), sizeof(double) * d.size());
+            }
+        }
+    // Every column's list, in its order, on every rank of the row.
+    std::vector<std::vector<Ent>> by_col(static_cast<std::size_t>(g.cols));
+    for (int c = 0; c < g.cols; ++c) {
+        std::vector<char> buf = c == my_col ? mine : std::vector<char>();
+        long long len = static_cast<long long>(buf.size());
+        compop_bcast_bytes(&len, sizeof len, c, row);
+        buf.resize(static_cast<std::size_t>(len));
+        if (len)
+            compop_bcast_bytes(buf.data(), buf.size(), c, row);
+        std::size_t at = 0;
+        auto get = [&](void* p, std::size_t n) {
+            std::memcpy(p, buf.data() + at, n);
+            at += n;
+        };
+        while (at < buf.size()) {
+            Ent e;
+            int nb = 0;
+            get(&e.fam, sizeof e.fam);
+            get(e.key.data(), sizeof(int) * 4);
+            get(&e.id, sizeof e.id);
+            get(&nb, sizeof nb);
+            e.blk.resize(static_cast<std::size_t>(nb));
+            e.diag.resize(static_cast<std::size_t>(nb));
+            for (int x = 0; x < nb; ++x) {
+                std::array<int, 4>& b4 = e.blk[static_cast<std::size_t>(x)];
+                get(b4.data(), sizeof(int) * 4);
+                std::vector<double>& d = e.diag[static_cast<std::size_t>(x)];
+                d.resize(static_cast<std::size_t>(std::min(b4[2], b4[3])));
+                get(d.data(), sizeof(double) * d.size());
+            }
+            by_col[static_cast<std::size_t>(c)].push_back(std::move(e));
+        }
+    }
+    // The other columns' operators as foreign stubs of their structure, for this bond's terms.
+    for (int c = 0; c < g.cols; ++c) {
+        if (c == my_col)
+            continue;
+        for (const Ent& e : by_col[static_cast<std::size_t>(c)]) {
+            BlockSparseOp& op = (e.fam ? N.B : N.A).m[e.key];
+            rowrep_saved_.emplace_back(&op, std::move(op));
+            op = BlockSparseOp();
+            op.why = StubWhy::Foreign;
+            op.id.set(e.id);
+            for (std::size_t x = 0; x < e.blk.size(); ++x) {
+                const std::array<int, 4>& b4 = e.blk[x];
+                op.bra.push_back(b4[0]);
+                op.ket.push_back(b4[1]);
+                op.blk.emplace_back(std::min(b4[2], b4[3]), 1, std::vector<double>(e.diag[x]));
+                op.vrows.push_back(b4[2]);
+                op.vcols.push_back(b4[3]);
+            }
+        }
+    }
+    // The values: every column's section of the replica region, packed by its storage rank and
+    // broadcast on the row.
+    std::vector<long> sec(static_cast<std::size_t>(g.cols) + 1, 0);
+    for (int c = 0; c < g.cols; ++c) {
+        sec[static_cast<std::size_t>(c) + 1] = sec[static_cast<std::size_t>(c)];
+        for (const Ent& e : by_col[static_cast<std::size_t>(c)])
+            for (const std::array<int, 4>& b4 : e.blk)
+                sec[static_cast<std::size_t>(c) + 1] += static_cast<long>(b4[2]) * b4[3];
+    }
+    rowrep_ctx_.reset();
+    rowrep_ctx_.alloc_resident(static_cast<std::size_t>(std::max<long>(sec.back(), 1)));
+    double* base = rowrep_ctx_.resident_base();
+    const OperandResolver res(own);
+    for (int c = 0; c < g.cols; ++c) {
+        long at = sec[static_cast<std::size_t>(c)];
+        for (const Ent& e : by_col[static_cast<std::size_t>(c)]) {
+            const BlockSparseOp* op = c == my_col ? &(e.fam ? N.B : N.A).m.at(e.key) : nullptr;
+            for (std::size_t x = 0; x < e.blk.size(); ++x) {
+                const std::array<int, 4>& b4 = e.blk[x];
+                const long n = static_cast<long>(b4[2]) * b4[3];
+                if (op) { // this rank stores them: from where the solve reads them
+                    const OperandHandle h = operand_handle(*op, static_cast<int>(x));
+                    const OperandLoc loc = res.locate(h);
+                    if (loc.dev && !loc.transposed)
+                        gpu_region_copy(base + at, loc.dev, {{0, 0, n}});
+                    else if (!h.stub)
+                        gpu_region_upload(base + at, h.host, static_cast<std::size_t>(n));
+                    else
+                        throw std::runtime_error("[compop] row replicas: a stored A/B block is neither resident nor "
+                                                 "on the host");
+                }
+                rowrep_ctx_.register_resident(make_operand_id(e.id, b4[0], b4[1]), static_cast<std::size_t>(at));
+                at += n;
+            }
+        }
+    }
+    for (int c = 0; c < g.cols; ++c)
+        if (sec[static_cast<std::size_t>(c) + 1] > sec[static_cast<std::size_t>(c)])
+            gpu_bcast_region(
+                base + sec[static_cast<std::size_t>(c)],
+                static_cast<std::size_t>(sec[static_cast<std::size_t>(c) + 1] - sec[static_cast<std::size_t>(c)]),
+                c,
+                row);
+}
+
+void BondOps::release_row_replicas() {
+    for (auto& [op, saved] : rowrep_saved_)
+        *op = std::move(saved);
+    rowrep_saved_.clear();
+    rowrep_ctx_.release_buffer();
 }
 
 double BondOps::guess_energy(int b, bool fwd, const DotBlockVec& g) {

@@ -18,6 +18,7 @@
 #include <map>
 #include <memory>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 #include "compop/algebra/dotblocks_internal.hpp"
@@ -1063,7 +1064,8 @@ ColPlan col_plan(const std::vector<long>& off,
                  Grid grid,
                  std::array<long, 2> caps,
                  long b_out,
-                 long b_src) {
+                 long b_src,
+                 bool whole_sectors = false) {
     const int nsec = static_cast<int>(secs.size());
     const long nout = static_cast<long>(owner.size());
     ColPlan pl;
@@ -1090,7 +1092,20 @@ ColPlan col_plan(const std::vector<long>& off,
                 rows[static_cast<std::size_t>(ob)] = secs[static_cast<std::size_t>(ob)].len;
                 cost[static_cast<std::size_t>(ob)] += secs[static_cast<std::size_t>(ok)].len;
             }
-    const std::vector<std::vector<RowRange>> cut = sector_cut(rows, cost, grid.cols);
+    std::vector<std::vector<RowRange>> cut;
+    if (whole_sectors) { // the matvec by cells: the block's one cut, for every operator alike
+        std::vector<int> all(static_cast<std::size_t>(nsec));
+        for (int s = 0; s < nsec; ++s)
+            all[static_cast<std::size_t>(s)] = secs[static_cast<std::size_t>(s)].len;
+        const std::vector<int> col = cell_columns(all, grid.cols);
+        cut.resize(static_cast<std::size_t>(grid.cols));
+        for (int s = 0; s < nsec; ++s)
+            if (rows[static_cast<std::size_t>(s)] > 0 && col[static_cast<std::size_t>(s)] >= 0)
+                cut[static_cast<std::size_t>(col[static_cast<std::size_t>(s)])].push_back(
+                    {s, 0, rows[static_cast<std::size_t>(s)]});
+    }
+    else
+        cut = sector_cut(rows, cost, grid.cols);
     pl.ent.resize(static_cast<std::size_t>(grid.cols));
     pl.slabs.resize(static_cast<std::size_t>(grid.cols));
     auto finish = [&](ColSlab& sl) {
@@ -1168,6 +1183,45 @@ ColPlan col_plan(const std::vector<long>& off,
     return pl;
 }
 
+// The cells' compaction plan of one forming group (the matvec by cells): this rank keeps the outputs of
+// the keys of its grid row (their owners are the row's ranks, a contiguous range of the owner-ordered
+// outputs), restricted to the row sectors of its column's entries. `coff` as compact_group_plan's, -1
+// for the sector pairs of other columns.
+void compact_group_cells(const std::vector<int>& owner,
+                         const std::vector<long>& off,
+                         const std::vector<SecRange>& secs,
+                         const std::vector<ColEntry>& my_ent,
+                         Grid grid,
+                         int rank,
+                         long& ctotal,
+                         std::vector<long>& coff,
+                         int& lo,
+                         int& hi) {
+    const int nsec = static_cast<int>(secs.size()), my_row = grid.row_of(rank);
+    lo = static_cast<int>(owner.size());
+    hi = 0;
+    for (int k = 0; k < static_cast<int>(owner.size()); ++k)
+        if (grid.row_of(owner[static_cast<std::size_t>(k)]) == my_row) {
+            lo = std::min(lo, k);
+            hi = k + 1;
+        }
+    if (hi <= lo)
+        lo = hi = 0;
+    std::vector<char> mine(static_cast<std::size_t>(nsec), 0);
+    for (const ColEntry& e : my_ent)
+        mine[static_cast<std::size_t>(e.g / nsec)] = 1;
+    coff.assign(static_cast<std::size_t>(nsec) * nsec, -1);
+    for (int ob = 0; ob < nsec; ++ob)
+        for (int ok = 0; ok < nsec; ++ok) {
+            const long g = static_cast<long>(ob) * nsec + ok;
+            if (off[static_cast<std::size_t>(g)] < 0 || !mine[static_cast<std::size_t>(ob)])
+                continue;
+            coff[static_cast<std::size_t>(g)] = ctotal;
+            ctotal += static_cast<long>(hi - lo) * secs[static_cast<std::size_t>(ob)].len
+                      * secs[static_cast<std::size_t>(ok)].len;
+        }
+}
+
 // The device doubles of the column path's buffers at this rank (the largest of each over the
 // steps): the formed slab, its member-major layout, the completed piece, the gathered slices, the
 // source slices sent and received (bounded by n_cap sources per entry), the received ones by entry
@@ -1226,10 +1280,10 @@ ColNeed col_need(const ColPlan& pl, int rank) {
     return nd;
 }
 
-// Whether the P/Q forming takes the column path: a grid of several columns, or the 1D
-// reduce-scatter setting, above one rank.
+// Whether the P/Q forming takes the column path: a grid of several columns, the 1D reduce-scatter
+// setting or the matvec by cells, above one rank.
 bool pq_columns(const RunContext& run) {
-    return run.dist.distributed() && (run.dist.grid().cols > 1 || run.cfg.pq_scatter != 0);
+    return run.dist.distributed() && (run.dist.grid().cols > 1 || run.cfg.pq_scatter != 0 || run.dist.cells());
 }
 
 // The sources of a group's row: per column of the row the W columns of its sources (nout doubles
@@ -1531,6 +1585,31 @@ void form_group_columns(const RunContext& run,
     auto gather = [&](int s) {
         CProfScope _g("formPQ/rowg");
         const ColSlab* mine = slab_of(me, s);
+        if (dist.cells()) { // the piece holds the column's rows of the row's outputs: placed as they are
+            if (!mine)
+                return;
+            std::vector<std::array<long, 3>> segs;
+            long at = 0;
+            for (int c = 0; c < grid.cols; ++c) {
+                const int q = grid.at(my_row, c);
+                const long nq = mine->n(q);
+                const int f0 = mine->first[static_cast<std::size_t>(q)];
+                for (const int ei : mine->ent) {
+                    const ColEntry& e = my_ent[static_cast<std::size_t>(ei)];
+                    const int ob = static_cast<int>(e.g / nsec), ok = static_cast<int>(e.g % nsec);
+                    const long cols = secs[static_cast<std::size_t>(ok)].len;
+                    const long bs = static_cast<long>(secs[static_cast<std::size_t>(ob)].len) * cols;
+                    for (long i = 0; i < nq; ++i) {
+                        const long k = mine->outs[static_cast<std::size_t>(f0 + i)];
+                        segs.push_back(
+                            {C.coff[static_cast<std::size_t>(e.g)] + (k - C.lo) * bs + e.r0 * cols, at, e.size});
+                        at += e.size;
+                    }
+                }
+            }
+            gpu_region_copy_batched(out_ctx->resident_base(), piece, segs);
+            return;
+        }
         std::vector<std::size_t> so(static_cast<std::size_t>(grid.cols), 0), sn(so), ro(so), rn(so);
         if (mine) {
             long at = 0;
@@ -1666,7 +1745,7 @@ OpStore<std::array<int, 4>> form_pq_groups(const RunContext& run,
     const bool mpi = dist.distributed();
     // Pre-plan the compaction (pure host) so out_ctx is sized before the first copy.
     long ctotal = 0;
-    if (mpi && out_ctx)
+    if (mpi && out_ctx && !dist.cells())
         for (PQGroup& C : groups)
             if (!C.keys.empty())
                 compact_group_plan(C.owner, C.off, X.secs, ctotal, C.coff, C.lo, C.hi, dist.rank());
@@ -1682,9 +1761,29 @@ OpStore<std::array<int, 4>> form_pq_groups(const RunContext& run,
             if (C.keys.empty() || C.gtotal == 0)
                 continue;
             const std::array<long, 2> caps = pq_source_caps(dist, pq_source_sites(run.sym, X.e.orbs, chans[gi], is_p));
-            cplans[gi] = col_plan(C.off, X.secs, C.owner, dist.size(), dist.grid(), caps, b_out, b_src);
+            cplans[gi] = col_plan(C.off, X.secs, C.owner, dist.size(), dist.grid(), caps, b_out, b_src, dist.cells());
             cneed.max_with(col_need(cplans[gi], dist.rank()));
         }
+        // The matvec by cells keeps the column's rows of its row's outputs: compacted from the
+        // column layout.
+        if (dist.cells())
+            for (std::size_t gi = 0; gi < groups.size(); ++gi) {
+                PQGroup& C = groups[gi];
+                if (C.keys.empty())
+                    continue;
+                const Grid g = dist.grid();
+                const std::vector<ColEntry> none;
+                compact_group_cells(C.owner,
+                                    C.off,
+                                    X.secs,
+                                    C.gtotal ? cplans[gi].ent[static_cast<std::size_t>(g.col_of(dist.rank()))] : none,
+                                    g,
+                                    dist.rank(),
+                                    ctotal,
+                                    C.coff,
+                                    C.lo,
+                                    C.hi);
+            }
     }
     // Resident or classic: the two modes complete their partials with different collectives
     // (device-region Allreduce vs allgather merge), so every rank must take the same one. The bond's
@@ -1706,6 +1805,11 @@ OpStore<std::array<int, 4>> form_pq_groups(const RunContext& run,
         dist.agree_min(res_vote);
     } // the bond's first blocking rendezvous
     const bool resident = res_vote != 0;
+    // The matvec by cells reads its rows of the row's outputs from the column path's region.
+    if (dist.cells() && mpi && !resident && out_ctx && total > 0)
+        throw std::runtime_error(std::string("[compop] ") + fn
+                                 + ": the matvec by cells (dist2d = 2) needs the device-resident P/Q forming, "
+                                   "which does not fit this bond");
     if (mpi && !resident && out_ctx && total > 0 && run.cfg.formpq_resident < 0)
         throw_no_resident(fn, need, ctotal, max_slab);
     // MPI: allocate at least one double so a rank owning no outputs at this bond (small external
@@ -2276,9 +2380,16 @@ std::array<std::size_t, 2> comp_pq_column_doubles(const RunContext& run,
             continue;
         std::sort(owner.begin(), owner.end());
         const std::array<long, 2> caps = pq_source_caps(run.dist, pq_source_sites(rules, orbs, ch, p));
-        nd.max_with(col_need(
-            col_plan(off, secs, owner, run.dist.size(), run.dist.grid(), caps, budget, std::max<long>(1, budget / 2)),
-            rank));
+        nd.max_with(col_need(col_plan(off,
+                                      secs,
+                                      owner,
+                                      run.dist.size(),
+                                      run.dist.grid(),
+                                      caps,
+                                      budget,
+                                      std::max<long>(1, budget / 2),
+                                      run.dist.cells()),
+                             rank));
     }
     return {static_cast<std::size_t>(nd.col_region()), static_cast<std::size_t>(nd.src_slices())};
 }

@@ -89,6 +89,8 @@ void U1ChainExpander::units(const TermList& terms, const Distribution& dist) {
                 t.odd = q.sys_jw;
                 t.owner = q.owner;
                 t.key = q.cost_key;
+                t.keep_side = q.keep_side;
+                t.keep_bra = q.keep_bra;
                 units_.push_back(t);
             }
     }
@@ -223,6 +225,8 @@ void U1ChainExpander::expand(long u, UnitChains& tp) const {
         }
         const BlockSparseOp& O = *tm.OR;
         for (int o = 0; o < O.nblocks(); ++o) {
+            if (!tm.keeps(1, O.bra[o]))
+                continue;
             if (!tm.hc && O.ket[o] == rj) {
                 const int rpr = O.bra[o], Rb = Rs[rpr].len;
                 const long uo = getU(li, rpr, Ll, Rb);
@@ -252,6 +256,8 @@ void U1ChainExpander::expand(long u, UnitChains& tp) const {
         }
         const BlockSparseOp& O = *tm.OL;
         for (int o = 0; o < O.nblocks(); ++o) {
+            if (!tm.keeps(0, O.bra[o]))
+                continue;
             if (!tm.hc && O.ket[o] == li) {
                 const int lpr = O.bra[o], Lb = Ls[lpr].len;
                 const long v = getV(lpr, rj2, Lb, Rc);
@@ -301,13 +307,32 @@ DotBlockVec U1ChainExpander::diagonal() const {
         const std::vector<double>*OL, *OR;
     };
     std::array<std::vector<DiagUnit>, 16> diag_units;
+    // A unit applying some blocks of an operator (the matvec by cells) adds the diagonal of those
+    // blocks: the operator's diagonal with the other sectors zeroed.
+    std::map<std::pair<const std::vector<double>*, const std::vector<char>*>, std::vector<double>> kept;
+    auto keep_diag = [&](const std::vector<double>* d,
+                         const std::vector<char>* keep,
+                         const std::vector<SecRange>& secs) -> const std::vector<double>* {
+        if (!keep)
+            return d;
+        std::vector<double>& m = kept[{d, keep}];
+        if (m.empty()) {
+            m = *d;
+            for (std::size_t s = 0; s < secs.size(); ++s)
+                if (!(*keep)[s])
+                    std::fill(m.begin() + secs[s].start, m.begin() + secs[s].start + secs[s].len, 0.0);
+        }
+        return &m;
+    };
     for (long ti = lo_; ti < hi_; ++ti) {
         const Unit& t = units_[static_cast<std::size_t>(ti)];
         if (t.c1 != t.c1p || t.c2 != t.c2p)
             continue; // only diagonal dot transitions
         const bool par = t.hc && t.odd && t.OL;
         diag_units[rules_.dot_pair(t.c1, t.c2)].push_back(
-            {t.w, &Ld.get(t.OL, par ? 1 : 0, parity(par)), &Rd.get(t.OR, 0, one)});
+            {t.w,
+             keep_diag(&Ld.get(t.OL, par ? 1 : 0, parity(par)), t.keep_side == 0 ? t.keep_bra.get() : nullptr, Ls_),
+             keep_diag(&Rd.get(t.OR, 0, one), t.keep_side == 1 ? t.keep_bra.get() : nullptr, Rs_)});
     }
     for (int cc = 0; cc < rules_.n_dot_pairs(); ++cc) {
         const std::vector<DiagUnit>& tl = diag_units[cc];

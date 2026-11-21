@@ -166,7 +166,7 @@ void Dist1D::pq_slab_end(int ticket) const {
     gpu_allreduce_region_end(ticket);
 }
 
-void Dist1D::install(int n_orb, double s_weight) {
+PairLine Dist1D::pair_line(int n_orb) const {
     const SymmetryRules& r = rules();
     PairLine line;
     line.n_sites = r.pair_sites(n_orb);
@@ -178,6 +178,11 @@ void Dist1D::install(int n_orb, double s_weight) {
         for (int mi = 0; mi <= mj; ++mi)
             line.cls[static_cast<std::size_t>(compop_pair_index(mi, mj))] =
                 static_cast<signed char>(r.pair_class(mi, mj));
+    return line;
+}
+
+void Dist1D::install(int n_orb, double s_weight) {
+    const PairLine line = pair_line(n_orb);
     sites_per_orbital_ = line.sites_per_orbital;
     pair_owner_ = compop_owner_map(line, s_weight, comm_);
 }

@@ -269,7 +269,10 @@ std::vector<int> balanced_pair_owners(const PairLine& line, int n, double s_weig
 } // namespace
 
 std::vector<int> compop_owner_map(const PairLine& line, double s_weight, const Comm& comm) {
-    const int n = comm.size;
+    return compop_owner_map(line, s_weight, comm.size, comm);
+}
+
+std::vector<int> compop_owner_map(const PairLine& line, double s_weight, int n, const Comm& comm) {
     if (n <= 1)
         return {};
     std::vector<int> t;
@@ -277,8 +280,9 @@ std::vector<int> compop_owner_map(const PairLine& line, double s_weight, const C
         const double t0 = cprof_now();
         t = balanced_pair_owners(line, n, s_weight);
         std::fprintf(stderr,
-                     "[compop] pair owner map: balanced over %d ranks (S weight %.2f), %.2f s\n",
+                     "[compop] pair owner map: balanced over %d %s (S weight %.2f), %.2f s\n",
                      n,
+                     n == comm.size ? "ranks" : "grid rows",
                      s_weight,
                      cprof_now() - t0);
     }
