@@ -1165,11 +1165,12 @@ ColPlan col_plan(const std::vector<long>& off,
 
 // The device doubles of the column path's buffers at this rank (the largest of each over the
 // steps): the formed slab, its member-major layout, the completed piece, the gathered slices, the
-// source slices sent and received (bounded by n_cap sources per entry) and the weights.
+// source slices sent and received (bounded by n_cap sources per entry), the received ones by entry
+// (several columns) and the weights.
 struct ColNeed {
-    long form = 0, send = 0, piece = 0, gather = 0, src_send = 0, src_recv = 0, weights = 0;
+    long form = 0, send = 0, piece = 0, gather = 0, src_send = 0, src_recv = 0, stack = 0, weights = 0;
     long col_region() const { return form + send + piece + gather; }
-    long src_slices() const { return src_send + src_recv + weights; }
+    long src_slices() const { return src_send + src_recv + stack + weights; }
     void max_with(const ColNeed& o) {
         form = std::max(form, o.form);
         send = std::max(send, o.send);
@@ -1177,6 +1178,7 @@ struct ColNeed {
         gather = std::max(gather, o.gather);
         src_send = std::max(src_send, o.src_send);
         src_recv = std::max(src_recv, o.src_recv);
+        stack = std::max(stack, o.stack);
         weights = std::max(weights, o.weights);
     }
 };
@@ -1184,7 +1186,7 @@ struct ColNeed {
 // sizes of its ColNeed.
 struct ColBuffers {
     double *form = nullptr, *send = nullptr, *piece = nullptr, *gather = nullptr;
-    double *src_send = nullptr, *src_recv = nullptr, *weights = nullptr;
+    double *src_send = nullptr, *src_recv = nullptr, *stack = nullptr, *weights = nullptr;
 };
 
 ColNeed col_need(const ColPlan& pl, int rank) {
@@ -1215,6 +1217,7 @@ ColNeed col_need(const ColPlan& pl, int rank) {
         nd.gather = std::max(nd.gather, gather);
         nd.src_send = std::max(nd.src_send, send);
     }
+    nd.stack = g.cols > 1 ? nd.src_recv : 0;
     return nd;
 }
 
@@ -1414,8 +1417,9 @@ void form_group_columns(const RunContext& run,
             dist.row_exchange(send, so, sn, recv, ro, rn);
     };
 
-    // F(s): the column's slab s from the row's slices ([entry][output][slice], one GEMM per entry
-    // and sending column, in column order).
+    // F(s): the column's slab s from the row's slices ([entry][output][slice]): the received slices
+    // by entry, the row's sources of an entry one after the other (column by column), and one GEMM
+    // per entry over them.
     double* F = nullptr;
     auto form = [&](int s) {
         CProfScope _f("formPQ/form");
@@ -1428,42 +1432,53 @@ void form_group_columns(const RunContext& run,
             long elems, nc, stack, v, out;
         };
         std::vector<Gemm> gemms;
+        std::vector<std::array<long, 3>> segs;
         std::vector<long> eoff(static_cast<std::size_t>(grid.cols), 0); // per column: its entries so far
-        long foff = 0;
+        const long nout = static_cast<long>(C.keys.size());
+        long foff = 0, at = 0;
         for (const int ei : sl.ent) {
             const ColEntry& e = my_ent[static_cast<std::size_t>(ei)];
-            for (int c = 0; c < grid.cols; ++c) {
-                const std::vector<int>& srcs = rs.by_g[static_cast<std::size_t>(c)][static_cast<std::size_t>(e.g)];
-                const long n = static_cast<long>(srcs.size());
-                if (n) {
-                    const long v = static_cast<long>(V.size());
-                    V.resize(V.size() + static_cast<std::size_t>(n * nsel));
+            long n = 0;
+            for (int c = 0; c < grid.cols; ++c)
+                n += static_cast<long>(rs.by_g[static_cast<std::size_t>(c)][static_cast<std::size_t>(e.g)].size());
+            if (n) {
+                const long v = static_cast<long>(V.size());
+                V.resize(V.size() + static_cast<std::size_t>(n * nsel));
+                long i0 = 0;
+                for (int c = 0; c < grid.cols; ++c) {
+                    const std::vector<int>& srcs = rs.by_g[static_cast<std::size_t>(c)][static_cast<std::size_t>(e.g)];
+                    const long nc = static_cast<long>(srcs.size());
                     const std::vector<double>& w = rs.w[static_cast<std::size_t>(c)];
-                    const long nout = static_cast<long>(C.keys.size());
                     for (long k = 0; k < nsel; ++k)
-                        for (long i = 0; i < n; ++i)
-                            V[static_cast<std::size_t>(v + i + k * n)] = w[static_cast<std::size_t>(
+                        for (long i = 0; i < nc; ++i)
+                            V[static_cast<std::size_t>(v + i0 + i + k * n)] = w[static_cast<std::size_t>(
                                 srcs[static_cast<std::size_t>(i)] * nout + sl.outs[static_cast<std::size_t>(k)])];
-                    gemms.push_back(
-                        {e.size,
-                         n,
-                         static_cast<long>(roff[static_cast<std::size_t>(c)]) + eoff[static_cast<std::size_t>(c)],
-                         v,
-                         foff});
+                    if (nc)
+                        segs.push_back(
+                            {at + i0 * e.size,
+                             static_cast<long>(roff[static_cast<std::size_t>(c)]) + eoff[static_cast<std::size_t>(c)],
+                             nc * e.size});
+                    eoff[static_cast<std::size_t>(c)] += nc * e.size;
+                    i0 += nc;
                 }
-                eoff[static_cast<std::size_t>(c)] += n * e.size;
+                gemms.push_back({e.size, n, at, v, foff});
+                at += n * e.size;
             }
             foff += nsel * e.size;
         }
         double* dV = buf.weights;
         gpu_region_upload(dV, V.data(), V.size());
+        // one column: the received slices are in that order already
+        const double* stk = grid.cols > 1 ? buf.stack : recv;
+        if (grid.cols > 1)
+            gpu_region_copy_batched(buf.stack, recv, segs);
         const int span = cprof_on() ? gpu_span_open() : -1;
         for (const Gemm& g : gemms) {
             gpu_stack_gemm(static_cast<int>(g.elems),
                            static_cast<int>(nsel),
                            static_cast<int>(g.nc),
                            1.0,
-                           recv + g.stack,
+                           stk + g.stack,
                            g.elems,
                            dV + g.v,
                            F + g.out,
@@ -1701,7 +1716,8 @@ OpStore<std::array<int, 4>> form_pq_groups(const RunContext& run,
         cbuf.gather = cbuf.piece + cneed.piece;
         cbuf.src_send = r;
         cbuf.src_recv = cbuf.src_send + cneed.src_send;
-        cbuf.weights = cbuf.src_recv + cneed.src_recv;
+        cbuf.stack = cbuf.src_recv + cneed.src_recv;
+        cbuf.weights = cbuf.stack + cneed.stack;
     }
     for (std::size_t gi = 0; gi < groups.size(); ++gi) {
         PQGroup& C = groups[gi];

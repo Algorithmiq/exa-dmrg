@@ -528,14 +528,15 @@ void comp_s_columns(const RunContext& run,
     };
     const SNeed nd = s_need(pl, rank);
     const long n_col = nd.form + nd.send + nd.piece + nd.gather + own_total;
-    const long n_src = nd.src_send + nd.src_recv + nd.weights;
+    // the source slices sent and received, the received ones by source group, the weights
+    const long n_src = nd.src_send + 2 * nd.src_recv + nd.weights;
     if (MemForecast* f = run.mem.bond_forecast()) {
         f->raise(MemTag::ColRegion, MemPhase::CompS, static_cast<std::size_t>(n_col) * sizeof(double));
         f->raise(MemTag::SrcSlices, MemPhase::CompS, static_cast<std::size_t>(n_src) * sizeof(double));
     }
     double *F = nullptr, *G2 = nullptr, *piece = nullptr, *got = nullptr, *own = nullptr;
-    double *send = nullptr, *recv = nullptr, *dV = nullptr;
-    std::vector<std::vector<long>> voff(pl.srcs.size(), std::vector<long>(static_cast<std::size_t>(g.cols), 0));
+    double *send = nullptr, *recv = nullptr, *stk = nullptr, *dV = nullptr;
+    std::vector<long> voff(pl.srcs.size(), 0), ntot(pl.srcs.size(), 0);
     {
         CProfScope _a("compSg/alloc");
         F = gpu_tagged_scratch(MemTag::ColRegion, 0, static_cast<std::size_t>(n_col), false);
@@ -545,17 +546,25 @@ void comp_s_columns(const RunContext& run,
         own = got + nd.gather;
         send = gpu_tagged_scratch(MemTag::SrcSlices, 0, static_cast<std::size_t>(n_src), false);
         recv = send + nd.src_send;
-        dV = recv + nd.src_recv;
+        stk = recv + nd.src_recv;
+        dV = stk + nd.src_recv;
         if (own_total > 0)
             gpu_region_zero(own, static_cast<std::size_t>(own_total));
         std::vector<double> V;
         V.reserve(static_cast<std::size_t>(nd.weights));
-        for (std::size_t gi = 0; gi < pl.srcs.size(); ++gi)
-            for (int c = 0; c < g.cols; ++c) {
-                voff[gi][static_cast<std::size_t>(c)] = static_cast<long>(V.size());
-                const std::vector<double>& w = pl.srcs[gi].w[static_cast<std::size_t>(c)];
-                V.insert(V.end(), w.begin(), w.end());
-            }
+        // per source group the row's sources (column by column) × the group's keys, column-major
+        for (std::size_t gi = 0; gi < pl.srcs.size(); ++gi) {
+            voff[gi] = static_cast<long>(V.size());
+            for (int c = 0; c < g.cols; ++c)
+                ntot[gi] += pl.n[gi][static_cast<std::size_t>(c)];
+            const long nk = static_cast<long>(pl.outs[static_cast<std::size_t>(pl.srcs[gi].o)].keys.size());
+            for (long k = 0; k < nk; ++k)
+                for (int c = 0; c < g.cols; ++c) {
+                    const long n = pl.n[gi][static_cast<std::size_t>(c)];
+                    const std::vector<double>& w = pl.srcs[gi].w[static_cast<std::size_t>(c)];
+                    V.insert(V.end(), w.begin() + k * n, w.begin() + (k + 1) * n);
+                }
+        }
         if (!V.empty())
             gpu_region_upload(dV, V.data(), V.size());
     }
@@ -658,36 +667,48 @@ void comp_s_columns(const RunContext& run,
     };
 
     // F(s): the column's slab s, [output group][key][the group's rows], one GEMM per source group
-    // and sending column (in that order) on the received slices.
+    // over the sources of the whole row.
     auto form = [&](int s) {
         CProfScope _f("compSg/form");
         const SSlab& sl = *pl.at(me, s);
         gpu_region_zero(F, static_cast<std::size_t>(sl.form));
+        // the received slices by source group, the row's sources of a group one after the other
+        std::vector<long> goff(static_cast<std::size_t>(g.cols), 0), gbase(pl.srcs.size(), 0);
+        std::vector<std::array<long, 3>> segs;
+        long at = 0;
+        for (std::size_t gi = 0; gi < pl.srcs.size(); ++gi) {
+            const long R = sl.rows[static_cast<std::size_t>(pl.srcs[gi].o)];
+            gbase[gi] = at;
+            for (int q = 0; q < g.cols; ++q) {
+                const long nr = pl.n[gi][static_cast<std::size_t>(q)] * R;
+                if (nr > 0)
+                    segs.push_back(
+                        {at,
+                         static_cast<long>(roff[static_cast<std::size_t>(q)]) + goff[static_cast<std::size_t>(q)],
+                         nr});
+                at += nr;
+                goff[static_cast<std::size_t>(q)] += nr;
+            }
+        }
+        gpu_region_copy_batched(stk, recv, segs);
         const int span = cprof_on() ? gpu_span_open() : -1;
-        std::vector<long> goff(static_cast<std::size_t>(g.cols), 0);
         for (std::size_t gi = 0; gi < pl.srcs.size(); ++gi) {
             const std::size_t o = static_cast<std::size_t>(pl.srcs[gi].o);
-            const long R = sl.rows[o];
-            for (int q = 0; q < g.cols; ++q) {
-                const long n = pl.n[gi][static_cast<std::size_t>(q)];
-                if (n > 0 && R > 0)
-                    gpu_stack_gemm(static_cast<int>(R),
-                                   static_cast<int>(out_keys(o)),
-                                   static_cast<int>(n),
-                                   1.0,
-                                   recv + roff[static_cast<std::size_t>(q)] + goff[static_cast<std::size_t>(q)],
-                                   R,
-                                   dV + voff[gi][static_cast<std::size_t>(q)],
-                                   F + sl.foff[o],
-                                   R,
-                                   1.0,
-                                   static_cast<int>(n));
-                if (n > 0 && R > 0)
-                    col_gemm_count(false,
-                                   static_cast<double>(R) * static_cast<double>(out_keys(o)),
-                                   static_cast<double>(n));
-                goff[static_cast<std::size_t>(q)] += n * R;
-            }
+            const long R = sl.rows[o], n = ntot[gi];
+            if (n == 0 || R == 0)
+                continue;
+            gpu_stack_gemm(static_cast<int>(R),
+                           static_cast<int>(out_keys(o)),
+                           static_cast<int>(n),
+                           1.0,
+                           stk + gbase[gi],
+                           R,
+                           dV + voff[gi],
+                           F + sl.foff[o],
+                           R,
+                           1.0,
+                           static_cast<int>(n));
+            col_gemm_count(false, static_cast<double>(R) * static_cast<double>(out_keys(o)), static_cast<double>(n));
         }
         if (span >= 0)
             gpu_span_close(span);

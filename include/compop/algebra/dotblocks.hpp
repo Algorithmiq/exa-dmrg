@@ -179,7 +179,7 @@ bool comp_s_by_columns(const RunContext& run);
 // The column path's device doubles on `rank` for the P (or Q) of a block with sectors `secs` and
 // orbitals `orbs` under a slab budget of `budget` doubles, the largest group's: {the column region
 // (formed slab, its member-major layout, the completed piece, the gathered slices), the source
-// slices (sent, received, the weights)}. {0, 0} off the column path.
+// slices (sent, received, received by entry, the weights)}. {0, 0} off the column path.
 std::array<std::size_t, 2> comp_pq_column_doubles(const RunContext& run,
                                                   const std::vector<SecRange>& secs,
                                                   const std::vector<int>& orbs,
