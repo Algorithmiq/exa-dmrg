@@ -5,7 +5,9 @@
 
 #include <functional>
 #include <limits>
+#include <map>
 #include <memory>
+#include <utility>
 #include <vector>
 
 #include "compop/core/blockvec.hpp"
@@ -182,6 +184,10 @@ private:
     GpuBondCtx formpq_ctx_, formpq_pout_, formpq_qout_;
     // The matvec by cells: the normal side's A/B of the grid row's pairs, on every rank of the row.
     GpuBondCtx rowrep_ctx_;
+    // The matvec by cells: per bond, the ratio of the counted matvec work per row of every sector of
+    // the complementary block to its estimate at the bond's last visit, by the sector's (N, 2Sz): the
+    // correction of the bond's next cut.
+    std::map<int, std::map<std::pair<int, int>, double>> cell_cost_;
     // The store entries replicate_row_ab replaced on this rank (restored after the solve).
     std::vector<std::pair<BlockSparseOp*, BlockSparseOp>> rowrep_saved_;
     // Replicate the A/B of the row's pairs of the normal block N on every rank of the row: each storage

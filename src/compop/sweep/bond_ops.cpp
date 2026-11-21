@@ -22,6 +22,8 @@
 #include "compop/heff/matvec_su2.hpp"
 #include "compop/matvec/estimate.hpp"
 #include "compop/matvec/executor.hpp"
+#include "compop/matvec/psi_layout.hpp"
+#include "compop/matvec/term_cost.hpp"
 #include "compop/measure/abelian_view.hpp"
 #include "compop/memory/planner.hpp"
 #include "compop/memory/query.hpp"
@@ -47,6 +49,56 @@
 namespace compop {
 
 namespace {
+
+using CellCost = std::map<std::pair<int, int>, double>;
+
+// The matvec by cells: the estimated work per row of every sector of the bond's complementary block
+// (the right one when `right`): the Ψ blocks it holds, the other side's rows times the rows of both
+// sides (the contraction lengths of the two stages), plus one, so every sector weighs.
+std::vector<double> cell_estimate(bool right,
+                                  const SZ& target,
+                                  const std::vector<SecRange>& L,
+                                  const std::vector<SecRange>& R) {
+    std::vector<double> w((right ? R : L).size(), 1.0);
+    for (const PsiLayout::Blk& k : psi_layout_u1(target, L, R).blk) {
+        const double l = L[static_cast<std::size_t>(k.li)].len, r = R[static_cast<std::size_t>(k.rj)].len;
+        w[static_cast<std::size_t>(right ? k.rj : k.li)] += (right ? l : r) * (l + r);
+    }
+    return w;
+}
+
+// The row weights of the cells' cut of the bond's complementary block (Distribution::set_cell_weights):
+// the estimate of every sector, times the ratio of its counted work to its estimate at the bond's last
+// visit (`seen`), or for a sector not seen then the ratio over all seen ones.
+void set_cell_weights(const Distribution& dist,
+                      bool right,
+                      const SZ& target,
+                      const std::vector<SecRange>& L,
+                      const std::vector<SecRange>& R,
+                      const CellCost* seen) {
+    const std::vector<SecRange>& X = right ? R : L;
+    std::vector<int> rows(X.size());
+    for (std::size_t s = 0; s < X.size(); ++s)
+        rows[s] = X[s].len;
+    std::vector<double> w = cell_estimate(right, target, L, R);
+    if (seen && !seen->empty()) {
+        std::vector<double> ratio(X.size(), -1.0);
+        double counted = 0.0, estimated = 0.0;
+        for (std::size_t s = 0; s < X.size(); ++s) {
+            const auto it = seen->find({X[s].q.n, X[s].q.two_sz});
+            if (it == seen->end())
+                continue;
+            ratio[s] = it->second;
+            counted += it->second * w[s] * rows[s];
+            estimated += w[s] * rows[s];
+        }
+        const double mean = estimated > 0.0 ? counted / estimated : 1.0;
+        for (std::size_t s = 0; s < X.size(); ++s)
+            w[s] *= ratio[s] >= 0.0 ? ratio[s] : mean;
+    }
+    dist.set_cell_weights(std::move(rows), std::move(w));
+}
+
 double steady_now() {
     return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
@@ -207,6 +259,21 @@ void BondOps::forecast_bond(int b, int /*grow_dir*/, bool fwd) {
     const BlockShape L = b == 0 ? BlockShape() : known_shape('L', b - 1);
     const BlockShape R = b == K_ - 2 ? BlockShape() : known_shape('R', b + 2);
     const bool shaped = (b == 0 || !L.empty()) && (b == K_ - 2 || !R.empty()); // no forecast without
+    // The matvec by cells: the forecast plans the bond with its cells and the bond's cut of the
+    // complementary block (the build's vote may still turn the cells off).
+    if (dist_.cells_run()) {
+        dist_.set_bond_cells(true);
+        const bool right = sys_normal_at(b, K_);
+        if (shaped && (right ? b != K_ - 2 : b != 0)) {
+            const auto seen = cell_cost_.find(b);
+            set_cell_weights(dist_,
+                             right,
+                             SZ(n_elec_, two_sz_),
+                             b == 0 ? vac_.secs : L.secs,
+                             b == K_ - 2 ? vac_.secs : R.secs,
+                             seen == cell_cost_.end() ? nullptr : &seen->second);
+        }
+    }
     if (shaped) {
         // host memory: the process at the run's start, the blocks the bond holds and the solve's
         // vectors
@@ -564,6 +631,42 @@ void BondOps::build(int b, int grow_dir, BondShape& s) {
     // The same stash is the source of this bond's grow: the matvec may park it for the solve
     // (compop_park_stash_set); the grow brings it back.
     compop_park_stash_set(g1ok ? g1prev_ : nullptr);
+    // The matvec by cells takes this bond when its P/Q forming is planned resident and the row's
+    // replicas of the normal A/B fit the device next to what it holds; otherwise the bond runs
+    // option A (the same on every rank).
+    if (dist_.cells_run()) {
+        if (sys_normal ? b != K_ - 2 : b != 0) {
+            const auto seen = cell_cost_.find(b);
+            set_cell_weights(dist_,
+                             sys_normal,
+                             SZ(n_elec_, two_sz_),
+                             Lb.secs,
+                             Rb.secs,
+                             seen == cell_cost_.end() ? nullptr : &seen->second);
+        }
+        const BondBudget* plan = ctx_.mem.bond_plan();
+        int on = !plan || (plan->p_resident && plan->q_resident) ? 1 : 0;
+        if (on && use_gpu_ && (sys_normal ? b != 0 : b != K_ - 2)) {
+            const RenormBlock& N = sys_normal ? ensure_l(b - 1) : ensure_r(b + 2);
+            double own = 0.0;
+            for (const OpStore<std::array<int, 4>>* st : {&N.A, &N.B})
+                for (const auto& kv : st->m) {
+                    const std::array<int, 4>& k = kv.first;
+                    if (dist_.pair_owner(rules().pair_site(k[0], k[2]), rules().pair_site(k[1], k[3])) != dist_.rank())
+                        continue;
+                    for (int x = 0; x < kv.second.nblocks(); ++x)
+                        own += static_cast<double>(kv.second.brows(x)) * kv.second.bcols(x);
+                }
+            dist_.axis_sum_host(Distribution::Axis::Row, &own, 1); // the row's pairs
+            on = own * sizeof(double) < 0.5 * static_cast<double>(mem_device_free()) ? 1 : 0;
+        }
+        dist_.agree_min(on);
+        dist_.set_bond_cells(on != 0);
+        if (!on && dist_.rank() == 0)
+            std::fprintf(stderr,
+                         "[compop] bond %d: the resident P/Q or the row replicas do not fit, option A (no cells)\n",
+                         b);
+    }
     // Form the comp side's block-level P,Q on demand from its A,B (the normal side never needs
     // them). Timed inside the build bracket + its own summary row (build/formPQ).
     {
@@ -631,6 +734,40 @@ void BondOps::build(int b, int grow_dir, BondShape& s) {
     if (use_gpu_ && dist_.cells() && (sys_normal ? b != 0 : b != K_ - 2))
         replicate_row_ab(sys_normal ? ensure_l(b - 1) : ensure_r(b + 2), g1ok);
     CompH fh = build_comp(ctx_, Lb, b, Rb, b + 1, ints_, n_elec_, two_sz_, sys_normal, comp_shell_, s_ctx, use_gpu_);
+    // The matvec by cells: the work of every rank's cells terms per row sector of the complementary
+    // block, summed over the ranks (whole flop counts, so the same sum on every rank); its ratio to
+    // the estimate is kept for the bond's next cut. With profiling the load of the cut's heaviest
+    // column against the mean.
+    if (dist_.cells() && (sys_normal ? b != K_ - 2 : b != 0)) {
+        const std::vector<SecRange>& xs = sys_normal ? fh.envSecs : fh.sysSecs;
+        std::vector<double> cost(xs.size(), 0.0);
+        const U1TermCost tc(fh.target, fh.sysSecs, fh.envSecs);
+        for (const HTerm& t : fh.terms)
+            if (t.keep_side == (sys_normal ? 1 : 0))
+                tc.s_rows(t, !sys_normal, cost);
+        dist_.sum_small(cost.data(), cost.size());
+        const std::vector<double> est = cell_estimate(sys_normal, fh.target, fh.sysSecs, fh.envSecs);
+        CellCost& seen = cell_cost_[b];
+        seen.clear();
+        std::vector<int> rows(xs.size());
+        for (std::size_t s = 0; s < xs.size(); ++s) {
+            rows[s] = xs[s].len;
+            if (xs[s].len > 0)
+                seen[{xs[s].q.n, xs[s].q.two_sz}] = cost[s] / xs[s].len / est[s];
+        }
+        if (prof_) {
+            const std::vector<int> col = dist_.cell_columns(rows);
+            std::vector<double> load(static_cast<std::size_t>(dist_.grid().cols), 0.0);
+            for (std::size_t s = 0; s < xs.size(); ++s)
+                if (col[s] >= 0)
+                    load[static_cast<std::size_t>(col[s])] += cost[s];
+            double sum = 0.0;
+            for (const double x : load)
+                sum += x;
+            tim_.cell_cut_max += *std::max_element(load.begin(), load.end());
+            tim_.cell_cut_mean += sum / static_cast<double>(load.size());
+        }
+    }
     if (prof_) {
         double _cs1[5];
         gpu_res_prof_seconds(_cs1);
@@ -772,7 +909,16 @@ void BondOps::build(int b, int grow_dir, BondShape& s) {
 // at each stage of the solve (rank 0).
 std::vector<double> BondOps::solve(int b, StateBlock& psi) {
     fit_roots(psi, weights());
-    return solve_roots(b, psi);
+    const double f0 = prof_ ? gpu_comp_gemm_flops() : 0.0;
+    std::vector<double> e = solve_roots(b, psi);
+    if (prof_ && dist_.size() > 1) { // the bond's matvec GEMM work: its largest and its mean rank share
+        double mx = gpu_comp_gemm_flops() - f0, sum = mx;
+        compop_allreduce_max_doubles(&mx, 1);
+        compop_allreduce_sum(&sum, 1);
+        tim_.mv_bond_max += mx;
+        tim_.mv_bond_mean += sum / dist_.size();
+    }
+    return e;
 }
 
 std::vector<double> BondOps::solve_roots(int b, StateBlock& roots) {

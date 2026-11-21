@@ -85,12 +85,14 @@ struct ProfSnap {
     double wall = 0, build = 0, mv = 0, dec = 0, grow = 0, pred = 0, os = 0, ol = 0;
     double meas = 0, msh = 0; // measurement hook total / its hydration share
     double bs[11] = {0}, rg[5] = {0}, hp[7] = {0};
-    double mvf = 0, gwf = 0;       // cumulative FP64 GEMM flops: matvec (GpuExecutor) / grow (resident executor)
-    double mvff[8] = {0};          // matvec flops by operand family (profiling >= 3)
-    double mvup = 0;               // cumulative matvec operand upload (bytes)
-    double fpq[5] = {0}, fpqf = 0; // formPQ's executor share of rg[] / gwf (grow de-pollution)
-    double fpq_sd = 0;             // mode-B would-be-stored P/Q doubles (this rank; [pqform] line)
-    double csf[5] = {0}, csff = 0; // comp-S forming's executor share (build_comp capture)
+    double mvf = 0, gwf = 0;            // cumulative FP64 GEMM flops: matvec (GpuExecutor) / grow (resident executor)
+    double mvff[8] = {0};               // matvec flops by operand family (profiling >= 3)
+    double mvup = 0;                    // cumulative matvec operand upload (bytes)
+    double mvb_max = 0, mvb_mean = 0;   // SweepTimers::mv_bond_max / mv_bond_mean
+    double ccut_max = 0, ccut_mean = 0; // SweepTimers::cell_cut_max / cell_cut_mean
+    double fpq[5] = {0}, fpqf = 0;      // formPQ's executor share of rg[] / gwf (grow de-pollution)
+    double fpq_sd = 0;                  // mode-B would-be-stored P/Q doubles (this rank; [pqform] line)
+    double csf[5] = {0}, csff = 0;      // comp-S forming's executor share (build_comp capture)
     double b_sys = 0, b_env = 0, b_cS = 0, b_cPQ = 0, b_asm = 0, b_fpq = 0, b_fp1 = 0;
     double b_csm = 0;                // build/compS-merge (MPI: complete the partial matvec-S facs across ranks)
     double fq_prep = 0, fq_cmp = 0;  // formPQ host internals (sources+outs+W+layout / MPI completion)

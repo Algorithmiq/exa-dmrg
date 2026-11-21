@@ -455,7 +455,8 @@ CompH build_comp(const RunContext& run,
         return dist.cells() && dist.key_row(mi, mj) == my_row ? dist.rank() : ow;
     };
     // The row sectors of this rank's cells of the P/Q operators of block X: those of its column in the
-    // block's one cut (cell_columns), the same cut the forming restricted the formed outputs to.
+    // bond's cut of the block (Distribution::cell_columns), the same cut the forming restricted the
+    // formed outputs to.
     std::map<const RenormBlock*, std::shared_ptr<const std::vector<char>>> cell_masks;
     auto pq_cell_mask = [&](const RenormBlock& X) {
         std::shared_ptr<const std::vector<char>>& m = cell_masks[&X];
@@ -463,7 +464,7 @@ CompH build_comp(const RunContext& run,
             std::vector<int> rows(X.secs.size());
             for (std::size_t s = 0; s < rows.size(); ++s)
                 rows[s] = X.secs[s].len;
-            const std::vector<int> col = cell_columns(rows, dist.grid().cols);
+            const std::vector<int> col = dist.cell_columns(rows);
             const int my_col = dist.grid().col_of(dist.rank());
             auto v = std::make_shared<std::vector<char>>(rows.size(), 0);
             for (std::size_t s = 0; s < rows.size(); ++s)

@@ -112,6 +112,10 @@ void prof_take_snap(ProfSnap &s, const SweepTimers &t, double ooc_save_wait, dou
     gpu_res_prof_hpsplit(s.hp);
     s.mvf = gpu_comp_gemm_flops();
     s.mvup = gpu_comp_upload_bytes();
+    s.mvb_max = t.mv_bond_max;
+    s.mvb_mean = t.mv_bond_mean;
+    s.ccut_max = t.cell_cut_max;
+    s.ccut_mean = t.cell_cut_mean;
     gpu_comp_gemm_flops_by_family(s.mvff);
     s.gwf = gpu_res_gemm_flops();
     for (int i = 0; i < 5; ++i)
@@ -342,6 +346,8 @@ void prof_emit_summary(const RunContext &ctx,
         compop_allreduce_min_doubles(wmin, 10);
         compop_allreduce_max_doubles(wmax, 10);
         compop_allreduce_sum(wsum, 10);
+        std::vector<double> per(static_cast<std::size_t>(np), 0.0);
+        compop_allgather_doubles(&w[0], per.data(), 1);
         if (rank == 0) {
             std::fprintf(stderr,
                          "  [mvload] matvec GEMM work per rank min/mean/max (Tflop): %.0f/%.0f/%.0f",
@@ -358,10 +364,23 @@ void prof_emit_summary(const RunContext &ctx,
                                  wsum[i + 1] / np / 1e12,
                                  wmax[i + 1] / 1e12);
             std::fprintf(stderr,
-                         " · operand upload (GB) %.1f/%.1f/%.1f\n",
+                         " · operand upload (GB) %.1f/%.1f/%.1f",
                          wmin[9] / 1e9,
                          wsum[9] / np / 1e9,
                          wmax[9] / 1e9);
+            const double bmean = dl(a.mvb_mean, b.mvb_mean);
+            if (bmean > 0.0)
+                std::fprintf(stderr, " · per bond max/mean %.2f", dl(a.mvb_max, b.mvb_max) / bmean);
+            const double cmean = dl(a.ccut_mean, b.ccut_mean);
+            if (cmean > 0.0)
+                std::fprintf(stderr, " · cells columns max/mean %.2f", dl(a.ccut_max, b.ccut_max) / cmean);
+            std::fprintf(stderr, "\n");
+            if (np <= 128) { // the work of every rank, in rank order
+                std::fprintf(stderr, "  [mvload] per rank (Tflop):");
+                for (const double x : per)
+                    std::fprintf(stderr, " %.0f", x / 1e12);
+                std::fprintf(stderr, "\n");
+            }
         }
     }
     // comp-S forming work per rank by source class (A/B, cre/des, S, replicated), min/mean/max over

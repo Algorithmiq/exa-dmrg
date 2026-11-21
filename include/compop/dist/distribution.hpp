@@ -102,10 +102,11 @@ std::vector<std::vector<RowRange>> sector_cut(const std::vector<int>& rows,
                                               int cols,
                                               bool whole_sectors = false);
 
-// The column of every row sector of a block under the matvec by cells (-1 for a sector of no rows): the
-// sectors cut at their boundaries into cols ranges of about equal rows. One cut for every operator of the
-// block, so the cells' shares of a term's operator are a partition of all its blocks.
-std::vector<int> cell_columns(const std::vector<int>& rows, int cols);
+// The column of every row sector of a block under the matvec by cells (-1 for a sector of no rows or no
+// weight): whole sectors, the costliest first (weight[s] per row of sector s), each onto the column of the
+// least cost so far. One cut for every operator of the block, so the cells' shares of a term's operator
+// are a partition of all its blocks.
+std::vector<int> cell_columns(const std::vector<int>& rows, const std::vector<double>& weight, int cols);
 
 class Distribution {
 public:
@@ -140,8 +141,19 @@ public:
     // the matvec by cells (cells()), the row of the two-level map, all of whose ranks take a share.
     virtual int key_row(int mi, int mj) const { return grid().row_of(pair_owner(mi, mj)); }
     // The matvec by cells (2D option B): the terms of a row's keys on every rank of the row, each with
-    // the formed factors of its column's sectors.
+    // the formed factors of its column's sectors. The run may take it (cells_run()); a bond takes it when
+    // set_bond_cells left it on (a bond whose cells do not fit falls back to option A).
     virtual bool cells() const { return false; }
+    virtual bool cells_run() const { return false; }
+    // Whether the ranks of a grid row share one host (the row exchanges stay on NCCL's intra-host
+    // transports; NCCL's point-to-point between hosts is not used).
+    virtual bool row_in_host() const { return true; }
+    virtual void set_bond_cells(bool) const {}
+    // The cells' cut of the bond's complementary block of `rows` rows per sector: cell_columns under the
+    // row weights set for a block of these rows, under equal weights otherwise.
+    std::vector<int> cell_columns(const std::vector<int>& rows) const;
+    // The row weights of the bond's complementary block, set at the bond's start (the same on every rank).
+    void set_cell_weights(std::vector<int> rows, std::vector<double> weight) const;
     // Owner of the two-index store key (i, j, slot_i, slot_j) of an A, B, P or Q: the pair owner of
     // its sites.
     int pair_key_owner(int i, int j, int slot_i, int slot_j) const;
@@ -292,6 +304,8 @@ public:
 
 private:
     const SymmetryRules& rules_;
+    mutable std::vector<int> cell_rows_;
+    mutable std::vector<double> cell_weight_;
 };
 
 // One map for sources, outputs and terms over the whole communicator: the pair owner table (or the
@@ -363,7 +377,10 @@ public:
     // column inside the row).
     Dist2D(const SymmetryRules& rules, const Comm& comm, int cols, bool cells = false);
     int key_row(int mi, int mj) const override;
-    bool cells() const override { return cells_; }
+    bool cells() const override { return cells_ && bond_cells_; }
+    bool cells_run() const override { return cells_; }
+    void set_bond_cells(bool on) const override { bond_cells_ = on; }
+    bool row_in_host() const override { return row_in_host_; }
     // With cells, the pairs' rows from the balanced map over the rows and their storage columns
     // round robin inside each row, the pair owners the ranks at (row, column); otherwise Dist1D's map.
     void install(int n_orb, double s_weight) override;
@@ -384,6 +401,8 @@ public:
 private:
     Grid grid_;
     bool cells_ = false;
+    mutable bool bond_cells_ = true; // this bond takes the cells (set at its start, the same on every rank)
+    bool row_in_host_ = true;
     std::vector<int> key_row_; // by compop_pair_index (cells)
     const Comm* row_ = nullptr;
     const Comm* col_ = nullptr;

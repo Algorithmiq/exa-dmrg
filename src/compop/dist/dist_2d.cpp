@@ -76,6 +76,12 @@ Dist2D::Dist2D(const SymmetryRules& rules, const Comm& comm, int cols, bool cell
     grid_ = {comm.size / c, c};
     if (const std::string why = row_fault(comm, grid_); !why.empty())
         stop(why);
+    {
+        const int r = grid_.row_of(comm.rank);
+        int in = host_of(grid_.at(r, 0)) == host_of(grid_.at(r, grid_.cols - 1)) ? 1 : 0;
+        compop_allreduce_min(in, comm);
+        row_in_host_ = in != 0;
+    }
     // An axis of one rank is this process alone, an axis of every rank the run's communicator; the
     // others are split from it.
     const int row = grid_.row_of(comm.rank), col = grid_.col_of(comm.rank);
@@ -183,7 +189,10 @@ void Distribution::row_exchange(const double* d_send,
                                 double* d_recv,
                                 const std::vector<std::size_t>& recv_off,
                                 const std::vector<std::size_t>& recv_n) const {
-    gpu_alltoallv_region(d_send, send_off, send_n, d_recv, recv_off, recv_n, axis_comm(Axis::Row));
+    if (row_in_host())
+        gpu_alltoallv_region(d_send, send_off, send_n, d_recv, recv_off, recv_n, axis_comm(Axis::Row));
+    else
+        gpu_alltoallv_region_mpi(d_send, send_off, send_n, d_recv, recv_off, recv_n, axis_comm(Axis::Row));
 }
 
 int Distribution::col_slab_begin(const double* d_slab, double* d_piece, std::size_t n_piece) const {
@@ -266,14 +275,35 @@ std::vector<std::vector<RowRange>> sector_cut(const std::vector<int>& rows,
     return cut;
 }
 
-std::vector<int> cell_columns(const std::vector<int>& rows, int cols) {
-    const std::vector<double> cost(rows.size(), 1.0);
-    const std::vector<std::vector<RowRange>> cut = sector_cut(rows, cost, cols, /*whole_sectors=*/true);
-    std::vector<int> col(rows.size(), -1);
-    for (int c = 0; c < static_cast<int>(cut.size()); ++c)
-        for (const RowRange& r : cut[static_cast<std::size_t>(c)])
-            col[static_cast<std::size_t>(r.sector)] = c;
+std::vector<int> cell_columns(const std::vector<int>& rows, const std::vector<double>& weight, int cols) {
+    const std::size_t n = rows.size();
+    std::vector<double> cost(n, 0.0);
+    std::vector<std::size_t> order;
+    for (std::size_t s = 0; s < n; ++s)
+        if (rows[s] > 0 && weight[s] > 0.0) {
+            cost[s] = weight[s] * rows[s];
+            order.push_back(s);
+        }
+    std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return cost[a] > cost[b]; });
+    std::vector<int> col(n, -1);
+    std::vector<double> load(static_cast<std::size_t>(std::max(cols, 1)), 0.0);
+    for (const std::size_t s : order) {
+        const int c = static_cast<int>(std::min_element(load.begin(), load.end()) - load.begin());
+        col[s] = c;
+        load[static_cast<std::size_t>(c)] += cost[s];
+    }
     return col;
+}
+
+std::vector<int> Distribution::cell_columns(const std::vector<int>& rows) const {
+    if (rows == cell_rows_)
+        return compop::cell_columns(rows, cell_weight_, grid().cols);
+    return compop::cell_columns(rows, std::vector<double>(rows.size(), 1.0), grid().cols);
+}
+
+void Distribution::set_cell_weights(std::vector<int> rows, std::vector<double> weight) const {
+    cell_rows_ = std::move(rows);
+    cell_weight_ = std::move(weight);
 }
 
 void Distribution::axis_sum_host(Axis a, double* v, std::size_t n) const {
