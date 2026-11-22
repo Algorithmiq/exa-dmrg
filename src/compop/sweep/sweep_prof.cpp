@@ -182,6 +182,13 @@ void prof_take_snap(ProfSnap &s, const SweepTimers &t, double ooc_save_wait, dou
     s.ab_load = cprof_get("ooc/ab-load");
     s.ab_up = cprof_get("ooc/ab-upload");
     s.ab_wait = cprof_get("ooc/ab-load-wait");
+    s.mc_res = cprof_get("mvctor/resolve");
+    s.mc_up = cprof_get("mvctor/upload");
+    s.mc_rel = cprof_get("mvctor/release");
+    s.mc_buf = cprof_get("mvctor/buffers");
+    s.g_unpark = cprof_get("grow/unpark");
+    s.g_spill = cprof_get("grow/ab_spill");
+    s.g_submit = cprof_get("grow/ab_submit");
     s.fq_wait = cprof_get("formPQ/ooc-wait");
     s.fq_desc = cprof_get("formPQ/wdesc");
     s.fq_zero = cprof_get("formPQ/slab-zero");
@@ -920,6 +927,10 @@ void prof_emit_summary(const RunContext &ctx,
     kid(4, "krylov", "[CPU]", h_kry);
     kid(4, "planEnum", "[CPU]", h_plan);
     kid(4, "ctorAlloc(upload)", "[CPU·IO]", h_alloc);
+    kid(6, "resolve", "[CPU]", dl(a.mc_res, b.mc_res));
+    kid(6, "upload", "[CPU·IO]", dl(a.mc_up, b.mc_up));
+    kid(6, "release (regions, park)", "[IO]", dl(a.mc_rel, b.mc_rel));
+    kid(6, "buffers", "[GPU]", dl(a.mc_buf, b.mc_buf));
     kid(4, "ctorGroup", "[CPU]", h_grp);
     kid(4, "ctorForm", "[GPU]", h_form);
     kid(4,
@@ -1004,7 +1015,15 @@ void prof_emit_summary(const RunContext &ctx,
     // Price of handing the cre/des region to the solve: the grow rebuilds its own side.
     const double g_reh = dl(a.g_reh, b.g_reh);
     kid(2, "cd-rehydrate (MPI)", "[IO]", g_reh);
-    kid(2, "(other)", "[CPU]", d_grow - g_proj - g_fq - g_fp - g_con - g_sh - dl(a.g_hyd, b.g_hyd) - g_reh);
+    const double g_unp = dl(a.g_unpark, b.g_unpark), g_spl = dl(a.g_spill, b.g_spill),
+                 g_sub = dl(a.g_submit, b.g_submit);
+    kid(2, "unpark (stash)", "[IO]", g_unp);
+    kid(2, "A/B spill (move out)", "[CPU]", g_spl);
+    kid(2, "A/B spill writer wait", "[IO]", g_sub);
+    kid(2,
+        "(other)",
+        "[CPU]",
+        d_grow - g_proj - g_fq - g_fp - g_con - g_sh - dl(a.g_hyd, b.g_hyd) - g_reh - g_unp - g_spl - g_sub);
     // measure [CPU] — the frozen sweep's per-bond RDM/observable hook (owner-distributed
     // per-element evaluation on the host) + its forced host-hydration windows. Zero outside
     // measurement sweeps, so the row only appears there.
@@ -1048,12 +1067,14 @@ void prof_emit_summary(const RunContext &ctx,
         std::fprintf(stderr,
                      "        [debug] grow host-prep: staging-concat %.1f · "
                      "out-split %.1f · sort %.1f · "
-                     "op_dptr %.1f · ptr-build %.1f s\n",
+                     "op_dptr %.1f · ptr-build %.1f · pre-reduction arrays %.1f · reduction arrays %.1f s\n",
                      dl(a.hp[1], b.hp[1]),
                      dl(a.hp[6], b.hp[6]),
                      dl(a.hp[2], b.hp[2]),
                      dl(a.hp[0], b.hp[0]),
-                     dl(a.hp[3], b.hp[3]));
+                     dl(a.hp[3], b.hp[3]),
+                     dl(a.hp[4], b.hp[4]),
+                     dl(a.hp[5], b.hp[5]));
         MallocInfo mi;
         if (malloc_info(mi))
             std::fprintf(stderr,

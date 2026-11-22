@@ -1100,7 +1100,8 @@ void BondOps::grow(int b, bool sys, const BlockC& C) {
         // host bytes are diag-only) — hydrate first. Unreachable in the steady sweep.
         if (store_.ab_off() && blk[src].ab_stub && !in)
             store_.hydrate_ab(ensure_src(), sys ? 'L' : 'R', src, false);
-        if (in && g1prev_->parked()) {       // parked for the solve: back for the projection
+        if (in && g1prev_->parked()) { // parked for the solve: back for the projection
+            CProfScope _u("grow/unpark");
             gpu_bs_release_matvec_buffers(); // the matvec is done — its pool goes first
             g1prev_->unpark();
         }
@@ -1225,8 +1226,10 @@ void BondOps::grow(int b, bool sys, const BlockC& C) {
         stash_advance(out, site);
         // Stream the spilled A/B to the pager in the background (the block keeps stubs; one job in
         // flight — the transient never stacks across bonds).
-        if (store_.ab_off() && !spill.empty())
+        if (store_.ab_off() && !spill.empty()) {
+            CProfScope _w("grow/ab_submit"); // waits for the previous spill write
             store_.abw->submit(sys ? 'L' : 'R', site, std::move(spill));
+        }
     }
     else {
         blk[site] = sys ? grow_renorm_bs(ctx_, ensure_src(), site, ints_, ext, C, /*form_pq=*/false)

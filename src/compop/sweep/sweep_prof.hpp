@@ -103,6 +103,11 @@ struct ProfSnap {
     double g_reh = 0;                // grow: cre/des region rebuilt after the solve released it
     double b_hyd = 0;                // per-bond solve-window cre/des hydration (device region)
     double cd_stream = 0;            // the streamed cre/des region's slices (inside the matvec setup)
+    double g_unpark = 0;             // grow: the parked stash back on the device
+    double g_spill = 0;              // grow: the A/B moved out to the spill
+    double g_submit = 0;             // grow: the wait for the spill writer
+    // The matvec constructor's operand resolution, upload, region release and buffers.
+    double mc_res = 0, mc_up = 0, mc_rel = 0, mc_buf = 0;
     // Hydration sub-phases. The completion's wall time is only interpretable once the layout walk,
     // the region zeroing, the owner uploads, the arrival skew and the transfer are separated.
     double cd_lay = 0, cd_alloc = 0, cd_fill = 0, cd_red = 0, cd_tr = 0;
