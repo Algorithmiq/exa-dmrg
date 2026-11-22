@@ -60,6 +60,7 @@ const ConfigField kFields[] = {
     {"grow_res_chunk_doubles", ConfigType::Long, offsetof(Config, grow_res_chunk_doubles)},
     {"ab_stash_doubles", ConfigType::Long, offsetof(Config, ab_stash_doubles)},
     {"ab_offload", ConfigType::Tristate, offsetof(Config, ab_offload)},
+    {"ab_prefetch_bytes", ConfigType::Long, offsetof(Config, ab_prefetch_bytes)},
     {"form_cache_bytes", ConfigType::Long, offsetof(Config, form_cache_bytes)},
     {"prof_level_env", ConfigType::Int, offsetof(Config, prof_level_env)},
     {"stack_budget_doubles", ConfigType::Long, offsetof(Config, stack_budget_doubles)},

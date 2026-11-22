@@ -153,6 +153,10 @@ struct Config {
     // 0 = force off (kill switch); 1 = force on. The grown side's A/B live as stubs + device
     // stash + pager spill and never re-enter host RAM; the other half hydrates per bond.
     int ab_offload = -1;
+    long ab_prefetch_bytes = -1;            // COMPOP_AB_PREFETCH_BYTES: under the A/B offload, read the next bond's
+                                            // A/B spill into host memory while the bond before it runs. -1 auto (one
+                                            // block's spill, at most half the host room the rank has left), 0 = off,
+                                            // N = at most N bytes (the rest is read at the hydration).
     long form_cache_bytes = -1;             // COMPOP_FORM_CACHE_BYTES: pinned-host cache for the comp-op set
                                             // formed inside every apply (rolling residency). The set is a
                                             // pure function of the bond, so the first apply keeps a copy and

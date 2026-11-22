@@ -64,6 +64,8 @@ ChainStore::ChainStore(const RunContext& ctx,
     }
     if (ab_off_) {
         abw = std::make_unique<AbWriter>(*pager);
+        if (ctx.cfg.ab_prefetch_bytes != 0)
+            abp = std::make_unique<AbPrefetch>(*pager, *abw);
         if (ctx.comm.root())
             std::fprintf(stderr, "[compop] A/B host-offload: ON (stubs + pager spill)\n");
     }
@@ -370,14 +372,14 @@ void ChainStore::save_free_warm(bool fwd, int b) {
     g[b] = StateBlock();
 }
 
-void ChainStore::hydrate_ab(RenormBlock& X, char side, int idx, bool stash_covered) {
+void ChainStore::hydrate_ab(RenormBlock& X, char side, int idx, bool stash_covered, const AbPrefix* pre) {
     if (!X.ab_stub || stash_covered)
         return;
     const double t0 = prof_ ? steady_now() : 0;
     abw->wait(side, idx);       // the spill write must land first
     ooc->wait_saved(side, idx); // the async block save reads X by reference —
                                 // no mutation under its feet (sync mode: no-op)
-    pager->load_ab(side, idx, X);
+    pager->load_ab(side, idx, X, pre);
     if (prof_)
         tim_.ooc_load += steady_now() - t0;
 }
@@ -401,6 +403,17 @@ void ChainStore::hydrate_ab_bond(RenormBlock* L, int li, bool covL, RenormBlock*
     RenormBlock* w[2] = {(L && L->ab_stub && !covL) ? L : nullptr, (R && R->ab_stub && !covR) ? R : nullptr};
     const char ws[2] = {'L', 'R'};
     const int wi[2] = {li, ri};
+    std::unique_ptr<AbPrefix> pre;
+    if (abp) {
+        CProfScope _w("ooc/ab-load-wait");
+        for (int s = 0; s < 2 && !pre; ++s)
+            if (w[s])
+                pre = abp->take(ws[s], wi[s]);
+        abp->cancel(); // a read of another block is no use here
+    }
+    const auto pre_of = [&](int s) -> const AbPrefix* {
+        return pre && pre->side == ws[s] && pre->idx == wi[s] ? pre.get() : nullptr;
+    };
     ab_ctx_.release_buffer();
     ab_win_r_ = -100;
     if (!w[0] && !w[1])
@@ -427,7 +440,7 @@ void ChainStore::hydrate_ab_bond(RenormBlock* L, int li, bool covL, RenormBlock*
     if (!dev) {
         for (int s = 0; s < 2; ++s)
             if (w[s])
-                hydrate_ab(*w[s], ws[s], wi[s], false);
+                hydrate_ab(*w[s], ws[s], wi[s], false, pre_of(s));
         return;
     }
     const double t0 = prof_ ? steady_now() : 0;
@@ -437,7 +450,7 @@ void ChainStore::hydrate_ab_bond(RenormBlock* L, int li, bool covL, RenormBlock*
         if (w[s]) {
             abw->wait(ws[s], wi[s]);       // the spill write must land first
             ooc->wait_saved(ws[s], wi[s]); // no mutation under the async block save
-            cur = pager->load_ab_device(ws[s], wi[s], *w[s], ab_ctx_, ab_ctx_.stash_buffer(), cur);
+            cur = pager->load_ab_device(ws[s], wi[s], *w[s], ab_ctx_, ab_ctx_.stash_buffer(), cur, pre_of(s));
         }
     if (cur != total)
         throw std::runtime_error("hydrate_ab_bond: the A/B spill stream does not match the owned share");
@@ -445,6 +458,13 @@ void ChainStore::hydrate_ab_bond(RenormBlock* L, int li, bool covL, RenormBlock*
         ab_win_r_ = ri;
     if (prof_)
         tim_.ooc_load += steady_now() - t0;
+}
+
+void ChainStore::prefetch_ab(char side, int idx) {
+    if (!abp)
+        return;
+    const long c = ctx_.cfg.ab_prefetch_bytes;
+    abp->start(side, idx, c > 0 ? static_cast<std::size_t>(c) : mem_host_room_free() / 2);
 }
 
 double ChainStore::save_wait_s() const {
@@ -543,6 +563,8 @@ void ChainStore::release(RetainedState& keep, bool psi_fwd, int psi_bond) {
     keep.Rblk = std::move(Rblk);
     keep.CsysBc = std::move(CsysBc);
     keep.CenvBc = std::move(CenvBc);
+    if (abp)
+        abp->cancel();
     keep.ooc = std::move(ooc);
     keep.pager = std::move(pager);
 }

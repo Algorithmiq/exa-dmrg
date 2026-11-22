@@ -97,6 +97,7 @@ struct ProfSnap {
     double b_csm = 0;                // build/compS-merge (MPI: complete the partial matvec-S facs across ranks)
     double fq_prep = 0, fq_cmp = 0;  // formPQ host internals (sources+outs+W+layout / MPI completion)
     double ab_load = 0, ab_up = 0;   // A/B spill read back per bond (spill → device) / its uploads
+    double ab_wait = 0;              // the wait for the A/B spill read ahead
     double fq_wait = 0, fq_desc = 0; // formPQ: async-OOC save wait / wastack host descriptors+Wsub
     double g_hyd = 0;                // grow: distributed cre/des hydration windows (collective)
     double g_reh = 0;                // grow: cre/des region rebuilt after the solve released it

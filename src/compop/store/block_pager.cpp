@@ -2,17 +2,20 @@
 #include "compop/util/cprof.hpp"   // CProfScope -- the A/B read-back uploads
 #include "compop/util/rssmark.hpp" // RssPhase
 
-#include <fcntl.h>  // open
-#include <unistd.h> // getpid, gethostname, read, write, close
+#include <fcntl.h>    // open
+#include <sys/stat.h> // fstat
+#include <unistd.h>   // getpid, gethostname, read, write, close, lseek
 
 #include <algorithm>
 #include <cerrno>
+#include <climits>
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <exception>
 #include <filesystem>
+#include <functional>
 #include <istream>
 #include <memory>
 #include <mutex>
@@ -21,6 +24,7 @@
 #include <stdexcept>
 #include <streambuf>
 #include <thread>
+#include <vector>
 
 #include "compop/backend/transfer.hpp"
 #include "compop/comm/mpi.hpp" // share_root_entries: rank 0's directory, the visibility vote
@@ -100,6 +104,33 @@ namespace {
 // latency. This buffer gathers the stream into requests of kPagerBuf bytes in both directions.
 constexpr std::size_t kPagerBuf = std::size_t(32) << 20;
 
+// Requests of the read ahead, between which it looks for a cancel.
+constexpr std::size_t kPrefetchChunk = std::size_t(64) << 20;
+
+void stamp(const struct stat& st, AbPrefix& p) {
+    p.dev = static_cast<std::uint64_t>(st.st_dev);
+    p.ino = static_cast<std::uint64_t>(st.st_ino);
+    p.size = static_cast<std::uint64_t>(st.st_size);
+#if defined(__APPLE__)
+    p.mtime_s = static_cast<std::int64_t>(st.st_mtimespec.tv_sec);
+    p.mtime_ns = static_cast<std::int64_t>(st.st_mtimespec.tv_nsec);
+#else
+    p.mtime_s = static_cast<std::int64_t>(st.st_mtim.tv_sec);
+    p.mtime_ns = static_cast<std::int64_t>(st.st_mtim.tv_nsec);
+#endif
+}
+
+// Whether the open file is the one `pre` was read from, unchanged since.
+bool same_file(int fd, const AbPrefix& pre) {
+    struct stat st;
+    if (::fstat(fd, &st) != 0)
+        return false;
+    AbPrefix now;
+    stamp(st, now);
+    return now.dev == pre.dev && now.ino == pre.ino && now.size == pre.size && now.mtime_s == pre.mtime_s
+           && now.mtime_ns == pre.mtime_ns && pre.n <= pre.size;
+}
+
 class PagerFile : public std::streambuf {
 public:
     PagerFile(const std::string& p, bool out, bool append = false) : out_(out), buf_(new char[kPagerBuf]) {
@@ -109,6 +140,18 @@ public:
             setp(buf_.get(), buf_.get() + kPagerBuf);
         else
             setg(buf_.get(), buf_.get(), buf_.get());
+    }
+    // Reads p, its first bytes from `pre` when they were read from the file as it is now.
+    PagerFile(const std::string& p, const AbPrefix* pre) : PagerFile(p, /*out=*/false) {
+        if (fd_ < 0 || !pre || pre->n == 0 || !same_file(fd_, *pre))
+            return;
+        if (::lseek(fd_, static_cast<off_t>(pre->n), SEEK_SET) != static_cast<off_t>(pre->n)) {
+            ::lseek(fd_, 0, SEEK_SET);
+            return;
+        }
+        head_ = pre->bytes.get();
+        head_end_ = head_ + pre->n;
+        setg(head_, head_, head_end_);
     }
     PagerFile(const PagerFile&) = delete;
     PagerFile& operator=(const PagerFile&) = delete;
@@ -121,6 +164,18 @@ public:
     }
 
     bool is_open() const { return fd_ >= 0; }
+
+    // The next n bytes when they lie in the read-ahead prefix, which outlives the stream: the read
+    // moves past them and the caller copies them later. Null otherwise (nothing is consumed).
+    const char* span(std::size_t n) {
+        const std::less<const char*> lt; // the get area is either the prefix or buf_
+        if (!head_ || lt(gptr(), head_) || !lt(gptr(), head_end_) || n > static_cast<std::size_t>(INT_MAX)
+            || static_cast<std::size_t>(egptr() - gptr()) < n)
+            return nullptr;
+        const char* p = gptr();
+        gbump(static_cast<int>(n));
+        return p;
+    }
 
     // Writes the buffered tail and closes the file. False if a write or the close failed: a
     // network file system may report a failed write-back only at close.
@@ -154,7 +209,7 @@ protected:
         while (got < n) {
             const std::streamsize avail = egptr() - gptr();
             if (avail > 0) {
-                const std::streamsize k = std::min(avail, n - got);
+                const std::streamsize k = std::min({avail, n - got, static_cast<std::streamsize>(INT_MAX)});
                 std::memcpy(s + got, gptr(), static_cast<std::size_t>(k));
                 gbump(static_cast<int>(k));
                 got += k;
@@ -211,6 +266,8 @@ private:
     bool out_;
     int fd_ = -1;
     std::unique_ptr<char[]> buf_; // uninitialized: a small file touches only the pages it uses
+    char* head_ = nullptr;        // the read-ahead prefix served first, if any
+    char* head_end_ = nullptr;
 };
 
 // Shared open/write/throw and open/read boilerplate of the typed save/load pairs below.
@@ -346,9 +403,9 @@ void BlockPager::check_ab_owner(char side, int idx, const RenormBlock& b) const 
                                  + " belongs to another instance of the block");
 }
 
-void BlockPager::load_ab(char side, int idx, RenormBlock& b) const {
+void BlockPager::load_ab(char side, int idx, RenormBlock& b, const AbPrefix* pre) const {
     const std::string p = path(ab_tag(side), idx);
-    PagerFile fb(p, /*out=*/false);
+    PagerFile fb(p, pre);
     if (!fb.is_open())
         throw std::runtime_error("BlockPager: missing A/B spill " + p);
     std::istream is(&fb);
@@ -379,21 +436,35 @@ std::size_t BlockPager::load_ab_device(char side,
                                        RenormBlock& b,
                                        GpuBondCtx& reg,
                                        double* dev,
-                                       std::size_t cursor) const {
+                                       std::size_t cursor,
+                                       const AbPrefix* pre) const {
     const std::string p = path(ab_tag(side), idx);
-    PagerFile fb(p, /*out=*/false);
+    PagerFile fb(p, pre);
     if (!fb.is_open())
         throw std::runtime_error("BlockPager: missing A/B spill " + p);
     std::istream is(&fb);
     // The values are read straight into two pinned buffers that take turns going to the device:
     // no host operator is built, and the copies overlap the reads. A block larger than a buffer
-    // goes up on its own.
+    // goes up on its own. Values already in memory (the read-ahead prefix) are copied into a
+    // buffer by all threads together once the buffer is full.
     const std::size_t cap = gpu_upload_stage_doubles();
     gpu_upload_stage_begin();
     int sb = 0;
     double* stage = gpu_upload_stage(sb);
     std::size_t sfill = 0, sdev = cursor; // doubles in the current buffer / their device offset
+    struct Pending {
+        const char* src;
+        std::size_t off, n; // doubles: buffer offset, count
+    };
+    std::vector<Pending> pend;
     auto flush = [&] {
+        const long np = static_cast<long>(pend.size());
+#pragma omp parallel for schedule(dynamic, 4) if (np > 8)
+        for (long i = 0; i < np; ++i) {
+            const Pending& q = pend[static_cast<std::size_t>(i)];
+            std::memcpy(stage + q.off, q.src, q.n * sizeof(double));
+        }
+        pend.clear();
         CProfScope _u("ooc/ab-upload");
         gpu_upload_stage_issue(sb, dev + sdev, sfill);
         sb ^= 1;
@@ -433,7 +504,11 @@ std::size_t BlockPager::load_ab_device(char side,
                 else {
                     if (sfill + nel > cap)
                         flush();
-                    in.read(reinterpret_cast<char*>(stage + sfill), static_cast<std::streamsize>(nel * sizeof(double)));
+                    if (const char* src = fb.span(nel * sizeof(double)))
+                        pend.push_back({src, sfill, nel});
+                    else
+                        in.read(reinterpret_cast<char*>(stage + sfill),
+                                static_cast<std::streamsize>(nel * sizeof(double)));
                     sfill += nel;
                 }
                 reg.register_resident(make_operand_id(op_id,
@@ -452,6 +527,44 @@ std::size_t BlockPager::load_ab_device(char side,
     CProfScope _u("ooc/ab-upload");
     gpu_upload_stage_drain();
     return cursor;
+}
+
+std::unique_ptr<AbPrefix> BlockPager::read_ab_prefix(char side,
+                                                     int idx,
+                                                     std::size_t cap,
+                                                     const std::atomic<bool>& cancel) const {
+    const std::string p = path(ab_tag(side), idx);
+    const int fd = ::open(p.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
+        return nullptr;
+    struct Closer {
+        int fd;
+        ~Closer() { ::close(fd); }
+    } closer{fd};
+    struct stat st;
+    if (::fstat(fd, &st) != 0 || st.st_size <= 0)
+        return nullptr;
+    auto pre = std::make_unique<AbPrefix>();
+    pre->side = side;
+    pre->idx = idx;
+    stamp(st, *pre);
+    const std::size_t n = std::min(static_cast<std::size_t>(pre->size), cap);
+    if (n == 0)
+        return nullptr;
+    pre->bytes.reset(new char[n]); // uninitialized: the read writes every byte
+    std::size_t got = 0;
+    while (got < n) {
+        if (cancel.load(std::memory_order_relaxed))
+            return nullptr;
+        const ssize_t r = ::read(fd, pre->bytes.get() + got, std::min(n - got, kPrefetchChunk));
+        if (r < 0 && errno == EINTR)
+            continue;
+        if (r <= 0)
+            return nullptr;
+        got += static_cast<std::size_t>(r);
+    }
+    pre->n = n;
+    return pre;
 }
 
 bool BlockPager::has_ab(char side, int idx) const {
@@ -554,6 +667,100 @@ void AbWriter::drain() {
     impl_->cv.wait(lk, [this] { return !impl_->busy; });
     if (impl_->error)
         std::rethrow_exception(impl_->error);
+}
+
+// ---- AbPrefetch -------------------------------------------------------------------------------
+
+struct AbPrefetch::Impl {
+    const BlockPager& pager;
+    AbWriter& writer;
+    std::thread th;
+    std::mutex mu;
+    std::condition_variable cv;
+    bool stop = false;
+    bool busy = false; // a read is queued or running
+    char side = 0;     // the block of the current read (queued, running or held)
+    int idx = -1;
+    std::size_t cap = 0;
+    std::atomic<bool> cancel{false};
+    std::unique_ptr<AbPrefix> done; // the finished read
+
+    Impl(const BlockPager& p, AbWriter& w) : pager(p), writer(w) {
+        th = std::thread([this] {
+            RssPhase _w("ooc/ab-prefetch"); // per-thread phase name for the crash report
+            std::unique_lock<std::mutex> lk(mu);
+            for (;;) {
+                cv.wait(lk, [this] { return stop || busy; });
+                if (stop)
+                    return;
+                const char sd = side;
+                const int ix = idx;
+                const std::size_t c = cap;
+                lk.unlock();
+                std::unique_ptr<AbPrefix> got;
+                try {
+                    writer.wait(sd, ix); // the spill write lands first
+                    got = pager.read_ab_prefix(sd, ix, c, cancel);
+                }
+                catch (...) {
+                    got.reset(); // the hydration reads the file itself and meets the error there
+                }
+                lk.lock();
+                done = std::move(got);
+                busy = false;
+                cv.notify_all();
+            }
+        });
+    }
+
+    // Wait for the read in flight to end, stopping it early (caller holds `lk`).
+    void stop_read(std::unique_lock<std::mutex>& lk) {
+        cancel = true;
+        cv.wait(lk, [this] { return !busy; });
+        cancel = false;
+        done.reset();
+    }
+};
+
+AbPrefetch::AbPrefetch(const BlockPager& pager, AbWriter& writer) : impl_(std::make_unique<Impl>(pager, writer)) {}
+
+AbPrefetch::~AbPrefetch() {
+    {
+        std::unique_lock<std::mutex> lk(impl_->mu);
+        impl_->stop_read(lk);
+        impl_->stop = true;
+    }
+    impl_->cv.notify_all();
+    impl_->th.join();
+}
+
+void AbPrefetch::start(char side, int idx, std::size_t cap) {
+    {
+        std::unique_lock<std::mutex> lk(impl_->mu);
+        impl_->stop_read(lk); // the held buffer goes before the next one is read
+        impl_->side = side;
+        impl_->idx = idx;
+        impl_->cap = cap;
+        impl_->busy = true;
+    }
+    impl_->cv.notify_all();
+}
+
+std::unique_ptr<AbPrefix> AbPrefetch::take(char side, int idx) {
+    std::unique_lock<std::mutex> lk(impl_->mu);
+    if (impl_->side != side || impl_->idx != idx)
+        return nullptr;
+    impl_->cv.wait(lk, [this] { return !impl_->busy; });
+    impl_->side = 0;
+    impl_->idx = -1;
+    return std::move(impl_->done);
+}
+
+void AbPrefetch::cancel() {
+    std::unique_lock<std::mutex> lk(impl_->mu);
+    impl_->stop_read(lk);
+    impl_->side = 0;
+    impl_->idx = -1;
 }
 
 } // namespace compop

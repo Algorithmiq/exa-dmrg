@@ -234,6 +234,12 @@ void BondStep::bond(const Mirror& m, int b) {
                                 b <= cfg_.K - 3 ? &store_->ensure_r(b + 2) : nullptr,
                                 b + 2,
                                 !fwd && cov);
+        // The next bond's opposite block is read from the spill while this bond runs; after the
+        // half's last bond, the next half's first (or the root-gap check's, the same block).
+        const Mirror next = b == m.last() ? m.reverse() : m;
+        const int nb = b == m.last() ? next.first() : m.next(b);
+        if (next.has_other(nb))
+            store_->prefetch_ab(next.other_side(), next.other(nb));
     }
     BondShape shape;
     if (frozen_) {

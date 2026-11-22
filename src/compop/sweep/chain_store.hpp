@@ -27,9 +27,10 @@ namespace compop {
 // and ensure_l/ensure_r reload on demand, so over-eviction costs a reload, never a wrong result.
 // The isometries and the warm starts are saved and loaded synchronously.
 //
-// Member order matters: the async front-end reads the blocks by reference while it drains, and
-// the A/B writer writes through the pager, so the blocks are declared first, then the pager, the
-// front-end and the writer (destroyed in reverse: writer, front-end, pager, blocks).
+// Member order matters: the async front-end reads the blocks by reference while it drains, the A/B
+// writer writes through the pager and the A/B read ahead reads through both, so the blocks are
+// declared first, then the pager, the front-end, the writer and the read ahead (destroyed in
+// reverse: read ahead, writer, front-end, pager, blocks).
 class ChainStore {
 public:
     // A chain of K sites. Out of core, the pager is the retained state's when `adopt` holds one
@@ -108,12 +109,17 @@ public:
     void save_free_warm(bool fwd, int b);
 
     // A/B host offload: hydrate a block's stubs from the pager spill (a no-op for full blocks, or
-    // when the device stash covers the block).
-    void hydrate_ab(RenormBlock& X, char side, int idx, bool stash_covered);
+    // when the device stash covers the block). `pre`: the spill's first bytes, read ahead.
+    void hydrate_ab(RenormBlock& X, char side, int idx, bool stash_covered, const AbPrefix* pre = nullptr);
     // One bond's A/B window, both sides at once: device mode streams the spill files straight into
     // the window (the host stays stubs); otherwise, or when the window would crowd the matvec pool,
-    // the stubs are hydrated in place. The previous bond's window is released either way.
+    // the stubs are hydrated in place. The previous bond's window is released either way. A spill
+    // read ahead for one of the two blocks is taken from memory; any other read ahead is dropped.
     void hydrate_ab_bond(RenormBlock* L, int li, bool covL, RenormBlock* R, int ri, bool covR);
+    // Read the A/B spill of (side, idx) into host memory in the background, for the hydration of a
+    // later bond: at most one block's spill, and at most half the host room the rank has left (or
+    // ab_prefetch_bytes). Replaces the read before it.
+    void prefetch_ab(char side, int idx);
     int ab_window_r() const { return ab_win_r_; } // the R block whose A/B share is in the window, else -100
     GpuBondCtx& ab_ctx() { return ab_ctx_; }
 
@@ -139,6 +145,7 @@ public:
     std::unique_ptr<BlockPager> pager;
     std::unique_ptr<AsyncOoc> ooc;
     std::unique_ptr<AbWriter> abw;
+    std::unique_ptr<AbPrefetch> abp;
 
 private:
     std::size_t ab_owned_doubles(const RenormBlock& X) const;
