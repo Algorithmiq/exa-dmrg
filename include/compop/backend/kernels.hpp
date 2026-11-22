@@ -119,4 +119,8 @@ void gpu_block_dots(const double* d_region,
                     const std::vector<int>& beg,
                     std::vector<double>& out);
 
+// For every segment {offset, doubles} of the device region at d_base: nz[i] = 1 when segment i holds
+// a nonzero element, else 0 (the fill diagnostics of the completed forming regions).
+void gpu_segments_nonzero(const double* d_base, const std::vector<std::array<long, 2>>& segs, std::vector<char>& nz);
+
 } // namespace compop

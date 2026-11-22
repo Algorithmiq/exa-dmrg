@@ -35,6 +35,7 @@
 #include "compop/store/residency.hpp"
 #include "compop/util/config.hpp"
 #include "compop/util/cprof.hpp"
+#include "compop/util/profiler.hpp"
 
 namespace compop {
 
@@ -276,6 +277,7 @@ std::map<std::array<int, 2>, DotOp> build_comp_S_facs_env_gpu(const RunContext& 
     std::vector<DenseMatrix> dots;
     {
         CProfScope _r("compSg/recipe");
+        CProfScope _rb("compSg/recipe/build");
         comp_S_recipe_env(X, p, ints, externals, bx, so, recipe, dots);
         // multi-rank: per-rank partial S from owned contributions (zero-weight non-owned → rank-uniform
         // structure for the flat merge in build_comp). No-op at 1 rank.
@@ -300,6 +302,7 @@ std::map<std::array<int, 2>, DotOp> build_comp_S_facs_sys_gpu(const RunContext& 
     std::vector<DenseMatrix> dots;
     {
         CProfScope _r("compSg/recipe");
+        CProfScope _rb("compSg/recipe/build");
         comp_S_recipe_sys(X, p, ints, externals, bx, so, recipe, dots);
         // multi-rank: per-rank partial S from owned contributions (zero-weight non-owned → rank-uniform
         // structure for the flat merge in build_comp). No-op at 1 rank.
@@ -779,6 +782,10 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RunContext& run,
             own_items.push_back(rk.key);
         }
     };
+    // The fill diagnostics (profiling ≥ 2, above one rank): the nonzero flags of the slots of every
+    // downloaded key.
+    const bool fill_on = run.comm.size > 1 && run.prof.level() >= 2; // the run's level: the same on every rank
+    std::vector<std::vector<char>> own_nz;
     // Parallel rebuild over the owned (i,s) keys of the whole call: every Sout entry is pre-created
     // above, each iteration writes only its own DotOp (no map mutation, and a key lives in one
     // slab), and the per-key slot order is sequential → bit-identical output regardless of the
@@ -786,6 +793,8 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RunContext& run,
     auto rebuild_all = [&]() {
         gpu_region_download_drain();
         long nz_slots = 0, all_slots = 0;
+        if (fill_on)
+            own_nz.assign(own_items.size(), std::vector<char>());
 #pragma omp parallel for schedule(dynamic, 1) reduction(+ : nz_slots, all_slots)
         for (long li = 0; li < static_cast<long>(own_items.size()); ++li) {
             const std::array<int, 2>* key = own_items[static_cast<std::size_t>(li)];
@@ -793,6 +802,8 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RunContext& run,
             const std::vector<Slot>& sls = layout.at(*key);
             const long kbeg = sls.front().off;
             std::map<int, Fac> facByDid;
+            if (fill_on)
+                own_nz[static_cast<std::size_t>(li)].assign(sls.size(), 0);
             for (const ORun& run : own_runs.at(key))
                 for (int k = run.s0; k < run.s1; ++k) {
                     const Slot& sl = sls[static_cast<std::size_t>(k)];
@@ -805,6 +816,8 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RunContext& run,
                     if (!nz)
                         continue;
                     ++nz_slots;
+                    if (fill_on)
+                        own_nz[static_cast<std::size_t>(li)][static_cast<std::size_t>(k)] = 1;
                     Fac& f = facByDid[sl.did];
                     if (f.block.nblocks() == 0) {
                         f.dot = dots[sl.did];
@@ -836,6 +849,59 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RunContext& run,
                          all_slots,
                          100.0 * nz_slots / all_slots);
     };
+    // The fill of the completed region: of the slots the layout carries (every key at every dot id and
+    // allowed sector pair), the ones nonzero after the completion, and the share of the region a
+    // layout of only the slot classes (spin, dot id, sector pair) with a nonzero slot would carry.
+    // One line per call on rank 0 and the sweep's sums under fill/S/*.
+    auto fill_report = [&]() {
+        if (!fill_on)
+            return;
+        std::size_t base[3] = {0, 0, 0}; // per spin: the start of its classes in `sum`
+        const std::vector<Slot>* pat[2] = {nullptr, nullptr};
+        double nkeys[2] = {0.0, 0.0}, all_slots = 0.0;
+        for (const auto& kv : layout) {
+            const int sp = kv.first[1] != 0 ? 1 : 0;
+            nkeys[sp] += 1.0;
+            all_slots += static_cast<double>(kv.second.size());
+            if (!pat[sp] || kv.second.size() > pat[sp]->size())
+                pat[sp] = &kv.second;
+        }
+        base[1] = pat[0] ? pat[0]->size() : 0;
+        base[2] = base[1] + (pat[1] ? pat[1]->size() : 0);
+        std::vector<double> sum(base[2] + 2, 0.0);
+        for (std::size_t li = 0; li < own_items.size(); ++li) {
+            const int sp = (*own_items[li])[1] != 0 ? 1 : 0;
+            const std::vector<Slot>& sls = layout.at(*own_items[li]);
+            for (std::size_t k = 0; k < own_nz[li].size(); ++k)
+                if (own_nz[li][k]) {
+                    if (k < base[sp + 1] - base[sp])
+                        sum[base[sp] + k] = 1.0;
+                    sum[base[2]] += 1.0;
+                    sum[base[2] + 1] += static_cast<double>(sls[k].rows) * sls[k].cols;
+                }
+        }
+        compop_allreduce_sum(sum.data(), sum.size(), run.comm);
+        double cls = 0.0;
+        for (int sp = 0; sp < 2; ++sp)
+            for (std::size_t k = 0; k < base[sp + 1] - base[sp]; ++k)
+                if (sum[base[sp] + k] > 0.0)
+                    cls += nkeys[sp] * (*pat[sp])[k].rows * (*pat[sp])[k].cols;
+        const double all_doubles = static_cast<double>(total);
+        cprof_add("fill/S/allowed", all_doubles * 8e-9);
+        cprof_add("fill/S/nonzero", sum[base[2] + 1] * 8e-9);
+        cprof_add("fill/S/pairs-nz", cls * 8e-9);
+        if (run.comm.rank == 0 && all_doubles > 0.0)
+            std::fprintf(stderr,
+                         "  [fill] S: %.0f slots %.3f GB allowed · nonzero %.0f (%.1f%%) %.3f GB (%.1f%%) · slot "
+                         "classes with a nonzero slot %.1f%% of the volume\n",
+                         all_slots,
+                         all_doubles * 8e-9,
+                         sum[base[2]],
+                         100.0 * sum[base[2]] / std::max(all_slots, 1.0),
+                         sum[base[2] + 1] * 8e-9,
+                         100.0 * sum[base[2] + 1] / all_doubles,
+                         100.0 * cls / all_doubles);
+    };
     if (columns) {
         detail::comp_s_columns(run, X, recipe, layout, secs, split, own_runs, own_total, stage, !stage_fallback, ctx);
         for (const std::array<int, 2>* kp : own_order)
@@ -845,6 +911,7 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RunContext& run,
             CProfScope _u("compSg/unpack");
             rebuild_all();
         }
+        fill_report();
         gpu_region_scratch_trim(std::size_t(4) << 30);
         gpu_stack_scratch_release();
         return Sout;
@@ -1376,6 +1443,7 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RunContext& run,
         CProfScope _u("compSg/unpack");
         rebuild_all();
     }
+    fill_report();
     if (run.comm.size > 1 && cprof_on() && !slabs.empty()) {
         // Two small vector reductions per call: the per-slab issue-time spread and the forming
         // spread across ranks, reported as sums over the call's slabs.
@@ -1451,6 +1519,7 @@ std::map<std::array<int, 2>, DotOp> build_comp_S_facs_env_gpu_reduced(const RunC
     std::vector<DenseMatrix> dots;
     {
         CProfScope _r("compSg/recipe");
+        CProfScope _rb("compSg/recipe/build");
         comp_S_recipe_env(X, p, ints, externals, bx, so, recipe, dots);
     }
     return comp_S_region_reduce(run, X, recipe, dots, bx.secs, bx.M, externals, ctx, place);
@@ -1472,6 +1541,7 @@ std::map<std::array<int, 2>, DotOp> build_comp_S_facs_sys_gpu_reduced(const RunC
     std::vector<DenseMatrix> dots;
     {
         CProfScope _r("compSg/recipe");
+        CProfScope _rb("compSg/recipe/build");
         comp_S_recipe_sys(X, p, ints, externals, bx, so, recipe, dots);
     }
     return comp_S_region_reduce(run, X, recipe, dots, bx.secs, bx.M, externals, ctx, place);
@@ -1491,6 +1561,7 @@ std::map<std::array<int, 2>, DotOp> comp_S_facs_su2_gpu_reduced(const RunContext
     std::vector<DenseMatrix> dots;
     {
         CProfScope _r("compSg/recipe");
+        CProfScope _rb("compSg/recipe/build");
         comp_S_recipe_su2(X, p, ints, externals, bx, sysSide, recipe, dots);
     }
     return comp_S_region_reduce(run, X, recipe, dots, bx.secs, bx.M, externals, ctx, {});

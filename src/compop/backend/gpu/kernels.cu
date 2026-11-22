@@ -162,6 +162,40 @@ void gpu_block_dots(const double* d_region,
               "D2H block dots");
 }
 
+namespace {
+// One thread block per segment (grid-strided): flag[s] = 1 when segment s of base holds a nonzero.
+__global__ void segments_nonzero_kernel(const double* base, const long* seg, int n, int* flag) {
+    for (int s = blockIdx.x; s < n; s += gridDim.x) {
+        const double* p = base + seg[2 * s];
+        const long len = seg[2 * s + 1];
+        int nz = 0;
+        for (long e = threadIdx.x; e < len && !nz; e += blockDim.x)
+            nz = p[e] != 0.0;
+        nz = __syncthreads_or(nz);
+        if (threadIdx.x == 0)
+            flag[s] = nz;
+    }
+}
+} // namespace
+
+void gpu_segments_nonzero(const double* d_base, const std::vector<std::array<long, 2>>& segs, std::vector<char>& nz) {
+    const int n = static_cast<int>(segs.size());
+    nz.assign(segs.size(), 0);
+    if (n == 0)
+        return;
+    long* d_seg = static_cast<long*>(res_get(13, segs.size() * 2 * sizeof(long)));
+    int* d_flag = static_cast<int*>(res_get(18, segs.size() * sizeof(int)));
+    check_gpu(cudaMemcpy(d_seg, segs.data(), segs.size() * 2 * sizeof(long), cudaMemcpyHostToDevice),
+              "H2D nonzero segments");
+    segments_nonzero_kernel<<<std::min(n, 65535), 256>>>(d_base, d_seg, n, d_flag);
+    check_gpu(cudaGetLastError(), "nonzero segments kernel launch");
+    std::vector<int> flag(segs.size());
+    check_gpu(cudaMemcpy(flag.data(), d_flag, segs.size() * sizeof(int), cudaMemcpyDeviceToHost),
+              "D2H nonzero segments");
+    for (std::size_t i = 0; i < segs.size(); ++i)
+        nz[i] = static_cast<char>(flag[i] != 0);
+}
+
 // Contract in kernels.hpp (grow-only, no zeroing — every byte is written before it is read).
 
 void gpu_stack_scratch_release() {

@@ -124,6 +124,7 @@ struct ProfSnap {
     double b_csfg = 0;  // build/compS-form-gpu (MPI-GPU: device-form the matvec-S + region reduce)
     double csg_bsb = 0; // compS-form-gpu: the bs_block store walk
     double csg_rec = 0, csg_form = 0, csg_red = 0, csg_unp = 0;
+    double csg_rec_build = 0, csg_plan = 0; // the recipe's contributions; the stack former's host planning
     double csg_rdir =
         0; // the directed (per-host) variant of the region completion  // its sub-splits (recipe/form/reduce/unpack)
     // The column path of a grid: the column completion and the row exchanges of the source slices
@@ -132,8 +133,14 @@ struct ProfSnap {
     // The column path of the P/Q forming: the row gather of the sources' weights, the row exchange
     // of the source slices (and its packing), the row gather of the completed pieces, the buffers.
     double fq_rows = 0, fq_rowx = 0, fq_pack = 0, fq_rowg = 0, fq_alloc = 0;
+    // The P/Q forming's output shells (with the download of the Q diagonals).
+    double fq_shells = 0;
     // The GEMMs of the column paths (P/Q 0, comp-S 1): device seconds, Gflop, G(m·n), calls.
     double col_gemm[2][4] = {{0, 0, 0, 0}, {0, 0, 0, 0}};
+    // The fill of the completed forming regions (profiling ≥ 2), per family P, Q, S, in GB: the
+    // layout, its nonzero blocks, the sector pairs (S: slot classes) with a nonzero block, the ones
+    // with a source block (P/Q).
+    double fill[3][4] = {{0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}};
     // The forming's own device phases (deep level only — they need syncs) and the volume they
     // moved: gather / piece GEMM / scatter / weight upload / region zero / executor residual,
     // then pieces, gather segments, doubles gathered, entries left to the executor, residual calls.

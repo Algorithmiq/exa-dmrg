@@ -445,6 +445,11 @@ void gpu_block_dots(const double*,
     if (beg.size() > 1)
         no_gpu(__func__);
 }
+void gpu_segments_nonzero(const double*, const std::vector<std::array<long, 2>>& segs, std::vector<char>& nz) {
+    nz.assign(segs.size(), 0);
+    if (!segs.empty())
+        no_gpu(__func__);
+}
 void gpu_bs_cd_release_arm() {}
 bool gpu_bs_cd_release_armed() {
     return false;

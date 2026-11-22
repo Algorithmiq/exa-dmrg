@@ -134,6 +134,8 @@ void prof_take_snap(ProfSnap &s, const SweepTimers &t, double ooc_save_wait, dou
     s.csg_bsb = cprof_get("compSg/bsblock");
     s.csg_rec = cprof_get("compSg/recipe");
     s.csg_form = cprof_get("compSg/form");
+    s.csg_rec_build = cprof_get("compSg/recipe/build");
+    s.csg_plan = cprof_get("compSg/form/plan");
     s.csg_red = cprof_get("compSg/reduce");
     s.csg_unp = cprof_get("compSg/unpack");
     s.csg_rdir = cprof_get("compSg/reduce-dir");
@@ -147,12 +149,20 @@ void prof_take_snap(ProfSnap &s, const SweepTimers &t, double ooc_save_wait, dou
     s.fq_pack = cprof_get("formPQ/pack");
     s.fq_rowg = cprof_get("formPQ/rowg");
     s.fq_alloc = cprof_get("formPQ/alloc");
+    s.fq_shells = cprof_get("formPQ/shells");
     for (int f = 0; f < 2; ++f) {
         const std::string pre = f == 0 ? "formPQ/" : "compSg/";
         s.col_gemm[f][0] = cprof_get((pre + "col-gemm").c_str());
         s.col_gemm[f][1] = cprof_get((pre + "col-gflop").c_str());
         s.col_gemm[f][2] = cprof_get((pre + "col-gmn").c_str());
         s.col_gemm[f][3] = cprof_get((pre + "col-calls").c_str());
+    }
+    for (int f = 0; f < 3; ++f) {
+        const std::string pre = std::string("fill/") + "PQS"[f];
+        s.fill[f][0] = cprof_get((pre + "/allowed").c_str());
+        s.fill[f][1] = cprof_get((pre + "/nonzero").c_str());
+        s.fill[f][2] = cprof_get((pre + "/pairs-nz").c_str());
+        s.fill[f][3] = cprof_get((pre + "/pairs-src").c_str());
     }
     s.csg_f[0] = cprof_get("compSg/form/gather");
     s.csg_f[1] = cprof_get("compSg/form/gemm");
@@ -663,13 +673,14 @@ void prof_emit_summary(const RunContext &ctx,
     col_gemm_row(0);
     kid(4, "row gather", "[GPU·IO]", dl(a.fq_rowg, b.fq_rowg));
     kid(4, "alloc", "[GPU]", dl(a.fq_alloc, b.fq_alloc));
+    kid(4, "shells (+ Q diagonals)", "[CPU·IO]", dl(a.fq_shells, b.fq_shells));
     kid(4,
         "(other)",
         "[CPU]",
         b_fpq - f_gemm - f_kern - f_h2d - f_d2h - f_hp - dl(a.b_fp1, b.b_fp1) - dl(a.fq_prep, b.fq_prep)
             - dl(a.fq_cmp, b.fq_cmp) - dl(a.fq_wait, b.fq_wait) - dl(a.fq_desc, b.fq_desc) - dl(a.fq_vote, b.fq_vote)
             - dl(a.fq_rows, b.fq_rows) - dl(a.fq_rowx, b.fq_rowx) - dl(a.fq_rowg, b.fq_rowg)
-            - dl(a.fq_alloc, b.fq_alloc));
+            - dl(a.fq_alloc, b.fq_alloc) - dl(a.fq_shells, b.fq_shells));
     { // Executor reduction kernels, summed over all its users (formPQ + grow + comp-S): the four
         // parts have different fixes, and this is a process-global counter — not a sub-split of the
         // formPQ row above.
@@ -684,6 +695,29 @@ void prof_emit_summary(const RunContext &ctx,
                          g,
                          r,
                          ac);
+    }
+    { // The fill of the completed forming regions: the layouts' volume, the nonzero blocks in it and
+        // what a layout of the sector pairs (slot classes) with a nonzero or a source block would carry.
+        for (int f = 0; f < 3; ++f) {
+            const double all = dl(a.fill[f][0], b.fill[f][0]);
+            if (all <= 0.0)
+                continue;
+            const double nz = dl(a.fill[f][1], b.fill[f][1]), pnz = dl(a.fill[f][2], b.fill[f][2]),
+                         psrc = dl(a.fill[f][3], b.fill[f][3]);
+            std::fprintf(stderr,
+                         "      [fill] %c completion layout %.1f GB · nonzero blocks %.1f GB (%.1f%%) · %s with a "
+                         "nonzero block %.1f GB (%.1f%%)",
+                         "PQS"[f],
+                         all,
+                         nz,
+                         100.0 * nz / all,
+                         f == 2 ? "slot classes" : "sector pairs",
+                         pnz,
+                         100.0 * pnz / all);
+            if (f < 2)
+                std::fprintf(stderr, " · with a source block %.1f GB (%.1f%%)", psrc, 100.0 * psrc / all);
+            std::fprintf(stderr, "\n");
+        }
     }
     { // The matvec's kern bucket by kernel class + how often each launches: the chunk count per
         // apply is what the U/V budget (VRAM pressure) drives, and this line shows which class
@@ -740,10 +774,17 @@ void prof_emit_summary(const RunContext &ctx,
         row(2, "compS-form-gpu (MPI)", "[GPU·CPU·IO]", b_csfg, sbuf);
         kid(4, "bsblock (store walk)", "[CPU]", dl(a.csg_bsb, b.csg_bsb));
         kid(4, "recipe (host,replic)", "[CPU]", csg_rec);
+        const double rec_build = dl(a.csg_rec_build, b.csg_rec_build);
+        if (rec_build > 0.05) {
+            kid(6, "contributions", "[CPU]", rec_build);
+            kid(6, "owner filter + layout", "[CPU]", csg_rec - rec_build);
+        }
         kid(4, "form (gpu+D2H)", "[GPU·IO]", csg_form);
         { // the forming's device phases (deep level: the marks need syncs) + the volume moved
             double f[6];
-            double named = 0.0;
+            const double plan = dl(a.csg_plan, b.csg_plan);
+            kid(6, "plan (host)", "[CPU]", plan);
+            double named = plan;
             for (int i = 0; i < 6; ++i) {
                 f[i] = dl(a.csg_f[i], b.csg_f[i]);
                 named += f[i];

@@ -34,6 +34,7 @@
 #include "compop/sweep/sweep_prof.hpp" // arrival probe
 #include "compop/util/config.hpp"      // formpq_resident / wastack_chunk_doubles
 #include "compop/util/cprof.hpp"
+#include "compop/util/profiler.hpp"
 
 namespace compop {
 
@@ -1701,6 +1702,97 @@ void form_group_columns(const RunContext& run,
     }
 }
 
+// The fill of a completed P/Q forming (profiling ≥ 2, above one rank): of the blocks the layout
+// carries (every output at every allowed sector pair), the ones that are nonzero after the
+// completion, and the share of the layout's volume a layout of only the sector pairs with a nonzero
+// block, or with a source block on some rank, would carry. One line per call on rank 0 and the
+// sweep's sums under fill/<family>/*.
+void pq_fill_report(const RunContext& run,
+                    const std::vector<PQGroup>& groups,
+                    const std::vector<SecRange>& secs,
+                    const GpuBondCtx* out_ctx,
+                    bool is_p) {
+    const int nsec = static_cast<int>(secs.size());
+    const std::size_t npair = static_cast<std::size_t>(nsec) * nsec;
+    // the allowed sector pairs of every group, in order: {group, g}
+    std::vector<std::array<long, 2>> pairs;
+    std::vector<long> pair_at(groups.size() * npair, -1);
+    for (std::size_t gi = 0; gi < groups.size(); ++gi)
+        if (!groups[gi].keys.empty())
+            for (std::size_t g = 0; g < npair; ++g)
+                if (groups[gi].off[g] >= 0) {
+                    pair_at[gi * npair + g] = static_cast<long>(pairs.size());
+                    pairs.push_back({static_cast<long>(gi), static_cast<long>(g)});
+                }
+    // per pair: an owned nonzero block here, a source block here; then the nonzero blocks and doubles
+    std::vector<double> sum(2 * pairs.size() + 2, 0.0);
+    std::vector<std::array<long, 2>> segs;
+    std::vector<long> seg_pair;
+    for (std::size_t gi = 0; gi < groups.size(); ++gi) {
+        const PQGroup& C = groups[gi];
+        if (C.keys.empty())
+            continue;
+        for (std::size_t g = 0; g < npair; ++g) {
+            if (C.off[g] < 0 || C.coff[g] < 0)
+                continue;
+            const long bs = static_cast<long>(secs[g / nsec].len) * secs[g % nsec].len;
+            for (int k = C.lo; k < C.hi; ++k) {
+                segs.push_back({C.coff[g] + static_cast<long>(k - C.lo) * bs, bs});
+                seg_pair.push_back(pair_at[gi * npair + g]);
+            }
+        }
+        for (int b = 0; b < 2; ++b)
+            for (const BlockSparseOp* S : C.src[b])
+                for (int x = 0; x < S->nblocks(); ++x) {
+                    const std::size_t g = static_cast<std::size_t>(b ? S->ket[x] : S->bra[x]) * nsec
+                                          + static_cast<std::size_t>(b ? S->bra[x] : S->ket[x]);
+                    if (pair_at[gi * npair + g] >= 0)
+                        sum[2 * static_cast<std::size_t>(pair_at[gi * npair + g]) + 1] = 1.0;
+                }
+    }
+    std::vector<char> nz;
+    gpu_segments_nonzero(out_ctx->resident_base(), segs, nz);
+    double& nz_blocks = sum[2 * pairs.size()];
+    double& nz_doubles = sum[2 * pairs.size() + 1];
+    for (std::size_t i = 0; i < segs.size(); ++i)
+        if (nz[i]) {
+            sum[2 * static_cast<std::size_t>(seg_pair[i])] = 1.0;
+            nz_blocks += 1.0;
+            nz_doubles += static_cast<double>(segs[i][1]);
+        }
+    compop_allreduce_sum(sum.data(), sum.size(), run.comm);
+    double all_blocks = 0.0, all_doubles = 0.0, pair_nz = 0.0, pair_src = 0.0;
+    for (std::size_t p = 0; p < pairs.size(); ++p) {
+        const PQGroup& C = groups[static_cast<std::size_t>(pairs[p][0])];
+        const long g = pairs[p][1];
+        const double nout = static_cast<double>(C.keys.size());
+        const double vol =
+            nout * secs[static_cast<std::size_t>(g / nsec)].len * secs[static_cast<std::size_t>(g % nsec)].len;
+        all_blocks += nout;
+        all_doubles += vol;
+        pair_nz += sum[2 * p] > 0.0 ? vol : 0.0;
+        pair_src += sum[2 * p + 1] > 0.0 ? vol : 0.0;
+    }
+    const std::string pre = std::string("fill/") + (is_p ? "P" : "Q");
+    cprof_add((pre + "/allowed").c_str(), all_doubles * 8e-9);
+    cprof_add((pre + "/nonzero").c_str(), nz_doubles * 8e-9);
+    cprof_add((pre + "/pairs-nz").c_str(), pair_nz * 8e-9);
+    cprof_add((pre + "/pairs-src").c_str(), pair_src * 8e-9);
+    if (run.comm.rank == 0 && all_doubles > 0.0)
+        std::fprintf(stderr,
+                     "  [fill] %s: %.0f blocks %.3f GB allowed · nonzero %.0f (%.1f%%) %.3f GB (%.1f%%) · sector "
+                     "pairs with a nonzero block %.1f%%, with a source block %.1f%% of the volume\n",
+                     is_p ? "P" : "Q",
+                     all_blocks,
+                     all_doubles * 8e-9,
+                     nz_blocks,
+                     100.0 * nz_blocks / std::max(all_blocks, 1.0),
+                     nz_doubles * 8e-9,
+                     100.0 * nz_doubles / all_doubles,
+                     100.0 * pair_nz / all_doubles,
+                     100.0 * pair_src / all_doubles);
+}
+
 // The W·Astack forming of the groups of one family (P or Q) into a store keyed by the groups' output
 // keys. Resident mode (out_ctx): outputs stay on the device (union layout in out_ctx, filled by the
 // wastack's strided keep); the returned store holds diag shells whose host ptrs are registered at
@@ -1938,6 +2030,8 @@ OpStore<std::array<int, 4>> form_pq_groups(const RunContext& run,
     }
     if (resident && columns)
         col_gemm_time("formPQ/col-gemm");
+    if (resident && mpi && !dist.cells() && run.prof.level() >= 2) // the run's level: the same on every rank
+        pq_fill_report(run, groups, X.secs, out_ctx, is_p);
     // Multi-rank classic mode: complete the host partials (rank-ordered union merge).
     if (mpi && !resident) {
         CProfScope _c("formPQ/complete");
