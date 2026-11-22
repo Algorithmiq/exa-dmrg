@@ -584,13 +584,93 @@ void gpu_alltoallv_region(const double* d_send,
     }
 }
 
+#ifdef COMPOP_USE_NCCL
+namespace {
+// Grow-only pinned staging of the lane variant of gpu_alltoallv_region_mpi.
+double* g_a2a_pin[2] = {nullptr, nullptr};
+std::size_t g_a2a_cap[2] = {0, 0};
+double* a2a_stage(int i, std::size_t n) {
+    if (n > g_a2a_cap[i]) {
+        if (g_a2a_pin[i])
+            check_gpu(gpu_free_host(g_a2a_pin[i]), "free alltoallv staging");
+        g_a2a_pin[i] = nullptr;
+        g_a2a_cap[i] = 0;
+        check_gpu(gpu_malloc_host(&g_a2a_pin[i], n * sizeof(double), MemTag::Staging), "alloc alltoallv staging");
+        g_a2a_cap[i] = n;
+    }
+    return g_a2a_pin[i];
+}
+
+// The copies of gpu_alltoallv_region_mpi on the collective lane: they do not wait for the default
+// stream's pending work (the next slab's forming).
+void alltoallv_mpi_on_lane(const double* d_send,
+                           const std::vector<std::size_t>& send_off,
+                           const std::vector<std::size_t>& send_n,
+                           double* d_recv,
+                           const std::vector<std::size_t>& recv_off,
+                           const std::vector<std::size_t>& recv_n,
+                           const Comm& comm) {
+    ensure_red_stream();
+    const int np = comm.size, me = comm.rank;
+    if (send_n[me])
+        check_gpu(cudaMemcpyAsync(d_recv + recv_off[me],
+                                  d_send + send_off[me],
+                                  send_n[me] * sizeof(double),
+                                  cudaMemcpyDeviceToDevice,
+                                  g_red_stream),
+                  "D2D alltoallv own part");
+    std::vector<std::size_t> sn = send_n, rn = recv_n;
+    sn[me] = rn[me] = 0;
+    std::vector<std::size_t> hs(np), hr(np);
+    std::size_t a = 0, b = 0;
+    for (int p = 0; p < np; ++p) {
+        hs[p] = a;
+        a += sn[p];
+        hr[p] = b;
+        b += rn[p];
+    }
+    double* hsend = a2a_stage(0, std::max<std::size_t>(a, 1));
+    double* hrecv = a2a_stage(1, std::max<std::size_t>(b, 1));
+    for (int p = 0; p < np; ++p)
+        if (sn[p])
+            check_gpu(cudaMemcpyAsync(hsend + hs[p],
+                                      d_send + send_off[p],
+                                      sn[p] * sizeof(double),
+                                      cudaMemcpyDeviceToHost,
+                                      g_red_stream),
+                      "D2H alltoallv");
+    check_gpu(cudaStreamSynchronize(g_red_stream), "alltoallv D2H landed");
+    if (np > 1)
+        compop_alltoallv_doubles(hsend, hs, sn, hrecv, hr, rn, comm);
+    for (int p = 0; p < np; ++p)
+        if (rn[p])
+            check_gpu(cudaMemcpyAsync(d_recv + recv_off[p],
+                                      hrecv + hr[p],
+                                      rn[p] * sizeof(double),
+                                      cudaMemcpyHostToDevice,
+                                      g_red_stream),
+                      "H2D alltoallv");
+    check_gpu(cudaStreamSynchronize(g_red_stream), "alltoallv H2D landed");
+}
+} // namespace
+#endif
+
 void gpu_alltoallv_region_mpi(const double* d_send,
                               const std::vector<std::size_t>& send_off,
                               const std::vector<std::size_t>& send_n,
                               double* d_recv,
                               const std::vector<std::size_t>& recv_off,
                               const std::vector<std::size_t>& recv_n,
-                              const Comm& comm) {
+                              const Comm& comm,
+                              bool on_lane) {
+#ifdef COMPOP_USE_NCCL
+    if (on_lane) {
+        alltoallv_mpi_on_lane(d_send, send_off, send_n, d_recv, recv_off, recv_n, comm);
+        return;
+    }
+#else
+    (void)on_lane;
+#endif
     const int np = comm.size, me = comm.rank;
     if (send_n[me])
         check_gpu(cudaMemcpy(d_recv + recv_off[me],

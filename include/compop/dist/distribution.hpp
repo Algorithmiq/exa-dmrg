@@ -299,7 +299,8 @@ public:
     // After a column slab of row pieces laid out one after the other (row r's at roff[r], rows + 1
     // offsets) was completed in equal chunks of `chunk` doubles, chunk r at the column's rank in row
     // r: every rank sends the parts of its chunk to the rows they belong to and receives its own row's
-    // piece into d_piece (roff[r + 1] − roff[r] doubles). Blocking.
+    // piece into d_piece (roff[r + 1] − roff[r] doubles). Blocking; its device copies run on the
+    // collective lane, after the lane's last collective but not after later default-stream work.
     void col_chunks_to_rows(const std::vector<long>& roff, long chunk, const double* d_chunk, double* d_piece) const;
 
 private:

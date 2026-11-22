@@ -207,7 +207,8 @@ void Distribution::col_chunks_to_rows(const std::vector<long>& roff,
                                       long chunk,
                                       const double* d_chunk,
                                       double* d_piece) const {
-    // Over MPI, not NCCL point-to-point: the parts cross hosts.
+    // Over MPI, not NCCL point-to-point: the parts cross hosts. The chunk is the column
+    // completion's output, so the copies run on the collective lane beside the next slab's forming.
     const Comm& col = axis_comm(Axis::Col);
     const int rows = col.size;
     const int me = col.rank; // the column's ranks are ranked by row
@@ -230,7 +231,7 @@ void Distribution::col_chunks_to_rows(const std::vector<long>& roff,
             rn[i] = static_cast<std::size_t>(r1 - r0);
         }
     }
-    gpu_alltoallv_region_mpi(d_chunk, so, sn, d_piece, ro, rn, col);
+    gpu_alltoallv_region_mpi(d_chunk, so, sn, d_piece, ro, rn, col, /*on_lane=*/true);
 }
 
 std::vector<std::vector<RowRange>> sector_cut(const std::vector<int>& rows,

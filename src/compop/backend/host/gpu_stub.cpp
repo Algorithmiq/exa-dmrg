@@ -106,7 +106,8 @@ void gpu_alltoallv_region_mpi(const double*,
                               double*,
                               const std::vector<std::size_t>&,
                               const std::vector<std::size_t>& recv_n,
-                              const Comm&) {
+                              const Comm&,
+                              bool) {
     for (std::size_t p = 0; p < send_n.size(); ++p)
         if (send_n[p] || recv_n[p])
             no_gpu(__func__);

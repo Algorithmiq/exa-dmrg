@@ -1634,7 +1634,10 @@ void form_group_columns(const RunContext& run,
             tot += rn[static_cast<std::size_t>(c)];
         }
         double* got = buf.gather;
-        dist.row_exchange(piece, so, sn, got, ro, rn);
+        if (grid.cols > 1)
+            dist.row_exchange(piece, so, sn, got, ro, rn);
+        else
+            got = piece; // one column: the row is this rank, and its piece is in place
         std::vector<std::array<long, 3>> segs;
         for (int c = 0; c < grid.cols; ++c) {
             const ColSlab* theirs = slab_of(c, s);
@@ -1658,8 +1661,12 @@ void form_group_columns(const RunContext& run,
         gpu_region_copy_batched(out_ctx->resident_base(), got, segs);
     };
 
-    // Slab s + 1 is exchanged before slab s's completion starts and formed while it runs; every
-    // collective runs on the one collective lane in this order on every rank.
+    // Slab s + 1 is exchanged and formed while slab s's completion runs; every collective runs on
+    // the one collective lane in this order on every rank. Several columns exchange slab s + 1 on
+    // the row before slab s's completion starts (the lane runs in order and the forming needs the
+    // slices); at one column the exchange is the pack alone, issued after the completion started so
+    // the completion does not wait for it.
+    const bool row_first = grid.cols > 1;
     exchange(0);
     if (slab_of(me, 0)) {
         form(0);
@@ -1667,7 +1674,7 @@ void form_group_columns(const RunContext& run,
     }
     for (int s = 0; s < pl.steps; ++s) {
         const bool next = s + 1 < pl.steps && slab_of(me, s + 1);
-        if (s + 1 < pl.steps)
+        if (row_first && s + 1 < pl.steps)
             exchange(s + 1);
         const ColSlab* mine = slab_of(me, s);
         int ticket = -1;
@@ -1676,6 +1683,8 @@ void form_group_columns(const RunContext& run,
             piece = buf.piece + mine->chunk;
             ticket = dist.col_slab_begin(G, buf.piece, static_cast<std::size_t>(mine->chunk));
         }
+        if (!row_first && s + 1 < pl.steps)
+            exchange(s + 1);
         if (next)
             form(s + 1);
         if (mine) {

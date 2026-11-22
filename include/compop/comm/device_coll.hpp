@@ -90,14 +90,18 @@ void gpu_alltoallv_region(const double* d_send,
                           const Comm& comm = compop_mpi());
 
 // gpu_alltoallv_region without NCCL: this rank's own part a device copy, the others over MPI, staged
-// through the host. Collective on comm.
+// through the host. Collective on comm. The copies wait for the default stream's pending work;
+// with `on_lane` they run on the collective lane instead, through pinned staging, which needs
+// d_send complete (a collective's output that was waited for) and no pending default-stream work
+// on d_recv.
 void gpu_alltoallv_region_mpi(const double* d_send,
                               const std::vector<std::size_t>& send_off,
                               const std::vector<std::size_t>& send_n,
                               double* d_recv,
                               const std::vector<std::size_t>& recv_off,
                               const std::vector<std::size_t>& recv_n,
-                              const Comm& comm);
+                              const Comm& comm,
+                              bool on_lane = false);
 
 // gpu_reduce_scatter_region on the collective lane: the ticket protocol of
 // gpu_allreduce_region_begin (end with gpu_allreduce_region_end; -1 when it completed inside).
