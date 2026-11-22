@@ -284,22 +284,25 @@ CompH build_comp_su2(const Distribution& dist,
     // factor coefficients (the Hamiltonian scalars are folded into the complementary operators);
     // with_hc adds the literal-transpose partner. The identity on a side (H ⊗ 1, 1 ⊗ H) is a
     // null operator with an identity dot.
-    auto emit = [&](const DotOp* sf, const DotOp* ef, int k, double sign, bool env_odd, bool with_hc, int owner) {
-        if (!sf || !ef)
-            return;
-        for (const Fac& s : sf->facs)
-            for (const Fac& e : ef->facs) {
-                if (s.two_k_out != k || e.two_k_out != k)
-                    throw std::runtime_error("build_comp_su2: factor rank does not match the term's coupled rank");
-                HTerm t = su2_cross_term(s, e, sign, env_odd, owner);
-                h.terms.push_back(t);
-                if (with_hc) {
-                    t.hc = true;
+    auto emit =
+        [&](const DotOp* sf, const DotOp* ef, int k, double sign, bool env_odd, bool with_hc, int owner, int key) {
+            if (!sf || !ef)
+                return;
+            for (const Fac& s : sf->facs)
+                for (const Fac& e : ef->facs) {
+                    if (s.two_k_out != k || e.two_k_out != k)
+                        throw std::runtime_error("build_comp_su2: factor rank does not match the term's coupled rank");
+                    HTerm t = su2_cross_term(s, e, sign, env_odd, owner);
+                    t.cost_key = key;
                     h.terms.push_back(t);
+                    if (with_hc) {
+                        t.hc = true;
+                        h.terms.push_back(t);
+                    }
                 }
-            }
-    };
+        };
     // H_sys ⊗ 1 and 1 ⊗ H_env
+    int n_one = 0;
     if (const DotOp* HS = side_op(h.sys, recipe_code(Fam::H), {0, 0, 0, 0}, false))
         for (const Fac& s : HS->facs) {
             HTerm t;
@@ -310,6 +313,8 @@ CompH build_comp_su2(const Distribution& dist,
             t.sym.kC1 = static_cast<signed char>(s.two_k_dot);
             t.sym.swapL = s.hc_pair;
             t.owner = h_owner(s);
+            t.cost_key = 8 * n_one + 4;
+            ++n_one;
             h.terms.push_back(t);
         }
     if (const DotOp* HE = side_op(h.env, recipe_code(Fam::H), {0, 0, 0, 0}, false))
@@ -322,6 +327,8 @@ CompH build_comp_su2(const Distribution& dist,
             t.sym.kR = static_cast<signed char>(e.two_k_src);
             t.sym.swapR = e.hc_pair;
             t.owner = h_owner(e);
+            t.cost_key = 8 * n_one + 4;
+            ++n_one;
             h.terms.push_back(t);
         }
     // Σ_{i ∈ sys} [a†_i ⊗ S'_i(env)]⁰ + transpose ; Σ_{i ∈ env} [S'_i(sys) ⊗ a†_i]⁰ + transpose
@@ -335,7 +342,8 @@ CompH build_comp_su2(const Distribution& dist,
                  sign,
                  /*env_odd=*/true,
                  true,
-                 split ? dist.rank() : dist.s_key_owner(i, 0));
+                 split ? dist.rank() : dist.s_key_owner(i, 0),
+                 static_cast<int>(compop_pair_index(i, i)) * 8 + 1);
         });
     };
     // Σ_{ij ∈ normal half, ordered} Σ_k [A^k_ij ⊗ P'^k_ij]⁰ + transpose, [B^k_ij ⊗ Q'^k_ij]⁰ + transpose,
@@ -348,7 +356,7 @@ CompH build_comp_su2(const Distribution& dist,
         emit_pair_terms(rules,
                         sys_normal ? sysOrbs : envOrbs,
                         dist,
-                        [&](const std::array<int, 4>& key, Fam f, double mult, bool hc, int ow, int, int) {
+                        [&](const std::array<int, 4>& key, Fam f, double mult, bool hc, int ow, int mi, int mj) {
                             const int fn = recipe_code(f), fc = recipe_code(f == Fam::A ? Fam::P : Fam::Q);
                             emit(side_op(h.sys, sys_normal ? fn : fc, key, false),
                                  side_op(h.env, sys_normal ? fc : fn, key, false),
@@ -356,7 +364,8 @@ CompH build_comp_su2(const Distribution& dist,
                                  mult,
                                  false,
                                  hc,
-                                 ow);
+                                 ow,
+                                 static_cast<int>(compop_pair_index(mi, mj)) * 8);
                         });
     };
     std::size_t s_hi = 0;
