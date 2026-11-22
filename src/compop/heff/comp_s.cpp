@@ -551,7 +551,7 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RunContext& run,
     }
     // The S split of the call's keys (none: every key whole on its S-key owner) and the rows of a
     // key this rank downloads: its parts, or the whole key when it owns it.
-    const SSplit* split = place ? place(layout, dots) : nullptr;
+    const SSplit* split = place ? place(layout, dots, cls_ranks) : nullptr;
     const auto own_rows = [&](const std::array<int, 2>& k) -> std::vector<std::pair<int, int>> {
         if (split && split->parts(k[0], k[1]))
             return split->rows(k[0], k[1], dist.rank());
@@ -1603,7 +1603,8 @@ std::map<std::array<int, 2>, DotOp> comp_S_facs_su2_gpu_reduced(const RunContext
                                                                 const Integrals& ints,
                                                                 const std::vector<int>& externals,
                                                                 bool sysSide,
-                                                                const GpuBondCtx* ctx) {
+                                                                const GpuBondCtx* ctx,
+                                                                const SPlacer& place) {
     std::unique_ptr<CProfScope> _b(new CProfScope("compSg/bsblock"));
     const BSBlock bx = bs_block(X);
     _b.reset();
@@ -1614,7 +1615,7 @@ std::map<std::array<int, 2>, DotOp> comp_S_facs_su2_gpu_reduced(const RunContext
         CProfScope _rb("compSg/recipe/build");
         comp_S_recipe_su2(X, p, ints, externals, bx, sysSide, recipe, dots);
     }
-    return comp_S_region_reduce(run, X, recipe, dots, bx.secs, bx.M, externals, ctx, {});
+    return comp_S_region_reduce(run, X, recipe, dots, bx.secs, bx.M, externals, ctx, place);
 }
 
 } // namespace compop

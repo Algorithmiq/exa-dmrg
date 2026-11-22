@@ -244,10 +244,11 @@ struct SSlot {
     int rows, cols;
 };
 using SLayout = std::map<std::array<int, 2>, std::vector<SSlot>>;
-// Called once a call's region layout is known, with the dots its slots refer to: the S split of the
-// call's keys, or nullptr for whole keys on their S-key owners. A rank then downloads and returns
-// the rows of its parts only.
-using SPlacer = std::function<const SSplit*(const SLayout&, const std::vector<DenseMatrix>& dots)>;
+// Called once a call's region layout is known, with the dots its slots refer to and, in SU(2), the
+// source, dot and coupled ranks of each (empty in U(1)): the S split of the call's keys, or nullptr for
+// whole keys on their S-key owners. A rank then downloads and returns the rows of its parts only.
+using SPlacer = std::function<
+    const SSplit*(const SLayout&, const std::vector<DenseMatrix>& dots, const std::vector<std::array<int, 3>>& ranks)>;
 std::map<std::array<int, 2>, DotOp> build_comp_S_facs_env_gpu_reduced(const RunContext& run,
                                                                       const RenormBlock& X,
                                                                       int p,
@@ -265,15 +266,17 @@ std::map<std::array<int, 2>, DotOp> build_comp_S_facs_sys_gpu_reduced(const RunC
 
 // The SU(2) complementary S' of the block X grown by the site p (sysSide: p last) by the same
 // device-region forming and completion, keyed {i, 0}: the rank's S-key-owned keys with their
-// factors (one per dot and rank pattern, ranks set), every other key empty. Every rank forms its
-// share from the sources it owns. Requires a CUDA device; any rank count.
+// factors (one per dot and rank pattern, ranks set), every other key empty; with `place` the rows of
+// the rank's parts instead. Every rank forms its share from the sources it owns. Requires a CUDA
+// device; any rank count.
 std::map<std::array<int, 2>, DotOp> comp_S_facs_su2_gpu_reduced(const RunContext& run,
                                                                 const RenormBlock& X,
                                                                 int p,
                                                                 const Integrals& ints,
                                                                 const std::vector<int>& externals,
                                                                 bool sysSide,
-                                                                const GpuBondCtx* ctx = nullptr);
+                                                                const GpuBondCtx* ctx = nullptr,
+                                                                const SPlacer& place = {});
 
 // GPU forming of the folded block Hamiltonian H factor list (keep_h_fold=true) — the centre-site h, the
 // renormalized H^L/R, and the internal coupling (cre·comp_S, S_p·cre, A·comp_P, B·comp_Q + h.c.) as a

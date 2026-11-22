@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <functional>
 #include <map>
 #include <memory>
 #include <vector>
@@ -95,6 +96,17 @@ double chain_weight_su2(const SymmetryRules& rules,
                         int rb,
                         int rk);
 
+// The cross term of a sys factor s and an env factor e coupled to a scalar: coefficient sign times
+// both factor coefficients, the ranks and swap flags of the factors; env_odd: the sys|env coupling
+// parity (HTerm::sys_jw). Its transpose partner is the same term with hc set.
+HTerm su2_cross_term(const Fac& s, const Fac& e, double sign, bool env_odd, int owner);
+
+// The S split of a bond (build_comp_su2): called once the other terms are emitted, with them (the
+// one-side terms in h.terms, the pair terms in post), it gives the S' of both halves only the rows
+// of this rank's parts (in h.sys.S and h.env.S, keys {i, 0}; a key without parts here has no
+// factors).
+using SU2SplitS = std::function<void(CompH& h, const TermList& post)>;
+
 // The term list of the bond L | c1 | c2 | R in the target sector (build_comp's SU(2) builder).
 // sys_normal: the normal pairs A^k/B^k on sys and the complementary P'^k/Q'^k on env, the two-index
 // terms over the sys orbitals; otherwise the mirror over the env orbitals (the engine takes the
@@ -107,7 +119,8 @@ double chain_weight_su2(const SymmetryRules& rules,
 // coupling its S-key owner, a one-side H term the owner of the stored operator it reads (round robin
 // over the replicated ones), so every rank's terms read only the sources it owns. The terms other
 // than the S couplings are the same on every rank (checked); with formed S' a rank holds the S
-// couplings of its own keys only.
+// couplings of its own keys only. split: the S split (formed->s then names the S' formed by it, not
+// ahead); every rank applies the S couplings of the rows it holds.
 CompH build_comp_su2(const Distribution& dist,
                      const RenormBlock& L,
                      int c1,
@@ -117,7 +130,8 @@ CompH build_comp_su2(const Distribution& dist,
                      SZ target,
                      bool sys_normal = true,
                      bool device_forming = false,
-                     SU2Formed* formed = nullptr);
+                     SU2Formed* formed = nullptr,
+                     const SU2SplitS& split = {});
 
 // The canonical Ψ structure of the target sector (all allowed entry pairs, zero blocks).
 DotBlockVec canonical_psi_su2(const CompH& h);
