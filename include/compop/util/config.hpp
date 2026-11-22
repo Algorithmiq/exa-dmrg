@@ -112,8 +112,8 @@ struct Config {
     double owner_s_weight = 1.5;
     // COMPOP_S_SPLIT: split the matvec comp-S keys of a bond into parts by row sectors and place the
     // parts by cost: 0 = never, 1 = when the ranks outnumber the S keys of the bond, 2 = at every rank
-    // count above one.
-    int s_split = 1;
+    // count above one, -1 = 2 in SU(2) and 1 in U(1).
+    int s_split = -1;
     // COMPOP_S_SPLIT_PARTS: with the split on, cut every comp-S key into at least this many parts
     // where its rows and the ranks allow (0 = by cost alone).
     int s_split_parts = 0;

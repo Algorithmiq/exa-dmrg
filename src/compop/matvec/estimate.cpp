@@ -238,7 +238,7 @@ struct Halves {
     }
     // the complementary S factors of each half
     std::size_t comp_s(const RunContext& run, const MatvecOpIn& in, bool sys) const {
-        const bool split = s_split_at(in.np, n_one_channels(run.sym) * in.K, run.cfg.s_split);
+        const bool split = s_split_at(in.np, n_one_channels(run.sym) * in.K, run.cfg.s_split, run.sym);
         return sys ? estimate_comp_s_doubles(run, L, sys_ext, true, in.rank, in.np, split)
                    : estimate_comp_s_doubles(run, R, env_ext, false, in.rank, in.np, split);
     }
@@ -262,7 +262,7 @@ MatvecOpShape estimate_matvec_op(const RunContext& run, const MatvecOpIn& in) {
     const BlockShape& L = h.L;
     const BlockShape& R = h.R;
     const int c1 = in.b, c2 = in.b + 1, rank = in.rank, np = in.np;
-    const bool split = s_split_at(np, n_one_channels(rules) * in.K, run.cfg.s_split);
+    const bool split = s_split_at(np, n_one_channels(rules) * in.K, run.cfg.s_split, rules);
     const bool sys_normal = sys_normal_at(in.b, in.K);
     // the complementary P/Q of the complementary half
     m.formed += sys_normal ? estimate_formed_pq_doubles(run, R, h.env_ext, false, rank, np)

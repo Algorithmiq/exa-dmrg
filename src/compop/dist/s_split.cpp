@@ -4,6 +4,7 @@
 #include <map>
 #include <tuple>
 
+#include "compop/core/symmetry.hpp"
 #include "compop/dist/distribution.hpp"
 #include "compop/util/config.hpp"
 
@@ -189,14 +190,16 @@ SSplit place_s_parts(const SCost& cost,
     return out;
 }
 
-bool s_split_at(int np, int n_keys, int s_split) {
-    if (np <= 1 || s_split <= 0)
+bool s_split_at(int np, int n_keys, int s_split, const SymmetryRules& rules) {
+    if (s_split < 0)
+        s_split = rules.spin_adapted() ? 2 : 1;
+    if (np <= 1 || s_split == 0)
         return false;
     return s_split >= 2 || np > n_keys;
 }
 
 bool Distribution::s_split_on(int n_keys, const Config& cfg) const {
-    return s_split_at(size(), n_keys, cfg.s_split);
+    return s_split_at(size(), n_keys, cfg.s_split, rules());
 }
 
 SSplit Distribution::s_split(const SCost& cost, const Config& cfg, std::vector<double>* load_out, bool by_host) const {

@@ -75,8 +75,8 @@ SSplit place_s_parts(const SCost& cost,
                      std::vector<double>* load_out = nullptr,
                      const std::vector<int>* host = nullptr);
 // Whether a bond with n_keys comp-S keys splits them at np ranks under the setting s_split (0 never,
-// 1 when np > n_keys, 2 above one rank).
-bool s_split_at(int np, int n_keys, int s_split);
+// 1 when np > n_keys, 2 above one rank, -1 as 2 in SU(2) and as 1 in U(1)).
+bool s_split_at(int np, int n_keys, int s_split, const SymmetryRules& rules);
 
 // The ranks as a grid of rows × cols: rank r sits in row r / cols and column r % cols.
 struct Grid {
