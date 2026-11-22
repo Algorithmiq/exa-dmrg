@@ -278,6 +278,50 @@ void gpu_upload_stage_drain() {
 }
 
 namespace {
+// The host side of a lane chunk: slices of 1 MiB, so every thread of the rank takes part in a
+// 64 MB chunk.
+void lane_copy(double* dst, const double* src, std::size_t doubles) {
+    const std::size_t slice = std::size_t{1} << 17; // doubles
+    const long nslice = static_cast<long>((doubles + slice - 1) / slice);
+#pragma omp parallel for schedule(static) if (nslice > 1)
+    for (long i = 0; i < nslice; ++i) {
+        const std::size_t off = static_cast<std::size_t>(i) * slice;
+        std::memcpy(dst + off, src + off, std::min(slice, doubles - off) * sizeof(double));
+    }
+}
+} // namespace
+
+// Contract in transfer.hpp: chunk k goes through lane buffer k % 2, so its copy overlaps the host
+// copy of chunk k - 1.
+void gpu_lane_download(double* host, const double* dev, std::size_t n) {
+    if (n == 0)
+        return;
+    gpu_upload_stage_begin(); // after what stream 0 still writes into `dev`
+    const auto issue = [&](std::size_t k) {
+        const std::size_t off = k * kUpStage;
+        const int i = static_cast<int>(k & 1);
+        check_gpu(cudaEventSynchronize(g_up_done[i]), "wait lane buffer");
+        check_gpu(cudaMemcpyAsync(g_up_buf[i],
+                                  dev + off,
+                                  std::min(kUpStage, n - off) * sizeof(double),
+                                  cudaMemcpyDeviceToHost,
+                                  g_up_stream),
+                  "lane download");
+        check_gpu(cudaEventRecord(g_up_done[i], g_up_stream), "record lane download");
+    };
+    const std::size_t nk = (n + kUpStage - 1) / kUpStage;
+    issue(0);
+    for (std::size_t k = 0; k < nk; ++k) {
+        if (k + 1 < nk)
+            issue(k + 1);
+        const int i = static_cast<int>(k & 1);
+        check_gpu(cudaEventSynchronize(g_up_done[i]), "wait lane download");
+        const std::size_t off = k * kUpStage;
+        lane_copy(host + off, g_up_buf[i], std::min(kUpStage, n - off));
+    }
+}
+
+namespace {
 double g_region_scratch_alloc_s = 0.0;
 std::size_t g_region_scratch_hwm = 0; // largest slot request so far (doubles)
 } // namespace

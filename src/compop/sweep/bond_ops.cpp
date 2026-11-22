@@ -1100,9 +1100,9 @@ void BondOps::grow(int b, bool sys, const BlockC& C) {
         // host bytes are diag-only) — hydrate first. Unreachable in the steady sweep.
         if (store_.ab_off() && blk[src].ab_stub && !in)
             store_.hydrate_ab(ensure_src(), sys ? 'L' : 'R', src, false);
-        if (in && g1prev_->parked()) { // parked for the solve: back for the projection
-            CProfScope _u("grow/unpark");
+        if (in && g1prev_->parked()) {       // parked for the solve: back for the projection
             gpu_bs_release_matvec_buffers(); // the matvec is done — its pool goes first
+            CProfScope _u("grow/unpark");
             g1prev_->unpark();
         }
         GpuBondCtx* out = &g1slot_[g1fill_];

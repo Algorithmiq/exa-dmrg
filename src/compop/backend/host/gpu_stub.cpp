@@ -258,6 +258,10 @@ void gpu_upload_stage_issue(int, double*, std::size_t n) {
         no_gpu(__func__);
 }
 void gpu_upload_stage_drain() {}
+void gpu_lane_download(double*, const double*, std::size_t n) {
+    if (n)
+        throw std::runtime_error("gpu_lane_download: built without the GPU backend");
+}
 void compop_nccl_finalize(const Comm&) {}
 void compop_nccl_finalize_all() {}
 

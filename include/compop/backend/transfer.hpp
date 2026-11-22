@@ -31,6 +31,10 @@ double* gpu_upload_stage(int i);
 void gpu_upload_stage_issue(int i, double* dev, std::size_t n);
 void gpu_upload_stage_drain();
 void gpu_region_download_drain();
+// A large device-to-host copy through the upload lane's two pinned buffers, the host side copied
+// by all threads: no device staging and no pinned memory beyond the lane's. Returns once the copy
+// has landed.
+void gpu_lane_download(double* host, const double* dev, std::size_t n);
 
 // Device-to-device gather: for each {dst_off, src_off, len} copy len doubles src+src_off →
 // dst+dst_off. Compacts this rank's owned P/Q output blocks out of the full reduced forming
