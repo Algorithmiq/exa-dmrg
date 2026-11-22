@@ -69,6 +69,7 @@ const ConfigField kFields[] = {
     {"gpu_dense", ConfigType::Int, offsetof(Config, gpu_dense)},
     {"dav_reserve_dim", ConfigType::Int, offsetof(Config, dav_reserve_dim)},
     {"gpu_eigh", ConfigType::Tristate, offsetof(Config, gpu_eigh)},
+    {"gpu_eigh_dim", ConfigType::Int, offsetof(Config, gpu_eigh_dim)},
     {"cd_release", ConfigType::Tristate, offsetof(Config, cd_release)},
     {"cd_stream", ConfigType::Tristate, offsetof(Config, cd_stream)},
     {"cd_stream_slice", ConfigType::Long, offsetof(Config, cd_stream_slice)},

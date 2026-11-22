@@ -193,11 +193,13 @@ struct Config {
                                             // the system instead of a tuned constant. N > 0 = reserve N;
                                             // 0 = reserve the full dav_maxdim.
     int gpu_eigh = -1;                      // COMPOP_GPU_EIGH: decimation eigensolves on the device. -1 auto =
-                                            // sectors of dimension >= 1024 (the regime where cusolver clearly beats
-                                            // the threaded host dsyevd, and no local gate reaches it -- the two
-                                            // backends rotate degenerate subspaces differently, so flipping one
-                                            // moves energies in the last digits); 1 = force from dimension 64 up
-                                            // (the A/B + test mode); 0 = host only.
+                                            // sectors of dimension >= gpu_eigh_dim, one after the other on the
+                                            // device beside the host eighs of the smaller ones (the two backends
+                                            // rotate degenerate subspaces differently, so the threshold stays above
+                                            // every local gate's sector size); 1 = force from dimension 64 up (the
+                                            // A/B + test mode); 0 = host only.
+    int gpu_eigh_dim = 256;                 // COMPOP_GPU_EIGH_DIM: the smallest sector dimension the automatic
+                                            // mode solves on the device.
     int cd_release = -1;                    // COMPOP_CD_RELEASE: hand the solve window's cre/des region to the
                                             // Davidson -- the matvec ctor copies its few region-resolved stored
                                             // operands into d_op (D2D) and frees the region, so this bond's U/V,

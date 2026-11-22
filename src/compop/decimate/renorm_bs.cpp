@@ -3,6 +3,7 @@
 #include <omp.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <limits>
@@ -245,6 +246,19 @@ QnGroups group_by_qn(const std::vector<SZ>& qn) {
     return g;
 }
 
+// The eigensolver tiers of the decimation. With a device (COMPOP_GPU_EIGH auto or force) the sectors
+// from eigh_device_dim up go to cusolver one after the other on the device's thread, beside the
+// sector-parallel loop of 1-thread host eighs. The host sectors from kBigDim up run before, one after
+// the other with the process's threads inside LAPACK. Which tier solves a sector depends on its
+// dimension only, so the result does not depend on the rank count.
+constexpr int kBigDim = 512;
+bool eigh_on_device(const Config& cfg) {
+    return cfg.gpu_eigh != 0 && gpu_available();
+}
+int eigh_device_dim(const Config& cfg) {
+    return cfg.gpu_eigh == 1 ? 64 : cfg.gpu_eigh_dim; // 1 = force (A/B + tests)
+}
+
 // Deterministic sector→rank assignment for the distributed decimation: largest sectors
 // first (cost ∝ eigh's d³), each to the least-loaded rank, ties by sector index — identical on
 // every rank (the dims come from the replicated Ψ/qn). All-rank-0 at np=1.
@@ -341,67 +355,65 @@ BlockC decimate_core(const RunContext& run,
     };
     std::vector<Pick> picks;
     std::vector<DenseMatrix> Vs(nsec);
-    std::vector<std::vector<double>> Vcm(nsec); // the device eigensolves' eigenvectors, column-major
-    // Per-sector eigh, parallel over sectors: sectors are independent, each eigh runs
-    // single-threaded (BLAS is pinned to 1 thread during sweeps) — deterministic per sector, and
-    // picks are assembled sequentially below in the original (s, k) order → bit-identical.
-    // MPI: each rank solves only its owned sectors (owner[]); the shares below hand the eigenvalues
-    // and the kept eigenvectors to every rank (each sector computed by exactly one rank → no
-    // cross-rank eigenbasis ambiguity).
+    std::vector<std::vector<double>> Vcm(nsec); // the device tier's eigenvectors, column-major
+    // Per-sector eigh: sectors are independent, each solved by one tier (see eigh_on_device) — the
+    // result of a sector depends on its tier only, and picks are assembled sequentially below in
+    // the original (s, k) order → deterministic. MPI: each rank solves only its owned sectors
+    // (owner[]); the shares below hand the eigenvalues and the kept eigenvectors to every rank (each
+    // sector computed by exactly one rank → no cross-rank eigenbasis ambiguity).
     std::vector<std::vector<double>> ws(nsec);
     const double t_eig0 = cprof_now();
     double t_dev = 0.0; // this rank's device eigensolves
     {
         CProfScope _e("dec/eigh");
-        // Two tiers (one dominant sector can carry most of dec/eigh — a d³ owner split cannot
-        // divide a single dsyev, and BLAS is pinned to 1 thread): the large sectors run
-        // sequentially with the process's full thread count inside LAPACK, the many small ones keep
-        // the sector-parallel loop over 1-thread eighs. Deterministic for a fixed thread count; the
-        // 512 threshold is where threaded dsyev clearly beats the parallel-loop slot it would occupy.
-        constexpr int kBigDim = 512;
-        // Device tier (COMPOP_GPU_EIGH): the dominant sectors go to cusolver -- same ascending
-        // order and column convention as the host dsyevd, but a different backend rotates
-        // degenerate subspaces differently, so the auto threshold starts above every local gate's
-        // sector size. gpu_eigh returning false (no device, solver failure) falls back per sector.
-        const int eig_mode = run.cfg.gpu_eigh;
-        const int gpu_dim =
-            eig_mode == 0 ? std::numeric_limits<int>::max() : (eig_mode == 1 ? 64 : 1024); // 1 = force (A/B + tests)
-        // The force mode pulls the big-tier boundary down with it: a sector must leave the
-        // parallel small-eigh loop to reach the device branch at all.
-        const int big_cut = std::min(kBigDim, gpu_dim);
-        std::vector<int> small;
-        blas_set_threads(omp_get_max_threads());
+        const bool device = eigh_on_device(run.cfg);
+        const int dev_dim = eigh_device_dim(run.cfg);
+        std::vector<int> dev, big, small;
         for (int s = 0; s < nsec; ++s) {
             if (owner[s] != rank)
                 continue;
             const int d = static_cast<int>(g.idx[s].size());
-            if (d < big_cut) {
-                small.push_back(s);
-                continue;
-            }
-            bool done = false;
-            const double td0 = cprof_now();
-            if (d >= gpu_dim) {
-                ws[s].assign(d, 0.0);
-                Vcm[s].resize(static_cast<std::size_t>(d) * d);
-                done = gpu_eigh(d, rhoB[s].data().data(), ws[s].data(), Vcm[s].data());
-                if (!done)
-                    Vcm[s] = std::vector<double>();
-                else if (run.cfg.debug)
-                    std::fprintf(stderr, "[dec] gpu eigh d=%d\n", d);
-            }
-            if (done)
-                t_dev += cprof_now() - td0;
+            if (device && d >= dev_dim)
+                dev.push_back(s);
+            else if (d >= kBigDim)
+                big.push_back(s);
             else
-                eigh(rhoB[s], ws[s], &Vs[s]); // ascending
+                small.push_back(s);
+        }
+        blas_set_threads(omp_get_max_threads());
+        for (const int s : big) {
+            eigh(rhoB[s], ws[s], &Vs[s]); // ascending
             rhoB[s] = DenseMatrix();
         }
         blas_set_threads(1);
-#pragma omp parallel for schedule(dynamic, 1)
-        for (int k = 0; k < static_cast<int>(small.size()); ++k) {
-            const int s = small[k];
-            eigh(rhoB[s], ws[s], &Vs[s]); // ascending
-            rhoB[s] = DenseMatrix();
+        // The device tier on the master thread (the one that holds the device) while every thread
+        // takes host sectors off the shared counter; the master joins them when its queue is done.
+        std::atomic<int> next{0};
+        const int nsmall = static_cast<int>(small.size());
+#pragma omp parallel
+        {
+            if (omp_get_thread_num() == 0)
+                for (const int s : dev) {
+                    const int d = static_cast<int>(g.idx[s].size());
+                    const double td0 = cprof_now();
+                    ws[s].assign(d, 0.0);
+                    Vcm[s].resize(static_cast<std::size_t>(d) * d);
+                    if (gpu_eigh(d, rhoB[s].data().data(), ws[s].data(), Vcm[s].data())) {
+                        t_dev += cprof_now() - td0;
+                        if (run.cfg.debug)
+                            std::fprintf(stderr, "[dec] gpu eigh d=%d\n", d);
+                    }
+                    else { // solver failure: the host solves it
+                        Vcm[s] = std::vector<double>();
+                        eigh(rhoB[s], ws[s], &Vs[s]);
+                    }
+                    rhoB[s] = DenseMatrix();
+                }
+            for (int k = next++; k < nsmall; k = next++) {
+                const int s = small[static_cast<std::size_t>(k)];
+                eigh(rhoB[s], ws[s], &Vs[s]); // ascending
+                rhoB[s] = DenseMatrix();
+            }
         }
     }
     const double t_eig = cprof_now() - t_eig0;
