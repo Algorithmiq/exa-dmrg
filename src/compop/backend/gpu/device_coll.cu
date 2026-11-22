@@ -735,6 +735,10 @@ int gpu_allreduce_region_begin(double* d_region, std::size_t n, const Comm& comm
 int gpu_reduce_scatter_region_begin(const double* d_send, double* d_recv, std::size_t n_loc, const Comm& comm) {
     if (comm.size <= 1 || n_loc == 0) {
         gpu_reduce_scatter_region(d_send, d_recv, n_loc, comm);
+        // Complete on return, like the blocking transports: the chunk hand-off copies d_recv on the
+        // collective lane, which does not wait for the default stream.
+        if (n_loc)
+            check_gpu(cudaStreamSynchronize(0), "reduce-scatter singleton landed");
         return -1;
     }
     comm_trace(__func__, n_loc * comm.size * sizeof(double));
