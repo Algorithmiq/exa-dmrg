@@ -479,9 +479,23 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RunContext& run,
         // dropped on unpack like any genuinely-zero pair; the region grows by a few percent.
         std::set<std::array<int, 2>> keysIn;
         std::set<int> didsAll;
-        for (const SContrib& c : recipe) {
-            keysIn.insert({c.key[0], c.key[1]});
-            didsAll.insert(c.did);
+        {
+            int imax = -1;
+            for (const SContrib& c : recipe)
+                imax = std::max(imax, c.key[0]);
+            std::vector<std::array<char, 2>> key_seen(static_cast<std::size_t>(imax + 1), {0, 0}); // per orbital, spin
+            std::vector<char> did_seen(dots.size(), 0);
+            for (const SContrib& c : recipe) {
+                key_seen[static_cast<std::size_t>(c.key[0])][static_cast<std::size_t>(c.key[1])] = 1;
+                did_seen[static_cast<std::size_t>(c.did)] = 1;
+            }
+            for (int i = 0; i <= imax; ++i)
+                for (int s = 0; s < 2; ++s)
+                    if (key_seen[static_cast<std::size_t>(i)][static_cast<std::size_t>(s)])
+                        keysIn.insert({i, s});
+            for (std::size_t d = 0; d < did_seen.size(); ++d)
+                if (did_seen[d])
+                    didsAll.insert(static_cast<int>(d));
         }
 
         // Rank-uniform region layout: per (i,s, did), every Δq-allowed (ob,ok) sector-pair block.
@@ -491,18 +505,37 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RunContext& run,
         // former groups its GEMM columns per spin (the key stride within a spin stays constant).
         // SU(2): S is a rank-1/2 annihilator (ΔN = −1); the block part of a class has ΔN = −1 − ΔN(dot)
         // and the class's source rank, its blocks the pairs the triangle rule allows.
+        // U(1): the ket sectors of each quantum number, ascending, so a bra sector finds its kets
+        // directly (the same pairs in the same order as a scan over all pairs).
+        std::map<SZ, std::vector<int>> sec_of;
+        if (!su2)
+            for (int ok = 0; ok < nsec; ++ok)
+                sec_of[secs[ok].q].push_back(ok);
         for (const auto& key : keysIn) {
             const int s = key[1];
             const SZ dqS(-1, s == 0 ? -1 : +1); // = -dq_cre(s)
             for (int did : didsAll) {
                 const SZ dqB = dqS - dqDot[did];
                 const OpSym symB{-1 - dqDot[did].n, su2 ? cls_ranks[static_cast<std::size_t>(did)][0] : 0};
-                for (int ob = 0; ob < nsec; ++ob)
-                    for (int ok = 0; ok < nsec; ++ok)
-                        if (su2 ? rules.allows(symB, secs[ob].q, secs[ok].q) : secs[ob].q == secs[ok].q + dqB) {
-                            layout[key].push_back({did, ob, ok, total, secs[ob].len, secs[ok].len});
-                            total += static_cast<long>(secs[ob].len) * secs[ok].len;
-                        }
+                std::vector<Slot>* lk = nullptr; // a key enters the layout with its first slot
+                for (int ob = 0; ob < nsec; ++ob) {
+                    const auto add = [&](int ok) {
+                        if (!lk)
+                            lk = &layout[key];
+                        lk->push_back({did, ob, ok, total, secs[ob].len, secs[ok].len});
+                        total += static_cast<long>(secs[ob].len) * secs[ok].len;
+                    };
+                    if (su2) {
+                        for (int ok = 0; ok < nsec; ++ok)
+                            if (rules.allows(symB, secs[ob].q, secs[ok].q))
+                                add(ok);
+                        continue;
+                    }
+                    const auto it = sec_of.find(secs[ob].q - dqB);
+                    if (it != sec_of.end())
+                        for (const int ok : it->second)
+                            add(ok);
+                }
             }
         }
         // The zero-weight (non-owned) contributions have served their purpose: the layout above is
