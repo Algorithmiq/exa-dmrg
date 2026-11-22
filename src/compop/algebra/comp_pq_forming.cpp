@@ -176,11 +176,19 @@ bool resident_fits(const Config& cfg, long total_doubles) {
     return mem_device_free() >= need + need / 4 + (512u << 20);
 }
 
+// The diagonals the shells of one family read back: per block its region offset, length and row
+// length, and the host block it goes to (filled by fill_shell_diags once the shells have their
+// final place).
+struct ShellDiags {
+    std::vector<std::array<long, 3>> spec;
+    std::vector<std::pair<const std::array<int, 4>*, int>> dst; // (store key, block index)
+};
+
 // Diag shells for output k over the union layout `off` ((ob·nsec+ok) → region offset, −1 absent),
 // Δq-filtered like to_blocksparse: each shell block (diagonal-only storage, virtual dims) is
-// registered at its region offset so the plan references the device-resident data. download_diag:
-// copy the ob==ok diagonals back to the host — the Davidson preconditioner reads them (Q only;
-// P has no diagonal sectors, ΔN=−2).
+// registered at its region offset so the plan references the device-resident data. diags: the
+// ob==ok diagonals to copy back to the host, queued under `key` — the Davidson preconditioner reads
+// them (Q only; P has no diagonal sectors, ΔN=−2).
 BlockSparseOp make_diag_shell(const SymmetryRules& rules,
                               const OpId& id,
                               const std::vector<SecRange>& secs,
@@ -188,7 +196,8 @@ BlockSparseOp make_diag_shell(const SymmetryRules& rules,
                               const std::vector<long>& off,
                               std::size_t k,
                               GpuBondCtx* out_ctx,
-                              bool download_diag,
+                              ShellDiags* diags,
+                              const std::array<int, 4>* key,
                               long base = 0) {
     const int nsec = static_cast<int>(secs.size());
     BlockSparseOp sh;
@@ -209,13 +218,29 @@ BlockSparseOp make_diag_shell(const SymmetryRules& rules,
             sh.vcols.push_back(cols);
             const long boff = base + o + static_cast<long>(k) * rows * cols;
             out_ctx->register_resident(operand_id(sh, sh.nblocks() - 1), static_cast<std::size_t>(boff));
-            if (download_diag && ob == ok) // the preconditioner reads these diagonals on the host
-                gpu_download_diag(out_ctx->resident_base() + boff,
-                                  std::min(rows, cols),
-                                  cols,
-                                  sh.blk.back().data().data());
+            if (diags && ob == ok) { // the preconditioner reads these diagonals on the host
+                diags->spec.push_back({boff, std::min(rows, cols), cols});
+                diags->dst.emplace_back(key, sh.nblocks() - 1);
+            }
         }
     return sh;
+}
+
+// The queued diagonals of a family's shells, in one gather and one download.
+void fill_shell_diags(const ShellDiags& diags, OpStore<std::array<int, 4>>& P, const GpuBondCtx* out_ctx) {
+    if (diags.spec.empty())
+        return;
+    long total = 0;
+    for (const std::array<long, 3>& sp : diags.spec)
+        total += sp[1];
+    std::vector<double> h(static_cast<std::size_t>(total));
+    gpu_download_diags(out_ctx->resident_base(), diags.spec, h.data());
+    long at = 0;
+    for (std::size_t i = 0; i < diags.spec.size(); ++i) {
+        std::vector<double>& d = P.m.at(*diags.dst[i].first).blk[static_cast<std::size_t>(diags.dst[i].second)].data();
+        std::copy(h.begin() + at, h.begin() + at + diags.spec[i][1], d.begin());
+        at += diags.spec[i][1];
+    }
 }
 
 // Owned-output compaction plan for one forming group. `owner` (per output) is already
@@ -2045,30 +2070,47 @@ OpStore<std::array<int, 4>> form_pq_groups(const RunContext& run,
     auto shell_id = [&](const std::array<int, 4>& key) {
         return make_op_id(X.id, fam, kViewPlain, key[0], key[1], key[2], key[3]);
     };
-    for (PQGroup& C : groups) {
-        if (C.keys.empty())
-            continue;
-        if (!resident) {
-            for (std::size_t k = 0; k < C.keys.size(); ++k)
-                P.set(C.keys[k], std::move(C.host[k]));
-            continue;
+    ShellDiags diags;
+    ShellDiags* dg = is_p ? nullptr : &diags;
+    {
+        CProfScope _s("formPQ/shells");
+        for (PQGroup& C : groups) {
+            if (C.keys.empty())
+                continue;
+            if (!resident) {
+                for (std::size_t k = 0; k < C.keys.size(); ++k)
+                    P.set(C.keys[k], std::move(C.host[k]));
+                continue;
+            }
+            if (mpi) // owned outputs only, into the compact region
+                for (int k = C.lo; k < C.hi; ++k) {
+                    const std::array<int, 4>& key = C.keys[static_cast<std::size_t>(k)];
+                    P.m.emplace(key,
+                                make_diag_shell(run.sym,
+                                                shell_id(key),
+                                                X.secs,
+                                                C.dq,
+                                                C.coff,
+                                                static_cast<std::size_t>(k - C.lo),
+                                                out_ctx,
+                                                dg,
+                                                &key));
+                }
+            else // np=1: all outputs, group-local offsets shifted by the group base
+                for (std::size_t k = 0; k < C.keys.size(); ++k)
+                    P.m.emplace(C.keys[k],
+                                make_diag_shell(run.sym,
+                                                shell_id(C.keys[k]),
+                                                X.secs,
+                                                C.dq,
+                                                C.off,
+                                                k,
+                                                out_ctx,
+                                                dg,
+                                                &C.keys[k],
+                                                C.base));
         }
-        if (mpi) // owned outputs only, into the compact region
-            for (int k = C.lo; k < C.hi; ++k)
-                P.m.emplace(C.keys[static_cast<std::size_t>(k)],
-                            make_diag_shell(run.sym,
-                                            shell_id(C.keys[static_cast<std::size_t>(k)]),
-                                            X.secs,
-                                            C.dq,
-                                            C.coff,
-                                            static_cast<std::size_t>(k - C.lo),
-                                            out_ctx,
-                                            /*download_diag=*/!is_p));
-        else // np=1: all outputs, group-local offsets shifted by the group base
-            for (std::size_t k = 0; k < C.keys.size(); ++k)
-                P.m.emplace(
-                    C.keys[k],
-                    make_diag_shell(run.sym, shell_id(C.keys[k]), X.secs, C.dq, C.off, k, out_ctx, !is_p, C.base));
+        fill_shell_diags(diags, P, out_ctx);
     }
     // Multi-rank: empty entries for the non-owned outputs — only owned outputs stay resident, so
     // foreign ones are absent; the matvec build looks the operators up by canonical key. The data

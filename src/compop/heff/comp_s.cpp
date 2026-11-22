@@ -1023,10 +1023,30 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RunContext& run,
         };
     // Forms one slab's GEMM-able share into `base`; returns the residual entries (recipe order).
     const long kStackBudget = std::max(1L, cfg.stack_budget_doubles); // the scratch's doubles
+    // The device copy of block x of an operator: the context chain, then the regions.
+    auto resolve = [&](const BlockSparseOp& op, int x, bool* tr) -> const double* {
+        const OperandHandle h = operand_handle(op, x);
+        const double* p = ctx ? ctx->device(h, tr) : nullptr;
+        if (!p)
+            p = compop_cd_lookup(h, tr);
+        if (!p)
+            p = compop_ab_lookup(h, tr);
+        return p;
+    };
+    // Per source operator of the call: its first block's device copy and orientation (null when it
+    // has none), and whether its blocks were found contiguous there. The sources and their device
+    // copies stay put through the call, so every slab and bucket reuses them.
+    struct SrcDev {
+        const double* p0 = nullptr;
+        bool str = false, contiguous = false;
+    };
+    std::unordered_map<const BlockSparseOp*, SrcDev> src_dev;
     auto form_slab_stack =
         [&](const std::vector<SContrib>& entries, const RSlab& sb, double* base) -> std::vector<SContrib> {
+        std::unique_ptr<CProfScope> _pl(new CProfScope("compSg/form/plan")); // the host planning, to the scratch
         std::vector<SContrib> residual;
-        std::set<const SContrib*> taken;
+        std::vector<char> taken(entries.size(), 0); // per entry: formed by the stack GEMMs
+        std::size_t n_taken = 0;
         // Column geometry per spin: the slab's keys of that spin at a constant stride.
         long first_off[2] = {-1, -1}, col_stride[2] = {0, 0}, key_front[2] = {-1, -1};
         int nkeys_s[2] = {0, 0};
@@ -1065,21 +1085,14 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RunContext& run,
         // not depend on where the operators sit on the device.
         std::map<std::array<int, 5>, std::map<std::tuple<OpId, std::uintptr_t>, SgOp>> buckets;
         long n_unres = 0;
-        // The device copy of block x of an operator: the context chain, then the regions.
-        auto resolve = [&](const BlockSparseOp& op, int x, bool* tr) -> const double* {
-            const OperandHandle h = operand_handle(op, x);
-            const double* p = ctx ? ctx->device(h, tr) : nullptr;
-            if (!p)
-                p = compop_cd_lookup(h, tr);
-            if (!p)
-                p = compop_ab_lookup(h, tr);
-            return p;
-        };
-        for (const SContrib& c : entries) {
-            const double* p0 = nullptr;
-            bool str = false;
-            if (c.src->nblocks())
-                p0 = resolve(*c.src, 0, &str);
+        for (std::size_t ci = 0; ci < entries.size(); ++ci) {
+            const SContrib& c = entries[ci];
+            const auto [it, fresh] = src_dev.try_emplace(c.src);
+            SrcDev& sd = it->second;
+            if (fresh && c.src->nblocks())
+                sd.p0 = resolve(*c.src, 0, &sd.str);
+            const double* p0 = sd.p0;
+            const bool str = sd.str;
             if (!p0) { // unresolved source: stays residual
                 ++n_unres;
                 // Only a source that carries values costs the executor a host upload; a foreign key's
@@ -1101,9 +1114,9 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RunContext& run,
                 op.src = c.src;
                 op.str = str;
                 // The stack reads block x at p0 plus the blocks before it: every block of the
-                // operator must resolve there, in the same orientation.
+                // operator must resolve there, in the same orientation (checked once per operator).
                 long off = 0;
-                for (int x = 0; x < c.src->nblocks(); ++x) {
+                for (int x = 0; !sd.contiguous && x < c.src->nblocks(); ++x) {
                     const long n = static_cast<long>(c.src->brows(x)) * c.src->bcols(x);
                     bool tx = false;
                     if (n > 0 && (resolve(*c.src, x, &tx) != p0 + off || tx != str))
@@ -1111,6 +1124,7 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RunContext& run,
                                                + to_string(operand_id(*c.src, x)) + " are not contiguous");
                     off += n;
                 }
+                sd.contiguous = true;
             }
             op.es.push_back(&c);
         }
@@ -1187,17 +1201,19 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RunContext& run,
             b.V.assign(static_cast<std::size_t>(nc) * nkeys_s[sp], 0.0);
             for (int c = 0; c < nc; ++c)
                 for (const SContrib* e : b.ops[c].es) {
-                    taken.insert(e);
+                    char& t = taken[static_cast<std::size_t>(e - entries.data())];
+                    n_taken += t ? 0 : 1;
+                    t = 1;
                     b.V[static_cast<std::size_t>(c)
                         + static_cast<std::size_t>(nc) * keycol.at({e->key[0], e->key[1]})] += e->w;
                 }
             vneed += static_cast<long>(b.V.size());
             bks.push_back(std::move(b));
         }
-        for (const SContrib& c : entries)
-            if (!taken.count(&c))
-                residual.push_back(c);
-        g_csf_cnt[3] += static_cast<double>(entries.size() - taken.size());
+        for (std::size_t ci = 0; ci < entries.size(); ++ci)
+            if (!taken[ci])
+                residual.push_back(entries[ci]);
+        g_csf_cnt[3] += static_cast<double>(entries.size() - n_taken);
         // Residual volume, so the per-entry cost can be read against device bandwidth: an entry is
         // a weighted accumulation of one source operator's blocks into one key's slot, so the
         // source's element count is what it has to move at minimum.
@@ -1214,12 +1230,13 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RunContext& run,
                          "    [compS] stack-GEMM split: %zu entries · %zu taken in %zu buckets · "
                          "unresolved %ld · thin %ld · stack %.0f MB\n",
                          entries.size(),
-                         taken.size(),
+                         n_taken,
                          bks.size(),
                          n_unres,
                          n_thin,
                          stack_max * 8 / 1048576.0);
         call_unres += n_unres;
+        _pl.reset();
         if (bks.empty())
             return residual;
         // One scratch: every bucket's weights, uploaded once, then the largest piece's stack and GEMM

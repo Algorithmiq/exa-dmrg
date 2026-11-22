@@ -354,6 +354,7 @@ std::size_t gpu_free_vram_bytes() {
     return 0;
 }
 void gpu_download_diag(const double*, int, int, double*) {}
+void gpu_download_diags(const double*, const std::vector<std::array<long, 3>>&, double*) {}
 std::size_t gpu_total_vram_bytes() {
     return 0;
 }

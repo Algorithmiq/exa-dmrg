@@ -89,6 +89,10 @@ std::size_t gpu_hr_staging_bytes();
 
 // Strided D2H of a square device block's diagonal (len doubles) — the Q diag for the shells.
 void gpu_download_diag(const double* dev_block, int len, int cols, double* host_diag);
+// The diagonals of many device blocks in one gather and one D2H: block i starts at d_base +
+// spec[i][0], its diagonal has spec[i][1] elements and its rows spec[i][2] columns; the diagonals
+// land one after the other in `host`.
+void gpu_download_diags(const double* d_base, const std::vector<std::array<long, 3>>& spec, double* host);
 
 // Plain H2D into a device region at an offset (doubles) — the hydration's owner-slot fill.
 void gpu_region_h2d(double* base, std::size_t off, const double* host, std::size_t n);
