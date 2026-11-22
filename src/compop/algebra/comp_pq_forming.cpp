@@ -1935,16 +1935,18 @@ OpStore<std::array<int, 4>> form_pq_groups(const RunContext& run,
                                 : ctotal + max_slab + piped_slab_budget(run);
     const BondBudget* plan = run.mem.bond_plan();
     int res_vote = 0;
-    if (plan) {
-        res_vote = out_ctx && total > 0 && (is_p ? plan->p_resident : plan->q_resident) ? 1 : 0;
-        arrival_settle(run);
-    }
-    else {
-        res_vote = (out_ctx && total > 0 && resident_fits(run.cfg, need)) ? 1 : 0;
-        arrival_settle(run);
+    { // the bond's first blocking rendezvous: it waits for the ranks' arrival
         CProfScope _v("formPQ/vote");
-        dist.agree_min(res_vote);
-    } // the bond's first blocking rendezvous
+        if (plan) {
+            res_vote = out_ctx && total > 0 && (is_p ? plan->p_resident : plan->q_resident) ? 1 : 0;
+            arrival_settle(run);
+        }
+        else {
+            res_vote = (out_ctx && total > 0 && resident_fits(run.cfg, need)) ? 1 : 0;
+            arrival_settle(run);
+            dist.agree_min(res_vote);
+        }
+    }
     const bool resident = res_vote != 0;
     // The matvec by cells reads its rows of the row's outputs from the column path's region.
     if (dist.cells() && mpi && !resident && out_ctx && total > 0)
