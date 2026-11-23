@@ -495,6 +495,10 @@ std::vector<std::pair<int, double>> gpu_comp_take_key_flops() {
 double gpu_comp_gemm_flops() {
     return 0.0;
 }
+void gpu_comp_counts(double out[4]) {
+    for (int i = 0; i < 4; ++i)
+        out[i] = 0.0;
+}
 double gpu_comp_upload_bytes() {
     return 0.0;
 }

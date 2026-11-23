@@ -66,9 +66,11 @@ std::map<std::pair<long, int>, Axes> g_axes;
 
 } // namespace
 
-Dist2D::Dist2D(const SymmetryRules& rules, const Comm& comm, int cols, bool cells)
+Dist2D::Dist2D(const SymmetryRules& rules, const Comm& comm, int cols, bool cells, int ranges, bool comps_columns)
     : Dist1D(rules, comm),
-      cells_(cells) {
+      cells_(cells),
+      comps_columns_(comps_columns) {
+    cell_ranges_ = ranges;
     const int c = resolve_cols(comm, cols);
     if (comm.size % c != 0)
         stop("np = " + std::to_string(comm.size) + " is not a multiple of the " + std::to_string(c)
@@ -276,30 +278,110 @@ std::vector<std::vector<RowRange>> sector_cut(const std::vector<int>& rows,
     return cut;
 }
 
-std::vector<int> cell_columns(const std::vector<int>& rows, const std::vector<double>& weight, int cols) {
+CellCut cell_cut(const std::vector<int>& rows, const std::vector<double>& weight, int cols, int ranges) {
     const std::size_t n = rows.size();
-    std::vector<double> cost(n, 0.0);
-    std::vector<std::size_t> order;
+    cols = std::max(cols, 1);
+    double total = 0.0;
+    std::vector<std::size_t> work; // the sectors of rows and weight
     for (std::size_t s = 0; s < n; ++s)
         if (rows[s] > 0 && weight[s] > 0.0) {
-            cost[s] = weight[s] * rows[s];
-            order.push_back(s);
+            total += weight[s] * rows[s];
+            work.push_back(s);
         }
-    std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return cost[a] > cost[b]; });
-    std::vector<int> col(n, -1);
-    std::vector<double> load(static_cast<std::size_t>(std::max(cols, 1)), 0.0);
-    for (const std::size_t s : order) {
-        const int c = static_cast<int>(std::min_element(load.begin(), load.end()) - load.begin());
-        col[s] = c;
-        load[static_cast<std::size_t>(c)] += cost[s];
+    const double share = total / cols;
+    // A piece: `rows` rows of sector s in column col.
+    struct Piece {
+        std::size_t s;
+        int rows;
+        double cost;
+        int col = 0;
+    };
+    // The pieces, the costliest first, each onto the column of the least cost so far; the heaviest
+    // column's cost.
+    auto place = [&](std::vector<Piece>& pc) {
+        std::stable_sort(pc.begin(), pc.end(), [](const Piece& a, const Piece& b) { return a.cost > b.cost; });
+        std::vector<double> load(static_cast<std::size_t>(cols), 0.0);
+        for (Piece& p : pc) {
+            p.col = static_cast<int>(std::min_element(load.begin(), load.end()) - load.begin());
+            load[static_cast<std::size_t>(p.col)] += p.cost;
+        }
+        return *std::max_element(load.begin(), load.end());
+    };
+    std::vector<Piece> pc;
+    for (const std::size_t s : work) {
+        const double w = weight[s];
+        if (ranges == 2 && rows[s] >= cols) { // every sector in `cols` equal pieces
+            for (int j = 0; j < cols; ++j) {
+                const int r = static_cast<int>(static_cast<long>(rows[s]) * (j + 1) / cols
+                                               - static_cast<long>(rows[s]) * j / cols);
+                pc.push_back({s, r, w * r});
+            }
+            continue;
+        }
+        int each = rows[s], count = 1; // a sector costlier than the share: pieces of the share and a rest
+        if (ranges == 1 && w * rows[s] > share) {
+            each = static_cast<int>(std::max(1.0, std::floor(share / w)));
+            count = rows[s] / each;
+        }
+        for (int j = 0; j < count; ++j)
+            pc.push_back({s, each, w * each});
+        if (const int rest = rows[s] - count * each; rest > 0)
+            pc.push_back({s, rest, w * rest});
     }
-    return col;
+    const double lmax = place(pc);
+    if (ranges == 1 && lmax > 1.02 * share) {
+        // The pieces again the costliest first, each onto the column with the most room under the
+        // share; a piece larger than that room (by more than half a row and 1 % of the share) fills
+        // it and its rest goes back into the order.
+        std::vector<Piece> todo = pc, line;
+        std::vector<double> load(static_cast<std::size_t>(cols), 0.0);
+        for (std::size_t i = 0; i < todo.size(); ++i) {
+            Piece p = todo[i];
+            const int c = static_cast<int>(std::min_element(load.begin(), load.end()) - load.begin());
+            const double room = share - load[static_cast<std::size_t>(c)];
+            const double w = weight[p.s];
+            const int q = static_cast<int>(std::lround(room / w));
+            if (p.cost > room + std::max(0.5 * w, 0.01 * share) && q >= 1 && q < p.rows) {
+                Piece rest{p.s, p.rows - q, w * (p.rows - q)};
+                p.rows = q;
+                p.cost = w * q;
+                const auto at = std::upper_bound(todo.begin() + static_cast<std::ptrdiff_t>(i) + 1,
+                                                 todo.end(),
+                                                 rest,
+                                                 [](const Piece& a, const Piece& b) { return a.cost > b.cost; });
+                todo.insert(at, rest);
+            }
+            p.col = c;
+            load[static_cast<std::size_t>(c)] += p.cost;
+            line.push_back(p);
+        }
+        if (*std::max_element(load.begin(), load.end()) < lmax)
+            pc = std::move(line);
+    }
+    // per sector the rows of every column, laid out in column order
+    std::vector<std::vector<int>> per(n);
+    for (const Piece& p : pc) {
+        if (per[p.s].empty())
+            per[p.s].assign(static_cast<std::size_t>(cols), 0);
+        per[p.s][static_cast<std::size_t>(p.col)] += p.rows;
+    }
+    CellCut cut(static_cast<std::size_t>(cols));
+    for (std::size_t s = 0; s < n; ++s) {
+        int at = 0;
+        for (int col = 0; col < static_cast<int>(per[s].size()); ++col) {
+            const int r = per[s][static_cast<std::size_t>(col)];
+            if (r > 0)
+                cut[static_cast<std::size_t>(col)].push_back({static_cast<int>(s), at, at + r});
+            at += r;
+        }
+    }
+    return cut;
 }
 
-std::vector<int> Distribution::cell_columns(const std::vector<int>& rows) const {
+CellCut Distribution::cell_cut(const std::vector<int>& rows) const {
     if (rows == cell_rows_)
-        return compop::cell_columns(rows, cell_weight_, grid().cols);
-    return compop::cell_columns(rows, std::vector<double>(rows.size(), 1.0), grid().cols);
+        return compop::cell_cut(rows, cell_weight_, grid().cols, cell_ranges_);
+    return compop::cell_cut(rows, std::vector<double>(rows.size(), 1.0), grid().cols, cell_ranges_);
 }
 
 void Distribution::set_cell_weights(std::vector<int> rows, std::vector<double> weight) const {

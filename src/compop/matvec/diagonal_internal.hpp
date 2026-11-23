@@ -68,5 +68,15 @@ inline void add_outer(DenseMatrix& m, double w, const double* dl, const double* 
             m(i, j) += wl * dr[j];
     }
 }
+// The same over the rows [i0, i1) and columns [j0, j1) of m (the other entries of dl / dr are zero).
+inline void add_outer(DenseMatrix& m, double w, const double* dl, const double* dr, int i0, int i1, int j0, int j1) {
+    for (int i = i0; i < i1; ++i) {
+        const double wl = w * dl[i];
+        if (wl == 0.0)
+            continue;
+        for (int j = j0; j < j1; ++j)
+            m(i, j) += wl * dr[j];
+    }
+}
 
 } // namespace compop

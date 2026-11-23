@@ -67,11 +67,12 @@ public:
         bool odd;                // apply the N(sys) coupling parity
         int owner;               // the rank that applies it
         int key = -1;            // cost key
-        // The blocks of one operator it applies (HTerm::keep_side / keep_bra).
+        // The rows of one operator it applies (HTerm::keep_side / keep).
         signed char keep_side = -1;
-        std::shared_ptr<const std::vector<char>> keep_bra;
-        bool keeps(int side, int bra) const {
-            return keep_side != side || (*keep_bra)[static_cast<std::size_t>(bra)] != 0;
+        std::shared_ptr<const KeepRows> keep;
+        // The rows [first, second) of sector s (len rows) it applies of its operator on `side`.
+        std::pair<int, int> rows(int side, int s, int len) const {
+            return KeepRows::of(keep_side == side ? keep.get() : nullptr, s, len);
         }
     };
     // Ls / Rs: the L / R block sectors the operators index (ML / MR states); target: the sector of

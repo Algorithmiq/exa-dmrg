@@ -559,24 +559,37 @@ CompH build_comp(const RunContext& run,
     auto pq_term_owner = [&](int mi, int mj, int ow) {
         return dist.cells() && dist.key_row(mi, mj) == my_row ? dist.rank() : ow;
     };
-    // The row sectors of this rank's cells of the P/Q operators of block X: those of its column in the
-    // bond's cut of the block (Distribution::cell_columns), the same cut the forming restricted the
-    // formed outputs to.
-    std::map<const RenormBlock*, std::shared_ptr<const std::vector<char>>> cell_masks;
+    // The rows of this rank's cells of the P/Q operators of block X: those of its column in the bond's
+    // cut of the block (Distribution::cell_cut), the same cut the forming restricted the formed
+    // outputs to.
+    std::map<const RenormBlock*, std::shared_ptr<const KeepRows>> cell_masks;
     auto pq_cell_mask = [&](const RenormBlock& X) {
-        std::shared_ptr<const std::vector<char>>& m = cell_masks[&X];
+        std::shared_ptr<const KeepRows>& m = cell_masks[&X];
         if (!m) {
             std::vector<int> rows(X.secs.size());
             for (std::size_t s = 0; s < rows.size(); ++s)
                 rows[s] = X.secs[s].len;
-            const std::vector<int> col = dist.cell_columns(rows);
-            const int my_col = dist.grid().col_of(dist.rank());
-            auto v = std::make_shared<std::vector<char>>(rows.size(), 0);
-            for (std::size_t s = 0; s < rows.size(); ++s)
-                (*v)[s] = col[s] == my_col ? 1 : 0;
+            const CellCut cut = dist.cell_cut(rows);
+            auto v = std::make_shared<KeepRows>();
+            v->lo.assign(rows.size(), 0);
+            v->hi.assign(rows.size(), 0);
+            for (const RowRange& rr : cut[static_cast<std::size_t>(dist.grid().col_of(dist.rank()))]) {
+                v->lo[static_cast<std::size_t>(rr.sector)] = rr.lo;
+                v->hi[static_cast<std::size_t>(rr.sector)] = rr.hi;
+            }
             m = std::move(v);
         }
         return m;
+    };
+    // A cells term over a P/Q of block X on side `side` (0 = L, 1 = R) applies its column's rows.
+    auto mask_cells = [&](std::size_t n0, int mi, int mj, const RenormBlock& X, int side) {
+        if (!dist.cells() || dist.key_row(mi, mj) != my_row)
+            return;
+        const auto mask = pq_cell_mask(X);
+        for (std::size_t t = n0; t < h.terms.size(); ++t) {
+            h.terms[t].keep_side = static_cast<signed char>(side);
+            h.terms[t].keep = mask;
+        }
     };
     // The cost key (HTerm::cost_key) of a pair-keyed (i·2+s, j·2+t) and of an S-keyed (i, s) term.
     auto pkey = [](int mi, int mj, int cls) { return static_cast<int>(compop_pair_index(mi, mj)) * 8 + cls; };
@@ -663,6 +676,7 @@ CompH build_comp(const RunContext& run,
                     h.terms.push_back(sys ? u1_term(O, D, nullptr, nullptr, c, hc, false, ow)
                                           : u1_term(nullptr, nullptr, D, O, c, hc, false, ow));
                     h.terms.back().cost_key = pkey(mi, mj, 2);
+                    mask_cells(h.terms.size() - 1, mi, mj, X, sys ? 0 : 1);
                 };
                 if (mi < mj) { // A·P: ×2 + h.c.
                     h.mu_dots.push_back(matmul(dp.cre[0][s], dp.cre[0][t]));
@@ -835,15 +849,8 @@ CompH build_comp(const RunContext& run,
                             const std::vector<Fac>& ef =
                                 sys_normal ? (a ? h.env.P : h.env.Q).at(k).facs : (a ? h.env.A : h.env.B).at(k).facs;
                             emit(sf, ef, mult, false, hc, pq_term_owner(mi, mj, ow), pkey(mi, mj, 0));
-                            if (dist.cells() && dist.key_row(mi, mj) == my_row) {
-                                // this rank's share: the P/Q blocks in the row sectors of its column
-                                const RenormBlock& X = sys_normal ? Rb : Lb;
-                                const auto mask = pq_cell_mask(X);
-                                for (std::size_t t = n0; t < h.terms.size(); ++t) {
-                                    h.terms[t].keep_side = sys_normal ? 1 : 0;
-                                    h.terms[t].keep_bra = mask;
-                                }
-                            }
+                            // this rank's share: the rows of its column of the P/Q side's operators
+                            mask_cells(n0, mi, mj, sys_normal ? Rb : Lb, sys_normal ? 1 : 0);
                         });
     };
 

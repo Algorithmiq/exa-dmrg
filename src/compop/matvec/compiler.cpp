@@ -456,6 +456,7 @@ MatvecPlan PlanCompiler::compile(const ChainExpander& src, const PlanBudget& pb,
                     p.key_flops.push_back({key, 0.0});
                 p.key_flops.back().second += f;
             }
+            p.sub_blocks = p.sub_blocks || tp.sub_blocks;
             o1[k] = g1cnt;
             o2[k] = g2cnt;
             orr[k] = redcnt;

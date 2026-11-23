@@ -24,8 +24,10 @@ public:
     // the plan runs for it.
     double flops(const HTerm& t) const;
     // The flops of t whose O^L (s_left) or O^R is a comp-S factor, added to rows[the row sector of
-    // the S block each GEMM serves]; rows has one entry per sector of that side.
-    void s_rows(const HTerm& t, bool s_left, std::vector<double>& rows) const;
+    // the S block each GEMM serves]; rows has one entry per sector of that side. moved adds that
+    // many flops for every element a GEMM reads or writes (and its output's reduction) and each that
+    // many for every GEMM, a cost that weighs the small GEMMs by their traffic and their count.
+    void s_rows(const HTerm& t, bool s_left, std::vector<double>& rows, double moved = 0.0, double each = 0.0) const;
 
 private:
     template <class Visit>

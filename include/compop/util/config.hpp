@@ -112,6 +112,14 @@ struct Config {
     int dist2d = 0;
     // COMPOP_DIST2D_COLS: the columns of the 2D grid, P_c (0 = the ranks per host).
     int dist2d_cols = 0;
+    // COMPOP_DIST2D_RANGES: the cut of the matvec by cells (dist2d = 2) over the columns: 0 = whole
+    // sectors, 1 = a sector heavier than a column's share in row ranges, 2 = every sector of at
+    // least P_c rows in P_c row ranges.
+    int dist2d_ranges = 1;
+    // COMPOP_DIST2D_COMPS: the completion of the device comp-S forming on a 2D grid of several
+    // columns: 0 = the directed completion onto the hosts of the keys' consumers (as in 1D), 1 = by
+    // columns (a reduce-scatter in every column and the row gather).
+    int dist2d_comps = 0;
     // COMPOP_PQ_SCATTER: 1D completion of the P/Q forming: 0 = an all-reduce of every slab, 1 = a
     // reduce-scatter in equal chunks, each chunk's parts then sent to the outputs' owners (the column
     // path of the 2D grid at one column).

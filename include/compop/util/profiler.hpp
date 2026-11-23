@@ -32,6 +32,7 @@ struct SweepTimers {
     // The matvec by cells: each bond's cells work on the cut's heaviest column and its mean over the
     // columns (the work counted from the terms), summed over the bonds.
     double cell_cut_max = 0, cell_cut_mean = 0;
+    double cell_walk = 0; // the matvec by cells: seconds counting the cells' work per sector
 };
 
 // The sweep's peak of the resident block-store split at a bond (L + R of the solve, this rank,

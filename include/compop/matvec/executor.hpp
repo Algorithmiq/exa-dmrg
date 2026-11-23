@@ -52,9 +52,9 @@ public:
     int size() const override { return plan_.total_psi; }
     // psi: plan.total_psi doubles; sig: plan.total_sig doubles, overwritten.
     void apply_host(const double* psi, double* sig) override;
-    // Up to max_cols() columns in one pass over the plan (any count unless capped).
-    int max_cols() const override { return max_cols_; }
-    // Caps the columns of one apply (at least 1).
+    // Up to max_cols() columns in one pass over the plan (any count unless capped; one for a plan
+    // over row ranges of its blocks, MatvecPlan::sub_blocks).
+    int max_cols() const override { return plan_.sub_blocks ? 1 : max_cols_; }
     void set_max_cols(int kcap) { max_cols_ = kcap < 1 ? 1 : kcap; }
     void apply_block_host(const double* X, double* Y, const BlockLayout& l) override;
     // Host bytes one column of an apply takes: Ψ, σ, U and V.
@@ -128,6 +128,9 @@ std::size_t gpu_bs_pool_peak_bytes();
 std::size_t gpu_bs_vram_peak_bytes();
 double gpu_comp_gemm_flops();   // cumulative 2mnk executed by GpuExecutor applies (TFLOPS counter)
 double gpu_comp_upload_bytes(); // cumulative operand bytes the GpuExecutor constructors uploaded
+// Cumulative counts of the GpuExecutor applies: GEMM entries, batched GEMM calls, work chunks of the
+// ζ-reduction kernel and its element-entry pairs.
+void gpu_comp_counts(double out[4]);
 // The same work split by the operand family of each GEMM (stage 1: the env operator, stage 2: the
 // sys operator; a A B S P Q H, index 7 = untagged). Profiling >= 3 only (the plan's op_tag).
 void gpu_comp_gemm_flops_by_family(double out[8]);

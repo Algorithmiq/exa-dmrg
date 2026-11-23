@@ -129,7 +129,7 @@ void order_chains(UnitChains& tp) {
         }
         for (int j : readers[i]) {
             const G2& c = tp.g2[static_cast<std::size_t>(j)];
-            G1 e{0, c.rows, p.k, c.k, p.a_off, p.a_ld, p.sgn, c.a_op, c.a_ld, c.transA, uloc, true};
+            G1 e{0, c.rows, p.k, c.k, p.a_off, p.a_ld, p.sgn, c.a_op, c.a_ld, c.transA, uloc, true, c.a_row};
             uprime[static_cast<std::size_t>(j)] = uloc;
             uloc += static_cast<long>(e.rows) * e.cols;
             g1.push_back(e);
@@ -145,7 +145,7 @@ void order_chains(UnitChains& tp) {
             continue;
         }
         const G1& p = tp.g1[static_cast<std::size_t>(writer_of[j])];
-        c = G2{c.color, c.rows, c.cols, p.k, p.b_op, p.b_ld, p.transB, uprime[j], c.v_off, c.sgn, false, true};
+        c = G2{c.color, c.rows, c.cols, p.k, p.b_op, p.b_ld, p.transB, uprime[j], c.v_off, c.sgn, false, true, p.b_row};
     }
     for (MatvecPlan::Red& x : tp.red)
         if (x.from_u)

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <memory>
+#include <utility>
 #include <vector>
 
 // The term list of a bond Hamiltonian, one type for both symmetries.
@@ -9,6 +10,18 @@ namespace compop {
 
 class DenseMatrix;
 struct BlockSparseOp;
+
+// The rows of a block's sectors a term applies of an operator: per sector s the rows [lo[s], hi[s])
+// (none when they are equal).
+struct KeepRows {
+    std::vector<int> lo, hi;
+    // The kept rows of sector s: the whole sector of len rows when keep is null.
+    static std::pair<int, int> of(const KeepRows* keep, int s, int len) {
+        if (!keep)
+            return {0, len};
+        return {keep->lo[static_cast<std::size_t>(s)], keep->hi[static_cast<std::size_t>(s)]};
+    }
+};
 
 // What the spin-adapted recoupling of a term reads; all zero in U(1). Ranks are doubled.
 struct SymPayload {
@@ -41,12 +54,11 @@ struct HTerm {
     // its site) + the class: 0 two-index term, 1 S coupling, 2 internal two-index coupling, 3 internal
     // S coupling, 4 one-side or round-robin term (the running index in place of the pair index).
     int cost_key = -1;
-    // The blocks of one operator this term applies (the matvec by cells): keep_side 0 = L, 1 = R, -1 =
-    // all; then only the blocks whose bra sector b has keep_bra[b] != 0. The term is linear in the
-    // operator, so the row's ranks applying disjoint block sets of it add up to the whole term.
+    // The rows of one operator this term applies (the matvec by cells): keep_side 0 = L, 1 = R, -1 =
+    // all; then of its blocks of bra sector s only the rows [keep->lo[s], keep->hi[s]). The term is
+    // linear in the operator, so the row's ranks applying disjoint rows of it add up to the whole term.
     signed char keep_side = -1;
-    std::shared_ptr<const std::vector<char>> keep_bra;
-    bool keeps(int side, int bra) const { return keep_side != side || (*keep_bra)[static_cast<std::size_t>(bra)] != 0; }
+    std::shared_ptr<const KeepRows> keep;
 };
 
 using TermList = std::vector<HTerm>;

@@ -102,11 +102,19 @@ std::vector<std::vector<RowRange>> sector_cut(const std::vector<int>& rows,
                                               int cols,
                                               bool whole_sectors = false);
 
-// The column of every row sector of a block under the matvec by cells (-1 for a sector of no rows or no
-// weight): whole sectors, the costliest first (weight[s] per row of sector s), each onto the column of the
-// least cost so far. One cut for every operator of the block, so the cells' shares of a term's operator
-// are a partition of all its blocks.
-std::vector<int> cell_columns(const std::vector<int>& rows, const std::vector<double>& weight, int cols);
+// The cut of a block under the matvec by cells: per column its row ranges, ascending by sector, at
+// most one range of a sector per column; a sector of no rows or no weight is in none. Sector s weighs
+// weight[s] per row. The pieces go to the columns the costliest first, each onto the column of the
+// least cost so far. ranges 0: every sector is one piece. 1: a sector costlier than a column's share
+// is cut into pieces of that cost and a rest; when the heaviest column then passes the share by more
+// than 2 %, the pieces are placed again onto the column with the most room under the share, a piece
+// larger than that room (by more than 1 % of the share) cut to fill it and its rest placed later, and
+// the more balanced placement is taken. 2: every sector of at least `cols` rows is cut into `cols`
+// equal pieces. A column's pieces of one sector are joined into one range. One cut for every operator
+// of the block, so the cells' shares of a term's operator partition all its blocks. The same on every
+// rank for the same input.
+using CellCut = std::vector<std::vector<RowRange>>;
+CellCut cell_cut(const std::vector<int>& rows, const std::vector<double>& weight, int cols, int ranges);
 
 class Distribution {
 public:
@@ -150,9 +158,10 @@ public:
     // transports; NCCL's point-to-point between hosts is not used).
     virtual bool row_in_host() const { return true; }
     virtual void set_bond_cells(bool) const {}
-    // The cells' cut of the bond's complementary block of `rows` rows per sector: cell_columns under the
-    // row weights set for a block of these rows, under equal weights otherwise.
-    std::vector<int> cell_columns(const std::vector<int>& rows) const;
+    // The cells' cut of the bond's complementary block of `rows` rows per sector: cell_cut under the
+    // row weights set for a block of these rows (equal weights otherwise) and the run's row ranges
+    // (Config::dist2d_ranges).
+    CellCut cell_cut(const std::vector<int>& rows) const;
     // The row weights of the bond's complementary block, set at the bond's start (the same on every rank).
     void set_cell_weights(std::vector<int> rows, std::vector<double> weight) const;
     // Owner of the two-index store key (i, j, slot_i, slot_j) of an A, B, P or Q: the pair owner of
@@ -306,6 +315,9 @@ public:
     // collective lane, after the lane's last collective but not after later default-stream work.
     void col_chunks_to_rows(const std::vector<long>& roff, long chunk, const double* d_chunk, double* d_piece) const;
 
+protected:
+    int cell_ranges_ = 0; // cell_cut's ranges
+
 private:
     const SymmetryRules& rules_;
     mutable std::vector<int> cell_rows_;
@@ -378,8 +390,14 @@ public:
     // with the reason, when np is not a multiple of the columns, a row is not host-aligned or an
     // axis communicator does not work.
     // cells: the matvec by cells (option B), the pairs on a two-level map (rows, then the storage
-    // column inside the row).
-    Dist2D(const SymmetryRules& rules, const Comm& comm, int cols, bool cells = false);
+    // column inside the row); ranges: the cut of its sectors (cell_cut); comps_columns: the comp-S
+    // slabs complete in their columns (Config::dist2d_comps), else by the directed completion.
+    Dist2D(const SymmetryRules& rules,
+           const Comm& comm,
+           int cols,
+           bool cells = false,
+           int ranges = 1,
+           bool comps_columns = false);
     int key_row(int mi, int mj) const override;
     bool cells() const override { return cells_ && bond_cells_; }
     bool cells_run() const override { return cells_; }
@@ -390,8 +408,9 @@ public:
     void install(int n_orb, double s_weight) override;
     Grid grid() const override { return grid_; }
     const Comm& axis_comm(Axis a) const override;
-    // Several columns complete the comp-S slabs in their columns, not by the directed reduce.
-    bool s_slab_directed() const override { return grid_.cols == 1 && Dist1D::s_slab_directed(); }
+    // Several columns complete the comp-S slabs in their columns when comps_columns, not by the
+    // directed reduce.
+    bool s_slab_directed() const override { return (grid_.cols == 1 || !comps_columns_) && Dist1D::s_slab_directed(); }
     // Whether the axes are split from the run's communicator (more than one row and column): their
     // device communicators then come from comm's, which is made to share its resources with them.
     bool splits_axes() const { return grid_.rows > 1 && grid_.cols > 1; }
@@ -405,6 +424,7 @@ public:
 private:
     Grid grid_;
     bool cells_ = false;
+    bool comps_columns_ = false;
     mutable bool bond_cells_ = true; // this bond takes the cells (set at its start, the same on every rank)
     bool row_in_host_ = true;
     std::vector<int> key_row_; // by compop_pair_index (cells)

@@ -176,13 +176,16 @@ bool resident_fits(const Config& cfg, long total_doubles) {
 struct ShellDiags {
     std::vector<std::array<long, 3>> spec;
     std::vector<std::pair<const std::array<int, 4>*, int>> dst; // (store key, block index)
+    std::vector<int> first;                                     // the first diagonal element of each
 };
 
 // Diag shells for output k over the union layout `off` ((ob·nsec+ok) → region offset, −1 absent),
 // Δq-filtered like to_blocksparse: each shell block (diagonal-only storage, virtual dims) is
 // registered at its region offset so the plan references the device-resident data. diags: the
 // ob==ok diagonals to copy back to the host, queued under `key` — the Davidson preconditioner reads
-// them (Q only; P has no diagonal sectors, ΔN=−2).
+// them (Q only; P has no diagonal sectors, ΔN=−2). With cell_lo / cell_hi (the matvec by cells) the
+// region holds the rows [cell_lo[ob], cell_hi[ob]) of each block, and the block is registered where
+// its row 0 would be (the region's pad keeps that inside it); only those rows' diagonal is queued.
 BlockSparseOp make_diag_shell(const SymmetryRules& rules,
                               const OpId& id,
                               const std::vector<SecRange>& secs,
@@ -192,7 +195,9 @@ BlockSparseOp make_diag_shell(const SymmetryRules& rules,
                               GpuBondCtx* out_ctx,
                               ShellDiags* diags,
                               const std::array<int, 4>* key,
-                              long base = 0) {
+                              long base = 0,
+                              const std::vector<int>* cell_lo = nullptr,
+                              const std::vector<int>* cell_hi = nullptr) {
     const int nsec = static_cast<int>(secs.size());
     BlockSparseOp sh;
     sh.id.set(id);
@@ -205,16 +210,20 @@ BlockSparseOp make_diag_shell(const SymmetryRules& rules,
             if (!rules.allows(dq, secs[ob].q, secs[ok].q))
                 continue;
             const int rows = secs[ob].len, cols = secs[ok].len;
+            const int r0 = cell_lo ? (*cell_lo)[static_cast<std::size_t>(ob)] : 0;
+            const int r1 = cell_hi ? (*cell_hi)[static_cast<std::size_t>(ob)] : rows;
             sh.bra.push_back(ob);
             sh.ket.push_back(ok);
             sh.blk.emplace_back(std::min(rows, cols), 1, 0.0);
             sh.vrows.push_back(rows);
             sh.vcols.push_back(cols);
-            const long boff = base + o + static_cast<long>(k) * rows * cols;
+            const long boff = base + o + static_cast<long>(k) * (r1 - r0) * cols - static_cast<long>(r0) * cols;
             out_ctx->register_resident(operand_id(sh, sh.nblocks() - 1), static_cast<std::size_t>(boff));
-            if (diags && ob == ok) { // the preconditioner reads these diagonals on the host
-                diags->spec.push_back({boff, std::min(rows, cols), cols});
+            const int d1 = std::min(r1, cols);
+            if (diags && ob == ok && d1 > r0) { // the preconditioner reads these diagonals on the host
+                diags->spec.push_back({boff + static_cast<long>(r0) * (cols + 1), d1 - r0, cols});
                 diags->dst.emplace_back(key, sh.nblocks() - 1);
+                diags->first.push_back(r0);
             }
         }
     return sh;
@@ -232,7 +241,7 @@ void fill_shell_diags(const ShellDiags& diags, OpStore<std::array<int, 4>>& P, c
     long at = 0;
     for (std::size_t i = 0; i < diags.spec.size(); ++i) {
         std::vector<double>& d = P.m.at(*diags.dst[i].first).blk[static_cast<std::size_t>(diags.dst[i].second)].data();
-        std::copy(h.begin() + at, h.begin() + at + diags.spec[i][1], d.begin());
+        std::copy(h.begin() + at, h.begin() + at + diags.spec[i][1], d.begin() + diags.first[i]);
         at += diags.spec[i][1];
     }
 }
@@ -991,6 +1000,9 @@ struct PQGroup {
     std::vector<Slab> slabs;         // the group's region in slabs (mpi resident: formed/reduced per slab)
     long base = 0, gtotal = 0;       // np=1 out_ctx offset of this group / the group's region doubles
     int lo = 0, hi = 0;              // this rank's owned output range in `keys` (owner-ordered)
+    // the matvec by cells: per sector the rows [cell_lo, cell_hi) of this rank's column that its region
+    // blocks hold (empty otherwise)
+    std::vector<int> cell_lo, cell_hi;
     const std::vector<double>* batch_scale(int b) const { return b == 1 && !scale.empty() ? &scale : nullptr; }
 };
 
@@ -1085,8 +1097,8 @@ std::array<long, 2> pq_source_caps(const Distribution& dist, const std::vector<s
 // The column layout of a group: `off` its allowed sector pairs (≥ 0), `owner` its outputs' owners in
 // ascending order, `caps` the most sources a row and a rank stack. An entry holds at most b_src
 // doubles of a row's sources; a slab at most b_out doubles of outputs and b_src of sources, or one
-// entry's share of the outputs. With the matvec by cells `cell_col` is the column of every sector (the
-// bond's cut of the block), else the group's rows are cut by their forming cost.
+// entry's share of the outputs. With the matvec by cells `cell` is the bond's cut of the block (its
+// ranges of the sectors the group has rows in), else the group's rows are cut by their forming cost.
 ColPlan col_plan(const std::vector<long>& off,
                  const std::vector<SecRange>& secs,
                  const std::vector<int>& owner,
@@ -1095,7 +1107,7 @@ ColPlan col_plan(const std::vector<long>& off,
                  std::array<long, 2> caps,
                  long b_out,
                  long b_src,
-                 const std::vector<int>* cell_col = nullptr) {
+                 const CellCut* cell = nullptr) {
     const int nsec = static_cast<int>(secs.size());
     const long nout = static_cast<long>(owner.size());
     ColPlan pl;
@@ -1123,13 +1135,12 @@ ColPlan col_plan(const std::vector<long>& off,
                 cost[static_cast<std::size_t>(ob)] += secs[static_cast<std::size_t>(ok)].len;
             }
     std::vector<std::vector<RowRange>> cut;
-    if (cell_col) { // the matvec by cells: the block's one cut, for every operator alike
-        const std::vector<int>& col = *cell_col;
+    if (cell) { // the matvec by cells: the block's one cut, for every operator alike
         cut.resize(static_cast<std::size_t>(grid.cols));
-        for (int s = 0; s < nsec; ++s)
-            if (rows[static_cast<std::size_t>(s)] > 0 && col[static_cast<std::size_t>(s)] >= 0)
-                cut[static_cast<std::size_t>(col[static_cast<std::size_t>(s)])].push_back(
-                    {s, 0, rows[static_cast<std::size_t>(s)]});
+        for (int c = 0; c < grid.cols; ++c)
+            for (const RowRange& rr : (*cell)[static_cast<std::size_t>(c)])
+                if (rows[static_cast<std::size_t>(rr.sector)] > 0)
+                    cut[static_cast<std::size_t>(c)].push_back(rr);
     }
     else
         cut = sector_cut(rows, cost, grid.cols);
@@ -1212,12 +1223,14 @@ ColPlan col_plan(const std::vector<long>& off,
 
 // The cells' compaction plan of one forming group (the matvec by cells): this rank keeps the outputs of
 // the keys of its grid row (their owners are the row's ranks, a contiguous range of the owner-ordered
-// outputs), restricted to the row sectors of its column's entries. `coff` as compact_group_plan's, -1
-// for the sector pairs of other columns.
+// outputs), restricted to the rows `mine` of its column in the block's cut (per sector [lo, hi), empty
+// when none). `coff` as compact_group_plan's for blocks of hi − lo rows, -1 for the sector pairs of
+// other columns.
 void compact_group_cells(const std::vector<int>& owner,
                          const std::vector<long>& off,
                          const std::vector<SecRange>& secs,
-                         const std::vector<ColEntry>& my_ent,
+                         const std::vector<int>& mine_lo,
+                         const std::vector<int>& mine_hi,
                          Grid grid,
                          int rank,
                          long& ctotal,
@@ -1234,19 +1247,44 @@ void compact_group_cells(const std::vector<int>& owner,
         }
     if (hi <= lo)
         lo = hi = 0;
-    std::vector<char> mine(static_cast<std::size_t>(nsec), 0);
-    for (const ColEntry& e : my_ent)
-        mine[static_cast<std::size_t>(e.g / nsec)] = 1;
     coff.assign(static_cast<std::size_t>(nsec) * nsec, -1);
-    for (int ob = 0; ob < nsec; ++ob)
+    for (int ob = 0; ob < nsec; ++ob) {
+        const long rows = mine_hi[static_cast<std::size_t>(ob)] - mine_lo[static_cast<std::size_t>(ob)];
         for (int ok = 0; ok < nsec; ++ok) {
             const long g = static_cast<long>(ob) * nsec + ok;
-            if (off[static_cast<std::size_t>(g)] < 0 || !mine[static_cast<std::size_t>(ob)])
+            if (off[static_cast<std::size_t>(g)] < 0 || rows <= 0)
                 continue;
             coff[static_cast<std::size_t>(g)] = ctotal;
-            ctotal += static_cast<long>(hi - lo) * secs[static_cast<std::size_t>(ob)].len
-                      * secs[static_cast<std::size_t>(ok)].len;
+            ctotal += static_cast<long>(hi - lo) * rows * secs[static_cast<std::size_t>(ok)].len;
         }
+    }
+}
+
+// The rows of every sector a column holds under a cell cut: [lo[s], hi[s]) (equal: none).
+void cell_rows(const CellCut& cut, int col, std::size_t nsec, std::vector<int>& lo, std::vector<int>& hi) {
+    lo.assign(nsec, 0);
+    hi.assign(nsec, 0);
+    for (const RowRange& rr : cut[static_cast<std::size_t>(col)]) {
+        lo[static_cast<std::size_t>(rr.sector)] = rr.lo;
+        hi[static_cast<std::size_t>(rr.sector)] = rr.hi;
+    }
+}
+
+// The pads of a cells region before and after its blocks: a block of a column's rows [lo, hi) is
+// registered lo rows before its first one and read as a whole block from there by some consumers, so
+// the region holds the most rows a block lacks on either side, at the widest sector.
+std::array<long, 2> cell_pads(const std::vector<SecRange>& secs,
+                              const std::vector<int>& lo,
+                              const std::vector<int>& hi) {
+    long front = 0, back = 0, wide = 0;
+    for (std::size_t s = 0; s < secs.size(); ++s) {
+        wide = std::max<long>(wide, secs[s].len);
+        if (hi[s] > lo[s]) {
+            front = std::max<long>(front, lo[s]);
+            back = std::max<long>(back, secs[s].len - hi[s]);
+        }
+    }
+    return {front * wide, back * wide};
 }
 
 // The device doubles of the column path's buffers at this rank (the largest of each over the
@@ -1625,11 +1663,12 @@ void form_group_columns(const RunContext& run,
                     const ColEntry& e = my_ent[static_cast<std::size_t>(ei)];
                     const int ob = static_cast<int>(e.g / nsec), ok = static_cast<int>(e.g % nsec);
                     const long cols = secs[static_cast<std::size_t>(ok)].len;
-                    const long bs = static_cast<long>(secs[static_cast<std::size_t>(ob)].len) * cols;
+                    const long r0 = C.cell_lo[static_cast<std::size_t>(ob)];
+                    const long bs = (C.cell_hi[static_cast<std::size_t>(ob)] - r0) * cols;
                     for (long i = 0; i < nq; ++i) {
                         const long k = mine->outs[static_cast<std::size_t>(f0 + i)];
                         segs.push_back(
-                            {C.coff[static_cast<std::size_t>(e.g)] + (k - C.lo) * bs + e.r0 * cols, at, e.size});
+                            {C.coff[static_cast<std::size_t>(e.g)] + (k - C.lo) * bs + (e.r0 - r0) * cols, at, e.size});
                         at += e.size;
                     }
                 }
@@ -1883,7 +1922,7 @@ OpStore<std::array<int, 4>> form_pq_groups(const RunContext& run,
         CProfScope _prep("formPQ/prep");
         const std::vector<std::array<int, 2>> chans = pair_channels(run.sym);
         const long b_out = piped_slab_budget(run), b_src = std::max<long>(1, piped_slab_budget(run) / 2);
-        const std::vector<int> cell_col = dist.cells() ? dist.cell_columns(sector_rows(X.secs)) : std::vector<int>();
+        const CellCut cell = dist.cells() ? dist.cell_cut(sector_rows(X.secs)) : CellCut();
         for (std::size_t gi = 0; gi < groups.size(); ++gi) {
             const PQGroup& C = groups[gi];
             if (C.keys.empty() || C.gtotal == 0)
@@ -1897,29 +1936,38 @@ OpStore<std::array<int, 4>> form_pq_groups(const RunContext& run,
                                   caps,
                                   b_out,
                                   b_src,
-                                  dist.cells() ? &cell_col : nullptr);
+                                  dist.cells() ? &cell : nullptr);
             cneed.max_with(col_need(cplans[gi], dist.rank()));
         }
-        // The matvec by cells keeps the column's rows of its row's outputs: compacted from the
-        // column layout.
-        if (dist.cells())
+        // The matvec by cells keeps its column's rows of its row's outputs, compacted, between the
+        // region's pads.
+        if (dist.cells()) {
+            std::vector<int> lo, hi;
+            cell_rows(cell, dist.grid().col_of(dist.rank()), X.secs.size(), lo, hi);
+            const std::array<long, 2> pad = cell_pads(X.secs, lo, hi);
+            ctotal = pad[0];
             for (std::size_t gi = 0; gi < groups.size(); ++gi) {
                 PQGroup& C = groups[gi];
                 if (C.keys.empty())
                     continue;
-                const Grid g = dist.grid();
-                const std::vector<ColEntry> none;
+                C.cell_lo = lo;
+                C.cell_hi = hi;
+                if (!C.gtotal) // no sector pair: no region
+                    C.cell_hi = lo;
                 compact_group_cells(C.owner,
                                     C.off,
                                     X.secs,
-                                    C.gtotal ? cplans[gi].ent[static_cast<std::size_t>(g.col_of(dist.rank()))] : none,
-                                    g,
+                                    C.cell_lo,
+                                    C.cell_hi,
+                                    dist.grid(),
                                     dist.rank(),
                                     ctotal,
                                     C.coff,
                                     C.lo,
                                     C.hi);
             }
+            ctotal += pad[1];
+        }
     }
     // Resident or classic: the two modes complete their partials with different collectives
     // (device-region Allreduce vs allgather merge), so every rank must take the same one. The bond's
@@ -2079,7 +2127,7 @@ OpStore<std::array<int, 4>> form_pq_groups(const RunContext& run,
                     P.set(C.keys[k], std::move(C.host[k]));
                 continue;
             }
-            if (mpi) // owned outputs only, into the compact region
+            if (mpi) // owned outputs only (with cells: the row's, the column's rows), into the compact region
                 for (int k = C.lo; k < C.hi; ++k) {
                     const std::array<int, 4>& key = C.keys[static_cast<std::size_t>(k)];
                     P.m.emplace(key,
@@ -2091,7 +2139,10 @@ OpStore<std::array<int, 4>> form_pq_groups(const RunContext& run,
                                                 static_cast<std::size_t>(k - C.lo),
                                                 out_ctx,
                                                 dg,
-                                                &key));
+                                                &key,
+                                                0,
+                                                C.cell_lo.empty() ? nullptr : &C.cell_lo,
+                                                C.cell_hi.empty() ? nullptr : &C.cell_hi));
                 }
             else // np=1: all outputs, group-local offsets shifted by the group base
                 for (std::size_t k = 0; k < C.keys.size(); ++k)
@@ -2503,15 +2554,17 @@ std::size_t comp_pq_resident_doubles(const RunContext& run,
                                      int rank,
                                      int np) {
     const int nsec = static_cast<int>(secs.size());
-    // The matvec by cells: the outputs of the rank's grid row, the row sectors of its column.
+    // The matvec by cells: the outputs of the rank's grid row, the rows of its column, the pads.
     const bool cells = run.dist.cells() && np > 1 && rank >= 0;
-    std::vector<char> mine(static_cast<std::size_t>(nsec), 1);
-    if (cells) {
-        const std::vector<int> col = run.dist.cell_columns(sector_rows(secs));
-        for (int s = 0; s < nsec; ++s)
-            mine[static_cast<std::size_t>(s)] = col[static_cast<std::size_t>(s)] == run.dist.grid().col_of(rank);
-    }
+    std::vector<int> lo(static_cast<std::size_t>(nsec), 0), hi(static_cast<std::size_t>(nsec));
+    for (int s = 0; s < nsec; ++s)
+        hi[static_cast<std::size_t>(s)] = secs[static_cast<std::size_t>(s)].len;
     std::size_t total = 0;
+    if (cells) {
+        cell_rows(run.dist.cell_cut(sector_rows(secs)), run.dist.grid().col_of(rank), secs.size(), lo, hi);
+        const std::array<long, 2> pad = cell_pads(secs, lo, hi);
+        total += static_cast<std::size_t>(pad[0] + pad[1]);
+    }
     for (const std::array<int, 2>& ch : pair_channels(run.sym)) {
         const std::size_t nout = cells ? pq_group_row_outputs(run, externals, ch, p, run.dist.grid().row_of(rank))
                                        : pq_group_outputs(run, externals, ch, p, rank, np);
@@ -2521,8 +2574,10 @@ std::size_t comp_pq_resident_doubles(const RunContext& run,
         std::size_t pairs = 0;
         for (int i = 0; i < nsec; ++i)
             for (int j = 0; j < nsec; ++j)
-                if (off[static_cast<std::size_t>(i) * nsec + j] >= 0 && mine[static_cast<std::size_t>(i)])
-                    pairs += static_cast<std::size_t>(secs[i].len) * secs[j].len;
+                if (off[static_cast<std::size_t>(i) * nsec + j] >= 0)
+                    pairs += static_cast<std::size_t>(
+                                 std::max(0, hi[static_cast<std::size_t>(i)] - lo[static_cast<std::size_t>(i)]))
+                             * secs[j].len;
         total += nout * pairs;
     }
     return total;
@@ -2550,7 +2605,7 @@ std::array<std::size_t, 2> comp_pq_column_doubles(const RunContext& run,
         return {0, 0};
     const SymmetryRules& rules = run.sym;
     ColNeed nd;
-    const std::vector<int> cell_col = run.dist.cells() ? run.dist.cell_columns(sector_rows(secs)) : std::vector<int>();
+    const CellCut cell = run.dist.cells() ? run.dist.cell_cut(sector_rows(secs)) : CellCut();
     for (const std::array<int, 2>& ch : pair_channels(rules)) {
         std::vector<int> owner;
         for (int i : externals)
@@ -2572,7 +2627,7 @@ std::array<std::size_t, 2> comp_pq_column_doubles(const RunContext& run,
                                       caps,
                                       budget,
                                       std::max<long>(1, budget / 2),
-                                      run.dist.cells() ? &cell_col : nullptr),
+                                      run.dist.cells() ? &cell : nullptr),
                              rank));
     }
     return {static_cast<std::size_t>(nd.col_region()), static_cast<std::size_t>(nd.src_slices())};

@@ -112,10 +112,12 @@ void prof_take_snap(ProfSnap &s, const SweepTimers &t, double ooc_save_wait, dou
     gpu_res_prof_hpsplit(s.hp);
     s.mvf = gpu_comp_gemm_flops();
     s.mvup = gpu_comp_upload_bytes();
+    gpu_comp_counts(s.mvc);
     s.mvb_max = t.mv_bond_max;
     s.mvb_mean = t.mv_bond_mean;
     s.ccut_max = t.cell_cut_max;
     s.ccut_mean = t.cell_cut_mean;
+    s.cwalk = t.cell_walk;
     gpu_comp_gemm_flops_by_family(s.mvff);
     s.gwf = gpu_res_gemm_flops();
     for (int i = 0; i < 5; ++i)
@@ -372,8 +374,18 @@ void prof_emit_summary(const RunContext &ctx,
         compop_allreduce_min_doubles(wmin, 10);
         compop_allreduce_max_doubles(wmax, 10);
         compop_allreduce_sum(wsum, 10);
-        std::vector<double> per(static_cast<std::size_t>(np), 0.0);
-        compop_allgather_doubles(&w[0], per.data(), 1);
+        // every rank's GEMM flops, GEMM seconds, kernel seconds, GEMM entries, batched calls and
+        // reduction work chunks
+        constexpr int kPer = 7;
+        const double mine[kPer] = {w[0],
+                                   dl(a.bs[2], b.bs[2]),
+                                   dl(a.bs[3], b.bs[3]),
+                                   dl(a.mvc[0], b.mvc[0]),
+                                   dl(a.mvc[1], b.mvc[1]),
+                                   dl(a.mvc[2], b.mvc[2]),
+                                   dl(a.mvc[3], b.mvc[3])};
+        std::vector<double> per(static_cast<std::size_t>(np) * kPer, 0.0);
+        compop_allgather_doubles(mine, per.data(), kPer);
         if (rank == 0) {
             std::fprintf(stderr,
                          "  [mvload] matvec GEMM work per rank min/mean/max (Tflop): %.0f/%.0f/%.0f",
@@ -399,12 +411,28 @@ void prof_emit_summary(const RunContext &ctx,
                 std::fprintf(stderr, " · per bond max/mean %.2f", dl(a.mvb_max, b.mvb_max) / bmean);
             const double cmean = dl(a.ccut_mean, b.ccut_mean);
             if (cmean > 0.0)
-                std::fprintf(stderr, " · cells columns max/mean %.2f", dl(a.ccut_max, b.ccut_max) / cmean);
+                std::fprintf(stderr,
+                             " · cells columns max/mean %.2f (counted in %.1f s)",
+                             dl(a.ccut_max, b.ccut_max) / cmean,
+                             dl(a.cwalk, b.cwalk));
             std::fprintf(stderr, "\n");
-            if (np <= 128) { // the work of every rank, in rank order
+            if (np <= 128) { // the work of every rank, in rank order, and its GEMM and kernel seconds
+                auto at = [&](int r, int i) { return per[static_cast<std::size_t>(r) * kPer + i]; };
                 std::fprintf(stderr, "  [mvload] per rank (Tflop):");
-                for (const double x : per)
-                    std::fprintf(stderr, " %.0f", x / 1e12);
+                for (int r = 0; r < np; ++r)
+                    std::fprintf(stderr, " %.0f", at(r, 0) / 1e12);
+                std::fprintf(stderr, "\n  [mvload] per rank GEMM/kernel (s):");
+                for (int r = 0; r < np; ++r)
+                    std::fprintf(stderr, " %.0f/%.0f", at(r, 1), at(r, 2));
+                std::fprintf(stderr,
+                             "\n  [mvload] per rank GEMMs/batched calls/reduction chunks (M)/reduction pairs (G):");
+                for (int r = 0; r < np; ++r)
+                    std::fprintf(stderr,
+                                 " %.1f/%.2f/%.1f/%.0f",
+                                 at(r, 3) / 1e6,
+                                 at(r, 4) / 1e6,
+                                 at(r, 5) / 1e6,
+                                 at(r, 6) / 1e9);
                 std::fprintf(stderr, "\n");
             }
         }
