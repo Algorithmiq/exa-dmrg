@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -17,6 +18,7 @@
 #include "compop/memory/run_memory.hpp"
 #include "compop/util/bsprof.hpp"
 #include "compop/util/config.hpp"
+#include "compop/util/cprof.hpp"
 #include "compop/util/malloc_compat.hpp"
 #include "compop/util/rssmark.hpp"
 
@@ -213,8 +215,10 @@ void BondStep::bond(const Mirror& m, int b) {
     // The warm start of the bond in this direction: the guess in, the converged state out. Without
     // a warm-start store the guess is the prediction or nothing.
     StateBlock& psi = store_ ? store_->warm(fwd)[b] : psi_;
-    if (!pred_.empty())
-        psi = pred_; // prediction beats stale guess
+    if (!pred_.empty()) {
+        psi = std::move(pred_); // prediction beats stale guess
+        pred_ = StateBlock();
+    }
     else if (!store_)
         psi = StateBlock();
     if (store_ && store_->ab_off()) {
@@ -237,6 +241,10 @@ void BondStep::bond(const Mirror& m, int b) {
     }
     else {
         arrival_mark(ctx_, kArrPre);
+        // The far isometry of this bond's prediction is read while the bond solves (after the
+        // bond's own reads above, which the solve waits for).
+        if (use_ooc_ && b != m.last() && rules_.predict && !m.other_untruncated(b))
+            store_->prefetch_iso(!fwd, m.other(b));
         ops_.build(b, m.grow_dir(b), shape);
         const std::vector<double> eb = ops_.solve(b, psi);
         bond_e_ = weighted_sum(eb, ops_.weights());
@@ -315,9 +323,14 @@ void BondStep::bond(const Mirror& m, int b) {
         // opposite side no longer matches — match_structure then zeroes it and the Davidson starts
         // from noise, which can converge to a stable wrong fixed point that poisons the edge
         // decimation.
-        const BlockC fresh =
-            m.grows(b) ? ops_.isometries(fwd)[static_cast<std::size_t>(m.grown(b))] : ops_.edge_isometry(fwd);
-        const BlockC far = m.other_untruncated(b) ? ops_.edge_isometry(!fwd) : load_isometry(!fwd, m.other(b));
+        auto _iso = std::make_unique<CProfScope>("pred/iso");
+        BlockC fresh_edge, far_held; // the isometries this bond builds or reads (the others are referenced)
+        const BlockC& fresh = m.grows(b) ? ops_.isometries(fwd)[static_cast<std::size_t>(m.grown(b))]
+                                         : (fresh_edge = ops_.edge_isometry(fwd));
+        const BlockC& far = m.other_untruncated(b) ? (far_held = ops_.edge_isometry(!fwd))
+                            : use_ooc_             ? (far_held = load_isometry(!fwd, m.other(b)))
+                                                   : ops_.isometries(!fwd)[static_cast<std::size_t>(m.other(b))];
+        _iso.reset();
         const BlockC& cs = fwd ? fresh : far;
         const BlockC& ce = fwd ? far : fresh;
         pred_ = ops_.predict(b, fwd, psi, cs, ce);

@@ -135,6 +135,7 @@ struct ProfSnap {
     double fq_rows = 0, fq_rowx = 0, fq_pack = 0, fq_rowg = 0, fq_alloc = 0;
     // The P/Q forming's output shells (with the download of the Q diagonals).
     double fq_shells = 0;
+    double fq_ctx = 0, fq_trim = 0; // the P/Q forming's source upload and scratch release
     // The GEMMs of the column paths (P/Q 0, comp-S 1): device seconds, Gflop, G(m·n), calls.
     double col_gemm[2][4] = {{0, 0, 0, 0}, {0, 0, 0, 0}};
     // The fill of the completed forming regions (profiling ≥ 2), per family P, Q, S, in GB: the
@@ -156,6 +157,8 @@ struct ProfSnap {
 
     double d_rho = 0, d_eig = 0, d_shr = 0, d_asm = 0; // decimate sub-splits (ρ/eigh/F3-share/assemble)
     double d_noi = 0; // decimate/noise — the perturbative-noise density mix (noisy sweeps only)
+    double p_plan = 0, p_form = 0, p_run = 0, p_shr = 0; // predict sub-splits (plan/queue/device run/share)
+    double p_part = 0, p_iso = 0;                        // the per-root parts whole, the isometry fetch
     double g_recipe = 0, g_fexec = 0, g_fmerge = 0, g_fctx = 0, g_funpack = 0; // gpu_proj internals
 };
 

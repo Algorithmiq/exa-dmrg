@@ -67,6 +67,9 @@ void gpu_allreduce_host_region(double*, std::size_t, const Comm&) {
     // Unreachable by contract (callers gate on compop_nccl_available() == false here).
     throw std::runtime_error("gpu_allreduce_host_region: built without the GPU backend");
 }
+void gpu_allreduce_host_spans(const std::vector<std::pair<double*, std::size_t>>&, const Comm&) {
+    throw std::runtime_error("gpu_allreduce_host_spans: built without the GPU backend");
+}
 void gpu_bcast_region(double*, std::size_t n, int, const Comm& comm) {
     if (comm.size > 1 && n)
         no_gpu(__func__);
@@ -172,6 +175,7 @@ void GpuDenseBatch::run() {
     throw std::runtime_error("GpuDenseBatch: built without the GPU backend");
 }
 void GpuDenseBatch::download(int, double*, std::size_t) const {}
+void GpuDenseBatch::download(const std::vector<std::pair<int, double*>>&) const {}
 int gpu_span_open() {
     return 0;
 }

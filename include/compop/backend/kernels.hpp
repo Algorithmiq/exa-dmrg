@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 // Device kernels and GEMM batches: stacked forming, stack gather/scatter, block dots and the
@@ -83,6 +84,9 @@ public:
     double flops() const { return flops_; }
     void run(); // upload, execute in order, keep outputs resident
     void download(int id, double* dst, std::size_t n) const;
+    // Several outputs at once (output id, destination of its full size): one transfer of the outputs
+    // through the pinned staging, then a threaded copy-out.
+    void download(const std::vector<std::pair<int, double*>>& dst) const;
 
 private:
     struct Op {

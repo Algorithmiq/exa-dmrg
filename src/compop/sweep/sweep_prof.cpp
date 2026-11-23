@@ -150,6 +150,8 @@ void prof_take_snap(ProfSnap &s, const SweepTimers &t, double ooc_save_wait, dou
     s.fq_rowg = cprof_get("formPQ/rowg");
     s.fq_alloc = cprof_get("formPQ/alloc");
     s.fq_shells = cprof_get("formPQ/shells");
+    s.fq_ctx = cprof_get("formPQ/ctx");
+    s.fq_trim = cprof_get("formPQ/trim");
     for (int f = 0; f < 2; ++f) {
         const std::string pre = f == 0 ? "formPQ/" : "compSg/";
         s.col_gemm[f][0] = cprof_get((pre + "col-gemm").c_str());
@@ -238,6 +240,12 @@ void prof_take_snap(ProfSnap &s, const SweepTimers &t, double ooc_save_wait, dou
     s.d_shr = cprof_get("dec/share");
     s.d_asm = cprof_get("dec/assemble");
     s.d_noi = cprof_get("dec/noise");
+    s.p_plan = cprof_get("pred/plan");
+    s.p_form = cprof_get("pred/form");
+    s.p_run = cprof_get("pred/run");
+    s.p_shr = cprof_get("pred/share");
+    s.p_part = cprof_get("pred/part");
+    s.p_iso = cprof_get("pred/iso");
 }
 
 void prof_emit_summary(const RunContext &ctx,
@@ -674,13 +682,16 @@ void prof_emit_summary(const RunContext &ctx,
     kid(4, "row gather", "[GPU·IO]", dl(a.fq_rowg, b.fq_rowg));
     kid(4, "alloc", "[GPU]", dl(a.fq_alloc, b.fq_alloc));
     kid(4, "shells (+ Q diagonals)", "[CPU·IO]", dl(a.fq_shells, b.fq_shells));
+    kid(4, "sources (upload)", "[CPU·IO]", dl(a.fq_ctx, b.fq_ctx));
+    kid(4, "release", "[GPU]", dl(a.fq_trim, b.fq_trim));
     kid(4,
         "(other)",
         "[CPU]",
         b_fpq - f_gemm - f_kern - f_h2d - f_d2h - f_hp - dl(a.b_fp1, b.b_fp1) - dl(a.fq_prep, b.fq_prep)
             - dl(a.fq_cmp, b.fq_cmp) - dl(a.fq_wait, b.fq_wait) - dl(a.fq_desc, b.fq_desc) - dl(a.fq_vote, b.fq_vote)
             - dl(a.fq_rows, b.fq_rows) - dl(a.fq_rowx, b.fq_rowx) - dl(a.fq_rowg, b.fq_rowg)
-            - dl(a.fq_alloc, b.fq_alloc) - dl(a.fq_shells, b.fq_shells));
+            - dl(a.fq_alloc, b.fq_alloc) - dl(a.fq_shells, b.fq_shells) - dl(a.fq_ctx, b.fq_ctx)
+            - dl(a.fq_trim, b.fq_trim));
     { // Executor reduction kernels, summed over all its users (formPQ + grow + comp-S): the four
         // parts have different fixes, and this is a process-global counter — not a sub-split of the
         // formPQ row above.
@@ -1003,7 +1014,23 @@ void prof_emit_summary(const RunContext &ctx,
         kid(2, "eval (elements)", "[CPU]", d_meas - d_msh);
     }
     // predict [CPU] — White wavefunction transformation
-    row(0, "predict", "[CPU]", dl(a.pred, b.pred), "");
+    {
+        const double d_pred = dl(a.pred, b.pred);
+        row(0, "predict", "[CPU]", d_pred, "");
+        const double p_plan = dl(a.p_plan, b.p_plan), p_form = dl(a.p_form, b.p_form);
+        const double p_run = dl(a.p_run, b.p_run), p_shr = dl(a.p_shr, b.p_shr);
+        const double p_part = dl(a.p_part, b.p_part), p_iso = dl(a.p_iso, b.p_iso);
+        if (p_part + p_shr + p_iso > 0.05) {
+            kid(2, "isometries", "[CPU·IO]", p_iso);
+            kid(2, "parts (per root)", "[CPU·GPU]", p_part);
+            kid(4, "plan (units, owners)", "[CPU]", p_plan);
+            kid(4, "form (host GEMMs, queue)", "[CPU]", p_form);
+            kid(4, "run (device batch)", "[GPU·IO]", p_run);
+            kid(4, "(other)", "[CPU]", p_part - p_plan - p_form - p_run);
+            kid(2, "share (MPI)", "[IO]", p_shr);
+            kid(2, "(other)", "[CPU]", d_pred - p_iso - p_part - p_shr);
+        }
+    }
     // ooc [IO] — disk save + load (async residual: the wait not hidden behind
     // compute)
     // The A/B spill of the block a bond does not grow is read back before its solve, synchronously.

@@ -1,6 +1,7 @@
 // The chain's storage through a run. Private to src/compop.
 #pragma once
 
+#include <future>
 #include <memory>
 #include <string>
 #include <vector>
@@ -83,6 +84,9 @@ public:
     void save_free_ce(int b);
     BlockC load_cs(int b);
     BlockC load_ce(int b);
+    // Read one isometry ahead in the background (the far one of a bond's prediction, known at the
+    // bond's start); load_cs / load_ce take it when it is the one asked for. One read at a time.
+    void prefetch_iso(bool sys, int b);
     // The isometry of site k on one side (sys: the system chain): a fresh copy from the pager out
     // of core, else from memory.
     BlockC isometry(bool sys, int k);
@@ -151,6 +155,12 @@ private:
     std::vector<BlockShape> shape_l_, shape_r_;
     GpuBondCtx ab_ctx_;
     int ab_win_r_ = -100;
+    // The isometry read ahead (prefetch_iso), after the pager it reads through.
+    std::future<BlockC> iso_ahead_;
+    bool iso_ahead_sys_ = false;
+    int iso_ahead_b_ = -1;
+    // The isometry from the read ahead when it is (sys, b), else a read now.
+    BlockC take_iso(bool sys, int b);
 };
 
 } // namespace compop

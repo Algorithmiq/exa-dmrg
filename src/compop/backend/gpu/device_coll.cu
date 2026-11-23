@@ -17,6 +17,7 @@
 #include <map>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace compop {
@@ -801,6 +802,65 @@ void gpu_allreduce_host_region(double* h_region, std::size_t n, const Comm& comm
             check_gpu(cudaMemcpy(h_region + off, g_hr_dev, m * sizeof(double), cudaMemcpyDeviceToHost),
                       "D2H host-region");
         }
+    }
+}
+
+// Contract in device_coll.hpp: the same chunks and collectives as gpu_allreduce_host_region over the
+// spans laid end to end, staged straight from and to the spans (threaded copies).
+void gpu_allreduce_host_spans(const std::vector<std::pair<double*, std::size_t>>& spans, const Comm& comm) {
+    std::size_t n = 0;
+    for (const auto& sp : spans)
+        n += sp.second;
+    if (comm.size <= 1 || n == 0)
+        return;
+    hr_ensure(n);
+    std::vector<std::size_t> at(spans.size() + 1, 0);
+    for (std::size_t i = 0; i < spans.size(); ++i)
+        at[i + 1] = at[i] + spans[i].second;
+    // the pieces of the spans in [c0, c1), at most kSlice doubles each
+    struct Piece {
+        double* host;
+        std::size_t at, n;
+    };
+    constexpr std::size_t kSlice = std::size_t{1} << 18;
+    auto pieces = [&](std::size_t c0, std::size_t c1) {
+        std::vector<Piece> v;
+        const auto first = std::upper_bound(at.begin(), at.end(), c0) - at.begin() - 1;
+        for (std::size_t i = static_cast<std::size_t>(std::max<long>(first, 0)); i < spans.size() && at[i] < c1; ++i) {
+            const std::size_t lo = std::max(at[i], c0), hi = std::min(at[i + 1], c1);
+            for (std::size_t a = lo; a < hi; a += kSlice)
+                v.push_back({spans[i].first + (a - at[i]), a - c0, std::min(kSlice, hi - a)});
+        }
+        return v;
+    };
+    for (std::size_t off = 0; off < n; off += g_hr_cap) {
+        const std::size_t m = std::min(g_hr_cap, n - off);
+        const std::vector<Piece> pc = pieces(off, off + m);
+        if (g_hr_pin) {
+#pragma omp parallel for schedule(dynamic, 16)
+            for (long i = 0; i < static_cast<long>(pc.size()); ++i)
+                std::memcpy(g_hr_pin + pc[static_cast<std::size_t>(i)].at,
+                            pc[static_cast<std::size_t>(i)].host,
+                            pc[static_cast<std::size_t>(i)].n * sizeof(double));
+            check_gpu(cudaMemcpy(g_hr_dev, g_hr_pin, m * sizeof(double), cudaMemcpyHostToDevice), "H2D host-spans");
+        }
+        else
+            for (const Piece& p : pc)
+                check_gpu(cudaMemcpy(g_hr_dev + p.at, p.host, p.n * sizeof(double), cudaMemcpyHostToDevice),
+                          "H2D host-spans");
+        gpu_allreduce_region(g_hr_dev, m, comm);
+        if (g_hr_pin) {
+            check_gpu(cudaMemcpy(g_hr_pin, g_hr_dev, m * sizeof(double), cudaMemcpyDeviceToHost), "D2H host-spans");
+#pragma omp parallel for schedule(dynamic, 16)
+            for (long i = 0; i < static_cast<long>(pc.size()); ++i)
+                std::memcpy(pc[static_cast<std::size_t>(i)].host,
+                            g_hr_pin + pc[static_cast<std::size_t>(i)].at,
+                            pc[static_cast<std::size_t>(i)].n * sizeof(double));
+        }
+        else
+            for (const Piece& p : pc)
+                check_gpu(cudaMemcpy(p.host, g_hr_dev + p.at, p.n * sizeof(double), cudaMemcpyDeviceToHost),
+                          "D2H host-spans");
     }
 }
 

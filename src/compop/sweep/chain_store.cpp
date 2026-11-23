@@ -210,6 +210,8 @@ void ChainStore::drop(char side, int i) {
 void ChainStore::save_free_cs(int b) {
     if (!use_ooc_)
         return;
+    if (iso_ahead_.valid() && iso_ahead_sys_ && iso_ahead_b_ == b)
+        iso_ahead_.wait(); // a read ahead of this file finishes before it is rewritten
     const double t = prof_ ? steady_now() : 0;
     pager->save_blockc("Cs", b, CsysBc[b]);
     if (prof_ && sweep_phase_)
@@ -220,6 +222,8 @@ void ChainStore::save_free_cs(int b) {
 void ChainStore::save_free_ce(int b) {
     if (!use_ooc_)
         return;
+    if (iso_ahead_.valid() && !iso_ahead_sys_ && iso_ahead_b_ == b)
+        iso_ahead_.wait(); // a read ahead of this file finishes before it is rewritten
     const double t = prof_ ? steady_now() : 0;
     pager->save_blockc("Ce", b, CenvBc[b]);
     if (prof_ && sweep_phase_)
@@ -227,21 +231,41 @@ void ChainStore::save_free_ce(int b) {
     CenvBc[b] = BlockC();
 }
 
+void ChainStore::prefetch_iso(bool sys, int b) {
+    if (!use_ooc_)
+        return;
+    if (iso_ahead_.valid())
+        iso_ahead_.wait(); // one read at a time
+    iso_ahead_sys_ = sys;
+    iso_ahead_b_ = b;
+    const BlockPager* pg = pager.get();
+    const std::string tag = sys ? "Cs" : "Ce";
+    iso_ahead_ =
+        std::async(std::launch::async, [pg, tag, b] { return pg->has(tag, b) ? pg->load_blockc(tag, b) : BlockC(); });
+}
+
+BlockC ChainStore::take_iso(bool sys, int b) {
+    if (iso_ahead_.valid() && iso_ahead_sys_ == sys && iso_ahead_b_ == b) {
+        iso_ahead_b_ = -1;
+        return iso_ahead_.get();
+    }
+    if (iso_ahead_.valid())
+        iso_ahead_.wait(); // a stale read ahead finishes before the pager is used here
+    const std::string tag = sys ? "Cs" : "Ce";
+    return pager->has(tag, b) ? pager->load_blockc(tag, b) : BlockC();
+}
+
 BlockC ChainStore::load_ce(int b) {
-    if (!pager->has("Ce", b))
-        return BlockC();
     const double t = prof_ ? steady_now() : 0;
-    BlockC c = pager->load_blockc("Ce", b);
+    BlockC c = take_iso(false, b);
     if (prof_ && sweep_phase_)
         tim_.ooc_load += steady_now() - t;
     return c;
 }
 
 BlockC ChainStore::load_cs(int b) {
-    if (!pager->has("Cs", b))
-        return BlockC();
     const double t = prof_ ? steady_now() : 0;
-    BlockC c = pager->load_blockc("Cs", b);
+    BlockC c = take_iso(true, b);
     if (prof_ && sweep_phase_)
         tim_.ooc_load += steady_now() - t;
     return c;
@@ -498,6 +522,8 @@ void ChainStore::scratch_by_kind(bool root) const {
 }
 
 void ChainStore::release(RetainedState& keep, bool psi_fwd, int psi_bond) {
+    if (iso_ahead_.valid())
+        iso_ahead_.wait(); // the pager moves on below
     // Several roots keep warm starts at the half-start bonds only: the state at the retained bond is
     // then the hand-off copy the opposite half starts from. The entry of the half's own direction
     // at that bond is not written by such a run, and one left by an earlier one-root run is stale.

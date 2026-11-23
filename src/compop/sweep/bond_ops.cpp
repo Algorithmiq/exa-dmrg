@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -485,6 +486,7 @@ void BondOps::ensure_block_pq(RenormBlock& X, const std::vector<int>& ext, const
         // A/B host-offload: stub blocks have no host bytes to upload — they stay resident in the
         // predecessor grow's device stash (`stash`, chained as the ctx parent below), which is kept
         // alive exactly while the block is stubbed.
+        auto _ctx = std::make_unique<CProfScope>("formPQ/ctx");
         formpq_ctx_.reset();
         std::vector<OperandHandle> cb;
         auto addops = [&](const OpStore<std::array<int, 4>>& S) {
@@ -502,6 +504,7 @@ void BondOps::ensure_block_pq(RenormBlock& X, const std::vector<int>& ext, const
         addops(X.B);
         formpq_ctx_.add(cb);
         formpq_ctx_.set_parent(stash); // stub A/B sources resolve through the chain
+        _ctx.reset();
         X.P = form_comp_P_gpu(ctx_, X, ints_, ext, &formpq_ctx_, &formpq_pout_);
         X.Q = form_comp_Q_gpu(ctx_, X, ints_, ext, &formpq_ctx_, &formpq_qout_);
         formpq_blk_ = &X; // for the stale-shell clear at release
@@ -520,6 +523,7 @@ void BondOps::ensure_block_pq(RenormBlock& X, const std::vector<int>& ext, const
         X.P = form_comp_P(ctx_, X, ints_, ext);
         X.Q = form_comp_Q(ctx_, X, ints_, ext);
     }
+    CProfScope _trim("formPQ/trim");
     seal_ids(X);
     if (use_gpu_) {
         // The forming's per-group transient scratch can reach tens of GB at a CN bond (the comp side
