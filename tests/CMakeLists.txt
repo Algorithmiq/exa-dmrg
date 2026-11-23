@@ -255,7 +255,8 @@ target_link_libraries(test_compop_dist2d PRIVATE compop)
 add_test(NAME compop_dist2d COMMAND test_compop_dist2d
          ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635
          ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump)
-set_tests_properties(compop_dist2d PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1;MKL_NUM_THREADS=1")
+set_tests_properties(compop_dist2d PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1;MKL_NUM_THREADS=1"
+                                         LABELS long)
 
 # Measurement pass (session post-run observables): the converged sector states are exact Ŝ²
 # eigenstates at lossless bond dimension — singlet sector → 0, triplet sector → 2 — the
@@ -988,6 +989,9 @@ add_test(NAME compop_dist2d_np4
                  ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635
                  ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump)
 set_tests_properties(compop_dist2d_np4 PROPERTIES ENVIRONMENT "${COMPOP_MPI_ENV}")
+# The three 2D runs take minutes per rank count on a small device; the CI test jobs leave out the
+# label long, the full suite on the cluster runs them.
+set_tests_properties(compop_dist2d_mpi2 compop_dist2d_np4 PROPERTIES LABELS long)
 # A grow without a parent context: with the A/B stash off no grow has one, and the energy must
 # not move.
 add_test(NAME parentless_grow_2rank
