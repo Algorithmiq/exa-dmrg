@@ -137,8 +137,14 @@ std::unique_ptr<RunEnv> make_run_context(const FCIDUMP& fd, int n_sweeps, const 
                                    "the matvec by cells");
     if (opts.cfg.dist2d != 0 && sym.kind == SymMode::SU2)
         throw std::runtime_error("[compop] 2D distribution: the U(1) runs have it; a sym=\"su2\" run is 1D");
-    Dist1D& dist = opts.cfg.dist2d != 0 ? env->dist2d.emplace(sym, comm, opts.cfg.dist2d_cols, opts.cfg.dist2d == 2)
-                                        : env->dist1d.emplace(sym, comm);
+    if (opts.cfg.dist2d_ranges < 0 || opts.cfg.dist2d_ranges > 2)
+        throw std::runtime_error("[compop] dist2d_ranges = " + std::to_string(opts.cfg.dist2d_ranges)
+                                 + ": 0 for whole sectors, 1 for row ranges of the heavy sectors, 2 for row "
+                                   "ranges of every sector");
+    Dist1D& dist =
+        opts.cfg.dist2d != 0
+            ? env->dist2d.emplace(sym, comm, opts.cfg.dist2d_cols, opts.cfg.dist2d == 2, opts.cfg.dist2d_ranges)
+            : env->dist1d.emplace(sym, comm);
     dist.install(fd.norb, opts.cfg.owner_s_weight);
     // Explicit CUDA device selection. Must precede the first CUDA call of the
     // process — the cuBLAS handle and the device pools pin the then-current

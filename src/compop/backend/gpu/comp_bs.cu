@@ -56,7 +56,10 @@ namespace {
 // element keeps exactly one owner, so the accumulation order is unchanged (deterministic).
 constexpr int kRedChunk = 1024;
 // With a columns every offset and length scales by a (the wide layout), in 64-bit arithmetic, and a
-// work chunk covers a times the elements.
+// work chunk covers a times the elements. With windows (one column per apply) a group of
+// g_rect[4g] > 0 is a rectangle of its σ block (ReduceRun: the block's columns, the rectangle's first
+// row and column and its width, or −1 for the whole block, where each entry adds only inside its
+// window); win holds every entry's window (first row, first column, rows, columns).
 __global__ void red_gather_kernel(const double* V,
                                   const double* U,
                                   double* sig,
@@ -67,6 +70,8 @@ __global__ void red_gather_kernel(const double* V,
                                   const int* g_cpre,
                                   const int* voff,
                                   const double* zeta,
+                                  const int* g_rect,
+                                  const int* win,
                                   int ng,
                                   long nchunk,
                                   long a) {
@@ -86,6 +91,25 @@ __global__ void red_gather_kernel(const double* V,
         const long e0 = (ch - (g_cpre[g] - cbase)) * kRedChunk * a;
         const long e1 = e0 + kRedChunk * a < len ? e0 + kRedChunk * a : len;
         double* s = sig + a * g_soff[g];
+        const int* gr = g_rect ? g_rect + 4l * g : nullptr;
+        if (gr && gr[0] > 0) {
+            const int ld = gr[0], every = gr[3] < 0, w = every ? ld : gr[3];
+            for (long e = e0 + threadIdx.x; e < e1; e += blockDim.x) {
+                const int ei = static_cast<int>(e), r = gr[1] + ei / w, c = gr[2] + ei % w;
+                double* p = s + static_cast<long>(r) * ld + c;
+                double acc = *p;
+                for (int j = lo; j < hi; ++j) {
+                    const int* wj = win + 4l * j;
+                    if (every && (r < wj[0] || r >= wj[0] + wj[2] || c < wj[1] || c >= wj[1] + wj[3]))
+                        continue;
+                    const long x = static_cast<long>(r - wj[0]) * wj[3] + (c - wj[1]);
+                    const int o = voff[j];
+                    acc += zeta[j] * (o >= 0 ? V[o + x] : U[static_cast<long>(~o) + x]);
+                }
+                *p = acc;
+            }
+            continue;
+        }
         for (long e = e0 + threadIdx.x; e < e1; e += blockDim.x) {
             double acc = s[e];
             for (int j = lo; j < hi; ++j) {
@@ -263,8 +287,8 @@ struct GemmArgs {
 // the leading dimensions of X and C.
 GemmArgs gemm_args(const GemmRun& r, int a = 1) {
     if (!r.op_left)
-        return {CUBLAS_OP_N, r.trans ? CUBLAS_OP_T : CUBLAS_OP_N, r.k, r.op_ld, r.n};
-    return {r.trans ? CUBLAS_OP_T : CUBLAS_OP_N, CUBLAS_OP_N, r.op_ld, r.n * a, r.n * a};
+        return {CUBLAS_OP_N, r.trans ? CUBLAS_OP_T : CUBLAS_OP_N, r.x_ld, r.op_ld, r.n};
+    return {r.trans ? CUBLAS_OP_T : CUBLAS_OP_N, CUBLAS_OP_N, r.op_ld, r.x_ld * a, r.n * a};
 }
 
 // Concurrent-GEMM streams: batched GEMMs on several streams (at
@@ -693,8 +717,11 @@ struct GpuExecutor::Impl {
     int* d_rg_soff = nullptr;
     int* d_rg_len = nullptr;
     int* d_rg_cpre = nullptr;           // per-group chunk prefix (the reduction kernel's work map)
+    int* d_rg_rect = nullptr;           // per group its rectangle of the σ block (ReduceRun: cols, r0, c0, rc)
+    int* d_red_win = nullptr;           // per entry its σ window (first row, first column, rows, cols)
     std::vector<MatvecPlan::G2> dbg_g2; // nan_check audit: V-NaN back-mapping
     std::vector<int> h_rg_cpre;         // host copy — the launch needs the chunk count of its range
+    double red_pairs = 0.0;             // Σ over the reduction runs of elements × entries (one apply)
     // nan_check audit: every operand's device address and size, its class and family, the stage
     // descriptors (to name the GEMM behind a non-finite U/V value) and the chunk entry ranges.
     std::vector<const double*> aud_dev;
@@ -783,7 +810,7 @@ GpuExecutor::GpuExecutor(const MatvecPlan& plan, const GpuBondCtx* op_ctx, int k
     const bool prof = bsprof_on();
     const double t_ctor0 = prof ? bsprof_now() : 0.0;
     Impl& im = *impl_;
-    im.kcap = std::max(1, kcap);
+    im.kcap = plan.sub_blocks ? 1 : std::max(1, kcap); // row ranges of blocks: one column per apply
     im.init(plan);
     OperandRoutes r = im.resolve(plan, op_ctx);
     const double t_up0 = prof ? bsprof_now() : 0.0;
@@ -1583,12 +1610,44 @@ void GpuExecutor::Impl::bind(const MatvecPlan& plan, const OperandRoutes& r, Exe
         im.d_rg_cpre = gi4 + 4 * ng;
         upload_ints(im.d_red_voff, voff);
         upload_doubles(im.d_red_zeta, zeta);
+        // the windows of a plan over row ranges of its blocks
+        im.d_rg_rect = nullptr;
+        im.d_red_win = nullptr;
+        bool windows = false;
+        for (std::size_t g = 0; g < ng && !windows; ++g)
+            windows = sched.red[g].cols > 0;
+        if (windows) {
+            std::vector<int> wd(4 * (ng + ne));
+            for (std::size_t g = 0; g < ng; ++g) {
+                const ReduceRun& run = sched.red[g];
+                int* w = wd.data() + 4 * g;
+                w[0] = run.cols;
+                w[1] = run.r0;
+                w[2] = run.c0;
+                w[3] = run.rc;
+            }
+            for (std::size_t q = 0; q < ne; ++q) {
+                const MatvecPlan::Red& e = plan.red[static_cast<std::size_t>(sched.red_order[q])];
+                int* w = wd.data() + 4 * (ng + q);
+                w[0] = e.r0;
+                w[1] = e.c0;
+                w[2] = e.rows;
+                w[3] = e.cols;
+            }
+            int* d = pool_ints(13, wd.size());
+            upload_ints(d, wd);
+            im.d_rg_rect = d;
+            im.d_red_win = d + 4 * ng;
+        }
         upload_ints(im.d_rg_soff, gs);
         upload_ints(im.d_rg_len, gl);
         upload_ints(im.d_rg_elo, ge0);
         upload_ints(im.d_rg_ehi, ge1);
         upload_ints(im.d_rg_cpre, gcp);
         im.h_rg_cpre = gcp;
+        im.red_pairs = 0.0;
+        for (std::size_t g = 0; g < ng; ++g)
+            im.red_pairs += static_cast<double>(gl[g]) * (ge1[g] - ge0[g]);
     }
 
     // A stage's device pointer arrays, in run order: Ψ / the stored operand / U at stage 1, the
@@ -1626,15 +1685,17 @@ void GpuExecutor::Impl::bind(const MatvecPlan& plan, const OperandRoutes& r, Exe
                 continue;
             for (int q = runs[static_cast<std::size_t>(rlo)].lo; q < runs[static_cast<std::size_t>(rhi) - 1].hi; ++q) {
                 const std::size_t i = static_cast<std::size_t>(order[static_cast<std::size_t>(q)]);
+                // an operand from a row on (a plain slot, checked before the binding)
+                auto rows_from = [&](int op, int row, int ld) { return opres(op) + static_cast<long>(row) * ld; };
                 if (!stage2) {
                     const MatvecPlan::G1& e = plan.g1[i];
                     hA[q] = im.d_psi + e.a_off;
-                    hB[q] = opres(e.b_op);
+                    hB[q] = rows_from(e.b_op, e.b_row, e.b_ld);
                     hC[q] = im.d_U + e.u_off;
                 }
                 else {
                     const MatvecPlan::G2& e = plan.g2[i];
-                    hA[q] = opres(e.a_op);
+                    hA[q] = rows_from(e.a_op, e.a_row, e.a_ld);
                     hB[q] = (e.b_psi ? im.d_psi : im.d_U) + e.b_off;
                     hC[q] = im.d_V + e.v_off;
                 }
@@ -1649,6 +1710,17 @@ void GpuExecutor::Impl::bind(const MatvecPlan& plan, const OperandRoutes& r, Exe
             check_gpu(cudaMemcpy(*dC, hC.data(), n * sizeof(double*), cudaMemcpyHostToDevice), "H2D dC");
         }
     };
+    // A row range of an operand reads its slot from that row on: a transposed slot holds a column
+    // slice there, which no run's leading dimension describes.
+    if (plan.sub_blocks) {
+        bool bad = false;
+        for (const MatvecPlan::G1& e : plan.g1)
+            bad = bad || (e.b_row != 0 && r.op_tr[static_cast<std::size_t>(e.b_op)]);
+        for (const MatvecPlan::G2& e : plan.g2)
+            bad = bad || (e.a_row != 0 && r.op_tr[static_cast<std::size_t>(e.a_op)]);
+        if (bad)
+            throw std::logic_error("GpuExecutor: a row range of an operand stored transposed");
+    }
     bind_stage(false, sched.g1, sched.g1_order, &im.d_A1, &im.d_B1, &im.d_C1, 16);
     bind_stage(true, sched.g2, sched.g2_order, &im.d_A2, &im.d_B2, &im.d_C2, 19);
     im.n_g1 = static_cast<int>(sched.g1_order.size());
@@ -1756,6 +1828,7 @@ GpuExecutor::~GpuExecutor() {
 // the gemm seconds → achieved TFLOPS.
 namespace {
 double g_comp_flops = 0.0;
+double g_comp_counts[4] = {}; // GEMM entries, batched calls, reduction work chunks, reduction pairs
 double g_comp_fam_flops[8] = {};
 std::unordered_map<int, double> g_comp_key_flops;
 } // namespace
@@ -1764,6 +1837,10 @@ double gpu_comp_gemm_flops() {
 }
 double gpu_comp_upload_bytes() {
     return g_comp_upload;
+}
+void gpu_comp_counts(double out[4]) {
+    for (int i = 0; i < 4; ++i)
+        out[i] = g_comp_counts[i];
 }
 void gpu_comp_gemm_flops_by_family(double out[8]) {
     for (int i = 0; i < 8; ++i)
@@ -1797,6 +1874,10 @@ void GpuExecutor::bind_cols(int a) {
 void GpuExecutor::pipeline(int a) {
     Impl& im = *impl_;
     g_comp_flops += im.plan_flops * a;
+    g_comp_counts[0] += static_cast<double>(im.n_g1 + im.n_g2) * a;
+    g_comp_counts[1] += static_cast<double>(im.run_schedule.g1.size() + im.run_schedule.g2.size());
+    g_comp_counts[2] += im.h_rg_cpre.empty() ? 0.0 : static_cast<double>(im.h_rg_cpre.back()) * a;
+    g_comp_counts[3] += im.red_pairs * a;
     for (int i = 0; i < 8; ++i)
         g_comp_fam_flops[i] += im.fam_flops[i] * a;
     for (const auto& kf : im.key_flops)
@@ -2074,19 +2155,22 @@ void GpuExecutor::pipeline(int a) {
             // (each element is still owned by exactly one thread).
             const long nchunk = im.h_rg_cpre[c.red_hi] - im.h_rg_cpre[c.red_lo];
             const int blocks = static_cast<int>(std::min<long>(nchunk > 0 ? nchunk : 1, 131072));
-            red_gather_kernel<<<blocks, 128, 0, cudaStream_t{0}>>>(vb,
-                                                                   ub,
-                                                                   im.d_sig,
-                                                                   im.d_rg_soff + c.red_lo,
-                                                                   im.d_rg_len + c.red_lo,
-                                                                   im.d_rg_elo + c.red_lo,
-                                                                   im.d_rg_ehi + c.red_lo,
-                                                                   im.d_rg_cpre + c.red_lo,
-                                                                   im.d_red_voff,
-                                                                   im.d_red_zeta,
-                                                                   nrg,
-                                                                   nchunk,
-                                                                   wa);
+            red_gather_kernel<<<blocks, 128, 0, cudaStream_t{0}>>>(
+                vb,
+                ub,
+                im.d_sig,
+                im.d_rg_soff + c.red_lo,
+                im.d_rg_len + c.red_lo,
+                im.d_rg_elo + c.red_lo,
+                im.d_rg_ehi + c.red_lo,
+                im.d_rg_cpre + c.red_lo,
+                im.d_red_voff,
+                im.d_red_zeta,
+                im.d_rg_rect ? im.d_rg_rect + 4l * c.red_lo : nullptr,
+                im.d_red_win,
+                nrg,
+                nchunk,
+                wa);
         }
         {
             double t = prof ? mark("prof sync (zeta reduction)") : 0.0;

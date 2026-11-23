@@ -115,6 +115,8 @@ std::size_t HostExecutor::column_bytes() const {
 
 void HostExecutor::run(const double* P, double* S, int a) const {
     const MatvecPlan& plan = plan_;
+    if (plan.sub_blocks && a > 1)
+        throw std::logic_error("HostExecutor: a plan over row ranges of its blocks runs one column per apply");
     const long wa = a;
     std::vector<double> U(static_cast<std::size_t>(plan.total_U * wa)), V(static_cast<std::size_t>(plan.total_V * wa));
     std::fill(S, S + plan.total_sig * wa, 0.0);
@@ -134,7 +136,7 @@ void HostExecutor::run(const double* P, double* S, int a) const {
                              e.cols * a,
                              e.k,
                              e.sgn,
-                             ops_[e.b_op],
+                             ops_[e.b_op] + static_cast<long>(e.b_row) * e.b_ld,
                              e.b_ld,
                              P + e.a_off * wa,
                              e.a_ld * a,
@@ -150,7 +152,7 @@ void HostExecutor::run(const double* P, double* S, int a) const {
                              e.sgn,
                              P + e.a_off * wa,
                              e.a_ld,
-                             ops_[e.b_op],
+                             ops_[e.b_op] + static_cast<long>(e.b_row) * e.b_ld,
                              e.b_ld,
                              beta,
                              U.data() + e.u_off * wa,
@@ -174,7 +176,7 @@ void HostExecutor::run(const double* P, double* S, int a) const {
                              e.sgn,
                              U.data() + e.b_off * wa,
                              e.k,
-                             ops_[e.a_op],
+                             ops_[e.a_op] + static_cast<long>(e.a_row) * e.a_ld,
                              e.a_ld,
                              beta,
                              V.data() + e.v_off * wa,
@@ -186,7 +188,7 @@ void HostExecutor::run(const double* P, double* S, int a) const {
                              e.cols * a,
                              e.k,
                              e.sgn,
-                             ops_[e.a_op],
+                             ops_[e.a_op] + static_cast<long>(e.a_row) * e.a_ld,
                              e.a_ld,
                              (e.b_psi ? P : U.data()) + e.b_off * wa,
                              e.cols * a,
@@ -195,15 +197,26 @@ void HostExecutor::run(const double* P, double* S, int a) const {
                              e.cols * a);
             }
         }
-        // ζ-reduction into σ, one σ block per group.
+        // ζ-reduction into σ, one σ block per group, or one rectangle of it (ReduceRun).
 #pragma omp parallel for schedule(dynamic, 8)
         for (int g = ck.red_lo; g < ck.red_hi; ++g) {
             const ReduceRun& run = sched_.red[static_cast<std::size_t>(g)];
+            const int rw = run.cols > 0 ? (run.rc < 0 ? run.cols : run.rc) : 0;
             for (int q = run.lo; q < run.hi; ++q) {
                 const MatvecPlan::Red& r =
                     plan.red[static_cast<std::size_t>(sched_.red_order[static_cast<std::size_t>(q)])];
                 const double* src = (r.from_u ? U.data() : V.data()) + r.v_off * wa;
                 double* dst = S + r.s_off * wa;
+                if (run.cols > 0) { // the run's rectangle of the block, where the entry's window holds it
+                    for (int e = 0; e < run.len; ++e) {
+                        const int i = run.r0 + e / rw, j = run.c0 + e % rw;
+                        if (i < r.r0 || i >= r.r0 + r.rows || j < r.c0 || j >= r.c0 + r.cols)
+                            continue;
+                        dst[static_cast<long>(i) * run.cols + j] +=
+                            r.zeta * src[static_cast<long>(i - r.r0) * r.cols + (j - r.c0)];
+                    }
+                    continue;
+                }
                 const long n = static_cast<long>(r.rows) * r.cols * wa;
                 for (long i = 0; i < n; ++i)
                     dst[i] += r.zeta * src[i];
@@ -226,7 +239,7 @@ std::vector<double> replay_plan_host(const MatvecPlan& plan, const std::vector<d
             const MatvecPlan::G1& e = plan.g1[gi];
             const double* X = P.data() + e.a_off;
             double* C = U.data() + e.u_off;
-            const double* B = ops[e.b_op];
+            const double* B = ops[e.b_op] + static_cast<long>(e.b_row) * e.b_ld;
             for (int i = 0; i < e.rows; ++i)
                 for (int j = 0; j < e.cols; ++j) {
                     double s = 0.0;
@@ -242,7 +255,7 @@ std::vector<double> replay_plan_host(const MatvecPlan& plan, const std::vector<d
             const MatvecPlan::G2& e = plan.g2[gi];
             const double* X = (e.b_psi ? P.data() : U.data()) + e.b_off;
             double* C = V.data() + e.v_off;
-            const double* A = ops[e.a_op];
+            const double* A = ops[e.a_op] + static_cast<long>(e.a_row) * e.a_ld;
             for (int i = 0; i < e.rows; ++i)
                 for (int j = 0; j < e.cols; ++j) {
                     double s = 0.0;
@@ -257,8 +270,10 @@ std::vector<double> replay_plan_host(const MatvecPlan& plan, const std::vector<d
             const MatvecPlan::Red& r = plan.red[ri];
             const double* Vp = (r.from_u ? U.data() : V.data()) + r.v_off;
             double* Sp = S.data() + r.s_off;
-            for (int i = 0; i < r.rows * r.cols; ++i)
-                Sp[i] += r.zeta * Vp[i];
+            const int ld = r.s_rows > 0 ? r.s_cols : r.cols;
+            for (int i = 0; i < r.rows; ++i)
+                for (int j = 0; j < r.cols; ++j)
+                    Sp[(r.r0 + i) * ld + r.c0 + j] += r.zeta * Vp[i * r.cols + j];
         }
     }
     return S;

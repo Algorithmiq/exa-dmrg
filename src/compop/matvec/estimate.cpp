@@ -6,6 +6,7 @@
 #include "compop/comm/mpi.hpp"
 #include "compop/dist/distribution.hpp"
 #include "compop/matvec/executor.hpp"
+#include "compop/matvec/schedule.hpp"
 #include "compop/memory/query.hpp"
 #include "compop/store/estimate.hpp"
 #include "compop/store/operand.hpp"
@@ -19,7 +20,7 @@ MatvecDevice estimate_matvec_device(const MatvecPlan& p, const GpuBondCtx* op_ct
     d.op = GpuExecutor::op_doubles(p, op_ctx);
     d.work = (static_cast<std::size_t>(p.total_psi) + static_cast<std::size_t>(p.total_sig)
               + static_cast<std::size_t>(p.total_U) + static_cast<std::size_t>(p.total_V))
-             * static_cast<std::size_t>(kcap < 1 ? 1 : kcap);
+             * static_cast<std::size_t>(kcap < 1 || p.sub_blocks ? 1 : kcap);
     // the GEMM pointer triples; the reduction entries and their groups (one per chunk and σ block)
     std::vector<long> keys;
     const auto distinct = [&keys](auto lo, auto hi, auto key) {
@@ -46,7 +47,12 @@ MatvecDevice estimate_matvec_device(const MatvecPlan& p, const GpuBondCtx* op_ct
         zero += p.op_formed[i] != 0 && (p.form_resident || p.op_formed[i] == 2) ? 1 : 0;
     d.desc = 24 * (p.g1.size() + p.g2.size()) + 12 * p.red.size() + 4 * (5 * red_groups + 1)
              + 20 * (p.form.size() + p.cform.size()) + 28 * form_groups + 12 * zero;
-    if (kcap > 1) // the Ψ/U/V pointers of the wide stages and the packed block table
+    if (p.sub_blocks) { // the reduction runs of the windows' rectangles, their entries and windows
+        const std::array<long, 2> rs = reduce_run_sizes(p);
+        const std::size_t ne = static_cast<std::size_t>(rs[0]), ng = static_cast<std::size_t>(rs[1]);
+        d.desc += 12 * (ne - std::min(ne, p.red.size())) + 4 * 5 * (ng - std::min(ng, red_groups)) + 16 * (ne + ng);
+    }
+    if (kcap > 1 && !p.sub_blocks) // the Ψ/U/V pointers of the wide stages and the packed block table
         d.desc += 16 * (p.g1.size() + p.g2.size()) + 8 * (p.psi.blk.size() + 1);
     if (compop_cd_stream_active()) // the alignment pad of a streamed slice's forming descriptors
         d.desc += 64;

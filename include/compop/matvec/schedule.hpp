@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <vector>
 
 #include "compop/matvec/plan.hpp"
@@ -19,20 +20,26 @@ struct GemmRun {
     int lane = 0;      // the concurrent lane the run is issued on
     bool join = false; // the lanes join before the run (a colour boundary inside the chunk)
     // DeviceBatched: the shape every entry of the run shares, with the transpose and the leading
-    // dimension of the stored operand in its storage orientation, and the sign of the product
+    // dimension of the stored operand in its storage orientation, the leading dimension of the
+    // other factor X (Ψ or a U slot), and the sign of the product
     bool trans = false;
-    int m = 0, n = 0, k = 0, op_ld = 0;
+    int m = 0, n = 0, k = 0, op_ld = 0, x_ld = 0;
     double alpha = 1.0;
     // the stored operand is the left factor (C = op(O) · X), else the right one (C = X · op(O)):
     // stage 1 normally right, stage 2 normally left
     bool op_left = false;
 };
 
-// The ζ-reduction entries [lo, hi) of the reduction order into the σ block at s_off (len doubles).
+// The ζ-reduction entries [lo, hi) of the reduction order into the σ block at s_off: its len
+// doubles from s_off on, or, when entries add to windows of the block (MatvecPlan::Red; cols > 0,
+// the block's columns), the rectangle of len elements at row r0 and column c0, rc columns wide,
+// that every entry of the run covers. rc < 0: the whole block, each entry adding where its window
+// holds the element. The rectangles of one σ block are disjoint.
 struct ReduceRun {
     long s_off = 0;
     int len = 0;
     int lo = 0, hi = 0;
+    int cols = 0, r0 = 0, c0 = 0, rc = 0;
 };
 
 // The forming entries [lo, hi) of one formed block (rows × cols). Constructor forming: entries of
@@ -86,6 +93,10 @@ enum class ScheduleStrategy : signed char {
     // distinct slots and run in parallel, and the colour-0 run is the first write of every slot.
     HostColour,
 };
+
+// The reduction entries and runs a schedule of the plan holds (the entries of a σ block with windows
+// counted once per rectangle that reads them).
+std::array<long, 2> reduce_run_sizes(const MatvecPlan& plan);
 
 class GemmScheduler {
 public:

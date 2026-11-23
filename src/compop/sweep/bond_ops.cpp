@@ -3,12 +3,14 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
 #include <utility>
 
 #include "compop/algebra/dotblocks.hpp" // form_comp_P/Q (+ _gpu): the comp side's P/Q on demand
@@ -66,6 +68,57 @@ std::vector<double> cell_estimate(bool right,
         w[static_cast<std::size_t>(right ? k.rj : k.li)] += (right ? l : r) * (l + r);
     }
     return w;
+}
+
+// The cells' work per row sector of the terms that apply rows of their operator on `side` (0 = L,
+// 1 = R): U1TermCost::s_rows with a GEMM's flops plus 64 for every element it moves (about the FP64
+// GEMM rate over the memory rate in doubles) and 4e6 for the GEMM itself (its batch entry and its
+// reduction entry at the GEMM rate), so that small GEMMs weigh by their traffic and their count. The
+// cost reads only the operators' block lists, the dots' nonzero patterns, the transpose and the kept
+// rows, so each distinct term structure is walked once.
+void cells_cost(const U1TermCost& tc, const TermList& terms, int side, std::vector<double>& cost) {
+    constexpr std::uint64_t kPrime = 1099511628211ull;
+    std::unordered_map<const BlockSparseOp*, std::uint64_t> op_hash;
+    auto mix = [](std::uint64_t h, std::uint64_t x) { return (h ^ x) * kPrime; };
+    auto of_op = [&](const BlockSparseOp* O) -> std::uint64_t {
+        if (!O)
+            return 1;
+        const auto [it, fresh] = op_hash.try_emplace(O, 0);
+        if (fresh) {
+            std::uint64_t h = mix(1469598103934665603ull, O->bra.size());
+            for (std::size_t x = 0; x < O->bra.size(); ++x)
+                h = mix(mix(h, static_cast<std::uint64_t>(O->bra[x])), static_cast<std::uint64_t>(O->ket[x]));
+            it->second = h;
+        }
+        return it->second;
+    };
+    auto of_dot = [&](const DenseMatrix* D) -> std::uint64_t {
+        if (!D)
+            return 1;
+        std::uint64_t h = mix(mix(2, static_cast<std::uint64_t>(D->rows())), static_cast<std::uint64_t>(D->cols()));
+        for (int r = 0; r < D->rows(); ++r)
+            for (int c = 0; c < D->cols(); ++c)
+                h = mix(h, (*D)(r, c) != 0.0 ? 1 : 0);
+        return h;
+    };
+    std::unordered_map<std::uint64_t, std::vector<std::pair<std::size_t, double>>> memo;
+    std::vector<double> one(cost.size(), 0.0);
+    for (const HTerm& t : terms) {
+        if (t.keep_side != side)
+            continue;
+        std::uint64_t key = mix(mix(of_op(t.L), of_op(t.R)), mix(of_dot(t.D1), of_dot(t.D2)));
+        key = mix(mix(key, t.hc ? 1 : 0), mix(t.coeff != 0.0 ? 1 : 0, reinterpret_cast<std::uintptr_t>(t.keep.get())));
+        const auto [it, fresh] = memo.try_emplace(key);
+        if (fresh) {
+            std::fill(one.begin(), one.end(), 0.0);
+            tc.s_rows(t, side == 0, one, 64.0, 4e6);
+            for (std::size_t s = 0; s < one.size(); ++s)
+                if (one[s] != 0.0)
+                    it->second.push_back({s, one[s]});
+        }
+        for (const auto& [s, x] : it->second)
+            cost[s] += x;
+    }
 }
 
 // The row weights of the cells' cut of the bond's complementary block (Distribution::set_cell_weights):
@@ -738,16 +791,17 @@ void BondOps::build(int b, int grow_dir, BondShape& s) {
         replicate_row_ab(sys_normal ? ensure_l(b - 1) : ensure_r(b + 2), g1ok);
     CompH fh = build_comp(ctx_, Lb, b, Rb, b + 1, ints_, n_elec_, two_sz_, sys_normal, comp_shell_, s_ctx, use_gpu_);
     // The matvec by cells: the work of every rank's cells terms per row sector of the complementary
-    // block, summed over the ranks (whole flop counts, so the same sum on every rank); its ratio to
+    // block, summed over the ranks (whole counts, so the same sum on every rank); its ratio to
     // the estimate is kept for the bond's next cut. With profiling the load of the cut's heaviest
     // column against the mean.
     if (dist_.cells() && (sys_normal ? b != K_ - 2 : b != 0)) {
+        CProfScope _cc("build/cells-cost");
+        const double t_walk0 = prof_ ? steady_now() : 0.0;
         const std::vector<SecRange>& xs = sys_normal ? fh.envSecs : fh.sysSecs;
         std::vector<double> cost(xs.size(), 0.0);
-        const U1TermCost tc(fh.target, fh.sysSecs, fh.envSecs);
-        for (const HTerm& t : fh.terms)
-            if (t.keep_side == (sys_normal ? 1 : 0))
-                tc.s_rows(t, !sys_normal, cost);
+        cells_cost(U1TermCost(fh.target, fh.sysSecs, fh.envSecs), fh.terms, sys_normal ? 1 : 0, cost);
+        if (prof_)
+            tim_.cell_walk += steady_now() - t_walk0;
         dist_.sum_small(cost.data(), cost.size());
         const std::vector<double> est = cell_estimate(sys_normal, fh.target, fh.sysSecs, fh.envSecs);
         CellCost& seen = cell_cost_[b];
@@ -759,11 +813,12 @@ void BondOps::build(int b, int grow_dir, BondShape& s) {
                 seen[{xs[s].q.n, xs[s].q.two_sz}] = cost[s] / xs[s].len / est[s];
         }
         if (prof_) {
-            const std::vector<int> col = dist_.cell_columns(rows);
+            const CellCut cut = dist_.cell_cut(rows);
             std::vector<double> load(static_cast<std::size_t>(dist_.grid().cols), 0.0);
-            for (std::size_t s = 0; s < xs.size(); ++s)
-                if (col[s] >= 0)
-                    load[static_cast<std::size_t>(col[s])] += cost[s];
+            for (std::size_t c = 0; c < cut.size(); ++c)
+                for (const RowRange& rr : cut[c])
+                    load[c] += cost[static_cast<std::size_t>(rr.sector)] * (rr.hi - rr.lo)
+                               / rows[static_cast<std::size_t>(rr.sector)];
             double sum = 0.0;
             for (const double x : load)
                 sum += x;

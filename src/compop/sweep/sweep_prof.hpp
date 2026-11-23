@@ -88,8 +88,10 @@ struct ProfSnap {
     double mvf = 0, gwf = 0;            // cumulative FP64 GEMM flops: matvec (GpuExecutor) / grow (resident executor)
     double mvff[8] = {0};               // matvec flops by operand family (profiling >= 3)
     double mvup = 0;                    // cumulative matvec operand upload (bytes)
+    double mvc[4] = {0};                // gpu_comp_counts
     double mvb_max = 0, mvb_mean = 0;   // SweepTimers::mv_bond_max / mv_bond_mean
     double ccut_max = 0, ccut_mean = 0; // SweepTimers::cell_cut_max / cell_cut_mean
+    double cwalk = 0;                   // SweepTimers::cell_walk
     double fpq[5] = {0}, fpqf = 0;      // formPQ's executor share of rg[] / gwf (grow de-pollution)
     double fpq_sd = 0;                  // mode-B would-be-stored P/Q doubles (this rank; [pqform] line)
     double csf[5] = {0}, csff = 0;      // comp-S forming's executor share (build_comp capture)

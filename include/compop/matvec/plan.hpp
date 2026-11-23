@@ -47,6 +47,8 @@ struct MatvecPlan {
     // entry — their stage-2 GEMMs read the packed Ψ directly (G2::b_psi), so b_op is always ≥ 0.
     // op_left: the other contraction order of a chain, U = sgn · op(ops[b_op]) · Ψ — the operator
     // (rows×k, the left operator of the term) is the A factor, Ψ (k×cols, ld=a_ld) the B factor.
+    // b_row: the operand is the block from its row b_row on (the matvec by cells applies a row
+    // range of a block), b_row · b_ld elements into its slot.
     struct G1 {
         int color, rows, cols, k;
         long a_off;
@@ -56,6 +58,7 @@ struct MatvecPlan {
         bool transB;
         long u_off;
         bool op_left = false;
+        int b_row = 0;
     };
     std::vector<G1> g1;
 
@@ -67,7 +70,7 @@ struct MatvecPlan {
     // operand block — as the batched-GEMM group alpha; no parity-scaled operator copies exist.
     // op_right: the other contraction order of a chain, V = sgn · U[b_off] · op(ops[a_op]) — U
     // (rows×k, ld=k, an op_left stage-1 slot) is the A factor, the operator (k×cols, the right
-    // operator of the term) the B factor.
+    // operator of the term) the B factor. a_row: the operand from its row a_row on (see G1::b_row).
     struct G2 {
         int color, rows, cols, k;
         int a_op, a_ld;
@@ -76,19 +79,27 @@ struct MatvecPlan {
         double sgn = 1.0;
         bool b_psi = false;
         bool op_right = false;
+        int a_row = 0;
     };
     std::vector<G2> g2;
 
     // ζ-reduction: sig[s_off] (rows×cols) += zeta · SRC[v_off]; SRC = V, or U when from_u
     // (identity-O^L term — its stage-2 copy is skipped; O^R is non-null there, so the U slot is
-    // a real GEMM output, never Ψ-backed).
+    // a real GEMM output, never Ψ-backed). A window (s_rows > 0): SRC (rows×cols, ld=cols) adds
+    // to the rows [r0, r0+rows) and columns [c0, c0+cols) of the σ block at s_off, which is
+    // s_rows×s_cols.
     struct Red {
         long v_off, s_off;
         int rows, cols;
         double zeta;
         bool from_u = false;
+        int r0 = 0, c0 = 0, s_rows = 0, s_cols = 0;
+        int block_len() const { return s_rows > 0 ? s_rows * s_cols : rows * cols; }
     };
     std::vector<Red> red;
+    // Some entries apply a row range of a block (the matvec by cells): operand rows, stage-1 Ψ
+    // columns (a_ld > k) or reduction windows. Such a plan runs one column per apply.
+    bool sub_blocks = false;
 
     // Term chunking (the VRAM bound): terms are processed in chunks so the U/V intermediates are
     // reused across chunks — total_U/total_V is one chunk's worth (bounded), not Σ over all nterm.

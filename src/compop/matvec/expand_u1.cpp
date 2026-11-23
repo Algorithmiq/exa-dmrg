@@ -90,7 +90,7 @@ void U1ChainExpander::units(const TermList& terms, const Distribution& dist) {
                 t.owner = q.owner;
                 t.key = q.cost_key;
                 t.keep_side = q.keep_side;
-                t.keep_bra = q.keep_bra;
+                t.keep = q.keep;
                 units_.push_back(t);
             }
     }
@@ -163,7 +163,12 @@ std::string U1ChainExpander::describe(long u) const {
     return buf;
 }
 
-// One unit's chains, with U/V offsets local to the unit and a per-unit operator dedup.
+// One unit's chains, with U/V offsets local to the unit and a per-unit operator dedup. A unit that
+// applies rows [lo, hi) of its operator's sector s (Unit::rows) runs those rows only: on the R side
+// a plain term writes the columns [lo, hi) of its U slot's sector (a reduction window on σ's
+// columns) and an h.c. term contracts the Ψ columns [lo, hi) into the whole U slot; on the L side a
+// plain term writes the rows [lo, hi) of its V slot's sector (a window on σ's rows) and an h.c.
+// term reads the Ψ rows [lo, hi) into its U slot and contracts them into the whole V slot.
 void U1ChainExpander::expand(long u, UnitChains& tp) const {
     const std::vector<SecRange>& Ls = Ls_;
     const std::vector<SecRange>& Rs = Rs_;
@@ -171,6 +176,11 @@ void U1ChainExpander::expand(long u, UnitChains& tp) const {
     const Unit& tm = unit(u);
     const int cc = rules_.dot_pair(tm.c1, tm.c2), ccp = rules_.dot_pair(tm.c1p, tm.c2p);
     const bool negIn = tm.odd && !tm.hc;
+    // The rows of the L sector a U slot holds (an h.c. L-side range) and the columns of the R sector
+    // it holds (a plain R-side range); the rows of an L sector a V slot holds (a plain L-side range).
+    auto u_rows = [&](int li) { return tm.hc ? tm.rows(0, li, Ls[li].len) : std::pair<int, int>{0, Ls[li].len}; };
+    auto u_cols = [&](int rj) { return !tm.hc ? tm.rows(1, rj, Rs[rj].len) : std::pair<int, int>{0, Rs[rj].len}; };
+    auto v_rows = [&](int lp) { return !tm.hc ? tm.rows(0, lp, Ls[lp].len) : std::pair<int, int>{0, Ls[lp].len}; };
     std::unordered_map<const double*, int> lop; // per-unit op dedup → local index
     // Registers the virtual size: for a compact shell the d_op slot must be the full
     // brows×bcols block (the GPU forms the values there); the host holds only the diag.
@@ -212,30 +222,53 @@ void U1ChainExpander::expand(long u, UnitChains& tp) const {
     };
     // Stage 1: U(li, r'-sec) = sgn · Ψ(li,rj) · op(O^R).
     for (const Cb& cb : cohort_[static_cast<std::size_t>(cc)]) {
-        const int li = cb.li, rj = cb.rj, a_off = cb.off, Ll = Ls[li].len, Rrj = Rs[rj].len;
+        const int li = cb.li, rj = cb.rj, Rrj = Rs[rj].len;
+        const auto [l0, l1] = u_rows(li);
+        if (l0 >= l1)
+            continue; // no O^L row of this sector reads the slot
+        const int Ll = l1 - l0;
+        const long a_off = cb.off + static_cast<long>(l0) * Rrj;
+        if (l1 - l0 < Ls[li].len)
+            tp.sub_blocks = true;
         const double sgn = (negIn && ((Ls[li].q.n + rules_.dot_qn(tm.c1).n) & 1)) ? -1.0 : 1.0;
         if (!tm.OR) {
             // Identity O^R: skip the stage-1 copy — stage 2 reads the packed Ψ block
             // directly (Ψ offsets are global, so no U space is consumed); the input
             // coupling parity folds into the stage-2 GEMM sign.
-            uslot[{li, rj}] = ~static_cast<long>(a_off);
+            uslot[{li, rj}] = ~a_off;
             if (sgn < 0)
                 upsgn.insert({li, rj});
             continue;
         }
         const BlockSparseOp& O = *tm.OR;
         for (int o = 0; o < O.nblocks(); ++o) {
-            if (!tm.keeps(1, O.bra[o]))
+            const auto [r0, r1] = tm.rows(1, O.bra[o], Rs[O.bra[o]].len);
+            if (r0 >= r1)
                 continue;
+            if (r1 - r0 < Rs[O.bra[o]].len)
+                tp.sub_blocks = true;
             if (!tm.hc && O.ket[o] == rj) {
-                const int rpr = O.bra[o], Rb = Rs[rpr].len;
+                const int rpr = O.bra[o], Rb = r1 - r0;
                 const long uo = getU(li, rpr, Ll, Rb);
-                tp.g1.push_back({colorU[uo]++, Ll, Rb, Rrj, a_off, Rrj, sgn, ladd(O, o), O.bcols(o), true, uo});
+                tp.g1.push_back(
+                    {colorU[uo]++, Ll, Rb, Rrj, a_off, Rrj, sgn, ladd(O, o), O.bcols(o), true, uo, false, r0});
             }
             else if (tm.hc && O.bra[o] == rj) {
                 const int rpr = O.ket[o], Rk = Rs[rpr].len;
                 const long uo = getU(li, rpr, Ll, Rk);
-                tp.g1.push_back({colorU[uo]++, Ll, Rk, Rrj, a_off, Rrj, sgn, ladd(O, o), O.bcols(o), false, uo});
+                tp.g1.push_back({colorU[uo]++,
+                                 Ll,
+                                 Rk,
+                                 r1 - r0,
+                                 a_off + r0,
+                                 Rrj,
+                                 sgn,
+                                 ladd(O, o),
+                                 O.bcols(o),
+                                 false,
+                                 uo,
+                                 false,
+                                 r0});
             }
         }
     }
@@ -244,7 +277,9 @@ void U1ChainExpander::expand(long u, UnitChains& tp) const {
     // (see units()).
     const bool sOL = tm.hc && tm.odd && tm.OL;
     for (const auto& [key, uo] : uslot) {
-        const int li = key.first, rj2 = key.second, Lli = Ls[li].len, Rc = Rs[rj2].len;
+        const int li = key.first, rj2 = key.second;
+        const auto [c0, c1] = u_cols(rj2);
+        const int Lli = u_rows(li).second - u_rows(li).first, Rc = c1 - c0;
         const bool upsi = uo < 0; // identity-O^R unit: B = packed Ψ
         const long boff = upsi ? ~uo : uo;
         const double us = (upsi && upsgn.count(key)) ? -1.0 : 1.0;
@@ -256,28 +291,45 @@ void U1ChainExpander::expand(long u, UnitChains& tp) const {
         }
         const BlockSparseOp& O = *tm.OL;
         for (int o = 0; o < O.nblocks(); ++o) {
-            if (!tm.keeps(0, O.bra[o]))
+            const auto [q0, q1] = tm.rows(0, O.bra[o], Ls[O.bra[o]].len);
+            if (q0 >= q1)
                 continue;
+            if (q1 - q0 < Ls[O.bra[o]].len)
+                tp.sub_blocks = true;
             if (!tm.hc && O.ket[o] == li) {
-                const int lpr = O.bra[o], Lb = Ls[lpr].len;
+                const int lpr = O.bra[o], Lb = q1 - q0;
                 const long v = getV(lpr, rj2, Lb, Rc);
-                tp.g2.push_back({colorV[v]++, Lb, Rc, Lli, ladd(O, o), O.bcols(o), false, boff, v, us, upsi});
+                tp.g2.push_back(
+                    {colorV[v]++, Lb, Rc, Lli, ladd(O, o), O.bcols(o), false, boff, v, us, upsi, false, q0});
             }
             else if (tm.hc && O.bra[o] == li) {
                 const int lpr = O.ket[o], Lk = Ls[lpr].len;
                 const long v = getV(lpr, rj2, Lk, Rc);
                 const double s2 = ((sOL && (Ls[O.ket[o]].q.n & 1)) ? -1.0 : 1.0) * us;
-                tp.g2.push_back({colorV[v]++, Lk, Rc, Lli, ladd(O, o), O.bcols(o), true, boff, v, s2, upsi});
+                tp.g2.push_back(
+                    {colorV[v]++, Lk, Rc, q1 - q0, ladd(O, o), O.bcols(o), true, boff, v, s2, upsi, false, q0});
             }
         }
     }
-    // Reduction: σ[ccp](l'-sec, r'-sec) += ζ · SRC (V, or U for an identity-O^L unit).
+    // Reduction: σ[ccp](l'-sec, r'-sec) += ζ · SRC (V, or U for an identity-O^L unit); a slot over
+    // a row range of its L sector or a column range of its R sector adds to that window of σ.
     for (const auto& [key, v] : vslot) {
         const int so = coff_[static_cast<std::size_t>((ccp * nL + key.first) * nR + key.second)];
         if (so < 0)
             continue;
         const bool fu = v < 0;
-        tp.red.push_back({fu ? ~v : v, so, Ls[key.first].len, Rs[key.second].len, tm.w, fu});
+        const int Lr = Ls[key.first].len, Rr = Rs[key.second].len;
+        const auto [r0, r1] = fu ? u_rows(key.first) : v_rows(key.first);
+        const auto [c0, c1] = u_cols(key.second);
+        MatvecPlan::Red e{fu ? ~v : v, so, r1 - r0, c1 - c0, tm.w, fu};
+        if (r1 - r0 < Lr || c1 - c0 < Rr) {
+            e.r0 = r0;
+            e.c0 = c0;
+            e.s_rows = Lr;
+            e.s_cols = Rr;
+            tp.sub_blocks = true;
+        }
+        tp.red.push_back(e);
     }
 }
 
@@ -293,8 +345,10 @@ DotBlockVec U1ChainExpander::diagonal() const {
 
     // Canonical target structure (== apply_bs's output block set), zeroed.
     DotBlockVec dv;
+    std::array<std::vector<std::array<int, 2>>, 16> secs_of; // every block's (L sector, R sector)
     for_each_canonical_block(rules_, target_, Ls_, Rs_, [&](int cc, int li, int rj) {
         dv.blk[cc].blocks.push_back({Ls_[li].start, Rs_[rj].start, DenseMatrix(Ls_[li].len, Rs_[rj].len, 0.0)});
+        secs_of[static_cast<std::size_t>(cc)].push_back({li, rj});
     });
     // Accumulate the diagonal units straight into the blocks. Parallel over blocks: group the
     // diagonal dot-transition units per cc with their operator diagonals (filled sequentially), so
@@ -302,25 +356,31 @@ DotBlockVec U1ChainExpander::diagonal() const {
     // bit-identical to the sequential loop.
     // This rank's units only (each diagonal contribution counted exactly once across ranks; the
     // solve completes the partial diagonal — the full list at one rank).
+    // keep: the rows of the unit's operator on `side` (a block of none of them gets nothing).
     struct DiagUnit {
         double w;
         const std::vector<double>*OL, *OR;
+        int side = -1;
+        const KeepRows* keep = nullptr;
     };
     std::array<std::vector<DiagUnit>, 16> diag_units;
-    // A unit applying some blocks of an operator (the matvec by cells) adds the diagonal of those
-    // blocks: the operator's diagonal with the other sectors zeroed.
-    std::map<std::pair<const std::vector<double>*, const std::vector<char>*>, std::vector<double>> kept;
+    // A unit applying some rows of an operator (the matvec by cells) adds the diagonal of those
+    // rows: the operator's diagonal with the other rows zeroed.
+    std::map<std::pair<const std::vector<double>*, const KeepRows*>, std::vector<double>> kept;
     auto keep_diag = [&](const std::vector<double>* d,
-                         const std::vector<char>* keep,
+                         const KeepRows* keep,
                          const std::vector<SecRange>& secs) -> const std::vector<double>* {
         if (!keep)
             return d;
         std::vector<double>& m = kept[{d, keep}];
         if (m.empty()) {
             m = *d;
-            for (std::size_t s = 0; s < secs.size(); ++s)
-                if (!(*keep)[s])
-                    std::fill(m.begin() + secs[s].start, m.begin() + secs[s].start + secs[s].len, 0.0);
+            for (std::size_t s = 0; s < secs.size(); ++s) {
+                const auto [lo, hi] = KeepRows::of(keep, static_cast<int>(s), secs[s].len);
+                const auto at = m.begin() + secs[s].start;
+                std::fill(at, at + std::max(lo, 0), 0.0);
+                std::fill(at + std::min(std::max(hi, lo), secs[s].len), at + secs[s].len, 0.0);
+            }
         }
         return &m;
     };
@@ -331,19 +391,42 @@ DotBlockVec U1ChainExpander::diagonal() const {
         const bool par = t.hc && t.odd && t.OL;
         diag_units[rules_.dot_pair(t.c1, t.c2)].push_back(
             {t.w,
-             keep_diag(&Ld.get(t.OL, par ? 1 : 0, parity(par)), t.keep_side == 0 ? t.keep_bra.get() : nullptr, Ls_),
-             keep_diag(&Rd.get(t.OR, 0, one), t.keep_side == 1 ? t.keep_bra.get() : nullptr, Rs_)});
+             keep_diag(&Ld.get(t.OL, par ? 1 : 0, parity(par)), t.keep_side == 0 ? t.keep.get() : nullptr, Ls_),
+             keep_diag(&Rd.get(t.OR, 0, one), t.keep_side == 1 ? t.keep.get() : nullptr, Rs_),
+             t.keep_side,
+             t.keep.get()});
     }
     for (int cc = 0; cc < rules_.n_dot_pairs(); ++cc) {
         const std::vector<DiagUnit>& tl = diag_units[cc];
         if (tl.empty())
             continue;
         BlockVec& bv = dv.blk[cc];
+        const std::vector<std::array<int, 2>>& sec = secs_of[static_cast<std::size_t>(cc)];
 #pragma omp parallel for schedule(dynamic, 1)
         for (std::size_t bi = 0; bi < bv.blocks.size(); ++bi) {
             BlockVec::Blk& blk = bv.blocks[bi];
-            for (const DiagUnit& t : tl)
-                add_outer(blk.m, t.w, t.OL->data() + blk.r0, t.OR->data() + blk.c0);
+            const KeepRows* seen = nullptr; // the kept rows [lo, hi) of the block's sector under `seen`
+            int seen_side = -1, lo = 0, hi = 0;
+            for (const DiagUnit& t : tl) {
+                if (!t.keep) {
+                    add_outer(blk.m, t.w, t.OL->data() + blk.r0, t.OR->data() + blk.c0);
+                    continue;
+                }
+                // the kept rows of the unit's operator: elsewhere its diagonal is zero
+                if (t.keep != seen || t.side != seen_side) {
+                    const std::size_t s = static_cast<std::size_t>(sec[bi][t.side == 0 ? 0 : 1]);
+                    seen = t.keep;
+                    seen_side = t.side;
+                    lo = t.keep->lo[s];
+                    hi = t.keep->hi[s];
+                }
+                if (lo >= hi)
+                    continue;
+                if (t.side == 0)
+                    add_outer(blk.m, t.w, t.OL->data() + blk.r0, t.OR->data() + blk.c0, lo, hi, 0, blk.m.cols());
+                else
+                    add_outer(blk.m, t.w, t.OL->data() + blk.r0, t.OR->data() + blk.c0, 0, blk.m.rows(), lo, hi);
+            }
         }
     }
     return dv;

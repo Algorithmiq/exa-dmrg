@@ -150,16 +150,21 @@ void forecast_bond_blocks(const RunContext& run,
     }
     f.add(MemTag::FormedPQ, pq * kD, MemPhase::FormPQ, MemPhase::Davidson, MemFigure::Exact);
     // The matvec by cells: the normal block's A/B of the row's pairs, replicated on the row from the
-    // comp-S forming through the solve (about the grid's columns times this rank's own).
+    // comp-S forming through the solve (what every rank of the row owns).
     if (in.np > 1 && run.dist.cells()) {
         const BlockShape* N = in.comp == &R ? &L : in.comp == &L ? &R : nullptr;
-        if (N)
+        if (N) {
+            const Grid g = run.dist.grid();
+            const int row = g.row_of(in.rank);
+            std::size_t rep = 0;
+            for (int c = 0; c < g.cols; ++c)
+                rep += estimate_ab_owned_doubles(run, *N, g.at(row, c), in.np);
             f.add(MemTag::BondCtx,
-                  static_cast<std::size_t>(run.dist.grid().cols) * estimate_ab_owned_doubles(run, *N, in.rank, in.np)
-                      * kD,
+                  std::max<std::size_t>(rep, 1) * kD,
                   MemPhase::CompS,
                   MemPhase::Davidson,
                   MemFigure::Bound);
+        }
     }
     if (!in.comp_ab_stashed)
         f.add(MemTag::BondCtx,

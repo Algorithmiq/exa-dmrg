@@ -87,6 +87,8 @@ std::uint64_t plan_fingerprint(const MatvecPlan& p) {
         f.i(e.transB);
         f.i(e.u_off);
         f.i(e.op_left);
+        if (p.sub_blocks)
+            f.i(e.b_row);
     }
     f.i(static_cast<long long>(p.g2.size()));
     for (const MatvecPlan::G2& e : p.g2) {
@@ -102,6 +104,8 @@ std::uint64_t plan_fingerprint(const MatvecPlan& p) {
         f.d(e.sgn);
         f.i(e.b_psi);
         f.i(e.op_right);
+        if (p.sub_blocks)
+            f.i(e.a_row);
     }
     f.i(static_cast<long long>(p.red.size()));
     for (const MatvecPlan::Red& e : p.red) {
@@ -111,6 +115,9 @@ std::uint64_t plan_fingerprint(const MatvecPlan& p) {
         f.i(e.cols);
         f.d(e.zeta);
         f.i(e.from_u);
+        if (p.sub_blocks)
+            for (int x : {e.r0, e.c0, e.s_rows, e.s_cols})
+                f.i(x);
     }
     f.i(static_cast<long long>(p.chunks.size()));
     for (const MatvecPlan::Chunk& c : p.chunks) {

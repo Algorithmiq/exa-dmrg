@@ -30,6 +30,7 @@ struct UnitChains {
     std::vector<MatvecPlan::Red> red;
     std::vector<OperandHandle> ops;
     long uloc = 0, vloc = 0;
+    bool sub_blocks = false; // see MatvecPlan::sub_blocks
     bool empty() const { return g1.empty() && g2.empty() && red.empty(); }
 };
 

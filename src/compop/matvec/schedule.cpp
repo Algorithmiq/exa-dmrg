@@ -17,10 +17,10 @@ namespace {
 
 // The batching key of a GEMM entry; runs are the equal-key ranges of the sorted entries.
 struct Key {
-    int color, left, trans, m, n, k, opld, sgnbit;
+    int color, left, trans, m, n, k, opld, sgnbit, xld;
     bool operator<(const Key& o) const {
-        return std::tie(color, left, trans, m, n, k, opld, sgnbit)
-               < std::tie(o.color, o.left, o.trans, o.m, o.n, o.k, o.opld, o.sgnbit);
+        return std::tie(color, left, trans, m, n, k, opld, sgnbit, xld)
+               < std::tie(o.color, o.left, o.trans, o.m, o.n, o.k, o.opld, o.sgnbit, o.xld);
     }
 };
 
@@ -29,17 +29,26 @@ bool flag(const std::vector<char>& v, int op) {
 }
 
 // The key of C (m×n) = sgn · op(O) · X (left) or sgn · X · op(O): the transpose and ld of the
-// stored operand O in its storage orientation (str: its slot holds Oᵀ).
-Key key_of(int color, bool left, bool trans, int ld, int m, int n, int k, double sgn, bool str) {
+// stored operand O in its storage orientation (str: its slot holds Oᵀ), and the ld of X.
+Key key_of(int color, bool left, bool trans, int ld, int m, int n, int k, double sgn, bool str, int xld) {
     const bool t = trans != str;
     const int opld = !str ? ld : left ? (t ? m : k) : (t ? k : n);
-    return {color, left ? 1 : 0, t, m, n, k, opld, sgn < 0 ? 1 : 0};
+    return {color, left ? 1 : 0, t, m, n, k, opld, sgn < 0 ? 1 : 0, xld};
 }
 
 // Stage 1, C(U) = sgn · A(Ψ) · op(B = O^R), or sgn · op(B = O^L) · Ψ (op_left): the stored operand
-// is B.
+// is B, X the packed Ψ (ld a_ld).
 Key key_g1(const MatvecPlan::G1& e, const OperandStorage& st) {
-    return key_of(e.color, e.op_left, e.transB, e.b_ld, e.rows, e.cols, e.k, e.sgn, flag(st.transposed, e.b_op));
+    return key_of(e.color,
+                  e.op_left,
+                  e.transB,
+                  e.b_ld,
+                  e.rows,
+                  e.cols,
+                  e.k,
+                  e.sgn,
+                  flag(st.transposed, e.b_op),
+                  e.a_ld);
 }
 
 // Stage 2, C(V) = sgn · op(A = O^L) · B(U or Ψ), or sgn · U · op(A = O^R) (op_right): the stored
@@ -63,7 +72,16 @@ Key key_g2(const MatvecPlan& plan, const MatvecPlan::G2& e, const OperandStorage
                          e.a_op,
                          fit != plan.op_fam_dbg.end() ? fit->second : -1);
         }
-    return key_of(e.color, !e.op_right, e.transA, e.a_ld, e.rows, e.cols, e.k, e.sgn, flag(st.transposed, e.a_op));
+    return key_of(e.color,
+                  !e.op_right,
+                  e.transA,
+                  e.a_ld,
+                  e.rows,
+                  e.cols,
+                  e.k,
+                  e.sgn,
+                  flag(st.transposed, e.a_op),
+                  e.op_right ? e.k : e.cols);
 }
 
 // One chunk's runs and entry order, local to the chunk until the concatenation rebases them.
@@ -110,6 +128,7 @@ void stage_runs(ScheduleStrategy strategy, int lanes, int lo, int hi, KeyOf key_
             run.n = key.n;
             run.k = key.k;
             run.op_ld = key.opld;
+            run.x_ld = key.xld;
             run.alpha = key.sgnbit ? -1.0 : 1.0;
         }
         for (std::size_t r = r0; r < r1; ++r)
@@ -120,7 +139,10 @@ void stage_runs(ScheduleStrategy strategy, int lanes, int lo, int hi, KeyOf key_
 }
 
 // The ζ-reductions of one chunk grouped by σ block, in first-occurrence order, plan order inside a
-// group: every σ element accumulates its contributions in plan order.
+// group: every σ element accumulates its contributions in plan order. A block with window entries
+// that share one window runs as that window with every entry and the rest of the block with the
+// entries over the whole block; with several windows as the whole block, each entry where its window
+// holds the element.
 struct RedFrag {
     std::vector<ReduceRun> runs;
     std::vector<int> order;
@@ -135,19 +157,71 @@ void reduce_runs(const MatvecPlan& plan, int lo, int hi, RedFrag& f) {
             ent.emplace_back();
         ent[it->second].push_back(i);
     }
-    for (const std::vector<int>& g : ent) {
-        const MatvecPlan::Red& r0 = plan.red[g.front()];
+    auto add = [&](const MatvecPlan::Red& b, const std::vector<int>& es, int r0, int c0, int rows, int cols, bool all) {
+        if (rows <= 0 || cols <= 0 || es.empty())
+            return;
         ReduceRun run;
-        run.s_off = r0.s_off;
-        run.len = r0.rows * r0.cols; // all entries of a group share the σ block
+        run.s_off = b.s_off;
+        run.len = rows * cols;
+        run.cols = b.s_cols;
+        run.r0 = r0;
+        run.c0 = c0;
+        run.rc = all ? -1 : cols;
         run.lo = static_cast<int>(f.order.size());
-        f.order.insert(f.order.end(), g.begin(), g.end());
+        f.order.insert(f.order.end(), es.begin(), es.end());
         run.hi = static_cast<int>(f.order.size());
         f.runs.push_back(run);
+    };
+    for (const std::vector<int>& g : ent) {
+        const MatvecPlan::Red* win = nullptr; // a window entry
+        bool one = true;                      // every window entry has its window
+        std::vector<int> whole;               // the entries over the whole block
+        for (const int i : g) {
+            const MatvecPlan::Red& e = plan.red[i];
+            if (e.s_rows <= 0) {
+                whole.push_back(i);
+                continue;
+            }
+            if (win && (e.r0 != win->r0 || e.c0 != win->c0 || e.rows != win->rows || e.cols != win->cols))
+                one = false;
+            win = win ? win : &e;
+        }
+        if (!win) { // all entries over the whole block
+            ReduceRun run;
+            run.s_off = plan.red[g.front()].s_off;
+            run.len = plan.red[g.front()].block_len();
+            run.lo = static_cast<int>(f.order.size());
+            f.order.insert(f.order.end(), g.begin(), g.end());
+            run.hi = static_cast<int>(f.order.size());
+            f.runs.push_back(run);
+            continue;
+        }
+        const MatvecPlan::Red& w = *win;
+        if (!one) {
+            add(w, g, 0, 0, w.s_rows, w.s_cols, true);
+            continue;
+        }
+        add(w, g, w.r0, w.c0, w.rows, w.cols, false);
+        // the rest of the block: the rows above and below the window, then the columns beside it
+        add(w, whole, 0, 0, w.r0, w.s_cols, false);
+        add(w, whole, w.r0 + w.rows, 0, w.s_rows - w.r0 - w.rows, w.s_cols, false);
+        add(w, whole, w.r0, 0, w.rows, w.c0, false);
+        add(w, whole, w.r0, w.c0 + w.cols, w.rows, w.s_cols - w.c0 - w.cols, false);
     }
 }
 
 } // namespace
+
+std::array<long, 2> reduce_run_sizes(const MatvecPlan& plan) {
+    std::array<long, 2> n{0, 0};
+    for (const MatvecPlan::Chunk& ck : plan.chunks) {
+        RedFrag f;
+        reduce_runs(plan, ck.red_lo, ck.red_hi, f);
+        n[0] += static_cast<long>(f.order.size());
+        n[1] += static_cast<long>(f.runs.size());
+    }
+    return n;
+}
 
 ExecSchedule GemmScheduler::schedule(const MatvecPlan& plan, const OperandStorage& st) const {
     ExecSchedule s;
