@@ -386,6 +386,10 @@ std::map<std::array<int, 5>, BlockSparseOp> form_project_all_env_gpu(
     ShDevice* shd = nullptr,
     const AbSink* ab_sink = nullptr);
 
+// The projection GEMM flops of the device grows so far on this rank, by output family (cre, A, B,
+// S, H, P, Q), counted with profiling or debug output on.
+void grow_family_flops(double out[7]);
+
 // Host counterpart of form_project_all_sys_gpu / form_project_all_env_gpu (sysSide selects the dot
 // order): the same recipe, formed and projected by the host executor. Returns the projected cre/A/B/S/H
 // keyed {family, k0..3} as the device version does, but every output on every rank; at more than one

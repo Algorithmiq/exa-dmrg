@@ -9,9 +9,11 @@
 #include <memory>
 #include <optional>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 #include "compop/backend/memory.hpp"
+#include "compop/comm/commledger.hpp"
 #include "compop/matvec/matvec.hpp"
 #include "compop/memory/planner.hpp"
 #include "compop/memory/query.hpp"
@@ -20,12 +22,21 @@
 #include "compop/solver/vector_space.hpp"
 #include "compop/store/renorm_block.hpp"
 #include "compop/store/residency.hpp"
+#include "compop/util/bsprof.hpp"
 #include "compop/util/config.hpp"
 #include "compop/util/cprof.hpp"
+#include "compop/util/profiler.hpp"
+#include "compop/util/run_context.hpp"
 
 namespace compop {
 
 namespace {
+
+// The solve probe of the current run (profiling): the plan agreement and the device vote.
+SolveProbe* solve_probe() {
+    const RunContext* r = current_run();
+    return r && cprof_on() ? &r->prof.solve : nullptr;
+}
 
 constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
 
@@ -107,7 +118,15 @@ double device_attempt(Matvec& mv,
                 mv.drop_device();
             }
         }
-        const SolveAgreement a = dist.distributed() ? agree_solve(local, k) : local;
+        if (SolveProbe* sp = solve_probe(); sp && dist.distributed())
+            sp->mark_agree(cprof_now());
+        SolveAgreement a = local;
+        if (dist.distributed()) {
+            CommLabel _l("mv/agree");
+            a = agree_solve(local, k);
+        }
+        if (SolveProbe* sp = solve_probe(); sp && dist.distributed())
+            sp->mark_agreed(cprof_now());
         const long rows = static_cast<long>(a.v[SolveAgreement::Rows]);
         const std::size_t min_bytes =
             rows > 0 ? dav_working_bytes(kDavMinSubspace, static_cast<int>(rows), dist.size()) : std::size_t{0};
@@ -187,7 +206,12 @@ double device_attempt(Matvec& mv,
     // One vote carries both outcomes: 2 = device path on this rank, 1 = host path with a usable
     // matvec, 0 = the executor could not be built here.
     int vote = ok ? 2 : (build_failed ? 0 : 1);
-    dist.agree_min(vote);
+    if (SolveProbe* sp = solve_probe())
+        sp->mark_vote(cprof_now());
+    {
+        CommLabel _l("mv/vote");
+        dist.agree_min(vote);
+    }
     ok = vote == 2 ? 1 : 0;
     // A rank without an executor runs the host matvec, which needs host operator values; device-
     // resident operators have none, so every rank stops here together.
@@ -214,8 +238,12 @@ double device_attempt(Matvec& mv,
     res.kcap = kcap;
     try {
         const MatvecPlan& p = mv.device_plan();
+        const bool prof = bsprof_on();
+        const double tp0 = prof ? bsprof_now() : 0.0;
         std::vector<double> pdiag = p.psi.pack(diag);
         std::vector<double> ppsi = k > 1 ? pack_roots(p.psi, *t.roots) : p.psi.pack(*t.psi);
+        if (prof)
+            bsprof_add(BsPhase::Pack, bsprof_now() - tp0);
         std::optional<CProfScope> sc;
         if (o.device_scope)
             sc.emplace(o.device_scope);
@@ -234,11 +262,17 @@ double device_attempt(Matvec& mv,
         }
         if (k > 1) {
             const DavidsonRoots dr = davidson_block(*mv.executor(), *space, dist, d, k, pdiag.data(), ppsi.data());
+            const double tu0 = prof ? bsprof_now() : 0.0;
             unpack_roots(p.psi, ppsi, dr, *t.roots, res);
+            if (prof)
+                bsprof_add(BsPhase::Unpack, bsprof_now() - tu0);
             return dr.energies.front();
         }
         const double e = davidson(*mv.executor(), *space, dist, d, pdiag.data(), ppsi.data(), iterations);
+        const double tu0 = prof ? bsprof_now() : 0.0;
         *t.psi = p.psi.unpack(ppsi);
+        if (prof)
+            bsprof_add(BsPhase::Unpack, bsprof_now() - tu0);
         return e;
     }
     catch (const GpuDavidsonFallback& ex) {

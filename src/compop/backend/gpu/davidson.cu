@@ -20,6 +20,7 @@
 #include "compop/solver/linear_operator.hpp"
 #include "compop/solver/vector_space.hpp"
 #include "compop/store/residency.hpp"
+#include "compop/util/bsprof.hpp" // the apply's wall time
 #include "compop/util/config.hpp"
 #include "compop/util/cprof.hpp" // CProfScope — attribute the two per-iteration device collectives
 
@@ -311,13 +312,18 @@ public:
     // W — the only part of σ this rank ever needs.
     void apply(LinearOperator& op, int k) override {
         double* w = W_->p + static_cast<std::size_t>(k) * nl_;
+        const double t0 = bsprof_on() ? bsprof_now() : 0.0;
         if (nranks_ > 1) {
             op.apply_device(in_->p, out_->p);
+            if (bsprof_on())
+                bsprof_add(BsPhase::Apply, bsprof_now() - t0);
             CProfScope _sr("mv/sigma-reduce");
             dist_.reduce_scatter_device(out_->p, w, nl_);
         }
         else {
             op.apply_device(V_->p + static_cast<std::size_t>(k) * nl_, w);
+            if (bsprof_on())
+                bsprof_add(BsPhase::Apply, bsprof_now() - t0);
         }
     }
 
@@ -419,12 +425,18 @@ public:
                 }
                 check_gpu(cudaMemset(out_->p, 0, cn * static_cast<std::size_t>(nranks_) * sizeof(double)),
                           "zero sigma");
+                const double t0 = bsprof_on() ? bsprof_now() : 0.0;
                 op.apply_block_device(in_->p, out_->p, BlockLayout{c, nl_});
+                if (bsprof_on())
+                    bsprof_add(BsPhase::Apply, bsprof_now() - t0);
                 CProfScope _sr("mv/sigma-reduce");
                 dist_.reduce_scatter_device(out_->p, w, cn);
             }
             else {
+                const double t0 = bsprof_on() ? bsprof_now() : 0.0;
                 op.apply_block_device(v, w, BlockLayout{c, nl_});
+                if (bsprof_on())
+                    bsprof_add(BsPhase::Apply, bsprof_now() - t0);
             }
         }
     }

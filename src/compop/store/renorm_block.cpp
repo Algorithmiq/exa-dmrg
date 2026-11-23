@@ -1628,10 +1628,13 @@ RenormBlock grow_renorm_gpu(const RunContext& run,
     // let the caller free the old block now instead of holding it next to the fully-built Y.
     if (on_sources_done)
         on_sources_done();
-    take_projected(run, Y, R, externals, &shd);
-    if (streamed)
-        Y.ab_stub = true;
-    seal_ids(Y); // the spill's stubs and the stash registration carry the identities
+    {
+        CProfScope _t("grow/take");
+        take_projected(run, Y, R, externals, &shd);
+        if (streamed)
+            Y.ab_stub = true;
+        seal_ids(Y); // the spill's stubs and the stash registration carry the identities
+    }
     // Renormalize the stored complementary compop P,Q. P,Q are linear in A,B,
     // so renormalizing them equals forming them from the already-renormalized A,B —
     // the W·Astack GEMM on the GPU. The A,B it reads are the device-resident copies
@@ -1643,7 +1646,10 @@ RenormBlock grow_renorm_gpu(const RunContext& run,
         CProfScope _t("grow/ab_spill");
         spill_ab(Y, *ab_spill, ab_layout);
     }
-    register_ops_resident(Y, ab_layout, abctx);
+    {
+        CProfScope _t("grow/finish");
+        register_ops_resident(Y, ab_layout, abctx);
+    }
     if (form_pq) {
         {
             CProfScope _t("grow/gpu_formP");
@@ -1654,6 +1660,7 @@ RenormBlock grow_renorm_gpu(const RunContext& run,
             Y.Q = form_comp_Q_gpu(run, Y, ints, externals, &abctx);
         }
     }
+    CProfScope _t("grow/finish");
     poison_foreign_ops(run, Y);
     distribute_stores(run, Y);
     seal_ids(Y);

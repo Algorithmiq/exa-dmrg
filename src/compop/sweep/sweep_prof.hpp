@@ -79,12 +79,19 @@ void arrival_mark(const RunContext& ctx, int step); // closes `step`: the time s
 void arrival_settle(const RunContext& ctx);         // collective: every rank calls it at the vote
 void arrival_report_and_reset(const RunContext& ctx);
 
+// Solve probe (profiling, several ranks): every rank times the steps of each bond solve (the
+// SolveStep list); the sweep summary gathers them and prints, as `[solve]`, the latest rank's
+// excess over the mean per step, the σ reduce wait per rank and how much of it the spread of the
+// apply times explains.
+void solve_probe_begin(const RunContext& ctx);
+void solve_probe_end(const RunContext& ctx);
+
 // Capture of every cumulative profiling accumulator at a point in time; the summary prints the
 // delta between two snapshots, so each block shows only that sweep's (or the warm-up's) cost.
 struct ProfSnap {
     double wall = 0, build = 0, mv = 0, dec = 0, grow = 0, pred = 0, os = 0, ol = 0;
     double meas = 0, msh = 0; // measurement hook total / its hydration share
-    double bs[11] = {0}, rg[5] = {0}, hp[7] = {0};
+    double bs[kBsPhases] = {0}, rg[5] = {0}, hp[7] = {0};
     double mvf = 0, gwf = 0;            // cumulative FP64 GEMM flops: matvec (GpuExecutor) / grow (resident executor)
     double mvff[8] = {0};               // matvec flops by operand family (profiling >= 3)
     double mvup = 0;                    // cumulative matvec operand upload (bytes)
@@ -168,6 +175,13 @@ struct ProfSnap {
     double p_plan = 0, p_form = 0, p_run = 0, p_shr = 0; // predict sub-splits (plan/queue/device run/share)
     double p_part = 0, p_iso = 0;                        // the per-root parts whole, the isometry fetch
     double g_recipe = 0, g_fexec = 0, g_fmerge = 0, g_fctx = 0, g_funpack = 0; // gpu_proj internals
+    // gpu_proj: the host plan, the S/H completion (issue + wait, unpack) and the A/B stream
+    double g_plan1 = 0, g_shred = 0, g_shunp = 0, g_abstr = 0;
+    // the grow outside the projection: the forecast, the source's release, taking the projected
+    // operators, registering and distributing the stores, closing the windows
+    double g_fcast = 0, g_free = 0, g_take = 0, g_fin = 0, g_loc = 0;
+    double gff[7] = {0, 0, 0, 0, 0, 0, 0}; // grow projection GEMM flops by family (grow_family_flops)
+    double mv_guess = 0, mv_vec = 0;       // the solve's guess canonicalization / Davidson vector transfers
 };
 
 // Fill `s` from the timers + the global counters. ooc_save_wait/ooc_load_wait are the values to

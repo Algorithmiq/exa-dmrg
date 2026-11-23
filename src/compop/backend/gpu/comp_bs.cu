@@ -1912,6 +1912,10 @@ void GpuExecutor::pipeline(int a) {
     // sequential issue. A failed stream setup falls back to the default stream. A stage graph
     // holds the same calls on the same lanes, so its launches give the same bits.
     // graph: null = direct calls; else the stage's graph slot, captured when empty, then launched.
+    // graph_s: the host seconds of the stage's capture and instantiation (profiling), which the
+    // GEMM bucket leaves out.
+    const bool gprof = bsprof_on();
+    double graph_s = 0.0;
     auto run_stage = [&](const std::vector<GemmRun>& runs,
                          int lo,
                          int hi,
@@ -1999,6 +2003,7 @@ void GpuExecutor::pipeline(int a) {
             check_gpu(cudaGraphLaunch(*graph, 0), "gemm stage graph");
             return;
         }
+        const double tg0 = graph && gprof ? bsprof_now() : 0.0;
         if (graph && cudaStreamBeginCapture(g_gs.cap, cudaStreamCaptureModeThreadLocal) == cudaSuccess) {
             issue_on(g_gs.cap);
             cudaGraph_t g = nullptr;
@@ -2007,6 +2012,8 @@ void GpuExecutor::pipeline(int a) {
                 cudaStreamEndCapture(g_gs.cap, &g) == cudaSuccess && g && cudaGraphInstantiate(&x, g, 0) == cudaSuccess;
             if (g)
                 cudaGraphDestroy(g);
+            if (gprof)
+                graph_s += bsprof_now() - tg0;
             if (ok) {
                 *graph = x;
                 check_gpu(cudaGraphLaunch(x, 0), "gemm stage graph");
@@ -2118,9 +2125,11 @@ void GpuExecutor::pipeline(int a) {
         {
             double t = prof ? mark("prof sync (stage-1 gemm)") : 0.0;
             if (prof) {
-                bsprof_add(BsPhase::Gemm, t - tp);
+                bsprof_add(BsPhase::Gemm, t - tp - graph_s);
+                bsprof_add(BsPhase::Graph, graph_s);
                 if (dump)
-                    im.dump_meas.gemm1_s += t - tp;
+                    im.dump_meas.gemm1_s += t - tp - graph_s;
+                graph_s = 0.0;
                 tp = t;
             }
         }
@@ -2138,9 +2147,11 @@ void GpuExecutor::pipeline(int a) {
         {
             double t = prof ? mark("prof sync (stage-2 gemm)") : 0.0;
             if (prof) {
-                bsprof_add(BsPhase::Gemm, t - tp);
+                bsprof_add(BsPhase::Gemm, t - tp - graph_s);
+                bsprof_add(BsPhase::Graph, graph_s);
                 if (dump)
-                    im.dump_meas.gemm2_s += t - tp;
+                    im.dump_meas.gemm2_s += t - tp - graph_s;
+                graph_s = 0.0;
                 tp = t;
             }
         }

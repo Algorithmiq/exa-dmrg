@@ -902,7 +902,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
             CProfScope _m("grow/fap_merge"); // phase 2 sequential remap (local→global pool indices)
             for (int p = lo; p < hi; ++p) {
                 SubPlan& pl = plans[p];
-                if (run.cfg.debug) { // per-family GEMM work — sizes what distributing a family buys
+                if (run.cfg.debug || cprof_on()) { // per-family GEMM work: what distributing a family buys
                     double fl = 0.0;
                     for (const ResidentGemm& g : pl.g1)
                         fl += 2.0 * g.m * g.n * g.k;
@@ -1098,6 +1098,11 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
     return result;
 }
 } // namespace
+
+void grow_family_flops(double out[7]) {
+    for (int i = 0; i < 7; ++i)
+        out[i] = g_fap_family_flops[i];
+}
 
 std::map<std::array<int, 5>, BlockSparseOp> form_project_facs_gpu(const RunContext& run,
                                                                   const std::vector<SContrib>& recipe,
