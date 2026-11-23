@@ -1,5 +1,7 @@
 #pragma once
 
+#include <vector>
+
 #include "compop/util/bsprof.hpp" // kBsPhases
 
 // The profiling of one run: its verbosity, the phase timers of its sweeps and the figures its
@@ -55,6 +57,41 @@ struct ArrivalProbe {
     int bonds = 0;
 };
 
+// The steps of the solve probe (sweep/sweep_prof.hpp): this rank's seconds per solved bond.
+enum SolveStep {
+    kSolPre = 0, // the solve's start to the plan agreement: the diagonal, the guess, the plan
+    kSolCtor,    // the agreement to the device vote: the executor and its operand upload
+    kSolApply,   // the applies, each to its finished pipeline
+    kSolGemm,    // their GEMMs
+    kSolKern,    // their kernels
+    kSolGraph,   // their graph builds
+    kSolSigma,   // the σ reduces: the wait for the latest rank and the transfer
+    kSolRest,    // the vote to the end, less the applies and the σ reduces
+    kSolApplies, // the number of applies
+    kSolSteps
+};
+
+struct SolveProbe {
+    double t0 = -1.0; // the solve's start (< 0: no open solve)
+    double t_agree = -1.0, t_agreed = -1.0, t_vote = -1.0;
+    double c0[6] = {};         // the counters at the start (sweep/sweep_prof.cpp)
+    std::vector<double> bonds; // kSolSteps per solved bond
+    // The marks inside an open solve: entry into and exit from the plan agreement, entry into the
+    // device vote.
+    void mark_agree(double t) {
+        if (t0 >= 0.0)
+            t_agree = t;
+    }
+    void mark_agreed(double t) {
+        if (t0 >= 0.0)
+            t_agreed = t;
+    }
+    void mark_vote(double t) {
+        if (t0 >= 0.0)
+            t_vote = t;
+    }
+};
+
 // The sweep's maxima of the [vram2] components and the least free device memory seen.
 struct Vram2Peaks {
     double max[8] = {};
@@ -79,6 +116,7 @@ public:
     SweepTimers tim;
     StorePeaks store;
     ArrivalProbe arrival;
+    SolveProbe solve;
     Vram2Peaks vram2;
     double cost_prev[kBsPhases] = {}; // the bsprof phases at the previous cost dump
     int bond_iterations = 0;          // the Davidson iterations of the last bond solve

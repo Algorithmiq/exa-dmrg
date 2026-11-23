@@ -1347,10 +1347,13 @@ void take_projected(const RunContext& run,
         return it != R.end() ? std::move(it->second) : BlockSparseOp();
     };
     for (int a = 0; a < nloc; ++a)
-        for (int s = 0; s < n1; ++s) {
+        for (int s = 0; s < n1; ++s)
             Y.cre[a][s] = take({recipe_code(Fam::Cre), Y.e.orbs[a], s, 0, 0});
-            Y.des[a][s] = bs_adjoint(rules, Y.cre[a][s], 1, Y.secs);
-        }
+    // every des is the adjoint of its own cre: one orbital and channel per iteration
+    const int nad = nloc * n1;
+#pragma omp parallel for schedule(dynamic, 1)
+    for (int i = 0; i < nad; ++i)
+        Y.des[i / n1][i % n1] = bs_adjoint(rules, Y.cre[i / n1][i % n1], 1, Y.secs);
     // Base-only store (KY09 §III.A): the recipes emit only the canonical half, the pairs of sites
     // μ_i <= μ_j, A off the diagonal and on it where it exists.
     for (int gi : Y.e.orbs)
@@ -1613,19 +1616,28 @@ RenormBlock grow_renorm_gpu(const RunContext& run,
     // let the caller free the old block now instead of holding it next to the fully-built Y.
     if (on_sources_done)
         on_sources_done();
-    take_projected(run, Y, R, externals, &shd);
-    if (streamed)
-        Y.ab_stub = true;
-    seal_ids(Y); // the spill's stubs and the stash registration carry the identities
-    // P and Q are linear in A and B, so renormalizing them equals forming them from the renormalized
-    // A/B (form_comp_P/Q_gpu), which reads the device copies registered below (register_ops_resident).
+    {
+        CProfScope _t("grow/take");
+        take_projected(run, Y, R, externals, &shd);
+        if (streamed)
+            Y.ab_stub = true;
+        seal_ids(Y); // the spill's stubs and the stash registration carry the identities
+    }
+    // Renormalize the stored complementary compop P,Q. P,Q are linear in A,B,
+    // so renormalizing them equals forming them from the already-renormalized A,B —
+    // the W·Astack GEMM on the GPU. The A,B it reads are the device-resident copies
+    // (register_ops_resident) → no GPU→host→GPU round-trip. Bit-identical to the direct
+    // Eqs.-15-18 projection; P,Q stay stored compop.
     // Offload: stub the stash-covered A/B first (spill_ab is layout-gated), then register them
     // under their ids, which the stubs carry and every later consumer looks up.
     if (ab_spill) {
         CProfScope _t("grow/ab_spill");
         spill_ab(Y, *ab_spill, ab_layout);
     }
-    register_ops_resident(Y, ab_layout, abctx);
+    {
+        CProfScope _t("grow/finish");
+        register_ops_resident(Y, ab_layout, abctx);
+    }
     if (form_pq) {
         {
             CProfScope _t("grow/gpu_formP");
@@ -1636,6 +1648,7 @@ RenormBlock grow_renorm_gpu(const RunContext& run,
             Y.Q = form_comp_Q_gpu(run, Y, ints, externals, &abctx);
         }
     }
+    CProfScope _t("grow/finish");
     poison_foreign_ops(run, Y);
     distribute_stores(run, Y);
     seal_ids(Y);

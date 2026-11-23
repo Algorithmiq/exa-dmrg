@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -968,7 +969,9 @@ void BondOps::build(int b, int grow_dir, BondShape& s) {
 std::vector<double> BondOps::solve(int b, StateBlock& psi) {
     fit_roots(psi, weights());
     const double f0 = prof_ ? gpu_comp_gemm_flops() : 0.0;
+    solve_probe_begin(ctx_);
     std::vector<double> e = solve_roots(b, psi);
+    solve_probe_end(ctx_);
     if (prof_ && dist_.size() > 1) { // the bond's matvec GEMM work: its largest and its mean rank share
         double mx = gpu_comp_gemm_flops() - f0, sum = mx;
         compop_allreduce_max_doubles(&mx, 1);
@@ -1007,7 +1010,11 @@ std::vector<double> BondOps::solve_roots(int b, StateBlock& roots) {
                          hb);
         }
         rss_phase_push("davidson"); // diagonal + Krylov solve (the device plan build lands inside)
-        DotBlockVec dvDiag = plan.diagonal();
+        DotBlockVec dvDiag;
+        {
+            CProfScope _d("mv/diagonal");
+            dvDiag = plan.diagonal();
+        }
         if (use_gpu_)
             forecast_davidson(std::max(ctx_.cfg.dav_maxdim, dav_min_subspace(roots.nroots())),
                               static_cast<int>(dvDiag.stored()),
@@ -1021,6 +1028,8 @@ std::vector<double> BondOps::solve_roots(int b, StateBlock& roots) {
             std::fprintf(stderr, "[rss] b=%d diag  rss=%.0fMB diag=%.0fMB\n", b, rss_vmrss_mb(), rmb(dvDiag));
         // Canonicalize each guess to this bond's block structure (dim-checked): a stale cross-sweep
         // guess lives in a different basis and must be dropped, not mis-shaped.
+        std::optional<CProfScope> guess_scope;
+        guess_scope.emplace("mv/guess");
         for (int i = 0; i < roots.nroots(); ++i) {
             DotBlockVec& psi = roots.root(i);
             const double seed_n0 = opts_.cfg.debug ? norm(psi) : 0.0;
@@ -1036,6 +1045,7 @@ std::vector<double> BondOps::solve_roots(int b, StateBlock& roots) {
             // leaves the guess alone.
             noise_jitter(psi, opts_.cfg.noise_jitter != 0 ? noise_lam_ : 0.0, seed_n1, b, noise_seed_, i);
         }
+        guess_scope.reset();
         if (dvDiag.empty()) { // the target sector is unreachable at this bond: the sentinel, no solve
             rss_phase_pop();
             compop_park_stash_set(nullptr);
@@ -1162,6 +1172,8 @@ void BondOps::grow(int b, bool sys, const BlockC& C) {
         GpuBondCtx* out = &g1slot_[g1fill_];
         GrowAb ab; // the budget's stash cap unless the forecast places the A/B
         bool stream = false;
+        std::optional<CProfScope> forecast_scope;
+        forecast_scope.emplace("grow/forecast");
         if (!frozen_ && !C.empty()) { // the grow's sets, before it allocates them
             BlockShape X, Y;
             X.side = Y.side = sys ? 'L' : 'R';
@@ -1222,6 +1234,7 @@ void BondOps::grow(int b, bool sys, const BlockC& C) {
                              host / 1073741824.0,
                              room / 1073741824.0);
         }
+        forecast_scope.reset();
         // The projection pass is the source's last host reader (it is on disk since its own save and
         // its sources are on the device) — free the host copy mid-grow instead of holding the old
         // block next to the fully built new one. Release the consumed in-slot at the same point so
@@ -1243,6 +1256,7 @@ void BondOps::grow(int b, bool sys, const BlockC& C) {
         else if (cd_dist_ && cd_window_bond_ != b)
             cd_window_(sys ? &ensure_src() : nullptr, sys ? nullptr : &ensure_src());
         const std::function<void()> sources_done = [&] {
+            CProfScope _f("grow/free_src");
             if (in)
                 g1prev_->release_buffer();
             if (sys)
@@ -1274,10 +1288,13 @@ void BondOps::grow(int b, bool sys, const BlockC& C) {
                                                   /*form_pq=*/false,
                                                   store_.ab_off() ? &spill : nullptr,
                                                   ab);
-        compop_localize_stores(ctx_, blk[src]); // close the windows (no-op if freed)
-        if (has_other)
-            compop_localize_stores(ctx_, (sys ? store_.Rblk : store_.Lblk)[other]);
-        stash_advance(out, site);
+        {
+            CProfScope _l("grow/localize");
+            compop_localize_stores(ctx_, blk[src]); // close the windows (no-op if freed)
+            if (has_other)
+                compop_localize_stores(ctx_, (sys ? store_.Rblk : store_.Lblk)[other]);
+            stash_advance(out, site);
+        }
         // Stream the spilled A/B to the pager in the background (the block keeps stubs; one job in
         // flight — the transient never stacks across bonds).
         if (store_.ab_off() && !spill.empty()) {

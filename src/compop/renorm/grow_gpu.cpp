@@ -15,6 +15,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <unordered_map>
@@ -146,6 +147,8 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
     // rest as stubs — before its scratch slot is needed again. No chunk may span more than two
     // slabs (the ping-pong pair); the chunk cut below enforces that.
     const bool sh_dev = shd && run.comm.size > 1;
+    std::optional<CProfScope> setup_scope;
+    setup_scope.emplace("grow/sh_setup");
     struct ShKey {
         std::array<int, 5> key;                  // the S/H output key
         std::map<std::array<int, 2>, long> slot; // (bra,ket) → offset inside the key
@@ -248,6 +251,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
         sh_stage_fallback.reset(new double[static_cast<std::size_t>(std::max(sh_stage_total, 1L))]);
         sh_stage = sh_stage_fallback.get();
     }
+    setup_scope.reset();
     // Drain slab j: wait its completion and queue its owned keys to the download lane.
     auto sh_drain = [&](int j) {
         ShSlab& sl = shs[static_cast<std::size_t>(j)];
@@ -744,6 +748,8 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
     // matches the executor unpack's first-seen order, keeping the structure byte-comparable to the
     // owner's.
     std::vector<SubPlan> plans;
+    std::optional<CProfScope> flat_scope;
+    flat_scope.emplace("grow/flatten");
     for (int op = 0; op < nop; ++op) {
         if (structOnly[op]) {
             BlockSparseOp& bs = result[keyList[op]];
@@ -766,6 +772,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
             plans.push_back(std::move(sp));
     }
     const int nplan = static_cast<int>(plans.size());
+    flat_scope.reset();
 
     // Diagnostic: the result pool summed over all sub-plans and the largest sub-plan, which holds about
     // RES_BUDGET (more only for a single larger fac).
@@ -827,6 +834,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
         }
         if (ab_total <= stash_cap) { // fits ⇒ stash device-resident
             ab_off = std::move(cand);
+            CProfScope _a("grow/ab_alloc");
             ab_ctx->alloc_resident(ab_total);
             if (ab_layout)
                 for (const auto& kv : ab_off) {
@@ -893,7 +901,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
             CProfScope _m("grow/fap_merge"); // phase 2 sequential remap (local→global pool indices)
             for (int p = lo; p < hi; ++p) {
                 SubPlan& pl = plans[p];
-                if (run.cfg.debug) { // per-family GEMM work — sizes what distributing a family buys
+                if (run.cfg.debug || cprof_on()) { // per-family GEMM work: what distributing a family buys
                     double fl = 0.0;
                     for (const ResidentGemm& g : pl.g1)
                         fl += 2.0 * g.m * g.n * g.k;
@@ -1089,6 +1097,11 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
 }
 } // namespace
 
+void grow_family_flops(double out[7]) {
+    for (int i = 0; i < 7; ++i)
+        out[i] = g_fap_family_flops[i];
+}
+
 std::map<std::array<int, 5>, BlockSparseOp> form_project_facs_gpu(const RunContext& run,
                                                                   const std::vector<SContrib>& recipe,
                                                                   const std::vector<DenseMatrix>& dots,
@@ -1130,7 +1143,10 @@ std::map<std::array<int, 5>, BlockSparseOp> form_project_all_sys_gpu(
         CProfScope _r("grow/recipe");
         comp_grow_recipe(run, X, p, ints, externals, bx, /*sysSide=*/true, recipe, dots);
     }
-    gpu_bs_release_matvec_buffers(); // matvec done for this bond → free its pool so the grow reuses the VRAM
+    {
+        CProfScope _r("grow/release_mv");
+        gpu_bs_release_matvec_buffers(); // matvec done for this bond → free its pool so the grow reuses the VRAM
+    }
     return form_and_project_facs_gpu(run,
                                      recipe,
                                      dots,
@@ -1163,7 +1179,10 @@ std::map<std::array<int, 5>, BlockSparseOp> form_project_all_env_gpu(
         CProfScope _r("grow/recipe");
         comp_grow_recipe(run, X, p, ints, externals, bx, /*sysSide=*/false, recipe, dots);
     }
-    gpu_bs_release_matvec_buffers(); // matvec done for this bond → free its pool so the grow reuses the VRAM
+    {
+        CProfScope _r("grow/release_mv");
+        gpu_bs_release_matvec_buffers(); // matvec done for this bond → free its pool so the grow reuses the VRAM
+    }
     return form_and_project_facs_gpu(run,
                                      recipe,
                                      dots,

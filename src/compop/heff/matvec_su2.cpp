@@ -1,6 +1,7 @@
 #include "compop/heff/matvec_su2.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <map>
@@ -499,12 +500,28 @@ double chain_weight_su2(const SymmetryRules& rules,
 }
 
 DotBlockVec canonical_psi_su2(const CompH& h) {
+    // The block list first, then the zero blocks allocated and filled in parallel.
     DotBlockVec v;
+    std::vector<std::array<int, 3>> shape; // dot pair, rows, cols per block in list order
     for (const CoupledEntry& a : h.cbL.e)
         for (const CoupledEntry& b : h.cbR.e)
-            if (in_target(a, b, h.target))
-                v.blk[su2_rules().dot_pair(a.dot, b.dot)].blocks.push_back(
-                    {a.start, b.start, DenseMatrix(a.len, b.len, 0.0)});
+            if (in_target(a, b, h.target)) {
+                const int cc = su2_rules().dot_pair(a.dot, b.dot);
+                v.blk[cc].blocks.push_back({a.start, b.start, DenseMatrix()});
+                shape.push_back({cc, a.len, b.len});
+            }
+    std::vector<DenseMatrix*> dst;
+    dst.reserve(shape.size());
+    std::array<std::size_t, kDotSlots> at{};
+    for (const auto& sh : shape) {
+        const std::size_t cc = static_cast<std::size_t>(sh[0]);
+        dst.push_back(&v.blk[cc].blocks[at[cc]++].m);
+    }
+    const long nb = static_cast<long>(shape.size());
+#pragma omp parallel for schedule(dynamic, 8)
+    for (long i = 0; i < nb; ++i)
+        *dst[static_cast<std::size_t>(i)] =
+            DenseMatrix(shape[static_cast<std::size_t>(i)][1], shape[static_cast<std::size_t>(i)][2], 0.0);
     return v;
 }
 

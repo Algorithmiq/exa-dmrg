@@ -30,7 +30,11 @@ std::vector<double> PsiLayout::pack(const DotBlockVec& v) const {
         for (const BlockVec::Blk& b : v.blk[cc].blocks)
             in[cc].emplace(block_key(b.r0, b.c0), &b.m);
     std::vector<double> P(static_cast<std::size_t>(total), 0.0);
-    for (const Blk& b : blk) {
+    // the blocks land at disjoint offsets: copied in parallel
+    const long nb = static_cast<long>(blk.size());
+#pragma omp parallel for schedule(dynamic, 8)
+    for (long i = 0; i < nb; ++i) {
+        const Blk& b = blk[static_cast<std::size_t>(i)];
         const auto& m = in[static_cast<std::size_t>(b.cc)];
         const auto it = m.find(block_key(b.r0, b.c0));
         if (it != m.end())
@@ -40,11 +44,24 @@ std::vector<double> PsiLayout::pack(const DotBlockVec& v) const {
 }
 
 DotBlockVec PsiLayout::unpack(const std::vector<double>& packed) const {
+    // The block list in layout order first, then every block built from its range in parallel.
     DotBlockVec v;
+    for (const Blk& b : blk)
+        v.blk[static_cast<std::size_t>(b.cc)].blocks.push_back({b.r0, b.c0, DenseMatrix()});
+    std::vector<DenseMatrix*> dst;
+    dst.reserve(blk.size());
+    std::array<std::size_t, 16> at{};
     for (const Blk& b : blk) {
-        DenseMatrix m(b.rows, b.cols, 0.0);
-        std::copy(packed.begin() + b.off, packed.begin() + b.off + b.rows * b.cols, m.data().begin());
-        v.blk[static_cast<std::size_t>(b.cc)].blocks.push_back({b.r0, b.c0, std::move(m)});
+        const std::size_t cc = static_cast<std::size_t>(b.cc);
+        dst.push_back(&v.blk[cc].blocks[at[cc]++].m);
+    }
+    const long nb = static_cast<long>(blk.size());
+#pragma omp parallel for schedule(dynamic, 8)
+    for (long i = 0; i < nb; ++i) {
+        const Blk& b = blk[static_cast<std::size_t>(i)];
+        const auto first = packed.begin() + b.off;
+        *dst[static_cast<std::size_t>(i)] =
+            DenseMatrix(b.rows, b.cols, std::vector<double>(first, first + static_cast<long>(b.rows) * b.cols));
     }
     return v;
 }

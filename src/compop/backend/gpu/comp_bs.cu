@@ -668,10 +668,12 @@ struct GpuExecutor::Impl {
     // columns are derived from those of one (bound_a: the count they hold).
     int kcap = 1, bound_a = 1;
     // The GEMM stages as CUDA graphs (matvec_graph): per chunk the stage-1 and stage-2 graph of
-    // graph_a columns (null until captured), the applies with graph_a columns so far, and whether a
-    // capture failed (direct calls for the rest of the executor's life).
+    // graph_a columns (null until captured), the applies with graph_a columns so far, whether the
+    // executor has applied at all, and whether a capture failed (direct calls for the rest of the
+    // executor's life).
     std::vector<cudaGraphExec_t> graphs;
     int graph_a = 0, graph_applies = 0;
+    bool applied = false;
     bool graph_off = false;
     void drop_graphs() {
         for (cudaGraphExec_t& g : graphs)
@@ -1875,9 +1877,12 @@ void GpuExecutor::pipeline(int a) {
     double** C2 = a > 1 ? im.d_C2w : im.d_C2;
 
     const bool multi = g_gs.ensure();
-    // CUDA graphs from the second apply with the same column count on: the first apply issues the
-    // stages directly, the second captures each multi-run stage once and every apply launches it.
+    // CUDA graphs: an executor of one column captures each multi-run stage at its first apply and
+    // launches the graphs from then on. With more columns the first apply of a column count issues
+    // the stages directly and the second captures them, so the alternating counts of a block apply
+    // (its remainder chunk) never capture at every apply.
     const bool graphs = multi && compop_cfg().matvec_graph != 0 && !im.graph_off;
+    const bool first = !im.applied && im.kcap == 1;
     if (graphs && a != im.graph_a) {
         im.drop_graphs();
         im.graph_a = a;
@@ -1885,7 +1890,8 @@ void GpuExecutor::pipeline(int a) {
     }
     if (graphs)
         im.graphs.resize(2 * im.run_schedule.chunks.size(), nullptr);
-    const bool use_graphs = graphs && im.graph_applies > 0;
+    const bool use_graphs = graphs && (im.graph_applies > 0 || first);
+    im.applied = true;
     // One GEMM stage's runs of a chunk, one batched GEMM each, issued on the schedule's lanes (the
     // concurrent streams; fork from / join back into the default stream, so the kernels around the
     // stage stay ordered). Same-color runs write disjoint C slots; colour 0 is every slot's first
@@ -1895,6 +1901,10 @@ void GpuExecutor::pipeline(int a) {
     // sequential issue. A failed stream setup falls back to the default stream. A stage graph
     // holds the same calls on the same lanes, so its launches give the same bits.
     // graph: null = direct calls; else the stage's graph slot, captured when empty, then launched.
+    // graph_s: the host seconds of the stage's capture and instantiation (profiling), which the
+    // GEMM bucket leaves out.
+    const bool gprof = bsprof_on();
+    double graph_s = 0.0;
     auto run_stage = [&](const std::vector<GemmRun>& runs,
                          int lo,
                          int hi,
@@ -1982,6 +1992,7 @@ void GpuExecutor::pipeline(int a) {
             check_gpu(cudaGraphLaunch(*graph, 0), "gemm stage graph");
             return;
         }
+        const double tg0 = graph && gprof ? bsprof_now() : 0.0;
         if (graph && cudaStreamBeginCapture(g_gs.cap, cudaStreamCaptureModeThreadLocal) == cudaSuccess) {
             issue_on(g_gs.cap);
             cudaGraph_t g = nullptr;
@@ -1990,6 +2001,8 @@ void GpuExecutor::pipeline(int a) {
                 cudaStreamEndCapture(g_gs.cap, &g) == cudaSuccess && g && cudaGraphInstantiate(&x, g, 0) == cudaSuccess;
             if (g)
                 cudaGraphDestroy(g);
+            if (gprof)
+                graph_s += bsprof_now() - tg0;
             if (ok) {
                 *graph = x;
                 check_gpu(cudaGraphLaunch(x, 0), "gemm stage graph");
@@ -2101,9 +2114,11 @@ void GpuExecutor::pipeline(int a) {
         {
             double t = prof ? mark("prof sync (stage-1 gemm)") : 0.0;
             if (prof) {
-                bsprof_add(BsPhase::Gemm, t - tp);
+                bsprof_add(BsPhase::Gemm, t - tp - graph_s);
+                bsprof_add(BsPhase::Graph, graph_s);
                 if (dump)
-                    im.dump_meas.gemm1_s += t - tp;
+                    im.dump_meas.gemm1_s += t - tp - graph_s;
+                graph_s = 0.0;
                 tp = t;
             }
         }
@@ -2121,9 +2136,11 @@ void GpuExecutor::pipeline(int a) {
         {
             double t = prof ? mark("prof sync (stage-2 gemm)") : 0.0;
             if (prof) {
-                bsprof_add(BsPhase::Gemm, t - tp);
+                bsprof_add(BsPhase::Gemm, t - tp - graph_s);
+                bsprof_add(BsPhase::Graph, graph_s);
                 if (dump)
-                    im.dump_meas.gemm2_s += t - tp;
+                    im.dump_meas.gemm2_s += t - tp - graph_s;
+                graph_s = 0.0;
                 tp = t;
             }
         }

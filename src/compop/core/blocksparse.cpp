@@ -274,9 +274,18 @@ BlockSparseOp bs_transpose(const BlockSparseOp& A) {
     for (int a = 0; a < A.nblocks(); ++a) {
         const DenseMatrix& m = A.blk[a];
         DenseMatrix t(m.cols(), m.rows(), 0.0);
-        for (int i = 0; i < m.rows(); ++i)
-            for (int j = 0; j < m.cols(); ++j)
-                t(j, i) = m(i, j);
+        // in tiles, so the strided side stays in cache
+        constexpr int kTile = 32;
+        const int R = m.rows(), Cn = m.cols();
+        const double* src = m.data().data();
+        double* dst = t.data().data();
+        for (int i0 = 0; i0 < R; i0 += kTile)
+            for (int j0 = 0; j0 < Cn; j0 += kTile) {
+                const int i1 = std::min(R, i0 + kTile), j1 = std::min(Cn, j0 + kTile);
+                for (int i = i0; i < i1; ++i)
+                    for (int j = j0; j < j1; ++j)
+                        dst[static_cast<std::size_t>(j) * R + i] = src[static_cast<std::size_t>(i) * Cn + j];
+            }
         T.bra.push_back(A.ket[a]);
         T.ket.push_back(A.bra[a]);
         T.blk.push_back(std::move(t));

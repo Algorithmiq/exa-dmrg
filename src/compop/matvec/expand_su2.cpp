@@ -302,15 +302,23 @@ DotBlockVec SU2ChainExpander::diagonal() const {
                 ft[k] = rules_.term(ksys[k], e1.q, e1.q, e2.q, e2.q, h.target);
             const int l0 = h.sysSecs[static_cast<std::size_t>(e1.bsec)].start;
             const int r0 = h.envSecs[static_cast<std::size_t>(e2.bsec)].start;
-            for (const int i : tl) {
-                const DiagUnit& x = du[static_cast<std::size_t>(i)];
+            std::vector<double> wt(tl.size()); // each unit's weight on this block
+            for (std::size_t q = 0; q < tl.size(); ++q) {
+                const DiagUnit& x = du[static_cast<std::size_t>(tl[q])];
                 const double f = (*x.fl)[static_cast<std::size_t>(a)] * (*x.fr)[static_cast<std::size_t>(b)]
                                  * ft[static_cast<std::size_t>(x.ks)];
-                const double w = x.t->coeff * x.d1[static_cast<std::size_t>(c1)] * x.d2[static_cast<std::size_t>(c2)]
-                                 * f * (x.t->sys_jw ? jw_odd : 1.0);
-                if (w == 0.0)
-                    continue;
-                add_outer(blk.m, w, x.dl->data() + l0, x.dr->data() + r0);
+                wt[q] = x.t->coeff * x.d1[static_cast<std::size_t>(c1)] * x.d2[static_cast<std::size_t>(c2)] * f
+                        * (x.t->sys_jw ? jw_odd : 1.0);
+            }
+            const int rows = blk.m.rows(), cols = blk.m.cols(), band = outer_band_rows(blk.m);
+            for (int b0 = 0; b0 < rows; b0 += band) {
+                const int b1 = std::min(rows, b0 + band);
+                for (std::size_t q = 0; q < tl.size(); ++q) {
+                    if (wt[q] == 0.0)
+                        continue;
+                    const DiagUnit& x = du[static_cast<std::size_t>(tl[q])];
+                    add_outer(blk.m, wt[q], x.dl->data() + l0, x.dr->data() + r0, b0, b1, 0, cols);
+                }
             }
         }
     }
