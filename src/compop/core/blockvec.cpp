@@ -174,6 +174,27 @@ DotBlockVec match_structure(const DotBlockVec& v, const DotBlockVec& ref) {
     return out;
 }
 
+DotBlockVec match_structure(DotBlockVec&& v, const DotBlockVec& ref) {
+    DotBlockVec out;
+    for (int cc = 0; cc < kDotSlots; ++cc) {
+        std::map<std::pair<int, int>, DenseMatrix*> lk;
+        for (BlockVec::Blk& vb : v.blk[cc].blocks)
+            lk[{vb.r0, vb.c0}] = &vb.m;
+        for (const BlockVec::Blk& rb : ref.blk[cc].blocks) {
+            auto it = lk.find({rb.r0, rb.c0});
+            const bool ok = it != lk.end() && it->second->rows() == rb.m.rows() && it->second->cols() == rb.m.cols();
+            if (ok) {
+                out.blk[cc].blocks.push_back({rb.r0, rb.c0, std::move(*it->second)});
+                lk.erase(it); // a block is taken over once
+            }
+            else {
+                out.blk[cc].blocks.push_back({rb.r0, rb.c0, DenseMatrix(rb.m.rows(), rb.m.cols(), 0.0)});
+            }
+        }
+    }
+    return out;
+}
+
 DenseMatrix density_sys(const SymmetryRules& rules, const DotBlockVec& psi, int ML, int MR) {
     (void)MR;
     const int nd = rules.n_dot_states;

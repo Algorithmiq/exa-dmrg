@@ -390,7 +390,7 @@ BondSolveResult bond_solve(Matvec& mv,
 }
 
 double match_guess(DotBlockVec& psi, const DotBlockVec& ref) {
-    psi = match_structure(psi, ref);
+    psi = match_structure(std::move(psi), ref);
     const double n = norm(psi);
     if (n > 0.0 && n < 1e-8)
         scal(psi, 0.0);

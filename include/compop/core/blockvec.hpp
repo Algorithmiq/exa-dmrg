@@ -84,6 +84,8 @@ double norm(const DotBlockVec& v);
 // (r0,c0) block or a zero block; drop v's extras. Used to canonicalize a prediction guess (a
 // subset of the canonical structure) so the index-aligned dot/axpy in Davidson stay valid.
 DotBlockVec match_structure(const DotBlockVec& v, const DotBlockVec& ref);
+// The same, taking the matching blocks over from v instead of copying them.
+DotBlockVec match_structure(DotBlockVec&& v, const DotBlockVec& ref);
 
 // Reduced density matrices built directly from a DotBlockVec — no dense Ψ is formed. Both are
 // block-diagonal in the dot-extended QN; returned dense (the decimation diagonalizes per sector).
