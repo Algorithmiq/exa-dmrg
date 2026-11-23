@@ -18,6 +18,7 @@
 #include "compop/comm/device_coll.hpp"
 #include "compop/comm/mpi.hpp"        // compop_gather_double / compop_allreduce_sum (per-rank summary)
 #include "compop/matvec/executor.hpp" // gpu_bs_*_peak_bytes, gpu_comp_gemm_flops
+#include "compop/matvec/gemm_dump.hpp"
 #include "compop/util/bsprof.hpp"
 #include "compop/util/config.hpp"
 #include "compop/util/cprof.hpp"
@@ -1027,6 +1028,7 @@ void trace_bond_mark(int sweep, bool fwd, int b) {
     std::snprintf(text, sizeof text, "bond %d %s %d", sweep, fwd ? "fwd" : "bwd", b);
     comm_trace_mark(text);
     mem_report_bond(sweep, fwd, b);
+    gemm_dump_bond(sweep, fwd, b);
 }
 
 } // namespace compop

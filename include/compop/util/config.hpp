@@ -13,40 +13,48 @@ struct Config {
     // (The run's symmetry mode is not a tuning knob: it is RunOptions::sym — a property of the
     // problem, not of the engine's plan choices.)
     // --- Diagnostics ---------------------------------------------------------------------
-    // COMPOP_DEBUG: print the debug lines (warm-up sector coverage, the plan's host memory per bond, bond energies, the
-    // Davidson iterations of bond 0, the operator identity check).
-    bool debug = false;
-    // COMPOP_CD_DEVICE: hydrate a bond's distributed cre/des into a device region instead of host memory. -1 = on when
-    // cre/des are distributed, 0 = host hydration, 1 = on.
-    int cd_device = -1;
-    // COMPOP_RDM_VERIFY: evaluate every RDM element a second time through the per-element reference and report the
-    // largest deviation per bond (the grouped pass's correctness check; slow).
-    bool rdm_verify = false;
-    // COMPOP_COMM_SKEW: rendezvous before each blocking collective, so the ledger books the wait for the latest rank as
-    // skew instead of transfer.
-    int comm_skew = 0;
-    // COMPOP_CRASH_TRACE: on a fatal signal report rank, phase and call stack before the default action. -1/1 = on, 0 =
-    // the launcher's report.
-    int crash_trace = -1;
-    // COMPOP_RDM_BATCH_MB: device residual budget per batch of the grouped RDM sandwich (0 = auto: a quarter of the
-    // free memory, capped at 1 GB). Lower it to bound the footprint, raise it for fewer calls.
-    long rdm_batch_mb = 0;
-    // COMPOP_NAN_CHECK: after every device matvec, test σ for non-finite values and, on the first hit, scan Ψ, every
-    // operand (uploaded, formed, referenced in a resident region) and the U/V stages, report what holds the non-finite
-    // values (rank, family, formed/referenced, the GEMM that wrote them) and stop. The formed operator set is also
-    // scanned once per bond right after it is formed. Audit only — it reads every operand back.
-    int nan_check = 0;
-    // COMPOP_POISON_FOREIGN: above one rank, overwrite the values of the stores this rank does not own with NaN after
-    // every grow, so that a read of a foreign value shows as NaN. Bit mask: 1 = cre/des, 2 = S, 3 = both, 0 = off.
-    // Diagnostic.
-    int poison_foreign = 0;
-    // COMPOP_COST_DUMP: after every bond, append the matvec GEMM work of each of this rank's term keys
-    // (HTerm::cost_key, Σ over the bond's applies) to cost_r<rank>.tsv in the working directory — the input of an
-    // offline study of the term-to-rank map.
-    int cost_dump = 0;
-    // COMPOP_NET_PROBE: before the first sweep, time a device all-reduce and a device broadcast of 1, 16 and 256 MiB
-    // over the ranks and print an [net] report. Needs a device and more than one rank.
-    bool net_probe = false;
+    bool debug = false;      // COMPOP_DEBUG: warm-up sector-coverage lines + per-bond [PLAN]
+                             // host-memory breakdown dumps
+    int cd_device = -1;      // COMPOP_CD_DEVICE: distributed cre/des hydrate to the device region
+                             // only (stub block pointers resolve through the GpuBondCtx chains; no
+                             // foreign values ever enter host RAM — removes the cre/des share of the
+                             // per-rank peak). -1 = auto (on whenever the cre/des distribution is
+                             // active), 0 = kill switch (host hydration windows), 1 = force.
+    bool rdm_verify = false; // COMPOP_RDM_VERIFY: evaluate every RDM element a second time
+                             // through the per-element reference and report the largest
+                             // deviation per bond (the grouped pass's correctness check; slow).
+    int comm_skew = 0;       // COMPOP_COMM_SKEW: rendezvous before each blocking collective, so the
+                             // ledger books the wait for the latest rank as skew instead of transfer.
+    int crash_trace = -1;    // COMPOP_CRASH_TRACE: on a fatal signal report rank, phase and call
+                             // stack before the default action. -1/1 = on, 0 = the launcher's report.
+    long rdm_batch_mb = 0;   // COMPOP_RDM_BATCH_MB: device residual budget per batch of the
+                             // grouped RDM sandwich (0 = auto: a quarter of the free memory, capped
+                             // at 1 GB). Lower it to bound the footprint, raise it for fewer calls.
+    int nan_check = 0;       // COMPOP_NAN_CHECK: after every device matvec, test σ for non-finite
+                             // values and, on the first hit, scan Ψ, every operand (uploaded, formed,
+                             // referenced in a resident region) and the U/V stages, report what holds
+                             // the non-finite values (rank, family, formed/referenced, the GEMM that
+                             // wrote them) and stop. The formed operator set is also scanned once per
+                             // bond right after it is formed. Audit only — it reads every operand back.
+    int poison_foreign = 0;  // COMPOP_POISON_FOREIGN (np>1): overwrite the values of
+                             // foreign-owned stores with NaN after every grow — the distribution
+                             // audit. A consumer that reads a foreign value poisons its result and
+                             // the gates fail loudly, enumerating exactly the reads a distributed
+                             // store must eliminate. Bit mask: 1 = cre/des, 2 = S, 3 = both. A
+                             // family whose gates are poison-green is proven free of
+                             // foreign-value reads — the precondition for actually dropping it.
+    int cost_dump = 0;       // COMPOP_COST_DUMP: after every bond, append the matvec GEMM work of
+                             // each of this rank's term keys (HTerm::cost_key, Σ over the bond's applies)
+                             // to cost_r<rank>.tsv in the working directory — the input of an
+                             // offline study of the term-to-rank map.
+    int gemm_dump = 0;       // COMPOP_GEMM_DUMP: the sweep (counted from 1) whose matvec executors write
+                             // their GEMM lists to gemm_s<sweep>_<f|b><bond>_r<rank>_<n>.gdump in the
+                             // working directory, for compop_gemm_replay; COMPOP_GEMM_DUMP_BONDS and
+                             // COMPOP_GEMM_DUMP_RANKS select bonds and ranks. 0 = off.
+    bool net_probe = false;  // COMPOP_NET_PROBE: measure the machine's collective throughput
+                             // (per-owner broadcasts vs allgather vs one big broadcast) before the
+                             // first sweep and print an [net] report — the reference a measured
+                             // exchange rate needs. Costs a few seconds and one scratch buffer.
 
     // --- Davidson eigensolver ------------------------------------------------------------
     // COMPOP_DAV_MAXDIM: the largest Davidson subspace, in vectors; at least the solver's minimum (8, or 3 per root).

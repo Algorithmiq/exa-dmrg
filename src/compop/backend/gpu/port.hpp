@@ -98,5 +98,9 @@
 #ifdef COMPOP_USE_NCCL
 #include <nccl.h>
 #endif
+// cuTENSOR: the block-sparse contractions of compop_gemm_replay (no HIP counterpart)
+#ifdef COMPOP_HAVE_CUTENSOR
+#include <cutensor.h>
+#endif
 
 #endif

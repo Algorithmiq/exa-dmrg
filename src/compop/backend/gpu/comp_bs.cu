@@ -1,4 +1,5 @@
 #include "compop/matvec/executor.hpp"
+#include "compop/matvec/gemm_dump.hpp"
 #include "compop/matvec/schedule.hpp"
 
 #include "compop/backend/device.hpp"
@@ -30,7 +31,8 @@ namespace compop {
 // Block-sparse device executor for one bond's complementary-operator matvec — the device form of
 // U1Matvec::apply_bs. Ψ/σ and the stage intermediates U/V are packed per (sector,sector) block
 // (VRAM ~S× smaller than a flat per-term nterm×M_L×M_R layout). Per apply: colored/scaled O^R GEMMs
-// into U, O^L GEMMs into V, ζ-reduction into σ. Identity factors are never materialized: an
+// into U, O^L GEMMs into V (or, for a chain in the other order, O^L GEMMs into U and O^R GEMMs into
+// V), ζ-reduction into σ. Identity factors are never materialized: an
 // identity-O^R term's stage-2 GEMM reads the packed Ψ directly (G2::b_psi) and an identity-O^L
 // term's reduction reads U (Red::from_u) — no copy kernels, no U/V space for them. The parity
 // sign is the per-group GEMM alpha (cublasDgemmBatched shares one alpha → GEMMs are grouped by sign).
@@ -247,17 +249,18 @@ __global__ void form_grouped_kernel(double* const* dst,
     }
 }
 
-// The cuBLAS arguments of a schedule run (one batched GEMM over the run's pointer-array range).
-// Stage 1: C(U) = sgn · A(Ψ) · op(B = O^R); stage 2: C(V) = sgn · op(A = O^L) · B(U or Ψ). The
-// operands are row-major, so the column-major call swaps A and B.
+// The cuBLAS arguments of a schedule run (one batched GEMM over the run's pointer-array range):
+// C = sgn · X · op(O), or C = sgn · op(O) · X when the stored operand O is the left factor
+// (op_left). X is the packed Ψ or a U slot. The operands are row-major, so the column-major call
+// swaps A and B.
 struct GemmArgs {
     cublasOperation_t opA, opB;
     int lda, ldb, ldc;
 };
-// a columns (the wide layout): stage 1 has a times the rows, stage 2 a times the columns and the
-// leading dimensions of B and C.
-GemmArgs gemm_args(const GemmRun& r, bool stage2, int a = 1) {
-    if (!stage2)
+// a columns (the wide layout): X · op(O) has a times the rows, op(O) · X a times the columns and
+// the leading dimensions of X and C.
+GemmArgs gemm_args(const GemmRun& r, int a = 1) {
+    if (!r.op_left)
         return {CUBLAS_OP_N, r.trans ? CUBLAS_OP_T : CUBLAS_OP_N, r.k, r.op_ld, r.n};
     return {r.trans ? CUBLAS_OP_T : CUBLAS_OP_N, CUBLAS_OP_N, r.op_ld, r.n * a, r.n * a};
 }
@@ -716,6 +719,8 @@ struct GpuExecutor::Impl {
     std::vector<StreamStack> s_stack;
 
     double plan_flops = 0.0;                       // Σ 2·m·n·k over the plan's real GEMMs (per apply; TFLOPS counter)
+    std::string dump_path;                         // COMPOP_GEMM_DUMP: this executor's dump file
+    GemmDump::Meas dump_meas;                      // what the applies measured, appended to it at the end
     double fam_flops[8] = {};                      // plan_flops by operand family (profiling >= 3)
     std::vector<std::pair<int, double>> key_flops; // plan_flops by term key (COMPOP_COST_DUMP)
 
@@ -725,6 +730,8 @@ struct GpuExecutor::Impl {
         if (h_cache)
             gpu_free_host(h_cache);
         g_cd_referenced = false;
+        if (!dump_path.empty())
+            gemm_dump_measured(dump_path, dump_meas);
     }
 
     // The constructor phases, in order.
@@ -753,6 +760,13 @@ GpuExecutor::GpuExecutor(const MatvecPlan& plan, const GpuBondCtx* op_ctx, int k
     im.upload(plan, r);
     const double t_sched0 = prof ? bsprof_now() : 0.0;
     ExecSchedule sched = im.schedule(plan, r);
+    im.dump_path = gemm_dump_target();
+    if (!im.dump_path.empty()) {
+        GemmDumpRoutes routes;
+        routes.route.assign(r.route.begin(), r.route.end());
+        routes.transposed.assign(r.op_tr.begin(), r.op_tr.end());
+        gemm_dump_write(im.dump_path, plan, sched, routes, GemmStreams::N, im.kcap);
+    }
     const double t_form0 = prof ? bsprof_now() : 0.0;
     im.form(plan, r, sched);
     const double t_form1 = prof ? bsprof_now() : 0.0;
@@ -1580,8 +1594,11 @@ void GpuExecutor::Impl::bind(const MatvecPlan& plan, const OperandRoutes& r, Exe
         im.h_rg_cpre = gcp;
     }
 
-    // A stage's device pointer arrays, in run order. Rolling formed operands resolve to their
-    // chunk's window offsets; resident formed blocks own d_op slots, so r.dev already points at them.
+    // A stage's device pointer arrays, in run order: Ψ / the stored operand / U at stage 1, the
+    // stored operand / U or Ψ / V at stage 2, whatever order an entry's chain runs in (the issue
+    // swaps the factors of an op_left run at stage 1 and of an op_right one at stage 2). Rolling
+    // formed operands resolve to their chunk's window offsets; resident formed blocks own d_op
+    // slots, so r.dev already points at them.
     auto bind_stage = [&](bool stage2,
                           const std::vector<GemmRun>& runs,
                           const std::vector<int>& order,
@@ -1844,9 +1861,12 @@ void GpuExecutor::pipeline(int a) {
                          double** dC) {
         if (lo >= hi)
             return;
-        // stage 1 has a times the rows, stage 2 a times the columns
-        const int gm = stage2 ? 1 : a, gn = stage2 ? a : 1;
+        // The stage's arrays hold X (Ψ or U) in dA at stage 1 and in dB at stage 2, the stored
+        // operand in the other: a run whose operand side is not the stage's own swaps them.
+        // X · op(O) has a times the rows, op(O) · X a times the columns.
         auto issue = [&](cublasHandle_t h, const GemmRun& g, const GemmArgs& ga) {
+            const bool swap = g.op_left != stage2;
+            const int gm = g.op_left ? 1 : a, gn = g.op_left ? a : 1;
             return cublasDgemmBatched(h,
                                       ga.opB,
                                       ga.opA,
@@ -1854,9 +1874,9 @@ void GpuExecutor::pipeline(int a) {
                                       g.m * gm,
                                       g.k,
                                       &g.alpha,
-                                      dB + g.lo,
+                                      (swap ? dA : dB) + g.lo,
                                       ga.ldb,
-                                      dA + g.lo,
+                                      (swap ? dB : dA) + g.lo,
                                       ga.lda,
                                       &one,
                                       dC + g.lo,
@@ -1866,7 +1886,7 @@ void GpuExecutor::pipeline(int a) {
         if (!multi || hi - lo == 1) {
             for (int gi = lo; gi < hi; ++gi) {
                 const GemmRun& g = runs[static_cast<std::size_t>(gi)];
-                check_blas(issue(blas_handle(), g, gemm_args(g, stage2, a)), "bs stage");
+                check_blas(issue(blas_handle(), g, gemm_args(g, a)), "bs stage");
             }
             return;
         }
@@ -1888,7 +1908,7 @@ void GpuExecutor::pipeline(int a) {
                 join();
                 fork();
             }
-            const GemmArgs ga = gemm_args(g, stage2, a);
+            const GemmArgs ga = gemm_args(g, a);
             const cublasStatus_t st = issue(g_gs.hb[g.lane], g, ga);
             if (st != CUBLAS_STATUS_SUCCESS) {
                 std::fprintf(stderr,
@@ -1916,6 +1936,11 @@ void GpuExecutor::pipeline(int a) {
     // GPU execution, not just the async launch. The syncs serialize the (already non-overlapped)
     // pipeline — profiling-mode only; correctness/result unchanged.
     const bool prof = bsprof_on();
+    const bool dump = !im.dump_path.empty();
+    if (dump) {
+        ++im.dump_meas.applies;
+        im.dump_meas.cols += a;
+    }
     // The label names the preceding async phase — an illegal-access fault surfacing at this sync
     // then identifies the faulting kernel (async errors are reported at the next sync point).
     auto mark = [&](const char* phase) -> double {
@@ -1924,6 +1949,7 @@ void GpuExecutor::pipeline(int a) {
         return prof ? bsprof_now() : 0.0;
     };
     double tp = prof ? bsprof_now() : 0.0;
+    const double t_apply0 = tp;
 
     // σ accumulates across chunks → zero it once, up front.
     check_gpu(cudaMemset(im.d_sig, 0, im.total_sig * wa * sizeof(double)), "memset sig");
@@ -1985,6 +2011,8 @@ void GpuExecutor::pipeline(int a) {
             double t = prof ? mark("prof sync (forming)") : 0.0;
             if (prof) {
                 bsprof_add(BsPhase::Kern, t - tp);
+                if (dump)
+                    im.dump_meas.kern_s += t - tp;
                 g_mv_kern[0] += t - tp;
                 tp = t;
             }
@@ -1997,6 +2025,8 @@ void GpuExecutor::pipeline(int a) {
             double t = prof ? mark("prof sync (memset U)") : 0.0;
             if (prof) {
                 bsprof_add(BsPhase::Kern, t - tp);
+                if (dump)
+                    im.dump_meas.kern_s += t - tp;
                 g_mv_kern[1] += t - tp;
                 tp = t;
             }
@@ -2006,6 +2036,8 @@ void GpuExecutor::pipeline(int a) {
             double t = prof ? mark("prof sync (stage-1 gemm)") : 0.0;
             if (prof) {
                 bsprof_add(BsPhase::Gemm, t - tp);
+                if (dump)
+                    im.dump_meas.gemm1_s += t - tp;
                 tp = t;
             }
         }
@@ -2018,6 +2050,8 @@ void GpuExecutor::pipeline(int a) {
             double t = prof ? mark("prof sync (memset V)") : 0.0;
             if (prof) {
                 bsprof_add(BsPhase::Kern, t - tp);
+                if (dump)
+                    im.dump_meas.kern_s += t - tp;
                 g_mv_kern[2] += t - tp;
                 tp = t;
             }
@@ -2027,6 +2061,8 @@ void GpuExecutor::pipeline(int a) {
             double t = prof ? mark("prof sync (stage-2 gemm)") : 0.0;
             if (prof) {
                 bsprof_add(BsPhase::Gemm, t - tp);
+                if (dump)
+                    im.dump_meas.gemm2_s += t - tp;
                 tp = t;
             }
         }
@@ -2059,6 +2095,8 @@ void GpuExecutor::pipeline(int a) {
             double t = prof ? mark("prof sync (zeta reduction)") : 0.0;
             if (prof) {
                 bsprof_add(BsPhase::Kern, t - tp);
+                if (dump)
+                    im.dump_meas.kern_s += t - tp;
                 g_mv_kern[3] += t - tp;
                 tp = t;
             }
@@ -2073,6 +2111,8 @@ void GpuExecutor::pipeline(int a) {
     }
     if (prof)
         ++g_mv_cnt[0];
+    if (prof && dump)
+        im.dump_meas.apply_s += tp - t_apply0;
     // The window copies are queued on stream 0 ahead of the next apply's reads, so the ordering
     // holds without an extra fence. From here on the cached chunks are served from host memory.
     if (!im.cache_off.empty())
