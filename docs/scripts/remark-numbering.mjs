@@ -71,6 +71,18 @@ function headingId(node) {
   return m ? m[1] : null;
 }
 
+// The title of a heading in quotation marks, as the text of a reference to it. The
+// children are copied, so that a formula in the title is rendered in the reference too.
+function headingLabel(node) {
+  const children = structuredClone(node.children ?? []);
+  const last = children[children.length - 1];
+  if (last?.type === 'text') {
+    last.value = last.value.replace(/\s*\[#[^\]]+\]\s*$/, '');
+    if (!last.value) children.pop();
+  }
+  return [{ type: 'text', value: '“' }, ...children, { type: 'text', value: '”' }];
+}
+
 export default function remarkNumbering() {
   return (tree, file) => {
     const where = file.path ? path.relative(process.cwd(), file.path) : 'page';
@@ -93,10 +105,7 @@ export default function remarkNumbering() {
         labels.set(id, [{ type: 'text', value: `Figure ${figures}` }]);
       } else if (node.type === 'heading') {
         const id = headingId(node);
-        if (id) {
-          const title = textOf(node).replace(/\s*\[#[^\]]+\]\s*$/, '');
-          labels.set(id, [{ type: 'text', value: `“${title}”` }]);
-        }
+        if (id) labels.set(id, headingLabel(node));
       }
     });
 
