@@ -24,5 +24,30 @@ std::map<std::array<int, 4>, DotOp> reduce_facs_gpu(const RunContext& run,
                                                     bool keep_only = false,
                                                     const GpuBondCtx* ctx = nullptr);
 
+// A run of slots [s0, s1) of a key's region layout that this rank downloads: koff doubles after the
+// key's first slot, len doubles long, at `stage` in the call's owned staging.
+struct SOwnRun {
+    int s0, s1;
+    long koff, len, stage;
+};
+using SOwnRuns = std::map<const std::array<int, 2>*, std::vector<SOwnRun>>;
+
+// The comp-S forming of one call by the grid's columns (comp_s_columns.cpp). `recipe` holds every
+// contribution of the call (the zero dots pruned, the weights as built), `layout` the call's
+// rank-uniform region (keys pointed to by `runs`), `split` its S split (nullptr: every key whole on
+// its S-key owner). This rank's runs land in the host `stage` (own_total doubles, laid out by `runs`);
+// a pinned stage is filled on the download lane, which the caller drains before reading it.
+void comp_s_columns(const RunContext& run,
+                    const RenormBlock& X,
+                    const std::vector<SContrib>& recipe,
+                    const SLayout& layout,
+                    const std::vector<SecRange>& secs,
+                    const SSplit* split,
+                    const SOwnRuns& runs,
+                    long own_total,
+                    double* stage,
+                    bool stage_pinned,
+                    const GpuBondCtx* ctx);
+
 } // namespace detail
 } // namespace compop

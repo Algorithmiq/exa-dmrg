@@ -148,6 +148,18 @@ void forecast_bond_blocks(const RunContext& run,
         pq += in.np > 1 ? std::max<std::size_t>(d, 1) : d;
     }
     f.add(MemTag::FormedPQ, pq * kD, MemPhase::FormPQ, MemPhase::Davidson, MemFigure::Exact);
+    // The matvec by cells: the normal block's A/B of the row's pairs, replicated on the row from the
+    // comp-S forming through the solve (about the grid's columns times this rank's own).
+    if (in.np > 1 && run.dist.cells()) {
+        const BlockShape* N = in.comp == &R ? &L : in.comp == &L ? &R : nullptr;
+        if (N)
+            f.add(MemTag::BondCtx,
+                  static_cast<std::size_t>(run.dist.grid().cols) * estimate_ab_owned_doubles(run, *N, in.rank, in.np)
+                      * kD,
+                  MemPhase::CompS,
+                  MemPhase::Davidson,
+                  MemFigure::Bound);
+    }
     if (!in.comp_ab_stashed)
         f.add(MemTag::BondCtx,
               estimate_ab_owned_doubles(run, X, in.rank, in.np) * kD,
@@ -163,10 +175,23 @@ void forecast_bond_blocks(const RunContext& run,
           MemPhase::FormPQ,
           MemPhase::Matvec,
           MemFigure::Cap);
+    const bool columns = in.np > 1 && comp_pq_columns(run);
+    if (columns) { // the column path's buffers, held through the P and the Q forming
+        std::size_t col = 0, src = 0;
+        for (bool p : {true, false}) {
+            const std::array<std::size_t, 2> d =
+                comp_pq_column_doubles(run, X.secs, X.orbs, in.comp_ext, p, in.pq_slab, in.rank);
+            col = std::max(col, d[0]);
+            src = std::max(src, d[1]);
+        }
+        f.add(MemTag::ColRegion, col * kD, MemPhase::FormPQ, MemPhase::FormPQ, MemFigure::Bound);
+        f.add(MemTag::SrcSlices, src * kD, MemPhase::FormPQ, MemPhase::FormPQ, MemFigure::Bound);
+    }
     if (in.np > 1) {
         std::size_t slab = 0;
-        for (bool p : {true, false})
-            slab = std::max(slab, comp_pq_max_slab_doubles(run, X.secs, in.comp_ext, p, in.pq_slab) * kD);
+        if (!columns)
+            for (bool p : {true, false})
+                slab = std::max(slab, comp_pq_max_slab_doubles(run, X.secs, in.comp_ext, p, in.pq_slab) * kD);
         const std::size_t slots = static_cast<std::size_t>(std::max(2, std::min(in.s_inflight, 8)));
         const std::size_t comps = static_cast<std::size_t>(std::max(in.comps_slab, 0L)) * kD;
         f.add(MemTag::RegionScratch,
@@ -174,6 +199,20 @@ void forecast_bond_blocks(const RunContext& run,
               MemPhase::FormPQ,
               MemPhase::Matvec,
               MemFigure::Cap);
+    }
+    // the column path of the comp-S forming: at most two slabs of the comp-S budget (formed and
+    // laid out by member), a row's piece of one, this rank's rows twice (gathered and placed), and
+    // the sources received (twice: as received and by source group) and sent within the budget; the
+    // forming raises them to its layout's figures before it allocates them
+    if (in.np > 1 && in.comps_device && comp_s_by_columns(run)) {
+        const std::size_t b = static_cast<std::size_t>(std::max(in.comps_slab, 1L));
+        const std::size_t rows = static_cast<std::size_t>(std::max(run.dist.grid().rows, 1));
+        f.add(MemTag::ColRegion,
+              (2 * b + b / rows + 2 * in.comps_download) * kD,
+              MemPhase::CompS,
+              MemPhase::CompS,
+              MemFigure::Cap);
+        f.add(MemTag::SrcSlices, 3 * (b / 2) * kD, MemPhase::CompS, MemPhase::CompS, MemFigure::Cap);
     }
     // the comp-S forming's residual sources
     if (in.comps_device)

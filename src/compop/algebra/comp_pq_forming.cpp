@@ -18,15 +18,16 @@
 #include <map>
 #include <memory>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 #include "compop/algebra/dotblocks_internal.hpp"
 #include "compop/algebra/resident_exec.hpp"
 #include "compop/backend/device.hpp"
+#include "compop/backend/kernels.hpp"
 #include "compop/backend/transfer.hpp"
 #include "compop/comm/device_coll.hpp"
 #include "compop/comm/mpi.hpp"
-#include "compop/comm/mpi_ops.hpp"      // compop_allreduce_bsops — rank merge of the host partials
 #include "compop/core/explicit_su2.hpp" // SU2Coeffs
 #include "compop/core/symmetry.hpp"
 #include "compop/store/residency.hpp"
@@ -88,7 +89,7 @@ OpStore<std::array<int, 4>> form_comp_P(const RunContext& run,
         std::vector<BlockSparseOp*> ops;
         for (auto& kv : P.m)
             ops.push_back(&kv.second);
-        compop_allreduce_bsops(ops);
+        run.dist.sum_ops_host(ops);
     }
     return P;
 }
@@ -150,7 +151,7 @@ OpStore<std::array<int, 4>> form_comp_Q(const RunContext& run,
         std::vector<BlockSparseOp*> ops;
         for (auto& kv : Q.m)
             ops.push_back(&kv.second);
-        compop_allreduce_bsops(ops);
+        run.dist.sum_ops_host(ops);
     }
     return Q;
 }
@@ -853,6 +854,95 @@ static std::vector<BlockSparseOp> wastack_gpu(const RunContext& run,
     return out;
 }
 
+void col_gemm_count(bool pq, double mn, double k) {
+    if (!cprof_on())
+        return;
+    cprof_add(pq ? "formPQ/col-gflop" : "compSg/col-gflop", 2.0 * mn * k * 1e-9);
+    cprof_add(pq ? "formPQ/col-gmn" : "compSg/col-gmn", mn * 1e-9);
+    cprof_add(pq ? "formPQ/col-calls" : "compSg/col-calls", 1.0);
+}
+
+void col_gemm_time(const char* name) {
+    if (cprof_on())
+        cprof_add(name, gpu_span_seconds());
+}
+
+void pack_row_slices(const std::vector<RowSlice>& todo, double* dst, const GpuBondCtx* ctx, long budget) {
+    const OperandResolver resolver(ctx, /*streamed=*/false);
+    std::size_t lo = 0;
+    while (lo < todo.size()) {
+        OpPool op;
+        std::vector<int> res_size, out_size;
+        std::vector<ResidentRed> pre, reds;
+        std::vector<std::array<long, 5>> keep;
+        std::map<std::pair<int, bool>, int> full; // (op index, transpose) → res index of the whole op(block)
+        long res_acc = 0;
+        std::size_t hi = lo;
+        for (; hi < todo.size(); ++hi) {
+            const RowSlice& t = todo[hi];
+            const BlockSparseOp& S = *t.src;
+            const DenseMatrix& blk = S.blk[static_cast<std::size_t>(t.x)];
+            const long rows = t.rows, cols = t.cols;
+            const bool cut = t.r0 != 0 || t.r1 != rows;
+            // A row slice is read in place only from a block stored as it is; one of a transpose,
+            // or of a block whose device slot holds its transpose (a des on its cre slot), comes
+            // from the whole op(block) formed first.
+            const bool stub = S.shell();
+            const OperandHandle h = operand_handle(S, t.x);
+            const bool via_full = cut && (t.tr || resolver.locate(h).transposed);
+            if (via_full && hi > lo && res_acc + rows * cols > budget)
+                break;
+            if (stub && !(ctx && ctx->has(h)) && !compop_ab_lookup(h) && !compop_cd_lookup(h))
+                throw std::runtime_error("pack_row_slices: a stub source without a device-resident copy");
+            const OperandId sid = operand_id(S, t.x);
+            ResidentRed rd;
+            rd.out_idx = static_cast<int>(out_size.size());
+            rd.weight = t.w;
+            // the whole block in the pool (the pool keys a block by its address: a block used
+            // plainly and transposed in one call is one entry), a row slice by its offset
+            const int oi =
+                stub ? op.add_ptr(blk.data().data(), static_cast<int>(rows * cols), true, sid) : op.add(S, t.x);
+            if (!cut) { // the whole op(block)
+                rd.res_src = oi;
+                rd.src_pool = 0;
+                rd.transpose = t.tr;
+            }
+            else if (!via_full) { // rows [r0, r1) of the block itself
+                rd.res_src = oi;
+                rd.src_off = t.r0 * cols;
+                rd.src_pool = 0;
+            }
+            else { // rows [r0, r1) of op(block), formed whole first
+                auto it = full.find({oi, t.tr});
+                if (it == full.end()) {
+                    ResidentRed f;
+                    f.res_src = oi;
+                    f.out_idx = static_cast<int>(res_size.size());
+                    f.src_pool = 0;
+                    f.transpose = t.tr;
+                    f.rows = static_cast<int>(rows);
+                    f.cols = static_cast<int>(cols);
+                    pre.push_back(f);
+                    it = full.emplace(std::make_pair(oi, t.tr), f.out_idx).first;
+                    res_size.push_back(static_cast<int>(rows * cols));
+                    res_acc += rows * cols;
+                }
+                rd.res_src = it->second;
+                rd.src_pool = 1;
+                rd.src_off = t.r0 * cols;
+            }
+            rd.rows = rd.transpose ? static_cast<int>(rows) : t.r1 - t.r0;
+            rd.cols = static_cast<int>(cols);
+            reds.push_back(rd);
+            out_size.push_back(static_cast<int>((t.r1 - t.r0) * cols));
+            keep.push_back({rd.out_idx, t.at, 1, 0, 0});
+        }
+        std::vector<std::vector<double>> gout;
+        gpu_resident_batched_gemm(op.ops, res_size, {}, gout, out_size, reds, ctx, pre, dst, keep, true);
+        lo = hi;
+    }
+}
+
 namespace {
 
 // One forming group of the complementary P or Q: the outputs of one channel class (U(1): a spin
@@ -877,6 +967,725 @@ struct PQGroup {
     int lo = 0, hi = 0;              // this rank's owned output range in `keys` (owner-ordered)
     const std::vector<double>* batch_scale(int b) const { return b == 1 && !scale.empty() ? &scale : nullptr; }
 };
+
+// ---- The column path of the P/Q forming ------------------------------------------------------------
+// The grid's column c forms the rows of every output that the group's sector cut gives it, from the
+// sources of its row: the row exchanges the slices of its ranks' own sources slab by slab (a
+// transposed source already in the outputs' orientation), the column completes each slab, laid out
+// by the rows of the outputs' owners, by a reduce-scatter in equal chunks and sends each chunk's parts
+// to the rows they belong to, and every owner gathers the slices of its outputs from its row into its
+// compact region. At one column (1D, pq_scatter) the cut is the whole
+// group and the row this rank alone.
+
+// Rows [r0, r1) of the group's sector pair g = ob·nsec + ok, (r1 − r0) · cols(ok) doubles per output.
+struct ColEntry {
+    long g = 0;
+    int r0 = 0, r1 = 0;
+    long size = 0;
+};
+// One slab of a column: its entries (indices into the column's entries) and the outputs it forms
+// (ascending indices into the group's owner-ordered keys). A slab of one large entry forms a share
+// of every owner's outputs, so its pieces stay even over the rows.
+struct ColSlab {
+    std::vector<int> ent;
+    std::vector<int> outs;
+    long esum = 0;          // Σ entry sizes
+    std::vector<int> first; // per rank: its outputs in outs are [first[q], first[q + 1])
+    std::vector<long> roff; // per row: the start of its piece in the member-major layout (rows + 1)
+    long chunk = 0;         // the equal share of that layout each member of the column completes
+    long n(int q) const { return first[static_cast<std::size_t>(q) + 1] - first[static_cast<std::size_t>(q)]; }
+    long row_len(int r) const { return roff[static_cast<std::size_t>(r) + 1] - roff[static_cast<std::size_t>(r)]; }
+};
+// The layout of one group over the grid, the same on every rank.
+struct ColPlan {
+    Grid grid;
+    std::vector<std::vector<ColEntry>> ent;  // per column
+    std::vector<std::vector<ColSlab>> slabs; // per column
+    int steps = 0;                           // the most slabs of a column
+    long n_cap = 1;                          // the most sources a row stacks
+    long n_rank = 1;                         // the most sources a rank stacks
+};
+
+// The source pair sites of the group of key channel ch over the block's orbitals: what the group
+// stacks is the share of them its owners hold with blocks.
+std::vector<std::array<int, 2>> pq_source_sites(const SymmetryRules& rules,
+                                                const std::vector<int>& orbs,
+                                                const std::array<int, 2>& ch,
+                                                bool p) {
+    std::vector<std::array<int, 2>> sites;
+    if (rules.spin_adapted()) {
+        for (int gk : orbs)
+            for (int gl : orbs)
+                sites.push_back(p ? std::array<int, 2>{rules.pair_site(gl, ch[0]), rules.pair_site(gk, ch[0])}
+                                  : std::array<int, 2>{rules.pair_site(gk, ch[0]), rules.pair_site(gl, ch[0])});
+        return sites;
+    }
+    const int s = ch[0], t = ch[1];
+    for (int gk : orbs)
+        for (int gl : orbs) {
+            if (p) {
+                sites.push_back({gk * 2 + s, gl * 2 + t});
+                continue;
+            }
+            if (s == t)
+                for (int lam = 0; lam < 2; ++lam)
+                    sites.push_back({gk * 2 + lam, gl * 2 + lam});
+            sites.push_back({gk * 2 + t, gl * 2 + s});
+        }
+    return sites;
+}
+
+// The rows of every sector.
+std::vector<int> sector_rows(const std::vector<SecRange>& secs) {
+    std::vector<int> rows(secs.size());
+    for (std::size_t s = 0; s < secs.size(); ++s)
+        rows[s] = secs[s].len;
+    return rows;
+}
+
+// The most source sites a row of the grid owns and the most a rank owns.
+std::array<long, 2> pq_source_caps(const Distribution& dist, const std::vector<std::array<int, 2>>& sites) {
+    const Grid g = dist.grid();
+    std::vector<long> per_rank(static_cast<std::size_t>(dist.size()), 0), per_row(static_cast<std::size_t>(g.rows), 0);
+    for (const std::array<int, 2>& st : sites) {
+        const int r = dist.pq_source_owner(st[0], st[1]);
+        ++per_rank[static_cast<std::size_t>(r)];
+        ++per_row[static_cast<std::size_t>(g.row_of(r))];
+    }
+    return {std::max<long>(1, *std::max_element(per_row.begin(), per_row.end())),
+            std::max<long>(1, *std::max_element(per_rank.begin(), per_rank.end()))};
+}
+
+// The column layout of a group: `off` its allowed sector pairs (≥ 0), `owner` its outputs' owners in
+// ascending order, `caps` the most sources a row and a rank stack. An entry holds at most b_src
+// doubles of a row's sources; a slab at most b_out doubles of outputs and b_src of sources, or one
+// entry's share of the outputs. With the matvec by cells `cell_col` is the column of every sector (the
+// bond's cut of the block), else the group's rows are cut by their forming cost.
+ColPlan col_plan(const std::vector<long>& off,
+                 const std::vector<SecRange>& secs,
+                 const std::vector<int>& owner,
+                 int np,
+                 Grid grid,
+                 std::array<long, 2> caps,
+                 long b_out,
+                 long b_src,
+                 const std::vector<int>* cell_col = nullptr) {
+    const int nsec = static_cast<int>(secs.size());
+    const long nout = static_cast<long>(owner.size());
+    ColPlan pl;
+    pl.grid = grid;
+    pl.n_cap = std::max<long>(caps[0], 1);
+    pl.n_rank = std::max<long>(caps[1], 1);
+    b_out = std::max<long>(b_out, 1);
+    b_src = std::max<long>(b_src, 1);
+    // every rank's outputs are one run of the owner-ordered keys
+    std::vector<int> olo(static_cast<std::size_t>(np) + 1, 0);
+    for (int q = 0, k = 0; q < np; ++q) {
+        olo[static_cast<std::size_t>(q)] = k;
+        while (k < nout && owner[static_cast<std::size_t>(k)] == q)
+            ++k;
+        olo[static_cast<std::size_t>(q) + 1] = k;
+    }
+    if (olo[static_cast<std::size_t>(np)] != nout)
+        throw std::logic_error("col_plan: the outputs are not in owner order");
+    std::vector<int> rows(static_cast<std::size_t>(nsec), 0);
+    std::vector<double> cost(static_cast<std::size_t>(nsec), 0.0);
+    for (int ob = 0; ob < nsec; ++ob)
+        for (int ok = 0; ok < nsec; ++ok)
+            if (off[static_cast<std::size_t>(ob) * nsec + ok] >= 0) {
+                rows[static_cast<std::size_t>(ob)] = secs[static_cast<std::size_t>(ob)].len;
+                cost[static_cast<std::size_t>(ob)] += secs[static_cast<std::size_t>(ok)].len;
+            }
+    std::vector<std::vector<RowRange>> cut;
+    if (cell_col) { // the matvec by cells: the block's one cut, for every operator alike
+        const std::vector<int>& col = *cell_col;
+        cut.resize(static_cast<std::size_t>(grid.cols));
+        for (int s = 0; s < nsec; ++s)
+            if (rows[static_cast<std::size_t>(s)] > 0 && col[static_cast<std::size_t>(s)] >= 0)
+                cut[static_cast<std::size_t>(col[static_cast<std::size_t>(s)])].push_back(
+                    {s, 0, rows[static_cast<std::size_t>(s)]});
+    }
+    else
+        cut = sector_cut(rows, cost, grid.cols);
+    pl.ent.resize(static_cast<std::size_t>(grid.cols));
+    pl.slabs.resize(static_cast<std::size_t>(grid.cols));
+    auto finish = [&](ColSlab& sl) {
+        sl.first.assign(static_cast<std::size_t>(np) + 1, 0);
+        for (int q = 0; q <= np; ++q)
+            sl.first[static_cast<std::size_t>(q)] = static_cast<int>(
+                std::lower_bound(sl.outs.begin(), sl.outs.end(), olo[static_cast<std::size_t>(q)]) - sl.outs.begin());
+        sl.roff.assign(static_cast<std::size_t>(grid.rows) + 1, 0);
+        for (int r = 0; r < grid.rows; ++r) {
+            long n = 0;
+            for (int c = 0; c < grid.cols; ++c)
+                n += sl.n(grid.at(r, c));
+            sl.roff[static_cast<std::size_t>(r) + 1] = sl.roff[static_cast<std::size_t>(r)] + n * sl.esum;
+        }
+        sl.chunk = (sl.roff[static_cast<std::size_t>(grid.rows)] + grid.rows - 1) / grid.rows;
+    };
+    for (int c = 0; c < grid.cols; ++c) {
+        std::vector<ColEntry>& ent = pl.ent[static_cast<std::size_t>(c)];
+        for (const RowRange& rr : cut[static_cast<std::size_t>(c)])
+            for (int ok = 0; ok < nsec; ++ok) {
+                const long g = static_cast<long>(rr.sector) * nsec + ok;
+                if (off[static_cast<std::size_t>(g)] < 0)
+                    continue;
+                const long cols = secs[static_cast<std::size_t>(ok)].len;
+                const long rcap =
+                    std::min(b_src / std::max<long>(1, pl.n_cap * cols), INT32_MAX / std::max<long>(1, cols));
+                const int rmax = static_cast<int>(std::max<long>(1, rcap));
+                for (int r0 = rr.lo; r0 < rr.hi; r0 += rmax) {
+                    const int r1 = std::min(rr.hi, r0 + rmax);
+                    ent.push_back({g, r0, r1, (r1 - r0) * cols});
+                }
+            }
+        std::vector<ColSlab>& slabs = pl.slabs[static_cast<std::size_t>(c)];
+        std::vector<int> all(static_cast<std::size_t>(nout));
+        for (long k = 0; k < nout; ++k)
+            all[static_cast<std::size_t>(k)] = static_cast<int>(k);
+        ColSlab cur;
+        auto flush = [&] {
+            if (cur.ent.empty())
+                return;
+            cur.outs = all;
+            finish(cur);
+            slabs.push_back(std::move(cur));
+            cur = ColSlab();
+        };
+        for (int i = 0; i < static_cast<int>(ent.size()); ++i) {
+            const long size = ent[static_cast<std::size_t>(i)].size;
+            if (nout * size <= b_out) {
+                if (!cur.ent.empty() && (nout * (cur.esum + size) > b_out || pl.n_cap * (cur.esum + size) > b_src))
+                    flush();
+                cur.ent.push_back(i);
+                cur.esum += size;
+                continue;
+            }
+            flush();
+            const long nj = (nout * size + b_out - 1) / b_out;
+            for (long j = 0; j < nj; ++j) {
+                ColSlab sl;
+                sl.ent = {i};
+                sl.esum = size;
+                for (int q = 0; q < np; ++q) {
+                    const long a = olo[static_cast<std::size_t>(q)], n = olo[static_cast<std::size_t>(q) + 1] - a;
+                    for (long k = a + n * j / nj; k < a + n * (j + 1) / nj; ++k)
+                        sl.outs.push_back(static_cast<int>(k));
+                }
+                if (sl.outs.empty())
+                    continue;
+                finish(sl);
+                slabs.push_back(std::move(sl));
+            }
+        }
+        flush();
+        pl.steps = std::max(pl.steps, static_cast<int>(slabs.size()));
+    }
+    return pl;
+}
+
+// The cells' compaction plan of one forming group (the matvec by cells): this rank keeps the outputs of
+// the keys of its grid row (their owners are the row's ranks, a contiguous range of the owner-ordered
+// outputs), restricted to the row sectors of its column's entries. `coff` as compact_group_plan's, -1
+// for the sector pairs of other columns.
+void compact_group_cells(const std::vector<int>& owner,
+                         const std::vector<long>& off,
+                         const std::vector<SecRange>& secs,
+                         const std::vector<ColEntry>& my_ent,
+                         Grid grid,
+                         int rank,
+                         long& ctotal,
+                         std::vector<long>& coff,
+                         int& lo,
+                         int& hi) {
+    const int nsec = static_cast<int>(secs.size()), my_row = grid.row_of(rank);
+    lo = static_cast<int>(owner.size());
+    hi = 0;
+    for (int k = 0; k < static_cast<int>(owner.size()); ++k)
+        if (grid.row_of(owner[static_cast<std::size_t>(k)]) == my_row) {
+            lo = std::min(lo, k);
+            hi = k + 1;
+        }
+    if (hi <= lo)
+        lo = hi = 0;
+    std::vector<char> mine(static_cast<std::size_t>(nsec), 0);
+    for (const ColEntry& e : my_ent)
+        mine[static_cast<std::size_t>(e.g / nsec)] = 1;
+    coff.assign(static_cast<std::size_t>(nsec) * nsec, -1);
+    for (int ob = 0; ob < nsec; ++ob)
+        for (int ok = 0; ok < nsec; ++ok) {
+            const long g = static_cast<long>(ob) * nsec + ok;
+            if (off[static_cast<std::size_t>(g)] < 0 || !mine[static_cast<std::size_t>(ob)])
+                continue;
+            coff[static_cast<std::size_t>(g)] = ctotal;
+            ctotal += static_cast<long>(hi - lo) * secs[static_cast<std::size_t>(ob)].len
+                      * secs[static_cast<std::size_t>(ok)].len;
+        }
+}
+
+// The device doubles of the column path's buffers at this rank (the largest of each over the
+// steps): the formed slab, its member-major layout, the completed piece, the gathered slices, the
+// source slices sent and received (bounded by n_cap sources per entry), the received ones by entry
+// (several columns) and the weights.
+struct ColNeed {
+    long form = 0, send = 0, piece = 0, gather = 0, src_send = 0, src_recv = 0, stack = 0, weights = 0;
+    long col_region() const { return form + send + piece + gather; }
+    long src_slices() const { return src_send + src_recv + stack + weights; }
+    void max_with(const ColNeed& o) {
+        form = std::max(form, o.form);
+        send = std::max(send, o.send);
+        piece = std::max(piece, o.piece);
+        gather = std::max(gather, o.gather);
+        src_send = std::max(src_send, o.src_send);
+        src_recv = std::max(src_recv, o.src_recv);
+        stack = std::max(stack, o.stack);
+        weights = std::max(weights, o.weights);
+    }
+};
+// The column path's buffers of one family, carved from one device buffer per memory tag at the
+// sizes of its ColNeed.
+struct ColBuffers {
+    double *form = nullptr, *send = nullptr, *piece = nullptr, *gather = nullptr;
+    double *src_send = nullptr, *src_recv = nullptr, *stack = nullptr, *weights = nullptr;
+};
+
+ColNeed col_need(const ColPlan& pl, int rank) {
+    ColNeed nd;
+    const Grid g = pl.grid;
+    const int me = g.col_of(rank);
+    for (int s = 0; s < pl.steps; ++s) {
+        const std::vector<ColSlab>& mine = pl.slabs[static_cast<std::size_t>(me)];
+        if (s < static_cast<int>(mine.size())) {
+            const ColSlab& sl = mine[static_cast<std::size_t>(s)];
+            nd.form = std::max(nd.form, static_cast<long>(sl.outs.size()) * sl.esum);
+            nd.send = std::max(nd.send, g.rows * sl.chunk);
+            nd.piece = std::max(nd.piece, sl.chunk + sl.row_len(g.row_of(rank)));
+            nd.src_recv = std::max(nd.src_recv, pl.n_cap * sl.esum);
+            nd.weights =
+                std::max(nd.weights, pl.n_cap * static_cast<long>(sl.ent.size()) * static_cast<long>(sl.outs.size()));
+        }
+        long gather = 0, send = 0;
+        for (int c = 0; c < g.cols; ++c) {
+            const std::vector<ColSlab>& theirs = pl.slabs[static_cast<std::size_t>(c)];
+            if (s >= static_cast<int>(theirs.size()))
+                continue;
+            const ColSlab& sl = theirs[static_cast<std::size_t>(s)];
+            gather += sl.n(rank) * sl.esum;
+            if (c != me)
+                send += std::min(pl.n_rank, pl.n_cap) * sl.esum;
+        }
+        nd.gather = std::max(nd.gather, gather);
+        nd.src_send = std::max(nd.src_send, send);
+    }
+    nd.stack = g.cols > 1 ? nd.src_recv : 0;
+    return nd;
+}
+
+// Whether the P/Q forming takes the column path: a grid of several columns, the 1D reduce-scatter
+// setting or the matvec by cells, above one rank.
+bool pq_columns(const RunContext& run) {
+    return run.dist.distributed() && (run.dist.grid().cols > 1 || run.cfg.pq_scatter != 0 || run.dist.cells());
+}
+
+// The sources of a group's row: per column of the row the W columns of its sources (nout doubles
+// each) and per sector pair (in the outputs' orientation) the sources holding a block there, in the
+// column's order (plain batch first); this rank's own as (batch, source, block) per sector pair.
+struct RowSources {
+    std::vector<std::vector<double>> w;
+    std::vector<std::vector<std::vector<int>>> by_g;
+    std::vector<std::vector<std::array<int, 3>>> mine;
+};
+
+RowSources row_sources(const Distribution& dist, const PQGroup& C, int nsec) {
+    const long nout = static_cast<long>(C.keys.size());
+    const std::size_t npair = static_cast<std::size_t>(nsec) * nsec;
+    RowSources rs;
+    rs.mine.assign(npair, {});
+    // payload: the source count, per source its sector pairs (count, pairs), then the W columns
+    std::vector<double> pay(1, 0.0), w;
+    std::vector<long> last(npair, -1);
+    long id = 0;
+    for (int b = 0; b < 2; ++b)
+        for (std::size_t c = 0; c < C.src[b].size(); ++c, ++id) {
+            const BlockSparseOp& S = *C.src[b][c];
+            const std::size_t at = pay.size();
+            pay.push_back(0.0);
+            for (int x = 0; x < S.nblocks(); ++x) {
+                const int ob = b ? S.ket[x] : S.bra[x], ok = b ? S.bra[x] : S.ket[x];
+                const std::size_t g = static_cast<std::size_t>(ob) * nsec + ok;
+                if (C.off[g] < 0 || last[g] == id)
+                    continue; // outside the group's layout, or not the source's first block there
+                last[g] = id;
+                rs.mine[g].push_back({b, static_cast<int>(c), x});
+                pay.push_back(static_cast<double>(g));
+                pay[at] += 1.0;
+            }
+            for (long k = 0; k < nout; ++k)
+                w.push_back(C.W[b][static_cast<std::size_t>(k)][c]);
+        }
+    pay[0] = static_cast<double>(id);
+    pay.insert(pay.end(), w.begin(), w.end());
+    const int cols = dist.grid().cols;
+    double len = static_cast<double>(pay.size());
+    std::vector<double> lens(static_cast<std::size_t>(cols));
+    dist.axis_allgather_host(Distribution::Axis::Row, &len, lens.data(), 1);
+    const std::size_t width = static_cast<std::size_t>(*std::max_element(lens.begin(), lens.end()));
+    pay.resize(width, 0.0);
+    std::vector<double> all(width * cols);
+    dist.axis_allgather_host(Distribution::Axis::Row, pay.data(), all.data(), width);
+    rs.w.resize(static_cast<std::size_t>(cols));
+    rs.by_g.assign(static_cast<std::size_t>(cols), std::vector<std::vector<int>>(npair));
+    for (int c = 0; c < cols; ++c) {
+        const double* p = all.data() + static_cast<std::size_t>(c) * width;
+        const long n = static_cast<long>(p[0]);
+        std::size_t at = 1;
+        for (long i = 0; i < n; ++i) {
+            const long nb = static_cast<long>(p[at++]);
+            for (long j = 0; j < nb; ++j)
+                rs.by_g[static_cast<std::size_t>(c)][static_cast<std::size_t>(p[at++])].push_back(static_cast<int>(i));
+        }
+        rs.w[static_cast<std::size_t>(c)].assign(p + at, p + at + n * nout);
+    }
+    return rs;
+}
+
+// The column path of one group: its compact owned outputs in out_ctx at C.coff, as
+// form_group_slabbed leaves them.
+void form_group_columns(const RunContext& run,
+                        const PQGroup& C,
+                        const ColPlan& pl,
+                        const std::vector<SecRange>& secs,
+                        const ColBuffers& buf,
+                        const GpuBondCtx* ctx,
+                        GpuBondCtx* out_ctx) {
+    const Distribution& dist = run.dist;
+    const int nsec = static_cast<int>(secs.size());
+    const Grid grid = pl.grid;
+    const int rank = dist.rank(), me = grid.col_of(rank), my_row = grid.row_of(rank);
+    if (pl.steps == 0)
+        return;
+    RowSources rs;
+    {
+        CProfScope _p("formPQ/rows");
+        rs = row_sources(dist, C, nsec);
+    }
+    const std::vector<ColEntry>& my_ent = pl.ent[static_cast<std::size_t>(me)];
+    const std::vector<ColSlab>& my_slabs = pl.slabs[static_cast<std::size_t>(me)];
+    auto slab_of = [&](int c, int s) -> const ColSlab* {
+        const std::vector<ColSlab>& v = pl.slabs[static_cast<std::size_t>(c)];
+        return s < static_cast<int>(v.size()) ? &v[static_cast<std::size_t>(s)] : nullptr;
+    };
+    auto src_count = [&](int c, long g) {
+        return static_cast<long>(rs.by_g[static_cast<std::size_t>(c)][static_cast<std::size_t>(g)].size());
+    };
+    // the received source slices of step s, per sending column [entry][source][slice]
+    std::vector<std::size_t> roff(static_cast<std::size_t>(grid.cols) + 1, 0);
+    double* recv = nullptr;
+    const long budget = static_cast<long>(forming_budget_doubles(run.cfg));
+
+    // Add this rank's source slices for the slabs of `dests` = {column, slab, offset} into the
+    // zeroed dst + offset (in that column's entry order, the sources of an entry in this rank's
+    // order), weighted like the forming's batches.
+    struct Dest {
+        int c;
+        const ColSlab* sl;
+        long off;
+    };
+    auto pack = [&](const std::vector<Dest>& dests, double* dst) {
+        struct Slice {
+            int b, src, x, r0, r1, ok;
+            long g, at;
+        };
+        std::vector<Slice> todo;
+        for (const Dest& d : dests) {
+            long at = d.off;
+            for (const int ei : d.sl->ent) {
+                const ColEntry& e = pl.ent[static_cast<std::size_t>(d.c)][static_cast<std::size_t>(ei)];
+                for (const std::array<int, 3>& m : rs.mine[static_cast<std::size_t>(e.g)]) {
+                    todo.push_back({m[0], m[1], m[2], e.r0, e.r1, static_cast<int>(e.g % nsec), e.g, at});
+                    at += e.size;
+                }
+            }
+        }
+        std::vector<RowSlice> slices;
+        slices.reserve(todo.size());
+        for (const Slice& t : todo) {
+            const int ob = static_cast<int>(t.g / nsec);
+            slices.push_back({C.src[t.b][static_cast<std::size_t>(t.src)],
+                              t.x,
+                              t.b == 1,
+                              t.r0,
+                              t.r1,
+                              secs[static_cast<std::size_t>(ob)].len,
+                              secs[static_cast<std::size_t>(t.ok)].len,
+                              C.batch_scale(t.b) ? (*C.batch_scale(t.b))[static_cast<std::size_t>(t.g)] : 1.0,
+                              t.at});
+        }
+        pack_row_slices(slices, dst, ctx, budget);
+    };
+
+    // X(s): the row exchange of the source slices of every column's slab s, all partners at once,
+    // this rank's own straight into its place. The send and the receive buffer are one allocation
+    // (src_send, then src_recv), so one pack fills both.
+    auto exchange = [&](int s) {
+        CProfScope _x(s == 0 ? "formPQ/rowx0" : "formPQ/rowx"); // the first exchange under a label of its own
+        const ColSlab* mine = slab_of(me, s);
+        std::fill(roff.begin(), roff.end(), 0);
+        for (int c = 0; c < grid.cols; ++c) {
+            long n = 0;
+            if (mine)
+                for (const int ei : mine->ent) {
+                    const ColEntry& e = my_ent[static_cast<std::size_t>(ei)];
+                    n += src_count(c, e.g) * e.size;
+                }
+            roff[static_cast<std::size_t>(c) + 1] = roff[static_cast<std::size_t>(c)] + static_cast<std::size_t>(n);
+        }
+        recv = buf.src_recv;
+        double* send = buf.src_send;
+        const long rbase = static_cast<long>(recv - send);
+        std::vector<std::size_t> so(static_cast<std::size_t>(grid.cols), 0), sn(so), ro(so), rn(so);
+        std::vector<Dest> dests;
+        std::size_t at = 0;
+        for (int c = 0; c < grid.cols; ++c) {
+            const ColSlab* theirs = slab_of(c, s);
+            if (c == me) {
+                if (theirs)
+                    dests.push_back({c, theirs, rbase + static_cast<long>(roff[static_cast<std::size_t>(me)])});
+                continue;
+            }
+            long n = 0;
+            if (theirs) {
+                for (const int ei : theirs->ent) {
+                    const ColEntry& e = pl.ent[static_cast<std::size_t>(c)][static_cast<std::size_t>(ei)];
+                    n += src_count(me, e.g) * e.size;
+                }
+                dests.push_back({c, theirs, static_cast<long>(at)});
+            }
+            so[static_cast<std::size_t>(c)] = at;
+            sn[static_cast<std::size_t>(c)] = static_cast<std::size_t>(n);
+            at += static_cast<std::size_t>(n);
+            ro[static_cast<std::size_t>(c)] = roff[static_cast<std::size_t>(c)];
+            rn[static_cast<std::size_t>(c)] = roff[static_cast<std::size_t>(c) + 1] - roff[static_cast<std::size_t>(c)];
+        }
+        {
+            CProfScope _k("formPQ/pack");
+            gpu_region_zero(send, at);
+            gpu_region_zero(recv, roff.back()); // the pack adds into both
+            pack(dests, send);
+        }
+        if (grid.cols > 1)
+            dist.row_exchange(send, so, sn, recv, ro, rn);
+    };
+
+    // F(s): the column's slab s from the row's slices ([entry][output][slice]): the received slices
+    // by entry, the row's sources of an entry one after the other (column by column), and one GEMM
+    // per entry over them.
+    double* F = nullptr;
+    auto form = [&](int s) {
+        CProfScope _f("formPQ/form");
+        const ColSlab& sl = my_slabs[static_cast<std::size_t>(s)];
+        const long nsel = static_cast<long>(sl.outs.size());
+        F = buf.form;
+        gpu_region_zero(F, static_cast<std::size_t>(nsel * sl.esum));
+        std::vector<double> V;
+        struct Gemm {
+            long elems, nc, stack, v, out;
+        };
+        std::vector<Gemm> gemms;
+        std::vector<std::array<long, 3>> segs;
+        std::vector<long> eoff(static_cast<std::size_t>(grid.cols), 0); // per column: its entries so far
+        const long nout = static_cast<long>(C.keys.size());
+        long foff = 0, at = 0;
+        for (const int ei : sl.ent) {
+            const ColEntry& e = my_ent[static_cast<std::size_t>(ei)];
+            long n = 0;
+            for (int c = 0; c < grid.cols; ++c)
+                n += static_cast<long>(rs.by_g[static_cast<std::size_t>(c)][static_cast<std::size_t>(e.g)].size());
+            if (n) {
+                const long v = static_cast<long>(V.size());
+                V.resize(V.size() + static_cast<std::size_t>(n * nsel));
+                long i0 = 0;
+                for (int c = 0; c < grid.cols; ++c) {
+                    const std::vector<int>& srcs = rs.by_g[static_cast<std::size_t>(c)][static_cast<std::size_t>(e.g)];
+                    const long nc = static_cast<long>(srcs.size());
+                    const std::vector<double>& w = rs.w[static_cast<std::size_t>(c)];
+                    for (long k = 0; k < nsel; ++k)
+                        for (long i = 0; i < nc; ++i)
+                            V[static_cast<std::size_t>(v + i0 + i + k * n)] = w[static_cast<std::size_t>(
+                                srcs[static_cast<std::size_t>(i)] * nout + sl.outs[static_cast<std::size_t>(k)])];
+                    if (nc)
+                        segs.push_back(
+                            {at + i0 * e.size,
+                             static_cast<long>(roff[static_cast<std::size_t>(c)]) + eoff[static_cast<std::size_t>(c)],
+                             nc * e.size});
+                    eoff[static_cast<std::size_t>(c)] += nc * e.size;
+                    i0 += nc;
+                }
+                gemms.push_back({e.size, n, at, v, foff});
+                at += n * e.size;
+            }
+            foff += nsel * e.size;
+        }
+        double* dV = buf.weights;
+        gpu_region_upload(dV, V.data(), V.size());
+        // one column: the received slices are in that order already
+        const double* stk = grid.cols > 1 ? buf.stack : recv;
+        if (grid.cols > 1)
+            gpu_region_copy_batched(buf.stack, recv, segs);
+        const int span = cprof_on() ? gpu_span_open() : -1;
+        for (const Gemm& g : gemms) {
+            gpu_stack_gemm(static_cast<int>(g.elems),
+                           static_cast<int>(nsel),
+                           static_cast<int>(g.nc),
+                           1.0,
+                           stk + g.stack,
+                           g.elems,
+                           dV + g.v,
+                           F + g.out,
+                           g.elems,
+                           1.0,
+                           static_cast<int>(g.nc));
+            col_gemm_count(true, static_cast<double>(g.elems) * static_cast<double>(nsel), static_cast<double>(g.nc));
+        }
+        if (span >= 0)
+            gpu_span_close(span);
+    };
+    // The slab laid out by member for the reduce-scatter: [row][owner][entry][output][slice], the rows'
+    // pieces one after the other and the layout padded to the column's members times the chunk.
+    double* G = nullptr;
+    auto layout = [&](int s) {
+        CProfScope _f("formPQ/form");
+        const ColSlab& sl = my_slabs[static_cast<std::size_t>(s)];
+        const long nsel = static_cast<long>(sl.outs.size());
+        G = buf.send;
+        const long used = sl.roff[static_cast<std::size_t>(grid.rows)];
+        gpu_region_zero(G + used, static_cast<std::size_t>(grid.rows * sl.chunk - used));
+        std::vector<std::array<long, 3>> segs;
+        for (int r = 0; r < grid.rows; ++r) {
+            long at = sl.roff[static_cast<std::size_t>(r)];
+            for (int c = 0; c < grid.cols; ++c) {
+                const int q = grid.at(r, c);
+                const long nq = sl.n(q);
+                if (!nq)
+                    continue;
+                long fo = 0;
+                for (const int ei : sl.ent) {
+                    const long size = my_ent[static_cast<std::size_t>(ei)].size;
+                    segs.push_back({at, fo + sl.first[static_cast<std::size_t>(q)] * size, nq * size});
+                    at += nq * size;
+                    fo += nsel * size;
+                }
+            }
+        }
+        gpu_region_copy_batched(G, F, segs);
+    };
+
+    // G(s): every owner gathers its outputs' slices of every column's slab s from its row, and
+    // places them in its compact region.
+    double* piece = nullptr;
+    auto gather = [&](int s) {
+        CProfScope _g("formPQ/rowg");
+        const ColSlab* mine = slab_of(me, s);
+        if (dist.cells()) { // the piece holds the column's rows of the row's outputs: placed as they are
+            if (!mine)
+                return;
+            std::vector<std::array<long, 3>> segs;
+            long at = 0;
+            for (int c = 0; c < grid.cols; ++c) {
+                const int q = grid.at(my_row, c);
+                const long nq = mine->n(q);
+                const int f0 = mine->first[static_cast<std::size_t>(q)];
+                for (const int ei : mine->ent) {
+                    const ColEntry& e = my_ent[static_cast<std::size_t>(ei)];
+                    const int ob = static_cast<int>(e.g / nsec), ok = static_cast<int>(e.g % nsec);
+                    const long cols = secs[static_cast<std::size_t>(ok)].len;
+                    const long bs = static_cast<long>(secs[static_cast<std::size_t>(ob)].len) * cols;
+                    for (long i = 0; i < nq; ++i) {
+                        const long k = mine->outs[static_cast<std::size_t>(f0 + i)];
+                        segs.push_back(
+                            {C.coff[static_cast<std::size_t>(e.g)] + (k - C.lo) * bs + e.r0 * cols, at, e.size});
+                        at += e.size;
+                    }
+                }
+            }
+            gpu_region_copy_batched(out_ctx->resident_base(), piece, segs);
+            return;
+        }
+        std::vector<std::size_t> so(static_cast<std::size_t>(grid.cols), 0), sn(so), ro(so), rn(so);
+        if (mine) {
+            long at = 0;
+            for (int c = 0; c < grid.cols; ++c) {
+                const long nq = mine->n(grid.at(my_row, c));
+                so[static_cast<std::size_t>(c)] = static_cast<std::size_t>(at);
+                sn[static_cast<std::size_t>(c)] = static_cast<std::size_t>(nq * mine->esum);
+                at += nq * mine->esum;
+            }
+        }
+        std::size_t tot = 0;
+        for (int c = 0; c < grid.cols; ++c) {
+            const ColSlab* theirs = slab_of(c, s);
+            ro[static_cast<std::size_t>(c)] = tot;
+            rn[static_cast<std::size_t>(c)] = theirs ? static_cast<std::size_t>(theirs->n(rank) * theirs->esum) : 0;
+            tot += rn[static_cast<std::size_t>(c)];
+        }
+        double* got = buf.gather;
+        dist.row_exchange(piece, so, sn, got, ro, rn);
+        std::vector<std::array<long, 3>> segs;
+        for (int c = 0; c < grid.cols; ++c) {
+            const ColSlab* theirs = slab_of(c, s);
+            if (!theirs)
+                continue;
+            const long nq = theirs->n(rank);
+            const int f0 = theirs->first[static_cast<std::size_t>(rank)];
+            long at = static_cast<long>(ro[static_cast<std::size_t>(c)]);
+            for (const int ei : theirs->ent) {
+                const ColEntry& e = pl.ent[static_cast<std::size_t>(c)][static_cast<std::size_t>(ei)];
+                const int ob = static_cast<int>(e.g / nsec), ok = static_cast<int>(e.g % nsec);
+                const long cols = secs[static_cast<std::size_t>(ok)].len;
+                const long bs = static_cast<long>(secs[static_cast<std::size_t>(ob)].len) * cols;
+                for (long i = 0; i < nq; ++i) {
+                    const long k = theirs->outs[static_cast<std::size_t>(f0 + i)];
+                    segs.push_back({C.coff[static_cast<std::size_t>(e.g)] + (k - C.lo) * bs + e.r0 * cols, at, e.size});
+                    at += e.size;
+                }
+            }
+        }
+        gpu_region_copy_batched(out_ctx->resident_base(), got, segs);
+    };
+
+    // Slab s + 1 is exchanged before slab s's completion starts and formed while it runs; every
+    // collective runs on the one collective lane in this order on every rank.
+    exchange(0);
+    if (slab_of(me, 0)) {
+        form(0);
+        layout(0);
+    }
+    for (int s = 0; s < pl.steps; ++s) {
+        const bool next = s + 1 < pl.steps && slab_of(me, s + 1);
+        if (s + 1 < pl.steps)
+            exchange(s + 1);
+        const ColSlab* mine = slab_of(me, s);
+        int ticket = -1;
+        if (mine) {
+            CProfScope _c("formPQ/complete");
+            piece = buf.piece + mine->chunk;
+            ticket = dist.col_slab_begin(G, buf.piece, static_cast<std::size_t>(mine->chunk));
+        }
+        if (next)
+            form(s + 1);
+        if (mine) {
+            {
+                CProfScope _c("formPQ/complete");
+                dist.col_slab_end(ticket);
+            }
+            CProfScope _x("formPQ/rsx");
+            dist.col_chunks_to_rows(mine->roff, mine->chunk, buf.piece, piece);
+        }
+        gather(s);
+        if (next)
+            layout(s + 1);
+    }
+}
 
 // The W·Astack forming of the groups of one family (P or Q) into a store keyed by the groups' output
 // keys. Resident mode (out_ctx): outputs stay on the device (union layout in out_ctx, filled by the
@@ -909,6 +1718,7 @@ OpStore<std::array<int, 4>> form_pq_groups(const RunContext& run,
     OpStore<std::array<int, 4>> P;
     P.setbasis(X.secs, X.dim(), kind);
     const int nsec = static_cast<int>(X.secs.size());
+    const bool columns = pq_columns(run);
     long total = 0;    // Σ group regions (the np=1 persistent residency)
     long max_slab = 0; // largest slab — the MPI transient bound (formed/reduced per slab)
     {
@@ -927,7 +1737,7 @@ OpStore<std::array<int, 4>> form_pq_groups(const RunContext& run,
                 }
             C.base = total;
             total += C.gtotal;
-            if (dist.distributed()) {
+            if (dist.distributed() && !columns) {
                 C.slabs = slab_partition(C.off, X.secs, static_cast<int>(C.keys.size()), piped_slab_budget(run));
                 max_slab = std::max(max_slab, max_slab_doubles(C.slabs));
             }
@@ -936,15 +1746,62 @@ OpStore<std::array<int, 4>> form_pq_groups(const RunContext& run,
     const bool mpi = dist.distributed();
     // Pre-plan the compaction (pure host) so out_ctx is sized before the first copy.
     long ctotal = 0;
-    if (mpi && out_ctx)
+    if (mpi && out_ctx && !dist.cells())
         for (PQGroup& C : groups)
             if (!C.keys.empty())
                 compact_group_plan(C.owner, C.off, X.secs, ctotal, C.coff, C.lo, C.hi, dist.rank());
+    // The column path's layouts and buffers.
+    std::vector<ColPlan> cplans(groups.size());
+    ColNeed cneed;
+    if (columns && out_ctx) {
+        CProfScope _prep("formPQ/prep");
+        const std::vector<std::array<int, 2>> chans = pair_channels(run.sym);
+        const long b_out = piped_slab_budget(run), b_src = std::max<long>(1, piped_slab_budget(run) / 2);
+        const std::vector<int> cell_col = dist.cells() ? dist.cell_columns(sector_rows(X.secs)) : std::vector<int>();
+        for (std::size_t gi = 0; gi < groups.size(); ++gi) {
+            const PQGroup& C = groups[gi];
+            if (C.keys.empty() || C.gtotal == 0)
+                continue;
+            const std::array<long, 2> caps = pq_source_caps(dist, pq_source_sites(run.sym, X.e.orbs, chans[gi], is_p));
+            cplans[gi] = col_plan(C.off,
+                                  X.secs,
+                                  C.owner,
+                                  dist.size(),
+                                  dist.grid(),
+                                  caps,
+                                  b_out,
+                                  b_src,
+                                  dist.cells() ? &cell_col : nullptr);
+            cneed.max_with(col_need(cplans[gi], dist.rank()));
+        }
+        // The matvec by cells keeps the column's rows of its row's outputs: compacted from the
+        // column layout.
+        if (dist.cells())
+            for (std::size_t gi = 0; gi < groups.size(); ++gi) {
+                PQGroup& C = groups[gi];
+                if (C.keys.empty())
+                    continue;
+                const Grid g = dist.grid();
+                const std::vector<ColEntry> none;
+                compact_group_cells(C.owner,
+                                    C.off,
+                                    X.secs,
+                                    C.gtotal ? cplans[gi].ent[static_cast<std::size_t>(g.col_of(dist.rank()))] : none,
+                                    g,
+                                    dist.rank(),
+                                    ctotal,
+                                    C.coff,
+                                    C.lo,
+                                    C.hi);
+            }
+    }
     // Resident or classic: the two modes complete their partials with different collectives
     // (device-region Allreduce vs allgather merge), so every rank must take the same one. The bond's
     // agreed plan decides; without one, a vote. The device need = the persistent share + the slab
     // scratch + the wastack's res pool (mpi).
-    const long need = mpi ? ctotal + max_slab + piped_slab_budget(run) : total;
+    const long need = !mpi      ? total
+                      : columns ? ctotal + cneed.col_region() + cneed.src_slices()
+                                : ctotal + max_slab + piped_slab_budget(run);
     const BondBudget* plan = run.mem.bond_plan();
     int res_vote = 0;
     if (plan) {
@@ -958,6 +1815,11 @@ OpStore<std::array<int, 4>> form_pq_groups(const RunContext& run,
         dist.agree_min(res_vote);
     } // the bond's first blocking rendezvous
     const bool resident = res_vote != 0;
+    // The matvec by cells reads its rows of the row's outputs from the column path's region.
+    if (dist.cells() && mpi && !resident && out_ctx && total > 0)
+        throw std::runtime_error(std::string("[compop] ") + fn
+                                 + ": the matvec by cells (dist2d = 2) needs the device-resident P/Q forming, "
+                                   "which does not fit this bond");
     if (mpi && !resident && out_ctx && total > 0 && run.cfg.formpq_resident < 0)
         throw_no_resident(fn, need, ctotal, max_slab);
     // MPI: allocate at least one double so a rank owning no outputs at this bond (small external
@@ -965,9 +1827,30 @@ OpStore<std::array<int, 4>> form_pq_groups(const RunContext& run,
     // base would silently divert it to the host path while the other ranks stay on the device one.
     if (resident)
         out_ctx->alloc_resident(static_cast<std::size_t>(mpi ? std::max<long>(ctotal, 1) : total));
-    for (PQGroup& C : groups) {
+    // The column path's buffers at their largest, so none grows inside a pipeline; they stay for
+    // the next family and the caller releases them (gpu_tagged_scratch_release).
+    ColBuffers cbuf;
+    if (resident && columns) {
+        CProfScope _a("formPQ/alloc");
+        double* c = gpu_tagged_scratch(MemTag::ColRegion, 0, static_cast<std::size_t>(cneed.col_region()), false);
+        double* r = gpu_tagged_scratch(MemTag::SrcSlices, 0, static_cast<std::size_t>(cneed.src_slices()), false);
+        cbuf.form = c;
+        cbuf.send = cbuf.form + cneed.form;
+        cbuf.piece = cbuf.send + cneed.send;
+        cbuf.gather = cbuf.piece + cneed.piece;
+        cbuf.src_send = r;
+        cbuf.src_recv = cbuf.src_send + cneed.src_send;
+        cbuf.stack = cbuf.src_recv + cneed.src_recv;
+        cbuf.weights = cbuf.stack + cneed.stack;
+    }
+    for (std::size_t gi = 0; gi < groups.size(); ++gi) {
+        PQGroup& C = groups[gi];
         if (C.keys.empty())
             continue;
+        if (resident && columns) {
+            form_group_columns(run, C, cplans[gi], X.secs, cbuf, ctx, out_ctx);
+            continue;
+        }
         if (!resident) {
             std::vector<BlockSparseOp> o;
             for (int b = 0; b < 2; ++b) {
@@ -1039,6 +1922,8 @@ OpStore<std::array<int, 4>> form_pq_groups(const RunContext& run,
                                }
                            });
     }
+    if (resident && columns)
+        col_gemm_time("formPQ/col-gemm");
     // Multi-rank classic mode: complete the host partials (rank-ordered union merge).
     if (mpi && !resident) {
         CProfScope _c("formPQ/complete");
@@ -1417,6 +2302,23 @@ std::size_t pq_group_outputs(const RunContext& run,
     return nout;
 }
 
+// The outputs of group ch whose pair lies in grid row `row` (the matvec by cells).
+std::size_t pq_group_row_outputs(const RunContext& run,
+                                 const std::vector<int>& externals,
+                                 const std::array<int, 2>& ch,
+                                 bool p,
+                                 int row) {
+    const SymmetryRules& rules = run.sym;
+    std::size_t nout = 0;
+    for (int i : externals)
+        for (int j : externals) {
+            const int a = rules.pair_site(i, ch[0]), b = rules.pair_site(j, ch[1]);
+            if ((p ? a < b || (a == b && rules.diagonal_a(ch[0])) : a <= b) && run.dist.key_row(a, b) == row)
+                ++nout;
+        }
+    return nout;
+}
+
 // The group's sector-pair layout as the forming enumerates it: off[i·nsec + j] >= 0 for an
 // allowed pair (bra i, ket j). U1: P the shift of A^{st}ᵀ, Q those of its B sources; SU2: the
 // operator's rank (op_sym).
@@ -1454,16 +2356,25 @@ std::size_t comp_pq_resident_doubles(const RunContext& run,
                                      int rank,
                                      int np) {
     const int nsec = static_cast<int>(secs.size());
+    // The matvec by cells: the outputs of the rank's grid row, the row sectors of its column.
+    const bool cells = run.dist.cells() && np > 1 && rank >= 0;
+    std::vector<char> mine(static_cast<std::size_t>(nsec), 1);
+    if (cells) {
+        const std::vector<int> col = run.dist.cell_columns(sector_rows(secs));
+        for (int s = 0; s < nsec; ++s)
+            mine[static_cast<std::size_t>(s)] = col[static_cast<std::size_t>(s)] == run.dist.grid().col_of(rank);
+    }
     std::size_t total = 0;
     for (const std::array<int, 2>& ch : pair_channels(run.sym)) {
-        const std::size_t nout = pq_group_outputs(run, externals, ch, p, rank, np);
+        const std::size_t nout = cells ? pq_group_row_outputs(run, externals, ch, p, run.dist.grid().row_of(rank))
+                                       : pq_group_outputs(run, externals, ch, p, rank, np);
         if (!nout)
             continue;
         const std::vector<long> off = pq_group_pairs(run.sym, secs, ch, p);
         std::size_t pairs = 0;
         for (int i = 0; i < nsec; ++i)
             for (int j = 0; j < nsec; ++j)
-                if (off[static_cast<std::size_t>(i) * nsec + j] >= 0)
+                if (off[static_cast<std::size_t>(i) * nsec + j] >= 0 && mine[static_cast<std::size_t>(i)])
                     pairs += static_cast<std::size_t>(secs[i].len) * secs[j].len;
         total += nout * pairs;
     }
@@ -1475,6 +2386,49 @@ std::size_t comp_pq_resident_doubles(const RunContext& run,
                                      const std::vector<int>& externals,
                                      bool p) {
     return comp_pq_resident_doubles(run, X.secs, externals, p, run.comm.rank, run.comm.size);
+}
+
+bool comp_pq_columns(const RunContext& run) {
+    return pq_columns(run);
+}
+
+std::array<std::size_t, 2> comp_pq_column_doubles(const RunContext& run,
+                                                  const std::vector<SecRange>& secs,
+                                                  const std::vector<int>& orbs,
+                                                  const std::vector<int>& externals,
+                                                  bool p,
+                                                  long budget,
+                                                  int rank) {
+    if (!pq_columns(run))
+        return {0, 0};
+    const SymmetryRules& rules = run.sym;
+    ColNeed nd;
+    const std::vector<int> cell_col = run.dist.cells() ? run.dist.cell_columns(sector_rows(secs)) : std::vector<int>();
+    for (const std::array<int, 2>& ch : pair_channels(rules)) {
+        std::vector<int> owner;
+        for (int i : externals)
+            for (int j : externals) {
+                const int a = rules.pair_site(i, ch[0]), b = rules.pair_site(j, ch[1]);
+                if (p ? a < b || (a == b && rules.diagonal_a(ch[0])) : a <= b)
+                    owner.push_back(run.dist.pq_output_owner(a, b));
+            }
+        const std::vector<long> off = pq_group_pairs(rules, secs, ch, p);
+        if (owner.empty() || std::all_of(off.begin(), off.end(), [](long o) { return o < 0; }))
+            continue;
+        std::sort(owner.begin(), owner.end());
+        const std::array<long, 2> caps = pq_source_caps(run.dist, pq_source_sites(rules, orbs, ch, p));
+        nd.max_with(col_need(col_plan(off,
+                                      secs,
+                                      owner,
+                                      run.dist.size(),
+                                      run.dist.grid(),
+                                      caps,
+                                      budget,
+                                      std::max<long>(1, budget / 2),
+                                      run.dist.cells() ? &cell_col : nullptr),
+                             rank));
+    }
+    return {static_cast<std::size_t>(nd.col_region()), static_cast<std::size_t>(nd.src_slices())};
 }
 
 std::size_t comp_pq_max_slab_doubles(const RunContext& run,

@@ -242,7 +242,7 @@ void comp_PQ_terms(const Distribution& dist,
                    Rec&& rec,
                    Borrow&& borrow) {
     const std::vector<int>& Sorb = X.e.orbs;
-    const int np = dist.size(), rank = dist.rank();
+    const int np = dist.size(), rank = dist.rank(), my_row = dist.grid().row_of(rank);
     for (int i : externals)
         for (int j : externals)
             for (int s = 0; s < 2; ++s)
@@ -250,7 +250,9 @@ void comp_PQ_terms(const Distribution& dist,
                     const int mi = i * 2 + s, mj = j * 2 + t;
                     if (mi > mj)
                         continue;
-                    if (np > 1 && dist.pair_owner(mi, mj) != rank)
+                    // the pair's owner, or with the matvec by cells every rank of its row (each applies
+                    // its column's blocks of the factor)
+                    if (np > 1 && (dist.cells() ? dist.key_row(mi, mj) != my_row : dist.pair_owner(mi, mj) != rank))
                         continue;
                     const std::array<int, 4> k{i, j, s, t};
                     if (mi < mj) { // P
@@ -670,6 +672,12 @@ void comp_normal_recipe_sys(const RenormBlock& X,
 // 1 rank. A source's owner follows from its identity: X's stored A/B, cre/des and S by their keys
 // (every rank then reads only stores it owns — the precondition for dropping the foreign replicas),
 // anything else (H, IX, PX, the site dots) is replicated and falls to rank 0; it is cheap.
+int sh_contrib_owner(const Distribution& dist, const SContrib& c, const RenormBlock& X) {
+    const OpId& id = c.src->id.get();
+    const int own = id.blk == X.id ? dist.owner(id) : -1;
+    return own >= 0 ? own : dist.replicated_owner();
+}
+
 void filter_sh_recipe(const Distribution& dist, std::vector<SContrib>& recipe, const RenormBlock& X, bool zero_weight) {
     if (dist.size() <= 1)
         return;
@@ -677,10 +685,7 @@ void filter_sh_recipe(const Distribution& dist, std::vector<SContrib>& recipe, c
     kept.reserve(recipe.size());
     for (SContrib c : recipe) {
         if (c.family == recipe_code(Fam::S) || c.family == recipe_code(Fam::H)) {
-            const OpId& id = c.src->id.get();
-            const int own = id.blk == X.id ? dist.owner(id) : -1;
-            const int ow = own >= 0 ? own : dist.replicated_owner();
-            if (ow != dist.rank()) {
+            if (sh_contrib_owner(dist, c, X) != dist.rank()) {
                 if (!zero_weight)
                     continue; // drop (grow: the projection uniformizes the structure)
                 c.w = 0.0;    // keep as zero (matvec: unprojected S needs rank-uniform structure → flat merge)

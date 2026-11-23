@@ -1,5 +1,6 @@
 #pragma once
 
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -66,6 +67,12 @@ public:
         bool odd;                // apply the N(sys) coupling parity
         int owner;               // the rank that applies it
         int key = -1;            // cost key
+        // The blocks of one operator it applies (HTerm::keep_side / keep_bra).
+        signed char keep_side = -1;
+        std::shared_ptr<const std::vector<char>> keep_bra;
+        bool keeps(int side, int bra) const {
+            return keep_side != side || (*keep_bra)[static_cast<std::size_t>(bra)] != 0;
+        }
     };
     // Ls / Rs: the L / R block sectors the operators index (ML / MR states); target: the sector of
     // Ψ and σ.

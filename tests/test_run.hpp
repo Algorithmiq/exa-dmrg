@@ -22,7 +22,7 @@ namespace dmrg_test {
 
 struct TestRun {
     explicit TestRun(compop::SymMode m)
-        : dist(compop::symmetry_rules(m)),
+        : dist(compop::symmetry_rules(m), compop::compop_mpi()),
           ctx{compop::compop_cfg(), compop::symmetry_rules(m), dev, compop::compop_mpi(), coll, dist, mem, prof, res} {
         dev.gpu = compop::gpu_available();
         compop::Capacity c;
@@ -41,14 +41,19 @@ struct TestRun {
     compop::RunContext ctx;
 };
 
-// The context of mode m for the test process, one per mode (never destroyed: it outlives the
-// device and the communicator teardown at exit).
-inline const compop::RunContext& test_run(compop::SymMode m = compop::SymMode::U1) {
+// The run of mode m for the test process, one per mode (never destroyed: it outlives the device
+// and the communicator teardown at exit).
+inline TestRun& test_run_state(compop::SymMode m) {
     static TestRun* runs[3] = {nullptr, nullptr, nullptr};
     TestRun*& r = runs[static_cast<int>(m)];
     if (!r)
         r = new TestRun(m);
-    return r->ctx;
+    return *r;
+}
+
+// The context of that run.
+inline const compop::RunContext& test_run(compop::SymMode m = compop::SymMode::U1) {
+    return test_run_state(m).ctx;
 }
 
 } // namespace dmrg_test

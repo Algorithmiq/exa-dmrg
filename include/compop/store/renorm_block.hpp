@@ -406,10 +406,40 @@ RenormBlock grow_h_only(const RunContext& run,
 class GpuBondCtx; // per-bond device-resident operator context (store/residency.hpp)
 struct Config;
 
-// Distributed stores (more than one rank, GPU engine): the truncating grow keeps the full cre/des/S
-// values only on their owner (compop_s_term_owner) and stubs elsewhere. A consumer that needs the
-// foreign cre/des values (the grow's new-site cross terms, the measurement passes) opens a window: in
-// host memory (compop_hydrate_cd) or as a device region (compop_hydrate_cd_device).
+// GPU renormalization: same result as grow_renorm_bs / grow_renorm_left_bs, but all operator
+// families (cre/A/B + S + H) are formed directly from X's stored compop and projected in one
+// chunked device-resident pass (form_project_all_sys/env_gpu) — no host dot-block build.
+// Bit-faithful to the CPU grow up to GPU dgemm roundoff. Requires a CUDA device.
+//
+// Device-resident operator chaining (no operator round-trip): out_ctx (if given) keeps this
+// block's just-projected A,B device-resident — the sweep passes it as the next grow's in_ctx,
+// whose projection then references the predecessor's resident A,B instead of re-uploading them.
+// The same resident A,B feed this block's own P,Q forming. Bit-identical either way.
+//
+// on_sources_done (if given) fires right after the projection pass — the moment X's host data
+// has been fully consumed — so the caller can free X's host families mid-grow instead of
+// holding the old block next to the fully-built new one (X+Y coexistence is the dominant
+// host-RAM peak of the grow). Not fired on the lossless (C.empty) CPU path.
+//
+// form_pq=false: do not form/store the complementary P,Q into Y — the sweep driver re-forms
+// the comp side's block-level P,Q on demand at the consuming bond (form_comp_P/Q_gpu from the
+// then-resident A,B: pure device GEMM), so P,Q never hit the host block, the serializer, or
+// the OOC scratch. Default true keeps the standalone/test behaviour.
+// ab_spill (optional, the A/B host-offload): when non-null, the freshly grown A/B operators are
+// moved into it (key {fam, gi, gj, s, t}; fam 1 = A, 2 = B) and the block keeps compact stubs
+// (bs_to_stub) — the caller streams the spill to disk (AbWriter) while the device stash keeps
+// the working copy. The stubs keep the operators' ids, under which the stash registers them, so the
+// resident chain keeps working; Y.ab_stub is set.
+// ab (optional): where the grown A/B go. stash_cap bounds the device stash (doubles; the default
+// applies plan_stash_budget). A sink takes the A/B the stash does not hold, operator by operator as
+// the projection completes them, and the block keeps stubs (Y.ab_stub): the host never holds them
+// whole.
+// Distributed-store window management (multi-rank GPU engine): the truncating grow keeps full
+// cre/des/S values only on their owner (Distribution::s_key_owner) — compop_hydrate_cd transiently restores
+// the foreign cre/des values for a consumer that needs them (the grow's new-site cross terms, the
+// measurement/RDM passes; owner broadcast, des rebuilt as the transpose), compop_localize_stores
+// closes the window (foreign values back to stubs / audit NaN). Both are collective when the
+// distribution or the poison audit is active, and no-ops otherwise.
 
 void compop_hydrate_cd(const RunContext& run, RenormBlock& X, bool force_host = false);
 void compop_localize_stores(const RunContext& run, RenormBlock& X);

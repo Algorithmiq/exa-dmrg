@@ -1,5 +1,6 @@
 #pragma once
 
+#include <memory>
 #include <vector>
 
 // The term list of a bond Hamiltonian, one type for both symmetries.
@@ -40,6 +41,12 @@ struct HTerm {
     // 0 two-index term, 1 S coupling, 2 internal two-index coupling, 3 internal S coupling,
     // 4 round-robin term (the running index in place of the pair index).
     int cost_key = -1;
+    // The blocks of one operator this term applies (the matvec by cells): keep_side 0 = L, 1 = R, -1 =
+    // all; then only the blocks whose bra sector b has keep_bra[b] != 0. The term is linear in the
+    // operator, so the row's ranks applying disjoint block sets of it add up to the whole term.
+    signed char keep_side = -1;
+    std::shared_ptr<const std::vector<char>> keep_bra;
+    bool keeps(int side, int bra) const { return keep_side != side || (*keep_bra)[static_cast<std::size_t>(bra)] != 0; }
 };
 
 using TermList = std::vector<HTerm>;

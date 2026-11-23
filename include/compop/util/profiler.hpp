@@ -26,6 +26,12 @@ struct SweepTimers {
     // save/load instead. Feeds the per-sweep [pqform] price line (profiling>=2).
     double fpq_stored_doubles = 0;
     double ooc_save = 0, ooc_load = 0; // sync-OOC disk I/O (async runs report residual waits instead)
+    // Each bond's matvec GEMM flops, the largest and the mean over the ranks, summed over the bonds:
+    // the ratio is the imbalance the σ reduce of every bond waits for (above one rank, profiling).
+    double mv_bond_max = 0, mv_bond_mean = 0;
+    // The matvec by cells: each bond's cells work on the cut's heaviest column and its mean over the
+    // columns (the work counted from the terms), summed over the bonds.
+    double cell_cut_max = 0, cell_cut_mean = 0;
 };
 
 // The sweep's peak of the resident block-store split at a bond (L + R of the solve, this rank,

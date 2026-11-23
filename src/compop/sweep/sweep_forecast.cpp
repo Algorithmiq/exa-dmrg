@@ -5,6 +5,7 @@
 #include <stdexcept>
 #include <string>
 
+#include "compop/algebra/dotblocks.hpp" // comp_s_by_columns
 #include "compop/backend/memory.hpp"
 #include "compop/matvec/estimate.hpp"
 #include "compop/memory/planner.hpp"
@@ -106,7 +107,7 @@ RankPeaks bond_peaks(const SweepForecastIn& in, int b, bool fwd, int rank) {
     mi.rank = rank;
     mi.np = np;
     bi.comps_device = comp_s_before_matvec(run.sym, np);
-    if (bi.comps_device && np <= 1)
+    if (bi.comps_device && (np <= 1 || comp_s_by_columns(run)))
         bi.comps_download = estimate_comp_s_download(run, mi);
     forecast_bond_blocks(run, L, R, bi, f);
     const MatvecOpShape op = estimate_matvec_op(run, mi);

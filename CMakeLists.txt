@@ -71,11 +71,13 @@ add_library(compop STATIC
   src/compop/core/wigner.cpp
   src/compop/decimate/renorm_bs.cpp
   src/compop/dist/dist_1d.cpp
+  src/compop/dist/dist_2d.cpp
   src/compop/dist/s_split.cpp
   src/compop/heff/comp.cpp
   src/compop/heff/comp_build.cpp
   src/compop/heff/comp_h.cpp
   src/compop/heff/comp_s.cpp
+  src/compop/heff/comp_s_columns.cpp
   src/compop/heff/matvec_su2.cpp
   src/compop/matvec/budget.cpp
   src/compop/matvec/chains.cpp

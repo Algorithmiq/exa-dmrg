@@ -10,6 +10,8 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
+#include <map>
+#include <utility>
 
 namespace compop {
 namespace detail {
@@ -66,6 +68,63 @@ void gpu_region_copy(double* dst, const double* src, const std::vector<std::arra
                                  static_cast<std::size_t>(s[2]) * sizeof(double),
                                  cudaMemcpyDeviceToDevice),
                       "region compact D2D");
+}
+
+namespace {
+// Batched segment copy: work unit = kCopyChunk consecutive doubles of one segment, located by
+// binary search in the per-segment chunk prefix. desc = [dst_off | src_off | len] × nseg.
+constexpr long kCopyChunk = 4096;
+__global__ void region_copy_kernel(double* dst,
+                                   const double* src,
+                                   const long* desc,
+                                   const long* cpre,
+                                   int nseg,
+                                   long nchunk) {
+    for (long ch = blockIdx.x; ch < nchunk; ch += gridDim.x) {
+        int lo = 0, hi = nseg - 1;
+        while (lo < hi) {
+            const int mid = (lo + hi + 1) / 2;
+            if (cpre[mid] <= ch)
+                lo = mid;
+            else
+                hi = mid - 1;
+        }
+        const long e0 = (ch - cpre[lo]) * kCopyChunk;
+        const long len = desc[2L * nseg + lo];
+        const long e1 = e0 + kCopyChunk < len ? e0 + kCopyChunk : len;
+        double* d = dst + desc[lo];
+        const double* q = src + desc[static_cast<long>(nseg) + lo];
+        for (long e = e0 + threadIdx.x; e < e1; e += blockDim.x)
+            d[e] = q[e];
+    }
+}
+} // namespace
+
+// Contract in transfer.hpp.
+void gpu_region_copy_batched(double* dst, const double* src, const std::vector<std::array<long, 3>>& segs) {
+    std::vector<long> h;
+    std::vector<long> cpre;
+    const int n = static_cast<int>(segs.size());
+    h.resize(3ul * n);
+    cpre.resize(static_cast<std::size_t>(n) + 1);
+    long nchunk = 0;
+    for (int i = 0; i < n; ++i) {
+        h[i] = segs[i][0];
+        h[n + i] = segs[i][1];
+        h[2ul * n + i] = segs[i][2];
+        cpre[i] = nchunk;
+        nchunk += (std::max(segs[i][2], 0L) + kCopyChunk - 1) / kCopyChunk;
+    }
+    cpre[n] = nchunk;
+    if (nchunk == 0)
+        return;
+    long* d = static_cast<long*>(res_get(9, (h.size() + cpre.size()) * sizeof(long)));
+    check_gpu(cudaMemcpy(d, h.data(), h.size() * sizeof(long), cudaMemcpyHostToDevice), "copy desc h2d");
+    check_gpu(cudaMemcpy(d + h.size(), cpre.data(), cpre.size() * sizeof(long), cudaMemcpyHostToDevice),
+              "copy prefix h2d");
+    const int blocks = static_cast<int>(std::min<long>(nchunk, 65535));
+    region_copy_kernel<<<blocks, 256>>>(dst, src, d, d + h.size(), n, nchunk);
+    check_gpu(cudaGetLastError(), "region copy batched");
 }
 
 // Contract in transfer.hpp. The H2D mirror of gpu_region_download, sharing the cached pinned
@@ -283,6 +342,58 @@ void gpu_region_scratch_trim(std::size_t keep_bytes) {
 }
 std::size_t gpu_hr_staging_bytes() {
     return g_hr_cap * sizeof(double);
+}
+
+void gpu_region_zero(double* d, std::size_t n) {
+    if (n)
+        check_gpu(cudaMemset(d, 0, n * sizeof(double)), "zero region");
+}
+
+// Contract in transfer.hpp: the tagged scratch slots.
+namespace {
+struct TaggedSlot {
+    double* p = nullptr;
+    std::size_t cap = 0;
+};
+std::map<std::pair<int, int>, TaggedSlot> g_tagged;
+} // namespace
+double* gpu_tagged_scratch(MemTag tag, int slot, std::size_t n, bool zero) {
+    TaggedSlot& s = g_tagged[{static_cast<int>(tag), slot}];
+    if (n == 0 && !s.p)
+        return nullptr;
+    if (n > s.cap) {
+        if (s.p)
+            check_gpu(gpu_free(s.p), "free tagged scratch");
+        s.p = nullptr;
+        s.cap = 0;
+        const std::size_t bytes = n * sizeof(double);
+        const cudaError_t e = gpu_malloc(&s.p, bytes, tag);
+        if (e != cudaSuccess) {
+            std::size_t fr = 0, tt = 0;
+            cudaMemGetInfo(&fr, &tt);
+            char msg[192];
+            std::snprintf(msg,
+                          sizeof msg,
+                          "alloc %s scratch (req=%.2fGB free=%.2fGB/%.2fGB)",
+                          mem_tag_name(tag),
+                          bytes / 1073741824.0,
+                          fr / 1073741824.0,
+                          tt / 1073741824.0);
+            check_gpu(e, msg);
+        }
+        s.cap = n;
+    }
+    if (zero && n)
+        check_gpu(cudaMemset(s.p, 0, n * sizeof(double)), "zero tagged scratch");
+    return s.p;
+}
+void gpu_tagged_scratch_release(MemTag tag) {
+    for (auto& [key, s] : g_tagged)
+        if (key.first == static_cast<int>(tag) && s.p) {
+            check_gpu(gpu_free(s.p), "free tagged scratch (release)");
+            s.p = nullptr;
+            s.cap = 0;
+        }
 }
 
 // Contract in transfer.hpp: D2H of a device region (matvec-S device-region reduce download).

@@ -34,16 +34,21 @@ void transitions(const DenseMatrix* O, bool hc, std::vector<std::array<int, 2>>&
 struct ByInput {
     std::vector<int> start;                // n + 1
     std::vector<std::array<int, 2>> items; // (block, output sector)
-    void build(const BlockSparseOp& O, bool hc, int n) {
+    // keep: the bra sectors whose blocks the term applies (nullptr: all)
+    void build(const BlockSparseOp& O, bool hc, int n, const std::vector<char>* keep = nullptr) {
         start.assign(static_cast<std::size_t>(n) + 1, 0);
         const int nb = static_cast<int>(O.bra.size());
+        auto kept = [&](int o) { return !keep || (*keep)[static_cast<std::size_t>(O.bra[o])] != 0; };
         for (int o = 0; o < nb; ++o)
-            ++start[static_cast<std::size_t>(hc ? O.bra[o] : O.ket[o]) + 1];
+            if (kept(o))
+                ++start[static_cast<std::size_t>(hc ? O.bra[o] : O.ket[o]) + 1];
         for (int x = 0; x < n; ++x)
             start[static_cast<std::size_t>(x) + 1] += start[static_cast<std::size_t>(x)];
-        items.assign(static_cast<std::size_t>(nb), {0, 0});
+        items.assign(static_cast<std::size_t>(start[static_cast<std::size_t>(n)]), {0, 0});
         std::vector<int> fill(start.begin(), start.end() - 1);
         for (int o = 0; o < nb; ++o) {
+            if (!kept(o))
+                continue;
             const int in = hc ? O.bra[o] : O.ket[o];
             const int out = hc ? O.ket[o] : O.bra[o];
             items[static_cast<std::size_t>(fill[static_cast<std::size_t>(in)]++)] = {o, out};
@@ -80,9 +85,9 @@ void U1TermCost::walk(const HTerm& t, Visit&& visit) const {
     transitions(t.D2, t.hc, io2);
     ByInput rin, lin;
     if (t.R)
-        rin.build(*t.R, t.hc, nR_);
+        rin.build(*t.R, t.hc, nR_, t.keep_side == 1 ? t.keep_bra.get() : nullptr);
     if (t.L)
-        lin.build(*t.L, t.hc, nL_);
+        lin.build(*t.L, t.hc, nL_, t.keep_side == 0 ? t.keep_bra.get() : nullptr);
     const auto L = [this](int x) { return Ls_[static_cast<std::size_t>(x)].len; };
     const auto R = [this](int x) { return Rs_[static_cast<std::size_t>(x)].len; };
     const SymmetryRules& u1 = symmetry_rules(SymMode::U1);

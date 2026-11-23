@@ -4,6 +4,8 @@
 #include <cstddef>
 #include <vector>
 
+#include "compop/backend/memory.hpp"
+
 // Host-device and device-device transfers of regions: copies, the pinned download and upload
 // lanes, and the cached slab scratch.
 
@@ -34,6 +36,9 @@ void gpu_region_download_drain();
 // dst+dst_off. Compacts this rank's owned P/Q output blocks out of the full reduced forming
 // region into a smaller resident region (owned-only residency → VRAM/np in the matvec).
 void gpu_region_copy(double* dst, const double* src, const std::vector<std::array<long, 3>>& segs);
+// The same copies in one kernel launch: for many short segments (the 2D P/Q forming's stacks,
+// pieces and placements).
+void gpu_region_copy_batched(double* dst, const double* src, const std::vector<std::array<long, 3>>& segs);
 
 // Plain D2H copy of a device region (n doubles) into a host buffer — the matvec-S device-region
 // reduce downloads the reduced full S back to host DotOps. No-op / caller-zeroed without CUDA.
@@ -63,6 +68,16 @@ double gpu_region_scratch_alloc_seconds();
 // matvec/Davidson of VRAM. Callers trim right after the monster use; a later
 // small region simply re-allocates.
 void gpu_region_scratch_trim(std::size_t keep_bytes);
+
+// Zero n device doubles at d (in the default stream's order).
+void gpu_region_zero(double* d, std::size_t n);
+
+// A cached device scratch of n doubles booked under `tag`, one per (tag, slot), grow-only like the
+// region scratch slots; zeroed when `zero`. Contents are invalidated by the next call on the slot.
+// nullptr for n = 0 on a slot that holds nothing yet.
+double* gpu_tagged_scratch(MemTag tag, int slot, std::size_t n, bool zero);
+// Free every scratch slot of `tag`.
+void gpu_tagged_scratch_release(MemTag tag);
 
 // VRAM accounting (0 without CUDA): the process-lifetime forming scratch (gpu_region_scratch) and
 // the host-collective staging buffer. Both live outside the executor pool, so the [vram] pool-peak

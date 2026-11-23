@@ -189,23 +189,22 @@ SSplit place_s_parts(const SCost& cost,
     return out;
 }
 
-bool s_split_at(int np, int n_keys) {
-    const int mode = compop_cfg().s_split;
-    if (np <= 1 || mode <= 0)
+bool s_split_at(int np, int n_keys, int s_split) {
+    if (np <= 1 || s_split <= 0)
         return false;
-    return mode >= 2 || np > n_keys;
+    return s_split >= 2 || np > n_keys;
 }
 
-bool Distribution::s_split_on(int n_keys) const {
-    return s_split_at(size(), n_keys);
+bool Distribution::s_split_on(int n_keys, const Config& cfg) const {
+    return s_split_at(size(), n_keys, cfg.s_split);
 }
 
-SSplit Distribution::s_split(const SCost& cost, std::vector<double>* load_out, bool by_host) const {
+SSplit Distribution::s_split(const SCost& cost, const Config& cfg, std::vector<double>* load_out, bool by_host) const {
     std::vector<int> host;
     if (by_host)
         for (int r = 0; r < size(); ++r)
             host.push_back(host_of(r));
-    return place_s_parts(cost, size(), compop_cfg().s_split_parts, load_out, by_host ? &host : nullptr);
+    return place_s_parts(cost, size(), cfg.s_split_parts, load_out, by_host ? &host : nullptr);
 }
 
 } // namespace compop

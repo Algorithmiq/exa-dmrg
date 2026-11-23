@@ -13,23 +13,8 @@ constexpr int kTags = static_cast<int>(MemTag::Count);
 constexpr int kKinds = static_cast<int>(MemKind::Count);
 
 const char* const kTagNames[kTags] = {
-    "op",
-    "win",
-    "matvec",
-    "exec",
-    "scratch",
-    "stack",
-    "stash",
-    "cd",
-    "ab",
-    "pq",
-    "ctx",
-    "dav",
-    "dense",
-    "overlap",
-    "stage",
-    "fcache",
-    "probe",
+    "op",  "win", "matvec", "exec",    "scratch", "stack",  "stash", "cd",         "ab",         "pq",
+    "ctx", "dav", "dense",  "overlap", "stage",   "fcache", "probe", "src-slices", "col-region",
 };
 const char* const kKindNames[kKinds] = {"device", "pinned", "managed"};
 constexpr int kPhases = static_cast<int>(MemPhase::Count);

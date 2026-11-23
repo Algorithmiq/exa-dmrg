@@ -112,6 +112,10 @@ void prof_take_snap(ProfSnap &s, const SweepTimers &t, double ooc_save_wait, dou
     gpu_res_prof_hpsplit(s.hp);
     s.mvf = gpu_comp_gemm_flops();
     s.mvup = gpu_comp_upload_bytes();
+    s.mvb_max = t.mv_bond_max;
+    s.mvb_mean = t.mv_bond_mean;
+    s.ccut_max = t.cell_cut_max;
+    s.ccut_mean = t.cell_cut_mean;
     gpu_comp_gemm_flops_by_family(s.mvff);
     s.gwf = gpu_res_gemm_flops();
     for (int i = 0; i < 5; ++i)
@@ -133,6 +137,23 @@ void prof_take_snap(ProfSnap &s, const SweepTimers &t, double ooc_save_wait, dou
     s.csg_red = cprof_get("compSg/reduce");
     s.csg_unp = cprof_get("compSg/unpack");
     s.csg_rdir = cprof_get("compSg/reduce-dir");
+    s.csg_cmp = cprof_get("compSg/complete");
+    s.csg_rowx = cprof_get("compSg/rowx") + cprof_get("compSg/rowx0");
+    s.csg_rowg = cprof_get("compSg/rowg");
+    s.csg_pack = cprof_get("compSg/pack");
+    s.csg_alloc = cprof_get("compSg/alloc");
+    s.fq_rows = cprof_get("formPQ/rows");
+    s.fq_rowx = cprof_get("formPQ/rowx") + cprof_get("formPQ/rowx0");
+    s.fq_pack = cprof_get("formPQ/pack");
+    s.fq_rowg = cprof_get("formPQ/rowg");
+    s.fq_alloc = cprof_get("formPQ/alloc");
+    for (int f = 0; f < 2; ++f) {
+        const std::string pre = f == 0 ? "formPQ/" : "compSg/";
+        s.col_gemm[f][0] = cprof_get((pre + "col-gemm").c_str());
+        s.col_gemm[f][1] = cprof_get((pre + "col-gflop").c_str());
+        s.col_gemm[f][2] = cprof_get((pre + "col-gmn").c_str());
+        s.col_gemm[f][3] = cprof_get((pre + "col-calls").c_str());
+    }
     s.csg_f[0] = cprof_get("compSg/form/gather");
     s.csg_f[1] = cprof_get("compSg/form/gemm");
     s.csg_f[2] = cprof_get("compSg/form/scatter");
@@ -325,6 +346,8 @@ void prof_emit_summary(const RunContext &ctx,
         compop_allreduce_min_doubles(wmin, 10);
         compop_allreduce_max_doubles(wmax, 10);
         compop_allreduce_sum(wsum, 10);
+        std::vector<double> per(static_cast<std::size_t>(np), 0.0);
+        compop_allgather_doubles(&w[0], per.data(), 1);
         if (rank == 0) {
             std::fprintf(stderr,
                          "  [mvload] matvec GEMM work per rank min/mean/max (Tflop): %.0f/%.0f/%.0f",
@@ -341,10 +364,23 @@ void prof_emit_summary(const RunContext &ctx,
                                  wsum[i + 1] / np / 1e12,
                                  wmax[i + 1] / 1e12);
             std::fprintf(stderr,
-                         " · operand upload (GB) %.1f/%.1f/%.1f\n",
+                         " · operand upload (GB) %.1f/%.1f/%.1f",
                          wmin[9] / 1e9,
                          wsum[9] / np / 1e9,
                          wmax[9] / 1e9);
+            const double bmean = dl(a.mvb_mean, b.mvb_mean);
+            if (bmean > 0.0)
+                std::fprintf(stderr, " · per bond max/mean %.2f", dl(a.mvb_max, b.mvb_max) / bmean);
+            const double cmean = dl(a.ccut_mean, b.ccut_mean);
+            if (cmean > 0.0)
+                std::fprintf(stderr, " · cells columns max/mean %.2f", dl(a.ccut_max, b.ccut_max) / cmean);
+            std::fprintf(stderr, "\n");
+            if (np <= 128) { // the work of every rank, in rank order
+                std::fprintf(stderr, "  [mvload] per rank (Tflop):");
+                for (const double x : per)
+                    std::fprintf(stderr, " %.0f", x / 1e12);
+                std::fprintf(stderr, "\n");
+            }
         }
     }
     // comp-S forming work per rank by source class (A/B, cre/des, S, replicated), min/mean/max over
@@ -529,6 +565,21 @@ void prof_emit_summary(const RunContext &ctx,
         if (s > 0.05)
             row(indent, name, tag, s, "");
     };
+    // The GEMMs of a column path: device time, rate per GPU, flop-weighted mean depth, calls.
+    auto col_gemm_row = [&](int f) {
+        const double t = dl(a.col_gemm[f][0], b.col_gemm[f][0]), gf = dl(a.col_gemm[f][1], b.col_gemm[f][1]),
+                     gmn = dl(a.col_gemm[f][2], b.col_gemm[f][2]), calls = dl(a.col_gemm[f][3], b.col_gemm[f][3]);
+        if (t <= 0.05)
+            return;
+        char x[96];
+        std::snprintf(x,
+                      sizeof x,
+                      "%.1f TF/GPU · depth %.0f · %.0f GEMMs",
+                      gf / t * 1e-3,
+                      gmn > 0 ? gf / (2.0 * gmn) : 0.0,
+                      calls);
+        row(6, "gemm (columns)", "[GPU]", t, x);
+    };
     // GPU·IO·CPU resource-split suffix for a mixed phase (device gemm+kern /
     // transfer / the rest).
     auto split = [](char *buf, std::size_t n, double gpu, double io, double total) {
@@ -604,11 +655,21 @@ void prof_emit_summary(const RunContext &ctx,
     kid(4, "slab-zero (memset)", "[GPU]", dl(a.fq_zero, b.fq_zero));
     kid(6, "scratch re-alloc (device sync)", "[GPU]", dl(a.fq_zalloc, b.fq_zalloc));
     kid(4, "own-copy (D2D)", "[GPU]", dl(a.fq_copy, b.fq_copy));
+    // the column path: the row collectives with their host and device work (the packing inside the
+    // source exchange), the buffers
+    kid(4, "rows (weights gather)", "[CPU·IO]", dl(a.fq_rows, b.fq_rows));
+    kid(4, "row exchange (sources)", "[GPU·IO]", dl(a.fq_rowx, b.fq_rowx));
+    kid(6, "pack", "[GPU·CPU]", dl(a.fq_pack, b.fq_pack));
+    col_gemm_row(0);
+    kid(4, "row gather", "[GPU·IO]", dl(a.fq_rowg, b.fq_rowg));
+    kid(4, "alloc", "[GPU]", dl(a.fq_alloc, b.fq_alloc));
     kid(4,
         "(other)",
         "[CPU]",
         b_fpq - f_gemm - f_kern - f_h2d - f_d2h - f_hp - dl(a.b_fp1, b.b_fp1) - dl(a.fq_prep, b.fq_prep)
-            - dl(a.fq_cmp, b.fq_cmp) - dl(a.fq_wait, b.fq_wait) - dl(a.fq_desc, b.fq_desc) - dl(a.fq_vote, b.fq_vote));
+            - dl(a.fq_cmp, b.fq_cmp) - dl(a.fq_wait, b.fq_wait) - dl(a.fq_desc, b.fq_desc) - dl(a.fq_vote, b.fq_vote)
+            - dl(a.fq_rows, b.fq_rows) - dl(a.fq_rowx, b.fq_rowx) - dl(a.fq_rowg, b.fq_rowg)
+            - dl(a.fq_alloc, b.fq_alloc));
     { // Executor reduction kernels, summed over all its users (formPQ + grow + comp-S): the four
         // parts have different fixes, and this is a process-global counter — not a sub-split of the
         // formPQ row above.
@@ -724,6 +785,14 @@ void prof_emit_summary(const RunContext &ctx,
         }
         kid(4, "reduce (NCCL/host)", "[IO]", csg_red);
         kid(4, "reduce directed (per host)", "[IO]", dl(a.csg_rdir, b.csg_rdir));
+        const double csg_col = dl(a.csg_cmp, b.csg_cmp) + dl(a.csg_rowx, b.csg_rowx) + dl(a.csg_rowg, b.csg_rowg)
+                               + dl(a.csg_alloc, b.csg_alloc);
+        kid(4, "row exchange (sources)", "[GPU·IO]", dl(a.csg_rowx, b.csg_rowx));
+        kid(6, "pack", "[GPU·CPU]", dl(a.csg_pack, b.csg_pack));
+        col_gemm_row(1);
+        kid(4, "complete (column)", "[IO]", dl(a.csg_cmp, b.csg_cmp));
+        kid(4, "row gather", "[GPU·IO]", dl(a.csg_rowg, b.csg_rowg));
+        kid(4, "alloc", "[GPU]", dl(a.csg_alloc, b.csg_alloc));
         kid(4, "unpack (D2H)", "[CPU·IO]", csg_unp);
         // Not wall-time shares of the parent: the rank-to-rank spread each slab collective absorbs.
         kid(4, "issue skew Σ(max−min)", "[skew]", dl(a.csg_skew, b.csg_skew));
@@ -732,7 +801,8 @@ void prof_emit_summary(const RunContext &ctx,
         kid(4,
             "(other)",
             "[CPU]",
-            b_csfg - dl(a.csg_bsb, b.csg_bsb) - csg_rec - csg_form - csg_red - csg_unp - dl(a.csg_rdir, b.csg_rdir));
+            b_csfg - dl(a.csg_bsb, b.csg_bsb) - csg_rec - csg_form - csg_red - csg_unp - dl(a.csg_rdir, b.csg_rdir)
+                - csg_col);
     }
     kid(2, "(other)", "[CPU]", d_build - b_fpq - b_sys - b_env - b_cS - b_cPQ - b_asm - b_csm - b_csfg);
     // matvec [GPU·CPU·IO] — Davidson; children are the resource split, echoed

@@ -214,7 +214,7 @@ int main(int argc, char** argv) {
     const FCIDUMP fd = read_fcidump(argv[1]);
     const Integrals ints{&fd};
     const int K = fd.norb;
-    Dist1D::install(su2, K, compop_cfg().owner_s_weight);
+    dmrg_test::test_run_state(SymMode::SU2).dist.install(K, compop_cfg().owner_s_weight);
     Tally t;
     double worst_h = 0.0;
     // lossless single-orbital steps, both sides

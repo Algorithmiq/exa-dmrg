@@ -39,16 +39,18 @@ struct RunEnv {
     RunMemory mem;
     Profiler prof;
     Residency res;
-    std::optional<Dist1D> dist;
+    std::optional<Dist1D> dist1d; // the distribution: one of the two
+    std::optional<Dist2D> dist2d;
     std::unique_ptr<RunContext> ctx;
     std::optional<RunScope> scope;
 };
 
 // The process setup of a run on the integrals fd for n_sweeps sweeps, in this order: the
 // communicator, the check of the environment, the broadcast of rank 0's options and noise
-// schedule, the configuration, the owner maps, the symmetry mode, this rank's device and the check
-// that every rank has one, the threads, the allocator policy, the host-memory sampler, the
-// verbosity, the device vote, the device collectives and the capacities. Collective.
+// schedule, the configuration, the symmetry mode, the distribution and its owner maps, this rank's
+// device and the check that every rank has one, the threads, the allocator policy, the host-memory
+// sampler, the verbosity, the device vote, the device collectives (with the 2D grid's axes) and
+// the capacities. Collective.
 std::unique_ptr<RunEnv> make_run_context(const FCIDUMP& fd, int n_sweeps, const RunOptions& opts_in);
 
 // Makes the run's verbosity the process's: the host buckets (cprof_on), the matvec's (bsprof_on) and

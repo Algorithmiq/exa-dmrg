@@ -25,7 +25,7 @@
 #include "compop/backend/gpu_runtime.hpp"
 #include "compop/backend/transfer.hpp"
 #include "compop/comm/device_coll.hpp"
-#include "compop/comm/mpi.hpp"     // compop_mpi, the owner maps, the host reductions
+#include "compop/comm/mpi.hpp"     // allgather — distributed-grow A/B replication
 #include "compop/comm/mpi_ops.hpp" // compop_allreduce_bsops — S/H partial completion
 #include "compop/core/site.hpp"
 #include "compop/dist/distribution.hpp"
@@ -462,7 +462,7 @@ int owner_of(const Distribution& dist, const BlockSparseOp& op) {
 }
 
 // Distribution audit (COMPOP_POISON_FOREIGN, np>1): overwrite the values of every cre/des/S
-// entry whose (orbital, spin) this rank does not own (compop_s_term_owner — the key a distributed
+// entry whose (orbital, spin) this rank does not own (Distribution::s_key_owner — the key a distributed
 // store would use) with NaN, right after the block is completed. A consumer that reads a foreign
 // value poisons its result and the gates fail loudly — enumerating exactly the reads a
 // distributed store must eliminate or transport. Structure (keys, dims, Δq) is untouched: it
