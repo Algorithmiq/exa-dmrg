@@ -49,6 +49,8 @@ struct ExecChunk {
     long u_used = 0, v_used = 0, win_doubles = 0;
 };
 
+// The schedule of a plan: the runs of both GEMM stages, the reduction and forming groups, the chunks
+// and the plan entries in run order.
 struct ExecSchedule {
     int lanes = 1;
     std::vector<GemmRun> g1, g2; // runs, chunk by chunk
@@ -74,6 +76,7 @@ struct OperandStorage {
     std::vector<char> streamed;
 };
 
+// How the GEMM entries of a chunk and stage are grouped into runs.
 enum class ScheduleStrategy : signed char {
     // Per chunk and stage, the entries grouped by (colour, transpose, shape, operand ld, sign) in
     // ascending key order, plan order inside a group, the runs dealt round-robin to the lanes and
@@ -84,6 +87,10 @@ enum class ScheduleStrategy : signed char {
     HostColour,
 };
 
+// Builds the schedule of a plan under one strategy. lanes: the concurrent lanes of DeviceBatched
+// (HostColour uses one). storage: how the executor stores the operands — a transposed operand flips the
+// transpose flag and the leading dimension of its runs, and a forming entry whose source streams is left
+// out of the constructor forming.
 class GemmScheduler {
 public:
     explicit GemmScheduler(ScheduleStrategy strategy, int lanes = 1) : strategy_(strategy), lanes_(lanes) {}

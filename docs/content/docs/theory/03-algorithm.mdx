@@ -1,0 +1,530 @@
+---
+title: "3 · The DMRG algorithm, step by step"
+description: "Operators on the chain, the superblock, the warm-up, the four steps of a bond, sweeps, convergence and extrapolation."
+---
+
+Chapter 2 established *what* DMRG keeps (the density-matrix eigenbasis per cut) and how a
+block of the chain is represented. This chapter assembles the full algorithm around it
+(operators, superblock, warm-up, bond optimization, decimation, growth, sweeps, convergence)
+and maps every step onto the engine's driver code. It follows the finite-system formulation
+[@white1993; @schollwoeck2011], which this engine implements directly.
+
+## Operators on the chain [#sec-operators]
+
+The algorithm minimizes the energy, so it has to evaluate the Hamiltonian in the compressed
+description of chapter 2. This section states what the Hamiltonian consists of and how an
+operator is represented once the chain is divided into blocks.
+
+### The operators of a site [#sec-site-operators]
+
+The elementary operators act on one orbital. The **creation operator**
+$a^\dagger_{p\sigma}$ adds an electron of spin $\sigma$ to orbital $p$, and the
+**annihilation operator** $a_{p\sigma}$ removes one. On the four states of the orbital each
+of them is a $4 \times 4$ matrix. The creation operator for spin up, for example, turns
+$|0\rangle$ into $|{\uparrow}\rangle$ and $|{\downarrow}\rangle$ into
+$|{\uparrow\downarrow}\rangle$, and it gives zero on the other two states. Products of
+these operators on the same orbital are matrices of the same size, such as the number
+operator $\hat n_{p\sigma} = a^\dagger_{p\sigma} a_{p\sigma}$, which counts the electrons
+of spin $\sigma$ in the orbital. Electrons are fermions, and the signs that this implies
+are the subject of [chapter 4](/theory/04-molecules).
+
+### The Hamiltonian [#sec-hamiltonian]
+
+The Hamiltonian of the electrons in the active orbitals is a sum of products of these
+operators,
+
+<Equation id="eq-h">
+
+$$
+\hat H = \sum_{pq,\sigma} h_{pq}\, a^\dagger_{p\sigma} a_{q\sigma}
++ \tfrac12\!\! \sum_{pqrs,\sigma\tau}\!\! (pq|rs)\,
+a^\dagger_{p\sigma} a^\dagger_{r\tau} a_{s\tau} a_{q\sigma} .
+$$
+
+</Equation>
+
+The numbers $h_{pq}$ and $(pq|rs)$ are the one- and two-electron integrals of the orbitals,
+which a quantum-chemistry program provides. Every term is a number times a product of two
+or four site operators, which act on up to four different orbitals. This is all that the
+algorithm uses of the Hamiltonian: a list of products of site operators with numerical
+prefactors.
+
+### An operator in the basis of a block [#sec-block-operator]
+
+An operator that acts only on orbitals of a block, such as $a^\dagger_{p\sigma}$ for an
+orbital $p$ of the block, has matrix elements between the $M$ states of the block,
+
+<Equation id="eq-block-operator">
+
+$$
+O_{\alpha\alpha'} \;=\; \langle \alpha |\, \hat O \,| \alpha' \rangle .
+$$
+
+</Equation>
+
+This $M \times M$ matrix is what the block stores for the operator. It starts as the
+$4 \times 4$ matrix on the site of orbital $p$ and is carried through every growth step of
+the block by the projection of
+[chapter 2](/theory/02-compression#eq-operator-follows).
+
+A product of operators on different parts of the chain needs no matrix of its own. If
+$\hat O_L$ acts on a block $L$ and $\hat O_R$ on a block $R$, their product acts on the
+product states of the two blocks as
+
+<Equation id="eq-product-op">
+
+$$
+\langle l\, r |\, \hat O_L\, \hat O_R \,| l'\, r' \rangle \;=\; (O_L)_{l l'}\, (O_R)_{r r'} ,
+$$
+
+</Equation>
+
+up to the fermionic sign of chapter 4. The two factors are stored with their blocks, and
+the product is formed only when it is applied to a wavefunction.
+
+<Callout title="In the code">
+
+`make_site_operators()` builds the $4 \times 4$ matrices of a site (`SiteOperators`,
+[`src/compop/core/site.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/core/site.cpp)).
+The matrix of an operator of a block is a `BlockSparseOp` in an `OpStore` of its
+`RenormBlock`
+([`include/compop/store/renorm_block.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/store/renorm_block.hpp),
+[chapter 6](/theory/06-block-sparse)).
+
+</Callout>
+
+## The superblock
+
+At each step the algorithm considers one **bond** $b$ of the orbital chain through a
+four-part partition, the **superblock**:
+
+<Figure id="fig-superblock">
+
+![The superblock at bond : a renormalized left block, two explicit "dot" sites, a renormalized right block.](/figures/fig-superblock.svg)
+
+<Caption>
+
+The superblock at bond $b$: a renormalized left block, two explicit "dot" sites, a renormalized right block.
+
+</Caption>
+
+</Figure>
+
+<Equation id="eq-twosite">
+
+$$
+|\Psi\rangle \;=\; \sum_{l,\,c_1,\,c_2,\,r} \Psi_{l c_1 c_2 r}\;
+|l\rangle_L\, |c_1\rangle_b\, |c_2\rangle_{b+1}\, |r\rangle_R ,
+$$
+
+</Equation>
+
+with $|l\rangle$ over the $M_L$ renormalized states of $L = \{0..b-1\}$, the two **dot sites**
+$b$, $b+1$ explicit (4 states each), and $|r\rangle$ over the $M_R$ states of
+$R = \{b+2..K-1\}$. Keeping *two* explicit sites (the "two-site" algorithm) allows the
+truncation to redistribute states between quantum-number sectors automatically, whereas the
+one-site variant is prone to becoming trapped in local minima [@wouters2014].
+
+<Callout title="In the code">
+
+The blocks are
+[`RenormBlock`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/store/renorm_block.hpp)
+objects, kept by the `ChainStore`
+([`src/compop/sweep/chain_store.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/chain_store.cpp))
+as `Lblk[k]` for the block of the orbitals $0..k$ and `Rblk[k]` for the block of the orbitals
+$k..K-1$. Bond $b$ therefore reads `Lblk[b-1]` and `Rblk[b+2]`. At the two ends of the chain
+a block without orbitals takes the place of the missing one, so that every bond is treated
+alike. There is one `ChainStore` for the whole run. It holds one left and one right block
+per position of the chain, and a sweep replaces them as it proceeds: the step at bond $b$
+of a forward sweep writes the grown block `Lblk[b]`, that of a backward sweep `Rblk[b+1]`.
+The wavefunction @eq-twosite is a
+[`DotBlockVec`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/core/blockvec.hpp)
+with one entry per pair of site states $(c_1, c_2)$, each holding the allowed $(l, r)$ sector
+blocks of $\Psi$ as dense matrices ([chapter 6](/theory/06-block-sparse)). A block is represented
+entirely by its operator set ([chapter 5](/theory/05-complementary-operators)), expressed in its
+$M$-dimensional renormalized basis.
+
+</Callout>
+
+### The Hamiltonian at a bond [#sec-h-bond]
+
+In the superblock every orbital belongs to one of four parts: the left block, one of the
+two dot sites, or the right block. Every term of @eq-h is a product of site operators, and
+each of its factors acts in one of these parts. Sorting the terms by the parts in which
+their factors act gives
+
+<Equation id="eq-h-split">
+
+$$
+\hat H \;=\; \hat H_L + \hat H_R + \hat H_{\text{dots}}
++ \sum_k w_k\; \hat O^{(k)}_L\, \hat O^{(k)}_{b}\, \hat O^{(k)}_{b+1}\, \hat O^{(k)}_R .
+$$
+
+</Equation>
+
+$\hat H_L$ collects the terms whose factors all act in the left block, $\hat H_R$ those of
+the right block, and $\hat H_{\text{dots}}$ those that act on one of the two dot sites
+alone. Every remaining term connects at least two parts. It is a number $w_k$, built from
+the integrals, times a product of one operator per part, where a part in which the term
+has no factor contributes the identity.
+
+All operators in @eq-h-split are available as matrices: those of the two blocks as
+matrices of dimension $M_L$ and $M_R$ in the renormalized bases (@eq-block-operator), those
+of the dot sites as exact $4 \times 4$ matrices. Applying the Hamiltonian to a wavefunction
+of the form @eq-twosite therefore needs no object of the size of the full problem. Each
+term multiplies the coefficients $\Psi_{l c_1 c_2 r}$ with one small matrix per index
+(@eq-product-op). The result is the Hamiltonian restricted to the states that the
+superblock describes, the **effective Hamiltonian** $H_{\text{eff}}$ of the bond.
+
+This is the reason why operators are stored with the blocks and carried along when a block
+grows. A block must hold its own Hamiltonian, $\hat H_L$ or $\hat H_R$, and the matrix of
+every operator through which it is connected to the rest of the chain. For a molecule the
+number of these operators is the main difficulty
+([chapter 4](/theory/04-molecules#sec-k4)), and Part II is to a large part about organizing
+them.
+
+## Step 0: Warm-up (seeding the chain)
+
+Before the first sweep, every right block $R = \{k..K-1\}$ requires an initial renormalized
+basis. The engine builds them from right to left. It enlarges the block by one orbital,
+diagonalizes the **block Hamiltonian** alone, and keeps low-lying eigenstates of all relevant
+particle numbers in turn, so that the first sweep finds every quantum-number sector it needs
+([chapter 8](/theory/08-growth#sec-grow-warmup)). This initial basis is deliberately simple. The
+sweeps refine it variationally. Its dimension is the `warmup_bond` parameter, and a small
+value is often faster overall.
+
+A run does not have to start in this way. It can start from the state of an earlier
+calculation, from a matrix product state supplied from outside, or from a configuration
+interaction wavefunction. [Chapter 14](/theory/14-starting-guesses) describes these starting
+points and why the choice matters.
+
+<Callout title="In the code">
+
+`Warmup` with the selection `BlockHSeeder`
+([`src/compop/sweep/warmup.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/warmup.cpp)):
+`build_env_dotblocks` builds the Hamiltonian of the enlarged block, `lowest_h_eigvecs`
+selects the kept states, and `grow_renorm_left_bs` projects the operator set into them. How
+a run starts is decided by `StartState`
+([`src/compop/sweep/start_state.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/start_state.cpp)).
+
+</Callout>
+
+## Step 1: Solve the bond eigenproblem
+
+With the bases of the two blocks fixed, the only unknowns are the coefficients
+$\Psi_{l c_1 c_2 r}$. Minimizing the energy over them is an ordinary eigenvalue problem
+
+<Equation id="eq-eigen">
+
+$$
+H_{\text{eff}}\,\Psi = E\,\Psi
+$$
+
+</Equation>
+
+for the effective Hamiltonian of @sec-h-bond. Its dimension, $\sim 16\, M_L M_R$, is far
+too large for $H_{\text{eff}}$ to be constructed as a matrix, and this is not necessary. An
+iterative eigensolver only needs the matrix–vector product $\sigma = H_{\text{eff}}\Psi$
+for a given $\Psi$, which @eq-h-split provides term by term
+([chapter 5](/theory/05-complementary-operators) shows how the terms are organized for a
+molecule). The **Davidson** algorithm converges the lowest eigenpair in a few dozen
+matrix–vector products.
+With the starting vector provided by step 4, later sweeps typically require only a few
+iterations. A run can also ask for several of the lowest eigenpairs at once
+([chapter 15](/theory/15-excited-states)).
+
+<Callout title="In the code">
+
+[`U1Ops::build`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/ops_u1.cpp)
+assembles the terms of the bond (`build_comp`) and its matrix–vector product (`U1Matvec`).
+`U1Ops::solve` then calls
+[`bond_solve`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/solver/bond_solve.cpp),
+which runs the Davidson solver
+([`davidson`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/solver/davidson.cpp))
+on the GPU, or on the host in a run without GPU and as the fallback, with the diagonal of
+the effective Hamiltonian as preconditioner (`U1Matvec::diagonal`). Chapter 7 analyzes the
+matrix–vector product, the most performance-critical path of the engine.
+
+</Callout>
+
+## Step 2: Decimate
+
+The converged $\Psi$ defines the reduced density matrix of the *grown* left block
+$L' = L \cup \{b\}$ (dimension $4 M_L$), exactly as in chapter 2:
+
+<Equation id="eq-rho">
+
+$$
+\rho_{L'} = \operatorname{Tr}_{c_2, r} |\Psi\rangle\langle\Psi| ,
+$$
+
+</Equation>
+
+diagonalized **per quantum-number sector**, and the $M$ largest eigenvalues across all
+sectors are kept. The kept eigenvectors form the isometry $C$ ($4M_L \to M$), and the eigenvalue
+remainder is this bond's discarded weight $\varepsilon_b$ ([chapter 2](/theory/02-compression#eq-dw)).
+In a forward sweep the left block grows and is decimated, in a backward sweep the right
+block. [Chapter 8](/theory/08-growth#sec-grow-decimate) gives the block-sparse form.
+
+<Callout title="In the code">
+
+[`decimate_sys_bs`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/decimate/renorm_bs.cpp)
+(forward) / `decimate_env_bs` (backward) build the sector-blocked $\rho$ directly from the
+wavefunction (no dense matrix is formed) and return the block-sparse isometry
+[`BlockC`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/decimate/renorm_bs.hpp)
+plus $\varepsilon_b$. Per-sector diagonalization is not an optimization but a *correctness*
+requirement: kept states must carry definite quantum numbers for the block-sparse machinery
+(chapter 6).
+
+</Callout>
+
+## Step 3: Grow (renormalize the operators)
+
+The decimation has given the grown block $L' = L \cup \{b\}$ its new basis of $M$ states.
+The next bond treats $L'$ as its left block and needs the operators of $L'$ as matrices in
+this basis (@sec-h-bond). Every such operator is first assembled in the product basis of
+$L$ and the site $b$, where it is a matrix of dimension $4 M_L$, and then projected with
+the isometry ([chapter 2](/theory/02-compression#eq-operator-follows)):
+
+<Equation id="eq-renorm">
+
+$$
+O \;\mapsto\; C^\dagger\, O_{L\otimes\text{site}}\, C ,
+$$
+
+</Equation>
+
+The Hamiltonian of the grown block is assembled in the same way, from $\hat H_L$, the
+terms of the new site and the terms that connect the two. The projected matrices, together
+with the quantum numbers of the kept states, are the new block. It replaces the block that
+the previous sweep had stored for the same orbitals. For a molecule a block holds $O(K^2)$
+operators ([chapter 5](/theory/05-complementary-operators)), so that after the
+matrix–vector product this is the most expensive step. In a GPU run it is executed on the
+GPU.
+
+One important subtlety [@schollwoeck2011]: operator *products* must never be formed by
+multiplying two already-renormalized operators. Inserting the truncated identity between
+them loses precision, a point Schollwöck's review warns against emphatically. Each stored
+operator is instead built exactly in the grown basis and *then* projected once. The engine's
+growth recipes follow this rule throughout.
+
+<Callout title="In the code">
+
+[`grow_renorm_bs_gpu` / `grow_renorm_left_bs_gpu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/store/renorm_block.cpp)
+run the growth on the GPU through `form_project_all_sys_gpu` / `form_project_all_env_gpu`
+([`src/compop/renorm/grow_gpu.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/renorm/grow_gpu.cpp)),
+`grow_renorm_bs` / `grow_renorm_left_bs` on the host.
+[Chapter 8](/theory/08-growth#sec-grow-projection) covers the details.
+
+</Callout>
+
+## Step 4: Predict (the White transformation)
+
+Moving to bond $b+1$, the converged $\Psi$ of bond $b$ is transformed through the isometries
+into the *starting guess* for the next bond eigenproblem
+([chapter 8](/theory/08-growth#eq-predict)). This estimate is accurate enough that Davidson
+typically converges within a few iterations, the most important algorithmic acceleration in
+DMRG.
+
+The first bond of a sweep has no preceding bond in the same direction. It is the last bond
+of the previous sweep, and its bases have not changed since, so the converged $\Psi$ of that
+bond is handed over and serves as the starting guess.
+
+<Callout title="In the code">
+
+[`predict_forward_bs` / `predict_backward_bs`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/decimate/renorm_bs.hpp)
+(`src/compop/decimate/renorm_bs.cpp`). The `ChainStore` keeps the converged $\Psi$ of the
+bonds per direction (`guessF`, `guessB`) as the starting guess where no prediction exists.
+
+</Callout>
+
+## Iterating steps 1–4: sweeps
+
+<Figure id="fig-sweeps">
+
+![Warm-up and the alternating sweeps over the orbital chain](/figures/fig-sweep.svg)
+
+<Caption>
+
+Warm-up and the alternating sweeps over the orbital chain. At every position, steps 1–4 run once, and a sweep visits every bond.
+
+</Caption>
+
+</Figure>
+
+A **sweep** runs steps 1–4 across all bonds in one direction, forward ($b = 0 \dots K-2$,
+growing $L$) or backward ($b = K-2 \dots 0$, growing $R$), each direction refining the bases
+produced by the opposite direction. In this engine **one sweep = one direction**.
+
+The blocks of the chain are stored once and are updated in place (@fig-chain-blocks). For
+every position $k$ there is one left block, of the orbitals $0..k$, and one right block,
+of the orbitals $k..K-1$. The step at bond $b$ reads the left block of the orbitals
+$0..b-1$ and the right block of the orbitals $b+2..K-1$. In a forward sweep it then writes
+the left block of the orbitals $0..b$, and in a backward sweep the right block of the
+orbitals $b+1..K-1$. A forward sweep thus renews all left blocks and uses the right blocks
+of the preceding backward sweep, and a backward sweep does the opposite. The warm-up
+provides the right blocks for the first forward sweep.
+
+<Figure id="fig-chain-blocks">
+
+![The stored blocks of the chain during a forward and a backward sweep.](/figures/fig-chain-blocks.svg)
+
+<Caption>
+
+The stored blocks of a chain of eight orbitals at three moments. A square at position $k$ stands for the left block of the orbitals $0..k$ (upper row) or the right block of the orbitals $k..K-1$ (lower row). The two dot sites of the bond are drawn in orange.
+
+</Caption>
+
+</Figure>
+
+<Figure id="fig-convergence">
+
+![Per-sweep convergence of HO/6-31G engine runs at several bond dimensions.](/figures/fig-convergence.svg)
+
+<Caption>
+
+Per-sweep convergence of H$_2$O/6-31G engine runs at several bond dimensions.
+
+</Caption>
+
+</Figure>
+
+### Energies and convergence [#sec-convergence]
+
+Every bond yields an energy $E_b$, and each of them is variational, an upper bound of the
+exact energy. The energy of a sweep is the lowest energy of its bonds, and the energy of a
+run the lowest of its sweeps:
+
+<Equation id="eq-sweep-energy">
+
+$$
+E^{(s)} \;=\; \min_b E_b^{(s)} , \qquad E \;=\; \min_s E^{(s)} .
+$$
+
+</Equation>
+
+The energy error is quadratic in the error of the wavefunction [@wouters2014], so the energy
+is the standard, inexpensive measure of convergence. Observables converge more slowly
+([chapter 13](/theory/13-measurements)).
+
+The run stops when the energy no longer changes. The change is measured between sweeps of
+the same direction,
+
+<Equation id="eq-convergence">
+
+$$
+\Delta E^{(s)} \;=\; E^{(s)} - E^{(s-2)} , \qquad
+\text{stop when}\quad |\Delta E^{(s)}| < \texttt{e\_conv}
+\;\;\text{and}\;\; |\Delta E^{(s-1)}| < \texttt{e\_conv} ,
+$$
+
+</Equation>
+
+and both directions must have settled. The comparison of consecutive sweeps would be
+misleading for the following reason. Along the chain the bond energies form a shallow
+valley: the bonds near an end are less accurate than those in the middle, because fewer
+states are available there. The two ends are in general not equally accurate. A sweep that
+ends at the less accurate end finds its lowest energy at its first bond, which is the value
+it inherited from the previous sweep. The difference between the two sweeps is then exactly
+zero although the state is still improving. Sweeps of the same direction traverse the bonds
+in the same order and do not have this problem. A run without a starting state can
+therefore stop after its fourth sweep at the earliest.
+
+### Noise [#sec-noise]
+
+A two-site sweep keeps only states that already occur in the wavefunction and can remain in
+a state that is not the lowest one ([chapter 14](/theory/14-starting-guesses)). The `noise`
+schedule gives each sweep an amplitude $\lambda_s$ with which the sweep is perturbed in two
+places. The density matrix of the decimation receives a small admixture of states that the
+operators of the block generate from $\Psi$ ([chapter 8](/theory/08-growth#eq-noise)), and the
+starting guess of each solve receives small random offsets of the same relative size, so
+that the solver can leave a subspace it would otherwise not leave. The offsets are
+reproducible and identical on all ranks. A sweep with noise does not count for
+@eq-convergence, and the last sweep of a run is always free of noise. Noise is currently
+available for U(1) calculations only.
+
+<Callout title="In the code">
+
+`run_dmrg`
+([`src/compop/sweep/driver.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/driver.cpp))
+sets up a run from its `RunOptions` (`make_run_context`,
+[`src/compop/sweep/run_setup.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/run_setup.cpp)),
+performs the warm-up, calls `run_sweeps` and returns a `RunResult`. The bond step
+[`BondStep`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/bond_step.cpp)
+executes one bond for both directions: starting guess, build and solve, decimation,
+measurements where requested, growth, prediction, and the paging of
+[chapter 10](/theory/10-memory#sec-mem-ooc). A `Mirror` (`src/compop/sweep/mirror.hpp`) answers
+which block a bond reads and builds in each direction. The work of each step is done by the
+`SymmetryOps` of the run (`src/compop/sweep/symmetry_ops.hpp`), `U1Ops` or `Su2Ops`.
+@eq-sweep-energy and @eq-convergence are the `ConvergenceMonitor`
+([`src/compop/sweep/convergence.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/convergence.cpp)).
+The schedule is `NoiseSchedule`, the offsets of the starting guess `noise_jitter`, and the
+operators of the density term `noise_channels`
+([`src/compop/sweep/noise.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/noise.cpp)).
+`SweepCaps` (`src/compop/sweep/caps.hpp`) states which of these features a symmetry
+supports. A spin-adapted run reports its sweeps through `Su2Report`
+(`src/compop/sweep/su2_report.cpp`).
+
+</Callout>
+
+## Extrapolation: from finite $M$ to the exact limit
+
+Because the truncation is controlled by the discarded weight, the energy error is *linear*
+in it to leading order [@chan2011; @wouters2014]:
+
+<Equation id="eq-extrapolation">
+
+$$
+E_M - E_{\text{exact}} \;\approx\; C\,\varepsilon_M .
+$$
+
+</Equation>
+
+Running a descending ladder of bond dimensions from a converged state and fitting
+$E(\varepsilon)$ linearly extrapolates to $\varepsilon \to 0$ (@fig-extrap). The conventional
+uncertainty estimate is one fifth of the distance between the lowest-$\varepsilon$ energy and
+the extrapolated value [@olivares2015].
+
+<Callout title="In the code">
+
+The session method `Session::project`
+([`src/compop/api/session.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/api/session.cpp),
+Python: `Dmrg.project()`) performs one step of the ladder. It continues the sweeps from the
+retained state at another bond dimension, smaller or larger, and returns the energy and the
+discarded weight ([chapter 13](/theory/13-measurements#sec-meas-project)). In its first sweep one
+side of every bond is still at the old bond dimension, so the energy of that sweep is not an
+upper bound and is not counted.
+
+</Callout>
+
+<Figure id="fig-extrap">
+
+![Bond-dimension extrapolation for the HO runs: the energy is linear in the discarded weight to leading order (the small- ](/figures/fig-extrapolation.svg)
+
+<Caption>
+
+Bond-dimension extrapolation for the H$_2$O runs: the energy is linear in the discarded weight to leading order (the small-$M$ points visibly leave the linear regime). The star marks the $\varepsilon \to 0$ intercept.
+
+</Caption>
+
+</Figure>
+
+## Code map
+
+| step | equation | function | file |
+|---|---|---|---|
+| operators of a site | @eq-h | `make_site_operators`, `SiteOperators` | `src/compop/core/site.cpp` |
+| operators of a block | @eq-block-operator | `BlockSparseOp`, `OpStore` | `include/compop/store/renorm_block.hpp` |
+| Hamiltonian at a bond | @eq-h-split | `build_comp` | `src/compop/heff/comp_build.cpp` |
+| superblock wavefunction | @eq-twosite | `DotBlockVec` | `include/compop/core/blockvec.hpp` |
+| blocks of the chain | | `ChainStore`, `RenormBlock`, `init_vacuum_block` | `src/compop/sweep/chain_store.cpp`, `include/compop/store/renorm_block.hpp` |
+| start of a run | | `run_dmrg`, `RunOptions`, `make_run_context`, `StartState` | `src/compop/sweep/driver.cpp`, `src/compop/sweep/run_setup.cpp`, `src/compop/sweep/start_state.cpp` |
+| warm-up | | `Warmup`, `BlockHSeeder`, `ChainSeeder`, `Su2Ops::warmup`, `lowest_h_eigvecs` | `src/compop/sweep/warmup.cpp`, `src/compop/sweep/ops_su2.cpp`, `src/compop/sweep/seed.cpp` |
+| bond solve | @eq-eigen | `SymmetryOps::build` / `solve`, `bond_solve`, `davidson` | `src/compop/sweep/ops_u1.cpp`, `src/compop/sweep/ops_su2.cpp`, `src/compop/solver/bond_solve.cpp`, `src/compop/solver/davidson.cpp` |
+| decimation | @eq-rho | `decimate_sys_bs`, `decimate_env_bs`, `BlockC` | `src/compop/decimate/renorm_bs.cpp` |
+| growth | @eq-renorm | `grow_renorm_bs_gpu`, `grow_renorm_left_bs_gpu`, `form_project_all_sys_gpu`, `form_project_all_env_gpu` | `src/compop/store/renorm_block.cpp`, `src/compop/renorm/grow_gpu.cpp` |
+| prediction and starting guesses | | `predict_forward_bs`, `predict_backward_bs`, `ChainStore::guessF` / `guessB` | `src/compop/decimate/renorm_bs.cpp`, `src/compop/sweep/chain_store.hpp` |
+| sweeps | | `run_sweeps`, `BondStep`, `Mirror`, `SymmetryOps`, `U1Ops`, `Su2Ops`, `SweepCaps`, `RunResult`, `Su2Report` | `src/compop/sweep/bond_step.cpp`, `src/compop/sweep/mirror.hpp`, `src/compop/sweep/symmetry_ops.hpp`, `src/compop/sweep/caps.hpp`, `src/compop/sweep/su2_report.cpp` |
+| energies and convergence | @eq-sweep-energy, @eq-convergence | `ConvergenceMonitor` | `src/compop/sweep/convergence.cpp` |
+| noise | | `NoiseSchedule`, `fit_noise_schedule`, `noise_jitter`, `noise_channels` | `src/compop/sweep/noise.cpp` |
+| extrapolation | @eq-extrapolation | `Session::project` | `src/compop/api/session.cpp` |

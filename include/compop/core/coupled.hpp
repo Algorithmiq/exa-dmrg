@@ -21,7 +21,9 @@ struct DotLayout {
     int blockDim = 0;
     bool sysSide = true;
 
+    // Number of (block state, dot state) pairs.
     int dim() const { return ndot * blockDim; }
+    // Flat index of block state x and dot state d.
     int flat(int x, int d) const { return sysSide ? x * ndot + d : d * blockDim + x; }
 };
 
@@ -45,6 +47,7 @@ struct CoupledBasis {
     DotLayout lay;
     int dim = 0;
 
+    // The layout's flat index of block state x and dot state d.
     int flat(int x, int d) const { return lay.flat(x, d); }
 };
 
@@ -85,13 +88,14 @@ double block_dot_factor(int two_k_src,
 // The recoupling scalar of one matvec chain Ψ(l, r) → σ(l', r') of a µ-term whose sys and env
 // operators have rank k and couple to a scalar, in the target sector. Exactly 1.0 in U1 mode; f2
 // in SU2 mode. It depends on the contracted sectors l and r as well as on l' and r', so it cannot
-// be folded into a weight that a summed intermediate carries: the SU(2) plan keys its stage-1
-// intermediates by the input sector too and applies this scalar as the stage-2 GEMM alpha.
+// be folded into a weight that a summed intermediate carries: the SU(2) plan applies it as part of the
+// weight of each chain's reduction into σ, and both GEMM stages run with alpha 1.
 double term_factor(int two_k, const SZ& lBra, const SZ& lKet, const SZ& rBra, const SZ& rKet, const SZ& target);
 
 // The dot-extended basis of a block whose sector ranges are `blockSecs` (blockDim states in
-// total). In U1 mode the entries come out in the order the flat layout visits them, so the
-// per-state label list below is exactly the one the engine built by hand.
+// total). U1 mode: one entry per (block sector, dot state), block sectors outermost, at the indices of
+// the flat layout. SU2 mode: the coupled sectors in label order, the entries of one sector in
+// (block sector, dot) order, with stride 1.
 CoupledBasis couple(const std::vector<SecRange>& blockSecs, int blockDim, bool sysSide);
 
 // The same from a block's per-state label list (sector-ordered, as every renormalized basis is).

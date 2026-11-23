@@ -132,7 +132,7 @@ def rdm_energy_residual(mc):
     """|E_rec - E| from the measured RDMs — the oracle-free self-consistency check.
 
     `Sum h.gamma + 1/2 Sum g.Gamma + ecore == E` is a documented engine invariant
-    (docs/api.md). It needs no reference wavefunction, which is what makes it usable at
+    (docs/content/docs/api.mdx). It needs no reference wavefunction, which is what makes it usable at
     active-space sizes where no oracle exists, and it is the only check that catches every
     retained state that is not the one the energy belongs to — <S^2> and the entropies do not.
 

@@ -50,13 +50,16 @@ public:
     // Take over the retained in-memory warm starts (out of core they are on the pager already), with
     // the run's roots.
     void adopt_warm(RetainedState& keep);
+    // The weights of the run's roots.
     const std::vector<double>& weights() const { return weights_; }
 
+    // Whether the chain is paged out of core.
     bool ooc_on() const { return use_ooc_; }
     // Out of core from here on (scratch_dir empty: COMPOP_SCRATCH or the default): the blocks,
     // isometries and warm starts held so far go to the pager. Collective. The A/B offload stays as
     // the run started.
     void enable_ooc(const std::string& scratch_dir);
+    // Whether the A/B host offload is on.
     bool ab_off() const { return ab_off_; }
     // The A/B window may be a device region.
     bool ab_device() const { return ab_device_; }
@@ -96,9 +99,10 @@ public:
     // Remove the warm-start entries of roots `root` and above at every bond (rank 0, out of core):
     // the roots of an earlier run of more roots.
     void drop_guesses_from(int root);
-    // The per-direction warm start of bond b: loaded at the top of its bond, saved and freed at the
-    // bottom (it is only reused by the same bond and direction one sweep later). Out of core only.
-    // With several roots only the warm start of a half's first bond is kept, the one a half reads.
+    // The per-direction warm start of bond b: out of core it is loaded at the top of its bond, saved
+    // and freed at the bottom (it is only reused by the same bond in the next half of the same
+    // direction). With several roots only the warm start of a half's first bond is kept, the one a
+    // half reads, in memory too.
     std::vector<StateBlock>& warm(bool fwd) { return fwd ? guessF : guessB; }
     void load_warm(bool fwd, int b);
     void save_free_warm(bool fwd, int b);
@@ -111,6 +115,7 @@ public:
     // the stubs are hydrated in place. The previous bond's window is released either way.
     void hydrate_ab_bond(RenormBlock* L, int li, bool covL, RenormBlock* R, int ri, bool covR);
     int ab_window_r() const { return ab_win_r_; } // the R block whose A/B share is in the window, else -100
+    // The device context of the A/B window.
     GpuBondCtx& ab_ctx() { return ab_ctx_; }
 
     // The residual OOC waits the async front-end could not hide (the sync timers without it).
@@ -129,6 +134,8 @@ public:
     // psi_bond after a forward (psi_fwd) or backward half. Collective out of core.
     void release(RetainedState& keep, bool psi_fwd, int psi_bond);
 
+    // The blocks, the isometries and the warm starts by site or bond, and out of core the pager,
+    // its asynchronous front-end and the A/B writer of the offload.
     std::vector<RenormBlock> Lblk, Rblk;
     std::vector<BlockC> CsysBc, CenvBc;
     std::vector<StateBlock> guessF, guessB;
@@ -137,6 +144,8 @@ public:
     std::unique_ptr<AbWriter> abw;
 
 private:
+    // This rank's owned A/B share of block X (virtual doubles): what the spill of X holds, which
+    // sizes the device window the spill is read into.
     std::size_t ab_owned_doubles(const RenormBlock& X) const;
 
     // One entry of a warm start: rank 0 reads it and hands it to the others. Collective.

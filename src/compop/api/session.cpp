@@ -1,8 +1,8 @@
 // Session — see session.hpp. compute() delegates to the sweep driver with the keep hook.
 // Measurements run as a measurement sweep: one extra frozen resume sweep ending forward. No bond is
 // solved; the retained Ψ is carried across the bonds by the sweep's decimation and prediction, and
-// every requested observable measures it against the live blocks through the driver's BondVisitor — bases
-// consistent per bond (integer 1-RDM traces, E_rec residuals at the canonical-MPS level). The
+// every requested observable measures it against the live blocks through the driver's BondVisitor, so
+// the operators and the state of a bond share their bases. The
 // retained state is the one this sweep leaves behind. The chain edges (the un-truncated single-site
 // init blocks) use trivial identity isometries.
 #include "compop/api/session.hpp"
@@ -258,8 +258,8 @@ double Session::project(int max_bond, int n_sweeps, double e_conv, std::vector<d
     o.e_conv = e_conv;
     o.e_conv_min_sweeps = e_conv_min_sweeps;
     o.noise = std::move(noise);
-    // st_ holds a valid state → run_dmrg resumes from it (skips the warm-up, starts in the
-    // direction the retained state ended on, re-decimates to the new max_bond) and re-retains.
+    // st_ holds a valid state → run_dmrg resumes from it (skips the warm-up, starts with the half
+    // opposite to the one the retained state ended on, re-decimates to the new max_bond) and re-retains.
     return run(max_bond, n_sweeps, o);
 }
 
@@ -317,7 +317,7 @@ double Session::restart(FCIDUMP fd,
     o.noise = std::move(noise);
     // isometries_only makes the driver trial start: it runs the warm-up (the blocks must be rebuilt
     // for the new integrals) but takes each isometry from the retained state instead of deriving
-    // it from this Hamiltonian's block-H eigenbasis. See the `trial start` flag in driver.cpp.
+    // it from this Hamiltonian's block-H eigenbasis. See StartState (sweep/start_state.hpp).
     st_.isometries_only = true;
     return run(max_bond, n_sweeps, o);
 }
@@ -573,6 +573,7 @@ double vn_entropy(std::vector<double> ev) { // von-Neumann entropy of a spectrum
             S -= p * std::log(p);
     return S;
 }
+// −p ln p − (1 − p) ln(1 − p), in nats.
 double binary_entropy(double p) {
     double S = 0.0;
     if (p > 1e-15)
@@ -688,7 +689,7 @@ std::vector<double> Session::mutual_information(bool spin_orbital) {
             }
         return I;
     }
-    // ---- Spatial: two-orbital RDMs via the aux-transition pass (rdm.hpp), evaluated during the
+    // ---- Spatial: two-orbital RDMs via the aux-transition pass (pair_entropy.hpp), evaluated during the
     // measurement sweep; the pair entropies are cached.
     if (!mi_done_)
         measurement_sweep(/*want_rdm=*/rdm_done_, /*want_mi=*/true);

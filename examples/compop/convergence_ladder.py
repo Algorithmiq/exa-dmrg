@@ -189,7 +189,7 @@ def exact_energy(case, max_ceiling=4096):
 def rdm_residual(case, energy, dm1, dm2):
     """|E_reconstructed - E| from the measured RDMs.
 
-    `Sum h.gamma + 1/2 Sum g.Gamma + ecore == E` is an engine invariant (docs/api.md). It
+    `Sum h.gamma + 1/2 Sum g.Gamma + ecore == E` is an engine invariant (docs/content/docs/api.mdx). It
     needs no reference wavefunction, so unlike the `dE` column it stays available at sizes
     where no exact answer exists. A truncated MPS is only self-consistent to O(dw), so the
     number to watch is the RATIO to dw: a few times dw is ordinary truncation, and a

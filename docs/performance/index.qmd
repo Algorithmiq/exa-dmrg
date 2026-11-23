@@ -1,7 +1,0 @@
----
-title: "Performance"
----
-
-Benchmarks and scaling: GPU throughput, multi-GPU/multi-node scaling, memory footprints.
-
-*(under construction)*

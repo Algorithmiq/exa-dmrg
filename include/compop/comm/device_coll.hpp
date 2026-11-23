@@ -11,6 +11,7 @@ namespace compop {
 struct DeviceColl {
     enum class Transport { None, Nccl, GpuAwareMpi, HostStaged };
     Transport transport = Transport::None; // None: one rank, no device collective runs
+    // The transport's name as the run's start line prints it.
     const char* name() const {
         switch (transport) {
             case Transport::Nccl:
@@ -50,16 +51,18 @@ int gpu_allreduce_region_begin(double* d_region, std::size_t n);
 int gpu_reduce_region_begin(double* d_region, std::size_t n, int root);
 void gpu_allreduce_region_end(int ticket);
 
-// Broadcast a device-resident region from `root` in place — the device-Davidson Krylov vector each
-// iteration (rank 0 authoritative → the subspaces stay in lockstep). Same transport preference as
-// gpu_allreduce_region: NCCL → CUDA-aware MPI → host staging. No-op at 1 rank / n == 0.
+// Broadcast a device-resident region from `root` in place. Same transport preference as
+// gpu_allreduce_region: NCCL → CUDA-aware MPI → host staging. No-op at 1 rank / n == 0. Counted by
+// gpu_bcast_bytes_total / gpu_bcast_call_count.
 void gpu_bcast_region(double* d_region, std::size_t n, int root = 0);
 
-// Broadcast within this rank's host only, from its node leader. Pairs with a directed reduce to
-// that leader: the two together complete a region for one node at half an all-reduce's wire cost,
-// and the second hop stays on the node's own links. True only when the node-local device
-// communicator came up (else the caller must fall back to an all-reduce).
+// True only when the node-local device communicator of this rank's host came up (else the caller
+// must fall back to an all-reduce).
 bool compop_nccl_node_available();
+// Broadcast within this rank's host only, from its node leader, in place. Pairs with a directed
+// reduce to that leader: the two together complete a region for one node at half an all-reduce's
+// wire cost, and the second hop stays on the node's own links. No-op without the node-local device
+// communicator or at n == 0.
 void gpu_bcast_region_node(double* d_region, std::size_t n);
 
 // Distributed-vector pair of the region collectives, same transports (NCCL → CUDA-aware MPI →
@@ -85,6 +88,8 @@ void gpu_allreduce_host_region(double* h_region, std::size_t n);
 inline constexpr int kCompopNcclIdBytes = 128;
 void compop_nccl_gen_unique_id(char* out /* kCompopNcclIdBytes */); // rank 0
 void compop_nccl_comm_init(int rank, int size, const char* id128);  // all ranks (device must be set)
+// True when the NCCL communicator over all ranks of the active communicator is up. The same on
+// every rank once compop_nccl_bootstrap has returned.
 bool compop_nccl_available();
 void compop_nccl_finalize();     // the active communicator's
 void compop_nccl_finalize_all(); // every communicator's (at exit)

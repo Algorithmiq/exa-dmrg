@@ -33,7 +33,9 @@ struct BlockLayout {
 class LinearOperator {
 public:
     virtual ~LinearOperator() = default;
+    // The packed vector length.
     virtual int size() const = 0;
+    // y = A·x on host vectors.
     virtual void apply_host(const double* x, double* y) = 0;
     // Device vectors; an operator without a device form throws.
     virtual void apply_device(const double*, double*) { throw std::logic_error("the operator has no device form"); }

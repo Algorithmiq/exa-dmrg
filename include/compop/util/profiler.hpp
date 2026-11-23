@@ -12,9 +12,7 @@ namespace compop {
 // summaries.
 struct SweepTimers {
     double build = 0, mv = 0, decimate = 0, grow = 0, predict = 0;
-    // Measurement-hook wall (the frozen sweep's per-bond RDM/observable evaluation) and its
-    // hydration share — kept out of the grow row (see the driver) so it needs its own row, or
-    // the hook's hours vanish from the tree and only show in the sweep wall.
+    // Wall time of the measurement hook and its hydration share. The grow row excludes them.
     double measure = 0, meas_hyd = 0;
     // The on-demand P/Q forming runs inside gpu_resident_batched_gemm, whose device brackets are
     // global — this captured share gives the formPQ row its own GPU/IO/CPU split, and the grow

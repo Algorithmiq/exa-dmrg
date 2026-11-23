@@ -19,8 +19,10 @@ public:
     using Key = std::pair<int, int>; // (bra sector index, ket sector index)
 
     BlockMatrix() = default;
+    // An operator without blocks between the two bases, with the shift delta_q.
     BlockMatrix(Basis bra, Basis ket, SZ delta_q) : bra_(std::move(bra)), ket_(std::move(ket)), delta_q_(delta_q) {}
 
+    // The two bases, the shift and the stored blocks.
     const Basis& bra() const { return bra_; }
     const Basis& ket() const { return ket_; }
     SZ delta_q() const { return delta_q_; }
@@ -37,6 +39,7 @@ public:
     // Full (bra.total_dim x ket.total_dim) dense matrix; for testing / FCI.
     DenseMatrix to_dense() const;
 
+    // Multiplies every block by s.
     void scale(double s);
 
 private:

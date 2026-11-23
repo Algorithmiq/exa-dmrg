@@ -14,12 +14,13 @@ namespace compop {
 
 // Block-sparse matvec plan for the executors (GpuExecutor, HostExecutor): Ψ/σ and the stage
 // intermediates U/V are block-sparse (packed per (sector,sector) block) instead of dense per-term
-// M_L×M_R — ~S× smaller (the operators are block-diagonal in the SZ sectors). It is the compiled
-// form of U1Matvec::apply_bs: per term, stage-1 GEMMs U = op(Ψ_block)·op(O^R_block), stage-2
-// V = op(O^L_block)·U, then ζ-reduction into the canonical σ blocks. Ψ/σ are packed in
-// DotBlockVec canonical order; U/V slots are assigned per (term, sector-pair). All offsets are
-// 64-bit element offsets into the packed buffers, the GEMM dimensions 32-bit. Validated on the CPU
-// against apply_bs (apply_bs_via_plan, the executors).
+// M_L×M_R — ~S× smaller (the operators are block-sparse in the SZ sectors). It is the compiled
+// form of a bond's GEMM chains (in U(1) of U1Matvec::apply_bs): per term, stage-1 GEMMs
+// U = op(Ψ_block)·op(O^R_block), stage-2 V = op(O^L_block)·U, then ζ-reduction into the canonical
+// σ blocks. Ψ/σ are packed in DotBlockVec canonical order; U/V slots are assigned per (term,
+// sector-pair). The entries' offsets are 64-bit element offsets into the packed buffers, the GEMM
+// dimensions and the Ψ/σ layout (PsiLayout) 32-bit. Validated on the CPU against apply_bs
+// (apply_bs_via_plan, the executors).
 struct MatvecPlan {
     int total_psi = 0, total_sig = 0; // packed Ψ / σ sizes (doubles)
     long total_U = 0, total_V = 0;    // the reused U / V buffer sizes (doubles)
@@ -104,7 +105,7 @@ struct MatvecPlan {
     // (P/Q/S = Σ integral·stored-op) done on the GPU from the resident operators — no host
     // materialization, no separate forming-input round-trip. Empty ⇒ every op block is uploaded.
     struct Form {
-        int out_op; // ops index of the formed block (op_formed[out_op] == 1)
+        int out_op; // ops index of the formed block (op_formed[out_op] != 0)
         int src_op; // ops index of an uploaded source block
         double w;
         int transpose;  // 1 ⇒ out[r,c] += w·src[c,r] (src is cols×rows)
@@ -122,17 +123,17 @@ struct MatvecPlan {
         std::vector<double> W;
     };
     std::vector<SForm> sform;
-    // Per ops block: 0 = uploaded; 1 = formed in the rolling window (re-formed per chunk
-    // inside every apply); 2 = formed once into its d_op slot by the executor ctor (the partial
-    // residency of rolling mode — see form_resident below).
+    // Per ops block: 0 = uploaded; 1 = formed — once into its d_op slot by the executor ctor in a
+    // resident plan, in the rolling window in a rolling plan; 2 = a rolling plan's block formed once
+    // into its d_op slot by the executor ctor (the partial residency — see form_resident below).
     std::vector<char> op_formed;
 
     // Resident (default whenever it fits) vs rolling forming. Resident: formed blocks get d_op
     // slots and one forming pass per bond in the ctor (cwin/cform stay empty). Rolling
     // (form_resident=false): formed blocks live in a reused window buffer (window_doubles = max
-    // chunk footprint) that each chunk re-forms as part of every apply — the forming
-    // step, run per contraction batch so the formed comp-ops never sit resident
-    // through the Davidson. Partial residency softens the re-forming cost: the plan promotes
+    // chunk footprint) that each chunk fills before its GEMMs in every apply (formed again, or
+    // copied back from the executor's host cache), so the formed set is never resident as a
+    // whole. Partial residency softens the re-forming cost: the plan promotes
     // the formed blocks with the largest window footprint (size × chunk appearances) to
     // ctor-formed d_op residents (op_formed == 2) within the spare-VRAM budget, so a block that
     // many chunks reference is formed once per bond, not once per chunk per apply.

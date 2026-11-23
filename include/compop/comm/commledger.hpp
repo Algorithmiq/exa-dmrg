@@ -15,9 +15,12 @@ namespace compop {
 // The label is a scoped, nestable name set by the caller: the transport functions are shared by
 // every phase, so only the caller knows which one is paying.
 
+// Push a label, and pop the innermost one (nothing on an empty stack). The pointer is kept, so
+// `name` must stay valid while records are made under it (a string literal).
 void comm_label_push(const char* name);
 void comm_label_pop();
 
+// Pushes a label for its lifetime.
 struct CommLabel {
     explicit CommLabel(const char* n) { comm_label_push(n); }
     ~CommLabel() { comm_label_pop(); }
@@ -25,7 +28,7 @@ struct CommLabel {
     CommLabel& operator=(const CommLabel&) = delete;
 };
 
-// Record one collective under the innermost active label; a record with no active label is dropped.
+// Record one collective under comm_label_top(); a record without a label is dropped.
 //   bytes   payload of this rank's call
 //   blocked seconds the caller was actually held up (the exposed cost)
 //   window  seconds from issue to completion (equals `blocked` for a blocking collective; larger
@@ -35,7 +38,8 @@ void comm_record(std::size_t bytes, double blocked, double window, double skew);
 // Same, under an explicitly named label. An asynchronous completion is charged to the phase that
 // issued it, which is not necessarily the scope that later waits for it.
 void comm_record_at(const char* name, std::size_t bytes, double blocked, double window, double skew);
-const char* comm_label_top(); // innermost active label, nullptr when none
+// The innermost pushed label, else the innermost profile scope (rss_phase_top), nullptr when neither.
+const char* comm_label_top();
 
 // True when the run asks for the arrival-skew probe (COMPOP_COMM_SKEW): a barrier ahead of each
 // blocking transfer, which moves the wait for the latest rank out of the transfer and into a figure
@@ -50,7 +54,11 @@ void comm_trace(const char* what, std::size_t bytes);
 // A "# text" line in the same trace, e.g. the bond a run is at; not a collective.
 void comm_trace_mark(const char* text);
 
+// Labels in this rank's ledger.
 int comm_ledger_size();
+// Row i of this rank's ledger, in the order the labels were first recorded: every non-null pointer
+// receives its figure (the name points into the ledger; blocked, window and skew in seconds).
+// Nothing when i is out of range.
 void comm_ledger_row(int i,
                      const char** name,
                      double* calls,
@@ -58,6 +66,8 @@ void comm_ledger_row(int i,
                      double* blocked,
                      double* window,
                      double* skew);
-void comm_ledger_report(); // one table to stderr, rank 0, most expensive first
+// One table to stderr on rank 0 (its own figures), the label with the most blocked seconds first.
+// Clears the ledger on every rank.
+void comm_ledger_report();
 
 } // namespace compop

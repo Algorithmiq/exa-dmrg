@@ -137,7 +137,7 @@ class RequiredSurface(unittest.TestCase):
 
     def test_engine_kwargs_drops_unset_gates(self):
         """None means "let the engine decide", so it must not reach the binding as a
-        keyword — otherwise every default in docs/api.md is overridden with a null.
+        keyword — otherwise every default in docs/content/docs/api.mdx is overridden with a null.
 
         `scratch_dir` is deliberately NOT in this list: it is always resolved and always
         passed, because the engine's own fallback ends at `.` (the working directory) and

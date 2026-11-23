@@ -28,7 +28,10 @@ class U1Ops final : public SymmetryOps {
 public:
     // The cre/des window of a frozen bond on its blocks (null: none on that side).
     using CdWindow = std::function<void(RenormBlock* L, RenormBlock* R)>;
-    // frozen: a measurement run, which transports the retained state instead of solving.
+    // frozen: a measurement run, which transports the retained state instead of solving. vac: the
+    // vacuum block of the chain ends; comp_shell: the complementary factors are built as shells the
+    // matvec executor forms; cd_ctx: the device region of the cre/des operators; cd_window opens it
+    // at a frozen bond. The ops keep references to their arguments, which must outlive them.
     U1Ops(const RunContext& ctx,
           int K,
           int n_elec,
@@ -44,6 +47,7 @@ public:
           CdWindow cd_window);
     ~U1Ops() override;
 
+    // The SymmetryOps interface (symmetry_ops.hpp).
     SweepCaps caps() const override;
     void shape_of(int b, const StateBlock& psi, BondShape& s) override;
     void build(int b, int grow_dir, BondShape& s) override;
@@ -64,10 +68,13 @@ public:
     void begin_half() override;
     // The bond's memory forecast starts empty; the bond's components add to it.
     void begin_bond() override;
+    // The host forecast of the bond and, on a device run that solves, the device forecast and the
+    // bond's plan, which the ranks agree on (collective above one rank).
     void forecast_bond(int b, int grow_dir, bool fwd) override;
     const MemForecast& forecast() const override { return forecast_; }
     // Whether the stash holds block `block` of the chain (the last grown one).
     bool stash_covers(int block) const override;
+    // The megabytes the stashed block holds on the device (0: none).
     double stash_mb() const;
     // A measurement visit of bond b holding the roots psi, with its fresh isometry cs (null at
     // b = 0), while both blocks are live; frees R[b+2] after it.
@@ -75,6 +82,7 @@ public:
 
 private:
     struct Impl;
+    // Block L[i] / R[i] of the store, reloaded when it is paged out.
     RenormBlock& ensure_l(int i);
     RenormBlock& ensure_r(int i);
     // The shape of bond b with its blocks Lb and Rb, without the dot-extended bases.
@@ -82,8 +90,15 @@ private:
     // The shape of block i of a side as the store saved it, else of the block in memory; empty for
     // a block on disk the store has no shape of.
     BlockShape known_shape(char side, int i) const;
+    // Forms the P and Q of block X from its A and B for the complement orbitals `ext`, on the device
+    // in a device run; X is the complementary block of the bond being built. The grow neither forms
+    // nor stores them. stash: the device context that holds X's stubbed A/B (null: none). A no-op
+    // when X has both families already, or is the vacuum, or `ext` is empty.
     void ensure_block_pq(RenormBlock& X, const std::vector<int>& ext, const GpuBondCtx* stash);
+    // Restarts the stash chain: no block is stashed and both slots are released.
     void stash_reset();
+    // After a device grow that filled the slot `out` with block `bond`: keeps it as the stash and
+    // releases the other slot, or restarts the chain when `out` is empty (the stash did not fit).
     void stash_advance(GpuBondCtx* out, int bond);
 
     const RunContext& ctx_;

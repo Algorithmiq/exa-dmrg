@@ -11,34 +11,25 @@
 #include "compop/dist/distribution.hpp"
 #include "compop/store/renorm_block.hpp"
 
-// Dot-transfer blocks: build a renormalized block's operators as dot-transfer blocks,
-// directly from the M-dimensional block + one explicit dot site, without ever
-// forming the 4M-dimensional combined operator. A combined operator on (block ⊗ dot)
-// decomposes uniquely as O = Σ_{a,b} kron(O_{ab}, |a⟩⟨b|), where a,b are the dot
-// states and each O_{ab} is an M×M block-level operator. The blocking recursion
-// (grow_renorm) builds O = Σ kron(blockpart, dotpart); we instead accumulate
-// dotpart(a,b)·blockpart into O_{ab}. This is the construction that removes the
-// per-bond 4M materialization. Verified by materialize(DotOp) == grow_renorm output.
+// Dot-transfer blocks: an operator on (block ⊗ dot) written as O = Σ_{a,b} kron(O_ab, |a⟩⟨b|)
+// (system side; kron(|a⟩⟨b|, O_ab) on the environment side), a, b the dot states and each O_ab an
+// M × M block-sparse operator over the block's sectors. Grown operators are built and projected in
+// this form, so the operator on the dot-extended basis is never formed.
 
 namespace compop {
 
 class GpuBondCtx; // per-bond device-resident operator context (store/residency.hpp)
 
-// A single (block ⊗ dot) factor of an operator: O += coeff · kron(block, dot) (for
-// the system, dot is the least-significant factor; for the environment, most-
-// significant). Used to build the complementary-operator 4-separate-operator term list without
-// re-deriving the blocking recursion. The block-side / dot-side Jordan-Wigner parity
-// operators are already folded into `block` / `dot`.
+// One (block ⊗ dot) factor of an operator: O += coeff · kron(block, dot) on the system side,
+// kron(dot, block) on the environment side. A µ-term of the matvec is one system factor times one
+// environment factor. The Jordan-Wigner parities are in block and dot, unless oddL is set.
 struct Fac {
     BlockSparseOp block; // owned M × M block-sparse storage (multi-term reductions, shells)
-    // Borrow-fac: a trivial single-term factor
-    // references the stored operator of the renormalized block (X.A/X.B/X.P/X.Q/X.cre/X.H, or the
-    // build's once-owned IX/PX) instead of deep-copying it into `block` — the loaded compop are the
-    // GEMM operands of the matvec. `coeff` then carries the scalar (owned facs fold it into the
-    // data on insert and keep coeff == 1.0; every consumer multiplies by coeff, so both modes read
-    // identically). Lifetime: the source RenormBlock outlives the CompH + plan — both die inside
-    // solve() before the block is OOC-freed. Written by addf_ref; addf_impl materializes a borrow
-    // on a dot-collision merge (never hit by the trivial dots — defensive only).
+    // src (borrowed factor): the factor is the stored operator *src times coeff, and block is
+    // empty. An owned factor has the coefficient folded into block and coeff == 1. Every reader goes
+    // through ref() or ptr() and multiplies by coeff. *src must outlive the factor list and every
+    // plan built from it. Written by addf_ref; addf_impl turns a borrowed factor into an owned one
+    // when a second contribution with the same dot arrives.
     const BlockSparseOp* src = nullptr;
     DenseMatrix dot; // 4 × 4 (on the centre site)
     double coeff = 1.0;
@@ -196,12 +187,12 @@ bool stack_runs_as_gemm(const StackForm& f, std::size_t n_out, std::size_t n_src
 // GPU forming of the complementary S factor list (env dot order) — formed on the
 // fly. Same result as the host S factor lists of the matvec build (comp_S_recipe_env
 // reduced on the host) — the per-dot consolidated (block,dot) factors — but the Σ_k coeff_k·src_k
-// consolidation is a device-resident weighted reduction over the stored compop (X.S, X.B, X.A^T,
+// consolidation is a device-resident weighted reduction over the stored operators (X.S, X.B, X.A^T,
 // bx.cre/des/IX) instead of the host sum.
 // In the env order the JW parity lives in the dot, so S is a pure reduction (no parity-scaled blocks).
 // Keyed {i,s} (i ∈ externals). Bit-faithful up to GPU-reduction roundoff; requires a CUDA device.
-// `ctx` (optional): the A/B device stash — source blocks found in it are referenced instead of
-// re-uploaded (the executor's ctx resolution), killing the per-bond H2D of the stored sources.
+// `ctx` (optional): the A/B device stash — source blocks found in it are read on the device and not
+// uploaded.
 std::map<std::array<int, 2>, DotOp> build_comp_S_facs_env_gpu(const RenormBlock& X,
                                                               int p,
                                                               const Integrals& ints,
@@ -217,11 +208,10 @@ std::map<std::array<int, 2>, DotOp> build_comp_S_facs_sys_gpu(const RenormBlock&
                                                               const GpuBondCtx* ctx = nullptr,
                                                               const Distribution& dist = dist_1d());
 
-// Multi-rank device-region-reduced comp-S: forms the owner-partial S into a
-// rank-uniform Δq device region, completes it slab by slab through `dist` (NCCL/CUDA-aware
-// — the transfer win), and returns the owned (i,s) sub-regions as host DotOps (foreign ones stay
-// empty — see Distribution::s_key_owner). Replaces the host compop_allreduce_bsops merge on the owner-
-// partial S (build_comp's compS-merge). The owner-partial S never materializes on the host.
+// Comp-S above one rank, formed and completed on the device: every rank forms its owned
+// contributions into a device region with the same layout on all ranks, the region is summed across
+// ranks slab by slab through `dist`, and the S of the (i, s) keys this rank owns come back as host
+// DotOps (the others stay empty, see Distribution::s_key_owner). Collective.
 // Requires a CUDA device; multi-rank only (at 1 rank the reduce is a no-op, but the plain
 // build_comp_S_facs_*_gpu is used there). `ctx` as above (A/B stash source resolution).
 std::map<std::array<int, 2>, DotOp> build_comp_S_facs_env_gpu_reduced(const RenormBlock& X,

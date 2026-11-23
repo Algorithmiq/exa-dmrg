@@ -75,8 +75,8 @@ void BlockHSeeder::seed(ChainStore& store, const RenormBlock& X, int k, bool sys
         tp = steady_now();
     }
     // The step is dense by design: one (4·dim)² matrix per orbital, eigen-decomposed whole. dim is
-    // the warm-up cap, so an unset warmup_bond makes it the production bond dimension — 10 GB of
-    // matrix and an O((4M)³) eigensolve per orbital. Fail with the reason instead of thrashing.
+    // at most the warm-up cap, so an unset warmup_bond lets it reach the run's bond dimension, with
+    // an O((4M)³) eigensolve per orbital. Fail with the reason instead of thrashing.
     if (const std::size_t dd = static_cast<std::size_t>(4 * X.dim())) {
         const double gb = static_cast<double>(dd) * dd * sizeof(double) / 1e9;
         if (gb > 8.0) {

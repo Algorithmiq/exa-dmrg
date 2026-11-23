@@ -1,0 +1,342 @@
+---
+title: "15 · Excited states: state-averaged DMRG"
+description: "State-averaged DMRG over several roots, the block Davidson iteration and its memory."
+---
+
+The sweep of chapter 3 optimizes one eigenstate, the lowest of the target sector. Excited states
+of the same sector follow from a small generalization that leaves the chain of isometries
+untouched: every bond solves for the $k$ lowest eigenpairs of $H_{\text{eff}}$ instead of one,
+and the decimation keeps the states that serve all of them at once. The result is a
+**state-averaged** MPS, one isometry chain with $k$ two-site centres [@white1993; @ghosh2008].
+This chapter describes the averaged density matrix that selects the shared basis, the block
+Davidson-Liu iteration that solves for the $k$ roots, the widened matvec executor that applies
+the Hamiltonian to all of them in one pass, and the memory those choices cost. The engine solves
+up to ten roots of one $(N, 2S_z)$ sector, or of one $(N, S)$ sector in the spin-adapted mode.
+
+## The state-averaged density matrix [#sec-sa-rho]
+
+A bond solve returns the roots $\Psi_0, \dots, \Psi_{k-1}$, ordered by energy. The decimation of
+[chapter 3](/theory/03-algorithm#eq-rho) is replaced by the decimation of the weighted ensemble,
+
+<Equation id="eq-sa-rho">
+
+$$
+\rho_{L'} \;=\; \sum_{i=0}^{k-1} w_i \, \operatorname{Tr}_{c_2, r} |\Psi_i\rangle\langle\Psi_i| ,
+\qquad
+w_i \ge 0, \quad \sum_{i} w_i = 1 ,
+$$
+
+</Equation>
+
+and the right block is decimated with the analogous trace over $(l, c_1)$. The weights are the
+caller's, normalized by the engine, and equal by default. Every root has the same quantum numbers,
+so $\rho_{L'}$ keeps the sector block structure of the single-root case and is diagonalized
+per quantum-number sector as before. The kept eigenvectors span the basis that represents the
+ensemble best in the norm of @eq-sa-rho, and the discarded weight of a bond is the weight of the
+ensemble outside it. A root with weight zero is solved but takes no part in the choice of the
+basis.
+
+The energy a run reports is the state-averaged one,
+
+<Equation id="eq-sa-energy">
+
+$$
+E_{\text{SA}} \;=\; \sum_{i} w_i E_i ,
+$$
+
+</Equation>
+
+taken at the bond of the lowest $E_{\text{SA}}$ of the run, together with the root energies
+$E_i$ at that bond in energy order. The convergence test of a run with several roots compares
+every root energy with its value one round trip earlier and stops when the largest change falls
+below `e_conv`. The perturbative noise of a several-root run is the weighted ensemble of the
+per-root noise densities.
+
+In the spin-adapted mode each root is a multiplet of the target spin $S$, and the reduced density
+matrices of the roots in the multiplet basis add with the same weights. The roots of the Abelian
+mode carry no spin filter: a target of $2S_z = 0$ holds every spin, and the roots of a run are
+the lowest eigenstates of that sector whatever their $S$.
+
+<Callout title="In the code">
+
+The roots of a bond are a `StateBlock`, $k$ centres and their weights
+([`include/compop/core/state_block.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/core/state_block.hpp)).
+`run_weights`
+([`src/compop/sweep/driver.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/driver.cpp))
+normalizes the caller's weights and `weighted_sum` (`state_block.hpp`) forms @eq-sa-energy.
+@eq-sa-rho is `decimate_sys_bs` and `decimate_env_bs` over a `StateBlock`, which accumulate each
+root into the same sector matrices with its weight
+([`src/compop/decimate/renorm_bs.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/decimate/renorm_bs.cpp)),
+and `decimate_su2` in the spin-adapted mode
+([`src/compop/sweep/ops_su2.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/ops_su2.cpp)).
+The reported energies and the convergence test are `ConvergenceMonitor`
+([`src/compop/sweep/convergence.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/convergence.cpp)).
+
+</Callout>
+
+## The block Davidson-Liu iteration [#sec-block-davidson]
+
+The Davidson method of chapter 7 extends to several roots by expanding the subspace with one
+correction vector per unconverged root [@davidson1975; @liu1978]. Let $V \in \mathbb{R}^{n \times m}$
+hold an orthonormal basis of the subspace and $W = H V$ its image. One iteration forms the
+projected matrix and its $k$ lowest eigenpairs,
+
+<Equation id="eq-block-rr">
+
+$$
+T \;=\; V^{\mathsf T} W ,
+\qquad
+T s_j = \theta_j s_j , \quad j = 0, \dots, k-1 ,
+$$
+
+</Equation>
+
+the Ritz vectors and their residuals,
+
+<Equation id="eq-block-ritz">
+
+$$
+x_j \;=\; V s_j ,
+\qquad
+r_j \;=\; W s_j - \theta_j x_j ,
+$$
+
+</Equation>
+
+and, for every root whose residual norm is not below the tolerance, the preconditioned correction
+
+<Equation id="eq-block-precond">
+
+$$
+t_j \;=\; \left(\theta_j - D\right)^{-1} r_j ,
+$$
+
+</Equation>
+
+with $D$ the diagonal of $H_{\text{eff}}$. The new block $[t_j]$ is orthogonalized against $V$ by
+block classical Gram-Schmidt applied twice [@barlow2013],
+
+<Equation id="eq-bcgs2">
+
+$$
+t \;\leftarrow\; t - V \big(V^{\mathsf T} t\big) \quad \text{(twice)} ,
+$$
+
+</Equation>
+
+and orthonormalized within itself from the eigendecomposition of its Gram matrix, the SVQB
+procedure [@stathopoulos2002]. With the Gram matrix $G = t^{\mathsf T} t$, a diagonal scaling
+$\Delta$ and the eigendecomposition $\Delta G \Delta = U \Lambda U^{\mathsf T}$,
+
+<Equation id="eq-svqb">
+
+$$
+t \;\leftarrow\; t \, \Delta \, U \Lambda^{-1/2} ,
+$$
+
+</Equation>
+
+where eigenvalues below $10^{-12}$ are dropped. SVQB is applied twice. The first pass scales
+with the norms the columns had before the Gram-Schmidt step,
+$\Delta_{jj} = \big( \lVert V^{\mathsf T} t_j \rVert^2 + G_{jj} \big)^{-1/2}$, so a correction
+that the projection reduced to rounding level is recognized and removed rather than amplified.
+The second pass scales to a unit diagonal, $\Delta = \operatorname{diag}(G)^{-1/2}$. A small
+subspace that fills up, as at the edge bonds of a chain, then yields fewer new columns instead
+of a basis that is no longer orthonormal.
+
+Five rules complete the iteration:
+
+- Soft locking: a root whose residual norm is below the tolerance adds no column but stays in
+  the Rayleigh-Ritz problem @eq-block-rr, so its Ritz vector keeps improving with the subspace.
+  The iteration ends when every root is below the tolerance.
+- Thick restart: when the new columns no longer fit the subspace cap, $V$ restarts from the
+  $k$ current Ritz vectors and the $k$ Ritz vectors of the previous iteration, orthogonalized
+  against the current ones (a direction below $10^{-10}$ is dropped), and $W$ from the same
+  combinations. The restarted subspace holds up to $2k$ columns, so a run of $k > 1$ roots needs a
+  cap of at least $3k$.
+- Cold start: a root without a guess starts from the unit vector of the $i$-th lowest diagonal
+  entry of $H_{\text{eff}}$ plus a deterministic admixture of amplitude $10^{-3}$ that differs from
+  root to root, so the guesses are independent and every rank builds the same ones.
+- Near-degeneracy: the Ritz value $\theta_k$ above the solved roots is an upper bound of the
+  next eigenvalue. When it lies within $10^{-4}$ Ha of $\theta_{k-1}$, the averaged state depends
+  on which member of the near-degenerate pair the solve keeps, and the half reports it as a
+  warning. The bound is close only for a state the subspace has seen. The test needs a subspace
+  of more than $k$ vectors, so a warm-started bond that converges in its first iteration reports
+  nothing, and the corrections of the $k$ roots do not bring in a partner the Hamiltonian does
+  not couple to them, such as the second member of a degenerate pair of another spatial
+  symmetry. The warning is therefore a hint and not a test of the cut.
+- The cut at the run's end: once the sweeps are done, the bond the final state sits on is built
+  again and solved for $k + 1$ roots, the $k$ roots as guesses and the extra one from the cold
+  start. A root $k + 1$ within $10^{-4}$ Ha of root $k$ is a warning. The solve sees the states
+  of that bond's basis, which the decimation chose for the $k$ roots: a partner the truncation
+  discarded is not among them, so the check finds no false cut but can miss one when the bond
+  dimension truncates.
+
+One root runs the single-vector Davidson of chapter 7 unchanged. Under MPI the subspace is
+distributed by rows as in chapter 11, every small matrix is completed by an all-reduce whose
+authority decides, and every restart is voted, so all ranks take the same steps.
+
+<Callout title="In the code">
+
+`davidson_block`
+([`src/compop/solver/davidson.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/solver/davidson.cpp))
+runs @eq-block-rr to @eq-svqb over a `VectorSpace`
+([`include/compop/solver/vector_space.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/solver/vector_space.hpp)),
+whose block operations (`project_block`, `subtract_block`, `gram_block`, `ritz_block`,
+`precondition_block`, `restart_block`) run on the device in
+[`src/compop/backend/gpu/davidson.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/backend/gpu/davidson.cu)
+and on the host in
+[`src/compop/solver/davidson_host.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/solver/davidson_host.cpp).
+`svqb` is @eq-svqb, `lowest_diagonal` and `cold_seed` are the cold start, and `dav_min_subspace`
+the $3k$ cap. `bond_solve` passes a `StateBlock` to the block solve
+([`src/compop/solver/bond_solve.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/solver/bond_solve.cpp)),
+and `BondStep::half` issues the near-degeneracy warning against `kRootGapWarn`
+([`src/compop/sweep/bond_step.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/bond_step.hpp)).
+
+</Callout>
+
+## The widened matvec executor [#sec-wide]
+
+Every new column of an iteration needs one product $H t_j$. Applying the plan of chapter 7 once
+per column would read every operator block once per root. The executors instead apply $a \le k$
+columns in one pass over the plan, with the GEMM shapes widened rather than the launches repeated.
+Inside the executor each wavefunction block of $r$ rows and $c$ columns is stored in the
+interleaved layout $(r, a, c)$: row $\rho$ of column $i$ occupies the wide row $\rho\, a + i$. The
+two stages of [chapter 7](/theory/07-matvec#eq-twostage) then read
+
+<Equation id="eq-wide-stage1">
+
+$$
+\tilde U \;=\; \tilde \Psi \big(O^R\big)^{\!\mathsf T},
+\qquad
+\tilde \Psi \in \mathbb{R}^{(r a) \times c} ,
+$$
+
+</Equation>
+
+a single GEMM with $M = r\,a$ whose wide rows are the rows of the $a$ intermediates $U^{(i)}$, and
+
+<Equation id="eq-wide-stage2">
+
+$$
+\tilde V \;=\; O^L\, \tilde U ,
+\qquad
+\tilde U \in \mathbb{R}^{r \times (a c')} ,
+$$
+
+</Equation>
+
+a single GEMM with $N = a\,c'$ over the same memory read with the leading dimension $a\,c'$, where
+$c'$ is the column count of $U$. The $\zeta$-reduction runs over $a$ times as many elements in the
+same per-element order. A wide pass thus forms the same products as $a$ passes of one column, with
+one read of each operator block and the launch count of a single column. The GEMM library may
+block a wider product differently, so the columns agree with single-column passes to rounding, and
+a pass of one column is the single-column apply bit for bit.
+The Davidson stores its columns in its own layout, slice-major across the ranks, and small gather
+and scatter kernels convert between the two around each apply.
+
+<Callout title="In the code">
+
+The interleaved layout is `PsiLayout::wide_pos`, with `pack_cols` / `unpack_cols` and
+`gather_wide` / `scatter_wide` for the conversions
+([`src/compop/matvec/psi_layout.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/matvec/psi_layout.cpp)).
+The Davidson side of a block apply is a `BlockLayout`, and an operator advertises its widest pass
+with `max_cols` and applies it with `apply_block_host` / `apply_block_device`
+([`include/compop/solver/linear_operator.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/solver/linear_operator.hpp)).
+`GpuExecutor` takes `kcap` columns at most and rebinds its stage pointer arrays per column count
+(`bind_cols`,
+[`src/compop/backend/gpu/comp_bs.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/backend/gpu/comp_bs.cu)),
+and `HostExecutor` runs the same layout with BLAS
+([`src/compop/matvec/host_exec.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/matvec/host_exec.cpp)).
+
+</Callout>
+
+## Memory with several roots [#sec-memory-k]
+
+Several roots enlarge two device allocations. The executor holds its $\Psi$, $\sigma$, $U$ and $V$
+buffers for $k_{\text{cap}}$ columns, the widest apply the bond allows. The Davidson working set of
+a subspace of $d$ columns, $k$ roots and $n_p$ ranks, with $n_\ell$ rows per rank, is
+
+<Equation id="eq-dav-bytes">
+
+$$
+B_{\text{dav}}(d, k, k_{\text{cap}}) \;=\; 8\,\Big[ (2d + 3k + 3)\, n_\ell
+\;+\; [n_p > 1]\; 2\, k_{\text{cap}}\, n_p\, n_\ell \Big] \;+\; B_{\text{margin}} ,
+$$
+
+</Equation>
+
+the slices of $V$ and $W$, the work vectors of the $k$ roots, the whole input and output of an
+apply of $k_{\text{cap}}$ columns above one rank, and a margin of 1 GiB for the libraries. The bond plan
+reserves @eq-dav-bytes for the minimum subspace $d_{\min}(k) = \max(8, 3k)$ (8 for one root) and
+chooses $k_{\text{cap}}$ by a ladder. With $F$ the free device memory and $c$ the executor's bytes
+per column, $k_{\text{cap}}$ is the largest value in $1, \dots, k$ for which
+
+<Equation id="eq-kcap">
+
+$$
+F + (k - k_{\text{cap}})\, c \;\ge\; B_{\text{dav}}\big(d_{\min}(k), k, k_{\text{cap}}\big) ,
+$$
+
+</Equation>
+
+since every column fewer frees $c$ bytes of executor buffers. When no value fits, the same ladder
+runs with the free memory that the release of the `cre`/`des` region would add
+([chapter 10](/theory/10-memory#sec-mem-roots)). When that fails too, one column remains. If the
+minimum subspace does not fit the device even then, all ranks run the solve on the host, where
+the same kind of ladder chooses the columns against the free host memory. The ranks agree on
+the figures first, so the choice is the same everywhere.
+
+<Callout title="In the code">
+
+@eq-dav-bytes is `dav_working_bytes`, with `dav_device_bytes` and `dav_peak_bytes` for the
+allocation and its peak and `dav_fit_dim` for its inverse
+([`include/compop/solver/davidson.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/solver/davidson.hpp)).
+The ladder @eq-kcap is `plan_solve` for $k > 1$ roots, which fills `SolvePlan::kcap`
+([`include/compop/memory/budget.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/memory/budget.hpp))
+from the figures `agree_solve` collected, and `plan_host_kcap` is the ladder of the host solve
+([`src/compop/memory/planner.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/memory/planner.cpp)).
+The device solver reports that the subspace does not fit by a `GpuDavidsonFallback`, which
+`device_attempt` turns into the host solve on all ranks
+([`src/compop/solver/bond_solve.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/solver/bond_solve.cpp)).
+
+</Callout>
+
+## Several roots in a run [#sec-roots-run]
+
+The rest of the sweep carries the $k$ centres where it carried one. The White prediction of
+chapter 3 transports every root through the same isometries, and a half hands its last bond's
+roots to the next half. Warm starts across sweeps are kept at the first bond of each half only,
+the bond whose prediction chain starts there. A restart on new integrals may change the root
+count: the first $\min(k_{\text{old}}, k_{\text{new}})$ retained roots seed the run, the others
+start cold, and the warm starts of roots the run no longer has are removed from the scratch. The
+measurement sweep transports all roots, and the reduced density matrices are evaluated per root
+in the same pass ([chapter 13](/theory/13-measurements#sec-roots-measure)).
+
+<Callout title="In the code">
+
+`StartState::seed` fits the retained roots to the run
+([`src/compop/sweep/start_state.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/start_state.cpp)),
+`ChainStore::save_guess`, `load_guess` and `drop_guesses_from` keep the warm starts of each root
+([`src/compop/sweep/chain_store.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/chain_store.cpp)),
+and `Session::restart` takes the new root count and weights
+([`src/compop/api/session.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/api/session.cpp)).
+
+</Callout>
+
+## Code map
+
+| concept | equation | function / type | file |
+|---|---|---|---|
+| roots and weights | @eq-sa-energy | `StateBlock`, `fit_roots`, `weighted_sum`, `run_weights` | `include/compop/core/state_block.hpp`, `src/compop/sweep/driver.cpp` |
+| averaged density matrix | @eq-sa-rho | `decimate_sys_bs`, `decimate_env_bs` (over a `StateBlock`), `decimate_su2` | `src/compop/decimate/renorm_bs.cpp`, `src/compop/sweep/ops_su2.cpp` |
+| reported energies, `e_conv` | @eq-sa-energy | `ConvergenceMonitor`, `RunResult::energies` | `src/compop/sweep/convergence.cpp`, `include/compop/sweep/driver.hpp` |
+| block Davidson-Liu | @eq-block-rr, @eq-block-ritz, @eq-block-precond | `davidson_block`, `DavidsonRoots`, `VectorSpace` | `src/compop/solver/davidson.cpp`, `include/compop/solver/vector_space.hpp` |
+| block CGS2 and SVQB | @eq-bcgs2, @eq-svqb | `project_block`, `subtract_block`, `gram_block`, `svqb` | `src/compop/solver/davidson.cpp`, `src/compop/backend/gpu/davidson.cu`, `src/compop/solver/davidson_host.cpp` |
+| thick restart, cold start | | `restart_block`, `dav_min_subspace`, `lowest_diagonal`, `cold_seed` | `src/compop/solver/davidson.cpp`, `include/compop/solver/davidson.hpp` |
+| near-degeneracy warning | | `DavidsonRoots::theta_next`, `BondStep::half`, `BondStep::root_gap_check`, `kRootGapWarn` | `include/compop/solver/davidson.hpp`, `src/compop/sweep/bond_step.cpp`, `src/compop/sweep/bond_step.hpp` |
+| widened executor | @eq-wide-stage1, @eq-wide-stage2 | `PsiLayout::wide_pos`, `gather_wide`, `scatter_wide`, `GpuExecutor::bind_cols`, `HostExecutor::apply_block_host` | `src/compop/matvec/psi_layout.cpp`, `src/compop/backend/gpu/comp_bs.cu`, `src/compop/matvec/host_exec.cpp` |
+| block apply interface | | `LinearOperator::max_cols`, `apply_block_host`, `apply_block_device`, `BlockLayout` | `include/compop/solver/linear_operator.hpp` |
+| Davidson memory, `kcap` ladder | @eq-dav-bytes, @eq-kcap | `dav_working_bytes`, `dav_peak_bytes`, `dav_fit_dim`, `plan_solve`, `plan_host_kcap`, `SolvePlan::kcap`, `GpuDavidsonFallback` | `include/compop/solver/davidson.hpp`, `src/compop/memory/planner.cpp`, `include/compop/memory/budget.hpp` |
+| roots across a run, restart with another $k$ | | `StartState::seed`, `ChainStore::save_guess` / `drop_guesses_from`, `Session::restart` | `src/compop/sweep/start_state.cpp`, `src/compop/sweep/chain_store.cpp`, `src/compop/api/session.cpp` |
+| Python surface | | `Dmrg(nroots=, weights=)`, `energies`, `weights`, `export_states`, `DMRGCI(nroots, weights)` | `src/compop/api/bindings.cpp`, `python/gpu_dmrg/pyscf/fcisolver.py` |

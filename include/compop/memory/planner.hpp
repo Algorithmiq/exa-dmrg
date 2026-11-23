@@ -10,14 +10,19 @@
 // configuration. Each decision takes the first mode of a fixed preference order that fits —
 // resident ≻ resident after releasing the cre/des region ≻ rolling for the formed comp-op set,
 // keep ≻ park for the grow source, plain ≻ managed for d_op, device ≻ host for the A/B window and
-// the P/Q outputs — and a configuration knob that forces a mode always wins. Policy V0 fits by the
-// formulas and baselines the components decide by themselves. The run does not consult it.
+// the P/Q outputs — and a configuration knob that forces a mode always wins.
+//
+// A run plans a bond through the two agreements (plan_agreed at the bond's start, plan_solve before
+// the solve) and the budget functions. plan_bond states every decision of a bond in one call; the
+// run does not call it, the tests compare the matvec's own budget (matvec/budget.hpp) with it.
 
 namespace compop {
 
+// The device memory a decision is made against (Config::plan_policy): V0 the baseline each
+// component measures at its first call, V1 the run's capacity.
 enum class PlannerPolicy { V0, V1 };
 
-// The configuration the decisions read.
+// The configuration the decisions read: the Config fields of the same names.
 struct PlannerKnobs {
     int form_resident = -1;
     long form_chunk_doubles = 0;
@@ -73,6 +78,8 @@ struct BondInputs {
     bool ab_offload = false; // the A/B host offload is on
 };
 
+// Every decision of one bond on one rank: the modes of the formed set, the regions, the stash and
+// d_op, whether the P/Q outputs and the A/B window stay on the device, and the budgets.
 BondBudget plan_bond(const BondInputs& in, const PlannerKnobs& k, PlannerPolicy policy = PlannerPolicy::V0);
 
 // A bond's agreement: what every rank contributes so that all ranks plan the bond from the same

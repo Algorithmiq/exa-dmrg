@@ -12,11 +12,13 @@ namespace compop {
 // dimension). The flattened/dense index space concatenates sectors in order.
 class Basis {
 public:
+    // One sector: its quantum number and its number of states.
     struct Sector {
         SZ q;
         int dim;
     };
 
+    // Appends the sector (q, dim), or adds dim to the sector that already has q.
     void add(SZ q, int dim) {
         const int i = find(q);
         if (i >= 0)
@@ -25,8 +27,10 @@ public:
             sectors_.push_back({q, dim});
     }
 
+    // Number of sectors.
     int size() const { return static_cast<int>(sectors_.size()); }
 
+    // Number of states over all sectors.
     int total_dim() const {
         int d = 0;
         for (const auto& s : sectors_)
@@ -34,6 +38,7 @@ public:
         return d;
     }
 
+    // Sector i, its quantum number and its dimension.
     const Sector& operator[](int i) const { return sectors_[i]; }
     SZ q(int i) const { return sectors_[i].q; }
     int dim(int i) const { return sectors_[i].dim; }

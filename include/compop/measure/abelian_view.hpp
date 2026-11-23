@@ -14,6 +14,8 @@
 
 namespace compop {
 
+// A spin-adapted bond in U(1) form: both blocks uncoupled to (N, 2M) sectors, with cre/des and A/B
+// only, and the M = S component of every root over them. Owns its data.
 struct AbelianBond {
     RenormBlock L, R;
     StateBlock psi; // every root, uncoupled

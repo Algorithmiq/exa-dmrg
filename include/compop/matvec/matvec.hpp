@@ -16,6 +16,8 @@ class GpuBondCtx;
 struct MatvecDevice;
 struct SolveAgreement;
 
+// One bond's matvec: holds the device and the host plan and their executors; apply runs whichever
+// serves the bond.
 class Matvec {
 public:
     virtual ~Matvec();
@@ -60,6 +62,7 @@ public:
     // The device plan and executor, then the host operand storage the executor holds copies of is
     // released. Runs no collectives; throws when the executor cannot be built.
     void build_device(bool tight = false);
+    // The device executor; nullptr before build_device and after drop_device.
     GpuExecutor* executor() const { return exec_.get(); }
     // This rank's figures of the bond's second agreement, from the device plan (compiled first;
     // matvec/estimate.hpp).

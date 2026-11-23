@@ -10,19 +10,21 @@ namespace compop {
 // The symmetry seam. Everything in the engine that depends on which symmetry labels the
 // renormalized bases goes through this header: which blocks of an operator exist, how the labels
 // of two subsystems combine, how many many-body states one label stands for, what the centre
-// site's states are, and the recoupling scalars a coupled operator product picks up. Nothing
-// else branches on the mode.
+// site's states are, and the recoupling scalars a coupled operator product picks up.
 //
 // In U1/UHF_U1 mode the second label of SZ is 2*S_z and fusion is addition; in SU2 mode it is
 // 2*S, a label stands for a whole multiplet of 2S+1 states, and fusion is the Clebsch-Gordan
 // triangle. The mode is set once per run and is uniform across MPI ranks.
 
+// The mode of the process, U1 at start.
 SymMode sym_mode();
+// Sets the mode of the process. Not thread-safe; every rank must set the same mode. A run sets it through
+// SymModeScope.
 void set_sym_mode(SymMode m);
 
 // The user-facing names of the modes: "u1" (Abelian, the default), "su2" (spin-adapted) and
 // "uhf" (Abelian with unrestricted integrals — selected by the integrals, not by the caller).
-// sym_mode_from_name throws on anything else, naming what it accepts.
+// sym_mode_from_name also takes the names in upper case and throws std::runtime_error on anything else.
 const char* sym_mode_name(SymMode m);
 SymMode sym_mode_from_name(const char* name);
 
@@ -50,6 +52,7 @@ struct OpSym {
     constexpr bool operator==(const OpSym& o) const { return dn == o.dn && two_k == o.two_k; }
 };
 
+// The symmetries of one operator (more than one only for the U(1) Q).
 using OpSymSet = std::vector<OpSym>;
 
 // The U(1) reading of an explicit (ΔN, Δ2Sz) block shift. Valid in U1/UHF mode only: in SU(2)
@@ -126,6 +129,7 @@ struct SymmetryRules {
     double (*term)(int two_k, const SZ& lBra, const SZ& lKet, const SZ& rBra, const SZ& rKet, const SZ& target) =
         nullptr;
     double (*adjoint)(int two_s_bra, int two_s_ket, int two_k) = nullptr;
+    // Whether the mode is SU2.
     bool spin_adapted() const { return kind == SymMode::SU2; }
 };
 

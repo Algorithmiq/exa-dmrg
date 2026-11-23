@@ -202,7 +202,7 @@ std::vector<double> replay_plan_host(const MatvecPlan& plan, const std::vector<d
     const HostOperands ops(plan);
     std::vector<double> U(plan.total_U, 0.0), V(plan.total_V, 0.0), S(plan.total_sig, 0.0);
     // Process terms chunk-by-chunk: zero the reused U/V buffers, run the chunk's g1→U / g2→V, then
-    // accumulate ζ·V into the (persistent) σ. Mirrors GpuExecutor::apply so it stays the GPU oracle.
+    // accumulate ζ·V into the (persistent) σ. Mirrors GpuExecutor::pipeline so it stays the GPU oracle.
     for (const MatvecPlan::Chunk& ck : plan.chunks) {
         std::fill(U.begin(), U.end(), 0.0);
         std::fill(V.begin(), V.end(), 0.0);

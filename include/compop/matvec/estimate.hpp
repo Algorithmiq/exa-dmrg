@@ -23,6 +23,7 @@ struct MatvecDevice {
     std::size_t window = 0; // the rolling forming window
     std::size_t fcache = 0; // the pinned host cache of the rolling window
 };
+// The sets of the executor of p over op_ctx (nullptr: no operator context), without building it.
 // kcap: the columns per apply (Ψ, σ, U and V held that many times, and the stage pointers of more
 // than one column).
 MatvecDevice estimate_matvec_device(const MatvecPlan& p, const GpuBondCtx* op_ctx, int kcap = 1);
@@ -76,6 +77,7 @@ struct MatvecOpIn {
     bool ab_resident[2] = {false, false}; // L's / R's owned A/B are read from the stash or the A/B window
     int rank = 0, np = 1;
 };
+// The result of estimate_matvec_op: what the matvec forms and what it uploads into d_op.
 struct MatvecOpShape {
     std::size_t formed = 0, upload = 0; // doubles
 };

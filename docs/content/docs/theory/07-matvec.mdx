@@ -1,0 +1,461 @@
+---
+title: "7 · The σ = HΨ matvec"
+description: "From the terms of the Hamiltonian to the plan of batched matrix products, and the Davidson solver."
+---
+
+The Davidson solver of chapter 3 spends essentially all of its time in one operation: the
+matrix–vector product $\sigma = H_{\text{eff}} \Psi$. Chapter 5 reduced $H_{\text{eff}}$ to
+$O(K^2)$ $\mu$-terms of stored block operators. This chapter shows how the engine turns that
+term list into a plan of batched GPU matrix multiplications, the innermost loop of the
+whole method, and how the result is made reproducible to the last bit. The second half of
+the chapter describes the Davidson solver that uses the product.
+
+## From $\mu$-terms to GEMM terms
+
+Chapter 5 decomposed the Hamiltonian at a bond into $\mu$-terms,
+$\hat H = \sum_\mu \zeta_\mu \, \hat O^L_\mu \otimes \hat O^R_\mu$
+([chapter 5](/theory/05-complementary-operators#eq-muterms)). At a bond the superblock is
+actually four-part, $L \,|\, c_1 \,|\, c_2 \,|\, R$, so each $\mu$-term carries *four*
+factors,
+
+<Equation id="eq-fourfactor">
+
+$$
+\hat H \;=\; \sum_\mu \zeta_\mu\;
+\hat O^L_\mu \otimes \hat O^{c_1}_\mu \otimes \hat O^{c_2}_\mu \otimes \hat O^R_\mu ,
+$$
+
+</Equation>
+
+with the dot factors ordinary 4×4 site matrices (chapter 4). The $A \otimes P$ coupling of
+chapter 5, for example, splits over the four parts according to which of the orbitals
+$i, j$ sit on the dots. The abelian quantum numbers make the dot factors trivial to absorb:
+a 4×4 site operator is nothing but a list of transitions with scalar values,
+
+<Equation id="eq-dottrans">
+
+$$
+\hat O^{c} \;=\; \sum_{c,\, c'} O^{c}_{c' c}\; |c'\rangle\langle c| ,
+\qquad c, c' \in \{0, \uparrow, \downarrow, \uparrow\downarrow\} .
+$$
+
+</Equation>
+
+Expanding every $\mu$-term of @eq-fourfactor over the non-zero transitions of its two dot
+factors yields the engine's working unit, the **term**: a tuple
+$(c_1 c_2 \to c_1' c_2',\; w,\; O^L,\; O^R)$ with the scalar weight
+
+<Equation id="eq-termweight">
+
+$$
+w \;=\; \zeta_\mu \; O^{c_1}_{c_1' c_1}\, O^{c_2}_{c_2' c_2} ,
+$$
+
+</Equation>
+
+which already contains the integrals, the dot values, and part of the sign bookkeeping.
+Applied to the wavefunction of chapter 6 (16 channels $\Psi^{(c_1 c_2)}$ of sector blocks),
+one term contributes
+
+<Equation id="eq-term">
+
+$$
+\sigma^{(c_1' c_2')} \;\mathrel{+}=\; w\;\, O^L\, \Psi^{(c_1 c_2)}\, \big(O^R\big)^{\!\mathsf T} ,
+$$
+
+</Equation>
+
+a product of two block-sparse matrices with the wavefunction between them. The 4×4 dot
+matrices never reach the GPU. They exist only inside $w$.
+
+<Callout title="In the code">
+
+The $\mu$-term list (`CompH::terms`, a `TermList` of `HTerm` with the four operator pointers,
+[`include/compop/heff/term_list.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/heff/term_list.hpp))
+comes from `build_comp`
+([`src/compop/heff/comp_build.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/heff/comp_build.cpp)).
+`U1ChainExpander::units`
+([`src/compop/matvec/expand_u1.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/matvec/expand_u1.cpp))
+expands it over the dot transitions (`dot_transitions`) into the flat list of terms, each a
+`Unit` with the fields `c1`, `c2`, `c1p`, `c2p`, `w`, `OL`, `OR`, the flags `hc` and `odd`,
+its `owner` and a cost key, sorted by output channel. `OL` or `OR` equal to `nullptr` stands
+for an identity factor. In a parallel run each rank keeps only its own terms
+([chapter 11](/theory/11-mpi#sec-mpi-davidson)).
+
+</Callout>
+
+## The two-stage contraction
+
+Evaluating @eq-term as written would multiply three matrices per term. The engine splits it
+into two stages with an intermediate,
+
+<Equation id="eq-twostage">
+
+$$
+U \;=\; \Psi^{(c_1 c_2)} \big(O^R\big)^{\!\mathsf T},
+\qquad
+V \;=\; O^L\, U,
+\qquad
+\sigma^{(c_1' c_2')} \;\mathrel{+}=\; w\, V ,
+$$
+
+</Equation>
+
+for three reasons. First, each stage is a plain matrix product (GEMM) over sector blocks, and
+thousands of such products can be executed as one batch per stage. Second, terms with an
+identity factor skip a stage entirely: an identity $O^R$ feeds $\Psi$ directly into stage 2,
+an identity $O^L$ feeds $U$ directly into the last step. Third, the final scaling by $w$ is
+deferred into a separate **reduction** step, the weighted addition into $\sigma$. The
+products then run with shared, unscaled operands, so one operator block on the GPU serves
+every term that refers to it. (Here and below, $\alpha$ and $\beta$ denote the two scalars of
+the BLAS convention $C \leftarrow \alpha\, A B + \beta\, C$: $\alpha$ scales the product, and
+$\beta = 1$ means that the result is added to the existing output. In this engine $\alpha$
+only ever carries signs, $\pm 1$.)
+
+## From the term list to the executed plan [#sec-mv-pipeline]
+
+Between the term list and the arithmetic on the GPU lie four steps. Each has one task, and
+each produces a data structure that the next one reads:
+
+| step | task | result |
+|---|---|---|
+| expansion | writes every term as its sequence of products @eq-twostage over the sector blocks | chains |
+| budget | decides how much device memory the intermediates and the formed operators may take ([chapter 10](/theory/10-memory#sec-mem-plan)) | budget |
+| compilation | assigns every block a place in the packed buffers and cuts the work into chunks | plan |
+| scheduling | groups the products of a chunk into batches that can run together | schedule |
+
+The **plan** is a complete description of the matrix–vector product of one bond as flat
+lists of numbers: which blocks are multiplied, where the operands are and where the results
+go. It contains no operator values. An **executor** carries it out, on the GPU or on the
+host. Because the plan is fixed before the first product is computed, every application of
+the Hamiltonian during the Davidson iterations performs exactly the same operations in the
+same order.
+
+<Callout title="In the code">
+
+The expansion is `U1ChainExpander::expand`. The budget is `plan_budget`
+([`src/compop/matvec/budget.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/matvec/budget.cpp)).
+The `PlanCompiler`
+([`src/compop/matvec/compiler.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/matvec/compiler.cpp))
+produces the `MatvecPlan`
+([`include/compop/matvec/plan.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/matvec/plan.hpp)),
+whose three stages are the lists `G1` (stage-1 products into the buffer of $U$), `G2`
+(stage-2 products into $V$) and `Red` (the reduction into $\sigma$, with `from_u` marking
+terms with an identity $O^L$). The `GemmScheduler`
+([`src/compop/matvec/schedule.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/matvec/schedule.cpp))
+turns a plan into an `ExecSchedule`. The executors are `GpuExecutor`
+([`src/compop/backend/gpu/comp_bs.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/backend/gpu/comp_bs.cu))
+and `HostExecutor`
+([`src/compop/matvec/host_exec.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/matvec/host_exec.cpp)).
+`Matvec`
+([`include/compop/matvec/matvec.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/matvec/matvec.hpp))
+holds the plans and executors of a bond, and `U1Matvec` is its U(1) form, with
+`make_device_plan` and `make_host_plan` in
+[`src/compop/matvec/comp_plan.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/matvec/comp_plan.cpp).
+A bond can compile more than one plan: when the executor of the first does not fit the
+device, a second with smaller buffers follows. `U1Matvec::apply_bs`
+([`src/compop/heff/comp.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/heff/comp.cpp))
+evaluates @eq-term directly from the terms, without a plan, and is the reference of the
+tests. `apply_bs_via_plan` and `replay_plan_host` carry out a plan with plain loops on the
+host, which checks the plan itself.
+
+</Callout>
+
+## The packed plan
+
+The compilation flattens everything into contiguous buffers:
+
+- **Block order:** One rule defines the order of the blocks of a wavefunction, and every
+  producer and consumer of packed vectors uses it: the packing of $\Psi$, the unpacking of
+  $\sigma$, the plan and the preconditioner. All vectors of the same target sector then
+  align block by block, and the vector algebra of the Davidson solver needs no index
+  translation.
+- **Shared operands:** Different terms often refer to the same operator block. Blocks with
+  identical content are detected and copied to the GPU once.
+- **Chunks:** The intermediates $U$ and $V$ of all terms together would far exceed the
+  device memory. The terms are therefore cut into **chunks** whose intermediates fit the
+  budget, and the two buffers are reused from chunk to chunk. The memory then scales with
+  one chunk and not with the number of terms, while $\sigma$ accumulates over the chunks.
+- **Colours:** Several products of a chunk can write to the same output block. The order in
+  which they do so is fixed by a number per product, its **colour**. Products of the same
+  colour write to different blocks and may run at the same time. The colours are executed
+  one after the other, so that the accumulation into each block has a defined order.
+
+The scheduler collects, per chunk and colour, the products of equal shape into one batched
+call, and groups the reductions by the block of $\sigma$ they add to.
+
+<Callout title="In the code">
+
+The block order is `for_each_canonical_block`
+([`src/compop/matvec/comp_internal.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/matvec/comp_internal.hpp)),
+and `PsiLayout` with `pack` and `unpack`
+([`src/compop/matvec/psi_layout.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/matvec/psi_layout.cpp))
+is the packed form of a wavefunction. Where an operand of the plan is found, in the
+operator buffer of the plan or in a buffer that is already on the GPU
+([chapter 9](/theory/09-gpu)), is decided by the `OperandResolver`
+([`src/compop/store/operand.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/store/operand.cpp)).
+The scheduler has two strategies (`ScheduleStrategy`): `DeviceBatched` for the GPU, and
+`HostColour` for the host, which makes one batch per colour.
+
+</Callout>
+
+## Where the signs live
+
+The Jordan–Wigner bookkeeping of chapter 4 appears in exactly three places, always as a
+$\pm 1$ and never as a scaled copy of an operator:
+
+- The parities *within* $L{\leftrightarrow}c_1$ and within $c_2{\leftrightarrow}R$ are part
+  of the stored factor operators (parity-scaled dot matrices and signs per sector,
+  chapter 6).
+- The remaining parity across the boundary between the two halves,
+  $(-1)^{N_{\text{sys}}}$, is constant within a sector block. It is the sign $\alpha$ of the
+  product of that block, and products are batched by sign.
+- The values of the dot transitions are part of the weight $w$, which is applied in the
+  reduction.
+
+## Forming complementary operators on the GPU [#sec-mv-forming]
+
+The complementary operators that enter the terms are sums over stored operators
+([chapter 5](/theory/05-complementary-operators)). Computing these sums on the host and copying
+the results to the GPU would move the largest objects of the bond through host memory. On
+the GPU path the host therefore holds the complementary operators only as **shells**:
+objects with the correct block structure but without values
+([chapter 6](/theory/06-block-sparse)). The plan reserves space for their blocks on the GPU and
+records how each block is formed, as a list of instructions "add $w$ times this source block
+to this block". The sources are blocks that are on the GPU already.
+
+Two modes exist, and the memory plan chooses between them
+([chapter 10](/theory/10-memory#eq-mem-resident)):
+
+- **Resident:** All formed blocks fit the device. They are formed once, when the executor
+  is created, and every application of the Hamiltonian reads them.
+- **Rolling:** The formed blocks do not fit. They share a buffer of fixed size, the window,
+  and each chunk forms the blocks it needs immediately before its products. The first
+  application keeps copies of the windows in host memory, within a budget, and later
+  applications copy them back in place of forming them again. In addition, the blocks that
+  occur in the most windows are kept on the GPU permanently as far as spare memory allows.
+
+<Callout title="In the code">
+
+The lists of sources come from the recipes of
+[chapter 8](/theory/08-growth#eq-recipe) (`comp_S_recipe_sys` / `_env`, `comp_PQ_recipe_sys` /
+`_env`), turned into factor lists by `comp_S_facs` and `comp_PQ_facs` and reduced by
+`reduce_recipe`
+([`src/compop/algebra/recipe_reduce.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/algebra/recipe_reduce.cpp)).
+A single stored operator times the identity of the site is used as it is, every other factor
+becomes a shell with its instructions `FormEntry` (`CompH::comp_forms`). `U1Matvec` collects
+them in a `FormingSet`, and the compiler writes them into the plan as `Form` entries and,
+for the rolling mode, as `CForm` entries per chunk. The executor forms the blocks with
+`form_grouped_kernel`. The budget of the permanently kept blocks is `form_persist_doubles`
+(`COMPOP_FORM_PERSIST_DOUBLES`) and that of the host copies `form_cache_bytes`
+(`COMPOP_FORM_CACHE_BYTES`). The operators $P$ and $Q$ of the whole block are formed before
+the plan is built ([chapter 8](/theory/08-growth#sec-grow-pq)) and enter it as operands on the
+GPU. In a parallel run on the GPU the complementary $S$ is completed across the ranks before
+the plan is built as well ([chapter 11](/theory/11-mpi#sec-mpi-forming)). The setting
+`no_compshell` (`COMPOP_NO_COMPSHELL`) forms all complementary operators on the host.
+
+</Callout>
+
+## Reproducible summation [#sec-mv-determinism]
+
+Floating-point addition is not associative: the result of a sum depends on the order of its
+terms in the last digits. If the order in which contributions are added to $\sigma$ depended
+on the scheduling of the GPU, two runs of the same calculation would differ in the last
+digits of every matrix–vector product. Over thousands of Davidson iterations and many bonds
+such differences can grow to differences in the energy. The engine excludes this by
+construction:
+
+- Every element of an output block is written by exactly one thread of the GPU, which adds
+  the contributions to that element in the order the plan lists them.
+- The reductions are grouped by output block in the order in which the blocks first occur
+  in the plan.
+- The products of one colour write to different blocks, and all products of a colour are
+  finished before the next colour begins. The accumulation over the chunks is sequential.
+
+The matrix–vector product on the GPU therefore gives the same bits in every run.
+
+<Callout title="In the code">
+
+The reduction is `red_gather_kernel` in `GpuExecutor`, with the groups prepared by
+`reduce_runs` in the scheduler.
+
+</Callout>
+
+## The Davidson solver [#sec-mv-davidson]
+
+The Davidson method finds the lowest eigenvalue of a matrix that is too large to be stored,
+using only products of the matrix with vectors. It builds a small set of orthonormal
+vectors $V = (v_1, \dots, v_d)$, the **subspace**, and looks for the best approximation to
+the eigenvector within it. With $W = H V$ the images of the vectors, the Hamiltonian
+restricted to the subspace is the small matrix
+
+<Equation id="eq-dav-project">
+
+$$
+T \;=\; V^{\mathsf T} W ,
+$$
+
+</Equation>
+
+a $d \times d$ matrix that is diagonalized directly. Its lowest eigenvalue $\theta$ with
+eigenvector $s$ gives the current approximation $x = V s$ to the wavefunction, with the
+energy $\theta$. How far $x$ is from an eigenvector is measured by the **residual**
+
+<Equation id="eq-dav-residual">
+
+$$
+r \;=\; H x - \theta\, x \;=\; W s - \theta\, V s ,
+$$
+
+</Equation>
+
+which vanishes for an exact eigenvector. The iteration stops when the norm of $r$ is below
+a threshold. Otherwise the subspace is extended by a new vector. The method uses the
+correction
+
+<Equation id="eq-dav-correction">
+
+$$
+t_k \;=\; \frac{r_k}{D_k - \theta} ,
+$$
+
+</Equation>
+
+where $D$ is the diagonal of $H$. This would be the exact correction if $H$ were diagonal,
+and it is a good one when the diagonal dominates, as it does for the effective Hamiltonian.
+The vector $t$ is made orthogonal to the subspace and normalized, the matrix–vector product
+gives its image, and the next iteration begins. Each iteration thus costs one application
+of the Hamiltonian. When the subspace reaches its maximum size it is replaced by the single
+vector $x$.
+
+With the starting vector from the prediction of
+[chapter 8](/theory/08-growth#sec-grow-predict) a solve typically needs few iterations. Without
+one the solver starts from the basis state with the lowest diagonal element, with a small
+admixture of all others.
+
+The solver stops on the residual alone. A criterion based on the change of the energy could
+stop at a state that is not the lowest one, where the energy changes little for several
+iterations.
+
+The vectors $V$ and $W$ are kept on the GPU, and the matrix–vector product reads and writes
+them there. Only the small matrix $T$ and a few numbers are computed on the host. When the
+device cannot hold the subspace, the same algorithm runs with the vectors in host memory.
+In a parallel run each rank holds a slice of every vector
+([chapter 11](/theory/11-mpi#sec-mpi-davidson)).
+
+<Callout title="In the code">
+
+[`davidson`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/solver/davidson.cpp)
+is written once for a `LinearOperator`
+([`include/compop/solver/linear_operator.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/solver/linear_operator.hpp))
+and a `VectorSpace`
+([`include/compop/solver/vector_space.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/solver/vector_space.hpp)).
+The space on the GPU is in
+[`src/compop/backend/gpu/davidson.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/backend/gpu/davidson.cu)
+(`make_device_space`), the one in host memory in
+[`src/compop/solver/davidson_host.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/solver/davidson_host.cpp)
+(`make_host_space`). The orthogonalization is classical Gram–Schmidt applied twice. The
+diagonal $D$ is `U1Matvec::diagonal`, assembled by `U1ChainExpander::diagonal` from the
+terms that leave the dot states and the sectors unchanged. The starting vector is brought
+into the block structure of the bond by `match_structure`
+([`include/compop/core/blockvec.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/core/blockvec.hpp)).
+The settings are the threshold `dav_rtol` (`COMPOP_DAV_RTOL`, default $10^{-7}$), a looser
+threshold `dav_rtol_warm` for the first `dav_warm_sweeps` sweeps, the maximum size of the
+subspace `dav_maxdim` (`COMPOP_DAV_MAXDIM`, default 40), and `host_davidson`
+(`COMPOP_HOST_DAVIDSON`), which keeps the vectors in host memory in a GPU run.
+
+</Callout>
+
+### The solve of a bond
+
+Around the solver, the solve of a bond takes the following course. Every rank compiles its
+plan, and the ranks agree on the memory of the solve
+([chapter 10](/theory/10-memory#sec-mem-plan)). Each rank then creates its executor. If it does
+not fit, the rank compiles a second plan with smaller buffers and tries again. A vote of all
+ranks decides whether the solver runs with its vectors on the GPU or in host memory, so
+that all ranks execute the same sequence of collectives
+([chapter 11](/theory/11-mpi#sec-mpi-decisions)). After the solve all ranks hold the same
+wavefunction and energy.
+
+<Callout title="In the code">
+
+[`bond_solve`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/solver/bond_solve.cpp)
+with its options `BondSolveOptions`. `Matvec::agreement_figures` supplies the figures of a
+rank for the agreement.
+
+</Callout>
+
+## Several columns per application
+
+A run of several roots ([chapter 15](/theory/15-excited-states)) needs the product of the
+Hamiltonian with several vectors per iteration. The executors compute them in one pass
+through the plan. The blocks of the vectors are stored next to each other, stage 1 of
+@eq-twostage becomes one product with all columns as additional rows, stage 2 one product
+with all columns as additional columns, and the reduction runs over all columns in the same
+order. Each operator block is read once for all columns, and the number of batched calls is
+that of a single column. The widened stages are the
+[equations of chapter 15](/theory/15-excited-states#eq-wide-stage1).
+
+<Callout title="In the code">
+
+`LinearOperator::max_cols` is the largest number of columns an operator takes in one pass,
+and `apply_block_host` / `apply_block_device` apply it to the columns of a `BlockLayout`.
+`PsiLayout::wide_pos` defines the layout of several columns, and `gather_wide` /
+`scatter_wide` convert between the layouts. `GpuExecutor` holds its buffers for `kcap`
+columns and adapts its descriptors to the number of columns of a call (`bind_cols`).
+`HostExecutor::apply_block_host` takes any number, limited by the free host memory
+([chapter 10](/theory/10-memory#sec-mem-roots)).
+
+</Callout>
+
+## Memory of one solve
+
+Two rules keep the memory of a bond bounded
+([chapter 10](/theory/10-memory#sec-mem-phases)). The matrix–vector product and the growth share
+the device, and each releases its buffers before the other runs. And the host data from
+which the plan is built, the operators of both halves extended by their sites, the term list
+and the forming instructions, are freed as soon as the executor exists on the GPU, before
+the Davidson iterations begin.
+
+## Spin-adapted runs
+
+With SU(2) symmetry the terms of the effective Hamiltonian are products of tensor
+operators, and @eq-dottrans to @eq-term acquire the coupling factors of
+[chapter 16](/theory/16-spin-adaptation#sec-su2-weights). The expansion into chains is therefore
+a separate implementation. From the plan compiler on, the pipeline of @sec-mv-pipeline, the
+executors and the Davidson solver are the same.
+
+<Callout title="In the code">
+
+`build_heff_su2` and `SU2Heff`
+([`src/compop/heff/matvec_su2.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/heff/matvec_su2.cpp)),
+`SU2ChainExpander`
+([`src/compop/matvec/expand_su2.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/matvec/expand_su2.cpp)),
+and `make_plan_su2`, `SU2Matvec` and the budget `su2_uv_budget`
+([`src/compop/matvec/plan_su2.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/matvec/plan_su2.cpp)).
+The complementary operators are formed by stacked products (`StackForm`). `apply_su2`
+evaluates the terms directly and is the reference of the tests.
+
+</Callout>
+
+## Code map
+
+| concept | equation | function / type | file |
+|---|---|---|---|
+| terms of the Hamiltonian | [chapter 5](/theory/05-complementary-operators#eq-muterms) | `build_comp`, `HTerm`, `TermList`, `CompH` | `src/compop/heff/comp_build.cpp`, `include/compop/heff/term_list.hpp`, `include/compop/heff/comp.hpp` |
+| expansion over dot transitions | @eq-term | `U1ChainExpander::units`, `Unit`, `dot_transitions`, `SymmetryRules` | `src/compop/matvec/expand_u1.cpp`, `include/compop/core/symmetry.hpp` |
+| chains of products | @eq-twostage | `U1ChainExpander::expand` | `src/compop/matvec/expand_u1.cpp` |
+| budget of a plan | | `plan_budget`, `PlanBudget`, `prepare_matvec_residency` | `src/compop/matvec/budget.cpp` |
+| plan | @eq-twostage | `PlanCompiler`, `CompilePolicy`, `MatvecPlan`, `OperandResolver` | `src/compop/matvec/compiler.cpp`, `include/compop/matvec/plan.hpp`, `src/compop/store/operand.cpp` |
+| schedule | | `GemmScheduler`, `ExecSchedule`, `ScheduleStrategy`, `reduce_runs` | `src/compop/matvec/schedule.cpp` |
+| executors | @eq-twostage | `GpuExecutor`, `HostExecutor`, `HostOperands` | `src/compop/backend/gpu/comp_bs.cu`, `src/compop/matvec/host_exec.cpp` |
+| matrix–vector product of a bond | | `Matvec`, `U1Matvec`, `SU2Matvec` | `src/compop/matvec/matvec.cpp`, `src/compop/matvec/comp_plan.cpp`, `src/compop/matvec/plan_su2.cpp` |
+| references for the tests | @eq-term | `U1Matvec::apply_bs`, `apply_bs_via_plan`, `replay_plan_host`, `apply_su2` | `src/compop/heff/comp.cpp`, `src/compop/matvec/host_exec.cpp`, `src/compop/heff/matvec_su2.cpp` |
+| packed wavefunction | | `for_each_canonical_block`, `PsiLayout`, `match_structure` | `src/compop/matvec/comp_internal.hpp`, `src/compop/matvec/psi_layout.cpp`, `include/compop/core/blockvec.hpp` |
+| forming on the GPU | | `comp_S_facs`, `comp_PQ_facs`, `reduce_recipe`, `FormEntry`, `FormingSet`, `StackForm`, `form_grouped_kernel` | `src/compop/algebra/recipe_reduce.cpp`, `src/compop/matvec/compiler.cpp`, `src/compop/backend/gpu/comp_bs.cu` |
+| reproducible reduction | | `red_gather_kernel`, `reduce_runs` | `src/compop/backend/gpu/comp_bs.cu`, `src/compop/matvec/schedule.cpp` |
+| Davidson solver | @eq-dav-project, @eq-dav-residual, @eq-dav-correction | `davidson`, `LinearOperator`, `VectorSpace`, `make_host_space`, `make_device_space` | `src/compop/solver/davidson.cpp`, `src/compop/solver/davidson_host.cpp`, `src/compop/backend/gpu/davidson.cu` |
+| preconditioner | @eq-dav-correction | `U1Matvec::diagonal`, `U1ChainExpander::diagonal` | `src/compop/heff/comp.cpp`, `src/compop/matvec/expand_u1.cpp` |
+| solve of a bond | | `bond_solve`, `BondSolveOptions`, `Matvec::agreement_figures` | `src/compop/solver/bond_solve.cpp` |
+| several columns | [chapter 15](/theory/15-excited-states#sec-wide) | `BlockLayout`, `LinearOperator::max_cols`, `apply_block_host`, `apply_block_device`, `PsiLayout::wide_pos`, `gather_wide`, `scatter_wide`, `bind_cols` | `include/compop/solver/linear_operator.hpp`, `src/compop/matvec/psi_layout.cpp`, `src/compop/backend/gpu/comp_bs.cu` |
+| spin-adapted product | | `build_heff_su2`, `SU2Heff`, `SU2ChainExpander`, `make_plan_su2`, `su2_uv_budget` | `src/compop/heff/matvec_su2.cpp`, `src/compop/matvec/expand_su2.cpp`, `src/compop/matvec/plan_su2.cpp` |

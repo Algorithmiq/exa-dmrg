@@ -1,0 +1,165 @@
+---
+title: "Ground state"
+description: "U(1) and SU(2) symmetry, spin states, unrestricted orbitals and the extrapolation in the bond dimension."
+---
+
+The engine finds the lowest state of a symmetry sector. Which sector that is, and which
+symmetry the calculation uses, is set when the session is created. All examples start from the
+integrals of [Setting up a calculation](/examples/01-setup):
+
+```python
+from fe2s2 import E_REF_SINGLET, NELEC, integrals
+from gpu_dmrg import Dmrg
+
+h1e, eri, ecore = integrals()
+```
+
+## A sector of particle number and spin projection [#sec-ex-u1]
+
+With the default symmetry `sym="u1"` the state has a fixed number of electrons and a fixed
+spin projection $S_z$. The fifth argument of the session is $2S_z$:
+
+```python
+s = Dmrg(h1e, eri, ecore, NELEC, 0, gpu=True, reorder="fiedler")
+energy, dw = s.compute(max_bond=500, n_sweeps=30, e_conv=1e-8, noise=[1e-4] * 4 + [1e-5] * 2)
+s2 = s.measure_s2()
+
+print(f"E - E_ref = {energy - ecore - E_REF_SINGLET:.2e}   <S^2> = {s2:.4f}")
+s.cleanup()
+```
+
+The sector $2S_z = 0$ contains the members with $S_z = 0$ of all spin states from $S = 0$ to
+$S = 5$. The calculation converges to the lowest of them, and $\langle \hat S^2\rangle$ tells
+which one was found: 0 for the singlet, 2 for the triplet. A value in between indicates a
+mixture of spin states and thus a calculation that is not converged.
+
+The two additional arguments address the difficulties of this system. `reorder="fiedler"`
+places strongly interacting orbitals next to each other on the chain, and the `noise` schedule
+keeps the first sweeps from settling in a local minimum. Both are explained in
+[Convergence and starting points](/examples/03-convergence).
+
+A sector with $S_z > 0$ excludes all states of lower spin. The lowest state with
+$2S_z = 10$ is therefore the high-spin state $S = 5$:
+
+```python
+s = Dmrg(h1e, eri, ecore, NELEC, 10, gpu=True, reorder="fiedler")
+energy, dw = s.compute(max_bond=500, n_sweeps=30, e_conv=1e-8, noise=[1e-4] * 4 + [1e-5] * 2)
+```
+
+## Spin-adapted calculations [#sec-ex-su2]
+
+With `sym="su2"` the calculation uses the full spin symmetry
+([chapter 16](/theory/16-spin-adaptation)). The fifth argument is then twice the total spin,
+$2S$, and the state has exactly this spin:
+
+```python
+s = Dmrg(h1e, eri, ecore, NELEC, 0, gpu=True, sym="su2", reorder="fiedler")
+energy, dw = s.compute(max_bond=250, n_sweeps=30, e_conv=1e-8)
+s.cleanup()
+```
+
+Two points differ from the U(1) calculation:
+
+- **Bond dimension:** `max_bond` counts multiplets. A multiplet of spin $S$ stands for
+  $2S + 1$ states, so that a spin-adapted calculation reaches the accuracy of a U(1)
+  calculation with a smaller `max_bond`.
+- **Noise:** The noise schedule is not available with spin adaptation. A calculation with
+  `sym="su2"` refuses a `noise` schedule.
+
+The spin-adapted calculation takes restricted orbitals, that is, one set of integrals for
+both spins.
+
+## The spin ladder [#sec-ex-ladder]
+
+Since the spin is an input of the spin-adapted calculation, each spin state of the cluster
+is the ground state of its own calculation:
+
+```python
+ladder = {}
+for two_s in (0, 2, 4, 6, 8, 10):
+    s = Dmrg(h1e, eri, ecore, NELEC, two_s, gpu=True, sym="su2", reorder="fiedler")
+    energy, dw = s.compute(max_bond=250, n_sweeps=30, e_conv=1e-8)
+    ladder[two_s] = energy
+    print(f"S = {two_s // 2}   E - E_ref = {energy - ecore - E_REF_SINGLET:.2e}   dw = {dw:.1e}")
+    s.cleanup()
+
+for two_s, energy in ladder.items():
+    print(f"S = {two_s // 2}   E(S) - E(0) = {(energy - ladder[0]) * 1000:.3f} mHa")
+```
+
+The second route to the ladder, one U(1) calculation for several states of the sector
+$2S_z = 0$, is shown in [Excited states](/examples/05-excited-states).
+[Several GPUs and MPI](/examples/04-parallel#sec-ex-farm) distributes the six calculations
+over several GPUs.
+
+## Unrestricted orbitals [#sec-ex-uhf]
+
+For orbitals from an unrestricted mean-field calculation the two spins have different
+integrals. The session then takes two one-electron and three two-electron arrays. PySCF
+provides them for a converged `scf.UHF` object `mf`:
+
+```python
+import numpy as np
+from pyscf import mcscf
+
+mc = mcscf.UCASCI(mf, ncas, nelecas)          # nelecas = (n_alpha, n_beta)
+h1e_ab, ecore = mc.get_h1eff()
+h1e_a, h1e_b = (np.ascontiguousarray(h) for h in h1e_ab)
+eri_aa, eri_ab, eri_bb = (np.ascontiguousarray(g) for g in mc.get_h2eff())   # dense, chemist notation
+n_alpha, n_beta = mc.nelecas
+
+s = Dmrg(h1e_a, h1e_b, eri_aa, eri_ab, eri_bb, ecore, n_alpha + n_beta, n_alpha - n_beta, gpu=True)
+energy, dw = s.compute(max_bond=500, n_sweeps=20, e_conv=1e-7)
+```
+
+In `eri_ab` the first electron has spin up and the second spin down. With different orbitals
+for the two spins, $\langle \hat S^2\rangle$ depends on the overlap of the two orbital sets.
+`measure_s2()` takes this overlap between the active orbitals as an argument:
+
+```python
+ca, cb = mc.mo_coeff
+act = slice(mc.ncore[0], mc.ncore[0] + ncas), slice(mc.ncore[1], mc.ncore[1] + ncas)
+w = ca[:, act[0]].T @ mf.get_ovlp() @ cb[:, act[1]]
+
+s2 = s.measure_s2(ab_ovlp=w)
+```
+
+Unrestricted orbitals require `sym="u1"`.
+
+## Extrapolation in the bond dimension [#sec-ex-extrapolation]
+
+The energy at a finite bond dimension lies above the exact energy of the active space. The
+error is to a good approximation proportional to the discarded weight
+([chapter 3](/theory/03-algorithm#eq-extrapolation)), so that the energies of several bond dimensions can be
+extrapolated to a discarded weight of zero.
+
+The cheapest way to obtain the series is to optimize the state once at the largest bond
+dimension and to reduce the bond dimension step by step. `project()` continues from the state
+of the session at a new bond dimension, without a new start:
+
+```python
+import numpy as np
+
+s = Dmrg(h1e, eri, ecore, NELEC, 0, gpu=True, reorder="fiedler")
+points = [s.compute(max_bond=1000, n_sweeps=30, e_conv=1e-8, noise=[1e-4] * 4 + [1e-5] * 2)]
+for bond in (750, 500, 250):
+    points.append(s.project(max_bond=bond, n_sweeps=8, e_conv=1e-8))
+s.cleanup()
+
+energies, weights = np.array(points).T
+slope, e_extrapolated = np.polyfit(weights, energies, 1)
+print(f"extrapolated: E - E_ref = {e_extrapolated - ecore - E_REF_SINGLET:.2e}")
+```
+
+Each call returns the pair of energy and discarded weight that the fit needs. The first sweep
+after `project()` reduces the state to the new bond dimension, and the following sweeps
+optimize it there.
+
+`project()` also increases the bond dimension of the state that a session holds. A state that
+is trapped in a local minimum stays there when its bond dimension grows, so that an upward step
+should carry a short noise schedule:
+
+```python
+energy, dw = s.compute(max_bond=500, n_sweeps=30, e_conv=1e-8, noise=[1e-4] * 4 + [1e-5] * 2)
+energy, dw = s.project(max_bond=1000, n_sweeps=10, e_conv=1e-8, noise=[1e-5] * 2)
+```

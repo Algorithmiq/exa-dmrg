@@ -315,8 +315,6 @@ void U1Ops::stash_reset() {
     g1slot_[1].release_buffer();
 }
 
-// After a GPU grow: keep the fresh stash for the next grow and free the consumed slot, or restart
-// the chain when the stash did not fit the VRAM budget.
 void U1Ops::stash_advance(GpuBondCtx* out, int bond) {
     if (!out->empty()) {
         g1prev_ = out;
@@ -329,10 +327,6 @@ void U1Ops::stash_advance(GpuBondCtx* out, int bond) {
     }
 }
 
-// Form the missing block-level P,Q of block X on demand from its A,B, for the
-// comp-side block of the current bond (`ext` = the complement orbitals). The grow does not form or
-// store P,Q; they are formed here, right before the matvec build, on the device when use_gpu. No-op
-// if X already has P/Q (or is the vacuum/edge block).
 void U1Ops::ensure_block_pq(RenormBlock& X, const std::vector<int>& ext, const GpuBondCtx* stash) {
     // Reuse only a complete P/Q pair (recursion-grown or a kept host forming). A half store (one
     // family present) is re-formed as a unit — see release()'s paired clear.
@@ -368,7 +362,7 @@ void U1Ops::ensure_block_pq(RenormBlock& X, const std::vector<int>& ext, const G
         X.P = form_comp_P_gpu(X, ints_, ext, &formpq_ctx_, &formpq_pout_, dist_);
         X.Q = form_comp_Q_gpu(X, ints_, ext, &formpq_ctx_, &formpq_qout_, dist_);
         formpq_blk_ = &X; // for the stale-shell clear at release
-        // Classic fallback (VRAM backoff): real host P/Q → referenced from the ctx instead. They
+        // Host fallback (an output that did not stay on the device): host P/Q, referenced from the ctx. They
         // carry the block's identity before they are registered.
         seal_ids(X);
         cb.clear();
@@ -389,7 +383,7 @@ void U1Ops::ensure_block_pq(RenormBlock& X, const std::vector<int>& ext, const G
         // is the big block there). Keep the cache only at comp-S-region size — retaining a monster
         // region through the sweep starves the matvec/Davidson of VRAM.
         gpu_region_scratch_trim(std::size_t(4) << 30);
-    if (prof_) { // mode-B accounting: the P/Q bytes a stored-P/Q run would carry instead
+    if (prof_) { // the P/Q doubles a run that stored them would carry instead
         // Count owned pairs only, so the cross-rank sum in the [pqform] line counts each pair once:
         // the resident owned-only path holds only owned pairs, but the CPU path and the
         // non-resident GPU fallback replicate the completed P/Q on every rank.
@@ -442,7 +436,7 @@ void U1Ops::build(int b, int grow_dir, BondShape& s) {
     // Distributed cre/des: the dot-extension facs borrow stored cre/des host pointers across
     // ownership, so the solve runs inside a hydration window. Device mode (default): both blocks
     // hydrate into one device region, the host stores stay stubs. Host mode (cd_device=0 kill
-    // switch): in-place windows. Audit bit 16 skips the solve window to map host-side readers.
+    // switch): in-place windows. Bit 16 of cfg.poison_foreign skips the solve window (a debug switch).
     // The bond's device housekeeping first: the previous grow's executor pool and a region the
     // preceding grow/compS left cached must not sit captive while this bond's forming allocates its
     // context. Both frees synchronise the whole device, so they run before the cre/des hydration
@@ -700,16 +694,15 @@ void U1Ops::build(int b, int grow_dir, BondShape& s) {
         tim_.build += steady_now() - tb0;
 }
 
-// The fully block-sparse Davidson: the wavefunction and the
-// diagonal preconditioner are block-sparse. psi carries the prediction/cross-sweep guess in and the
-// converged vector out; the sector restriction is structural (only target-sector blocks exist).
-// COMPOP_RSS_TRACE: per-bond host-residency attribution — VmRSS plus the ψ-sized object footprints
-// at each stage of the solve (rank 0).
 std::vector<double> U1Ops::solve(int b, StateBlock& psi) {
     fit_roots(psi, weights());
     return solve_roots(b, psi);
 }
 
+// The wavefunction and the diagonal preconditioner are block-sparse; the sector restriction is
+// structural (only target-sector blocks exist).
+// COMPOP_RSS_TRACE: per-bond host-residency attribution — VmRSS plus the ψ-sized object footprints
+// at each stage of the solve (rank 0).
 std::vector<double> U1Ops::solve_roots(int b, StateBlock& roots) {
     std::vector<double> e;
     {
@@ -829,7 +822,7 @@ void U1Ops::release() {
     formpq_qout_.release_buffer();
 }
 
-// Decimation: per-sector ρ = Ψ Ψᵀ (sys) / Ψᵀ Ψ (env) → BlockC, no dense ρ, no dense C; on the CPU.
+// Decimation: per-sector ρ = Ψ Ψᵀ (sys) / Ψᵀ Ψ (env) → BlockC, no dense ρ, no dense C.
 // Perturbative noise mixes the per-channel densities of the consumed block's
 // owned operators into ρ — the integral-weighted S and pair A/B point the injected directions along
 // H (see NoiseSource). Owner-partitioned like every store consumer; the mix allreduces across ranks.

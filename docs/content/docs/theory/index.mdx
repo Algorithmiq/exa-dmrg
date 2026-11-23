@@ -1,0 +1,53 @@
+---
+title: "Theory & Implementation"
+description: "The DMRG theory tied to the data structures and functions of the engine, chapter by chapter."
+---
+
+This section connects the DMRG theory to this engine's implementation: every concept is tied
+to the concrete data structures and function names in the source, so the code can be read
+without prior DMRG knowledge, and the theory can be read with the code as the running
+example. **Part I** assumes no DMRG background and follows the presentation of the
+review literature (Chan & Sharma 2011; Wouters & Van Neck 2014; Schollwöck 2011; Baiardi &
+Reiher 2020). **Part II** describes the engine itself in detail.
+
+## Part I: Understanding DMRG
+
+1. [Why DMRG in quantum chemistry?](/theory/01-why-dmrg): the exponential wall, strong
+   correlation, locality, and the strengths and limitations of the method.
+2. [Compressing wavefunctions](/theory/02-compression): Schmidt decomposition, the
+   density-matrix truncation and its optimality, discarded weight, entanglement spectra,
+   blocks and their renormalized bases, orbital ordering.
+3. [The DMRG algorithm, step by step](/theory/03-algorithm): operators on the chain,
+   superblock, warm-up, bond solve, decimation, growth, prediction, sweeps, extrapolation,
+   with the driver-code map.
+4. [From spin chains to molecules](/theory/04-molecules): orbitals as sites, quantum-number
+   sectors, Jordan–Wigner strings, the $O(K^4)$ interaction problem, and a summary of
+   Part I.
+
+## Part II: The engine
+
+5. [The Hamiltonian and complementary operators](/theory/05-complementary-operators): the
+   $O(K^2)$ operator families ($A/B$, $P/Q/S$), the µ-term decomposition, NC/CN, storage
+   modes.
+6. [Block-sparse representation](/theory/06-block-sparse): sectors,
+   `BlockSparseOp`/`OpStore`/`DotBlockVec`/`BlockC`, Jordan–Wigner parity in block form.
+7. [The $\sigma = H\Psi$ matvec](/theory/07-matvec): the batched-GEMM execution plan, the
+   two-stage contraction, device forming, the deterministic reduction, the Davidson solver.
+8. [Renormalization and block growth](/theory/08-growth): recipes, the fused device
+   build+projection, decimation and prediction internals, the warm-up.
+9. [GPU architecture](/theory/09-gpu): device residency, memory pools, chunk budgets,
+   determinism.
+10. [Memory management](/theory/10-memory): what has to be stored, out-of-core paging, the A/B
+    host-offload, the phases of a bond, the memory plan.
+11. [MPI parallelism](/theory/11-mpi): partial sums and their completion, owners, the
+    row-distributed Davidson solver, collective decisions, transports.
+12. [Profiling and observability](/theory/12-profiling): the per-sweep summary, per-bond
+    lines, the block-store capacity model.
+13. [Measurements](/theory/13-measurements): the retained state, the measurement sweep,
+    $\langle \hat S^2\rangle$, density matrices, entropies, mutual information, overlaps.
+14. [Starting points](/theory/14-starting-guesses): orbital order, the warm-up, a retained
+    state, a matrix product state or a CI wavefunction as the start of a run, checkpoints.
+15. [Excited states](/theory/15-excited-states): state-averaged DMRG over several roots, the block
+    Davidson-Liu iteration, the widened matvec executor and its memory.
+16. [Spin adaptation](/theory/16-spin-adaptation): multiplets, reduced matrix elements, coupling
+    factors as weights, and what the spin-adapted path shares with the U(1) path.

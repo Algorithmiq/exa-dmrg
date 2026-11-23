@@ -1,0 +1,52 @@
+---
+title: "Documentation"
+description: "A density-matrix renormalization group solver for quantum chemistry on GPUs."
+---
+
+gpu-dmrg is a density matrix renormalization group (DMRG) solver for quantum chemistry: a
+C++20 engine with a CUDA backend and a Python interface. It computes ground and excited states
+of large active spaces and measures them, and it runs on anything from a single CPU core to
+thousands of GPUs on many nodes. There are two front-ends: the [`Dmrg` session](/api), which
+takes the integrals of an active space directly, and a solver for
+[PySCF](/pyscf), which turns a CASCI or CASSCF calculation of PySCF into a DMRG calculation.
+
+<Callout title="Warning" type="warn">
+
+This package is under active development, and its interface may change between versions.
+`gpu-dmrg` is a working name.
+
+</Callout>
+
+New here? Install the package as described in [Installation](/installation) and run the first
+calculation of the [Examples](/examples), then read
+[Theory & Implementation](/theory) to understand how the method works.
+
+<Cards>
+  <Card title="Installation" href="/installation" description="Install the package with pip or uv, build it from source, or run it in a container." />
+  <Card title="Examples" href="/examples" description="The functions of the package on one molecule, from the first calculation to CASSCF on several GPUs." />
+  <Card title="Theory & Implementation" href="/theory" description="The DMRG method and its implementation in the engine, chapter by chapter." />
+  <Card title="PySCF interface" href="/pyscf" description="DMRG as the active-space solver of CASCI and CASSCF calculations in PySCF." />
+  <Card title="Python API" href="/api" description="The session, every method and every setting of the engine." />
+</Cards>
+
+## How the documentation is organised
+
+**Getting started:** install the package and run it.
+
+- [Installation](/installation): installation with pip or uv, building from source, and
+  an Apptainer container.
+- [Examples](/examples): ground and excited states, measurements, several GPUs and PySCF,
+  shown on one molecule.
+
+**User guide:** understand the method and drive a calculation.
+
+- [Theory & Implementation](/theory): the DMRG method without prior knowledge in Part I, and
+  the engine with its data structures and functions in Part II.
+- [PySCF interface](/pyscf): the solver for CASCI and CASSCF calculations and its parameters.
+
+**Reference:** look up details.
+
+- [Python API](/api): the `Dmrg` session, its methods and the settings of the engine.
+- [Performance](/performance): throughput on GPUs, scaling over several GPUs and nodes, and
+  memory.
+- [References](/references): the literature behind the method.

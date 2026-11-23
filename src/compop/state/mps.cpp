@@ -35,6 +35,7 @@ std::string label(SZ q) {
     return "(" + std::to_string(q.n) + ", " + std::to_string(q.two_sz) + ")";
 }
 
+// The labels of a mode: SU2, or U1 for both U(1) modes.
 SymMode label_mode(SymMode s) {
     return s == SymMode::SU2 ? SymMode::SU2 : SymMode::U1;
 }
@@ -79,6 +80,7 @@ std::vector<SecRange> vacuum() {
     return {SecRange{SZ{0, 0}, 0, 1}};
 }
 
+// The bond that is the site basis: one sector of one state per site state.
 std::vector<SecRange> basis_secs(const SiteBasis& b) {
     std::vector<SecRange> s;
     for (int n = 0; n < b.size(); ++n)
@@ -468,6 +470,7 @@ DenseTensor to_dense(const Mps& m, int k, int root) {
 
 namespace {
 
+// The blocks of an engine isometry, moved out of it.
 std::vector<SiteBlock> blocks_of(BlockC&& c) {
     std::vector<SiteBlock> out;
     for (int a = 0; a < 4; ++a) {

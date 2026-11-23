@@ -56,6 +56,7 @@ public:
            bool verbose,
            ChainStore& store);
 
+    // The SymmetryOps interface (symmetry_ops.hpp), with what this symmetry does differently.
     SweepCaps caps() const override;
     // A frozen bond builds its Hamiltonian too: the decimation and the prediction read its coupled
     // bases.
@@ -63,7 +64,10 @@ public:
     void build(int b, int grow_dir, BondShape& s) override;
     std::vector<double> solve(int b, StateBlock& psi) override;
     std::vector<double> solve_roots(int b, StateBlock& roots) override;
+    // Nothing to release: the bond's Hamiltonian goes at end_bond.
     void release() override {}
+    // The reduced density over the multiplets of the coupled sectors; M counts multiplets and lam is
+    // not used (no noise in this mode).
     BlockC decimate(int b, bool sys, const StateBlock& psi, const BondShape& s, int M, double* dw, double lam) override;
     void grow(int b, bool sys, const BlockC& C) override;
     // Builds the next bond's Hamiltonian, carried to its build, and predicts every root onto it.
@@ -75,6 +79,7 @@ public:
 
     // The Davidson threshold of the solves.
     void begin_sweep(double dav_rtol, double /*lam*/, int /*seed*/) override { rtol_ = dav_rtol; }
+    // The threshold until the first begin_sweep.
     void set_rtol(double rtol) { rtol_ = rtol; }
     // The sweep turns around: no Hamiltonian is carried over.
     void begin_half() override { next_.reset(); }
@@ -95,12 +100,14 @@ public:
     // The bond's Hamiltonian, from its build until the end of the bond.
     const SU2Heff& heff() const { return *cur_; }
 
-    // The chain.
+    // The chain: its store, block L[k] / R[k] (reloaded when paged out), and the blocks of bond b
+    // (the vacuum at a chain end).
     ChainStore& store() { return store_; }
     RenormBlock& ensure_l(int k) { return store_.ensure_l(k); }
     RenormBlock& ensure_r(int k) { return store_.ensure_r(k); }
     const RenormBlock& left_of(int b) { return b == 0 ? vac_ : ensure_l(b - 1); }
     const RenormBlock& right_of(int b) { return b == K_ - 2 ? vac_ : ensure_r(b + 2); }
+    // The write-through and the release of block k; a release outside 0..K-1 is ignored.
     void save_l(int k) { store_.save_l(k); }
     void save_r(int k) { store_.save_r(k); }
     void free_l(int k);
@@ -122,6 +129,8 @@ private:
     void warm_env(int k, const BlockC* given);
     // Warm-up step k of a system chain: L[k] grown from L[k-1] through the chain's isometry C.
     void warm_sys(int k, const BlockC& C);
+    // The spin-adapted Hamiltonian of the bond with the centre sites c1 and c2 between the blocks Lb
+    // and Rb; on a device run its complementary factors are shells the device forms.
     SU2Heff build_heff(const RenormBlock& Lb, int c1, const RenormBlock& Rb, int c2) const;
     // Grows the block X by site p into the block of orbitals `orbs_after` through C (lossless: the
     // identity of X's coupled basis).

@@ -26,6 +26,7 @@ struct StateBlock {
         return s;
     }
 
+    // Number of roots.
     int nroots() const { return static_cast<int>(roots.size()); }
     // No root, or none that holds a state.
     bool empty() const {
@@ -34,6 +35,7 @@ struct StateBlock {
                 return false;
         return true;
     }
+    // Root i and its weight. Throw std::out_of_range for an index outside the roots.
     DotBlockVec& root(int i) { return roots.at(static_cast<std::size_t>(i)); }
     const DotBlockVec& root(int i) const { return roots.at(static_cast<std::size_t>(i)); }
     double weight(int i) const { return weights.at(static_cast<std::size_t>(i)); }

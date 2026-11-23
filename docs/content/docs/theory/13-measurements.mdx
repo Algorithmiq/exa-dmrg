@@ -1,0 +1,586 @@
+---
+title: "13 · Measurements"
+description: "The retained state, the measurement sweep, spin, density matrices, entropies, mutual information and overlaps."
+---
+
+The energy is the only quantity a DMRG run produces by itself. Everything else of chemical
+interest, the reduced density matrices, $\langle \hat S^2 \rangle$, the orbital entropies and
+the mutual information, is evaluated afterwards on the state the run has left behind. This
+chapter describes that state, the sweep that revisits it, and how each observable is
+computed. A measurement is evaluated when it is first requested and then cached. In a
+parallel run every rank calls the measurement and every rank receives the complete result.
+
+## The retained state [#sec-meas-retained]
+
+After `compute()` the session keeps what is needed to return to the converged wavefunction:
+
+- **The isometries:** One isometry per bond and direction
+  ([chapter 6](/theory/06-block-sparse#eq-blockc)). Together they are the matrix product state of
+  [chapter 2](/theory/02-compression).
+- **The two-site wavefunction** $\Psi$ at the bond where the last sweep ended. This is bond
+  $K{-}2$ after a forward half sweep and bond 0 after a backward one. A run of several roots
+  keeps one $\Psi$ per root and the weights ([chapter 15](/theory/15-excited-states)).
+- **The renormalized blocks** with their stored operators
+  ([chapter 5](/theory/05-complementary-operators)), which every measurement reads. Out of core
+  they are in the scratch directory ([chapter 10](/theory/10-memory#sec-mem-ooc)).
+- **The warm-start guesses** of the Davidson solver, so that a later `project()` continues
+  without a cold start.
+
+The isometries of the two directions are not equally current. Only those the last half sweep
+has produced belong to the retained $\Psi$, because that half sweep decimated the state that
+led to it. The isometries of the other direction are older by half a sweep. All operations
+of this chapter therefore start from $\Psi$ at its chain end and use the isometries of the
+last half sweep.
+
+<Callout title="In the code">
+
+The container is `RetainedState`
+([`include/compop/sweep/retained.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/sweep/retained.hpp)),
+with the isometries `CsysBc` and `CenvBc`, the state `psi` with `psi_fwd` and `psi_bond`,
+and the blocks `Lblk` and `Rblk`. It is filled at the end of `run_dmrg`
+([`src/compop/sweep/driver.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/driver.cpp)).
+Its member `pager` is declared first and therefore destroyed last, so that pending writes of
+the background paging finish while their files still exist. A later run takes the retained
+state into its `ChainStore`
+([`src/compop/sweep/chain_store.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/chain_store.cpp)).
+
+</Callout>
+
+## The state as a matrix product state [#sec-meas-mps]
+
+The retained state can be handed out as a self-contained object, a matrix product state
+that no longer refers to the blocks or the scratch directory. It consists of one tensor per
+site. For a site left of $\Psi$ the tensor is the isometry of that bond, written as one
+matrix $A^{n}$ per state $n$ of the site. It maps the states of the block before the site
+onto the kept states of the block including the site, and its quantum numbers add up:
+$q_\text{kept} = q_\text{block} + q_n$. The kept states are orthonormal,
+
+<Equation id="eq-mps-orth">
+
+$$
+\sum_{n} A^{n\,\dagger} A^{n} \;=\; \mathbb{1} .
+$$
+
+</Equation>
+
+The two sites of $\Psi$ carry the two-site wavefunction itself, called the **centre**. An
+object without a centre describes a basis and not a state.
+
+The centre sits at one end of the chain, for the reason given in @sec-meas-retained. When it
+is at the left end, all other tensors are isometries of the right blocks, and when it is at
+the right end, they are isometries of the left blocks. The two cases are the two **gauges**
+of the object.
+
+<Callout title="In the code">
+
+`state::Mps`
+([`include/compop/state/mps.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/state/mps.hpp))
+holds the sector list of every bond, the blocks `SiteBlock` of every site tensor, the
+centres `CentreBlock` of the roots and its `Gauge`. `from_retained` copies the retained
+state into it, `validate` checks the shapes, the quantum numbers and @eq-mps-orth,
+`from_dense` and `to_dense` convert to and from tensors without symmetry structure, and
+`site_isometry` and `to_blockc` return the isometries in the form the engine uses
+([`src/compop/state/mps.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/state/mps.cpp)).
+The Python calls are `export_state()` and `export_states()`.
+
+</Callout>
+
+## The measurement sweep [#sec-meas-sweep]
+
+Every observable of this chapter is a sum of contributions that are each local to one bond:
+the expectation value of a product (operator on the left block) ⊗ (operators on the two
+sites) ⊗ (operator on the right block) in the two-site state of that bond. The engine
+therefore visits every bond once and evaluates there the contributions that belong to it.
+
+The visit uses the ordinary sweep of [chapter 3](/theory/03-algorithm) with one change: the
+eigenvalue problem is not solved. Such a sweep is called **frozen**. At each bond
+
+1. the two-site state $\Psi_b$ is decimated as usual,
+2. the observables are evaluated,
+3. the block is grown through the isometry of step 1 ([chapter 8](/theory/08-growth)),
+4. and $\Psi_b$ is transformed into the basis of the next bond
+   ([chapter 3](/theory/03-algorithm)).
+
+The decimation of step 1 discards nothing. The retained state has at most $M$ non-zero
+Schmidt values at every bond ([chapter 2](/theory/02-compression)), because the run truncated it
+to that number, and the decimation keeps $M$ states. The isometry it returns spans exactly
+the states that occur in $\Psi_b$. Step 3 is necessary because an operator of a block and
+the left index of $\Psi_b$ must refer to the same basis states. After the growth through the
+new isometry they do, at every bond.
+
+The sweep therefore measures the retained state itself, without optimizing it further and
+without additional truncation. Two consequences can be checked: the trace of the
+one-particle density matrix is the number of electrons to machine precision, and the energy
+reconstructed from the density matrices agrees with the energy of the run to within the
+spread of the energies along the last sweep. Each contribution is divided by the norm of the
+state at its bond,
+
+<Equation id="eq-meas-norm">
+
+$$
+\langle \hat O \rangle_b \;=\;
+\frac{\langle \Psi_b |\, \hat O \,| \Psi_b \rangle}{\langle \Psi_b | \Psi_b \rangle} ,
+$$
+
+</Equation>
+
+which removes the rounding errors of the transport.
+
+The observables are evaluated during a forward half sweep. When the retained $\Psi$ is at
+the right end of the chain, a frozen backward half sweep first carries it to the left end
+without measuring. A frozen half sweep contains no matrix–vector product and is much cheaper
+than an optimizing one.
+
+With several roots the decimation acts on the weighted average of the roots
+([chapter 15](/theory/15-excited-states)). The statement that nothing is discarded then holds
+for the roots with non-zero weight.
+
+<Callout title="In the code">
+
+`Session::measurement_sweep`
+([`src/compop/api/session.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/api/session.cpp))
+sets up the frozen run with one or two half sweeps. The bond step
+([`src/compop/sweep/bond_step.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/bond_step.cpp))
+skips the solve when a `BondVisitor` is given and calls it on the last half sweep after the
+decimation. Without a solve the U(1) path takes the sector lists of the bond from
+`U1Ops::shape_of`. The visitor passes a `BondContext` to each `Observable` with its methods
+`needs`, `enumerate` and `finish`
+([`include/compop/measure/observable.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/measure/observable.hpp)).
+`BondContext::root_view` gives the state of one root. A measurement sweep always evaluates
+all observables that are already cached, so that every cached result describes the same
+state, and the state it leaves replaces the retained one. With the host-offload
+([chapter 10](/theory/10-memory#sec-mem-offload)) the pair operators are read where the solve
+reads them, in the A/B window and in the stash (`meas_ab_device`,
+`COMPOP_MEAS_AB_DEVICE`).
+
+</Callout>
+
+## $\langle \hat S^2 \rangle$ and one-orbital entropies [#sec-meas-s2]
+
+Every measurement sweep evaluates the expectation value of the total spin and the entropies
+of the single orbitals.
+
+The total spin is the sum of the spins of the orbitals, so its square contains one term per
+orbital and one per pair of orbitals,
+
+<Equation id="eq-s2">
+
+$$
+\hat S^2 \;=\; \sum_i \hat{\vec S}_i^{\,2}
+\;+\; \sum_{i \ne j} \Big( \hat S_z^i \hat S_z^j
++ \tfrac12\, \hat S_+^i \hat S_-^j + \tfrac12\, \hat S_-^i \hat S_+^j \Big) .
+$$
+
+</Equation>
+
+A pair $(i, j)$ is evaluated at a bond where orbital $j$ is on a site and orbital $i$ is in
+the left block or on the other site. The term is then a product of one operator per side.
+The spin operators of an orbital in the left block are combinations of the stored operators
+$B_{ii}$ of [chapter 5](/theory/05-complementary-operators),
+
+<Equation id="eq-spin-from-b">
+
+$$
+\hat S_z^i = \tfrac12 \big( B_{ii}^{\alpha\alpha} - B_{ii}^{\beta\beta} \big),
+\qquad
+\hat S_+^i = B_{ii}^{\alpha\beta} ,
+$$
+
+</Equation>
+
+and they are summed over all orbitals of the left block before the contraction with
+$\Psi_b$, so that a bond costs one contraction and not one per orbital. A single stored
+operator is renormalized exactly. Only a product of two operators on the same block would
+suffer from the truncation ([chapter 3](/theory/03-algorithm)), and no such product occurs.
+All operators of @eq-s2 conserve the particle number, so no fermionic signs appear.
+
+The **one-orbital entropy** measures how strongly an orbital is entangled with the rest of
+the molecule ([chapter 2](/theory/02-compression)). At the bond where orbital $p$ is on a site,
+the squared norms of the parts of $\Psi_b$ with the site empty, singly occupied with either
+spin, or doubly occupied are the probabilities $w_k(p)$ of the four states, and
+
+<Equation id="eq-entropy-1">
+
+$$
+S_1(p) \;=\; -\sum_{k=1}^{4} w_k(p) \,\ln w_k(p) .
+$$
+
+</Equation>
+
+The entropy of a spin orbital $p\sigma$ is the same expression for its two states, occupied
+with probability $n_{p\sigma} = w_\sigma + w_{\uparrow\downarrow}$ and empty with probability
+$1 - n_{p\sigma}$. All entropies use the natural logarithm.
+
+@eq-s2 assumes that the $\alpha$ and $\beta$ electrons share the same spatial orbitals. For
+spin-unrestricted orbitals the value is not the physical $\langle \hat S^2 \rangle$, which
+@sec-meas-uhf provides.
+
+<Callout title="In the code">
+
+`SpinEntropy`
+([`src/compop/measure/spin_entropy.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/measure/spin_entropy.cpp)):
+`enumerate` evaluates per bond the one-orbital terms, the pair of the two sites and the
+pairs (left block, site) of @eq-s2, with the operators @eq-spin-from-b from `fetch_B`
+([`src/compop/measure/operator_source.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/measure/operator_source.cpp)).
+In a parallel run each $B_{ii}$ enters on the rank that owns it and `finish` adds the
+parts. The result `Measurements` is cached by the session and returned by `measure_s2()`,
+`orbital_entropy()` and `spin_orbital_entropy()`. The $4 \times 4$ spin matrices of a site
+come from `make_site_operators` ([chapter 4](/theory/04-molecules)).
+
+</Callout>
+
+## Reduced density matrices [#sec-meas-rdm]
+
+The engine returns the one- and two-particle reduced density matrices resolved by spin, in
+the convention of `make_rdm12s` of PySCF,
+
+<Equation id="eq-rdm-def">
+
+$$
+\text{dm1}^\sigma_{pq} = \langle a^\dagger_{q\sigma} a_{p\sigma} \rangle ,
+\qquad
+\text{dm2}^{\sigma\tau}_{pqrs} =
+\langle a^\dagger_{p\sigma} a^\dagger_{r\tau} a_{s\tau} a_{q\sigma} \rangle ,
+$$
+
+</Equation>
+
+with the three spin blocks $\alpha\alpha$, $\alpha\beta$ and $\beta\beta$.
+
+### Where an element is evaluated
+
+An element of the two-particle matrix contains up to four different orbitals. At a badly
+chosen bond three of them could lie in the same block, and the element would need a product
+of renormalized operators, which is not exact. The engine evaluates the element
+$(p, q, r, s)$ at the bond
+
+<Equation id="eq-rdm-bond">
+
+$$
+b \;=\; \min\big( o_{(2)},\, K-2 \big),
+$$
+
+</Equation>
+
+where $o_{(2)}$ is the second smallest of its orbitals. At this bond the second smallest
+orbital is on the left site. Only the smallest orbital can lie in the left block, which
+therefore contributes at most one creation or annihilation operator. At most two orbitals
+lie in the right block, and a product of two elementary operators on one block is exactly
+one stored pair operator $A$ or $B$ ([chapter 5](/theory/05-complementary-operators)) or its
+transpose. Everything else acts on the two sites, where the operators are exact
+$4 \times 4$ matrices. Every element is thus a product of at most one stored operator per
+block, and it is exact for the given state. The minimum in @eq-rdm-bond covers the elements
+whose second smallest orbital is the last one, which are evaluated at the last bond.
+
+### Signs
+
+Fermionic operators on different sites anticommute. In the engine an operator on a site
+acts as its local matrix on that site and as the parity $\hat P = (-1)^{\hat N}$ on all
+sites before it ([chapter 4](/theory/04-molecules)). When an operator string is split into its
+four factors (left block, two sites, right block), each factor collects the parities of the
+operators that act further right.
+
+The element $\langle a^\dagger_p a_q \rangle$ with $p$ in the left block and $q$ on the left
+site is the smallest example. The annihilator contributes a parity on the left block,
+
+<Equation id="eq-rdm-sign">
+
+$$
+a^\dagger_p\, a_q \;=\; \big( a^\dagger_p \hat P \big)_L \otimes \big( a_q \big)_{c_1}
+\;=\; -\,\big( \hat P a^\dagger_p \big)_L \otimes \big( a_q \big)_{c_1} ,
+$$
+
+</Equation>
+
+where the second step moves the parity to the front and picks up a sign, because
+$a^\dagger_p$ changes the particle number by one. In general, moving all parities of a
+factor to the front gives one overall sign per element and leaves at most one parity per
+factor. On a site this parity is multiplied into the $4 \times 4$ matrix. On a block it is
+the sign $(-1)^{N}$ of the sector ([chapter 6](/theory/06-block-sparse#eq-parity)) and is
+applied during the contraction.
+
+### Evaluating many elements together
+
+Many elements of a bond share the operator of one block and the states of the two sites,
+and differ only in the operator of the other block. They share most of the work. With $O_S$
+the shared operator and $O_C$ the operator that differs, the element is evaluated in three
+steps,
+
+<Equation id="eq-rdm-group">
+
+$$
+T \;=\; O_S\, \Psi , \qquad
+W \;=\; \Psi^{\mathsf T}\, T , \qquad
+\langle O_S \otimes O_C \rangle \;=\; \operatorname{tr}\!\big( O_C^{\mathsf T}\, W \big) ,
+$$
+
+</Equation>
+
+written here for the blocks of one pair of site states. The first two steps contain the
+contractions with $\Psi$ and are done once per group. The third is a small trace per
+element. The shared side is the one with fewer different operators. On the GPU the groups
+of a bond are processed in batches within a memory budget.
+
+### Symmetry
+
+Only half of the elements are evaluated. For real wavefunctions the matrices are symmetric
+under the exchange of bra and ket, $\langle a^\dagger_p a_q \rangle = \langle a^\dagger_q
+a_p \rangle$ and correspondingly for the two-particle matrix, and the other half is filled
+in at the end.
+
+### In a parallel run
+
+By @eq-rdm-bond an element reads at most one pair operator, the one of the right block. The
+element is evaluated on the rank that owns this pair ([chapter 11](/theory/11-mpi#sec-mpi-owners)),
+so that no pair operator has to be sent. Elements without a pair operator on the right block
+are dealt to the ranks in turn. Each rank fills its part of the arrays, one all-reduce adds
+the parts, and every rank ends with the complete matrices.
+
+<Callout title="In the code">
+
+`Rdm12`
+([`src/compop/measure/rdm12.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/measure/rdm12.cpp)):
+`enumerate` collects the elements of the bond by @eq-rdm-bond, splits each into its factors
+with `factor_element`, which also determines the signs of @eq-rdm-sign, and evaluates them
+in the groups of @eq-rdm-group. `rdm_eval` with `bond_sandwich` evaluates a single element
+and serves as the reference (setting `rdm_verify`)
+([`src/compop/measure/element.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/measure/element.cpp)).
+`resolve_side` maps the factor of a block onto one stored operator through `fetch_A` and
+`fetch_B`
+([`src/compop/measure/operator_source.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/measure/operator_source.cpp)).
+The rank of an element is `eval_owner`. The elements are collected in a `DenseSink`
+([`src/compop/measure/sink.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/measure/sink.cpp)),
+whose `finish` adds the parts of the ranks, fills in the symmetric half and returns the
+arrays `dm1a`, `dm1b`, `dm2aa`, `dm2ab` and `dm2bb`. The memory budget of the device batches
+is `rdm_batch_mb`. The Python calls are `make_rdm1()` and `make_rdm2()`.
+
+</Callout>
+
+## $\langle \hat S^2 \rangle$ for spin-unrestricted orbitals [#sec-meas-uhf]
+
+With spin-unrestricted orbitals the operators $\hat S_\pm$ connect two different sets of
+spatial orbitals, and the overlap between the sets enters. With
+$W = C_\alpha^{\mathsf T} S_\text{AO}\, C_\beta$ the overlap of the active $\alpha$ and
+$\beta$ orbitals and $n_\sigma$ the number of electrons of spin $\sigma$, the expectation
+value follows from the density matrices @eq-rdm-def as
+
+<Equation id="eq-s2-uhf">
+
+$$
+\begin{aligned}
+\langle \hat S^2 \rangle \;=\;&
+\tfrac14 \Big[ \sum_{pr} \big( \text{dm2}^{\alpha\alpha} - 2\,\text{dm2}^{\alpha\beta}
++ \text{dm2}^{\beta\beta} \big)_{pprr} + n_\alpha + n_\beta \Big] \\
+&+ \tfrac12 \Big[ n_\alpha + n_\beta
+- \sum_{ijkl} \text{dm2}^{\alpha\beta}_{kjil}\, W_{ji} W_{kl}
+- \sum_{ijkl} \text{dm2}^{\alpha\beta}_{ilkj}\, W_{ij} W_{lk} \Big] .
+\end{aligned}
+$$
+
+</Equation>
+
+The first bracket is $\langle \hat S_z^2 \rangle$, the second the contribution of
+$\hat S_+ \hat S_-$ and $\hat S_- \hat S_+$. For $W = \mathbb{1}$ the expression reduces to
+the value of @eq-s2, which is a check of the two routes against each other.
+
+<Callout title="In the code">
+
+`measure_s2(ab_ovlp=W)` calls `Session::measure_s2_ovlp`
+([`src/compop/api/session.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/api/session.cpp)),
+which follows `pyscf.fci.spin_op.spin_square_general`. It uses the cached density matrices.
+
+</Callout>
+
+## Mutual information [#sec-meas-mi]
+
+The **mutual information** of two orbitals ([chapter 2](/theory/02-compression)) measures how
+much of their entanglement they share with each other,
+
+<Equation id="eq-mi">
+
+$$
+I_{pq} \;=\; \tfrac12 \big( S_1(p) + S_1(q) - S_2(p, q) \big) .
+$$
+
+</Equation>
+
+It needs the one-orbital entropies of @eq-entropy-1 and the two-orbital entropy $S_2$, the
+entropy of the reduced density matrix of the pair. The engine offers two resolutions.
+
+**Spin orbitals** ($2K \times 2K$): For two spin orbitals $u$ and $v$ the pair has four
+states. The particle number and the spin projection are conserved, so the reduced density
+matrix of the pair is diagonal except for the two states with one electron, which can mix
+when both spin orbitals have the same spin. Its eigenvalues are
+
+<Equation id="eq-mi-spinorb">
+
+$$
+\langle n_u n_v \rangle , \qquad
+1 - n_u - n_v + \langle n_u n_v \rangle , \qquad
+\text{and those of}\;
+\begin{pmatrix} n_u - \langle n_u n_v \rangle & \gamma \\
+\gamma & n_v - \langle n_u n_v \rangle \end{pmatrix} ,
+$$
+
+</Equation>
+
+with $\gamma = \text{dm1}^\sigma_{pq}$ for equal spins and zero otherwise. All entries are
+elements of the density matrices @eq-rdm-def, so this resolution needs no further sweep.
+
+**Spatial orbitals** ($K \times K$): The reduced density matrix of two spatial orbitals is a
+$16 \times 16$ matrix. Its elements are expectation values of products of **transition
+operators** $|x\rangle\langle y|$ of the two orbitals, with $x$ and $y$ running over the
+four states of an orbital. For an orbital on a site these are known matrices. For an orbital
+inside a block they are not among the stored operators. A dedicated pass therefore creates
+the 16 transition operators of each orbital when the sweep passes it and renormalizes them
+from bond to bond with the same projection as every other operator
+([chapter 6](/theory/06-block-sparse#eq-blockc-project)). At the bond where orbital $q$ is on a
+site, the pass contracts them with the transition operators of that site and obtains the
+matrices of all pairs $(p, q)$ with $p < q$.
+
+Both resolutions describe the first root of a run.
+
+<Callout title="In the code">
+
+`Session::mutual_information`
+([`src/compop/api/session.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/api/session.cpp))
+evaluates @eq-mi-spinorb from the cached density matrices or runs `PairEntropy`
+([`src/compop/measure/pair_entropy.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/measure/pair_entropy.cpp))
+for the spatial resolution. The transition operators grow with the left block, which is why
+the observables are evaluated on a forward half sweep (@sec-meas-sweep).
+
+</Callout>
+
+## Several roots [#sec-roots-measure]
+
+A run of $k$ roots ([chapter 15](/theory/15-excited-states)) retains $k$ two-site states over one
+set of isometries. The measurement sweep transports all of them through the same bases, and
+the density matrices are evaluated once per root. The result is one set of matrices per
+root and the **state-averaged** matrices
+
+<Equation id="eq-sa-rdm">
+
+$$
+\overline{\text{dm1}}^{\,\sigma} \;=\; \sum_{i} w_i \, \text{dm1}^{\sigma}[i] ,
+\qquad
+\overline{\text{dm2}}^{\,\sigma\tau} \;=\; \sum_{i} w_i \, \text{dm2}^{\sigma\tau}[i] ,
+$$
+
+</Equation>
+
+with the normalized weights $w_i$ of the run. The $\langle \hat S^2 \rangle$ of the first
+root is the value of @eq-s2. That of any other root is @eq-s2-uhf with $W = \mathbb{1}$ on
+the density matrices of the root, which is the same quantity. A run with U(1) symmetry
+cannot restrict the roots to one total spin, so this value is the way to tell its roots
+apart. The orbital entropies and the mutual information describe the first root.
+
+<Callout title="In the code">
+
+`Rdm12` takes the number of roots and evaluates each root of a bond through
+`BondContext::root_view`. `Session::rdms(root)` returns the matrices of one root,
+`Session::sa_rdms` forms @eq-sa-rdm, and `Session::measure_s2(root)` returns the value of
+the sweep for the first root and that of `measure_s2_ovlp` for the others. The Python calls
+are `make_rdm1(root=, average=)`, `make_rdm2(root=, average=)` and `measure_s2(root=)`.
+
+</Callout>
+
+## The overlap of two states [#sec-meas-overlap]
+
+The overlap $\langle a | b \rangle$ of two matrix product states over the same orbitals
+needs no operators at all. With the tensors $A[k]$ and $B[k]$ of the two states at site $k$
+(@sec-meas-mps) it is built up site by site from a matrix $E_k$ that connects the bond
+indices of the two states,
+
+<Equation id="eq-overlap">
+
+$$
+E_0 = 1 , \qquad
+E_{k+1} \;=\; \sum_{n} A[k]^{n\,\mathsf T}\; E_k\; B[k]^{n} , \qquad
+\langle a | b \rangle = E_K .
+$$
+
+</Equation>
+
+Both states are block-sparse, so $E_k$ has one block per quantum number of the bond, and
+each step is two matrix products per block and site state. Two states with different
+particle number or spin projection have the overlap zero. The overlap is used to compare
+states of different runs, for example along a reaction path or between a state and its
+restart.
+
+<Callout title="In the code">
+
+`mps_overlap`
+([`src/compop/state/overlap.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/state/overlap.cpp))
+evaluates @eq-overlap. `MpsChain` supplies the site tensors of a retained state, read in
+place and through the paging where the state is out of core, or of a `state::Mps`.
+`GpuOverlap`
+([`include/compop/state/gpu_overlap.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/state/gpu_overlap.hpp))
+keeps $E_k$ on the device. The Python call is `overlap(a, b)`. It is not collective: every
+rank computes the overlap from its own copy of the states.
+
+</Callout>
+
+## Spin-adapted states [#sec-meas-su2]
+
+A spin-adapted run ([chapter 16](/theory/16-spin-adaptation)) stores its operators and its state
+in a basis of spin multiplets, in which the operators of this chapter cannot be applied
+directly. For a measurement each bond is therefore converted into the U(1) form of this
+chapter: every multiplet is expanded into its members of definite spin projection, and the
+operators and the state are expanded with the corresponding coupling coefficients. The
+observables then run unchanged. The state that is measured is the member of the multiplet
+with the highest spin projection, $M = S$. [Chapter 16](/theory/16-spin-adaptation) gives the
+formulas.
+
+<Callout title="In the code">
+
+`Su2Ops::measure`
+([`src/compop/sweep/ops_su2.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/ops_su2.cpp))
+calls `abelian_view`
+([`src/compop/measure/abelian_view.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/measure/abelian_view.cpp)),
+which uses `uncouple_block`, `uncouple_psi` and `uncouple`
+([`src/compop/state/uncouple_su2.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/state/uncouple_su2.cpp)).
+
+</Callout>
+
+## Continuing from the retained state: `project()` [#sec-meas-project]
+
+[Chapter 3](/theory/03-algorithm) introduced `project()` as the step of an extrapolation in the
+bond dimension. On the retained state it works as follows. The run finds the retained state,
+checks that it belongs to the same system, skips the warm-up and continues the sweeps where
+the previous run stopped, with the half sweep opposite to the last one. The first sweep
+decimates every bond to the new bond dimension, which is the projection. A bond dimension
+can grow by at most a factor of four per sweep, because the block is enlarged by one site of
+four states, so a large increase takes several sweeps. The remaining sweeps optimize the
+state at the new bond dimension. The new state replaces the retained one, and the cached
+measurements are discarded.
+
+<Callout title="In the code">
+
+`Session::project`
+([`src/compop/api/session.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/api/session.cpp))
+returns the energy. The Python call `project()` returns the energy and the largest discarded
+weight of the last sweep
+([`src/compop/api/bindings.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/api/bindings.cpp)).
+The direction of the first half sweep is set in `StartState`
+([`src/compop/sweep/start_state.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/start_state.cpp)).
+
+</Callout>
+
+## Code map
+
+| concept | equation | function / type | file |
+|---|---|---|---|
+| retained state | | `RetainedState` | `include/compop/sweep/retained.hpp`, `src/compop/sweep/driver.cpp` |
+| matrix product state | @eq-mps-orth | `state::Mps`, `SiteBlock`, `CentreBlock`, `Gauge`, `from_retained`, `validate`, `from_dense`, `to_dense`, `site_isometry`, `to_blockc` | `include/compop/state/mps.hpp`, `src/compop/state/mps.cpp` |
+| measurement sweep | @eq-meas-norm | `Session::measurement_sweep`, `BondStep`, `BondVisitor`, `BondContext`, `Observable`, `U1Ops::shape_of`, `U1Ops::measure` | `src/compop/api/session.cpp`, `src/compop/sweep/bond_step.cpp`, `include/compop/measure/observable.hpp`, `src/compop/sweep/ops_u1.cpp` |
+| $\langle \hat S^2\rangle$ and one-orbital entropies | @eq-s2, @eq-spin-from-b, @eq-entropy-1 | `SpinEntropy`, `Measurements`, `fetch_B` | `src/compop/measure/spin_entropy.cpp`, `src/compop/measure/operator_source.cpp` |
+| density matrices | @eq-rdm-def, @eq-rdm-bond | `Rdm12`, `eval_owner`, `DenseSink`, `ElementSink`, `RootPair` | `src/compop/measure/rdm12.cpp`, `src/compop/measure/sink.cpp` |
+| factors and signs of an element | @eq-rdm-sign | `factor_element`, `resolve_side`, `fetch_A`, `fetch_B` | `src/compop/measure/element.cpp`, `src/compop/measure/operator_source.cpp` |
+| evaluation of elements | @eq-rdm-group | `rdm_eval`, `bond_sandwich` | `src/compop/measure/element.cpp` |
+| $\langle \hat S^2\rangle$ for unrestricted orbitals | @eq-s2-uhf | `Session::measure_s2_ovlp` | `src/compop/api/session.cpp` |
+| mutual information | @eq-mi, @eq-mi-spinorb | `Session::mutual_information`, `PairEntropy` | `src/compop/api/session.cpp`, `src/compop/measure/pair_entropy.cpp` |
+| several roots | @eq-sa-rdm | `BondContext::root_view`, `Session::rdms`, `Session::sa_rdms`, `Session::measure_s2` | `include/compop/measure/observable.hpp`, `src/compop/api/session.cpp` |
+| overlap | @eq-overlap | `mps_overlap`, `MpsChain`, `OverlapSite`, `GpuOverlap` | `src/compop/state/overlap.cpp`, `include/compop/state/gpu_overlap.hpp`, `src/compop/backend/gpu/overlap.cu` |
+| spin-adapted states | | `Su2Ops::measure`, `abelian_view`, `uncouple_block`, `uncouple_psi`, `uncouple` | `src/compop/sweep/ops_su2.cpp`, `src/compop/measure/abelian_view.cpp`, `src/compop/state/uncouple_su2.cpp` |
+| continuing a run | | `Session::project`, `StartState` | `src/compop/api/session.cpp`, `src/compop/sweep/start_state.cpp` |
+| Python interface | | the methods of `Dmrg` | `src/compop/api/bindings.cpp` |

@@ -200,7 +200,7 @@ void BondStep::bond(const Mirror& m, int b) {
     const Snap bsnap = snap();
     // OOC: reload this bond's cross-sweep warm start from disk — skipped when the White prediction
     // overwrites it anyway. A frozen half seeds only its first bond from the store (the retained
-    // Ψ); every later bond must receive the transported state (guarded in ops.shape_of).
+    // Ψ); every later bond must receive the transported state (ops.shape_of refuses an empty one).
     if (store_ && pred_.empty() && (!frozen_ || b == m.first()))
         store_->load_warm(fwd, b);
     // Prefetch the next bond's opposite block before this bond's solve — the load overlaps the full

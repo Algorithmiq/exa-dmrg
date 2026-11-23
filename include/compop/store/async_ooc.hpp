@@ -21,7 +21,7 @@ namespace compop {
 // overlap the compute instead of serializing after it, and writes never delay reads.
 //
 //  - save(side, idx, block): enqueue a write-back. The block is read by-reference by the worker, so the
-//    caller must keep it resident (unmodified) until wait_saved() — the sweep frees it (freeL/R) only after
+//    caller must keep it resident (unmodified) until wait_saved() — the sweep frees it (free_l/free_r) only after
 //    wait_saved(), which blocks just for the residual not already hidden behind the next bond's compute.
 //  - prefetch(side, idx): enqueue a load into an internal staging slot (fire-and-forget).
 //  - ensure(side, idx): return the block — moved out of the staging slot if it was prefetched (waiting only
@@ -53,6 +53,7 @@ private:
     using Key = std::array<int, 2>; // {side, idx}
     static Key key(char side, int idx) { return {static_cast<int>(side), idx}; }
 
+    // One queued save or load.
     struct Task {
         enum Kind { kSave, kLoad } kind;
         char side;

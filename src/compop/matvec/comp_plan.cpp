@@ -233,11 +233,8 @@ MatvecPlan U1Matvec::compile_plan(const PlanBudget& pb) const {
                      mb(static_cast<std::size_t>(p.total_U + p.total_V), sizeof(double)),
                      p.chunks.size());
     }
-    // Plan-stability probe: the matvec plan is a pure function of (terms, Ls, Rs); terms is
-    // sweep-invariant (orbital partition), so plan reuse across sweeps hinges on the L/R sector
-    // layout. setH = hash of the sorted QN set (n,2sz); dimH = QN set + dims. Across sweeps at a
-    // bond (match by ML/MR/nterm): dimH stable ⇒ full plan reuse would be possible; setH stable,
-    // dimH not ⇒ structure reuse (restamp dims); both varying ⇒ no caching opportunity.
+    // The sector hashes of the bond: setH over the sorted (n,2sz) labels of the L and R sectors, dimH
+    // over the labels and the dimensions.
     if (prof_level() >= 3) { // plan signature (op counts + determinism hashes) — deep debug only
         const std::vector<SecRange>& Ls = ex_->Ls();
         const std::vector<SecRange>& Rs = ex_->Rs();

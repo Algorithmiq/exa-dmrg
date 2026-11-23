@@ -1,16 +1,14 @@
-// Measurement pass over the (converged) MPS — the home of the run-end observables. Nothing is
-// tracked through the DMRG itself: the session's post-run pass (Session::ensure_measured)
-// re-visits every bond of the retained MPS and hands it to the observables (observable.hpp); each
-// extracts its contributions from what is exact there —
-// the converged two-site Ψ, the centre-site (dot) operators, and the stored renormalized block
+// ⟨Ŝ²⟩ and the single-orbital entropies of the retained MPS, measured in the session's measurement
+// sweep (Session::ensure_measured, observable.hpp). Nothing is tracked through the DMRG itself: the
+// observable takes its contributions from what is exact at a bond —
+// the bond's two-site Ψ, the centre-site (dot) operators, and the stored renormalized block
 // operators. The governing rule: a single renormalized operator per block side is exact in
 // expectation; only same-side operator products suffer truncation — so pair quantities are
 // evaluated at a bond that separates the pair (each pair/orbital is covered exactly once per
-// sweep, in either sweep direction).
+// pass).
 //
-// ⚠️ ⟨Ŝ²⟩ convention: Ŝ₊ = Σ_i a†_{iα}a_{iβ} assumes the α and β spin orbitals share the same
-// spatial orbitals — the convention of every orbital-basis-only code (Block2's native
-// spin-square MPO gives the identical value; verified). With UHF orbitals (Cα ≠ Cβ) this is not
+// ⟨Ŝ²⟩ convention: Ŝ₊ = Σ_i a†_{iα}a_{iβ} assumes the α and β spin orbitals share the same
+// spatial orbitals. With UHF orbitals (Cα ≠ Cβ) this is not
 // the physical Ŝ²: the true operator needs the α/β MO overlap W = CαᵀS_AO Cβ (Ŝ₊(W) =
 // Σ_pq W_pq a†_pα a_qβ), whose ⟨Ŝ₋Ŝ₊⟩ is a W⊗W-contracted αβ two-particle correlator, i.e. a
 // contraction of the 1-/2-RDMs (rdm12.hpp). For physical ⟨Ŝ²⟩ with a UHF reference from this pass,
@@ -20,8 +18,8 @@
 // Computed here: ⟨Ŝ²⟩ (spin contamination check — essential for UHF references) and the
 //               single-orbital von-Neumann entropies (diagonal one-orbital RDM: the four dot
 //               states carry distinct (N, 2Sz), so off-diagonals vanish in a fixed sector).
-// The 1-/2-RDMs and the two-orbital entropies / mutual information come from the RDM pass
-// (rdm12.hpp).
+// The 1-/2-RDMs come from the RDM pass (rdm12.hpp), the two-orbital entropies from pair_entropy.hpp;
+// the mutual information is assembled in Session::mutual_information.
 #pragma once
 
 #include <array>
@@ -48,9 +46,10 @@ struct Measurements {
 // ⟨Ŝ²⟩ and the single-orbital entropies. enumerate() must run while the bond's L block is still
 // resident (its stored B_ii are the ⟨S²⟩ operands; a stubbed one is read off BondContext::sys_stash)
 // and before anything mutates Ψ. finish() completes the cross-rank partials into result() and
-// logs the results on rank 0.
+// logs the results on rank 0. Measures bond.psi.
 class SpinEntropy final : public Observable {
 public:
+    // K: the orbital count; uhf: the integrals are unrestricted (the ⟨S²⟩ log line then carries the caveat).
     explicit SpinEntropy(int K, bool uhf = false);
     Needs needs() const override {
         Needs n;

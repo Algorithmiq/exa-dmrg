@@ -57,6 +57,7 @@ struct FormingSet {
     const std::map<const double*, std::vector<FormEntry>>* entries = nullptr;
     const std::vector<StackForm>* stacks = nullptr;
     std::unordered_set<const double*> stack_out; // the stacks' formed blocks (the compiler fills it)
+    // Whether the block with this host buffer is formed.
     bool formed(const double* host) const {
         return (entries && entries->count(host) != 0) || stack_out.count(host) != 0;
     }
@@ -84,6 +85,8 @@ struct CompileStats {
     std::size_t pass_peak_bytes = 0;
 };
 
+// Compiles plans under one policy. operands and forming hold pointers: what they point to must outlive
+// compile. A forming with stacks compiles in one pass.
 class PlanCompiler {
 public:
     PlanCompiler(const CompilePolicy& policy, const CompileOperands& operands, const FormingSet& forming);

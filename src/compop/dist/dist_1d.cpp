@@ -45,8 +45,8 @@ void Dist1D::agree_max(int& v) const {
     compop_allreduce_max(v);
 }
 
-// Ψ-sized, so it takes the device transport when one is up: the host MPI moves such buffers
-// through shared-memory copies at a fraction of that rate.
+// Ψ-sized, so it goes through the device collective when NCCL is up: the host MPI moves such
+// buffers through shared-memory copies at a fraction of that rate.
 void Dist1D::sum_host(double* v, std::size_t n) const {
     if (compop_nccl_available())
         gpu_allreduce_host_region(v, n);

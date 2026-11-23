@@ -40,7 +40,9 @@ struct BondRules {
 class SweepRun {
 public:
     virtual ~SweepRun() = default;
+    // Before the first bond of sweep `sweep` (0-based).
     virtual void begin_sweep(int /*sweep*/) {}
+    // Before bond b of the half m.
     virtual void begin_bond(const Mirror& /*m*/, int /*b*/) {}
     // A solved bond: the energies of its roots (incl. the core energy) and its state.
     virtual void bond_energy(const Mirror& m, int b, const std::vector<double>& e, const StateBlock& psi) = 0;
@@ -67,6 +69,9 @@ struct BondTest {
 // isometries after every half (null: none).
 class BondStep {
 public:
+    // res (optional) receives the largest kept dimension and the root gap. measure (optional): the
+    // observables of a measurement run; with it no half solves. test: the test-only modes. The step
+    // keeps references to its arguments, which must outlive it.
     BondStep(const RunContext& ctx,
              const BondStepConfig& cfg,
              const BondRules& rules,
@@ -79,7 +84,7 @@ public:
              const BondTest& test = BondTest());
 
     // A half sweep of direction m: every bond in order, then the half's end. measuring: the
-    // measurement visit runs at every bond; lam: the sweep's noise amplitude.
+    // measurement visit runs at every bond; lam: the sweep's noise amplitude. Collective.
     void half(const Mirror& m, int sweep, bool measuring, double lam);
     // The largest discarded weight of the last half.
     double sweep_dw() const { return sweep_dw_; }
@@ -89,13 +94,17 @@ public:
     void root_gap_check(const Mirror& m);
 
 private:
+    // Bond b of the half m: the steps of the class comment, in that order.
     void bond(const Mirror& m, int b);
     // The opposite side's stored isometry of block i: from the pager out of core.
     BlockC load_isometry(bool sys, int i);
 
+    // The wall clock and the cumulative phase timers at one moment (s): build, matvec, decimate,
+    // grow, predict, the OOC save and load waits and the measurement.
     struct Snap {
         double w, b, m, d, g, p, os, ol, ms;
     };
+    // The snapshot of this moment.
     Snap snap() const;
     // The bond's [bondT] line: the deltas of the phase timers since `a` (profiling >= 2).
     void bond_line(char dir, int b, const Snap& a) const;
@@ -134,6 +143,7 @@ private:
 // The sweeps of a run: half sweeps alternating from the direction of dir0 (0: forward first),
 // each through `step`, the sweep's Davidson threshold and noise amplitude handed to the ops, until
 // n_sweeps or until `run` stops it. The measurement visit runs on the last sweep, a forward half.
+// A solving run of several roots ends with the root-gap check. Collective.
 void run_sweeps(const RunContext& ctx,
                 BondStep& step,
                 SymmetryOps& ops,

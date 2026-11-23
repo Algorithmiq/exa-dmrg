@@ -6,7 +6,7 @@
 #include "compop/matvec/plan.hpp"
 #include "compop/store/operand.hpp"
 
-// The device-memory budget of a matvec plan: a pure function of the plan's operand census, the
+// The device-memory budget of a matvec plan: a function of the plan's operand census, the
 // device memory and the config, and the residency changes it assumes, applied before the compile.
 
 namespace compop {
@@ -33,6 +33,9 @@ struct MatvecMemory {
     bool cd_streamed = false;   // the cre/des region streams
     std::size_t dop_slot = 0;   // the executor's d_op pool slot (doubles)
 };
+// This rank's device memory as the budget reads it: the baseline free VRAM, the VRAM free now (tight
+// only), the resident ledger, the A/B region, the grow source when Config::stash_park allows parking
+// and the host can hold it, the cre/des region's fate and whether it streams, the d_op pool slot.
 MatvecMemory matvec_memory(bool tight);
 
 // One plan build's request.
@@ -61,7 +64,8 @@ struct PlanBudget {
     bool arm_cd = false;         // the cre/des region is released before the U/V allocation
     std::size_t external = 0;    // the ledger once the A/B region, the stash and the region leave it
     std::size_t released = 0;    // device bytes the executor releases before the solve (bytes)
-    // The rolling plan's partial residency budget, from the chunked plan (doubles).
+    // The rolling plan's partial residency budget, from the chunked plan (doubles); for a tight
+    // request it reads the VRAM free when it is called.
     std::function<long(const MatvecPlan&)> persist;
     // The [plan] lines.
     struct Report {
@@ -75,7 +79,7 @@ struct PlanBudget {
     } report;
 };
 
-// The budget, without side effects (config reads aside):
+// The budget, without side effects (config reads aside, and `persist` as described there):
 //  - form_resident: keep the formed comp-op set resident in d_op (one forming pass per bond) when
 //    it fits next to everything else; roll it through a bounded window (re-formed per chunk in
 //    every apply) only when it does not. Config::form_resident forces either mode.

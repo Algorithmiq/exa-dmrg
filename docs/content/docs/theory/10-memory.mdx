@@ -1,0 +1,691 @@
+---
+title: "10 · Memory management"
+description: "What has to be stored, out-of-core paging, the host-offload, the phases of a bond and the memory plan."
+---
+
+A DMRG calculation at large bond dimension is often limited by memory before it is limited
+by time.
+What fills the memory is not the wavefunction but the renormalized operators of the blocks
+([chapter 5](/theory/05-complementary-operators)). This chapter first counts how much there is to
+store, and then follows the data through the three places where the engine keeps it: the memory
+of the GPU, the memory of the host and the disk. The last sections describe the **memory plan**,
+by which the engine decides at every bond which variant of each step fits into the memory that
+is available.
+
+## How much there is to store [#sec-mem-size]
+
+Consider a block $X$ that spans $K_X$ of the $K$ orbitals and has bond dimension $M$. A dense
+operator on this block is an $M \times M$ matrix of double-precision numbers and takes $8M^2$
+bytes. The block-sparse form of [chapter 6](/theory/06-block-sparse) stores only the sector pairs
+that the symmetry allows. For an operator that changes the quantum number by $\Delta q$ this is
+
+<Equation id="eq-mem-op">
+
+$$
+n(\hat O) \;=\; \sum_{q} \text{len}(q + \Delta q)\,\cdot\,\text{len}(q) \;\le\; M^2
+$$
+
+</Equation>
+
+numbers, where the sum runs over the sectors $q$ of the block basis and $\text{len}(q)$ is the
+number of basis states in sector $q$ ([chapter 6](/theory/06-block-sparse#eq-secs)). The size of an
+operator therefore follows from the sector list of its block alone. No operator value has to
+be known to compute it, a fact the memory plan below relies on.
+
+A block carries the following operators from bond to bond
+([chapter 5](/theory/05-complementary-operators)):
+
+| operator | number | stored |
+|---|---|---|
+| creation operators $a^\dagger_{i\sigma}$ | $2K_X$ | yes |
+| pair operators $A$, $B$ | $4K_X^2$ | yes |
+| complementary $S_{i\sigma}$ | $2(K - K_X)$ | yes |
+| block Hamiltonian $H^X$ | $1$ | yes |
+| complementary $P$, $Q$ | $4K_N^2$ | no, formed at the bond that needs them |
+
+Here $K_N$ is the number of orbitals of the block that carries the normal operators at the bond
+that is solved. With $n$ the typical size @eq-mem-op of one operator, the stored operators of
+one block take
+
+<Equation id="eq-mem-block">
+
+$$
+N_X \;\approx\; \big( 4K_X^2 + 2K + 1 \big)\, n ,
+$$
+
+</Equation>
+
+and the pair operators $A$ and $B$ dominate. At bond $b$ the chain holds the left blocks of
+$1, 2, \dots, b$ orbitals and the right blocks of $1, 2, \dots, K{-}b{-}2$ orbitals. Their pair
+operators add up to
+
+<Equation id="eq-mem-chain">
+
+$$
+N_\text{chain} \;\approx\; \tfrac{4}{3}\,\big( b^3 + (K - b - 2)^3 \big)\, n ,
+$$
+
+</Equation>
+
+which is of order $K^3 n$. The bond itself needs only its own two blocks,
+
+<Equation id="eq-mem-bond">
+
+$$
+N_\text{bond} \;\approx\; 4\,\big( K_L^2 + K_R^2 \big)\, n \;\le\; 4K^2 n ,
+$$
+
+</Equation>
+
+a factor of order $K$ less.
+
+A calculation shows the scale. The example is a cytochrome P450 model with an active space of
+51 electrons in 50 orbitals ($K = 50$) at $M = 2200$, run on one node with a GPU of 96 GB and
+120 GB of host memory. A dense operator takes $8M^2 = 38.7$ MB. At the middle bond each block
+has 24 orbitals and $4 \cdot 24^2 = 2304$ pair operators, which would take 89 GB as dense
+matrices. In the block-sparse form they take 6.7 GB, a factor of 13 less. The figures of the
+whole run are:
+
+| data | size |
+|---|---|
+| pair operators of all blocks (on disk) | 462 GB |
+| all other operators of all blocks (on disk) | 17 GB |
+| isometries and warm-start guesses (on disk) | 3 GB |
+| largest device memory in use at one bond | 86 GB |
+| largest host memory in use | 66 GB |
+
+The proportions are those of @eq-mem-chain and @eq-mem-bond. The data of the whole chain are
+several times larger than the host memory of the node, while the data of a single bond fit
+into the GPU, although only just.
+
+<Callout title="In the code">
+
+The sizes are computed from sector lists by
+[`src/compop/store/estimate.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/store/estimate.cpp):
+`allowed_doubles` is @eq-mem-op for one operator, `estimate_block_doubles` the stored
+operators of a block by family (@eq-mem-block), and `estimate_psi_doubles` the two-site
+wavefunction with its target constraint ([chapter 6](/theory/06-block-sparse#eq-target)). The
+input is a `BlockShape`
+([`include/compop/memory/shape.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/memory/shape.hpp)),
+the sector list and the orbitals of a block without any operator values. A `BondShape`
+combines the two blocks of a bond with the target sector and the direction of the growth.
+
+</Callout>
+
+## Three places to keep data [#sec-mem-tiers]
+
+@eq-mem-chain and @eq-mem-bond suggest the strategy. Only the data of the current bond have to
+be close to the processor. The engine therefore distinguishes the **working set**, the data the
+current bond computes with, from the **across-bonds state**, the data that are needed again
+only when the sweep returns to another bond. It places them in three tiers:
+
+| tier | holds | size |
+|---|---|---|
+| device memory (GPU) | the working set: the operators of the two blocks, the formed $P$, $Q$ and $S$, the Krylov vectors and the intermediates of the matrix–vector product | order $K^2 n$, divided among the ranks |
+| disk | the across-bonds state: the blocks of all other bonds, the isometries and the warm-start guesses | order $K^3 n$ |
+| host memory (RAM) | the structure of the blocks, small operators and data in transit between the other two tiers | kept as small as possible |
+
+A **rank** is one process of the parallel run and drives one GPU
+([chapter 11](/theory/11-mpi)). Every rank holds only the pair operators it owns, so the working
+set of a rank shrinks with the number of ranks.
+
+The three following sections take the tiers in turn. Without a GPU, and without the
+out-of-core mode, the same data live in host memory, and the engine is then limited by the
+size of that memory alone.
+
+## The disk: out-of-core paging [#sec-mem-ooc]
+
+With `ooc=True` the engine works **out of core**: the across-bonds state is written to a
+scratch directory and read back when the sweep needs it. Every rank owns a private directory
+below `scratch_dir` (or `COMPOP_SCRATCH`, or `TMPDIR`). Its name contains the host name, the
+process number and a random token, so that the ranks of several nodes can share one file
+system and the remains of an aborted run are never mistaken for current data. The directory
+is deleted when the session ends.
+
+Four kinds of data are written:
+
+- **Renormalized blocks:** These are the large objects. A block is written in the background
+  as soon as the growth step has produced it, while the sweep already works on the next bond.
+  The block that the next bond needs is read one bond ahead. Writing and reading use separate
+  worker threads, so that a long write never delays a read, and a block that is still waiting
+  to be written is moved to the front of the queue when the sweep is about to read it again.
+- **Isometries:** The isometry of a bond ([chapter 6](/theory/06-block-sparse#eq-blockc)) is
+  written at the end of its bond. The opposite sweep direction and the measurements read it
+  back.
+- **Warm-start guesses:** The starting vectors of the Davidson solver for both sweep
+  directions.
+- **The spill files of the pair operators:** They belong to the host-offload of the next
+  section.
+
+Because $P$ and $Q$ are never stored ([chapter 5](/theory/05-complementary-operators)), they are
+also never written. In the example of @sec-mem-size the engine estimates that this saves
+about 140 GB per sweep. Whenever the sweep had to wait for the disk, the waiting time
+is reported per sweep ([chapter 12](/theory/12-profiling)).
+
+Paging bounds the across-bonds state. It does not reduce the working set of a bond, which the
+next two sections address.
+
+<Callout title="In the code">
+
+`BlockPager`
+([`src/compop/store/block_pager.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/store/block_pager.cpp))
+owns the scratch directory and the files (`blk_L_<i>.bin` and `blk_R_<i>.bin` for blocks,
+`Cs_<b>.bin` and `Ce_<b>.bin` for isometries, `Gf_<b>.bin` and `Gb_<b>.bin` for guesses,
+`ab_L_<i>.bin` and `ab_R_<i>.bin` for the spill files). The directory name comes from
+`ooc_scratch_root` and `unique_scratch_suffix`. `AsyncOoc`
+([`src/compop/store/async_ooc.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/store/async_ooc.cpp))
+adds the two worker threads, with `prefetch` for the read one bond ahead and `bump_save` for
+the move to the front of the write queue. `ChainStore`
+([`src/compop/sweep/chain_store.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/chain_store.cpp))
+holds both for the sweep and offers the calls the bond step of
+[chapter 3](/theory/03-algorithm) uses: `save_l` / `save_r`, `ensure_l` / `ensure_r`, `free_l` /
+`free_r` and `save_free_cs`. The file sizes are predicted by `estimate_block_file_bytes`,
+`estimate_ab_spill_bytes`, `estimate_isometry_file_bytes` and `estimate_dotvec_file_bytes`
+([`src/compop/store/estimate.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/store/estimate.cpp)).
+
+</Callout>
+
+## The host: pair operators that never return [#sec-mem-offload]
+
+On a GPU run the pair operators $A$ and $B$ of a block that has just been grown are already in
+device memory, because the growth step computed them there
+([chapter 8](/theory/08-growth)). The next bond reads them from this device copy, the **stash** of
+[chapter 9](/theory/09-gpu). A second copy in host memory would be the largest object the host
+holds, and nothing would read it. The **A/B host-offload** removes it:
+
+1. **Stub:** After a growth, each $A$ and $B$ operator in host memory is replaced by a
+   **stub**. A stub keeps the sector structure of the operator and the diagonal of each of its
+   blocks, and nothing else. The diagonal is what the Davidson preconditioner needs
+   ([chapter 7](/theory/07-matvec)), so the stub serves the solver as well as the full operator
+   would.
+2. **Spill:** The full operators are written to the spill file of the block in the
+   background. Only one such write is in flight at a time, so the data in transit never
+   accumulate over several bonds.
+3. **Read from the stash:** As long as the stash holds the operators, every step that needs
+   them reads the device copy. The pair operators of the growing side do not enter host
+   memory again.
+4. **Read back for the other direction:** The blocks of the opposite side were grown in the
+   previous half sweep, and their stash was released long ago. Their pair operators are read
+   from the spill file when the bond is prepared, into the device where they fit and into host
+   memory otherwise, and are freed together with the block.
+
+Two cases need more care. When the stash cannot keep the grown pair operators, because the
+growth together with the stash would not fit into device memory, the operators return to host
+memory in full. When host memory cannot hold them either, each operator is handed to the
+spill writer as soon as the growth has completed it, and the block keeps stubs from the start.
+
+The offload moves data and approximates nothing: a run with it produces the same numbers as a
+run without it. It is active in every out-of-core GPU run with U(1) symmetry, and
+`ab_offload` = 0 (`COMPOP_AB_OFFLOAD`) switches it off.
+
+<Callout title="In the code">
+
+The stub is written by `bs_to_stub`
+([`src/compop/core/blocksparse.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/core/blocksparse.cpp)).
+A stub stores blocks of the wrong shape on purpose, so every reader takes the true dimensions
+from the accessors `brows` / `bcols` (`vrows` / `vcols` in the data). `spill_ab`
+([`src/compop/store/renorm_block.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/store/renorm_block.cpp))
+replaces the operators of a grown block by stubs and hands the originals to the background
+writer `AbWriter`
+([`src/compop/store/block_pager.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/store/block_pager.cpp)).
+It acts on all pair operators of a growth or on none, and only after the stash holds them.
+The flag `ab_stub` of `RenormBlock` marks a block with stubs. The read-back is
+`ChainStore::hydrate_ab` → `BlockPager::load_ab`, which skips a block the stash covers
+(`covL` / `covR`). The operator-by-operator hand-over of the last case is the `AbSink` of
+`GrowAb`, filled by the growth in
+[`src/compop/renorm/grow_gpu.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/renorm/grow_gpu.cpp)
+and appended to the spill file by `AbWriter::submit`. A host Davidson at a bond with stubs
+stops with an error instead of reading the diagonals as operator values.
+
+</Callout>
+
+## The device: a bond in phases [#sec-mem-phases]
+
+Device memory is the scarcest of the three tiers, and the working set of a bond does not have
+to be in it all at once. A bond proceeds through a fixed sequence of **phases**, and every
+buffer is needed in some of them only:
+
+| phase | what the bond does |
+|---|---|
+| read blocks | loads the two blocks and brings their operators into device memory |
+| form $P$, $Q$ | forms the complementary pair operators ([chapter 5](/theory/05-complementary-operators)) |
+| complete $S$ | completes the complementary $S$ operators |
+| build matvec | compiles the plan of the matrix–vector product and uploads its operands ([chapter 7](/theory/07-matvec)) |
+| Davidson | solves the eigenvalue problem |
+| decimate | builds the density matrix and selects the kept states |
+| measure | evaluates the observables of the bond ([chapter 13](/theory/13-measurements)) |
+| grow | renormalizes the operators of the grown block ([chapter 8](/theory/08-growth)) |
+| predict | transforms the wavefunction into the basis of the next bond and saves |
+
+The engine groups the buffers into **sets**, one per purpose, and @fig-bond-memory shows in
+which phases each set is alive. The device memory a phase $\varphi$ needs is the sum of the
+sets that are alive in it,
+
+<Equation id="eq-mem-peak">
+
+$$
+B_\varphi \;=\; \sum_{s \,\text{alive in}\, \varphi} b_s ,
+\qquad
+B_\text{bond} \;=\; \max_\varphi B_\varphi ,
+$$
+
+</Equation>
+
+and the bond fits when its largest phase fits. The design aims at keeping the phases apart.
+The matrix–vector product and the growth are the two large consumers, and each releases its
+buffers before the other starts, so that the peak of a bond is the larger of the two and not
+their sum.
+
+<Figure id="fig-bond-memory">
+
+![The device sets of one bond and the phases they live through](/figures/fig-bond-memory.svg)
+
+<Caption>
+
+The device sets of one bond and the phases they live through. A hatched bar marks phases in which a set is present only in the preferred variant and leaves device memory when the memory plan selects the more economical one.
+
+</Caption>
+
+</Figure>
+
+The sets of @fig-bond-memory are:
+
+- **`cre`/`des` region:** The creation operators of both blocks. Above one rank every rank
+  needs a working copy of all of them, so this set does not shrink with the number of ranks.
+- **A/B window:** The owned pair operators of the block on the opposite side, read back from
+  the spill file.
+- **Incoming and outgoing stash:** The owned pair operators of the block that grows. The
+  incoming stash was written by the previous bond, and the growth of this bond replaces it by
+  the outgoing one.
+- **Formed $P$, $Q$ and their sources:** The complementary operators of the solve and the
+  pair operators they are formed from.
+- **Matvec operators and vectors:** The packed operands of the matrix–vector product, the
+  vectors $\Psi$ and $\sigma$ and the two intermediates of [chapter 7](/theory/07-matvec).
+- **Davidson subspace:** The Krylov vectors of the solver.
+- **Executor pool and scratch:** The intermediates of the forming and of the growth
+  ([chapter 9](/theory/09-gpu)).
+- **Dense batches:** The buffers of the density matrix and of the prediction.
+- **Grow context:** The operators of the source block that the growth reads, and the isometry.
+
+<Callout title="In the code">
+
+The phases are the enumeration `MemPhase` and the purposes the enumeration `MemTag`
+([`include/compop/backend/memory.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/backend/memory.hpp)).
+The table of @fig-bond-memory is `kBondLiveSets`
+([`include/compop/memory/phase_table.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/memory/phase_table.hpp)).
+The bond step announces each phase with `RunMemory::phase`, and `RunMemory::end_bond` closes
+a bond when the next one begins
+([`include/compop/memory/run_memory.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/memory/run_memory.hpp)).
+
+</Callout>
+
+## The memory plan [#sec-mem-plan]
+
+Most steps of a bond exist in two variants: a fast one that keeps its data in device memory,
+and an economical one that holds less at the price of extra copies or repeated work. The
+memory plan selects the variants. It needs three ingredients: the memory the run may use, the
+memory a bond will need, and a rule that chooses.
+
+### What a run may use
+
+At its start a run measures its **capacities** once:
+
+- **Device:** the free memory of the GPU.
+- **Host:** the memory of the node, or the limit the batch system has set for the job if that
+  is smaller, divided by the number of ranks that share it.
+- **Disk:** the free space of the scratch file system, divided by the ranks that share it.
+
+Every rank then adopts the smallest value found on any rank, so that all ranks plan with the
+same figures. A safety margin is subtracted to obtain the **room** a bond may plan with,
+
+<Equation id="eq-mem-room">
+
+$$
+R_\text{device} \;=\; F - \max\!\big( 0.1\,F,\; 2\ \text{GiB} \big),
+\qquad
+R_\text{host} \;=\; 0.9\,H ,
+$$
+
+</Equation>
+
+with $F$ the free device memory and $H$ the host share. With profiling on
+([chapter 12](/theory/12-profiling)) the run prints the capacities in a `[mem-capacity]` line. It
+always warns when less than half of the host share was free at the start.
+
+<Callout title="In the code">
+
+`capacity_local` measures the figures of one rank and `capacity_reduce` takes the smallest
+over the ranks
+([`src/compop/memory/capacity.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/memory/capacity.cpp)).
+The host figure is the memory of the NUMA nodes that have processors (`host_limit_bytes`), at
+most the cgroup limit (`cgroup_limit_bytes`). A rank bound to some NUMA nodes shares their
+memory with the ranks bound to the same nodes. `disk_free_bytes` and `disk_shared_by_hosts`
+give the disk figure, which is shared by all ranks on a network file system and by the ranks
+of one host on a local one. `COMPOP_MEM_DEVICE_BYTES`, `COMPOP_MEM_HOST_BYTES` and
+`COMPOP_MEM_DISK_BYTES` lower the three figures. `make_run_context`
+([`src/compop/sweep/run_setup.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/run_setup.cpp))
+stores the result in the `RunMemory` of the run context. @eq-mem-room is `plan_device_room`
+and `plan_host_room`
+([`src/compop/sweep/sweep_forecast.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/sweep_forecast.cpp)).
+While a run is in progress, components ask for the free memory only through
+[`include/compop/memory/query.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/memory/query.hpp)
+(`mem_device_free`, `mem_device_baseline`, `mem_host_room_free`, `mem_park_fits`).
+
+</Callout>
+
+### What a bond will need
+
+By @eq-mem-op the size of every operator follows from the sector lists of the two blocks,
+which are known before the bond starts. The engine can therefore predict every set of
+@fig-bond-memory before it allocates anything. The prediction of one bond is its **forecast**:
+a list of sets, each with its size and the phases it lives through, from which @eq-mem-peak
+gives the need of each phase.
+
+The forecast is filled in steps, each before the corresponding buffers are allocated: the
+blocks at the start of the bond, the matrix–vector product once its plan is compiled, the
+Davidson subspace at the solve, and the growth once the decimation has determined the kept
+basis. Every figure carries one of three qualities. It is *exact* when the allocation is
+known to the byte, a *bound* when it counts every sector pair the symmetry allows although
+the operators of a renormalized block need not fill all of them, and a *cap* when it is a
+budget that limits a buffer whose use depends on the data.
+
+<Callout title="In the code">
+
+`MemForecast`
+([`include/compop/memory/forecast.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/memory/forecast.hpp))
+holds the sets (`add`, `add_phases`, `add_named`) and evaluates @eq-mem-peak (`phase_bytes`,
+`phase_tag_bytes`). The three qualities are `MemFigure::Exact`, `Bound` and `Cap`. The sets of
+a bond are contributed by
+[`src/compop/sweep/bond_memory.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/bond_memory.cpp):
+`forecast_bond_blocks` (regions, stash, formed $P$/$Q$, pools), `forecast_davidson`,
+`forecast_grow` and `forecast_host`, and by `forecast_matvec`
+([`src/compop/matvec/estimate.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/matvec/estimate.cpp)).
+The sizes come from the shape functions of @sec-mem-size and from
+`estimate_matvec_op` (the operands of the matrix–vector product), `estimate_stash_doubles`,
+`estimate_grow_res_doubles` and `estimate_sh_slabs`
+([`src/compop/renorm/estimate.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/renorm/estimate.cpp)).
+`U1Ops::forecast_bond`
+([`src/compop/sweep/ops_u1.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/ops_u1.cpp))
+assembles the forecast at the start of each bond.
+
+</Callout>
+
+### Choosing a variant
+
+Every decision has a fixed order of preference, and the plan takes the first variant that
+fits. The fast variant is always tried first:
+
+| decision | preferred variant | economical variants, in order | setting |
+|---|---|---|---|
+| complementary operators of the solve | formed once, resident for all Davidson iterations | resident after the `cre`/`des` region was released, then formed again in every iteration through a rolling window | `form_resident` |
+| `cre`/`des` region | held for the whole bond | released before the solve, or read slice by slice | `cd_release`, `cd_stream` |
+| incoming stash | stays on the device | parked in host memory during the solve | `stash_park` |
+| A/B window | on the device | in host memory | |
+| outputs of the $P$/$Q$ forming | on the device | in host memory | `formpq_resident` |
+| grown pair operators | stay on the device as the outgoing stash | returned to host memory, or streamed to the spill file | `ab_stash_doubles` |
+| operands of the matrix–vector product | ordinary device memory | memory that the system pages between device and host | `gpu_managed` |
+| Davidson solver | on the device with the largest subspace that fits | on the device after the `cre`/`des` region was released, then on the host | `dav_reserve_dim` |
+
+A setting other than its automatic value forces a variant and overrides the fit.
+
+The first row is the most consequential, and its rule serves as the example. The formed
+operators stay resident when everything the solve holds leaves an eighth of the free device
+memory $F$ unused:
+
+<Equation id="eq-mem-resident">
+
+$$
+b_\text{op} + b_\text{formed} + b_\text{Dav} + b_{\Psi} + b_{\sigma} + b_{UV} + b_\text{other}
+\;+\; \tfrac{1}{8} F \;\le\; F .
+$$
+
+</Equation>
+
+The terms are the uploaded operands, the formed operators, the Davidson subspace at its
+minimum size, the two vectors, the smallest pair of intermediates, and all sets outside the
+matrix–vector product that @fig-bond-memory shows alive during the solve. When
+@eq-mem-resident fails by no more than the size of the `cre`/`des` region, that region is
+released before the solve and read again for the growth. Otherwise the formed operators pass
+through a window of fixed size and are formed again in every application of the Hamiltonian.
+A copy of the first pass, kept in host memory within a budget, spares most of the repeated
+work. Whatever device memory remains after the choice is given to the two intermediates of
+the matrix–vector product, whose size determines how many terms one batch can process
+([chapter 7](/theory/07-matvec)).
+
+<Callout title="In the code">
+
+@eq-mem-resident and the budgets of the intermediates are `plan_budget`
+([`src/compop/matvec/budget.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/matvec/budget.cpp)),
+applied by `prepare_matvec_residency` before the plan is compiled. `U1Matvec::plan_budget_for`
+([`src/compop/matvec/comp_plan.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/matvec/comp_plan.cpp))
+supplies its inputs. The decisions as pure functions of sizes, capacities and settings are
+collected in
+[`src/compop/memory/planner.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/memory/planner.cpp):
+`plan_bond` states all decisions of a bond in one place and is the reference the tests check
+the components against, `plan_pq_resident` and `plan_pq_need_bytes` decide the forming
+outputs, `plan_stash_budget` the stash, `plan_managed_op` the kind of memory, and
+`plan_window_budget`, `plan_pq_slab_budget`, `plan_comps_slab_budget`, `plan_grow_res_budget`
+and `plan_adaptive_uv` the budgets of [chapter 9](/theory/09-gpu). The result types are
+`BondBudget` and `SolvePlan`
+([`include/compop/memory/budget.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/memory/budget.hpp)),
+and `PlannerKnobs` collects the settings. The stash decision of the growth is
+`forecast_grow_placed`
+([`src/compop/sweep/bond_memory.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/bond_memory.cpp)),
+which keeps the stash only when the predicted peak of the growth with it stays within the
+device.
+
+</Callout>
+
+### Agreement between the ranks
+
+In a parallel run all ranks must take the same decision wherever the decision changes which
+messages they exchange ([chapter 11](/theory/11-mpi)). A rank that formed its operators on the
+host while its partners formed them on the device would wait for a message that never
+arrives. The ranks hold different shares of the operators, however, so a variant may fit on
+one rank and not on another. The plan resolves this by two **agreements** per bond. In each,
+every rank reports its own figures, the largest value of each figure over all ranks is
+distributed, and all ranks decide from these common values. A figure that states how many
+bytes a variant lacks is positive on the rank where the variant does not fit, so the largest
+value selects the economical variant for everyone as soon as one rank needs it.
+
+The first agreement takes place at the start of the bond and uses the forecast. It fixes
+whether the outputs of the $P$ and $Q$ forming stay on the device, whether the A/B window is a
+device region, and the sizes of the buffers through which the ranks exchange partial sums.
+
+The second agreement takes place before the solve, when every rank has compiled the plan of
+its matrix–vector product and knows what remains free. It fixes whether the Davidson solver
+takes over the `cre`/`des` region, whether the growth has to read that region again, and how
+much device memory the Davidson subspace may use.
+
+<Callout title="In the code">
+
+The first agreement is `BondAgreement` with `agree_bond` and `plan_agreed`, called from
+`U1Ops::forecast_bond`. The second is `SolveAgreement` with `agree_solve` and `plan_solve`,
+called from `device_attempt`
+([`src/compop/solver/bond_solve.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/solver/bond_solve.cpp))
+with the figures of `Matvec::agreement_figures`. Both are in
+[`src/compop/memory/planner.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/memory/planner.cpp).
+The components read the results through `RunMemory::bond_plan` and `RunMemory::solve_plan`.
+With `plan_policy` = 1 (the default) the decisions are taken against the capacity measured
+at the start and the sets of the forecast. With 0 every component measures the free memory
+itself at its first use. Under the default both are evaluated and `RunMemory::shadow` prints
+a `[plan-shadow]` line when they differ.
+
+</Callout>
+
+### The next sweep
+
+A bond that does not fit in any variant stops the run with an out-of-memory error, possibly
+after hours of computation. The engine therefore looks one sweep ahead. After each sweep it
+predicts every bond of the next one from the block shapes the sweeps have left, on the rank
+that needs the most. For each bond it steps through five combinations of variants, each
+adding one economical choice to the previous ones:
+
+1. everything resident,
+2. the `cre`/`des` region released before the solve,
+3. the complementary operators formed through the rolling window,
+4. the incoming stash parked in host memory,
+5. the A/B window in host memory,
+
+and records the first in which the device peak fits $R_\text{device}$ and the host peak fits
+$R_\text{host}$ of @eq-mem-room. The result is printed in `[mem-plan]` lines: the rooms, one
+line for every bond that fits in no combination, and a summary. With per-bond profiling
+([chapter 12](/theory/12-profiling)) every bond gets a line. With `plan_strict` = 1 a bond that
+fits in no combination stops the run at the sweep boundary, before the sweep that would fail
+has begun. If checkpoints are switched on (`set_checkpoint`), the state of the finished
+sweep is on disk and a later run can resume from it. Without
+`plan_strict` the run prints a warning and continues. `plan_safety` multiplies every predicted figure. The
+forecast starts once the sweeps have passed the chain in both directions, because the block
+shapes of the first sweeps are still changing.
+
+<Callout title="In the code">
+
+`forecast_sweep` returns one `BondFit` per bond, `forecast_table` formats the lines and
+`plan_forecast` prints them and applies `plan_strict`
+([`src/compop/sweep/sweep_forecast.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/sweep_forecast.cpp)).
+The combinations are the enumeration `BondMode`. The driver
+([`src/compop/sweep/driver.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/driver.cpp))
+calls `plan_forecast` after each sweep of a U(1) GPU run that is followed by another sweep.
+A warm-up that grows its blocks on the device, which is the case when a run starts from given
+isometries, predicts each growth step with `forecast_warmup_grow` and prints a `[mem-plan]`
+line for a step whose prediction exceeds $R_\text{device}$
+([`src/compop/sweep/warmup.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/warmup.cpp)).
+
+</Callout>
+
+## Prediction against measurement [#sec-mem-ledger]
+
+A plan is only as good as its predictions, so the engine measures what it predicted. Every
+allocation in device memory is entered in a **ledger** under the purpose of
+@sec-mem-phases, and the ledger records the largest amount each purpose held in each phase.
+Host memory is sampled from the operating system during the run. With
+`COMPOP_MEM_REPORT=<file>` every bond writes the predicted and the measured figure of every
+phase and purpose to a file, one record per line. The test suite runs small calculations
+with this report and checks every record: an exact figure must equal the measurement, a bound
+must lie between the measurement and 1.5 times it, and a cap must not be below it.
+
+<Callout title="In the code">
+
+The ledger is `mem_ledger_add` / `mem_ledger_sub` with the queries `mem_ledger_get`,
+`mem_ledger_phase_peak` and `mem_ledger_phase_tag_peak`
+([`src/compop/backend/memory.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/backend/memory.cpp)).
+It distinguishes ordinary device memory, pinned host memory (host memory at a fixed address,
+from which the GPU copies fastest) and managed memory (`MemKind`). The report is
+[`src/compop/memory/report.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/memory/report.cpp)
+(`mem_report_bond`, `mem_report_disk`, `mem_report_capacity`), and the check of the tests is
+`prediction_gate`
+([`python/gpu_dmrg/analysis/memory.py`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/python/gpu_dmrg/analysis/memory.py)).
+`mem_forecast_line`
+([`src/compop/memory/forecast.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/memory/forecast.cpp))
+is the `[mem-forecast]` line that the per-bond profiling prints, and the host sampler is
+[`src/compop/util/rssmark.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/util/rssmark.cpp).
+[Chapter 12](/theory/12-profiling) describes the output.
+
+</Callout>
+
+## Several roots [#sec-mem-roots]
+
+A run of $k$ roots ([chapter 15](/theory/15-excited-states)) enlarges the working set in two
+places. The matrix–vector product holds its vectors and intermediates for up to
+$k_\text{cap} \le k$ columns, and the Davidson solver keeps a subspace of at least
+$d_{\min}(k) = \max(8, 3k)$ vectors and the work vectors of every root. Its memory is the
+[byte count of chapter 15](/theory/15-excited-states#eq-dav-bytes).
+
+The second agreement chooses $k_\text{cap}$ by the
+[ladder of chapter 15](/theory/15-excited-states#eq-kcap). It takes the largest number of columns
+with which the minimum subspace fits next to the matrix–vector product, where every column
+less frees the memory of one column. If no number of columns fits, it tries again with the
+`cre`/`des` region released, and as the last resort it runs one column with the Davidson
+solver on the host.
+
+The across-bonds state grows by the warm-start guesses of the additional roots. Out of core
+each root has its own files, and a run of several roots keeps them at the first bond of each
+half sweep only.
+
+<Callout title="In the code">
+
+The memory of the solver is `dav_working_bytes`, with `dav_device_bytes` and `dav_peak_bytes`
+for its allocation and its peak
+([`include/compop/solver/davidson.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/solver/davidson.hpp)).
+The ladder is the overload of `plan_solve` for $k > 1$ roots, which sets `SolvePlan::kcap`,
+and `plan_host_kcap` is its counterpart for the host
+([`src/compop/memory/planner.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/memory/planner.cpp)).
+The guesses of the roots are `ChainStore::save_guess` and `load_guess` (files
+`Gfr<i>_<b>.bin` for root $i$), and `drop_guesses_from` removes those of roots a run no
+longer has
+([`src/compop/sweep/chain_store.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/chain_store.cpp)).
+
+</Callout>
+
+## Host memory inside a bond [#sec-mem-release]
+
+Two releases keep the host memory of a bond low. Building the plan of the matrix–vector
+product needs the operators of both blocks extended by their dot sites, the list of terms and
+the recipes of the forming ([chapter 7](/theory/07-matvec)). This transient is freed as soon as
+the device holds the plan, before the Davidson iterations begin. In the same way the source
+block of a growth is freed as soon as the growth has read it, so that the old and the new
+block overlap only briefly.
+
+Memory that a program frees is not automatically returned to the operating system. The
+allocator of the C library keeps it for later use, and the memory the process occupies would
+grow from bond to bond. The engine therefore asks the allocator explicitly to return free
+memory after every bond and after every sweep.
+
+<Callout title="In the code">
+
+The first release is `U1Matvec::release_host_operands`
+([`src/compop/heff/comp.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/heff/comp.cpp)),
+the second the callback `on_sources_done` of the growth
+([`src/compop/store/renorm_block.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/store/renorm_block.cpp)).
+The return to the operating system is `malloc_trim_if_supported`
+([`include/compop/util/malloc_compat.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/util/malloc_compat.hpp)),
+called from the bond step and the driver.
+
+</Callout>
+
+## Spin-adapted runs [#sec-mem-su2]
+
+A spin-adapted run uses the same paging, ledger, report and second agreement. The other
+mechanisms of this chapter are not available to it at present. Every rank holds all operators
+of a block, so its working set does not shrink with the number of ranks. There is no stash,
+no A/B window and no host-offload, and no first agreement. The forecast of a spin-adapted
+bond contains what the previous bond left in device memory, the sets of the matrix–vector
+product, the Davidson subspace and the growth. The forecast of the next sweep is not made.
+
+<Callout title="In the code">
+
+`forecast_su2_bond` and `forecast_su2_grow`
+([`src/compop/sweep/bond_memory.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/bond_memory.cpp)),
+called from `Su2Ops::build` and `Su2Ops::grow`
+([`src/compop/sweep/ops_su2.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/ops_su2.cpp)).
+
+</Callout>
+
+## Code map
+
+| concept | equation | function / type | file |
+|---|---|---|---|
+| size of an operator, a block, $\Psi$ | @eq-mem-op, @eq-mem-block | `allowed_doubles`, `estimate_block_doubles`, `estimate_psi_doubles` | `src/compop/store/estimate.cpp` |
+| structure of a block and a bond | | `BlockShape`, `BondShape`, `bond_shape`, `vacuum_shape` | `include/compop/memory/shape.hpp` |
+| scratch directory and files | | `BlockPager`, `ooc_scratch_root`, `unique_scratch_suffix` | `src/compop/store/block_pager.cpp` |
+| background paging | | `AsyncOoc` (`prefetch`, `bump_save`) | `src/compop/store/async_ooc.cpp` |
+| paging calls of the sweep | | `ChainStore` (`save_l`, `ensure_l`, `free_l`, `save_free_cs`, …) | `src/compop/sweep/chain_store.cpp` |
+| stub | | `bs_to_stub`, `brows` / `bcols` | `src/compop/core/blocksparse.cpp` |
+| spill and read-back | | `spill_ab`, `AbWriter`, `ChainStore::hydrate_ab`, `BlockPager::load_ab` | `src/compop/store/renorm_block.cpp`, `src/compop/store/block_pager.cpp`, `src/compop/sweep/chain_store.cpp` |
+| phases and purposes | | `MemPhase`, `MemTag`, `MemKind` | `include/compop/backend/memory.hpp` |
+| sets and their phases | @eq-mem-peak | `kBondLiveSets`, `LiveSet`, `phase_span` | `include/compop/memory/phase_table.hpp` |
+| capacities | @eq-mem-room | `Capacity`, `capacity_local`, `capacity_reduce`, `plan_device_room`, `plan_host_room` | `src/compop/memory/capacity.cpp`, `src/compop/sweep/sweep_forecast.cpp` |
+| free memory during a run | | `mem_device_free`, `mem_device_baseline`, `mem_host_room_free`, `mem_park_fits` | `src/compop/memory/query.cpp` |
+| forecast of a bond | @eq-mem-peak | `MemForecast`, `forecast_bond_blocks`, `forecast_davidson`, `forecast_grow`, `forecast_host`, `forecast_matvec` | `src/compop/memory/forecast.cpp`, `src/compop/sweep/bond_memory.cpp`, `src/compop/matvec/estimate.cpp` |
+| residency of the formed operators | @eq-mem-resident | `plan_budget`, `prepare_matvec_residency` | `src/compop/matvec/budget.cpp` |
+| decisions as pure functions | @eq-mem-resident | `plan_bond`, `plan_pq_resident`, `plan_stash_budget`, `plan_managed_op`, `BondBudget`, `PlannerKnobs` | `src/compop/memory/planner.cpp`, `include/compop/memory/budget.hpp` |
+| stash of the growth | | `forecast_grow_placed`, `GrowAb`, `AbSink` | `src/compop/sweep/bond_memory.cpp`, `src/compop/store/renorm_block.cpp`, `src/compop/renorm/grow_gpu.cpp` |
+| agreements | | `BondAgreement`, `agree_bond`, `plan_agreed`, `SolveAgreement`, `agree_solve`, `plan_solve`, `SolvePlan` | `src/compop/memory/planner.cpp` |
+| memory side of a run | | `RunMemory` (`phase`, `end_bond`, `bond_plan`, `solve_plan`, `shadow`) | `src/compop/memory/run_memory.cpp` |
+| forecast of the next sweep | @eq-mem-room | `forecast_sweep`, `forecast_table`, `plan_forecast`, `BondMode`, `BondFit` | `src/compop/sweep/sweep_forecast.cpp` |
+| ledger | | `mem_ledger_add`, `mem_ledger_phase_peak`, `mem_ledger_phase_table` | `src/compop/backend/memory.cpp` |
+| report and its check | | `mem_report_bond`, `mem_report_disk`, `mem_forecast_line`, `prediction_gate` | `src/compop/memory/report.cpp`, `src/compop/memory/forecast.cpp`, `python/gpu_dmrg/analysis/memory.py` |
+| several roots | [ch. 15](/theory/15-excited-states#eq-kcap) | `dav_working_bytes`, `dav_peak_bytes`, `plan_solve`, `plan_host_kcap`, `SolvePlan::kcap` | `include/compop/solver/davidson.hpp`, `src/compop/memory/planner.cpp` |
+| guesses per root | | `ChainStore::save_guess`, `load_guess`, `drop_guesses_from` | `src/compop/sweep/chain_store.cpp` |
+| releases inside a bond | | `U1Matvec::release_host_operands`, `on_sources_done`, `malloc_trim_if_supported` | `src/compop/heff/comp.cpp`, `src/compop/store/renorm_block.cpp`, `include/compop/util/malloc_compat.hpp` |
+| spin-adapted forecast | | `forecast_su2_bond`, `forecast_su2_grow` | `src/compop/sweep/bond_memory.cpp` |

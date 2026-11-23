@@ -32,6 +32,7 @@ struct BondContext {
     const StateBlock* roots = nullptr;
     int root = 0;
 
+    // The roots the bond holds: 1 without a root block.
     int nroots() const;
     // The same bond seen from root i: psi is roots->root(i).
     BondContext root_view(int i) const;
@@ -59,11 +60,13 @@ public:
 // The observables of one pass, visited in the order they were added.
 class BondVisitor {
 public:
+    // Adds an observable. The visitor does not own it: it has to outlive the pass.
     void add(Observable& o) { obs_.push_back(&o); }
     // Appends the observables of another visitor.
     void add(const BondVisitor& v) { obs_.insert(obs_.end(), v.obs_.begin(), v.obs_.end()); }
     // The union of the observables' needs; the output bytes add up.
     Needs needs() const;
+    // enumerate(c) of every observable, in the order they were added.
     void bond(const BondContext& c) const;
 
 private:

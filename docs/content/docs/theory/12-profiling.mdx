@@ -1,0 +1,297 @@
+---
+title: "12 · Profiling and observability"
+description: "What the engine prints at each level, how the figures are measured and how to read them."
+---
+
+A calculation of several hours on many GPUs should not be a black box. The engine reports
+where the time goes, how much memory each part holds and how the ranks cooperate, in a
+form that can be read while the run is in progress. This chapter explains the output: what
+is printed at which level of detail, how the figures are measured, and how to read them.
+
+## Levels of detail [#sec-prof-levels]
+
+The amount of output is set by the argument `profiling` of the session, a number from 0
+to 3. The environment variable `COMPOP_PROFILING` raises the level of a run that was
+started without the argument.
+
+| level | prints |
+|---|---|
+| 0 | notices and warnings only |
+| 1 | in addition a summary after the warm-up and after every sweep, and the total of the run |
+| 2 | in addition several lines for every bond |
+| 3 | in addition detailed diagnostics of the individual steps |
+
+The lines are printed by rank 0, which first collects the figures of the other ranks.
+Warnings about the state of a particular rank are printed by that rank.
+
+Lines that belong together begin with a tag in square brackets, such as `[bondT]`, so that
+they can be extracted from a long log.
+
+At level 0 a run prints the transport of a parallel run
+([chapter 11](/theory/11-mpi#sec-mpi-transport)), whether the host-offload is active
+([chapter 10](/theory/10-memory#sec-mem-offload)), the sweep at which it converged, and the
+warnings of the memory plan ([chapter 10](/theory/10-memory#sec-mem-plan)).
+
+<Callout title="In the code">
+
+The level is held by the `Profiler` of the run context
+([`include/compop/util/profiler.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/util/profiler.hpp))
+with the tests `on` (level 1), `per_bond` (level 2) and `deep` (level 3). `publish_profiling`
+([`src/compop/sweep/run_setup.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/run_setup.cpp))
+makes the level known to the components that print (`prof_level`,
+[`include/compop/util/cprof.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/util/cprof.hpp)).
+
+</Callout>
+
+## How the figures are measured [#sec-prof-measure]
+
+**Time.** The engine keeps running totals of the time spent in each step of a bond, in
+named parts of the steps, and in the phases of the matrix–vector product on the GPU. A
+summary is the difference of the totals at the end and at the beginning of the sweep.
+
+Timing GPU work needs care. A call that starts an operation on the GPU returns before the
+operation has finished, so a clock read immediately afterwards would show almost no time.
+With profiling on, the engine therefore waits for the GPU at the boundaries of the measured
+phases. This makes the attribution correct and costs a little speed.
+
+**Throughput.** A product of an $m \times k$ matrix with a $k \times n$ matrix takes
+$2\,m\,n\,k$ floating-point operations. The summary reports the rate
+
+<Equation id="eq-prof-tflops">
+
+$$
+\text{TFLOPS} \;=\; \frac{\sum 2\,m\,n\,k}{10^{12} \cdot t_\text{products}} ,
+$$
+
+</Equation>
+
+the sum running over all matrix products of the phase and $t_\text{products}$ being the
+time spent in them. It measures how well the GPU is used, and can be compared with the
+rate the device reaches for large matrices.
+
+**Host memory.** A background thread reads the memory of the process from the operating
+system ten times per second and assigns each reading to the step that is running. The
+summary reports the largest value of each step. Two figures occur: the memory in use at
+the moment, and its largest value since the start of the process, which the operating
+system reports as `VmHWM`.
+
+**Device memory.** Every allocation on the GPU is entered in the ledger of
+[chapter 10](/theory/10-memory#sec-mem-ledger) under its purpose.
+
+<Callout title="In the code">
+
+The totals are `SweepTimers` (the steps of a bond), the named parts `cprof_add` with the
+scope `CProfScope`
+([`src/compop/util/cprof.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/util/cprof.cpp)),
+and the phases of the matrix–vector product `BsPhase` with `bsprof_add`
+([`src/compop/util/bsprof.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/util/bsprof.cpp)).
+`prof_take_snap` copies all totals into a `ProfSnap`, and `prof_emit_summary` prints the
+difference of two
+([`src/compop/sweep/sweep_prof.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/sweep_prof.cpp)).
+The memory thread is `rss_sampler_start` with the readers `rss_vmrss_mb` and `rss_vmhwm_mb`
+and the steps announced by `rss_phase_push`
+([`src/compop/util/rssmark.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/util/rssmark.cpp)).
+
+</Callout>
+
+## The summary of a sweep (level 1) [#sec-prof-summary]
+
+After every sweep one block reports:
+
+- **Convergence:** the energy of the sweep, its change against the last sweep of the same
+  direction ([chapter 3](/theory/03-algorithm#eq-convergence)), and the largest discarded
+  weight.
+- **Memory per rank:** the largest host memory of the sweep and `VmHWM`, the largest host
+  memory of each step with the rank that holds it, and the largest device memory.
+- **Stored operators:** the size of the stored operators of the two blocks at the largest
+  bond of the sweep, per rank (@sec-prof-capacity).
+- **Disk:** with out-of-core storage, the size of the scratch files by kind
+  ([chapter 10](/theory/10-memory#sec-mem-ooc)).
+- **Time:** a table with one row per step of a bond.
+
+The rows of the time table are:
+
+| row | step |
+|---|---|
+| `hydrate_cd (solve)` | completing the working copy of the creation operators ([chapter 11](/theory/11-mpi#sec-mpi-stores)) |
+| `build` | building the terms and the plan of the matrix–vector product ([chapter 7](/theory/07-matvec)) |
+| `formPQ` | forming $P$ and $Q$ ([chapter 8](/theory/08-growth#sec-grow-pq)) |
+| `matvec` | the Davidson iterations |
+| `decimate` | density matrix and selection ([chapter 8](/theory/08-growth#sec-grow-decimate)) |
+| `grow` | renormalization of the operators ([chapter 8](/theory/08-growth#sec-grow-gpu)) |
+| `measure` | observables, in a measurement sweep ([chapter 13](/theory/13-measurements)) |
+| `predict` | transformation of the wavefunction ([chapter 8](/theory/08-growth#sec-grow-predict)) |
+| `ooc` | waiting for the disk |
+
+Each row gives the time and its division into work on the GPU, input and output, and work
+on the host, and where matrix products dominate the rate @eq-prof-tflops. The row `ooc`
+contains only the time in which the sweep had to wait for a write or a read. Reads and
+writes that finished in the background while the sweep computed do not appear, because
+they cost no time.
+
+Further lines of the summary give details of single steps: `[kern]` and `[mvkern]` the
+phases of the two GPU executors, `[stream]` the reading of the creation operators in
+slices, and, at level 2, `[pqform]` the time of the forming of $P$ and $Q$ and the amount
+of data that not storing them saves.
+
+### Lines of a parallel run
+
+With more than one rank the summary also shows how evenly the work is divided and what the
+communication costs:
+
+| tag | content |
+|---|---|
+| `[imbalance]` | the smallest and the largest time of each step over the ranks |
+| `[mvload]` | the work of the matrix–vector product per rank |
+| `[csload]` | the work of the forming of $S$ per rank |
+| `[arrival]` | how long the ranks wait for the slowest one before the collectives |
+| `[comm]` | every kind of collective with its number of calls, its volume and the waiting time ([chapter 11](/theory/11-mpi#sec-mpi-ledger)) |
+| `[compSform]`, `[compSres]` | the pieces of the forming of $S$ across the ranks ([chapter 11](/theory/11-mpi#sec-mpi-forming)) |
+
+A large spread in `[imbalance]` or large values in `[arrival]` mean that some ranks finish
+early and wait, which is the main loss of a parallel run besides the communication itself.
+
+## The stored operators per rank [#sec-prof-capacity]
+
+The line on the stored operators is the practical tool for planning a larger calculation.
+It separates the part of the memory that shrinks with the number of ranks from the part
+that does not. In a parallel GPU run the pair operators and the one-index operators are
+each held by one rank ([chapter 11](/theory/11-mpi#sec-mpi-stores)):
+
+<Equation id="eq-capacity-dist">
+
+$$
+\text{pair operators } A, B \;\sim\; \frac{K^2 M^2}{n_p} ,
+\qquad
+a^\dagger,\, S \;\sim\; \frac{K M^2}{n_p} ,
+\qquad
+\text{stubs and } H^X \;\sim\; K M + M^2
+\qquad \text{per rank.}
+$$
+
+</Equation>
+
+Only the last part, which is small, is present on every rank. Where the operators are not
+distributed, in a run on the host and for a spin-adapted run, the one-index operators are
+on every rank in full,
+
+<Equation id="eq-capacity-repl">
+
+$$
+a^\dagger,\, S,\, H^X \;\sim\; K M^2 \qquad \text{per rank, independent of } n_p .
+$$
+
+</Equation>
+
+From one measured sweep at given $K$, $M$ and $n_p$ the memory of another configuration
+follows by scaling the parts separately. The figures are the largest over the ranks.
+
+## Lines per bond (level 2) [#sec-prof-bond]
+
+| tag | content |
+|---|---|
+| `##### Bond b #####` | the dimensions of the two blocks, which half carries the normal operators ([chapter 5](/theory/05-complementary-operators)), and the host memory of the two blocks by operator family |
+| `[COMPB]` | the number of terms of the bond |
+| `[vram]` | the device memory of the matrix–vector product: the packed operators by family, the operators read in place, the forming window, the two intermediates, the vectors, and the free device memory before and after |
+| `[vram2]` | the device memory outside the matrix–vector product: formed $P$ and $Q$, the two regions, the stash, scratch and staging |
+| `[ledger]` | all device memory by purpose, as held now and as the largest value since the last line, against the memory in use on the device |
+| `[mem-forecast]` | predicted against measured device memory by purpose and by phase ([chapter 10](/theory/10-memory#sec-mem-ledger)) |
+| `[bondT]` | the time of the bond by step, the number of Davidson iterations, the discarded weight and the energy |
+
+The `[bondT]` line is printed as soon as a bond is finished, so that a run that is stopped
+by a time limit leaves a complete record up to that point.
+
+The purposes of the ledger appear in these lines under short names:
+
+| name | purpose | name | purpose |
+|---|---|---|---|
+| `op` | packed operators of the matrix–vector product | `pq` | formed $P$, $Q$ |
+| `win` | forming window | `ctx` | other contexts of a bond |
+| `matvec` | vectors and intermediates | `dav` | Davidson subspace |
+| `exec` | pool of the general executor | `dense` | density matrix, prediction, eigensolver |
+| `scratch`, `stack` | scratch of the collectives and of the forming | `overlap` | overlap of two states |
+| `stash` | pair operators of the growing block | `stage` | staging of transfers |
+| `cd` | working copy of the creation operators | `fcache` | host copies of the forming window |
+| `ab` | pair operators read back from disk | `probe` | diagnostics |
+
+The difference between the memory in use on the device and the total of the ledger is what
+the engine does not allocate itself, mainly the workspace of the GPU libraries.
+
+At the end of a sweep the `[ledger-phase]` lines give the largest device memory of each
+phase of a bond over the sweep ([chapter 10](/theory/10-memory#sec-mem-phases)), and `[vram3]`
+at the beginning of a sweep the memory the device holds between sweeps.
+
+## Memory plan and report [#sec-prof-memory]
+
+The lines of the memory plan are described in [chapter 10](/theory/10-memory#sec-mem-plan):
+`[mem-capacity]` at the start of a run, `[mem-plan]` after each sweep, and `[plan-shadow]`
+when two ways of deciding disagree. With `COMPOP_MEM_REPORT=<file>` the predicted and
+measured figures of every bond are written to a file, independent of the level.
+
+## Diagnostics (level 3 and switches) [#sec-prof-debug]
+
+Level 3 adds lines on the internals of the steps: the budget of each plan (`[plan]`), the
+regions and their release (`[cd]`, `[ab]`, `[stash]`), the forming (`[formPQ]`, `[compS]`,
+`[formcache]`), the growth (`[growSH]`), the composition of the packed operators
+(`[vram-ledger]`), and the state of the memory allocator and of the paging queues.
+
+Independent of the level, switches turn on special checks:
+
+| setting | effect |
+|---|---|
+| `debug` | details of the warm-up, of the decimation and of the Davidson iterations of the first bond |
+| `nan_check` | reports the first value that is not a finite number, with the rank and the place (`[nan]`) |
+| `rdm_verify` | evaluates every density-matrix element a second time by the reference method (`[rdm-verify]`) |
+| `net_probe` | measures the throughput of the transport (`[net]`) |
+| `COMPOP_PLAN_HASH` | prints a checksum of every plan (`[planhash]`), for the comparison of two runs |
+| `COMPOP_RSS_TRACE` | prints the host memory at fixed points of a bond (`[rss]`) |
+| `COMPOP_RSS_ALARM_MB`, `COMPOP_RSS_LIMIT_MB` | warn when the host memory passes a threshold (`[rss-alarm]`), and stop the run at a limit (`[rss-limit]`) |
+
+When the Davidson solver cannot run on the device, the lines `[dav]` and `[davidson-gpu]`
+say why and what the run does instead ([chapter 7](/theory/07-matvec#sec-mv-davidson)).
+
+## The total of a run [#sec-prof-total]
+
+At the end a block gives the total time, the final energy, `VmHWM`, and with out-of-core
+storage the share of the time spent waiting for the disk. The Python module returns the
+largest device memory of the process (`gpu_vram_peak_mib()`, `gpu_pool_peak_mib()`), and
+the session the discarded weight, the number of sweeps and whether the run converged
+(`discarded_weight()`, `sweeps_done()`, `converged()`).
+
+## Spin-adapted runs [#sec-prof-su2]
+
+A spin-adapted run prints its own summary. It reports the bond dimension both as the number
+of multiplets and as the number of states they stand for
+([chapter 16](/theory/16-spin-adaptation#sec-su2-multiplets)), the memory per rank, the stored
+operators by family, and the time of its steps from named parts. The division of the time
+into GPU and host and the rate @eq-prof-tflops are not available, and the lines `[vram2]`
+and `[ledger]` are not printed. The `[bondT]` and `[mem-forecast]` lines are the same.
+
+<Callout title="In the code">
+
+`Su2Report`
+([`src/compop/sweep/su2_report.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/su2_report.cpp)).
+
+</Callout>
+
+## Code map
+
+| output | function / type | file |
+|---|---|---|
+| level | `Profiler`, `publish_profiling`, `prof_level` | `include/compop/util/profiler.hpp`, `src/compop/sweep/run_setup.cpp`, `include/compop/util/cprof.hpp` |
+| time totals | `SweepTimers`, `cprof_add`, `CProfScope`, `BsPhase`, `bsprof_add`, `ProfSnap`, `prof_take_snap` | `include/compop/util/profiler.hpp`, `src/compop/util/cprof.cpp`, `src/compop/util/bsprof.cpp`, `src/compop/sweep/sweep_prof.cpp` |
+| host memory | `rss_sampler_start`, `rss_vmrss_mb`, `rss_vmhwm_mb`, `rss_phase_push`, `rss_phase_peaks_sweep` | `src/compop/util/rssmark.cpp` |
+| summary of a sweep | `prof_emit_summary` | `src/compop/sweep/sweep_prof.cpp` |
+| stored operators per rank | @eq-capacity-dist, @eq-capacity-repl: `renorm_doubles`, `StorePeaks` | `src/compop/sweep/sweep_prof.cpp`, `include/compop/util/profiler.hpp` |
+| lines of a parallel run | `arrival_mark`, `arrival_report_and_reset`, `comm_ledger_report` | `src/compop/sweep/sweep_prof.cpp`, `src/compop/comm/commledger.cpp` |
+| bond header, `[vram2]`, `[ledger]` | `U1Ops::build` | `src/compop/sweep/ops_u1.cpp` |
+| `[vram]` | `GpuExecutor` | `src/compop/backend/gpu/comp_bs.cu` |
+| `[bondT]`, `[mem-forecast]` | `BondStep` | `src/compop/sweep/bond_step.cpp` |
+| `[ledger-phase]`, `[vram2]` peaks | `sweep_ledger_phase_report`, `sweep_vram2_report_and_reset` | `src/compop/sweep/sweep_prof.cpp` |
+| allocator statistics | `malloc_summary` | `include/compop/util/malloc_compat.hpp` |
+| checksum of a plan | `[planhash]` | `src/compop/matvec/plan_hash.cpp` |
+| spin-adapted summary | `Su2Report` | `src/compop/sweep/su2_report.cpp` |
+| transport line | `make_run_context` | `src/compop/sweep/run_setup.cpp` |
+| device memory of the process | `gpu_vram_peak_mib`, `gpu_pool_peak_mib` | `src/compop/api/bindings.cpp` |
+| results of a run | `discarded_weight`, `sweeps_done`, `converged` | `include/compop/api/session.hpp` |
+| version | `version` | `include/compop/util/version.hpp` |

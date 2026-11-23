@@ -24,6 +24,7 @@ namespace compop {
 // Every uncoupling throws where a Clebsch-Gordan coefficient it needs would lose its precision
 // (cg_precise in compop/core/wigner.hpp), rather than return a slightly wrong result.
 
+// The uncoupled basis of a block's multiplet sectors, in the order described above.
 struct UncoupledLayout {
     std::vector<SZ> qn;         // (N, 2M) of every state
     std::vector<SecRange> secs; // its sector ranges
@@ -33,6 +34,7 @@ struct UncoupledLayout {
     int dim = 0;
 };
 
+// The layout of the (N, 2S) sector table su2secs.
 UncoupledLayout uncoupled_layout(const std::vector<SecRange>& su2secs);
 
 // The U(1) block of an SU(2) block: e.orbs, qn/secs, cre/des per spin, A/B with (i, j, s, t) keys,

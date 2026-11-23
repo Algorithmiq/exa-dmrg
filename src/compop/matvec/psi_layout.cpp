@@ -17,6 +17,7 @@
 namespace compop {
 
 namespace {
+// The key (r0, c0) of a block as one integer.
 std::uint64_t block_key(int r0, int c0) {
     return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(r0)) << 32) | static_cast<std::uint32_t>(c0);
 }

@@ -25,6 +25,7 @@ struct SideOp {
     double sign = 1.0;
     bool zero = false;
     std::size_t fetched = 0; // doubles pulled out of the device region for this view
+    // The operator to read: `own` or the store entry, null for the identity.
     const BlockSparseOp* get() const { return owns ? &own : op; }
 };
 
@@ -38,6 +39,7 @@ struct SideView {
     double sign = 1.0;
     bool zero = false;
     bool pair = false; // two elementary ops → a stored A/B pair
+    // The bra and ket sector of block o as the element reads them (swapped under `tr`).
     int bra(int o) const { return tr ? src->ket[o] : src->bra[o]; }
     int ket(int o) const { return tr ? src->bra[o] : src->ket[o]; }
 };
@@ -75,6 +77,7 @@ public:
         ids_.emplace(key, r);
         return r;
     }
+    // View i, its reordering sign, and the number of views.
     const SideView& view(int i) const { return view_[static_cast<std::size_t>(i)]; }
     double sign(int i) const { return view_[static_cast<std::size_t>(i)].sign; }
     int size() const { return static_cast<int>(view_.size()); }
@@ -91,7 +94,9 @@ public:
             }
         }
     }
+    // The host values of view i, after materialize_all().
     const SideOp& host(int i) const { return *host_[static_cast<std::size_t>(i)]; }
+    // The operators materialize_all() fetched from a device region, and their doubles.
     double fetched() const { return fetched_; }
     double fetched_doubles() const { return fetched_doubles_; }
 

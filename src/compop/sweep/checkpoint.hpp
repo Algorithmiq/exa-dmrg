@@ -25,6 +25,8 @@ namespace compop {
 // An empty directory writes nothing.
 class Checkpointer {
 public:
+    // dir: where the save goes (empty: no checkpoints); K, target and order: the chain, its target
+    // and the orbital each site holds; conv, which must outlive the object, gives the lowest energy.
     Checkpointer(const RunContext& ctx,
                  std::string dir,
                  int K,

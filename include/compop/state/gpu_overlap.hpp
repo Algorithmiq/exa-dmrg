@@ -1,4 +1,4 @@
-// The device side of mps_overlap (compop/overlap.hpp): the environment stays on the device, one
+// The device side of mps_overlap (compop/state/overlap.hpp): the environment stays on the device, one
 // site's blocks are uploaded at a time. Row-major throughout, like the host side.
 #pragma once
 
@@ -18,8 +18,11 @@ struct OverlapTask {
     bool left = true;
 };
 
+// The overlap's environment on the device. In a build without the GPU backend the constructor throws;
+// mps_overlap takes the host path there.
 class GpuOverlap {
 public:
+    // Starts from the environment e0, uploaded.
     explicit GpuOverlap(const std::vector<double>& e0);
     ~GpuOverlap();
     GpuOverlap(const GpuOverlap&) = delete;

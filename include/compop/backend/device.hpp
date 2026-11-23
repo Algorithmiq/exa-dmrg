@@ -70,13 +70,12 @@ double gpu_pinned_h2d_gbs();
 // without CUDA. (Peak VRAM ≈ max(matvec, grow), not their sum.)
 void gpu_res_release_buffers();
 
-// Resident-executor (the grow's GPU work) device-time profiling — the analogue of the matvec's [BSGPU].
-// Enable accumulation (driven by COMPOP_PROFILING), then read the cumulative seconds [h2d, gemm, kern, d2h]
-// (gemm+kern = GPU compute; h2d+d2h = transfer; host prep = grow-phase wall minus these). No-op w/o CUDA.
+// Profile of the resident executor. While enabled it accumulates the seconds of [upload, GEMM,
+// kernels, download, host preparation] over the process.
 void gpu_res_prof_set_enabled(bool on);
 void gpu_res_prof_seconds(double out[5]); // [h2d, gemm, kern, d2h, host-prep] cumulative seconds
 double gpu_res_gemm_flops();              // cumulative 2mnk of the resident executor (TFLOPS)
-long gpu_res_call_count();                // cumulative executor invocations (fragmentation probe)
+long gpu_res_call_count();                // cumulative executor calls
 // exec-kern decomposition (cumulative seconds): [res-zero, source gather, output reduce, region
 // accumulate]. The four parts have different fixes, so the summary reports them separately.
 void gpu_res_kern_split(double out[4]);

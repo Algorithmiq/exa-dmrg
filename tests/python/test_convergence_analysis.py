@@ -158,7 +158,7 @@ class TheDocumentedBlindSpot(unittest.TestCase):
         self.assertEqual(
             rep["failed"],
             [],
-            "the blind spot closed — update analyze_convergence.__doc__ and docs/pyscf.qmd; got %s" % rep["verdict"],
+            "the blind spot closed — update analyze_convergence.__doc__ and the PySCF page; got %s" % rep["verdict"],
         )
 
     def test_but_a_noise_schedule_removes_the_trap(self):

@@ -1,4 +1,4 @@
-// mps_overlap — see compop/overlap.hpp.
+// mps_overlap — see compop/state/overlap.hpp.
 #include "compop/state/overlap.hpp"
 
 #include <algorithm>

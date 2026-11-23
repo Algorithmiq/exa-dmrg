@@ -30,7 +30,7 @@ namespace {
 
 constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
 
-// The device Davidson's subspace cap (Config::dav_maxdim, at least the minimum subspace of k roots).
+// The subspace cap of both Davidson spaces (Config::dav_maxdim, at least the minimum subspace of k roots).
 int dav_maxdim(int k = 1) {
     return std::max(std::max(compop_cfg().dav_maxdim, kDavMinSubspace), dav_min_subspace(k));
 }
@@ -261,6 +261,8 @@ double device_attempt(Matvec& mv,
     }
 }
 
+// The solve behind both bond_solve overloads: the device attempt, the host Davidson when that solved
+// nothing, and above one rank the authority's result.
 BondSolveResult solve_target(Matvec& mv,
                              const DotBlockVec& diag,
                              Target& t,

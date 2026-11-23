@@ -1,0 +1,55 @@
+---
+title: "Examples"
+description: "The Python interface shown on one molecule, from the first calculation to CASSCF on several GPUs."
+---
+
+The following pages show the functions of the package on one system. Each section consists of a
+short explanation and the code that performs the step. The pages build on each other only
+through the first one, which sets up the integrals and the session that all others use.
+
+| page | content |
+|---|---|
+| [Setting up a calculation](/examples/01-setup) | integrals, the session, GPU and CPU, threads, out-of-core storage, profiling |
+| [Ground state](/examples/02-ground-state) | U(1) and SU(2) symmetry, spin states, unrestricted orbitals, extrapolation in the bond dimension |
+| [Convergence and starting points](/examples/03-convergence) | convergence criteria, warm-up, noise, orbital order, a start from determinants, checkpoints |
+| [Several GPUs and MPI](/examples/04-parallel) | one calculation on several GPUs or CPU nodes, several calculations side by side |
+| [Excited states](/examples/05-excited-states) | several states of one sector, their spins, energies and density matrices |
+| [Measurements](/examples/06-measurements) | spin, reduced density matrices, entanglement, overlaps, determinants |
+| [CASCI and CASSCF with PySCF](/examples/07-pyscf) | the solver inside PySCF, orbital optimization in two stages, state averaging |
+
+## The system
+
+All examples use the iron-sulfur cluster $[\mathrm{Fe_2S_2(SCH_3)_4}]^{2-}$ in the active space
+of Li and Chan [@li2017]: 30 electrons in 20 orbitals, namely the 3d orbitals of the two iron
+atoms and the 3p orbitals of the bridging and the thiolate sulfur atoms. The two iron centres
+carry five unpaired electrons each. Their spins couple to a total spin between $S = 0$ and
+$S = 5$, and the six resulting states lie within a few millihartree of each other. The system
+is small enough for one GPU and still shows what makes DMRG calculations of transition-metal
+clusters demanding: close-lying spin states, strong entanglement between the two centres, and
+local minima of the optimization.
+
+The integrals of the active space are public. The authors give the energy of the singlet
+ground state in the active space as $-116.6056091$ Hartree, which serves as the reference
+value in the examples.
+
+## Running the examples
+
+The examples need the installed package, as described in [Installation](/installation).
+
+The helper modules `fe2s2.py` and `fe2s2_mol.py` that the examples import are in
+[`examples/fe2s2/`](https://github.com/Algorithmiq/gpu-dmrg/tree/main/examples/fe2s2). Run the
+code from that directory or add it to `PYTHONPATH`.
+
+The bond dimensions in the examples are chosen such that every example finishes within
+minutes on one GPU. The energies at these bond dimensions are not converged to the reference
+value. [Ground state](/examples/02-ground-state#sec-ex-extrapolation) shows how the bond
+dimension is increased and how the energy is extrapolated.
+
+## Further scripts
+
+The repository contains further runnable scripts on small molecules:
+[`examples/python/`](https://github.com/Algorithmiq/gpu-dmrg/tree/main/examples/python) for the
+PySCF interface and
+[`examples/compop/`](https://github.com/Algorithmiq/gpu-dmrg/tree/main/examples/compop) for
+benchmarks and comparisons that drive the engine directly. Every call is documented in
+[Python API](/api), and the parameters of the PySCF solver in [PySCF interface](/pyscf).

@@ -19,8 +19,11 @@ struct Config;
 // cre/des region released before the solve; the formed comp-op set rolling through a window; the
 // grow source parked in pinned host memory for the solve; the A/B window in host memory.
 enum class BondMode : int { Resident, CdRelease, Rolling, Park, AbHost, Count };
+// The mode's name in the [mem-plan] lines.
 const char* bond_mode_name(BondMode m);
 
+// What a sweep forecast reads: the configuration, the run's shape, the capacities and the chain's
+// block shapes.
 struct SweepForecastIn {
     const Config* cfg = nullptr;
     int K = 0;

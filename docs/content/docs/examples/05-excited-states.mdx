@@ -1,0 +1,121 @@
+---
+title: "Excited states"
+description: "Several states of one sector, their spins, energies and density matrices."
+---
+
+A session can optimize several states of a sector at once. All states share the bases of the
+bonds, which are chosen to represent their average, and every bond is solved for all states
+together ([chapter 15](/theory/15-excited-states)). The examples start from
+
+```python
+import numpy as np
+from fe2s2 import E_REF_SINGLET, NELEC, integrals
+from gpu_dmrg import Dmrg
+
+h1e, eri, ecore = integrals()
+```
+
+## Several states of a sector [#sec-ex-roots]
+
+`nroots` sets the number of states. The session returns the lowest `nroots` states of the
+sector in the order of their energy:
+
+```python
+s = Dmrg(h1e, eri, ecore, NELEC, 0, gpu=True, reorder="fiedler", nroots=6)
+e_average, dw = s.compute(max_bond=500, n_sweeps=40, e_conv=1e-7, noise=[1e-4] * 4 + [1e-5] * 2)
+
+for root, energy in enumerate(s.energies()):
+    s2 = s.measure_s2(root=root)
+    spin = (np.sqrt(1 + 4 * s2) - 1) / 2
+    print(f"state {root}   E - E_ref = {energy - ecore - E_REF_SINGLET:.2e}   <S^2> = {s2:.3f}   S = {spin:.2f}")
+```
+
+`compute()` returns the average of the energies, and `energies()` the energy of every state.
+`e_conv` refers to the largest change among the states.
+
+With the U(1) symmetry the sector $2S_z = 0$ contains states of every spin. The calculation
+returns the lowest states regardless of their spin, and $\langle \hat S^2\rangle$ of each
+state identifies it. For the cluster this is the second route to the spin ladder of
+[Ground state](/examples/02-ground-state#sec-ex-ladder): one calculation yields states of
+several spins, while the spin-adapted route needs one calculation per spin and returns each
+state with its exact spin.
+
+At most ten states can be requested.
+
+## States of one spin [#sec-ex-roots-su2]
+
+With `sym="su2"` all states have the spin of the session. The following calculation returns
+the three lowest singlets, that is, the ground state and two excited singlet states:
+
+```python
+s = Dmrg(h1e, eri, ecore, NELEC, 0, gpu=True, sym="su2", reorder="fiedler", nroots=3)
+e_average, dw = s.compute(max_bond=250, n_sweeps=40, e_conv=1e-7)
+print([energy - ecore - E_REF_SINGLET for energy in s.energies()])
+```
+
+## Weights [#sec-ex-weights]
+
+The bases of the bonds are chosen for the weighted average of the states. With equal weights,
+the default, all states are represented equally well. Unequal weights favour some of them:
+
+```python
+s = Dmrg(h1e, eri, ecore, NELEC, 0, gpu=True, reorder="fiedler", nroots=3, weights=[2, 1, 1])
+e_average, dw = s.compute(max_bond=500, n_sweeps=40, e_conv=1e-7, noise=[1e-4] * 4 + [1e-5] * 2)
+print(s.weights())            # normalized: [0.5, 0.25, 0.25]
+```
+
+The energy that `compute()` returns is the average with these weights.
+
+## Density matrices of the states [#sec-ex-roots-rdm]
+
+The measurements take the index of the state as `root`. The density matrices are also
+available as the weighted average over all states, which is the quantity that a
+state-averaged orbital optimization uses:
+
+```python
+dm1_ground = s.make_rdm1(spin_traced=True)                    # state 0
+dm1_excited = s.make_rdm1(spin_traced=True, root=1)
+dm2_excited = s.make_rdm2(spin_traced=True, root=1)
+dm1_average = s.make_rdm1(spin_traced=True, average=True)
+
+# how the occupation of the orbitals changes in the excitation
+print(np.diag(dm1_excited) - np.diag(dm1_ground))
+```
+
+The orbital entropies and the mutual information of
+[Measurements](/examples/06-measurements#sec-ex-entanglement) describe state 0.
+
+## The states as objects [#sec-ex-roots-states]
+
+`export_states()` returns all states of the session. They can be compared with each other and
+with the states of other calculations, and each one can be read out as determinants:
+
+```python
+import gpu_dmrg
+from gpu_dmrg.state import Mps
+
+states = s.export_states()
+print(gpu_dmrg.overlap(states[0], states[1]))      # the states are orthogonal
+
+mps = Mps.from_engine(s, root=1)
+occ, coeff = mps.dets(coeff_cutoff=0.05)
+```
+
+## Where to cut [#sec-ex-roots-cut]
+
+The average over the states is well defined only if an energy gap follows the last state.
+If the state above the last one is nearly degenerate with it, the calculation can keep either
+of the two, and the averaged density matrices depend on the choice. The engine prints a
+warning with the text `near-degenerate at the cut` when it finds the next state within
+$10^{-4}$ Hartree. In this case request one state more or one fewer. Where the cut matters,
+compare with a calculation for one state more.
+
+## Cost [#sec-ex-roots-cost]
+
+All states share one set of bases, so that the stored operators need the memory of a
+calculation for one state. The solution of each bond works on all states at once and needs
+more memory and time with every state
+([chapter 15](/theory/15-excited-states#sec-memory-k)). At a fixed bond dimension the common
+bases also represent each state less accurately than the bases of a calculation for this
+state alone, so that calculations for several states need a larger `max_bond` for the same
+accuracy.

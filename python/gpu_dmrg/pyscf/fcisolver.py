@@ -205,7 +205,7 @@ class DMRGCI(lib.StreamObject):
     Engine gates
         ``gpu`` (always True), ``ooc``, ``profiling`` (0-3), ``n_threads``,
         ``gpu_device``, ``scratch_dir``, and ``tuning`` — a dict
-        passed straight to the engine. See ``docs/api.md`` for the full gate table;
+        passed straight to the engine. See ``docs/content/docs/api.mdx`` for the full gate table;
         the defaults need no touching for a correct, fast run. ``scratch_dir``
         defaults to ``pyscf.lib.param.TMPDIR/dmrg`` rather than to the engine's
         own chain, which ends at the working directory — see
@@ -282,7 +282,7 @@ class DMRGCI(lib.StreamObject):
         # --- the two starting guesses, both off by default ---
         # A trial decides which basin a noiseless sweep settles into, so either one changes
         # where a run converges, not only how fast. That is why both are opt-in; the payoff is
-        # in python/README.md and docs/pyscf.qmd @sec-ciguess.
+        # in python/README.md and docs/content/docs/pyscf.mdx @sec-ciguess.
         #
         # `mps_restart` reuses the retained isometries as the next solve's warm-up seed (the blocks
         # are rebuilt from the new integrals — they must be). Cheaper after a small orbital
@@ -311,7 +311,7 @@ class DMRGCI(lib.StreamObject):
         # default: it moves every non-converged sweep and the schedule is per-cell.
         self.noise = None  # None/[] = off | per-sweep amplitudes
 
-        # --- engine gates (docs/api.md) ---
+        # --- engine gates (docs/content/docs/api.mdx) ---
         self.gpu = True  # ALWAYS the GPU engine, passed explicitly
         self.ooc = ooc  # None: COMPOP_OOC decides, in memory without it
         self.profiling = profiling
@@ -1131,7 +1131,7 @@ class DMRGCI(lib.StreamObject):
     #
     # Not part of the fcisolver contract — PySCF never calls these, so they take no
     # `(state, norb, nelec)` and are plain passthroughs. Types and conventions are the
-    # engine's, per docs/api.md.
+    # engine's, per docs/content/docs/api.mdx.
     #
     # shared caveat: all three describe whatever state the sweep retained and have no
     # self-check of their own. A wrong retained state can inflate the entanglement

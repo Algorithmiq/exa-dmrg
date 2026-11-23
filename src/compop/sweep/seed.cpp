@@ -81,20 +81,16 @@ DenseMatrix sector_vecs(const DenseMatrix &A, const std::vector<SZ> &qn, int M, 
 // Warm-up truncation: no wavefunction yet, so the low-energy eigenstates of the block Hamiltonian are
 // kept. The M globally lowest states sit near the block's own energy minimum (about half filling),
 // which overshoots the target particle number for systems below half filling, and the target
-// (N,2Sz) sector of the superblock then becomes unreachable. The standard warm-up shifts by a
-// chemical potential: the M lowest of (E − μ·N) with μ ≈ dE_min/dN at the proportional block
-// filling n_target, whose minimum sits at n_target; applied at every warm-up step, it keeps the
-// whole grown chain proportional.
+// (N,2Sz) sector of the superblock then becomes unreachable. The states are therefore ranked by
+// (E − μ·N), a shift by a chemical potential μ ≈ dE_min/dN at the proportional block filling
+// n_target, whose minimum sits at n_target; applied at every warm-up step, it keeps the whole
+// grown chain proportional. The selection below takes them round-robin over N.
 DenseMatrix lowest_h_eigvecs(const DenseMatrix &H, int M, const std::vector<SZ> &qn, int n_target, int two_s_cap) {
     const int n = H.rows();
     // Lossless steps (n ≤ M) run through the same path with keep = n: the result
-    // is the full sector-pure block-H eigenbasis — a real isometry, not the empty
-    // "lossless marker" BlockC. The marker would make predict_forward/backward bail
-    // out ("caller falls back"), so a run whose warm-up is entirely lossless would
-    // have no White transport in its first sweep: every bond would solve from a
-    // random start, and the Davidson can lock onto an excited state that the
-    // following sweeps then reproduce self-consistently — the retained MPS (what
-    // the measurements see) then disagrees with the reported best-bond energy.
+    // is the full sector-pure block-H eigenbasis — a real isometry. An empty BlockC
+    // would make the White prediction return nothing, and the bonds of the first
+    // sweep would solve without a transported guess.
 
     std::vector<SZ> sq;
     std::vector<std::vector<int>> idx;
@@ -147,21 +143,17 @@ DenseMatrix lowest_h_eigvecs(const DenseMatrix &H, int M, const std::vector<SZ> 
         if (hi > lo)
             mu = (en[hi].second - en[lo].second) / double(en[hi].first - en[lo].first);
     }
-    // Coverage-first selection. A plain global (E − μN) cut collapses the kept
-    // particle-number range to a single N sector at low M (even where the lossless
-    // block spans several) → the wavefunction cannot represent the ground state's
-    // block entanglement → local-minimum trap. Instead fill the basis round-robin
-    // over particle numbers N (ordered by |N − n_target|), taking each N's
-    // lowest-(E − μN) state in turn, so the kept basis spans the full N-range from
-    // the first round. Within an N, states are taken in (E − μN) order (favouring
-    // the relevant 2Sz). Sector-complete seed (not noise): legitimate block-H
-    // eigenvectors, only selected to preserve the particle-number spread.
-    // The round-robin bucket is the particle number; within an N the states compete on energy (the
-    // 2Sz sectors of an N in the Abelian labels — the relevant projection wins). In SU(2) mode a
-    // multiplet whose spin exceeds two_s_cap is not a candidate at all: a block's lowest multiplets
-    // at a given N can be high-spin (an open-shell fragment's Hund's-rule states), and a spin the
-    // rest of the chain cannot balance to the target can never enter the wavefunction — keeping it
-    // would spend the budget on dead weight and leave the target sector empty at the first bonds.
+    // Coverage-first selection. A plain global (E − μN) cut collapses the kept particle-number range
+    // to a single N sector at low M (even where the lossless block spans several) → the wavefunction
+    // cannot represent the ground state's block entanglement → local-minimum trap. Instead fill the
+    // basis round-robin over particle numbers N (ordered by |N − n_target|), taking each N's
+    // lowest-(E − μN) state in turn, so the kept basis spans the full N-range from the first round.
+    // Within an N, states are taken in (E − μN) order (the 2Sz sectors of an N compete on energy).
+    // In SU(2) mode a multiplet whose spin exceeds two_s_cap is not a candidate at all: a block's
+    // lowest multiplets at a given N can be high-spin (an open-shell fragment's Hund's-rule states),
+    // and a spin the rest of the chain cannot balance to the target can never enter the wavefunction
+    // — keeping it would spend the budget on dead weight and leave the target sector empty at the
+    // first bonds.
     auto score = [&](const Pick &p) { return p.val - mu * sq[p.sec].n; };
     auto bucket_of = [&](int sec) { return std::make_pair(sq[sec].n, 0); };
     std::map<std::pair<int, int>, std::vector<int>> byN; // bucket → pick indices, lowest-score first

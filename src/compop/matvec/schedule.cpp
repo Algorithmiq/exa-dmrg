@@ -24,6 +24,7 @@ struct Key {
     }
 };
 
+// Whether operand op is set in v (an operand past the end of the list is not).
 bool flag(const std::vector<char>& v, int op) {
     return op >= 0 && static_cast<std::size_t>(op) < v.size() && v[static_cast<std::size_t>(op)] != 0;
 }

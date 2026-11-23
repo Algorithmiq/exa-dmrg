@@ -23,6 +23,7 @@ struct GpuDavidsonFallback : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
 
+// The options of davidson and davidson_block.
 struct DavidsonOptions {
     int max_it = 120;
     int maxdim = 8;            // the subspace cap (the space may hold fewer columns)

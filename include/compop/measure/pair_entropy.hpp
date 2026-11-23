@@ -17,8 +17,11 @@ namespace compop {
 // (O_Y = Σ_ab m(a,b)·C_aᵀ·[P^|m|]·C_b, exactly the engine's own renormalization rule, so the
 // aux operators are what stored families would have been). Fermionic cross-factor parities are
 // tracked exactly as in rdm_eval. Must be driven in forward bond order.
+// Measures bond.psi. Not distributed under MPI: every rank evaluates every pair from the replicated
+// state and isometries, and finish() has no collective.
 class PairEntropy final : public Observable {
 public:
+    // K: the orbital count.
     explicit PairEntropy(int K);
     Needs needs() const override {
         Needs n;

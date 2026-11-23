@@ -78,16 +78,20 @@ class Warmup {
 public:
     // The cre/des window of a grow from X onto `site` (sys: a system block).
     using GrowWindow = std::function<void(RenormBlock& X, bool sys, int site)>;
+    // The warm-up of a K-site chain into `store`; `window` is called before every device grow. The
+    // referenced objects must outlive the warm-up.
     Warmup(const RunContext& ctx, int K, const Integrals& ints, ChainStore& store, GrowWindow window);
 
-    // The warm-up `start` needs, with its isometries from `seeder`; whether one ran.
+    // The warm-up `start` needs, with its isometries from `seeder`; whether one ran. Collective.
     bool run(const StartState& start, WarmupSeeder& seeder);
     // The phase boundary before the sweep: the warm-up's freed heap goes back to the OS, BLAS to
     // one thread.
     void finish();
 
 private:
+    // The environment blocks R[K-1] down to R[1], and the single-site block L[0].
     void grow_env(WarmupSeeder& seeder);
+    // The system blocks L[0] up to L[K-3], and the single-site block R[K-1].
     void grow_sys(WarmupSeeder& seeder);
     // Grow block k of one side from X through its isometry.
     void grow(bool sys, int k, RenormBlock& X, bool given);

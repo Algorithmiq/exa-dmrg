@@ -15,7 +15,7 @@
 #include "compop/algebra/dotblocks_internal.hpp" // the complementary recipes and their reducer
 
 #include "compop/comm/mpi.hpp"  // compop_pair_index — the cost keys
-#include "compop/core/site.hpp" // make_site_operators (centre-site parity dot for the relocated coupling)
+#include "compop/core/site.hpp" // make_site_operators (the centre-site parity of the internal coupling)
 #include "compop/store/residency.hpp"
 #include "compop/util/config.hpp" // compop_cfg().poison_foreign — the audit print
 #include "compop/util/cprof.hpp"
@@ -50,8 +50,8 @@ HTerm u1_term(const BlockSparseOp* L,
 // operand block (op_family: the [BSMEM] d_op breakdown and the plan's op_fam) and, at profiling
 // >= 3, its origin and key ownership (op_tag: the [vram-ledger] attribution). It covers the
 // dot-extended sys/env factors and the stored Lb/Rb operators the internal-coupling terms read, so a
-// relocated block is attributed to its true family even when it is uploaded before its
-// content-dedup partner. Under COMPOP_POISON_FOREIGN it also names a stored block that holds a NaN.
+// stored block gets its own family whichever of two byte-identical blocks reaches the plan's operand
+// table first. Under COMPOP_POISON_FOREIGN it also names a stored block that holds a NaN.
 void tag_operands(CompH& h, const RenormBlock& Lb, const RenormBlock& Rb, const Distribution& dist) {
     auto tagbs = [&](const BlockSparseOp& o, signed char fam) {
         for (const DenseMatrix& m : o.blk) {
@@ -283,8 +283,8 @@ CompH build_comp(const RenormBlock& Lb,
     const DenseMatrix oPmu = make_site_operators().parity.to_dense(); // the oddL dot·oP fold
 
     // sys⊗env factor product → term. contract + optional h.c. Fac::ptr() is borrow-transparent:
-    // a borrow-fac contributes the stored operator pointer — the plan's add_op dedups by
-    // host pointer, so every fac sharing a stored block uploads it once.
+    // a borrow-fac contributes the stored operator pointer — the plan's operand table has one slot
+    // per host pointer, so every fac sharing a stored block uploads it once.
     auto emit = [&](const std::vector<Fac>& sf,
                     const std::vector<Fac>& ef,
                     double sign,
@@ -323,14 +323,14 @@ CompH build_comp(const RenormBlock& Lb,
         h.terms.back().cost_key = (rrobin - 1) * 8 + 4;
     }
 
-    // Lb↔c1 internal coupling (1-index a†·S and S·a†, 2-index A·comp_P and B·comp_Q),
-    // relocated out of the folded H (gated off the matvec build in build_sys_dotblocks). Every O^L
+    // Lb↔c1 internal coupling (1-index a†·S and S·a†, 2-index A·comp_P and B·comp_Q) as terms of
+    // its own: the H factor list of the matvec build leaves it out (build_sys_dotblocks). Every O^L
     // reuses one of Lb's stored operators (cre/S/A/B) — disk-streamable, never a copy/transpose/
     // parity-scaled block. The per-bond work is only the 4×4 c1 dots (owned by h.mu_dots) + flags:
-    // the fold's bs_transpose partner is the hc=true term (apply transposes O^L and O^C1); the sys
-    // JW parity that the fold baked into the block (·PX) is carried by odd=true + the dot's oP
+    // the bs_transpose partner of the folded H is the hc=true term (apply transposes O^L and O^C1);
+    // the sys JW parity the folded H has in the block (·PX) is carried by odd=true + the dot's oP
     // column-scale (odd negates (l,c1) by (-1)^{N_L+N_c1}; dot·oP adds (-1)^{N_c1} ⇒ net (-1)^{N_L}
-    // = the PX block-scale). A·P/B·Q are even (odd=false). Same total operator as the fold.
+    // = the PX block-scale). A·P/B·Q are even (odd=false). Same total operator as the folded H.
     // The 2-index internal coupling of a block X with its dot d (A·P and B·Q over X's pairs below)
     // equals, term class by term class, the complementary form over the dot's pairs — X's own
     // P^X_pq/Q^X_pq for the dot's spin-orbitals (p, q) times the dot's A^d_pq = a†_p a†_q /

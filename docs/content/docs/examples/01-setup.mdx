@@ -1,0 +1,239 @@
+---
+title: "Setting up a calculation"
+description: "Integrals, the session, GPU and CPU, threads, out-of-core storage and profiling."
+---
+
+A calculation needs three things: the integrals of the active space, a session that holds the
+system and the computational settings, and a call that runs the sweeps. This page sets them up
+for the [2Fe-2S] cluster. The later pages reuse the integrals and the session of this page.
+
+## The integrals [#sec-ex-integrals]
+
+The engine takes the Hamiltonian of the active space as dense arrays: the one-electron
+integrals `h1e` with shape `(norb, norb)`, the two-electron integrals `eri` with shape
+`(norb, norb, norb, norb)` in chemist notation $(pq|rs)$, and the constant `ecore`, the energy
+of the nuclei and of the electrons outside the active space. The energies that the engine
+returns include `ecore`.
+
+### From a PySCF calculation [#sec-ex-integrals-pyscf]
+
+A quantum chemistry program provides these integrals. With PySCF they follow from a mean-field
+calculation and the choice of the active space, here for the nitrogen molecule with six
+electrons in six orbitals:
+
+```python
+import numpy as np
+from pyscf import ao2mo, gto, mcscf, scf
+
+mol = gto.M(atom="N 0 0 0; N 0 0 1.1", basis="cc-pvdz")
+mf = scf.RHF(mol).run()
+
+ncas, nelecas = 6, 6                          # active orbitals and active electrons
+mc = mcscf.CASCI(mf, ncas, nelecas)
+h1e, ecore = mc.get_h1eff()
+h1e = np.ascontiguousarray(h1e)
+eri = np.ascontiguousarray(ao2mo.restore(1, mc.get_h2eff(), ncas))
+```
+
+`get_h1eff()` returns the one-electron integrals of the active orbitals, which contain the
+mean field of the doubly occupied orbitals, together with `ecore`. `get_h2eff()` returns the
+two-electron integrals in a form packed by symmetry, and `ao2mo.restore(1, ...)` expands them
+to the dense array. The three objects, the number of active electrons and the spin projection
+are all that the session of the [next section](#sec-ex-first) needs:
+
+```python
+from gpu_dmrg import Dmrg
+
+s = Dmrg(h1e, eri, ecore, nelecas, mol.spin, gpu=True)
+```
+
+[CASCI and CASSCF with PySCF](/examples/07-pyscf) shows the route on which PySCF calls the
+solver itself and no integrals are handled by hand.
+
+### From a file [#sec-ex-integrals-file]
+
+The integrals can come from any other quantum chemistry program as well. The common exchange
+format is the FCIDUMP file, a text file with one integral per line that many programs write,
+among them Molpro and Psi4. PySCF writes the integrals of the example above with
+
+```python
+from pyscf.tools import fcidump
+
+fcidump.from_integrals("n2.fcidump", h1e, eri, ncas, nelecas, nuc=ecore, ms=mol.spin)
+```
+
+Reading such a file requires no quantum chemistry program. The following function returns the
+arrays in the form that the engine takes:
+
+```python
+import re
+
+import numpy as np
+
+
+def read_fcidump(path):
+    """Return h1e, eri, ecore, the number of orbitals and the number of electrons of a file."""
+    with open(path) as f:
+        header = ""
+        for line in f:
+            header += line
+            if "&END" in line.upper() or line.strip() == "/":
+                break
+        norb = int(re.search(r"NORB\s*=\s*(\d+)", header, re.IGNORECASE).group(1))
+        nelec = int(re.search(r"NELEC\s*=\s*(\d+)", header, re.IGNORECASE).group(1))
+        data = np.loadtxt(f)                  # one line: value p q r s
+    value = data[:, 0]
+    p, q, r, s = data[:, 1:].astype(int).T - 1    # an index 0 of the file becomes -1
+    one = (q >= 0) & (r < 0)                  # h_pq: the second pair of indices is 0
+    two = r >= 0                              # (pq|rs)
+    core = p < 0                              # the core energy: all indices are 0
+    h1e = np.zeros((norb, norb))
+    h1e[p[one], q[one]] = h1e[q[one], p[one]] = value[one]
+    # a line stands for the eight equal integrals (pq|rs) = (qp|rs) = (pq|sr) = (rs|pq) = ...
+    eri = np.zeros((norb, norb, norb, norb))
+    p, q, r, s, v = p[two], q[two], r[two], s[two], value[two]
+    for a, b, c, d in ((p, q, r, s), (q, p, r, s), (p, q, s, r), (q, p, s, r)):
+        eri[a, b, c, d] = eri[c, d, a, b] = v
+    return h1e, eri, float(value[core].sum()), norb, nelec
+```
+
+The function reads files with real integrals for one set of orbitals, which is the form that
+restricted calculations produce.
+
+### The integrals of the examples [#sec-ex-integrals-fe2s2]
+
+All following examples use the active space of the [2Fe-2S] cluster, 30 electrons in 20
+orbitals, whose integrals Li and Chan published as an FCIDUMP file [@li2017]. The examples
+thus contain no call to PySCF or to another quantum chemistry program: they download the file
+once and read it with the function above. Only the last page,
+[CASCI and CASSCF with PySCF](/examples/07-pyscf), runs PySCF.
+
+The helper module `fe2s2.py` contains `read_fcidump()`, the address of the file and the
+function that the examples import:
+
+```python
+import os
+import urllib.request
+from pathlib import Path
+
+URL = (
+    "https://raw.githubusercontent.com/zhendongli2008/"
+    "Active-space-model-for-Iron-Sulfur-Clusters/master/Fe2S2_and_Fe4S4/Fe2S2/fe2s2"
+)
+NORB, NELEC = 20, 30
+E_REF_SINGLET = -116.6056091
+
+
+def integrals(path=None):
+    """Return h1e, eri and ecore of the [2Fe-2S] active space."""
+    file = Path(path or os.environ.get("FE2S2_FCIDUMP", "fe2s2.fcidump"))
+    if not file.exists():
+        urllib.request.urlretrieve(URL, file)
+    h1e, eri, ecore, norb, nelec = read_fcidump(file)
+    return h1e, eri, ecore
+```
+
+`E_REF_SINGLET` is the energy that the authors give for the singlet ground state of the active
+space. The file contains no core energy, so that `ecore` is zero and the energies of the
+examples are energies of the active space.
+
+## The first calculation [#sec-ex-first]
+
+The session `Dmrg` receives the integrals, the number of electrons and twice the spin
+projection $2S_z$ of the state that is sought. The call `compute()` runs the sweeps:
+
+```python
+from fe2s2 import E_REF_SINGLET, NELEC, integrals
+from gpu_dmrg import Dmrg
+
+h1e, eri, ecore = integrals()
+
+s = Dmrg(h1e, eri, ecore, NELEC, 0, gpu=True)
+energy, dw = s.compute(max_bond=500, n_sweeps=20, e_conv=1e-7)
+
+print(f"E = {energy:.8f}   E - E_ref = {energy - ecore - E_REF_SINGLET:.2e}   dw = {dw:.1e}")
+print(f"{s.sweeps_done()} sweeps, converged: {s.converged()}")
+s.cleanup()
+```
+
+- `max_bond` is the bond dimension, the number of states kept per bond. It sets the accuracy
+  and the cost of the calculation.
+- `n_sweeps` is the largest number of sweeps. One sweep runs through the chain in one
+  direction, so that a pass forth and back counts as two.
+- `e_conv` stops the run as soon as the energy changes by less than this value in Hartree
+  between sweeps of the same direction. Without it all `n_sweeps` sweeps run.
+
+`compute()` returns the lowest energy of the run and the largest discarded weight of the last
+sweep. The discarded weight measures what the truncation to `max_bond` states removes from the
+wavefunction. `sweep_energies()` lists the energy of every sweep.
+
+After `compute()` the session keeps the optimized state. The measurements of
+[Measurements](/examples/06-measurements) read it, and a session holds one state at a time.
+`cleanup()` releases the state and its memory.
+
+## GPU or CPU [#sec-ex-device]
+
+`gpu=True` runs the calculation on a GPU. With `gpu=False` the same calculation runs on the
+processor, where `n_threads` sets the number of OpenMP threads:
+
+```python
+s = Dmrg(h1e, eri, ecore, NELEC, 0, gpu=False, n_threads=16)
+energy, dw = s.compute(max_bond=250, n_sweeps=20, e_conv=1e-7)
+```
+
+A GPU run also uses the threads for the parts that stay on the host. On a machine with several
+GPUs `gpu_device` selects one by its index:
+
+```python
+import gpu_dmrg
+
+print(gpu_dmrg.gpu_device_count())            # the GPUs this process sees
+s = Dmrg(h1e, eri, ecore, NELEC, 0, gpu=True, gpu_device=1, n_threads=8)
+```
+
+A session with `gpu=True` on a machine without a GPU runs on the processor. Check
+`gpu_device_count()` when the distinction matters. The use of several GPUs for one calculation
+is the subject of [Several GPUs and MPI](/examples/04-parallel).
+
+## Larger calculations: out-of-core storage [#sec-ex-ooc]
+
+The operators of all bonds together need far more memory than the one bond that is being
+optimized ([chapter 10](/theory/10-memory)). With `ooc=True` the engine keeps the operators of
+the other bonds and the optimized state on disk and loads them when the sweep reaches them:
+
+```python
+s = Dmrg(h1e, eri, ecore, NELEC, 0, gpu=True, ooc=True, scratch_dir="/scratch/fe2s2")
+energy, dw = s.compute(max_bond=2000, n_sweeps=20, e_conv=1e-7)
+s.cleanup()                                   # also removes the scratch files
+```
+
+`scratch_dir` should point to a fast local disk. The session creates its own subdirectory in
+it, so several runs can share one scratch directory. The results do not depend on the setting.
+
+## Following a run [#sec-ex-profiling]
+
+`profiling` controls what the engine prints. Level 1 prints one summary per sweep with the
+energy, the change of the energy, the discarded weight and the time of the parts of the sweep.
+Level 2 adds one block per bond ([chapter 12](/theory/12-profiling)):
+
+```python
+s = Dmrg(h1e, eri, ecore, NELEC, 0, gpu=True, profiling=1)
+energy, dw = s.compute(max_bond=500, n_sweeps=20, e_conv=1e-7)
+
+print(f"peak device memory: {gpu_dmrg.gpu_vram_peak_mib():.0f} MiB")
+```
+
+## Settings of the engine [#sec-ex-tuning]
+
+The remaining settings of the engine, for example the size of the Davidson subspace, are
+passed by name in the dictionary `tuning`. The same settings can be given as environment
+variables. `config_fields()` lists every setting with its type, default and variable:
+
+```python
+s = Dmrg(h1e, eri, ecore, NELEC, 0, gpu=True, tuning={"dav_maxdim": 16})
+
+for field in gpu_dmrg.config_fields():
+    print(field)
+```
+
+The table of all settings is in [Python API](/api).

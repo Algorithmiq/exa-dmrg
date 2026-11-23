@@ -1,0 +1,340 @@
+---
+title: "MPS: determinants, isometries and states"
+description: "Exporting, storing and reading back a matrix product state."
+---
+
+Three things in this codebase are all "an MPS", and confusing them is the easiest way to get a
+plausible number that means nothing. This page says what each one is, which one you can measure,
+and which example runs it.
+
+Runnable versions of everything here live in
+[`examples/python/mps/`](https://github.com/Algorithmiq/gpu-dmrg/tree/main/examples/python/mps) —
+short, one idea each, all on H2O/STO-3G with every orbital active so pyscf's own CISD and FCI are
+independent references.
+
+## What is what
+
+**A determinant list** is the interchange format on the way in. Occupations `0/1/2/3` =
+empty / α / β / doubly, one row per determinant, plus a coefficient each. An SCI code's output
+(Dice, Arrow), an internal CISD and a hand-written guess are the same object from here on, so
+they share every line of code below this point — and therefore every test.
+
+**Isometries** are an isometry chain: one truncation per site, sites $1..K-2$, as the state dict
+`Dmrg.trial_mps()` consumes and `Dmrg.export_isometries()` emits. They are a change of basis, and a
+detail of the binding rather than a currency — everything above passes an `Mps`, and
+`isometries()` is called at the one call that needs the chain. A raw chain need not record the
+orbital order it was built under, which is why `ci_guess` takes an `Mps` and refuses raw chains.
+
+**A state** is a wavefunction — every site present, the amplitudes included. `to_fcivec()` and
+`amplitude()` work on one.
+
+## They are all MPS. Only one thing separates them
+
+Same tensors `T[l, n, r]`, same $(N, 2S_z)$ table per bond, same right-canonical form, same file
+on disk. One class, `gpu_dmrg.state.Mps`, covers all of it, and everything structural — `isometries()`,
+`save()`, `sparsity()`, `canonical_error()`, `bond_dims` — works on any of them.
+
+What differs is whether the collection is a wavefunction or a frame of isometries, and **that is
+not visible in the tensors**. So it is recorded rather than inferred:
+
+| `origin` | built by | is | measures |
+|---|---|---|---|
+| `ci` | `Mps.from_ci(dets, norb)` | the whole wavefunction | yes |
+| `engine` | `Mps.from_engine(drv)` | the retained state, centre included | yes |
+| `engine-env` | `Mps.from_isometries(drv.export_isometries(), norb)` | isometries, sites $1..K-2$ | **no** |
+
+`is_measurable` answers it without raising, and only the two operations that genuinely need a
+wavefunction are gated at all.
+
+<Callout title="Why isometries cannot be promoted to a state">
+
+Site 0 is missing, and site 0 is the amplitudes. It cannot be derived from the rest: the
+isometries fix an orthonormal **frame**, and any unit vector of coefficients on bond 1 gives a
+valid, normalized, right-canonical state in that frame. Infinitely many states share one frame,
+so the frame cannot say which was meant.
+
+Nor can a centre simply be attached. The retained centre at bond 0 spans orbitals 0 *and* 1, so a
+state's site 1 **is** the centre, while an exported site 1 is an isometry onto the truncated basis
+of orbitals $1..K-1$ — same site, different objects. That is why `export_state()` ships its own
+isometries (the sites the centre does not cover) rather than reusing `export_isometries()`'s.
+
+</Callout>
+
+So there are three ways to get a state, and they are not the same operation:
+
+| you have | you get |
+|---|---|
+| isometries | a basis — a subspace, no state |
+| isometries + the centre (`export_state()`) | **the** state, exactly |
+| isometries + a Hamiltonian + a sweep (`trial_mps()`) | *a* state, re-derived in that basis |
+
+The third is the trial-start path, and it is why a basis is worth storing at all. After a converged
+run on the same Hamiltonian it lands very close to the original; on a rotated one it deliberately
+gives you a different state, which is the CASSCF macroiteration case.
+
+## The storage format
+
+Block-sparse, because the symmetry already says most of the array is zero:
+$q_\text{left} = q_\text{phys} + q_\text{right}$, so a left sector plus a physical index fixes the
+right sector and everything outside that is exactly zero. The file holds the charge-allowed blocks
+plus one $(N, 2S_z)$ table per bond, as an `.npz` with a JSON header — numpy only, no new
+dependency. On CISD states that is 13–20% of the dense elements, and the round trip is bit-exact.
+
+```python
+from gpu_dmrg.state import Mps
+
+mps = Mps.from_ci(dets, norb, Dmax=64)
+mps.save('h2o.mps.npz', source='CISD')     # extra keywords go into the header verbatim
+back = Mps.load('h2o.mps.npz')
+```
+
+`examples/python/mps/00-save_and_load.py` and `01-inspect_a_file.py`.
+
+Several roots of one chain are one `Mps` too: `Mps.from_roots([a, b], weights)` holds them,
+`mps.root(i)` gives root `i` back as a one-root `Mps`, and the file stores what the roots share
+once (file version 3; a version 2 file of one state still loads).
+`Mps.from_engine(drv, root=i)` reads root `i` of a session.
+
+## What truncation costs
+
+Same wavefunction stored at a series of `Dmax` (`03-truncation_cost.py`). The energy error tracks
+the discarded weight, the file grows with the bond dimension, and the **fill barely moves**:
+which blocks exist is decided by $(N, 2S_z)$ conservation, not by how hard you truncate, so
+truncation makes the blocks smaller rather than fewer.
+
+## Getting the engine's own state
+
+`export_isometries()` gives the basis; `export_state()` adds the retained two-site centre, and
+`Mps.from_engine()` assembles it (`06-export_the_engine_state.py`).
+
+The one subtlety is that a sweep half updates one isometry side and leaves the other belonging to
+the previous half, so **which side is fresh depends on the parity of the sweep count**: an odd
+`n_sweeps` ends going forward, leaving the centre at bond $K-2$ and the *system* side fresh,
+which is left-canonical; an even one ends backward, centre at bond 0, *environment* side fresh,
+already right-canonical. `from_engine` re-gauges the first case, so both come back in the same
+form. What makes the export exact either way is that a retained centre always sits at an
+**end**, where the side not exported is empty rather than stale.
+
+Bond widths do differ by parity while the state does not — re-gauging an already right-canonical
+set trims nothing, since such a tensor's singular values are all 1 and the weight that never
+reaches a padded direction is in the tensors to its *left*. `gpu_dmrg.state.ci.mps_schmidt_weights` is
+what shows that.
+
+## Reading it back out as determinants
+
+`to_fcivec()` enumerates every $(\alpha, \beta)$ string pair, so it stops being possible long
+before DMRG does. `mps.dets()` searches the MPS instead, and returns the determinants above the
+cutoff with their coefficients, largest first; `mps.print_dets()` is the same as a table.
+`coeff_cutoff` defaults to `1e-3` and `show_limit` to 100 rows.
+
+`max_dets=M` asks for a budget rather than a threshold. It is a diagnostic: a fixed count is not a
+physical statement, since which determinants make the top M depends on the orbital basis and the
+ordering, and it hides how much was left behind — which the cutoff and the captured weight report.
+
+The cut is exact rather than sampled, and right-canonicality is what buys that. Fix a prefix of
+site occupations and the MPS leaves a vector $v$ on the open bond; everything below it is
+orthonormal, so the weight of all completions of that prefix is exactly $\lVert v \rVert^2$. That
+makes $\lVert v \rVert$ a bound on $|c|$ for every determinant under the prefix, so a branch
+pruned below the cutoff cannot have contained one above it.
+
+The walk is a sweep rather than a tree of independent contractions: one step per orbital, carrying
+every surviving prefix together through four matrix products. Its cost follows the number of
+determinants that survive, not the size of the FCI space.
+
+### A list you already have
+
+`reference_set=` returns the coefficients of the determinants you hand it, and searches for
+nothing — block2's `given_dets`. It is the same sweep with the branching removed: instead of
+trying all four site states and pruning, it follows the one digit each determinant names.
+
+```python
+occ, coeff = mps.dets(coeff_cutoff=1e-4)     # search
+occ, coeff = mps.dets(reference_set=occ)     # exactly these, on another state
+```
+
+Two things follow from there being no search. **No cutoff applies**, so a determinant the search
+would have pruned still comes back exact — which is the whole point when the list was chosen
+somewhere else. And **rows come back in the order given**, not sorted by magnitude, so the result
+stays aligned with whatever produced the list; `max_dets` is refused for the same reason, the set
+being its own budget.
+
+Determinants that agree on a prefix share its work — the frontier carries one row per distinct
+prefix, not one per determinant — so a list of leading determinants, which tend to start alike,
+costs well under one chain walk each.
+
+The set is read in the same encoding and the same orbital order as the return, so a read-out feeds
+straight back in. `'0ab2'` strings, `0/1/2/3` occupations, packed integers and PySCF
+$(\alpha, \beta)$ string pairs are all accepted. A determinant outside the state's $(N, 2S_z)$
+raises: its amplitude is an exact zero by symmetry, and returning it would read as a very small
+coefficient.
+
+It is for evaluating a *fixed* list against a *changing* state — a CASSCF macroiteration, a
+geometry scan, or an external SCI code's determinant set.
+
+### On a GPU, and over MPI ranks
+
+The count grows quickly as the cutoff falls: on a 50-site hydrogen chain at $D = 5000$ it is 1.32G
+determinants at $10^{-6}$ and 12.6G at $10^{-7}$. Three arguments are for that range, and none of
+them changes which determinants come back.
+
+```python
+occ, coeff = mps.dets(coeff_cutoff=1e-6, device="gpu")      # on the current CUDA device
+rows, coeff = mps.dets(coeff_cutoff=1e-6, packed=True)      # (alpha, beta) strings, uint64
+rows, coeff = mps.dets(coeff_cutoff=1e-7, device="gpu", comm=comm, gather=False)  # a share a rank
+```
+
+`device="gpu"` runs the same sweep through cupy, which `pip install -e 'python/[gpu]'` adds. When
+a level no longer fits on the device, the search goes on in parts: the rest of the level waits
+on the host until the part ahead of it is done, so the walk never repeats work and never drops a
+row. `packed=True` returns each determinant as its α and β strings, 24 bytes a row instead of
+`norb + 8`, for lists the host barely holds. `comm` shares the walk over MPI ranks: rank 0 walks
+the heaviest prefixes of each level and deals the rest out by weight, and each rank walks its
+share on its own GPU. With `gather=False` the shares stay on the ranks, for a list larger than one
+node holds.
+
+On A100s, the $D = 5000$ chain at $10^{-6}$ takes 112 s on one GPU and 45 s on four; at
+$10^{-7}$ it takes 40 s on 32, left on the ranks.
+
+### What comes back
+
+Three encodings, and they differ only in how the determinant is written. The coefficient is the
+same number in each: `dets_from_mps` applies the Eq. (13) phase before the encoding branch, so
+what you get is always PySCF's convention, never the MPS's occupation-order amplitude.
+
+| call | determinant | coefficient |
+|---|---|---|
+| default | `(ndet, norb)` uint8, one digit per **spatial** orbital, `0/1/2/3` | PySCF convention |
+| `pyscf_encoding=True` | one packed int per determinant, **spin-orbital** bits: α at $0..K-1$, β at $K..2K-1$ | PySCF convention |
+| `packed=True` | `(ndet, 2)` uint64, the α and the β string, orbital $k$ at bit $k$; up to 64 orbitals | PySCF convention |
+
+`0/1/2/3` packs a spatial orbital's α and β bits into one digit, which looks like the interleaved
+ordering, but the sign attached to it is the blocked one. The representation and the phase
+convention are separate choices, and conflating them is the mistake the next section is about.
+
+## Orbital order
+
+`reorder` permutes the orbitals before the solve, so the MPS is in **site** order: site $k$
+holds original orbital `order[k]`. A determinant printed straight off it is therefore in a
+labelling only that run knows, unless the map travels with it. The engine's export records it.
+
+```python
+mps = Mps.from_engine(drv.export_state())
+
+mps.order, mps.reorder         # the map and how it was produced: drv.order() and its setting
+mps.dets()                    # original orbital order, sign included, through mps.order
+mps.dets(order=order)          # the same for an MPS that kept no map
+```
+
+`Mps.order` is used automatically when the MPS recorded one, so a stored one reads back in
+orbital order with nothing passed. Without a map the occupations stay in site order; if it
+says it was reordered but kept no map, `dets` warns rather than guessing.
+
+**It is not a column permutation.** Relabelling fermion operators carries a sign: the parity of
+the inversions of the occupied orbitals, counted per spin channel because the coefficients are in
+PySCF's convention, where the determinant is every α creation operator and then every β one.
+
+$$
+\text{sign} = (-1)^{\,\mathrm{inv}_\alpha + \mathrm{inv}_\beta}
+$$
+
+A closed-shell determinant is always $+1$ — α and β occupy the same orbitals, so the two counts
+are equal and their sum is even. Only open shells can flip. That is what makes an unsigned
+permutation dangerous: it is correct on exactly the determinants anyone checks by eye.
+
+`09-orbital_order.py` solves LiH/STO-3G twice, once on integrals permuted by
+`[5, 2, 0, 4, 1, 3]`. Both runs reach FCI to $10^{-14}$, so the state is never in question:
+
+```
+       og run       permuted     permuted + order=
+0      220000       002020       220000
+1      200002       202000       200002
+2      20b00a       ab2000       20b00a
+3      20a00b       ba2000       20a00b
+4      2ba000       0b20a0       2ab000
+5      2ab000       0a20b0       2ba000
+```
+
+Against pyscf's own determinant list, over the 60 determinants above $10^{-4}$:
+
+| read-out | determinants shared | coefficients agreeing |
+|---|---|---|
+| as the MPS holds it | 35 / 60 | 0 |
+| columns permuted, no sign | 60 / 60 | 38 |
+| `order=`, sign included | 60 / 60 | **60** |
+
+The middle row is the trap. The determinant set is completely right and nearly two thirds of the
+coefficients are right, so nothing about it looks broken.
+
+Two ways to judge a truncated list, and they differ. Keeping the MPS coefficients and dropping the
+rest gives an energy that converges but need not improve at every step, since dropping a
+determinant is not a variational operation on the others. Rediagonalizing $H$ in the span of the
+selected determinants — the selected-CI question — falls monotonically: the sets are nested, and a
+larger subspace cannot raise the lowest eigenvalue. `08-determinants_from_an_mps.py` prints both.
+
+The procedure keeps block2's name, sampling, although nothing is drawn at random. block2's author
+says the same of theirs, in
+[block2-preview#22](https://github.com/block-hczhai/block2-preview/issues/22#issuecomment-1292325697):
+
+> Note that the word `sampling` in the keyword can be misleading. We are not doing any sampling
+> here. This is an exhaustive searching algorithm. It will try to find **all** CSFs with the
+> weights above the given cutoff. Note that the printed value is the "coefficients" not "weights"
+> (weights are coefficients squared).
+
+Hence `coeff_cutoff` rather than a bare `cutoff`, and a weight column of its own next to the
+coefficient. The same comment is where the cost of a low cutoff is spelled out — the search goes
+exponential, which is what the frontier guard turns into a message instead of an out-of-memory kill.
+
+Reading determinant amplitudes out of a DMRG wavefunction is what [@lee2021] does to build an
+external source for coupled cluster, and [@zhai2023] is block2's own description of the
+determinant and CSF coefficients.
+
+## Handing it to quimb
+
+`mps.to_quimb()` gives a `quimb.tensor.MatrixProductState` whose arrays are symmray
+`U1U1FermionicArray`s — block-sparse, one dense block per allowed $(N, 2S_z)$ sector, the same
+blocks the file stores. `Mps.from_quimb(tn)` comes back.
+
+```python
+mps = solver.export_state()
+tn = mps.to_quimb()
+print(tn.H @ tn)            # 1.0, through symmray's own contraction
+```
+
+Four conventions have to line up, and each is fixed by a definition rather than by trying it:
+
+| | |
+|---|---|
+| charges | $(n_\alpha, n_\beta)$, not $(N, 2S_z)$ — symmray reads parity as the sum of the two fields, and $N + 2S_z$ is always even |
+| duals | `(False, True, True)`, which is $q_l - q_p - q_r = 0$: our storage rule as symmray's block condition |
+| edges | the dimension-1 end bonds are dropped for quimb's `lpr` layout, so site 0 carries charge $-q_\text{tot}$ |
+| sign | none applied |
+
+The last one is where block2 differs: [its own conversion](https://block2.readthedocs.io/en/latest/tutorial/mpo-mps-quimb.html)
+multiplies a block by $-1$ when the left bond and the physical index are both odd in $N$, which
+converts *its* storage convention. Ours is already occupation-number ordered, and an MPS
+contracted left to right crosses no modes, so the factor is 1. Comparing coefficients with block2
+therefore goes through the Eq. (13) phase, exactly as the determinant read-out does.
+
+symmray sorts every chargemap, so bonds come back in charge order and the physical axis in
+$(n_\alpha, n_\beta)$ — which puts $\beta$ before $\alpha$. `from_quimb` restores `0/a/b/2`; a
+naive read swaps the two and keeps the norm.
+
+Neither library is needed to run the engine, and the gate reports Skipped rather than green on a
+tree without them. CI installs both, so the conversion is gated on every platform.
+[`07-hand_it_to_quimb.py`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/examples/python/mps/07-hand_it_to_quimb.py)
+runs the conversion and prints the charges, the duals and the contracted amplitudes.
+
+## Not here yet
+
+Random sampling. `dets()` is exhaustive: it finds everything above a cutoff, and its cost
+follows how many that is. Drawing determinants with probability $|c|^2$ instead is the other
+question, and the one to ask when the answer wanted is $N$ samples rather than a complete
+list.
+
+## Reference
+
+The format, the free functions and the full API are in
+[`python/README.md`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/python/README.md); the
+engine calls are in [Python API](/api), and the fcisolver side in
+[PySCF interface](/pyscf). Gates:
+`ctest -R 'mps_io|mps_state|mps_dets|mps_engine_state|ci_to_mps'`.

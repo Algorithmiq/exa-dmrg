@@ -136,7 +136,7 @@ struct ProfSnap {
     double mv_sig = 0, mv_kb = 0; // the distributed Davidson's per-iteration device collectives
     double mv_dg = 0, mv_pb = 0;  // per-bond Ψ-sized collectives (diagonal completion, Ψ hand-off)
 
-    double d_rho = 0, d_eig = 0, d_shr = 0, d_asm = 0; // decimate sub-splits (ρ/eigh/F3-share/assemble)
+    double d_rho = 0, d_eig = 0, d_shr = 0, d_asm = 0; // decimate sub-splits (ρ/eigh/share/assemble)
     double d_noi = 0; // decimate/noise — the perturbative-noise density mix (noisy sweeps only)
     double g_recipe = 0, g_fexec = 0, g_fmerge = 0, g_fctx = 0, g_funpack = 0; // gpu_proj internals
 };

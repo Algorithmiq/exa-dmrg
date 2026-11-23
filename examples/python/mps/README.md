@@ -36,5 +36,5 @@ running on the CPU stubs, whose energies differ (issue #19). `07` needs `quimb` 
 which nothing else here does: `pip install quimb symmray`.
 
 Reference documentation: [`python/README.md`](../../../python/README.md) for the format and the
-API, [`docs/examples/mps.qmd`](../../../docs/examples/mps.qmd) for the same walkthrough as prose.
+API, [`docs/content/docs/examples/mps.mdx`](../../../docs/content/docs/examples/mps.mdx) for the same walkthrough as prose.
 Gates: `ctest -R 'mps_io|mps_state|mps_quimb|mps_engine_state|ci_to_mps'`.

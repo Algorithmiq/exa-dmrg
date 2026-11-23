@@ -22,11 +22,14 @@ inline std::size_t row_slice_len(int n, int np) {
                    : (static_cast<std::size_t>(n) + np - 1) / static_cast<std::size_t>(np);
 }
 
+// The owner maps and the completions of a run. The agreements and the completions are collective:
+// every rank calls them in the same order.
 class Distribution {
 public:
     virtual ~Distribution() = default;
 
     // ---- The communicator
+    // This rank, the number of ranks, and whether there is more than one.
     virtual int rank() const = 0;
     virtual int size() const = 0;
     bool distributed() const { return size() > 1; }
@@ -88,12 +91,13 @@ public:
     }
 
     // ---- Agreement: rank-uniform decisions
+    // Replace v by its minimum (agree_max: maximum) over the ranks.
     virtual void agree_min(int& v) const = 0;
     virtual void agree_min(double& v) const = 0;
     virtual void agree_max(int& v) const = 0;
 
     // ---- Completions
-    // Sum a vector of rank partials in place on the host (σ, the preconditioner diagonal).
+    // Sum a full-length host vector of rank partials in place (a σ applied outside the Davidson).
     virtual void sum_host(double* v, std::size_t n) const = 0;
     // Sum a small host array in place (projected matrices, norms, scalars).
     virtual void sum_small(double* v, std::size_t n) const = 0;
@@ -107,7 +111,8 @@ public:
     // The same two on host vectors (the host Davidson).
     virtual void reduce_scatter_host(const double* full, double* slice, std::size_t n_loc) const = 0;
     virtual void allgather_host(const double* slice, double* full, std::size_t n_loc) const = 0;
-    // Complete rank-partial block-sparse operators on the host (rank-ordered union merge).
+    // Complete rank-partial block-sparse operators on the host; they may come back padded to the
+    // ranks' common block structure.
     virtual void sum_ops_host(const std::vector<BlockSparseOp*>& ops) const = 0;
 
     // ---- comp-S of the matvec
@@ -138,7 +143,8 @@ public:
 
 // One map for sources, outputs and terms over the whole communicator: the pair owner table (or the
 // pair round robin), the S keys by spin-orbital, positions round robin; partials completed by
-// all-reduces, Davidson vectors by reduce-scatter and all-gather, rank 0 authoritative.
+// all-reduces (a comp-S slab by a reduce to its owners' host where the node-local device
+// communicators are up), Davidson vectors by reduce-scatter and all-gather, rank 0 authoritative.
 class Dist1D final : public Distribution {
 public:
     int rank() const override;
@@ -172,7 +178,9 @@ public:
     int pq_slab_begin(double* d_slab, std::size_t n) const override;
     void pq_slab_end(int ticket) const override;
 
-    // Install the run's balanced pair owner table over n_orb orbitals (collective).
+    // Install the run's balanced pair owner table over n_orb orbitals on the active communicator
+    // (collective; no table at one rank). s_weight: the matvec cost of one S key in opposite-spin
+    // pair terms (Config::owner_s_weight).
     static void install(int n_orb, double s_weight);
 };
 

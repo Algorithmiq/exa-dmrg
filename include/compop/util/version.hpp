@@ -2,7 +2,7 @@
 
 namespace compop {
 
-// Project version string; bumped as milestones land.
+// The engine's version string.
 inline const char* version() {
     return "0.0.0-m0";
 }

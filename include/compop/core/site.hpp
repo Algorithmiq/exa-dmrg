@@ -16,8 +16,8 @@ Basis site_basis();
 // Convention: |updn> = a^dag_up a^dag_dn |0>, modes ordered (up, dn). With this
 // convention the on-site fermion algebra {a_s, a^dag_s'} = delta_{ss'} holds and
 // the parity operator (-1)^N anticommutes with the odd (creation/annihilation)
-// operators. Cross-site fermion signs (Jordan-Wigner strings) are applied later
-// in the MPO using the parity operator.
+// operators. Signs between sites (Jordan-Wigner strings) are applied by the
+// callers through the parity operator.
 struct SiteOperators {
     Basis basis;
     BlockMatrix identity; // I
@@ -30,6 +30,7 @@ struct SiteOperators {
     BlockMatrix n_dn;     // a^dag_dn a_dn
 };
 
+// The site operators over site_basis(), built on every call.
 SiteOperators make_site_operators();
 
 } // namespace compop

@@ -11,13 +11,9 @@
 namespace compop {
 namespace detail {
 
-// Resident-executor (gpu_resident_batched_gemm) device-time split — the grow's GPU work, the analogue of
-// the matvec's [BSGPU]. Accumulated (cumulative over the run) when enabled by gpu_res_prof_set_enabled
-// (driven by COMPOP_PROFILING). [0]=h2d uploads, [1]=cuBLAS GEMMs, [2]=forming+reduction kernels (+memset),
-// [3]=d2h download, [4]=host prep (op-pool dedup, staging copy, GEMM ordering, pointer-array build) — the
-// executor's own wall minus the four device brackets, so the grow's GPU-vs-host split (and where the host
-// time goes inside the executor) is directly visible. The executor is synchronous, so each bracket ≈ its
-// real cost.
+// Seconds of the resident executor, cumulative over the process while gpu_res_prof_set_enabled is
+// on: [0] uploads, [1] cuBLAS GEMMs, [2] forming and reduction kernels with their memsets, [3]
+// downloads, [4] the executor's wall time minus the four.
 bool g_res_prof = false;
 double g_res_t[5] = {0.0, 0.0, 0.0, 0.0, 0.0};
 
@@ -27,10 +23,8 @@ double g_res_t[5] = {0.0, 0.0, 0.0, 0.0, 0.0};
 double g_kern_split[4] = {0.0, 0.0, 0.0, 0.0};
 long g_res_calls = 0; // executor invocations — the per-call fixed cost × this is the
                       // fragmentation overhead (formPQ at large M: calls ≈ res-volume/budget)
-// Host-prep sub-brackets (diagnostic, printed as [HPSPLIT] under COMPOP_PROFILING): decompose g_res_t[4].
-// [0]=op_dptr dedup loop  [1]=staging concat (RAM→RAM for the bulk H2D)  [2]=GEMM sort  [3]=pointer-array
-// build  [4]=pre_reds host arrays  [5]=reds host arrays  [6]=output split (D2H buffer → per-block out).
-// Localizes which marshalling step dominates the grow host-prep at scale.
+// Parts of g_res_t[4], printed as "[debug] grow host-prep" at profiling level 3: [1] staging
+// concatenation, [2] GEMM sort, [3] pointer arrays, [4] pre_reds arrays, [5] reds arrays.
 double g_hp[7] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
 
 // Cumulative FP64 GEMM work of the resident executor (grow forming/projection; TFLOPS counter).

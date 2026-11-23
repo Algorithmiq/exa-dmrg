@@ -1,0 +1,357 @@
+---
+title: "14 · Starting points"
+description: "Orbital order, the warm-up, a retained state, a matrix product state or a CI wavefunction as the start of a run."
+---
+
+The sweeps of [chapter 3](/theory/03-algorithm) improve a state step by step, and each step
+changes only the two sites of one bond. Such a local optimization ends in a state that no
+single step can improve. This state need not be the ground state. Where the optimization
+ends depends on where it began.
+
+This chapter describes how a run can begin: with the order of the orbitals, with the
+warm-up, with the state of an earlier run, with a matrix product state supplied from
+outside, with a configuration interaction (CI) wavefunction, or with a state saved on disk.
+
+## Why the starting point matters [#sec-start-why]
+
+A run that has stopped in the wrong state is not recognizable as such. It is converged by
+the criterion of [chapter 3](/theory/03-algorithm#eq-convergence). Its discarded weight can be
+zero, its $\langle \hat S^2 \rangle$ can be exact, and its density matrices reproduce its
+energy. It is an accurate representation of a state that is not the lowest one, and further
+sweeps do not change it.
+
+The starting point is therefore an input that can change the result. The engine offers the
+following ways to choose it:
+
+| way | what it determines | interface |
+|---|---|---|
+| order of the orbitals | the chain itself | `reorder` |
+| warm-up | the first bases, from the block Hamiltonian | `warmup_bond` |
+| retained state, same Hamiltonian | all bases and operators | `project()` |
+| retained state, new Hamiltonian | the bases | `restart()`, `mps_restart` |
+| matrix product state from outside | the bases | `trial_mps()` |
+| CI wavefunction | the bases | `ci_guess` |
+| saved state | the bases | `trial_isometries()` |
+
+The noise of [chapter 3](/theory/03-algorithm) is the complement to all of them. It does not
+choose where a run begins, but it allows the sweeps to leave the region in which they began.
+
+## The order of the orbitals [#sec-start-order]
+
+DMRG arranges the orbitals in a chain, and the bond dimension that a bond needs is
+determined by the entanglement between the two parts of the chain it separates
+([chapter 2](/theory/02-compression)). Two strongly entangled orbitals that are far apart in the
+chain contribute to every bond between them. The exact energy does not depend on the order,
+so a better order improves the accuracy at a given bond dimension at no cost.
+
+The engine can choose the order itself. It measures how strongly two orbitals interact by
+their exchange integral,
+
+<Equation id="eq-order-k">
+
+$$
+K_{pq} \;=\; \big| (pq|qp) \big| \;+\; 10^{-7}\, \big| h_{pq} \big| ,
+$$
+
+</Equation>
+
+where the small second term only decides between orbitals with equal exchange integrals.
+The matrix $K$ defines a graph whose vertices are the orbitals and whose edges carry the
+weights $K_{pq}$. A good order places strongly connected vertices next to each other. This
+is a known problem of graph theory with a known approximate solution. With the Laplacian of
+the graph,
+
+<Equation id="eq-order-laplacian">
+
+$$
+L_{pq} \;=\; \delta_{pq} \sum_{r} K_{pr} \;-\; K_{pq} ,
+$$
+
+</Equation>
+
+the eigenvector of the second smallest eigenvalue, the **Fiedler vector** $f$, assigns each
+orbital a coordinate $f_p$ on a line such that strongly connected orbitals lie close
+together. Sorting the orbitals by $f_p$ gives the order [@olivares2015]. An eigenvector is
+defined up to its sign, which would leave the direction of the chain open. The engine
+chooses the sign for which the order runs along the original one,
+$\sum_p \big(p - \tfrac{K-1}{2}\big) f_p \ge 0$.
+
+A second variant uses the mutual information $I_{pq}$ of
+[chapter 13](/theory/13-measurements#eq-mi) in place of @eq-order-k. It is obtained from a short
+preliminary calculation at small bond dimension and reflects the entanglement in the actual
+state instead of an estimate from the integrals.
+
+As an example, for stretched N$_2$ with ten electrons in eight orbitals at $M = 24$ the
+original order gives an energy of $-108.6406$ Ha, the order from the exchange integrals
+$-108.6748$ Ha and the order from the mutual information $-108.8175$ Ha, against an exact
+value of $-108.8205$ Ha.
+
+The sweeps always run on the orbitals in the order of the chain. The session permutes the
+integrals into the chosen order before the calculation and returns every result in the
+order of the caller.
+
+<Callout title="In the code">
+
+@eq-order-k is `exchange_interaction_matrix`, and `fiedler_order` solves for the Fiedler
+vector of @eq-order-laplacian with the sign rule `canonical_fiedler_sign`
+([`src/compop/core/reorder.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/core/reorder.cpp)).
+The option is `ReorderOptions` with the modes `ReorderMode` (`"off"`, `"fiedler"`,
+`"fiedler-mi"` or an explicit list), `permute_orbitals` applies an order to the integrals and
+`to_orbital_order` returns results to the order of the caller. `Session::resolve_order`
+([`src/compop/api/session.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/api/session.cpp))
+determines the order of a session, including the preliminary calculation of the second
+variant.
+The use from PySCF is described in [Orbital reordering](/pyscf#sec-reorder).
+
+</Callout>
+
+## The warm-up [#sec-start-warmup]
+
+Without any earlier state, the first bases come from the warm-up of
+[chapter 8](/theory/08-growth#sec-grow-warmup). It grows the right blocks site by site and
+selects the kept states of each enlarged block from the eigenstates of its block
+Hamiltonian.
+
+The selection must provide states of several particle numbers, because the left part of the
+chain will contribute the remaining electrons in varying numbers. For a block of $K_X$ of
+the $K$ orbitals the expected number of electrons is the proportional share,
+
+<Equation id="eq-warmup-target">
+
+$$
+n_\text{target} \;=\; \operatorname{round}\!\Big( N_\text{el}\, \frac{K_X}{K} \Big) .
+$$
+
+</Equation>
+
+Energies of states with different particle numbers cannot be compared directly, since
+adding an electron changes the energy by an amount that has nothing to do with the quality
+of the state. The warm-up estimates this amount, the chemical potential, from the lowest
+eigenvalues $E_{\min}(N)$ of the particle numbers next to $n_\text{target}$,
+
+<Equation id="eq-warmup-mu">
+
+$$
+\mu \;=\; \frac{E_{\min}(N_+) - E_{\min}(N_-)}{N_+ - N_-} ,
+$$
+
+</Equation>
+
+and ranks the states of each particle number by $E - \mu N$. It then takes one state per
+particle number in turn, beginning with the particle numbers closest to $n_\text{target}$,
+until `warmup_bond` states are selected.
+
+The parameter `warmup_bond` thus sets how much of the block Hamiltonian's low-energy
+spectrum enters the first bases. A large value is not necessarily better, as the first
+example of @sec-start-why shows: the lowest states of an isolated block are not the states
+the block needs as part of the molecule, and a large number of them can fix the first sweep
+on the wrong sectors. The value 0 means `max_bond`.
+
+<Callout title="In the code">
+
+`lowest_h_eigvecs`
+([`src/compop/sweep/seed.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/seed.cpp))
+implements @eq-warmup-mu and the selection, called by `BlockHSeeder` with the target
+@eq-warmup-target
+([`src/compop/sweep/warmup.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/warmup.cpp)).
+A spin-adapted run uses `Su2Ops::warmup`, which in addition excludes spins that cannot be
+coupled to the target ([chapter 16](/theory/16-spin-adaptation#sec-su2-bond)).
+
+</Callout>
+
+## Starting from the state of an earlier run [#sec-start-retained]
+
+A session keeps the state of its last run
+([chapter 13](/theory/13-measurements#sec-meas-retained)). Two things can be taken from it, and
+the two calls that use it differ in which they take.
+
+| call | keeps | changes | used for |
+|---|---|---|---|
+| `project()` | isometries and operators | the bond dimension | extrapolation in $M$ |
+| `restart()` | isometries | the Hamiltonian | orbital optimization |
+
+**Same Hamiltonian.** `project()` continues the sweeps at another bond dimension
+([chapter 13](/theory/13-measurements#sec-meas-project)). Nothing has to be rebuilt.
+
+**New Hamiltonian.** In an orbital optimization (CASSCF) the orbitals are rotated after
+each DMRG calculation, and the next calculation has new integrals. The renormalized
+operators of the old run are then worthless, because they were built from the old
+integrals. The isometries are not. They describe which combinations of states are kept at
+each bond, and after a small rotation of the orbitals these combinations are still a good
+description of the correlation. `restart()` therefore keeps the isometries and rebuilds the
+operators: it runs the growth of [chapter 8](/theory/08-growth#eq-grow) along the chain with the
+old isometries and the new integrals. This is the warm-up without its selection step, and
+it is cheaper than a warm-up, because the diagonalization of the block Hamiltonians is
+exactly the part that is omitted.
+
+**The four kinds of start.** A run begins in one of four ways:
+
+| kind | from | warm-up | first sweep |
+|---|---|---|---|
+| fresh | nothing | selects from the block Hamiltonian | forward |
+| continued | a complete retained state | none | opposite to the last one |
+| from right isometries | isometries of the right blocks | grows the right blocks through them | forward |
+| from left isometries | isometries of the left blocks | grows the left blocks through them | backward |
+
+Which of the last two applies depends on the half sweep the state ended with
+([chapter 13](/theory/13-measurements#sec-meas-retained)).
+
+<Callout title="In the code">
+
+`StartState::of`
+([`src/compop/sweep/start_state.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/start_state.cpp))
+determines the kind (`StartKind`: `Fresh`, `Resume`, `TrialEnv`, `TrialSys`) and refuses a
+state of another system or symmetry. `StartState::seed` hands the retained wavefunction to
+the first bond as its starting guess. `ChainSeeder`
+([`src/compop/sweep/warmup.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/warmup.cpp))
+supplies given isometries to the warm-up in place of the selection. `Session::restart`
+([`src/compop/api/session.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/api/session.cpp))
+is the entry for new integrals. Its use in an orbital optimization is described in
+[MPS restart across macroiterations](/pyscf#sec-restart).
+
+</Callout>
+
+## Starting from a matrix product state [#sec-start-mps]
+
+The isometries need not come from the engine. `trial_mps()` accepts a matrix product state
+in the form of [chapter 13](/theory/13-measurements#sec-meas-mps), built by any method, and
+starts from it as `restart()` starts from a retained state.
+
+A state from outside can be wrong in ways a retained state cannot, so it is checked before
+it is used. The sector lists of neighbouring sites must agree, every block must connect
+sectors whose quantum numbers add up, and every site tensor must be an isometry in the
+sense of [chapter 13](/theory/13-measurements#eq-mps-orth). The last condition is essential. The
+growth of [chapter 8](/theory/08-growth#eq-grow) projects operators onto the columns of
+the isometry, and the result represents the operators in a basis only if the columns are
+orthonormal.
+
+The bond dimensions of the supplied state are adopted as they are. The limit `warmup_bond`
+does not apply, because nothing is selected. The sweeps then proceed with `max_bond` as
+usual.
+
+<Callout title="In the code">
+
+`Session::trial_mps`
+([`src/compop/api/session.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/api/session.cpp))
+takes a `state::Mps`, checks it with `state::validate` and converts its site tensors with
+`state::to_blockc`
+([`src/compop/state/mps.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/state/mps.cpp)).
+The gauge of the state decides between the two kinds of start. `Session::export_isometries`
+returns the isometries of the retained state in the same form.
+
+</Callout>
+
+## Starting from a CI wavefunction [#sec-start-ci]
+
+A truncated CI calculation, for example with single and double excitations, is cheap and
+already contains the dominant configurations of the state. Its wavefunction can be
+converted into a matrix product state and used as the starting point.
+
+A CI wavefunction is a list of coefficients $c(n_1, \dots, n_K)$, one for each
+configuration with the occupations $n_k$ of the orbitals. The conversion [@li2021] proceeds
+through the chain from one end. At each bond the coefficients are written as a matrix whose
+rows are numbered by the occupations on one side and whose columns by those on the other,
+and this matrix is factorized by a singular value decomposition,
+
+<Equation id="eq-ci-svd">
+
+$$
+c\big( (n_1 \dots n_k), (n_{k+1} \dots n_K) \big) \;=\; \sum_{\alpha} U_{(n_1 \dots n_k),\alpha}\;
+s_\alpha\; V_{\alpha,(n_{k+1} \dots n_K)} .
+$$
+
+</Equation>
+
+The rows of $V$ with non-zero singular value $s_\alpha$ are the states of the right block
+that the wavefunction needs, which is the statement of
+[chapter 2](/theory/02-compression). Expressing the states of one bond in those of the next
+gives the site tensor of the orbital between them. The wavefunction has a definite particle
+number and spin projection, so the decomposition is carried out separately for each quantum
+number, and every state of a bond receives a definite quantum number.
+
+The decomposition is exact when all non-zero singular values are kept. This is usually
+affordable, because a CI wavefunction with a bounded number of excitations has a small rank
+at every bond. For ethylene with 20 543 configurations of singles and doubles the largest
+bond has 197 states.
+
+One detail concerns signs. A CI program orders the electrons of a configuration by spin,
+all $\alpha$ electrons first, whereas the chain orders them by orbital. The two orders
+differ by a permutation of fermions and hence by a sign per configuration, which the
+conversion applies before the decomposition.
+
+<Callout title="In the code">
+
+The conversion is the Python function `dets_to_mps`, which implements @eq-ci-svd per sector.
+`ci_encoding` turns the CI vector of PySCF into configurations and applies the sign,
+`cisd_dets` and `ci_to_dets` select the configurations, and `mps_env_isometries` returns the
+result as isometries for `trial_mps()`
+([`python/gpu_dmrg/state/ci.py`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/python/gpu_dmrg/state/ci.py)).
+The option `ci_guess` of the PySCF interface performs the CI calculation and the conversion
+([CI starting guess](/pyscf#sec-ciguess)). It is available for U(1) calculations. When
+a retained state is available as well, the run starts from the retained state.
+
+</Callout>
+
+## Saved states and checkpoints [#sec-start-saved]
+
+The isometries of a state can be written to disk and read by a later session, which makes
+it possible to continue a calculation across separate jobs.
+
+`save_isometries()` writes the retained state. With `set_checkpoint()` the engine writes a
+**checkpoint** by itself after every half sweep: the isometries this half sweep produced,
+the wavefunction at the end of the chain, and a record of the lowest energy found so far.
+`trial_isometries()` starts a run from either.
+
+The energy record makes the continuation consistent. The energy of a run is the lowest of
+all its sweeps ([chapter 3](/theory/03-algorithm#eq-sweep-energy)), and a run that is continued
+from a checkpoint should report the lowest energy of both parts. This is only meaningful
+if both parts solve the same problem. The record therefore contains a checksum of the
+integrals, the weights of the roots and the bond dimension, and the saved energy is carried
+over only when all three agree with the new run.
+
+A saved state is a directory with one file per isometry, a file with the wavefunction, and
+a text file with the description: symmetry, number of orbitals, target quantum numbers,
+side, number of roots, the energy record and the order of the orbitals. The directory is
+written under a temporary name and renamed when it is complete, so that an interrupted
+write never leaves a damaged checkpoint.
+
+<Callout title="In the code">
+
+`Checkpointer`
+([`src/compop/sweep/checkpoint.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/checkpoint.cpp))
+writes after each half sweep, called from `BondStep::half`, and `save_retained` writes a
+retained state. The files are written by `write_isometry_dir` and the energy record is
+`EnergyRecord` with the checksum `integral_fingerprint` and the test `continued_by`
+([`src/compop/store/serialize.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/store/serialize.cpp)).
+The same file holds the formats of the scratch files of
+[chapter 10](/theory/10-memory#sec-mem-ooc): `write_renorm_block`, `write_blockc` and
+`write_dotblockvec`. The session calls are `Session::save_isometries`,
+`Session::set_checkpoint` and `Session::trial_isometries`.
+
+</Callout>
+
+## Which starting point to use [#sec-open]
+
+This chapter states what each starting point does. It does not name one that is best for
+every molecule, because there is none. Which starting point leads to the lowest state depends
+on the molecule and, irregularly, on the bond dimension, so a result at one bond dimension
+says little about the next. A run in the wrong state also gives no sign of it
+(@sec-start-why), so every case needs an independent reference: a second run from another
+starting point, a known value of $\langle \hat S^2 \rangle$, or an energy from another
+method. The function `analyze_convergence` of the PySCF interface
+([Checking a run before you trust it](/pyscf)) collects the indications that are
+available.
+
+## Code map
+
+| concept | equation | function / type | file |
+|---|---|---|---|
+| order of the orbitals | @eq-order-k, @eq-order-laplacian | `exchange_interaction_matrix`, `fiedler_order`, `canonical_fiedler_sign`, `ReorderOptions`, `ReorderMode`, `permute_orbitals`, `to_orbital_order`, `check_order` | `src/compop/core/reorder.cpp` |
+| choice of the order in a session | | `Session::resolve_order` | `src/compop/api/session.cpp` |
+| warm-up selection | @eq-warmup-target, @eq-warmup-mu | `lowest_h_eigvecs`, `BlockHSeeder`, `Su2Ops::warmup` | `src/compop/sweep/seed.cpp`, `src/compop/sweep/warmup.cpp`, `src/compop/sweep/ops_su2.cpp` |
+| kinds of start | | `StartState`, `StartKind`, `ChainSeeder` | `src/compop/sweep/start_state.cpp`, `src/compop/sweep/warmup.cpp` |
+| retained state, new Hamiltonian | | `Session::restart` | `src/compop/api/session.cpp` |
+| matrix product state from outside | | `Session::trial_mps`, `Session::export_isometries`, `state::validate`, `state::to_blockc` | `src/compop/api/session.cpp`, `src/compop/state/mps.cpp` |
+| CI wavefunction | @eq-ci-svd | `dets_to_mps`, `ci_encoding`, `cisd_dets`, `ci_to_dets`, `mps_env_isometries` | `python/gpu_dmrg/state/ci.py` |
+| checkpoints and saved states | | `Checkpointer`, `Session::save_isometries`, `Session::set_checkpoint`, `Session::trial_isometries` | `src/compop/sweep/checkpoint.cpp`, `src/compop/api/session.cpp` |
+| files | | `write_isometry_dir`, `EnergyRecord`, `integral_fingerprint`, `write_renorm_block`, `write_blockc`, `write_dotblockvec` | `src/compop/store/serialize.cpp` |

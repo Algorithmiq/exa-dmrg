@@ -247,16 +247,8 @@ double g_csf_cnt[8] = {0, 0, 0, 0, 0, 0, 0, 0};
 double g_csf_work[4] = {0, 0, 0, 0}; // this rank's comp-S forming work by source class (comps_form_work)
 } // namespace
 
-// Build the complementary S factor lists (env dot order) on the GPU (complementary-operator "form intermediates on
-// the fly", Eq 24): the dot-recursion's S consolidation O.facs = Σ_k coeff_k·src_k (one factor per
-// distinct dot) done as a device-resident weighted reduction instead of the host bs_axpy. The sources
-// are the stored compop X.S, X.B, X.A^T and the site-extended bx.cre/des/IX — all M×M block-sparse on
-// X's basis; in the env dot order the Jordan-Wigner parity lives entirely in the 4×4 dot, so S is a
-// pure reduction (one transpose flag for X.A^T) — no parity-scaled blocks (unlike the sys order), no
-// matrix product, no host-materialized fac blocks. Same factors as the host reduction of the recipe
-// (comp_S_facs), bit-faithful up to GPU-reduction FP roundoff. The block-parts referenced are the
-// stored operators (streaming model preserved). Requires a CUDA device (the reduction throws without).
-// The recipe is comp_S_recipe_{env,sys}; this reduce-only path serves the gate and the non-fused build.
+// The device reduction of comp_S_recipe_{env,sys}, owner-filtered above one rank (declared in
+// algebra/dotblocks.hpp).
 std::map<std::array<int, 2>, DotOp> build_comp_S_facs_env_gpu(const RenormBlock& X,
                                                               int p,
                                                               const Integrals& ints,
@@ -306,6 +298,15 @@ std::map<std::array<int, 2>, DotOp> build_comp_S_facs_sys_gpu(const RenormBlock&
     return comp_S_repack(raw, bx.secs, bx.M, externals);
 }
 
+void comps_form_counts(double out[8]) {
+    for (int i = 0; i < 8; ++i)
+        out[i] = g_csf_cnt[i];
+}
+void comps_form_work(double out[4]) {
+    for (int i = 0; i < 4; ++i)
+        out[i] = g_csf_work[i];
+}
+
 // Device-region reduce of the matvec comp-S: form the S owner-partial into a rank-uniform
 // device region (Δq-enumerated layout — identical on every rank, not the owner-dependent
 // formed-block set), complete it slab by slab through the Distribution (NCCL/CUDA-aware, in place of the
@@ -319,24 +320,9 @@ std::map<std::array<int, 2>, DotOp> build_comp_S_facs_sys_gpu(const RenormBlock&
 // coexisting with the resident stores, the A/B stash and the matvec pools. Slabbing bounds both the
 // device scratch and the host download buffer; the slab sequence is derived from the rank-uniform
 // layout, so the per-slab collectives stay aligned across ranks.
-//
-// The completion is an allreduce even though each rank keeps only the keys it owns. A reduce into
-// each key's owner moves half a ring allreduce's bytes, but it needs one collective per owner
-// instead of one per budget-sized slab: at many ranks the transfer splits into many more, smaller
-// calls, whose effective rate drops by more than the halved volume gains. Turning the volume win
-// into a time win needs one collective for the whole slab that still delivers each rank only its
-// share (a reduce-scatter), and that in turn needs a layout carrying one equal-sized piece per
-// rank inside every slab. With the current layout the allreduce's bandwidth beats the reduce's
-// latency.
-void comps_form_counts(double out[8]) {
-    for (int i = 0; i < 8; ++i)
-        out[i] = g_csf_cnt[i];
-}
-void comps_form_work(double out[4]) {
-    for (int i = 0; i < 4; ++i)
-        out[i] = g_csf_work[i];
-}
-
+// The completion is one collective per slab: an all-reduce, or with Distribution::s_slab_directed a
+// reduce to the slab's group and a hand-on inside the group. Collective: every rank calls it with the
+// same recipe.
 std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RenormBlock& X,
                                                          std::vector<SContrib>& recipe,
                                                          const std::vector<DenseMatrix>& dots,
@@ -471,7 +457,7 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RenormBlock& X,
     }
 
     // Slab partition: each (i,s) key's slots were appended contiguously above (in the rank-uniform
-    // didsPer order), so consecutive keys form a contiguous sub-region that can be formed, completed
+    // didsAll order), so consecutive keys form a contiguous sub-region that can be formed, completed
     // and unpacked on its own. Slab boundaries fall only between keys, and the per-slab contribution
     // buckets keep the recipe order, so every output block still sees the same contributions in the
     // same sequence — bit-identical to forming the region whole. One key's region (≈ total/(2·K_ext))
@@ -486,30 +472,25 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RenormBlock& X,
         std::vector<RKey> keys;
     };
     std::vector<RSlab> slabs;
-    // The pipeline holds two slab buffers (ping-pong): the run's budget caps the slab so both together
-    // stay within half the baseline free device memory -- on a large card the configured budget wins,
-    // on a small one the slabs shrink. Every rank cuts the same slabs (one collective each).
+    // The pipeline holds at least two slab buffers (its depth, below). In a run the run's budget caps
+    // the slab (RunMemory::comps_slab_budget); without one it is the configured slab size, at most a
+    // quarter of the baseline free device memory. Every rank cuts the same slabs (one collective each).
     long budget = static_cast<long>(compop_comps_slab_doubles());
     if (const RunContext* run = current_run())
         budget = run->mem.comps_slab_budget();
     else if (const std::size_t cf = mem_device_baseline())
         budget = std::min(budget, static_cast<long>(cf / sizeof(double) / 4));
-    // Key order of the partition. Only one rank ever reads a key's values (Distribution::s_key_owner —
-    // the same function build_comp keys the µ S-coupling terms by), so grouping the keys by owner
-    // makes every slab the property of a single rank: its completion is then a directed reduce to
-    // that owner instead of an all-reduce over everybody, which halves the wire volume of the
-    // whole comp-S completion. Within an owner the keys stay ordered by (spin, external), which is
-    // what the stack former needs — it forms one GEMM column per key of a spin and requires those
-    // keys at a constant stride, and keys of one spin all carry the same slot pattern, hence the
-    // same length. Serially the owner is always this rank, so the map order is kept and the
-    // partition (and with it the forming's summation order) is exactly the serial one.
+    // Key order of the partition. Without the directed completion the map order is kept.
     // Directed completion: only one rank ever reads a key's values (Distribution::s_key_owner — the same
     // map build_comp keys the µ S-coupling terms by), so grouping the keys by their owner's host
     // makes every slab the property of a single host. Its completion is then a reduce to that
     // host's leader plus a node-local broadcast, which moves half of what an all-reduce moves while
     // still aggregating inside every host first. Grouping by host rather than by rank keeps the
     // slabs as large as an ungrouped partition's — a per-rank grouping would cut them into a
-    // handful of keys each and multiply the collective count instead.
+    // handful of keys each and multiply the collective count instead. Within a host the keys are
+    // ordered by (spin, external), which is what the stack former needs — it forms one GEMM column
+    // per key of a spin and requires those keys at a constant stride, and keys of one spin all carry
+    // the same slot pattern, hence the same length.
     const bool directed = dist.s_slab_directed();
     std::vector<const std::array<int, 2>*> korder;
     korder.reserve(layout.size());
@@ -720,8 +701,7 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RenormBlock& X,
         }
         // The layout enumerates every Δq-allowed sector pair, which is a superset of the pairs any
         // rank actually writes: the ratio below sizes what a structure-derived enumeration would
-        // save on the region — and therefore on the completion collective, the largest single cost
-        // of the sweep.
+        // save on the region and on its completion collective.
         if (prof_level() >= 3 && compop_mpi().rank == 0 && all_slots)
             std::fprintf(stderr,
                          "    [compS] owned slots %ld of %ld nonzero (%.0f%%)\n",
@@ -743,12 +723,11 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RenormBlock& X,
     };
     const auto sg_t0 = [sg_prof]() { return sg_prof ? cprof_now() : 0.0; };
 
-    // ---------------- Stack-GEMM S forming ------------------------------------------------------
+    // The stack-GEMM forming of S.
     // The fat S contributions are, per (dot, spin, transpose class, parity class), a weighted sum
     // of operators of one family:  S(i,s)[x] += Σ_c V[c,(i,s)] · op(src_c[x]).
     // The gather-reduce executor realizes that as one scaled read of every source block per
-    // entry — a few percent of HBM on transpose-heavy, tile-poor access, and the dominant build
-    // cost. Here the same recipe entries execute as DGEMMs: the bucket's operators are gathered
+    // entry. Here the same recipe entries execute as DGEMMs: the bucket's operators are gathered
     // once into a uniform stack (their logical blocks are block-sparse and data-dependent, so the
     // gather unions the block structure and zero-fills what an operator does not carry, applying
     // each operator's own transpose), then per sector block x one column-major GEMM
@@ -771,7 +750,7 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RenormBlock& X,
         std::vector<SgOp> ops;                // address order
         std::map<std::array<int, 2>, int> ux; // (bra,ket) → union block index
         std::vector<std::array<int, 4>> ublk; // per union block: bra, ket, rows, cols
-        std::vector<long> xoff;               // stack offset of union block x (nc × elems_x each)
+        std::vector<long> xoff;               // row offset of union block x inside its piece
         long stack_total = 0;
         std::vector<double> V;  // nc × nkeys(spin), column-major
         std::vector<int> piece; // gather piece of each union block (bounded stack)

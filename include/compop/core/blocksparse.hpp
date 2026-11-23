@@ -30,7 +30,7 @@ std::vector<SecRange> sector_ranges(const std::vector<SZ>& qn);
 // The four centre-site (dot) states |0>, |↑>, |↓>, |↑↓>: quantum number and particle count of
 // each. Shared by every layer that resolves a dot index (wavefunction, decimation, term builds).
 // These are the U(1) states; the mode-aware accessors are dot_qn()/n_dot_states()
-// (common/symmetry.hpp), which agree with this table in U1 mode.
+// (compop/core/symmetry.hpp), which agree with this table in U1 mode.
 inline const SZ kSiteQN[4] = {SZ{0, 0}, SZ{1, 1}, SZ{1, -1}, SZ{2, 0}};
 inline constexpr int kSiteN[4] = {0, 1, 1, 2};
 
@@ -53,8 +53,11 @@ public:
         }
         return *this;
     }
+    // The identity, anonymous while none is set.
     const OpId& get() const { return id_; }
+    // Names the operator.
     void set(const OpId& id) { id_ = id; }
+    // Whether an identity is set.
     bool named() const { return id_.named(); }
 
 private:
@@ -85,9 +88,13 @@ struct BlockSparseOp {
     OpIdTag id;                  // the operator this is (anonymous unless stamped)
     StubWhy why = StubWhy::None; // set with the stub or shell form
 
+    // Number of stored blocks.
     int nblocks() const { return static_cast<int>(blk.size()); }
+    // Whether the blocks hold their diagonal only.
     bool shell() const { return !vrows.empty(); }
+    // Diag for a shell, else Full.
     HostForm host_form() const { return shell() ? HostForm::Diag : HostForm::Full; }
+    // True row and column count of block i.
     int brows(int i) const { return vrows.empty() ? blk[i].rows() : vrows[i]; }
     int bcols(int i) const { return vcols.empty() ? blk[i].cols() : vcols[i]; }
     std::size_t elems() const { // stored doubles (memory footprint)
@@ -104,6 +111,8 @@ struct BlockSparseOp {
             n += static_cast<std::size_t>(vrows[i]) * vcols[i];
         return n;
     }
+    // The dense braDim × ketDim matrix: every block copied to its sector ranges, zero elsewhere. Not for a
+    // shell, whose blocks hold the diagonal only.
     DenseMatrix to_dense(const std::vector<SecRange>& braS,
                          int braDim,
                          const std::vector<SecRange>& ketS,
@@ -120,7 +129,7 @@ inline OperandId operand_id(const BlockSparseOp& op, int x) {
 // Build a block-sparse operator from a dense one by quantum-number selection (block-sparse
 // DMRG: sparsity is structural, from symmetry — no magnitude threshold). A
 // (bra-sector, ket-sector) block is kept iff the operator's symmetry allows that transition
-// (sym_allows, common/symmetry.hpp); every such block is kept in full, all others are
+// (sym_allows, compop/core/symmetry.hpp); every such block is kept in full, all others are
 // structural zeros and dropped. An operator may carry several symmetries (e.g. the U(1) Q, whose
 // Coulomb and exchange parts shift S_z differently). braS/ketS are the sector ranges of O's
 // row/column basis. See op_sym() in renorm_block.hpp for an operator family's symmetry.

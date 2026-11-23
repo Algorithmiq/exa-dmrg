@@ -137,9 +137,9 @@ std::vector<SecRange> rd_secs(std::istream& is) {
 } // namespace
 
 void write_bsop(std::ostream& os, const BlockSparseOp& op) {
-    // Full operators keep the original format (count, bra, ket, blocks). Shells/stubs (the A/B
-    // host-offload writes stub stores through the block file) are tagged by a negative count and
-    // additionally carry vrows/vcols — a round-trip preserves shell-ness exactly.
+    // Full operators are written as count, bra, ket, blocks. Shells/stubs (the A/B host-offload
+    // writes stub stores through the block file) are tagged by a negative count and additionally
+    // carry vrows/vcols, so a round-trip keeps them shells.
     if (op.shell()) {
         wr<std::int64_t>(os, -static_cast<std::int64_t>(op.nblocks()) - 1);
         wr_vec<int>(os, op.bra);
@@ -256,9 +256,8 @@ RenormBlock read_renorm_block(std::istream& is) {
     return rb;
 }
 
-// A checkpoint holds the full centre-site slot range (four dot slices, sixteen dot pairs) whatever
-// the run's symmetry mode, so the layout is mode-independent; the slots a mode does not use are
-// empty and cost their length field.
+// An isometry is written with all four dot slices whatever the run's symmetry mode, so its layout is
+// mode-independent; a slice a mode does not use is empty and costs its length fields.
 void write_blockc(std::ostream& os, const BlockC& c) {
     for (int a = 0; a < 4; ++a)
         write_bsop(os, c.slice[a]);

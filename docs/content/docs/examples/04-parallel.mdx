@@ -1,0 +1,152 @@
+---
+title: "Several GPUs and MPI"
+description: "One calculation on several GPUs or CPU nodes, and several calculations side by side."
+---
+
+The engine distributes one calculation over several processes with MPI
+([chapter 11](/theory/11-mpi)). Each process, called a rank, works on its own GPU or with its
+own processor cores, and the ranks may run on several nodes. The script changes in two places:
+the session receives the communicator, and the script is started with the MPI launcher.
+
+## One calculation on several GPUs [#sec-ex-mpi]
+
+```python
+from fe2s2 import E_REF_SINGLET, NELEC, integrals
+from gpu_dmrg import Dmrg
+from mpi4py import MPI
+
+comm = MPI.COMM_WORLD
+h1e, eri, ecore = comm.bcast(integrals() if comm.Get_rank() == 0 else None)
+
+s = Dmrg(h1e, eri, ecore, NELEC, 0, gpu=True, comm=comm, gpu_device="auto", reorder="fiedler")
+energy, dw = s.compute(max_bond=1000, n_sweeps=30, e_conv=1e-8, noise=[1e-4] * 4 + [1e-5] * 2)
+s2 = s.measure_s2()
+
+if comm.Get_rank() == 0:
+    print(f"E - E_ref = {energy - ecore - E_REF_SINGLET:.2e}   <S^2> = {s2:.4f}")
+s.cleanup()
+```
+
+```bash
+mpirun -n 4 python ground_state.py                       # four GPUs of one node
+srun -n 8 --gpus-per-task=1 python ground_state.py       # Slurm, also over several nodes
+```
+
+Every rank executes the whole script. Three rules follow from this:
+
+- **Same calls on all ranks:** The session and all its methods work together across the
+  ranks. Every rank must create the session and call the same methods in the same order. A
+  call inside `if rank == 0:` blocks the run.
+- **Output on one rank:** The methods return their results on every rank. Printing and
+  writing files belong inside `if comm.Get_rank() == 0:`.
+- **One set of integrals:** The engine uses the integrals of rank 0 on all ranks. The example
+  reads the file on rank 0 and distributes the arrays, which also avoids that several ranks
+  download the file at the same time.
+
+The number of ranks changes the order in which floating-point numbers are summed. The
+energies of runs on different numbers of ranks therefore differ in their last digits.
+
+## Which GPU a rank uses [#sec-ex-gpu-auto]
+
+With `gpu_device="auto"` the engine gives every rank of a node its own GPU. It works both when
+all ranks see all GPUs of the node, as under `mpirun`, and when the launcher shows each rank
+only its own GPU, as under `srun --gpus-per-task=1`. At the start of the run the engine checks
+that no two ranks share a GPU and stops otherwise.
+
+`local_gpu_device()` returns the index that `"auto"` selects on the calling rank:
+
+```python
+import gpu_dmrg
+
+device = gpu_dmrg.local_gpu_device(comm)
+print(comm.Get_rank(), device, gpu_dmrg.gpu_pci_bus_id(max(device, 0)))
+```
+
+An explicit index, for example `gpu_device=comm.Get_rank()` on one node, is taken as it is
+and not checked.
+
+## How the GPUs exchange data [#sec-ex-transport]
+
+The ranks exchange parts of the operators and of the wavefunction during the sweep. The engine
+selects the fastest available way ([chapter 11](/theory/11-mpi#sec-mpi-transport)): directly
+between the GPUs with NCCL, through an MPI library that accepts GPU memory, or through host
+memory. After a calculation the choice can be queried:
+
+```python
+if comm.Get_rank() == 0:
+    print(gpu_dmrg.device_collective_transport())    # "nccl", "cuda-aware-mpi" or "host-staged"
+    print(gpu_dmrg.nccl_skip_reason())               # empty when NCCL is in use
+```
+
+`"host-staged"` works everywhere and is the slowest of the three. If it is reported on a
+machine that should support one of the others, the second line names the reason.
+
+## Processors instead of GPUs [#sec-ex-cpu-mpi]
+
+Without GPUs the ranks divide the work in the same way. Each rank uses `n_threads` OpenMP
+threads, so that the product of ranks and threads should match the number of cores:
+
+```python
+s = Dmrg(h1e, eri, ecore, NELEC, 0, gpu=False, comm=comm, n_threads=12, reorder="fiedler")
+energy, dw = s.compute(max_bond=250, n_sweeps=30, e_conv=1e-8, noise=[1e-4] * 4 + [1e-5] * 2)
+```
+
+```bash
+mpirun -n 4 --map-by slot:PE=12 python ground_state_cpu.py    # Open MPI: 12 cores per rank
+```
+
+## Memory [#sec-ex-mpi-memory]
+
+Several ranks divide the stored operators among each other, so that a calculation that
+exceeds the memory of one GPU can fit on several
+([chapter 11](/theory/11-mpi#sec-mpi-stores)). Out-of-core storage is set per session as for
+one rank, and every rank writes to its own subdirectory of `scratch_dir`:
+
+```python
+s = Dmrg(h1e, eri, ecore, NELEC, 0, gpu=True, comm=comm, gpu_device="auto",
+         ooc=True, scratch_dir="/scratch/fe2s2", tuning={"plan_strict": 1})
+```
+
+After every sweep the engine estimates the memory of the next one
+([chapter 10](/theory/10-memory#sec-mem-plan)). With `plan_strict` set to 1 the run stops
+before a sweep that is not expected to fit. By default it prints a warning and continues.
+
+{/* TODO(perf): describe spin-adapted runs on several ranks after the perf merge */}
+
+## Several calculations side by side [#sec-ex-farm]
+
+Independent calculations, such as the six spin states of the
+[spin ladder](/examples/02-ground-state#sec-ex-ladder), need no communication. A session on
+the communicator `MPI.COMM_SELF` belongs to one rank alone, so that every rank can work
+through its own share of the list on its own GPU:
+
+```python
+import gpu_dmrg
+from fe2s2 import E_REF_SINGLET, NELEC, integrals
+from gpu_dmrg import Dmrg
+from mpi4py import MPI
+
+world = MPI.COMM_WORLD
+h1e, eri, ecore = world.bcast(integrals() if world.Get_rank() == 0 else None)
+device = gpu_dmrg.local_gpu_device(world)
+
+spins = (0, 2, 4, 6, 8, 10)
+ladder = {}
+for two_s in spins[world.Get_rank() :: world.Get_size()]:
+    s = Dmrg(h1e, eri, ecore, NELEC, two_s, gpu=True, sym="su2", reorder="fiedler",
+             comm=MPI.COMM_SELF, gpu_device=device)
+    ladder[two_s], dw = s.compute(max_bond=250, n_sweeps=30, e_conv=1e-8)
+    s.cleanup()
+
+results = world.gather(ladder)
+if world.Get_rank() == 0:
+    for two_s, energy in sorted((k, v) for part in results for k, v in part.items()):
+        print(f"S = {two_s // 2}   E - E_ref = {energy - ecore - E_REF_SINGLET:.2e}")
+```
+
+```bash
+mpirun -n 6 python ladder.py
+```
+
+The GPU index is taken from `local_gpu_device()` of the full communicator, because `"auto"`
+on a communicator with a single rank selects the first GPU on every rank.

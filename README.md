@@ -35,11 +35,11 @@ in [`docs/`](docs/) and is published as an internal wiki via GitHub Pages on eve
 ## Quick start (Python)
 
 ```python
-import _compop as q      # add the build/ directory to PYTHONPATH
+from gpu_dmrg import Dmrg      # pip install -e python/
 
 # h1e, g2e, ecore: active-space integrals (PySCF, chemist notation);
 # n_elec, two_sz define the target (N, 2Sz) sector.
-drv = q.Dmrg(h1e, g2e, ecore, n_elec, two_sz, gpu=True, ooc=True, n_threads=8)
+drv = Dmrg(h1e, g2e, ecore, n_elec, two_sz, gpu=True, ooc=True, n_threads=8)
 energy, dw = drv.compute(max_bond=1000, n_sweeps=10, e_conv=1e-7)
 
 s2 = drv.measure_s2()                      # measurements run against the retained MPS
@@ -49,7 +49,7 @@ drv.cleanup()
 ```
 
 The complete API — the UHF constructor, every method, and the full engine-gate table — is
-documented in [`docs/api.md`](docs/api.md). Complete PySCF-driven runs (N₂, N₃, benzene active
+documented in [`docs/content/docs/api.mdx`](docs/content/docs/api.mdx). Complete PySCF-driven runs (N₂, N₃, benzene active
 spaces) live in [`examples/`](examples).
 
 ## Running on a cluster
@@ -92,7 +92,8 @@ reformat commits are listed in [`.git-blame-ignore-revs`](.git-blame-ignore-revs
 ## Documentation
 
 The rendered documentation site (internal GitHub Pages) is built from [`docs/`](docs)
-by CI on every push to `main`; [`docs/api.md`](docs/api.md) is the API reference.
+by CI on every push to `main`. [`docs/content/docs/api.mdx`](docs/content/docs/api.mdx) is the
+API reference, and [`docs/README.md`](docs/README.md) describes how the site is written and built.
 
 ## Layout
 

@@ -1,0 +1,458 @@
+---
+title: "8 · Renormalization and block growth"
+description: "Decimation, the growth of a block as a projection, the prediction of the wavefunction and the warm-up."
+---
+
+When the eigenvalue problem of a bond is solved, three steps prepare the next bond
+([chapter 3](/theory/03-algorithm)). The **decimation** selects the states of the enlarged block
+that are kept. The **growth** expresses all operators of the enlarged block in these kept
+states. The **prediction** transforms the wavefunction into the basis of the next bond, where
+it serves as the starting vector of the next solve. This chapter derives the three steps in
+the block-sparse form of [chapter 6](/theory/06-block-sparse) and describes how the engine
+executes them. It closes with the forming of the complementary operators $P$ and $Q$ and with
+the warm-up that builds the first blocks.
+
+## Decimation [#sec-grow-decimate]
+
+### The reduced density matrix
+
+The solve returns the two-site wavefunction $\Psi_{l\,c_1 c_2\, r}$, with $l$ and $r$ the
+states of the left and the right block and $c_1$, $c_2$ those of the two sites. In a forward
+sweep the left block is enlarged by the site $c_1$. The states of the enlarged block are the
+products $|l\rangle \otimes |c_1\rangle$, four times as many as the block had. The reduced
+density matrix of the enlarged block is obtained by summing over everything else,
+
+<Equation id="eq-rho-block">
+
+$$
+\rho_{(l c_1),(l' c_1')} \;=\; \sum_i w_i \sum_{c_2\, r}
+\Psi^{i}_{l\,c_1 c_2\, r}\; \Psi^{i}_{l' c_1' c_2\, r} ,
+$$
+
+</Equation>
+
+where the sum over $i$ runs over the roots of the run with their weights, a single term for a
+ground-state calculation ([chapter 15](/theory/15-excited-states)). Its eigenvectors with the
+largest eigenvalues are the states that contribute most to the wavefunction
+([chapter 2](/theory/02-compression)).
+
+The wavefunction has a definite particle number and spin projection. A state of the enlarged
+block with quantum number $q$ can therefore only occur together with states of the rest of
+the chain with quantum number $q_\text{target} - q$, and $\rho$ has no elements between
+states of different $q$. It is block-diagonal, one block per quantum number, and each block
+is diagonalized separately. The dense $4M \times 4M$ matrix is never formed.
+
+One detail needs care. In the product basis the states of one quantum number are not
+adjacent, because each of the four site states shifts the quantum number of $|l\rangle$ by a
+different amount. The engine first collects the product states by quantum number and builds
+each block of $\rho$ directly from the corresponding blocks of $\Psi$.
+
+### Noise
+
+A two-site sweep can only keep states that already occur in $\Psi$. If a sector is missing
+from the basis of a block, the sweep may never find it, and the calculation converges to a
+state that is too high in energy. A common remedy is to add to the density matrix a small
+contribution of states that the Hamiltonian would generate from $\Psi$
+[@white1999; @chan2002]. With $O$ running over stored operators of the block that is
+decimated,
+
+<Equation id="eq-noise">
+
+$$
+N \;=\; \sum_i w_i \sum_{O} \operatorname{tr}_\text{rest}
+\Big[ (O \otimes 1)\,\Psi^i \Big] \Big[ (O \otimes 1)\,\Psi^i \Big]^{\mathsf T} ,
+\qquad
+\rho \;\leftarrow\; \rho + \lambda\, \operatorname{tr}(\rho)\, \frac{N}{\operatorname{tr}(N)} ,
+$$
+
+</Equation>
+
+where the trace runs over the part of the chain outside the enlarged block. The amplitude
+$\lambda$ is given per sweep by the `noise` schedule. The last sweep of a schedule must be
+free of noise, so that the final state is not perturbed. Noise is currently available for U(1)
+calculations only.
+
+### Selection
+
+All eigenvalues $\lambda_k$ of all blocks are sorted in descending order, and the
+eigenvectors of the $M$ largest are kept. The selection is global: a sector receives as many
+kept states as its eigenvalues earn, which may be none. The **discarded weight** of the bond
+is the part of the trace that is lost,
+
+<Equation id="eq-discarded">
+
+$$
+\varepsilon \;=\; 1 - \frac{\sum_{k \,\in\, \text{kept}} \lambda_k}{\sum_{k} \lambda_k} ,
+$$
+
+</Equation>
+
+the quantity used for the extrapolation of [chapter 3](/theory/03-algorithm#eq-extrapolation).
+The kept eigenvectors are sorted by quantum number, so that the new basis is again
+sector-ordered, and written as the four slices $C^{(a)}$ of the isometry
+([chapter 6](/theory/06-block-sparse#eq-blockc)): slice $a$ holds the components of the kept
+states on the product states with site state $a$.
+
+The first bond of a half sweep is not decimated, because its block consists of a single site
+and nothing has to be discarded.
+
+### Execution
+
+The blocks of $\rho$ are products of blocks of $\Psi$ and are computed as matrix products,
+on the GPU when the work is large enough and on the host otherwise. Small blocks are
+diagonalized in parallel on the processor cores with one thread each, large blocks one after
+the other with all threads, and blocks of dimension 1024 and above on the GPU. In a parallel
+run the sectors are divided among the ranks ([chapter 11](/theory/11-mpi#sec-mpi-grow)).
+
+<Callout title="In the code">
+
+`decimate_sys_bs` and `decimate_env_bs` build @eq-rho-block for the left and the right block,
+and the shared `decimate_core` diagonalizes, selects, computes @eq-discarded and assembles
+the isometry `BlockC`
+([`src/compop/decimate/renorm_bs.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/decimate/renorm_bs.cpp)).
+`group_by_qn` collects the product states by quantum number. @eq-noise is `noise_density`
+and `mix_noise_density`, with the operators chosen and the schedule checked (`fit_noise_schedule`) by
+[`src/compop/sweep/noise.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/noise.cpp).
+The matrix products run through `GpuDenseBatch` on the GPU when a call carries at least
+$10^8$ floating-point operations (setting `gpu_dense`), and the eigensolver on the GPU is
+`gpu_eigh` (setting `gpu_eigh`). `density_sys` and `density_env`
+([`include/compop/core/blockvec.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/core/blockvec.hpp))
+form the dense matrix for the tests.
+
+</Callout>
+
+## Growth as a projection [#sec-grow-projection]
+
+### The operators of the enlarged block
+
+Let $O$ be an operator of the enlarged block in the product basis. Fixing the site state on
+both sides gives sixteen matrices that act on the states of the old block,
+
+<Equation id="eq-dot-blocks">
+
+$$
+O_{ab} \;=\; \langle a |\, O \,| b \rangle , \qquad a, b \in \{ 0, \uparrow, \downarrow, \uparrow\downarrow \} .
+$$
+
+</Equation>
+
+The kept states are given by the isometry $C$ with its slices $C^{(a)}$. The operator in the
+kept basis is the projection $C^{\mathsf T} O\, C$, and with @eq-dot-blocks it becomes a sum
+over pairs of site states,
+
+<Equation id="eq-grow">
+
+$$
+O' \;=\; C^{\mathsf T} O\, C \;=\; \sum_{a b} C^{(a)\,\mathsf T}\, O_{ab}\; C^{(b)} .
+$$
+
+</Equation>
+
+Each term is a product of three matrices of the dimension of the old and the new block. The
+operator in the product basis, which would be sixteen times larger, never has to exist.
+
+### Recipes
+
+Every operator of the enlarged block is a sum of products of an operator of the old block
+and an operator of the site. The creation operator of an orbital of the old block, for
+example, is the stored creation operator times the identity of the site, and the pair
+operator $A_{ip}$ of an old orbital $i$ and the new orbital $p$ is the stored
+$a^\dagger_i$ times the site operator $a^\dagger_p$. For the matrices @eq-dot-blocks this
+means
+
+<Equation id="eq-recipe">
+
+$$
+O_{ab} \;=\; \sum_{\text{contributions}} w \; d_{ab} \;\, \text{src} ,
+$$
+
+</Equation>
+
+where each contribution consists of a stored operator of the old block (src, possibly
+transposed), a $4 \times 4$ matrix $d$ of the site and a number $w$ that contains integrals
+and signs. The list of contributions of an operator is its **recipe**. The recipes of the
+operator families are:
+
+- **Creation operators:** one contribution each, the stored operator times the identity of
+  the site, or the site operator times the identity of the block.
+- **Pair operators $A$, $B$:** the stored pair operator when both orbitals are in the old
+  block, a stored creation or annihilation operator times a site operator when one of them
+  is the new orbital, and a product of two site operators when both are.
+- **Complementary $S$:** the stored $S$, and every term of its defining sum
+  ([chapter 5](/theory/05-complementary-operators#eq-s)) in which one, two or all three summed
+  orbitals are the new orbital. These terms contain the stored pair operators and creation
+  operators of the block, weighted with integrals. The sum is thus extended by the couplings
+  of the new orbital only, and never recomputed from the beginning.
+- **Block Hamiltonian $H^X$:** the stored Hamiltonian, the Hamiltonian of the single
+  orbital, and the coupling between the two. In the coupling the integral sums over the new
+  orbital are evaluated exactly and stored as $4 \times 4$ site matrices.
+- **Complementary $P$, $Q$:** not grown. They are formed at the bond that needs them
+  (@sec-grow-pq).
+
+The fermionic signs follow the rule of [chapter 4](/theory/04-molecules). When the new site
+comes after the block in the order of the orbitals, a site operator that changes the
+particle number acquires the parity of the block, which is a sign per sector
+([chapter 6](/theory/06-block-sparse#eq-parity)). When the site comes first, the parity acts on
+the site and is part of the $4 \times 4$ matrix.
+
+<Callout title="In the code">
+
+A contribution is an `SContrib`
+([`src/compop/algebra/dotblocks_internal.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/algebra/dotblocks_internal.hpp))
+with the key of the operator it belongs to, the index `did` of its site matrix in a common
+table, the source `src`, the weight `w`, the transpose flag `tr` and the parities `parBra`
+and `parKet`. The recipes are built by `comp_normal_recipe_sys` / `_env` (creation and pair
+operators), `comp_S_recipe_sys` / `_env`, `comp_H_recipe_sys` / `_env` and
+`comp_PQ_recipe_sys` / `_env`
+([`src/compop/algebra/recipes_u1.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/algebra/recipes_u1.cpp)),
+where `sys` and `env` are the growth of the left and of the right block. `comp_grow_recipe`
+combines them into the recipe of one growth step. The operators of a single orbital and the
+exact operators of small blocks come from `build_explicit_block`, `block_hamiltonian`,
+`comp_S`, `comp_P` and `comp_Q`
+([`src/compop/store/renorm_block.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/store/renorm_block.cpp)),
+which also serve as the reference of the tests.
+
+</Callout>
+
+### The first blocks
+
+The recursion needs a start. The block of a single orbital is built from the $4 \times 4$
+site operators and the exact complementary operators of that orbital. At the two ends of the
+chain a block without orbitals, of dimension one, stands in for the missing neighbour, so
+that the first and the last bond are treated like every other.
+
+<Callout title="In the code">
+
+`init_renorm_block` and `init_vacuum_block`
+([`src/compop/store/renorm_block.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/store/renorm_block.cpp)).
+
+</Callout>
+
+## The growth on the GPU [#sec-grow-gpu]
+
+Inserting @eq-recipe into @eq-grow gives the sequence of operations for one operator. The
+contributions that share a site matrix are added first, and the result is projected with two
+matrix products,
+
+<Equation id="eq-fused">
+
+$$
+F \;=\; \sum w \;\text{src} , \qquad
+P_1 \;=\; F\, C^{(b)} , \qquad
+M \;=\; C^{(a)\,\mathsf T} P_1 , \qquad
+O' \;\mathrel{+}=\; d_{ab}\, M .
+$$
+
+</Equation>
+
+The stored operators of the old block and the four slices of the isometry are copied to the
+GPU once per growth step. The intermediates $F$, $P_1$ and $M$ exist only on the GPU and only
+for a short time.
+
+**Batches.** The operations of all operators are collected into batches whose intermediates
+fit a memory budget, and each batch is executed as a whole: all additions, then all first
+products, then all second products, then the accumulation into the outputs. An operator
+with more contributions than one batch can hold is spread over several, and its output
+accumulates. The budget is `grow_res_chunk_doubles` (`COMPOP_GROW_RES_CHUNK_DOUBLES`,
+default 2 GB).
+
+**The matrix–vector product and the growth share the GPU.** The growth begins by releasing
+the buffers of the matrix–vector product, so that the two never hold their memory at the
+same time ([chapter 10](/theory/10-memory#sec-mem-phases)).
+
+**The grown pair operators stay on the GPU.** The pair operators $A$ and $B$ of the grown
+block are the input of the next bond: the next forming of $P$ and $Q$ reads them, and so
+does the next growth step. When they fit, the growth therefore writes them into a buffer
+that remains on the GPU, the **stash**. Two such buffers alternate. The stash written by one
+growth step is the source of the next, whose results fill the other buffer. The stash is
+also what allows the host copy of these operators to be dropped
+([chapter 10](/theory/10-memory#sec-mem-offload)).
+
+**The old block is released early.** While a block is grown, the old and the new block
+exist at the same time, which is the largest amount of host memory a bond needs. The growth
+therefore reports when it has read the old block, and the sweep frees it before the new
+block is complete.
+
+**In a parallel run** a rank grows only the pair operators and creation operators it owns,
+and the complementary $S$ and $H^X$ are completed across the ranks
+([chapter 11](/theory/11-mpi#sec-mpi-grow)).
+
+Without a GPU the same recipes are evaluated on the host, operator by operator.
+
+<Callout title="In the code">
+
+`grow_renorm_bs_gpu` and `grow_renorm_left_bs_gpu` grow the right and the left block on the
+GPU, `grow_renorm_bs` and `grow_renorm_left_bs` on the host, and `grow_renorm` and
+`grow_renorm_left` are the dense reference
+([`src/compop/store/renorm_block.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/store/renorm_block.cpp)).
+On the GPU `form_project_all_sys_gpu` / `form_project_all_env_gpu` build the recipe, call
+`gpu_bs_release_matvec_buffers` and run `form_and_project_facs_gpu`
+([`src/compop/renorm/grow_gpu.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/renorm/grow_gpu.cpp)),
+which builds the batches of @eq-fused and executes each through
+`gpu_resident_batched_gemm`
+([`src/compop/backend/gpu/resident_exec.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/backend/gpu/resident_exec.cu)).
+A batch is described by lists of `ResidentRed` (the additions and the accumulation) and
+`ResidentGemm` (the products)
+([`include/compop/algebra/resident_exec.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/algebra/resident_exec.hpp)).
+The size of the intermediates is estimated by `estimate_grow_res_doubles`
+([`src/compop/renorm/estimate.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/renorm/estimate.cpp)).
+The stash is a `GpuBondCtx`
+([`include/compop/store/residency.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/store/residency.hpp)),
+and the early release is the callback `on_sources_done`. On the host,
+`form_project_all_host` calls `form_and_project_facs_host`, which adds the contributions
+with `reduce_recipe_each` and projects with `trunc_dot_bs`
+([`src/compop/renorm/grow_host.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/renorm/grow_host.cpp)).
+`take_projected` moves the results into the new `RenormBlock`.
+
+</Callout>
+
+## Forming P and Q [#sec-grow-pq]
+
+The complementary operators $P$ and $Q$ are not stored
+([chapter 5](/theory/05-complementary-operators)). By their definition
+([chapter 5](/theory/05-complementary-operators#eq-p)) they are sums over the pair operators of
+their block with integrals as coefficients, and the projection @eq-grow is linear. Projecting
+$P$ therefore gives the same result as forming it from the projected pair operators, and the
+forming can wait until the bond that needs $P$ and $Q$.
+
+There the forming is one large matrix product per pair of sectors. The blocks of all
+contributing pair operators are written as the rows of one matrix $A_\text{stack}$, the
+integrals as a matrix $W$ with one row per formed operator, and
+
+<Equation id="eq-wastack">
+
+$$
+\text{Out} \;=\; W \cdot A_\text{stack}
+$$
+
+</Equation>
+
+contains the blocks of all formed operators as its rows. The source blocks are read from the
+stash on the GPU. When the product is too large for the memory budget it is divided along
+the rows of the output, that is, into groups of formed operators. Dividing it along the
+summed index instead would turn one large product into many small ones and make the forming
+much slower.
+
+<Callout title="In the code">
+
+`form_comp_P_gpu` and `form_comp_Q_gpu` with `wastack_gpu`
+([`src/compop/algebra/comp_pq_forming.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/algebra/comp_pq_forming.cpp)).
+The budget is `wastack_chunk_doubles` (`COMPOP_WASTACK_CHUNK_DOUBLES`, default 2 GB), and
+`formpq_resident` (`COMPOP_FORMPQ_RESIDENT`) decides whether the formed operators stay on the
+GPU ([chapter 10](/theory/10-memory#sec-mem-plan)). `form_comp_P` and `form_comp_Q` are the host
+versions. The sweep calls the forming through `ensure_block_pq`. The time of the forming is
+reported per sweep in the `[pqform]` line ([chapter 12](/theory/12-profiling)).
+
+</Callout>
+
+## Prediction [#sec-grow-predict]
+
+The solve of the next bond converges much faster from a good starting vector. The best
+available one is the wavefunction just computed, expressed in the basis of the next bond.
+In a forward sweep the next bond lies one site to the right: the left block and the first
+site are replaced by the kept states of the enlarged block, the second site becomes the
+first, and the right block is split into the new second site and the smaller right block
+behind it. Both changes of basis are known. The first is the isometry $C^\text{sys}$ of the
+decimation just performed, the second the isometry $C^\text{env}$ that produced the right
+block in the previous half sweep. With $\Psi[c_1, c_2]$ the matrix of the wavefunction for
+fixed site states,
+
+<Equation id="eq-predict">
+
+$$
+G[c_1'] \;=\; \sum_{c_1} C^{\text{sys}\,(c_1)\,\mathsf T}\; \Psi[c_1, c_1'] ,
+\qquad
+\Psi'[c_1', c_2'] \;=\; G[c_1']\;\, C^{\text{env}\,(c_2')\,\mathsf T} .
+$$
+
+</Equation>
+
+The backward direction is the mirror image. The result has the block structure of the next
+bond. It is not the exact wavefunction there, because the kept states do not span the
+states the previous half sweep discarded, but it is close to it.
+
+In a parallel run the terms of @eq-predict are divided among the ranks
+([chapter 11](/theory/11-mpi#sec-mpi-grow)), and large predictions run on the GPU like the
+density matrix.
+
+<Callout title="In the code">
+
+`predict_forward_bs` and `predict_backward_bs`
+([`src/compop/decimate/renorm_bs.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/decimate/renorm_bs.cpp)),
+called from `U1Ops::predict`. Without an isometry of the previous half sweep they return an
+empty state and the solve starts without a guess.
+
+</Callout>
+
+## The warm-up [#sec-grow-warmup]
+
+Before the first sweep the blocks of one side must exist for every bond
+([chapter 3](/theory/03-algorithm)). The **warm-up** builds them by growing a block site by site
+without a wavefunction to decimate. It chooses the kept states from the Hamiltonian of the
+block alone.
+
+At each step only the block Hamiltonian of the enlarged block is built, one operator
+instead of the complete set. Its lowest eigenstates are candidates for the kept states.
+Taking simply the lowest ones would select states of a single particle number, and the
+first sweep could not reach the others. The warm-up therefore fills the basis from all
+relevant particle numbers in turn. It estimates a chemical potential $\mu$ from the lowest
+eigenvalue of each particle number near the expected filling of the block, ranks the states
+of each particle number $N$ by $\lambda - \mu N$, and takes one state per particle number
+after the other until the limit `warmup_bond` is reached
+([chapter 14](/theory/14-starting-guesses#sec-start-warmup)). The complete set of operators is
+then grown once into the selected basis.
+
+When a run starts from given isometries, a retained state or a saved one
+([chapter 14](/theory/14-starting-guesses)), the warm-up only grows the operators through these
+isometries, on the GPU where one is available.
+
+<Callout title="In the code">
+
+`Warmup`
+([`src/compop/sweep/warmup.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/warmup.cpp))
+with `BlockHSeeder` for the selection and `ChainSeeder` for given isometries.
+`build_env_dotblocks` with `only_h` builds the block Hamiltonian, `lowest_h_eigvecs`
+([`src/compop/sweep/seed.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/seed.cpp))
+performs the selection, `blockc_from_dense` turns the selected vectors into an isometry, and
+`grow_renorm_left_bs` grows the operators.
+
+</Callout>
+
+## Spin-adapted runs [#sec-grow-su2]
+
+With SU(2) symmetry the three steps keep their form. The states are multiplets, a site has
+three of them, and the products of @eq-grow and @eq-predict each carry a coupling factor
+that depends on the spins ([chapter 16](/theory/16-spin-adaptation#sec-su2-weights)). The
+decimation keeps $M$ multiplets. The growth on the GPU uses the kernel of @sec-grow-gpu. The
+decimation and the prediction run on the host for now, and the noise term is not yet
+available.
+
+<Callout title="In the code">
+
+`grow_su2` with the host projection `trunc_dot_facs_su2` and the forming `form_PQ_su2`
+([`src/compop/renorm/grow_su2.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/renorm/grow_su2.cpp)),
+the entry `form_project_facs_gpu` of the GPU kernel
+([`src/compop/renorm/grow_gpu.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/renorm/grow_gpu.cpp)),
+and `decimate_su2`, `predict_forward_su2`, `predict_backward_su2` and `Su2Ops::warmup`
+([`src/compop/sweep/ops_su2.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/ops_su2.cpp)).
+
+</Callout>
+
+## Code map
+
+| concept | equation | function / type | file |
+|---|---|---|---|
+| density matrix and decimation | @eq-rho-block, @eq-discarded | `decimate_sys_bs`, `decimate_env_bs`, `decimate_core`, `group_by_qn`, `BlockC` | `src/compop/decimate/renorm_bs.cpp` |
+| noise | @eq-noise | `noise_density`, `mix_noise_density` | `src/compop/decimate/renorm_bs.cpp`, `src/compop/sweep/noise.cpp` |
+| dense products and eigensolver on the GPU | | `GpuDenseBatch`, `gpu_eigh` | `include/compop/backend/kernels.hpp`, `src/compop/decimate/renorm_bs.cpp` |
+| contribution and recipes | @eq-recipe | `SContrib`, `comp_normal_recipe_sys` / `_env`, `comp_S_recipe_sys` / `_env`, `comp_H_recipe_sys` / `_env`, `comp_PQ_recipe_sys` / `_env`, `comp_grow_recipe` | `src/compop/algebra/dotblocks_internal.hpp`, `src/compop/algebra/recipes_u1.cpp` |
+| first blocks, exact small blocks | | `init_renorm_block`, `init_vacuum_block`, `build_explicit_block`, `block_hamiltonian`, `comp_S`, `comp_P`, `comp_Q` | `src/compop/store/renorm_block.cpp` |
+| growth | @eq-grow | `grow_renorm_bs_gpu`, `grow_renorm_left_bs_gpu`, `grow_renorm_bs`, `grow_renorm_left_bs`, `grow_renorm`, `grow_renorm_left`, `take_projected` | `src/compop/store/renorm_block.cpp` |
+| growth on the GPU | @eq-fused | `form_project_all_sys_gpu`, `form_project_all_env_gpu`, `form_and_project_facs_gpu`, `gpu_resident_batched_gemm`, `ResidentRed`, `ResidentGemm`, `estimate_grow_res_doubles` | `src/compop/renorm/grow_gpu.cpp`, `src/compop/backend/gpu/resident_exec.cu`, `include/compop/algebra/resident_exec.hpp`, `src/compop/renorm/estimate.cpp` |
+| growth on the host | @eq-fused | `form_project_all_host`, `form_and_project_facs_host`, `reduce_recipe_each`, `trunc_dot_bs` | `src/compop/renorm/grow_host.cpp` |
+| stash and early release | | `GpuBondCtx`, `on_sources_done` | `include/compop/store/residency.hpp`, `src/compop/store/renorm_block.cpp` |
+| forming of $P$, $Q$ | @eq-wastack | `form_comp_P_gpu`, `form_comp_Q_gpu`, `wastack_gpu`, `form_comp_P`, `form_comp_Q`, `ensure_block_pq` | `src/compop/algebra/comp_pq_forming.cpp` |
+| prediction | @eq-predict | `predict_forward_bs`, `predict_backward_bs` | `src/compop/decimate/renorm_bs.cpp` |
+| warm-up | | `Warmup`, `BlockHSeeder`, `ChainSeeder`, `build_env_dotblocks`, `lowest_h_eigvecs`, `blockc_from_dense` | `src/compop/sweep/warmup.cpp`, `src/compop/sweep/seed.cpp` |
+| spin-adapted growth | | `grow_su2`, `trunc_dot_facs_su2`, `form_PQ_su2`, `form_project_facs_gpu` | `src/compop/renorm/grow_su2.cpp`, `src/compop/renorm/grow_gpu.cpp` |
+| spin-adapted decimation and prediction | | `decimate_su2`, `predict_forward_su2`, `predict_backward_su2`, `Su2Ops::warmup` | `src/compop/sweep/ops_su2.cpp` |

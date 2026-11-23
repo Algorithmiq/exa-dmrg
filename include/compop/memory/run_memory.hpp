@@ -6,9 +6,10 @@
 #include "compop/memory/forecast.hpp"
 
 // The memory side of a run: its capacities, measured once at its start, the bond phases the ledger
-// books its peaks under, and the forecast of the bond in progress. A facade over the ledger
-// (backend/memory.hpp), the capacities (memory/capacity.hpp) and the memory report
-// (memory/report.hpp); the planner (memory/planner.hpp) is not consulted.
+// books its peaks under, and the forecast and the plans of the bond in progress. A facade over the
+// ledger (backend/memory.hpp), the capacities (memory/capacity.hpp) and the memory report
+// (memory/report.hpp). It keeps the plans the ranks agreed on (memory/planner.hpp) for the
+// components to read.
 
 namespace compop {
 

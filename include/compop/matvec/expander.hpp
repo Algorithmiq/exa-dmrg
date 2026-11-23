@@ -14,12 +14,14 @@
 
 // The chain expansion of a symmetry: how a bond's term list becomes this rank's units and each
 // unit its GEMM chains over the packed Ψ/σ layout, and the preconditioner diagonal of the bond.
-// One implementation per symmetry, chosen from the run's SymmetryRules; only plan building reads it.
+// One implementation per symmetry, chosen from the run's SymmetryRules; plan building, the
+// preconditioner and the U(1) reference matvec read it.
 
 namespace compop {
 
 struct SU2Heff;
 
+// The interface of a chain expansion: this rank's units, their chains and the diagonal.
 class ChainExpander {
 public:
     virtual ~ChainExpander() = default;
@@ -76,6 +78,7 @@ public:
     // The units of every rank, and this rank's unit u.
     long total() const { return static_cast<long>(units_.size()); }
     const Unit& unit(long u) const { return units_[static_cast<std::size_t>(lo_ + u)]; }
+    // The L / R block sectors.
     const std::vector<SecRange>& Ls() const { return Ls_; }
     const std::vector<SecRange>& Rs() const { return Rs_; }
     // The packed layout and its lookup tables (the CPU matvec needs neither).

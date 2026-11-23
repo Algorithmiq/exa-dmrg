@@ -17,7 +17,9 @@ namespace compop {
 class Matvec;
 class RunMemory;
 
+// The options of one bond solve.
 struct BondSolveOptions {
+    // The Davidson's iteration cap and the residual norm it converges to.
     int max_it = 120;
     double rtol = 1e-7;
     // Take part in the device attempt and its vote (a run on the device, or any run whose ranks
@@ -36,6 +38,7 @@ struct BondSolveOptions {
     RunMemory* mem = nullptr;
 };
 
+// What a bond solve returns: the lowest root's energy, which Davidson solved the bond and its iterations.
 struct BondSolveResult {
     double energy = 0.0;
     bool device = false; // the device Davidson solved the bond

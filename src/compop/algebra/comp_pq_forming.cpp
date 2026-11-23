@@ -35,16 +35,12 @@
 namespace compop {
 
 // =====================  Complementary-operator forming (P,Q are linear in A,B)  =====================
-// The complementary P,Q are linear in the stored normal A,B blocks, so they
-// need not be stored or recursed — the engine forms them on the fly. From the
-// algebra (verified bit-exact against comp_P/comp_Q and the recursion-grown X.P/X.Q):
+// P and Q are linear in the stored A and B:
 //   P_ij^{st} = ½ Σ_{kl∈X.orbs} (ik|jl) · A_kl^{st,T}      (A_kl^{st}=a†_kσ a†_lτ ⇒ A^T = a_lτ a_kσ)
 //   Q_ij^{st} = δ_st Σ_{kl} (ij|kl) Σ_λ B_kl^{λλ}  −  Σ_{kl} (il|kj) · B_kl^{ts}  (B_kl^{λμ}=a†_kλ a_lμ)
-// i,j ∈ externals; k,l ∈ X.orbs. This CPU reference (a weighted block-sparse sum, bs_axpy of the
-// transposed/plain stored blocks) is the obviously-correct oracle the GPU W·Astack GEMM
-// (form_comp_*_gpu) is gated against, and the no-CUDA fallback. Because P,Q renormalize exactly as
-// A,B do (Cᵀ·O·C) and are linear in them, forming from the renormalized A,B reproduces the
-// recursion-grown X.P/X.Q bit-for-bit (up to FP summation order).
+// i,j ∈ externals; k,l ∈ X.orbs. The host forming is a weighted block-sparse sum (bs_axpy of the
+// transposed/plain stored blocks). P and Q renormalize as A and B do (Cᵀ·O·C), so the forming from
+// the renormalized A,B equals the recursion-grown X.P/X.Q up to summation order.
 OpStore<std::array<int, 4>> form_comp_P(const RenormBlock& X,
                                         const Integrals& ints,
                                         const std::vector<int>& externals) {
@@ -140,12 +136,8 @@ OpStore<std::array<int, 4>> form_comp_Q(const RenormBlock& X,
     return Q;
 }
 
-// ---- GPU forming (device-resident, VRAM-minimal): the complementary P,Q are weighted sums of the
-// stored A,B blocks (P_ij=½Σ(ik|jl)A_kl^T, Q_ij=δ_st Σ(ij|kl)Σ_λ B_kl^λλ − Σ(il|kj)B_kl^ts) — no matrix
-// product, so no Astack gather/packing. The A/B blocks are uploaded once (resident, single copy) and
-// the weighted sum is a reduction read directly from the op pool (transpose for P's A^T) via
-// gpu_resident_batched_gemm (no GEMMs). VRAM = A,B + P,Q (operator size); the ½(ik|jl)/(ij|kl)/(il|kj)
-// integral weights live in the reduction (no integrals on the GPU). Bit-faithful to form_comp_P/Q.
+// ---- Device forming of P and Q (form_comp_P_gpu, form_comp_Q_gpu): one GEMM of the integral weights
+// against the stacked source blocks per spin pair and output sector pair (wastack_gpu).
 
 namespace {
 // Resident-output backoff: the union output region must fit free VRAM with margin.
@@ -443,8 +435,8 @@ long piped_slab_budget() {
 }
 } // namespace
 
-// W·Astack batched GEMM — the complementary P,Q forming (Eqs 22-23) done as the contraction it actually
-// is: Q_ij = Σ_kl W_{(ij),(kl)}·B_kl is a matrix product (W = integrals). For each output sector pair
+// W·Astack batched GEMM — the P/Q forming as a matrix product: Q_ij = Σ_kl W_{(ij),(kl)}·B_kl with W
+// the integral weights. For each output sector pair
 // (ob,ok), stack the source blocks over the contracted index kl into Astack[nc × rows·cols] and GEMM the
 // weight matrix Wsub[nout × nc] against it → Out[nout × rows·cols] — one GEMM per (s,t, sector pair).
 // A weighted reduction would build O(externals²·orbs²·blocks) scalar reds on the host — the grow-host
@@ -458,7 +450,7 @@ long piped_slab_budget() {
 // (transpose) batch into the same layout accumulates through its own sequential launch; the
 // region must be zero-initialized by the caller (alloc_resident). A pair whose fixed_off entry is
 // −1 is skipped — the MPI caller forms the region one slab of pairs at a time. Returns empty ops —
-// the caller builds diag shells over the layout. Classic mode (out_base == nullptr) is untouched.
+// the caller builds diag shells over the layout. Without out_base the outputs are returned as host operators.
 static std::vector<BlockSparseOp> wastack_gpu(const std::vector<const BlockSparseOp*>& src,
                                               const std::vector<std::vector<double>>& W,
                                               const std::vector<SecRange>& secs,
@@ -514,16 +506,16 @@ static std::vector<BlockSparseOp> wastack_gpu(const std::vector<const BlockSpars
 
     // Pass 2 (device-resident, chunked over output pairs): no host element gather/scatter. Per output
     // sector-pair (ob,ok), the Astack[nc×rc] gather (each source block → a stacked row, transposed for P)
-    // is a resident_red_kernel copy on the GPU (pre_reds, weight 1) reading the resident operand blocks;
+    // is a resident_red_gather_kernel copy on the GPU (pre_reds, weight 1) reading the resident operand blocks;
     // the W·Astack GEMM (Wsub[nout×nc]·Astack → Out[nout×rc]) runs pointer-referenced on the device; a
     // reduction brings only the per-pair Out back. Host builds descriptors only. Layout: per pair, nc
     // consecutive res row-blocks (rc each) are the [nc×rc] Astack, then a res Out block (nout·rc). The
-    // resident_red_kernel transpose (out[a,b]=src[b,a]) matches the host gather.
+    // transposing reduction (out[a,b]=src[b,a]) matches the host gather.
     //
     // The pairs are independent outputs (disjoint (ob,ok) blocks), so we process them in groups bounded by
     // a VRAM budget on the per-group res pool (Astack + Out) and scatter each group immediately — bounding
-    // both the device res pool and the host output transient at any M. A,B source blocks are referenced from `ctx`
-    // (device-resident, the "fits" / Route-B case) or uploaded per group by the executor (bounded to the group).
+    // both the device res pool and the host output transient at any M. A,B source blocks found in `ctx` are read
+    // on the device, the others are uploaded per group by the executor (bounded to the group).
     // Bit-identical to one call: each pair's GEMM is beta=0 into its own Out (no cross-pair/cross-group accumulation).
     const std::size_t BUDGET = compop_forming_budget_doubles(); // per-group res pool cap (COMPOP_WASTACK_CHUNK_DOUBLES)
     // A single output pair's Astack is nc×rc (nc = contributing source blocks). At a far grow this is a
@@ -539,7 +531,8 @@ static std::vector<BlockSparseOp> wastack_gpu(const std::vector<const BlockSpars
     //     with the external-pair count, so past a large-K/large-M threshold it alone exceeds any budget
     //     (and past 2^31 doubles its int size would silently wrap into a ~2^64-byte cudaMalloc).
     //     The output window [o0,o1) bounds it: same Astack per window, W row-sliced, partial Outs placed
-    //     at the window offset. A multi-piece pair sums its source-chunks per window (associative, <1e-10).
+    //     at the window offset. A multi-piece pair sums its source chunks per window, so its result depends on the
+    //     chunking in the last bits.
     // A pair that fits in one piece is scattered directly — bit-identical to the un-split path (and a
     // single non-transpose piece uses the block's own pointer, so a ctx-resident source still matches).
     struct Piece {
@@ -557,8 +550,8 @@ static std::vector<BlockSparseOp> wastack_gpu(const std::vector<const BlockSpars
         const int nc = static_cast<int>(pr.cb.size());
         // Output window [o0,o1): bounds the Out res block and the host assembly transient of a
         // multi-piece pair to ~budget (one output block, ow=1, is the irreducible floor). nout
-        // grows with the external-pair count, so at large K × large M an unwindowed nout·rc
-        // exceeds any budget — and past 2^31 doubles its int size silently wrapped.
+        // grows with the external-pair count, so the window also keeps nout·rc inside the int range
+        // of the executor's descriptors.
         const std::size_t nw_cap = rc ? std::max<std::size_t>(1, (BUDGET / 2) / rc) : static_cast<std::size_t>(nout);
         const int nw = static_cast<int>(std::min<std::size_t>(static_cast<std::size_t>(nout), nw_cap));
         if (!transpose_src) { // Q: output window × row-chunk (full nc). (nc+ow)·rpc·cols ≤ budget.

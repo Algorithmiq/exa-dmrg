@@ -17,7 +17,7 @@ Step 2 is optional but recommended: without it you must put `python/` on `PYTHON
 (or `sys.path`) in every script.
 
 > **Looking for the user-facing documentation?** The rendered
-> **[PySCF interface](../docs/pyscf.qmd)** chapter of the docs site is the narrative reference —
+> **[PySCF interface](../docs/content/docs/pyscf.mdx)** chapter of the docs site is the narrative reference —
 > the `fcisolver` contract, the solver parameters, what stock PySCF gives you, the multi-rank
 > rules, the scope table and the validation summary. *This* file is the install guide and the
 > operational deep dive: build recipes, the test-suite map, and the troubleshooting entries
@@ -101,7 +101,8 @@ own module, so the interface package is the interface and nothing else.
 | `gpu_dmrg.state.quimb` | the MPS as a quimb network of symmray arrays, and back | no |
 
 `gpu_dmrg` re-exports the fcisolver surface, so `from gpu_dmrg import DMRGCI, spin_square`
-resolves, and `gpu_dmrg.pyscf`, `gpu_dmrg.analysis` and `gpu_dmrg.state` (`Mps`) re-export their
+resolves. It also forwards `Dmrg` and the engine's module functions to the extension, which it
+loads on first use (`from gpu_dmrg import Dmrg`). Further, `gpu_dmrg.pyscf`, `gpu_dmrg.analysis` and `gpu_dmrg.state` (`Mps`) re-export their
 public names. `gpu_dmrg.scf` is an alias that re-exports `gpu_dmrg.pyscf` with the helpers it
 uses, public and private, so `from gpu_dmrg.scf import launcher_size, spin_square,
 analyze_convergence` resolves too. `launch`, `reorder`, `_engine` and the `state` modules import
@@ -500,7 +501,7 @@ follows dmrgscf, where `DMRGCI` is likewise the class.
 PySCF never calls these — they are the engine's own observables, forwarded so you do not
 have to reach past `mc.fcisolver` for them. All take no arguments (no `(state, norb, nelec)`,
 unlike the RDM family) and use the engine's types and conventions, documented in
-[docs/api.md](../docs/api.md):
+[docs/content/docs/api.mdx](../docs/content/docs/api.mdx):
 
 ```python
 sol = mc.fcisolver
@@ -531,14 +532,14 @@ sol._order                    # the order the last run used
 `'off'` is the default and is bit-identical to the solver without the feature. Restricted,
 unrestricted and `sym='su2'` (except `'fiedler-mi'`, whose probe needs the two-orbital mutual
 information). `kernel()` chooses the order, `approx_kernel()` reuses it. The engine-level
-interface is `Dmrg(reorder=...)` and `Dmrg.order()` ([docs/api.md](../docs/api.md)).
+interface is `Dmrg(reorder=...)` and `Dmrg.order()` ([docs/content/docs/api.mdx](../docs/content/docs/api.mdx)).
 
 On stretched N₂/6-31G CAS(10e,8o) at `max_bond = 24`, the two modes reach −108.6748 and
 −108.8175 against −108.6406 canonical and −108.8205 exact.
 
 Every RDM and entropy comes back in **your** orbital order, so this is a drop-in change;
 `ab_ovlp` is given in your order too. See
-[docs/pyscf.qmd](../docs/pyscf.qmd) for the trade between the two sources, and
+[docs/content/docs/pyscf.mdx](../docs/content/docs/pyscf.mdx) for the trade between the two sources, and
 `examples/compop/reorder_vs_block2.py` for the Block2 cross-check.
 
 ### MPS restart across macroiterations
@@ -770,7 +771,7 @@ operator. `Dmrg.export_isometries()` is the inverse and emits the same format.
 
 ```python
 iso, disc = dets_to_isometries(dets, ncas, Dmax=64)
-e, dw = q.Dmrg(h1e, eri, ecore, sum(nelec), 0, gpu=True).trial_mps(iso, max_bond=64, n_sweeps=4)
+e, dw = Dmrg(h1e, eri, ecore, sum(nelec), 0, gpu=True).trial_mps(iso, max_bond=64, n_sweeps=4)
 ```
 
 They are validated before the session is touched — sector-ordering, sector purity of every
@@ -895,7 +896,7 @@ optional centre. `from_engine` also absorbs a parity: an odd `n_sweeps` ends goi
 leaves the centre at bond K−2 with the *system* side fresh (left-canonical), an even one ends
 backward at bond 0 with the *environment* side fresh (already right-canonical). Either way what
 comes back is the same right-canonical form, and `meta['regauged']` says whether the re-gauge was
-needed. [`docs/examples/mps.qmd`](../docs/examples/mps.qmd) carries the reasoning behind both.
+needed. [`docs/content/docs/examples/mps.mdx`](../docs/content/docs/examples/mps.mdx) carries the reasoning behind both.
 
 **The bond widths depend on that parity; the state does not.** A decimation keeps
 `min(4M, max_bond)` states whether or not the last of them carry weight, so a backward-ending run
@@ -1061,7 +1062,7 @@ and block2 offers no equivalent.
 
 The cut is exact rather than sampled, and the walk is a sweep whose cost tracks the number of
 surviving determinants rather than the FCI dimension.
-[`docs/examples/mps.qmd`](../docs/examples/mps.qmd) carries the reasoning behind both. The
+[`docs/content/docs/examples/mps.mdx`](../docs/content/docs/examples/mps.mdx) carries the reasoning behind both. The
 procedure keeps block2's name, sampling, although nothing here is drawn at random — block2's
 author says the same of theirs in
 [block2-preview#22](https://github.com/block-hczhai/block2-preview/issues/22#issuecomment-1292325697):
@@ -1088,7 +1089,7 @@ monotone in the cutoff.
 
 Runnable: [`examples/python/mps/`](../examples/python/mps/) — ten short ones, from
 `00-save_and_load.py` through `09-orbital_order.py`, all on H2O/STO-3G except `09` (LiH). Read
-`02-state_or_isometries.py` first if you only read one. `docs/examples/mps.qmd` is the same
+`02-state_or_isometries.py` first if you only read one. `docs/content/docs/examples/mps.mdx` is the same
 material as prose.
 
 Gates: `ctest -R mps_io`, `ctest -R mps_state`, `ctest -R mps_dets` and `ctest -R mps_quimb`.
@@ -1105,16 +1106,17 @@ extra. `ctest -R mps_dets_mpi` runs `comm=` at 2 and 3 ranks against the serial 
 `project()` re-optimizes a retained MPS at a new `max_bond`, up or down, resuming with **no
 warm-up** — the first sweep's decimation performs the projection and the rest re-optimize —
 so a ladder costs one warm-up in total rather than one per rung. It lives on the engine
-session, `_compop.Dmrg`, and **there is deliberately no `DMRGCI.project()`**:
+session, `gpu_dmrg.Dmrg`, and **there is deliberately no `DMRGCI.project()`**:
 
 ```python
-import numpy, _compop as q
+import numpy
+from gpu_dmrg import Dmrg
 from pyscf import ao2mo
 
 h1e, ecore = mc.get_h1eff()                                  # ONCE — see below
 eri = numpy.ascontiguousarray(ao2mo.restore(1, mc.get_h2eff(), mc.ncas))
 na, nb = mc.nelecas
-drv = q.Dmrg(numpy.ascontiguousarray(h1e), eri, float(ecore), na + nb, na - nb, gpu=True)
+drv = Dmrg(numpy.ascontiguousarray(h1e), eri, float(ecore), na + nb, na - nb, gpu=True)
 
 e, dw = drv.compute(256, 20, e_conv=1e-9)
 for m in (128, 64, 32):
@@ -1165,7 +1167,7 @@ the binary entropy of the `make_rdm1s` diagonal — it matches to 1e-16, which i
 the entropy code itself is faithful and merely reporting bad RDMs.
 
 Reference material: [VALIDATION.md](VALIDATION.md) for what has been gated and against
-what, and [docs/api.md](../docs/api.md) for the engine's own API and the full table of
+what, and [docs/content/docs/api.mdx](../docs/content/docs/api.mdx) for the engine's own API and the full table of
 tuning gates. Deliberate limitations: single root, point-group symmetry ignored, no
 3-/4-RDMs or NEVPT2.
 
@@ -1302,7 +1304,7 @@ mc.fcisolver.undo_fix_spin()`.
 **`RuntimeError: std::bad_cast` from a `tuning` value** — a *bool* gate was given something
 that is not a `bool`. `tuning={'no_compshell': 1}` raises; `tuning={'no_compshell': True}`
 works. The message names neither the key nor the expected type, so check the type column of
-the gate table in [docs/api.md](../docs/api.md). Tristate gates (`ab_offload`,
+the gate table in [docs/content/docs/api.mdx](../docs/content/docs/api.mdx). Tristate gates (`ab_offload`,
 `form_resident`) *do* take ints — −1/0/1.
 
 **Where do the temporary files go, and what do I clean up after a killed job?** Two places.
@@ -1392,7 +1394,7 @@ objects. All three matter with a UHF reference — on O2 CAS(4,(4,2))/cc-pVDZ (U
 solver's bare value reads `2.000000` (a clean triplet!), the physical active part is `2.927145`,
 the core adds `1.007969` and the core-active terms `-1.893011`, for a total of `2.042103`. pyscf's
 CI vector over core + active gives `2.042103`, and pyscf's helper `3.935114`. The formula is in
-the ⟨S²⟩ section of `docs/pyscf.qmd`. For a restricted reference it falls through to the plain
+the ⟨S²⟩ section of `docs/content/docs/pyscf.mdx`. For a restricted reference it falls through to the plain
 measurement, since Cα = Cβ and a doubly-occupied core carries no spin. See
 [examples/python/uhf_based_ucasscf.py](../examples/python/uhf_based_ucasscf.py).
 

@@ -58,7 +58,8 @@ struct DotIndex {
 };
 } // namespace
 
-// The complementary S forming recipe (env dot order, Eq 24): X.S extended + the dot-site integral terms.
+// The complementary S forming recipe, env dot order: X's S extended by the site and the terms with one
+// to three of the summed indices on the site.
 // Env order: parity is in the 4×4 dot → pure reduction (one transpose flag for X.A^T). `bx` must outlive
 // the recipe (it holds the srcs).
 void comp_S_recipe_env(const RenormBlock& X,
@@ -530,10 +531,9 @@ void comp_H_recipe_sys(const RenormBlock& X,
                 }
 }
 
-// The normal families (cre, A=a†a†, B=a†a) forming recipe — appended directly from the stored compop of X
-// (no host bs_axpy / build_*_dotblocks materialization; complementary-operator references the stored operators). Each
-// is single-contribution (one source × dot per key): the dot-extension of X's operators by the new site p. family tags
-// cre=0, A=1, B=2. Mirrors the cre/A/B loops of build_{env,sys}_dotblocks term-for-term. The env dot order (p first):
+// The normal families' recipe (cre = 0, A = 1, B = 2), env dot order (p first): one contribution per
+// key, X's stored operator or cre/des times the site matrix. Mirrors the cre/A/B loops of
+// build_{env,sys}_dotblocks term for term. The
 // parity lives in the dot → no parity flags.
 void comp_normal_recipe_env(const RenormBlock& X,
                             int p,
