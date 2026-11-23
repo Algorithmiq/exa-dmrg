@@ -395,7 +395,7 @@ void gpu_region_zero(double* d, std::size_t n) {
         check_gpu(cudaMemset(d, 0, n * sizeof(double)), "zero region");
 }
 
-// Contract in transfer.hpp: the tagged scratch slots.
+// The slots of gpu_tagged_scratch, by (tag, slot).
 namespace {
 struct TaggedSlot {
     double* p = nullptr;
@@ -462,7 +462,6 @@ void gpu_region_download(double* host, const double* dev, std::size_t n) {
     }
 }
 
-// One strided D2H: element i of the diagonal sits at dev_block[i*(cols+1)].
 namespace {
 // Block i of the spec (offset, length, columns, then its start in `out`): its diagonal into out.
 __global__ void diags_kernel(const double* base, const long* spec, int n, double* out) {
@@ -500,6 +499,7 @@ void gpu_download_diags(const double* d_base, const std::vector<std::array<long,
               "D2H diags");
 }
 
+// One strided D2H: element i of the diagonal sits at dev_block[i*(cols+1)].
 void gpu_download_diag(const double* dev_block, int len, int cols, double* host_diag) {
     if (len <= 0)
         return;

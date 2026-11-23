@@ -21,8 +21,10 @@ struct GemmDump {
     struct Header {
         std::int64_t version = kVersion;
         std::int64_t rank = 0, nranks = 1;
-        std::int64_t sweep = 0, fwd = 1, bond = 0; // sweep counted from 1, as the run reports it
-        std::int64_t sym = 0;                      // 0 = U(1), 1 = SU(2)
+        // The sweep counted from 1, as the run reports it.
+        std::int64_t sweep = 0, fwd = 1, bond = 0;
+        // 0 = U(1), 1 = SU(2).
+        std::int64_t sym = 0;
         std::int64_t lanes = 1, kcap = 1;
         std::int64_t total_psi = 0, total_U = 0, total_V = 0, total_sig = 0;
         std::int64_t window_doubles = 0, form_resident = 1;
@@ -97,7 +99,8 @@ struct GemmDump {
     std::vector<G2> g2;
     std::vector<RedRun> redrun;
     std::vector<Red> red;
-    std::vector<Meas> meas; // one record per executor lifetime (empty until it ends)
+    // One record per executor lifetime (empty until it ends).
+    std::vector<Meas> meas;
 };
 
 // The bond in progress (sweep counted from 0): an executor built while it runs is dumped when

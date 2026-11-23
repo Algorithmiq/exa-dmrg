@@ -19,7 +19,7 @@
 #include "compop/backend/gpu_runtime.hpp" // gpu_available
 #include "compop/backend/transfer.hpp"    // the forming buffers
 #include "compop/comm/mpi.hpp"            // compop_pair_index — the cost keys
-#include "compop/core/site.hpp"           // make_site_operators (centre-site parity dot for the relocated coupling)
+#include "compop/core/site.hpp"           // make_site_operators (the centre-site parity of the internal coupling)
 #include "compop/core/symmetry.hpp"
 #include "compop/heff/matvec_su2.hpp"
 #include "compop/heff/term_emit.hpp"
@@ -59,8 +59,8 @@ HTerm u1_term(const BlockSparseOp* L,
 // operand block (op_family: the [BSMEM] d_op breakdown and the plan's op_fam) and, at profiling
 // >= 3, its origin and key ownership (op_tag: the [vram-ledger] attribution). It covers the
 // dot-extended sys/env factors and the stored Lb/Rb operators the internal-coupling terms read, so a
-// relocated block is attributed to its true family even when it is uploaded before its
-// content-dedup partner. Under COMPOP_POISON_FOREIGN it also names a stored block that holds a NaN.
+// stored block gets its own family whichever of two byte-identical blocks reaches the plan's operand
+// table first. Under COMPOP_POISON_FOREIGN it also names a stored block that holds a NaN.
 void tag_operands(const RunContext& run, CompH& h, const RenormBlock& Lb, const RenormBlock& Rb) {
     const Distribution& dist = run.dist;
     auto tagbs = [&](const BlockSparseOp& o, signed char fam) {
@@ -277,7 +277,8 @@ void form_split_s(CompH& h, const TermList& post, Form&& form, bool region, cons
     // On the device region with a directed completion a key's parts share a host, so its slab
     // still completes on that host only.
     const bool by_host = region && dist.s_slab_directed();
-    SSplit sp[2]; // 0: the sys half (S on L, keys i of env), 1: the env half
+    // 0: the sys half (S on L, keys i of env), 1: the env half
+    SSplit sp[2];
     auto place = [&](int side, const FacMap& sf) -> const SSplit* {
         const bool s_left = side == 0;
         SCost c;
@@ -333,7 +334,8 @@ void form_split_s_su2(CompH& h, const TermList& post, FormS&& form_s, bool regio
     const SU2TermCost tc(run.sym, h);
     std::vector<double> load = rank_loads(h, post, dist, tc);
     const bool by_host = region && dist.s_slab_directed();
-    SSplit sp[2]; // 0: the sys half (S' on L, keys i of env), 1: the env half
+    // 0: the sys half (S' on L, keys i of env), 1: the env half
+    SSplit sp[2];
     auto place = [&](int side, const FacMap& sf) -> const SSplit* {
         const bool s_left = side == 0;
         SCost c;

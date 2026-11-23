@@ -23,10 +23,11 @@ enum class BondMode : int { Resident, CdRelease, Rolling, Park, AbHost, Count };
 // The mode's name in the [mem-plan] lines.
 const char* bond_mode_name(BondMode m);
 
-// What a sweep forecast reads: the configuration, the run's shape, the capacities and the chain's
-// block shapes.
+// What a sweep forecast reads: the run's context, its shape, the capacities and the chain's block
+// shapes.
 struct SweepForecastIn {
-    const RunContext* run = nullptr; // the run: its configuration, symmetry and owner maps
+    // The run: its configuration, symmetry and owner maps.
+    const RunContext* run = nullptr;
     int K = 0;
     SZ target;
     int nroots = 1; // the roots of the run

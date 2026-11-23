@@ -40,7 +40,7 @@ void gpu_lane_download(double* host, const double* dev, std::size_t n);
 // dst+dst_off. Compacts this rank's owned P/Q output blocks out of the full reduced forming
 // region into a smaller resident region (owned-only residency → VRAM/np in the matvec).
 void gpu_region_copy(double* dst, const double* src, const std::vector<std::array<long, 3>>& segs);
-// The same copies in one kernel launch: for many short segments (the 2D P/Q forming's stacks,
+// The same copies in one kernel launch, for many short segments (the 2D P/Q forming's stacks,
 // pieces and placements).
 void gpu_region_copy_batched(double* dst, const double* src, const std::vector<std::array<long, 3>>& segs);
 
@@ -94,8 +94,8 @@ std::size_t gpu_hr_staging_bytes();
 // Strided D2H of a square device block's diagonal (len doubles) — the Q diag for the shells.
 void gpu_download_diag(const double* dev_block, int len, int cols, double* host_diag);
 // The diagonals of many device blocks in one gather and one D2H: block i starts at d_base +
-// spec[i][0], its diagonal has spec[i][1] elements and its rows spec[i][2] columns; the diagonals
-// land one after the other in `host`.
+// spec[i][0], its diagonal has spec[i][1] elements and its rows have spec[i][2] columns; the
+// diagonals land one after the other in `host`.
 void gpu_download_diags(const double* d_base, const std::vector<std::array<long, 3>>& spec, double* host);
 
 // Plain H2D into a device region at an offset (doubles) — the hydration's owner-slot fill.

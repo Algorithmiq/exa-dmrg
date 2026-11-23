@@ -236,8 +236,8 @@ def _reseed_energy(mc: CASObject, seed: int, log: Logger) -> float | None:
         probe.warmup_bond = seed
         probe.tuning = dict(sol.tuning)
         probe.comm = sol.comm
-        # The symmetry, the target spin, the noise schedule and the execution options come across
-        # too, or the probe is not measuring the same run:
+        # The symmetry, the target spin, the noise schedule, the execution options and the
+        # distribution come across too, or the probe is not measuring the same run:
         # another card, or out of core when the run was in memory, is a different measurement,
         # and module_path is what lets the probe find the extension at all.
         for k in (

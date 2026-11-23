@@ -297,12 +297,14 @@ DotBlockVec SU2ChainExpander::diagonal() const {
             const CoupledEntry& e1 = h.cbL.e[static_cast<std::size_t>(a)];
             const CoupledEntry& e2 = h.cbR.e[static_cast<std::size_t>(b)];
             const double jw_odd = e1.q.is_odd() ? -1.0 : 1.0;
-            std::vector<double> ft(ksys.size()); // the sys·env scalar product per sys rank
+            // The sys·env scalar product per sys rank.
+            std::vector<double> ft(ksys.size());
             for (std::size_t k = 0; k < ksys.size(); ++k)
                 ft[k] = rules_.term(ksys[k], e1.q, e1.q, e2.q, e2.q, h.target);
             const int l0 = h.sysSecs[static_cast<std::size_t>(e1.bsec)].start;
             const int r0 = h.envSecs[static_cast<std::size_t>(e2.bsec)].start;
-            std::vector<double> wt(tl.size()); // each unit's weight on this block
+            // Each unit's weight on this block.
+            std::vector<double> wt(tl.size());
             for (std::size_t q = 0; q < tl.size(); ++q) {
                 const DiagUnit& x = du[static_cast<std::size_t>(tl[q])];
                 const double f = (*x.fl)[static_cast<std::size_t>(a)] * (*x.fr)[static_cast<std::size_t>(b)]

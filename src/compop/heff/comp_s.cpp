@@ -255,16 +255,8 @@ double g_csf_cnt[8] = {0, 0, 0, 0, 0, 0, 0, 0};
 double g_csf_work[4] = {0, 0, 0, 0}; // this rank's comp-S forming work by source class (comps_form_work)
 } // namespace
 
-// Build the complementary S factor lists (env dot order) on the GPU (complementary-operator "form intermediates on
-// the fly", Eq 24): the dot-recursion's S consolidation O.facs = Σ_k coeff_k·src_k (one factor per
-// distinct dot) done as a device-resident weighted reduction instead of the host bs_axpy. The sources
-// are the stored compop X.S, X.B, X.A^T and the site-extended bx.cre/des/IX — all M×M block-sparse on
-// X's basis; in the env dot order the Jordan-Wigner parity lives entirely in the 4×4 dot, so S is a
-// pure reduction (one transpose flag for X.A^T) — no parity-scaled blocks (unlike the sys order), no
-// matrix product, no host-materialized fac blocks. Same factors as the host reduction of the recipe
-// (comp_S_facs), bit-faithful up to GPU-reduction FP roundoff. The block-parts referenced are the
-// stored operators (streaming model preserved). Requires a CUDA device (the reduction throws without).
-// The recipe is comp_S_recipe_{env,sys}; this reduce-only path serves the gate and the non-fused build.
+// The device reduction of comp_S_recipe_{env,sys}, owner-filtered above one rank (declared in
+// algebra/dotblocks.hpp).
 std::map<std::array<int, 2>, DotOp> build_comp_S_facs_env_gpu(const RunContext& run,
                                                               const RenormBlock& X,
                                                               int p,
@@ -338,15 +330,13 @@ void comps_form_work(double out[4]) {
 // coexisting with the resident stores, the A/B stash and the matvec pools. Slabbing bounds both the
 // device scratch and the host download buffer; the slab sequence is derived from the rank-uniform
 // layout, so the per-slab collectives stay aligned across ranks.
-//
-// The completion is an allreduce even though each rank keeps only the keys it owns. A reduce into
-// each key's owner moves half a ring allreduce's bytes, but it needs one collective per owner
-// instead of one per budget-sized slab: at many ranks the transfer splits into many more, smaller
-// calls, whose effective rate drops by more than the halved volume gains. Turning the volume win
-// into a time win needs one collective for the whole slab that still delivers each rank only its
-// share (a reduce-scatter), and that in turn needs a layout carrying one equal-sized piece per
-// rank inside every slab. With the current layout the allreduce's bandwidth beats the reduce's
-// latency.
+// The completion is one collective per slab: an all-reduce, or with Distribution::s_slab_directed a
+// reduce to the slab's group and a hand-on inside the group. Collective: every rank calls it with the
+// same recipe.
+// place: the S split of the call's keys (empty: every key whole on its S-key owner); with it a rank
+// downloads and returns the rows of its parts. A grid of several columns forms and completes the
+// region by columns (comp_s_columns) instead of in slabs. SU(2): the keys are {i, 0} and the factors
+// carry their ranks.
 std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RunContext& run,
                                                          const RenormBlock& X,
                                                          std::vector<SContrib>& recipe,
@@ -364,7 +354,8 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RunContext& run,
     // order of first appearance (the recipe is the same on every rank).
     const bool su2 = rules.spin_adapted();
     std::vector<DenseMatrix> cls_dots;
-    std::vector<std::array<int, 3>> cls_ranks; // per class: the source, dot and coupled ranks
+    // per class: the source, dot and coupled ranks
+    std::vector<std::array<int, 3>> cls_ranks;
     if (su2) {
         std::map<std::array<int, 4>, int> cls;
         for (SContrib& c : recipe) {
@@ -483,7 +474,8 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RunContext& run,
             int imax = -1;
             for (const SContrib& c : recipe)
                 imax = std::max(imax, c.key[0]);
-            std::vector<std::array<char, 2>> key_seen(static_cast<std::size_t>(imax + 1), {0, 0}); // per orbital, spin
+            // per orbital, spin
+            std::vector<std::array<char, 2>> key_seen(static_cast<std::size_t>(imax + 1), {0, 0});
             std::vector<char> did_seen(dots.size(), 0);
             for (const SContrib& c : recipe) {
                 key_seen[static_cast<std::size_t>(c.key[0])][static_cast<std::size_t>(c.key[1])] = 1;
@@ -517,7 +509,8 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RunContext& run,
             for (int did : didsAll) {
                 const SZ dqB = dqS - dqDot[did];
                 const OpSym symB{-1 - dqDot[did].n, su2 ? cls_ranks[static_cast<std::size_t>(did)][0] : 0};
-                std::vector<Slot>* lk = nullptr; // a key enters the layout with its first slot
+                // a key enters the layout with its first slot
+                std::vector<Slot>* lk = nullptr;
                 for (int ob = 0; ob < nsec; ++ob) {
                     const auto add = [&](int ok) {
                         if (!lk)
@@ -576,19 +569,10 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RunContext& run,
         std::vector<RKey> keys;
     };
     std::vector<RSlab> slabs;
-    // The pipeline holds two slab buffers (ping-pong): the run's budget caps the slab so both together
-    // stay within half the baseline free device memory -- on a large card the configured budget wins,
-    // on a small one the slabs shrink. Every rank cuts the same slabs (one collective each).
+    // The pipeline holds at least two slab buffers (its depth, below); the run's budget caps the slab
+    // (RunMemory::comps_slab_budget). Every rank cuts the same slabs (one collective each).
     const long budget = run.mem.comps_slab_budget();
-    // Key order of the partition. Only one rank ever reads a key's values (Distribution::s_key_owner —
-    // the same function build_comp keys the µ S-coupling terms by), so grouping the keys by owner
-    // makes every slab the property of a single rank: its completion is then a directed reduce to
-    // that owner instead of an all-reduce over everybody, which halves the wire volume of the
-    // whole comp-S completion. Within an owner the keys stay ordered by (spin, external), which is
-    // what the stack former needs — it forms one GEMM column per key of a spin and requires those
-    // keys at a constant stride, and keys of one spin all carry the same slot pattern, hence the
-    // same length. Serially the owner is always this rank, so the map order is kept and the
-    // partition (and with it the forming's summation order) is exactly the serial one.
+    // Key order of the partition. Without the directed completion the map order is kept.
     // Directed completion: only one rank ever reads a key's values (Distribution::s_key_owner — the same
     // map build_comp keys the µ S-coupling terms by), so grouping the keys by their owner's host
     // makes every slab the property of a single host. Its completion is then a reduce to that
@@ -598,7 +582,8 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RunContext& run,
     // handful of keys each and multiply the collective count instead. Within a host the keys are
     // ordered by (spin, external), which is what the stack former needs — it forms one GEMM column
     // per key of a spin and requires those keys at a constant stride, and keys of one spin all carry
-    // the same slot pattern, hence the same length.
+    // the same slot pattern, hence the same length. A key cut into parts takes the slab group of its
+    // parts (Distribution::s_parts_group).
     const bool directed = dist.s_slab_directed();
     std::vector<const std::array<int, 2>*> korder;
     korder.reserve(layout.size());
@@ -709,7 +694,7 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RunContext& run,
             O.M = M;
             Sout[{i, s}] = std::move(O);
         }
-    // Owned-key staging for the whole call: one compact pinned area, every owned key at a fixed
+    // Owned staging for the whole call: one compact pinned area, every downloaded run at a fixed
     // offset, so a slab's download never waits for another slab's and the host rebuild can run
     // once, after the pipeline. Per call every rank owns the same share (region/np), so that
     // deferred rebuild is uniform across ranks — the per-slab share is not, which is why it must
@@ -720,7 +705,8 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RunContext& run,
     using ORun = detail::SOwnRun;
     detail::SOwnRuns own_runs;
     long own_total = 0;
-    std::vector<const std::array<int, 2>*> own_order; // the keys in staging order
+    // the keys in staging order
+    std::vector<const std::array<int, 2>*> own_order;
     if (columns)
         for (const auto& kv : layout)
             own_order.push_back(&kv.first);
@@ -762,8 +748,9 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RunContext& run,
         stage_fallback.reset(new double[static_cast<std::size_t>(std::max(own_total, 1L))]);
         stage = stage_fallback.get();
     }
-    std::vector<const std::array<int, 2>*> own_items; // the keys downloaded, in download order
-    long call_unres = 0;                              // residual entries whose source had no device copy, this call
+    // the keys downloaded, in download order
+    std::vector<const std::array<int, 2>*> own_items;
+    long call_unres = 0;     // residual entries whose source had no device copy, this call
     long call_unres_val = 0; // of those, the ones whose source carries values (a host upload each)
     // The value-carrying unresolved sources by identity (the recipe's family tag names the recipe,
     // not the source): the block's own S store, its cre/des, its A/B, or anything else.
@@ -784,18 +771,18 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RunContext& run,
     auto finish_slab = [&](const RSlab& sb, double* base) {
         dist.s_slab_hand_on(base, static_cast<std::size_t>(sb.len), sb.host);
     };
-    // Queue one completed slab's owned keys to the download lane. Only s_key_owner(i,s)'s
-    // rank ever reads S(i,s) values (the µ S-coupling terms are keyed by the same function in
-    // build_comp; the plan's term slice, the host-matvec fallback slice and the term-sliced diagonal
-    // all follow it). Foreign (i,s) stay pre-created empty DotOps — their emit produces no terms on
-    // this rank. Each key's sub-region is contiguous, so it is one D2H per owned key.
+    // Queue one completed slab's owned runs to the download lane. Only s_key_owner(i,s)'s rank, or
+    // with the S split the ranks of its parts, ever read S(i,s) values (the µ S-coupling terms are
+    // keyed by the same function in build_comp; the plan's term slice, the host-matvec fallback slice
+    // and the term-sliced diagonal all follow it). Foreign (i,s) stay pre-created empty DotOps — their
+    // emit produces no terms on this rank. Each run is contiguous, so it is one D2H per run.
     auto queue_download = [&](const RSlab& sb, const double* base, int slot) {
         if (!dist.s_slab_landed(sb.host))
             return; // another host's keys: nothing landed here
         for (const RKey& rk : sb.keys) {
             const auto it = own_runs.find(rk.key);
             if (it == own_runs.end() || it->second.empty())
-                continue; // foreign (i,s) or rows: no download, no values
+                continue; // foreign (i,s), or none of its rows here: no download, no values
             for (const ORun& run : it->second) {
                 if (rk.slab_off < 0 || rk.slab_off + run.koff + run.len > sb.len) {
                     char msg[160];
@@ -818,9 +805,9 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RunContext& run,
             own_items.push_back(rk.key);
         }
     };
-    // The fill diagnostics (profiling ≥ 2, above one rank): the nonzero flags of the slots of every
-    // downloaded key.
-    const bool fill_on = run.comm.size > 1 && run.prof.level() >= 2; // the run's level: the same on every rank
+    // The fill diagnostics (profiling ≥ 2 by the run's level, the same on every rank; above one rank):
+    // the nonzero flags of the slots of every downloaded key.
+    const bool fill_on = run.comm.size > 1 && run.prof.level() >= 2;
     std::vector<std::vector<char>> own_nz;
     // Parallel rebuild over the owned (i,s) keys of the whole call: every Sout entry is pre-created
     // above, each iteration writes only its own DotOp (no map mutation, and a key lives in one
@@ -876,8 +863,7 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RunContext& run,
         }
         // The layout enumerates every Δq-allowed sector pair, which is a superset of the pairs any
         // rank actually writes: the ratio below sizes what a structure-derived enumeration would
-        // save on the region — and therefore on the completion collective, the largest single cost
-        // of the sweep.
+        // save on the region and on its completion collective.
         if (prof_level() >= 3 && run.comm.rank == 0 && all_slots)
             std::fprintf(stderr,
                          "    [compS] owned slots %ld of %ld nonzero (%.0f%%)\n",
@@ -892,7 +878,8 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RunContext& run,
     auto fill_report = [&]() {
         if (!fill_on)
             return;
-        std::size_t base[3] = {0, 0, 0}; // per spin: the start of its classes in `sum`
+        // per spin: the start of its classes in `sum`
+        std::size_t base[3] = {0, 0, 0};
         const std::vector<Slot>* pat[2] = {nullptr, nullptr};
         double nkeys[2] = {0.0, 0.0}, all_slots = 0.0;
         for (const auto& kv : layout) {
@@ -990,7 +977,8 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RunContext& run,
     struct SgBucket {
         int did = 0, spin = 0;
         bool ctr = false, parBra = false, parKet = false;
-        std::vector<SgOp> ops;                // operator-id order (address among anonymous ones)
+        // the distinct operators, in id order (by address among anonymous ones)
+        std::vector<SgOp> ops;
         std::map<std::array<int, 2>, int> ux; // (bra,ket) → union block index
         std::vector<std::array<int, 4>> ublk; // per union block: bra, ket, rows, cols
         std::vector<long> xoff;               // row offset of union block x inside its piece
@@ -1078,9 +1066,11 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RunContext& run,
     std::unordered_map<const BlockSparseOp*, SrcDev> src_dev;
     auto form_slab_stack =
         [&](const std::vector<SContrib>& entries, const RSlab& sb, double* base) -> std::vector<SContrib> {
-        std::unique_ptr<CProfScope> _pl(new CProfScope("compSg/form/plan")); // the host planning, to the scratch
+        // the host planning, to the scratch
+        std::unique_ptr<CProfScope> _pl(new CProfScope("compSg/form/plan"));
         std::vector<SContrib> residual;
-        std::vector<char> taken(entries.size(), 0); // per entry: formed by the stack GEMMs
+        // per entry: formed by the stack GEMMs
+        std::vector<char> taken(entries.size(), 0);
         std::size_t n_taken = 0;
         // Column geometry per spin: the slab's keys of that spin at a constant stride.
         long first_off[2] = {-1, -1}, col_stride[2] = {0, 0}, key_front[2] = {-1, -1};

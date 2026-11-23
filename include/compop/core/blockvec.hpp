@@ -56,7 +56,9 @@ inline constexpr int kDotSlots = 16;
 // modes), block-sparse — only QN-allowed (l-sec, r-sec) blocks
 // are stored, per dot pair. The Davidson layer carries this as the wavefunction end-to-end.
 struct DotBlockVec {
-    std::array<BlockVec, kDotSlots> blk; // blk[rules.dot_pair(c1, c2)] — the last slots stay empty in SU2 mode
+    // blk[rules.dot_pair(c1, c2)]; the last slots stay empty in SU2 mode.
+    std::array<BlockVec, kDotSlots> blk;
+    // Whether no dot pair holds a block.
     bool empty() const {
         for (const BlockVec& b : blk)
             if (!b.blocks.empty())
@@ -67,13 +69,15 @@ struct DotBlockVec {
     // From a dense (dot-extended sys)×(dot-extended env) Ψ, given the L-block and R-block sector
     // ranges (over M_L / M_R) and the target QN: dot pair (c1,c2) keeps the (l-sec, r-sec) blocks
     // that couple to the target. (For the matvec Ψ is built directly; this conversion is for
-    // init/validation.)
+    // init/validation.) The blocks are selected by adding the labels, the rule of the U(1) modes.
     static DotBlockVec from_dense(const SymmetryRules& rules,
                                   const DenseMatrix& Psi,
                                   const std::vector<SecRange>& Lsecs,
                                   const std::vector<SecRange>& Rsecs,
                                   SZ target);
+    // The dense sysDim × envDim Ψ over the dot-extended bases, zero outside the stored blocks.
     DenseMatrix to_dense(const SymmetryRules& rules, int sysDim, int envDim) const;
+    // Stored elements over all dot pairs.
     long stored() const;
 };
 

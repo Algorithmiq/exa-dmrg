@@ -6,8 +6,8 @@
 #include <utility>
 #include <vector>
 
-// Device kernels and GEMM batches: stacked forming, stack gather/scatter, block dots and the
-// dense GEMM batch of the decimation.
+// Device kernels and GEMM batches: stack gather/scatter and GEMM, block dots, device time spans
+// and the dense GEMM batch of the decimation.
 
 namespace compop {
 

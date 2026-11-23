@@ -95,6 +95,7 @@ public:
         L = unit(u).OL;
         R = unit(u).OR;
     }
+    // The L / R block sectors.
     const std::vector<SecRange>& Ls() const { return Ls_; }
     const std::vector<SecRange>& Rs() const { return Rs_; }
     // The packed layout and its lookup tables (the CPU matvec needs neither).
@@ -131,11 +132,10 @@ private:
 // and a ζ-reduction σ(o1, o2) += ζ · V: the stage-1 slot is keyed by (Ψ block, output R block
 // sector), the same intermediate for every output entry that shares the R block, and the stage-2
 // slot by (output entry pair, weight), so chains into the same output with the same weight share
-// it and the weight is its ζ. Both GEMM stages run with alpha 1; in the Abelian limit every chain
-// of a term has the same weight and the structure collapses to the Abelian plan's. A term with
-// the identity on the R block reads Ψ directly in stage 2, one with the identity on the L block
-// reduces its stage-1 slot directly, and one with the identity on both blocks reads an explicit
-// identity on the L block, which the expander owns.
+// it and the weight is its ζ. Both GEMM stages run with alpha 1. A term with the identity on the
+// R block reads Ψ directly in stage 2, one with the identity on the L block reduces its stage-1
+// slot directly, and one with the identity on both blocks reads an explicit identity on the L
+// block, which the expander owns.
 class SU2ChainExpander final : public ChainExpander {
 public:
     // h: the bond's coupled bases and sectors; it must outlive the expander.

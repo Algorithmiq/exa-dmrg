@@ -51,7 +51,8 @@ namespace compop {
 // empty) and the block-level P'^k/Q'^k of the complementary half's block (form_comp_P/Q_gpu), which
 // must outlive the Hamiltonian.
 struct SU2Formed {
-    bool s = false; // s_sys / s_env hold the S'
+    // s_sys / s_env hold the S'
+    bool s = false;
     std::map<std::array<int, 2>, DotOp> s_sys, s_env;
     const OpStore<std::array<int, 4>>* P = nullptr;
     const OpStore<std::array<int, 4>>* Q = nullptr;
@@ -120,9 +121,10 @@ using SU2SplitS = std::function<void(CompH& h, const TermList& post)>;
 // else the S' recipes are reduced here. The term owners: a pair term its key's pair owner, an S
 // coupling its S-key owner, a one-side H term the owner of the stored operator it reads (round robin
 // over the replicated ones), so every rank's terms read only the sources it owns. The terms other
-// than the S couplings are the same on every rank (checked); with formed S' a rank holds the S
-// couplings of its own keys only. split: the S split (formed->s then names the S' formed by it, not
-// ahead); every rank applies the S couplings of the rows it holds.
+// than the S couplings are the same on every rank; with formed S' a rank holds the S couplings of
+// its own keys only. split: the S split (formed->s then names the S' formed by it, not ahead); every
+// rank applies the S couplings of the rows it holds. Collective above one rank: the ranks check
+// that they built the same terms, and the split runs collectives.
 CompH build_comp_su2(const Distribution& dist,
                      const RenormBlock& L,
                      int c1,

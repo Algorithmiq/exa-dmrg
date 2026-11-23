@@ -11,8 +11,8 @@ namespace compop {
 class DenseMatrix;
 struct BlockSparseOp;
 
-// The rows of a block's sectors a term applies of an operator: per sector s the rows [lo[s], hi[s])
-// (none when they are equal).
+// The rows of an operator a term applies, by row sector: per sector s the rows [lo[s], hi[s]) (none
+// when they are equal).
 struct KeepRows {
     std::vector<int> lo, hi;
     // The kept rows of sector s: the whole sector of len rows when keep is null.
@@ -55,8 +55,9 @@ struct HTerm {
     // S coupling, 4 one-side or round-robin term (the running index in place of the pair index).
     int cost_key = -1;
     // The rows of one operator this term applies (the matvec by cells): keep_side 0 = L, 1 = R, -1 =
-    // all; then of its blocks of bra sector s only the rows [keep->lo[s], keep->hi[s]). The term is
-    // linear in the operator, so the row's ranks applying disjoint rows of it add up to the whole term.
+    // all; of the operator's blocks of bra sector s only the rows [keep->lo[s], keep->hi[s]). The term
+    // is linear in the operator, so the ranks of a grid row, each applying its own rows, add up to the
+    // whole term.
     signed char keep_side = -1;
     std::shared_ptr<const KeepRows> keep;
 };

@@ -345,7 +345,8 @@ DotBlockVec U1ChainExpander::diagonal() const {
 
     // Canonical target structure (== apply_bs's output block set), zeroed.
     DotBlockVec dv;
-    std::array<std::vector<std::array<int, 2>>, 16> secs_of; // every block's (L sector, R sector)
+    // Every block's (L sector, R sector).
+    std::array<std::vector<std::array<int, 2>>, 16> secs_of;
     for_each_canonical_block(rules_, target_, Ls_, Rs_, [&](int cc, int li, int rj) {
         dv.blk[cc].blocks.push_back({Ls_[li].start, Rs_[rj].start, DenseMatrix(Ls_[li].len, Rs_[rj].len, 0.0)});
         secs_of[static_cast<std::size_t>(cc)].push_back({li, rj});
@@ -408,7 +409,8 @@ DotBlockVec U1ChainExpander::diagonal() const {
             const int rows = blk.m.rows(), cols = blk.m.cols(), band = outer_band_rows(blk.m);
             for (int b0 = 0; b0 < rows; b0 += band) {
                 const int b1 = std::min(rows, b0 + band);
-                const KeepRows* seen = nullptr; // the kept rows [lo, hi) of the block's sector under `seen`
+                // The kept rows [lo, hi) of the block's sector under `seen`.
+                const KeepRows* seen = nullptr;
                 int seen_side = -1, lo = 0, hi = 0;
                 for (const DiagUnit& t : tl) {
                     if (!t.keep) {

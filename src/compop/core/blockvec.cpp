@@ -122,11 +122,9 @@ long DotBlockVec::stored() const {
 // dot, axpy and scal run over the dot pairs in parallel; schedule(dynamic) balances their uneven sizes. The
 // BlockVec primitives are serial.
 double dot(const DotBlockVec& a, const DotBlockVec& b) {
-    // The 16 block-dots run in parallel (the expensive part); their partial sums are then combined
-    // serially in fixed block order. A reduction(+:s) would combine them in non-deterministic thread
-    // order — ULP noise (~1e-6 at E~200) that is harmless in itself but tips a fragile sweep into a
-    // different local minimum, making runs irreproducible. The serial combine of 16 doubles is free.
-    // The slots a mode leaves unused are empty and add an exact +0.0.
+    // The sums of the dot pairs are added serially in pair order, so the result does not depend on the thread
+    // schedule. An OpenMP reduction would add them in an order that changes from run to run. The slots a mode
+    // leaves unused are empty and add an exact +0.0.
     constexpr int n = kDotSlots;
     double p[n] = {0};
 #pragma omp parallel for schedule(dynamic, 1)

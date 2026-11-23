@@ -123,8 +123,10 @@ struct Device::Impl {
     std::vector<cublasHandle_t> hb;
     std::vector<cudaEvent_t> ev;
     cudaEvent_t fork_ev = nullptr, t0 = nullptr, t1 = nullptr;
-    cublasHandle_t h0 = nullptr; // on the main stream
-    cudaStream_t s0 = 0;         // the main stream: the default one, or the capture stream of a graph
+    // The handle on the main stream.
+    cublasHandle_t h0 = nullptr;
+    // The main stream: the default one, or the capture stream of a graph.
+    cudaStream_t s0 = 0;
     std::string name;
     // The bound pointer arrays of the last program (rebound when another program runs).
     const Program* bound = nullptr;
@@ -133,8 +135,10 @@ struct Device::Impl {
     const double** dB = nullptr;
     double** dC = nullptr;
     std::size_t cap = 0;
-    std::vector<std::size_t> base;      // per step: its first entry
-    std::vector<const double*> ha, hbp; // the same pointers on the host (single GEMMs)
+    // Per step: its first entry.
+    std::vector<std::size_t> base;
+    // The same pointers on the host (single GEMMs).
+    std::vector<const double*> ha, hbp;
     std::vector<double*> hc;
     double single_flops = 2e9;
 
@@ -147,7 +151,7 @@ struct Device::Impl {
         bool ok = false;
         cublasLtMatmulDesc_t desc = nullptr;
         cublasLtMatmulAlgo_t first{}, best{};
-        // one run of the key alone: at the fastest algorithm and with cublasDgemmBatched
+        // One run of the key alone: at the fastest algorithm and with cublasDgemmBatched.
         double t_best = 0, t_batched = 0;
     };
     std::map<LtKey, LtPlan> lt_plans;
@@ -157,8 +161,10 @@ struct Device::Impl {
         bool strided = false, oka = false, okb = false, okc = false;
         long sa = 0, sb = 0, sc = 0;
         int align = 8;
-        cublasLtMatrixLayout_t la = nullptr, lb = nullptr, lc = nullptr;    // pointer array
-        cublasLtMatrixLayout_t sla = nullptr, slb = nullptr, slc = nullptr; // strided
+        // The layouts of the pointer-array matmul.
+        cublasLtMatrixLayout_t la = nullptr, lb = nullptr, lc = nullptr;
+        // The layouts of the strided matmul.
+        cublasLtMatrixLayout_t sla = nullptr, slb = nullptr, slc = nullptr;
     };
     std::vector<std::vector<Aux>> aux;
     const Program* aux_of = nullptr;

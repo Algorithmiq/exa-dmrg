@@ -14,15 +14,17 @@ namespace compop {
 
 // Block-sparse matvec plan for the executors (GpuExecutor, HostExecutor): Ψ/σ and the stage
 // intermediates U/V are block-sparse (packed per (sector,sector) block) instead of dense per-term
-// M_L×M_R — ~S× smaller (the operators are block-diagonal in the SZ sectors). It is the compiled
-// form of CompMatvec::apply_bs: per term, stage-1 GEMMs U = op(Ψ_block)·op(O^R_block), stage-2
-// V = op(O^L_block)·U, then ζ-reduction into the canonical σ blocks; a chain whose other order
-// takes fewer FLOPs runs U = op(O^L_block)·Ψ_block, V = U·op(O^R_block). Ψ/σ are packed in
-// DotBlockVec canonical order; U/V slots are assigned per (term, sector-pair). All offsets are
-// 64-bit element offsets into the packed buffers, the GEMM dimensions 32-bit. Validated on the CPU
-// against apply_bs (apply_bs_via_plan, the executors).
+// M_L×M_R — ~S× smaller (the operators are block-sparse in the SZ sectors). It is the compiled
+// form of a bond's GEMM chains (CompMatvec::apply_bs): per term, stage-1 GEMMs
+// U = op(Ψ_block)·op(O^R_block), stage-2 V = op(O^L_block)·U, then ζ-reduction into the canonical
+// σ blocks; a chain whose other order takes fewer FLOPs runs U = op(O^L_block)·Ψ_block,
+// V = U·op(O^R_block). Ψ/σ are packed in DotBlockVec canonical order; U/V slots are assigned per
+// (term, sector-pair). The entries' offsets are 64-bit element offsets into the packed buffers, the
+// GEMM dimensions and the Ψ/σ layout (PsiLayout) 32-bit. Validated on the CPU against apply_bs
+// (apply_bs_via_plan, the executors).
 struct MatvecPlan {
-    bool spin_adapted = false;        // the units carry SU(2) labels (the compile policy's)
+    // The units carry SU(2) labels (the compile policy's).
+    bool spin_adapted = false;
     int total_psi = 0, total_sig = 0; // packed Ψ / σ sizes (doubles)
     long total_U = 0, total_V = 0;    // the reused U / V buffer sizes (doubles)
 
@@ -105,7 +107,8 @@ struct MatvecPlan {
     // reused across chunks — total_U/total_V is one chunk's worth (bounded), not Σ over all nterm.
     // Within a chunk the g1/g2 u_off/v_off are local to the reused [0,total_U)/[0,total_V) buffers;
     // s_off (into σ) and a_off (into Ψ) stay global. Each Chunk is a contiguous [lo,hi) range into
-    // g1/g2/red. A consumer zeroes U/V, runs the chunk's g1→U / g2→V / red(+=ζV→σ), reuses, repeats.
+    // g1/g2/red. A consumer runs the chunk's g1→U / g2→V / red(+=ζV→σ), reuses, repeats; the first colour
+    // of a stage overwrites its U/V slots (β = 0), so the buffers need no zeroing between chunks.
     // Rolling forming: formed comp-op blocks are chunk-local too — win_doubles is the chunk's
     // window footprint, [w_lo,w_hi) slices cwin_op/cwin_off (this chunk's formed op ids + their
     // window offsets) and [f_lo,f_hi) slices cform (the forming entries the executor re-runs into
@@ -133,9 +136,9 @@ struct MatvecPlan {
         int rows, cols; // out block dims
     };
     std::vector<Form> form;
-    // Per ops block: 0 = uploaded; 1 = formed in the rolling window (re-formed per chunk
-    // inside every apply); 2 = formed once into its d_op slot by the executor ctor (the partial
-    // residency of rolling mode — see form_resident below).
+    // Per ops block: 0 = uploaded; 1 = formed — once into its d_op slot by the executor ctor in a
+    // resident plan, in the rolling window in a rolling plan; 2 = a rolling plan's block formed once
+    // into its d_op slot by the executor ctor (the partial residency — see form_resident below).
     std::vector<char> op_formed;
 
     // Resident (default whenever it fits) vs rolling forming. Resident: formed blocks get d_op

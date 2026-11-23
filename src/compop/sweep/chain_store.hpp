@@ -35,7 +35,7 @@ class ChainStore {
 public:
     // A chain of K sites. Out of core, the pager is the retained state's when `adopt` holds one
     // (a resume: its scratch holds the retained blocks), else a fresh one; the A/B offload needs
-    // the pager and the GPU grow, and the Abelian labels. weights: the run's roots'.
+    // the pager and the GPU grow. weights: the run's roots'.
     ChainStore(const RunContext& ctx,
                int K,
                const RunOptions& opts,
@@ -145,7 +145,7 @@ public:
     void release(RetainedState& keep, bool psi_fwd, int psi_bond);
 
     // The blocks, the isometries and the warm starts by site or bond, and out of core the pager,
-    // its asynchronous front-end and the A/B writer of the offload.
+    // its asynchronous front-end and the A/B writer and read ahead of the offload.
     std::vector<RenormBlock> Lblk, Rblk;
     std::vector<BlockC> CsysBc, CenvBc;
     std::vector<StateBlock> guessF, guessB;

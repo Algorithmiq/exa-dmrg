@@ -31,8 +31,8 @@ struct RunContext {
     Residency& res;           // the run's device residency (regions, streamed layout, parked source)
 };
 
-// The run in progress, nullptr outside a run. compop_cfg() and compop_mpi() forward to it for the
-// callers that are not handed the context.
+// The run in progress, nullptr outside a run. compop_cfg(), compop_mpi() and compop_residency()
+// forward to it, and the probes the lower layers call without a context record into its profiler.
 const RunContext* current_run();
 // The storage behind the configuration of the run in progress (nullptr outside a run):
 // compop_cfg_set writes it as well.

@@ -30,7 +30,8 @@ struct UnitChains {
     std::vector<MatvecPlan::Red> red;
     std::vector<OperandHandle> ops;
     long uloc = 0, vloc = 0;
-    bool sub_blocks = false; // see MatvecPlan::sub_blocks
+    // The entries apply row ranges of their blocks (MatvecPlan::sub_blocks).
+    bool sub_blocks = false;
     bool empty() const { return g1.empty() && g2.empty() && red.empty(); }
 };
 
@@ -49,13 +50,14 @@ struct CompilePolicy {
     // formed blocks never merge. Pointer: equal host buffers share a slot.
     enum class Dedup : signed char { Content, Pointer };
     Dedup dedup = Dedup::Content;
-    long batch = 0;            // units expanded and merged per pass (0: all in one pass)
-    double reserve = 0.0;      // reserve the entries from the first pass, times this headroom (0: none)
-    bool window = false;       // a rolling plan records the formed blocks of each chunk (its window)
-    bool skip_empty = false;   // a unit without entries takes no part in the chunk placement
-    int grain = 16;            // units per thread in the expansion
-    const char* name = "";     // the symmetry in the fingerprint line
-    bool spin_adapted = false; // the plan's units carry SU(2) labels (MatvecPlan::spin_adapted)
+    long batch = 0;          // units expanded and merged per pass (0: all in one pass)
+    double reserve = 0.0;    // reserve the entries from the first pass, times this headroom (0: none)
+    bool window = false;     // a rolling plan records the formed blocks of each chunk (its window)
+    bool skip_empty = false; // a unit without entries takes no part in the chunk placement
+    int grain = 16;          // units per thread in the expansion
+    const char* name = "";   // the symmetry in the fingerprint line
+    // The plan's units carry SU(2) labels (MatvecPlan::spin_adapted).
+    bool spin_adapted = false;
 };
 
 // The forming of the formed operands. entries: per formed block (keyed by its host buffer) the
@@ -63,6 +65,7 @@ struct CompilePolicy {
 // a rolling plan.
 struct FormingSet {
     const std::map<const double*, std::vector<FormEntry>>* entries = nullptr;
+    // Whether the block with this host buffer is formed.
     bool formed(const double* host) const { return entries && entries->count(host) != 0; }
 };
 

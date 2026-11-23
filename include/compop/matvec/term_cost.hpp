@@ -58,8 +58,10 @@ private:
     const CompH& h_;
     // psi_[x]: the Ψ blocks (sys entry, env entry) whose sys entry lies on L sector x
     std::vector<std::vector<std::array<int, 2>>> psi_;
-    std::vector<std::vector<int>> entL_, entR_; // coupled entries by block sector, both sides
-    std::vector<char> in_target_;               // (sys entry, env entry) in the target sector
+    // The coupled entries by block sector, both sides.
+    std::vector<std::vector<int>> entL_, entR_;
+    // (sys entry, env entry) in the target sector.
+    std::vector<char> in_target_;
 };
 
 } // namespace compop

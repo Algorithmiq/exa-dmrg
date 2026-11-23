@@ -4,8 +4,9 @@
 // their sources in the outputs' orientation (scaled by the block parities), forms its rows of every
 // key with one GEMM per source group and sending column, and the column completes the slab by a
 // reduce-scatter in equal chunks of the rows' pieces, each chunk's parts then sent to the rows of the
-// keys' consumers (the S-key owners, or the parts of the S split). Every consumer gathers its rows from its row
-// partners into one device buffer laid out like the host staging of the 1D path, downloaded once.
+// keys' consumers (the S-key owners, or the parts of the S split). Every consumer gathers its rows
+// from its row partners into one device buffer laid out like the host staging of the 1D path,
+// downloaded once.
 #include <algorithm>
 #include <array>
 #include <climits>
@@ -38,8 +39,10 @@ namespace {
 // allows (the same for every key of the spin).
 struct SOut {
     int did = 0, spin = 0;
-    std::vector<int> keys;  // the spin's keys (indices into the call's keys), in layout order
-    std::vector<char> pair; // per sector pair ob · nsec + ok: whether the keys hold a slot there
+    // the spin's keys (indices into the call's keys), in layout order
+    std::vector<int> keys;
+    // per sector pair ob · nsec + ok: whether the keys hold a slot there
+    std::vector<char> pair;
 };
 
 // A source group: the contributions to one output group with one transpose and parity class, the
@@ -47,17 +50,22 @@ struct SOut {
 struct SSrc {
     int o = 0;
     bool tr = false, par_bra = false, par_ket = false;
-    std::vector<std::vector<const BlockSparseOp*>> src; // per column of the row, in recipe order
-    std::vector<std::vector<double>> w;                 // per column: sources × keys, column-major
-    long cap = 0;                                       // the most sources a row of the grid holds
-    long cap_rank = 0;                                  // the most sources a rank holds
+    // per column of the row, in recipe order
+    std::vector<std::vector<const BlockSparseOp*>> src;
+    // per column: sources × keys, column-major
+    std::vector<std::vector<double>> w;
+    // the most sources a row of the grid holds
+    long cap = 0;
+    // the most sources a rank holds
+    long cap_rank = 0;
 };
 
 // The rows of a key one rank downloads (row sectors, ascending ranges).
 struct SUnit {
     int key = 0, owner = 0;
     std::vector<std::pair<int, int>> rows;
-    bool all = false; // every row
+    // every row
+    bool all = false;
     bool holds(int ob) const {
         for (const std::pair<int, int>& r : rows)
             if (ob >= r.first && ob < r.second)
@@ -93,12 +101,18 @@ struct SPlan {
     Grid grid;
     std::vector<SOut> outs;
     std::vector<SSrc> srcs;
-    std::vector<std::vector<long>> n;     // per source group, per column of this rank's row: its sources
-    std::vector<int> kpos;                // per key: its position among the keys of its spin
-    std::vector<SUnit> units;             // in owner order
-    std::vector<int> row_first;           // per grid row: its first unit (rows + 1 entries)
-    std::vector<std::vector<SEnt>> ent;   // per column
-    std::vector<std::vector<SSlab>> slab; // per column
+    // per source group, per column of this rank's row: its sources
+    std::vector<std::vector<long>> n;
+    // per key: its position among the keys of its spin
+    std::vector<int> kpos;
+    // the units, in owner order
+    std::vector<SUnit> units;
+    // per grid row: its first unit (rows + 1 entries)
+    std::vector<int> row_first;
+    // per column: its entries
+    std::vector<std::vector<SEnt>> ent;
+    // per column: its slabs
+    std::vector<std::vector<SSlab>> slab;
     int steps = 0;
     const SSlab* at(int c, int s) const {
         const std::vector<SSlab>& v = slab[static_cast<std::size_t>(c)];
@@ -185,7 +199,8 @@ SPlan s_plan(const RunContext& run,
     std::unordered_map<const BlockSparseOp*, int> owner_of;
     std::vector<std::unordered_map<const BlockSparseOp*, int>> jdx(pl.srcs.size());
     std::vector<std::vector<long>> cnt(pl.srcs.size(), std::vector<long>(static_cast<std::size_t>(np), 0));
-    std::vector<std::array<int, 3>> where(recipe.size(), {-1, -1, -1}); // group, column, source index
+    // per contribution: its source group, column and source index
+    std::vector<std::array<int, 3>> where(recipe.size(), {-1, -1, -1});
     for (std::size_t i = 0; i < recipe.size(); ++i) {
         const SContrib& c = recipe[i];
         auto ow = owner_of.find(c.src);
@@ -205,7 +220,8 @@ SPlan s_plan(const RunContext& run,
             where[i] = {gi, g.col_of(q), it->second};
     }
     pl.n.assign(pl.srcs.size(), std::vector<long>(static_cast<std::size_t>(g.cols), 0));
-    std::vector<double> nsrc(pl.outs.size(), 0.0); // every rank's sources of an output group
+    // every rank's sources of an output group
+    std::vector<double> nsrc(pl.outs.size(), 0.0);
     for (std::size_t gi = 0; gi < pl.srcs.size(); ++gi) {
         SSrc& G = pl.srcs[gi];
         const long nk = static_cast<long>(pl.outs[static_cast<std::size_t>(G.o)].keys.size());
@@ -504,7 +520,8 @@ void comp_s_columns(const RunContext& run,
     for (const auto& kv : layout)
         keys.push_back(&kv.first);
     SPlan pl;
-    std::unordered_map<long, long> slot_stage; // (key, dot id, ob, ok) of this rank's slots → staging offset
+    // (key, dot id, ob, ok) of this rank's slots → staging offset
+    std::unordered_map<long, long> slot_stage;
     int ndid = 1;
     {
         CProfScope _p("compSg/recipe");
@@ -547,7 +564,8 @@ void comp_s_columns(const RunContext& run,
         CProfScope _a("compSg/alloc");
         F = gpu_tagged_scratch(MemTag::ColRegion, 0, static_cast<std::size_t>(n_col), false);
         G2 = F + nd.form;
-        pbase = G2 + nd.send; // the completed chunk, then this rank's row piece
+        // the completed chunk, then this rank's row piece
+        pbase = G2 + nd.send;
         piece = pbase;
         got = pbase + nd.piece;
         own = got + nd.gather;
@@ -596,7 +614,8 @@ void comp_s_columns(const RunContext& run,
     // X(s): the row exchange of the source slices of every column's slab s, this rank's own straight
     // into its place; per sender [source group][source][the group's rows], absent blocks zero.
     auto exchange = [&](int s) {
-        CProfScope _x(s == 0 ? "compSg/rowx0" : "compSg/rowx"); // the first exchange under a label of its own
+        // the first exchange under a label of its own
+        CProfScope _x(s == 0 ? "compSg/rowx0" : "compSg/rowx");
         const SSlab* mine = pl.at(me, s);
         for (int q = 0; q < g.cols; ++q) {
             long n = 0;

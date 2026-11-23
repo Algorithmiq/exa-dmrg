@@ -52,7 +52,8 @@ struct PsiLayout {
 // The U(1) layout: per dot pair (c1-major) the (l-sector, r-sector) pairs that couple to the
 // target, in (li, rj) order. Throws when the packed vector passes the 32-bit offsets.
 PsiLayout psi_layout_u1(const SZ& target, const std::vector<SecRange>& Ls, const std::vector<SecRange>& Rs);
-// The SU(2) layout: the blocks of canonical_psi_su2 in its order.
+// The SU(2) layout: the blocks of canonical_psi_su2 in its order. Throws when the packed vector passes
+// the 32-bit offsets.
 PsiLayout psi_layout_su2(const CompH& h);
 
 } // namespace compop

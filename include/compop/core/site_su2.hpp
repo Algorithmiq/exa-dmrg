@@ -13,12 +13,13 @@ namespace compop {
 // second-quantized 4x4 matrices (build_explicit_block + su2_reduce), so the dot's conventions have
 // no second source of truth; tests/data/su2_ref/dot_reduced.json is the gate.
 struct SiteSU2 {
-    std::vector<SecRange> secs; // the three (N, 2S) sectors, one multiplet each, in SymmetryRules::dot_qn order
-    ReducedOp cre;              // a†_p        rank 1/2, dN = +1
-    ReducedOp des;              // ~a_p        rank 1/2, dN = -1
-    ReducedOp a0;               // A^0_pp      rank 0,   dN = +2   (A^1_pp vanishes identically)
-    ReducedOp b0;               // B^0_pp      rank 0,   dN = 0
-    ReducedOp b2;               // B^1_pp      rank 1,   dN = 0
+    // The three (N, 2S) sectors, one multiplet each, in SymmetryRules::dot_qn order.
+    std::vector<SecRange> secs;
+    ReducedOp cre; // a†_p        rank 1/2, dN = +1
+    ReducedOp des; // ~a_p        rank 1/2, dN = -1
+    ReducedOp a0;  // A^0_pp      rank 0,   dN = +2   (A^1_pp vanishes identically)
+    ReducedOp b0;  // B^0_pp      rank 0,   dN = 0
+    ReducedOp b2;  // B^1_pp      rank 1,   dN = 0
 };
 
 // The table, built on first use.

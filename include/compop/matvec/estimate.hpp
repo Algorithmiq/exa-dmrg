@@ -68,14 +68,14 @@ std::size_t estimate_comp_s_doubles(const RunContext& run,
 
 // d_op of a bond's matvec from its block shapes, before the bond is built: the blocks it forms
 // and the blocks it uploads. Formed: the complementary P/Q factors of the complementary block
-// (the resident P/Q outputs are read in place), where the matvec forms them (not
-// comp_s_before_matvec) the complementary S factors of both blocks, and in SU2 mode the factors of
-// H's coupling to the dot. Uploaded: both blocks' identity, parity and H; their cre/des unless the
-// cre/des region holds them (a region that leaves before the solve gives the term operands copies);
-// the normal block's owned A/B and, on one rank or in SU2 mode, the other block's as forming
-// sources, unless the stash or the A/B window holds them; the
-// stored S the forming and the dot coupling read; the owned complementary S factors formed before
-// the matvec. Every recipe term counts, so integrals that vanish make it an upper bound.
+// (the resident P/Q outputs are read in place), the complementary S factors of both blocks where
+// the matvec forms them (not comp_s_before_matvec), and in SU2 mode the factors of H's coupling to
+// the dot. Uploaded: both blocks' identity, parity and H; their cre/des unless the cre/des region
+// holds them (a region that leaves before the solve gives the term operands copies); the normal
+// block's owned A/B and, on one rank or in SU2 mode, the other block's as forming sources, unless
+// the stash or the A/B window holds them; the stored S the forming and the dot coupling read; the
+// owned complementary S factors formed before the matvec. Every recipe term counts, so integrals
+// that vanish make it an upper bound.
 struct MatvecOpIn {
     const BlockShape* L = nullptr;        // the block {0..b-1} (null or empty: the vacuum)
     const BlockShape* R = nullptr;        // the block {b+2..K-1} (null or empty: the vacuum)

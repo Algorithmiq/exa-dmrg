@@ -65,8 +65,9 @@ BlockC blockc_from_columns(const SymmetryRules& rules,
                            const std::vector<SZ>& qn) {
     BlockC C = I;
     C.keptSecs.clear();
-    // kept sectors from the columns' labels (the dominant row's label, columns are sector-pure)
-    std::vector<int> col_sec; // column → old kept sector index (I.keptSecs)
+    // The kept sectors from the columns' labels (the dominant row's label, columns are sector-pure);
+    // col_sec maps a column to its old kept sector index (I.keptSecs).
+    std::vector<int> col_sec;
     for (int c = 0; c < Cd.cols(); ++c) {
         int best = 0;
         for (int r = 1; r < Cd.rows(); ++r)
@@ -96,7 +97,8 @@ BlockC blockc_from_columns(const SymmetryRules& rules,
             const int s = sl.ket[static_cast<std::size_t>(b)];
             if (newsec[static_cast<std::size_t>(s)] < 0)
                 continue;
-            const DenseMatrix& e = sl.blk[static_cast<std::size_t>(b)]; // the identity's entry rows
+            // The identity's entry rows.
+            const DenseMatrix& e = sl.blk[static_cast<std::size_t>(b)];
             int off = -1;
             for (int c = 0; c < e.cols() && off < 0; ++c)
                 if (e(0, c) == 1.0)
@@ -203,7 +205,8 @@ void BlockHSeeder::seed_su2(ChainStore& store, const RenormBlock& X, int k, int 
     if (!debug_)
         return;
     raw_qn_ = full.qn;
-    std::string cov; // the kept multiplets per (N, 2S)
+    // The kept multiplets per (N, 2S).
+    std::string cov;
     char buf[48];
     for (const SecRange& s : store.CenvBc[k].keptSecs) {
         std::snprintf(buf, sizeof buf, " (%d,%d):%d", s.q.n, s.q.two_sz, s.len);
@@ -312,8 +315,8 @@ void Warmup::grow(bool sys, int k, RenormBlock& X, bool given) {
             store_.abw->submit(sys ? 'L' : 'R', k, std::move(spill));
     }
     else {
-        // A cold warm-up grows on the host on both paths. The blocks carry no P/Q: the consuming
-        // bond forms them from A/B, on the device on the GPU path.
+        // A cold U(1) warm-up, and any warm-up without the device, grows on the host. The blocks
+        // carry no P/Q: the consuming bond forms them from A/B, on the device on the GPU path.
         blk[k] = sys ? grow_renorm_bs(ctx_, X, k, ints_, ext, C, /*form_pq=*/false)
                      : grow_renorm_left_bs(ctx_, X, k, ints_, ext, C, /*form_pq=*/false);
     }

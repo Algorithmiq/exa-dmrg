@@ -294,8 +294,9 @@ namespace {
 // identity dot (borrowed) and the terms with one or two of the summed indices on the site p.
 // P_ij^{st} = ½ Σ_kl (ik|jl) a_lt a_ks and Q_ij^{st} = δ_st Σ_kl,λ (ij|kl) a†_kλ a_lλ − Σ_kl (il|kj)
 // a†_kt a_ls over k, l ∈ X ∪ {p}. Base-only: P for μ_i < μ_j, Q for μ_i ≤ μ_j (μ = 2·orb + spin);
-// above one rank only this rank's pairs. rec(family, key, term class, orbital in X, u, v, weight);
-// l_first: the P terms with l = p before those with k = p.
+// above one rank only this rank's pairs, with the matvec by cells those of its grid row.
+// rec(family, key, term class, orbital in X, u, v, weight); l_first: the P terms with l = p before
+// those with k = p.
 template <class Rec, class Borrow>
 void comp_PQ_terms(const Distribution& dist,
                    const RenormBlock& X,
@@ -726,6 +727,12 @@ void comp_normal_recipe_sys(const RenormBlock& X,
                 }
 }
 
+int sh_contrib_owner(const Distribution& dist, const SContrib& c, const RenormBlock& X) {
+    const OpId& id = c.src->id.get();
+    const int own = id.blk == X.id ? dist.owner(id) : -1;
+    return own >= 0 ? own : dist.replicated_owner();
+}
+
 // filter_sh_recipe (declared in dotblocks_internal.hpp — shared by the grow and the matvec's comp-S,
 // host and device): drop the S/H contributions this rank does not own — an A/B (2-index)-sourced
 // contribution belongs to its pair's owner rank, one from a replicated source (cre/des/S/H/IX/PX/site
@@ -736,12 +743,6 @@ void comp_normal_recipe_sys(const RenormBlock& X,
 // 1 rank. A source's owner follows from its identity: X's stored A/B, cre/des and S by their keys
 // (every rank then reads only stores it owns — the precondition for dropping the foreign replicas),
 // anything else (H, IX, PX, the site dots) is replicated and falls to rank 0; it is cheap.
-int sh_contrib_owner(const Distribution& dist, const SContrib& c, const RenormBlock& X) {
-    const OpId& id = c.src->id.get();
-    const int own = id.blk == X.id ? dist.owner(id) : -1;
-    return own >= 0 ? own : dist.replicated_owner();
-}
-
 void filter_sh_recipe(const Distribution& dist, std::vector<SContrib>& recipe, const RenormBlock& X, bool zero_weight) {
     if (dist.size() <= 1)
         return;
@@ -749,11 +750,13 @@ void filter_sh_recipe(const Distribution& dist, std::vector<SContrib>& recipe, c
         return (c.family == recipe_code(Fam::S) || c.family == recipe_code(Fam::H))
                && sh_contrib_owner(dist, c, X) != dist.rank();
     };
-    if (!zero_weight) { // drop (grow: the projection uniformizes the structure)
+    // drop (grow: the projection uniformizes the structure)
+    if (!zero_weight) {
         recipe.erase(std::remove_if(recipe.begin(), recipe.end(), foreign), recipe.end());
         return;
     }
-    for (SContrib& c : recipe) // keep as zero (matvec: unprojected S needs rank-uniform structure → flat merge)
+    // keep as zero (matvec: unprojected S needs rank-uniform structure → flat merge)
+    for (SContrib& c : recipe)
         if (foreign(c))
             c.w = 0.0;
 }

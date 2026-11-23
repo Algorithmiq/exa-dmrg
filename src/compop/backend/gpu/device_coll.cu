@@ -36,12 +36,13 @@ long g_bcast_calls = 0;
 static_assert(NCCL_UNIQUE_ID_BYTES == kCompopNcclIdBytes, "ncclUniqueId size drift");
 namespace {
 // The device communicators of one MPI communicator (one rank ↔ one GPU): over all its ranks, and
-// restricted to the ranks sharing this host; whether its splits share its resources, and the
-// communicator it was split from (-1: none).
+// restricted to the ranks sharing this host.
 struct NcclComms {
     ncclComm_t all = nullptr;
     ncclComm_t node = nullptr;
+    // Whether the communicators split from `all` share its resources.
     bool share = false;
+    // The handle of the MPI communicator this one was split from (-1: none).
     long parent = -1;
 };
 std::map<long, NcclComms> g_ncc; // by the MPI communicator's handle
@@ -103,9 +104,9 @@ void compop_nccl_node_comm_init(int local_rank, int local_size, const char* id12
 // Preferred over the id-based init: a communicator created from its own unique id allocates its own
 // channels, buffers and proxy threads, and then competes with the global communicator for them —
 // the cost lands on whichever collective moves the most bytes, not on the one that caused it. A
-// split derives the sub-communicator from the parent and shares those resources instead. Collective
-// over the parent: every rank of the global comm must call it, passing NCCL_SPLIT_NOCOLOR when it
-// wants no sub-communicator.
+// split derives the sub-communicator from the parent and shares those resources when the parent was
+// made with sharing. Collective over the parent: every rank of the global comm must call it,
+// passing NCCL_SPLIT_NOCOLOR when it wants no sub-communicator.
 bool compop_nccl_node_comm_split(int color, int key) {
 #if defined(NCCL_VERSION_CODE) && NCCL_VERSION_CODE >= 21800
     if (!nc().all || !gpu_available())

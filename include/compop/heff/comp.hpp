@@ -42,9 +42,10 @@ struct CompH {
     int ML = 0, MR = 0;
     SZ target;                              // target total quantum number (N, 2Sz) of Ψ/σ
     std::vector<SecRange> sysSecs, envSecs; // sector ranges of the L / R block bases
-    CoupledBasis cbL, cbR;                  // SU(2): the dot-extended coupled bases of sys and env
-    SysDotOps sys;                          // owns the sys factors (.facs) the terms point into
-    EnvDotOps env;                          // owns the env factors
+    // SU(2): the dot-extended coupled bases of sys and env
+    CoupledBasis cbL, cbR;
+    SysDotOps sys; // owns the sys factors (.facs) the terms point into
+    EnvDotOps env; // owns the env factors
     // The µ-term list, each term a (sys = O^L ⊗ D1 | env = D2 ⊗ O^R) factored product
     // with 4 × 4 dots; its owner comes from the Distribution (build_comp).
     TermList terms;
@@ -89,6 +90,8 @@ struct CompH {
 // halves is formed there from the owned sources (resolved against ab_ctx) and the complementary
 // factors are shells; otherwise everything is materialized on the host. The comp half's P'/Q' are
 // read from its block (formed ahead) or expanded from its A/B.
+// Collective above one rank: the comp-S completion, the S split and the SU(2) term check run
+// collectives, so every rank calls it for the same bond.
 CompH build_comp(const RunContext& run,
                  const RenormBlock& Lb,
                  int c1,
@@ -113,8 +116,9 @@ CompH build_comp(const RunContext& run,
 // terms, every chain weighted by its recoupling scalars over the coupled entries.
 class CompMatvec final : public Matvec {
 public:
-    int ML = 0, MR = 0, nterm = 0; // left/right block dims, number of units (all ranks)
-    CompH h;                       // owns the operators the terms point into
+    // left/right block dims, number of units (all ranks)
+    int ML = 0, MR = 0, nterm = 0;
+    CompH h; // owns the operators the terms point into
     // Build the per-bond units from the four-operator term list with the run's chain expander, and
     // keep this rank's owner range of them (MPI: each rank produces a partial σ / diagonal that the
     // solve completes; one rank: every unit). U(1): the units are sorted by output block; the
@@ -177,7 +181,7 @@ private:
     std::unique_ptr<ChainExpander> ex_;  // this rank's units (set by build; released after the upload)
     const GpuBondCtx* op_ctx_ = nullptr; // borrowed; owned by the sweep, valid for this bond's Davidson
     long chunk_budget_ = 0;              // U/V chunk budget override; <=0 → env (COMPOP_GPU_CHUNK_DOUBLES) / adaptive
-    int plan_batch_ = 0;                 // tps build-batch override;   <=0 → env (COMPOP_PLAN_BATCH) / 32768
+    int plan_batch_ = 0;                 // units per compile pass;    <=0 → env (COMPOP_PLAN_BATCH) / 32768
 };
 
 } // namespace compop

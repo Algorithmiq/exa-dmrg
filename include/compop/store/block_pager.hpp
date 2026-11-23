@@ -22,7 +22,9 @@ struct AbPrefix {
     char side = 0;
     int idx = -1;
     std::unique_ptr<char[]> bytes;
-    std::size_t n = 0; // the bytes held
+    // The bytes held.
+    std::size_t n = 0;
+    // The stamp: device, inode, size and modification time of the file.
     std::uint64_t dev = 0, ino = 0, size = 0;
     std::int64_t mtime_s = 0, mtime_ns = 0;
 };
@@ -68,7 +70,8 @@ public:
     // one more segment (a grow that streams its A/B); the first save of a block starts the file.
     // The pager keeps the identity of the block a spill belongs to; reading it into another
     // instance throws.
-    // `pre`: the file's first bytes, already read (AbPrefetch); ignored when the file changed since.
+    // `pre` (load_ab, load_ab_device): the file's first bytes, read ahead by AbPrefetch; ignored when
+    // the file changed since.
     void save_ab(char side, int idx, const AbOps& ops, bool append = false) const;
     void load_ab(char side, int idx, RenormBlock& b, const AbPrefix* pre = nullptr) const;
     // Device hydration (A/B host-offload + GPU): stream the spill file straight into the
@@ -90,6 +93,7 @@ public:
                                              int idx,
                                              std::size_t cap,
                                              const std::atomic<bool>& cancel) const;
+    // Whether block (side, idx) has an A/B spill file.
     bool has_ab(char side, int idx) const;
     // Delete a block's files (the block and its A/B spill) once nothing reads them any more.
     void remove(char side, int idx) const;
@@ -144,7 +148,8 @@ private:
 class AbPrefetch {
 public:
     AbPrefetch(const BlockPager& pager, AbWriter& writer);
-    ~AbPrefetch(); // cancels the read in flight
+    // Cancels the read in flight.
+    ~AbPrefetch();
     AbPrefetch(const AbPrefetch&) = delete;
     AbPrefetch& operator=(const AbPrefetch&) = delete;
     // Read at most `cap` bytes of the A/B spill of (side, idx).

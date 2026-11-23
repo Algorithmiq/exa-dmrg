@@ -42,11 +42,10 @@ namespace compop {
 // P and Q are linear in the stored A and B:
 //   P_ij^{st} = ½ Σ_{kl∈X.orbs} (ik|jl) · A_kl^{st,T}      (A_kl^{st}=a†_kσ a†_lτ ⇒ A^T = a_lτ a_kσ)
 //   Q_ij^{st} = δ_st Σ_{kl} (ij|kl) Σ_λ B_kl^{λλ}  −  Σ_{kl} (il|kj) · B_kl^{ts}  (B_kl^{λμ}=a†_kλ a_lμ)
-// i,j ∈ externals; k,l ∈ X.orbs. This CPU reference (a weighted block-sparse sum, bs_axpy of the
-// transposed/plain stored blocks) is the obviously-correct oracle the GPU W·Astack GEMM
-// (form_comp_*_gpu) is gated against, and the no-CUDA fallback. Because P,Q renormalize exactly as
-// A,B do (Cᵀ·O·C) and are linear in them, forming from the renormalized A,B reproduces the
-// recursion-grown X.P/X.Q bit-for-bit (up to FP summation order).
+// i,j ∈ externals; k,l ∈ X.orbs. The host forming is a weighted block-sparse sum (bs_axpy of the
+// transposed/plain stored blocks). P and Q renormalize as A and B do (Cᵀ·O·C), so the forming from
+// the renormalized A,B equals the recursion-grown X.P/X.Q up to summation order. In SU(2) mode the
+// host forming is form_comp_PQ_su2_host's.
 namespace {
 OpStore<std::array<int, 4>> form_comp_PQ_su2_host(const RunContext& run,
                                                   const RenormBlock& X,
@@ -158,7 +157,8 @@ OpStore<std::array<int, 4>> form_comp_Q(const RunContext& run,
 }
 
 // ---- Device forming of P and Q (form_comp_P_gpu, form_comp_Q_gpu): one GEMM of the integral weights
-// against the stacked source blocks per spin pair and output sector pair (wastack_gpu).
+// against the stacked source blocks per forming group (a spin pair, in SU(2) a rank) and output
+// sector pair (wastack_gpu), or by the column path above one rank.
 
 namespace {
 // Resident-output backoff: the union output region must fit free VRAM with margin.
@@ -175,8 +175,10 @@ bool resident_fits(const Config& cfg, long total_doubles) {
 // final place).
 struct ShellDiags {
     std::vector<std::array<long, 3>> spec;
-    std::vector<std::pair<const std::array<int, 4>*, int>> dst; // (store key, block index)
-    std::vector<int> first;                                     // the first diagonal element of each
+    // per block: (store key, block index)
+    std::vector<std::pair<const std::array<int, 4>*, int>> dst;
+    // per block: the index of its first queued diagonal element
+    std::vector<int> first;
 };
 
 // Diag shells for output k over the union layout `off` ((ob·nsec+ok) → region offset, −1 absent),
@@ -458,15 +460,15 @@ void form_group_slabbed(const std::vector<Slab>& slabs,
     }
 }
 
-// The collective resident decision failed at np>1 under the automatic policy: the classic path would
-// complete full-union host partials on every rank (no /np) — at scale the host OOM. Stop with the
-// numbers instead; COMPOP_FORMPQ_RESIDENT=0 forces the classic path explicitly.
 // The forming slab budget under the ping-pong pipeline (two live slots): the run's budget, the same
 // on every rank.
 long piped_slab_budget(const RunContext& run) {
     return run.mem.pq_slab_budget();
 }
 
+// The collective resident decision failed at np>1 under the automatic policy: the classic path would
+// complete full-union host partials on every rank (no /np) — at scale the host OOM. Stop with the
+// numbers instead; COMPOP_FORMPQ_RESIDENT=0 forces the classic path explicitly.
 [[noreturn]] void throw_no_resident(const char* fn, long need, long ctotal, long max_slab) {
     char msg[320];
     std::snprintf(msg,
@@ -486,7 +488,7 @@ long piped_slab_budget(const RunContext& run) {
 // W·Astack batched GEMM — the P/Q forming as a matrix product: Q_ij = Σ_kl W_{(ij),(kl)}·B_kl with W
 // the integral weights. For each output sector pair
 // (ob,ok), stack the source blocks over the contracted index kl into Astack[nc × rows·cols] and GEMM the
-// weight matrix Wsub[nout × nc] against it → Out[nout × rows·cols] — one GEMM per (s,t, sector pair).
+// weight matrix Wsub[nout × nc] against it → Out[nout × rows·cols] — one GEMM per (group, sector pair).
 // A weighted reduction would build O(externals²·orbs²·blocks) scalar reds on the host — the grow-host
 // bottleneck at large M — and reduce them via millions of atomicAdds; ~tens of GEMMs instead mean
 // far less host work and an efficient GPU contraction. transpose_src: P stacks A^T (source block at the
@@ -498,7 +500,7 @@ long piped_slab_budget(const RunContext& run) {
 // (transpose) batch into the same layout accumulates through its own sequential launch; the
 // region must be zero-initialized by the caller (alloc_resident). A pair whose fixed_off entry is
 // −1 is skipped — the MPI caller forms the region one slab of pairs at a time. Returns empty ops —
-// the caller builds diag shells over the layout. Classic mode (out_base == nullptr) is untouched.
+// the caller builds diag shells over the layout. Without out_base the outputs are returned as host operators.
 // pair_scale (optional, per (ob·nsec+ok)): a factor on every weight of the output sector pair (the
 // adjoint's per-block scale of a transposed SU(2) source).
 static std::vector<BlockSparseOp> wastack_gpu(const RunContext& run,
@@ -569,7 +571,8 @@ static std::vector<BlockSparseOp> wastack_gpu(const RunContext& run,
     // both the device res pool and the host output transient at any M. A,B source blocks found in `ctx` are read
     // on the device, the others are uploaded per group by the executor (bounded to the group).
     // Bit-identical to one call: each pair's GEMM is beta=0 into its own Out (no cross-pair/cross-group accumulation).
-    const std::size_t BUDGET = forming_budget_doubles(run.cfg); // per-group res pool cap (COMPOP_WASTACK_CHUNK_DOUBLES)
+    // per-group res pool cap (COMPOP_WASTACK_CHUNK_DOUBLES)
+    const std::size_t BUDGET = forming_budget_doubles(run.cfg);
     // A single output pair's Astack is nc×rc (nc = contributing source blocks). At a far grow this is a
     // multi-GB gather that must be chunked — but chunked so the W·Astack GEMM stays
     // efficient. A naive split of the contraction dim (nc) degenerates to rank-1 GEMMs the moment the Out
@@ -910,7 +913,8 @@ void pack_row_slices(const std::vector<RowSlice>& todo, double* dst, const GpuBo
         std::vector<int> res_size, out_size;
         std::vector<ResidentRed> pre, reds;
         std::vector<std::array<long, 5>> keep;
-        std::map<std::pair<int, bool>, int> full; // (op index, transpose) → res index of the whole op(block)
+        // (op index, transpose) → res index of the whole op(block)
+        std::map<std::pair<int, bool>, int> full;
         long res_acc = 0;
         std::size_t hi = lo;
         for (; hi < todo.size(); ++hi) {
@@ -986,20 +990,32 @@ namespace {
 // partial of every output and the completion sums the partials.
 struct PQGroup {
     std::vector<const BlockSparseOp*> src[2];
-    std::vector<std::vector<double>> W[2]; // outputs × src[b]
-    std::vector<double> scale;             // batch 1: the adjoint scale per (ob·nsec+ok) (empty: none)
-    int two_k = 0;                         // the outputs' doubled rank (the host adjoint of batch 1)
-    std::vector<std::array<int, 4>> keys;  // every output's store key, owner-ordered above one rank
-    std::vector<int> owner;                // per output: the rank that keeps it
-    OpSymSet dq;                           // the outputs' symmetry
-    std::function<bool(const SZ& bra, const SZ& ket)> allowed; // the sector pairs of the region
-    // the forming
-    std::vector<BlockSparseOp> host; // classic-mode partial outputs
-    std::vector<long> off;           // (ob·nsec+ok) → group-local region offset (−1 = absent); resident
-    std::vector<long> coff;          // compact region offsets (owned-only residency); mpi resident
-    std::vector<Slab> slabs;         // the group's region in slabs (mpi resident: formed/reduced per slab)
-    long base = 0, gtotal = 0;       // np=1 out_ctx offset of this group / the group's region doubles
-    int lo = 0, hi = 0;              // this rank's owned output range in `keys` (owner-ordered)
+    // per batch: outputs × src[b]
+    std::vector<std::vector<double>> W[2];
+    // batch 1: the adjoint scale per (ob·nsec+ok) (empty: none)
+    std::vector<double> scale;
+    // the outputs' doubled rank (the host adjoint of batch 1)
+    int two_k = 0;
+    // every output's store key, owner-ordered above one rank
+    std::vector<std::array<int, 4>> keys;
+    // per output: the rank that keeps it
+    std::vector<int> owner;
+    // the outputs' symmetry
+    OpSymSet dq;
+    // the sector pairs of the region
+    std::function<bool(const SZ& bra, const SZ& ket)> allowed;
+    // the forming: classic-mode partial outputs
+    std::vector<BlockSparseOp> host;
+    // (ob·nsec+ok) → group-local region offset (−1 = absent); resident
+    std::vector<long> off;
+    // compact region offsets (owned-only residency); mpi resident
+    std::vector<long> coff;
+    // the group's region in slabs (mpi resident: formed/reduced per slab)
+    std::vector<Slab> slabs;
+    // np=1 out_ctx offset of this group / the group's region doubles
+    long base = 0, gtotal = 0;
+    // the range of `keys` this rank keeps (owner-ordered)
+    int lo = 0, hi = 0;
     // the matvec by cells: per sector the rows [cell_lo, cell_hi) of this rank's column that its region
     // blocks hold (empty otherwise)
     std::vector<int> cell_lo, cell_hi;
@@ -1012,8 +1028,8 @@ struct PQGroup {
 // transposed source already in the outputs' orientation), the column completes each slab, laid out
 // by the rows of the outputs' owners, by a reduce-scatter in equal chunks and sends each chunk's parts
 // to the rows they belong to, and every owner gathers the slices of its outputs from its row into its
-// compact region. At one column (1D, pq_scatter) the cut is the whole
-// group and the row this rank alone.
+// compact region. At one column (1D, pq_scatter) the cut is the whole group and the row this rank
+// alone.
 
 // Rows [r0, r1) of the group's sector pair g = ob·nsec + ok, (r1 − r0) · cols(ok) doubles per output.
 struct ColEntry {
@@ -1027,21 +1043,30 @@ struct ColEntry {
 struct ColSlab {
     std::vector<int> ent;
     std::vector<int> outs;
-    long esum = 0;          // Σ entry sizes
-    std::vector<int> first; // per rank: its outputs in outs are [first[q], first[q + 1])
-    std::vector<long> roff; // per row: the start of its piece in the member-major layout (rows + 1)
-    long chunk = 0;         // the equal share of that layout each member of the column completes
+    // Σ entry sizes
+    long esum = 0;
+    // per rank: its outputs in outs are [first[q], first[q + 1])
+    std::vector<int> first;
+    // per row: the start of its piece in the member-major layout (rows + 1)
+    std::vector<long> roff;
+    // the equal share of that layout each member of the column completes
+    long chunk = 0;
     long n(int q) const { return first[static_cast<std::size_t>(q) + 1] - first[static_cast<std::size_t>(q)]; }
     long row_len(int r) const { return roff[static_cast<std::size_t>(r) + 1] - roff[static_cast<std::size_t>(r)]; }
 };
 // The layout of one group over the grid, the same on every rank.
 struct ColPlan {
     Grid grid;
-    std::vector<std::vector<ColEntry>> ent;  // per column
-    std::vector<std::vector<ColSlab>> slabs; // per column
-    int steps = 0;                           // the most slabs of a column
-    long n_cap = 1;                          // the most sources a row stacks
-    long n_rank = 1;                         // the most sources a rank stacks
+    // per column
+    std::vector<std::vector<ColEntry>> ent;
+    // per column
+    std::vector<std::vector<ColSlab>> slabs;
+    // the most slabs of a column
+    int steps = 0;
+    // the most sources a row stacks
+    long n_cap = 1;
+    // the most sources a rank stacks
+    long n_rank = 1;
 };
 
 // The source pair sites of the group of key channel ch over the block's orbitals: what the group
@@ -1557,7 +1582,8 @@ void form_group_columns(const RunContext& run,
         };
         std::vector<Gemm> gemms;
         std::vector<std::array<long, 3>> segs;
-        std::vector<long> eoff(static_cast<std::size_t>(grid.cols), 0); // per column: its entries so far
+        // per column: its entries so far
+        std::vector<long> eoff(static_cast<std::size_t>(grid.cols), 0);
         const long nout = static_cast<long>(C.keys.size());
         long foff = 0, at = 0;
         for (const int ei : sl.ent) {
@@ -1761,11 +1787,11 @@ void form_group_columns(const RunContext& run,
     }
 }
 
-// The fill of a completed P/Q forming (profiling ≥ 2, above one rank): of the blocks the layout
-// carries (every output at every allowed sector pair), the ones that are nonzero after the
-// completion, and the share of the layout's volume a layout of only the sector pairs with a nonzero
-// block, or with a source block on some rank, would carry. One line per call on rank 0 and the
-// sweep's sums under fill/<family>/*.
+// Reports the fill of a completed P/Q forming (profiling ≥ 2, above one rank): how many of the blocks
+// the layout carries (every output at every allowed sector pair) are nonzero after the completion,
+// and the share of the layout's volume that a layout of only the sector pairs with a nonzero block,
+// or with a source block on some rank, would carry. One line per call on rank 0 and the sweep's sums
+// under fill/<family>/*.
 void pq_fill_report(const RunContext& run,
                     const std::vector<PQGroup>& groups,
                     const std::vector<SecRange>& secs,
@@ -1853,24 +1879,16 @@ void pq_fill_report(const RunContext& run,
 }
 
 // The W·Astack forming of the groups of one family (P or Q) into a store keyed by the groups' output
-// keys. Resident mode (out_ctx): outputs stay on the device (union layout in out_ctx, filled by the
-// wastack's strided keep); the returned store holds diag shells whose host ptrs are registered at
-// their region offsets (Q downloads the diagonals of its ob == ok blocks: the Davidson
-// preconditioner reads them; P has no diagonal sector blocks). Falls back to the classic host path
-// when the region would not fit free VRAM (or COMPOP_FORMPQ_RESIDENT=0).
-//
-// Layout: every group enumerates the allowed sector pairs of its outputs instead of the union of
-// blocks present in the local store — under owned-share stores the present set differs per rank,
-// and the flat rank reduction of the region requires identical layouts. Never-written pairs stay
-// zero. Offsets are group-local: the MPI path forms/reduces one group at a time in a bounded scratch
-// (the CN-bond full-union transient does not fit the device); np=1 shifts by C.base into out_ctx.
-//
-// Owned-only residency (mpi resident): form + reduce the groups one slab at a time in a bounded
-// transient scratch (each rank contributes to every output from its owned sources, so a cross-rank
-// reduce is unavoidable — but only the slab being formed needs device space), compacting this rank's
-// owned outputs into out_ctx as each slab completes. The persistent residency that coexists with the
-// matvec's U/V is owned-only (~1/np); the transient is one slab (≤ the forming budget), not a group
-// or the full union. Serial / np=1: form straight into out_ctx at C.base (no scratch, no compaction).
+// keys. Resident mode (out_ctx): the outputs stay on the device in out_ctx and the returned store
+// holds diag shells registered at their region offsets (Q downloads the diagonals of its ob == ok
+// blocks, which the Davidson preconditioner reads; P has no diagonal sector blocks). Falls back to
+// the classic host path when the region would not fit free VRAM (or COMPOP_FORMPQ_RESIDENT=0).
+// Every group lays out all allowed sector pairs of its outputs, not the blocks of the local store,
+// so the layout is the same on every rank; pairs never written stay zero. At one rank the groups
+// form straight into out_ctx at C.base. Above one rank every rank forms a partial of every output
+// from its own sources and keeps only its outputs, compacted at C.coff: the column path
+// (form_group_columns) or, without it, one slab at a time in a scratch bounded by the forming
+// budget (form_group_slabbed).
 OpStore<std::array<int, 4>> form_pq_groups(const RunContext& run,
                                            const RenormBlock& X,
                                            OpKind kind,
@@ -1971,8 +1989,8 @@ OpStore<std::array<int, 4>> form_pq_groups(const RunContext& run,
     }
     // Resident or classic: the two modes complete their partials with different collectives
     // (device-region Allreduce vs allgather merge), so every rank must take the same one. The bond's
-    // agreed plan decides; without one, a vote. The device need = the persistent share + the slab
-    // scratch + the wastack's res pool (mpi).
+    // agreed plan decides; without one, a vote. The device need above one rank: the persistent share
+    // plus the column path's buffers, or plus the slab scratch and the wastack's res pool.
     const long need = !mpi      ? total
                       : columns ? ctotal + cneed.col_region() + cneed.src_slices()
                                 : ctotal + max_slab + piped_slab_budget(run);
@@ -2160,9 +2178,9 @@ OpStore<std::array<int, 4>> form_pq_groups(const RunContext& run,
         }
         fill_shell_diags(diags, P, out_ctx);
     }
-    // Multi-rank: empty entries for the non-owned outputs — only owned outputs stay resident, so
-    // foreign ones are absent; the matvec build looks the operators up by canonical key. The data
-    // lives on the owners; foreign terms are sliced out of this rank's matvec.
+    // Multi-rank: empty entries for the outputs this rank does not keep, since the matvec build looks
+    // the operators up by canonical key. The data lives on the ranks that keep them; foreign terms
+    // are sliced out of this rank's matvec.
     if (dist.distributed())
         for (const PQGroup& C : groups)
             for (const std::array<int, 4>& key : C.keys)
@@ -2264,7 +2282,8 @@ std::vector<PQGroup> pq_groups_u1_p(const RunContext& run,
                 C.owner.push_back(owner_of(o));
             }
             C.dq = op_sym(run.sym, OpKind::P, s, t);
-            const SZ dqA(2, 2 - 2 * s - 2 * t); // A^{st} = a†_s a†_t; the (ket, bra) of A^T
+            // A^{st} = a†_s a†_t; the (ket, bra) of A^T
+            const SZ dqA(2, 2 - 2 * s - 2 * t);
             C.allowed = [dqA](const SZ& bra, const SZ& ket) { return ket == bra + dqA; };
         }
     return groups;
@@ -2518,7 +2537,7 @@ std::size_t pq_group_row_outputs(const RunContext& run,
 }
 
 // The group's sector-pair layout as the forming enumerates it: off[i·nsec + j] >= 0 for an
-// allowed pair (bra i, ket j). U1: P the shift of A^{st}ᵀ, Q those of its B sources; SU2: the
+// allowed pair (bra i, ket j). U(1): P the shift of A^{st}ᵀ, Q those of its B sources; SU(2): the
 // operator's rank (op_sym).
 std::vector<long> pq_group_pairs(const SymmetryRules& rules,
                                  const std::vector<SecRange>& secs,

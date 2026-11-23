@@ -314,8 +314,8 @@ int main(int argc, char** argv) {
             std::printf("  lossless, dist2d_cols %d: %.12f (dE %.1e)\n", cols, e, e - fci);
     }
 
-    // The P/Q forming of the columns: lossless and nearly lossless at roundoff, truncated within
-    // the band (at M = 64 the 1D run itself moves by about 1e-4 when only its slab budget changes).
+    // The P/Q forming of the columns: lossless and nearly lossless at roundoff, truncated within a
+    // band wider than the change a different slab budget alone makes to the 1D energy at M = 64.
     pq_columns(fd, 64, 1e-12, "lossless");
     if (np > 1)
         s_split_columns(fd, 64, 1e-12, "lossless");

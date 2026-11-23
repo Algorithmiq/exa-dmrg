@@ -24,10 +24,11 @@ struct Run {
     double alpha = 1.0;
     bool overwrite = false;
     int lane = 0;
-    bool join = false; // the lanes join before it (a colour boundary)
+    // The lanes join before it (a colour boundary).
+    bool join = false;
     int lo = 0, hi = 0;
     // Issue::Twins: the index (in the step) of the run issued with this one as one grouped GEMM of
-    // two groups (−1: none); the partner itself carries −2 and is skipped
+    // two groups (−1: none); the partner itself carries −2 and is skipped.
     int pair = -1;
 };
 
@@ -36,7 +37,8 @@ struct Step {
     Ref zero;
     long zero_len = 0;
     std::vector<Run> runs;
-    std::vector<Ref> a, b, c; // per entry
+    // The operands per entry.
+    std::vector<Ref> a, b, c;
 };
 
 using Program = std::vector<Step>;
@@ -63,38 +65,52 @@ struct Options {
     double single_flops = 2e9;
     // Lt / LtStrided: the algorithm set; 0 = the heuristic's first, 1 = the fastest of the timed
     // candidates, 2 = the fastest where it beats the cuBLAS batched call on the key's run alone
-    // (the others stay batched)
+    // (the others stay batched).
     int lt_tuned = 1;
-    // Gather: the scratch per lane (doubles); a run that needs more goes in pieces
+    // Gather: the scratch per lane (doubles); a run that needs more goes in pieces.
     long gather_cap = 64L << 20;
 };
 
 // The cuBLASLt algorithm search over a program's run shapes.
 struct LtTuning {
-    int keys = 0;         // distinct shape keys (transposes, shape, leading dimensions, count bucket)
-    int candidates = 0;   // algorithms timed over all keys
-    int not_first = 0;    // keys whose fastest algorithm is not the heuristic's first
-    int unsupported = 0;  // keys without a cuBLASLt algorithm (they stay on cublasDgemmBatched)
-    double search_s = 0;  // wall time of the search
-    double best_s = 0;    // the keys' runs at their fastest algorithm, one run per key (isolated)
-    double first_s = 0;   // the same at the heuristic's first algorithm
-    double batched_s = 0; // the same with cublasDgemmBatched
+    // Distinct shape keys (transposes, shape, leading dimensions, count bucket).
+    int keys = 0;
+    // Algorithms timed over all keys.
+    int candidates = 0;
+    // Keys whose fastest algorithm is not the heuristic's first.
+    int not_first = 0;
+    // Keys without a cuBLASLt algorithm (they stay on cublasDgemmBatched).
+    int unsupported = 0;
+    // Wall time of the search.
+    double search_s = 0;
+    // The keys' runs at their fastest algorithm, one run per key (isolated).
+    double best_s = 0;
+    // The same at the heuristic's first algorithm.
+    double first_s = 0;
+    // The same with cublasDgemmBatched.
+    double batched_s = 0;
 };
 
 // A run's addresses as strides: per operand whether its entries step by one fixed stride (0 allowed
 // for A and B).
 struct StrideStats {
-    long runs = 0, strided_runs = 0; // runs, and those with all three operands strided
+    // Runs, and those with all three operands strided.
+    long runs = 0, strided_runs = 0;
     long entries = 0, strided_entries = 0;
     double flops = 0, strided_flops = 0;
-    long a_ok = 0, b_ok = 0, c_ok = 0; // runs per operand that step by a fixed stride
+    // Runs per operand that step by a fixed stride.
+    long a_ok = 0, b_ok = 0, c_ok = 0;
 };
 
 struct Timing {
-    double best_s = 0, mean_s = 0; // one pass over the program
-    double gemm_s = 0;             // sync_steps: the steps of the best pass without their zero fills
-    std::vector<double> step_s;    // sync_steps: per step of the best pass
-    double capture_s = 0;          // Graph: capturing and instantiating the graphs
+    // One pass over the program.
+    double best_s = 0, mean_s = 0;
+    // sync_steps: the steps of the best pass without their zero fills.
+    double gemm_s = 0;
+    // sync_steps: per step of the best pass.
+    std::vector<double> step_s;
+    // Graph: capturing and instantiating the graphs.
+    double capture_s = 0;
 };
 
 // A block-sparse tensor for cuTENSOR: the sections of each mode, the section extents mode by
@@ -119,10 +135,14 @@ struct BsStep {
 };
 struct BsTiming {
     Timing t;
-    double setup_s = 0;          // descriptors and plans
-    std::uint64_t workspace = 0; // the largest workspace a plan asked for (bytes)
-    int failed = 0;              // contractions cuTENSOR refused (skipped)
-    std::string error;           // the first refusal
+    // Descriptors and plans.
+    double setup_s = 0;
+    // The largest workspace a plan asked for (bytes).
+    std::uint64_t workspace = 0;
+    // Contractions cuTENSOR refused (skipped).
+    int failed = 0;
+    // The first refusal.
+    std::string error;
 };
 
 class Device {

@@ -31,11 +31,11 @@ namespace compop {
 // Block-sparse device executor for one bond's complementary-operator matvec — the device form of
 // CompMatvec::apply_bs. Ψ/σ and the stage intermediates U/V are packed per (sector,sector) block
 // (VRAM ~S× smaller than a flat per-term nterm×M_L×M_R layout). Per apply: colored/scaled O^R GEMMs
-// into U, O^L GEMMs into V (or, for a chain in the other order, O^L GEMMs into U and O^R GEMMs into
-// V), ζ-reduction into σ. Identity factors are never materialized: an
-// identity-O^R term's stage-2 GEMM reads the packed Ψ directly (G2::b_psi) and an identity-O^L
-// term's reduction reads U (Red::from_u) — no copy kernels, no U/V space for them. The parity
-// sign is the per-group GEMM alpha (cublasDgemmBatched shares one alpha → GEMMs are grouped by sign).
+// into U, O^L GEMMs into V (for a chain in the other order O^L GEMMs into U and O^R GEMMs into V),
+// ζ-reduction into σ. Identity factors are never materialized: an identity-O^R term's stage-2 GEMM
+// reads the packed Ψ directly (G2::b_psi) and an identity-O^L term's reduction reads U
+// (Red::from_u) — no copy kernels, no U/V space for them. The parity sign is the per-group GEMM
+// alpha (cublasDgemmBatched shares one alpha → GEMMs are grouped by sign).
 // Validated against CompMatvec::apply_bs_via_plan (CPU replay) / apply_bs.
 
 namespace {
@@ -299,7 +299,8 @@ struct GemmStreams {
     cublasHandle_t hb[N] = {};
     cudaEvent_t ev[N] = {};
     cudaEvent_t fork_ev = nullptr;
-    cudaStream_t cap = nullptr; // the stream a GEMM stage is captured on (matvec_graph)
+    // The stream a GEMM stage is captured on (matvec_graph).
+    cudaStream_t cap = nullptr;
     bool ok = false, tried = false;
     bool ensure() {
         if (tried)
@@ -330,7 +331,8 @@ struct PoolSlot {
     std::size_t cap = 0;
 };
 PoolSlot g_pool[29];
-double g_comp_upload = 0.0; // cumulative operand bytes uploaded by the executor constructors
+// Cumulative operand bytes uploaded by the executor constructors.
+double g_comp_upload = 0.0;
 // Persistent pinned staging pair for the d_op upload (process lifetime, like the pool): fill
 // one buffer while the other's async H2D is in flight, instead of fill→sync-copy serialized
 // through one pageable buffer. Falls back to the pageable path when cudaHostAlloc is unavailable.
@@ -563,7 +565,7 @@ bool gpu_bs_cd_release_take() {
 std::size_t gpu_bs_dop_slot_doubles() {
     return g_dop_reserve / sizeof(double);
 }
-// The pinned pair the d_op upload holds (bytes, grow-only; 0 before the first upload).
+// Contract in matvec/executor.hpp; 0 before the first upload.
 std::size_t gpu_bs_upload_pair_bytes() {
     return 2 * g_pin.cap * sizeof(double);
 }
@@ -668,12 +670,13 @@ struct GpuExecutor::Impl {
     // columns are derived from those of one (bound_a: the count they hold).
     int kcap = 1, bound_a = 1;
     // The GEMM stages as CUDA graphs (matvec_graph): per chunk the stage-1 and stage-2 graph of
-    // graph_a columns (null until captured), the applies with graph_a columns so far, whether the
-    // executor has applied at all, and whether a capture failed (direct calls for the rest of the
-    // executor's life).
+    // graph_a columns, null until captured.
     std::vector<cudaGraphExec_t> graphs;
+    // The column count of the graphs and the applies with it so far.
     int graph_a = 0, graph_applies = 0;
+    // Whether the executor has applied at all.
     bool applied = false;
+    // Whether a capture failed: the stages run as direct calls for the rest of the executor's life.
     bool graph_off = false;
     void drop_graphs() {
         for (cudaGraphExec_t& g : graphs)
@@ -701,12 +704,15 @@ struct GpuExecutor::Impl {
     double* d_red_zeta = nullptr;
     int* d_rg_soff = nullptr;
     int* d_rg_len = nullptr;
-    int* d_rg_cpre = nullptr;           // per-group chunk prefix (the reduction kernel's work map)
-    int* d_rg_rect = nullptr;           // per group its rectangle of the σ block (ReduceRun: cols, r0, c0, rc)
-    int* d_red_win = nullptr;           // per entry its σ window (first row, first column, rows, cols)
+    int* d_rg_cpre = nullptr; // per-group chunk prefix (the reduction kernel's work map)
+    // Per group its rectangle of the σ block (ReduceRun: cols, r0, c0, rc).
+    int* d_rg_rect = nullptr;
+    // Per entry its σ window (first row, first column, rows, cols).
+    int* d_red_win = nullptr;
     std::vector<MatvecPlan::G2> dbg_g2; // nan_check audit: V-NaN back-mapping
     std::vector<int> h_rg_cpre;         // host copy — the launch needs the chunk count of its range
-    double red_pairs = 0.0;             // Σ over the reduction runs of elements × entries (one apply)
+    // Σ over the reduction runs of elements × entries (one apply).
+    double red_pairs = 0.0;
     // nan_check audit: every operand's device address and size, its class and family, the stage
     // descriptors (to name the GEMM behind a non-finite U/V value) and the chunk entry ranges.
     std::vector<const double*> aud_dev;
@@ -759,9 +765,11 @@ struct GpuExecutor::Impl {
     };
     std::vector<StreamForm> s_form; // in plan order: contiguous per output
 
-    double plan_flops = 0.0;                       // Σ 2·m·n·k over the plan's real GEMMs (per apply; TFLOPS counter)
-    std::string dump_path;                         // COMPOP_GEMM_DUMP: this executor's dump file
-    GemmDump::Meas dump_meas;                      // what the applies measured, appended to it at the end
+    double plan_flops = 0.0; // Σ 2·m·n·k over the plan's real GEMMs (per apply; TFLOPS counter)
+    // COMPOP_GEMM_DUMP: this executor's dump file.
+    std::string dump_path;
+    // What the applies measured, appended to the dump file at the end.
+    GemmDump::Meas dump_meas;
     double fam_flops[8] = {};                      // plan_flops by operand family (profiling >= 3)
     std::vector<std::pair<int, double>> key_flops; // plan_flops by term key (COMPOP_COST_DUMP)
 
@@ -1134,11 +1142,11 @@ void GpuExecutor::Impl::upload(const MatvecPlan& plan, OperandRoutes& r) {
         managed_op_release(); // release any stale managed buffer from a prior bond
         im.d_op = static_cast<double*>(pool_get(0, op_bytes));
     }
-    // Operator blocks: upload via a bounded host staging buffer, not a full host duplicate of d_op (GBs
-    // at large M — a dominant per-bond host RSS spike), and not one memcpy per block (~1e5 tiny H2D
-    // calls). The uploaded blocks are packed in ops order into stage fills of at most `cap` doubles;
-    // every thread gathers a share of a fill, which goes up as one copy per run of blocks contiguous
-    // in d_op. Two pinned buffers take turns, so a fill is gathered while the previous one copies.
+    // Operator blocks go up through a bounded host staging buffer: a host duplicate of d_op would
+    // cost as much host memory as d_op, and a copy per block one call per block. The uploaded blocks
+    // are packed in ops order into stage fills of at most `cap` doubles; every thread gathers a share
+    // of a fill, which goes up as one copy per run of blocks contiguous in d_op. Two pinned buffers
+    // take turns, so a fill is gathered while the previous one copies.
     if (r.op_tot) {
         std::size_t cap = 4u << 20; // 4M doubles = 32 MB host staging cap
         for (const OperandHandle& o : plan.ops)
@@ -1147,10 +1155,12 @@ void GpuExecutor::Impl::upload(const MatvecPlan& plan, OperandRoutes& r) {
         std::vector<double> pageable;
         if (!pinned)
             pageable.resize(cap);
-        std::vector<std::size_t> up; // the uploaded blocks, in ops order
+        // The uploaded blocks, in ops order: not ctx-ref, formed, D2D-copied below or read from the
+        // streamed region.
+        std::vector<std::size_t> up;
         for (std::size_t i = 0; i < plan.ops.size(); ++i)
             if (!r.ctx_ptr[i] && !r.is_formed(i) && !r.cd_copy[i] && r.s_src[i] == static_cast<std::size_t>(-1))
-                up.push_back(i);         // not ctx-ref, formed, D2D-copied below or read from the streamed region
+                up.push_back(i);
         if (compop_cfg().poison_foreign) // audit: NaN uploads
             for (const std::size_t i : up) {
                 const std::size_t sz = static_cast<std::size_t>(plan.ops[i].size);
@@ -1164,8 +1174,10 @@ void GpuExecutor::Impl::upload(const MatvecPlan& plan, OperandRoutes& r) {
                                  i,
                                  sz);
             }
-        std::vector<std::size_t> soff(up.size()); // stage offset of each uploaded block in its fill
-        int cur = 0;                              // active pinned buffer
+        // The stage offset of each uploaded block in its fill.
+        std::vector<std::size_t> soff(up.size());
+        // The active pinned buffer.
+        int cur = 0;
         for (std::size_t k0 = 0; k0 < up.size();) {
             std::size_t k1 = k0, filled = 0;
             while (k1 < up.size() && (k1 == k0 || filled + static_cast<std::size_t>(plan.ops[up[k1]].size) <= cap)) {
@@ -1813,7 +1825,8 @@ GpuExecutor::~GpuExecutor() {
 // the gemm seconds → achieved TFLOPS.
 namespace {
 double g_comp_flops = 0.0;
-double g_comp_counts[4] = {}; // GEMM entries, batched calls, reduction work chunks, reduction pairs
+// GEMM entries, batched calls, reduction work chunks, reduction pairs.
+double g_comp_counts[4] = {};
 double g_comp_fam_flops[8] = {};
 std::unordered_map<int, double> g_comp_key_flops;
 } // namespace
@@ -2101,8 +2114,9 @@ void GpuExecutor::pipeline(int a) {
                 tp = t;
             }
         }
-        // Stage 1: U = sgn · Ψ_block · op(O^R). (Identity-O^R terms have no stage-1 entries —
-        // their stage-2 GEMMs read the packed Ψ directly.)
+        // Stage 1: U = sgn · Ψ_block · op(O^R), or sgn · op(O^L) · Ψ_block for a chain in the other
+        // order. (Identity-O^R terms have no stage-1 entries — their stage-2 GEMMs read the packed Ψ
+        // directly.)
         run_stage(im.run_schedule.g1,
                   c.g1_lo,
                   c.g1_hi,
@@ -2123,8 +2137,8 @@ void GpuExecutor::pipeline(int a) {
             }
         }
 
-        // Stage 2: V = op(O^L) · (U | packed Ψ). (Identity-O^L terms have no stage-2 entries —
-        // the reduction reads their U slots directly.)
+        // Stage 2: V = op(O^L) · (U | packed Ψ), or U · op(O^R) for a chain in the other order.
+        // (Identity-O^L terms have no stage-2 entries — the reduction reads their U slots directly.)
         run_stage(im.run_schedule.g2,
                   c.g2_lo,
                   c.g2_hi,

@@ -39,7 +39,8 @@ struct RunEnv {
     RunMemory mem;
     Profiler prof;
     Residency res;
-    std::optional<Dist1D> dist1d; // the distribution: one of the two
+    // The distribution: one of the two.
+    std::optional<Dist1D> dist1d;
     std::optional<Dist2D> dist2d;
     std::unique_ptr<RunContext> ctx;
     std::optional<RunScope> scope;

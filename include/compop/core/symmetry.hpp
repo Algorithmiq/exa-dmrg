@@ -52,9 +52,12 @@ constexpr OpSym u1_sym(const SZ& dq) {
 // half of a pair's sum), so the off-diagonal term counts twice and the diagonal one has a
 // transpose too.
 struct PairTerms {
+    // Whether the A·P term exists.
     bool a = false;
+    // How often the A·P and the B·Q term count.
     double a_mult = 0.0;
     double b_mult = 0.0;
+    // Whether the B·Q term also carries its transpose.
     bool b_hc = false;
 };
 
@@ -66,6 +69,7 @@ struct PairTerms {
 struct SymmetryRules {
     SymMode kind = SymMode::U1;
     int n_dot_states = 4;
+    // Whether the mode is SU2.
     bool spin_adapted() const { return kind == SymMode::SU2; }
 
     // Does the (bra sector, ket sector) block of an operator with this symmetry exist? This is the
@@ -136,8 +140,8 @@ struct SymmetryRules {
     // The recoupling scalar of one matvec chain Ψ(l, r) → σ(l', r') of a µ-term whose sys and env
     // operators have rank k and couple to a scalar, in the target sector; f2 in SU2 mode. It depends
     // on the contracted sectors l and r as well as on l' and r', so it cannot be folded into a
-    // weight that a summed intermediate carries: the SU(2) plan keys its stage-1 intermediates by
-    // the input sector too and applies this scalar as the stage-2 GEMM alpha.
+    // weight that a summed intermediate carries: the SU(2) plan applies it as part of the weight of
+    // each chain's reduction into σ, and both GEMM stages run with alpha 1.
     double term(int two_k, const SZ& lBra, const SZ& lKet, const SZ& rBra, const SZ& rKet, const SZ& target) const;
     // The recoupling scalar of White's prediction, where the centre dot `dot` changes sides: the
     // coupling (left ⊗ dot) ⊗ right with the intermediate label left_dot against left ⊗ (dot ⊗ right)
@@ -156,8 +160,8 @@ struct SymmetryRules {
     int spin_cap(int two_s, int outside) const { return spin_adapted() ? two_s + outside : -1; }
     // The cost class of a site pair mi <= mj and the weights of the classes: the matvec cost of a
     // pair's terms relative to a pair whose A and B each reach one bra sector per ket sector. U1:
-    // same-spin, opposite-spin and diagonal pairs at measured costs. SU2: off-diagonal and
-    // diagonal pairs at the bra sectors their A and B channels reach.
+    // same-spin, opposite-spin and diagonal pairs at fixed weights. SU2: off-diagonal and diagonal
+    // pairs at the bra sectors their A and B channels reach.
     int pair_class(int mi, int mj) const;
     std::vector<double> pair_class_weights() const;
     // The weight of an S key relative to one of a single spin orbital: the bra sectors its

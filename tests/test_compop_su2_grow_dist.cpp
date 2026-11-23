@@ -85,14 +85,16 @@ double opdiff(const BlockSparseOp& a, const BlockSparseOp& b) {
     return d;
 }
 
-// The deviation of the shared grow g from the oracle h, over the operators this rank keeps; n
-// counts them. With `distributed`, the A^k/B^k and S' another rank owns must be empty or stubs.
+// The worst deviation of a comparison and the operators it counts.
 struct Tally {
     double worst = 0.0;
-    double kept = 0.0;  // the A^k/B^k and S' compared here
-    double total = 0.0; // the A^k/B^k and S' of the oracle
+    // The A^k/B^k and S' compared here.
+    double kept = 0.0;
+    // The A^k/B^k and S' of the oracle.
+    double total = 0.0;
 };
 
+// block_diff over one store; owner(k) is the rank that keeps key k.
 template <class Store, class Owner>
 void store_diff(const Store& h, const Store& g, bool distributed, Owner owner, Tally& t) {
     CHECK(h.m.size() == g.m.size());
@@ -112,6 +114,8 @@ void store_diff(const Store& h, const Store& g, bool distributed, Owner owner, T
     }
 }
 
+// The deviation of the shared grow g from the oracle h, over the operators this rank keeps. With
+// `distributed`, the A^k/B^k and S' another rank owns must be empty or stubs.
 void block_diff(const RenormBlock& h, const RenormBlock& g, bool distributed, Tally& t) {
     const Distribution& dist = test_run(SymMode::SU2).dist;
     CHECK(h.dim() == g.dim() && h.qn == g.qn);

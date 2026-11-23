@@ -62,15 +62,15 @@ OperandHandle iso_handle(const BlockC& C, int b, int j) {
 // factor Σ_k w_k·op(src_k) is summed from the stored operators into the result pool (pre_reds),
 // P1 = factor·C_b and M = C_aᵀ·P1 are two GEMM stages, and the output block accumulates dot(a,b)·M, in
 // SU(2) mode times the recoupling scalar. Returns one projected operator per (family, key) of the recipe.
-// distribute: the A/B/P/Q keys other ranks own are left out and the cre they own come back as stubs.
+// Above one rank the A/B/P/Q keys other ranks own are left out and, with distributed cre/des, the cre
+// they own come back as stubs.
 // ab_ctx, ab_layout: when all A/B outputs fit stash_cap doubles they are also accumulated into ab_ctx's
 // device buffer, and ab_layout receives {family, k0..3, bra, ket} → offset in doubles.
 // src_ctx: a context that already holds sources; they are referenced, not uploaded.
 // shd: above one rank S and H are completed across the ranks on the device and returned in it
 // (collective); their entries in the returned map stay empty.
-// on_sources_planned: called once the sources are on the device and their host copies are not read
-// any more. ab_sink: takes each completed A/B operator when they are not stashed; the returned map
-// keeps stubs. Requires a device.
+// ab_sink: takes each completed A/B operator when they are not stashed; the returned map keeps stubs.
+// Requires a device.
 std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
     const RunContext& run,
     const std::vector<SContrib>& recipe,

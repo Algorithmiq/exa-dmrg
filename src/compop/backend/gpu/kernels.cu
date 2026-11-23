@@ -350,7 +350,8 @@ namespace {
 // One piece of a staged copy: n doubles between a caller's buffer and the pinned staging.
 struct StagePiece {
     double* host;
-    std::size_t at; // offset in the staging chunk
+    // The offset in the staging chunk.
+    std::size_t at;
     std::size_t n;
 };
 // The pieces of the spans {offset in the layout, length, host pointer} that fall in the layout range
@@ -382,8 +383,8 @@ void GpuDenseBatch::run() {
     dev_ = nullptr;
     check_gpu(gpu_malloc(&dev_, (total_ ? total_ : 1) * sizeof(double), MemTag::Dense), "alloc dense batch");
     if (total_) {
-        // The staging grows to the largest host operand at most (what one upload per operand
-        // needed); the image goes through it in chunks of its size.
+        // The staging grows to the largest host operand at most; the image goes through it in
+        // chunks of its size.
         std::size_t largest = 0;
         for (const Op& o : ops_)
             if (o.host)
@@ -452,7 +453,8 @@ void GpuDenseBatch::download(int id, double* dst, std::size_t n) const {
 void GpuDenseBatch::download(const std::vector<std::pair<int, double*>>& dst) const {
     if (dst.empty() || !total_)
         return;
-    std::size_t largest = 0; // the staging grows to the largest requested output at most
+    // The staging grows to the largest requested output at most.
+    std::size_t largest = 0;
     for (const auto& [id, p] : dst)
         largest = std::max(largest, ops_[static_cast<std::size_t>(id)].n);
     detail::hr_ensure(largest);
@@ -491,9 +493,6 @@ void GpuDenseBatch::download(const std::vector<std::pair<int, double*>>& dst) co
     }
 }
 
-// Contract in kernels.hpp: one accumulating column-major DGEMM (beta = 1 — the slab region is
-// pre-zeroed and every run adds into it in a fixed order; cuBLAS DGEMM is run-to-run
-// deterministic for fixed shapes).
 // Contract in kernels.hpp: the events are pooled and reused once their span is read.
 namespace {
 struct Span {
@@ -531,6 +530,9 @@ double gpu_span_seconds() {
     return s;
 }
 
+// Contract in kernels.hpp: one accumulating column-major DGEMM (beta = 1 — the slab region is
+// pre-zeroed and every run adds into it in a fixed order; cuBLAS DGEMM is run-to-run
+// deterministic for fixed shapes).
 void gpu_stack_gemm(int elems,
                     int nkeys,
                     int nc,

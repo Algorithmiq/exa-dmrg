@@ -206,8 +206,8 @@ class DMRGCI(lib.StreamObject):
         ``gpu`` (always True), ``ooc``, ``profiling`` (0-3), ``n_threads``,
         ``gpu_device``, ``scratch_dir``, ``distribution`` (``'1d'`` or ``'2d'``, the
         ranks as a grid of rows x ``dist2d_cols`` columns; None = the engine's
-        setting), and ``tuning`` — a dict
-        passed straight to the engine. See ``docs/api.md`` for the full gate table;
+        setting), and ``tuning`` — a dict passed straight to the engine. See
+        ``docs/content/docs/api.mdx`` for the full gate table;
         the defaults need no touching for a correct, fast run. ``scratch_dir``
         defaults to ``pyscf.lib.param.TMPDIR/dmrg`` rather than to the engine's
         own chain, which ends at the working directory — see

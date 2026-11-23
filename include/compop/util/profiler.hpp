@@ -31,10 +31,11 @@ struct SweepTimers {
     // Each bond's matvec GEMM flops, the largest and the mean over the ranks, summed over the bonds:
     // the ratio is the imbalance the σ reduce of every bond waits for (above one rank, profiling).
     double mv_bond_max = 0, mv_bond_mean = 0;
-    // The matvec by cells: each bond's cells work on the cut's heaviest column and its mean over the
+    // The matvec by cells: each bond's cells' work on the cut's heaviest column and its mean over the
     // columns (the work counted from the terms), summed over the bonds.
     double cell_cut_max = 0, cell_cut_mean = 0;
-    double cell_walk = 0; // the matvec by cells: seconds counting the cells' work per sector
+    // The matvec by cells: seconds counting the cells' work per sector.
+    double cell_walk = 0;
 };
 
 // The sweep's peak of the resident block-store split at a bond (L + R of the solve, this rank,
@@ -72,12 +73,16 @@ enum SolveStep {
 };
 
 struct SolveProbe {
-    double t0 = -1.0; // the solve's start (< 0: no open solve)
-    double t_agree = -1.0, t_agreed = -1.0, t_vote = -1.0;
-    double c0[6] = {};         // the counters at the start (sweep/sweep_prof.cpp)
-    std::vector<double> bonds; // kSolSteps per solved bond
+    // The solve's start (< 0: no open solve).
+    double t0 = -1.0;
     // The marks inside an open solve: entry into and exit from the plan agreement, entry into the
     // device vote.
+    double t_agree = -1.0, t_agreed = -1.0, t_vote = -1.0;
+    // The counters at the start (sweep/sweep_prof.cpp).
+    double c0[6] = {};
+    // kSolSteps per solved bond.
+    std::vector<double> bonds;
+    // Set a mark, inside an open solve only.
     void mark_agree(double t) {
         if (t0 >= 0.0)
             t_agree = t;

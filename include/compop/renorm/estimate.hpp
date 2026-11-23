@@ -7,15 +7,15 @@
 #include "compop/memory/shape.hpp"
 #include "compop/util/run_context.hpp"
 
-// Device sizes of the GPU grow from block shapes (memory/shape.hpp), as the grow lays them out.
-// The Abelian labels (U1, UHF).
+// Device sizes of the GPU grow from block shapes (memory/shape.hpp), as the grow lays them out under
+// the given symmetry rules.
 
 namespace compop {
 
 // The multi-rank S/H completion region of a grown block Y over `externals`: one key per external
-// orbital and spin (the sector pairs one annihilated electron allows), then H (the diagonal sector
-// pairs); and the slab lengths it is completed in under a budget of `budget` doubles (whole keys
-// per slab, H alone).
+// orbital and one-index channel (the sector pairs one annihilated electron allows), then H (the
+// diagonal sector pairs); and the slab lengths it is completed in under a budget of `budget` doubles
+// (whole keys per slab, H alone).
 std::size_t estimate_sh_region_doubles(const SymmetryRules& rules,
                                        const BlockShape& Y,
                                        const std::vector<int>& externals);

@@ -315,7 +315,8 @@ void BondStep::bond(const Mirror& m, int b) {
         ops_.measure(b, psi, nullptr, *measure_); // no decimation at the half's first bond: edge isometry
     }
     const double tp0 = prof ? now() : 0;
-    const double build0 = tim_.build; // a prediction that builds the next bond's Hamiltonian books it as build
+    // A prediction that builds the next bond's Hamiltonian books that time as build.
+    const double build0 = tim_.build;
     rss_phase_push("predict");
     ctx_.mem.phase(MemPhase::Predict);
     // White's wavefunction transformation: project the converged Ψ into the next bond's basis as a
@@ -330,7 +331,8 @@ void BondStep::bond(const Mirror& m, int b) {
         // from noise, which can converge to a stable wrong fixed point that poisons the edge
         // decimation.
         auto _iso = std::make_unique<CProfScope>("pred/iso");
-        BlockC fresh_edge, far_held; // the isometries this bond builds or reads (the others are referenced)
+        // The isometries this bond builds or reads; the others are referenced.
+        BlockC fresh_edge, far_held;
         const BlockC& fresh = m.grows(b) ? ops_.isometries(fwd)[static_cast<std::size_t>(m.grown(b))]
                                          : (fresh_edge = ops_.edge_isometry(fwd));
         const BlockC& far = m.other_untruncated(b) ? (far_held = ops_.edge_isometry(!fwd))

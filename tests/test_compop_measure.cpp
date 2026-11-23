@@ -27,9 +27,12 @@ namespace {
 
 // The measurement sweep of a truncated state, run as Session::measurement_sweep runs it.
 struct FrozenPass {
-    double s2 = 0.0; // ⟨S²⟩
-    double dw = 0.0; // the largest discarded weight of its halves
-    int kept = 0;    // the most states (multiplets in SU(2)) an isometry of the chain keeps
+    // ⟨S²⟩
+    double s2 = 0.0;
+    // The largest discarded weight of its halves.
+    double dw = 0.0;
+    // The most states (multiplets in SU(2)) an isometry of the chain keeps.
+    int kept = 0;
 };
 
 FrozenPass frozen_pass(const FCIDUMP& fd, int n_elec, int two_s, SymMode sym, int M, int n_sweeps) {

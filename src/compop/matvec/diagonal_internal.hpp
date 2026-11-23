@@ -12,7 +12,7 @@
 
 namespace compop {
 
-// Does the operator have a diagonal (bra == ket) block? The identity (nullptr) has.
+// Whether the operator has a diagonal (bra == ket) block; the identity (nullptr) has one.
 inline bool has_diagonal(const BlockSparseOp* p) {
     if (!p)
         return true;
@@ -83,7 +83,8 @@ inline void add_outer(DenseMatrix& m, double w, const double* dl, const double* 
 // The rows of a band of m whose doubles stay in cache while every unit of a diagonal adds to it:
 // looping over the bands outside the units keeps each element's sum over the units in unit order.
 inline int outer_band_rows(const DenseMatrix& m) {
-    constexpr int kBandDoubles = 32768; // 256 KB
+    // 256 KB.
+    constexpr int kBandDoubles = 32768;
     return m.cols() > 0 ? std::max(1, kBandDoubles / m.cols()) : 1;
 }
 

@@ -157,8 +157,9 @@ void Dist2D::open_device_axes() {
         return;
     int have = compop_nccl_available(*row_) && compop_nccl_available(*col_) ? 1 : 0;
     compop_allreduce_min(have, comm_);
+    // Split by an earlier run on this communicator and these columns.
     if (have)
-        return; // split by an earlier run on this communicator and these columns
+        return;
     compop_nccl_finalize(*row_);
     compop_nccl_finalize(*col_);
     const int row = grid_.row_of(rank()), col = grid_.col_of(rank());
@@ -213,7 +214,8 @@ void Distribution::col_chunks_to_rows(const std::vector<long>& roff,
     // completion's output, so the copies run on the collective lane beside the next slab's forming.
     const Comm& col = axis_comm(Axis::Col);
     const int rows = col.size;
-    const int me = col.rank; // the column's ranks are ranked by row
+    // The column's ranks are ranked by row.
+    const int me = col.rank;
     const std::size_t nr = static_cast<std::size_t>(rows);
     std::vector<std::size_t> so(nr, 0), sn(nr, 0), ro(nr, 0), rn(nr, 0);
     const long c0 = me * chunk, c1 = c0 + chunk;
@@ -260,7 +262,8 @@ std::vector<std::vector<RowRange>> sector_cut(const std::vector<int>& rows,
             ++s;
         const double sc = cost[s] > 0.0 ? cost[s] : 0.0;
         long at;
-        if (!whole_sectors && sc * rows[s] > target) // a large sector: cut inside it
+        // A large sector: cut inside it.
+        if (!whole_sectors && sc * rows[s] > target)
             at = start[s] + std::min<long>(rows[s], std::max<long>(0, std::lround((t - cum[s]) / sc)));
         else
             at = t - cum[s] < cum[s + 1] - t ? start[s] : start[s + 1];
@@ -282,7 +285,8 @@ CellCut cell_cut(const std::vector<int>& rows, const std::vector<double>& weight
     const std::size_t n = rows.size();
     cols = std::max(cols, 1);
     double total = 0.0;
-    std::vector<std::size_t> work; // the sectors of rows and weight
+    // The sectors of rows and weight.
+    std::vector<std::size_t> work;
     for (std::size_t s = 0; s < n; ++s)
         if (rows[s] > 0 && weight[s] > 0.0) {
             total += weight[s] * rows[s];
@@ -310,7 +314,8 @@ CellCut cell_cut(const std::vector<int>& rows, const std::vector<double>& weight
     std::vector<Piece> pc;
     for (const std::size_t s : work) {
         const double w = weight[s];
-        if (ranges == 2 && rows[s] >= cols) { // every sector in `cols` equal pieces
+        // Every sector in `cols` equal pieces.
+        if (ranges == 2 && rows[s] >= cols) {
             for (int j = 0; j < cols; ++j) {
                 const int r = static_cast<int>(static_cast<long>(rows[s]) * (j + 1) / cols
                                                - static_cast<long>(rows[s]) * j / cols);
@@ -318,7 +323,8 @@ CellCut cell_cut(const std::vector<int>& rows, const std::vector<double>& weight
             }
             continue;
         }
-        int each = rows[s], count = 1; // a sector costlier than the share: pieces of the share and a rest
+        // A sector costlier than the share: pieces of the share and a rest.
+        int each = rows[s], count = 1;
         if (ranges == 1 && w * rows[s] > share) {
             each = static_cast<int>(std::max(1.0, std::floor(share / w)));
             count = rows[s] / each;

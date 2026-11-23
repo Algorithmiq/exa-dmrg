@@ -1,6 +1,6 @@
 // The work of one bond: the complementary-operator build and solve, the block-sparse decimation,
-// the grow with its device stash, and the White prediction, for either symmetry of the run's labels.
-// Private to src/compop.
+// the grow with its device stash, and the White prediction, for every symmetry of the run's
+// labels. Private to src/compop.
 #pragma once
 
 #include <functional>
@@ -34,7 +34,9 @@ namespace compop {
 // decimation or a grow works on: the system block (a forward half) or the environment block. A
 // bond's state is a StateBlock, the roots of the run with their weights. The symmetry enters
 // through the run's SymmetryRules: the recipes, the chain expander and the coupled bases of the
-// build, the weight rule of the decimation and the dot recoupling of the prediction.
+// build, the weight rule of the decimation and the dot recoupling of the prediction. Under MPI
+// every rank makes the same calls in the same order; the forecast, the build, the solve, the
+// decimation, the grow and the prediction may run collectives.
 //
 // Out of core the blocks are reloaded on demand. On the device, each grow keeps its output block's
 // A/B resident in one slot of a two-slot stash, which the next bond's forming and matvec and the
@@ -47,7 +49,10 @@ public:
     using CdWindow = std::function<void(RenormBlock* L, RenormBlock* R)>;
     // frozen: a measurement run, which transports the retained state instead of solving. dense:
     // each bond's Hamiltonian assembled and diagonalized densely on the host (an SU(2) test
-    // reference).
+    // reference). vac: the vacuum block of the chain ends; comp_shell: the complementary factors
+    // are built as shells the matvec executor forms; cd_ctx: the device region of the cre/des
+    // operators; cd_window opens it at a frozen bond. The ops keep references to their arguments,
+    // which must outlive them.
     BondOps(const RunContext& ctx,
             int K,
             int n_elec,
@@ -66,6 +71,7 @@ public:
     BondOps(const BondOps&) = delete;
     BondOps& operator=(const BondOps&) = delete;
 
+    // The rules of the run's symmetry mode.
     const SymmetryRules& rules() const { return ctx_.sym; }
     // The weights of the run's roots (one root of weight 1 unless set).
     void set_weights(std::vector<double> w) { weights_ = std::move(w); }
@@ -126,13 +132,16 @@ public:
     // The bond's memory forecast starts empty; the bond's components add to it.
     void begin_bond();
     // The bond's memory forecast from its blocks, before the bond allocates them (grow_dir as in
-    // build, fwd: the half's direction).
+    // build, fwd: the half's direction): the host forecast and, on a device run that solves, the
+    // device forecast and the bond's plan, which the ranks agree on (collective above one rank).
     void forecast_bond(int b, int grow_dir, bool fwd);
+    // The bond's end (nothing to do).
     void end_bond() {}
     // The bond's predicted device memory.
     const MemForecast& forecast() const { return forecast_; }
     // Whether the stash holds block `block` of the chain (the last grown one).
     bool stash_covers(int block) const;
+    // The megabytes the stashed block holds on the device (0: none).
     double stash_mb() const;
     // A measurement visit of bond b holding the roots psi, with its fresh isometry cs (null at
     // b = 0), while both blocks are live; frees R[b+2] after it. In SU(2) the observables read the
@@ -144,6 +153,7 @@ public:
 
 private:
     struct Impl;
+    // Block L[i] / R[i] of the store, reloaded when it is paged out.
     RenormBlock& ensure_l(int i);
     RenormBlock& ensure_r(int i);
     // The shape of bond b with its blocks Lb and Rb, without the dot-extended bases.
@@ -151,8 +161,15 @@ private:
     // The shape of block i of a side as the store saved it, else of the block in memory; empty for
     // a block on disk the store has no shape of.
     BlockShape known_shape(char side, int i) const;
+    // Forms the P and Q of block X from its A and B for the complement orbitals `ext`, on the device
+    // in a device run; X is the complementary block of the bond being built. The grow neither forms
+    // nor stores them. stash: the device context that holds X's stubbed A/B (null: none). A no-op
+    // when X has both families already, or is the vacuum, or `ext` is empty.
     void ensure_block_pq(RenormBlock& X, const std::vector<int>& ext, const GpuBondCtx* stash);
+    // Restarts the stash chain: no block is stashed and both slots are released.
     void stash_reset();
+    // After a device grow that filled the slot `out` with block `bond`: keeps it as the stash and
+    // releases the other slot, or restarts the chain when `out` is empty (the stash did not fit).
     void stash_advance(GpuBondCtx* out, int bond);
 
     const RunContext& ctx_;
@@ -163,7 +180,8 @@ private:
     const RunOptions& opts_;
     const Distribution& dist_;
     bool use_gpu_, comp_shell_, use_ooc_, prof_, per_bond_, frozen_, dense_;
-    bool cd_dist_; // the cre/des are distributed over the ranks (U(1) above one rank)
+    // The cre/des are distributed over the ranks (U(1) above one rank).
+    bool cd_dist_;
     ChainStore& store_;
     GpuBondCtx& cd_ctx_;
     SweepTimers& tim_;
@@ -184,18 +202,18 @@ private:
     GpuBondCtx formpq_ctx_, formpq_pout_, formpq_qout_;
     // The matvec by cells: the normal side's A/B of the grid row's pairs, on every rank of the row.
     GpuBondCtx rowrep_ctx_;
-    // The matvec by cells: per bond, the ratio of the counted matvec work per row of every sector of
-    // the complementary block to its estimate at the bond's last visit, by the sector's (N, 2Sz): the
-    // correction of the bond's next cut.
+    // The matvec by cells: per bond, the ratio of the counted matvec work per row of every sector
+    // of the complementary block to its estimate at the bond's last visit, by the sector's (N, 2Sz):
+    // the correction of the bond's next cut.
     std::map<int, std::map<std::pair<int, int>, double>> cell_cost_;
     // The store entries replicate_row_ab replaced on this rank (restored after the solve).
     std::vector<std::pair<BlockSparseOp*, BlockSparseOp>> rowrep_saved_;
-    // Replicate the A/B of the row's pairs of the normal block N on every rank of the row: each storage
-    // rank broadcasts the structure of its pairs' operators on the row (host), the other ranks hold it as
-    // foreign stubs for the bond's terms, and the values go to rowrep_ctx_ (packed by the storage rank
-    // from where own resolves them, broadcast on the row).
+    // Replicates the A/B of the row's pairs of the normal block N on every rank of the row: each
+    // storage rank broadcasts the structure of its pairs' operators on the row (host), the other
+    // ranks hold it as foreign stubs for the bond's terms, and the values go to rowrep_ctx_ (packed
+    // by the storage rank from where `own` resolves them, broadcast on the row).
     void replicate_row_ab(RenormBlock& N, const GpuBondCtx* own);
-    // Put back the store entries replicate_row_ab replaced, and release the replicas.
+    // Puts back the store entries replicate_row_ab replaced and releases the replicas.
     void release_row_replicas();
     RenormBlock* formpq_blk_ = nullptr;
     GpuBondCtx* g1prev_ = nullptr;

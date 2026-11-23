@@ -48,7 +48,8 @@ struct CoupledEntry {
 // entries ascend in (psi, dot).
 struct CoupledBasis {
     std::vector<CoupledEntry> e;
-    std::vector<std::vector<int>> of_bsec; // the indices into e of each block sector's entries, ascending
+    // The indices into e of each block sector's entries, ascending.
+    std::vector<std::vector<int>> of_bsec;
     DotLayout lay;
     int dim = 0;
 
@@ -68,8 +69,9 @@ struct CoupledBasis {
 bool dot_pair_couples(const SymmetryRules& rules, const SZ& lq, int c1, int c2, const SZ& rq, const SZ& target);
 
 // The dot-extended basis of a block whose sector ranges are `blockSecs` (blockDim states in
-// total). In U1 mode the entries come out in the order the flat layout visits them, so the
-// per-state label list below is exactly the one the engine built by hand.
+// total). U1 mode: one entry per (block sector, dot state), block sectors outermost, at the indices of
+// the flat layout. SU2 mode: the coupled sectors in label order, the entries of one sector in
+// (block sector, dot) order, with stride 1.
 CoupledBasis couple(const SymmetryRules& rules, const std::vector<SecRange>& blockSecs, int blockDim, bool sysSide);
 
 // The same from a block's per-state label list (sector-ordered, as every renormalized basis is).

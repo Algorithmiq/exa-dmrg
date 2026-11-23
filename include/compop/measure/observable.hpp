@@ -20,10 +20,14 @@ class GpuBondCtx;
 
 // One bond of a measurement pass.
 struct BondContext {
-    const RunContext& run;       // the run that visits the bond (its owner maps on run.sym's sites)
-    const SymmetryRules& labels; // the labels of psi, L and R: the run's, U(1) in an Abelian view
-    const DotBlockVec& psi;      // the two-site state of root `root`, the same on every rank
-    const RenormBlock& L;        // the blocks {0..b-1} and {b+2..K-1}, vacuum blocks at the chain ends
+    // The run that visits the bond (its owner maps on run.sym's sites).
+    const RunContext& run;
+    // The labels of psi, L and R: the run's, U(1) in an Abelian view.
+    const SymmetryRules& labels;
+    // The two-site state of root `root`, the same on every rank.
+    const DotBlockVec& psi;
+    // The blocks {0..b-1} and {b+2..K-1}, vacuum blocks at the chain ends.
+    const RenormBlock& L;
     const RenormBlock& R;
     int b;
     // The isometry this bond's decimation produced: nullptr at b = 0 and where the pass has none.

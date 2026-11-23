@@ -116,8 +116,7 @@ RunResult run_dmrg(const FCIDUMP &fd,
     // The spin-adapted run: the same sweeps and bond work (bond_ops.hpp) over the coupled-basis
     // pieces, with its per-bond lines (su2_report.hpp); the observables see every bond uncoupled.
     // Above one rank the terms are distributed, and so are the A^k/B^k and S' of the blocks the
-    // device grows (cre/des and H stay whole). The A/B offload and the cre/des windows are the
-    // Abelian run's.
+    // device grows (cre/des and H stay whole). The cre/des windows are the Abelian run's.
     const bool su2 = ctx.sym.spin_adapted();
     if (su2 && K < 4)
         throw std::runtime_error("run_dmrg: SU(2) needs at least four orbitals");

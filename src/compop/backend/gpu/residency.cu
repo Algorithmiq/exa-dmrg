@@ -49,9 +49,12 @@ struct GpuBondCtx::Impl {
     };
     std::vector<Pending> pending;
     bool uploaded = false;
-    bool parked = false;             // the device buffer sits in `hpark` (park())
-    std::unique_ptr<double[]> hpark; // uninitialized: the download writes every element
-    std::size_t up_total = 0;        // doubles already on the device (prefix of the layout) — incremental finalize
+    // Whether the device buffer sits in `hpark` (park()).
+    bool parked = false;
+    // Left uninitialized: the download writes every element.
+    std::unique_ptr<double[]> hpark;
+    // Doubles already on the device (a prefix of the layout), for the incremental finalize.
+    std::size_t up_total = 0;
     // Cross-bond chaining: a fallback ctx = the predecessor block's resident stash. add() skips
     // blocks already resident there (they are not re-uploaded), and device() falls back to it — so
     // grow(b+1)'s projection references grow(b)'s device-resident A,B instead of re-staging and
@@ -184,12 +187,12 @@ struct GpuBondCtx::Impl {
             d = nd;
             cap = total;
         }
-        // Bounded staging (mirrors the matvec op upload): the pending blocks are laid out in
-        // insertion order, so consecutive entries form contiguous device spans. They are packed into
-        // the upload lane's pinned buffers, every thread copying a share of a buffer, and each full
-        // buffer goes up asynchronously while the next one fills — no per-block copies and no
-        // O(sources) host transient. A block larger than a buffer goes up on its own. Timed: the
-        // host copies -> g_hp[1] (host staging), the copies' residual wait -> g_res_t[0] (transfer).
+        // Bounded staging, as in the matvec op upload: the pending blocks are laid out in insertion
+        // order, so consecutive entries form contiguous device spans. They are packed into the upload
+        // lane's pinned buffers, every thread copying a share of a buffer, and each full buffer goes
+        // up asynchronously while the next one fills. A block larger than a buffer goes up on its
+        // own. Timed: the host copies -> g_hp[1] (host staging), the copies' residual wait ->
+        // g_res_t[0] (transfer).
         if (total) {
             const double _tc = g_res_prof ? gemm_now() : 0.0;
             double th = 0.0;
@@ -402,7 +405,7 @@ void GpuBondCtx::unpark() {
     if (!m.parked)
         return;
     check_gpu(gpu_malloc(&m.d, m.cap * sizeof(double), m.tag), "unpark alloc");
-    // a pageable copy: this direction is faster than a copy through the pinned lane
+    // A pageable copy: in this direction it is faster than a copy through the pinned lane.
     check_gpu(cudaMemcpy(m.d, m.hpark.get(), m.cap * sizeof(double), cudaMemcpyHostToDevice), "unpark H2D");
     m.hpark.reset();
     m.parked = false;

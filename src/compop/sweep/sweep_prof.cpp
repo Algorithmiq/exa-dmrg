@@ -295,14 +295,21 @@ void solve_counters(double c[6]) {
 // The solve probe's figures over a sweep, for the [solve] lines.
 struct SolveFigs {
     int bonds = 0;
-    double excess[kSolSteps] = {}; // Σ over the bonds of (max − mean) per step
-    double host_excess = 0.0;      // the same for the applies' host share (apply − GEMM − kernels − graphs)
+    // Σ over the bonds of (max − mean) per step.
+    double excess[kSolSteps] = {};
+    // The same for the applies' host share (apply − GEMM − kernels − graphs).
+    double host_excess = 0.0;
     double wait_min = 0.0, wait_mean = 0.0, wait_max = 0.0;
-    int least = -1;                           // the rank with the least σ reduce time: the latest to arrive
-    double explained = 0.0;                   // mean over the ranks of Σ_b (longest apply − own apply)
-    double applies = 0.0;                     // the applies of the sweep (rank 0)
-    std::vector<std::pair<int, int>> slowest; // (bonds, rank): the ranks with the longest applies most often
-    double clock_ms = -1.0;                   // the spread of the ranks' wall clocks right after a barrier
+    // The rank with the least σ reduce time: the latest to arrive.
+    int least = -1;
+    // Mean over the ranks of Σ_b (longest apply − own apply).
+    double explained = 0.0;
+    // The applies of the sweep (rank 0).
+    double applies = 0.0;
+    // (bonds, rank): the ranks with the longest applies most often.
+    std::vector<std::pair<int, int>> slowest;
+    // The spread of the ranks' wall clocks right after a barrier.
+    double clock_ms = -1.0;
 };
 
 // Collective: every rank's per-bond solve steps of the sweep, gathered to rank 0, which computes
@@ -1205,8 +1212,8 @@ void prof_emit_summary(const RunContext &ctx,
         "[CPU]",
         mv_host - h_pack - h_kry - h_plan - h_alloc - h_grp - h_form - mv_sig - mv_kb - mv_dg - mv_diag - mv_guess
             - mv_vec - h_ahost - h_graph);
-    // decimate [CPU] — density matrix + per-sector eigh. rho/eigh are the
-    // F3-distributed shares; share is the (ws,Vs) rendezvous (transfer + wait on
+    // decimate [CPU] — density matrix + per-sector eigh. rho/eigh are the shares of the sectors
+    // this rank owns; share is the (ws,Vs) rendezvous (transfer + wait on
     // the slowest rank — the owner split balances the eigh d³, not the ρ d²·M);
     // select+assemble is the replicated remainder.
     const double d_dec = dl(a.dec, b.dec);
@@ -1349,8 +1356,8 @@ void prof_emit_summary(const RunContext &ctx,
     }
     // ooc [IO] — disk save + load (async residual: the wait not hidden behind
     // compute)
-    // The A/B spill of the block a bond does not grow is read back before its solve, from the read
-    // ahead of the bond before when there is one (its wait is the part not hidden).
+    // The A/B spill of the block a bond does not grow is read back before its solve, from the
+    // previous bond's read-ahead when there is one (its wait is the part not hidden).
     const double d_os = dl(a.os, b.os), d_ol = dl(a.ol, b.ol), d_ab = dl(a.ab_load, b.ab_load);
     row(0, "ooc", "[IO]", d_os + d_ol + d_ab, "");
     kid(2, "save", "[IO]", d_os);

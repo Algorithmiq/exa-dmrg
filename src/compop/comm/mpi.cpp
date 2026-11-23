@@ -180,13 +180,13 @@ CommScope::~CommScope() {
 
 namespace {
 
-// Greedy balanced pair map over the M sites of the line and n ranks. A pair (mi ≤ mj) lies in the
-// left blocks [0, a) with a > mj and in the right blocks [b, M) with b ≤ mi. Each block keeps two
-// balances: the pair count of every class (their matvec terms differ in cost), and the
-// cost-weighted total, into which the blocks up to the middle also count the S keys (their weight
-// each, site round robin as in Dist1D::s_key_owner). Pairs are placed most constrained first
-// (smallest block that holds them); each goes to the rank whose worst block, relative to that
-// block's even share, stays lowest.
+// Greedy balanced pair map over the M sites of the line and n parts (ranks or grid rows, called
+// ranks below). A pair (mi ≤ mj) lies in the left blocks [0, a) with a > mj and in the right blocks
+// [b, M) with b ≤ mi. Each block keeps two balances: the pair count of every class (their matvec
+// terms differ in cost), and the cost-weighted total, into which the blocks up to the middle also
+// count the S keys (their weight each, site round robin as in Dist1D::s_key_owner). Pairs are
+// placed most constrained first (smallest block that holds them); each goes to the rank whose worst
+// block, relative to that block's even share, stays lowest.
 std::vector<int> balanced_pair_owners(const PairLine& line, int n, double s_weight) {
     const int kCls = static_cast<int>(line.weight.size());
     const double* wc = line.weight.data();
@@ -639,9 +639,8 @@ void compop_nccl_bootstrap(bool share) {
         return;
     }
     // Node-scoped device communicator on top, for the directed comp-S completion (a reduce to the
-    // owner's host plus a broadcast on that host). It is split from the global communicator, which
-    // shares the global one's channels and buffers when that was made with sharing; only an NCCL
-    // too old for the split gives it its own id.
+    // owner's host plus a broadcast on that host). It is split from the global communicator, so the
+    // two share channels and buffers when the global one was made with sharing.
     {
         MPI_Comm local = MPI_COMM_NULL;
         MPI_Comm_split_type(cc(), MPI_COMM_TYPE_SHARED, cur().ctx.rank, MPI_INFO_NULL, &local);

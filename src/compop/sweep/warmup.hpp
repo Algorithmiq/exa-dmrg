@@ -37,7 +37,7 @@ private:
 // one operator is built, densified for the per-sector eigensolve, which runs on the CPU; a lossless
 // step keeps every state but still yields a real isometry. In SU(2) the operator is the H-only grow
 // over the lossless coupled basis (grow_h_only, on the device when the run has one), the spins
-// the rest of the chain cannot balance to the target are no candidates (SymmetryRules::spin_cap),
+// the rest of the chain cannot balance to the target are not candidates (SymmetryRules::spin_cap),
 // and a step that fits the cap keeps the lossless coupled basis as it is.
 class BlockHSeeder : public WarmupSeeder {
 public:
@@ -86,7 +86,8 @@ class Warmup {
 public:
     // The cre/des window of a grow from X onto `site` (sys: a system block).
     using GrowWindow = std::function<void(RenormBlock& X, bool sys, int site)>;
-    // device: the grows may run on the device.
+    // The warm-up of a K-site chain into `store`; with `device` the grows may run on the device, and
+    // `window` is called before every device grow. The referenced objects must outlive the warm-up.
     Warmup(const RunContext& ctx, int K, const Integrals& ints, ChainStore& store, bool device, GrowWindow window);
 
     // The warm-up `start` needs, with its isometries from `seeder`; whether one ran. Collective.

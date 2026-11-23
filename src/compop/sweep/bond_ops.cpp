@@ -158,6 +158,7 @@ double steady_now() {
     return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
+// The stored elements of v, block after block.
 std::vector<double> flat(const DotBlockVec& v) {
     std::vector<double> out;
     for (const BlockVec& bv : v.blk)
@@ -166,6 +167,7 @@ std::vector<double> flat(const DotBlockVec& v) {
     return out;
 }
 
+// Writes x into the blocks of v, in the order of flat.
 void unflat(DotBlockVec& v, const std::vector<double>& x) {
     std::size_t k = 0;
     for (BlockVec& bv : v.blk)
@@ -506,8 +508,6 @@ void BondOps::stash_reset() {
     g1slot_[1].release_buffer();
 }
 
-// After a GPU grow: keep the fresh stash for the next grow and free the consumed slot, or restart
-// the chain when the stash did not fit the VRAM budget.
 void BondOps::stash_advance(GpuBondCtx* out, int bond) {
     if (!out->empty()) {
         g1prev_ = out;
@@ -520,10 +520,6 @@ void BondOps::stash_advance(GpuBondCtx* out, int bond) {
     }
 }
 
-// Form the missing block-level P,Q of block X on demand from its A,B, for the
-// comp-side block of the current bond (`ext` = the complement orbitals). The grow does not form or
-// store P,Q; they are formed here, right before the matvec build, on the device when use_gpu. No-op
-// if X already has P/Q (or is the vacuum/edge block).
 void BondOps::ensure_block_pq(RenormBlock& X, const std::vector<int>& ext, const GpuBondCtx* stash) {
     // Reuse only a complete P/Q pair (recursion-grown or a kept host forming). A half store (one
     // family present) is re-formed as a unit — see release()'s paired clear.
@@ -587,7 +583,7 @@ void BondOps::ensure_block_pq(RenormBlock& X, const std::vector<int>& ext, const
         gpu_tagged_scratch_release(MemTag::ColRegion);
         gpu_tagged_scratch_release(MemTag::SrcSlices);
     }
-    if (prof_) { // mode-B accounting: the P/Q bytes a stored-P/Q run would carry instead
+    if (prof_) { // the P/Q doubles a run that stored them would carry instead
         // Count owned pairs only, so the cross-rank sum in the [pqform] line counts each pair once:
         // the resident owned-only path holds only owned pairs, but the CPU path and the
         // non-resident GPU fallback replicate the completed P/Q on every rank.
@@ -690,7 +686,7 @@ void BondOps::build(int b, int grow_dir, BondShape& s) {
     compop_park_stash_set(g1ok ? g1prev_ : nullptr);
     // The matvec by cells takes this bond when its P/Q forming is planned resident and the row's
     // replicas of the normal A/B fit the device next to what it holds; otherwise the bond runs
-    // option A (the same on every rank).
+    // without cells, as with dist2d = 1 (the same on every rank).
     if (dist_.cells_run()) {
         if (sys_normal ? b != K_ - 2 : b != 0) {
             const auto seen = cell_cost_.find(b);
@@ -961,11 +957,6 @@ void BondOps::build(int b, int grow_dir, BondShape& s) {
         tim_.build += steady_now() - tb0;
 }
 
-// The fully block-sparse Davidson: the wavefunction and the
-// diagonal preconditioner are block-sparse. psi carries the prediction/cross-sweep guess in and the
-// converged vector out; the sector restriction is structural (only target-sector blocks exist).
-// COMPOP_RSS_TRACE: per-bond host-residency attribution — VmRSS plus the ψ-sized object footprints
-// at each stage of the solve (rank 0).
 std::vector<double> BondOps::solve(int b, StateBlock& psi) {
     fit_roots(psi, weights());
     const double f0 = prof_ ? gpu_comp_gemm_flops() : 0.0;
@@ -982,6 +973,10 @@ std::vector<double> BondOps::solve(int b, StateBlock& psi) {
     return e;
 }
 
+// The wavefunction and the diagonal preconditioner are block-sparse; the sector restriction is
+// structural (only target-sector blocks exist).
+// COMPOP_RSS_TRACE: per-bond host-residency attribution — VmRSS plus the ψ-sized object footprints
+// at each stage of the solve (rank 0).
 std::vector<double> BondOps::solve_roots(int b, StateBlock& roots) {
     if (dense_) { // the dense reference: one root, the lowest eigenpair of the assembled Hamiltonian
         if (roots.nroots() > 1)

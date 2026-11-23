@@ -48,6 +48,7 @@ struct BondBlocksIn {
     bool comps_device = false;                    // the comp-S is formed on the device before the matvec
     std::size_t comps_download = 0;               // what that forming downloads on one rank (doubles)
 };
+// Adds those sets to f for the bond between the blocks L and R (empty: the vacuum).
 void forecast_bond_blocks(const RunContext& run,
                           const BlockShape& L,
                           const BlockShape& R,
@@ -75,6 +76,7 @@ struct GrowIn {
     std::size_t psi = 0;         // the bond's two-site state (doubles)
     bool ab_streamed = false;    // the A/B the stash does not hold go to the pager as they complete
 };
+// Adds the grow's sets to f; ext_x and ext_y are the orbitals outside X and Y.
 void forecast_grow(const RunContext& run,
                    const BlockShape& X,
                    const std::vector<int>& ext_x,
@@ -106,6 +108,7 @@ struct WarmupGrowIn {
     std::size_t carry_scratch = 0;  // the region scratch held from the previous grow (bytes)
     bool cd_device = false;         // the cre/des region lives on the device
 };
+// Adds the warm-up grow's sets to f.
 void forecast_warmup_grow(const RunContext& run,
                           const BlockShape& X,
                           const std::vector<int>& ext_x,

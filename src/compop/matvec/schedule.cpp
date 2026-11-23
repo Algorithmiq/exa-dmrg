@@ -174,9 +174,12 @@ void reduce_runs(const MatvecPlan& plan, int lo, int hi, RedFrag& f) {
         f.runs.push_back(run);
     };
     for (const std::vector<int>& g : ent) {
-        const MatvecPlan::Red* win = nullptr; // a window entry
-        bool one = true;                      // every window entry has its window
-        std::vector<int> whole;               // the entries over the whole block
+        // A window entry.
+        const MatvecPlan::Red* win = nullptr;
+        // Every window entry has its window.
+        bool one = true;
+        // The entries over the whole block.
+        std::vector<int> whole;
         for (const int i : g) {
             const MatvecPlan::Red& e = plan.red[i];
             if (e.s_rows <= 0) {

@@ -56,7 +56,7 @@ void forecast_bond_blocks(const RunContext& run,
     }
     else {
         // one rank: the upload lane (the A/B window, the bond contexts' uploads and the stash park
-        // take it from the first one on), from the matvec the d_op upload's pair, from the solve the
+        // take it from the first bond on), from the matvec the d_op upload's pair, from the solve the
         // bounce the Davidson reads its diagonal through (the grow's downloads may grow it)
         std::size_t blk = 0; // the largest operand block
         for (const BlockShape* X : {&L, &R})

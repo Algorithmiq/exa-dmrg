@@ -502,7 +502,8 @@ double chain_weight_su2(const SymmetryRules& rules,
 DotBlockVec canonical_psi_su2(const CompH& h) {
     // The block list first, then the zero blocks allocated and filled in parallel.
     DotBlockVec v;
-    std::vector<std::array<int, 3>> shape; // dot pair, rows, cols per block in list order
+    // dot pair, rows, cols per block in list order
+    std::vector<std::array<int, 3>> shape;
     for (const CoupledEntry& a : h.cbL.e)
         for (const CoupledEntry& b : h.cbR.e)
             if (in_target(a, b, h.target)) {

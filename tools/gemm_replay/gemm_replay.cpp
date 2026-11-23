@@ -153,14 +153,17 @@ rp::Program relane(const rp::Program& p, int lanes, bool balanced) {
 // both stages with their effective shapes.
 struct Bond {
     GemmDump d;
-    std::vector<long> op_off; // per operand: its offset in kOp (−1: rolling window)
+    // Per operand: its offset in kOp (−1: rolling window).
+    std::vector<long> op_off;
     std::vector<long> buf_len;
     bool op_wrapped = false;
-    std::vector<std::unordered_map<int, long>> wmap; // per chunk: window operand → offset
+    // Per chunk: window operand → offset.
+    std::vector<std::unordered_map<int, long>> wmap;
     // Per stage and entry (dump order): its effective transpose and the stored operand's ld, and
     // whether the stored operand is the left factor.
     std::vector<int> g1_tb, g1_ld, g2_ta, g2_ld, g1_left, g2_left;
-    bool other_order = false; // a chain runs in the other order (op(O^L) · Ψ first)
+    // A chain runs in the other order (op(O^L) · Ψ first).
+    bool other_order = false;
     std::vector<double> g1_alpha, g2_alpha;
     std::vector<int> g1_chunk, g2_chunk;
 
@@ -394,9 +397,12 @@ rp::Program resched_program(const Bond& b, int lanes) {
 // past its end) and the output written to fresh places: the layout the engine would have to
 // provide. Ψ-backed stage-2 entries are not stacked (their factor is a fixed Ψ block).
 struct StackStats {
-    long in1 = 0, out1 = 0, in2 = 0, out2 = 0; // entries before / GEMMs after
-    double gather_bytes = 0;                   // stage 1: the Ψ a gather would copy
-    long scr = 0;                              // scratch doubles the reads need
+    // Entries before / GEMMs after.
+    long in1 = 0, out1 = 0, in2 = 0, out2 = 0;
+    // Stage 1: the Ψ a gather would copy.
+    double gather_bytes = 0;
+    // Scratch doubles the reads need.
+    long scr = 0;
 };
 
 rp::Ref place(int buf, long off, long extent, long len, long& scr) {
@@ -591,7 +597,8 @@ Bands find_bands(const Bond& b) {
 
 struct BandStats {
     long in1 = 0, out1 = 0, in2 = 0, out2 = 0;
-    double flops_in = 0, flops_out = 0; // the entries' FLOPs and the band GEMMs' (with idle channels)
+    // The entries' FLOPs and the band GEMMs' (with idle channels).
+    double flops_in = 0, flops_out = 0;
     long scr = 0;
 };
 
@@ -730,7 +737,8 @@ rp::Program band_program(const Bond& b, const Bands& bd, int lanes, BandStats& b
 struct Dead {
     long g1 = 0, g2 = 0;
     double f1 = 0, f2 = 0;
-    std::vector<char> d1, d2; // per entry (dump order): dead
+    // Per entry (dump order): dead.
+    std::vector<char> d1, d2;
 };
 
 Dead dead_gemms(const Bond& b) {
@@ -776,7 +784,8 @@ Dead dead_gemms(const Bond& b) {
 struct OrderStats {
     long chains = 0, swapped = 0;
     double f_before = 0, f_after = 0;
-    long u_extra = 0; // the most U' doubles one chunk adds
+    // The most U' doubles one chunk adds.
+    long u_extra = 0;
 };
 
 rp::Program order_program(const Bond& b, int policy, int lanes, OrderStats& os, const Dead* dead = nullptr) {
@@ -878,7 +887,8 @@ rp::Program order_program(const Bond& b, int policy, int lanes, OrderStats& os, 
 // from the Ψ blocks the stage-1 entries read and the σ blocks the reductions write (−1 where the
 // dump does not name it).
 struct SlotSectors {
-    std::unordered_map<long, int> psi_at; // Ψ/σ offset → layout block
+    // Ψ/σ offset → layout block.
+    std::unordered_map<long, int> psi_at;
     std::unordered_map<long, std::pair<int, int>> u, v;
 };
 
@@ -1256,7 +1266,8 @@ rp::Program relaid_program(const rp::Program& p, long& need) {
 // Twins: within one colour segment of a step, runs that agree in operand side, shape and sign and
 // differ in the stored operand's transpose (a term and its transposed partner issue such pairs).
 struct TwinGroup {
-    std::vector<int> t0, t1; // runs with the stored operand untransposed / transposed
+    // Runs with the stored operand untransposed / transposed.
+    std::vector<int> t0, t1;
 };
 std::vector<std::vector<TwinGroup>> twin_groups(const rp::Program& p, const std::vector<std::vector<char>>& side) {
     std::vector<std::vector<TwinGroup>> out(p.size());

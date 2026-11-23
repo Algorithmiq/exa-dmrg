@@ -57,16 +57,18 @@ int gpu_allreduce_region_begin(double* d_region, std::size_t n, const Comm& comm
 int gpu_reduce_region_begin(double* d_region, std::size_t n, int root, const Comm& comm = compop_mpi());
 void gpu_allreduce_region_end(int ticket);
 
-// Broadcast a device-resident region from `root` in place — the device-Davidson Krylov vector each
-// iteration (rank 0 authoritative → the subspaces stay in lockstep). Same transport preference as
-// gpu_allreduce_region: NCCL → CUDA-aware MPI → host staging. No-op at 1 rank / n == 0.
+// Broadcast a device-resident region from `root` in place. Same transport preference as
+// gpu_allreduce_region: NCCL → CUDA-aware MPI → host staging. No-op at 1 rank / n == 0. Counted by
+// gpu_bcast_bytes_total / gpu_bcast_call_count.
 void gpu_bcast_region(double* d_region, std::size_t n, int root = 0, const Comm& comm = compop_mpi());
 
-// Broadcast within this rank's host only, from its node leader. Pairs with a directed reduce to
-// that leader: the two together complete a region for one node at half an all-reduce's wire cost,
-// and the second hop stays on the node's own links. True only when the node-local device
-// communicator came up (else the caller must fall back to an all-reduce).
+// True only when the node-local device communicator of this rank's host came up (else the caller
+// must fall back to an all-reduce).
 bool compop_nccl_node_available(const Comm& comm = compop_mpi());
+// Broadcast within this rank's host only, from its node leader, in place. Pairs with a directed
+// reduce to that leader: the two together complete a region for one node at half an all-reduce's
+// wire cost, and the second hop stays on the node's own links. No-op without the node-local device
+// communicator or at n == 0.
 void gpu_bcast_region_node(double* d_region, std::size_t n, const Comm& comm = compop_mpi());
 
 // Distributed-vector pair of the region collectives, same transports (NCCL → CUDA-aware MPI →
@@ -81,8 +83,8 @@ void gpu_reduce_scatter_region(const double* d_send,
 void gpu_allgather_region(const double* d_send, double* d_recv, std::size_t n_loc, const Comm& comm = compop_mpi());
 
 // Every rank sends send_n[p] device doubles at d_send + send_off[p] to rank p of comm and receives
-// recv_n[p] from it at d_recv + recv_off[p] (NCCL send/recv on the default stream, MPI_Alltoallv on
-// the device pointers, or host staging). Blocking.
+// recv_n[p] from it at d_recv + recv_off[p] (NCCL send/recv on the collective lane after the default
+// stream's work, MPI_Alltoallv on the device pointers, or host staging). Blocking.
 void gpu_alltoallv_region(const double* d_send,
                           const std::vector<std::size_t>& send_off,
                           const std::vector<std::size_t>& send_n,
@@ -91,8 +93,8 @@ void gpu_alltoallv_region(const double* d_send,
                           const std::vector<std::size_t>& recv_n,
                           const Comm& comm = compop_mpi());
 
-// gpu_alltoallv_region without NCCL: this rank's own part a device copy, the others over MPI, staged
-// through the host. Collective on comm. The copies wait for the default stream's pending work;
+// gpu_alltoallv_region without NCCL: this rank's own part is a device copy, the others go over MPI,
+// staged through the host. Collective on comm. The copies wait for the default stream's pending work;
 // with `on_lane` they run on the collective lane instead, through pinned staging, which needs
 // d_send complete (a collective's output that was waited for) and no pending default-stream work
 // on d_recv.
@@ -127,8 +129,10 @@ void gpu_allreduce_host_spans(const std::vector<std::pair<double*, std::size_t>>
 // available=false) when built without NCCL (COMPOP_USE_NCCL) → gpu_allreduce_region falls back.
 inline constexpr int kCompopNcclIdBytes = 128;
 void compop_nccl_gen_unique_id(char* out /* kCompopNcclIdBytes */); // rank 0
-// All ranks, the device set; share: the communicators split from it share its resources.
+// All ranks, with the device set. With `share`, the communicators split from it share its resources.
 void compop_nccl_comm_init(int rank, int size, const char* id128, bool share);
+// True when the NCCL communicator over all ranks of comm is up. For the communicator of
+// compop_nccl_bootstrap the same on every rank once it has returned.
 bool compop_nccl_available(const Comm& comm = compop_mpi());
 // Whether the communicators split from comm's device communicator share its resources.
 bool compop_nccl_shares(const Comm& comm = compop_mpi());

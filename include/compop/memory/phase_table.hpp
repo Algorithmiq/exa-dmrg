@@ -3,7 +3,7 @@
 #include "compop/backend/memory.hpp"
 #include "compop/memory/forecast.hpp"
 
-// Which device and host sets of a U(1) GPU bond are alive in which phase: the release calls of the
+// Which device and host sets of a GPU bond are alive in which phase: the release calls of the
 // bond, as a table. A phase's peak is the sum of the sets alive in it. Sets whose life depends on a
 // mode say so: released ones leave at the release, a parked stash moves to pinned host memory.
 

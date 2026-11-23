@@ -14,7 +14,8 @@ namespace compop {
 
 namespace {
 
-constexpr int kDot = 4; // U(1) centre-site states
+// The U(1) centre-site states.
+constexpr int kDot = 4;
 
 // The (c_in, c_out) transitions of a centre-site operator as U1ChainExpander reads them: hc reads
 // O(c_in, c_out), else O(c_out, c_in); the identity for no operator.
@@ -34,8 +35,9 @@ void transitions(const DenseMatrix* O, bool hc, std::vector<std::array<int, 2>>&
 // The blocks of an operator by input sector: for sector x the blocks o that read it and the sector
 // they write (ket → bra, transposed for hc).
 struct ByInput {
-    std::vector<int> start;                // n + 1
-    std::vector<std::array<int, 2>> items; // (block, output sector)
+    // The offsets of each input sector's items (n + 1) and the items (block, output sector).
+    std::vector<int> start;
+    std::vector<std::array<int, 2>> items;
     // keep: the rows of the bra sectors the term applies (nullptr: all); a block of no kept row is out
     void build(const BlockSparseOp& O, bool hc, int n, const KeepRows* keep = nullptr) {
         start.assign(static_cast<std::size_t>(n) + 1, 0);
@@ -77,10 +79,11 @@ U1TermCost::U1TermCost(const SZ& target, const std::vector<SecRange>& Ls, const 
 }
 
 // Every GEMM the plan runs for t, after prune_chains and order_chains (matvec/chains.cpp), as
-// visit(m, n, k, R block, L block) (2·m·n·k flops): the R block of the stage-1 GEMM that writes the U slot (−1 for an
-// identity O^R) and the L block of a stage-2 GEMM or, for a stage-1 GEMM, the first L block that
-// reads its slot (−1 for an identity O^L). A U slot nothing reads has no stage-1 GEMM; a slot with
-// one writer, read by stage-2 GEMMs only, runs the contraction order with fewer FLOPs.
+// visit(m, n, k, R block, L block) (2·m·n·k flops): the R block of the stage-1 GEMM that writes the
+// U slot (−1 for an identity O^R) and the L block of a stage-2 GEMM or, for a stage-1 GEMM, the
+// first L block that reads its slot (−1 for an identity O^L). A U slot nothing reads has no stage-1
+// GEMM; a slot with one writer, read by stage-2 GEMMs only, runs the contraction order with fewer
+// FLOPs.
 template <class Visit>
 void U1TermCost::walk(const HTerm& t, Visit&& visit) const {
     if (t.coeff == 0.0)
@@ -106,7 +109,8 @@ void U1TermCost::walk(const HTerm& t, Visit&& visit) const {
     const auto Ru = [&](int x) { return kept(t.hc ? nullptr : kR, x, Rs_[static_cast<std::size_t>(x)].len); };
     const auto Rk = [&](int x) { return kept(t.hc ? kR : nullptr, x, Rs_[static_cast<std::size_t>(x)].len); };
     const SymmetryRules& u1 = symmetry_rules(SymMode::U1);
-    std::vector<std::array<int, 5>> w; // stage-1 writers: (l sector, r' sector, order, R block, rj)
+    // The stage-1 writers: (l sector, r' sector, order, R block, rj).
+    std::vector<std::array<int, 5>> w;
     for (const auto& a : io1)
         for (const auto& b : io2) {
             const auto& coh = cohort_[static_cast<std::size_t>(u1.dot_pair(a[0], b[0]))];
@@ -273,7 +277,8 @@ void SU2TermCost::walk(const HTerm& t0, Visit&& visit) const {
     eff_blocks(rules_, t0, t0.L, true, h.sysSecs, BL);
     eff_blocks(rules_, t0, t0.R, false, h.envSecs, BR);
     const bool idL = !t0.L && !both_id, idR = !t0.R;
-    std::vector<std::vector<int>> lby(h.sysSecs.size()), rby(h.envSecs.size()); // blocks by effective ket
+    // The blocks by effective ket.
+    std::vector<std::vector<int>> lby(h.sysSecs.size()), rby(h.envSecs.size());
     for (int x = 0; x < static_cast<int>(BL.size()); ++x)
         lby[static_cast<std::size_t>(BL[static_cast<std::size_t>(x)].ket)].push_back(x);
     for (int x = 0; x < static_cast<int>(BR.size()); ++x)

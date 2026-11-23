@@ -307,7 +307,7 @@ void comp_S_recipe_su2(const RenormBlock& X,
 // The complementary P'^k / Q'^k of the grown block for external i, j (the recursion over X's stored P'/Q'):
 // X's own operator extended by the identity, the site's own on the identity of X, and the cross
 // pairs with one index on p in their rank channels — weights fitted per side and rank
-// (ref/su2_recipe_coeffs.json). Families P = 5, Q = 6; keys (i, j, 2k, 0), base-only i <= j.
+// (tests/data/su2_ref/su2_recipe_coeffs.json). Families P = 5, Q = 6; keys (i, j, 2k, 0), base-only i <= j.
 // X's own P'^k/Q'^k are read from P and Q (default: X's stores) when they hold any, else expanded
 // from X's A^k/B^k.
 void comp_PQ_recipe_su2(const RenormBlock& X,
@@ -343,8 +343,9 @@ void comp_S_recipe_sys(const RenormBlock& X,
                        std::vector<DenseMatrix>& dots);
 
 // The complementary P/Q forming recipe, env/sys dot order: for every external pair (base-only, P for
-// μ_i < μ_j, Q for μ_i ≤ μ_j with μ = 2·orb + spin; above one rank this rank's pairs) X's own P/Q on
-// the identity dot (a borrow) and the cross terms with one or two summed indices on the site p.
+// μ_i < μ_j, Q for μ_i ≤ μ_j with μ = 2·orb + spin; above one rank this rank's pairs, with the matvec
+// by cells those of its grid row) X's own P/Q on the identity dot (a borrow) and the cross terms with
+// one or two summed indices on the site p.
 // Families P = 5, Q = 6; keys {i, j, s, t}. `bx` must outlive the recipe.
 void comp_PQ_recipe_env(const Distribution& dist,
                         const RenormBlock& X,

@@ -248,7 +248,7 @@ add_test(NAME compop_sweep COMMAND test_compop_sweep
 # gathers on the rows and columns (host and device) equal the ones taken over every rank. The P/Q
 # and comp-S forming of the columns and the 1D P/Q reduce-scatter onto the owners equal the 1D
 # forming at roundoff (H4 lossless, N2 at M = 160) and within the band (N2 at M = 64), also with
-# small slabs and, for the comp-S, with every key split. The multi-rank cells are
+# small slabs and, for the comp-S, with every key split. The multi-rank runs are
 # compop_dist2d_mpi2 (1 x 2) and compop_dist2d_np4 (2 x 2 and 1 x 4).
 add_executable(test_compop_dist2d test_compop_dist2d.cpp)
 target_link_libraries(test_compop_dist2d PRIVATE compop)
@@ -286,13 +286,13 @@ add_executable(test_compop_rdm_gpu test_compop_rdm_gpu.cpp)
 target_link_libraries(test_compop_rdm_gpu PRIVATE compop)
 add_test(NAME compop_rdm_gpu COMMAND test_compop_rdm_gpu
          ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump)
-# Energy-convergence criterion (e_conv): early stop at the reference energy with the measurement
-# pass finished, an unreachable criterion exhausts n_sweeps (warning path), and the session
-# retains the early-stopped state correctly.
 # The S-split placement: parts tile every key, keep its cost, fill the least loaded ranks first.
 add_executable(test_compop_s_split test_compop_s_split.cpp)
 target_link_libraries(test_compop_s_split PRIVATE compop)
 add_test(NAME compop_s_split COMMAND test_compop_s_split)
+# Energy-convergence criterion (e_conv): early stop at the reference energy with the measurement
+# pass finished, an unreachable criterion exhausts n_sweeps (warning path), and the session
+# retains the early-stopped state correctly.
 add_executable(test_compop_conv test_compop_conv.cpp)
 target_link_libraries(test_compop_conv PRIVATE compop)
 add_test(NAME compop_conv COMMAND test_compop_conv
@@ -450,8 +450,6 @@ add_test(NAME compop_nan_audit COMMAND test_compop_nan_audit
          ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump)
 set_tests_properties(compop_nan_audit PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=2")
 
-# The matvec plan's term chunking: exact under every U/V budget, and every chunk within it
-# (a run of terms that write no stage-1 intermediate still closes its chunk on the V extent).
 # The S split's term cost: the GEMM flops the U(1) and SU(2) expanders emit, per term and per part.
 add_executable(test_compop_term_cost test_compop_term_cost.cpp)
 target_link_libraries(test_compop_term_cost PRIVATE compop)
@@ -460,6 +458,8 @@ add_test(NAME compop_term_cost COMMAND test_compop_term_cost
          ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump
          ${CMAKE_CURRENT_SOURCE_DIR}/data/li_def2svp_cas53.fcidump)
 set_tests_properties(compop_term_cost PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=2")
+# The matvec plan's term chunking: exact under every U/V budget, and every chunk within it
+# (a run of terms that write no stage-1 intermediate still closes its chunk on the V extent).
 add_executable(test_compop_plan_chunks test_compop_plan_chunks.cpp)
 target_link_libraries(test_compop_plan_chunks PRIVATE compop)
 add_test(NAME compop_plan_chunks COMMAND test_compop_plan_chunks

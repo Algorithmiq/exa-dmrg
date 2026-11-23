@@ -30,7 +30,7 @@ std::vector<SecRange> sector_ranges(const std::vector<SZ>& qn);
 // The four centre-site (dot) states |0>, |↑>, |↓>, |↑↓>: quantum number and particle count of
 // each. Shared by every layer that resolves a dot index (wavefunction, decimation, term builds).
 // These are the U(1) states; the mode-aware accessors are SymmetryRules::dot_qn and
-// SymmetryRules::n_dot_states (core/symmetry.hpp), which agree with this table in U1 mode.
+// SymmetryRules::n_dot_states (compop/core/symmetry.hpp), which agree with this table in U1 mode.
 inline const SZ kSiteQN[4] = {SZ{0, 0}, SZ{1, 1}, SZ{1, -1}, SZ{2, 0}};
 inline constexpr int kSiteN[4] = {0, 1, 1, 2};
 
@@ -129,7 +129,7 @@ inline OperandId operand_id(const BlockSparseOp& op, int x) {
 // Build a block-sparse operator from a dense one by quantum-number selection (block-sparse
 // DMRG: sparsity is structural, from symmetry — no magnitude threshold). A
 // (bra-sector, ket-sector) block is kept iff the operator's symmetry allows that transition
-// (SymmetryRules::allows, core/symmetry.hpp); every such block is kept in full, all others are
+// (SymmetryRules::allows, compop/core/symmetry.hpp); every such block is kept in full, all others are
 // structural zeros and dropped. An operator may carry several symmetries (e.g. the U(1) Q, whose
 // Coulomb and exchange parts shift S_z differently). braS/ketS are the sector ranges of O's
 // row/column basis. See op_sym() in renorm_block.hpp for an operator family's symmetry.

@@ -108,14 +108,16 @@ std::vector<std::vector<RowRange>> sector_cut(const std::vector<int>& rows,
 // least cost so far. ranges 0: every sector is one piece. 1: a sector costlier than a column's share
 // is cut into pieces of that cost and a rest; when the heaviest column then passes the share by more
 // than 2 %, the pieces are placed again onto the column with the most room under the share, a piece
-// larger than that room (by more than 1 % of the share) cut to fill it and its rest placed later, and
-// the more balanced placement is taken. 2: every sector of at least `cols` rows is cut into `cols`
-// equal pieces. A column's pieces of one sector are joined into one range. One cut for every operator
-// of the block, so the cells' shares of a term's operator partition all its blocks. The same on every
-// rank for the same input.
+// larger than that room (by more than half a row and 1 % of the share) cut to fill it and its rest
+// placed later, and the more balanced placement is taken. 2: every sector of at least `cols` rows is
+// cut into `cols` equal pieces. A column's pieces of one sector are joined into one range. One cut
+// for every operator of the block, so the cells' shares of a term's operator partition all its
+// blocks. The same on every rank for the same input.
 using CellCut = std::vector<std::vector<RowRange>>;
 CellCut cell_cut(const std::vector<int>& rows, const std::vector<double>& weight, int cols, int ranges);
 
+// The owner maps, the grid and the completions of a run. The agreements and the completions are
+// collective: every rank calls them in the same order.
 class Distribution {
 public:
     explicit Distribution(const SymmetryRules& rules) : rules_(rules) {}
@@ -149,9 +151,9 @@ public:
     // The grid row whose ranks hold the terms of the site pair (mi, mj): its owner's row, or, with
     // the matvec by cells (cells()), the row of the two-level map, all of whose ranks take a share.
     virtual int key_row(int mi, int mj) const { return grid().row_of(pair_owner(mi, mj)); }
-    // The matvec by cells (2D option B): the terms of a row's keys on every rank of the row, each with
-    // the formed factors of its column's sectors. The run may take it (cells_run()); a bond takes it when
-    // set_bond_cells left it on (a bond whose cells do not fit falls back to option A).
+    // The matvec by cells: the terms of a row's keys on every rank of the row, each with the formed
+    // factors of its column's sectors. The run may take it (cells_run()); a bond takes it when
+    // set_bond_cells left it on (a bond whose cells do not fit applies each term on its owner).
     virtual bool cells() const { return false; }
     virtual bool cells_run() const { return false; }
     // Whether the ranks of a grid row share one host (the row exchanges stay on NCCL's intra-host
@@ -316,7 +318,8 @@ public:
     void col_chunks_to_rows(const std::vector<long>& roff, long chunk, const double* d_chunk, double* d_piece) const;
 
 protected:
-    int cell_ranges_ = 0; // cell_cut's ranges
+    // cell_cut's ranges
+    int cell_ranges_ = 0;
 
 private:
     const SymmetryRules& rules_;
@@ -325,9 +328,10 @@ private:
 };
 
 // One map for sources, outputs and terms over the whole communicator: the pair owner table (or the
-// pair round robin), the S keys by spin-orbital, positions round robin; partials completed by
-// all-reduces, Davidson vectors by reduce-scatter and all-gather, rank 0 authoritative. Its grid is
-// one column of single-rank rows.
+// pair round robin), the S keys by site, positions round robin; partials completed by all-reduces
+// (a comp-S slab whose owners share a host by a reduce to that host where the node-local device
+// communicators are up), Davidson vectors by reduce-scatter and all-gather, rank 0 authoritative.
+// Its grid is one column of single-rank rows.
 class Dist1D : public Distribution {
 public:
     Dist1D(const SymmetryRules& rules, const Comm& comm);
@@ -367,14 +371,17 @@ public:
     int pq_slab_begin(double* d_slab, std::size_t n) const override;
     void pq_slab_end(int ticket) const override;
 
-    // Install the run's balanced pair owner table over the sites of n_orb orbitals (collective).
+    // Install the run's balanced pair owner table over the sites of n_orb orbitals on its
+    // communicator (collective; no table at one rank). s_weight: the matvec cost of one S key in
+    // opposite-spin pair terms (Config::owner_s_weight).
     virtual void install(int n_orb, double s_weight);
 
 protected:
     // The pair line of the run's symmetry over n_orb orbitals (sites, classes, weights).
     PairLine pair_line(int n_orb) const;
     const Comm& comm_;
-    std::vector<int> pair_owner_; // by compop_pair_index; empty: the pair round robin
+    // By compop_pair_index; empty: the pair round robin.
+    std::vector<int> pair_owner_;
     int sites_per_orbital_ = 2;
 
 private:
@@ -389,9 +396,9 @@ public:
     // The grid of cols columns over comm (0: the ranks per host). Collective. Throws on every rank,
     // with the reason, when np is not a multiple of the columns, a row is not host-aligned or an
     // axis communicator does not work.
-    // cells: the matvec by cells (option B), the pairs on a two-level map (rows, then the storage
-    // column inside the row); ranges: the cut of its sectors (cell_cut); comps_columns: the comp-S
-    // slabs complete in their columns (Config::dist2d_comps), else by the directed completion.
+    // cells: the matvec by cells, the pairs on a two-level map (rows, then the storage column inside
+    // the row); ranges: the cut of its sectors (cell_cut); comps_columns: the comp-S slabs complete
+    // in their columns (Config::dist2d_comps), else by the directed completion.
     Dist2D(const SymmetryRules& rules,
            const Comm& comm,
            int cols,
@@ -425,9 +432,11 @@ private:
     Grid grid_;
     bool cells_ = false;
     bool comps_columns_ = false;
-    mutable bool bond_cells_ = true; // this bond takes the cells (set at its start, the same on every rank)
+    // This bond takes the cells (set at its start, the same on every rank).
+    mutable bool bond_cells_ = true;
     bool row_in_host_ = true;
-    std::vector<int> key_row_; // by compop_pair_index (cells)
+    // The pairs' grid rows by compop_pair_index (cells).
+    std::vector<int> key_row_;
     const Comm* row_ = nullptr;
     const Comm* col_ = nullptr;
 };

@@ -168,7 +168,8 @@ public:
     // The next n bytes when they lie in the read-ahead prefix, which outlives the stream: the read
     // moves past them and the caller copies them later. Null otherwise (nothing is consumed).
     const char* span(std::size_t n) {
-        const std::less<const char*> lt; // the get area is either the prefix or buf_
+        // std::less, as the get area is either the prefix or buf_.
+        const std::less<const char*> lt;
         if (!head_ || lt(gptr(), head_) || !lt(gptr(), head_end_) || n > static_cast<std::size_t>(INT_MAX)
             || static_cast<std::size_t>(egptr() - gptr()) < n)
             return nullptr;
@@ -266,7 +267,8 @@ private:
     bool out_;
     int fd_ = -1;
     std::unique_ptr<char[]> buf_; // uninitialized: a small file touches only the pages it uses
-    char* head_ = nullptr;        // the read-ahead prefix served first, if any
+    // The read-ahead prefix served first, if any.
+    char* head_ = nullptr;
     char* head_end_ = nullptr;
 };
 
@@ -452,9 +454,11 @@ std::size_t BlockPager::load_ab_device(char side,
     int sb = 0;
     double* stage = gpu_upload_stage(sb);
     std::size_t sfill = 0, sdev = cursor; // doubles in the current buffer / their device offset
+    // A copy from the prefix into the buffer, waiting for the flush.
     struct Pending {
         const char* src;
-        std::size_t off, n; // doubles: buffer offset, count
+        // Doubles: the buffer offset and the count.
+        std::size_t off, n;
     };
     std::vector<Pending> pend;
     auto flush = [&] {
@@ -678,16 +682,20 @@ struct AbPrefetch::Impl {
     std::mutex mu;
     std::condition_variable cv;
     bool stop = false;
-    bool busy = false; // a read is queued or running
-    char side = 0;     // the block of the current read (queued, running or held)
+    // A read is queued or running.
+    bool busy = false;
+    // The block of the current read (queued, running or held).
+    char side = 0;
     int idx = -1;
     std::size_t cap = 0;
     std::atomic<bool> cancel{false};
-    std::unique_ptr<AbPrefix> done; // the finished read
+    // The finished read.
+    std::unique_ptr<AbPrefix> done;
 
     Impl(const BlockPager& p, AbWriter& w) : pager(p), writer(w) {
         th = std::thread([this] {
-            RssPhase _w("ooc/ab-prefetch"); // per-thread phase name for the crash report
+            // The thread's phase name for the crash report.
+            RssPhase _w("ooc/ab-prefetch");
             std::unique_lock<std::mutex> lk(mu);
             for (;;) {
                 cv.wait(lk, [this] { return stop || busy; });

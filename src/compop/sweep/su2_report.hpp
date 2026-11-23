@@ -9,10 +9,10 @@ namespace compop {
 // The states a block's multiplets span: Σ (2S+1) over its basis.
 int su2_state_count(const RenormBlock& X);
 
-// The spin-adapted run's side of its sweeps: the run's shared hooks `run` (the convergence monitor
-// and the profiling summaries) and, with the run's verbosity, a line per bond and per sweep with
-// the bond dimension in both currencies (the multiplets kept and the states they span). It counts
-// the largest block of the run in states.
+// The spin-adapted run's side of its sweeps: it passes every hook on to the run's shared hooks `run`
+// (the convergence monitor and the profiling summaries) and, with the run's verbosity, prints a
+// line per bond and per sweep with the bond dimension in both currencies (the multiplets kept and
+// the states they span). It counts the largest block of the run in states.
 class Su2Report final : public SweepRun {
 public:
     Su2Report(const RunContext& ctx, BondOps& ops, SweepRun& run, int n_sweeps, bool verbose);

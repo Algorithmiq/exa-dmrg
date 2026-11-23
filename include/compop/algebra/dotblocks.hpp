@@ -118,15 +118,15 @@ OpStore<std::array<int, 4>> form_comp_Q(const RunContext& run,
                                         const Integrals& ints,
                                         const std::vector<int>& externals);
 
-// GPU counterparts (the P/Q forming, the W·Astack batched GEMM): for each (s,t) all external (i,j)
-// outputs reduce over the same stored-block stack and differ only in the integral weight rows W, so
-// they form as one batched matrix-matrix product per output sector pair (compute-bound, batchable)
-// rather than N_out bandwidth-bound GEMVs. Integral weights baked into W on the host (no integrals on
-// the GPU); block-parts are the stored A,B (streaming model preserved). Bit-faithful to form_comp_P/Q
-// up to GPU-vs-CPU dgemm roundoff. Require a CUDA device.
+// GPU counterparts (the P/Q forming, the W·Astack batched GEMM): for each (s,t) (in SU(2) each rank
+// k) all external (i,j) outputs reduce over the same stored-block stack and differ only in the
+// integral weight rows W, so they form as one batched matrix-matrix product per output sector pair
+// (compute-bound, batchable) rather than N_out bandwidth-bound GEMVs. Integral weights baked into W
+// on the host (no integrals on the GPU); block-parts are the stored A,B (streaming model preserved).
+// Bit-faithful to form_comp_P/Q up to GPU-vs-CPU dgemm roundoff. Require a CUDA device.
 // ctx (optional): a per-bond device-resident context holding the block's A,B qop blocks (uploaded once).
 // When given, the W·Astack executor references the resident A,B blocks instead of re-uploading them on
-// each of the 8 (P/Q × s,t) calls, so the upload is paid once per bond. Bit-identical to ctx=nullptr (reference-only).
+// each forming call, so the upload is paid once per bond. Bit-identical to ctx=nullptr (reference-only).
 // See GpuBondCtx in store/residency.hpp.
 OpStore<std::array<int, 4>> form_comp_P_gpu(const RunContext& run,
                                             const RenormBlock& X,
@@ -204,8 +204,8 @@ struct FormEntry {
 // bx.cre/des/IX) instead of the host sum.
 // In the env order the JW parity lives in the dot, so S is a pure reduction (no parity-scaled blocks).
 // Keyed {i,s} (i ∈ externals). Bit-faithful up to GPU-reduction roundoff; requires a CUDA device.
-// `ctx` (optional): the A/B device stash — source blocks found in it are referenced instead of
-// re-uploaded (the executor's ctx resolution), killing the per-bond H2D of the stored sources.
+// `ctx` (optional): the A/B device stash — source blocks found in it are read on the device and not
+// uploaded.
 std::map<std::array<int, 2>, DotOp> build_comp_S_facs_env_gpu(const RunContext& run,
                                                               const RenormBlock& X,
                                                               int p,
@@ -221,13 +221,6 @@ std::map<std::array<int, 2>, DotOp> build_comp_S_facs_sys_gpu(const RunContext& 
                                                               const std::vector<int>& externals,
                                                               const GpuBondCtx* ctx = nullptr);
 
-// Multi-rank device-region-reduced comp-S: forms the owner-partial S into a rank-uniform Δq device
-// region, completes it slab by slab through the run's distribution (NCCL/CUDA-aware — the transfer
-// win), and returns the owned (i,s) sub-regions as host DotOps (foreign ones stay
-// empty — see Distribution::s_key_owner). Replaces the host compop_allreduce_bsops merge on the owner-
-// partial S (build_comp's compS-merge). The owner-partial S never materializes on the host.
-// Requires a CUDA device; multi-rank only (at 1 rank the reduce is a no-op, but the plain
-// build_comp_S_facs_*_gpu is used there). `ctx` as above (A/B stash source resolution).
 // The region slots of a comp-S key in region order: dot id, row and column sector, offset, dims.
 struct SSlot {
     int did, ob, ok;
@@ -240,6 +233,13 @@ using SLayout = std::map<std::array<int, 2>, std::vector<SSlot>>;
 // whole keys on their S-key owners. A rank then downloads and returns the rows of its parts only.
 using SPlacer = std::function<
     const SSplit*(const SLayout&, const std::vector<DenseMatrix>& dots, const std::vector<std::array<int, 3>>& ranks)>;
+// Comp-S above one rank, formed and completed on the device: every rank forms its owned
+// contributions into a device region with the same layout on all ranks, the region is completed
+// across ranks through the run's distribution, and the S of the (i, s) keys this rank owns come back
+// as host DotOps (the others stay empty, see Distribution::s_key_owner); with `place` the rows of the
+// rank's parts instead. Collective.
+// Requires a CUDA device; multi-rank only (at 1 rank the reduce is a no-op, but the plain
+// build_comp_S_facs_*_gpu is used there). `ctx` as above (A/B stash source resolution).
 std::map<std::array<int, 2>, DotOp> build_comp_S_facs_env_gpu_reduced(const RunContext& run,
                                                                       const RenormBlock& X,
                                                                       int p,

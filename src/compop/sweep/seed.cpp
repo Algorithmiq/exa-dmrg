@@ -81,10 +81,10 @@ DenseMatrix sector_vecs(const DenseMatrix &A, const std::vector<SZ> &qn, int M, 
 // Warm-up truncation: no wavefunction yet, so the low-energy eigenstates of the block Hamiltonian are
 // kept. The M globally lowest states sit near the block's own energy minimum (about half filling),
 // which overshoots the target particle number for systems below half filling, and the target
-// (N,2Sz) sector of the superblock then becomes unreachable. The standard warm-up shifts by a
-// chemical potential: the M lowest of (E − μ·N) with μ ≈ dE_min/dN at the proportional block
-// filling n_target, whose minimum sits at n_target; applied at every warm-up step, it keeps the
-// whole grown chain proportional.
+// (N,2Sz) sector of the superblock then becomes unreachable. The states are therefore ranked by
+// (E − μ·N), a shift by a chemical potential μ ≈ dE_min/dN at the proportional block filling
+// n_target, whose minimum sits at n_target; applied at every warm-up step, it keeps the whole
+// grown chain proportional. The selection below takes them round-robin over N.
 DenseMatrix lowest_h_eigvecs(const SymmetryRules &rules,
                              const DenseMatrix &H,
                              int M,

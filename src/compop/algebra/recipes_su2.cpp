@@ -64,7 +64,8 @@ const SU2Dots& su2_dots() {
         out.cre = dense_dot(s.cre);
         out.des = dense_dot(s.des);
         {
-            DenseMatrix n(nd, nd, 0.0); // n is diagonal: its reduced product scales the bra row
+            // n is diagonal: its reduced product scales the bra row
+            DenseMatrix n(nd, nd, 0.0);
             for (int a = 0; a < nd; ++a)
                 n(a, a) = rules.dot_qn(a).n;
             out.ndes = matmul(n, out.des);
@@ -480,7 +481,8 @@ void comp_H_recipe_su2(const RenormBlock& X,
     // the one site p every P'^k_ij(p) and Q'^k_ij(p) is a pair integral times one dot per family
     // and rank: the first dot of each is shared and the integrals go into the weights, so the pairs
     // of X make a few factors instead of one each. A dot off that line keeps its own.
-    std::map<std::array<int, 2>, DenseMatrix> line; // (0 = P' / 1 = Q', 2k) → the shared dot
+    // (0 = P' / 1 = Q', 2k) → the shared dot
+    std::map<std::array<int, 2>, DenseMatrix> line;
     auto on_line = [&line](int fam, int k, const DenseMatrix& D, double& w) -> const DenseMatrix& {
         const auto [it, fresh] = line.try_emplace({fam, k}, D);
         w = 1.0;

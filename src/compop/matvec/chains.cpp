@@ -78,7 +78,8 @@ void order_chains(UnitChains& tp) {
     // A chain (one writer, its readers, no reduction on the slot) takes the other order when that
     // costs fewer FLOPs: U'_c = op(O^L_c) · Ψ per reader c, then V_c += U'_c · op(O^R).
     std::vector<char> swap(n1, 0);
-    std::vector<int> writer_of(n2, -1); // a reader of a swapped chain → its writer
+    // A reader of a swapped chain → its writer.
+    std::vector<int> writer_of(n2, -1);
     for (std::size_t a = 0; a < r.size();) {
         std::size_t b = a;
         while (b < r.size() && r[b].first == r[a].first)
@@ -113,8 +114,10 @@ void order_chains(UnitChains& tp) {
             readers[static_cast<std::size_t>(writer_of[j])].push_back(static_cast<int>(j));
     std::vector<G1> g1;
     g1.reserve(n1);
-    std::vector<long> uprime(n2, -1);     // a reader of a swapped chain → its U' offset
-    std::unordered_map<long, long> moved; // old U slot → new offset
+    // A reader of a swapped chain → its U' offset.
+    std::vector<long> uprime(n2, -1);
+    // Old U slot → new offset.
+    std::unordered_map<long, long> moved;
     long uloc = 0;
     for (std::size_t i = 0; i < n1; ++i) {
         const G1& p = tp.g1[i];
