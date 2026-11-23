@@ -177,6 +177,8 @@ struct ProfSnap {
     double g_recipe = 0, g_fexec = 0, g_fmerge = 0, g_fctx = 0, g_funpack = 0; // gpu_proj internals
     // gpu_proj: the host plan, the S/H completion (issue + wait, unpack) and the A/B stream
     double g_plan1 = 0, g_shred = 0, g_shunp = 0, g_abstr = 0;
+    // gpu_proj: releasing the matvec pool, the S/H layout, the plan list, the A/B stash allocation
+    double g_relmv = 0, g_shset = 0, g_flat = 0, g_abal = 0;
     // the grow outside the projection: the forecast, the source's release, taking the projected
     // operators, registering and distributing the stores, closing the windows
     double g_fcast = 0, g_free = 0, g_take = 0, g_fin = 0, g_loc = 0;

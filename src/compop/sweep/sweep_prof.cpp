@@ -220,6 +220,10 @@ void prof_take_snap(ProfSnap &s, const SweepTimers &t, double ooc_save_wait, dou
     s.g_shred = cprof_get("grow/sh_reduce");
     s.g_shunp = cprof_get("grow/sh_unpack");
     s.g_abstr = cprof_get("grow/ab_stream");
+    s.g_relmv = cprof_get("grow/release_mv");
+    s.g_shset = cprof_get("grow/sh_setup");
+    s.g_flat = cprof_get("grow/flatten");
+    s.g_abal = cprof_get("grow/ab_alloc");
     s.g_fcast = cprof_get("grow/forecast");
     s.g_free = cprof_get("grow/free_src");
     s.g_take = cprof_get("grow/take");
@@ -1263,11 +1267,18 @@ void prof_emit_summary(const RunContext &ctx,
         kid(4, "S/H completion (issue, wait)", "[IO]", shr);
         kid(4, "S/H unpack", "[CPU·IO]", shu);
         kid(4, "A/B stream", "[CPU·IO]", abst);
+        const double rmv = dl(a.g_relmv, b.g_relmv), shs = dl(a.g_shset, b.g_shset), flt = dl(a.g_flat, b.g_flat),
+                     aba = dl(a.g_abal, b.g_abal);
+        kid(4, "matvec pool release", "[GPU]", rmv);
+        kid(4, "S/H layout", "[CPU]", shs);
+        kid(4, "plan list (stubs)", "[CPU]", flt);
+        kid(4, "A/B stash alloc", "[GPU]", aba);
         kid(4,
             "(other)",
             "[CPU]",
             g_proj - dl(a.g_recipe, b.g_recipe) - dl(a.g_fexec, b.g_fexec) - dl(a.g_fmerge, b.g_fmerge)
-                - dl(a.g_fctx, b.g_fctx) - dl(a.g_funpack, b.g_funpack) - p1 - shr - shu - abst);
+                - dl(a.g_fctx, b.g_fctx) - dl(a.g_funpack, b.g_funpack) - p1 - shr - shu - abst - rmv - shs - flt
+                - aba);
     }
     kid(2, "gpu_formQ (comp Q)", "[GPU·CPU·IO]", g_fq);
     kid(2, "gpu_formP (comp P)", "[GPU·CPU·IO]", g_fp);
