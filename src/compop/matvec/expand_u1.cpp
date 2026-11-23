@@ -405,27 +405,35 @@ DotBlockVec U1ChainExpander::diagonal() const {
 #pragma omp parallel for schedule(dynamic, 1)
         for (std::size_t bi = 0; bi < bv.blocks.size(); ++bi) {
             BlockVec::Blk& blk = bv.blocks[bi];
-            const KeepRows* seen = nullptr; // the kept rows [lo, hi) of the block's sector under `seen`
-            int seen_side = -1, lo = 0, hi = 0;
-            for (const DiagUnit& t : tl) {
-                if (!t.keep) {
-                    add_outer(blk.m, t.w, t.OL->data() + blk.r0, t.OR->data() + blk.c0);
-                    continue;
+            const int rows = blk.m.rows(), cols = blk.m.cols(), band = outer_band_rows(blk.m);
+            for (int b0 = 0; b0 < rows; b0 += band) {
+                const int b1 = std::min(rows, b0 + band);
+                const KeepRows* seen = nullptr; // the kept rows [lo, hi) of the block's sector under `seen`
+                int seen_side = -1, lo = 0, hi = 0;
+                for (const DiagUnit& t : tl) {
+                    if (!t.keep) {
+                        add_outer(blk.m, t.w, t.OL->data() + blk.r0, t.OR->data() + blk.c0, b0, b1, 0, cols);
+                        continue;
+                    }
+                    // the kept rows of the unit's operator: elsewhere its diagonal is zero
+                    if (t.keep != seen || t.side != seen_side) {
+                        const std::size_t s = static_cast<std::size_t>(sec[bi][t.side == 0 ? 0 : 1]);
+                        seen = t.keep;
+                        seen_side = t.side;
+                        lo = t.keep->lo[s];
+                        hi = t.keep->hi[s];
+                    }
+                    if (lo >= hi)
+                        continue;
+                    if (t.side == 0) {
+                        const int r0 = std::max(lo, b0), r1 = std::min(hi, b1);
+                        if (r0 < r1)
+                            add_outer(blk.m, t.w, t.OL->data() + blk.r0, t.OR->data() + blk.c0, r0, r1, 0, cols);
+                    }
+                    else {
+                        add_outer(blk.m, t.w, t.OL->data() + blk.r0, t.OR->data() + blk.c0, b0, b1, lo, hi);
+                    }
                 }
-                // the kept rows of the unit's operator: elsewhere its diagonal is zero
-                if (t.keep != seen || t.side != seen_side) {
-                    const std::size_t s = static_cast<std::size_t>(sec[bi][t.side == 0 ? 0 : 1]);
-                    seen = t.keep;
-                    seen_side = t.side;
-                    lo = t.keep->lo[s];
-                    hi = t.keep->hi[s];
-                }
-                if (lo >= hi)
-                    continue;
-                if (t.side == 0)
-                    add_outer(blk.m, t.w, t.OL->data() + blk.r0, t.OR->data() + blk.c0, lo, hi, 0, blk.m.cols());
-                else
-                    add_outer(blk.m, t.w, t.OL->data() + blk.r0, t.OR->data() + blk.c0, 0, blk.m.rows(), lo, hi);
             }
         }
     }
