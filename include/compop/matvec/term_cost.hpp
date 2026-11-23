@@ -7,12 +7,15 @@
 #include "compop/core/quantum_number.hpp"
 #include "compop/heff/term_list.hpp"
 
-// The GEMM flops of U(1) terms over a bond's packed Ψ layout, counted as the plan runs their chains
-// (U1ChainExpander, then prune_chains and order_chains): the structural cost the S split places
-// parts by. Only the block lists (bra, ket) of the operators are read, so shape-only operators can
-// be costed too.
+// The GEMM flops of terms over a bond's packed Ψ layout, counted as the plan runs their chains (the
+// symmetry's chain expander, then prune_chains and order_chains): the structural cost the S split
+// places parts by. Only the block lists (bra, ket) of the operators are read, so shape-only operators
+// can be costed too.
 
 namespace compop {
+
+struct CompH;
+struct SymmetryRules;
 
 class U1TermCost {
 public:
@@ -34,6 +37,27 @@ private:
     // sigma_[(cc · nL + l) · nR + r]: σ has the block (l, r) of dot pair cc.
     std::vector<std::vector<std::array<int, 2>>> cohort_;
     std::vector<char> sigma_;
+};
+
+// The same for SU(2) terms (SU2ChainExpander): a chain exists where its recoupling weight is nonzero.
+class SU2TermCost {
+public:
+    // h: the bond's coupled bases, sectors and target (its terms are not read); it must outlive the
+    // cost.
+    SU2TermCost(const SymmetryRules& rules, const CompH& h);
+    double flops(const HTerm& t) const;
+    void s_rows(const HTerm& t, bool s_left, std::vector<double>& rows) const;
+
+private:
+    template <class Visit>
+    void walk(const HTerm& t, Visit&& visit) const;
+
+    const SymmetryRules& rules_;
+    const CompH& h_;
+    // psi_[x]: the Ψ blocks (sys entry, env entry) whose sys entry lies on L sector x
+    std::vector<std::vector<std::array<int, 2>>> psi_;
+    std::vector<std::vector<int>> entL_, entR_; // coupled entries by block sector, both sides
+    std::vector<char> in_target_;               // (sys entry, env entry) in the target sector
 };
 
 } // namespace compop

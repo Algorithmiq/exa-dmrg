@@ -3,9 +3,12 @@
 //
 // Usage: test_operand_stability <fcidump>
 
+#include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -133,10 +136,65 @@ int main(int argc, char** argv) {
             }
             S.ab_stub = true;
             CHECK(sealed(S));
+            const RenormBlock stubs = S; // the stubbed block, for the reads ahead below
             pager.save_ab('L', 1, spill);
             pager.load_ab('L', 1, S);
             CHECK(sealed(S) && !S.A.m.begin()->second.shell());
             CHECK(S.A.m.begin()->second.id.get() == L1.A.m.begin()->second.id.get());
+
+            // the spill read ahead, whole or in part, hydrates the same values
+            const auto same_a = [&](const RenormBlock& X) {
+                bool eq = X.A.m.size() == S.A.m.size();
+                auto b = S.A.m.cbegin();
+                for (auto a = X.A.m.cbegin(); eq && a != X.A.m.cend(); ++a, ++b) {
+                    eq = a->first == b->first && a->second.nblocks() == b->second.nblocks();
+                    for (int x = 0; eq && x < a->second.nblocks(); ++x)
+                        eq = a->second.blk[x].data() == b->second.blk[x].data();
+                }
+                return eq;
+            };
+            const std::atomic<bool> go{false};
+            const std::unique_ptr<AbPrefix> whole = pager.read_ab_prefix('L', 1, std::size_t(1) << 40, go);
+            CHECK(whole && whole->n == whole->size && whole->n > 16);
+            const std::unique_ptr<AbPrefix> part = pager.read_ab_prefix('L', 1, whole->n / 3, go);
+            CHECK(part && part->n == whole->n / 3);
+            for (const AbPrefix* pre : {whole.get(), part.get()}) {
+                RenormBlock X = stubs;
+                seal_ids(X);
+                pager.load_ab('L', 1, X, pre);
+                CHECK(sealed(X) && !X.ab_stub && same_a(X));
+            }
+            const std::atomic<bool> stop{true};
+            CHECK(!pager.read_ab_prefix('L', 1, std::size_t(1) << 40, stop));
+            CHECK(!pager.read_ab_prefix('L', 7, std::size_t(1) << 40, go)); // no such spill
+
+            // the background reader hands over the read it was started for, after the writer
+            {
+                AbWriter writer(pager);
+                AbPrefetch ahead(pager, writer);
+                ahead.start('L', 1, std::size_t(1) << 40);
+                CHECK(!ahead.take('L', 2)); // another block's read stays
+                const std::unique_ptr<AbPrefix> got = ahead.take('L', 1);
+                CHECK(got && got->n == whole->n
+                      && std::equal(got->bytes.get(), got->bytes.get() + got->n, whole->bytes.get()));
+                CHECK(!ahead.take('L', 1)); // handed over once
+                ahead.start('L', 1, 64);
+                ahead.cancel();
+                CHECK(!ahead.take('L', 1));
+                ahead.start('L', 7, std::size_t(1) << 40); // a missing spill reads nothing
+                CHECK(!ahead.take('L', 7));
+            }
+
+            // a prefix of a file rewritten since is ignored: the operator the new spill lacks stays a stub
+            const std::array<int, 5> gone = spill.back().first;
+            spill.pop_back();
+            pager.save_ab('L', 1, spill);
+            RenormBlock X = stubs;
+            seal_ids(X);
+            pager.load_ab('L', 1, X, whole.get());
+            const auto it = X.A.m.find(std::array<int, 4>{gone[1], gone[2], gone[3], gone[4]});
+            CHECK(it != X.A.m.end() && it->second.shell());
+            CHECK(!X.A.m.begin()->second.shell() || X.A.m.size() == 1);
             pager.remove('L', 1);
         }
         std::filesystem::remove_all(root);

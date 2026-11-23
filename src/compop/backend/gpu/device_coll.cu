@@ -17,6 +17,7 @@
 #include <map>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace compop {
@@ -584,13 +585,93 @@ void gpu_alltoallv_region(const double* d_send,
     }
 }
 
+#ifdef COMPOP_USE_NCCL
+namespace {
+// Grow-only pinned staging of the lane variant of gpu_alltoallv_region_mpi.
+double* g_a2a_pin[2] = {nullptr, nullptr};
+std::size_t g_a2a_cap[2] = {0, 0};
+double* a2a_stage(int i, std::size_t n) {
+    if (n > g_a2a_cap[i]) {
+        if (g_a2a_pin[i])
+            check_gpu(gpu_free_host(g_a2a_pin[i]), "free alltoallv staging");
+        g_a2a_pin[i] = nullptr;
+        g_a2a_cap[i] = 0;
+        check_gpu(gpu_malloc_host(&g_a2a_pin[i], n * sizeof(double), MemTag::Staging), "alloc alltoallv staging");
+        g_a2a_cap[i] = n;
+    }
+    return g_a2a_pin[i];
+}
+
+// The copies of gpu_alltoallv_region_mpi on the collective lane: they do not wait for the default
+// stream's pending work (the next slab's forming).
+void alltoallv_mpi_on_lane(const double* d_send,
+                           const std::vector<std::size_t>& send_off,
+                           const std::vector<std::size_t>& send_n,
+                           double* d_recv,
+                           const std::vector<std::size_t>& recv_off,
+                           const std::vector<std::size_t>& recv_n,
+                           const Comm& comm) {
+    ensure_red_stream();
+    const int np = comm.size, me = comm.rank;
+    if (send_n[me])
+        check_gpu(cudaMemcpyAsync(d_recv + recv_off[me],
+                                  d_send + send_off[me],
+                                  send_n[me] * sizeof(double),
+                                  cudaMemcpyDeviceToDevice,
+                                  g_red_stream),
+                  "D2D alltoallv own part");
+    std::vector<std::size_t> sn = send_n, rn = recv_n;
+    sn[me] = rn[me] = 0;
+    std::vector<std::size_t> hs(np), hr(np);
+    std::size_t a = 0, b = 0;
+    for (int p = 0; p < np; ++p) {
+        hs[p] = a;
+        a += sn[p];
+        hr[p] = b;
+        b += rn[p];
+    }
+    double* hsend = a2a_stage(0, std::max<std::size_t>(a, 1));
+    double* hrecv = a2a_stage(1, std::max<std::size_t>(b, 1));
+    for (int p = 0; p < np; ++p)
+        if (sn[p])
+            check_gpu(cudaMemcpyAsync(hsend + hs[p],
+                                      d_send + send_off[p],
+                                      sn[p] * sizeof(double),
+                                      cudaMemcpyDeviceToHost,
+                                      g_red_stream),
+                      "D2H alltoallv");
+    check_gpu(cudaStreamSynchronize(g_red_stream), "alltoallv D2H landed");
+    if (np > 1)
+        compop_alltoallv_doubles(hsend, hs, sn, hrecv, hr, rn, comm);
+    for (int p = 0; p < np; ++p)
+        if (rn[p])
+            check_gpu(cudaMemcpyAsync(d_recv + recv_off[p],
+                                      hrecv + hr[p],
+                                      rn[p] * sizeof(double),
+                                      cudaMemcpyHostToDevice,
+                                      g_red_stream),
+                      "H2D alltoallv");
+    check_gpu(cudaStreamSynchronize(g_red_stream), "alltoallv H2D landed");
+}
+} // namespace
+#endif
+
 void gpu_alltoallv_region_mpi(const double* d_send,
                               const std::vector<std::size_t>& send_off,
                               const std::vector<std::size_t>& send_n,
                               double* d_recv,
                               const std::vector<std::size_t>& recv_off,
                               const std::vector<std::size_t>& recv_n,
-                              const Comm& comm) {
+                              const Comm& comm,
+                              bool on_lane) {
+#ifdef COMPOP_USE_NCCL
+    if (on_lane) {
+        alltoallv_mpi_on_lane(d_send, send_off, send_n, d_recv, recv_off, recv_n, comm);
+        return;
+    }
+#else
+    (void)on_lane;
+#endif
     const int np = comm.size, me = comm.rank;
     if (send_n[me])
         check_gpu(cudaMemcpy(d_recv + recv_off[me],
@@ -655,6 +736,10 @@ int gpu_allreduce_region_begin(double* d_region, std::size_t n, const Comm& comm
 int gpu_reduce_scatter_region_begin(const double* d_send, double* d_recv, std::size_t n_loc, const Comm& comm) {
     if (comm.size <= 1 || n_loc == 0) {
         gpu_reduce_scatter_region(d_send, d_recv, n_loc, comm);
+        // Complete on return, like the blocking transports: the chunk hand-off copies d_recv on the
+        // collective lane, which does not wait for the default stream.
+        if (n_loc)
+            check_gpu(cudaStreamSynchronize(0), "reduce-scatter singleton landed");
         return -1;
     }
     comm_trace(__func__, n_loc * comm.size * sizeof(double));
@@ -717,6 +802,65 @@ void gpu_allreduce_host_region(double* h_region, std::size_t n, const Comm& comm
             check_gpu(cudaMemcpy(h_region + off, g_hr_dev, m * sizeof(double), cudaMemcpyDeviceToHost),
                       "D2H host-region");
         }
+    }
+}
+
+// Contract in device_coll.hpp: the same chunks and collectives as gpu_allreduce_host_region over the
+// spans laid end to end, staged straight from and to the spans (threaded copies).
+void gpu_allreduce_host_spans(const std::vector<std::pair<double*, std::size_t>>& spans, const Comm& comm) {
+    std::size_t n = 0;
+    for (const auto& sp : spans)
+        n += sp.second;
+    if (comm.size <= 1 || n == 0)
+        return;
+    hr_ensure(n);
+    std::vector<std::size_t> at(spans.size() + 1, 0);
+    for (std::size_t i = 0; i < spans.size(); ++i)
+        at[i + 1] = at[i] + spans[i].second;
+    // the pieces of the spans in [c0, c1), at most kSlice doubles each
+    struct Piece {
+        double* host;
+        std::size_t at, n;
+    };
+    constexpr std::size_t kSlice = std::size_t{1} << 18;
+    auto pieces = [&](std::size_t c0, std::size_t c1) {
+        std::vector<Piece> v;
+        const auto first = std::upper_bound(at.begin(), at.end(), c0) - at.begin() - 1;
+        for (std::size_t i = static_cast<std::size_t>(std::max<long>(first, 0)); i < spans.size() && at[i] < c1; ++i) {
+            const std::size_t lo = std::max(at[i], c0), hi = std::min(at[i + 1], c1);
+            for (std::size_t a = lo; a < hi; a += kSlice)
+                v.push_back({spans[i].first + (a - at[i]), a - c0, std::min(kSlice, hi - a)});
+        }
+        return v;
+    };
+    for (std::size_t off = 0; off < n; off += g_hr_cap) {
+        const std::size_t m = std::min(g_hr_cap, n - off);
+        const std::vector<Piece> pc = pieces(off, off + m);
+        if (g_hr_pin) {
+#pragma omp parallel for schedule(dynamic, 16)
+            for (long i = 0; i < static_cast<long>(pc.size()); ++i)
+                std::memcpy(g_hr_pin + pc[static_cast<std::size_t>(i)].at,
+                            pc[static_cast<std::size_t>(i)].host,
+                            pc[static_cast<std::size_t>(i)].n * sizeof(double));
+            check_gpu(cudaMemcpy(g_hr_dev, g_hr_pin, m * sizeof(double), cudaMemcpyHostToDevice), "H2D host-spans");
+        }
+        else
+            for (const Piece& p : pc)
+                check_gpu(cudaMemcpy(g_hr_dev + p.at, p.host, p.n * sizeof(double), cudaMemcpyHostToDevice),
+                          "H2D host-spans");
+        gpu_allreduce_region(g_hr_dev, m, comm);
+        if (g_hr_pin) {
+            check_gpu(cudaMemcpy(g_hr_pin, g_hr_dev, m * sizeof(double), cudaMemcpyDeviceToHost), "D2H host-spans");
+#pragma omp parallel for schedule(dynamic, 16)
+            for (long i = 0; i < static_cast<long>(pc.size()); ++i)
+                std::memcpy(pc[static_cast<std::size_t>(i)].host,
+                            g_hr_pin + pc[static_cast<std::size_t>(i)].at,
+                            pc[static_cast<std::size_t>(i)].n * sizeof(double));
+        }
+        else
+            for (const Piece& p : pc)
+                check_gpu(cudaMemcpy(p.host, g_hr_dev + p.at, p.n * sizeof(double), cudaMemcpyDeviceToHost),
+                          "D2H host-spans");
     }
 }
 

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <utility>
 #include <vector>
 
 #include "compop/comm/mpi.hpp"
@@ -91,14 +92,18 @@ void gpu_alltoallv_region(const double* d_send,
                           const Comm& comm = compop_mpi());
 
 // gpu_alltoallv_region without NCCL: this rank's own part a device copy, the others over MPI, staged
-// through the host. Collective on comm.
+// through the host. Collective on comm. The copies wait for the default stream's pending work;
+// with `on_lane` they run on the collective lane instead, through pinned staging, which needs
+// d_send complete (a collective's output that was waited for) and no pending default-stream work
+// on d_recv.
 void gpu_alltoallv_region_mpi(const double* d_send,
                               const std::vector<std::size_t>& send_off,
                               const std::vector<std::size_t>& send_n,
                               double* d_recv,
                               const std::vector<std::size_t>& recv_off,
                               const std::vector<std::size_t>& recv_n,
-                              const Comm& comm);
+                              const Comm& comm,
+                              bool on_lane = false);
 
 // gpu_reduce_scatter_region on the collective lane: the ticket protocol of
 // gpu_allreduce_region_begin (end with gpu_allreduce_region_end; -1 when it completed inside).
@@ -111,6 +116,10 @@ int gpu_reduce_scatter_region_begin(const double* d_send, double* d_recv, std::s
 // Call only when compop_nccl_available() — there is no gain routing through the GPU otherwise, and
 // the caller keeps the plain host allreduce as its general path.
 void gpu_allreduce_host_region(double* h_region, std::size_t n, const Comm& comm = compop_mpi());
+// The same sum over host spans laid end to end (the same chunks and collectives as one host region
+// of their total length), staged straight from and back into the spans — no flat host copy.
+void gpu_allreduce_host_spans(const std::vector<std::pair<double*, std::size_t>>& spans,
+                              const Comm& comm = compop_mpi());
 
 // NCCL device-collective transport. ncclUniqueId is 128 bytes (stable across
 // NCCL 2.x; a static_assert in the .cu pins it). The comm is bootstrapped over MPI: rank 0 generates

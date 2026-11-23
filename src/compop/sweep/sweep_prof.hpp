@@ -97,11 +97,17 @@ struct ProfSnap {
     double b_csm = 0;                // build/compS-merge (MPI: complete the partial matvec-S facs across ranks)
     double fq_prep = 0, fq_cmp = 0;  // formPQ host internals (sources+outs+W+layout / MPI completion)
     double ab_load = 0, ab_up = 0;   // A/B spill read back per bond (spill → device) / its uploads
+    double ab_wait = 0;              // the wait for the A/B spill read ahead
     double fq_wait = 0, fq_desc = 0; // formPQ: async-OOC save wait / wastack host descriptors+Wsub
     double g_hyd = 0;                // grow: distributed cre/des hydration windows (collective)
     double g_reh = 0;                // grow: cre/des region rebuilt after the solve released it
     double b_hyd = 0;                // per-bond solve-window cre/des hydration (device region)
     double cd_stream = 0;            // the streamed cre/des region's slices (inside the matvec setup)
+    double g_unpark = 0;             // grow: the parked stash back on the device
+    double g_spill = 0;              // grow: the A/B moved out to the spill
+    double g_submit = 0;             // grow: the wait for the spill writer
+    // The matvec constructor's operand resolution, upload, region release and buffers.
+    double mc_res = 0, mc_up = 0, mc_rel = 0, mc_buf = 0;
     // Hydration sub-phases. The completion's wall time is only interpretable once the layout walk,
     // the region zeroing, the owner uploads, the arrival skew and the transfer are separated.
     double cd_lay = 0, cd_alloc = 0, cd_fill = 0, cd_red = 0, cd_tr = 0;
@@ -124,6 +130,7 @@ struct ProfSnap {
     double b_csfg = 0;  // build/compS-form-gpu (MPI-GPU: device-form the matvec-S + region reduce)
     double csg_bsb = 0; // compS-form-gpu: the bs_block store walk
     double csg_rec = 0, csg_form = 0, csg_red = 0, csg_unp = 0;
+    double csg_rec_build = 0, csg_plan = 0; // the recipe's contributions; the stack former's host planning
     double csg_rdir =
         0; // the directed (per-host) variant of the region completion  // its sub-splits (recipe/form/reduce/unpack)
     // The column path of a grid: the column completion and the row exchanges of the source slices
@@ -132,8 +139,15 @@ struct ProfSnap {
     // The column path of the P/Q forming: the row gather of the sources' weights, the row exchange
     // of the source slices (and its packing), the row gather of the completed pieces, the buffers.
     double fq_rows = 0, fq_rowx = 0, fq_pack = 0, fq_rowg = 0, fq_alloc = 0;
+    // The P/Q forming's output shells (with the download of the Q diagonals).
+    double fq_shells = 0;
+    double fq_ctx = 0, fq_trim = 0; // the P/Q forming's source upload and scratch release
     // The GEMMs of the column paths (P/Q 0, comp-S 1): device seconds, Gflop, G(m·n), calls.
     double col_gemm[2][4] = {{0, 0, 0, 0}, {0, 0, 0, 0}};
+    // The fill of the completed forming regions (profiling ≥ 2), per family P, Q, S, in GB: the
+    // layout, its nonzero blocks, the sector pairs (S: slot classes) with a nonzero block, the ones
+    // with a source block (P/Q).
+    double fill[3][4] = {{0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}};
     // The forming's own device phases (deep level only — they need syncs) and the volume they
     // moved: gather / piece GEMM / scatter / weight upload / region zero / executor residual,
     // then pieces, gather segments, doubles gathered, entries left to the executor, residual calls.
@@ -149,6 +163,8 @@ struct ProfSnap {
 
     double d_rho = 0, d_eig = 0, d_shr = 0, d_asm = 0; // decimate sub-splits (ρ/eigh/share/assemble)
     double d_noi = 0; // decimate/noise — the perturbative-noise density mix (noisy sweeps only)
+    double p_plan = 0, p_form = 0, p_run = 0, p_shr = 0; // predict sub-splits (plan/queue/device run/share)
+    double p_part = 0, p_iso = 0;                        // the per-root parts whole, the isometry fetch
     double g_recipe = 0, g_fexec = 0, g_fmerge = 0, g_fctx = 0, g_funpack = 0; // gpu_proj internals
 };
 

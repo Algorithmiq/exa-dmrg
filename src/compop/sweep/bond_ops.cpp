@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -320,7 +321,6 @@ void BondOps::forecast_bond(int b, int /*grow_dir*/, bool fwd) {
         in.staging_pinned = mem_ledger_get(MemTag::Staging, MemKind::Pinned).now;
         in.pair_pinned = gpu_bs_upload_pair_bytes();
         in.psi = psi_doubles_ = estimate_psi_doubles(rules(), L, R, SZ(n_elec_, two_sz_));
-        in.ab_offload = store_.ab_off();
         in.dense = mem_ledger_get(MemTag::Dense, MemKind::Device).now;
         in.carry_exec = mem_ledger_get(MemTag::ExecPool, MemKind::Device).now;
         in.carry_scratch = mem_ledger_get(MemTag::RegionScratch, MemKind::Device).now;
@@ -485,6 +485,7 @@ void BondOps::ensure_block_pq(RenormBlock& X, const std::vector<int>& ext, const
         // A/B host-offload: stub blocks have no host bytes to upload — they stay resident in the
         // predecessor grow's device stash (`stash`, chained as the ctx parent below), which is kept
         // alive exactly while the block is stubbed.
+        auto _ctx = std::make_unique<CProfScope>("formPQ/ctx");
         formpq_ctx_.reset();
         std::vector<OperandHandle> cb;
         auto addops = [&](const OpStore<std::array<int, 4>>& S) {
@@ -502,6 +503,7 @@ void BondOps::ensure_block_pq(RenormBlock& X, const std::vector<int>& ext, const
         addops(X.B);
         formpq_ctx_.add(cb);
         formpq_ctx_.set_parent(stash); // stub A/B sources resolve through the chain
+        _ctx.reset();
         X.P = form_comp_P_gpu(ctx_, X, ints_, ext, &formpq_ctx_, &formpq_pout_);
         X.Q = form_comp_Q_gpu(ctx_, X, ints_, ext, &formpq_ctx_, &formpq_qout_);
         formpq_blk_ = &X; // for the stale-shell clear at release
@@ -520,6 +522,7 @@ void BondOps::ensure_block_pq(RenormBlock& X, const std::vector<int>& ext, const
         X.P = form_comp_P(ctx_, X, ints_, ext);
         X.Q = form_comp_Q(ctx_, X, ints_, ext);
     }
+    CProfScope _trim("formPQ/trim");
     seal_ids(X);
     if (use_gpu_) {
         // The forming's per-group transient scratch can reach tens of GB at a CN bond (the comp side
@@ -1098,6 +1101,7 @@ void BondOps::grow(int b, bool sys, const BlockC& C) {
             store_.hydrate_ab(ensure_src(), sys ? 'L' : 'R', src, false);
         if (in && g1prev_->parked()) {       // parked for the solve: back for the projection
             gpu_bs_release_matvec_buffers(); // the matvec is done — its pool goes first
+            CProfScope _u("grow/unpark");
             g1prev_->unpark();
         }
         GpuBondCtx* out = &g1slot_[g1fill_];
@@ -1221,8 +1225,10 @@ void BondOps::grow(int b, bool sys, const BlockC& C) {
         stash_advance(out, site);
         // Stream the spilled A/B to the pager in the background (the block keeps stubs; one job in
         // flight — the transient never stacks across bonds).
-        if (store_.ab_off() && !spill.empty())
+        if (store_.ab_off() && !spill.empty()) {
+            CProfScope _w("grow/ab_submit"); // waits for the previous spill write
             store_.abw->submit(sys ? 'L' : 'R', site, std::move(spill));
+        }
     }
     else {
         blk[site] = sys ? grow_renorm_bs(ctx_, ensure_src(), site, ints_, ext, C, /*form_pq=*/false)

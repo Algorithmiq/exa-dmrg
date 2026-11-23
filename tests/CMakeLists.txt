@@ -452,11 +452,13 @@ set_tests_properties(compop_nan_audit PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=2"
 
 # The matvec plan's term chunking: exact under every U/V budget, and every chunk within it
 # (a run of terms that write no stage-1 intermediate still closes its chunk on the V extent).
-# The S split's term cost: the GEMM flops the U(1) expander emits, per cost key and per part unit.
+# The S split's term cost: the GEMM flops the U(1) and SU(2) expanders emit, per term and per part.
 add_executable(test_compop_term_cost test_compop_term_cost.cpp)
 target_link_libraries(test_compop_term_cost PRIVATE compop)
 add_test(NAME compop_term_cost COMMAND test_compop_term_cost
-         ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump)
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/li_def2svp_cas53.fcidump)
 set_tests_properties(compop_term_cost PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=2")
 add_executable(test_compop_plan_chunks test_compop_plan_chunks.cpp)
 target_link_libraries(test_compop_plan_chunks PRIVATE compop)
@@ -955,6 +957,23 @@ add_test(NAME compop_sweep_gpu_ssplit_np4
                  ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635)
 set_tests_properties(compop_sweep_gpu_ssplit_np4 PROPERTIES
     ENVIRONMENT "COMPOP_GPU=1;COMPOP_S_DEVICE_REDUCE=1;COMPOP_S_SPLIT=2;COMPOP_S_SPLIT_PARTS=4;${COMPOP_MPI_ENV}")
+# The SU(2) S split forced at small rank counts: the S' rows of the parts downloaded from the device
+# region (GPU) or cut from the host reduction (CPU), the coupling terms of a key applied by several
+# ranks. The same exact energies as without the split.
+add_test(NAME compop_su2_sweep_ssplit_mpi2
+         COMMAND ${COMPOP_MPI_GATE} --np 2 --timeout 600 --
+                 $<TARGET_FILE:test_compop_su2_sweep>
+                 ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635
+                 ${CMAKE_CURRENT_SOURCE_DIR}/data/li_def2svp_cas53.fcidump)
+set_tests_properties(compop_su2_sweep_ssplit_mpi2 PROPERTIES
+    ENVIRONMENT "COMPOP_S_SPLIT=2;COMPOP_S_SPLIT_PARTS=4;${COMPOP_MPI_ENV}")
+add_test(NAME compop_su2_sweep_ssplit_np3
+         COMMAND ${COMPOP_MPI_GATE} --np 3 --timeout 600 --
+                 $<TARGET_FILE:test_compop_su2_sweep>
+                 ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635
+                 ${CMAKE_CURRENT_SOURCE_DIR}/data/li_def2svp_cas53.fcidump)
+set_tests_properties(compop_su2_sweep_ssplit_np3 PROPERTIES
+    ENVIRONMENT "COMPOP_S_SPLIT=2;COMPOP_S_SPLIT_PARTS=4;${COMPOP_MPI_ENV}")
 # The 2D grid over 2 ranks (one row of two columns) and over 4 (two rows of two columns, the row
 # and column communicators split from the run's): see compop_dist2d.
 add_test(NAME compop_dist2d_mpi2

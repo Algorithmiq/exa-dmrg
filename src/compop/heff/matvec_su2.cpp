@@ -186,6 +186,26 @@ void agree_terms(const CompH& h, const Distribution& dist, std::size_t s_lo, std
 
 } // namespace
 
+HTerm su2_cross_term(const Fac& s, const Fac& e, double sign, bool env_odd, int owner) {
+    HTerm t;
+    t.L = s.ptr();
+    t.D1 = &s.dot;
+    t.D2 = &e.dot;
+    t.R = e.ptr();
+    t.coeff = sign * s.coeff * e.coeff;
+    t.sym.kL = static_cast<signed char>(s.two_k_src);
+    t.sym.kC1 = static_cast<signed char>(s.two_k_dot);
+    t.sym.kSys = static_cast<signed char>(s.two_k_out);
+    t.sym.kC2 = static_cast<signed char>(e.two_k_dot);
+    t.sym.kR = static_cast<signed char>(e.two_k_src);
+    t.sym.kEnv = static_cast<signed char>(e.two_k_out);
+    t.sym.swapL = s.hc_pair;
+    t.sym.swapR = e.hc_pair;
+    t.sys_jw = env_odd;
+    t.owner = owner;
+    return t;
+}
+
 CompH build_comp_su2(const Distribution& dist,
                      const RenormBlock& L,
                      int c1,
@@ -195,7 +215,8 @@ CompH build_comp_su2(const Distribution& dist,
                      SZ target,
                      bool sys_normal,
                      bool device_forming,
-                     SU2Formed* formed) {
+                     SU2Formed* formed,
+                     const SU2SplitS& split) {
     const SymmetryRules& rules = su2_rules();
     CompH h;
     h.target = target;
@@ -263,37 +284,25 @@ CompH build_comp_su2(const Distribution& dist,
     // factor coefficients (the Hamiltonian scalars are folded into the complementary operators);
     // with_hc adds the literal-transpose partner. The identity on a side (H ⊗ 1, 1 ⊗ H) is a
     // null operator with an identity dot.
-    auto emit = [&](const DotOp* sf, const DotOp* ef, int k, double sign, bool env_odd, bool with_hc, int owner) {
-        if (!sf || !ef)
-            return;
-        for (const Fac& s : sf->facs)
-            for (const Fac& e : ef->facs) {
-                if (s.two_k_out != k || e.two_k_out != k)
-                    throw std::runtime_error("build_comp_su2: factor rank does not match the term's coupled rank");
-                HTerm t;
-                t.L = s.ptr();
-                t.D1 = &s.dot;
-                t.D2 = &e.dot;
-                t.R = e.ptr();
-                t.coeff = sign * s.coeff * e.coeff;
-                t.sym.kL = static_cast<signed char>(s.two_k_src);
-                t.sym.kC1 = static_cast<signed char>(s.two_k_dot);
-                t.sym.kSys = static_cast<signed char>(s.two_k_out);
-                t.sym.kC2 = static_cast<signed char>(e.two_k_dot);
-                t.sym.kR = static_cast<signed char>(e.two_k_src);
-                t.sym.kEnv = static_cast<signed char>(e.two_k_out);
-                t.sym.swapL = s.hc_pair;
-                t.sym.swapR = e.hc_pair;
-                t.sys_jw = env_odd;
-                t.owner = owner;
-                h.terms.push_back(t);
-                if (with_hc) {
-                    t.hc = true;
+    auto emit =
+        [&](const DotOp* sf, const DotOp* ef, int k, double sign, bool env_odd, bool with_hc, int owner, int key) {
+            if (!sf || !ef)
+                return;
+            for (const Fac& s : sf->facs)
+                for (const Fac& e : ef->facs) {
+                    if (s.two_k_out != k || e.two_k_out != k)
+                        throw std::runtime_error("build_comp_su2: factor rank does not match the term's coupled rank");
+                    HTerm t = su2_cross_term(s, e, sign, env_odd, owner);
+                    t.cost_key = key;
                     h.terms.push_back(t);
+                    if (with_hc) {
+                        t.hc = true;
+                        h.terms.push_back(t);
+                    }
                 }
-            }
-    };
+        };
     // H_sys ⊗ 1 and 1 ⊗ H_env
+    int n_one = 0;
     if (const DotOp* HS = side_op(h.sys, recipe_code(Fam::H), {0, 0, 0, 0}, false))
         for (const Fac& s : HS->facs) {
             HTerm t;
@@ -304,6 +313,8 @@ CompH build_comp_su2(const Distribution& dist,
             t.sym.kC1 = static_cast<signed char>(s.two_k_dot);
             t.sym.swapL = s.hc_pair;
             t.owner = h_owner(s);
+            t.cost_key = 8 * n_one + 4;
+            ++n_one;
             h.terms.push_back(t);
         }
     if (const DotOp* HE = side_op(h.env, recipe_code(Fam::H), {0, 0, 0, 0}, false))
@@ -316,44 +327,68 @@ CompH build_comp_su2(const Distribution& dist,
             t.sym.kR = static_cast<signed char>(e.two_k_src);
             t.sym.swapR = e.hc_pair;
             t.owner = h_owner(e);
+            t.cost_key = 8 * n_one + 4;
+            ++n_one;
             h.terms.push_back(t);
         }
     // Σ_{i ∈ sys} [a†_i ⊗ S'_i(env)]⁰ + transpose ; Σ_{i ∈ env} [S'_i(sys) ⊗ a†_i]⁰ + transpose
     const std::size_t s_lo = h.terms.size();
-    emit_s_terms(rules, sysOrbs, envOrbs, [&](bool sys_cre, int i, int /*s*/, double sign) {
-        const int cre = recipe_code(Fam::Cre), sp = recipe_code(Fam::S);
-        emit(side_op(h.sys, sys_cre ? cre : sp, {i, 0, 0, 0}, false),
-             side_op(h.env, sys_cre ? sp : cre, {i, 0, 0, 0}, false),
-             1,
-             sign,
-             /*env_odd=*/true,
-             true,
-             dist.s_key_owner(i, 0));
-    });
-    const std::size_t s_hi = h.terms.size();
-    if (formed && formed->s && dist.distributed())
-        for (std::size_t i = s_lo; i < s_hi; ++i)
-            if (h.terms[i].owner != dist.rank())
-                throw std::logic_error("build_comp_su2: an S coupling of a key this rank does not own");
+    auto emit_s = [&]() {
+        emit_s_terms(rules, sysOrbs, envOrbs, [&](bool sys_cre, int i, int /*s*/, double sign) {
+            const int cre = recipe_code(Fam::Cre), sp = recipe_code(Fam::S);
+            emit(side_op(h.sys, sys_cre ? cre : sp, {i, 0, 0, 0}, false),
+                 side_op(h.env, sys_cre ? sp : cre, {i, 0, 0, 0}, false),
+                 1,
+                 sign,
+                 /*env_odd=*/true,
+                 true,
+                 split ? dist.rank() : dist.s_key_owner(i, 0),
+                 static_cast<int>(compop_pair_index(i, i)) * 8 + 1);
+        });
+    };
     // Σ_{ij ∈ normal half, ordered} Σ_k [A^k_ij ⊗ P'^k_ij]⁰ + transpose, [B^k_ij ⊗ Q'^k_ij]⁰ + transpose,
     // the normal operator on the shorter half and the complementary one on the other. The stores are
     // base-only (i <= j); the (j, i) term is the (i, j) one with both partners' signs (A: (−1)^k each,
     // P: (−1)^k each → +1; B/Q: adjoints → the transpose partner, which the with_hc emission of the
     // canonical term already is). Diagonal i = j: once, B·Q with its partner, A·P (rank 0) with its
     // partner.
-    emit_pair_terms(rules,
-                    sys_normal ? sysOrbs : envOrbs,
-                    dist,
-                    [&](const std::array<int, 4>& key, Fam f, double mult, bool hc, int ow, int, int) {
-                        const int fn = recipe_code(f), fc = recipe_code(f == Fam::A ? Fam::P : Fam::Q);
-                        emit(side_op(h.sys, sys_normal ? fn : fc, key, false),
-                             side_op(h.env, sys_normal ? fc : fn, key, false),
-                             key[2],
-                             mult,
-                             false,
-                             hc,
-                             ow);
-                    });
+    auto emit_pairs = [&]() {
+        emit_pair_terms(rules,
+                        sys_normal ? sysOrbs : envOrbs,
+                        dist,
+                        [&](const std::array<int, 4>& key, Fam f, double mult, bool hc, int ow, int mi, int mj) {
+                            const int fn = recipe_code(f), fc = recipe_code(f == Fam::A ? Fam::P : Fam::Q);
+                            emit(side_op(h.sys, sys_normal ? fn : fc, key, false),
+                                 side_op(h.env, sys_normal ? fc : fn, key, false),
+                                 key[2],
+                                 mult,
+                                 false,
+                                 hc,
+                                 ow,
+                                 static_cast<int>(compop_pair_index(mi, mj)) * 8);
+                        });
+    };
+    std::size_t s_hi = 0;
+    if (!split) {
+        emit_s();
+        s_hi = h.terms.size();
+        if (formed && formed->s && dist.distributed())
+            for (std::size_t i = s_lo; i < s_hi; ++i)
+                if (h.terms[i].owner != dist.rank())
+                    throw std::logic_error("build_comp_su2: an S coupling of a key this rank does not own");
+        emit_pairs();
+    }
+    else {
+        // The pair terms set aside to keep the term order, the S' cut to this rank's parts over the
+        // loads of the other terms, then the S couplings of its rows.
+        emit_pairs();
+        TermList post(h.terms.begin() + static_cast<std::ptrdiff_t>(s_lo), h.terms.end());
+        h.terms.resize(s_lo);
+        split(h, post);
+        emit_s();
+        s_hi = h.terms.size();
+        h.terms.insert(h.terms.end(), post.begin(), post.end());
+    }
     agree_terms(h, dist, s_lo, s_hi);
     if (!device_forming)
         h.comp_forms.clear(); // materialized factors: nothing to form

@@ -150,6 +150,10 @@ public:
     long total() const override { return terms_ ? static_cast<long>(terms_->size()) : 0; }
     void operands(long u, const BlockSparseOp*& L, const BlockSparseOp*& R) const override;
     void expand(long u, UnitChains& out) const override;
+    bool has_cost_keys() const override { return true; }
+    int cost_key(long u) const override {
+        return (*terms_)[static_cast<std::size_t>(owned_[static_cast<std::size_t>(u)])].cost_key;
+    }
     // Over this rank's units: above one rank a partial that the solve completes.
     DotBlockVec diagonal() const override;
     void release_units() override;

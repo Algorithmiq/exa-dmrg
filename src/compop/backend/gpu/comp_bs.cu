@@ -769,8 +769,13 @@ GpuExecutor::GpuExecutor(const MatvecPlan& plan, const GpuBondCtx* op_ctx, int k
     im.kcap = std::max(1, kcap);
     im.init(plan);
     OperandRoutes r = im.resolve(plan, op_ctx);
+    const double t_up0 = prof ? bsprof_now() : 0.0;
+    if (prof)
+        cprof_add("mvctor/resolve", t_up0 - t_ctor0);
     im.upload(plan, r);
     const double t_sched0 = prof ? bsprof_now() : 0.0;
+    if (prof)
+        cprof_add("mvctor/upload", t_sched0 - t_up0);
     ExecSchedule sched = im.schedule(plan, r);
     im.dump_path = gemm_dump_target();
     if (!im.dump_path.empty()) {
@@ -793,9 +798,15 @@ GpuExecutor::GpuExecutor(const MatvecPlan& plan, const GpuBondCtx* op_ctx, int k
         const std::vector<int> bad = nonfinite_slots(p, im.aud_len);
         report_nonfinite_ops(bad, "after the bond's forming");
     }
+    const double t_rel0 = prof ? bsprof_now() : 0.0;
     im.release_regions(plan, r);
+    const double t_buf0 = prof ? bsprof_now() : 0.0;
     im.alloc_buffers(plan, sched);
     const double t_bind0 = prof ? bsprof_now() : 0.0;
+    if (prof) {
+        cprof_add("mvctor/release", t_buf0 - t_rel0);
+        cprof_add("mvctor/buffers", t_bind0 - t_buf0);
+    }
     im.bind(plan, r, std::move(sched));
     if (prof) { // the schedule and the binding are the grouping; the forming is timed apart
         const double t_end = bsprof_now();
@@ -1094,51 +1105,26 @@ void GpuExecutor::Impl::upload(const MatvecPlan& plan, OperandRoutes& r) {
         managed_op_release(); // release any stale managed buffer from a prior bond
         im.d_op = static_cast<double*>(pool_get(0, op_bytes));
     }
-    // Operator blocks go up through a bounded host staging buffer, one copy per filled span: a host
-    // duplicate of d_op would cost as much host memory as d_op, and a copy per block one call per
-    // block. Blocks are concatenated in ops order, so a run of consecutive blocks
-    // maps to the contiguous device span [opoff[span_blk], opoff[span_blk]+filled).
+    // Operator blocks: upload via a bounded host staging buffer, not a full host duplicate of d_op (GBs
+    // at large M — a dominant per-bond host RSS spike), and not one memcpy per block (~1e5 tiny H2D
+    // calls). The uploaded blocks are packed in ops order into stage fills of at most `cap` doubles;
+    // every thread gathers a share of a fill, which goes up as one copy per run of blocks contiguous
+    // in d_op. Two pinned buffers take turns, so a fill is gathered while the previous one copies.
     if (r.op_tot) {
         std::size_t cap = 4u << 20; // 4M doubles = 32 MB host staging cap
         for (const OperandHandle& o : plan.ops)
             cap = std::max(cap, static_cast<std::size_t>(o.size)); // a block must fit
-        // Pinned double-buffer (overlap host gather with the async H2D); pageable fallback.
         const bool pinned = g_pin.ensure(cap);
         std::vector<double> pageable;
         if (!pinned)
             pageable.resize(cap);
-        int cur = 0; // active pinned buffer
-        double* stage = pinned ? g_pin.p[0] : pageable.data();
-        std::size_t filled = 0;
-        int span_blk = 0; // first block index of the span currently in `stage`
-        auto flush = [&] {
-            if (!filled)
-                return;
-            if (pinned) {
-                check_gpu(cudaMemcpyAsync(im.d_op + r.opoff[span_blk],
-                                          stage,
-                                          filled * sizeof(double),
-                                          cudaMemcpyHostToDevice),
-                          "H2D op (async)");
-                check_gpu(cudaEventRecord(g_pin.ev[cur]), "H2D op event");
-                cur ^= 1; // switch buffers; wait until its previous copy drained before refilling
-                check_gpu(cudaEventSynchronize(g_pin.ev[cur]), "H2D op drain");
-                stage = g_pin.p[cur];
-            }
-            else {
-                check_gpu(
-                    cudaMemcpy(im.d_op + r.opoff[span_blk], stage, filled * sizeof(double), cudaMemcpyHostToDevice),
-                    "H2D op");
-            }
-            filled = 0;
-        };
-        for (std::size_t i = 0; i < plan.ops.size(); ++i) {
-            if (r.ctx_ptr[i] || r.is_formed(i) || r.cd_copy[i] || r.s_src[i] != static_cast<std::size_t>(-1)) {
-                flush();
-                continue;
-            } // ctx-ref, formed, D2D-copied below or read from the streamed region
-            const std::size_t sz = static_cast<std::size_t>(plan.ops[i].size);
-            if (compop_cfg().poison_foreign) { // audit: NaN uploads
+        std::vector<std::size_t> up; // the uploaded blocks, in ops order
+        for (std::size_t i = 0; i < plan.ops.size(); ++i)
+            if (!r.ctx_ptr[i] && !r.is_formed(i) && !r.cd_copy[i] && r.s_src[i] == static_cast<std::size_t>(-1))
+                up.push_back(i);         // not ctx-ref, formed, D2D-copied below or read from the streamed region
+        if (compop_cfg().poison_foreign) // audit: NaN uploads
+            for (const std::size_t i : up) {
+                const std::size_t sz = static_cast<std::size_t>(plan.ops[i].size);
                 bool bad = false;
                 for (std::size_t e = 0; e < sz && !bad; ++e)
                     bad = std::isnan(plan.ops[i].host[e]);
@@ -1149,15 +1135,51 @@ void GpuExecutor::Impl::upload(const MatvecPlan& plan, OperandRoutes& r) {
                                  i,
                                  sz);
             }
-            if (filled && filled + sz > cap)
-                flush(); // span full → flush, start a new one
-            if (filled == 0)
-                span_blk = static_cast<int>(i);
-            std::copy(plan.ops[i].host, plan.ops[i].host + sz, stage + filled);
-            filled += sz;
-            g_comp_upload += static_cast<double>(sz) * sizeof(double);
+        std::vector<std::size_t> soff(up.size()); // stage offset of each uploaded block in its fill
+        int cur = 0;                              // active pinned buffer
+        for (std::size_t k0 = 0; k0 < up.size();) {
+            std::size_t k1 = k0, filled = 0;
+            while (k1 < up.size() && (k1 == k0 || filled + static_cast<std::size_t>(plan.ops[up[k1]].size) <= cap)) {
+                soff[k1] = filled;
+                filled += static_cast<std::size_t>(plan.ops[up[k1]].size);
+                ++k1;
+            }
+            if (pinned) // the buffer's copies of two fills ago have drained
+                check_gpu(cudaEventSynchronize(g_pin.ev[cur]), "H2D op drain");
+            double* stage = pinned ? g_pin.p[cur] : pageable.data();
+            const long n0 = static_cast<long>(k0), n1 = static_cast<long>(k1);
+#pragma omp parallel for schedule(dynamic, 16) if (n1 - n0 > 64)
+            for (long k = n0; k < n1; ++k) {
+                const OperandHandle& o = plan.ops[up[static_cast<std::size_t>(k)]];
+                std::copy(o.host, o.host + o.size, stage + soff[static_cast<std::size_t>(k)]);
+            }
+            for (std::size_t a = k0; a < k1;) {
+                std::size_t e = a + 1;
+                while (e < k1
+                       && r.opoff[up[e]] == r.opoff[up[e - 1]] + static_cast<std::size_t>(plan.ops[up[e - 1]].size))
+                    ++e;
+                const std::size_t n = soff[e - 1] + static_cast<std::size_t>(plan.ops[up[e - 1]].size) - soff[a];
+                if (pinned)
+                    check_gpu(cudaMemcpyAsync(im.d_op + r.opoff[up[a]],
+                                              stage + soff[a],
+                                              n * sizeof(double),
+                                              cudaMemcpyHostToDevice),
+                              "H2D op (async)");
+                else
+                    check_gpu(cudaMemcpy(im.d_op + r.opoff[up[a]],
+                                         stage + soff[a],
+                                         n * sizeof(double),
+                                         cudaMemcpyHostToDevice),
+                              "H2D op");
+                a = e;
+            }
+            if (pinned) {
+                check_gpu(cudaEventRecord(g_pin.ev[cur]), "H2D op event");
+                cur ^= 1;
+            }
+            g_comp_upload += static_cast<double>(filled) * sizeof(double);
+            k0 = k1;
         }
-        flush();
         if (pinned)
             check_gpu(cudaDeviceSynchronize(), "H2D op final drain");
         // Managed only: stage the operators device-side up front (avoids a page-fault storm on the

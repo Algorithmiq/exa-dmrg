@@ -31,6 +31,10 @@ double* gpu_upload_stage(int i);
 void gpu_upload_stage_issue(int i, double* dev, std::size_t n);
 void gpu_upload_stage_drain();
 void gpu_region_download_drain();
+// A large device-to-host copy through the upload lane's two pinned buffers, the host side copied
+// by all threads: no device staging and no pinned memory beyond the lane's. Returns once the copy
+// has landed.
+void gpu_lane_download(double* host, const double* dev, std::size_t n);
 
 // Device-to-device gather: for each {dst_off, src_off, len} copy len doubles src+src_off →
 // dst+dst_off. Compacts this rank's owned P/Q output blocks out of the full reduced forming
@@ -89,6 +93,10 @@ std::size_t gpu_hr_staging_bytes();
 
 // Strided D2H of a square device block's diagonal (len doubles) — the Q diag for the shells.
 void gpu_download_diag(const double* dev_block, int len, int cols, double* host_diag);
+// The diagonals of many device blocks in one gather and one D2H: block i starts at d_base +
+// spec[i][0], its diagonal has spec[i][1] elements and its rows spec[i][2] columns; the diagonals
+// land one after the other in `host`.
+void gpu_download_diags(const double* d_base, const std::vector<std::array<long, 3>>& spec, double* host);
 
 // Plain H2D into a device region at an offset (doubles) — the hydration's owner-slot fill.
 void gpu_region_h2d(double* base, std::size_t off, const double* host, std::size_t n);

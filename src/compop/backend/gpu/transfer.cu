@@ -6,12 +6,14 @@
 #include "compop/backend/gpu/port.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <map>
 #include <utility>
+#include <vector>
 
 namespace compop {
 namespace detail {
@@ -276,6 +278,50 @@ void gpu_upload_stage_drain() {
 }
 
 namespace {
+// The host side of a lane chunk: slices of 1 MiB, so every thread of the rank takes part in a
+// 64 MB chunk.
+void lane_copy(double* dst, const double* src, std::size_t doubles) {
+    const std::size_t slice = std::size_t{1} << 17; // doubles
+    const long nslice = static_cast<long>((doubles + slice - 1) / slice);
+#pragma omp parallel for schedule(static) if (nslice > 1)
+    for (long i = 0; i < nslice; ++i) {
+        const std::size_t off = static_cast<std::size_t>(i) * slice;
+        std::memcpy(dst + off, src + off, std::min(slice, doubles - off) * sizeof(double));
+    }
+}
+} // namespace
+
+// Contract in transfer.hpp: chunk k goes through lane buffer k % 2, so its copy overlaps the host
+// copy of chunk k - 1.
+void gpu_lane_download(double* host, const double* dev, std::size_t n) {
+    if (n == 0)
+        return;
+    gpu_upload_stage_begin(); // after what stream 0 still writes into `dev`
+    const auto issue = [&](std::size_t k) {
+        const std::size_t off = k * kUpStage;
+        const int i = static_cast<int>(k & 1);
+        check_gpu(cudaEventSynchronize(g_up_done[i]), "wait lane buffer");
+        check_gpu(cudaMemcpyAsync(g_up_buf[i],
+                                  dev + off,
+                                  std::min(kUpStage, n - off) * sizeof(double),
+                                  cudaMemcpyDeviceToHost,
+                                  g_up_stream),
+                  "lane download");
+        check_gpu(cudaEventRecord(g_up_done[i], g_up_stream), "record lane download");
+    };
+    const std::size_t nk = (n + kUpStage - 1) / kUpStage;
+    issue(0);
+    for (std::size_t k = 0; k < nk; ++k) {
+        if (k + 1 < nk)
+            issue(k + 1);
+        const int i = static_cast<int>(k & 1);
+        check_gpu(cudaEventSynchronize(g_up_done[i]), "wait lane download");
+        const std::size_t off = k * kUpStage;
+        lane_copy(host + off, g_up_buf[i], std::min(kUpStage, n - off));
+    }
+}
+
+namespace {
 double g_region_scratch_alloc_s = 0.0;
 std::size_t g_region_scratch_hwm = 0; // largest slot request so far (doubles)
 } // namespace
@@ -417,6 +463,43 @@ void gpu_region_download(double* host, const double* dev, std::size_t n) {
 }
 
 // One strided D2H: element i of the diagonal sits at dev_block[i*(cols+1)].
+namespace {
+// Block i of the spec (offset, length, columns, then its start in `out`): its diagonal into out.
+__global__ void diags_kernel(const double* base, const long* spec, int n, double* out) {
+    for (int i = blockIdx.x; i < n; i += gridDim.x) {
+        const double* src = base + spec[4 * i];
+        const long len = spec[4 * i + 1], cols = spec[4 * i + 2];
+        double* dst = out + spec[4 * i + 3];
+        for (long d = threadIdx.x; d < len; d += blockDim.x)
+            dst[d] = src[d * (cols + 1)];
+    }
+}
+} // namespace
+
+void gpu_download_diags(const double* d_base, const std::vector<std::array<long, 3>>& spec, double* host) {
+    if (spec.empty())
+        return;
+    std::vector<long> sp(spec.size() * 4);
+    long total = 0;
+    for (std::size_t i = 0; i < spec.size(); ++i) {
+        sp[4 * i] = spec[i][0];
+        sp[4 * i + 1] = spec[i][1];
+        sp[4 * i + 2] = spec[i][2];
+        sp[4 * i + 3] = total;
+        total += spec[i][1];
+    }
+    if (total == 0)
+        return;
+    long* d_spec = static_cast<long*>(res_get(13, sp.size() * sizeof(long)));
+    double* d_out = static_cast<double*>(res_get(18, static_cast<std::size_t>(total) * sizeof(double)));
+    check_gpu(cudaMemcpy(d_spec, sp.data(), sp.size() * sizeof(long), cudaMemcpyHostToDevice), "H2D diag spec");
+    const int n = static_cast<int>(spec.size());
+    diags_kernel<<<std::min(n, 65535), 128>>>(d_base, d_spec, n, d_out);
+    check_gpu(cudaGetLastError(), "diag gather launch");
+    check_gpu(cudaMemcpy(host, d_out, static_cast<std::size_t>(total) * sizeof(double), cudaMemcpyDeviceToHost),
+              "D2H diags");
+}
+
 void gpu_download_diag(const double* dev_block, int len, int cols, double* host_diag) {
     if (len <= 0)
         return;

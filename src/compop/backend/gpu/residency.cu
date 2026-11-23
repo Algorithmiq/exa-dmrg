@@ -1,4 +1,5 @@
 #include "compop/backend/device.hpp"
+#include "compop/backend/transfer.hpp" // gpu_lane_download, gpu_upload_stage_* — the park and context copies
 #include "compop/store/residency.hpp"
 
 #include "compop/backend/gpu/internal.cuh"
@@ -11,6 +12,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstring>
+#include <memory>
 #include <stdexcept>
 #include <unordered_map>
 #include <vector>
@@ -47,9 +49,9 @@ struct GpuBondCtx::Impl {
     };
     std::vector<Pending> pending;
     bool uploaded = false;
-    bool parked = false; // the device buffer sits in `hpark` (park())
-    std::vector<double> hpark;
-    std::size_t up_total = 0; // doubles already on the device (prefix of the layout) — incremental finalize
+    bool parked = false;             // the device buffer sits in `hpark` (park())
+    std::unique_ptr<double[]> hpark; // uninitialized: the download writes every element
+    std::size_t up_total = 0;        // doubles already on the device (prefix of the layout) — incremental finalize
     // Cross-bond chaining: a fallback ctx = the predecessor block's resident stash. add() skips
     // blocks already resident there (they are not re-uploaded), and device() falls back to it — so
     // grow(b+1)'s projection references grow(b)'s device-resident A,B instead of re-staging and
@@ -66,7 +68,7 @@ struct GpuBondCtx::Impl {
         total = 0;
         uploaded = false;
         parked = false; // a parked copy is dropped with the registry it belonged to
-        std::vector<double>().swap(hpark);
+        hpark.reset();
         up_total = 0;
     }
     // ---- resolution: this context, its parent chain, then the run's regions ---------------
@@ -182,42 +184,58 @@ struct GpuBondCtx::Impl {
             d = nd;
             cap = total;
         }
-        // Bounded staging window (mirrors the matvec op upload): copy blocks into a 32 MB span and
-        // flush each span with one bulk H2D. Per-block cudaMemcpy from pageable memory is far slower
-        // (thousands of tiny synchronous H2D launches), and one full-size concat needs an O(sources)
-        // host transient — the window keeps the bulk-copy transfer profile with an O(32 MB) transient. Blocks are laid
-        // out in insertion order, so consecutive pending entries form contiguous device spans. Timed: concat -> g_hp[1]
-        // (host staging), H2D flushes -> g_res_t[0] (transfer).
+        // Bounded staging (mirrors the matvec op upload): the pending blocks are laid out in
+        // insertion order, so consecutive entries form contiguous device spans. They are packed into
+        // the upload lane's pinned buffers, every thread copying a share of a buffer, and each full
+        // buffer goes up asynchronously while the next one fills — no per-block copies and no
+        // O(sources) host transient. A block larger than a buffer goes up on its own. Timed: the
+        // host copies -> g_hp[1] (host staging), the copies' residual wait -> g_res_t[0] (transfer).
         if (total) {
             const double _tc = g_res_prof ? gemm_now() : 0.0;
             double th = 0.0;
-            std::size_t cap = 4u << 20; // 4M doubles = 32 MB host staging cap
-            for (const Pending& p : pending)
-                cap = std::max(cap, p.n); // a block must fit
-            std::vector<double> stage(cap);
-            std::size_t filled = 0, span_off = 0;
-            auto flush = [&] {
-                if (!filled)
-                    return;
-                const double _th = g_res_prof ? gemm_now() : 0.0;
-                check_gpu(cudaMemcpy(d + span_off, stage.data(), filled * sizeof(double), cudaMemcpyHostToDevice),
-                          "ctx H2D");
-                if (g_res_prof)
-                    th += gemm_now() - _th;
-                filled = 0;
-            };
-            for (const Pending& p : pending) {
-                if (p.off < up_total)
-                    continue; // already on the device (incremental)
-                if (filled && filled + p.n > cap)
-                    flush();
-                if (filled == 0)
-                    span_off = p.off;
-                std::copy(p.host, p.host + p.n, stage.begin() + filled);
-                filled += p.n;
+            const std::size_t cap = gpu_upload_stage_doubles();
+            gpu_upload_stage_begin();
+            std::vector<std::size_t> soff(pending.size());
+            int sb = 0;
+            for (std::size_t k0 = 0; k0 < pending.size();) {
+                if (pending[k0].off < up_total) { // already on the device (incremental)
+                    ++k0;
+                    continue;
+                }
+                if (pending[k0].n > cap) {
+                    const double _th = g_res_prof ? gemm_now() : 0.0;
+                    check_gpu(cudaMemcpy(d + pending[k0].off,
+                                         pending[k0].host,
+                                         pending[k0].n * sizeof(double),
+                                         cudaMemcpyHostToDevice),
+                              "ctx H2D");
+                    if (g_res_prof)
+                        th += gemm_now() - _th;
+                    ++k0;
+                    continue;
+                }
+                std::size_t k1 = k0, filled = 0;
+                while (k1 < pending.size() && pending[k1].n <= cap && filled + pending[k1].n <= cap
+                       && (k1 == k0 || pending[k1].off == pending[k1 - 1].off + pending[k1 - 1].n)) {
+                    soff[k1] = filled;
+                    filled += pending[k1].n;
+                    ++k1;
+                }
+                double* buf = gpu_upload_stage(sb);
+                const long n0 = static_cast<long>(k0), n1 = static_cast<long>(k1);
+#pragma omp parallel for schedule(dynamic, 16) if (n1 - n0 > 64)
+                for (long k = n0; k < n1; ++k) {
+                    const Pending& q = pending[static_cast<std::size_t>(k)];
+                    std::copy(q.host, q.host + q.n, buf + soff[static_cast<std::size_t>(k)]);
+                }
+                gpu_upload_stage_issue(sb, d + pending[k0].off, filled);
+                sb ^= 1;
+                k0 = k1;
             }
-            flush();
+            const double _th = g_res_prof ? gemm_now() : 0.0;
+            gpu_upload_stage_drain();
             if (g_res_prof) {
+                th += gemm_now() - _th;
                 g_hp[1] += gemm_now() - _tc - th;
                 g_res_t[0] += th;
             }
@@ -230,7 +248,7 @@ struct GpuBondCtx::Impl {
     void alloc_resident(std::size_t doubles) {
         if (parked) { // its device buffer is gone (park freed it): allocate afresh
             parked = false;
-            std::vector<double>().swap(hpark);
+            hpark.reset();
             cap = 0;
         }
         if (doubles > cap) {
@@ -373,8 +391,8 @@ void GpuBondCtx::park() {
     Impl& m = *impl_;
     if (m.parked || !m.d || m.cap == 0)
         return;
-    m.hpark.resize(m.cap);
-    check_gpu(cudaMemcpy(m.hpark.data(), m.d, m.cap * sizeof(double), cudaMemcpyDeviceToHost), "park D2H");
+    m.hpark.reset(new double[m.cap]);
+    gpu_lane_download(m.hpark.get(), m.d, m.cap);
     check_gpu(gpu_free(m.d), "park free");
     m.d = nullptr;
     m.parked = true;
@@ -384,8 +402,9 @@ void GpuBondCtx::unpark() {
     if (!m.parked)
         return;
     check_gpu(gpu_malloc(&m.d, m.cap * sizeof(double), m.tag), "unpark alloc");
-    check_gpu(cudaMemcpy(m.d, m.hpark.data(), m.cap * sizeof(double), cudaMemcpyHostToDevice), "unpark H2D");
-    std::vector<double>().swap(m.hpark);
+    // a pageable copy: this direction is faster than a copy through the pinned lane
+    check_gpu(cudaMemcpy(m.d, m.hpark.get(), m.cap * sizeof(double), cudaMemcpyHostToDevice), "unpark H2D");
+    m.hpark.reset();
     m.parked = false;
 }
 void compop_park_plan(bool park) {

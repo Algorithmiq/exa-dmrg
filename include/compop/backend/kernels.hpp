@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 // Device kernels and GEMM batches: stacked forming, stack gather/scatter, block dots and the
@@ -83,6 +84,9 @@ public:
     double flops() const { return flops_; }
     void run(); // upload, execute in order, keep outputs resident
     void download(int id, double* dst, std::size_t n) const;
+    // Several outputs at once (output id, destination of its full size): one transfer of the outputs
+    // through the pinned staging, then a threaded copy-out.
+    void download(const std::vector<std::pair<int, double*>>& dst) const;
 
 private:
     struct Op {
@@ -118,5 +122,9 @@ void gpu_block_dots(const double* d_region,
                     const std::vector<char>& trans,
                     const std::vector<int>& beg,
                     std::vector<double>& out);
+
+// For every segment {offset, doubles} of the device region at d_base: nz[i] = 1 when segment i holds
+// a nonzero element, else 0 (the fill diagnostics of the completed forming regions).
+void gpu_segments_nonzero(const double* d_base, const std::vector<std::array<long, 2>>& segs, std::vector<char>& nz);
 
 } // namespace compop

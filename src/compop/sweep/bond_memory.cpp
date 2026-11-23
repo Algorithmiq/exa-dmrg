@@ -18,7 +18,7 @@ namespace {
 constexpr std::size_t kD = sizeof(double);
 constexpr std::size_t kTrim = std::size_t{4} << 30;                // the region scratch kept at a bond's top
 constexpr std::size_t kHostRegionStaging = std::size_t{512} << 20; // the device staging's cap
-constexpr std::size_t kUploadLane = std::size_t{128} << 20;        // the A/B upload lane's two pinned buffers
+constexpr std::size_t kUploadLane = std::size_t{128} << 20;        // the upload lane's two pinned buffers
 constexpr std::size_t kOpStage = std::size_t{32} << 20;            // one buffer of the d_op upload's pinned pair
 
 // The phases from `first` through `last`.
@@ -55,13 +55,14 @@ void forecast_bond_blocks(const RunContext& run,
         f.add_phases(MemTag::Staging, in.staging_pinned + kHostRegionStaging, bond, MemFigure::Cap, MemKind::Pinned);
     }
     else {
-        // one rank: the A/B upload lane, from the matvec the d_op upload's pair, from the solve the
+        // one rank: the upload lane (the A/B window, the bond contexts' uploads and the stash park
+        // take it from the first one on), from the matvec the d_op upload's pair, from the solve the
         // bounce the Davidson reads its diagonal through (the grow's downloads may grow it)
         std::size_t blk = 0; // the largest operand block
         for (const BlockShape* X : {&L, &R})
             for (const SecRange& r : X->secs)
                 blk = std::max(blk, static_cast<std::size_t>(r.len) * r.len);
-        const std::size_t lane = in.ab_offload ? kUploadLane : 0;
+        const std::size_t lane = kUploadLane;
         const std::size_t pair = 2 * std::max(kOpStage, blk * kD);
         const std::size_t diag = std::min(kHostRegionStaging, in.psi * kD);
         const std::size_t held = in.staging_pinned;

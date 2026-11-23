@@ -34,6 +34,7 @@
 #include "compop/sweep/sweep_prof.hpp" // arrival probe
 #include "compop/util/config.hpp"      // formpq_resident / wastack_chunk_doubles
 #include "compop/util/cprof.hpp"
+#include "compop/util/profiler.hpp"
 
 namespace compop {
 
@@ -169,11 +170,19 @@ bool resident_fits(const Config& cfg, long total_doubles) {
     return mem_device_free() >= need + need / 4 + (512u << 20);
 }
 
+// The diagonals the shells of one family read back: per block its region offset, length and row
+// length, and the host block it goes to (filled by fill_shell_diags once the shells have their
+// final place).
+struct ShellDiags {
+    std::vector<std::array<long, 3>> spec;
+    std::vector<std::pair<const std::array<int, 4>*, int>> dst; // (store key, block index)
+};
+
 // Diag shells for output k over the union layout `off` ((ob·nsec+ok) → region offset, −1 absent),
 // Δq-filtered like to_blocksparse: each shell block (diagonal-only storage, virtual dims) is
-// registered at its region offset so the plan references the device-resident data. download_diag:
-// copy the ob==ok diagonals back to the host — the Davidson preconditioner reads them (Q only;
-// P has no diagonal sectors, ΔN=−2).
+// registered at its region offset so the plan references the device-resident data. diags: the
+// ob==ok diagonals to copy back to the host, queued under `key` — the Davidson preconditioner reads
+// them (Q only; P has no diagonal sectors, ΔN=−2).
 BlockSparseOp make_diag_shell(const SymmetryRules& rules,
                               const OpId& id,
                               const std::vector<SecRange>& secs,
@@ -181,7 +190,8 @@ BlockSparseOp make_diag_shell(const SymmetryRules& rules,
                               const std::vector<long>& off,
                               std::size_t k,
                               GpuBondCtx* out_ctx,
-                              bool download_diag,
+                              ShellDiags* diags,
+                              const std::array<int, 4>* key,
                               long base = 0) {
     const int nsec = static_cast<int>(secs.size());
     BlockSparseOp sh;
@@ -202,13 +212,29 @@ BlockSparseOp make_diag_shell(const SymmetryRules& rules,
             sh.vcols.push_back(cols);
             const long boff = base + o + static_cast<long>(k) * rows * cols;
             out_ctx->register_resident(operand_id(sh, sh.nblocks() - 1), static_cast<std::size_t>(boff));
-            if (download_diag && ob == ok) // the preconditioner reads these diagonals on the host
-                gpu_download_diag(out_ctx->resident_base() + boff,
-                                  std::min(rows, cols),
-                                  cols,
-                                  sh.blk.back().data().data());
+            if (diags && ob == ok) { // the preconditioner reads these diagonals on the host
+                diags->spec.push_back({boff, std::min(rows, cols), cols});
+                diags->dst.emplace_back(key, sh.nblocks() - 1);
+            }
         }
     return sh;
+}
+
+// The queued diagonals of a family's shells, in one gather and one download.
+void fill_shell_diags(const ShellDiags& diags, OpStore<std::array<int, 4>>& P, const GpuBondCtx* out_ctx) {
+    if (diags.spec.empty())
+        return;
+    long total = 0;
+    for (const std::array<long, 3>& sp : diags.spec)
+        total += sp[1];
+    std::vector<double> h(static_cast<std::size_t>(total));
+    gpu_download_diags(out_ctx->resident_base(), diags.spec, h.data());
+    long at = 0;
+    for (std::size_t i = 0; i < diags.spec.size(); ++i) {
+        std::vector<double>& d = P.m.at(*diags.dst[i].first).blk[static_cast<std::size_t>(diags.dst[i].second)].data();
+        std::copy(h.begin() + at, h.begin() + at + diags.spec[i][1], d.begin());
+        at += diags.spec[i][1];
+    }
 }
 
 // Owned-output compaction plan for one forming group. `owner` (per output) is already
@@ -1629,7 +1655,10 @@ void form_group_columns(const RunContext& run,
             tot += rn[static_cast<std::size_t>(c)];
         }
         double* got = buf.gather;
-        dist.row_exchange(piece, so, sn, got, ro, rn);
+        if (grid.cols > 1)
+            dist.row_exchange(piece, so, sn, got, ro, rn);
+        else
+            got = piece; // one column: the row is this rank, and its piece is in place
         std::vector<std::array<long, 3>> segs;
         for (int c = 0; c < grid.cols; ++c) {
             const ColSlab* theirs = slab_of(c, s);
@@ -1653,8 +1682,12 @@ void form_group_columns(const RunContext& run,
         gpu_region_copy_batched(out_ctx->resident_base(), got, segs);
     };
 
-    // Slab s + 1 is exchanged before slab s's completion starts and formed while it runs; every
-    // collective runs on the one collective lane in this order on every rank.
+    // Slab s + 1 is exchanged and formed while slab s's completion runs; every collective runs on
+    // the one collective lane in this order on every rank. Several columns exchange slab s + 1 on
+    // the row before slab s's completion starts (the lane runs in order and the forming needs the
+    // slices); at one column the exchange is the pack alone, issued after the completion started so
+    // the completion does not wait for it.
+    const bool row_first = grid.cols > 1;
     exchange(0);
     if (slab_of(me, 0)) {
         form(0);
@@ -1662,7 +1695,7 @@ void form_group_columns(const RunContext& run,
     }
     for (int s = 0; s < pl.steps; ++s) {
         const bool next = s + 1 < pl.steps && slab_of(me, s + 1);
-        if (s + 1 < pl.steps)
+        if (row_first && s + 1 < pl.steps)
             exchange(s + 1);
         const ColSlab* mine = slab_of(me, s);
         int ticket = -1;
@@ -1671,6 +1704,8 @@ void form_group_columns(const RunContext& run,
             piece = buf.piece + mine->chunk;
             ticket = dist.col_slab_begin(G, buf.piece, static_cast<std::size_t>(mine->chunk));
         }
+        if (!row_first && s + 1 < pl.steps)
+            exchange(s + 1);
         if (next)
             form(s + 1);
         if (mine) {
@@ -1685,6 +1720,97 @@ void form_group_columns(const RunContext& run,
         if (next)
             layout(s + 1);
     }
+}
+
+// The fill of a completed P/Q forming (profiling ≥ 2, above one rank): of the blocks the layout
+// carries (every output at every allowed sector pair), the ones that are nonzero after the
+// completion, and the share of the layout's volume a layout of only the sector pairs with a nonzero
+// block, or with a source block on some rank, would carry. One line per call on rank 0 and the
+// sweep's sums under fill/<family>/*.
+void pq_fill_report(const RunContext& run,
+                    const std::vector<PQGroup>& groups,
+                    const std::vector<SecRange>& secs,
+                    const GpuBondCtx* out_ctx,
+                    bool is_p) {
+    const int nsec = static_cast<int>(secs.size());
+    const std::size_t npair = static_cast<std::size_t>(nsec) * nsec;
+    // the allowed sector pairs of every group, in order: {group, g}
+    std::vector<std::array<long, 2>> pairs;
+    std::vector<long> pair_at(groups.size() * npair, -1);
+    for (std::size_t gi = 0; gi < groups.size(); ++gi)
+        if (!groups[gi].keys.empty())
+            for (std::size_t g = 0; g < npair; ++g)
+                if (groups[gi].off[g] >= 0) {
+                    pair_at[gi * npair + g] = static_cast<long>(pairs.size());
+                    pairs.push_back({static_cast<long>(gi), static_cast<long>(g)});
+                }
+    // per pair: an owned nonzero block here, a source block here; then the nonzero blocks and doubles
+    std::vector<double> sum(2 * pairs.size() + 2, 0.0);
+    std::vector<std::array<long, 2>> segs;
+    std::vector<long> seg_pair;
+    for (std::size_t gi = 0; gi < groups.size(); ++gi) {
+        const PQGroup& C = groups[gi];
+        if (C.keys.empty())
+            continue;
+        for (std::size_t g = 0; g < npair; ++g) {
+            if (C.off[g] < 0 || C.coff[g] < 0)
+                continue;
+            const long bs = static_cast<long>(secs[g / nsec].len) * secs[g % nsec].len;
+            for (int k = C.lo; k < C.hi; ++k) {
+                segs.push_back({C.coff[g] + static_cast<long>(k - C.lo) * bs, bs});
+                seg_pair.push_back(pair_at[gi * npair + g]);
+            }
+        }
+        for (int b = 0; b < 2; ++b)
+            for (const BlockSparseOp* S : C.src[b])
+                for (int x = 0; x < S->nblocks(); ++x) {
+                    const std::size_t g = static_cast<std::size_t>(b ? S->ket[x] : S->bra[x]) * nsec
+                                          + static_cast<std::size_t>(b ? S->bra[x] : S->ket[x]);
+                    if (pair_at[gi * npair + g] >= 0)
+                        sum[2 * static_cast<std::size_t>(pair_at[gi * npair + g]) + 1] = 1.0;
+                }
+    }
+    std::vector<char> nz;
+    gpu_segments_nonzero(out_ctx->resident_base(), segs, nz);
+    double& nz_blocks = sum[2 * pairs.size()];
+    double& nz_doubles = sum[2 * pairs.size() + 1];
+    for (std::size_t i = 0; i < segs.size(); ++i)
+        if (nz[i]) {
+            sum[2 * static_cast<std::size_t>(seg_pair[i])] = 1.0;
+            nz_blocks += 1.0;
+            nz_doubles += static_cast<double>(segs[i][1]);
+        }
+    compop_allreduce_sum(sum.data(), sum.size(), run.comm);
+    double all_blocks = 0.0, all_doubles = 0.0, pair_nz = 0.0, pair_src = 0.0;
+    for (std::size_t p = 0; p < pairs.size(); ++p) {
+        const PQGroup& C = groups[static_cast<std::size_t>(pairs[p][0])];
+        const long g = pairs[p][1];
+        const double nout = static_cast<double>(C.keys.size());
+        const double vol =
+            nout * secs[static_cast<std::size_t>(g / nsec)].len * secs[static_cast<std::size_t>(g % nsec)].len;
+        all_blocks += nout;
+        all_doubles += vol;
+        pair_nz += sum[2 * p] > 0.0 ? vol : 0.0;
+        pair_src += sum[2 * p + 1] > 0.0 ? vol : 0.0;
+    }
+    const std::string pre = std::string("fill/") + (is_p ? "P" : "Q");
+    cprof_add((pre + "/allowed").c_str(), all_doubles * 8e-9);
+    cprof_add((pre + "/nonzero").c_str(), nz_doubles * 8e-9);
+    cprof_add((pre + "/pairs-nz").c_str(), pair_nz * 8e-9);
+    cprof_add((pre + "/pairs-src").c_str(), pair_src * 8e-9);
+    if (run.comm.rank == 0 && all_doubles > 0.0)
+        std::fprintf(stderr,
+                     "  [fill] %s: %.0f blocks %.3f GB allowed · nonzero %.0f (%.1f%%) %.3f GB (%.1f%%) · sector "
+                     "pairs with a nonzero block %.1f%%, with a source block %.1f%% of the volume\n",
+                     is_p ? "P" : "Q",
+                     all_blocks,
+                     all_doubles * 8e-9,
+                     nz_blocks,
+                     100.0 * nz_blocks / std::max(all_blocks, 1.0),
+                     nz_doubles * 8e-9,
+                     100.0 * nz_doubles / all_doubles,
+                     100.0 * pair_nz / all_doubles,
+                     100.0 * pair_src / all_doubles);
 }
 
 // The W·Astack forming of the groups of one family (P or Q) into a store keyed by the groups' output
@@ -1804,16 +1930,18 @@ OpStore<std::array<int, 4>> form_pq_groups(const RunContext& run,
                                 : ctotal + max_slab + piped_slab_budget(run);
     const BondBudget* plan = run.mem.bond_plan();
     int res_vote = 0;
-    if (plan) {
-        res_vote = out_ctx && total > 0 && (is_p ? plan->p_resident : plan->q_resident) ? 1 : 0;
-        arrival_settle(run);
-    }
-    else {
-        res_vote = (out_ctx && total > 0 && resident_fits(run.cfg, need)) ? 1 : 0;
-        arrival_settle(run);
+    { // the bond's first blocking rendezvous: it waits for the ranks' arrival
         CProfScope _v("formPQ/vote");
-        dist.agree_min(res_vote);
-    } // the bond's first blocking rendezvous
+        if (plan) {
+            res_vote = out_ctx && total > 0 && (is_p ? plan->p_resident : plan->q_resident) ? 1 : 0;
+            arrival_settle(run);
+        }
+        else {
+            res_vote = (out_ctx && total > 0 && resident_fits(run.cfg, need)) ? 1 : 0;
+            arrival_settle(run);
+            dist.agree_min(res_vote);
+        }
+    }
     const bool resident = res_vote != 0;
     // The matvec by cells reads its rows of the row's outputs from the column path's region.
     if (dist.cells() && mpi && !resident && out_ctx && total > 0)
@@ -1924,6 +2052,8 @@ OpStore<std::array<int, 4>> form_pq_groups(const RunContext& run,
     }
     if (resident && columns)
         col_gemm_time("formPQ/col-gemm");
+    if (resident && mpi && !dist.cells() && run.prof.level() >= 2) // the run's level: the same on every rank
+        pq_fill_report(run, groups, X.secs, out_ctx, is_p);
     // Multi-rank classic mode: complete the host partials (rank-ordered union merge).
     if (mpi && !resident) {
         CProfScope _c("formPQ/complete");
@@ -1937,30 +2067,47 @@ OpStore<std::array<int, 4>> form_pq_groups(const RunContext& run,
     auto shell_id = [&](const std::array<int, 4>& key) {
         return make_op_id(X.id, fam, kViewPlain, key[0], key[1], key[2], key[3]);
     };
-    for (PQGroup& C : groups) {
-        if (C.keys.empty())
-            continue;
-        if (!resident) {
-            for (std::size_t k = 0; k < C.keys.size(); ++k)
-                P.set(C.keys[k], std::move(C.host[k]));
-            continue;
+    ShellDiags diags;
+    ShellDiags* dg = is_p ? nullptr : &diags;
+    {
+        CProfScope _s("formPQ/shells");
+        for (PQGroup& C : groups) {
+            if (C.keys.empty())
+                continue;
+            if (!resident) {
+                for (std::size_t k = 0; k < C.keys.size(); ++k)
+                    P.set(C.keys[k], std::move(C.host[k]));
+                continue;
+            }
+            if (mpi) // owned outputs only, into the compact region
+                for (int k = C.lo; k < C.hi; ++k) {
+                    const std::array<int, 4>& key = C.keys[static_cast<std::size_t>(k)];
+                    P.m.emplace(key,
+                                make_diag_shell(run.sym,
+                                                shell_id(key),
+                                                X.secs,
+                                                C.dq,
+                                                C.coff,
+                                                static_cast<std::size_t>(k - C.lo),
+                                                out_ctx,
+                                                dg,
+                                                &key));
+                }
+            else // np=1: all outputs, group-local offsets shifted by the group base
+                for (std::size_t k = 0; k < C.keys.size(); ++k)
+                    P.m.emplace(C.keys[k],
+                                make_diag_shell(run.sym,
+                                                shell_id(C.keys[k]),
+                                                X.secs,
+                                                C.dq,
+                                                C.off,
+                                                k,
+                                                out_ctx,
+                                                dg,
+                                                &C.keys[k],
+                                                C.base));
         }
-        if (mpi) // owned outputs only, into the compact region
-            for (int k = C.lo; k < C.hi; ++k)
-                P.m.emplace(C.keys[static_cast<std::size_t>(k)],
-                            make_diag_shell(run.sym,
-                                            shell_id(C.keys[static_cast<std::size_t>(k)]),
-                                            X.secs,
-                                            C.dq,
-                                            C.coff,
-                                            static_cast<std::size_t>(k - C.lo),
-                                            out_ctx,
-                                            /*download_diag=*/!is_p));
-        else // np=1: all outputs, group-local offsets shifted by the group base
-            for (std::size_t k = 0; k < C.keys.size(); ++k)
-                P.m.emplace(
-                    C.keys[k],
-                    make_diag_shell(run.sym, shell_id(C.keys[k]), X.secs, C.dq, C.off, k, out_ctx, !is_p, C.base));
+        fill_shell_diags(diags, P, out_ctx);
     }
     // Multi-rank: empty entries for the non-owned outputs — only owned outputs stay resident, so
     // foreign ones are absent; the matvec build looks the operators up by canonical key. The data

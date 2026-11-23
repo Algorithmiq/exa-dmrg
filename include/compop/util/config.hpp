@@ -102,8 +102,8 @@ struct Config {
     double owner_s_weight = 1.5;
     // COMPOP_S_SPLIT: split the matvec comp-S keys of a bond into parts by row sectors and place the
     // parts by cost: 0 = never, 1 = when the ranks outnumber the S keys of the bond, 2 = at every rank
-    // count above one.
-    int s_split = 1;
+    // count above one, -1 = 2 in SU(2) and 1 in U(1).
+    int s_split = -1;
     // COMPOP_S_SPLIT_PARTS: with the split on, cut every comp-S key into at least this many parts
     // where its rows and the ranks allow (0 = by cost alone).
     int s_split_parts = 0;
@@ -138,6 +138,10 @@ struct Config {
     // stash or loads the owned share per bond. 0 = off; any other value = on when the run uses the
     // device and out-of-core storage and is not spin-adapted.
     int ab_offload = -1;
+    long ab_prefetch_bytes = -1;            // COMPOP_AB_PREFETCH_BYTES: under the A/B offload, read the next bond's
+                                            // A/B spill into host memory while the bond before it runs. -1 auto (one
+                                            // block's spill, at most half the host room the rank has left), 0 = off,
+                                            // N = at most N bytes (the rest is read at the hydration).
     long form_cache_bytes = -1;             // COMPOP_FORM_CACHE_BYTES: pinned-host cache for the comp-op set
                                             // formed inside every apply (rolling residency). The set is a
                                             // pure function of the bond, so the first apply keeps a copy and
@@ -178,11 +182,13 @@ struct Config {
                                             // the system instead of a tuned constant. N > 0 = reserve N;
                                             // 0 = reserve the full dav_maxdim.
     int gpu_eigh = -1;                      // COMPOP_GPU_EIGH: decimation eigensolves on the device. -1 auto =
-                                            // sectors of dimension >= 1024 (the regime where cusolver clearly beats
-                                            // the threaded host dsyevd, and no local gate reaches it -- the two
-                                            // backends rotate degenerate subspaces differently, so flipping one
-                                            // moves energies in the last digits); 1 = force from dimension 64 up
-                                            // (the A/B + test mode); 0 = host only.
+                                            // sectors of dimension >= gpu_eigh_dim, one after the other on the
+                                            // device beside the host eighs of the smaller ones (the two backends
+                                            // rotate degenerate subspaces differently, so the threshold stays above
+                                            // every local gate's sector size); 1 = force from dimension 64 up (the
+                                            // A/B + test mode); 0 = host only.
+    int gpu_eigh_dim = 256;                 // COMPOP_GPU_EIGH_DIM: the smallest sector dimension the automatic
+                                            // mode solves on the device.
     int cd_release = -1;                    // COMPOP_CD_RELEASE: hand the solve window's cre/des region to the
                                             // Davidson -- the matvec ctor copies its few region-resolved stored
                                             // operands into d_op (D2D) and frees the region, so this bond's U/V,

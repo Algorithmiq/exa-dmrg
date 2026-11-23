@@ -35,6 +35,7 @@
 #include "compop/store/residency.hpp"
 #include "compop/util/config.hpp"
 #include "compop/util/cprof.hpp"
+#include "compop/util/profiler.hpp"
 
 namespace compop {
 
@@ -276,6 +277,7 @@ std::map<std::array<int, 2>, DotOp> build_comp_S_facs_env_gpu(const RunContext& 
     std::vector<DenseMatrix> dots;
     {
         CProfScope _r("compSg/recipe");
+        CProfScope _rb("compSg/recipe/build");
         comp_S_recipe_env(X, p, ints, externals, bx, so, recipe, dots);
         // multi-rank: per-rank partial S from owned contributions (zero-weight non-owned → rank-uniform
         // structure for the flat merge in build_comp). No-op at 1 rank.
@@ -300,6 +302,7 @@ std::map<std::array<int, 2>, DotOp> build_comp_S_facs_sys_gpu(const RunContext& 
     std::vector<DenseMatrix> dots;
     {
         CProfScope _r("compSg/recipe");
+        CProfScope _rb("compSg/recipe/build");
         comp_S_recipe_sys(X, p, ints, externals, bx, so, recipe, dots);
         // multi-rank: per-rank partial S from owned contributions (zero-weight non-owned → rank-uniform
         // structure for the flat merge in build_comp). No-op at 1 rank.
@@ -476,9 +479,23 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RunContext& run,
         // dropped on unpack like any genuinely-zero pair; the region grows by a few percent.
         std::set<std::array<int, 2>> keysIn;
         std::set<int> didsAll;
-        for (const SContrib& c : recipe) {
-            keysIn.insert({c.key[0], c.key[1]});
-            didsAll.insert(c.did);
+        {
+            int imax = -1;
+            for (const SContrib& c : recipe)
+                imax = std::max(imax, c.key[0]);
+            std::vector<std::array<char, 2>> key_seen(static_cast<std::size_t>(imax + 1), {0, 0}); // per orbital, spin
+            std::vector<char> did_seen(dots.size(), 0);
+            for (const SContrib& c : recipe) {
+                key_seen[static_cast<std::size_t>(c.key[0])][static_cast<std::size_t>(c.key[1])] = 1;
+                did_seen[static_cast<std::size_t>(c.did)] = 1;
+            }
+            for (int i = 0; i <= imax; ++i)
+                for (int s = 0; s < 2; ++s)
+                    if (key_seen[static_cast<std::size_t>(i)][static_cast<std::size_t>(s)])
+                        keysIn.insert({i, s});
+            for (std::size_t d = 0; d < did_seen.size(); ++d)
+                if (did_seen[d])
+                    didsAll.insert(static_cast<int>(d));
         }
 
         // Rank-uniform region layout: per (i,s, did), every Δq-allowed (ob,ok) sector-pair block.
@@ -488,18 +505,37 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RunContext& run,
         // former groups its GEMM columns per spin (the key stride within a spin stays constant).
         // SU(2): S is a rank-1/2 annihilator (ΔN = −1); the block part of a class has ΔN = −1 − ΔN(dot)
         // and the class's source rank, its blocks the pairs the triangle rule allows.
+        // U(1): the ket sectors of each quantum number, ascending, so a bra sector finds its kets
+        // directly (the same pairs in the same order as a scan over all pairs).
+        std::map<SZ, std::vector<int>> sec_of;
+        if (!su2)
+            for (int ok = 0; ok < nsec; ++ok)
+                sec_of[secs[ok].q].push_back(ok);
         for (const auto& key : keysIn) {
             const int s = key[1];
             const SZ dqS(-1, s == 0 ? -1 : +1); // = -dq_cre(s)
             for (int did : didsAll) {
                 const SZ dqB = dqS - dqDot[did];
                 const OpSym symB{-1 - dqDot[did].n, su2 ? cls_ranks[static_cast<std::size_t>(did)][0] : 0};
-                for (int ob = 0; ob < nsec; ++ob)
-                    for (int ok = 0; ok < nsec; ++ok)
-                        if (su2 ? rules.allows(symB, secs[ob].q, secs[ok].q) : secs[ob].q == secs[ok].q + dqB) {
-                            layout[key].push_back({did, ob, ok, total, secs[ob].len, secs[ok].len});
-                            total += static_cast<long>(secs[ob].len) * secs[ok].len;
-                        }
+                std::vector<Slot>* lk = nullptr; // a key enters the layout with its first slot
+                for (int ob = 0; ob < nsec; ++ob) {
+                    const auto add = [&](int ok) {
+                        if (!lk)
+                            lk = &layout[key];
+                        lk->push_back({did, ob, ok, total, secs[ob].len, secs[ok].len});
+                        total += static_cast<long>(secs[ob].len) * secs[ok].len;
+                    };
+                    if (su2) {
+                        for (int ok = 0; ok < nsec; ++ok)
+                            if (rules.allows(symB, secs[ob].q, secs[ok].q))
+                                add(ok);
+                        continue;
+                    }
+                    const auto it = sec_of.find(secs[ob].q - dqB);
+                    if (it != sec_of.end())
+                        for (const int ok : it->second)
+                            add(ok);
+                }
             }
         }
         // The zero-weight (non-owned) contributions have served their purpose: the layout above is
@@ -515,7 +551,7 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RunContext& run,
     }
     // The S split of the call's keys (none: every key whole on its S-key owner) and the rows of a
     // key this rank downloads: its parts, or the whole key when it owns it.
-    const SSplit* split = place ? place(layout, dots) : nullptr;
+    const SSplit* split = place ? place(layout, dots, cls_ranks) : nullptr;
     const auto own_rows = [&](const std::array<int, 2>& k) -> std::vector<std::pair<int, int>> {
         if (split && split->parts(k[0], k[1]))
             return split->rows(k[0], k[1], dist.rank());
@@ -782,6 +818,10 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RunContext& run,
             own_items.push_back(rk.key);
         }
     };
+    // The fill diagnostics (profiling ≥ 2, above one rank): the nonzero flags of the slots of every
+    // downloaded key.
+    const bool fill_on = run.comm.size > 1 && run.prof.level() >= 2; // the run's level: the same on every rank
+    std::vector<std::vector<char>> own_nz;
     // Parallel rebuild over the owned (i,s) keys of the whole call: every Sout entry is pre-created
     // above, each iteration writes only its own DotOp (no map mutation, and a key lives in one
     // slab), and the per-key slot order is sequential → bit-identical output regardless of the
@@ -789,6 +829,8 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RunContext& run,
     auto rebuild_all = [&]() {
         gpu_region_download_drain();
         long nz_slots = 0, all_slots = 0;
+        if (fill_on)
+            own_nz.assign(own_items.size(), std::vector<char>());
 #pragma omp parallel for schedule(dynamic, 1) reduction(+ : nz_slots, all_slots)
         for (long li = 0; li < static_cast<long>(own_items.size()); ++li) {
             const std::array<int, 2>* key = own_items[static_cast<std::size_t>(li)];
@@ -796,6 +838,8 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RunContext& run,
             const std::vector<Slot>& sls = layout.at(*key);
             const long kbeg = sls.front().off;
             std::map<int, Fac> facByDid;
+            if (fill_on)
+                own_nz[static_cast<std::size_t>(li)].assign(sls.size(), 0);
             for (const ORun& run : own_runs.at(key))
                 for (int k = run.s0; k < run.s1; ++k) {
                     const Slot& sl = sls[static_cast<std::size_t>(k)];
@@ -808,6 +852,8 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RunContext& run,
                     if (!nz)
                         continue;
                     ++nz_slots;
+                    if (fill_on)
+                        own_nz[static_cast<std::size_t>(li)][static_cast<std::size_t>(k)] = 1;
                     Fac& f = facByDid[sl.did];
                     if (f.block.nblocks() == 0) {
                         f.dot = dots[sl.did];
@@ -839,6 +885,59 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RunContext& run,
                          all_slots,
                          100.0 * nz_slots / all_slots);
     };
+    // The fill of the completed region: of the slots the layout carries (every key at every dot id and
+    // allowed sector pair), the ones nonzero after the completion, and the share of the region a
+    // layout of only the slot classes (spin, dot id, sector pair) with a nonzero slot would carry.
+    // One line per call on rank 0 and the sweep's sums under fill/S/*.
+    auto fill_report = [&]() {
+        if (!fill_on)
+            return;
+        std::size_t base[3] = {0, 0, 0}; // per spin: the start of its classes in `sum`
+        const std::vector<Slot>* pat[2] = {nullptr, nullptr};
+        double nkeys[2] = {0.0, 0.0}, all_slots = 0.0;
+        for (const auto& kv : layout) {
+            const int sp = kv.first[1] != 0 ? 1 : 0;
+            nkeys[sp] += 1.0;
+            all_slots += static_cast<double>(kv.second.size());
+            if (!pat[sp] || kv.second.size() > pat[sp]->size())
+                pat[sp] = &kv.second;
+        }
+        base[1] = pat[0] ? pat[0]->size() : 0;
+        base[2] = base[1] + (pat[1] ? pat[1]->size() : 0);
+        std::vector<double> sum(base[2] + 2, 0.0);
+        for (std::size_t li = 0; li < own_items.size(); ++li) {
+            const int sp = (*own_items[li])[1] != 0 ? 1 : 0;
+            const std::vector<Slot>& sls = layout.at(*own_items[li]);
+            for (std::size_t k = 0; k < own_nz[li].size(); ++k)
+                if (own_nz[li][k]) {
+                    if (k < base[sp + 1] - base[sp])
+                        sum[base[sp] + k] = 1.0;
+                    sum[base[2]] += 1.0;
+                    sum[base[2] + 1] += static_cast<double>(sls[k].rows) * sls[k].cols;
+                }
+        }
+        compop_allreduce_sum(sum.data(), sum.size(), run.comm);
+        double cls = 0.0;
+        for (int sp = 0; sp < 2; ++sp)
+            for (std::size_t k = 0; k < base[sp + 1] - base[sp]; ++k)
+                if (sum[base[sp] + k] > 0.0)
+                    cls += nkeys[sp] * (*pat[sp])[k].rows * (*pat[sp])[k].cols;
+        const double all_doubles = static_cast<double>(total);
+        cprof_add("fill/S/allowed", all_doubles * 8e-9);
+        cprof_add("fill/S/nonzero", sum[base[2] + 1] * 8e-9);
+        cprof_add("fill/S/pairs-nz", cls * 8e-9);
+        if (run.comm.rank == 0 && all_doubles > 0.0)
+            std::fprintf(stderr,
+                         "  [fill] S: %.0f slots %.3f GB allowed · nonzero %.0f (%.1f%%) %.3f GB (%.1f%%) · slot "
+                         "classes with a nonzero slot %.1f%% of the volume\n",
+                         all_slots,
+                         all_doubles * 8e-9,
+                         sum[base[2]],
+                         100.0 * sum[base[2]] / std::max(all_slots, 1.0),
+                         sum[base[2] + 1] * 8e-9,
+                         100.0 * sum[base[2] + 1] / all_doubles,
+                         100.0 * cls / all_doubles);
+    };
     if (columns) {
         detail::comp_s_columns(run, X, recipe, layout, secs, split, own_runs, own_total, stage, !stage_fallback, ctx);
         for (const std::array<int, 2>* kp : own_order)
@@ -848,6 +947,7 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RunContext& run,
             CProfScope _u("compSg/unpack");
             rebuild_all();
         }
+        fill_report();
         gpu_region_scratch_trim(std::size_t(4) << 30);
         gpu_stack_scratch_release();
         return Sout;
@@ -958,10 +1058,30 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RunContext& run,
         };
     // Forms one slab's GEMM-able share into `base`; returns the residual entries (recipe order).
     const long kStackBudget = std::max(1L, cfg.stack_budget_doubles); // the scratch's doubles
+    // The device copy of block x of an operator: the context chain, then the regions.
+    auto resolve = [&](const BlockSparseOp& op, int x, bool* tr) -> const double* {
+        const OperandHandle h = operand_handle(op, x);
+        const double* p = ctx ? ctx->device(h, tr) : nullptr;
+        if (!p)
+            p = compop_cd_lookup(h, tr);
+        if (!p)
+            p = compop_ab_lookup(h, tr);
+        return p;
+    };
+    // Per source operator of the call: its first block's device copy and orientation (null when it
+    // has none), and whether its blocks were found contiguous there. The sources and their device
+    // copies stay put through the call, so every slab and bucket reuses them.
+    struct SrcDev {
+        const double* p0 = nullptr;
+        bool str = false, contiguous = false;
+    };
+    std::unordered_map<const BlockSparseOp*, SrcDev> src_dev;
     auto form_slab_stack =
         [&](const std::vector<SContrib>& entries, const RSlab& sb, double* base) -> std::vector<SContrib> {
+        std::unique_ptr<CProfScope> _pl(new CProfScope("compSg/form/plan")); // the host planning, to the scratch
         std::vector<SContrib> residual;
-        std::set<const SContrib*> taken;
+        std::vector<char> taken(entries.size(), 0); // per entry: formed by the stack GEMMs
+        std::size_t n_taken = 0;
         // Column geometry per spin: the slab's keys of that spin at a constant stride.
         long first_off[2] = {-1, -1}, col_stride[2] = {0, 0}, key_front[2] = {-1, -1};
         int nkeys_s[2] = {0, 0};
@@ -1000,21 +1120,14 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RunContext& run,
         // not depend on where the operators sit on the device.
         std::map<std::array<int, 5>, std::map<std::tuple<OpId, std::uintptr_t>, SgOp>> buckets;
         long n_unres = 0;
-        // The device copy of block x of an operator: the context chain, then the regions.
-        auto resolve = [&](const BlockSparseOp& op, int x, bool* tr) -> const double* {
-            const OperandHandle h = operand_handle(op, x);
-            const double* p = ctx ? ctx->device(h, tr) : nullptr;
-            if (!p)
-                p = compop_cd_lookup(h, tr);
-            if (!p)
-                p = compop_ab_lookup(h, tr);
-            return p;
-        };
-        for (const SContrib& c : entries) {
-            const double* p0 = nullptr;
-            bool str = false;
-            if (c.src->nblocks())
-                p0 = resolve(*c.src, 0, &str);
+        for (std::size_t ci = 0; ci < entries.size(); ++ci) {
+            const SContrib& c = entries[ci];
+            const auto [it, fresh] = src_dev.try_emplace(c.src);
+            SrcDev& sd = it->second;
+            if (fresh && c.src->nblocks())
+                sd.p0 = resolve(*c.src, 0, &sd.str);
+            const double* p0 = sd.p0;
+            const bool str = sd.str;
             if (!p0) { // unresolved source: stays residual
                 ++n_unres;
                 // Only a source that carries values costs the executor a host upload; a foreign key's
@@ -1036,9 +1149,9 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RunContext& run,
                 op.src = c.src;
                 op.str = str;
                 // The stack reads block x at p0 plus the blocks before it: every block of the
-                // operator must resolve there, in the same orientation.
+                // operator must resolve there, in the same orientation (checked once per operator).
                 long off = 0;
-                for (int x = 0; x < c.src->nblocks(); ++x) {
+                for (int x = 0; !sd.contiguous && x < c.src->nblocks(); ++x) {
                     const long n = static_cast<long>(c.src->brows(x)) * c.src->bcols(x);
                     bool tx = false;
                     if (n > 0 && (resolve(*c.src, x, &tx) != p0 + off || tx != str))
@@ -1046,6 +1159,7 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RunContext& run,
                                                + to_string(operand_id(*c.src, x)) + " are not contiguous");
                     off += n;
                 }
+                sd.contiguous = true;
             }
             op.es.push_back(&c);
         }
@@ -1122,17 +1236,19 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RunContext& run,
             b.V.assign(static_cast<std::size_t>(nc) * nkeys_s[sp], 0.0);
             for (int c = 0; c < nc; ++c)
                 for (const SContrib* e : b.ops[c].es) {
-                    taken.insert(e);
+                    char& t = taken[static_cast<std::size_t>(e - entries.data())];
+                    n_taken += t ? 0 : 1;
+                    t = 1;
                     b.V[static_cast<std::size_t>(c)
                         + static_cast<std::size_t>(nc) * keycol.at({e->key[0], e->key[1]})] += e->w;
                 }
             vneed += static_cast<long>(b.V.size());
             bks.push_back(std::move(b));
         }
-        for (const SContrib& c : entries)
-            if (!taken.count(&c))
-                residual.push_back(c);
-        g_csf_cnt[3] += static_cast<double>(entries.size() - taken.size());
+        for (std::size_t ci = 0; ci < entries.size(); ++ci)
+            if (!taken[ci])
+                residual.push_back(entries[ci]);
+        g_csf_cnt[3] += static_cast<double>(entries.size() - n_taken);
         // Residual volume, so the per-entry cost can be read against device bandwidth: an entry is
         // a weighted accumulation of one source operator's blocks into one key's slot, so the
         // source's element count is what it has to move at minimum.
@@ -1149,12 +1265,13 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RunContext& run,
                          "    [compS] stack-GEMM split: %zu entries · %zu taken in %zu buckets · "
                          "unresolved %ld · thin %ld · stack %.0f MB\n",
                          entries.size(),
-                         taken.size(),
+                         n_taken,
                          bks.size(),
                          n_unres,
                          n_thin,
                          stack_max * 8 / 1048576.0);
         call_unres += n_unres;
+        _pl.reset();
         if (bks.empty())
             return residual;
         // One scratch: every bucket's weights, uploaded once, then the largest piece's stack and GEMM
@@ -1378,6 +1495,7 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RunContext& run,
         CProfScope _u("compSg/unpack");
         rebuild_all();
     }
+    fill_report();
     if (run.comm.size > 1 && cprof_on() && !slabs.empty()) {
         // Two small vector reductions per call: the per-slab issue-time spread and the forming
         // spread across ranks, reported as sums over the call's slabs.
@@ -1453,6 +1571,7 @@ std::map<std::array<int, 2>, DotOp> build_comp_S_facs_env_gpu_reduced(const RunC
     std::vector<DenseMatrix> dots;
     {
         CProfScope _r("compSg/recipe");
+        CProfScope _rb("compSg/recipe/build");
         comp_S_recipe_env(X, p, ints, externals, bx, so, recipe, dots);
     }
     return comp_S_region_reduce(run, X, recipe, dots, bx.secs, bx.M, externals, ctx, place);
@@ -1474,6 +1593,7 @@ std::map<std::array<int, 2>, DotOp> build_comp_S_facs_sys_gpu_reduced(const RunC
     std::vector<DenseMatrix> dots;
     {
         CProfScope _r("compSg/recipe");
+        CProfScope _rb("compSg/recipe/build");
         comp_S_recipe_sys(X, p, ints, externals, bx, so, recipe, dots);
     }
     return comp_S_region_reduce(run, X, recipe, dots, bx.secs, bx.M, externals, ctx, place);
@@ -1485,7 +1605,8 @@ std::map<std::array<int, 2>, DotOp> comp_S_facs_su2_gpu_reduced(const RunContext
                                                                 const Integrals& ints,
                                                                 const std::vector<int>& externals,
                                                                 bool sysSide,
-                                                                const GpuBondCtx* ctx) {
+                                                                const GpuBondCtx* ctx,
+                                                                const SPlacer& place) {
     std::unique_ptr<CProfScope> _b(new CProfScope("compSg/bsblock"));
     const BSBlock bx = bs_block(X);
     _b.reset();
@@ -1493,9 +1614,10 @@ std::map<std::array<int, 2>, DotOp> comp_S_facs_su2_gpu_reduced(const RunContext
     std::vector<DenseMatrix> dots;
     {
         CProfScope _r("compSg/recipe");
+        CProfScope _rb("compSg/recipe/build");
         comp_S_recipe_su2(X, p, ints, externals, bx, sysSide, recipe, dots);
     }
-    return comp_S_region_reduce(run, X, recipe, dots, bx.secs, bx.M, externals, ctx, {});
+    return comp_S_region_reduce(run, X, recipe, dots, bx.secs, bx.M, externals, ctx, place);
 }
 
 } // namespace compop

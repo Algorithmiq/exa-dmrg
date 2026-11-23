@@ -134,6 +134,8 @@ void prof_take_snap(ProfSnap &s, const SweepTimers &t, double ooc_save_wait, dou
     s.csg_bsb = cprof_get("compSg/bsblock");
     s.csg_rec = cprof_get("compSg/recipe");
     s.csg_form = cprof_get("compSg/form");
+    s.csg_rec_build = cprof_get("compSg/recipe/build");
+    s.csg_plan = cprof_get("compSg/form/plan");
     s.csg_red = cprof_get("compSg/reduce");
     s.csg_unp = cprof_get("compSg/unpack");
     s.csg_rdir = cprof_get("compSg/reduce-dir");
@@ -147,12 +149,22 @@ void prof_take_snap(ProfSnap &s, const SweepTimers &t, double ooc_save_wait, dou
     s.fq_pack = cprof_get("formPQ/pack");
     s.fq_rowg = cprof_get("formPQ/rowg");
     s.fq_alloc = cprof_get("formPQ/alloc");
+    s.fq_shells = cprof_get("formPQ/shells");
+    s.fq_ctx = cprof_get("formPQ/ctx");
+    s.fq_trim = cprof_get("formPQ/trim");
     for (int f = 0; f < 2; ++f) {
         const std::string pre = f == 0 ? "formPQ/" : "compSg/";
         s.col_gemm[f][0] = cprof_get((pre + "col-gemm").c_str());
         s.col_gemm[f][1] = cprof_get((pre + "col-gflop").c_str());
         s.col_gemm[f][2] = cprof_get((pre + "col-gmn").c_str());
         s.col_gemm[f][3] = cprof_get((pre + "col-calls").c_str());
+    }
+    for (int f = 0; f < 3; ++f) {
+        const std::string pre = std::string("fill/") + "PQS"[f];
+        s.fill[f][0] = cprof_get((pre + "/allowed").c_str());
+        s.fill[f][1] = cprof_get((pre + "/nonzero").c_str());
+        s.fill[f][2] = cprof_get((pre + "/pairs-nz").c_str());
+        s.fill[f][3] = cprof_get((pre + "/pairs-src").c_str());
     }
     s.csg_f[0] = cprof_get("compSg/form/gather");
     s.csg_f[1] = cprof_get("compSg/form/gemm");
@@ -169,6 +181,14 @@ void prof_take_snap(ProfSnap &s, const SweepTimers &t, double ooc_save_wait, dou
     s.fq_cmp = cprof_get("formPQ/complete");
     s.ab_load = cprof_get("ooc/ab-load");
     s.ab_up = cprof_get("ooc/ab-upload");
+    s.ab_wait = cprof_get("ooc/ab-load-wait");
+    s.mc_res = cprof_get("mvctor/resolve");
+    s.mc_up = cprof_get("mvctor/upload");
+    s.mc_rel = cprof_get("mvctor/release");
+    s.mc_buf = cprof_get("mvctor/buffers");
+    s.g_unpark = cprof_get("grow/unpark");
+    s.g_spill = cprof_get("grow/ab_spill");
+    s.g_submit = cprof_get("grow/ab_submit");
     s.fq_wait = cprof_get("formPQ/ooc-wait");
     s.fq_desc = cprof_get("formPQ/wdesc");
     s.fq_zero = cprof_get("formPQ/slab-zero");
@@ -228,6 +248,12 @@ void prof_take_snap(ProfSnap &s, const SweepTimers &t, double ooc_save_wait, dou
     s.d_shr = cprof_get("dec/share");
     s.d_asm = cprof_get("dec/assemble");
     s.d_noi = cprof_get("dec/noise");
+    s.p_plan = cprof_get("pred/plan");
+    s.p_form = cprof_get("pred/form");
+    s.p_run = cprof_get("pred/run");
+    s.p_shr = cprof_get("pred/share");
+    s.p_part = cprof_get("pred/part");
+    s.p_iso = cprof_get("pred/iso");
 }
 
 void prof_emit_summary(const RunContext &ctx,
@@ -663,13 +689,17 @@ void prof_emit_summary(const RunContext &ctx,
     col_gemm_row(0);
     kid(4, "row gather", "[GPU·IO]", dl(a.fq_rowg, b.fq_rowg));
     kid(4, "alloc", "[GPU]", dl(a.fq_alloc, b.fq_alloc));
+    kid(4, "shells (+ Q diagonals)", "[CPU·IO]", dl(a.fq_shells, b.fq_shells));
+    kid(4, "sources (upload)", "[CPU·IO]", dl(a.fq_ctx, b.fq_ctx));
+    kid(4, "release", "[GPU]", dl(a.fq_trim, b.fq_trim));
     kid(4,
         "(other)",
         "[CPU]",
         b_fpq - f_gemm - f_kern - f_h2d - f_d2h - f_hp - dl(a.b_fp1, b.b_fp1) - dl(a.fq_prep, b.fq_prep)
             - dl(a.fq_cmp, b.fq_cmp) - dl(a.fq_wait, b.fq_wait) - dl(a.fq_desc, b.fq_desc) - dl(a.fq_vote, b.fq_vote)
             - dl(a.fq_rows, b.fq_rows) - dl(a.fq_rowx, b.fq_rowx) - dl(a.fq_rowg, b.fq_rowg)
-            - dl(a.fq_alloc, b.fq_alloc));
+            - dl(a.fq_alloc, b.fq_alloc) - dl(a.fq_shells, b.fq_shells) - dl(a.fq_ctx, b.fq_ctx)
+            - dl(a.fq_trim, b.fq_trim));
     { // Executor reduction kernels, summed over all its users (formPQ + grow + comp-S): the four
         // parts have different fixes, and this is a process-global counter — not a sub-split of the
         // formPQ row above.
@@ -684,6 +714,29 @@ void prof_emit_summary(const RunContext &ctx,
                          g,
                          r,
                          ac);
+    }
+    { // The fill of the completed forming regions: the layouts' volume, the nonzero blocks in it and
+        // what a layout of the sector pairs (slot classes) with a nonzero or a source block would carry.
+        for (int f = 0; f < 3; ++f) {
+            const double all = dl(a.fill[f][0], b.fill[f][0]);
+            if (all <= 0.0)
+                continue;
+            const double nz = dl(a.fill[f][1], b.fill[f][1]), pnz = dl(a.fill[f][2], b.fill[f][2]),
+                         psrc = dl(a.fill[f][3], b.fill[f][3]);
+            std::fprintf(stderr,
+                         "      [fill] %c completion layout %.1f GB · nonzero blocks %.1f GB (%.1f%%) · %s with a "
+                         "nonzero block %.1f GB (%.1f%%)",
+                         "PQS"[f],
+                         all,
+                         nz,
+                         100.0 * nz / all,
+                         f == 2 ? "slot classes" : "sector pairs",
+                         pnz,
+                         100.0 * pnz / all);
+            if (f < 2)
+                std::fprintf(stderr, " · with a source block %.1f GB (%.1f%%)", psrc, 100.0 * psrc / all);
+            std::fprintf(stderr, "\n");
+        }
     }
     { // The matvec's kern bucket by kernel class + how often each launches: the chunk count per
         // apply is what the U/V budget (VRAM pressure) drives, and this line shows which class
@@ -740,10 +793,17 @@ void prof_emit_summary(const RunContext &ctx,
         row(2, "compS-form-gpu (MPI)", "[GPU·CPU·IO]", b_csfg, sbuf);
         kid(4, "bsblock (store walk)", "[CPU]", dl(a.csg_bsb, b.csg_bsb));
         kid(4, "recipe (host,replic)", "[CPU]", csg_rec);
+        const double rec_build = dl(a.csg_rec_build, b.csg_rec_build);
+        if (rec_build > 0.05) {
+            kid(6, "contributions", "[CPU]", rec_build);
+            kid(6, "owner filter + layout", "[CPU]", csg_rec - rec_build);
+        }
         kid(4, "form (gpu+D2H)", "[GPU·IO]", csg_form);
         { // the forming's device phases (deep level: the marks need syncs) + the volume moved
             double f[6];
-            double named = 0.0;
+            const double plan = dl(a.csg_plan, b.csg_plan);
+            kid(6, "plan (host)", "[CPU]", plan);
+            double named = plan;
             for (int i = 0; i < 6; ++i) {
                 f[i] = dl(a.csg_f[i], b.csg_f[i]);
                 named += f[i];
@@ -867,6 +927,10 @@ void prof_emit_summary(const RunContext &ctx,
     kid(4, "krylov", "[CPU]", h_kry);
     kid(4, "planEnum", "[CPU]", h_plan);
     kid(4, "ctorAlloc(upload)", "[CPU·IO]", h_alloc);
+    kid(6, "resolve", "[CPU]", dl(a.mc_res, b.mc_res));
+    kid(6, "upload", "[CPU·IO]", dl(a.mc_up, b.mc_up));
+    kid(6, "release (regions, park)", "[IO]", dl(a.mc_rel, b.mc_rel));
+    kid(6, "buffers", "[GPU]", dl(a.mc_buf, b.mc_buf));
     kid(4, "ctorGroup", "[CPU]", h_grp);
     kid(4, "ctorForm", "[GPU]", h_form);
     kid(4,
@@ -951,7 +1015,15 @@ void prof_emit_summary(const RunContext &ctx,
     // Price of handing the cre/des region to the solve: the grow rebuilds its own side.
     const double g_reh = dl(a.g_reh, b.g_reh);
     kid(2, "cd-rehydrate (MPI)", "[IO]", g_reh);
-    kid(2, "(other)", "[CPU]", d_grow - g_proj - g_fq - g_fp - g_con - g_sh - dl(a.g_hyd, b.g_hyd) - g_reh);
+    const double g_unp = dl(a.g_unpark, b.g_unpark), g_spl = dl(a.g_spill, b.g_spill),
+                 g_sub = dl(a.g_submit, b.g_submit);
+    kid(2, "unpark (stash)", "[IO]", g_unp);
+    kid(2, "A/B spill (move out)", "[CPU]", g_spl);
+    kid(2, "A/B spill writer wait", "[IO]", g_sub);
+    kid(2,
+        "(other)",
+        "[CPU]",
+        d_grow - g_proj - g_fq - g_fp - g_con - g_sh - dl(a.g_hyd, b.g_hyd) - g_reh - g_unp - g_spl - g_sub);
     // measure [CPU] — the frozen sweep's per-bond RDM/observable hook (owner-distributed
     // per-element evaluation on the host) + its forced host-hydration windows. Zero outside
     // measurement sweeps, so the row only appears there.
@@ -962,27 +1034,47 @@ void prof_emit_summary(const RunContext &ctx,
         kid(2, "eval (elements)", "[CPU]", d_meas - d_msh);
     }
     // predict [CPU] — White wavefunction transformation
-    row(0, "predict", "[CPU]", dl(a.pred, b.pred), "");
+    {
+        const double d_pred = dl(a.pred, b.pred);
+        row(0, "predict", "[CPU]", d_pred, "");
+        const double p_plan = dl(a.p_plan, b.p_plan), p_form = dl(a.p_form, b.p_form);
+        const double p_run = dl(a.p_run, b.p_run), p_shr = dl(a.p_shr, b.p_shr);
+        const double p_part = dl(a.p_part, b.p_part), p_iso = dl(a.p_iso, b.p_iso);
+        if (p_part + p_shr + p_iso > 0.05) {
+            kid(2, "isometries", "[CPU·IO]", p_iso);
+            kid(2, "parts (per root)", "[CPU·GPU]", p_part);
+            kid(4, "plan (units, owners)", "[CPU]", p_plan);
+            kid(4, "form (host GEMMs, queue)", "[CPU]", p_form);
+            kid(4, "run (device batch)", "[GPU·IO]", p_run);
+            kid(4, "(other)", "[CPU]", p_part - p_plan - p_form - p_run);
+            kid(2, "share (MPI)", "[IO]", p_shr);
+            kid(2, "(other)", "[CPU]", d_pred - p_iso - p_part - p_shr);
+        }
+    }
     // ooc [IO] — disk save + load (async residual: the wait not hidden behind
     // compute)
-    // The A/B spill of the block a bond does not grow is read back before its solve, synchronously.
+    // The A/B spill of the block a bond does not grow is read back before its solve, from the read
+    // ahead of the bond before when there is one (its wait is the part not hidden).
     const double d_os = dl(a.os, b.os), d_ol = dl(a.ol, b.ol), d_ab = dl(a.ab_load, b.ab_load);
     row(0, "ooc", "[IO]", d_os + d_ol + d_ab, "");
     kid(2, "save", "[IO]", d_os);
     kid(2, "load", "[IO]", d_ol);
     kid(2, "A/B spill read (before the solve)", "[IO]", d_ab);
+    kid(4, "read-ahead wait", "[IO]", dl(a.ab_wait, b.ab_wait));
     kid(4, "upload (H2D)", "[IO]", dl(a.ab_up, b.ab_up));
     if (deep) { // profiling=3: grow host-prep breakdown + glibc arena
                 // fragmentation
         std::fprintf(stderr,
                      "        [debug] grow host-prep: staging-concat %.1f · "
                      "out-split %.1f · sort %.1f · "
-                     "op_dptr %.1f · ptr-build %.1f s\n",
+                     "op_dptr %.1f · ptr-build %.1f · pre-reduction arrays %.1f · reduction arrays %.1f s\n",
                      dl(a.hp[1], b.hp[1]),
                      dl(a.hp[6], b.hp[6]),
                      dl(a.hp[2], b.hp[2]),
                      dl(a.hp[0], b.hp[0]),
-                     dl(a.hp[3], b.hp[3]));
+                     dl(a.hp[3], b.hp[3]),
+                     dl(a.hp[4], b.hp[4]),
+                     dl(a.hp[5], b.hp[5]));
         MallocInfo mi;
         if (malloc_info(mi))
             std::fprintf(stderr,

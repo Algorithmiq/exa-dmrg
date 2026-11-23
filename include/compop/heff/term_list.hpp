@@ -36,10 +36,10 @@ struct HTerm {
     bool sys_jw = false; // apply the sys|env coupling parity
     SymPayload sym;
     int owner = 0; // the rank that applies the term (Distribution)
-    // The COMPOP_COST_DUMP key (U(1); -1: none): 8 · the canonical pair index of the key the owner
-    // is computed from (compop_pair_index; for an S term the diagonal pair of (i, s)) + the class:
-    // 0 two-index term, 1 S coupling, 2 internal two-index coupling, 3 internal S coupling,
-    // 4 round-robin term (the running index in place of the pair index).
+    // The COMPOP_COST_DUMP key (-1: none): 8 · the canonical pair index of the key the owner is
+    // computed from (compop_pair_index over the owner map's sites; for an S term the diagonal pair of
+    // its site) + the class: 0 two-index term, 1 S coupling, 2 internal two-index coupling, 3 internal
+    // S coupling, 4 one-side or round-robin term (the running index in place of the pair index).
     int cost_key = -1;
     // The blocks of one operator this term applies (the matvec by cells): keep_side 0 = L, 1 = R, -1 =
     // all; then only the blocks whose bra sector b has keep_bra[b] != 0. The term is linear in the

@@ -67,6 +67,9 @@ void gpu_allreduce_host_region(double*, std::size_t, const Comm&) {
     // Unreachable by contract (callers gate on compop_nccl_available() == false here).
     throw std::runtime_error("gpu_allreduce_host_region: built without the GPU backend");
 }
+void gpu_allreduce_host_spans(const std::vector<std::pair<double*, std::size_t>>&, const Comm&) {
+    throw std::runtime_error("gpu_allreduce_host_spans: built without the GPU backend");
+}
 void gpu_bcast_region(double*, std::size_t n, int, const Comm& comm) {
     if (comm.size > 1 && n)
         no_gpu(__func__);
@@ -106,7 +109,8 @@ void gpu_alltoallv_region_mpi(const double*,
                               double*,
                               const std::vector<std::size_t>&,
                               const std::vector<std::size_t>& recv_n,
-                              const Comm&) {
+                              const Comm&,
+                              bool) {
     for (std::size_t p = 0; p < send_n.size(); ++p)
         if (send_n[p] || recv_n[p])
             no_gpu(__func__);
@@ -171,6 +175,7 @@ void GpuDenseBatch::run() {
     throw std::runtime_error("GpuDenseBatch: built without the GPU backend");
 }
 void GpuDenseBatch::download(int, double*, std::size_t) const {}
+void GpuDenseBatch::download(const std::vector<std::pair<int, double*>>&) const {}
 int gpu_span_open() {
     return 0;
 }
@@ -253,6 +258,10 @@ void gpu_upload_stage_issue(int, double*, std::size_t n) {
         no_gpu(__func__);
 }
 void gpu_upload_stage_drain() {}
+void gpu_lane_download(double*, const double*, std::size_t n) {
+    if (n)
+        throw std::runtime_error("gpu_lane_download: built without the GPU backend");
+}
 void compop_nccl_finalize(const Comm&) {}
 void compop_nccl_finalize_all() {}
 
@@ -353,6 +362,7 @@ std::size_t gpu_free_vram_bytes() {
     return 0;
 }
 void gpu_download_diag(const double*, int, int, double*) {}
+void gpu_download_diags(const double*, const std::vector<std::array<long, 3>>&, double*) {}
 std::size_t gpu_total_vram_bytes() {
     return 0;
 }
@@ -442,6 +452,11 @@ void gpu_block_dots(const double*,
                     const std::vector<int>& beg,
                     std::vector<double>&) {
     if (beg.size() > 1)
+        no_gpu(__func__);
+}
+void gpu_segments_nonzero(const double*, const std::vector<std::array<long, 2>>& segs, std::vector<char>& nz) {
+    nz.assign(segs.size(), 0);
+    if (!segs.empty())
         no_gpu(__func__);
 }
 void gpu_bs_cd_release_arm() {}

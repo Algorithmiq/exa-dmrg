@@ -7,6 +7,7 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <exception>
 #include <map>
 #include <stdexcept>
 #include <unordered_map>
@@ -61,6 +62,45 @@ struct DotIndex {
 const SymmetryRules& u1_rules() {
     return symmetry_rules(SymMode::U1);
 }
+
+// Builds a recipe in independent chunks on the threads and appends them in chunk order. A chunk's
+// contributions carry an index into `cand` as their dot; the ids into the shared pool are assigned
+// in the appended order, so the recipe and the dot ids equal a serial build's.
+template <class Build>
+void build_chunked(int nchunk,
+                   const std::vector<DenseMatrix>& cand,
+                   std::vector<DenseMatrix>& dots,
+                   std::vector<SContrib>& recipe,
+                   const Build& build) {
+    std::vector<std::vector<SContrib>> part(static_cast<std::size_t>(nchunk));
+    std::vector<std::exception_ptr> err(static_cast<std::size_t>(nchunk));
+#pragma omp parallel for schedule(dynamic, 1)
+    for (int q = 0; q < nchunk; ++q) {
+        try {
+            build(q, part[static_cast<std::size_t>(q)]);
+        }
+        catch (...) {
+            err[static_cast<std::size_t>(q)] = std::current_exception();
+        }
+    }
+    for (const std::exception_ptr& e : err)
+        if (e)
+            std::rethrow_exception(e);
+    DotIndex didx(dots);
+    std::vector<int> id(cand.size(), -1);
+    std::size_t n = recipe.size();
+    for (const std::vector<SContrib>& pc : part)
+        n += pc.size();
+    recipe.reserve(n);
+    for (std::vector<SContrib>& pc : part)
+        for (SContrib& c : pc) {
+            int& d = id[static_cast<std::size_t>(c.did)];
+            if (d < 0)
+                d = didx.id(cand[static_cast<std::size_t>(c.did)]);
+            c.did = d;
+            recipe.push_back(c);
+        }
+}
 } // namespace
 
 // The complementary S forming recipe, env dot order: X's S extended by the site and the terms with one
@@ -80,67 +120,79 @@ void comp_S_recipe_env(const RenormBlock& X,
     const DenseMatrix oP = so.parity.to_dense();
     const std::vector<int>& Sorb = X.e.orbs;
     const int ne = static_cast<int>(externals.size());
-    DotIndex didx(dots);
-    auto dotid = [&](const DenseMatrix& D) { return didx.id(D); };
-    auto rec = [&](int i, int s, const BlockSparseOp& src, const DenseMatrix& D, double w, bool tr) {
-        recipe.push_back(
-            {{i, s, 0, 0}, dotid(D), &src, w, tr, false, false, recipe_code(Fam::S)}); // env: parity in dot
-    };
-    for (int ii = 0; ii < ne; ++ii)
-        for (int s = 0; s < 2; ++s) {
-            const int i = externals[ii];
-            rec(i, s, X.S.m.at({i, s}), oP, 1.0, false);
-            const double hip = ints.h(i, p, s);
-            if (hip != 0.0)
-                rec(i, s, bx.IX, oa[s], 0.5 * hip, false);
-            for (int t = 0; t < 2; ++t) {
-                for (int gk : Sorb)
-                    for (int gl : Sorb) { // j=p
-                        const double v = ints.v(i, p, gk, gl, s, t);
-                        if (v == 0.0)
-                            continue;
-                        const Fetched2 f = fetch_B(u1_rules(), X, {gk, gl, t, t}); // base-only store (KY09 §III.A)
-                        if (f.op)
-                            rec(i, s, *f.op, oa[s], v * f.sign, f.tr);
-                    }
-                for (int gj : Sorb)
-                    for (int gl : Sorb) { // k=p (X.A^T)
-                        const double v = ints.v(i, gj, p, gl, s, t);
-                        if (v == 0.0)
-                            continue;
-                        const Fetched2 f = fetch_A(u1_rules(), X, {gj, gl, s, t});
-                        if (f.op)
-                            rec(i, s, *f.op, oc[t], v * f.sign, !f.tr);
-                    }
-                for (int gj : Sorb)
-                    for (int gk : Sorb) { // l=p
-                        const double v = ints.v(i, gj, gk, p, s, t);
-                        if (v == 0.0)
-                            continue;
-                        const Fetched2 f = fetch_B(u1_rules(), X, {gk, gj, t, s});
-                        if (f.op)
-                            rec(i, s, *f.op, oa[t], -v * f.sign, f.tr);
-                    }
-                for (int gj : Sorb) { // {k,l}=p
-                    const double v = ints.v(i, gj, p, p, s, t);
-                    if (v != 0.0)
-                        rec(i, s, bx.des(loc(X, gj), s), matmul(matmul(oc[t], oa[t]), oP), v, false);
-                }
-                for (int gl : Sorb) { // {j,k}=p
-                    const double v = ints.v(i, p, p, gl, s, t);
-                    if (v != 0.0)
-                        rec(i, s, bx.des(loc(X, gl), t), matmul(matmul(oc[t], oP), oa[s]), v, false);
-                }
-                for (int gk : Sorb) { // {j,l}=p
-                    const double v = ints.v(i, p, gk, p, s, t);
-                    if (v != 0.0)
-                        rec(i, s, bx.cre(loc(X, gk), t), matmul(matmul(oP, oa[t]), oa[s]), v, false);
-                }
-                const double vppp = ints.v(i, p, p, p, s, t);
-                if (vppp != 0.0)
-                    rec(i, s, bx.IX, matmul(matmul(oc[t], oa[t]), oa[s]), vppp, false);
-            }
+    // The dots: P, a_s, a†_t, then per t the {k,l}=p product and per (s,t) the {j,k}, {j,l} and
+    // {j,k,l}=p products.
+    std::vector<DenseMatrix> cand = {oP, oa[0], oa[1], oc[0], oc[1]};
+    for (int t = 0; t < 2; ++t)
+        cand.push_back(matmul(matmul(oc[t], oa[t]), oP));
+    for (int s = 0; s < 2; ++s)
+        for (int t = 0; t < 2; ++t) {
+            cand.push_back(matmul(matmul(oc[t], oP), oa[s]));
+            cand.push_back(matmul(matmul(oP, oa[t]), oa[s]));
+            cand.push_back(matmul(matmul(oc[t], oa[t]), oa[s]));
         }
+    const auto d_a = [](int s) { return 1 + s; };
+    const auto d_c = [](int t) { return 3 + t; };
+    const auto d_kl = [](int t) { return 5 + t; };
+    const auto d_st = [](int s, int t, int k) { return 7 + 3 * (2 * s + t) + k; };
+    build_chunked(2 * ne, cand, dots, recipe, [&](int q, std::vector<SContrib>& part) {
+        const int ii = q / 2, s = q % 2;
+        auto rec = [&](int ki, int ks, const BlockSparseOp& src, int d, double w, bool tr) {
+            part.push_back({{ki, ks, 0, 0}, d, &src, w, tr, false, false, recipe_code(Fam::S)}); // env: parity in dot
+        };
+        const int i = externals[ii];
+        rec(i, s, X.S.m.at({i, s}), 0, 1.0, false);
+        const double hip = ints.h(i, p, s);
+        if (hip != 0.0)
+            rec(i, s, bx.IX, d_a(s), 0.5 * hip, false);
+        for (int t = 0; t < 2; ++t) {
+            for (int gk : Sorb)
+                for (int gl : Sorb) { // j=p
+                    const double v = ints.v(i, p, gk, gl, s, t);
+                    if (v == 0.0)
+                        continue;
+                    const Fetched2 f = fetch_B(u1_rules(), X, {gk, gl, t, t}); // base-only store (KY09 §III.A)
+                    if (f.op)
+                        rec(i, s, *f.op, d_a(s), v * f.sign, f.tr);
+                }
+            for (int gj : Sorb)
+                for (int gl : Sorb) { // k=p (X.A^T)
+                    const double v = ints.v(i, gj, p, gl, s, t);
+                    if (v == 0.0)
+                        continue;
+                    const Fetched2 f = fetch_A(u1_rules(), X, {gj, gl, s, t});
+                    if (f.op)
+                        rec(i, s, *f.op, d_c(t), v * f.sign, !f.tr);
+                }
+            for (int gj : Sorb)
+                for (int gk : Sorb) { // l=p
+                    const double v = ints.v(i, gj, gk, p, s, t);
+                    if (v == 0.0)
+                        continue;
+                    const Fetched2 f = fetch_B(u1_rules(), X, {gk, gj, t, s});
+                    if (f.op)
+                        rec(i, s, *f.op, d_a(t), -v * f.sign, f.tr);
+                }
+            for (int gj : Sorb) { // {k,l}=p
+                const double v = ints.v(i, gj, p, p, s, t);
+                if (v != 0.0)
+                    rec(i, s, bx.des(loc(X, gj), s), d_kl(t), v, false);
+            }
+            for (int gl : Sorb) { // {j,k}=p
+                const double v = ints.v(i, p, p, gl, s, t);
+                if (v != 0.0)
+                    rec(i, s, bx.des(loc(X, gl), t), d_st(s, t, 0), v, false);
+            }
+            for (int gk : Sorb) { // {j,l}=p
+                const double v = ints.v(i, p, gk, p, s, t);
+                if (v != 0.0)
+                    rec(i, s, bx.cre(loc(X, gk), t), d_st(s, t, 1), v, false);
+            }
+            const double vppp = ints.v(i, p, p, p, s, t);
+            if (vppp != 0.0)
+                rec(i, s, bx.IX, d_st(s, t, 2), vppp, false);
+        }
+    });
 }
 
 // The sys dot order counterpart: the dot folds the JW block parity via bs_diag_mul_left/right(bx.PX,·); since
@@ -159,70 +211,82 @@ void comp_S_recipe_sys(const RenormBlock& X,
     const DenseMatrix Idot = so.identity.to_dense();
     const std::vector<int>& Sorb = X.e.orbs;
     const int ne = static_cast<int>(externals.size());
-    DotIndex didx(dots);
-    auto dotid = [&](const DenseMatrix& D) { return didx.id(D); };
-    auto rec =
-        [&](int i, int s, const BlockSparseOp& src, const DenseMatrix& D, double w, bool tr, bool parBra, bool parKet) {
-            recipe.push_back({{i, s, 0, 0}, dotid(D), &src, w, tr, parBra, parKet, recipe_code(Fam::S)});
-        };
-    for (int ii = 0; ii < ne; ++ii)
-        for (int s = 0; s < 2; ++s) {
-            const int i = externals[ii];
-            rec(i, s, X.S.m.at({i, s}), Idot, 1.0, false, false, false);
-            const double hip = ints.h(i, p, s);
-            if (hip != 0.0)
-                rec(i, s, bx.PX, oa[s], 0.5 * hip, false, false, false);
-            for (int t = 0; t < 2; ++t) {
-                // Base-only store (KY09 §III.A): non-canonical B reads become canonical + transpose; the
-                // par flags anchor to the stored matrix (M = op_tr(P_pb·S·P_pk)), so a fetched
-                // transpose flips tr and swaps parBra↔parKet. A partners are a pure sign.
-                for (int gk : Sorb)
-                    for (int gl : Sorb) { // j=p : diag_mul_right(X.B, PX) → parKet
-                        const double v = ints.v(i, p, gk, gl, s, t);
-                        if (v == 0.0)
-                            continue;
-                        const Fetched2 f = fetch_B(u1_rules(), X, {gk, gl, t, t});
-                        if (f.op)
-                            rec(i, s, *f.op, oa[s], v, f.tr, f.tr, !f.tr);
-                    }
-                for (int gj : Sorb)
-                    for (int gl : Sorb) { // k=p : diag_mul_left(PX, X.A^T) → transpose + parity(X.A.ket)
-                        const double v = ints.v(i, gj, p, gl, s, t);
-                        if (v == 0.0)
-                            continue;
-                        const Fetched2 f = fetch_A(u1_rules(), X, {gj, gl, s, t});
-                        if (f.op)
-                            rec(i, s, *f.op, oc[t], v * f.sign, true, false, true);
-                    }
-                for (int gj : Sorb)
-                    for (int gk : Sorb) { // l=p : diag_mul_left(PX, X.B) → parBra
-                        const double v = ints.v(i, gj, gk, p, s, t);
-                        if (v == 0.0)
-                            continue;
-                        const Fetched2 f = fetch_B(u1_rules(), X, {gk, gj, t, s});
-                        if (f.op)
-                            rec(i, s, *f.op, oa[t], -v, f.tr, !f.tr, f.tr);
-                    }
-                for (int gj : Sorb) { // {k,l}=p : bx.des, no parity
-                    const double v = ints.v(i, gj, p, p, s, t);
-                    if (v != 0.0)
-                        rec(i, s, bx.des(loc(X, gj), s), matmul(oc[t], oa[t]), v, false, false, false);
-                }
-                for (int gl : Sorb) { // {j,k}=p : diag_mul_right(diag_mul_left(PX, des), PX) → parBra+parKet
-                    const double v = ints.v(i, p, p, gl, s, t);
-                    if (v != 0.0)
-                        rec(i, s, bx.des(loc(X, gl), t), matmul(oc[t], oa[s]), v, false, true, true);
-                }
-                for (int gk : Sorb) { // {j,l}=p : bx.cre, no parity
-                    const double v = ints.v(i, p, gk, p, s, t);
-                    if (v != 0.0)
-                        rec(i, s, bx.cre(loc(X, gk), t), matmul(oa[t], oa[s]), v, false, false, false);
-                }
-                const double vppp = ints.v(i, p, p, p, s, t);
-                if (vppp != 0.0)
-                    rec(i, s, bx.PX, matmul(matmul(oc[t], oa[t]), oa[s]), vppp, false, false, false);
-            }
+    // The dots: 1, a_s, a†_t, then per t the {k,l}=p product and per (s,t) the {j,k}, {j,l} and
+    // {j,k,l}=p products.
+    std::vector<DenseMatrix> cand = {Idot, oa[0], oa[1], oc[0], oc[1]};
+    for (int t = 0; t < 2; ++t)
+        cand.push_back(matmul(oc[t], oa[t]));
+    for (int s = 0; s < 2; ++s)
+        for (int t = 0; t < 2; ++t) {
+            cand.push_back(matmul(oc[t], oa[s]));
+            cand.push_back(matmul(oa[t], oa[s]));
+            cand.push_back(matmul(matmul(oc[t], oa[t]), oa[s]));
         }
+    const auto d_a = [](int s) { return 1 + s; };
+    const auto d_c = [](int t) { return 3 + t; };
+    const auto d_kl = [](int t) { return 5 + t; };
+    const auto d_st = [](int s, int t, int k) { return 7 + 3 * (2 * s + t) + k; };
+    build_chunked(2 * ne, cand, dots, recipe, [&](int q, std::vector<SContrib>& part) {
+        const int ii = q / 2, s = q % 2;
+        auto rec = [&](int ki, int ks, const BlockSparseOp& src, int d, double w, bool tr, bool parBra, bool parKet) {
+            part.push_back({{ki, ks, 0, 0}, d, &src, w, tr, parBra, parKet, recipe_code(Fam::S)});
+        };
+        const int i = externals[ii];
+        rec(i, s, X.S.m.at({i, s}), 0, 1.0, false, false, false);
+        const double hip = ints.h(i, p, s);
+        if (hip != 0.0)
+            rec(i, s, bx.PX, d_a(s), 0.5 * hip, false, false, false);
+        for (int t = 0; t < 2; ++t) {
+            // Base-only store (KY09 §III.A): non-canonical B reads become canonical + transpose; the
+            // par flags anchor to the stored matrix (M = op_tr(P_pb·S·P_pk)), so a fetched
+            // transpose flips tr and swaps parBra↔parKet. A partners are a pure sign.
+            for (int gk : Sorb)
+                for (int gl : Sorb) { // j=p : diag_mul_right(X.B, PX) → parKet
+                    const double v = ints.v(i, p, gk, gl, s, t);
+                    if (v == 0.0)
+                        continue;
+                    const Fetched2 f = fetch_B(u1_rules(), X, {gk, gl, t, t});
+                    if (f.op)
+                        rec(i, s, *f.op, d_a(s), v, f.tr, f.tr, !f.tr);
+                }
+            for (int gj : Sorb)
+                for (int gl : Sorb) { // k=p : diag_mul_left(PX, X.A^T) → transpose + parity(X.A.ket)
+                    const double v = ints.v(i, gj, p, gl, s, t);
+                    if (v == 0.0)
+                        continue;
+                    const Fetched2 f = fetch_A(u1_rules(), X, {gj, gl, s, t});
+                    if (f.op)
+                        rec(i, s, *f.op, d_c(t), v * f.sign, true, false, true);
+                }
+            for (int gj : Sorb)
+                for (int gk : Sorb) { // l=p : diag_mul_left(PX, X.B) → parBra
+                    const double v = ints.v(i, gj, gk, p, s, t);
+                    if (v == 0.0)
+                        continue;
+                    const Fetched2 f = fetch_B(u1_rules(), X, {gk, gj, t, s});
+                    if (f.op)
+                        rec(i, s, *f.op, d_a(t), -v, f.tr, !f.tr, f.tr);
+                }
+            for (int gj : Sorb) { // {k,l}=p : bx.des, no parity
+                const double v = ints.v(i, gj, p, p, s, t);
+                if (v != 0.0)
+                    rec(i, s, bx.des(loc(X, gj), s), d_kl(t), v, false, false, false);
+            }
+            for (int gl : Sorb) { // {j,k}=p : diag_mul_right(diag_mul_left(PX, des), PX) → parBra+parKet
+                const double v = ints.v(i, p, p, gl, s, t);
+                if (v != 0.0)
+                    rec(i, s, bx.des(loc(X, gl), t), d_st(s, t, 0), v, false, true, true);
+            }
+            for (int gk : Sorb) { // {j,l}=p : bx.cre, no parity
+                const double v = ints.v(i, p, gk, p, s, t);
+                if (v != 0.0)
+                    rec(i, s, bx.cre(loc(X, gk), t), d_st(s, t, 1), v, false, false, false);
+            }
+            const double vppp = ints.v(i, p, p, p, s, t);
+            if (vppp != 0.0)
+                rec(i, s, bx.PX, d_st(s, t, 2), vppp, false, false, false);
+        }
+    });
 }
 
 namespace {
@@ -681,19 +745,17 @@ int sh_contrib_owner(const Distribution& dist, const SContrib& c, const RenormBl
 void filter_sh_recipe(const Distribution& dist, std::vector<SContrib>& recipe, const RenormBlock& X, bool zero_weight) {
     if (dist.size() <= 1)
         return;
-    std::vector<SContrib> kept;
-    kept.reserve(recipe.size());
-    for (SContrib c : recipe) {
-        if (c.family == recipe_code(Fam::S) || c.family == recipe_code(Fam::H)) {
-            if (sh_contrib_owner(dist, c, X) != dist.rank()) {
-                if (!zero_weight)
-                    continue; // drop (grow: the projection uniformizes the structure)
-                c.w = 0.0;    // keep as zero (matvec: unprojected S needs rank-uniform structure → flat merge)
-            }
-        }
-        kept.push_back(c);
+    const auto foreign = [&](const SContrib& c) {
+        return (c.family == recipe_code(Fam::S) || c.family == recipe_code(Fam::H))
+               && sh_contrib_owner(dist, c, X) != dist.rank();
+    };
+    if (!zero_weight) { // drop (grow: the projection uniformizes the structure)
+        recipe.erase(std::remove_if(recipe.begin(), recipe.end(), foreign), recipe.end());
+        return;
     }
-    recipe.swap(kept);
+    for (SContrib& c : recipe) // keep as zero (matvec: unprojected S needs rank-uniform structure → flat merge)
+        if (foreign(c))
+            c.w = 0.0;
 }
 
 void comp_grow_recipe(const RunContext& run,

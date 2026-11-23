@@ -205,17 +205,47 @@ void keep_rows(std::vector<Fac>& facs, const std::vector<std::pair<int, int>>& r
     facs = std::move(kept);
 }
 
-// The S split of a bond: every rank's GEMM flops of its other terms (h.terms and post; each rank
-// its own, one all-gather), the comp-S keys costed by row sector from their structure against the
-// other half's cre factors, the parts of the sys half and then of the env half placed on top of
-// the loads. form(place_sys, place_env) forms the comp-S: on the device region the placers see the
-// region layout and the rank downloads its rows; otherwise the completed factors are cut to them.
-template <class Form>
-void form_split_s(CompH& h, const TermList& post, Form&& form, bool region, const RunContext& run) {
-    const Distribution& dist = run.dist;
-    CProfScope _sp("build/compS-split");
-    const U1TermCost tc(h.target, h.sysSecs, h.envSecs);
-    // Costed in parallel, summed in a fixed order: the placement must not move from run to run.
+using FacMap = std::map<std::array<int, 2>, const std::vector<Fac>*>;
+
+// The placer of one half's comp-S keys from the region layout: one shape-only factor per dot id
+// (its ranks set in SU(2)), handed to place(side, factors).
+template <class Place>
+SPlacer shape_placer(Place& place, int side) {
+    return [&place, side](const SLayout& lay,
+                          const std::vector<DenseMatrix>& dots,
+                          const std::vector<std::array<int, 3>>& ranks) -> const SSplit* {
+        std::map<std::array<int, 2>, std::vector<Fac>> shapes;
+        for (const auto& kv : lay) {
+            std::map<int, Fac> by;
+            for (const SSlot& sl : kv.second) {
+                Fac& f = by[sl.did];
+                if (f.block.bra.empty()) {
+                    f.dot = dots[static_cast<std::size_t>(sl.did)];
+                    if (!ranks.empty()) {
+                        const std::array<int, 3>& r = ranks[static_cast<std::size_t>(sl.did)];
+                        f.two_k_src = r[0];
+                        f.two_k_dot = r[1];
+                        f.two_k_out = r[2];
+                    }
+                }
+                f.block.bra.push_back(sl.ob);
+                f.block.ket.push_back(sl.ok);
+            }
+            std::vector<Fac>& v = shapes[kv.first];
+            for (auto& d : by)
+                v.push_back(std::move(d.second));
+        }
+        FacMap sf;
+        for (const auto& kv : shapes)
+            sf[kv.first] = &kv.second;
+        return place(side, sf);
+    };
+}
+
+// Every rank's GEMM flops of its own terms among h.terms and post (cost(term)), costed in parallel and
+// summed in a fixed order so that the placement does not move from run to run; one all-gather.
+template <class Cost>
+std::vector<double> rank_loads(const CompH& h, const TermList& post, const Distribution& dist, const Cost& tc) {
     std::vector<const HTerm*> mine;
     for (const TermList* tl : {static_cast<const TermList*>(&h.terms), &post})
         for (const HTerm& t : *tl)
@@ -230,7 +260,20 @@ void form_split_s(CompH& h, const TermList& post, Form&& form, bool region, cons
         own += x;
     std::vector<double> load(static_cast<std::size_t>(dist.size()), 0.0);
     dist.allgather_host(&own, load.data(), 1);
-    using FacMap = std::map<std::array<int, 2>, const std::vector<Fac>*>;
+    return load;
+}
+
+// The S split of a bond: every rank's GEMM flops of its other terms (h.terms and post; each rank
+// its own, one all-gather), the comp-S keys costed by row sector from their structure against the
+// other half's cre factors, the parts of the sys half and then of the env half placed on top of
+// the loads. form(place_sys, place_env) forms the comp-S: on the device region the placers see the
+// region layout and the rank downloads its rows; otherwise the completed factors are cut to them.
+template <class Form>
+void form_split_s(CompH& h, const TermList& post, Form&& form, bool region, const RunContext& run) {
+    const Distribution& dist = run.dist;
+    CProfScope _sp("build/compS-split");
+    const U1TermCost tc(h.target, h.sysSecs, h.envSecs);
+    std::vector<double> load = rank_loads(h, post, dist, tc);
     // On the device region with a directed completion a key's parts share a host, so its slab
     // still completes on that host only.
     const bool by_host = region && dist.s_slab_directed();
@@ -264,30 +307,7 @@ void form_split_s(CompH& h, const TermList& post, Form&& form, bool region, cons
         return &sp[side];
     };
     if (region) {
-        // The structure of every key from the region layout: one shape-only factor per dot id.
-        auto from_layout = [&](int side) {
-            return [&place, side](const SLayout& lay, const std::vector<DenseMatrix>& dots) -> const SSplit* {
-                std::map<std::array<int, 2>, std::vector<Fac>> shapes;
-                for (const auto& kv : lay) {
-                    std::map<int, Fac> by;
-                    for (const SSlot& sl : kv.second) {
-                        Fac& f = by[sl.did];
-                        if (f.block.bra.empty())
-                            f.dot = dots[static_cast<std::size_t>(sl.did)];
-                        f.block.bra.push_back(sl.ob);
-                        f.block.ket.push_back(sl.ok);
-                    }
-                    std::vector<Fac>& v = shapes[kv.first];
-                    for (auto& d : by)
-                        v.push_back(std::move(d.second));
-                }
-                FacMap sf;
-                for (const auto& kv : shapes)
-                    sf[kv.first] = &kv.second;
-                return place(side, sf);
-            };
-        };
-        form(SPlacer(from_layout(0)), SPlacer(from_layout(1)));
+        form(shape_placer(place, 0), shape_placer(place, 1));
         return;
     }
     form(SPlacer(), SPlacer());
@@ -299,6 +319,72 @@ void form_split_s(CompH& h, const TermList& post, Form&& form, bool region, cons
         const SSplit* s = place(side, sf);
         for (auto& kv : S)
             keep_rows(kv.second.facs, s->rows(kv.first[0], kv.first[1], dist.rank()));
+    }
+}
+
+// The S split of an SU(2) bond, as form_split_s over the SU(2) costs: the S' keys {i, 0}, each against
+// the cre of orbital i on the other half. region: form_s(place_sys, place_env) forms the S' of both
+// halves on the device region with the placers and returns them; otherwise the S' that
+// build_comp_su2 reduced on the host is cut to the parts.
+template <class FormS>
+void form_split_s_su2(CompH& h, const TermList& post, FormS&& form_s, bool region, const RunContext& run) {
+    const Distribution& dist = run.dist;
+    CProfScope _sp("build/compS-split");
+    const SU2TermCost tc(run.sym, h);
+    std::vector<double> load = rank_loads(h, post, dist, tc);
+    const bool by_host = region && dist.s_slab_directed();
+    SSplit sp[2]; // 0: the sys half (S' on L, keys i of env), 1: the env half
+    auto place = [&](int side, const FacMap& sf) -> const SSplit* {
+        const bool s_left = side == 0;
+        SCost c;
+        c.load = load;
+        std::vector<std::pair<const std::array<int, 2>*, const std::vector<Fac>*>> keys;
+        std::vector<std::vector<double>*> out;
+        for (const auto& kv : sf) {
+            if (kv.first[1] != 0)
+                continue; // one channel
+            keys.push_back({&kv.first, kv.second});
+            out.push_back(&c.rows[kv.first]);
+        }
+        const std::map<std::array<int, 2>, DotOp>& cre_of = s_left ? h.env.cre : h.sys.cre;
+        // one key per thread, its rows summed in a fixed order
+#pragma omp parallel for schedule(dynamic, 1)
+        for (long k = 0; k < static_cast<long>(keys.size()); ++k) {
+            const auto& [key, facs] = keys[static_cast<std::size_t>(k)];
+            std::vector<double>& rows = *out[static_cast<std::size_t>(k)];
+            rows.assign((s_left ? h.sysSecs : h.envSecs).size(), 0.0);
+            const auto ci = cre_of.find({(*key)[0], 0});
+            if (ci == cre_of.end())
+                continue;
+            for (const Fac& a : *facs)
+                for (const Fac& b : ci->second.facs)
+                    for (const bool hc : {false, true}) {
+                        HTerm t = s_left ? su2_cross_term(a, b, 1.0, true, 0) : su2_cross_term(b, a, 1.0, true, 0);
+                        t.hc = hc;
+                        tc.s_rows(t, s_left, rows);
+                    }
+        }
+        sp[side] = dist.s_split(c, run.cfg, &load, by_host);
+        return &sp[side];
+    };
+    if (region) {
+        std::map<std::array<int, 2>, DotOp> S[2];
+        form_s(shape_placer(place, 0), shape_placer(place, 1), S[0], S[1]);
+        for (int side = 0; side < 2; ++side)
+            for (auto& [key, O] : S[side])
+                if (key[1] == 0)
+                    (side == 0 ? h.sys.S : h.env.S)[key] = std::move(O);
+        return;
+    }
+    for (int side = 0; side < 2; ++side) {
+        std::map<std::array<int, 2>, DotOp>& S = side == 0 ? h.sys.S : h.env.S;
+        FacMap sf;
+        for (const auto& kv : S)
+            sf[kv.first] = &kv.second.facs;
+        const SSplit* s = place(side, sf);
+        for (auto& kv : S)
+            if (kv.first[1] == 0)
+                keep_rows(kv.second.facs, s->rows(kv.first[0], kv.first[1], dist.rank()));
     }
 }
 
@@ -325,17 +411,36 @@ CompH build_comp(const RunContext& run,
     envExt.push_back(c1);
     if (run.sym.spin_adapted()) {
         // The device forms the shells and the S' of both halves: owner-partial from the owned
-        // sources, completed in slabs, this rank's keys downloaded.
+        // sources, completed in slabs, this rank's keys downloaded. With the S split the S' is
+        // formed once the other terms are known (their loads place the parts), the rows of this
+        // rank's parts downloaded; on the host the S' reduced with the terms is cut to them.
         const bool forming = comp_shell && device && gpu_available();
+        const int n_keys = n_one_channels(run.sym) * static_cast<int>(Lb.e.orbs.size() + Rb.e.orbs.size() + 2);
+        const bool split_on = dist.s_split_on(n_keys, run.cfg);
         SU2Formed fs;
         if (forming) {
-            CProfScope _s("build/compS-form-gpu");
             fs.s = true;
-            fs.s_sys = comp_S_facs_su2_gpu_reduced(run, Lb, c1, ints, sysExt, /*sysSide=*/true, ab_ctx);
-            fs.s_env = comp_S_facs_su2_gpu_reduced(run, Rb, c2, ints, envExt, /*sysSide=*/false, ab_ctx);
+            if (!split_on) {
+                CProfScope _s("build/compS-form-gpu");
+                fs.s_sys = comp_S_facs_su2_gpu_reduced(run, Lb, c1, ints, sysExt, /*sysSide=*/true, ab_ctx);
+                fs.s_env = comp_S_facs_su2_gpu_reduced(run, Rb, c2, ints, envExt, /*sysSide=*/false, ab_ctx);
+            }
         }
+        SU2SplitS split;
+        if (split_on)
+            split = [&](CompH& h, const TermList& post) {
+                auto form_s = [&](const SPlacer& place_sys,
+                                  const SPlacer& place_env,
+                                  std::map<std::array<int, 2>, DotOp>& s_sys,
+                                  std::map<std::array<int, 2>, DotOp>& s_env) {
+                    CProfScope _s("build/compS-form-gpu");
+                    s_sys = comp_S_facs_su2_gpu_reduced(run, Lb, c1, ints, sysExt, true, ab_ctx, place_sys);
+                    s_env = comp_S_facs_su2_gpu_reduced(run, Rb, c2, ints, envExt, false, ab_ctx, place_env);
+                };
+                form_split_s_su2(h, post, form_s, forming, run);
+            };
         CProfScope _t("build/su2-terms");
-        return build_comp_su2(dist, Lb, c1, Rb, c2, ints, SZ{n_elec, two_sz}, sys_normal, forming, &fs);
+        return build_comp_su2(dist, Lb, c1, Rb, c2, ints, SZ{n_elec, two_sz}, sys_normal, forming, &fs, split);
     }
     CompH h;
     h.target = SZ{n_elec, two_sz};

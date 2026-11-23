@@ -11,8 +11,11 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdio>
+#include <cstring>
 #include <stdexcept>
+#include <tuple>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace compop {
@@ -162,6 +165,40 @@ void gpu_block_dots(const double* d_region,
               "D2H block dots");
 }
 
+namespace {
+// One thread block per segment (grid-strided): flag[s] = 1 when segment s of base holds a nonzero.
+__global__ void segments_nonzero_kernel(const double* base, const long* seg, int n, int* flag) {
+    for (int s = blockIdx.x; s < n; s += gridDim.x) {
+        const double* p = base + seg[2 * s];
+        const long len = seg[2 * s + 1];
+        int nz = 0;
+        for (long e = threadIdx.x; e < len && !nz; e += blockDim.x)
+            nz = p[e] != 0.0;
+        nz = __syncthreads_or(nz);
+        if (threadIdx.x == 0)
+            flag[s] = nz;
+    }
+}
+} // namespace
+
+void gpu_segments_nonzero(const double* d_base, const std::vector<std::array<long, 2>>& segs, std::vector<char>& nz) {
+    const int n = static_cast<int>(segs.size());
+    nz.assign(segs.size(), 0);
+    if (n == 0)
+        return;
+    long* d_seg = static_cast<long*>(res_get(13, segs.size() * 2 * sizeof(long)));
+    int* d_flag = static_cast<int*>(res_get(18, segs.size() * sizeof(int)));
+    check_gpu(cudaMemcpy(d_seg, segs.data(), segs.size() * 2 * sizeof(long), cudaMemcpyHostToDevice),
+              "H2D nonzero segments");
+    segments_nonzero_kernel<<<std::min(n, 65535), 256>>>(d_base, d_seg, n, d_flag);
+    check_gpu(cudaGetLastError(), "nonzero segments kernel launch");
+    std::vector<int> flag(segs.size());
+    check_gpu(cudaMemcpy(flag.data(), d_flag, segs.size() * sizeof(int), cudaMemcpyDeviceToHost),
+              "D2H nonzero segments");
+    for (std::size_t i = 0; i < segs.size(); ++i)
+        nz[i] = static_cast<char>(flag[i] != 0);
+}
+
 // Contract in kernels.hpp (grow-only, no zeroing — every byte is written before it is read).
 
 void gpu_stack_scratch_release() {
@@ -309,6 +346,29 @@ void GpuDenseBatch::gemm(int A,
     tasks_.push_back({A, B, C, tA, tB, lda, ldb, ldc, m, n, k, c_off, alpha});
     flops_ += 2.0 * m * n * k;
 }
+namespace {
+// One piece of a staged copy: n doubles between a caller's buffer and the pinned staging.
+struct StagePiece {
+    double* host;
+    std::size_t at; // offset in the staging chunk
+    std::size_t n;
+};
+// The pieces of the spans {offset in the layout, length, host pointer} that fall in the layout range
+// [c0, c1), cut to at most kSlice doubles each so that a large span copies on many threads.
+std::vector<StagePiece> stage_pieces(const std::vector<std::tuple<std::size_t, std::size_t, double*>>& spans,
+                                     std::size_t c0,
+                                     std::size_t c1) {
+    constexpr std::size_t kSlice = std::size_t{1} << 18;
+    std::vector<StagePiece> v;
+    for (const auto& [off, n, host] : spans) {
+        const std::size_t lo = std::max(off, c0), hi = std::min(off + n, c1);
+        for (std::size_t a = lo; a < hi; a += kSlice)
+            v.push_back({host ? host + (a - off) : nullptr, a - c0, std::min(kSlice, hi - a)});
+    }
+    return v;
+}
+} // namespace
+
 void GpuDenseBatch::run() {
     if (!gpu_available())
         throw std::runtime_error("GpuDenseBatch: no CUDA device available");
@@ -321,13 +381,44 @@ void GpuDenseBatch::run() {
         check_gpu(gpu_free(dev_), "free dense batch");
     dev_ = nullptr;
     check_gpu(gpu_malloc(&dev_, (total_ ? total_ : 1) * sizeof(double), MemTag::Dense), "alloc dense batch");
-    for (const Op& o : ops_) {
-        if (!o.n)
-            continue;
-        if (o.host)
-            gpu_region_upload(dev_ + o.off, o.host, o.n);
-        else
-            check_gpu(cudaMemset(dev_ + o.off, 0, o.n * sizeof(double)), "zero dense out");
+    if (total_) {
+        // The staging grows to the largest host operand at most (what one upload per operand
+        // needed); the image goes through it in chunks of its size.
+        std::size_t largest = 0;
+        for (const Op& o : ops_)
+            if (o.host)
+                largest = std::max(largest, o.n);
+        detail::hr_ensure(largest);
+        if (!detail::g_hr_pin)
+            for (const Op& o : ops_) {
+                if (!o.n)
+                    continue;
+                if (o.host)
+                    gpu_region_upload(dev_ + o.off, o.host, o.n);
+                else
+                    check_gpu(cudaMemset(dev_ + o.off, 0, o.n * sizeof(double)), "zero dense out");
+            }
+        else {
+            // The whole layout in one staged image: the host operands copied in, the outputs zero.
+            std::vector<std::tuple<std::size_t, std::size_t, double*>> spans;
+            for (const Op& o : ops_)
+                if (o.n)
+                    spans.emplace_back(static_cast<std::size_t>(o.off), o.n, const_cast<double*>(o.host));
+            for (std::size_t c0 = 0; c0 < total_; c0 += detail::g_hr_cap) {
+                const std::size_t c1 = std::min(total_, c0 + detail::g_hr_cap);
+                const std::vector<StagePiece> pc = stage_pieces(spans, c0, c1);
+#pragma omp parallel for schedule(dynamic, 16)
+                for (long i = 0; i < static_cast<long>(pc.size()); ++i) {
+                    const StagePiece& q = pc[static_cast<std::size_t>(i)];
+                    if (q.host)
+                        std::memcpy(detail::g_hr_pin + q.at, q.host, q.n * sizeof(double));
+                    else
+                        std::memset(detail::g_hr_pin + q.at, 0, q.n * sizeof(double));
+                }
+                check_gpu(cudaMemcpy(dev_ + c0, detail::g_hr_pin, (c1 - c0) * sizeof(double), cudaMemcpyHostToDevice),
+                          "dense batch upload");
+            }
+        }
     }
     // Row-major C = op(A)·op(B) is column-major Cᵀ = op(B)ᵀ·op(A)ᵀ. The memory of a row-major
     // block is its column-major transpose, so op(B)ᵀ is the stored B itself when B enters plain
@@ -357,6 +448,47 @@ void GpuDenseBatch::download(int id, double* dst, std::size_t n) const {
     if (!n)
         return;
     gpu_region_download(dst, dev_ + ops_[static_cast<std::size_t>(id)].off, n);
+}
+void GpuDenseBatch::download(const std::vector<std::pair<int, double*>>& dst) const {
+    if (dst.empty() || !total_)
+        return;
+    std::size_t largest = 0; // the staging grows to the largest requested output at most
+    for (const auto& [id, p] : dst)
+        largest = std::max(largest, ops_[static_cast<std::size_t>(id)].n);
+    detail::hr_ensure(largest);
+    if (!detail::g_hr_pin) {
+        for (const auto& [id, p] : dst)
+            download(id, p, ops_[static_cast<std::size_t>(id)].n);
+        return;
+    }
+    std::vector<std::tuple<std::size_t, std::size_t, double*>> spans;
+    for (const auto& [id, p] : dst) {
+        const Op& o = ops_[static_cast<std::size_t>(id)];
+        if (o.n)
+            spans.emplace_back(static_cast<std::size_t>(o.off), o.n, p);
+    }
+    std::sort(spans.begin(), spans.end());
+    // Chunks from the first requested element not yet down, in layout order (a chunk may carry
+    // operands between the requested outputs; they are not copied out).
+    std::size_t c0 = 0;
+    for (const auto& sp : spans) {
+        const std::size_t off = std::get<0>(sp), end = off + std::get<1>(sp);
+        if (end <= c0)
+            continue;
+        c0 = std::max(c0, off);
+        while (c0 < end) {
+            const std::size_t c1 = std::min(total_, c0 + detail::g_hr_cap);
+            check_gpu(cudaMemcpy(detail::g_hr_pin, dev_ + c0, (c1 - c0) * sizeof(double), cudaMemcpyDeviceToHost),
+                      "dense batch download");
+            const std::vector<StagePiece> pc = stage_pieces(spans, c0, c1);
+#pragma omp parallel for schedule(dynamic, 16)
+            for (long i = 0; i < static_cast<long>(pc.size()); ++i)
+                std::memcpy(pc[static_cast<std::size_t>(i)].host,
+                            detail::g_hr_pin + pc[static_cast<std::size_t>(i)].at,
+                            pc[static_cast<std::size_t>(i)].n * sizeof(double));
+            c0 = c1;
+        }
+    }
 }
 
 // Contract in kernels.hpp: one accumulating column-major DGEMM (beta = 1 — the slab region is
