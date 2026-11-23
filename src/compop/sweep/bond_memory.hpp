@@ -24,7 +24,6 @@ struct BondBlocksIn {
     std::size_t staging_pinned = 0;               // pinned staging held (bytes, grows within a run)
     std::size_t pair_pinned = 0;                  // of that, the d_op upload's pinned pair (bytes)
     std::size_t psi = 0;                          // the two-site state (doubles)
-    bool ab_offload = false;                      // the A/B host offload is on
     std::size_t dense = 0;                        // the device eigensolver's buffers held (bytes)
     std::size_t carry_exec = 0;                   // the executor pool held from the previous bond (bytes)
     std::size_t carry_scratch = 0;                // the region scratch held from the previous bond (bytes)

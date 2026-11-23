@@ -321,7 +321,6 @@ void BondOps::forecast_bond(int b, int /*grow_dir*/, bool fwd) {
         in.staging_pinned = mem_ledger_get(MemTag::Staging, MemKind::Pinned).now;
         in.pair_pinned = gpu_bs_upload_pair_bytes();
         in.psi = psi_doubles_ = estimate_psi_doubles(rules(), L, R, SZ(n_elec_, two_sz_));
-        in.ab_offload = store_.ab_off();
         in.dense = mem_ledger_get(MemTag::Dense, MemKind::Device).now;
         in.carry_exec = mem_ledger_get(MemTag::ExecPool, MemKind::Device).now;
         in.carry_scratch = mem_ledger_get(MemTag::RegionScratch, MemKind::Device).now;
