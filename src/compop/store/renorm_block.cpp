@@ -1358,10 +1358,13 @@ void take_projected(const RunContext& run,
         return it != R.end() ? std::move(it->second) : BlockSparseOp();
     };
     for (int a = 0; a < nloc; ++a)
-        for (int s = 0; s < n1; ++s) {
+        for (int s = 0; s < n1; ++s)
             Y.cre[a][s] = take({recipe_code(Fam::Cre), Y.e.orbs[a], s, 0, 0});
-            Y.des[a][s] = bs_adjoint(rules, Y.cre[a][s], 1, Y.secs);
-        }
+    // every des is the adjoint of its own cre: one orbital and channel per iteration
+    const int nad = nloc * n1;
+#pragma omp parallel for schedule(dynamic, 1)
+    for (int i = 0; i < nad; ++i)
+        Y.des[i / n1][i % n1] = bs_adjoint(rules, Y.cre[i / n1][i % n1], 1, Y.secs);
     // Base-only store (KY09 §III.A): the recipes emit only the canonical half, the pairs of sites
     // μ_i <= μ_j, A off the diagonal and on it where it exists.
     for (int gi : Y.e.orbs)
