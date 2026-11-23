@@ -864,7 +864,7 @@ void comp_s_columns(const RunContext& run,
 } // namespace detail
 
 bool comp_s_by_columns(const RunContext& run) {
-    return run.dist.distributed() && run.dist.grid().cols > 1 && !run.sym.spin_adapted();
+    return run.dist.distributed() && run.dist.grid().cols > 1 && !run.sym.spin_adapted() && run.cfg.dist2d_comps != 0;
 }
 
 } // namespace compop

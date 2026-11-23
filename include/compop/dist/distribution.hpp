@@ -387,8 +387,14 @@ public:
     // with the reason, when np is not a multiple of the columns, a row is not host-aligned or an
     // axis communicator does not work.
     // cells: the matvec by cells (option B), the pairs on a two-level map (rows, then the storage
-    // column inside the row); ranges: the cut of its sectors (cell_cut).
-    Dist2D(const SymmetryRules& rules, const Comm& comm, int cols, bool cells = false, int ranges = 1);
+    // column inside the row); ranges: the cut of its sectors (cell_cut); comps_columns: the comp-S
+    // slabs complete in their columns (Config::dist2d_comps), else by the directed completion.
+    Dist2D(const SymmetryRules& rules,
+           const Comm& comm,
+           int cols,
+           bool cells = false,
+           int ranges = 1,
+           bool comps_columns = false);
     int key_row(int mi, int mj) const override;
     bool cells() const override { return cells_ && bond_cells_; }
     bool cells_run() const override { return cells_; }
@@ -399,8 +405,9 @@ public:
     void install(int n_orb, double s_weight) override;
     Grid grid() const override { return grid_; }
     const Comm& axis_comm(Axis a) const override;
-    // Several columns complete the comp-S slabs in their columns, not by the directed reduce.
-    bool s_slab_directed() const override { return grid_.cols == 1 && Dist1D::s_slab_directed(); }
+    // Several columns complete the comp-S slabs in their columns when comps_columns, not by the
+    // directed reduce.
+    bool s_slab_directed() const override { return (grid_.cols == 1 || !comps_columns_) && Dist1D::s_slab_directed(); }
     // Whether the axes are split from the run's communicator (more than one row and column): their
     // device communicators then come from comm's, which is made to share its resources with them.
     bool splits_axes() const { return grid_.rows > 1 && grid_.cols > 1; }
@@ -414,6 +421,7 @@ public:
 private:
     Grid grid_;
     bool cells_ = false;
+    bool comps_columns_ = false;
     mutable bool bond_cells_ = true; // this bond takes the cells (set at its start, the same on every rank)
     bool row_in_host_ = true;
     std::vector<int> key_row_; // by compop_pair_index (cells)

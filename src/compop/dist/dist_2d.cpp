@@ -66,9 +66,10 @@ std::map<std::pair<long, int>, Axes> g_axes;
 
 } // namespace
 
-Dist2D::Dist2D(const SymmetryRules& rules, const Comm& comm, int cols, bool cells, int ranges)
+Dist2D::Dist2D(const SymmetryRules& rules, const Comm& comm, int cols, bool cells, int ranges, bool comps_columns)
     : Dist1D(rules, comm),
-      cells_(cells) {
+      cells_(cells),
+      comps_columns_(comps_columns) {
     cell_ranges_ = ranges;
     const int c = resolve_cols(comm, cols);
     if (comm.size % c != 0)

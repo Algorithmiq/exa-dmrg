@@ -47,13 +47,15 @@ RunResult solve(const FCIDUMP& fd,
                 int pq_scatter = 0,
                 long chunk = 0,
                 int s_split = -1,
-                int ranges = 1) {
+                int ranges = 1,
+                int comps = 1) {
     RunOptions o = RunOptions::from_env();
     o.gpu = true; // the device path where there is one, the host one otherwise
     o.sym = sym;
     o.cfg.dist2d = dist2d;
     o.cfg.dist2d_cols = cols;
     o.cfg.dist2d_ranges = ranges;
+    o.cfg.dist2d_comps = comps;
     o.cfg.pq_scatter = pq_scatter;
     if (chunk > 0)
         o.cfg.wastack_chunk_doubles = chunk;
@@ -67,17 +69,19 @@ RunResult solve(const FCIDUMP& fd,
 // The column path of the P/Q forming against the 1D forming of the same budget: the grid of two
 // columns (at an even rank count), the default grid and the 1D reduce-scatter onto the owners; and
 // the matvec by cells on the same grids, with whole sectors, the default cut and every sector in row
-// ranges.
+// ranges; the comp-S by columns and by the directed completion.
 void pq_columns(const FCIDUMP& fd, int max_bond, double tol, const char* what) {
     const int np = compop_mpi().size;
     struct Cell {
         int dist2d, cols, scatter;
         const char* name;
-        int ranges = 1;
+        int ranges = 1, comps = 1;
     };
     std::vector<Cell> cells = {{1, 0, 0, "2D, default columns"},
+                               {1, 0, 0, "2D, default columns, comp-S directed", 1, 0},
                                {0, 0, 1, "1D, reduce-scatter"},
                                {2, 0, 0, "2D cells, default columns"},
+                               {2, 0, 0, "2D cells, default columns, comp-S directed", 1, 0},
                                {2, 0, 0, "2D cells, default columns, whole sectors", 0},
                                {2, 0, 0, "2D cells, default columns, every sector in ranges", 2},
                                {2, 1, 0, "2D cells, one column"}};
@@ -89,7 +93,8 @@ void pq_columns(const FCIDUMP& fd, int max_bond, double tol, const char* what) {
     for (const long chunk : {0L, 2048L}) {
         const RunResult ref = solve(fd, max_bond, 0, 0, SymMode::U1, 0, chunk);
         for (const Cell& c : cells) {
-            const RunResult r = solve(fd, max_bond, c.dist2d, c.cols, SymMode::U1, c.scatter, chunk, -1, c.ranges);
+            const RunResult r =
+                solve(fd, max_bond, c.dist2d, c.cols, SymMode::U1, c.scatter, chunk, -1, c.ranges, c.comps);
             const double de = r.energy - ref.energy;
             check(std::fabs(de) <= tol,
                   std::string(what) + ", " + c.name + (chunk ? ", small slabs" : "") + ": dE vs 1D "
