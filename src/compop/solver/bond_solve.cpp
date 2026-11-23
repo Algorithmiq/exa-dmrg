@@ -17,7 +17,6 @@
 #include "compop/memory/query.hpp"
 #include "compop/memory/run_memory.hpp"
 #include "compop/solver/davidson.hpp"
-#include "compop/solver/davidson_host.hpp"
 #include "compop/solver/vector_space.hpp"
 #include "compop/store/renorm_block.hpp"
 #include "compop/store/residency.hpp"
@@ -314,14 +313,6 @@ BondSolveResult solve_target(Matvec& mv,
     if (dist.distributed()) {
         // Both Davidson spaces return the same bits on every rank (the answer is the all-gather
         // of the ranks' slices); the energy is the authority's.
-        if (o.bcast_psi) {
-            CProfScope _pb("mv/psi-bcast");
-            if (k > 1)
-                for (DotBlockVec& v : t.roots->roots)
-                    bcast_dbv(v, dist);
-            else
-                bcast_dbv(*t.psi, dist);
-        }
         if (k > 1) {
             std::vector<double> e = r.energies;
             e.push_back(r.theta_next);
@@ -364,6 +355,14 @@ BondSolveResult bond_solve(Matvec& mv,
     Target t;
     t.roots = &psi;
     return solve_target(mv, diag, t, dist, o);
+}
+
+double match_guess(DotBlockVec& psi, const DotBlockVec& ref) {
+    psi = match_structure(psi, ref);
+    const double n = norm(psi);
+    if (n > 0.0 && n < 1e-8)
+        scal(psi, 0.0);
+    return n;
 }
 
 } // namespace compop

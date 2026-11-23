@@ -20,7 +20,7 @@ namespace compop {
 namespace {
 
 // One entry per Config field; the name is the tuning key and, in capitals behind COMPOP_, the
-// environment variable. su2_form_stack is a test lever set programmatically, not listed here.
+// environment variable.
 const ConfigField kFields[] = {
     {"debug", ConfigType::Bool, offsetof(Config, debug)},
     {"cd_device", ConfigType::Tristate, offsetof(Config, cd_device)},
@@ -45,6 +45,7 @@ const ConfigField kFields[] = {
     {"no_compshell", ConfigType::Bool, offsetof(Config, no_compshell)},
     {"gpu_chunk_doubles", ConfigType::Long, offsetof(Config, gpu_chunk_doubles)},
     {"plan_batch", ConfigType::Int, offsetof(Config, plan_batch)},
+    {"matvec_graph", ConfigType::Tristate, offsetof(Config, matvec_graph)},
     {"gpu_managed", ConfigType::Tristate, offsetof(Config, gpu_managed)},
     {"formpq_resident", ConfigType::Tristate, offsetof(Config, formpq_resident)},
     {"owner_s_weight", ConfigType::Double, offsetof(Config, owner_s_weight)},
@@ -59,7 +60,6 @@ const ConfigField kFields[] = {
     {"form_cache_bytes", ConfigType::Long, offsetof(Config, form_cache_bytes)},
     {"prof_level_env", ConfigType::Int, offsetof(Config, prof_level_env)},
     {"stack_budget_doubles", ConfigType::Long, offsetof(Config, stack_budget_doubles)},
-    {"su2_grow_batch", ConfigType::Long, offsetof(Config, su2_grow_batch)},
     {"stash_park", ConfigType::Int, offsetof(Config, stash_park)},
     {"ab_release", ConfigType::Int, offsetof(Config, ab_release)},
     {"comps_residual_budget_doubles", ConfigType::Long, offsetof(Config, comps_residual_budget_doubles)},

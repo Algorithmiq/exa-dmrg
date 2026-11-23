@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <tuple>
 
 // Stable operand identities: what an operand block is, independent of the host buffer that holds
 // it. A renormalized block instance carries a BlockId, each of its operators an OpId, and each
@@ -120,6 +121,22 @@ inline bool operator==(const OpId& a, const OpId& b) {
 }
 inline bool operator!=(const OpId& a, const OpId& b) {
     return !(a == b);
+}
+// A total order of the ids: block (generation, side, site, chain), family, view, key.
+inline bool operator<(const OpId& a, const OpId& b) {
+    const auto t = [](const OpId& x) {
+        return std::make_tuple(x.blk.gen,
+                               x.blk.side,
+                               x.blk.site,
+                               x.blk.chain,
+                               static_cast<int>(x.fam),
+                               x.view,
+                               x.key[0],
+                               x.key[1],
+                               x.key[2],
+                               x.key[3]);
+    };
+    return t(a) < t(b);
 }
 
 // One sector block of an operator: its (bra, ket) sector pair.

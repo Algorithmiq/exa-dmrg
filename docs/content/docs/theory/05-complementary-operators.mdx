@@ -322,14 +322,16 @@ the renormalized block) ⊗ (operator of the site), which [chapter 7](/theory/07
 
 The $\mu$-term list of a bond is emitted by
 [`build_comp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/heff/comp_build.cpp)
-(`src/compop/heff/comp_build.cpp`). It walks the canonical half $(i\sigma) \le (j\tau)$ and
-emits the $A\otimes P$ pairs with weight 2 and the $B\otimes Q$ pairs with weight 1, each
-with its conjugate partner of @eq-decomposition (the diagonal $B_{ii} \otimes Q_{ii}$ once).
-An operator of a half of the chain is a `DotOp`, a list of factors `Fac`
-([`include/compop/algebra/dotblocks.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/algebra/dotblocks.hpp)),
-built by `build_sys_dotblocks` and `build_env_dotblocks`. The one-index
-coupling emits $a^\dagger_i \otimes S_i$ with $+1$ and $S_i \otimes
-a^\dagger_i$ with $-1$ (a fermionic reordering sign). Each emitted
+(`src/compop/heff/comp_build.cpp`), which hands the spin-adapted one to `build_comp_su2`
+(`src/compop/heff/matvec_su2.cpp`). Both enumerate the cross terms through the same emitters
+(`src/compop/heff/term_emit.hpp`), driven by `SymmetryRules`. `emit_pair_terms` walks the
+canonical $(i\sigma) \le (j\tau)$ half of the store keys and emits the $A\otimes P$ pairs with
+weight ×2 and the $B\otimes Q$ pairs with an explicit conjugate twin — the conjugate partners of
+@eq-decomposition (`SymmetryRules::pair_terms`; the spin-adapted $Q'$ holds half of a pair's sum,
+so its diagonal terms carry a twin too). `emit_s_terms` emits $a^\dagger_i \otimes S_i$ with
+$+1$ and $S_i \otimes a^\dagger_i$ with $-1$, a fermionic reordering sign (`s_env_sign`; $+1$ in
+SU(2), where the scalar coupling of the two rank-½ tensors in the other order gives the sign
+back). Each emitted
 [`HTerm`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/heff/term_list.hpp)
 carries the operand pointers, the weight $\zeta_\mu$, and the parity flags chapter 7 consumes.
 
@@ -340,7 +342,7 @@ carries the operand pointers, the weight $\zeta_\mu$, and the parity flags chapt
 The pair indices $(i, j)$ in @eq-decomposition can be chosen from either side of the bond
 (folding the integrals into the left instead of the right block). The engine assigns the
 normal pair operators to the **shorter** block, whose orbital count determines the
-$K_\text{short}^2$ term count, and decides per bond:
+$K_\text{short}^2$ term count, and decides per bond, in both symmetries:
 
 - $b + 1 \le K - 1 - b$ (system side shorter): **NC**, normal $A/B$ on $L$,
   complementary $P/Q$ on $R$, pairs indexed by system orbitals.
@@ -351,9 +353,14 @@ every bond ([chapter 16](/theory/16-spin-adaptation#sec-su2-status)).
 
 <Callout title="In the code">
 
-The `sys_normal` flag at the top of
-[`U1Ops::build`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/ops_u1.cpp). The
-per-bond header (profiling ≥ 2) prints `sys-normal(NC)` / `env-normal(CN)`.
+::: {.callout-note title="In the code"}
+`sys_normal_at` (`include/compop/memory/shape.hpp`), passed as `sys_normal` to `build_comp` from
+[`BondOps::build`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/bond_ops.cpp), which
+hands an SU(2) bond to `build_comp_su2`. The spin-adapted CN layout reads $P'/Q'$ of the system
+block (`comp_PQ_recipe_su2` on the system side) and extends the environment's $A^k/B^k$ by the dot
+(`comp_normal_recipe_su2` on the environment side). The per-bond header (profiling ≥ 2) prints
+`sys-normal(NC)` / `env-normal(CN)`.
+:::
 
 </Callout>
 
@@ -382,11 +389,24 @@ can be formed at the consuming bond from the renormalized $A, B$: renormalizing 
 equivalent to forming them from the renormalized inputs. The forming is one
 weight-matrix-times-stacked-blocks GEMM per output sector pair
 ([`form_comp_P_gpu` / `form_comp_Q_gpu` → `wastack_gpu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/algebra/comp_pq_forming.cpp),
-`src/compop/algebra/comp_pq_forming.cpp`), triggered per bond by `U1Ops::ensure_block_pq()`
-([`src/compop/sweep/ops_u1.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/ops_u1.cpp)).
-This removes $P$ and $Q$ from the stored data of every block
-([chapter 10](/theory/10-memory#sec-mem-ooc)). The per-sweep forming cost is printed as
+`src/compop/algebra/comp_pq_forming.cpp`), triggered per bond by `BondOps::ensure_block_pq()`
+([`src/compop/sweep/bond_ops.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/bond_ops.cpp)),
+for either symmetry.
+This halves the stored/serialized block bytes. The per-sweep forming cost is printed as
 `[pqform]`.
+
+Both symmetries run the same forming. Its outputs come in groups, one per channel class: a spin
+pair $(s, t)$ in U(1), a rank $k$ in SU(2), where $P'^k$ and $Q'^k$ carry the scalars of the
+spin-adapted decomposition (`SU2Coeffs`) in their weights. A group stacks its sources plainly or
+transposed; a transposed SU(2) source is the adjoint tensor, whose per-block factor
+$c_	ext{adj}(S_	ext{bra}, S_	ext{ket}, k)$ depends only on the output sector pair and scales that
+pair's weights. Each rank stacks only the $A/B$ it owns (the pair owner of their orbitals) and so
+forms a partial of every output. The partials are completed slab by slab in a device region, and each
+rank keeps the outputs it owns, the pairs its terms read. The complementary $S$ goes the same way in
+both symmetries: owner-partial in a device region from the owned sources, completed in slabs, the
+owned keys downloaded (`comp_S_region_reduce`, `src/compop/heff/comp_s.cpp`). In SU(2) its region
+slots are keyed by the dot and the rank pattern of a factor, and its blocks follow the triangle rule
+of the source rank.
 
 ## Code map
 
@@ -397,8 +417,13 @@ This removes $P$ and $Q$ from the stored data of every block
 | $P, Q$ | @eq-p, @eq-q | formed on demand | `src/compop/algebra/comp_pq_forming.cpp` |
 | $S$ | @eq-s | `RenormBlock::S` | `include/compop/store/renorm_block.hpp` |
 | block Hamiltonians $\hat H_L$, $\hat H_R$ | @eq-decomposition | `RenormBlock::H` | `include/compop/store/renorm_block.hpp` |
-| partner of a stored pair operator | | `fetch_A`, `fetch_B` | `include/compop/store/renorm_block.hpp` |
-| operators of a half of the chain | | `DotOp`, `Fac`, `build_sys_dotblocks`, `build_env_dotblocks` | `include/compop/algebra/dotblocks.hpp`, `src/compop/algebra/dotblocks_build.cpp` |
-| $\mu$-term emission | @eq-decomposition | `build_comp`, `HTerm` | `src/compop/heff/comp_build.cpp` |
-| NC/CN switch | | `sys_normal` in `U1Ops::build` | `src/compop/sweep/ops_u1.cpp` |
-| on-demand $P/Q$ forming | @eq-p, @eq-q | `U1Ops::ensure_block_pq`, `form_comp_P_gpu`, `wastack_gpu` | `src/compop/sweep/ops_u1.cpp`, `src/compop/algebra/comp_pq_forming.cpp` |
+| partner reconstruction | — | `fetch_A`, `fetch_B` | `include/compop/store/renorm_block.hpp` |
+| $\mu$-term emission | @eq-decomposition | `build_comp`, `build_comp_su2`, `emit_pair_terms`, `emit_s_terms`, `HTerm` | `src/compop/heff/comp_build.cpp`, `src/compop/heff/matvec_su2.cpp`, `src/compop/heff/term_emit.hpp` |
+| NC/CN switch | — | `sys_normal_at` | `include/compop/memory/shape.hpp` |
+| on-demand $P/Q$ forming | @eq-p, @eq-q | `BondOps::ensure_block_pq`, `form_comp_P_gpu`, `wastack_gpu` | `src/compop/sweep/bond_ops.cpp`, `src/compop/algebra/comp_pq_forming.cpp` |
+| complementary $S$ forming | @eq-s | `comp_S_region_reduce`, `comp_S_facs_su2_gpu_reduced` | `src/compop/heff/comp_s.cpp` |
+
+## References {.unnumbered}
+
+::: {#refs}
+:::

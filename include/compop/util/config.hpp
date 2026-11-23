@@ -75,22 +75,23 @@ struct Config {
     int noise_jitter = -1;
 
     // --- Complementary-operator forming / matvec plan --------------------------------------
-    // COMPOP_FORM_CHUNK_DOUBLES: rolling forming-window budget (doubles); <=0 = default (128 Mi doubles)
-    long form_chunk_doubles = 0;
-    // COMPOP_FORM_RESIDENT: -1 = adaptive VRAM fit, 0 = force rolling, 1 = force resident
-    int form_resident = -1;
-    // COMPOP_FORM_PERSIST_DOUBLES: partial formed-residency budget (doubles) in rolling mode; -1 = adaptive, 0 =
-    // disable
-    long form_persist_doubles = -1;
-    // COMPOP_NO_COMPSHELL: build the complementary operators on the host and upload them instead of forming them on the
-    // device. A test switch.
-    bool no_compshell = false;
-    // COMPOP_GPU_CHUNK_DOUBLES: U/V chunk budget (doubles); <=0 = adaptive. The explicit RunOptions.gpu_chunk_doubles
-    // kwarg (set_chunk_budget) takes precedence over this.
-    long gpu_chunk_doubles = 0;
-    // COMPOP_PLAN_BATCH: plan units per batch of the plan compiler; <= 0 = 32768. RunOptions.plan_batch takes
-    // precedence.
-    int plan_batch = 0;
+    long form_chunk_doubles = 0;    // COMPOP_FORM_CHUNK_DOUBLES: rolling forming-window budget
+                                    // (doubles); <=0 = default (128 Mi doubles)
+    int form_resident = -1;         // COMPOP_FORM_RESIDENT: -1 = adaptive VRAM fit,
+                                    // 0 = force rolling, 1 = force resident
+    long form_persist_doubles = -1; // COMPOP_FORM_PERSIST_DOUBLES: partial formed-residency budget
+                                    // (doubles) in rolling mode; -1 = adaptive, 0 = disable
+    bool no_compshell = false;      // COMPOP_NO_COMPSHELL: force the materialized host
+                                    // comp-op build (GPU never forms) — A/B isolation knob
+    long gpu_chunk_doubles = 0;     // COMPOP_GPU_CHUNK_DOUBLES: U/V chunk budget (doubles); <=0 =
+                                    // adaptive. The explicit RunOptions.gpu_chunk_doubles
+                                    // kwarg (set_chunk_budget) takes precedence over this.
+    int plan_batch = 0;             // COMPOP_PLAN_BATCH: tps build batch size; <=0 = default
+                                    // (32768). RunOptions.plan_batch takes precedence.
+    int matvec_graph = -1;          // COMPOP_MATVEC_GRAPH: the device matvec issues each GEMM stage
+                                    // of a chunk through a CUDA graph captured at the second apply
+                                    // of a bond (same kernels, one launch instead of one host call
+                                    // per batched GEMM). -1/1 = on, 0 = direct calls.
     // --- Device memory / chunk budgets -----------------------------------------------------
     // COMPOP_GPU_MANAGED: -1 = adaptive last-resort, 0 = force plain, 1 = force managed (unified) d_op
     int gpu_managed = -1;
@@ -128,66 +129,75 @@ struct Config {
     // stash or loads the owned share per bond. 0 = off; any other value = on when the run uses the
     // device and out-of-core storage and is not spin-adapted.
     int ab_offload = -1;
-    // COMPOP_FORM_CACHE_BYTES: host cache of the complementary operators that a rolling plan forms inside every apply.
-    // The set is a function of the bond, so the first apply keeps a copy and the later ones copy it back instead of
-    // forming it again. -1 = an eighth of this rank's share of the host's memory (8 GiB when it cannot be read), 0 =
-    // off, N = bytes. Chunks past the budget are formed in every apply.
-    long form_cache_bytes = -1;
-    // COMPOP_PROFILING: raise the profiling verbosity of a run that was launched without the driver argument (0 = leave
-    // it to the caller).
-    int prof_level_env = 0;
-    // COMPOP_STACK_BUDGET_DOUBLES: scratch of the comp-S stack-GEMM former (weights, a gather piece and its output;
-    // doubles) and of the stacked matvec forming; small values are the multi-piece test lever.
-    long stack_budget_doubles = 128L << 20;
-    // COMPOP_SU2_GROW_BATCH: recipe contributions per batch of the complementary S in the spin-adapted device grow;
-    // bounds the host memory of the recipe. 0 = one pass.
-    long su2_grow_batch = 50000;
-    // COMPOP_STASH_PARK: move the grow source (the device stash of the block being grown) to host memory while the
-    // Davidson runs, when the bond's matvec reads nothing from it. 0 = keep it on the device.
-    int stash_park = 1;
-    // COMPOP_AB_RELEASE: free the A/B region before the Davidson when no operand of the bond's matvec lives there (the
-    // complementary block's A/B once its P/Q are formed); 0 = keep it.
-    int ab_release = 1;
-    // COMPOP_COMPS_RESIDUAL_BUDGET_DOUBLES: doubles of sources without a device copy that the comp-S forming makes
-    // resident per call, and that one per-entry executor piece may upload; 0 = 2 GB resident and a quarter of the free
-    // device memory per piece (small values: the test lever for the piecewise path).
-    long comps_residual_budget_doubles = 0;
-    // the spin-adapted device forming of the complementary factors runs as stacked GEMMs (one per factor class and
-    // sector pair) where the stack is large enough, per-entry reductions below; 2 = every stack as a GEMM (a test
-    // lever, set programmatically).
-    int su2_form_stack = 1;
-    // COMPOP_GPU_DENSE: run the density-matrix build of the decimation and the White prediction as device GEMM batches.
-    // -1 = when a call carries at least kGpuDenseMinFlop of GEMM work, 1 = always, 2 = always and compare with the host
-    // result ([gpudense] line), 0 = host.
-    int gpu_dense = -1;
-    // COMPOP_DAV_RESERVE_DIM: the number of Davidson vectors the bond plan reserves device memory for. -1 = the
-    // solver's minimum (kDavMinSubspace); the solver then fits its subspace to the memory left. N > 0 = N vectors, 0 =
-    // dav_maxdim.
-    int dav_reserve_dim = -1;
-    // COMPOP_GPU_EIGH: eigensolves of the decimation on the device. -1 = sectors of dimension 1024 and above, 1 = from
-    // dimension 64, 0 = host. Host and device return different bases of a degenerate subspace, so the choice moves
-    // energies in the last digits.
-    int gpu_eigh = -1;
-    // COMPOP_CD_RELEASE: free the cre/des region of a bond before its Davidson. The matvec executor first copies the
-    // operands it reads from the region into its operator buffer; the grow fills the region again for its own side. -1
-    // = when the region is at least 1/8 of the device memory or the bond plan asks for it, 1 = always, 0 = never.
-    int cd_release = -1;
-    // COMPOP_CD_STREAM: never hold the solve window's cre/des region as a whole -- with a resident forming the matvec
-    // reads it once, slice by slice, and the grow keeps only the cre its own pairs need. -1 auto: when the region is >=
-    // 1/8 of the card; 1 always (several ranks), 0 never. A rolling forming falls back to the whole region.
-    int cd_stream = -1;
-    // COMPOP_CD_STREAM_SLICE: doubles per streamed slice
-    long cd_stream_slice = 256L << 20;
-    // COMPOP_MEAS_AB_DEVICE: the measurement sweep reads the A/B pairs from the device window and B_ii from the grow
-    // stash, and hydrates neither block on the host. -1 = auto (on), 0 = off.
-    int meas_ab_device = -1;
-    // COMPOP_DEVICE_MPI: pass CUDA device pointers straight into the MPI collectives (needs a CUDA-aware MPI). -1 =
-    // auto-detect (MPIX_Query_cuda_support), 0 = force host staging, 1 = force device
-    int device_mpi = -1;
-    // COMPOP_S_DEVICE_REDUCE: complete the matvec's complementary S as a device region also without a device transport
-    // (host-staged). Default: only with NCCL or MPI on device pointers. The ranks must agree, so it is broadcast with
-    // the configuration.
-    bool s_device_reduce = false;
+    long form_cache_bytes = -1;             // COMPOP_FORM_CACHE_BYTES: pinned-host cache for the comp-op set
+                                            // formed inside every apply (rolling residency). The set is a
+                                            // pure function of the bond, so the first apply keeps a copy and
+                                            // the later ones copy it back instead of re-forming. -1 auto
+                                            // (a bounded default), 0 = off, N = byte budget. Chunks past the
+                                            // budget re-form every apply.
+    int prof_level_env = 0;                 // COMPOP_PROFILING: raise the profiling verbosity of a run that was
+                                            // launched without the driver argument (0 = leave it to the caller).
+    long stack_budget_doubles = 128L << 20; // COMPOP_STACK_BUDGET_DOUBLES: scratch of the comp-S
+                                            // stack-GEMM former (weights, a gather piece and its
+                                            // output; doubles); small values are the multi-piece
+                                            // test lever.
+    int stash_park = 1;                     // COMPOP_STASH_PARK: park the grow source (the device stash of the
+                                            // block being grown) in pinned host memory while the Davidson runs,
+                                            // when the bond's matvec reads nothing from it; 0 = keep it.
+    int ab_release = 1;                     // COMPOP_AB_RELEASE: free the A/B region before the Davidson when
+                                            // no operand of the bond's matvec lives there (the complementary
+                                            // block's A/B once its P/Q are formed); 0 = keep it.
+    long comps_residual_budget_doubles = 0; // COMPOP_COMPS_RESIDUAL_BUDGET_DOUBLES: doubles of sources without a
+                                            // device copy that the comp-S forming makes resident per call, and
+                                            // that one per-entry executor piece may upload; 0 = 2 GB resident
+                                            // and a quarter of the free device memory per piece (small values:
+                                            // the test lever for the piecewise path).
+    int gpu_dense = -1;                     // COMPOP_GPU_DENSE: run the decimation's ρ build and the White
+                                            // prediction as device GEMM batches. -1 auto = when a call carries at
+                                            // least kGpuDenseMinFlop of GEMM work (below that the host is faster and
+                                            // the small gates stay on the bit-stable host path); 1 = always (test
+                                            // mode); 2 = always + host self-check with a [gpudense] report; 0 = host
+                                            // only.
+    int dav_reserve_dim = -1;               // COMPOP_DAV_RESERVE_DIM: how many Krylov vectors the plan
+                                            // reserves VRAM for (the residency and U/V budgets). -1 auto =
+                                            // the runtime's own hard minimum (kDavMinSubspace): reserving the
+                                            // full dav_maxdim (40) at plan time would force the rolling window at
+                                            // exactly the expensive bonds — the per-apply re-forming — while
+                                            // the runtime clamps its subspace into the real leftover VRAM
+                                            // anyway (and releases the cre/des region first when even the
+                                            // minimum does not fit), so the working subspace self-scales with
+                                            // the system instead of a tuned constant. N > 0 = reserve N;
+                                            // 0 = reserve the full dav_maxdim.
+    int gpu_eigh = -1;                      // COMPOP_GPU_EIGH: decimation eigensolves on the device. -1 auto =
+                                            // sectors of dimension >= 1024 (the regime where cusolver clearly beats
+                                            // the threaded host dsyevd, and no local gate reaches it -- the two
+                                            // backends rotate degenerate subspaces differently, so flipping one
+                                            // moves energies in the last digits); 1 = force from dimension 64 up
+                                            // (the A/B + test mode); 0 = host only.
+    int cd_release = -1;                    // COMPOP_CD_RELEASE: hand the solve window's cre/des region to the
+                                            // Davidson -- the matvec ctor copies its few region-resolved stored
+                                            // operands into d_op (D2D) and frees the region, so this bond's U/V,
+                                            // rolling window and promotions allocate against the real card; the
+                                            // grow re-hydrates its own side on entry (half the solve volume).
+                                            // -1 auto: engage when the region is >= 1/8 of the card (exactly when
+                                            // it decides whether the Davidson fits); 1 always, 0 never.
+    int cd_stream = -1;                     // COMPOP_CD_STREAM: never hold the solve window's cre/des region as a
+                                            // whole -- with a resident forming the matvec reads it once, slice by
+                                            // slice, and the grow keeps only the cre its own pairs need. -1 auto:
+                                            // when the region is >= 1/8 of the card; 1 always (several ranks), 0
+                                            // never. A rolling forming falls back to the whole region.
+    long cd_stream_slice = 256L << 20;      // COMPOP_CD_STREAM_SLICE: doubles per streamed slice
+    int meas_ab_device = -1;                // COMPOP_MEAS_AB_DEVICE: the measurement sweep reads the A/B pairs
+                                            // from the device window and B_ii from the grow stash, and hydrates
+                                            // neither block on the host. -1 = auto (on), 0 = off.
+    int device_mpi = -1;                    // COMPOP_DEVICE_MPI: pass CUDA device pointers straight into the
+                                            // MPI collectives (needs a CUDA-aware MPI). -1 = auto-detect
+                                            // (MPIX_Query_cuda_support), 0 = force host staging, 1 = force device
+    bool s_device_reduce = false;           // COMPOP_S_DEVICE_REDUCE: force the matvec-S device-region
+                                            // reduce without a device transport (host-staged allreduce —
+                                            // test/CI knob). Normally auto: on when NCCL or CUDA-aware MPI
+                                            // is up. Broadcast with the config — the flag selects between
+                                            // two different collective sequences, so ranks must agree.
 
     // COMPOP_PLAN_STRICT: 1 = a bond no mode fits stops the run at the sweep boundary (on the shapes the sweeps left),
     // 0 = a warning
@@ -233,24 +243,18 @@ std::vector<std::string> config_legacy_env();
 const Config& compop_cfg();
 void compop_cfg_set(const Config& c);
 
-// Whether the measurement sweep reads A/B from the device (meas_ab_device != 0).
+// Device transient budget (doubles) of the on-demand forming paths: the P/Q wastack's per-group
+// res pool, the P/Q resident output slab and the comp-S region slab. Each of those regions grows
+// with the external-pair count × M², so at production bond dimension none of them may be
+// materialized whole — they are formed, cross-rank completed and consumed one budget-sized slab at
+// a time. One output block is the irreducible floor. COMPOP_WASTACK_CHUNK_DOUBLES overrides.
+inline std::size_t forming_budget_doubles(const Config& c) {
+    return c.wastack_chunk_doubles > 0 ? static_cast<std::size_t>(c.wastack_chunk_doubles)
+                                       : (std::size_t{256} << 20); // 2 GB
+}
+
 inline bool compop_meas_ab_device_mode() {
     return compop_cfg().meas_ab_device != 0;
-}
-
-// Device budget (doubles) of the forming paths that work slab by slab: the pool of one group of
-// the P/Q forming, the P/Q output slab and the slab of the complementary S region. One output block
-// is the smallest unit. wastack_chunk_doubles, or 256 Mi doubles when that is not set.
-inline std::size_t compop_forming_budget_doubles() {
-    return compop_cfg().wastack_chunk_doubles > 0 ? static_cast<std::size_t>(compop_cfg().wastack_chunk_doubles)
-                                                  : (std::size_t{256} << 20); // 2 GB
-}
-
-// Slab size of the matvec's complementary S region in doubles: comps_slab_doubles, or the forming
-// budget when that is 0.
-inline std::size_t compop_comps_slab_doubles() {
-    return compop_cfg().comps_slab_doubles > 0 ? static_cast<std::size_t>(compop_cfg().comps_slab_doubles)
-                                               : compop_forming_budget_doubles();
 }
 
 } // namespace compop

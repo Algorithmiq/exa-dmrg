@@ -4,7 +4,7 @@
 
 #include <vector>
 
-#include "compop/core/coupled.hpp" // dot_pair / dot_pair_couples — the dot-extended block structure
+#include "compop/core/coupled.hpp" // dot_pair_couples — the dot-extended block structure
 #include "compop/core/quantum_number.hpp"
 #include "compop/store/renorm_block.hpp" // SecRange, kSiteQN/kSiteN (blocksparse.hpp)
 
@@ -17,17 +17,18 @@ namespace compop {
 // and pack/unpack — every consumer must iterate identically so vectors in the same target
 // sector align block-by-block. fn(cc, li, rj).
 template <class Fn>
-inline void for_each_canonical_block(const SZ& target,
+inline void for_each_canonical_block(const SymmetryRules& rules,
+                                     const SZ& target,
                                      const std::vector<SecRange>& Ls,
                                      const std::vector<SecRange>& Rs,
                                      Fn&& fn) {
-    const int nd = n_dot_states();
+    const int nd = rules.n_dot_states;
     for (int c1 = 0; c1 < nd; ++c1)
         for (int c2 = 0; c2 < nd; ++c2) {
-            const int cc = dot_pair(c1, c2);
+            const int cc = rules.dot_pair(c1, c2);
             for (int li = 0; li < static_cast<int>(Ls.size()); ++li)
                 for (int rj = 0; rj < static_cast<int>(Rs.size()); ++rj) {
-                    if (!dot_pair_couples(Ls[li].q, c1, c2, Rs[rj].q, target))
+                    if (!dot_pair_couples(rules, Ls[li].q, c1, c2, Rs[rj].q, target))
                         continue;
                     fn(cc, li, rj);
                 }

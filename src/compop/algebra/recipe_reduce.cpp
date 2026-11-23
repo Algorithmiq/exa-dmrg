@@ -18,15 +18,6 @@
 
 namespace compop {
 
-bool stack_runs_as_gemm(const StackForm& f, std::size_t n_out, std::size_t n_src) {
-    constexpr double kStackGemmMinFlop = 1e6;
-    constexpr std::size_t kStackGemmMinWeights = 4096;
-    if (compop_cfg().su2_form_stack >= 2)
-        return true;
-    const double flop = 2.0 * f.rows * f.cols * static_cast<double>(n_out) * n_src;
-    return !(n_out < 2 || (flop < kStackGemmMinFlop && n_out * n_src < kStackGemmMinWeights));
-}
-
 void form_block_host(DenseMatrix& out, const std::vector<FormEntry>& es) {
     double* d = out.data().data();
     const int cols = out.cols();
@@ -75,34 +66,29 @@ struct Group {
     std::vector<const SContrib*> cs;
 };
 
-// The blocks of a formed factor, in block order: sector pair, data, reductions, and the blocks in
-// the order of their first reduction.
+// The blocks of a formed factor, in block order: data and reductions.
 struct Formed {
-    std::vector<int> ob, ok;
     std::vector<const double*> blk;
     std::vector<std::vector<FormEntry>> es;
-    std::vector<int> nz;
 };
 
 using Take = std::function<void(const RecipeKey&, DotOp&, const std::vector<int>&)>;
 
 // The shared reduction: returns the output operators in order of first appearance and hands each
 // one's factor list, with the dot id of every factor, to `take` (or moves it into (*ops)[op]).
-std::vector<RecipeKey> reduce_core(const std::vector<SContrib>& recipe,
+std::vector<RecipeKey> reduce_core(const SymmetryRules& rules,
+                                   const std::vector<SContrib>& recipe,
                                    const std::vector<DenseMatrix>& dots,
                                    const std::vector<SecRange>& secs,
                                    int M,
                                    bool shells,
                                    std::map<const double*, std::vector<FormEntry>>* forms,
-                                   std::vector<StackForm>* stacks,
                                    const std::vector<char>* live,
                                    std::vector<DotOp>* ops,
                                    const Take& take) {
-    if (shells && !forms && !stacks)
+    if (shells && !forms)
         throw std::invalid_argument("reduce_recipe: shells need their forming reductions");
-    if (stacks && (!shells || forms))
-        throw std::invalid_argument("reduce_recipe: stacks come with shells and without per-block reductions");
-    const bool su2 = sym_mode() == SymMode::SU2;
+    const bool su2 = rules.spin_adapted();
 
     // Pass 1: the output operators and their factors, both in order of first appearance (a recipe
     // emits the contributions of one output mostly in a row, so the last output is tried first).
@@ -148,7 +134,7 @@ std::vector<RecipeKey> reduce_core(const std::vector<SContrib>& recipe,
         ops->assign(static_cast<std::size_t>(nop), DotOp{});
 
     // Pass 2: one factor per group, every operator on one thread, the largest first.
-    const bool keep = forms || stacks;
+    const bool keep = forms != nullptr;
     std::vector<Formed> formed(keep ? groups.size() : 0);
     std::vector<std::size_t> work(static_cast<std::size_t>(nop), 0);
     for (const Group& g : groups)
@@ -180,6 +166,7 @@ std::vector<RecipeKey> reduce_core(const std::vector<SContrib>& recipe,
                 f.hc_pair = g.hc_pair;
                 did.push_back(g.did);
                 const SContrib& c0 = *g.cs.front();
+                f.src_id = c0.src->id.get();
                 // the factor is a stored operator: borrow it (in SU(2) mode also a single trivial
                 // contribution)
                 if (g.borrow
@@ -212,10 +199,6 @@ std::vector<RecipeKey> reduce_core(const std::vector<SContrib>& recipe,
                         const auto [it, fresh] = at.try_emplace(ob * nsec + ok, B.nblocks());
                         const int b = it->second;
                         if (fresh) {
-                            if (stacks
-                                && (rows != secs[static_cast<std::size_t>(ob)].len
-                                    || cols != secs[static_cast<std::size_t>(ok)].len))
-                                throw std::runtime_error("reduce_recipe: a source block off its sector shape");
                             B.bra.push_back(ob);
                             B.ket.push_back(ok);
                             if (shells) {
@@ -227,8 +210,6 @@ std::vector<RecipeKey> reduce_core(const std::vector<SContrib>& recipe,
                             else {
                                 B.blk.emplace_back(rows, cols, 0.0);
                             }
-                            F.ob.push_back(ob);
-                            F.ok.push_back(ok);
                             F.es.emplace_back();
                         }
                         else if (rows != B.brows(b) || cols != B.bcols(b)) {
@@ -239,9 +220,9 @@ std::vector<RecipeKey> reduce_core(const std::vector<SContrib>& recipe,
                             wp = -wp;
                         if (c.parKet && secs[static_cast<std::size_t>(sk)].q.is_odd())
                             wp = -wp;
-                        const double sc = c.tr ? c_adj(secs[static_cast<std::size_t>(sk)].q.two_sz,
-                                                       secs[static_cast<std::size_t>(sb)].q.two_sz,
-                                                       c.two_k_src)
+                        const double sc = c.tr ? rules.c_adj(secs[static_cast<std::size_t>(sk)].q.two_sz,
+                                                             secs[static_cast<std::size_t>(sb)].q.two_sz,
+                                                             c.two_k_src)
                                                : 1.0;
                         const double w = wp * sc;
                         // a zero weight (a contribution another rank owns, a forbidden adjoint
@@ -260,8 +241,6 @@ std::vector<RecipeKey> reduce_core(const std::vector<SContrib>& recipe,
                                     d(e, 0) += w * m(e, e);
                         }
                         std::vector<FormEntry>& es = F.es[static_cast<std::size_t>(b)];
-                        if (es.empty())
-                            F.nz.push_back(b);
                         es.push_back({m.data().data(),
                                       wp,
                                       sc,
@@ -301,113 +280,34 @@ std::vector<RecipeKey> reduce_core(const std::vector<SContrib>& recipe,
         for (Formed& F : formed)
             for (std::size_t b = 0; b < F.blk.size(); ++b)
                 (*forms)[F.blk[b]] = std::move(F.es[b]);
-    if (!stacks)
-        return keys;
-    // Stacked forming: one builder per factor class (the merge key without the output key) and
-    // sector pair. Groups in order register their blocks as rows (in the order of their first
-    // reduction) and the source blocks as columns; the dense W is assembled at the end, summing a
-    // row's weights in recipe order. A source block of one class always lands in the same builder
-    // (its sector pair follows from the block and the transpose), so its column is cached per class.
-    struct Builder {
-        int rows = 0, cols = 0;
-        std::vector<const double*> out, src;
-        std::vector<OperandId> src_id;
-        std::vector<char> tr, src_stub;
-        std::vector<std::vector<std::pair<int, double>>> wrow; // per row: (column, weight)
-    };
-    std::vector<Builder> builders;
-    std::map<std::tuple<int, int, int, int, int, bool>, int> cidx;           // factor class
-    std::vector<std::unordered_map<long, int>> cbld;                         // sector pair → builder
-    std::vector<std::unordered_map<const double*, std::array<int, 2>>> ccol; // source → column per tr
-    for (std::size_t gi = 0; gi < groups.size(); ++gi) {
-        const Group& g = groups[gi];
-        const Formed& F = formed[gi];
-        if (F.nz.empty())
-            continue;
-        const auto ck = std::make_tuple(keys[static_cast<std::size_t>(g.op)].first,
-                                        g.did,
-                                        g.two_k_src,
-                                        g.two_k_dot,
-                                        g.two_k_out,
-                                        g.hc_pair);
-        const auto [cit, cnew] = cidx.try_emplace(ck, static_cast<int>(cbld.size()));
-        if (cnew) {
-            cbld.emplace_back();
-            ccol.emplace_back();
-        }
-        const std::size_t cls = static_cast<std::size_t>(cit->second);
-        for (const int b : F.nz) {
-            const std::vector<FormEntry>& es = F.es[static_cast<std::size_t>(b)];
-            const long pk =
-                static_cast<long>(F.ob[static_cast<std::size_t>(b)]) * nsec + F.ok[static_cast<std::size_t>(b)];
-            const auto [bit, bnew] = cbld[cls].try_emplace(pk, static_cast<int>(builders.size()));
-            if (bnew) {
-                Builder nb;
-                nb.rows = es.front().rows;
-                nb.cols = es.front().cols;
-                builders.push_back(std::move(nb));
-            }
-            Builder& B = builders[static_cast<std::size_t>(bit->second)];
-            const std::size_t row = B.out.size();
-            B.out.push_back(F.blk[static_cast<std::size_t>(b)]);
-            B.wrow.emplace_back();
-            for (const FormEntry& e : es) {
-                int& col = ccol[cls].try_emplace(e.src, std::array<int, 2>{-1, -1}).first->second[e.transpose ? 1 : 0];
-                if (col < 0) {
-                    col = static_cast<int>(B.src.size());
-                    B.src.push_back(e.src);
-                    B.src_id.push_back(e.src_id);
-                    B.tr.push_back(e.transpose ? 1 : 0);
-                    B.src_stub.push_back(e.src_stub ? 1 : 0);
-                }
-                B.wrow[row].emplace_back(col, e.w * e.scale);
-            }
-        }
-    }
-    for (Builder& B : builders) {
-        StackForm f;
-        f.rows = B.rows;
-        f.cols = B.cols;
-        f.out = std::move(B.out);
-        f.src = std::move(B.src);
-        f.src_id = std::move(B.src_id);
-        f.tr = std::move(B.tr);
-        f.src_stub = std::move(B.src_stub);
-        f.W.assign(f.out.size() * f.src.size(), 0.0);
-        for (std::size_t g = 0; g < f.out.size(); ++g) {
-            for (const auto& [col, w] : B.wrow[g])
-                f.W[g * f.src.size() + static_cast<std::size_t>(col)] += w;
-            B.wrow[g] = {};
-        }
-        stacks->push_back(std::move(f));
-    }
     return keys;
 }
 
 } // namespace
 
-std::map<RecipeKey, DotOp> reduce_recipe(const std::vector<SContrib>& recipe,
+std::map<RecipeKey, DotOp> reduce_recipe(const SymmetryRules& rules,
+                                         const std::vector<SContrib>& recipe,
                                          const std::vector<DenseMatrix>& dots,
                                          const std::vector<SecRange>& secs,
                                          int M,
                                          bool shells,
                                          std::map<const double*, std::vector<FormEntry>>* forms,
-                                         std::vector<StackForm>* stacks,
                                          const std::vector<char>* live) {
     std::vector<DotOp> ops;
-    const std::vector<RecipeKey> keys = reduce_core(recipe, dots, secs, M, shells, forms, stacks, live, &ops, {});
+    const std::vector<RecipeKey> keys = reduce_core(rules, recipe, dots, secs, M, shells, forms, live, &ops, {});
     std::map<RecipeKey, DotOp> out;
     for (std::size_t op = 0; op < keys.size(); ++op)
         out.emplace(keys[op], std::move(ops[op]));
     return out;
 }
 
-void reduce_recipe_each(const std::vector<SContrib>& recipe,
+void reduce_recipe_each(const SymmetryRules& rules,
+                        const std::vector<SContrib>& recipe,
                         const std::vector<DenseMatrix>& dots,
                         const std::vector<SecRange>& secs,
                         int M,
                         const std::function<void(const RecipeKey&, DotOp&, const std::vector<int>&)>& take) {
-    reduce_core(recipe, dots, secs, M, false, nullptr, nullptr, nullptr, nullptr, take);
+    reduce_core(rules, recipe, dots, secs, M, false, nullptr, nullptr, nullptr, take);
 }
 
 } // namespace compop

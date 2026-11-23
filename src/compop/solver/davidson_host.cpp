@@ -1,4 +1,4 @@
-// The host vector space of the Davidson solver and the two multi-rank DotBlockVec collectives of the
+// The host vector space of the Davidson solver and the multi-rank DotBlockVec collective of the
 // bond solve.
 #include "compop/solver/davidson_host.hpp"
 
@@ -21,7 +21,7 @@ namespace {
 
 // Flatten-pack a DotBlockVec's block data (the canonical structure is identical
 // on every rank), run `op` on the contiguous buffer, and scatter back. Carrier
-// of the two multi-rank vector collectives below.
+// of the multi-rank vector collective below.
 template <class Op>
 void pack_apply_unpack(DotBlockVec& v, Op&& op) {
     std::size_t n = 0;
@@ -55,13 +55,6 @@ void allreduce_dbv(DotBlockVec& v, const Distribution& dist) {
     if (dist.size() <= 1)
         return;
     pack_apply_unpack(v, [&](std::vector<double>& b) { dist.sum_host(b.data(), b.size()); });
-}
-
-// Make the authority's vector everyone's, in place (its converged Ψ).
-void bcast_dbv(DotBlockVec& v, const Distribution& dist) {
-    if (dist.size() <= 1)
-        return;
-    pack_apply_unpack(v, [&](std::vector<double>& b) { dist.authoritative(b.data(), b.size() * sizeof(double)); });
 }
 
 namespace {

@@ -17,8 +17,14 @@
 #include "compop/decimate/renorm_bs.hpp"
 #include "compop/heff/comp.hpp"
 #include "compop/store/renorm_block.hpp"
+#include "test_run.hpp"
 
 using namespace compop;
+using dmrg_test::test_run;
+
+namespace {
+const SymmetryRules& u1 = symmetry_rules(SymMode::U1);
+} // namespace
 
 namespace {
 std::vector<int> complement(int K, int lo, int hi) {
@@ -38,7 +44,7 @@ RenormBlock cap_block(RenormBlock blk, int Mmax) {
     DenseMatrix C(blk.dim(), static_cast<int>(keep.size()), 0.0);
     for (int c = 0; c < static_cast<int>(keep.size()); ++c)
         C(keep[c], c) = 1.0;
-    return truncate_block(blk, C);
+    return truncate_block(u1, blk, C);
 }
 double maxdiff(const DenseMatrix& a, const DenseMatrix& b) {
     if (a.rows() != b.rows() || a.cols() != b.cols())
@@ -131,28 +137,28 @@ int main(int argc, char** argv) {
 
     for (int b = 1; b <= K - 3; ++b) {
         // Build the L block (orbs 0..b-1) and R block (orbs b+2..K-1), capped like the sweep does.
-        RenormBlock L = init_renorm_block(0, ints, complement(K, 0, 0));
+        RenormBlock L = init_renorm_block(u1, 0, ints, complement(K, 0, 0));
         for (int p = 1; p <= b - 1; ++p)
-            L = cap_block(grow_renorm(L, p, ints, complement(K, 0, p), none), Mmax);
-        RenormBlock Rb = init_renorm_block(K - 1, ints, complement(K, K - 1, K - 1));
+            L = cap_block(grow_renorm(test_run(), L, p, ints, complement(K, 0, p), none), Mmax);
+        RenormBlock Rb = init_renorm_block(u1, K - 1, ints, complement(K, K - 1, K - 1));
         for (int q = K - 2; q >= b + 2; --q)
-            Rb = cap_block(grow_renorm_left(Rb, q, ints, complement(K, q, K - 1), none), Mmax);
+            Rb = cap_block(grow_renorm_left(test_run(), Rb, q, ints, complement(K, q, K - 1), none), Mmax);
 
-        const CompH fh = build_comp(L, b, Rb, b + 1, ints, fd.nelec, fd.ms2);
+        const CompH fh = build_comp(test_run(), L, b, Rb, b + 1, ints, fd.nelec, fd.ms2);
         unsigned long seed = 9001u + b;
 
         // SYS grow: grow L by orbital b; truncate the grown 4*M_L basis (qn = fh.sys.qn) with C.
         const DenseMatrix Cs = sector_pure_C(fh.sys.qn, 3, seed);
         const BlockC bcs = blockc_from_dense(Cs, fh.sys.qn, fh.ML, /*sysSide=*/true);
-        const RenormBlock Ys = grow_renorm(L, b, ints, complement(K, 0, b), Cs);
-        const RenormBlock Ysb = grow_renorm_bs(L, b, ints, complement(K, 0, b), bcs);
+        const RenormBlock Ys = grow_renorm(test_run(), L, b, ints, complement(K, 0, b), Cs);
+        const RenormBlock Ysb = grow_renorm_bs(test_run(), L, b, ints, complement(K, 0, b), bcs);
         const double dsys = cmp_block(Ys, Ysb);
 
         // ENV grow: grow Rb by orbital b+1; truncate the grown 4*M_R basis (qn = fh.env.qn).
         const DenseMatrix Ce = sector_pure_C(fh.env.qn, 3, seed);
         const BlockC bce = blockc_from_dense(Ce, fh.env.qn, fh.MR, /*sysSide=*/false);
-        const RenormBlock Ye = grow_renorm_left(Rb, b + 1, ints, complement(K, b + 1, K - 1), Ce);
-        const RenormBlock Yeb = grow_renorm_left_bs(Rb, b + 1, ints, complement(K, b + 1, K - 1), bce);
+        const RenormBlock Ye = grow_renorm_left(test_run(), Rb, b + 1, ints, complement(K, b + 1, K - 1), Ce);
+        const RenormBlock Yeb = grow_renorm_left_bs(test_run(), Rb, b + 1, ints, complement(K, b + 1, K - 1), bce);
         const double denv = cmp_block(Ye, Yeb);
 
         std::printf("bond %d: sys grow %d->%d maxdiff=%.1e | env grow %d->%d maxdiff=%.1e\n",

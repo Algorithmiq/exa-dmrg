@@ -17,8 +17,14 @@
 #include "compop/core/fcidump.hpp"
 #include "compop/core/matrix.hpp"
 #include "compop/store/renorm_block.hpp"
+#include "test_run.hpp"
 
 using namespace compop;
+using dmrg_test::test_run;
+
+namespace {
+const SymmetryRules& u1 = symmetry_rules(SymMode::U1);
+} // namespace
 
 namespace {
 std::vector<int> complement(int K, int lo, int hi) {
@@ -38,7 +44,7 @@ RenormBlock cap_block(RenormBlock blk, int Mmax) {
     DenseMatrix C(blk.dim(), static_cast<int>(keep.size()), 0.0);
     for (int c = 0; c < static_cast<int>(keep.size()); ++c)
         C(keep[c], c) = 1.0;
-    return truncate_block(blk, C);
+    return truncate_block(u1, blk, C);
 }
 double maxdiff(const DenseMatrix& a, const DenseMatrix& b) {
     if (a.rows() != b.rows() || a.cols() != b.cols())
@@ -77,30 +83,30 @@ int main(int argc, char** argv) {
 
     for (int b = 1; b <= K - 2; ++b) {
         // System block L = {0..b}, complementary P,Q stored for externals = {b+1..K-1}.
-        RenormBlock L = init_renorm_block(0, ints, complement(K, 0, 0));
+        RenormBlock L = init_renorm_block(u1, 0, ints, complement(K, 0, 0));
         for (int p = 1; p <= b; ++p)
-            L = cap_block(grow_renorm(L, p, ints, complement(K, 0, p), none), Mmax);
+            L = cap_block(grow_renorm(test_run(), L, p, ints, complement(K, 0, p), none), Mmax);
         const std::vector<int> extL = complement(K, 0, b);
-        const double dP = cmp_store(form_comp_P(L, ints, extL), L.P);
-        const double dQ = cmp_store(form_comp_Q(L, ints, extL), L.Q);
+        const double dP = cmp_store(form_comp_P(test_run(), L, ints, extL), L.P);
+        const double dQ = cmp_store(form_comp_Q(test_run(), L, ints, extL), L.Q);
         // GPU W·Astack forming == the recursion-grown X.P/X.Q (covers CPU form too). Skip w/o CUDA.
         double dPg = 0.0, dQg = 0.0;
         if (gpu_available()) {
-            dPg = cmp_store(form_comp_P_gpu(L, ints, extL), L.P);
-            dQg = cmp_store(form_comp_Q_gpu(L, ints, extL), L.Q);
+            dPg = cmp_store(form_comp_P_gpu(test_run(), L, ints, extL), L.P);
+            dQg = cmp_store(form_comp_Q_gpu(test_run(), L, ints, extL), L.Q);
         }
 
         // Environment block R = {b..K-1}, complementary P,Q stored for externals = {0..b-1}.
-        RenormBlock R = init_renorm_block(K - 1, ints, complement(K, K - 1, K - 1));
+        RenormBlock R = init_renorm_block(u1, K - 1, ints, complement(K, K - 1, K - 1));
         for (int q = K - 2; q >= b; --q)
-            R = cap_block(grow_renorm_left(R, q, ints, complement(K, q, K - 1), none), Mmax);
+            R = cap_block(grow_renorm_left(test_run(), R, q, ints, complement(K, q, K - 1), none), Mmax);
         const std::vector<int> extR = complement(K, b, K - 1);
-        const double dPe = cmp_store(form_comp_P(R, ints, extR), R.P);
-        const double dQe = cmp_store(form_comp_Q(R, ints, extR), R.Q);
+        const double dPe = cmp_store(form_comp_P(test_run(), R, ints, extR), R.P);
+        const double dQe = cmp_store(form_comp_Q(test_run(), R, ints, extR), R.Q);
         double dPeg = 0.0, dQeg = 0.0;
         if (gpu_available()) {
-            dPeg = cmp_store(form_comp_P_gpu(R, ints, extR), R.P);
-            dQeg = cmp_store(form_comp_Q_gpu(R, ints, extR), R.Q);
+            dPeg = cmp_store(form_comp_P_gpu(test_run(), R, ints, extR), R.P);
+            dQeg = cmp_store(form_comp_Q_gpu(test_run(), R, ints, extR), R.Q);
         }
 
         std::printf("bond %d: P_sys=%.1e Q_sys=%.1e | P_env=%.1e Q_env=%.1e | gpu P/Q sys=%.1e/%.1e "

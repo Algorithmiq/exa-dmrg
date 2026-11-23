@@ -23,6 +23,8 @@ int local_index(const RenormBlock& X, int orb) {
 }
 
 SideView resolve_side_view(const RenormBlock& X, const std::vector<ElemOp>& v) {
+    // the elementary operators carry spin-orbital labels: the stores are read under the U(1) rules
+    const SymmetryRules& u1 = symmetry_rules(SymMode::U1);
     SideView r;
     if (v.empty())
         return r;
@@ -47,14 +49,14 @@ SideView resolve_side_view(const RenormBlock& X, const std::vector<ElemOp>& v) {
     Fetched2 f{nullptr, 1.0, false};
     bool post_tr = false; // transpose the fetched result (des·des = (cre·cre)†)
     if (x.dag && y.dag) {
-        f = fetch_A(X, {x.orb, y.orb, x.spin, y.spin});
+        f = fetch_A(u1, X, {x.orb, y.orb, x.spin, y.spin});
     }
     else if (x.dag && !y.dag) {
-        f = fetch_B(X, {x.orb, y.orb, x.spin, y.spin});
+        f = fetch_B(u1, X, {x.orb, y.orb, x.spin, y.spin});
     }
     else if (!x.dag && !y.dag) {
         // a_x a_y = (a†_y a†_x)†
-        f = fetch_A(X, {y.orb, x.orb, y.spin, x.spin});
+        f = fetch_A(u1, X, {y.orb, x.orb, y.spin, x.spin});
         post_tr = true;
     }
     else {

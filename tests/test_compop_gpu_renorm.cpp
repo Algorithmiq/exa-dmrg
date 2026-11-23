@@ -17,8 +17,14 @@
 #include "compop/decimate/renorm_bs.hpp"
 #include "compop/heff/comp.hpp"
 #include "compop/store/renorm_block.hpp"
+#include "test_run.hpp"
 
 using namespace compop;
+using dmrg_test::test_run;
+
+namespace {
+const SymmetryRules& u1 = symmetry_rules(SymMode::U1);
+} // namespace
 
 namespace {
 std::vector<int> complement(int K, int lo, int hi) {
@@ -38,7 +44,7 @@ RenormBlock cap_block(RenormBlock blk, int Mmax) {
     DenseMatrix C(blk.dim(), static_cast<int>(keep.size()), 0.0);
     for (int c = 0; c < static_cast<int>(keep.size()); ++c)
         C(keep[c], c) = 1.0;
-    return truncate_block(blk, C);
+    return truncate_block(u1, blk, C);
 }
 double maxdiff(const DenseMatrix& a, const DenseMatrix& b) {
     if (a.rows() != b.rows() || a.cols() != b.cols())
@@ -162,35 +168,35 @@ int main(int argc, char** argv) {
     int failures = 0;
 
     for (int b = 1; b <= K - 3; ++b) {
-        RenormBlock L = init_renorm_block(0, ints, complement(K, 0, 0));
+        RenormBlock L = init_renorm_block(u1, 0, ints, complement(K, 0, 0));
         for (int p = 1; p <= b - 1; ++p)
-            L = cap_block(grow_renorm(L, p, ints, complement(K, 0, p), none), Mmax);
-        RenormBlock Rb = init_renorm_block(K - 1, ints, complement(K, K - 1, K - 1));
+            L = cap_block(grow_renorm(test_run(), L, p, ints, complement(K, 0, p), none), Mmax);
+        RenormBlock Rb = init_renorm_block(u1, K - 1, ints, complement(K, K - 1, K - 1));
         for (int q = K - 2; q >= b + 2; --q)
-            Rb = cap_block(grow_renorm_left(Rb, q, ints, complement(K, q, K - 1), none), Mmax);
+            Rb = cap_block(grow_renorm_left(test_run(), Rb, q, ints, complement(K, q, K - 1), none), Mmax);
 
-        const CompH fh = build_comp(L, b, Rb, b + 1, ints, fd.nelec, fd.ms2);
+        const CompH fh = build_comp(test_run(), L, b, Rb, b + 1, ints, fd.nelec, fd.ms2);
         unsigned long seed = 9001u + b;
         const DenseMatrix Cs = sector_pure_C(fh.sys.qn, 3, seed);
         const BlockC bcs = blockc_from_dense(Cs, fh.sys.qn, fh.ML, /*sysSide=*/true);
 
         // Full GPU renormalization grow_renorm_bs_gpu == CPU grow_renorm_bs (every family, incl. the
         // full folded H — the coverage the bare fac-projection could not reach). Both sys and env.
-        const RenormBlock Yc = grow_renorm_bs(L, b, ints, complement(K, 0, b), bcs);
-        const RenormBlock Yg = grow_renorm_bs_gpu(L, b, ints, complement(K, 0, b), bcs);
+        const RenormBlock Yc = grow_renorm_bs(test_run(), L, b, ints, complement(K, 0, b), bcs);
+        const RenormBlock Yg = grow_renorm_bs_gpu(test_run(), L, b, ints, complement(K, 0, b), bcs);
         const double dgrow = cmp_block(Yc, Yg);
 
         const DenseMatrix Ce = sector_pure_C(fh.env.qn, 3, seed);
         const BlockC bce = blockc_from_dense(Ce, fh.env.qn, fh.MR, /*sysSide=*/false);
-        const RenormBlock Yce = grow_renorm_left_bs(Rb, b + 1, ints, complement(K, b + 1, K - 1), bce);
-        const RenormBlock Yge = grow_renorm_left_bs_gpu(Rb, b + 1, ints, complement(K, b + 1, K - 1), bce);
+        const RenormBlock Yce = grow_renorm_left_bs(test_run(), Rb, b + 1, ints, complement(K, b + 1, K - 1), bce);
+        const RenormBlock Yge = grow_renorm_left_bs_gpu(test_run(), Rb, b + 1, ints, complement(K, b + 1, K - 1), bce);
         const double dgrowE = cmp_block(Yce, Yge);
 
         // The complementary S formed on the GPU (Eq 24, env dot order — a pure device-resident
         // reduction over the stored compop) == the host S factor lists of the matvec build (fh,
         // materialized), fac-for-fac (dot-matched).
         const std::vector<int> extE = complement(K, b + 1, K - 1);
-        const std::map<std::array<int, 2>, DotOp> Sg = build_comp_S_facs_env_gpu(Rb, b + 1, ints, extE);
+        const std::map<std::array<int, 2>, DotOp> Sg = build_comp_S_facs_env_gpu(test_run(), Rb, b + 1, ints, extE);
         double dS = (fh.env.S.size() == Sg.size()) ? 0.0 : -1.0;
         for (const auto& kv : fh.env.S) {
             auto it = Sg.find(kv.first);
@@ -207,7 +213,8 @@ int main(int argc, char** argv) {
         }
         // The same on the SYS side — the sector-constant block parity is folded into the reduction
         // weight (parBra/parKet).
-        const std::map<std::array<int, 2>, DotOp> Sgs = build_comp_S_facs_sys_gpu(L, b, ints, complement(K, 0, b));
+        const std::map<std::array<int, 2>, DotOp> Sgs =
+            build_comp_S_facs_sys_gpu(test_run(), L, b, ints, complement(K, 0, b));
         double dSs = (fh.sys.S.size() == Sgs.size()) ? 0.0 : -1.0;
         for (const auto& kv : fh.sys.S) {
             auto it = Sgs.find(kv.first);
@@ -268,8 +275,8 @@ int main(int argc, char** argv) {
             }
         };
         for (const bool nc : {true, false}) {
-            const CompH hs = build_comp(L, b, Rb, b + 1, ints, fd.nelec, fd.ms2, nc, /*comp_shell=*/true);
-            const CompH hm = nc ? CompH{} : build_comp(L, b, Rb, b + 1, ints, fd.nelec, fd.ms2, nc, false);
+            const CompH hs = build_comp(test_run(), L, b, Rb, b + 1, ints, fd.nelec, fd.ms2, nc, /*comp_shell=*/true);
+            const CompH hm = nc ? CompH{} : build_comp(test_run(), L, b, Rb, b + 1, ints, fd.nelec, fd.ms2, nc, false);
             const CompH& ref = nc ? fh : hm;
             for (const auto& kv : hs.sys.S)
                 check_forming(kv.second, ref.sys.S.at(kv.first), hs);
@@ -285,21 +292,23 @@ int main(int argc, char** argv) {
 
         // The FOLDED block Hamiltonian H formed on the GPU == the CPU folded H (keep_h_fold=true),
         // fac-for-fac.
-        const EnvDotOps Efh = build_env_dotblocks(Rb,
+        const EnvDotOps Efh = build_env_dotblocks(test_run(),
+                                                  Rb,
                                                   b + 1,
                                                   ints,
                                                   /*with_factors=*/true,
                                                   /*with_pairs=*/true,
                                                   /*only_h=*/false,
                                                   /*keep_h_fold=*/true);
-        const double dHe = cmp_facs(Efh.H, build_comp_H_facs_env_gpu(Rb, b + 1, ints));
-        const SysDotOps Sfh = build_sys_dotblocks(L,
+        const double dHe = cmp_facs(Efh.H, build_comp_H_facs_env_gpu(test_run(), Rb, b + 1, ints));
+        const SysDotOps Sfh = build_sys_dotblocks(test_run(),
+                                                  L,
                                                   b,
                                                   ints,
                                                   /*with_factors=*/true,
                                                   /*with_pairs=*/true,
                                                   /*keep_h_fold=*/true);
-        const double dHs = cmp_facs(Sfh.H, build_comp_H_facs_sys_gpu(L, b, ints));
+        const double dHs = cmp_facs(Sfh.H, build_comp_H_facs_sys_gpu(test_run(), L, b, ints));
 
         std::printf("bond %d: grow_sys=%.1e | grow_env=%.1e | formS(env=%.0e sys=%.0e) formH(env=%.0e sys=%.0e) "
                     "forms=%.0e\n",

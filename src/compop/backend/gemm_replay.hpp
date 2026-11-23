@@ -17,13 +17,18 @@ struct Ref {
 };
 
 // One batched GEMM over the entries [lo, hi) of its step, row-major:
-// C (m × n, ldc) += alpha · op(A) (m × k) · op(B) (k × n), op = transpose when ta / tb.
+// C (m × n, ldc) += alpha · op(A) (m × k) · op(B) (k × n), op = transpose when ta / tb; with
+// overwrite the batched issue writes C instead (beta 0: the first colour of the executor's slots).
 struct Run {
     int ta = 0, tb = 0, m = 0, n = 0, k = 0, lda = 0, ldb = 0, ldc = 0;
     double alpha = 1.0;
+    bool overwrite = false;
     int lane = 0;
     bool join = false; // the lanes join before it (a colour boundary)
     int lo = 0, hi = 0;
+    // Issue::Twins: the index (in the step) of the run issued with this one as one grouped GEMM of
+    // two groups (−1: none); the partner itself carries −2 and is skipped
+    int pair = -1;
 };
 
 // One stage of one chunk: the zero fill of its output extent, then its runs.
@@ -38,8 +43,16 @@ using Program = std::vector<Step>;
 
 // Batched: one batched GEMM per run (the executor). Grouped: one grouped GEMM per colour segment.
 // Hybrid: the runs whose GEMMs have at least Options::single_flops as single GEMMs, one call per
-// entry on the run's lane, the others batched.
-enum class Issue { Batched, Grouped, Hybrid };
+// entry on the run's lane, the others batched. Lt: one cuBLASLt matmul per run over the pointer
+// arrays, with the algorithm of the run's shape key (tune_lt). Strided: a run whose A, B and C
+// addresses step by fixed strides as one strided batched GEMM, the others batched. LtStrided: the
+// strided runs as cuBLASLt strided matmuls, the others as cuBLASLt pointer-array matmuls.
+// Gather: every run as strided batched GEMMs; an operand whose addresses do not step by a fixed
+// stride is first gathered into the lane's scratch (C: written there and added onto its blocks).
+// Twins: Run::pair names the run the call issues together with this one as two groups of one
+// grouped GEMM; the other runs batched. Graph: the batched issue captured once into a CUDA graph
+// (one per step when the steps are synchronized, else one per pass) and launched per pass.
+enum class Issue { Batched, Grouped, Hybrid, Lt, Strided, LtStrided, Gather, Twins, Graph };
 
 struct Options {
     Issue issue = Issue::Batched;
@@ -48,12 +61,40 @@ struct Options {
     // as the run's profiling does; otherwise time whole passes with events.
     bool sync_steps = false;
     double single_flops = 2e9;
+    // Lt / LtStrided: the algorithm set; 0 = the heuristic's first, 1 = the fastest of the timed
+    // candidates, 2 = the fastest where it beats the cuBLAS batched call on the key's run alone
+    // (the others stay batched)
+    int lt_tuned = 1;
+    // Gather: the scratch per lane (doubles); a run that needs more goes in pieces
+    long gather_cap = 64L << 20;
+};
+
+// The cuBLASLt algorithm search over a program's run shapes.
+struct LtTuning {
+    int keys = 0;         // distinct shape keys (transposes, shape, leading dimensions, count bucket)
+    int candidates = 0;   // algorithms timed over all keys
+    int not_first = 0;    // keys whose fastest algorithm is not the heuristic's first
+    int unsupported = 0;  // keys without a cuBLASLt algorithm (they stay on cublasDgemmBatched)
+    double search_s = 0;  // wall time of the search
+    double best_s = 0;    // the keys' runs at their fastest algorithm, one run per key (isolated)
+    double first_s = 0;   // the same at the heuristic's first algorithm
+    double batched_s = 0; // the same with cublasDgemmBatched
+};
+
+// A run's addresses as strides: per operand whether its entries step by one fixed stride (0 allowed
+// for A and B).
+struct StrideStats {
+    long runs = 0, strided_runs = 0; // runs, and those with all three operands strided
+    long entries = 0, strided_entries = 0;
+    double flops = 0, strided_flops = 0;
+    long a_ok = 0, b_ok = 0, c_ok = 0; // runs per operand that step by a fixed stride
 };
 
 struct Timing {
     double best_s = 0, mean_s = 0; // one pass over the program
     double gemm_s = 0;             // sync_steps: the steps of the best pass without their zero fills
     std::vector<double> step_s;    // sync_steps: per step of the best pass
+    double capture_s = 0;          // Graph: capturing and instantiating the graphs
 };
 
 // A block-sparse tensor for cuTENSOR: the sections of each mode, the section extents mode by
@@ -103,6 +144,12 @@ public:
     // The rate (TF) of count independent m × n × k GEMMs: mode 0 one batched call, 1 one call per
     // GEMM on one stream, 2 one grouped call of one group.
     double batch_tf(int m, int n, int k, int count, int mode);
+    // The cuBLASLt algorithm per run shape key of the program: the heuristic's first top_n
+    // candidates, each timed on the key's first run (one stream, best of reps), the fastest kept.
+    // Keys tuned by an earlier call keep their algorithm.
+    LtTuning tune_lt(const Program& p, int top_n, int reps);
+    // Which runs of the program step by fixed strides.
+    StrideStats strides(const Program& p);
     // The library version, 0 without cuTENSOR.
     static std::size_t cutensor_version();
     BsTiming run_cutensor(const std::vector<BsStep>& steps, const Options& o, bool reproducible);
@@ -111,7 +158,7 @@ public:
     std::string cutensor_probe();
     // One untimed execution of step s (its zero fill and its GEMMs or contractions), for the
     // checks of a variant against the executor's result.
-    void exec_step(const Program& p, std::size_t s, Issue issue = Issue::Batched);
+    void exec_step(const Program& p, std::size_t s, Issue issue = Issue::Batched, int lt_tuned = 1);
     void exec_cutensor_step(const std::vector<BsStep>& steps, std::size_t s, bool reproducible);
     std::vector<double> read(const Ref& r, long n) const;
 

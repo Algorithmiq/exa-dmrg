@@ -16,43 +16,53 @@
 #include "compop/decimate/renorm_bs.hpp" // BlockC
 #include "compop/renorm/grow_su2.hpp"    // trunc_dot_facs_su2
 #include "compop/util/cprof.hpp"
+#include "compop/util/run_context.hpp"
 
 namespace compop {
 
-std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_host(const std::vector<SContrib>& recipe,
+std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_host(const SymmetryRules& rules,
+                                                                       const std::vector<SContrib>& recipe,
                                                                        const std::vector<DenseMatrix>& dots,
                                                                        const std::vector<SecRange>& secs,
                                                                        const BlockC& C) {
-    const bool su2 = sym_mode() == SymMode::SU2;
+    const bool su2 = rules.spin_adapted();
     std::map<std::array<int, 5>, BlockSparseOp> result;
     std::mutex mu;
     // Every operator is formed and projected by one thread, so the result does not depend on the
     // thread count.
-    reduce_recipe_each(recipe, dots, secs, C.blockDim, [&](const RecipeKey& k, DotOp& O, const std::vector<int>& did) {
-        BlockSparseOp R;
-        if (su2) {
-            R = trunc_dot_facs_su2(O.facs, C, secs);
-        }
-        else {
-            // the factors enter the dot-transfer blocks in ascending dot id, as the device sums them
-            std::vector<std::size_t> ord(O.facs.size());
-            std::iota(ord.begin(), ord.end(), std::size_t{0});
-            std::stable_sort(ord.begin(), ord.end(), [&](std::size_t a, std::size_t b) { return did[a] < did[b]; });
-            std::vector<Fac> facs;
-            facs.reserve(ord.size());
-            for (const std::size_t f : ord)
-                facs.push_back(std::move(O.facs[f]));
-            O.facs = std::move(facs);
-            expand_dot_blocks(O);
-            R = trunc_dot_bs(O, C);
-        }
-        const std::lock_guard<std::mutex> lock(mu);
-        result.emplace(std::array<int, 5>{k.first, k.second[0], k.second[1], k.second[2], k.second[3]}, std::move(R));
-    });
+    reduce_recipe_each(
+        rules,
+        recipe,
+        dots,
+        secs,
+        C.blockDim,
+        [&](const RecipeKey& k, DotOp& O, const std::vector<int>& did) {
+            BlockSparseOp R;
+            if (su2) {
+                R = trunc_dot_facs_su2(rules, O.facs, C, secs);
+            }
+            else {
+                // the factors enter the dot-transfer blocks in ascending dot id, as the device sums them
+                std::vector<std::size_t> ord(O.facs.size());
+                std::iota(ord.begin(), ord.end(), std::size_t{0});
+                std::stable_sort(ord.begin(), ord.end(), [&](std::size_t a, std::size_t b) { return did[a] < did[b]; });
+                std::vector<Fac> facs;
+                facs.reserve(ord.size());
+                for (const std::size_t f : ord)
+                    facs.push_back(std::move(O.facs[f]));
+                O.facs = std::move(facs);
+                expand_dot_blocks(O);
+                R = trunc_dot_bs(O, C);
+            }
+            const std::lock_guard<std::mutex> lock(mu);
+            result.emplace(std::array<int, 5>{k.first, k.second[0], k.second[1], k.second[2], k.second[3]},
+                           std::move(R));
+        });
     return result;
 }
 
-std::map<std::array<int, 5>, BlockSparseOp> form_project_all_host(const RenormBlock& X,
+std::map<std::array<int, 5>, BlockSparseOp> form_project_all_host(const RunContext& run,
+                                                                  const RenormBlock& X,
                                                                   int p,
                                                                   const Integrals& ints,
                                                                   const std::vector<int>& externals,
@@ -63,10 +73,10 @@ std::map<std::array<int, 5>, BlockSparseOp> form_project_all_host(const RenormBl
     std::vector<DenseMatrix> dots;
     {
         CProfScope _r("grow/recipe");
-        comp_grow_recipe(X, p, ints, externals, bx, sysSide, recipe, dots);
+        comp_grow_recipe(run, X, p, ints, externals, bx, sysSide, recipe, dots);
     }
     CProfScope _c("grow/construct");
-    return form_and_project_facs_host(recipe, dots, bx.secs, C);
+    return form_and_project_facs_host(run.sym, recipe, dots, bx.secs, C);
 }
 
 } // namespace compop

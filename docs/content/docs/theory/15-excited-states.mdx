@@ -67,8 +67,7 @@ normalizes the caller's weights and `weighted_sum` (`state_block.hpp`) forms @eq
 @eq-sa-rho is `decimate_sys_bs` and `decimate_env_bs` over a `StateBlock`, which accumulate each
 root into the same sector matrices with its weight
 ([`src/compop/decimate/renorm_bs.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/decimate/renorm_bs.cpp)),
-and `decimate_su2` in the spin-adapted mode
-([`src/compop/sweep/ops_su2.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/ops_su2.cpp)).
+in the spin-adapted mode as well.
 The reported energies and the convergence test are `ConvergenceMonitor`
 ([`src/compop/sweep/convergence.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/convergence.cpp)).
 
@@ -329,7 +328,7 @@ and `Session::restart` takes the new root count and weights
 | concept | equation | function / type | file |
 |---|---|---|---|
 | roots and weights | @eq-sa-energy | `StateBlock`, `fit_roots`, `weighted_sum`, `run_weights` | `include/compop/core/state_block.hpp`, `src/compop/sweep/driver.cpp` |
-| averaged density matrix | @eq-sa-rho | `decimate_sys_bs`, `decimate_env_bs` (over a `StateBlock`), `decimate_su2` | `src/compop/decimate/renorm_bs.cpp`, `src/compop/sweep/ops_su2.cpp` |
+| averaged density matrix | @eq-sa-rho | `decimate_sys_bs`, `decimate_env_bs` (over a `StateBlock`) | `src/compop/decimate/renorm_bs.cpp` |
 | reported energies, `e_conv` | @eq-sa-energy | `ConvergenceMonitor`, `RunResult::energies` | `src/compop/sweep/convergence.cpp`, `include/compop/sweep/driver.hpp` |
 | block Davidson-Liu | @eq-block-rr, @eq-block-ritz, @eq-block-precond | `davidson_block`, `DavidsonRoots`, `VectorSpace` | `src/compop/solver/davidson.cpp`, `include/compop/solver/vector_space.hpp` |
 | block CGS2 and SVQB | @eq-bcgs2, @eq-svqb | `project_block`, `subtract_block`, `gram_block`, `svqb` | `src/compop/solver/davidson.cpp`, `src/compop/backend/gpu/davidson.cu`, `src/compop/solver/davidson_host.cpp` |

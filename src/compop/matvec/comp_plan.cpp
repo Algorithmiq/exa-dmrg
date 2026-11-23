@@ -1,6 +1,6 @@
-// U1Matvec — the plans: the packed block-sparse GEMM plan (operator dedup, U/V chunking, forming
-// wiring) under the device or the host budget. The reference matvec and the CPU plan replay live
-// in comp.cpp.
+// CompMatvec — the plans: the packed block-sparse GEMM plan (operator dedup, U/V chunking, forming
+// wiring) under the device or the host budget, for either symmetry's chain expander. The reference
+// matvec and the CPU plan replay live in comp.cpp.
 #include "compop/heff/comp.hpp"
 
 #include <algorithm>
@@ -12,14 +12,14 @@
 #include <unordered_set>
 #include <vector>
 
-#include "compop/comm/mpi.hpp" // compop_mpi — the rank count of the plan request
+#include "compop/comm/mpi.hpp" // the rank count of the plan request
 #include "compop/matvec/budget.hpp"
 #include "compop/matvec/compiler.hpp"
 #include "compop/memory/run_memory.hpp"
 #include "compop/solver/davidson.hpp"
 #include "compop/store/operand.hpp"
 #include "compop/store/residency.hpp"
-#include "compop/util/config.hpp" // compop_cfg — plan/chunking tuning knobs
+#include "compop/util/config.hpp" // plan/chunking tuning knobs
 #include "compop/util/cprof.hpp"  // prof_level (deep-debug prints)
 #include "compop/util/run_context.hpp"
 
@@ -29,8 +29,8 @@ namespace compop {
 // solve must agree on the same value — they do, since the config is fixed for the whole run.
 // The device Davidson grows V/W lazily toward the cap, so lowering the knob shrinks both the
 // reserve and the peak.
-static int dav_maxdim_cfg() {
-    const int m = compop_cfg().dav_maxdim;
+static int dav_maxdim_cfg(const Config& cfg) {
+    const int m = cfg.dav_maxdim;
     return m < 8 ? 8 : m;
 }
 
@@ -43,7 +43,7 @@ namespace {
 // no d_op: those sets are in the driver's resident ledger already. cre/des-region hits count
 // apart, once per region slot (a des key shares its cre slot): the budget decides whether they
 // become d_op copies. stash: the parkable grow source (nullptr: none), searched for operands.
-OperandCensus operand_census(const U1ChainExpander& ex,
+OperandCensus operand_census(const ChainExpander& ex,
                              const CompH& h,
                              const GpuBondCtx* op_ctx,
                              const GpuBondCtx* stash) {
@@ -79,11 +79,12 @@ OperandCensus operand_census(const U1ChainExpander& ex,
             }
         };
         for (long t = 0; t < ex.size(); ++t) {
-            const U1ChainExpander::Unit& tm = ex.unit(t);
-            if (tm.OR && seen.emplace(tm.OR, 0).second)
-                count(tm.OR);
-            if (tm.OL && seen.emplace(tm.OL, 0).second)
-                count(tm.OL);
+            const BlockSparseOp *OL = nullptr, *OR = nullptr;
+            ex.operands(t, OL, OR);
+            if (OR && seen.emplace(OR, 0).second)
+                count(OR);
+            if (OL && seen.emplace(OL, 0).second)
+                count(OL);
         }
     }
     if (!c.ab_used)
@@ -98,11 +99,14 @@ OperandCensus operand_census(const U1ChainExpander& ex,
         }
     if (stash) {
         bool used = false;
-        for (long t = 0; t < ex.size() && !used; ++t)
-            for (const BlockSparseOp* O : {ex.unit(t).OL, ex.unit(t).OR})
+        for (long t = 0; t < ex.size() && !used; ++t) {
+            const BlockSparseOp *OL = nullptr, *OR = nullptr;
+            ex.operands(t, OL, OR);
+            for (const BlockSparseOp* O : {OL, OR})
                 if (O)
                     for (int x = 0; x < O->nblocks() && !used; ++x)
                         used = stash->has_own(operand_handle(*O, x));
+        }
         for (const auto& kv : h.comp_forms) {
             if (used)
                 break;
@@ -119,68 +123,68 @@ OperandCensus operand_census(const U1ChainExpander& ex,
 
 } // namespace
 
-PlanBudget U1Matvec::plan_budget_for(bool tight, long n) const {
+PlanBudget CompMatvec::plan_budget_for(bool tight, long n) const {
     const MatvecMemory mem = matvec_memory(tight);
     const OperandCensus census = operand_census(*ex_, h, op_ctx_, mem.stash > 0 ? compop_park_stash_get() : nullptr);
     PlanRequest req;
     req.tight = tight;
-    req.device_davidson = device() && !compop_cfg().host_davidson;
-    req.dav_maxdim = std::max(dav_maxdim_cfg(), dav_min_subspace(roots()));
+    const RunContext& run = *run_;
+    req.device_davidson = device() && !run.cfg.host_davidson;
+    req.dav_maxdim = std::max(dav_maxdim_cfg(run.cfg), dav_min_subspace(roots()));
     req.roots = roots();
     req.cols = columns();
     req.chunk_budget = chunk_budget_;
-    req.ranks = compop_mpi().size;
-    const RunContext* run = current_run();
+    req.ranks = run.comm.size;
     // a tight rebuild after the ranks agreed on the solve: the region is released only where they
     // agreed the grow re-hydrates it
-    if (const SolvePlan* sp = run && tight ? run->mem.solve_plan() : nullptr)
+    if (const SolvePlan* sp = tight ? run.mem.solve_plan() : nullptr)
         req.may_arm_cd = sp->rehydrate;
-    if (!run || compop_cfg().plan_policy == 0)
+    if (run.cfg.plan_policy == 0)
         return plan_budget(census, mem, n, n, req);
     // Policy V1: the run's capacity and the bond forecast's resident sets; the V0 decisions are
     // checked against them.
     MatvecMemory v1 = mem;
-    v1.clean_free = run->mem.baseline();
+    v1.clean_free = run.mem.baseline();
     std::size_t reserve = 0;
-    if (run->mem.solve_reserve(&reserve))
+    if (run.mem.solve_reserve(&reserve))
         v1.external = reserve;
     const PlanBudget b1 = plan_budget(census, v1, n, n, req);
     const PlanBudget b0 = plan_budget(census, mem, n, n, req);
-    run->mem.shadow("v1 vs v0: formed set resident", b1.form_resident ? 1 : 0, b0.form_resident ? 1 : 0);
-    run->mem.shadow("v1 vs v0: cre/des region armed", b1.arm_cd ? 1 : 0, b0.arm_cd ? 1 : 0);
-    run->mem.shadow("v1 vs v0: stash parked", b1.park_stash ? 1 : 0, b0.park_stash ? 1 : 0);
-    run->mem.shadow("v1 vs v0: U/V budget (doubles)",
-                    static_cast<double>(b1.uv_budget),
-                    static_cast<double>(b0.uv_budget));
+    run.mem.shadow("v1 vs v0: formed set resident", b1.form_resident ? 1 : 0, b0.form_resident ? 1 : 0);
+    run.mem.shadow("v1 vs v0: cre/des region armed", b1.arm_cd ? 1 : 0, b0.arm_cd ? 1 : 0);
+    run.mem.shadow("v1 vs v0: stash parked", b1.park_stash ? 1 : 0, b0.park_stash ? 1 : 0);
+    run.mem.shadow("v1 vs v0: U/V budget (doubles)",
+                   static_cast<double>(b1.uv_budget),
+                   static_cast<double>(b0.uv_budget));
     return b1;
 }
 
-MatvecPlan U1Matvec::make_device_plan(bool tight) const {
+MatvecPlan CompMatvec::make_device_plan(bool tight) const {
     if (!ex_)
-        throw std::logic_error("U1Matvec: the plan of a bond that was not built");
+        throw std::logic_error("CompMatvec: the plan of a bond that was not built");
     ex_->prepare();
     PlanBudget pb = plan_budget_for(tight, ex_->layout().total);
     if (roots() > 1) // U and V are held once per column
         pb.uv_budget = std::max(1L, pb.uv_budget / roots());
-    prepare_matvec_residency(pb);
+    prepare_matvec_residency(*run_, pb);
     MatvecPlan p = compile_plan(pb);
     p.released_bytes = pb.released;
     return p;
 }
 
-MatvecPlan U1Matvec::make_host_plan() const {
+MatvecPlan CompMatvec::make_host_plan() const {
     if (!ex_)
-        throw std::logic_error("U1Matvec: the plan of a bond that was not built");
+        throw std::logic_error("CompMatvec: the plan of a bond that was not built");
     ex_->prepare();
     return compile_plan(host_plan_budget(chunk_budget_));
 }
 
-MatvecPlan U1Matvec::compile_plan(const PlanBudget& pb) const {
+MatvecPlan CompMatvec::compile_plan(const PlanBudget& pb) const {
     // The units are this rank's (build): under MPI each rank's plan (and its d_op upload/forming
     // set) covers its own units — the σ it produces is partial and the driver completes it.
     // Content dedup: the factors feeding the matvec store their blocks as separate copies, so
     // distinct pointers often hold byte-identical operators that d_op holds once.
-    CompilePolicy pol = compile_policy(symmetry_rules());
+    CompilePolicy pol = compile_policy(run_->cfg, run_->sym);
     if (plan_batch_ > 0)
         pol.batch = plan_batch_; // the caller's override (set_plan_batch)
     // A stub reaching the content hash would read past its diagonal-only host buffer: the resolver
@@ -188,7 +192,7 @@ MatvecPlan U1Matvec::compile_plan(const PlanBudget& pb) const {
     // bond's context chain only under the A/B host offload, where stub sources must find their
     // resident device copies.
     const OperandResolver resolver(op_ctx_);
-    const OperandResolver source_resolver(compop_cfg().ab_offload != 0 ? op_ctx_ : nullptr);
+    const OperandResolver source_resolver(run_->cfg.ab_offload != 0 ? op_ctx_ : nullptr);
     CompileOperands operands;
     operands.resolver = &resolver;
     operands.source_resolver = &source_resolver;
@@ -208,7 +212,7 @@ MatvecPlan U1Matvec::compile_plan(const PlanBudget& pb) const {
                      st.write,
                      st.forming);
 
-    if (compop_cfg().debug) { // host-memory breakdown of the per-bond GPU plan
+    if (run_->cfg.debug) { // host-memory breakdown of the per-bond GPU plan
         auto mb = [](std::size_t n, std::size_t sz) { return n * sz / 1048576.0; };
         std::size_t op_b = 0;
         for (const OperandHandle& o : p.ops)
@@ -236,8 +240,8 @@ MatvecPlan U1Matvec::compile_plan(const PlanBudget& pb) const {
     // The sector hashes of the bond: setH over the sorted (n,2sz) labels of the L and R sectors, dimH
     // over the labels and the dimensions.
     if (prof_level() >= 3) { // plan signature (op counts + determinism hashes) — deep debug only
-        const std::vector<SecRange>& Ls = ex_->Ls();
-        const std::vector<SecRange>& Rs = ex_->Rs();
+        const std::vector<SecRange>& Ls = h.sysSecs;
+        const std::vector<SecRange>& Rs = h.envSecs;
         const int nL = static_cast<int>(Ls.size()), nR = static_cast<int>(Rs.size());
         auto hsec = [](const std::vector<SecRange>& S, bool withdim) -> std::uint64_t {
             std::vector<std::array<int, 3>> v;

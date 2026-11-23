@@ -5,7 +5,6 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
-#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -18,13 +17,17 @@
 #include "compop/memory/run_memory.hpp"
 #include "compop/util/bsprof.hpp"
 #include "compop/util/config.hpp"
-#include "compop/util/cprof.hpp"
 #include "compop/util/malloc_compat.hpp"
 #include "compop/util/rssmark.hpp"
 
 namespace compop {
 
 namespace {
+
+// A frozen decimation keeps every eigenvector of ρ above this share of its largest weight, at least
+// max_bond: the transported state's whole Schmidt rank. The weights of a rank-deficient ρ sit at
+// roundoff (about 1e-16 of the largest), two orders below.
+constexpr double kFrozenRankTol = 1e-14;
 
 double steady_now() {
     return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -57,7 +60,7 @@ void cost_dump_bond(const RunContext& ctx, int sweep, char dir, int b) {
 BondStep::BondStep(const RunContext& ctx,
                    const BondStepConfig& cfg,
                    const BondRules& rules,
-                   SymmetryOps& ops,
+                   BondOps& ops,
                    SweepRun& run,
                    ChainStore* store,
                    const Checkpointer* ckpt,
@@ -252,14 +255,11 @@ void BondStep::bond(const Mirror& m, int b) {
     if (!measuring_ && m.has_other(b))
         ops_.free_block(!fwd, m.other(b));
     if (m.grows(b)) {
-        std::optional<CProfScope> dg;
-        if (rules_.decimate_grow_scope)
-            dg.emplace(rules_.decimate_grow_scope);
         double t0 = prof ? now() : 0;
         rss_phase_push("decimate");
         ctx_.mem.phase(MemPhase::Decimate);
         BlockC& C = ops_.isometries(fwd)[static_cast<std::size_t>(m.grown(b))];
-        C = ops_.decimate(b, fwd, psi, shape, cfg_.max_bond, &bond_dw_, lam_);
+        C = ops_.decimate(b, fwd, psi, shape, cfg_.max_bond, &bond_dw_, lam_, frozen_ ? kFrozenRankTol : 0.0);
         sweep_dw_ = std::max(sweep_dw_, bond_dw_);
         if (res_)
             res_->states_kept = std::max(res_->states_kept, C.keptDim);
@@ -301,6 +301,7 @@ void BondStep::bond(const Mirror& m, int b) {
         ops_.measure(b, psi, nullptr, *measure_); // no decimation at the half's first bond: edge isometry
     }
     const double tp0 = prof ? now() : 0;
+    const double build0 = tim_.build; // a prediction that builds the next bond's Hamiltonian books it as build
     rss_phase_push("predict");
     ctx_.mem.phase(MemPhase::Predict);
     // White's wavefunction transformation: project the converged Ψ into the next bond's basis as a
@@ -334,7 +335,7 @@ void BondStep::bond(const Mirror& m, int b) {
                          norm(psi.root(0)));
     }
     if (prof)
-        tim_.predict += now() - tp0;
+        tim_.predict += now() - tp0 - (tim_.build - build0);
     rss_phase_pop();
     if (test_.check_prediction && !pred_.empty()) { // the guess this bond made for the next one
         const double q = ops_.guess_energy(b, fwd, pred_.root(0));
@@ -439,7 +440,7 @@ void BondStep::root_gap_check(const Mirror& m) {
 
 void run_sweeps(const RunContext& ctx,
                 BondStep& step,
-                SymmetryOps& ops,
+                BondOps& ops,
                 SweepRun& run,
                 const NoiseSchedule& noise,
                 int K,

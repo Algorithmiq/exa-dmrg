@@ -45,14 +45,13 @@
 #include "compop/store/block_pager.hpp" // out-of-core renorm-block paging
 #include "compop/store/renorm_block.hpp"
 #include "compop/store/residency.hpp"
+#include "compop/sweep/bond_ops.hpp"
 #include "compop/sweep/bond_step.hpp"
 #include "compop/sweep/caps.hpp"
 #include "compop/sweep/chain_store.hpp"
 #include "compop/sweep/checkpoint.hpp"
 #include "compop/sweep/convergence.hpp"
 #include "compop/sweep/noise.hpp"
-#include "compop/sweep/ops_su2.hpp"
-#include "compop/sweep/ops_u1.hpp"
 #include "compop/sweep/retained.hpp"
 #include "compop/sweep/run_setup.hpp"
 #include "compop/sweep/start_state.hpp"
@@ -114,11 +113,11 @@ RunResult run_dmrg(const FCIDUMP &fd,
     const std::vector<double> weights = run_weights(opts);
     mem_report_roots(static_cast<int>(weights.size()));
     const bool use_gpu = ctx.dev.gpu;
-    // The spin-adapted run: the same sweeps over the coupled-basis pieces (ops_su2.hpp), with its
-    // own warm-up seed and reports (su2_report.hpp); the observables see every bond uncoupled. Its
-    // bond solve and grow run on the device when asked; above one rank the terms are distributed
-    // over replicated blocks. The A/B offload, the cre/des windows, the device stash and the
-    // distributed stores are the Abelian run's.
+    // The spin-adapted run: the same sweeps and bond work (bond_ops.hpp) over the coupled-basis
+    // pieces, with its per-bond lines (su2_report.hpp); the observables see every bond uncoupled.
+    // Above one rank the terms are distributed, and so are the A^k/B^k and S' of the blocks the
+    // device grows (cre/des and H stay whole). The A/B offload and the cre/des windows are the
+    // Abelian run's.
     const bool su2 = ctx.sym.spin_adapted();
     if (su2 && K < 4)
         throw std::runtime_error("run_dmrg: SU(2) needs at least four orbitals");
@@ -152,9 +151,8 @@ RunResult run_dmrg(const FCIDUMP &fd,
     // (build_comp / matvec cost + VRAM).
     const bool comp_shell = !opts.cfg.no_compshell;
     // The run's verbosity drives the matvec's and the grow's device timers, the host construction
-    // buckets and the level the scattered per-bond markers ([vram]/[COMPB]/[PLAN]...) print at; the
-    // spin-adapted run reports its own phase buckets.
-    publish_profiling(ctx.prof, /*device_timers=*/!su2);
+    // buckets and the level the scattered per-bond markers ([vram]/[COMPB]/[PLAN]...) print at.
+    publish_profiling(ctx.prof);
     const bool prof = ctx.prof.on();
     const bool deep = ctx.prof.deep();
     const auto now = steady_now;     // wall-clock helper
@@ -206,22 +204,24 @@ RunResult run_dmrg(const FCIDUMP &fd,
     // in place.
     auto cd_window_open = [&](RenormBlock *L, RenormBlock *R) {
         if (use_gpu && cd_device_mode(ctx.cfg, ctx.comm.size)) {
-            compop_hydrate_cd_device(L, R, cd_ctx);
+            compop_hydrate_cd_device(ctx, L, R, cd_ctx);
             compop_hydrate_cd_wait();
         }
         else {
             if (L)
-                compop_hydrate_cd(*L, /*force_host=*/true);
+                compop_hydrate_cd(ctx, *L, /*force_host=*/true);
             if (R)
-                compop_hydrate_cd(*R, /*force_host=*/true);
+                compop_hydrate_cd(ctx, *R, /*force_host=*/true);
         }
     };
     // The cre/des window of a trial warm-up grow from X onto site p. In device mode it is the
     // sweep's: the full region when it is small, else (compop_cd_prepare) only the operators the grow
     // reads, streamed slice by slice, since a full region of a large block does not fit the device.
     auto cd_grow_window_open = [&](RenormBlock &X, bool sysSide, int p) {
+        if (!cd_distributed(ctx.sym, ctx.comm.size))
+            return;
         if (use_gpu && cd_device_mode(ctx.cfg, ctx.comm.size)) {
-            if (compop_cd_prepare(sysSide ? &X : nullptr, sysSide ? nullptr : &X, &X, p, cd_ctx))
+            if (compop_cd_prepare(ctx, sysSide ? &X : nullptr, sysSide ? nullptr : &X, &X, p, cd_ctx))
                 compop_cd_stream_run(static_cast<std::size_t>(std::max(1L, ctx.cfg.cd_stream_slice)),
                                      [](const double *, std::size_t, std::size_t) {});
             else
@@ -238,45 +238,39 @@ RunResult run_dmrg(const FCIDUMP &fd,
     ctx.mem.phase(MemPhase::Warmup);
     // The warm-up the start needs (warmup.hpp): a cold one derives each isometry from the block
     // Hamiltonian, capped at the seed dimension (RunOptions::warmup_bond, else max_bond), a trial
-    // start takes its chain's. The spin-adapted ops do their own (Su2Ops::warmup).
+    // start takes its chain's.
     const int warmup_cap = opts.warmup_bond > 0 ? std::min(opts.warmup_bond, max_bond) : max_bond;
     const bool verbose_su2 = su2 && ((ctx.prof.on() && root) || std::getenv("COMPOP_SU2_VERBOSE"));
     const bool dense = test && test->dense_solve;
-    std::unique_ptr<Su2Ops> su2_ops;
-    std::unique_ptr<Su2Report> su2_report;
-    if (su2) {
-        const int cap = test && test->lossless_warmup ? (1 << 30) : warmup_cap;
-        su2_ops = std::make_unique<Su2Ops>(ctx, ints, K, SZ{n_elec, two_sz}, fd.ecore, cap, dense, verbose_su2, store);
-        su2_ops->set_rtol(opts.cfg.dav_rtol);
-        su2_report = std::make_unique<Su2Report>(ctx, *su2_ops, conv, n_sweeps, verbose_su2);
-        su2_report->warmup(start);
-    }
-    else {
-        BlockHSeeder cold(ctx, ints, K, n_elec, warmup_cap);
+    // All ranks (emit_summary runs collectives; only rank 0 prints). The warm-up is the phase that
+    // runs out of memory or stalls at large M, so its summary doubles as the progress marker.
+    auto warmup_summary = [&](bool warmed) {
+        if (!warmed || !prof)
+            return;
+        ProfSnap snap_w;
+        take_snap(snap_w);
+        emit_summary("Warmup", std::nan(""), snap_run0, snap_w);
+    };
+    {
+        BlockHSeeder cold(ctx, ints, K, n_elec, two_sz, test && test->lossless_warmup ? (1 << 30) : warmup_cap);
         ChainSeeder chain;
-        Warmup warmup(ctx, K, ints, store, cd_grow_window_open);
-        if (warmup.run(start, start.trial() ? static_cast<WarmupSeeder &>(chain) : cold) && prof) {
-            // All ranks (emit_summary runs collectives; only rank 0 prints). The warm-up is the
-            // phase that runs out of memory or stalls at large M, so its summary doubles as the
-            // progress marker.
-            ProfSnap snap_w;
-            take_snap(snap_w);
-            emit_summary("Warmup", std::nan(""), snap_run0, snap_w);
-        }
+        // the dense reference keeps every operator on the host
+        Warmup warmup(ctx, K, ints, store, use_gpu && !dense, cd_grow_window_open);
+        warmup_summary(warmup.run(start, start.trial() ? static_cast<WarmupSeeder &>(chain) : cold));
         warmup.finish();
     }
     // The memory forecast: the chain's shapes as the store holds them.
     bool swept[2] = {false, false}; // a sweep has grown the L / R side
     auto forecast_in = [&]() {
         SweepForecastIn fi;
-        fi.cfg = &ctx.cfg;
+        fi.run = &ctx;
         fi.K = K;
         fi.target = SZ(n_elec, two_sz);
         fi.nroots = static_cast<int>(weights.size());
         fi.np = ctx.comm.size;
         fi.ooc = store.ooc_on();
         fi.ab_offload = store.ab_off();
-        fi.cd_device = use_gpu && cd_device_mode(ctx.cfg, ctx.comm.size);
+        fi.cd_device = use_gpu && cd_distributed(ctx.sym, ctx.comm.size) && cd_device_mode(ctx.cfg, ctx.comm.size);
         fi.cap = ctx.mem.capacity();
         fi.host_base = ctx.mem.host_base();
         fi.L.resize(static_cast<std::size_t>(K));
@@ -294,35 +288,34 @@ RunResult run_dmrg(const FCIDUMP &fd,
     // K-2, so the edge bonds run through the same dot-block path as the interior
     // (no separate edge kernel). Complementary ops for every orbital (a superset
     // of what any edge bond requests).
-    const RenormBlock vac = init_vacuum_block(complement(-1, -1));
+    const RenormBlock vac = init_vacuum_block(ctx.sym, complement(-1, -1));
 
     // A measuring run is a frozen canonicalization sweep: the Davidson solve is skipped entirely
     // and Ψ is only transported, bond by bond, through its own freshly decimated isometries. The
-    // decimation of the transported two-site state is exact (the retained MPS already has rank ≤
-    // max_bond across every cut, so the discarded weight is roundoff) and yields the state's own
-    // Schmidt basis — the blocks re-grown through it are basis-consistent with Ψ at every bond. The
+    // decimation of the transported two-site state keeps its whole numerical rank, so it is exact
+    // (the discarded weight is roundoff) and yields the state's own Schmidt basis — the blocks
+    // re-grown through it are basis-consistent with Ψ at every bond. A U(1) MPS has rank ≤ max_bond
+    // across every cut; a spin-adapted one with S > 0 can need more multiplets on one side. The
     // visitor therefore measures the retained MPS itself, with no re-optimization and no additional
     // truncation (and no matvec cost). Both halves of a two-half measurement run (forward-retained
     // states transport back first) are frozen.
     const bool frozen = measure != nullptr;
-    // The bond work of the run's symmetry: the Abelian ops keep the cross-bond device stash of the
-    // grown blocks' A,B and the per-bond forming contexts (ops_u1.hpp).
-    std::unique_ptr<U1Ops> u1_ops;
-    if (!su2)
-        u1_ops = std::make_unique<U1Ops>(ctx,
-                                         K,
-                                         n_elec,
-                                         two_sz,
-                                         ints,
-                                         fd.ecore,
-                                         vac,
-                                         opts,
-                                         comp_shell,
-                                         frozen,
-                                         store,
-                                         cd_ctx,
-                                         cd_window_open);
-    SymmetryOps &ops = su2 ? static_cast<SymmetryOps &>(*su2_ops) : *u1_ops;
+    // The bond work: the cross-bond device stash of the grown blocks' A,B and the per-bond forming
+    // contexts (bond_ops.hpp).
+    BondOps ops(ctx,
+                K,
+                n_elec,
+                two_sz,
+                ints,
+                fd.ecore,
+                vac,
+                opts,
+                comp_shell,
+                frozen,
+                dense,
+                store,
+                cd_ctx,
+                cd_window_open);
     ops.set_weights(weights);
     // The memory report reads the forecast of every bond; the run's end writes the last one.
     ctx.mem.set_forecast(&ops.forecast());
@@ -410,7 +403,7 @@ RunResult run_dmrg(const FCIDUMP &fd,
                          gpu_hr_staging_bytes() / 1048576.0,
                          cd_ctx.resident_bytes() / 1048576.0,
                          store.ab_ctx().resident_bytes() / 1048576.0,
-                         u1_ops->stash_mb());
+                         ops.stash_mb());
         }
         // Per-sweep summary: snapshot every accumulator at the sweep top; the delta at the bottom
         // (emit_summary) is this sweep's cost. Reads are cheap (once/sweep) — no perf impact.
@@ -482,13 +475,15 @@ RunResult run_dmrg(const FCIDUMP &fd,
     step_cfg.verbose = verbose_su2;
     BondRules rules;
     BondTest bt;
+    // The spin-adapted run adds its per-bond lines to the hooks.
+    std::unique_ptr<Su2Report> su2_report;
     if (su2) {
         rules.predict = !dense;
-        rules.decimate_grow_scope = "su2/decimate+grow";
         if (test && test->check_prediction) {
             bt.check_prediction = true;
             bt.prediction_error = &test->prediction_error;
         }
+        su2_report = std::make_unique<Su2Report>(ctx, ops, hooks, n_sweeps, verbose_su2);
         su2_report->run_begin(K, n_elec, two_sz, max_bond);
     }
     SweepRun &run = su2 ? static_cast<SweepRun &>(*su2_report) : hooks;
@@ -504,10 +499,7 @@ RunResult run_dmrg(const FCIDUMP &fd,
     res.retained_fwd = res.sweeps > 0 && ((res.sweeps - 1 + dir0) % 2 == 0);
     res.retained_bond = res.retained_fwd ? K - 2 : 0;
     conv.warn_unconverged(n_sweeps, root);
-    if (su2)
-        su2_report->run_end();
-    else if (prof && root) { // compact run total (the per-sweep summaries above carry
-                             // the breakdown)
+    if (prof && root) { // compact run total (the per-sweep summaries above carry the breakdown)
         const double T_total = now() - t_all0;
         const double t_os = store.save_wait_s();
         const double t_ol = store.load_wait_s();

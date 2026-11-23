@@ -17,8 +17,14 @@
 #include "compop/core/linalg.hpp"
 #include "compop/core/matrix.hpp"
 #include "compop/store/renorm_block.hpp"
+#include "test_run.hpp"
 
 using namespace compop;
+using dmrg_test::test_run;
+
+namespace {
+const SymmetryRules& u1 = symmetry_rules(SymMode::U1);
+} // namespace
 
 namespace {
 DenseMatrix tpose(const DenseMatrix& A) {
@@ -179,12 +185,12 @@ int main(int argc, char** argv) {
 
     // Build left block {0,1} and right block {2,3}.
     auto build_L = [&](const DenseMatrix& C) {
-        RenormBlock L0 = init_renorm_block(0, ints, {1, 2, 3});
-        return grow_renorm(L0, 1, ints, {2, 3}, C);
+        RenormBlock L0 = init_renorm_block(u1, 0, ints, {1, 2, 3});
+        return grow_renorm(test_run(), L0, 1, ints, {2, 3}, C);
     };
     auto build_R = [&]() {
-        RenormBlock R0 = init_renorm_block(2, ints, {0, 1, 3});
-        return grow_renorm(R0, 3, ints, {0, 1}, DenseMatrix()); // lossless
+        RenormBlock R0 = init_renorm_block(u1, 2, ints, {0, 1, 3});
+        return grow_renorm(test_run(), R0, 3, ints, {0, 1}, DenseMatrix()); // lossless
     };
 
     // 1) Lossless.

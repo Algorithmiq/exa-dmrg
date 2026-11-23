@@ -23,8 +23,14 @@
 #include "compop/heff/comp.hpp"
 #include "compop/store/renorm_block.hpp"
 #include "compop/sweep/driver.hpp" // sector_vecs (dense reference)
+#include "test_run.hpp"
 
 using namespace compop;
+using dmrg_test::test_run;
+
+namespace {
+const SymmetryRules& u1 = symmetry_rules(SymMode::U1);
+} // namespace
 
 namespace {
 std::vector<int> complement(int K, int lo, int hi) {
@@ -44,7 +50,7 @@ RenormBlock cap_block(RenormBlock blk, int Mmax) {
     DenseMatrix C(blk.dim(), static_cast<int>(keep.size()), 0.0);
     for (int c = 0; c < static_cast<int>(keep.size()); ++c)
         C(keep[c], c) = 1.0;
-    return truncate_block(blk, C);
+    return truncate_block(u1, blk, C);
 }
 double maxdiff(const DenseMatrix& a, const DenseMatrix& b) {
     if (a.rows() != b.rows() || a.cols() != b.cols())
@@ -56,10 +62,10 @@ double maxdiff(const DenseMatrix& a, const DenseMatrix& b) {
 }
 // Reference: dense decimation (forms dense ρ then dense C).
 BlockC ref_sys(const DotBlockVec& psi, int ML, int MR, const std::vector<SZ>& qn, int M) {
-    return blockc_from_dense(sector_vecs(density_sys(psi, ML, MR), qn, M, false), qn, ML, true);
+    return blockc_from_dense(sector_vecs(density_sys(u1, psi, ML, MR), qn, M, false), qn, ML, true);
 }
 BlockC ref_env(const DotBlockVec& psi, int ML, int MR, const std::vector<SZ>& qn, int M) {
-    return blockc_from_dense(sector_vecs(density_env(psi, ML, MR), qn, M, false), qn, MR, false);
+    return blockc_from_dense(sector_vecs(density_env(u1, psi, ML, MR), qn, M, false), qn, MR, false);
 }
 } // namespace
 
@@ -77,14 +83,14 @@ int main(int argc, char** argv) {
     int failures = 0;
 
     for (int b = 1; b <= K - 3; ++b) {
-        RenormBlock L = init_renorm_block(0, ints, complement(K, 0, 0));
+        RenormBlock L = init_renorm_block(u1, 0, ints, complement(K, 0, 0));
         for (int p = 1; p <= b - 1; ++p)
-            L = cap_block(grow_renorm(L, p, ints, complement(K, 0, p), none), Mmax);
-        RenormBlock Rb = init_renorm_block(K - 1, ints, complement(K, K - 1, K - 1));
+            L = cap_block(grow_renorm(test_run(), L, p, ints, complement(K, 0, p), none), Mmax);
+        RenormBlock Rb = init_renorm_block(u1, K - 1, ints, complement(K, K - 1, K - 1));
         for (int q = K - 2; q >= b + 2; --q)
-            Rb = cap_block(grow_renorm_left(Rb, q, ints, complement(K, q, K - 1), none), Mmax);
+            Rb = cap_block(grow_renorm_left(test_run(), Rb, q, ints, complement(K, q, K - 1), none), Mmax);
 
-        const CompH fh = build_comp(L, b, Rb, b + 1, ints, fd.nelec, fd.ms2);
+        const CompH fh = build_comp(test_run(), L, b, Rb, b + 1, ints, fd.nelec, fd.ms2);
         const int fourML = 4 * fh.ML, fourMR = 4 * fh.MR;
 
         // A random VALID two-site wavefunction: random dense Ψ → DotBlockVec keeps only the
@@ -102,14 +108,14 @@ int main(int argc, char** argv) {
                 Psi(i, j) = rnd();
         const std::vector<SecRange> Lsecs = sector_ranges(L.qn);
         const std::vector<SecRange> Rsecs = sector_ranges(Rb.qn);
-        const DotBlockVec psi = DotBlockVec::from_dense(Psi, Lsecs, Rsecs, target);
+        const DotBlockVec psi = DotBlockVec::from_dense(u1, Psi, Lsecs, Rsecs, target);
 
         const BlockC rs = ref_sys(psi, fh.ML, fh.MR, fh.sys.qn, Mkeep);
-        const BlockC bs = decimate_sys_bs(psi, fh.ML, fh.MR, fh.sys.qn, Mkeep);
+        const BlockC bs = decimate_sys_bs(test_run(), psi, Lsecs, Mkeep);
         const double dsys = (rs.keptDim == bs.keptDim) ? maxdiff(rs.to_dense(), bs.to_dense()) : 1e9;
 
         const BlockC re = ref_env(psi, fh.ML, fh.MR, fh.env.qn, Mkeep);
-        const BlockC be = decimate_env_bs(psi, fh.ML, fh.MR, fh.env.qn, Mkeep);
+        const BlockC be = decimate_env_bs(test_run(), psi, Rsecs, Mkeep);
         const double denv = (re.keptDim == be.keptDim) ? maxdiff(re.to_dense(), be.to_dense()) : 1e9;
 
         // Roots: one of weight 1 (bitwise), two copies at 1/2 each (the same density up to
@@ -117,8 +123,8 @@ int main(int argc, char** argv) {
         double droots = 0.0;
         {
             const StateBlock one = StateBlock::single(psi);
-            const BlockC s1 = decimate_sys_bs(one, fh.ML, fh.MR, fh.sys.qn, Mkeep);
-            const BlockC e1 = decimate_env_bs(one, fh.ML, fh.MR, fh.env.qn, Mkeep);
+            const BlockC s1 = decimate_sys_bs(test_run(), one, Lsecs, Mkeep);
+            const BlockC e1 = decimate_env_bs(test_run(), one, Rsecs, Mkeep);
             if (s1.keptDim != bs.keptDim || e1.keptDim != be.keptDim || maxdiff(s1.to_dense(), bs.to_dense()) != 0.0
                 || maxdiff(e1.to_dense(), be.to_dense()) != 0.0)
                 droots = 1e9;
@@ -134,12 +140,12 @@ int main(int argc, char** argv) {
                     std::count_if(w.begin(), w.end(), [&](double x) { return mx > 0.0 && x > 1e-10 * mx; }));
                 return std::clamp(n, 1, 6);
             };
-            const int Ms = kept(density_sys(psi, fh.ML, fh.MR)), Me = kept(density_env(psi, fh.ML, fh.MR));
+            const int Ms = kept(density_sys(u1, psi, fh.ML, fh.MR)), Me = kept(density_env(u1, psi, fh.ML, fh.MR));
             StateBlock two = one;
             two.roots.push_back(psi);
             two.weights = {0.5, 0.5};
-            const BlockC s2 = decimate_sys_bs(two, fh.ML, fh.MR, fh.sys.qn, Ms);
-            const BlockC e2 = decimate_env_bs(two, fh.ML, fh.MR, fh.env.qn, Me);
+            const BlockC s2 = decimate_sys_bs(test_run(), two, Lsecs, Ms);
+            const BlockC e2 = decimate_env_bs(test_run(), two, Rsecs, Me);
             const auto abs_diff = [](const BlockC& x, const BlockC& y) {
                 if (x.keptDim != y.keptDim)
                     return 1e9;
@@ -157,18 +163,18 @@ int main(int argc, char** argv) {
                 return d;
             };
             droots = std::max(droots,
-                              std::max(abs_diff(s2, decimate_sys_bs(psi, fh.ML, fh.MR, fh.sys.qn, Ms)),
-                                       abs_diff(e2, decimate_env_bs(psi, fh.ML, fh.MR, fh.env.qn, Me))));
+                              std::max(abs_diff(s2, decimate_sys_bs(test_run(), psi, Lsecs, Ms)),
+                                       abs_diff(e2, decimate_env_bs(test_run(), psi, Rsecs, Me))));
             // a second root: the dense reference of the averaged density
             DenseMatrix Psi2(fourML, fourMR, 0.0);
             for (int i = 0; i < fourML; ++i)
                 for (int j = 0; j < fourMR; ++j)
                     Psi2(i, j) = rnd();
-            const DotBlockVec psi2 = DotBlockVec::from_dense(Psi2, Lsecs, Rsecs, target);
+            const DotBlockVec psi2 = DotBlockVec::from_dense(u1, Psi2, Lsecs, Rsecs, target);
             StateBlock ab = one;
             ab.roots.push_back(psi2);
             ab.weights = {0.25, 0.75};
-            const DenseMatrix ra = density_sys(psi, fh.ML, fh.MR), rb = density_sys(psi2, fh.ML, fh.MR);
+            const DenseMatrix ra = density_sys(u1, psi, fh.ML, fh.MR), rb = density_sys(u1, psi2, fh.ML, fh.MR);
             DenseMatrix rho(ra.rows(), ra.cols(), 0.0);
             for (int i = 0; i < ra.rows(); ++i)
                 for (int j = 0; j < ra.cols(); ++j)
@@ -176,7 +182,7 @@ int main(int argc, char** argv) {
             const int Mab = kept(rho);
             const BlockC ref2 =
                 blockc_from_dense(sector_vecs(rho, fh.sys.qn, Mab, /*lowest=*/false), fh.sys.qn, fh.ML, true);
-            droots = std::max(droots, abs_diff(decimate_sys_bs(ab, fh.ML, fh.MR, fh.sys.qn, Mab), ref2));
+            droots = std::max(droots, abs_diff(decimate_sys_bs(test_run(), ab, Lsecs, Mab), ref2));
         }
 
         std::printf("bond %d: roots diff=%.1e\n", b, droots);

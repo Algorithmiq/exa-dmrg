@@ -13,8 +13,8 @@ namespace compop {
 class GpuBondCtx; // per-bond device-resident operator context (store/residency.hpp)
 
 // The host values of a plan's operands: an uploaded operand reads its host buffer, a formed one is
-// formed here once, out = Σ w · op(src) over its forming entries (plan.form) or its stacked rows
-// (plan.sform) in plan order, whatever the plan's residency mode. Throws when a block it reads has
+// formed here once, out = Σ w · op(src) over its forming entries (plan.form) in plan order,
+// whatever the plan's residency mode. Throws when a block it reads has
 // no host values (a stub of more than one element).
 class HostOperands {
 public:
@@ -126,7 +126,8 @@ private:
 // context). Both in bytes.
 std::size_t gpu_bs_pool_peak_bytes();
 std::size_t gpu_bs_vram_peak_bytes();
-double gpu_comp_gemm_flops(); // cumulative 2mnk executed by GpuExecutor applies (TFLOPS counter)
+double gpu_comp_gemm_flops();   // cumulative 2mnk executed by GpuExecutor applies (TFLOPS counter)
+double gpu_comp_upload_bytes(); // cumulative operand bytes the GpuExecutor constructors uploaded
 // The same work split by the operand family of each GEMM (stage 1: the env operator, stage 2: the
 // sys operator; a A B S P Q H, index 7 = untagged). Profiling >= 3 only (the plan's op_tag).
 void gpu_comp_gemm_flops_by_family(double out[8]);
@@ -145,10 +146,11 @@ bool gpu_bs_cd_release_armed(); // the arming, read without consuming it
 // the region instead of copying them): the region must not be freed then.
 bool gpu_bs_cd_region_referenced();
 // Matvec kernel split (process-cumulative, profiling mode): seconds per class
-// [win-memset+forming | memset-U | memset-V | zeta-reduction] and counters
+// [win-memset+forming | zeta-reduction] and counters
 // [applies | chunk iterations | forming launches | zeta launches].
-void gpu_mv_kern_split(double out[4], long cnt[4]);
-std::size_t gpu_bs_dop_slot_doubles(); // grow-only d_op pool-slot size (doubles); the U/V budget reserves it
+void gpu_mv_kern_split(double out[2], long cnt[4]); // free VRAM baseline captured before the pool grew (0 = no device)
+std::size_t gpu_bs_dop_slot_doubles();  // grow-only d_op pool-slot size (doubles); the U/V budget reserves it
+std::size_t gpu_bs_upload_pair_bytes(); // the pinned pair the d_op upload holds (bytes, grow-only)
 
 // Free the matvec device-buffer pool (between the matvec and the grow) so the matvec and grow phases
 // share VRAM — peak ≈ max(matvec, grow) ≈ operators+U/V, not their sum. Keeps the d_op reserve for the

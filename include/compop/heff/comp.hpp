@@ -7,6 +7,7 @@
 
 #include "compop/algebra/dotblocks.hpp"
 #include "compop/core/blockvec.hpp"
+#include "compop/core/coupled.hpp"
 #include "compop/core/matrix.hpp"
 #include "compop/core/quantum_number.hpp"
 #include "compop/dist/distribution.hpp"
@@ -34,11 +35,14 @@ struct PlanBudget;
 struct BSBlock; // the identity / parity operators of a block the recipes reference (dotblocks_internal.hpp)
 
 // Per-bond term-list container built by build_comp: owns the sys/env dot-extended
-// factors, the µ-term list, the centre-site 4×4 dots, and the device-forming recipes.
+// factors, the µ-term list, the centre-site dots, and the device-forming recipes. In SU(2) mode
+// (build_comp_su2, heff/matvec_su2.hpp) the labels are (N, 2S), the dots the reduced 3 × 3 site
+// matrices and Ψ lives on the coupled entry pairs of cbL × cbR.
 struct CompH {
     int ML = 0, MR = 0;
     SZ target;                              // target total quantum number (N, 2Sz) of Ψ/σ
     std::vector<SecRange> sysSecs, envSecs; // sector ranges of the L / R block bases
+    CoupledBasis cbL, cbR;                  // SU(2): the dot-extended coupled bases of sys and env
     SysDotOps sys;                          // owns the sys factors (.facs) the terms point into
     EnvDotOps env;                          // owns the env factors
     // The µ-term list, each term a (sys = O^L ⊗ D1 | env = D2 ⊗ O^R) factored product
@@ -48,7 +52,7 @@ struct CompH {
     // stored RenormBlock operators (Lb/Rb.{A,B,…}) — disk-streamable, exactly the
     // serialized set — so only the small 4×4 centre-site dots are built per bond and must be
     // owned here. std::deque: push_back never invalidates element addresses, and a deque move
-    // (U1Matvec::build does h = std::move(src)) preserves them — the terms hold pointers in.
+    // (CompMatvec::build does h = std::move(src)) preserves them — the terms hold pointers in.
     std::deque<DenseMatrix> mu_dots;
     // Block-data-ptr → operator family (0=a 1=A 2=B 3=S 4=P 5=Q 6=H) for the [BSMEM] d_op breakdown.
     // Populated by build_comp over both the dot-extended sys/env facs and the stored Lb/Rb operators
@@ -77,12 +81,16 @@ struct CompH {
 // Default false = full materialization.
 // ab_ctx (optional, np>1 GPU): the predecessor grow's A/B device stash — the comp-S device
 // forming resolves its stored sources against it instead of re-uploading them every bond.
-// dist: the term owners (HTerm::owner) and the comp-S completion.
+// run: the symmetry, the configuration and the distribution (the term owners, HTerm::owner, and the
+// comp-S completion).
 // device: the bond runs on the device. Above one rank a shelled comp-S is formed there; on the
 // host it is materialized and completed by the host merge (its partials need the merge).
-// Collective above one rank: the comp-S completion runs collectives, so every rank calls it for the
-// same bond.
-CompH build_comp(const RenormBlock& Lb,
+// In SU(2) mode the terms come from build_comp_su2: with comp_shell on the device the S' of both
+// halves is formed there from the owned sources (resolved against ab_ctx) and the complementary
+// factors are shells; otherwise everything is materialized on the host. The comp half's P'/Q' are
+// read from its block (formed ahead) or expanded from its A/B.
+CompH build_comp(const RunContext& run,
+                 const RenormBlock& Lb,
                  int c1,
                  const RenormBlock& Rb,
                  int c2,
@@ -92,33 +100,34 @@ CompH build_comp(const RenormBlock& Lb,
                  bool sys_normal = true,
                  bool comp_shell = false,
                  const GpuBondCtx* ab_ctx = nullptr,
-                 const Distribution& dist = dist_1d(),
                  bool device = true);
 
-// The U(1) bond matvec. Each Hamiltonian term µ is expanded into its centre-site dot-state
-// transitions (c1,c2)→(c1',c2') with a scalar weight: with Abelian symmetry a site operator connects
-// single site states, so its matrix elements are numbers. The block operators O^L/O^R stay at dimension M_L/M_R (no
-// 4M_L×4M_R materialization); the L↔c1 and c2↔R Jordan-Wigner coupling is folded into the stored operators at build
-// time (dot-transfer form, see dotblocks.hpp), then factored back into the four separate factors (O^L block, O^C1/O^C2
-// 4×4 dots, O^R block). The term list (CompH) is moved in and owned here (the term operator pointers stay valid); the
-// device executor lets it go (release_host_operands).
-class U1Matvec final : public Matvec {
+// The bond matvec over a CompH, which is moved in and owned here (the term operator pointers stay
+// valid); the device executor lets it go (release_host_operands). The run's chain expander
+// (matvec/expander.hpp) turns the terms into units. U(1): each Hamiltonian term µ is expanded into
+// its centre-site dot-state transitions (c1,c2)→(c1',c2') with a scalar weight, since with Abelian
+// symmetry a site operator connects single site states; the block operators O^L/O^R stay at
+// dimension M_L/M_R (no 4M_L×4M_R materialization), the L↔c1 and c2↔R Jordan-Wigner coupling is folded
+// into the stored operators at build time (dot-transfer form, see dotblocks.hpp), then factored back
+// into the four separate factors (O^L block, O^C1/O^C2 dots, O^R block). SU(2): the units are the
+// terms, every chain weighted by its recoupling scalars over the coupled entries.
+class CompMatvec final : public Matvec {
 public:
-    int ML = 0, MR = 0, nterm = 0; // left/right block dims, number of dot-resolved terms (all ranks)
+    int ML = 0, MR = 0, nterm = 0; // left/right block dims, number of units (all ranks)
     CompH h;                       // owns the operators the terms point into
-    // Build the per-bond units from the four-operator term list: the run's chain expander
-    // (U1ChainExpander, from the SymmetryRules) splits each µ-term into its dot-state transitions,
-    // sorted by output block, and keeps this rank's owner range of them (MPI: each rank produces a
-    // partial σ / diagonal that the solve completes; one rank: every unit). The odd-h.c. output
-    // coupling parity (-1)^{N_L(ket)} is not folded into operator copies — it is derived from
-    // (hc && odd && OL) + the ket sector's particle-number parity wherever a unit is applied (CPU
-    // apply, plan replay, diagonal) and rides as the per-GEMM sign on the device (see
-    // MatvecPlan::G2::sgn). dist: the unit slice and, for the device Davidson, the vector slices
-    // and completions; it must outlive this object.
-    void build(CompH&& src, const Distribution& dist = dist_1d());
-    // The reference matvec straight from the units, block by block through maps, the
-    // two-stage U/V intermediates kept block-sparse; the oracle of the compiled plan. It reads every
-    // operator's host values, so it needs materialized factors (comp_shell = false).
+    // Build the per-bond units from the four-operator term list with the run's chain expander, and
+    // keep this rank's owner range of them (MPI: each rank produces a partial σ / diagonal that the
+    // solve completes; one rank: every unit). U(1): the units are sorted by output block; the
+    // odd-h.c. output coupling parity (-1)^{N_L(ket)} is not folded into operator copies — it is
+    // derived from (hc && odd && OL) + the ket sector's particle-number parity wherever a unit is
+    // applied (CPU apply, plan replay, diagonal) and rides as the per-GEMM sign on the device (see
+    // MatvecPlan::G2::sgn). run: the symmetry, the configuration and the distribution (the unit slice
+    // and, for the device Davidson, the vector slices and completions); it must outlive this object.
+    void build(const RunContext& run, CompH&& src);
+    // The reference matvec straight from the units (U(1): block by block through maps, the
+    // two-stage U/V intermediates kept block-sparse; SU(2): apply_su2), the oracle of the compiled
+    // plan. It reads every operator's host values, so it needs materialized factors
+    // (comp_shell = false).
     DotBlockVec apply_bs(const DotBlockVec& psi) const;
 
     // The device plan: the PlanCompiler over the expander's units under the symmetry's compile
@@ -143,8 +152,7 @@ public:
     void set_op_ctx(const GpuBondCtx* c) { op_ctx_ = c; }
 
     // Block-sparse diagonal of H_eff: the Davidson preconditioner directly as a DotBlockVec over the
-    // canonical target structure — no dense 4M_L×4M_R matrix is formed. Only N-conserving terms
-    // contribute (a†/A/P/S are off-diagonal in N): cheap, parity-free. This rank's units only.
+    // canonical target structure — no dense matrix is formed. This rank's units only.
     DotBlockVec diagonal() const override;
     bool diagonal_partial() const override { return true; }
     // Device-hydrated cre/des have no host values.
@@ -166,11 +174,10 @@ private:
     // context, the operand families and tags of h and the forming entries h.comp_forms.
     MatvecPlan compile_plan(const PlanBudget& pb) const;
 
-    const Distribution* dist_ = &dist_1d(); // set by build
-    std::unique_ptr<U1ChainExpander> ex_;   // this rank's units (set by build; released after the upload)
-    const GpuBondCtx* op_ctx_ = nullptr;    // borrowed; owned by the sweep, valid for this bond's Davidson
-    long chunk_budget_ = 0; // U/V chunk budget override; <=0 → env (COMPOP_GPU_CHUNK_DOUBLES) / adaptive
-    int plan_batch_ = 0;    // units per compile pass;    <=0 → env (COMPOP_PLAN_BATCH) / 32768
+    std::unique_ptr<ChainExpander> ex_;  // this rank's units (set by build; released after the upload)
+    const GpuBondCtx* op_ctx_ = nullptr; // borrowed; owned by the sweep, valid for this bond's Davidson
+    long chunk_budget_ = 0;              // U/V chunk budget override; <=0 → env (COMPOP_GPU_CHUNK_DOUBLES) / adaptive
+    int plan_batch_ = 0;                 // tps build-batch override;   <=0 → env (COMPOP_PLAN_BATCH) / 32768
 };
 
 } // namespace compop

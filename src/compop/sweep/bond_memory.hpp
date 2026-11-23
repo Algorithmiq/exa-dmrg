@@ -1,4 +1,4 @@
-// The memory model of a U(1) bond: the sets a bond allocates on the device and in host memory,
+// The memory model of a bond: the sets a bond allocates on the device and in host memory,
 // each sized from the block shapes, the budgets and what is resident already, and the phases it
 // lives through. The bond fills it in steps as the figures become known, each before the sets it
 // adds are allocated: the blocks at the bond's start, the matvec once its plan is compiled
@@ -15,12 +15,14 @@
 namespace compop {
 
 struct Config;
+struct RunContext;
 
 // The bond's sets up to the solve.
 struct BondBlocksIn {
     int rank = 0, np = 1;
     std::size_t total = 0;                        // device memory (bytes), for the size rules
     std::size_t staging_pinned = 0;               // pinned staging held (bytes, grows within a run)
+    std::size_t pair_pinned = 0;                  // of that, the d_op upload's pinned pair (bytes)
     std::size_t psi = 0;                          // the two-site state (doubles)
     bool ab_offload = false;                      // the A/B host offload is on
     std::size_t dense = 0;                        // the device eigensolver's buffers held (bytes)
@@ -44,9 +46,10 @@ struct BondBlocksIn {
     long comps_residual = 0;                      // the comp-S residual source budget (doubles)
     long stack_budget = 0;                        // the stacked forming budget (doubles)
     int s_inflight = 2;                           // comp-S slabs in flight
+    bool comps_device = false;                    // the comp-S is formed on the device before the matvec
+    std::size_t comps_download = 0;               // what that forming downloads on one rank (doubles)
 };
-// Adds those sets to f for the bond between the blocks L and R (empty: the vacuum).
-void forecast_bond_blocks(const Config& cfg,
+void forecast_bond_blocks(const RunContext& run,
                           const BlockShape& L,
                           const BlockShape& R,
                           const BondBlocksIn& in,
@@ -54,7 +57,7 @@ void forecast_bond_blocks(const Config& cfg,
 
 // Whether the cre/des region of the solve window between L and R (empty: the vacuum) streams or is
 // released before the solve, by the configuration or its size against `total` device bytes.
-bool cd_region_leaves(const Config& cfg, const BlockShape& L, const BlockShape& R, int np, std::size_t total);
+bool cd_region_leaves(const RunContext& run, const BlockShape& L, const BlockShape& R, int np, std::size_t total);
 
 // The Davidson's subspace of up to `maxdim` columns over Ψ of n doubles, k roots and kcap columns
 // per apply. It replaces a Davidson set f holds.
@@ -73,8 +76,8 @@ struct GrowIn {
     std::size_t psi = 0;         // the bond's two-site state (doubles)
     bool ab_streamed = false;    // the A/B the stash does not hold go to the pager as they complete
 };
-// Adds the grow's sets to f; ext_x and ext_y are the orbitals outside X and Y.
-void forecast_grow(const BlockShape& X,
+void forecast_grow(const RunContext& run,
+                   const BlockShape& X,
                    const std::vector<int>& ext_x,
                    const BlockShape& Y,
                    const std::vector<int>& ext_y,
@@ -83,7 +86,8 @@ void forecast_grow(const BlockShape& X,
 // forecast_grow with the outgoing stash only where the grow's device peak with it stays within
 // `device` (the device memory the run's allocations may take; 0: no bound). Returns the stash cap
 // the grow takes: in.stash_cap, or 0.
-std::size_t forecast_grow_placed(const BlockShape& X,
+std::size_t forecast_grow_placed(const RunContext& run,
+                                 const BlockShape& X,
                                  const std::vector<int>& ext_x,
                                  const BlockShape& Y,
                                  const std::vector<int>& ext_y,
@@ -103,29 +107,13 @@ struct WarmupGrowIn {
     std::size_t carry_scratch = 0;  // the region scratch held from the previous grow (bytes)
     bool cd_device = false;         // the cre/des region lives on the device
 };
-// Adds the warm-up grow's sets to f.
-void forecast_warmup_grow(const Config& cfg,
+void forecast_warmup_grow(const RunContext& run,
                           const BlockShape& X,
                           const std::vector<int>& ext_x,
                           const BlockShape& Y,
                           const std::vector<int>& ext_y,
                           const WarmupGrowIn& in,
                           MemForecast& f);
-
-// A spin-adapted bond's device sets at its top: the staging, and what the previous bond left until
-// the build frees it (its grow's executor pool; a bond that did not grow, its matvec pool).
-struct Su2BondIn {
-    std::size_t staging_pinned = 0;           // pinned staging held (bytes)
-    std::size_t carry_exec = 0;               // the executor pool held (bytes)
-    std::size_t carry_op = 0, carry_work = 0; // the matvec pool held (bytes)
-    std::size_t carry_window = 0;             // its rolling window (bytes)
-};
-// Adds those sets to f.
-void forecast_su2_bond(const Su2BondIn& in, MemForecast& f);
-// The spin-adapted grow of a source block of `source` stored doubles: its device context (at most
-// the block's operators and the `extra` doubles of the isometry, the identity and the parity) and
-// the executor pool its budget caps, held into the next bond's top.
-void forecast_su2_grow(std::size_t source, std::size_t extra, long grow_res, MemForecast& f);
 
 // Host memory of a bond: the process's resident memory at the run's start, the blocks the bond
 // holds in host memory and the Ψ-sized vectors of the solve.

@@ -24,8 +24,8 @@ namespace compop {
 class BlockPager {
 public:
     // Creates "<scratch_root>/compop_ooc_<host>_<pid>_<token>/". Throws if the directory cannot
-    // be created.
-    explicit BlockPager(const std::string& scratch_root);
+    // be created. `sym` is the run's mode, the one its blocks are written and read in.
+    BlockPager(const std::string& scratch_root, SymMode sym);
     ~BlockPager();
     BlockPager(const BlockPager&) = delete;
     BlockPager& operator=(const BlockPager&) = delete;
@@ -79,6 +79,7 @@ public:
 
 private:
     std::string dir_;
+    SymMode sym_;
     std::string root_dir_; // rank 0's directory once the truncation matrices are shared, else empty
     bool root_writer_ = true;
     mutable std::mutex ids_mu_;                              // the asynchronous front-end saves on its own thread

@@ -14,12 +14,17 @@
 
 #include "compop/algebra/dotblocks_internal.hpp" // the complementary recipes and their reducer
 
-#include "compop/comm/mpi.hpp"  // compop_pair_index — the cost keys
-#include "compop/core/site.hpp" // make_site_operators (centre-site parity dot for the relocated coupling)
+#include "compop/backend/gpu_runtime.hpp" // gpu_available
+#include "compop/comm/mpi.hpp"            // compop_pair_index — the cost keys
+#include "compop/core/site.hpp"           // make_site_operators (centre-site parity dot for the relocated coupling)
+#include "compop/core/symmetry.hpp"
+#include "compop/heff/matvec_su2.hpp"
+#include "compop/heff/term_emit.hpp"
 #include "compop/matvec/term_cost.hpp"
 #include "compop/store/residency.hpp"
-#include "compop/util/config.hpp" // compop_cfg().poison_foreign — the audit print
+#include "compop/util/config.hpp" // poison_foreign — the audit print
 #include "compop/util/cprof.hpp"
+#include "compop/util/run_context.hpp"
 
 namespace compop {
 
@@ -51,13 +56,14 @@ HTerm u1_term(const BlockSparseOp* L,
 // operand block (op_family: the [BSMEM] d_op breakdown and the plan's op_fam) and, at profiling
 // >= 3, its origin and key ownership (op_tag: the [vram-ledger] attribution). It covers the
 // dot-extended sys/env factors and the stored Lb/Rb operators the internal-coupling terms read, so a
-// stored block gets its own family whichever of two byte-identical blocks reaches the plan's operand
-// table first. Under COMPOP_POISON_FOREIGN it also names a stored block that holds a NaN.
-void tag_operands(CompH& h, const RenormBlock& Lb, const RenormBlock& Rb, const Distribution& dist) {
+// relocated block is attributed to its true family even when it is uploaded before its
+// content-dedup partner. Under COMPOP_POISON_FOREIGN it also names a stored block that holds a NaN.
+void tag_operands(const RunContext& run, CompH& h, const RenormBlock& Lb, const RenormBlock& Rb) {
+    const Distribution& dist = run.dist;
     auto tagbs = [&](const BlockSparseOp& o, signed char fam) {
         for (const DenseMatrix& m : o.blk) {
             h.op_family[m.data().data()] = fam;
-            if (compop_cfg().poison_foreign) // audit: locate the store still carrying NaN
+            if (run.cfg.poison_foreign) // audit: locate the store still carrying NaN
                 for (double v : m.data())
                     if (std::isnan(v)) {
                         std::fprintf(stderr, "[poison] rank %d NaN in tagged store fam=%d\n", dist.rank(), fam);
@@ -94,7 +100,7 @@ void tag_operands(CompH& h, const RenormBlock& Lb, const RenormBlock& Rb, const 
             for (const DenseMatrix& m : o.blk)
                 h.op_tag[m.data().data()] = OpTag{origin, fam, own};
         };
-        auto pair_own = [&](const std::array<int, 4>& k) { return dist.pair_owner(k[0] * 2 + k[2], k[1] * 2 + k[3]); };
+        auto pair_own = [&](const std::array<int, 4>& k) { return dist.pair_key_owner(k); };
         auto facs = [&](const auto& m, signed char origin, signed char fam, auto own_of) {
             for (const auto& kv : m)
                 for (const Fac& f : kv.second.facs)
@@ -294,7 +300,8 @@ void form_split_s(CompH& h, const TermList& post, Form&& form, bool region, cons
 
 } // namespace
 
-CompH build_comp(const RenormBlock& Lb,
+CompH build_comp(const RunContext& run,
+                 const RenormBlock& Lb,
                  int c1,
                  const RenormBlock& Rb,
                  int c2,
@@ -304,24 +311,38 @@ CompH build_comp(const RenormBlock& Lb,
                  bool sys_normal,
                  bool comp_shell,
                  const GpuBondCtx* ab_ctx,
-                 const Distribution& dist,
                  bool device) {
-    CompH h;
-    h.target = SZ{n_elec, two_sz};
+    const Distribution& dist = run.dist;
     // sys externals = env orbitals {c2}∪R; env externals = sys orbitals L∪{c1}.
     std::vector<int> sysExt = {c2};
     for (int o : Rb.e.orbs)
         sysExt.push_back(o);
     std::vector<int> envExt = Lb.e.orbs;
     envExt.push_back(c1);
+    if (run.sym.spin_adapted()) {
+        // The device forms the shells and the S' of both halves: owner-partial from the owned
+        // sources, completed in slabs, this rank's keys downloaded.
+        const bool forming = comp_shell && device && gpu_available();
+        SU2Formed fs;
+        if (forming) {
+            CProfScope _s("build/compS-form-gpu");
+            fs.s = true;
+            fs.s_sys = comp_S_facs_su2_gpu_reduced(run, Lb, c1, ints, sysExt, /*sysSide=*/true, ab_ctx);
+            fs.s_env = comp_S_facs_su2_gpu_reduced(run, Rb, c2, ints, envExt, /*sysSide=*/false, ab_ctx);
+        }
+        CProfScope _t("build/su2-terms");
+        return build_comp_su2(dist, Lb, c1, Rb, c2, ints, SZ{n_elec, two_sz}, sys_normal, forming, &fs);
+    }
+    CompH h;
+    h.target = SZ{n_elec, two_sz};
     // The normal families and H of both dot-extended blocks (sys_normal: the normal A,B on sys).
     {
         CProfScope _s("build/sys");
-        h.sys = build_sys_dotblocks(Lb, c1, ints, /*with_factors=*/true, /*with_pairs=*/sys_normal);
+        h.sys = build_sys_dotblocks(run, Lb, c1, ints, /*with_factors=*/true, /*with_pairs=*/sys_normal);
     }
     {
         CProfScope _e("build/env");
-        h.env = build_env_dotblocks(Rb, c2, ints, /*with_factors=*/true, /*with_pairs=*/!sys_normal);
+        h.env = build_env_dotblocks(run, Rb, c2, ints, /*with_factors=*/true, /*with_pairs=*/!sys_normal);
     }
     // The complementary factor lists come from the recipes over the stored operators. comp_shell: the
     // formed factors are compact shells (structure + block diagonals) whose values the matvec executor
@@ -352,20 +373,20 @@ CompH build_comp(const RenormBlock& Lb,
         if (dist.distributed() && s_device) {
             CProfScope _sf("build/compS-form-gpu");
             if (s_done == Distribution::SCompletion::DeviceRegion) {
-                h.sys.S = build_comp_S_facs_sys_gpu_reduced(Lb, c1, ints, sysExt, ab_ctx, dist, place_sys);
-                h.env.S = build_comp_S_facs_env_gpu_reduced(Rb, c2, ints, envExt, ab_ctx, dist, place_env);
+                h.sys.S = build_comp_S_facs_sys_gpu_reduced(run, Lb, c1, ints, sysExt, ab_ctx, place_sys);
+                h.env.S = build_comp_S_facs_env_gpu_reduced(run, Rb, c2, ints, envExt, ab_ctx, place_env);
             }
             else {
-                h.sys.S = build_comp_S_facs_sys_gpu(Lb, c1, ints, sysExt, ab_ctx, dist);
-                h.env.S = build_comp_S_facs_env_gpu(Rb, c2, ints, envExt, ab_ctx, dist);
+                h.sys.S = build_comp_S_facs_sys_gpu(run, Lb, c1, ints, sysExt, ab_ctx);
+                h.env.S = build_comp_S_facs_env_gpu(run, Rb, c2, ints, envExt, ab_ctx);
             }
         }
         else {
             CProfScope _csf("build/compS-form");
             auto* forms = dist.size() == 1 ? &h.comp_forms : nullptr;
             const bool s_shell = comp_shell && !dist.distributed();
-            h.sys.S = comp_S_facs(Lb, c1, ints, sysExt, bxL, /*sysSide=*/true, s_shell, forms);
-            h.env.S = comp_S_facs(Rb, c2, ints, envExt, bxR, /*sysSide=*/false, s_shell, forms);
+            h.sys.S = comp_S_facs(run, Lb, c1, ints, sysExt, bxL, /*sysSide=*/true, s_shell, forms);
+            h.env.S = comp_S_facs(run, Rb, c2, ints, envExt, bxR, /*sysSide=*/false, s_shell, forms);
         }
         // Host merge — completes the comp-S only when it is owner-partial on the host (owner-filtered
         // device forming at np>1 GPU without device-reduce, or the zero-weighted host materialization
@@ -391,12 +412,12 @@ CompH build_comp(const RenormBlock& Lb,
         // Above one rank only this rank's pairs (the 2-index µ-terms that read them are owner-sliced
         // by the same pair owner).
         if (sys_normal) {
-            CompPQFacs pq = comp_PQ_facs(Rb, c2, ints, envExt, bxR, /*sysSide=*/false, comp_shell, &h.comp_forms);
+            CompPQFacs pq = comp_PQ_facs(run, Rb, c2, ints, envExt, bxR, /*sysSide=*/false, comp_shell, &h.comp_forms);
             h.env.P = std::move(pq.P);
             h.env.Q = std::move(pq.Q);
         }
         else {
-            CompPQFacs pq = comp_PQ_facs(Lb, c1, ints, sysExt, bxL, /*sysSide=*/true, comp_shell, &h.comp_forms);
+            CompPQFacs pq = comp_PQ_facs(run, Lb, c1, ints, sysExt, bxL, /*sysSide=*/true, comp_shell, &h.comp_forms);
             h.sys.P = std::move(pq.P);
             h.sys.Q = std::move(pq.Q);
         }
@@ -653,50 +674,30 @@ CompH build_comp(const RenormBlock& Lb,
     // With the S split a rank's S(i,s) holds the rows of its parts, and its terms are its own
     // (owner this rank).
     auto emit_s = [&]() {
-        auto one = [&](const std::vector<Fac>& sf, const std::vector<Fac>& ef, double sign, int i, int s) {
-            emit(sf, ef, sign, true, true, split_on ? dist.rank() : dist.s_key_owner(i, s), skey(i, s, 1));
-        };
-        for (int i : h.sys.orbs)
-            for (int s = 0; s < 2; ++s)
-                one(h.sys.cre.at({i, s}).facs, h.env.S.at({i, s}).facs, +1.0, i, s);
-        // −(S_i^S · a†_i^E + h.c.)   (i ∈ env) — same keyed owner (see above).
-        for (int i : h.env.orbs)
-            for (int s = 0; s < 2; ++s)
-                one(h.sys.S.at({i, s}).facs, h.env.cre.at({i, s}).facs, -1.0, i, s);
+        emit_s_terms(run.sym, h.sys.orbs, h.env.orbs, [&](bool sys_cre, int i, int s, double sign) {
+            const int ow = split_on ? dist.rank() : dist.s_key_owner(i, s);
+            if (sys_cre)
+                emit(h.sys.cre.at({i, s}).facs, h.env.S.at({i, s}).facs, sign, true, true, ow, skey(i, s, 1));
+            else
+                emit(h.sys.S.at({i, s}).facs, h.env.cre.at({i, s}).facs, sign, true, true, ow, skey(i, s, 1));
+        });
     };
-    // 2-index family (dynamic NC/CN). NC: normal A,B on sys, complementary P,Q on env,
-    // indexed by sys orbitals (k_sys² terms). CN: flip — complementary P,Q on sys, normal
-    // A,B on env, indexed by env orbitals (k_env² terms). Pick the shorter block.
-    // Base-only storage (KY09 §III.A): only the canonical half (μ=2·orb+spin) of A,B,P,Q is built.
-    // The (q,p) partner of each ordered (p,q) term is regenerated here from the (p,q) one:
-    //   A⊗P : A_qp=−A_pq and P_qp=−P_pq ⇒ the (q,p) term ≡ the (p,q) term. Emit the canonical μ_i<μ_j
-    //         once with coeff ×2 (the original summed both orderings); A_pp=P_pp=0 → no diagonal.
-    //   B⊗Q : B_qp=B_pq† and Q_qp=Q_pq† ⇒ the (q,p) term ≡ (p,q)†. Emit the canonical μ_i<μ_j with
-    //         with_hc=true (the h.c. term is the (q,p) term), and the diagonal μ_i=μ_j once without h.c.
-    // Summing the canonical half this way is exactly the all-ordered-pairs sum; only the stored
-    // operator set halves. NC/CN swap which side holds the normal (A,B) vs complementary (P,Q) factor.
-    auto two_index =
-        [&](const auto& Asf, const auto& Aef, const auto& Bsf, const auto& Bef, const std::vector<int>& orbs) {
-            for (int i : orbs)
-                for (int j : orbs)
-                    for (int s = 0; s < 2; ++s)
-                        for (int t = 0; t < 2; ++t) {
-                            const int mi = i * 2 + s, mj = j * 2 + t;
-                            if (mi > mj)
-                                continue; // (i,j) partner covered by the ×2 / h.c. of (j,i)
-                            const std::array<int, 4> k{i, j, s, t};
-                            const int ow = dist.pair_owner(mi, mj);
-                            if (mi < mj) // A⊗P: A_pp=P_pp=0 → strict off-diagonal only, ×2 + h.c.
-                                emit(Asf.at(k).facs, Aef.at(k).facs, +2.0, false, true, ow, pkey(mi, mj, 0));
-                            // B⊗Q: off-diagonal with h.c. (covers (q,p)); diagonal once without h.c.
-                            emit(Bsf.at(k).facs, Bef.at(k).facs, +1.0, false, mi < mj, ow, pkey(mi, mj, 0));
-                        }
-        };
+    // 2-index family (dynamic NC/CN): the normal A,B on the shorter half, the complementary P,Q on the
+    // other, indexed by the normal half's orbitals. Base-only storage (KY09 §III.A): only the canonical
+    // half (μ=2·orb+spin) of A,B,P,Q is built; the (q,p) partner of each ordered (p,q) term is the
+    // (p,q) one (A⊗P: A_qp=−A_pq and P_qp=−P_pq ⇒ ×2) or its h.c. (B⊗Q), SymmetryRules::pair_terms.
     auto emit_two_index = [&]() {
-        if (sys_normal) // normal A,B on sys; complementary P,Q on env
-            two_index(h.sys.A, h.env.P, h.sys.B, h.env.Q, h.sys.orbs);
-        else // complementary P,Q on sys; normal A,B on env
-            two_index(h.sys.P, h.env.A, h.sys.Q, h.env.B, h.env.orbs);
+        emit_pair_terms(run.sym,
+                        sys_normal ? h.sys.orbs : h.env.orbs,
+                        dist,
+                        [&](const std::array<int, 4>& k, Fam f, double mult, bool hc, int ow, int mi, int mj) {
+                            const bool a = f == Fam::A;
+                            const std::vector<Fac>& sf =
+                                sys_normal ? (a ? h.sys.A : h.sys.B).at(k).facs : (a ? h.sys.P : h.sys.Q).at(k).facs;
+                            const std::vector<Fac>& ef =
+                                sys_normal ? (a ? h.env.P : h.env.Q).at(k).facs : (a ? h.env.A : h.env.B).at(k).facs;
+                            emit(sf, ef, mult, false, hc, ow, pkey(mi, mj, 0));
+                        });
     };
 
     if (!split_on) {
@@ -715,7 +716,7 @@ CompH build_comp(const RenormBlock& Lb,
         h.terms.insert(h.terms.end(), post.begin(), post.end());
     }
 
-    tag_operands(h, Lb, Rb, dist);
+    tag_operands(run, h, Lb, Rb);
     return h;
 }
 

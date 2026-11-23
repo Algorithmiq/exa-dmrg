@@ -1,17 +1,21 @@
-// U1Matvec — the bond's units: build (µ-terms → the units of the U(1) chain expander), the map-based
+// CompMatvec — the bond's units: build (µ-terms → the units of the run's chain expander), the
 // reference apply_bs and the CPU plan replay the executors are gated against, and the block-sparse
 // preconditioner diagonal. The plans live in comp_plan.cpp.
 #include "compop/heff/comp.hpp"
-#include "compop/core/coupled.hpp" // dot_pair / n_dot_states — the centre-site index space
+#include "compop/core/coupled.hpp"
 
 #include <array>
 #include <cstdio>
 #include <map>
 #include <vector>
 
+#include "compop/comm/mpi.hpp"
+#include "compop/heff/matvec_su2.hpp"
 #include "compop/matvec/comp_internal.hpp"
-#include "compop/store/renorm_block.hpp" // compop_cd_device_mode
-#include "compop/util/cprof.hpp"         // prof_level — per-bond [COMPB] term-count line at profiling>=2
+#include "compop/store/renorm_block.hpp" // cd_device_mode
+#include "compop/util/config.hpp"
+#include "compop/util/cprof.hpp" // prof_level — per-bond [COMPB] term-count line at profiling>=2
+#include "compop/util/run_context.hpp"
 
 namespace compop {
 
@@ -28,7 +32,7 @@ std::array<std::map<std::pair<int, int>, const DenseMatrix*>, 16> psi_block_look
     for (int j = 0; j < static_cast<int>(Rs.size()); ++j)
         rOf[Rs[j].start] = j;
     std::array<std::map<std::pair<int, int>, const DenseMatrix*>, 16> in;
-    for (int cc = 0; cc < n_dot_pairs(); ++cc)
+    for (int cc = 0; cc < kDotSlots; ++cc)
         for (const BlockVec::Blk& bk : psi.blk[cc].blocks) {
             const auto li = lOf.find(bk.r0), ri = rOf.find(bk.c0);
             if (li != lOf.end() && ri != rOf.end())
@@ -38,20 +42,34 @@ std::array<std::map<std::pair<int, int>, const DenseMatrix*>, 16> psi_block_look
 }
 } // namespace
 
-void U1Matvec::build(CompH&& src, const Distribution& dist) {
-    dist_ = &dist;
-    // the run's chain expansion (throws in SU(2) mode, which has its own)
-    ex_ = std::make_unique<U1ChainExpander>(symmetry_rules(), src.target, src.sysSecs, src.envSecs, src.ML, src.MR);
+void CompMatvec::build(const RunContext& run, CompH&& src) {
+    run_ = &run;
+    const SymmetryRules& rules = run.sym;
+    const Distribution& dist = run.dist;
     h = std::move(src);
     ML = h.ML;
     MR = h.MR;
-    ex_->units(h.terms, dist);
+    if (rules.spin_adapted()) {
+        auto ex = std::make_unique<SU2ChainExpander>(rules, h);
+        ex->units(h.terms, dist);
+        ex_ = std::move(ex);
+    }
+    else {
+        auto ex = std::make_unique<U1ChainExpander>(rules, h.target, h.sysSecs, h.envSecs, h.ML, h.MR);
+        ex->units(h.terms, dist);
+        ex_ = std::move(ex);
+    }
     nterm = static_cast<int>(ex_->total());
     if (prof_level() >= 2) // per-bond term-count diagnostic (with the other per-bond blocks)
         std::fprintf(stderr, "[COMPB] ML=%d MR=%d mu=%zu nterm=%d\n", ML, MR, h.terms.size(), nterm);
 }
 
-DotBlockVec U1Matvec::apply_bs(const DotBlockVec& psi) const {
+DotBlockVec CompMatvec::apply_bs(const DotBlockVec& psi) const {
+    const auto* u1 = dynamic_cast<const U1ChainExpander*>(ex_.get());
+    if (!u1) // the spin-adapted reference
+        return apply_su2(h, psi, run_->dist);
+    const U1ChainExpander& ex = *u1;
+    const SymmetryRules& rules = run_->sym;
     const std::vector<SecRange>& Ls = h.sysSecs; // L-block sectors (O^L bra/ket index)
     const std::vector<SecRange>& Rs = h.envSecs; // R-block sectors (O^R bra/ket index)
     const auto in = psi_block_lookup(psi, Ls, Rs);
@@ -80,16 +98,16 @@ DotBlockVec U1Matvec::apply_bs(const DotBlockVec& psi) const {
 
     // This rank's units only (see build): under MPI the result is a partial σ that the caller
     // completes; with a 1-rank communicator every unit.
-    for (long t = 0; t < ex_->size(); ++t) {
-        const U1ChainExpander::Unit& tm = ex_->unit(t);
-        const int cc = dot_pair(tm.c1, tm.c2), ccp = dot_pair(tm.c1p, tm.c2p);
+    for (long t = 0; t < ex.size(); ++t) {
+        const U1ChainExpander::Unit& tm = ex.unit(t);
+        const int cc = rules.dot_pair(tm.c1, tm.c2), ccp = rules.dot_pair(tm.c1p, tm.c2p);
         const bool negIn = tm.odd && !tm.hc; // input sys-coupling parity (else on the output side)
 
         // stage 1: U(l-sec, r'-sec) = op(O^R) on input(l-sec, r-sec), with the input parity sign.
         BMap U;
         for (const auto& [key, mp] : in[cc]) {
             const int li = key.first, rj = key.second;
-            const double sgn = (negIn && ((Ls[li].q.n + dot_qn(tm.c1).n) & 1)) ? -1.0 : 1.0;
+            const double sgn = (negIn && ((Ls[li].q.n + rules.dot_qn(tm.c1).n) & 1)) ? -1.0 : 1.0;
             if (!tm.OR) {
                 acc(U, {li, rj}, scaled(*mp, sgn));
                 continue;
@@ -103,7 +121,7 @@ DotBlockVec U1Matvec::apply_bs(const DotBlockVec& psi) const {
             }
         }
         // stage 2: V(l'-sec, r'-sec) = op(O^L) on U(l-sec, r'-sec). sOL: the odd-h.c. output
-        // column parity (-1)^{N_L(ket)}, applied per block (see U1Matvec::build).
+        // column parity (-1)^{N_L(ket)}, applied per block (see CompMatvec::build).
         const bool sOL = tm.hc && tm.odd && tm.OL;
         BMap V;
         for (const auto& [key, Um] : U) {
@@ -131,7 +149,7 @@ DotBlockVec U1Matvec::apply_bs(const DotBlockVec& psi) const {
     // pair, zero where no term contributed) — identical block list to DotBlockVec::from_dense, so
     // every vector in the target sector shares one structure (Davidson dot/axpy align by index).
     DotBlockVec sig;
-    for_each_canonical_block(h.target, Ls, Rs, [&](int cc, int li, int rj) {
+    for_each_canonical_block(rules, h.target, Ls, Rs, [&](int cc, int li, int rj) {
         BMap& M = out[cc];
         auto it = M.find({li, rj});
         if (it != M.end())
@@ -145,19 +163,19 @@ DotBlockVec U1Matvec::apply_bs(const DotBlockVec& psi) const {
 // CPU replay of a MatvecPlan (validates the plan == apply_bs; also the GPU executor's
 // reference). Packs psi, runs the stage-1/stage-2 GEMMs + ζ-reduction on raw packed buffers
 // (exactly the device kernels' arithmetic), unpacks σ.
-DotBlockVec U1Matvec::apply_bs_via_plan(const MatvecPlan& plan, const DotBlockVec& psi) const {
+DotBlockVec CompMatvec::apply_bs_via_plan(const MatvecPlan& plan, const DotBlockVec& psi) const {
     return plan.psi.unpack(replay_plan_host(plan, plan.psi.pack(psi)));
 }
 
-DotBlockVec U1Matvec::diagonal() const {
+DotBlockVec CompMatvec::diagonal() const {
     return ex_->diagonal();
 }
 
-bool U1Matvec::host_capable() const {
-    return !compop_cd_device_mode();
+bool CompMatvec::host_capable() const {
+    return !cd_device_mode(run_->cfg, run_->comm.size);
 }
 
-void U1Matvec::release_host_operands() {
+void CompMatvec::release_host_operands() {
     h.sys = SysDotOps{};
     h.env = EnvDotOps{};
     h.terms = {};

@@ -75,24 +75,38 @@ inline int compop_pair_owner(int mi, int mj) {
     return static_cast<int>(p % compop_mpi().size);
 }
 
-// Install the balanced owner table of a run over n_orb orbitals on the active communicator: every
-// left block, spin-orbitals [0, a), and every right block, [b, 2·n_orb), holds its pairs spread over
-// the ranks as evenly as their count allows. s_weight > 0 also counts the matvec S terms in the
-// blocks up to the middle, s_weight pair terms per S key of a rank, so the ranks holding more S
-// keys take fewer pairs there. Rank 0 computes the table and broadcasts it. Collective.
-void compop_owner_map_setup(int n_orb, double s_weight);
+// The sites the pair owner map balances: n_sites of them, sites_per_orbital per orbital (the S key
+// (i, s) sits at i·sites_per_orbital + s), and per site pair its cost class (cls, by
+// compop_pair_index), whose weight is the matvec cost of the pair's terms relative to the other
+// classes; an S key counts s_key_weight times the run's S weight.
+struct PairLine {
+    int n_sites = 0;
+    int sites_per_orbital = 2;
+    std::vector<signed char> cls;
+    std::vector<double> weight;
+    double s_key_weight = 1.0;
+};
 
-// Deterministic owner of the S key (i, s): the S(i,s) operator values, the cre/des of (i, s) and the
-// matvec µ-terms that read them (a†_i·S_i / S_i·a†_i and the terms over a stored cre). The
-// spin-orbital round robin with an owner table (the S keys spread as evenly as their count
-// allows), else the diagonal pair of the pair map. Keyed by
+// Install the balanced owner table of a run on the active communicator: every left block, sites
+// [0, a), and every right block, [b, n_sites), holds its pairs spread over the ranks as evenly as
+// their count allows. s_weight > 0 also counts the matvec S terms in the blocks up to the middle,
+// s_weight pair terms per S key of a rank, so the ranks holding more S keys take fewer pairs there.
+// Rank 0 computes the table and broadcasts it. Collective.
+void compop_owner_map_setup(const PairLine& line, double s_weight);
+// The sites per orbital of the installed line (2 without one).
+int compop_pair_sites_per_orbital();
+
+// Deterministic owner of a matvec comp-S coupling term (the a†_i·S_i / S_i·a†_i µ-terms and the
+// S(i,s) operator values they read): the round robin over the keys' sites with an owner table (the
+// S keys spread as evenly as their count allows), else the diagonal pair of the pair map. Keyed by
 // (i, s), so the S-value ownership is known where the S is formed (comp_S_region_reduce downloads and
 // unpacks only the owned (i,s) sub-regions — the plan's term slice reads no other S values).
 // build_comp's assembly and the region unpack must use this same function.
 inline int compop_s_term_owner(int i, int s) {
+    const int m = i * compop_pair_sites_per_orbital() + s;
     if (!compop_pair_owner_table().empty())
-        return (i * 2 + s) % compop_mpi().size;
-    return compop_pair_owner(i * 2 + s, i * 2 + s);
+        return m % compop_mpi().size;
+    return compop_pair_owner(m, m);
 }
 
 // Collectives on the active communicator. When compop_mpi().size == 1 the sums, votes and

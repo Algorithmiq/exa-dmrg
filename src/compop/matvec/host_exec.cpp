@@ -72,22 +72,6 @@ HostOperands::HostOperands(const MatvecPlan& plan) {
             add_scaled(out, f.rows, f.cols, f.w, src[static_cast<std::size_t>(j)], f.transpose != 0);
         }
     }
-    // the stacked rows: out_g = Σ_s W[g, s] · op(src_s)
-    for (const MatvecPlan::SForm& f : plan.sform) {
-        std::vector<const double*> ss(f.src_op.size());
-        for (std::size_t c = 0; c < f.src_op.size(); ++c)
-            ss[c] = host_of(f.src_op[c]);
-        const int nout = static_cast<int>(f.out_op.size());
-#pragma omp parallel for schedule(dynamic, 1)
-        for (int g = 0; g < nout; ++g) {
-            double* out = formed_.data() + off[static_cast<std::size_t>(f.out_op[static_cast<std::size_t>(g)])];
-            for (std::size_t c = 0; c < ss.size(); ++c) {
-                const double w = f.W[static_cast<std::size_t>(g) * ss.size() + c];
-                if (w != 0.0)
-                    add_scaled(out, f.rows, f.cols, w, ss[c], f.src_tr[c] != 0);
-            }
-        }
-    }
     for (std::size_t i = 0; i < n; ++i)
         if (!ptr_[i])
             ptr_[i] = host_of(static_cast<int>(i));

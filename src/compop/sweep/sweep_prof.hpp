@@ -29,6 +29,8 @@ struct RbB {
     std::size_t total() const { return cd + A + B + P + Q + S + H; }
 };
 RbB renorm_doubles(const RenormBlock& X);
+// Raises the sweep's block-store peaks `pk` to the split of a bond's two blocks L and R.
+void store_peaks_note(StorePeaks& pk, const RenormBlock& L, const RenormBlock& R);
 
 // Stored doubles of one dot-extended operator (16 block-sparse dot-blocks + factors).
 std::size_t dotop_doubles(const DotOp& o);
@@ -76,9 +78,6 @@ void arrival_reset(const RunContext& ctx);
 void arrival_mark(const RunContext& ctx, int step); // closes `step`: the time since the previous mark
 void arrival_settle(const RunContext& ctx);         // collective: every rank calls it at the vote
 void arrival_report_and_reset(const RunContext& ctx);
-// The same on the run in progress, for the callers without a context (no-ops outside a run).
-void arrival_reset();
-void arrival_settle();
 
 // Capture of every cumulative profiling accumulator at a point in time; the summary prints the
 // delta between two snapshots, so each block shows only that sweep's (or the warm-up's) cost.
@@ -88,6 +87,7 @@ struct ProfSnap {
     double bs[11] = {0}, rg[5] = {0}, hp[7] = {0};
     double mvf = 0, gwf = 0;       // cumulative FP64 GEMM flops: matvec (GpuExecutor) / grow (resident executor)
     double mvff[8] = {0};          // matvec flops by operand family (profiling >= 3)
+    double mvup = 0;               // cumulative matvec operand upload (bytes)
     double fpq[5] = {0}, fpqf = 0; // formPQ's executor share of rg[] / gwf (grow de-pollution)
     double fpq_sd = 0;             // mode-B would-be-stored P/Q doubles (this rank; [pqform] line)
     double csf[5] = {0}, csff = 0; // comp-S forming's executor share (build_comp capture)
@@ -115,7 +115,7 @@ struct ProfSnap {
     double fq_zalloc = 0;         // formPQ slab-zero: the scratch (re)allocation share
     double formed_pk = 0;         // largest per-bond formed operator set (bytes) — streaming numerator
     double ks[4] = {0, 0, 0, 0};  // exec-kern split [zero|gather|reduce|accumulate]
-    double mks[4] = {0, 0, 0, 0}; // matvec kern split [form|memsetU|memsetV|zeta]
+    double mks[2] = {0, 0};       // matvec kern split [form|zeta]
     double mkc[4] = {0, 0, 0, 0}; // matvec kern counters [applies|chunks|form-launch|zeta-launch]
     double bc_bytes = 0;          // region-broadcast bytes / collectives posted (all callers)
     double bc_calls = 0;
@@ -134,7 +134,8 @@ struct ProfSnap {
     double sh_pk = 0, sh_xf = 0, sh_un = 0;                     // flat-merge split (pack/transport/unpack — reduceSH)
     double sh_sy = 0, sh_uni = 0, sh_pad = 0;                   // merge rendezvous / union-fallback / key-union pad
     double mv_sig = 0, mv_kb = 0; // the distributed Davidson's per-iteration device collectives
-    double mv_dg = 0, mv_pb = 0;  // per-bond Ψ-sized collectives (diagonal completion, Ψ hand-off)
+    double mv_dg = 0;             // the per-bond Ψ-sized collective (diagonal completion)
+    double mv_diag = 0;           // the Davidson diagonal on the host
 
     double d_rho = 0, d_eig = 0, d_shr = 0, d_asm = 0; // decimate sub-splits (ρ/eigh/share/assemble)
     double d_noi = 0; // decimate/noise — the perturbative-noise density mix (noisy sweeps only)

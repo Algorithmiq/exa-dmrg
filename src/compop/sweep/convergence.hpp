@@ -96,7 +96,7 @@ private:
     double last_de_ = std::numeric_limits<double>::quiet_NaN();
     double dw_ = std::numeric_limits<double>::quiet_NaN();
     bool converged_ = false;
-    std::vector<double> sweep_e_, sweep_lam_, bond_e_;
+    std::vector<double> sweep_e_, sweep_lam_, sweep_dw_, bond_e_;
     std::vector<std::vector<double>> sweep_roots_;
 };
 

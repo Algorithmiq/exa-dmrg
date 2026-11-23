@@ -44,7 +44,7 @@ ChainStore::ChainStore(const RunContext& ctx,
       K_(K),
       weights_(std::move(weights)),
       use_ooc_(opts.ooc),
-      ab_off_(opts.ooc && opts.gpu && opts.cfg.ab_offload != 0 && !ctx.sym.spin_adapted()),
+      ab_off_(opts.ooc && opts.gpu && opts.cfg.ab_offload != 0),
       ab_device_(ab_off_ && cd_device_mode(ctx.cfg, ctx.comm.size)),
       prof_(ctx.prof.on()),
       tim_(ctx.prof.tim),
@@ -56,7 +56,8 @@ ChainStore::ChainStore(const RunContext& ctx,
             ooc = std::move(adopt->ooc);
         }
         else {
-            pager = std::make_unique<BlockPager>(opts.scratch_dir.empty() ? ooc_scratch_root() : opts.scratch_dir);
+            pager = std::make_unique<BlockPager>(opts.scratch_dir.empty() ? ooc_scratch_root() : opts.scratch_dir,
+                                                 ctx.sym.kind);
             pager->share_root_entries();
             ooc = std::make_unique<AsyncOoc>(*pager);
         }
@@ -79,7 +80,7 @@ ChainStore::ChainStore(const RunContext& ctx,
 void ChainStore::enable_ooc(const std::string& scratch_dir) {
     if (use_ooc_)
         return;
-    pager = std::make_unique<BlockPager>(scratch_dir.empty() ? ooc_scratch_root() : scratch_dir);
+    pager = std::make_unique<BlockPager>(scratch_dir.empty() ? ooc_scratch_root() : scratch_dir, ctx_.sym.kind);
     pager->share_root_entries();
     ooc = std::make_unique<AsyncOoc>(*pager);
     use_ooc_ = true;
@@ -136,9 +137,9 @@ void ChainStore::adopt_chains(RetainedState& keep, bool trial, bool sys) {
         CenvBc = std::move(keep.CenvBc);
     for (int i = 0; i < K_; ++i) {
         if (Lblk[i].dim() > 0)
-            shape_l_[i] = block_shape(Lblk[i], 'L');
+            shape_l_[i] = block_shape(ctx_.sym, Lblk[i], 'L');
         if (Rblk[i].dim() > 0)
-            shape_r_[i] = block_shape(Rblk[i], 'R');
+            shape_r_[i] = block_shape(ctx_.sym, Rblk[i], 'R');
     }
 }
 
@@ -166,13 +167,13 @@ RenormBlock& ChainStore::ensure_r(int i) {
 }
 
 void ChainStore::save_l(int i) {
-    shape_l_[i] = block_shape(Lblk[i], 'L');
+    shape_l_[i] = block_shape(ctx_.sym, Lblk[i], 'L');
     if (use_ooc_)
         ooc->save('L', i, Lblk[i]);
 }
 
 void ChainStore::save_r(int i) {
-    shape_r_[i] = block_shape(Rblk[i], 'R');
+    shape_r_[i] = block_shape(ctx_.sym, Rblk[i], 'R');
     if (use_ooc_)
         ooc->save('R', i, Rblk[i]);
 }
@@ -308,7 +309,7 @@ bool ChainStore::load_entry(const std::string& tag, int b, DotBlockVec& out) {
     std::string bytes;
     if (root0) {
         std::ostringstream os;
-        write_dotblockvec(os, pager->load_dotvec(tag, b));
+        write_dotblockvec(os, pager->load_dotvec(tag, b), ctx_.sym.kind);
         bytes = os.str();
     }
     long long nb = static_cast<long long>(bytes.size());
@@ -316,7 +317,7 @@ bool ChainStore::load_entry(const std::string& tag, int b, DotBlockVec& out) {
     bytes.resize(static_cast<std::size_t>(nb));
     compop_bcast_bytes(bytes.data(), bytes.size());
     std::istringstream is(bytes);
-    out = read_dotblockvec(is);
+    out = read_dotblockvec(is, ctx_.sym.kind);
     return true;
 }
 

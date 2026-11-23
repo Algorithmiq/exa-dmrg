@@ -132,9 +132,6 @@ void GpuDenseBatch::run() {
     throw std::runtime_error("GpuDenseBatch: built without the GPU backend");
 }
 void GpuDenseBatch::download(int, double*, std::size_t) const {}
-void gpu_stack_form(const std::vector<GpuStackForm>&, std::size_t) {
-    throw std::runtime_error("gpu_stack_form: built without the GPU backend");
-}
 void gpu_stack_gemm(int, int, int, double, const double*, long, const double*, double*, long, double, int) {
     throw std::runtime_error("gpu_stack_gemm: built without the GPU backend");
 }
@@ -399,11 +396,10 @@ void gpu_bs_cd_release_arm() {}
 bool gpu_bs_cd_release_armed() {
     return false;
 }
-void gpu_mv_kern_split(double out[4], long cnt[4]) {
-    for (int i = 0; i < 4; ++i) {
-        out[i] = 0.0;
+void gpu_mv_kern_split(double out[2], long cnt[4]) {
+    out[0] = out[1] = 0.0;
+    for (int i = 0; i < 4; ++i)
         cnt[i] = 0;
-    }
 }
 const double* compop_ab_lookup(const OperandHandle&, bool*) {
     return nullptr;
@@ -432,6 +428,9 @@ std::vector<std::pair<int, double>> gpu_comp_take_key_flops() {
 double gpu_comp_gemm_flops() {
     return 0.0;
 }
+double gpu_comp_upload_bytes() {
+    return 0.0;
+}
 void gpu_res_prof_hpsplit(double out[7]) {
     for (int i = 0; i < 7; ++i)
         out[i] = 0.0;
@@ -453,6 +452,9 @@ std::size_t gpu_bs_clean_free_known() {
     return 0;
 }
 std::size_t gpu_bs_dop_slot_doubles() {
+    return 0;
+}
+std::size_t gpu_bs_upload_pair_bytes() {
     return 0;
 }
 void gpu_bs_set_external_resident_bytes(std::size_t) {}

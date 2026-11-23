@@ -6,6 +6,7 @@
 
 #include "compop/core/matrix.hpp"
 #include "compop/core/quantum_number.hpp"
+#include "compop/core/symmetry.hpp"
 
 namespace compop {
 
@@ -15,7 +16,12 @@ namespace compop {
 // sector-contiguous.
 // two_s_cap (SU(2) mode, −1 = none): multiplets with 2S above it are not candidates — the spins the
 // rest of the chain cannot balance to the target.
-DenseMatrix lowest_h_eigvecs(const DenseMatrix& H, int M, const std::vector<SZ>& qn, int n_target, int two_s_cap = -1);
+DenseMatrix lowest_h_eigvecs(const SymmetryRules& rules,
+                             const DenseMatrix& H,
+                             int M,
+                             const std::vector<SZ>& qn,
+                             int n_target,
+                             int two_s_cap = -1);
 
 // All orbitals outside {lo..hi}: complementary operators are kept for the full complement of a
 // block. lo = hi = -1 yields every orbital (the vacuum block's complement).

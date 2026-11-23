@@ -138,22 +138,6 @@ std::uint64_t plan_fingerprint(const MatvecPlan& p) {
         f.i(e.rows);
         f.i(e.cols);
     }
-    f.i(static_cast<long long>(p.sform.size()));
-    for (const MatvecPlan::SForm& s : p.sform) {
-        f.i(s.rows);
-        f.i(s.cols);
-        f.i(static_cast<long long>(s.out_op.size()));
-        for (int x : s.out_op)
-            f.i(x);
-        f.i(static_cast<long long>(s.src_op.size()));
-        for (int x : s.src_op)
-            f.i(x);
-        for (char t : s.src_tr)
-            f.i(t);
-        f.i(static_cast<long long>(s.W.size()));
-        for (double w : s.W)
-            f.d(w);
-    }
     f.i(p.form_resident);
     f.i(static_cast<long long>(p.cwin_op.size()));
     for (int x : p.cwin_op)
@@ -178,7 +162,7 @@ void plan_fingerprint_report(const MatvecPlan& p, const char* sym) {
         return;
     static int seq = 0;
     std::fprintf(stderr,
-                 "[planhash] r%d %s #%d psi %d g1 %zu g2 %zu red %zu chunks %zu ops %zu form %zu sform %zu cform %zu "
+                 "[planhash] r%d %s #%d psi %d g1 %zu g2 %zu red %zu chunks %zu ops %zu form %zu cform %zu "
                  "%s h %016llx\n",
                  compop_mpi().rank,
                  sym,
@@ -190,7 +174,6 @@ void plan_fingerprint_report(const MatvecPlan& p, const char* sym) {
                  p.chunks.size(),
                  p.ops.size(),
                  p.form.size(),
-                 p.sform.size(),
                  p.cform.size(),
                  p.form_resident ? "resident" : "rolling",
                  static_cast<unsigned long long>(plan_fingerprint(p)));

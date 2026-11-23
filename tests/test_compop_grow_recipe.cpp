@@ -23,8 +23,14 @@
 #include "compop/core/matrix.hpp"
 #include "compop/decimate/renorm_bs.hpp"
 #include "compop/store/renorm_block.hpp"
+#include "test_run.hpp"
 
 using namespace compop;
+using dmrg_test::test_run;
+
+namespace {
+const SymmetryRules& u1 = symmetry_rules(SymMode::U1);
+} // namespace
 
 namespace {
 constexpr double kTol = 1e-12;
@@ -46,7 +52,7 @@ RenormBlock cap_block(RenormBlock blk, int Mmax) {
     DenseMatrix C(blk.dim(), static_cast<int>(keep.size()), 0.0);
     for (int c = 0; c < static_cast<int>(keep.size()); ++c)
         C(keep[c], c) = 1.0;
-    return truncate_block(blk, C);
+    return truncate_block(u1, blk, C);
 }
 // Sector-pure truncation C over the dot-extended basis `qn` (as in test_compop_grow_bs): up to
 // `capPerSec` random columns per QN sector, emitted sector by sector.
@@ -162,31 +168,31 @@ int main(int argc, char** argv) {
 
     // One grow per bond and side from a common block (dense grow, capped as the sweep caps it).
     for (int b = 1; b <= K - 3; ++b) {
-        RenormBlock L = init_renorm_block(0, ints, complement(K, 0, 0));
+        RenormBlock L = init_renorm_block(u1, 0, ints, complement(K, 0, 0));
         for (int p = 1; p <= b - 1; ++p)
-            L = cap_block(grow_renorm(L, p, ints, complement(K, 0, p), none), Mmax);
-        RenormBlock Rb = init_renorm_block(K - 1, ints, complement(K, K - 1, K - 1));
+            L = cap_block(grow_renorm(test_run(), L, p, ints, complement(K, 0, p), none), Mmax);
+        RenormBlock Rb = init_renorm_block(u1, K - 1, ints, complement(K, K - 1, K - 1));
         for (int q = K - 2; q >= b + 2; --q)
-            Rb = cap_block(grow_renorm_left(Rb, q, ints, complement(K, q, K - 1), none), Mmax);
+            Rb = cap_block(grow_renorm_left(test_run(), Rb, q, ints, complement(K, q, K - 1), none), Mmax);
         unsigned long seed = 9001u + static_cast<unsigned long>(b);
 
-        const std::vector<SZ> qs = coupled_labels(couple(L.qn, /*sysSide=*/true));
+        const std::vector<SZ> qs = coupled_labels(couple(u1, L.qn, /*sysSide=*/true));
         const DenseMatrix Cs = sector_pure_C(qs, 3, seed);
         const BlockC bcs = blockc_from_dense(Cs, qs, L.dim(), /*sysSide=*/true);
         const std::vector<int> extS = complement(K, 0, b);
-        const RenormBlock Ys = grow_renorm_bs(L, b, ints, extS, bcs);
-        cmp_block(Ys, grow_renorm(L, b, ints, extS, Cs), /*pq=*/true, recipe_vs_dense);
+        const RenormBlock Ys = grow_renorm_bs(test_run(), L, b, ints, extS, bcs);
+        cmp_block(Ys, grow_renorm(test_run(), L, b, ints, extS, Cs), /*pq=*/true, recipe_vs_dense);
 
-        const std::vector<SZ> qe = coupled_labels(couple(Rb.qn, /*sysSide=*/false));
+        const std::vector<SZ> qe = coupled_labels(couple(u1, Rb.qn, /*sysSide=*/false));
         const DenseMatrix Ce = sector_pure_C(qe, 3, seed);
         const BlockC bce = blockc_from_dense(Ce, qe, Rb.dim(), /*sysSide=*/false);
         const std::vector<int> extE = complement(K, b + 1, K - 1);
-        const RenormBlock Ye = grow_renorm_left_bs(Rb, b + 1, ints, extE, bce);
-        cmp_block(Ye, grow_renorm_left(Rb, b + 1, ints, extE, Ce), /*pq=*/true, recipe_vs_dense);
+        const RenormBlock Ye = grow_renorm_left_bs(test_run(), Rb, b + 1, ints, extE, bce);
+        cmp_block(Ye, grow_renorm_left(test_run(), Rb, b + 1, ints, extE, Ce), /*pq=*/true, recipe_vs_dense);
 
         if (gpu) {
-            cmp_block(grow_renorm_bs_gpu(L, b, ints, extS, bcs), Ys, /*pq=*/true, recipe_vs_gpu);
-            cmp_block(grow_renorm_left_bs_gpu(Rb, b + 1, ints, extE, bce), Ye, /*pq=*/true, recipe_vs_gpu);
+            cmp_block(grow_renorm_bs_gpu(test_run(), L, b, ints, extS, bcs), Ys, /*pq=*/true, recipe_vs_gpu);
+            cmp_block(grow_renorm_left_bs_gpu(test_run(), Rb, b + 1, ints, extE, bce), Ye, /*pq=*/true, recipe_vs_gpu);
         }
     }
 
@@ -194,26 +200,26 @@ int main(int argc, char** argv) {
     // it), the dense grow with the recursion's P/Q.
     {
         unsigned long seed = 4242u;
-        RenormBlock Xr = init_renorm_block(0, ints, complement(K, 0, 0));
+        RenormBlock Xr = init_renorm_block(u1, 0, ints, complement(K, 0, 0));
         RenormBlock Xd = Xr;
         for (int p = 1; p <= K - 2; ++p) {
-            const std::vector<SZ> q = coupled_labels(couple(Xd.qn, /*sysSide=*/true));
+            const std::vector<SZ> q = coupled_labels(couple(u1, Xd.qn, /*sysSide=*/true));
             const DenseMatrix Cd = sector_pure_C(q, 3, seed);
             const BlockC C = blockc_from_dense(Cd, q, Xd.dim(), /*sysSide=*/true);
             const std::vector<int> ext = complement(K, 0, p);
-            Xr = grow_renorm_bs(Xr, p, ints, ext, C, /*form_pq=*/false);
-            Xd = grow_renorm(Xd, p, ints, ext, Cd);
+            Xr = grow_renorm_bs(test_run(), Xr, p, ints, ext, C, /*form_pq=*/false);
+            Xd = grow_renorm(test_run(), Xd, p, ints, ext, Cd);
             cmp_block(Xr, Xd, /*pq=*/false, chain);
         }
-        Xr = init_renorm_block(K - 1, ints, complement(K, K - 1, K - 1));
+        Xr = init_renorm_block(u1, K - 1, ints, complement(K, K - 1, K - 1));
         Xd = Xr;
         for (int p = K - 2; p >= 1; --p) {
-            const std::vector<SZ> q = coupled_labels(couple(Xd.qn, /*sysSide=*/false));
+            const std::vector<SZ> q = coupled_labels(couple(u1, Xd.qn, /*sysSide=*/false));
             const DenseMatrix Cd = sector_pure_C(q, 3, seed);
             const BlockC C = blockc_from_dense(Cd, q, Xd.dim(), /*sysSide=*/false);
             const std::vector<int> ext = complement(K, p, K - 1);
-            Xr = grow_renorm_left_bs(Xr, p, ints, ext, C, /*form_pq=*/false);
-            Xd = grow_renorm_left(Xd, p, ints, ext, Cd);
+            Xr = grow_renorm_left_bs(test_run(), Xr, p, ints, ext, C, /*form_pq=*/false);
+            Xd = grow_renorm_left(test_run(), Xd, p, ints, ext, Cd);
             cmp_block(Xr, Xd, /*pq=*/false, chain);
         }
     }

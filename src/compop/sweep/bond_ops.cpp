@@ -1,4 +1,4 @@
-#include "compop/sweep/ops_u1.hpp"
+#include "compop/sweep/bond_ops.hpp"
 
 #include <algorithm>
 #include <array>
@@ -16,16 +16,21 @@
 #include "compop/backend/transfer.hpp"
 #include "compop/comm/device_coll.hpp"
 #include "compop/comm/mpi.hpp"
-#include "compop/core/coupled.hpp" // couple/coupled_labels — the dot-extended basis of a block
+#include "compop/core/linalg.hpp"
 #include "compop/heff/comp.hpp"
+#include "compop/heff/matvec_su2.hpp"
 #include "compop/matvec/estimate.hpp"
 #include "compop/matvec/executor.hpp"
+#include "compop/measure/abelian_view.hpp"
 #include "compop/memory/planner.hpp"
 #include "compop/memory/query.hpp"
 #include "compop/memory/run_memory.hpp"
 #include "compop/renorm/estimate.hpp"
+#include "compop/renorm/grow_su2.hpp"
 #include "compop/solver/bond_solve.hpp"
 #include "compop/solver/davidson.hpp"
+#include "compop/solver/davidson_host.hpp"
+#include "compop/state/uncouple_su2.hpp"
 #include "compop/store/estimate.hpp"
 #include "compop/store/operand.hpp"
 #include "compop/store/residency.hpp"
@@ -44,30 +49,77 @@ namespace {
 double steady_now() {
     return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
+
+std::vector<double> flat(const DotBlockVec& v) {
+    std::vector<double> out;
+    for (const BlockVec& bv : v.blk)
+        for (const BlockVec::Blk& b : bv.blocks)
+            out.insert(out.end(), b.m.data().begin(), b.m.data().end());
+    return out;
+}
+
+void unflat(DotBlockVec& v, const std::vector<double>& x) {
+    std::size_t k = 0;
+    for (BlockVec& bv : v.blk)
+        for (BlockVec::Blk& b : bv.blocks)
+            for (double& e : b.m.data())
+                e = x[k++];
+}
+
+// The lowest eigenpair of an SU(2) bond Hamiltonian by dense assembly (σ of every unit vector).
+double ground(const CompH& h, DotBlockVec& psi, const Distribution& dist) {
+    psi = canonical_psi_su2(h);
+    const int dim = static_cast<int>(flat(psi).size());
+    if (dim == 0)
+        throw std::runtime_error("run_dmrg: the SU(2) target sector is empty at this bond");
+    DenseMatrix H(dim, dim, 0.0);
+    std::vector<double> e(static_cast<std::size_t>(dim), 0.0);
+    for (int k = 0; k < dim; ++k) {
+        std::fill(e.begin(), e.end(), 0.0);
+        e[static_cast<std::size_t>(k)] = 1.0;
+        unflat(psi, e);
+        DotBlockVec sig = apply_su2(h, psi, dist);
+        allreduce_dbv(sig, dist);
+        const std::vector<double> col = flat(sig);
+        for (int r = 0; r < dim; ++r)
+            H(r, k) = col[static_cast<std::size_t>(r)];
+    }
+    std::vector<double> w(static_cast<std::size_t>(dim));
+    DenseMatrix V;
+    eigh(H, w, &V);
+    int best = 0;
+    for (int i = 1; i < dim; ++i)
+        if (w[static_cast<std::size_t>(i)] < w[static_cast<std::size_t>(best)])
+            best = i;
+    for (int r = 0; r < dim; ++r)
+        e[static_cast<std::size_t>(r)] = V(r, best);
+    unflat(psi, e);
+    return w[static_cast<std::size_t>(best)];
+}
 } // namespace
 
 // A built bond: its matvec and what the solve reads besides.
-struct U1Ops::Impl {
-    U1Matvec plan; // built once per bond, reused across Davidson iterations
+struct BondOps::Impl {
+    CompMatvec plan; // built once per bond, reused across Davidson iterations
     const RenormBlock* Lb = nullptr;
     const RenormBlock* Rb = nullptr;
 };
 
-U1Ops::U1Ops(const RunContext& ctx,
-             int K,
-             int n_elec,
-             int two_sz,
-             const Integrals& ints,
-             double ecore,
-             const RenormBlock& vac,
-             const RunOptions& opts,
-             bool comp_shell,
-             bool frozen,
-             ChainStore& store,
-             GpuBondCtx& cd_ctx,
-             CdWindow cd_window)
-    : SymmetryOps(ctx.sym),
-      ctx_(ctx),
+BondOps::BondOps(const RunContext& ctx,
+                 int K,
+                 int n_elec,
+                 int two_sz,
+                 const Integrals& ints,
+                 double ecore,
+                 const RenormBlock& vac,
+                 const RunOptions& opts,
+                 bool comp_shell,
+                 bool frozen,
+                 bool dense,
+                 ChainStore& store,
+                 GpuBondCtx& cd_ctx,
+                 CdWindow cd_window)
+    : ctx_(ctx),
       K_(K),
       n_elec_(n_elec),
       two_sz_(two_sz),
@@ -76,12 +128,15 @@ U1Ops::U1Ops(const RunContext& ctx,
       vac_(vac),
       opts_(opts),
       dist_(ctx.dist),
-      use_gpu_(ctx.dev.gpu),
-      comp_shell_(comp_shell),
+      // the dense reference reads host values only: every operator on every rank
+      use_gpu_(ctx.dev.gpu && !dense),
+      comp_shell_(comp_shell && !dense),
       use_ooc_(store.ooc_on()),
       prof_(ctx.prof.on()),
       per_bond_(ctx.prof.per_bond()),
       frozen_(frozen),
+      dense_(dense),
+      cd_dist_(cd_distributed(ctx.sym, ctx.comm.size)),
       store_(store),
       cd_ctx_(cd_ctx),
       tim_(ctx.prof.tim),
@@ -93,60 +148,60 @@ U1Ops::U1Ops(const RunContext& ctx,
     formpq_qout_.set_mem_tag(MemTag::FormedPQ);
 }
 
-U1Ops::~U1Ops() = default;
+BondOps::~BondOps() = default;
 
-SweepCaps U1Ops::caps() const {
+SweepCaps BondOps::caps() const {
     return sweep_caps(rules().kind);
 }
 
-void U1Ops::save_block(bool sys, int k) {
+void BondOps::save_block(bool sys, int k) {
     if (sys)
         store_.save_l(k);
     else
         store_.save_r(k);
 }
 
-void U1Ops::free_block(bool sys, int k) {
+void BondOps::free_block(bool sys, int k) {
     if (sys)
         store_.free_l(k);
     else
         store_.free_r(k);
 }
 
-RenormBlock& U1Ops::ensure_l(int i) {
+RenormBlock& BondOps::ensure_l(int i) {
     return store_.ensure_l(i);
 }
 
-RenormBlock& U1Ops::ensure_r(int i) {
+RenormBlock& BondOps::ensure_r(int i) {
     return store_.ensure_r(i);
 }
 
-void U1Ops::begin_sweep(double dav_rtol, double noise_lam, int noise_seed) {
+void BondOps::begin_sweep(double dav_rtol, double noise_lam, int noise_seed) {
     dav_rtol_ = dav_rtol;
     noise_lam_ = noise_lam;
     noise_seed_ = noise_seed;
 }
 
-void U1Ops::begin_half() {
+void BondOps::begin_half() {
     stash_reset();
 }
 
-void U1Ops::begin_bond() {
+void BondOps::begin_bond() {
     forecast_.clear();
     ctx_.mem.set_bond_forecast(use_gpu_ && !frozen_ ? &forecast_ : nullptr);
     ctx_.mem.set_bond_plan(nullptr);
     ctx_.mem.clear_solve_plan();
 }
 
-BlockShape U1Ops::known_shape(char side, int i) const {
+BlockShape BondOps::known_shape(char side, int i) const {
     const BlockShape& saved = store_.shape(side, i);
     if (!saved.empty())
         return saved;
     const RenormBlock& X = (side == 'L' ? store_.Lblk : store_.Rblk)[static_cast<std::size_t>(i)];
-    return X.dim() > 0 ? block_shape(X, side) : BlockShape();
+    return X.dim() > 0 ? block_shape(rules(), X, side) : BlockShape();
 }
 
-void U1Ops::forecast_bond(int b, int /*grow_dir*/, bool fwd) {
+void BondOps::forecast_bond(int b, int /*grow_dir*/, bool fwd) {
     const int rank = dist_.rank(), np = dist_.size();
     const BlockShape L = b == 0 ? BlockShape() : known_shape('L', b - 1);
     const BlockShape R = b == K_ - 2 ? BlockShape() : known_shape('R', b + 2);
@@ -159,7 +214,7 @@ void U1Ops::forecast_bond(int b, int /*grow_dir*/, bool fwd) {
             if (X.empty())
                 return;
             const std::vector<int> ext = side == 'L' ? complement_orbs(K_, 0, i) : complement_orbs(K_, i, K_ - 1);
-            blocks += estimate_block_doubles(X, ext, rank, np).total() * sizeof(double);
+            blocks += estimate_block_doubles(ctx_, X, ext, rank, np).total() * sizeof(double);
         };
         if (use_ooc_) {
             add_block(L, 'L', b - 1);
@@ -173,7 +228,7 @@ void U1Ops::forecast_bond(int b, int /*grow_dir*/, bool fwd) {
         }
         forecast_host(ctx_.mem.host_base(),
                       blocks,
-                      estimate_psi_doubles(L, R, SZ(n_elec_, two_sz_)),
+                      estimate_psi_doubles(rules(), L, R, SZ(n_elec_, two_sz_)),
                       forecast_,
                       nroots());
     }
@@ -195,7 +250,8 @@ void U1Ops::forecast_bond(int b, int /*grow_dir*/, bool fwd) {
         in.np = np;
         in.total = mem_device_total();
         in.staging_pinned = mem_ledger_get(MemTag::Staging, MemKind::Pinned).now;
-        in.psi = psi_doubles_ = estimate_psi_doubles(L, R, SZ(n_elec_, two_sz_));
+        in.pair_pinned = gpu_bs_upload_pair_bytes();
+        in.psi = psi_doubles_ = estimate_psi_doubles(rules(), L, R, SZ(n_elec_, two_sz_));
         in.ab_offload = store_.ab_off();
         in.dense = mem_ledger_get(MemTag::Dense, MemKind::Device).now;
         in.carry_exec = mem_ledger_get(MemTag::ExecPool, MemKind::Device).now;
@@ -204,7 +260,7 @@ void U1Ops::forecast_bond(int b, int /*grow_dir*/, bool fwd) {
         in.carry_work = mem_ledger_get(MemTag::MatvecWork, MemKind::Device).now;
         in.carry_window = mem_ledger_get(MemTag::FormWindow, MemKind::Device).now;
         in.scratch_hwm = gpu_region_scratch_hwm_bytes();
-        in.cd_device = !(cfg.poison_foreign & 16) && cd_device_mode(cfg, ctx_.comm.size);
+        in.cd_device = cd_dist_ && !(cfg.poison_foreign & 16) && cd_device_mode(cfg, ctx_.comm.size);
         in.cd_cap = cd_ctx_.resident_bytes();
         // the A/B window: the stubbed blocks the stash does not cover, on the device when it fits
         // next to the retained d_op slot and a U/V floor
@@ -215,7 +271,7 @@ void U1Ops::forecast_bond(int b, int /*grow_dir*/, bool fwd) {
             in.ab[1] = b <= K_ - 3 && !(!fwd && cov) ? &R : nullptr;
             for (const BlockShape* X : in.ab)
                 if (X)
-                    ab += estimate_ab_owned_doubles(*X, rank, np);
+                    ab += estimate_ab_owned_doubles(ctx_, *X, rank, np);
             const double lack =
                 static_cast<double>((ab + gpu_bs_dop_slot_doubles() + (std::size_t{128} << 20)) * sizeof(double))
                 - static_cast<double>(baseline);
@@ -225,7 +281,7 @@ void U1Ops::forecast_bond(int b, int /*grow_dir*/, bool fwd) {
         }
         in.stash_in = cov ? g1prev_->resident_bytes() : 0;
         // the complementary block of the bond and the orbitals outside it
-        const bool sys_normal = (b + 1) <= (K_ - 1 - b);
+        const bool sys_normal = sys_normal_at(b, K_);
         BlockShape comp;
         if (sys_normal && b != K_ - 2) {
             comp = R;
@@ -238,27 +294,30 @@ void U1Ops::forecast_bond(int b, int /*grow_dir*/, bool fwd) {
         if (!comp.empty() && !comp.orbs.empty() && !in.comp_ext.empty())
             in.comp = &comp;
         in.comp_ab_stashed = store_.ab_off();
-        in.forming_budget = static_cast<long>(compop_forming_budget_doubles());
+        in.forming_budget = static_cast<long>(forming_budget_doubles(ctx_.cfg));
         in.pq_slab = plan_pq_slab_budget(knobs, baseline);
         in.comps_slab = plan_comps_slab_budget(knobs, baseline);
         in.comps_residual = cfg.comps_residual_budget_doubles > 0 ? cfg.comps_residual_budget_doubles : (1L << 28);
         in.stack_budget = cfg.stack_budget_doubles;
         in.s_inflight = cfg.s_inflight;
-        forecast_bond_blocks(cfg, L, R, in, forecast_);
+        MatvecOpIn mi;
+        mi.L = &L;
+        mi.R = &R;
+        mi.b = b;
+        mi.K = K_;
+        mi.cd_region = in.cd_device;
+        mi.cd_copies = in.cd_device && cd_region_leaves(ctx_, L, R, np, in.total);
+        mi.ab_resident[0] = (cov && fwd) || (in.ab_device && in.ab[0]);
+        mi.ab_resident[1] = (cov && !fwd) || (in.ab_device && in.ab[1]);
+        mi.rank = rank;
+        mi.np = np;
+        in.comps_device = comp_s_before_matvec(rules(), np);
+        if (in.comps_device && np <= 1)
+            in.comps_download = estimate_comp_s_download(ctx_, mi);
+        forecast_bond_blocks(ctx_, L, R, in, forecast_);
         // the matvec's d_op from the shapes alone (the compiled plan's figure replaces it)
         if (!L.empty() || !R.empty()) {
-            MatvecOpIn mi;
-            mi.L = &L;
-            mi.R = &R;
-            mi.b = b;
-            mi.K = K_;
-            mi.cd_region = in.cd_device;
-            mi.cd_copies = in.cd_device && cd_region_leaves(cfg, L, R, np, in.total);
-            mi.ab_resident[0] = (cov && fwd) || (in.ab_device && in.ab[0]);
-            mi.ab_resident[1] = (cov && !fwd) || (in.ab_device && in.ab[1]);
-            mi.rank = rank;
-            mi.np = np;
-            const MatvecOpShape op = estimate_matvec_op(mi);
+            const MatvecOpShape op = estimate_matvec_op(ctx_, mi);
             forecast_.add_named(MemSpace::Device,
                                 "op-shape",
                                 (op.formed + op.upload) * sizeof(double),
@@ -279,11 +338,12 @@ void U1Ops::forecast_bond(int b, int /*grow_dir*/, bool fwd) {
                                      + std::min(in.carry_scratch, std::size_t{4} << 30);
             std::size_t p_held = 0;
             for (bool p : {true, false}) {
-                const std::size_t owned = comp_pq_resident_doubles(comp.secs, in.comp_ext, p, rank, np);
-                const std::size_t total = np > 1 ? comp_pq_resident_doubles(comp.secs, in.comp_ext, p, -1, 1) : owned;
+                const std::size_t owned = comp_pq_resident_doubles(ctx_, comp.secs, in.comp_ext, p, rank, np);
+                const std::size_t total =
+                    np > 1 ? comp_pq_resident_doubles(ctx_, comp.secs, in.comp_ext, p, -1, 1) : owned;
                 if (total == 0)
                     continue;
-                const std::size_t slab = comp_pq_max_slab_doubles(comp.secs, in.comp_ext, p, in.pq_slab);
+                const std::size_t slab = comp_pq_max_slab_doubles(ctx_, comp.secs, in.comp_ext, p, in.pq_slab);
                 const std::size_t need = plan_pq_need_bytes(total, owned, slab, np, in.pq_slab);
                 agree.v[p ? BondAgreement::PLack : BondAgreement::QLack] =
                     static_cast<double>(need + held + p_held) - static_cast<double>(baseline);
@@ -297,25 +357,27 @@ void U1Ops::forecast_bond(int b, int /*grow_dir*/, bool fwd) {
     ctx_.mem.set_bond_plan(&plan_);
 }
 
-bool U1Ops::stash_covers(int block) const {
+bool BondOps::stash_covers(int block) const {
     return g1prev_ && !g1prev_->empty() && g1prev_bond_ == block;
 }
 
-double U1Ops::stash_mb() const {
+double BondOps::stash_mb() const {
     return g1prev_ ? g1prev_->resident_bytes() / 1048576.0 : 0.0;
 }
 
 // A chain break also releases both slots' buffers and registries: under the A/B offload the
 // registries key stub host pointers of blocks freed at the same boundary, and a surviving registry
 // could false-hit a recycled address.
-void U1Ops::stash_reset() {
+void BondOps::stash_reset() {
     g1prev_ = nullptr;
     g1prev_bond_ = -100;
     g1slot_[0].release_buffer();
     g1slot_[1].release_buffer();
 }
 
-void U1Ops::stash_advance(GpuBondCtx* out, int bond) {
+// After a GPU grow: keep the fresh stash for the next grow and free the consumed slot, or restart
+// the chain when the stash did not fit the VRAM budget.
+void BondOps::stash_advance(GpuBondCtx* out, int bond) {
     if (!out->empty()) {
         g1prev_ = out;
         g1prev_bond_ = bond;
@@ -327,7 +389,11 @@ void U1Ops::stash_advance(GpuBondCtx* out, int bond) {
     }
 }
 
-void U1Ops::ensure_block_pq(RenormBlock& X, const std::vector<int>& ext, const GpuBondCtx* stash) {
+// Form the missing block-level P,Q of block X on demand from its A,B, for the
+// comp-side block of the current bond (`ext` = the complement orbitals). The grow does not form or
+// store P,Q; they are formed here, right before the matvec build, on the device when use_gpu. No-op
+// if X already has P/Q (or is the vacuum/edge block).
+void BondOps::ensure_block_pq(RenormBlock& X, const std::vector<int>& ext, const GpuBondCtx* stash) {
     // Reuse only a complete P/Q pair (recursion-grown or a kept host forming). A half store (one
     // family present) is re-formed as a unit — see release()'s paired clear.
     if ((!X.P.m.empty() && !X.Q.m.empty()) || X.e.orbs.empty() || ext.empty())
@@ -359,8 +425,8 @@ void U1Ops::ensure_block_pq(RenormBlock& X, const std::vector<int>& ext, const G
         addops(X.B);
         formpq_ctx_.add(cb);
         formpq_ctx_.set_parent(stash); // stub A/B sources resolve through the chain
-        X.P = form_comp_P_gpu(X, ints_, ext, &formpq_ctx_, &formpq_pout_, dist_);
-        X.Q = form_comp_Q_gpu(X, ints_, ext, &formpq_ctx_, &formpq_qout_, dist_);
+        X.P = form_comp_P_gpu(ctx_, X, ints_, ext, &formpq_ctx_, &formpq_pout_);
+        X.Q = form_comp_Q_gpu(ctx_, X, ints_, ext, &formpq_ctx_, &formpq_qout_);
         formpq_blk_ = &X; // for the stale-shell clear at release
         // Host fallback (an output that did not stay on the device): host P/Q, referenced from the ctx. They
         // carry the block's identity before they are registered.
@@ -374,8 +440,8 @@ void U1Ops::ensure_block_pq(RenormBlock& X, const std::vector<int>& ext, const G
             formpq_ctx_.add(cb); // incremental finalize uploads the tail
     }
     else {
-        X.P = form_comp_P(X, ints_, ext);
-        X.Q = form_comp_Q(X, ints_, ext);
+        X.P = form_comp_P(ctx_, X, ints_, ext);
+        X.Q = form_comp_Q(ctx_, X, ints_, ext);
     }
     seal_ids(X);
     if (use_gpu_)
@@ -388,9 +454,7 @@ void U1Ops::ensure_block_pq(RenormBlock& X, const std::vector<int>& ext, const G
         // the resident owned-only path holds only owned pairs, but the CPU path and the
         // non-resident GPU fallback replicate the completed P/Q on every rank.
         const int rank = dist_.rank();
-        auto owned = [&](const std::array<int, 4>& k) {
-            return dist_.pair_owner(k[0] * 2 + k[2], k[1] * 2 + k[3]) == rank;
-        };
+        auto owned = [&](const std::array<int, 4>& k) { return dist_.pair_key_owner(k) == rank; };
         std::size_t d = 0; // virtual doubles — resident-mode diag shells count their full block
         for (const auto& kv : X.P.m)
             if (owned(kv.first))
@@ -402,36 +466,34 @@ void U1Ops::ensure_block_pq(RenormBlock& X, const std::vector<int>& ext, const G
     }
 }
 
-void U1Ops::block_shapes(int b, int grow_dir, const RenormBlock& Lb, const RenormBlock& Rb, BondShape& s) const {
+void BondOps::block_shapes(int b, int grow_dir, const RenormBlock& Lb, const RenormBlock& Rb, BondShape& s) const {
     // A block's shape as the store recorded it at its last save, else from the block itself (one
     // adopted out of core and not grown since); the vacuum at the chain ends.
     const auto of = [&](char side, int i, const RenormBlock& X) {
         if (&X == &vac_)
             return vacuum_shape(side);
         const BlockShape& saved = store_.shape(side, i);
-        return saved.empty() ? block_shape(X, side) : saved;
+        return saved.empty() ? block_shape(rules(), X, side) : saved;
     };
     s = bond_shape(b, K_, of('L', b - 1, Lb), of('R', b + 2, Rb), SZ(n_elec_, two_sz_), dist_.size(), grow_dir);
 }
 
-void U1Ops::shape_of(int b, const StateBlock& psi, BondShape& s) {
+void BondOps::shape_of(int b, const StateBlock& psi, BondShape& s) {
     if (psi.empty())
         throw std::runtime_error("run_dmrg: frozen measurement transport lost the state");
     // The same conventions the block builders use: sys = X⊗dot, env = dot⊗X.
     const RenormBlock& Lb = (b == 0) ? vac_ : ensure_l(b - 1);
     const RenormBlock& Rb = (b == K_ - 2) ? vac_ : ensure_r(b + 2);
     block_shapes(b, 0, Lb, Rb, s);
-    s.sys_labels = coupled_labels(couple(Lb.qn, /*sysSide=*/true));
-    s.env_labels = coupled_labels(couple(Rb.qn, /*sysSide=*/false));
 }
 
 // Builds the two-site problem at bond b: the four-operator matvec,
 // build-once/apply-many, batched per-symmetry-block O^R / O^L GEMMs, no 4M materialization. Edge
 // bonds use the vacuum boundary block, so every bond runs through this one path. Dynamic NC/CN:
 // normal 2-index ops on the shorter block.
-void U1Ops::build(int b, int grow_dir, BondShape& s) {
+void BondOps::build(int b, int grow_dir, BondShape& s) {
     grow_dir_ = grow_dir;
-    const bool sys_normal = (b + 1) <= (K_ - 1 - b);
+    const bool sys_normal = sys_normal_at(b, K_);
     rss_phase_push("plan"); // bond preparation through plan.build: hydration, P/Q forming, fh, plan
     // Distributed cre/des: the dot-extension facs borrow stored cre/des host pointers across
     // ownership, so the solve runs inside a hydration window. Device mode (default): both blocks
@@ -445,19 +507,19 @@ void U1Ops::build(int b, int grow_dir, BondShape& s) {
         gpu_res_release_buffers();
         gpu_region_scratch_trim(std::size_t(4) << 30);
     }
-    if (use_gpu_ && !(ctx_.cfg.poison_foreign & 16)) {
+    if (use_gpu_ && cd_dist_ && !(ctx_.cfg.poison_foreign & 16)) {
         if (cd_device_mode(ctx_.cfg, ctx_.comm.size)) {
             const RenormBlock* Lp = (b == 0) ? nullptr : &ensure_l(b - 1);
             const RenormBlock* Rp = (b == K_ - 2) ? nullptr : &ensure_r(b + 2);
             CProfScope _h("bond/hydrate_cd"); // the solve window's cre/des region, disk->device
             const RenormBlock* gs = grow_dir_ > 0 ? Lp : (grow_dir_ < 0 ? Rp : nullptr);
-            compop_cd_prepare(Lp, Rp, gs, grow_dir_ > 0 ? b : (grow_dir_ < 0 ? b + 1 : -1), cd_ctx_);
+            compop_cd_prepare(ctx_, Lp, Rp, gs, grow_dir_ > 0 ? b : (grow_dir_ < 0 ? b + 1 : -1), cd_ctx_);
         }
         else {
             if (b != 0)
-                compop_hydrate_cd(ensure_l(b - 1));
+                compop_hydrate_cd(ctx_, ensure_l(b - 1));
             if (b != K_ - 2)
-                compop_hydrate_cd(ensure_r(b + 2));
+                compop_hydrate_cd(ctx_, ensure_r(b + 2));
         }
     }
     const RenormBlock& Lb = (b == 0) ? vac_ : ensure_l(b - 1);      // OOC: load from disk if paged
@@ -549,7 +611,10 @@ void U1Ops::build(int b, int grow_dir, BondShape& s) {
     // now, after the P/Q forming it ran beside.
     compop_hydrate_cd_wait();
     ctx_.mem.phase(MemPhase::CompS);
-    CompH fh = build_comp(Lb, b, Rb, b + 1, ints_, n_elec_, two_sz_, sys_normal, comp_shell_, g1ok, dist_, use_gpu_);
+    // The comp-S forming resolves its stored sources against the stash; the spin-adapted one also
+    // against the comp side's uploaded A/B, which chain to the stash.
+    const GpuBondCtx* s_ctx = rules().spin_adapted() && !formpq_ctx_.empty() ? &formpq_ctx_ : g1ok;
+    CompH fh = build_comp(ctx_, Lb, b, Rb, b + 1, ints_, n_elec_, two_sz_, sys_normal, comp_shell_, s_ctx, use_gpu_);
     if (prof_) {
         double _cs1[5];
         gpu_res_prof_seconds(_cs1);
@@ -558,25 +623,10 @@ void U1Ops::build(int b, int grow_dir, BondShape& s) {
         tim_.csf_flops += gpu_res_gemm_flops() - _csf0;
     }
     block_shapes(b, grow_dir, Lb, Rb, s);
-    s.sys_labels = fh.sys.qn;
-    s.env_labels = fh.env.qn;
     if (prof_)
         rss_mark();
-    if (prof_) { // per-sweep peak of the resident block-store split (the capacity figures)
-        const RbB L = renorm_doubles(Lb), R = renorm_doubles(Rb);
-        const double dist = static_cast<double>(L.A + L.B + L.P + L.Q + R.A + R.B + R.P + R.Q);
-        const double repl = static_cast<double>(L.cd + L.S + L.H + R.cd + R.S + R.H);
-        StorePeaks& pk = ctx_.prof.store;
-        if (dist > pk.dist)
-            pk.dist = dist;
-        if (repl > pk.repl) {
-            pk.repl = repl;
-            pk.repl_cd = static_cast<double>(L.cd + R.cd);
-            pk.repl_s = static_cast<double>(L.S + R.S);
-            pk.stub_cd = static_cast<double>(L.cd_stub + R.cd_stub);
-            pk.stub_s = static_cast<double>(L.s_stub + R.s_stub);
-        }
-    }
+    if (prof_) // per-sweep peak of the resident block-store split (the capacity figures)
+        store_peaks_note(ctx_.prof.store, Lb, Rb);
     if (per_bond_) { // per-bond block: renorm-block sizes (with units) + the fh matvec-operator footprint
         auto MB = [](std::size_t d) { return d * 8.0 / 1048576.0; };
         const RbB L = renorm_doubles(Lb), R = renorm_doubles(Rb);
@@ -604,9 +654,9 @@ void U1Ops::build(int b, int grow_dir, BondShape& s) {
     built_ = std::make_unique<Impl>();
     built_->Lb = &Lb;
     built_->Rb = &Rb;
-    U1Matvec& plan = built_->plan;
+    CompMatvec& plan = built_->plan;
     ctx_.mem.phase(MemPhase::Matvec);
-    plan.build(std::move(fh), dist_);
+    plan.build(ctx_, std::move(fh));
     if (prof_)
         rss_mark();
     rss_phase_pop();
@@ -694,19 +744,27 @@ void U1Ops::build(int b, int grow_dir, BondShape& s) {
         tim_.build += steady_now() - tb0;
 }
 
-std::vector<double> U1Ops::solve(int b, StateBlock& psi) {
+// The fully block-sparse Davidson: the wavefunction and the
+// diagonal preconditioner are block-sparse. psi carries the prediction/cross-sweep guess in and the
+// converged vector out; the sector restriction is structural (only target-sector blocks exist).
+// COMPOP_RSS_TRACE: per-bond host-residency attribution — VmRSS plus the ψ-sized object footprints
+// at each stage of the solve (rank 0).
+std::vector<double> BondOps::solve(int b, StateBlock& psi) {
     fit_roots(psi, weights());
     return solve_roots(b, psi);
 }
 
-// The wavefunction and the diagonal preconditioner are block-sparse; the sector restriction is
-// structural (only target-sector blocks exist).
-// COMPOP_RSS_TRACE: per-bond host-residency attribution — VmRSS plus the ψ-sized object footprints
-// at each stage of the solve (rank 0).
-std::vector<double> U1Ops::solve_roots(int b, StateBlock& roots) {
+std::vector<double> BondOps::solve_roots(int b, StateBlock& roots) {
+    if (dense_) { // the dense reference: one root, the lowest eigenpair of the assembled Hamiltonian
+        if (roots.nroots() > 1)
+            throw std::logic_error("run_dmrg: the dense SU(2) test solve holds one root");
+        const double e0 = ground(built_->plan.h, roots.root(0), dist_) + ecore_;
+        built_.reset();
+        return {e0};
+    }
     std::vector<double> e;
     {
-        U1Matvec& plan = built_->plan;
+        CompMatvec& plan = built_->plan;
         const double tm0 = prof_ ? steady_now() : 0;
         const bool rss_trace = std::getenv("COMPOP_RSS_TRACE") && ctx_.comm.root();
         auto rmb = [](const DotBlockVec& v) { return dbv_doubles(v) * 8.0 / 1048576.0; };
@@ -741,13 +799,7 @@ std::vector<double> U1Ops::solve_roots(int b, StateBlock& roots) {
         for (int i = 0; i < roots.nroots(); ++i) {
             DotBlockVec& psi = roots.root(i);
             const double seed_n0 = opts_.cfg.debug ? norm(psi) : 0.0;
-            psi = match_structure(psi, dvDiag);
-            // A guess that match_structure annihilated (only roundoff debris survived) must not seed
-            // the Davidson: zero it, and both Davidson paths re-seed deterministically. A genuine
-            // transported guess has norm ≈ 1 and never trips this.
-            const double seed_n1 = norm(psi);
-            if (seed_n1 > 0.0 && seed_n1 < 1e-8)
-                scal(psi, 0.0);
+            const double seed_n1 = match_guess(psi, dvDiag);
             if (opts_.cfg.debug && ctx_.comm.root() && seed_n0 > 1e-8 && seed_n1 < 0.5 * seed_n0)
                 std::fprintf(stderr,
                              "  [SEED-DROP] b=%d root %d guess norm %.3e -> %.3e (stale layout)\n",
@@ -759,6 +811,12 @@ std::vector<double> U1Ops::solve_roots(int b, StateBlock& roots) {
             // leaves the guess alone.
             noise_jitter(psi, opts_.cfg.noise_jitter != 0 ? noise_lam_ : 0.0, seed_n1, b, noise_seed_, i);
         }
+        if (dvDiag.empty()) { // the target sector is unreachable at this bond: the sentinel, no solve
+            rss_phase_pop();
+            compop_park_stash_set(nullptr);
+            built_.reset();
+            return std::vector<double>(static_cast<std::size_t>(roots.nroots()), 1e18);
+        }
         // The device Davidson on the device path, else the host loop. Under MPI the device-vs-host
         // decision is collective, so every rank takes part in the vote — including host runs. With
         // A/B stubs in play the host matvec would read stub bytes as operator values; the offload
@@ -769,6 +827,9 @@ std::vector<double> U1Ops::solve_roots(int b, StateBlock& roots) {
         if (built_->Lb->ab_stub || built_->Rb->ab_stub)
             so.host_refusal = "compop: host Davidson fallback at a bond with A/B stubs (ab_offload) — rerun with "
                               "COMPOP_AB_OFFLOAD=0 or free more VRAM";
+        else if (rules().spin_adapted() && !plan.h.comp_forms.empty())
+            so.host_refusal = "run_dmrg: the SU(2) device bond solve is unavailable and the bond's operators are "
+                              "device-formed — rerun on the host (gpu=False)";
         so.trace = opts_.cfg.debug && b == 0;
         so.mem = use_gpu_ ? &ctx_.mem : nullptr;
         const BondSolveResult solved = bond_solve(plan, dvDiag, roots, dist_, so);
@@ -806,7 +867,7 @@ std::vector<double> U1Ops::solve_roots(int b, StateBlock& roots) {
 
 // The resident comp A/B+P/Q die with the solve; shells whose device data is gone are cleared so a
 // later consumer re-forms.
-void U1Ops::release() {
+void BondOps::release() {
     if (formpq_blk_) {
         // Clear both stores when either went device-resident: the release kills the device data, and
         // ensure_block_pq's reuse check treats P/Q as a unit — a half store would be mistaken for
@@ -826,25 +887,32 @@ void U1Ops::release() {
 // Perturbative noise mixes the per-channel densities of the consumed block's
 // owned operators into ρ — the integral-weighted S and pair A/B point the injected directions along
 // H (see NoiseSource). Owner-partitioned like every store consumer; the mix allreduces across ranks.
-BlockC U1Ops::decimate(int b, bool sys, const StateBlock& psi, const BondShape& s, int M, double* dw, double lam) {
-    const int ML = (int)s.sys_labels.size() / rules().n_dot_states;
-    const int MR = (int)s.env_labels.size() / rules().n_dot_states;
+BlockC BondOps::decimate(int b,
+                         bool sys,
+                         const StateBlock& psi,
+                         const BondShape& s,
+                         int M,
+                         double* dw,
+                         double lam,
+                         double rank_tol) {
+    const std::vector<SecRange>& secs = sys ? s.L.secs : s.R.secs;
     NoiseSource ns;
     if (lam > 0.0)
         noise_channels(sys ? ensure_l(b - 1) : ensure_r(b + 2), dist_, ns, lam);
     if (use_gpu_ && !frozen_) { // the density build's device batch, root by root
         std::size_t dense = 0;
         for (const DotBlockVec& r : psi.roots)
-            dense += rho_dense_doubles(r, ML, MR, sys ? s.sys_labels : s.env_labels, sys);
+            dense += rho_dense_doubles(ctx_, r, secs, sys);
         forecast_.add(MemTag::Dense, dense * sizeof(double), MemPhase::Decimate, MemPhase::Decimate, MemFigure::Exact);
     }
-    return sys ? decimate_sys_bs(psi, ML, MR, s.sys_labels, M, dw, ns.lambda > 0.0 ? &ns : nullptr)
-               : decimate_env_bs(psi, ML, MR, s.env_labels, M, dw, ns.lambda > 0.0 ? &ns : nullptr);
+    const NoiseSource* noise = ns.lambda > 0.0 ? &ns : nullptr;
+    return sys ? decimate_sys_bs(ctx_, psi, secs, M, dw, noise, rank_tol)
+               : decimate_env_bs(ctx_, psi, secs, M, dw, noise, rank_tol);
 }
 
 // Renormalization: grow the block by the centre site next to it and project Cᵀ·O·C per
 // operator, no dense 4M materialization; on the GPU when use_gpu, else on the CPU, bit-faithful.
-void U1Ops::grow(int b, bool sys, const BlockC& C) {
+void BondOps::grow(int b, bool sys, const BlockC& C) {
     const int src = sys ? b - 1 : b + 2;   // the consumed block
     const int site = sys ? b : b + 1;      // the grown block, its index = the site it adds
     const int other = sys ? b + 2 : b - 1; // the opposite block of the bond
@@ -882,7 +950,7 @@ void U1Ops::grow(int b, bool sys, const BlockC& C) {
             gi.np = dist_.size();
             gi.stash_in = in != nullptr;
             gi.psi = psi_doubles_;
-            gi.cd_region = !(ctx_.cfg.poison_foreign & 16) && cd_device_mode(ctx_.cfg, ctx_.comm.size);
+            gi.cd_region = cd_dist_ && !(ctx_.cfg.poison_foreign & 16) && cd_device_mode(ctx_.cfg, ctx_.comm.size);
             BondInputs bi;
             bi.ab_offload = store_.ab_off();
             bi.total = mem_device_total();
@@ -901,7 +969,7 @@ void U1Ops::grow(int b, bool sys, const BlockC& C) {
             const std::size_t device =
                 cap.device_total > cap.device_overhead ? cap.device_total - cap.device_overhead : 0;
             const MemForecast before = forecast_;
-            gi.stash_cap = forecast_grow_placed(X, ext_x, Y, ext, gi, forecast_, device);
+            gi.stash_cap = forecast_grow_placed(ctx_, X, ext_x, Y, ext, gi, forecast_, device);
             ab.stash_cap = gi.stash_cap;
             const std::size_t room = plan_host_room(cap);
             const auto grow_host = [&] {
@@ -910,10 +978,10 @@ void U1Ops::grow(int b, bool sys, const BlockC& C) {
             };
             std::size_t host = grow_host();
             if (store_.ab_off() && forecast_.host_complete() && room > 0 && host > room
-                && estimate_stash_doubles(Y, gi.rank, gi.np) > gi.stash_cap) {
+                && estimate_stash_doubles(ctx_, Y, gi.rank, gi.np) > gi.stash_cap) {
                 forecast_ = before;
                 gi.ab_streamed = true;
-                forecast_grow(X, ext_x, Y, ext, gi, forecast_);
+                forecast_grow(ctx_, X, ext_x, Y, ext, gi, forecast_);
                 stream = true;
                 host = grow_host();
             }
@@ -943,9 +1011,9 @@ void U1Ops::grow(int b, bool sys, const BlockC& C) {
         // device region covers the grow; a frozen (measurement) bond never solves, so the window is
         // opened here (or was, by this bond's measurement visit): without it the re-grown blocks'
         // cross terms form from stub bytes, which every R-side pair element of the 2-RDM reads.
-        if (!frozen_)
-            compop_hydrate_cd(ensure_src());
-        else if (cd_window_bond_ != b)
+        if (cd_dist_ && !frozen_)
+            compop_hydrate_cd(ctx_, ensure_src());
+        else if (cd_dist_ && cd_window_bond_ != b)
             cd_window_(sys ? &ensure_src() : nullptr, sys ? nullptr : &ensure_src());
         const std::function<void()> sources_done = [&] {
             if (in)
@@ -955,7 +1023,8 @@ void U1Ops::grow(int b, bool sys, const BlockC& C) {
             else
                 store_.free_r(src);
         };
-        blk[site] = sys ? grow_renorm_bs_gpu(ensure_src(),
+        blk[site] = sys ? grow_renorm_bs_gpu(ctx_,
+                                             ensure_src(),
                                              site,
                                              ints_,
                                              ext,
@@ -966,7 +1035,8 @@ void U1Ops::grow(int b, bool sys, const BlockC& C) {
                                              /*form_pq=*/false, // P,Q formed on demand at the consumer
                                              store_.ab_off() ? &spill : nullptr,
                                              ab)
-                        : grow_renorm_left_bs_gpu(ensure_src(),
+                        : grow_renorm_left_bs_gpu(ctx_,
+                                                  ensure_src(),
                                                   site,
                                                   ints_,
                                                   ext,
@@ -977,9 +1047,9 @@ void U1Ops::grow(int b, bool sys, const BlockC& C) {
                                                   /*form_pq=*/false,
                                                   store_.ab_off() ? &spill : nullptr,
                                                   ab);
-        compop_localize_stores(blk[src]); // close the windows (no-op if freed)
+        compop_localize_stores(ctx_, blk[src]); // close the windows (no-op if freed)
         if (has_other)
-            compop_localize_stores((sys ? store_.Rblk : store_.Lblk)[other]);
+            compop_localize_stores(ctx_, (sys ? store_.Rblk : store_.Lblk)[other]);
         stash_advance(out, site);
         // Stream the spilled A/B to the pager in the background (the block keeps stubs; one job in
         // flight — the transient never stacks across bonds).
@@ -987,23 +1057,27 @@ void U1Ops::grow(int b, bool sys, const BlockC& C) {
             store_.abw->submit(sys ? 'L' : 'R', site, std::move(spill));
     }
     else {
-        blk[site] = sys ? grow_renorm_bs(ensure_src(), site, ints_, ext, C, /*form_pq=*/false)
-                        : grow_renorm_left_bs(ensure_src(), site, ints_, ext, C, /*form_pq=*/false);
+        blk[site] = sys ? grow_renorm_bs(ctx_, ensure_src(), site, ints_, ext, C, /*form_pq=*/false)
+                        : grow_renorm_left_bs(ctx_, ensure_src(), site, ints_, ext, C, /*form_pq=*/false);
     }
 }
 
-StateBlock U1Ops::predict(int /*b*/, bool fwd, const StateBlock& psi, const BlockC& cs, const BlockC& ce) {
-    return fwd ? predict_forward_bs(psi, cs, ce) : predict_backward_bs(psi, cs, ce);
+StateBlock BondOps::predict(int /*b*/, bool fwd, const StateBlock& psi, const BlockC& cs, const BlockC& ce) {
+    const SZ target(n_elec_, two_sz_);
+    return fwd ? predict_forward_bs(ctx_, psi, cs, ce, target) : predict_backward_bs(ctx_, psi, cs, ce, target);
 }
 
-// The single-site init blocks were never truncated: their isometry is the identity.
-BlockC U1Ops::edge_isometry(bool sys) const {
+// The single-site init blocks were never truncated: their isometry is the identity (over the
+// coupled basis of the vacuum extended by the centre site in SU(2)).
+BlockC BondOps::edge_isometry(bool sys) const {
+    if (rules().spin_adapted())
+        return blockc_identity_su2(couple(rules(), vac_.secs, vac_.dim(), sys), vac_.secs);
     const int nd = rules().n_dot_states;
     DenseMatrix I(nd, nd, 0.0);
     std::vector<SZ> qn;
     for (int a = 0; a < nd; ++a) {
         I(a, a) = 1.0;
-        qn.push_back(dot_qn(a));
+        qn.push_back(rules().dot_qn(a));
     }
     return blockc_from_dense(I, qn, /*blockDim=*/1, sys);
 }
@@ -1013,8 +1087,45 @@ BlockC U1Ops::edge_isometry(bool sys) const {
 // the grow stash, R's pairs in the A/B window. Otherwise it is hydrated on the host: the stash
 // chain is reset first and the next grow uploads from the host values. R is a transient (freed after the visit),
 // hydrated only when an observable reads its pairs (Needs::env_pairs).
-void U1Ops::measure(int b, const StateBlock& psi, const BlockC* cs, const BondVisitor& visit) {
+void BondOps::measure(int b, const StateBlock& psi, const BlockC* cs, const BondVisitor& visit) {
     const double m0 = prof_ ? steady_now() : 0;
+    if (rules().spin_adapted()) {
+        // The uncoupled view reads the A/B values of both blocks on the host: stubbed ones are
+        // hydrated, after the stash chain is reset.
+        if (store_.ab_off()) {
+            RenormBlock* X[2] = {b >= 1 ? &ensure_l(b - 1) : nullptr, b <= K_ - 3 ? &ensure_r(b + 2) : nullptr};
+            if ((X[0] && X[0]->ab_stub) || (X[1] && X[1]->ab_stub)) {
+                stash_reset();
+                if (X[0] && X[0]->ab_stub)
+                    store_.hydrate_ab(*X[0], 'L', b - 1, false);
+                if (X[1] && X[1]->ab_stub)
+                    store_.hydrate_ab(*X[1], 'R', b + 2, false);
+            }
+        }
+        {
+            CProfScope _tu("su2/uncouple+measure");
+            ctx_.mem.phase(MemPhase::Measure);
+            const RenormBlock& L = left_of(b);
+            const RenormBlock& R = right_of(b);
+            const AbelianBond ab = abelian_view(psi,
+                                                couple(rules(), L.secs, L.dim(), /*sysSide=*/true),
+                                                couple(rules(), R.secs, R.dim(), false),
+                                                L,
+                                                R,
+                                                SZ(n_elec_, two_sz_));
+            // The isometry the bond's L block grows through, over the uncoupled bases: the identity
+            // at the chain end.
+            BlockC ucs;
+            if (visit.needs().isometry && b <= K_ - 3)
+                ucs = uncouple(cs ? *cs : edge_isometry(/*sys=*/true));
+            visit_abelian(ctx_, visit, ab, b, ucs.empty() ? nullptr : &ucs);
+        }
+        if (b <= K_ - 3)
+            store_.free_r(b + 2); // deferred from the post-solve point
+        if (prof_)
+            tim_.measure += steady_now() - m0;
+        return;
+    }
     const bool ab_off = store_.ab_off();
     const bool on_dev = ab_off && use_gpu_ && ctx_.cfg.meas_ab_device != 0;
     const bool l_dev = on_dev && b >= 1 && g1prev_ && !g1prev_->empty() && g1prev_bond_ == b - 1;
@@ -1040,12 +1151,34 @@ void U1Ops::measure(int b, const StateBlock& psi, const BlockC* cs, const BondVi
     {
         RssPhase _mb("measure/bond");
         ctx_.mem.phase(MemPhase::Measure);
-        visit.bond(BondContext{ctx_, psi.root(0), Lb, Rb, b, cs, l_dev ? g1prev_ : nullptr, &psi, 0});
+        visit.bond(BondContext{ctx_, ctx_.sym, psi.root(0), Lb, Rb, b, cs, l_dev ? g1prev_ : nullptr, &psi, 0});
     } // named for the crash report
     if (b <= K_ - 3)
         store_.free_r(b + 2); // deferred from the post-solve point
     if (prof_)
         tim_.measure += steady_now() - m0;
+}
+
+double BondOps::guess_energy(int b, bool fwd, const DotBlockVec& g) {
+    if (!rules().spin_adapted())
+        throw std::logic_error("run_dmrg: no guess energy in the sweep of this symmetry");
+    // A device run distributes the stores over the ranks; the host Hamiltonian needs them whole.
+    if (use_gpu_ && dist_.distributed())
+        throw std::runtime_error("run_dmrg: the prediction check builds a host Hamiltonian, which a device run "
+                                 "above one rank cannot — run it on the host or on one rank");
+    if (store_.ab_off())
+        throw std::runtime_error("run_dmrg: the prediction check reads the host A/B values, which the A/B host "
+                                 "offload stubs — run it with ab_offload=0");
+    const int c1 = fwd ? b + 1 : b - 1;
+    const bool nc = sys_normal_at(c1, K_);
+    const SZ target(n_elec_, two_sz_);
+    const CompH hg = fwd ? build_comp_su2(dist_, ensure_l(b), c1, right_of(c1), c1 + 1, ints_, target, nc, false)
+                         : build_comp_su2(dist_, left_of(c1), c1, ensure_r(b + 1), b, ints_, target, nc, false);
+    const DotBlockVec gc = match_structure(g, canonical_psi_su2(hg));
+    const double nn = dot(gc, gc);
+    DotBlockVec hgg = apply_su2(hg, gc, dist_);
+    allreduce_dbv(hgg, dist_);
+    return dot(gc, hgg) / nn + ecore_;
 }
 
 } // namespace compop

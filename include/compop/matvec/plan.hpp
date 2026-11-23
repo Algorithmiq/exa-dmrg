@@ -15,13 +15,14 @@ namespace compop {
 // Block-sparse matvec plan for the executors (GpuExecutor, HostExecutor): Ψ/σ and the stage
 // intermediates U/V are block-sparse (packed per (sector,sector) block) instead of dense per-term
 // M_L×M_R — ~S× smaller (the operators are block-diagonal in the SZ sectors). It is the compiled
-// form of U1Matvec::apply_bs: per term, stage-1 GEMMs U = op(Ψ_block)·op(O^R_block), stage-2
+// form of CompMatvec::apply_bs: per term, stage-1 GEMMs U = op(Ψ_block)·op(O^R_block), stage-2
 // V = op(O^L_block)·U, then ζ-reduction into the canonical σ blocks; a chain whose other order
 // takes fewer FLOPs runs U = op(O^L_block)·Ψ_block, V = U·op(O^R_block). Ψ/σ are packed in
 // DotBlockVec canonical order; U/V slots are assigned per (term, sector-pair). All offsets are
 // 64-bit element offsets into the packed buffers, the GEMM dimensions 32-bit. Validated on the CPU
 // against apply_bs (apply_bs_via_plan, the executors).
 struct MatvecPlan {
+    bool spin_adapted = false;        // the units carry SU(2) labels (the compile policy's)
     int total_psi = 0, total_sig = 0; // packed Ψ / σ sizes (doubles)
     long total_U = 0, total_V = 0;    // the reused U / V buffer sizes (doubles)
 
@@ -121,20 +122,9 @@ struct MatvecPlan {
         int rows, cols; // out block dims
     };
     std::vector<Form> form;
-    // Stacked device forming (the spin-adapted plan): every out_op block (rows × cols, formed) of
-    // one SForm is out_g += Σ_s W[g, s] · op(ops[src_op[s]]), op = transpose when src_tr[s] —
-    // one gather + GEMM + scatter instead of n_out × n_src Form entries. W is row-major
-    // out_op.size() × src_op.size(). Ctor-formed like `form` (resident forming only).
-    struct SForm {
-        int rows = 0, cols = 0;
-        std::vector<int> out_op, src_op;
-        std::vector<char> src_tr;
-        std::vector<double> W;
-    };
-    std::vector<SForm> sform;
-    // Per ops block: 0 = uploaded; 1 = formed — once into its d_op slot by the executor ctor in a
-    // resident plan, in the rolling window in a rolling plan; 2 = a rolling plan's block formed once
-    // into its d_op slot by the executor ctor (the partial residency — see form_resident below).
+    // Per ops block: 0 = uploaded; 1 = formed in the rolling window (re-formed per chunk
+    // inside every apply); 2 = formed once into its d_op slot by the executor ctor (the partial
+    // residency of rolling mode — see form_resident below).
     std::vector<char> op_formed;
 
     // Resident (default whenever it fits) vs rolling forming. Resident: formed blocks get d_op
@@ -168,7 +158,6 @@ struct MatvecPlan {
         g1 = {};
         g2 = {};
         red = {};
-        sform = {};
         ops = {};
         chunks = {};
         units = {};

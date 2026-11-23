@@ -13,6 +13,11 @@
 using namespace compop;
 
 namespace {
+const SymmetryRules& u1 = symmetry_rules(SymMode::U1);
+const SymmetryRules& su2 = symmetry_rules(SymMode::SU2);
+} // namespace
+
+namespace {
 
 double worst = 0.0;
 int rows = 0;
@@ -38,7 +43,6 @@ void symbols() {
 }
 
 void scalars() {
-    set_sym_mode(SymMode::SU2);
     struct Table {
         const char* file;
         int nargs;
@@ -47,13 +51,13 @@ void scalars() {
     su2ref::Value t;
     t = su2ref::load("f1.json");
     for (const su2ref::Value& r : t.a())
-        cmp(f1(r[0].i(), r[1].i(), r[2].i(), r[3].i(), r[4].i(), r[5].i(), r[6].i(), r[7].i(), r[8].i()), r[9].d());
+        cmp(su2.f1(r[0].i(), r[1].i(), r[2].i(), r[3].i(), r[4].i(), r[5].i(), r[6].i(), r[7].i(), r[8].i()), r[9].d());
     t = su2ref::load("f1_large.json");
     {
         double w = 0.0;
         for (const su2ref::Value& r : t.a()) {
             const double got =
-                f1(r[0].i(), r[1].i(), r[2].i(), r[3].i(), r[4].i(), r[5].i(), r[6].i(), r[7].i(), r[8].i());
+                su2.f1(r[0].i(), r[1].i(), r[2].i(), r[3].i(), r[4].i(), r[5].i(), r[6].i(), r[7].i(), r[8].i());
             cmp(got, r[9].d());
             w = std::fmax(w, std::fabs(got - r[9].d()));
         }
@@ -64,27 +68,26 @@ void scalars() {
     }
     t = su2ref::load("f2.json");
     for (const su2ref::Value& r : t.a())
-        cmp(f2(r[0].i(), r[1].i(), r[2].i(), r[3].i(), r[4].i(), r[5].i()), r[6].d());
+        cmp(su2.f2(r[0].i(), r[1].i(), r[2].i(), r[3].i(), r[4].i(), r[5].i()), r[6].d());
     t = su2ref::load("f3.json");
     for (const su2ref::Value& r : t.a())
-        cmp(f3(r[0].i(), r[1].i(), r[2].i(), r[3].i(), r[4].i(), r[5].i()), r[6].d());
+        cmp(su2.f3(r[0].i(), r[1].i(), r[2].i(), r[3].i(), r[4].i(), r[5].i()), r[6].d());
     t = su2ref::load("f4.json");
     for (const su2ref::Value& r : t.a())
-        cmp(f4(r[0].i(), r[1].i(), r[2].i(), r[3].i(), r[4].i(), r[5].i()), r[6].d());
+        cmp(su2.f4(r[0].i(), r[1].i(), r[2].i(), r[3].i(), r[4].i(), r[5].i()), r[6].d());
     t = su2ref::load("c_adj.json");
     for (const su2ref::Value& r : t.a())
-        cmp(c_adj(r[0].i(), r[1].i(), r[2].i()), r[3].d());
+        cmp(su2.c_adj(r[0].i(), r[1].i(), r[2].i()), r[3].d());
     std::printf("  with the recoupling tables: %d rows, worst deviation %.3e\n", rows, worst);
     CHECK(worst < 1e-13);
     CHECK(worst >= before); // the tables were actually read
 
     // In U1 mode the same calls are the identity scalar, whatever the labels.
-    set_sym_mode(SymMode::U1);
-    CHECK(f1(2, 1, 1, 1, 2, 1, 3, 3, 2) == 1.0);
-    CHECK(f2(2, 1, 1, 2, 3, 1) == 1.0);
-    CHECK(f3(2, 1, 1, 2, 3, 1) == 1.0);
-    CHECK(f4(2, 1, 1, 2, 3, 1) == 1.0);
-    CHECK(c_adj(2, 1, 1) == 1.0);
+    CHECK(u1.f1(2, 1, 1, 1, 2, 1, 3, 3, 2) == 1.0);
+    CHECK(u1.f2(2, 1, 1, 2, 3, 1) == 1.0);
+    CHECK(u1.f3(2, 1, 1, 2, 3, 1) == 1.0);
+    CHECK(u1.f4(2, 1, 1, 2, 3, 1) == 1.0);
+    CHECK(u1.c_adj(2, 1, 1) == 1.0);
 }
 
 void properties() {

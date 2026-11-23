@@ -1,84 +1,45 @@
 #include "compop/core/coupled.hpp"
 
 #include <algorithm>
-#include <stdexcept>
+#include <utility>
 
 namespace compop {
 
-double block_dot_factor(int two_k_src,
-                        int two_k_dot,
-                        int two_k_out,
-                        const SZ& srcBra,
-                        const SZ& srcKet,
-                        int a,
-                        int b,
-                        const SZ& outBra,
-                        const SZ& outKet,
-                        bool sysSide) {
-    if (sym_mode() != SymMode::SU2)
-        return 1.0;
-    if (sysSide)
-        return f1(srcBra.two_sz,
-                  srcKet.two_sz,
-                  two_k_src,
-                  dot_qn(a).two_sz,
-                  dot_qn(b).two_sz,
-                  two_k_dot,
-                  outBra.two_sz,
-                  outKet.two_sz,
-                  two_k_out);
-    return f1(dot_qn(a).two_sz,
-              dot_qn(b).two_sz,
-              two_k_dot,
-              srcBra.two_sz,
-              srcKet.two_sz,
-              two_k_src,
-              outBra.two_sz,
-              outKet.two_sz,
-              two_k_out);
-}
-
-double term_factor(int two_k, const SZ& lBra, const SZ& lKet, const SZ& rBra, const SZ& rKet, const SZ& target) {
-    if (sym_mode() != SymMode::SU2)
-        return 1.0;
-    return f2(lBra.two_sz, lKet.two_sz, rBra.two_sz, rKet.two_sz, target.two_sz, two_k);
-}
-
-bool dot_pair_couples(const SZ& lq, int c1, int c2, const SZ& rq, const SZ& target) {
-    if (sym_mode() != SymMode::SU2)
-        return lq + dot_qn(c1) + dot_qn(c2) + rq == target;
-    for (const SZ& sys : fuse(lq, dot_qn(c1)))
-        for (const SZ& env : fuse(dot_qn(c2), rq))
-            for (const SZ& tot : fuse(sys, env))
+bool dot_pair_couples(const SymmetryRules& rules, const SZ& lq, int c1, int c2, const SZ& rq, const SZ& target) {
+    if (!rules.spin_adapted())
+        return lq + rules.dot_qn(c1) + rules.dot_qn(c2) + rq == target;
+    for (const SZ& sys : rules.fuse(lq, rules.dot_qn(c1)))
+        for (const SZ& env : rules.fuse(rules.dot_qn(c2), rq))
+            for (const SZ& tot : rules.fuse(sys, env))
                 if (tot == target)
                     return true;
     return false;
 }
 
-CoupledBasis couple(const std::vector<SecRange>& blockSecs, int blockDim, bool sysSide) {
+CoupledBasis couple(const SymmetryRules& rules, const std::vector<SecRange>& blockSecs, int blockDim, bool sysSide) {
     CoupledBasis cb;
-    cb.lay = DotLayout{n_dot_states(), blockDim, sysSide};
+    cb.lay = DotLayout{rules.n_dot_states, blockDim, sysSide};
     const int nd = cb.lay.ndot;
     const int nsec = static_cast<int>(blockSecs.size());
-    cb.first_of_bsec.assign(static_cast<std::size_t>(nsec), 0);
+    cb.of_bsec.assign(static_cast<std::size_t>(nsec), {});
 
-    if (sym_mode() != SymMode::SU2) {
+    if (!rules.spin_adapted()) {
         // One entry per (block sector, dot state): the block sector's states keep their flat
         // stride, so the entry is the strided run x = start .. start + len - 1 at fixed dot.
         cb.dim = cb.lay.dim();
-        for (int b = 0; b < nsec; ++b) {
-            cb.first_of_bsec[static_cast<std::size_t>(b)] = static_cast<int>(cb.e.size());
+        for (int b = 0; b < nsec; ++b)
             for (int d = 0; d < nd; ++d) {
                 CoupledEntry en;
                 en.bsec = b;
                 en.dot = d;
-                en.q = blockSecs[static_cast<std::size_t>(b)].q + dot_qn(d);
+                en.q = blockSecs[static_cast<std::size_t>(b)].q + rules.dot_qn(d);
                 en.start = cb.lay.flat(blockSecs[static_cast<std::size_t>(b)].start, d);
                 en.stride = sysSide ? nd : 1;
                 en.len = blockSecs[static_cast<std::size_t>(b)].len;
+                en.psi = blockSecs[static_cast<std::size_t>(b)].start;
+                cb.of_bsec[static_cast<std::size_t>(b)].push_back(static_cast<int>(cb.e.size()));
                 cb.e.push_back(en);
             }
-        }
         return cb;
     }
 
@@ -95,7 +56,7 @@ CoupledBasis couple(const std::vector<SecRange>& blockSecs, int blockDim, bool s
     std::vector<Chunk> chunks;
     for (int b = 0; b < nsec; ++b)
         for (int d = 0; d < nd; ++d)
-            for (const SZ& q : fuse(blockSecs[static_cast<std::size_t>(b)].q, dot_qn(d)))
+            for (const SZ& q : rules.fuse(blockSecs[static_cast<std::size_t>(b)].q, rules.dot_qn(d)))
                 chunks.push_back({q, b, d, blockSecs[static_cast<std::size_t>(b)].len});
     std::vector<SZ> labels;
     for (const Chunk& c : chunks)
@@ -103,7 +64,6 @@ CoupledBasis couple(const std::vector<SecRange>& blockSecs, int blockDim, bool s
     std::sort(labels.begin(), labels.end());
     labels.erase(std::unique(labels.begin(), labels.end()), labels.end());
 
-    std::vector<int> per_bsec_first(static_cast<std::size_t>(nsec), -1);
     int offset = 0;
     for (const SZ& q : labels)
         for (const Chunk& c : chunks) {
@@ -116,25 +76,41 @@ CoupledBasis couple(const std::vector<SecRange>& blockSecs, int blockDim, bool s
             en.start = offset;
             en.stride = 1;
             en.len = c.len;
+            en.psi = offset;
             offset += c.len;
-            if (per_bsec_first[static_cast<std::size_t>(c.bsec)] < 0)
-                per_bsec_first[static_cast<std::size_t>(c.bsec)] = static_cast<int>(cb.e.size());
+            cb.of_bsec[static_cast<std::size_t>(c.bsec)].push_back(static_cast<int>(cb.e.size()));
             cb.e.push_back(en);
         }
     cb.dim = offset;
-    for (int b = 0; b < nsec; ++b)
-        cb.first_of_bsec[static_cast<std::size_t>(b)] = std::max(0, per_bsec_first[static_cast<std::size_t>(b)]);
     return cb;
 }
 
-CoupledBasis couple(const std::vector<SZ>& blockQn, bool sysSide) {
-    return couple(sector_ranges(blockQn), static_cast<int>(blockQn.size()), sysSide);
+int CoupledBasis::at_psi(int psi, int d) const {
+    const auto it =
+        std::lower_bound(e.begin(), e.end(), std::pair<int, int>{psi, d}, [](const CoupledEntry& x, auto k) {
+            return x.psi != k.first ? x.psi < k.first : x.dot < k.second;
+        });
+    if (it == e.end() || it->psi != psi || it->dot != d)
+        return -1;
+    return static_cast<int>(it - e.begin());
+}
+
+int CoupledBasis::find(int bsec, int d, const SZ& q) const {
+    if (bsec < 0 || bsec >= static_cast<int>(of_bsec.size()))
+        return -1;
+    for (const int i : of_bsec[static_cast<std::size_t>(bsec)]) {
+        const CoupledEntry& en = e[static_cast<std::size_t>(i)];
+        if (en.dot == d && en.q == q)
+            return i;
+    }
+    return -1;
+}
+
+CoupledBasis couple(const SymmetryRules& rules, const std::vector<SZ>& blockQn, bool sysSide) {
+    return couple(rules, sector_ranges(blockQn), static_cast<int>(blockQn.size()), sysSide);
 }
 
 std::vector<SZ> coupled_labels(const CoupledBasis& cb) {
-    if (sym_mode() == SymMode::SU2)
-        throw std::runtime_error("compop: per-state labels of a dot-extended basis are not available "
-                                 "in SU(2) mode yet");
     std::vector<SZ> qn(static_cast<std::size_t>(cb.dim));
     for (const CoupledEntry& en : cb.e)
         for (int k = 0; k < en.len; ++k)

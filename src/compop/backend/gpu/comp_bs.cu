@@ -29,14 +29,14 @@
 namespace compop {
 
 // Block-sparse device executor for one bond's complementary-operator matvec — the device form of
-// U1Matvec::apply_bs. Ψ/σ and the stage intermediates U/V are packed per (sector,sector) block
+// CompMatvec::apply_bs. Ψ/σ and the stage intermediates U/V are packed per (sector,sector) block
 // (VRAM ~S× smaller than a flat per-term nterm×M_L×M_R layout). Per apply: colored/scaled O^R GEMMs
 // into U, O^L GEMMs into V (or, for a chain in the other order, O^L GEMMs into U and O^R GEMMs into
 // V), ζ-reduction into σ. Identity factors are never materialized: an
 // identity-O^R term's stage-2 GEMM reads the packed Ψ directly (G2::b_psi) and an identity-O^L
 // term's reduction reads U (Red::from_u) — no copy kernels, no U/V space for them. The parity
 // sign is the per-group GEMM alpha (cublasDgemmBatched shares one alpha → GEMMs are grouped by sign).
-// Validated against U1Matvec::apply_bs_via_plan (CPU replay) / apply_bs.
+// Validated against CompMatvec::apply_bs_via_plan (CPU replay) / apply_bs.
 
 namespace {
 
@@ -275,6 +275,7 @@ struct GemmStreams {
     cublasHandle_t hb[N] = {};
     cudaEvent_t ev[N] = {};
     cudaEvent_t fork_ev = nullptr;
+    cudaStream_t cap = nullptr; // the stream a GEMM stage is captured on (matvec_graph)
     bool ok = false, tried = false;
     bool ensure() {
         if (tried)
@@ -286,7 +287,8 @@ struct GemmStreams {
                  && cudaEventCreateWithFlags(&ev[i], cudaEventDisableTiming) == cudaSuccess
                  && cublasCreate(&hb[i]) == CUBLAS_STATUS_SUCCESS
                  && cublasSetStream(hb[i], str[i]) == CUBLAS_STATUS_SUCCESS;
-        ok = ok && cudaEventCreateWithFlags(&fork_ev, cudaEventDisableTiming) == cudaSuccess;
+        ok = ok && cudaEventCreateWithFlags(&fork_ev, cudaEventDisableTiming) == cudaSuccess
+             && cudaStreamCreateWithFlags(&cap, cudaStreamNonBlocking) == cudaSuccess;
         if (!ok)
             cudaGetLastError();
         return ok;
@@ -304,6 +306,7 @@ struct PoolSlot {
     std::size_t cap = 0;
 };
 PoolSlot g_pool[29];
+double g_comp_upload = 0.0; // cumulative operand bytes uploaded by the executor constructors
 // Persistent pinned staging pair for the d_op upload (process lifetime, like the pool): fill
 // one buffer while the other's async H2D is in flight, instead of fill→sync-copy serialized
 // through one pageable buffer. Falls back to the pageable path when cudaHostAlloc is unavailable.
@@ -536,6 +539,10 @@ bool gpu_bs_cd_release_take() {
 std::size_t gpu_bs_dop_slot_doubles() {
     return g_dop_reserve / sizeof(double);
 }
+// The pinned pair the d_op upload holds (bytes, grow-only; 0 before the first upload).
+std::size_t gpu_bs_upload_pair_bytes() {
+    return 2 * g_pin.cap * sizeof(double);
+}
 
 // Free the matvec device-buffer pool (g_pool slots + the managed d_op) but keep the d_op reserve
 // (g_dop_reserve) for the U/V budget. Called at the start of the GPU grow: the matvec is done for this
@@ -571,14 +578,14 @@ std::size_t gpu_bs_formed_peak_bytes() {
 // often each kernel class launches -- the chunk count per apply is the lever the VRAM budget
 // pulls, and this split says which class actually pays for it.
 namespace {
-double g_mv_kern[4] = {0, 0, 0, 0};
+double g_mv_kern[2] = {0, 0};
 long g_mv_cnt[4] = {0, 0, 0, 0};
 } // namespace
-void gpu_mv_kern_split(double out[4], long cnt[4]) {
-    for (int i = 0; i < 4; ++i) {
-        out[i] = g_mv_kern[i];
+void gpu_mv_kern_split(double out[2], long cnt[4]) {
+    out[0] = g_mv_kern[0];
+    out[1] = g_mv_kern[1];
+    for (int i = 0; i < 4; ++i)
         cnt[i] = g_mv_cnt[i];
-    }
 }
 
 namespace {
@@ -636,6 +643,19 @@ struct GpuExecutor::Impl {
     // Columns per apply: Ψ, σ, U and V are held kcap times, and the stage pointer arrays of a > 1
     // columns are derived from those of one (bound_a: the count they hold).
     int kcap = 1, bound_a = 1;
+    // The GEMM stages as CUDA graphs (matvec_graph): per chunk the stage-1 and stage-2 graph of
+    // graph_a columns (null until captured), the applies with graph_a columns so far, and whether a
+    // capture failed (direct calls for the rest of the executor's life).
+    std::vector<cudaGraphExec_t> graphs;
+    int graph_a = 0, graph_applies = 0;
+    bool graph_off = false;
+    void drop_graphs() {
+        for (cudaGraphExec_t& g : graphs)
+            if (g) {
+                cudaGraphExecDestroy(g);
+                g = nullptr;
+            }
+    }
     const double **d_A1w = nullptr, **d_B2w = nullptr;
     double **d_C1w = nullptr, **d_C2w = nullptr;
     int* d_blk = nullptr; // the packed blocks: offsets (and the length after them), then widths
@@ -696,8 +716,8 @@ struct GpuExecutor::Impl {
     int* d_fg_clo = nullptr;
     int* d_fg_chi = nullptr;
     // Streamed cre/des region (compop_cd_stream_run): what the ctor left to the slices. Term operands
-    // land in their d_op slots by device copy, forming contributions accumulate into the formed
-    // slots, and the stacked formings run their region columns per slice.
+    // land in their d_op slots by device copy and forming contributions accumulate into the formed
+    // slots.
     struct StreamCopy {
         std::size_t off, n, dst; // cre-prefix [off, off+n) → d_op + dst
     };
@@ -709,14 +729,6 @@ struct GpuExecutor::Impl {
         double w;
     };
     std::vector<StreamForm> s_form; // in plan order: contiguous per output
-    struct StreamStack {
-        int rows, cols;
-        std::vector<double*> out;
-        std::vector<std::size_t> off; // per region column: its cre-prefix offset
-        std::vector<char> tr;
-        std::vector<double> W; // out × region columns, row-major
-    };
-    std::vector<StreamStack> s_stack;
 
     double plan_flops = 0.0;                       // Σ 2·m·n·k over the plan's real GEMMs (per apply; TFLOPS counter)
     std::string dump_path;                         // COMPOP_GEMM_DUMP: this executor's dump file
@@ -1143,6 +1155,7 @@ void GpuExecutor::Impl::upload(const MatvecPlan& plan, OperandRoutes& r) {
                 span_blk = static_cast<int>(i);
             std::copy(plan.ops[i].host, plan.ops[i].host + sz, stage + filled);
             filled += sz;
+            g_comp_upload += static_cast<double>(sz) * sizeof(double);
         }
         flush();
         if (pinned)
@@ -1352,61 +1365,6 @@ void GpuExecutor::Impl::form(const MatvecPlan& plan, const OperandRoutes& r, con
                 // collective (which synchronises the stream) waits for it and reports the time as
                 // its own (the comp-S allreduce would absorb it).
                 check_gpu(cudaDeviceSynchronize(), "sync form");
-            }
-            if (!plan.sform.empty()) {
-                // The stacked forming: per class and sector pair one gather + GEMM + scatter. The
-                // storage orientation of a source composes with its own transpose, as above.
-                std::vector<GpuStackForm> sf(plan.sform.size());
-                // A stacked forming with streamed columns keeps them for the slices: its W is
-                // split by column, and both parts add into the zeroed outputs.
-                std::vector<std::vector<double>> w_kept(plan.sform.size());
-                for (std::size_t i = 0; i < plan.sform.size(); ++i) {
-                    const MatvecPlan::SForm& f = plan.sform[i];
-                    GpuStackForm& g = sf[i];
-                    g.rows = f.rows;
-                    g.cols = f.cols;
-                    std::vector<std::size_t> keep_c, str_c;
-                    for (std::size_t c = 0; c < f.src_op.size(); ++c)
-                        (r.streamed(f.src_op[c]) ? str_c : keep_c).push_back(c);
-                    const std::size_t nout = f.out_op.size(), ncol = f.src_op.size();
-                    for (std::size_t c : keep_c) {
-                        const std::size_t op = static_cast<std::size_t>(f.src_op[c]);
-                        g.src.push_back(r.dev[op]);
-                        g.tr.push_back((f.src_tr[c] != 0) != (r.op_tr[op] != 0) ? 1 : 0);
-                    }
-                    for (int o : f.out_op)
-                        g.out.push_back(im.d_op + r.opoff[static_cast<std::size_t>(o)]);
-                    if (str_c.empty()) {
-                        g.W = f.W.data();
-                        continue;
-                    }
-                    auto sub_w = [&](const std::vector<std::size_t>& cols) {
-                        std::vector<double> w(nout * cols.size());
-                        for (std::size_t row = 0; row < nout; ++row)
-                            for (std::size_t k = 0; k < cols.size(); ++k)
-                                w[row * cols.size() + k] = f.W[row * ncol + cols[k]];
-                        return w;
-                    };
-                    w_kept[i] = sub_w(keep_c);
-                    g.W = w_kept[i].data();
-                    Impl::StreamStack st;
-                    st.rows = f.rows;
-                    st.cols = f.cols;
-                    st.out = g.out;
-                    for (std::size_t c : str_c) {
-                        const std::size_t op = static_cast<std::size_t>(f.src_op[c]);
-                        st.off.push_back(r.s_src[op]);
-                        st.tr.push_back((f.src_tr[c] != 0) != (r.op_tr[op] != 0) ? 1 : 0);
-                    }
-                    st.W = sub_w(str_c);
-                    im.s_stack.push_back(std::move(st));
-                }
-                const std::size_t budget =
-                    std::min<std::size_t>(static_cast<std::size_t>(std::max(1L, compop_cfg().stack_budget_doubles)),
-                                          gpu_free_vram_bytes() / sizeof(double) / 4);
-                gpu_stack_form(sf, budget);
-                check_gpu(cudaDeviceSynchronize(), "sync stack form");
-                gpu_stack_scratch_release();
             }
         }
     }
@@ -1746,46 +1704,11 @@ void GpuExecutor::stream_slice(const double* dev, std::size_t lo, std::size_t hi
         check_gpu(cudaDeviceSynchronize(), "sync stream form");
         gpu_free(buf);
     }
-    // Stacked formings: the region columns that live in this slice.
-    std::vector<GpuStackForm> sf;
-    std::vector<std::vector<double>> wsub;
-    wsub.reserve(im.s_stack.size());
-    for (const Impl::StreamStack& st : im.s_stack) {
-        std::vector<std::size_t> cols;
-        for (std::size_t k = 0; k < st.off.size(); ++k)
-            if (in(st.off[k]))
-                cols.push_back(k);
-        if (cols.empty())
-            continue;
-        GpuStackForm g;
-        g.rows = st.rows;
-        g.cols = st.cols;
-        g.out = st.out;
-        for (std::size_t k : cols) {
-            g.src.push_back(dev + (st.off[k] - lo));
-            g.tr.push_back(st.tr[k]);
-        }
-        const std::size_t nout = st.out.size(), ncol = st.off.size();
-        std::vector<double> w(nout * cols.size());
-        for (std::size_t r = 0; r < nout; ++r)
-            for (std::size_t k = 0; k < cols.size(); ++k)
-                w[r * cols.size() + k] = st.W[r * ncol + cols[k]];
-        wsub.push_back(std::move(w));
-        g.W = wsub.back().data();
-        sf.push_back(std::move(g));
-    }
-    if (!sf.empty()) {
-        const std::size_t budget =
-            std::min<std::size_t>(static_cast<std::size_t>(std::max(1L, compop_cfg().stack_budget_doubles)),
-                                  gpu_free_vram_bytes() / sizeof(double) / 4);
-        gpu_stack_form(sf, budget);
-        check_gpu(cudaDeviceSynchronize(), "sync stream stack form");
-        gpu_stack_scratch_release();
-    }
     check_gpu(cudaDeviceSynchronize(), "stream slice done");
 }
 
 GpuExecutor::~GpuExecutor() {
+    impl_->drop_graphs();
     delete impl_;
 }
 
@@ -1799,6 +1722,9 @@ std::unordered_map<int, double> g_comp_key_flops;
 } // namespace
 double gpu_comp_gemm_flops() {
     return g_comp_flops;
+}
+double gpu_comp_upload_bytes() {
+    return g_comp_upload;
 }
 void gpu_comp_gemm_flops_by_family(double out[8]) {
     for (int i = 0; i < 8; ++i)
@@ -1836,7 +1762,7 @@ void GpuExecutor::pipeline(int a) {
         g_comp_fam_flops[i] += im.fam_flops[i] * a;
     for (const auto& kf : im.key_flops)
         g_comp_key_flops[kf.first] += kf.second * a;
-    const double one = 1.0;
+    const double one = 1.0, zero = 0.0;
     const long wa = a;
     if (a > 1)
         bind_cols(a);
@@ -1845,20 +1771,35 @@ void GpuExecutor::pipeline(int a) {
     const double** B2 = a > 1 ? im.d_B2w : im.d_B2;
     double** C2 = a > 1 ? im.d_C2w : im.d_C2;
 
-    // One GEMM stage's runs of a chunk, one batched GEMM each, issued on the schedule's lanes (the
-    // concurrent streams; fork from / join back into the default stream, so the memsets/kernels
-    // around the stage stay ordered). Same-color runs write disjoint C slots; a run marked join
-    // starts a new color, whose GEMMs accumulate into the same slots, so the lanes join first. The
-    // lane assignment never changes any C slot's accumulation order → bit-identical to the
-    // sequential issue. A failed stream setup falls back to the default stream.
     const bool multi = g_gs.ensure();
+    // CUDA graphs from the second apply with the same column count on: the first apply issues the
+    // stages directly, the second captures each multi-run stage once and every apply launches it.
+    const bool graphs = multi && compop_cfg().matvec_graph != 0 && !im.graph_off;
+    if (graphs && a != im.graph_a) {
+        im.drop_graphs();
+        im.graph_a = a;
+        im.graph_applies = 0;
+    }
+    if (graphs)
+        im.graphs.resize(2 * im.run_schedule.chunks.size(), nullptr);
+    const bool use_graphs = graphs && im.graph_applies > 0;
+    // One GEMM stage's runs of a chunk, one batched GEMM each, issued on the schedule's lanes (the
+    // concurrent streams; fork from / join back into the default stream, so the kernels around the
+    // stage stay ordered). Same-color runs write disjoint C slots; colour 0 is every slot's first
+    // writer and covers it, so it overwrites (beta 0) and no U/V zeroing is needed; a run marked
+    // join starts a new color, whose GEMMs accumulate into the same slots, so the lanes join first. The
+    // lane assignment never changes any C slot's accumulation order → bit-identical to the
+    // sequential issue. A failed stream setup falls back to the default stream. A stage graph
+    // holds the same calls on the same lanes, so its launches give the same bits.
+    // graph: null = direct calls; else the stage's graph slot, captured when empty, then launched.
     auto run_stage = [&](const std::vector<GemmRun>& runs,
                          int lo,
                          int hi,
                          bool stage2,
                          const double** dA,
                          const double** dB,
-                         double** dC) {
+                         double** dC,
+                         cudaGraphExec_t* graph) {
         if (lo >= hi)
             return;
         // The stage's arrays hold X (Ψ or U) in dA at stage 1 and in dB at stage 2, the stored
@@ -1878,7 +1819,7 @@ void GpuExecutor::pipeline(int a) {
                                       ga.ldb,
                                       (swap ? dB : dA) + g.lo,
                                       ga.lda,
-                                      &one,
+                                      g.color == 0 ? &zero : &one,
                                       dC + g.lo,
                                       ga.ldc,
                                       g.hi - g.lo);
@@ -1890,46 +1831,73 @@ void GpuExecutor::pipeline(int a) {
             }
             return;
         }
-        auto fork = [&] {
-            check_gpu(cudaEventRecord(g_gs.fork_ev, 0), "gemm fork");
-            for (int s = 0; s < GemmStreams::N; ++s)
-                check_gpu(cudaStreamWaitEvent(g_gs.str[s], g_gs.fork_ev, 0), "gemm fork wait");
-        };
-        auto join = [&] {
-            for (int s = 0; s < GemmStreams::N; ++s) {
-                check_gpu(cudaEventRecord(g_gs.ev[s], g_gs.str[s]), "gemm join ev");
-                check_gpu(cudaStreamWaitEvent(0, g_gs.ev[s], 0), "gemm join wait");
+        // The runs forked from and joined back into `main` (the default stream, or the capture
+        // stream of a graph).
+        auto issue_on = [&](cudaStream_t main) {
+            auto fork = [&] {
+                check_gpu(cudaEventRecord(g_gs.fork_ev, main), "gemm fork");
+                for (int s = 0; s < GemmStreams::N; ++s)
+                    check_gpu(cudaStreamWaitEvent(g_gs.str[s], g_gs.fork_ev, 0), "gemm fork wait");
+            };
+            auto join = [&] {
+                for (int s = 0; s < GemmStreams::N; ++s) {
+                    check_gpu(cudaEventRecord(g_gs.ev[s], g_gs.str[s]), "gemm join ev");
+                    check_gpu(cudaStreamWaitEvent(main, g_gs.ev[s], 0), "gemm join wait");
+                }
+            };
+            fork();
+            for (int gi = lo; gi < hi; ++gi) {
+                const GemmRun& g = runs[static_cast<std::size_t>(gi)];
+                if (g.join) { // ordered accumulation
+                    join();
+                    fork();
+                }
+                const GemmArgs ga = gemm_args(g, a);
+                const cublasStatus_t st = issue(g_gs.hb[g.lane], g, ga);
+                if (st != CUBLAS_STATUS_SUCCESS) {
+                    std::fprintf(stderr,
+                                 "[cd-dev] rank %d BAD GROUP: m=%d n=%d k=%d lda=%d ldb=%d ldc=%d "
+                                 "cnt=%d opA=%d opB=%d alpha=%.3g cols=%d\n",
+                                 compop_mpi().rank,
+                                 g.m,
+                                 g.n,
+                                 g.k,
+                                 ga.lda,
+                                 ga.ldb,
+                                 ga.ldc,
+                                 g.hi - g.lo,
+                                 int(ga.opA),
+                                 int(ga.opB),
+                                 g.alpha,
+                                 a);
+                    check_blas(st, "bs stage (stream)");
+                }
             }
+            join();
         };
-        fork();
-        for (int gi = lo; gi < hi; ++gi) {
-            const GemmRun& g = runs[static_cast<std::size_t>(gi)];
-            if (g.join) { // ordered accumulation
-                join();
-                fork();
-            }
-            const GemmArgs ga = gemm_args(g, a);
-            const cublasStatus_t st = issue(g_gs.hb[g.lane], g, ga);
-            if (st != CUBLAS_STATUS_SUCCESS) {
-                std::fprintf(stderr,
-                             "[cd-dev] rank %d BAD GROUP: m=%d n=%d k=%d lda=%d ldb=%d ldc=%d "
-                             "cnt=%d opA=%d opB=%d alpha=%.3g cols=%d\n",
-                             compop_mpi().rank,
-                             g.m,
-                             g.n,
-                             g.k,
-                             ga.lda,
-                             ga.ldb,
-                             ga.ldc,
-                             g.hi - g.lo,
-                             int(ga.opA),
-                             int(ga.opB),
-                             g.alpha,
-                             a);
-                check_blas(st, "bs stage (stream)");
+        if (graph && *graph) {
+            check_gpu(cudaGraphLaunch(*graph, 0), "gemm stage graph");
+            return;
+        }
+        if (graph && cudaStreamBeginCapture(g_gs.cap, cudaStreamCaptureModeThreadLocal) == cudaSuccess) {
+            issue_on(g_gs.cap);
+            cudaGraph_t g = nullptr;
+            cudaGraphExec_t x = nullptr;
+            const bool ok =
+                cudaStreamEndCapture(g_gs.cap, &g) == cudaSuccess && g && cudaGraphInstantiate(&x, g, 0) == cudaSuccess;
+            if (g)
+                cudaGraphDestroy(g);
+            if (ok) {
+                *graph = x;
+                check_gpu(cudaGraphLaunch(x, 0), "gemm stage graph");
+                return;
             }
         }
-        join();
+        if (graph) { // the capture failed: direct calls from now on
+            cudaGetLastError();
+            im.graph_off = true;
+        }
+        issue_on(0);
     };
 
     // Per-phase timing (profiling on): a sync-then-clock so each region's wall-clock is its real
@@ -2018,20 +1986,15 @@ void GpuExecutor::pipeline(int a) {
             }
         }
         // Stage 1: U = sgn · Ψ_block · op(O^R). (Identity-O^R terms have no stage-1 entries —
-        // their stage-2 GEMMs read the packed Ψ directly.) Zero only this chunk's U extent.
-        if (c.u_used)
-            check_gpu(cudaMemsetAsync(ub, 0, c.u_used * wa * sizeof(double), 0), "memset U");
-        {
-            double t = prof ? mark("prof sync (memset U)") : 0.0;
-            if (prof) {
-                bsprof_add(BsPhase::Kern, t - tp);
-                if (dump)
-                    im.dump_meas.kern_s += t - tp;
-                g_mv_kern[1] += t - tp;
-                tp = t;
-            }
-        }
-        run_stage(im.run_schedule.g1, c.g1_lo, c.g1_hi, false, A1, im.d_B1, C1);
+        // their stage-2 GEMMs read the packed Ψ directly.)
+        run_stage(im.run_schedule.g1,
+                  c.g1_lo,
+                  c.g1_hi,
+                  false,
+                  A1,
+                  im.d_B1,
+                  C1,
+                  use_graphs ? &im.graphs[2 * kc] : nullptr);
         {
             double t = prof ? mark("prof sync (stage-1 gemm)") : 0.0;
             if (prof) {
@@ -2043,20 +2006,15 @@ void GpuExecutor::pipeline(int a) {
         }
 
         // Stage 2: V = op(O^L) · (U | packed Ψ). (Identity-O^L terms have no stage-2 entries —
-        // the reduction reads their U slots directly.) Zero only this chunk's V extent.
-        if (c.v_used)
-            check_gpu(cudaMemsetAsync(vb, 0, c.v_used * wa * sizeof(double), 0), "memset V");
-        {
-            double t = prof ? mark("prof sync (memset V)") : 0.0;
-            if (prof) {
-                bsprof_add(BsPhase::Kern, t - tp);
-                if (dump)
-                    im.dump_meas.kern_s += t - tp;
-                g_mv_kern[2] += t - tp;
-                tp = t;
-            }
-        }
-        run_stage(im.run_schedule.g2, c.g2_lo, c.g2_hi, true, im.d_A2, B2, C2);
+        // the reduction reads their U slots directly.)
+        run_stage(im.run_schedule.g2,
+                  c.g2_lo,
+                  c.g2_hi,
+                  true,
+                  im.d_A2,
+                  B2,
+                  C2,
+                  use_graphs ? &im.graphs[2 * kc + 1] : nullptr);
         {
             double t = prof ? mark("prof sync (stage-2 gemm)") : 0.0;
             if (prof) {
@@ -2097,7 +2055,7 @@ void GpuExecutor::pipeline(int a) {
                 bsprof_add(BsPhase::Kern, t - tp);
                 if (dump)
                     im.dump_meas.kern_s += t - tp;
-                g_mv_kern[3] += t - tp;
+                g_mv_kern[1] += t - tp;
                 tp = t;
             }
         }
@@ -2109,6 +2067,8 @@ void GpuExecutor::pipeline(int a) {
                 ++g_mv_cnt[3];
         }
     }
+    if (graphs)
+        ++im.graph_applies;
     if (prof)
         ++g_mv_cnt[0];
     if (prof && dump)

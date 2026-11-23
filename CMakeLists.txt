@@ -88,7 +88,6 @@ add_library(compop STATIC
   src/compop/matvec/host_exec.cpp
   src/compop/matvec/matvec.cpp
   src/compop/matvec/plan_hash.cpp
-  src/compop/matvec/plan_su2.cpp
   src/compop/matvec/psi_layout.cpp
   src/compop/matvec/schedule.cpp
   src/compop/matvec/term_cost.cpp
@@ -123,14 +122,13 @@ add_library(compop STATIC
   src/compop/store/renorm_block.cpp
   src/compop/store/serialize.cpp
   src/compop/sweep/bond_memory.cpp
+  src/compop/sweep/bond_ops.cpp
   src/compop/sweep/bond_step.cpp
   src/compop/sweep/chain_store.cpp
   src/compop/sweep/checkpoint.cpp
   src/compop/sweep/convergence.cpp
   src/compop/sweep/driver.cpp
   src/compop/sweep/noise.cpp
-  src/compop/sweep/ops_su2.cpp
-  src/compop/sweep/ops_u1.cpp
   src/compop/sweep/retained.cpp
   src/compop/sweep/run_setup.cpp
   src/compop/sweep/seed.cpp
@@ -212,7 +210,7 @@ endif()
 if(USE_CUDA AND CMAKE_CUDA_COMPILER)
   add_executable(compop_gemm_replay tools/gemm_replay/gemm_replay.cpp src/compop/backend/gpu/gemm_replay.cu)
   target_include_directories(compop_gemm_replay PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-  target_link_libraries(compop_gemm_replay PRIVATE compop CUDA::cublas CUDA::cudart)
+  target_link_libraries(compop_gemm_replay PRIVATE compop CUDA::cublas CUDA::cublasLt CUDA::cudart)
   set_target_properties(compop_gemm_replay PROPERTIES CUDA_ARCHITECTURES "${DMRG_CUDA_ARCH}")
   set(CUTENSOR_ROOT "$ENV{EBROOTCUTENSOR}" CACHE PATH "cuTENSOR install for compop_gemm_replay")
   find_library(CUTENSOR_LIB NAMES cutensor HINTS ${CUTENSOR_ROOT}/lib ${CUTENSOR_ROOT}/lib64 NO_DEFAULT_PATH)

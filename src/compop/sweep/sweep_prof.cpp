@@ -58,6 +58,21 @@ RbB renorm_doubles(const RenormBlock &X) {
     return r;
 }
 
+void store_peaks_note(StorePeaks &pk, const RenormBlock &L, const RenormBlock &R) {
+    const RbB l = renorm_doubles(L), r = renorm_doubles(R);
+    const double dist = static_cast<double>(l.A + l.B + l.P + l.Q + r.A + r.B + r.P + r.Q);
+    const double repl = static_cast<double>(l.cd + l.S + l.H + r.cd + r.S + r.H);
+    if (dist > pk.dist)
+        pk.dist = dist;
+    if (repl > pk.repl) {
+        pk.repl = repl;
+        pk.repl_cd = static_cast<double>(l.cd + r.cd);
+        pk.repl_s = static_cast<double>(l.S + r.S);
+        pk.stub_cd = static_cast<double>(l.cd_stub + r.cd_stub);
+        pk.stub_s = static_cast<double>(l.s_stub + r.s_stub);
+    }
+}
+
 std::size_t dotop_doubles(const DotOp &o) {
     std::size_t n = 0;
     for (const auto &b : o.blk)
@@ -96,6 +111,7 @@ void prof_take_snap(ProfSnap &s, const SweepTimers &t, double ooc_save_wait, dou
     gpu_res_prof_seconds(s.rg);
     gpu_res_prof_hpsplit(s.hp);
     s.mvf = gpu_comp_gemm_flops();
+    s.mvup = gpu_comp_upload_bytes();
     gpu_comp_gemm_flops_by_family(s.mvff);
     s.gwf = gpu_res_gemm_flops();
     for (int i = 0; i < 5; ++i)
@@ -185,7 +201,7 @@ void prof_take_snap(ProfSnap &s, const SweepTimers &t, double ooc_save_wait, dou
     s.mv_sig = cprof_get("mv/sigma-reduce");
     s.mv_kb = cprof_get("mv/krylov-gather");
     s.mv_dg = cprof_get("mv/diag-reduce");
-    s.mv_pb = cprof_get("mv/psi-bcast");
+    s.mv_diag = cprof_get("mv/diagonal");
     s.d_rho = cprof_get("dec/rho");
     s.d_eig = cprof_get("dec/eigh");
     s.d_shr = cprof_get("dec/share");
@@ -296,17 +312,19 @@ void prof_emit_summary(const RunContext &ctx,
     }
     // Matvec work per rank: the GEMM flops this rank's term share executed, min/mean/max over the
     // ranks — the work behind the arrival skew the σ reduce waits for. Split by the operand family
-    // of each GEMM when the plan carries tags (profiling >= 3). Collective: every rank reaches it.
+    // of each GEMM when the plan carries tags (profiling >= 3), and the operand bytes this rank
+    // uploaded. Collective: every rank reaches it.
     if (np > 1) {
-        double w[9], wmin[9], wmax[9], wsum[9];
+        double w[10], wmin[10], wmax[10], wsum[10];
         w[0] = dl(a.mvf, b.mvf);
         for (int i = 0; i < 8; ++i)
             w[i + 1] = dl(a.mvff[i], b.mvff[i]);
-        for (int i = 0; i < 9; ++i)
+        w[9] = dl(a.mvup, b.mvup);
+        for (int i = 0; i < 10; ++i)
             wmin[i] = wmax[i] = wsum[i] = w[i];
-        compop_allreduce_min_doubles(wmin, 9);
-        compop_allreduce_max_doubles(wmax, 9);
-        compop_allreduce_sum(wsum, 9);
+        compop_allreduce_min_doubles(wmin, 10);
+        compop_allreduce_max_doubles(wmax, 10);
+        compop_allreduce_sum(wsum, 10);
         if (rank == 0) {
             std::fprintf(stderr,
                          "  [mvload] matvec GEMM work per rank min/mean/max (Tflop): %.0f/%.0f/%.0f",
@@ -322,7 +340,11 @@ void prof_emit_summary(const RunContext &ctx,
                                  wmin[i + 1] / 1e12,
                                  wsum[i + 1] / np / 1e12,
                                  wmax[i + 1] / 1e12);
-            std::fprintf(stderr, "\n");
+            std::fprintf(stderr,
+                         " · operand upload (GB) %.1f/%.1f/%.1f\n",
+                         wmin[9] / 1e9,
+                         wsum[9] / np / 1e9,
+                         wmax[9] / 1e9);
         }
     }
     // comp-S forming work per rank by source class (A/B, cre/des, S, replicated), min/mean/max over
@@ -605,16 +627,13 @@ void prof_emit_summary(const RunContext &ctx,
     { // The matvec's kern bucket by kernel class + how often each launches: the chunk count per
         // apply is what the U/V budget (VRAM pressure) drives, and this line shows which class
         // pays for it. Only meaningful under the per-phase profiling syncs.
-        const double f = dl(a.mks[0], b.mks[0]), mu = dl(a.mks[1], b.mks[1]), mv = dl(a.mks[2], b.mks[2]),
-                     zt = dl(a.mks[3], b.mks[3]);
+        const double f = dl(a.mks[0], b.mks[0]), zt = dl(a.mks[1], b.mks[1]);
         const double ap = dl(a.mkc[0], b.mkc[0]), ch = dl(a.mkc[1], b.mkc[1]);
         if (ap > 0.5) // counts always; the per-class times fill only in serial mode
             std::fprintf(stderr,
-                         "      [mvkern] matvec kernels: form %.1f · memsetU %.1f · memsetV %.1f · "
-                         "zeta %.1f s · %.0f applies · %.1f chunks/apply\n",
+                         "      [mvkern] matvec kernels: form %.1f · zeta %.1f s · %.0f applies · %.1f "
+                         "chunks/apply\n",
                          f,
-                         mu,
-                         mv,
                          zt,
                          ap,
                          ap > 0 ? ch / ap : 0.0);
@@ -768,12 +787,12 @@ void prof_emit_summary(const RunContext &ctx,
                      link,
                      link > 0 ? (demand < link ? " (hides)" : " (link-bound)") : " (unmeasured)");
     }
-    // Per-bond Ψ-sized collectives: the term-sliced diagonal's completion and rank 0's Ψ hand-off.
-    const double mv_dg = dl(a.mv_dg, b.mv_dg), mv_pb = dl(a.mv_pb, b.mv_pb);
+    // The per-bond Ψ-sized collective: the term-sliced diagonal's completion.
+    const double mv_dg = dl(a.mv_dg, b.mv_dg);
     if (mv_dg > 0.05)
         kid(4, "diag-reduce (MPI)", "[IO]", mv_dg);
-    if (mv_pb > 0.05)
-        kid(4, "psi-bcast (MPI)", "[IO]", mv_pb);
+    const double mv_diag = dl(a.mv_diag, b.mv_diag);
+    kid(4, "diagonal", "[CPU]", mv_diag);
     kid(4, "pack+unpack", "[CPU]", h_pack);
     kid(4, "krylov", "[CPU]", h_kry);
     kid(4, "planEnum", "[CPU]", h_plan);
@@ -783,9 +802,9 @@ void prof_emit_summary(const RunContext &ctx,
     kid(4,
         "(other)",
         "[CPU]",
-        mv_host - h_pack - h_kry - h_plan - h_alloc - h_grp - h_form - mv_sig - mv_kb - mv_dg - mv_pb);
-    // decimate [CPU] — density matrix + per-sector eigh. rho/eigh are the shares of the sectors
-    // this rank owns; share is the (ws,Vs) rendezvous (transfer + wait on
+        mv_host - h_pack - h_kry - h_plan - h_alloc - h_grp - h_form - mv_sig - mv_kb - mv_dg - mv_diag);
+    // decimate [CPU] — density matrix + per-sector eigh. rho/eigh are the
+    // F3-distributed shares; share is the (ws,Vs) rendezvous (transfer + wait on
     // the slowest rank — the owner split balances the eigh d³, not the ρ d²·M);
     // select+assemble is the replicated remainder.
     const double d_dec = dl(a.dec, b.dec);
@@ -975,15 +994,6 @@ void arrival_report_and_reset(const RunContext &ctx) {
     for (double &v : a.excess)
         v = 0.0;
     a.bonds = 0;
-}
-
-void arrival_reset() {
-    if (const RunContext *run = current_run())
-        arrival_reset(*run);
-}
-void arrival_settle() {
-    if (const RunContext *run = current_run())
-        arrival_settle(*run);
 }
 
 void sweep_vram2_report_and_reset(const RunContext &ctx) {

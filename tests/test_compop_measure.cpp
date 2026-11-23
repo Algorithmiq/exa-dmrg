@@ -6,20 +6,59 @@
 // their invariants (one value per orbital, 0 ≤ S₁ ≤ ln 4, a correlated state has nonzero total).
 // The discarded weight is gated at both ends: lossless → 0, truncated (M=4) → positive. Both the
 // in-RAM and the OOC (pager) retention paths are exercised, plus cleanup/recompute semantics.
-// Usage: test_compop_measure <fcidump>
+// The second FCIDUMP (N2/STO-3G) gates the measurement sweep of truncated states: it discards
+// nothing, and a spin-adapted state with S > 0 measures ⟨S²⟩ = S(S+1).
+// Usage: test_compop_measure <fcidump> [<fcidump>]
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <stdexcept>
 
 #include "compop/api/session.hpp"
 #include "compop/core/fcidump.hpp"
+#include "compop/measure/observable.hpp"
+#include "compop/measure/spin_entropy.hpp"
 #include "compop/sweep/driver.hpp"
+#include "compop/sweep/retained.hpp"
 
 using namespace compop;
 
+namespace {
+
+// The measurement sweep of a truncated state, run as Session::measurement_sweep runs it.
+struct FrozenPass {
+    double s2 = 0.0; // ⟨S²⟩
+    double dw = 0.0; // the largest discarded weight of its halves
+    int kept = 0;    // the most states (multiplets in SU(2)) an isometry of the chain keeps
+};
+
+FrozenPass frozen_pass(const FCIDUMP& fd, int n_elec, int two_s, SymMode sym, int M, int n_sweeps) {
+    RunOptions o;
+    o.sym = sym;
+    o.warmup_bond = M;
+    RetainedState st;
+    run_dmrg(fd, n_elec, two_s, M, n_sweeps, o, &st);
+    SpinEntropy meas(fd.norb);
+    BondVisitor visit;
+    visit.add(meas);
+    o.e_conv = 0.0;
+    const RunResult r = run_dmrg(fd, n_elec, two_s, M, st.psi_fwd ? 2 : 1, o, &st, &visit);
+    meas.finish();
+    FrozenPass f;
+    f.s2 = meas.result().s2;
+    for (double d : r.sweep_discarded)
+        f.dw = std::max(f.dw, d);
+    for (const std::vector<BlockC>* side : {&st.CsysBc, &st.CenvBc})
+        for (const BlockC& c : *side)
+            f.kept = std::max(f.kept, c.keptDim);
+    return f;
+}
+
+} // namespace
+
 int main(int argc, char** argv) {
     if (argc < 2) {
-        std::printf("usage: %s <fcidump>\n", argv[0]);
+        std::printf("usage: %s <fcidump> [<fcidump>]\n", argv[0]);
         return 2;
     }
     const FCIDUMP fd = read_fcidump(argv[1]);
@@ -135,6 +174,47 @@ int main(int argc, char** argv) {
         if (!(sess.discarded_weight() > 1e-12)) {
             std::printf("  truncated dw not positive\n");
             ++failures;
+        }
+    }
+
+    // Truncated states through the measurement sweep. An S > 0 multiplet of one side pairs with
+    // several spins of the other, so the sweep keeps more than M multiplets there; the singlet
+    // and the U(1) state have rank ≤ M across every cut. An odd sweep count ends forward, and the
+    // measurement then runs a backward half first.
+    if (argc > 2) {
+        const FCIDUMP n2 = read_fcidump(argv[2]);
+        struct Case {
+            const char* name;
+            int n_elec, two_s;
+            SymMode sym;
+            int M, sweeps;
+        };
+        for (const Case& c : {Case{"SU(2) 2S=1", 13, 1, SymMode::SU2, 6, 4},
+                              Case{"SU(2) 2S=1, two halves", 13, 1, SymMode::SU2, 6, 5},
+                              Case{"SU(2) 2S=3", 13, 3, SymMode::SU2, 4, 4},
+                              Case{"SU(2) 2S=0", 14, 0, SymMode::SU2, 4, 4},
+                              Case{"U(1) 2Sz=1", 13, 1, SymMode::U1, 12, 5}}) {
+            const FrozenPass f = frozen_pass(n2, c.n_elec, c.two_s, c.sym, c.M, c.sweeps);
+            const double ss = 0.25 * c.two_s * (c.two_s + 2);
+            std::printf("frozen %s M=%d: <S^2> - S(S+1) = %+.2e  dw = %.2e  kept %d\n",
+                        c.name,
+                        c.M,
+                        f.s2 - ss,
+                        f.dw,
+                        f.kept);
+            if (c.sym == SymMode::SU2 && !(std::fabs(f.s2 - ss) <= 1e-10)) {
+                std::printf("  <S^2> != S(S+1)\n");
+                ++failures;
+            }
+            if (!(f.dw >= 0.0 && f.dw <= 1e-12)) {
+                std::printf("  the measurement sweep truncated the state\n");
+                ++failures;
+            }
+            const bool beyond = c.sym == SymMode::SU2 && c.two_s > 0; // more than M on one side
+            if (beyond != (f.kept > c.M)) {
+                std::printf("  kept %d against M = %d\n", f.kept, c.M);
+                ++failures;
+            }
         }
     }
 

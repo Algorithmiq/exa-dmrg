@@ -24,13 +24,19 @@
 #include "compop/heff/comp.hpp"
 #include "compop/heff/matvec_su2.hpp"
 #include "compop/matvec/executor.hpp"
-#include "compop/matvec/plan_su2.hpp"
 #include "compop/renorm/grow_su2.hpp"
 #include "compop/solver/linear_operator.hpp"
 #include "compop/store/renorm_block.hpp"
+#include "test_run.hpp"
 #include "test_util.hpp"
 
 using namespace compop;
+using dmrg_test::test_run;
+
+namespace {
+const SymmetryRules& u1 = symmetry_rules(SymMode::U1);
+const SymmetryRules& su2 = symmetry_rules(SymMode::SU2);
+} // namespace
 
 namespace {
 
@@ -59,7 +65,7 @@ RenormBlock cap_block(RenormBlock blk, int Mmax, double n_fill) {
     DenseMatrix C(blk.dim(), static_cast<int>(keep.size()), 0.0);
     for (int c = 0; c < static_cast<int>(keep.size()); ++c)
         C(keep[static_cast<std::size_t>(c)], c) = 1.0;
-    return truncate_block(blk, C);
+    return truncate_block(u1, blk, C);
 }
 
 constexpr int kMaxCols = 10;
@@ -167,15 +173,17 @@ int main(int argc, char** argv) {
         const double fill = static_cast<double>(fd.nelec) / K;
         const std::vector<int> bonds = full ? std::vector<int>{2, K / 2, K - 4} : std::vector<int>{2, K - 4};
         for (const int b : bonds) {
-            RenormBlock L = init_renorm_block(0, ints, complement(K, 0, 0));
+            RenormBlock L = init_renorm_block(u1, 0, ints, complement(K, 0, 0));
             for (int p = 1; p <= b - 1; ++p)
-                L = cap_block(grow_renorm(L, p, ints, complement(K, 0, p), none), 24, fill * (p + 1));
-            RenormBlock R = init_renorm_block(K - 1, ints, complement(K, K - 1, K - 1));
+                L = cap_block(grow_renorm(test_run(), L, p, ints, complement(K, 0, p), none), 24, fill * (p + 1));
+            RenormBlock R = init_renorm_block(u1, K - 1, ints, complement(K, K - 1, K - 1));
             for (int q = K - 2; q >= b + 2; --q)
-                R = cap_block(grow_renorm_left(R, q, ints, complement(K, q, K - 1), none), 24, fill * (K - q));
+                R = cap_block(grow_renorm_left(test_run(), R, q, ints, complement(K, q, K - 1), none),
+                              24,
+                              fill * (K - q));
             for (const bool sys_normal : {true, false}) {
-                U1Matvec mv;
-                mv.build(build_comp(L, b, R, b + 1, ints, fd.nelec, fd.ms2, sys_normal, true));
+                CompMatvec mv;
+                mv.build(test_run(), build_comp(test_run(), L, b, R, b + 1, ints, fd.nelec, fd.ms2, sys_normal, true));
                 char name[64];
                 std::snprintf(name, sizeof name, "N2 U(1) bond %d %s", b, sys_normal ? "NC" : "CN");
                 check_plan(name, mv.make_host_plan(), w);
@@ -186,35 +194,38 @@ int main(int argc, char** argv) {
         }
     }
     {
-        const SymModeScope scope(SymMode::SU2);
         {
             const FCIDUMP fd = read_fcidump(argv[2]);
             const Integrals ints{&fd};
-            const RenormBlock L = init_renorm_block(0, ints, {1, 2, 3});
-            const RenormBlock R = init_renorm_block(3, ints, {0, 1, 2});
+            const RenormBlock L = init_renorm_block(su2, 0, ints, {1, 2, 3});
+            const RenormBlock R = init_renorm_block(su2, 3, ints, {0, 1, 2});
             for (const SZ target : {SZ{4, 0}, SZ{4, 2}}) {
-                const SU2Heff h = build_heff_su2(L, 1, R, 2, ints, target);
+                CompMatvec mv;
+                mv.build(test_run(SymMode::SU2), build_comp_su2(test_run(SymMode::SU2).dist, L, 1, R, 2, ints, target));
                 char name[64];
                 std::snprintf(name, sizeof name, "H4 SU(2) N=%d 2S=%d", target.n, target.two_sz);
-                check_plan(name, make_plan_su2(h).plan, w);
+                check_plan(name, mv.make_host_plan(), w);
+                mv.set_chunk_budget(64);
                 std::snprintf(name, sizeof name, "H4 SU(2) N=%d 2S=%d chunked", target.n, target.two_sz);
-                check_plan(name, make_plan_su2(h, 64).plan, w);
+                check_plan(name, mv.make_host_plan(), w);
             }
         }
         {
             const FCIDUMP fd = read_fcidump(argv[3]);
             const Integrals ints{&fd};
-            const RenormBlock X0 = init_renorm_block(0, ints, {1, 2, 3, 4});
-            const CoupledBasis cb0 = couple(X0.secs, X0.dim(), true);
+            const RenormBlock X0 = init_renorm_block(su2, 0, ints, {1, 2, 3, 4});
+            const CoupledBasis cb0 = couple(su2, X0.secs, X0.dim(), true);
             const RenormBlock L = grow_su2(X0, 1, ints, {2, 3, 4}, blockc_identity_su2(cb0, X0.secs), true, true);
-            const RenormBlock R = init_renorm_block(4, ints, {0, 1, 2, 3});
+            const RenormBlock R = init_renorm_block(su2, 4, ints, {0, 1, 2, 3});
             for (const SZ target : {SZ{3, 1}, SZ{4, 0}}) {
-                const SU2Heff h = build_heff_su2(L, 2, R, 3, ints, target);
+                CompMatvec mv;
+                mv.build(test_run(SymMode::SU2), build_comp_su2(test_run(SymMode::SU2).dist, L, 2, R, 3, ints, target));
                 char name[64];
                 std::snprintf(name, sizeof name, "Li SU(2) N=%d 2S=%d", target.n, target.two_sz);
-                check_plan(name, make_plan_su2(h).plan, w);
+                check_plan(name, mv.make_host_plan(), w);
+                mv.set_chunk_budget(256);
                 std::snprintf(name, sizeof name, "Li SU(2) N=%d 2S=%d chunked", target.n, target.two_sz);
-                check_plan(name, make_plan_su2(h, 256).plan, w);
+                check_plan(name, mv.make_host_plan(), w);
             }
         }
     }

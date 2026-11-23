@@ -4,7 +4,6 @@
 #include <functional>
 #include <map>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 #include "compop/matvec/plan.hpp"
@@ -19,8 +18,8 @@ namespace compop {
 
 class ChainExpander;
 struct FormEntry;
-struct StackForm;
 struct PlanBudget;
+struct Config;
 struct SymmetryRules;
 
 // The GEMM chains of one unit: its stage-1 and stage-2 entries and reductions with U/V offsets
@@ -49,27 +48,21 @@ struct CompilePolicy {
     // formed blocks never merge. Pointer: equal host buffers share a slot.
     enum class Dedup : signed char { Content, Pointer };
     Dedup dedup = Dedup::Content;
-    long batch = 0;          // units expanded and merged per pass (0: all in one pass)
-    double reserve = 0.0;    // reserve the entries from the first pass, times this headroom (0: none)
-    bool window = false;     // a rolling plan records the formed blocks of each chunk (its window)
-    bool skip_empty = false; // a unit without entries takes no part in the chunk placement
-    int grain = 16;          // units per thread in the expansion
-    const char* name = "";   // the symmetry in the fingerprint line
+    long batch = 0;            // units expanded and merged per pass (0: all in one pass)
+    double reserve = 0.0;      // reserve the entries from the first pass, times this headroom (0: none)
+    bool window = false;       // a rolling plan records the formed blocks of each chunk (its window)
+    bool skip_empty = false;   // a unit without entries takes no part in the chunk placement
+    int grain = 16;            // units per thread in the expansion
+    const char* name = "";     // the symmetry in the fingerprint line
+    bool spin_adapted = false; // the plan's units carry SU(2) labels (MatvecPlan::spin_adapted)
 };
 
 // The forming of the formed operands. entries: per formed block (keyed by its host buffer) the
 // weighted sources it is the sum of, wired after the merge and rolled through the chunk windows of
-// a rolling plan. stacks: stacked formings over the blocks the units read, wired once the operand
-// table is complete and before the merge (one-pass compiles only); a plan with a stack list sizes
-// op_formed even when the list is empty.
+// a rolling plan.
 struct FormingSet {
     const std::map<const double*, std::vector<FormEntry>>* entries = nullptr;
-    const std::vector<StackForm>* stacks = nullptr;
-    std::unordered_set<const double*> stack_out; // the stacks' formed blocks (the compiler fills it)
-    // Whether the block with this host buffer is formed.
-    bool formed(const double* host) const {
-        return (entries && entries->count(host) != 0) || stack_out.count(host) != 0;
-    }
+    bool formed(const double* host) const { return entries && entries->count(host) != 0; }
 };
 
 // The source of a forming entry as an operand.
@@ -84,9 +77,8 @@ struct CompileOperands {
 };
 
 // The compile policy of a symmetry's plans, the same for both: content dedup, batches of
-// Config::plan_batch units (32768 by default) with a 20% reserve, the rolling window. A plan with
-// stacked formings compiles in one pass.
-CompilePolicy compile_policy(const SymmetryRules& rules);
+// Config::plan_batch units (32768 by default) with a 20% reserve, the rolling window.
+CompilePolicy compile_policy(const Config& cfg, const SymmetryRules& rules);
 
 // Wall times of the compile phases (bsprof only) and the largest pass of unit chains (debug only).
 struct CompileStats {

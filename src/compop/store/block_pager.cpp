@@ -60,7 +60,7 @@ std::string unique_scratch_suffix() {
 }
 } // namespace
 
-BlockPager::BlockPager(const std::string& scratch_root) {
+BlockPager::BlockPager(const std::string& scratch_root, SymMode sym) : sym_(sym) {
     dir_ = (fs::path(scratch_root) / ("compop_ooc_" + unique_scratch_suffix())).string();
     std::error_code ec;
     fs::create_directories(dir_, ec);
@@ -235,13 +235,13 @@ auto load_file(const std::string& p, const char* what, Reader&& read) {
 } // namespace
 
 void BlockPager::save(char side, int idx, const RenormBlock& b) const {
-    save_file(path(side, idx), "BlockPager::save", [&](std::ostream& os) { write_renorm_block(os, b); });
+    save_file(path(side, idx), "BlockPager::save", [&](std::ostream& os) { write_renorm_block(os, b, sym_); });
     std::lock_guard<std::mutex> lk(ids_mu_);
     ids_[{side, idx}] = b.id;
 }
 RenormBlock BlockPager::load(char side, int idx) const {
     RenormBlock b =
-        load_file(path(side, idx), "BlockPager::load", [](std::istream& is) { return read_renorm_block(is); });
+        load_file(path(side, idx), "BlockPager::load", [&](std::istream& is) { return read_renorm_block(is, sym_); });
     std::lock_guard<std::mutex> lk(ids_mu_);
     const auto it = ids_.find({side, idx});
     if (it != ids_.end())
@@ -287,10 +287,12 @@ BlockC BlockPager::load_blockc(const std::string& tag, int idx) const {
 }
 
 void BlockPager::save_dotvec(const std::string& tag, int idx, const DotBlockVec& v) const {
-    save_file(path(tag, idx), "BlockPager::save_dotvec", [&](std::ostream& os) { write_dotblockvec(os, v); });
+    save_file(path(tag, idx), "BlockPager::save_dotvec", [&](std::ostream& os) { write_dotblockvec(os, v, sym_); });
 }
 DotBlockVec BlockPager::load_dotvec(const std::string& tag, int idx) const {
-    return load_file(path(tag, idx), "BlockPager::load_dotvec", [](std::istream& is) { return read_dotblockvec(is); });
+    return load_file(path(tag, idx), "BlockPager::load_dotvec", [this](std::istream& is) {
+        return read_dotblockvec(is, sym_);
+    });
 }
 
 // ---- A/B host-offload store (see block_pager.hpp) --------------------------------------------

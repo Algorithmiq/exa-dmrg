@@ -16,6 +16,7 @@
 #include "compop/backend/memory.hpp"
 #include "compop/backend/transfer.hpp"
 #include "compop/comm/mpi.hpp"
+#include "compop/core/coupled.hpp"
 #include "compop/core/matrix.hpp"
 #include "compop/decimate/renorm_bs.hpp" // blockc_from_dense
 #include "compop/dist/distribution.hpp"
@@ -24,6 +25,7 @@
 #include "compop/memory/query.hpp"
 #include "compop/memory/report.hpp"
 #include "compop/memory/run_memory.hpp"
+#include "compop/renorm/grow_su2.hpp" // blockc_identity_su2
 #include "compop/store/residency.hpp" // compop_cd_region_release
 #include "compop/sweep/bond_memory.hpp"
 #include "compop/sweep/solver_internal.hpp"
@@ -47,12 +49,80 @@ void set_blas_threads(int n) {
 double steady_now() {
     return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
+
+int sector_of(const std::vector<SecRange>& secs, const SZ& q) {
+    for (int s = 0; s < static_cast<int>(secs.size()); ++s)
+        if (secs[static_cast<std::size_t>(s)].q == q)
+            return s;
+    return -1;
+}
+
+// A sector-pure dense isometry over the lossless coupled basis (rows = the identity isometry's
+// multiplets, columns sector-contiguous) as a BlockC over the coupled entries.
+BlockC blockc_from_columns(const SymmetryRules& rules,
+                           const BlockC& I,
+                           const DenseMatrix& Cd,
+                           const std::vector<SZ>& qn) {
+    BlockC C = I;
+    C.keptSecs.clear();
+    // kept sectors from the columns' labels (the dominant row's label, columns are sector-pure)
+    std::vector<int> col_sec; // column → old kept sector index (I.keptSecs)
+    for (int c = 0; c < Cd.cols(); ++c) {
+        int best = 0;
+        for (int r = 1; r < Cd.rows(); ++r)
+            if (std::fabs(Cd(r, c)) > std::fabs(Cd(best, c)))
+                best = r;
+        col_sec.push_back(sector_of(I.keptSecs, qn[static_cast<std::size_t>(best)]));
+    }
+    std::vector<std::vector<int>> cols(I.keptSecs.size());
+    for (int c = 0; c < Cd.cols(); ++c)
+        cols[static_cast<std::size_t>(col_sec[static_cast<std::size_t>(c)])].push_back(c);
+    std::vector<int> newsec(I.keptSecs.size(), -1);
+    int start = 0;
+    for (int s = 0; s < static_cast<int>(I.keptSecs.size()); ++s) {
+        if (cols[static_cast<std::size_t>(s)].empty())
+            continue;
+        newsec[static_cast<std::size_t>(s)] = static_cast<int>(C.keptSecs.size());
+        C.keptSecs.push_back(SecRange{I.keptSecs[static_cast<std::size_t>(s)].q,
+                                      start,
+                                      static_cast<int>(cols[static_cast<std::size_t>(s)].size())});
+        start += static_cast<int>(cols[static_cast<std::size_t>(s)].size());
+    }
+    C.keptDim = start;
+    for (int a = 0; a < rules.n_dot_states; ++a) {
+        BlockSparseOp& sl = C.slice[static_cast<std::size_t>(a)];
+        BlockSparseOp out;
+        for (int b = 0; b < sl.nblocks(); ++b) {
+            const int s = sl.ket[static_cast<std::size_t>(b)];
+            if (newsec[static_cast<std::size_t>(s)] < 0)
+                continue;
+            const DenseMatrix& e = sl.blk[static_cast<std::size_t>(b)]; // the identity's entry rows
+            int off = -1;
+            for (int c = 0; c < e.cols() && off < 0; ++c)
+                if (e(0, c) == 1.0)
+                    off = c;
+            const int row0 = I.keptSecs[static_cast<std::size_t>(s)].start + off;
+            const std::vector<int>& cs = cols[static_cast<std::size_t>(s)];
+            DenseMatrix m(e.rows(), static_cast<int>(cs.size()), 0.0);
+            for (int r = 0; r < e.rows(); ++r)
+                for (int c = 0; c < static_cast<int>(cs.size()); ++c)
+                    m(r, c) = Cd(row0 + r, cs[static_cast<std::size_t>(c)]);
+            out.bra.push_back(sl.bra[static_cast<std::size_t>(b)]);
+            out.ket.push_back(newsec[static_cast<std::size_t>(s)]);
+            out.blk.push_back(std::move(m));
+        }
+        sl = std::move(out);
+    }
+    return C;
+}
 } // namespace
 
-BlockHSeeder::BlockHSeeder(const RunContext& ctx, const Integrals& ints, int K, int n_elec, int cap)
-    : ints_(ints),
+BlockHSeeder::BlockHSeeder(const RunContext& ctx, const Integrals& ints, int K, int n_elec, int two_s, int cap)
+    : ctx_(ctx),
+      ints_(ints),
       K_(K),
       n_elec_(n_elec),
+      two_s_(two_s),
       cap_(cap),
       debug_(ctx.comm.root() && ctx.cfg.debug),
       prof_(ctx.prof.on()),
@@ -64,7 +134,12 @@ void BlockHSeeder::seed(ChainStore& store, const RenormBlock& X, int k, bool sys
     // Target block filling proportional to the global target: block {k..K-1} has (K-k) of the K
     // orbitals, so n_target = round(n_elec·(K-k)/K). Keeps the warm-up chain proportional.
     const int n_target = (int)std::lround(double(n_elec_) * (K_ - k) / K_);
-    const EnvDotOps Hs = build_env_dotblocks(X,
+    if (ctx_.sym.spin_adapted()) {
+        seed_su2(store, X, k, n_target, tp);
+        return;
+    }
+    const EnvDotOps Hs = build_env_dotblocks(ctx_,
+                                             X,
                                              k,
                                              ints_,
                                              /*with_factors=*/false,
@@ -98,11 +173,49 @@ void BlockHSeeder::seed(ChainStore& store, const RenormBlock& X, int k, bool sys
     // complete it — every rank must derive the same basis.
     DenseMatrix Hd = materialize_env(Hs.H);
     compop_allreduce_sum(Hd.data().data(), Hd.data().size());
-    const DenseMatrix Cd = lowest_h_eigvecs(Hd, cap_, Hs.qn, n_target);
+    const DenseMatrix Cd = lowest_h_eigvecs(ctx_.sym, Hd, cap_, Hs.qn, n_target);
     store.CenvBc[k] = blockc_from_dense(Cd, Hs.qn, X.dim(), /*sysSide=*/false);
     raw_qn_.clear();
     if (debug_)
         raw_qn_ = Hs.qn;
+}
+
+void BlockHSeeder::seed_su2(ChainStore& store, const RenormBlock& X, int k, int n_target, double& tp) {
+    const BlockC lossless = blockc_identity_su2(couple(ctx_.sym, X.secs, X.dim(), /*sysSide=*/false), X.secs);
+    raw_qn_.clear();
+    if (lossless.keptDim <= cap_) {
+        store.CenvBc[k] = lossless;
+        return;
+    }
+    const RenormBlock full = grow_h_only(ctx_, X, k, ints_, lossless, /*sysSide=*/false, ctx_.dev.gpu);
+    if (prof_) {
+        tim_.build += steady_now() - tp;
+        tp = steady_now();
+    }
+    // the rest of the chain holds k orbitals
+    const DenseMatrix Cd = lowest_h_eigvecs(ctx_.sym,
+                                            full.H.to_dense(full.secs, full.dim(), full.secs, full.dim()),
+                                            cap_,
+                                            full.qn,
+                                            n_target,
+                                            ctx_.sym.spin_cap(two_s_, k));
+    store.CenvBc[k] = blockc_from_columns(ctx_.sym, lossless, Cd, full.qn);
+    if (!debug_)
+        return;
+    raw_qn_ = full.qn;
+    std::string cov; // the kept multiplets per (N, 2S)
+    char buf[48];
+    for (const SecRange& s : store.CenvBc[k].keptSecs) {
+        std::snprintf(buf, sizeof buf, " (%d,%d):%d", s.q.n, s.q.two_sz, s.len);
+        cov += buf;
+    }
+    std::fprintf(stderr,
+                 "[su2] warm-up block of %d orbitals: %d of %d multiplets kept, n_target %d, sectors%s\n",
+                 K_ - k,
+                 store.CenvBc[k].keptDim,
+                 full.dim(),
+                 n_target,
+                 cov.c_str());
 }
 
 void ChainSeeder::seed(ChainStore& store, const RenormBlock& X, int k, bool sys, double& /*tp*/) {
@@ -118,12 +231,12 @@ void ChainSeeder::seed(ChainStore& store, const RenormBlock& X, int k, bool sys,
                                  + (sys ? "sys-side" : "env-side") + " blockDim=" + std::to_string(X.dim()));
 }
 
-Warmup::Warmup(const RunContext& ctx, int K, const Integrals& ints, ChainStore& store, GrowWindow window)
+Warmup::Warmup(const RunContext& ctx, int K, const Integrals& ints, ChainStore& store, bool device, GrowWindow window)
     : ctx_(ctx),
       K_(K),
       ints_(ints),
       store_(store),
-      use_gpu_(ctx.dev.gpu),
+      use_gpu_(device),
       prof_(ctx.prof.on()),
       tim_(ctx.prof.tim),
       window_(std::move(window)) {}
@@ -160,18 +273,17 @@ void Warmup::grow(bool sys, int k, RenormBlock& X, bool given) {
     std::vector<RenormBlock>& blk = sys ? store_.Lblk : store_.Rblk;
     const BlockC& C = sys ? store_.CsysBc[k] : store_.CenvBc[k];
     const std::vector<int> ext = sys ? complement_orbs(K_, 0, k) : complement_orbs(K_, k, K_ - 1);
-    if (use_gpu_ && given) {
+    if (use_gpu_ && (given || ctx_.sym.spin_adapted())) {
         // As the sweep grows: this rank keeps its own A/B only (spilled to the pager, stubs in the
         // block) and the P/Q are left to the consuming bond, so the warm-up blocks take the scratch
         // the sweep's blocks take.
         const bool ab_off = store_.ab_off();
-        if (ab_off && X.ab_stub)
-            store_.hydrate_ab(X, sys ? 'L' : 'R', sys ? k - 1 : k + 1, false);
         forecast(sys, k, C, ext);
         window_(X, sys, k);
         std::vector<std::pair<std::array<int, 5>, BlockSparseOp>> spill;
         if (sys)
-            blk[k] = grow_renorm_bs_gpu(X,
+            blk[k] = grow_renorm_bs_gpu(ctx_,
+                                        X,
                                         k,
                                         ints_,
                                         ext,
@@ -182,7 +294,8 @@ void Warmup::grow(bool sys, int k, RenormBlock& X, bool given) {
                                         /*form_pq=*/false,
                                         ab_off ? &spill : nullptr);
         else
-            blk[k] = grow_renorm_left_bs_gpu(X,
+            blk[k] = grow_renorm_left_bs_gpu(ctx_,
+                                             X,
                                              k,
                                              ints_,
                                              ext,
@@ -192,7 +305,7 @@ void Warmup::grow(bool sys, int k, RenormBlock& X, bool given) {
                                              {},
                                              /*form_pq=*/false,
                                              ab_off ? &spill : nullptr);
-        compop_localize_stores(X);
+        compop_localize_stores(ctx_, X);
         compop_cd_stream_end();
         compop_cd_region_release();
         if (ab_off && !spill.empty())
@@ -201,9 +314,15 @@ void Warmup::grow(bool sys, int k, RenormBlock& X, bool given) {
     else {
         // A cold warm-up grows on the host on both paths. The blocks carry no P/Q: the consuming
         // bond forms them from A/B, on the device on the GPU path.
-        blk[k] = sys ? grow_renorm_bs(X, k, ints_, ext, C, /*form_pq=*/false)
-                     : grow_renorm_left_bs(X, k, ints_, ext, C, /*form_pq=*/false);
+        blk[k] = sys ? grow_renorm_bs(ctx_, X, k, ints_, ext, C, /*form_pq=*/false)
+                     : grow_renorm_left_bs(ctx_, X, k, ints_, ext, C, /*form_pq=*/false);
     }
+}
+
+// The seeder and the grow read the values of X's A/B.
+void Warmup::hydrate(RenormBlock& X, char side, int i) {
+    if (store_.ab_off() && X.ab_stub)
+        store_.hydrate_ab(X, side, i, false);
 }
 
 void Warmup::forecast(bool sys, int k, const BlockC& C, const std::vector<int>& ext) {
@@ -227,7 +346,8 @@ void Warmup::forecast(bool sys, int k, const BlockC& C, const std::vector<int>& 
     WarmupGrowIn in;
     in.grow.rank = ctx_.dist.rank();
     in.grow.np = ctx_.dist.size();
-    in.grow.cd_region = !(cfg.poison_foreign & 16) && cd_device_mode(cfg, ctx_.comm.size);
+    in.grow.cd_region =
+        cd_distributed(ctx_.sym, ctx_.comm.size) && !(cfg.poison_foreign & 16) && cd_device_mode(cfg, ctx_.comm.size);
     in.grow.grow_res = plan_grow_res_budget(PlannerKnobs::of(cfg));
     in.grow.comps_slab = ctx_.mem.comps_slab_budget();
     in.grow.scratch_hwm = gpu_region_scratch_hwm_bytes();
@@ -242,7 +362,7 @@ void Warmup::forecast(bool sys, int k, const BlockC& C, const std::vector<int>& 
     in.carry_scratch = mem_ledger_get(MemTag::RegionScratch, MemKind::Device).now;
     in.cd_device = in.grow.cd_region;
     forecast_.clear();
-    forecast_warmup_grow(cfg, X, ext_x, Y, ext, in, forecast_);
+    forecast_warmup_grow(ctx_, X, ext_x, Y, ext, in, forecast_);
     ctx_.mem.set_forecast(&forecast_);
     reported_ = true;
     const std::size_t room = plan_device_room(ctx_.mem.capacity());
@@ -256,10 +376,11 @@ void Warmup::forecast(bool sys, int k, const BlockC& C, const std::vector<int>& 
 }
 
 void Warmup::grow_env(WarmupSeeder& seeder) {
-    store_.Rblk[K_ - 1] = init_renorm_block(K_ - 1, ints_, complement_orbs(K_, K_ - 1, K_ - 1), 'R');
+    store_.Rblk[K_ - 1] = init_renorm_block(ctx_.sym, K_ - 1, ints_, complement_orbs(K_, K_ - 1, K_ - 1), 'R');
     store_.save_r(K_ - 1); // out of core every R block is on the pager; the sweep reloads them on demand
     for (int k = K_ - 2; k >= 1; --k) {
         RenormBlock& X = store_.ensure_r(k + 1);
+        hydrate(X, 'R', k + 1);
         // The warm-up's phases are timed into the sweep's timers, so its summary reads alike.
         double tp = prof_ ? steady_now() : 0;
         seeder.seed(store_, X, k, /*sys=*/false, tp);
@@ -299,18 +420,19 @@ void Warmup::grow_env(WarmupSeeder& seeder) {
         store_.free_r(k + 1);   // the predecessor is on disk; only the fresh block stays resident
         store_.save_free_ce(k); // the forward prediction reloads the isometry
     }
-    store_.Lblk[0] = init_renorm_block(0, ints_, complement_orbs(K_, 0, 0));
+    store_.Lblk[0] = init_renorm_block(ctx_.sym, 0, ints_, complement_orbs(K_, 0, 0));
     store_.save_l(0);
     store_.free_l(0); // loaded on demand at forward bond 1
     store_.free_r(1); // the last warm-up block, on disk; the sweep loads R blocks on demand
 }
 
 void Warmup::grow_sys(WarmupSeeder& seeder) {
-    store_.Lblk[0] = init_renorm_block(0, ints_, complement_orbs(K_, 0, 0));
+    store_.Lblk[0] = init_renorm_block(ctx_.sym, 0, ints_, complement_orbs(K_, 0, 0));
     store_.save_l(0);
     for (int k = 1; k <= K_ - 3; ++k) {
         double tp = prof_ ? steady_now() : 0;
         RenormBlock& X = store_.ensure_l(k - 1);
+        hydrate(X, 'L', k - 1);
         seeder.seed(store_, X, k, /*sys=*/true, tp);
         if (prof_) {
             tim_.decimate += steady_now() - tp;
@@ -324,7 +446,7 @@ void Warmup::grow_sys(WarmupSeeder& seeder) {
         store_.save_free_cs(k); // the backward prediction reloads the isometry
     }
     // The backward start at bond K-2 reads L[K-3] and the init block {K-1}.
-    store_.Rblk[K_ - 1] = init_renorm_block(K_ - 1, ints_, complement_orbs(K_, K_ - 1, K_ - 1), 'R');
+    store_.Rblk[K_ - 1] = init_renorm_block(ctx_.sym, K_ - 1, ints_, complement_orbs(K_, K_ - 1, K_ - 1), 'R');
     store_.save_r(K_ - 1);
     store_.free_r(K_ - 1); // loaded on demand at backward bond K-3
     store_.free_l(K_ - 3); // the last warm-up block, on disk; the sweep loads L blocks on demand

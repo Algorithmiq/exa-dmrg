@@ -14,6 +14,7 @@
 #include "compop/core/quantum_number.hpp"
 #include "compop/decimate/renorm_bs.hpp" // BlockC (block-sparse truncation matrix) for grow_renorm_bs
 #include "compop/memory/shape.hpp"
+#include "compop/util/run_context.hpp"
 
 // Renormalized blocks: the explicit operators of a small block in its full Fock space (dense, dimension
 // 4^m: the exact reference of the tests and the source of the single-site operators), the block
@@ -108,8 +109,8 @@ inline int two_sz_of_spin(int s) {
 // labels s, t give the exact (dN, d2Sz) shift(s). SU2: the same key slots mean (2k, 0) — the
 // doubled spin rank of the tensor operator — for the two-index families and are unused for the
 // one-index ones (a† and S are rank-1/2 tensors), so the store layout is shared by both modes.
-inline OpSymSet op_sym(OpKind kind, int s, int t) {
-    if (sym_mode() == SymMode::SU2) {
+inline OpSymSet op_sym(const SymmetryRules& rules, OpKind kind, int s, int t) {
+    if (rules.spin_adapted()) {
         switch (kind) {
             case OpKind::A:
                 return {OpSym{+2, s}};
@@ -176,10 +177,10 @@ struct OpStore {
         dim = d;
         kind = k;
     }
-    void set(const Key& k, const DenseMatrix& dense) {
+    void set(const SymmetryRules& rules, const Key& k, const DenseMatrix& dense) {
         int s = 0, t = 0;
         op_key_spins(k, s, t);
-        m[k] = to_blocksparse(dense, secs, secs, op_sym(kind, s, t));
+        m[k] = to_blocksparse(rules, dense, secs, secs, op_sym(rules, kind, s, t));
     }
     // Store a pre-built block-sparse operator directly (no dense intermediate). The op's
     // bra/ket must already index `secs` (the renormalized-basis sector ranges). Used by the
@@ -197,8 +198,8 @@ inline SZ dq_cre(int s) {
 
 // The same as an operator symmetry, for the block-sparse builders. In SU(2) mode a† is one
 // rank-1/2 tensor per orbital (stored at spin slot 0), so the spin argument is ignored there.
-inline OpSymSet sym_cre(int s) {
-    if (sym_mode() == SymMode::SU2)
+inline OpSymSet sym_cre(const SymmetryRules& rules, int s) {
+    if (rules.spin_adapted())
         return {OpSym{+1, 1}};
     return {u1_sym(dq_cre(s))};
 }
@@ -207,11 +208,11 @@ inline OpSymSet sym_cre(int s) {
 //   U1/UHF: one-index keys carry a spin s in {0,1}; two-index keys a spin pair (s, t).
 //   SU2:    one-index keys carry nothing (slot 0); two-index keys the doubled rank 2k in {0, 2}
 //           in the first slot and 0 in the second.
-inline int n_one_channels() {
-    return sym_mode() == SymMode::SU2 ? 1 : 2;
+inline int n_one_channels(const SymmetryRules& rules) {
+    return rules.spin_adapted() ? 1 : 2;
 }
-inline std::vector<std::array<int, 2>> pair_channels() {
-    if (sym_mode() == SymMode::SU2)
+inline std::vector<std::array<int, 2>> pair_channels(const SymmetryRules& rules) {
+    if (rules.spin_adapted())
         return {{0, 0}, {2, 0}};
     return {{0, 0}, {0, 1}, {1, 0}, {1, 1}};
 }
@@ -274,7 +275,7 @@ int verify_ids(const RenormBlock& X, std::string* first = nullptr);
 
 // The shape of block X on `side` (memory/shape.hpp): its orbitals, its sectors and the share of
 // the allowed sector pairs its creation operators hold.
-BlockShape block_shape(const RenormBlock& X, char side);
+BlockShape block_shape(const SymmetryRules& rules, const RenormBlock& X, char side);
 
 // Base-only (triangle) access to a stored two-index family (KY09 §III.A): the store keeps
 // only the canonical half (μ = 2·orb+spin; antisymmetric A/P: μ_i < μ_j; hermitian-paired B/Q:
@@ -289,12 +290,15 @@ struct Fetched2 {
     double sign;
     bool tr;
 };
-inline Fetched2 fetch2(const OpStore<std::array<int, 4>>& S, std::array<int, 4> k, bool anti) {
-    if (sym_mode() == SymMode::SU2) {
+inline Fetched2 fetch2(const SymmetryRules& rules,
+                       const OpStore<std::array<int, 4>>& S,
+                       std::array<int, 4> k,
+                       bool anti) {
+    if (rules.spin_adapted()) {
         // Keys (i, j, 2k, 0); canonical iff i <= j. The partner of a rank-k tensor pair:
         //   A^k_ji = (-1)^k A^k_ij            (same matrix, a sign),
         //   B^k_ji = (-1)^k · adj(B^k_ij)     (the adjoint tensor: transpose with c_adj per block —
-        //                                     `tr` means bs_adjoint(op, 2k, secs) in this mode).
+        //                                     `tr` means bs_adjoint(rules, op, 2k, secs) in this mode).
         if (k[0] <= k[1]) {
             const auto it = S.m.find(k);
             return {it == S.m.end() ? nullptr : &it->second, 1.0, false};
@@ -316,23 +320,26 @@ inline Fetched2 fetch2(const OpStore<std::array<int, 4>>& S, std::array<int, 4> 
         return {nullptr, 1.0, false};
     return anti ? Fetched2{&it->second, -1.0, false} : Fetched2{&it->second, 1.0, true};
 }
-// fetch2 on X's A store (the partner by a sign) and on X's B store (the partner transposed).
-inline Fetched2 fetch_A(const RenormBlock& X, std::array<int, 4> k) {
-    return fetch2(X.A, k, true);
+inline Fetched2 fetch_A(const SymmetryRules& rules, const RenormBlock& X, std::array<int, 4> k) {
+    return fetch2(rules, X.A, k, true);
 }
-inline Fetched2 fetch_B(const RenormBlock& X, std::array<int, 4> k) {
-    return fetch2(X.B, k, false);
+inline Fetched2 fetch_B(const SymmetryRules& rules, const RenormBlock& X, std::array<int, 4> k) {
+    return fetch2(rules, X.B, k, false);
 }
 
 // Initial single-orbital block (explicit), with complementary operators built for
 // the given external orbitals. side: the chain side its identity names ('L' or 'R').
-RenormBlock init_renorm_block(int orb, const Integrals& ints, const std::vector<int>& externals, char side = 'L');
+RenormBlock init_renorm_block(const SymmetryRules& rules,
+                              int orb,
+                              const Integrals& ints,
+                              const std::vector<int>& externals,
+                              char side = 'L');
 
 // Vacuum boundary block (dim 1, |0>, no orbitals): the "L block" before bond 0 and the
 // "R block" after bond K-2, so edge bonds become regular dot-block builds and the matvec
 // covers every bond uniformly. All block operators vanish; complementary S/P/Q are 1×1
 // zeros for each external orbital.
-RenormBlock init_vacuum_block(const std::vector<int>& externals);
+RenormBlock init_vacuum_block(const SymmetryRules& rules, const std::vector<int>& externals);
 
 // Grow a block to the right by orbital p (must exceed all of X.e.orbs), updating all
 // operators via the renormalization recursion, then truncating with C if given.
@@ -343,7 +350,8 @@ RenormBlock init_vacuum_block(const std::vector<int>& externals);
 // 4·dim materialization) and renormalized by the factored truncation
 //     O_Y = Σ_{a,b} C_aᵀ O_{ab} C_b ,   C_a[x,m] = C[x*4 + a, m]
 // which equals Cᵀ·(4·dim operator)·C bit-for-bit but never forms it.
-RenormBlock grow_renorm(const RenormBlock& X,
+RenormBlock grow_renorm(const RunContext& run,
+                        const RenormBlock& X,
                         int p,
                         const Integrals& ints,
                         const std::vector<int>& externals,
@@ -353,7 +361,8 @@ RenormBlock grow_renorm(const RenormBlock& X,
 // X' = {p} ⊗ X, with p the most-significant (leftmost) tensor factor. The mirror of
 // grow_renorm — the environment block of a backward two-site sweep. Same C / externals
 // conventions; env dot slices are C_c[r,m] = C[c*dim + r, m] (dot most significant).
-RenormBlock grow_renorm_left(const RenormBlock& X,
+RenormBlock grow_renorm_left(const RunContext& run,
+                             const RenormBlock& X,
                              int p,
                              const Integrals& ints,
                              const std::vector<int>& externals,
@@ -367,18 +376,32 @@ RenormBlock grow_renorm_left(const RenormBlock& X,
 // form_pq forms P/Q from the grown A/B (form_comp_P/Q); without it the block carries no P/Q and the
 // consumer forms them, as with the GPU grow. An empty C (lossless) delegates to the dense
 // grow_renorm (warm-up only, block dim ≤ max_bond). Equal to the dense grow up to roundoff.
-RenormBlock grow_renorm_bs(const RenormBlock& X,
+RenormBlock grow_renorm_bs(const RunContext& run,
+                           const RenormBlock& X,
                            int p,
                            const Integrals& ints,
                            const std::vector<int>& externals,
                            const BlockC& C,
                            bool form_pq = true);
-RenormBlock grow_renorm_left_bs(const RenormBlock& X,
+RenormBlock grow_renorm_left_bs(const RunContext& run,
+                                const RenormBlock& X,
                                 int p,
                                 const Integrals& ints,
                                 const std::vector<int>& externals,
                                 const BlockC& C,
                                 bool form_pq = true);
+
+// The block grown from X by the site p (sysSide: p last, else p first) through C with its basis and
+// Hamiltonian only, every other store empty: what choosing the kept states of a block needs. The H
+// recipe of the run's symmetry, formed and projected on the device when `gpu` and one is present,
+// else on the host; above one rank every rank forms its own contributions and H is completed.
+RenormBlock grow_h_only(const RunContext& run,
+                        const RenormBlock& X,
+                        int p,
+                        const Integrals& ints,
+                        const BlockC& C,
+                        bool sysSide,
+                        bool gpu);
 
 class GpuBondCtx; // per-bond device-resident operator context (store/residency.hpp)
 struct Config;
@@ -388,31 +411,26 @@ struct Config;
 // foreign cre/des values (the grow's new-site cross terms, the measurement passes) opens a window: in
 // host memory (compop_hydrate_cd) or as a device region (compop_hydrate_cd_device).
 
-// Opens the host window of X: restores the values of the cre/des other ranks own (the owners' blocks
-// summed over the ranks, des rebuilt as the transpose) and sets X.cd_hydrated. No-op at one rank, for an
-// open window, and in cd-device mode unless force_host. Collective.
-void compop_hydrate_cd(RenormBlock& X, bool force_host = false);
-// Closes the window of X: the foreign cre, des and S are stubs again where the stores are distributed
-// (NaN in the poison audit), and X.cd_hydrated is cleared. Idempotent.
-void compop_localize_stores(RenormBlock& X);
-// Whether a run with configuration cfg on `ranks` ranks keeps the distributed cre/des in a device
-// region instead of host windows (above one rank unless cfg.cd_device is 0), and the same for the
-// active configuration and communicator.
+void compop_hydrate_cd(const RunContext& run, RenormBlock& X, bool force_host = false);
+void compop_localize_stores(const RunContext& run, RenormBlock& X);
+// Device-side variant (cd_device mode): both solve blocks into one per-bond device region; the
+// host stores stay stubs permanently — the cre/des share leaves the host peak entirely. The mode of
+// a run with configuration cfg on `ranks` ranks.
 bool cd_device_mode(const Config& cfg, int ranks);
-bool compop_cd_device_mode();
+// Whether the truncating grow keeps the cre/des values on their S-key owners only (a consumer then
+// reads foreign ones through the windows above), for a run in symmetry `rules` on `ranks` ranks. SU2
+// keeps them on every rank: its P'/Q' dot extensions and normal-side cross pairs read every one.
+bool cd_distributed(const SymmetryRules& rules, int ranks);
 // Doubles of the whole cre/des device region of the solve window (L, R): the cre blocks, each des
 // riding on its cre slot.
-std::size_t compop_cd_region_doubles(const RenormBlock* L, const RenormBlock* R);
-// Fills the device region cd with the cre of blocks A and B (either may be null): every rank uploads
-// the blocks it owns and one sum over the ranks completes the region; each des is registered on its cre
-// slot, transposed. The host stores keep their stubs. The sum is started here and completed by
-// compop_hydrate_cd_wait. Ends a stream. Collective.
-void compop_hydrate_cd_device(const RenormBlock* A, const RenormBlock* B, GpuBondCtx& cd);
+std::size_t compop_cd_region_doubles(const RunContext& run, const RenormBlock* L, const RenormBlock* R);
+void compop_hydrate_cd_device(const RunContext& run, const RenormBlock* A, const RenormBlock* B, GpuBondCtx& cd);
 // The solve window's cre/des region (collective): the whole union of L and R on the device, or --
 // when it is large and the config allows (cd_stream) -- only its layout, which the bond's matvec
 // streams (compop_cd_stream_run) and from which the grow of grow_src by grow_site keeps its need set.
 // True when the layout is kept for streaming.
-bool compop_cd_prepare(const RenormBlock* L,
+bool compop_cd_prepare(const RunContext& run,
+                       const RenormBlock* L,
                        const RenormBlock* R,
                        const RenormBlock* grow_src,
                        int grow_site,
@@ -447,27 +465,8 @@ struct GrowAb {
     const AbSink* sink = nullptr;           // the A/B the stash does not hold, streamed
 };
 
-// The growth of X by site p on the device (grow_renorm_bs_gpu: X ⊗ p, grow_renorm_left_bs_gpu: p ⊗ X),
-// projected with C: the result of grow_renorm_bs / grow_renorm_left_bs up to roundoff. All families
-// (cre, A, B, S, H) are formed from X's stored operators and projected in one chunked device pass
-// (form_project_all_sys/env_gpu). Requires a device, except for an empty C (lossless), which runs the
-// dense host grow.
-// in_ctx: the device stash of X's A/B from the previous grow, read instead of uploaded.
-// out_ctx: receives the stash of the grown A/B, the next grow's in_ctx and the source of this block's
-// P/Q forming. It is reset first and stays empty when the A/B do not fit the cap.
-// on_sources_done: called after the projection pass, when X's host data are not read any more, so
-// that the caller can free X before the grown block is complete. Not called for an empty C.
-// form_pq: form P/Q from the grown A/B. With false the block carries no P/Q and the consumer forms
-// them at its bond (form_comp_P/Q_gpu).
-// ab_spill (the A/B host-offload): when given and the stash holds the grown A/B, they are moved into it
-// (key {fam, gi, gj, s, t}; fam 1 = A, 2 = B) and the block keeps stubs under the same operator ids
-// (Y.ab_stub is set). The caller writes the spill to disk (AbWriter).
-// ab: the cap of the stash in doubles (the default applies plan_stash_budget) and a sink that takes the
-// A/B the stash does not hold, operator by operator as the projection completes them. The block then
-// keeps stubs (Y.ab_stub).
-// Above one rank only the owned A/B are formed, S and H are completed across the ranks, and the cre,
-// des and S of other ranks are left as stubs where the stores are distributed. Collective.
-RenormBlock grow_renorm_bs_gpu(const RenormBlock& X,
+RenormBlock grow_renorm_bs_gpu(const RunContext& run,
+                               const RenormBlock& X,
                                int p,
                                const Integrals& ints,
                                const std::vector<int>& externals,
@@ -478,7 +477,8 @@ RenormBlock grow_renorm_bs_gpu(const RenormBlock& X,
                                bool form_pq = true,
                                AbOps* ab_spill = nullptr,
                                const GrowAb& ab = {});
-RenormBlock grow_renorm_left_bs_gpu(const RenormBlock& X,
+RenormBlock grow_renorm_left_bs_gpu(const RunContext& run,
+                                    const RenormBlock& X,
                                     int p,
                                     const Integrals& ints,
                                     const std::vector<int>& externals,
@@ -491,7 +491,7 @@ RenormBlock grow_renorm_left_bs_gpu(const RenormBlock& X,
                                     const GrowAb& ab = {});
 
 // Apply a truncation C (dim x M) to every operator of an already-built block:
-// O -> Cᵀ O C, through dense matrices. An empty C (rows == 0) returns the block unchanged.
-RenormBlock truncate_block(const RenormBlock& B, const DenseMatrix& C);
+// O -> Cᵀ O C. Used by the warm-up to cap a freshly grown (untruncated) block at M.
+RenormBlock truncate_block(const SymmetryRules& rules, const RenormBlock& B, const DenseMatrix& C);
 
 } // namespace compop

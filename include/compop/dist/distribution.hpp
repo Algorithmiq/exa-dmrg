@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <map>
 #include <utility>
 #include <vector>
@@ -16,6 +17,7 @@
 namespace compop {
 
 struct BlockSparseOp;
+struct SymmetryRules;
 
 // Rows per rank when a vector of length n is split into np equal slices: the length is padded up
 // to a multiple of np. n itself at one rank.
@@ -73,7 +75,10 @@ bool s_split_at(int np, int n_keys);
 
 class Distribution {
 public:
+    explicit Distribution(const SymmetryRules& rules) : rules_(rules) {}
     virtual ~Distribution() = default;
+    // The symmetry whose sites the owner maps are keyed by.
+    const SymmetryRules& rules() const { return rules_; }
 
     // ---- The communicator
     // This rank, the number of ranks, and whether there is more than one.
@@ -82,10 +87,18 @@ public:
     bool distributed() const { return size() > 1; }
 
     // ---- Owner maps
-    // Owner of the spin-orbital pair (mi, mj), m = 2·orbital + spin, unordered: its stored A/B and
-    // the 2-index terms that read the pair's operators.
+    // Owner of the site pair (mi, mj), unordered (SymmetryRules::pair_site: a spin orbital
+    // 2·orbital + spin, or an orbital in SU2 mode): its stored A/B and the 2-index terms that read
+    // the pair's operators.
     virtual int pair_owner(int mi, int mj) const = 0;
-    // Owner of the S key (orbital i, spin s): the S(i, s) values, the cre/des of (i, s) and the
+    // Owner of the two-index store key (i, j, slot_i, slot_j) of an A, B, P or Q: the pair owner of
+    // its sites.
+    int pair_key_owner(int i, int j, int slot_i, int slot_j) const;
+    template <class Key>
+    int pair_key_owner(const Key& k) const {
+        return pair_key_owner(k[0], k[1], k[2], k[3]);
+    }
+    // Owner of the S key (orbital i, channel s): the S(i, s) values, the cre/des of (i, s) and the
     // S-coupling terms that read them.
     virtual int s_key_owner(int i, int s) const = 0;
     // Owner of a stored operator by its identity: an A or B pair (key (i, j, s, t)) its pair owner,
@@ -97,7 +110,7 @@ public:
         switch (id.fam) {
             case Fam::A:
             case Fam::B:
-                return pair_owner(id.key[0] * 2 + id.key[2], id.key[1] * 2 + id.key[3]);
+                return pair_key_owner(id.key);
             case Fam::Cre:
             case Fam::S:
                 return s_key_owner(id.key[0], id.key[1]);
@@ -106,7 +119,7 @@ public:
         }
     }
     // Owner of the term at position `pos` of a list every rank enumerates in the same order (the
-    // U(1) terms over replicated operators, every SU(2) term).
+    // terms over replicated operators).
     virtual int position_owner(long long pos) const = 0;
     // Owner of an S/H contribution whose source is replicated (block H, identity, parity, site pieces).
     virtual int replicated_owner() const = 0;
@@ -142,6 +155,8 @@ public:
     virtual void agree_min(int& v) const = 0;
     virtual void agree_min(double& v) const = 0;
     virtual void agree_max(int& v) const = 0;
+    // Whether every rank holds the same value (a structure hash).
+    virtual bool all_agree(std::uint64_t v) const = 0;
 
     // ---- Completions
     // Sum a full-length host vector of rank partials in place (a σ applied outside the Davidson).
@@ -201,6 +216,9 @@ public:
     // by the host merge (classic); the slab completion is started and waited for here.
     virtual int pq_slab_begin(double* d_slab, std::size_t n) const = 0;
     virtual void pq_slab_end(int ticket) const = 0;
+
+private:
+    const SymmetryRules& rules_;
 };
 
 // One map for sources, outputs and terms over the whole communicator: the pair owner table (or the
@@ -209,6 +227,7 @@ public:
 // communicators are up), Davidson vectors by reduce-scatter and all-gather, rank 0 authoritative.
 class Dist1D final : public Distribution {
 public:
+    explicit Dist1D(const SymmetryRules& rules) : Distribution(rules) {}
     int rank() const override;
     int size() const override;
     int pair_owner(int mi, int mj) const override;
@@ -221,6 +240,7 @@ public:
     void agree_min(int& v) const override;
     void agree_min(double& v) const override;
     void agree_max(int& v) const override;
+    bool all_agree(std::uint64_t v) const override;
     void sum_host(double* v, std::size_t n) const override;
     void sum_small(double* v, std::size_t n) const override;
     void authoritative(void* data, std::size_t bytes) const override;
@@ -242,14 +262,8 @@ public:
     int pq_slab_begin(double* d_slab, std::size_t n) const override;
     void pq_slab_end(int ticket) const override;
 
-    // Install the run's balanced pair owner table over n_orb orbitals on the active communicator
-    // (collective; no table at one rank). s_weight: the matvec cost of one S key in opposite-spin
-    // pair terms (Config::owner_s_weight).
-    static void install(int n_orb, double s_weight);
+    // Install the run's balanced pair owner table over the sites of n_orb orbitals (collective).
+    static void install(const SymmetryRules& rules, int n_orb, double s_weight);
 };
-
-// The running run's distribution (util/run_context.hpp), else the process's Dist1D over the active
-// communicator, for the call sites that do not receive one.
-const Distribution& dist_1d();
 
 } // namespace compop
