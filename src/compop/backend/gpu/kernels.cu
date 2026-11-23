@@ -11,8 +11,11 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdio>
+#include <cstring>
 #include <stdexcept>
+#include <tuple>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace compop {
@@ -162,6 +165,40 @@ void gpu_block_dots(const double* d_region,
               "D2H block dots");
 }
 
+namespace {
+// One thread block per segment (grid-strided): flag[s] = 1 when segment s of base holds a nonzero.
+__global__ void segments_nonzero_kernel(const double* base, const long* seg, int n, int* flag) {
+    for (int s = blockIdx.x; s < n; s += gridDim.x) {
+        const double* p = base + seg[2 * s];
+        const long len = seg[2 * s + 1];
+        int nz = 0;
+        for (long e = threadIdx.x; e < len && !nz; e += blockDim.x)
+            nz = p[e] != 0.0;
+        nz = __syncthreads_or(nz);
+        if (threadIdx.x == 0)
+            flag[s] = nz;
+    }
+}
+} // namespace
+
+void gpu_segments_nonzero(const double* d_base, const std::vector<std::array<long, 2>>& segs, std::vector<char>& nz) {
+    const int n = static_cast<int>(segs.size());
+    nz.assign(segs.size(), 0);
+    if (n == 0)
+        return;
+    long* d_seg = static_cast<long*>(res_get(13, segs.size() * 2 * sizeof(long)));
+    int* d_flag = static_cast<int*>(res_get(18, segs.size() * sizeof(int)));
+    check_gpu(cudaMemcpy(d_seg, segs.data(), segs.size() * 2 * sizeof(long), cudaMemcpyHostToDevice),
+              "H2D nonzero segments");
+    segments_nonzero_kernel<<<std::min(n, 65535), 256>>>(d_base, d_seg, n, d_flag);
+    check_gpu(cudaGetLastError(), "nonzero segments kernel launch");
+    std::vector<int> flag(segs.size());
+    check_gpu(cudaMemcpy(flag.data(), d_flag, segs.size() * sizeof(int), cudaMemcpyDeviceToHost),
+              "D2H nonzero segments");
+    for (std::size_t i = 0; i < segs.size(); ++i)
+        nz[i] = static_cast<char>(flag[i] != 0);
+}
+
 // Contract in kernels.hpp (grow-only, no zeroing — every byte is written before it is read).
 
 void gpu_stack_scratch_release() {
@@ -181,177 +218,6 @@ double* gpu_stack_scratch(std::size_t n) {
         g_stack_cap = n;
     }
     return g_stack_scratch;
-}
-
-namespace {
-// Output segment o: out[o][e] += T[toff[o] + e] for e < len[o] (one writer per element).
-__global__ void stack_add_kernel(double* const* out, const long* toff, const int* len, const double* T, int n) {
-    for (int o = blockIdx.y; o < n; o += gridDim.y) {
-        double* d = out[o];
-        const double* t = T + toff[o];
-        const int L = len[o];
-        for (int e = blockIdx.x * blockDim.x + threadIdx.x; e < L; e += gridDim.x * blockDim.x)
-            d[e] += t[e];
-    }
-}
-
-// The result columns of a pass onto their output blocks: one launch for all of them.
-void stack_add(const std::vector<double*>& out,
-               const std::vector<long>& toff,
-               const std::vector<int>& len,
-               const double* T) {
-    if (out.empty())
-        return;
-    const std::size_t n = out.size();
-    double** d_out = static_cast<double**>(res_get(15, n * sizeof(double*)));
-    long* d_toff = static_cast<long*>(res_get(16, n * sizeof(long)));
-    int* d_len = static_cast<int*>(res_get(17, n * sizeof(int)));
-    check_gpu(cudaMemcpy(d_out, out.data(), n * sizeof(double*), cudaMemcpyHostToDevice), "stack add out h2d");
-    check_gpu(cudaMemcpy(d_toff, toff.data(), n * sizeof(long), cudaMemcpyHostToDevice), "stack add off h2d");
-    check_gpu(cudaMemcpy(d_len, len.data(), n * sizeof(int), cudaMemcpyHostToDevice), "stack add len h2d");
-    const int lmax = *std::max_element(len.begin(), len.end());
-    const dim3 grid(static_cast<unsigned>(std::min((lmax + 255) / 256, 64)),
-                    static_cast<unsigned>(std::min<std::size_t>(n, 65535)));
-    stack_add_kernel<<<grid, 256>>>(d_out, d_toff, d_len, T, static_cast<int>(n));
-    check_gpu(cudaGetLastError(), "stack add");
-}
-
-// The source segment of op(src) in a stack column: its memory is rows × cols, or cols × rows when
-// it enters transposed (the gather transposes it then).
-std::array<long, 4> stack_seg(const GpuStackForm& f, int c, long dst) {
-    const bool t = f.tr[static_cast<std::size_t>(c)] != 0;
-    return {dst, t ? f.cols : f.rows, t ? f.rows : f.cols, t ? 1 : 0};
-}
-} // namespace
-
-// Contract in kernels.hpp. Column-major view of one form: the stack is L × ns (one gathered
-// source per column), the weights an ns × ng block (row-major W is its column-major transpose),
-// the result L × ng — one output block per column. Consecutive forms that fit the budget together
-// run as one pass (one gather, one weight upload, one GEMM per form, one add); a form larger than
-// the budget alone runs in pieces of sources and outputs.
-void gpu_stack_form(const std::vector<GpuStackForm>& forms, std::size_t budget_doubles) {
-    if (forms.empty() || !gpu_available())
-        return;
-    const std::size_t budget = std::max<std::size_t>(budget_doubles, 1);
-    auto need = [](const GpuStackForm& f) {
-        const std::size_t L = static_cast<std::size_t>(f.rows) * f.cols;
-        return L * (f.src.size() + f.out.size()) + f.src.size() * f.out.size();
-    };
-    auto empty = [](const GpuStackForm& f) { return f.rows == 0 || f.cols == 0 || f.src.empty() || f.out.empty(); };
-    std::vector<const double*> sp;
-    std::vector<std::array<long, 4>> segs;
-    std::vector<double> wh;
-    std::vector<double*> ao;
-    std::vector<long> at;
-    std::vector<int> al;
-    std::size_t i = 0;
-    while (i < forms.size()) {
-        if (empty(forms[i])) {
-            ++i;
-            continue;
-        }
-        if (need(forms[i]) > budget) {
-            // one form in pieces: sc sources × gc outputs
-            const GpuStackForm& f = forms[i++];
-            const long L = static_cast<long>(f.rows) * f.cols;
-            const int ns = static_cast<int>(f.src.size()), ng = static_cast<int>(f.out.size());
-            const std::size_t half = std::max<std::size_t>(budget / 2, 1);
-            const int sc = static_cast<int>(std::clamp<std::size_t>(half / static_cast<std::size_t>(L), 1, ns));
-            const int gc = static_cast<int>(std::clamp<std::size_t>(half / static_cast<std::size_t>(L), 1, ng));
-            double* stack =
-                gpu_stack_scratch(static_cast<std::size_t>(L) * (sc + gc) + static_cast<std::size_t>(sc) * gc);
-            double* T = stack + static_cast<std::size_t>(L) * sc;
-            double* w = T + static_cast<std::size_t>(L) * gc;
-            for (int g0 = 0; g0 < ng; g0 += gc) {
-                const int g1 = std::min(ng, g0 + gc);
-                for (int s0 = 0; s0 < ns; s0 += sc) {
-                    const int s1 = std::min(ns, s0 + sc);
-                    sp.assign(f.src.begin() + s0, f.src.begin() + s1);
-                    segs.clear();
-                    for (int c = s0; c < s1; ++c)
-                        segs.push_back(stack_seg(f, c, static_cast<long>(c - s0) * L));
-                    gpu_stack_gather(sp, stack, segs);
-                    wh.resize(static_cast<std::size_t>(s1 - s0) * (g1 - g0));
-                    for (int g = g0; g < g1; ++g)
-                        for (int c = s0; c < s1; ++c)
-                            wh[static_cast<std::size_t>(g - g0) * (s1 - s0) + (c - s0)] =
-                                f.W[static_cast<std::size_t>(g) * ns + c];
-                    check_gpu(cudaMemcpy(w, wh.data(), wh.size() * sizeof(double), cudaMemcpyHostToDevice),
-                              "stack form weights h2d");
-                    gpu_stack_gemm(static_cast<int>(L), g1 - g0, s1 - s0, 1.0, stack, L, w, T, L, s0 == 0 ? 0.0 : 1.0);
-                }
-                ao.assign(f.out.begin() + g0, f.out.begin() + g1);
-                at.resize(ao.size());
-                al.assign(ao.size(), static_cast<int>(L));
-                for (int g = g0; g < g1; ++g)
-                    at[static_cast<std::size_t>(g - g0)] = static_cast<long>(g - g0) * L;
-                stack_add(ao, at, al, T);
-            }
-            continue;
-        }
-        // a pass: the forms [i, j) side by side — stack region, result region, weight region
-        std::size_t j = i, nst = 0, nt = 0, nw = 0;
-        while (j < forms.size()) {
-            const GpuStackForm& f = forms[j];
-            if (empty(f)) {
-                ++j;
-                continue;
-            }
-            if (j > i && nst + nt + nw + need(f) > budget)
-                break;
-            const std::size_t L = static_cast<std::size_t>(f.rows) * f.cols;
-            nst += L * f.src.size();
-            nt += L * f.out.size();
-            nw += f.src.size() * f.out.size();
-            ++j;
-        }
-        double* stack = gpu_stack_scratch(nst + nt + nw);
-        double* T = stack + nst;
-        double* w = T + nt;
-        sp.clear();
-        segs.clear();
-        wh.clear();
-        ao.clear();
-        at.clear();
-        al.clear();
-        std::size_t so = 0, to = 0;
-        for (std::size_t k = i; k < j; ++k) {
-            const GpuStackForm& f = forms[k];
-            if (empty(f))
-                continue;
-            const long L = static_cast<long>(f.rows) * f.cols;
-            for (int c = 0; c < static_cast<int>(f.src.size()); ++c) {
-                sp.push_back(f.src[static_cast<std::size_t>(c)]);
-                segs.push_back(stack_seg(f, c, static_cast<long>(so) + c * L));
-            }
-            wh.insert(wh.end(), f.W, f.W + f.src.size() * f.out.size());
-            for (std::size_t g = 0; g < f.out.size(); ++g) {
-                ao.push_back(f.out[g]);
-                at.push_back(static_cast<long>(to) + static_cast<long>(g) * L);
-                al.push_back(static_cast<int>(L));
-            }
-            so += static_cast<std::size_t>(L) * f.src.size();
-            to += static_cast<std::size_t>(L) * f.out.size();
-        }
-        gpu_stack_gather(sp, stack, segs);
-        check_gpu(cudaMemcpy(w, wh.data(), wh.size() * sizeof(double), cudaMemcpyHostToDevice),
-                  "stack form weights h2d");
-        so = to = 0;
-        std::size_t wo = 0;
-        for (std::size_t k = i; k < j; ++k) {
-            const GpuStackForm& f = forms[k];
-            if (empty(f))
-                continue;
-            const long L = static_cast<long>(f.rows) * f.cols;
-            const int ns = static_cast<int>(f.src.size()), ng = static_cast<int>(f.out.size());
-            gpu_stack_gemm(static_cast<int>(L), ng, ns, 1.0, stack + so, L, w + wo, T + to, L, 0.0);
-            so += static_cast<std::size_t>(L) * ns;
-            to += static_cast<std::size_t>(L) * ng;
-            wo += f.src.size() * f.out.size();
-        }
-        stack_add(ao, at, al, T);
-        i = j;
-    }
 }
 
 // Contract in kernels.hpp: the batched gather (see stack_gather_kernel).
@@ -480,6 +346,30 @@ void GpuDenseBatch::gemm(int A,
     tasks_.push_back({A, B, C, tA, tB, lda, ldb, ldc, m, n, k, c_off, alpha});
     flops_ += 2.0 * m * n * k;
 }
+namespace {
+// One piece of a staged copy: n doubles between a caller's buffer and the pinned staging.
+struct StagePiece {
+    double* host;
+    // The offset in the staging chunk.
+    std::size_t at;
+    std::size_t n;
+};
+// The pieces of the spans {offset in the layout, length, host pointer} that fall in the layout range
+// [c0, c1), cut to at most kSlice doubles each so that a large span copies on many threads.
+std::vector<StagePiece> stage_pieces(const std::vector<std::tuple<std::size_t, std::size_t, double*>>& spans,
+                                     std::size_t c0,
+                                     std::size_t c1) {
+    constexpr std::size_t kSlice = std::size_t{1} << 18;
+    std::vector<StagePiece> v;
+    for (const auto& [off, n, host] : spans) {
+        const std::size_t lo = std::max(off, c0), hi = std::min(off + n, c1);
+        for (std::size_t a = lo; a < hi; a += kSlice)
+            v.push_back({host ? host + (a - off) : nullptr, a - c0, std::min(kSlice, hi - a)});
+    }
+    return v;
+}
+} // namespace
+
 void GpuDenseBatch::run() {
     if (!gpu_available())
         throw std::runtime_error("GpuDenseBatch: no CUDA device available");
@@ -492,13 +382,44 @@ void GpuDenseBatch::run() {
         check_gpu(gpu_free(dev_), "free dense batch");
     dev_ = nullptr;
     check_gpu(gpu_malloc(&dev_, (total_ ? total_ : 1) * sizeof(double), MemTag::Dense), "alloc dense batch");
-    for (const Op& o : ops_) {
-        if (!o.n)
-            continue;
-        if (o.host)
-            gpu_region_upload(dev_ + o.off, o.host, o.n);
-        else
-            check_gpu(cudaMemset(dev_ + o.off, 0, o.n * sizeof(double)), "zero dense out");
+    if (total_) {
+        // The staging grows to the largest host operand at most; the image goes through it in
+        // chunks of its size.
+        std::size_t largest = 0;
+        for (const Op& o : ops_)
+            if (o.host)
+                largest = std::max(largest, o.n);
+        detail::hr_ensure(largest);
+        if (!detail::g_hr_pin)
+            for (const Op& o : ops_) {
+                if (!o.n)
+                    continue;
+                if (o.host)
+                    gpu_region_upload(dev_ + o.off, o.host, o.n);
+                else
+                    check_gpu(cudaMemset(dev_ + o.off, 0, o.n * sizeof(double)), "zero dense out");
+            }
+        else {
+            // The whole layout in one staged image: the host operands copied in, the outputs zero.
+            std::vector<std::tuple<std::size_t, std::size_t, double*>> spans;
+            for (const Op& o : ops_)
+                if (o.n)
+                    spans.emplace_back(static_cast<std::size_t>(o.off), o.n, const_cast<double*>(o.host));
+            for (std::size_t c0 = 0; c0 < total_; c0 += detail::g_hr_cap) {
+                const std::size_t c1 = std::min(total_, c0 + detail::g_hr_cap);
+                const std::vector<StagePiece> pc = stage_pieces(spans, c0, c1);
+#pragma omp parallel for schedule(dynamic, 16)
+                for (long i = 0; i < static_cast<long>(pc.size()); ++i) {
+                    const StagePiece& q = pc[static_cast<std::size_t>(i)];
+                    if (q.host)
+                        std::memcpy(detail::g_hr_pin + q.at, q.host, q.n * sizeof(double));
+                    else
+                        std::memset(detail::g_hr_pin + q.at, 0, q.n * sizeof(double));
+                }
+                check_gpu(cudaMemcpy(dev_ + c0, detail::g_hr_pin, (c1 - c0) * sizeof(double), cudaMemcpyHostToDevice),
+                          "dense batch upload");
+            }
+        }
     }
     // Row-major C = op(A)·op(B) is column-major Cᵀ = op(B)ᵀ·op(A)ᵀ. The memory of a row-major
     // block is its column-major transpose, so op(B)ᵀ is the stored B itself when B enters plain
@@ -528,6 +449,85 @@ void GpuDenseBatch::download(int id, double* dst, std::size_t n) const {
     if (!n)
         return;
     gpu_region_download(dst, dev_ + ops_[static_cast<std::size_t>(id)].off, n);
+}
+void GpuDenseBatch::download(const std::vector<std::pair<int, double*>>& dst) const {
+    if (dst.empty() || !total_)
+        return;
+    // The staging grows to the largest requested output at most.
+    std::size_t largest = 0;
+    for (const auto& [id, p] : dst)
+        largest = std::max(largest, ops_[static_cast<std::size_t>(id)].n);
+    detail::hr_ensure(largest);
+    if (!detail::g_hr_pin) {
+        for (const auto& [id, p] : dst)
+            download(id, p, ops_[static_cast<std::size_t>(id)].n);
+        return;
+    }
+    std::vector<std::tuple<std::size_t, std::size_t, double*>> spans;
+    for (const auto& [id, p] : dst) {
+        const Op& o = ops_[static_cast<std::size_t>(id)];
+        if (o.n)
+            spans.emplace_back(static_cast<std::size_t>(o.off), o.n, p);
+    }
+    std::sort(spans.begin(), spans.end());
+    // Chunks from the first requested element not yet down, in layout order (a chunk may carry
+    // operands between the requested outputs; they are not copied out).
+    std::size_t c0 = 0;
+    for (const auto& sp : spans) {
+        const std::size_t off = std::get<0>(sp), end = off + std::get<1>(sp);
+        if (end <= c0)
+            continue;
+        c0 = std::max(c0, off);
+        while (c0 < end) {
+            const std::size_t c1 = std::min(total_, c0 + detail::g_hr_cap);
+            check_gpu(cudaMemcpy(detail::g_hr_pin, dev_ + c0, (c1 - c0) * sizeof(double), cudaMemcpyDeviceToHost),
+                      "dense batch download");
+            const std::vector<StagePiece> pc = stage_pieces(spans, c0, c1);
+#pragma omp parallel for schedule(dynamic, 16)
+            for (long i = 0; i < static_cast<long>(pc.size()); ++i)
+                std::memcpy(pc[static_cast<std::size_t>(i)].host,
+                            detail::g_hr_pin + pc[static_cast<std::size_t>(i)].at,
+                            pc[static_cast<std::size_t>(i)].n * sizeof(double));
+            c0 = c1;
+        }
+    }
+}
+
+// Contract in kernels.hpp: the events are pooled and reused once their span is read.
+namespace {
+struct Span {
+    cudaEvent_t t0 = nullptr, t1 = nullptr;
+};
+std::vector<Span> g_spans;
+std::size_t g_spans_used = 0;
+} // namespace
+
+int gpu_span_open() {
+    if (g_spans_used == g_spans.size()) {
+        Span sp;
+        check_gpu(cudaEventCreate(&sp.t0), "span event");
+        check_gpu(cudaEventCreate(&sp.t1), "span event");
+        g_spans.push_back(sp);
+    }
+    const int id = static_cast<int>(g_spans_used++);
+    check_gpu(cudaEventRecord(g_spans[static_cast<std::size_t>(id)].t0, 0), "span open");
+    return id;
+}
+
+void gpu_span_close(int span) {
+    check_gpu(cudaEventRecord(g_spans[static_cast<std::size_t>(span)].t1, 0), "span close");
+}
+
+double gpu_span_seconds() {
+    double s = 0.0;
+    for (std::size_t i = 0; i < g_spans_used; ++i) {
+        check_gpu(cudaEventSynchronize(g_spans[i].t1), "span wait");
+        float ms = 0.0f;
+        check_gpu(cudaEventElapsedTime(&ms, g_spans[i].t0, g_spans[i].t1), "span time");
+        s += ms * 1e-3;
+    }
+    g_spans_used = 0;
+    return s;
 }
 
 // Contract in kernels.hpp: one accumulating column-major DGEMM (beta = 1 — the slab region is

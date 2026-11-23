@@ -13,6 +13,11 @@
 using namespace compop;
 
 namespace {
+const SymmetryRules& u1 = symmetry_rules(SymMode::U1);
+const SymmetryRules& su2 = symmetry_rules(SymMode::SU2);
+} // namespace
+
+namespace {
 
 // A block basis with three sectors, in the sector order every renormalized basis has.
 std::vector<SZ> block_labels() {
@@ -20,12 +25,11 @@ std::vector<SZ> block_labels() {
 }
 
 void u1_layout() {
-    set_sym_mode(SymMode::U1);
     const std::vector<SZ> bq = block_labels();
     const int M = static_cast<int>(bq.size());
 
     for (const bool sysSide : {true, false}) {
-        const CoupledBasis cb = couple(bq, sysSide);
+        const CoupledBasis cb = couple(u1, bq, sysSide);
         CHECK(cb.dim == 4 * M);
         CHECK(static_cast<int>(cb.e.size()) == 4 * static_cast<int>(sector_ranges(bq).size()));
         // The flat layout is the one the engine writes out by hand.
@@ -36,7 +40,7 @@ void u1_layout() {
         const std::vector<SecRange> secs = sector_ranges(bq);
         std::vector<int> seen(static_cast<std::size_t>(cb.dim), 0);
         for (const CoupledEntry& en : cb.e) {
-            CHECK(en.q == secs[static_cast<std::size_t>(en.bsec)].q + dot_qn(en.dot));
+            CHECK(en.q == secs[static_cast<std::size_t>(en.bsec)].q + u1.dot_qn(en.dot));
             CHECK(en.len == secs[static_cast<std::size_t>(en.bsec)].len);
             for (int k = 0; k < en.len; ++k) {
                 const int i = en.start + k * en.stride;
@@ -46,15 +50,26 @@ void u1_layout() {
         }
         for (int v : seen)
             CHECK(v == 1); // the entries tile the basis exactly once
-        // first_of_bsec points at a sector's first entry.
-        for (int b = 0; b < static_cast<int>(secs.size()); ++b)
-            CHECK(cb.e[static_cast<std::size_t>(cb.first_of_bsec[static_cast<std::size_t>(b)])].bsec == b);
+        // of_bsec lists a sector's entries; a wavefunction block finds its entry by the sector's
+        // start and the dot, and a (sector, dot, label) by the sum label only.
+        for (int b = 0; b < static_cast<int>(secs.size()); ++b) {
+            CHECK(cb.of_bsec[static_cast<std::size_t>(b)].size() == 4u);
+            for (int d = 0; d < 4; ++d) {
+                const int i = cb.of_bsec[static_cast<std::size_t>(b)][static_cast<std::size_t>(d)];
+                const CoupledEntry& en = cb.e[static_cast<std::size_t>(i)];
+                CHECK(en.bsec == b && en.dot == d && en.psi == secs[static_cast<std::size_t>(b)].start);
+                CHECK(cb.at_psi(en.psi, d) == i);
+                CHECK(cb.find(b, d, en.q) == i);
+                CHECK(cb.find(b, d, en.q + SZ(0, 2)) == -1);
+            }
+        }
+        CHECK(cb.at_psi(secs[1].start + 1, 0) == -1);
         // The per-state labels are what the qn builders produced before the table existed.
         const std::vector<SZ> qn = coupled_labels(cb);
         CHECK(static_cast<int>(qn.size()) == 4 * M);
         for (int x = 0; x < M; ++x)
             for (int d = 0; d < 4; ++d)
-                CHECK(qn[static_cast<std::size_t>(cb.flat(x, d))] == bq[static_cast<std::size_t>(x)] + dot_qn(d));
+                CHECK(qn[static_cast<std::size_t>(cb.flat(x, d))] == bq[static_cast<std::size_t>(x)] + u1.dot_qn(d));
     }
 }
 
@@ -80,19 +95,18 @@ std::vector<SecRange> as_secs(const CoupledBasis& cb) {
 }
 
 void su2_sectors() {
-    set_sym_mode(SymMode::SU2);
     // One orbital: the three site multiplets, one each.
     std::vector<SecRange> secs = {SecRange{SZ(0, 0), 0, 1}, SecRange{SZ(1, 1), 1, 1}, SecRange{SZ(2, 0), 2, 1}};
     int dim = 3;
     for (int m = 2; m <= 3; ++m) {
-        const CoupledBasis cb = couple(secs, dim, /*sysSide=*/true);
+        const CoupledBasis cb = couple(su2, secs, dim, /*sysSide=*/true);
         // Entries tile a contiguous basis, sector by sector, and every label is in the triangle.
         int total = 0;
         for (const CoupledEntry& en : cb.e) {
             CHECK(en.start == total);
             CHECK(en.stride == 1);
             total += en.len;
-            const std::vector<SZ> allowed = fuse(secs[static_cast<std::size_t>(en.bsec)].q, dot_qn(en.dot));
+            const std::vector<SZ> allowed = su2.fuse(secs[static_cast<std::size_t>(en.bsec)].q, su2.dot_qn(en.dot));
             CHECK(std::find(allowed.begin(), allowed.end(), en.q) != allowed.end());
         }
         CHECK(total == cb.dim);
@@ -123,35 +137,43 @@ void su2_sectors() {
         secs = as_secs(cb);
         dim = cb.dim;
     }
-    // A per-state label list has no meaning in this mode.
-    bool threw = false;
-    try {
-        coupled_labels(couple(secs, dim, true));
+    // The labels are per multiplet, sector by sector; an entry is found by its own start and by
+    // (sector, dot, label), and a block sector lists the entries of every spin it couples to.
+    const CoupledBasis cb = couple(su2, secs, dim, true);
+    const std::vector<SZ> qn = coupled_labels(cb);
+    CHECK(static_cast<int>(qn.size()) == cb.dim);
+    std::vector<int> per_bsec(secs.size(), 0);
+    for (int i = 0; i < static_cast<int>(cb.e.size()); ++i) {
+        const CoupledEntry& en = cb.e[static_cast<std::size_t>(i)];
+        for (int k = 0; k < en.len; ++k)
+            CHECK(qn[static_cast<std::size_t>(en.start + k)] == en.q);
+        CHECK(en.psi == en.start);
+        CHECK(cb.at_psi(en.psi, en.dot) == i);
+        CHECK(cb.at_psi(en.psi, (en.dot + 1) % 3) == -1);
+        CHECK(cb.find(en.bsec, en.dot, en.q) == i);
+        ++per_bsec[static_cast<std::size_t>(en.bsec)];
     }
-    catch (const std::runtime_error&) {
-        threw = true;
+    for (std::size_t b = 0; b < secs.size(); ++b) {
+        CHECK(static_cast<int>(cb.of_bsec[b].size()) == per_bsec[b]);
+        // the dot doublet couples a block sector of nonzero spin to two spins
+        CHECK(per_bsec[b] == (secs[b].q.two_sz > 0 ? 4 : 3));
     }
-    CHECK(threw);
-    set_sym_mode(SymMode::U1);
 }
 
 // The per-GEMM scalars are the identity in U1 mode and the oracle's f1 / f2 in SU2 mode.
 void scalars() {
-    set_sym_mode(SymMode::U1);
-    CHECK(block_dot_factor(1, 1, 0, SZ(2, 2), SZ(1, 1), 1, 0, SZ(3, 1), SZ(1, 1), true) == 1.0);
-    CHECK(term_factor(2, SZ(3, 3), SZ(3, 1), SZ(2, 2), SZ(2, 0), SZ(5, 1)) == 1.0);
-    set_sym_mode(SymMode::SU2);
+    CHECK(u1.block_dot(1, 1, 0, SZ(2, 2), SZ(1, 1), 1, 0, SZ(3, 1), SZ(1, 1), true) == 1.0);
+    CHECK(u1.term(2, SZ(3, 3), SZ(3, 1), SZ(2, 2), SZ(2, 0), SZ(5, 1)) == 1.0);
     // a†(block) ⊗ ~a(dot) coupled to rank 0 between the doublet⊗doublet singlet and the vacuum-like
     // sector: the same call the oracle's f1 table pins (test_wigner covers the whole table).
-    CHECK_CLOSE(block_dot_factor(1, 1, 0, SZ(2, 2), SZ(1, 1), 1, 1, SZ(3, 1), SZ(2, 0), true),
-                f1(2, 1, 1, 1, 1, 1, 1, 0, 0),
+    CHECK_CLOSE(su2.block_dot(1, 1, 0, SZ(2, 2), SZ(1, 1), 1, 1, SZ(3, 1), SZ(2, 0), true),
+                su2.f1(2, 1, 1, 1, 1, 1, 1, 0, 0),
                 1e-15);
-    CHECK_CLOSE(block_dot_factor(1, 1, 0, SZ(2, 2), SZ(1, 1), 1, 1, SZ(3, 1), SZ(2, 0), false),
-                f1(1, 1, 1, 2, 1, 1, 1, 0, 0),
+    CHECK_CLOSE(su2.block_dot(1, 1, 0, SZ(2, 2), SZ(1, 1), 1, 1, SZ(3, 1), SZ(2, 0), false),
+                su2.f1(1, 1, 1, 2, 1, 1, 1, 0, 0),
                 1e-15);
-    CHECK_CLOSE(term_factor(2, SZ(3, 3), SZ(3, 1), SZ(2, 2), SZ(2, 0), SZ(5, 1)), f2(3, 1, 2, 0, 1, 2), 1e-15);
-    CHECK(term_factor(2, SZ(3, 3), SZ(3, 1), SZ(2, 2), SZ(2, 0), SZ(5, 1)) != 1.0);
-    set_sym_mode(SymMode::U1);
+    CHECK_CLOSE(su2.term(2, SZ(3, 3), SZ(3, 1), SZ(2, 2), SZ(2, 0), SZ(5, 1)), su2.f2(3, 1, 2, 0, 1, 2), 1e-15);
+    CHECK(su2.term(2, SZ(3, 3), SZ(3, 1), SZ(2, 2), SZ(2, 0), SZ(5, 1)) != 1.0);
 }
 
 } // namespace
@@ -160,6 +182,5 @@ int main() {
     u1_layout();
     su2_sectors();
     scalars();
-    CHECK(sym_mode() == SymMode::U1);
     return dmrg_test::summary();
 }

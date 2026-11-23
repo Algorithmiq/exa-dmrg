@@ -26,8 +26,14 @@
 #include "compop/decimate/renorm_bs.hpp"
 #include "compop/heff/comp.hpp"
 #include "compop/store/renorm_block.hpp"
+#include "test_run.hpp"
 
 using namespace compop;
+using dmrg_test::test_run;
+
+namespace {
+const SymmetryRules& u1 = symmetry_rules(SymMode::U1);
+} // namespace
 
 namespace {
 std::vector<int> complement(int K, int lo, int hi) {
@@ -47,7 +53,7 @@ RenormBlock cap_block(RenormBlock blk, int Mmax) {
     DenseMatrix C(blk.dim(), static_cast<int>(keep.size()), 0.0);
     for (int c = 0; c < static_cast<int>(keep.size()); ++c)
         C(keep[c], c) = 1.0;
-    return truncate_block(blk, C);
+    return truncate_block(u1, blk, C);
 }
 double maxdiff(const DenseMatrix& a, const DenseMatrix& b) {
     if (a.rows() != b.rows() || a.cols() != b.cols())
@@ -138,14 +144,14 @@ int main(int argc, char** argv) {
     int failures = 0;
 
     for (int b = 1; b <= K - 3; ++b) {
-        RenormBlock L = init_renorm_block(0, ints, complement(K, 0, 0));
+        RenormBlock L = init_renorm_block(u1, 0, ints, complement(K, 0, 0));
         for (int p = 1; p <= b - 1; ++p)
-            L = cap_block(grow_renorm(L, p, ints, complement(K, 0, p), none), Mmax);
-        RenormBlock Rb = init_renorm_block(K - 1, ints, complement(K, K - 1, K - 1));
+            L = cap_block(grow_renorm(test_run(), L, p, ints, complement(K, 0, p), none), Mmax);
+        RenormBlock Rb = init_renorm_block(u1, K - 1, ints, complement(K, K - 1, K - 1));
         for (int q = K - 2; q >= b + 2; --q)
-            Rb = cap_block(grow_renorm_left(Rb, q, ints, complement(K, q, K - 1), none), Mmax);
+            Rb = cap_block(grow_renorm_left(test_run(), Rb, q, ints, complement(K, q, K - 1), none), Mmax);
 
-        const CompH fh = build_comp(L, b, Rb, b + 1, ints, fd.nelec, fd.ms2);
+        const CompH fh = build_comp(test_run(), L, b, Rb, b + 1, ints, fd.nelec, fd.ms2);
         unsigned long seed = 7001u + b;
 
         // sys: rows = (l,c1) over the 4*M_L dot-extended basis qL = fh.sys.qn.

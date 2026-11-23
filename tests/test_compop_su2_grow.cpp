@@ -14,10 +14,17 @@
 #include "compop/core/linalg.hpp"
 #include "compop/core/symmetry.hpp"
 #include "compop/renorm/grow_su2.hpp"
+#include "compop/store/estimate.hpp"
 #include "su2_ref.hpp"
+#include "test_run.hpp"
 #include "test_util.hpp"
 
 using namespace compop;
+using dmrg_test::test_run;
+
+namespace {
+const SymmetryRules& su2 = symmetry_rules(SymMode::SU2);
+} // namespace
 
 namespace {
 
@@ -92,8 +99,8 @@ void grown_two_orbital_block(const Integrals& ints,
                              bool pq_recursive) {
     const int x = sysSide ? 0 : 1, p = sysSide ? 1 : 0;
     // X carries the complementary operators for p and the externals {2,3}; Y keeps {2,3}.
-    const RenormBlock X = init_renorm_block(x, ints, {p, 2, 3});
-    const CoupledBasis cb = couple(X.secs, X.dim(), sysSide);
+    const RenormBlock X = init_renorm_block(su2, x, ints, {p, 2, 3});
+    const CoupledBasis cb = couple(su2, X.secs, X.dim(), sysSide);
     const BlockC C = blockc_identity_su2(cb, X.secs);
     const RenormBlock Y = grow_su2(X, p, ints, {2, 3}, C, sysSide, /*pq_recursive=*/pq_recursive);
     CHECK(Y.dim() == 16 / 1 - 6 || Y.dim() == 10); // 10 multiplets in 16 states
@@ -253,10 +260,10 @@ void check_truncated(const char* label,
 // the same step through a sector-pure truncation, against Uᵀ O U of the lossless result (the
 // projection with an arbitrary isometry is the decimation's contract).
 void three_orbitals(const Integrals& ints, const su2ref::Value& ops3) {
-    const RenormBlock X0 = init_renorm_block(0, ints, {1, 2, 3});
-    const CoupledBasis cb0 = couple(X0.secs, X0.dim(), true);
+    const RenormBlock X0 = init_renorm_block(su2, 0, ints, {1, 2, 3});
+    const CoupledBasis cb0 = couple(su2, X0.secs, X0.dim(), true);
     const RenormBlock X = grow_su2(X0, 1, ints, {2, 3}, blockc_identity_su2(cb0, X0.secs), true, true);
-    const CoupledBasis cb = couple(X.secs, X.dim(), true);
+    const CoupledBasis cb = couple(su2, X.secs, X.dim(), true);
     const BlockC I = blockc_identity_su2(cb, X.secs);
     const RenormBlock Y = grow_su2(X, 2, ints, {3}, I, true, true); // recursive P/Q through both steps
     worst = 0.0;
@@ -291,6 +298,16 @@ void three_orbitals(const Integrals& ints, const su2ref::Value& ops3) {
     std::printf("  {0,1} + 2 lossless: worst deviation %.3e (eigenvalues per block)\n", worst);
     CHECK(worst < 1e-11);
 
+    // The store estimate enumerates exactly the stored A/B keys: B^1_ii and A^k_{i,i+1} included.
+    const BlockDoubles est = estimate_block_doubles(test_run(SymMode::SU2), block_shape(su2, Y, 'L'), {3}, 0, 1);
+    std::size_t a = 0, b = 0;
+    for (const auto& kv : Y.A.m)
+        a += allowed_doubles(su2, Y.secs, op_sym(su2, OpKind::A, kv.first[2], kv.first[3]));
+    for (const auto& kv : Y.B.m)
+        b += allowed_doubles(su2, Y.secs, op_sym(su2, OpKind::B, kv.first[2], kv.first[3]));
+    std::printf("  {0,1} + 2: A/B estimate %zu/%zu, stored keys %zu/%zu\n", est.A, est.B, a, b);
+    CHECK(est.A == a && est.B == b);
+
     // truncated: the same growth through a sector-pure isometry
     std::vector<DenseMatrix> U;
     const BlockC C = [&] {
@@ -298,7 +315,7 @@ void three_orbitals(const Integrals& ints, const su2ref::Value& ops3) {
         // recover U from the slices: entry (bsec, dot) rows of U[ks] — rebuild U by stacking
         for (const SecRange& ks : c.keptSecs)
             U.emplace_back(0, 0, 0.0);
-        for (int a = 0; a < n_dot_states(); ++a)
+        for (int a = 0; a < su2.n_dot_states; ++a)
             for (int b = 0; b < c.slice[static_cast<std::size_t>(a)].nblocks(); ++b) {
                 const int ks = c.slice[static_cast<std::size_t>(a)].ket[static_cast<std::size_t>(b)];
                 const DenseMatrix& m = c.slice[static_cast<std::size_t>(a)].blk[static_cast<std::size_t>(b)];
@@ -347,7 +364,6 @@ int main(int argc, char** argv) {
     t = su2ref::load("h4_reduced.json");
     const FCIDUMP fd = read_fcidump(argv[1]);
     const Integrals ints{&fd};
-    const SymModeScope scope(SymMode::SU2);
     for (const bool rec : {false, true}) {
         grown_two_orbital_block(ints, t["block2"]["ops"], t["block2_comp"]["ops"], /*sysSide=*/true, rec);
         CHECK(worst < 1e-12);

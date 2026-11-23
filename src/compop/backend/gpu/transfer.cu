@@ -6,10 +6,14 @@
 #include "compop/backend/gpu/port.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
+#include <map>
+#include <utility>
+#include <vector>
 
 namespace compop {
 namespace detail {
@@ -66,6 +70,63 @@ void gpu_region_copy(double* dst, const double* src, const std::vector<std::arra
                                  static_cast<std::size_t>(s[2]) * sizeof(double),
                                  cudaMemcpyDeviceToDevice),
                       "region compact D2D");
+}
+
+namespace {
+// Batched segment copy: work unit = kCopyChunk consecutive doubles of one segment, located by
+// binary search in the per-segment chunk prefix. desc = [dst_off | src_off | len] × nseg.
+constexpr long kCopyChunk = 4096;
+__global__ void region_copy_kernel(double* dst,
+                                   const double* src,
+                                   const long* desc,
+                                   const long* cpre,
+                                   int nseg,
+                                   long nchunk) {
+    for (long ch = blockIdx.x; ch < nchunk; ch += gridDim.x) {
+        int lo = 0, hi = nseg - 1;
+        while (lo < hi) {
+            const int mid = (lo + hi + 1) / 2;
+            if (cpre[mid] <= ch)
+                lo = mid;
+            else
+                hi = mid - 1;
+        }
+        const long e0 = (ch - cpre[lo]) * kCopyChunk;
+        const long len = desc[2L * nseg + lo];
+        const long e1 = e0 + kCopyChunk < len ? e0 + kCopyChunk : len;
+        double* d = dst + desc[lo];
+        const double* q = src + desc[static_cast<long>(nseg) + lo];
+        for (long e = e0 + threadIdx.x; e < e1; e += blockDim.x)
+            d[e] = q[e];
+    }
+}
+} // namespace
+
+// Contract in transfer.hpp.
+void gpu_region_copy_batched(double* dst, const double* src, const std::vector<std::array<long, 3>>& segs) {
+    std::vector<long> h;
+    std::vector<long> cpre;
+    const int n = static_cast<int>(segs.size());
+    h.resize(3ul * n);
+    cpre.resize(static_cast<std::size_t>(n) + 1);
+    long nchunk = 0;
+    for (int i = 0; i < n; ++i) {
+        h[i] = segs[i][0];
+        h[n + i] = segs[i][1];
+        h[2ul * n + i] = segs[i][2];
+        cpre[i] = nchunk;
+        nchunk += (std::max(segs[i][2], 0L) + kCopyChunk - 1) / kCopyChunk;
+    }
+    cpre[n] = nchunk;
+    if (nchunk == 0)
+        return;
+    long* d = static_cast<long*>(res_get(9, (h.size() + cpre.size()) * sizeof(long)));
+    check_gpu(cudaMemcpy(d, h.data(), h.size() * sizeof(long), cudaMemcpyHostToDevice), "copy desc h2d");
+    check_gpu(cudaMemcpy(d + h.size(), cpre.data(), cpre.size() * sizeof(long), cudaMemcpyHostToDevice),
+              "copy prefix h2d");
+    const int blocks = static_cast<int>(std::min<long>(nchunk, 65535));
+    region_copy_kernel<<<blocks, 256>>>(dst, src, d, d + h.size(), n, nchunk);
+    check_gpu(cudaGetLastError(), "region copy batched");
 }
 
 // Contract in transfer.hpp. The H2D mirror of gpu_region_download, sharing the cached pinned
@@ -217,6 +278,50 @@ void gpu_upload_stage_drain() {
 }
 
 namespace {
+// The host side of a lane chunk: slices of 1 MiB, so every thread of the rank takes part in a
+// 64 MB chunk.
+void lane_copy(double* dst, const double* src, std::size_t doubles) {
+    const std::size_t slice = std::size_t{1} << 17; // doubles
+    const long nslice = static_cast<long>((doubles + slice - 1) / slice);
+#pragma omp parallel for schedule(static) if (nslice > 1)
+    for (long i = 0; i < nslice; ++i) {
+        const std::size_t off = static_cast<std::size_t>(i) * slice;
+        std::memcpy(dst + off, src + off, std::min(slice, doubles - off) * sizeof(double));
+    }
+}
+} // namespace
+
+// Contract in transfer.hpp: chunk k goes through lane buffer k % 2, so its copy overlaps the host
+// copy of chunk k - 1.
+void gpu_lane_download(double* host, const double* dev, std::size_t n) {
+    if (n == 0)
+        return;
+    gpu_upload_stage_begin(); // after what stream 0 still writes into `dev`
+    const auto issue = [&](std::size_t k) {
+        const std::size_t off = k * kUpStage;
+        const int i = static_cast<int>(k & 1);
+        check_gpu(cudaEventSynchronize(g_up_done[i]), "wait lane buffer");
+        check_gpu(cudaMemcpyAsync(g_up_buf[i],
+                                  dev + off,
+                                  std::min(kUpStage, n - off) * sizeof(double),
+                                  cudaMemcpyDeviceToHost,
+                                  g_up_stream),
+                  "lane download");
+        check_gpu(cudaEventRecord(g_up_done[i], g_up_stream), "record lane download");
+    };
+    const std::size_t nk = (n + kUpStage - 1) / kUpStage;
+    issue(0);
+    for (std::size_t k = 0; k < nk; ++k) {
+        if (k + 1 < nk)
+            issue(k + 1);
+        const int i = static_cast<int>(k & 1);
+        check_gpu(cudaEventSynchronize(g_up_done[i]), "wait lane download");
+        const std::size_t off = k * kUpStage;
+        lane_copy(host + off, g_up_buf[i], std::min(kUpStage, n - off));
+    }
+}
+
+namespace {
 double g_region_scratch_alloc_s = 0.0;
 std::size_t g_region_scratch_hwm = 0; // largest slot request so far (doubles)
 } // namespace
@@ -285,6 +390,58 @@ std::size_t gpu_hr_staging_bytes() {
     return g_hr_cap * sizeof(double);
 }
 
+void gpu_region_zero(double* d, std::size_t n) {
+    if (n)
+        check_gpu(cudaMemset(d, 0, n * sizeof(double)), "zero region");
+}
+
+// The slots of gpu_tagged_scratch, by (tag, slot).
+namespace {
+struct TaggedSlot {
+    double* p = nullptr;
+    std::size_t cap = 0;
+};
+std::map<std::pair<int, int>, TaggedSlot> g_tagged;
+} // namespace
+double* gpu_tagged_scratch(MemTag tag, int slot, std::size_t n, bool zero) {
+    TaggedSlot& s = g_tagged[{static_cast<int>(tag), slot}];
+    if (n == 0 && !s.p)
+        return nullptr;
+    if (n > s.cap) {
+        if (s.p)
+            check_gpu(gpu_free(s.p), "free tagged scratch");
+        s.p = nullptr;
+        s.cap = 0;
+        const std::size_t bytes = n * sizeof(double);
+        const cudaError_t e = gpu_malloc(&s.p, bytes, tag);
+        if (e != cudaSuccess) {
+            std::size_t fr = 0, tt = 0;
+            cudaMemGetInfo(&fr, &tt);
+            char msg[192];
+            std::snprintf(msg,
+                          sizeof msg,
+                          "alloc %s scratch (req=%.2fGB free=%.2fGB/%.2fGB)",
+                          mem_tag_name(tag),
+                          bytes / 1073741824.0,
+                          fr / 1073741824.0,
+                          tt / 1073741824.0);
+            check_gpu(e, msg);
+        }
+        s.cap = n;
+    }
+    if (zero && n)
+        check_gpu(cudaMemset(s.p, 0, n * sizeof(double)), "zero tagged scratch");
+    return s.p;
+}
+void gpu_tagged_scratch_release(MemTag tag) {
+    for (auto& [key, s] : g_tagged)
+        if (key.first == static_cast<int>(tag) && s.p) {
+            check_gpu(gpu_free(s.p), "free tagged scratch (release)");
+            s.p = nullptr;
+            s.cap = 0;
+        }
+}
+
 // Contract in transfer.hpp: D2H of a device region (matvec-S device-region reduce download).
 // Bounced through the cached pinned buffer when available: a pageable cudaMemcpy is internally
 // staged and slower than pinned DMA + threaded copy-out — this download is the
@@ -303,6 +460,43 @@ void gpu_region_download(double* host, const double* dev, std::size_t n) {
         check_gpu(cudaMemcpy(g_hr_pin, dev + off, m * sizeof(double), cudaMemcpyDeviceToHost), "D2H region download");
         hr_copy(host + off, g_hr_pin, m);
     }
+}
+
+namespace {
+// Block i of the spec (offset, length, columns, then its start in `out`): its diagonal into out.
+__global__ void diags_kernel(const double* base, const long* spec, int n, double* out) {
+    for (int i = blockIdx.x; i < n; i += gridDim.x) {
+        const double* src = base + spec[4 * i];
+        const long len = spec[4 * i + 1], cols = spec[4 * i + 2];
+        double* dst = out + spec[4 * i + 3];
+        for (long d = threadIdx.x; d < len; d += blockDim.x)
+            dst[d] = src[d * (cols + 1)];
+    }
+}
+} // namespace
+
+void gpu_download_diags(const double* d_base, const std::vector<std::array<long, 3>>& spec, double* host) {
+    if (spec.empty())
+        return;
+    std::vector<long> sp(spec.size() * 4);
+    long total = 0;
+    for (std::size_t i = 0; i < spec.size(); ++i) {
+        sp[4 * i] = spec[i][0];
+        sp[4 * i + 1] = spec[i][1];
+        sp[4 * i + 2] = spec[i][2];
+        sp[4 * i + 3] = total;
+        total += spec[i][1];
+    }
+    if (total == 0)
+        return;
+    long* d_spec = static_cast<long*>(res_get(13, sp.size() * sizeof(long)));
+    double* d_out = static_cast<double*>(res_get(18, static_cast<std::size_t>(total) * sizeof(double)));
+    check_gpu(cudaMemcpy(d_spec, sp.data(), sp.size() * sizeof(long), cudaMemcpyHostToDevice), "H2D diag spec");
+    const int n = static_cast<int>(spec.size());
+    diags_kernel<<<std::min(n, 65535), 128>>>(d_base, d_spec, n, d_out);
+    check_gpu(cudaGetLastError(), "diag gather launch");
+    check_gpu(cudaMemcpy(host, d_out, static_cast<std::size_t>(total) * sizeof(double), cudaMemcpyDeviceToHost),
+              "D2H diags");
 }
 
 // One strided D2H: element i of the diagonal sits at dev_block[i*(cols+1)].

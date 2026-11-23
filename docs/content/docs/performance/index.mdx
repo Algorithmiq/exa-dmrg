@@ -1,8 +1,82 @@
 ---
 title: "Performance"
-description: "Scaling and throughput of the engine."
+description: "What sets the time and the memory of a run, the settings that tune them and how to measure them."
 ---
 
-Benchmarks and scaling: GPU throughput, multi-GPU/multi-node scaling, memory footprints.
+The time of a DMRG run goes almost entirely into matrix products, and its memory almost
+entirely into the renormalized operators ([chapter 10](/theory/10-memory)). The engine is built
+to do these products on the GPU in large batches, to keep the operators where the next step
+reads them, and to divide both evenly over the ranks of a parallel run. This page lists what
+exists for that purpose, where the theory chapters describe it and how a run shows whether it
+works. Most of it is automatic. The [Python API](/api) describes the settings named here:
+arguments of the session such as `ooc` and `distribution`, and the settings of the engine,
+given in the dictionary `tuning` or as `COMPOP_*` environment variables.
 
-*(under construction)*
+## On one GPU [#sec-perf-gpu]
+
+| part of a bond | what the engine does | settings | described in |
+|---|---|---|---|
+| matrix–vector product | batched products over the sector blocks, without the products whose result nothing reads and with every chain in the order of fewer operations | | [chapter 7](/theory/07-matvec#sec-mv-pipeline) |
+| | the products of each stage launched as one CUDA graph | `matvec_graph` | [chapter 9](/theory/09-gpu#sec-gpu-batch) |
+| complementary operators | formed on the GPU from the stored pair operators, resident during the solve when they fit | `form_resident` | [chapter 7](/theory/07-matvec#sec-mv-forming) |
+| growth | renormalization on the GPU, the grown pair operators kept on the device for the next bond | | [chapter 8](/theory/08-growth#sec-grow-gpu) |
+| decimation and prediction | density matrices and prediction as device batches, large sectors diagonalized on the device beside the host | `gpu_dense`, `gpu_eigh`, `gpu_eigh_dim` | [chapter 8](/theory/08-growth#sec-grow-decimate) |
+| transfers | the operands, the parked stash and the contexts of a bond uploaded through a pair of pinned host buffers, filled by all threads | | [chapter 9](/theory/09-gpu#sec-gpu-memories) |
+| work on the host | the passes over $\Psi$ in the solve and the preconditioner diagonal on all threads of the rank | `n_threads` | [chapter 7](/theory/07-matvec#sec-mv-davidson) |
+
+The summary of a sweep at `profiling=1` gives the time of every step with its split into GPU,
+transfers and host, and the rate of the matrix products in TFLOPS
+([chapter 12](/theory/12-profiling#sec-prof-summary)). A rate far below the one the GPU reaches on
+large products points to small or poorly batched products.
+
+## Memory [#sec-perf-memory]
+
+| what | settings | described in |
+|---|---|---|
+| the memory plan chooses at every bond the fastest variant of each step that fits, and predicts the next sweep | `plan_strict`, `plan_safety` | [chapter 10](/theory/10-memory#sec-mem-plan) |
+| out-of-core storage of the blocks of all other bonds | `ooc=True`, `scratch_dir` | [chapter 10](/theory/10-memory#sec-mem-ooc) |
+| the pair operators kept out of host memory, with the spill of the next bond read ahead | `ab_offload`, `ab_prefetch_bytes` | [chapter 10](/theory/10-memory#sec-mem-offload) |
+| the stored operators divided over the ranks | `comm` | [chapter 11](/theory/11-mpi#sec-mpi-stores) |
+
+The line on the stored operators per rank separates the memory that shrinks with the number of
+ranks from the memory that does not, and so predicts a larger calculation from a smaller one
+([chapter 12](/theory/12-profiling#sec-prof-capacity)). `[mem-plan]` warns a sweep ahead when a
+bond will not fit.
+
+## On several GPUs [#sec-perf-mpi]
+
+| what | settings | described in |
+|---|---|---|
+| the pair operators and their terms on the ranks by a table that balances the work of every block | `owner_s_weight` | [chapter 11](/theory/11-mpi#sec-mpi-owners) |
+| the Davidson vectors divided by rows | | [chapter 11](/theory/11-mpi#sec-mpi-davidson) |
+| the formed $P$ and $Q$ completed by a reduce-scatter onto their owners | `pq_scatter` | [chapter 11](/theory/11-mpi#sec-mpi-forming) |
+| the $S$ operators completed within a node where the GPUs of a node are connected | | [chapter 11](/theory/11-mpi#sec-mpi-forming) |
+| the work of an $S$ key divided over several ranks | `s_split` | [chapter 11](/theory/11-mpi#sec-mpi-s-split) |
+| the ranks as a grid of rows and columns, $P$ and $Q$ formed by columns | `distribution="2d"`, `dist2d_cols`, `dist2d_comps` | [chapter 11](/theory/11-mpi#sec-mpi-2d) |
+| the matrix–vector product by cells of the grid | `dist2d` = 2, `dist2d_ranges` | [chapter 11](/theory/11-mpi#sec-mpi-2d) |
+| collectives directly between the GPUs with NCCL | `device_mpi` | [chapter 11](/theory/11-mpi#sec-mpi-transport) |
+
+A parallel run loses time where ranks wait for each other. The summary of a sweep shows the
+spread of every step over the ranks (`[imbalance]`), the waiting before the collectives
+(`[arrival]`), the solve by step and rank (`[solve]`), the work of the growth per rank
+(`[growload]`) and every collective with its volume and time (`[comm]`). At `profiling=2` the
+`[fill]` lines show how much of the exchanged forming buffers holds zeros. `comm_skew` separates
+the waiting from the transfer in the collectives
+([chapter 12](/theory/12-profiling#sec-prof-summary)).
+
+## Spin adaptation [#sec-perf-su2]
+
+A spin-adapted run (`sym="su2"`) describes the same state with a basis of multiplets, a few
+times smaller than the basis of states of a U(1) run, and the cost of the products falls with
+the third power of the basis size ([chapter 16](/theory/16-spin-adaptation#sec-su2-multiplets)).
+It runs on the same GPU paths, memory plan and distribution as a U(1) run and splits its $S$
+keys at every number of ranks above one. The 2D grid is available for U(1) runs only
+([chapter 16](/theory/16-spin-adaptation#sec-su2-status)).
+
+## The products of a bond [#sec-perf-gemm]
+
+The setting `gemm_dump` writes the products that the matrix–vector product of a sweep executes
+to files, and the program `compop_gemm_replay` replays such a file on one GPU, reports the rate
+of every shape and times other ways of issuing the same products
+([chapter 12](/theory/12-profiling#sec-prof-gemm)). A change of the executor can thus be
+measured on the products of a real bond without running the calculation.

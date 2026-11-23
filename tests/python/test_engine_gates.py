@@ -148,6 +148,10 @@ class TestSameMathGatesAreBitIdentical(unittest.TestCase):
     def test_host_materialized_comp_ops_match_device_forming(self):
         self.assert_bit_identical(self.case(tuning={"no_compshell": True}), "no_compshell")
 
+    def test_one_column_grid_matches_1d(self):
+        """A 2D grid of one column is the 1D distribution."""
+        self.assert_bit_identical(self.case(distribution="2d", dist2d_cols=1), "distribution='2d', dist2d_cols=1")
+
 
 @requires_engine
 class TestGatesThatChangeTheNumbers(unittest.TestCase):
@@ -262,6 +266,18 @@ class TestGatePlumbing(unittest.TestCase):
         consequence is surprising: the interface always passes it explicitly, so the
         COMPOP_WARMUP_BOND environment default can never take effect through DMRGCI."""
         self.assertNotIn("warmup_bond", self.solver(warmup_bond=4)._engine_kwargs())
+
+    def test_the_distribution_reaches_the_payload(self):
+        kw = self.solver(distribution="2d", dist2d_cols=2)._engine_kwargs()
+        self.assertEqual((kw["distribution"], kw["dist2d_cols"]), ("2d", 2))
+        self.assertNotIn("distribution", self.solver()._engine_kwargs())
+
+    @requires_engine
+    def test_unknown_distribution_raises(self):
+        _mol, h1e, eri, ecore = _integrals()
+        with self.assertRaises(ValueError) as caught:
+            self.solver(distribution="3d").kernel(h1e, eri, NCAS, NELECAS, ecore=ecore)
+        self.assertIn("3d", str(caught.exception))
 
     @requires_engine
     def test_unknown_tuning_key_raises_and_names_the_key(self):

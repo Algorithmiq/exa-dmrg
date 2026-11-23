@@ -434,7 +434,7 @@ void gpu_resident_batched_gemm(const std::vector<OperandHandle>& ops,
             // ever does instead of computing a wrong operator.
             if (rd.src_pool == 0 && rd.src_off != 0 && op_tr[rd.res_src])
                 std::abort();
-            hsptr[p] = rd.src_pool == 0 ? op_dptr[rd.res_src] + rd.src_off : d_res + resoff[rd.res_src];
+            hsptr[p] = (rd.src_pool == 0 ? op_dptr[rd.res_src] : d_res + resoff[rd.res_src]) + rd.src_off;
             hw[p] = rd.weight;
             const bool src_tr = rd.src_pool == 0 && op_tr[rd.res_src] != 0;
             htri[p] = (rd.transpose != src_tr) ? 1 : 0; // storage transpose composes with the red's

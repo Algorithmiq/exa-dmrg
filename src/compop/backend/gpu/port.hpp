@@ -62,6 +62,15 @@
 #define cudaEventCreateWithFlags         hipEventCreateWithFlags
 #define cudaEventRecord                  hipEventRecord
 #define cudaEventSynchronize             hipEventSynchronize
+#define cudaGraph_t                      hipGraph_t
+#define cudaGraphExec_t                  hipGraphExec_t
+#define cudaStreamCaptureModeThreadLocal hipStreamCaptureModeThreadLocal
+#define cudaStreamBeginCapture           hipStreamBeginCapture
+#define cudaStreamEndCapture             hipStreamEndCapture
+#define cudaGraphInstantiate             hipGraphInstantiate
+#define cudaGraphLaunch                  hipGraphLaunch
+#define cudaGraphDestroy                 hipGraphDestroy
+#define cudaGraphExecDestroy             hipGraphExecDestroy
 
 // BLAS.
 #define cublasHandle_t        hipblasHandle_t
@@ -92,11 +101,16 @@
 
 #else
 
+#include <cublasLt.h>
 #include <cublas_v2.h>
 #include <cuda_runtime.h>
 #include <cusolverDn.h>
 #ifdef COMPOP_USE_NCCL
 #include <nccl.h>
+#endif
+// cuTENSOR: the block-sparse contractions of compop_gemm_replay (no HIP counterpart)
+#ifdef COMPOP_HAVE_CUTENSOR
+#include <cutensor.h>
 #endif
 
 #endif

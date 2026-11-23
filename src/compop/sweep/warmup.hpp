@@ -1,4 +1,4 @@
-// The U(1) warm-up: the blocks a run's first sweep reads, built before it. Private to src/compop.
+// The warm-up: the blocks a run's first sweep reads, built before it. Private to src/compop.
 #pragma once
 
 #include <functional>
@@ -33,21 +33,28 @@ private:
 };
 
 // The cold seed, environment side: the low-energy basis of the grown block's Hamiltonian, at most
-// `cap` states chosen around the target filling (lowest_h_eigvecs). Only that one operator is
-// built, densified for the per-sector eigensolve, which runs on the CPU; a lossless step keeps every state but still
-// yields a real isometry.
+// `cap` states (multiplets in SU(2)) chosen around the target filling (lowest_h_eigvecs). Only that
+// one operator is built, densified for the per-sector eigensolve, which runs on the CPU; a lossless
+// step keeps every state but still yields a real isometry. In SU(2) the operator is the H-only grow
+// over the lossless coupled basis (grow_h_only, on the device when the run has one), the spins
+// the rest of the chain cannot balance to the target are not candidates (SymmetryRules::spin_cap),
+// and a step that fits the cap keeps the lossless coupled basis as it is.
 class BlockHSeeder : public WarmupSeeder {
 public:
     // With the configuration's debug switch, rank 0 keeps each step's untruncated labels for the
-    // debug line.
-    BlockHSeeder(const RunContext& ctx, const Integrals& ints, int K, int n_elec, int cap);
+    // debug line. two_s: the target's second label.
+    BlockHSeeder(const RunContext& ctx, const Integrals& ints, int K, int n_elec, int two_s, int cap);
     void seed(ChainStore& store, const RenormBlock& X, int k, bool sys, double& tp) override;
     bool given() const override { return false; }
     const std::vector<SZ>& raw_qn() const override { return raw_qn_; }
 
 private:
+    // The spin-adapted seed of step k, the filling n_target.
+    void seed_su2(ChainStore& store, const RenormBlock& X, int k, int n_target, double& tp);
+
+    const RunContext& ctx_;
     const Integrals& ints_;
-    int K_, n_elec_, cap_;
+    int K_, n_elec_, two_s_, cap_;
     bool debug_, prof_;
     SweepTimers& tim_;
     std::vector<SZ> raw_qn_;
@@ -70,7 +77,8 @@ public:
 // the mirror image: it grows the left blocks rightward from {0} with the given isometries, as the
 // forward sweep grows them, and the run starts backward at bond K-2. A plain resume needs no
 // warm-up. With given isometries the grow runs as the sweep's does (on the device, this rank's
-// A/B only, the P/Q left to the consuming bond); a cold warm-up grows on the host.
+// A/B only, the P/Q left to the consuming bond); a cold warm-up grows on the host, a spin-adapted
+// one on the device as well, so its blocks are owner-split like the sweep's.
 //
 // The warm-up's dense steps are not OpenMP-parallelized, so it runs with threaded BLAS; the
 // sweep, which parallelizes its own block-sparse work, runs BLAS on one thread.
@@ -78,9 +86,9 @@ class Warmup {
 public:
     // The cre/des window of a grow from X onto `site` (sys: a system block).
     using GrowWindow = std::function<void(RenormBlock& X, bool sys, int site)>;
-    // The warm-up of a K-site chain into `store`; `window` is called before every device grow. The
-    // referenced objects must outlive the warm-up.
-    Warmup(const RunContext& ctx, int K, const Integrals& ints, ChainStore& store, GrowWindow window);
+    // The warm-up of a K-site chain into `store`; with `device` the grows may run on the device, and
+    // `window` is called before every device grow. The referenced objects must outlive the warm-up.
+    Warmup(const RunContext& ctx, int K, const Integrals& ints, ChainStore& store, bool device, GrowWindow window);
 
     // The warm-up `start` needs, with its isometries from `seeder`; whether one ran. Collective.
     bool run(const StartState& start, WarmupSeeder& seeder);
@@ -95,6 +103,8 @@ private:
     void grow_sys(WarmupSeeder& seeder);
     // Grow block k of one side from X through its isometry.
     void grow(bool sys, int k, RenormBlock& X, bool given);
+    // Restores the A/B values of block i of `side` that the A/B offload stubbed.
+    void hydrate(RenormBlock& X, char side, int i);
     // The device grow's forecast: the memory report's warm-up record (sweep -1) and a warning when it
     // exceeds the device memory the planner may use.
     void forecast(bool sys, int k, const BlockC& C, const std::vector<int>& ext);

@@ -7,13 +7,13 @@
 #include "compop/core/blockvec.hpp"
 #include "compop/core/state_block.hpp"
 #include "compop/measure/observable.hpp"
+#include "compop/sweep/bond_ops.hpp"
 #include "compop/sweep/chain_store.hpp"
 #include "compop/sweep/checkpoint.hpp"
 #include "compop/sweep/driver.hpp"
 #include "compop/sweep/mirror.hpp"
 #include "compop/sweep/noise.hpp"
 #include "compop/sweep/sweep_prof.hpp"
-#include "compop/sweep/symmetry_ops.hpp"
 
 namespace compop {
 
@@ -31,8 +31,6 @@ struct BondStepConfig {
 // The rules of a bond step.
 struct BondRules {
     bool predict = true; // White's prediction
-    // The cprof bucket around a decimation and its grow (null: none).
-    const char* decimate_grow_scope = nullptr;
 };
 
 // The run's side of its sweeps: what it records of a solved bond and what it does around each bond
@@ -75,7 +73,7 @@ public:
     BondStep(const RunContext& ctx,
              const BondStepConfig& cfg,
              const BondRules& rules,
-             SymmetryOps& ops,
+             BondOps& ops,
              SweepRun& run,
              ChainStore* store,
              const Checkpointer* ckpt,
@@ -114,7 +112,7 @@ private:
     const RunContext& ctx_;
     BondStepConfig cfg_;
     BondRules rules_;
-    SymmetryOps& ops_;
+    BondOps& ops_;
     SweepRun& run_;
     ChainStore* store_;
     const Checkpointer* ckpt_;
@@ -146,7 +144,7 @@ private:
 // A solving run of several roots ends with the root-gap check. Collective.
 void run_sweeps(const RunContext& ctx,
                 BondStep& step,
-                SymmetryOps& ops,
+                BondOps& ops,
                 SweepRun& run,
                 const NoiseSchedule& noise,
                 int K,

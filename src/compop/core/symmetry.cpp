@@ -1,5 +1,4 @@
 #include "compop/core/symmetry.hpp"
-#include "compop/core/coupled.hpp" // block_dot_factor, term_factor
 
 #include <cmath>
 #include <stdexcept>
@@ -7,8 +6,6 @@
 
 namespace compop {
 namespace {
-
-SymMode g_mode = SymMode::U1;
 
 // The centre site per mode. The U(1) entries are the four Fock states in the order of
 // site_basis() (compop/core/site.hpp); the SU(2) entries are the three multiplets, the middle one
@@ -22,10 +19,6 @@ inline double phase(int two_x) {
 }
 
 } // namespace
-
-SymMode sym_mode() {
-    return g_mode;
-}
 
 const char* sym_mode_name(SymMode m) {
     switch (m) {
@@ -50,25 +43,21 @@ SymMode sym_mode_from_name(const char* name) {
     throw std::runtime_error("sym: expected \"u1\" or \"su2\", got \"" + s + "\"");
 }
 
-void set_sym_mode(SymMode m) {
-    g_mode = m;
-}
-
-bool sym_allows(const OpSym& s, const SZ& bra, const SZ& ket) {
-    if (g_mode == SymMode::SU2)
+bool SymmetryRules::allows(const OpSym& s, const SZ& bra, const SZ& ket) const {
+    if (spin_adapted())
         return bra.n == ket.n + s.dn && triangle(ket.two_sz, s.two_k, bra.two_sz);
     return bra.n == ket.n + s.dn && bra.two_sz == ket.two_sz + s.two_k;
 }
 
-bool sym_allows(const OpSymSet& s, const SZ& bra, const SZ& ket) {
+bool SymmetryRules::allows(const OpSymSet& s, const SZ& bra, const SZ& ket) const {
     for (const OpSym& one : s)
-        if (sym_allows(one, bra, ket))
+        if (allows(one, bra, ket))
             return true;
     return false;
 }
 
-std::vector<SZ> fuse(const SZ& a, const SZ& b) {
-    if (g_mode != SymMode::SU2)
+std::vector<SZ> SymmetryRules::fuse(const SZ& a, const SZ& b) const {
+    if (!spin_adapted())
         return {a + b};
     std::vector<SZ> out;
     const int lo = a.two_sz > b.two_sz ? a.two_sz - b.two_sz : b.two_sz - a.two_sz;
@@ -77,36 +66,34 @@ std::vector<SZ> fuse(const SZ& a, const SZ& b) {
     return out;
 }
 
-int mult(const SZ& q) {
-    return g_mode == SymMode::SU2 ? q.two_sz + 1 : 1;
+bool SymmetryRules::fuses_to(const SZ& a, const SZ& b, const SZ& c) const {
+    if (spin_adapted())
+        return c.n == a.n + b.n && triangle(a.two_sz, b.two_sz, c.two_sz);
+    return c == a + b;
 }
 
-int n_dot_states() {
-    return g_mode == SymMode::SU2 ? 3 : 4;
+SZ SymmetryRules::dot_qn(int a) const {
+    return spin_adapted() ? kDotSU2[a] : kDotU1[a];
 }
 
-SZ dot_qn(int a) {
-    return g_mode == SymMode::SU2 ? kDotSU2[a] : kDotU1[a];
-}
-
-int dot_dim(int a) {
-    return g_mode == SymMode::SU2 ? kDotSU2[a].two_sz + 1 : 1;
+int SymmetryRules::dot_dim(int a) const {
+    return spin_adapted() ? kDotSU2[a].two_sz + 1 : 1;
 }
 
 // The recoupling scalars. In U1/UHF mode a coupled product is a plain product and every scalar
 // is exactly one; the SU(2) forms agree with the explicit Fock-space construction (reference
 // tables in tests/data/su2_ref).
 
-double f1(int two_sl_bra,
-          int two_sl_ket,
-          int two_k1,
-          int two_s_bra,
-          int two_s_ket,
-          int two_k2,
-          int two_S_bra,
-          int two_S_ket,
-          int two_k) {
-    if (g_mode != SymMode::SU2)
+double SymmetryRules::f1(int two_sl_bra,
+                         int two_sl_ket,
+                         int two_k1,
+                         int two_s_bra,
+                         int two_s_ket,
+                         int two_k2,
+                         int two_S_bra,
+                         int two_S_ket,
+                         int two_k) const {
+    if (!spin_adapted())
         return 1.0;
     if (!triangle(two_sl_ket, two_k1, two_sl_bra) || !triangle(two_s_ket, two_k2, two_s_bra)
         || !triangle(two_S_ket, two_k, two_S_bra))
@@ -116,8 +103,8 @@ double f1(int two_sl_bra,
     return pre * wigner_9j(two_sl_bra, two_sl_ket, two_k1, two_s_bra, two_s_ket, two_k2, two_S_bra, two_S_ket, two_k);
 }
 
-double f2(int two_ss_bra, int two_ss_ket, int two_se_bra, int two_se_ket, int two_S, int two_k) {
-    if (g_mode != SymMode::SU2)
+double SymmetryRules::f2(int two_ss_bra, int two_ss_ket, int two_se_bra, int two_se_ket, int two_S, int two_k) const {
+    if (!spin_adapted())
         return 1.0;
     if (!triangle(two_ss_ket, two_k, two_ss_bra) || !triangle(two_se_ket, two_k, two_se_bra))
         return 0.0;
@@ -127,8 +114,8 @@ double f2(int two_ss_bra, int two_ss_ket, int two_se_bra, int two_se_ket, int tw
     return ph * pre * wigner_6j(two_ss_bra, two_ss_ket, two_k, two_se_ket, two_se_bra, two_S);
 }
 
-double f3(int two_ssys, int two_s2, int two_ssys_new, int two_sr, int two_S, int two_senv) {
-    if (g_mode != SymMode::SU2)
+double SymmetryRules::f3(int two_ssys, int two_s2, int two_ssys_new, int two_sr, int two_S, int two_senv) const {
+    if (!spin_adapted())
         return 1.0;
     if (!triangle(two_ssys, two_s2, two_ssys_new) || !triangle(two_s2, two_sr, two_senv)
         || !triangle(two_ssys_new, two_sr, two_S) || !triangle(two_ssys, two_senv, two_S))
@@ -139,8 +126,8 @@ double f3(int two_ssys, int two_s2, int two_ssys_new, int two_sr, int two_S, int
     return ph * pre * wigner_6j(two_ssys, two_s2, two_ssys_new, two_sr, two_S, two_senv);
 }
 
-double f4(int two_s_bra, int two_s_mid, int two_s_ket, int two_k1, int two_k2, int two_k) {
-    if (g_mode != SymMode::SU2)
+double SymmetryRules::f4(int two_s_bra, int two_s_mid, int two_s_ket, int two_k1, int two_k2, int two_k) const {
+    if (!spin_adapted())
         return 1.0;
     if (!triangle(two_s_mid, two_k1, two_s_bra) || !triangle(two_s_ket, two_k2, two_s_mid)
         || !triangle(two_s_ket, two_k, two_s_bra))
@@ -151,8 +138,8 @@ double f4(int two_s_bra, int two_s_mid, int two_s_ket, int two_k1, int two_k2, i
     return ph * pre * wigner_6j(two_k1, two_k2, two_k, two_s_ket, two_s_bra, two_s_mid);
 }
 
-double c_adj(int two_s_bra, int two_s_ket, int two_k) {
-    if (g_mode != SymMode::SU2)
+double SymmetryRules::c_adj(int two_s_bra, int two_s_ket, int two_k) const {
+    if (!spin_adapted())
         return 1.0;
     if (!triangle(two_s_ket, two_k, two_s_bra))
         return 0.0;
@@ -160,11 +147,112 @@ double c_adj(int two_s_bra, int two_s_ket, int two_k) {
     return phase(two_s_ket - two_s_bra + two_k) * std::sqrt((two_s_ket + 1.0) / (two_s_bra + 1.0));
 }
 
-const SymmetryRules& symmetry_rules() {
-    static const SymmetryRules u1{SymMode::U1, 4, &block_dot_factor, &term_factor, &c_adj};
-    static const SymmetryRules uhf{SymMode::UHF_U1, 4, &block_dot_factor, &term_factor, &c_adj};
-    static const SymmetryRules su2{SymMode::SU2, 3, &block_dot_factor, &term_factor, &c_adj};
-    switch (g_mode) {
+double SymmetryRules::block_dot(int two_k_src,
+                                int two_k_dot,
+                                int two_k_out,
+                                const SZ& srcBra,
+                                const SZ& srcKet,
+                                int a,
+                                int b,
+                                const SZ& outBra,
+                                const SZ& outKet,
+                                bool sysSide) const {
+    if (!spin_adapted())
+        return 1.0;
+    if (sysSide)
+        return f1(srcBra.two_sz,
+                  srcKet.two_sz,
+                  two_k_src,
+                  dot_qn(a).two_sz,
+                  dot_qn(b).two_sz,
+                  two_k_dot,
+                  outBra.two_sz,
+                  outKet.two_sz,
+                  two_k_out);
+    return f1(dot_qn(a).two_sz,
+              dot_qn(b).two_sz,
+              two_k_dot,
+              srcBra.two_sz,
+              srcKet.two_sz,
+              two_k_src,
+              outBra.two_sz,
+              outKet.two_sz,
+              two_k_out);
+}
+
+double SymmetryRules::term(int two_k, const SZ& lBra, const SZ& lKet, const SZ& rBra, const SZ& rKet, const SZ& target)
+    const {
+    if (!spin_adapted())
+        return 1.0;
+    return f2(lBra.two_sz, lKet.two_sz, rBra.two_sz, rKet.two_sz, target.two_sz, two_k);
+}
+
+double SymmetryRules::dot_move(const SZ& left,
+                               int dot,
+                               const SZ& left_dot,
+                               const SZ& right,
+                               const SZ& dot_right,
+                               const SZ& target) const {
+    if (!spin_adapted())
+        return 1.0;
+    return f3(left.two_sz, dot_qn(dot).two_sz, left_dot.two_sz, right.two_sz, target.two_sz, dot_right.two_sz);
+}
+
+namespace {
+
+// The bra spins a rank-k tensor reaches from a ket spin of k, the least that no triangle cuts:
+// 2k + 1.
+int bra_spins(int two_k) {
+    int n = 0;
+    for (int two_s = 0; two_s <= 2 * two_k; ++two_s)
+        n += triangle(two_k, two_k, two_s) ? 1 : 0;
+    return n;
+}
+
+// The rank channels 2k of a two-index tensor operator.
+constexpr int kPairRanks[2] = {0, 2};
+
+} // namespace
+
+int SymmetryRules::pair_class(int mi, int mj) const {
+    if (spin_adapted())
+        return mi == mj ? 1 : 0;
+    return mi == mj ? 2 : ((mi & 1) == (mj & 1) ? 0 : 1);
+}
+
+std::vector<double> SymmetryRules::pair_class_weights() const {
+    if (!spin_adapted())
+        return {2.0, 1.0, 0.9};
+    // A and B in every rank channel, the diagonal A only where it exists
+    double off = 0.0, diag = 0.0;
+    for (const int two_k : kPairRanks) {
+        const double n = bra_spins(two_k);
+        off += 2.0 * n;
+        diag += (diagonal_a(two_k) ? 2.0 : 1.0) * n;
+    }
+    const double unit = 2.0 * bra_spins(0);
+    return {off / unit, diag / unit};
+}
+
+PairTerms SymmetryRules::pair_terms(int mi, int mj, int slot) const {
+    const bool off = mi < mj;
+    PairTerms t;
+    t.a = off || diagonal_a(slot);
+    t.a_mult = off ? 2.0 : 1.0;
+    t.b_mult = off && spin_adapted() ? 2.0 : 1.0;
+    t.b_hc = off || spin_adapted();
+    return t;
+}
+
+double SymmetryRules::s_key_weight() const {
+    return spin_adapted() ? bra_spins(1) : 1.0;
+}
+
+const SymmetryRules& symmetry_rules(SymMode m) {
+    static const SymmetryRules u1{SymMode::U1, 4};
+    static const SymmetryRules uhf{SymMode::UHF_U1, 4};
+    static const SymmetryRules su2{SymMode::SU2, 3};
+    switch (m) {
         case SymMode::SU2:
             return su2;
         case SymMode::UHF_U1:

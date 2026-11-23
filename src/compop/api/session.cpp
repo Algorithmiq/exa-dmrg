@@ -476,7 +476,8 @@ double Session::trial_start(std::vector<BlockC> chain,
         // create it, which it only does for a non-resume run) is the one piece a fresh trial
         // start needs
         // that a restart() gets for free from the previous run's pager.
-        st_.pager = std::make_unique<BlockPager>(opts_.scratch_dir.empty() ? ooc_scratch_root() : opts_.scratch_dir);
+        st_.pager =
+            std::make_unique<BlockPager>(opts_.scratch_dir.empty() ? ooc_scratch_root() : opts_.scratch_dir, st_.sym);
         st_.pager->share_root_entries();
         st_.ooc = std::make_unique<AsyncOoc>(*st_.pager);
         for (int k = 1; k <= K - 2; ++k)
@@ -544,7 +545,6 @@ double Session::trial_isometries(const std::string& dir,
                                   m.target,
                                   order_);
         state::validate(chain);
-        const SymModeScope scope(labels); // the centre is read in the session's mode
         centre = read_centre(dir, m);
         record = m.best;
     });

@@ -154,8 +154,9 @@ on the wrong sectors. The value 0 means `max_bond`.
 implements @eq-warmup-mu and the selection, called by `BlockHSeeder` with the target
 @eq-warmup-target
 ([`src/compop/sweep/warmup.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/warmup.cpp)).
-A spin-adapted run uses `Su2Ops::warmup`, which in addition excludes spins that cannot be
-coupled to the target ([chapter 16](/theory/16-spin-adaptation#sec-su2-bond)).
+In a spin-adapted run `BlockHSeeder` selects multiplets and in addition excludes the block
+spins above `SymmetryRules::spin_cap`, which cannot be coupled to the target
+([chapter 16](/theory/16-spin-adaptation#sec-su2-bond)).
 
 </Callout>
 
@@ -348,7 +349,7 @@ available.
 |---|---|---|---|
 | order of the orbitals | @eq-order-k, @eq-order-laplacian | `exchange_interaction_matrix`, `fiedler_order`, `canonical_fiedler_sign`, `ReorderOptions`, `ReorderMode`, `permute_orbitals`, `to_orbital_order`, `check_order` | `src/compop/core/reorder.cpp` |
 | choice of the order in a session | | `Session::resolve_order` | `src/compop/api/session.cpp` |
-| warm-up selection | @eq-warmup-target, @eq-warmup-mu | `lowest_h_eigvecs`, `BlockHSeeder`, `Su2Ops::warmup` | `src/compop/sweep/seed.cpp`, `src/compop/sweep/warmup.cpp`, `src/compop/sweep/ops_su2.cpp` |
+| warm-up selection | @eq-warmup-target, @eq-warmup-mu | `lowest_h_eigvecs`, `BlockHSeeder`, `SymmetryRules::spin_cap` | `src/compop/sweep/seed.cpp`, `src/compop/sweep/warmup.cpp`, `include/compop/core/symmetry.hpp` |
 | kinds of start | | `StartState`, `StartKind`, `ChainSeeder` | `src/compop/sweep/start_state.cpp`, `src/compop/sweep/warmup.cpp` |
 | retained state, new Hamiltonian | | `Session::restart` | `src/compop/api/session.cpp` |
 | matrix product state from outside | | `Session::trial_mps`, `Session::export_isometries`, `state::validate`, `state::to_blockc` | `src/compop/api/session.cpp`, `src/compop/state/mps.cpp` |

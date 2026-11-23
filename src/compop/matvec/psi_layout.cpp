@@ -30,7 +30,11 @@ std::vector<double> PsiLayout::pack(const DotBlockVec& v) const {
         for (const BlockVec::Blk& b : v.blk[cc].blocks)
             in[cc].emplace(block_key(b.r0, b.c0), &b.m);
     std::vector<double> P(static_cast<std::size_t>(total), 0.0);
-    for (const Blk& b : blk) {
+    // the blocks land at disjoint offsets: copied in parallel
+    const long nb = static_cast<long>(blk.size());
+#pragma omp parallel for schedule(dynamic, 8)
+    for (long i = 0; i < nb; ++i) {
+        const Blk& b = blk[static_cast<std::size_t>(i)];
         const auto& m = in[static_cast<std::size_t>(b.cc)];
         const auto it = m.find(block_key(b.r0, b.c0));
         if (it != m.end())
@@ -40,11 +44,24 @@ std::vector<double> PsiLayout::pack(const DotBlockVec& v) const {
 }
 
 DotBlockVec PsiLayout::unpack(const std::vector<double>& packed) const {
+    // The block list in layout order first, then every block built from its range in parallel.
     DotBlockVec v;
+    for (const Blk& b : blk)
+        v.blk[static_cast<std::size_t>(b.cc)].blocks.push_back({b.r0, b.c0, DenseMatrix()});
+    std::vector<DenseMatrix*> dst;
+    dst.reserve(blk.size());
+    std::array<std::size_t, 16> at{};
     for (const Blk& b : blk) {
-        DenseMatrix m(b.rows, b.cols, 0.0);
-        std::copy(packed.begin() + b.off, packed.begin() + b.off + b.rows * b.cols, m.data().begin());
-        v.blk[static_cast<std::size_t>(b.cc)].blocks.push_back({b.r0, b.c0, std::move(m)});
+        const std::size_t cc = static_cast<std::size_t>(b.cc);
+        dst.push_back(&v.blk[cc].blocks[at[cc]++].m);
+    }
+    const long nb = static_cast<long>(blk.size());
+#pragma omp parallel for schedule(dynamic, 8)
+    for (long i = 0; i < nb; ++i) {
+        const Blk& b = blk[static_cast<std::size_t>(i)];
+        const auto first = packed.begin() + b.off;
+        *dst[static_cast<std::size_t>(i)] =
+            DenseMatrix(b.rows, b.cols, std::vector<double>(first, first + static_cast<long>(b.rows) * b.cols));
     }
     return v;
 }
@@ -118,7 +135,7 @@ void PsiLayout::unpack_cols(const double* wide, int a, double* cols) const {
 PsiLayout psi_layout_u1(const SZ& target, const std::vector<SecRange>& Ls, const std::vector<SecRange>& Rs) {
     PsiLayout L;
     long long off = 0;
-    for_each_canonical_block(target, Ls, Rs, [&](int cc, int li, int rj) {
+    for_each_canonical_block(symmetry_rules(SymMode::U1), target, Ls, Rs, [&](int cc, int li, int rj) {
         const SecRange& l = Ls[static_cast<std::size_t>(li)];
         const SecRange& r = Rs[static_cast<std::size_t>(rj)];
         L.blk.push_back({cc, li, rj, l.start, r.start, l.len, r.len, static_cast<int>(off)});
@@ -135,7 +152,7 @@ PsiLayout psi_layout_u1(const SZ& target, const std::vector<SecRange>& Ls, const
     return L;
 }
 
-PsiLayout psi_layout_su2(const SU2Heff& h) {
+PsiLayout psi_layout_su2(const CompH& h) {
     // canonical_psi_su2's order: per dot pair, the (L entry, R entry) pairs in the target
     std::array<std::vector<std::array<int, 2>>, 16> per_cc;
     for (int a = 0; a < static_cast<int>(h.cbL.e.size()); ++a)
@@ -143,7 +160,8 @@ PsiLayout psi_layout_su2(const SU2Heff& h) {
             const CoupledEntry& ea = h.cbL.e[static_cast<std::size_t>(a)];
             const CoupledEntry& eb = h.cbR.e[static_cast<std::size_t>(b)];
             if (in_target_su2(ea, eb, h.target))
-                per_cc[static_cast<std::size_t>(dot_pair(ea.dot, eb.dot))].push_back({a, b});
+                per_cc[static_cast<std::size_t>(symmetry_rules(SymMode::SU2).dot_pair(ea.dot, eb.dot))].push_back(
+                    {a, b});
         }
     PsiLayout L;
     long long off = 0;

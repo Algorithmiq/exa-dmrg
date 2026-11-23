@@ -1,5 +1,6 @@
 #pragma once
 
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -19,7 +20,7 @@
 
 namespace compop {
 
-struct SU2Heff;
+struct CompH;
 
 // The interface of a chain expansion: this rank's units, their chains and the diagonal.
 class ChainExpander {
@@ -30,8 +31,11 @@ public:
     virtual void prepare() {}
     // The packed Ψ/σ layout the chains address.
     const PsiLayout& layout() const { return layout_; }
-    // This rank's units.
+    // This rank's units, and the units of every rank.
     virtual long size() const = 0;
+    virtual long total() const = 0;
+    // The block operators unit u reads (nullptr: the identity), for the operand census.
+    virtual void operands(long u, const BlockSparseOp*& L, const BlockSparseOp*& R) const = 0;
     // The chains of unit u, with U/V offsets local to the unit; called concurrently for distinct units.
     virtual void expand(long u, UnitChains& out) const = 0;
     // The cost key of unit u (COMPOP_COST_DUMP), when the units carry keys.
@@ -41,6 +45,8 @@ public:
     virtual std::string describe(long u) const { return "u=" + std::to_string(u); }
     // The diagonal of the bond Hamiltonian over the canonical structure (the Davidson preconditioner).
     virtual DotBlockVec diagonal() const = 0;
+    // Frees the units and the layout once the device holds the plan.
+    virtual void release_units() {}
 
 protected:
     PsiLayout layout_;
@@ -61,6 +67,13 @@ public:
         bool odd;                // apply the N(sys) coupling parity
         int owner;               // the rank that applies it
         int key = -1;            // cost key
+        // The rows of one operator it applies (HTerm::keep_side / keep).
+        signed char keep_side = -1;
+        std::shared_ptr<const KeepRows> keep;
+        // The rows [first, second) of sector s (len rows) it applies of its operator on `side`.
+        std::pair<int, int> rows(int side, int s, int len) const {
+            return KeepRows::of(keep_side == side ? keep.get() : nullptr, s, len);
+        }
     };
     // Ls / Rs: the L / R block sectors the operators index (ML / MR states); target: the sector of
     // Ψ and σ.
@@ -75,16 +88,19 @@ public:
     // list is not regrouped and every unit is this rank's.
     void units(const TermList& terms, const Distribution& dist);
     long size() const override { return hi_ - lo_; }
-    // The units of every rank, and this rank's unit u.
-    long total() const { return static_cast<long>(units_.size()); }
+    long total() const override { return static_cast<long>(units_.size()); }
+    // This rank's unit u.
     const Unit& unit(long u) const { return units_[static_cast<std::size_t>(lo_ + u)]; }
+    void operands(long u, const BlockSparseOp*& L, const BlockSparseOp*& R) const override {
+        L = unit(u).OL;
+        R = unit(u).OR;
+    }
     // The L / R block sectors.
     const std::vector<SecRange>& Ls() const { return Ls_; }
     const std::vector<SecRange>& Rs() const { return Rs_; }
     // The packed layout and its lookup tables (the CPU matvec needs neither).
     void prepare() override;
-    // Frees the units and the layout once the device holds the plan.
-    void release_units();
+    void release_units() override;
 
     void expand(long u, UnitChains& out) const override;
     bool has_cost_keys() const override { return true; }
@@ -112,25 +128,40 @@ private:
 // The spin-adapted expansion. A chain's weight depends on the input and output coupled entries of
 // both sides (chain_weight_su2), so the units are the terms themselves: each expands into one
 // chain per (Ψ block, effective L block, effective R block, output entry pair), the weight on the
-// chain's reduction. A term with the identity on both blocks reads an explicit identity on the L
+// chain's reduction. Every chain becomes stage 1 U = Ψ · op(R block), stage 2 V = op(L block) · U
+// and a ζ-reduction σ(o1, o2) += ζ · V: the stage-1 slot is keyed by (Ψ block, output R block
+// sector), the same intermediate for every output entry that shares the R block, and the stage-2
+// slot by (output entry pair, weight), so chains into the same output with the same weight share
+// it and the weight is its ζ. Both GEMM stages run with alpha 1. A term with the identity on the
+// R block reads Ψ directly in stage 2, one with the identity on the L block reduces its stage-1
+// slot directly, and one with the identity on both blocks reads an explicit identity on the L
 // block, which the expander owns.
 class SU2ChainExpander final : public ChainExpander {
 public:
     // h: the bond's coupled bases and sectors; it must outlive the expander.
-    SU2ChainExpander(const SymmetryRules& rules, const SU2Heff& h);
+    SU2ChainExpander(const SymmetryRules& rules, const CompH& h);
     // The packed layout, its lookup tables and the identity, before the first expand.
     void prepare() override;
     // The units: the terms of the list this rank owns (dist), in list order. The list must outlive
     // the expander.
     void units(const TermList& terms, const Distribution& dist);
+    // Every term of the list as a unit.
+    void units(const TermList& terms);
     long size() const override { return static_cast<long>(owned_.size()); }
+    long total() const override { return terms_ ? static_cast<long>(terms_->size()) : 0; }
+    void operands(long u, const BlockSparseOp*& L, const BlockSparseOp*& R) const override;
     void expand(long u, UnitChains& out) const override;
-    // Over every term of the bond: the diagonal is replicated, not owner-sliced.
+    bool has_cost_keys() const override { return true; }
+    int cost_key(long u) const override {
+        return (*terms_)[static_cast<std::size_t>(owned_[static_cast<std::size_t>(u)])].cost_key;
+    }
+    // Over this rank's units: above one rank a partial that the solve completes.
     DotBlockVec diagonal() const override;
+    void release_units() override;
 
 private:
     const SymmetryRules& rules_;
-    const SU2Heff& h_;
+    const CompH& h_;
     const TermList* terms_ = nullptr;
     std::vector<long> owned_;
     bool prepared_ = false;

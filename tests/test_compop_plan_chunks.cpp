@@ -9,7 +9,8 @@
 // entries of a run sharing the key and in plan order, lanes dealt round-robin and joins at the
 // colour changes; the reductions grouped by σ block in first-occurrence order. The colours keep
 // their contract (the GEMMs into one U or V slot carry the colours 0, 1, ... in plan order), and the
-// host executor on the HostColour schedule reproduces the matvec.
+// host executor on the HostColour schedule reproduces the matvec. Some chains run in the other
+// contraction order (op(O^L) · Ψ first).
 //
 // Usage: test_compop_plan_chunks <fcidump>
 
@@ -26,9 +27,15 @@
 #include "compop/matvec/executor.hpp"
 #include "compop/matvec/schedule.hpp"
 #include "compop/store/renorm_block.hpp"
+#include "test_run.hpp"
 #include "test_util.hpp"
 
 using namespace compop;
+using dmrg_test::test_run;
+
+namespace {
+const SymmetryRules& u1 = symmetry_rules(SymMode::U1);
+} // namespace
 
 namespace {
 
@@ -50,7 +57,7 @@ RenormBlock cap_block(RenormBlock blk, int Mmax) {
     DenseMatrix C(blk.dim(), static_cast<int>(keep.size()), 0.0);
     for (int c = 0; c < static_cast<int>(keep.size()); ++c)
         C(keep[c], c) = 1.0;
-    return truncate_block(blk, C);
+    return truncate_block(u1, blk, C);
 }
 
 double maxdiff(const DenseMatrix& a, const DenseMatrix& b) {
@@ -60,18 +67,37 @@ double maxdiff(const DenseMatrix& a, const DenseMatrix& b) {
     return d;
 }
 
-// The batching key of a stage entry under the storage orientations.
-using Key = std::tuple<int, int, int, int, int, int, int>;
+// The batching key of a stage entry under the storage orientations: the stored operand is the left
+// factor (op(O) is m × k) or the right one (k × n).
+using Key = std::tuple<int, int, int, int, int, int, int, int>;
+Key key_of(int color, bool left, bool trans, int ld, int m, int n, int k, double sgn, bool str) {
+    const bool t = trans != str;
+    return {color, left, t, m, n, k, str ? (left ? (t ? m : k) : (t ? k : n)) : ld, sgn < 0};
+}
 Key key_of(const MatvecPlan::G1& e, const std::vector<char>& tr) {
-    const bool str = tr[static_cast<std::size_t>(e.b_op)] != 0, t = e.transB != str;
-    return {e.color, t, e.rows, e.cols, e.k, str ? (t ? e.k : e.cols) : e.b_ld, e.sgn < 0};
+    return key_of(e.color,
+                  e.op_left,
+                  e.transB,
+                  e.b_ld,
+                  e.rows,
+                  e.cols,
+                  e.k,
+                  e.sgn,
+                  tr[static_cast<std::size_t>(e.b_op)]);
 }
 Key key_of(const MatvecPlan::G2& e, const std::vector<char>& tr) {
-    const bool str = tr[static_cast<std::size_t>(e.a_op)] != 0, t = e.transA != str;
-    return {e.color, t, e.rows, e.cols, e.k, str ? (t ? e.rows : e.k) : e.a_ld, e.sgn < 0};
+    return key_of(e.color,
+                  !e.op_right,
+                  e.transA,
+                  e.a_ld,
+                  e.rows,
+                  e.cols,
+                  e.k,
+                  e.sgn,
+                  tr[static_cast<std::size_t>(e.a_op)]);
 }
 Key key_of(const GemmRun& r) {
-    return {r.color, r.trans, r.m, r.n, r.k, r.op_ld, r.alpha < 0};
+    return {r.color, r.op_left, r.trans, r.m, r.n, r.k, r.op_ld, r.alpha < 0};
 }
 
 // One stage of a chunk: the runs [rlo, rhi) cover the entries [elo, ehi) once.
@@ -207,17 +233,17 @@ int main(int argc, char** argv) {
     const Integrals ints{&fd};
     const DenseMatrix none;
     double worst = 0.0;
-    long over = 0, checked = 0, bad_schedules = 0;
+    long over = 0, checked = 0, bad_schedules = 0, other = 0;
     for (const int b : {2, K / 2, K - 4}) {
-        RenormBlock L = init_renorm_block(0, ints, complement(K, 0, 0));
+        RenormBlock L = init_renorm_block(u1, 0, ints, complement(K, 0, 0));
         for (int p = 1; p <= b - 1; ++p)
-            L = cap_block(grow_renorm(L, p, ints, complement(K, 0, p), none), 24);
-        RenormBlock R = init_renorm_block(K - 1, ints, complement(K, K - 1, K - 1));
+            L = cap_block(grow_renorm(test_run(), L, p, ints, complement(K, 0, p), none), 24);
+        RenormBlock R = init_renorm_block(u1, K - 1, ints, complement(K, K - 1, K - 1));
         for (int q = K - 2; q >= b + 2; --q)
-            R = cap_block(grow_renorm_left(R, q, ints, complement(K, q, K - 1), none), 24);
+            R = cap_block(grow_renorm_left(test_run(), R, q, ints, complement(K, q, K - 1), none), 24);
         for (const bool sys_normal : {true, false}) {
-            U1Matvec fb;
-            fb.build(build_comp(L, b, R, b + 1, ints, fd.nelec, fd.ms2, sys_normal, false));
+            CompMatvec fb;
+            fb.build(test_run(), build_comp(test_run(), L, b, R, b + 1, ints, fd.nelec, fd.ms2, sys_normal, false));
             const SZ target{fd.nelec, fd.ms2};
             DotBlockVec psi = fb.diagonal(); // any vector on the canonical structure
             unsigned long s = 0x9e3779b97f4a7c15UL + static_cast<unsigned long>(b);
@@ -229,21 +255,24 @@ int main(int argc, char** argv) {
                         s ^= s << 17;
                         x = static_cast<double>(s % 20001) / 10000.0 - 1.0;
                     }
-            const DenseMatrix ref = fb.apply_bs(psi).to_dense(4 * fb.ML, 4 * fb.MR);
+            const DenseMatrix ref = fb.apply_bs(psi).to_dense(u1, 4 * fb.ML, 4 * fb.MR);
             for (const long budget : {1L, 64L, 4096L, 65536L, 1L << 24}) {
                 fb.set_chunk_budget(budget);
                 const MatvecPlan plan = fb.make_device_plan();
-                const double d = maxdiff(fb.apply_bs_via_plan(plan, psi).to_dense(4 * fb.ML, 4 * fb.MR), ref);
+                const double d = maxdiff(fb.apply_bs_via_plan(plan, psi).to_dense(u1, 4 * fb.ML, 4 * fb.MR), ref);
                 worst = std::max(worst, d);
                 bad_schedules += schedule_ok(plan) && host_schedule_ok(plan) ? 0 : 1;
+                for (const MatvecPlan::G1& e : plan.g1)
+                    other += e.op_left ? 1 : 0;
                 const HostExecutor hx(plan);
                 const DotBlockVec hs = plan.psi.unpack(hx.apply(plan.psi.pack(psi)));
-                worst = std::max(worst, maxdiff(hs.to_dense(4 * fb.ML, 4 * fb.MR), ref));
+                worst = std::max(worst, maxdiff(hs.to_dense(u1, 4 * fb.ML, 4 * fb.MR), ref));
                 // extents: a chunk above the budget must be a single term — recognisable as a chunk
                 // whose entries all come from one term; the plan does not record terms, so the check
                 // is the weaker one that no chunk exceeds the budget by more than the bond's largest
-                // possible single-term extent (ML·MR per stage)
-                const long single = static_cast<long>(fb.ML) * fb.MR;
+                // possible single-term extent (ML·MR per stage, twice that in U when its chains run
+                // in both orders)
+                const long single = 2L * fb.ML * fb.MR;
                 for (const MatvecPlan::Chunk& c : plan.chunks) {
                     ++checked;
                     if (c.u_used > budget + single || c.v_used > budget + single)
@@ -260,8 +289,14 @@ int main(int argc, char** argv) {
             fb.set_chunk_budget(0);
         }
     }
-    std::printf("  %ld chunks checked, %ld above budget + one term; worst plan deviation %.3e\n", checked, over, worst);
+    std::printf("  %ld chunks checked, %ld above budget + one term; worst plan deviation %.3e; %ld stage-1 GEMMs "
+                "in the other order\n",
+                checked,
+                over,
+                worst,
+                other);
     CHECK(worst < 1e-10);
+    CHECK(other > 0);
     CHECK(over == 0);
     CHECK(bad_schedules == 0);
     return dmrg_test::summary();

@@ -1,6 +1,9 @@
 #pragma once
 
+#include <atomic>
+#include <cstdint>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <utility>
@@ -11,6 +14,20 @@
 #include "compop/store/residency.hpp"
 
 namespace compop {
+
+// The first bytes of one A/B spill file, read ahead of its hydration (AbPrefetch), with the stamp of
+// the file they were read from. A hydration uses them only while the file still carries that stamp,
+// and reads what lies beyond them from the file.
+struct AbPrefix {
+    char side = 0;
+    int idx = -1;
+    std::unique_ptr<char[]> bytes;
+    // The bytes held.
+    std::size_t n = 0;
+    // The stamp: device, inode, size and modification time of the file.
+    std::uint64_t dev = 0, ino = 0, size = 0;
+    std::int64_t mtime_s = 0, mtime_ns = 0;
+};
 
 // Disk-backed store for renormalized blocks (out-of-core compop): pages RenormBlocks to a scratch
 // directory so the sweep holds only O(1-2) blocks in RAM instead of all K. One file per
@@ -24,8 +41,8 @@ namespace compop {
 class BlockPager {
 public:
     // Creates "<scratch_root>/compop_ooc_<host>_<pid>_<token>/". Throws if the directory cannot
-    // be created.
-    explicit BlockPager(const std::string& scratch_root);
+    // be created. `sym` is the run's mode, the one its blocks are written and read in.
+    BlockPager(const std::string& scratch_root, SymMode sym);
     ~BlockPager();
     BlockPager(const BlockPager&) = delete;
     BlockPager& operator=(const BlockPager&) = delete;
@@ -53,16 +70,29 @@ public:
     // one more segment (a grow that streams its A/B); the first save of a block starts the file.
     // The pager keeps the identity of the block a spill belongs to; reading it into another
     // instance throws.
+    // `pre` (load_ab, load_ab_device): the file's first bytes, read ahead by AbPrefetch; ignored when
+    // the file changed since.
     void save_ab(char side, int idx, const AbOps& ops, bool append = false) const;
-    void load_ab(char side, int idx, RenormBlock& b) const;
+    void load_ab(char side, int idx, RenormBlock& b, const AbPrefix* pre = nullptr) const;
     // Device hydration (A/B host-offload + GPU): stream the spill file straight into the
     // run's A/B device region -- the host store keeps its stubs. Each full operator is
     // a bounded transient (read -> pinned upload -> freed); its blocks land at `cursor`
     // (doubles) in `dev` and are registered under the block's operand ids, so every GPU
     // consumer resolves them through the region fallback (compop_ab_ctx_set). Returns the
     // advanced cursor.
-    std::size_t load_ab_device(char side, int idx, RenormBlock& b, GpuBondCtx& reg, double* dev, std::size_t cursor)
-        const;
+    std::size_t load_ab_device(char side,
+                               int idx,
+                               RenormBlock& b,
+                               GpuBondCtx& reg,
+                               double* dev,
+                               std::size_t cursor,
+                               const AbPrefix* pre = nullptr) const;
+    // The first `cap` bytes of a block's A/B spill (all of it when it is shorter). Null when the
+    // file is missing, a read fails or `cancel` is set. Safe on any thread.
+    std::unique_ptr<AbPrefix> read_ab_prefix(char side,
+                                             int idx,
+                                             std::size_t cap,
+                                             const std::atomic<bool>& cancel) const;
     // Whether block (side, idx) has an A/B spill file.
     bool has_ab(char side, int idx) const;
     // Delete a block's files (the block and its A/B spill) once nothing reads them any more.
@@ -79,6 +109,7 @@ public:
 
 private:
     std::string dir_;
+    SymMode sym_;
     std::string root_dir_; // rank 0's directory once the truncation matrices are shared, else empty
     bool root_writer_ = true;
     mutable std::mutex ids_mu_;                              // the asynchronous front-end saves on its own thread
@@ -108,6 +139,30 @@ public:
 private:
     struct Impl;
     Impl* impl_;
+};
+
+// Background reader of the A/B spill: one file at a time is read into host memory while the bond
+// before its hydration runs, after its spill write has landed. start() replaces the read before it
+// (cancelled or dropped first, so two buffers never coexist), take() hands the read of one block
+// over once it is done. A failed read leaves nothing behind: the hydration then reads the file.
+class AbPrefetch {
+public:
+    AbPrefetch(const BlockPager& pager, AbWriter& writer);
+    // Cancels the read in flight.
+    ~AbPrefetch();
+    AbPrefetch(const AbPrefetch&) = delete;
+    AbPrefetch& operator=(const AbPrefetch&) = delete;
+    // Read at most `cap` bytes of the A/B spill of (side, idx).
+    void start(char side, int idx, std::size_t cap);
+    // The read of (side, idx) once it finished; null when the current read is another block's
+    // (left alone) or failed.
+    std::unique_ptr<AbPrefix> take(char side, int idx);
+    // Stop the read in flight and drop what is held.
+    void cancel();
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
 };
 
 } // namespace compop

@@ -103,7 +103,7 @@ nothing but their position in a list. The engine has one rule for each case:
 | owner rule | key | assigns | owns |
 |---|---|---|---|
 | pair owner | a pair of spin orbitals | by the balanced table below | the stored $A$ and $B$ of the pair, the terms that read them, the $P$ and $Q$ of the pair, density matrix elements |
-| key owner | one spin orbital $m$ | $m \bmod n_p$ | the stored $a^\dagger$ and $S$ of the spin orbital and the terms that read them |
+| key owner | one spin orbital $m$ | $m \bmod n_p$ | the stored $a^\dagger$ and $S$ of the spin orbital and the terms that read them, unless @sec-mpi-s-split divides these |
 | position owner | position $t$ in a list that all ranks build identically | $t \bmod n_p$ | terms over operators that every rank holds |
 | replicated | none | rank 0 | contributions from operators that every rank holds, such as $H^X$ |
 
@@ -134,8 +134,8 @@ For a block $x$ and a class $c$ of pairs (equal spins, opposite spins, or both i
 equal) let $n_{x,c}$ be the number of pairs of the class in the block and $C_{x,c,r}$ the
 number already given to rank $r$. Let further $W_{x,r}$ be the cost already given to rank
 $r$ in the block and $W_x$ the cost of all its pairs, with a weight $w_c$ per pair of
-$2.0$, $1.0$ and $0.9$ for the three classes. A pair of class $c$ goes to the rank with the
-smallest
+$2.0$, $1.0$ and $0.9$ for the three classes (@sec-mpi-su2 gives the classes of the
+spin-adapted mode). A pair of class $c$ goes to the rank with the smallest
 
 <Equation id="eq-mpi-balance">
 
@@ -160,16 +160,20 @@ same rank. A pair operator is therefore never sent from one rank to another.
 
 <Callout title="In the code">
 
-@eq-owner is `compop_pair_index`, the table `compop_pair_owner_table`, and
-`compop_pair_owner` returns the entry of the table, or $p \bmod n_p$ when no table exists
-(one rank, or a library call on a communicator no run has used). The key owner is
-`compop_s_term_owner`
+@eq-owner is `compop_pair_index`
 ([`include/compop/comm/mpi.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/comm/mpi.hpp)).
-@eq-mpi-balance is `balanced_pair_owners`, called and broadcast by `compop_owner_map_setup`
+`Dist1D::pair_owner`
+([`src/compop/dist/dist_1d.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/dist/dist_1d.cpp))
+returns the entry of the table, or $p \bmod n_p$ when no table exists (one rank, or a library
+call on a communicator no run has used), and `Dist1D::s_key_owner` is the key owner.
+@eq-mpi-balance is `balanced_pair_owners`, which rank 0 evaluates and `compop_owner_map`
+broadcasts
 ([`src/compop/comm/mpi.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/comm/mpi.cpp)).
-`Dist1D::install` runs it once per run. The weight of an $S$ operator is the setting
-`owner_s_weight` (`COMPOP_OWNER_S_WEIGHT`, default 1.5). The four rules are the methods
-`pair_owner`, `s_key_owner`, `position_owner` and `replicated_owner` of `Distribution`, and
+Its input is a `PairLine`: the sites, the class of every pair and the weights $w_c$, which
+`SymmetryRules::pair_class_weights` supplies. `Dist1D::install` builds the line and the table
+once per run. The weight of an $S$ operator is the setting `owner_s_weight`
+(`COMPOP_OWNER_S_WEIGHT`, default 1.5). The four rules are the methods `pair_owner`,
+`s_key_owner`, `position_owner` and `replicated_owner` of `Distribution`, and
 `Distribution::owner` selects the rule from the identity of a stored operator.
 
 </Callout>
@@ -291,26 +295,35 @@ rank, the owner of the pair $(ij)$.
 
 Every rank therefore forms its partial sum of every $P_{ij}$ from the sources it owns. The
 partial sums are written into a device buffer whose layout lists every sector pair the
-symmetry allows, identically on all ranks. An all-reduce on the devices completes the
-buffer, and each rank keeps the operators of its own pairs. Since the complete set of formed
-operators would not fit into the memory of one GPU, the buffer is filled, completed and
-emptied in pieces of bounded size, called **slabs**. The completion of one slab runs while
-the next is being formed.
+symmetry allows, identically on all ranks, with the operators in the order of their owners. A
+reduce-scatter on the devices adds the partial sums and leaves every rank one chunk of equal
+length of the result. Each rank then sends the parts of its chunk to the owners of the
+operators they belong to, and every owner keeps its own operators. This moves about half the
+data that an all-reduce of the buffer would move, at any number of ranks. Since the complete
+set of formed operators would not fit into the memory of one GPU, the buffer is filled,
+completed and emptied in pieces of bounded size, called **slabs**. The completion of one slab
+runs while the next is being formed. The setting `pq_scatter` = 0 completes every slab by an
+all-reduce instead, after which each rank keeps its own operators.
 
 This step has a property that limits the scaling. Every rank forms and exchanges a partial
 sum of all complementary operators, whatever the number of ranks, so its cost per rank does
-not decrease with $n_p$.
+not decrease with $n_p$. The 2D grid of @sec-mpi-2d reduces the part of this exchange that
+crosses between nodes.
 
-The complementary $S$ operators of the solve are completed in the same way. When all GPUs of
-a node are connected directly, a slab of $S$ is first reduced to one rank of the node that
-owns it and then broadcast within that node, which moves less data between nodes.
+The complementary $S$ operators of the solve are formed in the same way and completed slab by
+slab with an all-reduce. When all GPUs of a node are connected directly, the completion is
+**directed**: a slab of $S$ is reduced to one rank of the node that owns its keys and then
+broadcast within that node, which moves less data between nodes.
 
 <Callout title="In the code">
 
 The forming of $P$ and $Q$ is `form_comp_P_gpu` / `form_comp_Q_gpu`
 ([`src/compop/algebra/comp_pq_forming.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/algebra/comp_pq_forming.cpp)),
-with `Distribution::pq_source_owner` and `pq_output_owner` for the two roles of a pair and
-`pq_slab_begin` / `pq_slab_end` for the completion of a slab. For $S$ the completion is chosen
+with `Distribution::pq_source_owner` and `pq_output_owner` for the two roles of a pair. The
+completion by reduce-scatter is `form_group_columns`, the path of the 2D grid with one column
+(`pq_columns`), with the collectives `Distribution::col_slab_begin` / `col_slab_end` and
+`col_chunks_to_rows`. The all-reduce of `pq_scatter` = 0 is `form_group_slabbed` with
+`pq_slab_begin` / `pq_slab_end`. For $S$ the completion is chosen
 by `Distribution::s_completion`, and the slabs are handled by `s_slab_begin`, `s_slab_end`,
 `s_slab_hand_on` and `s_slab_landed`, called from
 [`src/compop/heff/comp_s.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/heff/comp_s.cpp).
@@ -321,6 +334,122 @@ transport the partial sums are block-sparse operators in host memory, completed 
 ([`src/compop/comm/mpi_ops.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/comm/mpi_ops.cpp)).
 It sums in one step when a hash of the block structure agrees on all ranks, and otherwise
 first extends every rank to the union of the blocks.
+
+</Callout>
+
+## Splitting the $S$ keys [#sec-mpi-s-split]
+
+The key owner of @sec-mpi-owners gives the $S$ operator of a spin orbital, and the terms of
+the matrix–vector product that read it, to one rank. A bond has two $S$ keys per orbital of
+the chain (one in the spin-adapted mode), so once the ranks outnumber them the ranks without a
+key wait for the others. Near
+the ends of the chain, where the $S$ couplings carry most of the work of a bond, a few keys
+hold all of it.
+
+The **S split** divides the work of a key over several ranks without additional arithmetic.
+A **part** of the complementary $S_{i\sigma}$ of one half is a range of the row sectors of its
+operator, over all of its factors. The rank of a part receives only these rows of the
+completed operator and applies the coupling terms of the key with them. Every block of $S$ is
+thus applied exactly once, and the parts of a key write to disjoint rows of $\sigma$ in the
+terms that are not transposed. Where the operator stands on the left block, the plan drops the
+first-stage products whose result no row of the part reads
+([chapter 7](/theory/07-matvec)), so the parts do not repeat them either.
+
+The parts are chosen at every bond from the structure alone. Every rank counts the
+floating-point operations of its own other terms as the plan will lay them out, and one
+all-gather makes these loads known on all ranks. Every key is costed by row sector in the same
+way and cut at sector boundaries into parts of about a quarter of the even share of the $S$
+work per rank. The parts are then placed, the largest first, on the rank with the least load.
+The $S$ work thereby also fills the gaps that the pair owners leave, which an even split of
+$S$ alone would not. When the completion of $S$ is directed (@sec-mpi-forming), whole keys
+are first placed on nodes and each node cuts its keys over its own ranks, so that the parts of
+a key share a node. A key whose parts lie on several nodes is completed by an all-reduce.
+
+The setting `s_split` (`COMPOP_S_SPLIT`) selects when the split is used: 0 never, 1 when the
+ranks outnumber the $S$ keys of the bond, 2 at every number of ranks above one. The default
+is 1 in the U(1) mode and 2 in the spin-adapted mode (@sec-mpi-su2). The stored $a^\dagger$
+and $S$ keep their key owner, and the memory plan counts the rows of a rank's parts
+([chapter 10](/theory/10-memory#sec-mem-plan)).
+
+<Callout title="In the code">
+
+`place_s_parts` cuts and places the parts, `s_split_at` decides whether a bond splits, and
+`SSplit`, `SPart` and `SCost` hold the parts and their costs
+([`src/compop/dist/s_split.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/dist/s_split.cpp),
+[`include/compop/dist/distribution.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/dist/distribution.hpp)).
+`form_split_s` and `form_split_s_su2`
+([`src/compop/heff/comp_build.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/heff/comp_build.cpp))
+count the loads with `rank_loads` and the keys with `U1TermCost` and `SU2TermCost`
+([`src/compop/matvec/term_cost.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/matvec/term_cost.cpp)),
+call `Distribution::s_split` and form $S$ with the placement. `comp_S_region_reduce`
+([`src/compop/heff/comp_s.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/heff/comp_s.cpp))
+downloads the rows of a rank's parts, and `Distribution::s_parts_group` chooses the completion
+of a split key. `forecast_matvec`
+([`src/compop/matvec/estimate.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/matvec/estimate.cpp))
+counts the share of a rank.
+
+</Callout>
+
+## The 2D grid [#sec-mpi-2d]
+
+In the distribution of the preceding sections, called **1D**, every rank forms a partial sum
+of every complementary operator of a bond, and the completion of these sums crosses between
+the nodes in full. The **2D grid** arranges the $n_p = P_r P_c$ ranks in $P_r$ rows and $P_c$
+columns. Rank $r$ sits in row $\lfloor r / P_c \rfloor$ and column $r \bmod P_c$, and a row
+lies on one node, or consists of whole nodes when it has more ranks than a node. The rows and
+the columns get communicators of their own and, with NCCL, device communicators of their own.
+The owner rules are those of @sec-mpi-owners.
+
+**Forming by columns.** The rows of the complementary operators of each forming group are cut
+into $P_c$ ranges of about equal cost, inside a sector where one sector costs more than the
+share of a column. Column $c$ forms its range of rows of every output from the sources of its
+whole row: the ranks of a row exchange the row slices of the pair operators they own, which
+stays within a node, and form them with one product over the sources of the row. The column
+then completes each slab by a reduce-scatter onto the rows of the owners, and every owner
+gathers the slices of its operators from the ranks of its row. Only the rows of a column cross
+between the nodes. The completion by reduce-scatter of @sec-mpi-forming is this path with one
+column. With `dist2d_comps` = 1 the $S$ operators of the matrix–vector product are formed by
+columns in the same way. By default they keep the directed completion.
+
+**The matrix–vector product by cells.** With `dist2d` = 2 the pairs are first distributed over
+the rows by the balanced table of @eq-mpi-balance, and then to a storage rank within the row.
+All ranks of a row compute the terms of the row's pairs, each with the rows of the formed $P$
+and $Q$ that its column formed, so the formed operators are not gathered. The normal pair
+operators of the row's pairs are broadcast within the row once per bond. The rows of the
+complementary block are divided over the columns by the work their terms counted at the
+previous visit of the bond, or by an estimate from the blocks of $\Psi$ at the first visit.
+`dist2d_ranges` selects whether sectors stay whole (0), whether a sector that costs more than
+the share of a column is cut into ranges (1, the default), or whether every sector is cut into
+$P_c$ ranges (2). A bond whose division runs inside sectors applies the matrix–vector product
+to one Davidson vector at a time. A bond whose formed operators or row copies do not fit into
+device memory runs as with `dist2d` = 1.
+
+The results agree with those of the 1D distribution to rounding, and with one column a run is
+bit-identical to it. The grid is selected by the session arguments `distribution="2d"` and
+`dist2d_cols`, the number of columns (0 for the ranks per node), or by the settings `dist2d`,
+`dist2d_cols`, `dist2d_ranges` and `dist2d_comps`. It is available in the U(1) mode. A run
+that cannot have the grid stops on every rank with the reason: a number of ranks that is not a
+multiple of the columns, a row across nodes that also hold other rows, or a communicator of an
+axis that does not come up.
+
+<Callout title="In the code">
+
+`Dist2D`
+([`src/compop/dist/dist_2d.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/dist/dist_2d.cpp))
+builds the grid (`Grid`), the communicators of its axes (`Distribution::axis_comm`) and their
+device communicators (`open_device_axes`). The cut of a forming group is `sector_cut`, the
+division of the cells `cell_cut`. The forming by columns is `form_group_columns` with its plan
+`col_plan`
+([`src/compop/algebra/comp_pq_forming.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/algebra/comp_pq_forming.cpp))
+and `comp_s_columns`
+([`src/compop/heff/comp_s_columns.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/heff/comp_s_columns.cpp)),
+with the collectives `Distribution::row_exchange`, `col_slab_begin` and `col_chunks_to_rows`.
+`Distribution::set_bond_cells` records whether a bond computes by cells, `BondOps::replicate_row_ab`
+copies the pair operators within a row, and `cells_cost` counts the work per sector
+([`src/compop/sweep/bond_ops.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/bond_ops.cpp)).
+`make_run_context`
+([`src/compop/sweep/run_setup.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/run_setup.cpp))
+builds the grid and prints it in the line `[compop] 2D distribution:`.
 
 </Callout>
 
@@ -336,8 +465,9 @@ The remaining steps of a bond follow the same pattern of owner, partial sum and 
 - **Decimation:** The density matrix is block-diagonal in the sectors
   ([chapter 3](/theory/03-algorithm#eq-rho)), and each sector is diagonalized independently. The
   sectors are assigned to the ranks, the largest first and each to the rank with the least
-  work so far, where the work of a sector of dimension $d$ counts as $d^3$. Two all-reduces
-  then give every rank all eigenvalues and eigenvectors.
+  work so far, where the work of a sector of dimension $d$ counts as $d^3$. One all-reduce
+  then gives every rank all eigenvalues. Every rank selects the kept states from them in the
+  same way, and a second all-reduce gives it the kept eigenvectors only.
 - **Prediction:** The transformation of the wavefunction into the basis of the next bond is
   divided into independent parts by the same kind of assignment and completed by one
   all-reduce.
@@ -432,7 +562,9 @@ within a process cannot be used for the comparison, because most launchers show 
 its GPU as number 0. If two ranks share a GPU, or NCCL fails to start on any rank, all ranks
 continue with the next transport. The run prints the transport it uses once at its start.
 The setting `device_mpi` (`COMPOP_DEVICE_MPI`: −1 automatic, 0 through host memory without
-NCCL, 1 device addresses) overrides the choice.
+NCCL, 1 device addresses) overrides the choice. On the 2D grid of @sec-mpi-2d the
+communicators of the rows and the columns take their NCCL communicators from that of the run,
+and the exchanges within a row use the connections between the GPUs of a node.
 
 A rank finds its GPU by itself when `gpu_device="auto"` is given. It takes the GPU whose
 number equals its own position among the ranks of its node, or GPU 0 when the launcher shows
@@ -461,10 +593,12 @@ The ranks of a node are found by `compop_node_leader`, `compop_node_local_rank` 
 
 Every collective is recorded with its number of calls, its volume and the time the rank
 spent waiting in it. The per-sweep summary of [chapter 12](/theory/12-profiling) prints these
-figures by purpose. Three environment variables add diagnostics: `COMPOP_COMM_SKEW` measures
-how long a rank waits for the others before a transfer starts, `COMPOP_COLL_TRACE` writes
-the sequence of collectives of every rank to a file, and `COMPOP_NET_PROBE` measures the
-throughput of the transport.
+figures by purpose. Three environment variables add diagnostics: `COMPOP_COMM_SKEW` (the
+setting `comm_skew`) places a barrier before each blocking collective, so that the time a rank
+waits for the others is booked apart from the transfer, `COMPOP_COLL_TRACE` writes the
+sequence of collectives of every rank to a file, and `COMPOP_NET_PROBE` measures the
+throughput of the transport. The summary of a sweep also splits the solve of a bond by rank
+and step ([chapter 12](/theory/12-profiling#sec-prof-summary)).
 
 <Callout title="In the code">
 
@@ -475,7 +609,37 @@ throughput of the transport.
 
 </Callout>
 
-{/* TODO(perf): insert the section "Spin-adapted runs" (id sec-mpi-su2) after the perf merge */}
+## Spin-adapted runs [#sec-mpi-su2]
+
+A spin-adapted run ([chapter 16](/theory/16-spin-adaptation)) uses the owner table of
+@sec-mpi-owners on a line of orbitals instead of spin orbitals. A site is an orbital, and both
+rank channels of a pair ($A^0$ and $A^1$, $B^0$ and $B^1$) as well as the one channel of a
+creation operator or an $S'$ key sit on it, so that one rank holds them together. The table
+has two classes of pairs, off-diagonal and diagonal. Their weights $w_c$ in @eq-mpi-balance
+count the bra sectors that their $A$ and $B$ channels reach per ket sector, one for rank 0 and
+three for rank 1, and an $S'$ key counts the two that its creation operator reaches.
+
+The terms take their owners by the same rules as in the U(1) mode. At every bond the ranks
+compare a hash of the structure of their term lists and owners, so that a rank that built a
+different list stops the run. The growth on the GPU keeps $A^k$, $B^k$ and $S'$ on their owners
+like the pairs and $S$ keys of the U(1) mode and completes $S'$ and $H^X$ in the same slabs.
+The creation operators stay on every rank, because the forming of $P'$ and $Q'$ and the terms
+of the normal half read all of them. The $S'$ keys are split by default at every number of
+ranks above one (@sec-mpi-s-split), because their couplings carry a large share of the work.
+The decimation, the prediction and the preconditioner diagonal are divided as in the U(1)
+mode. The 2D grid of @sec-mpi-2d is not available.
+
+<Callout title="In the code">
+
+`SymmetryRules::pair_site`, `pair_class`, `pair_class_weights` and `s_key_weight`
+([`src/compop/core/symmetry.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/core/symmetry.cpp))
+define the line, which `Dist1D::pair_line` assembles. `agree_terms`
+([`src/compop/heff/matvec_su2.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/heff/matvec_su2.cpp))
+compares the term lists, and `cd_distributed`
+([`src/compop/store/renorm_block.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/store/renorm_block.cpp))
+keeps the creation operators of a spin-adapted run on every rank.
+
+</Callout>
 
 ## Code map
 
@@ -485,21 +649,26 @@ throughput of the transport.
 | host collectives | @eq-mpi-partial | `compop_allreduce_sum`, `compop_reduce_doubles`, `compop_reduce_scatter_doubles`, `compop_allgather_doubles`, `compop_bcast_bytes`, `compop_allreduce_min` / `_max`, `compop_all_agree_u64`, `compop_barrier` | `src/compop/comm/mpi.cpp` |
 | device collectives | @eq-mpi-partial | `gpu_allreduce_region`, `gpu_reduce_scatter_region`, `gpu_allgather_region`, `gpu_allreduce_region_begin` / `_end`, `gpu_reduce_region_begin`, `gpu_bcast_region_node`, `gpu_allreduce_host_region` | `include/compop/comm/device_coll.hpp`, `src/compop/backend/gpu/device_coll.cu` |
 | interface of the other components | | `Distribution`, `Dist1D`, `dist_1d` | `include/compop/dist/distribution.hpp`, `src/compop/dist/dist_1d.cpp` |
-| pair number and owner | @eq-owner | `compop_pair_index`, `compop_pair_owner`, `compop_pair_owner_table`, `compop_s_term_owner` | `include/compop/comm/mpi.hpp` |
-| balanced owner table | @eq-mpi-balance | `balanced_pair_owners`, `compop_owner_map_setup`, `Dist1D::install` | `src/compop/comm/mpi.cpp`, `src/compop/dist/dist_1d.cpp` |
+| pair number and owner | @eq-owner | `compop_pair_index`, `Dist1D::pair_owner`, `Dist1D::s_key_owner` | `include/compop/comm/mpi.hpp`, `src/compop/dist/dist_1d.cpp` |
+| balanced owner table | @eq-mpi-balance | `balanced_pair_owners`, `compop_owner_map`, `PairLine`, `Dist1D::install`, `Dist1D::pair_line` | `src/compop/comm/mpi.cpp`, `src/compop/dist/dist_1d.cpp` |
 | owner rules | | `Distribution::pair_owner`, `s_key_owner`, `position_owner`, `replicated_owner`, `owner` | `include/compop/dist/distribution.hpp` |
 | stored operators per rank | | `distribute_stores`, `compop_hydrate_cd_device`, `compop_hydrate_cd`, `compop_cd_stream_run`, `compop_localize_stores` | `src/compop/store/renorm_block.cpp` |
 | terms of a rank | | owners set in `build_comp`, `Distribution::slice_units` | `src/compop/heff/comp_build.cpp`, `include/compop/dist/distribution.hpp` |
 | row-distributed Davidson | @eq-mpi-slice | `row_slice_len`, `davidson`, `allgather_host` / `reduce_scatter_host`, `allgather_device` / `reduce_scatter_device`, `sum_small` | `src/compop/solver/davidson.cpp`, `src/compop/solver/davidson_host.cpp`, `src/compop/backend/gpu/davidson.cu` |
-| forming of $P$, $Q$ | | `form_comp_P_gpu`, `form_comp_Q_gpu`, `pq_source_owner`, `pq_output_owner`, `pq_slab_begin` / `_end` | `src/compop/algebra/comp_pq_forming.cpp` |
+| forming of $P$, $Q$ | | `form_comp_P_gpu`, `form_comp_Q_gpu`, `pq_source_owner`, `pq_output_owner`, `form_group_columns`, `pq_columns`, `form_group_slabbed`, `pq_slab_begin` / `_end` | `src/compop/algebra/comp_pq_forming.cpp`, `include/compop/dist/distribution.hpp` |
 | completion of $S$ | | `s_completion`, `s_slab_begin` / `_end`, `s_slab_hand_on`, `s_slab_landed` | `src/compop/heff/comp_s.cpp`, `src/compop/dist/dist_1d.cpp` |
 | block-sparse completion on the host | | `compop_allreduce_bsops` | `src/compop/comm/mpi_ops.cpp` |
+| split of the $S$ keys | | `place_s_parts`, `s_split_at`, `SSplit`, `SPart`, `SCost`, `Distribution::s_split`, `s_parts_group`, `form_split_s`, `form_split_s_su2`, `rank_loads`, `U1TermCost`, `SU2TermCost` | `src/compop/dist/s_split.cpp`, `src/compop/heff/comp_build.cpp`, `src/compop/matvec/term_cost.cpp` |
+| 2D grid | | `Dist2D`, `Grid`, `axis_comm`, `open_device_axes`, `sector_cut`, `cell_cut`, `row_exchange`, `col_slab_begin`, `col_chunks_to_rows` | `src/compop/dist/dist_2d.cpp`, `include/compop/dist/distribution.hpp` |
+| forming by columns | | `form_group_columns`, `col_plan`, `comp_s_columns`, `comp_s_by_columns` | `src/compop/algebra/comp_pq_forming.cpp`, `src/compop/heff/comp_s_columns.cpp` |
+| matrix–vector product by cells | | `Distribution::set_bond_cells`, `BondOps::replicate_row_ab`, `cells_cost`, `cell_estimate` | `src/compop/sweep/bond_ops.cpp` |
 | growth | | `form_and_project_facs_gpu`, `filter_sh_recipe`, `ShDevice`, `allreduce_grow_sh` | `src/compop/renorm/grow_gpu.cpp`, `src/compop/algebra/recipes_u1.cpp`, `src/compop/store/renorm_block.cpp` |
 | decimation and prediction | | `decimate_owners`, `predict_unit_owners` | `src/compop/decimate/renorm_bs.cpp` |
 | measurements | | `eval_owner`, `DenseSink::finish` | `src/compop/measure/rdm12.cpp`, `src/compop/measure/sink.cpp` |
 | collective decisions | | `Distribution::authoritative`, `agree_min`, `agree_max`, `make_run_context` | `include/compop/dist/distribution.hpp`, `src/compop/sweep/run_setup.cpp` |
 | transports | | `DeviceColl`, `compop_nccl_bootstrap`, `compop_nccl_skip_reason`, `compop_mpi_gpu_aware` | `include/compop/comm/device_coll.hpp`, `src/compop/comm/mpi.cpp` |
 | nodes and GPUs | | `compop_node_leader`, `compop_node_local_rank`, `local_gpu_device`, `compop_check_one_gpu_per_rank`, `gpu_layout_fault` | `src/compop/comm/mpi.cpp`, `src/compop/comm/gpu_layout.cpp` |
-| accounting | | `comm_record`, `comm_ledger_report`, `comm_trace`, `compop_net_probe` | `src/compop/comm/commledger.cpp`, `src/compop/backend/gpu/device_coll.cu` |
-| run context | | `RunContext` | `include/compop/util/run_context.hpp` |
-| Python interface | | keywords `comm=` and `gpu_device=` | `src/compop/api/bindings.cpp` |
+| accounting | | `comm_record`, `comm_ledger_report`, `comm_skew_probe`, `comm_trace`, `compop_net_probe` | `src/compop/comm/commledger.cpp`, `src/compop/backend/gpu/device_coll.cu` |
+| spin-adapted runs | | `SymmetryRules::pair_site`, `pair_class`, `pair_class_weights`, `s_key_weight`, `agree_terms`, `cd_distributed` | `src/compop/core/symmetry.cpp`, `src/compop/heff/matvec_su2.cpp`, `src/compop/store/renorm_block.cpp` |
+| run context | | `RunContext`, `make_run_context` | `include/compop/util/run_context.hpp`, `src/compop/sweep/run_setup.cpp` |
+| Python interface | | keywords `comm=`, `gpu_device=`, `distribution=` and `dist2d_cols=` | `src/compop/api/bindings.cpp` |

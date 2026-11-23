@@ -207,7 +207,9 @@ holds, and nothing would read it. The **A/B host-offload** removes it:
 4. **Read back for the other direction:** The blocks of the opposite side were grown in the
    previous half sweep, and their stash was released long ago. Their pair operators are read
    from the spill file when the bond is prepared, into the device where they fit and into host
-   memory otherwise, and are freed together with the block.
+   memory otherwise, and are freed together with the block. The file of the block that the
+   next bond needs is read into host memory in the background while the bond before it runs,
+   so that the bond finds the data in memory instead of waiting for the disk.
 
 Two cases need more care. When the stash cannot keep the grown pair operators, because the
 growth together with the stash would not fit into device memory, the operators return to host
@@ -215,8 +217,10 @@ memory in full. When host memory cannot hold them either, each operator is hande
 spill writer as soon as the growth has completed it, and the block keeps stubs from the start.
 
 The offload moves data and approximates nothing: a run with it produces the same numbers as a
-run without it. It is active in every out-of-core GPU run with U(1) symmetry, and
-`ab_offload` = 0 (`COMPOP_AB_OFFLOAD`) switches it off.
+run without it. It is active in every out-of-core GPU run, with either symmetry, and
+`ab_offload` = 0 (`COMPOP_AB_OFFLOAD`) switches it off. The read ahead of step 4 holds at most
+the spill of one block and at most half of the host memory the rank has left. The setting
+`ab_prefetch_bytes` sets another limit, and 0 switches the read ahead off.
 
 <Callout title="In the code">
 
@@ -231,7 +235,10 @@ writer `AbWriter`
 It acts on all pair operators of a growth or on none, and only after the stash holds them.
 The flag `ab_stub` of `RenormBlock` marks a block with stubs. The read-back is
 `ChainStore::hydrate_ab` → `BlockPager::load_ab`, which skips a block the stash covers
-(`covL` / `covR`). The operator-by-operator hand-over of the last case is the `AbSink` of
+(`covL` / `covR`). The read ahead is `ChainStore::prefetch_ab`, started by the bond step for
+the next bond, with the background reader `AbPrefetch`
+([`include/compop/store/block_pager.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/store/block_pager.hpp)).
+The operator-by-operator hand-over of the last case is the `AbSink` of
 `GrowAb`, filled by the growth in
 [`src/compop/renorm/grow_gpu.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/renorm/grow_gpu.cpp)
 and appended to the spill file by `AbWriter::submit`. A host Davidson at a bond with stubs
@@ -304,7 +311,8 @@ The sets of @fig-bond-memory are:
 - **Davidson subspace:** The Krylov vectors of the solver.
 - **Executor pool and scratch:** The intermediates of the forming and of the growth
   ([chapter 9](/theory/09-gpu)).
-- **Dense batches:** The buffers of the density matrix and of the prediction.
+- **Dense batches:** The buffers of the density matrix, of its eigensolves on the device and
+  of the prediction.
 - **Grow context:** The operators of the source block that the growth reads, and the isometry.
 
 <Callout title="In the code">
@@ -404,9 +412,13 @@ The sizes come from the shape functions of @sec-mem-size and from
 `estimate_matvec_op` (the operands of the matrix–vector product), `estimate_stash_doubles`,
 `estimate_grow_res_doubles` and `estimate_sh_slabs`
 ([`src/compop/renorm/estimate.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/renorm/estimate.cpp)).
-`U1Ops::forecast_bond`
-([`src/compop/sweep/ops_u1.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/ops_u1.cpp))
-assembles the forecast at the start of each bond.
+`BondOps::forecast_bond`
+([`src/compop/sweep/bond_ops.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/bond_ops.cpp))
+assembles the forecast at the start of each bond. Under the split of the $S$ keys
+([chapter 11](/theory/11-mpi#sec-mpi-s-split)) the operands of the matrix–vector product count
+the rows of the parts a rank applies, and on a 2D grid
+([chapter 11](/theory/11-mpi#sec-mpi-2d)) `forecast_bond_blocks` adds the column slabs and the
+exchanged source slices of the forming by columns (the purposes `ColRegion` and `SrcSlices`).
 
 </Callout>
 
@@ -456,7 +468,7 @@ the matrix–vector product, whose size determines how many terms one batch can 
 
 @eq-mem-resident and the budgets of the intermediates are `plan_budget`
 ([`src/compop/matvec/budget.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/matvec/budget.cpp)),
-applied by `prepare_matvec_residency` before the plan is compiled. `U1Matvec::plan_budget_for`
+applied by `prepare_matvec_residency` before the plan is compiled. `CompMatvec::plan_budget_for`
 ([`src/compop/matvec/comp_plan.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/matvec/comp_plan.cpp))
 supplies its inputs. The decisions as pure functions of sizes, capacities and settings are
 collected in
@@ -500,7 +512,7 @@ much device memory the Davidson subspace may use.
 <Callout title="In the code">
 
 The first agreement is `BondAgreement` with `agree_bond` and `plan_agreed`, called from
-`U1Ops::forecast_bond`. The second is `SolveAgreement` with `agree_solve` and `plan_solve`,
+`BondOps::forecast_bond`. The second is `SolveAgreement` with `agree_solve` and `plan_solve`,
 called from `device_attempt`
 ([`src/compop/solver/bond_solve.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/solver/bond_solve.cpp))
 with the figures of `Matvec::agreement_figures`. Both are in
@@ -545,7 +557,8 @@ shapes of the first sweeps are still changing.
 ([`src/compop/sweep/sweep_forecast.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/sweep_forecast.cpp)).
 The combinations are the enumeration `BondMode`. The driver
 ([`src/compop/sweep/driver.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/driver.cpp))
-calls `plan_forecast` after each sweep of a U(1) GPU run that is followed by another sweep.
+calls `plan_forecast` after each sweep of a GPU run that is followed by another sweep, with
+either symmetry.
 A warm-up that grows its blocks on the device, which is the case when a run starts from given
 isometries, predicts each growth step with `forecast_warmup_grow` and prints a `[mem-plan]`
 line for a step whose prediction exceeds $R_\text{device}$
@@ -633,7 +646,7 @@ memory after every bond and after every sweep.
 
 <Callout title="In the code">
 
-The first release is `U1Matvec::release_host_operands`
+The first release is `CompMatvec::release_host_operands`
 ([`src/compop/heff/comp.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/heff/comp.cpp)),
 the second the callback `on_sources_done` of the growth
 ([`src/compop/store/renorm_block.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/store/renorm_block.cpp)).
@@ -645,19 +658,25 @@ called from the bond step and the driver.
 
 ## Spin-adapted runs [#sec-mem-su2]
 
-A spin-adapted run uses the same paging, ledger, report and second agreement. The other
-mechanisms of this chapter are not available to it at present. Every rank holds all operators
-of a block, so its working set does not shrink with the number of ranks. There is no stash,
-no A/B window and no host-offload, and no first agreement. The forecast of a spin-adapted
-bond contains what the previous bond left in device memory, the sets of the matrix–vector
-product, the Davidson subspace and the growth. The forecast of the next sweep is not made.
+A spin-adapted run ([chapter 16](/theory/16-spin-adaptation)) uses the memory management of
+this chapter as it stands: the paging, the stash and the host-offload with its read ahead, the
+forecast of a bond with both agreements, the forecast of the next sweep, the ledger and the
+report. Two differences remain. Its creation operators are held on every rank
+([chapter 11](/theory/11-mpi#sec-mpi-su2)), so this part of the working set does not shrink
+with the number of ranks. And when the Davidson solver does not fit on the device, the run
+stops instead of solving on the host, because the complementary operators of the bond exist
+only on the device. A measurement converts each bond into the U(1) form in host memory
+([chapter 16](/theory/16-spin-adaptation#sec-su2-measure)), and under the host-offload it first
+reads the pair operators of both blocks back from their spill files.
 
 <Callout title="In the code">
 
-`forecast_su2_bond` and `forecast_su2_grow`
-([`src/compop/sweep/bond_memory.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/bond_memory.cpp)),
-called from `Su2Ops::build` and `Su2Ops::grow`
-([`src/compop/sweep/ops_su2.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/ops_su2.cpp)).
+`BondOps::forecast_bond` and the planner of @sec-mem-plan serve both symmetries.
+`cd_distributed`
+([`src/compop/store/renorm_block.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/store/renorm_block.cpp))
+keeps the creation operators of a spin-adapted run on every rank, and `BondOps::solve_roots`
+([`src/compop/sweep/bond_ops.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/bond_ops.cpp))
+refuses the host solver for a spin-adapted bond whose operators were formed on the device.
 
 </Callout>
 
@@ -672,6 +691,7 @@ called from `Su2Ops::build` and `Su2Ops::grow`
 | paging calls of the sweep | | `ChainStore` (`save_l`, `ensure_l`, `free_l`, `save_free_cs`, …) | `src/compop/sweep/chain_store.cpp` |
 | stub | | `bs_to_stub`, `brows` / `bcols` | `src/compop/core/blocksparse.cpp` |
 | spill and read-back | | `spill_ab`, `AbWriter`, `ChainStore::hydrate_ab`, `BlockPager::load_ab` | `src/compop/store/renorm_block.cpp`, `src/compop/store/block_pager.cpp`, `src/compop/sweep/chain_store.cpp` |
+| read ahead of the spill | | `ChainStore::prefetch_ab`, `AbPrefetch` | `src/compop/sweep/chain_store.cpp`, `src/compop/store/block_pager.cpp` |
 | phases and purposes | | `MemPhase`, `MemTag`, `MemKind` | `include/compop/backend/memory.hpp` |
 | sets and their phases | @eq-mem-peak | `kBondLiveSets`, `LiveSet`, `phase_span` | `include/compop/memory/phase_table.hpp` |
 | capacities | @eq-mem-room | `Capacity`, `capacity_local`, `capacity_reduce`, `plan_device_room`, `plan_host_room` | `src/compop/memory/capacity.cpp`, `src/compop/sweep/sweep_forecast.cpp` |
@@ -687,5 +707,6 @@ called from `Su2Ops::build` and `Su2Ops::grow`
 | report and its check | | `mem_report_bond`, `mem_report_disk`, `mem_forecast_line`, `prediction_gate` | `src/compop/memory/report.cpp`, `src/compop/memory/forecast.cpp`, `python/gpu_dmrg/analysis/memory.py` |
 | several roots | [ch. 15](/theory/15-excited-states#eq-kcap) | `dav_working_bytes`, `dav_peak_bytes`, `plan_solve`, `plan_host_kcap`, `SolvePlan::kcap` | `include/compop/solver/davidson.hpp`, `src/compop/memory/planner.cpp` |
 | guesses per root | | `ChainStore::save_guess`, `load_guess`, `drop_guesses_from` | `src/compop/sweep/chain_store.cpp` |
-| releases inside a bond | | `U1Matvec::release_host_operands`, `on_sources_done`, `malloc_trim_if_supported` | `src/compop/heff/comp.cpp`, `src/compop/store/renorm_block.cpp`, `include/compop/util/malloc_compat.hpp` |
-| spin-adapted forecast | | `forecast_su2_bond`, `forecast_su2_grow` | `src/compop/sweep/bond_memory.cpp` |
+| releases inside a bond | | `CompMatvec::release_host_operands`, `on_sources_done`, `malloc_trim_if_supported` | `src/compop/heff/comp.cpp`, `src/compop/store/renorm_block.cpp`, `include/compop/util/malloc_compat.hpp` |
+| forecast of a bond in both symmetries | | `BondOps::forecast_bond` | `src/compop/sweep/bond_ops.cpp` |
+| spin-adapted runs | | `cd_distributed`, `BondOps::solve_roots` | `src/compop/store/renorm_block.cpp`, `src/compop/sweep/bond_ops.cpp` |

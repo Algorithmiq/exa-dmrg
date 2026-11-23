@@ -1,8 +1,8 @@
-// SU(2) growth step: the host projection of a factor list, the lossless isometry of a dot-extended basis,
-// the grow itself (device or host) and the P'/Q' forming of a grown block.
+// SU(2) growth step on the host: the projection of a factor list, the lossless isometry of a
+// dot-extended basis, the grow itself and the P'/Q' forming of a grown block — the oracles of the
+// shared grow (store/renorm_block.hpp).
 #include "compop/renorm/grow_su2.hpp"
 
-#include "compop/backend/gpu_runtime.hpp"
 #include "compop/util/cprof.hpp"
 
 #include <algorithm>
@@ -12,12 +12,18 @@
 #include "compop/algebra/dotblocks_internal.hpp"
 #include "compop/core/explicit_su2.hpp"
 #include "compop/core/symmetry.hpp"
-#include "compop/store/residency.hpp"
-#include "compop/util/config.hpp"
 
 namespace compop {
 
-BlockSparseOp trunc_dot_facs_su2(const std::vector<Fac>& facs,
+namespace {
+// The grow below is the spin-adapted one; its labels are read under the SU(2) rules.
+const SymmetryRules& su2_rules() {
+    return symmetry_rules(SymMode::SU2);
+}
+} // namespace
+
+BlockSparseOp trunc_dot_facs_su2(const SymmetryRules& rules,
+                                 const std::vector<Fac>& facs,
                                  const BlockC& C,
                                  const std::vector<SecRange>& blockSecs) {
     const std::vector<SecRange>& kept = C.keptSecs;
@@ -26,8 +32,8 @@ BlockSparseOp trunc_dot_facs_su2(const std::vector<Fac>& facs,
         const BlockSparseOp& B = f.ref();
         for (int x = 0; x < B.nblocks(); ++x) {
             const int bb = B.bra[static_cast<std::size_t>(x)], bk = B.ket[static_cast<std::size_t>(x)];
-            for (int a = 0; a < n_dot_states(); ++a)
-                for (int b = 0; b < n_dot_states(); ++b) {
+            for (int a = 0; a < rules.n_dot_states; ++a)
+                for (int b = 0; b < rules.n_dot_states; ++b) {
                     const double d = f.coeff * f.dot(a, b);
                     if (d == 0.0)
                         continue;
@@ -41,26 +47,26 @@ BlockSparseOp trunc_dot_facs_su2(const std::vector<Fac>& facs,
                             if (Cb.bra[static_cast<std::size_t>(ib)] != bk)
                                 continue;
                             const int kk = Cb.ket[static_cast<std::size_t>(ib)];
-                            const double f1w = f.hc_pair ? block_dot_factor(f.two_k_src,
-                                                                            f.two_k_dot,
-                                                                            f.two_k_out,
-                                                                            blockSecs[static_cast<std::size_t>(bk)].q,
-                                                                            blockSecs[static_cast<std::size_t>(bb)].q,
-                                                                            b,
-                                                                            a,
-                                                                            kept[static_cast<std::size_t>(kk)].q,
-                                                                            kept[static_cast<std::size_t>(kb)].q,
-                                                                            C.sysSide)
-                                                         : block_dot_factor(f.two_k_src,
-                                                                            f.two_k_dot,
-                                                                            f.two_k_out,
-                                                                            blockSecs[static_cast<std::size_t>(bb)].q,
-                                                                            blockSecs[static_cast<std::size_t>(bk)].q,
-                                                                            a,
-                                                                            b,
-                                                                            kept[static_cast<std::size_t>(kb)].q,
-                                                                            kept[static_cast<std::size_t>(kk)].q,
-                                                                            C.sysSide);
+                            const double f1w = f.hc_pair ? rules.block_dot(f.two_k_src,
+                                                                           f.two_k_dot,
+                                                                           f.two_k_out,
+                                                                           blockSecs[static_cast<std::size_t>(bk)].q,
+                                                                           blockSecs[static_cast<std::size_t>(bb)].q,
+                                                                           b,
+                                                                           a,
+                                                                           kept[static_cast<std::size_t>(kk)].q,
+                                                                           kept[static_cast<std::size_t>(kb)].q,
+                                                                           C.sysSide)
+                                                         : rules.block_dot(f.two_k_src,
+                                                                           f.two_k_dot,
+                                                                           f.two_k_out,
+                                                                           blockSecs[static_cast<std::size_t>(bb)].q,
+                                                                           blockSecs[static_cast<std::size_t>(bk)].q,
+                                                                           a,
+                                                                           b,
+                                                                           kept[static_cast<std::size_t>(kb)].q,
+                                                                           kept[static_cast<std::size_t>(kk)].q,
+                                                                           C.sysSide);
                             if (f1w == 0.0)
                                 continue;
                             DenseMatrix T = matmul(
@@ -132,23 +138,16 @@ RenormBlock grow_su2(const RenormBlock& X,
                      const BlockC& C,
                      bool sysSide,
                      bool pq_recursive,
-                     bool gpu,
                      bool form_pq,
-                     bool h_only,
-                     const std::function<void()>& release_source) {
+                     bool h_only) {
     const BSBlock bx = bs_block(X);
-    const bool device = gpu && gpu_available();
-    // On the device the complementary S goes in batches of externals: its recipe and the plan built
-    // from it scale as externals × pairs of X, the grow's dominant host transient on a long chain.
-    const long s_batch = compop_cfg().su2_grow_batch;
-    const bool batched_s = device && !h_only && s_batch > 0 && !externals.empty();
     std::vector<SContrib> recipe;
     std::vector<DenseMatrix> dots;
     {
-        CProfScope _t("su2/grow/recipe");
+        CProfScope _t("grow/recipe");
         if (!h_only)
             comp_normal_recipe_su2(X, p, bx, sysSide, recipe, dots);
-        if (!h_only && !batched_s)
+        if (!h_only)
             comp_S_recipe_su2(X, p, ints, externals, bx, sysSide, recipe, dots);
         comp_H_recipe_su2(X, p, ints, bx, sysSide, recipe, dots);
         if (pq_recursive && !h_only)
@@ -174,7 +173,8 @@ RenormBlock grow_su2(const RenormBlock& X,
             case recipe_code(Fam::Cre): {
                 const int l = loc(Y, key[0]);
                 Y.cre[static_cast<std::size_t>(l)][0] = std::move(R);
-                Y.des[static_cast<std::size_t>(l)][0] = bs_adjoint(Y.cre[static_cast<std::size_t>(l)][0], 1, Y.secs);
+                Y.des[static_cast<std::size_t>(l)][0] =
+                    bs_adjoint(su2_rules(), Y.cre[static_cast<std::size_t>(l)][0], 1, Y.secs);
                 break;
             }
             case recipe_code(Fam::A):
@@ -199,80 +199,9 @@ RenormBlock grow_su2(const RenormBlock& X,
                 throw std::runtime_error("grow_su2: unexpected family in the normal recipe");
         }
     };
-    if (device) {
-        // the fused device forming + projection; blocks that are exactly zero are dropped as the
-        // host projection drops them
-        CProfScope _t("su2/grow/device");
-        // With S in batches, X's operators are uploaded once and every batch references them.
-        GpuBondCtx xctx;
-        if (batched_s) {
-            std::vector<OperandHandle> blocks;
-            auto add = [&](const BlockSparseOp& op) {
-                for (int x = 0; x < op.nblocks(); ++x) {
-                    const DenseMatrix& m = op.blk[static_cast<std::size_t>(x)];
-                    blocks.push_back({m.data().data(), static_cast<long>(m.data().size()), false, operand_id(op, x)});
-                }
-            };
-            for (const auto& [key, op] : X.A.m)
-                add(op);
-            for (const auto& [key, op] : X.B.m)
-                add(op);
-            for (const auto& [key, op] : X.S.m)
-                add(op);
-            for (std::size_t l = 0; l < X.cre.size(); ++l) {
-                add(X.cre[l][0]);
-                add(X.des[l][0]);
-            }
-            xctx.add(blocks);
-            xctx.ensure_uploaded();
-        }
-        auto project = [&](const std::vector<SContrib>& rec,
-                           const std::vector<DenseMatrix>& dts,
-                           const std::function<void()>& release) {
-            for (auto& [fk, R] : form_project_facs_gpu(rec, dts, bx.secs, C, release, batched_s ? &xctx : nullptr)) {
-                BlockSparseOp nz;
-                for (int b = 0; b < R.nblocks(); ++b) {
-                    bool any = false;
-                    for (double v : R.blk[static_cast<std::size_t>(b)].data())
-                        if (v != 0.0) {
-                            any = true;
-                            break;
-                        }
-                    if (!any)
-                        continue;
-                    nz.bra.push_back(R.bra[static_cast<std::size_t>(b)]);
-                    nz.ket.push_back(R.ket[static_cast<std::size_t>(b)]);
-                    nz.blk.push_back(std::move(R.blk[static_cast<std::size_t>(b)]));
-                }
-                place(fk[0], {fk[1], fk[2], fk[3], fk[4]}, std::move(nz));
-            }
-        };
-        // The S batches: about 5·|X|² contributions per external (the pair sums t2, t3, t4).
-        std::vector<std::vector<int>> s_groups;
-        if (batched_s) {
-            const long nx = static_cast<long>(X.e.orbs.size());
-            const long per_ext = 5 * nx * nx + 8 * nx + 2;
-            const std::size_t per = static_cast<std::size_t>(std::max(1L, s_batch / per_ext));
-            for (std::size_t i = 0; i < externals.size(); i += per)
-                s_groups.emplace_back(
-                    externals.begin() + static_cast<std::ptrdiff_t>(i),
-                    externals.begin() + static_cast<std::ptrdiff_t>(std::min(externals.size(), i + per)));
-        }
-        // X is released after the plan of the last pass that reads it
-        project(recipe, dots, s_groups.empty() ? release_source : std::function<void()>());
-        for (std::size_t g = 0; g < s_groups.size(); ++g) {
-            std::vector<SContrib> rs;
-            std::vector<DenseMatrix> ds;
-            {
-                CProfScope _r("su2/grow/recipe");
-                comp_S_recipe_su2(X, p, ints, s_groups[g], bx, sysSide, rs, ds);
-            }
-            project(rs, ds, g + 1 == s_groups.size() ? release_source : std::function<void()>());
-        }
-    }
-    else {
-        CProfScope _t("su2/grow/host");
-        for (auto& [fk, R] : form_and_project_facs_host(recipe, dots, bx.secs, C))
+    {
+        CProfScope _t("grow/construct");
+        for (auto& [fk, R] : form_and_project_facs_host(su2_rules(), recipe, dots, bx.secs, C))
             place(fk[0], {fk[1], fk[2], fk[3], fk[4]}, std::move(R));
     }
     if (!pq_recursive && form_pq && !h_only)
@@ -282,20 +211,21 @@ RenormBlock grow_su2(const RenormBlock& X,
 }
 
 void form_PQ_su2(RenormBlock& Y, const Integrals& ints, const std::vector<int>& externals) {
+    const SymmetryRules& rules = su2_rules();
     const std::vector<int>& orbs = Y.e.orbs;
     // Adjoint reads of the stored A: (ã_l ⊗ ã_k)^k = −adj(A^k_lk), the partner of a non-canonical
     // key being (−1)^k A^k_kl.
     auto aa = [&](int l, int k, int two_k, BlockSparseOp& acc, double w) {
-        const Fetched2 f = fetch_A(Y, {l, k, two_k, 0});
+        const Fetched2 f = fetch_A(rules, Y, {l, k, two_k, 0});
         if (!f.op)
             return;
-        bs_axpy(acc, bs_adjoint(*f.op, two_k, Y.secs), -w * f.sign);
+        bs_axpy(acc, bs_adjoint(rules, *f.op, two_k, Y.secs), -w * f.sign);
     };
     auto bb = [&](int k, int l, int two_k, BlockSparseOp& acc, double w) {
-        const Fetched2 f = fetch_B(Y, {k, l, two_k, 0});
+        const Fetched2 f = fetch_B(rules, Y, {k, l, two_k, 0});
         if (!f.op)
             return;
-        bs_axpy(acc, f.tr ? bs_adjoint(*f.op, two_k, Y.secs) : *f.op, w * f.sign);
+        bs_axpy(acc, f.tr ? bs_adjoint(rules, *f.op, two_k, Y.secs) : *f.op, w * f.sign);
     };
     for (int i : externals)
         for (int j : externals) {

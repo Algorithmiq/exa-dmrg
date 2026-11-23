@@ -85,7 +85,12 @@ DenseMatrix sector_vecs(const DenseMatrix &A, const std::vector<SZ> &qn, int M, 
 // (E − μ·N), a shift by a chemical potential μ ≈ dE_min/dN at the proportional block filling
 // n_target, whose minimum sits at n_target; applied at every warm-up step, it keeps the whole
 // grown chain proportional. The selection below takes them round-robin over N.
-DenseMatrix lowest_h_eigvecs(const DenseMatrix &H, int M, const std::vector<SZ> &qn, int n_target, int two_s_cap) {
+DenseMatrix lowest_h_eigvecs(const SymmetryRules &rules,
+                             const DenseMatrix &H,
+                             int M,
+                             const std::vector<SZ> &qn,
+                             int n_target,
+                             int two_s_cap) {
     const int n = H.rows();
     // Lossless steps (n ≤ M) run through the same path with keep = n: the result
     // is the full sector-pure block-H eigenbasis — a real isometry. An empty BlockC
@@ -158,7 +163,7 @@ DenseMatrix lowest_h_eigvecs(const DenseMatrix &H, int M, const std::vector<SZ> 
     auto bucket_of = [&](int sec) { return std::make_pair(sq[sec].n, 0); };
     std::map<std::pair<int, int>, std::vector<int>> byN; // bucket → pick indices, lowest-score first
     for (int i = 0; i < (int)picks.size(); ++i) {
-        if (two_s_cap >= 0 && sym_mode() == SymMode::SU2 && sq[picks[i].sec].two_sz > two_s_cap)
+        if (two_s_cap >= 0 && rules.spin_adapted() && sq[picks[i].sec].two_sz > two_s_cap)
             continue;
         byN[bucket_of(picks[i].sec)].push_back(i);
     }
@@ -168,7 +173,7 @@ DenseMatrix lowest_h_eigvecs(const DenseMatrix &H, int M, const std::vector<SZ> 
     // multiplet of every S (S ascending), so a fragment whose lowest multiplets are all high-spin
     // still seeds the low spins the target needs, at every N and at every step of the chain (the
     // cap above only removes the spins that could never couple). The Abelian order is untouched.
-    if (sym_mode() == SymMode::SU2)
+    if (rules.spin_adapted())
         for (auto &kv : byN) {
             std::vector<int> &lst = kv.second;
             std::map<int, int> seen;                      // 2S → how many of that spin placed so far (= the round)

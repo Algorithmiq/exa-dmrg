@@ -15,6 +15,7 @@
 #include "compop/core/matrix.hpp"
 #include "compop/solver/linear_operator.hpp"
 #include "compop/solver/vector_space.hpp"
+#include "compop/util/cprof.hpp"
 
 namespace compop {
 
@@ -40,8 +41,11 @@ double davidson(LinearOperator& op,
                                                              : 0; // real (unpadded) entries in this slice
     const int maxdim = o.fit >= 0 ? sp.fit_agreed(o.maxdim, o.fit, o.release_cd) : sp.fit(o.maxdim);
     sp.audit(op, h_diag, h_psi);
-    sp.allocate(maxdim);
-    sp.load_guess(h_psi);
+    {
+        CProfScope _v("mv/vectors");
+        sp.allocate(maxdim);
+        sp.load_guess(h_psi);
+    }
     sp.load_diag(h_diag, o.diag_partial);
     // Norms and subspace projections are sums over the whole vector, so every slice reduction
     // needs one small all-reduce. Rank 0's value then decides for everyone (identical in exact
@@ -185,7 +189,10 @@ double davidson(LinearOperator& op,
     }
     if (!have_x)
         throw std::runtime_error("davidson: no iteration completed");
-    sp.store_x(h_psi);
+    {
+        CProfScope _v("mv/vectors");
+        sp.store_x(h_psi);
+    }
     return lam;
 }
 

@@ -579,7 +579,9 @@ NB_MODULE(_compop, m) {
                            std::optional<int> reorder_probe_sweeps,
                            std::optional<double> reorder_probe_e_conv,
                            std::optional<int> nroots,
-                           std::optional<std::vector<double>> weights) {
+                           std::optional<std::vector<double>> weights,
+                           std::optional<std::string> distribution,
+                           std::optional<int> dist2d_cols) {
         RunOptions o =
             make_options(sym, gpu, ooc, profiling, gpu_chunk_doubles, plan_batch, n_threads, gpu_device, scratch_dir);
         o.comm_f = comm_handle(comm);
@@ -588,6 +590,14 @@ NB_MODULE(_compop, m) {
             o.nroots = *nroots;
         if (weights)
             o.weights = *weights;
+        // The distribution over the ranks: "1d" (one map) or "2d" (the grid of dist2d_cols columns).
+        if (distribution) {
+            if (*distribution != "1d" && *distribution != "2d")
+                throw std::invalid_argument("distribution must be \"1d\" or \"2d\", got \"" + *distribution + "\"");
+            o.cfg.dist2d = *distribution == "2d" ? 1 : 0;
+        }
+        if (dist2d_cols)
+            o.cfg.dist2d_cols = *dist2d_cols;
         return o;
     };
     nb::class_<Session>(
@@ -607,7 +617,9 @@ NB_MODULE(_compop, m) {
         "are permuted inside; every orbital-indexed result comes back in the caller's order. nroots: the "
         "roots of the target sector to solve for in energy order (1, the ground state; up to 10 run "
         "state-averaged over one chain of isometries), weights: theirs in the state-averaged density "
-        "matrix (equal by default, normalized by the engine).")
+        "matrix (equal by default, normalized by the engine). distribution: \"1d\" (one map over the "
+        "ranks) or \"2d\" (the ranks as a grid of rows x dist2d_cols columns, a row on one host; "
+        "dist2d_cols 0 = the ranks per host).")
         .def(
             "__init__",
             [session_opts](Session* self,
@@ -632,7 +644,9 @@ NB_MODULE(_compop, m) {
                            std::optional<int> reorder_probe_sweeps,
                            std::optional<double> reorder_probe_e_conv,
                            std::optional<int> nroots,
-                           std::optional<std::vector<double>> weights) {
+                           std::optional<std::vector<double>> weights,
+                           std::optional<std::string> distribution,
+                           std::optional<int> dist2d_cols) {
                 RunOptions o = session_opts(sym,
                                             gpu,
                                             ooc,
@@ -648,7 +662,9 @@ NB_MODULE(_compop, m) {
                                             reorder_probe_sweeps,
                                             reorder_probe_e_conv,
                                             nroots,
-                                            weights);
+                                            weights,
+                                            distribution,
+                                            dist2d_cols);
                 if (tuning)
                     apply_tuning(o.cfg, *tuning);
                 new (self) Session(fd_from_arrays(h1e, g2e, ecore, n_elec, two_sz), n_elec, two_sz, std::move(o));
@@ -674,7 +690,9 @@ NB_MODULE(_compop, m) {
             nb::arg("reorder_probe_sweeps") = std::optional<int>(),
             nb::arg("reorder_probe_e_conv") = std::optional<double>(),
             nb::arg("nroots") = std::optional<int>(),
-            nb::arg("weights") = std::optional<std::vector<double>>())
+            nb::arg("weights") = std::optional<std::vector<double>>(),
+            nb::arg("distribution") = std::optional<std::string>(),
+            nb::arg("dist2d_cols") = std::optional<int>())
         .def(
             "__init__", // UHF overload: separate α/β one- and two-electron blocks
             [session_opts](Session* self,
@@ -702,7 +720,9 @@ NB_MODULE(_compop, m) {
                            std::optional<int> reorder_probe_sweeps,
                            std::optional<double> reorder_probe_e_conv,
                            std::optional<int> nroots,
-                           std::optional<std::vector<double>> weights) {
+                           std::optional<std::vector<double>> weights,
+                           std::optional<std::string> distribution,
+                           std::optional<int> dist2d_cols) {
                 RunOptions o = session_opts(sym,
                                             gpu,
                                             ooc,
@@ -718,7 +738,9 @@ NB_MODULE(_compop, m) {
                                             reorder_probe_sweeps,
                                             reorder_probe_e_conv,
                                             nroots,
-                                            weights);
+                                            weights,
+                                            distribution,
+                                            dist2d_cols);
                 if (tuning)
                     apply_tuning(o.cfg, *tuning);
                 new (self) Session(fd_from_arrays_uhf(h1e_a, h1e_b, g2e_aa, g2e_ab, g2e_bb, ecore, n_elec, two_sz),
@@ -750,7 +772,9 @@ NB_MODULE(_compop, m) {
             nb::arg("reorder_probe_sweeps") = std::optional<int>(),
             nb::arg("reorder_probe_e_conv") = std::optional<double>(),
             nb::arg("nroots") = std::optional<int>(),
-            nb::arg("weights") = std::optional<std::vector<double>>())
+            nb::arg("weights") = std::optional<std::vector<double>>(),
+            nb::arg("distribution") = std::optional<std::string>(),
+            nb::arg("dist2d_cols") = std::optional<int>())
         .def(
             "order",
             [](const Session& s) -> std::optional<std::vector<int>> {
@@ -1159,8 +1183,12 @@ NB_MODULE(_compop, m) {
             "measure_s2",
             [](Session& s, std::optional<Arr2> ab_ovlp, int root) {
                 if (ab_ovlp) {
-                    const int K = static_cast<int>(ab_ovlp->shape(0));
-                    std::vector<double> W(ab_ovlp->data(), ab_ovlp->data() + static_cast<std::size_t>(K) * K);
+                    if (ab_ovlp->shape(0) != ab_ovlp->shape(1))
+                        throw std::invalid_argument("measure_s2: ab_ovlp must be norb x norb, got "
+                                                    + std::to_string(ab_ovlp->shape(0)) + " x "
+                                                    + std::to_string(ab_ovlp->shape(1)));
+                    const std::size_t K = ab_ovlp->shape(0);
+                    std::vector<double> W(ab_ovlp->data(), ab_ovlp->data() + K * K);
                     nb::gil_scoped_release rel;
                     return s.measure_s2_ovlp(W, root);
                 }

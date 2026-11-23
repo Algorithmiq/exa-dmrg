@@ -1,5 +1,7 @@
 #pragma once
 
+#include <vector>
+
 #include "compop/util/bsprof.hpp" // kBsPhases
 
 // The profiling of one run: its verbosity, the phase timers of its sweeps and the figures its
@@ -26,6 +28,14 @@ struct SweepTimers {
     // save/load instead. Feeds the per-sweep [pqform] price line (profiling>=2).
     double fpq_stored_doubles = 0;
     double ooc_save = 0, ooc_load = 0; // sync-OOC disk I/O (async runs report residual waits instead)
+    // Each bond's matvec GEMM flops, the largest and the mean over the ranks, summed over the bonds:
+    // the ratio is the imbalance the σ reduce of every bond waits for (above one rank, profiling).
+    double mv_bond_max = 0, mv_bond_mean = 0;
+    // The matvec by cells: each bond's cells' work on the cut's heaviest column and its mean over the
+    // columns (the work counted from the terms), summed over the bonds.
+    double cell_cut_max = 0, cell_cut_mean = 0;
+    // The matvec by cells: seconds counting the cells' work per sector.
+    double cell_walk = 0;
 };
 
 // The sweep's peak of the resident block-store split at a bond (L + R of the solve, this rank,
@@ -46,6 +56,45 @@ struct ArrivalProbe {
     double step[kArrSteps] = {};       // this bond's step times on this rank
     double excess[kArrSteps + 1] = {}; // Σ over the bonds of (max − mean), last entry the total
     int bonds = 0;
+};
+
+// The steps of the solve probe (sweep/sweep_prof.hpp): this rank's seconds per solved bond.
+enum SolveStep {
+    kSolPre = 0, // the solve's start to the plan agreement: the diagonal, the guess, the plan
+    kSolCtor,    // the agreement to the device vote: the executor and its operand upload
+    kSolApply,   // the applies, each to its finished pipeline
+    kSolGemm,    // their GEMMs
+    kSolKern,    // their kernels
+    kSolGraph,   // their graph builds
+    kSolSigma,   // the σ reduces: the wait for the latest rank and the transfer
+    kSolRest,    // the vote to the end, less the applies and the σ reduces
+    kSolApplies, // the number of applies
+    kSolSteps
+};
+
+struct SolveProbe {
+    // The solve's start (< 0: no open solve).
+    double t0 = -1.0;
+    // The marks inside an open solve: entry into and exit from the plan agreement, entry into the
+    // device vote.
+    double t_agree = -1.0, t_agreed = -1.0, t_vote = -1.0;
+    // The counters at the start (sweep/sweep_prof.cpp).
+    double c0[6] = {};
+    // kSolSteps per solved bond.
+    std::vector<double> bonds;
+    // Set a mark, inside an open solve only.
+    void mark_agree(double t) {
+        if (t0 >= 0.0)
+            t_agree = t;
+    }
+    void mark_agreed(double t) {
+        if (t0 >= 0.0)
+            t_agreed = t;
+    }
+    void mark_vote(double t) {
+        if (t0 >= 0.0)
+            t_vote = t;
+    }
 };
 
 // The sweep's maxima of the [vram2] components and the least free device memory seen.
@@ -72,6 +121,7 @@ public:
     SweepTimers tim;
     StorePeaks store;
     ArrivalProbe arrival;
+    SolveProbe solve;
     Vram2Peaks vram2;
     double cost_prev[kBsPhases] = {}; // the bsprof phases at the previous cost dump
     int bond_iterations = 0;          // the Davidson iterations of the last bond solve

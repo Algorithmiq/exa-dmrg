@@ -3,9 +3,12 @@
 //
 // Usage: test_operand_stability <fcidump>
 
+#include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -13,9 +16,15 @@
 #include "compop/core/fcidump.hpp"
 #include "compop/store/block_pager.hpp"
 #include "compop/store/renorm_block.hpp"
+#include "test_run.hpp"
 #include "test_util.hpp"
 
 using namespace compop;
+using dmrg_test::test_run;
+
+namespace {
+const SymmetryRules& u1 = symmetry_rules(SymMode::U1);
+} // namespace
 
 namespace {
 std::vector<int> complement(int K, int lo, int hi) {
@@ -44,16 +53,16 @@ int main(int argc, char** argv) {
     const int K = fd.norb;
 
     // --- producers stamp, every rebuild is a new instance --------------------
-    RenormBlock L0 = init_renorm_block(0, ints, complement(K, 0, 0));
+    RenormBlock L0 = init_renorm_block(u1, 0, ints, complement(K, 0, 0));
     CHECK(L0.id.gen != 0 && L0.id.side == 'L' && L0.id.site == 0);
     CHECK(sealed(L0));
-    const RenormBlock R0 = init_renorm_block(K - 1, ints, complement(K, K - 1, K - 1), 'R');
+    const RenormBlock R0 = init_renorm_block(u1, K - 1, ints, complement(K, K - 1, K - 1), 'R');
     CHECK(R0.id.side == 'R' && R0.id.site == K - 1 && R0.id.gen > L0.id.gen);
-    const RenormBlock V = init_vacuum_block(complement(K, -1, -1));
+    const RenormBlock V = init_vacuum_block(u1, complement(K, -1, -1));
     CHECK(V.id.side == 'V' && sealed(V));
-    RenormBlock L1 = grow_renorm(L0, 1, ints, complement(K, 0, 1), DenseMatrix());
+    RenormBlock L1 = grow_renorm(test_run(), L0, 1, ints, complement(K, 0, 1), DenseMatrix());
     CHECK(L1.id.gen > V.id.gen && L1.id.side == 'L' && L1.id.site == 1 && sealed(L1));
-    const RenormBlock L1b = grow_renorm(L0, 1, ints, complement(K, 0, 1), DenseMatrix());
+    const RenormBlock L1b = grow_renorm(test_run(), L0, 1, ints, complement(K, 0, 1), DenseMatrix());
     CHECK(L1b.id.gen != L1.id.gen); // a rebuild of the slot
     CHECK(L1.cre[1][0].id.get() == make_op_id(L1.id, Fam::Cre, kViewPlain, 1, 0));
     CHECK(L1.des[1][1].id.get() == make_op_id(L1.id, Fam::Cre, kViewAdj, 1, 1));
@@ -64,9 +73,9 @@ int main(int argc, char** argv) {
     DenseMatrix C(L1.dim(), 4, 0.0);
     for (int m = 0; m < 4; ++m)
         C(m, m) = 1.0;
-    const RenormBlock T = truncate_block(L1, C);
+    const RenormBlock T = truncate_block(u1, L1, C);
     CHECK(T.id.gen > L1b.id.gen && T.id.side == 'L' && T.id.site == 1 && sealed(T));
-    const RenormBlock same = truncate_block(L1, DenseMatrix());
+    const RenormBlock same = truncate_block(u1, L1, DenseMatrix());
     CHECK(same.id == L1.id && sealed(same));
 
     // --- moves keep, copies are anonymous until stamped or set ----------------
@@ -108,7 +117,7 @@ int main(int argc, char** argv) {
         const std::string root = (std::filesystem::temp_directory_path() / "compop_t2").string();
         std::filesystem::create_directories(root);
         {
-            BlockPager pager(root);
+            BlockPager pager(root, SymMode::U1);
             pager.save('L', 1, L1);
             RenormBlock back = pager.load('L', 1);
             CHECK(back.id == L1.id && sealed(back));
@@ -127,10 +136,65 @@ int main(int argc, char** argv) {
             }
             S.ab_stub = true;
             CHECK(sealed(S));
+            const RenormBlock stubs = S; // the stubbed block, for the reads ahead below
             pager.save_ab('L', 1, spill);
             pager.load_ab('L', 1, S);
             CHECK(sealed(S) && !S.A.m.begin()->second.shell());
             CHECK(S.A.m.begin()->second.id.get() == L1.A.m.begin()->second.id.get());
+
+            // the spill read ahead, whole or in part, hydrates the same values
+            const auto same_a = [&](const RenormBlock& X) {
+                bool eq = X.A.m.size() == S.A.m.size();
+                auto b = S.A.m.cbegin();
+                for (auto a = X.A.m.cbegin(); eq && a != X.A.m.cend(); ++a, ++b) {
+                    eq = a->first == b->first && a->second.nblocks() == b->second.nblocks();
+                    for (int x = 0; eq && x < a->second.nblocks(); ++x)
+                        eq = a->second.blk[x].data() == b->second.blk[x].data();
+                }
+                return eq;
+            };
+            const std::atomic<bool> go{false};
+            const std::unique_ptr<AbPrefix> whole = pager.read_ab_prefix('L', 1, std::size_t(1) << 40, go);
+            CHECK(whole && whole->n == whole->size && whole->n > 16);
+            const std::unique_ptr<AbPrefix> part = pager.read_ab_prefix('L', 1, whole->n / 3, go);
+            CHECK(part && part->n == whole->n / 3);
+            for (const AbPrefix* pre : {whole.get(), part.get()}) {
+                RenormBlock X = stubs;
+                seal_ids(X);
+                pager.load_ab('L', 1, X, pre);
+                CHECK(sealed(X) && !X.ab_stub && same_a(X));
+            }
+            const std::atomic<bool> stop{true};
+            CHECK(!pager.read_ab_prefix('L', 1, std::size_t(1) << 40, stop));
+            CHECK(!pager.read_ab_prefix('L', 7, std::size_t(1) << 40, go)); // no such spill
+
+            // the background reader hands over the read it was started for, after the writer
+            {
+                AbWriter writer(pager);
+                AbPrefetch ahead(pager, writer);
+                ahead.start('L', 1, std::size_t(1) << 40);
+                CHECK(!ahead.take('L', 2)); // another block's read stays
+                const std::unique_ptr<AbPrefix> got = ahead.take('L', 1);
+                CHECK(got && got->n == whole->n
+                      && std::equal(got->bytes.get(), got->bytes.get() + got->n, whole->bytes.get()));
+                CHECK(!ahead.take('L', 1)); // handed over once
+                ahead.start('L', 1, 64);
+                ahead.cancel();
+                CHECK(!ahead.take('L', 1));
+                ahead.start('L', 7, std::size_t(1) << 40); // a missing spill reads nothing
+                CHECK(!ahead.take('L', 7));
+            }
+
+            // a prefix of a file rewritten since is ignored: the operator the new spill lacks stays a stub
+            const std::array<int, 5> gone = spill.back().first;
+            spill.pop_back();
+            pager.save_ab('L', 1, spill);
+            RenormBlock X = stubs;
+            seal_ids(X);
+            pager.load_ab('L', 1, X, whole.get());
+            const auto it = X.A.m.find(std::array<int, 4>{gone[1], gone[2], gone[3], gone[4]});
+            CHECK(it != X.A.m.end() && it->second.shell());
+            CHECK(!X.A.m.begin()->second.shell() || X.A.m.size() == 1);
             pager.remove('L', 1);
         }
         std::filesystem::remove_all(root);

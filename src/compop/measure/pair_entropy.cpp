@@ -1,6 +1,6 @@
 // The two-orbital entropy observable — see pair_entropy.hpp.
 #include "compop/measure/pair_entropy.hpp"
-#include "compop/core/coupled.hpp" // n_dot_states
+#include "compop/core/coupled.hpp"
 
 #include <cmath>
 
@@ -41,13 +41,13 @@ BlockSparseOp parity_diag(const std::vector<SecRange>& secs, int dim) {
 
 // The isometry of a chain-end bond: the single-site init block is never decimated, so the mapping
 // onto its basis is the identity on the dot.
-BlockC edge_isometry() {
-    const int nd = n_dot_states();
+BlockC edge_isometry(const SymmetryRules& labels) {
+    const int nd = labels.n_dot_states;
     DenseMatrix I(nd, nd, 0.0);
     std::vector<SZ> qn;
     for (int a = 0; a < nd; ++a) {
         I(a, a) = 1.0;
-        qn.push_back(dot_qn(a));
+        qn.push_back(labels.dot_qn(a));
     }
     return blockc_from_dense(I, qn, /*blockDim=*/1, /*sysSide=*/true);
 }
@@ -60,6 +60,7 @@ PairEntropy::PairEntropy(int K)
       have_(static_cast<std::size_t>(K), false) {}
 
 void PairEntropy::enumerate(const BondContext& bond) {
+    const SymmetryRules& labels = bond.labels;
     const DotBlockVec& psi = bond.psi;
     const RenormBlock& Lb = bond.L;
     const int b = bond.b;
@@ -70,7 +71,7 @@ void PairEntropy::enumerate(const BondContext& bond) {
     if (b < K_ - 2) {
         cs_next = bond.cs;
         if (b == 0 && !cs_next) {
-            edge = edge_isometry();
+            edge = edge_isometry(labels);
             cs_next = &edge;
         }
     }
@@ -144,7 +145,7 @@ void PairEntropy::enumerate(const BondContext& bond) {
     const BlockC& C = *cs_next;
     const BlockSparseOp PL = parity_diag(C.blockSecs, C.blockDim);
     std::vector<BlockSparseOp> ct(4);
-    for (int a = 0; a < n_dot_states(); ++a)
+    for (int a = 0; a < labels.n_dot_states; ++a)
         ct[a] = bs_transpose(C.slice[a]);
     std::vector<int> grown;
     for (int p = 0; p < b; ++p)
@@ -157,7 +158,7 @@ void PairEntropy::enumerate(const BondContext& bond) {
             if (ops[static_cast<std::size_t>(t)].nblocks() == 0)
                 continue;
             BlockSparseOp acc;
-            for (int a = 0; a < n_dot_states(); ++a) {
+            for (int a = 0; a < labels.n_dot_states; ++a) {
                 if (C.slice[a].nblocks() == 0)
                     continue;
                 bs_axpy(acc, bs_matmul(ct[a], bs_matmul(ops[static_cast<std::size_t>(t)], C.slice[a])), 1.0);
@@ -167,8 +168,8 @@ void PairEntropy::enumerate(const BondContext& bond) {
     }
     { // orbital b's fresh transitions
         auto& ops = aux_[static_cast<std::size_t>(b)];
-        for (int x = 0; x < n_dot_states(); ++x)
-            for (int y = 0; y < n_dot_states(); ++y) {
+        for (int x = 0; x < labels.n_dot_states; ++x)
+            for (int y = 0; y < labels.n_dot_states; ++y) {
                 BlockSparseOp acc;
                 const bool odd = trans_odd(x, y);
                 // E_xy(a,c) = δ_ax δ_cy → single (a,c) = (x,y) term.

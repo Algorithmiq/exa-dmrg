@@ -39,12 +39,13 @@ DenseMatrix BlockSparseOp::to_dense(const std::vector<SecRange>& braS,
     return O;
 }
 
-BlockSparseOp to_blocksparse(const DenseMatrix& O,
+BlockSparseOp to_blocksparse(const SymmetryRules& rules,
+                             const DenseMatrix& O,
                              const std::vector<SecRange>& braS,
                              const std::vector<SecRange>& ketS,
                              const OpSymSet& allowed) {
     // Block-sparse DMRG sparsity is structural — no magnitude tolerance. A (bra-sector,
-    // ket-sector) block exists iff the operator's symmetry allows that transition (sym_allows).
+    // ket-sector) block exists iff the operator's symmetry allows that transition (rules.allows).
     // Symmetry-forbidden blocks (zero up to GEMM roundoff in the densely-computed operator)
     // are simply not allowed and are dropped; every allowed block is kept in full, regardless of
     // magnitude. An operator may carry several symmetries (e.g. the U(1) Q).
@@ -53,7 +54,7 @@ BlockSparseOp to_blocksparse(const DenseMatrix& O,
     const int NK = static_cast<int>(ketS.size());
     for (int bi = 0; bi < NB; ++bi)
         for (int kj = 0; kj < NK; ++kj) {
-            if (!sym_allows(allowed, braS[bi].q, ketS[kj].q))
+            if (!rules.allows(allowed, braS[bi].q, ketS[kj].q))
                 continue;
             const SecRange& br = braS[bi];
             const SecRange& kt = ketS[kj];
@@ -68,15 +69,18 @@ BlockSparseOp to_blocksparse(const DenseMatrix& O,
     return bs;
 }
 
-BlockSparseOp bs_adjoint(const BlockSparseOp& A, int two_k, const std::vector<SecRange>& secs) {
+BlockSparseOp bs_adjoint(const SymmetryRules& rules,
+                         const BlockSparseOp& A,
+                         int two_k,
+                         const std::vector<SecRange>& secs) {
     BlockSparseOp C = bs_transpose(A);
-    if (sym_mode() != SymMode::SU2)
+    if (!rules.spin_adapted())
         return C;
     for (int b = 0; b < C.nblocks(); ++b) {
         // C's block b maps ket = A's bra → bra = A's ket; c_adj(S', S, k) with S' = the new bra.
-        const double c = c_adj(secs[static_cast<std::size_t>(C.bra[static_cast<std::size_t>(b)])].q.two_sz,
-                               secs[static_cast<std::size_t>(C.ket[static_cast<std::size_t>(b)])].q.two_sz,
-                               two_k);
+        const double c = rules.c_adj(secs[static_cast<std::size_t>(C.bra[static_cast<std::size_t>(b)])].q.two_sz,
+                                     secs[static_cast<std::size_t>(C.ket[static_cast<std::size_t>(b)])].q.two_sz,
+                                     two_k);
         for (double& x : C.blk[static_cast<std::size_t>(b)].data())
             x *= c;
     }
@@ -270,9 +274,18 @@ BlockSparseOp bs_transpose(const BlockSparseOp& A) {
     for (int a = 0; a < A.nblocks(); ++a) {
         const DenseMatrix& m = A.blk[a];
         DenseMatrix t(m.cols(), m.rows(), 0.0);
-        for (int i = 0; i < m.rows(); ++i)
-            for (int j = 0; j < m.cols(); ++j)
-                t(j, i) = m(i, j);
+        // in tiles, so the strided side stays in cache
+        constexpr int kTile = 32;
+        const int R = m.rows(), Cn = m.cols();
+        const double* src = m.data().data();
+        double* dst = t.data().data();
+        for (int i0 = 0; i0 < R; i0 += kTile)
+            for (int j0 = 0; j0 < Cn; j0 += kTile) {
+                const int i1 = std::min(R, i0 + kTile), j1 = std::min(Cn, j0 + kTile);
+                for (int i = i0; i < i1; ++i)
+                    for (int j = j0; j < j1; ++j)
+                        dst[static_cast<std::size_t>(j) * R + i] = src[static_cast<std::size_t>(i) * Cn + j];
+            }
         T.bra.push_back(A.ket[a]);
         T.ket.push_back(A.bra[a]);
         T.blk.push_back(std::move(t));

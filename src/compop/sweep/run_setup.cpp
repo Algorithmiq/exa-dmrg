@@ -119,19 +119,37 @@ std::unique_ptr<RunEnv> make_run_context(const FCIDUMP& fd, int n_sweeps, const 
     // From here on the engine takes its tuning from compop_cfg(). What this function reads from the
     // environment below (the allocator policy, the memory sampler) is per rank and enters no plan.
     compop_cfg_set(opts.cfg);
-    Dist1D::install(fd.norb, opts.cfg.owner_s_weight);
     // The symmetry mode for this run, from the broadcast config and the integrals: spin-adapted
     // labels need a spin-independent Hamiltonian, so unrestricted integrals and "su2" exclude each
-    // other. Held for the run, restored when the run's objects go (the mode is process-global).
+    // other.
     if (opts.sym == SymMode::SU2 && fd.uhf)
         throw std::runtime_error("run_dmrg: sym=\"su2\" needs restricted integrals — the Hamiltonian of an "
                                  "unrestricted (UHF) FCIDUMP is not a spin scalar");
     if (opts.sym == SymMode::UHF_U1)
         throw std::runtime_error("run_dmrg: sym cannot be set to the unrestricted mode — the integrals "
                                  "decide that (an FCIDUMP with IUHF=1 selects it)");
-    env->sym_scope.emplace(opts.sym == SymMode::SU2 ? SymMode::SU2 : (fd.uhf ? SymMode::UHF_U1 : SymMode::U1));
-    const SymmetryRules& sym = symmetry_rules();
+    const SymmetryRules& sym =
+        symmetry_rules(opts.sym == SymMode::SU2 ? SymMode::SU2 : (fd.uhf ? SymMode::UHF_U1 : SymMode::U1));
     require_caps(sym.kind, env->noise->given());
+    // The distribution, 1D or the 2D grid, and its pair owner map on the sites of the run's symmetry.
+    if (opts.cfg.dist2d < 0 || opts.cfg.dist2d > 2)
+        throw std::runtime_error("[compop] dist2d = " + std::to_string(opts.cfg.dist2d)
+                                 + ": 0 for the 1D distribution, 1 for the 2D grid, 2 for the 2D grid with "
+                                   "the matvec by cells");
+    if (opts.cfg.dist2d != 0 && sym.kind == SymMode::SU2)
+        throw std::runtime_error("[compop] 2D distribution: the U(1) runs have it; a sym=\"su2\" run is 1D");
+    if (opts.cfg.dist2d_ranges < 0 || opts.cfg.dist2d_ranges > 2)
+        throw std::runtime_error("[compop] dist2d_ranges = " + std::to_string(opts.cfg.dist2d_ranges)
+                                 + ": 0 for whole sectors, 1 for row ranges of the heavy sectors, 2 for row "
+                                   "ranges of every sector");
+    Dist1D& dist = opts.cfg.dist2d != 0 ? env->dist2d.emplace(sym,
+                                                              comm,
+                                                              opts.cfg.dist2d_cols,
+                                                              opts.cfg.dist2d == 2,
+                                                              opts.cfg.dist2d_ranges,
+                                                              opts.cfg.dist2d_comps != 0)
+                                        : env->dist1d.emplace(sym, comm);
+    dist.install(fd.norb, opts.cfg.owner_s_weight);
     // Explicit CUDA device selection. Must precede the first CUDA call of the
     // process — the cuBLAS handle and the device pools pin the then-current
     // device (see backend/device.hpp).
@@ -252,7 +270,9 @@ std::unique_ptr<RunEnv> make_run_context(const FCIDUMP& fd, int n_sweeps, const 
     // COMPOP_DEVICE_MPI=0 forces host staging (skips NCCL too). No-op without
     // NCCL.
     if (use_gpu && comm.size > 1 && opts.cfg.device_mpi != 0)
-        compop_nccl_bootstrap();
+        compop_nccl_bootstrap(env->dist2d && env->dist2d->splits_axes());
+    if (env->dist2d)
+        env->dist2d->open_device_axes();
     if (comm.size > 1) {
         env->coll.transport = compop_nccl_available()  ? DeviceColl::Transport::Nccl
                               : compop_mpi_gpu_aware() ? DeviceColl::Transport::GpuAwareMpi
@@ -264,6 +284,8 @@ std::unique_ptr<RunEnv> make_run_context(const FCIDUMP& fd, int n_sweeps, const 
                          use_gpu ? "on" : "off",
                          env->coll.name());
     }
+    if (root && env->dist2d)
+        std::fprintf(stderr, "[compop] 2D distribution: %s\n", env->dist2d->describe().c_str());
     // The memory the run may use, measured once before the warm-up (one collective above one rank).
     {
         CapacityProbe probe;
@@ -285,18 +307,15 @@ std::unique_ptr<RunEnv> make_run_context(const FCIDUMP& fd, int n_sweeps, const 
             if (const std::string w = mem_capacity_warning(cap); !w.empty())
                 std::fprintf(stderr, "[mem-capacity] warning: %s\n", w.c_str());
     }
-    env->ctx.reset(
-        new RunContext{env->opts.cfg, sym, env->dev, comm, env->coll, dist_1d(), env->mem, env->prof, env->res});
+    env->ctx.reset(new RunContext{env->opts.cfg, sym, env->dev, comm, env->coll, dist, env->mem, env->prof, env->res});
     env->scope.emplace(*env->ctx, env->opts.cfg);
     return env;
 }
 
-void publish_profiling(const Profiler& prof, bool device_timers) {
-    if (device_timers)
-        bsprof_set_enabled(prof.on());
+void publish_profiling(const Profiler& prof) {
+    bsprof_set_enabled(prof.on());
     cprof_set_enabled(prof.on());
-    if (device_timers)
-        gpu_res_prof_set_enabled(prof.on());
+    gpu_res_prof_set_enabled(prof.on());
     prof_set_level(prof.print_level());
 }
 

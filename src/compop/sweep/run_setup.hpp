@@ -24,8 +24,8 @@ namespace compop {
 // What make_run_context sets up for one run_dmrg call: the options with rank 0's broadcast fields,
 // the noise schedule, the device, the device collectives, the memory and the profiler, the
 // context over them and the scope that makes it the run in progress; the run's communicator is
-// active from the start of the setup. The symmetry mode is the
-// run's until the object goes. Not movable: the context refers to the members.
+// active from the start of the setup. The run's symmetry and owner maps are in the context. Not
+// movable: the context refers to the members.
 struct RunEnv {
     RunEnv() = default;
     RunEnv(const RunEnv&) = delete;
@@ -39,21 +39,23 @@ struct RunEnv {
     RunMemory mem;
     Profiler prof;
     Residency res;
-    std::optional<SymModeScope> sym_scope;
+    // The distribution: one of the two.
+    std::optional<Dist1D> dist1d;
+    std::optional<Dist2D> dist2d;
     std::unique_ptr<RunContext> ctx;
     std::optional<RunScope> scope;
 };
 
 // The process setup of a run on the integrals fd for n_sweeps sweeps, in this order: the
 // communicator, the check of the environment, the broadcast of rank 0's options and noise
-// schedule, the configuration, the owner maps, the symmetry mode, this rank's device and the check
-// that every rank has one, the threads, the allocator policy, the host-memory sampler, the
-// verbosity, the device vote, the device collectives and the capacities. Collective.
+// schedule, the configuration, the symmetry mode, the distribution and its owner maps, this rank's
+// device and the check that every rank has one, the threads, the allocator policy, the host-memory
+// sampler, the verbosity, the device vote, the device collectives (with the 2D grid's axes) and
+// the capacities. Collective.
 std::unique_ptr<RunEnv> make_run_context(const FCIDUMP& fd, int n_sweeps, const RunOptions& opts_in);
 
-// Makes the run's verbosity the process's: the host buckets (cprof_on) and the level the per-bond
-// markers print at (prof_level); device_timers also the matvec's (bsprof_on) and the grow's device
-// timers.
-void publish_profiling(const Profiler& prof, bool device_timers);
+// Makes the run's verbosity the process's: the host buckets (cprof_on), the matvec's (bsprof_on) and
+// the grow's device timers, and the level the per-bond markers print at (prof_level).
+void publish_profiling(const Profiler& prof);
 
 } // namespace compop

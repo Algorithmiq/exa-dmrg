@@ -19,6 +19,10 @@
 
 using namespace compop;
 
+namespace {
+const SymmetryRules& su2 = symmetry_rules(SymMode::SU2);
+} // namespace
+
 int main(int argc, char** argv) {
     if (argc < 2) {
         std::printf("usage: %s li_cas53.fcidump\n", argv[0]);
@@ -30,15 +34,14 @@ int main(int argc, char** argv) {
     std::vector<int> ext;
     for (int o = 3; o < K; ++o)
         ext.push_back(o);
-    const SymModeScope scope(SymMode::SU2);
     std::vector<int> ext1 = {1, 2};
     ext1.insert(ext1.end(), ext.begin(), ext.end());
-    const RenormBlock X0 = init_renorm_block(0, ints, ext1);
+    const RenormBlock X0 = init_renorm_block(su2, 0, ints, ext1);
     std::vector<int> ext2 = {2};
     ext2.insert(ext2.end(), ext.begin(), ext.end());
-    const CoupledBasis cb0 = couple(X0.secs, X0.dim(), true);
+    const CoupledBasis cb0 = couple(su2, X0.secs, X0.dim(), true);
     const RenormBlock X1 = grow_su2(X0, 1, ints, ext2, blockc_identity_su2(cb0, X0.secs), true, true);
-    const CoupledBasis cb1 = couple(X1.secs, X1.dim(), true);
+    const CoupledBasis cb1 = couple(su2, X1.secs, X1.dim(), true);
     const RenormBlock X2 = grow_su2(X1, 2, ints, ext, blockc_identity_su2(cb1, X1.secs), true, true);
     const DenseMatrix H = X2.H.to_dense(X2.secs, X2.dim(), X2.secs, X2.dim());
     // the N = 1 sector (one doublet per orbital) against the one-body integrals of the block

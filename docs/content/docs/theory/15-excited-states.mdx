@@ -67,8 +67,7 @@ normalizes the caller's weights and `weighted_sum` (`state_block.hpp`) forms @eq
 @eq-sa-rho is `decimate_sys_bs` and `decimate_env_bs` over a `StateBlock`, which accumulate each
 root into the same sector matrices with its weight
 ([`src/compop/decimate/renorm_bs.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/decimate/renorm_bs.cpp)),
-and `decimate_su2` in the spin-adapted mode
-([`src/compop/sweep/ops_su2.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/ops_su2.cpp)).
+in the spin-adapted mode as well.
 The reported energies and the convergence test are `ConvergenceMonitor`
 ([`src/compop/sweep/convergence.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/convergence.cpp)).
 
@@ -243,7 +242,8 @@ The interleaved layout is `PsiLayout::wide_pos`, with `pack_cols` / `unpack_cols
 The Davidson side of a block apply is a `BlockLayout`, and an operator advertises its widest pass
 with `max_cols` and applies it with `apply_block_host` / `apply_block_device`
 ([`include/compop/solver/linear_operator.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/solver/linear_operator.hpp)).
-`GpuExecutor` takes `kcap` columns at most and rebinds its stage pointer arrays per column count
+`GpuExecutor` takes `kcap` columns at most, one for a plan over row ranges of its blocks
+(`MatvecPlan::sub_blocks`), and rebinds its stage pointer arrays per column count
 (`bind_cols`,
 [`src/compop/backend/gpu/comp_bs.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/backend/gpu/comp_bs.cu)),
 and `HostExecutor` runs the same layout with BLAS
@@ -285,7 +285,11 @@ runs with the free memory that the release of the `cre`/`des` region would add
 ([chapter 10](/theory/10-memory#sec-mem-roots)). When that fails too, one column remains. If the
 minimum subspace does not fit the device even then, all ranks run the solve on the host, where
 the same kind of ladder chooses the columns against the free host memory. The ranks agree on
-the figures first, so the choice is the same everywhere.
+the figures first, so the choice is the same everywhere. A spin-adapted bond whose operators
+were formed on the device has no host solve and stops instead
+([chapter 10](/theory/10-memory#sec-mem-su2)). A plan over row ranges of the blocks, as the
+matrix–vector product by cells of [chapter 11](/theory/11-mpi#sec-mpi-2d) builds it, applies
+one column at a time.
 
 <Callout title="In the code">
 
@@ -329,7 +333,7 @@ and `Session::restart` takes the new root count and weights
 | concept | equation | function / type | file |
 |---|---|---|---|
 | roots and weights | @eq-sa-energy | `StateBlock`, `fit_roots`, `weighted_sum`, `run_weights` | `include/compop/core/state_block.hpp`, `src/compop/sweep/driver.cpp` |
-| averaged density matrix | @eq-sa-rho | `decimate_sys_bs`, `decimate_env_bs` (over a `StateBlock`), `decimate_su2` | `src/compop/decimate/renorm_bs.cpp`, `src/compop/sweep/ops_su2.cpp` |
+| averaged density matrix | @eq-sa-rho | `decimate_sys_bs`, `decimate_env_bs` (over a `StateBlock`) | `src/compop/decimate/renorm_bs.cpp` |
 | reported energies, `e_conv` | @eq-sa-energy | `ConvergenceMonitor`, `RunResult::energies` | `src/compop/sweep/convergence.cpp`, `include/compop/sweep/driver.hpp` |
 | block Davidson-Liu | @eq-block-rr, @eq-block-ritz, @eq-block-precond | `davidson_block`, `DavidsonRoots`, `VectorSpace` | `src/compop/solver/davidson.cpp`, `include/compop/solver/vector_space.hpp` |
 | block CGS2 and SVQB | @eq-bcgs2, @eq-svqb | `project_block`, `subtract_block`, `gram_block`, `svqb` | `src/compop/solver/davidson.cpp`, `src/compop/backend/gpu/davidson.cu`, `src/compop/solver/davidson_host.cpp` |

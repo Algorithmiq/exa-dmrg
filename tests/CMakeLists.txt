@@ -76,13 +76,24 @@ add_test(NAME compop_su2_plan COMMAND test_compop_su2_plan
          ${CMAKE_CURRENT_SOURCE_DIR}/data/li_def2svp_cas53.fcidump)
 set_tests_properties(compop_su2_plan PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=2")
 
-# The spin-adapted growth step on the device (the fused device projection on the SU(2) recipe) equals
-# the host one, lossless and through a converged sweep's retained isometries. Skips without a device.
-add_executable(test_compop_su2_grow_gpu test_compop_su2_grow_gpu.cpp)
-target_link_libraries(test_compop_su2_grow_gpu PRIVATE compop)
-add_test(NAME compop_su2_grow_gpu COMMAND test_compop_su2_grow_gpu
+# The SU(2) complementary operators on the shared forming route (P'/Q' by W·Astack, S' by the comp-S
+# region) against the host oracles, per block; the device part skips without a device.
+add_executable(test_compop_su2_form test_compop_su2_form.cpp)
+target_link_libraries(test_compop_su2_form PRIVATE compop)
+target_include_directories(test_compop_su2_form PRIVATE ${PROJECT_SOURCE_DIR}/src) # the S' recipe oracle
+add_test(NAME compop_su2_form COMMAND test_compop_su2_form
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump
          ${CMAKE_CURRENT_SOURCE_DIR}/data/li_def2svp_cas53.fcidump)
-set_tests_properties(compop_su2_grow_gpu PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=2")
+set_tests_properties(compop_su2_form PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=2")
+
+# The shared grow in SU(2) mode (on the device when present, else the host) equals the host oracle
+# grow_su2, lossless and through a converged sweep's retained isometries; above one rank (the MPI
+# gates below) each A^k/B^k and S' is compared on the rank that keeps it.
+add_executable(test_compop_su2_grow_dist test_compop_su2_grow_dist.cpp)
+target_link_libraries(test_compop_su2_grow_dist PRIVATE compop)
+add_test(NAME compop_su2_grow_dist COMMAND test_compop_su2_grow_dist
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/li_def2svp_cas53.fcidump)
+set_tests_properties(compop_su2_grow_dist PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=2")
 
 # The SU(2) block Hamiltonian carries the physical energies: its (N, S) spectra, each counted 2S+1
 # times, equal the U(1) block's (N, 2Sz) spectra of the same orbitals.
@@ -232,14 +243,31 @@ target_link_libraries(test_compop_sweep PRIVATE compop)
 add_test(NAME compop_sweep COMMAND test_compop_sweep
          ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635)
 
+# The 2D grid: a setting it cannot honour stops the run with the reason, one column is the 1D run
+# bit for bit, two columns and the default ones reach FCI, and at an even rank count the sums and
+# gathers on the rows and columns (host and device) equal the ones taken over every rank. The P/Q
+# and comp-S forming of the columns and the 1D P/Q reduce-scatter onto the owners equal the 1D
+# forming at roundoff (H4 lossless, N2 at M = 160) and within the band (N2 at M = 64), also with
+# small slabs and, for the comp-S, with every key split. The multi-rank runs are
+# compop_dist2d_mpi2 (1 x 2) and compop_dist2d_np4 (2 x 2 and 1 x 4).
+add_executable(test_compop_dist2d test_compop_dist2d.cpp)
+target_link_libraries(test_compop_dist2d PRIVATE compop)
+add_test(NAME compop_dist2d COMMAND test_compop_dist2d
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump)
+set_tests_properties(compop_dist2d PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1;MKL_NUM_THREADS=1"
+                                         LABELS long)
+
 # Measurement pass (session post-run observables): the converged sector states are exact Ŝ²
 # eigenstates at lossless bond dimension — singlet sector → 0, triplet sector → 2 — the
 # single-orbital entropies obey their invariants, and the discarded weight is gated at both
-# ends (lossless → 0, truncated → positive). In-RAM and OOC retention paths.
+# ends (lossless → 0, truncated → positive). In-RAM and OOC retention paths. Truncated N2 states
+# (U(1), SU(2) with S = 0 and S > 0) pass the measurement sweep without truncation.
 add_executable(test_compop_measure test_compop_measure.cpp)
 target_link_libraries(test_compop_measure PRIVATE compop)
 add_test(NAME compop_measure COMMAND test_compop_measure
-         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump)
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump)
 # RDMs + mutual information (session rdm pass): 1-/2-RDM anchors + sum rules + energy
 # reconstruction, spatial MI vs the mode-reordering partial-trace truth (== Block2), pure-state
 # identities on H2; in-RAM + OOC retention, project cache invalidation. The Li/def2-SVP CAS(5,3)
@@ -259,6 +287,10 @@ add_executable(test_compop_rdm_gpu test_compop_rdm_gpu.cpp)
 target_link_libraries(test_compop_rdm_gpu PRIVATE compop)
 add_test(NAME compop_rdm_gpu COMMAND test_compop_rdm_gpu
          ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump)
+# The S-split placement: parts tile every key, keep its cost, fill the least loaded ranks first.
+add_executable(test_compop_s_split test_compop_s_split.cpp)
+target_link_libraries(test_compop_s_split PRIVATE compop)
+add_test(NAME compop_s_split COMMAND test_compop_s_split)
 # Energy-convergence criterion (e_conv): early stop at the reference energy with the measurement
 # pass finished, an unreachable criterion exhausts n_sweeps (warning path), and the session
 # retains the early-stopped state correctly.
@@ -322,7 +354,7 @@ add_test(NAME compop_trial COMMAND test_compop_trial
 set_tests_properties(compop_trial PROPERTIES
                      ENVIRONMENT "OMP_NUM_THREADS=1;MKL_NUM_THREADS=1")
 # Same sweep through the device-resident GpuComp path (COMPOP_GPU). On a machine without a GPU
-# the gate falls back to the CPU U1Matvec, so this stays green everywhere; on a GPU it exercises
+# the gate falls back to the CPU CompMatvec, so this stays green everywhere; on a GPU it exercises
 # the wired end-to-end path (H4 = FCI).
 add_test(NAME compop_sweep_gpu COMMAND test_compop_sweep
          ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635)
@@ -419,6 +451,14 @@ add_test(NAME compop_nan_audit COMMAND test_compop_nan_audit
          ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump)
 set_tests_properties(compop_nan_audit PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=2")
 
+# The S split's term cost: the GEMM flops the U(1) and SU(2) expanders emit, per term and per part.
+add_executable(test_compop_term_cost test_compop_term_cost.cpp)
+target_link_libraries(test_compop_term_cost PRIVATE compop)
+add_test(NAME compop_term_cost COMMAND test_compop_term_cost
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/li_def2svp_cas53.fcidump)
+set_tests_properties(compop_term_cost PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=2")
 # The matvec plan's term chunking: exact under every U/V budget, and every chunk within it
 # (a run of terms that write no stage-1 intermediate still closes its chunk on the V extent).
 add_executable(test_compop_plan_chunks test_compop_plan_chunks.cpp)
@@ -494,7 +534,7 @@ foreach(variant "" "_full")
 endforeach()
 set_tests_properties(compop_wide_apply_full compop_wide_apply_rolling_full PROPERTIES LABELS long)
 
-# The device-resident GpuComp executor == CPU U1Matvec to FP64 roundoff (<1e-10) on real bonds.
+# The device-resident GpuComp executor == CPU CompMatvec to FP64 roundoff (<1e-10) on real bonds.
 # Skips itself when no CUDA device is present.
 add_executable(test_compop_gpu test_compop_gpu.cpp)
 target_link_libraries(test_compop_gpu PRIVATE compop)
@@ -770,7 +810,8 @@ endforeach()
 #   - it bounds the run, so a deadlock fails in minutes rather than sitting on ctest's 1500 s
 #     default;
 #   - it lets a gate ask for more than one node (--nodes) and say why it cannot have one.
-# The launcher still comes from CMake's own MPI discovery.
+# The launcher still comes from CMake's own MPI discovery. Python scripts run under mpi4py's runner
+# (`-m mpi4py`): an exception on one rank aborts every rank instead of leaving the others waiting.
 set(COMPOP_MPI_ENV
     "OMP_NUM_THREADS=1;MKL_NUM_THREADS=1;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1")
 # `--flag=value`, not `--flag value`: MPIEXEC_NUMPROC_FLAG is `-n`, and argparse reads a
@@ -791,6 +832,22 @@ add_test(NAME compop_su2_sweep_mpi2
                  ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635
                  ${CMAKE_CURRENT_SOURCE_DIR}/data/li_def2svp_cas53.fcidump)
 set_tests_properties(compop_su2_sweep_mpi2 PROPERTIES ENVIRONMENT "${COMPOP_MPI_ENV}")
+# The SU(2) formings above one rank: owned sources only (the foreign ones poisoned), the outputs
+# completed across the ranks.
+add_test(NAME compop_su2_form_mpi2
+         COMMAND ${COMPOP_MPI_GATE} --np 2 --timeout 300 --
+                 $<TARGET_FILE:test_compop_su2_form>
+                 ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump
+                 ${CMAKE_CURRENT_SOURCE_DIR}/data/li_def2svp_cas53.fcidump)
+set_tests_properties(compop_su2_form_mpi2 PROPERTIES ENVIRONMENT "${COMPOP_MPI_ENV}")
+# The SU(2) grow above one rank: the owned A^k/B^k and S' and the completed S'/H against the oracle.
+foreach(np 2 3)
+  add_test(NAME compop_su2_grow_dist_mpi${np}
+           COMMAND ${COMPOP_MPI_GATE} --np ${np} --timeout 300 --
+                   $<TARGET_FILE:test_compop_su2_grow_dist>
+                   ${CMAKE_CURRENT_SOURCE_DIR}/data/li_def2svp_cas53.fcidump)
+  set_tests_properties(compop_su2_grow_dist_mpi${np} PROPERTIES ENVIRONMENT "${COMPOP_MPI_ENV}")
+endforeach()
 add_test(NAME compop_sweep_gpu_mpi2
          COMMAND ${COMPOP_MPI_GATE} --np 2 --timeout 300 --
                  $<TARGET_FILE:test_compop_sweep>
@@ -859,7 +916,7 @@ set_tests_properties(compop_trial_mpi2 PROPERTIES ENVIRONMENT "${COMPOP_MPI_ENV}
 foreach(np 2 3)
   add_test(NAME mps_dets_mpi${np}
            COMMAND ${COMPOP_MPI_GATE} --np ${np} --timeout 300 --
-                   ${Python_EXECUTABLE} -u ${CMAKE_CURRENT_SOURCE_DIR}/python/mps_dets_mpi.py)
+                   ${Python_EXECUTABLE} -u -m mpi4py ${CMAKE_CURRENT_SOURCE_DIR}/python/mps_dets_mpi.py)
   set_tests_properties(mps_dets_mpi${np} PROPERTIES ENVIRONMENT "${COMPOP_MPI_ENV}"
                        SKIP_REGULAR_EXPRESSION "SKIP:")
 endforeach()
@@ -868,7 +925,7 @@ endforeach()
 # communicators belong to the run, not to the process).
 add_test(NAME comm_self_mpi2
          COMMAND ${COMPOP_MPI_GATE} --np 2 --timeout 300 --
-                 ${Python_EXECUTABLE} -u ${CMAKE_CURRENT_SOURCE_DIR}/python/comm_self_mpi.py)
+                 ${Python_EXECUTABLE} -u -m mpi4py ${CMAKE_CURRENT_SOURCE_DIR}/python/comm_self_mpi.py)
 set_tests_properties(comm_self_mpi2 PROPERTIES
     ENVIRONMENT "${COMPOP_MPI_ENV};PYTHONPATH=$<TARGET_FILE_DIR:_compop>${TEST_PYTHONPATH_TAIL}"
     SKIP_REGULAR_EXPRESSION "SKIP:")
@@ -880,11 +937,66 @@ add_test(NAME compop_sweep_gpu_np6
                  $<TARGET_FILE:test_compop_sweep>
                  ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635)
 set_tests_properties(compop_sweep_gpu_np6 PROPERTIES ENVIRONMENT "COMPOP_GPU=1;${COMPOP_MPI_ENV}")
+# The S split forced at small rank counts (COMPOP_S_SPLIT=2, every comp-S key in at least 4 parts):
+# the parts' rows downloaded from the device region (GPU) or cut from the host merge (CPU), the
+# coupling terms of a key applied by several ranks. Lossless H4: the energy is the reference.
+add_test(NAME compop_sweep_ssplit_mpi2
+         COMMAND ${COMPOP_MPI_GATE} --np 2 --timeout 300 --
+                 $<TARGET_FILE:test_compop_sweep>
+                 ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635)
+set_tests_properties(compop_sweep_ssplit_mpi2 PROPERTIES
+    ENVIRONMENT "COMPOP_S_SPLIT=2;COMPOP_S_SPLIT_PARTS=4;${COMPOP_MPI_ENV}")
+add_test(NAME compop_sweep_gpu_ssplit_mpi2
+         COMMAND ${COMPOP_MPI_GATE} --np 2 --timeout 300 --
+                 $<TARGET_FILE:test_compop_sweep>
+                 ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635)
+set_tests_properties(compop_sweep_gpu_ssplit_mpi2 PROPERTIES
+    ENVIRONMENT "COMPOP_GPU=1;COMPOP_S_DEVICE_REDUCE=1;COMPOP_S_SPLIT=2;COMPOP_S_SPLIT_PARTS=4;${COMPOP_MPI_ENV}")
+add_test(NAME compop_sweep_gpu_ssplit_np4
+         COMMAND ${COMPOP_MPI_GATE} --np 4 --timeout 300 --
+                 $<TARGET_FILE:test_compop_sweep>
+                 ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635)
+set_tests_properties(compop_sweep_gpu_ssplit_np4 PROPERTIES
+    ENVIRONMENT "COMPOP_GPU=1;COMPOP_S_DEVICE_REDUCE=1;COMPOP_S_SPLIT=2;COMPOP_S_SPLIT_PARTS=4;${COMPOP_MPI_ENV}")
+# The SU(2) S split forced at small rank counts: the S' rows of the parts downloaded from the device
+# region (GPU) or cut from the host reduction (CPU), the coupling terms of a key applied by several
+# ranks. The same exact energies as without the split.
+add_test(NAME compop_su2_sweep_ssplit_mpi2
+         COMMAND ${COMPOP_MPI_GATE} --np 2 --timeout 600 --
+                 $<TARGET_FILE:test_compop_su2_sweep>
+                 ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635
+                 ${CMAKE_CURRENT_SOURCE_DIR}/data/li_def2svp_cas53.fcidump)
+set_tests_properties(compop_su2_sweep_ssplit_mpi2 PROPERTIES
+    ENVIRONMENT "COMPOP_S_SPLIT=2;COMPOP_S_SPLIT_PARTS=4;${COMPOP_MPI_ENV}")
+add_test(NAME compop_su2_sweep_ssplit_np3
+         COMMAND ${COMPOP_MPI_GATE} --np 3 --timeout 600 --
+                 $<TARGET_FILE:test_compop_su2_sweep>
+                 ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635
+                 ${CMAKE_CURRENT_SOURCE_DIR}/data/li_def2svp_cas53.fcidump)
+set_tests_properties(compop_su2_sweep_ssplit_np3 PROPERTIES
+    ENVIRONMENT "COMPOP_S_SPLIT=2;COMPOP_S_SPLIT_PARTS=4;${COMPOP_MPI_ENV}")
+# The 2D grid over 2 ranks (one row of two columns) and over 4 (two rows of two columns, the row
+# and column communicators split from the run's): see compop_dist2d.
+add_test(NAME compop_dist2d_mpi2
+         COMMAND ${COMPOP_MPI_GATE} --np 2 --timeout 900 --
+                 $<TARGET_FILE:test_compop_dist2d>
+                 ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635
+                 ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump)
+set_tests_properties(compop_dist2d_mpi2 PROPERTIES ENVIRONMENT "${COMPOP_MPI_ENV}")
+add_test(NAME compop_dist2d_np4
+         COMMAND ${COMPOP_MPI_GATE} --np 4 --timeout 900 --
+                 $<TARGET_FILE:test_compop_dist2d>
+                 ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635
+                 ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump)
+set_tests_properties(compop_dist2d_np4 PROPERTIES ENVIRONMENT "${COMPOP_MPI_ENV}")
+# The three 2D runs take minutes per rank count on a small device; the CI test jobs leave out the
+# label long, the full suite on the cluster runs them.
+set_tests_properties(compop_dist2d_mpi2 compop_dist2d_np4 PROPERTIES LABELS long)
 # A grow without a parent context: with the A/B stash off no grow has one, and the energy must
 # not move.
 add_test(NAME parentless_grow_2rank
          COMMAND ${COMPOP_MPI_GATE} --np 2 --timeout 600 --
-                 ${Python_EXECUTABLE} -u ${CMAKE_CURRENT_SOURCE_DIR}/python/parentless_grow_2rank.py)
+                 ${Python_EXECUTABLE} -u -m mpi4py ${CMAKE_CURRENT_SOURCE_DIR}/python/parentless_grow_2rank.py)
 set_tests_properties(parentless_grow_2rank PROPERTIES
     ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:_compop>${TEST_PYTHONPATH_TAIL};OMP_NUM_THREADS=1;MKL_NUM_THREADS=1;MKL_THREADING_LAYER=GNU;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1")
 
@@ -910,7 +1022,7 @@ set_tests_properties(parentless_grow_2rank PROPERTIES
 # condition being defended against, so pinning it to 1 would test the easy case.
 add_test(NAME pyscf_dmrgci_mpi2
          COMMAND ${COMPOP_MPI_GATE} --np 2 --timeout 600 --
-                 ${Python_EXECUTABLE} -u ${CMAKE_CURRENT_SOURCE_DIR}/python/mpi2_driver.py)
+                 ${Python_EXECUTABLE} -u -m mpi4py ${CMAKE_CURRENT_SOURCE_DIR}/python/mpi2_driver.py)
 set_tests_properties(pyscf_dmrgci_mpi2 PROPERTIES
     ENVIRONMENT "GPU_DMRG_TEST_CELL=4,4,200;PYTHONPATH=$<TARGET_FILE_DIR:_compop>${TEST_PYTHONPATH_TAIL};OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1")
 
@@ -919,7 +1031,7 @@ set_tests_properties(pyscf_dmrgci_mpi2 PROPERTIES
 # two-rank energies and roots are the one-rank ones (1e-10).
 add_test(NAME compop_excited_states_mpi2
          COMMAND ${COMPOP_MPI_GATE} --np 2 --timeout 1800 --
-                 ${Python_EXECUTABLE} -u ${CMAKE_CURRENT_SOURCE_DIR}/python/excited_states_mpi.py)
+                 ${Python_EXECUTABLE} -u -m mpi4py ${CMAKE_CURRENT_SOURCE_DIR}/python/excited_states_mpi.py)
 set_tests_properties(compop_excited_states_mpi2 PROPERTIES
     ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:_compop>${TEST_PYTHONPATH_TAIL};OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1")
 
@@ -928,7 +1040,7 @@ set_tests_properties(compop_excited_states_mpi2 PROPERTIES
 # 512 is the smallest that converges every solve in 2 sweeps.
 add_test(NAME pyscf_dmrgci_mpi2_large
          COMMAND ${COMPOP_MPI_GATE} --np 2 --timeout 600 --
-                 ${Python_EXECUTABLE} -u ${CMAKE_CURRENT_SOURCE_DIR}/python/mpi2_driver.py)
+                 ${Python_EXECUTABLE} -u -m mpi4py ${CMAKE_CURRENT_SOURCE_DIR}/python/mpi2_driver.py)
 set_tests_properties(pyscf_dmrgci_mpi2_large PROPERTIES
     ENVIRONMENT "GPU_DMRG_TEST_CELL=10,10,512;PYTHONPATH=$<TARGET_FILE_DIR:_compop>${TEST_PYTHONPATH_TAIL};OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1")
 
@@ -950,7 +1062,7 @@ set_tests_properties(pyscf_dmrgci_mpi2_large PROPERTIES
 # unless it sees >= 2 CUDA devices, so it stays green on 1-GPU and CPU-only machines.
 add_test(NAME twogpu_2rank
          COMMAND ${COMPOP_MPI_GATE} --np 2 --timeout 600 --
-                 ${Python_EXECUTABLE} -u ${CMAKE_CURRENT_SOURCE_DIR}/python/twogpu_2rank.py)
+                 ${Python_EXECUTABLE} -u -m mpi4py ${CMAKE_CURRENT_SOURCE_DIR}/python/twogpu_2rank.py)
 set_tests_properties(twogpu_2rank PROPERTIES
     ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:_compop>${TEST_PYTHONPATH_TAIL};OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1")
 
@@ -969,7 +1081,7 @@ set_tests_properties(twogpu_2rank PROPERTIES
 # distinct cards.
 add_test(NAME nccl_masked_2rank
          COMMAND ${COMPOP_MPI_GATE} --np 2 --timeout 600 --
-                 ${Python_EXECUTABLE} -u ${CMAKE_CURRENT_SOURCE_DIR}/python/nccl_masked_2rank.py)
+                 ${Python_EXECUTABLE} -u -m mpi4py ${CMAKE_CURRENT_SOURCE_DIR}/python/nccl_masked_2rank.py)
 set_tests_properties(nccl_masked_2rank PROPERTIES
     ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:_compop>${TEST_PYTHONPATH_TAIL};OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1")
 
@@ -989,13 +1101,13 @@ set_tests_properties(nccl_masked_2rank PROPERTIES
 # by the run instead of asserted here.
 add_test(NAME pyscf_dmrgci_multinode
          COMMAND ${COMPOP_MPI_GATE} --np 8 --nodes 2 --timeout 900 --
-                 ${Python_EXECUTABLE} -u ${CMAKE_CURRENT_SOURCE_DIR}/python/mpi2_driver.py)
+                 ${Python_EXECUTABLE} -u -m mpi4py ${CMAKE_CURRENT_SOURCE_DIR}/python/mpi2_driver.py)
 set_tests_properties(pyscf_dmrgci_multinode PROPERTIES
     ENVIRONMENT "GPU_DMRG_TEST_CELL=10,10,512;PYTHONPATH=$<TARGET_FILE_DIR:_compop>${TEST_PYTHONPATH_TAIL};OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU")
 
 add_test(NAME pyscf_dmrgci_multinode_small
          COMMAND ${COMPOP_MPI_GATE} --np 8 --nodes 2 --timeout 900 --
-                 ${Python_EXECUTABLE} -u ${CMAKE_CURRENT_SOURCE_DIR}/python/mpi2_driver.py)
+                 ${Python_EXECUTABLE} -u -m mpi4py ${CMAKE_CURRENT_SOURCE_DIR}/python/mpi2_driver.py)
 set_tests_properties(pyscf_dmrgci_multinode_small PROPERTIES
     ENVIRONMENT "GPU_DMRG_TEST_CELL=4,4,200;PYTHONPATH=$<TARGET_FILE_DIR:_compop>${TEST_PYTHONPATH_TAIL};OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU")
 
@@ -1003,7 +1115,7 @@ set_tests_properties(pyscf_dmrgci_multinode_small PROPERTIES
 # np-generic — worst < (0.5 + 0.5/np) * solo — and its device check is already node-scoped.
 add_test(NAME twogpu_multinode
          COMMAND ${COMPOP_MPI_GATE} --np 8 --nodes 2 --timeout 900 --
-                 ${Python_EXECUTABLE} -u ${CMAKE_CURRENT_SOURCE_DIR}/python/twogpu_2rank.py)
+                 ${Python_EXECUTABLE} -u -m mpi4py ${CMAKE_CURRENT_SOURCE_DIR}/python/twogpu_2rank.py)
 set_tests_properties(twogpu_multinode PROPERTIES
     ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:_compop>${TEST_PYTHONPATH_TAIL};OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU")
 
@@ -1055,7 +1167,8 @@ set_tests_properties(
   compop_gpu compop_gpu_renorm gpu_resident compop_rdm_gpu
   compop_sweep_gpu compop_sweep_gpu_rolling compop_sweep_gpu_mpi2 compop_sweep_gpu_devred_mpi2
   compop_sweep_gpu_slabmix_mpi2 compop_sweep_gpu_handback_mpi2 compop_sweep_gpu_davdist_mpi2
-  compop_sweep_gpu_np6 parentless_grow_2rank
+  compop_sweep_gpu_np6 parentless_grow_2rank compop_sweep_ssplit_mpi2 compop_sweep_gpu_ssplit_mpi2
+  compop_sweep_gpu_ssplit_np4
   PROPERTIES SKIP_REGULAR_EXPRESSION "SKIP:")
 
 # One GPU per rank: the device a rank takes when the caller chose none, and the layout faults the

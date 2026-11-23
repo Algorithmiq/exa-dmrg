@@ -4,7 +4,7 @@
 #include "compop/store/renorm_block.hpp"
 
 // Dense per-µ effective-Hamiltonian matvec — the TEST ORACLE: clear, materialized, validated
-// against FCI. The production engine uses the block-sparse matvec (U1Matvec, comp.hpp);
+// against FCI. The production engine uses the block-sparse matvec (CompMatvec, comp.hpp);
 // apply_heff_dense is the bit-exact reference the tests compare that kernel against. Compiled
 // only into the test binaries (not the library).
 

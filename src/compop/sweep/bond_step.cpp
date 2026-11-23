@@ -5,7 +5,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
-#include <optional>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -25,6 +25,11 @@
 namespace compop {
 
 namespace {
+
+// A frozen decimation keeps every eigenvector of ρ above this share of its largest weight, at least
+// max_bond: the transported state's whole Schmidt rank. The weights of a rank-deficient ρ sit at
+// roundoff (about 1e-16 of the largest), two orders below.
+constexpr double kFrozenRankTol = 1e-14;
 
 double steady_now() {
     return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -57,7 +62,7 @@ void cost_dump_bond(const RunContext& ctx, int sweep, char dir, int b) {
 BondStep::BondStep(const RunContext& ctx,
                    const BondStepConfig& cfg,
                    const BondRules& rules,
-                   SymmetryOps& ops,
+                   BondOps& ops,
                    SweepRun& run,
                    ChainStore* store,
                    const Checkpointer* ckpt,
@@ -210,8 +215,10 @@ void BondStep::bond(const Mirror& m, int b) {
     // The warm start of the bond in this direction: the guess in, the converged state out. Without
     // a warm-start store the guess is the prediction or nothing.
     StateBlock& psi = store_ ? store_->warm(fwd)[b] : psi_;
-    if (!pred_.empty())
-        psi = pred_; // prediction beats stale guess
+    if (!pred_.empty()) {
+        psi = std::move(pred_); // prediction beats stale guess
+        pred_ = StateBlock();
+    }
     else if (!store_)
         psi = StateBlock();
     if (store_ && store_->ab_off()) {
@@ -227,6 +234,12 @@ void BondStep::bond(const Mirror& m, int b) {
                                 b <= cfg_.K - 3 ? &store_->ensure_r(b + 2) : nullptr,
                                 b + 2,
                                 !fwd && cov);
+        // The next bond's opposite block is read from the spill while this bond runs; after the
+        // half's last bond, the next half's first (or the root-gap check's, the same block).
+        const Mirror next = b == m.last() ? m.reverse() : m;
+        const int nb = b == m.last() ? next.first() : m.next(b);
+        if (next.has_other(nb))
+            store_->prefetch_ab(next.other_side(), next.other(nb));
     }
     BondShape shape;
     if (frozen_) {
@@ -234,6 +247,10 @@ void BondStep::bond(const Mirror& m, int b) {
     }
     else {
         arrival_mark(ctx_, kArrPre);
+        // The far isometry of this bond's prediction is read while the bond solves (after the
+        // bond's own reads above, which the solve waits for).
+        if (use_ooc_ && b != m.last() && rules_.predict && !m.other_untruncated(b))
+            store_->prefetch_iso(!fwd, m.other(b));
         ops_.build(b, m.grow_dir(b), shape);
         const std::vector<double> eb = ops_.solve(b, psi);
         bond_e_ = weighted_sum(eb, ops_.weights());
@@ -252,14 +269,11 @@ void BondStep::bond(const Mirror& m, int b) {
     if (!measuring_ && m.has_other(b))
         ops_.free_block(!fwd, m.other(b));
     if (m.grows(b)) {
-        std::optional<CProfScope> dg;
-        if (rules_.decimate_grow_scope)
-            dg.emplace(rules_.decimate_grow_scope);
         double t0 = prof ? now() : 0;
         rss_phase_push("decimate");
         ctx_.mem.phase(MemPhase::Decimate);
         BlockC& C = ops_.isometries(fwd)[static_cast<std::size_t>(m.grown(b))];
-        C = ops_.decimate(b, fwd, psi, shape, cfg_.max_bond, &bond_dw_, lam_);
+        C = ops_.decimate(b, fwd, psi, shape, cfg_.max_bond, &bond_dw_, lam_, frozen_ ? kFrozenRankTol : 0.0);
         sweep_dw_ = std::max(sweep_dw_, bond_dw_);
         if (res_)
             res_->states_kept = std::max(res_->states_kept, C.keptDim);
@@ -301,6 +315,8 @@ void BondStep::bond(const Mirror& m, int b) {
         ops_.measure(b, psi, nullptr, *measure_); // no decimation at the half's first bond: edge isometry
     }
     const double tp0 = prof ? now() : 0;
+    // A prediction that builds the next bond's Hamiltonian books that time as build.
+    const double build0 = tim_.build;
     rss_phase_push("predict");
     ctx_.mem.phase(MemPhase::Predict);
     // White's wavefunction transformation: project the converged Ψ into the next bond's basis as a
@@ -314,9 +330,15 @@ void BondStep::bond(const Mirror& m, int b) {
         // opposite side no longer matches — match_structure then zeroes it and the Davidson starts
         // from noise, which can converge to a stable wrong fixed point that poisons the edge
         // decimation.
-        const BlockC fresh =
-            m.grows(b) ? ops_.isometries(fwd)[static_cast<std::size_t>(m.grown(b))] : ops_.edge_isometry(fwd);
-        const BlockC far = m.other_untruncated(b) ? ops_.edge_isometry(!fwd) : load_isometry(!fwd, m.other(b));
+        auto _iso = std::make_unique<CProfScope>("pred/iso");
+        // The isometries this bond builds or reads; the others are referenced.
+        BlockC fresh_edge, far_held;
+        const BlockC& fresh = m.grows(b) ? ops_.isometries(fwd)[static_cast<std::size_t>(m.grown(b))]
+                                         : (fresh_edge = ops_.edge_isometry(fwd));
+        const BlockC& far = m.other_untruncated(b) ? (far_held = ops_.edge_isometry(!fwd))
+                            : use_ooc_             ? (far_held = load_isometry(!fwd, m.other(b)))
+                                                   : ops_.isometries(!fwd)[static_cast<std::size_t>(m.other(b))];
+        _iso.reset();
         const BlockC& cs = fwd ? fresh : far;
         const BlockC& ce = fwd ? far : fresh;
         pred_ = ops_.predict(b, fwd, psi, cs, ce);
@@ -334,7 +356,7 @@ void BondStep::bond(const Mirror& m, int b) {
                          norm(psi.root(0)));
     }
     if (prof)
-        tim_.predict += now() - tp0;
+        tim_.predict += now() - tp0 - (tim_.build - build0);
     rss_phase_pop();
     if (test_.check_prediction && !pred_.empty()) { // the guess this bond made for the next one
         const double q = ops_.guess_energy(b, fwd, pred_.root(0));
@@ -439,7 +461,7 @@ void BondStep::root_gap_check(const Mirror& m) {
 
 void run_sweeps(const RunContext& ctx,
                 BondStep& step,
-                SymmetryOps& ops,
+                BondOps& ops,
                 SweepRun& run,
                 const NoiseSchedule& noise,
                 int K,

@@ -29,8 +29,8 @@ std::vector<SecRange> sector_ranges(const std::vector<SZ>& qn);
 
 // The four centre-site (dot) states |0>, |↑>, |↓>, |↑↓>: quantum number and particle count of
 // each. Shared by every layer that resolves a dot index (wavefunction, decimation, term builds).
-// These are the U(1) states; the mode-aware accessors are dot_qn()/n_dot_states()
-// (compop/core/symmetry.hpp), which agree with this table in U1 mode.
+// These are the U(1) states; the mode-aware accessors are SymmetryRules::dot_qn and
+// SymmetryRules::n_dot_states (compop/core/symmetry.hpp), which agree with this table in U1 mode.
 inline const SZ kSiteQN[4] = {SZ{0, 0}, SZ{1, 1}, SZ{1, -1}, SZ{2, 0}};
 inline constexpr int kSiteN[4] = {0, 1, 1, 2};
 
@@ -129,11 +129,12 @@ inline OperandId operand_id(const BlockSparseOp& op, int x) {
 // Build a block-sparse operator from a dense one by quantum-number selection (block-sparse
 // DMRG: sparsity is structural, from symmetry — no magnitude threshold). A
 // (bra-sector, ket-sector) block is kept iff the operator's symmetry allows that transition
-// (sym_allows, compop/core/symmetry.hpp); every such block is kept in full, all others are
+// (SymmetryRules::allows, compop/core/symmetry.hpp); every such block is kept in full, all others are
 // structural zeros and dropped. An operator may carry several symmetries (e.g. the U(1) Q, whose
 // Coulomb and exchange parts shift S_z differently). braS/ketS are the sector ranges of O's
 // row/column basis. See op_sym() in renorm_block.hpp for an operator family's symmetry.
-BlockSparseOp to_blocksparse(const DenseMatrix& O,
+BlockSparseOp to_blocksparse(const SymmetryRules& rules,
+                             const DenseMatrix& O,
                              const std::vector<SecRange>& braS,
                              const std::vector<SecRange>& ketS,
                              const OpSymSet& allowed);
@@ -170,9 +171,12 @@ BlockSparseOp bs_diag_mul_left(const BlockSparseOp& D, const BlockSparseOp& O);
 BlockSparseOp bs_transpose(const BlockSparseOp& A);
 
 // The adjoint tensor of a stored rank-k operator over the sector list `secs`: each block
-// transposed and scaled by c_adj(S_bra, S_ket, k) of the seam — exactly bs_transpose in U1 mode
+// transposed and scaled by rules.c_adj(S_bra, S_ket, k) — exactly bs_transpose in U1 mode
 // (c_adj ≡ 1), the des-from-cre / partner-from-canonical relation in SU2 mode.
-BlockSparseOp bs_adjoint(const BlockSparseOp& A, int two_k, const std::vector<SecRange>& secs);
+BlockSparseOp bs_adjoint(const SymmetryRules& rules,
+                         const BlockSparseOp& A,
+                         int two_k,
+                         const std::vector<SecRange>& secs);
 
 // Shrink a full operator in place to a compact stub: each block becomes its diagonal column
 // (min(rows,cols) × 1 — the only host data any consumer reads from a shell: the matvec diagonal), the

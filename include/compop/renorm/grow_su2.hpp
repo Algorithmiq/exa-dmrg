@@ -1,7 +1,6 @@
 #pragma once
 
 #include <array>
-#include <functional>
 #include <map>
 #include <vector>
 
@@ -30,7 +29,10 @@ namespace compop {
 // (source block, dot transition, kept sector pair) as the weight: R(S', S) += f1 · coeff · D(a,b) ·
 // C_a(bsec' → S')ᵀ · B(bsec', bsec) · C_b(bsec → S). CPU, small blocks; the executable
 // specification of the SU(2) renormalization.
-BlockSparseOp trunc_dot_facs_su2(const std::vector<Fac>& facs, const BlockC& C, const std::vector<SecRange>& blockSecs);
+BlockSparseOp trunc_dot_facs_su2(const SymmetryRules& rules,
+                                 const std::vector<Fac>& facs,
+                                 const BlockC& C,
+                                 const std::vector<SecRange>& blockSecs);
 
 // The lossless isometry of a dot-extended basis: every coupled entry kept, C = 1 over the entries,
 // so the kept sectors are the coupled sectors (in label order, chunks in (block sector, dot) order).
@@ -43,21 +45,16 @@ BlockC blockc_identity_su2(const CoupledBasis& cb, const std::vector<SecRange>& 
 void form_PQ_su2(RenormBlock& Y, const Integrals& ints, const std::vector<int>& externals);
 
 // Grow X by orbital p (sys: X ⊗ p, p > every orbital of X; env: p ⊗ X, p < every orbital of X)
-// and project with C (blockc_identity_su2 for the lossless case). Fills the normal operators
-// cre/des/A/B of the grown block; the complementary and Hamiltonian families follow.
+// and project with C (blockc_identity_su2 for the lossless case) on the host: the reduction of the
+// SU(2) recipe and trunc_dot_facs_su2, every operator on every rank. Fills the normal operators
+// cre/des/A/B of the grown block; the complementary and Hamiltonian families follow. The oracle of
+// the shared grow (grow_renorm_bs and its device and left forms), which the engine runs.
 // pq_recursive: renormalize P'/Q' recursively from X's stored ones (mode A, comp_PQ_recipe_su2);
 // otherwise form them from the grown block's A/B (mode B, form_PQ_su2).
-// gpu: form and project the recipe on the device (the engine's fused device projection, with the
-// recoupling scalar of every chain on its reduction — form_project_facs_gpu) instead of the host
-// reduction and trunc_dot_facs_su2; the host path when no device is present. Same result.
 // form_pq (only without pq_recursive): false leaves the P'/Q' stores empty — the consumers then
-// form them from the block's A^k/B^k on demand (comp_PQ_recipe_su2 expands them), which is the
-// production mode: nothing of size K² · M² is ever stored.
-// h_only: the grown block's basis and Hamiltonian only, every other store empty — what choosing
-// the kept multiplets of a lossless block needs (the warm-up), at a fraction of the full grow.
-// release_source (device path): called once X's operators are resident on the device and no longer
-// read on the host — the caller may free X there (it is not touched again by this call), so X and
-// the grown block need not coexist in host memory.
+// form them from the block's A^k/B^k on demand (comp_PQ_recipe_su2 expands them).
+// h_only: the grown block's basis and Hamiltonian only, every other store empty (the oracle of
+// grow_h_only).
 RenormBlock grow_su2(const RenormBlock& X,
                      int p,
                      const Integrals& ints,
@@ -65,9 +62,7 @@ RenormBlock grow_su2(const RenormBlock& X,
                      const BlockC& C,
                      bool sysSide,
                      bool pq_recursive = false,
-                     bool gpu = false,
                      bool form_pq = true,
-                     bool h_only = false,
-                     const std::function<void()>& release_source = {});
+                     bool h_only = false);
 
 } // namespace compop

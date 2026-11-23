@@ -2,7 +2,9 @@
 // lossless sweep equals FCI for the singlet and matches the U(1) engine's lossless run for the
 // singlet and the triplet; truncated sweeps are variational and improve with the multiplet count.
 // Li CAS(5,3): the lossless SU(2) sweep equals the U(1) engine's lossless sweep on the same
-// integrals for the doublet ground state.
+// integrals for the doublet ground state. A lossless production sweep is exact at every bond of the
+// last sweep, on either layout of the two-index terms (the normal pairs on the shorter half). On a
+// device, out of core, the A/B host offload leaves every energy unchanged to the bit.
 
 #include <algorithm>
 #include <cmath>
@@ -17,6 +19,11 @@
 #include "test_util.hpp"
 
 using namespace compop;
+
+namespace {
+const SymmetryRules& u1 = symmetry_rules(SymMode::U1);
+const SymmetryRules& su2 = symmetry_rules(SymMode::SU2);
+} // namespace
 
 namespace {
 
@@ -44,6 +51,39 @@ RunResult su2_checked(const FCIDUMP& fd, int n_elec, int two_s, int M, int n_swe
     const RunResult r = su2_run(fd, n_elec, two_s, M, n_sweeps, &t);
     prediction_error = t.prediction_error;
     return r;
+}
+
+// A device run out of core with the A/B host offload on equals the same run with it off, every bond
+// energy to the bit: the offload only moves the A/B between the host, the pager and the device.
+// Returns the offload run.
+RunResult offload_same(const FCIDUMP& fd, int n_elec, int two_s, int M, int warmup_bond, const char* what) {
+    RunOptions o;
+    o.n_threads = 1;
+    o.sym = SymMode::SU2;
+    o.gpu = true;
+    o.ooc = true;
+    o.warmup_bond = warmup_bond;
+    o.cfg.ab_offload = 0;
+    const RunResult off = run_dmrg(fd, n_elec, two_s, M, 2, o);
+    o.cfg.ab_offload = 1;
+    const RunResult on = run_dmrg(fd, n_elec, two_s, M, 2, o);
+    std::printf("  %s A/B offload: on %.12f  off %.12f  (%s)\n",
+                what,
+                on.energy,
+                off.energy,
+                on.energy == off.energy && on.last_bond_energies == off.last_bond_energies ? "bitwise" : "differs");
+    CHECK(on.energy == off.energy);
+    CHECK(on.last_bond_energies == off.last_bond_energies);
+    return on;
+}
+
+// The largest deviation of a bond energy of the last sweep from `ref`.
+double bond_deviation(const RunResult& r, double ref) {
+    CHECK(!r.last_bond_energies.empty());
+    double w = 0.0;
+    for (double e : r.last_bond_energies)
+        w = std::fmax(w, std::fabs(e - ref));
+    return w;
 }
 
 } // namespace
@@ -76,9 +116,20 @@ int main(int argc, char** argv) {
     {
         RunOptions su2 = o;
         su2.sym = SymMode::SU2;
-        const double e = run_dmrg(h4, 4, 0, 64, 2, su2).energy;
-        std::printf("  H4 S=0 production SU(2) sweep: %.10f\n", e);
+        const RunResult r0 = run_dmrg(h4, 4, 0, 64, 2, su2);
+        const double e = r0.energy;
+        std::printf("  H4 S=0 production SU(2) sweep: %.10f  worst bond %.2e\n", e, bond_deviation(r0, efci));
         CHECK_CLOSE(e, efci, 1e-9);
+        CHECK(bond_deviation(r0, efci) < 1e-10);
+        // an odd-electron quartet: 3 electrons, 2S = 3, against the U(1) engine at 2Sz = 3
+        const double u1_q = run_dmrg(h4, 3, 3, 64, 2, o).energy;
+        const RunResult rq = run_dmrg(h4, 3, 3, 64, 2, su2);
+        std::printf("  H4 3e S=3/2 lossless: SU(2) %.10f  U(1) %.10f  worst bond %.2e\n",
+                    rq.energy,
+                    u1_q,
+                    bond_deviation(rq, u1_q));
+        CHECK_CLOSE(rq.energy, u1_q, 1e-9);
+        CHECK(bond_deviation(rq, u1_q) < 1e-10);
         double perr = 0.0;
         const RunResult pr = su2_checked(h4, 4, 0, 64, 2, perr);
         std::printf("  H4 S=0 lossless: prediction error %.2e\n", perr);
@@ -99,6 +150,19 @@ int main(int argc, char** argv) {
             std::printf("  H4 S=0 M=%2d: host %.10f  device %.10f\n", M, ecpu, egpu);
             CHECK_CLOSE(egpu, ecpu, 1e-9);
         }
+        // the device route (the complementary operators formed on the device) exact at every bond
+        RunOptions gp = su2;
+        gp.gpu = true;
+        const RunResult d0 = run_dmrg(h4, 4, 0, 64, 2, gp);
+        const double u1_q = run_dmrg(h4, 3, 3, 64, 2, o).energy;
+        const RunResult dq = run_dmrg(h4, 3, 3, 64, 2, gp);
+        std::printf("  H4 lossless device: S=0 worst bond %.2e, 3e S=3/2 worst bond %.2e\n",
+                    bond_deviation(d0, efci),
+                    bond_deviation(dq, u1_q));
+        CHECK(bond_deviation(d0, efci) < 1e-10);
+        CHECK(bond_deviation(dq, u1_q) < 1e-10);
+        CHECK(bond_deviation(offload_same(h4, 4, 0, 64, 0, "H4 S=0"), efci) < 1e-10);
+        CHECK(bond_deviation(offload_same(h4, 3, 3, 64, 0, "H4 3e S=3/2"), u1_q) < 1e-10);
     }
     else
         std::printf("  (no device: the device bond solve is not exercised)\n");
@@ -113,9 +177,23 @@ int main(int argc, char** argv) {
         CHECK_CLOSE(s.energy, u1, 1e-9);
         double perr = 0.0;
         const RunResult pr = su2_checked(li, li.nelec, li.ms2, 256, 2, perr);
-        std::printf("  Li lossless production sweep: %.10f  prediction error %.2e\n", pr.energy, perr);
+        std::printf("  Li lossless production sweep: %.10f  prediction error %.2e  worst bond %.2e\n",
+                    pr.energy,
+                    perr,
+                    bond_deviation(pr, u1));
         CHECK_CLOSE(pr.energy, u1, 1e-9);
+        CHECK(bond_deviation(pr, u1) < 1e-10);
         CHECK(perr < 1e-9);
+        if (gpu_available()) {
+            RunOptions gp = o;
+            gp.sym = SymMode::SU2;
+            gp.gpu = true;
+            const RunResult d = run_dmrg(li, li.nelec, li.ms2, 256, 2, gp);
+            std::printf("  Li lossless device sweep: %.10f  worst bond %.2e\n", d.energy, bond_deviation(d, u1));
+            CHECK(bond_deviation(d, u1) < 1e-10);
+            CHECK(bond_deviation(offload_same(li, li.nelec, li.ms2, 256, 0, "Li lossless"), u1) < 1e-10);
+            offload_same(li, li.nelec, li.ms2, 4, 4, "Li M=4"); // a truncated warm-up seeds from the block H
+        }
         // truncated production sweeps with a truncated warm-up: variational and monotone
         double prev2 = 1e9;
         for (const int M : {2, 4, 10}) {
@@ -173,6 +251,5 @@ int main(int argc, char** argv) {
         }
         CHECK(prev - u1 < 1e-3);
     }
-    CHECK(sym_mode() == SymMode::U1);
     return dmrg_test::summary();
 }

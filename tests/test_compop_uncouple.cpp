@@ -31,9 +31,16 @@
 #include "compop/state/uncouple_su2.hpp"
 #include "compop/sweep/driver.hpp"
 #include "compop/sweep/retained.hpp"
+#include "test_run.hpp"
 #include "test_util.hpp"
 
 using namespace compop;
+using dmrg_test::test_run;
+
+namespace {
+const SymmetryRules& u1 = symmetry_rules(SymMode::U1);
+const SymmetryRules& su2 = symmetry_rules(SymMode::SU2);
+} // namespace
 
 namespace {
 
@@ -85,10 +92,10 @@ RenormBlock uncouple_block_dense(const RenormBlock& X) {
     auto pair_components = [&](const OpStore<std::array<int, 4>>& store, int i, int j, int two_k, bool anti) {
         // the 2k+1 components of A^k_ij / B^k_ij, through the store's partner rule
         std::map<int, DenseMatrix> comps;
-        const Fetched2 f = fetch2(store, {i, j, two_k, 0}, anti);
+        const Fetched2 f = fetch2(su2, store, {i, j, two_k, 0}, anti);
         if (!f.op)
             return comps;
-        BlockSparseOp op = f.tr ? bs_adjoint(*f.op, two_k, S) : *f.op;
+        BlockSparseOp op = f.tr ? bs_adjoint(su2, *f.op, two_k, S) : *f.op;
         for (int two_q = -two_k; two_q <= two_k; two_q += 2) {
             DenseMatrix c = component(op, two_k, two_q, S, L);
             if (f.sign != 1.0)
@@ -110,7 +117,6 @@ RenormBlock uncouple_block_dense(const RenormBlock& X) {
                     Acomp[{gi, gj, two_k}] = pair_components(X.A, gi, gj, two_k, /*anti=*/true);
                 Bcomp[{gi, gj, two_k}] = pair_components(X.B, gi, gj, two_k, /*anti=*/false);
             }
-    const SymModeScope scope(SymMode::U1);
     RenormBlock Y;
     Y.e.orbs = X.e.orbs;
     Y.e.dim = L.dim;
@@ -122,7 +128,7 @@ RenormBlock uncouple_block_dense(const RenormBlock& X) {
         for (int s = 0; s < 2; ++s) {
             // a†_{iα} = T_{+1/2}, a†_{iβ} = T_{-1/2}; des = creᵀ (the U(1) invariant)
             Y.cre[static_cast<std::size_t>(i)][s] =
-                to_blocksparse(cre[static_cast<std::size_t>(i)][s], Y.secs, Y.secs, sym_cre(s));
+                to_blocksparse(u1, cre[static_cast<std::size_t>(i)][s], Y.secs, Y.secs, sym_cre(u1, s));
             Y.des[static_cast<std::size_t>(i)][s] = bs_transpose(Y.cre[static_cast<std::size_t>(i)][s]);
         }
     const int sz[2] = {+1, -1}; // 2σ of α, β
@@ -148,7 +154,7 @@ RenormBlock uncouple_block_dense(const RenormBlock& X) {
                             if (cg != 0.0)
                                 axpy(m, it->second, cg);
                         }
-                        Y.A.set({gi, gj, s, t}, m);
+                        Y.A.set(u1, {gi, gj, s, t}, m);
                     }
                     if (canonB) {
                         // a†_{iσ} a_{jτ} = (−1)^{½+τ} Σ_K <½σ; ½ −τ | K σ−τ> [a†_i ⊗ ~a_j]^K_{σ−τ}
@@ -162,7 +168,7 @@ RenormBlock uncouple_block_dense(const RenormBlock& X) {
                             if (cg != 0.0)
                                 axpy(m, it->second, ph * cg);
                         }
-                        Y.B.set({gi, gj, s, t}, m);
+                        Y.B.set(u1, {gi, gj, s, t}, m);
                     }
                 }
         }
@@ -197,7 +203,6 @@ bool same_store(const OpStore<Key>& a, const OpStore<Key>& b) {
 int check_block(const RenormBlock& X, const char* label) {
     RenormBlock got, want;
     {
-        const SymModeScope su2(SymMode::SU2);
         got = uncouple_block(X);
         want = uncouple_block_dense(X);
     }
@@ -248,31 +253,27 @@ double grow_commutation(const FCIDUMP& fd, const RetainedState& st, bool sys, in
         all[static_cast<std::size_t>(o)] = o;
     RenormBlock prev;
     {
-        const SymModeScope u1(SymMode::U1);
-        prev = init_vacuum_block(all);
+        prev = init_vacuum_block(u1, all);
     }
     for (int step = 0; step <= K - 2; ++step) {
         const int k = sys ? step : K - 1 - step; // the orbital grown in
         const RenormBlock& Y = (sys ? st.Lblk : st.Rblk)[static_cast<std::size_t>(k)];
         BlockC C = (sys ? st.CsysBc : st.CenvBc)[static_cast<std::size_t>(k)];
         if (step == 0 && C.empty()) { // the single-site block at the chain end: the identity
-            const SymModeScope su2(SymMode::SU2);
-            const RenormBlock vac = init_vacuum_block(all);
-            C = blockc_identity_su2(couple(vac.secs, vac.dim(), sys), vac.secs);
+            const RenormBlock vac = init_vacuum_block(su2, all);
+            C = blockc_identity_su2(couple(su2, vac.secs, vac.dim(), sys), vac.secs);
         }
         if (Y.dim() == 0 || C.empty())
             break;
         RenormBlock want;
         BlockC Cu;
         {
-            const SymModeScope su2(SymMode::SU2);
             want = uncouple_block(Y);
             Cu = uncouple(C);
         }
-        const SymModeScope u1(SymMode::U1);
         const std::vector<int> ext = sys ? outside(0, k) : outside(k, K - 1);
-        RenormBlock got = sys ? grow_renorm_bs(prev, k, ints, ext, Cu, /*form_pq=*/false)
-                              : grow_renorm_left_bs(prev, k, ints, ext, Cu, /*form_pq=*/false);
+        RenormBlock got = sys ? grow_renorm_bs(test_run(), prev, k, ints, ext, Cu, /*form_pq=*/false)
+                              : grow_renorm_left_bs(test_run(), prev, k, ints, ext, Cu, /*form_pq=*/false);
         CHECK(got.qn == want.qn);
         if (got.qn != want.qn)
             return 1.0;
@@ -392,11 +393,10 @@ int main(int argc, char** argv) {
         const Integrals ints{&h4};
         RenormBlock Y;
         {
-            const SymModeScope su2(SymMode::SU2);
-            const RenormBlock X = init_renorm_block(0, ints, {1, 2, 3});
-            const CoupledBasis cb = couple(X.secs, X.dim(), true);
+            const RenormBlock X = init_renorm_block(su2, 0, ints, {1, 2, 3});
+            const CoupledBasis cb = couple(su2, X.secs, X.dim(), true);
             const RenormBlock X1 = grow_su2(X, 1, ints, {2, 3}, blockc_identity_su2(cb, X.secs), true, true);
-            const CoupledBasis cb1 = couple(X1.secs, X1.dim(), true);
+            const CoupledBasis cb1 = couple(su2, X1.secs, X1.dim(), true);
             Y = grow_su2(X1, 2, ints, {3}, blockc_identity_su2(cb1, X1.secs), true, true);
         }
         const int n = check_block(Y, "H4 {0,1,2}");
@@ -484,6 +484,5 @@ int main(int argc, char** argv) {
         std::printf("  an isometry at 2S = %d: %s\n", kCgPreciseTwoJ + 2, refused ? "refused" : "ACCEPTED");
         CHECK(refused);
     }
-    CHECK(sym_mode() == SymMode::U1);
     return dmrg_test::summary();
 }

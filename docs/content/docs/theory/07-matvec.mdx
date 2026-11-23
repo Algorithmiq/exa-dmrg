@@ -80,7 +80,11 @@ expands it over the dot transitions (`dot_transitions`) into the flat list of te
 `Unit` with the fields `c1`, `c2`, `c1p`, `c2p`, `w`, `OL`, `OR`, the flags `hc` and `odd`,
 its `owner` and a cost key, sorted by output channel. `OL` or `OR` equal to `nullptr` stands
 for an identity factor. In a parallel run each rank keeps only its own terms
-([chapter 11](/theory/11-mpi#sec-mpi-davidson)).
+([chapter 11](/theory/11-mpi#sec-mpi-davidson)). In the matrix–vector product by cells of
+the 2D grid ([chapter 11](/theory/11-mpi#sec-mpi-2d)) the ranks of a row of the grid share
+the terms of its pairs, each with its own rows of the complementary block. Such a plan
+applies row ranges of its blocks (`MatvecPlan::sub_blocks`) and takes one column per
+application.
 
 </Callout>
 
@@ -112,6 +116,31 @@ the BLAS convention $C \leftarrow \alpha\, A B + \beta\, C$: $\alpha$ scales the
 $\beta = 1$ means that the result is added to the existing output. In this engine $\alpha$
 only ever carries signs, $\pm 1$.)
 
+### The order of the two products [#sec-mv-order]
+
+The two products of @eq-twostage can also be taken in the other order,
+
+<Equation id="eq-twostage-left">
+
+$$
+U' \;=\; O^L\, \Psi^{(c_1 c_2)},
+\qquad
+V \;=\; U' \big(O^R\big)^{\!\mathsf T} .
+$$
+
+</Equation>
+
+A block of $U$ is the result of one stage-1 product and can be read by several stage-2
+products, one for each block of $O^L$ that acts on its sector. A block of $U$ together with
+the stage-2 products that read it is a **chain**. The number of floating-point operations of
+a chain in the two orders depends only on the dimensions of its blocks, and the plan takes
+the cheaper order for every chain. In the order @eq-twostage-left each stage-2 product of
+the chain has its own block $U'$, because $U'$ depends on the block of $O^L$.
+
+Some stage-1 products are not needed at all. A block of $U$ belongs to one sector of the
+left block, and when $O^L$ has no block in that sector, nothing reads the result. The plan
+drops these products before it chooses the orders.
+
 ## From the term list to the executed plan [#sec-mv-pipeline]
 
 Between the term list and the arithmetic on the GPU lie four steps. Each has one task, and
@@ -121,7 +150,7 @@ each produces a data structure that the next one reads:
 |---|---|---|
 | expansion | writes every term as its sequence of products @eq-twostage over the sector blocks | chains |
 | budget | decides how much device memory the intermediates and the formed operators may take ([chapter 10](/theory/10-memory#sec-mem-plan)) | budget |
-| compilation | assigns every block a place in the packed buffers and cuts the work into chunks | plan |
+| compilation | drops the unread products, chooses the order of every chain (@sec-mv-order), assigns every block a place in the packed buffers and cuts the work into chunks | plan |
 | scheduling | groups the products of a chunk into batches that can run together | schedule |
 
 The **plan** is a complete description of the matrix–vector product of one bond as flat
@@ -141,19 +170,25 @@ produces the `MatvecPlan`
 ([`include/compop/matvec/plan.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/matvec/plan.hpp)),
 whose three stages are the lists `G1` (stage-1 products into the buffer of $U$), `G2`
 (stage-2 products into $V$) and `Red` (the reduction into $\sigma$, with `from_u` marking
-terms with an identity $O^L$). The `GemmScheduler`
+terms with an identity $O^L$). Before the merge, `prune_chains` drops the unread stage-1
+products of a term and `order_chains` chooses the order of each chain
+([`src/compop/matvec/chains.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/matvec/chains.cpp)).
+A chain in the order @eq-twostage-left carries `G1::op_left` on its stage-1 and `G2::op_right`
+on its stage-2 products. The `GemmScheduler`
 ([`src/compop/matvec/schedule.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/matvec/schedule.cpp))
-turns a plan into an `ExecSchedule`. The executors are `GpuExecutor`
+turns a plan into an `ExecSchedule` and batches the two orders apart (`GemmRun::op_left`).
+The executors are `GpuExecutor`
 ([`src/compop/backend/gpu/comp_bs.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/backend/gpu/comp_bs.cu))
 and `HostExecutor`
 ([`src/compop/matvec/host_exec.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/matvec/host_exec.cpp)).
 `Matvec`
 ([`include/compop/matvec/matvec.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/matvec/matvec.hpp))
-holds the plans and executors of a bond, and `U1Matvec` is its U(1) form, with
-`make_device_plan` and `make_host_plan` in
+holds the plans and executors of a bond, and `CompMatvec`
+([`include/compop/heff/comp.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/heff/comp.hpp))
+is its form for both symmetries, with `make_device_plan` and `make_host_plan` in
 [`src/compop/matvec/comp_plan.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/matvec/comp_plan.cpp).
 A bond can compile more than one plan: when the executor of the first does not fit the
-device, a second with smaller buffers follows. `U1Matvec::apply_bs`
+device, a second with smaller buffers follows. `CompMatvec::apply_bs`
 ([`src/compop/heff/comp.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/heff/comp.cpp))
 evaluates @eq-term directly from the terms, without a plan, and is the reference of the
 tests. `apply_bs_via_plan` and `replay_plan_host` carry out a plan with plain loops on the
@@ -179,10 +214,14 @@ The compilation flattens everything into contiguous buffers:
 - **Colours:** Several products of a chunk can write to the same output block. The order in
   which they do so is fixed by a number per product, its **colour**. Products of the same
   colour write to different blocks and may run at the same time. The colours are executed
-  one after the other, so that the accumulation into each block has a defined order.
+  one after the other, so that the accumulation into each block has a defined order. The
+  first colour writes every block of $U$ and $V$ that the chunk uses ($\beta = 0$), so the
+  buffers need not be cleared between chunks.
 
 The scheduler collects, per chunk and colour, the products of equal shape into one batched
-call, and groups the reductions by the block of $\sigma$ they add to.
+call, and groups the reductions by the block of $\sigma$ they add to. On the GPU the batched
+calls of one stage of a chunk are recorded once and then started as a whole in every
+application ([chapter 9](/theory/09-gpu#sec-gpu-batch)).
 
 <Callout title="In the code">
 
@@ -195,7 +234,14 @@ operator buffer of the plan or in a buffer that is already on the GPU
 ([chapter 9](/theory/09-gpu)), is decided by the `OperandResolver`
 ([`src/compop/store/operand.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/store/operand.cpp)).
 The scheduler has two strategies (`ScheduleStrategy`): `DeviceBatched` for the GPU, and
-`HostColour` for the host, which makes one batch per colour.
+`HostColour` for the host, which makes one batch per colour. The recording of the stages is
+the setting `matvec_graph` (`COMPOP_MATVEC_GRAPH`).
+
+The setting `gemm_dump` (`COMPOP_GEMM_DUMP`) writes the plan and the schedule of the GPU
+executors of one sweep to files (`GemmDump`,
+[`include/compop/matvec/gemm_dump.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/matvec/gemm_dump.hpp)),
+and the program `compop_gemm_replay` runs the products of such a file on one GPU
+([chapter 12](/theory/12-profiling#sec-prof-gemm)).
 
 </Callout>
 
@@ -239,19 +285,21 @@ Two modes exist, and the memory plan chooses between them
 
 The lists of sources come from the recipes of
 [chapter 8](/theory/08-growth#eq-recipe) (`comp_S_recipe_sys` / `_env`, `comp_PQ_recipe_sys` /
-`_env`), turned into factor lists by `comp_S_facs` and `comp_PQ_facs` and reduced by
-`reduce_recipe`
+`_env`, and `comp_S_recipe_su2`, `comp_PQ_recipe_su2` in a spin-adapted run), turned into
+factor lists by `comp_S_facs` and `comp_PQ_facs` and reduced by `reduce_recipe`
 ([`src/compop/algebra/recipe_reduce.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/algebra/recipe_reduce.cpp)).
 A single stored operator times the identity of the site is used as it is, every other factor
-becomes a shell with its instructions `FormEntry` (`CompH::comp_forms`). `U1Matvec` collects
+becomes a shell with its instructions `FormEntry` (`CompH::comp_forms`). `CompMatvec` collects
 them in a `FormingSet`, and the compiler writes them into the plan as `Form` entries and,
 for the rolling mode, as `CForm` entries per chunk. The executor forms the blocks with
 `form_grouped_kernel`. The budget of the permanently kept blocks is `form_persist_doubles`
 (`COMPOP_FORM_PERSIST_DOUBLES`) and that of the host copies `form_cache_bytes`
 (`COMPOP_FORM_CACHE_BYTES`). The operators $P$ and $Q$ of the whole block are formed before
 the plan is built ([chapter 8](/theory/08-growth#sec-grow-pq)) and enter it as operands on the
-GPU. In a parallel run on the GPU the complementary $S$ is completed across the ranks before
-the plan is built as well ([chapter 11](/theory/11-mpi#sec-mpi-forming)). The setting
+GPU. In a parallel run on the GPU, and in every spin-adapted run on the GPU, the
+complementary $S$ is formed and completed before the plan is built as well
+([chapter 5](/theory/05-complementary-operators), [chapter 11](/theory/11-mpi#sec-mpi-forming)).
+The setting
 `no_compshell` (`COMPOP_NO_COMPSHELL`) forms all complementary operators on the host.
 
 </Callout>
@@ -355,10 +403,17 @@ The space on the GPU is in
 (`make_device_space`), the one in host memory in
 [`src/compop/solver/davidson_host.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/solver/davidson_host.cpp)
 (`make_host_space`). The orthogonalization is classical Gram–Schmidt applied twice. The
-diagonal $D$ is `U1Matvec::diagonal`, assembled by `U1ChainExpander::diagonal` from the
-terms that leave the dot states and the sectors unchanged. The starting vector is brought
-into the block structure of the bond by `match_structure`
-([`include/compop/core/blockvec.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/core/blockvec.hpp)).
+diagonal $D$ is `CompMatvec::diagonal`, assembled by the expansion of the run's symmetry
+(`U1ChainExpander::diagonal`, `SU2ChainExpander::diagonal`) from the terms that leave the
+dot states and the sectors unchanged, with the diagonals of the operators collected by
+`OpDiagonals`
+([`src/compop/matvec/diagonal_internal.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/matvec/diagonal_internal.hpp)).
+In a parallel run each rank adds the diagonal of its own terms, and the vector space
+completes the sum. The starting vector is brought into the block structure of the bond by
+`match_guess`
+([`include/compop/solver/bond_solve.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/solver/bond_solve.hpp)),
+which discards a guess of which only rounding errors remain after the match, so that the
+solver starts as it would without one.
 The settings are the threshold `dav_rtol` (`COMPOP_DAV_RTOL`, default $10^{-7}$), a looser
 threshold `dav_rtol_warm` for the first `dav_warm_sweeps` sweeps, the maximum size of the
 subspace `dav_maxdim` (`COMPOP_DAV_MAXDIM`, default 40), and `host_davidson`
@@ -421,20 +476,23 @@ the Davidson iterations begin.
 
 With SU(2) symmetry the terms of the effective Hamiltonian are products of tensor
 operators, and @eq-dottrans to @eq-term acquire the coupling factors of
-[chapter 16](/theory/16-spin-adaptation#sec-su2-weights). The expansion into chains is therefore
-a separate implementation. From the plan compiler on, the pipeline of @sec-mv-pipeline, the
-executors and the Davidson solver are the same.
+[chapter 16](/theory/16-spin-adaptation#sec-su2-weights). A factor depends on the sectors of
+the input and of the output block, so a term is not split into dot transitions with one
+weight each. Its expansion gives one chain per block of $\Psi$, pair of operator blocks and
+output block, and the coupling factor is part of the weight of the chain's reduction. This
+expansion is the only part of the product that differs between the two symmetries. The
+term list, the plan compiler with the choice of the order, the forming of the complementary
+operators, the executors and the Davidson solver are shared.
 
 <Callout title="In the code">
 
-`build_heff_su2` and `SU2Heff`
-([`src/compop/heff/matvec_su2.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/heff/matvec_su2.cpp)),
+`build_comp_su2`
+([`src/compop/heff/matvec_su2.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/heff/matvec_su2.cpp))
+builds the `CompH` of a spin-adapted bond, and `CompMatvec` expands it with
 `SU2ChainExpander`
 ([`src/compop/matvec/expand_su2.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/matvec/expand_su2.cpp)),
-and `make_plan_su2`, `SU2Matvec` and the budget `su2_uv_budget`
-([`src/compop/matvec/plan_su2.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/matvec/plan_su2.cpp)).
-The complementary operators are formed by stacked products (`StackForm`). `apply_su2`
-evaluates the terms directly and is the reference of the tests.
+which takes the weight of a chain from `chain_weight_su2`. `apply_su2` evaluates the terms
+directly and is the reference of the tests.
 
 </Callout>
 
@@ -445,17 +503,19 @@ evaluates the terms directly and is the reference of the tests.
 | terms of the Hamiltonian | [chapter 5](/theory/05-complementary-operators#eq-muterms) | `build_comp`, `HTerm`, `TermList`, `CompH` | `src/compop/heff/comp_build.cpp`, `include/compop/heff/term_list.hpp`, `include/compop/heff/comp.hpp` |
 | expansion over dot transitions | @eq-term | `U1ChainExpander::units`, `Unit`, `dot_transitions`, `SymmetryRules` | `src/compop/matvec/expand_u1.cpp`, `include/compop/core/symmetry.hpp` |
 | chains of products | @eq-twostage | `U1ChainExpander::expand` | `src/compop/matvec/expand_u1.cpp` |
+| unread products and order of a chain | @eq-twostage-left | `prune_chains`, `order_chains`, `G1::op_left`, `G2::op_right`, `GemmRun::op_left` | `src/compop/matvec/chains.cpp`, `include/compop/matvec/plan.hpp`, `include/compop/matvec/schedule.hpp` |
 | budget of a plan | | `plan_budget`, `PlanBudget`, `prepare_matvec_residency` | `src/compop/matvec/budget.cpp` |
 | plan | @eq-twostage | `PlanCompiler`, `CompilePolicy`, `MatvecPlan`, `OperandResolver` | `src/compop/matvec/compiler.cpp`, `include/compop/matvec/plan.hpp`, `src/compop/store/operand.cpp` |
 | schedule | | `GemmScheduler`, `ExecSchedule`, `ScheduleStrategy`, `reduce_runs` | `src/compop/matvec/schedule.cpp` |
 | executors | @eq-twostage | `GpuExecutor`, `HostExecutor`, `HostOperands` | `src/compop/backend/gpu/comp_bs.cu`, `src/compop/matvec/host_exec.cpp` |
-| matrix–vector product of a bond | | `Matvec`, `U1Matvec`, `SU2Matvec` | `src/compop/matvec/matvec.cpp`, `src/compop/matvec/comp_plan.cpp`, `src/compop/matvec/plan_su2.cpp` |
-| references for the tests | @eq-term | `U1Matvec::apply_bs`, `apply_bs_via_plan`, `replay_plan_host`, `apply_su2` | `src/compop/heff/comp.cpp`, `src/compop/matvec/host_exec.cpp`, `src/compop/heff/matvec_su2.cpp` |
-| packed wavefunction | | `for_each_canonical_block`, `PsiLayout`, `match_structure` | `src/compop/matvec/comp_internal.hpp`, `src/compop/matvec/psi_layout.cpp`, `include/compop/core/blockvec.hpp` |
-| forming on the GPU | | `comp_S_facs`, `comp_PQ_facs`, `reduce_recipe`, `FormEntry`, `FormingSet`, `StackForm`, `form_grouped_kernel` | `src/compop/algebra/recipe_reduce.cpp`, `src/compop/matvec/compiler.cpp`, `src/compop/backend/gpu/comp_bs.cu` |
+| matrix–vector product of a bond | | `Matvec`, `CompMatvec` | `src/compop/matvec/matvec.cpp`, `include/compop/heff/comp.hpp`, `src/compop/matvec/comp_plan.cpp` |
+| references for the tests | @eq-term | `CompMatvec::apply_bs`, `apply_bs_via_plan`, `replay_plan_host`, `apply_su2` | `src/compop/heff/comp.cpp`, `src/compop/matvec/host_exec.cpp`, `src/compop/heff/matvec_su2.cpp` |
+| GEMM dump and replay | | `GemmDump`, `compop_gemm_replay` | `include/compop/matvec/gemm_dump.hpp`, `src/compop/matvec/gemm_dump.cpp`, `tools/gemm_replay/gemm_replay.cpp`, `src/compop/backend/gpu/gemm_replay.cu` |
+| packed wavefunction | | `for_each_canonical_block`, `PsiLayout`, `match_guess` | `src/compop/matvec/comp_internal.hpp`, `src/compop/matvec/psi_layout.cpp`, `src/compop/solver/bond_solve.cpp` |
+| forming on the GPU | | `comp_S_facs`, `comp_PQ_facs`, `reduce_recipe`, `FormEntry`, `FormingSet`, `form_grouped_kernel` | `src/compop/algebra/recipe_reduce.cpp`, `src/compop/matvec/compiler.cpp`, `src/compop/backend/gpu/comp_bs.cu` |
 | reproducible reduction | | `red_gather_kernel`, `reduce_runs` | `src/compop/backend/gpu/comp_bs.cu`, `src/compop/matvec/schedule.cpp` |
 | Davidson solver | @eq-dav-project, @eq-dav-residual, @eq-dav-correction | `davidson`, `LinearOperator`, `VectorSpace`, `make_host_space`, `make_device_space` | `src/compop/solver/davidson.cpp`, `src/compop/solver/davidson_host.cpp`, `src/compop/backend/gpu/davidson.cu` |
-| preconditioner | @eq-dav-correction | `U1Matvec::diagonal`, `U1ChainExpander::diagonal` | `src/compop/heff/comp.cpp`, `src/compop/matvec/expand_u1.cpp` |
+| preconditioner | @eq-dav-correction | `CompMatvec::diagonal`, `U1ChainExpander::diagonal`, `SU2ChainExpander::diagonal`, `OpDiagonals` | `src/compop/heff/comp.cpp`, `src/compop/matvec/expand_u1.cpp`, `src/compop/matvec/expand_su2.cpp`, `src/compop/matvec/diagonal_internal.hpp` |
 | solve of a bond | | `bond_solve`, `BondSolveOptions`, `Matvec::agreement_figures` | `src/compop/solver/bond_solve.cpp` |
 | several columns | [chapter 15](/theory/15-excited-states#sec-wide) | `BlockLayout`, `LinearOperator::max_cols`, `apply_block_host`, `apply_block_device`, `PsiLayout::wide_pos`, `gather_wide`, `scatter_wide`, `bind_cols` | `include/compop/solver/linear_operator.hpp`, `src/compop/matvec/psi_layout.cpp`, `src/compop/backend/gpu/comp_bs.cu` |
-| spin-adapted product | | `build_heff_su2`, `SU2Heff`, `SU2ChainExpander`, `make_plan_su2`, `su2_uv_budget` | `src/compop/heff/matvec_su2.cpp`, `src/compop/matvec/expand_su2.cpp`, `src/compop/matvec/plan_su2.cpp` |
+| spin-adapted product | | `build_comp_su2`, `SU2ChainExpander`, `chain_weight_su2`, `apply_su2` | `src/compop/heff/matvec_su2.cpp`, `src/compop/matvec/expand_su2.cpp` |

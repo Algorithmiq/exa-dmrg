@@ -25,8 +25,6 @@ struct BondSolveOptions {
     // Take part in the device attempt and its vote (a run on the device, or any run whose ranks
     // all vote).
     bool attempt_device = false;
-    // The authority broadcasts the solved Ψ (identical on every rank already).
-    bool bcast_psi = false;
     // The device solve is required: thrown when it is unavailable (empty: the host may solve).
     std::string host_refusal;
     bool trace = false;                 // the host Davidson's iteration lines (stderr)
@@ -61,7 +59,8 @@ struct BondSolveResult {
 //  - Fallback: anything less, or a collective bail-out of the device Davidson, runs the same
 //    Davidson over the host space on every rank, with what serves mv.apply (the device executor
 //    where it was built, else the host plan).
-//  - Authority: above one rank the authority's energy (and with bcast_psi its Ψ) become everyone's.
+//  - Authority: above one rank the authority's energy becomes everyone's. Ψ is the all-gather of
+//    the ranks' slices in both Davidson spaces, the same bits on every rank.
 BondSolveResult bond_solve(Matvec& mv,
                            const DotBlockVec& diag,
                            DotBlockVec& psi,
@@ -72,12 +71,17 @@ BondSolveResult bond_solve(Matvec& mv,
 // matvec's plan serves k roots and one apply takes kcap of them: with `mem` the second agreement
 // decides kcap (the most that fit next to the minimum subspace of k roots), an executor that does
 // not fit is built tight and then with one column, and the ranks agree on the least kcap. The
-// device Davidson falls back to the host one as for one root; the authority's energies (and with
-// bcast_psi its roots) become everyone's.
+// device Davidson falls back to the host one as for one root; the authority's energies become
+// everyone's.
 BondSolveResult bond_solve(Matvec& mv,
                            const DotBlockVec& diag,
                            StateBlock& psi,
                            const Distribution& dist,
                            const BondSolveOptions& o);
+
+// A guess on the bond's block structure: psi matched to ref (match_structure). A guess the match
+// annihilated (only roundoff debris survived) is zeroed, so the Davidson seeds itself; a
+// transported guess has norm ≈ 1. Returns the norm after the match.
+double match_guess(DotBlockVec& psi, const DotBlockVec& ref);
 
 } // namespace compop

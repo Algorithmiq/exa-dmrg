@@ -1,5 +1,7 @@
 #pragma once
 
+#include <memory>
+#include <utility>
 #include <vector>
 
 // The term list of a bond Hamiltonian, one type for both symmetries.
@@ -8,6 +10,18 @@ namespace compop {
 
 class DenseMatrix;
 struct BlockSparseOp;
+
+// The rows of an operator a term applies, by row sector: per sector s the rows [lo[s], hi[s]) (none
+// when they are equal).
+struct KeepRows {
+    std::vector<int> lo, hi;
+    // The kept rows of sector s: the whole sector of len rows when keep is null.
+    static std::pair<int, int> of(const KeepRows* keep, int s, int len) {
+        if (!keep)
+            return {0, len};
+        return {keep->lo[static_cast<std::size_t>(s)], keep->hi[static_cast<std::size_t>(s)]};
+    }
+};
 
 // What the spin-adapted recoupling of a term reads; all zero in U(1). Ranks are doubled.
 struct SymPayload {
@@ -35,11 +49,17 @@ struct HTerm {
     bool sys_jw = false; // apply the sys|env coupling parity
     SymPayload sym;
     int owner = 0; // the rank that applies the term (Distribution)
-    // The COMPOP_COST_DUMP key (U(1); -1: none): 8 · the canonical pair index of the key the owner
-    // is computed from (compop_pair_index; for an S term the diagonal pair of (i, s)) + the class:
-    // 0 two-index term, 1 S coupling, 2 internal two-index coupling, 3 internal S coupling,
-    // 4 round-robin term (the running index in place of the pair index).
+    // The COMPOP_COST_DUMP key (-1: none): 8 · the canonical pair index of the key the owner is
+    // computed from (compop_pair_index over the owner map's sites; for an S term the diagonal pair of
+    // its site) + the class: 0 two-index term, 1 S coupling, 2 internal two-index coupling, 3 internal
+    // S coupling, 4 one-side or round-robin term (the running index in place of the pair index).
     int cost_key = -1;
+    // The rows of one operator this term applies (the matvec by cells): keep_side 0 = L, 1 = R, -1 =
+    // all; of the operator's blocks of bra sector s only the rows [keep->lo[s], keep->hi[s]). The term
+    // is linear in the operator, so the ranks of a grid row, each applying its own rows, add up to the
+    // whole term.
+    signed char keep_side = -1;
+    std::shared_ptr<const KeepRows> keep;
 };
 
 using TermList = std::vector<HTerm>;

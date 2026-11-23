@@ -24,6 +24,27 @@ data. The design of the GPU path follows from this one fact: an operator is copi
 device once, or computed there, and afterwards every step refers to it by its place in
 device memory.
 
+The copies that remain are made in large pieces through two pinned buffers of fixed size
+that alternate. All threads of the host fill one buffer with many small blocks while the
+contents of the other are on their way to the device, and a copy back to the host runs the
+same way in the opposite direction. The pinned memory a copy needs is then that of the two
+buffers, whatever the amount of data.
+
+<Callout title="In the code">
+
+The shared pair of buffers is the **upload lane**, `gpu_upload_stage`,
+`gpu_upload_stage_issue` and `gpu_upload_stage_drain`, with `gpu_lane_download` for the
+opposite direction
+([`src/compop/backend/gpu/transfer.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/backend/gpu/transfer.cu),
+declared in
+[`include/compop/backend/transfer.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/backend/transfer.hpp)).
+The upload of a context, the move of a context to host memory (@sec-gpu-residency) and the
+pair operators read back from disk go through it. The executor of the matrix–vector product
+copies its operators through a pair of its own in
+[`src/compop/backend/gpu/comp_bs.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/backend/gpu/comp_bs.cu).
+
+</Callout>
+
 ## Many small products as one call [#sec-gpu-batch]
 
 A product of two block-sparse operators is a set of products of their dense blocks
@@ -57,6 +78,12 @@ growth and the forming of the complementary operators
 list of products and a list of reductions @eq-gpu-reduction, and can leave its results in
 device memory for the next consumer.
 
+The executor of the matrix–vector product issues the same batched calls in every
+application of a bond. It therefore records the calls of each stage of a chunk once, as a
+**graph** of the GPU runtime, and from then on starts the recorded graph with one call
+instead of one call per batch. A graph holds the same calls in the same order, so the
+results do not change.
+
 Further GPU work uses the same building blocks without an executor: the vectors of the
 Davidson solver ([chapter 7](/theory/07-matvec#sec-mv-davidson)), the products of the density
 matrix and of the prediction and the eigensolver of the decimation
@@ -70,7 +97,10 @@ The matrix–vector executor is `GpuExecutor`
 ([`src/compop/backend/gpu/comp_bs.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/backend/gpu/comp_bs.cu)).
 Its constructor resolves and uploads the operands, takes the schedule from the
 `GemmScheduler`, forms the complementary operators and allocates the buffers, and `pipeline`
-then issues the batches of an application on four parallel streams (`GemmStreams`). The
+then issues the batches of an application on four parallel streams (`GemmStreams`). It
+records a stage as a CUDA graph at the first application of an executor for one column, and
+at the second application with a given number of columns. With `matvec_graph`
+(`COMPOP_MATVEC_GRAPH`) = 0 it issues every batch directly. The
 general executor is `gpu_resident_batched_gemm`
 ([`src/compop/backend/gpu/resident_exec.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/backend/gpu/resident_exec.cu))
 with the descriptors `ResidentGemm` and `ResidentRed`
@@ -79,7 +109,7 @@ The blocks are stored row by row, while the GPU library expects columns. Since
 $C = AB$ is equivalent to $C^{\mathsf T} = B^{\mathsf T} A^{\mathsf T}$, the operands are
 passed in exchanged order and nothing is copied. The other GPU routines are `DeviceSpace`
 ([`src/compop/backend/gpu/davidson.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/backend/gpu/davidson.cu)),
-`GpuDenseBatch`, `gpu_stack_form` and `gpu_block_dots`
+`GpuDenseBatch` and `gpu_block_dots`
 ([`src/compop/backend/gpu/kernels.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/backend/gpu/kernels.cu),
 declared in
 [`include/compop/backend/kernels.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/backend/kernels.hpp)),
@@ -137,12 +167,13 @@ set by `seal_ids` when a block is completed and passed to the executors in an
 `OperandHandle`. A context is a `GpuBondCtx`
 ([`include/compop/store/residency.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/store/residency.hpp)):
 `add` and `ensure_uploaded` copy from the host, `alloc_resident` and `register_resident`
-serve a step that writes in place, `set_parent` builds the chain, `park` and `unpark` move
-the buffer to host memory and back, and `release_buffer` frees it. `Residency` holds the two
-regions of the run. The lookup order is `OperandResolver::resolve`
+serve a step that writes in place, `set_parent` builds the chain, `park` moves the buffer
+to host memory through the upload lane and `unpark` brings it back, and `release_buffer`
+frees it.
+`Residency` holds the two regions of the run. The lookup order is `OperandResolver::resolve`
 ([`src/compop/store/operand.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/store/operand.cpp)).
-The alternation of the stash is `stash_advance` and `stash_reset` of `U1Ops`
-([`src/compop/sweep/ops_u1.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/ops_u1.cpp)),
+The alternation of the stash is `stash_advance` and `stash_reset` of `BondOps`
+([`src/compop/sweep/bond_ops.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/bond_ops.cpp)),
 and `register_ops_resident`
 ([`src/compop/store/renorm_block.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/store/renorm_block.cpp))
 enters the grown operators into the stash.
@@ -238,11 +269,13 @@ sum on the GPU is fixed:
 - **Identical settings on all ranks.** In a parallel run all ranks build the same plans
   from the configuration that rank 0 distributes ([chapter 11](/theory/11-mpi#sec-mpi-decisions)).
 
-A GPU run therefore repeats exactly. Runs that take different paths are equal only to
-rounding accuracy: a run on the host and one on the GPU, or two runs in which a step is
-executed on the GPU in one and on the host in the other because its size lies on either
-side of a threshold (the products of the density matrix above $10^8$ operations, the
-eigensolver from sector dimension 1024).
+A GPU run therefore repeats exactly, also when the stages of the matrix–vector product are
+started as recorded graphs. Runs that take different paths are equal only to rounding
+accuracy: a run on the host and one on the GPU, two runs in which a step is executed on
+the GPU in one and on the host in the other because its size lies on either side of a
+threshold (the products of the density matrix above $10^8$ operations, the eigensolver from
+sector dimension 256), and parallel runs whose ranks complete their partial sums in another
+way ([chapter 11](/theory/11-mpi#sec-mpi-partial)).
 
 <Callout title="In the code">
 
@@ -308,25 +341,27 @@ check `config_unknown_env`.
 
 ## Spin-adapted runs
 
-A spin-adapted run uses both executors, the pools and the rule @eq-gpu-peak. It has no
-stash and no contexts that persist from bond to bond: the operators of a bond are copied to
-the device when the bond is built ([chapter 16](/theory/16-spin-adaptation#sec-su2-status)).
-Its complementary operators are formed on the GPU by `gpu_stack_form`, as one product per
-group of operators that share their sources.
+A spin-adapted run uses the GPU in the same way as a U(1) run: both executors, the pools
+and the rule @eq-gpu-peak, the contexts with the stash of the grown pair operators, and the
+recorded stages of the matrix–vector product. Its complementary operators are formed by
+the same products ([chapter 5](/theory/05-complementary-operators)), and the coupling
+factors of [chapter 16](/theory/16-spin-adaptation#sec-su2-weights) enter as weights.
 
 ## Code map
 
 | concept | equation | function / type | file |
 |---|---|---|---|
 | executor of the matrix–vector product | [chapter 7](/theory/07-matvec#eq-twostage) | `GpuExecutor`, `pipeline`, `GemmStreams` | `src/compop/backend/gpu/comp_bs.cu` |
+| recorded stages | | `GpuExecutor::pipeline`, `matvec_graph` | `src/compop/backend/gpu/comp_bs.cu`, `include/compop/util/config.hpp` |
 | general executor | @eq-gpu-reduction | `gpu_resident_batched_gemm`, `ResidentGemm`, `ResidentRed` | `src/compop/backend/gpu/resident_exec.cu`, `include/compop/algebra/resident_exec.hpp` |
 | Davidson vectors on the GPU | | `DeviceSpace`, `make_device_space` | `src/compop/backend/gpu/davidson.cu` |
-| dense products, stacked forming, block scalar products | | `GpuDenseBatch`, `gpu_stack_form`, `gpu_block_dots` | `src/compop/backend/gpu/kernels.cu`, `include/compop/backend/kernels.hpp` |
+| dense products, block scalar products | | `GpuDenseBatch`, `gpu_block_dots` | `src/compop/backend/gpu/kernels.cu`, `include/compop/backend/kernels.hpp` |
 | eigensolver | | `gpu_eigh` | `src/compop/backend/gpu/device.cu` |
 | overlap | | `GpuOverlap` | `src/compop/backend/gpu/overlap.cu` |
 | identities of operators | | `BlockId`, `OpId`, `OperandId`, `seal_ids`, `OperandHandle` | `include/compop/core/operand_id.hpp`, `src/compop/store/renorm_block.cpp`, `include/compop/store/operand.hpp` |
 | contexts and regions | | `GpuBondCtx`, `Residency`, `OperandResolver` | `include/compop/store/residency.hpp`, `src/compop/backend/gpu/residency.cu`, `src/compop/store/operand.cpp` |
-| stash | | `stash_advance`, `stash_reset`, `register_ops_resident` | `src/compop/sweep/ops_u1.cpp`, `src/compop/store/renorm_block.cpp` |
+| stash | | `stash_advance`, `stash_reset`, `register_ops_resident` | `src/compop/sweep/bond_ops.cpp`, `src/compop/store/renorm_block.cpp` |
+| copies through pinned buffers | | `gpu_upload_stage`, `gpu_upload_stage_issue`, `gpu_upload_stage_drain`, `gpu_lane_download` | `src/compop/backend/gpu/transfer.cu`, `include/compop/backend/transfer.hpp` |
 | pools | @eq-gpu-peak | `pool_get`, `pool_get_shrink`, `res_get`, `gpu_bs_release_matvec_buffers`, `gpu_res_release_buffers` | `src/compop/backend/gpu/comp_bs.cu`, `src/compop/backend/gpu/pool.cu` |
 | allocation and ledger | | `gpu_malloc`, `mem_ledger_add` | `src/compop/backend/gpu/alloc.cpp`, `src/compop/backend/memory.cpp` |
 | scratch of the collectives | | `gpu_region_scratch_slot`, `gpu_region_scratch_trim` | `src/compop/backend/gpu/transfer.cu` |

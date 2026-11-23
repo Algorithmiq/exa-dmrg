@@ -14,8 +14,6 @@
 
 namespace compop {
 
-struct CoupledBasis;
-
 struct BlockShape {
     char side = 'L';            // 'L': the system chain {0..k}; 'R': the environment chain {k..K-1}
     std::vector<int> orbs;      // the block's orbitals, ascending
@@ -49,21 +47,22 @@ struct BondShape {
     int grow_dir = 0;       // the grow after the solve: +1 grows L by site b, -1 grows R by site b+1, 0 none
     SZ target;              // the target sector of the two-site state
     int np = 1;             // ranks
-    // The bases of the dot-extended halves sys = L ⊗ dot and env = dot ⊗ R. U(1): one label per
-    // basis state. SU(2): the coupled bases, held by the bond's Hamiltonian while it is built.
-    std::vector<SZ> sys_labels, env_labels;
-    const CoupledBasis* sys_coupled = nullptr;
-    const CoupledBasis* env_coupled = nullptr;
 };
 
-// A bond's shape from its blocks; sys_normal follows the engine's rule (b+1 ≤ K-1-b).
+// The NC/CN rule of bond b on a chain of K orbitals: the normal pairs go on the shorter
+// dot-extended half, sys = {0..b} against env = {b+1..K-1}, sys on a tie.
+inline bool sys_normal_at(int b, int K) {
+    return (b + 1) <= (K - 1 - b);
+}
+
+// A bond's shape from its blocks; sys_normal follows the engine's rule (sys_normal_at).
 inline BondShape bond_shape(int b, int K, BlockShape L, BlockShape R, SZ target, int np, int grow_dir) {
     BondShape s;
     s.b = b;
     s.K = K;
     s.L = std::move(L);
     s.R = std::move(R);
-    s.sys_normal = (b + 1) <= (K - 1 - b);
+    s.sys_normal = sys_normal_at(b, K);
     s.grow_dir = grow_dir;
     s.target = target;
     s.np = np;

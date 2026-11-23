@@ -7,11 +7,14 @@
 #include "compop/memory/forecast.hpp"
 #include "compop/memory/planner.hpp"
 #include "compop/memory/shape.hpp"
+#include "compop/util/run_context.hpp"
 
 // Device sizes of a bond's matvec: the sets of a compiled plan as its executor allocates them, and
 // the formed complementary operators from block shapes for a bond whose matvec is not built yet.
 
 namespace compop {
+
+struct SymmetryRules;
 
 class GpuBondCtx;
 
@@ -42,9 +45,10 @@ void forecast_matvec(const MatvecDevice& d, MemForecast& f);
 // orbitals outside both (`externals`): per output key this rank owns, one factor per distinct dot
 // operator of its recipe — one creation or annihilation on X, or X's identity (a diagonal block per
 // sector) where both summed orbitals sit on the dot. `sys_side`: X is the system block, whose dot
-// order merges the two same-spin P factors into one. Every allowed sector pair counts. The Abelian
-// labels.
-std::size_t estimate_formed_pq_doubles(const BlockShape& X,
+// order merges the two same-spin P factors into one. Every allowed sector pair counts. In SU2 mode
+// the keys are the rules' key channels and the factors the reduced operators of the SU(2) recipe.
+std::size_t estimate_formed_pq_doubles(const RunContext& run,
+                                       const BlockShape& X,
                                        const std::vector<int>& externals,
                                        bool sys_side,
                                        int rank,
@@ -52,22 +56,26 @@ std::size_t estimate_formed_pq_doubles(const BlockShape& X,
 
 // The complementary S factors of the block X grown by its dot over `externals`: per key (orbital,
 // spin) this rank owns, one factor per distinct dot operator of its recipe, each the sector pairs
-// its shift allows. The Abelian labels.
-std::size_t estimate_comp_s_doubles(const BlockShape& X,
+// its shift (SU2: its rank) allows. With the S split (split) the parts are placed by cost, so a
+// rank's share is bounded by the even share of all keys plus one key.
+std::size_t estimate_comp_s_doubles(const RunContext& run,
+                                    const BlockShape& X,
                                     const std::vector<int>& externals,
                                     bool sys_side,
                                     int rank,
-                                    int np);
+                                    int np,
+                                    bool split = false);
 
 // d_op of a bond's matvec from its block shapes, before the bond is built: the blocks it forms
 // and the blocks it uploads. Formed: the complementary P/Q factors of the complementary block
-// (the resident P/Q outputs are read in place) and, on one rank, the complementary S factors of
-// both blocks. Uploaded: both blocks' identity, parity and H; their cre/des unless the cre/des
-// region holds them (a region that leaves before the solve gives the term operands copies); the
-// normal block's owned A/B and, on one rank, the other block's as the S forming's sources, unless
-// the stash or the A/B window holds them; the stored S the forming and the dot coupling read;
-// above one rank the owned complementary S factors, completed on the device and uploaded. Every
-// recipe term counts, so integrals that vanish make it an upper bound.
+// (the resident P/Q outputs are read in place), the complementary S factors of both blocks where
+// the matvec forms them (not comp_s_before_matvec), and in SU2 mode the factors of H's coupling to
+// the dot. Uploaded: both blocks' identity, parity and H; their cre/des unless the cre/des region
+// holds them (a region that leaves before the solve gives the term operands copies); the normal
+// block's owned A/B and, on one rank or in SU2 mode, the other block's as forming sources, unless
+// the stash or the A/B window holds them; the stored S the forming and the dot coupling read; the
+// owned complementary S factors formed before the matvec. Every recipe term counts, so integrals
+// that vanish make it an upper bound.
 struct MatvecOpIn {
     const BlockShape* L = nullptr;        // the block {0..b-1} (null or empty: the vacuum)
     const BlockShape* R = nullptr;        // the block {b+2..K-1} (null or empty: the vacuum)
@@ -81,6 +89,13 @@ struct MatvecOpIn {
 struct MatvecOpShape {
     std::size_t formed = 0, upload = 0; // doubles
 };
-MatvecOpShape estimate_matvec_op(const MatvecOpIn& in);
+MatvecOpShape estimate_matvec_op(const RunContext& run, const MatvecOpIn& in);
+
+// Whether the bond forms the complementary S on the device before the matvec, from its residual
+// sources, and uploads the completed factors: above one rank, and in SU2 mode on any number.
+bool comp_s_before_matvec(const SymmetryRules& rules, int np);
+// The complementary S factors of both halves this rank holds (doubles): what that forming
+// downloads.
+std::size_t estimate_comp_s_download(const RunContext& run, const MatvecOpIn& in);
 
 } // namespace compop

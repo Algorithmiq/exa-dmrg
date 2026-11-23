@@ -22,9 +22,10 @@ namespace compop {
 // it as the adjoint of cre. The dense ExplicitBlock ops (e.cre/e.des) and the block identity are not
 // written, and `secs` is recomputed from qn via setbasis() on read. The format is a same-host scratch
 // cache (not portable across endianness); its header carries a magic number and the symmetry mode, so
-// a stale/foreign file or one of another mode is rejected rather than misread.
-void write_renorm_block(std::ostream& os, const RenormBlock& rb);
-RenormBlock read_renorm_block(std::istream& is);
+// a stale/foreign file or one of another mode is rejected rather than misread. `sym` is the mode the
+// block's labels are in: the writer records it, the reader checks it and forms des in it.
+void write_renorm_block(std::ostream& os, const RenormBlock& rb, SymMode sym);
+RenormBlock read_renorm_block(std::istream& is, SymMode sym);
 
 // Lower-level block-sparse operator I/O (the building block; also used for BlockC slices).
 // A compact-shell operator (vrows/vcols set) is written with its row and column extents.
@@ -112,7 +113,7 @@ BlockC read_isometry_file(std::istream& is, SymMode sym, bool sys, int site);
 
 // A two-site wavefunction: a header (magic, version, symmetry mode, dot-pair count) and the
 // mode's dot-pair slots. The reader refuses another mode or slot count.
-void write_dotblockvec(std::ostream& os, const DotBlockVec& v);
-DotBlockVec read_dotblockvec(std::istream& is);
+void write_dotblockvec(std::ostream& os, const DotBlockVec& v, SymMode sym);
+DotBlockVec read_dotblockvec(std::istream& is, SymMode sym);
 
 } // namespace compop

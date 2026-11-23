@@ -15,13 +15,16 @@ namespace compop {
 // Block-sparse matvec plan for the executors (GpuExecutor, HostExecutor): Ψ/σ and the stage
 // intermediates U/V are block-sparse (packed per (sector,sector) block) instead of dense per-term
 // M_L×M_R — ~S× smaller (the operators are block-sparse in the SZ sectors). It is the compiled
-// form of a bond's GEMM chains (in U(1) of U1Matvec::apply_bs): per term, stage-1 GEMMs
+// form of a bond's GEMM chains (CompMatvec::apply_bs): per term, stage-1 GEMMs
 // U = op(Ψ_block)·op(O^R_block), stage-2 V = op(O^L_block)·U, then ζ-reduction into the canonical
-// σ blocks. Ψ/σ are packed in DotBlockVec canonical order; U/V slots are assigned per (term,
-// sector-pair). The entries' offsets are 64-bit element offsets into the packed buffers, the GEMM
-// dimensions and the Ψ/σ layout (PsiLayout) 32-bit. Validated on the CPU against apply_bs
+// σ blocks; a chain whose other order takes fewer FLOPs runs U = op(O^L_block)·Ψ_block,
+// V = U·op(O^R_block). Ψ/σ are packed in DotBlockVec canonical order; U/V slots are assigned per
+// (term, sector-pair). The entries' offsets are 64-bit element offsets into the packed buffers, the
+// GEMM dimensions and the Ψ/σ layout (PsiLayout) 32-bit. Validated on the CPU against apply_bs
 // (apply_bs_via_plan, the executors).
 struct MatvecPlan {
+    // The units carry SU(2) labels (the compile policy's).
+    bool spin_adapted = false;
     int total_psi = 0, total_sig = 0; // packed Ψ / σ sizes (doubles)
     long total_U = 0, total_V = 0;    // the reused U / V buffer sizes (doubles)
 
@@ -36,12 +39,18 @@ struct MatvecPlan {
     std::vector<std::array<signed char, 3>> op_tag;
     // COMPOP_COST_DUMP: (HTerm::cost_key, Σ 2·m·n·k of the key's g1/g2 entries) per apply.
     std::vector<std::pair<int, double>> key_flops;
+    // COMPOP_GEMM_DUMP: per term unit in plan order, its first g1, g2 and red entry.
+    std::vector<std::array<long, 3>> units;
 
     PsiLayout psi; // the packed Ψ and σ layout (canonical order; ld = cols); pack/unpack read it
 
     // Stage-1: U[u_off] (rows×cols, ld=cols) = sgn · A · op(B). A = packed Ψ block at a_off
     // (rows×k, ld=a_ld); B = ops[b_op] (b_ld-wide), transB. Identity O^R terms emit no stage-1
     // entry — their stage-2 GEMMs read the packed Ψ directly (G2::b_psi), so b_op is always ≥ 0.
+    // op_left: the other contraction order of a chain, U = sgn · op(ops[b_op]) · Ψ — the operator
+    // (rows×k, the left operator of the term) is the A factor, Ψ (k×cols, ld=a_ld) the B factor.
+    // b_row: the operand is the block from its row b_row on (the matvec by cells applies a row
+    // range of a block), b_row · b_ld elements into its slot.
     struct G1 {
         int color, rows, cols, k;
         long a_off;
@@ -50,6 +59,8 @@ struct MatvecPlan {
         int b_op, b_ld;
         bool transB;
         long u_off;
+        bool op_left = false;
+        int b_row = 0;
     };
     std::vector<G1> g1;
 
@@ -59,6 +70,9 @@ struct MatvecPlan {
     // terms emit no stage-2 entry (the reduction reads U, Red::from_u), so a_op is always ≥ 0.
     // sgn = the odd-h.c. column parity (-1)^{N_L(ket)} × the b_psi input parity — constant per
     // operand block — as the batched-GEMM group alpha; no parity-scaled operator copies exist.
+    // op_right: the other contraction order of a chain, V = sgn · U[b_off] · op(ops[a_op]) — U
+    // (rows×k, ld=k, an op_left stage-1 slot) is the A factor, the operator (k×cols, the right
+    // operator of the term) the B factor. a_row: the operand from its row a_row on (see G1::b_row).
     struct G2 {
         int color, rows, cols, k;
         int a_op, a_ld;
@@ -66,25 +80,35 @@ struct MatvecPlan {
         long b_off, v_off;
         double sgn = 1.0;
         bool b_psi = false;
+        bool op_right = false;
+        int a_row = 0;
     };
     std::vector<G2> g2;
 
     // ζ-reduction: sig[s_off] (rows×cols) += zeta · SRC[v_off]; SRC = V, or U when from_u
     // (identity-O^L term — its stage-2 copy is skipped; O^R is non-null there, so the U slot is
-    // a real GEMM output, never Ψ-backed).
+    // a real GEMM output, never Ψ-backed). A window (s_rows > 0): SRC (rows×cols, ld=cols) adds
+    // to the rows [r0, r0+rows) and columns [c0, c0+cols) of the σ block at s_off, which is
+    // s_rows×s_cols.
     struct Red {
         long v_off, s_off;
         int rows, cols;
         double zeta;
         bool from_u = false;
+        int r0 = 0, c0 = 0, s_rows = 0, s_cols = 0;
+        int block_len() const { return s_rows > 0 ? s_rows * s_cols : rows * cols; }
     };
     std::vector<Red> red;
+    // Some entries apply a row range of a block (the matvec by cells): operand rows, stage-1 Ψ
+    // columns (a_ld > k) or reduction windows. Such a plan runs one column per apply.
+    bool sub_blocks = false;
 
     // Term chunking (the VRAM bound): terms are processed in chunks so the U/V intermediates are
     // reused across chunks — total_U/total_V is one chunk's worth (bounded), not Σ over all nterm.
     // Within a chunk the g1/g2 u_off/v_off are local to the reused [0,total_U)/[0,total_V) buffers;
     // s_off (into σ) and a_off (into Ψ) stay global. Each Chunk is a contiguous [lo,hi) range into
-    // g1/g2/red. A consumer zeroes U/V, runs the chunk's g1→U / g2→V / red(+=ζV→σ), reuses, repeats.
+    // g1/g2/red. A consumer runs the chunk's g1→U / g2→V / red(+=ζV→σ), reuses, repeats; the first colour
+    // of a stage overwrites its U/V slots (β = 0), so the buffers need no zeroing between chunks.
     // Rolling forming: formed comp-op blocks are chunk-local too — win_doubles is the chunk's
     // window footprint, [w_lo,w_hi) slices cwin_op/cwin_off (this chunk's formed op ids + their
     // window offsets) and [f_lo,f_hi) slices cform (the forming entries the executor re-runs into
@@ -112,17 +136,6 @@ struct MatvecPlan {
         int rows, cols; // out block dims
     };
     std::vector<Form> form;
-    // Stacked device forming (the spin-adapted plan): every out_op block (rows × cols, formed) of
-    // one SForm is out_g += Σ_s W[g, s] · op(ops[src_op[s]]), op = transpose when src_tr[s] —
-    // one gather + GEMM + scatter instead of n_out × n_src Form entries. W is row-major
-    // out_op.size() × src_op.size(). Ctor-formed like `form` (resident forming only).
-    struct SForm {
-        int rows = 0, cols = 0;
-        std::vector<int> out_op, src_op;
-        std::vector<char> src_tr;
-        std::vector<double> W;
-    };
-    std::vector<SForm> sform;
     // Per ops block: 0 = uploaded; 1 = formed — once into its d_op slot by the executor ctor in a
     // resident plan, in the rolling window in a rolling plan; 2 = a rolling plan's block formed once
     // into its d_op slot by the executor ctor (the partial residency — see form_resident below).
@@ -159,9 +172,9 @@ struct MatvecPlan {
         g1 = {};
         g2 = {};
         red = {};
-        sform = {};
         ops = {};
         chunks = {};
+        units = {};
     }
 };
 

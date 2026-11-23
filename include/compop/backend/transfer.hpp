@@ -4,6 +4,8 @@
 #include <cstddef>
 #include <vector>
 
+#include "compop/backend/memory.hpp"
+
 // Host-device and device-device transfers of regions: copies, the pinned download and upload
 // lanes, and the cached slab scratch.
 
@@ -29,11 +31,18 @@ double* gpu_upload_stage(int i);
 void gpu_upload_stage_issue(int i, double* dev, std::size_t n);
 void gpu_upload_stage_drain();
 void gpu_region_download_drain();
+// A large device-to-host copy through the upload lane's two pinned buffers, the host side copied
+// by all threads: no device staging and no pinned memory beyond the lane's. Returns once the copy
+// has landed.
+void gpu_lane_download(double* host, const double* dev, std::size_t n);
 
 // Device-to-device gather: for each {dst_off, src_off, len} copy len doubles src+src_off →
 // dst+dst_off. Compacts this rank's owned P/Q output blocks out of the full reduced forming
 // region into a smaller resident region (owned-only residency → VRAM/np in the matvec).
 void gpu_region_copy(double* dst, const double* src, const std::vector<std::array<long, 3>>& segs);
+// The same copies in one kernel launch, for many short segments (the 2D P/Q forming's stacks,
+// pieces and placements).
+void gpu_region_copy_batched(double* dst, const double* src, const std::vector<std::array<long, 3>>& segs);
 
 // Plain D2H copy of a device region (n doubles) into a host buffer — the matvec-S device-region
 // reduce downloads the reduced full S back to host DotOps. No-op / caller-zeroed without CUDA.
@@ -64,6 +73,16 @@ double gpu_region_scratch_alloc_seconds();
 // small region simply re-allocates.
 void gpu_region_scratch_trim(std::size_t keep_bytes);
 
+// Zero n device doubles at d (in the default stream's order).
+void gpu_region_zero(double* d, std::size_t n);
+
+// A cached device scratch of n doubles booked under `tag`, one per (tag, slot), grow-only like the
+// region scratch slots; zeroed when `zero`. Contents are invalidated by the next call on the slot.
+// nullptr for n = 0 on a slot that holds nothing yet.
+double* gpu_tagged_scratch(MemTag tag, int slot, std::size_t n, bool zero);
+// Free every scratch slot of `tag`.
+void gpu_tagged_scratch_release(MemTag tag);
+
 // VRAM accounting (0 without CUDA): the process-lifetime forming scratch (gpu_region_scratch) and
 // the host-collective staging buffer. Both live outside the executor pool, so the [vram] pool-peak
 // misses them — the per-bond [vram2] breakdown reports them to attribute the non-pool footprint.
@@ -74,6 +93,10 @@ std::size_t gpu_hr_staging_bytes();
 
 // Strided D2H of a square device block's diagonal (len doubles) — the Q diag for the shells.
 void gpu_download_diag(const double* dev_block, int len, int cols, double* host_diag);
+// The diagonals of many device blocks in one gather and one D2H: block i starts at d_base +
+// spec[i][0], its diagonal has spec[i][1] elements and its rows have spec[i][2] columns; the
+// diagonals land one after the other in `host`.
+void gpu_download_diags(const double* d_base, const std::vector<std::array<long, 3>>& spec, double* host);
 
 // Plain H2D into a device region at an offset (doubles) — the hydration's owner-slot fill.
 void gpu_region_h2d(double* base, std::size_t off, const double* host, std::size_t n);

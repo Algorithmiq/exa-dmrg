@@ -76,11 +76,12 @@ double norm(const BlockVec& v) {
 
 // ----------------------------- DotBlockVec -----------------------------
 
-DotBlockVec DotBlockVec::from_dense(const DenseMatrix& Psi,
+DotBlockVec DotBlockVec::from_dense(const SymmetryRules& rules,
+                                    const DenseMatrix& Psi,
                                     const std::vector<SecRange>& Lsecs,
                                     const std::vector<SecRange>& Rsecs,
                                     SZ target) {
-    const int nd = n_dot_states();
+    const int nd = rules.n_dot_states;
     const int ML = Psi.rows() / nd, MR = Psi.cols() / nd;
     const DotLayout sysLay{nd, ML, /*sysSide=*/true}, envLay{nd, MR, /*sysSide=*/false};
     DotBlockVec v;
@@ -90,19 +91,20 @@ DotBlockVec DotBlockVec::from_dense(const DenseMatrix& Psi,
             for (int l = 0; l < ML; ++l)
                 for (int r = 0; r < MR; ++r)
                     D(l, r) = Psi(sysLay.flat(l, c1), envLay.flat(r, c2));
-            v.blk[dot_pair(c1, c2)] = BlockVec::from_dense(D, Lsecs, Rsecs, target - dot_qn(c1) - dot_qn(c2));
+            v.blk[rules.dot_pair(c1, c2)] =
+                BlockVec::from_dense(D, Lsecs, Rsecs, target - rules.dot_qn(c1) - rules.dot_qn(c2));
         }
     return v;
 }
 
-DenseMatrix DotBlockVec::to_dense(int sysDim, int envDim) const {
-    const int nd = n_dot_states();
+DenseMatrix DotBlockVec::to_dense(const SymmetryRules& rules, int sysDim, int envDim) const {
+    const int nd = rules.n_dot_states;
     const int ML = sysDim / nd, MR = envDim / nd;
     const DotLayout sysLay{nd, ML, /*sysSide=*/true}, envLay{nd, MR, /*sysSide=*/false};
     DenseMatrix Psi(sysDim, envDim, 0.0);
     for (int c1 = 0; c1 < nd; ++c1)
         for (int c2 = 0; c2 < nd; ++c2) {
-            const DenseMatrix D = blk[dot_pair(c1, c2)].to_dense(ML, MR);
+            const DenseMatrix D = blk[rules.dot_pair(c1, c2)].to_dense(ML, MR);
             for (int l = 0; l < ML; ++l)
                 for (int r = 0; r < MR; ++r)
                     Psi(sysLay.flat(l, c1), envLay.flat(r, c2)) = D(l, r);
@@ -121,26 +123,28 @@ long DotBlockVec::stored() const {
 // BlockVec primitives are serial.
 double dot(const DotBlockVec& a, const DotBlockVec& b) {
     // The sums of the dot pairs are added serially in pair order, so the result does not depend on the thread
-    // schedule. An OpenMP reduction would add them in an order that changes from run to run.
-    double p[16] = {0};
+    // schedule. An OpenMP reduction would add them in an order that changes from run to run. The slots a mode
+    // leaves unused are empty and add an exact +0.0.
+    constexpr int n = kDotSlots;
+    double p[n] = {0};
 #pragma omp parallel for schedule(dynamic, 1)
-    for (int i = 0; i < n_dot_pairs(); ++i)
+    for (int i = 0; i < n; ++i)
         p[i] = dot(a.blk[i], b.blk[i]);
     double s = 0.0;
-    for (int i = 0; i < n_dot_pairs(); ++i)
+    for (int i = 0; i < n; ++i)
         s += p[i];
     return s;
 }
 
 void axpy(DotBlockVec& y, double alpha, const DotBlockVec& x) {
 #pragma omp parallel for schedule(dynamic, 1)
-    for (int i = 0; i < n_dot_pairs(); ++i)
+    for (int i = 0; i < kDotSlots; ++i)
         axpy(y.blk[i], alpha, x.blk[i]); // distinct y.blk[i] → no race
 }
 
 void scal(DotBlockVec& v, double alpha) {
 #pragma omp parallel for schedule(dynamic, 1)
-    for (int i = 0; i < n_dot_pairs(); ++i)
+    for (int i = 0; i < kDotSlots; ++i)
         scal(v.blk[i], alpha);
 }
 
@@ -150,7 +154,7 @@ double norm(const DotBlockVec& v) {
 
 DotBlockVec match_structure(const DotBlockVec& v, const DotBlockVec& ref) {
     DotBlockVec out;
-    for (int cc = 0; cc < n_dot_pairs(); ++cc) {
+    for (int cc = 0; cc < kDotSlots; ++cc) {
         std::map<std::pair<int, int>, const DenseMatrix*> lk;
         for (const BlockVec::Blk& vb : v.blk[cc].blocks)
             lk[{vb.r0, vb.c0}] = &vb.m;
@@ -165,17 +169,38 @@ DotBlockVec match_structure(const DotBlockVec& v, const DotBlockVec& ref) {
     return out;
 }
 
-DenseMatrix density_sys(const DotBlockVec& psi, int ML, int MR) {
+DotBlockVec match_structure(DotBlockVec&& v, const DotBlockVec& ref) {
+    DotBlockVec out;
+    for (int cc = 0; cc < kDotSlots; ++cc) {
+        std::map<std::pair<int, int>, DenseMatrix*> lk;
+        for (BlockVec::Blk& vb : v.blk[cc].blocks)
+            lk[{vb.r0, vb.c0}] = &vb.m;
+        for (const BlockVec::Blk& rb : ref.blk[cc].blocks) {
+            auto it = lk.find({rb.r0, rb.c0});
+            const bool ok = it != lk.end() && it->second->rows() == rb.m.rows() && it->second->cols() == rb.m.cols();
+            if (ok) {
+                out.blk[cc].blocks.push_back({rb.r0, rb.c0, std::move(*it->second)});
+                lk.erase(it); // a block is taken over once
+            }
+            else {
+                out.blk[cc].blocks.push_back({rb.r0, rb.c0, DenseMatrix(rb.m.rows(), rb.m.cols(), 0.0)});
+            }
+        }
+    }
+    return out;
+}
+
+DenseMatrix density_sys(const SymmetryRules& rules, const DotBlockVec& psi, int ML, int MR) {
     (void)MR;
-    const int nd = n_dot_states();
+    const int nd = rules.n_dot_states;
     const DotLayout lay{nd, ML, /*sysSide=*/true};
     DenseMatrix rho(lay.dim(), lay.dim(), 0.0);
     // ρ_sys((l,c1),(l',c1')) = Σ_{c2,r} Ψ(l,c1,c2,r) Ψ(l',c1',c2,r); contract r (matching R-sector).
     for (int c2 = 0; c2 < nd; ++c2)
         for (int c1 = 0; c1 < nd; ++c1)
             for (int c1p = 0; c1p < nd; ++c1p) {
-                const BlockVec& A = psi.blk[dot_pair(c1, c2)];
-                const BlockVec& B = psi.blk[dot_pair(c1p, c2)];
+                const BlockVec& A = psi.blk[rules.dot_pair(c1, c2)];
+                const BlockVec& B = psi.blk[rules.dot_pair(c1p, c2)];
                 for (const BlockVec::Blk& ba : A.blocks)
                     for (const BlockVec::Blk& bb : B.blocks) {
                         if (ba.c0 != bb.c0)
@@ -189,17 +214,17 @@ DenseMatrix density_sys(const DotBlockVec& psi, int ML, int MR) {
     return rho;
 }
 
-DenseMatrix density_env(const DotBlockVec& psi, int ML, int MR) {
+DenseMatrix density_env(const SymmetryRules& rules, const DotBlockVec& psi, int ML, int MR) {
     (void)ML;
-    const int nd = n_dot_states();
+    const int nd = rules.n_dot_states;
     const DotLayout lay{nd, MR, /*sysSide=*/false};
     DenseMatrix rho(lay.dim(), lay.dim(), 0.0);
     // ρ_env((c2,r),(c2',r')) = Σ_{l,c1} Ψ(l,c1,c2,r) Ψ(l,c1,c2',r'); contract l (matching L-sector).
     for (int c1 = 0; c1 < nd; ++c1)
         for (int c2 = 0; c2 < nd; ++c2)
             for (int c2p = 0; c2p < nd; ++c2p) {
-                const BlockVec& A = psi.blk[dot_pair(c1, c2)];
-                const BlockVec& B = psi.blk[dot_pair(c1, c2p)];
+                const BlockVec& A = psi.blk[rules.dot_pair(c1, c2)];
+                const BlockVec& B = psi.blk[rules.dot_pair(c1, c2p)];
                 for (const BlockVec::Blk& ba : A.blocks)
                     for (const BlockVec::Blk& bb : B.blocks) {
                         if (ba.r0 != bb.r0)

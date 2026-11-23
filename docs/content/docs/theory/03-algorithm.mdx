@@ -235,14 +235,14 @@ iterations. A run can also ask for several of the lowest eigenpairs at once
 
 <Callout title="In the code">
 
-[`U1Ops::build`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/ops_u1.cpp)
-assembles the terms of the bond (`build_comp`) and its matrix–vector product (`U1Matvec`).
-`U1Ops::solve` then calls
+[`BondOps::build`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/bond_ops.cpp)
+assembles the terms of the bond (`build_comp`) and its matrix–vector product (`CompMatvec`).
+`BondOps::solve` then calls
 [`bond_solve`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/solver/bond_solve.cpp),
 which runs the Davidson solver
 ([`davidson`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/solver/davidson.cpp))
 on the GPU, or on the host in a run without GPU and as the fallback, with the diagonal of
-the effective Hamiltonian as preconditioner (`U1Matvec::diagonal`). Chapter 7 analyzes the
+the effective Hamiltonian as preconditioner (`CompMatvec::diagonal`). Chapter 7 analyzes the
 matrix–vector product, the most performance-critical path of the engine.
 
 </Callout>
@@ -454,16 +454,20 @@ performs the warm-up, calls `run_sweeps` and returns a `RunResult`. The bond ste
 executes one bond for both directions: starting guess, build and solve, decimation,
 measurements where requested, growth, prediction, and the paging of
 [chapter 10](/theory/10-memory#sec-mem-ooc). A `Mirror` (`src/compop/sweep/mirror.hpp`) answers
-which block a bond reads and builds in each direction. The work of each step is done by the
-`SymmetryOps` of the run (`src/compop/sweep/symmetry_ops.hpp`), `U1Ops` or `Su2Ops`.
+which block a bond reads and builds in each direction. The work of each step is done by
+`BondOps` (`src/compop/sweep/bond_ops.cpp`) for both symmetries. The symmetry enters through
+the `SymmetryRules` of the run
+([`include/compop/core/symmetry.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/core/symmetry.hpp)):
+the recipes of the growth, the expansion of the terms, the bases of a block extended by a
+site, the recoupling of the prediction and the spin limit of the warm-up.
 @eq-sweep-energy and @eq-convergence are the `ConvergenceMonitor`
 ([`src/compop/sweep/convergence.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/convergence.cpp)).
 The schedule is `NoiseSchedule`, the offsets of the starting guess `noise_jitter`, and the
 operators of the density term `noise_channels`
 ([`src/compop/sweep/noise.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/noise.cpp)).
 `SweepCaps` (`src/compop/sweep/caps.hpp`) states which of these features a symmetry
-supports. A spin-adapted run reports its sweeps through `Su2Report`
-(`src/compop/sweep/su2_report.cpp`).
+supports. A spin-adapted run adds lines with the bond dimension in multiplets and in states
+(`Su2Report`, `src/compop/sweep/su2_report.cpp`).
 
 </Callout>
 
@@ -519,12 +523,12 @@ Bond-dimension extrapolation for the H$_2$O runs: the energy is linear in the di
 | superblock wavefunction | @eq-twosite | `DotBlockVec` | `include/compop/core/blockvec.hpp` |
 | blocks of the chain | | `ChainStore`, `RenormBlock`, `init_vacuum_block` | `src/compop/sweep/chain_store.cpp`, `include/compop/store/renorm_block.hpp` |
 | start of a run | | `run_dmrg`, `RunOptions`, `make_run_context`, `StartState` | `src/compop/sweep/driver.cpp`, `src/compop/sweep/run_setup.cpp`, `src/compop/sweep/start_state.cpp` |
-| warm-up | | `Warmup`, `BlockHSeeder`, `ChainSeeder`, `Su2Ops::warmup`, `lowest_h_eigvecs` | `src/compop/sweep/warmup.cpp`, `src/compop/sweep/ops_su2.cpp`, `src/compop/sweep/seed.cpp` |
-| bond solve | @eq-eigen | `SymmetryOps::build` / `solve`, `bond_solve`, `davidson` | `src/compop/sweep/ops_u1.cpp`, `src/compop/sweep/ops_su2.cpp`, `src/compop/solver/bond_solve.cpp`, `src/compop/solver/davidson.cpp` |
+| warm-up | | `Warmup`, `BlockHSeeder`, `ChainSeeder`, `lowest_h_eigvecs` | `src/compop/sweep/warmup.cpp`, `src/compop/sweep/seed.cpp` |
+| bond solve | @eq-eigen | `BondOps::build` / `solve`, `CompMatvec`, `bond_solve`, `davidson` | `src/compop/sweep/bond_ops.cpp`, `include/compop/heff/comp.hpp`, `src/compop/solver/bond_solve.cpp`, `src/compop/solver/davidson.cpp` |
 | decimation | @eq-rho | `decimate_sys_bs`, `decimate_env_bs`, `BlockC` | `src/compop/decimate/renorm_bs.cpp` |
 | growth | @eq-renorm | `grow_renorm_bs_gpu`, `grow_renorm_left_bs_gpu`, `form_project_all_sys_gpu`, `form_project_all_env_gpu` | `src/compop/store/renorm_block.cpp`, `src/compop/renorm/grow_gpu.cpp` |
 | prediction and starting guesses | | `predict_forward_bs`, `predict_backward_bs`, `ChainStore::guessF` / `guessB` | `src/compop/decimate/renorm_bs.cpp`, `src/compop/sweep/chain_store.hpp` |
-| sweeps | | `run_sweeps`, `BondStep`, `Mirror`, `SymmetryOps`, `U1Ops`, `Su2Ops`, `SweepCaps`, `RunResult`, `Su2Report` | `src/compop/sweep/bond_step.cpp`, `src/compop/sweep/mirror.hpp`, `src/compop/sweep/symmetry_ops.hpp`, `src/compop/sweep/caps.hpp`, `src/compop/sweep/su2_report.cpp` |
+| sweeps | | `run_sweeps`, `BondStep`, `Mirror`, `BondOps`, `SymmetryRules`, `SweepCaps`, `RunResult`, `Su2Report` | `src/compop/sweep/bond_step.cpp`, `src/compop/sweep/mirror.hpp`, `src/compop/sweep/bond_ops.cpp`, `include/compop/core/symmetry.hpp`, `src/compop/sweep/caps.hpp`, `src/compop/sweep/su2_report.cpp` |
 | energies and convergence | @eq-sweep-energy, @eq-convergence | `ConvergenceMonitor` | `src/compop/sweep/convergence.cpp` |
 | noise | | `NoiseSchedule`, `fit_noise_schedule`, `noise_jitter`, `noise_channels` | `src/compop/sweep/noise.cpp` |
 | extrapolation | @eq-extrapolation | `Session::project` | `src/compop/api/session.cpp` |

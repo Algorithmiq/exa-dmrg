@@ -86,6 +86,9 @@ std::uint64_t plan_fingerprint(const MatvecPlan& p) {
         f.i(e.b_ld);
         f.i(e.transB);
         f.i(e.u_off);
+        f.i(e.op_left);
+        if (p.sub_blocks)
+            f.i(e.b_row);
     }
     f.i(static_cast<long long>(p.g2.size()));
     for (const MatvecPlan::G2& e : p.g2) {
@@ -100,6 +103,9 @@ std::uint64_t plan_fingerprint(const MatvecPlan& p) {
         f.i(e.v_off);
         f.d(e.sgn);
         f.i(e.b_psi);
+        f.i(e.op_right);
+        if (p.sub_blocks)
+            f.i(e.a_row);
     }
     f.i(static_cast<long long>(p.red.size()));
     for (const MatvecPlan::Red& e : p.red) {
@@ -109,6 +115,9 @@ std::uint64_t plan_fingerprint(const MatvecPlan& p) {
         f.i(e.cols);
         f.d(e.zeta);
         f.i(e.from_u);
+        if (p.sub_blocks)
+            for (int x : {e.r0, e.c0, e.s_rows, e.s_cols})
+                f.i(x);
     }
     f.i(static_cast<long long>(p.chunks.size()));
     for (const MatvecPlan::Chunk& c : p.chunks) {
@@ -136,22 +145,6 @@ std::uint64_t plan_fingerprint(const MatvecPlan& p) {
         f.i(e.rows);
         f.i(e.cols);
     }
-    f.i(static_cast<long long>(p.sform.size()));
-    for (const MatvecPlan::SForm& s : p.sform) {
-        f.i(s.rows);
-        f.i(s.cols);
-        f.i(static_cast<long long>(s.out_op.size()));
-        for (int x : s.out_op)
-            f.i(x);
-        f.i(static_cast<long long>(s.src_op.size()));
-        for (int x : s.src_op)
-            f.i(x);
-        for (char t : s.src_tr)
-            f.i(t);
-        f.i(static_cast<long long>(s.W.size()));
-        for (double w : s.W)
-            f.d(w);
-    }
     f.i(p.form_resident);
     f.i(static_cast<long long>(p.cwin_op.size()));
     for (int x : p.cwin_op)
@@ -176,7 +169,7 @@ void plan_fingerprint_report(const MatvecPlan& p, const char* sym) {
         return;
     static int seq = 0;
     std::fprintf(stderr,
-                 "[planhash] r%d %s #%d psi %d g1 %zu g2 %zu red %zu chunks %zu ops %zu form %zu sform %zu cform %zu "
+                 "[planhash] r%d %s #%d psi %d g1 %zu g2 %zu red %zu chunks %zu ops %zu form %zu cform %zu "
                  "%s h %016llx\n",
                  compop_mpi().rank,
                  sym,
@@ -188,7 +181,6 @@ void plan_fingerprint_report(const MatvecPlan& p, const char* sym) {
                  p.chunks.size(),
                  p.ops.size(),
                  p.form.size(),
-                 p.sform.size(),
                  p.cform.size(),
                  p.form_resident ? "resident" : "rolling",
                  static_cast<unsigned long long>(plan_fingerprint(p)));

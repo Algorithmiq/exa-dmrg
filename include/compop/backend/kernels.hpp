@@ -3,10 +3,11 @@
 #include <array>
 #include <cstddef>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
-// Device kernels and GEMM batches: stacked forming, stack gather/scatter, block dots and the
-// dense GEMM batch of the decimation.
+// Device kernels and GEMM batches: stack gather/scatter and GEMM, block dots, device time spans
+// and the dense GEMM batch of the decimation.
 
 namespace compop {
 
@@ -29,21 +30,12 @@ void gpu_stack_gemm(int elems,
                     double beta = 1.0,
                     int ld_v = 0); // V's leading dimension (0: nc)
 
-// Stacked forming (the spin-adapted complementary factors): for every form, each output block g
-// (rows × cols, row-major, on the device) gets += Σ_s W[g, s] · op(src_s), op(src_s) the device
-// source brought into the output's layout — its memory is rows × cols, or cols × rows when tr[s]
-// (transposed on the gather). Sources are gathered into a stack piece by piece and contracted with
-// the weights in one GEMM per piece; the result columns are added onto the outputs. The pieces
-// stay within budget_doubles of the stack scratch (one source and one output at least). Fixed
-// piece order and one writer per output element per launch → deterministic.
-struct GpuStackForm {
-    int rows = 0, cols = 0;
-    std::vector<const double*> src;
-    std::vector<char> tr;
-    std::vector<double*> out;
-    const double* W = nullptr; // host, out.size() × src.size(), row-major
-};
-void gpu_stack_form(const std::vector<GpuStackForm>& forms, std::size_t budget_doubles);
+// Device time of work on the default stream without a host wait: gpu_span_open() records a start
+// event and returns its span, gpu_span_close(span) the end event; gpu_span_seconds() waits for the
+// closed spans, returns their summed device time and forgets them. 0 without a device.
+int gpu_span_open();
+void gpu_span_close(int span);
+double gpu_span_seconds();
 
 // Scatter-add of a piece product T[sum × nkeys] (column-major, ld = sum) into the slab region:
 // block b's rows [rowoff_b, rowoff_b + elems_b) of every key column k go to
@@ -92,6 +84,9 @@ public:
     double flops() const { return flops_; }
     void run(); // upload, execute in order, keep outputs resident
     void download(int id, double* dst, std::size_t n) const;
+    // Several outputs at once (output id, destination of its full size): one transfer of the outputs
+    // through the pinned staging, then a threaded copy-out.
+    void download(const std::vector<std::pair<int, double*>>& dst) const;
 
 private:
     struct Op {
@@ -127,5 +122,9 @@ void gpu_block_dots(const double* d_region,
                     const std::vector<char>& trans,
                     const std::vector<int>& beg,
                     std::vector<double>& out);
+
+// For every segment {offset, doubles} of the device region at d_base: nz[i] = 1 when segment i holds
+// a nonzero element, else 0 (the fill diagnostics of the completed forming regions).
+void gpu_segments_nonzero(const double* d_base, const std::vector<std::array<long, 2>>& segs, std::vector<char>& nz);
 
 } // namespace compop

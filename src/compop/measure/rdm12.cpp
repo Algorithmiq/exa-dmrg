@@ -13,6 +13,7 @@
 #include "compop/comm/mpi.hpp" // allreduce — the completion of the per-element MPI distribution
 #include "compop/core/blockvec.hpp"
 #include "compop/core/linalg.hpp" // blas_set_threads
+#include "compop/core/symmetry.hpp"
 #include "compop/dist/distribution.hpp"
 #include "compop/util/config.hpp" // rdm_verify, rdm_batch_mb
 #include "compop/util/profiler.hpp"
@@ -63,7 +64,10 @@ void Rdm12::enumerate_root(const BondContext& bond) {
     // lie left of the dots, so L never holds two ops.)
     // Elements touching only replicated data round-robin for load balance; finish() sums the
     // per-rank partial arrays. No cross-rank operator traffic, no completed-store RAM.
+    // The pair's sites are the run's (SymmetryRules::pair_site): an SU(2) run's blocks hold a pair of
+    // orbitals on the owner of the orbital pair, every spin component of it.
     const Distribution& dist = bond.run.dist;
+    const SymmetryRules& rules = bond.run.sym;
     const int np = dist.size(), rank = dist.rank();
     auto eval_owner = [&](std::initializer_list<std::pair<int, int>> os, long spread) {
         int mu[2];
@@ -71,7 +75,7 @@ void Rdm12::enumerate_root(const BondContext& bond) {
         for (const auto& [orb, spin] : os)
             if (orb > b + 1) {
                 if (nR < 2)
-                    mu[nR] = orb * 2 + spin;
+                    mu[nR] = rules.pair_site(orb, spin);
                 ++nR;
             }
         if (nR == 2)

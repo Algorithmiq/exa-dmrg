@@ -54,7 +54,7 @@ struct MpiCommTime {
 namespace {
 
 // What the engine knows about one communicator: the handle, this rank and the size, the node
-// topology, the device-layout check, the NCCL verdict and the run's pair owner table.
+// topology, the device-layout check and the NCCL verdict.
 struct CommState {
     MPI_Comm comm = MPI_COMM_NULL;
     Comm ctx;
@@ -64,7 +64,6 @@ struct CommState {
     bool layout_ok = false;     // compop_check_one_gpu_per_rank passed on this communicator
     std::string nccl_skip;      // why the device collectives are not on NCCL ("" = they are)
     bool node_directed = false; // compop_node_directed_ok
-    std::vector<int> pair_owner;
 };
 std::map<long, CommState> g_states; // by the communicator's Fortran handle
 long g_default = 0;                 // the communicator outside a run and a scope
@@ -128,6 +127,9 @@ CommState& cur() {
 MPI_Comm cc() {
     return cur().comm;
 }
+MPI_Comm mc(const Comm& c) {
+    return state_of(c.handle).comm;
+}
 
 // Computes the node topology of st once: the node leader of every rank, and this rank's index and
 // the rank count on its host. Collective over st's communicator the first time.
@@ -156,6 +158,19 @@ const Comm& compop_mpi_set(long comm_f) {
     return c;
 }
 
+const Comm& compop_mpi_self() {
+    ensure_init();
+    return state_of(static_cast<long>(MPI_Comm_c2f(MPI_COMM_SELF))).ctx;
+}
+
+const Comm& Comm::split(int color, int key) const {
+    MPI_Comm sub = MPI_COMM_NULL;
+    MPI_Comm_split(mc(*this), color, key, &sub);
+    CommState& st = state_of(static_cast<long>(MPI_Comm_c2f(sub)));
+    topo_init(st);
+    return st.ctx;
+}
+
 CommScope::CommScope(const Comm& c) {
     g_scopes.push_back(c.handle);
 }
@@ -165,18 +180,21 @@ CommScope::~CommScope() {
 
 namespace {
 
-// Greedy balanced pair map over M = 2·n_orb spin-orbitals and n ranks. A pair (mi ≤ mj) lies in
-// the left blocks [0, a) with a > mj and in the right blocks [b, M) with b ≤ mi. Each block keeps
-// two balances: the pair count of every class (same-spin off-diagonal, opposite-spin, diagonal —
-// their matvec terms differ in cost), and the cost-weighted total, into which the blocks up to the
-// middle also count the S keys (s_weight each, spin-orbital round robin as in compop_s_term_owner).
-// Pairs are placed most constrained first (smallest block that holds them); each goes to the rank
-// whose worst block, relative to that block's even share, stays lowest.
-std::vector<int> balanced_pair_owners(int n_orb, int n, double s_weight) {
-    constexpr int kCls = 3;
-    const double wc[kCls] = {2.0, 1.0, 0.9}; // matvec cost per class relative to an opposite-spin pair
-    auto cls = [](int mi, int mj) { return mi == mj ? 2 : ((mi & 1) == (mj & 1) ? 0 : 1); };
-    const int M = 2 * n_orb;
+// Greedy balanced pair map over the M sites of the line and n parts (ranks or grid rows, called
+// ranks below). A pair (mi ≤ mj) lies in the left blocks [0, a) with a > mj and in the right blocks
+// [b, M) with b ≤ mi. Each block keeps two balances: the pair count of every class (their matvec
+// terms differ in cost), and the cost-weighted total, into which the blocks up to the middle also
+// count the S keys (their weight each, site round robin as in Dist1D::s_key_owner). Pairs are
+// placed most constrained first (smallest block that holds them); each goes to the rank whose worst
+// block, relative to that block's even share, stays lowest.
+std::vector<int> balanced_pair_owners(const PairLine& line, int n, double s_weight) {
+    const int kCls = static_cast<int>(line.weight.size());
+    const double* wc = line.weight.data();
+    auto cls = [&line](int mi, int mj) {
+        return static_cast<int>(line.cls[static_cast<std::size_t>(compop_pair_index(mi, mj))]);
+    };
+    s_weight *= line.s_key_weight;
+    const int M = line.n_sites;
     const std::size_t S = static_cast<std::size_t>(M + 1);
     // Per block (left a or right b): class counts, the even shares, and the per-rank tallies.
     std::vector<double> nL(S * kCls, 0.0), nR(S * kCls, 0.0);
@@ -253,40 +271,40 @@ std::vector<int> balanced_pair_owners(int n_orb, int n, double s_weight) {
 }
 } // namespace
 
-const std::vector<int>& compop_pair_owner_table() {
-    return cur().pair_owner;
+std::vector<int> compop_owner_map(const PairLine& line, double s_weight, const Comm& comm) {
+    return compop_owner_map(line, s_weight, comm.size, comm);
 }
 
-void compop_owner_map_setup(int n_orb, double s_weight) {
-    cur().pair_owner.clear();
-    const int n = compop_mpi().size;
+std::vector<int> compop_owner_map(const PairLine& line, double s_weight, int n, const Comm& comm) {
     if (n <= 1)
-        return;
+        return {};
     std::vector<int> t;
-    if (compop_mpi().rank == 0) {
+    if (comm.rank == 0) {
         const double t0 = cprof_now();
-        t = balanced_pair_owners(n_orb, n, s_weight);
+        t = balanced_pair_owners(line, n, s_weight);
         std::fprintf(stderr,
-                     "[compop] pair owner map: balanced over %d ranks (S weight %.2f), %.2f s\n",
+                     "[compop] pair owner map: balanced over %d %s (S weight %.2f), %.2f s\n",
                      n,
+                     n == comm.size ? "ranks" : "grid rows",
                      s_weight,
                      cprof_now() - t0);
     }
     long long len = static_cast<long long>(t.size());
-    compop_bcast_bytes(&len, sizeof len);
+    compop_bcast_bytes(&len, sizeof len, 0, comm);
     t.resize(static_cast<std::size_t>(len));
-    compop_bcast_bytes(t.data(), t.size() * sizeof(int));
-    cur().pair_owner = std::move(t);
+    compop_bcast_bytes(t.data(), t.size() * sizeof(int), 0, comm);
+    return t;
 }
 
-void compop_allreduce_sum(double* data, std::size_t n) {
-    if (compop_mpi().size <= 1)
+void compop_allreduce_sum(double* data, std::size_t n, const Comm& comm) {
+    if (comm.size <= 1)
         return;
-    MpiCommTime _ct(__func__, n * sizeof(double), cc());
+    const MPI_Comm c = mc(comm);
+    MpiCommTime _ct(__func__, n * sizeof(double), c);
     const std::size_t CH = 1u << 30; // MPI counts are int — chunk far below INT_MAX
     for (std::size_t off = 0; off < n; off += CH) {
         const int cnt = static_cast<int>(std::min(CH, n - off));
-        MPI_Allreduce(MPI_IN_PLACE, data + off, cnt, MPI_DOUBLE, MPI_SUM, cc());
+        MPI_Allreduce(MPI_IN_PLACE, data + off, cnt, MPI_DOUBLE, MPI_SUM, c);
     }
 }
 
@@ -310,18 +328,20 @@ void topo_init(CommState& st) {
 }
 } // namespace
 
-int compop_node_leader(int rank) {
-    topo_init(cur());
-    const CommState& st = cur();
+int compop_node_leader(int rank, const Comm& comm) {
+    CommState& st = state_of(comm.handle);
+    topo_init(st);
     return st.leader_of.empty() ? rank : st.leader_of[static_cast<std::size_t>(rank)];
 }
-int compop_node_local_rank() {
-    topo_init(cur());
-    return cur().local_rank;
+int compop_node_local_rank(const Comm& comm) {
+    CommState& st = state_of(comm.handle);
+    topo_init(st);
+    return st.local_rank;
 }
-int compop_node_local_size() {
-    topo_init(cur());
-    return cur().local_size;
+int compop_node_local_size(const Comm& comm) {
+    CommState& st = state_of(comm.handle);
+    topo_init(st);
+    return st.local_size;
 }
 
 int compop_node_ranks_sharing(unsigned long long mask) {
@@ -379,132 +399,173 @@ void compop_check_one_gpu_per_rank(int device, bool chosen_by_engine) {
     throw std::runtime_error(gpu_layout_message(fault, nlocal));
 }
 
-void compop_reduce_doubles(double* data, std::size_t n, int root) {
-    if (compop_mpi().size <= 1)
+void compop_reduce_doubles(double* data, std::size_t n, int root, const Comm& comm) {
+    if (comm.size <= 1)
         return;
-    MpiCommTime _ct(__func__, n * sizeof(double), cc());
+    const MPI_Comm c = mc(comm);
+    MpiCommTime _ct(__func__, n * sizeof(double), c);
     const std::size_t CH = 1u << 30; // MPI counts are int — chunk far below INT_MAX
     for (std::size_t off = 0; off < n; off += CH) {
         const int cnt = static_cast<int>(std::min(CH, n - off));
-        if (compop_mpi().rank == root)
-            MPI_Reduce(MPI_IN_PLACE, data + off, cnt, MPI_DOUBLE, MPI_SUM, root, cc());
+        if (comm.rank == root)
+            MPI_Reduce(MPI_IN_PLACE, data + off, cnt, MPI_DOUBLE, MPI_SUM, root, c);
         else
-            MPI_Reduce(data + off, nullptr, cnt, MPI_DOUBLE, MPI_SUM, root, cc());
+            MPI_Reduce(data + off, nullptr, cnt, MPI_DOUBLE, MPI_SUM, root, c);
     }
 }
 
-void compop_reduce_scatter_doubles(const double* send, double* recv, std::size_t n_loc) {
-    if (compop_mpi().size <= 1) {
+void compop_reduce_scatter_doubles(const double* send, double* recv, std::size_t n_loc, const Comm& comm) {
+    if (comm.size <= 1) {
         if (recv != send)
             std::memcpy(recv, send, n_loc * sizeof(double));
         return;
     }
     if (n_loc > static_cast<std::size_t>(INT_MAX))
         throw std::runtime_error("compop_reduce_scatter_doubles: block exceeds the MPI int count");
-    MpiCommTime _ct(__func__, n_loc * sizeof(double), cc());
-    MPI_Reduce_scatter_block(send, recv, static_cast<int>(n_loc), MPI_DOUBLE, MPI_SUM, cc());
+    const MPI_Comm c = mc(comm);
+    MpiCommTime _ct(__func__, n_loc * sizeof(double), c);
+    MPI_Reduce_scatter_block(send, recv, static_cast<int>(n_loc), MPI_DOUBLE, MPI_SUM, c);
 }
 
-void compop_allgather_doubles(const double* send, double* recv, std::size_t n_loc) {
-    if (compop_mpi().size <= 1) {
+void compop_allgather_doubles(const double* send, double* recv, std::size_t n_loc, const Comm& comm) {
+    if (comm.size <= 1) {
         if (recv != send)
             std::memcpy(recv, send, n_loc * sizeof(double));
         return;
     }
     if (n_loc > static_cast<std::size_t>(INT_MAX))
         throw std::runtime_error("compop_allgather_doubles: block exceeds the MPI int count");
-    MpiCommTime _ct(__func__, n_loc * sizeof(double), cc());
-    MPI_Allgather(send, static_cast<int>(n_loc), MPI_DOUBLE, recv, static_cast<int>(n_loc), MPI_DOUBLE, cc());
+    const MPI_Comm c = mc(comm);
+    MpiCommTime _ct(__func__, n_loc * sizeof(double), c);
+    MPI_Allgather(send, static_cast<int>(n_loc), MPI_DOUBLE, recv, static_cast<int>(n_loc), MPI_DOUBLE, c);
 }
 
-void compop_gather_double(const double* send, int n, double* recv, int root) {
-    if (compop_mpi().size <= 1) { // singleton: recv is the send block
+void compop_alltoallv_doubles(const double* send,
+                              const std::vector<std::size_t>& send_off,
+                              const std::vector<std::size_t>& send_n,
+                              double* recv,
+                              const std::vector<std::size_t>& recv_off,
+                              const std::vector<std::size_t>& recv_n,
+                              const Comm& comm) {
+    const int np = comm.size;
+    if (np <= 1) {
+        if (!send_n.empty() && send_n[0])
+            std::memcpy(recv + recv_off[0], send + send_off[0], send_n[0] * sizeof(double));
+        return;
+    }
+    std::vector<int> sc(np), sd(np), rc(np), rd(np);
+    std::size_t bytes = 0;
+    for (int p = 0; p < np; ++p) {
+        for (const std::size_t v : {send_off[p], send_n[p], recv_off[p], recv_n[p]})
+            if (v > static_cast<std::size_t>(INT_MAX))
+                throw std::runtime_error("compop_alltoallv_doubles: a count or offset exceeds the MPI int range");
+        sc[p] = static_cast<int>(send_n[p]);
+        sd[p] = static_cast<int>(send_off[p]);
+        rc[p] = static_cast<int>(recv_n[p]);
+        rd[p] = static_cast<int>(recv_off[p]);
+        bytes += send_n[p] * sizeof(double);
+    }
+    const MPI_Comm c = mc(comm);
+    MpiCommTime _ct(__func__, bytes, c);
+    MPI_Alltoallv(send, sc.data(), sd.data(), MPI_DOUBLE, recv, rc.data(), rd.data(), MPI_DOUBLE, c);
+}
+
+void compop_gather_double(const double* send, int n, double* recv, int root, const Comm& comm) {
+    if (comm.size <= 1) { // singleton: recv is the send block
         for (int i = 0; i < n; ++i)
             recv[i] = send[i];
         return;
     }
     comm_trace(__func__, static_cast<std::size_t>(n) * sizeof(double));
-    MPI_Gather(send, n, MPI_DOUBLE, recv, n, MPI_DOUBLE, root, cc());
+    MPI_Gather(send, n, MPI_DOUBLE, recv, n, MPI_DOUBLE, root, mc(comm));
 }
 
-void compop_allreduce_min(int& v) {
-    if (compop_mpi().size <= 1)
+void compop_allreduce_min(int& v, const Comm& comm) {
+    if (comm.size <= 1)
         return;
-    MpiCommTime _ct(__func__, sizeof v, cc()); // a decision vote: its cost is the wait, not the bytes
-    MPI_Allreduce(MPI_IN_PLACE, &v, 1, MPI_INT, MPI_MIN, cc());
+    const MPI_Comm c = mc(comm);
+    MpiCommTime _ct(__func__, sizeof v, c); // a decision vote: its cost is the wait, not the bytes
+    MPI_Allreduce(MPI_IN_PLACE, &v, 1, MPI_INT, MPI_MIN, c);
 }
 
-void compop_allreduce_min(double& v) {
-    if (compop_mpi().size <= 1)
+void compop_allreduce_min(double& v, const Comm& comm) {
+    if (comm.size <= 1)
         return;
-    MpiCommTime _ct(__func__, sizeof v, cc());
-    MPI_Allreduce(MPI_IN_PLACE, &v, 1, MPI_DOUBLE, MPI_MIN, cc());
+    const MPI_Comm c = mc(comm);
+    MpiCommTime _ct(__func__, sizeof v, c);
+    MPI_Allreduce(MPI_IN_PLACE, &v, 1, MPI_DOUBLE, MPI_MIN, c);
 }
 
-void compop_barrier() {
-    if (compop_mpi().size <= 1)
+void compop_barrier(const Comm& comm) {
+    if (comm.size <= 1)
         return;
     comm_trace(__func__, 0);
-    MPI_Barrier(cc());
+    MPI_Barrier(mc(comm));
 }
 
-void compop_allreduce_max_doubles(double* data, std::size_t n) {
-    if (compop_mpi().size <= 1 || n == 0)
+void compop_allreduce_max_doubles(double* data, std::size_t n, const Comm& comm) {
+    if (comm.size <= 1 || n == 0)
         return;
     comm_trace(__func__, n * sizeof(double));
-    MPI_Allreduce(MPI_IN_PLACE, data, static_cast<int>(n), MPI_DOUBLE, MPI_MAX, cc());
+    MPI_Allreduce(MPI_IN_PLACE, data, static_cast<int>(n), MPI_DOUBLE, MPI_MAX, mc(comm));
 }
-void compop_allreduce_min_doubles(double* data, std::size_t n) {
-    if (compop_mpi().size <= 1 || n == 0)
+void compop_allreduce_min_doubles(double* data, std::size_t n, const Comm& comm) {
+    if (comm.size <= 1 || n == 0)
         return;
     comm_trace(__func__, n * sizeof(double));
-    MPI_Allreduce(MPI_IN_PLACE, data, static_cast<int>(n), MPI_DOUBLE, MPI_MIN, cc());
+    MPI_Allreduce(MPI_IN_PLACE, data, static_cast<int>(n), MPI_DOUBLE, MPI_MIN, mc(comm));
 }
 
-void compop_allreduce_max(int& v) {
-    if (compop_mpi().size <= 1)
+void compop_allreduce_max(int& v, const Comm& comm) {
+    if (comm.size <= 1)
         return;
-    MpiCommTime _ct(__func__, sizeof v, cc());
-    MPI_Allreduce(MPI_IN_PLACE, &v, 1, MPI_INT, MPI_MAX, cc());
+    const MPI_Comm c = mc(comm);
+    MpiCommTime _ct(__func__, sizeof v, c);
+    MPI_Allreduce(MPI_IN_PLACE, &v, 1, MPI_INT, MPI_MAX, c);
 }
 
-bool compop_all_agree_u64(unsigned long long v) {
-    if (compop_mpi().size <= 1)
+bool compop_all_agree_u64(unsigned long long v, const Comm& comm) {
+    if (comm.size <= 1)
         return true;
-    MpiCommTime _ct(__func__, sizeof v, cc()); // structure agreement ahead of a flat reduction
+    const MPI_Comm c = mc(comm);
+    MpiCommTime _ct(__func__, sizeof v, c); // structure agreement ahead of a flat reduction
     unsigned long long mn = v, mx = v;
-    MPI_Allreduce(MPI_IN_PLACE, &mn, 1, MPI_UNSIGNED_LONG_LONG, MPI_MIN, cc());
-    MPI_Allreduce(MPI_IN_PLACE, &mx, 1, MPI_UNSIGNED_LONG_LONG, MPI_MAX, cc());
+    MPI_Allreduce(MPI_IN_PLACE, &mn, 1, MPI_UNSIGNED_LONG_LONG, MPI_MIN, c);
+    MPI_Allreduce(MPI_IN_PLACE, &mx, 1, MPI_UNSIGNED_LONG_LONG, MPI_MAX, c);
     return mn == mx;
 }
 
-void compop_bcast_bytes(void* data, std::size_t bytes, int root) {
-    if (compop_mpi().size <= 1)
+void compop_bcast_bytes(void* data, std::size_t bytes, int root, const Comm& comm) {
+    if (comm.size <= 1)
         return;
-    MpiCommTime _ct(__func__, bytes, cc());
+    const MPI_Comm c = mc(comm);
+    MpiCommTime _ct(__func__, bytes, c);
     char* p = static_cast<char*>(data);
     const std::size_t CH = 1u << 30;
     for (std::size_t off = 0; off < bytes; off += CH) {
         const int cnt = static_cast<int>(std::min(CH, bytes - off));
-        MPI_Bcast(p + off, cnt, MPI_BYTE, root, cc());
+        MPI_Bcast(p + off, cnt, MPI_BYTE, root, c);
     }
 }
 
-void compop_bcast_double(double& v, int root) {
-    if (compop_mpi().size <= 1)
+void compop_bcast_double(double& v, int root, const Comm& comm) {
+    if (comm.size <= 1)
         return;
     comm_trace(__func__, sizeof v);
-    MPI_Bcast(&v, 1, MPI_DOUBLE, root, cc());
+    MPI_Bcast(&v, 1, MPI_DOUBLE, root, mc(comm));
 }
 
-void compop_nccl_bootstrap() {
+void compop_nccl_bootstrap(bool share) {
     if (compop_mpi().size <= 1)
         return; // single rank: no device collectives to choose
     // The reason describes this attempt: it is cleared before each one, so the reason of an earlier
     // failed attempt does not stand while NCCL is up.
     cur().nccl_skip.clear();
-    if (compop_nccl_available())
-        return; // already up
+    if (compop_nccl_available()) {
+        if (!share || compop_nccl_shares())
+            return;             // already up
+        compop_nccl_finalize(); // made again so that its splits share its resources
+    }
     // NCCL needs a unique GPU per rank — ncclCommInitRank returns "invalid usage" when two ranks
     // share a device (e.g. a single-GPU multi-rank test). Check node-locally: split into per-node
     // comms, gather each rank's device, skip NCCL if any node has a device collision. Collective
@@ -560,7 +621,7 @@ void compop_nccl_bootstrap() {
     if (compop_mpi().rank == 0)
         compop_nccl_gen_unique_id(id);
     compop_bcast_bytes(id, kCompopNcclIdBytes, 0);
-    compop_nccl_comm_init(compop_mpi().rank, compop_mpi().size, id);
+    compop_nccl_comm_init(compop_mpi().rank, compop_mpi().size, id, share);
     // Collective fallback: NCCL init can fail on a cluster (container blocks CUDA IPC/P2P, topology,
     // /dev/shm). If it failed on any rank, all disable it — else the per-rank transports diverge and
     // the device collectives deadlock. The run then uses CUDA-aware MPI / host staging (correct, just
@@ -578,8 +639,8 @@ void compop_nccl_bootstrap() {
         return;
     }
     // Node-scoped device communicator on top, for the directed comp-S completion (a reduce to the
-    // owner's host plus a broadcast on that host). It is split from the global communicator so the
-    // two share channels and buffers.
+    // owner's host plus a broadcast on that host). It is split from the global communicator, so the
+    // two share channels and buffers when the global one was made with sharing.
     {
         MPI_Comm local = MPI_COMM_NULL;
         MPI_Comm_split_type(cc(), MPI_COMM_TYPE_SHARED, cur().ctx.rank, MPI_INFO_NULL, &local);
@@ -600,10 +661,11 @@ void compop_nccl_bootstrap() {
             compop_nccl_node_comm_init(lr, ls, nid);
         }
         if (cur().ctx.rank == 0 && ls > 1)
-            std::fprintf(
-                stderr,
-                "[nccl] node comm via %s\n",
-                split_ok ? "ncclCommSplit (shares the global comm's resources)" : "a fresh unique id (own channels)");
+            std::fprintf(stderr,
+                         "[nccl] node comm via %s\n",
+                         !split_ok              ? "a fresh unique id (own channels)"
+                         : compop_nccl_shares() ? "a split of the global comm (its resources shared)"
+                                                : "a split of the global comm (own resources)");
         int ok_node = (ls == 1 || compop_nccl_node_available()) ? 1 : 0;
         MPI_Allreduce(MPI_IN_PLACE, &ok_node, 1, MPI_INT, MPI_MIN, cc());
         cur().node_directed = ok_node != 0;
@@ -614,8 +676,8 @@ void compop_nccl_bootstrap() {
     std::atexit(compop_nccl_finalize_all);
 }
 
-bool compop_node_directed_ok() {
-    return cur().node_directed;
+bool compop_node_directed_ok(const Comm& comm) {
+    return state_of(comm.handle).node_directed;
 }
 
 const char* compop_nccl_skip_reason() {

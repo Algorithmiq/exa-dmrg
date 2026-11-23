@@ -19,14 +19,21 @@ in [`docs/`](docs/) and is published as an internal wiki via GitHub Pages on eve
 ## Features
 
 - Block-sparse throughout — particle-number / spin-z resolved operators and wavefunction; no dense
-  4M intermediates. RHF and UHF (spin-unrestricted) integrals.
-- GPU-resident matvec + renormalization via batched cuBLAS GEMMs, **bit-deterministic run-to-run**;
-  automatic fallback to a CPU block-sparse executor when no GPU is present (that CPU path is also
-  the correctness oracle).
+  4M intermediates. RHF and UHF (spin-unrestricted) integrals. **SU(2) spin adaptation**
+  (`sym="su2"`) on the same engine paths, with the bond dimension counted in multiplets.
+- GPU-resident matvec + renormalization via batched cuBLAS GEMMs (each matvec stage launched as a
+  CUDA graph), complementary operators formed on the device, decimation eigensolves of large
+  sectors on the device; **bit-deterministic run-to-run**; automatic fallback to a CPU
+  block-sparse executor when no GPU is present (that CPU path is also the correctness oracle).
 - **MPI operator parallelism** (one GPU per rank, single- and multi-node) with NCCL / CUDA-aware
-  collectives when available; a 1-rank run is the serial engine, bit-identically.
+  collectives when available: a balanced owner map of the pair operators, the work of the
+  complementary S operators split over the ranks by cost, and an optional **2D grid** of ranks
+  (rows within a node) for the U(1) mode; a 1-rank run is the serial engine, bit-identically.
 - **Out-of-core paging** of renormalized blocks to disk, plus an **A/B host-offload** that keeps
-  the dominant operator families out of host RAM at high bond dimension.
+  the dominant operator families out of host RAM at high bond dimension, and a per-bond
+  **memory plan** that picks what fits on the device and forecasts the next sweep.
+- Profiling at four levels (time, memory and load per rank and per step), and a GEMM dump of a
+  bond's matvec that `compop_gemm_replay` replays on one GPU.
 - **Session API**: `compute()` retains the converged MPS; measurements run on demand —
   ⟨S²⟩ (incl. the physical UHF convention), spin-resolved 1-/2-RDMs, orbital entropies,
   mutual information, discarded weight — and `project()` re-decimates the retained state to a
@@ -65,8 +72,9 @@ Container recipes for the two production targets are checked in:
 singularity build --fakeroot gpu_dmrg.sif gpu_dmrg.def   # no GPU needed at build time
 # single GPU:
 srun singularity exec --nv gpu_dmrg.sif python -u driver.py
-# multi-GPU / multi-node (hybrid launch — the host MPI places the ranks):
-srun --mpi=pmix -n <ranks> singularity exec --nv gpu_dmrg.sif python -u driver.py
+# multi-GPU / multi-node (hybrid launch — the host MPI places the ranks; -m mpi4py aborts every
+# rank when one raises instead of leaving the others waiting):
+srun --mpi=pmix -n <ranks> singularity exec --nv gpu_dmrg.sif python -u -m mpi4py driver.py
 ```
 
 ## Local build (development / tests)

@@ -8,6 +8,8 @@
 #include "compop/core/matrix.hpp"
 #include "compop/core/quantum_number.hpp"
 #include "compop/core/state_block.hpp"
+#include "compop/core/symmetry.hpp"
+#include "compop/util/run_context.hpp"
 
 namespace compop {
 
@@ -43,7 +45,8 @@ BlockC blockc_from_dense(const DenseMatrix& C, const std::vector<SZ>& qn, int bl
 // operators of the decimated block whose values this rank holds in full, each channel on one rank
 // only, since the densities are summed over the ranks in fixed order (a channel's density is
 // quadratic in its values, so partial values would be wrong). λ = 0 or nullptr leaves the
-// decimation byte-identical.
+// decimation byte-identical. U(1) mode only: a decimation with noise in SU(2) mode throws
+// std::logic_error.
 struct NoiseSource {
     std::vector<const BlockSparseOp*> ops;       // this rank's complete channels of the block
     const std::vector<SecRange>* secs = nullptr; // the block's sector ranges (op row/col basis)
@@ -52,64 +55,90 @@ struct NoiseSource {
 
 // The doubles the density build of decimate_sys_bs (sys) or decimate_env_bs holds on the device
 // for this rank's sectors: Ψ's blocks it reads and the sector densities, 0 when it runs on the host.
-std::size_t rho_dense_doubles(const DotBlockVec& psi, int ML, int MR, const std::vector<SZ>& qn, bool sys);
+std::size_t rho_dense_doubles(const RunContext& run,
+                              const DotBlockVec& psi,
+                              const std::vector<SecRange>& blockSecs,
+                              bool sys);
 
 // Block-sparse decimation of the system (sys) or environment (env) side of the two-site state psi:
-// the reduced density matrix ρ = ΨΨᵀ (sys) / ΨᵀΨ (env) is built and diagonalized per symmetry sector
-// directly from the DotBlockVec, and the M eigenvectors of largest weight across all sectors are kept,
-// ordered by sector (a definite QN per kept state). Returns them as the BlockC dot-slices; neither a
-// dense ρ nor a dense C is formed.
-//   ML, MR = the dimensions of the left and right block (only the decimated side's is read)
-//   qn = the dot-extended QN of the grown sys/env basis (length 4·M_block; sys row l*4+c1, env c*M_b+r)
+// the reduced density matrix ρ = ΨΨᵀ (sys) / ΨᵀΨ (env) is built and diagonalized per sector of the
+// dot-extended basis directly from the DotBlockVec, and the M eigenvectors of largest weight across
+// all sectors are kept, ordered by sector (a definite label per kept vector). Returns them as the
+// BlockC dot-slices; neither a dense ρ nor a dense C is formed.
+//   blockSecs = the sectors of the decimated block (L for sys, R for env). The rows of ρ are the
+//   basis vectors of couple(blockSecs): states in U(1) mode, multiplets in SU(2) mode, where an
+//   eigenvalue is the weight of a whole multiplet.
 // `dw` (optional): receives this decimation's discarded weight, the trace share of the
 // density-matrix eigenvalues not kept, Σ_discarded λ / Σ_all λ (clamped at 0 against roundoff
 // negatives), of the density with the noise mixed in.
-// `noise` (optional): see NoiseSource. Collective above one rank: the sectors are divided among the
-// ranks and the spectra are shared.
-BlockC decimate_sys_bs(const DotBlockVec& psi,
-                       int ML,
-                       int MR,
-                       const std::vector<SZ>& qn,
+// `noise` (optional): see NoiseSource.
+// `rank_tol` > 0: also keeps every eigenvector whose weight exceeds rank_tol times the largest, so
+// the kept count is max(M, the numerical rank of ρ); 0 keeps exactly M.
+// Collective above one rank: the sectors are dealt to the ranks by their eigensolver cost and the
+// spectra are shared. With a device, large sectors are diagonalized there.
+BlockC decimate_sys_bs(const RunContext& run,
+                       const DotBlockVec& psi,
+                       const std::vector<SecRange>& blockSecs,
                        int M,
                        double* dw = nullptr,
-                       const NoiseSource* noise = nullptr);
-BlockC decimate_env_bs(const DotBlockVec& psi,
-                       int ML,
-                       int MR,
-                       const std::vector<SZ>& qn,
+                       const NoiseSource* noise = nullptr,
+                       double rank_tol = 0.0);
+BlockC decimate_env_bs(const RunContext& run,
+                       const DotBlockVec& psi,
+                       const std::vector<SecRange>& blockSecs,
                        int M,
                        double* dw = nullptr,
-                       const NoiseSource* noise = nullptr);
+                       const NoiseSource* noise = nullptr,
+                       double rank_tol = 0.0);
 // The same over the roots of psi: ρ = Σ_i w_i ρ_i in root order, the noise that of the weighted
 // ensemble, Σ_i w_i Σ_O ρ(O Ψ_i), and dw from the averaged ρ. One root of weight 1 decimates
 // bit-identically to the one-state call. Throws std::invalid_argument on weights psi.validate()
 // refuses.
-BlockC decimate_sys_bs(const StateBlock& psi,
-                       int ML,
-                       int MR,
-                       const std::vector<SZ>& qn,
+BlockC decimate_sys_bs(const RunContext& run,
+                       const StateBlock& psi,
+                       const std::vector<SecRange>& blockSecs,
                        int M,
                        double* dw = nullptr,
-                       const NoiseSource* noise = nullptr);
-BlockC decimate_env_bs(const StateBlock& psi,
-                       int ML,
-                       int MR,
-                       const std::vector<SZ>& qn,
+                       const NoiseSource* noise = nullptr,
+                       double rank_tol = 0.0);
+BlockC decimate_env_bs(const RunContext& run,
+                       const StateBlock& psi,
+                       const std::vector<SecRange>& blockSecs,
                        int M,
                        double* dw = nullptr,
-                       const NoiseSource* noise = nullptr);
+                       const NoiseSource* noise = nullptr,
+                       double rank_tol = 0.0);
 
 // Block-sparse White wavefunction prediction (no dense Ψ) of the next bond's state from psi and the
 // BlockC dot-slices of the two isometries:
 //   forward : G_{c1'} = Σ_{c1} Csys_c1ᵀ·Ψ[c1,c1'];  σ[c1',c2'] = G_{c1'}·Cenv_c2'ᵀ
 //   backward: H_{c1}  = Σ_{c2} Ψ[c1,c2]·Cenv_c2;     σ[c1'',c1] = Csys_c1''·H_{c1}
-// Returns the contributed blocks (a subset of the next bond's canonical structure); the caller
-// canonicalizes. Empty Csys/Cenv (lossless) → empty result (caller falls back). Collective above one
-// rank.
-DotBlockVec predict_forward_bs(const DotBlockVec& psi, const BlockC& Csys, const BlockC& Cenv);
-DotBlockVec predict_backward_bs(const DotBlockVec& psi, const BlockC& Csys, const BlockC& Cenv);
+// The bases of both bonds are those of the isometries' sectors (couple()). The dot that changes
+// sides recouples with the rules' dot_move scalar for the total quantum number `target` (1 in U(1)
+// mode), one weight per block of the intermediate and output entry. Returns the contributed blocks
+// (a subset of the next bond's canonical structure); the caller canonicalizes. Empty Csys/Cenv
+// (lossless) → empty result (caller falls back). Collective above one rank: the ranks share the
+// work by blocks of the intermediate and one reduction completes the result.
+DotBlockVec predict_forward_bs(const RunContext& run,
+                               const DotBlockVec& psi,
+                               const BlockC& Csys,
+                               const BlockC& Cenv,
+                               const SZ& target);
+DotBlockVec predict_backward_bs(const RunContext& run,
+                                const DotBlockVec& psi,
+                                const BlockC& Csys,
+                                const BlockC& Cenv,
+                                const SZ& target);
 // Every root of psi, its weights kept, completed across the ranks in one reduction over all roots.
-StateBlock predict_forward_bs(const StateBlock& psi, const BlockC& Csys, const BlockC& Cenv);
-StateBlock predict_backward_bs(const StateBlock& psi, const BlockC& Csys, const BlockC& Cenv);
+StateBlock predict_forward_bs(const RunContext& run,
+                              const StateBlock& psi,
+                              const BlockC& Csys,
+                              const BlockC& Cenv,
+                              const SZ& target);
+StateBlock predict_backward_bs(const RunContext& run,
+                               const StateBlock& psi,
+                               const BlockC& Csys,
+                               const BlockC& Cenv,
+                               const SZ& target);
 
 } // namespace compop

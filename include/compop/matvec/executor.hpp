@@ -13,9 +13,9 @@ namespace compop {
 class GpuBondCtx; // per-bond device-resident operator context (store/residency.hpp)
 
 // The host values of a plan's operands: an uploaded operand reads its host buffer, a formed one is
-// formed here once, out = Σ w · op(src) over its forming entries (plan.form) or its stacked rows
-// (plan.sform) in plan order, whatever the plan's residency mode. Throws when a block it reads has
-// no host values (a stub of more than one element).
+// formed here once, out = Σ w · op(src) over its forming entries (plan.form) in plan order,
+// whatever the plan's residency mode. Throws when a block it reads has no host values (a stub of
+// more than one element).
 class HostOperands {
 public:
     explicit HostOperands(const MatvecPlan& plan);
@@ -52,8 +52,9 @@ public:
     int size() const override { return plan_.total_psi; }
     // psi: plan.total_psi doubles; sig: plan.total_sig doubles, overwritten.
     void apply_host(const double* psi, double* sig) override;
-    // Up to max_cols() columns in one pass over the plan (any count unless capped).
-    int max_cols() const override { return max_cols_; }
+    // Up to max_cols() columns in one pass over the plan (any count unless capped; one for a plan
+    // over row ranges of its blocks, MatvecPlan::sub_blocks).
+    int max_cols() const override { return plan_.sub_blocks ? 1 : max_cols_; }
     // Caps the columns of one apply (at least 1).
     void set_max_cols(int kcap) { max_cols_ = kcap < 1 ? 1 : kcap; }
     void apply_block_host(const double* X, double* Y, const BlockLayout& l) override;
@@ -127,6 +128,11 @@ private:
 std::size_t gpu_bs_pool_peak_bytes();
 std::size_t gpu_bs_vram_peak_bytes();
 double gpu_comp_gemm_flops(); // cumulative 2mnk executed by GpuExecutor applies (TFLOPS counter)
+// Cumulative operand bytes the GpuExecutor constructors uploaded.
+double gpu_comp_upload_bytes();
+// Cumulative counts of the GpuExecutor applies: GEMM entries, batched GEMM calls, work chunks of the
+// ζ-reduction kernel and its element-entry pairs.
+void gpu_comp_counts(double out[4]);
 // The same work split by the operand family of each GEMM (stage 1: the env operator, stage 2: the
 // sys operator; a A B S P Q H, index 7 = untagged). Profiling >= 3 only (the plan's op_tag).
 void gpu_comp_gemm_flops_by_family(double out[8]);
@@ -145,10 +151,12 @@ bool gpu_bs_cd_release_armed(); // the arming, read without consuming it
 // the region instead of copying them): the region must not be freed then.
 bool gpu_bs_cd_region_referenced();
 // Matvec kernel split (process-cumulative, profiling mode): seconds per class
-// [win-memset+forming | memset-U | memset-V | zeta-reduction] and counters
+// [win-memset+forming | zeta-reduction] and counters
 // [applies | chunk iterations | forming launches | zeta launches].
-void gpu_mv_kern_split(double out[4], long cnt[4]);
+void gpu_mv_kern_split(double out[2], long cnt[4]);
 std::size_t gpu_bs_dop_slot_doubles(); // grow-only d_op pool-slot size (doubles); the U/V budget reserves it
+// The pinned host pair the d_op upload holds (bytes, grow-only).
+std::size_t gpu_bs_upload_pair_bytes();
 
 // Free the matvec device-buffer pool (between the matvec and the grow) so the matvec and grow phases
 // share VRAM — peak ≈ max(matvec, grow) ≈ operators+U/V, not their sum. Keeps the d_op reserve for the

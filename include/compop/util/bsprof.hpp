@@ -13,9 +13,25 @@ namespace compop {
 //   CtorAlloc    — the executor's operand resolution, upload and buffers
 //   CtorGroup    — its schedule and binding
 //   CtorForm     — its device forming
-enum class BsPhase { Pack = 0, H2D, Gemm, Kern, D2H, Unpack, Krylov, PlanEnum, CtorAlloc, CtorGroup, CtorForm };
+//   Apply        — one apply of the device Davidson, from the call to the finished pipeline
+//   Graph        — the capture and instantiation of the stage graphs
+enum class BsPhase {
+    Pack = 0,
+    H2D,
+    Gemm,
+    Kern,
+    D2H,
+    Unpack,
+    Krylov,
+    PlanEnum,
+    CtorAlloc,
+    CtorGroup,
+    CtorForm,
+    Apply,
+    Graph
+};
 
-constexpr int kBsPhases = 11; // number of BsPhase slots (array size for bsprof_snapshot)
+constexpr int kBsPhases = 13; // number of BsPhase slots (array size for bsprof_snapshot)
 
 bool bsprof_on();                 // profiling active? (override via bsprof_set_enabled, else env)
 void bsprof_set_enabled(bool on); // force profiling on or off for the process, overriding

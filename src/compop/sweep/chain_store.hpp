@@ -1,6 +1,7 @@
 // The chain's storage through a run. Private to src/compop.
 #pragma once
 
+#include <future>
 #include <memory>
 #include <string>
 #include <vector>
@@ -26,14 +27,15 @@ namespace compop {
 // and ensure_l/ensure_r reload on demand, so over-eviction costs a reload, never a wrong result.
 // The isometries and the warm starts are saved and loaded synchronously.
 //
-// Member order matters: the async front-end reads the blocks by reference while it drains, and
-// the A/B writer writes through the pager, so the blocks are declared first, then the pager, the
-// front-end and the writer (destroyed in reverse: writer, front-end, pager, blocks).
+// Member order matters: the async front-end reads the blocks by reference while it drains, the A/B
+// writer writes through the pager and the A/B read ahead reads through both, so the blocks are
+// declared first, then the pager, the front-end, the writer and the read ahead (destroyed in
+// reverse: read ahead, writer, front-end, pager, blocks).
 class ChainStore {
 public:
     // A chain of K sites. Out of core, the pager is the retained state's when `adopt` holds one
     // (a resume: its scratch holds the retained blocks), else a fresh one; the A/B offload needs
-    // the pager and the GPU grow, and the Abelian labels. weights: the run's roots'.
+    // the pager and the GPU grow. weights: the run's roots'.
     ChainStore(const RunContext& ctx,
                int K,
                const RunOptions& opts,
@@ -86,6 +88,9 @@ public:
     void save_free_ce(int b);
     BlockC load_cs(int b);
     BlockC load_ce(int b);
+    // Read one isometry ahead in the background (the far one of a bond's prediction, known at the
+    // bond's start); load_cs / load_ce take it when it is the one asked for. One read at a time.
+    void prefetch_iso(bool sys, int b);
     // The isometry of site k on one side (sys: the system chain): a fresh copy from the pager out
     // of core, else from memory.
     BlockC isometry(bool sys, int k);
@@ -108,12 +113,17 @@ public:
     void save_free_warm(bool fwd, int b);
 
     // A/B host offload: hydrate a block's stubs from the pager spill (a no-op for full blocks, or
-    // when the device stash covers the block).
-    void hydrate_ab(RenormBlock& X, char side, int idx, bool stash_covered);
+    // when the device stash covers the block). `pre`: the spill's first bytes, read ahead.
+    void hydrate_ab(RenormBlock& X, char side, int idx, bool stash_covered, const AbPrefix* pre = nullptr);
     // One bond's A/B window, both sides at once: device mode streams the spill files straight into
     // the window (the host stays stubs); otherwise, or when the window would crowd the matvec pool,
-    // the stubs are hydrated in place. The previous bond's window is released either way.
+    // the stubs are hydrated in place. The previous bond's window is released either way. A spill
+    // read ahead for one of the two blocks is taken from memory; any other read ahead is dropped.
     void hydrate_ab_bond(RenormBlock* L, int li, bool covL, RenormBlock* R, int ri, bool covR);
+    // Read the A/B spill of (side, idx) into host memory in the background, for the hydration of a
+    // later bond: at most one block's spill, and at most half the host room the rank has left (or
+    // ab_prefetch_bytes). Replaces the read before it.
+    void prefetch_ab(char side, int idx);
     int ab_window_r() const { return ab_win_r_; } // the R block whose A/B share is in the window, else -100
     // The device context of the A/B window.
     GpuBondCtx& ab_ctx() { return ab_ctx_; }
@@ -135,13 +145,14 @@ public:
     void release(RetainedState& keep, bool psi_fwd, int psi_bond);
 
     // The blocks, the isometries and the warm starts by site or bond, and out of core the pager,
-    // its asynchronous front-end and the A/B writer of the offload.
+    // its asynchronous front-end and the A/B writer and read ahead of the offload.
     std::vector<RenormBlock> Lblk, Rblk;
     std::vector<BlockC> CsysBc, CenvBc;
     std::vector<StateBlock> guessF, guessB;
     std::unique_ptr<BlockPager> pager;
     std::unique_ptr<AsyncOoc> ooc;
     std::unique_ptr<AbWriter> abw;
+    std::unique_ptr<AbPrefetch> abp;
 
 private:
     // This rank's owned A/B share of block X (virtual doubles): what the spill of X holds, which
@@ -160,6 +171,12 @@ private:
     std::vector<BlockShape> shape_l_, shape_r_;
     GpuBondCtx ab_ctx_;
     int ab_win_r_ = -100;
+    // The isometry read ahead (prefetch_iso), after the pager it reads through.
+    std::future<BlockC> iso_ahead_;
+    bool iso_ahead_sys_ = false;
+    int iso_ahead_b_ = -1;
+    // The isometry from the read ahead when it is (sys, b), else a read now.
+    BlockC take_iso(bool sys, int b);
 };
 
 } // namespace compop

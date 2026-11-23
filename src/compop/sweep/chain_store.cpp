@@ -44,7 +44,7 @@ ChainStore::ChainStore(const RunContext& ctx,
       K_(K),
       weights_(std::move(weights)),
       use_ooc_(opts.ooc),
-      ab_off_(opts.ooc && opts.gpu && opts.cfg.ab_offload != 0 && !ctx.sym.spin_adapted()),
+      ab_off_(opts.ooc && opts.gpu && opts.cfg.ab_offload != 0),
       ab_device_(ab_off_ && cd_device_mode(ctx.cfg, ctx.comm.size)),
       prof_(ctx.prof.on()),
       tim_(ctx.prof.tim),
@@ -56,13 +56,16 @@ ChainStore::ChainStore(const RunContext& ctx,
             ooc = std::move(adopt->ooc);
         }
         else {
-            pager = std::make_unique<BlockPager>(opts.scratch_dir.empty() ? ooc_scratch_root() : opts.scratch_dir);
+            pager = std::make_unique<BlockPager>(opts.scratch_dir.empty() ? ooc_scratch_root() : opts.scratch_dir,
+                                                 ctx.sym.kind);
             pager->share_root_entries();
             ooc = std::make_unique<AsyncOoc>(*pager);
         }
     }
     if (ab_off_) {
         abw = std::make_unique<AbWriter>(*pager);
+        if (ctx.cfg.ab_prefetch_bytes != 0)
+            abp = std::make_unique<AbPrefetch>(*pager, *abw);
         if (ctx.comm.root())
             std::fprintf(stderr, "[compop] A/B host-offload: ON (stubs + pager spill)\n");
     }
@@ -79,7 +82,7 @@ ChainStore::ChainStore(const RunContext& ctx,
 void ChainStore::enable_ooc(const std::string& scratch_dir) {
     if (use_ooc_)
         return;
-    pager = std::make_unique<BlockPager>(scratch_dir.empty() ? ooc_scratch_root() : scratch_dir);
+    pager = std::make_unique<BlockPager>(scratch_dir.empty() ? ooc_scratch_root() : scratch_dir, ctx_.sym.kind);
     pager->share_root_entries();
     ooc = std::make_unique<AsyncOoc>(*pager);
     use_ooc_ = true;
@@ -136,9 +139,9 @@ void ChainStore::adopt_chains(RetainedState& keep, bool trial, bool sys) {
         CenvBc = std::move(keep.CenvBc);
     for (int i = 0; i < K_; ++i) {
         if (Lblk[i].dim() > 0)
-            shape_l_[i] = block_shape(Lblk[i], 'L');
+            shape_l_[i] = block_shape(ctx_.sym, Lblk[i], 'L');
         if (Rblk[i].dim() > 0)
-            shape_r_[i] = block_shape(Rblk[i], 'R');
+            shape_r_[i] = block_shape(ctx_.sym, Rblk[i], 'R');
     }
 }
 
@@ -166,13 +169,13 @@ RenormBlock& ChainStore::ensure_r(int i) {
 }
 
 void ChainStore::save_l(int i) {
-    shape_l_[i] = block_shape(Lblk[i], 'L');
+    shape_l_[i] = block_shape(ctx_.sym, Lblk[i], 'L');
     if (use_ooc_)
         ooc->save('L', i, Lblk[i]);
 }
 
 void ChainStore::save_r(int i) {
-    shape_r_[i] = block_shape(Rblk[i], 'R');
+    shape_r_[i] = block_shape(ctx_.sym, Rblk[i], 'R');
     if (use_ooc_)
         ooc->save('R', i, Rblk[i]);
 }
@@ -209,6 +212,8 @@ void ChainStore::drop(char side, int i) {
 void ChainStore::save_free_cs(int b) {
     if (!use_ooc_)
         return;
+    if (iso_ahead_.valid() && iso_ahead_sys_ && iso_ahead_b_ == b)
+        iso_ahead_.wait(); // a read ahead of this file finishes before it is rewritten
     const double t = prof_ ? steady_now() : 0;
     pager->save_blockc("Cs", b, CsysBc[b]);
     if (prof_ && sweep_phase_)
@@ -219,6 +224,8 @@ void ChainStore::save_free_cs(int b) {
 void ChainStore::save_free_ce(int b) {
     if (!use_ooc_)
         return;
+    if (iso_ahead_.valid() && !iso_ahead_sys_ && iso_ahead_b_ == b)
+        iso_ahead_.wait(); // a read ahead of this file finishes before it is rewritten
     const double t = prof_ ? steady_now() : 0;
     pager->save_blockc("Ce", b, CenvBc[b]);
     if (prof_ && sweep_phase_)
@@ -226,21 +233,41 @@ void ChainStore::save_free_ce(int b) {
     CenvBc[b] = BlockC();
 }
 
+void ChainStore::prefetch_iso(bool sys, int b) {
+    if (!use_ooc_)
+        return;
+    if (iso_ahead_.valid())
+        iso_ahead_.wait(); // one read at a time
+    iso_ahead_sys_ = sys;
+    iso_ahead_b_ = b;
+    const BlockPager* pg = pager.get();
+    const std::string tag = sys ? "Cs" : "Ce";
+    iso_ahead_ =
+        std::async(std::launch::async, [pg, tag, b] { return pg->has(tag, b) ? pg->load_blockc(tag, b) : BlockC(); });
+}
+
+BlockC ChainStore::take_iso(bool sys, int b) {
+    if (iso_ahead_.valid() && iso_ahead_sys_ == sys && iso_ahead_b_ == b) {
+        iso_ahead_b_ = -1;
+        return iso_ahead_.get();
+    }
+    if (iso_ahead_.valid())
+        iso_ahead_.wait(); // a stale read ahead finishes before the pager is used here
+    const std::string tag = sys ? "Cs" : "Ce";
+    return pager->has(tag, b) ? pager->load_blockc(tag, b) : BlockC();
+}
+
 BlockC ChainStore::load_ce(int b) {
-    if (!pager->has("Ce", b))
-        return BlockC();
     const double t = prof_ ? steady_now() : 0;
-    BlockC c = pager->load_blockc("Ce", b);
+    BlockC c = take_iso(false, b);
     if (prof_ && sweep_phase_)
         tim_.ooc_load += steady_now() - t;
     return c;
 }
 
 BlockC ChainStore::load_cs(int b) {
-    if (!pager->has("Cs", b))
-        return BlockC();
     const double t = prof_ ? steady_now() : 0;
-    BlockC c = pager->load_blockc("Cs", b);
+    BlockC c = take_iso(true, b);
     if (prof_ && sweep_phase_)
         tim_.ooc_load += steady_now() - t;
     return c;
@@ -308,7 +335,7 @@ bool ChainStore::load_entry(const std::string& tag, int b, DotBlockVec& out) {
     std::string bytes;
     if (root0) {
         std::ostringstream os;
-        write_dotblockvec(os, pager->load_dotvec(tag, b));
+        write_dotblockvec(os, pager->load_dotvec(tag, b), ctx_.sym.kind);
         bytes = os.str();
     }
     long long nb = static_cast<long long>(bytes.size());
@@ -316,7 +343,7 @@ bool ChainStore::load_entry(const std::string& tag, int b, DotBlockVec& out) {
     bytes.resize(static_cast<std::size_t>(nb));
     compop_bcast_bytes(bytes.data(), bytes.size());
     std::istringstream is(bytes);
-    out = read_dotblockvec(is);
+    out = read_dotblockvec(is, ctx_.sym.kind);
     return true;
 }
 
@@ -345,14 +372,14 @@ void ChainStore::save_free_warm(bool fwd, int b) {
     g[b] = StateBlock();
 }
 
-void ChainStore::hydrate_ab(RenormBlock& X, char side, int idx, bool stash_covered) {
+void ChainStore::hydrate_ab(RenormBlock& X, char side, int idx, bool stash_covered, const AbPrefix* pre) {
     if (!X.ab_stub || stash_covered)
         return;
     const double t0 = prof_ ? steady_now() : 0;
     abw->wait(side, idx);       // the spill write must land first
     ooc->wait_saved(side, idx); // the async block save reads X by reference —
                                 // no mutation under its feet (sync mode: no-op)
-    pager->load_ab(side, idx, X);
+    pager->load_ab(side, idx, X, pre);
     if (prof_)
         tim_.ooc_load += steady_now() - t0;
 }
@@ -374,6 +401,17 @@ void ChainStore::hydrate_ab_bond(RenormBlock* L, int li, bool covL, RenormBlock*
     RenormBlock* w[2] = {(L && L->ab_stub && !covL) ? L : nullptr, (R && R->ab_stub && !covR) ? R : nullptr};
     const char ws[2] = {'L', 'R'};
     const int wi[2] = {li, ri};
+    std::unique_ptr<AbPrefix> pre;
+    if (abp) {
+        CProfScope _w("ooc/ab-load-wait");
+        for (int s = 0; s < 2 && !pre; ++s)
+            if (w[s])
+                pre = abp->take(ws[s], wi[s]);
+        abp->cancel(); // a read of another block is no use here
+    }
+    const auto pre_of = [&](int s) -> const AbPrefix* {
+        return pre && pre->side == ws[s] && pre->idx == wi[s] ? pre.get() : nullptr;
+    };
     ab_ctx_.release_buffer();
     ab_win_r_ = -100;
     if (!w[0] && !w[1])
@@ -400,7 +438,7 @@ void ChainStore::hydrate_ab_bond(RenormBlock* L, int li, bool covL, RenormBlock*
     if (!dev) {
         for (int s = 0; s < 2; ++s)
             if (w[s])
-                hydrate_ab(*w[s], ws[s], wi[s], false);
+                hydrate_ab(*w[s], ws[s], wi[s], false, pre_of(s));
         return;
     }
     const double t0 = prof_ ? steady_now() : 0;
@@ -410,7 +448,7 @@ void ChainStore::hydrate_ab_bond(RenormBlock* L, int li, bool covL, RenormBlock*
         if (w[s]) {
             abw->wait(ws[s], wi[s]);       // the spill write must land first
             ooc->wait_saved(ws[s], wi[s]); // no mutation under the async block save
-            cur = pager->load_ab_device(ws[s], wi[s], *w[s], ab_ctx_, ab_ctx_.stash_buffer(), cur);
+            cur = pager->load_ab_device(ws[s], wi[s], *w[s], ab_ctx_, ab_ctx_.stash_buffer(), cur, pre_of(s));
         }
     if (cur != total)
         throw std::runtime_error("hydrate_ab_bond: the A/B spill stream does not match the owned share");
@@ -418,6 +456,13 @@ void ChainStore::hydrate_ab_bond(RenormBlock* L, int li, bool covL, RenormBlock*
         ab_win_r_ = ri;
     if (prof_)
         tim_.ooc_load += steady_now() - t0;
+}
+
+void ChainStore::prefetch_ab(char side, int idx) {
+    if (!abp)
+        return;
+    const long c = ctx_.cfg.ab_prefetch_bytes;
+    abp->start(side, idx, c > 0 ? static_cast<std::size_t>(c) : mem_host_room_free() / 2);
 }
 
 double ChainStore::save_wait_s() const {
@@ -495,6 +540,8 @@ void ChainStore::scratch_by_kind(bool root) const {
 }
 
 void ChainStore::release(RetainedState& keep, bool psi_fwd, int psi_bond) {
+    if (iso_ahead_.valid())
+        iso_ahead_.wait(); // the pager moves on below
     // Several roots keep warm starts at the half-start bonds only: the state at the retained bond is
     // then the hand-off copy the opposite half starts from. The entry of the half's own direction
     // at that bond is not written by such a run, and one left by an earlier one-root run is stale.
@@ -514,6 +561,8 @@ void ChainStore::release(RetainedState& keep, bool psi_fwd, int psi_bond) {
     keep.Rblk = std::move(Rblk);
     keep.CsysBc = std::move(CsysBc);
     keep.CenvBc = std::move(CenvBc);
+    if (abp)
+        abp->cancel();
     keep.ooc = std::move(ooc);
     keep.pager = std::move(pager);
 }

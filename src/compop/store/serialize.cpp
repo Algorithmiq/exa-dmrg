@@ -194,9 +194,9 @@ BlockSparseOp read_bsop(std::istream& is) {
     return op;
 }
 
-void write_renorm_block(std::ostream& os, const RenormBlock& rb) {
+void write_renorm_block(std::ostream& os, const RenormBlock& rb, SymMode sym) {
     wr<std::uint32_t>(os, kMagic);
-    wr<std::uint8_t>(os, static_cast<std::uint8_t>(sym_mode()));
+    wr<std::uint8_t>(os, static_cast<std::uint8_t>(sym));
     wr_vec<int>(os, rb.e.orbs);
     wr<std::int32_t>(os, static_cast<std::int32_t>(rb.e.dim));
     wr<std::int64_t>(os, static_cast<std::int64_t>(rb.qn.size()));
@@ -221,11 +221,11 @@ void write_renorm_block(std::ostream& os, const RenormBlock& rb) {
     wr<std::uint8_t>(os, rb.ab_stub ? 1 : 0); // A/B host-offload marker (stubs in A/B stores)
 }
 
-RenormBlock read_renorm_block(std::istream& is) {
+RenormBlock read_renorm_block(std::istream& is, SymMode sym) {
     RenormBlock rb;
     if (rd<std::uint32_t>(is) != kMagic)
         throw std::runtime_error("read_renorm_block: bad magic");
-    if (static_cast<SymMode>(rd<std::uint8_t>(is)) != sym_mode())
+    if (static_cast<SymMode>(rd<std::uint8_t>(is)) != sym)
         throw std::runtime_error("read_renorm_block: the block was written in a different symmetry mode");
     rb.e.orbs = rd_vec<int>(is);
     rb.e.dim = rd<std::int32_t>(is);
@@ -249,7 +249,7 @@ RenormBlock read_renorm_block(std::istream& is) {
             rb.cre[a][s] = read_bsop(is);
             // regenerated, not stored (see the writer): the adjoint tensor of a†, which is its
             // plain transpose in the Abelian mode and carries c_adj per block in SU(2) mode
-            rb.des[a][s] = bs_adjoint(rb.cre[a][s], 1, rb.secs);
+            rb.des[a][s] = bs_adjoint(symmetry_rules(sym), rb.cre[a][s], 1, rb.secs);
         }
     rb.H = read_bsop(is);
     rb.ab_stub = rd<std::uint8_t>(is) != 0;
@@ -308,11 +308,11 @@ BlockC read_isometry_file(std::istream& is, SymMode sym, bool sys, int site) {
     return c;
 }
 
-void write_dotblockvec(std::ostream& os, const DotBlockVec& v) {
-    const int slots = n_dot_pairs();
+void write_dotblockvec(std::ostream& os, const DotBlockVec& v, SymMode sym) {
+    const int slots = symmetry_rules(sym).n_dot_pairs();
     wr<std::uint32_t>(os, kDotVecMagic);
     wr<std::uint8_t>(os, kDotVecVersion);
-    wr<std::uint8_t>(os, static_cast<std::uint8_t>(label_mode(sym_mode())));
+    wr<std::uint8_t>(os, static_cast<std::uint8_t>(label_mode(sym)));
     wr<std::uint8_t>(os, static_cast<std::uint8_t>(slots));
     for (int cc = 0; cc < slots; ++cc) {
         wr<std::int64_t>(os, static_cast<std::int64_t>(v.blk[cc].blocks.size()));
@@ -323,17 +323,18 @@ void write_dotblockvec(std::ostream& os, const DotBlockVec& v) {
         }
     }
 }
-DotBlockVec read_dotblockvec(std::istream& is) {
+DotBlockVec read_dotblockvec(std::istream& is, SymMode sym) {
     if (rd<std::uint32_t>(is) != kDotVecMagic)
         throw std::runtime_error("read_dotblockvec: not a wavefunction file");
     if (rd<std::uint8_t>(is) != kDotVecVersion)
         throw std::runtime_error("read_dotblockvec: unknown format version");
-    if (static_cast<SymMode>(rd<std::uint8_t>(is)) != label_mode(sym_mode()))
+    if (static_cast<SymMode>(rd<std::uint8_t>(is)) != label_mode(sym))
         throw std::runtime_error("read_dotblockvec: the wavefunction was written in a different symmetry mode");
     const int slots = rd<std::uint8_t>(is);
-    if (slots != n_dot_pairs())
+    const int n_pairs = symmetry_rules(sym).n_dot_pairs();
+    if (slots != n_pairs)
         throw std::runtime_error("read_dotblockvec: " + std::to_string(slots) + " dot pairs, this mode has "
-                                 + std::to_string(n_dot_pairs()));
+                                 + std::to_string(n_pairs));
     DotBlockVec v;
     for (int cc = 0; cc < slots; ++cc) {
         const auto nb = static_cast<std::size_t>(rd<std::int64_t>(is));
@@ -386,8 +387,6 @@ void write_isometry_dir(const std::string& dir,
     }
     const int roots = centre && !centre->empty() ? centre->nroots() : 0;
     if (roots > 0) {
-        if (label_mode(sym_mode()) != label_mode(m.sym))
-            throw std::logic_error("write_isometry_dir: the centre must be written in the chain's symmetry mode");
         if (static_cast<int>(centre->weights.size()) != roots)
             throw std::invalid_argument("write_isometry_dir: the centre has " + std::to_string(centre->weights.size())
                                         + " weights for " + std::to_string(roots) + " roots");
@@ -401,7 +400,7 @@ void write_isometry_dir(const std::string& dir,
         for (const double w : centre->weights)
             wr<double>(f, w);
         for (const DotBlockVec& r : centre->roots)
-            write_dotblockvec(f, r);
+            write_dotblockvec(f, r, m.sym);
         if (!f)
             throw std::runtime_error("write_isometry_dir: cannot write the centre under " + dir);
     }
@@ -557,7 +556,7 @@ StateBlock read_centre(const std::string& dir, const ChainManifest& m) {
         w = rd<double>(f);
     c.roots.reserve(static_cast<std::size_t>(roots));
     for (int i = 0; i < roots; ++i)
-        c.roots.push_back(read_dotblockvec(f));
+        c.roots.push_back(read_dotblockvec(f, m.sym));
     if (!f)
         fail("a truncated centre");
     c.validate();

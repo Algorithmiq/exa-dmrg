@@ -29,6 +29,8 @@ struct RbB {
     std::size_t total() const { return cd + A + B + P + Q + S + H; }
 };
 RbB renorm_doubles(const RenormBlock& X);
+// Raises the sweep's block-store peaks `pk` to the split of a bond's two blocks L and R.
+void store_peaks_note(StorePeaks& pk, const RenormBlock& L, const RenormBlock& R);
 
 // Stored doubles of one dot-extended operator (16 block-sparse dot-blocks + factors).
 std::size_t dotop_doubles(const DotOp& o);
@@ -76,30 +78,45 @@ void arrival_reset(const RunContext& ctx);
 void arrival_mark(const RunContext& ctx, int step); // closes `step`: the time since the previous mark
 void arrival_settle(const RunContext& ctx);         // collective: every rank calls it at the vote
 void arrival_report_and_reset(const RunContext& ctx);
-// The same on the run in progress, for the callers without a context (no-ops outside a run).
-void arrival_reset();
-void arrival_settle();
+
+// Solve probe (profiling, several ranks): every rank times the steps of each bond solve (the
+// SolveStep list); the sweep summary gathers them and prints, as `[solve]`, the latest rank's
+// excess over the mean per step, the σ reduce wait per rank and how much of it the spread of the
+// apply times explains.
+void solve_probe_begin(const RunContext& ctx);
+void solve_probe_end(const RunContext& ctx);
 
 // Capture of every cumulative profiling accumulator at a point in time; the summary prints the
 // delta between two snapshots, so each block shows only that sweep's (or the warm-up's) cost.
 struct ProfSnap {
     double wall = 0, build = 0, mv = 0, dec = 0, grow = 0, pred = 0, os = 0, ol = 0;
     double meas = 0, msh = 0; // measurement hook total / its hydration share
-    double bs[11] = {0}, rg[5] = {0}, hp[7] = {0};
-    double mvf = 0, gwf = 0;       // cumulative FP64 GEMM flops: matvec (GpuExecutor) / grow (resident executor)
-    double mvff[8] = {0};          // matvec flops by operand family (profiling >= 3)
-    double fpq[5] = {0}, fpqf = 0; // formPQ's executor share of rg[] / gwf (grow de-pollution)
-    double fpq_sd = 0;             // mode-B would-be-stored P/Q doubles (this rank; [pqform] line)
-    double csf[5] = {0}, csff = 0; // comp-S forming's executor share (build_comp capture)
+    double bs[kBsPhases] = {0}, rg[5] = {0}, hp[7] = {0};
+    double mvf = 0, gwf = 0;            // cumulative FP64 GEMM flops: matvec (GpuExecutor) / grow (resident executor)
+    double mvff[8] = {0};               // matvec flops by operand family (profiling >= 3)
+    double mvup = 0;                    // cumulative matvec operand upload (bytes)
+    double mvc[4] = {0};                // gpu_comp_counts
+    double mvb_max = 0, mvb_mean = 0;   // SweepTimers::mv_bond_max / mv_bond_mean
+    double ccut_max = 0, ccut_mean = 0; // SweepTimers::cell_cut_max / cell_cut_mean
+    double cwalk = 0;                   // SweepTimers::cell_walk
+    double fpq[5] = {0}, fpqf = 0;      // formPQ's executor share of rg[] / gwf (grow de-pollution)
+    double fpq_sd = 0;                  // mode-B would-be-stored P/Q doubles (this rank; [pqform] line)
+    double csf[5] = {0}, csff = 0;      // comp-S forming's executor share (build_comp capture)
     double b_sys = 0, b_env = 0, b_cS = 0, b_cPQ = 0, b_asm = 0, b_fpq = 0, b_fp1 = 0;
     double b_csm = 0;                // build/compS-merge (MPI: complete the partial matvec-S facs across ranks)
     double fq_prep = 0, fq_cmp = 0;  // formPQ host internals (sources+outs+W+layout / MPI completion)
     double ab_load = 0, ab_up = 0;   // A/B spill read back per bond (spill → device) / its uploads
+    double ab_wait = 0;              // the wait for the A/B spill read ahead
     double fq_wait = 0, fq_desc = 0; // formPQ: async-OOC save wait / wastack host descriptors+Wsub
     double g_hyd = 0;                // grow: distributed cre/des hydration windows (collective)
     double g_reh = 0;                // grow: cre/des region rebuilt after the solve released it
     double b_hyd = 0;                // per-bond solve-window cre/des hydration (device region)
     double cd_stream = 0;            // the streamed cre/des region's slices (inside the matvec setup)
+    double g_unpark = 0;             // grow: the parked stash back on the device
+    double g_spill = 0;              // grow: the A/B moved out to the spill
+    double g_submit = 0;             // grow: the wait for the spill writer
+    // The matvec constructor's operand resolution, upload, region release and buffers.
+    double mc_res = 0, mc_up = 0, mc_rel = 0, mc_buf = 0;
     // Hydration sub-phases. The completion's wall time is only interpretable once the layout walk,
     // the region zeroing, the owner uploads, the arrival skew and the transfer are separated.
     double cd_lay = 0, cd_alloc = 0, cd_fill = 0, cd_red = 0, cd_tr = 0;
@@ -115,15 +132,31 @@ struct ProfSnap {
     double fq_zalloc = 0;         // formPQ slab-zero: the scratch (re)allocation share
     double formed_pk = 0;         // largest per-bond formed operator set (bytes) — streaming numerator
     double ks[4] = {0, 0, 0, 0};  // exec-kern split [zero|gather|reduce|accumulate]
-    double mks[4] = {0, 0, 0, 0}; // matvec kern split [form|memsetU|memsetV|zeta]
+    double mks[2] = {0, 0};       // matvec kern split [form|zeta]
     double mkc[4] = {0, 0, 0, 0}; // matvec kern counters [applies|chunks|form-launch|zeta-launch]
     double bc_bytes = 0;          // region-broadcast bytes / collectives posted (all callers)
     double bc_calls = 0;
     double b_csfg = 0;  // build/compS-form-gpu (MPI-GPU: device-form the matvec-S + region reduce)
     double csg_bsb = 0; // compS-form-gpu: the bs_block store walk
     double csg_rec = 0, csg_form = 0, csg_red = 0, csg_unp = 0;
+    double csg_rec_build = 0, csg_plan = 0; // the recipe's contributions; the stack former's host planning
     double csg_rdir =
         0; // the directed (per-host) variant of the region completion  // its sub-splits (recipe/form/reduce/unpack)
+    // The column path of a grid: the column completion and the row exchanges of the source slices
+    // and of the completed pieces.
+    double csg_cmp = 0, csg_rowx = 0, csg_rowg = 0, csg_pack = 0, csg_alloc = 0;
+    // The column path of the P/Q forming: the row gather of the sources' weights, the row exchange
+    // of the source slices (and its packing), the row gather of the completed pieces, the buffers.
+    double fq_rows = 0, fq_rowx = 0, fq_pack = 0, fq_rowg = 0, fq_alloc = 0;
+    // The P/Q forming's output shells (with the download of the Q diagonals).
+    double fq_shells = 0;
+    double fq_ctx = 0, fq_trim = 0; // the P/Q forming's source upload and scratch release
+    // The GEMMs of the column paths (P/Q 0, comp-S 1): device seconds, Gflop, G(m·n), calls.
+    double col_gemm[2][4] = {{0, 0, 0, 0}, {0, 0, 0, 0}};
+    // The fill of the completed forming regions (profiling ≥ 2), per family P, Q, S, in GB: the
+    // layout, its nonzero blocks, the sector pairs (S: slot classes) with a nonzero block, the ones
+    // with a source block (P/Q).
+    double fill[3][4] = {{0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}};
     // The forming's own device phases (deep level only — they need syncs) and the volume they
     // moved: gather / piece GEMM / scatter / weight upload / region zero / executor residual,
     // then pieces, gather segments, doubles gathered, entries left to the executor, residual calls.
@@ -134,11 +167,23 @@ struct ProfSnap {
     double sh_pk = 0, sh_xf = 0, sh_un = 0;                     // flat-merge split (pack/transport/unpack — reduceSH)
     double sh_sy = 0, sh_uni = 0, sh_pad = 0;                   // merge rendezvous / union-fallback / key-union pad
     double mv_sig = 0, mv_kb = 0; // the distributed Davidson's per-iteration device collectives
-    double mv_dg = 0, mv_pb = 0;  // per-bond Ψ-sized collectives (diagonal completion, Ψ hand-off)
+    double mv_dg = 0;             // the per-bond Ψ-sized collective (diagonal completion)
+    double mv_diag = 0;           // the Davidson diagonal on the host
 
     double d_rho = 0, d_eig = 0, d_shr = 0, d_asm = 0; // decimate sub-splits (ρ/eigh/share/assemble)
     double d_noi = 0; // decimate/noise — the perturbative-noise density mix (noisy sweeps only)
+    double p_plan = 0, p_form = 0, p_run = 0, p_shr = 0; // predict sub-splits (plan/queue/device run/share)
+    double p_part = 0, p_iso = 0;                        // the per-root parts whole, the isometry fetch
     double g_recipe = 0, g_fexec = 0, g_fmerge = 0, g_fctx = 0, g_funpack = 0; // gpu_proj internals
+    // gpu_proj: the host plan, the S/H completion (issue + wait, unpack) and the A/B stream
+    double g_plan1 = 0, g_shred = 0, g_shunp = 0, g_abstr = 0;
+    // gpu_proj: releasing the matvec pool, the S/H layout, the plan list, the A/B stash allocation
+    double g_relmv = 0, g_shset = 0, g_flat = 0, g_abal = 0;
+    // the grow outside the projection: the forecast, the source's release, taking the projected
+    // operators, registering and distributing the stores, closing the windows
+    double g_fcast = 0, g_free = 0, g_take = 0, g_fin = 0, g_loc = 0;
+    double gff[7] = {0, 0, 0, 0, 0, 0, 0}; // grow projection GEMM flops by family (grow_family_flops)
+    double mv_guess = 0, mv_vec = 0;       // the solve's guess canonicalization / Davidson vector transfers
 };
 
 // Fill `s` from the timers + the global counters. ooc_save_wait/ooc_load_wait are the values to

@@ -204,8 +204,10 @@ class DMRGCI(lib.StreamObject):
 
     Engine gates
         ``gpu`` (always True), ``ooc``, ``profiling`` (0-3), ``n_threads``,
-        ``gpu_device``, ``scratch_dir``, and ``tuning`` — a dict
-        passed straight to the engine. See ``docs/content/docs/api.mdx`` for the full gate table;
+        ``gpu_device``, ``scratch_dir``, ``distribution`` (``'1d'`` or ``'2d'``, the
+        ranks as a grid of rows x ``dist2d_cols`` columns; None = the engine's
+        setting), and ``tuning`` — a dict passed straight to the engine. See
+        ``docs/content/docs/api.mdx`` for the full gate table;
         the defaults need no touching for a correct, fast run. ``scratch_dir``
         defaults to ``pyscf.lib.param.TMPDIR/dmrg`` rather than to the engine's
         own chain, which ends at the working directory — see
@@ -251,6 +253,8 @@ class DMRGCI(lib.StreamObject):
         sym: str = "u1",
         nroots: int = 1,
         weights: Sequence[float] | None = None,
+        distribution: str | None = None,
+        dist2d_cols: int | None = None,
     ) -> None:
         """Bind the run settings.
 
@@ -319,6 +323,8 @@ class DMRGCI(lib.StreamObject):
         self.gpu_device = gpu_device  # None = the engine's choice, gpu_device="auto"
         self.scratch_dir = scratch_dir
         self.tuning = {} if tuning is None else dict(tuning)
+        self.distribution = distribution  # None = the engine's setting; '1d' | '2d'
+        self.dist2d_cols = dist2d_cols  # None = the engine's setting; 0 = the ranks per host
         # Taken at construction as well as by assignment, because `_install` decides the rank
         # synchronization from it -- and it builds the solver, so an afterwards-assigned comm
         # arrives too late for that decision.
@@ -905,6 +911,8 @@ class DMRGCI(lib.StreamObject):
             "scratch_dir": self.resolved_scratch_dir(),
             "tuning": dict(self.tuning) or None,
             "comm": self.comm,
+            "distribution": self.distribution,
+            "dist2d_cols": self.dist2d_cols,
             "reorder": None if _is_off(reorder) else reorder,
             "reorder_probe_bond": int(self.reorder_bond) if probe and self.reorder_bond else None,
             "reorder_probe_sweeps": int(self.approx_n_sweeps) if probe else None,

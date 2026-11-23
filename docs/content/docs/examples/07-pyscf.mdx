@@ -138,7 +138,7 @@ The script runs on several GPUs without changes to the solver when it is started
 MPI launcher ([Several GPUs and MPI](/examples/04-parallel)):
 
 ```bash
-mpirun -n 4 python casscf.py
+mpirun -n 4 python -m mpi4py casscf.py
 ```
 
 Every rank executes the PySCF calculation, and the ranks share the work of the solver. The

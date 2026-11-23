@@ -60,8 +60,8 @@ void Matvec::build_device(bool tight) {
     const bool prof = bsprof_on();
     device_plan(tight);
     // the executor's sets, predicted before it allocates them
-    if (const RunContext* run = current_run())
-        if (MemForecast* f = run->mem.bond_forecast())
+    if (run_)
+        if (MemForecast* f = run_->mem.bond_forecast())
             forecast_matvec(device_estimate(), *f);
     // the RSS peak candidate: the host operands and the plan descriptors are both live here
     if (prof)
@@ -75,8 +75,8 @@ void Matvec::build_device(bool tight) {
     }
     // an A/B region the executor released (it reads nothing from it) leaves before the solve
     if (ab_held && compop_ab_region_bytes() == 0)
-        if (const RunContext* run = current_run())
-            if (MemForecast* f = run->mem.bond_forecast())
+        if (run_)
+            if (MemForecast* f = run_->mem.bond_forecast())
                 f->extend(MemTag::AbRegion, MemPhase::Hydrate, MemPhase::Matvec);
     if (prof)
         rss_mark();
