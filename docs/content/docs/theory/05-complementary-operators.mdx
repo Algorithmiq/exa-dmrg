@@ -34,7 +34,7 @@ attraction), $(pq|rs)$ is the two-electron repulsion integral in chemist orderin
 integrals are real.
 
 For spin-unrestricted (UHF) integrals the engine carries separate $h^\alpha, h^\beta$ and
-$(pq|rs)^{\alpha\alpha}, (pq|rs)^{\alpha\beta}, (pq|rs)^{\beta\beta}$ blocks — same
+$(pq|rs)^{\alpha\alpha}, (pq|rs)^{\alpha\beta}, (pq|rs)^{\beta\beta}$ blocks: same
 structure, spin-resolved values (the `Dmrg` UHF constructor).
 
 <Callout title="In the code">
@@ -92,14 +92,14 @@ $$
 </Equation>
 
 there is one $\mu$-term per integral quadruple: $O(K^4)$ terms, and with $O(M^3)$ work per
-term an $O(K^4 M^3)$ matvec [@white1999]. This is impractical already at moderate $K$ — it
+term an $O(K^4 M^3)$ matvec [@white1999]. This is impractical already at moderate $K$. It
 is the problem stated at the end of chapter 4, now in precise form.
 
 ## Folding the integrals: complementary operators
 
 Every $\mu$-term is *linear* in the integrals. This permits the decisive reorganization
 [@xiang1996; @white1999]: in @eq-naive22 the sum over the right-side indices $k, l$ does not
-have to be carried out term by term during the matvec — it can be carried out *once, inside
+have to be carried out term by term during the matvec. It can be carried out *once, inside
 a stored operator*. Define, for each orbital pair $(i, j)$ of the left block, the operator
 
 <Equation id="eq-comp-idea">
@@ -130,19 +130,21 @@ points are worth stating explicitly:
 
 - **Nothing is approximated:** The integral information has merely moved from the term list
   into the stored operators. The decomposition remains exact.
-- **The price is a richer operator set:** Complementary operators must be built,
-  renormalized and stored like every other block operator. Building them from scratch at
-  every bond would cost $O(K^4 M^2)$, but they can be carried along incrementally — the
+- **The price is the number of stored operators:** A block now holds $O(K^2)$ operators,
+  one for every pair of orbitals, each a matrix of dimension $M \times M$. They must be
+  built, renormalized and stored like every other block operator, which requires
+  $O(K^2 M^2)$ memory per block. Building them from scratch at
+  every bond would cost $O(K^4 M^2)$, but they can be carried along incrementally: the
   operators of the previous bond are transformed to the current basis and only the
   contributions of the newly added orbital are added [@white1999]. Chapter 8 shows this
   engine's version of that incremental construction (the growth recipes).
-- **Resulting cost:** $O(K^3 M^3) + O(K^4 M^2)$ per sweep [@white1999] — the scaling quoted
+- **Resulting cost:** $O(K^3 M^3) + O(K^4 M^2)$ per sweep [@white1999], the scaling quoted
   in chapter 1.
 
 <Callout title="In the code">
 
-What @eq-comp-idea is concretely: in a renormalized basis every block operator — bare or
-complementary — is simply a matrix of dimension $M \times M$ (block-sparse over
+What @eq-comp-idea is concretely: in a renormalized basis every block operator, bare or
+complementary, is simply a matrix of dimension $M \times M$ (block-sparse over
 quantum-number sectors, chapter 6: a `BlockSparseOp`). $\hat O^{R}_{ij}$ is one such matrix
 over the *right* block's basis, and the $O(K^2)$ matrices of a family live in an `OpStore`
 keyed by the *left* orbital indices `{i, j}` (plus spin labels). A block therefore "is"
@@ -163,7 +165,7 @@ way the elementary operators of a term can sit on the two sides. On the *normal*
 integral-free objects are stored. With $i, j$ orbital indices and
 $\sigma, \tau \in \{\alpha, \beta\}$:
 
-**Normal (bare) operators** — no integrals folded in:
+**Normal (bare) operators**, with no integrals folded in:
 
 <Equation id="eq-ab">
 
@@ -179,7 +181,7 @@ plus the elementary $a^\dagger_{i\sigma}$, $a_{i\sigma}$ themselves. The other s
 one complementary partner per normal object. Repeating the folding of @eq-comp-idea class by
 class shows where each partner comes from. (In the derivations below, $N$ denotes the block
 with the normal operators and $C$ the block with the complementary ones. Jordan–Wigner
-string signs from bringing the factors into block order are omitted for clarity — they are
+string signs from bringing the factors into block order are omitted for clarity. They are
 the per-block parity scalings of chapter 6 and enter the term weights $\zeta_\mu$.)
 
 **The partner of $A$ (both creation operators on one side):** Taking
@@ -210,8 +212,8 @@ $$
 </Equation>
 
 This placement is unique (there is no second way to put *both* creations on $N$), so the
-global $\tfrac12$ of @eq-hamiltonian survives in $P$. The mirrored case — both creations on
-$C$ — is the conjugate coupling $A^\dagger \otimes P^\dagger$ in the decomposition below.
+global $\tfrac12$ of @eq-hamiltonian survives in $P$. The mirrored case, both creations on
+$C$, is the conjugate coupling $A^\dagger \otimes P^\dagger$ in the decomposition below.
 
 **The partner of $B$ (one creation and one annihilation on each side):** Here two
 inequivalent placements exist. Either both operators of the *same* contraction pair sit on
@@ -311,7 +313,7 @@ $$
 where the fermionic ordering signs of the odd factors (the $a^\dagger \otimes S$ line) are
 absorbed in the weights $\zeta_\mu$. Counting the $\mu$-terms class by class: 2
 block-Hamiltonian terms, $O(K)$ one-index couplings, and $O(K^2)$ pair couplings
-$A \otimes P$ and $B \otimes Q$ — in total $O(K^2)$, each a product of one
+$A \otimes P$ and $B \otimes Q$, in total $O(K^2)$, each a product of one
 $L$-operator and one $R$-operator. In the engine $L$ and $R$ are the two halves of the chain
 including their sites. An operator of a half is itself a short sum of products (operator of
 the renormalized block) ⊗ (operator of the site), which [chapter 7](/theory/07-matvec) expands.
@@ -340,9 +342,9 @@ The pair indices $(i, j)$ in @eq-decomposition can be chosen from either side of
 normal pair operators to the **shorter** block, whose orbital count determines the
 $K_\text{short}^2$ term count, and decides per bond:
 
-- $b + 1 \le K - 1 - b$ (system side shorter): **NC** — normal $A/B$ on $L$,
+- $b + 1 \le K - 1 - b$ (system side shorter): **NC**, normal $A/B$ on $L$,
   complementary $P/Q$ on $R$, pairs indexed by system orbitals.
-- otherwise: **CN** — complementary $P/Q$ on $L$, normal $A/B$ on $R$.
+- otherwise: **CN**, complementary $P/Q$ on $L$, normal $A/B$ on $R$.
 
 A spin-adapted run does not switch. It takes the normal operators from the left half at
 every bond ([chapter 16](/theory/16-spin-adaptation#sec-su2-status)).
@@ -359,7 +361,7 @@ per-bond header (profiling ≥ 2) prints `sys-normal(NC)` / `env-normal(CN)`.
 
 Two symmetries halve the stores (a base-only convention):
 $A_{ji}^{\tau\sigma} = -A_{ij}^{\sigma\tau}$ and
-$B_{ji}^{\tau\sigma} = (B_{ij}^{\sigma\tau})^\dagger$ — so only the **canonical half** is
+$B_{ji}^{\tau\sigma} = (B_{ij}^{\sigma\tau})^\dagger$, so only the **canonical half** is
 ever stored: $A$ for $(i\sigma) < (j\tau)$ and $B$ for $(i\sigma) \le (j\tau)$. The partner of
 an $A$ is the same matrix with the opposite sign, the partner of a $B$ its transpose.
 
@@ -376,7 +378,7 @@ is regenerated on load.
 </Callout>
 
 $P/Q$ are not carried from bond to bond. Because $P, Q$ are *linear* in the stored $A, B$ (@eq-p, @eq-q), they
-can be formed at the consuming bond from the renormalized $A, B$ — renormalizing them is
+can be formed at the consuming bond from the renormalized $A, B$: renormalizing them is
 equivalent to forming them from the renormalized inputs. The forming is one
 weight-matrix-times-stacked-blocks GEMM per output sector pair
 ([`form_comp_P_gpu` / `form_comp_Q_gpu` → `wastack_gpu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/algebra/comp_pq_forming.cpp),
@@ -395,8 +397,8 @@ This removes $P$ and $Q$ from the stored data of every block
 | $P, Q$ | @eq-p, @eq-q | formed on demand | `src/compop/algebra/comp_pq_forming.cpp` |
 | $S$ | @eq-s | `RenormBlock::S` | `include/compop/store/renorm_block.hpp` |
 | block Hamiltonians $\hat H_L$, $\hat H_R$ | @eq-decomposition | `RenormBlock::H` | `include/compop/store/renorm_block.hpp` |
-| partner of a stored pair operator | — | `fetch_A`, `fetch_B` | `include/compop/store/renorm_block.hpp` |
-| operators of a half of the chain | — | `DotOp`, `Fac`, `build_sys_dotblocks`, `build_env_dotblocks` | `include/compop/algebra/dotblocks.hpp`, `src/compop/algebra/dotblocks_build.cpp` |
+| partner of a stored pair operator | | `fetch_A`, `fetch_B` | `include/compop/store/renorm_block.hpp` |
+| operators of a half of the chain | | `DotOp`, `Fac`, `build_sys_dotblocks`, `build_env_dotblocks` | `include/compop/algebra/dotblocks.hpp`, `src/compop/algebra/dotblocks_build.cpp` |
 | $\mu$-term emission | @eq-decomposition | `build_comp`, `HTerm` | `src/compop/heff/comp_build.cpp` |
-| NC/CN switch | — | `sys_normal` in `U1Ops::build` | `src/compop/sweep/ops_u1.cpp` |
+| NC/CN switch | | `sys_normal` in `U1Ops::build` | `src/compop/sweep/ops_u1.cpp` |
 | on-demand $P/Q$ forming | @eq-p, @eq-q | `U1Ops::ensure_block_pq`, `form_comp_P_gpu`, `wastack_gpu` | `src/compop/sweep/ops_u1.cpp`, `src/compop/algebra/comp_pq_forming.cpp` |

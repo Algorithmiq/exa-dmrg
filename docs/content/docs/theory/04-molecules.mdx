@@ -1,25 +1,36 @@
 ---
 title: "4 · From spin chains to molecules"
-description: "Orbitals as sites, conserved quantum numbers, fermionic signs and the long-range Coulomb interaction."
+description: "Orbitals as sites, conserved quantum numbers, fermionic signs, the long-range Coulomb interaction and a summary of Part I."
 ---
 
 DMRG originated in the study of quantum spin lattices. Three aspects change when the "sites"
 become molecular orbitals: the local basis, the fermionic statistics, and (most
 consequentially) the interaction range. This chapter discusses all three. The third motivates
-Part II in its entirety.
+Part II in its entirety. The chapter closes with a summary of Part I.
 
 ## Orbitals as sites
 
-Each spatial orbital is one chain site with the four-dimensional Fock space
-$\{|0\rangle, |{\uparrow}\rangle, |{\downarrow}\rangle, |{\uparrow\downarrow}\rangle\}$. Three
-elementary operators act on a site: the **creation operator** $a^\dagger_\sigma$ adds an
-electron of spin $\sigma$ to the orbital (e.g.
-$a^\dagger_\uparrow |{\downarrow}\rangle = |{\uparrow\downarrow}\rangle$, with the convention
-$|{\uparrow\downarrow}\rangle = a^\dagger_\uparrow a^\dagger_\downarrow |0\rangle$, so that
-$a^\dagger_\downarrow |{\uparrow}\rangle = -|{\uparrow\downarrow}\rangle$), the
-**annihilation operator** $a_\sigma$ removes one, and the **parity operator**
-$\hat P = (-1)^{\hat N}$ measures whether the site holds an even or odd number of electrons
-(its role in the fermionic sign bookkeeping is explained in the Jordan–Wigner section below).
+Each spatial orbital is one chain site with the four states
+$\{|0\rangle, |{\uparrow}\rangle, |{\downarrow}\rangle, |{\uparrow\downarrow}\rangle\}$.
+[Chapter 3](/theory/03-algorithm#sec-site-operators) introduced the creation and
+annihilation operators of a site. For electrons their matrices contain signs, which follow
+from one convention for the doubly occupied state,
+
+<Equation id="eq-site-convention">
+
+$$
+|{\uparrow\downarrow}\rangle \;=\; a^\dagger_\uparrow\, a^\dagger_\downarrow\, |0\rangle
+\qquad\Longrightarrow\qquad
+a^\dagger_\uparrow |{\downarrow}\rangle = |{\uparrow\downarrow}\rangle , \quad
+a^\dagger_\downarrow |{\uparrow}\rangle = -|{\uparrow\downarrow}\rangle .
+$$
+
+</Equation>
+
+The sign in the last relation appears because the two creation operators anticommute. A
+third operator of a site is needed for the same reason: the **parity operator**
+$\hat P = (-1)^{\hat N}$, which is $+1$ on a site with an even and $-1$ on a site with an
+odd number of electrons (@sec-jw).
 
 <Callout title="In the code">
 
@@ -51,14 +62,16 @@ $$
 
 </Equation>
 
-Chapter 2 showed that the density-matrix truncation preserves quantum numbers — so *every*
+Chapter 2 showed that the density-matrix truncation preserves quantum numbers, so *every*
 object in the algorithm (block bases, operators, wavefunction, isometries) decomposes into
 $q$-sectors. Two consequences:
 
-- **Efficiency**: operators become block-sparse (the data model of chapter 6), which yields
-  the $\sim S\times$ savings in memory and GEMM cost that make large $M$ affordable.
+- **Efficiency**: the matrices of operators consist of separate pieces per sector
+  ([chapter 2](/theory/02-compression#sec-sectors), the data model of chapter 6), which
+  saves a large factor in memory and computing time and makes large $M$ affordable.
 - **Exact targeting**: the ground-state search is restricted *structurally* to one target
-  sector $(N_{\text{elec}}, 2S_z)$, so forbidden wavefunction blocks simply never exist. A
+  sector $(N_{\text{elec}}, 2S_z)$, so the forbidden parts of the wavefunction simply never
+  exist. A
   doublet is computed in the $2S_z = 1$ sector, a triplet in $2S_z = 2$, etc. With these
   labels the total spin is not imposed. The $\langle \hat S^2\rangle$ of the converged
   state is measured instead ([chapter 13](/theory/13-measurements#sec-meas-s2)).
@@ -67,15 +80,15 @@ $q$-sectors. Two consequences:
 
 The label @eq-qn is the `SZ` struct of
 [`include/compop/core/quantum_number.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/core/quantum_number.hpp),
-the sector key of every basis and operator block (chapter 6). The target sector is fixed
+the key of every sector of a basis and of an operator (chapter 6). The target sector is fixed
 once, from the electron count and $2S_z$ the user passes to the session (`Session`, in
 Python `Dmrg`), and enters
-the algorithm only through the wavefunction's allowed-block structure (chapter 6): no
+the algorithm only through the sectors that the wavefunction may contain (chapter 6): no
 projector or constraint term exists anywhere.
 
 </Callout>
 
-## Fermions on a chain: Jordan–Wigner strings
+## Fermions on a chain: Jordan–Wigner strings [#sec-jw]
 
 Spins commute, whereas fermions anticommute. Mapping fermionic operators onto a chain of local
 4-state sites requires the **Jordan–Wigner convention**: an operator that changes the
@@ -93,18 +106,18 @@ $$
 </Equation>
 
 The practical reading: odd operators carry a **parity string** toward one end of the chain.
-In a sector-ordered block basis the string is inexpensive — $\hat P$ is *constant on every
-sector* ($(-1)^{N(q)}$), so it never touches matrix data, only per-block signs (chapter 6
-gives the exact block-scaling rules). The bookkeeping is nevertheless pervasive: every
+In a basis ordered by sectors the string is inexpensive: $\hat P$ is *constant on every
+sector* ($(-1)^{N(q)}$), so it never changes the entries of a matrix, only the sign of
+whole sectors (chapter 6 gives the exact rules). The bookkeeping is nevertheless pervasive: every
 operator product, every factor crossing a block boundary, every hermitian-conjugate partner
-folds a sign. A single incorrect sign is the archetypal implementation error — it produces
+folds a sign. A single incorrect sign is the archetypal implementation error, and it produces
 silently wrong energies.
 
 <Callout title="In the code">
 
 The string of @eq-jw never exists as a stored operator. Because $\hat P$ is sector-constant,
-it is applied as a set of per-block sign flips (`bs_diag_mul_left` / `bs_diag_mul_right`,
-or a sign folded into a GEMM weight — chapter 6 gives the block-scaling rules). Against the
+it is applied as a set of sign flips per sector (`bs_diag_mul_left` / `bs_diag_mul_right`,
+or a sign folded into a GEMM weight, see chapter 6 for the rules). Against the
 sign-error risk the engine (a) normal-orders every operator string once, at a single site
 ([`rdm_eval`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/measure/element.cpp) in
 `src/compop/measure/element.cpp` illustrates the pattern most clearly), and (b) gates every operator
@@ -112,29 +125,67 @@ family element-wise against exact diagonalization in the test suite.
 
 </Callout>
 
-## The problem: the Coulomb interaction is not nearest-neighbor
+## The problem: the Coulomb interaction is not nearest-neighbor [#sec-k4]
 
 A spin chain's Hamiltonian couples neighbors, so cutting it at any bond severs $O(1)$ terms.
-The molecular Hamiltonian,
-
-<Equation id="eq-h">
-
-$$
-\hat H = \sum_{pq,\sigma} h_{pq}\, a^\dagger_{p\sigma} a_{q\sigma}
-+ \tfrac12\!\! \sum_{pqrs,\sigma\tau}\!\! (pq|rs)\,
-a^\dagger_{p\sigma} a^\dagger_{r\tau} a_{s\tau} a_{q\sigma},
-$$
-
-</Equation>
-
-couples every quadruple of orbitals. Cutting the chain at bond $b$ produces terms with
-one, two or three operators on the left block and the remainder on the right: $O(K^4)$ in
-total. For the matvec $\sigma = H_{\text{eff}}\Psi$ of chapter 3 this matters directly: each
-term is a (left operator) ⊗ (right operator) contraction, and $O(K^4)$ contractions per
-Davidson iteration would render the method impractical even for small $K$.
+The molecular Hamiltonian ([chapter 3](/theory/03-algorithm#eq-h)) couples every quadruple
+of orbitals. Cutting the chain at bond $b$ produces terms with one, two or three operators
+on the left block and the remainder on the right: $O(K^4)$ in total. For the sum over the
+connecting terms in the Hamiltonian of a bond
+([chapter 3](/theory/03-algorithm#eq-h-split)) this matters directly. Each term is a
+product of a left and a right operator that has to be applied to the wavefunction, and
+$O(K^4)$ of them per Davidson iteration would render the method impractical even for small
+$K$.
 
 The established solution [@xiang1996; @white1999; @kurashige2009] is to *pre-contract the
-integrals into the operators* on one side of the cut — the **complementary operators**. The term count drops
-to $O(K^2)$, at the price of a richer set of stored block operators. This trade-off (which
-operators to store, how to renormalize them, how to schedule their contractions on a GPU) is
-the subject of Part II, beginning with the operator families in the next chapter.
+integrals into the operators* on one side of the cut, the **complementary operators**. The
+term count drops to $O(K^2)$, at the price that every block stores $O(K^2)$ operators. This
+trade-off (which operators to store, how to renormalize them, how to schedule their
+contractions on a GPU) is the subject of Part II, beginning with the operator families in
+the next chapter.
+
+## Part I in brief [#sec-part1-summary]
+
+The four chapters of this part contain the whole method. The wavefunction of $K$ orbitals
+is compressed across every cut of the chain to the $M$ most important states (chapter 2),
+the Hamiltonian is evaluated with the matrices of operators in these states (chapter 3),
+and the states are improved bond by bond until the energy no longer changes:
+
+```text
+warm-up:  a first basis and the operators of every right block
+
+repeat for sweep = 1, 2, ...  (forward, backward, forward, ...):
+    for every bond b in the direction of the sweep:
+        1. solve     H_eff Ψ = E Ψ  for the two-site wavefunction Ψ
+        2. decimate  density matrix of the grown block from Ψ,
+                     keep its M largest eigenstates: isometry C, discarded weight ε
+        3. grow      operators of the grown block in the kept states:  O -> C† O C
+        4. predict   starting guess of the next bond from Ψ
+    energy of the sweep = lowest E of its bonds
+until the energy no longer changes between sweeps of the same direction
+```
+
+The terms used so far, with their symbols and the objects that represent them in the code:
+
+| term | symbol | meaning | in the code |
+|---|---|---|---|
+| site | $b$ | one orbital with its four states | `SiteOperators` |
+| block | $L$, $R$ | contiguous part of the chain, described by at most $M$ states | `RenormBlock` |
+| renormalized basis | $\lvert l\rangle$, $\lvert r\rangle$ | the states of a block, defined through the isometries and never stored as vectors | |
+| isometry | $C$ | the kept states of a grown block in the product basis, $4M \times M$ | `BlockC` |
+| operator of a block | $O$ | matrix of an operator in the basis of a block, $M \times M$ | `BlockSparseOp` |
+| sector | $q = (N, 2S_z)$ | the states with the same quantum numbers | `SZ` |
+| bond | $b$ | the position between the sites $b$ and $b+1$ | |
+| superblock | | left block, two dot sites, right block | |
+| two-site wavefunction | $\Psi_{l c_1 c_2 r}$ | the coefficients of the state at a bond | `DotBlockVec` |
+| effective Hamiltonian | $H_{\text{eff}}$ | the Hamiltonian in the states of the superblock | `build_comp` |
+| bond dimension | $M$ | the number of kept states | `max_bond` |
+| discarded weight | $\varepsilon$ | the weight of the states that are not kept | |
+| sweep | | one pass over all bonds in one direction | `run_sweeps` |
+
+Part II describes how the engine carries out these steps for a molecule on GPUs: which
+operators a block stores so that the number of terms stays manageable (chapter 5), how
+matrices are divided into sectors (chapter 6), how the product $H_{\text{eff}}\Psi$ and the
+growth are executed (chapters 7 and 8), and how memory, several GPUs and several nodes are
+organized (chapters 9 to 11). The remaining chapters cover profiling, measurements,
+starting points, excited states and spin adaptation.

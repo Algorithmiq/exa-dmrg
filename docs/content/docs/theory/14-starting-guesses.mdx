@@ -20,16 +20,6 @@ zero, its $\langle \hat S^2 \rangle$ can be exact, and its density matrices repr
 energy. It is an accurate representation of a state that is not the lowest one, and further
 sweeps do not change it.
 
-Two examples from the test suite of the engine show the size of the effect. For stretched
-N$_2$ in a minimal basis with an active space of six electrons in six orbitals, a run whose
-warm-up keeps as many states as the sweeps (`warmup_bond` equal to `max_bond`, the default)
-ends 54 mHa above the exact energy. The same run with `warmup_bond = 16` reaches the exact
-energy. The Hamiltonian, the bond dimension and the number of sweeps are identical. For the
-OH radical with seven electrons in six orbitals a run ends 2.6 mHa above the exact energy
-with zero discarded weight, and whether it does depends on the bond dimension in an
-irregular way: the run fails at $M = 16$, succeeds at 24 and 32, and fails again at 40 and
-48.
-
 The starting point is therefore an input that can change the result. The engine offers the
 following ways to choose it:
 
@@ -340,17 +330,15 @@ The same file holds the formats of the scratch files of
 
 </Callout>
 
-## Open questions [#sec-open]
+## Which starting point to use [#sec-open]
 
-This chapter states what each starting point does. It does not state which one to use for a
-given molecule, because the systematic comparison has not been made. The starting points
-have been tested individually, but not against each other and not in combination with the
-noise schedule.
-
-Two properties make such a comparison difficult. A run in the wrong state gives no sign of
-it (@sec-start-why), so every case needs an independent reference. And the outcome depends
+This chapter states what each starting point does. It does not name one that is best for
+every molecule, because there is none. Which starting point leads to the lowest state depends
 on the molecule and, irregularly, on the bond dimension, so a result at one bond dimension
-says little about the next. The function `analyze_convergence` of the PySCF interface
+says little about the next. A run in the wrong state also gives no sign of it
+(@sec-start-why), so every case needs an independent reference: a second run from another
+starting point, a known value of $\langle \hat S^2 \rangle$, or an energy from another
+method. The function `analyze_convergence` of the PySCF interface
 ([Checking a run before you trust it](/pyscf)) collects the indications that are
 available.
 
@@ -359,11 +347,11 @@ available.
 | concept | equation | function / type | file |
 |---|---|---|---|
 | order of the orbitals | @eq-order-k, @eq-order-laplacian | `exchange_interaction_matrix`, `fiedler_order`, `canonical_fiedler_sign`, `ReorderOptions`, `ReorderMode`, `permute_orbitals`, `to_orbital_order`, `check_order` | `src/compop/core/reorder.cpp` |
-| choice of the order in a session | — | `Session::resolve_order` | `src/compop/api/session.cpp` |
+| choice of the order in a session | | `Session::resolve_order` | `src/compop/api/session.cpp` |
 | warm-up selection | @eq-warmup-target, @eq-warmup-mu | `lowest_h_eigvecs`, `BlockHSeeder`, `Su2Ops::warmup` | `src/compop/sweep/seed.cpp`, `src/compop/sweep/warmup.cpp`, `src/compop/sweep/ops_su2.cpp` |
-| kinds of start | — | `StartState`, `StartKind`, `ChainSeeder` | `src/compop/sweep/start_state.cpp`, `src/compop/sweep/warmup.cpp` |
-| retained state, new Hamiltonian | — | `Session::restart` | `src/compop/api/session.cpp` |
-| matrix product state from outside | — | `Session::trial_mps`, `Session::export_isometries`, `state::validate`, `state::to_blockc` | `src/compop/api/session.cpp`, `src/compop/state/mps.cpp` |
+| kinds of start | | `StartState`, `StartKind`, `ChainSeeder` | `src/compop/sweep/start_state.cpp`, `src/compop/sweep/warmup.cpp` |
+| retained state, new Hamiltonian | | `Session::restart` | `src/compop/api/session.cpp` |
+| matrix product state from outside | | `Session::trial_mps`, `Session::export_isometries`, `state::validate`, `state::to_blockc` | `src/compop/api/session.cpp`, `src/compop/state/mps.cpp` |
 | CI wavefunction | @eq-ci-svd | `dets_to_mps`, `ci_encoding`, `cisd_dets`, `ci_to_dets`, `mps_env_isometries` | `python/gpu_dmrg/state/ci.py` |
-| checkpoints and saved states | — | `Checkpointer`, `Session::save_isometries`, `Session::set_checkpoint`, `Session::trial_isometries` | `src/compop/sweep/checkpoint.cpp`, `src/compop/api/session.cpp` |
-| files | — | `write_isometry_dir`, `EnergyRecord`, `integral_fingerprint`, `write_renorm_block`, `write_blockc`, `write_dotblockvec` | `src/compop/store/serialize.cpp` |
+| checkpoints and saved states | | `Checkpointer`, `Session::save_isometries`, `Session::set_checkpoint`, `Session::trial_isometries` | `src/compop/sweep/checkpoint.cpp`, `src/compop/api/session.cpp` |
+| files | | `write_isometry_dir`, `EnergyRecord`, `integral_fingerprint`, `write_renorm_block`, `write_blockc`, `write_dotblockvec` | `src/compop/store/serialize.cpp` |

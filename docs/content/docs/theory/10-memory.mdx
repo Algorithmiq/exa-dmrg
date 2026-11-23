@@ -3,7 +3,8 @@ title: "10 · Memory management"
 description: "What has to be stored, out-of-core paging, the host-offload, the phases of a bond and the memory plan."
 ---
 
-A DMRG calculation at large bond dimension is limited by memory before it is limited by time.
+A DMRG calculation at large bond dimension is often limited by memory before it is limited
+by time.
 What fills the memory is not the wavefunction but the renormalized operators of the blocks
 ([chapter 5](/theory/05-complementary-operators)). This chapter first counts how much there is to
 store, and then follows the data through the three places where the engine keeps it: the memory
@@ -419,7 +420,7 @@ fits. The fast variant is always tried first:
 | complementary operators of the solve | formed once, resident for all Davidson iterations | resident after the `cre`/`des` region was released, then formed again in every iteration through a rolling window | `form_resident` |
 | `cre`/`des` region | held for the whole bond | released before the solve, or read slice by slice | `cd_release`, `cd_stream` |
 | incoming stash | stays on the device | parked in host memory during the solve | `stash_park` |
-| A/B window | on the device | in host memory | — |
+| A/B window | on the device | in host memory | |
 | outputs of the $P$/$Q$ forming | on the device | in host memory | `formpq_resident` |
 | grown pair operators | stay on the device as the outgoing stash | returned to host memory, or streamed to the spill file | `ab_stash_doubles` |
 | operands of the matrix–vector product | ordinary device memory | memory that the system pages between device and host | `gpu_managed` |
@@ -665,26 +666,26 @@ called from `Su2Ops::build` and `Su2Ops::grow`
 | concept | equation | function / type | file |
 |---|---|---|---|
 | size of an operator, a block, $\Psi$ | @eq-mem-op, @eq-mem-block | `allowed_doubles`, `estimate_block_doubles`, `estimate_psi_doubles` | `src/compop/store/estimate.cpp` |
-| structure of a block and a bond | — | `BlockShape`, `BondShape`, `bond_shape`, `vacuum_shape` | `include/compop/memory/shape.hpp` |
-| scratch directory and files | — | `BlockPager`, `ooc_scratch_root`, `unique_scratch_suffix` | `src/compop/store/block_pager.cpp` |
-| background paging | — | `AsyncOoc` (`prefetch`, `bump_save`) | `src/compop/store/async_ooc.cpp` |
-| paging calls of the sweep | — | `ChainStore` (`save_l`, `ensure_l`, `free_l`, `save_free_cs`, …) | `src/compop/sweep/chain_store.cpp` |
-| stub | — | `bs_to_stub`, `brows` / `bcols` | `src/compop/core/blocksparse.cpp` |
-| spill and read-back | — | `spill_ab`, `AbWriter`, `ChainStore::hydrate_ab`, `BlockPager::load_ab` | `src/compop/store/renorm_block.cpp`, `src/compop/store/block_pager.cpp`, `src/compop/sweep/chain_store.cpp` |
-| phases and purposes | — | `MemPhase`, `MemTag`, `MemKind` | `include/compop/backend/memory.hpp` |
+| structure of a block and a bond | | `BlockShape`, `BondShape`, `bond_shape`, `vacuum_shape` | `include/compop/memory/shape.hpp` |
+| scratch directory and files | | `BlockPager`, `ooc_scratch_root`, `unique_scratch_suffix` | `src/compop/store/block_pager.cpp` |
+| background paging | | `AsyncOoc` (`prefetch`, `bump_save`) | `src/compop/store/async_ooc.cpp` |
+| paging calls of the sweep | | `ChainStore` (`save_l`, `ensure_l`, `free_l`, `save_free_cs`, …) | `src/compop/sweep/chain_store.cpp` |
+| stub | | `bs_to_stub`, `brows` / `bcols` | `src/compop/core/blocksparse.cpp` |
+| spill and read-back | | `spill_ab`, `AbWriter`, `ChainStore::hydrate_ab`, `BlockPager::load_ab` | `src/compop/store/renorm_block.cpp`, `src/compop/store/block_pager.cpp`, `src/compop/sweep/chain_store.cpp` |
+| phases and purposes | | `MemPhase`, `MemTag`, `MemKind` | `include/compop/backend/memory.hpp` |
 | sets and their phases | @eq-mem-peak | `kBondLiveSets`, `LiveSet`, `phase_span` | `include/compop/memory/phase_table.hpp` |
 | capacities | @eq-mem-room | `Capacity`, `capacity_local`, `capacity_reduce`, `plan_device_room`, `plan_host_room` | `src/compop/memory/capacity.cpp`, `src/compop/sweep/sweep_forecast.cpp` |
-| free memory during a run | — | `mem_device_free`, `mem_device_baseline`, `mem_host_room_free`, `mem_park_fits` | `src/compop/memory/query.cpp` |
+| free memory during a run | | `mem_device_free`, `mem_device_baseline`, `mem_host_room_free`, `mem_park_fits` | `src/compop/memory/query.cpp` |
 | forecast of a bond | @eq-mem-peak | `MemForecast`, `forecast_bond_blocks`, `forecast_davidson`, `forecast_grow`, `forecast_host`, `forecast_matvec` | `src/compop/memory/forecast.cpp`, `src/compop/sweep/bond_memory.cpp`, `src/compop/matvec/estimate.cpp` |
 | residency of the formed operators | @eq-mem-resident | `plan_budget`, `prepare_matvec_residency` | `src/compop/matvec/budget.cpp` |
 | decisions as pure functions | @eq-mem-resident | `plan_bond`, `plan_pq_resident`, `plan_stash_budget`, `plan_managed_op`, `BondBudget`, `PlannerKnobs` | `src/compop/memory/planner.cpp`, `include/compop/memory/budget.hpp` |
-| stash of the growth | — | `forecast_grow_placed`, `GrowAb`, `AbSink` | `src/compop/sweep/bond_memory.cpp`, `src/compop/store/renorm_block.cpp`, `src/compop/renorm/grow_gpu.cpp` |
-| agreements | — | `BondAgreement`, `agree_bond`, `plan_agreed`, `SolveAgreement`, `agree_solve`, `plan_solve`, `SolvePlan` | `src/compop/memory/planner.cpp` |
-| memory side of a run | — | `RunMemory` (`phase`, `end_bond`, `bond_plan`, `solve_plan`, `shadow`) | `src/compop/memory/run_memory.cpp` |
+| stash of the growth | | `forecast_grow_placed`, `GrowAb`, `AbSink` | `src/compop/sweep/bond_memory.cpp`, `src/compop/store/renorm_block.cpp`, `src/compop/renorm/grow_gpu.cpp` |
+| agreements | | `BondAgreement`, `agree_bond`, `plan_agreed`, `SolveAgreement`, `agree_solve`, `plan_solve`, `SolvePlan` | `src/compop/memory/planner.cpp` |
+| memory side of a run | | `RunMemory` (`phase`, `end_bond`, `bond_plan`, `solve_plan`, `shadow`) | `src/compop/memory/run_memory.cpp` |
 | forecast of the next sweep | @eq-mem-room | `forecast_sweep`, `forecast_table`, `plan_forecast`, `BondMode`, `BondFit` | `src/compop/sweep/sweep_forecast.cpp` |
-| ledger | — | `mem_ledger_add`, `mem_ledger_phase_peak`, `mem_ledger_phase_table` | `src/compop/backend/memory.cpp` |
-| report and its check | — | `mem_report_bond`, `mem_report_disk`, `mem_forecast_line`, `prediction_gate` | `src/compop/memory/report.cpp`, `src/compop/memory/forecast.cpp`, `python/gpu_dmrg/analysis/memory.py` |
+| ledger | | `mem_ledger_add`, `mem_ledger_phase_peak`, `mem_ledger_phase_table` | `src/compop/backend/memory.cpp` |
+| report and its check | | `mem_report_bond`, `mem_report_disk`, `mem_forecast_line`, `prediction_gate` | `src/compop/memory/report.cpp`, `src/compop/memory/forecast.cpp`, `python/gpu_dmrg/analysis/memory.py` |
 | several roots | [ch. 15](/theory/15-excited-states#eq-kcap) | `dav_working_bytes`, `dav_peak_bytes`, `plan_solve`, `plan_host_kcap`, `SolvePlan::kcap` | `include/compop/solver/davidson.hpp`, `src/compop/memory/planner.cpp` |
-| guesses per root | — | `ChainStore::save_guess`, `load_guess`, `drop_guesses_from` | `src/compop/sweep/chain_store.cpp` |
-| releases inside a bond | — | `U1Matvec::release_host_operands`, `on_sources_done`, `malloc_trim_if_supported` | `src/compop/heff/comp.cpp`, `src/compop/store/renorm_block.cpp`, `include/compop/util/malloc_compat.hpp` |
-| spin-adapted forecast | — | `forecast_su2_bond`, `forecast_su2_grow` | `src/compop/sweep/bond_memory.cpp` |
+| guesses per root | | `ChainStore::save_guess`, `load_guess`, `drop_guesses_from` | `src/compop/sweep/chain_store.cpp` |
+| releases inside a bond | | `U1Matvec::release_host_operands`, `on_sources_done`, `malloc_trim_if_supported` | `src/compop/heff/comp.cpp`, `src/compop/store/renorm_block.cpp`, `include/compop/util/malloc_compat.hpp` |
+| spin-adapted forecast | | `forecast_su2_bond`, `forecast_su2_grow` | `src/compop/sweep/bond_memory.cpp` |

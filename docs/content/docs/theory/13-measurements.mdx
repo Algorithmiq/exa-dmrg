@@ -570,7 +570,7 @@ The direction of the first half sweep is set in `StartState`
 
 | concept | equation | function / type | file |
 |---|---|---|---|
-| retained state | — | `RetainedState` | `include/compop/sweep/retained.hpp`, `src/compop/sweep/driver.cpp` |
+| retained state | | `RetainedState` | `include/compop/sweep/retained.hpp`, `src/compop/sweep/driver.cpp` |
 | matrix product state | @eq-mps-orth | `state::Mps`, `SiteBlock`, `CentreBlock`, `Gauge`, `from_retained`, `validate`, `from_dense`, `to_dense`, `site_isometry`, `to_blockc` | `include/compop/state/mps.hpp`, `src/compop/state/mps.cpp` |
 | measurement sweep | @eq-meas-norm | `Session::measurement_sweep`, `BondStep`, `BondVisitor`, `BondContext`, `Observable`, `U1Ops::shape_of`, `U1Ops::measure` | `src/compop/api/session.cpp`, `src/compop/sweep/bond_step.cpp`, `include/compop/measure/observable.hpp`, `src/compop/sweep/ops_u1.cpp` |
 | $\langle \hat S^2\rangle$ and one-orbital entropies | @eq-s2, @eq-spin-from-b, @eq-entropy-1 | `SpinEntropy`, `Measurements`, `fetch_B` | `src/compop/measure/spin_entropy.cpp`, `src/compop/measure/operator_source.cpp` |
@@ -581,6 +581,6 @@ The direction of the first half sweep is set in `StartState`
 | mutual information | @eq-mi, @eq-mi-spinorb | `Session::mutual_information`, `PairEntropy` | `src/compop/api/session.cpp`, `src/compop/measure/pair_entropy.cpp` |
 | several roots | @eq-sa-rdm | `BondContext::root_view`, `Session::rdms`, `Session::sa_rdms`, `Session::measure_s2` | `include/compop/measure/observable.hpp`, `src/compop/api/session.cpp` |
 | overlap | @eq-overlap | `mps_overlap`, `MpsChain`, `OverlapSite`, `GpuOverlap` | `src/compop/state/overlap.cpp`, `include/compop/state/gpu_overlap.hpp`, `src/compop/backend/gpu/overlap.cu` |
-| spin-adapted states | — | `Su2Ops::measure`, `abelian_view`, `uncouple_block`, `uncouple_psi`, `uncouple` | `src/compop/sweep/ops_su2.cpp`, `src/compop/measure/abelian_view.cpp`, `src/compop/state/uncouple_su2.cpp` |
-| continuing a run | — | `Session::project`, `StartState` | `src/compop/api/session.cpp`, `src/compop/sweep/start_state.cpp` |
-| Python interface | — | the methods of `Dmrg` | `src/compop/api/bindings.cpp` |
+| spin-adapted states | | `Su2Ops::measure`, `abelian_view`, `uncouple_block`, `uncouple_psi`, `uncouple` | `src/compop/sweep/ops_su2.cpp`, `src/compop/measure/abelian_view.cpp`, `src/compop/state/uncouple_su2.cpp` |
+| continuing a run | | `Session::project`, `StartState` | `src/compop/api/session.cpp`, `src/compop/sweep/start_state.cpp` |
+| Python interface | | the methods of `Dmrg` | `src/compop/api/bindings.cpp` |

@@ -34,14 +34,7 @@ value in the examples.
 
 ## Running the examples
 
-The examples need the built engine and the Python package, as described in the
-[`README`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/README.md) of the repository:
-
-```bash
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DUSE_CUDA=ON -DDMRG_CUDA_ARCH=native
-cmake --build build -j
-pip install -e python/
-```
+The examples need the installed package, as described in [Installation](/installation).
 
 The helper modules `fe2s2.py` and `fe2s2_mol.py` that the examples import are in
 [`examples/fe2s2/`](https://github.com/Algorithmiq/gpu-dmrg/tree/main/examples/fe2s2). Run the

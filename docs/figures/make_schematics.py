@@ -4,6 +4,8 @@ Generates SVGs in docs/public/figures:
   fig-exponential-wall.svg   FCI dimension 4^K vs K
   fig-superblock.svg         the block-site-site-block superblock at bond b
   fig-sweep.svg              warm-up + sweep schedule over the orbital chain
+  fig-growth-step.svg        one growth step: product basis, kept states, projected operators
+  fig-chain-blocks.svg       the stored blocks of the chain during a forward and a backward sweep
   fig-bond-memory.svg        the device sets of one bond and the phases they live through
   fig-mpi-davidson.svg       one iteration of the row-distributed Davidson on three ranks
 
@@ -254,10 +256,119 @@ def mpi_davidson():
     plt.close(fig)
 
 
+# ---- 6) One growth step ------------------------------------------------------------------
+def growth_step():
+    fig, ax = plt.subplots(figsize=(8.4, 3.5), dpi=200)
+    ax.set_xlim(0, 12.6)
+    ax.set_ylim(0, 5.2)
+    ax.axis("off")
+
+    def basis(x0, x1, color, label, sub):
+        ax.add_patch(
+            FancyBboxPatch(
+                (x0, 3.5), x1 - x0, 0.9, boxstyle="round,pad=0.05,rounding_size=0.12", fc=color, ec="none", alpha=0.24
+            )
+        )
+        ax.text((x0 + x1) / 2, 3.95, label, fontsize=10.5, ha="center", va="center", color=INK)
+        ax.text((x0 + x1) / 2, 3.12, sub, fontsize=8.5, ha="center", va="center", color=INK2)
+
+    def matrix(xc, side, color, label):
+        ax.add_patch(plt.Rectangle((xc - side / 2, 1.45 - side / 2), side, side, fc=color, ec=color, alpha=0.24, lw=0))
+        ax.add_patch(plt.Rectangle((xc - side / 2, 1.45 - side / 2), side, side, fc="none", ec=color, lw=1.2))
+        ax.text(xc, 0.18, label, fontsize=8.5, ha="center", va="center", color=INK2)
+
+    def arrow(x0, x1, y, label):
+        ax.add_patch(FancyArrowPatch((x0, y), (x1, y), arrowstyle="-|>", mutation_scale=12, color=INK2, lw=1.3))
+        ax.text((x0 + x1) / 2, y + 0.33, label, fontsize=8.5, ha="center", va="center", color=INK2)
+
+    ax.text(0.0, 4.95, "basis", fontsize=9.5, color=INK, ha="left", va="center")
+    ax.text(0.0, 2.55, "an operator", fontsize=9.5, color=INK, ha="left", va="center")
+
+    basis(0.1, 2.2, BLUE, "block $L$", "$M$ states")
+    basis(2.4, 3.3, ORANGE, "site", "4 states")
+    arrow(3.6, 4.7, 3.95, "combine")
+    basis(5.0, 8.2, INK2, "$L \\otimes$ site", "$4M$ product states")
+    arrow(8.5, 9.9, 3.95, "keep $M$: $C$")
+    basis(10.2, 12.3, BLUE, "block $L'$", "$M$ states")
+
+    matrix(1.15, 0.8, BLUE, "$M \\times M$")
+    matrix(2.85, 0.32, ORANGE, "$4 \\times 4$")
+    arrow(3.6, 4.7, 1.45, "combine")
+    matrix(6.6, 1.9, INK2, "$4M \\times 4M$")
+    arrow(8.5, 9.9, 1.45, "$C^\\dagger\\, O\\, C$")
+    matrix(11.25, 0.8, BLUE, "$M \\times M$")
+    fig.savefig(OUT / "fig-growth-step.svg", **SAVE)
+    plt.close(fig)
+
+
+# ---- 7) The stored blocks during a sweep -------------------------------------------------
+def chain_blocks():
+    K = 8
+    fig, ax = plt.subplots(figsize=(8.4, 5.0), dpi=200)
+    ax.set_xlim(-4.6, K + 0.2)
+    ax.set_ylim(-1.4, 7.9)
+    ax.axis("off")
+    OLD = "#b9b8b3"
+
+    def square(x, y, fill, edge=None):
+        ax.add_patch(
+            FancyBboxPatch(
+                (x - 0.27, y - 0.17), 0.54, 0.34, boxstyle="round,pad=0.02,rounding_size=0.06", fc=fill, ec="none"
+            )
+        )
+        if edge:
+            ax.add_patch(
+                FancyBboxPatch(
+                    (x - 0.33, y - 0.23),
+                    0.66,
+                    0.46,
+                    boxstyle="round,pad=0.02,rounding_size=0.08",
+                    fc="none",
+                    ec=edge,
+                    lw=1.8,
+                )
+            )
+
+    def snapshot(y, b, forward, title):
+        ax.text(-4.5, y + 0.02, title, fontsize=9.5, va="center", color=INK)
+        ax.text(-0.75, y - 0.62, "left blocks", fontsize=8.5, va="center", ha="right", color=INK2)
+        ax.text(-0.75, y - 1.14, "right blocks", fontsize=8.5, va="center", ha="right", color=INK2)
+        for i in range(K):
+            on = i in (b, b + 1)
+            ax.plot([i], [y], "o", ms=9 if on else 6, color=ORANGE if on else INK2, zorder=5)
+        for k in range(K - 1):  # the left block of the orbitals 0..k
+            new = forward and k < b
+            edge = INK if k == b - 1 else (ORANGE if forward and k == b else None)
+            square(k, y - 0.62, BLUE if new else OLD, edge)
+        for k in range(1, K):  # the right block of the orbitals k..K-1
+            new = (not forward) and k > b + 1
+            edge = INK if k == b + 2 else (ORANGE if (not forward) and k == b + 1 else None)
+            square(k, y - 1.14, BLUE if new else OLD, edge)
+
+    snapshot(7.3, 3, True, "forward sweep, bond 3")
+    snapshot(4.7, 4, True, "forward sweep, bond 4")
+    snapshot(2.1, 4, False, "backward sweep, bond 4")
+    for i in range(K):
+        ax.text(i, 7.72, str(i), fontsize=8, ha="center", va="center", color=INK2)
+
+    for x, y0, fill, edge, label in [
+        (-4.2, -0.3, BLUE, None, "written in this sweep"),
+        (1.0, -0.3, OLD, None, "from the previous sweep"),
+        (-4.2, -0.95, "none", INK, "read at this bond"),
+        (1.0, -0.95, "none", ORANGE, "written at this bond"),
+    ]:
+        square(x, y0, fill, edge)
+        ax.text(x + 0.55, y0, label, fontsize=8.5, va="center", color=INK2)
+    fig.savefig(OUT / "fig-chain-blocks.svg", **SAVE)
+    plt.close(fig)
+
+
 if __name__ == "__main__":
     exponential_wall()
     superblock()
     sweep()
     bond_memory()
     mpi_davidson()
+    growth_step()
+    chain_blocks()
     print("schematics written")

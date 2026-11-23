@@ -12,7 +12,7 @@ of systems DMRG is efficient. It follows the argument of the review articles
 
 The exact (full configuration interaction, FCI) ground state in a space of $K$ orbitals is a
 linear combination of *all* ways to distribute the electrons over those orbitals. Each spatial
-orbital has four occupations — empty, spin-up, spin-down, doubly occupied — so the coefficient
+orbital has four occupations (empty, spin-up, spin-down, doubly occupied), so the coefficient
 tensor has
 
 <Equation id="eq-wall">
@@ -42,7 +42,7 @@ The FCI dimension $4^K$. The shaded region marks roughly feasible exact diagonal
 ## Strong correlation: when one determinant is not enough
 
 Most quantum-chemistry methods succeed with far less than FCI because the Hartree–Fock (HF)
-determinant dominates the wavefunction, and the rest — the **dynamic correlation** — is a
+determinant dominates the wavefunction, and the rest, the **dynamic correlation**, is a
 small, systematic correction that perturbation theory (MP2), configuration interaction (CISD)
 or coupled cluster (CCSD(T)) recover efficiently.
 
@@ -95,8 +95,7 @@ DMRG's strengths and weaknesses follow directly from its structure [@chan2011; @
 **Strengths:**
 
 - **Large active spaces:** Numerically near-exact solutions far beyond the CASCI limit. This
-  engine handles active spaces of up to ~100 orbitals at bond dimensions in the range
-  of 10,000.
+  engine handles active spaces of up to ~100 orbitals at bond dimensions above 10,000.
 - **Balance:** All orbitals enter the ansatz on equal footing, with no occupied/virtual bias,
   so potential-energy curves stay *parallel* to FCI even where single-reference methods fail.
 - **Variational and extrapolatable:** Every energy is an upper bound, and the linear relation
@@ -109,8 +108,7 @@ DMRG's strengths and weaknesses follow directly from its structure [@chan2011; @
   orbitals is precisely where DMRG's equal-footing ansatz is inefficient: a triple-zeta water
   calculation requires an order of magnitude more states than a double-zeta one [@chan2011].
   The established division of labor is therefore that DMRG solves the *active space*, and
-  dynamic correlation is added on top (perturbation theory etc.), which is outside this
-  engine's scope.
+  dynamic correlation is added on top (perturbation theory etc.).
 - **The orbital chain matters:** DMRG imposes a one-dimensional correlation structure. The
   choice and *ordering* of orbitals along the chain changes how large $M$ must be
   (chapter 2).
@@ -118,11 +116,10 @@ DMRG's strengths and weaknesses follow directly from its structure [@chan2011; @
 ## What this engine is
 
 `gpu-dmrg` implements the conventional two-site, operator-based QC-DMRG: the formulation of
-White & Martin [@white1999] with the complementary-operator optimization of Kurashige & Yanai
-and the GPU/block-sparse execution model of the method paper [@paper]. It solves for the
+White & Martin [@white1999] with complementary operators. It solves for the
 ground state in a given active space (RHF or UHF integrals), measures observables on the
 converged state (RDMs, $\langle \hat S^2\rangle$, entropies, mutual information), and runs
-from a laptop GPU to multi-node multi-GPU clusters. Part II documents the implementation in
+from a laptop CPU to multi-node multi-GPU clusters. Part II documents the implementation in
 detail.
 
 <Callout title="In the code">

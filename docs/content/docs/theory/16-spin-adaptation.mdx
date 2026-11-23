@@ -460,21 +460,23 @@ U(1) path are not available to it:
 The time of the matrix–vector product thus decreases with the number of ranks, while the
 memory per rank does not.
 
+{/* TODO(perf): revise the table and the sentence above after the perf merge */}
+
 ## Code map
 
 | concept | equation | function / type | file |
 |---|---|---|---|
 | symmetry mode and rules | @eq-su2-triangle | `SymMode`, `SymmetryRules`, `sym_allows` | `include/compop/core/symmetry.hpp`, `src/compop/core/symmetry.cpp` |
-| coupling symbols | — | `clebsch_gordan`, `wigner_6j`, `wigner_9j`, `cg_precise` | `src/compop/core/wigner.cpp` |
+| coupling symbols | | `clebsch_gordan`, `wigner_6j`, `wigner_9j`, `cg_precise` | `src/compop/core/wigner.cpp` |
 | explicit reference for small blocks | @eq-su2-we, @eq-su2-couple-op | `explicit_su2_basis`, `cre_tensor`, `des_tensor`, `couple_tensors`, `su2_reduce` | `src/compop/core/explicit_su2.cpp` |
-| site | — | `site_su2`, `site_su2_hamiltonian`, `su2_dots` | `src/compop/core/site_su2.cpp`, `src/compop/algebra/recipes_su2.cpp` |
-| factors of the complementary operators | — | `SU2Coeffs` | `include/compop/core/explicit_su2.hpp` |
+| site | | `site_su2`, `site_su2_hamiltonian`, `su2_dots` | `src/compop/core/site_su2.cpp`, `src/compop/algebra/recipes_su2.cpp` |
+| factors of the complementary operators | | `SU2Coeffs` | `include/compop/core/explicit_su2.hpp` |
 | adjoint | @eq-su2-adj | `c_adj`, `bs_adjoint` | `src/compop/core/symmetry.cpp`, `src/compop/core/blocksparse.cpp` |
 | coupled basis | @eq-su2-coupled | `couple`, `CoupledBasis`, `CoupledEntry`, `dot_pair_couples` | `src/compop/core/coupled.cpp` |
 | coupling factors | @eq-su2-f1, @eq-su2-f2, @eq-su2-f3 | `f1`, `f2`, `f3`, `block_dot_factor`, `term_factor` | `src/compop/core/symmetry.cpp`, `src/compop/core/coupled.cpp` |
 | effective Hamiltonian | @eq-su2-heff | `build_heff_su2`, `SU2Heff`, `psi_layout_su2` | `src/compop/heff/matvec_su2.cpp`, `src/compop/matvec/psi_layout.cpp` |
-| matrix–vector product | — | `SU2ChainExpander`, `make_plan_su2`, `SU2Matvec` | `src/compop/matvec/expand_su2.cpp`, `src/compop/matvec/plan_su2.cpp` |
-| recipes of the enlarged block | — | `comp_normal_recipe_su2`, `comp_S_recipe_su2`, `comp_H_recipe_su2`, `comp_PQ_recipe_su2` | `src/compop/algebra/recipes_su2.cpp` |
+| matrix–vector product | | `SU2ChainExpander`, `make_plan_su2`, `SU2Matvec` | `src/compop/matvec/expand_su2.cpp`, `src/compop/matvec/plan_su2.cpp` |
+| recipes of the enlarged block | | `comp_normal_recipe_su2`, `comp_S_recipe_su2`, `comp_H_recipe_su2`, `comp_PQ_recipe_su2` | `src/compop/algebra/recipes_su2.cpp` |
 | growth | @eq-su2-f1 | `grow_su2` | `src/compop/renorm/grow_su2.cpp` |
-| steps of a bond | — | `Su2Ops`, `decimate_su2`, `predict_forward_su2`, `predict_backward_su2`, `Su2Ops::warmup`, `su2_state_count` | `src/compop/sweep/ops_su2.cpp` |
+| steps of a bond | | `Su2Ops`, `decimate_su2`, `predict_forward_su2`, `predict_backward_su2`, `Su2Ops::warmup`, `su2_state_count` | `src/compop/sweep/ops_su2.cpp` |
 | measurements | @eq-su2-we | `uncouple_block`, `uncouple_psi`, `uncouple`, `abelian_view` | `src/compop/state/uncouple_su2.cpp`, `src/compop/measure/abelian_view.cpp` |

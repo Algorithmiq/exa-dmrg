@@ -1,0 +1,184 @@
+---
+title: "Installation"
+description: "Install the package with pip or uv, build it from source, or run it in an Apptainer container."
+---
+
+There are three ways to obtain the package: as a prebuilt package with pip or uv, built from
+the source code, or as an Apptainer container. All three provide the Python
+package `gpu_dmrg` with the engine, which the [Examples](/examples) use.
+
+## With pip or uv [#sec-install-pip]
+
+{/* TODO: package name, index and the contents of the wheels (CUDA version, MPI) once the package is published */}
+
+Install the package from PyPI with `pip`:
+
+```bash
+pip install gpu-dmrg
+```
+
+If you use [uv](https://docs.astral.sh/uv/) as package manager:
+
+```bash
+uv add gpu-dmrg
+```
+
+A calculation on a GPU needs an NVIDIA GPU with its driver. A calculation on several ranks
+additionally needs [mpi4py](https://mpi4py.readthedocs.io/) and an MPI library
+([Several GPUs and MPI](/examples/04-parallel)).
+
+The following lines check the installation. They print the version of the engine and the number
+of GPUs that it sees:
+
+```python
+import gpu_dmrg
+
+print(gpu_dmrg.version(), gpu_dmrg.gpu_device_count())
+```
+
+## Building from source [#sec-install-source]
+
+The build needs:
+
+- a C++20 compiler and CMake 3.18 or newer,
+- Python 3.10 or newer with [nanobind](https://github.com/wjakob/nanobind),
+- OpenBLAS and OpenMP,
+- an MPI library, which is required also for calculations on a single rank,
+- the CUDA toolkit for the GPU backend.
+
+The engine is built with CMake, and the Python package is then installed from the same
+checkout:
+
+```bash
+git clone https://github.com/Algorithmiq/gpu-dmrg.git
+cd gpu-dmrg
+
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+      -DUSE_CUDA=ON -DDMRG_CUDA_ARCH=native -DPython_EXECUTABLE=$(which python)
+cmake --build build --target _compop -j
+
+pip install -e python/
+```
+
+- `USE_CUDA=OFF` builds the engine without the GPU backend, for calculations on CPUs.
+- `DMRG_CUDA_ARCH` selects the GPU architecture. `native` is the GPU of the build machine.
+  A number selects another one, for example `80` for an A100 and `90` for an H100, so that
+  the engine can be built on a machine without that GPU.
+- `Python_EXECUTABLE` must be the interpreter that later runs the calculations.
+- If the CUDA compiler rejects the default C++ compiler, set both
+  `-DCMAKE_CXX_COMPILER` and `-DCMAKE_CUDA_HOST_COMPILER` to a compiler that it supports.
+- With uv, `uv pip install -e python/` installs the package into the active environment.
+- `pip install -e 'python/[gpu]'` additionally installs cupy, which the search for
+  determinants on a GPU uses ([Measurements](/examples/06-measurements#sec-ex-dets)).
+
+The package finds the built engine in the directory `build` of the checkout. To use a build
+in another place, set the environment variable `COMPOP_MODULEPATH` to its directory.
+
+`cmake --build build -j` without `--target` also builds the tests, which
+`ctest --test-dir build -LE long` runs.
+
+## Apptainer [#sec-install-apptainer]
+
+An [Apptainer](https://apptainer.org/) container holds the engine with all its dependencies in
+one file, which runs on a laptop as well as on a cluster. The image is built from a recipe.
+Save the following recipe as `gpu_dmrg.def` in the root of a checkout of the repository and
+adapt the lines that are marked with `ADAPT`:
+
+```text
+Bootstrap: docker
+From: nvidia/cuda:12.6.2-devel-ubuntu24.04
+# ADAPT: the CUDA version of the base image. The GPU driver of the machine on which the
+# container will run must support it. `nvidia-smi` prints the driver version: CUDA 12 needs
+# a driver of version 525 or newer. The driver itself is not part of the image. It is taken
+# from the host at run time through the option --nv.
+
+# The sources of the engine and the Python package, from the root of the checkout.
+%files
+    CMakeLists.txt /opt/gpu-dmrg/CMakeLists.txt
+    src            /opt/gpu-dmrg/src
+    include        /opt/gpu-dmrg/include
+    tests          /opt/gpu-dmrg/tests
+    python         /opt/gpu-dmrg/python
+
+%post
+    set -e
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update && apt-get install -y --no-install-recommends \
+        build-essential g++ cmake ninja-build git ca-certificates wget \
+        python3 python3-dev python3-venv python3-pip libopenblas-dev \
+        libopenmpi-dev openmpi-bin libpmix-dev
+
+    # ADAPT (only for several GPUs on an old driver): the base image ships an NCCL built for
+    # its own CUDA version. NCCL talks to the driver directly, so on a driver that is older
+    # than this CUDA version a run on several GPUs stops with
+    # "ncclCommInitRank: insufficient driver". In that case install the NCCL build that
+    # matches the CUDA version of the driver, for a driver of the 535 series (CUDA 12.2):
+    #
+    # NCCL_REPO=https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2204/x86_64
+    # wget -q -P /tmp "$NCCL_REPO/libnccl2_2.19.3-1+cuda12.2_amd64.deb" \
+    #                 "$NCCL_REPO/libnccl-dev_2.19.3-1+cuda12.2_amd64.deb"
+    # apt-mark unhold libnccl2 libnccl-dev 2>/dev/null || true
+    # dpkg -i --force-downgrade /tmp/libnccl2_2.19.3-1+cuda12.2_amd64.deb \
+    #                           /tmp/libnccl-dev_2.19.3-1+cuda12.2_amd64.deb
+    # rm -f /tmp/libnccl*.deb
+    rm -rf /var/lib/apt/lists/*
+
+    # the Python environment of the image
+    python3 -m venv /opt/venv
+    . /opt/venv/bin/activate
+    pip install --no-cache-dir --upgrade pip wheel
+    pip install --no-cache-dir numpy scipy pyscf nanobind mpi4py
+
+    # ADAPT: DMRG_CUDA_ARCH is the architecture of the GPU on which the container will run,
+    # its compute capability without the dot: 80 for an A100, 90 for an H100, 86 for the
+    # RTX 30 series, 89 for the RTX 40 series and the L40. The build machine does not need
+    # this GPU, or any GPU.
+    # ADAPT: -j is the number of parallel compile jobs. Reduce it when the build runs out
+    # of memory.
+    cd /opt/gpu-dmrg
+    cmake -S . -B build -G Ninja \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DUSE_CUDA=ON -DDMRG_CUDA_ARCH=80 \
+        -DPython_EXECUTABLE=/opt/venv/bin/python
+    cmake --build build --target _compop -j2
+
+%environment
+    export PATH=/opt/venv/bin:$PATH
+    export PYTHONPATH=/opt/gpu-dmrg/build:/opt/gpu-dmrg/python:$PYTHONPATH
+    export PYTHONUNBUFFERED=1
+    # ADAPT: the number of OpenMP threads per rank, at most the cores per GPU of the machine.
+    # It can also be set when the container is started.
+    export OMP_NUM_THREADS=8
+    export MKL_THREADING_LAYER=GNU
+```
+
+The image is built from the root of the checkout. The build needs no GPU:
+
+```bash
+apptainer build --fakeroot gpu_dmrg.sif gpu_dmrg.def
+```
+
+The image contains the engine, the Python package, PySCF, mpi4py and Open MPI. The scripts of
+a calculation are not part of it. They are run through the container from the working
+directory, which Apptainer makes available inside. The option `--nv` gives the container
+access to the GPU driver of the host:
+
+```bash
+apptainer exec --nv gpu_dmrg.sif python -u run.py
+```
+
+Several GPUs of one machine are used with the MPI launcher of the image:
+
+```bash
+apptainer exec --nv gpu_dmrg.sif mpirun -np 4 --bind-to none python -u run.py
+```
+
+On a cluster with a batch system the MPI launcher of the host starts the ranks instead, each
+of which runs in the container:
+
+```bash
+srun --mpi=pmix -n 8 apptainer exec --nv gpu_dmrg.sif python -u run.py
+```
+
+The MPI library of the host must then be compatible with the Open MPI 4.1 of the image through
+PMIx, which holds for Open MPI 4 on the host.

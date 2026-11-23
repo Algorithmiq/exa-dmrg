@@ -475,50 +475,31 @@ throughput of the transport.
 
 </Callout>
 
-## Spin-adapted runs [#sec-mpi-su2]
-
-A spin-adapted run ([chapter 16](/theory/16-spin-adaptation)) distributes less at present. The
-terms of the matrix–vector product are dealt to the ranks in turn by their position in the
-list, and the Davidson solver is the row-distributed solver of @sec-mpi-davidson. Everything
-else is done by every rank in full: every rank stores all operators of every block, grows
-all of them, forms all complementary operators and performs the decimation and the
-prediction. The time of the matrix–vector product therefore decreases with the number of
-ranks, while the memory per rank does not.
-
-<Callout title="In the code">
-
-The terms get `Distribution::position_owner` in `build_heff_su2`
-([`src/compop/heff/matvec_su2.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/heff/matvec_su2.cpp)).
-The growth `grow_su2`
-([`src/compop/renorm/grow_su2.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/renorm/grow_su2.cpp))
-calls the shared device kernel with the distribution switched off. After the solve rank 0
-broadcasts $\Psi$ (`BondSolveOptions::bcast_psi`).
-
-</Callout>
+{/* TODO(perf): insert the section "Spin-adapted runs" (id sec-mpi-su2) after the perf merge */}
 
 ## Code map
 
 | concept | equation | function / type | file |
 |---|---|---|---|
-| communicator | — | `Comm`, `compop_mpi`, `CommScope`, `compop_mpi_open`, `compop_mpi_set` | `include/compop/comm/mpi.hpp`, `src/compop/comm/mpi.cpp` |
+| communicator | | `Comm`, `compop_mpi`, `CommScope`, `compop_mpi_open`, `compop_mpi_set` | `include/compop/comm/mpi.hpp`, `src/compop/comm/mpi.cpp` |
 | host collectives | @eq-mpi-partial | `compop_allreduce_sum`, `compop_reduce_doubles`, `compop_reduce_scatter_doubles`, `compop_allgather_doubles`, `compop_bcast_bytes`, `compop_allreduce_min` / `_max`, `compop_all_agree_u64`, `compop_barrier` | `src/compop/comm/mpi.cpp` |
 | device collectives | @eq-mpi-partial | `gpu_allreduce_region`, `gpu_reduce_scatter_region`, `gpu_allgather_region`, `gpu_allreduce_region_begin` / `_end`, `gpu_reduce_region_begin`, `gpu_bcast_region_node`, `gpu_allreduce_host_region` | `include/compop/comm/device_coll.hpp`, `src/compop/backend/gpu/device_coll.cu` |
-| interface of the other components | — | `Distribution`, `Dist1D`, `dist_1d` | `include/compop/dist/distribution.hpp`, `src/compop/dist/dist_1d.cpp` |
+| interface of the other components | | `Distribution`, `Dist1D`, `dist_1d` | `include/compop/dist/distribution.hpp`, `src/compop/dist/dist_1d.cpp` |
 | pair number and owner | @eq-owner | `compop_pair_index`, `compop_pair_owner`, `compop_pair_owner_table`, `compop_s_term_owner` | `include/compop/comm/mpi.hpp` |
 | balanced owner table | @eq-mpi-balance | `balanced_pair_owners`, `compop_owner_map_setup`, `Dist1D::install` | `src/compop/comm/mpi.cpp`, `src/compop/dist/dist_1d.cpp` |
-| owner rules | — | `Distribution::pair_owner`, `s_key_owner`, `position_owner`, `replicated_owner`, `owner` | `include/compop/dist/distribution.hpp` |
-| stored operators per rank | — | `distribute_stores`, `compop_hydrate_cd_device`, `compop_hydrate_cd`, `compop_cd_stream_run`, `compop_localize_stores` | `src/compop/store/renorm_block.cpp` |
-| terms of a rank | — | owners set in `build_comp`, `Distribution::slice_units` | `src/compop/heff/comp_build.cpp`, `include/compop/dist/distribution.hpp` |
+| owner rules | | `Distribution::pair_owner`, `s_key_owner`, `position_owner`, `replicated_owner`, `owner` | `include/compop/dist/distribution.hpp` |
+| stored operators per rank | | `distribute_stores`, `compop_hydrate_cd_device`, `compop_hydrate_cd`, `compop_cd_stream_run`, `compop_localize_stores` | `src/compop/store/renorm_block.cpp` |
+| terms of a rank | | owners set in `build_comp`, `Distribution::slice_units` | `src/compop/heff/comp_build.cpp`, `include/compop/dist/distribution.hpp` |
 | row-distributed Davidson | @eq-mpi-slice | `row_slice_len`, `davidson`, `allgather_host` / `reduce_scatter_host`, `allgather_device` / `reduce_scatter_device`, `sum_small` | `src/compop/solver/davidson.cpp`, `src/compop/solver/davidson_host.cpp`, `src/compop/backend/gpu/davidson.cu` |
-| forming of $P$, $Q$ | — | `form_comp_P_gpu`, `form_comp_Q_gpu`, `pq_source_owner`, `pq_output_owner`, `pq_slab_begin` / `_end` | `src/compop/algebra/comp_pq_forming.cpp` |
-| completion of $S$ | — | `s_completion`, `s_slab_begin` / `_end`, `s_slab_hand_on`, `s_slab_landed` | `src/compop/heff/comp_s.cpp`, `src/compop/dist/dist_1d.cpp` |
-| block-sparse completion on the host | — | `compop_allreduce_bsops` | `src/compop/comm/mpi_ops.cpp` |
-| growth | — | `form_and_project_facs_gpu`, `filter_sh_recipe`, `ShDevice`, `allreduce_grow_sh` | `src/compop/renorm/grow_gpu.cpp`, `src/compop/algebra/recipes_u1.cpp`, `src/compop/store/renorm_block.cpp` |
-| decimation and prediction | — | `decimate_owners`, `predict_unit_owners` | `src/compop/decimate/renorm_bs.cpp` |
-| measurements | — | `eval_owner`, `DenseSink::finish` | `src/compop/measure/rdm12.cpp`, `src/compop/measure/sink.cpp` |
-| collective decisions | — | `Distribution::authoritative`, `agree_min`, `agree_max`, `make_run_context` | `include/compop/dist/distribution.hpp`, `src/compop/sweep/run_setup.cpp` |
-| transports | — | `DeviceColl`, `compop_nccl_bootstrap`, `compop_nccl_skip_reason`, `compop_mpi_gpu_aware` | `include/compop/comm/device_coll.hpp`, `src/compop/comm/mpi.cpp` |
-| nodes and GPUs | — | `compop_node_leader`, `compop_node_local_rank`, `local_gpu_device`, `compop_check_one_gpu_per_rank`, `gpu_layout_fault` | `src/compop/comm/mpi.cpp`, `src/compop/comm/gpu_layout.cpp` |
-| accounting | — | `comm_record`, `comm_ledger_report`, `comm_trace`, `compop_net_probe` | `src/compop/comm/commledger.cpp`, `src/compop/backend/gpu/device_coll.cu` |
-| run context | — | `RunContext` | `include/compop/util/run_context.hpp` |
-| Python interface | — | keywords `comm=` and `gpu_device=` | `src/compop/api/bindings.cpp` |
+| forming of $P$, $Q$ | | `form_comp_P_gpu`, `form_comp_Q_gpu`, `pq_source_owner`, `pq_output_owner`, `pq_slab_begin` / `_end` | `src/compop/algebra/comp_pq_forming.cpp` |
+| completion of $S$ | | `s_completion`, `s_slab_begin` / `_end`, `s_slab_hand_on`, `s_slab_landed` | `src/compop/heff/comp_s.cpp`, `src/compop/dist/dist_1d.cpp` |
+| block-sparse completion on the host | | `compop_allreduce_bsops` | `src/compop/comm/mpi_ops.cpp` |
+| growth | | `form_and_project_facs_gpu`, `filter_sh_recipe`, `ShDevice`, `allreduce_grow_sh` | `src/compop/renorm/grow_gpu.cpp`, `src/compop/algebra/recipes_u1.cpp`, `src/compop/store/renorm_block.cpp` |
+| decimation and prediction | | `decimate_owners`, `predict_unit_owners` | `src/compop/decimate/renorm_bs.cpp` |
+| measurements | | `eval_owner`, `DenseSink::finish` | `src/compop/measure/rdm12.cpp`, `src/compop/measure/sink.cpp` |
+| collective decisions | | `Distribution::authoritative`, `agree_min`, `agree_max`, `make_run_context` | `include/compop/dist/distribution.hpp`, `src/compop/sweep/run_setup.cpp` |
+| transports | | `DeviceColl`, `compop_nccl_bootstrap`, `compop_nccl_skip_reason`, `compop_mpi_gpu_aware` | `include/compop/comm/device_coll.hpp`, `src/compop/comm/mpi.cpp` |
+| nodes and GPUs | | `compop_node_leader`, `compop_node_local_rank`, `local_gpu_device`, `compop_check_one_gpu_per_rank`, `gpu_layout_fault` | `src/compop/comm/mpi.cpp`, `src/compop/comm/gpu_layout.cpp` |
+| accounting | | `comm_record`, `comm_ledger_report`, `comm_trace`, `compop_net_probe` | `src/compop/comm/commledger.cpp`, `src/compop/backend/gpu/device_coll.cu` |
+| run context | | `RunContext` | `include/compop/util/run_context.hpp` |
+| Python interface | | keywords `comm=` and `gpu_device=` | `src/compop/api/bindings.cpp` |

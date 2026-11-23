@@ -69,8 +69,8 @@ $$
 
 where the trace runs over the part of the chain outside the enlarged block. The amplitude
 $\lambda$ is given per sweep by the `noise` schedule. The last sweep of a schedule must be
-free of noise, so that the final state is not perturbed. Noise is available for U(1)
-calculations.
+free of noise, so that the final state is not perturbed. Noise is currently available for U(1)
+calculations only.
 
 ### Selection
 
@@ -424,7 +424,8 @@ With SU(2) symmetry the three steps keep their form. The states are multiplets, 
 three of them, and the products of @eq-grow and @eq-predict each carry a coupling factor
 that depends on the spins ([chapter 16](/theory/16-spin-adaptation#sec-su2-weights)). The
 decimation keeps $M$ multiplets. The growth on the GPU uses the kernel of @sec-grow-gpu. The
-decimation and the prediction run on the host, and the noise term is not available.
+decimation and the prediction run on the host for now, and the noise term is not yet
+available.
 
 <Callout title="In the code">
 
@@ -443,15 +444,15 @@ and `decimate_su2`, `predict_forward_su2`, `predict_backward_su2` and `Su2Ops::w
 |---|---|---|---|
 | density matrix and decimation | @eq-rho-block, @eq-discarded | `decimate_sys_bs`, `decimate_env_bs`, `decimate_core`, `group_by_qn`, `BlockC` | `src/compop/decimate/renorm_bs.cpp` |
 | noise | @eq-noise | `noise_density`, `mix_noise_density` | `src/compop/decimate/renorm_bs.cpp`, `src/compop/sweep/noise.cpp` |
-| dense products and eigensolver on the GPU | — | `GpuDenseBatch`, `gpu_eigh` | `include/compop/backend/kernels.hpp`, `src/compop/decimate/renorm_bs.cpp` |
+| dense products and eigensolver on the GPU | | `GpuDenseBatch`, `gpu_eigh` | `include/compop/backend/kernels.hpp`, `src/compop/decimate/renorm_bs.cpp` |
 | contribution and recipes | @eq-recipe | `SContrib`, `comp_normal_recipe_sys` / `_env`, `comp_S_recipe_sys` / `_env`, `comp_H_recipe_sys` / `_env`, `comp_PQ_recipe_sys` / `_env`, `comp_grow_recipe` | `src/compop/algebra/dotblocks_internal.hpp`, `src/compop/algebra/recipes_u1.cpp` |
-| first blocks, exact small blocks | — | `init_renorm_block`, `init_vacuum_block`, `build_explicit_block`, `block_hamiltonian`, `comp_S`, `comp_P`, `comp_Q` | `src/compop/store/renorm_block.cpp` |
+| first blocks, exact small blocks | | `init_renorm_block`, `init_vacuum_block`, `build_explicit_block`, `block_hamiltonian`, `comp_S`, `comp_P`, `comp_Q` | `src/compop/store/renorm_block.cpp` |
 | growth | @eq-grow | `grow_renorm_bs_gpu`, `grow_renorm_left_bs_gpu`, `grow_renorm_bs`, `grow_renorm_left_bs`, `grow_renorm`, `grow_renorm_left`, `take_projected` | `src/compop/store/renorm_block.cpp` |
 | growth on the GPU | @eq-fused | `form_project_all_sys_gpu`, `form_project_all_env_gpu`, `form_and_project_facs_gpu`, `gpu_resident_batched_gemm`, `ResidentRed`, `ResidentGemm`, `estimate_grow_res_doubles` | `src/compop/renorm/grow_gpu.cpp`, `src/compop/backend/gpu/resident_exec.cu`, `include/compop/algebra/resident_exec.hpp`, `src/compop/renorm/estimate.cpp` |
 | growth on the host | @eq-fused | `form_project_all_host`, `form_and_project_facs_host`, `reduce_recipe_each`, `trunc_dot_bs` | `src/compop/renorm/grow_host.cpp` |
-| stash and early release | — | `GpuBondCtx`, `on_sources_done` | `include/compop/store/residency.hpp`, `src/compop/store/renorm_block.cpp` |
+| stash and early release | | `GpuBondCtx`, `on_sources_done` | `include/compop/store/residency.hpp`, `src/compop/store/renorm_block.cpp` |
 | forming of $P$, $Q$ | @eq-wastack | `form_comp_P_gpu`, `form_comp_Q_gpu`, `wastack_gpu`, `form_comp_P`, `form_comp_Q`, `ensure_block_pq` | `src/compop/algebra/comp_pq_forming.cpp` |
 | prediction | @eq-predict | `predict_forward_bs`, `predict_backward_bs` | `src/compop/decimate/renorm_bs.cpp` |
-| warm-up | — | `Warmup`, `BlockHSeeder`, `ChainSeeder`, `build_env_dotblocks`, `lowest_h_eigvecs`, `blockc_from_dense` | `src/compop/sweep/warmup.cpp`, `src/compop/sweep/seed.cpp` |
-| spin-adapted growth | — | `grow_su2`, `trunc_dot_facs_su2`, `form_PQ_su2`, `form_project_facs_gpu` | `src/compop/renorm/grow_su2.cpp`, `src/compop/renorm/grow_gpu.cpp` |
-| spin-adapted decimation and prediction | — | `decimate_su2`, `predict_forward_su2`, `predict_backward_su2`, `Su2Ops::warmup` | `src/compop/sweep/ops_su2.cpp` |
+| warm-up | | `Warmup`, `BlockHSeeder`, `ChainSeeder`, `build_env_dotblocks`, `lowest_h_eigvecs`, `blockc_from_dense` | `src/compop/sweep/warmup.cpp`, `src/compop/sweep/seed.cpp` |
+| spin-adapted growth | | `grow_su2`, `trunc_dot_facs_su2`, `form_PQ_su2`, `form_project_facs_gpu` | `src/compop/renorm/grow_su2.cpp`, `src/compop/renorm/grow_gpu.cpp` |
+| spin-adapted decimation and prediction | | `decimate_su2`, `predict_forward_su2`, `predict_backward_su2`, `Su2Ops::warmup` | `src/compop/sweep/ops_su2.cpp` |

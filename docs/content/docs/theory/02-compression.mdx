@@ -1,13 +1,15 @@
 ---
 title: "2 · Compressing wavefunctions: entanglement and renormalized states"
-description: "The Schmidt decomposition, the bond dimension, the discarded weight and the matrix product state."
+description: "The Schmidt decomposition, the discarded weight, and what a block, its basis and its operators are."
 ---
 
 This chapter is the conceptual core of DMRG. It addresses three questions:
 *how* a wavefunction is compressed across a cut (the Schmidt decomposition), *what the
 optimal* compression is (the density-matrix eigenbasis), and *why this
 works* for molecules (the entanglement structure of physical ground states). Everything
-that follows — sweeps, bond dimension, discarded weight — builds on these three results.
+that follows (sweeps, bond dimension, discarded weight) builds on these three results.
+The chapter then states how the algorithm represents the compressed wavefunction: as blocks
+of the chain with their bases and operators (@sec-blocks).
 The presentation follows [@schollwoeck2011; @wouters2014].
 
 ## The orbital chain
@@ -27,28 +29,17 @@ $$
 
 </Equation>
 
-with $4^K$ entries — the exponential wall of chapter 1. All of DMRG is a statement about how
+with $4^K$ entries, the exponential wall of chapter 1. All of DMRG is a statement about how
 to compress this tensor. In the modern formulation the compressed object is written
 explicitly as a **matrix product state** (MPS): the coefficient tensor factorizes into a
 product of $K$ small matrices, one per site, whose dimension controls the accuracy
 [@chan2011; @schollwoeck2011]. The traditional formulation, which this engine implements,
-never writes these matrices down. It works with *blocks* (contiguous chain segments) and
-their compressed bases, and is fully equivalent to the MPS picture (the final section of
-this chapter makes the connection). In both formulations the chain layout is what makes the
+works with *blocks* (contiguous parts of the chain) and their compressed bases. The two
+formulations are equivalent, and @sec-what-is-stored makes the connection. In both
+formulations the chain layout is what makes the
 compression question precise: cut the chain between two sites and ask how strongly the left
 and right parts are entangled. The chemistry-specific details of the sites (spin, fermionic
 signs, orbital order) follow in chapter 4.
-
-<Callout title="In the code">
-
-The chain itself is implicit — there is no lattice object. The engine keeps two arrays of
-block representations
-([`RenormBlock`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/store/renorm_block.hpp)),
-the left blocks `Lblk[b]` $= \{0..b\}$ and the right blocks `Rblk[b]` $= \{b..K-1\}$, one
-entry per cut position. What a "block representation" contains is the subject of the rest
-of this chapter and of Part II.
-
-</Callout>
 
 ## Bipartitions and the Schmidt decomposition
 
@@ -87,8 +78,8 @@ comparable values indicate strong entanglement.
 
 <Callout title="In the code">
 
-The engine never forms the global coefficient matrix $C_{ij}$ or its SVD — for a realistic
-$K$ both bases are exponentially large. The Schmidt basis of a cut is reached indirectly:
+The engine never forms the global coefficient matrix $C_{ij}$ or its SVD, because for a
+realistic $K$ both bases are exponentially large. The Schmidt basis of a cut is reached indirectly:
 as the eigenbasis of a reduced density matrix built from the (compressed) two-site
 wavefunction, one cut at a time. That route is the decimation step of chapter 3
 (`decimate_sys_bs` / `decimate_env_bs`).
@@ -109,7 +100,7 @@ how much of it a compression must retain.
 
 <Figure id="fig-h2">
 
-![Exact Schmidt weights of the  bipartition of H/STO-3G along the dissociation coordinate (2×2 CI with pyscf integrals).](/figures/fig-h2-schmidt.svg)
+![Exact Schmidt weights of H2/STO-3G along the dissociation coordinate.](/figures/fig-h2-schmidt.svg)
 
 <Caption>
 
@@ -154,14 +145,14 @@ $$
 
 </Equation>
 
-is the **discarded weight** — DMRG's intrinsic error measure. It is computed exactly at every
+is the **discarded weight**, DMRG's intrinsic error measure. It is computed exactly at every
 truncation, it bounds the wavefunction error, and the energy error is *linear* in it
 (chapter 3). This linearity is the basis of the standard extrapolation to the exact limit.
 
 <Callout title="In the code">
 
-The per-bond truncation — build $\rho$ from the two-site wavefunction,
-diagonalize per quantum-number sector, retain the $M$ dominant states, report $\varepsilon$ — is
+The per-bond truncation (build $\rho$ from the two-site wavefunction,
+diagonalize per quantum-number sector, retain the $M$ dominant states, report $\varepsilon$) is
 [`decimate_sys_bs` / `decimate_env_bs`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/decimate/renorm_bs.cpp)
 (`src/compop/decimate/renorm_bs.cpp`). The per-sweep maximum of $\varepsilon$ is returned by
 `compute()` together with the energy.
@@ -195,7 +186,7 @@ equilibrium and stretched. Two observations:
 
 <Figure id="fig-spectrum">
 
-![Exact density-matrix eigenvalue spectrum at the middle bond of an H chain (STO-3G, symmetrically orthogonalized local or](/figures/fig-schmidt-spectrum.svg)
+![Exact density-matrix eigenvalue spectrum at the middle bond of an H6 chain.](/figures/fig-schmidt-spectrum.svg)
 
 <Caption>
 
@@ -205,38 +196,140 @@ Exact density-matrix eigenvalue spectrum at the middle bond of an H$_6$ chain (S
 
 </Figure>
 
-## Renormalized states, in DMRG language
+## Blocks and renormalized bases [#sec-blocks]
 
-DMRG never builds Schmidt states of the *final* wavefunction directly (it does not know it
-yet). Instead it maintains, for every left block $\{0..b\}$ and right block $\{b..K-1\}$, an
-$M$-dimensional **renormalized basis** — the running approximation to the dominant Schmidt
-states of that cut — and improves the bases iteratively while solving for the wavefunction
-(the sweep algorithm, chapter 3). Two properties are essential to the method:
+The previous sections compressed a wavefunction that was already known. DMRG does not know
+the wavefunction in advance. It builds the compressed description piece by piece, and the
+pieces are called blocks. This section states what a block is, what its basis is, and what
+is actually stored. It follows the introductions [@chan2008; @catarina2023].
 
-- **Nesting:** The basis of block $\{0..b\}$ is built *inside*
-  $\{\text{basis of } 0..b{-}1\} \otimes \{\text{site } b\}$: each growth step is a
-  $4M \to M$ isometry $C$ (represented as a `BlockC` in chapter 6). The chain of
-  isometries *is* the compressed wavefunction — exactly the matrix product state of the
-  chapter opening. This engine stores the operator representations instead (the traditional
-  formulation), which is fully equivalent [@chan2011].
-- **Symmetry:** If the block basis states carry definite particle number and spin projection,
-  so do the density-matrix eigenstates: $\rho$ is block-diagonal in the quantum numbers
-  [@schollwoeck2011]. Truncation therefore happens *per sector*, and every renormalized state
-  keeps exact quantum numbers. This is why the engine's entire data model (Part II) is
-  sector-block-sparse, and why the target $(N, 2S_z)$ restriction incurs no additional cost.
+### A block and its basis [#sec-block-basis]
+
+A **block** is a contiguous part of the chain: the orbitals $0..k$ counted from the left
+end (a left block) or the orbitals $k..K-1$ counted from the right end (a right block). In
+this part of the documentation the word is used only in this sense.
+
+A block of $j$ orbitals has $4^j$ occupation patterns. DMRG describes the block with at
+most $M$ states, each of which is a fixed linear combination of these patterns. They form
+the **renormalized basis** of the block. Chosen well, they are the states of the block that
+the ground state actually uses, that is, the dominant Schmidt states of the cut next to the
+block (@eq-schmidt).
+
+### One growth step [#sec-growth-step]
+
+The renormalized bases are built by adding one orbital at a time. @fig-growth-step shows
+the step, and the numbers of a small case make it concrete:
+
+1. **Start:** A block of one orbital has the four states of its site as its basis. Nothing
+   is truncated yet.
+2. **Combine:** Adding the next orbital gives a block of two orbitals. Its states are the
+   products of a state of the old block and a state of the new site, $4 \times 4 = 16$ in
+   total.
+3. **Keep:** Suppose that only $M = 8$ states may be kept. The selection of the density
+   matrix (@eq-rdm) chooses 8 orthonormal combinations of the 16 product states. Their
+   coefficients are the columns of a matrix $C$ with 16 rows and 8 columns.
+4. **Repeat:** The block of three orbitals starts from the $8 \times 4 = 32$ products of a
+   kept state and a state of the third site, of which again 8 are kept, and so on.
+
+In general a block $L$ with $M$ states and a site give $4M$ product states, and the kept
+states of the grown block $L'$ are
+
+<Equation id="eq-growth-states">
+
+$$
+|\alpha\rangle_{L'} \;=\; \sum_{l=1}^{M} \sum_{n=1}^{4} C_{(l n),\alpha}\;
+|l\rangle_L\, |n\rangle_{\text{site}} , \qquad \alpha = 1, \dots, M .
+$$
+
+</Equation>
+
+The matrix $C$ has $4M$ rows and $M$ columns, and its columns are orthonormal,
+$C^\dagger C = 1$. Such a matrix is called an **isometry**. The weight of the combinations
+that are not kept is the discarded weight @eq-dw of the step.
+
+<Figure id="fig-growth-step">
+
+![One growth step of a block: product basis, kept states and the projection of an operator.](/figures/fig-growth-step.svg)
+
+<Caption>
+
+One growth step. The basis of a block and the four states of the next site are combined to $4M$ product states, of which the isometry $C$ keeps $M$. An operator of the block follows the basis: it is written in the product basis and projected with $C$.
+
+</Caption>
+
+</Figure>
+
+### Operators follow the basis [#sec-operators-follow]
+
+A basis alone is of no use. What the algorithm needs from a block are the matrices of
+operators in this basis: of the operator that counts the electrons in an orbital of the
+block, for example, and above all of the parts of the Hamiltonian
+([chapter 3](/theory/03-algorithm#sec-operators)). For a block of one orbital these are
+$4 \times 4$ matrices. In a growth step every operator is first written in the product
+basis, as a matrix of dimension $4M$, and then expressed in the kept states:
+
+<Equation id="eq-operator-follows">
+
+$$
+O' \;=\; C^\dagger\, O\, C .
+$$
+
+</Equation>
+
+The result is again a matrix of dimension $M$. An operator of a block is therefore always
+a matrix of at most $M \times M$ numbers, however many orbitals the block contains.
+
+### What is stored [#sec-what-is-stored]
+
+The states of a renormalized basis are never written out as vectors over the $4^j$
+occupation patterns, which would bring back the exponential object. A state of the block
+of $j$ orbitals is defined by @eq-growth-states through the states of the block of $j-1$
+orbitals, those in turn through the block of $j-2$ orbitals, and so on down to the single
+sites. Three things are stored instead:
+
+- **Labels:** The quantum numbers of the $M$ states of the block (@sec-sectors).
+- **Operators:** The matrices of the operators of the block in its basis.
+- **Isometries:** The matrix $C$ of every growth step.
+
+The isometries are the only link between the bases of consecutive blocks. They carry a
+wavefunction from one bond to the next ([chapter 3](/theory/03-algorithm)) and are what
+the measurements read ([chapter 13](/theory/13-measurements)). The chain of all isometries,
+together with the wavefunction at one bond, *is* the compressed wavefunction: it is exactly
+the matrix product state of the chapter opening [@chan2011].
+
+The engine keeps one left block and one right block for every position of the chain. Their
+bases are not correct from the start. They begin as rough guesses and are improved in every
+pass over the chain (the sweeps of chapter 3), each time by the selection of @eq-rdm for the
+current wavefunction.
+
+### Quantum numbers and sectors [#sec-sectors]
+
+If the states of a block and of a site carry a definite particle number and spin
+projection, so do their products, and the density matrix does not mix states with
+different quantum numbers [@schollwoeck2011]. The kept states can therefore be chosen
+separately for each combination of quantum numbers, called a **sector**, and every
+renormalized state keeps exact quantum numbers. The matrices of operators and the
+isometries then consist of separate pieces, one for each pair of sectors that they
+connect, and all other entries are zero. Part II calls a matrix stored in such pieces
+block-sparse. That name refers to the sectors, not to the blocks of the chain.
+
+The entire data model of the engine is organized by sectors for this reason, and
+restricting a calculation to a target particle number and spin projection incurs no
+additional cost.
 
 <Callout title="In the code">
 
-A renormalized basis is never stored as explicit vectors in the $4^K$-dimensional space —
-that would reintroduce the exponential object. A block
-([`RenormBlock`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/store/renorm_block.hpp))
-consists of (a) the quantum-number labels of its $M$ basis states (`qn`, `secs`) and (b) the
-matrices of its operators *expressed in that basis*, each an $M \times M$ block-sparse
-matrix (chapter 5 lists which operators, chapter 6 the matrix format). The isometry $C$ of
-each growth step is kept as a
-[`BlockC`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/decimate/renorm_bs.hpp) —
-the only bridge between consecutive bases, used to transport wavefunctions (prediction,
-measurements).
+A block is a
+[`RenormBlock`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/store/renorm_block.hpp):
+the quantum numbers of its states (`qn`, `secs`) and the matrices of its operators (chapter
+5 lists which operators, chapter 6 gives the format of the matrices). The isometry of a
+growth step is a
+[`BlockC`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/decimate/renorm_bs.hpp).
+The `ChainStore`
+([`src/compop/sweep/chain_store.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/chain_store.hpp))
+holds the blocks of a run in two arrays, `Lblk[k]` for the left block of the orbitals
+$0..k$ and `Rblk[k]` for the right block of the orbitals $k..K-1$, together with the
+isometries. There is no object for the chain itself.
 
 </Callout>
 
@@ -250,14 +343,16 @@ entanglement across every cut small [@wouters2014]:
 - For compact molecules: keep bonding/antibonding partners adjacent and group orbitals of
   one point-group irrep. Entanglement-based orderings (Fiedler vector on the mutual
   information from an inexpensive low-$M$ run) are the systematic approach [@baiardi2020].
-- The ordering is the *user's* choice: the engine correlates the orbitals in the order the
-  integrals are given.
+- By default the engine correlates the orbitals in the order in which the integrals are
+  given. It can also choose the order itself, from the integrals or from the mutual
+  information of a short run ([chapter 14](/theory/14-starting-guesses#sec-start-order)).
 
 <Callout title="In the code">
 
 The session's `mutual_information()` measurement returns exactly the $K \times K$ orbital
 mutual-information matrix the entanglement-based orderings need, evaluated on the converged
-state (the measurements chapter describes how). The typical workflow is: converge a cheap
-low-$M$ run, compute the matrix, reorder the integrals, rerun.
+state ([chapter 13](/theory/13-measurements#sec-meas-mi)). The option `reorder` of the
+session runs this workflow: a short run at a small bond dimension, the mutual information,
+and the order derived from it.
 
 </Callout>

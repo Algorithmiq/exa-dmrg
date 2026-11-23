@@ -3,7 +3,7 @@ title: "6 · Block-sparse representation"
 description: "Sectors, block-sparse operators, the wavefunction, isometries and parity in block-sparse form."
 ---
 
-Everything the engine stores or contracts — operators, wavefunction, isometries — is
+Everything the engine stores or contracts (operators, wavefunction, isometries) is
 **block-sparse over quantum-number sectors**. This chapter defines that structure precisely
 and introduces the four data structures used throughout the remainder of this documentation:
 `BlockSparseOp`, `OpStore`, `DotBlockVec`, `BlockC`.
@@ -44,7 +44,7 @@ A `RenormBlock` carries its basis as `qn` (per-state labels) and `secs` (the ran
 A physical operator changes $q$ by a fixed amount $\Delta q = (\Delta N, \Delta 2S_z)$.
 For example, $a^\dagger_\alpha$ has $\Delta q = (+1, +1)$ (one electron added, $2S_z$ raised
 by one), $A^{\alpha\beta}$ has $(+2, 0)$, and $B^{\sigma\tau}$ has
-$(0, \sigma - \tau)$ — the particle number is unchanged and the spin projection shifts by
+$(0, \sigma - \tau)$: the particle number is unchanged and the spin projection shifts by
 the difference of the two spin labels ($0$ for $\sigma = \tau$, $\pm 2$ for the
 spin-flipping combinations). In a sector-ordered basis an operator's matrix is therefore
 zero except for one dense block per allowed sector pair:
@@ -93,10 +93,10 @@ Two refinements become relevant later:
 </Callout>
 
 Families of operators are grouped in an
-[`OpStore`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/store/renorm_block.hpp) — a keyed
+[`OpStore`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/store/renorm_block.hpp), a keyed
 map (`{i, j, s, t}` for $A/B/P/Q$, `{i, s}` for $S$) with the basis metadata attached. The
 allowed $\Delta q$ of each family is a fixed structural rule (`op_sym`, keyed by the
-`OpKind` and the spin labels — e.g. $A$ shifts $N$ by $+2$, $S$ by $-1$), so the block
+`OpKind` and the spin labels, e.g. $A$ shifts $N$ by $+2$, $S$ by $-1$), so the block
 structure of every stored operator is known before any value is computed.
 
 <Callout title="In the code">
@@ -105,7 +105,7 @@ The block-sparse *algebra* lives in
 [`src/compop/core/blocksparse.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/core/blocksparse.cpp):
 `bs_axpy` (accumulate), `bs_matmul` (sector-matched product), `bs_transpose` and its
 spin-adapted form `bs_adjoint`, `bs_diag_mul_left` / `_right` (sector-diagonal scaling, the
-parity folding below), `to_blocksparse` / `to_dense` (structural conversion — blocks are
+parity folding below), `to_blocksparse` / `to_dense` (structural conversion: blocks are
 selected by quantum numbers, never by magnitude), `bs_diag`, `sector_ranges`, and the
 structure/stub variants `bs_axpy_structure`, `bs_to_stub`, `bs_stub_of` used by the MPI
 merges and the host-offload (chapters 10, 11). The comp-operator shells of the device forming
@@ -118,7 +118,7 @@ of these primitives. The GPU paths work on the same blocks in packed device buff
 
 The two-site $\Psi$ ([chapter 3](/theory/03-algorithm#eq-twosite)) factorizes over the dot states: for each pair
 $(c_1, c_2)$ of dot occupations, the coefficient matrix $\Psi^{(c_1 c_2)}_{l r}$ is
-block-sparse in $(l, r)$ — a block is allowed only if the sector sum equals the **target**:
+block-sparse in $(l, r)$: a block is allowed only if the sector sum equals the **target**:
 
 <Equation id="eq-target">
 
@@ -145,7 +145,7 @@ sector blocks `{r0, c0, m}` with `m` the dense sub-matrix. The canonical block e
 
 The decimation step ([chapter 3](/theory/03-algorithm#eq-rho)) keeps $M$ of the $4 M_L$ states
 of the grown block $L' = L \cup \{b\}$. Collecting the kept density-matrix eigenvectors as
-columns gives a matrix $C$ of dimension $4 M_L \times M$ with $C^\dagger C = 1$ — an
+columns gives a matrix $C$ of dimension $4 M_L \times M$ with $C^\dagger C = 1$, an
 **isometry**. It is the object through which *everything* follows the truncation: expressing
 an operator in the new, smaller basis is the projection $O \mapsto C^\dagger O C$ (the
 growth step of chapter 3), and expressing a state in the new basis is the contraction
@@ -184,7 +184,7 @@ $$
 
 </Equation>
 
-with $o_{ab}$ the $4 \times 4$ site matrix element of chapter 4 — exactly the batched-GEMM
+with $o_{ab}$ the $4 \times 4$ site matrix element of chapter 4, exactly the batched-GEMM
 shape the GPU executes (chapter 8).
 
 <Callout title="In the code">
@@ -196,7 +196,7 @@ holds `slice[a]` (four `BlockSparseOp`s, @eq-blockc) plus the metadata of the *n
 `decimate_env_bs` produce it, the growth recipes consume it as @eq-blockc-project, and
 `predict_forward_bs` / `predict_backward_bs` apply the slices to the wavefunction, and
 `trunc_dot_bs` is the host form of @eq-blockc-project. One
-`BlockC` per bond and direction is retained across the run — this stored sequence of
+`BlockC` per bond and direction is retained across the run. This stored sequence of
 isometries is the engine's matrix product state (chapter 2), the basis of all measurements
 (chapter 13).
 
@@ -222,7 +222,7 @@ $$
 <Callout title="In the code">
 
 `bs_diag_mul_left` / `bs_diag_mul_right` with the block's parity diagonal
-(built per sector), or — in the performance-critical paths — the sign is folded directly into
+(built per sector), or, in the performance-critical paths, the sign is folded directly into
 the per-block GEMM weight (chapters 7 and 8 indicate each occurrence). The site-level parity is
 `SiteOperators::parity`.
 
@@ -234,8 +234,8 @@ the per-block GEMM weight (chapters 7 and 8 indicate each occurrence). The site-
 |---|---|---|---|
 | sector list | @eq-secs | `SZ`, `SecRange`, `sector_ranges` | `include/compop/core/quantum_number.hpp`, `include/compop/core/blocksparse.hpp` |
 | block-sparse operator | @eq-blocksparsity | `BlockSparseOp` (+ shells `vrows`/`vcols`, `StubWhy`), `sym_allows`, `OpId` | `include/compop/core/blocksparse.hpp`, `include/compop/core/symmetry.hpp`, `include/compop/core/operand_id.hpp` |
-| operator family store | — | `OpStore<key>` | `include/compop/store/renorm_block.hpp` |
+| operator family store | | `OpStore<key>` | `include/compop/store/renorm_block.hpp` |
 | block-sparse $\Psi$ | @eq-target | `DotBlockVec`, `for_each_canonical_block` | `include/compop/core/blockvec.hpp`, `src/compop/matvec/comp_internal.hpp` |
 | block-sparse isometry | @eq-blockc | `BlockC::slice[4]` | `include/compop/decimate/renorm_bs.hpp` |
 | parity folding | @eq-parity | `bs_diag_mul_left/right` | `src/compop/core/blocksparse.cpp` |
-| block-sparse algebra | — | `bs_axpy`, `bs_matmul`, `bs_transpose`, `bs_adjoint`, `bs_diag`, `to_blocksparse`, `bs_to_stub`, `bs_stub_of` | `src/compop/core/blocksparse.cpp` |
+| block-sparse algebra | | `bs_axpy`, `bs_matmul`, `bs_transpose`, `bs_adjoint`, `bs_diag`, `to_blocksparse`, `bs_to_stub`, `bs_stub_of` | `src/compop/core/blocksparse.cpp` |
