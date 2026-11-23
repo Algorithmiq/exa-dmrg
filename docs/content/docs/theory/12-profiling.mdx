@@ -22,13 +22,15 @@ started without the argument.
 | 3 | in addition detailed diagnostics of the individual steps |
 
 The lines are printed by rank 0, which first collects the figures of the other ranks.
-Warnings about the state of a particular rank are printed by that rank.
+Warnings about the state of a particular rank are printed by that rank. U(1) and spin-adapted
+runs print the same lines from the same timers (@sec-prof-su2).
 
 Lines that belong together begin with a tag in square brackets, such as `[bondT]`, so that
 they can be extracted from a long log.
 
 At level 0 a run prints the transport of a parallel run
-([chapter 11](/theory/11-mpi#sec-mpi-transport)), whether the host-offload is active
+([chapter 11](/theory/11-mpi#sec-mpi-transport)), the rows and columns of a 2D grid
+([chapter 11](/theory/11-mpi#sec-mpi-2d)), whether the host-offload is active
 ([chapter 10](/theory/10-memory#sec-mem-offload)), the sweep at which it converged, and the
 warnings of the memory plan ([chapter 10](/theory/10-memory#sec-mem-plan)).
 
@@ -147,9 +149,20 @@ communication costs:
 | `[arrival]` | how long the ranks wait for the slowest one before the collectives |
 | `[comm]` | every kind of collective with its number of calls, its volume and the waiting time ([chapter 11](/theory/11-mpi#sec-mpi-ledger)) |
 | `[compSform]`, `[compSres]` | the pieces of the forming of $S$ across the ranks ([chapter 11](/theory/11-mpi#sec-mpi-forming)) |
+| `[solve]` | the solve of a bond by step (up to the agreement, the executor, the products, the completion of $\sigma$, the rest): how much longer the latest rank took than the mean, summed over the bonds. The time each rank waited in the completion of $\sigma$, how much of the mean wait the spread of the product times explains, the ranks with the longest products, and the spread of the clocks of the nodes after a barrier |
+| `[growload]` | the work of the products of the growth per rank, by operator family, as minimum, mean and maximum |
 
 A large spread in `[imbalance]` or large values in `[arrival]` mean that some ranks finish
 early and wait, which is the main loss of a parallel run besides the communication itself.
+`[solve]` locates this waiting inside the solve, and `[growload]` shows which families of the
+growth are not divided evenly.
+
+At level 2 a parallel run also reports the **fill** of the completed forming buffers
+(`[fill]`), once per forming of $P$, $Q$ or $S$ and as a sum in the summary: how much of the
+layout of the completion holds blocks that are not zero, and how much a layout of only the
+sector pairs with such a block would hold. The figure shows how much of the exchange of
+[chapter 11](/theory/11-mpi#sec-mpi-forming) carries zeros. It costs one more reduction on the
+host per forming.
 
 ## The stored operators per rank [#sec-prof-capacity]
 
@@ -172,8 +185,7 @@ $$
 </Equation>
 
 Only the last part, which is small, is present on every rank. Where the operators are not
-distributed, in a run on the host and for a spin-adapted run, the one-index operators are
-on every rank in full,
+distributed, in a run on the host, the one-index operators are on every rank in full,
 
 <Equation id="eq-capacity-repl">
 
@@ -183,8 +195,10 @@ $$
 
 </Equation>
 
-From one measured sweep at given $K$, $M$ and $n_p$ the memory of another configuration
-follows by scaling the parts separately. The figures are the largest over the ranks.
+A spin-adapted run keeps its creation operators on every rank in this way, while its pair
+operators and its $S'$ are distributed ([chapter 11](/theory/11-mpi#sec-mpi-su2)). From one
+measured sweep at given $K$, $M$ and $n_p$ the memory of another configuration follows by
+scaling the parts separately. The figures are the largest over the ranks.
 
 ## Lines per bond (level 2) [#sec-prof-bond]
 
@@ -213,6 +227,7 @@ The purposes of the ledger appear in these lines under short names:
 | `stash` | pair operators of the growing block | `stage` | staging of transfers |
 | `cd` | working copy of the creation operators | `fcache` | host copies of the forming window |
 | `ab` | pair operators read back from disk | `probe` | diagnostics |
+| `col-region` | column slabs of the forming by columns | `src-slices` | source slices exchanged in a row of the 2D grid |
 
 The difference between the memory in use on the device and the total of the ledger is what
 the engine does not allocate itself, mainly the workspace of the GPU libraries.
@@ -243,12 +258,49 @@ Independent of the level, switches turn on special checks:
 | `nan_check` | reports the first value that is not a finite number, with the rank and the place (`[nan]`) |
 | `rdm_verify` | evaluates every density-matrix element a second time by the reference method (`[rdm-verify]`) |
 | `net_probe` | measures the throughput of the transport (`[net]`) |
+| `comm_skew` | a barrier before each blocking collective, so that `[comm]` books the wait for the latest rank apart from the transfer ([chapter 11](/theory/11-mpi#sec-mpi-ledger)) |
+| `gemm_dump` | writes the products of the matrix–vector product of one sweep to files (@sec-prof-gemm) |
 | `COMPOP_PLAN_HASH` | prints a checksum of every plan (`[planhash]`), for the comparison of two runs |
 | `COMPOP_RSS_TRACE` | prints the host memory at fixed points of a bond (`[rss]`) |
 | `COMPOP_RSS_ALARM_MB`, `COMPOP_RSS_LIMIT_MB` | warn when the host memory passes a threshold (`[rss-alarm]`), and stop the run at a limit (`[rss-limit]`) |
 
 When the Davidson solver cannot run on the device, the lines `[dav]` and `[davidson-gpu]`
 say why and what the run does instead ([chapter 7](/theory/07-matvec#sec-mv-davidson)).
+
+## The products of the matrix–vector product [#sec-prof-gemm]
+
+The rate @eq-prof-tflops of the matrix–vector product says how well the GPU is used, but not
+why. For that the engine can write the list of products it executes to a file and replay it
+outside a run. With `gemm_dump` set to a sweep, counted from 1, every executor of the
+matrix–vector product of that sweep writes its plan as it executes it: the products with their
+shapes and operands, their grouping into batches, the reductions and the order of the stages
+([chapter 7](/theory/07-matvec)). `COMPOP_GEMM_DUMP_BONDS` and `COMPOP_GEMM_DUMP_RANKS` select
+the bonds and the ranks (by default every bond on rank 0). With profiling on, the measured time
+of the products is appended when the executor ends.
+
+The program `compop_gemm_replay`, built with the GPU backend, replays such a file on one GPU
+exactly as the executor issues it and reports the rate of every shape. On the same shapes it
+times variants of the issue: other numbers of parallel streams, grouped and strided batches,
+blocks stacked into larger products, the other order of a contraction, the launch as CUDA
+graphs and the library cuBLASLt with a search for the best algorithm per shape, and the
+block-sparse contractions of cuTENSOR when the build finds that library. Some of the variants
+run only on request. A change of the executor can thus be judged on the products of a real
+bond without running the calculation.
+
+<Callout title="In the code">
+
+`GemmDump`
+([`include/compop/matvec/gemm_dump.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/matvec/gemm_dump.hpp))
+is the content of a file, written by
+[`src/compop/matvec/gemm_dump.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/matvec/gemm_dump.cpp)
+with the name `gemm_s<sweep>_<dir><bond>_r<rank>_<n>.gdump` in the working directory. The
+replay is
+[`tools/gemm_replay/gemm_replay.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/tools/gemm_replay/gemm_replay.cpp)
+with its GPU part
+[`src/compop/backend/gpu/gemm_replay.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/backend/gpu/gemm_replay.cu).
+Its header comment lists the options and the variants, which `--only` selects.
+
+</Callout>
 
 ## The total of a run [#sec-prof-total]
 
@@ -260,17 +312,19 @@ the session the discarded weight, the number of sweeps and whether the run conve
 
 ## Spin-adapted runs [#sec-prof-su2]
 
-A spin-adapted run prints its own summary. It reports the bond dimension both as the number
-of multiplets and as the number of states they stand for
-([chapter 16](/theory/16-spin-adaptation#sec-su2-multiplets)), the memory per rank, the stored
-operators by family, and the time of its steps from named parts. The division of the time
-into GPU and host and the rate @eq-prof-tflops are not available, and the lines `[vram2]`
-and `[ledger]` are not printed. The `[bondT]` and `[mem-forecast]` lines are the same.
+A spin-adapted run prints the summaries and the lines per bond of this chapter from the same
+timers as a U(1) run. From level 1 on it also prints `[su2]` lines, one per bond and one per
+sweep, which give the bond dimension both as the number of multiplets and as the number of
+states they stand for ([chapter 16](/theory/16-spin-adaptation#sec-su2-multiplets)). With the
+setting `debug` a further `[su2]` line per step of the warm-up gives the multiplets it keeps.
 
 <Callout title="In the code">
 
 `Su2Report`
-([`src/compop/sweep/su2_report.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/su2_report.cpp)).
+([`src/compop/sweep/su2_report.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/su2_report.cpp))
+prints the lines of the sweep, and `BlockHSeeder`
+([`src/compop/sweep/warmup.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/warmup.cpp))
+the line of a warm-up step.
 
 </Callout>
 
@@ -282,15 +336,19 @@ and `[ledger]` are not printed. The `[bondT]` and `[mem-forecast]` lines are the
 | time totals | `SweepTimers`, `cprof_add`, `CProfScope`, `BsPhase`, `bsprof_add`, `ProfSnap`, `prof_take_snap` | `include/compop/util/profiler.hpp`, `src/compop/util/cprof.cpp`, `src/compop/util/bsprof.cpp`, `src/compop/sweep/sweep_prof.cpp` |
 | host memory | `rss_sampler_start`, `rss_vmrss_mb`, `rss_vmhwm_mb`, `rss_phase_push`, `rss_phase_peaks_sweep` | `src/compop/util/rssmark.cpp` |
 | summary of a sweep | `prof_emit_summary` | `src/compop/sweep/sweep_prof.cpp` |
-| stored operators per rank | @eq-capacity-dist, @eq-capacity-repl: `renorm_doubles`, `StorePeaks` | `src/compop/sweep/sweep_prof.cpp`, `include/compop/util/profiler.hpp` |
+| stored operators per rank | @eq-capacity-dist, @eq-capacity-repl: `renorm_doubles`, `StorePeaks`, `store_peaks_note` | `src/compop/sweep/sweep_prof.cpp`, `include/compop/util/profiler.hpp` |
 | lines of a parallel run | `arrival_mark`, `arrival_report_and_reset`, `comm_ledger_report` | `src/compop/sweep/sweep_prof.cpp`, `src/compop/comm/commledger.cpp` |
-| bond header, `[vram2]`, `[ledger]` | `U1Ops::build` | `src/compop/sweep/ops_u1.cpp` |
+| `[solve]`, `[growload]` | `solve_probe_begin`, `solve_probe_end`, `prof_emit_summary` | `src/compop/sweep/sweep_prof.cpp` |
+| `[fill]` | the forming of $P$, $Q$ and $S$, sums in `prof_emit_summary` | `src/compop/algebra/comp_pq_forming.cpp`, `src/compop/heff/comp_s.cpp`, `src/compop/sweep/sweep_prof.cpp` |
+| waiting probe | `comm_skew_probe` | `src/compop/comm/commledger.cpp` |
+| GEMM dump and replay | `GemmDump`, `compop_gemm_replay` | `include/compop/matvec/gemm_dump.hpp`, `src/compop/matvec/gemm_dump.cpp`, `tools/gemm_replay/gemm_replay.cpp` |
+| bond header, `[vram2]`, `[ledger]` | `BondOps::build` | `src/compop/sweep/bond_ops.cpp` |
 | `[vram]` | `GpuExecutor` | `src/compop/backend/gpu/comp_bs.cu` |
 | `[bondT]`, `[mem-forecast]` | `BondStep` | `src/compop/sweep/bond_step.cpp` |
 | `[ledger-phase]`, `[vram2]` peaks | `sweep_ledger_phase_report`, `sweep_vram2_report_and_reset` | `src/compop/sweep/sweep_prof.cpp` |
 | allocator statistics | `malloc_summary` | `include/compop/util/malloc_compat.hpp` |
 | checksum of a plan | `[planhash]` | `src/compop/matvec/plan_hash.cpp` |
-| spin-adapted summary | `Su2Report` | `src/compop/sweep/su2_report.cpp` |
+| `[su2]` lines | `Su2Report`, `BlockHSeeder` | `src/compop/sweep/su2_report.cpp`, `src/compop/sweep/warmup.cpp` |
 | transport line | `make_run_context` | `src/compop/sweep/run_setup.cpp` |
 | device memory of the process | `gpu_vram_peak_mib`, `gpu_pool_peak_mib` | `src/compop/api/bindings.cpp` |
 | results of a run | `discarded_weight`, `sweeps_done`, `converged` | `include/compop/api/session.hpp` |

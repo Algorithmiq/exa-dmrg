@@ -101,12 +101,16 @@ eigenvalue problem is not solved. Such a sweep is called **frozen**. At each bon
 4. and $\Psi_b$ is transformed into the basis of the next bond
    ([chapter 3](/theory/03-algorithm)).
 
-The decimation of step 1 discards nothing. The retained state has at most $M$ non-zero
-Schmidt values at every bond ([chapter 2](/theory/02-compression)), because the run truncated it
-to that number, and the decimation keeps $M$ states. The isometry it returns spans exactly
-the states that occur in $\Psi_b$. Step 3 is necessary because an operator of a block and
-the left index of $\Psi_b$ must refer to the same basis states. After the growth through the
-new isometry they do, at every bond.
+The decimation of step 1 discards nothing. It keeps every eigenvector of the density matrix
+whose weight exceeds $10^{-14}$ of the largest, and at least $M$. A U(1) state has at most $M$
+non-zero Schmidt values at every bond ([chapter 2](/theory/02-compression)), because the run
+truncated it to that number, so the decimation keeps $M$ states, as the solve did. A
+spin-adapted state with $S > 0$ can need more: a multiplet of spin $S_\text{sys}$ on one side
+pairs with the spins $|S_\text{sys} - S|, \dots, S_\text{sys} + S$ on the other, so that one side
+can have more multiplets of non-zero weight than the $M$ multiplets of the other. The isometry
+the decimation returns spans exactly the states that occur in $\Psi_b$. Step 3 is necessary
+because an operator of a block and the left index of $\Psi_b$ must refer to the same basis
+states. After the growth through the new isometry they do, at every bond.
 
 The sweep therefore measures the retained state itself, without optimizing it further and
 without additional truncation. Two consequences can be checked: the trace of the
@@ -142,8 +146,10 @@ for the roots with non-zero weight.
 sets up the frozen run with one or two half sweeps. The bond step
 ([`src/compop/sweep/bond_step.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/bond_step.cpp))
 skips the solve when a `BondVisitor` is given and calls it on the last half sweep after the
-decimation. Without a solve the U(1) path takes the sector lists of the bond from
-`U1Ops::shape_of`. The visitor passes a `BondContext` to each `Observable` with its methods
+decimation. Without a solve the bond takes its sector lists from `BondOps::shape_of`
+([`src/compop/sweep/bond_ops.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/bond_ops.cpp)),
+and the decimation keeps the numerical rank (`rank_tol` of `decimate_sys_bs`, set to
+`kFrozenRankTol`). The visitor passes a `BondContext` to each `Observable` with its methods
 `needs`, `enumerate` and `finish`
 ([`include/compop/measure/observable.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/measure/observable.hpp)).
 `BondContext::root_view` gives the state of one root. A measurement sweep always evaluates
@@ -151,7 +157,8 @@ all observables that are already cached, so that every cached result describes t
 state, and the state it leaves replaces the retained one. With the host-offload
 ([chapter 10](/theory/10-memory#sec-mem-offload)) the pair operators are read where the solve
 reads them, in the A/B window and in the stash (`meas_ab_device`,
-`COMPOP_MEAS_AB_DEVICE`).
+`COMPOP_MEAS_AB_DEVICE`). A spin-adapted bond reads them in host memory and first reads
+them back from the spill files (@sec-meas-su2).
 
 </Callout>
 
@@ -533,9 +540,9 @@ formulas.
 
 <Callout title="In the code">
 
-`Su2Ops::measure`
-([`src/compop/sweep/ops_su2.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/ops_su2.cpp))
-calls `abelian_view`
+`BondOps::measure`
+([`src/compop/sweep/bond_ops.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/bond_ops.cpp))
+calls `abelian_view` for a spin-adapted bond
 ([`src/compop/measure/abelian_view.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/measure/abelian_view.cpp)),
 which uses `uncouple_block`, `uncouple_psi` and `uncouple`
 ([`src/compop/state/uncouple_su2.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/state/uncouple_su2.cpp)).
@@ -572,7 +579,7 @@ The direction of the first half sweep is set in `StartState`
 |---|---|---|---|
 | retained state | | `RetainedState` | `include/compop/sweep/retained.hpp`, `src/compop/sweep/driver.cpp` |
 | matrix product state | @eq-mps-orth | `state::Mps`, `SiteBlock`, `CentreBlock`, `Gauge`, `from_retained`, `validate`, `from_dense`, `to_dense`, `site_isometry`, `to_blockc` | `include/compop/state/mps.hpp`, `src/compop/state/mps.cpp` |
-| measurement sweep | @eq-meas-norm | `Session::measurement_sweep`, `BondStep`, `BondVisitor`, `BondContext`, `Observable`, `U1Ops::shape_of`, `U1Ops::measure` | `src/compop/api/session.cpp`, `src/compop/sweep/bond_step.cpp`, `include/compop/measure/observable.hpp`, `src/compop/sweep/ops_u1.cpp` |
+| measurement sweep | @eq-meas-norm | `Session::measurement_sweep`, `BondStep`, `BondVisitor`, `BondContext`, `Observable`, `BondOps::shape_of`, `BondOps::measure` | `src/compop/api/session.cpp`, `src/compop/sweep/bond_step.cpp`, `include/compop/measure/observable.hpp`, `src/compop/sweep/bond_ops.cpp` |
 | $\langle \hat S^2\rangle$ and one-orbital entropies | @eq-s2, @eq-spin-from-b, @eq-entropy-1 | `SpinEntropy`, `Measurements`, `fetch_B` | `src/compop/measure/spin_entropy.cpp`, `src/compop/measure/operator_source.cpp` |
 | density matrices | @eq-rdm-def, @eq-rdm-bond | `Rdm12`, `eval_owner`, `DenseSink`, `ElementSink`, `RootPair` | `src/compop/measure/rdm12.cpp`, `src/compop/measure/sink.cpp` |
 | factors and signs of an element | @eq-rdm-sign | `factor_element`, `resolve_side`, `fetch_A`, `fetch_B` | `src/compop/measure/element.cpp`, `src/compop/measure/operator_source.cpp` |
@@ -581,6 +588,6 @@ The direction of the first half sweep is set in `StartState`
 | mutual information | @eq-mi, @eq-mi-spinorb | `Session::mutual_information`, `PairEntropy` | `src/compop/api/session.cpp`, `src/compop/measure/pair_entropy.cpp` |
 | several roots | @eq-sa-rdm | `BondContext::root_view`, `Session::rdms`, `Session::sa_rdms`, `Session::measure_s2` | `include/compop/measure/observable.hpp`, `src/compop/api/session.cpp` |
 | overlap | @eq-overlap | `mps_overlap`, `MpsChain`, `OverlapSite`, `GpuOverlap` | `src/compop/state/overlap.cpp`, `include/compop/state/gpu_overlap.hpp`, `src/compop/backend/gpu/overlap.cu` |
-| spin-adapted states | | `Su2Ops::measure`, `abelian_view`, `uncouple_block`, `uncouple_psi`, `uncouple` | `src/compop/sweep/ops_su2.cpp`, `src/compop/measure/abelian_view.cpp`, `src/compop/state/uncouple_su2.cpp` |
+| spin-adapted states | | `BondOps::measure`, `abelian_view`, `uncouple_block`, `uncouple_psi`, `uncouple` | `src/compop/sweep/bond_ops.cpp`, `src/compop/measure/abelian_view.cpp`, `src/compop/state/uncouple_su2.cpp` |
 | continuing a run | | `Session::project`, `StartState` | `src/compop/api/session.cpp`, `src/compop/sweep/start_state.cpp` |
 | Python interface | | the methods of `Dmrg` | `src/compop/api/bindings.cpp` |

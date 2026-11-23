@@ -72,7 +72,7 @@ connects ket sector `ket[k]` to bra sector `bra[k]` (both are indices into the `
 sectors. For an operator with one $\Delta q$ there is at most one block per ket sector,
 so $n_\text{blocks} \le$ the number of sectors. (A complementary $Q$ of two different spins
 contains two shifts and has up to two blocks per sector.) Whether a block is allowed is
-decided by `sym_allows`
+decided by `SymmetryRules::allows`
 ([`include/compop/core/symmetry.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/core/symmetry.hpp)).
 Two refinements become relevant later:
 
@@ -134,7 +134,8 @@ blocks simply do not exist, so no projector or penalty term is required.
 <Callout title="In the code">
 
 [`DotBlockVec`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/core/blockvec.hpp)
-holds 16 channels `blk[dot_pair(c1, c2)]`, with `dot_pair(c1, c2)` equal to `c1*4 + c2`. Each
+holds 16 channels `blk[dot_pair(c1, c2)]`, with `SymmetryRules::dot_pair(c1, c2)` equal to
+`c1*4 + c2`. Each
 channel is a `BlockVec`, a list of allowed $(l, r)$
 sector blocks `{r0, c0, m}` with `m` the dense sub-matrix. The canonical block enumeration
 (the packed layout every GPU kernel uses) is `for_each_canonical_block()`.
@@ -233,7 +234,7 @@ the per-block GEMM weight (chapters 7 and 8 indicate each occurrence). The site-
 | concept | equation | type / function | file |
 |---|---|---|---|
 | sector list | @eq-secs | `SZ`, `SecRange`, `sector_ranges` | `include/compop/core/quantum_number.hpp`, `include/compop/core/blocksparse.hpp` |
-| block-sparse operator | @eq-blocksparsity | `BlockSparseOp` (+ shells `vrows`/`vcols`, `StubWhy`), `sym_allows`, `OpId` | `include/compop/core/blocksparse.hpp`, `include/compop/core/symmetry.hpp`, `include/compop/core/operand_id.hpp` |
+| block-sparse operator | @eq-blocksparsity | `BlockSparseOp` (+ shells `vrows`/`vcols`, `StubWhy`), `SymmetryRules::allows`, `OpId` | `include/compop/core/blocksparse.hpp`, `include/compop/core/symmetry.hpp`, `include/compop/core/operand_id.hpp` |
 | operator family store | | `OpStore<key>` | `include/compop/store/renorm_block.hpp` |
 | block-sparse $\Psi$ | @eq-target | `DotBlockVec`, `for_each_canonical_block` | `include/compop/core/blockvec.hpp`, `src/compop/matvec/comp_internal.hpp` |
 | block-sparse isometry | @eq-blockc | `BlockC::slice[4]` | `include/compop/decimate/renorm_bs.hpp` |

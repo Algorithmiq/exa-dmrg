@@ -459,8 +459,8 @@ mc.fcisolver.noise = [1e-3]*4 + [1e-4]*2 + [1e-5]*2   # sweep s at noise[s]; lat
 ```
 
 Sweep $s$ runs at amplitude `noise[s]` and the rest run clean. The mechanism is the engine's
-(`docs/api.md` describes what a noisy sweep actually perturbs); what the solver adds is
-that the schedule reaches **every path a solve can take** (cold, `mps_restart`, `ci_guess`, and
+(the noise schedule of the [Python API](/api) describes what a noisy sweep actually perturbs);
+what the solver adds is that the schedule reaches **every path a solve can take** (cold, `mps_restart`, `ci_guess`, and
 the `'fiedler-mi'` probe), so a run cannot end up partly noisy. The final sweep is always clean:
 the engine cuts a schedule that would leave it noisy (`gpu_dmrg.fit_noise_schedule`), and
 `kernel()` refuses such a schedule rather than cutting it, while `approx_kernel()` and the probe,
@@ -819,7 +819,10 @@ bootstrap both identify cards by **PCI bus id**, so a masked 1:1 binding is reco
 correct while two ranks masked onto the *same* card fail loudly. Passing `gpu_device`
 explicitly is a placement decision and is left alone.
 
-Chapter [11 · MPI parallelism](/theory/11-mpi) covers what the engine does with those ranks.
+Chapter [11 · MPI parallelism](/theory/11-mpi) covers what the engine does with those ranks,
+including the [2D grid](/theory/11-mpi#sec-mpi-2d) that `distribution='2d'` selects (U(1)
+only). Launching the script as `python -m mpi4py` stops all ranks when one of them raises,
+instead of leaving the others waiting in a collective.
 
 ## Bond-dimension ladders: drive the session, not the solver
 

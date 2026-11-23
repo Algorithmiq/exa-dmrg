@@ -28,9 +28,12 @@ s.cleanup()
 ```
 
 ```bash
-mpirun -n 4 python ground_state.py                       # four GPUs of one node
-srun -n 8 --gpus-per-task=1 python ground_state.py       # Slurm, also over several nodes
+mpirun -n 4 python -m mpi4py ground_state.py                  # four GPUs of one node
+srun -n 8 --gpus-per-task=1 python -m mpi4py ground_state.py  # Slurm, also over several nodes
 ```
+
+`python -m mpi4py` runs the script and stops all ranks when one of them raises an exception,
+instead of leaving the others waiting for it.
 
 Every rank executes the whole script. Three rules follow from this:
 
@@ -92,7 +95,7 @@ energy, dw = s.compute(max_bond=250, n_sweeps=30, e_conv=1e-8, noise=[1e-4] * 4 
 ```
 
 ```bash
-mpirun -n 4 --map-by slot:PE=12 python ground_state_cpu.py    # Open MPI: 12 cores per rank
+mpirun -n 4 --map-by slot:PE=12 python -m mpi4py ground_state_cpu.py   # Open MPI: 12 cores per rank
 ```
 
 ## Memory [#sec-ex-mpi-memory]
@@ -111,7 +114,36 @@ After every sweep the engine estimates the memory of the next one
 ([chapter 10](/theory/10-memory#sec-mem-plan)). With `plan_strict` set to 1 the run stops
 before a sweep that is not expected to fit. By default it prints a warning and continues.
 
-{/* TODO(perf): describe spin-adapted runs on several ranks after the perf merge */}
+## Spin-adapted runs on several GPUs [#sec-ex-mpi-su2]
+
+A spin-adapted session takes the communicator in the same way. Its pair operators and its
+complementary $S'$ are divided among the ranks, and the work of the $S'$ operators is split
+over the ranks by cost ([chapter 11](/theory/11-mpi#sec-mpi-su2)):
+
+```python
+s = Dmrg(h1e, eri, ecore, NELEC, 0, gpu=True, sym="su2", comm=comm, gpu_device="auto",
+         reorder="fiedler")
+energy, dw = s.compute(max_bond=250, n_sweeps=30, e_conv=1e-8)
+```
+
+The creation operators stay on every rank, so this part of the memory does not shrink with
+more ranks. The noise schedule and the 2D grid below are not available in this mode.
+
+## A grid of GPUs [#sec-ex-mpi-2d]
+
+On several nodes the ranks can be arranged as a grid whose rows lie within a node
+([chapter 11](/theory/11-mpi#sec-mpi-2d)). The forming of the complementary operators then
+exchanges its sources within a node, and only the rows of a column cross between the nodes:
+
+```python
+s = Dmrg(h1e, eri, ecore, NELEC, 0, gpu=True, comm=comm, gpu_device="auto",
+         reorder="fiedler", distribution="2d", dist2d_cols=4)
+```
+
+`dist2d_cols` is the number of columns, which must divide the number of ranks. With 0 it is
+the number of ranks per node, which must then be the same on every node. The launcher has to place the ranks node by node, so that
+consecutive ranks share a node. The results agree with those of the default distribution
+to rounding.
 
 ## Several calculations side by side [#sec-ex-farm]
 
@@ -145,7 +177,7 @@ if world.Get_rank() == 0:
 ```
 
 ```bash
-mpirun -n 6 python ladder.py
+mpirun -n 6 python -m mpi4py ladder.py
 ```
 
 The GPU index is taken from `local_gpu_device()` of the full communicator, because `"auto"`

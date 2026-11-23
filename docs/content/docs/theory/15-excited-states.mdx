@@ -242,7 +242,8 @@ The interleaved layout is `PsiLayout::wide_pos`, with `pack_cols` / `unpack_cols
 The Davidson side of a block apply is a `BlockLayout`, and an operator advertises its widest pass
 with `max_cols` and applies it with `apply_block_host` / `apply_block_device`
 ([`include/compop/solver/linear_operator.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/solver/linear_operator.hpp)).
-`GpuExecutor` takes `kcap` columns at most and rebinds its stage pointer arrays per column count
+`GpuExecutor` takes `kcap` columns at most, one for a plan over row ranges of its blocks
+(`MatvecPlan::sub_blocks`), and rebinds its stage pointer arrays per column count
 (`bind_cols`,
 [`src/compop/backend/gpu/comp_bs.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/backend/gpu/comp_bs.cu)),
 and `HostExecutor` runs the same layout with BLAS
@@ -284,7 +285,11 @@ runs with the free memory that the release of the `cre`/`des` region would add
 ([chapter 10](/theory/10-memory#sec-mem-roots)). When that fails too, one column remains. If the
 minimum subspace does not fit the device even then, all ranks run the solve on the host, where
 the same kind of ladder chooses the columns against the free host memory. The ranks agree on
-the figures first, so the choice is the same everywhere.
+the figures first, so the choice is the same everywhere. A spin-adapted bond whose operators
+were formed on the device has no host solve and stops instead
+([chapter 10](/theory/10-memory#sec-mem-su2)). A plan over row ranges of the blocks, as the
+matrix–vector product by cells of [chapter 11](/theory/11-mpi#sec-mpi-2d) builds it, applies
+one column at a time.
 
 <Callout title="In the code">
 

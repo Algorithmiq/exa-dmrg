@@ -75,7 +75,10 @@ The package finds the built engine in the directory `build` of the checkout. To 
 in another place, set the environment variable `COMPOP_MODULEPATH` to its directory.
 
 `cmake --build build -j` without `--target` also builds the tests, which
-`ctest --test-dir build -LE long` runs.
+`ctest --test-dir build -LE long` runs, and with the GPU backend the program
+`compop_gemm_replay`, which replays the matrix products of a bond
+([chapter 12](/theory/12-profiling#sec-prof-gemm)). It uses cuTENSOR when
+`-DCUTENSOR_ROOT` names an installation of it.
 
 ## Apptainer [#sec-install-apptainer]
 
@@ -167,17 +170,18 @@ access to the GPU driver of the host:
 apptainer exec --nv gpu_dmrg.sif python -u run.py
 ```
 
-Several GPUs of one machine are used with the MPI launcher of the image:
+Several GPUs of one machine are used with the MPI launcher of the image. `-m mpi4py` stops
+all ranks when one of them raises an exception, instead of leaving the others waiting:
 
 ```bash
-apptainer exec --nv gpu_dmrg.sif mpirun -np 4 --bind-to none python -u run.py
+apptainer exec --nv gpu_dmrg.sif mpirun -np 4 --bind-to none python -u -m mpi4py run.py
 ```
 
 On a cluster with a batch system the MPI launcher of the host starts the ranks instead, each
 of which runs in the container:
 
 ```bash
-srun --mpi=pmix -n 8 apptainer exec --nv gpu_dmrg.sif python -u run.py
+srun --mpi=pmix -n 8 apptainer exec --nv gpu_dmrg.sif python -u -m mpi4py run.py
 ```
 
 The MPI library of the host must then be compatible with the Open MPI 4.1 of the image through

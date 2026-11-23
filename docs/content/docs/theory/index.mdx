@@ -27,22 +27,24 @@ Reiher 2020). **Part II** describes the engine itself in detail.
 ## Part II: The engine
 
 5. [The Hamiltonian and complementary operators](/theory/05-complementary-operators): the
-   $O(K^2)$ operator families ($A/B$, $P/Q/S$), the µ-term decomposition, NC/CN, storage
-   modes.
+   $O(K^2)$ operator families ($A/B$, $P/Q/S$), the µ-term decomposition, NC/CN, the
+   canonical half and $P/Q$ formed on demand.
 6. [Block-sparse representation](/theory/06-block-sparse): sectors,
    `BlockSparseOp`/`OpStore`/`DotBlockVec`/`BlockC`, Jordan–Wigner parity in block form.
 7. [The $\sigma = H\Psi$ matvec](/theory/07-matvec): the batched-GEMM execution plan, the
-   two-stage contraction, device forming, the deterministic reduction, the Davidson solver.
+   two-stage contraction and the order of its products, device forming, the deterministic
+   reduction, the Davidson solver.
 8. [Renormalization and block growth](/theory/08-growth): recipes, the fused device
    build+projection, decimation and prediction internals, the warm-up.
-9. [GPU architecture](/theory/09-gpu): device residency, memory pools, chunk budgets,
-   determinism.
+9. [GPU architecture](/theory/09-gpu): copies through pinned buffers, batched and recorded
+   products, device residency, memory pools, chunk budgets, determinism.
 10. [Memory management](/theory/10-memory): what has to be stored, out-of-core paging, the A/B
     host-offload, the phases of a bond, the memory plan.
 11. [MPI parallelism](/theory/11-mpi): partial sums and their completion, owners, the
-    row-distributed Davidson solver, collective decisions, transports.
+    row-distributed Davidson solver, the split of the $S$ keys, the 2D grid, collective
+    decisions, transports.
 12. [Profiling and observability](/theory/12-profiling): the per-sweep summary, per-bond
-    lines, the block-store capacity model.
+    lines, the block-store capacity model, the replay of the products of a bond.
 13. [Measurements](/theory/13-measurements): the retained state, the measurement sweep,
     $\langle \hat S^2\rangle$, density matrices, entropies, mutual information, overlaps.
 14. [Starting points](/theory/14-starting-guesses): orbital order, the warm-up, a retained
