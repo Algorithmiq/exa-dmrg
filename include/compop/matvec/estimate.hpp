@@ -52,12 +52,14 @@ std::size_t estimate_formed_pq_doubles(const BlockShape& X,
 
 // The complementary S factors of the block X grown by its dot over `externals`: per key (orbital,
 // spin) this rank owns, one factor per distinct dot operator of its recipe, each the sector pairs
-// its shift allows. The Abelian labels.
+// its shift allows. With the S split (split) the parts are placed by cost, so a rank's share is
+// bounded by the even share of all keys plus one key. The Abelian labels.
 std::size_t estimate_comp_s_doubles(const BlockShape& X,
                                     const std::vector<int>& externals,
                                     bool sys_side,
                                     int rank,
-                                    int np);
+                                    int np,
+                                    bool split = false);
 
 // d_op of a bond's matvec from its block shapes, before the bond is built: the blocks it forms
 // and the blocks it uploads. Formed: the complementary P/Q factors of the complementary block

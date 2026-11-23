@@ -262,6 +262,10 @@ add_test(NAME compop_rdm_gpu COMMAND test_compop_rdm_gpu
 # Energy-convergence criterion (e_conv): early stop at the reference energy with the measurement
 # pass finished, an unreachable criterion exhausts n_sweeps (warning path), and the session
 # retains the early-stopped state correctly.
+# The S-split placement: parts tile every key, keep its cost, fill the least loaded ranks first.
+add_executable(test_compop_s_split test_compop_s_split.cpp)
+target_link_libraries(test_compop_s_split PRIVATE compop)
+add_test(NAME compop_s_split COMMAND test_compop_s_split)
 add_executable(test_compop_conv test_compop_conv.cpp)
 target_link_libraries(test_compop_conv PRIVATE compop)
 add_test(NAME compop_conv COMMAND test_compop_conv
@@ -421,6 +425,12 @@ set_tests_properties(compop_nan_audit PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=2"
 
 # The matvec plan's term chunking: exact under every U/V budget, and every chunk within it
 # (a run of terms that write no stage-1 intermediate still closes its chunk on the V extent).
+# The S split's term cost: the GEMM flops the U(1) expander emits, per cost key and per part unit.
+add_executable(test_compop_term_cost test_compop_term_cost.cpp)
+target_link_libraries(test_compop_term_cost PRIVATE compop)
+add_test(NAME compop_term_cost COMMAND test_compop_term_cost
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump)
+set_tests_properties(compop_term_cost PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=2")
 add_executable(test_compop_plan_chunks test_compop_plan_chunks.cpp)
 target_link_libraries(test_compop_plan_chunks PRIVATE compop)
 add_test(NAME compop_plan_chunks COMMAND test_compop_plan_chunks
@@ -880,6 +890,27 @@ add_test(NAME compop_sweep_gpu_np6
                  $<TARGET_FILE:test_compop_sweep>
                  ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635)
 set_tests_properties(compop_sweep_gpu_np6 PROPERTIES ENVIRONMENT "COMPOP_GPU=1;${COMPOP_MPI_ENV}")
+# The S split forced at small rank counts (COMPOP_S_SPLIT=2, every comp-S key in at least 4 parts):
+# the parts' rows downloaded from the device region (GPU) or cut from the host merge (CPU), the
+# coupling terms of a key applied by several ranks. Lossless H4: the energy is the reference.
+add_test(NAME compop_sweep_ssplit_mpi2
+         COMMAND ${COMPOP_MPI_GATE} --np 2 --timeout 300 --
+                 $<TARGET_FILE:test_compop_sweep>
+                 ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635)
+set_tests_properties(compop_sweep_ssplit_mpi2 PROPERTIES
+    ENVIRONMENT "COMPOP_S_SPLIT=2;COMPOP_S_SPLIT_PARTS=4;${COMPOP_MPI_ENV}")
+add_test(NAME compop_sweep_gpu_ssplit_mpi2
+         COMMAND ${COMPOP_MPI_GATE} --np 2 --timeout 300 --
+                 $<TARGET_FILE:test_compop_sweep>
+                 ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635)
+set_tests_properties(compop_sweep_gpu_ssplit_mpi2 PROPERTIES
+    ENVIRONMENT "COMPOP_GPU=1;COMPOP_S_DEVICE_REDUCE=1;COMPOP_S_SPLIT=2;COMPOP_S_SPLIT_PARTS=4;${COMPOP_MPI_ENV}")
+add_test(NAME compop_sweep_gpu_ssplit_np4
+         COMMAND ${COMPOP_MPI_GATE} --np 4 --timeout 300 --
+                 $<TARGET_FILE:test_compop_sweep>
+                 ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635)
+set_tests_properties(compop_sweep_gpu_ssplit_np4 PROPERTIES
+    ENVIRONMENT "COMPOP_GPU=1;COMPOP_S_DEVICE_REDUCE=1;COMPOP_S_SPLIT=2;COMPOP_S_SPLIT_PARTS=4;${COMPOP_MPI_ENV}")
 # A grow without a parent context: with the A/B stash off no grow has one, and the energy must
 # not move.
 add_test(NAME parentless_grow_2rank
@@ -1055,7 +1086,8 @@ set_tests_properties(
   compop_gpu compop_gpu_renorm gpu_resident compop_rdm_gpu
   compop_sweep_gpu compop_sweep_gpu_rolling compop_sweep_gpu_mpi2 compop_sweep_gpu_devred_mpi2
   compop_sweep_gpu_slabmix_mpi2 compop_sweep_gpu_handback_mpi2 compop_sweep_gpu_davdist_mpi2
-  compop_sweep_gpu_np6 parentless_grow_2rank
+  compop_sweep_gpu_np6 parentless_grow_2rank compop_sweep_ssplit_mpi2 compop_sweep_gpu_ssplit_mpi2
+  compop_sweep_gpu_ssplit_np4
   PROPERTIES SKIP_REGULAR_EXPRESSION "SKIP:")
 
 # One GPU per rank: the device a rank takes when the caller chose none, and the layout faults the

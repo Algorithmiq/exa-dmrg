@@ -404,6 +404,8 @@ compare, and diagnostics.
 | `s_device_reduce` | `COMPOP_S_DEVICE_REDUCE` | bool (false) | complete the matvec's complementary S as a device region also without a device transport (host-staged all-reduce). By default the device region is used only when NCCL or CUDA-aware MPI is up. A test switch |
 | `s_inflight` | `COMPOP_S_INFLIGHT` | int (2) | comp-S slab completions kept in flight while the next slab forms (2 = ping-pong) |
 | `owner_s_weight` | `COMPOP_OWNER_S_WEIGHT` | float (1.5) | matvec cost of one S key in units of an opposite-spin pair term; the balanced map gives the ranks that hold more S keys fewer pairs in the blocks up to the middle of the chain. 0 = S keys not counted. |
+| `s_split` | `COMPOP_S_SPLIT` | int (1) | split the matvec comp-S keys of a bond into parts (ranges of the row sectors of their operators) placed by cost: every rank's other matvec work plus the parts placed so far, largest part first on the least loaded rank. 0 = never (S keys whole, round robin by spin-orbital), 1 = when the ranks outnumber the S keys of the bond (two per orbital), 2 = at every rank count above one. U(1) only |
+| `s_split_parts` | `COMPOP_S_SPLIT_PARTS` | int (0) | with the split on, cut every comp-S key into at least this many parts where its rows and the rank count allow (a test lever); 0 = parts by cost alone |
 
 ### Decimation
 

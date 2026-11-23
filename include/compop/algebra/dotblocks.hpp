@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstddef>
+#include <functional>
 #include <map>
 #include <memory>
 #include <vector>
@@ -214,18 +215,31 @@ std::map<std::array<int, 2>, DotOp> build_comp_S_facs_sys_gpu(const RenormBlock&
 // DotOps (the others stay empty, see Distribution::s_key_owner). Collective.
 // Requires a CUDA device; multi-rank only (at 1 rank the reduce is a no-op, but the plain
 // build_comp_S_facs_*_gpu is used there). `ctx` as above (A/B stash source resolution).
+// The region slots of a comp-S key in region order: dot id, row and column sector, offset, dims.
+struct SSlot {
+    int did, ob, ok;
+    long off;
+    int rows, cols;
+};
+using SLayout = std::map<std::array<int, 2>, std::vector<SSlot>>;
+// Called once a call's region layout is known, with the dots its slots refer to: the S split of the
+// call's keys, or nullptr for whole keys on their S-key owners. A rank then downloads and returns
+// the rows of its parts only.
+using SPlacer = std::function<const SSplit*(const SLayout&, const std::vector<DenseMatrix>& dots)>;
 std::map<std::array<int, 2>, DotOp> build_comp_S_facs_env_gpu_reduced(const RenormBlock& X,
                                                                       int p,
                                                                       const Integrals& ints,
                                                                       const std::vector<int>& externals,
                                                                       const GpuBondCtx* ctx = nullptr,
-                                                                      const Distribution& dist = dist_1d());
+                                                                      const Distribution& dist = dist_1d(),
+                                                                      const SPlacer& place = {});
 std::map<std::array<int, 2>, DotOp> build_comp_S_facs_sys_gpu_reduced(const RenormBlock& X,
                                                                       int p,
                                                                       const Integrals& ints,
                                                                       const std::vector<int>& externals,
                                                                       const GpuBondCtx* ctx = nullptr,
-                                                                      const Distribution& dist = dist_1d());
+                                                                      const Distribution& dist = dist_1d(),
+                                                                      const SPlacer& place = {});
 
 // GPU forming of the folded block Hamiltonian H factor list (keep_h_fold=true) — the centre-site h, the
 // renormalized H^L/R, and the internal coupling (cre·comp_S, S_p·cre, A·comp_P, B·comp_Q + h.c.) as a

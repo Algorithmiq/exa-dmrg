@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "compop/comm/mpi.hpp"
+#include "compop/dist/distribution.hpp"
 #include "compop/matvec/executor.hpp"
 #include "compop/memory/query.hpp"
 #include "compop/store/estimate.hpp"
@@ -129,6 +130,10 @@ std::vector<int> range_orbs(int lo, int hi) {
     return o;
 }
 
+// The comp-S keys of one block a rank is counted to hold parts of with the S split: twice the four
+// parts of the even share a rank receives on average.
+constexpr std::size_t kSplitCre = 8;
+
 } // namespace
 
 std::size_t estimate_formed_pq_doubles(const BlockShape& X,
@@ -159,7 +164,8 @@ std::size_t estimate_comp_s_doubles(const BlockShape& X,
                                     const std::vector<int>& externals,
                                     bool sys_side,
                                     int rank,
-                                    int np) {
+                                    int np,
+                                    bool split) {
     const FactorSizes f(X);
     std::size_t per[2] = {0, 0};
     for (int s = 0; s < 2; ++s) {
@@ -170,6 +176,11 @@ std::size_t estimate_comp_s_doubles(const BlockShape& X,
         per[s] = (sys_side ? 3 : 4) * f.cre[s] + 2 * f.diag + f.aa[s][0] + f.aa[s][1] + f.flip[s] + 2 * f.cre[t];
     }
     std::size_t n = 0;
+    if (split && np > 1) {
+        for (std::size_t k = 0; k < externals.size(); ++k)
+            n += per[0] + per[1];
+        return (n + static_cast<std::size_t>(np) - 1) / static_cast<std::size_t>(np) + std::max(per[0], per[1]);
+    }
     for (int i : externals)
         for (int s = 0; s < 2; ++s)
             if (np <= 1 || compop_s_term_owner(i, s) == rank)
@@ -183,6 +194,7 @@ MatvecOpShape estimate_matvec_op(const MatvecOpIn& in) {
     const BlockShape& L = in.L && !in.L->empty() ? *in.L : vl;
     const BlockShape& R = in.R && !in.R->empty() ? *in.R : vr;
     const int c1 = in.b, c2 = in.b + 1, rank = in.rank, np = in.np;
+    const bool split = s_split_at(np, 2 * in.K);
     const bool sys_normal = (in.b + 1) <= (in.K - 1 - in.b);
     // the externals of the dot-extended halves: sys = L ⊗ c1, env = c2 ⊗ R
     std::vector<int> sys_ext = {c2};
@@ -193,15 +205,16 @@ MatvecOpShape estimate_matvec_op(const MatvecOpIn& in) {
     m.formed += sys_normal ? estimate_formed_pq_doubles(R, env_ext, false, rank, np)
                            : estimate_formed_pq_doubles(L, sys_ext, true, rank, np);
     // the complementary S of both halves: formed on one rank, uploaded owned above one
-    const std::size_t comp_s =
-        estimate_comp_s_doubles(L, sys_ext, true, rank, np) + estimate_comp_s_doubles(R, env_ext, false, rank, np);
+    const std::size_t comp_s = estimate_comp_s_doubles(L, sys_ext, true, rank, np, split)
+                               + estimate_comp_s_doubles(R, env_ext, false, rank, np, split);
     (np > 1 ? m.upload : m.formed) += comp_s;
     const BlockShape* blk[2] = {&L, &R};
     for (int x = 0; x < 2; ++x) {
         const BlockShape& X = *blk[x];
         const FactorSizes f(X);
         m.upload += 3 * f.diag; // identity, parity, H
-        // cre/des: uploaded both, or one copy per owned term operand of a region that leaves
+        // cre/des: uploaded both, or one copy per owned term operand of a region that leaves; with
+        // the S split also the cre of the keys the rank holds parts of, at most kSplitCre per block
         for (int o : X.orbs)
             for (int s = 0; s < 2; ++s) {
                 if (!in.cd_region)
@@ -209,6 +222,8 @@ MatvecOpShape estimate_matvec_op(const MatvecOpIn& in) {
                 else if (in.cd_copies && (np <= 1 || compop_s_term_owner(o, s) == rank))
                     m.upload += f.cre[s];
             }
+        if (in.cd_region && in.cd_copies && split)
+            m.upload += std::min<std::size_t>(2 * X.orbs.size(), kSplitCre) * std::max(f.cre[0], f.cre[1]);
         // the owned A/B: the normal block's pair terms; on one rank also the S forming's sources
         const bool normal = sys_normal == (x == 0);
         if ((normal || np <= 1) && !in.ab_resident[x])

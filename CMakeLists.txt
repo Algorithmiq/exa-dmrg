@@ -71,6 +71,7 @@ add_library(compop STATIC
   src/compop/core/wigner.cpp
   src/compop/decimate/renorm_bs.cpp
   src/compop/dist/dist_1d.cpp
+  src/compop/dist/s_split.cpp
   src/compop/heff/comp.cpp
   src/compop/heff/comp_build.cpp
   src/compop/heff/comp_h.cpp
@@ -90,6 +91,7 @@ add_library(compop STATIC
   src/compop/matvec/plan_su2.cpp
   src/compop/matvec/psi_layout.cpp
   src/compop/matvec/schedule.cpp
+  src/compop/matvec/term_cost.cpp
   src/compop/measure/abelian_view.cpp
   src/compop/measure/element.cpp
   src/compop/measure/observable.cpp
