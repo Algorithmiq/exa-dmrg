@@ -186,23 +186,36 @@ Two more were defects in the validation harness itself, not the interface: an il
 
 ## 6. On the ~1e-8 RDM residual, and determinism
 
-The RDM rows above agree at ~1e-8 while the energies agree at ~1e-14. That is **not** a
-tolerance being scraped — it is the engine's Davidson residual threshold, `dav_rtol`, whose
-default is 1e-7. Tightening it collapses the RDM agreement, while the energy barely moves,
+The RDM rows above agree at ~1e-8 while the energies agree at ~1e-14. They were measured with
+`dav_rtol` = 1e-7, the default at the time; the default is now 1e-6. That is **not** a
+tolerance being scraped — it is the engine's Davidson residual threshold, `dav_rtol`.
+Tightening it collapses the RDM agreement, while the energy barely moves,
 because δE ~ (δψ)² is second order:
 
 | `tuning={'dav_rtol': …}` | `dE` vs FCI | max abs `dm1a − fci` |
 |---|---|---|
-| 1e-7 (default) | 1.78e-15 | 1.71e-08 |
+| 1e-7 (default then) | 1.78e-15 | 1.71e-08 |
 | 1e-9 | 5.33e-15 | 2.19e-10 |
 | 1e-11 | 3.55e-15 | 1.01e-12 |
 | 1e-13 | 1.95e-14 | 1.33e-12 |
 
 I first guessed this was pyscf FCI's own convergence and **checked instead of asserting**:
 sweeping `fci.direct_spin1` `conv_tol` from 1e-10 to 1e-16 moves the residual not at all
-(3.74e-08 at every setting). It is ours, and it is a knob, not a defect. Anyone needing
-RDM-quality beyond 1e-8 — property evaluation rather than a CASSCF gradient — should raise
-`dav_rtol`. For CASSCF the default is already far below the orbital-gradient scale.
+(3.74e-08 at every setting). It is ours, and it is a knob, not a defect.
+
+At the default 1e-6 the energy is exact to ~1e-14 and the RDMs agree to ~1e-7 (H₆ chain,
+1.0 Å, STO-3G, CAS(6,6), M = 200, spin-summed RDMs):
+
+| `tuning={'dav_rtol': …}` | `dE` vs FCI | max abs `dm1 − fci` | max abs `dm2 − fci` |
+|---|---|---|---|
+| 1e-5 | 1.11e-11 | 8.47e-07 | 1.67e-06 |
+| 1e-6 (default) | 2.49e-14 | 5.69e-08 | 1.22e-07 |
+| 1e-7 | −5.33e-15 | 1.29e-08 | 2.66e-08 |
+| 1e-9 | −7.11e-15 | 3.28e-11 | 8.41e-11 |
+| 1e-11 | −1.15e-14 | 1.24e-12 | 2.46e-12 |
+
+Anyone needing RDM-quality beyond ~1e-7 — property evaluation rather than a CASSCF gradient —
+should tighten `dav_rtol`. For CASSCF the default is still far below the orbital-gradient scale.
 
 Two supporting facts, both measured:
 

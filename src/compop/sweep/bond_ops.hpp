@@ -188,7 +188,7 @@ private:
     CdWindow cd_window_;
     std::vector<double> weights_{1.0};
     double theta_next_ = std::numeric_limits<double>::quiet_NaN();
-    double dav_rtol_ = 1e-7;
+    double dav_rtol_ = 1e-6;
     double noise_lam_ = 0.0;
     int noise_seed_ = 0;
     int grow_dir_ = 0;

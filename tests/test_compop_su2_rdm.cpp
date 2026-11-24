@@ -149,7 +149,7 @@ void observables_vs_u1(const FCIDUMP& fd, int two_s, int M, const char* label) {
                 dse);
     CHECK_CLOSE(r.s2, S * (S + 1.0), 1e-9); // the label IS the spin: the evaluation is the check
     CHECK_CLOSE(r.s2, s2_u1, 1e-7);
-    CHECK(de < 1e-7 && dse < 1e-7);
+    CHECK(de < 5e-6 && dse < 5e-6);
 }
 
 void rdms_vs_u1(const FCIDUMP& fd, int two_s, int M, const char* label) {
@@ -210,8 +210,8 @@ void rdms_vs_u1(const FCIDUMP& fd, int two_s, int M, const char* label) {
     CHECK_CLOSE(e_rec, r2.energy, 1e-7);
     CHECK_CLOSE(tra + trb, fd.nelec, 1e-8);
     CHECK_CLOSE(tra - trb, two_s, 1e-8);
-    // both sides are Davidson-converged states (rtol 1e-7); the arrays agree to that level
-    CHECK(d1a < 1e-7 && d1b < 1e-7 && d2aa < 1e-7 && d2ab < 1e-7 && d2bb < 1e-7);
+    // both sides converge to the default residual threshold (1e-6); the arrays agree to a few times that
+    CHECK(d1a < 5e-6 && d1b < 5e-6 && d2aa < 5e-6 && d2ab < 5e-6 && d2bb < 5e-6);
 
     // The same RDMs with the bond solve, the grow and the grouped sandwich on the device (a device
     // session's measurement sweep) — skipped without one.

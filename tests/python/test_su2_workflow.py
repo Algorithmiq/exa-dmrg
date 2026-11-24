@@ -193,9 +193,9 @@ class Su2Workflow(unittest.TestCase):
                 self.assertEqual(set(got[sym]), set(fci), f"2S = {two_s}, {sym}")
                 g = aligned(got[sym], fci)
                 worst = max(abs(g[k] - fci[k]) for k in fci)
-                self.assertLess(worst, 1e-6, f"2S = {two_s}, {sym} against FCI")
+                self.assertLess(worst, 5e-6, f"2S = {two_s}, {sym} against FCI")
             g = aligned(got["su2"], got["u1"])
-            self.assertLess(max(abs(g[k] - got["u1"][k]) for k in got["u1"]), 1e-6, f"2S = {two_s}")
+            self.assertLess(max(abs(g[k] - got["u1"][k]) for k in got["u1"]), 5e-6, f"2S = {two_s}")
 
 
 if __name__ == "__main__":

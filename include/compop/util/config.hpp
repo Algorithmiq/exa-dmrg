@@ -58,7 +58,7 @@ struct Config {
     // COMPOP_HOST_DAVIDSON: keep the Davidson subspace in host memory; the matvec still runs on the device.
     bool host_davidson = false;
     // COMPOP_DAV_RTOL: residual-norm convergence threshold (host and device loops)
-    double dav_rtol = 1e-7;
+    double dav_rtol = 1e-6;
     // COMPOP_DAV_RTOL_WARM: looser rtol for the first dav_warm_sweeps sweeps (early sweeps refine the basis anyway —
     // tight per-bond convergence there buys nothing but matvecs). 0 = off (every sweep uses dav_rtol).
     double dav_rtol_warm = 0.0;

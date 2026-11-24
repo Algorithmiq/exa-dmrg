@@ -414,7 +414,7 @@ completes the sum. The starting vector is brought into the block structure of th
 ([`include/compop/solver/bond_solve.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/solver/bond_solve.hpp)),
 which discards a guess of which only rounding errors remain after the match, so that the
 solver starts as it would without one.
-The settings are the threshold `dav_rtol` (`COMPOP_DAV_RTOL`, default $10^{-7}$), a looser
+The settings are the threshold `dav_rtol` (`COMPOP_DAV_RTOL`, default $10^{-6}$), a looser
 threshold `dav_rtol_warm` for the first `dav_warm_sweeps` sweeps, the maximum size of the
 subspace `dav_maxdim` (`COMPOP_DAV_MAXDIM`, default 40), and `host_davidson`
 (`COMPOP_HOST_DAVIDSON`), which keeps the vectors in host memory in a GPU run.

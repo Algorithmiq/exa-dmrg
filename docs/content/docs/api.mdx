@@ -338,7 +338,7 @@ compare, and diagnostics.
 | tuning key | env var | type (default) | function |
 |---|---|---|---|
 | `dav_maxdim` | `COMPOP_DAV_MAXDIM` | int (40) | the largest Davidson subspace, in vectors, at least the solver's minimum (8, or 3 per root). The device memory the bond plan reserves for the subspace is set by `dav_reserve_dim` |
-| `dav_rtol` | `COMPOP_DAV_RTOL` | float (1e-7) | residual-norm convergence threshold of every bond solve |
+| `dav_rtol` | `COMPOP_DAV_RTOL` | float (1e-6) | residual-norm convergence threshold of every bond solve |
 | `dav_rtol_warm` | `COMPOP_DAV_RTOL_WARM` | float (0 = off) | LOOSER threshold for the first `dav_warm_sweeps` sweeps (early sweeps refine the basis anyway: tight per-bond convergence there only buys matvecs) |
 | `dav_warm_sweeps` | `COMPOP_DAV_WARM_SWEEPS` | int (0) | how many leading sweeps use `dav_rtol_warm` |
 | `host_davidson` | `COMPOP_HOST_DAVIDSON` | bool (false) | keep the Davidson subspace in host memory while the matvec still runs on the device. For debugging, and the path a bond falls back to when its subspace does not fit the device. Much slower |

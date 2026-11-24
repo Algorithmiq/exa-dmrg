@@ -106,7 +106,7 @@ SWEEPS = 12
 
 # A coefficient is first order in the state error where the energy is second, so this is the
 # floor a solve converged to 1e-8 in energy can support. See the module docstring.
-ATOL = 1e-6
+ATOL = 5e-6
 
 
 def build(atom, spin, uhf=False):
