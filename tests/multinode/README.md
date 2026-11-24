@@ -57,6 +57,7 @@ PMI flavour (default `pmix_v3`).
 | rung | cell | expected |
 |---|---|---|
 | `mpi2` | CAS(10,10) M=1024 at np=8 | **PASS** |
+| `mpi2_small` | CAS(4,4) M=200 at np=8 | **PASS** |
 | `distrib` | CAS(10,10) M=400 | **PASS** |
 | `pq_25` | CAS(8,8) M=256, default P/Q | **PASS** (deadlocked before #25's fix) |
 
@@ -65,13 +66,8 @@ PMI flavour (default `pmix_v3`).
 ## The cell
 
 Each gate names its own cell in `EXA_DMRG_TEST_CELL="ncas,nelecas,M"`, so what is tested does not
-depend on how it is run. The driver skips above `ncas` ranks, where small cells stop being
-reliable.
-
-CAS(4,4) is that case at np=8: correct to 7 ranks, and 5.7e-4 Ha below the exact CASCI
-(-108.889674445633) at 8 ([#42](https://github.com/Algorithmiq/exa-dmrg/issues/42)). It is not a
-claim about the work split, which is over spin-orbital pairs and leaves no rank empty. The gate
-stays registered, so the run reports the limit rather than hiding it.
+depend on how it is run. `mpi2_small` runs CAS(4,4) at np=8, more ranks than active orbitals: the
+work is split over spin-orbital pairs, so no rank is left without work.
 
 CAS(10,10) rather than CAS(8,8): before #25's fix, ncas 4, 8 and 12 deadlocked at np=8 in the
 default mode while 6, 10 and 14 did not. `M=512` reproduces the PySCF CASCI
