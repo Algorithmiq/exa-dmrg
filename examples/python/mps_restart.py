@@ -61,8 +61,7 @@ import time
 import numpy as np
 from pyscf import ao2mo, gto, lib, mcscf, scf
 
-import exa_dmrg.scf
-from exa_dmrg._engine import _import_compop
+from exa_dmrg import DMRGSCF, Dmrg
 
 # Defaults sized to run in ~2 minutes while still showing the effect. The cell is stretched on
 # purpose: at equilibrium N2 converges in 2 sweeps whatever you do, and a restart that replaces
@@ -93,7 +92,6 @@ print()
 # `Dmrg.restart` directly, so the mechanism is visible without CASSCF in the way. Converge
 # once, then hand the same session a rotated Hamiltonian and let it reuse the chain.
 
-q = _import_compop()
 
 mc = mcscf.CASCI(mf, NCAS, NELECAS)
 with lib.with_omp_threads(1):  # issue #6, see the module docstring
@@ -128,7 +126,7 @@ na = nb = NELECAS // 2
 print("[1] engine level — Dmrg.restart on a rotated Hamiltonian")
 
 t = time.time()
-cold = q.Dmrg(h1r, g2r, ecore, na + nb, 0, gpu=True)
+cold = Dmrg(h1r, g2r, ecore, na + nb, 0, gpu=True)
 e_cold, dw_cold = cold.compute(M, 20, warmup_bond=16, e_conv=1e-9)
 t_cold, sw_cold = time.time() - t, cold.sweeps_done()
 cold.cleanup()
@@ -137,7 +135,7 @@ print(
     % (e_cold, sw_cold, t_cold)
 )
 
-drv = q.Dmrg(h1, g2, ecore, na + nb, 0, gpu=True)
+drv = Dmrg(h1, g2, ecore, na + nb, 0, gpu=True)
 drv.compute(M, 20, warmup_bond=16, e_conv=1e-9)  # converge the original Hamiltonian
 
 # One sweep, from a trial. The chain it starts from is the converged state's own, so bond 0 solves
@@ -203,7 +201,7 @@ print(
 )
 rows = []
 for restart in (False, True):
-    mc = exa_dmrg.scf.DMRGSCF(mf, NCAS, NELECAS, max_bond=M)
+    mc = DMRGSCF(mf, NCAS, NELECAS, max_bond=M)
     mc.fcisolver.mps_restart = restart  # <-- the whole change
     mc.max_cycle_macro = MACRO
     mc.internal_rotation = True

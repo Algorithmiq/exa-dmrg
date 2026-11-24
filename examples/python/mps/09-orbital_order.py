@@ -30,12 +30,11 @@ import numpy as np
 from pyscf import ao2mo, gto, lib, scf
 from pyscf.fci import direct_spin1
 
-from exa_dmrg._engine import _import_compop
+from exa_dmrg import Dmrg
 from exa_dmrg.state import Mps
 from exa_dmrg.state import ci as ci_to_mps
 
 BOND, SWEEPS, CUT = 256, 12, 1e-4
-compop = _import_compop()
 
 mol = gto.M(atom="Li 0 0 0; H 0 0 1.6", basis="sto-3g", verbose=0)
 mf = scf.RHF(mol).run()
@@ -55,7 +54,7 @@ print("E(FCI)  = %.12f" % e_fci)
 
 def solve(h, g, tag):
     """One DMRG run, returned as an Mps."""
-    s = compop.Dmrg(
+    s = Dmrg(
         np.ascontiguousarray(h),
         np.ascontiguousarray(g),
         ecore,

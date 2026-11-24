@@ -59,8 +59,8 @@ def sync_orbitals(obj: CASObject, comm: Comm | None = None) -> CASObject:
     integral path, these attributes are the object's own state.
 
     Collective above one rank, which makes the shortcut constructors collective too
-    (``_install`` calls it): building one inside ``if rank == 0:`` deadlocks. docs/python/README.md
-    §7 has the sub-communicator pattern for a genuinely single-rank object.
+    (``_install`` calls it): building one inside ``if rank == 0:`` deadlocks. pyscf.mdx
+    @sec-mpi has the sub-communicator pattern for a genuinely single-rank object.
     """
     comm = _resolve_comm(comm)
     if comm is None:
@@ -238,7 +238,7 @@ def _sync_macro_(mc: CASObject) -> CASObject:
     The callback chains onto any existing one rather than replacing it, since ``mc.callback``
     is user-facing, and syncs ``envs['casscf']``, the object that runs. ``_finalize`` goes on
     the class (`_mixed`). Nothing is installed at all in a serial run. Neither hook is on
-    the `StockPyscfHelpers` list; docs/python/README.md §7 records them anyway.
+    the `StockPyscfHelpers` list; pyscf.mdx @sec-mpi records them anyway.
 
     The install gate asks the solver's own communicator, not the launcher: an explicit
     multi-rank ``comm`` is supported by ``_resolve_comm``, and ``launcher_size()`` deliberately

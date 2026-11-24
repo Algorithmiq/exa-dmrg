@@ -45,7 +45,7 @@ reconciles them. Two consequences are visible in the output:
   already the physical value and the doubly-occupied core contributes nothing.
 * **⟨S²⟩ with UHF orbitals needs three corrections** — the alpha/beta MO overlap on the active
   space, the spin of the broken-symmetry core, and the terms that couple the two.
-  `exa_dmrg.scf.spin_square(mc)` assembles all three; the solver's bare value is printed next
+  `exa_dmrg.spin_square(mc)` assembles all three; the solver's bare value is printed next
   to it to show how far off it is. (`mcscf.spin_square` cannot be used here at all: addons.py:833
   builds RDMs from `mc.ci` as a dense CI vector. On pyscf's own object it works, but leaves out
   the core-active terms, so `core_cas_terms` adds them before the comparison.)
@@ -87,7 +87,7 @@ from __future__ import annotations
 import numpy as np
 from pyscf import ao2mo, gto, mcscf, scf
 
-from exa_dmrg.scf import DMRGCASCI, spin_square
+from exa_dmrg import DMRGCASCI, spin_square
 
 NCAS = 6
 MAX_BOND = 4 ** (NCAS // 2)  # 64: exact for 6 active orbitals, so dw == 0
@@ -388,9 +388,7 @@ if unres_good:
     print(
         "    The solver measures the ACTIVE space in the same-spatial-basis convention,"
     )
-    print(
-        "    which is not physical once Ca != Cb. exa_dmrg.scf.spin_square(mc) adds the"
-    )
+    print("    which is not physical once Ca != Cb. exa_dmrg.spin_square(mc) adds the")
     print(
         "    alpha/beta MO overlap there, the spin of the broken-symmetry core, and the terms"
     )

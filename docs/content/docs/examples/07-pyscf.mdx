@@ -71,6 +71,10 @@ entropy = mc.fcisolver.orbital_entropy()
 mi = mc.fcisolver.mutual_information()
 ```
 
+`mc.export_state()` returns the converged state as an `Mps`, which can be stored and read out
+as determinants like the state of a session ([Measurements](/examples/06-measurements#sec-ex-dets),
+[PySCF interface](/pyscf#sec-mps-io)).
+
 The solver can also be assigned to a CASCI or CASSCF object that was created with PySCF:
 
 ```python

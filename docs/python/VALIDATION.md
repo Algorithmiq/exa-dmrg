@@ -1,4 +1,4 @@
-# Validation — PySCF `fcisolver` interface (`exa_dmrg.scf`)
+# Validation — PySCF `fcisolver` interface (`exa_dmrg`)
 
 A pure-Python DMRGCI/DMRGSCF interface letting stock `mcscf.CASCI` / `CASSCF` / `UCASCI` /
 `UCASSCF` drive the `compop` GPU DMRG engine, as [pyscf/dmrgscf](https://github.com/pyscf/dmrgscf)
@@ -75,7 +75,7 @@ imported.
 | `gpu_device = None` resolves to −1 with one rank and to the engine's choice (`"auto"`, one card per rank on each node) above one; explicit wins | OK |
 | `DMRGSCF`/`DMRGCASCI` dispatch RHF → `CASSCF`/`CASCI` and UHF → `UCASSCF`/`UCASCI`, install the solver, forward `solver_kwargs` | OK |
 | `DMRGCASCI` on a class with no `chkfile` attribute does not raise; `DMRGSCF` moves off the SCF's temp chkfile | OK |
-| `exa_dmrg.scf.spin_square` matches `mcscf.spin_square`'s keyword signature and restores `ab_ovlp` even when the measurement raises | OK |
+| `exa_dmrg.spin_square` matches `mcscf.spin_square`'s keyword signature and restores `ab_ovlp` even when the measurement raises | OK |
 | `DMRGCI`'s first three parameters stay `(mol, max_bond, e_conv)` — the `DMRGCI(mol, 6, 8)` trap | OK |
 
 Forbidden members must be **absent, not stubbed**: PySCF probes them with `getattr`, so a stub
@@ -98,7 +98,7 @@ that changes one fails here with an explanation instead of as a wrong energy dow
 | `UCASCI.get_h2eff()` returns **already-dense** `norb⁴` blocks — restoring them again corrupts H | shape check on a live `mcscf.UCASCI` | OK |
 | `UCASCI.get_h1eff()` returns a 2-tuple | length check | OK |
 | `solve_approx_ci` still short-circuits on `approx_kernel` — the single most load-bearing fact; without it DMRG-CASSCF cannot work at all | source inspection of `mc1step.CASSCF` *and* `umc1step.UCASSCF` | OK |
-| `mcscf.spin_square` still omits `fcisolver`, which is why `exa_dmrg.scf.spin_square` exists | source inspection of `mcscf.addons.spin_square` | OK |
+| `mcscf.spin_square` still omits `fcisolver`, which is why `exa_dmrg.spin_square` exists | source inspection of `mcscf.addons.spin_square` | OK |
 
 ## 3. Numerical validation vs pyscf oracles (GPU engine)
 
@@ -284,3 +284,292 @@ backend does not.
 coverage gap for `test_compop_{project,measure,rdm,conv}` — which construct
 `Session` with a hardcoded `RunOptions{}` (`gpu=false`) and so still have no GPU gate on the
 very surface this interface drives.
+
+## 9. The test suite
+
+How to run the suite, what each file gates, and how the defaults it pins were measured.
+
+```bash
+OMP_NUM_THREADS=4 just test       # pytest over tests/, after `just build`
+```
+
+Expect one `xfailed` and no failures — occasionally with one or two *skips* from
+`test_convergence_analysis.py`, whose trap cells are only deterministic single-threaded: the
+last-bit integral drift of #6 can move the fixed point those tests are about, so they skip with
+a reason rather than assert flakily. `just test` puts every file in one process, where
+`test_noise_escape.py`'s module-level `lib.num_threads(1)` happens to pin pyscf for everything
+collected after it, and `MKL_NUM_THREADS` is left alone. The three `xfail`s that
+used to live in `test_rdm1s.py`
+were a **retained-state engine defect**, fixed 2026-08-05. Those four atoms are the regression
+gate. The one remaining `xfail` is deliberate and open: it is `KnownTrap` in
+`test_truncated_convergence.py`, which pins issue #5 in the noise-free configuration it was
+measured in — `noise` escapes it (see below), the xfail records what happens without one. Cases that drive the engine skip themselves cleanly when no CUDA device is
+present, so the suite stays green on a GPU-less machine.
+
+Two families of pytest gate, split by what they need:
+
+| gate | needs | what it covers |
+|---|---|---|
+| `tests/test_contract.py` | nothing — no GPU, **no built extension** | the fcisolver contract: required members, forbidden ones absent, every upstream call shape binds, the guards, both integral conventions |
+| the other `tests/test_*.py` | the extension; a GPU for most cases | everything that actually solves — RDM conventions, N2 CAS(4,4) vs dmrgscf's published reference, the engine gates, the truncated regime, and the stock-PySCF driver surfaces end to end |
+
+`just test tests/test_rdm1s.py` runs one file. pytest collects `tests/test_*.py`, so a new test
+file needs no registration. The files whose cells sit near basin boundaries need the #6 integral
+drift pinned out, so run them at `OMP_NUM_THREADS=1`; `test_engine_gates.py` is the deliberate
+exception at 4, since one of its cases *is* the sentinel watching for that drift.
+
+**Driver surfaces** ([tests/test_mcscf_drivers.py](../../tests/test_mcscf_drivers.py))
+cover what PySCF does *after* the CI solve — `cas_natorb`, `canonicalize`, `analyze`,
+`as_scanner`, `density_fit`, `frozen`, `get_grad` — all of them fed by our RDMs, none of
+them failing loudly when a convention drifts. Four things that file records:
+
+* **Four unrestricted surfaces are unimplemented in PySCF itself**, not here:
+  `UCASCI.cas_natorb` raises `RuntimeError('TODO: UCAS natural orbitals')`
+  (`mcscf/addons.py:785`); `UCASCI` inherits the restricted `canonicalize`, which assumes an
+  int `ncore` and dies on the tuple; `UCASSCF` has no `get_grad` at all; and
+  `UCASSCF.density_fit().kernel()` dies in `mcscf/df.py:307` on `nao, nmo = mo.shape`, which
+  cannot unpack an (α, β) `mo_coeff`. Each is asserted against stock PySCF too, so an upstream
+  fix surfaces as a failure rather than a dead test.
+* **Density fitting reaches the solver by two routes, and the dispatch order is
+  load-bearing.** `mc.density_fit()` and a density-fitted mean field both end at
+  `DFCASSCF`/`DFCASCI`, and neither changes what we receive — DF rebuilds the active-space ERI
+  but keeps the same 4-fold packed `(npair, npair)` layout, so `_normalize_integrals` is
+  already right. The hazard is on the unrestricted side, and it is an *asymmetry in what PySCF
+  announces*. Going unrestricted → conventional is announced: `mcscf.UCASSCF`/`UCASCI` call
+  `mf.undo_df()` and warn, because DF-UCASSCF does not exist. Going UHF → restricted is not:
+  `mcscf/__init__.py:188` is a bare `mf.to_rhf()`, so `mcscf.DFCASSCF` swallows a UHF reference
+  and solves a spin-restricted problem — 16 mHa from the correct answer on O2 triplet
+  CAS(4,2+2), with nothing printed at any verbosity. That is why `DMRGSCF`/`DMRGCASCI` test
+  `isinstance(mf, scf.uhf.UHF)` **before** `with_df`. Swapping those two branches is a silent
+  wrong number, and it is gated.
+* **`make_rdm1` spin-traces where PySCF's UHF-FCI solver refuses to.** `direct_uhf.make_rdm1`
+  raises `ValueError: Spin trace for UHF-FCI density matrices.` because α and β RDMs sit in
+  different orbital bases for a UHF reference; ours returns the trace by design. Harmless
+  today — the unrestricted driver path uses `make_rdm12s` exclusively — but it is why
+  `canonicalize` gets further with our solver before failing, and it is pinned.
+* **DMRG-CASSCF needs a well-behaved orbital surface.** With `mps_restart` off (the default)
+  every macroiteration is a fresh DMRG run and the CI update is not perfectly smooth. On
+  N2/STO-3G CAS(4,4) the optimizer was still 4.7e-03 above PySCF with `|grad| = 1.7e-03`
+  after 12 macroiterations; on N2/cc-pVDZ CAS(4,4) plain, DF and frozen CASSCF all converge
+  to within 1.4e-09 with `|grad| ~ 3e-06`. Pick the reference accordingly before concluding
+  anything from a CASSCF comparison.
+
+**The multi-state boundary**
+([tests/test_multistate_boundary.py](../../tests/test_multistate_boundary.py))
+gates the ways PySCF can ask for more than one solve covers, each of which would fail
+*silently* rather than loudly. `state_average_mix_()` with one root per solver must keep
+working and stay exact; `fix_spin_()` must raise (see `docs/python/README.md` §8); a symmetry request must warn
+exactly once per run and still give the right energy. Several roots of one sector
+(`nroots`, `state_average_()`) are [tests/test_state_average.py](../../tests/test_state_average.py)'s.
+Two notes from building it:
+
+* The symmetry warning lands on the **driver's** stdout at the **driver's** verbosity, not
+  the solver's — `CASCI` passes its own Logger as the `verbose` kwarg and
+  `logger.new_logger` returns a Logger argument unchanged. Setting `fcisolver.verbose = 4`
+  under a quiet `mc` shows you nothing.
+* That file uses `symmetry='D2h'` rather than the natural Dooh on purpose. Under Dooh this
+  CAS(4,4) takes half of a 2D irrep and pyscf's own symmetry-adapted FCI refuses it
+  (`PointGroupSymmetryError: Incomplete 2D-irrep orbitals`). Our solver proceeds, since
+  ignoring irreps is what it does — leaving nothing to compare against.
+
+**Engine gates** ([tests/test_engine_gates.py](../../tests/test_engine_gates.py))
+are worth calling out, because `test_contract.py` only proves the gate kwargs are *accepted*
+— a signature check passes just as well if `_engine_kwargs()` drops one on the floor. That
+file sets each gate, runs a real solve, and holds it to what the gate promises: `ooc`,
+`ab_offload`, `form_resident`, `no_compshell` and a 1-rank `comm` must be **bit-identical**
+to the default (`==` on the energy, exact 0 on the RDMs); `dav_rtol` must move the result by
+the documented amount. Chunk budgets (`gpu_chunk_doubles`, `plan_batch`) are deliberately gated only on
+  correctness, never bit-identity — different chunk boundaries are allowed to change FP
+  summation order.
+
+**The truncated regime**
+([tests/test_truncated_convergence.py](../../tests/test_truncated_convergence.py))
+is the newest file and closes the suite's largest blind spot. Every *other* physics gate pins
+`max_bond` at `4**(ncas//2)` or above, where the MPS spans the full CI space: `dw` is 0, the
+energy is exact, and two sweeps converge it. In that regime DMRG is an expensive exact
+diagonalization, so nothing that only breaks under approximation can be seen — and three
+defects were living there at once: issue #5, the sweep-cap defaults (`docs/python/README.md` §8), and the dw-aware
+tolerance in `_common.rdm_tolerance`, which was written for truncated states and had never
+run with `dw > 0`. The file gates four things on H2O/6-31G CAS(8,6) below its ceiling:
+
+* **E(M) is monotone non-increasing and converges to CASCI.** Variationally the M-manifold
+  sits inside the M'-manifold for M' > M, so a *rise* is not truncation error — it means the
+  larger-M run converged to a worse stationary point.
+* **The measurement layer with `dw > 0`** — the energy-reconstruction invariant inside
+  `50*dw` (and *not* trivially inside it: `residual/dw` is 2-3 here, which is what pins that
+  50 to something measured), RDM traces and the `Sum_r dm2[p,q,r,r] = (N-1) dm1[p,q]`
+  identity exact despite truncation, and the entropy family consistent.
+* **The sweep schedule is observable** at M=8: a 2-sweep cap reports `converged = False` and
+  costs 2.9 mHa, and a tighter `e_conv` buys more sweeps and a lower energy. At the ceiling
+  none of that is measurable, which is exactly why the bad defaults survived.
+* **`KnownTrap`** pins issue #5 with stretched N2/STO-3G CAS(6,6), where M=64 converges to a
+  state 5.4e-02 above exact CI with `dw = 0.000e+00` and `converged() == True`. The
+  monotonicity test there is an `expectedFailure` on purpose, so it turns into a suite
+  *failure* the day the default changes rather than sitting silent like a skip. The rest of
+  the class passes and characterizes the trap — including the one diagnostic that fires
+  without a reference: `<S^2>` comes out **12** (S = 3, a septet) in a 2Sz = 0 run.
+
+**The knob that decides all of this is `warmup_bond`, and it moves the trap rather than
+removing it.** `warmup_bond = 0` (the default) makes the engine *seed the warm-up at
+`max_bond`*, handing the sweep the full variational manifold at the first bond. Changing the
+seed changes which fixed point the sweep finds, by a lot. Measured at M = 64:
+
+| cell | clean seeds | trapped seeds |
+|---|---|---|
+| N2/STO-3G CAS(6,6) r=2.0 | **8, 16** | 24, 32, 40, 48, 56, 64, max → +5.41e-02, `<S²>` = 12.0 (septet) |
+| OH/6-31G CAS(7,6) | **56, 64, max** | 8, 16, 24, 32, 40, 48 → +2.64e-03 |
+| N2/cc-pVDZ CAS(10,10) r=2.0 | **none** | best 48 at +3.31e-03; max → +7.73e-02, `<S²>` = 12.0 |
+
+The first two rows have **disjoint** clean sets — {8, 16} against {56, 64, max} — so no seed
+rule is safe in general, and the third cell traps at every seed tried. `warmup_bond` was
+therefore **left at its default of 0**; treat a second run at a different seed as a *trap
+diagnostic*, not as a cure. (Aborted experiment: defaulting to `min(max_bond, max(16,
+max_bond//8))` fixed both stretched-N2 cells and broke the OH doublet gate in
+`test_spin_multiplicities.py` by 2.6e-03.)
+
+The remedy is `DMRGCI.noise`, a per-sweep perturbative schedule — deterministic (operator- and
+hash-built, no RNG), so bit-reproducibility survives:
+
+```python
+mc.fcisolver.noise = (
+    [1e-3] * 4 + [1e-4] * 2 + [1e-5] * 2
+)  # sweep s at noise[s]; the rest clean
+```
+
+It fixes the OH/6-31G CAS(6,7) band that nothing else here could: +2.64e-03 at M = 16/32/40
+without it, CASCI to 1.4e-14 with that schedule at every rung — and the already-clean rungs
+(24, 48) stay clean. It applies to every path a solve can take — cold,
+`mps_restart`, `ci_guess`, and the `'fiedler-mi'` probe — and its final sweep is always clean,
+or the retained MPS would come off a noisy sweep and not be the optimum of its own basis: the
+engine cuts a longer schedule to `n_sweeps - 1` entries, and `kernel()` refuses one that is not
+SHORTER than `n_sweeps` (refused, not warned). Detection did not improve: `analyze_convergence` still cannot see the trap
+that the schedule removes.
+
+**How it combines with the two starting guesses was measured, and the two answers differ.** With `ci_guess`
+it composes — N2/STO-3G, all 10 orbitals, M = 16, distance to FCI:
+
+| | no schedule | with schedule |
+|---|---|---|
+| cold | +2.998e-01, 7 sweeps | +4.341e-02, 6 sweeps |
+| `ci_guess = 'cisd'` | +1.166e-02, 4 sweeps | +1.083e-02, 4 sweeps |
+
+The schedule improves the cold run 7x and still does not catch the trial one. It composes with
+`mps_restart` too, but the first measurement said otherwise and the correction is the useful
+part. On N2/cc-pVDZ CAS(10,10) at r = 2.0, M = 64 the trial column came back in a quintet
+(+2.9e-02, `<S²>` = 6.00) at every amplitude from 1e-3 to 1e-6. Noising one solve at a time
+shows the restart is not the cause: with noise on the **restart only** it lands +2.390e-03,
+`<S²>` = 0 — just below the noiseless restart's +2.406e-03. The quintet is produced by the
+ordinary `compute()` on the unrotated Hamiltonian, before any MPS is reused, and the restart
+transports it faithfully. Forcing all 30 sweeps with `e_conv = 0` changes nothing, so an early
+stop inside the noisy phase is not it either.
+
+So the caution belongs on `noise` alone: that cold run goes from +3.4e-03 (`<S²>` = 0) to
++2.9e-02 (`<S²>` = 6) when a schedule is switched on, and stays there through 22 clean sweeps.
+Block2 at the same bond dimension, forced to `SymmetryTypes.SZ` so it has the same freedom to
+leave the singlet, does not — same schedule, `<S²>` = 0, slightly improved. The two engines
+agree to 3e-04 on this cell without noise. `examples/compop/restart_trap_sweep.py` reruns the
+comparison (`NOISE=1e-3,1e-3,...`) and reports the trial's own on-H energy as its own column, so
+a trapped precondition cannot be misread as a restart effect again.
+
+Note also that `<S²>` is **not** a universal detector even though it is the best one
+available: it catches the septet traps above, but the OH trap sits at the correct
+`<S²>` = 0.75 throughout.
+
+The interactive counterpart is
+[examples/compop/convergence_ladder.py](../../examples/compop/convergence_ladder.py) — run a
+bond-dimension ladder, get the verdict and the dw-extrapolation, and diff two runs with
+`--json` / `--baseline` to tell whether an escaping method actually escapes.
+
+**Three more files close holes where a defect would be silent rather than loud:**
+
+* **The `approx_kernel` schedule**
+  ([test_approx_schedule.py](../../tests/test_approx_schedule.py)). `test_contract.py`
+  proves `approx_kernel` exists and binds; nothing proved it was *cheaper*. A solver whose
+  `approx_kernel` quietly ran the full schedule passes every existing test and every energy
+  assertion — it is just slower, in the inner loop of every CASSCF. A stub `_core`
+  records the exact `compute(...)` each entry point issues (the only way to observe `e_conv`,
+  which is not stored anywhere), and a real solve at `max_bond = 24` confirms fewer sweeps is
+  less work. It also pins the `tol` arithmetic, which reads backwards: pyscf passes
+  `tol = max(conv_tol, norm_gorb**2 * .1)`, *large* early, and `max(approx_e_conv, tol)` means
+  a large early `tol` **loosens** the solve while a small late one is ignored. `approx_e_conv`
+  is a floor, never a ceiling. `UCASSCF` passes no `tol` at all, so that refinement never
+  fires on the unrestricted path.
+* **OOC under real pressure** ([test_ooc_at_scale.py](../../tests/test_ooc_at_scale.py)).
+  `test_engine_gates.py` gates `ooc=1` for bit-identity on six orbitals at `max_bond = 16`,
+  where the operators fit in a few MB and the pager can be correct by doing almost nothing.
+  This runs CAS(10,10) at `max_bond = 256`, which writes ~95 MiB across ~70 files, and
+  asserts the same bit-identity (`==` on the energy and `dw`, exactly 0 on the RDMs) *plus*
+  that the paging happened at all — the byte count is asserted, not assumed, because
+  otherwise every check is satisfied by an `ooc` flag that was accepted and ignored. It also
+  gates that `cleanup()` removes the scratch tree, which nothing else would notice.
+* **Unrestricted active-space edges** (`UnrestrictedActiveSpaceEdges` in
+  [test_unrestricted_dmrgci_O2.py](../../tests/test_unrestricted_dmrgci_O2.py)).
+  `ncore_a != ncore_b` — which pyscf allows and gates upstream, and which makes the two
+  `h1eff` blocks differ by far more than the UHF orbitals alone (`max|ha - hb| = 1.5` on OH)
+  — plus zero-core and zero-virtual (`ncas == nao`) on both the restricted and unrestricted
+  paths. All match pyscf to 1e-15. Note the `(ncore, nelecas)` pair must be chosen together:
+  pyscf asserts, with an empty message, on any inconsistent combination.
+
+**Is the GPU actually being used?** `TheGpuPathIsActuallyTaken` in
+[test_engine_gates.py](../../tests/test_engine_gates.py) is the only gate that answers
+this, and it exists because the demotion is silent by construction: the engine computes
+`use_gpu = opts.gpu && gpu_available()`, so a build without CUDA, a broken driver or a
+stray `CUDA_VISIBLE_DEVICES=` gives *correct* energies on the CPU block-sparse executor with
+no warning — that executor is both the deliberate fallback and the correctness oracle, so
+nothing downstream looks wrong. Only the wall clock changes. Note that `requires_engine`
+establishes a device *exists*, not that the engine used it.
+
+The gate runs one solve per arm in a **fresh subprocess**, because `gpu_vram_peak_mib()` is a
+process-wide high-water mark and an in-process check would already be non-zero from an
+earlier test. Measured:
+
+| arm | wall clock | `gpu_vram_peak_mib()` | `gpu_pool_peak_mib()` |
+|---|---|---|---|
+| shipped (`gpu = True`) | **15.1 s** | 761.8 | 414.9 |
+| forced `gpu = False` | 56.8 s | **0.0** | **0.0** |
+
+on N2/cc-pVDZ CAS(10,10) at `max_bond = 200` — a **3.8×** difference that would otherwise
+read as "the box is busy today". `nvidia-smi --query-compute-apps` independently confirms the
+process holding device memory. The two paths agree on the energy to 1.4e-14, inside the
+`< 1e-10` GPU-vs-CPU tolerance the layered-oracle discipline specifies.
+
+`gpu` is deliberately **not** a constructor keyword — it is hardcoded `self.gpu = True` and
+passed explicitly to the engine rather than left to `COMPOP_GPU`, which several session
+code paths ignore. There is no `gpu` key in the `tuning` table either, so the only way to
+reach the CPU executor is to assign the attribute by hand, which is what the control arm of
+that gate does and the one legitimate use.
+
+Run `tests/test_contract.py` first when something breaks: it is the fast one, it cannot be masked
+by a build failure, and it is what catches the *invisible* regression — adding a
+`contract_2e` or `large_ci` reroutes PySCF into dense CI algebra without failing any test
+that computes an energy.
+
+### Bond-dimension ladders
+
+A projected ladder is **not** simply a cheaper substitute for independent runs, in either
+direction: ramping up carries a trap on stretched N2/cc-pVDZ CAS(10,10) (32 → … → 256 ends
+77 mHa above a cold M=256 run, at `dw = 0`) and *escapes* one on stretched N2/STO-3G CAS(6,6),
+where a cold M=64 run lands in a septet 5.4e-02 high while the projected ladder reaches exact
+CI. Both are gated in
+[test_project_ladder.py](../../tests/test_project_ladder.py). Compare the two before
+trusting either — [examples/compop/convergence_ladder.py](../../examples/compop/convergence_ladder.py)
+does exactly that as its `cold` and `ramp` strategies.
+
+### Entropies and mutual information
+
+**The entropies and the mutual information describe whatever state the sweep retained.** All three
+are built from the same measurement pass as the RDMs, and they have *no self-check of their
+own*. Historically that mattered a great deal: while the retained-state defect was open
+(fixed 2026-08-05, `docs/python/README.md` §8), BeH2 CAS(4,4) gave `S1 = [0.0248, 0.0008, 0.0139, 0.0139]` with max
+MI 0.0123 on a good run and `[0.0136, 0.6931, 0.9164, 0.3446]` with max MI 0.6382 on a bad
+one — a **52× inflated** entanglement picture, with every structural bound (non-negativity,
+MI diagonal zero, MI symmetry, `S1 ≤ ln 4`, `S1s ≤ ln 2`) satisfied in *both* cases. None of
+those bounds is a detector; the energy-reconstruction invariant is (`docs/python/README.md` §8).
+
+Two things worth keeping from that episode, now that it is fixed. `0.693147 = ln 2` exactly,
+an occupation pinned at ½, is the fingerprint of a scrambled state rather than a physical
+result. And the one cross-check that *does* have teeth is gated in the suite: for a
+number-conserving state the one-spin-orbital density matrix is `diag(1−n, n)`, so
+`spin_orbital_entropy()` must equal the binary entropy of the `make_rdm1s` diagonal — it
+matches to 1e-16, which is how we know the entropy code itself was faithful all along and was
+merely reporting the state it was given.

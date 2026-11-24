@@ -9,8 +9,8 @@ and which example runs it.
 
 Runnable versions of everything here live in
 [`examples/python/mps/`](https://github.com/Algorithmiq/exa-dmrg/tree/main/examples/python/mps) —
-short, one idea each, all on H2O/STO-3G with every orbital active so pyscf's own CISD and FCI are
-independent references.
+short, one idea each, on H2O/STO-3G with every orbital active (LiH/STO-3G in `09`) so pyscf's own
+CISD and FCI are independent references.
 
 ## What is what
 
@@ -105,7 +105,9 @@ truncation makes the blocks smaller rather than fewer.
 ## Getting the engine's own state
 
 `export_isometries()` gives the basis; `export_state()` adds the retained two-site centre, and
-`Mps.from_engine()` assembles it (`06-export_the_engine_state.py`).
+`Mps.from_engine()` assembles it (`06-export_the_engine_state.py`). From a PySCF run,
+`mc.export_state()` returns the same object, with the solver's orbital order recorded
+(`10-from_a_pyscf_run.py`, and [PySCF interface](/pyscf#sec-mps-io)).
 
 The one subtlety is that a sweep half updates one isometry side and leaves the other belonging to
 the previous half, so **which side is fresh depends on the parity of the sweep count**: an odd
@@ -120,7 +122,7 @@ set trims nothing, since such a tensor's singular values are all 1 and the weigh
 reaches a padded direction is in the tensors to its *left*. `exa_dmrg.state.ci.mps_schmidt_weights` is
 what shows that.
 
-## Reading it back out as determinants
+## Reading it back out as determinants [#sec-mps-dets]
 
 `to_fcivec()` enumerates every $(\alpha, \beta)$ string pair, so it stops being possible long
 before DMRG does. `mps.dets()` searches the MPS instead, and returns the determinants above the
@@ -248,10 +250,10 @@ permutation dangerous: it is correct on exactly the determinants anyone checks b
        og run       permuted     permuted + order=
 0      220000       002020       220000
 1      200002       202000       200002
-2      20b00a       ab2000       20b00a
-3      20a00b       ba2000       20a00b
-4      2ba000       0b20a0       2ab000
-5      2ab000       0a20b0       2ba000
+2      20a00b       ba2000       20a00b
+3      20b00a       ab2000       20b00a
+4      2ab000       0a20b0       2ba000
+5      2ba000       0b20a0       2ab000
 ```
 
 Against pyscf's own determinant list, over the 60 determinants above $10^{-4}$:
@@ -333,8 +335,8 @@ list.
 
 ## Reference
 
-The format, the free functions and the full API are in
-[`docs/python/README.md`](https://github.com/Algorithmiq/exa-dmrg/blob/main/docs/python/README.md); the
-engine calls are in [Python API](/api), and the fcisolver side in
-[PySCF interface](/pyscf). Gates:
-`just test tests/test_mps_io.py tests/test_mps_state.py tests/test_mps_dets.py tests/test_mps_engine_state.py tests/test_ci_to_mps.py`.
+Every `Mps` method is in [Python API](/api#sec-api-mps), with the engine calls; the free
+functions of `state.ci` and `state.io` are in
+[`docs/python/README.md`](https://github.com/Algorithmiq/exa-dmrg/blob/main/docs/python/README.md), and the
+fcisolver side in [PySCF interface](/pyscf). Gates:
+`just test tests/test_mps_io.py tests/test_mps_state.py tests/test_mps_dets.py tests/test_mps_quimb.py tests/test_mps_overlap.py tests/test_mps_engine_state.py tests/test_ci_to_mps.py`.

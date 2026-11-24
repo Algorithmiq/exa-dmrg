@@ -102,8 +102,7 @@ import time
 import numpy as np
 from pyscf import ao2mo, fci, gto, mcscf, scf
 
-from exa_dmrg._engine import _import_compop
-from exa_dmrg.scf import DMRGCI
+from exa_dmrg import DMRGCI, Dmrg
 
 # --------------------------------------------------------------------------- systems
 #
@@ -330,12 +329,11 @@ def strategy_ramp(case, ladder, opts):
     the only way a ladder stays on ONE Hamiltonian, since `mc.get_h1eff()` is not
     byte-reproducible.
     """
-    q = _import_compop()
     na, nb = case["nelecas"]
     kw = {"gpu": True}
     if opts.n_threads:
         kw["n_threads"] = opts.n_threads
-    drv = q.Dmrg(case["h1e"], case["eri1"], case["ecore"], na + nb, na - nb, **kw)
+    drv = Dmrg(case["h1e"], case["eri1"], case["ecore"], na + nb, na - nb, **kw)
     out = []
     try:
         for i, max_bond in enumerate(ladder):

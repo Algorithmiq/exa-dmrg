@@ -45,7 +45,7 @@ external solver `mc.ci` is an opaque token — ours is a run counter — so the 
 `AssertionError`. It is not usable with an MPS, and no amount of interface work fixes it
 from this side.
 
-`exa_dmrg.scf.spin_square(mc)` is the replacement: same signature, the same two pieces
+`exa_dmrg.spin_square(mc)` is the replacement: same signature, the same two pieces
 (active space + core) with the active part from the engine's measurement, plus the terms that
 couple them. Those are the overlap of each core orbital with the active orbitals of the other
 spin, contracted with the active 1-RDM; `mcscf.spin_square` leaves them out, so it reads 3.91
@@ -66,7 +66,7 @@ from __future__ import annotations
 import numpy as np
 from pyscf import gto, mcscf, scf
 
-from exa_dmrg.scf import DMRGSCF, spin_square
+from exa_dmrg import DMRGSCF, spin_square
 
 NCAS = 4
 MAX_BOND = 4 ** (NCAS // 2)  # 16: exact for a 4-orbital active space (dw == 0)
@@ -155,14 +155,14 @@ def run_case(label, spin, nelecas):
     mc.verbose = 0
     mc.conv_tol = 1e-10
     e_gpu = mc.kernel()[0]
-    ss_gpu, mult_gpu = spin_square(mc)  # exa_dmrg.scf.spin_square, not mcscf's
+    ss_gpu, mult_gpu = spin_square(mc)  # exa_dmrg.spin_square, not mcscf's
     print("* %-14s exa-dmrg E(UCAS) = %.15g" % (label, e_gpu))
     print("  %-14s          S^2 = %.6f, 2S+1 = %.6f" % ("", ss_gpu, mult_gpu))
     print(
         "  dE = %.2e    dS^2 = %.2e    dw = %.1e"
         % (abs(e_gpu - e_ref), abs(ss_gpu - ss_ref), mc.fcisolver.discarded_weight())
     )
-    # Show what exa_dmrg.scf.spin_square() assembled, to make the corrections visible.
+    # Show what exa_dmrg.spin_square() assembled, to make the corrections visible.
     nc = mc.ncore
     ovlp = mc._scf.get_ovlp()
     mocore = (mc.mo_coeff[0][:, : nc[0]], mc.mo_coeff[1][:, : nc[1]])
@@ -272,4 +272,4 @@ print(
     "\nNote mcscf.spin_square(mc) itself CANNOT be used here: it builds RDMs from mc.ci"
 )
 print("as a dense CI vector (addons.py:833 omits the fcisolver argument) and raises")
-print("AssertionError on an MPS token. exa_dmrg.scf.spin_square(mc) takes its place.")
+print("AssertionError on an MPS token. exa_dmrg.spin_square(mc) takes its place.")

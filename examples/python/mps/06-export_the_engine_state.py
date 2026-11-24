@@ -36,13 +36,12 @@ import numpy as np
 from pyscf import ao2mo, fci, gto, lib, scf
 from pyscf.fci import direct_spin1
 
-from exa_dmrg._engine import _import_compop
+from exa_dmrg import Dmrg, gpu_device_count
 from exa_dmrg.state import Mps
 
 M = 64
 
-q = _import_compop()
-if not q.gpu_device_count():
+if not gpu_device_count():
     print(
         "SKIP: no GPU. The engine is GPU-only and a GPU build without a card falls back to CPU stubs (issue #19)."
     )
@@ -62,7 +61,7 @@ e_fci = float(fci.FCI(mf).kernel()[0])
 print("E(FCI) = %.12f\n" % e_fci)
 
 for n_sweeps in (8, 7):
-    s = q.Dmrg(h1e, eri, ecore, sum(nelec), 0, gpu=True)
+    s = Dmrg(h1e, eri, ecore, sum(nelec), 0, gpu=True)
     e_engine, _ = s.compute(M, n_sweeps, M // 2)
     mps = Mps.from_engine(s)  # the retained state, centre included
     dm1a, dm1b = s.make_rdm1()

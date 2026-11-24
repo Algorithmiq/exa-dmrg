@@ -314,7 +314,7 @@ class DMRGCI(lib.StreamObject):
         # --- the two starting guesses, both off by default ---
         # A trial decides which basin a noiseless sweep settles into, so either one changes
         # where a run converges, not only how fast. That is why both are opt-in; the payoff is
-        # in docs/python/README.md and docs/content/docs/pyscf.mdx @sec-ciguess.
+        # in docs/content/docs/pyscf.mdx @sec-ciguess.
         #
         # `mps_restart` reuses the retained isometries as the next solve's warm-up seed (the blocks
         # are rebuilt from the new integrals — they must be). Cheaper after a small orbital

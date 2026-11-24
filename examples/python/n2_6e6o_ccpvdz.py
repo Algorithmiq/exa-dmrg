@@ -24,7 +24,7 @@ from __future__ import annotations
 
 from pyscf import gto, mcscf, scf
 
-from exa_dmrg.scf import DMRGCASCI, DMRGSCF
+from exa_dmrg import DMRGCASCI, DMRGSCF
 
 mol = gto.M(
     atom="N 0 0 0; N 0 0 1.098",
