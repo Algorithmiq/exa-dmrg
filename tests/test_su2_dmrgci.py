@@ -18,10 +18,13 @@ N2/STO-3G CAS(6,6), whose exact energies are independent numbers from PySCF's ow
 
 - the singlet ground state vs ``fci.direct_spin1`` in the (3,3) sector,
 - the lowest TRIPLET vs the same solver in the (4,2) sector — Sz = 1 excludes the singlet, so
-  its ground state IS the lowest triplet (and equals the second (3,3) root). ``spin = 2`` means
-  2S here, not 2Sz, which is the one interface difference of the mode; ⟨S²⟩ must come out 2,
+  its ground state IS the lowest triplet (and equals the second (3,3) root). ⟨S²⟩ must come out 2,
 - CASSCF (mc2step) vs PySCF's own CASSCF: the orbital optimization closes the loop over
   ``make_rdm12``, so it also gates that the spin-adapted RDMs are the ones CASSCF consumes.
+
+2S is na - nb of the ``nelecas`` PySCF passes, whatever ``mol.spin`` is; a ``spin`` assigned to
+something else raises, as do nb > na and UHF orbitals. An integer ``nelec`` (a direct call) takes
+2S from ``spin``. O2/STO-3G (``mol.spin = 2``) gates an open-shell CASCI and CASSCF against PySCF.
 
 Most gates run on the CPU, so they need the extension but no device; the device and out-of-core
 gates compare against the CPU run. Orbital reordering is a relabelling of the spatial orbitals
@@ -37,7 +40,7 @@ from _common import requires_engine_cpu
 from pyscf import fci, gto, mcscf, scf
 
 from exa_dmrg.reorder import invert_order, reorder_integrals
-from exa_dmrg.scf import DMRGCI, analyze_convergence
+from exa_dmrg.scf import DMRGCASCI, DMRGCI, analyze_convergence
 
 mol = gto.M(atom="N 0 0 0; N 0 0 1.1", basis="sto-3g", verbose=0)
 mf = scf.RHF(mol).run()
@@ -66,10 +69,12 @@ def eri_full(eri):
     return ao2mo.restore(1, np.asarray(eri), NCAS)
 
 
-def solver(two_s, max_bond=60, n_sweeps=8):
+def solver(two_s=None, max_bond=60, n_sweeps=8):
+    """A CPU spin-adapted solver; ``two_s`` assigns ``spin``, None leaves it to ``nelecas``."""
     s = DMRGCI(mol, max_bond=max_bond, n_sweeps=n_sweeps, e_conv=1e-10, sym="su2")
     s.gpu = False
-    s.spin = two_s
+    if two_s is not None:
+        s.spin = two_s
     return s
 
 
@@ -94,14 +99,13 @@ class TestSpinAdaptedCASCI(unittest.TestCase):
         e0, ss0 = exact((3, 3), nroots=2)
         self.assertAlmostEqual(e0[1], e_ref, places=8)
         self.assertAlmostEqual(ss0[1], 2.0, places=8)
-        mc = mcscf.CASCI(mf, NCAS, NELECAS)
-        mc.fcisolver = solver(2)  # 2S = 2 — the multiplet, not a projection
+        mc = mcscf.CASCI(mf, NCAS, (4, 2))
+        mc.fcisolver = solver(2)  # agrees with na - nb
         e = mc.kernel()[0]
         self.assertAlmostEqual(e, e_ref, places=8)
-        ss, mult = mc.fcisolver.spin_square(None, NCAS, NELECAS)
+        ss, mult = mc.fcisolver.spin_square(None, NCAS, (4, 2))
         self.assertAlmostEqual(ss, 2.0, places=7)
         self.assertAlmostEqual(mult, 3.0, places=7)
-        # the convergence analysis compares against the solver's 2S, not the Sz of the (3,3) split
         rep = analyze_convergence(mc, verbose=False)
         self.assertEqual(rep["checks"]["s2"]["status"], "ok")
 
@@ -126,8 +130,8 @@ class TestSpinAdaptedCASCI(unittest.TestCase):
         h1, eri, ecore = cas_integrals()
         exported = {}
         for two_s, nelec in ((0, (3, 3)), (2, (4, 2))):
-            mc = mcscf.CASCI(mf, NCAS, NELECAS)
-            mc.fcisolver = solver(two_s)
+            mc = mcscf.CASCI(mf, NCAS, nelec)
+            mc.fcisolver = solver()
             e = mc.kernel()[0]
             mps = mc.fcisolver.export_state()
             self.assertEqual(mps.nelec, nelec)
@@ -215,6 +219,99 @@ class TestSpinAdaptedReordering(unittest.TestCase):
 
 
 @requires_engine_cpu
+class TestTwoSFromNelecas(unittest.TestCase):
+    """2S = na - nb of the ``nelecas`` PySCF passes, on a molecule with ``mol.spin = 0``."""
+
+    def test_triplet_from_nelecas(self):
+        e_ref, _ = exact((4, 2))
+        mc = mcscf.CASCI(mf, NCAS, (4, 2))
+        mc.fcisolver = solver()  # spin left at mol.spin = 0
+        self.assertAlmostEqual(mc.kernel()[0], e_ref, places=8)
+        self.assertEqual(mc.fcisolver.spin, 2)
+        ss, _ = mc.fcisolver.spin_square(None, NCAS, (4, 2))
+        self.assertAlmostEqual(ss, 2.0, places=7)
+
+    def test_shortcut_takes_2s_from_nelecas(self):
+        e_ref, _ = exact((4, 2))
+        mc = DMRGCASCI(
+            mf, NCAS, (4, 2), max_bond=60, e_conv=1e-10, solver_kwargs={"sym": "su2"}
+        )
+        mc.fcisolver.gpu = False
+        mc.fcisolver.n_sweeps = 8
+        self.assertAlmostEqual(mc.kernel()[0], e_ref, places=8)
+        self.assertEqual(mc.fcisolver.spin, 2)
+
+    def test_assigned_spin_that_disagrees_raises(self):
+        mc = mcscf.CASCI(mf, NCAS, (4, 2))
+        mc.fcisolver = solver(0)
+        with self.assertRaisesRegex(
+            ValueError, "spin = 0 but nelec = \\(4, 2\\) gives 2S = na - nb = 2"
+        ):
+            mc.kernel()
+
+    def test_nb_above_na_raises(self):
+        mc = mcscf.CASCI(mf, NCAS, (2, 4))
+        mc.fcisolver = solver()
+        with self.assertRaisesRegex(ValueError, "nb > na"):
+            mc.kernel()
+
+    def test_integer_nelec_takes_spin(self):
+        e_ref, _ = exact((4, 2))
+        h1, eri, ecore = cas_integrals()
+        s = solver(2)
+        self.assertAlmostEqual(
+            s.kernel(h1, eri, NCAS, NELECAS, ecore=ecore)[0], e_ref, places=8
+        )
+        self.assertEqual(s.spin, 2)
+
+    def test_uhf_orbitals_refuse(self):
+        umf = scf.UHF(mol).run()
+        mc = mcscf.UCASCI(umf, NCAS, NELECAS)
+        mc.fcisolver = solver()
+        with self.assertRaisesRegex(NotImplementedError, "restricted orbitals"):
+            mc.kernel()
+
+
+@requires_engine_cpu
+class TestOpenShellO2(unittest.TestCase):
+    """O2/STO-3G, ``mol.spin = 2``, CAS(8,6) over the 2p shell: PySCF builds nelecas = (5,3) from
+    ``mol.spin``. The lowest 2Sz = 2 state is the triplet ground state, so PySCF's own CASCI and
+    CASSCF are the references."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.mol = gto.M(atom="O 0 0 0; O 0 0 1.21", basis="sto-3g", spin=2, verbose=0)
+        cls.mf = scf.RHF(cls.mol).run(conv_tol=1e-12)
+
+    def o2_solver(self, n_sweeps=8):
+        s = DMRGCI(self.mol, max_bond=60, n_sweeps=n_sweeps, e_conv=1e-10, sym="su2")
+        s.gpu = False
+        return s
+
+    def test_casci_matches_pyscf(self):
+        e_ref = mcscf.CASCI(self.mf, 6, 8).kernel()[0]
+        mc = mcscf.CASCI(self.mf, 6, 8)
+        self.assertEqual(mc.nelecas, (5, 3))
+        mc.fcisolver = self.o2_solver()
+        self.assertAlmostEqual(mc.kernel()[0], e_ref, places=8)
+        ss, mult = mc.fcisolver.spin_square(None, 6, (5, 3))
+        self.assertAlmostEqual(ss, 2.0, places=7)
+        self.assertAlmostEqual(mult, 3.0, places=7)
+
+    def test_casscf_matches_pyscf(self):
+        ref = mcscf.CASSCF(self.mf, 6, 8)
+        ref.conv_tol = 1e-10
+        e_ref = ref.kernel()[0]
+        mc = mcscf.CASSCF(self.mf, 6, 8)
+        mc.conv_tol = 1e-10
+        mc.fcisolver = self.o2_solver(n_sweeps=6)
+        self.assertAlmostEqual(mc.kernel()[0], e_ref, places=7)
+        self.assertAlmostEqual(
+            mc.fcisolver.spin_square(None, 6, (5, 3))[0], 2.0, places=6
+        )
+
+
+@requires_engine_cpu
 class TestSpinAdaptedGuards(unittest.TestCase):
     def test_unknown_sym(self):
         s = DMRGCI(mol, sym="bogus")
@@ -282,6 +379,17 @@ class TestSpinAdaptedCASSCF(unittest.TestCase):
         mc.max_cycle_macro = 8
         e = mc.mc2step()[0]
         self.assertAlmostEqual(e, e_ref, places=7)
+
+    def test_triplet_with_mps_restart_matches_pyscf_casscf(self):
+        ref = mcscf.CASSCF(mf, NCAS, (4, 2))
+        ref.max_cycle_macro = 8
+        e_ref = ref.mc2step()[0]
+        mc = mcscf.CASSCF(mf, NCAS, (4, 2))
+        mc.fcisolver = solver(n_sweeps=6)
+        mc.fcisolver.mps_restart = True
+        mc.max_cycle_macro = 8
+        self.assertAlmostEqual(mc.mc2step()[0], e_ref, places=7)
+        self.assertEqual(mc.fcisolver.spin, 2)
 
 
 if __name__ == "__main__":

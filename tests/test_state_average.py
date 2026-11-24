@@ -31,7 +31,7 @@ which no block of 6 orbitals exceeds: every solve is exact for any root count.
   * SA-CASSCF with weights (0.5, 0.5) and with three equal weights: `e_tot` and `e_states` equal
     PySCF's SA-CASSCF with its FCI solver to 1e-7; the same for UCASSCF on UHF orbitals with two
     roots, and for `state_average_mix_` over a two-root solver of 2Sz = 0 and a one-root one of
-    2Sz = 2.
+    2Sz = 2; with sym='su2', two singlets and a triplet against spin-pinned FCI solvers.
   * `approx_kernel` returns the roots as `kernel` does, and through the state-average wrapper their
     weighted sum.
 
@@ -504,6 +504,38 @@ def test_state_average_mix_with_a_two_root_solver(mf):
         mc = mixed([s0, s1])
         assert_same_sa(mc, ref)
         assert len(mc.e_states) == 3
+    finally:
+        s0.cleanup()
+        s1.cleanup()
+
+
+@engine
+def test_state_average_mix_of_su2_solvers(mf):
+    """Two singlets and a triplet from sym='su2' solvers: PySCF splits nelecas by each solver's
+    `spin`, which then agrees with na - nb. The reference pins each FCI solver's spin."""
+    from pyscf import fci, mcscf
+
+    def mixed(solvers):
+        mc = mcscf.CASSCF(mf, NCAS, NELEC)
+        mc.verbose = 0
+        mc.conv_tol = 1e-11
+        mc.conv_tol_grad = 1e-6
+        mc = mcscf.state_average_mix_(mc, solvers, [1 / 3] * 3)
+        mc.kernel()
+        return mc
+
+    r0 = fci.addons.fix_spin_(fci.direct_spin1.FCI(mf.mol), shift=0.5, ss=0)
+    r1 = fci.addons.fix_spin_(fci.direct_spin1.FCI(mf.mol), shift=0.5, ss=2)
+    r0.nroots, r0.spin, r1.spin = 2, 0, 2
+    for r in (r0, r1):
+        r.conv_tol = 1e-13
+    ref = mixed([r0, r1])
+    s0, s1 = solver(mf.mol, nroots=2, sym="su2"), solver(mf.mol, sym="su2")
+    s1.spin = 2
+    try:
+        mc = mixed([s0, s1])
+        assert_same_sa(mc, ref)
+        assert (s0.spin, s1.spin) == (0, 2)
     finally:
         s0.cleanup()
         s1.cleanup()

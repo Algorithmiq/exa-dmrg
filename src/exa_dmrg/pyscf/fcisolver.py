@@ -192,9 +192,13 @@ class DMRGCI(lib.StreamObject):
     """DMRG fcisolver backed by the ``compop`` GPU engine.
 
     One class covers restricted and unrestricted: it dispatches on whether PySCF
-    hands it tuple integrals (``_normalize_integrals``). The engine is SZ, so a
-    *restricted* CASSCF here is not spin-adapted either — it targets ``(N, 2Sz)``
-    and ⟨S²⟩ is a result to check, not a known constant.
+    hands it tuple integrals (``_normalize_integrals``).
+
+    Spin
+        ``sym='u1'`` (default) targets ``(N, 2Sz)``, so ⟨S²⟩ is a result to check, not a
+        known constant. ``sym='su2'`` is the spin-adapted solve of one ``(N, S)`` multiplet,
+        restricted orbitals only: 2S = na - nb of the ``nelecas`` PySCF passes, ``max_bond``
+        counts multiplets and ⟨S²⟩ is S(S+1). See `spin`.
 
     Run schedule
         ``max_bond``, ``n_sweeps`` (a maximum — ``e_conv`` stops earlier),
@@ -369,16 +373,14 @@ class DMRGCI(lib.StreamObject):
         # writes its own here.
         self.weights = None if weights is None else [float(w) for w in weights]
         # ``sym='u1'``: the Abelian solve, ``spin`` is 2*Sz. ``sym='su2'``: spin-adapted, and
-        # ``spin`` is then 2*S — the total spin of the target multiplet, not a projection. For a
-        # high-spin target the two coincide, which is why PySCF's ``mol.spin`` carries over; a
-        # singlet or a low-spin open-shell state is where the meaning differs (SU(2) can target
-        # S = 0 with the bond dimension counting multiplets, U(1) only 2Sz = 0).
+        # ``spin`` is 2*S, the total spin of the target multiplet. Under ``sym='su2'`` a
+        # ``(na, nb)`` from PySCF sets 2S = na - nb; see `spin`.
         # The spin-adapted mode runs on the device, out of core and on several ranks like the
         # Abelian one, but has no perturbative noise, CI trial chain or two-orbital mutual
         # information, and so no 'fiedler-mi' reordering.
         self.sym = sym
-        # 2*Sz (2*S when sym='su2')
-        self.spin: int = 0 if mol is None else mol.spin  # ty: ignore[invalid-assignment]  -- a built Mole's spin is an int
+        self._spin: int = 0 if mol is None else mol.spin  # ty: ignore[invalid-assignment]  -- a built Mole's spin is an int
+        self._spin_set = False  # whether the caller assigned `spin`
         self.orbsym = []  # PySCF WRITES this (casci.py:385)
         self.wfnsym = None
         self.groupname = None
@@ -635,14 +637,12 @@ class DMRGCI(lib.StreamObject):
             # unconstrained. Both halves are invisible, hence a raise.
             msg = (
                 "this solver deliberately has no contract_2e, and something has added "
-                "one — almost certainly fci.addons.fix_spin_. The compop engine targets "
-                "(N, 2Sz) sectors only and cannot apply an S^2 penalty, so the "
-                "constraint would be silently ignored while the injected contract_2e "
-                "invites PySCF into dense CI algebra. undo_fix_spin() returns a NEW "
-                "solver rather than mutating this one, so rebind it — "
-                "`mc.fcisolver = mc.fcisolver.undo_fix_spin()` — and pick the spin "
-                "sector with nelecas / spin instead; measure_s2() reports the "
-                "resulting <S^2>."
+                "one — almost certainly fci.addons.fix_spin_. The compop engine cannot "
+                "apply an S^2 penalty, so the constraint would be silently ignored while "
+                "the injected contract_2e invites PySCF into dense CI algebra. To target a "
+                "spin S, use sym='su2' with nelecas = (na, nb), na - nb = 2S. undo_fix_spin() "
+                "returns a NEW solver rather than mutating this one, so rebind it: "
+                "`mc.fcisolver = mc.fcisolver.undo_fix_spin()`."
             )
             log.error(msg)
             raise NotImplementedError(msg)
@@ -665,20 +665,41 @@ class DMRGCI(lib.StreamObject):
         ):
             self._warned_sym = True
             log.warn(
-                "point-group symmetry is ignored: the compop engine has no irrep gate. The solve targets (N, 2Sz) only."
+                "point-group symmetry is ignored: the compop engine has no irrep gate. The solve targets (N, 2Sz), "
+                "or (N, S) with sym='su2'."
             )
 
         if self.spin_adapted:
-            # 2S labels the multiplet; the electron count fixes its parity, and nothing about the
-            # run depends on a projection. Keep `spin` as the caller set it.
-            two_s = int(self.spin)
-            n_tot = int(np.sum(nelec))
-            if (n_tot - two_s) % 2:
-                raise ValueError(
-                    'sym="su2": 2S = %d and %d electrons have different parity'
-                    % (two_s, n_tot)
+            if isinstance(h1e, (tuple, list)):
+                raise NotImplementedError(
+                    'sym="su2" needs restricted orbitals (CASCI/CASSCF on an RHF or ROHF): the active-space '
+                    "Hamiltonian of UHF orbitals is not a spin scalar. Use sym='u1' with UCASCI/UCASSCF."
                 )
-            na, nb = (n_tot + two_s) // 2, (n_tot - two_s) // 2
+            if np.ndim(nelec):
+                # (na, nb) from PySCF: 2S = na - nb, and the exported state and the spin-resolved
+                # RDMs are the 2Sz = 2S member, which is this (na, nb).
+                na, nb = (int(x) for x in nelec)
+                two_s = na - nb
+                if two_s < 0:
+                    raise ValueError(
+                        'sym="su2": nelec = (%d, %d) has nb > na; the solve targets 2S = na - nb >= 0'
+                        % (na, nb)
+                    )
+                if self._spin_set and int(self._spin) != two_s:
+                    raise ValueError(
+                        'sym="su2": spin = %d but nelec = (%d, %d) gives 2S = na - nb = %d; set nelecas to '
+                        "an (na, nb) with na - nb = 2S" % (self._spin, na, nb, two_s)
+                    )
+            else:
+                two_s = int(self._spin)
+                n_tot = int(nelec)
+                if (n_tot - two_s) % 2:
+                    raise ValueError(
+                        'sym="su2": 2S = %d and %d electrons have different parity'
+                        % (two_s, n_tot)
+                    )
+                na, nb = (n_tot + two_s) // 2, (n_tot - two_s) // 2
+            self._spin = two_s
             if self.noise is not None and len(np.ravel(self.noise)):
                 raise NotImplementedError(
                     'sym="su2" has no perturbative-noise schedule yet'
@@ -692,8 +713,8 @@ class DMRGCI(lib.StreamObject):
                     % (guess if isinstance(guess, str) else type(guess).__name__,)
                 )
         else:
-            na, nb = _unpack_nelec(nelec, self.spin)
-            self.spin = na - nb
+            na, nb = _unpack_nelec(nelec, self._spin)
+            self._spin = na - nb
         # Each rank passes its own integrals: the engine takes rank 0's on every rank.
         h, g = _normalize_integrals(h1e, eri, norb)
 
@@ -1055,6 +1076,22 @@ class DMRGCI(lib.StreamObject):
         return {k: v for k, v in kw.items() if v is not None}
 
     @property
+    def spin(self) -> int:
+        """2Sz, or 2S with ``sym='su2'``. ``mol.spin`` until assigned, then what the last solve used.
+
+        Under ``sym='su2'`` a solve given ``(na, nb)`` uses 2S = na - nb, so the lowest multiplet
+        with a 2Sz = na - nb member, and raises if ``spin`` was assigned to something else.
+        PySCF's ``state_average_mix_`` splits ``nelecas`` by each solver's ``spin``, so there the
+        assigned value picks the multiplet.
+        """
+        return self._spin
+
+    @spin.setter
+    def spin(self, value: int) -> None:
+        self._spin = value
+        self._spin_set = True
+
+    @property
     def spin_adapted(self) -> bool:
         """Whether this solver runs the spin-adapted (SU(2)) engine mode."""
         sym = str(self.sym).lower()
@@ -1257,8 +1294,8 @@ class DMRGCI(lib.StreamObject):
         The list of every root's token gives the weighted averages of both, as PySCF's
         state-average wrapper does.
 
-        A real spin-contamination diagnostic, not dmrgscf's exact ``S(S+1)``: the
-        engine is SZ, so ⟨S²⟩ is measured. ``CASCI``/``CASSCF`` call this and print
+        Measured, not dmrgscf's exact ``S(S+1)``: with ``sym='u1'`` a spin-contamination
+        diagnostic, with ``sym='su2'`` S(S+1) of the target multiplet. ``CASCI``/``CASSCF`` call this and print
         ``ss[0]``; ``UCASCI`` only checks that the method *exists* and then computes
         ⟨S²⟩ itself from ``make_rdm12s`` with the alpha/beta MO overlap. PySCF catches
         ``NotImplementedError`` from here, which is what ``want_s2 = False`` uses to
