@@ -50,7 +50,9 @@ tests/multinode/run.sh --nodes 2 --tasks-per-node 4 --hostfile ~/hosts.txt
 From a batch script, **not** under `srun`: `run.sh` opens its own steps and nesting deadlocks on
 the allocation. `slurm.sbatch` next to this file is a worked example for a Slurm site; elsewhere
 point `--hostfile` at the node list the batch system gives you. `EXA_DMRG_TEST_SRUN_MPI` overrides the
-PMI flavour (default `pmix_v3`).
+PMI flavour (default `pmix_v3`), for `run.sh` and the ctest gates alike. Where srun has no `pmix_v3`
+(JUPITER, for one), the gates skip with "Invalid MPI type": pick a value from `srun --mpi=list`, or
+set it empty for srun's default (`EXA_DMRG_TEST_SRUN_MPI= ctest ...`).
 
 ## The rungs
 
