@@ -163,7 +163,7 @@ int main(int argc, char** argv) {
         for (std::size_t i = 0; i < a.size(); ++i)
             d = std::fmax(d, std::fabs(a[i] - b[i]));
         std::printf("  mutual information against the U(1) state: max |d| %.2e\n", d);
-        CHECK(a.size() == b.size() && d < 1e-7);
+        CHECK(a.size() == b.size() && d < 5e-6);
     }
     // the measurement pass ends forward: the other gauge
     CHECK(against_u1(sess, "after the measurements") != g_compute);

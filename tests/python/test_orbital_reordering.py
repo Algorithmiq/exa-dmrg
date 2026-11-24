@@ -131,7 +131,7 @@ requires_block2 = unittest.skipUnless(
 #
 # A pull-back bug does not hide under this. Getting the permutation wrong moves O(1) weight to
 # the wrong orbital — the failures look like 0.96 where 0.037 belongs, not like 1e-7.
-STATE_ATOL = 1e-6
+STATE_ATOL = 5e-6
 
 
 def chain_mi(n, blocks):

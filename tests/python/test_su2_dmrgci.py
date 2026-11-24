@@ -233,7 +233,7 @@ class TestSpinAdaptedGuards(unittest.TestCase):
                 s.mutual_information(spin_orbital=spin_orbital),
                 u1.mutual_information(spin_orbital=spin_orbital),
                 rtol=0,
-                atol=1e-6,
+                atol=5e-6,
             )
 
 

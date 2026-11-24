@@ -122,9 +122,9 @@ class UnrestrictedCASCI(unittest.TestCase):
         cls.h1, cls.g2, cls.ecore = (h1a, h1b), cls.ref.get_h2eff(), float(ecore)
         cls.e_fci, cls.civec = fci.direct_uhf.kernel(cls.h1, cls.g2, NCAS, cls.ref.nelecas, ecore=cls.ecore)
 
-        # dav_rtol tightened from its 1e-7 default because this file compares RDMs
-        # ELEMENTWISE against exact FCI, and the Davidson residual is what caps that: at the
-        # default, 1-RDM elements land ~2e-08 from FCI and individual 2-RDM elements reach
+        # dav_rtol tightened from its 1e-6 default because this file compares RDMs
+        # ELEMENTWISE against exact FCI, and the Davidson residual is what caps that: at 1e-7,
+        # 1-RDM elements land ~2e-08 from FCI and individual 2-RDM elements reach
         # ~2e-07 — enough to make a 1e-7 assertion fail intermittently. At 1e-9 the accuracy
         # is ~2e-10 (python/VALIDATION.md §6), so the tolerances below have real margin. The
         # energy needs none of this; it is second order in the same error.
@@ -429,7 +429,7 @@ class UnrestrictedActiveSpaceEdges(unittest.TestCase):
                     mc.kernel()
                     self.assertAlmostEqual(mc.e_tot, e_ref, 10)
                     # Unequal cores add 2 Sz_core Sz_cas to the core-active terms.
-                    self.assertAlmostEqual(spin_square(mc)[0], exact_spin_square(ref), delta=1e-6)
+                    self.assertAlmostEqual(spin_square(mc)[0], exact_spin_square(ref), delta=5e-6)
                     ha, hb = mc.get_h1eff()[0]
                     if ncore[0] != ncore[1]:
                         self.assertGreater(

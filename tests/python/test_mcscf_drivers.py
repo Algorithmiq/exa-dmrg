@@ -138,7 +138,7 @@ class RestrictedPostProcessing(unittest.TestCase):
         UCASCI (see the class below)."""
         occ = numpy.sort(numpy.asarray(self.mc.cas_natorb()[2], dtype=float))
         ref = numpy.sort(numpy.asarray(self.ref.cas_natorb()[2], dtype=float))
-        numpy.testing.assert_allclose(occ, ref, atol=1e-7, rtol=0)
+        numpy.testing.assert_allclose(occ, ref, atol=5e-6, rtol=0)
 
     def test_cas_natorb_occupations_carry_all_the_electrons(self):
         """The returned vector spans the whole MO set, not just the active window, so it

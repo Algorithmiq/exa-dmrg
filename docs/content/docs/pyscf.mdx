@@ -1023,7 +1023,7 @@ Deliberately out, all by design:
 ## Validation
 
 Against PySCF's own oracles on H₆/STO-3G CAS(6,6) and O₂ triplet CAS(6,6) at $M = 200$,
-effectively exact:
+effectively exact, measured with `dav_rtol` = 1e-7:
 
 | quantity | oracle | agreement |
 |---|---|---|
@@ -1035,11 +1035,21 @@ effectively exact:
 | $\langle \hat S^2\rangle$: engine's `spin_square_general` port vs PySCF's, from our RDMs | each other | 8.9e-16 |
 
 The ~1e-8 RDM residual next to a 1e-14 energy is **not** a tolerance being scraped: it is the
-Davidson threshold `dav_rtol`, default 1e-7, and $\delta E \sim (\delta\psi)^2$ is second order.
-Tightening it to 1e-11 collapses the RDM residual to 1e-12 while the energy barely moves. PySCF's
-own FCI `conv_tol` was swept from 1e-10 to 1e-16 and moves it not at all. Raise `dav_rtol` for
-property evaluation; for a CASSCF gradient the default is already far below the orbital-gradient
-scale.
+Davidson threshold `dav_rtol`, and $\delta E \sim (\delta\psi)^2$ is second order. The RDM error
+follows the threshold linearly, the energy error its square. On an H₆ chain (1.0 Å, STO-3G,
+CAS(6,6), $M = 200$):
+
+| `dav_rtol` | energy − FCI | max abs `dm1` − FCI | max abs `dm2` − FCI |
+|---|---|---|---|
+| 1e-5 | 1.1e-11 | 8.5e-07 | 1.7e-06 |
+| 1e-6 (default) | 2.5e-14 | 5.7e-08 | 1.2e-07 |
+| 1e-7 | −5.3e-15 | 1.3e-08 | 2.7e-08 |
+| 1e-9 | −7.1e-15 | 3.3e-11 | 8.4e-11 |
+| 1e-11 | −1.2e-14 | 1.2e-12 | 2.5e-12 |
+
+PySCF's own FCI `conv_tol` was swept from 1e-10 to 1e-16 and moves it not at all. Tighten
+`dav_rtol` for property evaluation, for example `tuning={"dav_rtol": 1e-9}`. For a CASSCF
+gradient the default is far below the orbital-gradient scale.
 
 Two families of ctest gate, split by what they need:
 
