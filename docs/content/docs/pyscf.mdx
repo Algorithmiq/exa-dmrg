@@ -126,8 +126,8 @@ mc.kernel()
   $S$. `state_average_mix_` splits `nelecas` by each solver's `spin`, so assign `spin` per solver
   to mix spins, e.g. a two-root singlet solver and a triplet solver with `spin = 2`.
 - **Not available yet:** perturbative noise and CI starting guesses (`ci_guess`, a CI `ci0`)
-  raise. `reorder='fiedler'`, a permutation, `mps_restart`, out of core and several ranks work as
-  in U(1). `fci.addons.fix_spin_` is refused in both modes (the engine cannot apply an
+  raise. Every `reorder` setting (`'fiedler'`, `'fiedler-mi'`, a permutation), `mps_restart`,
+  out of core and several ranks work as in U(1). `fci.addons.fix_spin_` is refused in both modes (the engine cannot apply an
   $\hat S^2$ penalty); `sym='su2'` is how to fix the spin. Point-group symmetry is ignored, as in
   U(1).
 - **The exported state** (`export_state()`, @sec-mps-io) is the $2S_z = 2S$ member of the
@@ -234,9 +234,10 @@ Both take the [Fiedler order](https://doi.org/10.1063/1.4939000), the second eig
 interaction graph's Laplacian, its sign fixed so the chain runs along the input order and every
 LAPACK build takes the same order, and both work on the unrestricted path, where the surrogate uses
 Block2's reduction ($h_\alpha + h_\beta$, $g_{\alpha\alpha} + 2g_{\alpha\beta} + g_{\beta\beta}$).
-`sym='su2'` takes `'fiedler'` and a permutation; `'fiedler-mi'` needs the two-orbital mutual
-information, which the spin-adapted mode does not have yet. `exa_dmrg.fiedler_order` and
-`exa_dmrg.exchange_interaction_matrix` are the engine's ordering, for analysis outside a run.
+`sym='su2'` takes all of them; its `'fiedler-mi'` probe is a spin-adapted solve at
+`reorder_bond` multiplets, and the mutual information is measured on its $2S_z = 2S$ member.
+`exa_dmrg.fiedler_order` and `exa_dmrg.exchange_interaction_matrix` are the engine's ordering,
+for analysis outside a run.
 
 Measured on N₂/6-31G CAS(10e,8o) stretched to 1.6 Å, judged by the converged MI's own cost
 function $\sum_{pq} I_{pq}\lvert p-q\rvert$: canonical 6.159, `'fiedler'` 5.465 (−11.3 %),

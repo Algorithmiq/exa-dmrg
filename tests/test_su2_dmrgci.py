@@ -39,7 +39,7 @@ import numpy as np
 from _common import requires_engine_cpu
 from pyscf import fci, gto, mcscf, scf
 
-from exa_dmrg.reorder import invert_order, reorder_integrals
+from exa_dmrg.reorder import invert_order, ordering_cost, reorder_integrals
 from exa_dmrg.scf import DMRGCASCI, DMRGCI, analyze_convergence
 
 mol = gto.M(atom="N 0 0 0; N 0 0 1.1", basis="sto-3g", verbose=0)
@@ -203,6 +203,32 @@ class TestSpinAdaptedReordering(unittest.TestCase):
         np.testing.assert_array_equal(u1._order, self.order)
         self.assertAlmostEqual(self.e, e_u1, places=8)
         self.assertAlmostEqual(self.e, self.e_ref, places=8)
+
+    def test_fiedler_mi_matches_the_abelian_fiedler_mi(self):
+        """A lossless, converged probe measures the ground state's mutual information exactly in
+        both modes, so both choose an order of the same cost on it, and the solve is FCI's. The
+        orders themselves can differ inside a degenerate pair (the two pi* orbitals here)."""
+
+        def run(s):
+            s.reorder = "fiedler-mi"
+            s.reorder_bond = (
+                64  # capped at max_bond; lossless for 6 orbitals either way
+            )
+            s.approx_e_conv = 1e-10
+            return s.kernel(self.h1, self.eri, NCAS, NELECAS, ecore=self.ecore)[0]
+
+        su2 = solver(0)
+        e = run(su2)
+        u1 = DMRGCI(mol, max_bond=200, n_sweeps=8, e_conv=1e-10)
+        u1.gpu = False
+        e_u1 = run(u1)
+        self.assertEqual(sorted(su2._order.tolist()), list(range(NCAS)))
+        mi = u1.mutual_information()
+        self.assertAlmostEqual(
+            ordering_cost(mi, su2._order), ordering_cost(mi, u1._order), places=6
+        )
+        self.assertAlmostEqual(e, self.e_ref, places=8)
+        self.assertAlmostEqual(e_u1, self.e_ref, places=8)
 
     def test_fiedler_is_the_permutation_applied_by_hand(self):
         """The same chain built from integrals permuted by hand: the same run, to the bit, and the

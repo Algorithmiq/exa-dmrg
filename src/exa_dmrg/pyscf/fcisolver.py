@@ -375,9 +375,8 @@ class DMRGCI(lib.StreamObject):
         # ``sym='u1'``: the Abelian solve, ``spin`` is 2*Sz. ``sym='su2'``: spin-adapted, and
         # ``spin`` is 2*S, the total spin of the target multiplet. Under ``sym='su2'`` a
         # ``(na, nb)`` from PySCF sets 2S = na - nb; see `spin`.
-        # The spin-adapted mode runs on the device, out of core and on several ranks like the
-        # Abelian one, but has no perturbative noise, CI trial chain or two-orbital mutual
-        # information, and so no 'fiedler-mi' reordering.
+        # The spin-adapted mode runs on the device, out of core, on several ranks and with every
+        # reordering like the Abelian one, but has no perturbative noise or CI trial chain.
         self.sym = sym
         self._spin: int = 0 if mol is None else mol.spin  # ty: ignore[invalid-assignment]  -- a built Mole's spin is an int
         self._spin_set = False  # whether the caller assigned `spin`

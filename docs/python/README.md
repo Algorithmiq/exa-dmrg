@@ -490,8 +490,7 @@ sol._order  # the order the last run used
 ```
 
 `'off'` is the default and is bit-identical to the solver without the feature. Restricted,
-unrestricted and `sym='su2'` (except `'fiedler-mi'`, whose probe needs the two-orbital mutual
-information). `kernel()` chooses the order, `approx_kernel()` reuses it. The engine-level
+unrestricted and `sym='su2'`. `kernel()` chooses the order, `approx_kernel()` reuses it. The engine-level
 interface is `Dmrg(reorder=...)` and `Dmrg.order()` ([docs/content/docs/api.mdx](../../docs/content/docs/api.mdx)).
 
 On stretched N₂/6-31G CAS(10e,8o) at `max_bond = 24`, the two modes reach −108.6748 and
