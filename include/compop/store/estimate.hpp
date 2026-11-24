@@ -46,10 +46,10 @@ BlockDoubles estimate_block_doubles(const RunContext& run,
                                     int np);
 
 // Scratch file bytes: a block file (write_renorm_block; without P/Q, which the sweep forms on
-// demand), the A/B spill file of a block (BlockPager::save_ab of the owned pairs), an isometry
-// (write_blockc) from the block X it grows to the kept block Y on X's side, and a two-site
-// wavefunction (write_dotblockvec) of the bond between L and R in sector `target` (an empty L or R:
-// the vacuum).
+// demand), the A/B spill file of a block (BlockPager::save_ab of the owned pairs, with the value
+// size of Config::ab_spill_fp32), an isometry (write_blockc) from the block X it grows to the kept
+// block Y on X's side, and a two-site wavefunction (write_dotblockvec) of the bond between L and R
+// in sector `target` (an empty L or R: the vacuum).
 std::size_t estimate_block_file_bytes(const RunContext& run,
                                       const BlockShape& X,
                                       const std::vector<int>& externals,

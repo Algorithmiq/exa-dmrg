@@ -24,6 +24,7 @@
 #include <stdexcept>
 #include <streambuf>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "compop/backend/transfer.hpp"
@@ -370,6 +371,38 @@ T rd_raw(std::istream& is) {
     is.read(reinterpret_cast<char*>(&v), sizeof v);
     return v;
 }
+// A spill segment starts with its operator count, negative (−count − 1) when its values are floats.
+std::int64_t ab_segment_head(std::size_t count, bool f32) {
+    const auto n = static_cast<std::int64_t>(count);
+    return f32 ? -n - 1 : n;
+}
+// The operator count and the value type of a segment head.
+std::pair<std::int64_t, bool> ab_segment(std::int64_t head) {
+    return head < 0 ? std::make_pair(-(head + 1), true) : std::make_pair(head, false);
+}
+// n values at src (floats when f32, else doubles, in a byte stream without alignment) as doubles.
+void widen_values(const char* src, double* dst, std::size_t n, bool f32) {
+    if (!f32) {
+        std::memcpy(dst, src, n * sizeof(double));
+        return;
+    }
+    for (std::size_t i = 0; i < n; ++i) {
+        float v;
+        std::memcpy(&v, src + i * sizeof(float), sizeof(float));
+        dst[i] = v;
+    }
+}
+// n values from `in` into dst as doubles.
+void read_values(std::istream& in, double* dst, std::size_t n, bool f32) {
+    if (!f32) {
+        in.read(reinterpret_cast<char*>(dst), static_cast<std::streamsize>(n * sizeof(double)));
+        return;
+    }
+    std::vector<float> f(n);
+    in.read(reinterpret_cast<char*>(f.data()), static_cast<std::streamsize>(n * sizeof(float)));
+    for (std::size_t i = 0; i < n; ++i)
+        dst[i] = f[i];
+}
 } // namespace
 
 void BlockPager::save_ab(char side, int idx, const AbOps& ops, bool append) const {
@@ -378,11 +411,12 @@ void BlockPager::save_ab(char side, int idx, const AbOps& ops, bool append) cons
     if (!fb.is_open())
         throw std::runtime_error("BlockPager: cannot write " + p);
     std::ostream os(&fb);
-    wr_raw<std::int64_t>(os, static_cast<std::int64_t>(ops.size()));
+    const bool f32 = ab_fp32_.load(std::memory_order_relaxed);
+    wr_raw<std::int64_t>(os, ab_segment_head(ops.size(), f32));
     for (const auto& kv : ops) {
         for (int e = 0; e < 5; ++e)
             wr_raw<std::int32_t>(os, kv.first[static_cast<std::size_t>(e)]);
-        write_bsop(os, kv.second);
+        f32 ? write_bsop_f32(os, kv.second) : write_bsop(os, kv.second);
     }
     if (!os || !fb.finish())
         throw std::runtime_error("BlockPager: short write " + p);
@@ -413,13 +447,15 @@ void BlockPager::load_ab(char side, int idx, RenormBlock& b, const AbPrefix* pre
     std::istream is(&fb);
     check_ab_owner(side, idx, b);
     while (is.peek() != std::istream::traits_type::eof()) { // one segment per save
-        const auto n = rd_raw<std::int64_t>(is);
+        const std::pair<std::int64_t, bool> seg = ab_segment(rd_raw<std::int64_t>(is));
+        const std::int64_t n = seg.first;
+        const bool f32 = seg.second;
         for (std::int64_t i = 0; i < n; ++i) {
             const int fam = static_cast<int>(rd_raw<std::int32_t>(is));
             std::array<int, 4> k;
             for (int e = 0; e < 4; ++e)
                 k[static_cast<std::size_t>(e)] = static_cast<int>(rd_raw<std::int32_t>(is));
-            BlockSparseOp op = read_bsop(is);
+            BlockSparseOp op = f32 ? read_bsop_f32(is) : read_bsop(is);
             auto& store = fam == recipe_code(Fam::A) ? b.A : b.B;
             const auto it = store.m.find(k);
             if (it == store.m.end())
@@ -459,6 +495,7 @@ std::size_t BlockPager::load_ab_device(char side,
         const char* src;
         // Doubles: the buffer offset and the count.
         std::size_t off, n;
+        bool f32; // the source holds floats
     };
     std::vector<Pending> pend;
     auto flush = [&] {
@@ -466,7 +503,7 @@ std::size_t BlockPager::load_ab_device(char side,
 #pragma omp parallel for schedule(dynamic, 4) if (np > 8)
         for (long i = 0; i < np; ++i) {
             const Pending& q = pend[static_cast<std::size_t>(i)];
-            std::memcpy(stage + q.off, q.src, q.n * sizeof(double));
+            widen_values(q.src, stage + q.off, q.n, q.f32);
         }
         pend.clear();
         CProfScope _u("ooc/ab-upload");
@@ -478,7 +515,10 @@ std::size_t BlockPager::load_ab_device(char side,
     };
     check_ab_owner(side, idx, b);
     while (is.peek() != std::istream::traits_type::eof()) { // one segment per save
-        const auto n = rd_raw<std::int64_t>(is);
+        const std::pair<std::int64_t, bool> seg = ab_segment(rd_raw<std::int64_t>(is));
+        const std::int64_t n = seg.first;
+        const bool f32 = seg.second;
+        const std::size_t value_bytes = f32 ? sizeof(float) : sizeof(double);
         for (std::int64_t i = 0; i < n; ++i) {
             const int fam = static_cast<int>(rd_raw<std::int32_t>(is));
             std::array<int, 4> k;
@@ -500,7 +540,7 @@ std::size_t BlockPager::load_ab_device(char side,
                 if (nel > cap) {
                     flush();
                     std::unique_ptr<double[]> tmp(new double[nel]);
-                    in.read(reinterpret_cast<char*>(tmp.get()), static_cast<std::streamsize>(nel * sizeof(double)));
+                    read_values(in, tmp.get(), nel, f32);
                     CProfScope _u("ooc/ab-upload");
                     gpu_region_upload(dev + cursor, tmp.get(), nel);
                     sdev = cursor + nel;
@@ -508,11 +548,10 @@ std::size_t BlockPager::load_ab_device(char side,
                 else {
                     if (sfill + nel > cap)
                         flush();
-                    if (const char* src = fb.span(nel * sizeof(double)))
-                        pend.push_back({src, sfill, nel});
+                    if (const char* src = fb.span(nel * value_bytes))
+                        pend.push_back({src, sfill, nel, f32});
                     else
-                        in.read(reinterpret_cast<char*>(stage + sfill),
-                                static_cast<std::streamsize>(nel * sizeof(double)));
+                        read_values(in, stage + sfill, nel, f32);
                     sfill += nel;
                 }
                 reg.register_resident(make_operand_id(op_id,

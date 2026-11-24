@@ -12,7 +12,7 @@ Two promises, and they are not the same strength:
     repo's invariant is that these are BIT-IDENTICAL, not merely close, so that is what is
     asserted — `==` on the energy, exact 0 on the RDMs. A tolerance here would let a real
     reordering through.
-  * CHANGES THE NUMBERS (`dav_rtol`). Asserting bit-identity would be
+  * CHANGES THE NUMBERS (`dav_rtol`, `ab_spill_fp32`). Asserting bit-identity would be
     wrong; instead the change is gated against the size it is documented to have.
 
 Chunk-budget gates (`gpu_chunk_doubles`, `plan_batch`) are deliberately NOT in the
@@ -179,6 +179,19 @@ class TestGatesThatChangeTheNumbers(unittest.TestCase):
         self.assertGreater(
             float(numpy.abs(case.dm1 - base.dm1).max()), 0.0, "dav_rtol=1e-9 changed nothing — gate not applied?"
         )
+
+    def test_float_ab_spill_moves_the_result_at_float_precision(self):
+        """`ab_spill_fp32` writes the spilled A/B as float (the A/B offload, on under gpu + ooc):
+        the energy and the RDMs move, but only at the level of float precision."""
+        base = GateCase(self.mol, self.h1e, self.eri, self.ecore, ooc=True)
+        case = GateCase(self.mol, self.h1e, self.eri, self.ecore, ooc=True, tuning={"ab_spill_fp32": 1})
+        de = abs(case.energy - base.energy)
+        d1 = float(numpy.abs(case.dm1 - base.dm1).max())
+        d2 = float(numpy.abs(case.dm2 - base.dm2).max())
+        self.assertGreater(de + d1 + d2, 0.0, "ab_spill_fp32 changed nothing — gate not applied?")
+        self.assertLess(de, 1e-6, "ab_spill_fp32 moved the energy by %.3e" % de)
+        self.assertLess(d1, 1e-5, "ab_spill_fp32 moved dm1 by %.3e" % d1)
+        self.assertLess(d2, 1e-5, "ab_spill_fp32 moved dm2 by %.3e" % d2)
 
 
 @requires_engine

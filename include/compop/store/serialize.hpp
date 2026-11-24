@@ -31,9 +31,13 @@ RenormBlock read_renorm_block(std::istream& is, SymMode sym);
 // A compact-shell operator (vrows/vcols set) is written with its row and column extents.
 void write_bsop(std::ostream& os, const BlockSparseOp& op);
 BlockSparseOp read_bsop(std::istream& is);
-// Streams one operator written by write_bsop without building it: for each block x,
-// `take(x, rows, cols, is)` consumes exactly rows·cols doubles from `is`, wherever it wants them.
-// Returns the block count.
+// The same layout with every value rounded to float (the A/B spill under Config::ab_spill_fp32);
+// the reader widens the values back to double.
+void write_bsop_f32(std::ostream& os, const BlockSparseOp& op);
+BlockSparseOp read_bsop_f32(std::istream& is);
+// Streams one operator written by write_bsop or write_bsop_f32 without building it: for each block
+// x, `take(x, rows, cols, is)` consumes exactly rows·cols values from `is` (doubles, or floats for
+// write_bsop_f32), wherever it wants them. Returns the block count.
 std::int64_t stream_bsop_values(std::istream& is,
                                 const std::function<void(std::int64_t, int, int, std::istream&)>& take);
 
