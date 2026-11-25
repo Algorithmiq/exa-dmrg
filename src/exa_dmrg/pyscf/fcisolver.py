@@ -395,7 +395,8 @@ class DMRGCI(lib.StreamObject):
         self._last: dict[str, Any] = {}
         self._ncall = 0
         self._warned_sym = False
-        self._keys = set(self.__dict__.keys())
+        # `spin` is a property over `_spin`
+        self._keys = set(self.__dict__.keys()) | {"spin"}
 
     # -------------------------------------------------------------- housekeeping
 
