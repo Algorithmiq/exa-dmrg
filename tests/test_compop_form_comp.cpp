@@ -89,6 +89,9 @@ int main(int argc, char** argv) {
         const std::vector<int> extL = complement(K, 0, b);
         const double dP = cmp_store(form_comp_P(test_run(), L, ints, extL), L.P);
         const double dQ = cmp_store(form_comp_Q(test_run(), L, ints, extL), L.Q);
+        // the host sweep's forming (the device groups as host GEMMs)
+        const double dPh = cmp_store(form_comp_P_host(test_run(), L, ints, extL), L.P);
+        const double dQh = cmp_store(form_comp_Q_host(test_run(), L, ints, extL), L.Q);
         // GPU W·Astack forming == the recursion-grown X.P/X.Q (covers CPU form too). Skip w/o CUDA.
         double dPg = 0.0, dQg = 0.0;
         if (gpu_available()) {
@@ -103,24 +106,30 @@ int main(int argc, char** argv) {
         const std::vector<int> extR = complement(K, b, K - 1);
         const double dPe = cmp_store(form_comp_P(test_run(), R, ints, extR), R.P);
         const double dQe = cmp_store(form_comp_Q(test_run(), R, ints, extR), R.Q);
+        const double dPeh = cmp_store(form_comp_P_host(test_run(), R, ints, extR), R.P);
+        const double dQeh = cmp_store(form_comp_Q_host(test_run(), R, ints, extR), R.Q);
         double dPeg = 0.0, dQeg = 0.0;
         if (gpu_available()) {
             dPeg = cmp_store(form_comp_P_gpu(test_run(), R, ints, extR), R.P);
             dQeg = cmp_store(form_comp_Q_gpu(test_run(), R, ints, extR), R.Q);
         }
 
-        std::printf("bond %d: P_sys=%.1e Q_sys=%.1e | P_env=%.1e Q_env=%.1e | gpu P/Q sys=%.1e/%.1e "
-                    "env=%.1e/%.1e\n",
+        std::printf("bond %d: P_sys=%.1e Q_sys=%.1e | P_env=%.1e Q_env=%.1e | host P/Q sys=%.1e/%.1e "
+                    "env=%.1e/%.1e | gpu P/Q sys=%.1e/%.1e env=%.1e/%.1e\n",
                     b,
                     dP,
                     dQ,
                     dPe,
                     dQe,
+                    dPh,
+                    dQh,
+                    dPeh,
+                    dQeh,
                     dPg,
                     dQg,
                     dPeg,
                     dQeg);
-        for (double d : {dP, dQ, dPe, dQe, dPg, dQg, dPeg, dQeg})
+        for (double d : {dP, dQ, dPe, dQe, dPh, dQh, dPeh, dQeh, dPg, dQg, dPeg, dQeg})
             if (!(d >= 0.0 && d < 1e-10))
                 ++failures;
     }

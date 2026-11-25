@@ -94,7 +94,7 @@ void poison_foreign(RenormBlock& X, const Distribution& dist) {
 }
 
 struct Worst {
-    double host = 0.0, classic = 0.0, resident = 0.0, s = 0.0;
+    double host = 0.0, gemm = 0.0, classic = 0.0, resident = 0.0, s = 0.0;
     int blocks = 0, owned = 0, s_facs = 0;
 };
 
@@ -174,6 +174,26 @@ int main(int argc, char** argv) {
                     w.host = std::fmax(w.host, rel_diff(P.m.at(key), op, X.secs, X.dim()));
                 for (const auto& [key, op] : ref.Q.m)
                     w.host = std::fmax(w.host, rel_diff(Q.m.at(key), op, X.secs, X.dim()));
+            }
+            // the host sweep's forming (the groups as GEMMs): above one rank a host run's outputs stay
+            // on their owners
+            {
+                const RunContext& run = test_run(SymMode::SU2);
+                const bool owned_only = dist.distributed() && !run.dev.gpu && !dist.cells_run();
+                const OpStore<std::array<int, 4>> P = form_comp_P_host(run, X, ints, c.ext),
+                                                  Q = form_comp_Q_host(run, X, ints, c.ext);
+                for (const auto* pr : {&P, &Q}) {
+                    const OpStore<std::array<int, 4>>& R = pr == &P ? ref.P : ref.Q;
+                    CHECK(pr->m.size() == R.m.size());
+                    for (const auto& [key, op] : R.m) {
+                        const BlockSparseOp& got = pr->m.at(key);
+                        if (owned_only && dist.pair_key_owner(key) != dist.rank()) {
+                            CHECK(got.nblocks() == 0);
+                            continue;
+                        }
+                        w.gemm = std::fmax(w.gemm, rel_diff(got, op, X.secs, X.dim()));
+                    }
+                }
             }
             if (!dev)
                 continue;
@@ -272,7 +292,7 @@ int main(int argc, char** argv) {
                 }
             }
         }
-        std::printf("  %s (K=%d, %d ranks): P'/Q' host %.2e", argv[f], K, dist.size(), w.host);
+        std::printf("  %s (K=%d, %d ranks): P'/Q' host %.2e, host GEMM %.2e", argv[f], K, dist.size(), w.host, w.gemm);
         if (dev)
             std::printf(", classic %.2e, resident %.2e (%d of %d outputs owned), S' %.2e (%d factors)",
                         w.classic,
@@ -283,6 +303,7 @@ int main(int argc, char** argv) {
                         w.s_facs);
         std::printf("\n");
         CHECK(w.host < 1e-12);
+        CHECK(w.gemm < 1e-12);
         CHECK(w.classic < 1e-12);
         CHECK(w.resident < 1e-12);
         CHECK(w.s < 1e-12);
