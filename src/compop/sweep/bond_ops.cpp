@@ -641,19 +641,19 @@ void BondOps::build(int b, int grow_dir, BondShape& s) {
         gpu_res_release_buffers();
         gpu_region_scratch_trim(std::size_t(4) << 30);
     }
-    if (use_gpu_ && cd_dist_ && !(ctx_.cfg.poison_foreign & 16)) {
-        if (cd_device_mode(ctx_.cfg, ctx_.comm.size)) {
+    if (cd_dist_ && (use_gpu_ || !ctx_.dev.gpu) && !(ctx_.cfg.poison_foreign & 16)) {
+        if (use_gpu_ && cd_device_mode(ctx_.cfg, ctx_.comm.size)) {
             const RenormBlock* Lp = (b == 0) ? nullptr : &ensure_l(b - 1);
             const RenormBlock* Rp = (b == K_ - 2) ? nullptr : &ensure_r(b + 2);
             CProfScope _h("bond/hydrate_cd"); // the solve window's cre/des region, disk->device
             const RenormBlock* gs = grow_dir_ > 0 ? Lp : (grow_dir_ < 0 ? Rp : nullptr);
             compop_cd_prepare(ctx_, Lp, Rp, gs, grow_dir_ > 0 ? b : (grow_dir_ < 0 ? b + 1 : -1), cd_ctx_);
         }
-        else {
+        else { // host windows (a host run always)
             if (b != 0)
-                compop_hydrate_cd(ctx_, ensure_l(b - 1));
+                compop_hydrate_cd(ctx_, ensure_l(b - 1), /*force_host=*/!use_gpu_);
             if (b != K_ - 2)
-                compop_hydrate_cd(ctx_, ensure_r(b + 2));
+                compop_hydrate_cd(ctx_, ensure_r(b + 2), /*force_host=*/!use_gpu_);
         }
     }
     const RenormBlock& Lb = (b == 0) ? vac_ : ensure_l(b - 1);      // OOC: load from disk if paged
@@ -1298,8 +1298,22 @@ void BondOps::grow(int b, bool sys, const BlockC& C) {
         }
     }
     else {
+        // Distributed cre/des: the cross terms read the source's foreign values through its host
+        // window (the solve's, reopened if the block was paged since; a frozen bond's measurement
+        // window); the windows close after the projection.
+        const bool host_dist = !ctx_.dev.gpu && ctx_.comm.size > 1;
+        if (host_dist && cd_dist_ && !frozen_)
+            compop_hydrate_cd(ctx_, ensure_src(), /*force_host=*/true);
+        else if (host_dist && cd_dist_ && cd_window_bond_ != b)
+            cd_window_(sys ? &ensure_src() : nullptr, sys ? nullptr : &ensure_src());
         blk[site] = sys ? grow_renorm_bs(ctx_, ensure_src(), site, ints_, ext, C, /*form_pq=*/false)
                         : grow_renorm_left_bs(ctx_, ensure_src(), site, ints_, ext, C, /*form_pq=*/false);
+        if (host_dist) {
+            CProfScope _l("grow/localize");
+            compop_localize_stores(ctx_, blk[src]);
+            if (has_other)
+                compop_localize_stores(ctx_, (sys ? store_.Rblk : store_.Lblk)[other]);
+        }
     }
 }
 

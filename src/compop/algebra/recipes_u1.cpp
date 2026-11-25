@@ -761,6 +761,18 @@ void filter_sh_recipe(const Distribution& dist, std::vector<SContrib>& recipe, c
             c.w = 0.0;
 }
 
+void filter_pair_outputs(const Distribution& dist, const SymmetryRules& rules, std::vector<SContrib>& recipe) {
+    if (dist.size() <= 1)
+        return;
+    const auto foreign = [&](const SContrib& c) {
+        return (c.family == recipe_code(Fam::A) || c.family == recipe_code(Fam::B) || c.family == recipe_code(Fam::P)
+                || c.family == recipe_code(Fam::Q))
+               && dist.pair_owner(rules.pair_site(c.key[0], c.key[2]), rules.pair_site(c.key[1], c.key[3]))
+                      != dist.rank();
+    };
+    recipe.erase(std::remove_if(recipe.begin(), recipe.end(), foreign), recipe.end());
+}
+
 void comp_grow_recipe(const RunContext& run,
                       const RenormBlock& X,
                       int p,
