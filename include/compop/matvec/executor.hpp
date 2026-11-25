@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <memory>
 #include <utility>
 #include <vector>
 
@@ -21,10 +22,11 @@ public:
     explicit HostOperands(const MatvecPlan& plan);
     // The host values of operand op, and the doubles of all formed operands.
     const double* operator[](int op) const { return ptr_[static_cast<std::size_t>(op)]; }
-    std::size_t formed_doubles() const { return formed_.size(); }
+    std::size_t formed_doubles() const { return formed_n_; }
 
 private:
-    std::vector<double> formed_;
+    std::unique_ptr<double[]> formed_; // written whole by the forming, so left uninitialized
+    std::size_t formed_n_ = 0;
     std::vector<const double*> ptr_;
 };
 

@@ -20,15 +20,15 @@ namespace compop {
 
 namespace {
 
-// out (rows × cols) += w · op(src), op(src) = srcᵀ when tr (src is cols × rows).
-void add_scaled(double* out, int rows, int cols, double w, const double* src, bool tr) {
+// The rows [r0, r1) of out (rows × cols) += w · op(src), op(src) = srcᵀ when tr (src is cols × rows).
+void add_scaled(double* out, int rows, int cols, double w, const double* src, bool tr, int r0, int r1) {
     if (!tr) {
-        const long n = static_cast<long>(rows) * cols;
-        for (long i = 0; i < n; ++i)
+        const long n1 = static_cast<long>(r1) * cols;
+        for (long i = static_cast<long>(r0) * cols; i < n1; ++i)
             out[i] += w * src[i];
         return;
     }
-    for (int r = 0; r < rows; ++r) {
+    for (int r = r0; r < r1; ++r) {
         double* o = out + static_cast<long>(r) * cols;
         for (int c = 0; c < cols; ++c)
             o[c] += w * src[static_cast<long>(c) * rows + r];
@@ -47,7 +47,8 @@ HostOperands::HostOperands(const MatvecPlan& plan) {
             off[i] = total;
             total += plan.ops[i].size;
         }
-    formed_.assign(static_cast<std::size_t>(total), 0.0);
+    formed_n_ = static_cast<std::size_t>(total);
+    formed_.reset(new double[total > 0 ? total : 1]);
     // the host buffer of an operand the executors read as it is
     auto host_of = [&](int op) {
         const OperandHandle& h = plan.ops[static_cast<std::size_t>(op)];
@@ -57,8 +58,8 @@ HostOperands::HostOperands(const MatvecPlan& plan) {
         return h.host;
     };
     for (std::size_t i = 0; i < n; ++i)
-        ptr_[i] = off[i] >= 0 ? formed_.data() + off[i] : nullptr;
-    // the entries of each formed block, in plan order; the blocks form in parallel
+        ptr_[i] = off[i] >= 0 ? formed_.get() + off[i] : nullptr;
+    // the entries of each formed block, in plan order
     std::vector<int> outs;
     std::vector<std::vector<int>> by_out(n);
     for (std::size_t j = 0; j < plan.form.size(); ++j) {
@@ -70,15 +71,53 @@ HostOperands::HostOperands(const MatvecPlan& plan) {
     std::vector<const double*> src(plan.form.size());
     for (std::size_t j = 0; j < plan.form.size(); ++j)
         src[j] = host_of(plan.form[j].src_op);
+    // Row ranges of the formed blocks in parallel, heaviest first: each zeroes its rows and adds
+    // the block's entries in plan order. A formed operand without entries is zero.
+    struct Task {
+        int o, r0, r1;
+        double work;
+    };
+    std::vector<Task> tasks;
+    double work = 0;
+    for (const int o : outs)
+        work += static_cast<double>(plan.ops[static_cast<std::size_t>(o)].size)
+                * static_cast<double>(by_out[static_cast<std::size_t>(o)].size());
+    const double target = work / (4.0 * std::max(omp_get_max_threads(), 1));
+    for (const int o : outs) {
+        const MatvecPlan::Form& f = plan.form[static_cast<std::size_t>(by_out[static_cast<std::size_t>(o)].front())];
+        const double w = static_cast<double>(plan.ops[static_cast<std::size_t>(o)].size)
+                         * static_cast<double>(by_out[static_cast<std::size_t>(o)].size());
+        int t = target > 0 ? std::max(1, static_cast<int>(std::ceil(w / target))) : 1;
+        t = std::max(1, std::min(t, f.rows / 16));
+        for (int k = 0; k < t; ++k)
+            tasks.push_back({o,
+                             static_cast<int>(static_cast<long>(f.rows) * k / t),
+                             static_cast<int>(static_cast<long>(f.rows) * (k + 1) / t),
+                             w / t});
+    }
+    std::stable_sort(tasks.begin(), tasks.end(), [](const Task& x, const Task& y) { return x.work > y.work; });
 #pragma omp parallel for schedule(dynamic, 1)
-    for (int q = 0; q < static_cast<int>(outs.size()); ++q) {
-        const int o = outs[static_cast<std::size_t>(q)];
-        double* out = formed_.data() + off[static_cast<std::size_t>(o)];
-        for (int j : by_out[static_cast<std::size_t>(o)]) {
+    for (long q = 0; q < static_cast<long>(tasks.size()); ++q) {
+        const Task& tk = tasks[static_cast<std::size_t>(q)];
+        double* out = formed_.get() + off[static_cast<std::size_t>(tk.o)];
+        const std::vector<int>& es = by_out[static_cast<std::size_t>(tk.o)];
+        const int cols = plan.form[static_cast<std::size_t>(es.front())].cols;
+        const int rows = plan.form[static_cast<std::size_t>(es.front())].rows;
+        // the last range also zeroes any tail of the operand past rows × cols
+        const long end =
+            tk.r1 == rows ? plan.ops[static_cast<std::size_t>(tk.o)].size : static_cast<long>(tk.r1) * cols;
+        std::fill(out + static_cast<long>(tk.r0) * cols, out + end, 0.0);
+        for (const int j : es) {
             const MatvecPlan::Form& f = plan.form[static_cast<std::size_t>(j)];
-            add_scaled(out, f.rows, f.cols, f.w, src[static_cast<std::size_t>(j)], f.transpose != 0);
+            add_scaled(out, f.rows, f.cols, f.w, src[static_cast<std::size_t>(j)], f.transpose != 0, tk.r0, tk.r1);
         }
     }
+#pragma omp parallel for schedule(dynamic, 1)
+    for (long i = 0; i < static_cast<long>(n); ++i)
+        if (off[static_cast<std::size_t>(i)] >= 0 && by_out[static_cast<std::size_t>(i)].empty())
+            std::fill(formed_.get() + off[static_cast<std::size_t>(i)],
+                      formed_.get() + off[static_cast<std::size_t>(i)] + plan.ops[static_cast<std::size_t>(i)].size,
+                      0.0);
     for (std::size_t i = 0; i < n; ++i)
         if (!ptr_[i])
             ptr_[i] = host_of(static_cast<int>(i));
