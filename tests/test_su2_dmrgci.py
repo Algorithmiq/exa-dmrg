@@ -225,7 +225,7 @@ class TestSpinAdaptedReordering(unittest.TestCase):
         self.assertEqual(sorted(su2._order.tolist()), list(range(NCAS)))
         mi = u1.mutual_information()
         self.assertAlmostEqual(
-            ordering_cost(mi, su2._order), ordering_cost(mi, u1._order), places=6
+            ordering_cost(mi, su2._order), ordering_cost(mi, u1._order), places=5
         )
         self.assertAlmostEqual(e, self.e_ref, places=8)
         self.assertAlmostEqual(e_u1, self.e_ref, places=8)

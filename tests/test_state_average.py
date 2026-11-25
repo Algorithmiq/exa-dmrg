@@ -512,29 +512,25 @@ def test_state_average_mix_with_a_two_root_solver(mf):
 @engine
 def test_state_average_mix_of_su2_solvers(mf):
     """Two singlets and a triplet from sym='su2' solvers: PySCF splits nelecas by each solver's
-    `spin`, which then agrees with na - nb. The reference pins each FCI solver's spin."""
-    from pyscf import fci, mcscf
+    `spin`, which then agrees with na - nb. The reference energies are PySCF's FCI SA-CASSCF at the
+    same settings (spin-pinned `fix_spin_` solvers started from random vectors; <S^2> = 0, 0, 2).
+    They are hard-coded because the default FCI guess can miss the second singlet here."""
+    from pyscf import mcscf
 
-    def mixed(solvers):
-        mc = mcscf.CASSCF(mf, NCAS, NELEC)
-        mc.verbose = 0
-        mc.conv_tol = 1e-11
-        mc.conv_tol_grad = 1e-6
-        mc = mcscf.state_average_mix_(mc, solvers, [1 / 3] * 3)
-        mc.kernel()
-        return mc
-
-    r0 = fci.addons.fix_spin_(fci.direct_spin1.FCI(mf.mol), shift=0.5, ss=0)
-    r1 = fci.addons.fix_spin_(fci.direct_spin1.FCI(mf.mol), shift=0.5, ss=2)
-    r0.nroots, r0.spin, r1.spin = 2, 0, 2
-    for r in (r0, r1):
-        r.conv_tol = 1e-13
-    ref = mixed([r0, r1])
+    e_tot = -108.748200731632
+    e_states = [-108.81707341, -108.64929647, -108.77823231]
+    mc = mcscf.CASSCF(mf, NCAS, NELEC)
+    mc.verbose = 0
+    mc.conv_tol = 1e-11
+    mc.conv_tol_grad = 1e-6
     s0, s1 = solver(mf.mol, nroots=2, sym="su2"), solver(mf.mol, sym="su2")
     s1.spin = 2
     try:
-        mc = mixed([s0, s1])
-        assert_same_sa(mc, ref)
+        mc = mcscf.state_average_mix_(mc, [s0, s1], [1 / 3] * 3)
+        mc.kernel()
+        assert mc.converged
+        assert abs(mc.e_tot - e_tot) < 1e-7, mc.e_tot - e_tot
+        assert np.max(np.abs(np.asarray(mc.e_states) - e_states)) < 1e-7, mc.e_states
         assert (s0.spin, s1.spin) == (0, 2)
     finally:
         s0.cleanup()
