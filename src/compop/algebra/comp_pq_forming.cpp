@@ -62,29 +62,36 @@ OpStore<std::array<int, 4>> form_comp_P(const RunContext& run,
         return form_comp_PQ_su2_host(run, X, ints, externals, /*p=*/true);
     OpStore<std::array<int, 4>> P;
     P.setbasis(X.secs, X.dim(), OpKind::P);
+    std::vector<std::array<int, 4>> keys; // base-only store (KY09 §III.A): canonical P only
     for (int i : externals)
         for (int j : externals)
             for (int s = 0; s < 2; ++s)
-                for (int t = 0; t < 2; ++t) {
-                    if (i * 2 + s >= j * 2 + t)
-                        continue;      // base-only store (KY09 §III.A): canonical P only
-                    BlockSparseOp acc; // P's Δq = −Δq_A is carried by the transposed A blocks
-                    for (int gk : X.e.orbs)
-                        for (int gl : X.e.orbs) {
-                            // Multi-rank: sum the owned source pairs only → a per-rank partial
-                            // for every output pair; the rank merge below completes it.
-                            if (run.dist.pair_owner(gk * 2 + s, gl * 2 + t) != run.dist.rank())
-                                continue;
-                            const double v = ints.v(i, gk, j, gl, s, t); // (ik|jl)^{st}: e1=(i,k)→s, e2=(j,l)→t
-                            if (v == 0.0)
-                                continue;
-                            const Fetched2 f = fetch_A(run.sym, X, {gk, gl, s, t}); // base-only store (KY09 §III.A)
-                            if (!f.op || f.op->nblocks() == 0)
-                                continue;
-                            bs_axpy(acc, bs_transpose(*f.op), 0.5 * v * f.sign);
-                        }
-                    P.set({i, j, s, t}, std::move(acc));
-                }
+                for (int t = 0; t < 2; ++t)
+                    if (i * 2 + s < j * 2 + t)
+                        keys.push_back({i, j, s, t});
+    std::vector<BlockSparseOp> out(keys.size());
+    const long n_keys = static_cast<long>(keys.size());
+#pragma omp parallel for schedule(dynamic, 1)
+    for (long q = 0; q < n_keys; ++q) {
+        const auto [i, j, s, t] = keys[static_cast<std::size_t>(q)];
+        BlockSparseOp& acc = out[static_cast<std::size_t>(q)]; // P's Δq = −Δq_A rides on the transposed A blocks
+        for (int gk : X.e.orbs)
+            for (int gl : X.e.orbs) {
+                // Multi-rank: sum the owned source pairs only → a per-rank partial
+                // for every output pair; the rank merge below completes it.
+                if (run.dist.pair_owner(gk * 2 + s, gl * 2 + t) != run.dist.rank())
+                    continue;
+                const double v = ints.v(i, gk, j, gl, s, t); // (ik|jl)^{st}: e1=(i,k)→s, e2=(j,l)→t
+                if (v == 0.0)
+                    continue;
+                const Fetched2 f = fetch_A(run.sym, X, {gk, gl, s, t}); // base-only store (KY09 §III.A)
+                if (!f.op || f.op->nblocks() == 0)
+                    continue;
+                bs_axpy(acc, bs_transpose(*f.op), 0.5 * v * f.sign);
+            }
+    }
+    for (std::size_t q = 0; q < keys.size(); ++q)
+        P.set(keys[q], std::move(out[q]));
     if (run.dist.distributed()) { // complete the partials (rank-ordered union merge)
         std::vector<BlockSparseOp*> ops;
         for (auto& kv : P.m)
@@ -102,51 +109,57 @@ OpStore<std::array<int, 4>> form_comp_Q(const RunContext& run,
         return form_comp_PQ_su2_host(run, X, ints, externals, /*p=*/false);
     OpStore<std::array<int, 4>> Q;
     Q.setbasis(X.secs, X.dim(), OpKind::Q);
+    std::vector<std::array<int, 4>> keys; // base-only store (KY09 §III.A): canonical Q only
     for (int i : externals)
         for (int j : externals)
             for (int s = 0; s < 2; ++s)
-                for (int t = 0; t < 2; ++t) {
-                    if (i * 2 + s > j * 2 + t)
-                        continue; // base-only store (KY09 §III.A): canonical Q only
-                    BlockSparseOp acc;
-                    // Coulomb (only s==t): δ_st Σ_kl (ij|kl) Σ_λ B_kl^{λλ}  (spin-summed number op)
-                    if (s == t)
-                        for (int gk : X.e.orbs)
-                            for (int gl : X.e.orbs)
-                                for (int lam = 0; lam < 2; ++lam) {
-                                    // (ij|kl)^{σλ}: e1=(i,j)→σ=s, e2=(k,l)→ the B^{λλ} spin λ.
-                                    if (run.dist.pair_owner(gk * 2 + lam, gl * 2 + lam) != run.dist.rank())
-                                        continue; // owned sources only (see form_comp_P)
-                                    const double v = ints.v(i, j, gk, gl, s, lam);
-                                    if (v == 0.0)
-                                        continue;
-                                    const Fetched2 f =
-                                        fetch_B(run.sym, X, {gk, gl, lam, lam}); // base-only (KY09 §III.A)
-                                    if (!f.op || f.op->nblocks() == 0)
-                                        continue;
-                                    if (f.tr)
-                                        bs_axpy(acc, bs_transpose(*f.op), v);
-                                    else
-                                        bs_axpy(acc, *f.op, v);
-                                }
-                    // Exchange: − Σ_kl (il|kj)^{st} B_kl^{ts} (a†_kτ a_lσ): e1=(i,l)→σ=s, e2=(k,j)→τ=t
-                    for (int gk : X.e.orbs)
-                        for (int gl : X.e.orbs) {
-                            if (run.dist.pair_owner(gk * 2 + t, gl * 2 + s) != run.dist.rank())
-                                continue;                                // owned sources only (see form_comp_P)
-                            const double v = ints.v(i, gl, gk, j, s, t); // (il|kj)^{st}
-                            if (v == 0.0)
-                                continue;
-                            const Fetched2 f = fetch_B(run.sym, X, {gk, gl, t, s}); // base-only (KY09 §III.A)
-                            if (!f.op || f.op->nblocks() == 0)
-                                continue;
-                            if (f.tr)
-                                bs_axpy(acc, bs_transpose(*f.op), -v);
-                            else
-                                bs_axpy(acc, *f.op, -v);
-                        }
-                    Q.set({i, j, s, t}, std::move(acc));
-                }
+                for (int t = 0; t < 2; ++t)
+                    if (i * 2 + s <= j * 2 + t)
+                        keys.push_back({i, j, s, t});
+    std::vector<BlockSparseOp> out(keys.size());
+    const long n_keys = static_cast<long>(keys.size());
+#pragma omp parallel for schedule(dynamic, 1)
+    for (long q = 0; q < n_keys; ++q) {
+        const auto [i, j, s, t] = keys[static_cast<std::size_t>(q)];
+        BlockSparseOp& acc = out[static_cast<std::size_t>(q)];
+        // Coulomb (only s==t): δ_st Σ_kl (ij|kl) Σ_λ B_kl^{λλ}  (spin-summed number op)
+        if (s == t)
+            for (int gk : X.e.orbs)
+                for (int gl : X.e.orbs)
+                    for (int lam = 0; lam < 2; ++lam) {
+                        // (ij|kl)^{σλ}: e1=(i,j)→σ=s, e2=(k,l)→ the B^{λλ} spin λ.
+                        if (run.dist.pair_owner(gk * 2 + lam, gl * 2 + lam) != run.dist.rank())
+                            continue; // owned sources only (see form_comp_P)
+                        const double v = ints.v(i, j, gk, gl, s, lam);
+                        if (v == 0.0)
+                            continue;
+                        const Fetched2 f = fetch_B(run.sym, X, {gk, gl, lam, lam}); // base-only (KY09 §III.A)
+                        if (!f.op || f.op->nblocks() == 0)
+                            continue;
+                        if (f.tr)
+                            bs_axpy(acc, bs_transpose(*f.op), v);
+                        else
+                            bs_axpy(acc, *f.op, v);
+                    }
+        // Exchange: − Σ_kl (il|kj)^{st} B_kl^{ts} (a†_kτ a_lσ): e1=(i,l)→σ=s, e2=(k,j)→τ=t
+        for (int gk : X.e.orbs)
+            for (int gl : X.e.orbs) {
+                if (run.dist.pair_owner(gk * 2 + t, gl * 2 + s) != run.dist.rank())
+                    continue;                                // owned sources only (see form_comp_P)
+                const double v = ints.v(i, gl, gk, j, s, t); // (il|kj)^{st}
+                if (v == 0.0)
+                    continue;
+                const Fetched2 f = fetch_B(run.sym, X, {gk, gl, t, s}); // base-only (KY09 §III.A)
+                if (!f.op || f.op->nblocks() == 0)
+                    continue;
+                if (f.tr)
+                    bs_axpy(acc, bs_transpose(*f.op), -v);
+                else
+                    bs_axpy(acc, *f.op, -v);
+            }
+    }
+    for (std::size_t q = 0; q < keys.size(); ++q)
+        Q.set(keys[q], std::move(out[q]));
     if (run.dist.distributed()) { // complete the partials (rank-ordered union merge)
         std::vector<BlockSparseOp*> ops;
         for (auto& kv : Q.m)
@@ -2200,16 +2213,22 @@ OpStore<std::array<int, 4>> form_pq_groups_host(const RunContext& run,
     OpStore<std::array<int, 4>> P;
     P.setbasis(X.secs, X.dim(), kind);
     for (PQGroup& C : groups) {
-        std::vector<BlockSparseOp> adj;
-        for (const BlockSparseOp* o : C.src[1])
-            adj.push_back(bs_adjoint(run.sym, *o, C.two_k, X.secs));
+        // the adjoints, then the outputs, each in parallel (an output sums its sources in order)
+        const long n_adj = static_cast<long>(C.src[1].size());
+        std::vector<BlockSparseOp> adj(static_cast<std::size_t>(n_adj));
+#pragma omp parallel for schedule(dynamic, 1)
+        for (long c = 0; c < n_adj; ++c)
+            adj[static_cast<std::size_t>(c)] =
+                bs_adjoint(run.sym, *C.src[1][static_cast<std::size_t>(c)], C.two_k, X.secs);
         C.host.assign(C.keys.size(), BlockSparseOp());
-        for (std::size_t k = 0; k < C.keys.size(); ++k)
+        const long n_keys = static_cast<long>(C.keys.size());
+#pragma omp parallel for schedule(dynamic, 1)
+        for (long k = 0; k < n_keys; ++k)
             for (int b = 0; b < 2; ++b)
                 for (std::size_t c = 0; c < C.src[b].size(); ++c) {
-                    const double w = C.W[b][k][c];
+                    const double w = C.W[b][static_cast<std::size_t>(k)][c];
                     if (w != 0.0)
-                        bs_axpy(C.host[k], b == 0 ? *C.src[b][c] : adj[c], w);
+                        bs_axpy(C.host[static_cast<std::size_t>(k)], b == 0 ? *C.src[b][c] : adj[c], w);
                 }
     }
     if (dist.distributed()) {
