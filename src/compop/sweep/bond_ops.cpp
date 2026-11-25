@@ -569,8 +569,8 @@ void BondOps::ensure_block_pq(RenormBlock& X, const std::vector<int>& ext, const
             formpq_ctx_.add(cb); // incremental finalize uploads the tail
     }
     else {
-        X.P = form_comp_P(ctx_, X, ints_, ext);
-        X.Q = form_comp_Q(ctx_, X, ints_, ext);
+        X.P = form_comp_P_host(ctx_, X, ints_, ext);
+        X.Q = form_comp_Q_host(ctx_, X, ints_, ext);
     }
     CProfScope _trim("formPQ/trim");
     seal_ids(X);

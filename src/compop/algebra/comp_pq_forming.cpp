@@ -52,7 +52,26 @@ OpStore<std::array<int, 4>> form_comp_PQ_su2_host(const RunContext& run,
                                                   const Integrals& ints,
                                                   const std::vector<int>& externals,
                                                   bool p);
+OpStore<std::array<int, 4>> form_comp_PQ_groups_host(const RunContext& run,
+                                                     const RenormBlock& X,
+                                                     const Integrals& ints,
+                                                     const std::vector<int>& externals,
+                                                     bool p);
 } // namespace
+
+OpStore<std::array<int, 4>> form_comp_P_host(const RunContext& run,
+                                             const RenormBlock& X,
+                                             const Integrals& ints,
+                                             const std::vector<int>& externals) {
+    return form_comp_PQ_groups_host(run, X, ints, externals, /*p=*/true);
+}
+
+OpStore<std::array<int, 4>> form_comp_Q_host(const RunContext& run,
+                                             const RenormBlock& X,
+                                             const Integrals& ints,
+                                             const std::vector<int>& externals) {
+    return form_comp_PQ_groups_host(run, X, ints, externals, /*p=*/false);
+}
 
 OpStore<std::array<int, 4>> form_comp_P(const RunContext& run,
                                         const RenormBlock& X,
@@ -2212,24 +2231,39 @@ OpStore<std::array<int, 4>> form_pq_groups_host(const RunContext& run,
     const Distribution& dist = run.dist;
     OpStore<std::array<int, 4>> P;
     P.setbasis(X.secs, X.dim(), kind);
+    // Every output sums its plain sources, then its transposed ones, in source order. The outputs
+    // run in parallel; the adjoints of the transposed sources are taken in parallel, in runs of at
+    // most kAdjBytes so their copies stay bounded.
+    constexpr std::size_t kAdjBytes = std::size_t{4} << 30;
     for (PQGroup& C : groups) {
-        // the adjoints, then the outputs, each in parallel (an output sums its sources in order)
-        const long n_adj = static_cast<long>(C.src[1].size());
-        std::vector<BlockSparseOp> adj(static_cast<std::size_t>(n_adj));
-#pragma omp parallel for schedule(dynamic, 1)
-        for (long c = 0; c < n_adj; ++c)
-            adj[static_cast<std::size_t>(c)] =
-                bs_adjoint(run.sym, *C.src[1][static_cast<std::size_t>(c)], C.two_k, X.secs);
         C.host.assign(C.keys.size(), BlockSparseOp());
         const long n_keys = static_cast<long>(C.keys.size());
 #pragma omp parallel for schedule(dynamic, 1)
         for (long k = 0; k < n_keys; ++k)
-            for (int b = 0; b < 2; ++b)
-                for (std::size_t c = 0; c < C.src[b].size(); ++c) {
-                    const double w = C.W[b][static_cast<std::size_t>(k)][c];
+            for (std::size_t c = 0; c < C.src[0].size(); ++c) {
+                const double w = C.W[0][static_cast<std::size_t>(k)][c];
+                if (w != 0.0)
+                    bs_axpy(C.host[static_cast<std::size_t>(k)], *C.src[0][c], w);
+            }
+        const std::size_t n_adj = C.src[1].size();
+        for (std::size_t c0 = 0; c0 < n_adj;) {
+            std::size_t c1 = c0, bytes = 0;
+            while (c1 < n_adj && (c1 == c0 || bytes < kAdjBytes))
+                bytes += C.src[1][c1++]->velems() * sizeof(double);
+            std::vector<BlockSparseOp> adj(c1 - c0);
+#pragma omp parallel for schedule(dynamic, 1)
+            for (long c = static_cast<long>(c0); c < static_cast<long>(c1); ++c)
+                adj[static_cast<std::size_t>(c) - c0] =
+                    bs_adjoint(run.sym, *C.src[1][static_cast<std::size_t>(c)], C.two_k, X.secs);
+#pragma omp parallel for schedule(dynamic, 1)
+            for (long k = 0; k < n_keys; ++k)
+                for (std::size_t c = c0; c < c1; ++c) {
+                    const double w = C.W[1][static_cast<std::size_t>(k)][c];
                     if (w != 0.0)
-                        bs_axpy(C.host[static_cast<std::size_t>(k)], b == 0 ? *C.src[b][c] : adj[c], w);
+                        bs_axpy(C.host[static_cast<std::size_t>(k)], adj[c - c0], w);
                 }
+            c0 = c1;
+        }
     }
     if (dist.distributed()) {
         std::vector<BlockSparseOp*> ops;
@@ -2492,6 +2526,15 @@ std::vector<PQGroup> pq_groups(const RunContext& run,
     if (run.sym.spin_adapted())
         return pq_groups_su2(run, X, ints, externals, p);
     return p ? pq_groups_u1_p(run, X, ints, externals) : pq_groups_u1_q(run, X, ints, externals);
+}
+
+OpStore<std::array<int, 4>> form_comp_PQ_groups_host(const RunContext& run,
+                                                     const RenormBlock& X,
+                                                     const Integrals& ints,
+                                                     const std::vector<int>& externals,
+                                                     bool p) {
+    std::vector<PQGroup> groups = pq_groups(run, X, ints, externals, p);
+    return form_pq_groups_host(run, X, p ? OpKind::P : OpKind::Q, groups);
 }
 
 } // namespace
