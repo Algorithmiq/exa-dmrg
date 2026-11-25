@@ -67,6 +67,7 @@ const ConfigField kFields[] = {
     {"form_cache_bytes", ConfigType::Long, offsetof(Config, form_cache_bytes)},
     {"prof_level_env", ConfigType::Int, offsetof(Config, prof_level_env)},
     {"stack_budget_doubles", ConfigType::Long, offsetof(Config, stack_budget_doubles)},
+    {"host_by_slot", ConfigType::Int, offsetof(Config, host_by_slot)},
     {"stash_park", ConfigType::Int, offsetof(Config, stash_park)},
     {"ab_release", ConfigType::Int, offsetof(Config, ab_release)},
     {"comps_residual_budget_doubles", ConfigType::Long, offsetof(Config, comps_residual_budget_doubles)},

@@ -38,9 +38,30 @@ private:
 // executor's reference, and the validation of every plan builder against its matvec.
 std::vector<double> replay_plan_host(const MatvecPlan& plan, const std::vector<double>& packed_psi);
 
+// The cumulative FP64 GEMM work (2mnk) the host matvec executors ran in this process.
+double host_matvec_flops();
+
+// A task of the host matvec: the rows [r0, r1) and columns [c0, c1) of one U/V slot, written by
+// the entries [lo, hi) of its stage's slot order, in colour order.
+struct HostSlotTask {
+    int lo = 0, hi = 0;
+    int r0 = 0, r1 = 0, c0 = 0, c1 = 0;
+    double flop = 0;
+};
+
+// A task of the host ζ-reduction: the elements [e0, e1) of the reduction run `run` (of its block, or
+// of its rectangle), with every entry of the run in plan order.
+struct HostRedTask {
+    int run = 0;
+    int e0 = 0, e1 = 0;
+    double work = 0;
+};
+
 // The plan run on the host for production: BLAS GEMMs over the HostColour schedule. Per chunk and
-// stage the colours run in order and the entries of one colour in parallel (they write distinct
-// slots); a colour-0 GEMM is the first write of its slot and overwrites it. The reductions run
+// stage one task per U/V slot runs every GEMM into the slot in colour order (a colour-0 GEMM is
+// the first write of its slot and overwrites it); a heavy slot splits into tiles, and the
+// tasks of a stage run in parallel, heaviest first. COMPOP_HOST_BY_SLOT=0, or slots that overlap,
+// run the colours in order and the entries of one colour in parallel instead. The reductions run
 // per σ block in parallel, in plan order inside a block. Built once per bond, which forms the
 // formed operands on the host (HostOperands); apply_host is the bond's matvec.
 class HostExecutor final : public LinearOperator {
@@ -62,13 +83,30 @@ public:
     std::size_t column_bytes() const;
 
 private:
+    // Per chunk, its task ranges in g1_tasks_ and g2_tasks_.
+    struct ChunkTasks {
+        int g1_lo = 0, g1_hi = 0, g2_lo = 0, g2_hi = 0;
+    };
     // psi and sig in the wide layout of a columns
     void run(const double* psi, double* sig, int a = 1) const;
+    // Builds the slot tasks; false (by_slot_ off) when two slots of a stage overlap.
+    bool build_slot_tasks();
+    // Builds the reduction tasks: per chunk, its runs cut into element ranges, heaviest first.
+    void build_red_tasks();
 
     const MatvecPlan& plan_;
     ExecSchedule sched_;
     HostOperands ops_;
     int max_cols_ = 1 << 20;
+    bool by_slot_ = false;
+    double flop_per_col_ = 0; // GEMM work of one column of an apply
+    std::vector<int> slot_g1_, slot_g2_;
+    std::vector<HostSlotTask> g1_tasks_, g2_tasks_;
+    std::vector<ChunkTasks> chunk_tasks_;
+    std::vector<HostRedTask> red_tasks_;
+    std::vector<std::pair<int, int>> red_ranges_; // per chunk, its tasks in red_tasks_
+    // U and V, kept across applies (every slot's first write overwrites it)
+    mutable std::vector<double> u_buf_, v_buf_;
 };
 
 // Block-sparse GPU executor: runs a MatvecPlan on the device. The ctor uploads the operator

@@ -95,7 +95,8 @@ PlanBudget plan_budget(const OperandCensus& c,
                        const PlanRequest& r);
 
 // The budget of a plan the host executes: every formed operand formed once (resident) and U/V
-// chunked by the caller's budget, else Config::gpu_chunk_doubles, else the 16M floor. It reads no
+// chunked by the caller's budget, else Config::gpu_chunk_doubles, else a 32nd of the rank's host
+// share per buffer (at least the 16M floor, at most 1G doubles). It reads no
 // device memory and assumes no residency change.
 PlanBudget host_plan_budget(long chunk_budget);
 

@@ -1,13 +1,20 @@
 // The host executors of a compiled matvec plan: HostExecutor (BLAS, production) and
 // replay_plan_host (the plain-loop reference of the device kernels), and the host forming of the
 // formed operands both read.
+#include <omp.h>
+
 #include <algorithm>
+#include <atomic>
+#include <cmath>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "compop/core/matrix.hpp"
 #include "compop/matvec/executor.hpp"
+#include "compop/util/config.hpp"
 
 namespace compop {
 
@@ -77,10 +84,170 @@ HostOperands::HostOperands(const MatvecPlan& plan) {
             ptr_[i] = host_of(static_cast<int>(i));
 }
 
+namespace {
+std::atomic<double> g_host_matvec_flops{0.0};
+} // namespace
+
+double host_matvec_flops() {
+    return g_host_matvec_flops.load(std::memory_order_relaxed);
+}
+
 HostExecutor::HostExecutor(const MatvecPlan& plan)
     : plan_(plan),
       sched_(GemmScheduler(ScheduleStrategy::HostColour).schedule(plan)),
-      ops_(plan) {}
+      ops_(plan) {
+    for (const MatvecPlan::G1& e : plan.g1)
+        flop_per_col_ += 2.0 * e.rows * e.cols * e.k;
+    for (const MatvecPlan::G2& e : plan.g2)
+        flop_per_col_ += 2.0 * e.rows * e.cols * e.k;
+    by_slot_ = compop_cfg().host_by_slot != 0 && build_slot_tasks();
+    build_red_tasks();
+}
+
+namespace {
+
+// The slots of one chunk's stage: the entries of the runs [lo, hi) grouped by their output slot,
+// in run (colour) order inside a slot; the heavy slots cut into tiles of about `target` flop, rows
+// first (at least kMinTileRows each), then columns (at least kMinTileCols each). Appends the entries to ent and the
+// tasks to tasks, heaviest first. False when two slots overlap or the entries of one slot disagree on its shape.
+template <class Entry, class Slot>
+bool stage_slot_tasks(const std::vector<Entry>& entries,
+                      const std::vector<int>& order,
+                      const std::vector<GemmRun>& runs,
+                      int lo,
+                      int hi,
+                      Slot slot_of,
+                      int threads,
+                      std::vector<int>& ent,
+                      std::vector<HostSlotTask>& tasks) {
+    constexpr int kMinTileRows = 32, kMinTileCols = 64;
+    std::unordered_map<long, int> idx; // slot offset → its index in slots
+    std::vector<std::vector<int>> slots;
+    std::vector<long> offs;
+    for (int g = lo; g < hi; ++g)
+        for (int q = runs[static_cast<std::size_t>(g)].lo; q < runs[static_cast<std::size_t>(g)].hi; ++q) {
+            const int e = order[static_cast<std::size_t>(q)];
+            const long off = slot_of(entries[static_cast<std::size_t>(e)]);
+            const auto [it, ins] = idx.emplace(off, static_cast<int>(slots.size()));
+            if (ins) {
+                slots.emplace_back();
+                offs.push_back(off);
+            }
+            slots[static_cast<std::size_t>(it->second)].push_back(e);
+        }
+    // every slot: one shape, first written by a colour-0 entry; the slots are disjoint
+    std::vector<std::pair<long, long>> extent; // (offset, end)
+    std::vector<double> flop(slots.size(), 0.0);
+    double total = 0;
+    for (std::size_t s = 0; s < slots.size(); ++s) {
+        const Entry& f = entries[static_cast<std::size_t>(slots[s].front())];
+        if (f.color != 0)
+            return false;
+        for (const int e : slots[s]) {
+            const Entry& x = entries[static_cast<std::size_t>(e)];
+            if (x.rows != f.rows || x.cols != f.cols)
+                return false;
+            flop[s] += 2.0 * x.rows * x.cols * x.k;
+        }
+        total += flop[s];
+        extent.push_back({offs[s], offs[s] + static_cast<long>(f.rows) * f.cols});
+    }
+    std::sort(extent.begin(), extent.end());
+    for (std::size_t s = 1; s < extent.size(); ++s)
+        if (extent[s].first < extent[s - 1].second)
+            return false;
+    const double target = total / (4.0 * std::max(threads, 1));
+    const std::size_t first = tasks.size();
+    for (std::size_t s = 0; s < slots.size(); ++s) {
+        const Entry& f = entries[static_cast<std::size_t>(slots[s].front())];
+        const int rows = f.rows, cols = f.cols;
+        const int lo_e = static_cast<int>(ent.size());
+        ent.insert(ent.end(), slots[s].begin(), slots[s].end());
+        const int hi_e = static_cast<int>(ent.size());
+        const int n = target > 0 ? std::max(1, static_cast<int>(std::ceil(flop[s] / target))) : 1;
+        const int nr = std::max(1, std::min(n, rows / kMinTileRows));
+        const int nc = std::max(1, std::min((n + nr - 1) / nr, cols / kMinTileCols));
+        for (int tr = 0; tr < nr; ++tr)
+            for (int tc = 0; tc < nc; ++tc) {
+                const int r0 = static_cast<int>(static_cast<long>(rows) * tr / nr);
+                const int r1 = static_cast<int>(static_cast<long>(rows) * (tr + 1) / nr);
+                const int c0 = static_cast<int>(static_cast<long>(cols) * tc / nc);
+                const int c1 = static_cast<int>(static_cast<long>(cols) * (tc + 1) / nc);
+                tasks.push_back(
+                    {lo_e, hi_e, r0, r1, c0, c1, flop[s] * (r1 - r0) * (c1 - c0) / std::max(1.0, double(rows) * cols)});
+            }
+    }
+    std::stable_sort(tasks.begin() + static_cast<long>(first), tasks.end(), [](const auto& x, const auto& y) {
+        return x.flop > y.flop;
+    });
+    return true;
+}
+
+} // namespace
+
+bool HostExecutor::build_slot_tasks() {
+    const int threads = omp_get_max_threads();
+    for (const ExecChunk& ck : sched_.chunks) {
+        ChunkTasks c;
+        c.g1_lo = static_cast<int>(g1_tasks_.size());
+        if (!stage_slot_tasks(
+                plan_.g1,
+                sched_.g1_order,
+                sched_.g1,
+                ck.g1_lo,
+                ck.g1_hi,
+                [](const MatvecPlan::G1& e) { return e.u_off; },
+                threads,
+                slot_g1_,
+                g1_tasks_))
+            return false;
+        c.g1_hi = static_cast<int>(g1_tasks_.size());
+        c.g2_lo = static_cast<int>(g2_tasks_.size());
+        if (!stage_slot_tasks(
+                plan_.g2,
+                sched_.g2_order,
+                sched_.g2,
+                ck.g2_lo,
+                ck.g2_hi,
+                [](const MatvecPlan::G2& e) { return e.v_off; },
+                threads,
+                slot_g2_,
+                g2_tasks_))
+            return false;
+        c.g2_hi = static_cast<int>(g2_tasks_.size());
+        chunk_tasks_.push_back(c);
+    }
+    return true;
+}
+
+void HostExecutor::build_red_tasks() {
+    constexpr int kMinTileElems = 4096;
+    const int threads = omp_get_max_threads();
+    for (const ExecChunk& ck : sched_.chunks) {
+        const int first = static_cast<int>(red_tasks_.size());
+        double total = 0;
+        for (int g = ck.red_lo; g < ck.red_hi; ++g) {
+            const ReduceRun& run = sched_.red[static_cast<std::size_t>(g)];
+            total += static_cast<double>(run.len) * (run.hi - run.lo);
+        }
+        const double target = total / (4.0 * std::max(threads, 1));
+        for (int g = ck.red_lo; g < ck.red_hi; ++g) {
+            const ReduceRun& run = sched_.red[static_cast<std::size_t>(g)];
+            const double work = static_cast<double>(run.len) * (run.hi - run.lo);
+            int n = target > 0 ? std::max(1, static_cast<int>(std::ceil(work / target))) : 1;
+            n = std::max(1, std::min(n, run.len / kMinTileElems));
+            for (int t = 0; t < n; ++t) {
+                const int e0 = static_cast<int>(static_cast<long>(run.len) * t / n);
+                const int e1 = static_cast<int>(static_cast<long>(run.len) * (t + 1) / n);
+                red_tasks_.push_back({g, e0, e1, work * (e1 - e0) / std::max(run.len, 1)});
+            }
+        }
+        std::stable_sort(red_tasks_.begin() + first, red_tasks_.end(), [](const auto& x, const auto& y) {
+            return x.work > y.work;
+        });
+        red_ranges_.push_back({first, static_cast<int>(red_tasks_.size())});
+    }
+}
 
 std::vector<double> HostExecutor::apply(const std::vector<double>& psi) const {
     std::vector<double> sig(static_cast<std::size_t>(plan_.total_sig));
@@ -118,97 +285,187 @@ void HostExecutor::run(const double* P, double* S, int a) const {
     if (plan.sub_blocks && a > 1)
         throw std::logic_error("HostExecutor: a plan over row ranges of its blocks runs one column per apply");
     const long wa = a;
-    std::vector<double> U(static_cast<std::size_t>(plan.total_U * wa)), V(static_cast<std::size_t>(plan.total_V * wa));
-    std::fill(S, S + plan.total_sig * wa, 0.0);
-    for (const ExecChunk& ck : sched_.chunks) {
-        // Stage 1: U[u] = Σ (in colour order) sgn · A(Ψ) · op(B), or sgn · op(B) · Ψ (op_left).
-        for (int g = ck.g1_lo; g < ck.g1_hi; ++g) {
-            const GemmRun& run = sched_.g1[static_cast<std::size_t>(g)];
-            const double beta = run.color == 0 ? 0.0 : 1.0;
-#pragma omp parallel for schedule(dynamic, 8)
-            for (int q = run.lo; q < run.hi; ++q) {
-                const MatvecPlan::G1& e =
-                    plan.g1[static_cast<std::size_t>(sched_.g1_order[static_cast<std::size_t>(q)])];
-                if (e.op_left)
+    if (u_buf_.size() < static_cast<std::size_t>(plan.total_U * wa))
+        u_buf_.resize(static_cast<std::size_t>(plan.total_U * wa));
+    if (v_buf_.size() < static_cast<std::size_t>(plan.total_V * wa))
+        v_buf_.resize(static_cast<std::size_t>(plan.total_V * wa));
+    double* const U = u_buf_.data();
+    double* const V = v_buf_.data();
+    g_host_matvec_flops.fetch_add(flop_per_col_ * a, std::memory_order_relaxed);
+    const long n_sig = plan.total_sig * wa;
+#pragma omp parallel for schedule(static)
+    for (long i = 0; i < n_sig; ++i)
+        S[i] = 0.0;
+    // Stage 1 entry e for the rows [r0, r1) and columns [c0, c1) of its slot. Ψ, U and V are in the
+    // wide layout (rows, a, cols): a column range of a product with N = cols · a runs per column.
+    auto g1_tile = [&](const MatvecPlan::G1& e, double beta, int r0, int r1, int c0, int c1) {
+        double* const C = U + e.u_off * wa;
+        if (e.op_left) {
+            const double* B = ops_[e.b_op] + static_cast<long>(e.b_row) * e.b_ld
+                              + (e.transB ? static_cast<long>(r0) : static_cast<long>(r0) * e.b_ld);
+            const double* X = P + e.a_off * wa;
+            if (c0 == 0 && c1 == e.cols)
+                gemm_raw(e.transB,
+                         false,
+                         r1 - r0,
+                         e.cols * a,
+                         e.k,
+                         e.sgn,
+                         B,
+                         e.b_ld,
+                         X,
+                         e.a_ld * a,
+                         beta,
+                         C + static_cast<long>(r0) * e.cols * a,
+                         e.cols * a);
+            else
+                for (int j = 0; j < a; ++j)
                     gemm_raw(e.transB,
                              false,
-                             e.rows,
-                             e.cols * a,
+                             r1 - r0,
+                             c1 - c0,
                              e.k,
                              e.sgn,
-                             ops_[e.b_op] + static_cast<long>(e.b_row) * e.b_ld,
+                             B,
                              e.b_ld,
-                             P + e.a_off * wa,
+                             X + static_cast<long>(j) * e.a_ld + c0,
                              e.a_ld * a,
                              beta,
-                             U.data() + e.u_off * wa,
+                             C + static_cast<long>(r0) * e.cols * a + static_cast<long>(j) * e.cols + c0,
                              e.cols * a);
-                else
-                    gemm_raw(false,
-                             e.transB,
-                             e.rows * a,
-                             e.cols,
-                             e.k,
-                             e.sgn,
-                             P + e.a_off * wa,
-                             e.a_ld,
-                             ops_[e.b_op] + static_cast<long>(e.b_row) * e.b_ld,
-                             e.b_ld,
-                             beta,
-                             U.data() + e.u_off * wa,
-                             e.cols);
-            }
         }
-        // Stage 2: V[v] = Σ sgn · op(A) · B, B = U or the packed Ψ, or sgn · U · op(A) (op_right).
-        for (int g = ck.g2_lo; g < ck.g2_hi; ++g) {
-            const GemmRun& run = sched_.g2[static_cast<std::size_t>(g)];
-            const double beta = run.color == 0 ? 0.0 : 1.0;
-#pragma omp parallel for schedule(dynamic, 8)
-            for (int q = run.lo; q < run.hi; ++q) {
-                const MatvecPlan::G2& e =
-                    plan.g2[static_cast<std::size_t>(sched_.g2_order[static_cast<std::size_t>(q)])];
-                if (e.op_right)
-                    gemm_raw(false,
-                             e.transA,
-                             e.rows * a,
-                             e.cols,
-                             e.k,
-                             e.sgn,
-                             U.data() + e.b_off * wa,
-                             e.k,
-                             ops_[e.a_op] + static_cast<long>(e.a_row) * e.a_ld,
-                             e.a_ld,
-                             beta,
-                             V.data() + e.v_off * wa,
-                             e.cols);
-                else
+        else {
+            const double* B = ops_[e.b_op] + static_cast<long>(e.b_row) * e.b_ld
+                              + (e.transB ? static_cast<long>(c0) * e.b_ld : static_cast<long>(c0));
+            gemm_raw(false,
+                     e.transB,
+                     (r1 - r0) * a,
+                     c1 - c0,
+                     e.k,
+                     e.sgn,
+                     P + e.a_off * wa + static_cast<long>(r0) * a * e.a_ld,
+                     e.a_ld,
+                     B,
+                     e.b_ld,
+                     beta,
+                     C + static_cast<long>(r0) * a * e.cols + c0,
+                     e.cols);
+        }
+    };
+    // Stage 2 entry e for the rows [r0, r1) and columns [c0, c1) of its slot.
+    auto g2_tile = [&](const MatvecPlan::G2& e, double beta, int r0, int r1, int c0, int c1) {
+        double* const C = V + e.v_off * wa;
+        if (e.op_right) {
+            const double* A = ops_[e.a_op] + static_cast<long>(e.a_row) * e.a_ld
+                              + (e.transA ? static_cast<long>(c0) * e.a_ld : static_cast<long>(c0));
+            gemm_raw(false,
+                     e.transA,
+                     (r1 - r0) * a,
+                     c1 - c0,
+                     e.k,
+                     e.sgn,
+                     U + e.b_off * wa + static_cast<long>(r0) * a * e.k,
+                     e.k,
+                     A,
+                     e.a_ld,
+                     beta,
+                     C + static_cast<long>(r0) * a * e.cols + c0,
+                     e.cols);
+        }
+        else {
+            const double* A = ops_[e.a_op] + static_cast<long>(e.a_row) * e.a_ld
+                              + (e.transA ? static_cast<long>(r0) : static_cast<long>(r0) * e.a_ld);
+            const double* X = (e.b_psi ? P : U) + e.b_off * wa;
+            if (c0 == 0 && c1 == e.cols)
+                gemm_raw(e.transA,
+                         false,
+                         r1 - r0,
+                         e.cols * a,
+                         e.k,
+                         e.sgn,
+                         A,
+                         e.a_ld,
+                         X,
+                         e.cols * a,
+                         beta,
+                         C + static_cast<long>(r0) * e.cols * a,
+                         e.cols * a);
+            else
+                for (int j = 0; j < a; ++j)
                     gemm_raw(e.transA,
                              false,
-                             e.rows,
-                             e.cols * a,
+                             r1 - r0,
+                             c1 - c0,
                              e.k,
                              e.sgn,
-                             ops_[e.a_op] + static_cast<long>(e.a_row) * e.a_ld,
+                             A,
                              e.a_ld,
-                             (e.b_psi ? P : U.data()) + e.b_off * wa,
+                             X + static_cast<long>(j) * e.cols + c0,
                              e.cols * a,
                              beta,
-                             V.data() + e.v_off * wa,
+                             C + static_cast<long>(r0) * e.cols * a + static_cast<long>(j) * e.cols + c0,
                              e.cols * a);
+        }
+    };
+    for (std::size_t c = 0; c < sched_.chunks.size(); ++c) {
+        const ExecChunk& ck = sched_.chunks[c];
+        if (by_slot_) {
+            const ChunkTasks& ct = chunk_tasks_[c];
+#pragma omp parallel for schedule(dynamic, 1)
+            for (int t = ct.g1_lo; t < ct.g1_hi; ++t) {
+                const HostSlotTask& task = g1_tasks_[static_cast<std::size_t>(t)];
+                for (int q = task.lo; q < task.hi; ++q) {
+                    const MatvecPlan::G1& e = plan.g1[static_cast<std::size_t>(slot_g1_[static_cast<std::size_t>(q)])];
+                    g1_tile(e, e.color == 0 ? 0.0 : 1.0, task.r0, task.r1, task.c0, task.c1);
+                }
+            }
+#pragma omp parallel for schedule(dynamic, 1)
+            for (int t = ct.g2_lo; t < ct.g2_hi; ++t) {
+                const HostSlotTask& task = g2_tasks_[static_cast<std::size_t>(t)];
+                for (int q = task.lo; q < task.hi; ++q) {
+                    const MatvecPlan::G2& e = plan.g2[static_cast<std::size_t>(slot_g2_[static_cast<std::size_t>(q)])];
+                    g2_tile(e, e.color == 0 ? 0.0 : 1.0, task.r0, task.r1, task.c0, task.c1);
+                }
             }
         }
-        // ζ-reduction into σ, one σ block per group, or one rectangle of it (ReduceRun).
-#pragma omp parallel for schedule(dynamic, 8)
-        for (int g = ck.red_lo; g < ck.red_hi; ++g) {
-            const ReduceRun& run = sched_.red[static_cast<std::size_t>(g)];
+        else {
+            // the colours in order, the entries of one colour (distinct slots) in parallel
+            for (int g = ck.g1_lo; g < ck.g1_hi; ++g) {
+                const GemmRun& run = sched_.g1[static_cast<std::size_t>(g)];
+                const double beta = run.color == 0 ? 0.0 : 1.0;
+#pragma omp parallel for schedule(dynamic, 1)
+                for (int q = run.lo; q < run.hi; ++q) {
+                    const MatvecPlan::G1& e =
+                        plan.g1[static_cast<std::size_t>(sched_.g1_order[static_cast<std::size_t>(q)])];
+                    g1_tile(e, beta, 0, e.rows, 0, e.cols);
+                }
+            }
+            for (int g = ck.g2_lo; g < ck.g2_hi; ++g) {
+                const GemmRun& run = sched_.g2[static_cast<std::size_t>(g)];
+                const double beta = run.color == 0 ? 0.0 : 1.0;
+#pragma omp parallel for schedule(dynamic, 1)
+                for (int q = run.lo; q < run.hi; ++q) {
+                    const MatvecPlan::G2& e =
+                        plan.g2[static_cast<std::size_t>(sched_.g2_order[static_cast<std::size_t>(q)])];
+                    g2_tile(e, beta, 0, e.rows, 0, e.cols);
+                }
+            }
+        }
+        // ζ-reduction into σ: element ranges of a σ block (or of one rectangle of it, ReduceRun) in
+        // parallel, every entry of the run in plan order per element.
+        const auto [t_lo, t_hi] = red_ranges_[c];
+#pragma omp parallel for schedule(dynamic, 1)
+        for (int t = t_lo; t < t_hi; ++t) {
+            const HostRedTask& task = red_tasks_[static_cast<std::size_t>(t)];
+            const ReduceRun& run = sched_.red[static_cast<std::size_t>(task.run)];
             const int rw = run.cols > 0 ? (run.rc < 0 ? run.cols : run.rc) : 0;
             for (int q = run.lo; q < run.hi; ++q) {
                 const MatvecPlan::Red& r =
                     plan.red[static_cast<std::size_t>(sched_.red_order[static_cast<std::size_t>(q)])];
-                const double* src = (r.from_u ? U.data() : V.data()) + r.v_off * wa;
+                const double* src = (r.from_u ? U : V) + r.v_off * wa;
                 double* dst = S + r.s_off * wa;
                 if (run.cols > 0) { // the run's rectangle of the block, where the entry's window holds it
-                    for (int e = 0; e < run.len; ++e) {
+                    for (int e = task.e0; e < task.e1; ++e) {
                         const int i = run.r0 + e / rw, j = run.c0 + e % rw;
                         if (i < r.r0 || i >= r.r0 + r.rows || j < r.c0 || j >= r.c0 + r.cols)
                             continue;
@@ -217,8 +474,8 @@ void HostExecutor::run(const double* P, double* S, int a) const {
                     }
                     continue;
                 }
-                const long n = static_cast<long>(r.rows) * r.cols * wa;
-                for (long i = 0; i < n; ++i)
+                const long i1 = static_cast<long>(task.e1) * wa;
+                for (long i = static_cast<long>(task.e0) * wa; i < i1; ++i)
                     dst[i] += r.zeta * src[i];
             }
         }

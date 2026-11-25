@@ -163,6 +163,9 @@ struct Config {
     // COMPOP_STACK_BUDGET_DOUBLES: scratch of the comp-S stack-GEMM former (weights, a gather piece and its output;
     // doubles); small values are the multi-piece test lever.
     long stack_budget_doubles = 128L << 20;
+    // COMPOP_HOST_BY_SLOT: the host matvec runs one task per U/V slot (row tiles of the heavy ones) instead of one
+    // parallel loop per colour. 0 = the colour loops.
+    int host_by_slot = 1;
     // COMPOP_STASH_PARK: move the grow source (the device stash of the block being grown) to host memory while the
     // Davidson runs, when the bond's matvec reads nothing from it. 0 = keep it on the device.
     int stash_park = 1;
