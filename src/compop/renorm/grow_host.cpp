@@ -13,9 +13,9 @@
 #include <vector>
 
 #include "compop/algebra/dotblocks_internal.hpp"
-#include "compop/backend/device.hpp"
 #include "compop/decimate/renorm_bs.hpp" // BlockC
 #include "compop/renorm/grow_su2.hpp"    // trunc_dot_facs_su2
+#include "compop/store/renorm_block.hpp" // host_stores_distributed
 #include "compop/util/cprof.hpp"
 #include "compop/util/run_context.hpp"
 
@@ -76,7 +76,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_project_all_host(const RunConte
         CProfScope _r("grow/recipe");
         comp_grow_recipe(run, X, p, ints, externals, bx, sysSide, recipe, dots);
         // a host run keeps its own A/B only (the stores distributed as the device grow leaves them)
-        if (!run.dev.gpu)
+        if (host_stores_distributed(run))
             filter_pair_outputs(run.dist, run.sym, recipe);
     }
     CProfScope _c("grow/construct");

@@ -33,6 +33,7 @@
 #include "compop/core/explicit_su2.hpp" // SU2Coeffs
 #include "compop/core/linalg.hpp"       // blas_set_threads
 #include "compop/core/symmetry.hpp"
+#include "compop/store/renorm_block.hpp"
 #include "compop/store/residency.hpp"
 #include "compop/sweep/sweep_prof.hpp" // arrival probe
 #include "compop/util/config.hpp"      // formpq_resident / wastack_chunk_doubles
@@ -2743,7 +2744,7 @@ OpStore<std::array<int, 4>> form_comp_PQ_groups_host(const RunContext& run,
     std::vector<PQGroup> groups = pq_groups(run, X, ints, externals, p);
     // a host run's owners keep their outputs, as the device forming leaves them; the matvec by cells
     // reads its column's rows of every output of its row
-    const bool owned_only = run.dist.distributed() && !run.dev.gpu && !run.dist.cells_run();
+    const bool owned_only = host_stores_distributed(run);
     return form_pq_groups_gemm_host(run, X, p ? OpKind::P : OpKind::Q, groups, owned_only);
 }
 

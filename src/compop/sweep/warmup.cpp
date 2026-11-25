@@ -319,7 +319,7 @@ void Warmup::grow(bool sys, int k, RenormBlock& X, bool given) {
         // carry no P/Q: the consuming bond forms them from A/B, on the device on the GPU path. A host
         // run's blocks are distributed: the source's foreign cre/des come through its window, closed
         // afterwards.
-        const bool host_dist = !ctx_.dev.gpu && ctx_.comm.size > 1 && !C.empty();
+        const bool host_dist = host_stores_distributed(ctx_) && !C.empty();
         if (host_dist)
             window_(X, sys, k);
         blk[k] = sys ? grow_renorm_bs(ctx_, X, k, ints_, ext, C, /*form_pq=*/false)

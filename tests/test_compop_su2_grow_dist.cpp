@@ -1,9 +1,9 @@
 // Gate: the shared grow in SU(2) mode equals the host oracle grow_su2. The shared grow is
 // grow_renorm_bs / grow_renorm_left_bs on the device forms when a device is present, else the host
-// ones. Above one rank the device grow keeps cre/des and H whole on every rank and its own A^k/B^k
-// and S' (the other ranks' empty or stubs): every operator is compared on the rank that keeps it,
-// and the deviations and counts are completed over the ranks. The host grow keeps every operator on
-// every rank. The H-only grow of the warm-up (grow_h_only) is compared the same way. The steps are
+// ones. Above one rank both keep cre/des and H whole on every rank and their own A^k/B^k and S' (the
+// other ranks' empty or stubs): every operator is compared on the rank that keeps it, and the
+// deviations and counts are completed over the ranks. The H-only grow of the warm-up (grow_h_only)
+// is compared the same way. The steps are
 // the lossless single-orbital steps on both sides and the truncated steps of a converged Li CAS(5,3)
 // sweep: its retained isometries, with the blocks grown along them by the oracle.
 //
@@ -182,7 +182,7 @@ void step(const RenormBlock& X,
           Tally& t,
           double& worst_h,
           const char* what) {
-    const bool distributed = device && test_run(SymMode::SU2).dist.distributed();
+    const bool distributed = test_run(SymMode::SU2).dist.distributed();
     const RenormBlock h = grow_su2(X, p, ints, ext, C, sys, /*pq_recursive=*/false, /*form_pq=*/false);
     const RenormBlock g = shared_grow(X, p, ints, ext, C, sys, device);
     Tally s;
@@ -294,7 +294,7 @@ int main(int argc, char** argv) {
                     total_one,
                     -neg,
                     -neg_h);
-    CHECK(sums[0] == (device ? total_one : total_one * dist.size()));
+    CHECK(sums[0] == total_one);
     CHECK(-neg < 1e-10);
     CHECK(-neg_h < 1e-10);
     return dmrg_test::summary();

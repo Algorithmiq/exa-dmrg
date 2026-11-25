@@ -8,12 +8,12 @@
 #include <stdexcept>
 
 #include "compop/algebra/dotblocks_internal.hpp"
-#include "compop/backend/device.hpp"
 #include "compop/comm/mpi.hpp"
 #include "compop/core/explicit_su2.hpp"
 #include "compop/core/symmetry.hpp"
 #include "compop/heff/term_emit.hpp"
 #include "compop/renorm/grow_su2.hpp"
+#include "compop/store/renorm_block.hpp"
 #include "compop/util/config.hpp"
 #include "compop/util/run_context.hpp"
 
@@ -264,7 +264,7 @@ CompH build_comp_su2(const Distribution& dist,
             }
     // A host run's stores are distributed: the S' is formed owner-partial and completed below.
     const RunContext* run = current_run();
-    const bool owner_partial = dist.distributed() && !device_forming && !(formed && formed->s) && run && !run->dev.gpu;
+    const bool owner_partial = run && host_stores_distributed(*run) && !device_forming && !(formed && formed->s);
     // The two dot-extended blocks as factor lists (every family the bond needs).
     reduce_side(h,
                 h.sys,
