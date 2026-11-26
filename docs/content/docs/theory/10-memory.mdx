@@ -101,12 +101,12 @@ into the GPU, although only just.
 <Callout title="In the code">
 
 The sizes are computed from sector lists by
-[`src/compop/store/estimate.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/store/estimate.cpp):
+[`cpp/src/compop/store/estimate.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/store/estimate.cpp):
 `allowed_doubles` is @eq-mem-op for one operator, `estimate_block_doubles` the stored
 operators of a block by family (@eq-mem-block), and `estimate_psi_doubles` the two-site
 wavefunction with its target constraint ([chapter 6](/theory/06-block-sparse#eq-target)). The
 input is a `BlockShape`
-([`include/compop/memory/shape.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/memory/shape.hpp)),
+([`cpp/include/compop/memory/shape.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/memory/shape.hpp)),
 the sector list and the orbitals of a block without any operator values. A `BondShape`
 combines the two blocks of a bond with the target sector and the direction of the growth.
 
@@ -168,20 +168,20 @@ next two sections address.
 <Callout title="In the code">
 
 `BlockPager`
-([`src/compop/store/block_pager.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/store/block_pager.cpp))
+([`cpp/src/compop/store/block_pager.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/store/block_pager.cpp))
 owns the scratch directory and the files (`blk_L_<i>.bin` and `blk_R_<i>.bin` for blocks,
 `Cs_<b>.bin` and `Ce_<b>.bin` for isometries, `Gf_<b>.bin` and `Gb_<b>.bin` for guesses,
 `ab_L_<i>.bin` and `ab_R_<i>.bin` for the spill files). The directory name comes from
 `ooc_scratch_root` and `unique_scratch_suffix`. `AsyncOoc`
-([`src/compop/store/async_ooc.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/store/async_ooc.cpp))
+([`cpp/src/compop/store/async_ooc.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/store/async_ooc.cpp))
 adds the two worker threads, with `prefetch` for the read one bond ahead and `bump_save` for
 the move to the front of the write queue. `ChainStore`
-([`src/compop/sweep/chain_store.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/chain_store.cpp))
+([`cpp/src/compop/sweep/chain_store.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/sweep/chain_store.cpp))
 holds both for the sweep and offers the calls the bond step of
 [chapter 3](/theory/03-algorithm) uses: `save_l` / `save_r`, `ensure_l` / `ensure_r`, `free_l` /
 `free_r` and `save_free_cs`. The file sizes are predicted by `estimate_block_file_bytes`,
 `estimate_ab_spill_bytes`, `estimate_isometry_file_bytes` and `estimate_dotvec_file_bytes`
-([`src/compop/store/estimate.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/store/estimate.cpp)).
+([`cpp/src/compop/store/estimate.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/store/estimate.cpp)).
 
 </Callout>
 
@@ -225,22 +225,22 @@ the spill of one block and at most half of the host memory the rank has left. Th
 <Callout title="In the code">
 
 The stub is written by `bs_to_stub`
-([`src/compop/core/blocksparse.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/core/blocksparse.cpp)).
+([`cpp/src/compop/core/blocksparse.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/core/blocksparse.cpp)).
 A stub stores blocks of the wrong shape on purpose, so every reader takes the true dimensions
 from the accessors `brows` / `bcols` (`vrows` / `vcols` in the data). `spill_ab`
-([`src/compop/store/renorm_block.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/store/renorm_block.cpp))
+([`cpp/src/compop/store/renorm_block.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/store/renorm_block.cpp))
 replaces the operators of a grown block by stubs and hands the originals to the background
 writer `AbWriter`
-([`src/compop/store/block_pager.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/store/block_pager.cpp)).
+([`cpp/src/compop/store/block_pager.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/store/block_pager.cpp)).
 It acts on all pair operators of a growth or on none, and only after the stash holds them.
 The flag `ab_stub` of `RenormBlock` marks a block with stubs. The read-back is
 `ChainStore::hydrate_ab` → `BlockPager::load_ab`, which skips a block the stash covers
 (`covL` / `covR`). The read ahead is `ChainStore::prefetch_ab`, started by the bond step for
 the next bond, with the background reader `AbPrefetch`
-([`include/compop/store/block_pager.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/store/block_pager.hpp)).
+([`cpp/include/compop/store/block_pager.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/store/block_pager.hpp)).
 The operator-by-operator hand-over of the last case is the `AbSink` of
 `GrowAb`, filled by the growth in
-[`src/compop/renorm/grow_gpu.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/renorm/grow_gpu.cpp)
+[`cpp/src/compop/renorm/grow_gpu.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/renorm/grow_gpu.cpp)
 and appended to the spill file by `AbWriter::submit`. A host Davidson at a bond with stubs
 stops with an error instead of reading the diagonals as operator values.
 
@@ -318,12 +318,12 @@ The sets of @fig-bond-memory are:
 <Callout title="In the code">
 
 The phases are the enumeration `MemPhase` and the purposes the enumeration `MemTag`
-([`include/compop/backend/memory.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/backend/memory.hpp)).
+([`cpp/include/compop/backend/memory.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/backend/memory.hpp)).
 The table of @fig-bond-memory is `kBondLiveSets`
-([`include/compop/memory/phase_table.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/memory/phase_table.hpp)).
+([`cpp/include/compop/memory/phase_table.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/memory/phase_table.hpp)).
 The bond step announces each phase with `RunMemory::phase`, and `RunMemory::end_bond` closes
 a bond when the next one begins
-([`include/compop/memory/run_memory.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/memory/run_memory.hpp)).
+([`cpp/include/compop/memory/run_memory.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/memory/run_memory.hpp)).
 
 </Callout>
 
@@ -364,19 +364,19 @@ always warns when less than half of the host share was free at the start.
 
 `capacity_local` measures the figures of one rank and `capacity_reduce` takes the smallest
 over the ranks
-([`src/compop/memory/capacity.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/memory/capacity.cpp)).
+([`cpp/src/compop/memory/capacity.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/memory/capacity.cpp)).
 The host figure is the memory of the NUMA nodes that have processors (`host_limit_bytes`), at
 most the cgroup limit (`cgroup_limit_bytes`). A rank bound to some NUMA nodes shares their
 memory with the ranks bound to the same nodes. `disk_free_bytes` and `disk_shared_by_hosts`
 give the disk figure, which is shared by all ranks on a network file system and by the ranks
 of one host on a local one. `COMPOP_MEM_DEVICE_BYTES`, `COMPOP_MEM_HOST_BYTES` and
 `COMPOP_MEM_DISK_BYTES` lower the three figures. `make_run_context`
-([`src/compop/sweep/run_setup.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/run_setup.cpp))
+([`cpp/src/compop/sweep/run_setup.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/sweep/run_setup.cpp))
 stores the result in the `RunMemory` of the run context. @eq-mem-room is `plan_device_room`
 and `plan_host_room`
-([`src/compop/sweep/sweep_forecast.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/sweep_forecast.cpp)).
+([`cpp/src/compop/sweep/sweep_forecast.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/sweep/sweep_forecast.cpp)).
 While a run is in progress, components ask for the free memory only through
-[`include/compop/memory/query.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/memory/query.hpp)
+[`cpp/include/compop/memory/query.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/memory/query.hpp)
 (`mem_device_free`, `mem_device_baseline`, `mem_host_room_free`, `mem_park_fits`).
 
 </Callout>
@@ -400,20 +400,20 @@ budget that limits a buffer whose use depends on the data.
 <Callout title="In the code">
 
 `MemForecast`
-([`include/compop/memory/forecast.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/memory/forecast.hpp))
+([`cpp/include/compop/memory/forecast.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/memory/forecast.hpp))
 holds the sets (`add`, `add_phases`, `add_named`) and evaluates @eq-mem-peak (`phase_bytes`,
 `phase_tag_bytes`). The three qualities are `MemFigure::Exact`, `Bound` and `Cap`. The sets of
 a bond are contributed by
-[`src/compop/sweep/bond_memory.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/bond_memory.cpp):
+[`cpp/src/compop/sweep/bond_memory.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/sweep/bond_memory.cpp):
 `forecast_bond_blocks` (regions, stash, formed $P$/$Q$, pools), `forecast_davidson`,
 `forecast_grow` and `forecast_host`, and by `forecast_matvec`
-([`src/compop/matvec/estimate.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/matvec/estimate.cpp)).
+([`cpp/src/compop/matvec/estimate.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/matvec/estimate.cpp)).
 The sizes come from the shape functions of @sec-mem-size and from
 `estimate_matvec_op` (the operands of the matrix–vector product), `estimate_stash_doubles`,
 `estimate_grow_res_doubles` and `estimate_sh_slabs`
-([`src/compop/renorm/estimate.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/renorm/estimate.cpp)).
+([`cpp/src/compop/renorm/estimate.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/renorm/estimate.cpp)).
 `BondOps::forecast_bond`
-([`src/compop/sweep/bond_ops.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/bond_ops.cpp))
+([`cpp/src/compop/sweep/bond_ops.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/sweep/bond_ops.cpp))
 assembles the forecast at the start of each bond. Under the split of the $S$ keys
 ([chapter 11](/theory/11-mpi#sec-mpi-s-split)) the operands of the matrix–vector product count
 the rows of the parts a rank applies, and on a 2D grid
@@ -467,22 +467,22 @@ the matrix–vector product, whose size determines how many terms one batch can 
 <Callout title="In the code">
 
 @eq-mem-resident and the budgets of the intermediates are `plan_budget`
-([`src/compop/matvec/budget.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/matvec/budget.cpp)),
+([`cpp/src/compop/matvec/budget.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/matvec/budget.cpp)),
 applied by `prepare_matvec_residency` before the plan is compiled. `CompMatvec::plan_budget_for`
-([`src/compop/matvec/comp_plan.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/matvec/comp_plan.cpp))
+([`cpp/src/compop/matvec/comp_plan.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/matvec/comp_plan.cpp))
 supplies its inputs. The decisions as pure functions of sizes, capacities and settings are
 collected in
-[`src/compop/memory/planner.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/memory/planner.cpp):
+[`cpp/src/compop/memory/planner.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/memory/planner.cpp):
 `plan_bond` states all decisions of a bond in one place and is the reference the tests check
 the components against, `plan_pq_resident` and `plan_pq_need_bytes` decide the forming
 outputs, `plan_stash_budget` the stash, `plan_managed_op` the kind of memory, and
 `plan_window_budget`, `plan_pq_slab_budget`, `plan_comps_slab_budget`, `plan_grow_res_budget`
 and `plan_adaptive_uv` the budgets of [chapter 9](/theory/09-gpu). The result types are
 `BondBudget` and `SolvePlan`
-([`include/compop/memory/budget.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/memory/budget.hpp)),
+([`cpp/include/compop/memory/budget.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/memory/budget.hpp)),
 and `PlannerKnobs` collects the settings. The stash decision of the growth is
 `forecast_grow_placed`
-([`src/compop/sweep/bond_memory.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/bond_memory.cpp)),
+([`cpp/src/compop/sweep/bond_memory.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/sweep/bond_memory.cpp)),
 which keeps the stash only when the predicted peak of the growth with it stays within the
 device.
 
@@ -514,9 +514,9 @@ much device memory the Davidson subspace may use.
 The first agreement is `BondAgreement` with `agree_bond` and `plan_agreed`, called from
 `BondOps::forecast_bond`. The second is `SolveAgreement` with `agree_solve` and `plan_solve`,
 called from `device_attempt`
-([`src/compop/solver/bond_solve.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/solver/bond_solve.cpp))
+([`cpp/src/compop/solver/bond_solve.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/solver/bond_solve.cpp))
 with the figures of `Matvec::agreement_figures`. Both are in
-[`src/compop/memory/planner.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/memory/planner.cpp).
+[`cpp/src/compop/memory/planner.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/memory/planner.cpp).
 The components read the results through `RunMemory::bond_plan` and `RunMemory::solve_plan`.
 With `plan_policy` = 1 (the default) the decisions are taken against the capacity measured
 at the start and the sets of the forecast. With 0 every component measures the free memory
@@ -554,15 +554,15 @@ shapes of the first sweeps are still changing.
 
 `forecast_sweep` returns one `BondFit` per bond, `forecast_table` formats the lines and
 `plan_forecast` prints them and applies `plan_strict`
-([`src/compop/sweep/sweep_forecast.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/sweep_forecast.cpp)).
+([`cpp/src/compop/sweep/sweep_forecast.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/sweep/sweep_forecast.cpp)).
 The combinations are the enumeration `BondMode`. The driver
-([`src/compop/sweep/driver.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/driver.cpp))
+([`cpp/src/compop/sweep/driver.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/sweep/driver.cpp))
 calls `plan_forecast` after each sweep of a GPU run that is followed by another sweep, with
 either symmetry.
 A warm-up that grows its blocks on the device, which is the case when a run starts from given
 isometries, predicts each growth step with `forecast_warmup_grow` and prints a `[mem-plan]`
 line for a step whose prediction exceeds $R_\text{device}$
-([`src/compop/sweep/warmup.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/warmup.cpp)).
+([`cpp/src/compop/sweep/warmup.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/sweep/warmup.cpp)).
 
 </Callout>
 
@@ -581,17 +581,17 @@ must lie between the measurement and 1.5 times it, and a cap must not be below i
 
 The ledger is `mem_ledger_add` / `mem_ledger_sub` with the queries `mem_ledger_get`,
 `mem_ledger_phase_peak` and `mem_ledger_phase_tag_peak`
-([`src/compop/backend/memory.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/backend/memory.cpp)).
+([`cpp/src/compop/backend/memory.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/backend/memory.cpp)).
 It distinguishes ordinary device memory, pinned host memory (host memory at a fixed address,
 from which the GPU copies fastest) and managed memory (`MemKind`). The report is
-[`src/compop/memory/report.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/memory/report.cpp)
+[`cpp/src/compop/memory/report.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/memory/report.cpp)
 (`mem_report_bond`, `mem_report_disk`, `mem_report_capacity`), and the check of the tests is
 `prediction_gate`
-([`python/gpu_dmrg/analysis/memory.py`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/python/gpu_dmrg/analysis/memory.py)).
+([`src/gpu_dmrg/analysis/memory.py`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/gpu_dmrg/analysis/memory.py)).
 `mem_forecast_line`
-([`src/compop/memory/forecast.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/memory/forecast.cpp))
+([`cpp/src/compop/memory/forecast.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/memory/forecast.cpp))
 is the `[mem-forecast]` line that the per-bond profiling prints, and the host sampler is
-[`src/compop/util/rssmark.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/util/rssmark.cpp).
+[`cpp/src/compop/util/rssmark.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/util/rssmark.cpp).
 [Chapter 12](/theory/12-profiling) describes the output.
 
 </Callout>
@@ -619,14 +619,14 @@ half sweep only.
 
 The memory of the solver is `dav_working_bytes`, with `dav_device_bytes` and `dav_peak_bytes`
 for its allocation and its peak
-([`include/compop/solver/davidson.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/solver/davidson.hpp)).
+([`cpp/include/compop/solver/davidson.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/solver/davidson.hpp)).
 The ladder is the overload of `plan_solve` for $k > 1$ roots, which sets `SolvePlan::kcap`,
 and `plan_host_kcap` is its counterpart for the host
-([`src/compop/memory/planner.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/memory/planner.cpp)).
+([`cpp/src/compop/memory/planner.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/memory/planner.cpp)).
 The guesses of the roots are `ChainStore::save_guess` and `load_guess` (files
 `Gfr<i>_<b>.bin` for root $i$), and `drop_guesses_from` removes those of roots a run no
 longer has
-([`src/compop/sweep/chain_store.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/chain_store.cpp)).
+([`cpp/src/compop/sweep/chain_store.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/sweep/chain_store.cpp)).
 
 </Callout>
 
@@ -647,11 +647,11 @@ memory after every bond and after every sweep.
 <Callout title="In the code">
 
 The first release is `CompMatvec::release_host_operands`
-([`src/compop/heff/comp.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/heff/comp.cpp)),
+([`cpp/src/compop/heff/comp.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/heff/comp.cpp)),
 the second the callback `on_sources_done` of the growth
-([`src/compop/store/renorm_block.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/store/renorm_block.cpp)).
+([`cpp/src/compop/store/renorm_block.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/store/renorm_block.cpp)).
 The return to the operating system is `malloc_trim_if_supported`
-([`include/compop/util/malloc_compat.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/util/malloc_compat.hpp)),
+([`cpp/include/compop/util/malloc_compat.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/util/malloc_compat.hpp)),
 called from the bond step and the driver.
 
 </Callout>
@@ -673,9 +673,9 @@ reads the pair operators of both blocks back from their spill files.
 
 `BondOps::forecast_bond` and the planner of @sec-mem-plan serve both symmetries.
 `cd_distributed`
-([`src/compop/store/renorm_block.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/store/renorm_block.cpp))
+([`cpp/src/compop/store/renorm_block.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/store/renorm_block.cpp))
 keeps the creation operators of a spin-adapted run on every rank, and `BondOps::solve_roots`
-([`src/compop/sweep/bond_ops.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/bond_ops.cpp))
+([`cpp/src/compop/sweep/bond_ops.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/sweep/bond_ops.cpp))
 refuses the host solver for a spin-adapted bond whose operators were formed on the device.
 
 </Callout>
@@ -684,29 +684,29 @@ refuses the host solver for a spin-adapted bond whose operators were formed on t
 
 | concept | equation | function / type | file |
 |---|---|---|---|
-| size of an operator, a block, $\Psi$ | @eq-mem-op, @eq-mem-block | `allowed_doubles`, `estimate_block_doubles`, `estimate_psi_doubles` | `src/compop/store/estimate.cpp` |
-| structure of a block and a bond | | `BlockShape`, `BondShape`, `bond_shape`, `vacuum_shape` | `include/compop/memory/shape.hpp` |
-| scratch directory and files | | `BlockPager`, `ooc_scratch_root`, `unique_scratch_suffix` | `src/compop/store/block_pager.cpp` |
-| background paging | | `AsyncOoc` (`prefetch`, `bump_save`) | `src/compop/store/async_ooc.cpp` |
-| paging calls of the sweep | | `ChainStore` (`save_l`, `ensure_l`, `free_l`, `save_free_cs`, …) | `src/compop/sweep/chain_store.cpp` |
-| stub | | `bs_to_stub`, `brows` / `bcols` | `src/compop/core/blocksparse.cpp` |
-| spill and read-back | | `spill_ab`, `AbWriter`, `ChainStore::hydrate_ab`, `BlockPager::load_ab` | `src/compop/store/renorm_block.cpp`, `src/compop/store/block_pager.cpp`, `src/compop/sweep/chain_store.cpp` |
-| read ahead of the spill | | `ChainStore::prefetch_ab`, `AbPrefetch` | `src/compop/sweep/chain_store.cpp`, `src/compop/store/block_pager.cpp` |
-| phases and purposes | | `MemPhase`, `MemTag`, `MemKind` | `include/compop/backend/memory.hpp` |
-| sets and their phases | @eq-mem-peak | `kBondLiveSets`, `LiveSet`, `phase_span` | `include/compop/memory/phase_table.hpp` |
-| capacities | @eq-mem-room | `Capacity`, `capacity_local`, `capacity_reduce`, `plan_device_room`, `plan_host_room` | `src/compop/memory/capacity.cpp`, `src/compop/sweep/sweep_forecast.cpp` |
-| free memory during a run | | `mem_device_free`, `mem_device_baseline`, `mem_host_room_free`, `mem_park_fits` | `src/compop/memory/query.cpp` |
-| forecast of a bond | @eq-mem-peak | `MemForecast`, `forecast_bond_blocks`, `forecast_davidson`, `forecast_grow`, `forecast_host`, `forecast_matvec` | `src/compop/memory/forecast.cpp`, `src/compop/sweep/bond_memory.cpp`, `src/compop/matvec/estimate.cpp` |
-| residency of the formed operators | @eq-mem-resident | `plan_budget`, `prepare_matvec_residency` | `src/compop/matvec/budget.cpp` |
-| decisions as pure functions | @eq-mem-resident | `plan_bond`, `plan_pq_resident`, `plan_stash_budget`, `plan_managed_op`, `BondBudget`, `PlannerKnobs` | `src/compop/memory/planner.cpp`, `include/compop/memory/budget.hpp` |
-| stash of the growth | | `forecast_grow_placed`, `GrowAb`, `AbSink` | `src/compop/sweep/bond_memory.cpp`, `src/compop/store/renorm_block.cpp`, `src/compop/renorm/grow_gpu.cpp` |
-| agreements | | `BondAgreement`, `agree_bond`, `plan_agreed`, `SolveAgreement`, `agree_solve`, `plan_solve`, `SolvePlan` | `src/compop/memory/planner.cpp` |
-| memory side of a run | | `RunMemory` (`phase`, `end_bond`, `bond_plan`, `solve_plan`, `shadow`) | `src/compop/memory/run_memory.cpp` |
-| forecast of the next sweep | @eq-mem-room | `forecast_sweep`, `forecast_table`, `plan_forecast`, `BondMode`, `BondFit` | `src/compop/sweep/sweep_forecast.cpp` |
-| ledger | | `mem_ledger_add`, `mem_ledger_phase_peak`, `mem_ledger_phase_table` | `src/compop/backend/memory.cpp` |
-| report and its check | | `mem_report_bond`, `mem_report_disk`, `mem_forecast_line`, `prediction_gate` | `src/compop/memory/report.cpp`, `src/compop/memory/forecast.cpp`, `python/gpu_dmrg/analysis/memory.py` |
-| several roots | [ch. 15](/theory/15-excited-states#eq-kcap) | `dav_working_bytes`, `dav_peak_bytes`, `plan_solve`, `plan_host_kcap`, `SolvePlan::kcap` | `include/compop/solver/davidson.hpp`, `src/compop/memory/planner.cpp` |
-| guesses per root | | `ChainStore::save_guess`, `load_guess`, `drop_guesses_from` | `src/compop/sweep/chain_store.cpp` |
-| releases inside a bond | | `CompMatvec::release_host_operands`, `on_sources_done`, `malloc_trim_if_supported` | `src/compop/heff/comp.cpp`, `src/compop/store/renorm_block.cpp`, `include/compop/util/malloc_compat.hpp` |
-| forecast of a bond in both symmetries | | `BondOps::forecast_bond` | `src/compop/sweep/bond_ops.cpp` |
-| spin-adapted runs | | `cd_distributed`, `BondOps::solve_roots` | `src/compop/store/renorm_block.cpp`, `src/compop/sweep/bond_ops.cpp` |
+| size of an operator, a block, $\Psi$ | @eq-mem-op, @eq-mem-block | `allowed_doubles`, `estimate_block_doubles`, `estimate_psi_doubles` | `cpp/src/compop/store/estimate.cpp` |
+| structure of a block and a bond | | `BlockShape`, `BondShape`, `bond_shape`, `vacuum_shape` | `cpp/include/compop/memory/shape.hpp` |
+| scratch directory and files | | `BlockPager`, `ooc_scratch_root`, `unique_scratch_suffix` | `cpp/src/compop/store/block_pager.cpp` |
+| background paging | | `AsyncOoc` (`prefetch`, `bump_save`) | `cpp/src/compop/store/async_ooc.cpp` |
+| paging calls of the sweep | | `ChainStore` (`save_l`, `ensure_l`, `free_l`, `save_free_cs`, …) | `cpp/src/compop/sweep/chain_store.cpp` |
+| stub | | `bs_to_stub`, `brows` / `bcols` | `cpp/src/compop/core/blocksparse.cpp` |
+| spill and read-back | | `spill_ab`, `AbWriter`, `ChainStore::hydrate_ab`, `BlockPager::load_ab` | `cpp/src/compop/store/renorm_block.cpp`, `cpp/src/compop/store/block_pager.cpp`, `cpp/src/compop/sweep/chain_store.cpp` |
+| read ahead of the spill | | `ChainStore::prefetch_ab`, `AbPrefetch` | `cpp/src/compop/sweep/chain_store.cpp`, `cpp/src/compop/store/block_pager.cpp` |
+| phases and purposes | | `MemPhase`, `MemTag`, `MemKind` | `cpp/include/compop/backend/memory.hpp` |
+| sets and their phases | @eq-mem-peak | `kBondLiveSets`, `LiveSet`, `phase_span` | `cpp/include/compop/memory/phase_table.hpp` |
+| capacities | @eq-mem-room | `Capacity`, `capacity_local`, `capacity_reduce`, `plan_device_room`, `plan_host_room` | `cpp/src/compop/memory/capacity.cpp`, `cpp/src/compop/sweep/sweep_forecast.cpp` |
+| free memory during a run | | `mem_device_free`, `mem_device_baseline`, `mem_host_room_free`, `mem_park_fits` | `cpp/src/compop/memory/query.cpp` |
+| forecast of a bond | @eq-mem-peak | `MemForecast`, `forecast_bond_blocks`, `forecast_davidson`, `forecast_grow`, `forecast_host`, `forecast_matvec` | `cpp/src/compop/memory/forecast.cpp`, `cpp/src/compop/sweep/bond_memory.cpp`, `cpp/src/compop/matvec/estimate.cpp` |
+| residency of the formed operators | @eq-mem-resident | `plan_budget`, `prepare_matvec_residency` | `cpp/src/compop/matvec/budget.cpp` |
+| decisions as pure functions | @eq-mem-resident | `plan_bond`, `plan_pq_resident`, `plan_stash_budget`, `plan_managed_op`, `BondBudget`, `PlannerKnobs` | `cpp/src/compop/memory/planner.cpp`, `cpp/include/compop/memory/budget.hpp` |
+| stash of the growth | | `forecast_grow_placed`, `GrowAb`, `AbSink` | `cpp/src/compop/sweep/bond_memory.cpp`, `cpp/src/compop/store/renorm_block.cpp`, `cpp/src/compop/renorm/grow_gpu.cpp` |
+| agreements | | `BondAgreement`, `agree_bond`, `plan_agreed`, `SolveAgreement`, `agree_solve`, `plan_solve`, `SolvePlan` | `cpp/src/compop/memory/planner.cpp` |
+| memory side of a run | | `RunMemory` (`phase`, `end_bond`, `bond_plan`, `solve_plan`, `shadow`) | `cpp/src/compop/memory/run_memory.cpp` |
+| forecast of the next sweep | @eq-mem-room | `forecast_sweep`, `forecast_table`, `plan_forecast`, `BondMode`, `BondFit` | `cpp/src/compop/sweep/sweep_forecast.cpp` |
+| ledger | | `mem_ledger_add`, `mem_ledger_phase_peak`, `mem_ledger_phase_table` | `cpp/src/compop/backend/memory.cpp` |
+| report and its check | | `mem_report_bond`, `mem_report_disk`, `mem_forecast_line`, `prediction_gate` | `cpp/src/compop/memory/report.cpp`, `cpp/src/compop/memory/forecast.cpp`, `src/gpu_dmrg/analysis/memory.py` |
+| several roots | [ch. 15](/theory/15-excited-states#eq-kcap) | `dav_working_bytes`, `dav_peak_bytes`, `plan_solve`, `plan_host_kcap`, `SolvePlan::kcap` | `cpp/include/compop/solver/davidson.hpp`, `cpp/src/compop/memory/planner.cpp` |
+| guesses per root | | `ChainStore::save_guess`, `load_guess`, `drop_guesses_from` | `cpp/src/compop/sweep/chain_store.cpp` |
+| releases inside a bond | | `CompMatvec::release_host_operands`, `on_sources_done`, `malloc_trim_if_supported` | `cpp/src/compop/heff/comp.cpp`, `cpp/src/compop/store/renorm_block.cpp`, `cpp/include/compop/util/malloc_compat.hpp` |
+| forecast of a bond in both symmetries | | `BondOps::forecast_bond` | `cpp/src/compop/sweep/bond_ops.cpp` |
+| spin-adapted runs | | `cd_distributed`, `BondOps::solve_roots` | `cpp/src/compop/store/renorm_block.cpp`, `cpp/src/compop/sweep/bond_ops.cpp` |

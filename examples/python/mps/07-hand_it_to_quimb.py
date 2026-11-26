@@ -95,6 +95,6 @@ print(
 )
 
 print(
-    "\nFrom here it is an ordinary quimb network. tests/python/test_mps_quimb.py goes further and"
+    "\nFrom here it is an ordinary quimb network. tests/test_mps_quimb.py goes further and"
 )
 print("checks the energy of the contracted state against pyscf's FCI.")

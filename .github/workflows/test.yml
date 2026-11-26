@@ -31,7 +31,7 @@ jobs:
             runs_on: [ubuntu-24.04]
             python-version: "3.11"
             use-cuda: "OFF"
-            # this job also builds and tests the MPO engine in mpo/
+            # this job also builds and tests the MPO engine in packages/mpo/
             cmake-extra-args: "-DGPU_DMRG_BUILD_MPO=ON"
             artifact-suffix: ubuntu-cpu
             timeout-minutes: 45

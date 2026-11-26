@@ -5,7 +5,7 @@
 #     .venv/bin/pip install -e 'python/[gpu]'    # adds cupy, for Mps.dets(device="gpu")
 #
 # Editable on purpose: this is developed in-tree, and an editable install keeps `__file__`
-# pointing at python/gpu_dmrg/ so edits take effect with no reinstall.
+# pointing at src/gpu_dmrg/ so edits take effect with no reinstall.
 #
 # One package with three subpackages, deliberately separate modules rather than one. The rule:
 # code goes in `gpu_dmrg.pyscf` only if it touches a PySCF API AND is part of the fcisolver

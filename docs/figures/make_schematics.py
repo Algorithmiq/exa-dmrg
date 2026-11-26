@@ -197,7 +197,7 @@ def sweep():
 
 # ---- 4) Device sets of a bond per phase ---------------------------------------------------
 def bond_memory():
-    """The sets of kBondLiveSets (include/compop/memory/phase_table.hpp), one row each.
+    """The sets of kBondLiveSets (cpp/include/compop/memory/phase_table.hpp), one row each.
 
     A row lists (first phase, last phase, mode-dependent) spans. A mode-dependent span is drawn
     hatched: the set leaves the device there when the plan releases or parks it.

@@ -127,9 +127,9 @@ flake8-annotations.allow-star-arg-any = true
 # documentation a script needs (D). An example also asserts the invariant it is
 # demonstrating (S101), which is the point it is making.
 "examples/**" = ["ANN", "D", "INP001", "PTH", "S101", "T201"]
-"mpo/tests/**" = ["ANN", "C901", "D", "E721", "INP001", "PT006", "PT009", "PT018", "PT027", "PTH", "S101", "T201"]
-"mpo/tests/**/test_*.py" = ["I002"]
-"mpo/examples/**" = ["ANN", "D", "INP001", "PTH", "S101", "T201"]
+"packages/mpo/tests/**" = ["ANN", "C901", "D", "E721", "INP001", "PT006", "PT009", "PT018", "PT027", "PTH", "S101", "T201"]
+"packages/mpo/tests/**/test_*.py" = ["I002"]
+"packages/mpo/examples/**" = ["ANN", "D", "INP001", "PTH", "S101", "T201"]
 "docs/**" = ["ANN", "D", "INP001", "PTH", "T201"]
 "python/*.py" = ["INP001"]
 

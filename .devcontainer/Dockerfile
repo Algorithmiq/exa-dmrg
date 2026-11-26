@@ -54,7 +54,7 @@ RUN pip install --no-cache-dir --upgrade pip wheel \
 
 # BLAS/LAPACK for our engines is OpenBLAS (libopenblas-dev, apt'd above): portable LP64,
 # standard dgemm_/dsyev_/dgesdd_/cblas_dgemm symbols. CMake links it; we pin it to a single
-# thread and parallelize with OpenMP ourselves (see src/compop/core/matrix.cpp). MKL still ships as
+# thread and parallelize with OpenMP ourselves (see cpp/src/compop/core/matrix.cpp). MKL still ships as
 # a block2 pip dependency (used by the Block2 reference only); MKL_THREADING_LAYER=GNU keeps
 # its threaded LAPACK working there (its default Intel OpenMP runtime is absent here).
 ENV MKL_THREADING_LAYER=GNU

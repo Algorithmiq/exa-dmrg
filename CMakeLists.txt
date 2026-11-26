@@ -14,7 +14,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 find_package(OpenMP REQUIRED) # shared-memory task parallelism for the sweep
 
 # MPI is a hard dependency of the compop engine (distributed µ-term matvec with σ-Allreduce).
-# Only the C API is used (mpi.h, encapsulated in src/compop/comm/mpi.cpp, which defines
+# Only the C API is used (mpi.h, encapsulated in cpp/src/compop/comm/mpi.cpp, which defines
 # OMPI_SKIP_MPICXX); a run without mpirun is a 1-rank world and behaves like a serial build.
 find_package(MPI REQUIRED COMPONENTS CXX)
 
@@ -45,121 +45,121 @@ message(STATUS "Using OpenBLAS: ${OPENBLAS_LIB}")
 
 # --- The engine ------------------------------------------------------------------
 # compop: the complementary-operator DMRG engine (block-sparse, CPU and GPU, MPI), one directory
-# per component under include/compop and src/compop. The MPO/MPS engine in mpo/ is a separate
+# per component under cpp/include/compop and cpp/src/compop. The MPO/MPS engine in packages/mpo/ is a separate
 # subproject (GPU_DMRG_BUILD_MPO).
 add_library(
   compop
   STATIC
-  src/compop/algebra/comp_pq_forming.cpp
-  src/compop/algebra/dotblocks_build.cpp
-  src/compop/algebra/dotblocks_project.cpp
-  src/compop/algebra/recipe_reduce.cpp
-  src/compop/algebra/recipes_su2.cpp
-  src/compop/algebra/recipes_u1.cpp
-  src/compop/api/session.cpp
-  src/compop/backend/memory.cpp
-  src/compop/comm/commledger.cpp
-  src/compop/comm/gpu_layout.cpp
-  src/compop/comm/mpi.cpp
-  src/compop/comm/mpi_ops.cpp
-  src/compop/core/block_matrix.cpp
-  src/compop/core/blocksparse.cpp
-  src/compop/core/blockvec.cpp
-  src/compop/core/coupled.cpp
-  src/compop/core/explicit_su2.cpp
-  src/compop/core/fcidump.cpp
-  src/compop/core/full_hamiltonian.cpp
-  src/compop/core/linalg.cpp
-  src/compop/core/matrix.cpp
-  src/compop/core/operand_id.cpp
-  src/compop/core/reorder.cpp
-  src/compop/core/site.cpp
-  src/compop/core/site_su2.cpp
-  src/compop/core/symmetry.cpp
-  src/compop/core/wigner.cpp
-  src/compop/decimate/renorm_bs.cpp
-  src/compop/dist/dist_1d.cpp
-  src/compop/dist/dist_2d.cpp
-  src/compop/dist/s_split.cpp
-  src/compop/heff/comp.cpp
-  src/compop/heff/comp_build.cpp
-  src/compop/heff/comp_h.cpp
-  src/compop/heff/comp_s.cpp
-  src/compop/heff/comp_s_columns.cpp
-  src/compop/heff/matvec_su2.cpp
-  src/compop/matvec/budget.cpp
-  src/compop/matvec/chains.cpp
-  src/compop/matvec/comp_plan.cpp
-  src/compop/matvec/compiler.cpp
-  src/compop/matvec/estimate.cpp
-  src/compop/matvec/expand_su2.cpp
-  src/compop/matvec/expand_u1.cpp
-  src/compop/matvec/gemm_dump.cpp
-  src/compop/matvec/host_exec.cpp
-  src/compop/matvec/matvec.cpp
-  src/compop/matvec/plan_hash.cpp
-  src/compop/matvec/psi_layout.cpp
-  src/compop/matvec/schedule.cpp
-  src/compop/matvec/term_cost.cpp
-  src/compop/measure/abelian_view.cpp
-  src/compop/measure/element.cpp
-  src/compop/measure/observable.cpp
-  src/compop/measure/operator_source.cpp
-  src/compop/measure/pair_entropy.cpp
-  src/compop/measure/rdm12.cpp
-  src/compop/measure/sink.cpp
-  src/compop/measure/spin_entropy.cpp
-  src/compop/memory/capacity.cpp
-  src/compop/memory/forecast.cpp
-  src/compop/memory/planner.cpp
-  src/compop/memory/query.cpp
-  src/compop/memory/report.cpp
-  src/compop/memory/run_memory.cpp
-  src/compop/renorm/estimate.cpp
-  src/compop/renorm/grow_gpu.cpp
-  src/compop/renorm/grow_host.cpp
-  src/compop/renorm/grow_su2.cpp
-  src/compop/solver/bond_solve.cpp
-  src/compop/solver/davidson.cpp
-  src/compop/solver/davidson_host.cpp
-  src/compop/state/mps.cpp
-  src/compop/state/overlap.cpp
-  src/compop/state/uncouple_su2.cpp
-  src/compop/store/async_ooc.cpp
-  src/compop/store/block_pager.cpp
-  src/compop/store/estimate.cpp
-  src/compop/store/operand.cpp
-  src/compop/store/renorm_block.cpp
-  src/compop/store/serialize.cpp
-  src/compop/sweep/bond_memory.cpp
-  src/compop/sweep/bond_ops.cpp
-  src/compop/sweep/bond_step.cpp
-  src/compop/sweep/chain_store.cpp
-  src/compop/sweep/checkpoint.cpp
-  src/compop/sweep/convergence.cpp
-  src/compop/sweep/driver.cpp
-  src/compop/sweep/noise.cpp
-  src/compop/sweep/retained.cpp
-  src/compop/sweep/run_setup.cpp
-  src/compop/sweep/seed.cpp
-  src/compop/sweep/start_state.cpp
-  src/compop/sweep/su2_report.cpp
-  src/compop/sweep/sweep_forecast.cpp
-  src/compop/sweep/sweep_prof.cpp
-  src/compop/sweep/warmup.cpp
-  src/compop/util/bsprof.cpp
-  src/compop/util/config.cpp
-  src/compop/util/cprof.cpp
-  src/compop/util/rssmark.cpp
-  src/compop/util/run_context.cpp
+  cpp/src/compop/algebra/comp_pq_forming.cpp
+  cpp/src/compop/algebra/dotblocks_build.cpp
+  cpp/src/compop/algebra/dotblocks_project.cpp
+  cpp/src/compop/algebra/recipe_reduce.cpp
+  cpp/src/compop/algebra/recipes_su2.cpp
+  cpp/src/compop/algebra/recipes_u1.cpp
+  cpp/src/compop/api/session.cpp
+  cpp/src/compop/backend/memory.cpp
+  cpp/src/compop/comm/commledger.cpp
+  cpp/src/compop/comm/gpu_layout.cpp
+  cpp/src/compop/comm/mpi.cpp
+  cpp/src/compop/comm/mpi_ops.cpp
+  cpp/src/compop/core/block_matrix.cpp
+  cpp/src/compop/core/blocksparse.cpp
+  cpp/src/compop/core/blockvec.cpp
+  cpp/src/compop/core/coupled.cpp
+  cpp/src/compop/core/explicit_su2.cpp
+  cpp/src/compop/core/fcidump.cpp
+  cpp/src/compop/core/full_hamiltonian.cpp
+  cpp/src/compop/core/linalg.cpp
+  cpp/src/compop/core/matrix.cpp
+  cpp/src/compop/core/operand_id.cpp
+  cpp/src/compop/core/reorder.cpp
+  cpp/src/compop/core/site.cpp
+  cpp/src/compop/core/site_su2.cpp
+  cpp/src/compop/core/symmetry.cpp
+  cpp/src/compop/core/wigner.cpp
+  cpp/src/compop/decimate/renorm_bs.cpp
+  cpp/src/compop/dist/dist_1d.cpp
+  cpp/src/compop/dist/dist_2d.cpp
+  cpp/src/compop/dist/s_split.cpp
+  cpp/src/compop/heff/comp.cpp
+  cpp/src/compop/heff/comp_build.cpp
+  cpp/src/compop/heff/comp_h.cpp
+  cpp/src/compop/heff/comp_s.cpp
+  cpp/src/compop/heff/comp_s_columns.cpp
+  cpp/src/compop/heff/matvec_su2.cpp
+  cpp/src/compop/matvec/budget.cpp
+  cpp/src/compop/matvec/chains.cpp
+  cpp/src/compop/matvec/comp_plan.cpp
+  cpp/src/compop/matvec/compiler.cpp
+  cpp/src/compop/matvec/estimate.cpp
+  cpp/src/compop/matvec/expand_su2.cpp
+  cpp/src/compop/matvec/expand_u1.cpp
+  cpp/src/compop/matvec/gemm_dump.cpp
+  cpp/src/compop/matvec/host_exec.cpp
+  cpp/src/compop/matvec/matvec.cpp
+  cpp/src/compop/matvec/plan_hash.cpp
+  cpp/src/compop/matvec/psi_layout.cpp
+  cpp/src/compop/matvec/schedule.cpp
+  cpp/src/compop/matvec/term_cost.cpp
+  cpp/src/compop/measure/abelian_view.cpp
+  cpp/src/compop/measure/element.cpp
+  cpp/src/compop/measure/observable.cpp
+  cpp/src/compop/measure/operator_source.cpp
+  cpp/src/compop/measure/pair_entropy.cpp
+  cpp/src/compop/measure/rdm12.cpp
+  cpp/src/compop/measure/sink.cpp
+  cpp/src/compop/measure/spin_entropy.cpp
+  cpp/src/compop/memory/capacity.cpp
+  cpp/src/compop/memory/forecast.cpp
+  cpp/src/compop/memory/planner.cpp
+  cpp/src/compop/memory/query.cpp
+  cpp/src/compop/memory/report.cpp
+  cpp/src/compop/memory/run_memory.cpp
+  cpp/src/compop/renorm/estimate.cpp
+  cpp/src/compop/renorm/grow_gpu.cpp
+  cpp/src/compop/renorm/grow_host.cpp
+  cpp/src/compop/renorm/grow_su2.cpp
+  cpp/src/compop/solver/bond_solve.cpp
+  cpp/src/compop/solver/davidson.cpp
+  cpp/src/compop/solver/davidson_host.cpp
+  cpp/src/compop/state/mps.cpp
+  cpp/src/compop/state/overlap.cpp
+  cpp/src/compop/state/uncouple_su2.cpp
+  cpp/src/compop/store/async_ooc.cpp
+  cpp/src/compop/store/block_pager.cpp
+  cpp/src/compop/store/estimate.cpp
+  cpp/src/compop/store/operand.cpp
+  cpp/src/compop/store/renorm_block.cpp
+  cpp/src/compop/store/serialize.cpp
+  cpp/src/compop/sweep/bond_memory.cpp
+  cpp/src/compop/sweep/bond_ops.cpp
+  cpp/src/compop/sweep/bond_step.cpp
+  cpp/src/compop/sweep/chain_store.cpp
+  cpp/src/compop/sweep/checkpoint.cpp
+  cpp/src/compop/sweep/convergence.cpp
+  cpp/src/compop/sweep/driver.cpp
+  cpp/src/compop/sweep/noise.cpp
+  cpp/src/compop/sweep/retained.cpp
+  cpp/src/compop/sweep/run_setup.cpp
+  cpp/src/compop/sweep/seed.cpp
+  cpp/src/compop/sweep/start_state.cpp
+  cpp/src/compop/sweep/su2_report.cpp
+  cpp/src/compop/sweep/sweep_forecast.cpp
+  cpp/src/compop/sweep/sweep_prof.cpp
+  cpp/src/compop/sweep/warmup.cpp
+  cpp/src/compop/util/bsprof.cpp
+  cpp/src/compop/util/config.cpp
+  cpp/src/compop/util/cprof.cpp
+  cpp/src/compop/util/rssmark.cpp
+  cpp/src/compop/util/run_context.cpp
 )
-# include/ holds the component headers; src/ the headers private to the engine.
+# cpp/include/ holds the component headers; cpp/src/ the headers private to the engine.
 target_include_directories(
   compop
   PUBLIC
-    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/cpp/include
   PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${CMAKE_CURRENT_SOURCE_DIR}/cpp/src
 )
 target_compile_features(compop PUBLIC cxx_std_20)
 target_link_libraries(
@@ -177,7 +177,7 @@ set_target_properties(
 )
 
 # --- GPU backend, optional ------------------------------------------------------
-# src/compop/backend/gpu holds every source with vendor GPU code (device runtime, transfers,
+# cpp/src/compop/backend/gpu holds every source with vendor GPU code (device runtime, transfers,
 # kernels, collectives, residency and the device executors); they reach the vendor libraries only
 # through backend/gpu/port.hpp. Built when a CUDA toolkit is present; otherwise
 # backend/host/gpu_stub.cpp keeps the symbols defined so CPU-only builds still link.
@@ -198,18 +198,18 @@ if(USE_CUDA AND CMAKE_CUDA_COMPILER)
   target_sources(
     compop
     PRIVATE
-      src/compop/backend/gpu/runtime.cpp
-      src/compop/backend/gpu/alloc.cpp
-      src/compop/backend/gpu/device.cu
-      src/compop/backend/gpu/kernels.cu
-      src/compop/backend/gpu/pool.cu
-      src/compop/backend/gpu/transfer.cu
-      src/compop/backend/gpu/device_coll.cu
-      src/compop/backend/gpu/residency.cu
-      src/compop/backend/gpu/resident_exec.cu
-      src/compop/backend/gpu/comp_bs.cu
-      src/compop/backend/gpu/davidson.cu
-      src/compop/backend/gpu/overlap.cu
+      cpp/src/compop/backend/gpu/runtime.cpp
+      cpp/src/compop/backend/gpu/alloc.cpp
+      cpp/src/compop/backend/gpu/device.cu
+      cpp/src/compop/backend/gpu/kernels.cu
+      cpp/src/compop/backend/gpu/pool.cu
+      cpp/src/compop/backend/gpu/transfer.cu
+      cpp/src/compop/backend/gpu/device_coll.cu
+      cpp/src/compop/backend/gpu/residency.cu
+      cpp/src/compop/backend/gpu/resident_exec.cu
+      cpp/src/compop/backend/gpu/comp_bs.cu
+      cpp/src/compop/backend/gpu/davidson.cu
+      cpp/src/compop/backend/gpu/overlap.cu
   )
   target_link_libraries(
     compop
@@ -260,7 +260,7 @@ if(USE_CUDA AND CMAKE_CUDA_COMPILER)
     "CUDA backend: ON (${CMAKE_CUDA_COMPILER}), arch=${DMRG_CUDA_ARCH}"
   )
 else()
-  target_sources(compop PRIVATE src/compop/backend/host/gpu_stub.cpp)
+  target_sources(compop PRIVATE cpp/src/compop/backend/host/gpu_stub.cpp)
   message(STATUS "CUDA backend: OFF (CPU-only stubs)")
 endif()
 
@@ -271,12 +271,12 @@ if(USE_CUDA AND CMAKE_CUDA_COMPILER)
   add_executable(
     compop_gemm_replay
     tools/gemm_replay/gemm_replay.cpp
-    src/compop/backend/gpu/gemm_replay.cu
+    cpp/src/compop/backend/gpu/gemm_replay.cu
   )
   target_include_directories(
     compop_gemm_replay
     PRIVATE
-      ${CMAKE_CURRENT_SOURCE_DIR}/src
+      ${CMAKE_CURRENT_SOURCE_DIR}/cpp/src
   )
   target_link_libraries(
     compop_gemm_replay
@@ -342,15 +342,19 @@ execute_process(
 )
 find_package(nanobind CONFIG REQUIRED)
 
-nanobind_add_module(_compop src/compop/api/bindings.cpp)
+nanobind_add_module(_compop cpp/bindings/module.cpp)
 target_link_libraries(_compop PRIVATE compop)
 
 # --- Tests -------------------------------------------------------------------
 enable_testing()
-add_subdirectory(tests)
+add_subdirectory(cpp/tests)
 
 # --- The MPO/MPS engine (optional, CPU) -----------------------------------------
-option(GPU_DMRG_BUILD_MPO "Build the MPO/MPS engine in mpo/ and its tests" OFF)
+option(
+  GPU_DMRG_BUILD_MPO
+  "Build the MPO/MPS engine in packages/mpo/ and its tests"
+  OFF
+)
 if(GPU_DMRG_BUILD_MPO)
-  add_subdirectory(mpo)
+  add_subdirectory(packages/mpo)
 endif()

@@ -115,7 +115,7 @@ def energy_residual(sol, token, h1e, eri, ecore, energy, nelecas):
 #
 # The ordering is not redefined here. It is the engine's (`_compop.fiedler_order`,
 # `_compop.exchange_interaction_matrix`) and is what `DMRGCI.reorder` uses, gated against numpy and
-# Block2 by `tests/python/test_orbital_reordering.py` and `examples/compop/reorder_vs_block2.py`.
+# Block2 by `tests/test_orbital_reordering.py` and `examples/compop/reorder_vs_block2.py`.
 # An example that carried its own copy would be demonstrating something other than what the
 # solver does.
 #

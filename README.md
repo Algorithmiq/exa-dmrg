@@ -6,7 +6,7 @@ ground states, written in C++20 with a CUDA (cuBLAS) backend and a Python (nanob
 The core engine (`compop`) is a fully **block-sparse, GPU-device-resident** implementation of the
 σ = HΨ matvec and the block renormalization. It uses **complementary operators** to keep the
 operator count at O(K²) and forms the effective Hamiltonian on the fly (batched cuBLAS GEMMs over
-quantum-number sector blocks). An earlier MPO / Block2-style CPU engine lives in [`mpo/`](mpo), built
+quantum-number sector blocks). An earlier MPO / Block2-style CPU engine lives in [`packages/mpo/`](packages/mpo), built
 only with `-DGPU_DMRG_BUILD_MPO=ON`.
 
 ## Documentation
@@ -42,16 +42,16 @@ in [`docs/`](docs/) and is published as an internal wiki via GitHub Pages on eve
 ## Quick start (Python)
 
 ```python
-from gpu_dmrg import Dmrg  # pip install -e python/
+from gpu_dmrg import Dmrg      # pip install -e python/
 
 # h1e, g2e, ecore: active-space integrals (PySCF, chemist notation);
 # n_elec, two_sz define the target (N, 2Sz) sector.
 drv = Dmrg(h1e, g2e, ecore, n_elec, two_sz, gpu=True, ooc=True, n_threads=8)
 energy, dw = drv.compute(max_bond=1000, n_sweeps=10, e_conv=1e-7)
 
-s2 = drv.measure_s2()  # measurements run against the retained MPS
+s2 = drv.measure_s2()                      # measurements run against the retained MPS
 dm1a, dm1b = drv.make_rdm1()
-e2, dw2 = drv.project(max_bond=500, n_sweeps=4)  # extrapolation ladder step
+e2, dw2 = drv.project(max_bond=500, n_sweeps=4)   # extrapolation ladder step
 drv.cleanup()
 ```
 
@@ -107,9 +107,11 @@ API reference, and [`docs/README.md`](docs/README.md) describes how the site is 
 
 | path | contents |
 |------|----------|
-| `include/compop/`, `src/compop/` | the complementary-operator engine (`compop`), one directory per component |
-| `mpo/` | the MPO/MPS CPU engine, a separate subproject (`-DGPU_DMRG_BUILD_MPO=ON`) |
-| `tests/` | CTest suite (energy vs Full-CI, GPU-vs-CPU bit-exactness, RDM/measurement gates, …) |
+| `cpp/include/compop/`, `cpp/src/compop/` | the complementary-operator engine (`compop`), one directory per component |
+| `packages/mpo/` | the MPO/MPS CPU engine, a separate subproject (`-DGPU_DMRG_BUILD_MPO=ON`) |
+| `cpp/tests/` | C++ CTest suite (energy vs Full-CI, GPU-vs-CPU bit-exactness, RDM/measurement gates, …) |
+| `tests/` | the pytest suite of the Python package and the multi-rank gates |
+| `src/gpu_dmrg/` | the Python package with the PySCF interface |
 | `examples/` | PySCF-driven example runs |
 | `docs/` | user documentation |
 | `gpu_dmrg.def`, `gpu_dmrg_h100.def` | Singularity/Apptainer container recipes |

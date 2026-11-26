@@ -153,8 +153,8 @@ print("     gradient looks like.")
 # make_rdm1/make_rdm2 described a state that was NOT the one the reported energy belonged to
 # — exact sweep energy, dw == 0, exact integral traces, and yet E_rec off by up to ~15 Ha,
 # which was the excitation energy to the state actually retained. The four atoms in
-# tests/python/test_rdm1s.py and the BeH2 bracket in the C++ compop_rdm gate are the
-# regressions; tests/python/repro_compop_rdm_atoms.py is the standalone diagnostic and now
+# tests/test_rdm1s.py and the BeH2 bracket in the C++ compop_rdm gate are the
+# regressions; tests/repro_compop_rdm_atoms.py is the standalone diagnostic and now
 # exits 0.
 #
 # The check remains a NECESSARY condition rather than a sufficient one: passing means this
@@ -199,6 +199,6 @@ print(
     "  excited eigenstate. It stays a NECESSARY condition, not a sufficient one: read a"
 )
 print(
-    '  pass as "this case is self-consistent". tests/python/repro_compop_rdm_atoms.py is the'
+    '  pass as "this case is self-consistent". tests/repro_compop_rdm_atoms.py is the'
 )
 print("  standalone diagnostic and now exits 0 on every section.")

@@ -35,6 +35,6 @@ The engine is GPU-only. `05` and `06` print `SKIP` and exit 0 without a CUDA dev
 running on the CPU stubs, whose energies differ (issue #19). `07` needs `quimb` and `symmray`,
 which nothing else here does: `pip install quimb symmray`.
 
-Reference documentation: [`python/README.md`](../../../python/README.md) for the format and the
+Reference documentation: [`docs/python/README.md`](../../../docs/python/README.md) for the format and the
 API, [`docs/content/docs/examples/mps.mdx`](../../../docs/content/docs/examples/mps.mdx) for the same walkthrough as prose.
 Gates: `ctest -R 'mps_io|mps_state|mps_quimb|mps_engine_state|ci_to_mps'`.

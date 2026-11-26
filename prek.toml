@@ -22,13 +22,13 @@ repo = "https://github.com/pre-commit/pre-commit-hooks"
 rev = "v6.0.0"
 hooks = [
     { id = "debug-statements" },
-    # tests/python/ holds seven files pytest never collects: the shared skip predicates
+    # tests/ holds seven files pytest never collects: the shared skip predicates
     # (_common.py) and the mpirun-launched gate scripts, which CMake/ctest invokes by path.
     # A `test_` prefix would make pytest collect them as top-level tests and would mean
     # editing the CMake gates and the docs that name them, for no gain.
     { id = "name-tests-test", args = [
         "--pytest-test-first",
-    ], exclude = "^tests/cases\\.py$|^tests/python/(_common|comm_self_mpi|excited_states_mpi|host_dist_mpi|mpi2_driver|mpi_gate|mps_dets_mpi|twogpu_2rank|nccl_masked_2rank|parentless_grow_2rank|repro_compop_rdm_atoms)\\.py$|.*\\.json$" },
+    ], exclude = "^tests/cases\\.py$|^tests/(_common|comm_self_mpi|excited_states_mpi|host_dist_mpi|mpi2_driver|mpi_gate|mps_dets_mpi|twogpu_2rank|nccl_masked_2rank|parentless_grow_2rank|repro_compop_rdm_atoms)\\.py$|.*\\.json$" },
     { id = "forbid-submodules" },
 ]
 
@@ -66,6 +66,6 @@ hooks = [
 [[repos]]
 repo = "local"
 hooks = [
-    { id = "gpu-code-in-backend", name = "vendor GPU code only in src/compop/backend/gpu", language = "pygrep", entry = "\\b(cuda|cublas|cusolver|nccl|hip|hipblas|hipsolver)[A-Z]\\w*\\(|#include\\s*[<\"](cuda|cublas|cusolver|nccl|hip|rccl)", files = "^(src|include)/compop/", exclude = "^src/compop/backend/gpu/" },
-    { id = "memory-queries-in-memory", name = "free and total memory queried only in src/compop/memory and backend", language = "pygrep", entry = "\\b(gpu_free_vram_bytes|gpu_total_vram_bytes|gpu_bs_clean_free_bytes|gpu_bs_clean_free_known|compop_park_fits|rss_mem_available_mb|rss_mem_total_mb)\\s*\\(|\\bsysconf\\s*\\(\\s*_SC_(PHYS|AVPHYS)_PAGES", files = "^src/compop/.*\\.(cpp|cu)$", exclude = "^src/compop/(memory|backend)/|^src/compop/util/rssmark\\.cpp$" },
+    { id = "gpu-code-in-backend", name = "vendor GPU code only in cpp/src/compop/backend/gpu", language = "pygrep", entry = "\\b(cuda|cublas|cusolver|nccl|hip|hipblas|hipsolver)[A-Z]\\w*\\(|#include\\s*[<\"](cuda|cublas|cusolver|nccl|hip|rccl)", files = "^cpp/(src|include)/compop/", exclude = "^cpp/src/compop/backend/gpu/" },
+    { id = "memory-queries-in-memory", name = "free and total memory queried only in cpp/src/compop/memory and backend", language = "pygrep", entry = "\\b(gpu_free_vram_bytes|gpu_total_vram_bytes|gpu_bs_clean_free_bytes|gpu_bs_clean_free_known|compop_park_fits|rss_mem_available_mb|rss_mem_total_mb)\\s*\\(|\\bsysconf\\s*\\(\\s*_SC_(PHYS|AVPHYS)_PAGES", files = "^cpp/src/compop/.*\\.(cpp|cu)$", exclude = "^cpp/src/compop/(memory|backend)/|^cpp/src/compop/util/rssmark\\.cpp$" },
 ]

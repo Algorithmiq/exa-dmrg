@@ -1,0 +1,71 @@
+"""The engine's configuration table, the `tuning` dict and docs/content/docs/api.mdx name the same gates."""
+
+from __future__ import annotations
+
+import os
+import re
+import unittest
+
+from _common import requires_engine_cpu
+
+API_MD = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)),
+    "..",
+    "docs",
+    "content",
+    "docs",
+    "api.mdx",
+)
+
+
+def _documented() -> dict[str, str]:
+    """tuning key -> environment variable, from the gate tables of docs/content/docs/api.mdx."""
+    with open(API_MD) as f:
+        text = f.read()
+    return dict(
+        re.findall(
+            r"^\| `([a-z_0-9]+)` \| `(COMPOP_[A-Z_0-9]+)` \|", text, re.MULTILINE
+        )
+    )
+
+
+@requires_engine_cpu
+class ConfigTable(unittest.TestCase):
+    def setUp(self):
+        import _compop
+
+        self.fields = {f["key"]: f for f in _compop.config_fields()}
+
+    def test_every_field_is_documented_with_its_environment_name(self):
+        documented = _documented()
+        self.assertEqual(sorted(documented), sorted(self.fields))
+        for key, field in self.fields.items():
+            self.assertEqual(documented[key], field["env"], key)
+
+    def test_environment_names_follow_the_key(self):
+        for key, field in self.fields.items():
+            if key != "prof_level_env":
+                self.assertEqual(field["env"], "COMPOP_" + key.upper())
+
+    def test_every_field_is_a_tuning_key(self):
+        """An unknown key raises; every listed key is accepted with its own default."""
+        import _compop
+        import numpy as np
+
+        h1 = np.zeros((2, 2))
+        g2 = np.zeros((2, 2, 2, 2))
+        _compop.Dmrg(
+            h1,
+            g2,
+            0.0,
+            2,
+            0,
+            gpu=False,
+            tuning={k: f["default"] for k, f in self.fields.items()},
+        )
+        with self.assertRaises(RuntimeError):
+            _compop.Dmrg(h1, g2, 0.0, 2, 0, gpu=False, tuning={"no_such_gate": 1})
+
+
+if __name__ == "__main__":
+    unittest.main()

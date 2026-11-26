@@ -8,7 +8,7 @@
 #
 # A script and not a ctest gate because the layout has to be created from outside the container:
 # the launcher wraps `singularity exec`, never the reverse, and an image ships no batch-system
-# client. The two *_multinode gates in tests/CMakeLists.txt are the same drivers and skip with
+# client. The two *_multinode gates in cpp/tests/CMakeLists.txt are the same drivers and skip with
 # that reason.
 #
 # The ranks are placed by srun where the resource manager provides it, otherwise by mpirun with a
@@ -38,7 +38,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 NP=$(( NODES * TPN ))
-TESTS="$REPO/tests/python"
+TESTS="$REPO/tests"
 
 # Which launcher can make a cross-node layout here. Not tied to one batch system: srun where the
 # resource manager provides it, otherwise mpirun with a hostfile, which is what PBS, LSF and a

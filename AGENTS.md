@@ -1,7 +1,7 @@
 # gpu-dmrg agent guide
 
 A DMRG solver for quantum-chemistry ground states. `compop` is the block-sparse C++20/CUDA engine and
-`python/gpu_dmrg` is the Python package with the PySCF interface. `mpo/` holds an earlier MPO-based
+`src/gpu_dmrg` is the Python package with the PySCF interface. `packages/mpo/` holds an earlier MPO-based
 CPU engine as a separate subproject. `README.md` covers the build and the features.
 
 ## Writing on GitHub
@@ -31,7 +31,7 @@ CPU engine as a separate subproject. `README.md` covers the build and the featur
 - Google-style Python docstrings, type hints in the code.
 - New engine features go in C++, on the engine's block-sparse form and GPU-aware. Python only
   forwards the call.
-- Vendor GPU code (CUDA runtime, cuBLAS, cuSOLVER, NCCL) lives only in `src/compop/backend/gpu` and
+- Vendor GPU code (CUDA runtime, cuBLAS, cuSOLVER, NCCL) lives only in `cpp/src/compop/backend/gpu` and
   reaches the libraries through `backend/gpu/port.hpp`; a hook checks this.
 - Under MPI, every decision that changes control flow must come out the same on all ranks.
 - Run `prek run --from-ref origin/<base> --to-ref HEAD` and the relevant tests before pushing, and
@@ -40,15 +40,15 @@ CPU engine as a separate subproject. `README.md` covers the build and the featur
 
 ## Layout
 
-- `include/compop/<component>/` and `src/compop/<component>/` hold the engine (`compop`), one
+- `cpp/include/compop/<component>/` and `cpp/src/compop/<component>/` hold the engine (`compop`), one
   directory per component (core, util, backend, comm, memory, store, dist, algebra, renorm, heff,
-  matvec, solver, decimate, sweep, measure, state, api). `src/` is also the include root of the
-  headers private to the engine. `src/compop/backend/gpu` holds the GPU implementations,
-  `src/compop/backend/host` what a build without a GPU links instead.
-- `mpo/` is the MPO/MPS engine with its own copy of the numerics it needs, built only with
+  matvec, solver, decimate, sweep, measure, state, api). `cpp/src/` is also the include root of the
+  headers private to the engine. `cpp/src/compop/backend/gpu` holds the GPU implementations,
+  `cpp/src/compop/backend/host` what a build without a GPU links instead.
+- `packages/mpo/` is the MPO/MPS engine with its own copy of the numerics it needs, built only with
   `-DGPU_DMRG_BUILD_MPO=ON` (ctest label `mpo`).
-- `python/gpu_dmrg` is the Python package.
-- `tests/*.cpp` are the C++ tests and `tests/python` the pytest files; ctest runs both.
+- `src/gpu_dmrg` is the Python package, `cpp/bindings/module.cpp` its nanobind bindings.
+- `cpp/tests/*.cpp` are the C++ tests and `tests/` the pytest files; ctest runs both.
 - `docs/` is the documentation site (Fumadocs on Next.js): the pages are MDX files in
   `docs/content/docs`, the figures in `docs/public/figures` with their generators in
   `docs/figures`. `docs/README.md` has the conventions. `examples/` holds the PySCF-driven runs.
@@ -58,7 +58,7 @@ CPU engine as a separate subproject. `README.md` covers the build and the featur
 
 - On a host without a GPU, ctest still passes: the C++ GPU tests fall back to the CPU path and
   the Python engine tests skip. Test GPU changes on a machine with a device.
-- ctest runs each `tests/python` file as one test. A file that already fails can hide a new
+- ctest runs each `tests` file as one test. A file that already fails can hide a new
   failure inside it, so compare pytest results, not ctest names.
 - An old `.ruff_cache` can let `ruff format` pass locally when CI fails it. Delete it when in doubt.
 - Branch names may only use letters, digits, `_`, `/` and `-`; the `no-commit-to-branch` hook

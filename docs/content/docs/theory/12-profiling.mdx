@@ -37,11 +37,11 @@ warnings of the memory plan ([chapter 10](/theory/10-memory#sec-mem-plan)).
 <Callout title="In the code">
 
 The level is held by the `Profiler` of the run context
-([`include/compop/util/profiler.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/util/profiler.hpp))
+([`cpp/include/compop/util/profiler.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/util/profiler.hpp))
 with the tests `on` (level 1), `per_bond` (level 2) and `deep` (level 3). `publish_profiling`
-([`src/compop/sweep/run_setup.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/run_setup.cpp))
+([`cpp/src/compop/sweep/run_setup.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/sweep/run_setup.cpp))
 makes the level known to the components that print (`prof_level`,
-[`include/compop/util/cprof.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/util/cprof.hpp)).
+[`cpp/include/compop/util/cprof.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/util/cprof.hpp)).
 
 </Callout>
 
@@ -84,15 +84,15 @@ system reports as `VmHWM`.
 
 The totals are `SweepTimers` (the steps of a bond), the named parts `cprof_add` with the
 scope `CProfScope`
-([`src/compop/util/cprof.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/util/cprof.cpp)),
+([`cpp/src/compop/util/cprof.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/util/cprof.cpp)),
 and the phases of the matrix–vector product `BsPhase` with `bsprof_add`
-([`src/compop/util/bsprof.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/util/bsprof.cpp)).
+([`cpp/src/compop/util/bsprof.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/util/bsprof.cpp)).
 `prof_take_snap` copies all totals into a `ProfSnap`, and `prof_emit_summary` prints the
 difference of two
-([`src/compop/sweep/sweep_prof.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/sweep_prof.cpp)).
+([`cpp/src/compop/sweep/sweep_prof.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/sweep/sweep_prof.cpp)).
 The memory thread is `rss_sampler_start` with the readers `rss_vmrss_mb` and `rss_vmhwm_mb`
 and the steps announced by `rss_phase_push`
-([`src/compop/util/rssmark.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/util/rssmark.cpp)).
+([`cpp/src/compop/util/rssmark.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/util/rssmark.cpp)).
 
 </Callout>
 
@@ -290,14 +290,14 @@ bond without running the calculation.
 <Callout title="In the code">
 
 `GemmDump`
-([`include/compop/matvec/gemm_dump.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/matvec/gemm_dump.hpp))
+([`cpp/include/compop/matvec/gemm_dump.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/matvec/gemm_dump.hpp))
 is the content of a file, written by
-[`src/compop/matvec/gemm_dump.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/matvec/gemm_dump.cpp)
+[`cpp/src/compop/matvec/gemm_dump.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/matvec/gemm_dump.cpp)
 with the name `gemm_s<sweep>_<dir><bond>_r<rank>_<n>.gdump` in the working directory. The
 replay is
 [`tools/gemm_replay/gemm_replay.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/tools/gemm_replay/gemm_replay.cpp)
 with its GPU part
-[`src/compop/backend/gpu/gemm_replay.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/backend/gpu/gemm_replay.cu).
+[`cpp/src/compop/backend/gpu/gemm_replay.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/backend/gpu/gemm_replay.cu).
 Its header comment lists the options and the variants, which `--only` selects.
 
 </Callout>
@@ -321,9 +321,9 @@ setting `debug` a further `[su2]` line per step of the warm-up gives the multipl
 <Callout title="In the code">
 
 `Su2Report`
-([`src/compop/sweep/su2_report.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/su2_report.cpp))
+([`cpp/src/compop/sweep/su2_report.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/sweep/su2_report.cpp))
 prints the lines of the sweep, and `BlockHSeeder`
-([`src/compop/sweep/warmup.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/warmup.cpp))
+([`cpp/src/compop/sweep/warmup.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/sweep/warmup.cpp))
 the line of a warm-up step.
 
 </Callout>
@@ -332,24 +332,24 @@ the line of a warm-up step.
 
 | output | function / type | file |
 |---|---|---|
-| level | `Profiler`, `publish_profiling`, `prof_level` | `include/compop/util/profiler.hpp`, `src/compop/sweep/run_setup.cpp`, `include/compop/util/cprof.hpp` |
-| time totals | `SweepTimers`, `cprof_add`, `CProfScope`, `BsPhase`, `bsprof_add`, `ProfSnap`, `prof_take_snap` | `include/compop/util/profiler.hpp`, `src/compop/util/cprof.cpp`, `src/compop/util/bsprof.cpp`, `src/compop/sweep/sweep_prof.cpp` |
-| host memory | `rss_sampler_start`, `rss_vmrss_mb`, `rss_vmhwm_mb`, `rss_phase_push`, `rss_phase_peaks_sweep` | `src/compop/util/rssmark.cpp` |
-| summary of a sweep | `prof_emit_summary` | `src/compop/sweep/sweep_prof.cpp` |
-| stored operators per rank | @eq-capacity-dist, @eq-capacity-repl: `renorm_doubles`, `StorePeaks`, `store_peaks_note` | `src/compop/sweep/sweep_prof.cpp`, `include/compop/util/profiler.hpp` |
-| lines of a parallel run | `arrival_mark`, `arrival_report_and_reset`, `comm_ledger_report` | `src/compop/sweep/sweep_prof.cpp`, `src/compop/comm/commledger.cpp` |
-| `[solve]`, `[growload]` | `solve_probe_begin`, `solve_probe_end`, `prof_emit_summary` | `src/compop/sweep/sweep_prof.cpp` |
-| `[fill]` | the forming of $P$, $Q$ and $S$, sums in `prof_emit_summary` | `src/compop/algebra/comp_pq_forming.cpp`, `src/compop/heff/comp_s.cpp`, `src/compop/sweep/sweep_prof.cpp` |
-| waiting probe | `comm_skew_probe` | `src/compop/comm/commledger.cpp` |
-| GEMM dump and replay | `GemmDump`, `compop_gemm_replay` | `include/compop/matvec/gemm_dump.hpp`, `src/compop/matvec/gemm_dump.cpp`, `tools/gemm_replay/gemm_replay.cpp` |
-| bond header, `[vram2]`, `[ledger]` | `BondOps::build` | `src/compop/sweep/bond_ops.cpp` |
-| `[vram]` | `GpuExecutor` | `src/compop/backend/gpu/comp_bs.cu` |
-| `[bondT]`, `[mem-forecast]` | `BondStep` | `src/compop/sweep/bond_step.cpp` |
-| `[ledger-phase]`, `[vram2]` peaks | `sweep_ledger_phase_report`, `sweep_vram2_report_and_reset` | `src/compop/sweep/sweep_prof.cpp` |
-| allocator statistics | `malloc_summary` | `include/compop/util/malloc_compat.hpp` |
-| checksum of a plan | `[planhash]` | `src/compop/matvec/plan_hash.cpp` |
-| `[su2]` lines | `Su2Report`, `BlockHSeeder` | `src/compop/sweep/su2_report.cpp`, `src/compop/sweep/warmup.cpp` |
-| transport line | `make_run_context` | `src/compop/sweep/run_setup.cpp` |
-| device memory of the process | `gpu_vram_peak_mib`, `gpu_pool_peak_mib` | `src/compop/api/bindings.cpp` |
-| results of a run | `discarded_weight`, `sweeps_done`, `converged` | `include/compop/api/session.hpp` |
-| version | `version` | `include/compop/util/version.hpp` |
+| level | `Profiler`, `publish_profiling`, `prof_level` | `cpp/include/compop/util/profiler.hpp`, `cpp/src/compop/sweep/run_setup.cpp`, `cpp/include/compop/util/cprof.hpp` |
+| time totals | `SweepTimers`, `cprof_add`, `CProfScope`, `BsPhase`, `bsprof_add`, `ProfSnap`, `prof_take_snap` | `cpp/include/compop/util/profiler.hpp`, `cpp/src/compop/util/cprof.cpp`, `cpp/src/compop/util/bsprof.cpp`, `cpp/src/compop/sweep/sweep_prof.cpp` |
+| host memory | `rss_sampler_start`, `rss_vmrss_mb`, `rss_vmhwm_mb`, `rss_phase_push`, `rss_phase_peaks_sweep` | `cpp/src/compop/util/rssmark.cpp` |
+| summary of a sweep | `prof_emit_summary` | `cpp/src/compop/sweep/sweep_prof.cpp` |
+| stored operators per rank | @eq-capacity-dist, @eq-capacity-repl: `renorm_doubles`, `StorePeaks`, `store_peaks_note` | `cpp/src/compop/sweep/sweep_prof.cpp`, `cpp/include/compop/util/profiler.hpp` |
+| lines of a parallel run | `arrival_mark`, `arrival_report_and_reset`, `comm_ledger_report` | `cpp/src/compop/sweep/sweep_prof.cpp`, `cpp/src/compop/comm/commledger.cpp` |
+| `[solve]`, `[growload]` | `solve_probe_begin`, `solve_probe_end`, `prof_emit_summary` | `cpp/src/compop/sweep/sweep_prof.cpp` |
+| `[fill]` | the forming of $P$, $Q$ and $S$, sums in `prof_emit_summary` | `cpp/src/compop/algebra/comp_pq_forming.cpp`, `cpp/src/compop/heff/comp_s.cpp`, `cpp/src/compop/sweep/sweep_prof.cpp` |
+| waiting probe | `comm_skew_probe` | `cpp/src/compop/comm/commledger.cpp` |
+| GEMM dump and replay | `GemmDump`, `compop_gemm_replay` | `cpp/include/compop/matvec/gemm_dump.hpp`, `cpp/src/compop/matvec/gemm_dump.cpp`, `tools/gemm_replay/gemm_replay.cpp` |
+| bond header, `[vram2]`, `[ledger]` | `BondOps::build` | `cpp/src/compop/sweep/bond_ops.cpp` |
+| `[vram]` | `GpuExecutor` | `cpp/src/compop/backend/gpu/comp_bs.cu` |
+| `[bondT]`, `[mem-forecast]` | `BondStep` | `cpp/src/compop/sweep/bond_step.cpp` |
+| `[ledger-phase]`, `[vram2]` peaks | `sweep_ledger_phase_report`, `sweep_vram2_report_and_reset` | `cpp/src/compop/sweep/sweep_prof.cpp` |
+| allocator statistics | `malloc_summary` | `cpp/include/compop/util/malloc_compat.hpp` |
+| checksum of a plan | `[planhash]` | `cpp/src/compop/matvec/plan_hash.cpp` |
+| `[su2]` lines | `Su2Report`, `BlockHSeeder` | `cpp/src/compop/sweep/su2_report.cpp`, `cpp/src/compop/sweep/warmup.cpp` |
+| transport line | `make_run_context` | `cpp/src/compop/sweep/run_setup.cpp` |
+| device memory of the process | `gpu_vram_peak_mib`, `gpu_pool_peak_mib` | `cpp/bindings/module.cpp` |
+| results of a run | `discarded_weight`, `sweeps_done`, `converged` | `cpp/include/compop/api/session.hpp` |
+| version | `version` | `cpp/include/compop/util/version.hpp` |

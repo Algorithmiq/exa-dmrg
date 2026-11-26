@@ -126,7 +126,7 @@ detail.
 
 The user-facing object is the Python `Dmrg` session class (see the Python API section). Its
 `compute()` method runs the full sweep algorithm of chapter 3 (the C++ driver
-[`run_dmrg`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/driver.cpp))
+[`run_dmrg`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/sweep/driver.cpp))
 and returns energy and discarded weight. The measurement methods (`make_rdm1`, `make_rdm2`,
 `measure_s2`, `mutual_information`) evaluate observables on the converged state, and
 `project()` runs the bond-dimension ladder for the extrapolation of chapter 3.

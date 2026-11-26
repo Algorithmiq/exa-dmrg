@@ -309,7 +309,7 @@ if bad:
             % (r["label"], r["ref"], r["resid"])
         )
     print("       Known engine defect, intermittent run to run — see")
-    print("       tests/python/repro_compop_rdm_atoms.py.")
+    print("       tests/repro_compop_rdm_atoms.py.")
 
 print('\n--- 1. "RHF" is not available for an open shell ---')
 for r in rows:
@@ -422,7 +422,7 @@ if rest and unre:
     print(
         "    this check — the same orbitals fed down both paths, agreeing to 2.0e-14 — is"
     )
-    print("    in python/VALIDATION.md §3.")
+    print("    in docs/python/VALIDATION.md §3.")
     if len(rest) == 2:
         print(
             "    RHF vs ROHF on the same singlet: %.1e (ROHF reduces to RHF at spin = 0)."
