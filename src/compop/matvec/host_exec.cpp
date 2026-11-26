@@ -492,7 +492,8 @@ void HostExecutor::run(const double* P, double* S, int a) const {
         }
         // ζ-reduction into σ: element ranges of a σ block (or of one rectangle of it, ReduceRun) in
         // parallel, every entry of the run in plan order per element.
-        const auto [t_lo, t_hi] = red_ranges_[c];
+        // Plain ints, not a structured binding: Clang cannot capture a binding into an OpenMP region.
+        const int t_lo = red_ranges_[c].first, t_hi = red_ranges_[c].second;
 #pragma omp parallel for schedule(dynamic, 1)
         for (int t = t_lo; t < t_hi; ++t) {
             const HostRedTask& task = red_tasks_[static_cast<std::size_t>(t)];
