@@ -18,11 +18,12 @@ from __future__ import annotations
 
 import sys
 
-import numpy
-from gpu_dmrg._engine import _import_compop
-from gpu_dmrg.state import Mps
+import numpy as np
 from pyscf import ao2mo, fci, gto, lib, scf
 from pyscf.fci import direct_spin1
+
+from gpu_dmrg._engine import _import_compop
+from gpu_dmrg.state import Mps
 
 M = 64
 
@@ -39,10 +40,8 @@ mol = gto.M(
 mf = scf.RHF(mol).run()
 norb, nelec = mf.mo_coeff.shape[1], mol.nelec
 with lib.with_omp_threads(1):  # issue #6
-    h1e = numpy.ascontiguousarray(mf.mo_coeff.T @ mf.get_hcore() @ mf.mo_coeff)
-    eri = numpy.ascontiguousarray(
-        ao2mo.restore(1, ao2mo.kernel(mol, mf.mo_coeff), norb)
-    )
+    h1e = np.ascontiguousarray(mf.mo_coeff.T @ mf.get_hcore() @ mf.mo_coeff)
+    eri = np.ascontiguousarray(ao2mo.restore(1, ao2mo.kernel(mol, mf.mo_coeff), norb))
 ecore = float(mol.energy_nuc())
 h2e = direct_spin1.absorb_h1e(h1e, eri, norb, nelec, 0.5)
 e_fci = float(fci.FCI(mf).kernel()[0])
@@ -75,8 +74,8 @@ for n_sweeps in (8, 7):
     print(
         "   1-RDM vs the engine's own measurement: max |d| = %.1e"
         % max(
-            abs(a - numpy.asarray(dm1a).reshape(a.shape)).max(),
-            abs(b - numpy.asarray(dm1b).reshape(b.shape)).max(),
+            abs(a - np.asarray(dm1a).reshape(a.shape)).max(),
+            abs(b - np.asarray(dm1b).reshape(b.shape)).max(),
         )
     )
 

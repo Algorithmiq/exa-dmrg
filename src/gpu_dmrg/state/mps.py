@@ -33,21 +33,26 @@ from __future__ import annotations
 
 import math
 import warnings
-from collections.abc import Sequence
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from gpu_dmrg._engine import _import_compop
+
 from . import ci as ci_to_mps
 from . import dets as mps_dets
 from . import io as mps_io
-from .ci import QN, Dets, Isometries
-from .io import BondQs, Tensors
+from . import quimb as mps_quimb
 
 if TYPE_CHECKING:  # pragma: no cover
+    from collections.abc import Sequence
+    from pathlib import Path
+
     from mpi4py.MPI import Comm
     from quimb.tensor import MatrixProductState
+
+    from .ci import QN, Dets, Isometries
+    from .io import BondQs, Tensors
 
 # The engine handle: a nanobind class out of the CMake-built `_core`, a build artifact and
 # so not importable at type-check time either. Same reasoning as `Session` in pyscf/fcisolver.py.
@@ -525,23 +530,17 @@ class Mps:
         ``other`` is an `Mps`, a `Dmrg`, or a state dict (``export_state()``). On the current
         device when there is one, ``gpu=False`` for the host. Signed and not normalized.
         """
-        from .._engine import _import_compop
-
         b = other.export_state() if isinstance(other, Mps) else other
         return float(_import_compop().overlap(self.export_state(), b, gpu=gpu))
 
     def to_quimb(self) -> MatrixProductState:
         """A `quimb.tensor.MatrixProductState` of symmray fermionic arrays (`mps_quimb`)."""
-        from . import quimb as mps_quimb
-
         self._require_complete("to_quimb")
         return mps_quimb.to_quimb(self.tensors, self.bond_qs)
 
     @classmethod
     def from_quimb(cls, mps: MatrixProductState, **meta: Any) -> Mps:
         """Back from `to_quimb`, bonds in symmray's charge order."""
-        from . import quimb as mps_quimb
-
         tensors, bond_qs = mps_quimb.from_quimb(mps)
         meta.setdefault("n_elec", bond_qs[0][0][0])
         meta.setdefault("two_sz", bond_qs[0][0][1])

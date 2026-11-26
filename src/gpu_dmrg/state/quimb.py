@@ -26,11 +26,12 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from .ci import QLOC, QN
-from .io import BondQs, Tensors
 
 if TYPE_CHECKING:  # pragma: no cover
     from quimb.tensor import MatrixProductState
     from symmray import U1U1FermionicArray
+
+    from .io import BondQs, Tensors
 
 __all__ = ["from_quimb", "to_quimb"]
 
@@ -81,7 +82,7 @@ def _site_array(
     ``label`` is the site, which symmray turns into a dummy mode on an odd-parity array -- site 0
     when the state holds an odd number of electrons. An even one gets none.
     """
-    import symmray as sr
+    import symmray as sr  # noqa: PLC0415 -- the optional extra `quimb`
 
     drop_left, drop_right = site == 0, site == norb - 1
 
@@ -129,7 +130,7 @@ def _site_array(
 
 def to_quimb(tensors: Tensors, bond_qs: BondQs) -> MatrixProductState:
     """A complete MPS -> `quimb.tensor.MatrixProductState` of symmray fermionic arrays."""
-    import quimb.tensor as qtn
+    import quimb.tensor as qtn  # noqa: PLC0415 -- the optional extra `quimb`
 
     if any(t is None for t in tensors):
         missing = [k for k, t in enumerate(tensors) if t is None]

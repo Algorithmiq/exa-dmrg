@@ -36,8 +36,9 @@ import io
 import unittest
 
 from _common import requires_engine
-from gpu_dmrg_scf import DMRGCASCI, DMRGCI
 from pyscf import fci, gto, mcscf, scf
+
+from gpu_dmrg_scf import DMRGCASCI, DMRGCI
 
 NCAS, NELECAS = 4, 4
 MAX_BOND = 4 ** (NCAS // 2)  # 16: exact for 4 active orbitals, so dw == 0

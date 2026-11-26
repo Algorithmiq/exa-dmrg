@@ -105,9 +105,10 @@ def main():
         )
         return 0
 
+    from pyscf import gto, mcscf, scf
+
     from gpu_dmrg import _core as q
     from gpu_dmrg_scf import DMRGCASCI, DMRGCI
-    from pyscf import gto, mcscf, scf
 
     mol = gto.Mole()
     mol.build(
@@ -236,7 +237,7 @@ def main():
 if __name__ == "__main__":
     try:
         rc = main()
-    except Exception:
+    except Exception:  # noqa: BLE001 -- reported, and the exit code fails every rank
         import traceback
 
         print("rank %d raised:" % RANK, flush=True)

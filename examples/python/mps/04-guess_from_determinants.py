@@ -16,7 +16,8 @@ mislabelled basis.
 
 from __future__ import annotations
 
-import numpy
+import numpy as np
+
 from gpu_dmrg.state import Mps
 
 NORB = 7  # H2O/STO-3G, 10 electrons
@@ -30,7 +31,7 @@ AB_TO_6 = [3, 3, 3, 3, 0, 0, 3]  # ... both:        orbital 6 is doubly
 
 # ---- a guess that never populates the last orbital: refused
 narrow = Mps.from_ci(
-    (numpy.array([HF, A_TO_5], dtype=numpy.uint8), numpy.array([0.97, 0.20])),
+    (np.array([HF, A_TO_5], dtype=np.uint8), np.array([0.97, 0.20])),
     NORB,
     source="hand-built, narrow",
 )
@@ -44,9 +45,9 @@ except ValueError as e:
     )
 
 # ---- the same guess, extended until orbital 6 appears empty, alpha, beta and doubly
-dets = numpy.array([HF, A_TO_5, A_TO_6, B_TO_6, AB_TO_6], dtype=numpy.uint8)
-coeff = numpy.array([0.97, 0.20, 0.08, 0.08, 0.03])
-coeff /= numpy.linalg.norm(coeff)  # site 0 carries whatever norm you hand in, so an
+dets = np.array([HF, A_TO_5, A_TO_6, B_TO_6, AB_TO_6], dtype=np.uint8)
+coeff = np.array([0.97, 0.20, 0.08, 0.08, 0.03])
+coeff /= np.linalg.norm(coeff)  # site 0 carries whatever norm you hand in, so an
 # unnormalized guess shows up there
 mps = Mps.from_ci((dets, coeff), NORB, source="hand-built")
 iso = mps.isometries()

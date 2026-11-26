@@ -28,16 +28,15 @@ to the `approx_e_conv` floor — never tighter. `UCASSCF` passes no `tol` at all
 micro-iteration there runs at the floor.
 """
 
-import os
-import sys
 import time
 import unittest
 from typing import ClassVar
 from unittest import mock
 
-import numpy
+import numpy as np
 from _common import requires_engine
 from pyscf import gto, mcscf, scf
+
 from gpu_dmrg.pyscf import fcisolver
 from gpu_dmrg_scf import DMRGCI
 
@@ -102,8 +101,8 @@ class ScheduleReachesTheEngine(unittest.TestCase):
         )
         patcher.start()
         self.addCleanup(patcher.stop)
-        self.h1e = numpy.zeros((NORB, NORB))
-        self.eri = numpy.zeros((NORB,) * 4)
+        self.h1e = np.zeros((NORB, NORB))
+        self.eri = np.zeros((NORB,) * 4)
 
     def computes(self):
         return [c for c in StubDmrg.calls if c["kind"] == "compute"]
@@ -213,7 +212,7 @@ class ScheduleCostsLessOnRealSolves(unittest.TestCase):
         mc.verbose = 0
         h1e, ecore = mc.get_h1eff()
         cls.mol, cls.mf = mol, mf
-        cls.h1e = numpy.ascontiguousarray(h1e)
+        cls.h1e = np.ascontiguousarray(h1e)
         cls.eri, cls.ecore, cls.nelecas = mc.get_h2eff(), float(ecore), mc.nelecas
 
     def solver(self, **attrs):

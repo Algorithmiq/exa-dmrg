@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import numpy as np
 
-from ..launch import _c
-from .fcisolver import CASObject
+from gpu_dmrg.launch import _c
+
+if TYPE_CHECKING:
+    from .fcisolver import CASObject
 
 __all__ = ["spin_square"]
 

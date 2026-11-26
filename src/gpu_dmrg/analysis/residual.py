@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
-import numpy as np
+from typing import TYPE_CHECKING
 
-from ..pyscf.fcisolver import CASObject
-from ..pyscf.spin import _is_unrestricted
+import numpy as np
+from pyscf import ao2mo as _ao2mo
+
+from gpu_dmrg.pyscf.spin import _is_unrestricted
+
+if TYPE_CHECKING:
+    from gpu_dmrg.pyscf.fcisolver import CASObject
 
 __all__ = ["rdm_energy_residual"]
 
@@ -26,8 +31,6 @@ def rdm_energy_residual(mc: CASObject) -> float:
     else. (tests/_common.py carries a parallel implementation, kept separate so the test
     infrastructure stays standalone.)
     """
-    from pyscf import ao2mo as _ao2mo
-
     sol, norb = mc.fcisolver, mc.ncas
     h1e, ecore = mc.get_h1eff()
     g2e = mc.get_h2eff()

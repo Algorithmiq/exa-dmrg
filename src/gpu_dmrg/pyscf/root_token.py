@@ -7,6 +7,8 @@ argument of every ``make_rdm*`` and ``spin_square`` call.
 
 from __future__ import annotations
 
+from typing import Self
+
 __all__ = ["RootToken", "is_token_list"]
 
 
@@ -15,7 +17,7 @@ class RootToken(int):
 
     root: int
 
-    def __new__(cls, value: int, root: int = 0) -> RootToken:
+    def __new__(cls, value: int, root: int = 0) -> Self:
         """``RootToken(ncall, root)``."""
         tok = super().__new__(cls, value)
         tok.root = int(root)

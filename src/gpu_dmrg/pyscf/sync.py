@@ -5,17 +5,19 @@ Collective above one rank, a no-op at one rank.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Sequence
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 from pyscf.lib import logger
 
-from ..launch import _resolve_comm
+from gpu_dmrg.launch import _resolve_comm
+
 from .fcisolver import DMRGCI, CASObject
 from .spin import _spin_square_parts
 
 if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator, Sequence
+
     from mpi4py.MPI import Comm
 
 __all__ = ["sync_orbitals"]
@@ -173,7 +175,7 @@ def _rank0_steps(
                         None,
                         None,
                     )  # None is the sentinel: the generator is exhausted
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001 -- carried to every rank and raised there
                     sent = ("%s: %s" % (type(exc).__name__, exc), None)
             failure, step = comm.bcast(sent, root=0)
             if failure is not None:

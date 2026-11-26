@@ -16,9 +16,9 @@ from __future__ import annotations
 
 import pathlib
 
-import matplotlib
+import matplotlib as mpl
 
-matplotlib.use("Agg")
+mpl.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
@@ -115,8 +115,7 @@ def h6_schmidt_spectrum():
         dets = [
             d
             for d in range(1 << nso)
-            if bin(d).count("1") == 6
-            and sum((d >> p) & 1 for p in range(0, nso, 2)) == 3
+            if d.bit_count() == 6 and sum((d >> p) & 1 for p in range(0, nso, 2)) == 3
         ]
         idx = {d: i for i, d in enumerate(dets)}
 
@@ -128,7 +127,7 @@ def h6_schmidt_spectrum():
                 if dag == (occ == 1):
                     return None  # create on occupied / annihilate on empty
                 # JW string below p
-                sgn *= 1 - 2 * (bin(d & ((1 << p) - 1)).count("1") & 1)
+                sgn *= 1 - 2 * ((d & ((1 << p) - 1)).bit_count() & 1)
                 d ^= 1 << p
             return d, sgn
 
@@ -221,11 +220,11 @@ def engine_figs():
     """
     import os
     import re
-    import sys
     import tempfile
 
-    from gpu_dmrg import _core as q
     from pyscf import ao2mo, gto, scf
+
+    from gpu_dmrg import _core as q
 
     # H2O/6-31G (13 orbitals): the classic benign QC-DMRG demonstration system — monotone,
     # smooth convergence in M (N2 at low M is bimodal/sticky and would muddy the picture).
@@ -280,7 +279,7 @@ def engine_figs():
         pts.append((M, e_i, dw_i))
     drv.cleanup()
 
-    e_ref = min(min(min(v) for v in curves.values()), min(p_[1] for p_ in pts)) - 1e-9
+    e_ref = min(*(min(v) for v in curves.values()), *(p_[1] for p_ in pts)) - 1e-9
     fig, ax = plt.subplots(figsize=(6.4, 4.0), dpi=200)
     for M, color in zip(Ms, [YELLOW, ORANGE, BLUE]):
         es = np.array(curves[M])

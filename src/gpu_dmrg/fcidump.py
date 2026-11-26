@@ -13,10 +13,12 @@ gated in `tests/test_unrestricted_fcidump.py`.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import TextIO
+from typing import TYPE_CHECKING, TextIO
 
-import numpy as np
 from pyscf import ao2mo
+
+if TYPE_CHECKING:
+    import numpy as np
 
 __all__ = ["unrestricted_FCIDUMP"]
 

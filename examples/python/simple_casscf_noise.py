@@ -18,6 +18,7 @@ simple_casscf.py.
 from __future__ import annotations
 
 import pyscf
+
 from gpu_dmrg_scf import DMRGSCF
 
 NOISE = [1e-4] * 4 + [1e-5] * 2  # < approx_n_sweeps (8), so it is legal on both paths

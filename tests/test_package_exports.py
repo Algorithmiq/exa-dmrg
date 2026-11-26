@@ -32,7 +32,7 @@ class EngineNames(unittest.TestCase):
 
     def test_unknown_name_raises_attribute_error(self):
         with self.assertRaises(AttributeError):
-            getattr(gpu_dmrg, "no_such_name")
+            _ = gpu_dmrg.no_such_name
 
     def test_importing_the_package_does_not_import_the_extension(self):
         code = "import sys, gpu_dmrg; sys.exit('_core' in sys.modules)"

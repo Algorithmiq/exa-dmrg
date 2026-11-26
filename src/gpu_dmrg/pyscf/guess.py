@@ -14,17 +14,19 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import numpy.typing as npt
-from pyscf import ao2mo
+from pyscf import ao2mo, ci, gto, scf
 
-from ..launch import ERI, H1e
-from ..state.ci import DetList, Dets, ci_to_dets, cisd_dets
-from ..state.mps import Mps
+from gpu_dmrg.state.ci import DetList, Dets, ci_to_dets, cisd_dets
+from gpu_dmrg.state.mps import Mps
+
 from .root_token import RootToken, is_token_list
 
 if TYPE_CHECKING:
     from mpi4py.MPI import Comm
     from pyscf.lib.logger import Logger
     from pyscf.scf.hf import SCF
+
+    from gpu_dmrg.launch import ERI, H1e
 
 # Everything `build_trial` accepts as `ci_guess` / PySCF's `ci0` -- see `looks_like_ci_guess`.
 # A raw isometry chain (a state dict) is not one of them: wrap it with `Mps.from_isometries`.
@@ -95,8 +97,6 @@ def _cas_mean_field(h: H1e, g: ERI, norb: int, nelec: tuple[int, int]) -> SCF:
     transpose. UCISD gets every block it asks for, and the alpha-beta exchange block it must never see
     is structurally absent. Costs 16x the ERI storage: megabytes for an active space.
     """
-    from pyscf import gto, scf
-
     na, nb = nelec
     unrestricted = isinstance(h, tuple)
     nao = 2 * norb if unrestricted else norb
@@ -164,8 +164,6 @@ def _cas_cisd_dets(
     guess came from. Never materializes a dense FCI vector. The list is in the incoming orbital
     order; `build_trial` permutes it into site order.
     """
-    from pyscf import ci
-
     mf = _cas_mean_field(h, g, norb, nelec)
     myci = (
         ci.UCISD(mf)
@@ -203,7 +201,7 @@ def _cas_cisd_dets(
 # ------------------------------------------------------------------------ the trial
 
 
-def build_trial(
+def build_trial(  # noqa: C901
     guess: Guess,
     h: H1e,
     g: ERI,
@@ -275,7 +273,7 @@ def build_trial(
                             h, g, norb, nelec, tol=tol, max_dets=max_dets, log=log
                         ),
                     )
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001 -- carried to every rank and raised there
                     sent = ("%s: %s" % (type(exc).__name__, exc), None)
             failure, dets = comm.bcast(sent, root=0)
             if failure is not None:

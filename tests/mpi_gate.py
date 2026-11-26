@@ -218,6 +218,7 @@ def launcher_probe_failure(argv, timeout=120):
             timeout=timeout,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
+            check=False,
         )
     except subprocess.TimeoutExpired:
         return "the launcher did not finish a `true` probe within %d s" % (timeout,)

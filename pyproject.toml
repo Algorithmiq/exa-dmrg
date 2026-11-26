@@ -283,6 +283,8 @@ ignore = [
   "N816",
   # UP031 %-formatting: the code is consistently %-formatted, most of it aligned numeric output
   "UP031",
+  # G010 logging-warn: the solver logs through PySCF's Logger, which has `warn` and no `warning`
+  "G010",
   # --- the template's
   "D206",     # indent-with-spaces: enforced by the formatter
   "E111",     # indentation-with-invalid-multiple: enforced by the formatter
@@ -327,17 +329,19 @@ flake8-annotations.allow-star-arg-any = true
 "tests/**/test_*.py" = ["ANN", "I002"]
 # ignore I002 (isort required import) for all `__init__.py` files
 "src/gpu_dmrg/**/__init__.py" = ["I002"]
-# PYI021 (docstring in a stub): nanobind's stubgen writes them
-"src/gpu_dmrg/_core.pyi" = ["PYI021"]
+# nanobind's stubgen writes the stub from the bindings: their docstrings, one line each
+# (PYI021, D, E501, W505), and the argument names of the C++ functions (A002)
+"src/gpu_dmrg/_core.pyi" = ["PYI021", "D", "E501", "W505", "A002"]
 # S603 and S607 (flake8-bandit): the script of `just clang-tidy` runs clang-tidy and xcrun from the PATH
 "tools/clang_tidy.py" = ["S603", "S607"]
 # examples/ and docs/ are standalone scripts, not a package: run by path (INP001), they print
 # their results (T201), a module docstring is the documentation a script needs (D), and an
-# example asserts the invariant it demonstrates (S101)
-"examples/**" = ["ANN", "D", "INP001", "PTH", "S101", "T201", "PLC0415"]
-"docs/**" = ["ANN", "D", "INP001", "PTH", "T201"]
+# example asserts the invariant it demonstrates (S101). A script imports what its
+# optional parts need where it uses them (PLC0415), and its main function may be long (C901).
+"examples/**" = ["ANN", "C901", "D", "INP001", "PTH", "S101", "T201", "PLC0415"]
+"docs/**" = ["ANN", "C901", "D", "INP001", "PTH", "T201", "PLC0415"]
 "packages/mpo/tests/**" = ["S101", "D", "C901", "INP001", "E721", "PT006", "PT009", "PT018", "PT027", "PTH", "T201", "PLC0415", "ANN"]
-"packages/mpo/examples/**" = ["ANN", "D", "INP001", "PTH", "S101", "T201", "PLC0415"]
+"packages/mpo/examples/**" = ["ANN", "C901", "D", "INP001", "PTH", "S101", "T201", "PLC0415"]
 
 [tool.ruff.lint.pycodestyle]
 # maximum line length to allow for line-length violations within documentation,

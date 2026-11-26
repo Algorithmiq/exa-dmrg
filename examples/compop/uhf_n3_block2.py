@@ -16,9 +16,10 @@ from __future__ import annotations
 import os
 import time
 
-from gpu_dmrg import _core as q
 import numpy as np
 from pyscf import ao2mo, gto, scf
+
+from gpu_dmrg import _core as q
 
 BD, NSW = int(os.getenv("N3_BD", "300")), 5  # override the bond dimension with N3_BD
 
@@ -88,7 +89,7 @@ try:
     )
     # Release Block2's MPO/MPS/driver so compop does not run alongside both engines' working sets.
     del mpo, ket, drv
-except Exception as ex:
+except Exception as ex:  # noqa: BLE001 -- a benchmark reports the failure and goes on
     print("Block2 failed:", repr(ex), flush=True)
 import gc  # noqa: E402 -- here on purpose: reclaim Block2's memory before compop starts
 

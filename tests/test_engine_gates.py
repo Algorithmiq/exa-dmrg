@@ -35,9 +35,10 @@ import sys
 import tempfile
 import unittest
 
-import numpy
+import numpy as np
 from _common import requires_engine
 from pyscf import gto, lib, mcscf, scf
+
 from gpu_dmrg_scf import DMRGCI
 
 NCAS, NELECAS = 6, 6
@@ -114,8 +115,8 @@ class TestSameMathGatesAreBitIdentical(unittest.TestCase):
             self.assertLessEqual(
                 de, energy_atol, "%s moved the energy by %.3e" % (label, de)
             )
-        d1 = float(numpy.abs(case.dm1 - self.base.dm1).max())
-        d2 = float(numpy.abs(case.dm2 - self.base.dm2).max())
+        d1 = float(np.abs(case.dm1 - self.base.dm1).max())
+        d2 = float(np.abs(case.dm2 - self.base.dm2).max())
         self.assertLessEqual(d1, rdm_atol, "%s moved dm1 by %.3e" % (label, d1))
         self.assertLessEqual(d2, rdm_atol, "%s moved dm2 by %.3e" % (label, d2))
 
@@ -210,7 +211,7 @@ class TestGatesThatChangeTheNumbers(unittest.TestCase):
         )
         self.assertLess(abs(case.energy - base.energy), 1e-10)
         self.assertGreater(
-            float(numpy.abs(case.dm1 - base.dm1).max()),
+            float(np.abs(case.dm1 - base.dm1).max()),
             0.0,
             "dav_rtol=1e-9 changed nothing — gate not applied?",
         )
@@ -228,8 +229,8 @@ class TestGatesThatChangeTheNumbers(unittest.TestCase):
             tuning={"ab_spill_fp32": 1},
         )
         de = abs(case.energy - base.energy)
-        d1 = float(numpy.abs(case.dm1 - base.dm1).max())
-        d2 = float(numpy.abs(case.dm2 - base.dm2).max())
+        d1 = float(np.abs(case.dm1 - base.dm1).max())
+        d2 = float(np.abs(case.dm2 - base.dm2).max())
         self.assertGreater(
             de + d1 + d2, 0.0, "ab_spill_fp32 changed nothing — gate not applied?"
         )
@@ -297,8 +298,11 @@ class TestGatePlumbing(unittest.TestCase):
     def test_every_set_gate_reaches_the_payload(self):
         # "/tmp/x" is a marker, never opened: the gate is that the string reaches the payload.
         sol = self.solver(
-            ooc=True, n_threads=2, scratch_dir="/tmp/x", tuning={"dav_rtol": 1e-9}
-        )  # noqa: S108
+            ooc=True,
+            n_threads=2,
+            scratch_dir="/tmp/x",  # noqa: S108
+            tuning={"dav_rtol": 1e-9},
+        )
         self.assertEqual(
             sol._engine_kwargs(),
             {
@@ -352,9 +356,9 @@ class TestGatePlumbing(unittest.TestCase):
         from gpu_dmrg import _core
 
         cases = [
-            (numpy.zeros((4, 3)), numpy.zeros((4, 4, 4, 4))),
-            (numpy.zeros((4, 4)), numpy.zeros((4, 4, 4, 3))),
-            (numpy.zeros((4, 4)), numpy.zeros((3, 3, 3, 3))),
+            (np.zeros((4, 3)), np.zeros((4, 4, 4, 4))),
+            (np.zeros((4, 4)), np.zeros((4, 4, 4, 3))),
+            (np.zeros((4, 4)), np.zeros((3, 3, 3, 3))),
         ]
         for h, g in cases:
             with self.subTest(h=h.shape, g=g.shape), self.assertRaises(ValueError):
@@ -430,8 +434,8 @@ class TestMpiCommunicator(unittest.TestCase):
         with_comm = GateCase(mol, h1e, eri, ecore, comm=MPI.COMM_WORLD)
         without = GateCase(mol, h1e, eri, ecore)
         self.assertEqual(with_comm.energy, without.energy)
-        self.assertEqual(float(numpy.abs(with_comm.dm1 - without.dm1).max()), 0.0)
-        self.assertEqual(float(numpy.abs(with_comm.dm2 - without.dm2).max()), 0.0)
+        self.assertEqual(float(np.abs(with_comm.dm1 - without.dm1).max()), 0.0)
+        self.assertEqual(float(np.abs(with_comm.dm2 - without.dm2).max()), 0.0)
 
 
 class TestIntegralReproducibility(unittest.TestCase):
@@ -526,6 +530,7 @@ class TheGpuPathIsActuallyTaken(unittest.TestCase):
             text=True,
             env=env,
             timeout=600,
+            check=False,
         )
         line = [ln for ln in out.stdout.splitlines() if ln.startswith("RESULT ")]
         if not line:

@@ -25,12 +25,13 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from gpu_dmrg.state import dets as mps_dets
-from gpu_dmrg.state.dets import dets_from_mps
-from gpu_dmrg.state.mps import Mps
 from mpi4py import MPI
 from test_ci_to_mps import CASES
 from test_mps_dets import _splitting_budget, mps_of, permuted_mps
+
+from gpu_dmrg.state import dets as mps_dets
+from gpu_dmrg.state.dets import dets_from_mps
+from gpu_dmrg.state.mps import Mps
 
 COMM = MPI.COMM_WORLD
 RANK = COMM.Get_rank()
@@ -98,7 +99,7 @@ def raises_everywhere(call, error, what, match=""):
         ok, detail = False, "returned"
     except error as e:
         ok, detail = match in str(e), "" if match in str(e) else f"message: {e}"
-    except Exception as e:  # the wrong type is the failure being recorded
+    except Exception as e:  # noqa: BLE001 -- the wrong type is the failure being recorded
         ok, detail = False, f"{type(e).__name__}: {e}"
     check(ok, what, detail)
 
@@ -249,7 +250,7 @@ def device_cases():
         import cupy
 
         count = cupy.cuda.runtime.getDeviceCount()
-    except Exception:  # no cupy, or no driver: nothing to run on
+    except Exception:  # noqa: BLE001 -- no cupy, or no driver: nothing to run on
         count = 0
     if not COMM.allreduce(count, op=MPI.MIN):
         say("  skip  the device cases: no cupy or no GPU on some rank")

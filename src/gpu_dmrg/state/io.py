@@ -135,7 +135,7 @@ def _starts(table: list[Any]) -> list[int]:
     return out
 
 
-def state_tensors(
+def state_tensors(  # noqa: C901
     state: dict[str, Any], owned: bool = False
 ) -> tuple[Tensors, BondQs, Tensors]:
     """A state dict -> site tensors, bond tables and the centre, bonds labelled by the charge to the right.
@@ -176,11 +176,11 @@ def state_tensors(
             continue
         lb, rb = k, k + 1
         t = np.zeros((len(labels[lb]), 4, len(labels[rb])))
-        for n, block, kept, m in blocks:
+        for n, block, kept, arr in blocks:
             # left gauge: block rows on the left; right gauge: the block is (right x left)
             ob, ib = (lb, rb) if left else (rb, lb)
             o0, i0 = starts[ob][block], starts[ib][kept]
-            m = np.asarray(m)
+            m = np.asarray(arr)
             if left:
                 t[o0 : o0 + m.shape[0], n, i0 : i0 + m.shape[1]] = m
             else:
@@ -375,7 +375,7 @@ def save_mps(
     return head
 
 
-def save_mps_roots(
+def save_mps_roots(  # noqa: C901
     path: str | Path,
     roots: list[tuple[Tensors, BondQs]],
     weights: list[float],
@@ -441,7 +441,7 @@ def _bond_table(z: np.lib.npyio.NpzFile, key: str) -> list[QN]:
     return [(int(n), int(s)) for n, s in z[key]]
 
 
-def load_mps_roots(
+def load_mps_roots(  # noqa: C901
     path: str | Path,
 ) -> tuple[list[tuple[Tensors, BondQs]], dict[str, Any]]:
     """Read a file `save_mps` or `save_mps_roots` wrote. Returns ``([(tensors, bond_qs), ...], meta)``, one per root.

@@ -10,9 +10,10 @@ from __future__ import annotations
 
 import time
 
-from gpu_dmrg import _core as q
 import numpy as np
 from pyscf import ao2mo, fci, gto, scf
+
+from gpu_dmrg import _core as q
 
 M, SW = 30, 20
 

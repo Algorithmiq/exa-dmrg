@@ -27,6 +27,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _common import HAVE_COMPOP, HAVE_CUDA
+
 from gpu_dmrg.state.mps import ENGINE, ENGINE_ENV, Mps
 
 pytestmark = pytest.mark.skipif(
@@ -76,8 +77,9 @@ def rayleigh(cell, vec):
 
 def solve(cell, reorder="off", ci_guess=None):
     """One converged CASCI through DMRGCI. Returns (energy, the solver)."""
-    from gpu_dmrg_scf import DMRGCI
     from pyscf import lib, mcscf
+
+    from gpu_dmrg_scf import DMRGCI
 
     mc = mcscf.CASCI(cell["mf"], cell["norb"], cell["nelec"])
     mc.verbose = 0
@@ -186,8 +188,9 @@ def test_a_reordered_run_reaches_the_same_energy(cell, solved):
 
 def test_the_cas_object_exports_through_its_solver(cell):
     """`_install` attaches it, so this is the only thing that says DMRGSCF/DMRGCASCI carry it."""
-    from gpu_dmrg_scf import DMRGCASCI
     from pyscf import lib
+
+    from gpu_dmrg_scf import DMRGCASCI
 
     mc = DMRGCASCI(
         cell["mf"],

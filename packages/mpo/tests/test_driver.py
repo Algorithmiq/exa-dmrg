@@ -1,5 +1,7 @@
 """End-to-end Python driver tests: FCIDUMP and PySCF -> DMRG -> energy."""
 
+from __future__ import annotations
+
 import os
 
 import _dmrg_mpo as _dmrg

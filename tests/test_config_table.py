@@ -49,8 +49,9 @@ class ConfigTable(unittest.TestCase):
 
     def test_every_field_is_a_tuning_key(self):
         """An unknown key raises; every listed key is accepted with its own default."""
-        from gpu_dmrg import _core
         import numpy as np
+
+        from gpu_dmrg import _core
 
         h1 = np.zeros((2, 2))
         g2 = np.zeros((2, 2, 2, 2))

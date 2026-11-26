@@ -60,9 +60,6 @@ scripts can be diffed side by side.
 
 from __future__ import annotations
 
-import os
-import sys
-
 from pyscf import gto, mcscf, scf
 
 from gpu_dmrg_scf import DMRGCI, DMRGSCF

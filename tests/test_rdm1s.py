@@ -28,10 +28,11 @@ Two adaptations, plus a note on what these four cases gate:
 
 import unittest
 
-import numpy
+import numpy as np
 from _common import rdm_energy_residual, rdm_tolerance, requires_engine
-from gpu_dmrg_scf import DMRGCI
 from pyscf import gto, mcscf, scf
+
+from gpu_dmrg_scf import DMRGCI
 
 
 def casci_rdm1s(mf, norb, nelec):
@@ -40,7 +41,7 @@ def casci_rdm1s(mf, norb, nelec):
     mc.fcisolver.conv_tol = 1e-12
     mc.kernel()
     rdm1s = mc.fcisolver.make_rdm1s(mc.ci, mc.ncas, mc.nelecas)
-    return numpy.array(rdm1s)
+    return np.array(rdm1s)
 
 
 def dmrgci_rdm1s(mf, norb, nelec):
@@ -49,7 +50,7 @@ def dmrgci_rdm1s(mf, norb, nelec):
     mc.fcisolver = DMRGCI(mf.mol, max_bond=500, e_conv=1e-10)
     mc.kernel()
     rdm1s = DMRGCI.make_rdm1s(mc.fcisolver, mc.ci, norb, nelec)
-    return numpy.array(rdm1s), mc
+    return np.array(rdm1s), mc
 
 
 # `rdm_energy_residual` / `rdm_tolerance` live in _common.py: the unrestricted gate needs the
@@ -65,20 +66,18 @@ class KnownValues(unittest.TestCase):
         rdm1s_dmrgci, mc = dmrgci_rdm1s(mf, norb, nelec)
 
         # Main check: 1-RDMs from normal FCI and DMRG must be sufficiently close.
-        self.assertTrue(
-            numpy.allclose(rdm1s_dmrgci, rdm1s_casci, atol=1.0e-5, rtol=0.0)
-        )
+        self.assertTrue(np.allclose(rdm1s_dmrgci, rdm1s_casci, atol=1.0e-5, rtol=0.0))
 
         # Sanity check: correct number of electrons.
-        self.assertAlmostEqual(numpy.trace(rdm1s_dmrgci[0]), na, delta=1e-9)
-        self.assertAlmostEqual(numpy.trace(rdm1s_dmrgci[1]), nb, delta=1e-9)
+        self.assertAlmostEqual(np.trace(rdm1s_dmrgci[0]), na, delta=1e-9)
+        self.assertAlmostEqual(np.trace(rdm1s_dmrgci[1]), nb, delta=1e-9)
 
         # Sanity check: density matrix is symmetric.
         self.assertTrue(
-            numpy.allclose(rdm1s_dmrgci[0], rdm1s_dmrgci[0].T, atol=1e-10, rtol=0.0)
+            np.allclose(rdm1s_dmrgci[0], rdm1s_dmrgci[0].T, atol=1e-10, rtol=0.0)
         )
         self.assertTrue(
-            numpy.allclose(rdm1s_dmrgci[1], rdm1s_dmrgci[1].T, atol=1e-10, rtol=0.0)
+            np.allclose(rdm1s_dmrgci[1], rdm1s_dmrgci[1].T, atol=1e-10, rtol=0.0)
         )
 
         # SZ engine: <S^2> is measured, so assert we landed on the intended multiplicity.
@@ -88,7 +87,7 @@ class KnownValues(unittest.TestCase):
         # make_rdm1 must be exactly the spin trace of make_rdm1s.
         dm1 = mc.fcisolver.make_rdm1(mc.ci, norb, mc.nelecas)
         self.assertTrue(
-            numpy.allclose(dm1, rdm1s_dmrgci[0] + rdm1s_dmrgci[1], atol=1e-12, rtol=0.0)
+            np.allclose(dm1, rdm1s_dmrgci[0] + rdm1s_dmrgci[1], atol=1e-12, rtol=0.0)
         )
 
         # The RDMs must reconstruct the energy they were measured from. dw-aware: a
@@ -139,14 +138,12 @@ class KnownValues(unittest.TestCase):
         mc.fcisolver = DMRGCI(mol, max_bond=500, e_conv=1e-10, nroots=4)
         try:
             mc.kernel()
-            self.assertTrue(numpy.allclose(mc.e_tot, ref.e_tot, atol=1e-8, rtol=0.0))
-            got = numpy.array(mc.fcisolver.make_rdm1s(mc.ci[3], mc.ncas, mc.nelecas))
-            want = numpy.array(
-                ref.fcisolver.make_rdm1s(ref.ci[3], ref.ncas, ref.nelecas)
-            )
-            self.assertTrue(numpy.allclose(got, want, atol=1.0e-5, rtol=0.0))
-            self.assertAlmostEqual(numpy.trace(got[0]), 4.0, delta=1e-9)
-            self.assertAlmostEqual(numpy.trace(got[1]), 3.0, delta=1e-9)
+            self.assertTrue(np.allclose(mc.e_tot, ref.e_tot, atol=1e-8, rtol=0.0))
+            got = np.array(mc.fcisolver.make_rdm1s(mc.ci[3], mc.ncas, mc.nelecas))
+            want = np.array(ref.fcisolver.make_rdm1s(ref.ci[3], ref.ncas, ref.nelecas))
+            self.assertTrue(np.allclose(got, want, atol=1.0e-5, rtol=0.0))
+            self.assertAlmostEqual(np.trace(got[0]), 4.0, delta=1e-9)
+            self.assertAlmostEqual(np.trace(got[1]), 3.0, delta=1e-9)
         finally:
             mc.fcisolver.cleanup()
 

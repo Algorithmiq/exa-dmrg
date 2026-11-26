@@ -20,14 +20,13 @@ Raising on it would make `ci_guess` unusable underneath CASSCF, which is where i
 """
 
 import io
-import os
-import sys
 import unittest
 from typing import ClassVar
 from unittest import mock
 
 import numpy as np
 from _common import requires_engine
+
 import gpu_dmrg_scf
 from gpu_dmrg.pyscf import fcisolver
 from gpu_dmrg.pyscf import guess as ci_guess

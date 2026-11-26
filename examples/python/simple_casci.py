@@ -16,6 +16,7 @@ silently mean `max_bond=6, e_conv=8`. `DMRGCASCI` is the shortcut that builds an
 from __future__ import annotations
 
 import pyscf
+
 from gpu_dmrg_scf import DMRGCASCI
 
 mol = pyscf.M(atom="O 0 0 0; O 0 0 1.2", basis="ccpvdz", spin=2)

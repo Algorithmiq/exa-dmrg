@@ -52,7 +52,7 @@ import io
 import re
 import unittest
 
-import numpy
+import numpy as np
 from _common import (
     assert_entanglement_consistent,
     exact_spin_square,
@@ -60,9 +60,10 @@ from _common import (
     rdm_tolerance,
     requires_engine,
 )
-from gpu_dmrg_scf import DMRGCASCI, DMRGCI, DMRGSCF, spin_square
 from pyscf import fci, gto, mcscf, scf
 from pyscf.lib import logger
+
+from gpu_dmrg_scf import DMRGCASCI, DMRGCI, DMRGSCF, spin_square
 
 NCAS, NELECAS = 4, (4, 2)
 MAX_BOND = 4 ** (NCAS // 2)  # 16: exact for 4 active orbitals, so dw == 0
@@ -152,7 +153,7 @@ class UnrestrictedCASCI(unittest.TestCase):
         self.assertEqual(len(self.h1), 2)
         self.assertEqual(len(self.g2), 3)
         for blk in self.g2:
-            self.assertEqual(numpy.asarray(blk).shape, (NCAS,) * 4)
+            self.assertEqual(np.asarray(blk).shape, (NCAS,) * 4)
 
     def test_energy_matches_the_exact_unrestricted_fci(self):
         """The headline gate: an independent exact oracle on the same Hamiltonian, at a bond
@@ -195,15 +196,15 @@ class UnrestrictedCASCI(unittest.TestCase):
             ("dm2bb", dm2bb, fbb),
         ):
             with self.subTest(block=name):
-                numpy.testing.assert_allclose(got, want, atol=1e-7, rtol=0)
+                np.testing.assert_allclose(got, want, atol=1e-7, rtol=0)
 
     def test_electron_counts_and_symmetry(self):
         dm1a, dm1b = self.mc.fcisolver.make_rdm1s(self.mc.ci, NCAS, self.mc.nelecas)
         na, nb = self.mc.nelecas
-        self.assertAlmostEqual(numpy.trace(dm1a), na, delta=1e-9)
-        self.assertAlmostEqual(numpy.trace(dm1b), nb, delta=1e-9)
+        self.assertAlmostEqual(np.trace(dm1a), na, delta=1e-9)
+        self.assertAlmostEqual(np.trace(dm1b), nb, delta=1e-9)
         for dm in (dm1a, dm1b):
-            numpy.testing.assert_allclose(dm, dm.T, atol=1e-10, rtol=0)
+            np.testing.assert_allclose(dm, dm.T, atol=1e-10, rtol=0)
 
     def test_five_block_energy_reconstruction(self):
         """The oracle-free invariant on the spin-resolved energy expression — a different
@@ -217,8 +218,8 @@ class UnrestrictedCASCI(unittest.TestCase):
             self.mc.ci, NCAS, self.mc.nelecas
         )
         dm1, dm2 = self.mc.fcisolver.make_rdm12(self.mc.ci, NCAS, self.mc.nelecas)
-        numpy.testing.assert_allclose(dm1, dm1a + dm1b, atol=1e-12, rtol=0)
-        numpy.testing.assert_allclose(
+        np.testing.assert_allclose(dm1, dm1a + dm1b, atol=1e-12, rtol=0)
+        np.testing.assert_allclose(
             dm2, dm2aa + dm2bb + dm2ab + dm2ab.transpose(2, 3, 0, 1), atol=1e-12, rtol=0
         )
 
@@ -231,7 +232,7 @@ class UnrestrictedCASCI(unittest.TestCase):
         self.assertAlmostEqual(ss, SS_UCASCI_REF, delta=1e-5)
         self.assertAlmostEqual(ss, exact_spin_square(self.ref), delta=1e-6)
         self.assertGreater(mcscf.spin_square(self.ref)[0] - ss, 1.0)
-        self.assertAlmostEqual(mult, 2 * (numpy.sqrt(ss + 0.25) - 0.5) + 1, delta=1e-9)
+        self.assertAlmostEqual(mult, 2 * (np.sqrt(ss + 0.25) - 0.5) + 1, delta=1e-9)
         # The bare active-space value really is different, i.e. the corrections are not a
         # no-op that could have been skipped.
         bare = self.mc.fcisolver.spin_square(self.mc.ci, NCAS, self.mc.nelecas)[0]
@@ -470,7 +471,7 @@ class UnrestrictedActiveSpaceEdges(unittest.TestCase):
                     ha, hb = mc.get_h1eff()[0]
                     if ncore[0] != ncore[1]:
                         self.assertGreater(
-                            numpy.abs(numpy.asarray(ha) - numpy.asarray(hb)).max(),
+                            np.abs(np.asarray(ha) - np.asarray(hb)).max(),
                             1e-2,
                             "the two h1eff blocks are nearly identical, so this case does "
                             "not actually exercise a spin-asymmetric core",

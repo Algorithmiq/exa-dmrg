@@ -47,7 +47,7 @@ from __future__ import annotations
 import os
 import sys
 
-import numpy
+import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -94,14 +94,11 @@ def agree(value, what, exact=True, tol=0.0):
     gathered = COMM.allgather(value)
     ref = gathered[0]
     if exact:
-        same = all(
-            numpy.array_equal(numpy.asarray(v), numpy.asarray(ref)) for v in gathered
-        )
+        same = all(np.array_equal(np.asarray(v), np.asarray(ref)) for v in gathered)
         detail = "" if same else "(ranks disagree)"
     else:
         spread = max(
-            float(numpy.max(numpy.abs(numpy.asarray(v) - numpy.asarray(ref))))
-            for v in gathered
+            float(np.max(np.abs(np.asarray(v) - np.asarray(ref)))) for v in gathered
         )
         same = spread <= tol
         detail = "spread %.3e" % spread
@@ -115,8 +112,8 @@ def corrupt(x, scale=1e-3):
     because an ERI that has lost its permutational symmetry can fail for reasons unrelated to
     the broadcast: the point is a valid-but-different Hamiltonian, not a broken one.
     """
-    y = numpy.array(x, dtype=float, copy=True)
-    y += scale * numpy.ones_like(y)
+    y = np.array(x, dtype=float, copy=True)
+    y += scale * np.ones_like(y)
     return y
 
 
@@ -156,9 +153,10 @@ def main():
         )
         return 0
 
+    from pyscf import gto, mcscf, scf
+
     import gpu_dmrg_scf
     from gpu_dmrg_scf import DMRGCI, DMRGSCF
-    from pyscf import gto, mcscf, scf
 
     # ---------------------------------------------------------------- the system
     # N2/cc-pVDZ, active space from CELL.
@@ -223,9 +221,9 @@ def main():
     )
     # The caller's arrays must survive: the engine broadcasts into its own copy.
     untouched = (
-        numpy.array_equal(h1e_in, corrupt(h1e))
+        np.array_equal(h1e_in, corrupt(h1e))
         if RANK != 0
-        else numpy.array_equal(h1e_in, h1e)
+        else np.array_equal(h1e_in, h1e)
     )
     check(untouched, "the broadcast did not overwrite the caller's integral arrays")
 
@@ -283,9 +281,7 @@ def main():
     _dm1, o2 = mc_ooc.fcisolver.make_rdm12(mc_ooc.ci, ncas, mc_ooc.nelecas)
     s2_ooc = mc_ooc.fcisolver._drv.measure_s2()
     # Two runs at np > 1 are not bit-identical: their RDMs differ at the Davidson tolerance (a few 1e-6).
-    d_ram = max(
-        float(numpy.max(numpy.abs(o1a - d1a))), float(numpy.max(numpy.abs(o2 - dm2)))
-    )
+    d_ram = max(float(np.max(np.abs(o1a - d1a))), float(np.max(np.abs(o2 - dm2))))
     check(d_ram < 5e-6, "OOC reproduces the in-RAM RDMs", "max |dRDM| = %.3e" % d_ram)
     agree(o2, "OOC 2-RDM identical on every rank")
 
@@ -302,9 +298,9 @@ def main():
     _dm1, h2 = mc_host.fcisolver.make_rdm12(mc_host.ci, ncas, mc_host.nelecas)
     s2_host = mc_host.fcisolver._drv.measure_s2()
     d_ab = max(
-        float(numpy.max(numpy.abs(h1a - o1a))),
-        float(numpy.max(numpy.abs(h1b - o1b))),
-        float(numpy.max(numpy.abs(h2 - o2))),
+        float(np.max(np.abs(h1a - o1a))),
+        float(np.max(np.abs(h1b - o1b))),
+        float(np.max(np.abs(h2 - o2))),
     )
     check(
         d_ab < 5e-6 and abs(s2_host - s2_ooc) < 1e-10,
@@ -342,7 +338,7 @@ def main():
         agree(r2, "reorder=%s: 2-RDM identical on every rank" % mode)
         # Another chain converges to the same state only to first order in the energy residual,
         # ~1e-5 on the large cell; a pull-back error moves O(1) weight.
-        d_r = float(numpy.max(numpy.abs(r2 - dm2)))
+        d_r = float(np.max(np.abs(r2 - dm2)))
         check(
             d_r < 1e-4,
             "reorder=%s: the 2-RDM is the unreordered one" % mode,
@@ -358,8 +354,8 @@ def main():
     # module's reach. Here is the shortcut pattern, which is synchronized.
     say("\n[7] orbital synchronization (the root cause, not the symptom)")
     mc_bare = mcscf.CASCI(m, ncas, nelecas)
-    spread_bare = COMM.allgather(numpy.asarray(mc_bare.mo_coeff))
-    drift = max(float(numpy.max(numpy.abs(v - spread_bare[0]))) for v in spread_bare)
+    spread_bare = COMM.allgather(np.asarray(mc_bare.mo_coeff))
+    drift = max(float(np.max(np.abs(v - spread_bare[0]))) for v in spread_bare)
     say(
         "       unsynchronized mo_coeff spread across ranks: %.3e  "
         "(order unity = a different orbital basis per rank)" % drift
@@ -367,18 +363,18 @@ def main():
 
     mc_sync = gpu_dmrg_scf.DMRGCASCI(m, ncas, nelecas, max_bond=max_bond)
     agree(
-        numpy.asarray(mc_sync.mo_coeff),
+        np.asarray(mc_sync.mo_coeff),
         "DMRGCASCI synchronizes mo_coeff at construction",
     )
-    agree(numpy.asarray(mc_sync._scf.mo_coeff), "the mean field is synchronized too")
+    agree(np.asarray(mc_sync._scf.mo_coeff), "the mean field is synchronized too")
 
     # ------------------------------------------------- 8. what the synchronization costs
     #
     # Reported, never asserted: a timing is not a gate, and pinning one would fail on a busy
     # machine.
     say("\n[8] cost of the broadcasts")
-    packed = numpy.ascontiguousarray(eri)
-    mo = numpy.asarray(m.mo_coeff)
+    packed = np.ascontiguousarray(eri)
+    mo = np.asarray(m.mo_coeff)
     dense_bytes = float(ncas) ** 4 * 8
     say(
         "       per solver call:    packed eri %8.1f kB  (dense would be %.1f kB, %.2fx "
@@ -466,7 +462,7 @@ def main():
     # per rank with threaded BLAS, so the divergence is re-seeded every time and a single
     # sync at construction would not survive it (_sync_macro_).
     agree(
-        numpy.asarray(mcscf_run.mo_coeff),
+        np.asarray(mcscf_run.mo_coeff),
         "the optimized orbitals are identical on every rank (macro sync held)",
     )
 
@@ -502,7 +498,7 @@ def _probe(name):
         from gpu_dmrg import _core
 
         return float(getattr(_core, name)())
-    except Exception:
+    except Exception:  # noqa: BLE001 -- a counter this build lacks reads 0
         return 0.0
 
 
@@ -529,7 +525,7 @@ def gpu_vram_peak_mib():
 if __name__ == "__main__":
     try:
         rc = main()
-    except Exception:
+    except Exception:  # noqa: BLE001 -- reported, and the exit code fails every rank
         # An exception on one rank only would leave the others in a collective forever, so
         # print it here and let the agreed exit code below carry the failure out.
         import traceback

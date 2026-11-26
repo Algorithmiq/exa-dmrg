@@ -18,18 +18,16 @@ run converges ~26x closer to FCI than the cold one, in fewer sweeps.
 from __future__ import annotations
 
 import os
-import sys
 import tempfile
 
-import numpy
-
+import numpy as np
+from pyscf import ao2mo, ci, fci, gto, lib, scf
+from pyscf.fci import direct_spin1
 
 from gpu_dmrg._engine import _import_compop
 from gpu_dmrg.state import Mps
 from gpu_dmrg.state import ci as ci_to_mps
 from gpu_dmrg_scf import DMRGCI
-from pyscf import ao2mo, ci, fci, gto, lib, scf
-from pyscf.fci import direct_spin1
 
 DIST, M, SWEEPS, E_CONV = 1.3, 16, 20, 1e-9
 
@@ -38,10 +36,8 @@ with lib.with_omp_threads(1):  # issue #6
     mf = scf.RHF(mol).run()
     myci = ci.CISD(mf).run()
     norb, nelec = mf.mo_coeff.shape[1], mol.nelec
-    h1e = numpy.ascontiguousarray(mf.mo_coeff.T @ mf.get_hcore() @ mf.mo_coeff)
-    eri = numpy.ascontiguousarray(
-        ao2mo.restore(1, ao2mo.kernel(mol, mf.mo_coeff), norb)
-    )
+    h1e = np.ascontiguousarray(mf.mo_coeff.T @ mf.get_hcore() @ mf.mo_coeff)
+    eri = np.ascontiguousarray(ao2mo.restore(1, ao2mo.kernel(mol, mf.mo_coeff), norb))
 ecore = float(mol.energy_nuc())
 e_fci = fci.FCI(mf).kernel()[0]
 
@@ -65,7 +61,7 @@ _h2e = direct_spin1.absorb_h1e(h1e, eri, norb, nelec, 0.5)
 
 def rayleigh(vec):
     """<v|H|v>/<v|v> + E_nuc through pyscf's contraction — no DMRG in it."""
-    v = numpy.asarray(vec).ravel()
+    v = np.asarray(vec).ravel()
     return (
         float(v @ direct_spin1.contract_2e(_h2e, vec, norb, nelec).ravel()) / (v @ v)
         + ecore
@@ -130,8 +126,8 @@ print("                     cold   %.12f (%+.3e, %d sweeps)" % (e_c, e_c - e_fci
 
 # ---- 3. the solver: the guess computed internally, or handed in
 path = os.path.join(tempfile.gettempdir(), "n2_cisd_dets.npz")
-numpy.savez(path, occ=occ, coeff=coeff)
-z = numpy.load(path)
+np.savez(path, occ=occ, coeff=coeff)
+z = np.load(path)
 
 print("\nDMRGCI:")
 rows = []

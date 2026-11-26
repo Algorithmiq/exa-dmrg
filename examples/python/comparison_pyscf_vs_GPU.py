@@ -40,8 +40,9 @@ from __future__ import annotations
 import time
 
 import numpy as np
-from gpu_dmrg_scf import DMRGCASCI, DMRGSCF
 from pyscf import ao2mo, gto, mcscf
+
+from gpu_dmrg_scf import DMRGCASCI, DMRGSCF
 
 NCAS, NELEC = 6, 8
 MAX_BOND = 4 ** (NCAS // 2)  # 64: exact for this active space, dw == 0

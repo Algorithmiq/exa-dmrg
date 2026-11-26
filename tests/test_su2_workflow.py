@@ -181,9 +181,10 @@ class Su2Workflow(unittest.TestCase):
         """The leading determinants of the exported M = S member (singlet and triplet) against the
         U(1) solve of the same 2Sz and against pyscf's FCI vector: the same set, and the same
         coefficients with their relative signs once the overall sign is fixed on the largest."""
+        from pyscf.fci import direct_spin1, spin_op
+
         from gpu_dmrg.state import ci as ci_to_mps
         from gpu_dmrg.state.mps import Mps
-        from pyscf.fci import direct_spin1, spin_op
 
         cutoff = 1e-3
 

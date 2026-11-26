@@ -30,13 +30,12 @@ the temptation is to treat it as equivalent. It is not, in either direction:
     qualification would be actively misleading.
 """
 
-import os
-import sys
 import unittest
 
-import numpy
+import numpy as np
 from _common import requires_engine
 from pyscf import ao2mo, fci, gto, lib, mcscf, scf
+
 from gpu_dmrg_scf import _import_compop
 
 
@@ -67,13 +66,13 @@ def _hamiltonian(atom, basis, ncas, nelecas):
         mc = mcscf.CASCI(mf, ncas, nelecas)
         mc.verbose = 0
         h1e, ecore = mc.get_h1eff()
-        eri = numpy.ascontiguousarray(ao2mo.restore(1, mc.get_h2eff(), ncas))
+        eri = np.ascontiguousarray(ao2mo.restore(1, mc.get_h2eff(), ncas))
     return {
         "mol": mol,
         "ncas": ncas,
         "nelecas": mc.nelecas,
         "ecore": float(ecore),
-        "h1e": numpy.ascontiguousarray(h1e),
+        "h1e": np.ascontiguousarray(h1e),
         "eri": eri,
     }
 
@@ -95,8 +94,8 @@ def _reconstructed_energy(ham, drv):
     dm1 = dm1a + dm1b
     dm2 = dm2aa + dm2bb + dm2ab + dm2ab.transpose(2, 3, 0, 1)
     return (
-        numpy.einsum("pq,pq->", ham["h1e"], dm1)
-        + 0.5 * numpy.einsum("pqrs,pqrs->", ham["eri"], dm2)
+        np.einsum("pq,pq->", ham["h1e"], dm1)
+        + 0.5 * np.einsum("pqrs,pqrs->", ham["eri"], dm2)
         + ham["ecore"]
     )
 
@@ -113,7 +112,7 @@ class ProjectRequiresARetainedMps(unittest.TestCase):
         a silent warm-up would make a ladder's first rung incomparable to the rest."""
         drv = _session(self.ham)
         try:
-            with self.assertRaises(Exception):
+            with self.assertRaises(RuntimeError):
                 drv.project(16, 4, e_conv=1e-9)
         finally:
             drv.cleanup()
@@ -125,7 +124,7 @@ class ProjectRequiresARetainedMps(unittest.TestCase):
         self.assertTrue(drv.has_mps())
         drv.cleanup()
         self.assertFalse(drv.has_mps())
-        with self.assertRaises(Exception):
+        with self.assertRaises(RuntimeError):
             drv.project(32, 4, e_conv=1e-9)
 
 
@@ -238,8 +237,8 @@ class ProjectionPlumbing(unittest.TestCase):
         )
         na, nb = self.ham["nelecas"]
         dm1a, dm1b = drv.make_rdm1()
-        self.assertAlmostEqual(numpy.trace(dm1a), na, delta=1e-10)
-        self.assertAlmostEqual(numpy.trace(dm1b), nb, delta=1e-10)
+        self.assertAlmostEqual(np.trace(dm1a), na, delta=1e-10)
+        self.assertAlmostEqual(np.trace(dm1b), nb, delta=1e-10)
 
     def test_projecting_down_raises_the_energy_and_the_discarded_weight(self):
         """Downward is the documented extrapolation direction: the ladder wants (E, dw) pairs

@@ -43,7 +43,7 @@ clean.
 
 import unittest
 
-import numpy
+import numpy as np
 from _common import (
     assert_entanglement_consistent,
     exact_spin_square,
@@ -52,8 +52,9 @@ from _common import (
     rdm_tolerance,
     requires_engine,
 )
-from gpu_dmrg_scf import DMRGCASCI, spin_square
 from pyscf import gto, mcscf, scf
+
+from gpu_dmrg_scf import DMRGCASCI, spin_square
 
 NCAS = 6
 MAX_BOND = 4 ** (NCAS // 2)  # 64: exact for 6 active orbitals, so dw == 0
@@ -159,7 +160,7 @@ class Energies(unittest.TestCase):
         self.assertIsInstance(
             mc, mcscf.ucasci.UCASCI if unrestricted else mcscf.casci.CASCI
         )
-        self.assertEqual(isinstance(mc.ncore, (int, numpy.integer)), not unrestricted)
+        self.assertEqual(isinstance(mc.ncore, (int, np.integer)), not unrestricted)
         # max_bond is the exact ceiling, so there must be no truncation at all.
         self.assertEqual(mc.fcisolver.discarded_weight(), 0.0)
         self.assertAlmostEqual(mc.e_tot, reference.e_tot, 9)

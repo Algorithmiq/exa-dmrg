@@ -1,5 +1,7 @@
 """Smoke test: the compiled _dmrg extension imports and exposes version()."""
 
+from __future__ import annotations
+
 import _dmrg_mpo as _dmrg
 
 v = _dmrg.version()

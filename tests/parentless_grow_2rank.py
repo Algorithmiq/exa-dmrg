@@ -110,7 +110,7 @@ def main():
 if __name__ == "__main__":
     try:
         rc = main()
-    except Exception:
+    except Exception:  # noqa: BLE001 -- reported, and the exit code fails every rank
         import traceback
 
         print(f"rank {COMM.rank} raised:", flush=True)

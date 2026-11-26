@@ -25,13 +25,13 @@ and the byte counting sees only this run's pages.
 """
 
 import os
-import sys
 import tempfile
 import unittest
 
-import numpy
+import numpy as np
 from _common import requires_engine
 from pyscf import gto, mcscf, scf
+
 from gpu_dmrg_scf import DMRGCI
 
 NCAS, NELECAS = 10, 10
@@ -100,7 +100,7 @@ class OocAtScale(unittest.TestCase):
         # file's whole claim is bit-identity, so two realizations would make it untestable.
         cls.ham = {
             "mol": mol,
-            "h1e": numpy.ascontiguousarray(h1e),
+            "h1e": np.ascontiguousarray(h1e),
             "eri": mc.get_h2eff(),
             "ecore": float(ecore),
             "nelecas": mc.nelecas,
@@ -175,7 +175,7 @@ class OocAtScale(unittest.TestCase):
         ):
             with self.subTest(matrix=name):
                 self.assertEqual(
-                    numpy.abs(numpy.asarray(a) - numpy.asarray(b)).max(),
+                    np.abs(np.asarray(a) - np.asarray(b)).max(),
                     0.0,
                     "%s differs between the OOC and in-RAM runs" % name,
                 )
@@ -184,8 +184,8 @@ class OocAtScale(unittest.TestCase):
         """Cheap independent check that what came back off disk is still a wavefunction in
         the target sector, rather than merely equal to whatever the other run produced."""
         na, nb = self.ham["nelecas"]
-        self.assertAlmostEqual(numpy.trace(self.ooc.dm1a), na, delta=1e-10)
-        self.assertAlmostEqual(numpy.trace(self.ooc.dm1b), nb, delta=1e-10)
+        self.assertAlmostEqual(np.trace(self.ooc.dm1a), na, delta=1e-10)
+        self.assertAlmostEqual(np.trace(self.ooc.dm1b), nb, delta=1e-10)
 
     def test_the_scratch_tree_is_removed_by_cleanup(self):
         """Run last by name ordering? No — it does its own solve, because the class-level

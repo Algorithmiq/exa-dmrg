@@ -19,8 +19,9 @@ from gpu_dmrg.state import Mps
 if len(sys.argv) > 1:
     path, keep = sys.argv[1], True
 else:
-    from gpu_dmrg.state.ci import cisd_dets
     from pyscf import ci, gto, scf
+
+    from gpu_dmrg.state.ci import cisd_dets
 
     mol = gto.M(
         atom="O 0 0 0; H 0 -0.757 0.587; H 0 0.757 0.587", basis="sto-3g", verbose=0

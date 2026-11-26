@@ -125,9 +125,9 @@ requires_engine = unittest.skipUnless(
 
 def is_unrestricted(mc):
     """How PySCF itself decides: `ncore` is an int for CASCI/CASSCF, a pair for U*."""
-    import numpy
+    import numpy as np
 
-    return not isinstance(mc.ncore, (int, numpy.integer))
+    return not isinstance(mc.ncore, (int, np.integer))
 
 
 def rdm_energy_residual(mc):
@@ -145,7 +145,7 @@ def rdm_energy_residual(mc):
 
     where the ab block carries coefficient 1, not 1/2: G_ba is its transpose, so 2 x 1/2.
     """
-    import numpy
+    import numpy as np
     from pyscf import ao2mo
 
     sol, norb = mc.fcisolver, mc.ncas
@@ -154,18 +154,18 @@ def rdm_energy_residual(mc):
     if is_unrestricted(mc):
         (d1a, d1b), (d2aa, d2ab, d2bb) = sol.make_rdm12s(mc.ci, norb, mc.nelecas)
         e_rec = (
-            numpy.einsum("pq,pq->", h1e[0], d1a)
-            + numpy.einsum("pq,pq->", h1e[1], d1b)
-            + 0.5 * numpy.einsum("pqrs,pqrs->", g2e[0], d2aa)
-            + 0.5 * numpy.einsum("pqrs,pqrs->", g2e[2], d2bb)
-            + numpy.einsum("pqrs,pqrs->", g2e[1], d2ab)
+            np.einsum("pq,pq->", h1e[0], d1a)
+            + np.einsum("pq,pq->", h1e[1], d1b)
+            + 0.5 * np.einsum("pqrs,pqrs->", g2e[0], d2aa)
+            + 0.5 * np.einsum("pqrs,pqrs->", g2e[2], d2bb)
+            + np.einsum("pqrs,pqrs->", g2e[1], d2ab)
             + float(ecore)
         )
     else:
         dm1, dm2 = sol.make_rdm12(mc.ci, norb, mc.nelecas)
         e_rec = (
-            numpy.einsum("pq,pq->", h1e, dm1)
-            + 0.5 * numpy.einsum("pqrs,pqrs->", ao2mo.restore(1, g2e, norb), dm2)
+            np.einsum("pq,pq->", h1e, dm1)
+            + 0.5 * np.einsum("pqrs,pqrs->", ao2mo.restore(1, g2e, norb), dm2)
             + float(ecore)
         )
     return abs(e_rec - mc.e_tot)
@@ -185,7 +185,7 @@ def exact_spin_square(mc):
     `fci.spin_op.spin_square` takes the full occupied MOs and the AO overlap. Nothing is split
     into core and active, so this checks `spin_square`'s three parts independently.
     """
-    import numpy
+    import numpy as np
     from pyscf import fci
     from pyscf.fci import cistring
 
@@ -196,8 +196,8 @@ def exact_spin_square(mc):
     for nc, ne in zip(ncore, mc.nelecas):
         strings = cistring.make_strings(range(ncas), ne)
         addr.append(cistring.strs2addr(n, ne + nc, (strings << nc) | ((1 << nc) - 1)))
-    civec = numpy.zeros([cistring.num_strings(n, ne) for ne in nelec])
-    civec[numpy.ix_(*addr)] = mc.ci
+    civec = np.zeros([cistring.num_strings(n, ne) for ne in nelec])
+    civec[np.ix_(*addr)] = mc.ci
     mo = tuple(c[:, :n] for c in mc.mo_coeff)
     return fci.spin_op.spin_square(
         civec, n, nelec, mo_coeff=mo, ovlp=mc._scf.get_ovlp()
@@ -206,10 +206,10 @@ def exact_spin_square(mc):
 
 def binary_entropy(n):
     """-n ln n - (1-n) ln(1-n), elementwise and safe at the endpoints."""
-    import numpy
+    import numpy as np
 
-    n = numpy.clip(numpy.asarray(n, dtype=float), 1e-300, 1.0 - 1e-16)
-    return -(n * numpy.log(n) + (1.0 - n) * numpy.log1p(-n))
+    n = np.clip(np.asarray(n, dtype=float), 1e-300, 1.0 - 1e-16)
+    return -(n * np.log(n) + (1.0 - n) * np.log1p(-n))
 
 
 def assert_entanglement_consistent(case, mc, atol=1e-10):
@@ -222,19 +222,19 @@ def assert_entanglement_consistent(case, mc, atol=1e-10):
     structural bound below also holds on a run where the RDMs are wrong, so they cannot
     detect it.
     """
-    import numpy
+    import numpy as np
 
     sol, norb = mc.fcisolver, mc.ncas
-    s1 = numpy.asarray(sol.orbital_entropy(), dtype=float)
-    s1s = numpy.asarray(sol.spin_orbital_entropy(), dtype=float)
+    s1 = np.asarray(sol.orbital_entropy(), dtype=float)
+    s1s = np.asarray(sol.spin_orbital_entropy(), dtype=float)
     d1a, d1b = sol.make_rdm1s(mc.ci, norb, mc.nelecas)
 
     case.assertEqual(s1.shape, (norb,))
     case.assertEqual(s1s.shape, (2 * norb,))
-    want = numpy.empty(2 * norb)
-    want[0::2] = binary_entropy(numpy.diag(d1a))  # index i*2+s, s = 0 is alpha
-    want[1::2] = binary_entropy(numpy.diag(d1b))
-    numpy.testing.assert_allclose(
+    want = np.empty(2 * norb)
+    want[0::2] = binary_entropy(np.diag(d1a))  # index i*2+s, s = 0 is alpha
+    want[1::2] = binary_entropy(np.diag(d1b))
+    np.testing.assert_allclose(
         s1s,
         want,
         atol=atol,
@@ -245,15 +245,13 @@ def assert_entanglement_consistent(case, mc, atol=1e-10):
 
     # Structural bounds: ln 4 states per spatial orbital, ln 2 per spin orbital.
     case.assertGreaterEqual(s1.min(), -atol)
-    case.assertLessEqual(s1.max(), numpy.log(4.0) + atol)
+    case.assertLessEqual(s1.max(), np.log(4.0) + atol)
     case.assertGreaterEqual(s1s.min(), -atol)
-    case.assertLessEqual(s1s.max(), numpy.log(2.0) + atol)
+    case.assertLessEqual(s1s.max(), np.log(2.0) + atol)
 
     for spin_orbital, dim in ((False, norb), (True, 2 * norb)):
-        mi = numpy.asarray(
-            sol.mutual_information(spin_orbital=spin_orbital), dtype=float
-        )
+        mi = np.asarray(sol.mutual_information(spin_orbital=spin_orbital), dtype=float)
         case.assertEqual(mi.shape, (dim, dim))
-        numpy.testing.assert_allclose(numpy.diag(mi), 0.0, atol=atol, rtol=0)
-        numpy.testing.assert_allclose(mi, mi.T, atol=atol, rtol=0)
+        np.testing.assert_allclose(np.diag(mi), 0.0, atol=atol, rtol=0)
+        np.testing.assert_allclose(mi, mi.T, atol=atol, rtol=0)
         case.assertGreaterEqual(mi.min(), -atol)  # subadditivity

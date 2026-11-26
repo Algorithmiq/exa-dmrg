@@ -14,9 +14,10 @@ Run in the project environment (`just build` first):
 
 from __future__ import annotations
 
-from gpu_dmrg import _core as q
 import numpy as np
 from pyscf import ao2mo, fci, gto, scf
+
+from gpu_dmrg import _core as q
 
 BD, SW = 400, 4
 

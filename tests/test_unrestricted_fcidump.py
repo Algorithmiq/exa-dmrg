@@ -27,6 +27,7 @@ import tempfile
 import unittest
 
 import numpy as np
+
 from gpu_dmrg.fcidump import TOL, _interleaved, unrestricted_FCIDUMP
 
 # --------------------------------------------------------------- independent reader

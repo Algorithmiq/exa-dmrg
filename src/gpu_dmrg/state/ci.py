@@ -43,14 +43,15 @@ without it.
 from __future__ import annotations
 
 import warnings
-from collections.abc import Sequence
-from types import ModuleType
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
 # pyscf stays out of this module's runtime imports -- see the docstring
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+    from types import ModuleType
+
     from pyscf.ci.cisd import CISD
 
 __all__ = [
@@ -256,8 +257,8 @@ def relabel_sign(
     for lo in range(0, len(occ_site), _RELABEL_ROWS):
         o = occ_site[lo : lo + _RELABEL_ROWS]
         inv = xp.zeros(len(o))
-        for x in (o & 1, o >> 1):
-            x = x.astype(np.float32)
+        for bits in (o & 1, o >> 1):
+            x = bits.astype(np.float32)
             inv += xp.einsum("di,di->d", x @ M, x)
         sign[lo : lo + len(o)] = 1.0 - 2.0 * (inv % 2)
     return sign
@@ -301,7 +302,7 @@ def _qkey(q: QN) -> QN:
     return (q[0], -q[1])
 
 
-def dets_to_mps(
+def dets_to_mps(  # noqa: C901
     dets: np.ndarray,
     dvals: np.ndarray,
     ncas: int,
@@ -565,7 +566,7 @@ def mps_schmidt_weights(tensors: list[np.ndarray]) -> list[np.ndarray]:
     return out
 
 
-def right_canonicalize(
+def right_canonicalize(  # noqa: C901
     tensors: list[np.ndarray],
     bond_qs: list[list[QN]],
     from_site: int | None = None,
@@ -692,7 +693,7 @@ def mps_to_fcivec(
     ``ci_encoding`` applies. pyscf is imported here rather than at module scope for the reason in
     the module docstring.
     """
-    from pyscf.fci import cistring
+    from pyscf.fci import cistring  # noqa: PLC0415 -- see the module docstring
 
     na, nb = nelec
     strsa = cistring.make_strings(range(norb), na)
@@ -810,7 +811,7 @@ def ci_to_dets(
         # Deferred for the reason in the module docstring: this file must stay importable, and
         # testable, on a machine without pyscf. An SCIvector carries its own strings, so that
         # branch never needs it.
-        from pyscf.fci import cistring
+        from pyscf.fci import cistring  # noqa: PLC0415 -- see the module docstring
 
         na, nb = nelec
         strsa = cistring.make_strings(range(norb), na)
@@ -870,7 +871,7 @@ def _leading_frozen(
     return len(f[0])
 
 
-def cisd_dets(
+def cisd_dets(  # noqa: C901
     myci: CISD,
     civec: np.ndarray | tuple[np.ndarray, ...] | None = None,
     tol: float = 1e-8,
@@ -901,15 +902,15 @@ def cisd_dets(
         max_dets: keep at most this many, largest |coeff| first. Applied after ``tol``; see
                   `as_dets` for when a budget is the right cut and when a threshold is.
     """
-    from pyscf.ci import cisd as rcisd
-    from pyscf.fci import cistring
+    from pyscf.ci import cisd as rcisd  # noqa: PLC0415 -- see the module docstring
+    from pyscf.fci import cistring  # noqa: PLC0415 -- see the module docstring
 
     civec = myci.ci if civec is None else civec
     ncore += _leading_frozen(getattr(myci, "frozen", None))
     unrestricted = np.ndim(myci.nocc) > 0
 
     if unrestricted:
-        from pyscf.ci import ucisd
+        from pyscf.ci import ucisd  # noqa: PLC0415 -- see the module docstring
 
         nmoa, nmob = (int(x) for x in myci.nmo)
         nocca, noccb = (int(x) for x in myci.nocc)
@@ -1092,7 +1093,7 @@ if __name__ == "__main__":
     # And the reordering sign, which is the other convention that fails silently: permuting the
     # determinants and permuting them back has to return the input exactly.
     order = np.array([2, 0, 5, 1, 4, 3])
-    from ..reorder import invert_order as _inv
+    from gpu_dmrg.reorder import invert_order as _inv
 
     back = reorder_dets(reorder_dets(dets, order), _inv(order))
     print("reorder round trip exact:", sorted(back) == sorted(dets))  # noqa: T201

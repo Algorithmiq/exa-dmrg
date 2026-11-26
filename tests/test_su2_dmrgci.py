@@ -20,9 +20,10 @@ import unittest
 
 import numpy as np
 from _common import requires_engine_cpu
+from pyscf import fci, gto, mcscf, scf
+
 from gpu_dmrg.reorder import invert_order, reorder_integrals
 from gpu_dmrg_scf import DMRGCI, analyze_convergence
-from pyscf import fci, gto, mcscf, scf
 
 mol = gto.M(atom="N 0 0 0; N 0 0 1.1", basis="sto-3g", verbose=0)
 mf = scf.RHF(mol).run()
@@ -204,7 +205,7 @@ class TestSpinAdaptedGuards(unittest.TestCase):
     def test_unknown_sym(self):
         s = DMRGCI(mol, sym="bogus")
         with self.assertRaises(ValueError):
-            s.spin_adapted
+            _ = s.spin_adapted
 
     def test_unavailable_features_refuse(self):
         h1, eri, ecore = cas_integrals()

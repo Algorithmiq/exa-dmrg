@@ -68,7 +68,7 @@ try:
         f"Block2: MPO build {t_mpo_b2:.2f}s | {NSW} sweeps {t_sw_b2:.2f}s ({t_sw_b2 / NSW:.2f}s/sweep) | E={e_b2:.8f}",
         flush=True,
     )
-except Exception as ex:
+except Exception as ex:  # noqa: BLE001 -- a benchmark reports the failure and goes on
     print("Block2 failed:", repr(ex), flush=True)
 
 # ---------------- gpu-dmrg (block-sparse SZ) ----------------

@@ -9,9 +9,8 @@ import os
 import tempfile
 from typing import TYPE_CHECKING, Any
 
-from pyscf import lib
+from pyscf import lib, mcscf, scf
 
-from ..state.mps import Mps
 from .fcisolver import DMRGCI, CASObject
 from .spin import _is_unrestricted
 from .sync import _mixed, _SpinSquareLogged, _sync_macro_, _sync_micro_, sync_orbitals
@@ -19,6 +18,8 @@ from .sync import _mixed, _SpinSquareLogged, _sync_macro_, _sync_micro_, sync_or
 if TYPE_CHECKING:
     from pyscf.gto.mole import Mole
     from pyscf.scf.hf import SCF
+
+    from gpu_dmrg.state.mps import Mps
 
 __all__ = ["DMRGCASCI", "DMRGSCF"]
 
@@ -82,8 +83,6 @@ def DMRGSCF(
     every macroiteration is a fresh DMRG run — ``mc.fcisolver.mps_restart = True``
     is what removes that cost.
     """
-    from pyscf import mcscf, scf
-
     if isinstance(mf, scf.uhf.UHF):
         mc = mcscf.UCASSCF(mf, norb, nelec, **kwargs)
     elif getattr(mf, "with_df", None):
@@ -108,8 +107,6 @@ def DMRGCASCI(
     class here, as in dmrgscf. No separate unrestricted entry point is needed —
     the dispatch below and the solver class both handle it.
     """
-    from pyscf import mcscf, scf
-
     if isinstance(mf, scf.uhf.UHF):
         mc = mcscf.UCASCI(mf, norb, nelec, **kwargs)
     elif getattr(mf, "with_df", None):
@@ -121,7 +118,7 @@ def DMRGCASCI(
 
 if __name__ == "__main__":
     # A self-test, so `print` is the output here; T201 stays on for the module proper.
-    from pyscf import gto, mcscf, scf
+    from pyscf import gto
 
     mol = gto.M(
         atom=";".join("H 0 0 %f" % (0.9 * i) for i in range(6)),

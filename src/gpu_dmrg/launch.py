@@ -59,7 +59,7 @@ def _resolve_comm(comm: Comm | None = None) -> Comm | None:
         return comm if comm.Get_size() > 1 else None
     if launcher_size() < 2:
         return None  # serial: never import mpi4py, see launcher_size()
-    from mpi4py import MPI
+    from mpi4py import MPI  # noqa: PLC0415 -- a serial run never imports mpi4py
 
     return MPI.COMM_WORLD if MPI.COMM_WORLD.Get_size() > 1 else None
 

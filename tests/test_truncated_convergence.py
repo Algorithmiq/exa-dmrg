@@ -28,11 +28,10 @@ still discarding real weight from M = 4 to 16. The trapped case is gated separat
 deliberately, in `KnownTrap`.
 """
 
-import os
-import sys
+import itertools
 import unittest
 
-import numpy
+import numpy as np
 from _common import (
     assert_entanglement_consistent,
     rdm_energy_residual,
@@ -40,7 +39,6 @@ from _common import (
     requires_engine,
 )
 from pyscf import fci, gto, lib, mcscf, scf
-import itertools
 
 from gpu_dmrg_scf import DMRGCI
 
@@ -87,7 +85,7 @@ def _hamiltonian(atom, basis, ncas, nelecas, spin=0):
             "mol": mol,
             "ncas": ncas,
             "nelecas": mc.nelecas,
-            "h1e": numpy.ascontiguousarray(h1e),
+            "h1e": np.ascontiguousarray(h1e),
             "eri": mc.get_h2eff(),
             "ecore": float(ecore),
         }
@@ -350,8 +348,8 @@ class TruncatedMeasurements(unittest.TestCase):
         for rung in self.rungs:
             with self.subTest(max_bond=rung.max_bond):
                 dm1a, dm1b = rung.fcisolver.make_rdm1s(rung.ci, rung.ncas, rung.nelecas)
-                self.assertAlmostEqual(numpy.trace(dm1a), na, delta=1e-10)
-                self.assertAlmostEqual(numpy.trace(dm1b), nb, delta=1e-10)
+                self.assertAlmostEqual(np.trace(dm1a), na, delta=1e-10)
+                self.assertAlmostEqual(np.trace(dm1b), nb, delta=1e-10)
 
     def test_rdm2_partial_trace_gives_rdm1_despite_truncation(self):
         """`Sum_r dm2[p,q,r,r] = (N-1) dm1[p,q]` — an identity of the RDMs of ANY N-electron
@@ -360,8 +358,8 @@ class TruncatedMeasurements(unittest.TestCase):
         for rung in self.rungs:
             with self.subTest(max_bond=rung.max_bond):
                 dm1, dm2 = rung.fcisolver.make_rdm12(rung.ci, rung.ncas, rung.nelecas)
-                numpy.testing.assert_allclose(
-                    numpy.einsum("pqrr->pq", dm2),
+                np.testing.assert_allclose(
+                    np.einsum("pqrr->pq", dm2),
                     (n_elec - 1) * dm1,
                     atol=1e-9,
                     rtol=0,
@@ -382,7 +380,7 @@ class TruncatedMeasurements(unittest.TestCase):
         """More bond dimension can only let the state carry more correlation, so the total
         single-orbital entropy should rise along the ladder. This is the diagnostic a user
         reads to decide whether M is large enough, and nothing else gates its direction."""
-        totals = [float(numpy.sum(r.fcisolver.orbital_entropy())) for r in self.rungs]
+        totals = [float(np.sum(r.fcisolver.orbital_entropy())) for r in self.rungs]
         for (lo, hi), (m_lo, m_hi) in zip(
             itertools.pairwise(totals), zip(self.rungs, self.rungs[1:])
         ):

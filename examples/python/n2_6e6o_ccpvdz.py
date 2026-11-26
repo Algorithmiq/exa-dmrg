@@ -8,8 +8,9 @@ Run it in the project environment (`just build` first, or `pip install .` from t
 
 from __future__ import annotations
 
-from gpu_dmrg_scf import DMRGCASCI, DMRGSCF
 from pyscf import gto, mcscf, scf
+
+from gpu_dmrg_scf import DMRGCASCI, DMRGSCF
 
 mol = gto.M(
     atom="N 0 0 0; N 0 0 1.098",

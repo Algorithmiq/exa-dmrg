@@ -48,7 +48,6 @@ import socket
 from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path, PurePosixPath
-from types import ModuleType
 from typing import TYPE_CHECKING, Any, TypeVar
 
 import numpy as np
@@ -63,6 +62,8 @@ from .ci import (
 )
 
 if TYPE_CHECKING:
+    from types import ModuleType
+
     from mpi4py.MPI import Comm
 
 __all__ = ["dets_from_mps", "format_dets", "print_dets"]
@@ -164,7 +165,7 @@ def _array_module(device: str) -> ModuleType:
     if device != "gpu":
         raise ValueError(f"dets_from_mps: device is 'cpu' or 'gpu', got {device!r}")
     try:
-        import cupy
+        import cupy  # noqa: PLC0415 -- the optional extra `gpu`
     except ImportError as e:
         raise ImportError(
             "dets_from_mps: device='gpu' needs cupy, e.g. pip install cupy-cuda12x"
@@ -364,7 +365,7 @@ def _walk(
     return occ, dvals
 
 
-def _parts(
+def _parts(  # noqa: C901
     sites: list[dict],
     qtot: QN,
     cutoff: float,
@@ -956,7 +957,7 @@ def _seek(
         cutoff *= _SEEK_STEP
 
 
-def dets_from_mps(
+def dets_from_mps(  # noqa: C901
     tensors: list[np.ndarray],
     bond_qs: list[list[QN]],
     coeff_cutoff: float | None = COEFF_CUTOFF,
@@ -1438,7 +1439,7 @@ def _spine(
             try:
                 head, dealt = next(levels)
                 out = [(None, head, d) for d in dealt]
-            except Exception as e:  # raised again below, on every rank
+            except Exception as e:  # noqa: BLE001 -- raised again below, on every rank
                 fail, out = e, [(_kind(e), str(e), None)] * size
         kind, head, mine = comm.scatter(out, root=0)
         if kind is not None:  # `head` is rank 0's message
@@ -1477,7 +1478,7 @@ def _agreed(comm: Comm, work: Callable[[], _T]) -> _T:
     """
     try:
         out, fail = work(), None
-    except Exception as e:  # raised again below, on every rank
+    except Exception as e:  # noqa: BLE001 -- raised again below, on every rank
         out, fail = None, e
     fails = comm.allgather(None if fail is None else (_kind(fail), str(fail)))
     first = next((r for r, f in enumerate(fails) if f is not None), None)
@@ -1502,7 +1503,7 @@ def _check_same(comm: Comm, key: dict[str, Any]) -> None:
 
 def _node_ranks(comm: Comm) -> int:
     """How many ranks of `comm` share this rank's node, and with it the free memory. Collective."""
-    from mpi4py import MPI
+    from mpi4py import MPI  # noqa: PLC0415 -- a serial run never imports mpi4py
 
     local = comm.Split_type(MPI.COMM_TYPE_SHARED)
     try:

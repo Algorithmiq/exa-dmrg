@@ -106,7 +106,7 @@ from __future__ import annotations
 import os
 import sys
 
-import numpy
+import numpy as np
 from pyscf import ao2mo, fci, gto, lib, mcscf, scf
 
 # The engine session directly, without gpu_dmrg_scf: staying off the solver keeps this harness
@@ -114,8 +114,8 @@ from pyscf import ao2mo, fci, gto, lib, mcscf, scf
 from gpu_dmrg import _core as q
 
 TOL = 1e-7  # below this the two runs are the same state
-THETA = float(os.environ.get("THETA", 0.05))
-NSWEEP = int(os.environ.get("NSWEEP", 30))
+THETA = float(os.environ.get("THETA", "0.05"))
+NSWEEP = int(os.environ.get("NSWEEP", "30"))
 E_CONV = 1e-10
 # NOISE applies to all three solves — the cold one, the trial's own convergence on H, and the
 # restart on H'. Noising only the restart would compare a clean run against one restarted from a
@@ -160,8 +160,8 @@ def givens(n, theta):
     """Orthogonal to machine precision by construction. An approximate matrix exponential would
     leak into the rotation-invariance ground truth and be indistinguishable from a trial effect.
     """
-    u = numpy.eye(n)
-    c, s = numpy.cos(theta), numpy.sin(theta)
+    u = np.eye(n)
+    c, s = np.cos(theta), np.sin(theta)
     for p in range(n - 1):
         a, b = u[:, p].copy(), u[:, p + 1].copy()
         u[:, p], u[:, p + 1] = c * a - s * b, s * a + c * b
@@ -170,9 +170,9 @@ def givens(n, theta):
 
 def rotate(h1, g2, u):
     return (
-        numpy.ascontiguousarray(u.T @ h1 @ u),
-        numpy.ascontiguousarray(
-            numpy.einsum("pqrs,pi,qj,rk,sl->ijkl", g2, u, u, u, u, optimize=True)
+        np.ascontiguousarray(u.T @ h1 @ u),
+        np.ascontiguousarray(
+            np.einsum("pqrs,pi,qj,rk,sl->ijkl", g2, u, u, u, u, optimize=True)
         ),
     )
 
@@ -204,8 +204,8 @@ for label, atom, basis, spin, ncas, nelec, M in CELLS:
     with lib.with_omp_threads(1):  # issue #6 — see the module docstring
         h1, ecore = mc.get_h1eff()
         g2 = ao2mo.restore(1, mc.get_h2eff(), ncas)
-    h1 = numpy.ascontiguousarray(h1)
-    g2 = numpy.ascontiguousarray(g2)
+    h1 = np.ascontiguousarray(h1)
+    g2 = np.ascontiguousarray(g2)
     ecore = float(ecore)
     na, nb = mc.nelecas
     e_exact = float(fci.direct_spin1.kernel(h1, g2, ncas, (na, nb), ecore=ecore)[0])

@@ -6,9 +6,7 @@ import contextlib
 import os
 import sys
 import warnings
-from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
-from types import ModuleType
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -17,13 +15,17 @@ from pyscf.lib import logger
 
 # Imported by name so they are attributes of this module: `mock.patch.object(fcisolver,
 # "_import_compop", ...)` replaces the extension the solver loads.
-from .._engine import _import_compop
-from ..launch import ERI, H1e, _c, _resolve_comm
-from ..state.mps import Mps
+from gpu_dmrg._engine import _import_compop
+from gpu_dmrg.launch import ERI, H1e, _c, _resolve_comm
+from gpu_dmrg.state.mps import Mps
+
 from .guess import Guess, build_trial, looks_like_ci_guess
 from .root_token import RootToken, is_token_list
 
 if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator, Sequence
+    from types import ModuleType
+
     from mpi4py.MPI import Comm
     from pyscf.gto.mole import Mole
     from pyscf.lib.logger import Logger
@@ -141,7 +143,9 @@ def _is_mode(reorder: object, mode: str) -> bool:
 def _is_state_specific(solver: object) -> bool:
     """Whether PySCF's ``state_specific_`` wrapped the solver."""
     try:
-        from pyscf.mcscf.addons import StateSpecificFCISolver
+        from pyscf.mcscf.addons import (  # noqa: PLC0415 -- not in every PySCF
+            StateSpecificFCISolver,
+        )
     except ImportError:
         return False
     return isinstance(solver, StateSpecificFCISolver)
@@ -590,7 +594,7 @@ class DMRGCI(lib.StreamObject):
             ci0,
         )
 
-    def _solve(
+    def _solve(  # noqa: C901
         self,
         h1e: H1e,
         eri: ERI,

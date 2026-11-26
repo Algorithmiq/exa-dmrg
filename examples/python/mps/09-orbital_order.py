@@ -13,11 +13,12 @@ permuted run converted back) and then counts how many coefficients agree with py
 from __future__ import annotations
 
 import numpy as np
+from pyscf import ao2mo, gto, lib, scf
+from pyscf.fci import direct_spin1
+
 from gpu_dmrg._engine import _import_compop
 from gpu_dmrg.state import Mps
 from gpu_dmrg.state import ci as ci_to_mps
-from pyscf import ao2mo, gto, lib, scf
-from pyscf.fci import direct_spin1
 
 BOND, SWEEPS, CUT = 256, 12, 1e-4
 compop = _import_compop()

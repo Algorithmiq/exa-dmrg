@@ -81,15 +81,12 @@ Run in the project environment (`just build` first), GPU required — the engine
 from __future__ import annotations
 
 import argparse
+import itertools
 import json
-import os
-import sys
 import time
 
-import numpy
+import numpy as np
 from pyscf import ao2mo, fci, gto, mcscf, scf
-
-import itertools
 
 from gpu_dmrg_scf import DMRGCI, _import_compop
 
@@ -166,10 +163,10 @@ def build(system, verbose=0):
         "mf": mf,
         "ncas": spec["ncas"],
         "nelecas": mc.nelecas,
-        "h1e": numpy.ascontiguousarray(h1e),
+        "h1e": np.ascontiguousarray(h1e),
         "eri": eri,
         "ecore": float(ecore),
-        "eri1": numpy.ascontiguousarray(ao2mo.restore(1, eri, spec["ncas"])),
+        "eri1": np.ascontiguousarray(ao2mo.restore(1, eri, spec["ncas"])),
         "ceiling": 4 ** (spec["ncas"] // 2),
     }
 
@@ -203,8 +200,8 @@ def rdm_residual(case, energy, dm1, dm2):
     Ha-scale residual at dw ~ 0 is a defect.
     """
     e_rec = (
-        numpy.einsum("pq,pq->", case["h1e"], dm1)
-        + 0.5 * numpy.einsum("pqrs,pqrs->", case["eri1"], dm2)
+        np.einsum("pq,pq->", case["h1e"], dm1)
+        + 0.5 * np.einsum("pqrs,pqrs->", case["eri1"], dm2)
         + case["ecore"]
     )
     return float(abs(e_rec - energy))
@@ -387,16 +384,16 @@ def extrapolate(rungs, n_points=4):
             "nothing left to extrapolate — the ladder either converged, in which "
             "case use the energy, or is on a plateau, in which case fix that first"
         )
-    dw = numpy.array([r["dw"] for r in pts])
-    e = numpy.array([r["energy"] for r in pts])
-    if numpy.any(numpy.diff(dw) >= 0):
+    dw = np.array([r["dw"] for r in pts])
+    e = np.array([r["energy"] for r in pts])
+    if np.any(np.diff(dw) >= 0):
         return None, (
             "dw does not decrease along the fitted rungs (%s), so this ladder is "
             "not in the asymptotic regime and a linear E-vs-dw fit is meaningless "
             "here. Extend the ladder upward until dw falls monotonically."
             % ", ".join("M=%d:%.1e" % (r["max_bond"], r["dw"]) for r in pts)
         )
-    slope, intercept = numpy.polyfit(dw, e, 1)
+    slope, intercept = np.polyfit(dw, e, 1)
     if slope <= 0:
         return None, (
             "the fit slope is %+.3e; E must RISE with discarded weight, so a "
@@ -525,9 +522,11 @@ def verdict(rungs, trap_dw=1e-10, trap_de=1e-6):
         out.append(
             (
                 "OK",
-                "monotone, one spin sector, the RDM invariant holds, and no rung "
-                "was cut off by the sweep cap. Nothing here says the ladder is "
-                "long enough — read the extrapolation line for that.",
+                (
+                    "monotone, one spin sector, the RDM invariant holds, and no rung "
+                    "was cut off by the sweep cap. Nothing here says the ladder is "
+                    "long enough — read the extrapolation line for that."
+                ),
             )
         )
     return out

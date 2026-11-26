@@ -58,10 +58,11 @@ that changes is not a surprise.
 import io
 import unittest
 
-import numpy
+import numpy as np
 from _common import rdm_energy_residual, rdm_tolerance, requires_engine
-from gpu_dmrg_scf import DMRGCASCI, DMRGSCF
 from pyscf import gto, mcscf, scf
+
+from gpu_dmrg_scf import DMRGCASCI, DMRGSCF
 
 # Restricted: the molecule, basis and active space of test_restricted_dmrgci_N2.py.
 NCAS, NELECAS = 4, 4
@@ -139,14 +140,14 @@ class RestrictedPostProcessing(unittest.TestCase):
         `test_unrestricted_dmrgci_O2.test_make_rdm12s_matches_fci_block_by_block`, and it
         cannot be covered *here* at all because `cas_natorb` is unimplemented upstream for
         UCASCI (see the class below)."""
-        occ = numpy.sort(numpy.asarray(self.mc.cas_natorb()[2], dtype=float))
-        ref = numpy.sort(numpy.asarray(self.ref.cas_natorb()[2], dtype=float))
-        numpy.testing.assert_allclose(occ, ref, atol=5e-6, rtol=0)
+        occ = np.sort(np.asarray(self.mc.cas_natorb()[2], dtype=float))
+        ref = np.sort(np.asarray(self.ref.cas_natorb()[2], dtype=float))
+        np.testing.assert_allclose(occ, ref, atol=5e-6, rtol=0)
 
     def test_cas_natorb_occupations_carry_all_the_electrons(self):
         """The returned vector spans the whole MO set, not just the active window, so it
         must account for the core as well — an active-only slice would sum to nelecas."""
-        occ = numpy.asarray(self.mc.cas_natorb()[2], dtype=float)
+        occ = np.asarray(self.mc.cas_natorb()[2], dtype=float)
         self.assertEqual(occ.shape, (self.mc.mo_coeff.shape[1],))
         self.assertAlmostEqual(occ.sum(), self.mc.mol.nelectron, 8)
         self.assertGreaterEqual(occ.min(), -1e-10)
@@ -156,8 +157,8 @@ class RestrictedPostProcessing(unittest.TestCase):
         """CASCI.kernel calls this by default (`canonicalization = True`), so it is
         load-bearing on every CASCI run."""
         mo, _ci, occ = self.mc.canonicalize()
-        self.assertEqual(numpy.shape(mo), numpy.shape(self.mc.mo_coeff))
-        self.assertEqual(numpy.shape(occ), (self.mc.mo_coeff.shape[1],))
+        self.assertEqual(np.shape(mo), np.shape(self.mc.mo_coeff))
+        self.assertEqual(np.shape(occ), (self.mc.mo_coeff.shape[1],))
 
     def test_analyze_produces_a_report(self):
         """The first thing a user calls. It probes the fcisolver for optional members
@@ -224,9 +225,10 @@ class UnrestrictedPostProcessing(unittest.TestCase):
     def test_canonicalize_is_unsupported_upstream(self):
         """UCASCI inherits the restricted `canonicalize`, which assumes an int `ncore`.
         Both fail; they fail in different places, which is the next test."""
-        with self.assertRaises(Exception):
+        # the errors are PySCF's, of whatever type its failure raises
+        with self.assertRaises(Exception):  # noqa: B017
             self.ref.canonicalize()
-        with self.assertRaises(Exception):
+        with self.assertRaises(Exception):  # noqa: B017
             self.mc.canonicalize()
 
     def test_make_rdm1_traces_where_stock_pyscf_refuses(self):
@@ -242,8 +244,8 @@ class UnrestrictedPostProcessing(unittest.TestCase):
             self.ref.fcisolver.make_rdm1(self.ref.ci, U_NCAS, U_NELECAS)
         dm1 = self.mc.fcisolver.make_rdm1(self.mc.ci, U_NCAS, U_NELECAS)
         dm1a, dm1b = self.mc.fcisolver.make_rdm1s(self.mc.ci, U_NCAS, U_NELECAS)
-        numpy.testing.assert_allclose(dm1, dm1a + dm1b, atol=1e-12, rtol=0)
-        self.assertAlmostEqual(numpy.trace(dm1), sum(U_NELECAS), 10)
+        np.testing.assert_allclose(dm1, dm1a + dm1b, atol=1e-12, rtol=0)
+        self.assertAlmostEqual(np.trace(dm1), sum(U_NELECAS), 10)
 
     def test_analyze_produces_a_report(self):
         mc = self.mc
@@ -339,7 +341,7 @@ class CasscfPlumbing(unittest.TestCase):
         """`mc.get_grad()` is the orbital gradient assembled from our 2-RDM. At a converged
         stationary point it must vanish; a mis-scaled or mis-ordered RDM block still lets
         the optimizer stop somewhere, but not with a small gradient here."""
-        norm = numpy.linalg.norm(self.plain.get_grad())
+        norm = np.linalg.norm(self.plain.get_grad())
         self.assertLess(norm, 1e-4)
 
     def test_get_grad_is_absent_upstream_on_the_unrestricted_path(self):
@@ -446,8 +448,8 @@ class DensityFitting(unittest.TestCase):
         conv = mcscf.CASCI(restricted_mf(), NCAS, NELECAS)
         ours.verbose = conv.verbose = 0
         npair = NCAS * (NCAS + 1) // 2
-        self.assertEqual(numpy.asarray(ours.get_h2eff()).shape, (npair, npair))
-        self.assertEqual(numpy.asarray(conv.get_h2eff()).shape, (npair, npair))
+        self.assertEqual(np.asarray(ours.get_h2eff()).shape, (npair, npair))
+        self.assertEqual(np.asarray(conv.get_h2eff()).shape, (npair, npair))
         self.assertNotAlmostEqual(ours.kernel()[0], conv.kernel()[0], 6)
 
     def test_dmrgcasci_routes_a_df_mean_field_to_dfcasci(self):

@@ -21,6 +21,7 @@ import itertools
 
 import numpy as np
 import pytest
+
 from gpu_dmrg.state import ci as ci_to_mps
 from gpu_dmrg.state import dets as mps_dets
 from gpu_dmrg.state import mps as mps_state
@@ -361,7 +362,7 @@ def test_fcivec_reproduces_every_amplitude(ncas, na, nb):
         sa = int("".join("1" if x in (1, 3) else "0" for x in d[::-1]), 2)
         sb = int("".join("1" if x in (2, 3) else "0" for x in d[::-1]), 2)
         ia, ib = list(strsa).index(sa), list(strsb).index(sb)
-        nperm = sum(bin(sa >> (q + 1)).count("1") for q in range(ncas) if sb & (1 << q))
+        nperm = sum((sa >> (q + 1)).bit_count() for q in range(ncas) if sb & (1 << q))
         assert abs(vec[ia, ib] * (-1.0) ** nperm - v) < 1e-12
 
 

@@ -9,10 +9,11 @@ make it detectable, so the blind-spot class gates both halves: the miss and the 
 
 import unittest
 
-import numpy
+import numpy as np
 from _common import requires_engine
-from gpu_dmrg_scf import DMRGCASCI, DMRGSCF, analyze_convergence, rdm_energy_residual
 from pyscf import gto, mcscf, scf
+
+from gpu_dmrg_scf import DMRGCASCI, DMRGSCF, analyze_convergence, rdm_energy_residual
 
 
 def _rhf(atom, basis, spin=0):
@@ -215,7 +216,7 @@ class ReseedProbesTheRunsOwnOrder(unittest.TestCase):
         self.assertIsNotNone(
             order, "reorder produced no permutation; the cell proves nothing"
         )
-        if numpy.array_equal(order, numpy.arange(len(order))):
+        if np.array_equal(order, np.arange(len(order))):
             self.skipTest(
                 "fiedler returned the identity here, so the two probe orders "
                 "coincide and the case has nothing to discriminate"

@@ -20,16 +20,14 @@ Skips without block2, and the gate is registered so an all-skipped run reports S
 than green.
 """
 
-import os
-import sys
-
 import numpy as np
 import pytest
+from test_mps_dets import every_determinant
+from test_mps_overlap_block2 import to_block2
+
 from gpu_dmrg.state import ci as ci_to_mps
 from gpu_dmrg.state.dets import dets_from_mps
 from gpu_dmrg.state.mps import Mps
-from test_mps_dets import every_determinant
-from test_mps_overlap_block2 import to_block2
 
 try:
     from pyblock2.driver.core import DMRGDriver, SymmetryTypes

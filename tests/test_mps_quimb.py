@@ -20,11 +20,16 @@ import itertools
 
 import numpy as np
 import pytest
+
 from gpu_dmrg.state import ci as ci_to_mps
 from gpu_dmrg.state.mps import Mps
 
-# quimb's warnings are failures, as the ctest gate ran this file with -W error::UserWarning
-pytestmark = pytest.mark.filterwarnings("error::UserWarning")
+# quimb's warnings are failures, as the ctest gate ran this file with -W error::UserWarning.
+# A module mark outranks a test's own, so the exception for pyscf's macOS wheel, built without
+# OpenMP, is here: the later filter wins.
+pytestmark = pytest.mark.filterwarnings(
+    "error::UserWarning", "ignore:OpenMP is not available:UserWarning"
+)
 
 pytest.importorskip("quimb")
 pytest.importorskip("symmray")
@@ -166,7 +171,7 @@ def test_the_energy_of_the_converted_state_is_the_fci_energy(atom, spin):
             continue
         astr = sum(1 << i for i, x in enumerate(row) if x & 1)
         bstr = sum(1 << i for i, x in enumerate(row) if x >> 1)
-        if bin(astr).count("1") != na or bin(bstr).count("1") != nb:
+        if astr.bit_count() != na or bstr.bit_count() != nb:
             continue
         vec[cistring.str2addr(norb, na, astr), cistring.str2addr(norb, nb, bstr)] = (
             amp * ph

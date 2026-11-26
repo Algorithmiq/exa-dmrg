@@ -18,8 +18,9 @@ Two adaptations:
 import unittest
 
 from _common import requires_engine
-from gpu_dmrg_scf import DMRGCI, DMRGSCF
 from pyscf import gto, mcscf, scf
+
+from gpu_dmrg_scf import DMRGCI, DMRGSCF
 
 E_REF = -108.913786407955  # dmrgscf's own reference for this system
 

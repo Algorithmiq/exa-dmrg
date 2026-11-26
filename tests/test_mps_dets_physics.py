@@ -41,14 +41,15 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _common import HAVE_COMPOP, HAVE_CUDA
-from gpu_dmrg.state import ci as ci_to_mps
-from gpu_dmrg.state.mps import Mps
 
 # The subspace diagonalization lives with the pure-numpy gate; it needs no device, and having one
 # implementation of it means the two ladders cannot disagree about what they are measuring.
 from test_mps_dets import every_determinant, subspace_energy
 from test_mps_engine_state import rdm_energy
 from test_mps_overlap_block2 import to_block2
+
+from gpu_dmrg.state import ci as ci_to_mps
+from gpu_dmrg.state.mps import Mps
 
 try:
     from pyblock2.driver.core import DMRGDriver, SymmetryTypes
@@ -592,8 +593,9 @@ def test_the_packed_encoding_is_built_after_the_relabelling():
     Packing first would give bit positions in site order -- still valid-looking integers,
     addressing the wrong determinants.
     """
-    from gpu_dmrg import _core
     from pyscf.fci import cistring
+
+    from gpu_dmrg import _core
 
     cell = build("Li 0 0 0; H 0 0 1.6", 0)
     norb, nelec = cell["norb"], cell["nelec"]

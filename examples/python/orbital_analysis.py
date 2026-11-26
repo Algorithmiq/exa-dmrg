@@ -40,7 +40,9 @@ from __future__ import annotations
 
 import argparse
 
-import numpy
+import numpy as np
+from pyscf import ao2mo, gto, mcscf, scf
+
 from gpu_dmrg._engine import _import_compop
 from gpu_dmrg.reorder import (
     ordering_cost as cost,
@@ -49,20 +51,19 @@ from gpu_dmrg.reorder import (
     reorder_integrals as reorder,
 )
 from gpu_dmrg_scf import DMRGCI
-from pyscf import ao2mo, gto, mcscf, scf
 
 # The engine's ordering: what `DMRGCI.reorder` runs.
 _core = _import_compop()
 
 
 def fiedler_order(interaction_matrix):
-    return numpy.asarray(
-        _core.fiedler_order(numpy.ascontiguousarray(interaction_matrix, dtype=float))
+    return np.asarray(
+        _core.fiedler_order(np.ascontiguousarray(interaction_matrix, dtype=float))
     )
 
 
 def exchange_interaction_matrix(h1e, eri):
-    return numpy.asarray(_core.exchange_interaction_matrix(h1e, eri))
+    return np.asarray(_core.exchange_interaction_matrix(h1e, eri))
 
 
 # N2 at 1.6 A: stretched enough that the pi system is genuinely multireference, so the S1
@@ -79,8 +80,8 @@ def active_space_hamiltonian():
     h1e, ecore = mc.get_h1eff()
     return (
         mol,
-        numpy.ascontiguousarray(h1e),
-        numpy.ascontiguousarray(ao2mo.restore(1, mc.get_h2eff(), NCAS)),
+        np.ascontiguousarray(h1e),
+        np.ascontiguousarray(ao2mo.restore(1, mc.get_h2eff(), NCAS)),
         float(ecore),
         mc.nelecas,
     )
@@ -102,8 +103,8 @@ def energy_residual(sol, token, h1e, eri, ecore, energy, nelecas):
     """
     dm1, dm2 = sol.make_rdm12(token, NCAS, nelecas)
     e_rec = (
-        numpy.einsum("pq,pq->", h1e, dm1)
-        + 0.5 * numpy.einsum("pqrs,pqrs->", eri, dm2)
+        np.einsum("pq,pq->", h1e, dm1)
+        + 0.5 * np.einsum("pqrs,pqrs->", eri, dm2)
         + ecore
     )
     return abs(e_rec - energy)
@@ -130,12 +131,12 @@ def bar(value, largest, width=34):
 
 def print_s1(sol, nelecas, label):
     """S1 per spatial orbital, next to the natural occupation that explains it."""
-    s1 = numpy.asarray(sol.orbital_entropy(), dtype=float)
+    s1 = np.asarray(sol.orbital_entropy(), dtype=float)
     dm1a, dm1b = sol.make_rdm1s(None, NCAS, nelecas)
-    occ = numpy.diag(dm1a) + numpy.diag(dm1b)
+    occ = np.diag(dm1a) + np.diag(dm1b)
     print(
         "\n  single-orbital entropy S1 (nats, bounded by ln 4 = %.4f) — %s"
-        % (numpy.log(4.0), label)
+        % (np.log(4.0), label)
     )
     print("    orb   occ     S1       ")
     for p in range(NCAS):
@@ -154,7 +155,7 @@ def print_mi(mi, label):
     """The MI matrix as a heatmap. Reading it is the point: blocks of mutual dependence are
     what an orbital ordering wants adjacent, and what an active space wants to keep whole.
     """
-    mi = numpy.asarray(mi, dtype=float)
+    mi = np.asarray(mi, dtype=float)
     shades = " .:-=+*#%@"
     top = mi.max()
     print("\n  orbital-pair mutual information I_pq — %s" % label)
@@ -223,17 +224,17 @@ def main():
     )
 
     print_s1(sol, nelecas, "canonical order")
-    mi = numpy.asarray(sol.mutual_information(), dtype=float)
+    mi = np.asarray(sol.mutual_information(), dtype=float)
     print_mi(mi, "canonical order")
 
     # Spin-orbital resolution: same information split by spin. For a closed-shell singlet the
     # alpha and beta halves are identical, which is itself a check — they come from the two
     # separate 1-RDMs, so a difference would mean the spin blocks disagree.
-    s1s = numpy.asarray(sol.spin_orbital_entropy(), dtype=float)
+    s1s = np.asarray(sol.spin_orbital_entropy(), dtype=float)
     print(
         "\n  spin-orbital entropy: max |alpha - beta| = %.2e over %d orbitals "
         "(0 expected for a singlet — alpha and beta come from separate RDMs)"
-        % (numpy.abs(s1s[0::2] - s1s[1::2]).max(), NCAS)
+        % (np.abs(s1s[0::2] - s1s[1::2]).max(), NCAS)
     )
     sol.cleanup()
 
@@ -278,7 +279,7 @@ def main():
     ):
         s, e, _tok = solve(mol, h, g, ecore, nelecas, args.bond)
         d = s.discarded_weight() or 0.0
-        c = cost(numpy.asarray(s.mutual_information(), dtype=float))
+        c = cost(np.asarray(s.mutual_information(), dtype=float))
         rows.append((label, e, d, s.sweeps_done(), c))
         print(
             "      %-10s E = %.12f   dw = %.3e   sweeps = %2d   sum I|p-q| = %.3f"

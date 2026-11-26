@@ -32,11 +32,12 @@ import tempfile
 import unittest
 from unittest import mock
 
+import numpy as np
+from pyscf import ao2mo, gto, lib, mcscf, scf
+
 import gpu_dmrg_scf
-import numpy
 from gpu_dmrg.pyscf import fcisolver, sync
 from gpu_dmrg_scf import DMRGCASCI, DMRGCI, DMRGSCF, spin_square
-from pyscf import ao2mo, gto, lib, mcscf, scf
 
 # Members PySCF calls on an fcisolver, all of which must exist and be callable.
 REQUIRED = (
@@ -91,10 +92,10 @@ def eightfold_eri(norb, seed, nvec=5):
     the (pq) <-> (rs) block swap. Random arrays are NOT 8-fold symmetric, and `restore`
     silently returns garbage on one rather than complaining.
     """
-    rng = numpy.random.default_rng(seed)
+    rng = np.random.default_rng(seed)
     L = rng.random((norb, norb, nvec))
     L = L + L.transpose(1, 0, 2)
-    return numpy.einsum("pqL,rsL->pqrs", L, L)
+    return np.einsum("pqL,rsL->pqrs", L, L)
 
 
 class RequiredSurface(unittest.TestCase):
@@ -116,7 +117,7 @@ class RequiredSurface(unittest.TestCase):
         """casci.py:385 writes `fcisolver.orbsym`, casci.py:887 writes `fcisolver.mol`."""
         mol = gto.M(atom="H 0 0 0; H 0 0 .9", basis="sto-3g", verbose=0)
         sol = DMRGCI()
-        sol.orbsym = numpy.zeros(NORB, dtype=int)  # as PySCF writes it: an array
+        sol.orbsym = np.zeros(NORB, dtype=int)  # as PySCF writes it: an array
         sol.mol = mol
         buf = io.StringIO()
         sol.stdout = buf  # check_sanity mirrors to stdout
@@ -188,8 +189,8 @@ class SignatureBinding(unittest.TestCase):
         # casci.py:609 — verbose arrives as a Logger object, not an int.
         sig = inspect.signature(DMRGCI().kernel)
         sig.bind(
-            numpy.zeros((NORB, NORB)),
-            numpy.zeros((NORB,) * 4),
+            np.zeros((NORB, NORB)),
+            np.zeros((NORB,) * 4),
             NORB,
             (2, 2),
             ci0=None,
@@ -202,8 +203,8 @@ class SignatureBinding(unittest.TestCase):
         # mc1step.py:1106 — with ecore, tol and max_memory.
         sig = inspect.signature(DMRGCI().approx_kernel)
         sig.bind(
-            numpy.zeros((NORB, NORB)),
-            numpy.zeros((NORB,) * 4),
+            np.zeros((NORB, NORB)),
+            np.zeros((NORB,) * 4),
             NORB,
             (2, 2),
             ecore=1.25,
@@ -215,9 +216,7 @@ class SignatureBinding(unittest.TestCase):
     def test_approx_kernel_binds_the_unrestricted_call(self):
         # umc1step.py:701 — ci0 only. Every other keyword MUST stay optional.
         sig = inspect.signature(DMRGCI().approx_kernel)
-        sig.bind(
-            numpy.zeros((NORB, NORB)), numpy.zeros((NORB,) * 4), NORB, (2, 2), ci0=None
-        )
+        sig.bind(np.zeros((NORB, NORB)), np.zeros((NORB,) * 4), NORB, (2, 2), ci0=None)
 
     def test_solver_signature_is_not_the_active_space_shape(self):
         """`DMRGCI(mol, 6, 8)` reads as "6 orbitals, 8 electrons" and silently means
@@ -285,9 +284,9 @@ class Guards(unittest.TestCase):
         the fcisolver contract, hence no `(state, norb, nelec)` arguments."""
         sol = DMRGCI()
         for call in (
-            lambda: sol.orbital_entropy(),
-            lambda: sol.spin_orbital_entropy(),
-            lambda: sol.mutual_information(),
+            sol.orbital_entropy,
+            sol.spin_orbital_entropy,
+            sol.mutual_information,
             lambda: sol.mutual_information(spin_orbital=True),
         ):
             with self.assertRaises(RuntimeError):
@@ -324,8 +323,8 @@ class Guards(unittest.TestCase):
         for noise in (
             1e-4,
             [1e-3, 1e-4],
-            numpy.array([1e-3, 1e-4]),
-            numpy.float64(1e-4),
+            np.array([1e-3, 1e-4]),
+            np.float64(1e-4),
         ):
             with self.subTest(noise=noise):
                 sol = DMRGCI()
@@ -404,17 +403,17 @@ class Normalizers(unittest.TestCase):
         dense = eightfold_eri(NORB, seed=1)
         packed = ao2mo.restore(4, dense.copy(), NORB)
         self.assertEqual(packed.shape, (NORB * (NORB + 1) // 2,) * 2)  # really packed
-        h1e = numpy.eye(NORB)
+        h1e = np.eye(NORB)
         h, g = gpu_dmrg_scf._normalize_integrals(h1e, packed, NORB)
         self.assertEqual(g.shape, (NORB,) * 4)
-        numpy.testing.assert_allclose(g, dense, atol=1e-13, rtol=0)
-        self.assertTrue(g.flags.c_contiguous and g.dtype == numpy.double)
+        np.testing.assert_allclose(g, dense, atol=1e-13, rtol=0)
+        self.assertTrue(g.flags.c_contiguous and g.dtype == np.double)
         self.assertNotIsInstance(h, tuple)
 
     def test_restricted_dense_eri_passes_through(self):
         dense = eightfold_eri(NORB, seed=2)
-        _, g = gpu_dmrg_scf._normalize_integrals(numpy.eye(NORB), dense, NORB)
-        numpy.testing.assert_allclose(g, dense, atol=0, rtol=0)
+        _, g = gpu_dmrg_scf._normalize_integrals(np.eye(NORB), dense, NORB)
+        np.testing.assert_allclose(g, dense, atol=0, rtol=0)
 
     def test_unrestricted_blocks_are_not_restored(self):
         """`ucasci.get_h2eff` already did `restore(1)`, and its `eri_ab` is already
@@ -422,35 +421,35 @@ class Normalizers(unittest.TestCase):
         symmetric under the (pq) <-> (rs) block swap here, so any further symmetrization
         would show up as a mismatch."""
         aa, bb = eightfold_eri(NORB, seed=3), eightfold_eri(NORB, seed=4)
-        rng = numpy.random.default_rng(5)
+        rng = np.random.default_rng(5)
         La, Lb = rng.random((NORB, NORB, 3)), rng.random((NORB, NORB, 3))
         La, Lb = La + La.transpose(1, 0, 2), Lb + Lb.transpose(1, 0, 2)
-        ab = numpy.einsum("pqL,rsL->pqrs", La, Lb)
+        ab = np.einsum("pqL,rsL->pqrs", La, Lb)
         self.assertGreater(abs(ab - ab.transpose(2, 3, 0, 1)).max(), 1e-3)
-        h1a, h1b = numpy.eye(NORB), 2.0 * numpy.eye(NORB)
+        h1a, h1b = np.eye(NORB), 2.0 * np.eye(NORB)
         h, g = gpu_dmrg_scf._normalize_integrals((h1a, h1b), (aa, ab, bb), NORB)
         self.assertIsInstance(h, tuple)
         self.assertEqual(len(h), 2)
         self.assertEqual(len(g), 3)
         for got, want in zip(h + g, (h1a, h1b, aa, ab, bb)):
-            numpy.testing.assert_allclose(got, want, atol=0, rtol=0)
+            np.testing.assert_allclose(got, want, atol=0, rtol=0)
 
     def test_packed_blocks_on_the_unrestricted_path_are_rejected(self):
         """The trap: an `ao2mo.restore` added to the UHF path would make these shapes
         arrive packed. Better a ValueError than a quietly different Hamiltonian."""
         packed = ao2mo.restore(4, eightfold_eri(NORB, seed=6), NORB)
-        h1 = (numpy.eye(NORB), numpy.eye(NORB))
+        h1 = (np.eye(NORB), np.eye(NORB))
         with self.assertRaises(ValueError):
             gpu_dmrg_scf._normalize_integrals(h1, (packed, packed, packed), NORB)
 
     def test_wrong_unrestricted_block_counts_are_rejected(self):
         dense = eightfold_eri(NORB, seed=7)
-        h1 = (numpy.eye(NORB), numpy.eye(NORB))
+        h1 = (np.eye(NORB), np.eye(NORB))
         with self.assertRaises(ValueError):
             gpu_dmrg_scf._normalize_integrals(h1, (dense, dense), NORB)
         with self.assertRaises(ValueError):
             gpu_dmrg_scf._normalize_integrals(
-                (numpy.eye(NORB),), (dense, dense, dense), NORB
+                (np.eye(NORB),), (dense, dense, dense), NORB
             )
 
     def test_unpack_nelec(self):
@@ -466,13 +465,13 @@ class Normalizers(unittest.TestCase):
         so a plain `if orbsym` raises ValueError; `wfnsym` may legitimately be the integer
         0 (the totally symmetric irrep), which `if wfnsym` would miss."""
         f = gpu_dmrg_scf._requests_symmetry
-        self.assertTrue(f(numpy.array([0, 0, 2, 3])))
+        self.assertTrue(f(np.array([0, 0, 2, 3])))
         self.assertTrue(f(0))  # wfnsym = 0 is a real request
         self.assertTrue(f("D2h"))
-        self.assertTrue(f(None, None, numpy.array([1])))
+        self.assertTrue(f(None, None, np.array([1])))
         self.assertFalse(f())
         self.assertFalse(f(None, None, None))
-        self.assertFalse(f(numpy.array([]), "", None))  # empty array, empty groupname
+        self.assertFalse(f(np.array([]), "", None))  # empty array, empty groupname
         self.assertFalse(f([]))
 
 
@@ -963,7 +962,7 @@ class StockPyscfHelpers(unittest.TestCase):
         self.assertEqual(mc.ncore, 1)
         caslst = [3, 4]  # 1-based, as pyscf documents
         mo = mc.sort_mo(caslst)
-        numpy.testing.assert_allclose(
+        np.testing.assert_allclose(
             mo[:, mc.ncore : mc.ncore + self.ncas],
             self.rhf.mo_coeff[:, [2, 3]],
             atol=0,
@@ -973,7 +972,7 @@ class StockPyscfHelpers(unittest.TestCase):
 
     def test_sort_mo_base_0_is_honoured(self):
         mc = DMRGCASCI(self.rhf, self.ncas, self.nelecas)
-        numpy.testing.assert_allclose(
+        np.testing.assert_allclose(
             mc.sort_mo([2, 3], base=0), mc.sort_mo([3, 4]), atol=0, rtol=0
         )
 
@@ -1023,7 +1022,7 @@ class SpinSquareHelper(unittest.TestCase):
         would silently measure ⟨S²⟩ in the wrong convention."""
         mc = mcscf.UCASCI(self.uhf, NORB, (2, 2))
         mc.fcisolver = DMRGCI(self.mol)
-        sentinel = numpy.full((NORB, NORB), 7.0)
+        sentinel = np.full((NORB, NORB), 7.0)
         mc.fcisolver.ab_ovlp = sentinel
         with self.assertRaises(RuntimeError):  # no run, so no retained MPS
             spin_square(mc, mo_coeff=self.uhf.mo_coeff, ci=0)
@@ -1031,7 +1030,7 @@ class SpinSquareHelper(unittest.TestCase):
 
     def test_unrestricted_branch_is_taken_for_a_tuple_ncore(self):
         mc = mcscf.UCASCI(self.uhf, NORB, (2, 2))
-        self.assertNotIsInstance(mc.ncore, (int, numpy.integer))
+        self.assertNotIsInstance(mc.ncore, (int, np.integer))
 
 
 class UpstreamContract(unittest.TestCase):
@@ -1048,7 +1047,7 @@ class UpstreamContract(unittest.TestCase):
         cls.uhf = scf.UHF(cls.mol).run()
 
     def test_casci_get_h2eff_is_four_fold_packed(self):
-        eri = numpy.asarray(mcscf.CASCI(self.rhf, NORB, 4).get_h2eff())
+        eri = np.asarray(mcscf.CASCI(self.rhf, NORB, 4).get_h2eff())
         self.assertEqual(eri.shape, (NORB * (NORB + 1) // 2,) * 2)
 
     def test_ucasci_get_h2eff_is_already_dense(self):
@@ -1058,7 +1057,7 @@ class UpstreamContract(unittest.TestCase):
         h2 = mcscf.UCASCI(self.uhf, NORB, (2, 2)).get_h2eff()
         self.assertEqual(len(h2), 3)
         for blk in h2:
-            self.assertEqual(numpy.asarray(blk).shape, (NORB,) * 4)
+            self.assertEqual(np.asarray(blk).shape, (NORB,) * 4)
 
     def test_ucasci_get_h1eff_is_a_pair(self):
         h1, _ = mcscf.UCASCI(self.uhf, NORB, (2, 2)).get_h1eff()

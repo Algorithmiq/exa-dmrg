@@ -19,10 +19,11 @@ import unittest
 from typing import ClassVar
 from unittest import mock
 
-import numpy
+import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _common import requires_engine
+
 from gpu_dmrg.pyscf import fcisolver
 from gpu_dmrg_scf import DMRGCI
 
@@ -38,10 +39,10 @@ def stub_order(args, reorder):
         return None
     if not isinstance(reorder, str):
         return [int(i) for i in reorder]
-    h, g = numpy.asarray(args[0]), numpy.asarray(args[1])
-    k = numpy.abs(h) * 1e-7 + numpy.abs(numpy.einsum("ijji->ij", g))
-    vecs = numpy.linalg.eigh(numpy.diag(k.sum(axis=1)) - k)[1]
-    return [int(i) for i in numpy.argsort(vecs[:, 1])]
+    h, g = np.asarray(args[0]), np.asarray(args[1])
+    k = np.abs(h) * 1e-7 + np.abs(np.einsum("ijji->ij", g))
+    vecs = np.linalg.eigh(np.diag(k.sum(axis=1)) - k)[1]
+    return [int(i) for i in np.argsort(vecs[:, 1])]
 
 
 def identity_free(order):
@@ -67,7 +68,7 @@ class StubDmrg:
         self._order = stub_order(args, kwargs.get("reorder"))
         uhf = len(args) == 8  # h_a, h_b, g_aa, g_ab, g_bb, ecore, n_elec, two_sz
         self._key = (
-            numpy.asarray(args[0]).shape[0],
+            np.asarray(args[0]).shape[0],
             int(args[-2]),
             int(args[-1]),
             kwargs.get("sym", "u1") or "u1",
@@ -137,15 +138,15 @@ class RestartEligibility(unittest.TestCase):
         )
         patcher.start()
         self.addCleanup(patcher.stop)
-        self.h1e = numpy.zeros((NORB, NORB))
-        self.eri = numpy.zeros((NORB,) * 4)
+        self.h1e = np.zeros((NORB, NORB))
+        self.eri = np.zeros((NORB,) * 4)
 
     def kinds(self):
         return [c["kind"] for c in StubDmrg.calls]
 
     def solve(self, sol, norb=NORB, nelec=NELEC):
-        h1e = numpy.zeros((norb, norb))
-        eri = numpy.zeros((norb,) * 4)
+        h1e = np.zeros((norb, norb))
+        eri = np.zeros((norb,) * 4)
         return sol.kernel(h1e, eri, norb, nelec, ecore=0.0)
 
     def test_the_default_is_off_and_every_call_is_a_fresh_session(self):
@@ -213,8 +214,8 @@ class RestartEligibility(unittest.TestCase):
         sol = DMRGCI()
         sol.mps_restart = True
         self.solve(sol, nelec=(2, 2))  # restricted
-        h = numpy.zeros((NORB, NORB))
-        g = numpy.zeros((NORB,) * 4)
+        h = np.zeros((NORB, NORB))
+        g = np.zeros((NORB,) * 4)
         sol.kernel((h, h), (g, g, g), NORB, (2, 2), ecore=0.0)
         self.assertEqual(self.kinds(), ["init", "compute", "init", "compute"])
 
@@ -223,8 +224,8 @@ class RestartEligibility(unittest.TestCase):
         unrestricted path being ineligible on its own."""
         sol = DMRGCI()
         sol.mps_restart = True
-        h = numpy.zeros((NORB, NORB))
-        g = numpy.zeros((NORB,) * 4)
+        h = np.zeros((NORB, NORB))
+        g = np.zeros((NORB,) * 4)
         for _ in range(2):
             sol.kernel((h, h), (g, g, g), NORB, (2, 2), ecore=0.0)
         self.assertEqual(self.kinds(), ["init", "compute", "restart"])
@@ -246,13 +247,13 @@ class RestartEligibility(unittest.TestCase):
         sol.reorder = "fiedler"
         # A non-trivial exchange matrix so 'fiedler' produces a real permutation, and a
         # different one on the second call.
-        eri1 = numpy.zeros((NORB,) * 4)
-        eri2 = numpy.zeros((NORB,) * 4)
+        eri1 = np.zeros((NORB,) * 4)
+        eri2 = np.zeros((NORB,) * 4)
         for i in range(NORB):
             for j in range(NORB):
                 eri1[i, j, j, i] = 1.0 / (1 + abs(i - j))
                 eri2[i, j, j, i] = 1.0 / (1 + abs(i - (NORB - 1 - j)))
-        h = numpy.zeros((NORB, NORB))
+        h = np.zeros((NORB, NORB))
         sol.kernel(h, eri1, NORB, NELEC, ecore=0.0)
         order1 = tuple(sol._order.tolist())
         sol.kernel(h, eri2, NORB, NELEC, ecore=0.0)
@@ -270,11 +271,11 @@ class RestartEligibility(unittest.TestCase):
         sol = DMRGCI()
         sol.mps_restart = True
         sol.reorder = "fiedler"
-        eri = numpy.zeros((NORB,) * 4)
+        eri = np.zeros((NORB,) * 4)
         for i in range(NORB):
             for j in range(NORB):
                 eri[i, j, j, i] = 1.0 / (1 + abs(i - j))
-        h = numpy.zeros((NORB, NORB))
+        h = np.zeros((NORB, NORB))
         sol.kernel(h, eri, NORB, NELEC, ecore=0.0)
         sol.kernel(h, eri, NORB, NELEC, ecore=0.0)
         self.assertEqual(self.kinds(), ["init", "compute", "init", "restart"])
@@ -285,11 +286,11 @@ class RestartEligibility(unittest.TestCase):
         sol = DMRGCI()
         sol.mps_restart = True
         sol.reorder = "fiedler"
-        eri = numpy.zeros((NORB,) * 4)
+        eri = np.zeros((NORB,) * 4)
         for i in range(NORB):
             for j in range(NORB):
                 eri[i, j, j, i] = 1.0 / (1 + abs(i - j))
-        h = numpy.zeros((NORB, NORB))
+        h = np.zeros((NORB, NORB))
         sol.kernel(h, eri, NORB, NELEC, ecore=0.0)
         sol.approx_kernel(h, eri, NORB, NELEC, ecore=0.0)
         self.assertEqual(self.kinds(), ["init", "compute", "restart"])
@@ -317,8 +318,8 @@ class RestartAgreesWithCold(unittest.TestCase):
         with lib.with_omp_threads(1):  # get_h1eff is not reproducible threaded
             h1, ecore = mc.get_h1eff()
             g2 = ao2mo.restore(1, mc.get_h2eff(), 6)
-        cls.h1 = numpy.ascontiguousarray(h1)
-        cls.g2 = numpy.ascontiguousarray(g2)
+        cls.h1 = np.ascontiguousarray(h1)
+        cls.g2 = np.ascontiguousarray(g2)
         cls.ecore = float(ecore)
         cls.casci = mcscf.CASCI(mf, 6, 6).run().e_tot
 
@@ -352,7 +353,7 @@ class RestartAgreesWithCold(unittest.TestCase):
             # this one restarts
             warm.kernel(self.h1, self.g2, 6, (3, 3), ecore=self.ecore)
             dm_warm = warm.make_rdm1(None, 6, (3, 3))
-            self.assertLess(numpy.abs(dm_warm - dm_cold).max(), 1e-6)
+            self.assertLess(np.abs(dm_warm - dm_cold).max(), 1e-6)
         finally:
             cold.cleanup()
             warm.cleanup()

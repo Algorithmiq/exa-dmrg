@@ -12,8 +12,9 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 from pyscf.lib import logger
 
-from ..pyscf.fcisolver import DMRGCI, CASObject
-from ..pyscf.spin import spin_square
+from gpu_dmrg.pyscf.fcisolver import DMRGCI, CASObject
+from gpu_dmrg.pyscf.spin import spin_square
+
 from .residual import rdm_energy_residual
 
 if TYPE_CHECKING:
@@ -126,7 +127,7 @@ def _static_checks(
                 "%.3e" % gnorm,
                 "threshold %.1e (dw-aware)" % tol,
             )
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 -- a check that cannot run is reported
             add("orb_grad", "n/a", "-", "get_grad raised: %s" % exc)
 
     try:
@@ -159,7 +160,7 @@ def _static_checks(
                     "  <-- a different spin state" if steps >= 0.5 else "",
                 ),
             )
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 -- a check that cannot run is reported
         add("s2", "n/a", "-", "not measurable: %s" % exc)
 
     try:
@@ -171,7 +172,7 @@ def _static_checks(
             "%.3e" % res,
             "threshold %.1e; does NOT detect trapping" % tol,
         )
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 -- a check that cannot run is reported
         add("rdm", "n/a", "-", "not computable: %s" % exc)
 
     add(
@@ -245,8 +246,8 @@ def _reseed_seeds(sol: DMRGCI, reseed: Reseed) -> list[int]:
         want = spread[:4] if reseed is True else spread[: max(1, int(reseed))]
     cur = int(getattr(sol, "warmup_bond", 0) or 0)
     out = []
-    for s in want:
-        s = max(4, min(int(s), M))
+    for w in want:
+        s = max(4, min(int(w), M))
         if s != cur and s not in out:
             out.append(s)
     return out
@@ -307,6 +308,6 @@ def _reseed_energy(mc: CASObject, seed: int, log: Logger) -> float | None:
         probe.cleanup()
         log.info("reseed probe: warmup_bond = %-5d E = %.12f", seed, e)
         return float(e)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 -- a failed probe only loses its suggestion
         log.warn("reseed probe (seed %s) failed: %s", seed, exc)
         return None

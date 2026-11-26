@@ -117,7 +117,7 @@ class Splits:
         np.testing.assert_allclose(before, sweeps_ref[:first], rtol=0, atol=TOL)
         np.testing.assert_allclose(after, sweeps_ref[first:], rtol=0, atol=TOL)
         # the lowest over both parts: the saved run's (written to the last bit) or the continued one's
-        self.assertEqual(e, min(float(saved["energy"][0]), min(after)))
+        self.assertEqual(e, min(float(saved["energy"][0]), *after))
         self.assertAlmostEqual(e, e_ref, delta=TOL)
         if roots_ref is not None:
             np.testing.assert_allclose(roots, roots_ref, rtol=0, atol=TOL)

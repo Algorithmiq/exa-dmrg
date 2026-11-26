@@ -8,12 +8,12 @@ checked on the golden matrix (`harness.py predict`).
 """
 
 import os
-import sys
 import tempfile
 import unittest
 
 import numpy as np
 from _common import requires_engine
+
 from gpu_dmrg.analysis.memory import prediction_gate, read_memory_report
 
 FCIDUMP = os.path.join(
