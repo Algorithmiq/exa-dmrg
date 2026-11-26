@@ -106,7 +106,9 @@ def _is_occ_form(dets: object) -> bool:
     )
 
 
-def _occ_from_strings(strings: Sequence[int], ncas: int, which: str) -> np.ndarray:
+def _occ_from_strings(
+    strings: Sequence[int] | np.ndarray, ncas: int, which: str
+) -> np.ndarray:
     """(ndet,) integers -> (ndet, ncas) uint8 of 0/1 bits, at any width.
 
     ``int.to_bytes`` + ``np.unpackbits`` rather than a shift loop: arbitrary precision, one pass,
@@ -176,9 +178,9 @@ def as_dets(
                 f"as_dets: occupations are {occ.shape} and coefficients "
                 f"{(len(coeff),)}, expected ({len(coeff)}, {ncas})"
             )
-        if len(occ) and occ.max() > 3:
+        if len(occ) and np.max(occ) > 3:
             raise ValueError(
-                f"as_dets: occupations must be 0/1/2/3 = empty/alpha/beta/doubly, got {occ.max()}"
+                f"as_dets: occupations must be 0/1/2/3 = empty/alpha/beta/doubly, got {np.max(occ)}"
             )
     else:
         if not len(dets):
@@ -411,9 +413,9 @@ def dets_to_mps(  # noqa: C901
 
     # renormalized basis of orbitals i+1..ncas-1
     qright = np.zeros((1, 2), dtype=np.int32)
-    tensors = [None] * ncas
-    bond_qs = [None] * (ncas + 1)
-    bond_qs[ncas] = [(0, 0)]
+    # Built from the right: sites ncas-1 down to 0, bonds ncas down to 0.
+    rtensors: list[np.ndarray] = []
+    rbonds: list[list[QN]] = [[(0, 0)]]
     disc = 0.0
 
     # Sweep RIGHT to LEFT: peel orbital i off the prefix and absorb it into the right basis.
@@ -502,18 +504,21 @@ def dets_to_mps(  # noqa: C901
             newq[off : off + r] = q
             off += r
 
-        tensors[i] = T.reshape(tot, 4, Dr)
+        rtensors.append(T.reshape(tot, 4, Dr))
         prev = rowbuf
         qright = newq
-        bond_qs[i] = [(int(n), int(sz)) for n, sz in newq]
+        rbonds.append([(int(n), int(sz)) for n, sz in newq])
 
     # One prefix is left, the empty one, so bond 0 is one-dimensional and carries qtot. Folding
     # its coefficient in keeps the amplitudes equal to the input instead of normalized.
+    tensors, bond_qs = rtensors[::-1], rbonds[::-1]
     tensors[0] = np.einsum("a,anb->nb", prev[0], tensors[0])[None, :, :]
     return tensors, bond_qs, disc
 
 
-def mps_amplitude(tensors: list[np.ndarray], occ: Sequence[int] | np.ndarray) -> float:
+def mps_amplitude(
+    tensors: Sequence[np.ndarray], occ: Sequence[int] | np.ndarray
+) -> float:
     """Contract the chain down to the coefficient of one occupation string.
 
     Gating helper: ``dets_to_mps`` is only correct if this reproduces the ``dvals`` it was
@@ -525,7 +530,9 @@ def mps_amplitude(tensors: list[np.ndarray], occ: Sequence[int] | np.ndarray) ->
     return float(v.ravel()[0])
 
 
-def mps_canonical_error(tensors: list[np.ndarray], side: str = "right") -> list[float]:
+def mps_canonical_error(
+    tensors: Sequence[np.ndarray], side: str = "right"
+) -> list[float]:
     """Max |X - I| per site, X = sum_n T_n T_n^T (right) or sum_n T_n^T T_n (left).
 
     The invariant the engine depends on. A right-canonical chain is what ``CenvBc`` stores, so a
@@ -545,7 +552,7 @@ def mps_canonical_error(tensors: list[np.ndarray], side: str = "right") -> list[
     return out
 
 
-def mps_schmidt_weights(tensors: list[np.ndarray]) -> list[np.ndarray]:
+def mps_schmidt_weights(tensors: Sequence[np.ndarray]) -> list[np.ndarray]:
     """Squared Schmidt values per bond, one array per bond, descending.
 
     Assumes the chain is right-canonical, which is what makes it cheap: with the right half
@@ -675,7 +682,7 @@ def right_canonicalize(  # noqa: C901
 
 
 def mps_to_fcivec(
-    tensors: list[np.ndarray], norb: int, nelec: tuple[int, int]
+    tensors: Sequence[np.ndarray], norb: int, nelec: tuple[int, int]
 ) -> np.ndarray:
     """Contract the chain back into a PySCF FCI-shaped array.
 
@@ -713,7 +720,7 @@ def mps_to_fcivec(
 
 
 def mps_env_isometries(
-    tensors: list[np.ndarray | None], bond_qs: list[list[QN] | None]
+    tensors: Sequence[np.ndarray | None], bond_qs: Sequence[Sequence[QN] | None]
 ) -> Isometries:
     """A right-canonical MPS -> the isometry chain `Dmrg.trial_mps` takes, sites 1..K-2.
 
@@ -743,11 +750,20 @@ def mps_env_isometries(
             raise ValueError(
                 f"mps_env_isometries: site {k} is absent; a trial start is sites 1..{K - 2}"
             )
+        q = bond_qs[k]
+        if q is None:
+            raise ValueError(f"mps_env_isometries: bond {k} is absent")
         sites[k] = np.ascontiguousarray(t, dtype=np.float64)
-        bonds[k] = [(int(n), int(s)) for n, s in bond_qs[k]]
-    last = [(int(n), int(s)) for n, s in bond_qs[K - 1]]
+        bonds[k] = [(int(n), int(s)) for n, s in q]
+    qlast = bond_qs[K - 1]
+    if qlast is None:
+        raise ValueError(f"mps_env_isometries: bond {K - 1} is absent")
+    last = [(int(n), int(s)) for n, s in qlast]
     if last != QLOC:
-        sites[K - 2] = _pad_to_init_block(sites[K - 2], last)
+        edge = sites[K - 2]
+        if edge is None:
+            raise ValueError(f"mps_env_isometries: {K} orbitals leave no site to pad")
+        sites[K - 2] = _pad_to_init_block(edge, last)
         last = list(QLOC)
     bonds[K - 1] = last
     bonds[K] = [(0, 0)]
@@ -805,8 +821,9 @@ def ci_to_dets(
         tol:      drop determinants with |coeff| at or below this.
         max_dets: keep at most this many, largest |coeff| first. Applied after ``tol``.
     """
-    if hasattr(civec, "_strs"):  # SCIvector
-        strsa, strsb = civec._strs
+    strs = getattr(civec, "_strs", None)
+    if strs is not None:  # SCIvector
+        strsa, strsb = strs
     else:  # dense FCI / CASCI vector
         # Deferred for the reason in the module docstring: this file must stay importable, and
         # testable, on a machine without pyscf. An SCIvector carries its own strings, so that

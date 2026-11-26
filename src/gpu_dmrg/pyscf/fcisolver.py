@@ -23,10 +23,11 @@ from .guess import Guess, build_trial, looks_like_ci_guess
 from .root_token import RootToken, is_token_list
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator, Sequence
+    from collections.abc import Callable, Generator, Sequence
     from types import ModuleType
 
     from mpi4py.MPI import Comm
+    from numpy.typing import ArrayLike
     from pyscf.gto.mole import Mole
     from pyscf.lib.logger import Logger
 
@@ -78,7 +79,7 @@ def _unpack_nelec(nelec: int | tuple[int, int], spin: int = 0) -> tuple[int, int
     return int(na), int(nb)
 
 
-def _requests_symmetry(*vals: object) -> bool:
+def _requests_symmetry(*vals: ArrayLike | None) -> bool:
     """Whether any of these actually carries point-group information.
 
     ``orbsym`` arrives as a numpy *array* (casci.py:385), so plain truthiness
@@ -114,8 +115,8 @@ def _normalize_integrals(h1e: H1e, eri: ERI, norb: int) -> tuple[H1e, ERI]:
                 "unrestricted integrals must be (h1e_a, h1e_b) and "
                 "(eri_aa, eri_ab, eri_bb); got %d and %d blocks" % (len(h1e), len(eri))
             )
-        h = tuple(_c(x) for x in h1e)
-        g = tuple(_c(x) for x in eri)
+        h = (_c(h1e[0]), _c(h1e[1]))
+        g = (_c(eri[0]), _c(eri[1]), _c(eri[2]))
         for x in g:
             if x.shape != (norb,) * 4:
                 raise ValueError(
@@ -152,12 +153,12 @@ def _is_state_specific(solver: object) -> bool:
 
 
 @contextlib.contextmanager
-def _mix_weights_handed(mix: DMRGCI) -> Iterator[None]:
+def _mix_weights_handed(mix: DMRGCI) -> Generator[None]:
     """Each several-root `DMRGCI` of a ``state_average_mix_`` holds its slice of the mix weights."""
     w = np.asarray(mix.weights, dtype=float)
     handed = []
     p0 = 0
-    for solver in mix.fcisolvers:
+    for solver in mix.fcisolvers:  # ty: ignore[missing-attribute]  -- a state_average_mix_ class built on DMRGCI
         n = int(solver.nroots)
         if isinstance(solver, DMRGCI) and n > 1:
             part = w[p0 : p0 + n]
@@ -288,7 +289,8 @@ class DMRGCI(lib.StreamObject):
         self.approx_e_conv = 1e-5  # ... and a looser criterion (this is the real lever)
 
         # --- orbital reordering, done by the engine ---
-        self.reorder = "off"  # 'off' | 'fiedler' | 'fiedler-mi' | a permutation
+        # 'off' | 'fiedler' | 'fiedler-mi' | a permutation
+        self.reorder: str | Sequence[int] | np.ndarray = "off"
         self.reorder_bond = None  # 'fiedler-mi' probe M; None = max(16, max_bond//8)
 
         # --- the two starting guesses, both off by default ---
@@ -362,7 +364,8 @@ class DMRGCI(lib.StreamObject):
         # Abelian one, but has no perturbative noise, CI trial chain or two-orbital mutual
         # information, and so no 'fiedler-mi' reordering.
         self.sym = sym
-        self.spin = 0 if mol is None else mol.spin  # 2*Sz (2*S when sym='su2')
+        # 2*Sz (2*S when sym='su2')
+        self.spin: int = 0 if mol is None else mol.spin  # ty: ignore[invalid-assignment]  -- a built Mole's spin is an int
         self.orbsym = []  # PySCF WRITES this (casci.py:385)
         self.wfnsym = None
         self.groupname = None
@@ -375,14 +378,14 @@ class DMRGCI(lib.StreamObject):
         self._mix_weights = None  # this solver's slice of a state_average_mix_ weights, during its solve
         self._warned_ss = False
         self._order = None  # the session's chain order: site i holds orbital _order[i]
-        self._last = {}
+        self._last: dict[str, Any] = {}
         self._ncall = 0
         self._warned_sym = False
         self._keys = set(self.__dict__.keys())
 
     # -------------------------------------------------------------- housekeeping
 
-    def dump_flags(self, verbose: int | Logger | None = None) -> None:
+    def dump_flags(self, verbose: int | Logger | None = None) -> DMRGCI:
         """PySCF's banner hook: the solver's settings, and the last run's numbers if there is one."""
         log = logger.new_logger(self, verbose)
         log.info("")
@@ -654,7 +657,7 @@ class DMRGCI(lib.StreamObject):
             # 2S labels the multiplet; the electron count fixes its parity, and nothing about the
             # run depends on a projection. Keep `spin` as the caller set it.
             two_s = int(self.spin)
-            n_tot = int(np.sum(nelec)) if np.ndim(nelec) else int(nelec)
+            n_tot = int(np.sum(nelec))
             if (n_tot - two_s) % 2:
                 raise ValueError(
                     'sym="su2": 2S = %d and %d electrons have different parity'
@@ -1056,7 +1059,7 @@ class DMRGCI(lib.StreamObject):
         log: Logger,
         nroots: int = 1,
     ) -> tuple[float | np.ndarray, RootToken | list[RootToken]]:
-        drv = self._drv
+        drv = self._session()
         energies = [e] if nroots == 1 else [float(x) for x in drv.energies()]
         self._last = {
             "energy": e,

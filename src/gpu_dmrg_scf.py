@@ -12,7 +12,11 @@ the module that calls it (e.g. `gpu_dmrg.pyscf.fcisolver`).
 from __future__ import annotations
 
 import sys
+from typing import TYPE_CHECKING
 
 from gpu_dmrg import scf as _scf
+
+if TYPE_CHECKING:  # what a type checker sees, which can't follow the rebinding below
+    from gpu_dmrg.scf import *
 
 sys.modules[__name__] = _scf

@@ -7,7 +7,7 @@ argument of every ``make_rdm*`` and ``spin_square`` call.
 
 from __future__ import annotations
 
-from typing import Self
+from typing import Self, TypeGuard
 
 __all__ = ["RootToken", "is_token_list"]
 
@@ -32,7 +32,9 @@ class RootToken(int):
         return f"RootToken({int(self)}, root={self.root})"
 
 
-def is_token_list(x: object) -> bool:
+def is_token_list(
+    x: object,
+) -> TypeGuard[list[RootToken] | tuple[RootToken, ...]]:
     """A list or tuple of `RootToken`s, what a several-root solve hands back as ``ci``."""
     return (
         isinstance(x, (list, tuple))

@@ -42,10 +42,11 @@ References:
 from __future__ import annotations
 
 import contextlib
+import functools
 import math
 import os
 import socket
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Generator, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, TypeVar
@@ -845,23 +846,24 @@ def _decode_reference(reference_set: ReferenceSet, norb: int) -> np.ndarray:
     if not rows:
         return np.zeros((0, norb), dtype=np.uint8)
 
-    if isinstance(rows[0], str):
-        widths = {len(r) for r in rows}
+    strs = [r for r in rows if isinstance(r, str)]
+    if len(strs) == len(rows):
+        widths = {len(r) for r in strs}
         if widths != {norb}:
             raise ValueError(
                 f"dets_from_mps: reference_set strings are {sorted(widths)} long, "
                 f"expected {norb}, one character per orbital"
             )
         occ = _DIGIT[
-            np.frombuffer("".join(rows).encode("ascii"), dtype=np.uint8).reshape(
-                len(rows), norb
+            np.frombuffer("".join(strs).encode("ascii"), dtype=np.uint8).reshape(
+                len(strs), norb
             )
         ]
         bad = np.argwhere(occ == 255)
         if len(bad):
             r, c = (int(x) for x in bad[0])
             raise ValueError(
-                f"dets_from_mps: reference_set[{r}][{c}] is {rows[r][c]!r}; the string form is '0', 'a', 'b', '2'"
+                f"dets_from_mps: reference_set[{r}][{c}] is {strs[r][c]!r}; the string form is '0', 'a', 'b', '2'"
             )
         return np.ascontiguousarray(occ)
     return _decode_array(np.asarray(rows), norb)
@@ -901,7 +903,9 @@ def _decode_array(arr: np.ndarray, norb: int) -> np.ndarray:
     )
 
 
-def _from_bits(alpha: Sequence[int], beta: Sequence[int], norb: int) -> np.ndarray:
+def _from_bits(
+    alpha: Sequence[int] | np.ndarray, beta: Sequence[int] | np.ndarray, norb: int
+) -> np.ndarray:
     """Alpha and beta bit strings -> 0/1/2/3 occupations, through `state.ci`'s own unpacker."""
     return _occ_from_strings(alpha, norb, "alpha") | (
         _occ_from_strings(beta, norb, "beta") << 1
@@ -1128,18 +1132,19 @@ def dets_from_mps(  # noqa: C901
             share = _spine(sites, qtot, cutoff, comm, xp)
             return _agreed(comm, lambda: search(cutoff, share))
 
-        # every rank's, summed in rank order
-        def total(
-            coeff: np.ndarray,
-        ) -> tuple[int, float]:
-            count, weight = zip(*comm.allgather((len(coeff), float(coeff @ coeff))))
-            return sum(count), sum(weight)
-
         if coeff_cutoff is not None:
             rows, coeff = walk(coeff_cutoff)
         else:
+            if max_dets is None:  # refused by the argument checks
+                raise ValueError(
+                    "dets_from_mps: give a coeff_cutoff, a max_dets, or both"
+                )
             rows, coeff = _seek(
-                len(sites), qtot, max_dets, walk, None if comm is None else total
+                len(sites),
+                qtot,
+                max_dets,
+                walk,
+                None if comm is None else functools.partial(_summed, comm),
             )
         if comm is not None and gather:
             merged = _gather_merged(
@@ -1435,7 +1440,7 @@ def _spine(
     joins: dict[int, Grown] = {}
     for k in range(len(sites)):
         out, fail = None, None
-        if rank == 0:
+        if levels is not None:  # rank 0
             try:
                 head, dealt = next(levels)
                 out = [(None, head, d) for d in dealt]
@@ -1459,6 +1464,12 @@ _RAISED_AS = {
 }
 
 
+def _summed(comm: Comm, coeff: np.ndarray) -> tuple[int, float]:
+    """The count and weight of every rank's coefficients, summed in rank order. Collective."""
+    count, weight = zip(*comm.allgather((len(coeff), float(coeff @ coeff))))
+    return sum(count), sum(weight)
+
+
 def _kind(e: Exception) -> str:
     """The name the other ranks raise `e` as: the first of `_RAISED_AS` it is, else RuntimeError."""
     return next(
@@ -1477,14 +1488,16 @@ def _agreed(comm: Comm, work: Callable[[], _T]) -> _T:
     kind (`_kind`) with its message, naming the rank.
     """
     try:
-        out, fail = work(), None
+        done, fail = (work(),), None
     except Exception as e:  # noqa: BLE001 -- raised again below, on every rank
-        out, fail = None, e
+        done, fail = None, e
     fails = comm.allgather(None if fail is None else (_kind(fail), str(fail)))
     first = next((r for r, f in enumerate(fails) if f is not None), None)
     if first is None:
-        return out
-    if first == comm.Get_rank():
+        if done is None:  # cannot be: this rank's failure would be in `fails`
+            raise RuntimeError("_agreed: no rank failed, yet there is no result")
+        return done[0]
+    if first == comm.Get_rank() and fail is not None:
         raise fail
     kind, msg = fails[first]
     raise _RAISED_AS.get(kind, RuntimeError)(f"rank {first} of {len(fails)}: {msg}")
@@ -1682,7 +1695,7 @@ def _to_device(
         stream = xp.cuda.get_current_stream()
         _staged(
             len(src),
-            lambda lo, hi, buf: dst[lo:hi].set(buf[: hi - lo], stream=stream),
+            lambda lo, hi, buf: dst[lo:hi].set(buf[: hi - lo], stream=stream),  # ty: ignore[missing-union-attribute]  -- a cupy array here
             lambda lo, hi, buf: np.copyto(buf[: hi - lo], src[lo:hi]),
             xp,
             upload=True,
@@ -1748,7 +1761,7 @@ def _staged(
 
 
 @contextlib.contextmanager
-def _device_call(xp: ModuleType) -> Iterator[None]:
+def _device_call(xp: ModuleType) -> Generator[None]:
     """A call's work on the device, nothing with numpy.
 
     cupy's pool is emptied first, as `_byte_budget` counts it free, `_async_allocator` is used
@@ -1766,7 +1779,7 @@ def _device_call(xp: ModuleType) -> Iterator[None]:
 
 
 @contextlib.contextmanager
-def _async_allocator(xp: ModuleType) -> Iterator[None]:
+def _async_allocator(xp: ModuleType) -> Generator[None]:
     """The search's allocator: cudaMallocAsync, since cupy's pool fragments on the walk's blocks.
 
     Its memory goes back to the device after. The current allocator where the device has no

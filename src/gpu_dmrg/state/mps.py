@@ -107,14 +107,19 @@ class Mps:
     same state: save it from one rank.
     """
 
-    def __init__(self, tensors: Tensors, bond_qs: BondQs, **meta: Any) -> None:
+    def __init__(
+        self,
+        tensors: Sequence[np.ndarray | None],
+        bond_qs: Sequence[Sequence[QN] | None],
+        **meta: Any,
+    ) -> None:
         """Validates the shapes against the bond tables; extra keywords become ``meta``."""
         mps_io.check_shapes(tensors, bond_qs)
-        self.tensors = [
+        self.tensors: Tensors = [
             None if t is None else np.ascontiguousarray(t, dtype=np.float64)
             for t in tensors
         ]
-        self.bond_qs = [
+        self.bond_qs: BondQs = [
             None if b is None else [(int(n), int(s)) for n, s in b] for b in bond_qs
         ]
         self.meta = dict(meta)
@@ -384,6 +389,8 @@ class Mps:
 
         # shapes against the tables, before algebra
         mps_io.check_shapes(tensors, bond_qs)
+        # Rebound rather than copied, so the sweep below frees each old site as it passes.
+        tensors, bond_qs = mps_io._complete_chain(tensors, bond_qs, "Mps.from_engine")
         # Only the sites left of the centre can be out of gauge, so a backward-ending state needs
         # one site swept and not the whole chain -- which also leaves the engine's own env bases
         # exactly as they were rather than replacing them with equivalent ones. In place, so a
@@ -478,14 +485,13 @@ class Mps:
         folded into K-2 unless it already is the engine's 4-state edge. ``order`` is passed on
         when recorded, so the overlap can refuse two different ones.
         """
-        self._require_measurable("export_state")
+        t, chain_qs = self._require_measurable("export_state")
         k_last = self.norb - 1
         if self.norb < 4:
             raise ValueError(
                 f"Mps.export_state: needs at least 4 orbitals, got {self.norb}"
             )
-        t = list(self.tensors)
-        q = [list(b) for b in self.bond_qs]
+        q = [list(b) for b in chain_qs]
         for k in range(1, self.norb):
             perm = _sector_order(q[k])
             if perm is not None:
@@ -535,8 +541,8 @@ class Mps:
 
     def to_quimb(self) -> MatrixProductState:
         """A `quimb.tensor.MatrixProductState` of symmray fermionic arrays (`mps_quimb`)."""
-        self._require_complete("to_quimb")
-        return mps_quimb.to_quimb(self.tensors, self.bond_qs)
+        tensors, bond_qs = self._require_complete("to_quimb")
+        return mps_quimb.to_quimb(tensors, bond_qs)
 
     @classmethod
     def from_quimb(cls, mps: MatrixProductState, **meta: Any) -> Mps:
@@ -578,26 +584,26 @@ class Mps:
         Needs pyscf. Refuses above ``max_dim`` string pairs rather than running for minutes --
         `fci_dim` is that number.
         """
-        self._require_measurable("to_fcivec")
+        tensors, _ = self._require_measurable("to_fcivec")
         ne = self.nelec
         if ne is None:
             raise ValueError("Mps.to_fcivec: no electron count; construct with n_elec=")
         dim = self.fci_dim()
-        if max_dim is not None and dim > max_dim:
+        if max_dim is not None and dim is not None and dim > max_dim:
             raise ValueError(
                 f"Mps.to_fcivec: {dim} string pairs is above max_dim={max_dim}; "
                 f"this walks the chain once per pair. Raise max_dim to force it."
             )
-        return ci_to_mps.mps_to_fcivec(self.tensors, self.norb, ne)
+        return ci_to_mps.mps_to_fcivec(tensors, self.norb, ne)
 
     def amplitude(self, occ: Sequence[int] | np.ndarray) -> float:
         """The coefficient of one occupation string (0/1/2/3 per orbital = empty/a/b/doubly)."""
-        self._require_measurable("amplitude")
+        tensors, _ = self._require_measurable("amplitude")
         if len(occ) != self.norb:
             raise ValueError(
                 f"Mps.amplitude: {len(occ)} occupations for {self.norb} orbitals"
             )
-        return ci_to_mps.mps_amplitude(self.tensors, occ)
+        return ci_to_mps.mps_amplitude(tensors, occ)
 
     def dets(
         self,
@@ -639,10 +645,10 @@ class Mps:
         ``comm`` shares the search over MPI ranks, collectively. Rank 0 returns the list and the
         other ranks ``None``; with ``gather=False`` each rank keeps its own share.
         """
-        self._require_measurable("dets")
+        tensors, bond_qs = self._require_measurable("dets")
         return mps_dets.dets_from_mps(
-            self.tensors,
-            self.bond_qs,
+            tensors,
+            bond_qs,
             coeff_cutoff=coeff_cutoff,
             max_dets=max_dets,
             pyscf_encoding=pyscf_encoding,
@@ -667,7 +673,7 @@ class Mps:
         reference_set: mps_dets.ReferenceSet | None = None,
     ) -> None:
         """`dets`, as a table of determinant, coefficient, weight and cumulative weight."""
-        occ, coeff = self.dets(
+        found = self.dets(
             coeff_cutoff=coeff_cutoff,
             max_dets=max_dets,
             max_frontier=max_frontier,
@@ -675,7 +681,9 @@ class Mps:
             order=order,
             reference_set=reference_set,
         )
-        mps_dets.print_dets(occ, coeff, show_limit)
+        if found is not None:  # None only off rank 0 of a comm, and none is passed
+            occ, coeff = found
+            mps_dets.print_dets(np.asarray(occ), np.asarray(coeff), show_limit)
 
     def _read_order(self, order: mps_dets.Order | None) -> mps_dets.Order | None:
         """The orbital map to apply: the argument, else the MPS's own, else none.
@@ -704,20 +712,19 @@ class Mps:
         does not crash, it returns a wrong energy. Structural, so an environment basis is fine to
         check -- it just has to be complete.
         """
-        self._require_complete("canonical_error")
-        return ci_to_mps.mps_canonical_error(self.tensors, side=side)
+        tensors, _ = self._require_complete("canonical_error")
+        return ci_to_mps.mps_canonical_error(tensors, side=side)
 
     def sparsity(self) -> tuple[int, int]:
         """``(block elements, dense elements)`` -- what the file stores against what it would."""
         return mps_io.sparsity(self.tensors, self.bond_qs)
 
-    def _require_complete(self, what: str) -> None:
-        if not self.is_complete:
-            absent = [k for k, t in enumerate(self.tensors) if t is None]
-            raise ValueError(f"Mps.{what}: sites {absent} are absent")
+    def _require_complete(self, what: str) -> tuple[list[np.ndarray], list[list[QN]]]:
+        """The sites and bonds, every one present, or a ValueError naming the absent sites."""
+        return mps_io._complete_chain(self.tensors, self.bond_qs, f"Mps.{what}")
 
-    def _require_measurable(self, what: str) -> None:
-        """`origin` decides, not the site count.
+    def _require_measurable(self, what: str) -> tuple[list[np.ndarray], list[list[QN]]]:
+        """The sites and bonds of a state that measures. `origin` decides, not the site count.
 
         Contracting an environment basis would return a plausible number that is not an amplitude
         of anything, and a site count cannot see that.
@@ -730,4 +737,4 @@ class Mps:
                 "instead: same retained state, with the centre, so it measures. (Or pass "
                 "origin=" + repr(ENGINE) + " if you have completed it yourself.)"
             )
-        self._require_complete(what)
+        return self._require_complete(what)

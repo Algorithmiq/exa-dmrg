@@ -45,7 +45,7 @@ def spin_square(
 
 def _spin_square_parts(
     mc: CASObject,
-    mo_coeff: tuple[np.ndarray, np.ndarray],
+    mo_coeff: np.ndarray | tuple[np.ndarray, np.ndarray],
     ci: object,
     ovlp: np.ndarray | None,
 ) -> tuple[float, float, float]:

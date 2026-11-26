@@ -237,7 +237,7 @@ def _reseed_seeds(sol: DMRGCI, reseed: Reseed) -> list[int]:
     exceed the target.
     """
     M = int(sol.max_bond)
-    if isinstance(reseed, (list, tuple)):
+    if isinstance(reseed, Sequence):
         want = [int(s) for s in reseed]
     else:
         # True keeps the default four-seed spread; an integer asks for that many seeds, not one

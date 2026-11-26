@@ -13,7 +13,6 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import numpy as np
-import numpy.typing as npt
 from pyscf import ao2mo, ci, gto, scf
 
 from gpu_dmrg.state.ci import DetList, Dets, ci_to_dets, cisd_dets
@@ -22,6 +21,8 @@ from gpu_dmrg.state.mps import Mps
 from .root_token import RootToken, is_token_list
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from mpi4py.MPI import Comm
     from pyscf.lib.logger import Logger
     from pyscf.scf.hf import SCF
@@ -210,7 +211,7 @@ def build_trial(  # noqa: C901
     Dmax: int | None,
     tol: float = 1e-8,
     max_dets: int | None = None,
-    order: npt.ArrayLike | None = None,
+    order: Sequence[int] | np.ndarray | None = None,
     comm: Comm | None = None,
     log: Logger | None = None,
 ) -> tuple[Mps | None, int | None, float]:
@@ -284,7 +285,8 @@ def build_trial(  # noqa: C901
     else:
         # Derived per rank rather than broadcast: a pure function of a value the caller already
         # set identically everywhere, so computing it locally keeps any error in it collective.
-        dets = ci_to_dets(guess, norb, nelec, tol=tol)
+        # asanyarray keeps an SCIvector, and its strings, as it is.
+        dets = ci_to_dets(np.asanyarray(guess), norb, nelec, tol=tol)
 
     # `tol` is the cut on determinants this function derived. A list the caller passed in is
     # theirs, and dropping entries below 1e-8 from it would discard coefficients they chose.

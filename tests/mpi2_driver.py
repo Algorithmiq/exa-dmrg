@@ -156,6 +156,7 @@ def main():
     from pyscf import gto, mcscf, scf
 
     import gpu_dmrg_scf
+    from gpu_dmrg.pyscf.sync import _RotateSynced
     from gpu_dmrg_scf import DMRGCI, DMRGSCF
 
     # ---------------------------------------------------------------- the system
@@ -418,7 +419,7 @@ def main():
     # returns quietly if pyscf renames it, so check the wrapper is really on. Waiting for the
     # ranks to drift apart takes many macroiterations and is a race.
     check(
-        isinstance(mcscf_run, gpu_dmrg_scf._RotateSynced),
+        isinstance(mcscf_run, _RotateSynced),
         "the micro-iteration count is rank-0 authoritative: _sync_micro_ wrapped rotate_orb_cc",
     )
     # Manual reproducer, not used by any gate: cap the macroiterations to keep a run short.

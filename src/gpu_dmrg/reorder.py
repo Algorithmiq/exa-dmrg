@@ -47,9 +47,15 @@ def reorder_integrals(h1e: H1e, eri: ERI, order: npt.ArrayLike) -> tuple[H1e, ER
     order = np.asarray(order, dtype=int)
     ix2, ix4 = np.ix_(order, order), np.ix_(order, order, order, order)
     if isinstance(h1e, (tuple, list)):
+        ha, hb = h1e
+        gaa, gab, gbb = eri
         return (
-            tuple(_c(np.asarray(x)[ix2]) for x in h1e),
-            tuple(_c(np.asarray(x)[ix4]) for x in eri),
+            (_c(np.asarray(ha)[ix2]), _c(np.asarray(hb)[ix2])),
+            (
+                _c(np.asarray(gaa)[ix4]),
+                _c(np.asarray(gab)[ix4]),
+                _c(np.asarray(gbb)[ix4]),
+            ),
         )
     return _c(np.asarray(h1e)[ix2]), _c(np.asarray(eri)[ix4])
 

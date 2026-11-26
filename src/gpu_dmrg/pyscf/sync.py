@@ -16,7 +16,7 @@ from .fcisolver import DMRGCI, CASObject
 from .spin import _spin_square_parts
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator, Sequence
+    from collections.abc import Callable, Generator, Iterator, Sequence
 
     from mpi4py.MPI import Comm
 
@@ -112,7 +112,7 @@ class _FinalizeSynced:
     """``_finalize``, then `sync_orbitals`. See `_sync_macro_`."""
 
     def _finalize(self) -> object:
-        out = super()._finalize()
+        out = super()._finalize()  # ty: ignore[missing-attribute]  -- mixed in front of a PySCF CAS class
         sync_orbitals(self)
         return out
 
@@ -125,8 +125,13 @@ class _SpinSquareLogged:
     RDMs, so this adds no collective. Nothing under ``want_s2 = False``.
     """
 
+    if TYPE_CHECKING:  # the PySCF CAS class this is mixed in front of
+        fcisolver: Any
+        mo_coeff: Any
+        ci: Any
+
     def _finalize(self) -> object:
-        out = super()._finalize()
+        out = super()._finalize()  # ty: ignore[missing-attribute]  -- mixed in front of a PySCF CAS class
         log = logger.new_logger(self)
         sol = self.fcisolver
         if log.verbose >= logger.NOTE and isinstance(sol, DMRGCI) and sol.want_s2:
@@ -147,12 +152,12 @@ class _RotateSynced:
     """``rotate_orb_cc`` on rank 0, its steps broadcast. See `_sync_micro_`."""
 
     def rotate_orb_cc(self, *args: Any, **kwargs: Any) -> Iterator[Any]:
-        prior = super().rotate_orb_cc
+        prior = super().rotate_orb_cc  # ty: ignore[missing-attribute]  -- mixed in front of a PySCF CASSCF class
         return _rank0_steps(_solver_comm(self), lambda: prior(*args, **kwargs))
 
 
 def _rank0_steps(
-    comm: Comm | None, start: Callable[[], Iterator[Any]]
+    comm: Comm | None, start: Callable[[], Generator[Any]]
 ) -> Iterator[Any]:
     """Yield the steps of ``start()``, run on rank 0 and broadcast to the others."""
     if comm is None or comm.Get_size() < 2:
@@ -167,7 +172,7 @@ def _rank0_steps(
             # The failure has to travel with the step. Raising on rank 0 alone leaves every
             # other rank waiting in this bcast for a message that is never sent.
             sent = None
-            if root:
+            if gen is not None:  # rank 0
                 try:
                     sent = (None, next(gen))
                 except StopIteration:

@@ -364,5 +364,21 @@ required-imports = ["from __future__ import annotations"]
 # here: https://docs.astral.sh/ty/reference/configuration/
 [tool.ty.src]
 # the test modules are not type-checked: they pass wrong types on purpose, and use mocks and
-# fixtures that a type checker can't follow (a pattern without `**/` only matches at the root)
-exclude = ["**/test_*.py"]
+# fixtures that a type checker can't follow (a pattern without `**/` only matches at the root).
+# Neither are the scripts: the examples, the figure generators, the multi-rank drivers that
+# mpirun starts and the mpo subproject, which has its own tooling
+exclude = [
+  "**/test_*.py",
+  "examples/**",
+  "docs/figures/**",
+  "packages/mpo/**",
+  "tests/*_mpi.py",
+  "tests/*_2rank.py",
+  "tests/mpi2_driver.py",
+  "tests/repro_*.py",
+]
+
+[tool.ty.analysis]
+# compiled modules without stubs: block2's, the mpo subproject's extension (built only with
+# GPU_DMRG_BUILD_MPO), and cupy, which installs on Linux only
+allowed-unresolved-imports = ["block2", "_dmrg_mpo", "cupy", "cupy.**"]

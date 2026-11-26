@@ -32,11 +32,14 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
 from .ci import QLOC, QN, Isometries, mps_env_isometries
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
 
 # The two shapes this module passes around, named so the signatures match the docstring above.
 Tensors = list[np.ndarray | None]  # one per site, None where nothing is held
@@ -103,6 +106,31 @@ def blocks_of(
     return out
 
 
+def _site_bonds(
+    bond_qs: Sequence[list[QN] | None], k: int, what: str
+) -> tuple[list[QN], list[QN]]:
+    """The two bond tables of site k, or a ValueError naming the absent one."""
+    ql, qr = bond_qs[k], bond_qs[k + 1]
+    if ql is None or qr is None:
+        raise ValueError(f"{what}: site {k} is present but bond {k} or {k + 1} is None")
+    return ql, qr
+
+
+def _complete_chain(
+    tensors: Sequence[np.ndarray | None],
+    bond_qs: Sequence[list[QN] | None],
+    what: str,
+) -> tuple[list[np.ndarray], list[list[QN]]]:
+    """The sites and bonds of a complete chain, or a ValueError naming the absent sites."""
+    absent = [k for k, t in enumerate(tensors) if t is None]
+    if absent:
+        raise ValueError(f"{what}: sites {absent} are absent")
+    gaps = [k for k, q in enumerate(bond_qs) if q is None]
+    if gaps:
+        raise ValueError(f"{what}: bonds {gaps} are absent")
+    return [t for t in tensors if t is not None], [q for q in bond_qs if q is not None]
+
+
 def sparsity(tensors: Tensors, bond_qs: BondQs) -> tuple[int, int]:
     """(block elements, dense elements) over the sites present."""
     blk = dense = 0
@@ -110,7 +138,7 @@ def sparsity(tensors: Tensors, bond_qs: BondQs) -> tuple[int, int]:
         if t is None:
             continue
         dense += int(np.prod(t.shape))
-        for _, (l0, l1), (r0, r1) in blocks_of(bond_qs[k], bond_qs[k + 1]):
+        for _, (l0, l1), (r0, r1) in blocks_of(*_site_bonds(bond_qs, k, "sparsity")):
             blk += (l1 - l0) * (r1 - r0)
     return blk, dense
 
@@ -137,7 +165,7 @@ def _starts(table: list[Any]) -> list[int]:
 
 def state_tensors(  # noqa: C901
     state: dict[str, Any], owned: bool = False
-) -> tuple[Tensors, BondQs, Tensors]:
+) -> tuple[Tensors, BondQs, list[np.ndarray]]:
     """A state dict -> site tensors, bond tables and the centre, bonds labelled by the charge to the right.
 
     Reads both layouts. The block layout's bonds are labelled by the part of the chain they span,
@@ -174,12 +202,15 @@ def state_tensors(  # noqa: C901
         blocks = sites[k]
         if blocks is None:
             continue
-        lb, rb = k, k + 1
-        t = np.zeros((len(labels[lb]), 4, len(labels[rb])))
+        ql, qr = _site_bonds(labels, k, "state_tensors")
+        sl, sr = starts[k], starts[k + 1]
+        if sl is None or sr is None:  # None exactly where the labels are
+            raise ValueError(f"state_tensors: site {k} is present but a bond is None")
+        t = np.zeros((len(ql), 4, len(qr)))
         for n, block, kept, arr in blocks:
             # left gauge: block rows on the left; right gauge: the block is (right x left)
-            ob, ib = (lb, rb) if left else (rb, lb)
-            o0, i0 = starts[ob][block], starts[ib][kept]
+            so, si = (sl, sr) if left else (sr, sl)
+            o0, i0 = so[block], si[kept]
             m = np.asarray(arr)
             if left:
                 t[o0 : o0 + m.shape[0], n, i0 : i0 + m.shape[1]] = m
@@ -188,29 +219,36 @@ def state_tensors(  # noqa: C901
         tensors[k] = t
         if owned:
             sites[k] = None
-    centre: Tensors = []
+    centre: list[np.ndarray] = []
     if state.get("centre"):
         cb = norb - 2 if left else 0
-        psi = np.zeros((len(labels[cb]), 4, 4, len(labels[cb + 2])))
+        ql, qr, sl, sr = labels[cb], labels[cb + 2], starts[cb], starts[cb + 2]
+        if ql is None or qr is None or sl is None or sr is None:
+            raise ValueError(
+                f"state_tensors: bond {cb} or {cb + 2} of the centre is None"
+            )
+        psi = np.zeros((len(ql), 4, 4, len(qr)))
         for blk in state["centre"]:
             ls, c1, c2, rs, m = blk[0], blk[1], blk[2], blk[3], np.asarray(blk[-1])
-            l0, r0 = starts[cb][ls], starts[cb + 2][rs]
+            l0, r0 = sl[ls], sr[rs]
             psi[l0 : l0 + m.shape[0], c1, c2, r0 : r0 + m.shape[1]] = m
         centre = [psi]
         if owned:
             state["centre"] = []
     bond_qs: BondQs = list(labels)
-    if (left or centre) and qtot is None:
-        raise ValueError(
-            "state_tensors: the state has no target to relabel its bonds by"
-        )
-    for b, q in enumerate(bond_qs):
-        if q is None:
-            continue
-        if left and not (centre and b == norb):  # labelled by the orbitals to the left
-            bond_qs[b] = [(qtot[0] - n, qtot[1] - s) for n, s in q]
-        elif not left and centre and b == 0:  # the vacuum left of the centre
-            bond_qs[b] = [qtot]
+    if left or centre:
+        if qtot is None:
+            raise ValueError(
+                "state_tensors: the state has no target to relabel its bonds by"
+            )
+        for b, q in enumerate(bond_qs):
+            if q is None:
+                continue
+            # in the left gauge, labelled by the orbitals to the left
+            if left and not (centre and b == norb):
+                bond_qs[b] = [(qtot[0] - n, qtot[1] - s) for n, s in q]
+            elif not left and centre and b == 0:  # the vacuum left of the centre
+                bond_qs[b] = [qtot]
     return tensors, bond_qs, centre
 
 
@@ -236,7 +274,9 @@ def isometries_to_tensors(iso: Isometries, norb: int) -> tuple[Tensors, BondQs]:
     return tensors, bond_qs
 
 
-def check_shapes(tensors: Tensors, bond_qs: BondQs) -> list[int]:
+def check_shapes(
+    tensors: Sequence[np.ndarray | None], bond_qs: Sequence[Sequence[QN] | None]
+) -> list[int]:
     """Shapes against the bond tables. Raises, or returns the sites present."""
     norb = len(tensors)
     if len(bond_qs) != norb + 1:
@@ -246,15 +286,18 @@ def check_shapes(tensors: Tensors, bond_qs: BondQs) -> list[int]:
     present = [k for k, t in enumerate(tensors) if t is not None]
     if not present:
         raise ValueError("check_shapes: no sites")
-    for k in present:
-        if bond_qs[k] is None or bond_qs[k + 1] is None:
+    for k, t in enumerate(tensors):
+        if t is None:
+            continue
+        ql, qr = bond_qs[k], bond_qs[k + 1]
+        if ql is None or qr is None:
             raise ValueError(
                 f"check_shapes: site {k} is present but bond {k} or {k + 1} is None"
             )
-        want = (len(bond_qs[k]), 4, len(bond_qs[k + 1]))
-        if np.shape(tensors[k]) != want:
+        want = (len(ql), 4, len(qr))
+        if np.shape(t) != want:
             raise ValueError(
-                f"check_shapes: site {k} is {np.shape(tensors[k])}, but the bond tables say {want}"
+                f"check_shapes: site {k} is {np.shape(t)}, but the bond tables say {want}"
             )
     return present
 
@@ -288,9 +331,8 @@ STRUCTURE_KEYS = ("format", "version", "sym", "norb", "phys_qn", "sites", "block
 
 def _site_records(
     k: int,
-    t: np.ndarray,
-    ql: list[QN],
-    qr: list[QN],
+    tensors: Tensors,
+    bond_qs: BondQs,
     tol: float,
     arrays: list,
     records: list,
@@ -302,7 +344,11 @@ def _site_records(
     Everything outside the blocks has to weigh at most ``tol`` (squared norm), or the file would hold a
     different state.
     """
-    t = np.ascontiguousarray(t, dtype=np.float64)
+    site = tensors[k]
+    if site is None:
+        raise ValueError(f"save_mps: site {k} is absent")
+    ql, qr = _site_bonds(bond_qs, k, "save_mps")
+    t = np.ascontiguousarray(site, dtype=np.float64)
     outside = np.ones(t.shape, dtype=bool)
     for n, (l0, l1), (r0, r1) in blocks_of(ql, qr):
         blk = np.ascontiguousarray(t[l0:l1, n, r0:r1])
@@ -357,9 +403,7 @@ def save_mps(
 
     arrays, records, off = [], [], 0
     for k in present:
-        off = _site_records(
-            k, tensors[k], bond_qs[k], bond_qs[k + 1], tol, arrays, records, off
-        )
+        off = _site_records(k, tensors, bond_qs, tol, arrays, records, off)
     head = _header(meta, norb, present, records, VERSION)
 
     out = {
@@ -371,7 +415,7 @@ def save_mps(
             out[f"bond{k}"] = np.asarray(q, dtype=np.int32).reshape(-1, 2)
     # Not compressed: the blocks are nonzero doubles, which barely deflate. `load_mps` reads
     # either.
-    np.savez(Path(path), **out)
+    np.savez(Path(path), **out)  # ty: ignore[invalid-argument-type]  -- the keys name arrays, none is allow_pickle
     return head
 
 
@@ -401,9 +445,7 @@ def save_mps_roots(  # noqa: C901
     present = check_shapes(tensors0, qs0)
     arrays, records, off = [], [], 0
     for k in present:
-        off = _site_records(
-            k, tensors0[k], qs0[k], qs0[k + 1], tol, arrays, records, off
-        )
+        off = _site_records(k, tensors0, qs0, tol, arrays, records, off)
     out: dict[str, np.ndarray] = {}
     for k, q in enumerate(qs0):
         if q is not None:
@@ -419,21 +461,22 @@ def save_mps_roots(  # noqa: C901
                     raise ValueError(f"save_mps_roots: root {i} has no bond {k}")
                 out[f"bond{k}_r{i}"] = np.asarray(q, dtype=np.int32).reshape(-1, 2)
         for k in present:
+            t, t0 = tensors[k], tensors0[k]
             same = (
                 qs[k] == qs0[k]
                 and qs[k + 1] == qs0[k + 1]
-                and np.array_equal(tensors[k], tensors0[k])
+                and t is not None
+                and t0 is not None
+                and np.array_equal(t, t0)
             )
             if not same:
-                off = _site_records(
-                    k, tensors[k], qs[k], qs[k + 1], tol, arrays, records, off, root=i
-                )
+                off = _site_records(k, tensors, qs, tol, arrays, records, off, root=i)
     head = _header(meta, norb, present, records, VERSION)
     head["nroots"] = len(roots)
     head["weights"] = [float(w) for w in weights]
     out["meta"] = np.array(json.dumps(head))
     out["data"] = np.concatenate(arrays) if arrays else np.zeros(0)
-    np.savez(Path(path), **out)
+    np.savez(Path(path), **out)  # ty: ignore[invalid-argument-type]  -- the keys name arrays, none is allow_pickle
     return head
 
 
@@ -498,11 +541,15 @@ def load_mps_roots(  # noqa: C901
     for i, qs in enumerate(roots_qs):
         tensors: Tensors = [None] * norb if i == 0 else list(roots[0][0])
         for k in own[i]:
-            tensors[k] = np.zeros((len(qs[k]), 4, len(qs[k + 1])))
+            ql, qr = _site_bonds(qs, k, "load_mps")
+            tensors[k] = np.zeros((len(ql), 4, len(qr)))
         roots.append((tensors, qs))
     allowed = [
         {
-            k: {(n, tuple(lr), tuple(rr)) for n, lr, rr in blocks_of(qs[k], qs[k + 1])}
+            k: {
+                (n, tuple(lr), tuple(rr))
+                for n, lr, rr in blocks_of(*_site_bonds(qs, k, "load_mps"))
+            }
             for k in own[i]
         }
         for i, (_, qs) in enumerate(roots)
@@ -516,11 +563,12 @@ def load_mps_roots(  # noqa: C901
                 f"load_mps: site {k} block (n={n}, rows {l0}:{l1}, cols {r0}:{r1}) "
                 "is not charge-allowed by the bond tables in the same file"
             )
+        t = roots[i][0][k]
+        if t is None:  # `allowed` holds only the sites the root holds
+            raise ValueError(f"load_mps: root {i} holds no site {k}")
         size = (l1 - l0) * (r1 - r0)
         off = int(rec["off"])
-        roots[i][0][k][l0:l1, n, r0:r1] = data[off : off + size].reshape(
-            l1 - l0, r1 - r0
-        )
+        t[l0:l1, n, r0:r1] = data[off : off + size].reshape(l1 - l0, r1 - r0)
     return roots, head
 
 

@@ -26,8 +26,11 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from .ci import QLOC, QN
+from .io import _complete_chain
 
 if TYPE_CHECKING:  # pragma: no cover
+    from collections.abc import Sequence
+
     from quimb.tensor import MatrixProductState
     from symmray import U1U1FermionicArray
 
@@ -128,20 +131,18 @@ def _site_array(
     )
 
 
-def to_quimb(tensors: Tensors, bond_qs: BondQs) -> MatrixProductState:
+def to_quimb(
+    tensors: Sequence[np.ndarray | None], bond_qs: Sequence[list[QN] | None]
+) -> MatrixProductState:
     """A complete MPS -> `quimb.tensor.MatrixProductState` of symmray fermionic arrays."""
     import quimb.tensor as qtn  # noqa: PLC0415 -- the optional extra `quimb`
 
-    if any(t is None for t in tensors):
-        missing = [k for k, t in enumerate(tensors) if t is None]
-        raise ValueError(
-            f"to_quimb: needs a complete MPS, orbitals {missing} are absent"
-        )
-    norb = len(tensors)
+    sites, bond_tables = _complete_chain(tensors, bond_qs, "to_quimb")
+    norb = len(sites)
 
-    bonds = [_bond(q) for q in bond_qs]
+    bonds = [_bond(q) for q in bond_tables]
     arrays = []
-    for k, t in enumerate(tensors):
+    for k, t in enumerate(sites):
         (pl, wl), (pr, wr) = bonds[k], bonds[k + 1]
         tp = np.ascontiguousarray(t[pl][:, :, pr])
         arrays.append(_site_array(tp, wl, wr, k, norb))
@@ -157,7 +158,9 @@ def to_quimb(tensors: Tensors, bond_qs: BondQs) -> MatrixProductState:
     )
 
 
-def from_quimb(mps: MatrixProductState) -> tuple[Tensors, BondQs]:
+def from_quimb(
+    mps: MatrixProductState,
+) -> tuple[list[np.ndarray], list[list[QN]]]:
     """The inverse: ``(tensors, bond_qs)`` with the physical axis back in 0/a/b/2 order.
 
     Bonds stay in symmray's sorted order, so a second round trip is exact.
@@ -176,7 +179,8 @@ def from_quimb(mps: MatrixProductState) -> tuple[Tensors, BondQs]:
         # the physical axis holds only the charges this site reaches; widen it back to four.
         wide = np.zeros((*dense.shape[:pos], 4, *dense.shape[pos + 1 :]))
         for j, c in enumerate(arr.indices[pos].chargemap):
-            src, tgt = [slice(None)] * dense.ndim, [slice(None)] * dense.ndim
+            src: list[slice | int] = [slice(None)] * dense.ndim
+            tgt: list[slice | int] = [slice(None)] * dense.ndim
             src[pos], tgt[pos] = j, digit[c]
             wide[tuple(tgt)] = dense[tuple(src)]
 
@@ -199,4 +203,4 @@ def from_quimb(mps: MatrixProductState) -> tuple[Tensors, BondQs]:
     c = mps[0].data.charge
     bond_qs[0] = [_qn((-int(c[0]), -int(c[1])))]
     bond_qs[norb] = [(0, 0)]
-    return tensors, bond_qs
+    return _complete_chain(tensors, bond_qs, "from_quimb")
