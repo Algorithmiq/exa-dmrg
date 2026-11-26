@@ -50,7 +50,8 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-if TYPE_CHECKING:  # pyscf stays out of this module's runtime imports -- see the docstring
+# pyscf stays out of this module's runtime imports -- see the docstring
+if TYPE_CHECKING:
     from pyscf.ci.cisd import CISD
 
 __all__ = [
@@ -78,7 +79,8 @@ QN = tuple[int, int]  # (N, 2Sz)
 DetList = list[tuple[tuple[int, int], float]]  # [((alpha_str, beta_str), coeff), ...]
 OccForm = tuple[np.ndarray, np.ndarray]  # (occ (ndet, ncas) uint8, coeff (ndet,) float)
 Dets = DetList | OccForm
-Isometries = dict[str, Any]  # an isometry chain: a state dict (`Dmrg.trial_mps`) without a centre
+# an isometry chain: a state dict (`Dmrg.trial_mps`) without a centre
+Isometries = dict[str, Any]
 
 QLOC = [(0, 0), (1, 1), (1, -1), (2, 0)]  # 0, a, b, 2  ->  (dN, d2Sz)
 _QN = np.array(QLOC, dtype=np.int64)
@@ -97,7 +99,11 @@ def _is_occ_form(dets: object) -> bool:
     forms are otherwise both "a length-2 sequence" and guessing between them is exactly the kind
     of silent misread this module exists to avoid.
     """
-    return isinstance(dets, tuple) and len(dets) == 2 and getattr(dets[0], "ndim", None) == 2
+    return (
+        isinstance(dets, tuple)
+        and len(dets) == 2
+        and getattr(dets[0], "ndim", None) == 2
+    )
 
 
 def _occ_from_strings(strings: Sequence[int], ncas: int, which: str) -> np.ndarray:
@@ -115,19 +121,29 @@ def _occ_from_strings(strings: Sequence[int], ncas: int, which: str) -> np.ndarr
             "numpy int64 array whose bit 63 is set arrives here as a negative int; use the "
             "(occ, coeff) occupation form instead)"
         ) from None
-    bits = np.unpackbits(np.frombuffer(buf, dtype=np.uint8).reshape(-1, nbytes), axis=1, bitorder="little")
+    bits = np.unpackbits(
+        np.frombuffer(buf, dtype=np.uint8).reshape(-1, nbytes),
+        axis=1,
+        bitorder="little",
+    )
     if bits[:, ncas:].any():
-        raise ValueError(f"as_dets: a {which} string occupies an orbital at or above index {ncas}, but ncas = {ncas}")
+        raise ValueError(
+            f"as_dets: a {which} string occupies an orbital at or above index {ncas}, but ncas = {ncas}"
+        )
     return np.ascontiguousarray(bits[:, :ncas])
 
 
 def _strings_from_occ(bits: np.ndarray) -> list[int]:
     """(ndet, ncas) 0/1 bits -> list of Python ints. The inverse of `_occ_from_strings`."""
-    packed = np.packbits(np.ascontiguousarray(bits, dtype=np.uint8), axis=1, bitorder="little")
+    packed = np.packbits(
+        np.ascontiguousarray(bits, dtype=np.uint8), axis=1, bitorder="little"
+    )
     return [int.from_bytes(row.tobytes(), "little") for row in packed]
 
 
-def as_dets(dets: Dets, ncas: int, max_dets: int | None = None, min_coeff: float = 0.0) -> OccForm:
+def as_dets(
+    dets: Dets, ncas: int, max_dets: int | None = None, min_coeff: float = 0.0
+) -> OccForm:
     """Any accepted determinant encoding -> ``(occ uint8 (ndet, ncas), coeff float (ndet,))``.
 
     The two encodings and what they share are described in the module docstring. The output is
@@ -161,7 +177,9 @@ def as_dets(dets: Dets, ncas: int, max_dets: int | None = None, min_coeff: float
                 f"{(len(coeff),)}, expected ({len(coeff)}, {ncas})"
             )
         if len(occ) and occ.max() > 3:
-            raise ValueError(f"as_dets: occupations must be 0/1/2/3 = empty/alpha/beta/doubly, got {occ.max()}")
+            raise ValueError(
+                f"as_dets: occupations must be 0/1/2/3 = empty/alpha/beta/doubly, got {occ.max()}"
+            )
     else:
         if not len(dets):
             return np.zeros((0, ncas), dtype=np.uint8), np.zeros(0)
@@ -198,15 +216,20 @@ def interleave_sign(occ: np.ndarray, xp: ModuleType = np) -> np.ndarray:
     occ = xp.asarray(occ, dtype=np.uint8)
     a, b = occ & 1, occ >> 1
     # Only the parity is used, and uint8 keeps it: a count that wraps at 256 keeps its low bit.
-    suffix = xp.cumsum(a[:, ::-1], axis=1, dtype=np.uint8)[:, ::-1] - a  # strictly p > q
-    nperm = (b & suffix).sum(1, dtype=np.uint8)  # b is 0/1, so b & suffix has the parity of b * suffix
+    # strictly p > q
+    suffix = xp.cumsum(a[:, ::-1], axis=1, dtype=np.uint8)[:, ::-1] - a
+    # b is 0/1, so b & suffix has the parity of b * suffix
+    nperm = (b & suffix).sum(1, dtype=np.uint8)
     return 1.0 - 2.0 * (nperm & 1)
 
 
-_RELABEL_ROWS = 1 << 14  # determinants per `relabel_sign` GEMM; 2^12 to 2^16 time the same
+# determinants per `relabel_sign` GEMM; 2^12 to 2^16 time the same
+_RELABEL_ROWS = 1 << 14
 
 
-def relabel_sign(occ_site: np.ndarray, order: Sequence[int] | np.ndarray, xp: ModuleType = np) -> np.ndarray:
+def relabel_sign(
+    occ_site: np.ndarray, order: Sequence[int] | np.ndarray, xp: ModuleType = np
+) -> np.ndarray:
     """The sign that carries PySCF-convention coefficients between site and orbital order.
 
         occ_site  (ndet, norb) occupations in site order, site 0 first
@@ -224,7 +247,9 @@ def relabel_sign(occ_site: np.ndarray, order: Sequence[int] | np.ndarray, xp: Mo
     """
     site_to_orb = np.asarray(order, dtype=np.int64)
     # M[i, j] marks the site pairs i < j whose orbitals the permutation swaps the order of.
-    M = xp.asarray(np.triu(site_to_orb[:, None] > site_to_orb[None, :], k=1).astype(np.float32))
+    M = xp.asarray(
+        np.triu(site_to_orb[:, None] > site_to_orb[None, :], k=1).astype(np.float32)
+    )
     occ_site = xp.asarray(occ_site, dtype=np.uint8)
     sign = xp.empty(len(occ_site))
     # One GEMM per spin and block of rows, then a row dot. float32 is exact: every count is an
@@ -239,7 +264,9 @@ def relabel_sign(occ_site: np.ndarray, order: Sequence[int] | np.ndarray, xp: Mo
     return sign
 
 
-def ci_encoding(dets: Dets, ncas: int, verbose: bool = False) -> tuple[np.ndarray, np.ndarray]:
+def ci_encoding(
+    dets: Dets, ncas: int, verbose: bool = False
+) -> tuple[np.ndarray, np.ndarray]:
     """Determinant list -> ``(occ, dvals)``, applying the paper's Eq. (13) phase.
 
     PySCF orders a determinant's creation operators by SPIN — every ``a+`` then every ``b+`` —
@@ -276,7 +303,11 @@ def _qkey(q: QN) -> QN:
 
 
 def dets_to_mps(
-    dets: np.ndarray, dvals: np.ndarray, ncas: int, Dmax: int | None = None, tol: float = 1e-12
+    dets: np.ndarray,
+    dvals: np.ndarray,
+    ncas: int,
+    Dmax: int | None = None,
+    tol: float = 1e-12,
 ) -> tuple[list[np.ndarray], list[list[QN]], float]:
     """CI wavefunction -> RIGHT-canonical MPS, per Li 2021 (Electron. Struct. 3 014001) §2.2.
 
@@ -341,7 +372,8 @@ def dets_to_mps(
         neq = ds[1:] != ds[:-1]
         if not neq.any(axis=1).all():
             raise ValueError("dets_to_mps: duplicate determinants in `dets`")
-        acc = np.logical_or.accumulate(neq, axis=1)  # acc[k, i]: ds[k+1] differs by orbital <= i
+        # acc[k, i]: ds[k+1] differs by orbital <= i
+        acc = np.logical_or.accumulate(neq, axis=1)
     else:
         acc = np.zeros((0, ncas), dtype=bool)
 
@@ -377,7 +409,8 @@ def dets_to_mps(
         brk = np.concatenate(([True], acc[:, i - 1]))
         return np.cumsum(brk) - 1, np.flatnonzero(brk)
 
-    qright = np.zeros((1, 2), dtype=np.int32)  # renormalized basis of orbitals i+1..ncas-1
+    # renormalized basis of orbitals i+1..ncas-1
+    qright = np.zeros((1, 2), dtype=np.int32)
     tensors = [None] * ncas
     bond_qs = [None] * (ncas + 1)
     bond_qs[ncas] = [(0, 0)]
@@ -438,7 +471,9 @@ def dets_to_mps(
         if Dmax is not None:
             kept = kept[:Dmax]
         if not len(kept):
-            raise ValueError(f"dets_to_mps: bond {i} truncated to nothing (tol={tol:g})")
+            raise ValueError(
+                f"dets_to_mps: bond {i} truncated to nothing (tol={tol:g})"
+            )
         mask = np.zeros(len(allsv), dtype=bool)
         mask[kept] = True
         disc += float((allsv[~mask] ** 2).sum())
@@ -525,7 +560,8 @@ def mps_schmidt_weights(tensors: list[np.ndarray]) -> list[np.ndarray]:
     out = [np.ones(1)]
     for t in tensors:
         x = e @ t.reshape(t.shape[0], -1)  # sum_b e[a,b] t[b,n,c], rows a
-        e = t.reshape(-1, t.shape[2]).T @ x.reshape(-1, t.shape[2])  # then sum_(a,n) t[a,n,m] x[a,n,c]
+        # then sum_(a,n) t[a,n,m] x[a,n,c]
+        e = t.reshape(-1, t.shape[2]).T @ x.reshape(-1, t.shape[2])
         out.append(np.clip(np.linalg.eigvalsh(e)[::-1], 0.0, None))
     return out
 
@@ -632,12 +668,15 @@ def right_canonicalize(
         tensors[k] = t.reshape(tot, 4, dr)
         bond_qs[k] = newq
         prev = tensors[k - 1]
-        tensors[k - 1] = (prev.reshape(-1, dl) @ carry).reshape(prev.shape[0], 4, tot)  # a GEMM, not einsum
+        # a GEMM, not einsum
+        tensors[k - 1] = (prev.reshape(-1, dl) @ carry).reshape(prev.shape[0], 4, tot)
 
     return tensors, bond_qs, dropped
 
 
-def mps_to_fcivec(tensors: list[np.ndarray], norb: int, nelec: tuple[int, int]) -> np.ndarray:
+def mps_to_fcivec(
+    tensors: list[np.ndarray], norb: int, nelec: tuple[int, int]
+) -> np.ndarray:
     """Contract the chain back into a PySCF FCI-shaped array.
 
     The inverse of ``ci_to_dets`` -> ``ci_encoding`` -> ``dets_to_mps``.
@@ -664,13 +703,18 @@ def mps_to_fcivec(tensors: list[np.ndarray], norb: int, nelec: tuple[int, int]) 
         sa = int(strsa[ia])
         for ib in range(len(strsb)):
             sb = int(strsb[ib])
-            occ = [(1 if sa >> i & 1 else 0) + (2 if sb >> i & 1 else 0) for i in range(norb)]
+            occ = [
+                (1 if sa >> i & 1 else 0) + (2 if sb >> i & 1 else 0)
+                for i in range(norb)
+            ]
             sign = interleave_sign(np.array([occ], dtype=np.uint8))[0]
             vec[ia, ib] = mps_amplitude(tensors, occ) * sign
     return vec
 
 
-def mps_env_isometries(tensors: list[np.ndarray | None], bond_qs: list[list[QN] | None]) -> Isometries:
+def mps_env_isometries(
+    tensors: list[np.ndarray | None], bond_qs: list[list[QN] | None]
+) -> Isometries:
     """A right-canonical MPS -> the isometry chain `Dmrg.trial_mps` takes, sites 1..K-2.
 
     The engine's state dict in its dense layout: the site tensors ``T[l, n, r]`` of sites
@@ -688,13 +732,17 @@ def mps_env_isometries(tensors: list[np.ndarray | None], bond_qs: list[list[QN] 
     """
     K = len(tensors)
     if len(bond_qs) != K + 1:
-        raise ValueError(f"mps_env_isometries: expected {K + 1} bonds, got {len(bond_qs)}")
+        raise ValueError(
+            f"mps_env_isometries: expected {K + 1} bonds, got {len(bond_qs)}"
+        )
     sites: list[np.ndarray | None] = [None] * K
     bonds: list[list[QN] | None] = [None] * (K + 1)
     for k in range(1, K - 1):
         t = tensors[k]
         if t is None:
-            raise ValueError(f"mps_env_isometries: site {k} is absent; a trial start is sites 1..{K - 2}")
+            raise ValueError(
+                f"mps_env_isometries: site {k} is absent; a trial start is sites 1..{K - 2}"
+            )
         sites[k] = np.ascontiguousarray(t, dtype=np.float64)
         bonds[k] = [(int(n), int(s)) for n, s in bond_qs[k]]
     last = [(int(n), int(s)) for n, s in bond_qs[K - 1]]
@@ -736,7 +784,12 @@ def _pad_to_init_block(t: np.ndarray, block_qs: list[QN]) -> np.ndarray:
 
 
 def ci_to_dets(
-    civec: np.ndarray, norb: int, nelec: tuple[int, int], ncore: int = 0, tol: float = 1e-8, max_dets: int | None = None
+    civec: np.ndarray,
+    norb: int,
+    nelec: tuple[int, int],
+    ncore: int = 0,
+    tol: float = 1e-8,
+    max_dets: int | None = None,
 ) -> DetList:
     """Dense FCI/CASCI vector or ``SCIvector`` -> ``[((alpha_str, beta_str), coeff), ...]``.
 
@@ -773,14 +826,19 @@ def ci_to_dets(
         )
     core = (1 << ncore) - 1
     dets = [
-        (((int(strsa[ia]) << ncore) | core, (int(strsb[ib]) << ncore) | core), arr[ia, ib])
+        (
+            ((int(strsa[ia]) << ncore) | core, (int(strsb[ib]) << ncore) | core),
+            arr[ia, ib],
+        )
         for ia, ib in zip(*np.where(abs(arr) > tol))
     ]
     dets.sort(key=lambda x: -abs(x[1]))
     return dets if max_dets is None else dets[:max_dets]
 
 
-def _leading_frozen(frozen: int | Sequence[int] | Sequence[Sequence[int]] | np.ndarray | None) -> int:
+def _leading_frozen(
+    frozen: int | Sequence[int] | Sequence[Sequence[int]] | np.ndarray | None,
+) -> int:
     """Frozen-orbital count for a LEADING closed block; raises for anything else.
 
     Only a leading block is accepted because that is the case in which the frozen orbitals
@@ -794,7 +852,10 @@ def _leading_frozen(frozen: int | Sequence[int] | Sequence[Sequence[int]] | np.n
         return 0
     if isinstance(frozen, (int, np.integer)):
         return int(frozen)
-    f = [sorted(int(x) for x in np.ravel(s)) for s in (frozen if np.ndim(frozen[0]) > 0 else (frozen,))]
+    f = [
+        sorted(int(x) for x in np.ravel(s))
+        for s in (frozen if np.ndim(frozen[0]) > 0 else (frozen,))
+    ]
     if len(f) == 2 and f[0] != f[1]:
         raise NotImplementedError(
             f"cisd_dets: alpha and beta frozen sets differ ({f[0]} vs {f[1]}); the alpha and "
@@ -890,7 +951,12 @@ def cisd_dets(
     for s, v in zip(s1b, c1b.ravel() * t1signb):
         out.append((det(refa, s), float(v)))
 
-    ab = np.einsum("i,j,ij->ij", t1signa, t1signb, c2ab.transpose(0, 2, 1, 3).reshape(nocca * nvira, -1))
+    ab = np.einsum(
+        "i,j,ij->ij",
+        t1signa,
+        t1signb,
+        c2ab.transpose(0, 2, 1, 3).reshape(nocca * nvira, -1),
+    )
     for i, j in zip(*np.where(abs(ab) > tol)):
         out.append((det(s1a[i], s1b[j]), float(ab[i, j])))
 
@@ -1012,11 +1078,17 @@ if __name__ == "__main__":
 
     # The invariants the engine trial depends on, checked rather than asserted in prose.
     d, dv = encoded
-    print("max |MPS(det) - coeff|:", max(abs(mps_amplitude(tensors, cfg) - c) for cfg, c in zip(d, dv)))  # noqa: T201
+    print(  # noqa: T201
+        "max |MPS(det) - coeff|:",
+        max(abs(mps_amplitude(tensors, cfg) - c) for cfg, c in zip(d, dv)),
+    )
     print("right-canonical error per site:", mps_canonical_error(tensors, "right"))  # noqa: T201
 
     iso, disc = dets_to_isometries(dets, norb, Dmax=16)
-    print("isometry chain (sites 1..K-2) shapes:", [t.shape for t in iso["sites"] if t is not None])  # noqa: T201
+    print(  # noqa: T201
+        "isometry chain (sites 1..K-2) shapes:",
+        [t.shape for t in iso["sites"] if t is not None],
+    )
 
     # And the reordering sign, which is the other convention that fails silently: permuting the
     # determinants and permuting them back has to return the input exactly.

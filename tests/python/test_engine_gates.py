@@ -39,7 +39,9 @@ import numpy
 from _common import requires_engine
 from pyscf import gto, mcscf, scf
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "python"))
+sys.path.insert(
+    0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "python")
+)
 from gpu_dmrg_scf import DMRGCI
 
 NCAS, NELECAS = 6, 6
@@ -106,11 +108,16 @@ class TestSameMathGatesAreBitIdentical(unittest.TestCase):
             self.assertEqual(
                 case.energy,
                 self.base.energy,
-                "%s changed the energy by %.3e — a same-math gate must be bit-identical" % (label, de),
+                "%s changed the energy by %.3e — a same-math gate must be bit-identical"
+                % (label, de),
             )
-            self.assertEqual(case.dw, self.base.dw, "%s changed the discarded weight" % label)
+            self.assertEqual(
+                case.dw, self.base.dw, "%s changed the discarded weight" % label
+            )
         else:
-            self.assertLessEqual(de, energy_atol, "%s moved the energy by %.3e" % (label, de))
+            self.assertLessEqual(
+                de, energy_atol, "%s moved the energy by %.3e" % (label, de)
+            )
         d1 = float(numpy.abs(case.dm1 - self.base.dm1).max())
         d2 = float(numpy.abs(case.dm2 - self.base.dm2).max())
         self.assertLessEqual(d1, rdm_atol, "%s moved dm1 by %.3e" % (label, d1))
@@ -127,30 +134,46 @@ class TestSameMathGatesAreBitIdentical(unittest.TestCase):
         self.assertGreater(
             self.base.dw,
             1e-12,
-            "max_bond = %d discarded nothing — the bit-identity assertions would be vacuous" % MAX_BOND,
+            "max_bond = %d discarded nothing — the bit-identity assertions would be vacuous"
+            % MAX_BOND,
         )
         ref = mcscf.CASCI(scf.RHF(self.mol).run(), NCAS, NELECAS).run().e_tot
         self.assertGreater(
-            self.base.energy, ref - 1e-9, "DMRG below CASCI by %.3e — not variational" % (ref - self.base.energy)
+            self.base.energy,
+            ref - 1e-9,
+            "DMRG below CASCI by %.3e — not variational" % (ref - self.base.energy),
         )
-        self.assertLess(self.base.energy - ref, 1e-6, "max_bond = %d should recover CASCI on this case" % MAX_BOND)
+        self.assertLess(
+            self.base.energy - ref,
+            1e-6,
+            "max_bond = %d should recover CASCI on this case" % MAX_BOND,
+        )
 
     def test_ooc_matches_in_ram(self):
         self.assert_bit_identical(self.case(ooc=True), "ooc=True")
 
     def test_ab_offload_kill_switch(self):
         # auto-ON under gpu+ooc, so this pair is the offload's real A/B
-        self.assert_bit_identical(self.case(ooc=True, tuning={"ab_offload": 0}), "ooc + ab_offload=0")
+        self.assert_bit_identical(
+            self.case(ooc=True, tuning={"ab_offload": 0}), "ooc + ab_offload=0"
+        )
 
     def test_rolling_forming_matches_resident(self):
-        self.assert_bit_identical(self.case(tuning={"form_resident": 0}), "form_resident=0")
+        self.assert_bit_identical(
+            self.case(tuning={"form_resident": 0}), "form_resident=0"
+        )
 
     def test_host_materialized_comp_ops_match_device_forming(self):
-        self.assert_bit_identical(self.case(tuning={"no_compshell": True}), "no_compshell")
+        self.assert_bit_identical(
+            self.case(tuning={"no_compshell": True}), "no_compshell"
+        )
 
     def test_one_column_grid_matches_1d(self):
         """A 2D grid of one column is the 1D distribution."""
-        self.assert_bit_identical(self.case(distribution="2d", dist2d_cols=1), "distribution='2d', dist2d_cols=1")
+        self.assert_bit_identical(
+            self.case(distribution="2d", dist2d_cols=1),
+            "distribution='2d', dist2d_cols=1",
+        )
 
 
 @requires_engine
@@ -172,23 +195,48 @@ class TestGatesThatChangeTheNumbers(unittest.TestCase):
         land several mHa away (bd=8 on this case gets 5.4 mHa WORSE at dav_rtol=1e-9).
         Gating that behaviour here would gate the truncated optimization, not the refinement.
         """
-        base = GateCase(self.mol, self.h1e, self.eri, self.ecore, max_bond=LOSSLESS_BOND)
-        self.assertLess(base.dw, 1e-12, "bond %d was expected to be lossless, got dw = %.3e" % (LOSSLESS_BOND, base.dw))
-        case = GateCase(self.mol, self.h1e, self.eri, self.ecore, max_bond=LOSSLESS_BOND, tuning={"dav_rtol": 1e-9})
+        base = GateCase(
+            self.mol, self.h1e, self.eri, self.ecore, max_bond=LOSSLESS_BOND
+        )
+        self.assertLess(
+            base.dw,
+            1e-12,
+            "bond %d was expected to be lossless, got dw = %.3e"
+            % (LOSSLESS_BOND, base.dw),
+        )
+        case = GateCase(
+            self.mol,
+            self.h1e,
+            self.eri,
+            self.ecore,
+            max_bond=LOSSLESS_BOND,
+            tuning={"dav_rtol": 1e-9},
+        )
         self.assertLess(abs(case.energy - base.energy), 1e-10)
         self.assertGreater(
-            float(numpy.abs(case.dm1 - base.dm1).max()), 0.0, "dav_rtol=1e-9 changed nothing — gate not applied?"
+            float(numpy.abs(case.dm1 - base.dm1).max()),
+            0.0,
+            "dav_rtol=1e-9 changed nothing — gate not applied?",
         )
 
     def test_float_ab_spill_moves_the_result_at_float_precision(self):
         """`ab_spill_fp32` writes the spilled A/B as float (the A/B offload, on under gpu + ooc):
         the energy and the RDMs move, but only at the level of float precision."""
         base = GateCase(self.mol, self.h1e, self.eri, self.ecore, ooc=True)
-        case = GateCase(self.mol, self.h1e, self.eri, self.ecore, ooc=True, tuning={"ab_spill_fp32": 1})
+        case = GateCase(
+            self.mol,
+            self.h1e,
+            self.eri,
+            self.ecore,
+            ooc=True,
+            tuning={"ab_spill_fp32": 1},
+        )
         de = abs(case.energy - base.energy)
         d1 = float(numpy.abs(case.dm1 - base.dm1).max())
         d2 = float(numpy.abs(case.dm2 - base.dm2).max())
-        self.assertGreater(de + d1 + d2, 0.0, "ab_spill_fp32 changed nothing — gate not applied?")
+        self.assertGreater(
+            de + d1 + d2, 0.0, "ab_spill_fp32 changed nothing — gate not applied?"
+        )
         self.assertLess(de, 1e-6, "ab_spill_fp32 moved the energy by %.3e" % de)
         self.assertLess(d1, 1e-5, "ab_spill_fp32 moved dm1 by %.3e" % d1)
         self.assertLess(d2, 1e-5, "ab_spill_fp32 moved dm2 by %.3e" % d2)
@@ -252,7 +300,12 @@ class TestGatePlumbing(unittest.TestCase):
 
     def test_every_set_gate_reaches_the_payload(self):
         # "/tmp/x" is a marker, never opened: the gate is that the string reaches the payload.
-        sol = self.solver(ooc=True, n_threads=2, scratch_dir="/tmp/x", tuning={"dav_rtol": 1e-9})  # noqa: S108
+        sol = self.solver(
+            ooc=True,
+            n_threads=2,
+            scratch_dir="/tmp/x",  # noqa: S108
+            tuning={"dav_rtol": 1e-9},
+        )
         self.assertEqual(
             sol._engine_kwargs(),
             {
@@ -296,7 +349,9 @@ class TestGatePlumbing(unittest.TestCase):
     def test_unknown_tuning_key_raises_and_names_the_key(self):
         _mol, h1e, eri, ecore = _integrals()
         with self.assertRaises(RuntimeError) as caught:
-            self.solver(tuning={"not_a_real_gate": 1}).kernel(h1e, eri, NCAS, NELECAS, ecore=ecore)
+            self.solver(tuning={"not_a_real_gate": 1}).kernel(
+                h1e, eri, NCAS, NELECAS, ecore=ecore
+            )
         self.assertIn("not_a_real_gate", str(caught.exception))
 
     @requires_engine
@@ -320,7 +375,9 @@ class TestGatePlumbing(unittest.TestCase):
         _mol, h1e, eri, ecore = _integrals()
         for value in (1, "yes"):
             with self.subTest(value=value), self.assertRaises(RuntimeError):
-                self.solver(tuning={"no_compshell": value}).kernel(h1e, eri, NCAS, NELECAS, ecore=ecore)
+                self.solver(tuning={"no_compshell": value}).kernel(
+                    h1e, eri, NCAS, NELECAS, ecore=ecore
+                )
 
     @requires_engine
     def test_scratch_dir_is_where_the_ooc_pager_writes(self):
@@ -331,13 +388,20 @@ class TestGatePlumbing(unittest.TestCase):
             sol = self.solver(ooc=True, scratch_dir=scratch)
             sol.kernel(h1e, eri, NCAS, NELECAS, ecore=ecore)
             entries = os.listdir(scratch)
-            self.assertEqual(len(entries), 1, "expected one compop scratch subdirectory, got %r" % (entries,))
+            self.assertEqual(
+                len(entries),
+                1,
+                "expected one compop scratch subdirectory, got %r" % (entries,),
+            )
             self.assertTrue(entries[0].startswith("compop_ooc_"))
             self.assertTrue(
-                os.listdir(os.path.join(scratch, entries[0])), "scratch subdirectory is empty — nothing was paged"
+                os.listdir(os.path.join(scratch, entries[0])),
+                "scratch subdirectory is empty — nothing was paged",
             )
             sol.cleanup()
-            self.assertEqual(os.listdir(scratch), [], "cleanup() left the scratch directory behind")
+            self.assertEqual(
+                os.listdir(scratch), [], "cleanup() left the scratch directory behind"
+            )
 
     @requires_engine
     def test_scratch_dir_is_untouched_without_ooc(self):
@@ -365,7 +429,10 @@ class TestMpiCommunicator(unittest.TestCase):
         except ImportError:
             self.skipTest("mpi4py not installed")
         if MPI.COMM_WORLD.Get_size() != 1:
-            self.skipTest("this gate is about the 1-rank case; running under %d ranks" % MPI.COMM_WORLD.Get_size())
+            self.skipTest(
+                "this gate is about the 1-rank case; running under %d ranks"
+                % MPI.COMM_WORLD.Get_size()
+            )
         mol, h1e, eri, ecore = _integrals()
         with_comm = GateCase(mol, h1e, eri, ecore, comm=MPI.COMM_WORLD)
         without = GateCase(mol, h1e, eri, ecore)
@@ -453,7 +520,11 @@ class TheGpuPathIsActuallyTaken(unittest.TestCase):
 
     @classmethod
     def _arm(cls, force_cpu):
-        env = dict(os.environ, PYTHONPATH=os.pathsep.join(p for p in sys.path if p), OMP_NUM_THREADS="4")
+        env = dict(
+            os.environ,
+            PYTHONPATH=os.pathsep.join(p for p in sys.path if p),
+            OMP_NUM_THREADS="4",
+        )
         out = subprocess.run(  # noqa: S603 -- this interpreter, running a literal in this file
             [sys.executable, "-c", _PROBE % {"force_cpu": force_cpu}],
             capture_output=True,
@@ -464,7 +535,8 @@ class TheGpuPathIsActuallyTaken(unittest.TestCase):
         line = [ln for ln in out.stdout.splitlines() if ln.startswith("RESULT ")]
         if not line:
             raise AssertionError(
-                "probe produced no RESULT line.\nstdout:\n%s\nstderr:\n%s" % (out.stdout, out.stderr[-2000:])
+                "probe produced no RESULT line.\nstdout:\n%s\nstderr:\n%s"
+                % (out.stdout, out.stderr[-2000:])
             )
         _, energy, vram, pool = line[0].split()
         return float(energy), float(vram), float(pool)
@@ -508,7 +580,8 @@ class TheGpuPathIsActuallyTaken(unittest.TestCase):
             self.e_gpu,
             self.e_cpu,
             delta=1e-10,
-            msg="GPU %.17g vs CPU %.17g (%.3e apart)" % (self.e_gpu, self.e_cpu, self.e_gpu - self.e_cpu),
+            msg="GPU %.17g vs CPU %.17g (%.3e apart)"
+            % (self.e_gpu, self.e_cpu, self.e_gpu - self.e_cpu),
         )
 
 

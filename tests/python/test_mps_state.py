@@ -117,7 +117,9 @@ def test_an_export_is_partial_and_says_so(ncas, na, nb):
     assert partial.tensors[0] is None and partial.tensors[ncas - 1] is None
 
 
-@pytest.mark.parametrize("method,args", [("to_fcivec", ()), ("amplitude", ([0, 1, 2, 3, 0, 0],))])
+@pytest.mark.parametrize(
+    "method,args", [("to_fcivec", ()), ("amplitude", ([0, 1, 2, 3, 0, 0],))]
+)
 def test_an_engine_env_basis_refuses_to_be_measured(method, args):
     """It is an environment basis. Contracting it would return a plausible wrong number, so the
     refusal names what it is and what would have to change."""
@@ -141,7 +143,10 @@ def test_canonical_error_only_needs_completeness():
 
 def test_origin_is_recorded_by_the_constructors():
     m, dets, _ = mps_of(6, 3, 3)
-    assert Mps.from_ci((dets, np.ones(len(dets)) / np.sqrt(len(dets))), 6).origin == mps_state.CI
+    assert (
+        Mps.from_ci((dets, np.ones(len(dets)) / np.sqrt(len(dets))), 6).origin
+        == mps_state.CI
+    )
     assert Mps.from_isometries(m.isometries(), 6).origin == mps_state.ENGINE_ENV
     assert m.origin is None, "a hand-built one records nothing"
 
@@ -249,7 +254,9 @@ def test_several_roots_round_trip_through_the_file(ncas, na, nb, tmp_path):
         got = back.root(i)
         assert got.nroots == 1 and got.bond_qs == want.bond_qs
         for k in range(ncas):
-            assert np.array_equal(got.tensors[k], want.tensors[k]), f"root {i} site {k} differs"
+            assert np.array_equal(got.tensors[k], want.tensors[k]), (
+                f"root {i} site {k} differs"
+            )
     one = a.save(tmp_path / "one.npz")
     assert "nroots" not in one and "weights" not in one
 
@@ -345,7 +352,10 @@ def test_fcivec_reproduces_every_amplitude(ncas, na, nb):
 
     m, dets, vals = mps_of(ncas, na, nb)
     vec = m.to_fcivec()
-    strsa, strsb = cistring.make_strings(range(ncas), na), cistring.make_strings(range(ncas), nb)
+    strsa, strsb = (
+        cistring.make_strings(range(ncas), na),
+        cistring.make_strings(range(ncas), nb),
+    )
     assert vec.shape == (len(strsa), len(strsb))
     for d, v in zip(dets, vals):
         sa = int("".join("1" if x in (1, 3) else "0" for x in d[::-1]), 2)
@@ -375,8 +385,12 @@ def test_cisd_survives_the_whole_object(tmp_path):
     vec = Mps.load(tmp_path / "cisd.npz").to_fcivec()
     ref = ci.cisd.to_fcivec(mycisd.ci, norb, mol.nelec)
     # the global sign is free; every amplitude must match up to one overall phase
-    sign = np.sign(vec.ravel()[np.argmax(np.abs(ref))] * ref.ravel()[np.argmax(np.abs(ref))])
-    assert np.abs(sign * vec - ref).max() < 1e-12, f"{np.abs(sign * vec - ref).max():.3e}"
+    sign = np.sign(
+        vec.ravel()[np.argmax(np.abs(ref))] * ref.ravel()[np.argmax(np.abs(ref))]
+    )
+    assert np.abs(sign * vec - ref).max() < 1e-12, (
+        f"{np.abs(sign * vec - ref).max():.3e}"
+    )
 
 
 def test_from_ci_records_the_truncation():

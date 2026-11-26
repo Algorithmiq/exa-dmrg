@@ -53,7 +53,9 @@ def check(ok, what, detail=""):
     everywhere = COMM.allreduce(1 if ok else 0, op=MPI.SUM)
     if everywhere != SIZE:
         FAILURES.append(what)
-        say("  FAIL  %s   (passed on %d/%d ranks) %s" % (what, everywhere, SIZE, detail))
+        say(
+            "  FAIL  %s   (passed on %d/%d ranks) %s" % (what, everywhere, SIZE, detail)
+        )
     else:
         say("  ok    %s %s" % (what, detail))
 
@@ -67,7 +69,9 @@ def fci_reference(cell, nroots):
     solver.conv_tol = 1e-13
     solver.max_cycle = 400
     e, ci = solver.kernel(cell["h1"], cell["g2"], NCAS, NELEC, ecore=cell["ecore"])
-    return np.asarray(e), np.array([fci.spin_op.spin_square0(c, NCAS, NELEC)[0] for c in ci])
+    return np.asarray(e), np.array(
+        [fci.spin_op.spin_square0(c, NCAS, NELEC)[0] for c in ci]
+    )
 
 
 def session(cell, k, gpu, comm, sym="u1", two_sz=0):
@@ -98,7 +102,9 @@ def main():
         cases = [("u1", 4, True), ("u1", 10, True), ("u1", 4, False), ("su2", 3, True)]
     else:
         cases = [("u1", 4, False), ("su2", 3, False)]
-        say("the device cases (U(1) k=4 and k=10, SU(2) k=3) skipped: not every rank has a card of its own")
+        say(
+            "the device cases (U(1) k=4 and k=10, SU(2) k=3) skipped: not every rank has a card of its own"
+        )
     for sym, k0, gpu in cases:
         ref = e_fci if sym == "u1" else singlets
         k = cut(ref, k0)
@@ -112,7 +118,10 @@ def main():
             "max |dE| %.2e" % np.max(np.abs(e2 - ref[:k])),
         )
         gathered = COMM.allgather(e2)
-        check(all(np.array_equal(g, gathered[0]) for g in gathered), tag + ": the ranks hold the same energies")
+        check(
+            all(np.array_equal(g, gathered[0]) for g in gathered),
+            tag + ": the ranks hold the same energies",
+        )
         st2 = s2.export_states() if sym == "u1" else None
         s2.cleanup()
         # every rank alone, on its own communicator
@@ -126,13 +135,18 @@ def main():
             worst = 1.0
             for group in degenerate_groups(ref, k):
                 for i in group:
-                    worst = min(worst, sum(s1.overlap(st2[i], st1[j]) ** 2 for j in group))
+                    worst = min(
+                        worst, sum(s1.overlap(st2[i], st1[j]) ** 2 for j in group)
+                    )
             ok1 = ok1 and worst > 1 - 1e-10
             detail += ", worst root overlap %.12f" % worst
         s1.cleanup()
         check(ok1, tag + ": two ranks equal one", detail)
     ok = COMM.allreduce(len(FAILURES), op=MPI.MAX) == 0
-    say("excited states np=%d: %s" % (SIZE, "all checks passed" if ok else "%d FAILED" % len(FAILURES)))
+    say(
+        "excited states np=%d: %s"
+        % (SIZE, "all checks passed" if ok else "%d FAILED" % len(FAILURES))
+    )
     return 0 if ok else 1
 
 

@@ -34,7 +34,12 @@ def launcher_size() -> int:
     An unrecognized launcher reads as size 1, which under-reports rather than over-reports —
     the run just skips the orbital synchronization. Add variables here, never assume parallel.
     """
-    for var in ("OMPI_COMM_WORLD_SIZE", "PMI_SIZE", "SLURM_NTASKS", "MV2_COMM_WORLD_SIZE"):
+    for var in (
+        "OMPI_COMM_WORLD_SIZE",
+        "PMI_SIZE",
+        "SLURM_NTASKS",
+        "MV2_COMM_WORLD_SIZE",
+    ):
         val = os.environ.get(var)
         if val is not None:
             try:

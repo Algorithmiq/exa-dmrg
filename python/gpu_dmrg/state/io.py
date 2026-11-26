@@ -84,7 +84,9 @@ def _sectors(qn: list[QN] | np.ndarray) -> list[tuple[QN, int, int]]:
     return out
 
 
-def blocks_of(left_qn: list[QN], right_qn: list[QN]) -> list[tuple[int, tuple[int, int], tuple[int, int]]]:
+def blocks_of(
+    left_qn: list[QN], right_qn: list[QN]
+) -> list[tuple[int, tuple[int, int], tuple[int, int]]]:
     """The charge-allowed blocks between two bonds, as ``(n, (l0, l1), (r0, r1))``.
 
     A charge can sit in several runs of a bond; every pair of runs is its own block.
@@ -95,7 +97,9 @@ def blocks_of(left_qn: list[QN], right_qn: list[QN]) -> list[tuple[int, tuple[in
     out = []
     for cl, l0, l1 in _sectors(left_qn):
         for n, (dn, dsz) in enumerate(QLOC):
-            out.extend((n, (l0, l1), rr) for rr in right.get((cl[0] - dn, cl[1] - dsz), ()))
+            out.extend(
+                (n, (l0, l1), rr) for rr in right.get((cl[0] - dn, cl[1] - dsz), ())
+            )
     return out
 
 
@@ -131,7 +135,9 @@ def _starts(table: list[Any]) -> list[int]:
     return out
 
 
-def state_tensors(state: dict[str, Any], owned: bool = False) -> tuple[Tensors, BondQs, Tensors]:
+def state_tensors(
+    state: dict[str, Any], owned: bool = False
+) -> tuple[Tensors, BondQs, Tensors]:
     """A state dict -> site tensors, bond tables and the centre, bonds labelled by the charge to the right.
 
     Reads both layouts. The block layout's bonds are labelled by the part of the chain they span,
@@ -145,10 +151,19 @@ def state_tensors(state: dict[str, Any], owned: bool = False) -> tuple[Tensors, 
     if len(sites) != norb or len(bonds) != norb + 1:
         raise ValueError(f"state_tensors: expected {norb} sites and {norb + 1} bonds")
     if state.get("layout", "blocks") == "dense":
-        tensors = [None if t is None else np.ascontiguousarray(t, dtype=np.float64) for t in sites]
-        bond_qs = [None if b is None else [(int(n), int(s)) for n, s in b] for b in bonds]
+        tensors = [
+            None if t is None else np.ascontiguousarray(t, dtype=np.float64)
+            for t in sites
+        ]
+        bond_qs = [
+            None if b is None else [(int(n), int(s)) for n, s in b] for b in bonds
+        ]
         centre = state.get("centre")
-        return tensors, bond_qs, [] if centre is None else [np.asarray(centre, dtype=np.float64)]
+        return (
+            tensors,
+            bond_qs,
+            [] if centre is None else [np.asarray(centre, dtype=np.float64)],
+        )
     left = state.get("gauge", "right") == "left"
     target = state.get("target")
     qtot = None if target is None else (int(target[0]), int(target[1]))
@@ -186,7 +201,9 @@ def state_tensors(state: dict[str, Any], owned: bool = False) -> tuple[Tensors, 
             state["centre"] = []
     bond_qs: BondQs = list(labels)
     if (left or centre) and qtot is None:
-        raise ValueError("state_tensors: the state has no target to relabel its bonds by")
+        raise ValueError(
+            "state_tensors: the state has no target to relabel its bonds by"
+        )
     for b, q in enumerate(bond_qs):
         if q is None:
             continue
@@ -203,11 +220,18 @@ def isometries_to_tensors(iso: Isometries, norb: int) -> tuple[Tensors, BondQs]:
     Returns ``(tensors, bond_qs)`` with ``None`` where they carry nothing -- sites 0 and K-1, bond 0.
     """
     if not isinstance(iso, dict):
-        raise TypeError("isometries_to_tensors: expected an isometry chain (a state dict), got " + type(iso).__name__)
+        raise TypeError(
+            "isometries_to_tensors: expected an isometry chain (a state dict), got "
+            + type(iso).__name__
+        )
     if int(iso["norb"]) != norb:
-        raise ValueError(f"isometries_to_tensors: the chain spans {iso['norb']} orbitals, not {norb}")
+        raise ValueError(
+            f"isometries_to_tensors: the chain spans {iso['norb']} orbitals, not {norb}"
+        )
     if iso.get("centre"):
-        raise ValueError("isometries_to_tensors: this is a state with a centre, not an isometry chain")
+        raise ValueError(
+            "isometries_to_tensors: this is a state with a centre, not an isometry chain"
+        )
     tensors, bond_qs, _ = state_tensors(iso)
     return tensors, bond_qs
 
@@ -216,16 +240,22 @@ def check_shapes(tensors: Tensors, bond_qs: BondQs) -> list[int]:
     """Shapes against the bond tables. Raises, or returns the sites present."""
     norb = len(tensors)
     if len(bond_qs) != norb + 1:
-        raise ValueError(f"check_shapes: {norb} sites needs {norb + 1} bond tables, got {len(bond_qs)}")
+        raise ValueError(
+            f"check_shapes: {norb} sites needs {norb + 1} bond tables, got {len(bond_qs)}"
+        )
     present = [k for k, t in enumerate(tensors) if t is not None]
     if not present:
         raise ValueError("check_shapes: no sites")
     for k in present:
         if bond_qs[k] is None or bond_qs[k + 1] is None:
-            raise ValueError(f"check_shapes: site {k} is present but bond {k} or {k + 1} is None")
+            raise ValueError(
+                f"check_shapes: site {k} is present but bond {k} or {k + 1} is None"
+            )
         want = (len(bond_qs[k]), 4, len(bond_qs[k + 1]))
         if np.shape(tensors[k]) != want:
-            raise ValueError(f"check_shapes: site {k} is {np.shape(tensors[k])}, but the bond tables say {want}")
+            raise ValueError(
+                f"check_shapes: site {k} is {np.shape(tensors[k])}, but the bond tables say {want}"
+            )
     return present
 
 
@@ -239,7 +269,9 @@ def tensors_to_isometries(tensors: Tensors, bond_qs: BondQs) -> Isometries:
     norb = len(tensors)
     missing = [k for k in range(1, norb - 1) if tensors[k] is None]
     if missing:
-        raise ValueError(f"tensors_to_isometries: sites {missing} are absent; a trial start is sites 1..{norb - 2}")
+        raise ValueError(
+            f"tensors_to_isometries: sites {missing} are absent; a trial start is sites 1..{norb - 2}"
+        )
     gaps = [k for k in range(1, norb) if bond_qs[k] is None]
     if gaps:
         raise ValueError(f"tensors_to_isometries: bonds {gaps} are absent")
@@ -255,7 +287,15 @@ STRUCTURE_KEYS = ("format", "version", "sym", "norb", "phys_qn", "sites", "block
 
 
 def _site_records(
-    k: int, t: np.ndarray, ql: list[QN], qr: list[QN], tol: float, arrays: list, records: list, off: int, **tag: Any
+    k: int,
+    t: np.ndarray,
+    ql: list[QN],
+    qr: list[QN],
+    tol: float,
+    arrays: list,
+    records: list,
+    off: int,
+    **tag: Any,
 ) -> int:
     """Append site k's charge-allowed blocks to ``arrays``/``records`` from offset ``off``; returns the next offset.
 
@@ -267,7 +307,9 @@ def _site_records(
     for n, (l0, l1), (r0, r1) in blocks_of(ql, qr):
         blk = np.ascontiguousarray(t[l0:l1, n, r0:r1])
         arrays.append(blk.ravel())
-        records.append({"site": k, "n": n, "l": [l0, l1], "r": [r0, r1], "off": off, **tag})
+        records.append(
+            {"site": k, "n": n, "l": [l0, l1], "r": [r0, r1], "off": off, **tag}
+        )
         off += blk.size
         outside[l0:l1, n, r0:r1] = False
     dropped = float(np.sum(np.square(t[outside])))
@@ -279,7 +321,9 @@ def _site_records(
     return off
 
 
-def _header(meta: dict[str, Any], norb: int, present: list[int], records: list, version: int) -> dict[str, Any]:
+def _header(
+    meta: dict[str, Any], norb: int, present: list[int], records: list, version: int
+) -> dict[str, Any]:
     head = {key: v for key, v in meta.items() if key not in STRUCTURE_KEYS}
     head.update(
         {
@@ -297,7 +341,9 @@ def _header(meta: dict[str, Any], norb: int, present: list[int], records: list, 
     return head
 
 
-def save_mps(path: str | Path, tensors: Tensors, bond_qs: BondQs, tol: float = 1e-10, **meta: Any) -> dict[str, Any]:
+def save_mps(
+    path: str | Path, tensors: Tensors, bond_qs: BondQs, tol: float = 1e-10, **meta: Any
+) -> dict[str, Any]:
     """Write site tensors + bond tables as blocks. Extra keywords go into the header verbatim.
 
     Only charge-allowed blocks are written. Everything outside them has to be zero: a site whose
@@ -311,10 +357,15 @@ def save_mps(path: str | Path, tensors: Tensors, bond_qs: BondQs, tol: float = 1
 
     arrays, records, off = [], [], 0
     for k in present:
-        off = _site_records(k, tensors[k], bond_qs[k], bond_qs[k + 1], tol, arrays, records, off)
+        off = _site_records(
+            k, tensors[k], bond_qs[k], bond_qs[k + 1], tol, arrays, records, off
+        )
     head = _header(meta, norb, present, records, VERSION)
 
-    out = {"meta": np.array(json.dumps(head)), "data": np.concatenate(arrays) if arrays else np.zeros(0)}
+    out = {
+        "meta": np.array(json.dumps(head)),
+        "data": np.concatenate(arrays) if arrays else np.zeros(0),
+    }
     for k, q in enumerate(bond_qs):
         if q is not None:
             out[f"bond{k}"] = np.asarray(q, dtype=np.int32).reshape(-1, 2)
@@ -325,7 +376,11 @@ def save_mps(path: str | Path, tensors: Tensors, bond_qs: BondQs, tol: float = 1
 
 
 def save_mps_roots(
-    path: str | Path, roots: list[tuple[Tensors, BondQs]], weights: list[float], tol: float = 1e-10, **meta: Any
+    path: str | Path,
+    roots: list[tuple[Tensors, BondQs]],
+    weights: list[float],
+    tol: float = 1e-10,
+    **meta: Any,
 ) -> dict[str, Any]:
     """Write several roots over one isometry chain: ``roots[i]`` is root i's ``(tensors, bond_qs)``.
 
@@ -336,7 +391,9 @@ def save_mps_roots(
     if not roots:
         raise ValueError("save_mps_roots: no root")
     if len(weights) != len(roots):
-        raise ValueError(f"save_mps_roots: {len(weights)} weights for {len(roots)} roots")
+        raise ValueError(
+            f"save_mps_roots: {len(weights)} weights for {len(roots)} roots"
+        )
     if len(roots) == 1:
         return save_mps(path, *roots[0], tol=tol, **meta)
     tensors0, qs0 = roots[0]
@@ -344,23 +401,33 @@ def save_mps_roots(
     present = check_shapes(tensors0, qs0)
     arrays, records, off = [], [], 0
     for k in present:
-        off = _site_records(k, tensors0[k], qs0[k], qs0[k + 1], tol, arrays, records, off)
+        off = _site_records(
+            k, tensors0[k], qs0[k], qs0[k + 1], tol, arrays, records, off
+        )
     out: dict[str, np.ndarray] = {}
     for k, q in enumerate(qs0):
         if q is not None:
             out[f"bond{k}"] = np.asarray(q, dtype=np.int32).reshape(-1, 2)
     for i, (tensors, qs) in enumerate(roots[1:], start=1):
         if len(tensors) != norb or check_shapes(tensors, qs) != present:
-            raise ValueError(f"save_mps_roots: root {i} does not hold the sites of root 0")
+            raise ValueError(
+                f"save_mps_roots: root {i} does not hold the sites of root 0"
+            )
         for k, q in enumerate(qs):
             if q != qs0[k]:
                 if q is None:
                     raise ValueError(f"save_mps_roots: root {i} has no bond {k}")
                 out[f"bond{k}_r{i}"] = np.asarray(q, dtype=np.int32).reshape(-1, 2)
         for k in present:
-            same = qs[k] == qs0[k] and qs[k + 1] == qs0[k + 1] and np.array_equal(tensors[k], tensors0[k])
+            same = (
+                qs[k] == qs0[k]
+                and qs[k + 1] == qs0[k + 1]
+                and np.array_equal(tensors[k], tensors0[k])
+            )
             if not same:
-                off = _site_records(k, tensors[k], qs[k], qs[k + 1], tol, arrays, records, off, root=i)
+                off = _site_records(
+                    k, tensors[k], qs[k], qs[k + 1], tol, arrays, records, off, root=i
+                )
     head = _header(meta, norb, present, records, VERSION)
     head["nroots"] = len(roots)
     head["weights"] = [float(w) for w in weights]
@@ -374,7 +441,9 @@ def _bond_table(z: np.lib.npyio.NpzFile, key: str) -> list[QN]:
     return [(int(n), int(s)) for n, s in z[key]]
 
 
-def load_mps_roots(path: str | Path) -> tuple[list[tuple[Tensors, BondQs]], dict[str, Any]]:
+def load_mps_roots(
+    path: str | Path,
+) -> tuple[list[tuple[Tensors, BondQs]], dict[str, Any]]:
     """Read a file `save_mps` or `save_mps_roots` wrote. Returns ``([(tensors, bond_qs), ...], meta)``, one per root.
 
     Blocks are placed into zeroed arrays, so charge-forbidden entries come back as the zeros they
@@ -385,11 +454,17 @@ def load_mps_roots(path: str | Path) -> tuple[list[tuple[Tensors, BondQs]], dict
     with np.load(Path(path), allow_pickle=False) as z:
         head = json.loads(str(z["meta"]))
         if head.get("format") != FORMAT:
-            raise ValueError(f"load_mps: not a {FORMAT} file (format={head.get('format')!r})")
+            raise ValueError(
+                f"load_mps: not a {FORMAT} file (format={head.get('format')!r})"
+            )
         if head.get("version") not in _READS:
-            raise ValueError(f"load_mps: version {head.get('version')}, this reads {' and '.join(map(str, _READS))}")
+            raise ValueError(
+                f"load_mps: version {head.get('version')}, this reads {' and '.join(map(str, _READS))}"
+            )
         if head.get("sym") != SYM:
-            raise ValueError(f"load_mps: a {head.get('sym')!r} state, this reads {SYM!r}")
+            raise ValueError(
+                f"load_mps: a {head.get('sym')!r} state, this reads {SYM!r}"
+            )
         if [tuple(q) for q in head["phys_qn"]] != QLOC:
             raise ValueError(
                 f"load_mps: physical basis {head['phys_qn']} is not this build's "
@@ -403,7 +478,10 @@ def load_mps_roots(path: str | Path) -> tuple[list[tuple[Tensors, BondQs]], dict
             if f"bond{k}" in z:
                 qs0[k] = _bond_table(z, f"bond{k}")
         roots_qs = [qs0] + [
-            [_bond_table(z, f"bond{k}_r{i}") if f"bond{k}_r{i}" in z else qs0[k] for k in range(norb + 1)]
+            [
+                _bond_table(z, f"bond{k}_r{i}") if f"bond{k}_r{i}" in z else qs0[k]
+                for k in range(norb + 1)
+            ]
             for i in range(1, nroots)
         ]
 
@@ -411,7 +489,9 @@ def load_mps_roots(path: str | Path) -> tuple[list[tuple[Tensors, BondQs]], dict
     for rec in head["blocks"]:
         i = int(rec.get("root", 0))
         if not 0 <= i < nroots:
-            raise ValueError(f"load_mps: a block of root {i} in a file of {nroots} roots")
+            raise ValueError(
+                f"load_mps: a block of root {i} in a file of {nroots} roots"
+            )
         if i:
             own[i].add(int(rec["site"]))
     roots: list[tuple[Tensors, BondQs]] = []
@@ -421,7 +501,10 @@ def load_mps_roots(path: str | Path) -> tuple[list[tuple[Tensors, BondQs]], dict
             tensors[k] = np.zeros((len(qs[k]), 4, len(qs[k + 1])))
         roots.append((tensors, qs))
     allowed = [
-        {k: {(n, tuple(lr), tuple(rr)) for n, lr, rr in blocks_of(qs[k], qs[k + 1])} for k in own[i]}
+        {
+            k: {(n, tuple(lr), tuple(rr)) for n, lr, rr in blocks_of(qs[k], qs[k + 1])}
+            for k in own[i]
+        }
         for i, (_, qs) in enumerate(roots)
     ]
     for rec in head["blocks"]:
@@ -435,7 +518,9 @@ def load_mps_roots(path: str | Path) -> tuple[list[tuple[Tensors, BondQs]], dict
             )
         size = (l1 - l0) * (r1 - r0)
         off = int(rec["off"])
-        roots[i][0][k][l0:l1, n, r0:r1] = data[off : off + size].reshape(l1 - l0, r1 - r0)
+        roots[i][0][k][l0:l1, n, r0:r1] = data[off : off + size].reshape(
+            l1 - l0, r1 - r0
+        )
     return roots, head
 
 
@@ -451,7 +536,9 @@ def load_mps(path: str | Path) -> tuple[Tensors, BondQs, dict[str, Any]]:
     return tensors, bond_qs, head
 
 
-def save_isometries(path: str | Path, iso: Isometries, norb: int, **meta: Any) -> dict[str, Any]:
+def save_isometries(
+    path: str | Path, iso: Isometries, norb: int, **meta: Any
+) -> dict[str, Any]:
     """An isometry chain (`Dmrg.export_isometries()`'s output) to a file.
 
     Partial by construction -- an export has no site 0, no site K-1 and no centre.

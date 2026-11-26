@@ -59,7 +59,9 @@ def test_quimb_contracts_to_our_own_amplitudes(ncas, na, nb):
     mps, dets, vals = mps_of(ncas, na, nb)
     back = Mps.from_quimb(mps.to_quimb())
     got = [back.amplitude(occ) for occ in dets]
-    assert np.allclose(got, vals, atol=1e-12), f"worst {np.abs(np.array(got) - vals).max():.2e}"
+    assert np.allclose(got, vals, atol=1e-12), (
+        f"worst {np.abs(np.array(got) - vals).max():.2e}"
+    )
 
 
 @pytest.mark.parametrize("ncas,na,nb", CASES)
@@ -96,7 +98,8 @@ def test_the_physical_axis_is_not_alpha_beta_swapped(ncas, na, nb):
     back = Mps.from_quimb(mps.to_quimb())
     swap = np.array([0, 2, 1, 3], dtype=np.uint8)
     got = [back.amplitude(swap[occ]) for occ in dets]
-    if na != nb:  # a swapped read lands in another sector, so it cannot merely differ in sign
+    # a swapped read lands in another sector, so it cannot merely differ in sign
+    if na != nb:
         assert not np.allclose(got, vals, atol=1e-12)
 
 
@@ -118,7 +121,8 @@ def dense_via_quimb(mps):
     [("H 0 0 0; H 0 0 1.4; H 0 0 2.8; H 0 0 4.2", 0), ("N 0 0 0; H 0 0 1.04", 2)],
     ids=["h4-singlet", "nh-triplet"],
 )
-@pytest.mark.filterwarnings("ignore:OpenMP is not available")  # pyscf's macOS wheel is built without it
+# pyscf's macOS wheel is built without it
+@pytest.mark.filterwarnings("ignore:OpenMP is not available")
 def test_the_energy_of_the_converted_state_is_the_fci_energy(atom, spin):
     """End to end: quimb contracts the network, pyscf contracts the Hamiltonian.
 
@@ -132,10 +136,15 @@ def test_the_energy_of_the_converted_state_is_the_fci_energy(atom, spin):
     mol = gto.M(atom=atom, basis="sto-3g", spin=spin, verbose=0)
     mf = (scf.RHF(mol) if spin == 0 else scf.ROHF(mol)).run()
     norb = mf.mo_coeff.shape[1]
-    with lib.with_omp_threads(1):  # threaded integral transforms are not byte-reproducible
+    # threaded integral transforms are not byte-reproducible
+    with lib.with_omp_threads(1):
         h1e = np.ascontiguousarray(mf.mo_coeff.T @ mf.get_hcore() @ mf.mo_coeff)
-        eri = np.ascontiguousarray(ao2mo.restore(1, ao2mo.kernel(mol, mf.mo_coeff), norb))
-    e_fci, civec = direct_spin1.kernel(h1e, eri, norb, mol.nelec, ecore=float(mol.energy_nuc()))
+        eri = np.ascontiguousarray(
+            ao2mo.restore(1, ao2mo.kernel(mol, mf.mo_coeff), norb)
+        )
+    e_fci, civec = direct_spin1.kernel(
+        h1e, eri, norb, mol.nelec, ecore=float(mol.energy_nuc())
+    )
 
     dets = ci_to_mps.ci_to_dets(civec, norb, mol.nelec, tol=1e-12)
     occ, dvals = ci_to_mps.ci_encoding(dets, norb)
@@ -156,11 +165,16 @@ def test_the_energy_of_the_converted_state_is_the_fci_energy(atom, spin):
         bstr = sum(1 << i for i, x in enumerate(row) if x >> 1)
         if bin(astr).count("1") != na or bin(bstr).count("1") != nb:
             continue
-        vec[cistring.str2addr(norb, na, astr), cistring.str2addr(norb, nb, bstr)] = amp * ph
+        vec[cistring.str2addr(norb, na, astr), cistring.str2addr(norb, nb, bstr)] = (
+            amp * ph
+        )
 
     h2e = direct_spin1.absorb_h1e(h1e, eri, norb, mol.nelec, 0.5)
     hc = direct_spin1.contract_2e(h2e, vec, norb, mol.nelec)
-    e = float(vec.ravel() @ hc.ravel()) / float(vec.ravel() @ vec.ravel()) + mol.energy_nuc()
+    e = (
+        float(vec.ravel() @ hc.ravel()) / float(vec.ravel() @ vec.ravel())
+        + mol.energy_nuc()
+    )
     assert e == pytest.approx(e_fci, abs=1e-10), f"{e:.12f} vs FCI {e_fci:.12f}"
 
 

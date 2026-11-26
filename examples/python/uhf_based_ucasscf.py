@@ -69,7 +69,11 @@ def core_cas_terms(mc):
     b = ca[:, nca : nca + ncas].T @ s @ cb[:, :ncb]
     dm1a, dm1b = mc.fcisolver.make_rdm1s(mc.ci, ncas, mc.nelecas)
     szsz = 0.5 * (nca - ncb) * (mc.nelecas[0] - mc.nelecas[1])
-    return -numpy.einsum("iq,is,qs->", a, a, dm1b) - numpy.einsum("pj,rj,pr->", b, b, dm1a) + szsz
+    return (
+        -numpy.einsum("iq,is,qs->", a, a, dm1b)
+        - numpy.einsum("pj,rj,pr->", b, b, dm1a)
+        + szsz
+    )
 
 
 def run_case(label, spin, nelecas):
@@ -103,7 +107,12 @@ def run_case(label, spin, nelecas):
     print("\n=== %s (mol.spin = %d, nelecas = %s) ===" % (label, spin, nelecas))
     print(
         "E(UHF) = %.15g   <S^2>_UHF = %.6f  (%s)   max|Ca-Cb| = %.2e"
-        % (e_hf, ss_hf, "spin-broken" if ss_hf > 1e-6 else "spin-pure", abs(ca - cb).max())
+        % (
+            e_hf,
+            ss_hf,
+            "spin-broken" if ss_hf > 1e-6 else "spin-pure",
+            abs(ca - cb).max(),
+        )
     )
 
     # --- pyscf UCASSCF -------------------------------------------------------
@@ -118,7 +127,10 @@ def run_case(label, spin, nelecas):
     mult_ref = 2 * (numpy.sqrt(ss_ref + 0.25) - 0.5) + 1
     print("* %-14s pyscf    E(UCAS) = %.15g" % (label, e_ref))
     print("  %-14s          S^2 = %.6f, 2S+1 = %.6f" % ("", ss_ref, mult_ref))
-    print("  %-14s          (mcscf.spin_square: %.6f, without the core-cas terms)" % ("", ss_pyscf))
+    print(
+        "  %-14s          (mcscf.spin_square: %.6f, without the core-cas terms)"
+        % ("", ss_pyscf)
+    )
 
     # --- GPU-DMRG UCASSCF ----------------------------------------------------
     # DMRGSCF dispatches on the mean field: a UHF reference gives mcscf.UCASSCF, so the
@@ -140,13 +152,16 @@ def run_case(label, spin, nelecas):
     mocore = (mc.mo_coeff[0][:, : nc[0]], mc.mo_coeff[1][:, : nc[1]])
     ss_core = mc._scf.spin_square(mocore, ovlp)[0]
     ss_cross = core_cas_terms(mc)
-    ss_bare = mc.fcisolver.spin_square(mc.ci, NCAS, mc.nelecas)[0]  # ab_ovlp=None: the trap
+    # ab_ovlp=None: the trap
+    ss_bare = mc.fcisolver.spin_square(mc.ci, NCAS, mc.nelecas)[0]
     print(
         "  <S^2> breakdown: active %.6f + core %.6f + core-cas %.6f = %.6f"
         % (ss_gpu - ss_core - ss_cross, ss_core, ss_cross, ss_gpu)
     )
     print("                   (the solver's bare value would read %.6f — the" % ss_bare)
-    print("                    same-spatial-basis convention, not physical when Ca != Cb)")
+    print(
+        "                    same-spatial-basis convention, not physical when Ca != Cb)"
+    )
     if abs(e_gpu - e_ref) < 1e-6:
         print("  -> same CASSCF solution.")
     else:
@@ -155,8 +170,12 @@ def run_case(label, spin, nelecas):
             "  -> DIFFERENT LOCAL MINIMA (dE = %.2e, dS^2 = %.2f): %s found the LOWER"
             % (abs(e_gpu - e_ref), abs(ss_gpu - ss_ref), who)
         )
-        print("     one. CASSCF is a minimization, so a lower energy is a better solution,")
-        print("     not a disagreement — but it is a different STATE, hence the S^2 gap.")
+        print(
+            "     one. CASSCF is a minimization, so a lower energy is a better solution,"
+        )
+        print(
+            "     not a disagreement — but it is a different STATE, hence the S^2 gap."
+        )
     return ss_gpu, mult_gpu, e_gpu, e_ref
 
 
@@ -166,31 +185,75 @@ ss_t, mult_t, _, _ = run_case("Triplet", 2, (4, 2))
 ss_s, mult_s, e_s_gpu, e_s_ref = run_case("Singlet", 0, 6)
 
 print("\n--- reading the multiplicities ---")
-print("Triplet: 2S+1 = %.4f, close to the pure-triplet 3, and it reproduces exactly" % mult_t)
-print("         (dE ~ 2e-10). The UHF reference is only mildly contaminated (<S^2>_UHF = 2.04,")
-print("         although max|Ca-Cb| ~ 1.3), and so is the CAS state built on it. Upstream reads")
-print("         2S+1 ~ 4.1 here: mcscf.spin_square, without the core-cas terms. Stable run to run.")
-print("Singlet: 2S+1 = %.4f, and this case is NOT reproducible run to run. Two UHF" % mult_s)
-print("         solutions exist at this geometry, and each leads to its own CAS minimum:")
+print(
+    "Triplet: 2S+1 = %.4f, close to the pure-triplet 3, and it reproduces exactly"
+    % mult_t
+)
+print(
+    "         (dE ~ 2e-10). The UHF reference is only mildly contaminated (<S^2>_UHF = 2.04,"
+)
+print(
+    "         although max|Ca-Cb| ~ 1.3), and so is the CAS state built on it. Upstream reads"
+)
+print(
+    "         2S+1 ~ 4.1 here: mcscf.spin_square, without the core-cas terms. Stable run to run."
+)
+print(
+    "Singlet: 2S+1 = %.4f, and this case is NOT reproducible run to run. Two UHF"
+    % mult_s
+)
+print(
+    "         solutions exist at this geometry, and each leads to its own CAS minimum:"
+)
 print("             UHF -149.472506 (spin-pure)   -> CAS -149.578151, S^2 = 0")
 print("             UHF -149.529425 (spin-broken) -> CAS -149.601639, S^2 = 1.23")
-print("         On top of that, O2's pi shell is DEGENERATE, so even for the spin-pure UHF")
-print("         solution the alpha/beta orbitals can differ by an arbitrary rotation inside")
-print("         that degenerate set (max|Ca-Cb| up to ~4.7 with <S^2>_UHF still exactly 0).")
+print(
+    "         On top of that, O2's pi shell is DEGENERATE, so even for the spin-pure UHF"
+)
+print(
+    "         solution the alpha/beta orbitals can differ by an arbitrary rotation inside"
+)
+print(
+    "         that degenerate set (max|Ca-Cb| up to ~4.7 with <S^2>_UHF still exactly 0)."
+)
 print("         CASSCF picks its active space by orbital ordering, so it inherits that")
-print("         arbitrariness and the two runs can start from genuinely different active")
-print("         spaces and converge to different minima — reported above when it happens.")
-print("         None of this is a CI-solver difference: whenever both land in the same basin")
-print("         they agree to ~1e-10, and dw = 0 throughout (the MPS is exact at max_bond")
-print("         %d). It is why the SCF is converged to 1e-12 here — at pyscf's default the" % MAX_BOND)
-print("         UHF can stop mid-bifurcation and the spurious gap is ~1e-2 rather than 1e-10.")
-print("         For a deterministic comparison, fix the active space explicitly (sort_mo,")
+print(
+    "         arbitrariness and the two runs can start from genuinely different active"
+)
+print(
+    "         spaces and converge to different minima — reported above when it happens."
+)
+print(
+    "         None of this is a CI-solver difference: whenever both land in the same basin"
+)
+print(
+    "         they agree to ~1e-10, and dw = 0 throughout (the MPS is exact at max_bond"
+)
+print(
+    "         %d). It is why the SCF is converged to 1e-12 here — at pyscf's default the"
+    % MAX_BOND
+)
+print(
+    "         UHF can stop mid-bifurcation and the spurious gap is ~1e-2 rather than 1e-10."
+)
+print(
+    "         For a deterministic comparison, fix the active space explicitly (sort_mo,"
+)
 print("         as examples/python/defined_caslst.py does) instead of letting orbital")
 print("         ordering choose it.")
-print("         This run: pyscf %.11f vs GPU %.11f  (dE %.2e)" % (e_s_ref, e_s_gpu, abs(e_s_gpu - e_s_ref)))
-print("\nEither way the number is MEASURED, not imposed. An SU(2)-adapted solver returns the")
-print("exact S(S+1) by construction and so cannot show you this at all; compop is SZ, which is")
+print(
+    "         This run: pyscf %.11f vs GPU %.11f  (dE %.2e)"
+    % (e_s_ref, e_s_gpu, abs(e_s_gpu - e_s_ref))
+)
+print(
+    "\nEither way the number is MEASURED, not imposed. An SU(2)-adapted solver returns the"
+)
+print(
+    "exact S(S+1) by construction and so cannot show you this at all; compop is SZ, which is"
+)
 print("why <S^2> is a diagnostic here rather than a known constant.")
-print("\nNote mcscf.spin_square(mc) itself CANNOT be used here: it builds RDMs from mc.ci")
+print(
+    "\nNote mcscf.spin_square(mc) itself CANNOT be used here: it builds RDMs from mc.ci"
+)
 print("as a dense CI vector (addons.py:833 omits the fcisolver argument) and raises")
 print("AssertionError on an MPS token. gpu_dmrg_scf.spin_square(mc) takes its place.")

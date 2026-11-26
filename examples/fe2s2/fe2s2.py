@@ -65,5 +65,7 @@ def integrals(path: str | None = None) -> tuple[np.ndarray, np.ndarray, float]:
         urllib.request.urlretrieve(URL, file)  # noqa: S310 (a fixed https address)
     h1e, eri, ecore, norb, nelec = read_fcidump(file)
     if norb != NORB or nelec != NELEC:
-        raise ValueError(f"unexpected active space in {file}: {norb} orbitals, {nelec} electrons")
+        raise ValueError(
+            f"unexpected active space in {file}: {norb} orbitals, {nelec} electrons"
+        )
     return h1e, eri, ecore

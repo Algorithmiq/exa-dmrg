@@ -56,7 +56,9 @@ def mean_field(symmetry=False):
     compare against, so the abelian subgroup is what makes the comparison possible."""
     key = bool(symmetry)
     if key not in _CACHE:
-        mol = gto.M(atom="N 0 0 0; N 0 0 1.1", basis="sto-3g", symmetry=symmetry, verbose=0)
+        mol = gto.M(
+            atom="N 0 0 0; N 0 0 1.1", basis="sto-3g", symmetry=symmetry, verbose=0
+        )
         mf = scf.RHF(mol)
         mf.verbose = 0
         mf.conv_tol = 1e-12
@@ -158,7 +160,10 @@ class FixSpinIsRejected(unittest.TestCase):
         patched = mc.fcisolver
         mc.fcisolver = patched.undo_fix_spin()
         self.assertIsNot(mc.fcisolver, patched)
-        self.assertTrue(hasattr(patched, "contract_2e"), "undo_fix_spin must not have mutated the original")
+        self.assertTrue(
+            hasattr(patched, "contract_2e"),
+            "undo_fix_spin must not have mutated the original",
+        )
         self.assertFalse(hasattr(mc.fcisolver, "contract_2e"))
         try:
             mc.kernel()

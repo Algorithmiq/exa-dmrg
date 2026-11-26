@@ -42,16 +42,16 @@ in [`docs/`](docs/) and is published as an internal wiki via GitHub Pages on eve
 ## Quick start (Python)
 
 ```python
-from gpu_dmrg import Dmrg      # pip install -e python/
+from gpu_dmrg import Dmrg  # pip install -e python/
 
 # h1e, g2e, ecore: active-space integrals (PySCF, chemist notation);
 # n_elec, two_sz define the target (N, 2Sz) sector.
 drv = Dmrg(h1e, g2e, ecore, n_elec, two_sz, gpu=True, ooc=True, n_threads=8)
 energy, dw = drv.compute(max_bond=1000, n_sweeps=10, e_conv=1e-7)
 
-s2 = drv.measure_s2()                      # measurements run against the retained MPS
+s2 = drv.measure_s2()  # measurements run against the retained MPS
 dm1a, dm1b = drv.make_rdm1()
-e2, dw2 = drv.project(max_bond=500, n_sweeps=4)   # extrapolation ladder step
+e2, dw2 = drv.project(max_bond=500, n_sweeps=4)  # extrapolation ladder step
 drv.cleanup()
 ```
 

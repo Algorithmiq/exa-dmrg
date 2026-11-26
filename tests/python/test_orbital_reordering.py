@@ -43,13 +43,19 @@ if HAVE_COMPOP:
 
     def fiedler_order(interaction_matrix):
         """The engine's Fiedler order, as an array."""
-        return numpy.asarray(_q.fiedler_order(numpy.ascontiguousarray(interaction_matrix, dtype=float)))
+        return numpy.asarray(
+            _q.fiedler_order(numpy.ascontiguousarray(interaction_matrix, dtype=float))
+        )
 
     def exchange_interaction_matrix(h1e, eri):
         """The engine's exchange matrix, restricted `(h, g)` or unrestricted `((ha, hb), (gaa, gab, gbb))`."""
         if isinstance(h1e, (tuple, list)):
-            return _q.exchange_interaction_matrix(*(numpy.ascontiguousarray(x) for x in (*h1e, *eri)))
-        return _q.exchange_interaction_matrix(numpy.ascontiguousarray(h1e), numpy.ascontiguousarray(eri))
+            return _q.exchange_interaction_matrix(
+                *(numpy.ascontiguousarray(x) for x in (*h1e, *eri))
+            )
+        return _q.exchange_interaction_matrix(
+            numpy.ascontiguousarray(h1e), numpy.ascontiguousarray(eri)
+        )
 
 
 # ------------------------------------------------- the numpy formulation, kept as the oracle
@@ -113,7 +119,8 @@ except ImportError:
     HAVE_BLOCK2 = False
 
 requires_block2 = unittest.skipUnless(
-    HAVE_BLOCK2, "needs block2 for the independent Fiedler / FCIDUMP.reorder implementations"
+    HAVE_BLOCK2,
+    "needs block2 for the independent Fiedler / FCIDUMP.reorder implementations",
 )
 
 # Tolerance for "the reordered run and the canonical run measured the same state".
@@ -182,7 +189,9 @@ class OrderingPrimitives(unittest.TestCase):
     def test_fiedler_matches_numpy_on_a_generic_matrix(self):
         """No two Fiedler components tie on a random matrix, so the permutation itself agrees."""
         self.assertGreater(numpy_fiedler_gap(self.mi), 1e-8)
-        numpy.testing.assert_array_equal(fiedler_order(self.mi), numpy_fiedler_order(self.mi))
+        numpy.testing.assert_array_equal(
+            fiedler_order(self.mi), numpy_fiedler_order(self.mi)
+        )
 
     def test_invert_order_round_trips(self):
         order = fiedler_order(self.mi)
@@ -253,7 +262,9 @@ class OrderingPrimitives(unittest.TestCase):
         k_r = exchange_interaction_matrix(h1e, eri)
         k_u = exchange_interaction_matrix((h1e, h1e), (eri, eri, eri))
         tie = numpy.abs(h1e) * 1e-7
-        numpy.testing.assert_allclose(k_u - 2.0 * tie, 4.0 * (k_r - tie), rtol=0, atol=1e-14)
+        numpy.testing.assert_allclose(
+            k_u - 2.0 * tie, 4.0 * (k_r - tie), rtol=0, atol=1e-14
+        )
         # Both orders scored on the same matrix, so this compares the orders and nothing else.
         # Equal cost is the statement that has content — it is what an ordering is for.
         o_r, o_u = fiedler_order(k_r), fiedler_order(k_u)
@@ -280,7 +291,9 @@ class OrderingPrimitives(unittest.TestCase):
         """
         # C2v has only one-dimensional irreps, so no two valence orbitals are degenerate.
         # CAS(6,5), not (6,6): STO-3G gives water 7 MOs and ncore is 2.
-        mol = gto.M(atom="O 0 0 0; H 0 0.757 0.587; H 0 -0.757 0.587", basis="sto-3g", verbose=0)
+        mol = gto.M(
+            atom="O 0 0 0; H 0 0.757 0.587; H 0 -0.757 0.587", basis="sto-3g", verbose=0
+        )
         mf = scf.RHF(mol).run()
         mc = mcscf.CASCI(mf, 5, 6)
         mc.verbose = 0
@@ -311,10 +324,17 @@ class OrderingPrimitives(unittest.TestCase):
     def test_fiedler_matches_block2(self):
         """Block2's `OrbitalOrdering.fiedler` is an independent C++ implementation."""
         ours = fiedler_order(self.mi)
-        theirs = numpy.array(list(block2.OrbitalOrdering.fiedler(7, block2.VectorDouble(self.mi.ravel()))), dtype=int)
+        theirs = numpy.array(
+            list(
+                block2.OrbitalOrdering.fiedler(7, block2.VectorDouble(self.mi.ravel()))
+            ),
+            dtype=int,
+        )
         # Fiedler fixes the chain only up to direction, and degenerate orbitals are tied by
         # whichever eigensolver ran — so the cost is the invariant, not the permutation.
-        self.assertAlmostEqual(ordering_cost(self.mi, ours), ordering_cost(self.mi, theirs), places=10)
+        self.assertAlmostEqual(
+            ordering_cost(self.mi, ours), ordering_cost(self.mi, theirs), places=10
+        )
 
     @requires_block2
     def test_reorder_integrals_matches_block2_fcidump(self):
@@ -343,8 +363,12 @@ class OrderingPrimitives(unittest.TestCase):
         fd.reorder(block2.VectorUInt16([int(x) for x in order]))
 
         h_ours, g_ours = reorder_integrals(h1e, eri, order)
-        numpy.testing.assert_allclose(h_ours, numpy.array(fd.h1e_matrix()).reshape(6, 6), rtol=0, atol=0)
-        numpy.testing.assert_allclose(g_ours, numpy.array(fd.g2e_1fold()).reshape((6,) * 4), rtol=0, atol=0)
+        numpy.testing.assert_allclose(
+            h_ours, numpy.array(fd.h1e_matrix()).reshape(6, 6), rtol=0, atol=0
+        )
+        numpy.testing.assert_allclose(
+            g_ours, numpy.array(fd.g2e_1fold()).reshape((6,) * 4), rtol=0, atol=0
+        )
 
 
 # The cells the engine's order is checked on against numpy: (atom, basis, spin, ncas, nelecas).
@@ -353,8 +377,20 @@ NUMPY_CELLS = [
     ("N 0 0 0; N 0 0 1.1", "6-31g", 0, 6, 6),
     ("N 0 0 0; N 0 0 2.4", "6-31g", 0, 8, 10),
     ("H 0 0 0; H 0 0 1.0; H 0 0 2.0; H 0 0 3.0", "sto-3g", 0, 4, 4),
-    ("H 0 0 0; H 0 0 1.0; H 0 0 2.0; H 0 0 3.0; H 0 0 4.0; H 0 0 5.0", "sto-3g", 0, 6, 6),
-    ("H 0 0 0; H 0 0 1.2; H 0 0 2.4; H 0 0 3.6; H 0 0 4.8; H 0 0 6.0; H 0 0 7.2; H 0 0 8.4", "sto-3g", 0, 8, 8),
+    (
+        "H 0 0 0; H 0 0 1.0; H 0 0 2.0; H 0 0 3.0; H 0 0 4.0; H 0 0 5.0",
+        "sto-3g",
+        0,
+        6,
+        6,
+    ),
+    (
+        "H 0 0 0; H 0 0 1.2; H 0 0 2.4; H 0 0 3.6; H 0 0 4.8; H 0 0 6.0; H 0 0 7.2; H 0 0 8.4",
+        "sto-3g",
+        0,
+        8,
+        8,
+    ),
     ("O 0 0 0; H 0 0.757 0.587; H 0 -0.757 0.587", "sto-3g", 0, 5, 6),
 ]
 
@@ -373,12 +409,18 @@ class EngineOrderIsNumpyOrder(unittest.TestCase):
     def check(self, h1e, eri, what):
         k_np = numpy_exchange_interaction_matrix(h1e, eri)
         k_q = exchange_interaction_matrix(h1e, eri)
-        numpy.testing.assert_array_equal(k_q, k_np, err_msg=f"{what}: the exchange matrix differs")
+        numpy.testing.assert_array_equal(
+            k_q, k_np, err_msg=f"{what}: the exchange matrix differs"
+        )
         ours, want = numpy.asarray(fiedler_order(k_np)), numpy_fiedler_order(k_np)
         if numpy_fiedler_gap(k_np) > 1e-10:
-            numpy.testing.assert_array_equal(ours, want, err_msg=f"{what}: the Fiedler order differs from numpy's")
+            numpy.testing.assert_array_equal(
+                ours, want, err_msg=f"{what}: the Fiedler order differs from numpy's"
+            )
         else:
-            self.assertAlmostEqual(ordering_cost(k_np, ours), ordering_cost(k_np, want), places=9, msg=what)
+            self.assertAlmostEqual(
+                ordering_cost(k_np, ours), ordering_cost(k_np, want), places=9, msg=what
+            )
 
     def test_restricted_cells(self):
         for atom, basis, spin, ncas, nelecas in NUMPY_CELLS:
@@ -389,7 +431,11 @@ class EngineOrderIsNumpyOrder(unittest.TestCase):
                     mc = mcscf.CASCI(mf, ncas, nelecas)
                     h1e, _ = mc.get_h1eff()
                     eri = ao2mo.restore(1, mc.get_h2eff(), ncas)
-                self.check(numpy.ascontiguousarray(h1e), numpy.ascontiguousarray(eri), f"{atom}/{basis}")
+                self.check(
+                    numpy.ascontiguousarray(h1e),
+                    numpy.ascontiguousarray(eri),
+                    f"{atom}/{basis}",
+                )
 
     def test_unrestricted_cell(self):
         mol = gto.M(atom="O 0 0 0; O 0 0 1.2", basis="cc-pvdz", spin=2, verbose=0)
@@ -430,10 +476,22 @@ class ReorderKnobContract(unittest.TestCase):
     def test_the_probe_takes_the_approx_schedule(self):
         """'fiedler-mi' hands the engine its probe: reorder_bond and the approx_kernel schedule."""
         sol = DMRGCI(max_bond=64)
-        sol.reorder, sol.reorder_bond, sol.approx_n_sweeps, sol.approx_e_conv = "fiedler-mi", 12, 6, 1e-4
-        kw = sol._engine_kwargs(sol._reorder_setting(4, "kernel", lib.logger.new_logger(sol, 0)))
+        sol.reorder, sol.reorder_bond, sol.approx_n_sweeps, sol.approx_e_conv = (
+            "fiedler-mi",
+            12,
+            6,
+            1e-4,
+        )
+        kw = sol._engine_kwargs(
+            sol._reorder_setting(4, "kernel", lib.logger.new_logger(sol, 0))
+        )
         self.assertEqual(
-            (kw["reorder"], kw["reorder_probe_bond"], kw["reorder_probe_sweeps"], kw["reorder_probe_e_conv"]),
+            (
+                kw["reorder"],
+                kw["reorder_probe_bond"],
+                kw["reorder_probe_sweeps"],
+                kw["reorder_probe_e_conv"],
+            ),
             ("fiedler-mi", 12, 6, 1e-4),
         )
         sol.reorder_bond = None  # the engine's default, max(16, max_bond // 8)
@@ -446,7 +504,8 @@ class ReorderKnobContract(unittest.TestCase):
         log = lib.logger.new_logger(sol, 0)
         self.assertEqual(sol._reorder_setting(4, "approx_kernel", log), [2, 0, 3, 1])
         self.assertEqual(sol._reorder_setting(4, "kernel", log), "fiedler-mi")
-        self.assertEqual(sol._reorder_setting(5, "approx_kernel", log), "fiedler-mi")  # another active space
+        # another active space
+        self.assertEqual(sol._reorder_setting(5, "approx_kernel", log), "fiedler-mi")
 
     @requires_engine_cpu
     def test_the_engine_refuses_what_is_not_a_permutation(self):
@@ -461,7 +520,9 @@ class ReorderKnobContract(unittest.TestCase):
     def test_the_engine_reports_its_order(self):
         h, g = numpy.zeros((4, 4)), numpy.zeros((4,) * 4)
         self.assertIsNone(_q.Dmrg(h, g, 0.0, 2, 0).order())
-        self.assertEqual(_q.Dmrg(h, g, 0.0, 2, 0, reorder=[2, 0, 3, 1]).order(), [2, 0, 3, 1])
+        self.assertEqual(
+            _q.Dmrg(h, g, 0.0, 2, 0, reorder=[2, 0, 3, 1]).order(), [2, 0, 3, 1]
+        )
         with self.assertRaises(RuntimeError):  # chosen by the first solve
             _q.Dmrg(h, g, 0.0, 2, 0, reorder="fiedler-mi").order()
 
@@ -490,7 +551,12 @@ def cas_integrals(mf, ncas, nelecas):
     with lib.with_omp_threads(1):
         h1e, ecore = mc.get_h1eff()
         eri = ao2mo.restore(1, mc.get_h2eff(), ncas)
-    return (numpy.ascontiguousarray(h1e), numpy.ascontiguousarray(eri), float(ecore), mc.nelecas)
+    return (
+        numpy.ascontiguousarray(h1e),
+        numpy.ascontiguousarray(eri),
+        float(ecore),
+        mc.nelecas,
+    )
 
 
 @requires_engine
@@ -532,7 +598,9 @@ class ReorderedRunMatchesCanonical(unittest.TestCase):
         out = {
             "energy": e,
             "order": None if sol._order is None else sol._order.copy(),
-            "dm1s": [numpy.array(x) for x in sol.make_rdm1s(mc.ci, cls.NCAS, mc.nelecas)],
+            "dm1s": [
+                numpy.array(x) for x in sol.make_rdm1s(mc.ci, cls.NCAS, mc.nelecas)
+            ],
             "s1": numpy.array(sol.orbital_entropy()),
             "s1s": numpy.array(sol.spin_orbital_entropy()),
             "mi": numpy.array(sol.mutual_information()),
@@ -552,7 +620,8 @@ class ReorderedRunMatchesCanonical(unittest.TestCase):
                 self.e_fci,
                 places=9,
                 msg="reorder=%s did not reach FCI (dE = %+.3e) — this cell "
-                "traps, so it cannot gate the pull-back" % (mode, run["energy"] - self.e_fci),
+                "traps, so it cannot gate the pull-back"
+                % (mode, run["energy"] - self.e_fci),
             )
 
     def test_off_builds_no_permutation(self):
@@ -599,19 +668,31 @@ class ReorderedRunMatchesCanonical(unittest.TestCase):
         """
         h1e, eri, ecore, nelecas = cas_integrals(self.mf, self.NCAS, self.NELECAS)
         sol = DMRGCI(self.mol)
-        probe = _q.Dmrg(h1e, eri, ecore, sum(nelecas), nelecas[0] - nelecas[1], **sol._engine_kwargs())
+        probe = _q.Dmrg(
+            h1e,
+            eri,
+            ecore,
+            sum(nelecas),
+            nelecas[0] - nelecas[1],
+            **sol._engine_kwargs(),
+        )
         try:
             probe.compute(8, sol.approx_n_sweeps, e_conv=sol.approx_e_conv)
             mi = numpy.asarray(probe.mutual_information())
         finally:
             probe.cleanup()
-        for mode, m in (("fiedler", numpy_exchange_interaction_matrix(h1e, eri)), ("fiedler-mi", mi)):
+        for mode, m in (
+            ("fiedler", numpy_exchange_interaction_matrix(h1e, eri)),
+            ("fiedler-mi", mi),
+        ):
             with self.subTest(mode=mode):
                 got, want = self.runs[mode]["order"], numpy_fiedler_order(m)
                 if numpy_fiedler_gap(m) > 1e-10:
                     numpy.testing.assert_array_equal(got, want)
                 else:  # a pair tied to roundoff (N2's pi pair): the cost is the invariant
-                    self.assertAlmostEqual(ordering_cost(m, got), ordering_cost(m, want), places=9)
+                    self.assertAlmostEqual(
+                        ordering_cost(m, got), ordering_cost(m, want), places=9
+                    )
 
     def test_approx_kernel_reuses_the_kernel_permutation(self):
         """Re-deriving it per micro-iteration would move the active space underneath the

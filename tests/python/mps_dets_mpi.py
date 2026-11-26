@@ -24,7 +24,13 @@ import sys
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "python"))
+sys.path.insert(
+    0,
+    os.path.join(
+        os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+        "python",
+    ),
+)
 
 from gpu_dmrg.state import dets as mps_dets
 from gpu_dmrg.state.dets import dets_from_mps
@@ -62,7 +68,11 @@ def as_dict(occ, coeff):
 def same_rows(got, want, tol=1e-14):
     """The same determinants, coefficients within `tol`, sorted by magnitude."""
     g, w = as_dict(*got), as_dict(*want)
-    ok = len(g) == len(got[0]) and set(g) == set(w) and all(abs(g[k] - w[k]) <= tol for k in w)
+    ok = (
+        len(g) == len(got[0])
+        and set(g) == set(w)
+        and all(abs(g[k] - w[k]) <= tol for k in w)
+    )
     return ok and bool(np.all(np.diff(np.abs(got[1])) <= tol))
 
 
@@ -78,7 +88,10 @@ def shared(got, want, what, form=lambda rows: rows):
     ok = bool(np.all(np.diff(np.abs(coeff)) <= 1e-14))
     rows = COMM.gather((occ, coeff), root=0)
     if RANK == 0:
-        both = np.concatenate([r[0] for r in rows]), np.concatenate([r[1] for r in rows])
+        both = (
+            np.concatenate([r[0] for r in rows]),
+            np.concatenate([r[1] for r in rows]),
+        )
         order = np.argsort(-np.abs(both[1]), kind="stable")
         ok = ok and same_rows((both[0][order], both[1][order]), want)
     sizes = COMM.allgather(len(coeff))
@@ -100,12 +113,23 @@ def raises_everywhere(call, error, what, match=""):
 def search_cases(tensors, bond_qs, tag, **on):
     """The serial call against `comm`, gathered and not, for each kind of cut."""
     kinds = [{"coeff_cutoff": c} for c in (1e-1, 1e-2, 1e-5, 0.0)]
-    kinds += [{"coeff_cutoff": 1e-5, "max_dets": 25}, {"coeff_cutoff": None, "max_dets": 25}]
+    kinds += [
+        {"coeff_cutoff": 1e-5, "max_dets": 25},
+        {"coeff_cutoff": None, "max_dets": 25},
+    ]
     for kw in kinds:
         want = dets_from_mps(tensors, bond_qs, **kw)
         label = f"{tag} {' '.join(f'{k}={v}' for k, v in kw.items())}"
-        gathered(dets_from_mps(tensors, bond_qs, comm=COMM, **kw, **on), want, f"{label}: gathered")
-        shared(dets_from_mps(tensors, bond_qs, comm=COMM, gather=False, **kw, **on), want, f"{label}: shares")
+        gathered(
+            dets_from_mps(tensors, bond_qs, comm=COMM, **kw, **on),
+            want,
+            f"{label}: gathered",
+        )
+        shared(
+            dets_from_mps(tensors, bond_qs, comm=COMM, gather=False, **kw, **on),
+            want,
+            f"{label}: shares",
+        )
 
 
 def host_cases():
@@ -121,25 +145,64 @@ def host_cases():
     order = np.random.default_rng(6).permutation(ncas)
     tensors, bond_qs, _ = permuted_mps(ncas, na, nb, order, seed=41)
     want = dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-4, order=order)
-    got = dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-4, order=order, comm=COMM, packed=True)
-    gathered(None if got is None else (mps_dets._unpack(got[0], ncas), got[1]), want, "orbital order, packed")
-    got = dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-4, order=order, comm=COMM, gather=False, packed=True)
-    shared(got, want, "orbital order, packed shares", lambda w: mps_dets._unpack(w, ncas))
-    bits = dict(zip(*dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-4, order=order, pyscf_encoding=True)))
-    got = dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-4, order=order, pyscf_encoding=True, comm=COMM)
+    got = dets_from_mps(
+        tensors, bond_qs, coeff_cutoff=1e-4, order=order, comm=COMM, packed=True
+    )
+    gathered(
+        None if got is None else (mps_dets._unpack(got[0], ncas), got[1]),
+        want,
+        "orbital order, packed",
+    )
+    got = dets_from_mps(
+        tensors,
+        bond_qs,
+        coeff_cutoff=1e-4,
+        order=order,
+        comm=COMM,
+        gather=False,
+        packed=True,
+    )
+    shared(
+        got, want, "orbital order, packed shares", lambda w: mps_dets._unpack(w, ncas)
+    )
+    bits = dict(
+        zip(
+            *dets_from_mps(
+                tensors, bond_qs, coeff_cutoff=1e-4, order=order, pyscf_encoding=True
+            )
+        )
+    )
+    got = dets_from_mps(
+        tensors, bond_qs, coeff_cutoff=1e-4, order=order, pyscf_encoding=True, comm=COMM
+    )
     if RANK == 0:
         g = dict(zip(*got))
-        ok = isinstance(got[0], list) and set(g) == set(bits) and all(abs(g[b] - c) <= 1e-14 for b, c in bits.items())
+        ok = (
+            isinstance(got[0], list)
+            and set(g) == set(bits)
+            and all(abs(g[b] - c) <= 1e-14 for b, c in bits.items())
+        )
     else:
         ok = got is None
     check(ok, "orbital order, pyscf encoding")
 
     tensors, bond_qs, dets, _ = mps_of(6, 3, 3, seed=42)
     m = Mps(tensors, bond_qs)
-    gathered(m.dets(coeff_cutoff=1e-5, comm=COMM), m.dets(coeff_cutoff=1e-5), "Mps.dets forwards comm")
-    shared(m.dets(coeff_cutoff=1e-5, comm=COMM, gather=False), m.dets(coeff_cutoff=1e-5), "Mps.dets forwards gather")
+    gathered(
+        m.dets(coeff_cutoff=1e-5, comm=COMM),
+        m.dets(coeff_cutoff=1e-5),
+        "Mps.dets forwards comm",
+    )
+    shared(
+        m.dets(coeff_cutoff=1e-5, comm=COMM, gather=False),
+        m.dets(coeff_cutoff=1e-5),
+        "Mps.dets forwards gather",
+    )
     one = dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-5, comm=MPI.COMM_SELF)
-    check(same_rows(one, dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-5)), "COMM_SELF is the serial call")
+    check(
+        same_rows(one, dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-5)),
+        "COMM_SELF is the serial call",
+    )
     return tensors, bond_qs, dets
 
 
@@ -153,9 +216,14 @@ def failures(tensors, bond_qs, dets):
         "coeff_cutoff",
     )
     budget = 64 if RANK == SIZE - 1 else None
-    real_rows, mps_dets.SPINE_ROWS = mps_dets.SPINE_ROWS, 1  # so the last rank has rows to walk
+    real_rows, mps_dets.SPINE_ROWS = (
+        mps_dets.SPINE_ROWS,
+        1,
+    )  # so the last rank has rows to walk
     raises_everywhere(
-        lambda: dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-14, frontier_bytes=budget, comm=COMM),
+        lambda: dets_from_mps(
+            tensors, bond_qs, coeff_cutoff=1e-14, frontier_bytes=budget, comm=COMM
+        ),
         MemoryError,
         "one rank out of memory stops them all",
     )
@@ -175,7 +243,11 @@ def failures(tensors, bond_qs, dets):
         "one rank",
     )
     want = dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-5)
-    gathered(dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-5, comm=COMM), want, "a call after the failures")
+    gathered(
+        dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-5, comm=COMM),
+        want,
+        "a call after the failures",
+    )
 
 
 def device_cases():
@@ -197,7 +269,9 @@ def device_cases():
     with cupy.cuda.Device(device):
         if len(set(ids)) < SIZE:
             raises_everywhere(
-                lambda: dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-5, device="gpu", comm=COMM),
+                lambda: dets_from_mps(
+                    tensors, bond_qs, coeff_cutoff=1e-5, device="gpu", comm=COMM
+                ),
                 RuntimeError,
                 f"{SIZE} ranks on {len(set(ids))} GPU(s) are refused",
                 "share the GPU",
@@ -206,8 +280,15 @@ def device_cases():
         real_rows = mps_dets.SPINE_ROWS
         mps_dets.SPINE_ROWS = 2
         search_cases(tensors, bond_qs, "(8,4,4) on the device", device="gpu")
-        nbytes = 2 * _splitting_budget(tensors, bond_qs, 0.0)  # every cutoff runs, the low ones in parts
-        search_cases(tensors, bond_qs, "(8,4,4) on the device in parts", device="gpu", frontier_bytes=nbytes)
+        # every cutoff runs, the low ones in parts
+        nbytes = 2 * _splitting_budget(tensors, bond_qs, 0.0)
+        search_cases(
+            tensors,
+            bond_qs,
+            "(8,4,4) on the device in parts",
+            device="gpu",
+            frontier_bytes=nbytes,
+        )
         mps_dets.SPINE_ROWS = real_rows
 
 

@@ -32,7 +32,10 @@ norb, nelec, two_sz = mol.nao_nr(), mol.nelectron, 0
 h1e = mf.mo_coeff.T @ mf.get_hcore() @ mf.mo_coeff
 g2e = ao2mo.restore(1, ao2mo.kernel(mol, mf.mo_coeff), norb)
 ecore = float(mol.energy_nuc())
-print(f"N2/{BASIS}: norb={norb} nelec={nelec} 2Sz={two_sz} E_RHF={mf.e_tot:.8f}  (M={M}, {SW} sweeps)", flush=True)
+print(
+    f"N2/{BASIS}: norb={norb} nelec={nelec} 2Sz={two_sz} E_RHF={mf.e_tot:.8f}  (M={M}, {SW} sweeps)",
+    flush=True,
+)
 
 h1 = np.ascontiguousarray(h1e, dtype=float)
 g2 = np.ascontiguousarray(g2e, dtype=float)

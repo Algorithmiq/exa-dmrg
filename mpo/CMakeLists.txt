@@ -3,7 +3,9 @@
 # numerics it needs (mpo/core) in its own namespace, so the main engine can change without touching
 # it.
 
-add_library(mpo_core STATIC
+add_library(
+  mpo_core
+  STATIC
   src/core/matrix.cpp
   src/core/fcidump.cpp
   src/core/linalg.cpp
@@ -13,10 +15,22 @@ add_library(mpo_core STATIC
 )
 target_include_directories(mpo_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_features(mpo_core PUBLIC cxx_std_20)
-target_link_libraries(mpo_core PUBLIC ${OPENBLAS_LIB} OpenMP::OpenMP_CXX)
-set_target_properties(mpo_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_link_libraries(
+  mpo_core
+  PUBLIC
+    ${OPENBLAS_LIB}
+    OpenMP::OpenMP_CXX
+)
+set_target_properties(
+  mpo_core
+  PROPERTIES
+    POSITION_INDEPENDENT_CODE
+      ON
+)
 
-add_library(dmrg_mpo STATIC
+add_library(
+  dmrg_mpo
+  STATIC
   src/bipartite.cpp
   src/mpo.cpp
   src/mps.cpp
@@ -24,7 +38,12 @@ add_library(dmrg_mpo STATIC
   src/dmrg_bs.cpp
 )
 target_link_libraries(dmrg_mpo PUBLIC mpo_core)
-set_target_properties(dmrg_mpo PROPERTIES POSITION_INDEPENDENT_CODE ON)
+set_target_properties(
+  dmrg_mpo
+  PROPERTIES
+    POSITION_INDEPENDENT_CODE
+      ON
+)
 
 nanobind_add_module(_dmrg_mpo src/bindings_mpo.cpp)
 target_link_libraries(_dmrg_mpo PRIVATE dmrg_mpo)
@@ -34,10 +53,23 @@ set(MPO_DATA ${CMAKE_CURRENT_SOURCE_DIR}/tests/data)
 
 function(mpo_test name)
   add_executable(test_${name} tests/test_${name}.cpp)
-  target_include_directories(test_${name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+  target_include_directories(
+    test_${name}
+    PRIVATE
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests
+  )
   target_link_libraries(test_${name} PRIVATE dmrg_mpo)
-  add_test(NAME mpo_${name} COMMAND test_${name} ${ARGN})
-  set_tests_properties(mpo_${name} PROPERTIES LABELS mpo)
+  add_test(
+    NAME mpo_${name}
+    COMMAND
+      test_${name} ${ARGN}
+  )
+  set_tests_properties(
+    mpo_${name}
+    PROPERTIES
+      LABELS
+        mpo
+  )
 endfunction()
 
 # MPS data structure: product states, quantum-number flow, overlap and norm.
@@ -64,8 +96,24 @@ if(NOT "$ENV{PYTHONPATH}" STREQUAL "")
   set(MPO_PYTHONPATH "${MPO_PYTHONPATH}:$ENV{PYTHONPATH}")
 endif()
 # The extension imports and runs.
-add_test(NAME mpo_python_import COMMAND ${Python_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_import.py)
+add_test(
+  NAME mpo_python_import
+  COMMAND
+    ${Python_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_import.py
+)
 # End to end from Python: FCIDUMP and PySCF to a DMRG energy.
-add_test(NAME mpo_python_driver COMMAND ${Python_EXECUTABLE} -m pytest -q ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_driver.py)
-set_tests_properties(mpo_python_import mpo_python_driver PROPERTIES
-  LABELS mpo ENVIRONMENT "PYTHONPATH=${MPO_PYTHONPATH}")
+add_test(
+  NAME mpo_python_driver
+  COMMAND
+    ${Python_EXECUTABLE} -m pytest -q
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_driver.py
+)
+set_tests_properties(
+  mpo_python_import
+  mpo_python_driver
+  PROPERTIES
+    LABELS
+      mpo
+    ENVIRONMENT
+      "PYTHONPATH=${MPO_PYTHONPATH}"
+)

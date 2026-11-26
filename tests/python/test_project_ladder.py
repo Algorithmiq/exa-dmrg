@@ -38,7 +38,9 @@ import numpy
 from _common import requires_engine
 from pyscf import ao2mo, fci, gto, lib, mcscf, scf
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "python"))
+sys.path.insert(
+    0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "python")
+)
 from gpu_dmrg_scf import _import_compop
 
 
@@ -96,7 +98,11 @@ def _reconstructed_energy(ham, drv):
     dm2aa, dm2ab, dm2bb = drv.make_rdm2()
     dm1 = dm1a + dm1b
     dm2 = dm2aa + dm2bb + dm2ab + dm2ab.transpose(2, 3, 0, 1)
-    return numpy.einsum("pq,pq->", ham["h1e"], dm1) + 0.5 * numpy.einsum("pqrs,pqrs->", ham["eri"], dm2) + ham["ecore"]
+    return (
+        numpy.einsum("pq,pq->", ham["h1e"], dm1)
+        + 0.5 * numpy.einsum("pqrs,pqrs->", ham["eri"], dm2)
+        + ham["ecore"]
+    )
 
 
 @requires_engine
@@ -169,7 +175,14 @@ class ProjectionPlumbing(unittest.TestCase):
             msg="projecting %d -> %d gave %.12f and a cold M=%d run gave %.12f (%+.3e). On "
             "this cell they agree; a difference means the projected ladder is no longer "
             "a substitute for independent runs here either."
-            % (self.LOW, self.HIGH, e_projected, self.HIGH, self.e_cold_high, e_projected - self.e_cold_high),
+            % (
+                self.LOW,
+                self.HIGH,
+                e_projected,
+                self.HIGH,
+                self.e_cold_high,
+                e_projected - self.e_cold_high,
+            ),
         )
 
     def test_projection_updates_the_reported_state(self):
@@ -179,10 +192,15 @@ class ProjectionPlumbing(unittest.TestCase):
         drv, _, dw_low = self.base()
         _energy, dw_high = drv.project(self.HIGH, self.SWEEPS, e_conv=self.E_CONV)
         self.assertEqual(
-            drv.discarded_weight(), dw_high, "discarded_weight() disagrees with the value project() returned"
+            drv.discarded_weight(),
+            dw_high,
+            "discarded_weight() disagrees with the value project() returned",
         )
         self.assertLess(
-            dw_high, dw_low, "dw did not fall when the bond dimension grew: %.3e -> %.3e" % (dw_low, dw_high)
+            dw_high,
+            dw_low,
+            "dw did not fall when the bond dimension grew: %.3e -> %.3e"
+            % (dw_low, dw_high),
         )
         self.assertGreaterEqual(drv.sweeps_done(), 1)
         self.assertTrue(drv.has_mps())
@@ -234,7 +252,11 @@ class ProjectionPlumbing(unittest.TestCase):
         drv, _, _ = self.base()
         e_up, dw_up = drv.project(self.HIGH, self.SWEEPS, e_conv=self.E_CONV)
         e_down, dw_down = drv.project(self.LOW, self.SWEEPS, e_conv=self.E_CONV)
-        self.assertGreater(e_down, e_up - 1e-12, "projecting DOWN to a smaller manifold lowered the energy")
+        self.assertGreater(
+            e_down,
+            e_up - 1e-12,
+            "projecting DOWN to a smaller manifold lowered the energy",
+        )
         self.assertGreater(dw_down, dw_up)
 
 
@@ -256,7 +278,11 @@ class ProjectionIsNotEquivalentToIndependentRuns(unittest.TestCase):
         cls.ham = _hamiltonian("N 0 0 0; N 0 0 2.0", "sto-3g", 6, 6)
         cls.exact = float(
             fci.direct_spin1.kernel(
-                cls.ham["h1e"], cls.ham["eri"], cls.ham["ncas"], cls.ham["nelecas"], ecore=cls.ham["ecore"]
+                cls.ham["h1e"],
+                cls.ham["eri"],
+                cls.ham["ncas"],
+                cls.ham["nelecas"],
+                ecore=cls.ham["ecore"],
             )[0]
         )
 
@@ -291,7 +317,8 @@ class ProjectionIsNotEquivalentToIndependentRuns(unittest.TestCase):
             e_ramp,
             e_cold,
             "on this cell the PROJECTED ladder is the better of the two (%.12f vs cold "
-            "%.12f); it is the other way round on stretched N2/cc-pVDZ CAS(10,10)" % (e_ramp, e_cold),
+            "%.12f); it is the other way round on stretched N2/cc-pVDZ CAS(10,10)"
+            % (e_ramp, e_cold),
         )
         self.assertAlmostEqual(e_ramp, self.exact, delta=1e-9)
         self.assertGreater(

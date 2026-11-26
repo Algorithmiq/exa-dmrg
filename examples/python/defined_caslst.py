@@ -49,11 +49,20 @@ gpucasscf = DMRGSCF(myhf, 4, 4, max_bond=64)
 mo = gpucasscf.sort_mo([5, 6, 8, 9])
 gpucasscf.kernel(mo)
 
-print("GPU-DMRG CASCI  energy: %.12f   dE = %.2e" % (gpucasci.e_tot, abs(gpucasci.e_tot - mycasci.e_tot)))
-print("GPU-DMRG CASSCF energy: %.12f   dE = %.2e" % (gpucasscf.e_tot, abs(gpucasscf.e_tot - mycasscf.e_tot)))
+print(
+    "GPU-DMRG CASCI  energy: %.12f   dE = %.2e"
+    % (gpucasci.e_tot, abs(gpucasci.e_tot - mycasci.e_tot))
+)
+print(
+    "GPU-DMRG CASSCF energy: %.12f   dE = %.2e"
+    % (gpucasscf.e_tot, abs(gpucasscf.e_tot - mycasscf.e_tot))
+)
 print(
     "dw = %.1e   <S^2> = %.6f  (singlet expects 0)"
-    % (gpucasci.fcisolver.discarded_weight(), gpucasci.fcisolver.spin_square(gpucasci.ci, 4, gpucasci.nelecas)[0])
+    % (
+        gpucasci.fcisolver.discarded_weight(),
+        gpucasci.fcisolver.spin_square(gpucasci.ci, 4, gpucasci.nelecas)[0],
+    )
 )
 # `symmetry = 1` makes PySCF hand the solver an orbsym array, so the run logs
 # "point-group symmetry is ignored" once — the engine targets (N, 2Sz) sectors only. Here

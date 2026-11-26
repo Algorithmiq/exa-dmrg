@@ -46,12 +46,21 @@ def integrals():
     if COMM.rank == 0:
         from pyscf import ao2mo, gto, scf
 
-        mol = gto.M(atom="; ".join(f"H 0 0 {1.0 * i}" for i in range(NATOMS)), basis="sto-3g", verbose=0)
+        mol = gto.M(
+            atom="; ".join(f"H 0 0 {1.0 * i}" for i in range(NATOMS)),
+            basis="sto-3g",
+            verbose=0,
+        )
         mf = scf.RHF(mol).run()
         c = mf.mo_coeff
         h1 = c.T @ mf.get_hcore() @ c
         g2 = ao2mo.restore(1, ao2mo.kernel(mol, c), c.shape[1])
-        data = (np.ascontiguousarray(h1), np.ascontiguousarray(g2), float(mol.energy_nuc()), mol.nelectron)
+        data = (
+            np.ascontiguousarray(h1),
+            np.ascontiguousarray(g2),
+            float(mol.energy_nuc()),
+            mol.nelectron,
+        )
     return COMM.bcast(data, root=0)
 
 
@@ -88,7 +97,9 @@ def main():
         energies.append(e)
 
     diff = energies[1] - energies[0]
-    say(f"H{NATOMS} np={COMM.size}: stash on {energies[0]:.12f}, stash off {energies[1]:.12f}, diff {diff:+.3e}")
+    say(
+        f"H{NATOMS} np={COMM.size}: stash on {energies[0]:.12f}, stash off {energies[1]:.12f}, diff {diff:+.3e}"
+    )
     if COMM.allreduce(1 if abs(diff) < 1e-9 else 0, op=MPI.MIN) == 0:
         say("FAIL: the energy moved with the A/B stash off")
         return 1

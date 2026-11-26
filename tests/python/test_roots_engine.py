@@ -37,19 +37,30 @@ SWEEPS = 4
 def cell():
     from pyscf import ao2mo, gto, lib, scf
 
-    mol = gto.M(atom="O 0 0 0; H 0 -0.757 0.587; H 0 0.757 0.587", basis="sto-3g", verbose=0)
+    mol = gto.M(
+        atom="O 0 0 0; H 0 -0.757 0.587; H 0 0.757 0.587", basis="sto-3g", verbose=0
+    )
     mf = scf.RHF(mol).run()
     norb = mf.mo_coeff.shape[1]
     with lib.with_omp_threads(1):  # a threaded transform is not bit-reproducible
         h1e = np.ascontiguousarray(mf.mo_coeff.T @ mf.get_hcore() @ mf.mo_coeff)
-        eri = np.ascontiguousarray(ao2mo.restore(1, ao2mo.kernel(mol, mf.mo_coeff), norb))
-    return {"h1e": h1e, "eri": eri, "ecore": float(mol.energy_nuc()), "nelec": sum(mol.nelec)}
+        eri = np.ascontiguousarray(
+            ao2mo.restore(1, ao2mo.kernel(mol, mf.mo_coeff), norb)
+        )
+    return {
+        "h1e": h1e,
+        "eri": eri,
+        "ecore": float(mol.energy_nuc()),
+        "nelec": sum(mol.nelec),
+    }
 
 
 def session(cell, **kw):
     import _compop
 
-    return _compop.Dmrg(cell["h1e"], cell["eri"], cell["ecore"], cell["nelec"], 0, gpu=True, **kw)
+    return _compop.Dmrg(
+        cell["h1e"], cell["eri"], cell["ecore"], cell["nelec"], 0, gpu=True, **kw
+    )
 
 
 @pytest.fixture(scope="module")
@@ -75,7 +86,9 @@ def test_one_root_holds_the_run_energy(default):
     assert default["weights"] == [1.0]
 
 
-@pytest.mark.parametrize("kw", [{"nroots": 1}, {"weights": [2.5]}, {"nroots": 1, "weights": [1.0]}])
+@pytest.mark.parametrize(
+    "kw", [{"nroots": 1}, {"weights": [2.5]}, {"nroots": 1, "weights": [1.0]}]
+)
 def test_one_root_options_are_the_default_run(cell, default, kw):
     s = session(cell, **kw)
     e, _ = s.compute(max_bond=LOSSLESS, n_sweeps=SWEEPS)
@@ -93,7 +106,9 @@ def test_root_0_and_the_average_are_the_one_root_rdms(default):
             assert np.array_equal(a, b)
         for a, b in zip(s.make_rdm2(**kw), default["dm2"]):
             assert np.array_equal(a, b)
-    assert np.array_equal(s.make_rdm1(spin_traced=True, average=True), s.make_rdm1(spin_traced=True))
+    assert np.array_equal(
+        s.make_rdm1(spin_traced=True, average=True), s.make_rdm1(spin_traced=True)
+    )
     with pytest.raises(IndexError):
         s.make_rdm1(root=1)
 
@@ -114,7 +129,12 @@ def test_export_states_is_the_one_state(default):
 
 @pytest.mark.parametrize(
     "kw",
-    [{"nroots": 0}, {"nroots": 11}, {"nroots": 2, "weights": [1.0]}, {"weights": [-1.0]}],
+    [
+        {"nroots": 0},
+        {"nroots": 11},
+        {"nroots": 2, "weights": [1.0]},
+        {"weights": [-1.0]},
+    ],
 )
 def test_bad_roots_and_weights_are_refused(cell, kw):
     s = session(cell, **kw)

@@ -78,9 +78,15 @@ def unrestricted_FCIDUMP(
     header = _write_header(ncas, na, nb)
     with Path(filename).open("w") as f:
         f.write(header)
-        _write_eri_same_spin(f, g2e_aa, ncas, spin=0, tol=tol, float_format=DEFAULT_FLOAT_FORMAT)
-        _write_eri_mixed_spin(f, g2e_ab, ncas, tol=tol, float_format=DEFAULT_FLOAT_FORMAT)
-        _write_eri_same_spin(f, g2e_bb, ncas, spin=1, tol=tol, float_format=DEFAULT_FLOAT_FORMAT)
+        _write_eri_same_spin(
+            f, g2e_aa, ncas, spin=0, tol=tol, float_format=DEFAULT_FLOAT_FORMAT
+        )
+        _write_eri_mixed_spin(
+            f, g2e_ab, ncas, tol=tol, float_format=DEFAULT_FLOAT_FORMAT
+        )
+        _write_eri_same_spin(
+            f, g2e_bb, ncas, spin=1, tol=tol, float_format=DEFAULT_FLOAT_FORMAT
+        )
         _write_hcore(f, h1_a, ncas, spin=0, tol=tol, float_format=DEFAULT_FLOAT_FORMAT)
         _write_hcore(f, h1_b, ncas, spin=1, tol=tol, float_format=DEFAULT_FLOAT_FORMAT)
         output_format = DEFAULT_FLOAT_FORMAT + "    0    0    0    0\n"
@@ -88,13 +94,20 @@ def unrestricted_FCIDUMP(
 
 
 def _write_eri_same_spin(
-    fout: TextIO, eri: np.ndarray, nmo: int, spin: int, tol: float = TOL, float_format: str = DEFAULT_FLOAT_FORMAT
+    fout: TextIO,
+    eri: np.ndarray,
+    nmo: int,
+    spin: int,
+    tol: float = TOL,
+    float_format: str = DEFAULT_FLOAT_FORMAT,
 ) -> None:
     """Write an 8-fold-symmetric same-spin (aa or bb) block with interleaved spin-orbital indices."""
     npair = nmo * (nmo + 1) // 2
     output_format = float_format + " %4d %4d %4d %4d\n"
     if eri.size != npair * (npair + 1) // 2:
-        raise ValueError(f"same-spin ERI is not 8-fold packed for nmo={nmo}: size {eri.size}")
+        raise ValueError(
+            f"same-spin ERI is not 8-fold packed for nmo={nmo}: size {eri.size}"
+        )
     ij = 0
     ijkl = 0
     for i in range(nmo):
@@ -120,13 +133,19 @@ def _write_eri_same_spin(
 
 
 def _write_eri_mixed_spin(
-    fout: TextIO, eri: np.ndarray, nmo: int, tol: float = TOL, float_format: str = DEFAULT_FLOAT_FORMAT
+    fout: TextIO,
+    eri: np.ndarray,
+    nmo: int,
+    tol: float = TOL,
+    float_format: str = DEFAULT_FLOAT_FORMAT,
 ) -> None:
     """Write the alpha-beta (pq_alpha|rs_beta) block with interleaved spin-orbital indices."""
     npair = nmo * (nmo + 1) // 2
     output_format = float_format + " %4d %4d %4d %4d\n"
     if eri.size != npair**2:
-        raise ValueError(f"alpha-beta ERI is not 4-fold packed for nmo={nmo}: size {eri.size}")
+        raise ValueError(
+            f"alpha-beta ERI is not 4-fold packed for nmo={nmo}: size {eri.size}"
+        )
     ij = 0
     for i in range(nmo):
         for j in range(i + 1):
@@ -149,14 +168,22 @@ def _write_eri_mixed_spin(
 
 
 def _write_hcore(
-    fout: TextIO, h: np.ndarray, nmo: int, spin: int, tol: float = TOL, float_format: str = DEFAULT_FLOAT_FORMAT
+    fout: TextIO,
+    h: np.ndarray,
+    nmo: int,
+    spin: int,
+    tol: float = TOL,
+    float_format: str = DEFAULT_FLOAT_FORMAT,
 ) -> None:
     h = h.reshape(nmo, nmo)
     output_format = float_format + " %4d %4d  0  0\n"
     for i in range(nmo):
         for j in range(i + 1):
             if abs(h[i, j]) > tol:
-                fout.write(output_format % (h[i, j], _interleaved(i, spin), _interleaved(j, spin)))
+                fout.write(
+                    output_format
+                    % (h[i, j], _interleaved(i, spin), _interleaved(j, spin))
+                )
 
 
 def _write_header(ncas: int, na: int, nb: int) -> str:

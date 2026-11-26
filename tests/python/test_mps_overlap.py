@@ -21,16 +21,25 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _common import HAVE_COMPOP, HAVE_CUDA
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "python"))
+sys.path.insert(
+    0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "python")
+)
 from gpu_dmrg.state import ci as ci_to_mps
 from gpu_dmrg.state.mps import Mps
 
 pytestmark = pytest.mark.skipif(
-    not (HAVE_CUDA and HAVE_COMPOP), reason="needs a CUDA device and an importable _compop (GPU-only engine)"
+    not (HAVE_CUDA and HAVE_COMPOP),
+    reason="needs a CUDA device and an importable _compop (GPU-only engine)",
 )
 
 # (bond dimension, sweeps). An odd count ends forward (sys side fresh), an even one backward.
-RUNS = {"d4-fwd": (4, 1), "d4-bwd": (4, 2), "d16-fwd": (16, 3), "d16-bwd": (16, 2), "d64-bwd": (64, 2)}
+RUNS = {
+    "d4-fwd": (4, 1),
+    "d4-bwd": (4, 2),
+    "d16-fwd": (16, 3),
+    "d16-bwd": (16, 2),
+    "d64-bwd": (64, 2),
+}
 PAIRS = [
     ("d4-fwd", "d16-bwd"),
     ("d4-bwd", "d16-bwd"),
@@ -47,19 +56,33 @@ def cell():
     truncate."""
     from pyscf import ao2mo, gto, lib, scf
 
-    mol = gto.M(atom="O 0 0 0; H 0 -0.757 0.587; H 0 0.757 0.587", basis="sto-3g", verbose=0)
+    mol = gto.M(
+        atom="O 0 0 0; H 0 -0.757 0.587; H 0 0.757 0.587", basis="sto-3g", verbose=0
+    )
     mf = scf.RHF(mol).run()
     norb = mf.mo_coeff.shape[1]
-    with lib.with_omp_threads(1):  # threaded integral transforms are not byte-reproducible
+    # threaded integral transforms are not byte-reproducible
+    with lib.with_omp_threads(1):
         h1e = np.ascontiguousarray(mf.mo_coeff.T @ mf.get_hcore() @ mf.mo_coeff)
-        eri = np.ascontiguousarray(ao2mo.restore(1, ao2mo.kernel(mol, mf.mo_coeff), norb))
-    return {"h1e": h1e, "eri": eri, "ecore": float(mol.energy_nuc()), "norb": norb, "nelec": mol.nelec, "mf": mf}
+        eri = np.ascontiguousarray(
+            ao2mo.restore(1, ao2mo.kernel(mol, mf.mo_coeff), norb)
+        )
+    return {
+        "h1e": h1e,
+        "eri": eri,
+        "ecore": float(mol.energy_nuc()),
+        "norb": norb,
+        "nelec": mol.nelec,
+        "mf": mf,
+    }
 
 
 def session(cell, **kw):
     import _compop
 
-    return _compop.Dmrg(cell["h1e"], cell["eri"], cell["ecore"], sum(cell["nelec"]), 0, gpu=True, **kw)
+    return _compop.Dmrg(
+        cell["h1e"], cell["eri"], cell["ecore"], sum(cell["nelec"]), 0, gpu=True, **kw
+    )
 
 
 @pytest.fixture(scope="module")
@@ -97,7 +120,10 @@ def test_a_run_against_itself_is_one(runs, name):
 @pytest.mark.parametrize("a,b", PAIRS)
 def test_the_order_of_the_two_does_not_matter(runs, a, b):
     s = runs[a][0]
-    assert abs(s.overlap(runs[a][0], runs[b][0]) - s.overlap(runs[b][0], runs[a][0])) < 1e-14
+    assert (
+        abs(s.overlap(runs[a][0], runs[b][0]) - s.overlap(runs[b][0], runs[a][0]))
+        < 1e-14
+    )
 
 
 @pytest.mark.parametrize("a,b", PAIRS)
@@ -120,7 +146,10 @@ def test_a_stored_state_is_the_run_it_came_from(runs, name):
 def test_two_stored_states(runs, a, b):
     ma, mb = Mps.from_engine(runs[a][0]), Mps.from_engine(runs[b][0])
     assert abs(ma.overlap(mb) - dot(runs, a, b)) < TOL
-    assert abs(runs[a][0].overlap(ma.export_state(), mb.export_state()) - dot(runs, a, b)) < TOL
+    assert (
+        abs(runs[a][0].overlap(ma.export_state(), mb.export_state()) - dot(runs, a, b))
+        < TOL
+    )
 
 
 @pytest.mark.parametrize("a,b", PAIRS)
@@ -134,7 +163,13 @@ def test_the_device_and_the_host_agree(runs, a, b):
 
 def test_the_export_dict_is_an_operand(runs):
     s, t = runs["d4-fwd"][0], runs["d16-bwd"][0]
-    assert abs(s.overlap(s.export_state(), t.export_state()) - dot(runs, "d4-fwd", "d16-bwd")) < TOL
+    assert (
+        abs(
+            s.overlap(s.export_state(), t.export_state())
+            - dot(runs, "d4-fwd", "d16-bwd")
+        )
+        < TOL
+    )
 
 
 def test_an_ooc_run_is_read_in_place(cell, runs, tmp_path):
@@ -147,7 +182,10 @@ def test_an_ooc_run_is_read_in_place(cell, runs, tmp_path):
             vec = Mps.from_engine(s).to_fcivec().ravel()
             assert abs(s.overlap(s, s) - 1.0) < TOL
             for other in (name, "d4-fwd"):
-                assert abs(s.overlap(s, runs[other][0]) - float(vec @ runs[other][1])) < TOL
+                assert (
+                    abs(s.overlap(s, runs[other][0]) - float(vec @ runs[other][1]))
+                    < TOL
+                )
         finally:
             s.cleanup()
 
@@ -200,7 +238,9 @@ def test_an_interleaved_bond_changes_nothing(runs):
     q = list(m.bond_qs)
     q[k] = [m.bond_qs[k][i] for i in perm]
     runs_of = [c for i, c in enumerate(q[k]) if i == 0 or c != q[k][i - 1]]
-    assert len(runs_of) > len(set(runs_of)), "the permutation did not interleave any charge"
+    assert len(runs_of) > len(set(runs_of)), (
+        "the permutation did not interleave any charge"
+    )
     mixed = Mps(t, q, **m.meta)
     s = runs["d4-fwd"][0]
     assert abs(mixed.overlap(s) - m.overlap(s)) < TOL
@@ -244,7 +284,8 @@ def test_an_entry_outside_its_sector_is_refused(runs):
     overlap would read either as part of the state, so both raise."""
     s = runs["d16-bwd"][0]
     state = s.export_state()
-    assert state["gauge"] == "right"  # the centre is (c1) x (c2, r), the left basis the vacuum
+    # the centre is (c1) x (c2, r), the left basis the vacuum
+    assert state["gauge"] == "right"
     target = tuple(state["target"])
     r_tab = state["bonds"][2]
     c1, c2, r = next(
@@ -252,7 +293,8 @@ def test_an_entry_outside_its_sector_is_refused(runs):
         for c1 in range(4)
         for c2 in range(4)
         for r in range(len(r_tab))
-        if tuple(np.add(np.add(ci_to_mps.QLOC[c1], ci_to_mps.QLOC[c2]), r_tab[r][:2])) != target
+        if tuple(np.add(np.add(ci_to_mps.QLOC[c1], ci_to_mps.QLOC[c2]), r_tab[r][:2]))
+        != target
     )
     state["centre"].append((0, c1, c2, r, np.full((1, r_tab[r][2]), 1e-3)))
     with pytest.raises(RuntimeError, match="outside the target"):

@@ -23,7 +23,9 @@ __all__ = [
 ]
 
 
-def ordering_cost(interaction_matrix: npt.ArrayLike, order: npt.ArrayLike | None = None) -> float:
+def ordering_cost(
+    interaction_matrix: npt.ArrayLike, order: npt.ArrayLike | None = None
+) -> float:
     """`sum_pq I_pq |p - q|` evaluated in `order` — what the Fiedler order minimizes.
 
     Lower means less entanglement has to cross any given cut, which is what sets the bond
@@ -46,7 +48,10 @@ def reorder_integrals(h1e: H1e, eri: ERI, order: npt.ArrayLike) -> tuple[H1e, ER
     order = np.asarray(order, dtype=int)
     ix2, ix4 = np.ix_(order, order), np.ix_(order, order, order, order)
     if isinstance(h1e, (tuple, list)):
-        return (tuple(_c(np.asarray(x)[ix2]) for x in h1e), tuple(_c(np.asarray(x)[ix4]) for x in eri))
+        return (
+            tuple(_c(np.asarray(x)[ix2]) for x in h1e),
+            tuple(_c(np.asarray(x)[ix4]) for x in eri),
+        )
     return _c(np.asarray(h1e)[ix2]), _c(np.asarray(eri)[ix4])
 
 

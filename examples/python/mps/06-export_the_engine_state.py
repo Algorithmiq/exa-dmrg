@@ -28,15 +28,21 @@ M = 64
 
 q = _import_compop()
 if not q.gpu_device_count():
-    print("SKIP: no GPU. The engine is GPU-only and a GPU build without a card falls back to CPU stubs (issue #19).")
+    print(
+        "SKIP: no GPU. The engine is GPU-only and a GPU build without a card falls back to CPU stubs (issue #19)."
+    )
     sys.exit(0)
 
-mol = gto.M(atom="O 0 0 0; H 0 -0.757 0.587; H 0 0.757 0.587", basis="sto-3g", verbose=0)
+mol = gto.M(
+    atom="O 0 0 0; H 0 -0.757 0.587; H 0 0.757 0.587", basis="sto-3g", verbose=0
+)
 mf = scf.RHF(mol).run()
 norb, nelec = mf.mo_coeff.shape[1], mol.nelec
 with lib.with_omp_threads(1):  # issue #6
     h1e = numpy.ascontiguousarray(mf.mo_coeff.T @ mf.get_hcore() @ mf.mo_coeff)
-    eri = numpy.ascontiguousarray(ao2mo.restore(1, ao2mo.kernel(mol, mf.mo_coeff), norb))
+    eri = numpy.ascontiguousarray(
+        ao2mo.restore(1, ao2mo.kernel(mol, mf.mo_coeff), norb)
+    )
 ecore = float(mol.energy_nuc())
 h2e = direct_spin1.absorb_h1e(h1e, eri, norb, nelec, 0.5)
 e_fci = float(fci.FCI(mf).kernel()[0])
@@ -68,9 +74,16 @@ for n_sweeps in (8, 7):
     print("   E exported   %.12f  (%+.1e vs FCI)" % (e, e - e_fci))
     print(
         "   1-RDM vs the engine's own measurement: max |d| = %.1e"
-        % max(abs(a - numpy.asarray(dm1a).reshape(a.shape)).max(), abs(b - numpy.asarray(dm1b).reshape(b.shape)).max())
+        % max(
+            abs(a - numpy.asarray(dm1a).reshape(a.shape)).max(),
+            abs(b - numpy.asarray(dm1b).reshape(b.shape)).max(),
+        )
     )
 
-print("\nThe RDM is the check that settles it: the engine measures it from the state it")
-print("retained, so agreement there is agreement about the state itself -- and unlike the")
+print(
+    "\nThe RDM is the check that settles it: the engine measures it from the state it"
+)
+print(
+    "retained, so agreement there is agreement about the state itself -- and unlike the"
+)
 print("energy it holds whether or not the run converged.")

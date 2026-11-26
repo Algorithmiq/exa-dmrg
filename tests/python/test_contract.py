@@ -70,7 +70,17 @@ FORBIDDEN = (
 
 # Attributes PySCF writes onto the installed solver. Each must exist *before* the _keys
 # freeze in __init__, or lib.StreamObject.check_sanity() warns on every run.
-PYSCF_WRITES = ("mol", "orbsym", "nroots", "weights", "converged", "spin", "conv_tol", "max_cycle", "lindep")
+PYSCF_WRITES = (
+    "mol",
+    "orbsym",
+    "nroots",
+    "weights",
+    "converged",
+    "spin",
+    "conv_tol",
+    "max_cycle",
+    "lindep",
+)
 
 NORB = 4
 
@@ -206,7 +216,9 @@ class SignatureBinding(unittest.TestCase):
     def test_approx_kernel_binds_the_unrestricted_call(self):
         # umc1step.py:701 — ci0 only. Every other keyword MUST stay optional.
         sig = inspect.signature(DMRGCI().approx_kernel)
-        sig.bind(numpy.zeros((NORB, NORB)), numpy.zeros((NORB,) * 4), NORB, (2, 2), ci0=None)
+        sig.bind(
+            numpy.zeros((NORB, NORB)), numpy.zeros((NORB,) * 4), NORB, (2, 2), ci0=None
+        )
 
     def test_solver_signature_is_not_the_active_space_shape(self):
         """`DMRGCI(mol, 6, 8)` reads as "6 orbitals, 8 electrons" and silently means
@@ -310,7 +322,12 @@ class Guards(unittest.TestCase):
         """`noise` accepts a scalar and an array as well as a list, and CASSCF dumps flags
         before the solve — so a form only `_noise_schedule` handled would raise here, on the
         way in, and never reach the run it was set for."""
-        for noise in (1e-4, [1e-3, 1e-4], numpy.array([1e-3, 1e-4]), numpy.float64(1e-4)):
+        for noise in (
+            1e-4,
+            [1e-3, 1e-4],
+            numpy.array([1e-3, 1e-4]),
+            numpy.float64(1e-4),
+        ):
             with self.subTest(noise=noise):
                 sol = DMRGCI()
                 sol.noise = noise
@@ -354,8 +371,14 @@ class Guards(unittest.TestCase):
         schedule is sized for the full budget and the micro-iterations get less of it."""
         got, out, calls = self._schedule([1e-4] * 8, 8, truncate=True)
         self.assertEqual(calls, [([1e-4] * 8, 8, True)], "the engine is asked to cut")
-        self.assertEqual(got, [1e-4] * 8, "the caller's list goes to the engine, which cuts it")
-        self.assertIn("do not fit 8 sweeps, using the first 7", out, "the truncation has to be visible in the log")
+        self.assertEqual(
+            got, [1e-4] * 8, "the caller's list goes to the engine, which cuts it"
+        )
+        self.assertIn(
+            "do not fit 8 sweeps, using the first 7",
+            out,
+            "the truncation has to be visible in the log",
+        )
 
     def test_a_schedule_that_already_fits_is_untouched_either_way(self):
         """The negative control: `truncate` must not shorten a schedule that fits."""
@@ -427,7 +450,9 @@ class Normalizers(unittest.TestCase):
         with self.assertRaises(ValueError):
             gpu_dmrg_scf._normalize_integrals(h1, (dense, dense), NORB)
         with self.assertRaises(ValueError):
-            gpu_dmrg_scf._normalize_integrals((numpy.eye(NORB),), (dense, dense, dense), NORB)
+            gpu_dmrg_scf._normalize_integrals(
+                (numpy.eye(NORB),), (dense, dense, dense), NORB
+            )
 
     def test_unpack_nelec(self):
         f = gpu_dmrg_scf._unpack_nelec
@@ -469,7 +494,11 @@ class DeviceResolution(unittest.TestCase):
     def test_none_resolves_to_minus_one_without_a_launcher(self):
         """One rank: the runtime default, decided without the engine (or MPI) at all."""
         with (
-            mock.patch.object(fcisolver, "_import_compop", side_effect=AssertionError("engine consulted")),
+            mock.patch.object(
+                fcisolver,
+                "_import_compop",
+                side_effect=AssertionError("engine consulted"),
+            ),
             mock.patch.object(fcisolver, "_resolve_comm", return_value=None),
         ):
             self.assertEqual(DMRGCI().resolved_gpu_device(), -1)
@@ -489,7 +518,9 @@ class DeviceResolution(unittest.TestCase):
 
     def test_an_explicit_device_wins(self):
         """The engine is not consulted at all — an explicit index is a placement decision."""
-        with mock.patch.object(fcisolver, "_import_compop", side_effect=AssertionError("engine consulted")):
+        with mock.patch.object(
+            fcisolver, "_import_compop", side_effect=AssertionError("engine consulted")
+        ):
             self.assertEqual(DMRGCI(gpu_device=1).resolved_gpu_device(), 1)
             self.assertEqual(DMRGCI(gpu_device=1)._engine_kwargs()["gpu_device"], 1)
 
@@ -516,8 +547,14 @@ class ScratchDirResolution(unittest.TestCase):
             mock.patch.dict(os.environ, {}, clear=True),
             mock.patch.object(gpu_dmrg_scf.lib.param, "TMPDIR", "/scratch/somewhere"),
         ):
-            self.assertEqual(gpu_dmrg_scf.default_scratch_root(), os.path.join("/scratch/somewhere", "dmrg"))
-            self.assertEqual(DMRGCI().resolved_scratch_dir(), os.path.join("/scratch/somewhere", "dmrg"))
+            self.assertEqual(
+                gpu_dmrg_scf.default_scratch_root(),
+                os.path.join("/scratch/somewhere", "dmrg"),
+            )
+            self.assertEqual(
+                DMRGCI().resolved_scratch_dir(),
+                os.path.join("/scratch/somewhere", "dmrg"),
+            )
 
     def test_pyscf_tmpdir_is_read_at_call_time(self):
         """`lib.param.TMPDIR = ...` in a script must be honoured — reading it at import time
@@ -530,9 +567,13 @@ class ScratchDirResolution(unittest.TestCase):
         sol = DMRGCI()
         with mock.patch.dict(os.environ, {}, clear=True):
             with mock.patch.object(gpu_dmrg_scf.lib.param, "TMPDIR", "/first"):
-                self.assertEqual(sol.resolved_scratch_dir(), os.path.join("/first", "dmrg"))
+                self.assertEqual(
+                    sol.resolved_scratch_dir(), os.path.join("/first", "dmrg")
+                )
             with mock.patch.object(gpu_dmrg_scf.lib.param, "TMPDIR", "/second"):
-                self.assertEqual(sol.resolved_scratch_dir(), os.path.join("/second", "dmrg"))
+                self.assertEqual(
+                    sol.resolved_scratch_dir(), os.path.join("/second", "dmrg")
+                )
 
     def test_the_env_gate_is_not_shadowed(self):
         """`$COMPOP_SCRATCH` is a documented engine gate. Resolving in Python must respect
@@ -543,7 +584,9 @@ class ScratchDirResolution(unittest.TestCase):
     def test_an_explicit_scratch_dir_wins_over_the_environment(self):
         """environment < explicit kwargs, the repo-wide precedence rule."""
         with mock.patch.dict(os.environ, {"COMPOP_SCRATCH": "/fast/nvme"}):
-            self.assertEqual(DMRGCI(scratch_dir="/mine").resolved_scratch_dir(), "/mine")
+            self.assertEqual(
+                DMRGCI(scratch_dir="/mine").resolved_scratch_dir(), "/mine"
+            )
 
     def test_the_resolved_value_reaches_the_engine_kwargs(self):
         """Resolving without passing it would leave the engine on its own chain, i.e. change
@@ -560,7 +603,9 @@ class ScratchDirResolution(unittest.TestCase):
         with mock.patch.dict(os.environ, {}, clear=True):
             resolved = DMRGCI().resolved_scratch_dir()
         self.assertNotEqual(os.path.abspath(resolved), os.path.abspath(os.curdir))
-        self.assertTrue(os.path.isabs(resolved), "resolved to a relative path: %s" % resolved)
+        self.assertTrue(
+            os.path.isabs(resolved), "resolved to a relative path: %s" % resolved
+        )
 
     def test_it_does_not_create_the_directory(self):
         """A query, not a side effect: a non-OOC run must leave nothing behind, and
@@ -579,7 +624,10 @@ class ScratchDirResolution(unittest.TestCase):
             ):
                 resolved = DMRGCI().resolved_scratch_dir()
                 DMRGCI().dump_flags()
-            self.assertFalse(os.path.exists(resolved), "resolving the scratch dir created %s" % resolved)
+            self.assertFalse(
+                os.path.exists(resolved),
+                "resolving the scratch dir created %s" % resolved,
+            )
 
 
 class Shortcuts(unittest.TestCase):
@@ -588,7 +636,9 @@ class Shortcuts(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.mol = gto.M(atom="H 0 0 0; H 0 0 .9; H 0 0 1.8; H 0 0 2.7", basis="sto-3g", verbose=0)
+        cls.mol = gto.M(
+            atom="H 0 0 0; H 0 0 .9; H 0 0 1.8; H 0 0 2.7", basis="sto-3g", verbose=0
+        )
         cls.rhf = scf.RHF(cls.mol).run()
         cls.uhf = scf.UHF(cls.mol).run()
 
@@ -598,7 +648,10 @@ class Shortcuts(unittest.TestCase):
             self.addCleanup(os.remove, path)
 
     def test_dispatch_restricted(self):
-        for factory, cls in ((DMRGCASCI, mcscf.casci.CASCI), (DMRGSCF, mcscf.mc1step.CASSCF)):
+        for factory, cls in (
+            (DMRGCASCI, mcscf.casci.CASCI),
+            (DMRGSCF, mcscf.mc1step.CASSCF),
+        ):
             mc = factory(self.rhf, NORB, 4)
             self._drop_chkfile(mc)
             self.assertIsInstance(mc, cls)
@@ -606,7 +659,10 @@ class Shortcuts(unittest.TestCase):
             self.assertIs(mc.fcisolver.mol, self.mol)
 
     def test_dispatch_unrestricted(self):
-        for factory, cls in ((DMRGCASCI, mcscf.ucasci.UCASCI), (DMRGSCF, mcscf.umc1step.UCASSCF)):
+        for factory, cls in (
+            (DMRGCASCI, mcscf.ucasci.UCASCI),
+            (DMRGSCF, mcscf.umc1step.UCASSCF),
+        ):
             mc = factory(self.uhf, NORB, (2, 2))
             self._drop_chkfile(mc)
             self.assertIsInstance(mc, cls)
@@ -641,7 +697,12 @@ class Shortcuts(unittest.TestCase):
 
     def test_solver_kwargs_reach_the_solver(self):
         mc = DMRGSCF(
-            self.rhf, NORB, 4, max_bond=64, e_conv=1e-9, solver_kwargs={"profiling": 2, "tuning": {"dav_rtol": 1e-9}}
+            self.rhf,
+            NORB,
+            4,
+            max_bond=64,
+            e_conv=1e-9,
+            solver_kwargs={"profiling": 2, "tuning": {"dav_rtol": 1e-9}},
         )
         self._drop_chkfile(mc)
         self.assertEqual(mc.fcisolver.max_bond, 64)
@@ -686,7 +747,9 @@ class SyncHookInstall(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.mol = gto.M(atom="H 0 0 0; H 0 0 .9; H 0 0 1.8; H 0 0 2.7", basis="sto-3g", verbose=0)
+        cls.mol = gto.M(
+            atom="H 0 0 0; H 0 0 .9; H 0 0 1.8; H 0 0 2.7", basis="sto-3g", verbose=0
+        )
         cls.mf = scf.RHF(cls.mol).run()
 
     def mc(self, comm, factory=DMRGSCF):
@@ -699,8 +762,12 @@ class SyncHookInstall(unittest.TestCase):
 
     def test_an_explicit_communicator_installs_them_with_no_launcher(self):
         mc = self.mc(self.Comm(2))
-        self.assertIsInstance(mc, gpu_dmrg_scf._RotateSynced, "_sync_micro_ did not install")
-        self.assertIsInstance(mc, gpu_dmrg_scf._FinalizeSynced, "_sync_macro_ did not install")
+        self.assertIsInstance(
+            mc, gpu_dmrg_scf._RotateSynced, "_sync_micro_ did not install"
+        )
+        self.assertIsInstance(
+            mc, gpu_dmrg_scf._FinalizeSynced, "_sync_macro_ did not install"
+        )
         self.assertIn("callback", vars(mc), "_sync_macro_ did not install")
 
     def test_a_size_one_communicator_is_serial(self):
@@ -723,7 +790,9 @@ class SyncHooksFollowACopy(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.mol = gto.M(atom="H 0 0 0; H 0 0 .9; H 0 0 1.8; H 0 0 2.7", basis="sto-3g", verbose=0)
+        cls.mol = gto.M(
+            atom="H 0 0 0; H 0 0 .9; H 0 0 1.8; H 0 0 2.7", basis="sto-3g", verbose=0
+        )
         cls.mf = scf.RHF(cls.mol).run()
 
     def test_a_scanner_finalizes_itself(self):
@@ -760,7 +829,11 @@ class SyncHooksFollowACopy(unittest.TestCase):
             cls = type(self.mc(self.Comm(2), factory))
             for name in StockPyscfHelpers.STOCK:
                 with self.subTest(factory=factory.__name__, helper=name):
-                    self.assertTrue(getattr(getattr(cls, name), "__module__", "").startswith("pyscf"))
+                    self.assertTrue(
+                        getattr(getattr(cls, name), "__module__", "").startswith(
+                            "pyscf"
+                        )
+                    )
 
 
 class SyncMicroUnderMpi(unittest.TestCase):
@@ -864,7 +937,9 @@ class StockPyscfHelpers(unittest.TestCase):
     def setUpClass(cls):
         # More orbitals than the active space, so sort_mo has something to reorder, and a
         # non-zero ncore so the active WINDOW offset is exercised rather than assumed.
-        cls.mol = gto.M(atom="H 0 0 0; H 0 0 .9; H 0 0 1.8; H 0 0 2.7", basis="6-31G", verbose=0)
+        cls.mol = gto.M(
+            atom="H 0 0 0; H 0 0 .9; H 0 0 1.8; H 0 0 2.7", basis="6-31G", verbose=0
+        )
         cls.rhf = scf.RHF(cls.mol).run()
         cls.ncas, cls.nelecas = 2, 2  # -> ncore = 1, nao = 8
 
@@ -878,7 +953,8 @@ class StockPyscfHelpers(unittest.TestCase):
                     self.assertTrue(
                         getattr(fn, "__module__", "").startswith("pyscf"),
                         "%s is not pyscf's implementation (%s) — the shortcuts must not "
-                        "wrap or shadow the mcscf object" % (name, getattr(fn, "__module__", "?")),
+                        "wrap or shadow the mcscf object"
+                        % (name, getattr(fn, "__module__", "?")),
                     )
 
     def test_sort_mo_reorders_into_the_active_window(self):
@@ -889,13 +965,18 @@ class StockPyscfHelpers(unittest.TestCase):
         caslst = [3, 4]  # 1-based, as pyscf documents
         mo = mc.sort_mo(caslst)
         numpy.testing.assert_allclose(
-            mo[:, mc.ncore : mc.ncore + self.ncas], self.rhf.mo_coeff[:, [2, 3]], atol=0, rtol=0
+            mo[:, mc.ncore : mc.ncore + self.ncas],
+            self.rhf.mo_coeff[:, [2, 3]],
+            atol=0,
+            rtol=0,
         )
         self.assertEqual(mo.shape, self.rhf.mo_coeff.shape)
 
     def test_sort_mo_base_0_is_honoured(self):
         mc = DMRGCASCI(self.rhf, self.ncas, self.nelecas)
-        numpy.testing.assert_allclose(mc.sort_mo([2, 3], base=0), mc.sort_mo([3, 4]), atol=0, rtol=0)
+        numpy.testing.assert_allclose(
+            mc.sort_mo([2, 3], base=0), mc.sort_mo([3, 4]), atol=0, rtol=0
+        )
 
     def test_symmetry_adapted_object_gains_sort_mo_by_irrep(self):
         """`sort_mo_by_irrep` is not on the base CASCI — it arrives with the SymAdapted
@@ -920,7 +1001,12 @@ class SpinSquareHelper(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.mol = gto.M(atom="H 0 0 0; H 0 0 .9; H 0 0 1.8; H 0 0 2.7", basis="sto-3g", spin=0, verbose=0)
+        cls.mol = gto.M(
+            atom="H 0 0 0; H 0 0 .9; H 0 0 1.8; H 0 0 2.7",
+            basis="sto-3g",
+            spin=0,
+            verbose=0,
+        )
         cls.uhf = scf.UHF(cls.mol).run()
 
     def test_signature_matches_mcscf_spin_square(self):
@@ -956,7 +1042,9 @@ class UpstreamContract(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.mol = gto.M(atom="H 0 0 0; H 0 0 .9; H 0 0 1.8; H 0 0 2.7", basis="sto-3g", verbose=0)
+        cls.mol = gto.M(
+            atom="H 0 0 0; H 0 0 .9; H 0 0 1.8; H 0 0 2.7", basis="sto-3g", verbose=0
+        )
         cls.rhf = scf.RHF(cls.mol).run()
         cls.uhf = scf.UHF(cls.mol).run()
 

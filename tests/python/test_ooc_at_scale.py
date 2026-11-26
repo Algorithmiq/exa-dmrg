@@ -33,18 +33,25 @@ import numpy
 from _common import requires_engine
 from pyscf import gto, mcscf, scf
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "python"))
+sys.path.insert(
+    0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "python")
+)
 from gpu_dmrg_scf import DMRGCI
 
 NCAS, NELECAS = 10, 10
 MAX_BOND = 256  # below the 4**5 = 1024 ceiling, so dw > 0 and blocks are full
 N_SWEEPS = 10
 E_CONV = 1e-9
-MIN_PAGED_BYTES = 8 << 20  # 8 MiB: far under the ~95 MiB this case writes, far over "nothing"
+# 8 MiB: far under the ~95 MiB this case writes, far over "nothing"
+MIN_PAGED_BYTES = 8 << 20
 
 
 def _scratch_bytes(path):
-    return sum(os.path.getsize(os.path.join(root, name)) for root, _, names in os.walk(path) for name in names)
+    return sum(
+        os.path.getsize(os.path.join(root, name))
+        for root, _, names in os.walk(path)
+        for name in names
+    )
 
 
 class Run:
@@ -58,10 +65,17 @@ class Run:
     def __init__(self, ham, **gates):
         self.dir = tempfile.TemporaryDirectory()
         self.solver = DMRGCI(
-            ham["mol"], max_bond=MAX_BOND, e_conv=E_CONV, n_sweeps=N_SWEEPS, scratch_dir=self.dir.name, **gates
+            ham["mol"],
+            max_bond=MAX_BOND,
+            e_conv=E_CONV,
+            n_sweeps=N_SWEEPS,
+            scratch_dir=self.dir.name,
+            **gates,
         )
         self.solver.verbose = 0
-        self.energy, self.token = self.solver.kernel(ham["h1e"], ham["eri"], NCAS, ham["nelecas"], ecore=ham["ecore"])
+        self.energy, self.token = self.solver.kernel(
+            ham["h1e"], ham["eri"], NCAS, ham["nelecas"], ecore=ham["ecore"]
+        )
         self.dw = self.solver.discarded_weight()
         self.sweeps = self.solver.sweeps_done()
         self.dm1 = self.solver.make_rdm1(self.token, NCAS, ham["nelecas"])
@@ -71,7 +85,9 @@ class Run:
 
     def release(self):
         self.solver.cleanup()
-        self.entries_after_cleanup = sorted(os.listdir(self.dir.name)) if os.path.isdir(self.dir.name) else []
+        self.entries_after_cleanup = (
+            sorted(os.listdir(self.dir.name)) if os.path.isdir(self.dir.name) else []
+        )
         self.dir.cleanup()
 
 
@@ -110,7 +126,8 @@ class OocAtScale(unittest.TestCase):
             "ooc=True wrote only %.2f MiB to its scratch directory (entries: %s). Either the "
             "gate is being dropped before the engine, or this case is now too small to put "
             "the pager under any pressure — in which case the bit-identity assertions below "
-            "are testing nothing." % (self.ooc.bytes_paged / 1048576.0, self.ooc.entries),
+            "are testing nothing."
+            % (self.ooc.bytes_paged / 1048576.0, self.ooc.entries),
         )
 
     def test_the_in_ram_run_writes_nothing(self):
@@ -137,7 +154,12 @@ class OocAtScale(unittest.TestCase):
             self.ooc.energy,
             self.ram.energy,
             "OOC gave %.17g and in-RAM gave %.17g (delta %.3e) after paging %.1f MiB"
-            % (self.ooc.energy, self.ram.energy, self.ooc.energy - self.ram.energy, self.ooc.bytes_paged / 1048576.0),
+            % (
+                self.ooc.energy,
+                self.ram.energy,
+                self.ooc.energy - self.ram.energy,
+                self.ooc.bytes_paged / 1048576.0,
+            ),
         )
 
     def test_discarded_weight_and_sweep_count_are_identical(self):

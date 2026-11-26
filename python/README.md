@@ -134,7 +134,7 @@ from gpu_dmrg.fcidump import unrestricted_FCIDUMP
 
 mc = mcscf.UCASCI(mf, ncas, nelecas)
 h1, ecore = mc.get_h1eff()
-unrestricted_FCIDUMP(h1, mc.get_h2eff(), nelecas, 'active.FCIDUMP', h0=ecore)
+unrestricted_FCIDUMP(h1, mc.get_h2eff(), nelecas, "active.FCIDUMP", h0=ecore)
 ```
 
 It is a separate module rather than part of `gpu_dmrg_scf` because it shares nothing with the
@@ -338,7 +338,9 @@ The remedy is `DMRGCI.noise`, a per-sweep perturbative schedule — deterministi
 hash-built, no RNG), so bit-reproducibility survives:
 
 ```python
-mc.fcisolver.noise = [1e-3]*4 + [1e-4]*2 + [1e-5]*2    # sweep s at noise[s]; the rest clean
+mc.fcisolver.noise = (
+    [1e-3] * 4 + [1e-4] * 2 + [1e-5] * 2
+)  # sweep s at noise[s]; the rest clean
 ```
 
 It fixes the OH/6-31G CAS(6,7) band that nothing else here could: +2.64e-03 at M = 16/32/40
@@ -461,8 +463,10 @@ OMP_NUM_THREADS=4 PYTHONPATH=build:python python -u examples/python/simple_casci
 ```python
 # or self-locate inside the script, as examples/python/dmrgscf_h8.py does
 import os, sys
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                '..', '..', 'python'))
+
+sys.path.insert(
+    0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "python")
+)
 ```
 
 Note that an `__init__.py` does **not** help here: it makes a directory a package, but the
@@ -483,8 +487,8 @@ mc.fcisolver = DMRGCI(mol, max_bond=1000, e_conv=1e-7)
 mc.kernel()
 
 # (b) shortcuts — these build the mcscf object AND install the solver
-mc = DMRGCASCI(mf, 8, 8, max_bond=1000).run()    # CASCI  + DMRG
-mc = DMRGSCF(mf, 8, 8, max_bond=1000).run()      # CASSCF + DMRG
+mc = DMRGCASCI(mf, 8, 8, max_bond=1000).run()  # CASCI  + DMRG
+mc = DMRGSCF(mf, 8, 8, max_bond=1000).run()  # CASSCF + DMRG
 
 # unrestricted: same solver class, it dispatches on the tuple integrals
 umf = scf.UHF(mol).run()
@@ -505,13 +509,13 @@ unlike the RDM family) and use the engine's types and conventions, documented in
 
 ```python
 sol = mc.fcisolver
-sol.discarded_weight()                      # dw of the last run; 0 means the MPS is exact
+sol.discarded_weight()  # dw of the last run; 0 means the MPS is exact
 sol.sweeps_done(), sol.converged
-sol.spin_square(mc.ci, mc.ncas, mc.nelecas) # ACTIVE space only — see §8 for the total
-sol.orbital_entropy()                       # norb single-orbital entropies (nats), <= ln 4
-sol.spin_orbital_entropy()                  # 2*norb, index i*2+s, s = 0 is alpha, <= ln 2
-sol.mutual_information()                    # norb x norb, I_pq = ½(S1_p + S1_q − S2_pq)
-sol.mutual_information(spin_orbital=True)   # 2*norb x 2*norb
+sol.spin_square(mc.ci, mc.ncas, mc.nelecas)  # ACTIVE space only — see §8 for the total
+sol.orbital_entropy()  # norb single-orbital entropies (nats), <= ln 4
+sol.spin_orbital_entropy()  # 2*norb, index i*2+s, s = 0 is alpha, <= ln 2
+sol.mutual_information()  # norb x norb, I_pq = ½(S1_p + S1_q − S2_pq)
+sol.mutual_information(spin_orbital=True)  # 2*norb x 2*norb
 ```
 
 ### Orbital reordering
@@ -522,11 +526,11 @@ free. The engine chooses the order, permutes the integrals into it and returns e
 your orbital order; `DMRGCI` forwards the setting:
 
 ```python
-sol.reorder = 'fiedler'       # order from the exchange integrals |(pq|qp)|. Free.
-sol.reorder = 'fiedler-mi'    # order from the MI of a probe solve. One extra small DMRG.
-sol.reorder_bond = 32         # that probe's M; default max(16, max_bond // 8)
-sol.reorder = [2, 0, 3, 1]    # an explicit order: site k holds orbital order[k]
-sol._order                    # the order the last run used
+sol.reorder = "fiedler"  # order from the exchange integrals |(pq|qp)|. Free.
+sol.reorder = "fiedler-mi"  # order from the MI of a probe solve. One extra small DMRG.
+sol.reorder_bond = 32  # that probe's M; default max(16, max_bond // 8)
+sol.reorder = [2, 0, 3, 1]  # an explicit order: site k holds orbital order[k]
+sol._order  # the order the last run used
 ```
 
 `'off'` is the default and is bit-identical to the solver without the feature. Restricted,
@@ -591,7 +595,7 @@ fresh one. That file is the block-sparse format under [Storing an MPS](#storing-
 from a CI wavefunction instead of from the warm-up's own block-Hamiltonian eigenvectors.
 
 ```python
-mc.fcisolver.ci_guess = 'cisd'        # (U)CISD on the active space, run internally
+mc.fcisolver.ci_guess = "cisd"  # (U)CISD on the active space, run internally
 ```
 
 Five forms, all funnelling through one interchange format — the determinant list:
@@ -673,16 +677,19 @@ point — and therefore every test.
 ```python
 from gpu_dmrg.state.ci import as_dets, cisd_dets, ci_to_dets, dets_to_isometries
 
-dets = cisd_dets(myci)                         # (U)CISD amplitudes, no dense FCI vector
-dets = ci_to_dets(civec, norb, nelec)          # ... or a dense CI/CASCI vector, or an SCIvector
-iso, disc = dets_to_isometries(dets, ncas, Dmax=64)            # ready for Dmrg.trial_mps
+dets = cisd_dets(myci)  # (U)CISD amplitudes, no dense FCI vector
+dets = ci_to_dets(civec, norb, nelec)  # ... or a dense CI/CASCI vector, or an SCIvector
+iso, disc = dets_to_isometries(dets, ncas, Dmax=64)  # ready for Dmrg.trial_mps
 ```
 
 `as_dets` accepts **two encodings of that list** and normalizes them to one:
 
 ```python
-[((alpha_str, beta_str), coeff), ...]   # bit strings — PySCF's format. Warns above 63 orbitals
-(occ, coeff)                            # occ an (ndet, ncas) uint8 array of 0/1/2/3, any width
+[
+    ((alpha_str, beta_str), coeff),
+    ...,
+]  # bit strings — PySCF's format. Warns above 63 orbitals
+(occ, coeff)  # occ an (ndet, ncas) uint8 array of 0/1/2/3, any width
 ```
 
 Both carry coefficients in PySCF's spin-grouped convention (all `a+` then all `b+`), and the
@@ -755,9 +762,10 @@ through `mps_to_fcivec` and contract with pyscf:
 
 ```python
 from pyscf.fci import direct_spin1
-back = mps_to_fcivec(tensors, norb, nelec)                       # undoes the eq. 13 phase
-h2e  = direct_spin1.absorb_h1e(h1e, eri, norb, nelec, .5)
-e    = back.ravel() @ direct_spin1.contract_2e(h2e, back, norb, nelec).ravel() + ecore
+
+back = mps_to_fcivec(tensors, norb, nelec)  # undoes the eq. 13 phase
+h2e = direct_spin1.absorb_h1e(h1e, eri, norb, nelec, 0.5)
+e = back.ravel() @ direct_spin1.contract_2e(h2e, back, norb, nelec).ravel() + ecore
 ```
 
 Untruncated that reproduces the source wavefunction's energy exactly (1.8e-15 on a LiH/STO-3G
@@ -771,7 +779,9 @@ operator. `Dmrg.export_isometries()` is the inverse and emits the same format.
 
 ```python
 iso, disc = dets_to_isometries(dets, ncas, Dmax=64)
-e, dw = Dmrg(h1e, eri, ecore, sum(nelec), 0, gpu=True).trial_mps(iso, max_bond=64, n_sweeps=4)
+e, dw = Dmrg(h1e, eri, ecore, sum(nelec), 0, gpu=True).trial_mps(
+    iso, max_bond=64, n_sweeps=4
+)
 ```
 
 They are validated before the session is touched — sector-ordering, sector purity of every
@@ -806,11 +816,11 @@ the format and the KiB is not.
 ```python
 from gpu_dmrg.state.io import save_mps, load_mps, save_isometries, load_isometries
 
-save_mps(path, tensors, bond_qs, n_elec=14, two_sz=0)     # dets_to_mps's output
+save_mps(path, tensors, bond_qs, n_elec=14, two_sz=0)  # dets_to_mps's output
 tensors, bond_qs, meta = load_mps(path)
 
-save_isometries(path, drv.export_isometries(), norb)           # the engine's env basis
-iso, meta = load_isometries(path)                              # ready for trial_mps
+save_isometries(path, drv.export_isometries(), norb)  # the engine's env basis
+iso, meta = load_isometries(path)  # ready for trial_mps
 ```
 
 `tensors` is a list of length `norb` with `None` at absent sites, so `tensors[k]` is always site
@@ -846,8 +856,10 @@ mps.sparsity()      mps.canonical_error()  mps.fci_dim()
 The solver hands one back rather than a dict of arrays, and the CAS object carries the same call:
 
 ```python
-mps = solver.export_state()      # the converged state, centre included, orbital order stamped
-mps = mc.export_state()          # DMRGSCF/DMRGCASCI, straight through to the fcisolver
+mps = (
+    solver.export_state()
+)  # the converged state, centre included, orbital order stamped
+mps = mc.export_state()  # DMRGSCF/DMRGCASCI, straight through to the fcisolver
 ```
 
 That is the whole public surface: what comes out is a wavefunction. The isometries are reachable
@@ -886,9 +898,9 @@ into an `'engine'` state that measures like a CI-built one:
 
 ```python
 drv.compute(max_bond=64, n_sweeps=8)
-mps = Mps.from_engine(drv)                    # the retained state, centre included
-mps.to_fcivec()                               # works — this one is a wavefunction
-mps.save('converged.mps.npz')
+mps = Mps.from_engine(drv)  # the retained state, centre included
+mps.to_fcivec()  # works — this one is a wavefunction
+mps.save("converged.mps.npz")
 ```
 
 The two routes do not compose into one, which is why there are two rather than a basis plus an
@@ -915,10 +927,12 @@ A spin-adapted run is read as the U(1) state of its 2Sz = 2S member. The typical
 dimension against a higher one:
 
 ```python
-lo = Mps.load('d500.mps.npz')
+lo = Mps.load("d500.mps.npz")
 drv.compute(max_bond=1200, n_sweeps=20)
-drv.overlap(lo.export_state(), drv)          # signed and not normalized; both are normalized here
-lo.overlap(drv)                               # the same
+drv.overlap(
+    lo.export_state(), drv
+)  # signed and not normalized; both are normalized here
+lo.overlap(drv)  # the same
 ```
 
 Different `(N, 2Sz)` gives 0. Different orbital counts raise, and so do two recorded orbital orders
@@ -970,8 +984,8 @@ pass, instead of searching for any — block2's `given_dets`. Same sweep with th
 it follows the one digit each determinant names, and rows sharing a prefix share its work.
 
 ```python
-occ, coeff = mps.dets(coeff_cutoff=1e-4)     # search
-occ, coeff = mps.dets(reference_set=occ)     # exactly these, on another state
+occ, coeff = mps.dets(coeff_cutoff=1e-4)  # search
+occ, coeff = mps.dets(reference_set=occ)  # exactly these, on another state
 ```
 
 No cutoff applies, so a determinant the search would have pruned comes back exact. Rows come back
@@ -985,10 +999,12 @@ amplitude is.
 for or cannot hold. None of them changes which determinants come back.
 
 ```python
-occ, coeff = mps.dets(coeff_cutoff=1e-6, device="gpu")      # on the current CUDA device
-rows, coeff = mps.dets(coeff_cutoff=1e-6, packed=True)      # (alpha, beta) strings, uint64
-occ, coeff = mps.dets(coeff_cutoff=1e-6, device="gpu", comm=comm)                # list on rank 0
-rows, coeff = mps.dets(coeff_cutoff=1e-7, device="gpu", comm=comm, gather=False) # a share a rank
+occ, coeff = mps.dets(coeff_cutoff=1e-6, device="gpu")  # on the current CUDA device
+rows, coeff = mps.dets(coeff_cutoff=1e-6, packed=True)  # (alpha, beta) strings, uint64
+occ, coeff = mps.dets(coeff_cutoff=1e-6, device="gpu", comm=comm)  # list on rank 0
+rows, coeff = mps.dets(
+    coeff_cutoff=1e-7, device="gpu", comm=comm, gather=False
+)  # a share a rank
 ```
 
 - `device="gpu"` runs the search through cupy, an optional dependency:
@@ -1113,14 +1129,14 @@ import numpy
 from gpu_dmrg import Dmrg
 from pyscf import ao2mo
 
-h1e, ecore = mc.get_h1eff()                                  # ONCE — see below
+h1e, ecore = mc.get_h1eff()  # ONCE — see below
 eri = numpy.ascontiguousarray(ao2mo.restore(1, mc.get_h2eff(), mc.ncas))
 na, nb = mc.nelecas
 drv = Dmrg(numpy.ascontiguousarray(h1e), eri, float(ecore), na + nb, na - nb, gpu=True)
 
 e, dw = drv.compute(256, 20, e_conv=1e-9)
 for m in (128, 64, 32):
-    e, dw = drv.project(m, 8, e_conv=1e-9)                   # (E, dw) pairs to extrapolate
+    e, dw = drv.project(m, 8, e_conv=1e-9)  # (E, dw) pairs to extrapolate
 ```
 
 Two reasons it is the session and not the fcisolver:
@@ -1225,9 +1241,9 @@ job, say — use the dmrgscf-native pattern instead and give it a sub-communicat
 ```python
 solo = COMM.Split(0 if rank == 0 else MPI.UNDEFINED, rank)
 if rank == 0:
-    mc = mcscf.CASCI(mf, ncas, nelecas)      # never reaches _install
+    mc = mcscf.CASCI(mf, ncas, nelecas)  # never reaches _install
     mc.fcisolver = DMRGCI(mol, max_bond=400)
-    mc.fcisolver.comm = solo                 # size 1 -> every collective is a no-op
+    mc.fcisolver.comm = solo  # size 1 -> every collective is a no-op
     e = mc.casci()[0]
 ```
 
@@ -1434,10 +1450,13 @@ size and is the right sanity check on any run whose RDMs you intend to use:
 
 ```python
 h1e, ecore = mc.get_h1eff()
-g2e = ao2mo.restore(1, mc.get_h2eff(), mc.ncas)          # restricted path only
+g2e = ao2mo.restore(1, mc.get_h2eff(), mc.ncas)  # restricted path only
 dm1, dm2 = mc.fcisolver.make_rdm12(mc.ci, mc.ncas, mc.nelecas)
-e_rec = (numpy.einsum('pq,pq->', h1e, dm1)
-         + 0.5 * numpy.einsum('pqrs,pqrs->', g2e, dm2) + float(ecore))
+e_rec = (
+    numpy.einsum("pq,pq->", h1e, dm1)
+    + 0.5 * numpy.einsum("pqrs,pqrs->", g2e, dm2)
+    + float(ecore)
+)
 assert abs(e_rec - mc.e_tot) < max(1e-9, 50 * mc.fcisolver.discarded_weight())
 ```
 

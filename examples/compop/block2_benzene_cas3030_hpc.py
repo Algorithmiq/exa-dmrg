@@ -7,7 +7,9 @@ import numpy as np
 from pyscf import ao2mo, gto, mcscf, scf
 
 # ----------------------------------------------------------------------------- geometry + RHF
-R_CC = 1.3915  # Å  (D6h hexagon side == circumradius)   <-- verify vs arXiv:2008.02678 SI
+R_CC = (
+    1.3915  # Å  (D6h hexagon side == circumradius)   <-- verify vs arXiv:2008.02678 SI
+)
 R_CH = 1.0800  # Å
 atoms = []
 for i in range(6):
@@ -26,10 +28,16 @@ NCAS, NELEC = 30, 30
 mc = mcscf.CASCI(mf, NCAS, NELEC)
 h1e, ecore = mc.get_h1eff()
 g2e = ao2mo.restore(1, mc.get_h2eff(), NCAS)
-print(f"[ref] CAS({NELEC},{NCAS})  ncore={mc.ncore}  ecore(+frozen-core)={ecore:.10f}", flush=True)
+print(
+    f"[ref] CAS({NELEC},{NCAS})  ncore={mc.ncore}  ecore(+frozen-core)={ecore:.10f}",
+    flush=True,
+)
 
 # ----------------------------------------------------------------------------- Block2 DMRG (SZ)
-from pyblock2.driver.core import DMRGDriver, SymmetryTypes  # noqa: E402 -- deliberately here, not at the top
+from pyblock2.driver.core import (  # noqa: E402 -- deliberately here, not at the top
+    DMRGDriver,
+    SymmetryTypes,
+)
 
 scratch_dir = os.path.abspath("./tmp")
 n_threads = 56
@@ -41,7 +49,8 @@ driver = DMRGDriver(
     n_threads=n_threads,
     stack_mem=stack_gb * (1 << 30),
 )
-driver.initialize_system(n_sites=NCAS, n_elec=NELEC, spin=0)  # spin = 2*Sz = 0 (singlet)
+# spin = 2*Sz = 0 (singlet)
+driver.initialize_system(n_sites=NCAS, n_elec=NELEC, spin=0)
 
 # No orbital reordering — plain DMRG on the canonical orbital order. This is a Block2
 # *performance* reference (per-sweep cost at M=1000), not an energy-converged reproduction.
@@ -66,4 +75,7 @@ energy = driver.dmrg(
 )
 dt = time.time() - t0
 print(f"\n[ref] DMRG E = {energy:.10f}   ({dt:.0f} s, {n_threads} threads)", flush=True)
-print("[ref] (active-space energy incl. ecore; add nothing — ecore already folded in)", flush=True)
+print(
+    "[ref] (active-space energy incl. ecore; add nothing — ecore already folded in)",
+    flush=True,
+)

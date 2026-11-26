@@ -15,7 +15,9 @@ from gpu_dmrg.state import Mps
 from gpu_dmrg.state.ci import cisd_dets
 from pyscf import ci, gto, scf
 
-mol = gto.M(atom="O 0 0 0; H 0 -0.757 0.587; H 0 0.757 0.587", basis="sto-3g", verbose=0)
+mol = gto.M(
+    atom="O 0 0 0; H 0 -0.757 0.587; H 0 0.757 0.587", basis="sto-3g", verbose=0
+)
 mf = scf.RHF(mol).run()
 norb = mf.mo_coeff.shape[1]
 
@@ -32,7 +34,13 @@ print(
     "stored      %d of %d dense elements (%.0f%%), %.1f KiB on disk"
     % (blocks, dense, 100 * blocks / dense, os.path.getsize(path) / 1024)
 )
-print("round trip  max |dT| = %.1e" % max(abs(a - b).max() for a, b in zip(mps.tensors, back.tensors)))
-print("header      origin=%s source=%s n_elec=%s" % (back.origin, back.meta["source"], back.meta["n_elec"]))
+print(
+    "round trip  max |dT| = %.1e"
+    % max(abs(a - b).max() for a, b in zip(mps.tensors, back.tensors))
+)
+print(
+    "header      origin=%s source=%s n_elec=%s"
+    % (back.origin, back.meta["source"], back.meta["n_elec"])
+)
 
 os.remove(path)

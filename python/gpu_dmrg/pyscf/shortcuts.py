@@ -24,7 +24,9 @@ if TYPE_CHECKING:
 __all__ = ["DMRGCASCI", "DMRGSCF"]
 
 
-def _install(mc: CASObject, mol: Mole, max_bond: int, e_conv: float, **kwargs: Any) -> CASObject:
+def _install(
+    mc: CASObject, mol: Mole, max_bond: int, e_conv: float, **kwargs: Any
+) -> CASObject:
     mc.fcisolver = DMRGCI(mol, max_bond=max_bond, e_conv=e_conv, **kwargs)
     # Rank 0's mean field is the one everybody solves against. Done here rather than left to
     # the driver because the failure it prevents is silent and milli-Hartree — see
@@ -33,8 +35,10 @@ def _install(mc: CASObject, mol: Mole, max_bond: int, e_conv: float, **kwargs: A
     # communicator: a sub-communicator solve synchronized over world agrees the wrong ranks.
     sync_orbitals(mc._scf, mc.fcisolver.comm)
     sync_orbitals(mc, mc.fcisolver.comm)
-    _sync_macro_(mc)  # ... and keep them synchronized: macroiterations, canonicalization
-    _sync_micro_(mc)  # ... and the micro-iteration count, decided on rank 0 for every rank
+    # ... and keep them synchronized: macroiterations, canonicalization
+    _sync_macro_(mc)
+    # ... and the micro-iteration count, decided on rank 0 for every rank
+    _sync_micro_(mc)
     if _is_unrestricted(mc):  # after _sync_macro_, so it logs the synchronized orbitals
         mc.__class__ = _mixed(type(mc), _SpinSquareLogged)
     # CASSCF inherits the SCF's chkfile (a NamedTemporaryFile that is deleted with
@@ -120,15 +124,25 @@ if __name__ == "__main__":
     # A self-test, so `print` is the output here; T201 stays on for the module proper.
     from pyscf import gto, mcscf, scf
 
-    mol = gto.M(atom=";".join("H 0 0 %f" % (0.9 * i) for i in range(6)), basis="sto-3g", verbose=4)
+    mol = gto.M(
+        atom=";".join("H 0 0 %f" % (0.9 * i) for i in range(6)),
+        basis="sto-3g",
+        verbose=4,
+    )
     mf = scf.RHF(mol).run()
 
     mc = DMRGCASCI(mf, 6, 6, max_bond=200)
     mc.kernel()
     ref = mcscf.CASCI(mf, 6, 6).run()
-    print("CASCI  dmrg = %.10f  pyscf = %.10f  dE = %.2e" % (mc.e_tot, ref.e_tot, abs(mc.e_tot - ref.e_tot)))  # noqa: T201
+    print(  # noqa: T201
+        "CASCI  dmrg = %.10f  pyscf = %.10f  dE = %.2e"
+        % (mc.e_tot, ref.e_tot, abs(mc.e_tot - ref.e_tot))
+    )
 
     mc = DMRGSCF(mf, 6, 6, max_bond=200)
     mc.kernel()
     ref = mcscf.CASSCF(mf, 6, 6).run()
-    print("CASSCF dmrg = %.10f  pyscf = %.10f  dE = %.2e" % (mc.e_tot, ref.e_tot, abs(mc.e_tot - ref.e_tot)))  # noqa: T201
+    print(  # noqa: T201
+        "CASSCF dmrg = %.10f  pyscf = %.10f  dE = %.2e"
+        % (mc.e_tot, ref.e_tot, abs(mc.e_tot - ref.e_tot))
+    )

@@ -105,8 +105,13 @@ class Mps:
     def __init__(self, tensors: Tensors, bond_qs: BondQs, **meta: Any) -> None:
         """Validates the shapes against the bond tables; extra keywords become ``meta``."""
         mps_io.check_shapes(tensors, bond_qs)
-        self.tensors = [None if t is None else np.ascontiguousarray(t, dtype=np.float64) for t in tensors]
-        self.bond_qs = [None if b is None else [(int(n), int(s)) for n, s in b] for b in bond_qs]
+        self.tensors = [
+            None if t is None else np.ascontiguousarray(t, dtype=np.float64)
+            for t in tensors
+        ]
+        self.bond_qs = [
+            None if b is None else [(int(n), int(s)) for n, s in b] for b in bond_qs
+        ]
         self.meta = dict(meta)
         # Roots 1.. of a several-root Mps (this object is root 0) and the weights of all roots.
         self._others: list[Mps] = []
@@ -133,7 +138,9 @@ class Mps:
         return Mps(self.tensors, self.bond_qs, **self.meta) if self._others else self
 
     @classmethod
-    def from_roots(cls, roots: Sequence[Mps], weights: Sequence[float] | None = None) -> Mps:
+    def from_roots(
+        cls, roots: Sequence[Mps], weights: Sequence[float] | None = None
+    ) -> Mps:
         """Several one-root states of one chain as one `Mps`: root 0 is ``roots[0]``.
 
         The roots must span the same orbitals and target. ``weights`` defaults to equal ones and
@@ -143,15 +150,26 @@ class Mps:
             raise ValueError("Mps.from_roots: no root")
         if any(r.nroots != 1 for r in roots):
             raise ValueError("Mps.from_roots: every root must be a one-root Mps")
-        w = np.ones(len(roots)) if weights is None else np.asarray(weights, dtype=np.float64).ravel()
-        if len(w) != len(roots) or not np.all(np.isfinite(w)) or np.any(w < 0) or not np.sum(w) > 0:
+        w = (
+            np.ones(len(roots))
+            if weights is None
+            else np.asarray(weights, dtype=np.float64).ravel()
+        )
+        if (
+            len(w) != len(roots)
+            or not np.all(np.isfinite(w))
+            or np.any(w < 0)
+            or not np.sum(w) > 0
+        ):
             raise ValueError(
                 f"Mps.from_roots: {len(roots)} roots need as many finite, non-negative weights with a positive sum"
             )
         first = roots[0]
         for i, r in enumerate(roots[1:], start=1):
             if r.norb != first.norb or r.qtot != first.qtot or r.sites != first.sites:
-                raise ValueError(f"Mps.from_roots: root {i} does not span the orbitals, sites and target of root 0")
+                raise ValueError(
+                    f"Mps.from_roots: root {i} does not span the orbitals, sites and target of root 0"
+                )
         m = cls(first.tensors, first.bond_qs, **first.meta)
         m._others = list(roots[1:])
         m._weights = [float(x) for x in w / np.sum(w)]
@@ -244,11 +262,17 @@ class Mps:
     def __repr__(self) -> str:
         """norb, quantum numbers, widest bond, and whether it is a state."""
         q = self.qtot
-        what = "complete" if self.is_complete else f"sites {self.sites[0]}..{self.sites[-1]}"
+        what = (
+            "complete"
+            if self.is_complete
+            else f"sites {self.sites[0]}..{self.sites[-1]}"
+        )
         who = "" if q is None else f", {q[0]}e 2Sz={q[1]}"
         src = "" if self.origin is None else f", {self.origin}"
         roots = "" if self.nroots == 1 else f", {self.nroots} roots"
-        return f"<Mps norb={self.norb}{who}, max_bond={self.max_bond}, {what}{src}{roots}>"
+        return (
+            f"<Mps norb={self.norb}{who}, max_bond={self.max_bond}, {what}{src}{roots}>"
+        )
 
     # --------------------------------------------------------------------------- construction
 
@@ -281,7 +305,13 @@ class Mps:
         return cls(tensors, bond_qs, **meta)
 
     @classmethod
-    def from_engine(cls, state: Session | dict[str, Any], tol: float = 1e-12, root: int = 0, **meta: Any) -> Mps:
+    def from_engine(
+        cls,
+        state: Session | dict[str, Any],
+        tol: float = 1e-12,
+        root: int = 0,
+        **meta: Any,
+    ) -> Mps:
         """From the engine: the converged state, centre included. Takes the session or its dict.
 
             Mps.from_engine(drv)                  # asks it for the state
@@ -314,13 +344,20 @@ class Mps:
         """
         owned = not isinstance(state, dict)
         if owned:
-            state = state.export_state(root)  # a session; anything else raises here, naming the call
+            # a session; anything else raises here, naming the call
+            state = state.export_state(root)
         elif root:
-            raise ValueError("from_engine: root applies to a session; a state dict is one root already")
+            raise ValueError(
+                "from_engine: root applies to a session; a state dict is one root already"
+            )
         if state.get("sym", "u1") != "u1":
-            raise ValueError(f"from_engine: a {state['sym']} state; the engine exports SU(2) through its U(1) view")
+            raise ValueError(
+                f"from_engine: a {state['sym']} state; the engine exports SU(2) through its U(1) view"
+            )
         if not state.get("centre"):
-            raise ValueError("from_engine: the state has no centre; Mps.from_isometries reads an isometry chain")
+            raise ValueError(
+                "from_engine: the state has no centre; Mps.from_isometries reads an isometry chain"
+            )
         norb = int(state["norb"])
         qtot = (int(state["target"][0]), int(state["target"][1]))
         left = state.get("gauge", "right") == "left"
@@ -340,21 +377,29 @@ class Mps:
         tensors[norb - 1] = edge.reshape(4, 4, 1)  # orbital K-1 (x) vacuum
         bond_qs[norb - 1] = list(ci_to_mps.QLOC)
 
-        mps_io.check_shapes(tensors, bond_qs)  # shapes against the tables, before algebra
+        # shapes against the tables, before algebra
+        mps_io.check_shapes(tensors, bond_qs)
         # Only the sites left of the centre can be out of gauge, so a backward-ending state needs
         # one site swept and not the whole chain -- which also leaves the engine's own env bases
         # exactly as they were rather than replacing them with equivalent ones. In place, so a
         # forward-ending chain is not held twice while it is swept.
         tensors, bond_qs, dropped = ci_to_mps.right_canonicalize(
-            tensors, bond_qs, from_site=(norb - 1 if left else 1), tol=tol, in_place=True
+            tensors,
+            bond_qs,
+            from_site=(norb - 1 if left else 1),
+            tol=tol,
+            in_place=True,
         )
         meta.setdefault("origin", ENGINE)
         meta.setdefault("n_elec", qtot[0])
         meta.setdefault("two_sz", qtot[1])
-        if state.get("order") is not None:  # a reordered run: the sites are in its chain order
+        # a reordered run: the sites are in its chain order
+        if state.get("order") is not None:
             meta.setdefault("order", [int(i) for i in state["order"]])
             meta.setdefault("reorder", state.get("reorder"))
-        return cls(tensors, bond_qs, regauged=bool(left), gauge_dropped=float(dropped), **meta)
+        return cls(
+            tensors, bond_qs, regauged=bool(left), gauge_dropped=float(dropped), **meta
+        )
 
     @classmethod
     def from_ci(
@@ -384,7 +429,9 @@ class Mps:
             dets = ci_to_mps.reorder_dets(dets, order)
             meta.setdefault("order", [int(i) for i in order])
         occ, coeff = ci_to_mps.ci_encoding(dets, norb)
-        tensors, bond_qs, disc = ci_to_mps.dets_to_mps(occ, coeff, norb, Dmax=Dmax, tol=tol)
+        tensors, bond_qs, disc = ci_to_mps.dets_to_mps(
+            occ, coeff, norb, Dmax=Dmax, tol=tol
+        )
         meta.setdefault("origin", CI)
         return cls(tensors, bond_qs, discarded=float(disc), **meta)
 
@@ -392,7 +439,8 @@ class Mps:
     def load(cls, path: str | Path) -> Mps:
         """From a `mps_io` file, every root of it."""
         roots, head = mps_io.load_mps_roots(path)
-        for key in mps_io.STRUCTURE_KEYS:  # the file's own description, recomputed on save
+        # the file's own description, recomputed on save
+        for key in mps_io.STRUCTURE_KEYS:
             head.pop(key, None)
         if len(roots) == 1:
             return cls(*roots[0], **head)
@@ -428,7 +476,9 @@ class Mps:
         self._require_measurable("export_state")
         k_last = self.norb - 1
         if self.norb < 4:
-            raise ValueError(f"Mps.export_state: needs at least 4 orbitals, got {self.norb}")
+            raise ValueError(
+                f"Mps.export_state: needs at least 4 orbitals, got {self.norb}"
+            )
         t = list(self.tensors)
         q = [list(b) for b in self.bond_qs]
         for k in range(1, self.norb):
@@ -438,7 +488,11 @@ class Mps:
                 t[k - 1] = t[k - 1][:, :, perm]
                 t[k] = t[k][perm]
         edge = np.eye(4).reshape(4, 4, 1)
-        if q[k_last] != list(ci_to_mps.QLOC) or t[k_last].shape != edge.shape or not np.array_equal(t[k_last], edge):
+        if (
+            q[k_last] != list(ci_to_mps.QLOC)
+            or t[k_last].shape != edge.shape
+            or not np.array_equal(t[k_last], edge)
+        ):
             t[k_last - 1] = np.einsum("lnr,rs->lns", t[k_last - 1], t[k_last][:, :, 0])
             t[k_last] = edge
             q[k_last] = list(ci_to_mps.QLOC)
@@ -507,7 +561,9 @@ class Mps:
         head.update(meta)
         if self.nroots > 1:
             roots = [(r.tensors, r.bond_qs) for r in (self, *self._others)]
-            return mps_io.save_mps_roots(path, roots, self.weights, norb=self.norb, **head)
+            return mps_io.save_mps_roots(
+                path, roots, self.weights, norb=self.norb, **head
+            )
         return mps_io.save_mps(path, self.tensors, self.bond_qs, norb=self.norb, **head)
 
     def fci_dim(self) -> int | None:
@@ -539,7 +595,9 @@ class Mps:
         """The coefficient of one occupation string (0/1/2/3 per orbital = empty/a/b/doubly)."""
         self._require_measurable("amplitude")
         if len(occ) != self.norb:
-            raise ValueError(f"Mps.amplitude: {len(occ)} occupations for {self.norb} orbitals")
+            raise ValueError(
+                f"Mps.amplitude: {len(occ)} occupations for {self.norb} orbitals"
+            )
         return ci_to_mps.mps_amplitude(self.tensors, occ)
 
     def dets(

@@ -72,7 +72,8 @@ def looks_like_ci_guess(x: object) -> bool:
     """
     if x is None or isinstance(x, RootToken) or is_token_list(x):
         return False
-    if isinstance(x, (str, Mps)) or hasattr(x, "_strs"):  # policy name, an Mps, a PySCF SCIvector
+    # policy name, an Mps, a PySCF SCIvector
+    if isinstance(x, (str, Mps)) or hasattr(x, "_strs"):
         return True
     if isinstance(x, np.ndarray):
         return x.ndim >= 2
@@ -118,7 +119,9 @@ def _cas_mean_field(h: H1e, g: ERI, norb: int, nelec: tuple[int, int]) -> SCF:
         aoeri[n:, n:, n:, n:] = gbb
         aoeri[:n, :n, n:, n:] = gab
         aoeri[n:, n:, :n, :n] = gab.transpose(2, 3, 0, 1)
-        mo = np.array([np.vstack([eye, np.zeros((n, n))]), np.vstack([np.zeros((n, n)), eye])])
+        mo = np.array(
+            [np.vstack([eye, np.zeros((n, n))]), np.vstack([np.zeros((n, n)), eye])]
+        )
     else:
         hcore = np.asarray(h)
         aoeri = np.asarray(g)
@@ -132,7 +135,9 @@ def _cas_mean_field(h: H1e, g: ERI, norb: int, nelec: tuple[int, int]) -> SCF:
 
     if isinstance(mf, scf.uhf.UHF):
         mf.mo_coeff = mo
-        mf.mo_occ = np.array([[1.0] * na + [0.0] * (norb - na), [1.0] * nb + [0.0] * (norb - nb)])
+        mf.mo_occ = np.array(
+            [[1.0] * na + [0.0] * (norb - na), [1.0] * nb + [0.0] * (norb - nb)]
+        )
         fock = mf.get_fock()
         mf.mo_energy = np.array([np.diag(c.T @ f @ c) for c, f in zip(mo, fock)])
     else:
@@ -163,7 +168,11 @@ def _cas_cisd_dets(
     from pyscf import ci
 
     mf = _cas_mean_field(h, g, norb, nelec)
-    myci = ci.UCISD(mf) if isinstance(mf.mo_coeff, np.ndarray) and mf.mo_coeff.ndim == 3 else ci.CISD(mf)
+    myci = (
+        ci.UCISD(mf)
+        if isinstance(mf.mo_coeff, np.ndarray) and mf.mo_coeff.ndim == 3
+        else ci.CISD(mf)
+    )
     myci.verbose = 0
     myci.kernel()
     dets = cisd_dets(myci, tol=tol, max_dets=max_dets)
@@ -176,7 +185,12 @@ def _cas_cisd_dets(
         # The aufbau reference is an assumption about the incoming orbital order, so measure it
         # rather than trust it.
         ref = abs(dets[0][1]) if dets else 0.0
-        log.debug("ci_guess = cisd: E = %.10f, %d determinants, |c_max| = %.4f", myci.e_tot, len(dets), ref)
+        log.debug(
+            "ci_guess = cisd: E = %.10f, %d determinants, |c_max| = %.4f",
+            myci.e_tot,
+            len(dets),
+            ref,
+        )
         if ref < 0.5:
             log.warn(
                 "ci_guess = cisd: the largest CISD amplitude is %.3f, so the aufbau "
@@ -236,7 +250,8 @@ def build_trial(
         )
     if isinstance(guess, str) and guess.lower() not in ("cisd", "ucisd"):
         raise ValueError(
-            "ci_guess must be 'off', 'cisd', a determinant list, a dense CI vector or an Mps; got %r" % guess
+            "ci_guess must be 'off', 'cisd', a determinant list, a dense CI vector or an Mps; got %r"
+            % guess
         )
 
     from_caller = False
@@ -246,14 +261,21 @@ def build_trial(
         # nonsense. `trial_mps` checksums what it is given, and this keeps that a backstop
         # rather than the common case. The determinants travel: an MPS at M = 1000 is gigabytes.
         if comm is None:
-            dets = _cas_cisd_dets(h, g, norb, nelec, tol=tol, max_dets=max_dets, log=log)
+            dets = _cas_cisd_dets(
+                h, g, norb, nelec, tol=tol, max_dets=max_dets, log=log
+            )
         else:
             # The failure has to travel too. Raising on rank 0 alone leaves every other rank
             # waiting in this bcast for a message that is never sent.
             sent = None
             if comm.Get_rank() == 0:
                 try:
-                    sent = (None, _cas_cisd_dets(h, g, norb, nelec, tol=tol, max_dets=max_dets, log=log))
+                    sent = (
+                        None,
+                        _cas_cisd_dets(
+                            h, g, norb, nelec, tol=tol, max_dets=max_dets, log=log
+                        ),
+                    )
                 except Exception as exc:
                     sent = ("%s: %s" % (type(exc).__name__, exc), None)
             failure, dets = comm.bcast(sent, root=0)
@@ -270,7 +292,13 @@ def build_trial(
     # `tol` is the cut on determinants this function derived. A list the caller passed in is
     # theirs, and dropping entries below 1e-8 from it would discard coefficients they chose.
     mps = Mps.from_ci(
-        dets, norb, Dmax=Dmax, tol=1e-12, order=order, max_dets=max_dets, min_coeff=0.0 if from_caller else tol
+        dets,
+        norb,
+        Dmax=Dmax,
+        tol=1e-12,
+        order=order,
+        max_dets=max_dets,
+        min_coeff=0.0 if from_caller else tol,
     )
     ndet = len(dets[1]) if isinstance(dets, tuple) else len(dets)
     return mps, ndet, float(mps.meta["discarded"])

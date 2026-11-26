@@ -41,7 +41,9 @@ def exact(nelec, nroots=1):
     e, c = fci.direct_spin1.kernel(h1, eri, NCAS, nelec, nroots=nroots)
     if nroots == 1:
         return e + ecore, fci.spin_op.spin_square(c, NCAS, nelec)[0]
-    return [x + ecore for x in e], [fci.spin_op.spin_square(ci, NCAS, nelec)[0] for ci in c]
+    return [x + ecore for x in e], [
+        fci.spin_op.spin_square(ci, NCAS, nelec)[0] for ci in c
+    ]
 
 
 def eri_full(eri):
@@ -116,8 +118,13 @@ class TestSpinAdaptedCASCI(unittest.TestCase):
             mps = mc.fcisolver.export_state()
             self.assertEqual(mps.nelec, nelec)
             vec = mps.to_fcivec()
-            hv = direct_spin1.contract_2e(direct_spin1.absorb_h1e(h1, eri, NCAS, nelec, 0.5), vec, NCAS, nelec)
-            e_vec = float(vec.ravel() @ hv.ravel()) / float(vec.ravel() @ vec.ravel()) + ecore
+            hv = direct_spin1.contract_2e(
+                direct_spin1.absorb_h1e(h1, eri, NCAS, nelec, 0.5), vec, NCAS, nelec
+            )
+            e_vec = (
+                float(vec.ravel() @ hv.ravel()) / float(vec.ravel() @ vec.ravel())
+                + ecore
+            )
             self.assertAlmostEqual(e_vec, e, places=8)
             exported[two_s] = mps
         u1 = DMRGCI(mol, max_bond=200, n_sweeps=8, e_conv=1e-10)
@@ -125,7 +132,9 @@ class TestSpinAdaptedCASCI(unittest.TestCase):
         mc = mcscf.CASCI(mf, NCAS, NELECAS)
         mc.fcisolver = u1
         mc.kernel()
-        self.assertGreater(abs(exported[0].overlap(u1.export_state(), gpu=False)), 1.0 - 1e-8)
+        self.assertGreater(
+            abs(exported[0].overlap(u1.export_state(), gpu=False)), 1.0 - 1e-8
+        )
 
     def test_rdms_reconstruct_the_energy(self):
         h1, eri, ecore = cas_integrals()
@@ -136,7 +145,11 @@ class TestSpinAdaptedCASCI(unittest.TestCase):
         self.assertEqual(dm1.shape, (NCAS, NCAS))
         self.assertEqual(dm2.shape, (NCAS,) * 4)
         eri4 = eri_full(eri)
-        e_rec = ecore + np.einsum("pq,pq->", h1, dm1) + 0.5 * np.einsum("pqrs,pqrs->", eri4, dm2)
+        e_rec = (
+            ecore
+            + np.einsum("pq,pq->", h1, dm1)
+            + 0.5 * np.einsum("pqrs,pqrs->", eri4, dm2)
+        )
         self.assertAlmostEqual(e_rec, e, places=7)
         self.assertAlmostEqual(np.trace(dm1), NELECAS, places=7)
 
@@ -158,7 +171,10 @@ class TestSpinAdaptedReordering(unittest.TestCase):
     def test_the_order_is_a_real_permutation(self):
         self.assertIsNotNone(self.order)
         self.assertEqual(sorted(self.order.tolist()), list(range(NCAS)))
-        self.assertFalse(np.array_equal(self.order, np.arange(NCAS)), "fiedler chose the identity here")
+        self.assertFalse(
+            np.array_equal(self.order, np.arange(NCAS)),
+            "fiedler chose the identity here",
+        )
 
     def test_fiedler_matches_the_abelian_fiedler(self):
         """Same order as the U(1) solver takes from the same integrals, and the same energy."""
@@ -206,14 +222,18 @@ class TestSpinAdaptedGuards(unittest.TestCase):
         e_host = solver(0).kernel(h1, eri, NCAS, NELECAS, ecore=ecore)[0]
         s = solver(0)
         s.gpu = True
-        self.assertAlmostEqual(s.kernel(h1, eri, NCAS, NELECAS, ecore=ecore)[0], e_host, places=8)
+        self.assertAlmostEqual(
+            s.kernel(h1, eri, NCAS, NELECAS, ecore=ecore)[0], e_host, places=8
+        )
 
     def test_out_of_core_matches_in_core(self):
         h1, eri, ecore = cas_integrals()
         e_ram = solver(0).kernel(h1, eri, NCAS, NELECAS, ecore=ecore)[0]
         s = solver(0)
         s.ooc = True
-        self.assertAlmostEqual(s.kernel(h1, eri, NCAS, NELECAS, ecore=ecore)[0], e_ram, places=8)
+        self.assertAlmostEqual(
+            s.kernel(h1, eri, NCAS, NELECAS, ecore=ecore)[0], e_ram, places=8
+        )
 
     def test_parity_mismatch(self):
         h1, eri, ecore = cas_integrals()

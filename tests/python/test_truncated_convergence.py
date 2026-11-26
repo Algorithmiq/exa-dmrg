@@ -33,10 +33,17 @@ import sys
 import unittest
 
 import numpy
-from _common import assert_entanglement_consistent, rdm_energy_residual, rdm_tolerance, requires_engine
+from _common import (
+    assert_entanglement_consistent,
+    rdm_energy_residual,
+    rdm_tolerance,
+    requires_engine,
+)
 from pyscf import fci, gto, lib, mcscf, scf
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "python"))
+sys.path.insert(
+    0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "python")
+)
 import itertools
 
 from gpu_dmrg_scf import DMRGCI
@@ -92,7 +99,11 @@ def _hamiltonian(atom, basis, ncas, nelecas, spin=0):
 
 def _exact(ham):
     """Exact CI on the SAME Hamiltonian the engine gets — not a separately transformed one."""
-    return float(fci.direct_spin1.kernel(ham["h1e"], ham["eri"], ham["ncas"], ham["nelecas"], ecore=ham["ecore"])[0])
+    return float(
+        fci.direct_spin1.kernel(
+            ham["h1e"], ham["eri"], ham["ncas"], ham["nelecas"], ecore=ham["ecore"]
+        )[0]
+    )
 
 
 class Rung:
@@ -112,17 +123,25 @@ class Rung:
     # is the single most outcome-determining knob on a strongly correlated cell and a ladder
     # that silently changed it would be comparing different calculations. See `KnownTrap`.
 
-    def __init__(self, ham, max_bond, n_sweeps=N_SWEEPS, e_conv=E_CONV, warmup_bond=0, noise=None):
+    def __init__(
+        self, ham, max_bond, n_sweeps=N_SWEEPS, e_conv=E_CONV, warmup_bond=0, noise=None
+    ):
         self._ham = ham
         self.max_bond = max_bond
         self.warmup_bond = warmup_bond
         self.ncas, self.nelecas = ham["ncas"], ham["nelecas"]
         self.fcisolver = DMRGCI(
-            ham["mol"], max_bond=max_bond, warmup_bond=warmup_bond, e_conv=e_conv, n_sweeps=n_sweeps
+            ham["mol"],
+            max_bond=max_bond,
+            warmup_bond=warmup_bond,
+            e_conv=e_conv,
+            n_sweeps=n_sweeps,
         )
         self.fcisolver.verbose = 0
         self.fcisolver.noise = noise
-        self.e_tot, self.ci = self.fcisolver.kernel(ham["h1e"], ham["eri"], self.ncas, self.nelecas, ecore=ham["ecore"])
+        self.e_tot, self.ci = self.fcisolver.kernel(
+            ham["h1e"], ham["eri"], self.ncas, self.nelecas, ecore=ham["ecore"]
+        )
         self.dw = self.fcisolver.discarded_weight() or 0.0
         self.sweeps = self.fcisolver.sweeps_done()
         self.converged = self.fcisolver.converged
@@ -145,7 +164,9 @@ class BondDimensionLadder(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.ham = _hamiltonian("O 0 0 0; H 0 -0.757 0.587; H 0 0.757 0.587", "6-31g", 6, 8)
+        cls.ham = _hamiltonian(
+            "O 0 0 0; H 0 -0.757 0.587; H 0 0.757 0.587", "6-31g", 6, 8
+        )
         cls.exact = _exact(cls.ham)
         cls.rungs = [Rung(cls.ham, m) for m in LADDER]
         cls.lossless = Rung(cls.ham, CEILING)
@@ -202,7 +223,8 @@ class BondDimensionLadder(unittest.TestCase):
             self.assertGreater(
                 rung.e_tot,
                 self.exact - 1e-9,
-                "M=%d gives %.12f, BELOW exact CI %.12f — not variational." % (rung.max_bond, rung.e_tot, self.exact),
+                "M=%d gives %.12f, BELOW exact CI %.12f — not variational."
+                % (rung.max_bond, rung.e_tot, self.exact),
             )
 
     def test_the_ladder_converges_to_exact_ci(self):
@@ -213,13 +235,15 @@ class BondDimensionLadder(unittest.TestCase):
         self.assertLess(
             abs(last.e_tot - self.exact),
             1e-8,
-            "the top rung M=%d is still %.3e from exact CI" % (last.max_bond, last.e_tot - self.exact),
+            "the top rung M=%d is still %.3e from exact CI"
+            % (last.max_bond, last.e_tot - self.exact),
         )
         self.assertLess(
             abs(last.e_tot - self.exact) * 1e3,
             first.e_tot - self.exact,
             "the error fell by less than 3 orders of magnitude across the "
-            "ladder (%.3e -> %.3e): a plateau, not convergence" % (first.e_tot - self.exact, last.e_tot - self.exact),
+            "ladder (%.3e -> %.3e): a plateau, not convergence"
+            % (first.e_tot - self.exact, last.e_tot - self.exact),
         )
         self.assertAlmostEqual(self.lossless.e_tot, self.exact, delta=1e-10)
 
@@ -233,7 +257,8 @@ class BondDimensionLadder(unittest.TestCase):
             self.assertTrue(
                 rung.converged,
                 "M=%d hit the %d-sweep cap without meeting e_conv = %g (used %d). Its "
-                "energy is not comparable to the other rungs." % (rung.max_bond, N_SWEEPS, E_CONV, rung.sweeps),
+                "energy is not comparable to the other rungs."
+                % (rung.max_bond, N_SWEEPS, E_CONV, rung.sweeps),
             )
 
     def test_truncation_costs_sweeps_and_the_ceiling_does_not(self):
@@ -265,7 +290,9 @@ class TruncatedMeasurements(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.ham = _hamiltonian("O 0 0 0; H 0 -0.757 0.587; H 0 0.757 0.587", "6-31g", 6, 8)
+        cls.ham = _hamiltonian(
+            "O 0 0 0; H 0 -0.757 0.587; H 0 0.757 0.587", "6-31g", 6, 8
+        )
         cls.rungs = [Rung(cls.ham, m) for m in (4, 8, 12)]
 
     @classmethod
@@ -288,14 +315,16 @@ class TruncatedMeasurements(unittest.TestCase):
                 self.assertGreater(
                     tol,
                     1e-9,
-                    "tolerance collapsed to its floor — dw = %.3e is too small for this rung to exercise it" % rung.dw,
+                    "tolerance collapsed to its floor — dw = %.3e is too small for this rung to exercise it"
+                    % rung.dw,
                 )
                 self.assertLess(
                     rung.residual,
                     tol,
                     "M=%d: RDM energy reconstruction is off by %.3e, more than 50x "
                     "dw = %.3e. The measured RDMs do not reproduce the reported energy, "
-                    "which is a measurement defect and not truncation." % (rung.max_bond, rung.residual, rung.dw),
+                    "which is a measurement defect and not truncation."
+                    % (rung.max_bond, rung.residual, rung.dw),
                 )
 
     def test_the_residual_is_the_size_of_dw_not_orders_off(self):
@@ -340,7 +369,8 @@ class TruncatedMeasurements(unittest.TestCase):
                     (n_elec - 1) * dm1,
                     atol=1e-9,
                     rtol=0,
-                    err_msg="M=%d: the 2-RDM partial trace does not reproduce (N-1) times the 1-RDM" % rung.max_bond,
+                    err_msg="M=%d: the 2-RDM partial trace does not reproduce (N-1) times the 1-RDM"
+                    % rung.max_bond,
                 )
 
     def test_entanglement_family_consistent_under_truncation(self):
@@ -357,12 +387,15 @@ class TruncatedMeasurements(unittest.TestCase):
         single-orbital entropy should rise along the ladder. This is the diagnostic a user
         reads to decide whether M is large enough, and nothing else gates its direction."""
         totals = [float(numpy.sum(r.fcisolver.orbital_entropy())) for r in self.rungs]
-        for (lo, hi), (m_lo, m_hi) in zip(itertools.pairwise(totals), zip(self.rungs, self.rungs[1:])):
+        for (lo, hi), (m_lo, m_hi) in zip(
+            itertools.pairwise(totals), zip(self.rungs, self.rungs[1:])
+        ):
             self.assertGreater(
                 hi,
                 lo - 1e-9,
                 "total orbital entropy FELL from %.4f at M=%d to %.4f at M=%d: a larger "
-                "bond dimension represented less correlation" % (lo, m_lo.max_bond, hi, m_hi.max_bond),
+                "bond dimension represented less correlation"
+                % (lo, m_lo.max_bond, hi, m_hi.max_bond),
             )
 
     def test_spin_stays_in_the_target_sector_under_truncation(self):
@@ -374,7 +407,8 @@ class TruncatedMeasurements(unittest.TestCase):
                 self.assertLess(
                     rung.s2,
                     1e-2,
-                    "M=%d: <S^2> = %.4f, so the truncated state is no longer the singlet" % (rung.max_bond, rung.s2),
+                    "M=%d: <S^2> = %.4f, so the truncated state is no longer the singlet"
+                    % (rung.max_bond, rung.s2),
                 )
 
 
@@ -391,7 +425,9 @@ class SweepScheduleUnderTruncation(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.ham = _hamiltonian("O 0 0 0; H 0 -0.757 0.587; H 0 0.757 0.587", "6-31g", 6, 8)
+        cls.ham = _hamiltonian(
+            "O 0 0 0; H 0 -0.757 0.587; H 0 0.757 0.587", "6-31g", 6, 8
+        )
         cls.short = Rung(cls.ham, cls.MAX_BOND, n_sweeps=2)
         cls.full = Rung(cls.ham, cls.MAX_BOND, n_sweeps=N_SWEEPS)
 
@@ -422,7 +458,8 @@ class SweepScheduleUnderTruncation(unittest.TestCase):
             self.full.e_tot,
             self.short.e_tot - 1e-9,
             "stopping at 2 sweeps gave %.12f and sweeping to e_conv gave %.12f — the cap "
-            "costs nothing on this cell, so it cannot gate the schedule" % (self.short.e_tot, self.full.e_tot),
+            "costs nothing on this cell, so it cannot gate the schedule"
+            % (self.short.e_tot, self.full.e_tot),
         )
 
     def test_a_tighter_tolerance_buys_more_sweeps(self):
@@ -433,7 +470,9 @@ class SweepScheduleUnderTruncation(unittest.TestCase):
         tight = Rung(self.ham, self.MAX_BOND, n_sweeps=40, e_conv=1e-9)
         try:
             self.assertLess(
-                loose.sweeps, tight.sweeps, "e_conv = 1e-4 and 1e-9 both stopped after %d sweeps" % loose.sweeps
+                loose.sweeps,
+                tight.sweeps,
+                "e_conv = 1e-4 and 1e-9 both stopped after %d sweeps" % loose.sweeps,
             )
             self.assertLessEqual(tight.e_tot, loose.e_tot + 1e-12)
             self.assertTrue(loose.converged and tight.converged)
@@ -551,7 +590,10 @@ class KnownTrap(unittest.TestCase):
             ),
         )
         self.assertLess(
-            self.escaped.s2, 1e-6, "the escaped run is in spin sector <S^2> = %.4f, not the singlet" % self.escaped.s2
+            self.escaped.s2,
+            1e-6,
+            "the escaped run is in spin sector <S^2> = %.4f, not the singlet"
+            % self.escaped.s2,
         )
         self.assertLess(
             self.escaped.e_tot,
@@ -582,12 +624,14 @@ class KnownTrap(unittest.TestCase):
                         self.exact,
                         delta=1e-9,
                         msg="M=%d with a noise schedule gives %.12f against exact CI %.12f "
-                        "(%+.3e)" % (M, rung.e_tot, self.exact, rung.e_tot - self.exact),
+                        "(%+.3e)"
+                        % (M, rung.e_tot, self.exact, rung.e_tot - self.exact),
                     )
                     self.assertLess(
                         rung.s2,
                         1e-2,
-                        "escaped the energy but not the spin sector: <S^2> = %.4f (the trap sits at 12.0)" % rung.s2,
+                        "escaped the energy but not the spin sector: <S^2> = %.4f (the trap sits at 12.0)"
+                        % rung.s2,
                     )
                 finally:
                     rung.release()
@@ -603,7 +647,13 @@ class KnownTrap(unittest.TestCase):
             "M=%d is now within %.3e of exact CI (%.12f vs %.12f) — the trap moved or was "
             "fixed. If an escaping method landed, retire this class; if the cell merely "
             "drifted, find a case that still traps, because losing this coverage would "
-            "hide the trap." % (CEILING, self.trapped.e_tot - self.exact, self.trapped.e_tot, self.exact),
+            "hide the trap."
+            % (
+                CEILING,
+                self.trapped.e_tot - self.exact,
+                self.trapped.e_tot,
+                self.exact,
+            ),
         )
 
     def test_spin_contamination_is_a_usable_trap_detector(self):
@@ -619,7 +669,8 @@ class KnownTrap(unittest.TestCase):
             1.0,
             "<S^2> = %.4f is close to the singlet, so on this run spin contamination no "
             "longer flags the trap; the energy is still %.3e high, so the detector — not "
-            "the trap — is what changed." % (self.trapped.s2, self.trapped.e_tot - self.exact),
+            "the trap — is what changed."
+            % (self.trapped.s2, self.trapped.e_tot - self.exact),
         )
 
     def test_a_smaller_bond_dimension_finds_a_better_energy(self):
@@ -629,7 +680,8 @@ class KnownTrap(unittest.TestCase):
         self.assertLess(
             self.better.e_tot,
             self.trapped.e_tot,
-            "M=16 (%.12f) no longer beats M=%d (%.12f)" % (self.better.e_tot, CEILING, self.trapped.e_tot),
+            "M=16 (%.12f) no longer beats M=%d (%.12f)"
+            % (self.better.e_tot, CEILING, self.trapped.e_tot),
         )
 
 

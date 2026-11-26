@@ -32,7 +32,13 @@ import numpy as np
 import pytest
 from gpu_dmrg.reorder import invert_order, reorder_integrals
 from gpu_dmrg.state import ci as ci_to_mps
-from gpu_dmrg.state.ci import QLOC, dets_to_mps, mps_amplitude, mps_canonical_error, mps_env_isometries
+from gpu_dmrg.state.ci import (
+    QLOC,
+    dets_to_mps,
+    mps_amplitude,
+    mps_canonical_error,
+    mps_env_isometries,
+)
 
 
 def sector_dets(ncas, na, nb, seed=0, drop=None):
@@ -89,7 +95,9 @@ def test_is_right_canonical_not_left(ncas, na, nb):
     assert max(right) < 1e-11, f"right-canonical error {right}"
 
     left = mps_canonical_error(tensors, "left")
-    assert max(left) > 1e-6, "chain is left-canonical too; the direction gate is not discriminating"
+    assert max(left) > 1e-6, (
+        "chain is left-canonical too; the direction gate is not discriminating"
+    )
 
 
 @pytest.mark.parametrize("ncas,na,nb", CASES)
@@ -102,7 +110,9 @@ def test_bond_quantum_numbers(ncas, na, nb):
     assert [tuple(q) for q in bond_qs[ncas]] == [(0, 0)]
 
     for i, t in enumerate(tensors):
-        assert t.shape == (len(bond_qs[i]), 4, len(bond_qs[i + 1])), f"site {i} shape {t.shape}"
+        assert t.shape == (len(bond_qs[i]), 4, len(bond_qs[i + 1])), (
+            f"site {i} shape {t.shape}"
+        )
 
     # Sector-ordered: each quantum number appears as ONE contiguous run, runs in _qkey order.
     # The block-sparse engine indexes a sector as a range, so a split run is not a slow path, it
@@ -114,7 +124,9 @@ def test_bond_quantum_numbers(ncas, na, nb):
             if q != runs[-1]:
                 runs.append(q)
         assert len(runs) == len(set(runs)), f"bond {i} sectors not contiguous: {seq}"
-        assert runs == sorted(runs, key=ci_to_mps._qkey), f"bond {i} sectors out of order: {runs}"
+        assert runs == sorted(runs, key=ci_to_mps._qkey), (
+            f"bond {i} sectors out of order: {runs}"
+        )
 
 
 def test_single_site_bond_matches_engine_site_order():
@@ -160,7 +172,9 @@ def test_a_short_final_bond_is_padded_onto_the_init_block():
     dets, vals = sector_dets(4, 2, 0, seed=5)
     tensors, bond_qs, _ = dets_to_mps(dets, vals, 4)
     short = [tuple(q) for q in bond_qs[3]]
-    assert short != QLOC and set(short) < set(QLOC), "this cell no longer has a short last bond"
+    assert short != QLOC and set(short) < set(QLOC), (
+        "this cell no longer has a short last bond"
+    )
 
     iso = mps_env_isometries(tensors, bond_qs)
     t = iso["sites"][2]
@@ -170,7 +184,9 @@ def test_a_short_final_bond_is_padded_onto_the_init_block():
     # every surviving state, where the padding says it now lives; everything else exactly zero
     seen = set()
     for r, q in enumerate(short):
-        assert np.array_equal(t[:, :, QLOC.index(q)], tensors[2][:, :, r]), f"state {q} moved wrongly"
+        assert np.array_equal(t[:, :, QLOC.index(q)], tensors[2][:, :, r]), (
+            f"state {q} moved wrongly"
+        )
         seen.add(QLOC.index(q))
     for r in set(range(len(QLOC))) - seen:
         assert not t[:, :, r].any(), f"state {r} is one the CI vector never populated"
@@ -198,7 +214,8 @@ def test_truncation_caps_bonds_and_reports_weight():
     assert disc_full < 1e-20 and disc > 1e-6
     assert max(len(b) for b in bond_qs) <= 8
     assert max(t.shape[0] for t in full) > 8  # the cap is actually binding
-    assert max(mps_canonical_error(cut, "right")[1:]) < 1e-11  # truncation preserves the isometry
+    # truncation preserves the isometry
+    assert max(mps_canonical_error(cut, "right")[1:]) < 1e-11
 
     # A truncated chain is no longer normalized; what it loses is the discarded weight.
     norm2 = sum(mps_amplitude(cut, d) ** 2 for d in dets)
@@ -259,8 +276,11 @@ def test_pyscf_fci():
     err = max(abs(mps_amplitude(tensors, cfg) - c) for cfg, c in zip(d, dv))
     assert err < 1e-11, f"max amplitude error {err:.3e}"
     assert max(mps_canonical_error(tensors, "right")) < 1e-10
-    assert [tuple(q) for q in bond_qs[0]] == [(sum(mol.nelec), mol.nelec[0] - mol.nelec[1])]
-    mps_env_isometries(tensors, bond_qs)  # must not raise: the chain can start the engine
+    assert [tuple(q) for q in bond_qs[0]] == [
+        (sum(mol.nelec), mol.nelec[0] - mol.nelec[1])
+    ]
+    # must not raise: the chain can start the engine
+    mps_env_isometries(tensors, bond_qs)
 
 
 def _rayleigh(mf, vec, norb, nelec):
@@ -299,7 +319,9 @@ def test_cisd_energy_survives_the_conversion():
     mf, mol, norb, mycisd, fcivec = _cisd_case()
 
     e_ref = _rayleigh(mf, fcivec, norb, mol.nelec)
-    assert abs(e_ref - mycisd.e_tot) < 1e-9, f"evaluator disagrees with pyscf: {e_ref} vs {mycisd.e_tot}"
+    assert abs(e_ref - mycisd.e_tot) < 1e-9, (
+        f"evaluator disagrees with pyscf: {e_ref} vs {mycisd.e_tot}"
+    )
 
     dets = ci_to_mps.ci_to_dets(fcivec, norb, mol.nelec, tol=1e-12)
     d, dv = ci_to_mps.ci_encoding(dets, norb)
@@ -307,9 +329,12 @@ def test_cisd_energy_survives_the_conversion():
     assert disc < 1e-18
 
     back = ci_to_mps.mps_to_fcivec(tensors, norb, mol.nelec)
-    np.testing.assert_allclose(back, fcivec, atol=1e-10)  # signs included, element by element
+    # signs included, element by element
+    np.testing.assert_allclose(back, fcivec, atol=1e-10)
     e_mps = _rayleigh(mf, back, norb, mol.nelec)
-    assert abs(e_mps - e_ref) < 1e-9, f"energy moved by {e_mps - e_ref:.3e} through the conversion"
+    assert abs(e_mps - e_ref) < 1e-9, (
+        f"energy moved by {e_mps - e_ref:.3e} through the conversion"
+    )
     mps_env_isometries(tensors, bond_qs)  # and it is still a chain the engine can start
 
 
@@ -338,18 +363,34 @@ def test_the_energy_gate_detects_a_sign_error():
                 disc,
                 max(abs(mps_amplitude(tensors, cfg) - c) for cfg, c in zip(d, dv)),
                 max(mps_canonical_error(tensors, "right")),
-                abs(_rayleigh(mf, ci_to_mps.mps_to_fcivec(tensors, norb, mol.nelec), norb, mol.nelec) - e_ref),
+                abs(
+                    _rayleigh(
+                        mf,
+                        ci_to_mps.mps_to_fcivec(tensors, norb, mol.nelec),
+                        norb,
+                        mol.nelec,
+                    )
+                    - e_ref
+                ),
             )
         )
     (dg, ag, cg, eg), (db, ab, cb, eb) = seen
 
     # The three blind checks cannot tell the two apart...
-    assert dg < 1e-18 and db < 1e-18, f"discarded weight distinguishes them: {dg:.3e} vs {db:.3e}"
-    assert ag < 1e-12 and ab < 1e-12, f"amplitude error distinguishes them: {ag:.3e} vs {ab:.3e}"
-    assert cg < 1e-10 and cb < 1e-10, f"canonicality distinguishes them: {cg:.3e} vs {cb:.3e}"
+    assert dg < 1e-18 and db < 1e-18, (
+        f"discarded weight distinguishes them: {dg:.3e} vs {db:.3e}"
+    )
+    assert ag < 1e-12 and ab < 1e-12, (
+        f"amplitude error distinguishes them: {ag:.3e} vs {ab:.3e}"
+    )
+    assert cg < 1e-10 and cb < 1e-10, (
+        f"canonicality distinguishes them: {cg:.3e} vs {cb:.3e}"
+    )
     # ...and the energy does, by orders of magnitude.
     assert eg < 1e-9, f"correct encoding is not exact: {eg:.3e}"
-    assert eb > 1e-4, f"sign error only moved the energy by {eb:.3e} -- gate is not discriminating"
+    assert eb > 1e-4, (
+        f"sign error only moved the energy by {eb:.3e} -- gate is not discriminating"
+    )
 
 
 def test_truncated_cisd_energy_tracks_the_discarded_weight():
@@ -368,18 +409,26 @@ def test_truncated_cisd_energy_tracks_the_discarded_weight():
     rows = []
     for dmax in (2, 4, 8, 32):
         tensors, _, disc = dets_to_mps(d, dv, norb, Dmax=dmax)
-        e = _rayleigh(mf, ci_to_mps.mps_to_fcivec(tensors, norb, mol.nelec), norb, mol.nelec)
+        e = _rayleigh(
+            mf, ci_to_mps.mps_to_fcivec(tensors, norb, mol.nelec), norb, mol.nelec
+        )
         rows.append((dmax, disc, abs(e - e_ref)))
 
     discs = [r[1] for r in rows]
     errs = [r[2] for r in rows]
-    assert discs == sorted(discs, reverse=True), f"discarded weight not monotone in M: {rows}"
-    assert discs[-1] < 1e-18 and errs[-1] < 1e-9, f"M=32 is lossless here, so it must be exact: {rows}"
+    assert discs == sorted(discs, reverse=True), (
+        f"discarded weight not monotone in M: {rows}"
+    )
+    assert discs[-1] < 1e-18 and errs[-1] < 1e-9, (
+        f"M=32 is lossless here, so it must be exact: {rows}"
+    )
     assert errs[0] > errs[-1], f"truncation has no effect on the energy at all: {rows}"
     # "Up to truncation error": the energy error must be commensurate with the weight thrown away,
     # not merely small. A sign error shows up here as a large error at SMALL discarded weight.
     for dmax, disc, err in rows:
-        assert err < 1e-9 + 5.0 * disc, f"M={dmax}: energy off by {err:.3e} for discarded weight {disc:.3e}"
+        assert err < 1e-9 + 5.0 * disc, (
+            f"M={dmax}: energy off by {err:.3e} for discarded weight {disc:.3e}"
+        )
 
 
 # ---------------------------------------------- cisd_dets: the sparse route to determinants
@@ -438,7 +487,9 @@ def test_cisd_dets_matches_the_dense_path_bit_for_bit(atom, basis, spin):
 
     mol, _mf, myci, norb = _cisd_cell(atom, basis, spin)
     tof = ci.ucisd.to_fcivec if spin else ci.cisd.to_fcivec
-    ref = dict(ci_to_mps.ci_to_dets(tof(myci.ci, norb, mol.nelec), norb, mol.nelec, tol=1e-10))
+    ref = dict(
+        ci_to_mps.ci_to_dets(tof(myci.ci, norb, mol.nelec), norb, mol.nelec, tol=1e-10)
+    )
     new = dict(ci_to_mps.cisd_dets(myci, tol=1e-10))
 
     assert set(ref) == set(new), (
@@ -510,7 +561,11 @@ def _dets_energy(dets, norb, nelec, h1e, eri, enuc):
     vec = ci_to_mps.mps_to_fcivec(tensors, norb, nelec)
     h2e = direct_spin1.absorb_h1e(h1e, eri, norb, nelec, 0.5)
     v = vec.ravel()
-    return float(v @ direct_spin1.contract_2e(h2e, vec, norb, nelec).ravel()) / float(v @ v) + enuc
+    return (
+        float(v @ direct_spin1.contract_2e(h2e, vec, norb, nelec).ravel())
+        / float(v @ v)
+        + enuc
+    )
 
 
 @pytest.mark.parametrize(
@@ -531,14 +586,20 @@ def test_reordering_determinants_preserves_the_energy(atom, basis):
     mol, norb, h1e, eri, dets, e_cisd = _reorder_cell(atom, basis)
     enuc = mol.energy_nuc()
     e0 = _dets_energy(dets, norb, mol.nelec, h1e, eri, enuc)
-    assert abs(e0 - e_cisd) < 1e-9, "evaluator disagrees with pyscf before any permutation"
+    assert abs(e0 - e_cisd) < 1e-9, (
+        "evaluator disagrees with pyscf before any permutation"
+    )
 
     rng = np.random.default_rng(7)
     for _ in range(3):
         order = rng.permutation(norb)
         hp, gp = reorder_integrals(h1e, eri, order)
-        ep = _dets_energy(ci_to_mps.reorder_dets(dets, order), norb, mol.nelec, hp, gp, enuc)
-        assert abs(ep - e0) < 1e-9, f"order {order.tolist()} moved the energy by {ep - e0:.3e}"
+        ep = _dets_energy(
+            ci_to_mps.reorder_dets(dets, order), norb, mol.nelec, hp, gp, enuc
+        )
+        assert abs(ep - e0) < 1e-9, (
+            f"order {order.tolist()} moved the energy by {ep - e0:.3e}"
+        )
 
 
 def test_the_reordering_sign_is_load_bearing():
@@ -554,7 +615,8 @@ def test_the_reordering_sign_is_load_bearing():
     hp, gp = reorder_integrals(h1e, eri, order)
 
     good = ci_to_mps.reorder_dets(dets, order)
-    unsigned = [(k, c) for (k, _), (_, c) in zip(good, dets)]  # same strings, original signs
+    # same strings, original signs
+    unsigned = [(k, c) for (k, _), (_, c) in zip(good, dets)]
     e_good = _dets_energy(good, norb, mol.nelec, hp, gp, enuc)
     e_bad = _dets_energy(unsigned, norb, mol.nelec, hp, gp, enuc)
     assert abs(e_bad - e_good) > 1e-3, (
@@ -597,7 +659,9 @@ def test_reorder_dets_is_a_group_action(atom, basis, spin):
     assert sorted(roundtrip) == sorted(dets), "p then p^-1 is not the identity"
     # order[k] = orbital at site k, so applying p and then q lands site k on orbital p[q[k]].
     seq = ci_to_mps.reorder_dets(ci_to_mps.reorder_dets(dets, p), q)
-    assert sorted(seq) == sorted(ci_to_mps.reorder_dets(dets, np.asarray(p)[np.asarray(q)]))
+    assert sorted(seq) == sorted(
+        ci_to_mps.reorder_dets(dets, np.asarray(p)[np.asarray(q)])
+    )
 
 
 def test_dets_to_mps_is_the_three_call_pipeline():
@@ -648,7 +712,9 @@ def test_the_two_encodings_are_the_same_determinant_list():
 
     ca, _ = ci_to_mps.dets_to_isometries(dets, norb, Dmax=8, order=order)
     cb, _ = ci_to_mps.dets_to_isometries(occ, norb, Dmax=8, order=order)
-    assert ca["bonds"] == cb["bonds"] and ca["order"] == cb["order"] == [int(i) for i in order]
+    assert ca["bonds"] == cb["bonds"] and ca["order"] == cb["order"] == [
+        int(i) for i in order
+    ]
     for ta, tb in zip(ca["sites"], cb["sites"]):
         assert (ta is None and tb is None) or np.array_equal(ta, tb)
 
@@ -729,7 +795,11 @@ def test_the_packed_sector_key_reproduces_qkey_order():
     sector-ordered layout the engine assumes."""
     ncas = 12
     span = 4 * ncas + 4
-    qs = [(n, sz) for n in range(2 * ncas + 1) for sz in range(-min(n, 2 * ncas - n), min(n, 2 * ncas - n) + 1, 2)]
+    qs = [
+        (n, sz)
+        for n in range(2 * ncas + 1)
+        for sz in range(-min(n, 2 * ncas - n), min(n, 2 * ncas - n) + 1, 2)
+    ]
     packed = sorted(qs, key=lambda q: q[0] * span + (2 * ncas - q[1]))
     assert packed == sorted(qs, key=ci_to_mps._qkey)
 
@@ -768,7 +838,9 @@ def test_regauging_restores_right_canonical_form(ncas, na, nb):
     amps = [mps_amplitude(tensors, d) for d in dets]
 
     scrambled = gauge_scramble(tensors, bond_qs, seed=ncas)
-    assert max(mps_canonical_error(scrambled, "right")) > 1e-6, "the scramble did nothing"
+    assert max(mps_canonical_error(scrambled, "right")) > 1e-6, (
+        "the scramble did nothing"
+    )
 
     fixed, newq, dropped = ci_to_mps.right_canonicalize(scrambled, bond_qs)
     assert max(mps_canonical_error(fixed, "right")) < 1e-10
@@ -846,12 +918,21 @@ def test_canonical_error_and_schmidt_weights_match_their_einsum_definitions():
     tensors, bond_qs, _ = dets_to_mps(dets, vals, 6)
     scrambled = gauge_scramble(tensors, bond_qs, seed=9)
     for side, spec in (("right", "anb,cnb->ac"), ("left", "anb,anc->bc")):
-        want = [float(np.abs(x - np.eye(len(x))).max()) for x in (np.einsum(spec, t, t) for t in scrambled)]
-        assert np.allclose(mps_canonical_error(scrambled, side), want, rtol=1e-12, atol=1e-12), side
+        want = [
+            float(np.abs(x - np.eye(len(x))).max())
+            for x in (np.einsum(spec, t, t) for t in scrambled)
+        ]
+        assert np.allclose(
+            mps_canonical_error(scrambled, side), want, rtol=1e-12, atol=1e-12
+        ), side
     e = np.ones((1, 1))
-    for b, (t, w) in enumerate(zip(tensors, ci_to_mps.mps_schmidt_weights(tensors)[1:]), start=1):
+    for b, (t, w) in enumerate(
+        zip(tensors, ci_to_mps.mps_schmidt_weights(tensors)[1:]), start=1
+    ):
         e = np.einsum("ab,anm,bnc->mc", e, t, t)
-        assert np.allclose(w, np.clip(np.linalg.eigvalsh(e)[::-1], 0.0, None), atol=1e-12), f"bond {b}"
+        assert np.allclose(
+            w, np.clip(np.linalg.eigvalsh(e)[::-1], 0.0, None), atol=1e-12
+        ), f"bond {b}"
 
 
 @pytest.mark.parametrize("ncas,na,nb", CASES)
@@ -865,7 +946,9 @@ def test_schmidt_weights_are_a_normalized_spectrum_at_every_bond(ncas, na, nb):
     for b, w in enumerate(weights):
         assert abs(float(w.sum()) - 1.0) < 1e-10, f"bond {b} sums to {w.sum()}"
         assert len(w) == len(bond_qs[b])
-        assert int((w > 1e-14).sum()) == len(bond_qs[b]), f"bond {b} has a weightless state"
+        assert int((w > 1e-14).sum()) == len(bond_qs[b]), (
+            f"bond {b} has a weightless state"
+        )
 
 
 def test_schmidt_weights_see_a_padded_bond_that_a_regauge_cannot():
@@ -910,12 +993,16 @@ def test_schmidt_weights_see_a_padded_bond_that_a_regauge_cannot():
     row[ci] = vh[len(ri)]  # the first direction beyond the sector's rank
 
     wide = list(tensors)
-    wide[b - 1] = np.concatenate([tensors[b - 1], np.zeros((tensors[b - 1].shape[0], 4, 1))], axis=2)
+    wide[b - 1] = np.concatenate(
+        [tensors[b - 1], np.zeros((tensors[b - 1].shape[0], 4, 1))], axis=2
+    )
     wide[b] = np.concatenate([tensors[b], row.reshape(1, 4, dr)], axis=0)
     qs = list(bond_qs)
     qs[b] = bond_qs[b] + [slack[0]]
 
-    assert max(mps_canonical_error(wide, "right")) < 1e-10, "the padded chain is not canonical"
+    assert max(mps_canonical_error(wide, "right")) < 1e-10, (
+        "the padded chain is not canonical"
+    )
     w = ci_to_mps.mps_schmidt_weights(wide)[b]
     assert len(w) == len(bond_qs[b]) + 1
     assert int((w > 1e-14).sum()) == len(bond_qs[b]), "the padding carries weight"
@@ -923,7 +1010,9 @@ def test_schmidt_weights_see_a_padded_bond_that_a_regauge_cannot():
 
     # ... and the re-gauge leaves the width alone, which is the half people get wrong.
     _, newq, dropped = ci_to_mps.right_canonicalize(wide, qs)
-    assert len(newq[b]) == len(bond_qs[b]) + 1, "the sweep trimmed a bond it cannot see into"
+    assert len(newq[b]) == len(bond_qs[b]) + 1, (
+        "the sweep trimmed a bond it cannot see into"
+    )
     assert dropped < 1e-18
 
 
@@ -955,7 +1044,9 @@ def test_regauging_drops_a_bond_state_the_chain_did_not_need():
     qs[b] = bond_qs[b] + [bond_qs[b][0]]
 
     fixed, newq, dropped = ci_to_mps.right_canonicalize(grown, qs)
-    assert len(newq[b]) == len(bond_qs[b]), "the dependent bond state survived the re-gauge"
+    assert len(newq[b]) == len(bond_qs[b]), (
+        "the dependent bond state survived the re-gauge"
+    )
     assert dropped < 1e-18
     assert max(mps_canonical_error(fixed, "right")) < 1e-10
     err = max(abs(mps_amplitude(fixed, d) - a) for d, a in zip(dets, amps))

@@ -24,7 +24,9 @@ import numpy
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _common import requires_engine
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "python"))
+sys.path.insert(
+    0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "python")
+)
 from gpu_dmrg.pyscf import fcisolver
 from gpu_dmrg_scf import DMRGCI
 
@@ -60,7 +62,8 @@ class StubDmrg:
     beats a Mock here) plus `restart` and `has_mps`, which is what this file is about.
     """
 
-    calls: ClassVar[list] = []  # class-level: one list across a whole test, in call order
+    # class-level: one list across a whole test, in call order
+    calls: ClassVar[list] = []
 
     def __init__(self, *args, **kwargs):
         StubDmrg.calls.append({"kind": "init", "args": args, "kwargs": kwargs})
@@ -80,7 +83,14 @@ class StubDmrg:
         return self._order
 
     def compute(self, max_bond, n_sweeps, warmup_bond=0, e_conv=0.0, noise=()):  # noqa: ARG002
-        StubDmrg.calls.append({"kind": "compute", "max_bond": max_bond, "n_sweeps": n_sweeps, "noise": list(noise)})
+        StubDmrg.calls.append(
+            {
+                "kind": "compute",
+                "max_bond": max_bond,
+                "n_sweeps": n_sweeps,
+                "noise": list(noise),
+            }
+        )
         self._alive = True
         return -1.25, 3e-4
 
@@ -94,7 +104,14 @@ class StubDmrg:
 
     def can_restart(self, norb, n_elec, two_sz, sym="u1", uhf=False, order=None):
         """The engine's rule (gated in compop_restart): a retained MPS of the same key."""
-        return self._alive and self._key == (norb, n_elec, two_sz, sym, uhf, identity_free(order))
+        return self._alive and self._key == (
+            norb,
+            n_elec,
+            two_sz,
+            sym,
+            uhf,
+            identity_free(order),
+        )
 
     def sweeps_done(self):
         return 2
@@ -119,7 +136,9 @@ class RestartEligibility(unittest.TestCase):
 
     def setUp(self):
         StubDmrg.calls = []
-        patcher = mock.patch.object(fcisolver, "_import_compop", return_value=StubModule)
+        patcher = mock.patch.object(
+            fcisolver, "_import_compop", return_value=StubModule
+        )
         patcher.start()
         self.addCleanup(patcher.stop)
         self.h1e = numpy.zeros((NORB, NORB))
@@ -334,7 +353,8 @@ class RestartAgreesWithCold(unittest.TestCase):
             cold.kernel(self.h1, self.g2, 6, (3, 3), ecore=self.ecore)
             dm_cold = cold.make_rdm1(None, 6, (3, 3))
             warm.kernel(self.h1, self.g2, 6, (3, 3), ecore=self.ecore)
-            warm.kernel(self.h1, self.g2, 6, (3, 3), ecore=self.ecore)  # this one restarts
+            # this one restarts
+            warm.kernel(self.h1, self.g2, 6, (3, 3), ecore=self.ecore)
             dm_warm = warm.make_rdm1(None, 6, (3, 3))
             self.assertLess(numpy.abs(dm_warm - dm_cold).max(), 1e-6)
         finally:

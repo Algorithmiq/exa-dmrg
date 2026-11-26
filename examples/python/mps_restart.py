@@ -48,7 +48,12 @@ import time
 
 import numpy
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, os.pardir, "python"))
+sys.path.insert(
+    0,
+    os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), os.pardir, os.pardir, "python"
+    ),
+)
 
 import gpu_dmrg_scf
 from gpu_dmrg._engine import _import_compop
@@ -68,7 +73,9 @@ MACRO = int(os.environ.get("MACRO", 4))
 # build the PySCF CAS with one electron and the engine with one fewer, and the comparison would
 # be between two different systems.
 if NELECAS % 2 or not 0 < NELECAS <= 2 * NCAS:
-    raise SystemExit("NELECAS must be even and within CAS(%d); got %d" % (NCAS, NELECAS))
+    raise SystemExit(
+        "NELECAS must be even and within CAS(%d); got %d" % (NCAS, NELECAS)
+    )
 
 mol = gto.M(atom="N 0 0 0; N 0 0 %f" % DIST, basis="cc-pvdz", verbose=0)
 mf = scf.RHF(mol).run()
@@ -104,7 +111,9 @@ def rotate(h1, g2, theta=0.05):
         u[:, p], u[:, p + 1] = c * col_p - s * col_q, s * col_p + c * col_q
     return (
         numpy.ascontiguousarray(u.T @ h1 @ u),
-        numpy.ascontiguousarray(numpy.einsum("pqrs,pi,qj,rk,sl->ijkl", g2, u, u, u, u, optimize=True)),
+        numpy.ascontiguousarray(
+            numpy.einsum("pqrs,pi,qj,rk,sl->ijkl", g2, u, u, u, u, optimize=True)
+        ),
     )
 
 
@@ -118,7 +127,10 @@ cold = q.Dmrg(h1r, g2r, ecore, na + nb, 0, gpu=True)
 e_cold, dw_cold = cold.compute(M, 20, warmup_bond=16, e_conv=1e-9)
 t_cold, sw_cold = time.time() - t, cold.sweeps_done()
 cold.cleanup()
-print("    cold run on the rotated H : E = %.10f  sweeps = %2d  %6.1fs" % (e_cold, sw_cold, t_cold))
+print(
+    "    cold run on the rotated H : E = %.10f  sweeps = %2d  %6.1fs"
+    % (e_cold, sw_cold, t_cold)
+)
 
 drv = q.Dmrg(h1, g2, ecore, na + nb, 0, gpu=True)
 drv.compute(M, 20, warmup_bond=16, e_conv=1e-9)  # converge the original Hamiltonian
@@ -128,7 +140,10 @@ drv.compute(M, 20, warmup_bond=16, e_conv=1e-9)  # converge the original Hamilto
 t = time.time()
 e_one, _ = drv.restart(h1r, g2r, ecore, na + nb, 0, M, 1)
 t_one = time.time() - t
-print("    trial, one sweep          : E = %.10f  sweeps =  1  %6.1fs   (dE %+.2e)" % (e_one, t_one, e_one - e_cold))
+print(
+    "    trial, one sweep          : E = %.10f  sweeps =  1  %6.1fs   (dE %+.2e)"
+    % (e_one, t_one, e_one - e_cold)
+)
 
 t = time.time()
 e_trial, dw_trial = drv.restart(h1r, g2r, ecore, na + nb, 0, M, 20, e_conv=1e-9)
@@ -145,12 +160,24 @@ print(
 # cold and trial must agree to roundoff. Below it they need not: both are truncated, and a
 # starting point decides which basin a noiseless two-site sweep settles into (issue #5).
 if abs(e_trial - e_cold) < 1e-9:
-    print("    Cold and trial agree to %.1e — two routes to the same answer, as they must be" % abs(e_trial - e_cold))
-    print("    at a bond dimension where the run converges: the trial changes how fast, not where.")
+    print(
+        "    Cold and trial agree to %.1e — two routes to the same answer, as they must be"
+        % abs(e_trial - e_cold)
+    )
+    print(
+        "    at a bond dimension where the run converges: the trial changes how fast, not where."
+    )
 else:
-    print("    Cold and trial differ by %+.2e. The exact energy is invariant under this" % (e_trial - e_cold))
-    print("    rotation, so at a lossless bond dimension they would agree to roundoff — at")
-    print("    M = %d they do not, because both are truncated and each settled into a" % M)
+    print(
+        "    Cold and trial differ by %+.2e. The exact energy is invariant under this"
+        % (e_trial - e_cold)
+    )
+    print(
+        "    rotation, so at a lossless bond dimension they would agree to roundoff — at"
+    )
+    print(
+        "    M = %d they do not, because both are truncated and each settled into a" % M
+    )
     print(
         "    different basin. %s"
         % (
@@ -165,7 +192,10 @@ print()
 # ===================================================================== [2] the solver level
 # What you would actually write. One flag on the fcisolver; PySCF drives the rest.
 
-print("[2] solver level — DMRGSCF with and without mps_restart (max_cycle_macro = %d)" % MACRO)
+print(
+    "[2] solver level — DMRGSCF with and without mps_restart (max_cycle_macro = %d)"
+    % MACRO
+)
 rows = []
 for restart in (False, True):
     mc = gpu_dmrg_scf.DMRGSCF(mf, NCAS, NELECAS, max_bond=M)
@@ -184,19 +214,38 @@ for restart in (False, True):
 
 (e_off, conv_off, n_off, t_off), (e_on, conv_on, n_on, t_on) = rows
 print()
-print("    speedup   %.1fs -> %.1fs  (%.2fx)   solves: %d -> %d" % (t_off, t_on, t_off / t_on, n_off, n_on))
+print(
+    "    speedup   %.1fs -> %.1fs  (%.2fx)   solves: %d -> %d"
+    % (t_off, t_on, t_off / t_on, n_off, n_on)
+)
 print("    dE        %+.3e Ha" % (e_on - e_off))
 if n_off != n_on:
-    print("    (the solve counts differ because the two runs took slightly different orbital")
-    print("     steps — a per-solve cost of %.1fs vs %.1fs is the like-for-like number)" % (t_off / n_off, t_on / n_on))
+    print(
+        "    (the solve counts differ because the two runs took slightly different orbital"
+    )
+    print(
+        "     steps — a per-solve cost of %.1fs vs %.1fs is the like-for-like number)"
+        % (t_off / n_off, t_on / n_on)
+    )
 if not (conv_off and conv_on):
-    print("    NOTE: max_cycle_macro = %d did not converge the orbitals, so the energies above" % MACRO)
+    print(
+        "    NOTE: max_cycle_macro = %d did not converge the orbitals, so the energies above"
+        % MACRO
+    )
     print("          are not final — raise MACRO to compare converged ones. The timing")
     print("          comparison stands on the per-solve cost either way.")
 if abs(e_on - e_off) > 1e-6:
     print()
-    print("    The two runs disagree by more than 1e-6. That is not an error in either: a")
-    print("    starting point decides which basin a noiseless two-site sweep settles into")
-    print("    (issue #5), and here they landed in different ones. It is also exactly why")
+    print(
+        "    The two runs disagree by more than 1e-6. That is not an error in either: a"
+    )
+    print(
+        "    starting point decides which basin a noiseless two-site sweep settles into"
+    )
+    print(
+        "    (issue #5), and here they landed in different ones. It is also exactly why"
+    )
     print("    mps_restart is off by default — it is a real speedup, but it is not a")
-    print("    bit-identity-preserving change, and nothing here should silently move an energy.")
+    print(
+        "    bit-identity-preserving change, and nothing here should silently move an energy."
+    )

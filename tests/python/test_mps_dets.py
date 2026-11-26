@@ -70,7 +70,9 @@ def test_the_cutoff_misses_nothing(ncas, na, nb, cutoff):
     got = as_set(*dets_from_mps(tensors, bond_qs, coeff_cutoff=cutoff))
     want = as_set(*brute_force(tensors, ncas, na, nb, cutoff))
 
-    assert set(got) == set(want), f"missing {sorted(set(want) - set(got))}, extra {sorted(set(got) - set(want))}"
+    assert set(got) == set(want), (
+        f"missing {sorted(set(want) - set(got))}, extra {sorted(set(got) - set(want))}"
+    )
     for det, c in want.items():
         assert abs(got[det] - c) < 1e-11, f"{det}: {got[det]} vs {c}"
 
@@ -108,7 +110,11 @@ def _walk_on_a_broken_bound(tensors, qtot, cutoff):
                 continue
             src = np.flatnonzero(fits)[keep]
             vs.append(w[keep])
-            occs.append(np.concatenate([occ[src], np.full((len(src), 1), n, dtype=np.uint8)], axis=1))
+            occs.append(
+                np.concatenate(
+                    [occ[src], np.full((len(src), 1), n, dtype=np.uint8)], axis=1
+                )
+            )
             nes.append(e[src])
             szs.append(s[src])
         if not vs:
@@ -133,7 +139,9 @@ def test_the_bound_is_what_makes_it_exact():
     coeff = dvals * interleave_sign(occ) if len(occ) else dvals
     got = set(as_set(occ, coeff))
 
-    assert want - got, "the broken bound lost nothing, so the exactness test proves nothing"
+    assert want - got, (
+        "the broken bound lost nothing, so the exactness test proves nothing"
+    )
     assert set(as_set(*dets_from_mps(tensors, bond_qs, coeff_cutoff=cutoff))) == want
 
 
@@ -145,7 +153,9 @@ def test_max_dets_is_the_true_top_m(ncas, na, nb):
     full_occ, full_coeff = brute_force(tensors, ncas, na, nb, 0.0)
     for m in (1, 3, 10):
         want = as_set(full_occ[:m], full_coeff[:m])
-        with_cut = as_set(*dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-12, max_dets=m))
+        with_cut = as_set(
+            *dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-12, max_dets=m)
+        )
         found = as_set(*dets_from_mps(tensors, bond_qs, coeff_cutoff=None, max_dets=m))
         assert set(with_cut) == set(want), f"m={m} with a cutoff"
         assert set(found) == set(want), f"m={m} finding the cutoff"
@@ -193,9 +203,13 @@ def test_asking_for_more_than_exist_is_not_an_error(ncas, na, nb):
     tensors, bond_qs, _, _ = mps_of(ncas, na, nb, seed=ncas * 2)
     every = brute_force(tensors, ncas, na, nb, 0.0)[0]
 
-    occ, coeff = dets_from_mps(tensors, bond_qs, coeff_cutoff=None, max_dets=10 * len(every))
+    occ, coeff = dets_from_mps(
+        tensors, bond_qs, coeff_cutoff=None, max_dets=10 * len(every)
+    )
     assert len(coeff) <= len(every)
-    assert float(coeff @ coeff) > 1.0 - 1e-9, "it stopped before it had the whole wavefunction"
+    assert float(coeff @ coeff) > 1.0 - 1e-9, (
+        "it stopped before it had the whole wavefunction"
+    )
     assert len(coeff) == len(set(as_set(occ, coeff))), "duplicates"
 
 
@@ -335,7 +349,13 @@ def every_determinant(norb, nelec):
     from pyscf.fci import cistring
 
     a, b = (
-        ((np.asarray(cistring.make_strings(range(norb), n))[:, None] >> np.arange(norb)) & 1).astype(np.uint8)
+        (
+            (
+                np.asarray(cistring.make_strings(range(norb), n))[:, None]
+                >> np.arange(norb)
+            )
+            & 1
+        ).astype(np.uint8)
         for n in nelec
     )
     return (a[:, None, :] + 2 * b[None, :, :]).reshape(-1, norb)
@@ -350,7 +370,8 @@ def test_the_energy_survives_the_read_out():
 
     occ, coeff = dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-12)
     vec = _vector_from(occ, coeff, norb, mol.nelec)
-    np.testing.assert_allclose(vec, fcivec, atol=1e-10)  # element by element, signs included
+    # element by element, signs included
+    np.testing.assert_allclose(vec, fcivec, atol=1e-10)
     assert abs(_rayleigh(mf, vec, norb, mol.nelec) - e_ref) < 1e-9
 
 
@@ -385,7 +406,9 @@ def test_weight_and_energy_against_the_cutoff():
         weight = float(coeff @ coeff)
         e_sub = subspace_energy(h2e, occ, norb, mol.nelec, ecore)
         if previous is not None:
-            assert previous[0] <= here, f"cutoff {cutoff:.0e} lost determinants from {previous[1]}"
+            assert previous[0] <= here, (
+                f"cutoff {cutoff:.0e} lost determinants from {previous[1]}"
+            )
             assert weight >= previous[2] - 1e-12, f"cutoff {cutoff:.0e}: weight fell"
             assert e_sub <= previous[3] + 1e-10, (
                 f"cutoff {cutoff:.0e}: the subspace grew and the energy rose, {previous[3]:.12f} -> {e_sub:.12f}"
@@ -415,7 +438,9 @@ def test_more_determinants_is_never_a_worse_subspace():
         occ, coeff = dets_from_mps(tensors, bond_qs, coeff_cutoff=None, max_dets=m)
         e_sub = subspace_energy(h2e, occ, norb, mol.nelec, ecore)
         if previous is not None:
-            assert set(previous[0]) <= set(as_set(occ, coeff)), f"top {m} is not a superset"
+            assert set(previous[0]) <= set(as_set(occ, coeff)), (
+                f"top {m} is not a superset"
+            )
             assert e_sub <= previous[1] + 1e-10, (
                 f"max_dets {previous[2]} -> {m}: energy rose, {previous[1]:.12f} -> {e_sub:.12f}"
             )
@@ -437,7 +462,9 @@ def permuted_mps(ncas, na, nb, order, seed=0):
     # defined on PySCF's. Undo the interleave, relabel, redo it in the new order -- mixing the two
     # is the mistake the relabelling exists to avoid.
     blocked = vals * interleave_sign(dets)
-    vals_site = blocked * mps_dets.relabel_sign(occ_site, order) * interleave_sign(occ_site)
+    vals_site = (
+        blocked * mps_dets.relabel_sign(occ_site, order) * interleave_sign(occ_site)
+    )
     tensors, bond_qs, _ = dets_to_mps(occ_site, vals_site, ncas)
     # `blocked` is the reference: what `dets_from_mps` returns is PySCF's convention, not the
     # MPS's, so comparing against `vals` would compare two different quantities.
@@ -454,7 +481,10 @@ def test_relabelling_returns_the_original_orbital_order(ncas, na, nb):
     got = dict(zip(map(tuple, occ), coeff))
 
     assert set(got) == set(ref), "the determinant set changed under the relabelling"
-    gauge = np.sign(ref[max(ref, key=lambda k: abs(ref[k]))] * got[max(ref, key=lambda k: abs(ref[k]))])
+    gauge = np.sign(
+        ref[max(ref, key=lambda k: abs(ref[k]))]
+        * got[max(ref, key=lambda k: abs(ref[k]))]
+    )
     worst = max(abs(gauge * got[k] - ref[k]) for k in ref)
     assert worst < 1e-10, f"worst coefficient mismatch {worst:.2e}"
 
@@ -469,22 +499,30 @@ def test_the_relabelling_sign_is_not_optional(ncas, na, nb):
     rng = np.random.default_rng(ncas * 100 + na)
     order = rng.permutation(ncas)
     t_p, q_p, ref = permuted_mps(ncas, na, nb, order)
-    occ, coeff = dets_from_mps(t_p, q_p, coeff_cutoff=1e-10)  # site order, no conversion
+    # site order, no conversion
+    occ, coeff = dets_from_mps(t_p, q_p, coeff_cutoff=1e-10)
     unsigned = dict(zip(map(tuple, occ[:, np.argsort(order)]), coeff))
 
     open_shell = [k for k in ref if any(x in (1, 2) for x in k)]
     if not open_shell:  # na == nb closed-shell-only sectors cannot show it
         pytest.skip("no open-shell determinants in this sector")
-    gauge = np.sign(ref[max(ref, key=lambda k: abs(ref[k]))] * unsigned[max(ref, key=lambda k: abs(ref[k]))])
+    gauge = np.sign(
+        ref[max(ref, key=lambda k: abs(ref[k]))]
+        * unsigned[max(ref, key=lambda k: abs(ref[k]))]
+    )
     flipped = [k for k in open_shell if abs(gauge * unsigned[k] - ref[k]) > 1e-10]
-    assert flipped, "the unsigned relabelling agreed everywhere, so the sign test proves nothing"
+    assert flipped, (
+        "the unsigned relabelling agreed everywhere, so the sign test proves nothing"
+    )
 
 
 def test_a_closed_shell_determinant_never_picks_up_a_sign():
     """alpha and beta occupy the same orbitals, so the two inversion counts cancel."""
     rng = np.random.default_rng(3)
     order = rng.permutation(8)
-    closed = np.array([[3, 3, 0, 3, 0, 0, 3, 0], [0, 3, 3, 3, 3, 0, 0, 0]], dtype=np.uint8)
+    closed = np.array(
+        [[3, 3, 0, 3, 0, 0, 3, 0], [0, 3, 3, 3, 3, 0, 0, 0]], dtype=np.uint8
+    )
     assert np.all(mps_dets.relabel_sign(closed, order) == 1.0)
 
 
@@ -570,7 +608,10 @@ def test_a_reference_set_reaches_below_any_cutoff(ncas, na, nb):
     """
     tensors, bond_qs, dets, _ = mps_of(ncas, na, nb, seed=13)
     found = as_set(*dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-1))
-    missed = np.array([row for row in dets if "".join("0ab2"[x] for x in row) not in found], dtype=np.uint8)
+    missed = np.array(
+        [row for row in dets if "".join("0ab2"[x] for x in row) not in found],
+        dtype=np.uint8,
+    )
     assert len(missed), "the cutoff pruned nothing, so this proves nothing"
 
     occ, coeff = dets_from_mps(tensors, bond_qs, reference_set=missed)
@@ -604,7 +645,9 @@ def test_packed_rows_are_pyscfs_string_pairs(monkeypatch, norb):
     assert [int(w) for w in words[:, 0]] == ci_to_mps._strings_from_occ(occ & 1)
     assert [int(w) for w in words[:, 1]] == ci_to_mps._strings_from_occ(occ >> 1)
     assert np.array_equal(mps_dets._unpack(words, norb), occ)
-    assert mps_dets._pack(occ[:0]).shape == (0, 2) and mps_dets._unpack(words[:0], norb).shape == (0, norb)
+    assert mps_dets._pack(occ[:0]).shape == (0, 2) and mps_dets._unpack(
+        words[:0], norb
+    ).shape == (0, norb)
 
 
 def test_a_packed_read_out_is_the_occupations_packed():
@@ -612,12 +655,16 @@ def test_a_packed_read_out_is_the_occupations_packed():
     order = np.random.default_rng(66).permutation(6)
     tensors, bond_qs, _ = permuted_mps(6, 3, 3, order, seed=66)
     occ, coeff = dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-4, order=order)
-    words, vals = dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-4, order=order, packed=True)
+    words, vals = dets_from_mps(
+        tensors, bond_qs, coeff_cutoff=1e-4, order=order, packed=True
+    )
     assert np.array_equal(words, mps_dets._pack(occ)) and np.array_equal(vals, coeff)
     back_occ, back = dets_from_mps(tensors, bond_qs, order=order, reference_set=words)
     assert np.array_equal(back_occ, occ)
     np.testing.assert_allclose(back, coeff, rtol=0, atol=1e-14)
-    back_words, back_packed = dets_from_mps(tensors, bond_qs, order=order, reference_set=words, packed=True)
+    back_words, back_packed = dets_from_mps(
+        tensors, bond_qs, order=order, reference_set=words, packed=True
+    )
     assert np.array_equal(back_words, words) and np.array_equal(back_packed, back)
 
 
@@ -631,7 +678,9 @@ def test_packed_is_refused_where_it_does_not_hold():
 
 def test_string_pairs_out_of_range_still_say_so():
     """The fast read of string pairs leaves a bad string to the slow one and its error."""
-    words = mps_dets._pack(np.random.default_rng(67).integers(0, 4, size=(5, 7), dtype=np.uint8)).astype(np.int64)
+    words = mps_dets._pack(
+        np.random.default_rng(67).integers(0, 4, size=(5, 7), dtype=np.uint8)
+    ).astype(np.int64)
     high, neg = words.copy(), words.copy()
     high[3, 1] |= 1 << 7
     neg[2, 0] = -1
@@ -683,8 +732,12 @@ def test_blocking_the_read_out_changes_only_the_last_bits(ncas, na, nb):
     tensors, bond_qs, dets, _ = mps_of(ncas, na, nb, seed=21)
     whole = dets_from_mps(tensors, bond_qs, reference_set=dets)[1]
     for budget in (1, 8 * 2, 8 * 64, 1 << 30):
-        got = dets_from_mps(tensors, bond_qs, reference_set=dets, frontier_bytes=budget)[1]
-        np.testing.assert_allclose(got, whole, rtol=0, atol=1e-12, err_msg=f"frontier_bytes={budget}")
+        got = dets_from_mps(
+            tensors, bond_qs, reference_set=dets, frontier_bytes=budget
+        )[1]
+        np.testing.assert_allclose(
+            got, whole, rtol=0, atol=1e-12, err_msg=f"frontier_bytes={budget}"
+        )
 
 
 def test_a_block_boundary_inside_a_shared_prefix():
@@ -700,8 +753,16 @@ def test_a_block_boundary_inside_a_shared_prefix():
     whole = dets_from_mps(tensors, bond_qs, reference_set=dets)[1]
     width = max(t.shape[2] for t in tensors)
     for per_block in (2, 3, 5, 7):
-        got = dets_from_mps(tensors, bond_qs, reference_set=dets, frontier_bytes=8 * width * per_block)[1]
-        np.testing.assert_allclose(got, whole, rtol=0, atol=1e-12, err_msg=f"{per_block} determinants per block")
+        got = dets_from_mps(
+            tensors, bond_qs, reference_set=dets, frontier_bytes=8 * width * per_block
+        )[1]
+        np.testing.assert_allclose(
+            got,
+            whole,
+            rtol=0,
+            atol=1e-12,
+            err_msg=f"{per_block} determinants per block",
+        )
 
 
 def test_blocking_keeps_the_rows_where_they_were():
@@ -715,7 +776,9 @@ def test_blocking_keeps_the_rows_where_they_were():
     shuffle = np.random.default_rng(9).permutation(len(dets))
     width = max(t.shape[2] for t in tensors)
     ref = dets_from_mps(tensors, bond_qs, reference_set=dets)[1]
-    got_occ, got_coeff = dets_from_mps(tensors, bond_qs, reference_set=dets[shuffle], frontier_bytes=8 * width * 3)
+    got_occ, got_coeff = dets_from_mps(
+        tensors, bond_qs, reference_set=dets[shuffle], frontier_bytes=8 * width * 3
+    )
     assert np.array_equal(got_occ, dets[shuffle])
     # rows out of place would show as O(1e-2) here, the scale the coefficients themselves sit at
     np.testing.assert_allclose(got_coeff, ref[shuffle], rtol=0, atol=1e-12)
@@ -729,7 +792,13 @@ def test_the_byte_guard_fires_and_names_both_numbers():
     """
     tensors, bond_qs, _, _ = mps_of(6, 3, 3, seed=24)
     with pytest.raises(MemoryError) as e:
-        dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-14, max_frontier=1 << 30, frontier_bytes=64)
+        dets_from_mps(
+            tensors,
+            bond_qs,
+            coeff_cutoff=1e-14,
+            max_frontier=1 << 30,
+            frontier_bytes=64,
+        )
     assert "live prefixes" in str(e.value), str(e.value)
     assert f"the guard is {1 << 30} rows and 0.00 GiB" in str(e.value), str(e.value)
 
@@ -765,7 +834,9 @@ SHARE_OF_1000 = int(mps_dets.MEMORY_SHARE * 1000)
     ],
 )
 @pytest.mark.parametrize("path", ["cutoff", "max_dets"])
-def test_the_guard_the_search_runs_with(monkeypatch, free, max_frontier, frontier_bytes, free_now, want, path):
+def test_the_guard_the_search_runs_with(
+    monkeypatch, free, max_frontier, frontier_bytes, free_now, want, path
+):
     """What `_walk` receives, on both search paths."""
     seen = []
 
@@ -776,8 +847,14 @@ def test_the_guard_the_search_runs_with(monkeypatch, free, max_frontier, frontie
     free(free_now)
     monkeypatch.setattr(mps_dets, "_walk", walk)
     tensors, bond_qs, _, _ = mps_of(4, 2, 2)
-    kw = {"coeff_cutoff": 1e-2} if path == "cutoff" else {"coeff_cutoff": None, "max_dets": 3}
-    dets_from_mps(tensors, bond_qs, max_frontier=max_frontier, frontier_bytes=frontier_bytes, **kw)
+    kw = (
+        {"coeff_cutoff": 1e-2}
+        if path == "cutoff"
+        else {"coeff_cutoff": None, "max_dets": 3}
+    )
+    dets_from_mps(
+        tensors, bond_qs, max_frontier=max_frontier, frontier_bytes=frontier_bytes, **kw
+    )
     assert seen and all(s == want for s in seen), seen
 
 
@@ -791,7 +868,9 @@ def test_the_guard_the_search_runs_with(monkeypatch, free, max_frontier, frontie
         (1 << 40, None, mps_dets.EVALUATE_BYTES),
     ],
 )
-def test_the_block_a_reference_set_is_read_in(monkeypatch, free, frontier_bytes, free_now, want):
+def test_the_block_a_reference_set_is_read_in(
+    monkeypatch, free, frontier_bytes, free_now, want
+):
     """`EVALUATE_BYTES`, or a smaller `frontier_bytes`; never the free memory."""
     seen = []
 
@@ -802,7 +881,13 @@ def test_the_block_a_reference_set_is_read_in(monkeypatch, free, frontier_bytes,
     free(free_now)
     monkeypatch.setattr(mps_dets, "_evaluate", evaluate)
     tensors, bond_qs, dets, _ = mps_of(4, 2, 2)
-    dets_from_mps(tensors, bond_qs, reference_set=dets, max_frontier=4, frontier_bytes=frontier_bytes)
+    dets_from_mps(
+        tensors,
+        bond_qs,
+        reference_set=dets,
+        max_frontier=4,
+        frontier_bytes=frontier_bytes,
+    )
     assert seen == [want]
 
 
@@ -821,7 +906,9 @@ def test_a_keyword_overrides_the_free_memory(free):
     free(None)
     want_occ, want_coeff = dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-14)
     free(64)
-    occ, coeff = dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-14, frontier_bytes=1 << 30)
+    occ, coeff = dets_from_mps(
+        tensors, bond_qs, coeff_cutoff=1e-14, frontier_bytes=1 << 30
+    )
     assert np.array_equal(occ, want_occ) and np.array_equal(coeff, want_coeff)
     free(1 << 40)
     with pytest.raises(MemoryError, match=r"and 0\.00 GiB"):
@@ -829,7 +916,12 @@ def test_a_keyword_overrides_the_free_memory(free):
 
 
 @pytest.mark.parametrize(
-    "kw", [{"max_frontier": 1 << 20}, {"frontier_bytes": 1 << 30}, {"max_frontier": 1 << 20, "frontier_bytes": 1 << 30}]
+    "kw",
+    [
+        {"max_frontier": 1 << 20},
+        {"frontier_bytes": 1 << 30},
+        {"max_frontier": 1 << 20, "frontier_bytes": 1 << 30},
+    ],
 )
 def test_a_guard_that_holds_changes_nothing(free, kw):
     """Bit for bit: a guard only decides whether the search raises."""
@@ -842,7 +934,14 @@ def test_a_guard_that_holds_changes_nothing(free, kw):
 
 @pytest.mark.parametrize("name", ["max_frontier", "frontier_bytes"])
 @pytest.mark.parametrize(
-    "value,error", [(0, ValueError), (-8, ValueError), (1.5, TypeError), (True, TypeError), ("8", TypeError)]
+    "value,error",
+    [
+        (0, ValueError),
+        (-8, ValueError),
+        (1.5, TypeError),
+        (True, TypeError),
+        ("8", TypeError),
+    ],
 )
 @pytest.mark.parametrize("reference", [False, True])
 def test_a_bad_guard_value_is_refused(name, value, error, reference):
@@ -869,12 +968,21 @@ def _guard_need(tensors, bond_qs, ncas, na, nb, cutoff, parent=4):
             for j, d in enumerate(p):
                 v = v @ tensors[j][:, d, :]
             if np.linalg.norm(v) > cutoff:
-                q = (qtot[0] - sum(QLOC[d][0] for d in p), qtot[1] - sum(QLOC[d][1] for d in p))
+                q = (
+                    qtot[0] - sum(QLOC[d][0] for d in p),
+                    qtot[1] - sum(QLOC[d][1] for d in p),
+                )
                 n_rows += 1
-                n_bytes += 8 * sum(1 for c in bond_qs[k + 1] if (int(c[0]), int(c[1])) == q) + 8
+                n_bytes += (
+                    8 * sum(1 for c in bond_qs[k + 1] if (int(c[0]), int(c[1])) == q)
+                    + 8
+                )
         rows.append(n_rows)
         frontier.append(n_bytes)
-    need = max(frontier[k] + frontier[k + 1] + (parent + 1) * sum(rows[: k + 1]) for k in range(ncas))
+    need = max(
+        frontier[k] + frontier[k + 1] + (parent + 1) * sum(rows[: k + 1])
+        for k in range(ncas)
+    )
     return need, max(frontier[k] + frontier[k + 1] for k in range(ncas))
 
 
@@ -893,11 +1001,16 @@ def test_the_byte_guard_counts_the_row_norms():
     rows, q = 1000, (2, 0)
     front = {q: (np.ones((rows, 1)), 0, np.ones(rows), 1.0, 1.0)}
     site = {(q, 0): (q, np.ones((1, 1)), 1.0)}
-    need = rows * (8 + 8) + rows * (8 + 8 + 4 + 1)  # the front, then each child: row, norm, int32 parent, digit
-    grown, rest = mps_dets._grow(front, site, 0.0, np.int32, (0, 0), math.inf, need, False, (0, 2), np)
+    # the front, then each child: row, norm, int32 parent, digit
+    need = rows * (8 + 8) + rows * (8 + 8 + 4 + 1)
+    grown, rest = mps_dets._grow(
+        front, site, 0.0, np.int32, (0, 0), math.inf, need, False, (0, 2), np
+    )
     assert not rest and sum(len(p[0]) for p in grown[q]) == rows
     with pytest.raises(MemoryError, match="live prefixes"):
-        mps_dets._grow(front, site, 0.0, np.int32, (0, 0), math.inf, need - 1, False, (0, 2), np)
+        mps_dets._grow(
+            front, site, 0.0, np.int32, (0, 0), math.inf, need - 1, False, (0, 2), np
+        )
 
 
 def test_a_level_past_int32_gets_int64_parents(monkeypatch):
@@ -909,7 +1022,9 @@ def test_a_level_past_int32_gets_int64_parents(monkeypatch):
     occ32, coeff32 = dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-2)
     monkeypatch.setattr(mps_dets, "_INT32_ROWS", 0)
     need, _ = _guard_need(tensors, bond_qs, 6, 3, 3, 1e-2, parent=8)
-    occ64, coeff64 = dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-2, frontier_bytes=need)
+    occ64, coeff64 = dets_from_mps(
+        tensors, bond_qs, coeff_cutoff=1e-2, frontier_bytes=need
+    )
     with pytest.raises(MemoryError, match="live prefixes"):
         dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-2, frontier_bytes=need - 1)
     assert np.array_equal(occ64, occ32) and np.array_equal(coeff64, coeff32)
@@ -926,7 +1041,11 @@ def _in_parts(tensors, bond_qs, cutoff, max_bytes):
     sites = mps_dets._sites(tensors, bond_qs)
     parts = list(mps_dets._parts(sites, qtot, cutoff, max_bytes=max_bytes, split=True))
     assert [p[2] for p in parts] == [False] * (len(parts) - 1) + [True]
-    return np.concatenate([p[0] for p in parts]), np.concatenate([p[1] for p in parts]), len(parts)
+    return (
+        np.concatenate([p[0] for p in parts]),
+        np.concatenate([p[1] for p in parts]),
+        len(parts),
+    )
 
 
 def _splitting_budget(tensors, bond_qs, cutoff):
@@ -974,20 +1093,33 @@ def test_merged_parts_are_one_stable_sort(monkeypatch, window, norb, packed):
     A window of one or two rows per part makes runs of equal magnitudes fill every share, so the
     windows that take a run whole are exercised too. Above 64 orbitals the parts are occupations.
     """
-    monkeypatch.setattr(mps_dets, "_MERGE_BYTES", ((24 if norb <= 64 else norb) + 8) * window)  # `window` rows
+    # `window` rows
+    monkeypatch.setattr(
+        mps_dets, "_MERGE_BYTES", ((24 if norb <= 64 else norb) + 8) * window
+    )
     rng = np.random.default_rng(63)
     parts = []
     for n in (9, 0, 1, 14, 6):
         occ = rng.integers(0, 4, size=(n, norb), dtype=np.uint8)
         coeff = rng.choice([0.5, -0.5, 0.25, 0.1, -0.1, 0.01], size=n)
         rank = np.argsort(-np.abs(coeff), kind="stable")
-        parts.append((mps_dets._pack(occ[rank]) if norb <= 64 else occ[rank], coeff[rank]))
-    joined, vals = np.concatenate([w for w, _ in parts]), np.concatenate([c for _, c in parts])
+        parts.append(
+            (mps_dets._pack(occ[rank]) if norb <= 64 else occ[rank], coeff[rank])
+        )
+    joined, vals = (
+        np.concatenate([w for w, _ in parts]),
+        np.concatenate([c for _, c in parts]),
+    )
     rank = np.argsort(-np.abs(vals), kind="stable")
     for cut in (None, 1, 17, 100):
         rows, coeff = mps_dets._merge(parts, norb, cut, packed, np)
         want = joined[rank][:cut]
-        assert np.array_equal(rows, mps_dets._unpack(want, norb) if want.dtype == np.uint64 and not packed else want)
+        assert np.array_equal(
+            rows,
+            mps_dets._unpack(want, norb)
+            if want.dtype == np.uint64 and not packed
+            else want,
+        )
         assert np.array_equal(coeff, vals[rank][:cut]), cut
 
 
@@ -1013,11 +1145,15 @@ def test_parts_finished_and_merged_are_the_one_part_search(monkeypatch, norb, pa
     sites = mps_dets._sites(tensors, bond_qs)
     nbytes = _splitting_budget(tensors, bond_qs, 1e-5)
     for max_dets in (None, 30):
-        want = dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-5, order=order, max_dets=max_dets)
+        want = dets_from_mps(
+            tensors, bond_qs, coeff_cutoff=1e-5, order=order, max_dets=max_dets
+        )
         parts = list(mps_dets._parts(sites, qtot, 1e-5, max_bytes=nbytes, split=True))
         assert len(parts) > 2
         # in PySCF's sign, as the device walk leaves them
-        signed = ((occ, dvals * interleave_sign(occ), last) for occ, dvals, last in parts)
+        signed = (
+            (occ, dvals * interleave_sign(occ), last) for occ, dvals, last in parts
+        )
         rows, coeff = mps_dets._finish_parts(signed, order, max_dets, packed, np)
         assert rows.dtype == (np.uint64 if packed else np.uint8)
         _agree((mps_dets._unpack(rows, norb) if packed else rows, coeff), want)
@@ -1051,7 +1187,9 @@ def _dominated(ncas, na, nb, seed):
 def _shares(sites, qtot, cutoff, size, xp=np):
     """Every rank's `Share` of a search over `size` ranks, from rank 0's `_deal_spine`."""
     heads, joins = [], [{} for _ in range(size)]
-    for k, (head, dealt) in enumerate(mps_dets._deal_spine(sites, qtot, cutoff, size, xp)):
+    for k, (head, dealt) in enumerate(
+        mps_dets._deal_spine(sites, qtot, cutoff, size, xp)
+    ):
         heads.append(head)
         for mine, rows in zip(joins, dealt):
             if rows:
@@ -1086,13 +1224,19 @@ def test_the_shares_partition_the_search(monkeypatch, state, size):
             shares = _shares(sites, qtot, cutoff, size)
             walked = [mps_dets._walk(sites, qtot, cutoff, share=s) for s in shares]
             got_occ = np.concatenate([w[0] for w in walked])
-            assert len(got_occ) == len(occ), f"SPINE_ROWS={rows}: {len(got_occ)} rows against {len(occ)}"
+            assert len(got_occ) == len(occ), (
+                f"SPINE_ROWS={rows}: {len(got_occ)} rows against {len(occ)}"
+            )
             got = as_set(got_occ, np.concatenate([w[1] for w in walked]))
             assert set(got) == set(want), f"SPINE_ROWS={rows}"
             for det, c in want.items():
-                assert abs(got[det] - c) < 1e-14, f"SPINE_ROWS={rows}, {det}: {got[det]} vs {c}"
+                assert abs(got[det] - c) < 1e-14, (
+                    f"SPINE_ROWS={rows}, {det}: {got[det]} vs {c}"
+                )
             if _nothing_dealt(shares, len(sites)):
-                assert all(len(w[0]) == 0 for w in walked[1:]), "undealt, but a rank past 0 returned rows"
+                assert all(len(w[0]) == 0 for w in walked[1:]), (
+                    "undealt, but a rank past 0 returned rows"
+                )
                 break
             dealt += 1
             rows = rows + 1 if rows < 4 else rows * 3 // 2
@@ -1109,7 +1253,11 @@ def test_a_share_in_parts_is_the_share(monkeypatch):
         want = as_set(*mps_dets._walk(sites, qtot, 1e-5, share=share))
         for nbytes in BUDGETS:
             try:
-                parts = list(mps_dets._parts(sites, qtot, 1e-5, max_bytes=nbytes, split=True, share=share))
+                parts = list(
+                    mps_dets._parts(
+                        sites, qtot, 1e-5, max_bytes=nbytes, split=True, share=share
+                    )
+                )
             except MemoryError:
                 continue
             occ = np.concatenate([p[0] for p in parts])
@@ -1131,7 +1279,11 @@ def test_the_heavy_prefix_stays_in_the_spine(monkeypatch):
     top = occ[np.argmax(np.abs(dvals))]
     shares = _shares(sites, qtot, 1e-5, 3)
     assert not _nothing_dealt(shares, len(sites)), "nothing was dealt"
-    holders = [r for r, s in enumerate(shares) if (mps_dets._walk(sites, qtot, 1e-5, share=s)[0] == top).all(1).any()]
+    holders = [
+        r
+        for r, s in enumerate(shares)
+        if (mps_dets._walk(sites, qtot, 1e-5, share=s)[0] == top).all(1).any()
+    ]
     assert holders == [0]
 
 
@@ -1140,13 +1292,20 @@ def test_the_deal_is_even(size):
     """Every row to one rank, counts even to one row, and from equal loads no rank more than the
     heaviest row above another. From unequal loads the lightest rank takes the heaviest row."""
     rng = np.random.default_rng(31)
-    for weight in (rng.random(500), rng.random(500) ** 8, np.r_[1e6, np.ones(99)], np.ones(3)):
+    for weight in (
+        rng.random(500),
+        rng.random(500) ** 8,
+        np.r_[1e6, np.ones(99)],
+        np.ones(3),
+    ):
         load = np.zeros(size)
         owner = mps_dets._deal(weight, load)
         assert owner.min() >= 0 and owner.max() < size
         counts = np.bincount(owner, minlength=size)
         assert counts.max() - counts.min() <= 1
-        np.testing.assert_allclose(load, np.bincount(owner, weights=weight, minlength=size))
+        np.testing.assert_allclose(
+            load, np.bincount(owner, weights=weight, minlength=size)
+        )
         assert load.max() - load.min() <= weight.max() * (1 + 1e-12)
     load = np.arange(size, 0, -1, dtype=float)
     owner = mps_dets._deal(np.array([5.0, 1.0]), load)
@@ -1161,7 +1320,11 @@ def test_a_comm_of_one_rank_is_the_serial_call():
             return 1
 
     tensors, bond_qs, dets, _ = mps_of(6, 3, 3, seed=34)
-    for kw in ({"coeff_cutoff": 1e-3}, {"coeff_cutoff": None, "max_dets": 20}, {"reference_set": dets}):
+    for kw in (
+        {"coeff_cutoff": 1e-3},
+        {"coeff_cutoff": None, "max_dets": 20},
+        {"reference_set": dets},
+    ):
         want = dets_from_mps(tensors, bond_qs, **kw)
         got = dets_from_mps(tensors, bond_qs, comm=One(), gather=False, **kw)
         assert np.array_equal(got[0], want[0]) and np.array_equal(got[1], want[1]), kw
@@ -1178,7 +1341,9 @@ def _fake_proc(tmp_path, cgroup, meminfo_kb=None, dirs=()):
     if cgroup is not None:
         (proc / "self" / "cgroup").write_text("".join(line + "\n" for line in cgroup))
     if meminfo_kb is not None:
-        (proc / "meminfo").write_text(f"MemTotal:       999999999 kB\nMemAvailable:   {meminfo_kb} kB\n")
+        (proc / "meminfo").write_text(
+            f"MemTotal:       999999999 kB\nMemAvailable:   {meminfo_kb} kB\n"
+        )
     for path, files in dirs:
         d = fs / path
         d.mkdir(parents=True, exist_ok=True)
@@ -1196,10 +1361,17 @@ def _v1(limit, usage, cache=0):
 
 
 def _v2(limit, usage, cache=0):
-    return {"memory.max": str(limit), "memory.current": str(usage), "memory.stat": f"inactive_file {cache}\n"}
+    return {
+        "memory.max": str(limit),
+        "memory.current": str(usage),
+        "memory.stat": f"inactive_file {cache}\n",
+    }
 
 
-V1_TASK = ["4:cpu,cpuacct:/slurm/uid_1/job_2/step_0/task_0", "2:memory:/slurm/uid_1/job_2/step_0/task_0"]
+V1_TASK = [
+    "4:cpu,cpuacct:/slurm/uid_1/job_2/step_0/task_0",
+    "2:memory:/slurm/uid_1/job_2/step_0/task_0",
+]
 V2_STEP = ["0::/system.slice/slurmstepd.scope/job_2/step_0"]
 
 
@@ -1232,7 +1404,12 @@ V2_STEP = ["0::/system.slice/slurmstepd.scope/job_2/step_0"]
         # MemAvailable below the cgroup's room
         (V1_TASK, GIB // 1024, [("memory/slurm/uid_1/job_2", _v1(10 * GIB, GIB))], GIB),
         # usage past the limit reads as nothing free, not negative
-        (V1_TASK, 100 * GIB // 1024, [("memory/slurm/uid_1/job_2", _v1(GIB, 2 * GIB))], 0),
+        (
+            V1_TASK,
+            100 * GIB // 1024,
+            [("memory/slurm/uid_1/job_2", _v1(GIB, 2 * GIB))],
+            0,
+        ),
         # v2: "max" is no limit, the number above it is
         (
             V2_STEP,
@@ -1247,7 +1424,10 @@ V2_STEP = ["0::/system.slice/slurmstepd.scope/job_2/step_0"]
         (
             ["0::/user.slice", *V1_TASK],
             100 * GIB // 1024,
-            [("memory/slurm/uid_1/job_2", _v1(5 * GIB, GIB)), ("user.slice", _v2(GIB, 0))],
+            [
+                ("memory/slurm/uid_1/job_2", _v1(5 * GIB, GIB)),
+                ("user.slice", _v2(GIB, 0)),
+            ],
             4 * GIB,
         ),
         # a cgroup whose files are not there (a container) falls back to MemAvailable
@@ -1255,7 +1435,9 @@ V2_STEP = ["0::/system.slice/slurmstepd.scope/job_2/step_0"]
         (V1_TASK, None, [], None),
     ],
 )
-def test_the_free_memory_is_read_from_meminfo_and_the_cgroup(tmp_path, cgroup, meminfo_kb, dirs, want):
+def test_the_free_memory_is_read_from_meminfo_and_the_cgroup(
+    tmp_path, cgroup, meminfo_kb, dirs, want
+):
     proc, fs = _fake_proc(tmp_path, cgroup, meminfo_kb, dirs)
     assert mps_dets._free_bytes(proc, fs) == want
 
@@ -1303,7 +1485,9 @@ def test_the_sector_read_out_matches_the_full_width_one(ncas, na, nb):
     want = _full_width_evaluate(tensors, occ)
     for nbytes in (1, 8 * 64, mps_dets.EVALUATE_BYTES):
         got = mps_dets._evaluate(tensors, bond_qs, qtot, occ, nbytes)
-        np.testing.assert_allclose(got, want, rtol=0, atol=1e-15, err_msg=f"block of {nbytes} bytes")
+        np.testing.assert_allclose(
+            got, want, rtol=0, atol=1e-15, err_msg=f"block of {nbytes} bytes"
+        )
 
 
 def _shared_prefixes(norb, rows=4000):
@@ -1397,7 +1581,9 @@ def test_a_reference_set_refuses_a_budget():
 
 def test_an_empty_reference_set_returns_nothing():
     tensors, bond_qs, _, _ = mps_of(6, 3, 3, seed=19)
-    occ, coeff = dets_from_mps(tensors, bond_qs, reference_set=np.zeros((0, 6), dtype=np.uint8))
+    occ, coeff = dets_from_mps(
+        tensors, bond_qs, reference_set=np.zeros((0, 6), dtype=np.uint8)
+    )
     assert occ.shape == (0, 6) and len(coeff) == 0
 
 
@@ -1409,7 +1595,9 @@ def test_a_malformed_reference_set_says_so():
         dets_from_mps(tensors, bond_qs, reference_set=["22xx00"])
     for bad in (4, 256, -1):  # 256 and -1 would wrap to a valid digit in uint8
         with pytest.raises(ValueError, match="digit outside 0-3"):
-            dets_from_mps(tensors, bond_qs, reference_set=np.full((1, 6), bad, dtype=np.int64))
+            dets_from_mps(
+                tensors, bond_qs, reference_set=np.full((1, 6), bad, dtype=np.int64)
+            )
 
 
 # The search on the device (`device="gpu"`), against the host's. Skipped without cupy or a device.
@@ -1451,7 +1639,10 @@ def test_the_device_finds_the_same_top_m(ncas, na, nb):
     _cupy_or_skip()
     tensors, bond_qs, _, _ = mps_of(ncas, na, nb, seed=51)
     want = dets_from_mps(tensors, bond_qs, coeff_cutoff=None, max_dets=25)
-    _agree(dets_from_mps(tensors, bond_qs, coeff_cutoff=None, max_dets=25, device="gpu"), want)
+    _agree(
+        dets_from_mps(tensors, bond_qs, coeff_cutoff=None, max_dets=25, device="gpu"),
+        want,
+    )
 
 
 def test_the_device_keeps_the_orbital_order_and_encoding():
@@ -1462,18 +1653,37 @@ def test_the_device_keeps_the_orbital_order_and_encoding():
     _agree(got, dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-4, order=order))
     for row, c in zip(*got):
         assert abs(c - ref[tuple(row)]) < 1e-10
-    bits, vals = dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-4, order=order, pyscf_encoding=True, device="gpu")
-    want = dict(zip(*dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-4, order=order, pyscf_encoding=True)))
-    assert set(bits) == set(want) and all(abs(v - want[b]) < 1e-14 for b, v in zip(bits, vals))
+    bits, vals = dets_from_mps(
+        tensors,
+        bond_qs,
+        coeff_cutoff=1e-4,
+        order=order,
+        pyscf_encoding=True,
+        device="gpu",
+    )
+    want = dict(
+        zip(
+            *dets_from_mps(
+                tensors, bond_qs, coeff_cutoff=1e-4, order=order, pyscf_encoding=True
+            )
+        )
+    )
+    assert set(bits) == set(want) and all(
+        abs(v - want[b]) < 1e-14 for b, v in zip(bits, vals)
+    )
 
 
 def test_the_device_guard_fires_and_reads_the_device():
     cupy = _cupy_or_skip()
     tensors, bond_qs, _, _ = mps_of(6, 3, 3, seed=53)
     with pytest.raises(MemoryError, match="live prefixes"):
-        dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-14, frontier_bytes=64, device="gpu")
+        dets_from_mps(
+            tensors, bond_qs, coeff_cutoff=1e-14, frontier_bytes=64, device="gpu"
+        )
     with pytest.raises(MemoryError, match="live prefixes"):
-        dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-14, max_frontier=4, device="gpu")
+        dets_from_mps(
+            tensors, bond_qs, coeff_cutoff=1e-14, max_frontier=4, device="gpu"
+        )
     budget = mps_dets._byte_budget(None, cupy)
     assert 0 < budget <= cupy.cuda.runtime.memGetInfo()[1]
 
@@ -1505,8 +1715,17 @@ def test_a_reference_set_on_the_device_follows_the_orbital_order():
     np.testing.assert_allclose(got[1], want[1], rtol=0, atol=1e-14)
     for row, c in zip(*got):
         assert abs(c - ref[tuple(row)]) < 1e-10
-    bits, vals = dets_from_mps(tensors, bond_qs, order=order, reference_set=occ, pyscf_encoding=True, device="gpu")
-    want_bits, want_vals = dets_from_mps(tensors, bond_qs, order=order, reference_set=occ, pyscf_encoding=True)
+    bits, vals = dets_from_mps(
+        tensors,
+        bond_qs,
+        order=order,
+        reference_set=occ,
+        pyscf_encoding=True,
+        device="gpu",
+    )
+    want_bits, want_vals = dets_from_mps(
+        tensors, bond_qs, order=order, reference_set=occ, pyscf_encoding=True
+    )
     assert bits == want_bits
     np.testing.assert_allclose(vals, want_vals, rtol=0, atol=1e-14)
 
@@ -1515,8 +1734,14 @@ def _count_reads(monkeypatch):
     """The rows of each chunk `_to_device` uploads and of each `_sorted_pass`, as they happen."""
     chunks, passes = [], []
     up, read = mps_dets._to_device, mps_dets._sorted_pass
-    monkeypatch.setattr(mps_dets, "_to_device", lambda a, xp: chunks.append(len(a)) or up(a, xp))
-    monkeypatch.setattr(mps_dets, "_sorted_pass", lambda s, q, o, xp=np: passes.append(len(o)) or read(s, q, o, xp))
+    monkeypatch.setattr(
+        mps_dets, "_to_device", lambda a, xp: chunks.append(len(a)) or up(a, xp)
+    )
+    monkeypatch.setattr(
+        mps_dets,
+        "_sorted_pass",
+        lambda s, q, o, xp=np: passes.append(len(o)) or read(s, q, o, xp),
+    )
     return chunks, passes
 
 
@@ -1544,7 +1769,9 @@ def test_the_device_reads_a_reference_set_in_chunks(monkeypatch):
         pool = cupy.cuda.MemoryAsyncPool()
     except RuntimeError:
         return
-    assert pool.free_bytes() == 0, "the read-out kept device memory the next call cannot count"
+    assert pool.free_bytes() == 0, (
+        "the read-out kept device memory the next call cannot count"
+    )
 
 
 @pytest.mark.parametrize("per_block", [1, 2, 5])
@@ -1555,8 +1782,12 @@ def test_frontier_bytes_caps_the_device_block(monkeypatch, per_block):
     nbytes = 8 * max(t.shape[2] for t in tensors) * per_block
     want = dets_from_mps(tensors, bond_qs, reference_set=dets)
     chunks, passes = _count_reads(monkeypatch)
-    got = dets_from_mps(tensors, bond_qs, reference_set=dets, frontier_bytes=nbytes, device="gpu")
-    assert chunks == [len(dets)] and max(passes) == per_block and sum(passes) == len(dets)
+    got = dets_from_mps(
+        tensors, bond_qs, reference_set=dets, frontier_bytes=nbytes, device="gpu"
+    )
+    assert (
+        chunks == [len(dets)] and max(passes) == per_block and sum(passes) == len(dets)
+    )
     np.testing.assert_allclose(got[1], want[1], rtol=0, atol=1e-14)
 
 
@@ -1572,7 +1803,10 @@ def test_a_device_with_no_room_for_the_reference_set_says_so(monkeypatch):
 def test_the_packed_sort_on_the_device_is_lexsort(norb):
     cupy = _cupy_or_skip()
     occ = _shared_prefixes(norb)
-    assert np.array_equal(cupy.asnumpy(mps_dets._lex_order(cupy.asarray(occ), cupy)), np.lexsort(occ.T[::-1]))
+    assert np.array_equal(
+        cupy.asnumpy(mps_dets._lex_order(cupy.asarray(occ), cupy)),
+        np.lexsort(occ.T[::-1]),
+    )
 
 
 def test_the_device_without_cupy_says_so(monkeypatch):
@@ -1607,16 +1841,33 @@ def test_the_device_search_in_parts_is_the_host_search(monkeypatch, ncas, na, nb
     tensors, bond_qs, _ = permuted_mps(ncas, na, nb, order, seed=56)
     nbytes = _splitting_budget(tensors, bond_qs, 1e-5)
     asides, check = [], mps_dets._check_host
-    monkeypatch.setattr(mps_dets, "_check_host", lambda n, what, *a: asides.append(what) or check(n, what, *a))
-    for kw in ({"coeff_cutoff": 1e-5}, {"coeff_cutoff": 1e-5, "max_dets": 30}, {"coeff_cutoff": None, "max_dets": 30}):
+    monkeypatch.setattr(
+        mps_dets,
+        "_check_host",
+        lambda n, what, *a: asides.append(what) or check(n, what, *a),
+    )
+    for kw in (
+        {"coeff_cutoff": 1e-5},
+        {"coeff_cutoff": 1e-5, "max_dets": 30},
+        {"coeff_cutoff": None, "max_dets": 30},
+    ):
         want = dets_from_mps(tensors, bond_qs, order=order, **kw)
-        _agree(dets_from_mps(tensors, bond_qs, order=order, frontier_bytes=nbytes, device="gpu", **kw), want)
-    assert any(w.startswith("setting aside") for w in asides), "the device never split the search"
+        _agree(
+            dets_from_mps(
+                tensors, bond_qs, order=order, frontier_bytes=nbytes, device="gpu", **kw
+            ),
+            want,
+        )
+    assert any(w.startswith("setting aside") for w in asides), (
+        "the device never split the search"
+    )
     try:
         pool = cupy.cuda.MemoryAsyncPool()
     except RuntimeError:
         return
-    assert pool.free_bytes() == 0, "the search kept device memory the next call cannot count"
+    assert pool.free_bytes() == 0, (
+        "the search kept device memory the next call cannot count"
+    )
 
 
 @pytest.mark.parametrize("norb,packed", [(8, False), (8, True), (70, False)])
@@ -1640,7 +1891,9 @@ def test_the_device_merges_its_parts_as_the_host_sorts(monkeypatch, norb, packed
         pool = cupy.cuda.MemoryAsyncPool()
     except RuntimeError:
         return
-    assert pool.free_bytes() == 0, "the merge kept device memory the next call cannot count"
+    assert pool.free_bytes() == 0, (
+        "the merge kept device memory the next call cannot count"
+    )
 
 
 def test_packing_on_the_device_is_the_hosts():
@@ -1662,19 +1915,28 @@ def test_the_device_shares_merge_to_the_host_search(monkeypatch, size):
     sites, qtot = mps_dets._sites(tensors, bond_qs), _qtot(bond_qs)
     nbytes = _splitting_budget(tensors, bond_qs, 1e-5)
     for max_dets in (None, 30):
-        want = dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-5, order=order, max_dets=max_dets)
+        want = dets_from_mps(
+            tensors, bond_qs, coeff_cutoff=1e-5, order=order, max_dets=max_dets
+        )
         for budget in (mps_dets._byte_budget(None, cupy), nbytes):
             shares = _shares(sites, qtot, 1e-5, size, cupy)
             assert not _nothing_dealt(shares, len(sites))
             got = [
-                mps_dets._search_on_device(sites, qtot, 1e-5, math.inf, budget, order, max_dets, True, cupy, s)
+                mps_dets._search_on_device(
+                    sites, qtot, 1e-5, math.inf, budget, order, max_dets, True, cupy, s
+                )
                 for s in shares
             ]
             with mps_dets._device_call(cupy):
                 _agree(mps_dets._merge(got, 8, max_dets, False, cupy), want)
 
 
-STAGED = [((1001, 13), np.uint8), ((777,), np.float64), ((0, 5), np.uint8), ((5, 3), np.int32)]
+STAGED = [
+    ((1001, 13), np.uint8),
+    ((777,), np.float64),
+    ((0, 5), np.uint8),
+    ((5, 3), np.int32),
+]
 
 
 @pytest.mark.parametrize("stage", [24, 64, 1 << 27])
@@ -1690,7 +1952,11 @@ def test_the_staged_copies_round_trip(monkeypatch, stage, shape, dtype):
     if len(host) > 4:
         out = np.zeros((len(host) + 4, *host.shape[1:]), dtype=dtype)
         mps_dets._to_host(on[2:], cupy, out[3 : len(host) + 1])
-        assert np.array_equal(out[3 : len(host) + 1], host[2:]) and not out[:3].any() and not out[len(host) + 1 :].any()
+        assert (
+            np.array_equal(out[3 : len(host) + 1], host[2:])
+            and not out[:3].any()
+            and not out[len(host) + 1 :].any()
+        )
     if host.ndim == 2 and host.size:
         with pytest.raises(ValueError, match="C-contiguous"):
             mps_dets._to_host(on, cupy, np.zeros(host.shape[::-1], dtype=dtype).T)
@@ -1704,7 +1970,17 @@ def test_the_search_in_small_chunks_leaves_no_pinned_memory(monkeypatch):
     tensors, bond_qs, _ = permuted_mps(8, 4, 4, order, seed=57)
     nbytes = _splitting_budget(tensors, bond_qs, 1e-5)
     want = dets_from_mps(tensors, bond_qs, order=order, coeff_cutoff=1e-5)
-    _agree(dets_from_mps(tensors, bond_qs, order=order, coeff_cutoff=1e-5, frontier_bytes=nbytes, device="gpu"), want)
+    _agree(
+        dets_from_mps(
+            tensors,
+            bond_qs,
+            order=order,
+            coeff_cutoff=1e-5,
+            frontier_bytes=nbytes,
+            device="gpu",
+        ),
+        want,
+    )
     assert cupy.get_default_pinned_memory_pool().n_free_blocks() == 0
 
 
@@ -1731,4 +2007,7 @@ def test_the_signs_on_the_device_are_the_host_signs():
     order = np.random.default_rng(9).permutation(8)
     on = cupy.asarray(occ)
     assert np.array_equal(cupy.asnumpy(interleave_sign(on, cupy)), interleave_sign(occ))
-    assert np.array_equal(cupy.asnumpy(mps_dets.relabel_sign(on, order, cupy)), mps_dets.relabel_sign(occ, order))
+    assert np.array_equal(
+        cupy.asnumpy(mps_dets.relabel_sign(on, order, cupy)),
+        mps_dets.relabel_sign(occ, order),
+    )

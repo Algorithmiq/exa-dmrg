@@ -78,7 +78,11 @@ _MF = {}
 
 def restricted_mf():
     if "r" not in _MF:
-        mol = gto.M(atom=[["N", (0, 0, -BOND / 2)], ["N", (0, 0, BOND / 2)]], basis="ccpvdz", verbose=0)
+        mol = gto.M(
+            atom=[["N", (0, 0, -BOND / 2)], ["N", (0, 0, BOND / 2)]],
+            basis="ccpvdz",
+            verbose=0,
+        )
         mf = scf.RHF(mol)
         mf.verbose = 0
         mf.conv_tol = 1e-12
@@ -342,13 +346,17 @@ class CasscfPlumbing(unittest.TestCase):
     def test_get_grad_is_absent_upstream_on_the_unrestricted_path(self):
         """Not our omission: it is defined on mc1step.CASSCF only. Pinned so that if
         upstream adds it, we find out and gate it too."""
-        self.assertFalse(hasattr(mcscf.UCASSCF(unrestricted_mf(), U_NCAS, U_NELECAS), "get_grad"))
+        self.assertFalse(
+            hasattr(mcscf.UCASSCF(unrestricted_mf(), U_NCAS, U_NELECAS), "get_grad")
+        )
 
     def test_density_fit_casscf(self):
         """DF rebuilds the active-space ERI, so this checks `_normalize_integrals` still
         sees the 4-fold packed layout it expects. Compared against pyscf's *DF* CASSCF —
         DF is an approximation, so the conventional result is the wrong reference."""
-        mc = DMRGSCF(restricted_mf(), NCAS, NELECAS, max_bond=MAX_BOND, e_conv=1e-10).density_fit()
+        mc = DMRGSCF(
+            restricted_mf(), NCAS, NELECAS, max_bond=MAX_BOND, e_conv=1e-10
+        ).density_fit()
         mc.verbose = 0
         ref = mcscf.CASSCF(restricted_mf(), NCAS, NELECAS).density_fit()
         ref.verbose = 0
@@ -503,7 +511,9 @@ class DensityFitting(unittest.TestCase):
         mf.stdout = io.StringIO()
         mf.verbose = 4
         restricted = mcscf.DFCASSCF(mf, U_NCAS, U_NELECAS)
-        self.assertEqual(mf.stdout.getvalue(), "", "the spin-restriction is unannounced")
+        self.assertEqual(
+            mf.stdout.getvalue(), "", "the spin-restriction is unannounced"
+        )
         mf.verbose = 0
 
         unrestricted = mcscf.UCASSCF(mf, U_NCAS, U_NELECAS)
@@ -511,7 +521,10 @@ class DensityFitting(unittest.TestCase):
         self.assertNotIsInstance(restricted, mcscf.umc1step.UCASSCF)
         self.assertGreater(abs(restricted.kernel()[0] - unrestricted.kernel()[0]), 1e-3)
 
-        for shortcut, expected in ((DMRGSCF, mcscf.umc1step.UCASSCF), (DMRGCASCI, mcscf.ucasci.UCASCI)):
+        for shortcut, expected in (
+            (DMRGSCF, mcscf.umc1step.UCASSCF),
+            (DMRGCASCI, mcscf.ucasci.UCASCI),
+        ):
             mc = shortcut(mf, U_NCAS, U_NELECAS, max_bond=MAX_BOND, e_conv=1e-10)
             try:
                 self.assertIsInstance(mc, expected)

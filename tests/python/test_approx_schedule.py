@@ -39,7 +39,9 @@ import numpy
 from _common import requires_engine
 from pyscf import gto, mcscf, scf
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "python"))
+sys.path.insert(
+    0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "python")
+)
 from gpu_dmrg.pyscf import fcisolver
 from gpu_dmrg_scf import DMRGCI
 
@@ -57,7 +59,8 @@ class StubDmrg:
     anyway, and a real object keeps the recorded arguments readable in a failure message.
     """
 
-    calls: ClassVar[list] = []  # class-level: one list across a whole test, in call order
+    # class-level: one list across a whole test, in call order
+    calls: ClassVar[list] = []
 
     def __init__(self, *args, **kwargs):
         StubDmrg.calls.append({"kind": "init", "args": args, "kwargs": kwargs})
@@ -98,7 +101,9 @@ class ScheduleReachesTheEngine(unittest.TestCase):
 
     def setUp(self):
         StubDmrg.calls = []
-        patcher = mock.patch.object(fcisolver, "_import_compop", return_value=StubModule)
+        patcher = mock.patch.object(
+            fcisolver, "_import_compop", return_value=StubModule
+        )
         patcher.start()
         self.addCleanup(patcher.stop)
         self.h1e = numpy.zeros((NORB, NORB))
@@ -127,7 +132,11 @@ class ScheduleReachesTheEngine(unittest.TestCase):
         sol = DMRGCI(max_bond=321, e_conv=1e-7, n_sweeps=20)
         sol.approx_n_sweeps, sol.approx_e_conv = 8, 1e-5
         call = self.solve(sol, "approx_kernel")
-        self.assertEqual(call["max_bond"], 321, "the bond dimension is NOT reduced — only the sweep schedule is")
+        self.assertEqual(
+            call["max_bond"],
+            321,
+            "the bond dimension is NOT reduced — only the sweep schedule is",
+        )
         self.assertEqual(call["n_sweeps"], 8)
         self.assertEqual(call["e_conv"], 1e-5)
 
@@ -164,7 +173,9 @@ class ScheduleReachesTheEngine(unittest.TestCase):
                 StubDmrg.calls = []
                 sol = DMRGCI(max_bond=64)
                 sol.approx_e_conv = 1e-5
-                self.assertEqual(self.solve(sol, "approx_kernel", **kwargs)["e_conv"], 1e-5)
+                self.assertEqual(
+                    self.solve(sol, "approx_kernel", **kwargs)["e_conv"], 1e-5
+                )
 
     def test_the_unrestricted_call_shape_reaches_the_cheap_schedule(self):
         """umc1step.py:701 calls `approx_kernel(h1, h2, ncas, nelecas, ci0=ci0)` — no
@@ -218,7 +229,9 @@ class ScheduleCostsLessOnRealSolves(unittest.TestCase):
 
     def run_entry(self, sol, entry, **kwargs):
         t0 = time.time()
-        energy, _ = getattr(sol, entry)(self.h1e, self.eri, 8, self.nelecas, ecore=self.ecore, **kwargs)
+        energy, _ = getattr(sol, entry)(
+            self.h1e, self.eri, 8, self.nelecas, ecore=self.ecore, **kwargs
+        )
         return energy, sol.sweeps_done(), time.time() - t0
 
     def test_the_cheap_schedule_really_is_cheaper(self):
@@ -233,7 +246,8 @@ class ScheduleCostsLessOnRealSolves(unittest.TestCase):
             n_approx,
             n_full,
             "approx_kernel used %d sweeps and kernel used %d — the schedule is "
-            "not binding on this case, so this test proves nothing" % (n_approx, n_full),
+            "not binding on this case, so this test proves nothing"
+            % (n_approx, n_full),
         )
         self.assertLess(t_approx, t_full)
         self.assertGreater(
@@ -292,7 +306,11 @@ class ScheduleCostsLessOnRealSolves(unittest.TestCase):
             "short-circuits on it, which means it is reaching for "
             "contract_2e/absorb_h1e that we deliberately do not define",
         )
-        self.assertNotIn("<absent>", seen, "restricted CASSCF called approx_kernel without a tol keyword")
+        self.assertNotIn(
+            "<absent>",
+            seen,
+            "restricted CASSCF called approx_kernel without a tol keyword",
+        )
         numeric = [t for t in seen if isinstance(t, float)]
         self.assertTrue(
             numeric,

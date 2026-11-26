@@ -23,7 +23,14 @@ import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.patches import FancyArrowPatch, FancyBboxPatch, Patch
 
-BLUE, ORANGE, AQUA, INK, INK2, GRID = "#2a78d6", "#eb6834", "#1baf7a", "#0b0b0b", "#52514e", "#e8e7e3"
+BLUE, ORANGE, AQUA, INK, INK2, GRID = (
+    "#2a78d6",
+    "#eb6834",
+    "#1baf7a",
+    "#0b0b0b",
+    "#52514e",
+    "#e8e7e3",
+)
 SAVE = {"bbox_inches": "tight", "transparent": True}
 OUT = pathlib.Path(__file__).resolve().parent.parent / "public" / "figures"
 
@@ -35,7 +42,13 @@ def exponential_wall():
     ax.semilogy(K, 4.0**K, color=BLUE, lw=2)
     ax.axhspan(1, 1e10, color=AQUA, alpha=0.12, lw=0)
     ax.text(
-        44, 2e8, "FCI feasible\n($\\lesssim 10^{10}$ determinants)", fontsize=9, color=INK2, ha="center", va="center"
+        44,
+        2e8,
+        "FCI feasible\n($\\lesssim 10^{10}$ determinants)",
+        fontsize=9,
+        color=INK2,
+        ha="center",
+        va="center",
     )
     for k, label, dy in [
         (18, "CAS(18,18)\nCASCI limit", 40),
@@ -44,7 +57,13 @@ def exponential_wall():
     ]:
         ax.axvline(k, color=GRID, lw=1)
         ax.annotate(
-            label, (k, 4.0**k), textcoords="offset points", xytext=(-6, dy), fontsize=8.5, color=INK2, ha="right"
+            label,
+            (k, 4.0**k),
+            textcoords="offset points",
+            xytext=(-6, dy),
+            fontsize=8.5,
+            color=INK2,
+            ha="right",
         )
         ax.plot([k], [4.0**k], "o", ms=6, color=ORANGE, zorder=5)
     ax.set_xlabel("active orbitals $K$", fontsize=10, color=INK)
@@ -68,16 +87,38 @@ def superblock():
     def box(x0, x1, color, label, sub):
         ax.add_patch(
             FancyBboxPatch(
-                (x0, 1.0), x1 - x0, 1.2, boxstyle="round,pad=0.06,rounding_size=0.14", fc=color, ec="none", alpha=0.24
+                (x0, 1.0),
+                x1 - x0,
+                1.2,
+                boxstyle="round,pad=0.06,rounding_size=0.14",
+                fc=color,
+                ec="none",
+                alpha=0.24,
             )
         )
-        ax.text((x0 + x1) / 2, 1.62, label, fontsize=12, ha="center", va="center", color=INK)
-        ax.text((x0 + x1) / 2, 0.55, sub, fontsize=9, ha="center", va="center", color=INK2)
+        ax.text(
+            (x0 + x1) / 2, 1.62, label, fontsize=12, ha="center", va="center", color=INK
+        )
+        ax.text(
+            (x0 + x1) / 2, 0.55, sub, fontsize=9, ha="center", va="center", color=INK2
+        )
 
-    box(0.2, 4.6, BLUE, "$L=\\{0,\\dots,b-1\\}$", "renormalized block\n$M_L$ states  ·  RenormBlock")
+    box(
+        0.2,
+        4.6,
+        BLUE,
+        "$L=\\{0,\\dots,b-1\\}$",
+        "renormalized block\n$M_L$ states  ·  RenormBlock",
+    )
     box(4.9, 5.9, ORANGE, "$b$", "dot site\n4 states")
     box(6.2, 7.2, ORANGE, "$b{+}1$", "dot site\n4 states")
-    box(7.5, 11.8, BLUE, "$R=\\{b+2,\\dots,K-1\\}$", "renormalized block\n$M_R$ states  ·  RenormBlock")
+    box(
+        7.5,
+        11.8,
+        BLUE,
+        "$R=\\{b+2,\\dots,K-1\\}$",
+        "renormalized block\n$M_R$ states  ·  RenormBlock",
+    )
     fig.savefig(OUT / "fig-superblock.svg", **SAVE)
     plt.close(fig)
 
@@ -94,20 +135,61 @@ def sweep():
         # orbital dots; the active bond (b, b+1) highlighted, blocks shaded
         for i in range(K):
             on = i in (b, b + 1)
-            ax.plot([i], [y], "o", ms=9 if on else 6, color=ORANGE if on else INK2, zorder=5)
+            ax.plot(
+                [i], [y], "o", ms=9 if on else 6, color=ORANGE if on else INK2, zorder=5
+            )
         if b > 0:
-            ax.plot([-0.35, b - 0.45], [y, y], lw=7, color=BLUE, alpha=0.30, solid_capstyle="round")
+            ax.plot(
+                [-0.35, b - 0.45],
+                [y, y],
+                lw=7,
+                color=BLUE,
+                alpha=0.30,
+                solid_capstyle="round",
+            )
         if b + 2 < K:
-            ax.plot([b + 1.45, K - 0.65], [y, y], lw=7, color=BLUE, alpha=0.30, solid_capstyle="round")
+            ax.plot(
+                [b + 1.45, K - 0.65],
+                [y, y],
+                lw=7,
+                color=BLUE,
+                alpha=0.30,
+                solid_capstyle="round",
+            )
         ax.text(K + 0.35, y, label, fontsize=9.5, va="center", color=INK)
 
     chain(3.4, 0, "warm-up: seed the $R$ chain right-to-left")
-    ax.add_patch(FancyArrowPatch((K - 1.2, 3.05), (0.6, 3.05), arrowstyle="-|>", mutation_scale=13, color=INK2, lw=1.4))
+    ax.add_patch(
+        FancyArrowPatch(
+            (K - 1.2, 3.05),
+            (0.6, 3.05),
+            arrowstyle="-|>",
+            mutation_scale=13,
+            color=INK2,
+            lw=1.4,
+        )
+    )
     chain(2.0, 3, "forward sweep: $b = 0 \\to K{-}2$, grow $L$")
-    ax.add_patch(FancyArrowPatch((0.6, 1.65), (K - 1.2, 1.65), arrowstyle="-|>", mutation_scale=13, color=INK2, lw=1.4))
+    ax.add_patch(
+        FancyArrowPatch(
+            (0.6, 1.65),
+            (K - 1.2, 1.65),
+            arrowstyle="-|>",
+            mutation_scale=13,
+            color=INK2,
+            lw=1.4,
+        )
+    )
     chain(0.3, 6, "backward sweep: $b = K{-}2 \\to 0$, grow $R$")
     ax.add_patch(
-        FancyArrowPatch((K - 1.2, -0.05), (0.6, -0.05), arrowstyle="-|>", mutation_scale=13, color=INK2, lw=1.4)
+        FancyArrowPatch(
+            (K - 1.2, -0.05),
+            (0.6, -0.05),
+            arrowstyle="-|>",
+            mutation_scale=13,
+            color=INK2,
+            lw=1.4,
+        )
     )
     fig.savefig(OUT / "fig-sweep.svg", **SAVE)
     plt.close(fig)
@@ -179,7 +261,13 @@ def bond_memory():
             Patch(color=BLUE, alpha=0.85, label="stored operators"),
             Patch(color=ORANGE, alpha=0.85, label="solve"),
             Patch(color=AQUA, alpha=0.85, label="forming and growth"),
-            Patch(facecolor="none", hatch="////", edgecolor=INK2, lw=0.8, label="preferred variant only"),
+            Patch(
+                facecolor="none",
+                hatch="////",
+                edgecolor=INK2,
+                lw=0.8,
+                label="preferred variant only",
+            ),
         ],
         loc="upper center",
         bbox_to_anchor=(0.5, -0.02),
@@ -203,7 +291,12 @@ def mpi_davidson():
     ax.axis("off")
     w, h = 0.55, 0.9  # one slice
     xs = [0.6, 3.4, 6.2, 9.0]
-    heads = ["slice of $v$", "whole $v$", "partial $\\sigma^{(r)}$", "slice of $\\sigma$"]
+    heads = [
+        "slice of $v$",
+        "whole $v$",
+        "partial $\\sigma^{(r)}$",
+        "slice of $\\sigma$",
+    ]
     for x, head in zip(xs, heads):
         ax.text(x + w / 2, 4.0, head, ha="center", va="bottom", fontsize=9.5, color=INK)
 
@@ -234,7 +327,15 @@ def mpi_davidson():
             cell(xs[2], y, colors[r], alpha=0.45)
             # the completed sigma: only the rank's rows
             cell(xs[3], y, INK2, filled=q == r, alpha=0.85 if q == r else 0.25)
-        ax.text((xs[1] + xs[2] + w) / 2, y0 + 0.45, "own terms", ha="center", va="center", fontsize=8, color=INK2)
+        ax.text(
+            (xs[1] + xs[2] + w) / 2,
+            y0 + 0.45,
+            "own terms",
+            ha="center",
+            va="center",
+            fontsize=8,
+            color=INK2,
+        )
         ax.add_patch(
             FancyArrowPatch(
                 (xs[1] + w + 0.12, y0 + 0.25),
@@ -245,13 +346,29 @@ def mpi_davidson():
                 lw=1.2,
             )
         )
-    for x0, x1, label in [(xs[0], xs[1], "all-gather"), (xs[2], xs[3], "reduce-scatter")]:
+    for x0, x1, label in [
+        (xs[0], xs[1], "all-gather"),
+        (xs[2], xs[3], "reduce-scatter"),
+    ]:
         ax.add_patch(
             FancyArrowPatch(
-                (x0 + w + 0.12, -0.55), (x1 - 0.12, -0.55), arrowstyle="-|>", mutation_scale=13, color=INK, lw=1.4
+                (x0 + w + 0.12, -0.55),
+                (x1 - 0.12, -0.55),
+                arrowstyle="-|>",
+                mutation_scale=13,
+                color=INK,
+                lw=1.4,
             )
         )
-        ax.text((x0 + x1 + w) / 2, -0.42, label, ha="center", va="bottom", fontsize=9, color=INK)
+        ax.text(
+            (x0 + x1 + w) / 2,
+            -0.42,
+            label,
+            ha="center",
+            va="bottom",
+            fontsize=9,
+            color=INK,
+        )
     fig.savefig(OUT / "fig-mpi-davidson.svg", **SAVE)
     plt.close(fig)
 
@@ -266,20 +383,72 @@ def growth_step():
     def basis(x0, x1, color, label, sub):
         ax.add_patch(
             FancyBboxPatch(
-                (x0, 3.5), x1 - x0, 0.9, boxstyle="round,pad=0.05,rounding_size=0.12", fc=color, ec="none", alpha=0.24
+                (x0, 3.5),
+                x1 - x0,
+                0.9,
+                boxstyle="round,pad=0.05,rounding_size=0.12",
+                fc=color,
+                ec="none",
+                alpha=0.24,
             )
         )
-        ax.text((x0 + x1) / 2, 3.95, label, fontsize=10.5, ha="center", va="center", color=INK)
-        ax.text((x0 + x1) / 2, 3.12, sub, fontsize=8.5, ha="center", va="center", color=INK2)
+        ax.text(
+            (x0 + x1) / 2,
+            3.95,
+            label,
+            fontsize=10.5,
+            ha="center",
+            va="center",
+            color=INK,
+        )
+        ax.text(
+            (x0 + x1) / 2, 3.12, sub, fontsize=8.5, ha="center", va="center", color=INK2
+        )
 
     def matrix(xc, side, color, label):
-        ax.add_patch(plt.Rectangle((xc - side / 2, 1.45 - side / 2), side, side, fc=color, ec=color, alpha=0.24, lw=0))
-        ax.add_patch(plt.Rectangle((xc - side / 2, 1.45 - side / 2), side, side, fc="none", ec=color, lw=1.2))
+        ax.add_patch(
+            plt.Rectangle(
+                (xc - side / 2, 1.45 - side / 2),
+                side,
+                side,
+                fc=color,
+                ec=color,
+                alpha=0.24,
+                lw=0,
+            )
+        )
+        ax.add_patch(
+            plt.Rectangle(
+                (xc - side / 2, 1.45 - side / 2),
+                side,
+                side,
+                fc="none",
+                ec=color,
+                lw=1.2,
+            )
+        )
         ax.text(xc, 0.18, label, fontsize=8.5, ha="center", va="center", color=INK2)
 
     def arrow(x0, x1, y, label):
-        ax.add_patch(FancyArrowPatch((x0, y), (x1, y), arrowstyle="-|>", mutation_scale=12, color=INK2, lw=1.3))
-        ax.text((x0 + x1) / 2, y + 0.33, label, fontsize=8.5, ha="center", va="center", color=INK2)
+        ax.add_patch(
+            FancyArrowPatch(
+                (x0, y),
+                (x1, y),
+                arrowstyle="-|>",
+                mutation_scale=12,
+                color=INK2,
+                lw=1.3,
+            )
+        )
+        ax.text(
+            (x0 + x1) / 2,
+            y + 0.33,
+            label,
+            fontsize=8.5,
+            ha="center",
+            va="center",
+            color=INK2,
+        )
 
     ax.text(0.0, 4.95, "basis", fontsize=9.5, color=INK, ha="left", va="center")
     ax.text(0.0, 2.55, "an operator", fontsize=9.5, color=INK, ha="left", va="center")
@@ -313,7 +482,12 @@ def chain_blocks():
     def square(x, y, fill, edge=None):
         ax.add_patch(
             FancyBboxPatch(
-                (x - 0.27, y - 0.17), 0.54, 0.34, boxstyle="round,pad=0.02,rounding_size=0.06", fc=fill, ec="none"
+                (x - 0.27, y - 0.17),
+                0.54,
+                0.34,
+                boxstyle="round,pad=0.02,rounding_size=0.06",
+                fc=fill,
+                ec="none",
             )
         )
         if edge:
@@ -331,18 +505,40 @@ def chain_blocks():
 
     def snapshot(y, b, forward, title):
         ax.text(-4.5, y + 0.02, title, fontsize=9.5, va="center", color=INK)
-        ax.text(-0.75, y - 0.62, "left blocks", fontsize=8.5, va="center", ha="right", color=INK2)
-        ax.text(-0.75, y - 1.14, "right blocks", fontsize=8.5, va="center", ha="right", color=INK2)
+        ax.text(
+            -0.75,
+            y - 0.62,
+            "left blocks",
+            fontsize=8.5,
+            va="center",
+            ha="right",
+            color=INK2,
+        )
+        ax.text(
+            -0.75,
+            y - 1.14,
+            "right blocks",
+            fontsize=8.5,
+            va="center",
+            ha="right",
+            color=INK2,
+        )
         for i in range(K):
             on = i in (b, b + 1)
-            ax.plot([i], [y], "o", ms=9 if on else 6, color=ORANGE if on else INK2, zorder=5)
+            ax.plot(
+                [i], [y], "o", ms=9 if on else 6, color=ORANGE if on else INK2, zorder=5
+            )
         for k in range(K - 1):  # the left block of the orbitals 0..k
             new = forward and k < b
             edge = INK if k == b - 1 else (ORANGE if forward and k == b else None)
             square(k, y - 0.62, BLUE if new else OLD, edge)
         for k in range(1, K):  # the right block of the orbitals k..K-1
             new = (not forward) and k > b + 1
-            edge = INK if k == b + 2 else (ORANGE if (not forward) and k == b + 1 else None)
+            edge = (
+                INK
+                if k == b + 2
+                else (ORANGE if (not forward) and k == b + 1 else None)
+            )
             square(k, y - 1.14, BLUE if new else OLD, edge)
 
     snapshot(7.3, 3, True, "forward sweep, bond 3")

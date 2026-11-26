@@ -50,7 +50,13 @@ import sys
 import numpy
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "python"))
+sys.path.insert(
+    0,
+    os.path.join(
+        os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+        "python",
+    ),
+)
 
 from _common import (
     compop_importable,
@@ -82,7 +88,9 @@ def check(ok, what, detail=""):
     everywhere = COMM.allreduce(1 if ok else 0, op=MPI.SUM)
     if everywhere != SIZE:
         FAILURES.append(what)
-        say("  FAIL  %s   (passed on %d/%d ranks) %s" % (what, everywhere, SIZE, detail))
+        say(
+            "  FAIL  %s   (passed on %d/%d ranks) %s" % (what, everywhere, SIZE, detail)
+        )
     else:
         say("  ok    %s %s" % (what, detail))
     return everywhere == SIZE
@@ -93,10 +101,15 @@ def agree(value, what, exact=True, tol=0.0):
     gathered = COMM.allgather(value)
     ref = gathered[0]
     if exact:
-        same = all(numpy.array_equal(numpy.asarray(v), numpy.asarray(ref)) for v in gathered)
+        same = all(
+            numpy.array_equal(numpy.asarray(v), numpy.asarray(ref)) for v in gathered
+        )
         detail = "" if same else "(ranks disagree)"
     else:
-        spread = max(float(numpy.max(numpy.abs(numpy.asarray(v) - numpy.asarray(ref)))) for v in gathered)
+        spread = max(
+            float(numpy.max(numpy.abs(numpy.asarray(v) - numpy.asarray(ref))))
+            for v in gathered
+        )
         same = spread <= tol
         detail = "spread %.3e" % spread
     return check(same, what, detail)
@@ -132,7 +145,8 @@ def main():
     # np=8. ncas is the guard. Every rank reads the same CELL and SIZE, so the skip is unanimous.
     if CELL[0] < SIZE:
         print(
-            "SKIP: CAS(%d,%d) over %d ranks: small cells lose accuracy above ncas ranks" % (CELL[0], CELL[1], SIZE),
+            "SKIP: CAS(%d,%d) over %d ranks: small cells lose accuracy above ncas ranks"
+            % (CELL[0], CELL[1], SIZE),
             flush=True,
         )
         return 0
@@ -157,7 +171,12 @@ def main():
     # N2/cc-pVDZ, active space from CELL.
     b = 1.4
     mol = gto.Mole()
-    mol.build(verbose=0, output=None, atom=[["N", (0.0, 0.0, -b / 2)], ["N", (0.0, 0.0, b / 2)]], basis={"N": "ccpvdz"})
+    mol.build(
+        verbose=0,
+        output=None,
+        atom=[["N", (0.0, 0.0, -b / 2)], ["N", (0.0, 0.0, b / 2)]],
+        basis={"N": "ccpvdz"},
+    )
     m = scf.RHF(mol)
     m.conv_tol = 1e-12
     m.scf()
@@ -179,7 +198,9 @@ def main():
         "this node: %s   devices of all ranks: %s" % (buses_node, devs),
     )
     check(
-        all(d >= 0 for d in devs), "no rank fell through to -1 (which puts every rank on card 0)", "devs=%s" % (devs,)
+        all(d >= 0 for d in devs),
+        "no rank fell through to -1 (which puts every rank on card 0)",
+        "devs=%s" % (devs,),
     )
 
     # ------------------------------------------------- 1. the integral broadcast
@@ -208,18 +229,30 @@ def main():
         "dE = %+.3e vs pyscf CASCI" % (e_bcast - e_pyscf),
     )
     # The caller's arrays must survive: the engine broadcasts into its own copy.
-    untouched = numpy.array_equal(h1e_in, corrupt(h1e)) if RANK != 0 else numpy.array_equal(h1e_in, h1e)
+    untouched = (
+        numpy.array_equal(h1e_in, corrupt(h1e))
+        if RANK != 0
+        else numpy.array_equal(h1e_in, h1e)
+    )
     check(untouched, "the broadcast did not overwrite the caller's integral arrays")
 
     # ------------------------------------------------- 3 + 4. clean run, cross-rank identity
-    say("\n[3,4] a clean %d-rank CASCI, and cross-rank identity of every observable" % SIZE)
+    say(
+        "\n[3,4] a clean %d-rank CASCI, and cross-rank identity of every observable"
+        % SIZE
+    )
     mc = mcscf.CASCI(m, ncas, nelecas)
     mc.fcisolver = DMRGCI(mol)
     mc.fcisolver.max_bond, mc.fcisolver.n_sweeps = max_bond, 8
-    mc.fcisolver.warmup_bond = max_bond // 2  # never cold: the seed moves the fixed point
+    # never cold: the seed moves the fixed point
+    mc.fcisolver.warmup_bond = max_bond // 2
     e_casci = mc.casci()[0]
 
-    check(abs(e_casci - e_pyscf) < 1e-8, "DMRG-CASCI == pyscf CASCI", "dE = %+.3e" % (e_casci - e_pyscf))
+    check(
+        abs(e_casci - e_pyscf) < 1e-8,
+        "DMRG-CASCI == pyscf CASCI",
+        "dE = %+.3e" % (e_casci - e_pyscf),
+    )
     agree(e_casci, "energy identical on every rank")
 
     d1a, d1b = mc.fcisolver.make_rdm1s(mc.ci, ncas, mc.nelecas)
@@ -234,7 +267,8 @@ def main():
     check(
         all(p > 0 for p in pool),
         "the GPU executor was taken on every rank (no collective demotion)",
-        "peak pool/rank = %s MiB (device occupancy %s)" % (pool, COMM.allgather(gpu_vram_peak_mib())),
+        "peak pool/rank = %s MiB (device occupancy %s)"
+        % (pool, COMM.allgather(gpu_vram_peak_mib())),
     )
 
     # ------------------------------------------------- 5. OOC at np ranks
@@ -245,14 +279,20 @@ def main():
     mc_ooc.fcisolver.warmup_bond = max_bond // 2
     mc_ooc.fcisolver.ooc = True
     e_ooc = mc_ooc.casci()[0]
-    check(abs(e_ooc - e_casci) < 1e-9, "OOC reproduces the in-RAM energy", "dE = %+.3e" % (e_ooc - e_casci))
+    check(
+        abs(e_ooc - e_casci) < 1e-9,
+        "OOC reproduces the in-RAM energy",
+        "dE = %+.3e" % (e_ooc - e_casci),
+    )
     agree(e_ooc, "OOC energy identical on every rank")
     say("       scratch root: %s" % mc_ooc.fcisolver.resolved_scratch_dir())
     o1a, o1b = mc_ooc.fcisolver.make_rdm1s(mc_ooc.ci, ncas, mc_ooc.nelecas)
     _dm1, o2 = mc_ooc.fcisolver.make_rdm12(mc_ooc.ci, ncas, mc_ooc.nelecas)
     s2_ooc = mc_ooc.fcisolver._drv.measure_s2()
     # Two runs at np > 1 are not bit-identical: their RDMs differ at the Davidson tolerance (a few 1e-6).
-    d_ram = max(float(numpy.max(numpy.abs(o1a - d1a))), float(numpy.max(numpy.abs(o2 - dm2))))
+    d_ram = max(
+        float(numpy.max(numpy.abs(o1a - d1a))), float(numpy.max(numpy.abs(o2 - dm2)))
+    )
     check(d_ram < 5e-6, "OOC reproduces the in-RAM RDMs", "max |dRDM| = %.3e" % d_ram)
     agree(o2, "OOC 2-RDM identical on every rank")
 
@@ -284,7 +324,10 @@ def main():
     # The engine chooses the order on rank 0 and broadcasts it, and the 'fiedler-mi' probe is a
     # solve of its own inside the constructor's session: the corrupted ranks must run rank 0's
     # chain, and every rank must return the same results in the caller's order.
-    say("\n[9] orbital reordering at %d ranks (non-root ranks handed corrupted integrals)" % SIZE)
+    say(
+        "\n[9] orbital reordering at %d ranks (non-root ranks handed corrupted integrals)"
+        % SIZE
+    )
     for mode in ("fiedler", "fiedler-mi"):
         sol_r = DMRGCI(mol)
         sol_r.max_bond, sol_r.n_sweeps = max_bond, 8
@@ -292,20 +335,26 @@ def main():
         sol_r.reorder = mode
         e_r = sol_r.kernel(h1e_in, eri_in, ncas, nelecas, ecore=ecore_in)[0]
         agree(
-            None if sol_r._order is None else sol_r._order.tolist(), "reorder=%s: the same order on every rank" % mode
+            None if sol_r._order is None else sol_r._order.tolist(),
+            "reorder=%s: the same order on every rank" % mode,
         )
         agree(e_r, "reorder=%s: energy identical on every rank" % mode)
         check(
             abs(e_r - e_pyscf) < 1e-8,
             "reorder=%s: the energy is pyscf's CASCI" % mode,
-            "dE = %+.3e, order %s" % (e_r - e_pyscf, None if sol_r._order is None else sol_r._order.tolist()),
+            "dE = %+.3e, order %s"
+            % (e_r - e_pyscf, None if sol_r._order is None else sol_r._order.tolist()),
         )
         _r1, r2 = sol_r.make_rdm12(None, ncas, nelecas)
         agree(r2, "reorder=%s: 2-RDM identical on every rank" % mode)
         # Another chain converges to the same state only to first order in the energy residual,
         # ~1e-5 on the large cell; a pull-back error moves O(1) weight.
         d_r = float(numpy.max(numpy.abs(r2 - dm2)))
-        check(d_r < 1e-4, "reorder=%s: the 2-RDM is the unreordered one" % mode, "max |dRDM| = %.3e" % d_r)
+        check(
+            d_r < 1e-4,
+            "reorder=%s: the 2-RDM is the unreordered one" % mode,
+            "max |dRDM| = %.3e" % d_r,
+        )
         sol_r.cleanup()
 
     # ------------------------------------------------- 7. orbital synchronization
@@ -324,7 +373,10 @@ def main():
     )
 
     mc_sync = gpu_dmrg_scf.DMRGCASCI(m, ncas, nelecas, max_bond=max_bond)
-    agree(numpy.asarray(mc_sync.mo_coeff), "DMRGCASCI synchronizes mo_coeff at construction")
+    agree(
+        numpy.asarray(mc_sync.mo_coeff),
+        "DMRGCASCI synchronizes mo_coeff at construction",
+    )
     agree(numpy.asarray(mc_sync._scf.mo_coeff), "the mean field is synchronized too")
 
     # ------------------------------------------------- 8. what the synchronization costs
@@ -356,11 +408,19 @@ def main():
         dt = (MPI.Wtime() - t0) / 20.0
         say(
             "       Bcast %-11s %8.1f kB in %7.3f ms  (%.2f GB/s)"
-            % (label, buf.nbytes / 1e3, dt * 1e3, buf.nbytes / dt / 1e9 if dt > 0 else float("inf"))
+            % (
+                label,
+                buf.nbytes / 1e3,
+                dt * 1e3,
+                buf.nbytes / dt / 1e9 if dt > 0 else float("inf"),
+            )
         )
 
     # ------------------------------------------------- 6. CASSCF completes
-    say("\n[6] CASSCF at %d ranks (the deadlock case: approx_kernel in the micro-iterations)" % SIZE)
+    say(
+        "\n[6] CASSCF at %d ranks (the deadlock case: approx_kernel in the micro-iterations)"
+        % SIZE
+    )
     mcscf_run = DMRGSCF(m, ncas, nelecas)
     mcscf_run.fcisolver.max_bond, mcscf_run.fcisolver.n_sweeps = max_bond, 8
     mcscf_run.fcisolver.warmup_bond = max_bond // 2
@@ -376,7 +436,10 @@ def main():
     macro_cap = int(os.environ.get("GPU_DMRG_TEST_MACRO", "0"))
     if macro_cap:
         mcscf_run.max_cycle_macro = macro_cap
-        say("       max_cycle_macro = %d, lockstep only, convergence not asserted" % macro_cap)
+        say(
+            "       max_cycle_macro = %d, lockstep only, convergence not asserted"
+            % macro_cap
+        )
     e_scf = mcscf_run.kernel()[0]
     # pyscf's own CASSCF on the same mean field, pinned and not computed here: calling
     # mcscf.CASSCF would gate on which basin its optimizer finds. An unlisted cell keeps the
@@ -409,7 +472,10 @@ def main():
     # The whole trajectory, not just its start: each macroiteration recomputes the orbitals
     # per rank with threaded BLAS, so the divergence is re-seeded every time and a single
     # sync at construction would not survive it (_sync_macro_).
-    agree(numpy.asarray(mcscf_run.mo_coeff), "the optimized orbitals are identical on every rank (macro sync held)")
+    agree(
+        numpy.asarray(mcscf_run.mo_coeff),
+        "the optimized orbitals are identical on every rank (macro sync held)",
+    )
 
     # One machine-readable line, so a rank-count sweep can compare across launches; agree()
     # covers identity only within one. At %.17g, which round-trips a double exactly.
@@ -420,7 +486,14 @@ def main():
     # RESULT lines only compare when they name the same cell.
     say(
         "RESULT np=%d nodes=%d ncas=%d M=%d E_casci=%.17g E_scf=%.17g"
-        % (SIZE, len(set(COMM.allgather(MPI.Get_processor_name()))), ncas, max_bond, e_casci, e_scf)
+        % (
+            SIZE,
+            len(set(COMM.allgather(MPI.Get_processor_name()))),
+            ncas,
+            max_bond,
+            e_casci,
+            e_scf,
+        )
     )
 
     say("\n" + "=" * 78)

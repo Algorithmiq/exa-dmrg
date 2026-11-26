@@ -24,7 +24,9 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _common import requires_engine, requires_engine_cpu
 
-FCIDUMP = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data", "n2_sto3g.fcidump")
+FCIDUMP = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "..", "data", "n2_sto3g.fcidump"
+)
 M = 24
 TOTAL = 8  # sweeps of the uninterrupted run
 NOISE = (1e-4,) * 3 + (1e-5,)  # sweeps 1-4; the first part of every split runs it
@@ -76,7 +78,11 @@ class Splits:
         if cls.NROOTS > 1:
             kw["nroots"] = cls.NROOTS
         return _compop.Dmrg(
-            *cls.args, gpu=cls.GPU, ooc=True, scratch_dir=os.path.join(cls.tmp.name, "scr_" + tag), **kw
+            *cls.args,
+            gpu=cls.GPU,
+            ooc=True,
+            scratch_dir=os.path.join(cls.tmp.name, "scr_" + tag),
+            **kw,
         )
 
     def checkpointed(self, first, tag, save=False, **kw):
@@ -93,7 +99,9 @@ class Splits:
         a.cleanup()
         return before, chain
 
-    def check_split(self, first, side, sweeps_ref, e_ref, roots_ref=None, tag="", save=False, **kw):
+    def check_split(
+        self, first, side, sweeps_ref, e_ref, roots_ref=None, tag="", save=False, **kw
+    ):
         """`first` sweeps, then the remaining TOTAL - first from the save, against the
         uninterrupted run's sweeps, energy and root energies. Returns the save."""
         before, chain = self.checkpointed(first, side + tag, save, **kw)
@@ -125,7 +133,15 @@ class Splits:
 
     def test_saved_state(self):
         # save_isometries() after the backward sweep 6, continued by sweeps 7 and 8.
-        self.check_split(6, "env", self.sweeps_ref, self.e_ref, self.roots_ref, tag="_saved", save=True)
+        self.check_split(
+            6,
+            "env",
+            self.sweeps_ref,
+            self.e_ref,
+            self.roots_ref,
+            tag="_saved",
+            save=True,
+        )
 
 
 class Reordered:
@@ -138,7 +154,9 @@ class Reordered:
         e_ref, _ = ref.compute(M, TOTAL, noise=list(self.NOISE))
         sweeps_ref = list(ref.sweep_energies())
         ref.cleanup()
-        chain = self.check_split(6, "env", sweeps_ref, e_ref, tag="_reordered", reorder=order)
+        chain = self.check_split(
+            6, "env", sweeps_ref, e_ref, tag="_reordered", reorder=order
+        )
         self.assertEqual(manifest(chain)["order"], [str(o) for o in order])
         with self.assertRaisesRegex(RuntimeError, "orbital order"):
             self.session("b_unordered").trial_isometries(chain, M, 2)

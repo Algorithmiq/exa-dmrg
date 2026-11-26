@@ -112,7 +112,12 @@ import sys
 import numpy
 from pyscf import ao2mo, fci, gto, lib, mcscf, scf
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, os.pardir, "python"))
+sys.path.insert(
+    0,
+    os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), os.pardir, os.pardir, "python"
+    ),
+)
 # Import the extension without going through gpu_dmrg_scf: this harness drives the engine session
 # directly, and staying off the solver keeps it usable while the interface is being edited.
 # Search order matches utils._import_compop: an ordinary import first (so an explicit PYTHONPATH
@@ -123,7 +128,9 @@ try:
 except ImportError:
     for _p in (
         os.environ.get("COMPOP_MODULEPATH", ""),
-        os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, os.pardir, "build"),
+        os.path.join(
+            os.path.dirname(os.path.abspath(__file__)), os.pardir, os.pardir, "build"
+        ),
     ):
         if _p and os.path.isdir(_p) and _p not in sys.path:
             sys.path.append(_p)
@@ -147,8 +154,24 @@ CELLS = [
     ("OH doublet ceiling", "O 0 0 0; H 0 0 .97", "6-31G", 1, 6, 7, 64),
     ("N2 ccpvdz traps-always", "N 0 0 0; N 0 0 2.0", "cc-pvdz", 0, 10, 10, 64),
     # --- truncated, and well-behaved controls ----------------------------------------------
-    ("H2O 6-31G trunc M=16", "O 0 0 0; H 0 -0.757 0.587; H 0 0.757 0.587", "6-31G", 0, 6, 8, 16),
-    ("H2O 6-31G trunc M=24", "O 0 0 0; H 0 -0.757 0.587; H 0 0.757 0.587", "6-31G", 0, 6, 8, 24),
+    (
+        "H2O 6-31G trunc M=16",
+        "O 0 0 0; H 0 -0.757 0.587; H 0 0.757 0.587",
+        "6-31G",
+        0,
+        6,
+        8,
+        16,
+    ),
+    (
+        "H2O 6-31G trunc M=24",
+        "O 0 0 0; H 0 -0.757 0.587; H 0 0.757 0.587",
+        "6-31G",
+        0,
+        6,
+        8,
+        24,
+    ),
     ("N2 sto3g equilibrium", "N 0 0 0; N 0 0 1.1", "sto-3g", 0, 6, 6, 64),
     ("O2 triplet", "O 0 0 .604; O 0 0 -.604", "6-31G", 2, 6, 8, 64),
     ("N2 ccpvdz stretch M=48", "N 0 0 0; N 0 0 1.6", "cc-pvdz", 0, 10, 10, 48),
@@ -171,14 +194,27 @@ def givens(n, theta):
 def rotate(h1, g2, u):
     return (
         numpy.ascontiguousarray(u.T @ h1 @ u),
-        numpy.ascontiguousarray(numpy.einsum("pqrs,pi,qj,rk,sl->ijkl", g2, u, u, u, u, optimize=True)),
+        numpy.ascontiguousarray(
+            numpy.einsum("pqrs,pi,qj,rk,sl->ijkl", g2, u, u, u, u, optimize=True)
+        ),
     )
 
 
 rows = []
 print(
     "%-24s %5s  %13s %13s %13s  %10s  %5s %5s %5s  %s"
-    % ("cell", "M", "cold-exact", "onH-exact", "trial-exact", "trial-cold", "S2c", "S2h", "S2s", "verdict")
+    % (
+        "cell",
+        "M",
+        "cold-exact",
+        "onH-exact",
+        "trial-exact",
+        "trial-cold",
+        "S2c",
+        "S2h",
+        "S2s",
+        "verdict",
+    )
 )
 print("-" * 132)
 
@@ -212,7 +248,9 @@ for label, atom, basis, spin, ncas, nelec, M in CELLS:
     # misread (see the docstring).
     e_onH, _ = trial.compute(M, NSWEEP, e_conv=E_CONV, noise=NOISE)
     s2_onH = trial.measure_s2()
-    e_trial, _ = trial.restart(h1r, g2r, ecore, na + nb, na - nb, M, NSWEEP, e_conv=E_CONV, noise=NOISE)
+    e_trial, _ = trial.restart(
+        h1r, g2r, ecore, na + nb, na - nb, M, NSWEEP, e_conv=E_CONV, noise=NOISE
+    )
     s2_trial = trial.measure_s2()
     trial.cleanup()
 
@@ -230,14 +268,30 @@ for label, atom, basis, spin, ncas, nelec, M in CELLS:
     rows.append((label, verdict, d_rel))
     print(
         "%-24s %5d  %+13.3e %+13.3e %+13.3e  %+10.2e  %5.2f %5.2f %5.2f  %s"
-        % (label, M, d_cold, e_onH - e_exact, d_trial, d_rel, s2_cold, s2_onH, s2_trial, verdict)
+        % (
+            label,
+            M,
+            d_cold,
+            e_onH - e_exact,
+            d_trial,
+            d_rel,
+            s2_cold,
+            s2_onH,
+            s2_trial,
+            verdict,
+        )
     )
 
 print("-" * 132)
 fails = [r for r in rows if r[1].startswith("FAIL")]
 print(
     "%d cells; %d escapes, %d trial-better, %d FAIL"
-    % (len(rows), sum(1 for r in rows if r[1] == "ESCAPE"), sum(1 for r in rows if "trial better" in r[1]), len(fails))
+    % (
+        len(rows),
+        sum(1 for r in rows if r[1] == "ESCAPE"),
+        sum(1 for r in rows if "trial better" in r[1]),
+        len(fails),
+    )
 )
 if fails:
     print()

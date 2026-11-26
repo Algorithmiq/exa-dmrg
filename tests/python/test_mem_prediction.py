@@ -15,10 +15,14 @@ import unittest
 import numpy as np
 from _common import requires_engine
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "python"))
+sys.path.insert(
+    0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "python")
+)
 from gpu_dmrg.analysis.memory import prediction_gate, read_memory_report
 
-FCIDUMP = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data", "n2_sto3g.fcidump")
+FCIDUMP = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "..", "data", "n2_sto3g.fcidump"
+)
 M = 400
 SWEEPS = 4
 
@@ -46,7 +50,12 @@ class MemPrediction(unittest.TestCase):
         import _compop
 
         for ooc in (False, True):
-            s = _compop.Dmrg(*cls.args, gpu=True, ooc=ooc, scratch_dir=os.path.join(cls.tmp.name, f"scr{int(ooc)}"))
+            s = _compop.Dmrg(
+                *cls.args,
+                gpu=True,
+                ooc=ooc,
+                scratch_dir=os.path.join(cls.tmp.name, f"scr{int(ooc)}"),
+            )
             s.compute(M, SWEEPS, warmup_bond=16)
             s.cleanup()
 
@@ -64,7 +73,11 @@ class MemPrediction(unittest.TestCase):
 
     def test_every_solving_bond_predicted(self):
         records = read_memory_report(self.report)
-        solving = {(r["run"], r["sweep"], r["dir"], r["bond"]) for r in records if r["bond"] >= 0}
+        solving = {
+            (r["run"], r["sweep"], r["dir"], r["bond"])
+            for r in records
+            if r["bond"] >= 0
+        }
         predicted = {
             (r["run"], r["sweep"], r["dir"], r["bond"])
             for r in records

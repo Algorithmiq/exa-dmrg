@@ -38,7 +38,10 @@ from _common import compop_importable, cuda_device_count
 from gpu_dmrg.pyscf import DMRGCI, RootToken, fcisolver
 
 HAVE_ENGINE = cuda_device_count() > 0 and compop_importable()
-engine = pytest.mark.skipif(not HAVE_ENGINE, reason="needs a CUDA device and an importable _compop (GPU-only engine)")
+engine = pytest.mark.skipif(
+    not HAVE_ENGINE,
+    reason="needs a CUDA device and an importable _compop (GPU-only engine)",
+)
 
 NCAS, NELEC = 6, 6
 R = 1.7
@@ -322,7 +325,8 @@ def test_a_copy_keeps_the_session_its_original_lets_go():
     sol = DMRGCI()
     _, tok = sol.kernel(*zeros_cas(), NCAS, (3, 3))
     copy = DMRGCI.__new__(DMRGCI)
-    copy.__dict__.update(sol.__dict__)  # what the state-average and state-specific wrappers do
+    # what the state-average and state-specific wrappers do
+    copy.__dict__.update(sol.__dict__)
     drv = sol._drv
     sol.cleanup()
     assert drv.alive and copy._drv is drv
@@ -422,11 +426,16 @@ def sa_casscf(mf, weights, fcisolver=None, cls=None):
 def assert_same_sa(mc, ref, tol=1e-7):
     assert mc.converged and ref.converged
     assert abs(mc.e_tot - ref.e_tot) < tol, mc.e_tot - ref.e_tot
-    assert np.max(np.abs(np.asarray(mc.e_states) - np.asarray(ref.e_states))) < tol, (mc.e_states, ref.e_states)
+    assert np.max(np.abs(np.asarray(mc.e_states) - np.asarray(ref.e_states))) < tol, (
+        mc.e_states,
+        ref.e_states,
+    )
 
 
 @engine
-@pytest.mark.parametrize("weights", [(0.5, 0.5), (1 / 3, 1 / 3, 1 / 3)], ids=["two", "three"])
+@pytest.mark.parametrize(
+    "weights", [(0.5, 0.5), (1 / 3, 1 / 3, 1 / 3)], ids=["two", "three"]
+)
 def test_sa_casscf_is_pyscf_fci_sa_casscf(mf, weights):
     ref = sa_casscf(mf, list(weights))
     sol = solver(mf.mol)
