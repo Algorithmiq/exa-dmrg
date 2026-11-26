@@ -1,4 +1,3 @@
-#!/usr/bin/env python
 """``DMRGCI``, the fcisolver class, with the integral normalizers and the scratch default it uses."""
 
 from __future__ import annotations

@@ -1,4 +1,3 @@
-#!/usr/bin/env python
 """Every (multiplicity x reference) combination the interface must handle.
 
 The gate form of examples/python/spin_multiplicities.py:

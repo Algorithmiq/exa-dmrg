@@ -1,4 +1,3 @@
-#!/usr/bin/env python
 """The launcher and the communicator a run uses.
 
 The device layout (one GPU per rank on each node) and the integral broadcast are the engine's:

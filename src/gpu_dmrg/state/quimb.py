@@ -1,4 +1,3 @@
-#!/usr/bin/env python
 """MPS <-> quimb, through symmray's block-sparse fermionic arrays.
 
     from gpu_dmrg.state import Mps

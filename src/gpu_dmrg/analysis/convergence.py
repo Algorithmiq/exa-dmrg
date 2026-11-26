@@ -1,4 +1,3 @@
-#!/usr/bin/env python
 """``analyze_convergence``: did a DMRG-CASSCF/CASCI run converge, or did it stop somewhere?
 
 A sweep can settle on a non-global fixed point and report every sign of health, so a clean

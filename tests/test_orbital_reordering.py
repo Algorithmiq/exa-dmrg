@@ -1,4 +1,3 @@
-#!/usr/bin/env python
 """Orbital reordering — the ordering itself, and the pull-back that hides it.
 
 Two things are being gated here and they fail in completely different ways:

@@ -1,4 +1,3 @@
-#!/usr/bin/env python
 """The boundaries of one solve: one `(N, 2Sz)` sector, no spin penalty, no point group.
 
 A solve covers the lowest roots of one `(N, 2Sz)` sector (several roots are

@@ -1,4 +1,3 @@
-#!/usr/bin/env python
 """``DMRGSCF`` and ``DMRGCASCI``: a PySCF CAS object with the DMRG solver installed.
 
 ``python -m gpu_dmrg.pyscf.shortcuts`` runs a self-test against PySCF on a hydrogen chain.

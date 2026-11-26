@@ -1,4 +1,3 @@
-#!/usr/bin/env python
 """`unrestricted_FCIDUMP` — does the file say what the integrals said?
 
 This writer is the outbound half of the starting-guess path: an

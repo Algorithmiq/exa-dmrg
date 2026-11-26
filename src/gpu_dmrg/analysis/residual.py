@@ -1,4 +1,3 @@
-#!/usr/bin/env python
 """``rdm_energy_residual``: do the measured RDMs of a finished run reproduce its energy?"""
 
 from __future__ import annotations

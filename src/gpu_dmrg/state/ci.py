@@ -1,4 +1,3 @@
-#!/usr/bin/env python
 """CI wavefunction -> right-canonical MPS, the engine's starting-guess path.
 
 One pipeline: every step moves a wavefunction to the format the next one takes.

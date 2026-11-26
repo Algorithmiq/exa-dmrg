@@ -1,4 +1,3 @@
-#!/usr/bin/env python
 """Orbital-order algebra for analysis and hand-made permutations.
 
 The engine chooses and applies the order of a run itself (``Dmrg(reorder=...)``,

@@ -1,4 +1,3 @@
-#!/usr/bin/env python
 """Rank 0's orbitals and decisions for every rank: ``sync_orbitals`` and the CAS-object hooks.
 
 Collective above one rank, a no-op at one rank.

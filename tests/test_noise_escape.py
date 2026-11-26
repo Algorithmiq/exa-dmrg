@@ -1,4 +1,3 @@
-#!/usr/bin/env python
 """Perturbative noise escapes two-site fixed points that are not the ground state.
 
 Two trapped cells gate the `noise` schedule on `Dmrg.compute()`:

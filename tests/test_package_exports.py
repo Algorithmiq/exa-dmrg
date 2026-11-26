@@ -1,4 +1,3 @@
-#!/usr/bin/env python
 """The engine names of the package: `from gpu_dmrg import Dmrg` and the module functions.
 
 The package forwards them to the compiled extension and imports it on first use, so that

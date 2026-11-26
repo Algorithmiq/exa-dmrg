@@ -1,4 +1,3 @@
-#!/usr/bin/env python
 """The CI starting guess: a CI wavefunction -> the `Mps` the solver starts a run from.
 
 The pyscf-facing layer above `gpu_dmrg.state.ci`: runs (U)CISD on the active-space Hamiltonian and

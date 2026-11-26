@@ -1,4 +1,3 @@
-#!/usr/bin/env python
 """make_rdm1s — adapted from pyscf/dmrgscf/test/test_rdm1s.py.
 
 Same four atoms (Li, Be, N, F), same active spaces, same assertions: the spin-resolved

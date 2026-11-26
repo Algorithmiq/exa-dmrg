@@ -1,4 +1,3 @@
-#!/usr/bin/env python
 """The stock-PySCF driver surfaces that consume our RDMs, end to end.
 
 These are the paths PySCF walks after the CI solve — `cas_natorb`, `canonicalize`,

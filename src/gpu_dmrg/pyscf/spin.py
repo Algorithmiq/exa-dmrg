@@ -1,4 +1,3 @@
-#!/usr/bin/env python
 """``spin_square``: the ⟨S²⟩ of a whole CAS wavefunction with this solver, core included."""
 
 from __future__ import annotations

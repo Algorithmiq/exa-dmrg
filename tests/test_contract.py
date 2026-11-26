@@ -1,4 +1,3 @@
-#!/usr/bin/env python
 """The PySCF fcisolver contract — no GPU, no built extension, no DMRG run.
 
 `pyscf/dmrgscf/test/` has no counterpart to this file, because dmrgscf can lean on Block

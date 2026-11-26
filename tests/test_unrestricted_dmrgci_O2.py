@@ -1,4 +1,3 @@
-#!/usr/bin/env python
 """O2 triplet CAS(4,(4,2))/cc-pVDZ — the UNRESTRICTED fcisolver path.
 
 Companion to test_restricted_dmrgci_N2.py, and a separate file rather than another case

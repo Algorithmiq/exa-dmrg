@@ -1,4 +1,3 @@
-#!/usr/bin/env python
 """Launcher plumbing: `launcher_size()` and `_resolve_comm()` — whether a run is parallel.
 
 Both decide from the environment, before anything imports `mpi4py`: a serial run must not pay

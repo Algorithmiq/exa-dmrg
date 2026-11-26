@@ -1,4 +1,3 @@
-#!/usr/bin/env python
 """`analyze_convergence` — does the post-run analysis separate a trap from a clean run?
 
 The point of the function is that a DMRG sweep can settle on a non-global fixed point and

@@ -1,4 +1,3 @@
-#!/usr/bin/env python
 """N2 CAS(4,4) — adapted from pyscf/dmrgscf/test/test_dmrgci_n2.py.
 
 Same molecule, same active space, same **published reference energy**

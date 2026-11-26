@@ -1,4 +1,3 @@
-#!/usr/bin/env python
 """The spin-adapted solver through the PySCF fcisolver contract (``sym='su2'``).
 
 N2/STO-3G CAS(6,6), whose exact energies are independent numbers from PySCF's own FCI:

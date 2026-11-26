@@ -1,4 +1,3 @@
-#!/usr/bin/env python
 """A converged MPS -> its leading determinants. The return leg of `state.ci`'s pipeline.
 
     from gpu_dmrg.state import Mps
