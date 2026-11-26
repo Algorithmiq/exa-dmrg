@@ -929,6 +929,17 @@ add_test(NAME comm_self_mpi2
 set_tests_properties(comm_self_mpi2 PROPERTIES
     ENVIRONMENT "${COMPOP_MPI_ENV};PYTHONPATH=$<TARGET_FILE_DIR:_compop>${TEST_PYTHONPATH_TAIL}"
     SKIP_REGULAR_EXPRESSION "SKIP:")
+# The host engine above one rank with truncated, out-of-core blocks (U(1) and SU(2)): the stores
+# distributed and the foreign cre/des read through windows, the energy and 1-RDM the one-rank ones.
+add_test(NAME compop_host_dist_mpi2
+         COMMAND ${COMPOP_MPI_GATE} --np 2 --timeout 900 --
+                 ${Python_EXECUTABLE} -u -m mpi4py ${CMAKE_CURRENT_SOURCE_DIR}/python/host_dist_mpi.py)
+add_test(NAME compop_host_dist_np3
+         COMMAND ${COMPOP_MPI_GATE} --np 3 --timeout 900 --
+                 ${Python_EXECUTABLE} -u -m mpi4py ${CMAKE_CURRENT_SOURCE_DIR}/python/host_dist_mpi.py)
+set_tests_properties(compop_host_dist_mpi2 compop_host_dist_np3 PROPERTIES
+    ENVIRONMENT "${COMPOP_MPI_ENV};PYTHONPATH=$<TARGET_FILE_DIR:_compop>${TEST_PYTHONPATH_TAIL}"
+    SKIP_REGULAR_EXPRESSION "SKIP:")
 # A rank that owns no P/Q outputs, on one card. At np=6 rank 0 owns none of H4's right-edge P/Q
 # outputs and must still take part in the forming the other ranks run; skipping it ends in
 # MPI_ERR_TRUNCATE or a hang.

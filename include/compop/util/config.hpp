@@ -145,6 +145,9 @@ struct Config {
     // stash or loads the owned share per bond. 0 = off; any other value = on when the run uses the
     // device and out-of-core storage, in either symmetry.
     int ab_offload = -1;
+    // COMPOP_AB_SPILL_FP32: with the A/B offload, write the spilled A/B values as float and widen them to double when
+    // they are read back. Halves the spill on disk; the operators keep float precision (about 7 digits). 0 = off.
+    int ab_spill_fp32 = 0;
     // COMPOP_AB_PREFETCH_BYTES: with the A/B offload, read the next bond's A/B spill into host memory while the bond
     // before it runs. -1 = one block's spill, at most half the host memory the rank has left, 0 = off, N = at most N
     // bytes (the rest is read at the hydration).
@@ -160,6 +163,9 @@ struct Config {
     // COMPOP_STACK_BUDGET_DOUBLES: scratch of the comp-S stack-GEMM former (weights, a gather piece and its output;
     // doubles); small values are the multi-piece test lever.
     long stack_budget_doubles = 128L << 20;
+    // COMPOP_HOST_BY_SLOT: the host matvec runs one task per U/V slot (row tiles of the heavy ones) instead of one
+    // parallel loop per colour. 0 = the colour loops.
+    int host_by_slot = 1;
     // COMPOP_STASH_PARK: move the grow source (the device stash of the block being grown) to host memory while the
     // Davidson runs, when the bond's matvec reads nothing from it. 0 = keep it on the device.
     int stash_park = 1;

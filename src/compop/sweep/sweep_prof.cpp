@@ -110,7 +110,7 @@ void prof_take_snap(ProfSnap &s, const SweepTimers &t, double ooc_save_wait, dou
     bsprof_snapshot(s.bs);
     gpu_res_prof_seconds(s.rg);
     gpu_res_prof_hpsplit(s.hp);
-    s.mvf = gpu_comp_gemm_flops();
+    s.mvf = gpu_comp_gemm_flops() + host_matvec_flops();
     s.mvup = gpu_comp_upload_bytes();
     gpu_comp_counts(s.mvc);
     s.mvb_max = t.mv_bond_max;

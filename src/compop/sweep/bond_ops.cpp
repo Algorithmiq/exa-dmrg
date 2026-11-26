@@ -569,8 +569,8 @@ void BondOps::ensure_block_pq(RenormBlock& X, const std::vector<int>& ext, const
             formpq_ctx_.add(cb); // incremental finalize uploads the tail
     }
     else {
-        X.P = form_comp_P(ctx_, X, ints_, ext);
-        X.Q = form_comp_Q(ctx_, X, ints_, ext);
+        X.P = form_comp_P_host(ctx_, X, ints_, ext);
+        X.Q = form_comp_Q_host(ctx_, X, ints_, ext);
     }
     CProfScope _trim("formPQ/trim");
     seal_ids(X);
@@ -641,19 +641,19 @@ void BondOps::build(int b, int grow_dir, BondShape& s) {
         gpu_res_release_buffers();
         gpu_region_scratch_trim(std::size_t(4) << 30);
     }
-    if (use_gpu_ && cd_dist_ && !(ctx_.cfg.poison_foreign & 16)) {
-        if (cd_device_mode(ctx_.cfg, ctx_.comm.size)) {
+    if (cd_dist_ && (use_gpu_ || host_stores_distributed(ctx_)) && !(ctx_.cfg.poison_foreign & 16)) {
+        if (use_gpu_ && cd_device_mode(ctx_.cfg, ctx_.comm.size)) {
             const RenormBlock* Lp = (b == 0) ? nullptr : &ensure_l(b - 1);
             const RenormBlock* Rp = (b == K_ - 2) ? nullptr : &ensure_r(b + 2);
             CProfScope _h("bond/hydrate_cd"); // the solve window's cre/des region, disk->device
             const RenormBlock* gs = grow_dir_ > 0 ? Lp : (grow_dir_ < 0 ? Rp : nullptr);
             compop_cd_prepare(ctx_, Lp, Rp, gs, grow_dir_ > 0 ? b : (grow_dir_ < 0 ? b + 1 : -1), cd_ctx_);
         }
-        else {
+        else { // host windows (a host run always)
             if (b != 0)
-                compop_hydrate_cd(ctx_, ensure_l(b - 1));
+                compop_hydrate_cd(ctx_, ensure_l(b - 1), /*force_host=*/!use_gpu_);
             if (b != K_ - 2)
-                compop_hydrate_cd(ctx_, ensure_r(b + 2));
+                compop_hydrate_cd(ctx_, ensure_r(b + 2), /*force_host=*/!use_gpu_);
         }
     }
     const RenormBlock& Lb = (b == 0) ? vac_ : ensure_l(b - 1);      // OOC: load from disk if paged
@@ -1298,8 +1298,22 @@ void BondOps::grow(int b, bool sys, const BlockC& C) {
         }
     }
     else {
+        // Distributed cre/des: the cross terms read the source's foreign values through its host
+        // window (the solve's, reopened if the block was paged since; a frozen bond's measurement
+        // window); the windows close after the projection.
+        const bool host_dist = host_stores_distributed(ctx_);
+        if (host_dist && cd_dist_ && !frozen_)
+            compop_hydrate_cd(ctx_, ensure_src(), /*force_host=*/true);
+        else if (host_dist && cd_dist_ && cd_window_bond_ != b)
+            cd_window_(sys ? &ensure_src() : nullptr, sys ? nullptr : &ensure_src());
         blk[site] = sys ? grow_renorm_bs(ctx_, ensure_src(), site, ints_, ext, C, /*form_pq=*/false)
                         : grow_renorm_left_bs(ctx_, ensure_src(), site, ints_, ext, C, /*form_pq=*/false);
+        if (host_dist) {
+            CProfScope _l("grow/localize");
+            compop_localize_stores(ctx_, blk[src]);
+            if (has_other)
+                compop_localize_stores(ctx_, (sys ? store_.Rblk : store_.Lblk)[other]);
+        }
     }
 }
 
@@ -1563,6 +1577,20 @@ double BondOps::guess_energy(int b, bool fwd, const DotBlockVec& g) {
     const int c1 = fwd ? b + 1 : b - 1;
     const bool nc = sys_normal_at(c1, K_);
     const SZ target(n_elec_, two_sz_);
+    // A host run above one rank keeps only its own A/B: the comp side's P'/Q' come from its P/Q,
+    // formed here as the build of bond c1 forms them, not from the expansion in every A/B.
+    if (host_stores_distributed(ctx_)) {
+        if (nc && c1 != K_ - 2) {
+            if (use_ooc_)
+                store_.ooc->wait_saved('R', c1 + 2);
+            ensure_block_pq(ensure_r(c1 + 2), complement_orbs(K_, c1 + 2, K_ - 1), nullptr);
+        }
+        else if (!nc && c1 != 0) {
+            if (use_ooc_)
+                store_.ooc->wait_saved('L', c1 - 1);
+            ensure_block_pq(ensure_l(c1 - 1), complement_orbs(K_, 0, c1 - 1), nullptr);
+        }
+    }
     const CompH hg = fwd ? build_comp_su2(dist_, ensure_l(b), c1, right_of(c1), c1 + 1, ints_, target, nc, false)
                          : build_comp_su2(dist_, left_of(c1), c1, ensure_r(b + 1), b, ints_, target, nc, false);
     const DotBlockVec gc = match_structure(g, canonical_psi_su2(hg));

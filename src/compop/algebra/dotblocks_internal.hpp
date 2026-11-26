@@ -157,6 +157,10 @@ void addf_impl(DotOp& O,
         return;
     }
     // Block mode (U(1) only, see DotOp): O_{ab} += coeff·D(a,b)·B, one scalar per dot transition.
+    // A zero-weighted contribution (another rank's) adds nothing to a fold the ranks complete by a
+    // sum, and its operator may be a stub without values.
+    if (coeff == 0.0)
+        return;
     for (int a = 0; a < DotOp::kDots; ++a)
         for (int b = 0; b < DotOp::kDots; ++b) {
             const double d = D(a, b);
@@ -415,6 +419,10 @@ void filter_sh_recipe(const Distribution& dist,
                       std::vector<SContrib>& recipe,
                       const RenormBlock& X,
                       bool zero_weight = false);
+// Drop the A/B/P/Q outputs whose pair another rank owns (Distribution::pair_owner of the output's
+// sites): a rank then forms and projects only its own share of the 2-index operators. No-op at one
+// rank.
+void filter_pair_outputs(const Distribution& dist, const SymmetryRules& rules, std::vector<SContrib>& recipe);
 // The rank that forms an S/H contribution under filter_sh_recipe: the owner of its source when the
 // source is a stored operator of X, else the owner of the replicated sources.
 int sh_contrib_owner(const Distribution& dist, const SContrib& c, const RenormBlock& X);

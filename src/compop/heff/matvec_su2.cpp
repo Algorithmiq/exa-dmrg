@@ -13,7 +13,9 @@
 #include "compop/core/symmetry.hpp"
 #include "compop/heff/term_emit.hpp"
 #include "compop/renorm/grow_su2.hpp"
+#include "compop/store/renorm_block.hpp"
 #include "compop/util/config.hpp"
+#include "compop/util/run_context.hpp"
 
 namespace compop {
 namespace {
@@ -109,7 +111,8 @@ void reduce_side(CompH& h,
                  const std::vector<char>& live,
                  std::map<std::array<int, 2>, DotOp>* formed_s,
                  const SU2Formed* formed,
-                 const Distribution& dist) {
+                 const Distribution& dist,
+                 bool owner_partial) {
     // the identity/parity operands live as long as the Hamiltonian: borrowed factors and the
     // forming entries point into them
     h.keep.push_back(std::make_shared<BSBlock>(bs_block(X)));
@@ -120,11 +123,29 @@ void reduce_side(CompH& h,
     std::vector<SContrib> recipe;
     std::vector<DenseMatrix> dots;
     comp_normal_recipe_su2(X, p, bx, sysSide, recipe, dots, /*with_pairs=*/normal);
-    if (!formed_s)
+    if (!formed_s) {
+        const std::size_t s0 = recipe.size();
         comp_S_recipe_su2(X, p, ints, externals, bx, sysSide, recipe, dots);
+        // distributed stores: a rank forms the S' from the sources it owns (the replicated ones on
+        // one rank), the others' contributions keep their structure; the S' are completed after
+        if (owner_partial)
+            for (std::size_t c = s0; c < recipe.size(); ++c) {
+                const int ow = source_owner(recipe[c].src, X, dist);
+                if ((ow >= 0 ? ow : dist.replicated_owner()) != dist.rank())
+                    recipe[c].w = 0.0;
+            }
+    }
     const std::size_t h0 = recipe.size();
     comp_H_recipe_su2(X, p, ints, bx, sysSide, recipe, dots);
     split_by_owner(recipe, h0, recipe.size(), dots, X, dist);
+    // distributed stores: an H factor over another rank's store is applied by that rank alone
+    // (fac_owner); here it keeps its structure only, its source being a stub
+    if (owner_partial)
+        for (std::size_t c = h0; c < recipe.size(); ++c) {
+            const int ow = source_owner(recipe[c].src, X, dist);
+            if (ow >= 0 && ow != dist.rank())
+                recipe[c].w = 0.0;
+        }
     if (!normal)
         comp_PQ_recipe_su2(X,
                            p,
@@ -241,6 +262,9 @@ CompH build_comp_su2(const Distribution& dist,
                 liveL[static_cast<std::size_t>(a.bsec)] = 1;
                 liveR[static_cast<std::size_t>(b.bsec)] = 1;
             }
+    // A host run's stores are distributed: the S' is formed owner-partial and completed below.
+    const RunContext* run = current_run();
+    const bool owner_partial = run && host_stores_distributed(*run) && !device_forming && !(formed && formed->s);
     // The two dot-extended blocks as factor lists (every family the bond needs).
     reduce_side(h,
                 h.sys,
@@ -254,7 +278,8 @@ CompH build_comp_su2(const Distribution& dist,
                 liveL,
                 formed && formed->s ? &formed->s_sys : nullptr,
                 formed,
-                dist);
+                dist,
+                owner_partial);
     reduce_side(h,
                 h.env,
                 R,
@@ -267,7 +292,26 @@ CompH build_comp_su2(const Distribution& dist,
                 liveR,
                 formed && formed->s ? &formed->s_env : nullptr,
                 formed,
-                dist);
+                dist,
+                owner_partial);
+    if (owner_partial) {
+        // complete the S' factors on every rank: a factor borrowed from an owned store is formed
+        // first, so every rank holds the same factor list
+        std::vector<BlockSparseOp*> ops;
+        for (std::map<std::array<int, 2>, DotOp>* side : {&h.sys.S, &h.env.S})
+            for (auto& kv : *side)
+                for (Fac& f : kv.second.facs) {
+                    if (f.src) {
+                        BlockSparseOp b;
+                        bs_axpy(b, *f.src, f.coeff);
+                        f.block = std::move(b);
+                        f.src = nullptr;
+                        f.coeff = 1.0;
+                    }
+                    ops.push_back(&f.block);
+                }
+        dist.sum_ops_host(ops);
+    }
     std::vector<int> sysOrbs = L.e.orbs;
     sysOrbs.push_back(c1);
     std::vector<int> envOrbs = R.e.orbs;

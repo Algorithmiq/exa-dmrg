@@ -73,6 +73,9 @@ public:
     // `pre` (load_ab, load_ab_device): the file's first bytes, read ahead by AbPrefetch; ignored when
     // the file changed since.
     void save_ab(char side, int idx, const AbOps& ops, bool append = false) const;
+    // Whether save_ab writes the values as float (Config::ab_spill_fp32). Each segment records its
+    // value type, so a file read back needs no setting.
+    void set_ab_fp32(bool on) { ab_fp32_.store(on, std::memory_order_relaxed); }
     void load_ab(char side, int idx, RenormBlock& b, const AbPrefix* pre = nullptr) const;
     // Device hydration (A/B host-offload + GPU): stream the spill file straight into the
     // run's A/B device region -- the host store keeps its stubs. Each full operator is
@@ -112,6 +115,7 @@ private:
     SymMode sym_;
     std::string root_dir_; // rank 0's directory once the truncation matrices are shared, else empty
     bool root_writer_ = true;
+    std::atomic<bool> ab_fp32_{false};                       // the A/B spill's values as float
     mutable std::mutex ids_mu_;                              // the asynchronous front-end saves on its own thread
     mutable std::map<std::pair<char, int>, BlockId> ids_;    // the identity of each saved block
     mutable std::map<std::pair<char, int>, BlockId> ab_ids_; // the block each A/B spill belongs to

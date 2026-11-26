@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -18,8 +19,10 @@
 
 #include <unistd.h> // getpid
 
+#include "compop/core/blocksparse.hpp"
 #include "compop/core/fcidump.hpp"
 #include "compop/core/matrix.hpp"
+#include "compop/core/operand_id.hpp"
 #include "compop/core/symmetry.hpp"
 #include "compop/store/block_pager.hpp"
 #include "compop/store/renorm_block.hpp"
@@ -153,6 +156,76 @@ int main(int argc, char** argv) {
         } // pager destructor removes its scratch subdir
         const bool ok = (d == 0.0);
         std::printf("[pager] file round-trip dim=%3d  maxdiff=%.3e  %s\n", L.dim(), d, ok ? "OK" : "FAIL");
+        if (!ok)
+            ++failures;
+    }
+
+    // A/B spill: written in double it reads back into the block's stubs exactly; written in float
+    // (ab_spill_fp32) every value takes 4 bytes instead of 8 and reads back as the double rounded to
+    // float. The operators are scaled by 1/3, so that their values need rounding.
+    {
+        namespace fs = std::filesystem;
+        RenormBlock L = init_renorm_block(u1, 0, ints, complement(K, 0, 0));
+        for (int p = 1; p <= std::min(2, K - 2); ++p)
+            L = cap_block(grow_renorm(test_run(), L, p, ints, complement(K, 0, p), none), Mmax);
+        AbOps ops;
+        std::uintmax_t values = 0;
+        RenormBlock stubs = L;
+        for (auto [fam, store] :
+             {std::make_pair(recipe_code(Fam::A), &stubs.A), std::make_pair(recipe_code(Fam::B), &stubs.B)})
+            for (auto& kv : store->m)
+                if (kv.second.nblocks()) {
+                    ops.emplace_back(std::array<int, 5>{fam, kv.first[0], kv.first[1], kv.first[2], kv.first[3]},
+                                     kv.second);
+                    for (DenseMatrix& b : ops.back().second.blk) {
+                        for (double& v : b.data())
+                            v /= 3.0;
+                        values += b.data().size();
+                    }
+                    kv.second = bs_stub_of(kv.second, StubWhy::Offloaded);
+                }
+        stubs.ab_stub = true;
+        const std::string root = fs::temp_directory_path().string();
+        double err[2] = {0.0, 0.0}, scale = 0.0;
+        std::uintmax_t bytes[2] = {0, 0};
+        bool rounded = true;
+        for (int f32 = 0; f32 < 2; ++f32) {
+            BlockPager pager(root, SymMode::U1);
+            pager.set_ab_fp32(f32 != 0);
+            pager.save_ab('L', 3, ops);
+            for (const auto& entry : fs::directory_iterator(pager.dir()))
+                if (entry.path().filename().string().rfind("ab_", 0) == 0)
+                    bytes[f32] += entry.file_size();
+            RenormBlock back = stubs;
+            pager.load_ab('L', 3, back);
+            for (const auto& [key, op] : ops) {
+                const auto& store = key[0] == recipe_code(Fam::A) ? back.A : back.B;
+                const BlockSparseOp& got = store.m.at({key[1], key[2], key[3], key[4]});
+                for (std::size_t x = 0; x < op.blk.size(); ++x) {
+                    const std::vector<double>& a = op.blk[x].data();
+                    const std::vector<double>& b = got.blk[x].data();
+                    for (std::size_t n = 0; n < a.size(); ++n) {
+                        err[f32] = std::max(err[f32], std::fabs(a[n] - b[n]));
+                        scale = std::max(scale, std::fabs(a[n]));
+                        if (f32 && b[n] != static_cast<double>(static_cast<float>(a[n])))
+                            rounded = false;
+                    }
+                }
+            }
+        }
+        const bool ok = values > 0 && err[0] == 0.0 && rounded && err[1] > 0.0 && err[1] <= 1e-7 * scale
+                        && bytes[0] - bytes[1] == 4 * values;
+        std::printf("[A/B spill] %zu ops, %ju values, double: maxdiff %.3e, %ju bytes · float: maxdiff %.3e (scale "
+                    "%.3e), %ju bytes, rounded %s  %s\n",
+                    ops.size(),
+                    values,
+                    err[0],
+                    bytes[0],
+                    err[1],
+                    scale,
+                    bytes[1],
+                    rounded ? "yes" : "NO",
+                    ok ? "OK" : "FAIL");
         if (!ok)
             ++failures;
     }

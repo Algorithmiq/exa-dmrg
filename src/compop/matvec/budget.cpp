@@ -6,6 +6,7 @@
 #include "compop/backend/device.hpp"
 #include "compop/comm/mpi.hpp"
 #include "compop/matvec/executor.hpp"
+#include "compop/memory/capacity.hpp"
 #include "compop/memory/query.hpp"
 #include "compop/memory/run_memory.hpp"
 #include "compop/solver/davidson.hpp"
@@ -233,6 +234,8 @@ PlanBudget host_plan_budget(long chunk_budget) {
         budget = chunk_budget;
     else if (compop_cfg().gpu_chunk_doubles > 0)
         budget = compop_cfg().gpu_chunk_doubles;
+    else // a 32nd of the rank's host share per U/V buffer: chunks large enough to keep every thread busy
+        budget = std::max(budget, static_cast<long>(mem_capacity().host / 32 / sizeof(double)));
     b.uv_budget = std::min(budget, 1L << 30);
     b.form_resident = true;
     return b;

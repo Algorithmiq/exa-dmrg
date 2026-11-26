@@ -9,6 +9,7 @@
 #include "compop/core/symmetry.hpp"
 #include "compop/dist/distribution.hpp"
 #include "compop/store/renorm_block.hpp"
+#include "compop/util/config.hpp"
 
 namespace compop {
 
@@ -24,10 +25,10 @@ void each_allowed(const SymmetryRules& rules, const std::vector<SecRange>& secs,
 }
 
 // Serialized bytes of a block-sparse operator (write_bsop): full, or a stub of block diagonals.
-std::size_t bsop_bytes(std::size_t nblocks, std::size_t values, bool stub) {
+std::size_t bsop_bytes(std::size_t nblocks, std::size_t values, bool stub, std::size_t value_bytes = 8) {
     if (stub)
-        return 8 + 4 * (8 + 4 * nblocks) + nblocks * 16 + 8 * values;
-    return 8 + 2 * (8 + 4 * nblocks) + nblocks * 16 + 8 * values;
+        return 8 + 4 * (8 + 4 * nblocks) + nblocks * 16 + value_bytes * values;
+    return 8 + 2 * (8 + 4 * nblocks) + nblocks * 16 + value_bytes * values;
 }
 
 bool owned_pair(const Distribution& dist, int mi, int mj, int rank, int np) {
@@ -252,10 +253,16 @@ std::size_t estimate_block_file_bytes(const RunContext& run,
 
 std::size_t estimate_ab_spill_bytes(const RunContext& run, const BlockShape& X, int rank, int np) {
     const SymmetryRules& rules = run.sym;
+    const std::size_t value_bytes = run.cfg.ab_spill_fp32 ? sizeof(float) : sizeof(double);
     std::size_t n = 8;
     for (const auto& [c, m] : ab_key_counts(run, X, rank, np)) {
         const OpSymSet sym = op_sym(rules, static_cast<OpKind>(c[0]), c[1], c[2]);
-        n += m * (20 + bsop_bytes(allowed_blocks(rules, X.secs, sym), allowed_doubles(rules, X.secs, sym), false));
+        n += m
+             * (20
+                + bsop_bytes(allowed_blocks(rules, X.secs, sym),
+                             allowed_doubles(rules, X.secs, sym),
+                             false,
+                             value_bytes));
     }
     return n;
 }

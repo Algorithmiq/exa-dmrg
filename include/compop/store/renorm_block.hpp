@@ -428,6 +428,9 @@ bool cd_device_mode(const Config& cfg, int ranks);
 // reads foreign ones through the windows above), for a run in symmetry `rules` on `ranks` ranks. SU2
 // keeps them on every rank: its P'/Q' dot extensions and normal-side cross pairs read every one.
 bool cd_distributed(const SymmetryRules& rules, int ranks);
+// Whether a host run keeps only its own operators, as the device path leaves them: above one rank,
+// except the matvec by cells, which reads its column's rows of every operator of its row.
+bool host_stores_distributed(const RunContext& run);
 // Doubles of the whole cre/des device region of the solve window (L, R): the cre blocks, each des
 // riding on its cre slot.
 std::size_t compop_cd_region_doubles(const RunContext& run, const RenormBlock* L, const RenormBlock* R);

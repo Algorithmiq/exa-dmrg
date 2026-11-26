@@ -91,6 +91,24 @@ DenseMatrix rd_dense(std::istream& is) {
     m.data() = rd_vec<double>(is);
     return m;
 }
+// The same with the values as float.
+void wr_dense_f32(std::ostream& os, const DenseMatrix& m) {
+    wr<std::int32_t>(os, static_cast<std::int32_t>(m.rows()));
+    wr<std::int32_t>(os, static_cast<std::int32_t>(m.cols()));
+    const std::vector<double>& d = m.data();
+    std::vector<float> f(d.size());
+    for (std::size_t i = 0; i < d.size(); ++i)
+        f[i] = static_cast<float>(d[i]);
+    wr_vec<float>(os, f);
+}
+DenseMatrix rd_dense_f32(std::istream& is) {
+    const int r = rd<std::int32_t>(is);
+    const int c = rd<std::int32_t>(is);
+    const std::vector<float> f = rd_vec<float>(is);
+    DenseMatrix m(r, c, 0.0);
+    m.data().assign(f.begin(), f.end());
+    return m;
+}
 
 // OpStore<array<int,N>> map entries only (secs/dim/kind are restored by setbasis() on read).
 template <std::size_t N, class Store>
@@ -136,25 +154,49 @@ std::vector<SecRange> rd_secs(std::istream& is) {
 
 } // namespace
 
-void write_bsop(std::ostream& os, const BlockSparseOp& op) {
+namespace {
+
+void write_bsop_as(std::ostream& os, const BlockSparseOp& op, bool f32) {
     // Full operators are written as count, bra, ket, blocks. Shells/stubs (the A/B host-offload
     // writes stub stores through the block file) are tagged by a negative count and additionally
     // carry vrows/vcols, so a round-trip keeps them shells.
-    if (op.shell()) {
-        wr<std::int64_t>(os, -static_cast<std::int64_t>(op.nblocks()) - 1);
-        wr_vec<int>(os, op.bra);
-        wr_vec<int>(os, op.ket);
-        wr_vec<int>(os, op.vrows);
-        wr_vec<int>(os, op.vcols);
-        for (const DenseMatrix& b : op.blk)
-            wr_dense(os, b);
-        return;
-    }
-    wr<std::int64_t>(os, static_cast<std::int64_t>(op.nblocks()));
+    const bool shell = op.shell();
+    wr<std::int64_t>(os,
+                     shell ? -static_cast<std::int64_t>(op.nblocks()) - 1 : static_cast<std::int64_t>(op.nblocks()));
     wr_vec<int>(os, op.bra);
     wr_vec<int>(os, op.ket);
+    if (shell) {
+        wr_vec<int>(os, op.vrows);
+        wr_vec<int>(os, op.vcols);
+    }
     for (const DenseMatrix& b : op.blk)
-        wr_dense(os, b);
+        f32 ? wr_dense_f32(os, b) : wr_dense(os, b);
+}
+
+BlockSparseOp read_bsop_as(std::istream& is, bool f32) {
+    // See write_bsop: negative count = shell/stub with vrows/vcols.
+    BlockSparseOp op;
+    const auto tag = rd<std::int64_t>(is);
+    const std::int64_t nb = tag >= 0 ? tag : -(tag + 1);
+    op.bra = rd_vec<int>(is);
+    op.ket = rd_vec<int>(is);
+    if (tag < 0) {
+        op.vrows = rd_vec<int>(is);
+        op.vcols = rd_vec<int>(is);
+    }
+    op.blk.reserve(static_cast<std::size_t>(nb));
+    for (std::int64_t i = 0; i < nb; ++i)
+        op.blk.push_back(f32 ? rd_dense_f32(is) : rd_dense(is));
+    return op;
+}
+
+} // namespace
+
+void write_bsop(std::ostream& os, const BlockSparseOp& op) {
+    write_bsop_as(os, op, false);
+}
+void write_bsop_f32(std::ostream& os, const BlockSparseOp& op) {
+    write_bsop_as(os, op, true);
 }
 std::int64_t stream_bsop_values(std::istream& is,
                                 const std::function<void(std::int64_t, int, int, std::istream&)>& take) {
@@ -177,21 +219,10 @@ std::int64_t stream_bsop_values(std::istream& is,
     return nb;
 }
 BlockSparseOp read_bsop(std::istream& is) {
-    // See write_bsop: negative count = shell/stub with vrows/vcols.
-
-    BlockSparseOp op;
-    const auto tag = rd<std::int64_t>(is);
-    const std::int64_t nb = tag >= 0 ? tag : -(tag + 1);
-    op.bra = rd_vec<int>(is);
-    op.ket = rd_vec<int>(is);
-    if (tag < 0) {
-        op.vrows = rd_vec<int>(is);
-        op.vcols = rd_vec<int>(is);
-    }
-    op.blk.reserve(static_cast<std::size_t>(nb));
-    for (std::int64_t i = 0; i < nb; ++i)
-        op.blk.push_back(rd_dense(is));
-    return op;
+    return read_bsop_as(is, false);
+}
+BlockSparseOp read_bsop_f32(std::istream& is) {
+    return read_bsop_as(is, true);
 }
 
 void write_renorm_block(std::ostream& os, const RenormBlock& rb, SymMode sym) {

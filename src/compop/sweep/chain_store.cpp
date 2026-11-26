@@ -61,6 +61,7 @@ ChainStore::ChainStore(const RunContext& ctx,
             pager->share_root_entries();
             ooc = std::make_unique<AsyncOoc>(*pager);
         }
+        pager->set_ab_fp32(ctx.cfg.ab_spill_fp32 != 0);
     }
     if (ab_off_) {
         abw = std::make_unique<AbWriter>(*pager);

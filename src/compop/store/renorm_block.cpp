@@ -617,6 +617,10 @@ bool cd_distributed(const SymmetryRules& rules, int ranks) {
     return ranks > 1 && !rules.spin_adapted();
 }
 
+bool host_stores_distributed(const RunContext& run) {
+    return !run.dev.gpu && run.dist.distributed() && !run.dist.cells_run();
+}
+
 void compop_hydrate_cd_wait() {
     if (!compop_residency().cd_pending)
         return;
@@ -1397,7 +1401,14 @@ RenormBlock grow_renorm_host(const RunContext& run,
         Y.P = form_comp_P(run, Y, ints, externals);
         Y.Q = form_comp_Q(run, Y, ints, externals);
     }
-    seal_ids(Y);
+    // A host run keeps the stores the device grow keeps: its own S keys (and in U(1) cre/des) with
+    // values, the others as stubs.
+    seal_ids(Y); // the owners follow from the identities
+    if (host_stores_distributed(run)) {
+        poison_foreign_ops(run, Y);
+        distribute_stores(run, Y);
+        seal_ids(Y);
+    }
     return Y;
 }
 } // namespace

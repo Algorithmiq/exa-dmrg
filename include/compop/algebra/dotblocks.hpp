@@ -117,6 +117,17 @@ OpStore<std::array<int, 4>> form_comp_Q(const RunContext& run,
                                         const RenormBlock& X,
                                         const Integrals& ints,
                                         const std::vector<int>& externals);
+// The host forming of the sweep (gpu=False): the groups of the device forming, every source
+// transposed once and every output the weighted sum of its group's sources. Same values as
+// form_comp_P/Q up to the order of the cross-rank completion.
+OpStore<std::array<int, 4>> form_comp_P_host(const RunContext& run,
+                                             const RenormBlock& X,
+                                             const Integrals& ints,
+                                             const std::vector<int>& externals);
+OpStore<std::array<int, 4>> form_comp_Q_host(const RunContext& run,
+                                             const RenormBlock& X,
+                                             const Integrals& ints,
+                                             const std::vector<int>& externals);
 
 // GPU counterparts (the P/Q forming, the W·Astack batched GEMM): for each (s,t) (in SU(2) each rank
 // k) all external (i,j) outputs reduce over the same stored-block stack and differ only in the
