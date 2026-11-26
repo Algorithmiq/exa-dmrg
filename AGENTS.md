@@ -114,7 +114,12 @@ with `# noqa: S...` and the reason.
   `-DGPU_DMRG_BUILD_MPO=ON` (ctest label `mpo`).
 - The release wheels are built by cibuildwheel (`build-dist.yml`) with the settings of the
   `[tool.cibuildwheel]` tables of `pyproject.toml`, not with `CIBW_*` variables in the workflow:
-  change them there.
+  change them there. Their scripts are in `tools/cibw/`. `GPU_DMRG_WHEEL_VARIANT` picks the
+  package: `cpu` (`gpu-dmrg`), `cu12` or `cu13` (`gpu-dmrg-cu12`, `gpu-dmrg-cu13`, which load
+  the CUDA libraries from NVIDIA's wheels). Every wheel has one extension per MPI ABI family
+  (`_core.mpich`, `_core.openmpi`, built by `cmake/MPIVariants.cmake`), and
+  `src/gpu_dmrg/_mpi_abi.py` imports the one that matches the MPI library mpi4py finds. Only
+  `cpp/src/compop/comm/mpi.cpp` may include `mpi.h`: it is the one source compiled per family.
 - `docs/` is the documentation site (Fumadocs on Next.js): the pages are MDX files in
   `docs/content/docs`, the figures in `docs/public/figures` with their generators in
   `docs/figures`. `docs/README.md` has the conventions. `docs/developer-guide/` and

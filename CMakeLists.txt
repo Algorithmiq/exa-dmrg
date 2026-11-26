@@ -47,6 +47,26 @@ set(
   CACHE STRING
   "CUDA architecture(s) for the GPU backend (e.g. 80, 90)"
 )
+# The CUDA wheels (gpu-dmrg-cu12, gpu-dmrg-cu13) must not fall back to the CPU-only stubs
+option(
+  GPU_DMRG_REQUIRE_CUDA
+  "Fail the configure when there is no CUDA compiler"
+  OFF
+)
+if(GPU_DMRG_REQUIRE_CUDA AND NOT (USE_CUDA AND CMAKE_CUDA_COMPILER))
+  message(
+    FATAL_ERROR
+    "GPU_DMRG_REQUIRE_CUDA is on, but USE_CUDA is off or there is no CUDA compiler"
+  )
+endif()
+# The CUDA wheels load the CUDA libraries from NVIDIA's wheels, installed next to gpu_dmrg/:
+# cu12 or cu13 names their layout. Empty (source builds): the libraries the build linked.
+set(
+  GPU_DMRG_CUDA_WHEELS
+  ""
+  CACHE STRING
+  "The NVIDIA wheels the extension loads the CUDA libraries from: cu12, cu13 or empty"
+)
 if(USE_CUDA AND CMAKE_CUDA_COMPILER)
   enable_language(CUDA)
   find_package(CUDAToolkit REQUIRED)
@@ -60,7 +80,18 @@ find_package(OpenMP REQUIRED) # shared-memory task parallelism for the sweep
 # MPI is a hard dependency of the compop engine (distributed µ-term matvec with σ-Allreduce).
 # Only the C API is used (mpi.h, encapsulated in src/compop/comm/mpi.cpp, which defines
 # OMPI_SKIP_MPICXX); a run without mpirun is a 1-rank world and behaves like a serial build.
-find_package(MPI REQUIRED COMPONENTS CXX)
+# The wheels build one variant of the extension per MPI ABI family instead (MPIVariants.cmake).
+include(MPIVariants)
+if(GPU_DMRG_MPI_ABIS)
+  if(GPU_DMRG_BUILD_TESTS)
+    message(
+      FATAL_ERROR
+      "GPU_DMRG_MPI_ABIS builds the wheels' extensions only: turn GPU_DMRG_BUILD_TESTS off"
+    )
+  endif()
+else()
+  find_package(MPI REQUIRED COMPONENTS CXX)
+endif()
 
 # BLAS/LAPACK: OpenBLAS (apt libopenblas-dev). Chosen over Intel MKL for maximum
 # portability across CPUs/HPC sites; it exports the standard LP64 Fortran symbols we

@@ -17,7 +17,6 @@ add_library(
   src/compop/backend/memory.cpp
   src/compop/comm/commledger.cpp
   src/compop/comm/gpu_layout.cpp
-  src/compop/comm/mpi.cpp
   src/compop/comm/mpi_ops.cpp
   src/compop/core/block_matrix.cpp
   src/compop/core/blocksparse.cpp
@@ -124,8 +123,45 @@ target_link_libraries(
   PUBLIC
     ${OPENBLAS_LIB}
     OpenMP::OpenMP_CXX
-    MPI::MPI_CXX
 )
+# src/compop/comm/mpi.cpp is the one source that includes mpi.h. A source build compiles it into
+# compop, against the MPI that FindMPI found. A wheel build (GPU_DMRG_MPI_ABIS) compiles it once per
+# MPI ABI family, as the object library compop_mpi_<abi>, which the bindings link into that
+# family's extension; compop itself then has no MPI.
+if(GPU_DMRG_MPI_ABIS)
+  foreach(_abi IN LISTS GPU_DMRG_MPI_ABI_NAMES)
+    add_library(compop_mpi_${_abi} OBJECT src/compop/comm/mpi.cpp)
+    # what compop compiles its own sources with: the header directories, and the definitions
+    # that select the backends (COMPOP_USE_NCCL, ...)
+    target_include_directories(
+      compop_mpi_${_abi}
+      PRIVATE
+        $<TARGET_PROPERTY:compop,INCLUDE_DIRECTORIES>
+    )
+    target_compile_definitions(
+      compop_mpi_${_abi}
+      PRIVATE
+        $<TARGET_PROPERTY:compop,COMPILE_DEFINITIONS>
+    )
+    target_compile_features(compop_mpi_${_abi} PUBLIC cxx_std_20)
+    target_link_libraries(
+      compop_mpi_${_abi}
+      PUBLIC
+        OpenMP::OpenMP_CXX
+        gpu_dmrg_mpi_${_abi}
+    )
+    set_target_properties(
+      compop_mpi_${_abi}
+      PROPERTIES
+        POSITION_INDEPENDENT_CODE
+          ON
+    )
+    gpu_dmrg_configure_target(compop_mpi_${_abi})
+  endforeach()
+else()
+  target_sources(compop PRIVATE src/compop/comm/mpi.cpp)
+  target_link_libraries(compop PUBLIC MPI::MPI_CXX)
+endif()
 set_target_properties(
   compop
   PROPERTIES
@@ -212,8 +248,9 @@ endif()
 
 # --- compop_gemm_replay ---------------------------------------------------------
 # Replays the matvec GEMMs of a COMPOP_GEMM_DUMP file on one GPU (tools/gemm_replay). cuTENSOR is
-# optional: -DCUTENSOR_ROOT=<install> (or $EBROOTCUTENSOR) adds the block-sparse variants.
-if(USE_CUDA AND CMAKE_CUDA_COMPILER)
+# optional: -DCUTENSOR_ROOT=<install> (or $EBROOTCUTENSOR) adds the block-sparse variants. Not in
+# the wheels: it links compop, which has no MPI there.
+if(USE_CUDA AND CMAKE_CUDA_COMPILER AND NOT GPU_DMRG_MPI_ABIS)
   add_executable(
     compop_gemm_replay
     ${PROJECT_SOURCE_DIR}/tools/gemm_replay/gemm_replay.cpp

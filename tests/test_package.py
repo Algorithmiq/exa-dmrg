@@ -6,4 +6,6 @@ import gpu_dmrg as m
 
 
 def test_version():
-    assert importlib.metadata.version("gpu_dmrg") == m.__version__
+    # the distribution that installed gpu_dmrg: gpu-dmrg, or a CUDA wheel (gpu-dmrg-cu12, ...)
+    (distribution,) = importlib.metadata.packages_distributions()["gpu_dmrg"]
+    assert importlib.metadata.version(distribution) == m.__version__

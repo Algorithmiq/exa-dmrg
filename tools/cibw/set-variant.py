@@ -1,0 +1,80 @@
+"""Turn the project into one of its CUDA wheels, in cibuildwheel's copy of the project.
+
+    python tools/cibw/set-variant.py cu12
+
+The CUDA wheels are packages of their own, gpu-dmrg-cu12 and gpu-dmrg-cu13, which install the
+same `gpu_dmrg` and depend on NVIDIA's wheels of the CUDA libraries. A package's name can't come
+from the build, so this rewrites pyproject.toml: the name, the dependencies and the `gpu` extra.
+Run it on a copy only (cibuildwheel's Linux container has one): git is told to ignore the change,
+so that setuptools-scm still reads the version of a clean tree.
+"""
+
+from __future__ import annotations
+
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+VARIANTS = {
+    "cu12": {
+        "dependencies": [
+            "cuda-toolkit[cublas,cudart,cusolver]==12.*",
+            "nvidia-nccl-cu12>=2.18",
+        ],
+        "cupy": "cupy-cuda12x",
+    },
+    "cu13": {
+        "dependencies": [
+            "cuda-toolkit[cublas,cudart,cusolver]==13.*",
+            "nvidia-nccl-cu13>=2.27",
+        ],
+        "cupy": "cupy-cuda13x",
+    },
+}
+
+
+def rewrite(text: str, variant: str) -> str:
+    """Return pyproject.toml's text for the CUDA wheel ``variant``.
+
+    Args:
+        text: The text of pyproject.toml.
+        variant: cu12 or cu13.
+
+    Returns:
+        The text with the name, the dependencies and the ``gpu`` extra of the variant.
+    """
+    settings = VARIANTS[variant]
+    added = "".join(f'  "{requirement}",\n' for requirement in settings["dependencies"])
+    replacements = [
+        (r'^name = "gpu_dmrg"$', f'name = "gpu-dmrg-{variant}"'),
+        (r"^dependencies = \[\n", f"dependencies = [\n{added}"),
+        (r'^gpu = \["cupy-cuda12x[^"]*"\]$', f'gpu = ["{settings["cupy"]}"]'),
+    ]
+    for pattern, replacement in replacements:
+        text, count = re.subn(pattern, replacement, text, count=1, flags=re.MULTILINE)
+        if count != 1:
+            msg = f"set-variant.py: pyproject.toml has no line matching {pattern!r}"
+            raise SystemExit(msg)
+    return text
+
+
+def main() -> None:
+    """Rewrite pyproject.toml of the project in the current directory."""
+    variant = sys.argv[1] if len(sys.argv) > 1 else "cpu"
+    if variant == "cpu":
+        return
+    if variant not in VARIANTS:
+        msg = f"set-variant.py: the variant is {variant!r}: cpu, {', '.join(VARIANTS)}"
+        raise SystemExit(msg)
+    path = Path("pyproject.toml")
+    path.write_text(
+        rewrite(path.read_text(encoding="utf-8"), variant), encoding="utf-8"
+    )
+    subprocess.run(
+        ["git", "update-index", "--assume-unchanged", "pyproject.toml"], check=True
+    )
+
+
+if __name__ == "__main__":
+    main()

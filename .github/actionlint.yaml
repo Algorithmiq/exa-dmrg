@@ -8,3 +8,5 @@ self-hosted-runner:
     - ubuntu-26.04-arm
     # the self-hosted runner with a T4 GPU
     - gpu-t4-4-core-custom
+    # the same, with CUDA 13 (Algorithmiq/runner-images)
+    - gpu-t4-4-core-cuda13

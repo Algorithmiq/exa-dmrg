@@ -17,6 +17,8 @@ on:
       - CMakeLists.txt
       - cmake/**
       - pyproject.toml
+      - src/gpu_dmrg/_mpi_abi.py
+      - tools/cibw/**
     types:
       - opened
       - reopened

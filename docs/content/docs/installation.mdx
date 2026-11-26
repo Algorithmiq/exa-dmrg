@@ -9,23 +9,35 @@ package `gpu_dmrg` with the engine, which the [Examples](/examples) use.
 
 ## With pip or uv [#sec-install-pip]
 
-{/* TODO: package name, index and the contents of the wheels (CUDA version, MPI) once the package is published */}
+The package comes in three variants, which all install the same `gpu_dmrg`, so install one of
+them only:
 
-Install the package from PyPI with `pip`:
+| Package | Engine | Platforms |
+| --- | --- | --- |
+| `gpu-dmrg` | CPU only | Linux (x86_64, aarch64), macOS (arm64) |
+| `gpu-dmrg-cu12` | CPU and NVIDIA GPUs, with CUDA 12 | Linux x86_64 |
+| `gpu-dmrg-cu13` | CPU and NVIDIA GPUs, with CUDA 13 | Linux x86_64 |
+
+The packages are attached to each [release](https://github.com/Algorithmiq/gpu-dmrg/releases)
+as wheels. Install the wheel of your platform with `pip` or `uv pip`, together with an MPI
+library (see below):
 
 ```bash
-pip install gpu-dmrg
+pip install gpu_dmrg_cu12-<version>-cp311-abi3-manylinux_2_28_x86_64.whl mpich
 ```
 
-If you use [uv](https://docs.astral.sh/uv/) as package manager:
+The engine always runs on MPI, also on a single rank. A wheel can't know the MPI of the machine,
+so it has the engine twice, as [mpi4py](https://mpi4py.readthedocs.io/)'s wheels have: once for
+the MPICH family (MPICH, Intel MPI, MVAPICH, Cray MPICH) and once for Open MPI, and it uses the
+one that matches the MPI library that mpi4py finds. Your site's MPI module works, and so do the
+`mpich` and `openmpi` packages of PyPI. Without an MPI library, the first use of the engine
+raises an `ImportError` that says so. An MPI with the MPI-5 standard ABI isn't supported by the
+wheels yet: build from source.
 
-```bash
-uv add gpu-dmrg
-```
-
-A calculation on a GPU needs an NVIDIA GPU with its driver. A calculation on several ranks
-additionally needs [mpi4py](https://mpi4py.readthedocs.io/) and an MPI library
-([Several GPUs and MPI](/examples/04-parallel)).
+The CUDA packages install NVIDIA's CUDA libraries (cuBLAS, cuSOLVER, the CUDA runtime and NCCL)
+from PyPI, and contain the engine for the T4 (compute capability 7.5), the A100 and the other
+8.x GPUs, and the H100 (9.0). Other GPUs need a build from source. `gpu-dmrg-cu12` needs an
+NVIDIA driver for CUDA 12, `gpu-dmrg-cu13` one for CUDA 13 (R580 or newer).
 
 The following lines check the installation. They print the version of the engine and the number
 of GPUs that it sees:

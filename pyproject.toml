@@ -118,6 +118,8 @@ cache-keys = [
   { env = "SKBUILD_CMAKE_DEFINE" },
   { env = "SKBUILD_CMAKE_BUILD_TYPE" },
   { env = "CUDAARCHS" },
+  { env = "GPU_DMRG_MPI_ABIS" },
+  { env = "GPU_DMRG_WHEEL_VARIANT" },
   { git = { commit = true, tags = true } },
 ]
 
@@ -133,18 +135,37 @@ build-dir = "build/{state}/{build_type}"
 # one abi3 wheel per platform for every Python from 3.11; needs nanobind's split mode
 wheel.py-api = "cp311"
 cmake.version = "CMakeLists.txt"
+# named, not found from the project's name: the CUDA wheels (gpu-dmrg-cu12, ...) install it too
+wheel.packages = ["src/gpu_dmrg"]
 cmake.build-type = "Release"
 ninja.make-fallback = false
 sdist.include = ["src/gpu_dmrg/_version.py"]
 # setuptools-scm warns about the unexpanded `.git_archival.txt`
-sdist.exclude = [".git_archival.txt", ".github", ".devcontainer", ".vscode", "/sandbox", "/tests", "/docs", "/examples", "/packages", "/tools/clang_tidy.py"]
+sdist.exclude = [".git_archival.txt", ".github", ".devcontainer", ".vscode", "/sandbox", "/tests", "/docs", "/examples", "/packages", "/tools/clang_tidy.py", "/tools/cibw"]
+
+# Passed on every build, so that a build tree of a wheel never keeps its MPI variants in a source
+# build: cmake/MPIVariants.cmake
+[tool.scikit-build.cmake.define]
+GPU_DMRG_MPI_ABIS = { env = "GPU_DMRG_MPI_ABIS", default = "" }
+
+# The CUDA wheels (tools/cibw/): CUDA required, the CUDA libraries from NVIDIA's wheels, and
+# machine code for the T4, the A100 and the H100, without PTX, so that no driver compiles it
+[[tool.scikit-build.overrides]]
+if.env.GPU_DMRG_WHEEL_VARIANT = "^cu1[0-9]$"
+inherit.cmake.define = "append"
+cmake.define.GPU_DMRG_REQUIRE_CUDA = "ON"
+cmake.define.GPU_DMRG_CUDA_WHEELS = { env = "GPU_DMRG_WHEEL_VARIANT" }
+cmake.define.DMRG_CUDA_ARCH = { env = "CUDAARCHS", default = "75-real;80-real;90-real" }
 
 
 [tool.setuptools_scm]
 version_file = "src/gpu_dmrg/_version.py"
 
 
-# build-dist.yml runs cibuildwheel with these settings, and so can you: `uvx cibuildwheel`
+# build-dist.yml runs cibuildwheel with these settings, and so can you: `uvx cibuildwheel`.
+# The scripts are in tools/cibw/. Each wheel has one extension per MPI ABI family, as mpi4py's
+# have (cmake/MPIVariants.cmake), and GPU_DMRG_WHEEL_VARIANT picks the package: cpu (the
+# default) is gpu-dmrg, cu12 and cu13 are gpu-dmrg-cu12 and gpu-dmrg-cu13, Linux x86_64 only.
 [tool.cibuildwheel]
 # The abi3 wheel of the oldest Python, tested again on the newest. The default also builds
 # free-threaded Pythons (cp314t), which nanobind-backend has no wheel for.
@@ -153,8 +174,28 @@ build = ["cp311-*", "cp314-*"]
 skip = ["*-musllinux_*"]
 archs = ["native"]
 build-frontend = "build[uv]"
+build-verbosity = 1
+repair-wheel-command = "bash {project}/tools/cibw/repair-wheel.sh {dest_dir} {wheel}"
 test-groups = ["test"]
-test-command = 'python -m pytest {package}/tests -m "not slow"'
+test-command = "bash {project}/tools/cibw/run-tests.sh {project}"
+
+[tool.cibuildwheel.linux]
+environment-pass = ["GPU_DMRG_WHEEL_VARIANT"]
+before-all = [
+  "bash tools/cibw/install-deps.sh",
+  "bash tools/cibw/install-mpi.sh /opt/mpi",
+  "/opt/python/cp312-cp312/bin/python tools/cibw/set-variant.py ${GPU_DMRG_WHEEL_VARIANT:-cpu}",
+]
+# install-deps.sh puts the CUDA compiler of the CUDA wheels in /usr/local/cuda
+environment = { GPU_DMRG_MPI_ABIS = "mpich=/opt/mpi/mpich;openmpi=/opt/mpi/openmpi", PATH = "$PATH:/usr/local/cuda/bin" }
+
+[tool.cibuildwheel.macos]
+before-all = [
+  "brew install libomp openblas",
+  "bash tools/cibw/install-mpi.sh /tmp/gpu-dmrg-cibw-mpi",
+]
+# the deployment target of Homebrew's libomp and OpenBLAS on the runner, which the wheel bundles
+environment = { MACOSX_DEPLOYMENT_TARGET = "15.0", GPU_DMRG_MPI_ABIS = "mpich=/tmp/gpu-dmrg-cibw-mpi/mpich;openmpi=/tmp/gpu-dmrg-cibw-mpi/openmpi", OpenMP_ROOT = "$(brew --prefix libomp)", OpenBLAS_ROOT = "$(brew --prefix openblas)" }
 
 
 [tool.pytest]
@@ -334,6 +375,9 @@ flake8-annotations.allow-star-arg-any = true
 "src/gpu_dmrg/_core.pyi" = ["PYI021", "D", "E501", "W505", "A002"]
 # S603 and S607 (flake8-bandit): the script of `just clang-tidy` runs clang-tidy and xcrun from the PATH
 "tools/clang_tidy.py" = ["S603", "S607"]
+# the scripts of cibuildwheel: run by path (INP001), they run git, readelf and otool (S603, S607)
+# and print what they check (T201)
+"tools/cibw/*.py" = ["INP001", "S603", "S607", "T201"]
 # examples/ and docs/ are standalone scripts, not a package: run by path (INP001), they print
 # their results (T201), a module docstring is the documentation a script needs (D), and an
 # example asserts the invariant it demonstrates (S101). A script imports what its

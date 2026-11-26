@@ -25,11 +25,15 @@ module scope.
 
 from __future__ import annotations
 
+from . import _mpi_abi
 from ._engine import _import_compop
 from ._version import version as __version__
 from ._version import version_tuple as __version_tuple__
 from .analysis import analyze_convergence, rdm_energy_residual
 from .pyscf import DMRGCASCI, DMRGCI, DMRGSCF, spin_square, sync_orbitals
+
+# The wheels: `import gpu_dmrg._core` picks the extension of the MPI library mpi4py finds
+_mpi_abi.install()
 
 # Names the package forwards to the compiled engine module.
 _ENGINE_NAMES = (
