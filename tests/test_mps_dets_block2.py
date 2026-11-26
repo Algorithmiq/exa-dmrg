@@ -25,10 +25,6 @@ import sys
 
 import numpy as np
 import pytest
-
-sys.path.insert(
-    0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src")
-)
 from gpu_dmrg.state import ci as ci_to_mps
 from gpu_dmrg.state.dets import dets_from_mps
 from gpu_dmrg.state.mps import Mps

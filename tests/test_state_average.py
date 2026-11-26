@@ -40,7 +40,7 @@ from gpu_dmrg.pyscf import DMRGCI, RootToken, fcisolver
 HAVE_ENGINE = cuda_device_count() > 0 and compop_importable()
 engine = pytest.mark.skipif(
     not HAVE_ENGINE,
-    reason="needs a CUDA device and an importable _compop (GPU-only engine)",
+    reason="needs a CUDA device and an importable _core (GPU-only engine)",
 )
 
 NCAS, NELEC = 6, 6

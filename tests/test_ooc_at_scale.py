@@ -32,10 +32,6 @@ import unittest
 import numpy
 from _common import requires_engine
 from pyscf import gto, mcscf, scf
-
-sys.path.insert(
-    0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src")
-)
 from gpu_dmrg_scf import DMRGCI
 
 NCAS, NELECAS = 10, 10

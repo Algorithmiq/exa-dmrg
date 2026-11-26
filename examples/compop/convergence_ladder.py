@@ -67,14 +67,14 @@ ladder above moved M=4 by 7e-02. The engine itself is bit-deterministic; this is
 it. So read a baseline diff for changes much larger than the ladder's own scatter, and take
 a small-`M` wobble on a trapped cell as noise unless it reproduces.
 
-Run (inside the container / venv, GPU required — the engine is GPU-only):
+Run in the project environment (`just build` first), GPU required — the engine is GPU-only:
 
-    PYTHONPATH=build python -u examples/compop/convergence_ladder.py
-    PYTHONPATH=build python -u examples/compop/convergence_ladder.py \
+    uv run python -u examples/compop/convergence_ladder.py
+    uv run python -u examples/compop/convergence_ladder.py \
         --system n2-ccpvdz-stretch --ladder 16,24,32,48,64,96,128,256 \
         --strategies cold,ramp --json before.json
     # ... change something (a noise schedule, a new strategy), then ...
-    PYTHONPATH=build python -u examples/compop/convergence_ladder.py \
+    uv run python -u examples/compop/convergence_ladder.py \
         --system n2-ccpvdz-stretch --baseline before.json
 """
 
@@ -89,9 +89,6 @@ import time
 import numpy
 from pyscf import ao2mo, fci, gto, mcscf, scf
 
-sys.path.insert(
-    0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "python")
-)
 import itertools
 
 from gpu_dmrg_scf import DMRGCI, _import_compop
@@ -313,7 +310,7 @@ def strategy_ramp(case, ladder, opts):
     Measured on n2-ccpvdz-stretch: cold M=256 is exact, while 32 -> ... -> 256 ends 77 mHa
     high at dw = 0. Read the two ladders side by side; do not assume the cheap one is safe.
 
-    This goes through the raw `_compop` session, which is where `project()` lives and
+    This goes through the raw `_core` session, which is where `project()` lives and
     deliberately stays. A `DMRGCI.project()` cannot be made safe: the solver holds no
     reference to the `mcscf.CASCI` that owns it, so projecting would leave `mc.e_tot` and
     `mc.ci` describing the pre-projection state while `make_rdm*` returns the projected one —

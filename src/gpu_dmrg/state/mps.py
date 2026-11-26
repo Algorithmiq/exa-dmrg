@@ -49,7 +49,7 @@ if TYPE_CHECKING:  # pragma: no cover
     from mpi4py.MPI import Comm
     from quimb.tensor import MatrixProductState
 
-# The engine handle: a nanobind class out of the CMake-built `_compop`, a build artifact and
+# The engine handle: a nanobind class out of the CMake-built `_core`, a build artifact and
 # so not importable at type-check time either. Same reasoning as `Session` in pyscf/fcisolver.py.
 Session = Any
 

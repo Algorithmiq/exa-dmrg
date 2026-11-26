@@ -1,4 +1,4 @@
-"""`_compop.Dmrg.project()` — re-optimizing a retained MPS at a different bond dimension.
+"""`_core.Dmrg.project()` — re-optimizing a retained MPS at a different bond dimension.
 
 This is the bond-dimension extrapolation ladder: `project()` resumes from the retained state
 with **no warm-up** — the first sweep's decimation performs the projection and the rest
@@ -37,10 +37,6 @@ import unittest
 import numpy
 from _common import requires_engine
 from pyscf import ao2mo, fci, gto, lib, mcscf, scf
-
-sys.path.insert(
-    0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src")
-)
 from gpu_dmrg_scf import _import_compop
 
 

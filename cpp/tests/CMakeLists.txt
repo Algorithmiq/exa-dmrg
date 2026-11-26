@@ -987,259 +987,12 @@ add_executable(test_mem_planner test_mem_planner.cpp)
 target_link_libraries(test_mem_planner PRIVATE compop)
 add_test(NAME mem_planner COMMAND test_mem_planner)
 
-# A test's PYTHONPATH extends the one CMake was configured under instead of replacing it:
-# module-based installations (Lmod/EasyBuild) provide numpy, scipy and mpi4py only through
-# PYTHONPATH.
-set(TEST_PYTHONPATH_TAIL "")
-if(NOT "$ENV{PYTHONPATH}" STREQUAL "")
-  set(TEST_PYTHONPATH_TAIL ":$ENV{PYTHONPATH}")
+# The Python tests run under pytest (`just test`), not here. The multi-rank gates below that
+# drive Python import gpu_dmrg from the project environment (`just build`), and skip without it.
+if(NOT DEFINED Python_ROOT_DIR AND EXISTS "${PROJECT_SOURCE_DIR}/.venv")
+  set(Python_ROOT_DIR "${PROJECT_SOURCE_DIR}/.venv")
 endif()
-
-# gpu_dmrg_scf: the PySCF fcisolver interface (src/gpu_dmrg/pyscf/) driving the compop GPU
-# engine through stock mcscf.CASCI/CASSCF/UCASCI/UCASSCF. Two gates, split by what they need.
-#
-# pyscf_contract — the duck-typed fcisolver contract, mechanically. PySCF has no ABC for a
-# solver: every requirement is a getattr probe, a keyword-binding assumption, or an attribute
-# PySCF writes onto the object, and none of them fail loudly when broken — the run just takes
-# a different code path. Proves required members present; getattr-probed ones absent (a stub
-# there routes CASSCF into the dense CI algebra an MPS cannot do); every upstream call shape
-# still binds; check_sanity silent after PySCF writes orbsym/mol; the guards (nroots > 1, RDMs
-# with no retained MPS) raise before the engine is reached; both integral conventions
-# normalized the right way round — CASCI hands a 4-fold-packed ERI, UCASCI hands already-dense
-# blocks, and restoring the latter changes the Hamiltonian silently. Plus the assumptions about
-# pyscf itself that the design rests on, so an upstream change fails here with a reason.
-# Needs neither a CUDA device nor a built _compop (the extension is imported lazily, after
-# every guard checked here), hence no target dependency and no PYTHONPATH: it is fast, and it
-# cannot be masked by a build failure.
-add_test(
-  NAME pyscf_contract
-  COMMAND
-    ${Python_EXECUTABLE} -m pytest -q -p no:cacheprovider
-    ${PROJECT_SOURCE_DIR}/tests/test_contract.py
-)
-set_tests_properties(
-  pyscf_contract
-  PROPERTIES
-    ENVIRONMENT
-      "OMP_NUM_THREADS=4"
-)
-
-# ci_to_mps — gpu_dmrg.state.ci.dets_to_mps, the CI wavefunction -> right-canonical MPS decomposition
-# (Li 2021, Electron. Struct. 3 014001 §2.2) that feeds the trial-start path its isometries.
-# Registered separately for the same reason as pyscf_contract: pure numpy, no CUDA device and no
-# built extension, so a build failure cannot mask it.
-# What it proves, all of it silent-failure territory: the MPS is right-canonical and provably
-# not left-canonical (a left-canonical one has the right shapes everywhere and would start the
-# env warm-up against a non-orthonormal basis — wrong energy, no crash); the env row index really
-# is c*blockDim + r, checked element by element rather than by shape, since swapping the two
-# indices leaves an isometry of the same size; bonds are sector-contiguous and in kSiteQN order,
-# which is what makes the last bond chain onto init_renorm_block's 4-state basis; and a CI vector
-# that does not reach all 4 gets the missing states back as zero rows, each at its own index in
-# that basis, rather than being renormalized against a smaller block. Also gates that truncation keeps the isometry and that output is deterministic.
-# And an energy: a real CISD wavefunction is encoded, decoded through mps_to_fcivec and contracted
-# with pyscf's own Hamiltonian, untruncated (an equality, 1.8e-15) and truncated (degrading in
-# step with the discarded weight). That is not redundant with the checks above — it is the only
-# one that sees the Eq. 13 sign convention. Dropping that phase leaves the discarded weight, the
-# amplitude reconstruction and the right-canonicality bit-for-bit identical while moving the
-# energy by 1.18e-02 Ha, which test_the_energy_gate_detects_a_sign_error asserts as a negative
-# control so that weakening the energy check fails the suite. The pyscf cases skip without pyscf.
-# No PYTHONPATH is passed, deliberately: tests/conftest.py puts <root>/python on sys.path,
-# which is what makes `import gpu_dmrg` resolve here and under a bare `pytest tests`. An
-# editable install of python/ is not required; where one exists it points at the same files.
-add_test(
-  NAME ci_to_mps
-  COMMAND
-    ${Python_EXECUTABLE} -m pytest -q -p no:cacheprovider
-    ${PROJECT_SOURCE_DIR}/tests/test_ci_to_mps.py
-)
-# MKL too, not just OMP: this gate runs pyscf SCF/CISD and an integral transform, and
-# lib.num_threads(1) reaches pyscf's OpenMP but not MKL's reductions inside numpy.
-set_tests_properties(
-  ci_to_mps
-  PROPERTIES
-    ENVIRONMENT
-      "OMP_NUM_THREADS=1;MKL_NUM_THREADS=1"
-)
-
-# mps_io — the block-sparse MPS file. Beside ci_to_mps for the same reason: pure numpy, so it
-# must not need the extension to run. Its three silent failures (the block set, the C/T
-# transpose, the bond index order) are all checked, and an energy carries the sign convention.
-add_test(
-  NAME mps_io
-  COMMAND
-    ${Python_EXECUTABLE} -m pytest -q -p no:cacheprovider
-    ${PROJECT_SOURCE_DIR}/tests/test_mps_io.py
-)
-set_tests_properties(
-  mps_io
-  PROPERTIES
-    ENVIRONMENT
-      "OMP_NUM_THREADS=1"
-)
-
-# mps_state — the Mps object over the two. Gates the contract, not the numerics: that an exported
-# export reports itself partial and refuses to be measured, that a complete one reads its own
-# (n_elec, 2Sz) off bond 0, and that to_fcivec's size guard fires before the work.
-# NAME mps_state, not mps: `mps` is already test_mps.cpp's gate.
-add_test(
-  NAME mps_state
-  COMMAND
-    ${Python_EXECUTABLE} -m pytest -q -p no:cacheprovider
-    ${PROJECT_SOURCE_DIR}/tests/test_mps_state.py
-)
-set_tests_properties(
-  mps_state
-  PROPERTIES
-    ENVIRONMENT
-      "OMP_NUM_THREADS=1"
-)
-
-# mps_quimb — the symmray/quimb conversion. CI installs both libraries, so this runs there; the
-# skip regex covers a tree without them, where a run that converts nothing must report Skipped
-# rather than green.
-# An all-skipped run collects nothing and exits 5, so the regex is what makes it Skipped rather
-# than Failed. Two things have to be off for it to match: -q, which drops the "=" fill, and
-# colour, which puts an escape between "= " and the count. CI has colour on, a terminal does not.
-# -W error::UserWarning: symmray warns when an odd-parity array is built without a dummy mode,
-# which is a dropped sign rather than a note. The energy cases undo it with a mark, which takes
-# precedence over the command line — a module-level pytestmark would not, it wins over marks.
-add_test(
-  NAME mps_quimb
-  COMMAND
-    ${Python_EXECUTABLE} -m pytest -p no:cacheprovider --color=no -W
-    error::UserWarning ${PROJECT_SOURCE_DIR}/tests/test_mps_quimb.py
-)
-set_tests_properties(
-  mps_quimb
-  PROPERTIES
-    ENVIRONMENT
-      "OMP_NUM_THREADS=1"
-    SKIP_REGULAR_EXPRESSION
-      "no tests ran|= [0-9]+ skipped"
-)
-
-# mps_dets — the MPS read back out as determinants. The pruning claims to lose nothing above
-# the cutoff, which holds only because it is right-canonical, so the set is checked against
-# brute force: every determinant of the sector, one amplitude each, no pruning. The bound is then
-# broken on purpose and required to lose determinants, or that comparison proves nothing. The
-# interleave sign is invisible to all of it and carries its own energy gate and negative control.
-add_test(
-  NAME mps_dets
-  COMMAND
-    ${Python_EXECUTABLE} -m pytest -q -p no:cacheprovider
-    ${PROJECT_SOURCE_DIR}/tests/test_mps_dets.py
-)
-set_tests_properties(
-  mps_dets
-  PROPERTIES
-    ENVIRONMENT
-      "OMP_NUM_THREADS=1"
-)
-
-# mps_dets_block2 — the same read-out against block2's get_csf_coefficients, which is an
-# independent implementation with identical conventions (SZ mode returns the same 0/1/2/3 digits,
-# and fci_conv is our interleave_sign). Our side builds its MPS from pyscf's FCI vector rather
-# than from a solve, so what is compared is the read-out alone. SKIP_REGULAR_EXPRESSION because a
-# missing external oracle must report Skipped and not green — that is the whole risk
-# of a gate whose dependency is not installed by default. No -q and no colour, as for mps_quimb:
-# either one keeps the regex from matching.
-add_test(
-  NAME mps_dets_block2
-  COMMAND
-    ${Python_EXECUTABLE} -m pytest -p no:cacheprovider --color=no
-    ${PROJECT_SOURCE_DIR}/tests/test_mps_dets_block2.py
-)
-set_tests_properties(
-  mps_dets_block2
-  PROPERTIES
-    ENVIRONMENT
-      "OMP_NUM_THREADS=1;MKL_NUM_THREADS=1"
-    SKIP_REGULAR_EXPRESSION
-      "= [0-9]+ skipped"
-)
-
-# pyscf_dmrgci_* — everything, including the cases that actually solve: the RDM conventions
-# against pyscf's own make_rdm1s, and the N2 CAS(4,4) energy against dmrgscf's published
-# reference (an independent number, not a self-comparison). Engine-driving cases self-skip
-# without a CUDA device (GPU-only engine), so this stays green on a CPU-only box. The four
-# make_rdm1s atom cases gate that the RDMs belong to the retained state: a cold start that
-# converges onto an excited state reports the right energy with the wrong RDMs.
-# repro_compop_rdm_atoms.py is the wider standalone diagnostic.
-# test_ci_trial.py is the join between ci_to_mps and compop_trial — those two gate the conversion
-# and the engine separately, and neither answers whether what pyscf produced gives the right
-# energy on the first sweep. It needs pyscf and a device, so it is generated here, not beside
-# ci_to_mps.
-#
-# One gate per file, not one for the directory: as a single invocation the whole directory would
-# dominate the suite and print nothing until it finished, which reads as a hang.
-# CONFIGURE_DEPENDS keeps what the glob is for: a new test file re-runs configure by itself. The
-# pyscf_dmrgci_ prefix keeps `ctest -R pyscf_dmrgci` selecting the whole family.
-#
-# Threads are pinned per file. Three files need single threads because get_h1eff is not
-# byte-reproducible under threaded BLAS and their cells sit near basin boundaries, but only
-# test_noise_escape.py pins it itself (lib.num_threads(1), module scope). With one pytest process
-# per file that pin does not reach the other two, which would then land in either basin from run
-# to run. MKL_NUM_THREADS too: lib.num_threads reaches pyscf's OpenMP, not MKL's reductions
-# inside numpy.
-file(
-  GLOB COMPOP_PYTEST_FILES
-  CONFIGURE_DEPENDS
-  ${PROJECT_SOURCE_DIR}/tests/test_*.py
-)
-# test_contract.py is pyscf_contract's alone: that gate deliberately gets no PYTHONPATH and no
-# target dependency so it cannot be masked by a build failure, and a uniform gate here would hand
-# it the extension and weaken the claim.
-# test_ci_to_mps.py is the ci_to_mps gate's, for exactly the same reason; test_mps_io.py,
-# test_mps_state.py and test_mps_dets.py likewise, and test_mps_dets_block2.py, which needs no
-# extension either. test_mps_dets_physics.py stays in the glob: it drives the engine, so it
-# belongs with the family that needs a device.
-list(
-  REMOVE_ITEM COMPOP_PYTEST_FILES
-  ${PROJECT_SOURCE_DIR}/tests/test_contract.py
-  ${PROJECT_SOURCE_DIR}/tests/test_ci_to_mps.py
-  ${PROJECT_SOURCE_DIR}/tests/test_mps_io.py
-  ${PROJECT_SOURCE_DIR}/tests/test_mps_quimb.py
-  ${PROJECT_SOURCE_DIR}/tests/test_mps_state.py
-  ${PROJECT_SOURCE_DIR}/tests/test_mps_dets.py
-  ${PROJECT_SOURCE_DIR}/tests/test_mps_dets_block2.py
-)
-# The one file that must stay threaded: TestIntegralReproducibility is a live sentinel for the
-# non-reproducible threaded get_h1eff ("if this ever starts passing, the constraint has gone
-# away"). Pinned to 1 it would skip permanently and stop watching.
-set(COMPOP_PYTEST_THREADS4 ${PROJECT_SOURCE_DIR}/tests/test_engine_gates.py)
-foreach(f IN LISTS COMPOP_PYTEST_FILES)
-  get_filename_component(stem ${f} NAME_WE)
-  string(
-    REGEX REPLACE "^test_"
-    ""
-    stem
-    "${stem}"
-  )
-  if(f IN_LIST COMPOP_PYTEST_THREADS4)
-    set(compop_pytest_threads "OMP_NUM_THREADS=4")
-  else()
-    set(compop_pytest_threads "OMP_NUM_THREADS=1;MKL_NUM_THREADS=1")
-  endif()
-  # --durations=5 puts the per-test cost into every log; no -q because the log is only ever read
-  # on failure, where the names and counts are what help.
-  add_test(
-    NAME pyscf_dmrgci_${stem}
-    COMMAND
-      ${Python_EXECUTABLE} -m pytest -p no:cacheprovider --durations=5 ${f}
-  )
-  # A file whose every case skipped reports Skipped, not green. pytest orders its summary failed,
-  # passed, skipped, so "= N skipped" is the first category only when nothing passed or failed; a
-  # mixed run reads "= 6 passed, 2 skipped in ..." and does not match. Set here rather than in the
-  # block at the end of the file because the gate names are generated.
-  set_tests_properties(
-    pyscf_dmrgci_${stem}
-    PROPERTIES
-      ENVIRONMENT
-        "PYTHONPATH=$<TARGET_FILE_DIR:_compop>${TEST_PYTHONPATH_TAIL};${compop_pytest_threads}"
-      SKIP_REGULAR_EXPRESSION
-        "= [0-9]+ skipped"
-  )
-endforeach()
+find_package(Python 3.11 COMPONENTS Interpreter REQUIRED)
 
 # --- MPI gates: the same sweep/OOC binaries distributed over 2 ranks. The µ-terms are
 # rank-sliced with a σ-Allreduce per Davidson iteration, so the energies must still hit their
@@ -1247,7 +1000,7 @@ endforeach()
 # settings; the GPU variant falls back to the CPU executor on machines without a device. The
 # root-as-user overrides are inert outside root containers.
 #
-# Every multi-rank gate goes through python/mpi_gate.py, for three things:
+# Every multi-rank gate goes through tests/mpi_gate.py, for three things:
 #   - a box whose launcher does not work skips instead of going red. Inside a Slurm allocation,
 #     from inside a container, OpenMPI dies in ras_base_allocate.c before any test code runs,
 #     which says nothing about the engine;
@@ -1471,7 +1224,7 @@ set_tests_properties(
   comm_self_mpi2
   PROPERTIES
     ENVIRONMENT
-      "${COMPOP_MPI_ENV};PYTHONPATH=$<TARGET_FILE_DIR:_compop>${TEST_PYTHONPATH_TAIL}"
+      "${COMPOP_MPI_ENV}"
     SKIP_REGULAR_EXPRESSION
       "SKIP:"
 )
@@ -1494,7 +1247,7 @@ set_tests_properties(
   compop_host_dist_np3
   PROPERTIES
     ENVIRONMENT
-      "${COMPOP_MPI_ENV};PYTHONPATH=$<TARGET_FILE_DIR:_compop>${TEST_PYTHONPATH_TAIL}"
+      "${COMPOP_MPI_ENV}"
     SKIP_REGULAR_EXPRESSION
       "SKIP:"
 )
@@ -1632,7 +1385,7 @@ set_tests_properties(
   parentless_grow_2rank
   PROPERTIES
     ENVIRONMENT
-      "PYTHONPATH=$<TARGET_FILE_DIR:_compop>${TEST_PYTHONPATH_TAIL};OMP_NUM_THREADS=1;MKL_NUM_THREADS=1;MKL_THREADING_LAYER=GNU;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1"
+      "OMP_NUM_THREADS=1;MKL_NUM_THREADS=1;MKL_THREADING_LAYER=GNU;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1"
 )
 
 # pyscf_dmrgci_mpi2 — the PySCF interface at 2 ranks. Everything above it is C++; nothing in
@@ -1665,7 +1418,7 @@ set_tests_properties(
   pyscf_dmrgci_mpi2
   PROPERTIES
     ENVIRONMENT
-      "GPU_DMRG_TEST_CELL=4,4,200;PYTHONPATH=$<TARGET_FILE_DIR:_compop>${TEST_PYTHONPATH_TAIL};OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1"
+      "GPU_DMRG_TEST_CELL=4,4,200;OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1"
 )
 
 # State-averaged runs of several roots over 2 ranks (U(1) device and host, SU(2) device; U(1) and SU(2)
@@ -1681,7 +1434,7 @@ set_tests_properties(
   compop_excited_states_mpi2
   PROPERTIES
     ENVIRONMENT
-      "PYTHONPATH=$<TARGET_FILE_DIR:_compop>${TEST_PYTHONPATH_TAIL};OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1"
+      "OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1"
 )
 
 # The same 2 ranks on the large cell. M=512 is the cheapest point that still reproduces pyscf's
@@ -1697,7 +1450,7 @@ set_tests_properties(
   pyscf_dmrgci_mpi2_large
   PROPERTIES
     ENVIRONMENT
-      "GPU_DMRG_TEST_CELL=10,10,512;PYTHONPATH=$<TARGET_FILE_DIR:_compop>${TEST_PYTHONPATH_TAIL};OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1"
+      "GPU_DMRG_TEST_CELL=10,10,512;OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1"
 )
 
 # No separate CASSCF gate for ranks that diverge on the micro-iteration count: reproducing the
@@ -1726,7 +1479,7 @@ set_tests_properties(
   twogpu_2rank
   PROPERTIES
     ENVIRONMENT
-      "PYTHONPATH=$<TARGET_FILE_DIR:_compop>${TEST_PYTHONPATH_TAIL};OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1"
+      "OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1"
 )
 
 # nccl_masked_2rank — the other way to bind one card per rank must reach the same transport.
@@ -1752,7 +1505,7 @@ set_tests_properties(
   nccl_masked_2rank
   PROPERTIES
     ENVIRONMENT
-      "PYTHONPATH=$<TARGET_FILE_DIR:_compop>${TEST_PYTHONPATH_TAIL};OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1"
+      "OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1"
 )
 
 # --- Across a node boundary. Every MPI gate above runs on one node. The rank-ownership faults
@@ -1779,7 +1532,7 @@ set_tests_properties(
   pyscf_dmrgci_multinode
   PROPERTIES
     ENVIRONMENT
-      "GPU_DMRG_TEST_CELL=10,10,512;PYTHONPATH=$<TARGET_FILE_DIR:_compop>${TEST_PYTHONPATH_TAIL};OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU"
+      "GPU_DMRG_TEST_CELL=10,10,512;OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU"
 )
 
 add_test(
@@ -1792,7 +1545,7 @@ set_tests_properties(
   pyscf_dmrgci_multinode_small
   PROPERTIES
     ENVIRONMENT
-      "GPU_DMRG_TEST_CELL=4,4,200;PYTHONPATH=$<TARGET_FILE_DIR:_compop>${TEST_PYTHONPATH_TAIL};OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU"
+      "GPU_DMRG_TEST_CELL=4,4,200;OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU"
 )
 
 # The distribution claim, across the boundary. No new assertion: twogpu_2rank's bound is already
@@ -1807,7 +1560,7 @@ set_tests_properties(
   twogpu_multinode
   PROPERTIES
     ENVIRONMENT
-      "PYTHONPATH=$<TARGET_FILE_DIR:_compop>${TEST_PYTHONPATH_TAIL};OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU"
+      "OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU"
 )
 
 # (the SKIP_REGULAR_EXPRESSION for every self-skipping gate is at the end of this file, where all

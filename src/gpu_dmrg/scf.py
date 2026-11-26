@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from pyscf import lib
 
-from ._engine import _import_compop, _sibling_build_dir
+from ._engine import _import_compop
 from .analysis import analyze_convergence, rdm_energy_residual
 from .launch import ERI, H1e, _c, _resolve_comm, launcher_size
 from .pyscf.fcisolver import (

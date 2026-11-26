@@ -73,11 +73,11 @@ class Splits:
 
     @classmethod
     def session(cls, tag, **kw):
-        import _compop
+        from gpu_dmrg import _core
 
         if cls.NROOTS > 1:
             kw["nroots"] = cls.NROOTS
-        return _compop.Dmrg(
+        return _core.Dmrg(
             *cls.args,
             gpu=cls.GPU,
             ooc=True,

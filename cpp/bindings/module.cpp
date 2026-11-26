@@ -515,7 +515,7 @@ long comm_handle(const std::optional<nb::object>& comm) {
 }
 } // namespace
 
-NB_MODULE(_compop, m) {
+NB_MODULE(_core, m) {
     m.doc() = "gpu-dmrg compop engine: complementary-operator DMRG — two-site,\n"
               "SZ sector, block-sparse throughout, device-resident matvec/renormalization on gpu=True";
     m.def("version", &compop::version, "Return the library version string.");

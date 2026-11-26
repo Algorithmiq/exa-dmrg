@@ -23,10 +23,6 @@ import numpy
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _common import requires_engine
-
-sys.path.insert(
-    0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src")
-)
 from gpu_dmrg.pyscf import fcisolver
 from gpu_dmrg_scf import DMRGCI
 
@@ -56,7 +52,7 @@ def identity_free(order):
 
 
 class StubDmrg:
-    """`_compop.Dmrg` reduced to what `_solve` touches, recording init/compute/restart.
+    """`_core.Dmrg` reduced to what `_solve` touches, recording init/compute/restart.
 
     Same shape as `test_approx_schedule.StubDmrg` (see its docstring for why a real object
     beats a Mock here) plus `restart` and `has_mps`, which is what this file is about.

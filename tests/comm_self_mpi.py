@@ -26,9 +26,6 @@ import sys
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(
-    0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src")
-)
 
 from _common import compop_importable, one_card_per_rank
 from mpi4py import MPI
@@ -81,9 +78,9 @@ def solve(
 
 def main() -> int:
     if not compop_importable():
-        say("SKIP: _compop is not importable")
+        say("SKIP: _core is not importable")
         return 0
-    import _compop as q
+    from gpu_dmrg import _core as q
 
     h1, g2, ecore = h4_integrals()
     modes = [False]

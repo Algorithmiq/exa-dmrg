@@ -26,7 +26,7 @@ from _common import HAVE_COMPOP, HAVE_CUDA
 
 pytestmark = pytest.mark.skipif(
     not (HAVE_CUDA and HAVE_COMPOP),
-    reason="needs a CUDA device and an importable _compop (GPU-only engine)",
+    reason="needs a CUDA device and an importable _core (GPU-only engine)",
 )
 
 LOSSLESS = 64  # above every Schmidt rank of a 7-orbital state
@@ -56,9 +56,9 @@ def cell():
 
 
 def session(cell, **kw):
-    import _compop
+    from gpu_dmrg import _core
 
-    return _compop.Dmrg(
+    return _core.Dmrg(
         cell["h1e"], cell["eri"], cell["ecore"], cell["nelec"], 0, gpu=True, **kw
     )
 

@@ -14,10 +14,6 @@ import unittest
 
 import numpy as np
 from _common import requires_engine
-
-sys.path.insert(
-    0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src")
-)
 from gpu_dmrg.analysis.memory import prediction_gate, read_memory_report
 
 FCIDUMP = os.path.join(
@@ -47,10 +43,10 @@ class MemPrediction(unittest.TestCase):
         # the report opens at the process's first run: both runs below write it
         cls.report = os.path.join(cls.tmp.name, "memreport.json")
         os.environ["COMPOP_MEM_REPORT"] = cls.report
-        import _compop
+        from gpu_dmrg import _core
 
         for ooc in (False, True):
-            s = _compop.Dmrg(
+            s = _core.Dmrg(
                 *cls.args,
                 gpu=True,
                 ooc=ooc,

@@ -4,7 +4,7 @@
 A standalone check, wider than the ctest gates: besides the atom cases it covers the
 truncation floor, a max_bond scan and within-process determinism.
 
-Uses ONLY `_compop` directly — no DMRGCI/DMRGSCF, no PySCF interface. PySCF appears
+Uses ONLY `_core` directly — no DMRGCI/DMRGSCF, no PySCF interface. PySCF appears
 only as an integral source and an exact FCI oracle. This is a DIAGNOSTIC, not a ctest gate.
 
 The invariant and what it guards against
@@ -74,10 +74,10 @@ import sys
 import numpy as np
 
 try:
-    import _compop as q
+    from gpu_dmrg import _core as q
 except ImportError:
     sys.exit(
-        "_compop not importable — build it and set PYTHONPATH=<repo>/build\n  cmake --build build --target _compop -j8"
+        "_core not importable — build it and set PYTHONPATH=<repo>/build\n  cmake --build build --target _core -j8"
     )
 
 from pyscf import ao2mo, fci, gto, mcscf, scf
@@ -283,7 +283,7 @@ def banner(text):
 print(__doc__.split("Run\n---")[0].rstrip())
 print("=" * 98)
 print(
-    "_compop %s   CUDA_VISIBLE_DEVICES=%s   OMP_NUM_THREADS=%s"
+    "_core %s   CUDA_VISIBLE_DEVICES=%s   OMP_NUM_THREADS=%s"
     % (
         q.version(),
         os.environ.get("CUDA_VISIBLE_DEVICES", "all"),

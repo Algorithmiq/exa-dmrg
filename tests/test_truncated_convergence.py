@@ -40,10 +40,6 @@ from _common import (
     requires_engine,
 )
 from pyscf import fci, gto, lib, mcscf, scf
-
-sys.path.insert(
-    0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src")
-)
 import itertools
 
 from gpu_dmrg_scf import DMRGCI

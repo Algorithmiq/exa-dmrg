@@ -10,7 +10,7 @@ does for Block/StackBlock.
 - `src/gpu_dmrg_scf.py` — shim for the pre-package import name
 - `examples/python/dmrgscf_h8.py` (108 lines) — upstream dmrgscf self-test, adapted
 
-Backend is **in-process**: it imports `_compop` lazily and keeps the session (and its MPS)
+Backend is **in-process**: it imports `gpu_dmrg._core` lazily and keeps the session (and its MPS)
 alive, so the RDMs and ⟨S²⟩ PySCF asks for afterwards are measured against the state that
 produced the energy. `gpu=True` is passed explicitly to `q.Dmrg(...)` rather than left to
 `COMPOP_GPU` (which session code paths ignore); no CPU-DMRG fallback.
@@ -52,10 +52,9 @@ external solver than `mc1step`.
 ## 2. Mechanical contract test
 
 Asserts §1 structurally, so a refactor cannot silently break the duck typing. Now a committed
-gate — [tests/test_contract.py](../../tests/test_contract.py), 38 tests, ctest
-`pyscf_contract` — and it needs **no GPU and no built extension** (`_compop` is imported
+gate — [tests/test_contract.py](../../tests/test_contract.py), 38 tests — and it needs **no GPU and no built extension** (`gpu_dmrg._core` is imported
 lazily inside `_solve`, after every guard below), so it runs in ~0.6 s and cannot be masked by
-a build failure. Verified: with `CUDA_VISIBLE_DEVICES=""` all 38 pass and `_compop` is never
+a build failure. Verified: with `CUDA_VISIBLE_DEVICES=""` all 38 pass and `gpu_dmrg._core` is never
 imported.
 
 | check | result |
@@ -231,25 +230,22 @@ Two supporting facts, both measured:
 ## 7. Reproducing
 
 ```bash
-# build (must NOT run under a restricted-write sandbox — artifacts silently vanish)
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DUSE_CUDA=ON -DDMRG_CUDA_ARCH=86 \
-      -DCMAKE_CXX_COMPILER=/usr/bin/g++-12 -DCMAKE_CUDA_HOST_COMPILER=/usr/bin/g++-12 \
-      -DPython_EXECUTABLE=$PWD/.venv/bin/python
-cmake --build build --target _compop -j8
+# build and install into .venv (must NOT run under a restricted-write sandbox — artifacts silently vanish)
+SKBUILD_CMAKE_DEFINE="USE_CUDA=ON;DMRG_CUDA_ARCH=86;CMAKE_CXX_COMPILER=/usr/bin/g++-12;CMAKE_CUDA_HOST_COMPILER=/usr/bin/g++-12" \
+    just build
 
-# the contract gate: needs neither the build above nor a GPU (~0.6 s)
-OMP_NUM_THREADS=4 python -m pytest -q tests/test_contract.py
+# the contract gate: needs no GPU and never imports the extension (~0.6 s)
+OMP_NUM_THREADS=4 just test tests/test_contract.py
 
 # everything, including the cases that solve — expect `83 passed` (no xfails)
-OMP_NUM_THREADS=4 PYTHONPATH=build python -m pytest -q tests/
-ctest --test-dir build -R "pyscf_contract|pyscf_dmrgci" --output-on-failure
+OMP_NUM_THREADS=4 just test
 
 # the H8 example (writes out-dmrgci / out-casscf into the cwd; both now gitignored)
 mkdir -p /tmp/dmrgscf-h8 && cd /tmp/dmrgscf-h8
-OMP_NUM_THREADS=4 COMPOP_MODULEPATH=<repo>/build python -u <repo>/examples/python/dmrgscf_h8.py
+OMP_NUM_THREADS=4 <repo>/.venv/bin/python -u <repo>/examples/python/dmrgscf_h8.py
 
 # the module's own built-in demo (H6 CAS(6,6) vs pyscf CASCI + CASSCF)
-OMP_NUM_THREADS=4 COMPOP_MODULEPATH=$PWD/build PYTHONPATH=$PWD/python python -u -m gpu_dmrg.pyscf.shortcuts
+OMP_NUM_THREADS=4 uv run python -u -m gpu_dmrg.pyscf.shortcuts
 ```
 
 ## 8. Scope — deliberately not in this change

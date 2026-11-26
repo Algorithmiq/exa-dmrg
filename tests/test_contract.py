@@ -11,7 +11,7 @@ in the wrong parameter.
 
 Two properties make this the cheapest gate in the suite and the one worth running first:
 
-1. **It needs no CUDA device and no `_compop`.** The extension is imported lazily inside
+1. **It needs no CUDA device and no `_core`.** The extension is imported lazily inside
    `_solve`, *after* the guards checked here, so the whole file runs on a GPU-less machine
    in well under a second. It imports `_common` for nothing and deliberately carries no
    `requires_engine`.
@@ -337,7 +337,7 @@ class Guards(unittest.TestCase):
                 self.assertIn("noise", sol.stdout.getvalue())
 
     class _Rule:
-        """Stands in for `_compop.fit_noise_schedule`, whose rule test_compop_session_inputs gates;
+        """Stands in for `_core.fit_noise_schedule`, whose rule test_compop_session_inputs gates;
         here only what the solver asks of it and what it logs are under test."""
 
         def __init__(self):

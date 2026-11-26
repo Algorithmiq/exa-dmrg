@@ -1,0 +1,371 @@
+name: Quality Assurance
+
+# Analyses, not correctness checks: not a required check, and never run in the merge queue.
+on:
+  # gives the analysis its baseline
+  push:
+    branches:
+      - main
+  pull_request:
+    types:
+      - opened
+      - reopened
+      - synchronize
+      - ready_for_review
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  COLUMNS: 120
+  FORCE_COLOR: 3
+
+jobs:
+  coverage:
+    name: Coverage
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+
+    env:
+      # gcovr reads GCC's data
+      CXX: g++
+
+    permissions:
+      # OIDC: the Codecov upload
+      id-token: write
+      contents: read
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          # setuptools-scm needs the history
+          fetch-depth: 0
+          persist-credentials: false
+
+      # One version is enough. From 3.14, coverage.py traces through `sys.monitoring`, much
+      # faster than the C tracer of older versions.
+      - name: Install the engine's system libraries
+        uses: ./.github/actions/engine-deps
+
+      - name: Install the latest version of uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
+        with:
+          python-version: "3.14"
+          # keeps the instrumented wheel out of the normal cache
+          cache-suffix: cpp-coverage
+
+      - name: Install just
+        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3  # v4.0.0
+        with:
+          just-version: "1.59.0"
+
+      # Catch2 from apt isn't compiled, nor measured
+      - name: Install Catch2
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends libcatch2-dev
+
+      # The recipe builds the extension in the build type Coverage and runs pytest, the C++ tests
+      # and gcovr. Locked and quiet as the other installs: the recipe syncs by itself
+      - name: Run tests and measure coverage
+        env:
+          UV_LOCKED: "1"
+          UV_NO_PROGRESS: "1"
+        run: |
+          just coverage -o log_cli=true
+
+      # also after failed tests: the scan still gets a report
+      - name: Write the coverage report
+        if: ${{ !cancelled() }}
+        run: |
+          uv run --no-sync coverage report --format=markdown >> "$GITHUB_STEP_SUMMARY"
+
+      # OIDC instead of a token secret: the Codecov app of the organization must have the
+      # repository. One upload per language, each with its flag, so Codecov shows them apart
+      - name: Upload the Python coverage to Codecov
+        if: ${{ !cancelled() }}
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5  # v7.1.1
+        with:
+          use_oidc: true
+          files: coverage.xml
+          flags: python
+          disable_search: true
+          fail_ci_if_error: true
+
+      - name: Upload the C++ coverage to Codecov
+        if: ${{ !cancelled() }}
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5  # v7.1.1
+        with:
+          use_oidc: true
+          files: coverage-cpp-cobertura.xml
+          flags: cpp
+          disable_search: true
+          fail_ci_if_error: true
+
+  sonarqube:
+    name: SonarQube analysis
+    # The coverage goes to Codecov, not to SonarQube: the scan doesn't wait for it
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+
+    permissions:
+      contents: read
+
+      # the authentication exchanges the OIDC token for a short-lived SonarQube Cloud token
+      id-token: write
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          # the scan blames new code from the history
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The compile commands name the Python and nanobind headers of the machine that built
+      - name: Install the engine's system libraries
+        uses: ./.github/actions/engine-deps
+
+      - name: Install the latest version of uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
+        with:
+          python-version: "3.14"
+
+      # `uv sync` finds nanobind in a temporary environment that is deleted afterwards:
+      # point nanobind_DIR at the project environment
+      - name: Build the C++ code for the analysis
+        run: |
+          uv sync --locked --no-progress --no-install-project --no-default-groups --group dev
+          nanobind_dir="$(uv run --no-sync python -m nanobind --cmake_dir)"
+          SKBUILD_CMAKE_ARGS="-Dnanobind_DIR=$nanobind_dir" \
+          uv sync --locked --no-progress --no-default-groups --group dev
+
+      # Fails without a token (fork PR, repository not bound to SonarQube Cloud); the scan is skipped.
+      - name: SonarQube authentication
+        uses: SonarSource/sonarqube-auth-action@b372e2c2930aadfcc4f4399446da1e12772709ad  # v1.2
+
+      - name: SonarQube Scan
+        uses: SonarSource/sonarqube-scan-action@59202af334b4ba7b5db01b701b8e79f8b3bef0f4  # v8.5.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}  # Needed to get PR information, if any
+        with:
+          args: -Dsonar.cfamily.compile-commands=build/editable/Release/compile_commands.json
+
+  # The sanitizers and clang-tidy run when the C++ code or its build changes, and always on main
+  # and on demand.
+  cpp-changes:
+    name: Detect C++ changes
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
+    runs-on: ubuntu-slim
+    timeout-minutes: 10
+
+    permissions:
+      contents: read
+
+    outputs:
+      any: ${{ steps.detect.outputs.any }}
+      # one per line: the C++ files that the pull request changed, all of them otherwise
+      files: ${{ steps.detect.outputs.files }}
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          # the base commit must be in the history
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Detect the changes
+        id: detect
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          sources='^cpp/.*\.(cpp|cc|cxx|h|hpp|inl)$'
+          # the configuration of the analyses: a change of it analyzes every source
+          config='^(\.clang-tidy|uv\.lock|justfile|tools/clang_tidy\.py|\.github/workflows/qa\.yml|\.github/problem-matchers/.*)$'
+          every_source="$(git ls-files cpp | grep -E "$sources" || true)"
+          if [ "$EVENT_NAME" = pull_request ]; then
+            # three dots: the diff as GitHub shows it
+            changed="$(git diff --name-only "$BASE_SHA...$HEAD_SHA")"
+            any=false
+            if grep -qE '^(cpp/|cmake/)|^(CMakeLists\.txt|CMakePresets\.json|pyproject\.toml)$' <<< "$changed"; then
+              any=true
+            fi
+            if grep -qE "$config" <<< "$changed"; then
+              any=true
+              files="$every_source"
+            else
+              files="$(git diff --name-only --diff-filter=d "$BASE_SHA...$HEAD_SHA" | grep -E "$sources" || true)"
+            fi
+          else
+            any=true
+            files="$every_source"
+          fi
+          echo "any: $any"
+          echo "files:"
+          echo "$files"
+          {
+            echo "any=$any"
+            echo "files<<CPP_FILES_EOF"
+            echo "$files"
+            echo "CPP_FILES_EOF"
+          } >> "$GITHUB_OUTPUT"
+
+  asan-ubsan:
+    name: ASan and UBSan
+    needs: cpp-changes
+    if: ${{ needs.cpp-changes.outputs.any == 'true' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+
+    env:
+      CXX: g++
+
+    permissions:
+      contents: read
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          # setuptools-scm computes the version number from the history
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install the engine's system libraries
+        uses: ./.github/actions/engine-deps
+
+      - name: Install the latest version of uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
+        with:
+          python-version: "3.14"
+          # a wheel built without the sanitizers must not come from the cache
+          cache-suffix: cpp-sanitizers
+
+      - name: Install just
+        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3  # v4.0.0
+        with:
+          just-version: "1.59.0"
+
+      # Catch2 from apt isn't compiled, nor instrumented: the checks are for the project's code
+      - name: Install Catch2
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends libcatch2-dev
+
+      # The recipe builds the extension with the sanitizers and runs the C++ and the Python tests
+      # (CPython isn't instrumented: it preloads ASan). Locked and quiet as the other installs:
+      # the recipe syncs by itself
+      - name: Run the C++ and Python tests
+        env:
+          UV_LOCKED: "1"
+          UV_NO_PROGRESS: "1"
+        run: |
+          just asan-ubsan -o log_cli=true
+
+  # TSan can't load into a stock CPython: C++ tests only. The preset builds with Clang, because
+  # GCC's libgomp isn't TSan-aware. Remove the job if the C++ code doesn't use threads.
+  tsan:
+    name: TSan
+    needs: cpp-changes
+    if: ${{ needs.cpp-changes.outputs.any == 'true' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+
+    permissions:
+      contents: read
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the engine's system libraries
+        uses: ./.github/actions/engine-deps
+
+      - name: Install just
+        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3  # v4.0.0
+        with:
+          just-version: "1.59.0"
+
+      # OpenMP under TSan needs LLVM's libomp, of the version of clang++, and its Archer tool.
+      # Without OpenMP, nothing loads them. Catch2 from apt isn't compiled
+      - name: Install Catch2, libomp and Archer
+        run: |
+          version="$(clang++ -dumpversion | cut -d. -f1)"
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends libcatch2-dev "libomp-$version-dev"
+          archer="/usr/lib/llvm-$version/lib/libarcher.so"
+          test -f "$archer"
+          echo "OMP_TOOL_LIBRARIES=$archer" >> "$GITHUB_ENV"
+
+      - name: Run the C++ tests
+        run: |
+          just tsan
+
+  # Advisory: the findings are annotations on the pull request, never a failure.
+  clang-tidy:
+    name: clang-tidy
+    needs: cpp-changes
+    if: ${{ needs.cpp-changes.outputs.files != '' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    continue-on-error: true
+
+    permissions:
+      contents: read
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the engine's system libraries
+        uses: ./.github/actions/engine-deps
+
+      - name: Install the latest version of uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
+
+      - name: Install just
+        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3  # v4.0.0
+        with:
+          just-version: "1.59.0"
+
+      # the version of the dependency group cpp-analysis
+      - name: Install clang-tidy
+        run: just build --locked --no-progress --only-group cpp-analysis
+
+      - name: Register the problem matcher
+        run: echo "::add-matcher::.github/problem-matchers/clang-tidy.json"
+
+      # The recipe configures the preset cpp-tests (the bindings need nanobind, so they aren't in
+      # its compile commands). A changed header is analyzed through every source of cpp/, which
+      # may include it. The findings stay in the files that changed. The colors would break the matcher.
+      - name: Run clang-tidy
+        env:
+          CHANGED_FILES: ${{ needs.cpp-changes.outputs.files }}
+        run: |
+          set -euo pipefail
+          mapfile -t files < <(grep . <<< "$CHANGED_FILES" || true)
+          # without files the recipe analyzes every source: here, nothing changed that it would analyze
+          if [ -z "${files[*]}" ]; then
+            echo "No C++ source changed"
+            exit 0
+          fi
+          just clang-tidy "${files[@]}"
+
+      - name: Remove the problem matcher
+        if: ${{ always() }}
+        run: echo "::remove-matcher owner=clang-tidy::"

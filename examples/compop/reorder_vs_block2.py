@@ -1,7 +1,7 @@
 """Validating the orbital-reordering pieces against Block2, one layer at a time.
 
-This is the harness behind `DMRGCI.reorder` (the engine's `_compop.fiedler_order` and
-`_compop.exchange_interaction_matrix`, documented in `docs/content/docs/pyscf.mdx`).
+This is the harness behind `DMRGCI.reorder` (the engine's `_core.fiedler_order` and
+`_core.exchange_interaction_matrix`, documented in `docs/content/docs/pyscf.mdx`).
 Three things have to be right before an ordering is worth trusting, and they are checked in this
 order because each one is only meaningful if the previous one held:
 
@@ -44,19 +44,12 @@ import os
 import sys
 import tempfile
 
-import _compop as q
+from gpu_dmrg import _core as q
 import numpy
 from pyscf import ao2mo, gto, lib, mcscf, scf
 
-sys.path.insert(
-    0,
-    os.path.join(
-        os.path.dirname(os.path.abspath(__file__)), os.pardir, os.pardir, "python"
-    ),
-)
 # The functions under test are the engine's, the ones the solver runs, rather than a copy here —
-# a harness that validates a copy proves nothing about what ships. `python/` is added to the
-# path above so no PYTHONPATH juggling is needed beyond the one for `_compop`.
+# a harness that validates a copy proves nothing about what ships.
 from gpu_dmrg.reorder import (
     ordering_cost as cost,
 )

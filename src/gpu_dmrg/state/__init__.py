@@ -8,7 +8,7 @@
 ``dets``   a converged chain read back out as its leading determinants
 ``quimb``  the chain as a quimb ``MatrixProductState`` of symmray arrays, and back
 
-None of them imports ``pyscf`` or ``_compop`` at module scope.
+None of them imports ``pyscf`` or ``_core`` at module scope.
 """
 
 from __future__ import annotations

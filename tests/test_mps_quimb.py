@@ -23,6 +23,9 @@ import pytest
 from gpu_dmrg.state import ci as ci_to_mps
 from gpu_dmrg.state.mps import Mps
 
+# quimb's warnings are failures, as the ctest gate ran this file with -W error::UserWarning
+pytestmark = pytest.mark.filterwarnings("error::UserWarning")
+
 pytest.importorskip("quimb")
 pytest.importorskip("symmray")
 

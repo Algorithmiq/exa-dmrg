@@ -75,14 +75,14 @@ def fci_reference(cell, nroots):
 
 
 def session(cell, k, gpu, comm, sym="u1", two_sz=0):
-    import _compop
+    from gpu_dmrg import _core
 
     kw = {"gpu": gpu, "nroots": k, "n_threads": 2, "comm": comm, "tuning": dict(TIGHT)}
     if gpu:
         kw["gpu_device"] = "auto"
     if sym != "u1":
         kw["sym"] = sym
-    s = _compop.Dmrg(cell["h1"], cell["g2"], cell["ecore"], NELEC, two_sz, **kw)
+    s = _core.Dmrg(cell["h1"], cell["g2"], cell["ecore"], NELEC, two_sz, **kw)
     m = LOSSLESS_U1 if sym == "u1" else LOSSLESS_SU2
     s.compute(max_bond=m, n_sweeps=SWEEPS, warmup_bond=16, e_conv=0.0)
     return s

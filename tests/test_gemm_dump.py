@@ -19,7 +19,7 @@ from _common import HAVE_COMPOP, HAVE_CUDA
 
 pytestmark = pytest.mark.skipif(
     not (HAVE_CUDA and HAVE_COMPOP),
-    reason="needs a CUDA device and an importable _compop (GPU-only engine)",
+    reason="needs a CUDA device and an importable _core (GPU-only engine)",
 )
 
 NCAS, NELEC = 8, 8
@@ -46,7 +46,7 @@ def ham():
 
 
 def solve(ham, sym: str, tuning: dict) -> float:
-    import _compop as q
+    from gpu_dmrg import _core as q
 
     h1, g2, ecore = ham
     kw = {"gpu": True, "gpu_device": 0, "profiling": 1, "tuning": tuning}
@@ -58,7 +58,7 @@ def solve(ham, sym: str, tuning: dict) -> float:
 
 
 def replay_binary():
-    import _compop as q
+    from gpu_dmrg import _core as q
 
     path = os.path.join(
         os.path.dirname(os.path.abspath(q.__file__)), "compop_gemm_replay"
@@ -82,7 +82,7 @@ def test_dump_changes_nothing_and_replays(ham, sym, monkeypatch):
         exe = replay_binary()
         if exe is None:
             pytest.skip("compop_gemm_replay was not built")
-        out = subprocess.run(  # noqa: S603 -- the replay binary built next to _compop
+        out = subprocess.run(  # noqa: S603 -- the replay binary built next to _core
             [exe, files[-1], "--reps", "1", "--only", "sync,resched,grouped,graph"],
             capture_output=True,
             text=True,

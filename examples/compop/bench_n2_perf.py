@@ -6,9 +6,8 @@ CPU phases (decimate / grow / pack / unpack / predict / per-bond build) start to
 relative to the GPU-able matvec. NOT a correctness run (no FCI reference at this size);
 correctness is covered by bench_n2.py (STO-3G vs FCI) and the test suite.
 
-Run inside the container (profiling is the Dmrg(profiling=1) kwarg below, no env):
-    ./scripts/dev.sh exec 'COMPOP_GPU=1 \
-        OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 PYTHONPATH=build python -u examples/compop/bench_n2_perf.py'
+Run in the project environment, `just build` first (profiling is the Dmrg(profiling=1) kwarg below, no env):
+    COMPOP_GPU=1 OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 uv run python -u examples/compop/bench_n2_perf.py
 
 Env overrides: BENCH_BASIS (cc-pVDZ), BENCH_M (200), BENCH_SW (10).
 """
@@ -18,7 +17,7 @@ from __future__ import annotations
 import os
 import time
 
-import _compop as q
+from gpu_dmrg import _core as q
 import numpy as np
 from pyscf import ao2mo, gto, scf
 

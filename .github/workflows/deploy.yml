@@ -1,0 +1,260 @@
+# Publishing: see docs/developer-guide/releasing.md and
+# https://github.com/Algorithmiq/release-tools#readme
+#
+# Runs on the v* tags that the release workflow pushes: build the distributions, check
+# their version, write the SBOMs and check the licenses of the dependencies, draft the
+# GitHub release with every file attached, upload to the organization's private package
+# index on AWS CodeArtifact (after an approval, in the `release` environment), then
+# publish the GitHub release, which makes it immutable. Never on `release: published`,
+# and nobody starts it by hand: only the release bot creates `v*` tags.
+name: Publish gpu-dmrg Python sdist and wheels to Algorithmiq PyPI
+
+on:
+  push:
+    # Not the development tags (vX.Y.0.dev0) that the release bot puts on main after each
+    # X.Y.0: they publish nothing. Not v0.0.0 either: it is the baseline where the
+    # changelog starts, pushed when the repository was created. It isn't a release: this
+    # workflow would publish a version 0.0.0 for it.
+    tags: ["v*", "!v*.dev*", "!v0.0.0"]
+
+# nothing by default: each job asks for the permissions it needs
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # a publish run must never be cut short half-way through
+  cancel-in-progress: false
+
+jobs:
+  # the same build as the test builds of build.yml
+  build:
+    name: Build distributions
+    uses: ./.github/workflows/build-dist.yml
+    permissions:
+      contents: read
+
+  check-version:
+    name: Check the version matches the release tag
+    needs: build
+    # compares file names: the single-CPU runner is enough
+    runs-on: ubuntu-slim
+    timeout-minutes: 10
+    permissions: {}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          # unpacks all CIBW artifacts into dist/
+          pattern: cibw-*
+          path: dist
+          merge-multiple: true
+
+      # The version of a wheel is its second field (name-version-tags.whl), and the one of
+      # the sdist is what follows the last hyphen (name-version.tar.gz): the names of both
+      # have no other hyphens. A release must not go out with a version that isn't its tag's.
+      - name: Check the version of every distribution
+        run: |
+          expected="${GITHUB_REF_NAME#v}"
+          shopt -s nullglob
+          wheels=(dist/*.whl)
+          sdists=(dist/*.tar.gz)
+          if [[ -z "${wheels[0]:-}" || -z "${sdists[0]:-}" ]]; then
+            echo "::error::expected a wheel and a source distribution in dist/"
+            exit 1
+          fi
+          status=0
+          for file in "${wheels[@]}" "${sdists[@]}"; do
+            name="$(basename "$file")"
+            if [[ "$name" == *.whl ]]; then
+              actual="$(cut -d- -f2 <<< "$name")"
+            else
+              stem="${name%.tar.gz}"
+              actual="${stem##*-}"
+            fi
+            if [[ "$actual" != "$expected" ]]; then
+              echo "::error::$name has version '$actual', but the release tag is '$expected'"
+              status=1
+            fi
+          done
+          exit "$status"
+
+  sbom:
+    # The SBOMs (CycloneDX) of the locked runtime dependencies are attached to the release.
+    # Their licenses are checked first: a license outside the policy stops the release
+    # before the draft exists. licenses.yml runs the same two steps on the pull requests
+    # that change the dependencies: keep the two in line. See
+    # docs/developer-guide/sbom-and-licenses.md
+    name: SBOM and license check
+    # installs the locked dependencies: more than the single-CPU runner does
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: Algorithmiq/release-tools/actions/sbom@v1.6.3
+
+      - uses: Algorithmiq/release-tools/actions/license-check@v1.6.3
+        with:
+          policy: open-source
+          ignore-packages-file: .github/license-exceptions.yml
+
+      # a separate artifact from the distributions: the upload takes everything in dist/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: sbom
+          path: sbom/*
+          if-no-files-found: error
+
+  draft_release:
+    # Immutable releases: files can only be attached while the release is a draft.
+    name: Create the draft GitHub release
+    needs: [check-version, sbom]
+    # git-cliff and gh only: the single-CPU runner is enough
+    runs-on: ubuntu-slim
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: read  # release-notes reads the PR descriptions
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0  # git-cliff needs the full history and the tags
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: cibw-*
+          path: dist
+          merge-multiple: true
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: sbom
+          path: sbom
+
+      - id: notes
+        uses: Algorithmiq/release-tools/actions/release-notes@v1.6.3
+
+      - uses: Algorithmiq/release-tools/actions/draft-release@v1.6.3
+        with:
+          notes-file: ${{ steps.notes.outputs.path }}
+          files: |
+            dist/*
+            sbom/*
+
+  upload_codeartifact:
+    name: Upload to AWS CodeArtifact
+    needs: draft_release
+    # A protected environment: the job waits for the approval of someone with release
+    # rights, and the environment only accepts v* tags
+    environment: release
+
+    # downloads the built files and uploads them with uv: the single-CPU runner is enough
+    runs-on: ubuntu-slim
+    timeout-minutes: 15
+
+    permissions:
+      id-token: write
+      contents: read
+
+    steps:
+      # the local CodeArtifact login action must be on disk
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          sparse-checkout: .github/actions
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          # unpacks all CIBW artifacts into dist/
+          pattern: cibw-*
+          path: dist
+          merge-multiple: true
+
+      - name: Log in to AWS CodeArtifact
+        uses: ./.github/actions/codeartifact-login
+        with:
+          role: ${{ vars.CODEARTIFACT_WRITE_ROLE }}
+          region: ${{ vars.CODEARTIFACT_REGION }}
+          domain: ${{ vars.CODEARTIFACT_DOMAIN }}
+          domain-owner: ${{ vars.CODEARTIFACT_DOMAIN_OWNER }}
+
+      # a release must not restore files that another run could have written
+      - name: Install uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
+        with:
+          enable-cache: false
+
+      - name: Publish
+        id: publish
+        env:
+          CODEARTIFACT_DOMAIN: ${{ vars.CODEARTIFACT_DOMAIN }}
+          CODEARTIFACT_DOMAIN_OWNER: ${{ vars.CODEARTIFACT_DOMAIN_OWNER }}
+          CODEARTIFACT_REGION: ${{ vars.CODEARTIFACT_REGION }}
+          CODEARTIFACT_REPOSITORY: ${{ vars.CODEARTIFACT_REPOSITORY }}
+        run: |
+          endpoint="$(
+              aws codeartifact get-repository-endpoint \
+              --domain "$CODEARTIFACT_DOMAIN" \
+              --domain-owner "$CODEARTIFACT_DOMAIN_OWNER" \
+              --repository "$CODEARTIFACT_REPOSITORY" \
+              --region "$CODEARTIFACT_REGION" \
+              --format pypi \
+              --query repositoryEndpoint \
+              --output text
+          )"
+          endpoint="${endpoint%/}/"
+          echo "endpoint=$endpoint" >> "$GITHUB_OUTPUT"
+          # An index with a publish URL: through it, uv reads what the repository already has,
+          # with the same credentials, and skips those files, so a failed run can be re-run.
+          config="$RUNNER_TEMP/codeartifact.toml"
+          printf '[[index]]\nname = "codeartifact"\nurl = "%s"\npublish-url = "%s"\nexplicit = true\n' \
+              "${endpoint}simple/" "$endpoint" > "$config"
+          # the login action exported the token for the algo-pypi index of uv
+          export UV_INDEX_CODEARTIFACT_USERNAME="$UV_INDEX_ALGO_PYPI_USERNAME"
+          export UV_INDEX_CODEARTIFACT_PASSWORD="$UV_INDEX_ALGO_PYPI_PASSWORD"
+          uv publish --config-file "$config" --index codeartifact \
+              --trusted-publishing never --no-attestations dist/*
+
+      # The upload is done, but is the package served? The index must list every file at
+      # the version of the tag. Reading it takes the credentials that the login action
+      # exported for uv. A new file may take a moment to show up, hence the retries.
+      - name: Check that CodeArtifact serves the uploaded files
+        env:
+          ENDPOINT: ${{ steps.publish.outputs.endpoint }}
+        run: |
+          expected="${GITHUB_REF_NAME#v}"
+          files=(dist/*)
+          # the normalized project name (PEP 503), from the name of the first file
+          project="$(basename "${files[0]}" | cut -d- -f1 | tr '[:upper:]_.' '[:lower:]--')"
+          page="${ENDPOINT}simple/${project}/"
+          for attempt in 1 2 3 4 5 6; do
+            index="$(curl --fail --silent --show-error --user "aws:$UV_INDEX_ALGO_PYPI_PASSWORD" "$page" || true)"
+            missing=()
+            for file in "${files[@]}"; do
+              grep -qF -- "$(basename "$file")" <<< "$index" || missing+=("$(basename "$file")")
+            done
+            if [[ -z "${missing[0]:-}" ]]; then
+              echo "CodeArtifact serves $project $expected: ${files[*]}"
+              exit 0
+            fi
+            echo "Attempt $attempt: not listed yet: ${missing[*]}"
+            sleep 10
+          done
+          echo "::error::CodeArtifact does not serve ${missing[*]} at $page"
+          exit 1
+
+  publish_release:
+    # Publishing locks the tag and the files and creates GitHub's release attestation.
+    name: Publish the GitHub release
+    needs: upload_codeartifact
+    # gh only: the single-CPU runner is enough
+    runs-on: ubuntu-slim
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: Algorithmiq/release-tools/actions/publish-release@v1.6.3

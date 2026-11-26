@@ -1,6 +1,6 @@
 """Start a fresh DMRG run from a stored MPS: the file is a starting guess, not a result.
 
-    OMP_NUM_THREADS=1 COMPOP_MODULEPATH=<repo>/build python 05-start_a_run_from_a_file.py
+    OMP_NUM_THREADS=1 uv run python 05-start_a_run_from_a_file.py
 
 Needs a GPU. What you should see: one sweep from the file lands closer to the converged energy
 than one cold sweep. Only the isometries travel -- the renormalized operator blocks are always

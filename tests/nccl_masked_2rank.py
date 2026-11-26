@@ -38,9 +38,6 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(
-    0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src")
-)
 
 
 def launcher_local_rank():
@@ -118,21 +115,21 @@ def main():
     # different cards is the configuration under test. Anything else is not this gate's business.
     bus = ""
     if cuda_device_count() >= 1 and compop_importable():
-        import _compop
+        from gpu_dmrg import _core
 
-        bus = _compop.gpu_pci_bus_id(0)
+        bus = _core.gpu_pci_bus_id(0)
     buses = COMM.allgather(bus)
     ready = 1 if (bus and len(set(buses)) == SIZE and compop_importable()) else 0
     if COMM.allreduce(ready, op=MPI.MIN) == 0:
         say(
             "SKIP: needs one distinct masked CUDA device per rank and an importable "
-            "_compop (this launch sees %s)." % (buses,)
+            "_core (this launch sees %s)." % (buses,)
         )
         return 0
 
     say("masked bus ids: %s" % (buses,))
 
-    import _compop as q
+    from gpu_dmrg import _core as q
     from gpu_dmrg_scf import DMRGCI
     from pyscf import gto, mcscf, scf
 

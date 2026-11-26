@@ -30,12 +30,12 @@ swaps in Block/StackBlock. This package is the interface and nothing else: the
     mc = DMRGSCF(mf, 8, 8, max_bond=1000).state_average_([0.5, 0.5])
     mc.kernel()                                  # mc.e_states: the root energies
 
-The solver runs the engine **in-process** — it imports ``_compop`` on the first
+The solver runs the engine **in-process** — it imports ``_core`` on the first
 ``kernel()`` call and keeps the converged MPS alive in the session, so the RDMs and
 ⟨S²⟩ that PySCF asks for afterwards are measured against the state that produced the
-energy. Point ``COMPOP_MODULEPATH`` (or ``PYTHONPATH``) at the build tree.
+energy. The extension, ``gpu_dmrg._core``, is installed with the package.
 
-Always the GPU engine: ``gpu=True`` is passed explicitly to ``_compop.Dmrg``
+Always the GPU engine: ``gpu=True`` is passed explicitly to ``_core.Dmrg``
 rather than left to ``COMPOP_GPU``, which several session code paths ignore.
 There is no CPU-DMRG fallback.
 

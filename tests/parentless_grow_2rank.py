@@ -71,10 +71,10 @@ def main():
     ndev = cuda_device_count()
     ready = 1 if (ndev > 0 and compop_importable() and pyscf_importable()) else 0
     if COMM.allreduce(ready, op=MPI.MIN) == 0:
-        say("SKIP: needs a CUDA device, an importable _compop and pyscf on every rank")
+        say("SKIP: needs a CUDA device, an importable _core and pyscf on every rank")
         return 0
 
-    import _compop as q
+    from gpu_dmrg import _core as q
 
     h1, g2, ecore, nelec = integrals()
     energies = []

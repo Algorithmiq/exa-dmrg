@@ -4,7 +4,7 @@ N2/6-31G, CAS(6,6) at 1.7 Angstrom. The DMRG solves the roots of the 2Sz = 0 sec
 state-averaged run; PySCF optimizes the orbitals for the weighted average of their energies. The
 2Sz = 0 sector holds every spin, so the second root is the Ms = 0 member of the lowest triplet.
 
-    OMP_NUM_THREADS=4 PYTHONPATH=build:python python -u examples/python/excited_states.py
+    OMP_NUM_THREADS=4 uv run python -u examples/python/excited_states.py
 """
 
 from __future__ import annotations

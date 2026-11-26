@@ -27,7 +27,7 @@ from _common import compop_importable, cuda_device_count
 
 pytestmark = pytest.mark.skipif(
     not (cuda_device_count() > 0 and compop_importable()),
-    reason="needs a CUDA device and an importable _compop (GPU-only engine)",
+    reason="needs a CUDA device and an importable _core (GPU-only engine)",
 )
 
 NCAS, NELEC = 6, 6
@@ -81,7 +81,7 @@ def assert_root_rdms(rdm12s, ci, tol=1e-8):
 
 
 def session(cas, nroots, ooc, scratch):
-    import _compop
+    from gpu_dmrg import _core
 
     kw = {
         "gpu": True,
@@ -92,7 +92,7 @@ def session(cas, nroots, ooc, scratch):
     }
     if nroots != 1:
         kw["nroots"] = nroots
-    return _compop.Dmrg(cas["h1"], cas["g2"], cas["ecore"], NELEC, 0, **kw)
+    return _core.Dmrg(cas["h1"], cas["g2"], cas["ecore"], NELEC, 0, **kw)
 
 
 def assert_roots_are_fci(s, h1, cas, k):

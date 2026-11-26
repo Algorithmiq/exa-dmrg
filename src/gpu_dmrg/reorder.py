@@ -2,11 +2,11 @@
 """Orbital-order algebra for analysis and hand-made permutations.
 
 The engine chooses and applies the order of a run itself (``Dmrg(reorder=...)``,
-``DMRGCI.reorder``), and ``_compop.fiedler_order`` / ``_compop.exchange_interaction_matrix`` are
+``DMRGCI.reorder``), and ``_core.fiedler_order`` / ``_core.exchange_interaction_matrix`` are
 its ordering. What stays here is index algebra on top of that: the cost an order is chosen by,
 permuting integrals by hand, and inverting an order.
 
-Nothing here imports ``pyscf`` or ``_compop``.
+Nothing here imports ``pyscf`` or ``_core``.
 """
 
 from __future__ import annotations

@@ -56,10 +56,10 @@ class Su2Workflow(unittest.TestCase):
 
     @classmethod
     def session(cls, tag, two_s, sym="su2", **kw):
-        import _compop
+        from gpu_dmrg import _core
 
         kw.setdefault("gpu", False)
-        return _compop.Dmrg(
+        return _core.Dmrg(
             cls.h1,
             cls.g2,
             cls.ecore,

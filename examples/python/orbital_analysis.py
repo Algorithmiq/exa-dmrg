@@ -33,9 +33,7 @@ it before drawing conclusions from any of this.
 `OMP_NUM_THREADS=1` because `get_h1eff()` is not reproducible under threaded BLAS (issue #6).
 
     OMP_NUM_THREADS=1 .venv/bin/python -u examples/python/orbital_analysis.py --bond 32
-    OMP_NUM_THREADS=1 local/dgpu.sh env \\
-        PYTHONPATH=/workspaces/gpu-dmrg/build-container:/workspaces/gpu-dmrg/python \\
-        /opt/venv/bin/python -u examples/python/orbital_analysis.py
+    OMP_NUM_THREADS=1 local/dgpu.sh /opt/venv/bin/python -u examples/python/orbital_analysis.py
 """
 
 from __future__ import annotations
@@ -54,17 +52,17 @@ from gpu_dmrg_scf import DMRGCI
 from pyscf import ao2mo, gto, mcscf, scf
 
 # The engine's ordering: what `DMRGCI.reorder` runs.
-_compop = _import_compop()
+_core = _import_compop()
 
 
 def fiedler_order(interaction_matrix):
     return numpy.asarray(
-        _compop.fiedler_order(numpy.ascontiguousarray(interaction_matrix, dtype=float))
+        _core.fiedler_order(numpy.ascontiguousarray(interaction_matrix, dtype=float))
     )
 
 
 def exchange_interaction_matrix(h1e, eri):
-    return numpy.asarray(_compop.exchange_interaction_matrix(h1e, eri))
+    return numpy.asarray(_core.exchange_interaction_matrix(h1e, eri))
 
 
 # N2 at 1.6 A: stretched enough that the pi system is genuinely multireference, so the S1
@@ -113,8 +111,8 @@ def energy_residual(sol, token, h1e, eri, ecore, energy, nelecas):
 
 # ------------------------------------------------------------------------ Fiedler ordering
 #
-# The ordering is not redefined here. It is the engine's (`_compop.fiedler_order`,
-# `_compop.exchange_interaction_matrix`) and is what `DMRGCI.reorder` uses, gated against numpy and
+# The ordering is not redefined here. It is the engine's (`_core.fiedler_order`,
+# `_core.exchange_interaction_matrix`) and is what `DMRGCI.reorder` uses, gated against numpy and
 # Block2 by `tests/test_orbital_reordering.py` and `examples/compop/reorder_vs_block2.py`.
 # An example that carried its own copy would be demonstrating something other than what the
 # solver does.

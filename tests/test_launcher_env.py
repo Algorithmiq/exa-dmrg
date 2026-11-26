@@ -6,7 +6,7 @@ Both decide from the environment, before anything imports `mpi4py`: a serial run
 (`gpu_device="auto"`, from the MPI shared-memory split of the communicator), gated in C++ by
 test_compop_gpu_layout.
 
-Needs no GPU, no MPI and no `_compop`.
+Needs no GPU, no MPI and no `_core`.
 """
 
 import os

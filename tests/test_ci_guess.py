@@ -28,10 +28,6 @@ from unittest import mock
 
 import numpy as np
 from _common import requires_engine
-
-sys.path.insert(
-    0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src")
-)
 import gpu_dmrg_scf
 from gpu_dmrg.pyscf import fcisolver
 from gpu_dmrg.pyscf import guess as ci_guess
@@ -82,7 +78,7 @@ def per_site(iso):
 
 
 class StubDmrg:
-    """Enough of `_compop.Dmrg` for `_solve` to complete, recording every call.
+    """Enough of `_core.Dmrg` for `_solve` to complete, recording every call.
 
     Same shape as `test_approx_schedule.StubDmrg` and for the same reason — a real object keeps
     the recorded arguments readable in a failure message — plus `trial_mps`, which is the call

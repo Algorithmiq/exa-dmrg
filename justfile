@@ -1,0 +1,127 @@
+set shell := ["bash", "-eu", "-o", "pipefail", "-c"]
+set positional-arguments
+# comments in a recipe aren't echoed and run as shell lines
+set ignore-comments
+
+# A PYTHONPATH from the shell would shadow the packages of the uv environment.
+unexport PYTHONPATH
+
+# the end of every pytest run: the summary of the tests that didn't pass, and the slowest tests above 5 s
+pytest_report := "-r aR --durations=50 --durations-min=5.0"
+
+git_cliff := "git-cliff==2.14.2"
+
+# List the recipes.
+default:
+    @just --list
+
+# Run `uv sync`, which installs every dependency group. Extra arguments go to it, e.g. `just build --all-extras`.
+build *ARGS:
+    uv sync "$@"
+
+# Apply the safe lint fixes and format the code.
+fmt:
+    # what ruff can't fix is left for `just lint` to report. The fixes first: they can leave code to reformat
+    uv run --no-sync ruff check --fix --exit-zero .
+    uv run --no-sync ruff format .
+
+# Run every hook on the whole tree.
+lint:
+    uv run --no-sync prek run --all-files
+
+# Type-check with ty.
+typecheck:
+    uv run --no-sync ty check
+
+# Run the Python tests. Extra arguments go to pytest, e.g. `just test -m "not slow"`.
+test *ARGS:
+    uv run --no-sync pytest {{ pytest_report }} "$@"
+
+# Run the C++ tests without Python. Extra arguments go to the CMake configure step.
+test-cpp *ARGS:
+    cmake --preset cpp-tests "$@"
+    cmake --build --preset cpp-tests
+    ctest --preset cpp-tests
+
+# Write coverage.xml, and coverage-cpp.xml (SonarQube) and coverage-cpp-cobertura.xml (Codecov). Linux with GCC; leaves the Coverage build installed.
+coverage *ARGS:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # gcovr reads GCC's data
+    export CXX="${CXX:-g++}"
+    # uv doesn't notice a change of build type, hence --reinstall-package.
+    # `just build --reinstall-package gpu-dmrg` restores the normal build.
+    SKBUILD_CMAKE_BUILD_TYPE=Coverage uv sync --inexact --no-default-groups --group test --group cpp-analysis \
+        --reinstall-package gpu-dmrg
+    # counters of an older build don't match the new one
+    find build -name '*.gcda' -delete
+    # every step runs, also after a failed one: the analysis wants the reports of a failing run too
+    status=0
+    uv run --no-sync coverage run -m pytest {{ pytest_report }} "$@" || status=$?
+    uv run --no-sync coverage xml || status=$?
+    uv run --no-sync coverage report || status=$?
+    { cmake --preset cpp-coverage && cmake --build --preset cpp-coverage && ctest --preset cpp-coverage; } || status=$?
+    uv run --no-sync gcovr --filter '^cpp/' --exclude '^cpp/tests/' --exclude-throw-branches \
+        --exclude-unreachable-branches --print-summary --sonarqube coverage-cpp.xml --cobertura coverage-cpp-cobertura.xml build || status=$?
+    exit $status
+
+# Run the C++ and Python tests with ASan and UBSan. Linux with GCC; leaves the sanitizer build installed.
+asan-ubsan *ARGS:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export CXX="${CXX:-g++}"
+    # uv doesn't notice a change of flags, hence --reinstall-package.
+    # `just build --reinstall-package gpu-dmrg` restores the normal build.
+    SKBUILD_CMAKE_DEFINE=GPU_DMRG_SANITIZER=asan-ubsan SKBUILD_CMAKE_BUILD_TYPE=Debug \
+        uv sync --inexact --no-default-groups --group test --reinstall-package gpu-dmrg
+    cmake --preset cpp-sanitizers
+    cmake --build --preset cpp-sanitizers
+    ctest --preset cpp-sanitizers
+    # CPython isn't instrumented: preload ASan (and libstdc++, for exceptions). CPython's leaks at exit are
+    # expected, so leak checks are off; the C++ tests check leaks.
+    LD_PRELOAD="$("$CXX" -print-file-name=libasan.so):$("$CXX" -print-file-name=libstdc++.so.6)" \
+    ASAN_OPTIONS=detect_leaks=0:detect_stack_use_after_return=1:halt_on_error=1 \
+    UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+        uv run --no-sync pytest --capture=no {{ pytest_report }} "$@"
+
+# Run the C++ tests with ThreadSanitizer, built with Clang.
+tsan:
+    # with OpenMP on Linux, set OMP_TOOL_LIBRARIES to the libarcher.so of clang++'s LLVM
+    cmake --preset cpp-tsan
+    cmake --build --preset cpp-tsan
+    ctest --preset cpp-tsan
+
+# Run the pinned clang-tidy on the C++ files given, or on every source of cpp/, one process per source.
+clang-tidy *FILES:
+    # the bindings need nanobind, so they aren't in these compile commands
+    cmake --preset cpp-tests
+    uv run --no-sync python tools/clang_tidy.py "$@"
+
+# Regenerate the type stub of the C++ extension and format it with the hooks.
+stub:
+    # the hooks fail when they change the stub: that is expected
+    uv run --no-sync python -m nanobind.stubgen --module gpu_dmrg._core --output-file src/gpu_dmrg/_core.pyi
+    -uv run --no-sync prek run --files src/gpu_dmrg/_core.pyi
+
+# Build the documentation site (Fumadocs, Node) into docs/out.
+docs:
+    cd docs && npm ci && npm run build
+
+# Serve the documentation site with live reload.
+serve-docs:
+    cd docs && npm ci && npm run dev
+
+# Build the sdist and the wheel into dist/. Extra arguments go to `uv build`.
+dist *ARGS:
+    uv build "$@"
+
+# Preview the changelog entry of the next release
+changelog:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    ref=$(sed -nE 's|.*Algorithmiq/release-tools/.github/workflows/release.yml@([^[:space:]]+).*|\1|p' \
+        .github/workflows/release.yml)
+    # git-cliff links the PR numbers through GITHUB_REPOSITORY, as in the release PR
+    repo=${GITHUB_REPOSITORY:-$(git remote get-url origin | sed -E 's#^.*github\.com[:/]##; s#\.git$##')}
+    GITHUB_REPOSITORY="$repo" uvx --from {{ git_cliff }} git-cliff --unreleased \
+        --config-url "https://raw.githubusercontent.com/Algorithmiq/release-tools/$ref/cliff.toml"

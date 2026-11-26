@@ -1,0 +1,32 @@
+name: Label pull requests
+
+# Adds the area labels of .github/labeler.yml to pull requests, from the files they change.
+#
+# The trigger is `pull_request`, not `pull_request_target` (which zizmor flags): the token of
+# a pull request from a fork is read-only, so a fork of a public repository gets no labels
+# from this workflow. That is acceptable: most repositories of the organization are private
+# or internal, where there are no pull requests from outside forks, and in a public one the
+# reviewer can add the labels by hand.
+on:
+  pull_request:
+
+# nothing by default: the job asks for the permissions it needs
+permissions: {}
+
+jobs:
+  label:
+    name: Label
+    # the job only calls the API
+    runs-on: ubuntu-slim
+    timeout-minutes: 10
+    # Dependabot's token can't write to pull requests when it runs `pull_request`, and it
+    # labels its own pull requests (`dependencies`)
+    if: github.event.pull_request.user.login != 'dependabot[bot]'
+
+    permissions:
+      contents: read
+      pull-requests: write
+
+    steps:
+      - name: Label the pull request
+        uses: actions/labeler@bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13  # v7.0.0

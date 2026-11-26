@@ -33,7 +33,7 @@ from _common import HAVE_COMPOP, HAVE_CUDA
 
 pytestmark = pytest.mark.skipif(
     not (HAVE_CUDA and HAVE_COMPOP),
-    reason="needs a CUDA device and an importable _compop (GPU-only engine)",
+    reason="needs a CUDA device and an importable _core (GPU-only engine)",
 )
 
 NCAS, NELEC = 8, 8
@@ -107,7 +107,7 @@ def cell():
 
 
 def run(cell, k, gpu, sym="u1", two_sz=0, weights=None, tuning=None, max_bond=None):
-    import _compop
+    from gpu_dmrg import _core
 
     kw = {"gpu": gpu, "nroots": k, "n_threads": 2}
     if sym != "u1":
@@ -116,7 +116,7 @@ def run(cell, k, gpu, sym="u1", two_sz=0, weights=None, tuning=None, max_bond=No
         kw["weights"] = weights
     if tuning:
         kw["tuning"] = dict(tuning)
-    s = _compop.Dmrg(cell["h1"], cell["g2"], cell["ecore"], NELEC, two_sz, **kw)
+    s = _core.Dmrg(cell["h1"], cell["g2"], cell["ecore"], NELEC, two_sz, **kw)
     m = max_bond or (LOSSLESS_U1 if sym == "u1" else LOSSLESS_SU2)
     e, _ = s.compute(max_bond=m, n_sweeps=SWEEPS, warmup_bond=16, e_conv=0.0)
     return s, e

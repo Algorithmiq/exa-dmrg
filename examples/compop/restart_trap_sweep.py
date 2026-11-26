@@ -90,12 +90,9 @@ reproduced here as documented: "OH blind spot" shows 0.0 rather than its canonic
 +2.6 mHa because this is its rotated cousin. Only cells that stay trapped under rotation carry
 signal, which here is the N2/cc-pVDZ family.
 
-Run it. Point COMPOP_MODULEPATH at the build directory you actually mean — an ordinary `import`
-wins over it, so an explicit PYTHONPATH is honoured, but leaving both unset falls back to
-<repo>/build, which is the wrong tree if you build somewhere else:
+Run it in the project environment (`just build` first):
 
-    OMP_NUM_THREADS=1 COMPOP_MODULEPATH=<repo>/build \\
-        python -u <repo>/examples/compop/restart_trap_sweep.py
+    OMP_NUM_THREADS=1 uv run python -u examples/compop/restart_trap_sweep.py
 
 OMP_NUM_THREADS=1 is mandatory, not a tuning suggestion: `get_h1eff()` is not byte-reproducible
 under threaded BLAS (issue #6), and the two runs must see identical integrals or the difference
@@ -112,29 +109,9 @@ import sys
 import numpy
 from pyscf import ao2mo, fci, gto, lib, mcscf, scf
 
-sys.path.insert(
-    0,
-    os.path.join(
-        os.path.dirname(os.path.abspath(__file__)), os.pardir, os.pardir, "python"
-    ),
-)
-# Import the extension without going through gpu_dmrg_scf: this harness drives the engine session
-# directly, and staying off the solver keeps it usable while the interface is being edited.
-# Search order matches utils._import_compop: an ordinary import first (so an explicit PYTHONPATH
-# wins), then COMPOP_MODULEPATH, then <repo>/build. Prepending the fallback unconditionally would
-# shadow a deliberately chosen build directory with whatever stale artifact sits in build/.
-try:
-    import _compop as q
-except ImportError:
-    for _p in (
-        os.environ.get("COMPOP_MODULEPATH", ""),
-        os.path.join(
-            os.path.dirname(os.path.abspath(__file__)), os.pardir, os.pardir, "build"
-        ),
-    ):
-        if _p and os.path.isdir(_p) and _p not in sys.path:
-            sys.path.append(_p)
-    import _compop as q
+# The engine session directly, without gpu_dmrg_scf: staying off the solver keeps this harness
+# usable while the interface is being edited.
+from gpu_dmrg import _core as q
 
 TOL = 1e-7  # below this the two runs are the same state
 THETA = float(os.environ.get("THETA", 0.05))

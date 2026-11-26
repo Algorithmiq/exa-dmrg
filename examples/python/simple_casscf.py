@@ -1,16 +1,8 @@
 """Smallest possible DMRG-CASSCF: O2 triplet, CAS(6,8), against pyscf's own CASSCF.
 
-No sys.path insert and no PYTHONPATH needed — install the interface once with
+Run it in the project environment (`just build` first, or `pip install .` from the checkout):
 
-    .venv/bin/pip install -e python/       # or: VIRTUAL_ENV=$PWD/.venv uv pip install -e python/
-
-after which `import gpu_dmrg_scf` works from anywhere, and the module locates the
-`_compop` extension in the repo's build/ directory by itself. Then just
-
-    OMP_NUM_THREADS=4 .venv/bin/python -u examples/python/simple_casscf.py
-
-Without the install, either add python/ to the path (`PYTHONPATH=build:python`) or do the
-sys.path insert that examples/python/dmrgscf_h8.py uses.
+    OMP_NUM_THREADS=4 uv run python -u examples/python/simple_casscf.py
 
 """
 

@@ -25,10 +25,9 @@ Do not confuse it with `project()`, its mirror image:
     project()   keeps the operator blocks, changes the bond dimension   -> extrapolation
     restart()   keeps the isometries,      changes the Hamiltonian      -> CASSCF
 
-Run it (``PYTHONPATH`` is not needed for the interface — the script adds ``<repo>/python`` to
-``sys.path`` itself; ``COMPOP_MODULEPATH`` points at the CMake build directory):
+Run it in the project environment (``just build`` first):
 
-    OMP_NUM_THREADS=1 COMPOP_MODULEPATH=<repo>/build \\
+    OMP_NUM_THREADS=1 uv run \\
         python -u <repo>/examples/python/mps_restart.py
 
 OMP_NUM_THREADS=1 is not a performance suggestion: `get_h1eff()` is not byte-reproducible
@@ -48,12 +47,6 @@ import time
 
 import numpy
 
-sys.path.insert(
-    0,
-    os.path.join(
-        os.path.dirname(os.path.abspath(__file__)), os.pardir, os.pardir, "python"
-    ),
-)
 
 import gpu_dmrg_scf
 from gpu_dmrg._engine import _import_compop

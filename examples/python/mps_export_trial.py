@@ -12,7 +12,7 @@ loaded `Mps` reports `origin='engine-env'` and refuses to be measured — see
 
 `mps_restart.py` is the same idea without the file, `restart()` inside one process.
 
-    OMP_NUM_THREADS=1 COMPOP_MODULEPATH=<repo>/build \\
+    OMP_NUM_THREADS=1 uv run \\
         python -u <repo>/examples/python/mps_export_trial.py
 
 OMP_NUM_THREADS=1 because `get_h1eff()` is not reproducible under threaded BLAS (issue #6) and
@@ -30,12 +30,6 @@ import tempfile
 
 import numpy
 
-sys.path.insert(
-    0,
-    os.path.join(
-        os.path.dirname(os.path.abspath(__file__)), os.pardir, os.pardir, "python"
-    ),
-)
 
 from gpu_dmrg._engine import _import_compop
 from gpu_dmrg.state import Mps

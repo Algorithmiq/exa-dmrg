@@ -37,11 +37,7 @@ import unittest
 
 import numpy
 from _common import requires_engine
-from pyscf import gto, mcscf, scf
-
-sys.path.insert(
-    0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src")
-)
+from pyscf import gto, lib, mcscf, scf
 from gpu_dmrg_scf import DMRGCI
 
 NCAS, NELECAS = 6, 6
@@ -301,11 +297,8 @@ class TestGatePlumbing(unittest.TestCase):
     def test_every_set_gate_reaches_the_payload(self):
         # "/tmp/x" is a marker, never opened: the gate is that the string reaches the payload.
         sol = self.solver(
-            ooc=True,
-            n_threads=2,
-            scratch_dir="/tmp/x",  # noqa: S108
-            tuning={"dav_rtol": 1e-9},
-        )
+            ooc=True, n_threads=2, scratch_dir="/tmp/x", tuning={"dav_rtol": 1e-9}
+        )  # noqa: S108
         self.assertEqual(
             sol._engine_kwargs(),
             {
@@ -356,7 +349,7 @@ class TestGatePlumbing(unittest.TestCase):
 
     @requires_engine
     def test_integral_shapes_are_checked(self):
-        import _compop
+        from gpu_dmrg import _core
 
         cases = [
             (numpy.zeros((4, 3)), numpy.zeros((4, 4, 4, 4))),
@@ -365,7 +358,7 @@ class TestGatePlumbing(unittest.TestCase):
         ]
         for h, g in cases:
             with self.subTest(h=h.shape, g=g.shape), self.assertRaises(ValueError):
-                _compop.Dmrg(h, g, 0.0, 2, 0)
+                _core.Dmrg(h, g, 0.0, 2, 0)
 
     @requires_engine
     def test_bool_gates_reject_non_bool_values(self):
@@ -461,11 +454,13 @@ class TestIntegralReproducibility(unittest.TestCase):
     def test_get_h1eff_is_not_byte_reproducible(self):
         """Not a pyscf bug: the core-energy contraction reduces in a thread-dependent order.
         It is only a problem if you assume otherwise, which this file does not."""
-        first, _ = self.mc.get_h1eff()
-        for _ in range(8):
-            again, _ = self.mc.get_h1eff()
-            if again.tobytes() != first.tobytes():
-                return
+        # threaded: the suite runs with one thread (conftest.py), which would make it reproducible
+        with lib.with_omp_threads(4):
+            first, _ = self.mc.get_h1eff()
+            for _ in range(8):
+                again, _ = self.mc.get_h1eff()
+                if again.tobytes() != first.tobytes():
+                    return
         self.skipTest(
             "get_h1eff was byte-stable over 9 calls here — the module docstring "
             "assumption is only weakened, not wrong; nothing depends on it "
@@ -482,7 +477,7 @@ class TestIntegralReproducibility(unittest.TestCase):
 
 _PROBE = """
 import sys, numpy
-from pyscf import gto, mcscf, scf
+from pyscf import gto, lib, mcscf, scf
 from gpu_dmrg_scf import DMRGCI, _import_compop
 q = _import_compop()
 mol = gto.M(atom='N 0 0 0; N 0 0 1.1', basis='sto-3g', verbose=0)

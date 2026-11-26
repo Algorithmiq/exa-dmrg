@@ -28,10 +28,6 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _common import requires_engine
-
-sys.path.insert(
-    0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src")
-)
 from gpu_dmrg.state import ci as ci_to_mps
 
 
@@ -84,18 +80,18 @@ class CiTrial(unittest.TestCase):
         return iso, max(dims), e_mps
 
     def trial(self, iso, M, n_sweeps=1):
-        import _compop
+        from gpu_dmrg import _core
 
-        s = _compop.Dmrg(self.h1e, self.eri, self.ecore, sum(self.nelec), 0, gpu=True)
+        s = _core.Dmrg(self.h1e, self.eri, self.ecore, sum(self.nelec), 0, gpu=True)
         try:
             return s.trial_mps(iso, M, n_sweeps)[0]
         finally:
             s.cleanup()
 
     def cold(self, M, n_sweeps=1):
-        import _compop
+        from gpu_dmrg import _core
 
-        s = _compop.Dmrg(self.h1e, self.eri, self.ecore, sum(self.nelec), 0, gpu=True)
+        s = _core.Dmrg(self.h1e, self.eri, self.ecore, sum(self.nelec), 0, gpu=True)
         try:
             # warmup_bond = 0 (i.e. max_bond) on purpose: the engine's BEST cold start. A cheap
             # warm-up would flatter the trial, and the point is a conservative comparison.

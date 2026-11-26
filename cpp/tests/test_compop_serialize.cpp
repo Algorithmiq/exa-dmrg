@@ -240,7 +240,13 @@ int main(int argc, char** argv) {
         DenseMatrix C(4 * L.dim(), m, 0.0);
         for (int j = 0; j < m; ++j)
             C(j, j) = 1.0;
-        const BlockC bc = blockc_from_dense(C, L.qn, L.dim(), /*sysSide=*/true);
+        // the dot-extended QN of the grown basis (sys rows l*4 + a), which blockc_from_dense reads
+        std::vector<SZ> qn_ext;
+        qn_ext.reserve(4 * static_cast<std::size_t>(L.dim()));
+        for (int l = 0; l < L.dim(); ++l)
+            for (int a = 0; a < u1.n_dot_states; ++a)
+                qn_ext.push_back(L.qn[static_cast<std::size_t>(l)] + u1.dot_qn(a));
+        const BlockC bc = blockc_from_dense(C, qn_ext, L.dim(), /*sysSide=*/true);
         const auto bytes = [&](bool header) {
             std::stringstream ss(std::ios::in | std::ios::out | std::ios::binary);
             if (header)
@@ -318,7 +324,13 @@ int main(int argc, char** argv) {
         DenseMatrix C(4 * L.dim(), 4, 0.0);
         for (int j = 0; j < 4; ++j)
             C(j, j) = 1.0;
-        const BlockC bc = blockc_from_dense(C, L.qn, L.dim(), /*sysSide=*/true);
+        // the dot-extended QN of the grown basis (sys rows l*4 + a), which blockc_from_dense reads
+        std::vector<SZ> qn_ext;
+        qn_ext.reserve(4 * static_cast<std::size_t>(L.dim()));
+        for (int l = 0; l < L.dim(); ++l)
+            for (int a = 0; a < u1.n_dot_states; ++a)
+                qn_ext.push_back(L.qn[static_cast<std::size_t>(l)] + u1.dot_qn(a));
+        const BlockC bc = blockc_from_dense(C, qn_ext, L.dim(), /*sysSide=*/true);
         const fs::path dir = fs::temp_directory_path() / ("compop_save_" + std::to_string(::getpid()));
         StateBlock centre;
         centre.roots.resize(2);

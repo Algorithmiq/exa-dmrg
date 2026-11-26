@@ -1,0 +1,17 @@
+{
+  "recommendations": [
+    "MS-vsliveshare.vsliveshare",
+    "astral-sh.ty",
+    "charliermarsh.ruff",
+    "ms-python.python",
+    "ms-toolsai.jupyter",
+    "mutantdino.resourcemonitor",
+    "ms-vscode.cmake-tools",
+    "ms-vscode.cpptools",
+    "njpwerner.autodocstring",
+    "streetsidesoftware.code-spell-checker",
+    "streetsidesoftware.code-spell-checker-scientific-terms",
+    "tamasfe.even-better-toml",
+    "vivaxy.vscode-conventional-commits"
+  ]
+}

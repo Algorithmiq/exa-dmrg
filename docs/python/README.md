@@ -3,18 +3,11 @@
 `gpu_dmrg_scf` lets stock `mcscf.CASCI` / `CASSCF` / `UCASCI` / `UCASSCF` use the `compop`
 GPU DMRG engine as their FCI solver, the way [pyscf/dmrgscf][dmrgscf] swaps in
 Block/StackBlock. It is pure Python — [gpu_dmrg/pyscf/](../../src/gpu_dmrg/pyscf) is the interface, with
-the rest of the `gpu_dmrg` package beside it (listed in [§2](#2-install-the-interface)); the
-compute lives in the `_compop` C++/CUDA extension built by CMake.
+the rest of the `gpu_dmrg` package beside it (listed in [§2](#2-the-interface)); the
+compute lives in the `gpu_dmrg._core` C++/CUDA extension built by CMake.
 
-So installation is two separate things:
-
-| | what | how |
-|---|---|---|
-| 1 | the **extension** `_compop` | built by CMake, never pip-installed (it is a build artifact) |
-| 2 | the **interface** `gpu_dmrg_scf` | `pip install -e python/` |
-
-Step 2 is optional but recommended: without it you must put `python/` on `PYTHONPATH`
-(or `sys.path`) in every script.
+One install provides both: scikit-build-core builds the **extension** `gpu_dmrg._core` with
+CMake and installs it inside the package, next to the **interface** `gpu_dmrg_scf`.
 
 > **Looking for the user-facing documentation?** The rendered
 > **[PySCF interface](../../docs/content/docs/pyscf.mdx)** chapter of the docs site is the narrative reference —
@@ -32,51 +25,43 @@ Step 2 is optional but recommended: without it you must put `python/` on `PYTHON
 - **A CUDA GPU.** The engine is GPU-only by design — there is no CPU-DMRG fallback, and
   the unmaintained CPU path gives *different* (worse-converged) energies, so it is not
   offered as one.
-- Python ≥ 3.10, plus `numpy` and `pyscf` ≥ 2.5 (pulled in by step 2).
-- The build dependencies of the engine itself: OpenBLAS, MPI (C API — a hard dependency
-  even for serial runs), OpenMP, CUDA, nanobind. See the top-level
+- Python ≥ 3.11, plus `numpy` and `pyscf` ≥ 2.5 (pulled in by step 1).
+- The build dependencies of the engine itself: CMake ≥ 3.26, OpenBLAS, MPI (C API — a hard
+  dependency even for serial runs), OpenMP, CUDA. The build fetches nanobind. See the top-level
   [README.md](../../README.md).
 
-## 1. Build the extension
+## 1. Build and install
 
 ```bash
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DUSE_CUDA=ON -DDMRG_CUDA_ARCH=native \
-      -DPython_EXECUTABLE=$PWD/.venv/bin/python
-cmake --build build --target _compop -j8
+just build        # uv sync: builds the extension, installs the package editable into .venv
 ```
 
-- `--target _compop` builds just the Python module and skips the C++ test binaries.
+Without uv, `pip install .` from the checkout builds and installs the same package into the
+active environment.
+
+- The options of the CMake build go through scikit-build-core:
+  `SKBUILD_CMAKE_DEFINE="USE_CUDA=OFF;DMRG_CUDA_ARCH=80" uv sync`, or
+  `pip install . -Ccmake.define.DMRG_CUDA_ARCH=80`.
 - `DMRG_CUDA_ARCH` defaults to `native`. Set it explicitly to cross-compile or when
   `native` misdetects: `86` (RTX 3090), `80` (A100), `90` (H100).
-- **`Python_EXECUTABLE` must point at the interpreter you will run with**, or configure
-  fails at `python -m nanobind --cmake_dir`.
 - If `nvcc` rejects your default compiler (CUDA 12.0 refuses GCC > 12, and many distros
   default to 13+), pin **both** the C++ and the nvcc host pass so one libstdc++ is used
   across the tree:
 
   ```bash
-  -DCMAKE_CXX_COMPILER=/usr/bin/g++-12 -DCMAKE_CUDA_HOST_COMPILER=/usr/bin/g++-12
+  SKBUILD_CMAKE_DEFINE="CMAKE_CXX_COMPILER=/usr/bin/g++-12;CMAKE_CUDA_HOST_COMPILER=/usr/bin/g++-12" uv sync
   ```
 
-Success looks like `build/_compop.cpython-3XX-<platform>.so`.
+§4 checks the result.
 
-## 2. Install the interface
+## 2. The interface
 
-```bash
-.venv/bin/pip install -e python/
-```
+`just build --extra gpu` (or `pip install '.[gpu]'`) also adds cupy, which
+`Mps.dets(device="gpu")` needs; the engine does not.
 
-If the venv has no `pip` — one created by `uv venv` does not — use `uv` instead:
-
-```bash
-VIRTUAL_ENV=$PWD/.venv uv pip install -e python/
-```
-
-`python/[gpu]` instead adds cupy, which `Mps.dets(device="gpu")` needs; the engine does not.
-
-**Editable (`-e`) on purpose.** The package is developed in-tree, so an editable install
-keeps `__file__` pointing at `src/gpu_dmrg/`: edits take effect with no
-reinstall, *and* the relative lookup in step 3 keeps working.
+**Editable on purpose.** `just build` installs the package editable, so edits to
+`src/gpu_dmrg/` take effect with no reinstall. `uv sync` rebuilds the extension when a C++ or
+CMake file changes.
 
 **One package, one module per concern.** The split rule is that code goes in `gpu_dmrg.pyscf`
 only if it touches a PySCF API *and* is part of the fcisolver surface; everything else has its
@@ -93,7 +78,7 @@ own module, so the interface package is the interface and nothing else.
 | `gpu_dmrg.fcidump` | writing an active space out for an external SCI solver | yes |
 | `gpu_dmrg.launch` | the launcher and the communicator a run uses | no |
 | `gpu_dmrg.reorder` | orbital-order algebra for analysis (`ordering_cost`, `reorder_integrals`, `invert_order`); the engine chooses and applies the order | no |
-| `gpu_dmrg._engine` | finding and importing the built extension | no |
+| `gpu_dmrg._engine` | importing the built extension | no |
 | `gpu_dmrg.state.ci` | CI wavefunction → right-canonical isometries | no |
 | `gpu_dmrg.state.io` | the block-sparse MPS file — save/load | no |
 | `gpu_dmrg.state.mps` | the `Mps` object over the tensors and the QN tables | no |
@@ -106,7 +91,7 @@ loads on first use (`from gpu_dmrg import Dmrg`). Further, `gpu_dmrg.pyscf`, `gp
 public names. `gpu_dmrg.scf` is an alias that re-exports `gpu_dmrg.pyscf` with the helpers it
 uses, public and private, so `from gpu_dmrg.scf import launcher_size, spin_square,
 analyze_convergence` resolves too. `launch`, `reorder`, `_engine` and the `state` modules import
-neither `pyscf` nor `_compop` at module scope.
+neither `pyscf` nor `gpu_dmrg._core` at module scope.
 
 `gpu_dmrg_scf` stays as a top-level shim: it rebinds `sys.modules` to `gpu_dmrg.scf`, so
 `import gpu_dmrg_scf` hands back that same module object and every existing import and
@@ -120,7 +105,7 @@ A module with a `__main__` demo runs with `-m`, since the imports inside the pac
 relative:
 
 ```bash
-PYTHONPATH=$PWD/python python -m gpu_dmrg.state.ci
+uv run python -m gpu_dmrg.state.ci
 ```
 
 `unrestricted_FCIDUMP` is the outbound half of the starting-guess path: it writes an active
@@ -134,7 +119,7 @@ from gpu_dmrg.fcidump import unrestricted_FCIDUMP
 
 mc = mcscf.UCASCI(mf, ncas, nelecas)
 h1, ecore = mc.get_h1eff()
-unrestricted_FCIDUMP(h1, mc.get_h2eff(), nelecas, 'active.FCIDUMP', h0=ecore)
+unrestricted_FCIDUMP(h1, mc.get_h2eff(), nelecas, "active.FCIDUMP", h0=ecore)
 ```
 
 It is a separate module rather than part of `gpu_dmrg_scf` because it shares nothing with the
@@ -146,23 +131,17 @@ happily and answers wrongly, so it is round-trip gated by
 [tests/test_unrestricted_fcidump.py](../../tests/test_unrestricted_fcidump.py) against a
 parser that places values by permutational symmetry rather than replaying the writer's loops.
 
-## 3. How `_compop` is located
+## 3. How `gpu_dmrg._core` is located
 
-The interface imports the extension lazily, on the first `kernel()` call, searching in
-this order:
-
-1. an ordinary `import _compop` — i.e. already on `PYTHONPATH`;
-2. the `DMRGCI.module_path` attribute;
-3. the `COMPOP_MODULEPATH` environment variable;
-4. **`<repo>/build`**, resolved relative to `src/gpu_dmrg/_engine.py`.
-
-Step 4 is why a plain checkout needs no environment variables at all. Use `COMPOP_MODULEPATH`
-when the build tree lives somewhere else (a container image, a shared scratch build).
+The interface imports the extension lazily, on the first `kernel()` call, as
+`gpu_dmrg._core`, which step 1 installed inside the package. No environment variables are
+needed. `DMRGCI.module_path` and `COMPOP_MODULEPATH`, which pointed at a CMake build
+directory, are deprecated and ignored: setting either emits a `DeprecationWarning`.
 
 ## 4. Verify
 
 ```bash
-python -c "
+uv run python -c "
 import gpu_dmrg_scf as G
 print('interface:', G.__file__)
 print('extension:', G._import_compop().__file__)
@@ -173,7 +152,7 @@ print('version:  ', G._import_compop().version())
 Then run the smallest end-to-end example — O2 triplet CAS(6,8) against pyscf's own CASCI:
 
 ```bash
-OMP_NUM_THREADS=4 python -u examples/python/simple_casci.py
+OMP_NUM_THREADS=4 uv run python -u examples/python/simple_casci.py
 ```
 
 ```
@@ -189,18 +168,15 @@ tiny active spaces thrash on busy-wait barriers.
 ### Run the test suite
 
 ```bash
-ctest --test-dir build -R "pyscf_contract|pyscf_dmrgci" --output-on-failure   # or, directly:
-OMP_NUM_THREADS=4 python -m pytest -q tests/
+OMP_NUM_THREADS=4 just test       # pytest over tests/, after `just build`
 ```
 
 Expect one `xfailed` and no failures — occasionally with one or two *skips* from
 `test_convergence_analysis.py`, whose trap cells are only deterministic single-threaded: the
 last-bit integral drift of #6 can move the fixed point those tests are about, so they skip with
-a reason rather than assert flakily. The two invocations above are no longer expected to agree
-case-for-case: ctest now runs one process per file at `OMP_NUM_THREADS=1`, while the direct
-`pytest tests/` run puts every file in one process — where `test_noise_escape.py`'s
-module-level `lib.num_threads(1)` happens to pin pyscf for everything collected after it, and
-`MKL_NUM_THREADS` is left alone. The three `xfail`s that
+a reason rather than assert flakily. `just test` puts every file in one process, where
+`test_noise_escape.py`'s module-level `lib.num_threads(1)` happens to pin pyscf for everything
+collected after it, and `MKL_NUM_THREADS` is left alone. The three `xfail`s that
 used to live in `test_rdm1s.py`
 were a **retained-state engine defect**, fixed 2026-08-05. Those four atoms are the regression
 gate. The one remaining `xfail` is deliberate and open: it is `KnownTrap` in
@@ -208,22 +184,17 @@ gate. The one remaining `xfail` is deliberate and open: it is `KnownTrap` in
 measured in — `noise` escapes it (see below), the xfail records what happens without one. Cases that drive the engine skip themselves cleanly when no CUDA device is
 present, so the suite stays green on a GPU-less machine.
 
-Two families of ctest gate, split by what they need:
+Two families of pytest gate, split by what they need:
 
 | gate | needs | what it covers |
 |---|---|---|
-| `pyscf_contract` | nothing — no GPU, **no built extension** | the fcisolver contract: required members, forbidden ones absent, every upstream call shape binds, the guards, both integral conventions |
-| `pyscf_dmrgci_*` | the extension; a GPU for most cases | one gate per file in `tests/`, covering everything that actually solves — RDM conventions, N2 CAS(4,4) vs dmrgscf's published reference, the engine gates, the truncated regime, and the stock-PySCF driver surfaces end to end |
+| `tests/test_contract.py` | nothing — no GPU, **no built extension** | the fcisolver contract: required members, forbidden ones absent, every upstream call shape binds, the guards, both integral conventions |
+| the other `tests/test_*.py` | the extension; a GPU for most cases | everything that actually solves — RDM conventions, N2 CAS(4,4) vs dmrgscf's published reference, the engine gates, the truncated regime, and the stock-PySCF driver surfaces end to end |
 
-`ctest -R pyscf_dmrgci` selects the whole family; `-R pyscf_dmrgci_rdm1s` selects one file. The
-gates are generated by `file(GLOB … CONFIGURE_DEPENDS tests/test_*.py)`, so a new test file
-still needs **no CMake edit** — CMake re-runs configure by itself and the new gate appears. Each
-runs at `OMP_NUM_THREADS=1` (the files whose cells sit near basin boundaries need the #6 integral
-drift pinned out); `test_engine_gates.py` is the deliberate exception at 4, since one of its cases
-*is* the sentinel watching for that drift.
-
-Splitting them was issue #20: as a single directory-wide invocation this was 519 s of a 769 s
-suite and printed nothing for 8.6 minutes, which reads as a hang.
+`just test tests/test_rdm1s.py` runs one file. pytest collects `tests/test_*.py`, so a new test
+file needs no registration. The files whose cells sit near basin boundaries need the #6 integral
+drift pinned out, so run them at `OMP_NUM_THREADS=1`; `test_engine_gates.py` is the deliberate
+exception at 4, since one of its cases *is* the sentinel watching for that drift.
 
 **Driver surfaces** ([tests/test_mcscf_drivers.py](../../tests/test_mcscf_drivers.py))
 cover what PySCF does *after* the CI solve — `cas_natorb`, `canonicalize`, `analyze`,
@@ -338,7 +309,9 @@ The remedy is `DMRGCI.noise`, a per-sweep perturbative schedule — deterministi
 hash-built, no RNG), so bit-reproducibility survives:
 
 ```python
-mc.fcisolver.noise = [1e-3]*4 + [1e-4]*2 + [1e-5]*2    # sweep s at noise[s]; the rest clean
+mc.fcisolver.noise = (
+    [1e-3] * 4 + [1e-4] * 2 + [1e-5] * 2
+)  # sweep s at noise[s]; the rest clean
 ```
 
 It fixes the OH/6-31G CAS(6,7) band that nothing else here could: +2.64e-03 at M = 16/32/40
@@ -391,7 +364,7 @@ bond-dimension ladder, get the verdict and the dw-extrapolation, and diff two ru
   ([test_approx_schedule.py](../../tests/test_approx_schedule.py)). `test_contract.py`
   proves `approx_kernel` exists and binds; nothing proved it was *cheaper*. A solver whose
   `approx_kernel` quietly ran the full schedule passes every existing test and every energy
-  assertion — it is just slower, in the inner loop of every CASSCF. A stub `_compop`
+  assertion — it is just slower, in the inner loop of every CASSCF. A stub `gpu_dmrg._core`
   records the exact `compute(...)` each entry point issues (the only way to observe `e_conv`,
   which is not stored anywhere), and a real solve at `max_bond = 24` confirms fewer sweeps is
   less work. It also pins the `tol` arithmetic, which reads backwards: pyscf passes
@@ -444,30 +417,22 @@ code paths ignore. There is no `gpu` key in the `tuning` table either, so the on
 reach the CPU executor is to assign the attribute by hand, which is what the control arm of
 that gate does and the one legitimate use.
 
-Run `pyscf_contract` first when something breaks: it is the fast one, it cannot be masked
+Run `tests/test_contract.py` first when something breaks: it is the fast one, it cannot be masked
 by a build failure, and it is what catches the *invisible* regression — adding a
 `contract_2e` or `large_ci` reroutes PySCF into dense CI algebra without failing any test
 that computes an energy.
 
-## 5. Without installing
+## 5. Running scripts
 
-Both work; the install just spares you from repeating them.
+The extension exists only in an install, so a script runs in the environment of step 1.
+`uv run` uses `.venv` without activating it:
 
 ```bash
-# add python/ to the path for one command
-OMP_NUM_THREADS=4 PYTHONPATH=build:python python -u examples/python/simple_casci.py
+OMP_NUM_THREADS=4 uv run python -u examples/python/simple_casci.py
 ```
 
-```python
-# or self-locate inside the script, as examples/python/dmrgscf_h8.py does
-import os, sys
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                '..', '..', 'python'))
-```
-
-Note that an `__init__.py` does **not** help here: it makes a directory a package, but the
-directory still has to be on `sys.path` — you would then need the repo *root* on the path
-and would import `python.gpu_dmrg_scf`, which is worse.
+Putting `src/` on `PYTHONPATH` does **not** help: it can shadow the installed package with a
+`gpu_dmrg` that has no `_core`.
 
 ## 6. Using it
 
@@ -483,8 +448,8 @@ mc.fcisolver = DMRGCI(mol, max_bond=1000, e_conv=1e-7)
 mc.kernel()
 
 # (b) shortcuts — these build the mcscf object AND install the solver
-mc = DMRGCASCI(mf, 8, 8, max_bond=1000).run()    # CASCI  + DMRG
-mc = DMRGSCF(mf, 8, 8, max_bond=1000).run()      # CASSCF + DMRG
+mc = DMRGCASCI(mf, 8, 8, max_bond=1000).run()  # CASCI  + DMRG
+mc = DMRGSCF(mf, 8, 8, max_bond=1000).run()  # CASSCF + DMRG
 
 # unrestricted: same solver class, it dispatches on the tuple integrals
 umf = scf.UHF(mol).run()
@@ -505,13 +470,13 @@ unlike the RDM family) and use the engine's types and conventions, documented in
 
 ```python
 sol = mc.fcisolver
-sol.discarded_weight()                      # dw of the last run; 0 means the MPS is exact
+sol.discarded_weight()  # dw of the last run; 0 means the MPS is exact
 sol.sweeps_done(), sol.converged
-sol.spin_square(mc.ci, mc.ncas, mc.nelecas) # ACTIVE space only — see §8 for the total
-sol.orbital_entropy()                       # norb single-orbital entropies (nats), <= ln 4
-sol.spin_orbital_entropy()                  # 2*norb, index i*2+s, s = 0 is alpha, <= ln 2
-sol.mutual_information()                    # norb x norb, I_pq = ½(S1_p + S1_q − S2_pq)
-sol.mutual_information(spin_orbital=True)   # 2*norb x 2*norb
+sol.spin_square(mc.ci, mc.ncas, mc.nelecas)  # ACTIVE space only — see §8 for the total
+sol.orbital_entropy()  # norb single-orbital entropies (nats), <= ln 4
+sol.spin_orbital_entropy()  # 2*norb, index i*2+s, s = 0 is alpha, <= ln 2
+sol.mutual_information()  # norb x norb, I_pq = ½(S1_p + S1_q − S2_pq)
+sol.mutual_information(spin_orbital=True)  # 2*norb x 2*norb
 ```
 
 ### Orbital reordering
@@ -522,11 +487,11 @@ free. The engine chooses the order, permutes the integrals into it and returns e
 your orbital order; `DMRGCI` forwards the setting:
 
 ```python
-sol.reorder = 'fiedler'       # order from the exchange integrals |(pq|qp)|. Free.
-sol.reorder = 'fiedler-mi'    # order from the MI of a probe solve. One extra small DMRG.
-sol.reorder_bond = 32         # that probe's M; default max(16, max_bond // 8)
-sol.reorder = [2, 0, 3, 1]    # an explicit order: site k holds orbital order[k]
-sol._order                    # the order the last run used
+sol.reorder = "fiedler"  # order from the exchange integrals |(pq|qp)|. Free.
+sol.reorder = "fiedler-mi"  # order from the MI of a probe solve. One extra small DMRG.
+sol.reorder_bond = 32  # that probe's M; default max(16, max_bond // 8)
+sol.reorder = [2, 0, 3, 1]  # an explicit order: site k holds orbital order[k]
+sol._order  # the order the last run used
 ```
 
 `'off'` is the default and is bit-identical to the solver without the feature. Restricted,
@@ -591,7 +556,7 @@ fresh one. That file is the block-sparse format under [Storing an MPS](#storing-
 from a CI wavefunction instead of from the warm-up's own block-Hamiltonian eigenvectors.
 
 ```python
-mc.fcisolver.ci_guess = 'cisd'        # (U)CISD on the active space, run internally
+mc.fcisolver.ci_guess = "cisd"  # (U)CISD on the active space, run internally
 ```
 
 Five forms, all funnelling through one interchange format — the determinant list:
@@ -673,16 +638,19 @@ point — and therefore every test.
 ```python
 from gpu_dmrg.state.ci import as_dets, cisd_dets, ci_to_dets, dets_to_isometries
 
-dets = cisd_dets(myci)                         # (U)CISD amplitudes, no dense FCI vector
-dets = ci_to_dets(civec, norb, nelec)          # ... or a dense CI/CASCI vector, or an SCIvector
-iso, disc = dets_to_isometries(dets, ncas, Dmax=64)            # ready for Dmrg.trial_mps
+dets = cisd_dets(myci)  # (U)CISD amplitudes, no dense FCI vector
+dets = ci_to_dets(civec, norb, nelec)  # ... or a dense CI/CASCI vector, or an SCIvector
+iso, disc = dets_to_isometries(dets, ncas, Dmax=64)  # ready for Dmrg.trial_mps
 ```
 
 `as_dets` accepts **two encodings of that list** and normalizes them to one:
 
 ```python
-[((alpha_str, beta_str), coeff), ...]   # bit strings — PySCF's format. Warns above 63 orbitals
-(occ, coeff)                            # occ an (ndet, ncas) uint8 array of 0/1/2/3, any width
+[
+    ((alpha_str, beta_str), coeff),
+    ...,
+]  # bit strings — PySCF's format. Warns above 63 orbitals
+(occ, coeff)  # occ an (ndet, ncas) uint8 array of 0/1/2/3, any width
 ```
 
 Both carry coefficients in PySCF's spin-grouped convention (all `a+` then all `b+`), and the
@@ -755,9 +723,10 @@ through `mps_to_fcivec` and contract with pyscf:
 
 ```python
 from pyscf.fci import direct_spin1
-back = mps_to_fcivec(tensors, norb, nelec)                       # undoes the eq. 13 phase
-h2e  = direct_spin1.absorb_h1e(h1e, eri, norb, nelec, .5)
-e    = back.ravel() @ direct_spin1.contract_2e(h2e, back, norb, nelec).ravel() + ecore
+
+back = mps_to_fcivec(tensors, norb, nelec)  # undoes the eq. 13 phase
+h2e = direct_spin1.absorb_h1e(h1e, eri, norb, nelec, 0.5)
+e = back.ravel() @ direct_spin1.contract_2e(h2e, back, norb, nelec).ravel() + ecore
 ```
 
 Untruncated that reproduces the source wavefunction's energy exactly (1.8e-15 on a LiH/STO-3G
@@ -771,7 +740,9 @@ operator. `Dmrg.export_isometries()` is the inverse and emits the same format.
 
 ```python
 iso, disc = dets_to_isometries(dets, ncas, Dmax=64)
-e, dw = Dmrg(h1e, eri, ecore, sum(nelec), 0, gpu=True).trial_mps(iso, max_bond=64, n_sweeps=4)
+e, dw = Dmrg(h1e, eri, ecore, sum(nelec), 0, gpu=True).trial_mps(
+    iso, max_bond=64, n_sweeps=4
+)
 ```
 
 They are validated before the session is touched — sector-ordering, sector purity of every
@@ -786,9 +757,9 @@ so it changes the basis vectors but never their span, never the singular values,
 never the trial energy (`test_ci_trial.test_the_trial_is_blind_to_the_eq13_phase` asserts this as
 an invariant). The numpy energy check above is the only place that error is ever visible.
 
-Gates: `ctest -R ci_to_mps` for the decomposition (pure numpy — neither a GPU nor the built
-extension), `ctest -R compop_trial` for the engine side (no pyscf), and `test_ci_trial.py` for the
-join.
+Gates: `tests/test_ci_to_mps.py` for the decomposition (pure numpy — neither a GPU nor the built
+extension), `ctest --preset cpp-tests -R compop_trial` for the engine side (no pyscf), and
+`tests/test_ci_trial.py` for the join.
 
 ### Storing an MPS
 
@@ -806,11 +777,11 @@ the format and the KiB is not.
 ```python
 from gpu_dmrg.state.io import save_mps, load_mps, save_isometries, load_isometries
 
-save_mps(path, tensors, bond_qs, n_elec=14, two_sz=0)     # dets_to_mps's output
+save_mps(path, tensors, bond_qs, n_elec=14, two_sz=0)  # dets_to_mps's output
 tensors, bond_qs, meta = load_mps(path)
 
-save_isometries(path, drv.export_isometries(), norb)           # the engine's env basis
-iso, meta = load_isometries(path)                              # ready for trial_mps
+save_isometries(path, drv.export_isometries(), norb)  # the engine's env basis
+iso, meta = load_isometries(path)  # ready for trial_mps
 ```
 
 `tensors` is a list of length `norb` with `None` at absent sites, so `tensors[k]` is always site
@@ -846,8 +817,10 @@ mps.sparsity()      mps.canonical_error()  mps.fci_dim()
 The solver hands one back rather than a dict of arrays, and the CAS object carries the same call:
 
 ```python
-mps = solver.export_state()      # the converged state, centre included, orbital order stamped
-mps = mc.export_state()          # DMRGSCF/DMRGCASCI, straight through to the fcisolver
+mps = (
+    solver.export_state()
+)  # the converged state, centre included, orbital order stamped
+mps = mc.export_state()  # DMRGSCF/DMRGCASCI, straight through to the fcisolver
 ```
 
 That is the whole public surface: what comes out is a wavefunction. The isometries are reachable
@@ -886,9 +859,9 @@ into an `'engine'` state that measures like a CI-built one:
 
 ```python
 drv.compute(max_bond=64, n_sweeps=8)
-mps = Mps.from_engine(drv)                    # the retained state, centre included
-mps.to_fcivec()                               # works — this one is a wavefunction
-mps.save('converged.mps.npz')
+mps = Mps.from_engine(drv)  # the retained state, centre included
+mps.to_fcivec()  # works — this one is a wavefunction
+mps.save("converged.mps.npz")
 ```
 
 The two routes do not compose into one, which is why there are two rather than a basis plus an
@@ -915,10 +888,12 @@ A spin-adapted run is read as the U(1) state of its 2Sz = 2S member. The typical
 dimension against a higher one:
 
 ```python
-lo = Mps.load('d500.mps.npz')
+lo = Mps.load("d500.mps.npz")
 drv.compute(max_bond=1200, n_sweeps=20)
-drv.overlap(lo.export_state(), drv)          # signed and not normalized; both are normalized here
-lo.overlap(drv)                               # the same
+drv.overlap(
+    lo.export_state(), drv
+)  # signed and not normalized; both are normalized here
+lo.overlap(drv)  # the same
 ```
 
 Different `(N, 2Sz)` gives 0. Different orbital counts raise, and so do two recorded orbital orders
@@ -970,8 +945,8 @@ pass, instead of searching for any — block2's `given_dets`. Same sweep with th
 it follows the one digit each determinant names, and rows sharing a prefix share its work.
 
 ```python
-occ, coeff = mps.dets(coeff_cutoff=1e-4)     # search
-occ, coeff = mps.dets(reference_set=occ)     # exactly these, on another state
+occ, coeff = mps.dets(coeff_cutoff=1e-4)  # search
+occ, coeff = mps.dets(reference_set=occ)  # exactly these, on another state
 ```
 
 No cutoff applies, so a determinant the search would have pruned comes back exact. Rows come back
@@ -985,14 +960,16 @@ amplitude is.
 for or cannot hold. None of them changes which determinants come back.
 
 ```python
-occ, coeff = mps.dets(coeff_cutoff=1e-6, device="gpu")      # on the current CUDA device
-rows, coeff = mps.dets(coeff_cutoff=1e-6, packed=True)      # (alpha, beta) strings, uint64
-occ, coeff = mps.dets(coeff_cutoff=1e-6, device="gpu", comm=comm)                # list on rank 0
-rows, coeff = mps.dets(coeff_cutoff=1e-7, device="gpu", comm=comm, gather=False) # a share a rank
+occ, coeff = mps.dets(coeff_cutoff=1e-6, device="gpu")  # on the current CUDA device
+rows, coeff = mps.dets(coeff_cutoff=1e-6, packed=True)  # (alpha, beta) strings, uint64
+occ, coeff = mps.dets(coeff_cutoff=1e-6, device="gpu", comm=comm)  # list on rank 0
+rows, coeff = mps.dets(
+    coeff_cutoff=1e-7, device="gpu", comm=comm, gather=False
+)  # a share a rank
 ```
 
 - `device="gpu"` runs the search through cupy, an optional dependency:
-  `pip install -e 'python/[gpu]'` adds `cupy-cuda12x`; for another CUDA, install its cupy. The
+  `pip install '.[gpu]'` adds `cupy-cuda12x`; for another CUDA, install its cupy. The
   frontier is held in device memory. Past `frontier_bytes`, by default 90% of the device's free
   memory, the search goes on in parts, with the rest of a level waiting on the host, so it does
   not raise. Coefficients agree with the host's to ~1e-16, and rows of equal |coeff| may come in
@@ -1092,14 +1069,13 @@ Runnable: [`examples/python/mps/`](../../examples/python/mps/) — ten short one
 `02-state_or_isometries.py` first if you only read one. `docs/content/docs/examples/mps.mdx` is the same
 material as prose.
 
-Gates: `ctest -R mps_io`, `ctest -R mps_state`, `ctest -R mps_dets` and `ctest -R mps_quimb`.
-The first three are pure numpy; the fourth skips without quimb and symmray. All are registered
-on their own rather than through the pytest directory loop for the same reason `ci_to_mps` is:
-a build failure must not be able to mask them. `ctest -R mps_dets_block2` checks
-the read-out against block2's `get_csf_coefficients`; it skips unless block2 is installed, and is
-registered so an absent block2 reports Skipped rather than green. The `device="gpu"` cases in
-these files run with cupy and a GPU and skip otherwise; the T4 job in CI installs the `[gpu]`
-extra. `ctest -R mps_dets_mpi` runs `comm=` at 2 and 3 ranks against the serial call.
+Gates: `tests/test_mps_io.py`, `tests/test_mps_state.py`, `tests/test_mps_dets.py` and
+`tests/test_mps_quimb.py`. The first three are pure numpy; the fourth skips without quimb and
+symmray. `tests/test_mps_dets_block2.py` checks the read-out against block2's
+`get_csf_coefficients`; it skips unless block2 is installed (`just build --group block2`). The
+`device="gpu"` cases in these files run with cupy and a GPU and skip otherwise; the T4 job in CI
+installs the `[gpu]` extra. `ctest --preset cpp-tests -R mps_dets_mpi` runs `comm=` at 2 and 3
+ranks against the serial call.
 
 ### Bond-dimension ladders: drive the session, not the solver
 
@@ -1113,14 +1089,14 @@ import numpy
 from gpu_dmrg import Dmrg
 from pyscf import ao2mo
 
-h1e, ecore = mc.get_h1eff()                                  # ONCE — see below
+h1e, ecore = mc.get_h1eff()  # ONCE — see below
 eri = numpy.ascontiguousarray(ao2mo.restore(1, mc.get_h2eff(), mc.ncas))
 na, nb = mc.nelecas
 drv = Dmrg(numpy.ascontiguousarray(h1e), eri, float(ecore), na + nb, na - nb, gpu=True)
 
 e, dw = drv.compute(256, 20, e_conv=1e-9)
 for m in (128, 64, 32):
-    e, dw = drv.project(m, 8, e_conv=1e-9)                   # (E, dw) pairs to extrapolate
+    e, dw = drv.project(m, 8, e_conv=1e-9)  # (E, dw) pairs to extrapolate
 ```
 
 Two reasons it is the session and not the fcisolver:
@@ -1225,9 +1201,9 @@ job, say — use the dmrgscf-native pattern instead and give it a sub-communicat
 ```python
 solo = COMM.Split(0 if rank == 0 else MPI.UNDEFINED, rank)
 if rank == 0:
-    mc = mcscf.CASCI(mf, ncas, nelecas)      # never reaches _install
+    mc = mcscf.CASCI(mf, ncas, nelecas)  # never reaches _install
     mc.fcisolver = DMRGCI(mol, max_bond=400)
-    mc.fcisolver.comm = solo                 # size 1 -> every collective is a no-op
+    mc.fcisolver.comm = solo  # size 1 -> every collective is a no-op
     e = mc.casci()[0]
 ```
 
@@ -1270,14 +1246,14 @@ energy-reconstruction invariant before trusting a gradient; the snippet is in §
 
 ## 8. Troubleshooting
 
-**`ModuleNotFoundError: No module named 'gpu_dmrg_scf'`** — step 2 was skipped, or you are
+**`ModuleNotFoundError: No module named 'gpu_dmrg_scf'`** — step 1 was skipped, or you are
 running a different interpreter than the one you installed into. Check with
-`python -c "import sys; print(sys.executable)"`.
+`python -c "import sys; print(sys.executable)"`; `uv run python` is the one of `.venv`.
 
-**`ImportError: _compop is not importable`** — step 1 was skipped or the `.so` is
-elsewhere. The message lists every directory that was searched. Note that a *sandboxed* or
-container build can report success while leaving no artifact behind: confirm with
-`ls build/*.so` before believing it.
+**`ModuleNotFoundError: No module named 'gpu_dmrg._core'`** — step 1 was skipped, or a
+`gpu_dmrg` from `src/` on `PYTHONPATH` shadows the installed one (§5). Note that a *sandboxed*
+or container build can report success while leaving no artifact behind: confirm with
+`uv run python -c "from gpu_dmrg import _core; print(_core.__file__)"` before believing it.
 
 **`TypeError` from `DMRGCI(mol, 6, 8)`** — a signature trap. `DMRGCI` is the fcisolver and
 its signature is `DMRGCI(mol=None, max_bond=1000, e_conv=1e-7, ...)`, so that call silently
@@ -1434,10 +1410,13 @@ size and is the right sanity check on any run whose RDMs you intend to use:
 
 ```python
 h1e, ecore = mc.get_h1eff()
-g2e = ao2mo.restore(1, mc.get_h2eff(), mc.ncas)          # restricted path only
+g2e = ao2mo.restore(1, mc.get_h2eff(), mc.ncas)  # restricted path only
 dm1, dm2 = mc.fcisolver.make_rdm12(mc.ci, mc.ncas, mc.nelecas)
-e_rec = (numpy.einsum('pq,pq->', h1e, dm1)
-         + 0.5 * numpy.einsum('pqrs,pqrs->', g2e, dm2) + float(ecore))
+e_rec = (
+    numpy.einsum("pq,pq->", h1e, dm1)
+    + 0.5 * numpy.einsum("pqrs,pqrs->", g2e, dm2)
+    + float(ecore)
+)
 assert abs(e_rec - mc.e_tot) < max(1e-9, 50 * mc.fcisolver.discarded_weight())
 ```
 

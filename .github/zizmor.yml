@@ -1,0 +1,11 @@
+# Configuration of zizmor, which audits the workflows in the `zizmor` hook of prek.toml:
+# https://docs.zizmor.sh/configuration/
+rules:
+  unpinned-uses:
+    config:
+      policies:
+        # The workflows and actions of release-tools are pinned by tag, as its documentation
+        # says, not by commit like the others: its releases are immutable, so a tag never
+        # moves. Dependabot updates every reference to it in one pull request (the
+        # `release-tools` group of dependabot.yml).
+        Algorithmiq/release-tools/*: ref-pin

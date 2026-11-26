@@ -2,34 +2,135 @@ name: Lint
 
 on:
   pull_request:
-  push:
-    branches:
-      - main
+  # the merge queue tests the queued changes before merging them
+  merge_group:
 
-permissions:
-  contents: read
+# nothing by default: each job asks for the permissions it needs
+permissions: {}
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  workflow-lint:
-    runs-on: ubuntu-24.04
+  lint:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+
+    permissions:
+      contents: read
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
+          # grab the history of the PR or merge group, so prek can run on a commit range
           fetch-depth: 0
+          persist-credentials: false
 
+      # The maturity-level property of the repository decides which organization rulesets
+      # apply to it, and only organization owners can change it. It has to match the level
+      # this project was generated for, so that neither changes without the other. Reading
+      # the properties needs the metadata permission, which every GITHUB_TOKEN has.
+      # yq and gh are on the runner image.
+      - name: Install the engine's system libraries
+        uses: ./.github/actions/engine-deps
+
+      - name: Check that the maturity-level property matches the template answer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          answer=$(yq '.maturity_level // ""' .copier-answers.yml)
+          if [ -z "$answer" ]; then
+            echo "::error title=maturity_level::.copier-answers.yml has no maturity_level: run 'uvx copier update --trust --skip-tasks'"
+            exit 1
+          fi
+          property=$(gh api "/repos/$REPOSITORY/properties/values" \
+            --jq '[.[] | select(.property_name == "maturity-level") | .value][0] // ""')
+          if [ "$property" = "$answer" ]; then
+            echo "The maturity-level property and the template answer agree: $answer"
+            exit 0
+          fi
+          if [ -z "$property" ]; then
+            problem="The repository has no maturity-level property"
+          else
+            problem="The maturity-level property of the repository is '$property'"
+          fi
+          echo "::error title=maturity-level::$problem, but .copier-answers.yml says maturity_level: $answer"
+          owner=${REPOSITORY%%/*}
+          payload=$(printf '{"repository_names":["%s"],"properties":[{"property_name":"maturity-level","value":"%s"}]}' \
+            "${REPOSITORY#*/}" "$answer")
+          echo
+          echo "The property decides which organization rulesets apply to the repository, so"
+          echo "only organization owners can change it. To set it to $answer, ask one to run:"
+          echo
+          echo "    echo '$payload' | gh api --method PATCH /orgs/$owner/properties/values --input -"
+          if [ -n "$property" ]; then
+            echo
+            echo "If $property is the right level, change the answer instead, and commit the result:"
+            echo
+            echo "    uvx copier update --trust --skip-tasks -d maturity_level=$property"
+          fi
+          echo
+          echo "What each level generates: https://github.com/Algorithmiq/muoturi/blob/main/docs/maturity-levels.md"
+          exit 1
+
+      # the ty hook runs `uv check`, and the uv-lock hook runs uv too
+      - name: Install the latest version of uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
+
+      - name: Install just
+        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3  # v4.0.0
+        with:
+          just-version: "1.59.0"
+
+      # ty resolves the imports against the project environment. It also checks the
+      # scripts of docs/, which import the packages of the docs group: install every
+      # group and extra, so that a group added later is there too
+      - name: Install the project
+        run: just build --locked --no-progress --all-groups --all-extras
+
+      # the stub is committed, so that ty, editors and the API reference see the compiled API. The
+      # hooks format it (the generator's output has trailing spaces and a header that ruff
+      # removes): format the generated one before comparing
+      - name: Check that the type stub of the C++ extension is up to date
+        env:
+          STUB: src/gpu_dmrg/_core.pyi
+        run: |
+          just stub
+          if [ -n "$(git status --porcelain -- "$STUB")" ]; then
+            git diff -- "$STUB"
+            echo "::error file=$STUB,title=Out-of-date type stub::$STUB doesn't match the C++ code: run 'just stub' and commit the result"
+            exit 1
+          fi
+
+      # the action installs prek itself, and caches the hook environments
       - name: Run prek for linting
-        uses: j178/prek-action@v3.0.0
+        id: prek
+        uses: j178/prek-action@7b101f8338a08d2bd6fdb3625e4e7692428763a3  # v3.1.1
         env:
           RUFF_OUTPUT_FORMAT: github
-          # no-commit-to-branch guards LOCAL commits to main; in the workflow the checkout IS main.
-          SKIP: no-commit-to-branch
+          TY_OUTPUT_FORMAT: github
+          # the gitleaks hook scans what is staged, and nothing is: the next step scans
+          # the commits instead
+          SKIP: gitleaks
         with:
-          # A pull request lints its own commits; a push to main has no base/head pair, so it
-          # lints the whole tree (an empty --from-ref makes prek exit before running any hook).
-          extra-args: ${{ github.event_name == 'pull_request' && format('--from-ref {0} --to-ref {1}', github.event.pull_request.base.sha, github.event.pull_request.head.sha) || '--all-files' }}
+          # a merge group has no pull_request payload; its range spans the PRs queued ahead too
+          extra-args: >-
+            --from-ref ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+            --to-ref ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+
+      # Scans every commit of the pull request, or of the merge group, for secrets, with the
+      # gitleaks of the hook in prek.toml (`prek exec` runs a command in the environment of
+      # a hook; prek-action caches it when the job ends), so that the version is set there only.
+      # --redact keeps the secrets out of the log. A false positive is silenced in the
+      # repository, with `gitleaks:allow` on its line or an entry of .gitleaksignore: see
+      # docs/developer-guide/secrets.md. Runs even if prek failed: a secret is worth knowing
+      # about now. Not if prek didn't run (an earlier step failed): that step installs prek.
+      - name: Scan the commits for secrets
+        if: ${{ !cancelled() && steps.prek.outcome != 'skipped' }}
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+        run: prek exec gitleaks -- gitleaks git --redact --verbose --log-opts="$BASE_SHA..$HEAD_SHA"

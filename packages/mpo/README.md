@@ -5,12 +5,13 @@ matching (Ren et al. 2020), dense and block-sparse two-site sweeps in SZ symmetr
 module `_dmrg_mpo`.
 
 It is a separate subproject with its own copy of the numerics it needs (`include/mpo/core`,
-namespace `mpo`), so the main engine can change without touching it. Build and test it with
+namespace `mpo`), so the main engine can change without touching it. Build and test it, from the
+root of the repository, with
 
 ```bash
-cmake -S . -B build -DGPU_DMRG_BUILD_MPO=ON
-cmake --build build
-ctest --test-dir build -L mpo
+cmake --preset cpp-tests -DGPU_DMRG_BUILD_MPO=ON
+cmake --build --preset cpp-tests
+ctest --preset cpp-tests -L mpo
 ```
 
 `examples/` holds the Python drivers.

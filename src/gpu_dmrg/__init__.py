@@ -17,7 +17,7 @@ The subpackages and modules stay importable by name for the code that works at t
     fcidump    an active space written out for an external SCI solver
     scf        an alias re-exporting ``gpu_dmrg.pyscf`` and the helpers above
 
-``launch``, ``reorder`` and the ``state`` modules import neither ``pyscf`` nor ``_compop`` at
+``launch``, ``reorder`` and the ``state`` modules import neither ``pyscf`` nor ``_core`` at
 module scope.
 
 `gpu_dmrg_scf` is a top-level shim for ``gpu_dmrg.scf``.
@@ -26,6 +26,8 @@ module scope.
 from __future__ import annotations
 
 from ._engine import _import_compop
+from ._version import version as __version__
+from ._version import version_tuple as __version_tuple__
 from .analysis import analyze_convergence, rdm_energy_residual
 from .pyscf import DMRGCASCI, DMRGCI, DMRGSCF, spin_square, sync_orbitals
 
@@ -52,6 +54,8 @@ __all__ = [
     "DMRGCASCI",
     "DMRGCI",
     "DMRGSCF",
+    "__version__",
+    "__version_tuple__",
     "analyze_convergence",
     "rdm_energy_residual",
     "spin_square",

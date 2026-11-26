@@ -1,68 +1,165 @@
 default_language_version.python = "python3"
+
 default_stages = ["pre-commit", "pre-push"]
 
+# The release bot writes CHANGELOG.md from the descriptions of the pull requests, code blocks
+# of the migration notes included. No hook checks it: a hook that rewrites or rejects text
+# that nobody formats would fail the bot's pull requests, and stop the release.
+exclude = "^CHANGELOG\\.md$"
+
+# `prek install` sets up these git hooks: the commit-msg one checks the commit message
+default_install_hook_types = ["pre-commit", "commit-msg"]
+
+# prek implements these hooks natively: no clone, no environment
 [[repos]]
 repo = "builtin"
 hooks = [
-    { id = "check-added-large-files" },
+    { id = "check-added-large-files", args = ["--maxkb=1024"] },
     { id = "check-case-conflict" },
+    { id = "check-executables-have-shebangs" },
+    { id = "check-illegal-windows-names" },
+    # JSON with comments, read by VS Code, the DevContainer CLI and cspell (`types`:
+    # they are tagged `json`, and the hook only takes `jsonc` files by default)
+    { id = "check-jsonc", types = ["json"], files = "(^|/)(devcontainer|settings|extensions|launch|cspell)\\.json$", args = ["--allow-trailing-commas"] },
+    # every other JSON file, notebooks included
+    { id = "check-json", exclude = "(^|/)(devcontainer|settings|extensions|launch|cspell)\\.json$" },
     { id = "check-merge-conflict" },
+    { id = "check-shebang-scripts-are-executable" },
     { id = "check-symlinks" },
     { id = "check-toml" },
-    { id = "check-yaml", args = ["--allow-multiple-documents"] },
+    # links to a line of a file on GitHub must name a commit, not a branch that moves
+    { id = "check-vcs-permalinks" },
+    # check the syntax only: mkdocs.yml has custom tags (!ENV)
+    { id = "check-yaml", args = ["--unsafe"] },
     { id = "destroyed-symlinks" },
-    { id = "end-of-file-fixer", exclude = "\\.(json)$" },
+    # keep it next to gitleaks: it also stops a key that is cut off (no `-----END` line),
+    # which gitleaks doesn't see
+    { id = "detect-private-key" },
+    { id = "end-of-file-fixer" },
+    { id = "fix-byte-order-marker" },
     { id = "mixed-line-ending" },
-    { id = "no-commit-to-branch", args = ["--pattern", "[^a-zA-Z0-9_/-]"] },
+    # main, and branch names other than letters, digits, `_`, `/` and `-`
+    { id = "no-commit-to-branch", args = ["--branch", "main", "--pattern", "[^a-zA-Z0-9_/-]"] },
     { id = "trailing-whitespace" },
 ]
 
+# not implemented by prek's builtin repository
 [[repos]]
 repo = "https://github.com/pre-commit/pre-commit-hooks"
 rev = "v6.0.0"
 hooks = [
     { id = "debug-statements" },
-    # tests/ holds seven files pytest never collects: the shared skip predicates
-    # (_common.py) and the mpirun-launched gate scripts, which CMake/ctest invokes by path.
-    # A `test_` prefix would make pytest collect them as top-level tests and would mean
-    # editing the CMake gates and the docs that name them, for no gain.
-    { id = "name-tests-test", args = [
-        "--pytest-test-first",
-    ], exclude = "^tests/cases\\.py$|^tests/(_common|comm_self_mpi|excited_states_mpi|host_dist_mpi|mpi2_driver|mpi_gate|mps_dets_mpi|twogpu_2rank|nccl_masked_2rank|parentless_grow_2rank|repro_compop_rdm_atoms)\\.py$|.*\\.json$" },
+    # the AWS secrets of the local configuration (~/.aws), if any, must not be committed,
+    # wherever they are, notebooks included (gitleaks doesn't see through their JSON)
+    { id = "detect-aws-credentials", args = ["--allow-missing-credentials"] },
     { id = "forbid-submodules" },
+    # test modules are named test_*.py; conftest.py is pytest's own name
+    # tests/ also holds files pytest never collects: the shared skip predicates (_common.py) and
+    # the mpirun-launched gate scripts, which ctest runs by path
+    { id = "name-tests-test", args = ["--pytest-test-first"], exclude = "(^|/)conftest\\.py$|^tests/(_common|comm_self_mpi|excited_states_mpi|host_dist_mpi|mpi2_driver|mpi_gate|mps_dets_mpi|twogpu_2rank|nccl_masked_2rank|parentless_grow_2rank|repro_compop_rdm_atoms)\\.py$" },
 ]
 
+# Commit messages follow Conventional Commits, with the types that the release-tools pull
+# request check accepts, so that the commit that a squash merge makes from a pull request
+# title passes the same rules. Without `--strict`, `fixup!`, `squash!` and merge commits pass.
 [[repos]]
-repo = "https://github.com/rhysd/actionlint"
-rev = "v1.7.7"
-hooks = [{ id = "actionlint" }]
+repo = "https://github.com/compilerla/conventional-pre-commit"
+rev = "v4.5.0"
+hooks = [
+    { id = "conventional-pre-commit", stages = ["commit-msg"], args = ["feat", "fix", "deprecate", "perf", "docs", "refactor", "test", "build", "ci", "chore", "style"] },
+]
+
+# Secrets: gitleaks, with the default rules plus the ones of .gitleaks.toml. The hook is
+# built from source, with Go: prek downloads the toolchain if there is none, so the first
+# run (`prek install --prepare-hooks`) takes about a minute, the next ones don't.
+# It scans what is staged, so `prek run --all-files` finds nothing: the `lint` workflow scans
+# the commits of the pull request with this same version (`prek exec gitleaks`), which is
+# why the version is set here only.
+[[repos]]
+repo = "https://github.com/gitleaks/gitleaks"
+rev = "v8.30.1"
+hooks = [{ id = "gitleaks", stages = ["pre-commit"] }]
+
+# The documentation runs the notebooks of docs/ when it is built: their outputs and
+# metadata don't belong in git
+[[repos]]
+repo = "https://github.com/kynan/nbstripout"
+rev = "0.9.1"
+hooks = [{ id = "nbstripout", files = "^docs/" }]
 
 [[repos]]
 repo = "https://github.com/astral-sh/ruff-pre-commit"
-rev = "v0.15.20"
+rev = "v0.17.5"
 hooks = [
-    { id = "ruff-check" },
-    { id = "ruff-format", args = ["--check"] },
+    { id = "ruff-check", args = ["--fix"] },
+    { id = "ruff-format" },
 ]
+
+[[repos]]
+repo = "https://github.com/astral-sh/ty-pre-commit"
+# ty version: the same as in pyproject.toml.
+rev = "v0.0.104"
+hooks = [{ id = "ty" }]
+
+# C++ and CMake: PyPI wheels, so nothing to install. Settings in .clang-format and .gersemirc
+[[repos]]
+repo = "https://github.com/pre-commit/mirrors-clang-format"
+rev = "v23.1.5"
+hooks = [{ id = "clang-format", types_or = ["c++", "c", "cuda"] }]
+
+[[repos]]
+repo = "https://github.com/BlankSpruce/gersemi-pre-commit"
+rev = "0.29.2"
+hooks = [{ id = "gersemi" }]
 
 [[repos]]
 repo = "https://github.com/astral-sh/uv-pre-commit"
-rev = "0.11.28"
+# uv version.
+rev = "0.13.8"
 hooks = [{ id = "uv-lock" }]
 
 [[repos]]
-repo = "https://github.com/pre-commit/mirrors-clang-format"
-rev = "v21.1.0"
+repo = "https://github.com/python-jsonschema/check-jsonschema"
+# >= 0.38 for the OIDC options of the registries in dependabot.yml
+rev = "0.39.0"
 hooks = [
-    { id = "clang-format", types_or = [
-        "c++",
-        "c",
-        "cuda",
-    ], verbose = true, args = [
-        "--verbose",
-    ] },
+    { id = "check-dependabot" },
+    { id = "check-github-workflows" },
+    { id = "check-github-actions" },
+    { id = "check-github-issue-forms" },
 ]
 
+[[repos]]
+repo = "https://github.com/zizmorcore/zizmor-pre-commit"
+rev = "v1.32.0"
+hooks = [
+    # the workflows and local actions only, and findings of medium severity or above
+    { id = "zizmor", files = "^\\.github/(workflows/[^/]+|actions/.+/action)\\.ya?ml$", args = ["--no-progress", "--min-severity=medium"] },
+]
+
+[[repos]]
+repo = "https://github.com/abravalheri/validate-pyproject"
+rev = "v0.27"
+hooks = [
+    # the schemas of the [tool.*] tables that validate-pyproject doesn't know itself
+    { id = "validate-pyproject", additional_dependencies = ["validate-pyproject-schema-store[all]"] },
+]
+
+[[repos]]
+repo = "https://github.com/shellcheck-py/shellcheck-py"
+rev = "v0.11.0.1-1"
+hooks = [{ id = "shellcheck", args = ["--severity=warning"] }]
+
+[[repos]]
+repo = "https://github.com/Mateusz-Grzelinski/actionlint-py"
+rev = "v1.7.12.25"
+hooks = [
+    # actionlint runs shellcheck on the run: blocks when it finds it in the environment.
+    # Keep the version in line with the shellcheck hook above.
+    { id = "actionlint", additional_dependencies = ["shellcheck-py==0.11.0.1"] },
+]
+
+# The engine's layering rules
 [[repos]]
 repo = "local"
 hooks = [

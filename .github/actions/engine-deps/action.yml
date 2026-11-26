@@ -1,0 +1,84 @@
+name: Engine dependencies
+description: >-
+  Install the system libraries that the engine links (MPI, OpenBLAS, OpenMP) from
+  tools/packages, and with `cuda: true` point the build at the CUDA toolkit of the runner.
+
+inputs:
+  cuda:
+    description: Whether the job builds the CUDA backend.
+    required: false
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - name: Install the system libraries
+      shell: bash
+      run: |
+        set -euo pipefail
+        if [[ "$RUNNER_OS" == "macOS" ]]; then
+          packages_file=tools/packages/brew.txt
+        else
+          packages_file=tools/packages/apt.txt
+        fi
+        packages=()
+        while IFS= read -r package; do
+          package="${package%%#*}"
+          package="${package%"${package##*[![:space:]]}"}"
+          [[ -n "$package" ]] && packages+=("$package")
+        done < "$packages_file"
+        if [[ "$RUNNER_OS" == "macOS" ]]; then
+          brew install "${packages[@]}"
+          openblas_prefix="$(brew --prefix openblas)"
+          libomp_prefix="$(brew --prefix libomp)"
+          openmpi_prefix="$(brew --prefix open-mpi)"
+          {
+            echo "OpenBLAS_ROOT=$openblas_prefix"
+            echo "OpenMP_ROOT=$libomp_prefix"
+            echo "MPI_HOME=$openmpi_prefix"
+            echo "CMAKE_PREFIX_PATH=$openblas_prefix;$libomp_prefix;$openmpi_prefix"
+          } >> "$GITHUB_ENV"
+        else
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends "${packages[@]}"
+        fi
+        {
+          echo "OPENBLAS_NUM_THREADS=1"
+          echo "MKL_THREADING_LAYER=GNU"
+        } >> "$GITHUB_ENV"
+
+    - name: Point the build at the CUDA toolkit
+      if: ${{ inputs.cuda == 'true' && runner.os == 'Linux' }}
+      shell: bash
+      # the paths come from the toolkit installed on the runner, not from the event
+      run: |  # zizmor: ignore[github-env]
+        set -euo pipefail
+        nvcc_path="${CUDACXX:-}"
+        if [[ -z "$nvcc_path" ]]; then
+          nvcc_path="$(command -v nvcc || true)"
+        fi
+        if [[ -z "$nvcc_path" ]]; then
+          shopt -s nullglob
+          candidates=(/usr/local/cuda/bin/nvcc /usr/local/cuda-*/bin/nvcc)
+          shopt -u nullglob
+          if (( ${#candidates[@]} == 0 )); then
+            echo "::error::the job builds the CUDA backend, but there is no nvcc"
+            exit 1
+          fi
+          nvcc_path="${candidates[0]}"
+        fi
+        # CUDA 12 supports GCC up to 12 as its host compiler on the GPU runners' image
+        if ! command -v g++-12 > /dev/null; then
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends g++-12
+        fi
+        cuda_root="$(cd "$(dirname "$nvcc_path")/.." && pwd)"
+        echo "$cuda_root/bin" >> "$GITHUB_PATH"
+        {
+          echo "CUDA_HOME=$cuda_root"
+          echo "CUDACXX=$nvcc_path"
+          echo "CC=/usr/bin/gcc-12"
+          echo "CXX=/usr/bin/g++-12"
+          echo "CUDAHOSTCXX=/usr/bin/g++-12"
+          echo "LD_LIBRARY_PATH=$cuda_root/lib64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+        } >> "$GITHUB_ENV"

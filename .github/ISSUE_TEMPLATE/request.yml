@@ -1,0 +1,11 @@
+name: Request
+description: A feature or help that a user, a partner or a researcher asks for
+labels: ["request"]
+body:
+  - type: textarea
+    id: request
+    attributes:
+      label: What do you need?
+      description: The problem you want solved, and who it affects. Leave the solution to the discussion.
+    validations:
+      required: true

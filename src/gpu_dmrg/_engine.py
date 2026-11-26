@@ -1,62 +1,36 @@
-#!/usr/bin/env python
-"""Locating and importing the built ``_compop`` extension.
+"""Importing the compiled engine, ``gpu_dmrg._core``.
 
-Nothing here imports ``pyscf``, and ``_compop`` is imported inside `_import_compop` only.
+Nothing here imports ``pyscf``, and ``_core`` is imported inside `_import_compop` only.
 """
 
 from __future__ import annotations
 
+import importlib
 import os
-import sys
-from pathlib import Path
-from types import ModuleType
+import warnings
+from typing import TYPE_CHECKING
 
-
-def _sibling_build_dir() -> str:
-    """``<repo>/build``, inferred from this file's location (``<repo>/src/gpu_dmrg/``).
-
-    The extension is a CMake build artifact, so it is never installed alongside this
-    module. Resolving it relatively is what lets a plain checkout — or an editable
-    ``pip install -e python/``, which keeps ``__file__`` in the source tree — run with no
-    environment variables at all.
-
-    Two levels up, not one: this module sits in the package, the package sits in ``src/``.
-    """
-    return str(Path(__file__).resolve().parents[2] / "build")
+if TYPE_CHECKING:
+    from types import ModuleType
 
 
 def _import_compop(module_path: str = "") -> ModuleType:
-    """Import ``_compop``, searching progressively wider for the built extension.
+    """Import the compiled engine, ``gpu_dmrg._core``.
 
-    Order: an ordinary import (already on ``PYTHONPATH``) → ``DMRGCI.module_path`` →
-    ``$COMPOP_MODULEPATH`` → ``<repo>/build``.
+    The extension is built and installed with the package (``uv sync`` or ``pip install``).
+
+    Args:
+        module_path: Deprecated and ignored, like ``$COMPOP_MODULEPATH``: they pointed at a
+            CMake build directory, which the package no longer reads.
+
+    Returns:
+        The module ``gpu_dmrg._core``.
     """
-    try:
-        import _compop
-    except ImportError:
-        pass
-    else:
-        return _compop
-    cands = [
-        p
-        for p in (module_path or os.environ.get("COMPOP_MODULEPATH", "")).split(
-            os.pathsep
+    if module_path or os.environ.get("COMPOP_MODULEPATH"):
+        warnings.warn(
+            "DMRGCI.module_path and COMPOP_MODULEPATH are deprecated and ignored: the engine is "
+            "gpu_dmrg._core, which is installed with the package",
+            DeprecationWarning,
+            stacklevel=2,
         )
-        if p
-    ]
-    cands.append(_sibling_build_dir())
-    for p in reversed(cands):
-        if Path(p).is_dir() and p not in sys.path:
-            sys.path.insert(0, p)
-    try:
-        import _compop
-    except ImportError:
-        raise ImportError(
-            "_compop is not importable. Build it with\n"
-            "    cmake --build build --target _compop -j8\n"
-            "then either put the build directory on PYTHONPATH, set COMPOP_MODULEPATH / "
-            "DMRGCI.module_path to it, or keep it at %s.\nSearched: %s"
-            % (_sibling_build_dir(), ", ".join(cands))
-        )
-    else:
-        return _compop
+    return importlib.import_module("gpu_dmrg._core")

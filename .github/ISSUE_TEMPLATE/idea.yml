@@ -1,0 +1,11 @@
+name: Idea
+description: A raw idea, which may be shaped into a pitch later
+labels: ["idea"]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What is the idea?
+      description: A few lines are enough. Ideas stay in the backlog until they are shaped and bet on, and stale ones get closed.
+    validations:
+      required: true

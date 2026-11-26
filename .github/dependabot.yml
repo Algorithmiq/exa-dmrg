@@ -1,0 +1,133 @@
+# To get started with Dependabot version updates, you'll need to specify which
+# package ecosystems to update and where the package manifests are located.
+# Please see the documentation for all configuration options:
+# https://docs.github.com/github/administering-a-repository/configuration-options-for-dependency-updates
+
+version: 2
+updates:
+  # The Python updates are grouped like the dependency groups of pyproject.toml, the other
+  # ecosystems have a single group: one pull request per group, instead of one per
+  # dependency. Security updates are not grouped: they stay one pull request per
+  # dependency. See docs/developer-guide/dependencies.md to change the groups.
+
+  # maintain dependencies for Python
+  - package-ecosystem: "uv"
+    directory: "/" # Location of package manifests
+    # run on the 1st and 15th day of the month
+    schedule:
+      interval: "cron"
+      cronjob: "0 3 1,15 * *"
+    # wait a week before proposing a new release, so that a compromised release can be
+    # caught and yanked first; security updates are not delayed
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 10
+    ignore:
+      # for all dependencies, ignore all patch updates
+      - dependency-name: "*"
+        update-types: ["version-update:semver-patch"]
+      # ruff and ty are pinned in pyproject.toml and, at the same version, in their prek hook:
+      # the two must change together, which Dependabot can't do. The update-tools workflow
+      # does it (and it updates the other hooks of prek.toml, which Dependabot doesn't read)
+      - dependency-name: "ruff"
+      - dependency-name: "ty"
+    # One group per dependency group of pyproject.toml, which lists its packages by name:
+    # Dependabot can't read the dependency groups by itself. Update the lists when the
+    # dependency groups change. A package goes in the first group that matches it, so the
+    # catch-all group comes last.
+    groups:
+      test:
+        patterns:
+          - "coverage"
+          - "pytest"
+      dev:
+        patterns:
+          - "nanobind"
+          - "prek"
+      cpp-analysis:
+        patterns:
+          - "clang-tidy"
+          - "gcovr"
+      interactive:
+        patterns:
+          - "ipykernel"
+          - "matplotlib"
+          - "pydot"
+          - "pylatexenc"
+          - "tqdm"
+      docs:
+        patterns:
+          - "black"
+          - "mkdocs"
+          - "mkdocs-gen-files"
+          - "mkdocs-jupyter"
+          - "mkdocs-literate-nav"
+          - "mkdocs-material"
+          - "mkdocs-section-index"
+          - "mkdocstrings-python"
+      # the dependencies of the package (`[project]`), and any package that the groups
+      # above don't list
+      dependencies:
+        patterns: ["*"]
+
+  # maintain dependencies for GitHub Actions
+  - package-ecosystem: "github-actions"
+    # the workflows, and the local actions, which `/` doesn't cover
+    directories:
+      - "/"
+      - "/.github/actions/*"
+    schedule:
+      interval: "monthly"
+    # wait a week before proposing a new release, so that a compromised release can be
+    # caught and yanked first; security updates are not delayed
+    cooldown:
+      default-days: 7
+    groups:
+      # one pull request moves every reference to release-tools (the workflows and the
+      # actions) to the same tag. A dependency goes in the first group that matches it, so
+      # this group comes before the catch-all
+      release-tools:
+        patterns:
+          - "Algorithmiq/release-tools*"
+      github-actions:
+        patterns: ["*"]
+
+  # maintain dependencies for DevContainer
+  - package-ecosystem: "devcontainers"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+    # wait a week before proposing a new release, so that a compromised release can be
+    # caught and yanked first; security updates are not delayed
+    cooldown:
+      default-days: 7
+    groups:
+      devcontainers:
+        patterns: ["*"]
+
+  # maintain the images in the DevContainer Dockerfile
+  - package-ecosystem: "docker"
+    directory: "/.devcontainer"
+    schedule:
+      interval: "monthly"
+    # wait a week before proposing a new release, so that a compromised release can be
+    # caught and yanked first; security updates are not delayed
+    cooldown:
+      default-days: 7
+    groups:
+      docker:
+        patterns: ["*"]
+
+  # maintain the Nix flake: the nixpkgs revision locked in flake.lock, which Dependabot
+  # needs (without the lock file there is nothing to update: see docs/developer-guide/nix.md)
+  - package-ecosystem: "nix"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+    # wait a week before proposing a new release, so that a compromised release can be
+    # caught and yanked first; security updates are not delayed
+    cooldown:
+      default-days: 7
+    groups:
+      nix:
+        patterns: ["*"]

@@ -1,0 +1,25 @@
+name: Bug
+description: Something does not work as intended
+labels: ["bug"]
+body:
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How to reproduce it
+      description: The steps, or a minimal example; the version of the package and of Python.
+  - type: dropdown
+    id: severity
+    attributes:
+      label: Severity
+      description: Your estimate. Whoever triages the issue sets the label `critical`, `high`, `medium` or `low`.
+      options:
+        - Critical - down, wrong results returned or data exposed
+        - High - key feature broken, no workaround
+        - Medium - a workaround exists
+        - Low - minor issue

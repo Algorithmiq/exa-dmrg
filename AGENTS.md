@@ -1,65 +1,192 @@
 # gpu-dmrg agent guide
 
-A DMRG solver for quantum-chemistry ground states. `compop` is the block-sparse C++20/CUDA engine and
-`src/gpu_dmrg` is the Python package with the PySCF interface. `packages/mpo/` holds an earlier MPO-based
-CPU engine as a separate subproject. `README.md` covers the build and the features.
+A DMRG solver for quantum-chemistry ground states. `compop` is the block-sparse C++20/CUDA engine
+(`cpp/`), `gpu_dmrg` the Python package with the PySCF interface (`src/gpu_dmrg`), and the
+compiled extension `gpu_dmrg._core` joins them. `packages/mpo/` holds an earlier MPO-based CPU
+engine as a separate subproject. `README.md` covers the build and the features.
 
-## Writing on GitHub
+## Maturity level
 
-- Every PR description, issue, review and comment written by an agent starts with this line,
-  followed by a blank line:
-
-  ```markdown
-  :robot: _AI text below_ :robot:
-  ```
-
-  This also holds for text an agent drafts for a person to post unchanged.
-- New work on an open PR goes in a new comment. Do not rewrite the description.
-- Commits and PR titles: `<type>(<optional scope>): <gitmoji> <description>`. Types: `feat` (minor),
-  `fix` (patch), `docs`, `style`, `refactor`, `test`, `chore`; `!` for breaking changes.
-  The scope can be related to the part of the code (e.g. `compop`, `pyscf`, `mps_dets`, `python`, `examples`). Example:
-  `feat(compop): compare same-direction sweeps for convergence`.
-- Agent commits carry `Assisted-by: <harness>:<model>` and no `Co-authored-by`.
+This project is **user-facing**, one of the maturity levels of the SDLC.
+It is software that users run on partner platforms: everything of production-grade, plus
+the partner platform requirements, data handling note and support plan in
+`docs/developer-guide/`. Ruff's security rules (`S`) are on: fix a finding, or ignore it
+with `# noqa: S...` and the reason.
 
 ## Rules
 
 - C++20, classic return types, `clang-format` with the repository configuration.
-- snake_case for functions and variables, CamelCase for classes. Only private data end in `_`, never methods.
+- snake_case for functions and variables, CamelCase for classes. Only private data end in `_`,
+  never methods.
 - Comments and docstrings are short and plain: say what the code does, add a reason only when it
   is not obvious. Capitals only for acronyms and identifiers. Design rationale goes in the PR or
   the issue.
-- Google-style Python docstrings, type hints in the code.
 - New engine features go in C++, on the engine's block-sparse form and GPU-aware. Python only
   forwards the call.
-- Vendor GPU code (CUDA runtime, cuBLAS, cuSOLVER, NCCL) lives only in `cpp/src/compop/backend/gpu` and
-  reaches the libraries through `backend/gpu/port.hpp`; a hook checks this.
+- Vendor GPU code (CUDA runtime, cuBLAS, cuSOLVER, NCCL) lives only in
+  `cpp/src/compop/backend/gpu` and reaches the libraries through `backend/gpu/port.hpp`; a hook
+  checks this.
 - Under MPI, every decision that changes control flow must come out the same on all ranks.
-- Run `prek run --from-ref origin/<base> --to-ref HEAD` and the relevant tests before pushing, and
-  fix every finding. `lint.yml` runs the same hooks over the PR's commit range.
-- API changes go in `docs/content/docs/api.mdx` (written by hand) and, if relevant, the `README.md`.
+- API changes go in `docs/content/docs/api.mdx` (written by hand) and, if relevant, the
+  `README.md`.
+
+- Support Python 3.11 to 3.14.
+- Type hints on every function. Prefer builtin generics and `collections.abc` (`list[str]`,
+  `Sequence[int]`) over `typing` aliases.
+- Google-style docstrings without type annotations; types go in the type hints. Explain the
+  algorithmic approach where the code implements one, and comment invariants and non-obvious
+  choices only. Never narrate the code.
+- Style is what ruff enforces with the configuration in `pyproject.toml`; don't restate or
+  override it. Among others, every module starts with `from __future__ import annotations`, and
+  imports go at the top of the module.
+- Log with `structlog` instead of `print`.
+- New behaviour comes with tests, including its edge cases. Mark tests that take more than a few
+  seconds with `@pytest.mark.slow`.
+- **Run `just lint` and the relevant tests (`just test`) before pushing, and fix every
+  finding.** `lint.yml` runs the same hooks, so a skipped lint is a red PR. The hooks include
+  the ty type checker: `just typecheck` runs it alone, in the project environment. Fix the
+  type errors; where ty is wrong, silence the narrowest rule on the line (`# ty: ignore[rule]`)
+  with a comment saying why.
+- Run commands through the recipes of the `justfile` (`just --list`) rather than calling uv,
+  pytest, prek, CMake or the other tools directly: the recipes have the arguments that the project
+  agreed on. A command that people run more than once gets a recipe, not a line in the docs.
+  The workflows call the same recipes, so CI runs what you run: change a command in the
+  `justfile`, not in a workflow.
+- Changes to the API or user-facing behaviour (including developer workflows) are reflected in
+  `docs/` and, if relevant, the `README.md`.
+
+## Git and PRs
+
+- Commit messages and PR titles: `<type>(<optional scope>): <gitmoji> <description>`, following
+  [Conventional Commits](https://www.conventionalcommits.org). The `commit-msg` hook of
+  `prek.toml` checks commits (`prek install` sets it up), and a squash merge makes the PR title
+  the commit on `main`, so write both the same way. Types: `feat` (minor), `fix` (patch),
+  `deprecate`, `perf`, `docs`, `refactor`, `test`, `build`, `ci`, `chore`, `style`; `!` for
+  breaking changes. The scope names the part of the project that changes (`deps` for
+  dependencies, a part of the code such as `compop`, `pyscf`, `mps_dets`, `examples`, or `ci`).
+  Example: `feat(compop): ✨ compare same-direction sweeps for convergence`. Only the first five
+  types reach the changelog.
+  The PR title is the changelog entry, so write it for the users of the project. A breaking
+  change (`!`) or a deprecation needs a `## Migration` section in the PR description (the PR
+  template has it), saying what users must change, with a before and after example.
+- Agent commits carry `Assisted-by: <harness>:<model>` and no `Co-authored-by`.
+- Every PR description, issue, review and comment written by an agent starts with the line
+  `:robot: _AI text below_ :robot:`, followed by a blank line. This also holds for text an agent
+  drafts for a person to post unchanged.
+- New work on an open PR goes in a new comment. Do not rewrite the description.
+- Label the pull requests that you open `ai-assisted`: `gh pr create --label ai-assisted`. The
+  workflow `labeler.yml` adds the area labels itself.
+- Issues have one type label (`bug`, `request` or `idea`; the issue forms add it) and, for a
+  bug, a severity (`critical`, `high`, `medium`, `low`), which whoever triages it sets.
+  `pitch` marks a shaped proposal. `docs/developer-guide/commits-and-labels.md` has the details.
+- Releases belong to the release workflow of release-tools (`release.yml`, started by people
+  from the Actions tab, and `deploy.yml` for the publishing): never create a tag, a release or a
+  version bump in a commit, and don't edit `CHANGELOG.md`, which the release bot writes. A bug fix
+  for the current release gets the `backport` label. `docs/developer-guide/releasing.md` has the
+  details.
+- A new dependency whose license is outside the policy fails the `Licenses` workflow (and would
+  stop a release). Replace the dependency. Don't add it to `.github/license-exceptions.yml`
+  on your own: an exception needs its reason and a reviewer's approval, see
+  `docs/developer-guide/sbom-and-licenses.md`.
+- The check `Dependency scan` (an organization ruleset runs it, there is no workflow in this
+  project) fails a pull request when a runtime dependency in `uv.lock` has a high, critical
+  or unknown-severity vulnerability, whatever the pull request changes. Upgrade the package
+  (`uv lock --upgrade-package <name>`). Don't add it to `.github/vulnerability-exceptions.toml`
+  on your own: an exception needs its approving issue and a reviewer's approval, see
+  `docs/developer-guide/dependency-scan.md`.
 
 ## Layout
 
-- `cpp/include/compop/<component>/` and `cpp/src/compop/<component>/` hold the engine (`compop`), one
-  directory per component (core, util, backend, comm, memory, store, dist, algebra, renorm, heff,
-  matvec, solver, decimate, sweep, measure, state, api). `cpp/src/` is also the include root of the
-  headers private to the engine. `cpp/src/compop/backend/gpu` holds the GPU implementations,
-  `cpp/src/compop/backend/host` what a build without a GPU links instead.
+- `cpp/include/compop/<component>/` and `cpp/src/compop/<component>/` hold the engine (`compop`),
+  one directory per component (core, util, backend, comm, memory, store, dist, algebra, renorm,
+  heff, matvec, solver, decimate, sweep, measure, state, api). `cpp/src/` is also the include root
+  of the headers private to the engine. `cpp/src/compop/backend/gpu` holds the GPU
+  implementations, `cpp/src/compop/backend/host` what a build without a GPU links instead.
+- The compiled extension `gpu_dmrg._core` is built by scikit-build-core and CMake from `cpp/`: the
+  engine, the nanobind bindings (`cpp/bindings/module.cpp`) and the C++ tests (`cpp/tests`, plain
+  executables run by ctest, with the multi-rank gates that `tests/mpi_gate.py` launches). Its type
+  stub, `src/gpu_dmrg/_core.pyi`, is generated and committed: after changing `module.cpp`,
+  regenerate it (`just stub`), or `lint.yml` fails. `docs/developer-guide/cpp.md` has the details.
+- The Python API is `src/gpu_dmrg/` (and the shim `src/gpu_dmrg_scf.py`), its tests `tests/`, the
+  shared fixtures `tests/data/`. The version comes from Git tags through `setuptools-scm`:
+  `src/gpu_dmrg/_version.py` is generated, never edit it.
 - `packages/mpo/` is the MPO/MPS engine with its own copy of the numerics it needs, built only with
   `-DGPU_DMRG_BUILD_MPO=ON` (ctest label `mpo`).
-- `src/gpu_dmrg` is the Python package, `cpp/bindings/module.cpp` its nanobind bindings.
-- `cpp/tests/*.cpp` are the C++ tests and `tests/` the pytest files; ctest runs both.
+- The release wheels are built by cibuildwheel (`build-dist.yml`) with the settings of the
+  `[tool.cibuildwheel]` tables of `pyproject.toml`, not with `CIBW_*` variables in the workflow:
+  change them there.
 - `docs/` is the documentation site (Fumadocs on Next.js): the pages are MDX files in
   `docs/content/docs`, the figures in `docs/public/figures` with their generators in
-  `docs/figures`. `docs/README.md` has the conventions. `examples/` holds the PySCF-driven runs.
-- `local/` is ignored and not part of the repository.
+  `docs/figures`. `docs/README.md` has the conventions. `docs/developer-guide/` and
+  `docs/python/` are Markdown pages that GitHub renders. `examples/` holds the PySCF-driven runs.
+- `sandbox/` and `local/` are git-ignored scratch space.
+
+## Commands
+
+The `justfile` has the commands that developers and CI run: `just --list` shows the recipes.
+`uv` manages the environment.
+
+```bash
+just build --all-groups --all-extras  # `uv sync` with these arguments
+just test -m "not slow"  # fast tests; drop -m for the whole suite
+just lint  # every prek hook on all files
+just typecheck  # ty alone
+just fmt  # the safe fixes of ruff check, then ruff format
+just test-cpp  # the C++ tests, without Python
+# regenerate the type stub after changing module.cpp, and format it
+just stub
+just clang-tidy [files]  # the pinned clang-tidy (tools/clang_tidy.py), on the files given or on every source
+just asan-ubsan  # Linux: the C++ and Python tests with ASan and UBSan (`just tsan` is for TSan)
+just docs  # build the documentation site (npm, in docs/); `just serve-docs` serves it
+```
+
+The recipes run the tools in the current environment (`uv run --no-sync`): run `just build` first,
+and again when `uv.lock` changes. `just build` installs every dependency group (`default-groups` in
+`pyproject.toml`); a workflow that runs `uv sync` or `just build` names the groups it needs.
 
 ## Notes
 
-- On a host without a GPU, ctest still passes: the C++ GPU tests fall back to the CPU path and
-  the Python engine tests skip. Test GPU changes on a machine with a device.
-- ctest runs each `tests` file as one test. A file that already fails can hide a new
-  failure inside it, so compare pytest results, not ctest names.
+- Workflows start with `permissions: {}`: each job lists what it needs. Third-party actions are pinned
+  to a commit SHA with the version in a comment (`uses: owner/repo@<sha>  # v1.2.3`), which Dependabot
+  keeps updated. `zizmor` checks both in prek. The workflows and actions of release-tools are the
+  exception: they are pinned by tag (`.github/zizmor.yml` says why), and Dependabot moves every
+  reference to the same tag in one pull request.
+- `actionlint` lints the workflows in prek, and runs `shellcheck` on their `run:` blocks. A runner
+  label it doesn't know (a self-hosted runner, or a GitHub-hosted one newer than actionlint) goes
+  in `.github/actionlint.yaml`.
+- `test.yml` runs a fast tier of the tests on pull requests. The full tier runs in the merge queue and by hand: `gh workflow run test.yml --ref <branch> -f tier=full`. `docs/developer-guide/testing.md` has the tiers.
+- Never write a token, API key or password in the code, a notebook or a test, and don't
+  paste one into a prompt: read it from the environment. The `gitleaks` hook and the `lint`
+  check scan for secrets (`.gitleaks.toml`). If one finds something, revoke the secret
+  first; a false positive gets `# gitleaks:allow` on its line or an entry in
+  `.gitleaksignore`. `docs/developer-guide/secrets.md` has the details.
+- `flake.nix` is a Nix development shell for people who use Nix (`nix develop`, or direnv
+  with `.envrc`), an alternative to the DevContainer: it provides Python, uv, git, gh and just, and
+  uv installs the rest. `flake.lock` pins nixpkgs, and Dependabot updates it: don't edit it
+  by hand, use `nix flake update`. `nix fmt` formats the Nix files, and `nix flake check`
+  builds the shell; the Nix workflow does both on the pull requests that change them.
+  `docs/developer-guide/nix.md` has the details.
+- Dependencies are locked in `uv.lock`: add them with `uv add` (or edit `pyproject.toml` and run
+  `uv lock`), and commit the lockfile.
+- Every compiled component keeps frame pointers (PEP 831). `CMakeLists.txt` includes
+  `cmake/CompilerFlags.cmake` before any target: keep that order, and don't set `CMAKE_CXX_FLAGS`
+  in a way that drops the flags. Every target of the project calls
+  `gpu_dmrg_configure_target()`, which adds the warnings. They aren't errors yet, not even in the presets: the engine has many.
+- `cmake/BuildTypeFlags.cmake` sets the defaults of the build-type flags as `CMAKE_CXX_FLAGS_<TYPE>_INIT`, so
+  that `-DCMAKE_CXX_FLAGS_<TYPE>` overrides them. Don't `set` the variable itself.
+- The extension is built in nanobind's split mode: `nanobind-backend` is a runtime dependency
+  without an upper bound, and `wheel.py-api` in `pyproject.toml` is the abi3 version of the oldest
+  Python.
+- `uv sync` rebuilds the extension when a C++ or CMake file changes. After a change of compiler or
+  flags, add `--reinstall-package gpu_dmrg`. The C++ standard is `CMAKE_CXX_STANDARD` in
+  `CMakeLists.txt` (the answer `cxx_standard`).
+- `ruff` and `ty` are pinned in `pyproject.toml` and, at the same version, in their hook in
+  `prek.toml`. Don't bump one without the other: the `update-tools` workflow opens a monthly
+  pull request that moves both. It opens another one for the `rev` of the other hooks of
+  `prek.toml`; Dependabot doesn't read that file yet.
+- On a host without a GPU, the C++ tests fall back to the CPU path and the Python engine tests
+  skip. Test GPU changes on a machine with a device. The multi-rank gates skip when `mpiexec`
+  doesn't work, which is the case of Nix's Open MPI on macOS.
 - An old `.ruff_cache` can let `ruff format` pass locally when CI fails it. Delete it when in doubt.
 - Branch names may only use letters, digits, `_`, `/` and `-`; the `no-commit-to-branch` hook
   refuses others.

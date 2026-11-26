@@ -4,7 +4,7 @@
 The package forwards them to the compiled extension and imports it on first use, so that
 `import gpu_dmrg` works without a built extension.
 
-Needs no GPU, no MPI and no `_compop`: the extension is replaced by a stand-in.
+Needs no GPU, no MPI and no `_core`: the extension is replaced by a stand-in.
 """
 
 import subprocess
@@ -21,7 +21,7 @@ class EngineNames(unittest.TestCase):
         stand_in = types.SimpleNamespace(
             **{name: object() for name in gpu_dmrg._ENGINE_NAMES}
         )
-        with mock.patch.dict(sys.modules, {"_compop": stand_in}):
+        with mock.patch.dict(sys.modules, {"gpu_dmrg._core": stand_in}):
             for name in gpu_dmrg._ENGINE_NAMES:
                 self.assertIs(getattr(gpu_dmrg, name), getattr(stand_in, name))
 
@@ -36,7 +36,7 @@ class EngineNames(unittest.TestCase):
             getattr(gpu_dmrg, "no_such_name")
 
     def test_importing_the_package_does_not_import_the_extension(self):
-        code = "import sys, gpu_dmrg; sys.exit('_compop' in sys.modules)"
+        code = "import sys, gpu_dmrg; sys.exit('_core' in sys.modules)"
         path = [p for p in sys.path if p]
         env = {"PYTHONPATH": ":".join(path)}
         run = subprocess.run([sys.executable, "-c", code], env=env, check=False)  # noqa: S603

@@ -50,9 +50,6 @@ import sys
 import numpy
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(
-    0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src")
-)
 
 from _common import (
     compop_importable,
@@ -154,7 +151,7 @@ def main():
     if COMM.allreduce(ready, op=MPI.MIN) == 0:
         say(
             "SKIP: needs a card of its own for every rank on each node (all cards visible, or "
-            "each rank masked to a different one) and an importable _compop on every rank. The "
+            "each rank masked to a different one) and an importable _core on every rank. The "
             "GPU path is the only supported one; the CPU executor is not a valid stand-in."
         )
         return 0
@@ -502,9 +499,9 @@ def main():
 
 def _probe(name):
     try:
-        import _compop
+        from gpu_dmrg import _core
 
-        return float(getattr(_compop, name)())
+        return float(getattr(_core, name)())
     except Exception:
         return 0.0
 

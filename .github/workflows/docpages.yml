@@ -1,0 +1,101 @@
+# Build the Fumadocs site in docs/ and deploy it to (private) GitHub Pages
+name: Documentation
+
+# specify which events will trigger this workflow
+on:
+  # run on all pushed to main
+  push:
+    branches:
+      - main
+  # PRs trigger for the "opened", "reopened", "synchronize" events (default) and
+  # "ready_for_review", but only when the docs can change
+  pull_request:
+    types:
+      - opened
+      - reopened
+      - synchronize # when new commits are pushed to the PR
+      - ready_for_review # when the PR is un-drafted
+    paths:
+      - docs/**
+      # the build runs `just docs`
+      - justfile
+      - .github/workflows/docpages.yml
+
+  # Allows you to run this workflow manually from the Actions tab
+  workflow_dispatch:
+
+# nothing by default: each job asks for the permissions it needs
+permissions: {}
+
+# Allow one concurrent deployment: a new push to a pull request cancels the previous run,
+# but never a deployment of main halfway
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  COLUMNS: 120
+  FORCE_COLOR: 3
+  NEXT_TELEMETRY_DISABLED: 1
+
+jobs:
+  build:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: docs/package-lock.json
+
+      - name: Install just
+        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3  # v4.0.0
+        with:
+          just-version: "1.59.0"
+
+      - name: Read the path of the Pages site
+        id: pages
+        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d  # v6.0.0
+
+      - name: Build docs
+        env:
+          # the path prefix of the Pages site ("" when it is served from the root of its host)
+          NEXT_PUBLIC_BASE_PATH: ${{ steps.pages.outputs.base_path }}
+        run: |
+          just docs
+
+      - name: Upload artifact
+        if: ${{ github.ref == 'refs/heads/main' }}
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9  # v5.0.0
+        with:
+          path: docs/out
+
+  deploy:
+    if: ${{ github.ref == 'refs/heads/main' }}
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    needs: build
+    # API calls only: the single-CPU runner is enough
+    runs-on: ubuntu-slim
+    timeout-minutes: 15
+    # the only job that deploys to GitHub Pages
+    permissions:
+      pages: write
+      id-token: write
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346  # v5.0.1

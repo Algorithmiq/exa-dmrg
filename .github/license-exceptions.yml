@@ -1,0 +1,8 @@
+# The reviewed exceptions of the license check (deploy.yml and licenses.yml): packages that
+# pass whatever their license. Every entry needs the reason it passes, and a reviewer
+# approves it in the pull request. Remove an entry when its reason no longer holds.
+#
+# One line per package, `name: reason`, the name as the check prints it. Keep the reason
+# on that line, without a colon followed by a space: the action reads the file line by
+# line, and the file is plain YAML. See docs/developer-guide/sbom-and-licenses.md
+gpu_dmrg: this package itself, which is proprietary and declares no license

@@ -13,11 +13,10 @@ both are gitignored at the repo root, but the script runs from anywhere, so a sc
 directory is what keeps them out of the tree you happen to be standing in:
 
     mkdir -p /tmp/dmrgscf-h8 && cd /tmp/dmrgscf-h8
-    OMP_NUM_THREADS=4 COMPOP_MODULEPATH=<repo>/build \\
+    OMP_NUM_THREADS=4 uv run --project <repo> \\
         python -u <repo>/examples/python/dmrgscf_h8.py
 
-``PYTHONPATH`` is not needed — the script adds ``<repo>/python`` to ``sys.path``
-itself so it runs from anywhere. Expected output:
+It runs in the project environment (``just build`` first). Expected output:
 
     DMRGCI  = -4.22363983167398 CASCI  = -4.22363983163364
     DMRGSCF = -4.23429069165237 CASSCF = -4.23429069038975
@@ -66,9 +65,6 @@ import sys
 
 from pyscf import gto, mcscf, scf
 
-sys.path.insert(
-    0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "python")
-)
 from gpu_dmrg_scf import DMRGCI, DMRGSCF
 
 # ------------------------------------------------------------------ DMRG solver

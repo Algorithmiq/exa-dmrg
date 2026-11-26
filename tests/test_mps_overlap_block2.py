@@ -21,10 +21,6 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _common import HAVE_COMPOP, HAVE_CUDA
-
-sys.path.insert(
-    0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src")
-)
 from gpu_dmrg.state import ci as ci_to_mps
 from gpu_dmrg.state import io as mps_io
 from gpu_dmrg.state.mps import Mps
@@ -38,7 +34,7 @@ except ImportError:
 
 pytestmark = pytest.mark.skipif(
     not (HAVE_BLOCK2 and HAVE_CUDA and HAVE_COMPOP),
-    reason="needs block2, a CUDA device and an importable _compop",
+    reason="needs block2, a CUDA device and an importable _core",
 )
 
 # One of each multiplicity, so a 2Sz != 0 target is contracted too.
@@ -126,13 +122,13 @@ def from_block2(drv, ket, norb):
 
 @pytest.fixture(scope="module", params=CELLS, ids=[c[0] for c in CELLS])
 def case(request, tmp_path_factory):
-    import _compop
+    from gpu_dmrg import _core
 
     name, atom, spin = request.param
     c = integrals(atom, spin)
     runs = {}
     for key, (bond, sweeps) in OURS.items():
-        s = _compop.Dmrg(
+        s = _core.Dmrg(
             c["h1e"], c["eri"], c["ecore"], c["n_elec"], c["two_sz"], gpu=True
         )
         s.compute(bond, sweeps)

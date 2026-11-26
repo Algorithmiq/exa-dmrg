@@ -37,7 +37,7 @@ if TYPE_CHECKING:
 CASObject = Any  # a CASCI / CASSCF / UCASCI / UCASSCF instance
 
 # The engine handle `_import_compop()` returns: a nanobind class out of the CMake-built
-# `_compop`, which is a build artifact rather than a distributable wheel and so is not
+# `_core`, which is a build artifact rather than a distributable wheel and so is not
 # importable at type-check time either. See `CASObject` above for the same reasoning.
 Session = Any
 
@@ -189,7 +189,7 @@ class DMRGCI(lib.StreamObject):
         and later sweeps clean — the escape from a two-site fixed point that is not
         the global one. Applies to every path a solve can take (cold,
         ``mps_restart``, ``ci_guess``, and the ``'fiedler-mi'`` probe). The engine
-        keeps the final sweep clean (``_compop.fit_noise_schedule``): ``kernel()``
+        keeps the final sweep clean (``_core.fit_noise_schedule``): ``kernel()``
         refuses a schedule as long as ``n_sweeps``, ``approx_kernel()`` and the probe
         run its first ``approx_n_sweeps - 1`` entries. A noisy final sweep leaves an
         MPS that is not the variational optimum of its own basis, and the RDMs and
@@ -338,7 +338,7 @@ class DMRGCI(lib.StreamObject):
         # synchronization from it -- and it builds the solver, so an afterwards-assigned comm
         # arrives too late for that decision.
         self.comm = comm  # mpi4py comm; None = MPI_COMM_WORLD
-        self.module_path = os.environ.get("COMPOP_MODULEPATH", "")
+        self.module_path = ""  # deprecated and ignored: the engine is gpu_dmrg._core
 
         # --- what to measure alongside the energy ---
         self.want_s2 = True
@@ -385,7 +385,7 @@ class DMRGCI(lib.StreamObject):
         log.info("")
         log.info("******** %s ********", self.__class__)
         log.info(
-            "backend = in-process _compop (%s, %s, two-site)",
+            "backend = in-process _core (%s, %s, two-site)",
             "GPU" if self.gpu else "CPU",
             "SU(2)" if self.spin_adapted else "SZ",
         )
@@ -980,7 +980,7 @@ class DMRGCI(lib.StreamObject):
         """The device the engine runs on.
 
         ``gpu_device`` when set; it is a placement decision and is left alone. ``None`` leaves
-        the choice to the engine (``gpu_device="auto"``, ``_compop.local_gpu_device``): -1, the
+        the choice to the engine (``gpu_device="auto"``, ``_core.local_gpu_device``): -1, the
         runtime default, with one rank; above one, the rank's index on its node, or 0 when it
         sees a single card (a launcher that masks each rank to its own), and the run checks that
         no two ranks share a card.

@@ -2,8 +2,8 @@
 """The launcher and the communicator a run uses.
 
 The device layout (one GPU per rank on each node) and the integral broadcast are the engine's:
-``gpu_device="auto"`` and ``_compop.local_gpu_device``, and the ``Dmrg`` constructor. Nothing
-here imports ``pyscf`` or ``_compop``; ``mpi4py`` is imported inside the function that needs it.
+``gpu_device="auto"`` and ``_core.local_gpu_device``, and the ``Dmrg`` constructor. Nothing
+here imports ``pyscf`` or ``_core``; ``mpi4py`` is imported inside the function that needs it.
 """
 
 from __future__ import annotations

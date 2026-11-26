@@ -224,8 +224,7 @@ def engine_figs():
     import sys
     import tempfile
 
-    sys.path.insert(0, "/workspaces/claude-dmrg/build")
-    import _compop as q
+    from gpu_dmrg import _core as q
     from pyscf import ao2mo, gto, scf
 
     # H2O/6-31G (13 orbitals): the classic benign QC-DMRG demonstration system — monotone,

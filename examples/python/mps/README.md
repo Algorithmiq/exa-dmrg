@@ -3,16 +3,11 @@
 Short, one idea each, all on the same cell — H2O/STO-3G with every orbital active, so pyscf's own
 CISD and FCI are available as independent references.
 
-They import `gpu_dmrg.state` directly, so either install the interface once
+They import `gpu_dmrg.state` directly, so they run in the project environment (`just build`
+first, or `pip install .` from the checkout):
 
 ```bash
-pip install -e python/
-```
-
-or point `PYTHONPATH` at it for the command:
-
-```bash
-PYTHONPATH=<repo>/python python examples/python/mps/00-save_and_load.py
+uv run python examples/python/mps/00-save_and_load.py
 ```
 
 | | | needs a GPU |
@@ -37,4 +32,4 @@ which nothing else here does: `pip install quimb symmray`.
 
 Reference documentation: [`docs/python/README.md`](../../../docs/python/README.md) for the format and the
 API, [`docs/content/docs/examples/mps.mdx`](../../../docs/content/docs/examples/mps.mdx) for the same walkthrough as prose.
-Gates: `ctest -R 'mps_io|mps_state|mps_quimb|mps_engine_state|ci_to_mps'`.
+Gates: `just test tests/test_mps_io.py tests/test_mps_state.py tests/test_mps_quimb.py tests/test_mps_engine_state.py tests/test_ci_to_mps.py`.

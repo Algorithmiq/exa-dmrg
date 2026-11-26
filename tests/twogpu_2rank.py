@@ -40,9 +40,6 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(
-    0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src")
-)
 
 from _common import (
     compop_importable,
@@ -104,11 +101,11 @@ def main():
     if COMM.allreduce(ready, op=MPI.MIN) == 0:
         say(
             "SKIP: needs a card of its own for every rank on each node (all cards visible, or "
-            "each rank masked to a different one) and an importable _compop on every rank."
+            "each rank masked to a different one) and an importable _core on every rank."
         )
         return 0
 
-    import _compop as q
+    from gpu_dmrg import _core as q
     from gpu_dmrg_scf import DMRGCASCI, DMRGCI
     from pyscf import gto, mcscf, scf
 

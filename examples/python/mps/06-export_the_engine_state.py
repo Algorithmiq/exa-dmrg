@@ -1,6 +1,6 @@
 """Take the engine's converged state out and measure it: `export_state()` / `from_engine()`.
 
-    OMP_NUM_THREADS=1 COMPOP_MODULEPATH=<repo>/build python 06-export_the_engine_state.py
+    OMP_NUM_THREADS=1 uv run python 06-export_the_engine_state.py
 
 Needs a GPU. `export_isometries()` gives a basis (see 02); `export_state()` adds the retained two-site
 centre, so what comes back is the wavefunction and `to_fcivec()` works on it.

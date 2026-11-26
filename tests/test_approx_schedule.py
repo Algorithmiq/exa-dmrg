@@ -9,7 +9,7 @@ CASSCF run.
 
 So this file asserts the schedule itself, in two layers:
 
-  * `ScheduleReachesTheEngine` — no GPU and no extension. A stub `_compop` records the
+  * `ScheduleReachesTheEngine` — no GPU and no extension. A stub `_core` records the
     exact `compute(max_bond, n_sweeps, warmup_bond, e_conv)` each entry point issues, which
     is the only way to see `e_conv` at all: it is not stored on the solver, and the observable
     consequences (sweeps used, `converged`) are indirect and system-dependent. This layer is
@@ -38,10 +38,6 @@ from unittest import mock
 import numpy
 from _common import requires_engine
 from pyscf import gto, mcscf, scf
-
-sys.path.insert(
-    0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src")
-)
 from gpu_dmrg.pyscf import fcisolver
 from gpu_dmrg_scf import DMRGCI
 
@@ -52,7 +48,7 @@ NORB, NELEC = 4, (2, 2)
 
 
 class StubDmrg:
-    """Enough of `_compop.Dmrg` for `DMRGCI._solve` to complete, recording every call.
+    """Enough of `_core.Dmrg` for `DMRGCI._solve` to complete, recording every call.
 
     Deliberately not a `mock.Mock`: `_solve` unpacks `compute()`'s return value and `_finish`
     calls three more methods, so an auto-speccing mock would need all of that configured

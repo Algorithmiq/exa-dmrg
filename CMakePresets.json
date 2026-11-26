@@ -1,0 +1,75 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": { "major": 3, "minor": 26, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "cpp-tests",
+      "displayName": "C++ library and tests, without Python",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/cpp-tests",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "GPU_DMRG_BUILD_TESTS": "ON",
+        "GPU_DMRG_WARNINGS_AS_ERRORS": "OFF"
+      }
+    },
+    {
+      "name": "cpp-sanitizers",
+      "inherits": "cpp-tests",
+      "displayName": "C++ tests with AddressSanitizer and UndefinedBehaviorSanitizer",
+      "binaryDir": "${sourceDir}/build/cpp-sanitizers",
+      "cacheVariables": {
+        "GPU_DMRG_SANITIZER": "asan-ubsan"
+      }
+    },
+    {
+      "name": "cpp-tsan",
+      "inherits": "cpp-tests",
+      "displayName": "C++ tests with ThreadSanitizer (Clang)",
+      "binaryDir": "${sourceDir}/build/cpp-tsan",
+      "cacheVariables": {
+        "CMAKE_CXX_COMPILER": "clang++",
+        "GPU_DMRG_SANITIZER": "tsan"
+      }
+    },
+    {
+      "name": "cpp-coverage",
+      "inherits": "cpp-tests",
+      "displayName": "C++ tests with gcov coverage (GCC)",
+      "binaryDir": "${sourceDir}/build/cpp-coverage",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Coverage"
+      }
+    }
+  ],
+  "buildPresets": [
+    { "name": "cpp-tests", "configurePreset": "cpp-tests" },
+    { "name": "cpp-sanitizers", "configurePreset": "cpp-sanitizers" },
+    { "name": "cpp-tsan", "configurePreset": "cpp-tsan" },
+    { "name": "cpp-coverage", "configurePreset": "cpp-coverage" }
+  ],
+  "testPresets": [
+    {
+      "name": "cpp-tests",
+      "configurePreset": "cpp-tests",
+      "output": { "outputOnFailure": true },
+      "filter": { "exclude": { "label": "long" } }
+    },
+    {
+      "name": "cpp-sanitizers",
+      "configurePreset": "cpp-sanitizers",
+      "output": { "outputOnFailure": true },
+      "environment": {
+        "ASAN_OPTIONS": "detect_stack_use_after_return=1:detect_invalid_pointer_pairs=1:check_initialization_order=1:strict_init_order=1:strict_string_checks=1:halt_on_error=1",
+        "UBSAN_OPTIONS": "halt_on_error=1:print_stacktrace=1"
+      }
+    },
+    {
+      "name": "cpp-tsan",
+      "configurePreset": "cpp-tsan",
+      "output": { "outputOnFailure": true },
+      "environment": { "TSAN_OPTIONS": "halt_on_error=1:suppressions=${sourceDir}/cpp/tests/tsan.supp" }
+    },
+    { "name": "cpp-coverage", "configurePreset": "cpp-coverage", "output": { "outputOnFailure": true } }
+  ]
+}

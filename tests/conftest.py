@@ -1,8 +1,7 @@
-"""Make `gpu_dmrg_scf`, `_compop` and `_common` importable however pytest is invoked.
+"""Make `_common` importable however pytest is invoked.
 
-ctest passes `PYTHONPATH=$<TARGET_FILE_DIR:_compop>`, but these files must also run
-straight from a checkout (`python -m pytest tests`), so the paths are added here
-rather than assumed.
+The package under test, with its compiled extension `gpu_dmrg._core`, comes from the project
+environment (`just build`); only the shared helpers of this directory need a path.
 """
 
 from __future__ import annotations
@@ -10,22 +9,13 @@ from __future__ import annotations
 import os
 import sys
 
+# One thread for the BLAS and the OpenMP of pyscf, before any of them is loaded: get_h1eff is not
+# byte-reproducible under threads, and some cells sit near the boundary of two basins.
+# test_engine_gates.py asks for threads where it watches that.
+os.environ["OMP_NUM_THREADS"] = "1"
+os.environ["MKL_NUM_THREADS"] = "1"
+os.environ["OPENBLAS_NUM_THREADS"] = "1"
+
 _HERE = os.path.dirname(os.path.abspath(__file__))
-_ROOT = os.path.normpath(os.path.join(_HERE, ".."))
-
-for _p in (
-    _HERE,  # so `import _common` works
-    os.path.join(_ROOT, "src"),
-):  # the interface under test
-    if os.path.isdir(_p) and _p not in sys.path:
-        sys.path.insert(0, _p)
-
-# The built extension, if it lives there — a FALLBACK, so it is appended rather than inserted.
-# Inserting it at the front would shadow an explicitly-provided PYTHONPATH, which is how the
-# module is selected whenever the build directory is not `<root>/build`: ctest passes
-# `PYTHONPATH=$<TARGET_FILE_DIR:_compop>`, and a container build (different compiler and CUDA
-# than the host tree) needs its own directory. A stale `<root>/build/_compop*.so` winning over
-# the one under test is silent — the tests pass, against the wrong binary.
-_BUILD = os.path.join(_ROOT, "build")
-if os.path.isdir(_BUILD) and _BUILD not in sys.path:
-    sys.path.append(_BUILD)
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)

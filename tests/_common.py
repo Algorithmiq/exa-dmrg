@@ -38,7 +38,7 @@ def compop_importable():
     try:
         # An actual import, not importlib.util.find_spec: a built-but-unloadable extension
         # (wrong CUDA, missing libmpi) must skip the gate too, and find_spec would say yes.
-        import _compop  # noqa: F401
+        from gpu_dmrg import _core  # noqa: F401
     except ImportError:
         return False
     else:
@@ -81,9 +81,9 @@ def node_gather(comm, value):
 
 def device_bus(device):
     """PCI bus id of the card `device` names (the runtime default card for -1)."""
-    import _compop
+    from gpu_dmrg import _core
 
-    return _compop.gpu_pci_bus_id(max(device, 0))
+    return _core.gpu_pci_bus_id(max(device, 0))
 
 
 def one_card_per_rank(comm):
@@ -108,11 +108,11 @@ HAVE_COMPOP = compop_importable()
 
 # The spin-adapted (sym='su2') mode solves on the host unless a device is present, so its gates
 # need the extension but no device.
-requires_engine_cpu = unittest.skipUnless(HAVE_COMPOP, "needs an importable _compop")
+requires_engine_cpu = unittest.skipUnless(HAVE_COMPOP, "needs an importable _core")
 
 requires_engine = unittest.skipUnless(
     HAVE_CUDA and HAVE_COMPOP,
-    "needs a CUDA device and an importable _compop (GPU-only engine; the CPU path is "
+    "needs a CUDA device and an importable _core (GPU-only engine; the CPU path is "
     "not a valid stand-in — its energies differ)",
 )
 

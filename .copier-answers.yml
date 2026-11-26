@@ -1,0 +1,14 @@
+# Changes here will be overwritten by Copier
+_commit: v0.16.0
+_src_path: gh:Algorithmiq/muoturi
+backend: cpp
+cxx_standard: '20'
+maturity_level: user-facing
+max_python_version: '3.15'
+min_python_version: '3.11'
+nightly_tests: true
+project_name: gpu-dmrg
+project_short_description: GPU-accelerated DMRG solver and PySCF integration
+use_codeartifact: false
+use_codecov: true
+use_wheel_obfuscation: false

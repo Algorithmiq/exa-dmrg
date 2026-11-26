@@ -8,7 +8,7 @@ available as the exact reference. The example does three things:
   3. runs DMRGCI with the guess computed internally ('cisd') and with the same determinants
      written to a file and handed back — the route an external selected-CI code would take.
 
-    OMP_NUM_THREADS=1 COMPOP_MODULEPATH=<repo>/build \\
+    OMP_NUM_THREADS=1 uv run \\
         python -u <repo>/examples/python/ci_guess_cisd.py
 
 What you should get: the MPS energy equals E(CISD) to ~1e-13, and at max_bond = 16 the trial
@@ -23,12 +23,6 @@ import tempfile
 
 import numpy
 
-sys.path.insert(
-    0,
-    os.path.join(
-        os.path.dirname(os.path.abspath(__file__)), os.pardir, os.pardir, "python"
-    ),
-)
 
 from gpu_dmrg._engine import _import_compop
 from gpu_dmrg.state import Mps

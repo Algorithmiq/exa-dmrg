@@ -8,13 +8,13 @@ Two checks (both via the Dmrg session driver — the UHF constructor overload):
      the UHF constructor, compared to pyscf FCI at the same (N, 2Sz). FCI is basis-invariant, so a
      correct spin pairing makes the DMRG (large bond) energy match FCI. THIS tests the pairing.
 
-Run inside the container:
-    ./local/scripts/dev.sh exec 'COMPOP_GPU=1 PYTHONPATH=build python -u examples/compop/uhf_check.py'
+Run in the project environment (`just build` first):
+    COMPOP_GPU=1 uv run python -u examples/compop/uhf_check.py
 """
 
 from __future__ import annotations
 
-import _compop as q
+from gpu_dmrg import _core as q
 import numpy as np
 from pyscf import ao2mo, fci, gto, scf
 

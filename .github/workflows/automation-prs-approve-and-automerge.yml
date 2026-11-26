@@ -1,0 +1,82 @@
+name: Approve and enable automerge for all automated PRs
+
+on:
+  pull_request:
+
+# nothing by default: the token of the secret below does the work, not GITHUB_TOKEN
+permissions: {}
+
+jobs:
+  handle-automated-prs:
+    # API calls only: the single-CPU runner is enough
+    runs-on: ubuntu-slim
+    timeout-minutes: 10
+
+    # only run for the PRs of this repository (not of forks), by Dependabot and GitHub Actions
+    if: >
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      (
+        github.event.pull_request.user.login == 'dependabot[bot]' ||
+        github.event.pull_request.user.login == 'github-actions[bot]'
+      )
+
+    steps:
+      # The update type is the largest change of the pull request, for a grouped one too:
+      # version-update:semver-major, -minor or -patch. Empty for the pull requests of GitHub
+      # Actions, which are reviewed like major updates.
+      - name: Read the update type of Dependabot's pull request
+        id: metadata
+        if: github.event.pull_request.user.login == 'dependabot[bot]'
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98  # v3.1.0
+        with:
+          github-token: ${{ secrets.APPROVE_AUTO_MERGE_PAT }}
+
+      # Minor and patch updates: approved, and merged (through the merge queue) as soon as the
+      # required checks pass.
+      - name: Approve the PR and enable automerge
+        if: >-
+          steps.metadata.outputs.update-type == 'version-update:semver-minor' ||
+          steps.metadata.outputs.update-type == 'version-update:semver-patch'
+        env:
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          # The organization secret APPROVE_AUTO_MERGE_PAT (also an organization Dependabot
+          # secret, which is what Dependabot PRs read). The PAT needs:
+          # - Pull requests: read and write (to approve, and to request reviews)
+          # - Contents: read and write (to enable auto-merge)
+          GH_TOKEN: ${{ secrets.APPROVE_AUTO_MERGE_PAT }}
+        run: |
+          gh pr review --approve "$PR_URL" --body "Automated approval for a minor or patch update"
+          # With the merge queue of the repository ruleset, the queue sets the merge method:
+          # gh then only warns about --squash. It is there for repositories without a queue,
+          # where gh refuses to merge non-interactively without a method.
+          gh pr merge --auto --squash "$PR_URL"
+
+      # Major updates, and the pull requests of GitHub Actions: not approved. The team of the
+      # software engineers is asked to review them.
+      # Auto-merge is enabled: the pull request is merged once it is approved.
+      - name: Ask the software engineers to review the PR
+        if: >-
+          steps.metadata.outputs.update-type != 'version-update:semver-minor' &&
+          steps.metadata.outputs.update-type != 'version-update:semver-patch'
+        env:
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          UPDATE_TYPE: ${{ steps.metadata.outputs.update-type }}
+          GH_TOKEN: ${{ secrets.APPROVE_AUTO_MERGE_PAT }}
+        run: |
+          # the request fails if the team has no access to the repository: warn and go on
+          gh pr edit "$PR_URL" --add-reviewer Algorithmiq/software-engineers \
+            || echo "::warning::Could not ask Algorithmiq/software-engineers to review $PR_URL"
+          gh pr merge --auto --squash "$PR_URL"
+          # the comment is written once: the workflow runs again at every push (Dependabot
+          # rebases whenever the base branch moves). The marker finds it, whoever else commented.
+          marker="<!-- muoturi: review requested -->"
+          comments=$(gh pr view "$PR_URL" --json comments --jq '.comments[].body')
+          if grep -qF -- "$marker" <<< "$comments"; then
+            exit 0
+          fi
+          if [[ -n "$UPDATE_TYPE" ]]; then
+            what="This is a ${UPDATE_TYPE#version-update:semver-} update, so it"
+          else
+            what="This pull request"
+          fi
+          gh pr comment "$PR_URL" --body "$what isn't approved automatically: a software engineer has to review it. Auto-merge is on: it is merged once approved."$'\n\n'"$marker"

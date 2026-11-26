@@ -32,9 +32,9 @@ def _documented() -> dict[str, str]:
 @requires_engine_cpu
 class ConfigTable(unittest.TestCase):
     def setUp(self):
-        import _compop
+        from gpu_dmrg import _core
 
-        self.fields = {f["key"]: f for f in _compop.config_fields()}
+        self.fields = {f["key"]: f for f in _core.config_fields()}
 
     def test_every_field_is_documented_with_its_environment_name(self):
         documented = _documented()
@@ -49,12 +49,12 @@ class ConfigTable(unittest.TestCase):
 
     def test_every_field_is_a_tuning_key(self):
         """An unknown key raises; every listed key is accepted with its own default."""
-        import _compop
+        from gpu_dmrg import _core
         import numpy as np
 
         h1 = np.zeros((2, 2))
         g2 = np.zeros((2, 2, 2, 2))
-        _compop.Dmrg(
+        _core.Dmrg(
             h1,
             g2,
             0.0,
@@ -64,7 +64,7 @@ class ConfigTable(unittest.TestCase):
             tuning={k: f["default"] for k, f in self.fields.items()},
         )
         with self.assertRaises(RuntimeError):
-            _compop.Dmrg(h1, g2, 0.0, 2, 0, gpu=False, tuning={"no_such_gate": 1})
+            _core.Dmrg(h1, g2, 0.0, 2, 0, gpu=False, tuning={"no_such_gate": 1})
 
 
 if __name__ == "__main__":
