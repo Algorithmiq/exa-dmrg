@@ -91,9 +91,8 @@ jobs:
       - name: Install the project
         run: just build --locked --no-progress --all-groups --all-extras
 
-      # the stub is committed, so that ty, editors and the API reference see the compiled API. The
-      # hooks format it (the generator's output has trailing spaces and a header that ruff
-      # removes): format the generated one before comparing
+      # the stub is committed, so that ty, editors and the API reference see the compiled API.
+      # The recipe formats what the generator writes as the hooks want it, then compares
       - name: Check that the type stub of the C++ extension is up to date
         env:
           STUB: src/gpu_dmrg/_core.pyi

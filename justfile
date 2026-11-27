@@ -97,11 +97,12 @@ clang-tidy *FILES:
     cmake --preset cpp-tests
     uv run --no-sync python tools/clang_tidy.py "$@"
 
-# Regenerate the type stub of the C++ extension and format it with the hooks.
+# Regenerate the type stub of the C++ extension and format it as the hooks want it.
 stub:
-    # the hooks fail when they change the stub: that is expected
     uv run --no-sync python -m nanobind.stubgen --module gpu_dmrg._core --output-file src/gpu_dmrg/_core.pyi
-    -uv run --no-sync prek run --files src/gpu_dmrg/_core.pyi
+    # the generator writes `import numpy` and dict() calls: only ruff's unsafe fixes rewrite them
+    uv run --no-sync ruff check --fix --unsafe-fixes --quiet src/gpu_dmrg/_core.pyi
+    uv run --no-sync ruff format --quiet src/gpu_dmrg/_core.pyi
 
 # Build the documentation site (Fumadocs, Node) into docs/out.
 docs:
