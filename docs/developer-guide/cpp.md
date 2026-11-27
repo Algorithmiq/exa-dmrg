@@ -179,8 +179,9 @@ variable by the system's protection.
 **clang-tidy.** `.clang-tidy` lists the checks, and clangd reads it. Run clang-tidy on the plain C++
 build, as CI does. The compile database of `uv sync` points to a temporary environment that is
 deleted after the build. `just clang-tidy cpp/src/stats.cpp` runs it on the files that you give, or on
-every source of `cpp/` without arguments. A header selects every source, which may include it, and
-the findings stay in the files that you gave. The recipe configures the preset, then
+every source of `cpp/` without arguments. A header selects the sources that include it directly, or,
+when there are none, those that include it through the fewest other headers, and every source when
+no source includes it. The findings stay in the files that you gave. The recipe configures the preset, then
 `tools/clang_tidy.py` runs one clang-tidy per source, in parallel. For one source, that is:
 
 ```
@@ -203,7 +204,7 @@ timeout. They are in `qa.yml`:
 | `asan-ubsan` | `just asan-ubsan-cpp`: the C++ tests with `cpp-sanitizers`. GCC. |
 | `asan-ubsan-python` | `just asan-ubsan-python -m "not slow"`: the fast Python tests against an extension built with `asan-ubsan`, as above. A job of its own, because with the C++ tests they don't fit in one job's time. GCC. |
 | `tsan` | `just tsan`: the C++ tests with `cpp-tsan`, built with Clang. Only these: TSan can't load into a stock CPython. |
-| `clang-tidy` | `just clang-tidy`: the pinned clang-tidy on the C++ files that changed, with the compile commands of `cpp-tests`. When a header changed, on every source of `cpp/`. Advisory: the findings are warning annotations on the lines of the files that changed, and never fail the job. |
+| `clang-tidy` | `just clang-tidy`: the pinned clang-tidy on the C++ files that changed, with the compile commands of `cpp-tests`. A header that changed is analyzed through the sources nearest to it, as above. Advisory: the findings are warning annotations on the lines of the files that changed, and never fail the job. |
 
 The four jobs that need `cpp-changes` don't run (and show as skipped) when it says no, and on a
 draft pull request.
