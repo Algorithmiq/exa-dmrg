@@ -52,7 +52,7 @@ Also look for what only makes sense inside the company, and remove it or decide 
   `pyproject.toml`, the workflows and `.github/dependabot.yml`, and the entries of
   `[tool.uv.sources]` and the dependency group `internal` that point to it. A public package
   can't depend on packages that only the private index has.
-- Links to internal pages (Notion), for example in `.github/workflows/review-checklist.md`.
+- Links to internal pages (Notion).
 - The workflows that use organization secrets and variables (`APPROVE_AUTO_MERGE_PAT`,
   `CODEARTIFACT_*`), and the SonarCloud analysis, which has no secret but relies on the
   trust that the Algorithmiq organization in SonarQube Cloud gives to the repository
