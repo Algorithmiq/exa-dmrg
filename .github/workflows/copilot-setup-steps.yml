@@ -51,4 +51,4 @@ jobs:
 
       - name: Install package
         run: |
-          just build --all-groups --all-extras
+          just build --all-groups --no-group cu12 --no-group cu13 --all-extras

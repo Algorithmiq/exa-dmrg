@@ -151,7 +151,7 @@ type stub.
 Then create the environment from the lockfile, and install the `prek` hooks:
 
 ```
-uv sync --all-groups --all-extras
+uv sync --all-groups --no-group cu12 --no-group cu13 --all-extras
 uv run prek install --prepare-hooks
 ```
 
@@ -189,7 +189,7 @@ and set up the environment as above:
 
 ```
 nix develop
-uv sync --all-groups --all-extras
+uv sync --all-groups --no-group cu12 --no-group cu13 --all-extras
 uv run prek install --prepare-hooks
 ```
 
