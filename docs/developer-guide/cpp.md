@@ -56,10 +56,15 @@ none. See [The toolchain](#the-toolchain).
 
 | Preset | What it does |
 |---|---|
-| `cpp-tests` | A debug build of the library and the Catch2 tests, with warnings as errors. |
-| `cpp-sanitizers` | The same with AddressSanitizer and UndefinedBehaviorSanitizer. |
-| `cpp-tsan` | The same with ThreadSanitizer, built with Clang. |
-| `cpp-coverage` | The same with the build type `Coverage` ([Coverage](#coverage)). |
+| `cpp-tests` | A debug build of the library and the Catch2 tests, with warnings as errors, and of the MPO engine of `packages/mpo/` with its tests (ctest label `mpo`). |
+| `cpp-sanitizers` | The same without the MPO engine, with AddressSanitizer and UndefinedBehaviorSanitizer. |
+| `cpp-tsan` | The same without the MPO engine, with ThreadSanitizer, built with Clang. |
+| `cpp-coverage` | The same without the MPO engine, with the build type `Coverage` ([Coverage](#coverage)). |
+
+The MPO engine's Python module and its two Python tests are built when the Python that CMake
+finds has nanobind: `uv run --no-sync just test-cpp` uses the one of `.venv`. The other presets
+leave the engine out: under a sanitizer its Python tests would load an instrumented module into
+a CPython that isn't, and the coverage measures `cpp/` only.
 
 `just test-cpp` configures, builds and runs the tests with the preset `cpp-tests`:
 

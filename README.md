@@ -15,7 +15,7 @@ The core engine (`compop`) is a fully **block-sparse, GPU-device-resident** impl
 σ = HΨ matvec and the block renormalization. It uses **complementary operators** to keep the
 operator count at O(K²) and forms the effective Hamiltonian on the fly (batched cuBLAS GEMMs over
 quantum-number sector blocks). An earlier MPO / Block2-style CPU engine lives in [`packages/mpo/`](packages/mpo), built
-only with `-DGPU_DMRG_BUILD_MPO=ON`.
+only with `-DGPU_DMRG_BUILD_MPO=ON`, which `just test-cpp` sets to test it.
 
 ## Features
 

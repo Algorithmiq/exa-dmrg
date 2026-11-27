@@ -45,7 +45,8 @@ set_target_properties(
       ON
 )
 
-# The Python module needs nanobind, which the main build only looks for in the wheel build.
+# The Python module needs nanobind, which the main build only looks for in the wheel build. A
+# Python without nanobind builds the C++ library and its tests only.
 if(NOT nanobind_FOUND)
   find_package(
     Python
@@ -53,18 +54,30 @@ if(NOT nanobind_FOUND)
     COMPONENTS
       Interpreter
       Development.Module
-    REQUIRED
   )
-  execute_process(
-    COMMAND
-      "${Python_EXECUTABLE}" -m nanobind --cmake_dir
-    OUTPUT_STRIP_TRAILING_WHITESPACE
-    OUTPUT_VARIABLE nanobind_ROOT
-  )
-  find_package(nanobind CONFIG REQUIRED)
+  if(Python_FOUND)
+    execute_process(
+      COMMAND
+        "${Python_EXECUTABLE}" -m nanobind --cmake_dir
+      OUTPUT_STRIP_TRAILING_WHITESPACE
+      OUTPUT_VARIABLE nanobind_ROOT
+      RESULT_VARIABLE _mpo_nanobind_result
+      ERROR_QUIET
+    )
+    if(_mpo_nanobind_result EQUAL 0)
+      find_package(nanobind CONFIG REQUIRED)
+    endif()
+  endif()
 endif()
-nanobind_add_module(_dmrg_mpo src/bindings_mpo.cpp)
-target_link_libraries(_dmrg_mpo PRIVATE dmrg_mpo)
+if(nanobind_FOUND)
+  nanobind_add_module(_dmrg_mpo src/bindings_mpo.cpp)
+  target_link_libraries(_dmrg_mpo PRIVATE dmrg_mpo)
+else()
+  message(
+    STATUS
+    "MPO engine: no nanobind in the Python found, so no Python module and no Python tests"
+  )
+endif()
 
 # --- Tests (ctest label: mpo) ------------------------------------------------
 set(MPO_DATA ${CMAKE_CURRENT_SOURCE_DIR}/tests/data)
@@ -109,29 +122,31 @@ mpo_test(dmrg_bs ${MPO_DATA}/h4_sto3g.fcidump)
 # Two-site DMRG ground-state energy against PySCF FCI.
 mpo_test(dmrg ${MPO_DATA}/h2_sto3g.fcidump -1.137283834489 ${MPO_DATA}/h4_sto3g.fcidump -2.166387448635)
 
-set(MPO_PYTHONPATH "$<TARGET_FILE_DIR:_dmrg_mpo>")
-if(NOT "$ENV{PYTHONPATH}" STREQUAL "")
-  set(MPO_PYTHONPATH "${MPO_PYTHONPATH}:$ENV{PYTHONPATH}")
+if(TARGET _dmrg_mpo)
+  set(MPO_PYTHONPATH "$<TARGET_FILE_DIR:_dmrg_mpo>")
+  if(NOT "$ENV{PYTHONPATH}" STREQUAL "")
+    set(MPO_PYTHONPATH "${MPO_PYTHONPATH}:$ENV{PYTHONPATH}")
+  endif()
+  # The extension imports and runs.
+  add_test(
+    NAME mpo_python_import
+    COMMAND
+      ${Python_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_import.py
+  )
+  # End to end from Python: FCIDUMP and PySCF to a DMRG energy.
+  add_test(
+    NAME mpo_python_driver
+    COMMAND
+      ${Python_EXECUTABLE} -m pytest -q
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_driver.py
+  )
+  set_tests_properties(
+    mpo_python_import
+    mpo_python_driver
+    PROPERTIES
+      LABELS
+        mpo
+      ENVIRONMENT
+        "PYTHONPATH=${MPO_PYTHONPATH}"
+  )
 endif()
-# The extension imports and runs.
-add_test(
-  NAME mpo_python_import
-  COMMAND
-    ${Python_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_import.py
-)
-# End to end from Python: FCIDUMP and PySCF to a DMRG energy.
-add_test(
-  NAME mpo_python_driver
-  COMMAND
-    ${Python_EXECUTABLE} -m pytest -q
-    ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_driver.py
-)
-set_tests_properties(
-  mpo_python_import
-  mpo_python_driver
-  PROPERTIES
-    LABELS
-      mpo
-    ENVIRONMENT
-      "PYTHONPATH=${MPO_PYTHONPATH}"
-)
