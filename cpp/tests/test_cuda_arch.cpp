@@ -20,12 +20,33 @@
 
 namespace {
 
+using compop::ArchCoverage;
+
+const char* name(ArchCoverage c) {
+    switch (c) {
+        case ArchCoverage::None:
+            return "None";
+        case ArchCoverage::Ptx:
+            return "Ptx";
+        case ArchCoverage::Machine:
+            return "Machine";
+        case ArchCoverage::Unknown:
+            return "Unknown";
+    }
+    return "?";
+}
+
 int failures = 0;
 
-void expect(const char* list, int major, int minor, int want) {
-    const int got = compop::architectures_cover(list, major, minor);
+void expect(const char* list, int major, int minor, ArchCoverage want) {
+    const ArchCoverage got = compop::architectures_cover(list, major, minor);
     if (got != want) {
-        std::printf("FAIL: architectures_cover(\"%s\", %d, %d) = %d, want %d\n", list, major, minor, got, want);
+        std::printf("FAIL: architectures_cover(\"%s\", %d, %d) = %s, want %s\n",
+                    list,
+                    major,
+                    minor,
+                    name(got),
+                    name(want));
         ++failures;
     }
 }
@@ -33,32 +54,35 @@ void expect(const char* list, int major, int minor, int want) {
 } // namespace
 
 int main() {
+    const ArchCoverage none = ArchCoverage::None, ptx = ArchCoverage::Ptx, machine = ArchCoverage::Machine;
     const char* wheels = "75-real;80-real;90";
-    expect(wheels, 7, 5, 1);  // T4
-    expect(wheels, 8, 0, 1);  // A100
-    expect(wheels, 8, 6, 1);  // A40, RTX 30: SASS of 8.0 runs on a higher minor
-    expect(wheels, 8, 9, 1);  // L4, L40
-    expect(wheels, 9, 0, 1);  // H100, GH200
-    expect(wheels, 7, 0, 0);  // V100: below 7.5
-    expect(wheels, 10, 0, 1); // B200: the PTX of 9.0, compiled by the driver
-    expect(wheels, 12, 0, 1); // RTX 50
+    expect(wheels, 7, 5, machine); // T4
+    expect(wheels, 8, 0, machine); // A100
+    expect(wheels, 8, 6, machine); // A40, RTX 30: SASS of 8.0 runs on a higher minor
+    expect(wheels, 8, 9, machine); // L4, L40
+    expect(wheels, 9, 0, machine); // H100, GH200
+    expect(wheels, 7, 0, none);    // V100: below 7.5
+    expect(wheels, 10, 0, ptx);    // B200: the PTX of 9.0, compiled by the driver
+    expect(wheels, 12, 0, ptx);    // RTX 50
 
     const char* sass_only = "75-real;80-real;90-real";
-    expect(sass_only, 9, 0, 1);
-    expect(sass_only, 10, 0, 0); // a new major, and no PTX
+    expect(sass_only, 9, 0, machine);
+    expect(sass_only, 10, 0, none); // a new major, and no PTX
 
-    expect("80", 8, 0, 1);  // SASS and PTX
-    expect("80", 10, 0, 1); // the PTX, compiled by the driver
-    expect("80-virtual", 9, 0, 1);
-    expect("80-virtual", 7, 5, 0);
-    expect("86-real", 8, 0, 0); // SASS runs on a higher minor only
-    expect("90a-real", 9, 0, 1);
-    expect("90a-real", 10, 0, 0);
-    expect("100f", 10, 3, 1);
-    expect("100f", 12, 0, 0);
+    expect("80", 8, 0, machine); // SASS and PTX: the SASS counts
+    expect("80", 10, 0, ptx);    // the PTX, compiled by the driver
+    expect("80-virtual", 9, 0, ptx);
+    expect("80-virtual", 8, 0, ptx);
+    expect("80-virtual", 7, 5, none);
+    expect("86-real", 8, 0, none); // SASS runs on a higher minor only
+    expect("90a-real", 9, 0, machine);
+    expect("90a-real", 10, 0, none);
+    expect("100f", 10, 3, machine);
+    expect("100f", 12, 0, none);
+    expect("80-virtual;90-real", 9, 0, machine); // machine code wins over PTX
 
-    expect("80-real;all", 8, 0, -1); // a keyword CMake didn't replace: the check is off
-    expect("", 8, 0, 0);
+    expect("80-real;all", 8, 0, ArchCoverage::Unknown); // a keyword CMake didn't replace: the check is off
+    expect("", 8, 0, none);
 
     if (failures == 0)
         std::printf("cuda_arch: all checks passed\n");
