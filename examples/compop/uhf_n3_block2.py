@@ -21,7 +21,7 @@ dimension:
   - Block2 in SZ (spin-unrestricted) symmetry: h1e=(h_a, h_b), g2e=(g_aa, g_ab, g_bb).
   - compop Dmrg session (UHF constructor) at the same bond dimension, out-of-core enabled.
 Both are variational at fixed M, so they must land on close energies (and both above the exact
-FCI energy in this basis). Run in the project environment (`just build --group block2` first):
+FCI energy in this basis). Run in the project environment, where `just build` installs block2:
     COMPOP_GPU=1 uv run python -u examples/compop/uhf_n3_block2.py
 """
 

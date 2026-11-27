@@ -23,7 +23,7 @@ A fixed relabelling of the determinant basis, a sign convention or a local state
 overlap unchanged, so these checks do not depend on the two codes sharing conventions. They check
 the contraction.
 
-Needs block2, a CUDA device and the built extension; skips without them.
+Needs a CUDA device and the built extension, and skips without them; block2 is in the test group.
 """
 
 import os
@@ -35,22 +35,17 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _common import HAVE_COMPOP, HAVE_CUDA
+from pyblock2.driver.core import DMRGDriver, SymmetryTypes
 
 from gpu_dmrg.state import ci as ci_to_mps
 from gpu_dmrg.state import io as mps_io
 from gpu_dmrg.state.mps import Mps
 
-try:
-    from pyblock2.driver.core import DMRGDriver, SymmetryTypes
-
-    HAVE_BLOCK2 = True
-except ImportError:
-    HAVE_BLOCK2 = False
-
 pytestmark = pytest.mark.skipif(
-    not (HAVE_BLOCK2 and HAVE_CUDA and HAVE_COMPOP),
-    reason="needs block2, a CUDA device and an importable _core",
+    not (HAVE_CUDA and HAVE_COMPOP),
+    reason="needs a CUDA device and an importable _core",
 )
+
 
 # One of each multiplicity, so a 2Sz != 0 target is contracted too.
 CELLS = [

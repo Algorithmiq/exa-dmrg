@@ -1072,7 +1072,7 @@ material as prose.
 Gates: `tests/test_mps_io.py`, `tests/test_mps_state.py`, `tests/test_mps_dets.py` and
 `tests/test_mps_quimb.py`. The first three are pure numpy; the fourth skips without quimb and
 symmray. `tests/test_mps_dets_block2.py` checks the read-out against block2's
-`get_csf_coefficients`; it skips unless block2 is installed (`just build --group block2`). The
+`get_csf_coefficients`; block2 is part of the test group, which `just build` installs. The
 `device="gpu"` cases in these files run with cupy and a GPU and skip otherwise; the T4 job in CI
 installs the `[gpu]` extra. `ctest --preset cpp-tests -R mps_dets_mpi` runs `comm=` at 2 and 3
 ranks against the serial call.

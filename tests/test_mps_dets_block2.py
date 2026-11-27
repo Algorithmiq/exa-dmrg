@@ -36,24 +36,13 @@ than green.
 
 import numpy as np
 import pytest
+from pyblock2.driver.core import DMRGDriver, SymmetryTypes
 from test_mps_dets import every_determinant
 from test_mps_overlap_block2 import to_block2
 
 from gpu_dmrg.state import ci as ci_to_mps
 from gpu_dmrg.state.dets import dets_from_mps
 from gpu_dmrg.state.mps import Mps
-
-try:
-    from pyblock2.driver.core import DMRGDriver, SymmetryTypes
-
-    HAVE_BLOCK2 = True
-except ImportError:
-    HAVE_BLOCK2 = False
-
-pytestmark = pytest.mark.skipif(
-    not HAVE_BLOCK2,
-    reason="needs block2 for the independent determinant extraction (pip install block2)",
-)
 
 # Small, and one of each multiplicity: the interleave sign only separates on singly occupied
 # orbitals, so a singlet-only external check would not exercise the half most likely to be wrong.
