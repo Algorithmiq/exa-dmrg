@@ -61,7 +61,7 @@ jobs:
 
     # The variant is the package: cpu is gpu-dmrg, cu12 and cu13 are gpu-dmrg-cu12 and
     # gpu-dmrg-cu13, for the Linux platforms of NVIDIA's CUDA libraries: x86_64, and aarch64
-    # for the Grace Hopper superchips (GH200)
+    # for the Grace Hopper superchips (GH200). The x86_64 CUDA wheels are in build-cuda-wheels.
     strategy:
       fail-fast: false
       matrix:
@@ -69,12 +69,6 @@ jobs:
           - os: linux-intel
             runs-on: ubuntu-26.04
             variant: cpu
-          - os: linux-intel
-            runs-on: ubuntu-26.04
-            variant: cu12
-          - os: linux-intel
-            runs-on: ubuntu-26.04
-            variant: cu13
           - os: linux-arm
             runs-on: ubuntu-26.04-arm
             variant: cpu
@@ -117,10 +111,53 @@ jobs:
           path: ./wheelhouse/*.whl
           if-no-files-found: error
 
+  # The x86_64 CUDA wheels: a job of their own, so that test-gpu-wheels waits on them only
+  build-cuda-wheels:
+    if: ${{ !github.event.pull_request.draft }}
+    name: Build the ${{ matrix.variant }} wheels for linux-intel
+    runs-on: ubuntu-26.04
+    # the device code for three GPU architectures
+    timeout-minutes: 180
+
+    permissions:
+      contents: read
+
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [cu12, cu13]
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0  # such that setuptools_scm can do its job correctly
+          persist-credentials: false
+
+      # The CUDA toolkit in the container and NVIDIA's libraries in the test environments
+      # take more than the runner has free
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      # the settings are in `[tool.cibuildwheel]` of pyproject.toml, the scripts in tools/cibw/
+      - name: Build the wheel
+        uses: pypa/cibuildwheel@f9b966cfadf4109556cadc5bb39ddb72d0ce664e  # v4.3.5
+        with:
+          extras: uv
+        env:
+          GPU_DMRG_WHEEL_VARIANT: ${{ matrix.variant }}
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: cibw-wheels-linux-intel-${{ matrix.variant }}
+          path: ./wheelhouse/*.whl
+          if-no-files-found: error
+
   test-gpu-wheels:
     # the build's container has no GPU: here the CUDA wheels run the tests on one
     name: Test the ${{ matrix.variant }} wheel on a GPU
-    needs: build-wheels
+    needs: build-cuda-wheels
     runs-on: ${{ matrix.runs-on }}
     timeout-minutes: 60
 
