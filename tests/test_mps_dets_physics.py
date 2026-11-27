@@ -55,6 +55,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _common import HAVE_COMPOP, HAVE_CUDA
+from pyblock2.driver.core import DMRGDriver, SymmetryTypes
 
 # The subspace diagonalization lives with the pure-numpy gate; it needs no device, and having one
 # implementation of it means the two ladders cannot disagree about what they are measuring.
@@ -64,13 +65,6 @@ from test_mps_overlap_block2 import to_block2
 
 from gpu_dmrg.state import ci as ci_to_mps
 from gpu_dmrg.state.mps import Mps
-
-try:
-    from pyblock2.driver.core import DMRGDriver, SymmetryTypes
-
-    HAVE_BLOCK2 = True
-except ImportError:
-    HAVE_BLOCK2 = False
 
 pytestmark = pytest.mark.skipif(
     not (HAVE_CUDA and HAVE_COMPOP),
@@ -491,7 +485,6 @@ def test_the_search_is_the_sector_cut_at_the_cutoff(name, atom, spin, bond, devi
     )
 
 
-@pytest.mark.skipif(not HAVE_BLOCK2, reason="needs block2 (pip install block2)")
 @pytest.mark.parametrize("device", DEVICES)
 @pytest.mark.parametrize("name,atom,spin,bond", ALL, ids=[c[0] for c in ALL])
 def test_block2_reads_the_engines_state_as_we_do(
