@@ -33,15 +33,19 @@ void expect(const char* list, int major, int minor, int want) {
 } // namespace
 
 int main() {
-    const char* wheels = "75-real;80-real;90-real";
+    const char* wheels = "75-real;80-real;90";
     expect(wheels, 7, 5, 1);  // T4
     expect(wheels, 8, 0, 1);  // A100
     expect(wheels, 8, 6, 1);  // A40, RTX 30: SASS of 8.0 runs on a higher minor
     expect(wheels, 8, 9, 1);  // L4, L40
     expect(wheels, 9, 0, 1);  // H100, GH200
     expect(wheels, 7, 0, 0);  // V100: below 7.5
-    expect(wheels, 10, 0, 0); // B200: a new major, and no PTX
-    expect(wheels, 12, 0, 0); // RTX 50
+    expect(wheels, 10, 0, 1); // B200: the PTX of 9.0, compiled by the driver
+    expect(wheels, 12, 0, 1); // RTX 50
+
+    const char* sass_only = "75-real;80-real;90-real";
+    expect(sass_only, 9, 0, 1);
+    expect(sass_only, 10, 0, 0); // a new major, and no PTX
 
     expect("80", 8, 0, 1);  // SASS and PTX
     expect("80", 10, 0, 1); // the PTX, compiled by the driver

@@ -351,8 +351,8 @@ as a test:
 `GPU_DMRG_WHEEL_VARIANT` (`cpu`, `cu12` or `cu13`) picks the package:
 `tools/cibw/set-variant.py` renames it in cibuildwheel's copy of the project and adds NVIDIA's
 wheels of the CUDA libraries to its dependencies. The CUDA wheels have machine code for the
-architectures 75, 80 and 90 (T4, A100, H100), and `build-dist.yml` runs their tests on the T4
-runners. Every wheel has the extension once per MPI ABI family, `_core.mpich` and
+architectures 75, 80 and 90 (T4, A100, H100) and the PTX of 90, which the driver of a newer GPU
+compiles, and `build-dist.yml` runs their tests on the T4 runners. Every wheel has the extension once per MPI ABI family, `_core.mpich` and
 `_core.openmpi`, and `src/gpu_dmrg/_mpi_abi.py` imports the one that matches the MPI library
 of mpi4py. `tools/cibw/check_wheel.py` audits every repaired wheel: what it links, what it
 bundles (neither MPI nor CUDA) and its RPATHs.

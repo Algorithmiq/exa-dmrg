@@ -166,13 +166,14 @@ sdist.exclude = [".git_archival.txt", ".github", ".devcontainer", ".vscode", "/s
 GPU_DMRG_MPI_ABIS = { env = "GPU_DMRG_MPI_ABIS", default = "" }
 
 # The CUDA wheels (tools/cibw/): CUDA required, the CUDA libraries from NVIDIA's wheels, and
-# machine code for the T4, the A100 and the H100, without PTX, so that no driver compiles it
+# machine code for the T4, the A100 and the H100, and the H100's PTX, which the driver of a newer
+# GPU (Blackwell) compiles at the first run
 [[tool.scikit-build.overrides]]
 if.env.GPU_DMRG_WHEEL_VARIANT = "^cu1[0-9]$"
 inherit.cmake.define = "append"
 cmake.define.GPU_DMRG_REQUIRE_CUDA = "ON"
 cmake.define.GPU_DMRG_CUDA_WHEELS = { env = "GPU_DMRG_WHEEL_VARIANT" }
-cmake.define.DMRG_CUDA_ARCH = { env = "CUDAARCHS", default = "75-real;80-real;90-real" }
+cmake.define.DMRG_CUDA_ARCH = { env = "CUDAARCHS", default = "75-real;80-real;90" }
 
 
 [tool.setuptools_scm]

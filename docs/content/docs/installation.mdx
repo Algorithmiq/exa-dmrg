@@ -37,7 +37,9 @@ wheels yet: build from source.
 The CUDA packages install NVIDIA's CUDA libraries (cuBLAS, cuSOLVER, the CUDA runtime and NCCL)
 from PyPI, and contain the engine for the T4 (compute capability 7.5), the A100 and the other
 8.x GPUs, and the H100 and the GH200 superchip (9.0): the aarch64 wheels are for the Grace
-Hopper nodes. Other GPUs need a build from source. `gpu-dmrg-cu12` needs an
+Hopper nodes. A newer GPU, such as a Blackwell, runs the PTX of 9.0, which the driver compiles at
+the first run and keeps in its cache (`~/.nv/ComputeCache`), so the first run starts slower.
+Older GPUs need a build from source. `gpu-dmrg-cu12` needs an
 NVIDIA driver for CUDA 12, `gpu-dmrg-cu13` one for CUDA 13 (R580 or newer).
 
 The following lines check the installation. They print the version of the engine and the number
