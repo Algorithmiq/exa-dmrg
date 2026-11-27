@@ -70,6 +70,27 @@ The `release` environment is a protected GitHub environment: it needs the approv
 required reviewers, and only runs for `v*` tags. Its settings are in the repository settings,
 under **Environments**.
 
+## Publishing to PyPI
+
+The packages are on the GitHub release only. `deploy.yml` has a commented-out job,
+`upload_pypi`, that uploads them to PyPI as monoprop does, with trusted publishing: PyPI trusts
+this repository's workflow, and no token is stored. To turn it on:
+
+1. On PyPI, an owner of the Algorithmiq organization adds a pending publisher for each of the
+   three projects, `gpu-dmrg`, `gpu-dmrg-cu12` and `gpu-dmrg-cu13` (Your organizations >
+   Algorithmiq > Publishing > Add a pending publisher, GitHub tab): owner `Algorithmiq`,
+   repository `gpu-dmrg`, workflow `deploy.yml`, environment `pypi`. The first upload
+   creates the project; for a project that exists already, the publisher is added in its
+   settings (Manage > Publishing).
+2. In the repository settings, create the environment `pypi`. Limit it to the tags `v*` and,
+   if the release approval shouldn't be the only one, give it required reviewers.
+3. In `deploy.yml`, uncomment `upload_pypi` and add it to the `needs` of
+   `publish_release`.
+
+A version uploaded to PyPI can't be uploaded again, not even after its deletion: the release
+workflow is the only way a version reaches PyPI. Renaming the project (#95) renames the
+three projects too: register the publishers under the new names.
+
 ## The baseline
 
 The release workflow counts versions from the newest final tag, and the changelog starts
