@@ -204,14 +204,27 @@ pulled elsewhere and copied with `scp`.
 The scripts of a calculation are not part of the image: they run through it from the working
 directory, which Apptainer makes available inside. `--nv` gives the container the GPU
 driver of the host. Slurm starts the ranks, each in its own container, and they find each
-other through PMIx; `-m mpi4py` stops all ranks when one of them raises an exception:
+other through PMIx; `-m mpi4py` stops all ranks when one of them raises an exception. In a
+batch script, one rank per GPU:
 
 ```bash
-srun --mpi=pmix --ntasks-per-node=4 --gpus-per-task=1 \
+#SBATCH --ntasks-per-node=4
+#SBATCH --gpus-per-task=1
+#SBATCH --cpus-per-task=8
+
+export OMP_NUM_THREADS=$SLURM_CPUS_PER_TASK
+srun --mpi=pmix --cpus-per-task=$SLURM_CPUS_PER_TASK \
     apptainer exec --nv exa-dmrg_<version>.sif python -u -m mpi4py run.py
 ```
 
-- **Leonardo:** Slurm's PMIx plugin is `--mpi=pmix_v3`.
+`--cpus-per-task` gives each rank its share of the node's cores, and `OMP_NUM_THREADS` the
+threads of its host phases; the image doesn't set it, so the host's value reaches the
+container. Without them a rank has one core, or more threads than cores, and the host phases
+are much slower. Some versions of Slurm don't pass `--cpus-per-task` from the job to `srun`,
+hence its own.
+
+- **Leonardo:** Slurm's PMIx plugin is `--mpi=pmix_v3`, and `--cpus-per-task=8` gives each
+  rank a quarter of a node (32 cores, 4 GPUs).
 - **MareNostrum5:** `module load singularity`, and `singularity exec --nv` instead of
   `apptainer exec --nv`.
 - **JUPITER:** check the PMIx plugins of Slurm with `srun --mpi=list`.
