@@ -210,6 +210,17 @@ std::unique_ptr<RunEnv> make_run_context(const FCIDUMP& fd, int n_sweeps, const 
         if (any)
             throw std::runtime_error(no_device ? msg : "[compop] another rank could not select its CUDA device");
     }
+    // A GPU the build has no code for fails at its first kernel: stop before the run, on every rank
+    // (opts.gpu is the same on all of them, so every rank takes part in the reduction).
+    {
+        const char* uncovered = opts.gpu && gpu_available() ? gpu_capability_error() : nullptr;
+        int any = uncovered ? 1 : 0;
+        if (comm.size > 1)
+            compop_allreduce_max(any);
+        if (any)
+            throw std::runtime_error(uncovered ? std::string("[compop] ") + uncovered
+                                               : "[compop] the GPU of another rank has no code in this build");
+    }
     if (opts.n_threads > 0)
         omp_set_num_threads(opts.n_threads); // else inherit OMP_NUM_THREADS
     // Bound host RSS against glibc arena retention. The per-bond transients (block payloads of the
