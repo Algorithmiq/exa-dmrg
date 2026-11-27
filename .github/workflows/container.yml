@@ -10,9 +10,9 @@ name: Containers
 # - deploy.yml calls this workflow for a release, with the wheels of its build, and pushes the
 #   images: the base image, and the image tagged with the version (and `latest` for a final
 #   release). Only a release pushes, so a pull request can't write a tag that a release uses.
-# - A pull request based on main that changes the images builds them, from a wheel built here,
-#   and runs tools/container/smoke-test.sh, without pushing anything. A stacked pull request
-#   builds nothing until it is based on main.
+# - A pull request based on main or on a release/ branch that changes the images builds them,
+#   from a wheel built here, and runs tools/container/smoke-test.sh, without pushing anything.
+#   A stacked pull request builds nothing until it is retargeted to one of them.
 on:
   workflow_call:
     inputs:
@@ -22,6 +22,8 @@ on:
         default: false
   workflow_dispatch:
   pull_request:
+    # edited: a retargeted pull request
+    types: [opened, synchronize, reopened, edited]
     paths:
       - .github/workflows/container.yml
       - tools/container/**
@@ -33,7 +35,8 @@ permissions: {}
 
 concurrency:
   # a called workflow sees the caller's `github.workflow`: the prefix keeps its group apart
-  group: container-${{ github.workflow }}-${{ github.ref }}
+  # an edit of the title or the body has a group of its own: it runs nothing and cancels nothing
+  group: container-${{ github.workflow }}-${{ github.ref }}${{ github.event.action == 'edited' && !github.event.changes.base && format('-{0}', github.run_id) || '' }}
   cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 env:
@@ -46,7 +49,12 @@ jobs:
   # each: image builds and tests the images without pushing them, release also pushes them.
   image:
     name: Image for linux/${{ matrix.arch }}
-    if: ${{ !inputs.push && (github.event_name != 'pull_request' || github.event.pull_request.base.ref == github.event.repository.default_branch) }}
+    # an edit that keeps the base runs nothing
+    if: >-
+      ${{ !inputs.push && (github.event_name != 'pull_request'
+      || ((github.event.action != 'edited' || github.event.changes.base)
+      && (github.event.pull_request.base.ref == github.event.repository.default_branch
+      || startsWith(github.event.pull_request.base.ref, 'release/')))) }}
     runs-on: ${{ matrix.runs-on }}
     # the base image compiles UCX, PMIx and Open MPI; a pull request also builds a CUDA wheel
     timeout-minutes: 240
