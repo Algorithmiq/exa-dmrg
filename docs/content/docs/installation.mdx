@@ -107,7 +107,15 @@ The options of the CMake build go through scikit-build-core, as
 - `USE_CUDA=OFF` builds the engine without the GPU backend, for calculations on CPUs.
 - `DMRG_CUDA_ARCH` selects the GPU architecture. `native` is the GPU of the build machine.
   A number selects another one, for example `80` for an A100 and `90` for an H100, so that
-  the engine can be built on a machine without that GPU.
+  the engine can be built on a machine without that GPU. A run on a GPU that the build has no
+  code for stops at its start with a `RuntimeError` that names the GPU, its compute capability,
+  the build's architectures and the `DMRG_CUDA_ARCH` to build with.
+- `GPU_DMRG_CUDA_BUILD_JOBS` caps the compile jobs of a build with the GPU backend. By default
+  the configure sizes it from the memory the build may use: the host's available memory or,
+  when smaller, the room under the memory limits of the build's cgroups (a Slurm job's, a
+  container's), at about 2.2 GB per job. It prints the result (`CUDA build jobs: 12 (27648 MiB
+  usable, 2240 MiB per job)`). The setting stays in the build tree's cache until you set it
+  back to `0`.
 - `GPU_DMRG_REQUIRE_CUDA=ON` stops the build when it finds no CUDA compiler, instead of building
   for CPUs only.
 - If the CUDA compiler rejects the default C++ compiler, set both
