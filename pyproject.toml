@@ -183,6 +183,9 @@ build-frontend = "build[uv]"
 build-verbosity = 1
 repair-wheel-command = "bash {project}/tools/cibw/repair-wheel.sh {dest_dir} {wheel}"
 test-groups = ["test"]
+# the test step installs the test group with a plain `uv pip install`, which doesn't read
+# [tool.uv.sources]: block2 0.6 is on the block2-preview index only
+test-environment = { UV_INDEX = "block2-preview=https://block-hczhai.github.io/block2-preview/pypi/" }
 test-command = "bash {project}/tools/cibw/run-tests.sh {project}"
 
 [tool.cibuildwheel.linux]
