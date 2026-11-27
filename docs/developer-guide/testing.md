@@ -14,6 +14,24 @@ runs pytest passes it the variable `pytest_report` of the `justfile`:
 `-r aR --durations=50 --durations-min=5.0`, the summary of the tests that didn't pass, and the
 slowest tests above 5 seconds.
 
+### The block2 comparisons on macOS
+
+Some modules compare against block2. They are listed in `BLOCK2_MODULES` in `tests/conftest.py`,
+which marks their tests `block2`: list a new module that imports block2 there. On macOS, block2's
+wheel carries its own OpenMP runtime and the engine links another one; a process that loads both
+aborts unless `KMP_DUPLICATE_LIB_OK=TRUE` is set, and the runtime warns that this can give wrong
+results without an error. So on macOS `just test` runs pytest twice, with the same arguments:
+
+1. every module except the block2 ones, which it doesn't import;
+2. the block2 modules alone, with `KMP_DUPLICATE_LIB_OK=TRUE`. A `--junit-xml` report gets
+   `-block2` before its `.xml`, so `--junit-xml=pytest.xml` gives `pytest.xml` and
+   `pytest-block2.xml`.
+
+A path or a node ID goes only to the process that runs its module. The recipe fails if either
+process fails. The variable `GPU_DMRG_BLOCK2_TESTS` (`exclude` or `only`) selects the modules of
+each process. A plain `pytest` on macOS skips the block2 modules, unless `KMP_DUPLICATE_LIB_OK` is
+set. On Linux, block2 and the engine share the system's runtime, and `just test` runs one process.
+
 Below we present some technical aspects of testing. The list is by no means
 complete and if you're interested, please check the [pytest documentation].
 

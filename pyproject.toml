@@ -222,7 +222,10 @@ addopts = [
   "--strict-markers",
   "--strict-config",
 ]
-markers = ["slow: marks tests as slow (deselect with '-m \"not slow\"')"]
+markers = [
+  "slow: marks tests as slow (deselect with '-m \"not slow\"')",
+  "block2: compares against block2; tests/conftest.py lists these modules",
+]
 testpaths = [
   "tests",
 ]
