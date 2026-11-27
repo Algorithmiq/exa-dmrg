@@ -21,9 +21,10 @@ one of its paths, and a required check that doesn't run blocks the merge. The ch
 
 ## The SBOM
 
-The SBOM is a [CycloneDX](https://cyclonedx.org) JSON file, `gpu_dmrg.cdx.json`. It lists
-the **runtime dependencies** that `uv.lock` pins, with their versions and licenses, and
-`gpu_dmrg` itself as its root component:
+The SBOMs are [CycloneDX](https://cyclonedx.org) JSON files, one per package:
+`gpu_dmrg-cpu.cdx.json` for `gpu-dmrg`, and `gpu_dmrg-cu12.cdx.json` and `gpu_dmrg-cu13.cdx.json`
+for the CUDA packages. Each lists the **runtime dependencies** that `uv.lock` pins, with their
+versions and licenses, and `gpu_dmrg` itself as its root component:
 
 - Not the dependency groups (tests, docs, tools): they aren't shipped. The `sbom` action
   installs the locked dependencies in a scratch environment without them, and reads each
@@ -31,9 +32,12 @@ the **runtime dependencies** that `uv.lock` pins, with their versions and licens
 - It is the environment of the runner: Linux, and the Python version that uv picks for the
   project. Dependencies behind platform markers (`sys_platform == "win32"`) may differ on
   other platforms.
-- A package with extras that pull in more dependencies can have one SBOM per extra: give
-  the `sbom` action `flavours` in both workflows, for example `core` and `viz --extra viz`
-  (see the [documentation of release-tools][sbom-action]).
+- The CUDA packages depend on NVIDIA's wheels of the CUDA libraries, which
+  `tools/cibw/set-variant.py` adds when it builds them. They are the dependency groups `cu12`
+  and `cu13` of `pyproject.toml`, so `uv.lock` pins them, and the `flavours` of the `sbom`
+  action in both workflows give each CUDA package its SBOM (`cu12 --group cu12`; see the
+  [documentation of release-tools][sbom-action]). Change a CUDA dependency in its group, not
+  in the script.
 
 ## The license policy
 
