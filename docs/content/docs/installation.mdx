@@ -29,10 +29,15 @@ pip install gpu_dmrg_cu12-<version>-cp311-abi3-manylinux_2_28_x86_64.whl mpich
 The engine always runs on MPI, also on a single rank. A wheel can't know the MPI of the machine,
 so it has the engine twice, as [mpi4py](https://mpi4py.readthedocs.io/)'s wheels have: once for
 the MPICH family (MPICH, Intel MPI, MVAPICH, Cray MPICH) and once for Open MPI, and it uses the
-one that matches the MPI library that mpi4py finds. Your site's MPI module works, and so do the
-`mpich` and `openmpi` packages of PyPI. Without an MPI library, the first use of the engine
-raises an `ImportError` that says so. An MPI with the MPI-5 standard ABI isn't supported by the
-wheels yet: build from source.
+one that matches the MPI library that mpi4py finds. Without an MPI library, the first use of the
+engine raises an `ImportError` that says so. An MPI with the MPI-5 standard ABI isn't supported
+by the wheels yet: build from source.
+
+On a laptop or a workstation, the `mpich` and `openmpi` packages of PyPI provide the MPI. On a
+cluster, use the MPI of the site (its module) and don't install `mpich` or `openmpi` from PyPI:
+mpi4py loads the `libmpi` of the Python environment before the one of the system, and that
+library doesn't know the site's launcher (`srun`, or the site's `mpirun`). Every rank then
+starts its own world of size 1 and runs the whole calculation.
 
 The CUDA packages install NVIDIA's CUDA libraries (cuBLAS, cuSOLVER, the CUDA runtime and NCCL)
 from PyPI, and contain the engine for the T4 (compute capability 7.5), the A100 and the other
@@ -69,6 +74,15 @@ cd gpu-dmrg
 pip install .
 ```
 
+For the GPU backend, set the architecture of the GPU and require CUDA:
+
+```bash
+pip install . -Ccmake.define.DMRG_CUDA_ARCH=80 -Ccmake.define.GPU_DMRG_REQUIRE_CUDA=ON
+```
+
+Without `GPU_DMRG_REQUIRE_CUDA=ON`, a build that finds no CUDA compiler (`nvcc`) makes the
+engine for CPUs only, and `pip` doesn't show the line of the CMake output that says so.
+
 With uv, `uv pip install .` installs the package into the active environment. For development,
 `just build` runs `uv sync`, which builds the engine and installs the package editable into
 `.venv`. `uv run python run.py` then runs a script in that environment.
@@ -81,16 +95,37 @@ The options of the CMake build go through scikit-build-core, as
 - `DMRG_CUDA_ARCH` selects the GPU architecture. `native` is the GPU of the build machine.
   A number selects another one, for example `80` for an A100 and `90` for an H100, so that
   the engine can be built on a machine without that GPU.
+- `GPU_DMRG_REQUIRE_CUDA=ON` stops the build when it finds no CUDA compiler, instead of building
+  for CPUs only.
 - If the CUDA compiler rejects the default C++ compiler, set both
   `CMAKE_CXX_COMPILER` and `CMAKE_CUDA_HOST_COMPILER` to a compiler that it supports.
+
+`pip install .` builds in an isolated environment, for which it downloads the build tools from
+PyPI. On the compute nodes of many clusters there is no PyPI. Download the build tools and the
+dependencies on a node that has it (a login node), into a directory that the compute nodes see:
+
+```bash
+pip download -d wheelhouse "scikit-build-core>=1.1" "nanobind>=3.1,<4" "setuptools-scm>=9" \
+    mpi4py nanobind-backend numpy pyscf scipy structlog
+```
+
+The versions are the ones of `[build-system]` in `pyproject.toml`. On the compute node, install the
+build tools into the environment, then build in that environment, without isolation. CMake
+(3.26 or newer) and Ninja must be on the `PATH`, from a module for example:
+
+```bash
+pip install --no-index --find-links wheelhouse "scikit-build-core>=1.1" "nanobind>=3.1,<4" "setuptools-scm>=9"
+pip install --no-index --find-links wheelhouse --no-build-isolation . \
+    -Ccmake.define.DMRG_CUDA_ARCH=80 -Ccmake.define.GPU_DMRG_REQUIRE_CUDA=ON
+```
 
 `pip install '.[gpu]'` additionally installs cupy, which the search for determinants on a GPU
 uses ([Measurements](/examples/06-measurements#sec-ex-dets)).
 
 `just test` runs the Python tests in `.venv`. `just test-cpp` builds the C++ library with its
 tests and runs them with ctest, the same as
-`cmake --preset cpp-tests && cmake --build --preset cpp-tests && ctest --preset cpp-tests`;
-`ctest --preset cpp-tests -LE long` leaves out the long ones. With the GPU backend the build also
+`cmake --preset cpp-tests && cmake --build --preset cpp-tests && ctest --preset cpp-tests`,
+without the long tests. With the GPU backend the build also
 makes the program `compop_gemm_replay`, which replays the matrix products of a bond
 ([chapter 12](/theory/12-profiling#sec-prof-gemm)). It uses cuTENSOR when
 `CUTENSOR_ROOT` names an installation of it (`just test-cpp -DCUTENSOR_ROOT=<path>`).
@@ -163,7 +198,8 @@ From: nvidia/cuda:12.6.2-devel-ubuntu24.04
     cd /opt/gpu-dmrg
     SETUPTOOLS_SCM_PRETEND_VERSION_FOR_GPU_DMRG="{{ VERSION }}" CMAKE_BUILD_PARALLEL_LEVEL=2 \
         pip install --no-cache-dir . \
-        -Ccmake.define.USE_CUDA=ON -Ccmake.define.DMRG_CUDA_ARCH=80
+        -Ccmake.define.USE_CUDA=ON -Ccmake.define.DMRG_CUDA_ARCH=80 \
+        -Ccmake.define.GPU_DMRG_REQUIRE_CUDA=ON
 
 %environment
     export PATH=/opt/venv/bin:$PATH
