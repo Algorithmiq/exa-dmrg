@@ -42,7 +42,7 @@ loosely converged reference sits on a bifurcation).
 `max_bond = 4**(ncas//2)` throughout: the MPS is exact, `dw == 0`, so any disagreement is
 the driver surface and never truncation.
 
-FOUR UNRESTRICTED GAPS THAT ARE PYSCF'S, NOT OURS
+FIVE UNRESTRICTED GAPS THAT ARE PYSCF'S, NOT OURS
 -------------------------------------------------
 Asserted against *stock* pyscf so a future upstream fix shows up here as a failure rather
 than as a silently dead test:
@@ -55,8 +55,11 @@ than as a silently dead test:
 - `UCASSCF.density_fit().kernel()` dies in `mcscf/df.py:307` (`nao, nmo = mo.shape`), which
   assumes a restricted `mo_coeff` and cannot unpack the (alpha, beta) pair. See
   `DensityFitting` at the end of this file, which also covers the DF routes that do work.
+- `UCASSCF` runs `mc1step.rotate_orb_cc`, which reads `scale_restoration` when a step leaves
+  the trust region, and does not define it: `AttributeError` mid-run. `DMRGSCF` adds it.
+  See `ScaleRestoration`.
 
-The middle one has a wrinkle worth keeping in view. Stock pyscf fails it *early*, in
+The `canonicalize` one has a wrinkle. Stock pyscf fails it *early*, in
 `direct_uhf.make_rdm1`, which refuses to spin-trace at all (`ValueError: Spin trace for
 UHF-FCI density matrices.`) because alpha and beta RDMs are expressed in different orbital
 bases for a UHF reference. Our `make_rdm1` does return the trace — deliberately, and
@@ -582,6 +585,40 @@ class DensityFitting(unittest.TestCase):
         mc.verbose = 0
         with self.assertRaises(ValueError):
             mc.kernel()
+
+
+class ScaleRestoration(unittest.TestCase):
+    """The fifth gap. PySCF's FCI solver throughout, so no device."""
+
+    def test_missing_upstream(self):
+        from pyscf.mcscf import mc1step, umc1step
+
+        self.assertIs(umc1step.UCASSCF.rotate_orb_cc, mc1step.rotate_orb_cc)
+        mc = mcscf.UCASSCF(unrestricted_mf(), U_NCAS, U_NELECAS)
+        self.assertFalse(hasattr(mc, "scale_restoration"))
+
+    def test_a_step_out_of_the_trust_region(self):
+        """OH 6-31G from the UHF orbitals at max_stepsize = 0.2: the first step leaves the
+        trust region, which stock UCASSCF cannot handle and DMRGSCF can."""
+        mol = gto.M(atom="O 0 0 0; H 0 0 0.97", basis="6-31g", spin=1, verbose=0)
+        mf = scf.UHF(mol)
+        mf.verbose, mf.conv_tol = 0, 1e-12
+        mf.kernel()
+        stock = mcscf.UCASSCF(mf, 3, (2, 1))
+        mc = DMRGSCF(mf, 3, (2, 1))
+        mc.fcisolver = stock.fcisolver
+        for m in (stock, mc):
+            m.verbose, m.max_stepsize = 0, 0.2
+        with self.assertRaises(AttributeError):
+            stock.kernel()
+        mc.kernel()
+        self.assertTrue(mc.converged)
+
+    def test_restricted_and_casci_are_left_alone(self):
+        mc = DMRGSCF(restricted_mf(), NCAS, NELECAS, max_bond=MAX_BOND)
+        self.assertNotIn("scale_restoration", vars(mc))
+        mc = DMRGCASCI(unrestricted_mf(), U_NCAS, U_NELECAS, max_bond=MAX_BOND)
+        self.assertFalse(hasattr(mc, "scale_restoration"))
 
 
 if __name__ == "__main__":
