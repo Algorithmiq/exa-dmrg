@@ -63,6 +63,9 @@ test = [
   # license policy accepts; it is on the block2-preview index only ([tool.uv.sources])
   "block2>=0.6.0rc1",
   "coverage[toml]>=7.9.1",  # from 7.9.1 the faster `sysmon` core is the default on Python 3.14
+  # block2's Linux x86-64 wheels link MKL and require it, but uv reads one set of requirements for
+  # all the wheels of a version, from a wheel without MKL, and leaves it out of uv.lock
+  "mkl<=2024.2.2; sys_platform == 'linux' and platform_machine == 'x86_64'",
   "pytest>=9",
   "quimb",
   "symmray",
