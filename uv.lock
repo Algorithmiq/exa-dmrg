@@ -614,14 +614,12 @@ quimb = [
 ]
 
 [package.dev-dependencies]
-block2 = [
-    { name = "block2" },
-]
 cpp-analysis = [
     { name = "clang-tidy" },
     { name = "gcovr" },
 ]
 dev = [
+    { name = "block2" },
     { name = "coverage" },
     { name = "nanobind" },
     { name = "prek" },
@@ -635,6 +633,7 @@ docs = [
     { name = "matplotlib" },
 ]
 test = [
+    { name = "block2" },
     { name = "coverage" },
     { name = "pytest" },
     { name = "quimb" },
@@ -656,12 +655,12 @@ requires-dist = [
 provides-extras = ["gpu", "quimb"]
 
 [package.metadata.requires-dev]
-block2 = [{ name = "block2", specifier = ">=0.6.0rc1", index = "https://block-hczhai.github.io/block2-preview/pypi/" }]
 cpp-analysis = [
     { name = "clang-tidy", specifier = "==23.1.4" },
     { name = "gcovr", specifier = "==8.8" },
 ]
 dev = [
+    { name = "block2", specifier = ">=0.6.0rc1", index = "https://block-hczhai.github.io/block2-preview/pypi/" },
     { name = "coverage", extras = ["toml"], specifier = ">=7.9.1" },
     { name = "nanobind", specifier = ">=3.1,<4" },
     { name = "prek", specifier = ">=0.5" },
@@ -673,6 +672,7 @@ dev = [
 ]
 docs = [{ name = "matplotlib", specifier = ">=3" }]
 test = [
+    { name = "block2", specifier = ">=0.6.0rc1", index = "https://block-hczhai.github.io/block2-preview/pypi/" },
     { name = "coverage", extras = ["toml"], specifier = ">=7.9.1" },
     { name = "pytest", specifier = ">=9" },
     { name = "quimb" },
