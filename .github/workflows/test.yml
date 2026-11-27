@@ -340,12 +340,13 @@ jobs:
         run: |
           just build --locked --no-progress --no-default-groups --group test --extra gpu
 
+      # one process: the tests share the runner's single GPU
       - name: Run tests
         env:
           # the resident memory per test, to compare with the CUDA wheels' run (build-dist.yml)
           GPU_DMRG_RSS_REPORT: "1"
         run: |
-          just test -o log_cli=true
+          just test -n 0 -o log_cli=true
 
       - name: Run the C++ tests
         env:
