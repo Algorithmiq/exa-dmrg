@@ -100,6 +100,22 @@ def numpy_fiedler_gap(interaction_matrix):
     return np.diff(np.sort(f)).min()
 
 
+def assert_sorts_the_fiedler_vector(order, interaction_matrix, msg=""):
+    """`order` sorts numpy's Fiedler vector (canonical sign), ties to roundoff in any order.
+
+    Symmetry-equivalent orbitals (N2's pi pairs) tie in several pairs at once, and each eigensolver
+    breaks every tie its own way: neither the permutation nor the cost is then the invariant.
+    """
+    mi = np.asarray(interaction_matrix, dtype=float)
+    f = canonical_fiedler_sign(np.linalg.eigh(np.diag(mi.sum(axis=1)) - mi)[1][:, 1])
+    order = np.asarray(order)
+    np.testing.assert_array_equal(np.sort(order), np.arange(len(f)), err_msg=msg)
+    steps = np.diff(f[order])
+    assert steps.min() >= -1e-10, (
+        f"{msg}: the order doesn't sort the Fiedler vector {steps}"
+    )
+
+
 def numpy_exchange_interaction_matrix(h1e, eri):
     """`|h1e| * 1e-7 + |(pq|qp)|`, unrestricted blocks reduced to `h_a + h_b`, `g_aa + 2 g_ab + g_bb`."""
     if isinstance(h1e, (tuple, list)):
@@ -400,9 +416,9 @@ class EngineOrderIsNumpyOrder(unittest.TestCase):
 
     The exchange matrix is element arithmetic and must agree to the bit. The order must be the
     same permutation, direction included (a reversed chain is the same chain but not the same
-    run; both fix the Fiedler vector's sign the same way), except where two Fiedler components
-    are tied to roundoff: two LAPACK builds may break such a tie differently, and then the cost
-    is the invariant.
+    run; both fix the Fiedler vector's sign the same way), except where Fiedler components are
+    tied to roundoff: two LAPACK builds may break such ties differently, and then the order
+    must still sort the Fiedler vector.
     """
 
     def check(self, h1e, eri, what):
@@ -417,9 +433,7 @@ class EngineOrderIsNumpyOrder(unittest.TestCase):
                 ours, want, err_msg=f"{what}: the Fiedler order differs from numpy's"
             )
         else:
-            self.assertAlmostEqual(
-                ordering_cost(k_np, ours), ordering_cost(k_np, want), places=9, msg=what
-            )
+            assert_sorts_the_fiedler_vector(ours, k_np, what)
 
     def test_restricted_cells(self):
         for atom, basis, spin, ncas, nelecas in NUMPY_CELLS:
@@ -686,10 +700,8 @@ class ReorderedRunMatchesCanonical(unittest.TestCase):
                 got, want = self.runs[mode]["order"], numpy_fiedler_order(m)
                 if numpy_fiedler_gap(m) > 1e-10:
                     np.testing.assert_array_equal(got, want)
-                else:  # a pair tied to roundoff (N2's pi pair): the cost is the invariant
-                    self.assertAlmostEqual(
-                        ordering_cost(m, got), ordering_cost(m, want), places=9
-                    )
+                else:  # components tied to roundoff (N2's pi pairs)
+                    assert_sorts_the_fiedler_vector(got, m, mode)
 
     def test_approx_kernel_reuses_the_kernel_permutation(self):
         """Re-deriving it per micro-iteration would move the active space underneath the

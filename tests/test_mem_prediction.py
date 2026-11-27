@@ -8,10 +8,11 @@ checked on the golden matrix (`harness.py predict`).
 """
 
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 
-import numpy as np
 from _common import requires_engine
 
 from gpu_dmrg.analysis.memory import prediction_gate, read_memory_report
@@ -22,42 +23,48 @@ FCIDUMP = os.path.join(
 M = 400
 SWEEPS = 4
 
+# The two runs, in memory and out of core, in a process of their own: the engine opens the
+# report at its process's first run, which an earlier test of this process may have made
+_RUNS = """
+import os, sys
+import numpy as np
+from pyscf import ao2mo
+from pyscf.tools import fcidump
+from gpu_dmrg import _core
+
+fcidump_path, tmp, max_bond, sweeps = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
+d = fcidump.read(fcidump_path)
+norb = int(d["NORB"])
+args = (
+    np.ascontiguousarray(d["H1"]),
+    np.ascontiguousarray(ao2mo.restore(1, d["H2"], norb)),
+    float(d["ECORE"]),
+    int(d["NELEC"]),
+    int(d["MS2"]),
+)
+for ooc in (False, True):
+    s = _core.Dmrg(
+        *args, gpu=True, ooc=ooc, scratch_dir=os.path.join(tmp, f"scr{int(ooc)}")
+    )
+    s.compute(max_bond, sweeps, warmup_bond=16)
+    s.cleanup()
+"""
+
 
 @requires_engine
 class MemPrediction(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        from pyscf import ao2mo
-        from pyscf.tools import fcidump
-
-        d = fcidump.read(FCIDUMP)
-        norb = int(d["NORB"])
-        cls.args = (
-            np.ascontiguousarray(d["H1"]),
-            np.ascontiguousarray(ao2mo.restore(1, d["H2"], norb)),
-            float(d["ECORE"]),
-            int(d["NELEC"]),
-            int(d["MS2"]),
-        )
         cls.tmp = tempfile.TemporaryDirectory()
-        # the report opens at the process's first run: both runs below write it
         cls.report = os.path.join(cls.tmp.name, "memreport.json")
-        os.environ["COMPOP_MEM_REPORT"] = cls.report
-        from gpu_dmrg import _core
-
-        for ooc in (False, True):
-            s = _core.Dmrg(
-                *cls.args,
-                gpu=True,
-                ooc=ooc,
-                scratch_dir=os.path.join(cls.tmp.name, f"scr{int(ooc)}"),
-            )
-            s.compute(M, SWEEPS, warmup_bond=16)
-            s.cleanup()
+        subprocess.run(  # noqa: S603 -- this interpreter, running a literal in this file
+            [sys.executable, "-c", _RUNS, FCIDUMP, cls.tmp.name, str(M), str(SWEEPS)],
+            env={**os.environ, "COMPOP_MEM_REPORT": cls.report},
+            check=True,
+        )
 
     @classmethod
     def tearDownClass(cls):
-        os.environ.pop("COMPOP_MEM_REPORT", None)
         cls.tmp.cleanup()
 
     def test_gate(self):
