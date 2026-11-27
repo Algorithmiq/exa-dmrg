@@ -68,9 +68,9 @@ Each release publishes a container image for Leonardo, MareNostrum5 (linux/amd64
 
 ```bash
 apptainer pull exa-dmrg.sif docker://ghcr.io/algorithmiq/exa-dmrg:<version>
-# the host's Slurm places the ranks; -m mpi4py aborts every rank when one raises instead of
-# leaving the others waiting
-srun --mpi=pmix -n <ranks> apptainer exec --nv exa-dmrg.sif python -u -m mpi4py driver.py
+# the host's Slurm places the ranks (pmix_v3 is Leonardo's PMIx plugin); -m mpi4py aborts
+# every rank when one raises instead of leaving the others waiting
+srun --mpi=pmix_v3 -n <ranks> apptainer exec --nv exa-dmrg.sif python -u -m mpi4py driver.py
 ```
 
 [Containers](docs/content/docs/installation.mdx) has the details of each cluster.
