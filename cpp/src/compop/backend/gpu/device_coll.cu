@@ -60,6 +60,7 @@ struct NcclComms {
     long parent = -1;
 };
 std::map<long, NcclComms> g_ncc; // by the MPI communicator's handle
+std::string g_init_error;        // why the last compop_nccl_comm_init failed on this rank
 NcclComms& nc(const Comm& c = compop_mpi()) {
     return g_ncc[c.handle];
 }
@@ -86,6 +87,7 @@ void compop_nccl_gen_unique_id(char* out) {
 // A failure is not fatal — it leaves nc().all null so gpu_allreduce_region falls back to CUDA-aware
 // MPI / host staging. The caller (compop_nccl_bootstrap) makes the disable collective. No throw here.
 void compop_nccl_comm_init(int rank, int size, const char* id128, bool share) {
+    g_init_error.clear();
     if (size <= 1 || !gpu_available())
         return; // single rank / no device → stay on the host path
     ncclUniqueId id;
@@ -103,9 +105,23 @@ void compop_nccl_comm_init(int rank, int size, const char* id128, bool share) {
     share = false;
     r = ncclCommInitRank(&nc().all, size, id, rank);
 #endif
-    if (r != ncclSuccess)
+    if (r != ncclSuccess) {
         nc().all = nullptr;
+        g_init_error = ncclGetErrorString(r);
+#if defined(NCCL_VERSION_CODE) && NCCL_VERSION_CODE >= 21300
+        // the cause, which the result code only names by its kind
+        if (const char* last = ncclGetLastError(nullptr); last != nullptr && *last != '\0')
+            g_init_error += std::string(": ") + last;
+#endif
+    }
     nc().share = nc().all != nullptr && share;
+}
+const char* compop_nccl_init_error() {
+    return g_init_error.c_str();
+}
+int compop_nccl_version() {
+    int v = 0;
+    return ncclGetVersion(&v) == ncclSuccess ? v : 0;
 }
 void compop_nccl_node_comm_init(int local_rank, int local_size, const char* id128) {
     if (local_size <= 1 || !gpu_available())
@@ -201,6 +217,12 @@ void compop_nccl_gen_unique_id(char* out) {
     std::memset(out, 0, kCompopNcclIdBytes);
 }
 void compop_nccl_comm_init(int, int, const char*, bool) {}
+const char* compop_nccl_init_error() {
+    return "";
+}
+int compop_nccl_version() {
+    return 0;
+}
 void compop_nccl_node_comm_init(int, int, const char*) {}
 bool compop_nccl_node_comm_split(int, int) {
     return false;

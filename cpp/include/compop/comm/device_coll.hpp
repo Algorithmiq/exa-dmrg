@@ -145,6 +145,12 @@ inline constexpr int kCompopNcclIdBytes = 128;
 void compop_nccl_gen_unique_id(char* out /* kCompopNcclIdBytes */); // rank 0
 // All ranks, with the device set. With `share`, the communicators split from it share its resources.
 void compop_nccl_comm_init(int rank, int size, const char* id128, bool share);
+// Why the last compop_nccl_comm_init failed on this rank: NCCL's error and, when it has one, its
+// last error message. "" when it didn't fail.
+const char* compop_nccl_init_error();
+// The version of the NCCL library loaded at run time (ncclGetVersion, 22105 for 2.21.5), 0 without
+// NCCL.
+int compop_nccl_version();
 // True when the NCCL communicator over all ranks of comm is up. For the communicator of
 // compop_nccl_bootstrap the same on every rank once it has returned.
 bool compop_nccl_available(const Comm& comm = compop_mpi());
