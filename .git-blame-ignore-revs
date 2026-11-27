@@ -4,3 +4,6 @@ c9f93e8df2ac82bbbe210535e219e12cbe9bc006
 
 # style: ruff-format the Python tree and take the safe autofixes
 c92c23c5908081b2d9357e9bdc1a1e9304b31374
+
+# style: format the Python code at 88 columns and the CMake files with gersemi (#96)
+06d316f9e423455d49e6a0bfaffaebd33551627a
