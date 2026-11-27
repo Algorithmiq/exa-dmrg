@@ -186,7 +186,7 @@ version_file = "src/gpu_dmrg/_version.py"
 # build-dist.yml runs cibuildwheel with these settings, and so can you: `uvx cibuildwheel`.
 # The scripts are in tools/cibw/. Each wheel has one extension per MPI ABI family, as mpi4py's
 # have (cmake/MPIVariants.cmake), and GPU_DMRG_WHEEL_VARIANT picks the package: cpu (the
-# default) is gpu-dmrg, cu12 and cu13 are gpu-dmrg-cu12 and gpu-dmrg-cu13, Linux x86_64 only.
+# default) is gpu-dmrg, cu12 and cu13 are gpu-dmrg-cu12 and gpu-dmrg-cu13, Linux only.
 [tool.cibuildwheel]
 # The abi3 wheel of the oldest Python, tested again on the newest. The default also builds
 # free-threaded Pythons (cp314t), which nanobind-backend has no wheel for.
