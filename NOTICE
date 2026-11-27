@@ -3,4 +3,17 @@ Copyright 2026 Algorithmiq Ltd
 
 This product includes software developed by Algorithmiq Ltd.
 
-No additional attribution notices are required at this time.
+The binary wheels bundle the following libraries, each under its own license. Their license
+texts are in the LICENSES directory.
+
+- OpenBLAS (every wheel), BSD-3-Clause: LICENSES/OpenBLAS.txt.
+  Copyright (c) 2011-2014, The OpenBLAS Project.
+  OpenBLAS contains LAPACK, under the modified BSD license: LICENSES/LAPACK.txt.
+- The GCC runtime libraries libgfortran and libgomp (Linux wheels), and libgfortran and
+  libgcc_s (macOS wheels), GPL-3.0-or-later WITH GCC-exception-3.1: LICENSES/GPL-3.0.txt and
+  LICENSES/GCC-exception-3.1.txt.
+  Copyright (C) Free Software Foundation, Inc.
+- libquadmath (Linux x86-64 and macOS wheels), LGPL-2.1-or-later: LICENSES/LGPL-2.1.txt.
+  Copyright (C) Free Software Foundation, Inc.
+- The LLVM OpenMP runtime libomp (macOS wheels), Apache-2.0 WITH LLVM-exception:
+  LICENSES/LLVM-OpenMP.txt.
