@@ -31,7 +31,8 @@ so it has the engine twice, as [mpi4py](https://mpi4py.readthedocs.io/)'s wheels
 the MPICH family (MPICH, Intel MPI, MVAPICH, Cray MPICH) and once for Open MPI, and it uses the
 one that matches the MPI library that mpi4py finds. Your site's MPI module works, and so do the
 `mpich` and `openmpi` packages of PyPI. Without an MPI library, the first use of the engine
-raises an `ImportError` that says so. An MPI with the MPI-5 standard ABI isn't supported by the
+raises `gpu_dmrg.exceptions.MPIUnavailableError` (an `ImportError`) that says so, and with an MPI of
+another ABI family, `gpu_dmrg.exceptions.MPIAbiMismatchError`. An MPI with the MPI-5 standard ABI isn't supported by the
 wheels yet: build from source.
 
 The CUDA packages install NVIDIA's CUDA libraries (cuBLAS, cuSOLVER, the CUDA runtime and NCCL)

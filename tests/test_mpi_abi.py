@@ -21,8 +21,10 @@ import sys
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest import mock
 
 from gpu_dmrg import _mpi_abi
+from gpu_dmrg.exceptions import MPIAbiMismatchError, MPIUnavailableError
 
 SUFFIX = importlib.machinery.EXTENSION_SUFFIXES[0]
 
@@ -49,7 +51,9 @@ class TestChoose(unittest.TestCase):
         self.assertEqual(_mpi_abi.choose(["mpich", "openmpi"], "openmpi"), "openmpi")
 
     def test_a_family_without_a_variant_says_what_to_do(self):
-        with self.assertRaisesRegex(ImportError, "'mpiabi' ABI.*mpich, openmpi only"):
+        with self.assertRaisesRegex(
+            MPIAbiMismatchError, "'mpiabi' ABI.*mpich, openmpi only"
+        ):
             _mpi_abi.choose(["openmpi", "mpich"], "mpiabi")
 
 
@@ -67,6 +71,24 @@ class TestFinder(unittest.TestCase):
         if _mpi_abi.variants():
             self.skipTest("an installed wheel")
         self.assertIsNone(_mpi_abi._CoreFinder.find_spec("gpu_dmrg._core", None))
+
+
+class TestNoMpiLibrary(unittest.TestCase):
+    def test_no_mpi_library_names_the_packages_to_install(self):
+        def no_library():
+            msg = "cannot load MPI library"
+            raise RuntimeError(msg)
+
+        with (
+            mock.patch("mpi4py._mpiabi._get_mpiabi", no_library),
+            self.assertRaisesRegex(MPIUnavailableError, "pip install mpich"),
+        ):
+            _mpi_abi.mpi_abi()
+
+    def test_the_errors_are_import_errors(self):
+        # the wheel fails where the import of gpu_dmrg._core does
+        self.assertTrue(issubclass(MPIUnavailableError, ImportError))
+        self.assertTrue(issubclass(MPIAbiMismatchError, ImportError))
 
 
 if __name__ == "__main__":
