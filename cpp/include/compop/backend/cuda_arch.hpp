@@ -18,16 +18,19 @@
 
 namespace compop {
 
-// Whether a CMake list of CUDA architectures ("75-real;80-real;90") has code that runs on a
-// GPU of compute capability major.minor: 1 yes, 0 no, -1 when the list has an entry it doesn't read,
-// which turns the check off.
+// The code a build has for a GPU: none, only PTX (which the driver compiles), machine code, or
+// Unknown when its list has an entry the check doesn't read, which turns the check off.
+enum class ArchCoverage { None, Ptx, Machine, Unknown };
+
+// The code a CMake list of CUDA architectures ("75-real;80-real;90") has for a GPU of compute
+// capability major.minor.
 //
 // NN-real is machine code (SASS), which runs on the same major with a minor at least NN's;
 // NN-virtual is PTX, which the driver compiles for any GPU at least NN; NN is both. An `a` entry
 // (90a) is for NN only, an `f` entry (100f) for the same major from NN's minor up.
-inline int architectures_cover(std::string_view list, int major, int minor) {
+inline ArchCoverage architectures_cover(std::string_view list, int major, int minor) {
     const int capability = 10 * major + minor;
-    bool covered = false;
+    bool machine = false, ptx_runs = false;
     while (!list.empty()) {
         const auto end = list.find(';');
         std::string_view entry = list.substr(0, end);
@@ -49,22 +52,24 @@ inline int architectures_cover(std::string_view list, int major, int minor) {
             entry.remove_suffix(1);
         }
         if (entry.size() < 2 || entry.size() > 3)
-            return -1;
+            return ArchCoverage::Unknown;
         int arch = 0;
         for (const char c : entry) {
             if (c < '0' || c > '9')
-                return -1;
+                return ArchCoverage::Unknown;
             arch = 10 * arch + (c - '0');
         }
         const bool same_major = arch / 10 == major;
         if (variant == 'a')
-            covered = covered || arch == capability;
+            machine = machine || arch == capability;
         else if (sass && same_major && minor >= arch % 10)
-            covered = true;
+            machine = true;
         else if (ptx && variant == '\0' && capability >= arch)
-            covered = true;
+            ptx_runs = true;
     }
-    return covered ? 1 : 0;
+    if (machine)
+        return ArchCoverage::Machine;
+    return ptx_runs ? ArchCoverage::Ptx : ArchCoverage::None;
 }
 
 } // namespace compop

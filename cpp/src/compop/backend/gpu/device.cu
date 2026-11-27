@@ -60,15 +60,31 @@ const char* gpu_capability_error() {
         return nullptr;
     }
     const std::string_view built = configured::cuda_architectures;
-    if (architectures_cover(built, major, minor) != 0)
+    const ArchCoverage cover = architectures_cover(built, major, minor);
+    if (cover == ArchCoverage::Machine || cover == ArchCoverage::Unknown)
         return nullptr;
+    // The driver compiles PTX only up to the CUDA version it supports, so PTX of a newer toolkit
+    // fails at the first kernel.
+    int driver = 0;
+    if (cover == ArchCoverage::Ptx
+        && (cudaDriverGetVersion(&driver) != cudaSuccess || driver == 0 || driver >= CUDART_VERSION)) {
+        cudaGetLastError();
+        return nullptr;
+    }
     cudaDeviceProp prop{};
     const bool named = cudaGetDeviceProperties(&prop, device) == cudaSuccess;
     cudaGetLastError();
+    const auto cuda = [](int v) { return std::to_string(v / 1000) + "." + std::to_string(v % 1000 / 10); };
     const std::string arch = std::to_string(10 * major + minor);
     message = "the GPU " + std::string(named ? prop.name : "?") + " (compute capability " + std::to_string(major) + "."
-              + std::to_string(minor) + ") has no code in this build, which has " + std::string(built)
-              + ": build gpu-dmrg from source with DMRG_CUDA_ARCH=" + arch + "-real";
+              + std::to_string(minor) + ") ";
+    if (cover == ArchCoverage::Ptx)
+        message += "runs this build only from its PTX, which needs a driver for CUDA " + cuda(CUDART_VERSION)
+                   + " or newer, and this driver is for CUDA " + cuda(driver)
+                   + ": update the NVIDIA driver, or build gpu-dmrg from source with DMRG_CUDA_ARCH=" + arch + "-real";
+    else
+        message += "has no code in this build, which has " + std::string(built)
+                   + ": build gpu-dmrg from source with DMRG_CUDA_ARCH=" + arch + "-real";
     return message.c_str();
 #endif
 }
