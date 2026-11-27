@@ -1,0 +1,88 @@
+# Copyright 2026 Algorithmiq
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""The decision of build.yml to build the wheels (tools/cibw/packaging_changed.py)."""
+
+from __future__ import annotations
+
+import importlib.util
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "tools" / "cibw" / "packaging_changed.py"
+
+PYPROJECT = """
+[project]
+name = "gpu_dmrg"
+dependencies = ["numpy"]
+
+[tool.cibuildwheel]
+build = ["cp311-*"]
+
+[tool.ruff]
+line-length = 88
+"""
+
+
+def _load():
+    spec = importlib.util.spec_from_file_location("packaging_changed", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@unittest.skipUnless(SCRIPT.exists(), "a checkout with tools/cibw")
+class TestWheelInputsChanged(unittest.TestCase):
+    def setUp(self):
+        self.changed = _load().wheel_inputs_changed
+
+    def test_code_that_test_yml_covers_builds_no_wheel(self):
+        paths = ["cpp/src/compop/sweep/driver.cpp", "src/gpu_dmrg/pyscf/fcisolver.py"]
+        self.assertFalse(self.changed(paths, PYPROJECT, PYPROJECT))
+
+    def test_the_inputs_of_the_wheel_build_build_the_wheels(self):
+        for path in (
+            "tools/cibw/repair-wheel.sh",
+            "cmake/MPIVariants.cmake",
+            "CMakeLists.txt",
+            "cpp/CMakeLists.txt",
+            "cpp/bindings/module.cpp",
+            "cpp/src/compop/comm/mpi.cpp",
+            "src/gpu_dmrg/_mpi_abi.py",
+            ".github/workflows/build-dist.yml",
+        ):
+            with self.subTest(path=path):
+                self.assertTrue(self.changed([path], PYPROJECT, PYPROJECT))
+
+    def test_pyproject_counts_only_for_its_packaging_tables(self):
+        ruff = PYPROJECT.replace("line-length = 88", "line-length = 100")
+        self.assertFalse(self.changed(["pyproject.toml"], PYPROJECT, ruff))
+        for old, new in (
+            ('["numpy"]', '["numpy", "scipy"]'),
+            ('["cp311-*"]', '["cp311-*", "cp314-*"]'),
+        ):
+            with self.subTest(new=new):
+                self.assertTrue(
+                    self.changed(
+                        ["pyproject.toml"], PYPROJECT, PYPROJECT.replace(old, new)
+                    )
+                )
+
+    def test_a_new_pyproject_builds_the_wheels(self):
+        self.assertTrue(self.changed(["pyproject.toml"], None, PYPROJECT))
+
+
+if __name__ == "__main__":
+    unittest.main()
