@@ -152,6 +152,20 @@ jobs:
             dist/*
             sbom/*
 
+  containers:
+    # the images of the release's cu12 wheels for the clusters (container.yml); the release
+    # doesn't wait for them
+    name: Container images
+    needs: draft_release
+    uses: ./.github/workflows/container.yml
+    with:
+      push: true
+    permissions:
+      contents: read
+      packages: write
+      attestations: write
+      id-token: write
+
   publish_release:
     # Publishing locks the tag and the files and creates GitHub's release attestation.
     name: Publish the GitHub release

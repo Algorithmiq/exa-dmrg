@@ -427,7 +427,8 @@ required-imports = ["from __future__ import annotations"]
 # the test modules are not type-checked: they pass wrong types on purpose, and use mocks and
 # fixtures that a type checker can't follow (a pattern without `**/` only matches at the root).
 # Neither are the scripts: the examples, the figure generators, the multi-rank drivers that
-# mpirun starts and the mpo subproject, which has its own tooling
+# mpirun starts and the mpo subproject, which has its own tooling. The HPCCM recipe of the container
+# image isn't a module either: hpccm runs it with its own names (Stage0, USERARG)
 exclude = [
   "**/test_*.py",
   "examples/**",
@@ -437,6 +438,7 @@ exclude = [
   "tests/*_2rank.py",
   "tests/mpi2_driver.py",
   "tests/repro_*.py",
+  "tools/container/*.py",
 ]
 
 [tool.ty.analysis]

@@ -126,6 +126,10 @@ with `# noqa: S...` and the reason.
   `docs/content/docs`, the figures in `docs/public/figures` with their generators in
   `docs/figures`. `docs/README.md` has the conventions. `docs/developer-guide/` and
   `docs/python/` are Markdown pages that GitHub renders. `examples/` holds the PySCF-driven runs.
+- `tools/container/` has the container images (`container.yml`, pushed by `deploy.yml` for a
+  release): an HPCCM recipe for the base image with CUDA, UCX, PMIx and Open MPI, tagged by its
+  hash, and the `Dockerfile` that installs the `gpu-dmrg-cu12` wheel with `uv.lock`'s
+  dependencies. They target Leonardo, MareNostrum5 and JUPITER.
 - `sandbox/` and `local/` are git-ignored scratch space.
 
 ## Commands

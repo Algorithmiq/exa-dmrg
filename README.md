@@ -62,21 +62,17 @@ spaces) live in [`examples/`](examples).
 
 ## Running on a cluster
 
-Container recipes for the two production targets are checked in:
-
-| recipe | GPU | notes |
-|---|---|---|
-| [`gpu_dmrg.def`](gpu_dmrg.def) | A100 (`sm_80`) | CINECA Leonardo Booster |
-| [`gpu_dmrg_h100.def`](gpu_dmrg_h100.def) | H100 (`sm_90`) | H100 clusters (e.g. 4 GPUs/node) |
+Each release publishes a container image for Leonardo, MareNostrum5 (linux/amd64) and JUPITER
+(linux/arm64), `ghcr.io/algorithmiq/gpu-dmrg:<version>`:
 
 ```bash
-singularity build --fakeroot --build-arg VERSION="$(uvx setuptools-scm)" gpu_dmrg.sif gpu_dmrg.def   # no GPU needed
-# single GPU:
-srun singularity exec --nv gpu_dmrg.sif python -u driver.py
-# multi-GPU / multi-node (hybrid launch — the host MPI places the ranks; -m mpi4py aborts every
-# rank when one raises instead of leaving the others waiting):
-srun --mpi=pmix -n <ranks> singularity exec --nv gpu_dmrg.sif python -u -m mpi4py driver.py
+apptainer pull gpu-dmrg.sif docker://ghcr.io/algorithmiq/gpu-dmrg:<version>
+# the host's Slurm places the ranks; -m mpi4py aborts every rank when one raises instead of
+# leaving the others waiting
+srun --mpi=pmix -n <ranks> apptainer exec --nv gpu-dmrg.sif python -u -m mpi4py driver.py
 ```
+
+[Containers](docs/content/docs/installation.mdx) has the details of each cluster.
 
 ## Documentation
 
@@ -228,7 +224,7 @@ dependency in `uv.lock` has a known high or critical vulnerability. See
 | `src/gpu_dmrg/` | the Python package with the PySCF interface |
 | `examples/` | PySCF-driven example runs |
 | `docs/` | user documentation |
-| `gpu_dmrg.def`, `gpu_dmrg_h100.def` | Singularity/Apptainer container recipes |
+| `tools/container/` | the container images: the HPCCM recipe of the base image and the Dockerfile |
 | `cpp/bindings/` | the nanobind bindings of the extension `gpu_dmrg._core` |
 | `docs/developer-guide/` | how the project is developed, tested and released |
 
