@@ -584,7 +584,9 @@ collectives are `gpu_allreduce_region_begin`, `gpu_reduce_region_begin` and
 ([`cpp/src/compop/backend/gpu/device_coll.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/backend/gpu/device_coll.cu)).
 The ranks of a node are found by `compop_node_leader`, `compop_node_local_rank` and
 `compop_node_local_size`. The GPU of a rank is `local_gpu_device`, and
-`compop_check_one_gpu_per_rank` stops the run when two ranks of a node use the same GPU
+`compop_check_one_gpu_per_rank` stops the run when two ranks of a node use the same GPU, and
+`compop_gpu_setup` selects the devices of a run and stops it on every rank when one of them can't
+run the build
 ([`cpp/src/compop/comm/gpu_layout.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/comm/gpu_layout.cpp)).
 
 </Callout>
@@ -667,7 +669,7 @@ keeps the creation operators of a spin-adapted run on every rank.
 | measurements | | `eval_owner`, `DenseSink::finish` | `cpp/src/compop/measure/rdm12.cpp`, `cpp/src/compop/measure/sink.cpp` |
 | collective decisions | | `Distribution::authoritative`, `agree_min`, `agree_max`, `make_run_context` | `cpp/include/compop/dist/distribution.hpp`, `cpp/src/compop/sweep/run_setup.cpp` |
 | transports | | `DeviceColl`, `compop_nccl_bootstrap`, `compop_nccl_skip_reason`, `compop_mpi_gpu_aware` | `cpp/include/compop/comm/device_coll.hpp`, `cpp/src/compop/comm/mpi.cpp` |
-| nodes and GPUs | | `compop_node_leader`, `compop_node_local_rank`, `local_gpu_device`, `compop_check_one_gpu_per_rank`, `gpu_layout_fault` | `cpp/src/compop/comm/mpi.cpp`, `cpp/src/compop/comm/gpu_layout.cpp` |
+| nodes and GPUs | | `compop_node_leader`, `compop_node_local_rank`, `local_gpu_device`, `compop_check_one_gpu_per_rank`, `compop_gpu_setup`, `gpu_layout_fault` | `cpp/src/compop/comm/mpi.cpp`, `cpp/src/compop/comm/gpu_layout.cpp` |
 | accounting | | `comm_record`, `comm_ledger_report`, `comm_skew_probe`, `comm_trace`, `compop_net_probe` | `cpp/src/compop/comm/commledger.cpp`, `cpp/src/compop/backend/gpu/device_coll.cu` |
 | spin-adapted runs | | `SymmetryRules::pair_site`, `pair_class`, `pair_class_weights`, `s_key_weight`, `agree_terms`, `cd_distributed` | `cpp/src/compop/core/symmetry.cpp`, `cpp/src/compop/heff/matvec_su2.cpp`, `cpp/src/compop/store/renorm_block.cpp` |
 | run context | | `RunContext`, `make_run_context` | `cpp/include/compop/util/run_context.hpp`, `cpp/src/compop/sweep/run_setup.cpp` |
