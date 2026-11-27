@@ -25,6 +25,8 @@ on:
     paths:
       - .github/workflows/container.yml
       - tools/container/**
+      - pyproject.toml
+      - uv.lock
 
 # nothing by default: each job asks for the permissions it needs
 permissions: {}
