@@ -1,3 +1,17 @@
+// Copyright 2026 Algorithmiq
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
 // The C++ Wigner symbols and the recoupling scalars reproduce the oracle's exact-rational values
 // (tests/data/su2_ref/*.json, cross-checked against sympy): 2000 sampled CG/6j/9j arguments, and
 // EVERY nonzero entry of the four recoupling tables and of the adjoint factor.

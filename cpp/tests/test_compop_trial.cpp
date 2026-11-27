@@ -1,3 +1,17 @@
+// Copyright 2026 Algorithmiq
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
 // Trial-MPS gate (Session::export_isometries / trial_mps): an isometry chain from outside the
 // engine becomes the warm-up's. This is the landing site for a CI/CISD starting guess
 // (Li 2021 §2.2) — gpu_dmrg.state.ci converts a CI wavefunction into a chain with dense sites, which
