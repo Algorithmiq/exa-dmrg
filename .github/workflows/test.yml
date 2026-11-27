@@ -62,7 +62,8 @@ jobs:
           set -euo pipefail
 
           fast='{"runner": ["ubuntu-26.04", "ubuntu-26.04-arm"], "python-version": ["3.11", "3.14"]}'
-          full='{"runner": ["ubuntu-26.04", "ubuntu-26.04-arm"], "python-version": ["3.11", "3.12", "3.13", "3.14"]}'
+          # the merge queue adds macOS, on one Python: the wheels are released for it too
+          full='{"runner": ["ubuntu-26.04", "ubuntu-26.04-arm"], "python-version": ["3.11", "3.12", "3.13", "3.14"], "include": [{"runner": "macos-15", "python-version": "3.14"}]}'
 
           # no answer counts as no queue: the full tier is the safe side
           has_merge_queue() {
