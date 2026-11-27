@@ -14,10 +14,18 @@
 
 #include "compop/comm/gpu_layout.hpp"
 
+#include <unistd.h> // gethostname: the failing node in the device-selection error
+
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
+#include <stdexcept>
 #include <string>
 #include <vector>
+
+#include "compop/backend/device.hpp"
+#include "compop/backend/gpu_runtime.hpp" // gpu_available
+#include "compop/comm/mpi.hpp"
 
 namespace compop {
 
@@ -84,6 +92,58 @@ std::string gpu_layout_message(const std::string& fault, int nlocal) {
              "Several ranks on one card hang rather than merely run slowly.\n"
              "Launch one rank per GPU (-n <number of GPUs>), or set gpu_device explicitly if you really intend "
              "to share a card.";
+}
+
+int compop_gpu_setup(int device, bool gpu, bool collective) {
+    const Comm& comm = compop_mpi();
+    const bool all_ranks = collective && comm.size > 1;
+    const bool mpi_gpu = all_ranks && gpu;
+    // A device left to the engine: one card per rank on each node, checked before it is selected.
+    const bool chosen_here = device == kGpuDeviceAuto;
+    if (chosen_here)
+        device = compop_local_gpu_device();
+    if (mpi_gpu)
+        compop_check_one_gpu_per_rank(device, chosen_here);
+    int no_device = 0;
+    char msg[384] = "";
+    if (device >= 0) {
+        if (const char* err = gpu_set_device_error(device)) {
+            // On a large allocation this is typically one broken node (driver, cgroup): name it.
+            char host[128] = "?";
+            gethostname(host, sizeof host);
+            const char* pid = std::getenv("SLURM_PROCID");
+            std::snprintf(msg,
+                          sizeof msg,
+                          "[compop] selecting GPU %d failed on host %s (SLURM_PROCID=%s): %s "
+                          "(visible devices: %d)",
+                          device,
+                          host,
+                          pid ? pid : "?",
+                          err,
+                          gpu_device_count());
+            // A rank without its device would demote the whole run to the host executor (the GPU
+            // path is an allreduce-min): stop instead, so the broken node is excluded.
+            if (mpi_gpu)
+                no_device = 1;
+            else
+                std::fprintf(stderr, "%s — using the default device\n", msg);
+        }
+    }
+    if (all_ranks) {
+        int any = no_device;
+        compop_allreduce_max(any);
+        if (any)
+            throw std::runtime_error(no_device ? msg : "[compop] another rank could not select its CUDA device");
+    }
+    // A GPU the build doesn't run on fails at its first kernel: stop before, on every rank of a run.
+    const char* unfit = gpu && gpu_available() ? gpu_capability_error() : nullptr;
+    int any = unfit ? 1 : 0;
+    if (all_ranks)
+        compop_allreduce_max(any);
+    if (any)
+        throw std::runtime_error(unfit ? std::string("[compop] ") + unfit
+                                       : "[compop] this build doesn't run on the GPU of another rank");
+    return device;
 }
 
 } // namespace compop

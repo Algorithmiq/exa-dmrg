@@ -34,7 +34,7 @@
 #include <utility>
 
 #include "compop/backend/device.hpp"
-#include "compop/comm/gpu_layout.hpp" // kGpuDeviceAuto — the device the engine chooses
+#include "compop/comm/gpu_layout.hpp" // compop_gpu_setup: the device of an overlap
 #include "compop/comm/mpi.hpp"
 #include "compop/state/uncouple_su2.hpp" // the uncoupled view of a spin-adapted state
 #include "compop/store/serialize.hpp"    // the isometry saves
@@ -386,10 +386,9 @@ MpsChain Session::chain(int root) const {
 double Session::overlap(const MpsChain& a, const MpsChain& b, int gpu) const {
     const CommScope comm_scope(comm_); // this session's communicator outside its runs
     const bool use_gpu = gpu < 0 ? opts_.gpu : gpu != 0;
-    // The device the run would pick, for a session that has not run yet (see run_dmrg).
-    const int device = opts_.gpu_device == kGpuDeviceAuto ? compop_local_gpu_device() : opts_.gpu_device;
-    if (use_gpu && device >= 0)
-        gpu_set_device(device);
+    // The device a run would pick, for a session that has not run yet; not collective.
+    if (use_gpu)
+        compop_gpu_setup(opts_.gpu_device, true, false);
     return mps_overlap(a, b, use_gpu);
 }
 
