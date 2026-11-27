@@ -499,7 +499,7 @@ def dets_to_mps(  # noqa: C901
         for (q, ri, ci, U, s, Vh), r in zip(pieces, ranks):
             if r == 0:
                 continue
-            T[np.ix_(range(off, off + r), ci)] = Vh[:r]
+            T[np.ix_(np.arange(off, off + r), ci)] = Vh[:r]
             rowbuf[ri, off : off + r] = U[:, :r] * s[:r]
             newq[off : off + r] = q
             off += r
