@@ -93,6 +93,17 @@ else()
       INSTALL_RPATH_USE_LINK_PATH
         ON
   )
+  # The GEMM replay tool goes next to the module, where tests/test_gemm_dump.py looks for it. Only
+  # a CUDA build has it, and the wheels never do (cpp/CMakeLists.txt).
+  if(TARGET compop_gemm_replay)
+    set_target_properties(
+      compop_gemm_replay
+      PROPERTIES
+        INSTALL_RPATH_USE_LINK_PATH
+          ON
+    )
+    install(TARGETS compop_gemm_replay RUNTIME DESTINATION gpu_dmrg)
+  endif()
 endif()
 
 # gpu_dmrg_scf, the compatibility shim of the PySCF interface, is the one top-level module

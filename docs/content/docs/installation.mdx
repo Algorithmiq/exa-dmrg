@@ -128,7 +128,8 @@ tests and runs them with ctest, the same as
 without the long tests. With the GPU backend the build also
 makes the program `compop_gemm_replay`, which replays the matrix products of a bond
 ([chapter 12](/theory/12-profiling#sec-prof-gemm)). It uses cuTENSOR when
-`CUTENSOR_ROOT` names an installation of it (`just test-cpp -DCUTENSOR_ROOT=<path>`).
+`CUTENSOR_ROOT` names an installation of it (`just test-cpp -DCUTENSOR_ROOT=<path>`). A source build
+installs it in the package, next to `gpu_dmrg._core`; the wheels don't have it.
 
 ## Apptainer [#sec-install-apptainer]
 
