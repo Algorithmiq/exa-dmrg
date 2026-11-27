@@ -2,12 +2,19 @@ name: Build distributions
 
 # Reusable workflow: builds the distributions as the artifacts `cibw-*`. Called by
 # deploy.yml (releases) and build.yml (test builds of pull requests that change the
-# build), so both build the same way. It has no concurrency group on purpose: a called
+# build, the merge queue and the nightly run), so all build the same way. It has no concurrency group on purpose: a called
 # workflow shares the caller's `github.workflow`, so a group here would collide with
 # the caller's own.
 
 on:
   workflow_call:
+    inputs:
+      all:
+        description: >-
+          Every wheel and every test of them. Without it, the wheels of x86-64 Linux only:
+          the CPU one and cu12, which the pull requests build
+        type: boolean
+        default: true
 
 # nothing by default: each job asks for the permissions it needs, within what the
 # caller grants
@@ -81,6 +88,9 @@ jobs:
           - os: macos-15
             runs-on: macos-15
             variant: cpu
+        # a pull request builds one CPU and one CUDA wheel; the merge queue, the nightly run and
+        # the releases build them all
+        exclude: ${{ !inputs.all && fromJSON('[{"os":"linux-arm"},{"os":"macos-15"},{"variant":"cu13"}]') || fromJSON('[]') }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -176,6 +186,8 @@ jobs:
           - { runner: ubuntu-22.04, artifact: linux-intel-cpu, mpi: intel-2021.1, apt: "", brew: "", mpi4py: wheel, packages: "impi-rt==2021.1.1" }
           - { runner: ubuntu-26.04, artifact: linux-intel-cpu, mpi: intel-latest, apt: "", brew: "", mpi4py: wheel, packages: impi-rt }
           - { runner: macos-15, artifact: macos-15-cpu, mpi: homebrew-openmpi, apt: "", brew: open-mpi, mpi4py: wheel, packages: "" }
+        # the macOS wheel isn't built for a pull request
+        exclude: ${{ !inputs.all && fromJSON('[{"runner":"macos-15"}]') || fromJSON('[]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -241,6 +253,8 @@ jobs:
             runs-on: gpu-t4-4-core-custom
           - variant: cu13
             runs-on: gpu-t4-4-core-cuda13
+        # the cu13 wheel isn't built for a pull request
+        exclude: ${{ !inputs.all && fromJSON('[{"variant":"cu13"}]') || fromJSON('[]') }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1

@@ -61,7 +61,7 @@ test case should run in a fraction of a second.
 `test.yml` runs the tests in two tiers: a fast one on pull requests, and the full matrix before a change reaches `main`.
 
 * **fast**: Python 3.11 and 3.14 (the oldest and the newest supported), on Linux x86_64 and aarch64 (the platforms are the test of compiled code);
-* **full**: every supported Python (3.11 to 3.14) on Linux x86_64 and aarch64, and Python 3.14 on macOS arm64.
+* **full**: every supported Python (3.11 to 3.14) on Linux x86_64 and aarch64, and Python 3.14 on macOS arm64, whose wheels are released too.
 
 The C++ tests (`just test-cpp`) run once per runner, in the job of Python 3.14, in the build tree of
 the extension that its Python tests use.
@@ -98,13 +98,14 @@ something new:
 | Sanitizers, clang-tidy (`qa.yml`) | when the C++ code changes | no | no |
 | SonarQube (`qa.yml`) | when the Python code changes | no | no |
 | Coverage (`qa.yml`) | no | no | no: on `main` after the merge |
-| Wheels (`build.yml`) | when the build changes (`build.yml` says what counts) | no | no |
+| Wheels (`build.yml`) | the CPU and the cu12 wheel of x86-64 Linux, and the cu12 wheel on a GPU, when the packaging changes | no | all seven, and both CUDA wheels on a GPU |
 
 A stacked pull request, whose base is another pull request's branch, gets the slow checks
 once its base changes to `main`, when the pull request below it is merged: the change of base
 starts them, an edit of the title or of the description starts nothing. A
 backport, based on a release branch, gets them as a pull request based on `main` does: the
-release branches have no merge queue. The releases build and test every wheel.
+release branches have no merge queue. The nightly run builds every wheel, and the releases
+build and test them all again.
 
 The nightly run (02:23 UTC) uses CI minutes. GitHub stops the scheduled workflows of a public repository after 60 days without activity.
 
@@ -207,16 +208,18 @@ argument to `pytest.raises`.
 
 ### The `pytest` command line
 
-You can alter the default behavior of the `pytest` invocation with command line
-arguments, which `just test` passes on. Some useful options:
+`just test` runs the tests in parallel, one worker per core (pytest-xdist, `-n auto`). You
+can alter the default behavior of the `pytest` invocation with command line arguments, which
+`just test` passes on. Some useful options:
 
-1. `-x` run `pytest` until first error encountered
-2. `-m "not slow"` only run tests not marked as slow.
-3. `-m "slow"` only run tests marked as slow.
-4. `--durations=[m]` show `m` slowest test durations
-5. `--durations-min=[m]` minimal duration in seconds for inclusion in slowest list, defaults to 0.005
-6. `-v` run in verbose mode. You can add multiple `v`s to increase the verbosity further
-7. `-s` to not capture stdout. Useful if you are using `print` for debugging
+1. `-n 0` runs the tests in one process, for debugging, or with one GPU for all of them
+2. `-x` run `pytest` until first error encountered
+3. `-m "not slow"` only run tests not marked as slow.
+4. `-m "slow"` only run tests marked as slow.
+5. `--durations=[m]` show `m` slowest test durations
+6. `--durations-min=[m]` minimal duration in seconds for inclusion in slowest list, defaults to 0.005
+7. `-v` run in verbose mode. You can add multiple `v`s to increase the verbosity further
+8. `-s` to not capture stdout (with `-n 0`). Useful if you are using `print` for debugging
 
 ### Marking tests
 

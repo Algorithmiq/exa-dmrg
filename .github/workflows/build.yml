@@ -6,12 +6,15 @@ name: Build
 #   bindings, the per-MPI source, the loader of the MPI variants and the build and publish
 #   workflows. The `changes` job decides, with tools/cibw/packaging_changed.py. The rest of
 #   the code is tested from source by test.yml, which the CUDA wheels would only repeat at a
-#   much higher cost. A pull request stacked on another one builds none until it is based on
-#   main;
-# - every night, all of them, which catches what the filter lets through;
+#   much higher cost. A pull request builds the wheels of x86-64 Linux only, the CPU one and
+#   cu12, and tests cu12 on a GPU; one stacked on another pull request builds none until it is
+#   based on main;
+# - in the merge queue and every night, all of them, which catches what the filter and the
+#   subset let through;
 # - by hand, from the Actions tab.
 on:
   workflow_dispatch:
+  merge_group:
   schedule:
     # off the top of the hour, when GitHub delays (or drops) scheduled runs
     - cron: "41 3 * * *"
@@ -78,5 +81,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.wheels == 'true') }}
     uses: ./.github/workflows/build-dist.yml
+    with:
+      all: ${{ github.event_name != 'pull_request' }}
     permissions:
       contents: read
