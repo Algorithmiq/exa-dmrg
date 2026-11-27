@@ -1,3 +1,17 @@
+// Copyright 2026 Algorithmiq
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
 // Gate: the complementary-operator FORMING form_comp_P / form_comp_Q (P,Q as a linear combination
 // of the stored normal A,B blocks — complementary-operator Eqs 22-24, "formed on the fly to reduce
 // memory cost") reproduces the recursion-grown X.P / X.Q for every external pair and every bond, on
