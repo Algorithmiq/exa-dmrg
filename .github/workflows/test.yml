@@ -243,8 +243,7 @@ jobs:
             pytest-*.xml
 
       # Codecov's test analytics: failures and flaky tests across runs. Uploaded here, once for
-      # the whole matrix, and not from the jobs `test`: `All tests` doesn't need this job, which
-      # doesn't log in to CodeArtifact. A failed upload only shows in its log. OIDC, as in qa.yml
+      # the whole matrix, and not from the jobs `test`: `All tests` doesn't need this job. A failed upload only shows in its log. OIDC, as in qa.yml
       - name: Upload the test results to Codecov
         if: ${{ !cancelled() }}
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5  # v7.1.1

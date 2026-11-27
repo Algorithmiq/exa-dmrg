@@ -3,11 +3,12 @@
 #
 # Runs on the v* tags that the release workflow pushes: build the distributions, check
 # their version, write the SBOMs and check the licenses of the dependencies, draft the
-# GitHub release with every file attached, upload to the organization's private package
-# index on AWS CodeArtifact (after an approval, in the `release` environment), then
-# publish the GitHub release, which makes it immutable. Never on `release: published`,
+# GitHub release with every file attached, then, after an approval in the `release`
+# environment, publish it, which makes it immutable. The packages are distributed as the
+# assets of the GitHub release; PyPI comes later, and never the private CodeArtifact index:
+# the project is open source. Never on `release: published`,
 # and nobody starts it by hand: only the release bot creates `v*` tags.
-name: Publish gpu-dmrg Python sdist and wheels to Algorithmiq PyPI
+name: Publish gpu-dmrg Python sdist and wheels
 
 on:
   push:
@@ -145,112 +146,13 @@ jobs:
             dist/*
             sbom/*
 
-  upload_codeartifact:
-    name: Upload to AWS CodeArtifact
+  publish_release:
+    # Publishing locks the tag and the files and creates GitHub's release attestation.
+    name: Publish the GitHub release
     needs: draft_release
     # A protected environment: the job waits for the approval of someone with release
     # rights, and the environment only accepts v* tags
     environment: release
-
-    # downloads the built files and uploads them with uv: the single-CPU runner is enough
-    runs-on: ubuntu-slim
-    timeout-minutes: 15
-
-    permissions:
-      id-token: write
-      contents: read
-
-    steps:
-      # the local CodeArtifact login action must be on disk
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          sparse-checkout: .github/actions
-          persist-credentials: false
-
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
-        with:
-          # unpacks all CIBW artifacts into dist/
-          pattern: cibw-*
-          path: dist
-          merge-multiple: true
-
-      - name: Log in to AWS CodeArtifact
-        uses: ./.github/actions/codeartifact-login
-        with:
-          role: ${{ vars.CODEARTIFACT_WRITE_ROLE }}
-          region: ${{ vars.CODEARTIFACT_REGION }}
-          domain: ${{ vars.CODEARTIFACT_DOMAIN }}
-          domain-owner: ${{ vars.CODEARTIFACT_DOMAIN_OWNER }}
-
-      # a release must not restore files that another run could have written
-      - name: Install uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
-        with:
-          enable-cache: false
-
-      - name: Publish
-        id: publish
-        env:
-          CODEARTIFACT_DOMAIN: ${{ vars.CODEARTIFACT_DOMAIN }}
-          CODEARTIFACT_DOMAIN_OWNER: ${{ vars.CODEARTIFACT_DOMAIN_OWNER }}
-          CODEARTIFACT_REGION: ${{ vars.CODEARTIFACT_REGION }}
-          CODEARTIFACT_REPOSITORY: ${{ vars.CODEARTIFACT_REPOSITORY }}
-        run: |
-          endpoint="$(
-              aws codeartifact get-repository-endpoint \
-              --domain "$CODEARTIFACT_DOMAIN" \
-              --domain-owner "$CODEARTIFACT_DOMAIN_OWNER" \
-              --repository "$CODEARTIFACT_REPOSITORY" \
-              --region "$CODEARTIFACT_REGION" \
-              --format pypi \
-              --query repositoryEndpoint \
-              --output text
-          )"
-          endpoint="${endpoint%/}/"
-          echo "endpoint=$endpoint" >> "$GITHUB_OUTPUT"
-          # An index with a publish URL: through it, uv reads what the repository already has,
-          # with the same credentials, and skips those files, so a failed run can be re-run.
-          config="$RUNNER_TEMP/codeartifact.toml"
-          printf '[[index]]\nname = "codeartifact"\nurl = "%s"\npublish-url = "%s"\nexplicit = true\n' \
-              "${endpoint}simple/" "$endpoint" > "$config"
-          # the login action exported the token for the algo-pypi index of uv
-          export UV_INDEX_CODEARTIFACT_USERNAME="$UV_INDEX_ALGO_PYPI_USERNAME"
-          export UV_INDEX_CODEARTIFACT_PASSWORD="$UV_INDEX_ALGO_PYPI_PASSWORD"
-          uv publish --config-file "$config" --index codeartifact \
-              --trusted-publishing never --no-attestations dist/*
-
-      # The upload is done, but is the package served? The index must list every file at
-      # the version of the tag. Reading it takes the credentials that the login action
-      # exported for uv. A new file may take a moment to show up, hence the retries.
-      - name: Check that CodeArtifact serves the uploaded files
-        env:
-          ENDPOINT: ${{ steps.publish.outputs.endpoint }}
-        run: |
-          expected="${GITHUB_REF_NAME#v}"
-          files=(dist/*)
-          # the normalized project name (PEP 503), from the name of the first file
-          project="$(basename "${files[0]}" | cut -d- -f1 | tr '[:upper:]_.' '[:lower:]--')"
-          page="${ENDPOINT}simple/${project}/"
-          for attempt in 1 2 3 4 5 6; do
-            index="$(curl --fail --silent --show-error --user "aws:$UV_INDEX_ALGO_PYPI_PASSWORD" "$page" || true)"
-            missing=()
-            for file in "${files[@]}"; do
-              grep -qF -- "$(basename "$file")" <<< "$index" || missing+=("$(basename "$file")")
-            done
-            if [[ -z "${missing[0]:-}" ]]; then
-              echo "CodeArtifact serves $project $expected: ${files[*]}"
-              exit 0
-            fi
-            echo "Attempt $attempt: not listed yet: ${missing[*]}"
-            sleep 10
-          done
-          echo "::error::CodeArtifact does not serve ${missing[*]} at $page"
-          exit 1
-
-  publish_release:
-    # Publishing locks the tag and the files and creates GitHub's release attestation.
-    name: Publish the GitHub release
-    needs: upload_codeartifact
     # gh only: the single-CPU runner is enough
     runs-on: ubuntu-slim
     timeout-minutes: 10

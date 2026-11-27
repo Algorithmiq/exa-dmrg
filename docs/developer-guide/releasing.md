@@ -23,17 +23,16 @@ and the version of every build comes from them.
 3. **Review the release PR.** The bot opens `chore: release vX.Y.0` with the changelog.
    Wording fixes pushed to it reach the release notes. Merge it when the release is
    ready: the bot tags `vX.Y.0`.
-4. **Approve the upload.** Each tag runs the `Publish` workflow (`deploy.yml`), which
-   builds the distributions, then waits for approval: someone with release rights opens
-   the run and chooses **Review deployments** for the `release` environment. Once
-   approved, the workflow uploads to the private package index on AWS CodeArtifact and
-   publishes the GitHub release.
+4. **Approve the release.** Each tag runs the `Publish` workflow (`deploy.yml`), which
+   builds the distributions and attaches them to a draft GitHub release, then waits for
+   approval: someone with release rights opens the run and chooses **Review deployments**
+   for the `release` environment. Once approved, the workflow publishes the GitHub release.
+   Its assets are how the packages are distributed for now; PyPI comes later.
 5. **Nothing else.** The bot adds the release to `CHANGELOG.md` on `main` through a pull
    request that it merges itself.
 
-Every pre-release (`vX.Y.0aN`, `vX.Y.0bN`, `vX.Y.0rcN`) is built, approved and uploaded
-the same way, as a pre-release of the package (`pip install --pre`, `uv add --prerelease
-allow`).
+Every pre-release (`vX.Y.0aN`, `vX.Y.0bN`, `vX.Y.0rcN`) is built, approved and published
+the same way, as a pre-release on GitHub.
 
 ### Fixes for the current release
 
@@ -49,8 +48,9 @@ that the bot puts on `main` after each `X.Y.0`, which publish nothing. Its jobs:
 
 1. **`build`** builds the source distribution and the wheels with `build-dist.yml`,
    which `build.yml` also runs, as a test, on the pull requests that change the build.
-   The wheels are one abi3 wheel for each of Linux x86_64, Linux aarch64 and macOS arm64:
-   see [Release wheels](cpp.md#release-wheels).
+   The wheels are abi3 wheels of three packages: `gpu-dmrg` for Linux x86_64, Linux
+   aarch64 and macOS arm64, and `gpu-dmrg-cu12` and `gpu-dmrg-cu13` for Linux x86_64.
+   See [Release wheels](cpp.md#release-wheels).
 2. **`check-version`** checks that every wheel and the source distribution have the version
    of the tag. Nothing is published if one doesn't.
 3. **`sbom`** writes the SBOM of the runtime dependencies and checks their licenses, and
@@ -59,19 +59,16 @@ that the bot puts on `main` after each `X.Y.0`, which publish nothing. Its jobs:
 4. **`draft_release`** needs `check-version` and `sbom`. It writes the release notes and
    creates a *draft* GitHub release with the distributions and the SBOM attached. With
    immutable releases, files can only be attached while the release is a draft.
-5. **`upload_codeartifact`** waits for the approval, uploads with `uv publish`, and then
-   checks that CodeArtifact lists every uploaded file at the version of the tag.
-6. **`publish_release`** publishes the GitHub release, which locks the tag and the files.
+5. **`publish_release`** waits for the approval, then publishes the GitHub release, which
+   locks the tag and the files.
 
-If a job fails, fix the cause and re-run the failed jobs: `uv publish` skips the files that
-CodeArtifact already has. A re-run uses the workflow files of the tag, so a mistake in the
+If a job fails, fix the cause and re-run the failed jobs. A re-run uses the workflow files of the tag, so a mistake in the
 workflows themselves is fixed on `main` and ships with the next release. A published
 release never changes: replace a broken one with a patch release.
 
 The `release` environment is a protected GitHub environment: it needs the approval of its
 required reviewers, and only runs for `v*` tags. Its settings are in the repository settings,
-under **Environments**. The AWS role that uploads trusts the environment: see
-[Publishing to Algorithmiq's Private PyPI Repository](algo-pypi.md).
+under **Environments**.
 
 ## The baseline
 
