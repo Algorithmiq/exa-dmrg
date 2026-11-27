@@ -67,6 +67,18 @@ test = [
   "quimb",
   "symmray",
 ]
+# The CUDA libraries that the CUDA wheels load from NVIDIA's wheels: tools/cibw/set-variant.py
+# makes the group of the variant the dependencies of gpu-dmrg-cu12 or gpu-dmrg-cu13. Groups,
+# not extras, so that the CPU package doesn't offer them; declared here so that uv.lock, the
+# SBOMs and the license check know them.
+cu12 = [
+  "cuda-toolkit[cublas,cudart,cusolver]==12.*; sys_platform == 'linux'",
+  "nvidia-nccl-cu12>=2.18; sys_platform == 'linux'",
+]
+cu13 = [
+  "cuda-toolkit[cublas,cudart,cusolver]==13.*; sys_platform == 'linux'",
+  "nvidia-nccl-cu13>=2.27; sys_platform == 'linux'",
+]
 dev = [
   "nanobind>=3.1,<4",  # for `nanobind.stubgen`
   "prek>=0.5",
@@ -93,6 +105,8 @@ python-preference = "only-managed"
 # platform (2.15.1 has none for macOS arm64). The required environments make the lock pick a
 # version with a wheel for each of them.
 no-build-package = ["pyscf"]
+# one CUDA major at a time: the groups of the two CUDA wheels
+conflicts = [[{ group = "cu12" }, { group = "cu13" }]]
 required-environments = [
   "sys_platform == 'linux' and platform_machine == 'x86_64'",
   "sys_platform == 'linux' and platform_machine == 'aarch64'",
