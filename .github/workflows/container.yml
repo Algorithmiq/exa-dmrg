@@ -9,8 +9,9 @@ name: Containers
 #   no image has that tag yet: a recipe that doesn't change is never rebuilt.
 # - deploy.yml calls this workflow for a release, with the wheels of its build, and pushes the
 #   images, tagged with the version (and `latest` for a final release).
-# - A pull request that changes the images builds them, from a wheel built here, and runs
-#   tools/container/smoke-test.sh, without pushing the application image.
+# - A pull request based on main that changes the images builds them, from a wheel built here,
+#   and runs tools/container/smoke-test.sh, without pushing the application image. A stacked
+#   pull request builds nothing until it is based on main.
 on:
   workflow_call:
     inputs:
@@ -40,6 +41,7 @@ env:
 jobs:
   image:
     name: Image for linux/${{ matrix.arch }}
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.base.ref == github.event.repository.default_branch }}
     runs-on: ${{ matrix.runs-on }}
     # the base image compiles UCX, PMIx and Open MPI; a pull request also builds a CUDA wheel
     timeout-minutes: 240

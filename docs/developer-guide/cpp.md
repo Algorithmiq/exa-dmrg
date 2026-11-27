@@ -332,13 +332,14 @@ they don't reach the source distribution), and read the release notes when you u
 [cibuildwheel](https://cibuildwheel.pypa.io). `deploy.yml` calls it for a release, and `build.yml`
 as a test:
 
-- on a pull request that changes what the wheels are made of: the packaging tables of
-  `pyproject.toml` (`[build-system]`, `[project]`, `[tool.scikit-build]`, `[tool.cibuildwheel]`
-  and the `test` group), the CMake files, `tools/cibw`, the bindings, `comm/mpi.cpp`, the loader
-  of the MPI variants and the build and publish workflows.
+- on a pull request based on `main` that changes what the wheels are made of: the packaging
+  tables of `pyproject.toml` (`[build-system]`, `[project]`, `[tool.scikit-build]`,
+  `[tool.cibuildwheel]` and the `test` group), the CMake files, `tools/cibw`, the bindings,
+  `comm/mpi.cpp`, the loader of the MPI variants and the build and publish workflows.
   `tools/cibw/packaging_changed.py` decides. The rest of the code is tested from source by
-  `test.yml`;
-- every night, all of them;
+  `test.yml`. A pull request builds the CPU and the cu12 wheel of Linux x86_64 only, and tests
+  cu12 on a GPU; a stacked pull request builds none until it is based on `main`;
+- in the merge queue and every night, all of them;
 - by hand: **Actions → Build → Run workflow** on your branch.
 
 | Package | Platform | Runner |

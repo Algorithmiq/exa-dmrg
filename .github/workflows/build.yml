@@ -1,15 +1,20 @@
 name: Build
 
 # Test builds of the distributions (the upload only runs in deploy.yml, for releases):
-# - on a pull request that changes what the wheels are made of: the packaging settings of
-#   pyproject.toml, the CMake files, tools/cibw, the bindings, the per-MPI source, the
-#   loader of the MPI variants and the build and publish workflows. The `changes` job
-#   decides, with tools/cibw/packaging_changed.py. The rest of the code is tested from
-#   source by test.yml, which the CUDA wheels would only repeat at a much higher cost;
-# - every night, all of them, which catches what the filter lets through;
+# - on a pull request based on main that changes what the wheels are made of: the packaging
+#   settings of pyproject.toml, the CMake files, tools/cibw, the bindings, the per-MPI
+#   source, the loader of the MPI variants and the build and publish workflows. The
+#   `changes` job decides, with tools/cibw/packaging_changed.py. The rest of the code is
+#   tested from source by test.yml, which the CUDA wheels would only repeat at a much higher
+#   cost. A pull request builds the wheels of x86-64 Linux only, the CPU one and cu12, and
+#   tests cu12 on a GPU; one stacked on another pull request builds none, until it is based
+#   on main;
+# - in the merge queue and every night, all of them, which catches what the filter and the
+#   subset let through;
 # - by hand, from the Actions tab.
 on:
   workflow_dispatch:
+  merge_group:
   schedule:
     # off the top of the hour, when GitHub delays (or drops) scheduled runs
     - cron: "41 3 * * *"
@@ -46,7 +51,8 @@ jobs:
   changes:
     # pyproject.toml matches the paths above for any change: only its packaging tables count
     name: Check what the pull request changes
-    if: ${{ github.event_name == 'pull_request' }}
+    # a stacked pull request builds nothing until it is based on main
+    if: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch }}
     # the script needs Python 3.11 or newer (tomllib), which the slim runner may lack
     runs-on: ubuntu-26.04
     timeout-minutes: 10
@@ -71,5 +77,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.wheels == 'true') }}
     uses: ./.github/workflows/build-dist.yml
+    with:
+      all: ${{ github.event_name != 'pull_request' }}
     permissions:
       contents: read

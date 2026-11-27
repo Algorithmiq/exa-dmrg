@@ -43,7 +43,7 @@ test case should run in a fraction of a second.
 `test.yml` runs the tests in two tiers: a fast one on pull requests, and the full matrix before a change reaches `main`.
 
 * **fast**: Python 3.11 and 3.14 (the oldest and the newest supported), on Linux x86_64 and aarch64 (the platforms are the test of compiled code);
-* **full**: every supported Python (3.11 to 3.14) on Linux x86_64 and aarch64.
+* **full**: every supported Python (3.11 to 3.14) on Linux x86_64 and aarch64, and Python 3.14 on macOS arm64, whose wheels are released too.
 
 | Event | Tier |
 |---|---|
@@ -65,6 +65,24 @@ gh workflow run test.yml --ref my-branch -f tier=full
 
 To change a tier, edit the matrices at the top of the script of the job `plan` in `test.yml`.
 
+### What a pull request runs
+
+A pull request gets the checks that are quick, and the slow ones only where they can say
+something new:
+
+| | Pull request based on `main` | Stacked pull request | Merge queue |
+|---|---|---|---|
+| Lint, the tests of the fast tier | yes | yes | full tier |
+| Tests on a GPU (`test.yml`) | when the GPU code changes | no | when the GPU code changes |
+| Sanitizers, clang-tidy, SonarQube (`qa.yml`) | when the C++ code changes | no | no |
+| Coverage (`qa.yml`) | no | no | yes, and on `main` |
+| Wheels (`build.yml`) | the CPU and the cu12 wheel of x86-64 Linux, and the cu12 wheel on a GPU, when the packaging changes | no | all seven, and both CUDA wheels on a GPU |
+| Container images (`container.yml`) | when the images change | no | no |
+
+A stacked pull request, whose base is another pull request's branch, gets the slow checks
+once it is based on `main`: when the pull request below it is merged and it is rebased. The
+nightly run builds every wheel, and the releases build and test them all again.
+
 The nightly run (02:23 UTC) uses CI minutes. GitHub stops the scheduled workflows of a public repository after 60 days without activity.
 
 Every job has a time limit (`timeout-minutes`). The test jobs have 30 minutes. Raise the limit of `test` in `test.yml` if your tests need more.
@@ -79,9 +97,11 @@ once, with branch coverage on, on Python 3.14.
 From 3.14, coverage.py measures through `sys.monitoring`, much faster than the C tracer of older versions.
 To measure on another version, change the `python-version` of the job in `qa.yml`.
 
-QA runs on pull requests, on pushes to `main` and on demand (**Actions → Quality Assurance →
-Run workflow**), never in the merge queue. It isn't a required check: a coverage drop or a
-finding of the analysis is a signal for the reviewer.
+The coverage runs on pushes to `main`, in the merge queue and on demand (**Actions → Quality
+Assurance → Run workflow**): it builds and runs everything instrumented, which takes too long for
+every push to a pull request. The other analyses of QA run on pull requests based on `main` and
+on pushes to `main`. QA isn't a required check: a coverage drop or a finding of the analysis is
+a signal for the reviewer.
 
 To measure on your machine, run `just coverage`, the recipe that the job runs: it writes `coverage.xml` and prints the table.
 It runs the tests, so extra arguments go to `pytest`.
@@ -160,16 +180,18 @@ argument to `pytest.raises`.
 
 ### The `pytest` command line
 
-You can alter the default behavior of the `pytest` invocation with command line
-arguments, which `just test` passes on. Some useful options:
+`just test` runs the tests in parallel, one worker per core (pytest-xdist, `-n auto`). You
+can alter the default behavior of the `pytest` invocation with command line arguments, which
+`just test` passes on. Some useful options:
 
-1. `-x` run `pytest` until first error encountered
-2. `-m "not slow"` only run tests not marked as slow.
-3. `-m "slow"` only run tests marked as slow.
-4. `--durations=[m]` show `m` slowest test durations
-5. `--durations-min=[m]` minimal duration in seconds for inclusion in slowest list, defaults to 0.005
-6. `-v` run in verbose mode. You can add multiple `v`s to increase the verbosity further
-7. `-s` to not capture stdout. Useful if you are using `print` for debugging
+1. `-n 0` runs the tests in one process, for debugging, or with one GPU for all of them
+2. `-x` run `pytest` until first error encountered
+3. `-m "not slow"` only run tests not marked as slow.
+4. `-m "slow"` only run tests marked as slow.
+5. `--durations=[m]` show `m` slowest test durations
+6. `--durations-min=[m]` minimal duration in seconds for inclusion in slowest list, defaults to 0.005
+7. `-v` run in verbose mode. You can add multiple `v`s to increase the verbosity further
+8. `-s` to not capture stdout (with `-n 0`). Useful if you are using `print` for debugging
 
 ### Marking tests
 
