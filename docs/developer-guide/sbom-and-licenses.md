@@ -60,9 +60,8 @@ agreement of Legal, and doesn't exist yet. Both workflows name the policy
 
 ### The package itself
 
-`gpu_dmrg` is in its own SBOM, and declares no license: it is proprietary. The
-exceptions file has an entry for it. Without the entry, the check would report it as a
-package without a license.
+`gpu_dmrg` is in its own SBOM, under the Apache License 2.0 that `pyproject.toml` declares
+(`license`, `license-files`). The policy allows it: the package needs no exception.
 
 ## Exceptions
 
@@ -128,20 +127,6 @@ grant check --config "$config" --disable-file-search sbom/*.cdx.json
 ```
 
 The `sbom/` directory is git-ignored.
-
-## When going open source
-
-An open-source project releases the same way: the SBOM and the check stay. What changes
-(see [When going open source](going-open-source.md)):
-
-- Declare the license of the package in `pyproject.toml` (`license`, `license-files`), and
-  remove the entry of `gpu_dmrg` from `.github/license-exceptions.yml`: with a
-  license that the policy allows, it passes by itself.
-- Review every other exception. A public package can't depend on internal packages, so
-  their entries go with the dependencies.
-- The policy is `open-source` already. When a policy for proprietary packages exists and
-  the project uses it, switch `policy:` back to `open-source` in `deploy.yml` and
-  `licenses.yml`.
 
 [release-tools]: https://github.com/Algorithmiq/release-tools#readme
 [sbom-action]: https://algorithmiq.github.io/release-tools/latest/adopting/#software-bills-of-materials
