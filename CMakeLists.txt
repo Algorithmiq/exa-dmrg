@@ -82,7 +82,7 @@ if(USE_CUDA AND CMAKE_CUDA_COMPILER)
     CACHE STRING
     "Concurrent compile and link jobs of a CUDA build (0: from the memory the build may use)"
   )
-  # the peak memory of one compile job of a 75-real;80-real;90-real build, plus a margin
+  # the peak memory of one compile job of a 75-real;80-real;90 build, plus a margin
   set(_job_mib 2240)
   if(GPU_DMRG_CUDA_BUILD_JOBS GREATER 0)
     set(_build_jobs ${GPU_DMRG_CUDA_BUILD_JOBS})

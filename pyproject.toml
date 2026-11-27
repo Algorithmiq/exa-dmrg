@@ -176,14 +176,15 @@ GPU_DMRG_BUILD_TESTS = { env = "GPU_DMRG_BUILD_TESTS", default = "OFF" }
 GPU_DMRG_BUILD_MPO = { env = "GPU_DMRG_BUILD_TESTS", default = "OFF" }
 
 # The CUDA wheels (tools/cibw/): CUDA required, the CUDA libraries from NVIDIA's wheels, and
-# machine code for the T4, the A100 and the H100, without PTX, so that no driver compiles it.
+# machine code for the T4, the A100 and the H100, and the H100's PTX, which the driver of a newer
+# GPU (Blackwell) compiles at the first run
 # The aarch64 ones set CUDAARCHS to 90 only ([tool.cibuildwheel.overrides])
 [[tool.scikit-build.overrides]]
 if.env.GPU_DMRG_WHEEL_VARIANT = "^cu1[0-9]$"
 inherit.cmake.define = "append"
 cmake.define.GPU_DMRG_REQUIRE_CUDA = "ON"
 cmake.define.GPU_DMRG_CUDA_WHEELS = { env = "GPU_DMRG_WHEEL_VARIANT" }
-cmake.define.DMRG_CUDA_ARCH = { env = "CUDAARCHS", default = "75-real;80-real;90-real" }
+cmake.define.DMRG_CUDA_ARCH = { env = "CUDAARCHS", default = "75-real;80-real;90" }
 
 
 [tool.setuptools_scm]
@@ -228,12 +229,13 @@ before-all = [
 # the deployment target of Homebrew's libomp and OpenBLAS on the runner, which the wheel bundles
 environment = { MACOSX_DEPLOYMENT_TARGET = "15.0", GPU_DMRG_MPI_ABIS = "mpich=/tmp/gpu-dmrg-cibw-mpi/mpich;openmpi=/tmp/gpu-dmrg-cibw-mpi/openmpi", OpenMP_ROOT = "$(brew --prefix libomp)", OpenBLAS_ROOT = "$(brew --prefix openblas)" }
 
-# The aarch64 CUDA wheels are for the GH200, whose GPU is an H100: machine code for 9.0 only
-# (the DMRG_CUDA_ARCH of the CUDA wheels in [tool.scikit-build]). The CPU wheel ignores it.
+# The aarch64 CUDA wheels are for the GH200, whose GPU is an H100: machine code for 9.0 only, and
+# its PTX for newer GPUs (the GB200) (the DMRG_CUDA_ARCH of the CUDA wheels in
+# [tool.scikit-build]). The CPU wheel ignores it.
 [[tool.cibuildwheel.overrides]]
 select = "*-manylinux_aarch64"
 inherit.environment = "append"
-environment = { CUDAARCHS = "90-real" }
+environment = { CUDAARCHS = "90" }
 
 
 [tool.pytest]
