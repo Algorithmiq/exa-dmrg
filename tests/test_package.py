@@ -1,8 +1,14 @@
 from __future__ import annotations
 
 import importlib.metadata
+import io
+from pathlib import Path
+
+import pytest
+from pyscf import lib
 
 import gpu_dmrg as m
+from gpu_dmrg._engine import _core_location, _import_compop
 
 
 def test_version():
@@ -15,3 +21,29 @@ def test_version():
         except importlib.metadata.PackageNotFoundError:
             continue
     assert versions == [m.__version__]
+
+
+def test_module_path_warns_at_the_line_that_passes_it():
+    with pytest.warns(FutureWarning, match="COMPOP_MODULEPATH") as record:
+        _import_compop("/some/build")
+    assert record[0].filename == __file__
+
+
+def test_compop_modulepath_warns_at_the_users_line(monkeypatch):
+    # through the package's lazy attributes: the frames of gpu_dmrg are skipped
+    monkeypatch.setenv("COMPOP_MODULEPATH", "/some/build")
+    with pytest.warns(FutureWarning, match="COMPOP_MODULEPATH") as record:
+        m.version()
+    assert record[0].filename == __file__
+
+
+def test_core_location_names_the_extension():
+    assert Path(_core_location()).name.startswith("_core")
+
+
+def test_dump_flags_names_the_extension():
+    sol = m.DMRGCI()
+    sol.stdout = io.StringIO()
+    sol.verbose = lib.logger.INFO
+    sol.dump_flags()
+    assert f"_core = {_core_location()}" in sol.stdout.getvalue()

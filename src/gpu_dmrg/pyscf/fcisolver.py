@@ -15,7 +15,7 @@ from pyscf.lib import logger
 
 # Imported by name so they are attributes of this module: `mock.patch.object(fcisolver,
 # "_import_compop", ...)` replaces the extension the solver loads.
-from gpu_dmrg._engine import _import_compop
+from gpu_dmrg._engine import _core_location, _import_compop
 from gpu_dmrg.launch import ERI, H1e, _c, _resolve_comm
 from gpu_dmrg.state.mps import Mps
 
@@ -395,6 +395,8 @@ class DMRGCI(lib.StreamObject):
             "GPU" if self.gpu else "CPU",
             "SU(2)" if self.spin_adapted else "SZ",
         )
+        # a job's environment can select another installation of the engine
+        log.info("_core = %s", _core_location())
         log.info(
             "max_bond = %d  warmup_bond = %s  n_sweeps = %d  e_conv = %g",
             self.max_bond,
