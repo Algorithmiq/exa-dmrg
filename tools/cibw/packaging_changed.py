@@ -58,6 +58,9 @@ PACKAGING_KEYS = (
     ("tool", "scikit-build"),
     ("tool", "cibuildwheel"),
     ("dependency-groups", "test"),
+    # the dependencies of the CUDA wheels (tools/cibw/set-variant.py)
+    ("dependency-groups", "cu12"),
+    ("dependency-groups", "cu13"),
 )
 
 
