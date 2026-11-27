@@ -143,7 +143,7 @@ jobs:
       # include every group and extra, as in lint.yml
       - name: Install the project
         if: steps.versions.outputs.outdated == 'true'
-        run: just build --locked --no-progress --all-groups --all-extras
+        run: just build --locked --no-progress --all-groups --no-group cu12 --no-group cu13 --all-extras
 
       - name: Apply the new formatting
         if: matrix.tool == 'ruff' && steps.versions.outputs.outdated == 'true'
@@ -239,7 +239,7 @@ jobs:
               echo
               echo "</details>"
               echo
-              echo "To finish the update, check out this branch, run \`just build --all-groups --all-extras\` and \`just lint\`, fix what the hooks report (or, for a finding you accept, lower the rule in \`pyproject.toml\`), push, and mark the pull request ready for review."
+              echo "To finish the update, check out this branch, run \`just build --all-groups --no-group cu12 --no-group cu13 --all-extras\` and \`just lint\`, fix what the hooks report (or, for a finding you accept, lower the rule in \`pyproject.toml\`), push, and mark the pull request ready for review."
             fi
             echo
             echo "---"
@@ -344,7 +344,7 @@ jobs:
       # include every group and extra, as in lint.yml
       - name: Install the project
         if: steps.update.outputs.updated == 'true'
-        run: just build --locked --no-progress --all-groups --all-extras
+        run: just build --locked --no-progress --all-groups --no-group cu12 --no-group cu13 --all-extras
 
       # The pull request body names this step; rename it there too.
       - name: Run the hooks
@@ -399,7 +399,7 @@ jobs:
               echo
               echo "</details>"
               echo
-              echo "To finish the update, check out this branch, run \`just build --all-groups --all-extras\` and \`just lint\`, fix what the hooks report (or pin the hook to the previous \`rev\` and say why), push, and mark the pull request ready for review."
+              echo "To finish the update, check out this branch, run \`just build --all-groups --no-group cu12 --no-group cu13 --all-extras\` and \`just lint\`, fix what the hooks report (or pin the hook to the previous \`rev\` and say why), push, and mark the pull request ready for review."
             fi
             echo
             echo "---"

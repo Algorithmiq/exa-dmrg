@@ -162,7 +162,7 @@ The `update-tools` workflow does. On the 1st of every month (or when you run it 
    `chore-deps-update-<tool>-Y`. Its description links the notes of every release in between,
    lists the changed files and the result of the hooks. If a hook failed, the pull request is a
    **draft**, with the end of the output of the hooks in its description: fix what they report
-   (`just build --all-groups --all-extras`, then `just lint`), push to the
+   (`just build --all-groups --no-group cu12 --no-group cu13 --all-extras`, then `just lint`), push to the
    branch and mark the pull request ready for review.
 
 The workflow opens the pull request with the organization secret `APPROVE_AUTO_MERGE_PAT`
