@@ -367,7 +367,10 @@ DotBlockVec U1ChainExpander::diagonal() const {
     std::array<std::vector<DiagUnit>, 16> diag_units;
     // A unit applying some rows of an operator (the matvec by cells) adds the diagonal of those
     // rows: the operator's diagonal with the other rows zeroed.
-    std::map<std::pair<const std::vector<double>*, const KeepRows*>, std::vector<double>> kept;
+    std::map<std::pair<const std::vector<double>*, const KeepRows*>,
+             std::vector<double>,
+             PointerPairLess<const std::vector<double>*, const KeepRows*>>
+        kept;
     auto keep_diag = [&](const std::vector<double>* d,
                          const KeepRows* keep,
                          const std::vector<SecRange>& secs) -> const std::vector<double>* {

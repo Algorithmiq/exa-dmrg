@@ -3,6 +3,7 @@
 #pragma once
 
 #include <algorithm>
+#include <functional>
 #include <map>
 #include <utility>
 #include <vector>
@@ -11,6 +12,18 @@
 #include "compop/core/matrix.hpp"
 
 namespace compop {
+
+// The order of a map keyed on pairs of a pointer and another value. The pair's own < compares the
+// pointers with the built-in <, whose order is unspecified for pointers to different objects
+// (ASan's pointer-compare check reports it); std::less orders any two pointers.
+template <class P, class T>
+struct PointerPairLess {
+    bool operator()(const std::pair<P, T>& a, const std::pair<P, T>& b) const {
+        if (a.first != b.first)
+            return std::less<P>{}(a.first, b.first);
+        return std::less<T>{}(a.second, b.second);
+    }
+};
 
 // Whether the operator has a diagonal (bra == ket) block; the identity (nullptr) has one.
 inline bool has_diagonal(const BlockSparseOp* p) {
@@ -55,7 +68,8 @@ public:
 private:
     const std::vector<SecRange>& secs_;
     int dim_;
-    std::map<std::pair<const BlockSparseOp*, int>, std::vector<double>> cache_;
+    std::map<std::pair<const BlockSparseOp*, int>, std::vector<double>, PointerPairLess<const BlockSparseOp*, int>>
+        cache_;
 };
 
 // m += w · dl ⊗ dr (dl over the rows of m, dr over its columns), row by row; a row of zero weight

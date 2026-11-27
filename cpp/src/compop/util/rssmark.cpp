@@ -66,7 +66,8 @@ void fold_peak(double r) {
 // ---------------------------------------------------------------------------------
 constexpr int kMaxDepth = 16;
 struct PhaseStack {
-    const char *names[kMaxDepth] = {};
+    // atomic: the sampler thread reads the slots while their owner writes them
+    std::atomic<const char *> names[kMaxDepth] = {};
     std::atomic<int> depth{0};
 };
 thread_local PhaseStack t_stack;
@@ -84,14 +85,15 @@ std::string current_path() {
         return "(idle)";
     std::string p;
     for (int i = 0; i < d; ++i) {
-        const char *n = s->names[i];
+        const char *n = s->names[i].load(std::memory_order_relaxed);
         if (!n)
             continue;
         for (int j = i - 1; j >= 0; --j) { // drop an ancestor's "<name>/" prefix from the child
-            if (!s->names[j])
+            const char *a = s->names[j].load(std::memory_order_relaxed);
+            if (!a)
                 continue;
-            const std::size_t pl = std::strlen(s->names[j]);
-            if (std::strncmp(n, s->names[j], pl) == 0 && n[pl] == '/') {
+            const std::size_t pl = std::strlen(a);
+            if (std::strncmp(n, a, pl) == 0 && n[pl] == '/') {
                 n += pl + 1;
                 break;
             }
@@ -279,7 +281,7 @@ void rss_phase_push(const char *name) {
     PhaseStack &s = t_stack;
     const int d = s.depth.load(std::memory_order_relaxed);
     if (d < kMaxDepth)
-        s.names[d] = name;
+        s.names[d].store(name, std::memory_order_relaxed);
     s.depth.store(d + 1, std::memory_order_release);
 }
 
@@ -397,7 +399,7 @@ const char *rss_phase_top() {
     const int d = s.depth.load(std::memory_order_acquire);
     if (d <= 0)
         return nullptr;
-    return s.names[(d < kMaxDepth ? d : kMaxDepth) - 1];
+    return s.names[(d < kMaxDepth ? d : kMaxDepth) - 1].load(std::memory_order_relaxed);
 }
 
 void rss_sampler_start(const std::string &tag, long alarm_mb, long limit_mb, int period_ms) {

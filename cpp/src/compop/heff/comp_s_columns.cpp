@@ -11,6 +11,7 @@
 #include <array>
 #include <climits>
 #include <cstdio>
+#include <functional>
 #include <map>
 #include <stdexcept>
 #include <unordered_map>
@@ -594,7 +595,17 @@ void comp_s_columns(const RunContext& run,
             gpu_region_upload(dV, V.data(), V.size());
     }
     // The block of each of this rank's sources at an output sector pair, in its orientation.
-    std::map<std::pair<const BlockSparseOp*, bool>, std::unordered_map<long, int>> block_at;
+    // ordered by std::less: the pair's own < compares pointers to different objects with the
+    // built-in <, whose order is unspecified (ASan's pointer-compare check reports it)
+    struct SrcLess {
+        bool operator()(const std::pair<const BlockSparseOp*, bool>& a,
+                        const std::pair<const BlockSparseOp*, bool>& b) const {
+            if (a.first != b.first)
+                return std::less<const BlockSparseOp*>{}(a.first, b.first);
+            return a.second < b.second;
+        }
+    };
+    std::map<std::pair<const BlockSparseOp*, bool>, std::unordered_map<long, int>, SrcLess> block_at;
     for (const SSrc& G : pl.srcs)
         for (const BlockSparseOp* src : G.src[static_cast<std::size_t>(me)]) {
             auto [it, fresh] = block_at.try_emplace({src, G.tr});
