@@ -10,7 +10,8 @@ authors = [
 ]
 description = "GPU-accelerated DMRG solver and PySCF integration"
 license = "Apache-2.0"
-license-files = ["LICENSE", "NOTICE"]
+# LICENSES: the libraries that the wheels bundle (NOTICE lists them)
+license-files = ["LICENSE", "NOTICE", "LICENSES/*.txt"]
 readme = "README.md"
 requires-python = ">=3.11,<3.15"
 classifiers = [

@@ -17,9 +17,10 @@
     python tools/cibw/check_wheel.py --abis mpich,openmpi --variant cu12 wheelhouse/*.whl
 
 Checks that the wheel has one extension per MPI ABI family and no other; that each links its
-family's libmpi and not the other's, and bundles none; and, for a CUDA wheel, that the extensions
+family's libmpi and not the other's, and bundles none; for a CUDA wheel, that the extensions
 link cuBLAS, cuSOLVER and the CUDA runtime, bundle none of the CUDA libraries, and search NVIDIA's
-wheels for them. Reads the binaries with readelf on Linux and otool on macOS.
+wheels for them; and that every library the wheel bundles has its license texts in the wheel.
+Reads the binaries with readelf on Linux and otool on macOS.
 """
 
 from __future__ import annotations
@@ -38,6 +39,18 @@ LIBMPI = {
 }
 CUDA_NEEDED = ("libcublas.so.", "libcusolver.so.", "libcudart.so.")
 CUDA_BUNDLED = re.compile(r"lib(cu|nccl|nvJitLink)[A-Za-z]*[-.]")
+# The libraries that auditwheel and delocate bundle, and the files of LICENSES/ that must ship
+# with each. A library that isn't here fails the check: add it, its license text and its entry
+# in NOTICE.
+BUNDLED_LICENSES = {
+    re.compile(r"libopenblas"): ("OpenBLAS.txt", "LAPACK.txt"),
+    re.compile(r"lib(gfortran|gomp|gcc_s)[-.]"): (
+        "GPL-3.0.txt",
+        "GCC-exception-3.1.txt",
+    ),
+    re.compile(r"libquadmath[-.]"): ("LGPL-2.1.txt",),
+    re.compile(r"libomp\."): ("LLVM-OpenMP.txt",),
+}
 CUDA_RPATHS = {
     "cu12": ["$ORIGIN/../nvidia/cublas/lib", "$ORIGIN/../nvidia/nccl/lib"],
     "cu13": ["$ORIGIN/../nvidia/cu13/lib", "$ORIGIN/../nvidia/nccl/lib"],
@@ -103,10 +116,30 @@ def check(root: Path, abis: list[str], variant: str) -> list[str]:
     bundled = [path.name for path in root.glob("*.libs/*")] + [
         path.name for path in root.glob("gpu_dmrg/.dylibs/*")
     ]
-    errors.extend(
-        f"bundles {name}" for name in bundled if "libmpi" in name or "libpmpi" in name
-    )
-    errors.extend(f"bundles {name}" for name in bundled if CUDA_BUNDLED.match(name))
+    forbidden = [
+        name
+        for name in bundled
+        if "libmpi" in name or "libpmpi" in name or CUDA_BUNDLED.match(name)
+    ]
+    errors.extend(f"bundles {name}" for name in forbidden)
+    licenses = {path.name for path in root.glob("*.dist-info/licenses/LICENSES/*")}
+    for name in sorted(set(bundled) - set(forbidden)):
+        files = next(
+            (
+                files
+                for pattern, files in BUNDLED_LICENSES.items()
+                if pattern.match(name)
+            ),
+            None,
+        )
+        if files is None:
+            errors.append(f"bundles {name}, which isn't in BUNDLED_LICENSES")
+            continue
+        errors.extend(
+            f"bundles {name} without LICENSES/{file}"
+            for file in files
+            if file not in licenses
+        )
     for abi, binary in sorted(cores.items()):
         names, rpaths = linked(binary)
         libmpi = LIBMPI[platform]
