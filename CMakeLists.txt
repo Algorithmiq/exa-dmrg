@@ -156,7 +156,7 @@ if(GPU_DMRG_USE_CUDA AND CMAKE_CUDA_COMPILER)
 endif()
 
 # Found here, not in cpp/: imported targets are visible only below the directory that finds
-# them, and the bindings and the tests link the engine too.
+# them, and packages/mpo/ links OpenMP and OpenBLAS too.
 # --- Dependencies ------------------------------------------------------------
 find_package(OpenMP REQUIRED) # shared-memory task parallelism for the sweep
 
@@ -204,16 +204,12 @@ message(STATUS "Using OpenBLAS: ${OPENBLAS_LIB}")
 include(Sanitizers)
 include(CompilerFlags)
 
-add_subdirectory(cpp)
-
-if(SKBUILD)
-  add_subdirectory(cpp/bindings)
-endif()
-
+# before add_subdirectory(cpp), which registers the tests in cpp/tests
 if(GPU_DMRG_BUILD_TESTS)
   enable_testing()
-  add_subdirectory(cpp/tests)
 endif()
+
+add_subdirectory(cpp)
 
 # The MPO/MPS engine (optional, CPU), a separate subproject.
 option(

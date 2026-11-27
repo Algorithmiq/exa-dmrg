@@ -1,0 +1,19 @@
+target_sources(
+  compop
+  PRIVATE
+    block_matrix.cpp
+    blocksparse.cpp
+    blockvec.cpp
+    coupled.cpp
+    explicit_su2.cpp
+    fcidump.cpp
+    full_hamiltonian.cpp
+    linalg.cpp
+    matrix.cpp
+    operand_id.cpp
+    reorder.cpp
+    site.cpp
+    site_su2.cpp
+    symmetry.cpp
+    wigner.cpp
+)

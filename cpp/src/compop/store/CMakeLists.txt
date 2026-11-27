@@ -1,0 +1,10 @@
+target_sources(
+  compop
+  PRIVATE
+    async_ooc.cpp
+    block_pager.cpp
+    estimate.cpp
+    operand.cpp
+    renorm_block.cpp
+    serialize.cpp
+)

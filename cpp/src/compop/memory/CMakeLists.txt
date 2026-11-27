@@ -1,0 +1,10 @@
+target_sources(
+  compop
+  PRIVATE
+    capacity.cpp
+    forecast.cpp
+    planner.cpp
+    query.cpp
+    report.cpp
+    run_memory.cpp
+)
