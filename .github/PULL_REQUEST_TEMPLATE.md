@@ -17,5 +17,20 @@
 ## Checklist
 
 - [ ] Tests added or updated to cover the changes
+- [ ] Documentation updated (docstrings, `docs/`, `README.md`) if needed
 - [ ] `just lint` passes
 - [ ] Bug fix for the current release: add the `backport` label (or ask a maintainer to)
+
+## AI/LLM disclosure
+
+- [ ] I did not use LLM tooling, or used it only privately for ideation
+- [ ] I used the following tool to help write this PR description:
+- [ ] I used the following tool to generate or modify code:
+
+<!-- Any code generated or substantially modified by an LLM must be noted inline too. -->
+
+> [!IMPORTANT]
+> By opening this PR I confirm that I have read [CONTRIBUTING.md](https://github.com/Algorithmiq/gpu-dmrg/blob/main/CONTRIBUTING.md) and I agree to the terms of the [Contributor License Agreement](https://github.com/Algorithmiq/gpu-dmrg/blob/main/CLA.md).
+
+> [!WARNING]
+> If you're contributing on behalf of your employer, contact [cla@algorithmiq.fi](mailto:cla@algorithmiq.fi) to arrange a Corporate CLA.
