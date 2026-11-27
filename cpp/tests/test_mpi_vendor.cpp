@@ -18,6 +18,7 @@
 #include "compop/comm/mpi_vendor.hpp"
 
 #include <cstdio>
+#include <string>
 
 namespace {
 
@@ -25,7 +26,7 @@ int failures = 0;
 
 void expect(const char* text, const char* name, int major, int minor, bool supported) {
     const compop::MpiVendor v = compop::mpi_vendor(text);
-    const bool ok = compop::mpi_version_error(v).empty();
+    const bool ok = compop::mpi_version_warning(v).empty();
     if (v.name != name || v.major != major || v.minor != minor || ok != supported) {
         std::printf("FAIL: \"%s\" read as %s %d.%d (%s), want %s %d.%d (%s)\n",
                     text,
@@ -56,6 +57,14 @@ int main() {
     expect("MPI VERSION    : CRAY MPICH version 8.1.28.1 (ANL base 3.4a2)", "Cray MPICH", 8, 1, true);
     expect("MPI VERSION    : CRAY MPICH version 7.7.20 (ANL base 3.2)", "Cray MPICH", 7, 7, false);
     expect("Some MPI 1.0", "", -1, -1, true); // not judged
+
+    // the warning names the version supported and the one found
+    const std::string warning = compop::mpi_version_warning(compop::mpi_vendor("Open MPI v4.0.3, package: Debian"));
+    if (warning.find("Open MPI 4.1 or newer") == std::string::npos
+        || warning.find("Open MPI 4.0") == std::string::npos) {
+        std::printf("FAIL: the warning \"%s\" doesn't name both versions\n", warning.c_str());
+        ++failures;
+    }
 
     if (failures == 0)
         std::printf("mpi_vendor: all checks passed\n");

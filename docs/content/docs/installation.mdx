@@ -45,10 +45,10 @@ engine raises `gpu_dmrg.exceptions.MPIUnavailableError` (an `ImportError`) that 
 with an MPI of another ABI family, `gpu_dmrg.exceptions.MPIAbiMismatchError`.
 
 The supported MPI versions are, as for monoprop, Open MPI 4.1, MPICH 4.0, Intel MPI 2021, MVAPICH
-3.0 and Cray MPICH 8.1, or newer. With an older one the engine stops at its first use with a
-`RuntimeError` that names the version found and the one needed. The release wheels are tested
-against the oldest and the newest of Open MPI, MPICH and Intel MPI. An MPI with the MPI-5 standard
-ABI isn't supported by the wheels yet: build from source.
+3.0 and Cray MPICH 8.1, or newer. With an older one the engine prints a warning at its first use,
+on rank 0, that names the version found and the one supported, and goes on. The release wheels
+are tested against the oldest and the newest of Open MPI, MPICH and Intel MPI. An MPI with the
+MPI-5 standard ABI isn't supported by the wheels yet: build from source.
 
 On a laptop or a workstation, the `mpich` and `openmpi` packages of PyPI provide the MPI. On a
 cluster, use the MPI of the site (its module) and don't install `mpich` or `openmpi` from PyPI:

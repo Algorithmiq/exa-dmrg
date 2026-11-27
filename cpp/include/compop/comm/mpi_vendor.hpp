@@ -77,9 +77,9 @@ inline MpiVendor mpi_vendor(std::string_view text) {
     return v;
 }
 
-// Why gpu-dmrg doesn't support `v`: empty when it does, or when the implementation is not one it
-// knows, which it doesn't judge. The floors are monoprop's.
-inline std::string mpi_version_error(const MpiVendor& v) {
+// Why gpu-dmrg doesn't support `v`, for a warning: empty when it does, or when the implementation is
+// not one it knows, which it doesn't judge.
+inline std::string mpi_version_warning(const MpiVendor& v) {
     struct Floor {
         std::string_view name;
         int major, minor;
@@ -96,9 +96,9 @@ inline std::string mpi_version_error(const MpiVendor& v) {
             continue;
         if (v.major > f.major || (v.major == f.major && v.minor >= f.minor))
             return {};
-        return "gpu-dmrg needs " + std::string(f.name) + " " + std::to_string(f.major) + "." + std::to_string(f.minor)
-               + " or newer, and the MPI library is " + v.name + " " + std::to_string(v.major) + "."
-               + std::to_string(v.minor);
+        return "gpu-dmrg supports " + std::string(f.name) + " " + std::to_string(f.major) + "."
+               + std::to_string(f.minor) + " or newer, and the MPI library is " + v.name + " " + std::to_string(v.major)
+               + "." + std::to_string(v.minor) + ": the engine may fail or hang";
     }
     return {};
 }
