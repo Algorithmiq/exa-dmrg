@@ -272,7 +272,7 @@ norb−1 (right) or bond 1 (left) is that basis, the four states `(0,0) (1,1) (1
 | `gpu_gemm_flops()` | the FP64 GEMM work (2mnk) the device matvec has executed so far this process |
 | `gpu_vram_peak_mib()` / `gpu_pool_peak_mib()` | peak device memory observed so far this process (readable mid-run, e.g. from a SIGTERM handler) |
 | `device_collective_transport()` | which transport the device collectives chose: `"nccl"`, `"cuda-aware-mpi"` or `"host-staged"`. Meaningful after a solve has run, at >1 rank |
-| `nccl_skip_reason()` | why it is not NCCL: a shared card (naming the PCI bus id) vs `ncclCommInitRank failed`; `""` when NCCL is in use or was never attempted |
+| `nccl_skip_reason()` | why it is not NCCL: a shared card (naming the PCI bus id) vs `ncclCommInitRank failed on rank R: <NCCL's error>`; `""` when NCCL is in use or was never attempted |
 | `gpu_device_count()` | devices this process can see; 0 without one and in a build without the GPU backend |
 | `gpu_pci_bus_id(ordinal)` | PCI bus id of visible device `ordinal` (`"0000:65:00.0"`), `""` when there is none. Selects no device. The identity of a card across processes: a launcher that masks each rank to its own card numbers every rank's card 0 |
 | `local_gpu_device(comm=None)` | the device `gpu_device="auto"` takes on this rank (see the constructor table). Collective the first time for a communicator: the engine splits it by node |

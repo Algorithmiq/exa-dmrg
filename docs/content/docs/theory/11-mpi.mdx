@@ -560,7 +560,8 @@ NCCL is started, by comparing the hardware addresses of their GPUs (the PCI bus
 addresses). The number of a GPU
 within a process cannot be used for the comparison, because most launchers show every rank
 its GPU as number 0. If two ranks share a GPU, or NCCL fails to start on any rank, all ranks
-continue with the next transport. The run prints the transport it uses once at its start.
+continue with the next transport. The run prints the transport it uses once at its start, the
+version of the NCCL library it loaded, and a warning with NCCL's error when NCCL failed to start.
 The setting `device_mpi` (`COMPOP_DEVICE_MPI`: −1 automatic, 0 through host memory without
 NCCL, 1 device addresses) overrides the choice. On the 2D grid of @sec-mpi-2d the
 communicators of the rows and the columns take their NCCL communicators from that of the run,

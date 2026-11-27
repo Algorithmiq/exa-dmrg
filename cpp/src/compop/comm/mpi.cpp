@@ -631,25 +631,46 @@ void compop_nccl_bootstrap(bool share) {
                          compop_mpi_gpu_aware() ? "CUDA-aware MPI" : "host-staged MPI");
         return;
     }
+    // The NCCL library found at run time, named once per process: a newer NCCL than the driver
+    // supports is a common reason for the fallback below.
+    static bool version_named = false;
+    if (!version_named) {
+        version_named = true;
+        const int v = compop_nccl_version();
+        // the code is major * 10000 + minor * 100 + patch since NCCL 2.9, major * 1000 + ... before
+        const int major = v >= 20900 ? v / 10000 : v / 1000;
+        const int minor = v >= 20900 ? v % 10000 / 100 : v % 1000 / 100;
+        if (cur().ctx.rank == 0 && v > 0)
+            std::fprintf(stderr, "[nccl] NCCL %d.%d.%d\n", major, minor, v % 100);
+    }
     char id[kCompopNcclIdBytes];
     if (compop_mpi().rank == 0)
         compop_nccl_gen_unique_id(id);
     compop_bcast_bytes(id, kCompopNcclIdBytes, 0);
     compop_nccl_comm_init(compop_mpi().rank, compop_mpi().size, id, share);
     // Collective fallback: NCCL init can fail on a cluster (container blocks CUDA IPC/P2P, topology,
-    // /dev/shm). If it failed on any rank, all disable it — else the per-rank transports diverge and
-    // the device collectives deadlock. The run then uses CUDA-aware MPI / host staging (correct, just
-    // no NVLink). COMPOP_DEVICE_MPI=0 skips NCCL up front.
-    int ok = compop_nccl_available() ? 1 : 0;
-    MPI_Allreduce(MPI_IN_PLACE, &ok, 1, MPI_INT, MPI_MIN, cc());
-    if (!ok) {
+    // /dev/shm, a driver older than the NCCL). If it failed on any rank, all disable it — else the
+    // per-rank transports diverge and the device collectives deadlock. The run then uses CUDA-aware
+    // MPI / host staging (correct, just no NVLink). COMPOP_DEVICE_MPI=0 skips NCCL up front.
+    // MINLOC: the lowest failing rank sends its error, so every rank has the same reason.
+    int up[2] = {compop_nccl_available() ? 1 : 0, cur().ctx.rank};
+    MPI_Allreduce(MPI_IN_PLACE, up, 1, MPI_2INT, MPI_MINLOC, cc());
+    if (!up[0]) {
         compop_nccl_finalize(); // tear down where it did init (the rest are already null)
-        cur().nccl_skip = "ncclCommInitRank failed";
-        if (cur().ctx.rank == 0)
+        const char* mine = compop_nccl_version() == 0 ? "this build has no NCCL" : compop_nccl_init_error();
+        char err[256] = {};
+        std::snprintf(err, sizeof err, "%s", *mine != '\0' ? mine : "NCCL gave no reason");
+        MPI_Bcast(err, static_cast<int>(sizeof err), MPI_CHAR, up[1], cc());
+        cur().nccl_skip = "ncclCommInitRank failed on rank " + std::to_string(up[1]) + ": " + err;
+        static bool warned = false;
+        if (cur().ctx.rank == 0 && !warned) {
+            warned = true;
             std::fprintf(stderr,
-                         "[compop] NCCL CommInitRank failed — falling back to %s (NCCL_DEBUG=INFO "
-                         "to diagnose; COMPOP_DEVICE_MPI=0 skips NCCL up front)\n",
-                         compop_mpi_gpu_aware() ? "CUDA-aware MPI" : "host-staged MPI");
+                         "[compop] warning: NCCL is off, the device collectives fall back to %s: %s "
+                         "(NCCL_DEBUG=INFO to diagnose; COMPOP_DEVICE_MPI=0 skips NCCL up front)\n",
+                         compop_mpi_gpu_aware() ? "CUDA-aware MPI" : "host-staged MPI",
+                         cur().nccl_skip.c_str());
+        }
         return;
     }
     // Node-scoped device communicator on top, for the directed comp-S completion (a reduce to the
