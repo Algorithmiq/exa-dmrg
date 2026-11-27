@@ -16,9 +16,13 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
+import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "tools" / "cibw" / "packaging_changed.py"
@@ -82,6 +86,30 @@ class TestWheelInputsChanged(unittest.TestCase):
 
     def test_a_new_pyproject_builds_the_wheels(self):
         self.assertTrue(self.changed(["pyproject.toml"], None, PYPROJECT))
+
+
+def _main(module, base, head):
+    """Run the script's main on base...head, return what it prints on stdout and stderr."""
+    out, err = io.StringIO(), io.StringIO()
+    with (
+        mock.patch.object(sys, "argv", ["packaging_changed.py", base, head]),
+        contextlib.redirect_stdout(out),
+        contextlib.redirect_stderr(err),
+    ):
+        module.main()
+    return out.getvalue(), err.getvalue()
+
+
+@unittest.skipUnless(SCRIPT.exists(), "a checkout with tools/cibw")
+class TestMain(unittest.TestCase):
+    def setUp(self):
+        self.module = _load()
+
+    def test_a_failing_git_diff_builds_the_wheels_and_warns(self):
+        with mock.patch.object(self.module, "_git", return_value=None):
+            out, err = _main(self.module, "base", "head")
+        self.assertEqual(out.strip(), "wheels=true")
+        self.assertIn("::warning::", err)
 
 
 if __name__ == "__main__":

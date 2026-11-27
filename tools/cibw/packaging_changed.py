@@ -20,7 +20,8 @@ pyproject.toml, the per-MPI source and the loader of the MPI variants. Only a ch
 one of them builds the wheels on a pull request; the nightly run builds them anyway.
 
 Usage: packaging_changed.py <base> <head>. Prints `wheels=true` or `wheels=false`, for
-$GITHUB_OUTPUT.
+$GITHUB_OUTPUT. If git can't list the changes (the base not fetched, for example), it warns
+and prints `wheels=true`.
 """
 
 from __future__ import annotations
@@ -103,12 +104,19 @@ def _git(*args: str) -> str | None:
 def main() -> None:
     """Compare the pull request's head with its base and print the decision."""
     base, head = sys.argv[1:3]
-    paths = (_git("diff", "--name-only", f"{base}...{head}") or "").split()
-    changed = wheel_inputs_changed(
-        paths,
-        _git("show", f"{base}:pyproject.toml"),
-        _git("show", f"{head}:pyproject.toml"),
-    )
+    diff = _git("diff", "--name-only", f"{base}...{head}")
+    if diff is None:
+        print(
+            f"::warning::git diff {base}...{head} failed: building the wheels",
+            file=sys.stderr,
+        )
+        changed = True
+    else:
+        changed = wheel_inputs_changed(
+            diff.split(),
+            _git("show", f"{base}:pyproject.toml"),
+            _git("show", f"{head}:pyproject.toml"),
+        )
     print(f"wheels={'true' if changed else 'false'}")
 
 
