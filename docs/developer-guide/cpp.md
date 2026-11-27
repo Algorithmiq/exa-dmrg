@@ -81,8 +81,9 @@ it. Otherwise `FetchContent` fetches it from a release archive pinned by its SHA
 `update-tools.yml` moves the version and the hash together every month. GitHub has changed the
 bytes of a tag's archive before: if the hash fails, check the release, then use the new hash.
 
-`test.yml` runs the C++ tests once (`just test-cpp`), because the C++ code is the same on every runner and Python
-version.
+`test.yml` runs the C++ tests (`just test-cpp`) once per runner, on Python 3.14: Linux x86_64 and
+aarch64, and macOS in the full tier. The C++ code doesn't depend on the Python version, but the
+compiler, the BLAS and the MPI of each runner can change what it does.
 
 The analyses that run in CI when the C++ code changes, the sanitizers and clang-tidy, are in
 [Sanitizers and clang-tidy](#sanitizers-and-clang-tidy).

@@ -175,12 +175,17 @@ jobs:
         run: |
           just test -o log_cli=true --junit-xml=pytest-"$LABEL".xml
 
-      # the C++ code is the same everywhere: test it once. Catch2 from apt isn't compiled
+      # once per runner, on one Python: the C++ code doesn't depend on it, the compiler, the
+      # BLAS and the MPI of the runner do. Catch2 from apt or Homebrew isn't compiled
       - name: Run the C++ tests
-        if: ${{ matrix.runner == 'ubuntu-26.04' && matrix.python-version == '3.14' }}
+        if: ${{ matrix.python-version == '3.14' }}
         run: |
-          sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends libcatch2-dev
+          if [ "$RUNNER_OS" = macOS ]; then
+            brew install catch2
+          else
+            sudo apt-get update -q
+            sudo apt-get install -y -q --no-install-recommends libcatch2-dev
+          fi
           just test-cpp
         env:
           # the C++ tests in parallel, without the long ones

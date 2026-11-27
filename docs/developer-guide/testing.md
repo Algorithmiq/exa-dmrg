@@ -43,7 +43,9 @@ test case should run in a fraction of a second.
 `test.yml` runs the tests in two tiers: a fast one on pull requests, and the full matrix before a change reaches `main`.
 
 * **fast**: Python 3.11 and 3.14 (the oldest and the newest supported), on Linux x86_64 and aarch64 (the platforms are the test of compiled code);
-* **full**: every supported Python (3.11 to 3.14) on Linux x86_64 and aarch64.
+* **full**: every supported Python (3.11 to 3.14) on Linux x86_64 and aarch64, and Python 3.14 on macOS arm64.
+
+The C++ tests (`just test-cpp`) run once per runner, in the job of Python 3.14.
 
 | Event | Tier |
 |---|---|
