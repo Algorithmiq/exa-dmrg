@@ -1,12 +1,20 @@
 name: Build
 
-# Test build of the distributions when the build or publish workflows change. The
-# upload only runs in deploy.yml, for releases.
-# It also runs when the build inputs change (the C++ code, the CMake files, pyproject.toml):
-# such a change can break the wheel without breaking the tests. A pull request stacked on another
-# one builds nothing until it is based on main or on a release branch.
+# Test builds of the distributions (the upload only runs in deploy.yml, for releases):
+# - on a pull request based on main or on a release branch that changes what the wheels are
+#   made of: the packaging settings of pyproject.toml, the CMake files, tools/cibw, the
+#   bindings, the per-MPI source, the loader of the MPI variants and the build and publish
+#   workflows. The `changes` job decides, with tools/cibw/packaging_changed.py. The rest of
+#   the code is tested from source by test.yml, which the CUDA wheels would only repeat at a
+#   much higher cost. A pull request stacked on another one builds none until it is based on
+#   main;
+# - every night, all of them, which catches what the filter lets through;
+# - by hand, from the Actions tab.
 on:
   workflow_dispatch:
+  schedule:
+    # off the top of the hour, when GitHub delays (or drops) scheduled runs
+    - cron: "41 3 * * *"
   pull_request:
     # PRs trigger for the "opened", "reopened", "synchronize" events (default) and
     # "ready_for_review"
@@ -14,10 +22,13 @@ on:
       - .github/workflows/build.yml
       - .github/workflows/build-dist.yml
       - .github/workflows/deploy.yml
-      - cpp/**
       - CMakeLists.txt
       - cmake/**
+      - cpp/**/CMakeLists.txt
+      - cpp/bindings/**
+      - cpp/src/compop/comm/mpi.cpp
       - pyproject.toml
+      - src/gpu_dmrg/__init__.py
       - src/gpu_dmrg/_mpi_abi.py
       - tools/cibw/**
     types:
@@ -38,10 +49,34 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    # pyproject.toml matches the paths above for any change: only its packaging tables count
+    name: Check what the pull request changes
+    # a stacked pull request builds nothing until it is based on main or on a release branch
+    if: ${{ github.event_name == 'pull_request' && (github.event.action != 'edited' || github.event.changes.base) && (github.event.pull_request.base.ref == github.event.repository.default_branch || startsWith(github.event.pull_request.base.ref, 'release/')) }}
+    # the script needs Python 3.11 or newer (tomllib), which the slim runner may lack
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      wheels: ${{ steps.check.outputs.wheels }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - id: check
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 tools/cibw/packaging_changed.py "$BASE_SHA" "$HEAD_SHA" >> "$GITHUB_OUTPUT"
+
   build:
     name: Build distributions
-    # a stacked pull request builds nothing until it is based on main or on a release branch
-    if: ${{ github.event_name != 'pull_request' || ((github.event.action != 'edited' || github.event.changes.base) && (github.event.pull_request.base.ref == github.event.repository.default_branch || startsWith(github.event.pull_request.base.ref, 'release/'))) }}
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.wheels == 'true') }}
     uses: ./.github/workflows/build-dist.yml
     permissions:
       contents: read
