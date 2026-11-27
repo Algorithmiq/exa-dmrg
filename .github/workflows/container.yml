@@ -134,6 +134,9 @@ jobs:
           only: cp311-manylinux_${{ matrix.machine }}
         env:
           GPU_DMRG_WHEEL_VARIANT: cu12
+          # The test step would install the test group, block2 included; build-dist.yml tests the
+          # wheels. Set here: the settings in pyproject.toml are those of the release wheels.
+          CIBW_TEST_SKIP: "*"
 
       - name: Export the locked runtime dependencies
         run: |
