@@ -31,8 +31,8 @@ This binds the repository to the SonarCloud project, and the binding is what the
 authentication step relies on: the token is only issued for a project bound to the
 repository that runs the workflow.
 
-!!! warning
-    We use Sonarcloud through the CI: the analysis method (accessible from **Administration > Analysis method**) must **not** be set to Automatic Analysis.
+> [!WARNING]
+> We use Sonarcloud through the CI: the analysis method (accessible from **Administration > Analysis method**) must **not** be set to Automatic Analysis.
 
 Now the repo is added and reports can be seen from the Sonarcloud dashboard and automatically generated with the Github action.
 
