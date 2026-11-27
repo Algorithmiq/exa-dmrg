@@ -60,7 +60,9 @@ def complete_orbitals(mo: np.ndarray, ovlp: np.ndarray) -> np.ndarray:
     """
     w, v = np.linalg.eigh(ovlp)
     if w[0] < 1e-8:
-        raise ValueError(f"overlap matrix is close to singular (smallest eigenvalue {w[0]:.1e})")
+        raise ValueError(
+            f"overlap matrix is close to singular (smallest eigenvalue {w[0]:.1e})"
+        )
     s_half = (v * np.sqrt(w)) @ v.T
     s_inv_half = (v / np.sqrt(w)) @ v.T
     q, _ = np.linalg.qr(s_half @ mo, mode="complete")

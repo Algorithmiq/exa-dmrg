@@ -25,7 +25,11 @@ for weights in ([0.5, 0.5], [1 / 3] * 3):
     spins = sol.states_spin_square(mc.ci, mc.ncas, mc.nelecas)[0]
 
     print(f"\n{len(weights)} roots, weights {[round(w, 4) for w in weights]}")
-    print(f"  SA-CASSCF energy  DMRG {mc.e_tot:.10f}  PySCF {ref.e_tot:.10f}  diff {mc.e_tot - ref.e_tot:.1e}")
-    for i, (e, e_ref, ss) in enumerate(zip(mc.e_states, ref.e_states, spins, strict=True)):
+    print(
+        f"  SA-CASSCF energy  DMRG {mc.e_tot:.10f}  PySCF {ref.e_tot:.10f}  diff {mc.e_tot - ref.e_tot:.1e}"
+    )
+    for i, (e, e_ref, ss) in enumerate(
+        zip(mc.e_states, ref.e_states, spins, strict=True)
+    ):
         print(f"  root {i}  E = {e:.10f}  PySCF {e_ref:.10f}  <S^2> = {ss:.4f}")
     sol.cleanup()

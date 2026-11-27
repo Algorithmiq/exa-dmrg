@@ -11,7 +11,9 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _common import requires_engine_cpu
 
-FCIDUMP = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data", "n2_sto3g.fcidump")
+FCIDUMP = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "..", "data", "n2_sto3g.fcidump"
+)
 M = 16
 SWEEPS = 4
 
@@ -39,7 +41,9 @@ class HostRunKeepsDenseBatchesOnTheHost(unittest.TestCase):
     def energy(self, sym, gpu_dense):
         import _compop
 
-        s = _compop.Dmrg(*integrals(), sym=sym, gpu=False, tuning={"gpu_dense": gpu_dense})
+        s = _compop.Dmrg(
+            *integrals(), sym=sym, gpu=False, tuning={"gpu_dense": gpu_dense}
+        )
         try:
             e, _ = s.compute(M, SWEEPS)
             return e, list(s.sweep_energies())
@@ -69,7 +73,9 @@ class MeasureS2OverlapShape(unittest.TestCase):
         cls.s.cleanup()
 
     def test_identity_is_the_same_basis_value(self):
-        self.assertAlmostEqual(self.s.measure_s2(ab_ovlp=np.eye(self.norb)), self.s.measure_s2(), places=8)
+        self.assertAlmostEqual(
+            self.s.measure_s2(ab_ovlp=np.eye(self.norb)), self.s.measure_s2(), places=8
+        )
 
     def test_non_square_raises(self):
         n = self.norb

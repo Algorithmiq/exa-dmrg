@@ -46,7 +46,8 @@ gaa = np.ascontiguousarray(ao2mo.restore(1, ao2mo.kernel(mol, Ca), norb), dtype=
 gbb = np.ascontiguousarray(ao2mo.restore(1, ao2mo.kernel(mol, Cb), norb), dtype=float)
 # mixed block (electron-1 = alpha, electron-2 = beta): (pq|rs) with pq in Ca, rs in Cb.
 gab = np.ascontiguousarray(
-    ao2mo.general(mol, (Ca, Ca, Cb, Cb), compact=False).reshape(norb, norb, norb, norb), dtype=float
+    ao2mo.general(mol, (Ca, Ca, Cb, Cb), compact=False).reshape(norb, norb, norb, norb),
+    dtype=float,
 )
 
 print(
@@ -71,9 +72,20 @@ try:
     t_mpo = time.time() - t
     ket = drv.get_random_mps(tag="KET", bond_dim=BD)
     t = time.time()
-    e_b2 = drv.dmrg(mpo, ket, n_sweeps=NSW, bond_dims=[BD] * NSW, noises=noises, thrds=[1e-9] * NSW, iprint=0)
+    e_b2 = drv.dmrg(
+        mpo,
+        ket,
+        n_sweeps=NSW,
+        bond_dims=[BD] * NSW,
+        noises=noises,
+        thrds=[1e-9] * NSW,
+        iprint=0,
+    )
     t_sw = time.time() - t
-    print(f"Block2: MPO {t_mpo:.2f}s | {NSW} sweeps {t_sw:.2f}s ({t_sw / NSW:.2f}s/sw) | E={e_b2:.10f}", flush=True)
+    print(
+        f"Block2: MPO {t_mpo:.2f}s | {NSW} sweeps {t_sw:.2f}s ({t_sw / NSW:.2f}s/sw) | E={e_b2:.10f}",
+        flush=True,
+    )
     # Release Block2's MPO/MPS/driver so compop does not run alongside both engines' working sets.
     del mpo, ket, drv
 except Exception as ex:
@@ -104,7 +116,10 @@ e_q, dw_q = drv.compute(BD, NSW)
 t_q = time.time() - t
 s2_q = drv.measure_s2()
 drv.cleanup()
-print(f"compop: total {t_q:.2f}s | E={e_q:.10f}  dw={dw_q:.2e}  <S^2>={s2_q:.6f}", flush=True)
+print(
+    f"compop: total {t_q:.2f}s | E={e_q:.10f}  dw={dw_q:.2e}  <S^2>={s2_q:.6f}",
+    flush=True,
+)
 
 # ---------------------------------------------------------------- comparison
 if e_b2 is not None:

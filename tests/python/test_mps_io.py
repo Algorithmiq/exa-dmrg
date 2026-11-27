@@ -137,7 +137,14 @@ def _engine_blocks(tensors, bond_qs, norb):
             for bi, (qb, b0, b1) in enumerate(rr):
                 for ki, (qk, k0, k1) in enumerate(ll):
                     if qk == (qb[0] + dn, qb[1] + ds):
-                        blocks.append((n, bi, ki, np.ascontiguousarray(tensors[k][k0:k1, n, b0:b1].T)))
+                        blocks.append(
+                            (
+                                n,
+                                bi,
+                                ki,
+                                np.ascontiguousarray(tensors[k][k0:k1, n, b0:b1].T),
+                            )
+                        )
         sites[k] = blocks
     return {
         "layout": "blocks",
@@ -177,7 +184,9 @@ def _same_chain(a, b):
 @pytest.mark.parametrize("ncas,na,nb", CASES)
 def test_tensors_to_isometries_round_trips(ncas, na, nb):
     tensors, bond_qs, _ = mps_of(ncas, na, nb)
-    _same_chain(mps_env_isometries(tensors, bond_qs), tensors_to_isometries(tensors, bond_qs))
+    _same_chain(
+        mps_env_isometries(tensors, bond_qs), tensors_to_isometries(tensors, bond_qs)
+    )
 
 
 @pytest.mark.parametrize("ncas,na,nb", CASES)
@@ -319,7 +328,8 @@ def test_a_charge_in_two_runs_of_a_bond_survives(tmp_path):
     split = None
     for k in range(1, len(tensors)):
         secs = mps_io._sectors(bond_qs[k])
-        for _, a, b in secs[:-1]:  # a run that is not the last one, of two or more states
+        # a run that is not the last one, of two or more states
+        for _, a, b in secs[:-1]:
             if b - a >= 2:
                 split = (k, a)
                 break
@@ -368,7 +378,15 @@ def test_the_file_describes_itself(tmp_path):
 
     tensors, bond_qs, _ = mps_of(4, 2, 2)
     p = tmp_path / "c.npz"
-    head = save_mps(p, tensors, bond_qs, version=mps_io.VERSION + 1, sites=[0], format="x", note="kept")
+    head = save_mps(
+        p,
+        tensors,
+        bond_qs,
+        version=mps_io.VERSION + 1,
+        sites=[0],
+        format="x",
+        note="kept",
+    )
     assert head["version"] == mps_io.VERSION
     assert head["format"] == mps_io.FORMAT
     assert head["sites"] == list(range(4))
@@ -388,7 +406,9 @@ def test_blocks_beat_dense(ncas, na, nb):
     tensors, bond_qs, _ = mps_of(ncas, na, nb)
     blk, dense = sparsity(tensors, bond_qs)
     assert 0 < blk < dense
-    assert blk / dense < 0.5, f"fill {100 * blk / dense:.1f}% -- blocks are not buying anything"
+    assert blk / dense < 0.5, (
+        f"fill {100 * blk / dense:.1f}% -- blocks are not buying anything"
+    )
 
 
 def test_the_physical_basis_is_pinned(tmp_path):
@@ -447,10 +467,18 @@ def test_cisd_energy_survives_the_file(tmp_path):
     save_mps(p, tensors, bond_qs, n_elec=sum(mol.nelec), two_sz=0, source="CISD")
     got, got_qs, _ = load_mps(p)
 
-    e_before = _rayleigh(mf, ci_to_mps.mps_to_fcivec(tensors, norb, mol.nelec), norb, mol.nelec)
-    e_after = _rayleigh(mf, ci_to_mps.mps_to_fcivec(got, norb, mol.nelec), norb, mol.nelec)
-    assert abs(e_before - mycisd.e_tot) < 1e-9, f"not CISD: {e_before} vs {mycisd.e_tot}"
-    assert e_after == e_before, f"the file moved the energy by {e_after - e_before:+.3e}"
+    e_before = _rayleigh(
+        mf, ci_to_mps.mps_to_fcivec(tensors, norb, mol.nelec), norb, mol.nelec
+    )
+    e_after = _rayleigh(
+        mf, ci_to_mps.mps_to_fcivec(got, norb, mol.nelec), norb, mol.nelec
+    )
+    assert abs(e_before - mycisd.e_tot) < 1e-9, (
+        f"not CISD: {e_before} vs {mycisd.e_tot}"
+    )
+    assert e_after == e_before, (
+        f"the file moved the energy by {e_after - e_before:+.3e}"
+    )
     assert got_qs == [[tuple(q) for q in bq] for bq in bond_qs]
 
 

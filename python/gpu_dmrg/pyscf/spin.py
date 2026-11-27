@@ -71,7 +71,11 @@ def _spin_square_parts(
     b = ca.T @ ovlp @ mocore[1]
     dm1a, dm1b = sol.make_rdm1s(ci, ncas, nelecas)
     sz_core, sz_cas = 0.5 * (ncore[0] - ncore[1]), 0.5 * (nelecas[0] - nelecas[1])
-    ss_cross = -np.einsum("iq,is,qs->", a, a, dm1b) - np.einsum("pj,rj,pr->", b, b, dm1a) + 2 * sz_core * sz_cas
+    ss_cross = (
+        -np.einsum("iq,is,qs->", a, a, dm1b)
+        - np.einsum("pj,rj,pr->", b, b, dm1a)
+        + 2 * sz_core * sz_cas
+    )
     return float(ss_cas), float(ss_core), float(ss_cross)
 
 

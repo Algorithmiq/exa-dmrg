@@ -19,17 +19,24 @@ from gpu_dmrg.state.ci import cisd_dets
 from pyscf import ao2mo, ci, gto, scf
 from pyscf.fci import cistring, direct_spin1
 
-mol = gto.M(atom="O 0 0 0; H 0 -0.757 0.587; H 0 0.757 0.587", basis="sto-3g", verbose=0)
+mol = gto.M(
+    atom="O 0 0 0; H 0 -0.757 0.587; H 0 0.757 0.587", basis="sto-3g", verbose=0
+)
 mf = scf.RHF(mol).run()
 norb, nelec = mf.mo_coeff.shape[1], mol.nelec
 mycisd = ci.CISD(mf).run()
 
 h1e = mf.mo_coeff.T @ mf.get_hcore() @ mf.mo_coeff
-h2e = direct_spin1.absorb_h1e(h1e, ao2mo.restore(1, ao2mo.kernel(mol, mf.mo_coeff), norb), norb, nelec, 0.5)
+h2e = direct_spin1.absorb_h1e(
+    h1e, ao2mo.restore(1, ao2mo.kernel(mol, mf.mo_coeff), norb), norb, nelec, 0.5
+)
 mps = Mps.from_ci(cisd_dets(mycisd), norb)
 
 
-ADDR = [{int(s): i for i, s in enumerate(cistring.make_strings(range(norb), n))} for n in nelec]
+ADDR = [
+    {int(s): i for i, s in enumerate(cistring.make_strings(range(norb), n))}
+    for n in nelec
+]
 
 
 def addresses(occ):
@@ -49,7 +56,10 @@ def frozen_energy(occ, coeff):
     for (ia, ib), c in zip(addresses(occ), coeff):
         vec[ia, ib] = c
     hc = direct_spin1.contract_2e(h2e, vec, norb, nelec)
-    return float(vec.ravel() @ hc.ravel()) / float(vec.ravel() @ vec.ravel()) + mol.energy_nuc()
+    return (
+        float(vec.ravel() @ hc.ravel()) / float(vec.ravel() @ vec.ravel())
+        + mol.energy_nuc()
+    )
 
 
 def subspace_energy(occ):
@@ -70,9 +80,13 @@ def subspace_energy(occ):
 
 
 print("H2O/STO-3G, E(CISD) = %.12f\n" % mycisd.e_tot)
-print("%-9s %-7s %-12s %-13s %s" % ("cutoff", "dets", "weight", "dE (frozen)", "dE (subspace)"))
+print(
+    "%-9s %-7s %-12s %-13s %s"
+    % ("cutoff", "dets", "weight", "dE (frozen)", "dE (subspace)")
+)
 for cutoff in (1e-1, 1e-2, 1e-3, 1e-4, 1e-5, 1e-6):
-    occ, coeff = mps.dets(coeff_cutoff=cutoff)  # device="gpu" searches on a GPU, with the [gpu] extra
+    # device="gpu" searches on a GPU, with the [gpu] extra
+    occ, coeff = mps.dets(coeff_cutoff=cutoff)
     print(
         "%-9.0e %-7d %-12.8f %+-13.2e %+.2e"
         % (

@@ -39,10 +39,21 @@ if os.getenv("BENCH_BLOCK2"):
 
     drv = DMRGDriver(symm_type=SymmetryTypes.SZ, n_threads=4)
     drv.initialize_system(n_sites=norb, n_elec=nelec, spin=two_sz)
-    mpo = drv.get_qc_mpo(h1e=drv.unpack_h1e(h1e) if hasattr(drv, "unpack_h1e") else h1e, g2e=g2e, ecore=ecore, iprint=0)
+    mpo = drv.get_qc_mpo(
+        h1e=drv.unpack_h1e(h1e) if hasattr(drv, "unpack_h1e") else h1e,
+        g2e=g2e,
+        ecore=ecore,
+        iprint=0,
+    )
     ket = drv.get_random_mps(tag="KET", bond_dim=200)
     e_b2 = drv.dmrg(
-        mpo, ket, n_sweeps=10, bond_dims=[200] * 10, noises=[1e-4] * 5 + [0.0] * 5, thrds=[1e-10] * 10, iprint=0
+        mpo,
+        ket,
+        n_sweeps=10,
+        bond_dims=[200] * 10,
+        noises=[1e-4] * 5 + [0.0] * 5,
+        thrds=[1e-10] * 10,
+        iprint=0,
     )
     print(f"Block2 (M=200) = {e_b2:.10f}  dE_FCI={e_b2 - e_fci:+.2e}", flush=True)
 

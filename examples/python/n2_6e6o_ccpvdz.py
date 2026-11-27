@@ -40,7 +40,10 @@ e = mycas_gpu.kernel(mo)
 print("Reference CASCI energy: %.12f" % mycas_ref.e_tot)
 print("GPU DMRGCASCI energy:      %.12f" % mycas_gpu.e_tot)
 print("Energy difference:      %.2e" % abs(mycas_ref.e_tot - mycas_gpu.e_tot))
-print("<S^2> (measured, SZ engine): %.6f" % mycas_gpu.fcisolver.spin_square(mycas_gpu.ci, 6, mycas_gpu.nelecas)[0])
+print(
+    "<S^2> (measured, SZ engine): %.6f"
+    % mycas_gpu.fcisolver.spin_square(mycas_gpu.ci, 6, mycas_gpu.nelecas)[0]
+)
 
 
 mycas_ref = mcscf.CASSCF(mf, 6, 6)
@@ -56,4 +59,7 @@ e = mycas_gpu.kernel(mo)
 print("Reference CASSCF energy: %.12f" % mycas_ref.e_tot)
 print("GPU DMRGSCF energy:      %.12f" % mycas_gpu.e_tot)
 print("Energy difference:      %.2e" % abs(mycas_ref.e_tot - mycas_gpu.e_tot))
-print("<S^2> (measured, SZ engine): %.6f" % mycas_gpu.fcisolver.spin_square(mycas_gpu.ci, 6, mycas_gpu.nelecas)[0])
+print(
+    "<S^2> (measured, SZ engine): %.6f"
+    % mycas_gpu.fcisolver.spin_square(mycas_gpu.ci, 6, mycas_gpu.nelecas)[0]
+)

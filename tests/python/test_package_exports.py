@@ -18,7 +18,9 @@ import gpu_dmrg
 
 class EngineNames(unittest.TestCase):
     def test_names_are_forwarded_to_the_extension(self):
-        stand_in = types.SimpleNamespace(**{name: object() for name in gpu_dmrg._ENGINE_NAMES})
+        stand_in = types.SimpleNamespace(
+            **{name: object() for name in gpu_dmrg._ENGINE_NAMES}
+        )
         with mock.patch.dict(sys.modules, {"_compop": stand_in}):
             for name in gpu_dmrg._ENGINE_NAMES:
                 self.assertIs(getattr(gpu_dmrg, name), getattr(stand_in, name))

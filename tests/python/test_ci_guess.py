@@ -29,7 +29,9 @@ from unittest import mock
 import numpy as np
 from _common import requires_engine
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "python"))
+sys.path.insert(
+    0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "python")
+)
 import gpu_dmrg_scf
 from gpu_dmrg.pyscf import fcisolver
 from gpu_dmrg.pyscf import guess as ci_guess
@@ -73,7 +75,10 @@ def stub_order(args, reorder):
 def per_site(iso):
     """An isometry chain as ``[(T, block_qn, kept_qn), ...]`` for sites 1..K-2, ``T[kept, n, block]``."""
     k_last = int(iso["norb"]) - 2
-    return [(iso["sites"][k], list(iso["bonds"][k + 1]), list(iso["bonds"][k])) for k in range(1, k_last + 1)]
+    return [
+        (iso["sites"][k], list(iso["bonds"][k + 1]), list(iso["bonds"][k]))
+        for k in range(1, k_last + 1)
+    ]
 
 
 class StubDmrg:
@@ -187,7 +192,9 @@ class CiGuessReachesTheEngine(unittest.TestCase):
         for guess in (None, "off", "OFF"):
             StubDmrg.calls = []
             self.assertEqual(
-                self.solve(ci_guess=guess)["kind"], "compute", msg=f"ci_guess={guess!r} should mean no trial"
+                self.solve(ci_guess=guess)["kind"],
+                "compute",
+                msg=f"ci_guess={guess!r} should mean no trial",
             )
 
     # ------------------------------------------------ the four accepted forms
@@ -218,7 +225,9 @@ class CiGuessReachesTheEngine(unittest.TestCase):
             ("mps", Mps.from_ci(self.dets, self.norb, Dmax=TRIAL_BOND)),
         ):
             call = self.solve(ci_guess=guess)
-            self.assertEqual(call["kind"], "trial_mps", msg=f"{label} did not take a trial")
+            self.assertEqual(
+                call["kind"], "trial_mps", msg=f"{label} did not take a trial"
+            )
             seen[label] = call["isometries"]
 
         ref = seen["cisd"]
@@ -227,7 +236,11 @@ class CiGuessReachesTheEngine(unittest.TestCase):
             self.assertEqual(len(iso), len(ref), msg=f"{label}: wrong length")
             for k, ((Ca, qa, ka), (Cb, qb, kb)) in enumerate(zip(ref, iso)):
                 np.testing.assert_allclose(
-                    Ca, Cb, atol=1e-12, rtol=0, err_msg=f"{label}: site {k} differs from the internal-CISD one"
+                    Ca,
+                    Cb,
+                    atol=1e-12,
+                    rtol=0,
+                    err_msg=f"{label}: site {k} differs from the internal-CISD one",
                 )
                 self.assertEqual(
                     (list(map(tuple, qa)), list(map(tuple, ka))),
@@ -272,16 +285,24 @@ class CiGuessReachesTheEngine(unittest.TestCase):
         call = self.solve(ci_guess="cisd")
         self.assertEqual(call["kind"], "trial_mps")
         self.assertGreater(
-            max(self._bond_dims(call)), WARMUP_BOND, "the trial was capped at warmup_bond, which does not apply here"
+            max(self._bond_dims(call)),
+            WARMUP_BOND,
+            "the trial was capped at warmup_bond, which does not apply here",
         )
         self.assertLessEqual(max(self._bond_dims(call)), MAX_BOND)
         self.assertEqual(
-            call["max_bond"], MAX_BOND, "the sweeps still run at max_bond; only the warm-up takes the trial"
+            call["max_bond"],
+            MAX_BOND,
+            "the sweeps still run at max_bond; only the warm-up takes the trial",
         )
 
     def test_ci_guess_bond_narrows_it_and_max_bond_caps_it(self):
         narrow = self.solve(ci_guess="cisd", ci_guess_bond=WARMUP_BOND)
-        self.assertLessEqual(max(self._bond_dims(narrow)), WARMUP_BOND, "ci_guess_bond did not narrow the trial")
+        self.assertLessEqual(
+            max(self._bond_dims(narrow)),
+            WARMUP_BOND,
+            "ci_guess_bond did not narrow the trial",
+        )
         # Above max_bond is not something the sweeps could hold, so it is clamped rather than
         # honoured — the same rule `warmup_cap` follows on the cold path.
         over = self.solve(ci_guess="cisd", ci_guess_bond=4 * MAX_BOND)
@@ -297,26 +318,39 @@ class CiGuessReachesTheEngine(unittest.TestCase):
 
         full = self.solve(ci_guess=self.dets)["isometries"]
 
-        want, _ = ci_to_mps.dets_to_isometries(self.dets, self.norb, Dmax=TRIAL_BOND, max_dets=12)
+        want, _ = ci_to_mps.dets_to_isometries(
+            self.dets, self.norb, Dmax=TRIAL_BOND, max_dets=12
+        )
 
         want = per_site(want)
         got = self.solve(ci_guess=self.dets, ci_guess_max_dets=12)["isometries"]
         for k, ((Ca, _, _), (Cb, _, _)) in enumerate(zip(want, got)):
             np.testing.assert_allclose(
-                Ca, Cb, atol=1e-12, rtol=0, err_msg=f"site {k}: max_dets did not reach the trial"
+                Ca,
+                Cb,
+                atol=1e-12,
+                rtol=0,
+                err_msg=f"site {k}: max_dets did not reach the trial",
             )
         self.assertNotEqual(
-            shapes(got), shapes(full), "a 12-determinant trial should not match the full 35-determinant one"
+            shapes(got),
+            shapes(full),
+            "a 12-determinant trial should not match the full 35-determinant one",
         )
 
         # `ci_guess_tol` cuts derived determinants, so this half runs on the CI vector.
         cut = abs(self.dets[12][1])
         want_tol, _ = ci_to_mps.dets_to_isometries(
-            ci_to_mps.ci_to_dets(self.civec, self.norb, self.nelec, tol=cut), self.norb, Dmax=TRIAL_BOND, min_coeff=cut
+            ci_to_mps.ci_to_dets(self.civec, self.norb, self.nelec, tol=cut),
+            self.norb,
+            Dmax=TRIAL_BOND,
+            min_coeff=cut,
         )
         want_tol = per_site(want_tol)
         lean = self.solve(ci_guess=self.civec, ci_guess_tol=cut)["isometries"]
-        self.assertEqual(shapes(lean), shapes(want_tol), "ci_guess_tol did not reach the conversion")
+        self.assertEqual(
+            shapes(lean), shapes(want_tol), "ci_guess_tol did not reach the conversion"
+        )
         self.assertNotEqual(
             shapes(lean),
             shapes(self.solve(ci_guess=self.civec, ci_guess_tol=1e-10)["isometries"]),
@@ -368,7 +402,9 @@ class CiGuessReachesTheEngine(unittest.TestCase):
         self._mps_under_reorder("fiedler")
         order = self.last_solver._order
         self.assertIsNotNone(order, 'reorder="fiedler" did not produce a permutation')
-        self.assertNotIn("used as given", self._mps_under_reorder("fiedler", order=order))
+        self.assertNotIn(
+            "used as given", self._mps_under_reorder("fiedler", order=order)
+        )
 
     # ------------------------------------------------------------ the ci0 channel
 
@@ -389,7 +425,9 @@ class CiGuessReachesTheEngine(unittest.TestCase):
         list of them: neither is a starting guess."""
         tok = fcisolver.RootToken(7)
         self.assertFalse(ci_guess.looks_like_ci_guess(tok))
-        self.assertFalse(ci_guess.looks_like_ci_guess([tok, fcisolver.RootToken(7, root=1)]))
+        self.assertFalse(
+            ci_guess.looks_like_ci_guess([tok, fcisolver.RootToken(7, root=1)])
+        )
         call = self.solve(ci_guess="cisd", _ci0=[tok, fcisolver.RootToken(7, root=1)])
         self.assertEqual(call["kind"], "trial_mps")
 
@@ -423,7 +461,9 @@ class CiGuessReachesTheEngine(unittest.TestCase):
             mc = mcscf.UCASCI(mf, 5, (4, 2))
             h1e, ecore = mc.get_h1eff()
             eri = mc.get_h2eff()
-        self.assertIsInstance(h1e, (tuple, list), "this cell stopped producing tuple integrals")
+        self.assertIsInstance(
+            h1e, (tuple, list), "this cell stopped producing tuple integrals"
+        )
 
         StubDmrg.calls = []
         s = DMRGCI(mol)
@@ -440,7 +480,8 @@ class CiGuessReachesTheEngine(unittest.TestCase):
         schedule did not help. The trial picks the basin, the schedule is what can leave it."""
         sched = [1e-3, 1e-4]
         self.assertEqual(self.solve(ci_guess="cisd", noise=sched)["noise"], sched)
-        self.assertEqual(self.solve(ci_guess=None, noise=sched)["noise"], sched)  # cold too
+        # cold too
+        self.assertEqual(self.solve(ci_guess=None, noise=sched)["noise"], sched)
 
     # --------------------------------------------------------- the reordering join
 
@@ -464,7 +505,9 @@ class CiGuessReachesTheEngine(unittest.TestCase):
         order = self.last_solver._order
         self.assertIsNotNone(order, 'reorder="fiedler" did not produce a permutation')
 
-        want, _ = ci_to_mps.dets_to_isometries(self.dets, self.norb, Dmax=TRIAL_BOND, order=order)
+        want, _ = ci_to_mps.dets_to_isometries(
+            self.dets, self.norb, Dmax=TRIAL_BOND, order=order
+        )
 
         want = per_site(want)
         plain, _ = ci_to_mps.dets_to_isometries(self.dets, self.norb, Dmax=TRIAL_BOND)
@@ -473,12 +516,19 @@ class CiGuessReachesTheEngine(unittest.TestCase):
 
         for k, ((Ca, _, _), (Cb, _, _)) in enumerate(zip(want, got)):
             np.testing.assert_allclose(
-                Ca, Cb, atol=1e-12, rtol=0, err_msg=f"site {k}: the trial was not permuted into site order"
+                Ca,
+                Cb,
+                atol=1e-12,
+                rtol=0,
+                err_msg=f"site {k}: the trial was not permuted into site order",
             )
         # ...and the control, so this cannot pass by the permutation being the identity.
         if not np.array_equal(order, np.arange(self.norb)):
             self.assertFalse(
-                all(a.shape == b.shape and np.allclose(a, b) for (a, _, _), (b, _, _) in zip(plain, got)),
+                all(
+                    a.shape == b.shape and np.allclose(a, b)
+                    for (a, _, _), (b, _, _) in zip(plain, got)
+                ),
                 "what was delivered equals the unpermuted one; the permutation was skipped",
             )
 
@@ -542,9 +592,15 @@ class InternalCisdIsTheMolecularCisd(unittest.TestCase):
             myci.verbose = 0
             myci.kernel()
             e_casci = mc.kernel()[0]
-        self.assertGreater(myci.e_tot + ecore, e_casci - 1e-8, "CISD came out BELOW CASCI in the same space")
+        self.assertGreater(
+            myci.e_tot + ecore,
+            e_casci - 1e-8,
+            "CISD came out BELOW CASCI in the same space",
+        )
         self.assertLess(
-            myci.e_tot + ecore - e_casci, 0.2, "CISD is nowhere near CASCI; the fabricated Hamiltonian is likely wrong"
+            myci.e_tot + ecore - e_casci,
+            0.2,
+            "CISD is nowhere near CASCI; the fabricated Hamiltonian is likely wrong",
         )
 
 
@@ -565,12 +621,20 @@ class _Comm:
 class BuildTrialUnderMpi(unittest.TestCase):
     """A CISD failure on rank 0 must reach every rank: a raise on rank 0 alone is a hang."""
 
-    ARGS: ClassVar[dict] = {"h": np.zeros((2, 2)), "g": np.zeros((2, 2, 2, 2)), "norb": 2, "nelec": (1, 1), "Dmax": 4}
+    ARGS: ClassVar[dict] = {
+        "h": np.zeros((2, 2)),
+        "g": np.zeros((2, 2, 2, 2)),
+        "norb": 2,
+        "nelec": (1, 1),
+        "Dmax": 4,
+    }
 
     def test_a_cisd_failure_on_rank_0_raises_there(self):
         """Rank 0 raises its own failure; the next test covers the ranks waiting in the bcast."""
         with (
-            mock.patch.object(ci_guess, "_cas_cisd_dets", side_effect=RuntimeError("boom")),
+            mock.patch.object(
+                ci_guess, "_cas_cisd_dets", side_effect=RuntimeError("boom")
+            ),
             self.assertRaises(RuntimeError) as cm,
         ):
             ci_guess.build_trial("cisd", comm=_Comm(0), **self.ARGS)
@@ -589,7 +653,13 @@ class TolCutsOnlyWhatThisModuleDerived(unittest.TestCase):
     """`tol` is the cut on determinants `build_trial` produced. A list handed in is the
     caller's, and silently dropping coefficients below 1e-8 from it loses their data."""
 
-    ARGS: ClassVar[dict] = {"h": np.zeros((2, 2)), "g": np.zeros((2, 2, 2, 2)), "norb": 2, "nelec": (1, 1), "Dmax": 4}
+    ARGS: ClassVar[dict] = {
+        "h": np.zeros((2, 2)),
+        "g": np.zeros((2, 2, 2, 2)),
+        "norb": 2,
+        "nelec": (1, 1),
+        "Dmax": 4,
+    }
 
     def _min_coeff_for(self, guess, **kw):
         stub = mock.Mock(meta={"discarded": 0.0})
@@ -601,7 +671,9 @@ class TolCutsOnlyWhatThisModuleDerived(unittest.TestCase):
         self.assertEqual(self._min_coeff_for([((1, 1), 1.0), ((2, 2), 1e-10)]), 0.0)
 
     def test_cisd_determinants_are_still_cut_at_tol(self):
-        with mock.patch.object(ci_guess, "_cas_cisd_dets", return_value=[((1, 1), 1.0)]):
+        with mock.patch.object(
+            ci_guess, "_cas_cisd_dets", return_value=[((1, 1), 1.0)]
+        ):
             self.assertEqual(self._min_coeff_for("cisd"), 1e-8)
 
 
@@ -661,7 +733,9 @@ class CiGuessBeatsAColdStart(unittest.TestCase):
         self.assertLessEqual(
             sweeps_trial,
             sweeps_cold,
-            msg=(f"the trial cost sweeps rather than saving them: {sweeps_trial} vs {sweeps_cold}"),
+            msg=(
+                f"the trial cost sweeps rather than saving them: {sweeps_trial} vs {sweeps_cold}"
+            ),
         )
 
 

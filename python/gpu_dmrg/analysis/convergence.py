@@ -28,7 +28,9 @@ Reseed = bool | int | Sequence[int]
 __all__ = ["analyze_convergence"]
 
 
-def analyze_convergence(mc: CASObject, reseed: Reseed = False, verbose: bool = True) -> dict[str, Any]:
+def analyze_convergence(
+    mc: CASObject, reseed: Reseed = False, verbose: bool = True
+) -> dict[str, Any]:
     """Did this CASSCF/CASCI actually converge, or did it stop somewhere? Returns a dict.
 
     A trapped run reports every sign of health — converged flags, dw == 0, correct ⟨S²⟩, RDMs
@@ -61,7 +63,11 @@ def analyze_convergence(mc: CASObject, reseed: Reseed = False, verbose: bool = T
         checks.append(entry)
 
     failed = [c[0] for c in checks if c[1] == "FAIL"]
-    verdict = "no evidence of trapping or non-convergence" if not failed else "SUSPECT: " + ", ".join(failed)
+    verdict = (
+        "no evidence of trapping or non-convergence"
+        if not failed
+        else "SUSPECT: " + ", ".join(failed)
+    )
     if verbose:
         _report(log, mc, checks, verdict, failed)
 
@@ -75,7 +81,9 @@ def analyze_convergence(mc: CASObject, reseed: Reseed = False, verbose: bool = T
     }
 
 
-def _static_checks(mc: CASObject, sol: DMRGCI, last: dict[str, Any], dw: float) -> list[CheckEntry]:
+def _static_checks(
+    mc: CASObject, sol: DMRGCI, last: dict[str, Any], dw: float
+) -> list[CheckEntry]:
     """The checks that read the finished run. Returns (name, status, value, note) entries."""
     checks = []
 
@@ -86,7 +94,9 @@ def _static_checks(mc: CASObject, sol: DMRGCI, last: dict[str, Any], dw: float) 
         "macro",
         "ok" if getattr(mc, "converged", True) else "FAIL",
         str(bool(getattr(mc, "converged", True))),
-        "" if getattr(mc, "converged", True) else "the optimizer stopped without converging",
+        ""
+        if getattr(mc, "converged", True)
+        else "the optimizer stopped without converging",
     )
 
     e_conv = getattr(sol, "e_conv", 0.0)
@@ -98,7 +108,12 @@ def _static_checks(mc: CASObject, sol: DMRGCI, last: dict[str, Any], dw: float) 
             "e_conv = %g" % e_conv,
         )
     else:
-        add("solver", "n/a", "True (vacuous)", "e_conv is off, so the flag is True unconditionally and means nothing")
+        add(
+            "solver",
+            "n/a",
+            "True (vacuous)",
+            "e_conv is off, so the flag is True unconditionally and means nothing",
+        )
 
     if not hasattr(mc, "get_grad"):
         add("orb_grad", "n/a", "-", "no get_grad (UCASSCF upstream, or a CASCI object)")
@@ -106,7 +121,12 @@ def _static_checks(mc: CASObject, sol: DMRGCI, last: dict[str, Any], dw: float) 
         try:
             gnorm = float(np.linalg.norm(mc.get_grad()))
             tol = max(1e-4, 50.0 * dw)
-            add("orb_grad", "ok" if gnorm < tol else "FAIL", "%.3e" % gnorm, "threshold %.1e (dw-aware)" % tol)
+            add(
+                "orb_grad",
+                "ok" if gnorm < tol else "FAIL",
+                "%.3e" % gnorm,
+                "threshold %.1e (dw-aware)" % tol,
+            )
         except Exception as exc:
             add("orb_grad", "n/a", "-", "get_grad raised: %s" % exc)
 
@@ -132,7 +152,13 @@ def _static_checks(mc: CASObject, sol: DMRGCI, last: dict[str, Any], dw: float) 
                 "ok" if steps < 0.5 else "FAIL",
                 "%.6f" % ss,
                 "expected %.3f for %s; S = %.2f vs %.2f%s"
-                % (want, label, s_meas, s_ref, "  <-- a different spin state" if steps >= 0.5 else ""),
+                % (
+                    want,
+                    label,
+                    s_meas,
+                    s_ref,
+                    "  <-- a different spin state" if steps >= 0.5 else "",
+                ),
             )
     except Exception as exc:
         add("s2", "n/a", "-", "not measurable: %s" % exc)
@@ -140,15 +166,24 @@ def _static_checks(mc: CASObject, sol: DMRGCI, last: dict[str, Any], dw: float) 
     try:
         res = rdm_energy_residual(mc)
         tol = max(1e-9, 50.0 * dw)  # dw-aware, as above
-        add("rdm", "ok" if res < tol else "FAIL", "%.3e" % res, "threshold %.1e; does NOT detect trapping" % tol)
+        add(
+            "rdm",
+            "ok" if res < tol else "FAIL",
+            "%.3e" % res,
+            "threshold %.1e; does NOT detect trapping" % tol,
+        )
     except Exception as exc:
         add("rdm", "n/a", "-", "not computable: %s" % exc)
 
-    add("dw", "info", "%.3e" % dw, "not capacity-limited" if dw == 0.0 else "truncating")
+    add(
+        "dw", "info", "%.3e" % dw, "not capacity-limited" if dw == 0.0 else "truncating"
+    )
     return checks
 
 
-def _reseed_check(mc: CASObject, sol: DMRGCI, reseed: Reseed, log: Logger) -> tuple[CheckEntry, float | None]:
+def _reseed_check(
+    mc: CASObject, sol: DMRGCI, reseed: Reseed, log: Logger
+) -> tuple[CheckEntry, float | None]:
     """Re-solve from other seeds. Returns (check entry, lowest energy found or None).
 
     The only check that can CONCLUDE: a lower energy from any seed proves this run was
@@ -166,12 +201,19 @@ def _reseed_check(mc: CASObject, sol: DMRGCI, reseed: Reseed, log: Logger) -> tu
     note = (
         "seed %d found a LOWER energy — this run IS trapped" % best_seed
         if gap > 1e-8
-        else "no lower state among seeds %s (evidence, not proof)" % ([s for s, _ in results],)
+        else "no lower state among seeds %s (evidence, not proof)"
+        % ([s for s, _ in results],)
     )
     return ("reseed", "FAIL" if gap > 1e-8 else "ok", "%+.3e" % gap, note), e_reseed
 
 
-def _report(log: Logger, mc: CASObject, checks: list[CheckEntry], verdict: str, failed: list[str]) -> None:
+def _report(
+    log: Logger,
+    mc: CASObject,
+    checks: list[CheckEntry],
+    verdict: str,
+    failed: list[str],
+) -> None:
     """Print the table. Diagnostic output only — nothing here feeds the returned dict."""
     log.note("")
     log.note("convergence analysis  (E = %.12f)", mc.e_tot)
@@ -231,7 +273,12 @@ def _reseed_energy(mc: CASObject, seed: int, log: Logger) -> float | None:
     """
     sol = mc.fcisolver
     try:
-        probe = DMRGCI(getattr(mc, "mol", None), max_bond=sol.max_bond, e_conv=sol.e_conv, n_sweeps=sol.n_sweeps)
+        probe = DMRGCI(
+            getattr(mc, "mol", None),
+            max_bond=sol.max_bond,
+            e_conv=sol.e_conv,
+            n_sweeps=sol.n_sweeps,
+        )
         probe.verbose = 0
         probe.warmup_bond = seed
         probe.tuning = dict(sol.tuning)

@@ -117,7 +117,10 @@ def _normalize_integrals(h1e: H1e, eri: ERI, norb: int) -> tuple[H1e, ERI]:
         g = tuple(_c(x) for x in eri)
         for x in g:
             if x.shape != (norb,) * 4:
-                raise ValueError("unrestricted ERI blocks must be dense norb**4; got %s for norb=%d" % (x.shape, norb))
+                raise ValueError(
+                    "unrestricted ERI blocks must be dense norb**4; got %s for norb=%d"
+                    % (x.shape, norb)
+                )
         return h, g
     # restricted: restore(1) unpacks 4-fold symmetry and passes a dense array through
     return _c(h1e), _c(ao2mo.restore(1, np.asarray(eri), norb))
@@ -155,7 +158,9 @@ def _mix_weights_handed(mix: DMRGCI) -> Iterator[None]:
         n = int(solver.nroots)
         if isinstance(solver, DMRGCI) and n > 1:
             part = w[p0 : p0 + n]
-            solver._mix_weights = [float(x) for x in part / part.sum()] if part.sum() > 0 else None
+            solver._mix_weights = (
+                [float(x) for x in part / part.sum()] if part.sum() > 0 else None
+            )
             handed.append(solver)
         p0 += n
     try:
@@ -307,7 +312,9 @@ class DMRGCI(lib.StreamObject):
         # ci_guess_tol is a threshold on DERIVED determinants (CISD, CI vector); a list
         # passed in directly is kept whole.
         self.ci_guess_tol = 1e-8
-        self.ci_guess_max_dets = None  # budget: keep at most this many, largest |c| first
+        self.ci_guess_max_dets = (
+            None  # budget: keep at most this many, largest |c| first
+        )
 
         # `noise` is the third answer to trapping, and the only one that lets a sweep leave a
         # basin rather than choose where it starts. Per-sweep amplitudes, sweep s at noise[s],
@@ -324,7 +331,9 @@ class DMRGCI(lib.StreamObject):
         self.scratch_dir = scratch_dir
         self.tuning = {} if tuning is None else dict(tuning)
         self.distribution = distribution  # None = the engine's setting; '1d' | '2d'
-        self.dist2d_cols = dist2d_cols  # None = the engine's setting; 0 = the ranks per host
+        self.dist2d_cols = (
+            dist2d_cols  # None = the engine's setting; 0 = the ranks per host
+        )
         # Taken at construction as well as by assignment, because `_install` decides the rank
         # synchronization from it -- and it builds the solver, so an afterwards-assigned comm
         # arrives too late for that decision.
@@ -387,30 +396,49 @@ class DMRGCI(lib.StreamObject):
             self.n_sweeps,
             self.e_conv,
         )
-        log.info("approx_kernel: n_sweeps = %d  e_conv = %g", self.approx_n_sweeps, self.approx_e_conv)
+        log.info(
+            "approx_kernel: n_sweeps = %d  e_conv = %g",
+            self.approx_n_sweeps,
+            self.approx_e_conv,
+        )
         # Normalized, not tested raw: `noise` takes a scalar or an array as well as a list, and
         # both break here — `if array:` raises, `list(scalar)` raises.
         noise = [] if self.noise is None else list(np.ravel(self.noise))
         if noise:
             log.info("noise = %s  (per-sweep; later sweeps clean)", noise)
         if not _is_off(self.reorder):
-            probe = "" if not _is_mode(self.reorder, "fiedler-mi") else "  reorder_bond = %s" % self.reorder_bond
+            probe = (
+                ""
+                if not _is_mode(self.reorder, "fiedler-mi")
+                else "  reorder_bond = %s" % self.reorder_bond
+            )
             log.info(
                 "reorder = %s%s  (results come back in the input orbital order)%s",
                 self.reorder,
                 probe,
-                "" if self._order is None else "\n           order = %s" % self._order.tolist(),
+                ""
+                if self._order is None
+                else "\n           order = %s" % self._order.tolist(),
             )
         # Not resolved_gpu_device() above one rank: that is collective, and PySCF calls
         # dump_flags() only on ranks whose verbosity asks for it.
         if self.gpu_device is not None:
-            how = "runtime default = device 0" if self.gpu_device < 0 else "device %d" % self.gpu_device
+            how = (
+                "runtime default = device 0"
+                if self.gpu_device < 0
+                else "device %d" % self.gpu_device
+            )
         elif _resolve_comm(self.comm) is None:
             how = "runtime default = device 0 (auto, one rank)"
         else:
             how = "auto: the rank's index on its node, one card per rank"
         log.info("gpu = %s  gpu_device = %s -> %s", self.gpu, self.gpu_device, how)
-        log.info("ooc = %s  n_threads = %s  profiling = %d", self.ooc, self.n_threads, self.profiling)
+        log.info(
+            "ooc = %s  n_threads = %s  profiling = %d",
+            self.ooc,
+            self.n_threads,
+            self.profiling,
+        )
         # The RESOLVED scratch root: the raw attribute is None by default, and this is the
         # only line that answers "where do the OOC pages go, and what do I clean up if the
         # job is killed" — the pager removes its directory from a destructor, which a SIGKILL
@@ -509,7 +537,18 @@ class DMRGCI(lib.StreamObject):
         for CASSCF. ``verbose`` arrives as a Logger, and
         ``tol``/``max_memory``/``max_cycle`` as kwargs; all are swallowed.
         """
-        return self._solve(h1e, eri, norb, nelec, ecore, self.n_sweeps, self.e_conv, kwargs, "kernel", ci0)
+        return self._solve(
+            h1e,
+            eri,
+            norb,
+            nelec,
+            ecore,
+            self.n_sweeps,
+            self.e_conv,
+            kwargs,
+            "kernel",
+            ci0,
+        )
 
     def approx_kernel(
         self,
@@ -539,7 +578,18 @@ class DMRGCI(lib.StreamObject):
         Several roots come back as in `kernel`.
         """
         e_conv = max(self.approx_e_conv, tol) if tol else self.approx_e_conv
-        return self._solve(h1e, eri, norb, nelec, ecore, self.approx_n_sweeps, e_conv, kwargs, "approx_kernel", ci0)
+        return self._solve(
+            h1e,
+            eri,
+            norb,
+            nelec,
+            ecore,
+            self.approx_n_sweeps,
+            e_conv,
+            kwargs,
+            "approx_kernel",
+            ci0,
+        )
 
     def _solve(
         self,
@@ -589,7 +639,9 @@ class DMRGCI(lib.StreamObject):
             )
             log.error(msg)
             raise NotImplementedError(msg)
-        if not self._warned_sym and _requests_symmetry(kwargs.get("orbsym"), self.orbsym, self.wfnsym, self.groupname):
+        if not self._warned_sym and _requests_symmetry(
+            kwargs.get("orbsym"), self.orbsym, self.wfnsym, self.groupname
+        ):
             self._warned_sym = True
             log.warn(
                 "point-group symmetry is ignored: the compop engine has no irrep gate. The solve targets (N, 2Sz) only."
@@ -601,16 +653,22 @@ class DMRGCI(lib.StreamObject):
             two_s = int(self.spin)
             n_tot = int(np.sum(nelec)) if np.ndim(nelec) else int(nelec)
             if (n_tot - two_s) % 2:
-                raise ValueError('sym="su2": 2S = %d and %d electrons have different parity' % (two_s, n_tot))
+                raise ValueError(
+                    'sym="su2": 2S = %d and %d electrons have different parity'
+                    % (two_s, n_tot)
+                )
             na, nb = (n_tot + two_s) // 2, (n_tot - two_s) // 2
             if self.noise is not None and len(np.ravel(self.noise)):
-                raise NotImplementedError('sym="su2" has no perturbative-noise schedule yet')
+                raise NotImplementedError(
+                    'sym="su2" has no perturbative-noise schedule yet'
+                )
             guess = ci0 if looks_like_ci_guess(ci0) else self.ci_guess
             if guess is not None and not (isinstance(guess, str) and guess == "off"):
                 raise NotImplementedError(
                     'sym="su2" takes no CI starting guess (ci_guess=%s): the guess is a U(1) MPS, and a '
                     "spin-adapted session starts from an SU(2) chain only (Dmrg.export_isometries, "
-                    "save_isometries)" % (guess if isinstance(guess, str) else type(guess).__name__,)
+                    "save_isometries)"
+                    % (guess if isinstance(guess, str) else type(guess).__name__,)
                 )
         else:
             na, nb = _unpack_nelec(nelec, self.spin)
@@ -621,7 +679,9 @@ class DMRGCI(lib.StreamObject):
         q = _import_compop(self.module_path)
         # approx_kernel runs the shorter approx_n_sweeps, so a schedule sized for n_sweeps is cut to
         # fit rather than failing the CASSCF mid-run.
-        noise = self._noise_schedule(q, n_sweeps, e_conv, log, truncate=(tag == "approx_kernel"))
+        noise = self._noise_schedule(
+            q, n_sweeps, e_conv, log, truncate=(tag == "approx_kernel")
+        )
         reorder = self._reorder_setting(norb, tag, log)
         args = (h + g) if isinstance(h, tuple) else (h, g)
         uhf = isinstance(h, tuple)
@@ -629,7 +689,8 @@ class DMRGCI(lib.StreamObject):
             self._warned_ss = True
             msg = (
                 "state_specific_: there is no state-specific DMRG yet; the %d roots PySCF asks for are "
-                "solved state-averaged with equal weights and root %d is kept" % (nroots, nroots - 1)
+                "solved state-averaged with equal weights and root %d is kept"
+                % (nroots, nroots - 1)
             )
             log.warn(msg)
             warnings.warn(msg, stacklevel=3)
@@ -644,7 +705,12 @@ class DMRGCI(lib.StreamObject):
         # decides (can_restart). A 'fiedler' order is known once a session is built on these
         # integrals; a 'fiedler-mi' one only after a probe solve, so it never restarts.
         drv = None
-        reuse = self.mps_restart and self._drv is not None and self._drv.has_mps() and reorder != "fiedler-mi"
+        reuse = (
+            self.mps_restart
+            and self._drv is not None
+            and self._drv.has_mps()
+            and reorder != "fiedler-mi"
+        )
         if reuse and reorder == "fiedler":
             drv = q.Dmrg(*args, float(ecore), na + nb, na - nb, **kw)
             order = drv.order()
@@ -652,11 +718,15 @@ class DMRGCI(lib.StreamObject):
             order = None if isinstance(reorder, str) else reorder
         sym = "su2" if self.spin_adapted else "u1"
         key_order = None if order is None else [int(i) for i in order]
-        if reuse and self._drv.can_restart(norb, na + nb, na - nb, sym=sym, uhf=uhf, order=key_order):
+        if reuse and self._drv.can_restart(
+            norb, na + nb, na - nb, sym=sym, uhf=uhf, order=key_order
+        ):
             if drv is not None:
                 drv.cleanup()
                 drv = None
-            log.debug("mps_restart: reusing the retained isometries as the warm-up seed")
+            log.debug(
+                "mps_restart: reusing the retained isometries as the warm-up seed"
+            )
             e, dw = self._drv.restart(
                 *args,
                 float(ecore),
@@ -681,25 +751,47 @@ class DMRGCI(lib.StreamObject):
             if guess is not None:
                 # The trial is built in site order, so a 'fiedler-mi' order is chosen first.
                 if reorder == "fiedler-mi":
-                    drv.resolve_order(self.max_bond, warmup_bond=self.warmup_bond, noise=noise)
-                trial = self._build_trial(guess, h, g, norb, (na, nb), self._session_order(drv, reorder), log)
+                    drv.resolve_order(
+                        self.max_bond, warmup_bond=self.warmup_bond, noise=noise
+                    )
+                trial = self._build_trial(
+                    guess, h, g, norb, (na, nb), self._session_order(drv, reorder), log
+                )
             if trial is None:
-                e, dw = drv.compute(self.max_bond, n_sweeps, warmup_bond=self.warmup_bond, e_conv=e_conv, noise=noise)
+                e, dw = drv.compute(
+                    self.max_bond,
+                    n_sweeps,
+                    warmup_bond=self.warmup_bond,
+                    e_conv=e_conv,
+                    noise=noise,
+                )
             else:
                 # the one place the isometries are needed: what the engine's binding takes
-                e, dw = drv.trial_mps(trial.isometries(), self.max_bond, n_sweeps, e_conv=e_conv, noise=noise)
+                e, dw = drv.trial_mps(
+                    trial.isometries(),
+                    self.max_bond,
+                    n_sweeps,
+                    e_conv=e_conv,
+                    noise=noise,
+                )
         order = self._session_order(self._drv, reorder)
         self._order = None if order is None else np.asarray(order, dtype=int)
         if tag == "kernel" and order is not None:
             log.info("reorder[%s] = %s", self.reorder, list(order))
-        return self._finish(e, dw, e_conv, norb, (na, nb), float(ecore), tag, log, nroots)
+        return self._finish(
+            e, dw, e_conv, norb, (na, nb), float(ecore), tag, log, nroots
+        )
 
     def _weights(self) -> list[float] | None:
         """The weights as the engine takes them: a list of floats, or None for equal ones.
 
         Inside ``state_average_mix_`` the solver's slice of the mix weights, else ``weights``.
         """
-        w = self._mix_weights if self._mix_weights is not None else getattr(self, "weights", None)
+        w = (
+            self._mix_weights
+            if self._mix_weights is not None
+            else getattr(self, "weights", None)
+        )
         return None if w is None else [float(x) for x in np.ravel(w)]
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
@@ -715,7 +807,12 @@ class DMRGCI(lib.StreamObject):
         for name in ("kernel", "approx_kernel"):
             run = getattr(cls, name)
 
-            def handed(self: DMRGCI, *args: object, _run: Callable[..., object] = run, **kw: object) -> object:
+            def handed(
+                self: DMRGCI,
+                *args: object,
+                _run: Callable[..., object] = run,
+                **kw: object,
+            ) -> object:
                 with _mix_weights_handed(self):
                     return _run(self, *args, **kw)
 
@@ -733,12 +830,16 @@ class DMRGCI(lib.StreamObject):
         if _is_off(self.reorder):
             return "off"
         if tag != "kernel" and self._order is not None and len(self._order) == norb:
-            log.debug("reorder: reusing the permutation from the last kernel() (%s)", self.reorder)
+            log.debug(
+                "reorder: reusing the permutation from the last kernel() (%s)",
+                self.reorder,
+            )
             return [int(i) for i in self._order]
         if isinstance(self.reorder, str):
             if self.reorder not in ("fiedler", "fiedler-mi"):
                 raise ValueError(
-                    "reorder must be 'off', 'fiedler', 'fiedler-mi' or a permutation; got %r" % (self.reorder,)
+                    "reorder must be 'off', 'fiedler', 'fiedler-mi' or a permutation; got %r"
+                    % (self.reorder,)
                 )
             return self.reorder
         return [int(i) for i in np.ravel(self.reorder)]
@@ -829,7 +930,12 @@ class DMRGCI(lib.StreamObject):
         return trial
 
     def _noise_schedule(
-        self, q: ModuleType, n_sweeps: int, e_conv: float, log: Logger, truncate: bool = False
+        self,
+        q: ModuleType,
+        n_sweeps: int,
+        e_conv: float,
+        log: Logger,
+        truncate: bool = False,
     ) -> list[float]:
         """``self.noise`` as a list for the engine, checked against this call's sweep budget (``[]`` = off).
 
@@ -854,7 +960,12 @@ class DMRGCI(lib.StreamObject):
             return []
         used = list(q.fit_noise_schedule(noise, n_sweeps, cut=truncate))
         if len(used) < len(noise):
-            log.info("noise: %d entries do not fit %d sweeps, using the first %d", len(noise), n_sweeps, len(used))
+            log.info(
+                "noise: %d entries do not fit %d sweeps, using the first %d",
+                len(noise),
+                n_sweeps,
+                len(used),
+            )
         if used and e_conv > 0:
             log.info(
                 "noise = %s over %d sweeps; e_conv = %g can bind from sweep %d on",
@@ -914,7 +1025,9 @@ class DMRGCI(lib.StreamObject):
             "distribution": self.distribution,
             "dist2d_cols": self.dist2d_cols,
             "reorder": None if _is_off(reorder) else reorder,
-            "reorder_probe_bond": int(self.reorder_bond) if probe and self.reorder_bond else None,
+            "reorder_probe_bond": int(self.reorder_bond)
+            if probe and self.reorder_bond
+            else None,
             "reorder_probe_sweeps": int(self.approx_n_sweeps) if probe else None,
             "reorder_probe_e_conv": float(self.approx_e_conv) if probe else None,
         }
@@ -972,12 +1085,18 @@ class DMRGCI(lib.StreamObject):
             self._last["converged"],
         )
         if e_conv > 0 and not self._last["converged"]:
-            log.warn("DMRG did not reach e_conv = %g in %d sweeps", e_conv, self._last["sweeps_done"])
+            log.warn(
+                "DMRG did not reach e_conv = %g in %d sweeps",
+                e_conv,
+                self._last["sweeps_done"],
+            )
         if nroots == 1:
             return e, RootToken(self._ncall)
         for i, (ei, wi) in enumerate(zip(energies, drv.weights(), strict=True)):
             log.info("DMRG[%s] root %d  E = %.12f  weight %.6g", tag, i, ei, wi)
-        return np.asarray(energies), [RootToken(self._ncall, i) for i in range(len(energies))]
+        return np.asarray(energies), [
+            RootToken(self._ncall, i) for i in range(len(energies))
+        ]
 
     # --------------------------------------------------------------- the MPS out
 
@@ -1010,7 +1129,9 @@ class DMRGCI(lib.StreamObject):
         """Record the run's orbital map and how it was chosen, so it reads back in the caller's labels."""
         if self._order is not None:
             mps.meta["order"] = [int(i) for i in self._order]
-            mps.meta["reorder"] = self.reorder if isinstance(self.reorder, str) else "explicit"
+            mps.meta["reorder"] = (
+                self.reorder if isinstance(self.reorder, str) else "explicit"
+            )
         return mps
 
     # ------------------------------------------------------------- the RDM family
@@ -1072,7 +1193,9 @@ class DMRGCI(lib.StreamObject):
         norb: int,  # noqa: ARG002 -- PySCF's signature; the session holds the state
         nelec: int | tuple[int, int],  # noqa: ARG002
         **kwargs: Any,
-    ) -> tuple[tuple[np.ndarray, np.ndarray], tuple[np.ndarray, np.ndarray, np.ndarray]]:
+    ) -> tuple[
+        tuple[np.ndarray, np.ndarray], tuple[np.ndarray, np.ndarray, np.ndarray]
+    ]:
         """``((dm1a, dm1b), (dm2aa, dm2ab, dm2bb))`` — raw engine output.
 
         This is what ``UCASSCF`` uses exclusively (umc1step.py:262, 318, 628) and
@@ -1098,7 +1221,9 @@ class DMRGCI(lib.StreamObject):
         """
         drv = self._session()
         which = self._target(state)
-        return drv.make_rdm1(spin_traced=True, **which), drv.make_rdm2(spin_traced=True, **which)
+        return drv.make_rdm1(spin_traced=True, **which), drv.make_rdm2(
+            spin_traced=True, **which
+        )
 
     def spin_square(
         self,
@@ -1124,14 +1249,25 @@ class DMRGCI(lib.StreamObject):
         which = self._target(civec)
         if which.get("average"):
             w = np.asarray(drv.weights())
-            per = [self._spin_square_root(drv, {"root": i} if i else {}) for i in range(len(w))]
-            return float(np.dot(w, [p[0] for p in per])), float(np.dot(w, [p[1] for p in per]))
+            per = [
+                self._spin_square_root(drv, {"root": i} if i else {})
+                for i in range(len(w))
+            ]
+            return float(np.dot(w, [p[0] for p in per])), float(
+                np.dot(w, [p[1] for p in per])
+            )
         return self._spin_square_root(drv, which)
 
-    def _spin_square_root(self, drv: Session, which: dict[str, Any]) -> tuple[float, float]:
+    def _spin_square_root(
+        self, drv: Session, which: dict[str, Any]
+    ) -> tuple[float, float]:
         """``(<S^2>, 2S+1)`` of one root (``which``: ``root=`` or none for root 0)."""
         # ab_ovlp is in the caller's orbital order, as the engine takes it
-        ss = drv.measure_s2(**which) if self.ab_ovlp is None else drv.measure_s2(ab_ovlp=_c(self.ab_ovlp), **which)
+        ss = (
+            drv.measure_s2(**which)
+            if self.ab_ovlp is None
+            else drv.measure_s2(ab_ovlp=_c(self.ab_ovlp), **which)
+        )
         s = 0.5 * (np.sqrt(1.0 + 4.0 * ss) - 1.0)
         return ss, 2.0 * s + 1.0
 

@@ -37,7 +37,16 @@ noisy.run()
 
 # Comparison
 print("Reference CASSCF energy: %.12f" % mycas_ref.e_tot)
-print("GPU DMRGSCF, no noise:   %.12f  (dE %.2e)" % (plain.e_tot, abs(mycas_ref.e_tot - plain.e_tot)))
-print("GPU DMRGSCF, noise:      %.12f  (dE %.2e)" % (noisy.e_tot, abs(mycas_ref.e_tot - noisy.e_tot)))
+print(
+    "GPU DMRGSCF, no noise:   %.12f  (dE %.2e)"
+    % (plain.e_tot, abs(mycas_ref.e_tot - plain.e_tot))
+)
+print(
+    "GPU DMRGSCF, noise:      %.12f  (dE %.2e)"
+    % (noisy.e_tot, abs(mycas_ref.e_tot - noisy.e_tot))
+)
 print("Schedule: %s   (last solve: %d sweeps)" % (NOISE, noisy.fcisolver.sweeps_done()))
-print("<S^2> (measured, SZ engine): %.6f" % noisy.fcisolver.spin_square(noisy.ci, 6, noisy.nelecas)[0])
+print(
+    "<S^2> (measured, SZ engine): %.6f"
+    % noisy.fcisolver.spin_square(noisy.ci, 6, noisy.nelecas)[0]
+)

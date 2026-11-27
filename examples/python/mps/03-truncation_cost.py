@@ -18,18 +18,25 @@ from gpu_dmrg.state.ci import cisd_dets
 from pyscf import ao2mo, ci, gto, scf
 from pyscf.fci import direct_spin1
 
-mol = gto.M(atom="O 0 0 0; H 0 -0.757 0.587; H 0 0.757 0.587", basis="sto-3g", verbose=0)
+mol = gto.M(
+    atom="O 0 0 0; H 0 -0.757 0.587; H 0 0.757 0.587", basis="sto-3g", verbose=0
+)
 mf = scf.RHF(mol).run()
 norb, nelec = mf.mo_coeff.shape[1], mol.nelec
 mycisd = ci.CISD(mf).run()
 dets = cisd_dets(mycisd)
 
 h1e = mf.mo_coeff.T @ mf.get_hcore() @ mf.mo_coeff
-h2e = direct_spin1.absorb_h1e(h1e, ao2mo.restore(1, ao2mo.kernel(mol, mf.mo_coeff), norb), norb, nelec, 0.5)
+h2e = direct_spin1.absorb_h1e(
+    h1e, ao2mo.restore(1, ao2mo.kernel(mol, mf.mo_coeff), norb), norb, nelec, 0.5
+)
 path = os.path.join(tempfile.gettempdir(), "trunc.mps.npz")
 
 print("H2O/STO-3G, E(CISD) = %.12f\n" % mycisd.e_tot)
-print("%-7s %-9s %-11s %-8s %-9s %s" % ("Dmax", "max bond", "discarded", "fill", "file", "dE"))
+print(
+    "%-7s %-9s %-11s %-8s %-9s %s"
+    % ("Dmax", "max bond", "discarded", "fill", "file", "dE")
+)
 for dmax in (2, 4, 8, 16, None):
     mps = Mps.from_ci(dets, norb, Dmax=dmax)
     mps.save(path)
@@ -38,7 +45,10 @@ for dmax in (2, 4, 8, 16, None):
 
     vec = back.to_fcivec()
     hc = direct_spin1.contract_2e(h2e, vec, norb, nelec)
-    e = float(vec.ravel() @ hc.ravel()) / float(vec.ravel() @ vec.ravel()) + mol.energy_nuc()
+    e = (
+        float(vec.ravel() @ hc.ravel()) / float(vec.ravel() @ vec.ravel())
+        + mol.energy_nuc()
+    )
     blocks, dense = back.sparsity()
     print(
         "%-7s %-9d %-11.1e %-8s %-9s %+.2e"

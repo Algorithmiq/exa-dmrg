@@ -42,7 +42,9 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _common import HAVE_COMPOP, HAVE_CUDA
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "python"))
+sys.path.insert(
+    0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "python")
+)
 from gpu_dmrg.state import ci as ci_to_mps
 from gpu_dmrg.state.mps import Mps
 
@@ -121,7 +123,10 @@ def build(atom, spin, uhf=False):
     mol = gto.M(atom=atom, basis="sto-3g", spin=abs(spin), verbose=0)
     if uhf:
         mf = scf.UHF(mol)
-        mf.conv_tol, mf.conv_tol_grad = 1e-12, 1e-8  # a loose UHF can stop between two solutions
+        mf.conv_tol, mf.conv_tol_grad = (
+            1e-12,
+            1e-8,
+        )  # a loose UHF can stop between two solutions
         mf.run()
     else:
         mf = (scf.RHF(mol) if spin == 0 else scf.ROHF(mol)).run()
@@ -135,13 +140,17 @@ def build(atom, spin, uhf=False):
             norb = ca.shape[1]
             h1e = tuple(np.ascontiguousarray(c.T @ hcore @ c) for c in (ca, cb))
             eri = tuple(
-                np.ascontiguousarray(ao2mo.general(mol, cs, compact=False).reshape((norb,) * 4))
+                np.ascontiguousarray(
+                    ao2mo.general(mol, cs, compact=False).reshape((norb,) * 4)
+                )
                 for cs in ((ca, ca, ca, ca), (ca, ca, cb, cb), (cb, cb, cb, cb))
             )
         else:
             norb = mf.mo_coeff.shape[1]
             h1e = np.ascontiguousarray(mf.mo_coeff.T @ hcore @ mf.mo_coeff)
-            eri = np.ascontiguousarray(ao2mo.restore(1, ao2mo.kernel(mol, mf.mo_coeff), norb))
+            eri = np.ascontiguousarray(
+                ao2mo.restore(1, ao2mo.kernel(mol, mf.mo_coeff), norb)
+            )
     ecore = float(mol.energy_nuc())
     # Two roots, because the gap is a precondition rather than a curiosity: a degenerate ground
     # state gives the two solvers different vectors of the same energy and nothing below is then
@@ -202,7 +211,9 @@ def fci_module(cell):
 
 def absorb(cell):
     """The cell's `h2e` with the one-body part folded in, which is what `contract_2e` takes."""
-    return fci_module(cell).absorb_h1e(cell["h1e"], cell["eri"], cell["norb"], cell["nelec"], 0.5)
+    return fci_module(cell).absorb_h1e(
+        cell["h1e"], cell["eri"], cell["norb"], cell["nelec"], 0.5
+    )
 
 
 def retained_energy(cell, s):
@@ -225,7 +236,11 @@ def retained_energy(cell, s):
 
 def energy_of(cell, vec):
     """<v|H|v>/<v|v> through pyscf's contraction, `vec` in the order of its raveled FCI vector."""
-    hv = fci_module(cell).contract_2e(absorb(cell), vec, cell["norb"], cell["nelec"]).ravel()
+    hv = (
+        fci_module(cell)
+        .contract_2e(absorb(cell), vec, cell["norb"], cell["nelec"])
+        .ravel()
+    )
     return float(vec @ hv) / float(vec @ vec) + cell["ecore"]
 
 
@@ -237,7 +252,9 @@ def reference(cell, cutoff):
     return occ[order], coeff[order]
 
 
-@pytest.mark.parametrize("name,atom,spin,bond", CELLS + UHF_CELLS, ids=[c[0] for c in CELLS + UHF_CELLS])
+@pytest.mark.parametrize(
+    "name,atom,spin,bond", CELLS + UHF_CELLS, ids=[c[0] for c in CELLS + UHF_CELLS]
+)
 def test_the_solve_is_exact_and_the_state_is_unique(name, atom, spin, bond):
     """The precondition for everything below: the MPS is the FCI state, and there is only one.
 
@@ -256,8 +273,12 @@ def test_the_solve_is_exact_and_the_state_is_unique(name, atom, spin, bond):
     )
 
 
-@pytest.mark.parametrize("name,atom,spin,bond", UHF_CELLS, ids=[c[0] for c in UHF_CELLS])
-def test_a_uhf_cell_is_unrestricted_and_its_fci_is_the_restricted_one(name, atom, spin, bond):
+@pytest.mark.parametrize(
+    "name,atom,spin,bond", UHF_CELLS, ids=[c[0] for c in UHF_CELLS]
+)
+def test_a_uhf_cell_is_unrestricted_and_its_fci_is_the_restricted_one(
+    name, atom, spin, bond
+):
     """Some alpha orbital is no beta orbital, so the cell does test the unrestricted path. FCI in
     the UHF basis is FCI in the ROHF one, the same space, so a slip in the UHF integrals fails here
     rather than as a coefficient mismatch."""
@@ -265,11 +286,15 @@ def test_a_uhf_cell_is_unrestricted_and_its_fci_is_the_restricted_one(name, atom
     ca, cb = cell["mf"].mo_coeff
     overlap = np.abs(ca.T @ cell["mf"].get_ovlp() @ cb)
     split = float((1.0 - overlap.max(axis=1)).max())
-    assert split > 1e-3, f"{name}: every alpha orbital is a beta orbital ({split:.1e}), so this is a restricted cell"
+    assert split > 1e-3, (
+        f"{name}: every alpha orbital is a beta orbital ({split:.1e}), so this is a restricted cell"
+    )
     assert abs(cell["e_fci"] - build(atom, spin)["e_fci"]) < 1e-9
 
 
-@pytest.mark.parametrize("name,atom,spin,bond", CELLS + UHF_CELLS, ids=[c[0] for c in CELLS + UHF_CELLS])
+@pytest.mark.parametrize(
+    "name,atom,spin,bond", CELLS + UHF_CELLS, ids=[c[0] for c in CELLS + UHF_CELLS]
+)
 def test_matches_pyscfs_distribution(name, atom, spin, bond):
     """The set, the coefficients, the weight spectrum and the cumulative curve.
 
@@ -292,13 +317,21 @@ def test_matches_pyscfs_distribution(name, atom, spin, bond):
     lead = occ_of(ref_occ[0])
     sign = np.sign(got[lead] * want[lead])
     for det, c in want.items():
-        assert abs(sign * got[det] - c) < ATOL, f"{det}: {sign * got[det]:.9f} vs {c:.9f}"
+        assert abs(sign * got[det] - c) < ATOL, (
+            f"{det}: {sign * got[det]:.9f} vs {c:.9f}"
+        )
 
-    np.testing.assert_allclose(np.sort(coeff**2)[::-1], np.sort(ref_coeff**2)[::-1], rtol=0, atol=ATOL)
-    np.testing.assert_allclose(np.cumsum(coeff**2), np.cumsum(ref_coeff**2), rtol=0, atol=ATOL)
+    np.testing.assert_allclose(
+        np.sort(coeff**2)[::-1], np.sort(ref_coeff**2)[::-1], rtol=0, atol=ATOL
+    )
+    np.testing.assert_allclose(
+        np.cumsum(coeff**2), np.cumsum(ref_coeff**2), rtol=0, atol=ATOL
+    )
 
 
-@pytest.mark.parametrize("name,atom,spin,bond", CELLS + UHF_CELLS, ids=[c[0] for c in CELLS + UHF_CELLS])
+@pytest.mark.parametrize(
+    "name,atom,spin,bond", CELLS + UHF_CELLS, ids=[c[0] for c in CELLS + UHF_CELLS]
+)
 def test_the_leading_determinant_is_the_reference(name, atom, spin, bond):
     """Cheap and separate on purpose: it is the one thing a reader checks by eye, and on an open
     shell it is where the singly occupied orbitals are, so it is also the one most likely to be
@@ -310,12 +343,18 @@ def test_the_leading_determinant_is_the_reference(name, atom, spin, bond):
     # Against every reference determinant carrying the top weight, not just the first of them.
     # Ties are broken by argsort, so demanding a particular one would be asserting a sort order
     # rather than the physics -- and the cells here are chosen so the top weight is unique anyway.
-    top = {occ_of(r) for r, c in zip(ref_occ, ref_coeff) if abs(abs(c) - abs(ref_coeff[0])) < ATOL}
+    top = {
+        occ_of(r)
+        for r, c in zip(ref_occ, ref_coeff)
+        if abs(abs(c) - abs(ref_coeff[0])) < ATOL
+    }
     assert occ_of(occ[0]) in top, f"{occ_of(occ[0])} is not among {sorted(top)}"
     assert abs(abs(coeff[0]) - abs(ref_coeff[0])) < ATOL
 
 
-@pytest.mark.parametrize("name,atom,spin,bond", CELLS + TRUNCATED, ids=[c[0] for c in CELLS + TRUNCATED])
+@pytest.mark.parametrize(
+    "name,atom,spin,bond", CELLS + TRUNCATED, ids=[c[0] for c in CELLS + TRUNCATED]
+)
 def test_weight_and_energy_against_the_cutoff(name, atom, spin, bond):
     """What the truncation buys on a solved state, cutoff by cutoff.
 
@@ -335,7 +374,9 @@ def test_weight_and_energy_against_the_cutoff(name, atom, spin, bond):
     cell, mps, e_mps = cell_and_mps(name, atom, spin, bond)
     if (name, atom, spin, bond) in TRUNCATED:
         above = e_mps - cell["e_fci"]
-        assert above > 1e-6, f"{name}: D={bond} does not truncate, E - E(FCI) = {above:.2e}"
+        assert above > 1e-6, (
+            f"{name}: D={bond} does not truncate, E - E(FCI) = {above:.2e}"
+        )
     h2e = absorb(cell)
     rows, previous = [], None
     for cutoff in (1e-1, 1e-2, 1e-3, 1e-4, 1e-5):
@@ -345,7 +386,9 @@ def test_weight_and_energy_against_the_cutoff(name, atom, spin, bond):
         e_sub = subspace_energy(h2e, occ, cell["norb"], cell["nelec"], cell["ecore"])
         assert e_sub > cell["e_fci"] - 1e-9, f"{name}: below FCI, which is not possible"
         if previous is not None:
-            assert previous[0] <= here, f"cutoff {cutoff:.0e} lost determinants from {previous[1]}"
+            assert previous[0] <= here, (
+                f"cutoff {cutoff:.0e} lost determinants from {previous[1]}"
+            )
             assert weight >= previous[2] - 1e-12, f"cutoff {cutoff:.0e}: weight fell"
             assert e_sub <= previous[3] + 1e-10, (
                 f"cutoff {cutoff:.0e}: the subspace grew and the energy rose, {previous[3]:.12f} -> {e_sub:.12f}"
@@ -353,7 +396,9 @@ def test_weight_and_energy_against_the_cutoff(name, atom, spin, bond):
         previous = (here, cutoff, weight, e_sub)
         rows.append((cutoff, len(coeff), weight, e_sub))
 
-    print(f"\n{name}: E(FCI) = {cell['e_fci']:.12f}, E(MPS) - E(FCI) = {e_mps - cell['e_fci']:+.3e}")
+    print(
+        f"\n{name}: E(FCI) = {cell['e_fci']:.12f}, E(MPS) - E(FCI) = {e_mps - cell['e_fci']:+.3e}"
+    )
     print("  %-9s %-6s %-12s %s" % ("cutoff", "dets", "weight", "dE (subspace)"))
     for cutoff, n, w, e in rows:
         print("  %-9.0e %-6d %-12.8f %+.3e" % (cutoff, n, w, e - cell["e_fci"]))
@@ -368,11 +413,18 @@ def _have_cupy():
     return True
 
 
-DEVICES = ["cpu", pytest.param("gpu", marks=pytest.mark.skipif(not _have_cupy(), reason="needs cupy"))]
+DEVICES = [
+    "cpu",
+    pytest.param(
+        "gpu", marks=pytest.mark.skipif(not _have_cupy(), reason="needs cupy")
+    ),
+]
 
 
 @pytest.mark.parametrize("device", DEVICES)
-@pytest.mark.parametrize("name,atom,spin,bond", CELLS + UHF_CELLS, ids=[c[0] for c in CELLS + UHF_CELLS])
+@pytest.mark.parametrize(
+    "name,atom,spin,bond", CELLS + UHF_CELLS, ids=[c[0] for c in CELLS + UHF_CELLS]
+)
 def test_a_reference_set_is_pyscfs_vector(name, atom, spin, bond, device):
     """Every determinant of the sector by name, no cutoff: the coefficients and their weights,
     against pyscf's FCI vector by the solve, as above."""
@@ -404,7 +456,9 @@ def test_a_reference_set_is_the_engines_state(name, atom, spin, bond, device):
     np.testing.assert_allclose(got, mps.to_fcivec().ravel(), rtol=0, atol=1e-12)
     assert abs(got @ got - 1.0) < 1e-10
     e = energy_of(cell, got)
-    assert abs(e - cell["e_retained"]) < 1e-10, f"{name}: {e:.12f} vs the engine's {cell['e_retained']:.12f}"
+    assert abs(e - cell["e_retained"]) < 1e-10, (
+        f"{name}: {e:.12f} vs the engine's {cell['e_retained']:.12f}"
+    )
 
 
 @pytest.mark.parametrize("device", DEVICES)
@@ -417,15 +471,21 @@ def test_the_search_is_the_sector_cut_at_the_cutoff(name, atom, spin, bond, devi
     every = as_map(occ, mps.dets(reference_set=occ, device=device)[1])
     found = as_map(*mps.dets(coeff_cutoff=cutoff, device=device))
     above = {det for det, c in every.items() if abs(c) > cutoff}
-    assert set(found) == above, f"missing {sorted(above - set(found))[:5]}, extra {sorted(set(found) - above)[:5]}"
+    assert set(found) == above, (
+        f"missing {sorted(above - set(found))[:5]}, extra {sorted(set(found) - above)[:5]}"
+    )
     worst = max(abs(c - every[det]) for det, c in found.items())
-    assert worst < 1e-13, f"{name}: the search and the reference set differ by {worst:.2e}"
+    assert worst < 1e-13, (
+        f"{name}: the search and the reference set differ by {worst:.2e}"
+    )
 
 
 @pytest.mark.skipif(not HAVE_BLOCK2, reason="needs block2 (pip install block2)")
 @pytest.mark.parametrize("device", DEVICES)
 @pytest.mark.parametrize("name,atom,spin,bond", ALL, ids=[c[0] for c in ALL])
-def test_block2_reads_the_engines_state_as_we_do(name, atom, spin, bond, device, tmp_path):
+def test_block2_reads_the_engines_state_as_we_do(
+    name, atom, spin, bond, device, tmp_path
+):
     """The engine's own MPS, exact or truncated, handed to block2: one state read two ways.
 
     block2's search at 1e-4 against ours, and block2's ``given_dets`` over every determinant of the
@@ -433,11 +493,15 @@ def test_block2_reads_the_engines_state_as_we_do(name, atom, spin, bond, device,
     """
     cell, mps, _ = cell_and_mps(name, atom, spin, bond)
     drv = DMRGDriver(scratch=str(tmp_path), symm_type=SymmetryTypes.SZ, n_threads=1)
-    drv.initialize_system(n_sites=cell["norb"], n_elec=sum(cell["nelec"]), spin=cell["two_sz"])
+    drv.initialize_system(
+        n_sites=cell["norb"], n_elec=sum(cell["nelec"]), spin=cell["two_sz"]
+    )
     theirs_mps = to_block2(mps, f"ENGINE-{name}-{device}")
 
     ours = as_map(*mps.dets(coeff_cutoff=1e-4, device=device))
-    theirs = as_map(*drv.get_csf_coefficients(theirs_mps, cutoff=1e-4, fci_conv=True, iprint=0))
+    theirs = as_map(
+        *drv.get_csf_coefficients(theirs_mps, cutoff=1e-4, fci_conv=True, iprint=0)
+    )
     assert set(theirs) == set(ours), (
         f"we have {sorted(set(ours) - set(theirs))[:5]} extra, {sorted(set(theirs) - set(ours))[:5]} missing"
     )
@@ -447,7 +511,11 @@ def test_block2_reads_the_engines_state_as_we_do(name, atom, spin, bond, device,
     occ = every_determinant(cell["norb"], cell["nelec"])
     ours = as_map(*mps.dets(reference_set=occ, device=device))
     given = [occ_of(r) for r in occ]
-    theirs = as_map(*drv.get_csf_coefficients(theirs_mps, cutoff=0.0, given_dets=given, fci_conv=True, iprint=0))
+    theirs = as_map(
+        *drv.get_csf_coefficients(
+            theirs_mps, cutoff=0.0, given_dets=given, fci_conv=True, iprint=0
+        )
+    )
     assert set(theirs) == set(ours)
     worst = max(abs(v - theirs[det]) for det, v in ours.items())
     assert worst < 1e-12, f"the reference set, read two ways, differs by {worst:.2e}"
@@ -468,7 +536,12 @@ def test_a_reordered_run_reads_back_in_the_original_orbital_order():
 
     def solve(h, g):
         s = _compop.Dmrg(
-            np.ascontiguousarray(h), np.ascontiguousarray(g), cell["ecore"], sum(nelec), cell["two_sz"], gpu=True
+            np.ascontiguousarray(h),
+            np.ascontiguousarray(g),
+            cell["ecore"],
+            sum(nelec),
+            cell["two_sz"],
+            gpu=True,
         )
         try:
             e = s.compute(256, SWEEPS)[0]
@@ -477,14 +550,22 @@ def test_a_reordered_run_reads_back_in_the_original_orbital_order():
             s.cleanup()
 
     e_ref, _ = solve(cell["h1e"], cell["eri"])
-    e_p, mps_p = solve(cell["h1e"][np.ix_(order, order)], cell["eri"][np.ix_(order, order, order, order)])
+    e_p, mps_p = solve(
+        cell["h1e"][np.ix_(order, order)],
+        cell["eri"][np.ix_(order, order, order, order)],
+    )
     assert abs(e_ref - cell["e_fci"]) < 1e-8, "the unpermuted run did not reach FCI"
     assert abs(e_p - cell["e_fci"]) < 1e-8, "the permuted run did not reach FCI"
 
     want = as_map(*reference(cell, 1e-4))
     fixed = as_map(*mps_p.dets(coeff_cutoff=1e-4, order=order))
-    assert set(fixed) == set(want), f"missing {sorted(set(want) - set(fixed))}, extra {sorted(set(fixed) - set(want))}"
-    sign = np.sign(want[max(want, key=lambda k: abs(want[k]))] * fixed[max(want, key=lambda k: abs(want[k]))])
+    assert set(fixed) == set(want), (
+        f"missing {sorted(set(want) - set(fixed))}, extra {sorted(set(fixed) - set(want))}"
+    )
+    sign = np.sign(
+        want[max(want, key=lambda k: abs(want[k]))]
+        * fixed[max(want, key=lambda k: abs(want[k]))]
+    )
     worst = max(abs(sign * fixed[k] - want[k]) for k in want)
     assert worst < ATOL, f"worst coefficient mismatch {worst:.2e}"
 
@@ -497,12 +578,16 @@ def test_a_reordered_run_reads_back_in_the_original_orbital_order():
     vec = cell["fcivec"].ravel()
     lead = int(np.argmax(np.abs(vec)))
     got = mps_p.dets(reference_set=occ, order=order)[1]
-    np.testing.assert_allclose(np.sign(got[lead] * vec[lead]) * got, vec, rtol=0, atol=ATOL)
+    np.testing.assert_allclose(
+        np.sign(got[lead] * vec[lead]) * got, vec, rtol=0, atol=ATOL
+    )
     # Negative control: read in site order with no relabel, the weights hold and some signs do not.
     raw = mps_p.dets(reference_set=occ[:, order])[1]
     raw = np.sign(raw[lead] * vec[lead]) * raw
     np.testing.assert_allclose(raw**2, vec**2, rtol=0, atol=ATOL)
-    assert np.abs(raw - vec).max() > 1e-3, "no determinant changed sign, so this proves nothing"
+    assert np.abs(raw - vec).max() > 1e-3, (
+        "no determinant changed sign, so this proves nothing"
+    )
 
 
 def test_the_packed_encoding_is_built_after_the_relabelling():

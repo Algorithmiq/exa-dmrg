@@ -38,7 +38,13 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "python"))
+sys.path.insert(
+    0,
+    os.path.join(
+        os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+        "python",
+    ),
+)
 
 
 def launcher_local_rank():
@@ -50,7 +56,12 @@ def launcher_local_rank():
     `srun --mpi=pmix_v3` every rank would fall back to '0', mask onto the same card, and self-skip,
     green with nothing tested on the one launcher a Slurm site uses.
     """
-    for var in ("OMPI_COMM_WORLD_LOCAL_RANK", "SLURM_LOCALID", "MV2_COMM_WORLD_LOCAL_RANK", "MPI_LOCALRANKID"):
+    for var in (
+        "OMPI_COMM_WORLD_LOCAL_RANK",
+        "SLURM_LOCALID",
+        "MV2_COMM_WORLD_LOCAL_RANK",
+        "MPI_LOCALRANKID",
+    ):
         try:
             return int(os.environ[var])
         except (KeyError, ValueError):
@@ -64,7 +75,10 @@ def launcher_local_rank():
 # means no launcher variable at all, and the np gate below skips anyway.
 os.environ["CUDA_VISIBLE_DEVICES"] = str(max(launcher_local_rank(), 0))
 
-from _common import compop_importable, cuda_device_count  # noqa: E402 -- after the mask, by design
+from _common import (  # noqa: E402 -- after the mask, by design
+    compop_importable,
+    cuda_device_count,
+)
 from mpi4py import MPI  # noqa: E402
 
 COMM = MPI.COMM_WORLD
@@ -83,7 +97,9 @@ def check(ok, what, detail=""):
     everywhere = COMM.allreduce(1 if ok else 0, op=MPI.SUM)
     if everywhere != SIZE:
         FAILURES.append(what)
-        say("  FAIL  %s   (passed on %d/%d ranks) %s" % (what, everywhere, SIZE, detail))
+        say(
+            "  FAIL  %s   (passed on %d/%d ranks) %s" % (what, everywhere, SIZE, detail)
+        )
     else:
         say("  ok    %s %s" % (what, detail))
     return everywhere == SIZE
@@ -95,7 +111,11 @@ def main():
     say("=" * 78)
 
     if SIZE != 2:
-        print("SKIP: this gate is specifically about 2 ranks masked to 2 cards; got np=%d" % SIZE, flush=True)
+        print(
+            "SKIP: this gate is specifically about 2 ranks masked to 2 cards; got np=%d"
+            % SIZE,
+            flush=True,
+        )
         return 0
 
     # Unanimous skip, from what the masked ranks actually hold: one visible card each and two
@@ -121,7 +141,12 @@ def main():
     from pyscf import gto, mcscf, scf
 
     mol = gto.Mole()
-    mol.build(verbose=0, output=None, basis="sto-3g", atom=[["N", (0.0, 0.0, -0.55)], ["N", (0.0, 0.0, 0.55)]])
+    mol.build(
+        verbose=0,
+        output=None,
+        basis="sto-3g",
+        atom=[["N", (0.0, 0.0, -0.55)], ["N", (0.0, 0.0, 0.55)]],
+    )
     m = scf.RHF(mol)
     m.conv_tol = 1e-12
     m.scf()
@@ -134,11 +159,19 @@ def main():
     mc.fcisolver.n_sweeps = 4
     dev = mc.fcisolver.resolved_gpu_device()
 
-    check(dev == 0, "the resolved ordinal is 0 on every masked rank", "gpu_device=%d" % dev)
+    check(
+        dev == 0,
+        "the resolved ordinal is 0 on every masked rank",
+        "gpu_device=%d" % dev,
+    )
 
     e = mc.casci()[0]
     energies = COMM.allgather(e)
-    check(len(set(energies)) == 1, "the ranks agree on the energy, bit for bit", "E = %.12f" % energies[0])
+    check(
+        len(set(energies)) == 1,
+        "the ranks agree on the energy, bit for bit",
+        "E = %.12f" % energies[0],
+    )
 
     transport = q.device_collective_transport()
     reason = q.nccl_skip_reason()

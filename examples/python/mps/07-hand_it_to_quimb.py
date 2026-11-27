@@ -29,7 +29,9 @@ from pyscf import ci, gto, scf
 
 print("quimb %s, symmray %s\n" % (quimb.__version__, symmray.__version__))
 
-mol = gto.M(atom="O 0 0 0; H 0 -0.757 0.587; H 0 0.757 0.587", basis="sto-3g", verbose=0)
+mol = gto.M(
+    atom="O 0 0 0; H 0 -0.757 0.587; H 0 0.757 0.587", basis="sto-3g", verbose=0
+)
 mf = scf.RHF(mol).run()
 norb = mf.mo_coeff.shape[1]
 
@@ -45,11 +47,20 @@ print("\n%-5s %-9s %s" % ("site", "charge", "per leg: (dual) charge:width"))
 for k in (0, 1, norb - 1):
     arr = tn[k].data
     legs = "   ".join(
-        "(%d) %s" % (ix.dual, " ".join("%s:%d" % (str(c).replace(" ", ""), w) for c, w in ix.chargemap.items()))
+        "(%d) %s"
+        % (
+            ix.dual,
+            " ".join(
+                "%s:%d" % (str(c).replace(" ", ""), w) for c, w in ix.chargemap.items()
+            ),
+        )
         for ix in arr.indices
     )
     print("%-5d %-9s %s" % (k, str(arr.charge).replace(" ", ""), legs[:95]))
-print("site 0 carries -(na, nb) of the whole state; sites 0 and %d have two legs, not three." % (norb - 1))
+print(
+    "site 0 carries -(na, nb) of the whole state; sites 0 and %d have two legs, not three."
+    % (norb - 1)
+)
 
 # ---- contract the network and read one amplitude out of it
 t = (tn ^ ...).transpose(*tn.site_inds)
@@ -58,19 +69,32 @@ perm = [digit[c] for c in t.data.indices[0].chargemap]  # symmray's axis -> 0/a/
 dense = numpy.asarray(t.data.to_dense())
 
 HF = [3, 3, 3, 3, 3, 0, 0]
-print("\nHF amplitude  quimb %+.12f   ours %+.12f" % (dense[tuple(perm.index(n) for n in HF)], mps.amplitude(HF)))
+print(
+    "\nHF amplitude  quimb %+.12f   ours %+.12f"
+    % (dense[tuple(perm.index(n) for n in HF)], mps.amplitude(HF))
+)
 
 # ---- and back
 occ, _ = ci_to_mps.ci_encoding(dets, norb)
 back = Mps.from_quimb(tn)
 again = Mps.from_quimb(back.to_quimb())
 print("\nback        %r" % back)
-print("            amplitudes vs ours  max |d| = %.1e" % max(abs(back.amplitude(o) - mps.amplitude(o)) for o in occ))
+print(
+    "            amplitudes vs ours  max |d| = %.1e"
+    % max(abs(back.amplitude(o) - mps.amplitude(o)) for o in occ)
+)
 print(
     "            second pass bit-exact: max |dT| = %.1e, bond tables equal %s"
-    % (max(abs(a - b).max() for a, b in zip(back.tensors, again.tensors)), back.bond_qs == again.bond_qs)
+    % (
+        max(abs(a - b).max() for a, b in zip(back.tensors, again.tensors)),
+        back.bond_qs == again.bond_qs,
+    )
 )
-print("            the first pass reorders bonds into symmray's charge order; after that nothing moves.")
+print(
+    "            the first pass reorders bonds into symmray's charge order; after that nothing moves."
+)
 
-print("\nFrom here it is an ordinary quimb network. tests/python/test_mps_quimb.py goes further and")
+print(
+    "\nFrom here it is an ordinary quimb network. tests/python/test_mps_quimb.py goes further and"
+)
 print("checks the energy of the contracted state against pyscf's FCI.")

@@ -22,7 +22,9 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _common import HAVE_COMPOP, HAVE_CUDA
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "python"))
+sys.path.insert(
+    0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "python")
+)
 from gpu_dmrg.state import ci as ci_to_mps
 from gpu_dmrg.state import io as mps_io
 from gpu_dmrg.state.mps import Mps
@@ -55,9 +57,12 @@ def integrals(atom, spin):
     mol = gto.M(atom=atom, basis="sto-3g", spin=spin, verbose=0)
     mf = (scf.RHF(mol) if spin == 0 else scf.ROHF(mol)).run()
     norb = mf.mo_coeff.shape[1]
-    with lib.with_omp_threads(1):  # threaded integral transforms are not byte-reproducible
+    # threaded integral transforms are not byte-reproducible
+    with lib.with_omp_threads(1):
         h1e = np.ascontiguousarray(mf.mo_coeff.T @ mf.get_hcore() @ mf.mo_coeff)
-        eri = np.ascontiguousarray(ao2mo.restore(1, ao2mo.kernel(mol, mf.mo_coeff), norb))
+        eri = np.ascontiguousarray(
+            ao2mo.restore(1, ao2mo.kernel(mol, mf.mo_coeff), norb)
+        )
     return {
         "h1e": h1e,
         "eri": eri,
@@ -85,15 +90,27 @@ def to_block2(mps, tag):
     tensors = []
     for k, t in enumerate(mps.tensors):
         blocks = []
-        for n, (l0, l1), (r0, r1) in mps_io.blocks_of(mps.bond_qs[k], mps.bond_qs[k + 1]):
+        for n, (l0, l1), (r0, r1) in mps_io.blocks_of(
+            mps.bond_qs[k], mps.bond_qs[k + 1]
+        ):
             qm = SZ(*ci_to_mps.QLOC[n], 0)
             if k == 0:
-                blocks.append(SubTensor(q_labels=(qm, left(k + 1, r0)), reduced=t[0:1, n, r0:r1].copy()))
+                blocks.append(
+                    SubTensor(
+                        q_labels=(qm, left(k + 1, r0)), reduced=t[0:1, n, r0:r1].copy()
+                    )
+                )
             elif k == k_last:
-                blocks.append(SubTensor(q_labels=(left(k, l0), qm), reduced=t[l0:l1, n, 0:1].copy()))
+                blocks.append(
+                    SubTensor(
+                        q_labels=(left(k, l0), qm), reduced=t[l0:l1, n, 0:1].copy()
+                    )
+                )
             else:
                 red = t[l0:l1, n : n + 1, r0:r1].copy()
-                blocks.append(SubTensor(q_labels=(left(k, l0), qm, left(k + 1, r0)), reduced=red))
+                blocks.append(
+                    SubTensor(q_labels=(left(k, l0), qm, left(k + 1, r0)), reduced=red)
+                )
         tensors.append(Tensor(blocks=blocks))
     basis = [Counter({SZ(*q, 0): 1 for q in ci_to_mps.QLOC}) for _ in range(mps.norb)]
     return MPSTools.to_block2(MPS(tensors=tensors), basis, center=0, tag=tag)
@@ -102,7 +119,9 @@ def to_block2(mps, tag):
 def from_block2(drv, ket, norb):
     """block2's MPS as an Mps, through every determinant it holds."""
     occ, vals = drv.get_csf_coefficients(ket, cutoff=1e-14, fci_conv=True, iprint=0)
-    return Mps.from_ci((np.asarray(occ, dtype=np.uint8), np.asarray(vals, dtype=float)), norb)
+    return Mps.from_ci(
+        (np.asarray(occ, dtype=np.uint8), np.asarray(vals, dtype=float)), norb
+    )
 
 
 @pytest.fixture(scope="module", params=CELLS, ids=[c[0] for c in CELLS])
@@ -113,23 +132,39 @@ def case(request, tmp_path_factory):
     c = integrals(atom, spin)
     runs = {}
     for key, (bond, sweeps) in OURS.items():
-        s = _compop.Dmrg(c["h1e"], c["eri"], c["ecore"], c["n_elec"], c["two_sz"], gpu=True)
+        s = _compop.Dmrg(
+            c["h1e"], c["eri"], c["ecore"], c["n_elec"], c["two_sz"], gpu=True
+        )
         s.compute(bond, sweeps)
         runs[key] = s
-    drv = DMRGDriver(scratch=str(tmp_path_factory.mktemp(f"b2-{name}")), symm_type=SymmetryTypes.SZ, n_threads=1)
+    drv = DMRGDriver(
+        scratch=str(tmp_path_factory.mktemp(f"b2-{name}")),
+        symm_type=SymmetryTypes.SZ,
+        n_threads=1,
+    )
     drv.initialize_system(n_sites=c["norb"], n_elec=c["n_elec"], spin=c["two_sz"])
     mpo = drv.get_qc_mpo(h1e=c["h1e"], g2e=c["eri"], ecore=c["ecore"], iprint=0)
     theirs = {}
     for bond in THEIRS:
         ket = drv.get_random_mps(tag=f"B2-{bond}", bond_dim=bond, nroots=1)
-        drv.dmrg(mpo, ket, n_sweeps=8, bond_dims=[bond] * 8, noises=[1e-4] * 4 + [0.0] * 4, thrds=[1e-10] * 8, iprint=0)
+        drv.dmrg(
+            mpo,
+            ket,
+            n_sweeps=8,
+            bond_dims=[bond] * 8,
+            noises=[1e-4] * 4 + [0.0] * 4,
+            thrds=[1e-10] * 8,
+            iprint=0,
+        )
         theirs[bond] = ket
     yield c, runs, drv, theirs
     for s in runs.values():
         s.cleanup()
 
 
-@pytest.mark.parametrize("a,b", [("d4-fwd", "d16-bwd"), ("d4-bwd", "d16-bwd"), ("d4-fwd", "d4-bwd")])
+@pytest.mark.parametrize(
+    "a,b", [("d4-fwd", "d16-bwd"), ("d4-bwd", "d16-bwd"), ("d4-fwd", "d4-bwd")]
+)
 def test_block2_agrees_on_our_runs(case, a, b):
     _, runs, drv, _ = case
     ours = runs[a].overlap(runs[a], runs[b])
@@ -150,13 +185,19 @@ def test_we_agree_on_block2s_runs(case):
     c, runs, drv, theirs = case
     lo, hi = (from_block2(drv, theirs[d], c["norb"]) for d in THEIRS)
     want = drv.expectation(theirs[THEIRS[0]], drv.get_identity_mpo(), theirs[THEIRS[1]])
-    assert abs(lo.overlap(hi) - want) < TOL, f"ours {lo.overlap(hi):.12f}, block2 {want:.12f}"
-    assert abs(runs["d4-fwd"].overlap(lo.export_state(), hi.export_state()) - want) < TOL
+    assert abs(lo.overlap(hi) - want) < TOL, (
+        f"ours {lo.overlap(hi):.12f}, block2 {want:.12f}"
+    )
+    assert (
+        abs(runs["d4-fwd"].overlap(lo.export_state(), hi.export_state()) - want) < TOL
+    )
 
 
 def test_a_block2_run_against_one_of_ours(case):
     """Mixed: a block2 state and our run, against the dot product of their vectors."""
     c, runs, drv, theirs = case
     b2 = from_block2(drv, theirs[THEIRS[1]], c["norb"])
-    want = float(b2.to_fcivec().ravel() @ Mps.from_engine(runs["d16-bwd"]).to_fcivec().ravel())
+    want = float(
+        b2.to_fcivec().ravel() @ Mps.from_engine(runs["d16-bwd"]).to_fcivec().ravel()
+    )
     assert abs(b2.overlap(runs["d16-bwd"]) - want) < TOL

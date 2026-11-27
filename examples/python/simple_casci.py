@@ -39,4 +39,7 @@ mycas_gpu = DMRGCASCI(myhf, 6, 8, max_bond=64).run()
 print("Reference CASCI energy: %.12f" % mycas_ref.e_tot)
 print("GPU DMRGCI energy:      %.12f" % mycas_gpu.e_tot)
 print("Energy difference:      %.2e" % abs(mycas_ref.e_tot - mycas_gpu.e_tot))
-print("<S^2> (measured, SZ engine): %.6f" % mycas_gpu.fcisolver.spin_square(mycas_gpu.ci, 6, mycas_gpu.nelecas)[0])
+print(
+    "<S^2> (measured, SZ engine): %.6f"
+    % mycas_gpu.fcisolver.spin_square(mycas_gpu.ci, 6, mycas_gpu.nelecas)[0]
+)

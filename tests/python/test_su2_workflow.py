@@ -78,7 +78,9 @@ class Su2Workflow(unittest.TestCase):
             self.assertAlmostEqual(e, self.e_u1, delta=1e-10)
             self.assertEqual(s.export_state()["gauge"], ended)
             ep, _ = s.project(M_SU2, 1)
-            self.assertEqual(s.export_state()["gauge"], "right" if ended == "left" else "left")
+            self.assertEqual(
+                s.export_state()["gauge"], "right" if ended == "left" else "left"
+            )
             self.assertAlmostEqual(ep, self.e_u1, delta=1e-10)
             s.cleanup()
 
@@ -88,7 +90,8 @@ class Su2Workflow(unittest.TestCase):
         env = os.path.join(self.tmp.name, "env_" + tag)
         a = self.session("a_" + tag, 0, ooc=ooc)
         a.set_checkpoint(ckpt)
-        a.compute(M_SU2, 3, warmup_bond=16)  # forward, backward, forward: the checkpoint is the system chain
+        # forward, backward, forward: the checkpoint is the system chain
+        a.compute(M_SU2, 3, warmup_bond=16)
         a.save_isometries(env)  # the environment chain of the backward half
         e_cont, _ = a.project(M_SU2, 2)
         a.cleanup()
@@ -100,7 +103,9 @@ class Su2Workflow(unittest.TestCase):
             b = self.session(f"b_{side}_{tag}", 0, ooc=ooc)
             e, _ = b.trial_isometries(d, M_SU2, 2)
             # a system chain continues backward, an environment chain forward
-            self.assertEqual(b.export_state()["gauge"], "left" if side == "sys" else "right")
+            self.assertEqual(
+                b.export_state()["gauge"], "left" if side == "sys" else "right"
+            )
             b.cleanup()
             self.assertAlmostEqual(e, e_cont, delta=1e-10, msg=f"{side} chain, {tag}")
         self.assertAlmostEqual(e_cont, self.e_u1, delta=1e-10)
@@ -117,7 +122,9 @@ class Su2Workflow(unittest.TestCase):
         u1.compute(M_U1, 2, warmup_bond=16)
         u1.save_isometries(env)
         u1.cleanup()
-        with self.assertRaisesRegex(RuntimeError, "a U\\(1\\) chain, this session is SU\\(2\\)"):
+        with self.assertRaisesRegex(
+            RuntimeError, "a U\\(1\\) chain, this session is SU\\(2\\)"
+        ):
             self.session("load_su2", 0).trial_isometries(env, M_SU2, 1)
 
     def test_measurements_are_the_abelian_ones(self):
@@ -131,12 +138,22 @@ class Su2Workflow(unittest.TestCase):
             su2.compute(M_SU2, 4, warmup_bond=16)
             u1 = self.session(f"mi_u1_{two_s}", two_s, sym="u1", tuning=tight)
             u1.compute(M_U1, 4, warmup_bond=16)
-            for x, y in zip((*su2.make_rdm1(), *su2.make_rdm2()), (*u1.make_rdm1(), *u1.make_rdm2())):
-                self.assertLess(float(np.abs(np.asarray(x) - np.asarray(y)).max()), 1e-8, f"2S = {two_s}, RDMs")
+            for x, y in zip(
+                (*su2.make_rdm1(), *su2.make_rdm2()), (*u1.make_rdm1(), *u1.make_rdm2())
+            ):
+                self.assertLess(
+                    float(np.abs(np.asarray(x) - np.asarray(y)).max()),
+                    1e-8,
+                    f"2S = {two_s}, RDMs",
+                )
             for spin_orbital in (False, True):
                 a = np.asarray(su2.mutual_information(spin_orbital))
                 b = np.asarray(u1.mutual_information(spin_orbital))
-                self.assertLess(float(np.abs(a - b).max()), 1e-10, f"2S = {two_s}, spin_orbital = {spin_orbital}")
+                self.assertLess(
+                    float(np.abs(a - b).max()),
+                    1e-10,
+                    f"2S = {two_s}, spin_orbital = {spin_orbital}",
+                )
             su2.cleanup()
             u1.cleanup()
 
@@ -155,7 +172,9 @@ class Su2Workflow(unittest.TestCase):
         b.cleanup()
         self.assertAlmostEqual(e, e_cont, delta=1e-10)
         self.assertAlmostEqual(e, self.e_u1, delta=1e-10)
-        with self.assertRaisesRegex(RuntimeError, "an SU\\(2\\) one, this session is U\\(1\\)"):
+        with self.assertRaisesRegex(
+            RuntimeError, "an SU\\(2\\) one, this session is U\\(1\\)"
+        ):
             self.session("export_u1", 0, sym="u1").trial_mps(iso, M_U1, 1)
 
     def test_determinants_of_the_uncoupled_state(self):
@@ -169,7 +188,9 @@ class Su2Workflow(unittest.TestCase):
         cutoff = 1e-3
 
         def as_map(occ, coeff):
-            return {"".join("0ab2"[x] for x in row): float(c) for row, c in zip(occ, coeff)}
+            return {
+                "".join("0ab2"[x] for x in row): float(c) for row, c in zip(occ, coeff)
+            }
 
         def aligned(got, want):
             lead = max(want, key=lambda k: abs(want[k]))
@@ -177,15 +198,23 @@ class Su2Workflow(unittest.TestCase):
             return {k: sign * v for k, v in got.items()}
 
         for two_s, nelec in ((0, (4, 4)), (2, (5, 3))):
-            es, cs = direct_spin1.kernel(self.h1, self.g2, 8, nelec, ecore=self.ecore, nroots=2, conv_tol=1e-14)
+            es, cs = direct_spin1.kernel(
+                self.h1, self.g2, 8, nelec, ecore=self.ecore, nroots=2, conv_tol=1e-14
+            )
             self.assertGreater(es[1] - es[0], 1e-6)  # one ground state of the sector
-            self.assertAlmostEqual(spin_op.spin_square(cs[0], 8, nelec)[0], two_s / 2 * (two_s / 2 + 1), delta=1e-8)
+            self.assertAlmostEqual(
+                spin_op.spin_square(cs[0], 8, nelec)[0],
+                two_s / 2 * (two_s / 2 + 1),
+                delta=1e-8,
+            )
             dets = ci_to_mps.ci_to_dets(cs[0], 8, nelec, tol=cutoff)
             fci = as_map(*ci_to_mps.as_dets(dets, 8))
             got = {}
             for sym, m in (("su2", M_SU2), ("u1", M_U1)):
                 # At the default residual the start vector of the S = 1 solve can pass as an excited state.
-                s = self.session(f"dets_{sym}_{two_s}", two_s, sym=sym, tuning={"dav_rtol": 1e-7})
+                s = self.session(
+                    f"dets_{sym}_{two_s}", two_s, sym=sym, tuning={"dav_rtol": 1e-7}
+                )
                 e, _ = s.compute(m, 4, warmup_bond=16)
                 self.assertAlmostEqual(e, es[0], delta=1e-8)
                 got[sym] = as_map(*Mps.from_engine(s).dets(coeff_cutoff=cutoff))
@@ -196,7 +225,9 @@ class Su2Workflow(unittest.TestCase):
                 worst = max(abs(g[k] - fci[k]) for k in fci)
                 self.assertLess(worst, 5e-6, f"2S = {two_s}, {sym} against FCI")
             g = aligned(got["su2"], got["u1"])
-            self.assertLess(max(abs(g[k] - got["u1"][k]) for k in got["u1"]), 5e-6, f"2S = {two_s}")
+            self.assertLess(
+                max(abs(g[k] - got["u1"][k]) for k in got["u1"]), 5e-6, f"2S = {two_s}"
+            )
 
 
 if __name__ == "__main__":

@@ -100,7 +100,10 @@ class SeptetTrapIsCaught(unittest.TestCase):
         """
         dE = self.mc.e_tot - self.e_ref
         if dE < 1e-3:
-            self.skipTest("cell did not trap in this process (dE = %+.2e); threaded BLAS moves this fixed point" % dE)
+            self.skipTest(
+                "cell did not trap in this process (dE = %+.2e); threaded BLAS moves this fixed point"
+                % dE
+            )
         return dE
 
     def test_spin_detector_fires(self):
@@ -153,12 +156,16 @@ class TheDocumentedBlindSpot(unittest.TestCase):
         not the premise."""
         dE = self.mc.e_tot - self.e_ref
         if dE < 1e-4:
-            self.skipTest("cell did not trap in this process (dE = %+.2e); threaded BLAS moves this fixed point" % dE)
+            self.skipTest(
+                "cell did not trap in this process (dE = %+.2e); threaded BLAS moves this fixed point"
+                % dE
+            )
         rep = analyze_convergence(self.mc, verbose=False)
         self.assertEqual(
             rep["failed"],
             [],
-            "the blind spot closed — update analyze_convergence.__doc__ and the PySCF page; got %s" % rep["verdict"],
+            "the blind spot closed — update analyze_convergence.__doc__ and the PySCF page; got %s"
+            % rep["verdict"],
         )
 
     def test_but_a_noise_schedule_removes_the_trap(self):
@@ -206,7 +213,9 @@ class ReseedProbesTheRunsOwnOrder(unittest.TestCase):
 
     def test_a_lower_energy_in_the_runs_own_order_is_found(self):
         order = self.mc.fcisolver._order
-        self.assertIsNotNone(order, "reorder produced no permutation; the cell proves nothing")
+        self.assertIsNotNone(
+            order, "reorder produced no permutation; the cell proves nothing"
+        )
         if numpy.array_equal(order, numpy.arange(len(order))):
             self.skipTest(
                 "fiedler returned the identity here, so the two probe orders "
@@ -214,7 +223,10 @@ class ReseedProbesTheRunsOwnOrder(unittest.TestCase):
             )
         dE = self.mc.e_tot - self.e_ref
         if dE < 1e-3:
-            self.skipTest("cell did not trap in this process (dE = %+.2e); threaded BLAS moves this fixed point" % dE)
+            self.skipTest(
+                "cell did not trap in this process (dE = %+.2e); threaded BLAS moves this fixed point"
+                % dE
+            )
         rep = analyze_convergence(self.mc, reseed=True, verbose=False)
         self.assertIn(
             "reseed",

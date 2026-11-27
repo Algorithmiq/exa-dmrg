@@ -11,7 +11,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 # --- Dependencies ------------------------------------------------------------
-find_package(OpenMP REQUIRED)  # shared-memory task parallelism for the sweep
+find_package(OpenMP REQUIRED) # shared-memory task parallelism for the sweep
 
 # MPI is a hard dependency of the compop engine (distributed µ-term matvec with σ-Allreduce).
 # Only the C API is used (mpi.h, encapsulated in src/compop/comm/mpi.cpp, which defines
@@ -24,16 +24,22 @@ find_package(MPI REQUIRED COMPONENTS CXX)
 # parallelize ourselves with OpenMP (matrix.cpp), so no nested BLAS threading. The
 # MKL-only cblas_dgemm_batch is a weak symbol with a cblas_dgemm-loop fallback, so its
 # absence in OpenBLAS is fine (the dense apply() path; the block-sparse path never uses it).
-find_library(OPENBLAS_LIB
-  NAMES openblas
+find_library(
+  OPENBLAS_LIB
+  NAMES
+    openblas
   HINTS
-    ENV OpenBLAS_ROOT
-    /opt/homebrew/opt/openblas
-    /usr/local/opt/openblas
-  PATH_SUFFIXES lib
+  ENV OpenBLAS_ROOT
+  /opt/homebrew/opt/openblas
+  /usr/local/opt/openblas
+  PATH_SUFFIXES
+    lib
 )
 if(NOT OPENBLAS_LIB)
-  message(FATAL_ERROR "OpenBLAS not found; install libopenblas-dev (see .devcontainer/Dockerfile)")
+  message(
+    FATAL_ERROR
+    "OpenBLAS not found; install libopenblas-dev (see .devcontainer/Dockerfile)"
+  )
 endif()
 message(STATUS "Using OpenBLAS: ${OPENBLAS_LIB}")
 
@@ -41,7 +47,9 @@ message(STATUS "Using OpenBLAS: ${OPENBLAS_LIB}")
 # compop: the complementary-operator DMRG engine (block-sparse, CPU and GPU, MPI), one directory
 # per component under include/compop and src/compop. The MPO/MPS engine in mpo/ is a separate
 # subproject (GPU_DMRG_BUILD_MPO).
-add_library(compop STATIC
+add_library(
+  compop
+  STATIC
   src/compop/algebra/comp_pq_forming.cpp
   src/compop/algebra/dotblocks_build.cpp
   src/compop/algebra/dotblocks_project.cpp
@@ -146,11 +154,27 @@ add_library(compop STATIC
   src/compop/util/run_context.cpp
 )
 # include/ holds the component headers; src/ the headers private to the engine.
-target_include_directories(compop PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include
-                                  PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_include_directories(
+  compop
+  PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+  PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
 target_compile_features(compop PUBLIC cxx_std_20)
-target_link_libraries(compop PUBLIC ${OPENBLAS_LIB} OpenMP::OpenMP_CXX MPI::MPI_CXX)
-set_target_properties(compop PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_link_libraries(
+  compop
+  PUBLIC
+    ${OPENBLAS_LIB}
+    OpenMP::OpenMP_CXX
+    MPI::MPI_CXX
+)
+set_target_properties(
+  compop
+  PROPERTIES
+    POSITION_INDEPENDENT_CODE
+      ON
+)
 
 # --- GPU backend, optional ------------------------------------------------------
 # src/compop/backend/gpu holds every source with vendor GPU code (device runtime, transfers,
@@ -162,28 +186,52 @@ include(CheckLanguage)
 check_language(CUDA)
 # "native" builds for the GPU in this machine; override for a different target (e.g. an A100 container
 # built on another host: -DDMRG_CUDA_ARCH=80; Hopper: 90). See gpu_dmrg.def.
-set(DMRG_CUDA_ARCH "native" CACHE STRING "CUDA architecture(s) for the GPU backend (e.g. 80, 90)")
+set(
+  DMRG_CUDA_ARCH
+  "native"
+  CACHE STRING
+  "CUDA architecture(s) for the GPU backend (e.g. 80, 90)"
+)
 if(USE_CUDA AND CMAKE_CUDA_COMPILER)
   enable_language(CUDA)
   find_package(CUDAToolkit REQUIRED)
-  target_sources(compop PRIVATE src/compop/backend/gpu/runtime.cpp
-                                src/compop/backend/gpu/alloc.cpp
-                                src/compop/backend/gpu/device.cu
-                                src/compop/backend/gpu/kernels.cu
-                                src/compop/backend/gpu/pool.cu
-                                src/compop/backend/gpu/transfer.cu
-                                src/compop/backend/gpu/device_coll.cu
-                                src/compop/backend/gpu/residency.cu
-                                src/compop/backend/gpu/resident_exec.cu
-                                src/compop/backend/gpu/comp_bs.cu
-                                src/compop/backend/gpu/davidson.cu
-                                src/compop/backend/gpu/overlap.cu)
-  target_link_libraries(compop PUBLIC CUDA::cublas CUDA::cusolver CUDA::cudart)
-  set_target_properties(compop PROPERTIES CUDA_ARCHITECTURES "${DMRG_CUDA_ARCH}")
+  target_sources(
+    compop
+    PRIVATE
+      src/compop/backend/gpu/runtime.cpp
+      src/compop/backend/gpu/alloc.cpp
+      src/compop/backend/gpu/device.cu
+      src/compop/backend/gpu/kernels.cu
+      src/compop/backend/gpu/pool.cu
+      src/compop/backend/gpu/transfer.cu
+      src/compop/backend/gpu/device_coll.cu
+      src/compop/backend/gpu/residency.cu
+      src/compop/backend/gpu/resident_exec.cu
+      src/compop/backend/gpu/comp_bs.cu
+      src/compop/backend/gpu/davidson.cu
+      src/compop/backend/gpu/overlap.cu
+  )
+  target_link_libraries(
+    compop
+    PUBLIC
+      CUDA::cublas
+      CUDA::cusolver
+      CUDA::cudart
+  )
+  set_target_properties(
+    compop
+    PROPERTIES
+      CUDA_ARCHITECTURES
+        "${DMRG_CUDA_ARCH}"
+  )
   # NCCL (optional): NVLink/GPUDirect GPU collectives, independent of the MPI's CUDA-awareness — the
   # transport for the device-region S/σ reductions. Auto-detected; the code
   # falls back to CUDA-aware MPI / host-staging when absent. -DUSE_NCCL=OFF to force it off.
-  option(USE_NCCL "Use NCCL for the device GPU collectives (falls back to MPI when off/absent)" ON)
+  option(
+    USE_NCCL
+    "Use NCCL for the device GPU collectives (falls back to MPI when off/absent)"
+    ON
+  )
   find_library(NCCL_LIB NAMES nccl HINTS ${CUDAToolkit_LIBRARY_DIR})
   find_path(NCCL_INCLUDE NAMES nccl.h HINTS ${CUDAToolkit_INCLUDE_DIRS})
   if(USE_NCCL AND NCCL_LIB AND NCCL_INCLUDE)
@@ -192,15 +240,25 @@ if(USE_CUDA AND CMAKE_CUDA_COMPILER)
     target_compile_definitions(compop PRIVATE COMPOP_USE_NCCL)
     message(STATUS "NCCL: ON (${NCCL_LIB})")
   else()
-    message(STATUS "NCCL: OFF (device collectives via CUDA-aware MPI / host staging)")
+    message(
+      STATUS
+      "NCCL: OFF (device collectives via CUDA-aware MPI / host staging)"
+    )
   endif()
   # The grow's host-side marshalling in the executor (staging-concat before the bulk H2D, output-split
   # after the D2H) is embarrassingly parallel per operator block and dominates the grow host-prep at
   # scale. Forward -fopenmp to nvcc's host compiler so those `#pragma omp` loops thread: the
   # OpenMP::OpenMP_CXX interface flag is gated on COMPILE_LANGUAGE:CXX, so the .cu host pass misses it
   # (the runtime, libgomp, is already linked through OpenMP::OpenMP_CXX).
-  target_compile_options(compop PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-fopenmp>)
-  message(STATUS "CUDA backend: ON (${CMAKE_CUDA_COMPILER}), arch=${DMRG_CUDA_ARCH}")
+  target_compile_options(
+    compop
+    PRIVATE
+      $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-fopenmp>
+  )
+  message(
+    STATUS
+    "CUDA backend: ON (${CMAKE_CUDA_COMPILER}), arch=${DMRG_CUDA_ARCH}"
+  )
 else()
   target_sources(compop PRIVATE src/compop/backend/host/gpu_stub.cpp)
   message(STATUS "CUDA backend: OFF (CPU-only stubs)")
@@ -210,13 +268,53 @@ endif()
 # Replays the matvec GEMMs of a COMPOP_GEMM_DUMP file on one GPU (tools/gemm_replay). cuTENSOR is
 # optional: -DCUTENSOR_ROOT=<install> (or $EBROOTCUTENSOR) adds the block-sparse variants.
 if(USE_CUDA AND CMAKE_CUDA_COMPILER)
-  add_executable(compop_gemm_replay tools/gemm_replay/gemm_replay.cpp src/compop/backend/gpu/gemm_replay.cu)
-  target_include_directories(compop_gemm_replay PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-  target_link_libraries(compop_gemm_replay PRIVATE compop CUDA::cublas CUDA::cublasLt CUDA::cudart)
-  set_target_properties(compop_gemm_replay PROPERTIES CUDA_ARCHITECTURES "${DMRG_CUDA_ARCH}")
-  set(CUTENSOR_ROOT "$ENV{EBROOTCUTENSOR}" CACHE PATH "cuTENSOR install for compop_gemm_replay")
-  find_library(CUTENSOR_LIB NAMES cutensor HINTS ${CUTENSOR_ROOT}/lib ${CUTENSOR_ROOT}/lib64 NO_DEFAULT_PATH)
-  find_path(CUTENSOR_INCLUDE NAMES cutensor.h HINTS ${CUTENSOR_ROOT}/include NO_DEFAULT_PATH)
+  add_executable(
+    compop_gemm_replay
+    tools/gemm_replay/gemm_replay.cpp
+    src/compop/backend/gpu/gemm_replay.cu
+  )
+  target_include_directories(
+    compop_gemm_replay
+    PRIVATE
+      ${CMAKE_CURRENT_SOURCE_DIR}/src
+  )
+  target_link_libraries(
+    compop_gemm_replay
+    PRIVATE
+      compop
+      CUDA::cublas
+      CUDA::cublasLt
+      CUDA::cudart
+  )
+  set_target_properties(
+    compop_gemm_replay
+    PROPERTIES
+      CUDA_ARCHITECTURES
+        "${DMRG_CUDA_ARCH}"
+  )
+  set(
+    CUTENSOR_ROOT
+    "$ENV{EBROOTCUTENSOR}"
+    CACHE PATH
+    "cuTENSOR install for compop_gemm_replay"
+  )
+  find_library(
+    CUTENSOR_LIB
+    NAMES
+      cutensor
+    HINTS
+      ${CUTENSOR_ROOT}/lib
+      ${CUTENSOR_ROOT}/lib64
+    NO_DEFAULT_PATH
+  )
+  find_path(
+    CUTENSOR_INCLUDE
+    NAMES
+      cutensor.h
+    HINTS
+      ${CUTENSOR_ROOT}/include
+    NO_DEFAULT_PATH
+  )
   if(CUTENSOR_LIB AND CUTENSOR_INCLUDE)
     target_compile_definitions(compop_gemm_replay PRIVATE COMPOP_HAVE_CUTENSOR)
     target_include_directories(compop_gemm_replay PRIVATE ${CUTENSOR_INCLUDE})
@@ -226,13 +324,22 @@ if(USE_CUDA AND CMAKE_CUDA_COMPILER)
 endif()
 
 # --- Python bindings (nanobind) ----------------------------------------------
-find_package(Python 3.10 COMPONENTS Interpreter Development.Module REQUIRED)
+find_package(
+  Python
+  3.10
+  COMPONENTS
+    Interpreter
+    Development.Module
+  REQUIRED
+)
 
 # Locate nanobind's CMake config shipped with the installed pip package.
 execute_process(
-  COMMAND "${Python_EXECUTABLE}" -m nanobind --cmake_dir
+  COMMAND
+    "${Python_EXECUTABLE}" -m nanobind --cmake_dir
   OUTPUT_STRIP_TRAILING_WHITESPACE
-  OUTPUT_VARIABLE nanobind_ROOT)
+  OUTPUT_VARIABLE nanobind_ROOT
+)
 find_package(nanobind CONFIG REQUIRED)
 
 nanobind_add_module(_compop src/compop/api/bindings.cpp)

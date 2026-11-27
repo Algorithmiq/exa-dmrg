@@ -96,4 +96,11 @@ from .shortcuts import DMRGCASCI, DMRGSCF
 from .spin import spin_square
 from .sync import sync_orbitals
 
-__all__ = ["DMRGCASCI", "DMRGCI", "DMRGSCF", "RootToken", "spin_square", "sync_orbitals"]
+__all__ = [
+    "DMRGCASCI",
+    "DMRGCI",
+    "DMRGSCF",
+    "RootToken",
+    "spin_square",
+    "sync_orbitals",
+]

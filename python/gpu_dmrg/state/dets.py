@@ -54,7 +54,14 @@ from typing import TYPE_CHECKING, Any, TypeVar
 
 import numpy as np
 
-from .ci import QLOC, QN, _occ_from_strings, _strings_from_occ, interleave_sign, relabel_sign
+from .ci import (
+    QLOC,
+    QN,
+    _occ_from_strings,
+    _strings_from_occ,
+    interleave_sign,
+    relabel_sign,
+)
 
 if TYPE_CHECKING:
     from mpi4py.MPI import Comm
@@ -91,7 +98,8 @@ _SEEK_COMPLETE = 1.0 - 1e-12
 
 _INT32_ROWS = 1 << 31  # rows of a level up to which the next level's parents are int32
 
-_DEVICE_ROWS = 1 << 22  # determinants per block of the device's sign, relabel and copy back
+# determinants per block of the device's sign, relabel and copy back
+_DEVICE_ROWS = 1 << 22
 
 _PACK_ROWS = 1 << 20  # determinants per block of `_pack` and `_unpack`: 128 MiB of bits
 
@@ -107,7 +115,8 @@ SPINE_ROWS = 64
 """Under `comm`, the heaviest prefixes per rank that rank 0 keeps at each level, the spine; the
 spine's other children are dealt out (`_deal_spine`)."""
 
-_MPI_BYTES = 1 << 30  # bytes per message of a share sent to rank 0, inside MPI's int counts
+# bytes per message of a share sent to rank 0, inside MPI's int counts
+_MPI_BYTES = 1 << 30
 
 
 def _check_limit(name: str, value: int | None) -> int | None:
@@ -115,13 +124,19 @@ def _check_limit(name: str, value: int | None) -> int | None:
     if value is None:
         return None
     if isinstance(value, bool) or not isinstance(value, (int, np.integer)):
-        raise TypeError(f"dets_from_mps: {name} must be a positive int or None, got {value!r}")
+        raise TypeError(
+            f"dets_from_mps: {name} must be a positive int or None, got {value!r}"
+        )
     if value <= 0:
-        raise ValueError(f"dets_from_mps: {name} must be a positive int or None, got {value}")
+        raise ValueError(
+            f"dets_from_mps: {name} must be a positive int or None, got {value}"
+        )
     return int(value)
 
 
-def _byte_budget(frontier_bytes: int | None, xp: ModuleType = np, ranks: int = 1) -> float:
+def _byte_budget(
+    frontier_bytes: int | None, xp: ModuleType = np, ranks: int = 1
+) -> float:
     """The search's byte limit: the one given, else `MEMORY_SHARE` of `_free_bytes`, else none.
 
     On the host, `ranks` ranks share the free memory. On the device, it is the device's, plus
@@ -152,7 +167,9 @@ def _array_module(device: str) -> ModuleType:
     try:
         import cupy
     except ImportError as e:
-        raise ImportError("dets_from_mps: device='gpu' needs cupy, e.g. pip install cupy-cuda12x") from e
+        raise ImportError(
+            "dets_from_mps: device='gpu' needs cupy, e.g. pip install cupy-cuda12x"
+        ) from e
     try:
         count = cupy.cuda.runtime.getDeviceCount()
     except cupy.cuda.runtime.CUDARuntimeError:
@@ -175,9 +192,12 @@ def _free_bytes(proc: str = "/proc", cgroup_fs: str = "/sys/fs/cgroup") -> int |
     for d, v2 in _memory_cgroups(Path(proc), Path(cgroup_fs)):
         limit = _read_int(d / ("memory.max" if v2 else "memory.limit_in_bytes"))
         usage = _read_int(d / ("memory.current" if v2 else "memory.usage_in_bytes"))
-        if limit is None or usage is None or limit >= 1 << 60:  # v1 writes "unlimited" as ~2^63
+        # v1 writes "unlimited" as ~2^63
+        if limit is None or usage is None or limit >= 1 << 60:
             continue
-        cache = _read_fields(d / "memory.stat").get("inactive_file" if v2 else "total_inactive_file", 0)
+        cache = _read_fields(d / "memory.stat").get(
+            "inactive_file" if v2 else "total_inactive_file", 0
+        )
         free.append(max(0, limit - (usage - cache)))
     return min(free) if free else None
 
@@ -188,7 +208,9 @@ def _memory_cgroups(proc: Path, cgroup_fs: Path) -> list[tuple[Path, bool]]:
         text = (proc / "self" / "cgroup").read_text()
     except OSError:
         return []
-    lines = [p for p in (line.split(":", 2) for line in text.splitlines()) if len(p) == 3]
+    lines = [
+        p for p in (line.split(":", 2) for line in text.splitlines()) if len(p) == 3
+    ]
     v1 = [(ctrl, rel) for _, ctrl, rel in lines if "memory" in ctrl.split(",")]
     if v1:
         root, rel, v2 = cgroup_fs / v1[0][0], v1[0][1], False
@@ -215,7 +237,11 @@ def _read_fields(path: Path | str) -> dict[str, int]:
         text = Path(path).read_text()
     except OSError:
         return {}
-    return {p[0]: int(p[1]) for p in (line.split() for line in text.splitlines()) if len(p) >= 2 and p[1].isdigit()}
+    return {
+        p[0]: int(p[1])
+        for p in (line.split() for line in text.splitlines())
+        if len(p) >= 2 and p[1].isdigit()
+    }
 
 
 def _bond_sectors(bond_q: list[QN]) -> dict[QN, slice | np.ndarray]:
@@ -228,12 +254,18 @@ def _bond_sectors(bond_q: list[QN]) -> dict[QN, slice | np.ndarray]:
         cols.setdefault((int(q[0]), int(q[1])), []).append(c)
     out: dict[QN, slice | np.ndarray] = {}
     for q, v in cols.items():
-        out[q] = slice(v[0], v[-1] + 1) if len(v) == v[-1] - v[0] + 1 else np.array(v, dtype=np.int64)
+        out[q] = (
+            slice(v[0], v[-1] + 1)
+            if len(v) == v[-1] - v[0] + 1
+            else np.array(v, dtype=np.int64)
+        )
     return out
 
 
 def _site_blocks(
-    t: np.ndarray, left: dict[QN, slice | np.ndarray], right: dict[QN, slice | np.ndarray]
+    t: np.ndarray,
+    left: dict[QN, slice | np.ndarray],
+    right: dict[QN, slice | np.ndarray],
 ) -> dict[tuple[QN, int], tuple[QN, np.ndarray, float]]:
     """The nonzero ``(sector, digit)`` blocks of one site, with their Frobenius norms.
 
@@ -249,7 +281,8 @@ def _site_blocks(
             rc = right.get(qr)
             if rc is None:
                 continue
-            b = tn[lc][:, rc]  # a view where both are slices: its row stride is dgemm's `ldb`
+            # a view where both are slices: its row stride is dgemm's `ldb`
+            b = tn[lc][:, rc]
             out[q, n] = (qr, b, float(np.linalg.norm(b)))
     return out
 
@@ -276,9 +309,13 @@ def _device_site(site: dict, qtot: QN, xp: ModuleType) -> dict:
     return out
 
 
-def _guard_message(rows: int, nbytes: int, k: int, norb: int, max_frontier: float, max_bytes: float) -> str:
+def _guard_message(
+    rows: int, nbytes: int, k: int, norb: int, max_frontier: float, max_bytes: float
+) -> str:
     cap_rows = "no row cap" if math.isinf(max_frontier) else f"{max_frontier} rows"
-    cap_bytes = "no byte cap" if math.isinf(max_bytes) else f"{max_bytes / (1 << 30):.2f} GiB"
+    cap_bytes = (
+        "no byte cap" if math.isinf(max_bytes) else f"{max_bytes / (1 << 30):.2f} GiB"
+    )
     return (
         f"dets_from_mps: {rows} live prefixes, {nbytes / (1 << 30):.2f} GiB with the prefix tree, "
         f"at orbital {k} of {norb}; the guard is {cap_rows} and {cap_bytes}. Raise coeff_cutoff, "
@@ -322,7 +359,9 @@ def _walk(
 
     `_parts` with one part; `share` is one rank's.
     """
-    ((occ, dvals, _),) = _parts(sites, qtot, cutoff, max_frontier, max_bytes, share=share)
+    ((occ, dvals, _),) = _parts(
+        sites, qtot, cutoff, max_frontier, max_bytes, share=share
+    )
     return occ, dvals
 
 
@@ -349,20 +388,31 @@ def _parts(
     goes down every level, so each joins once. `ranks` ranks share the host's free memory.
     """
     norb = len(sites)
-    host, device = (np.asarray, np.asarray) if xp is np else (lambda a: _to_host(a, xp), lambda a: _to_device(a, xp))
+    host, device = (
+        (np.asarray, np.asarray)
+        if xp is np
+        else (lambda a: _to_host(a, xp), lambda a: _to_device(a, xp))
+    )
     stack: list[tuple[int, Frontier]]
     if share is None:
         heads, joins = [None] * norb, {}
         stack = [(0, {qtot: (xp.ones((1, 1)), 0, xp.ones(1), 1.0, 1.0)})]
     else:
-        heads, joins = [(xp.asarray(p), xp.asarray(d)) for p, d in share[0]], dict(share[1])
+        heads, joins = (
+            [(xp.asarray(p), xp.asarray(d)) for p, d in share[0]],
+            dict(share[1]),
+        )
         stack = [(0, {})]
-    levels: list[tuple[np.ndarray, np.ndarray]] = []  # (parents, digits) of each level on the path
+    # (parents, digits) of each level on the path
+    levels: list[tuple[np.ndarray, np.ndarray]] = []
     while stack:
         k, front = stack.pop()
         del levels[k:]  # keep the levels this part hangs from
         if k:  # rows set aside on the host; the first part starts at k = 0, on `xp`, and none is set aside there
-            front = {q: (device(v), b, device(vn), hi, lo) for q, (v, b, vn, hi, lo) in front.items()}
+            front = {
+                q: (device(v), b, device(vn), hi, lo)
+                for q, (v, b, vn, hi, lo) in front.items()
+            }
         while k < norb and (front or max(joins, default=0) > k):
             grown: Grown = {}
             if front:
@@ -372,23 +422,55 @@ def _parts(
                 if split:
                     held += sum(b.nbytes for _, b, _ in site.values())
                 # A parent is a row of the level before, so int32 holds it while that level fits.
-                ptype = np.int32 if (len(levels[-1][0]) if levels else 1) <= _INT32_ROWS else np.int64
+                ptype = (
+                    np.int32
+                    if (len(levels[-1][0]) if levels else 1) <= _INT32_ROWS
+                    else np.int64
+                )
                 at = (k, norb)
-                grown, rest = _grow(front, site, cutoff, ptype, (aside, held), max_frontier, max_bytes, split, at, xp)
+                grown, rest = _grow(
+                    front,
+                    site,
+                    cutoff,
+                    ptype,
+                    (aside, held),
+                    max_frontier,
+                    max_bytes,
+                    split,
+                    at,
+                    xp,
+                )
                 if rest:
-                    nbytes = sum(v.nbytes + vn.nbytes for v, _, vn, _, _ in rest.values())
-                    _check_host(nbytes, f"setting aside part of orbital {k} of {norb}", ranks)
-                    stack.append((k, {q: (host(v), b, host(vn), hi, lo) for q, (v, b, vn, hi, lo) in rest.items()}))
+                    nbytes = sum(
+                        v.nbytes + vn.nbytes for v, _, vn, _, _ in rest.values()
+                    )
+                    _check_host(
+                        nbytes, f"setting aside part of orbital {k} of {norb}", ranks
+                    )
+                    stack.append(
+                        (
+                            k,
+                            {
+                                q: (host(v), b, host(vn), hi, lo)
+                                for q, (v, b, vn, hi, lo) in rest.items()
+                            },
+                        )
+                    )
                     rest = None
             front = None
-            for qr, pieces in joins.pop(k + 1, {}).items():  # dealt to this rank; parents in the spine
+            # dealt to this rank; parents in the spine
+            for qr, pieces in joins.pop(k + 1, {}).items():
                 grown.setdefault(qr, []).extend(_uploaded(pieces, xp))
             if not grown and heads[k] is None:
                 break
             front, level = _regroup(grown, xp, heads[k])
             levels.append(level)
             k += 1
-        part = _walk_back(front, levels, xp) if front else (xp.zeros((0, norb), dtype=np.uint8), xp.zeros(0))
+        part = (
+            _walk_back(front, levels, xp)
+            if front
+            else (xp.zeros((0, norb), dtype=np.uint8), xp.zeros(0))
+        )
         front = None
         if not stack:
             levels.clear()  # nothing left hangs from them
@@ -414,15 +496,23 @@ def _grow(
     that fit (`_row_bytes`) and growth stops at the first that does not; without it nothing is left.
     """
     k, norb = at
-    tail = norb + 80 if split and k == norb - 1 else 0  # each determinant's read-back and finish
+    # each determinant's read-back and finish
+    tail = norb + 80 if split and k == norb - 1 else 0
     grown: Grown = {}
-    rows_new, live = held[0], held[1] + sum(f[0].nbytes + f[2].nbytes for f in front.values())  # rows, norms
+    rows_new, live = (
+        held[0],
+        held[1] + sum(f[0].nbytes + f[2].nbytes for f in front.values()),
+    )  # rows, norms
     room = live + SPLIT_SHARE * (max_bytes - held[1])  # the cap on `live` under `split`
     keys = sorted(front)  # sorted: the row order must not follow dict insertion
     for i, q in enumerate(keys):
         v, base, vn, vmax, vmin = front[q]
         # the screen, whole block
-        steps = [(n, site[q, n]) for n in range(4) if (q, n) in site and vmax * site[q, n][2] > cutoff]
+        steps = [
+            (n, site[q, n])
+            for n in range(4)
+            if (q, n) in site and vmax * site[q, n][2] > cutoff
+        ]
         a = 0
         while steps and a < len(v):
             c = len(v) - a
@@ -431,11 +521,19 @@ def _grow(
                 c = min(c, int((min(max_bytes, room) - live) // need))
                 if c < 1:
                     if i == 0 and a == 0:
-                        raise MemoryError(_guard_message(rows_new, live + need, k, norb, max_frontier, max_bytes))
-                    return grown, {q: (v[a:], base + a, vn[a:], vmax, vmin), **{r: front[r] for r in keys[i + 1 :]}}
+                        raise MemoryError(
+                            _guard_message(
+                                rows_new, live + need, k, norb, max_frontier, max_bytes
+                            )
+                        )
+                    return grown, {
+                        q: (v[a:], base + a, vn[a:], vmax, vmin),
+                        **{r: front[r] for r in keys[i + 1 :]},
+                    }
             vc, vnc = (v, vn) if c == len(v) else (v[a : a + c], vn[a : a + c])
             for n, (qr, b, fro) in steps:
-                if vmin * fro <= cutoff:  # some rows fail the screen, and the largest passes
+                # some rows fail the screen, and the largest passes
+                if vmin * fro <= cutoff:
                     src = xp.flatnonzero(vnc * fro > cutoff)
                     w = vc[src] @ b
                 else:
@@ -450,9 +548,16 @@ def _grow(
                 grown.setdefault(qr, []).append((kept, par, n, kept_norms))
                 rows_new += len(rows)
                 # frontier and norms, trie (parent + uint8 digit), tail
-                live += kept.nbytes + kept_norms.nbytes + par.nbytes + len(rows) * (1 + tail)
+                live += (
+                    kept.nbytes
+                    + kept_norms.nbytes
+                    + par.nbytes
+                    + len(rows) * (1 + tail)
+                )
                 if rows_new > max_frontier or live > max_bytes:
-                    raise MemoryError(_guard_message(rows_new, live, k, norb, max_frontier, max_bytes))
+                    raise MemoryError(
+                        _guard_message(rows_new, live, k, norb, max_frontier, max_bytes)
+                    )
             a += c
     return grown, {}
 
@@ -485,8 +590,15 @@ def _regroup(
         digs += [xp.full(len(p[0]), p[2], dtype=np.uint8) for p in parts]
         base += len(v)
     norms = [vn for _, _, vn in blocks.values()]
-    high = xp.stack([r.max() for r in norms] + [r.min() for r in norms]).tolist() if norms else []
-    front = {q: (*blocks[q], hi, lo) for q, hi, lo in zip(blocks, high[: len(norms)], high[len(norms) :])}
+    high = (
+        xp.stack([r.max() for r in norms] + [r.min() for r in norms]).tolist()
+        if norms
+        else []
+    )
+    front = {
+        q: (*blocks[q], hi, lo)
+        for q, hi, lo in zip(blocks, high[: len(norms)], high[len(norms) :])
+    }
     if not pars:
         return front, (xp.zeros(0, dtype=np.int32), xp.zeros(0, dtype=np.uint8))
     return front, (xp.concatenate(pars), xp.concatenate(digs))
@@ -517,7 +629,9 @@ def _check_host(nbytes: int, what: str, ranks: int = 1) -> None:
         )
 
 
-def _sorted_pass(sites: list[dict], qtot: QN, occ: np.ndarray, xp: ModuleType = np) -> np.ndarray:
+def _sorted_pass(
+    sites: list[dict], qtot: QN, occ: np.ndarray, xp: ModuleType = np
+) -> np.ndarray:
     """One pass over a lexicographically sorted block. ``occ`` must be sorted; nothing checks it.
 
     Rows sharing a prefix are then contiguous, so the distinct prefixes at each level are the
@@ -530,10 +644,15 @@ def _sorted_pass(sites: list[dict], qtot: QN, occ: np.ndarray, xp: ModuleType = 
     A group with no block is a transition the bond does not carry; its rows get charge -1 and come
     back as exact zeros. `occ` and the site blocks are in `xp`.
     """
-    charges, blocks = [qtot], [xp.ones((1, 1))]  # the level's charges, sorted, and their blocks
+    charges, blocks = (
+        [qtot],
+        [xp.ones((1, 1))],
+    )  # the level's charges, sorted, and their blocks
     row = xp.zeros(len(occ), dtype=np.int64)  # determinant -> its row of the frontier
-    cid = xp.zeros(1, dtype=np.int32)  # per frontier row: its charge's index, -1 once zeroed
-    loc = xp.zeros(1, dtype=np.int64)  # per frontier row: its row in that charge's block
+    # per frontier row: its charge's index, -1 once zeroed
+    cid = xp.zeros(1, dtype=np.int32)
+    # per frontier row: its row in that charge's block
+    loc = xp.zeros(1, dtype=np.int64)
     for k, site in enumerate(sites):
         digit = occ[:, k]
         head = xp.empty(len(row), dtype=bool)  # first determinant of each new prefix
@@ -545,7 +664,8 @@ def _sorted_pass(sites: list[dict], qtot: QN, occ: np.ndarray, xp: ModuleType = 
         c, d, at = cid[src], digit[dest], loc[src]
 
         live = xp.flatnonzero(c >= 0)
-        key = (c[live] * 4 + d[live]).astype(np.min_scalar_type(4 * len(charges)))  # <= 16 bits: a radix sort
+        # <= 16 bits: a radix sort
+        key = (c[live] * 4 + d[live]).astype(np.min_scalar_type(4 * len(charges)))
         grp = live[xp.argsort(key, kind="stable")]
         count = xp.bincount(key, minlength=4 * len(charges)).tolist()
         parts: dict[QN, list[tuple[np.ndarray, np.ndarray]]] = {}
@@ -607,7 +727,9 @@ def _evaluate(
     return _in_blocks(_sites(tensors, bond_qs), qtot, occ, block, np)
 
 
-def _in_blocks(sites: list[dict], qtot: QN, occ: np.ndarray, block: int, xp: ModuleType) -> np.ndarray:
+def _in_blocks(
+    sites: list[dict], qtot: QN, occ: np.ndarray, block: int, xp: ModuleType
+) -> np.ndarray:
     """`_sorted_pass` over `occ` sorted, `block` rows at a time; the values in `occ`'s rows."""
     rank = _lex_order(occ, xp)  # prefix groups become runs
     out = xp.empty(len(occ))
@@ -678,7 +800,9 @@ def _evaluate_chunks(
     # a pass row: three levels of frontier at the widest sector, its digits and index arrays
     block = int(half // (3 * 8 * max(max(b.shape) for b in blocks) + norb + 128))
     if frontier_bytes is not None:
-        block = min(block, max(1, frontier_bytes // (8 * max(t.shape[2] for t in tensors))))
+        block = min(
+            block, max(1, frontier_bytes // (8 * max(t.shape[2] for t in tensors)))
+        )
     # a chunk row: the row twice, its sort keys and order, its value and sign
     chunk = int(half // (2 * norb + 64))
     if min(block, chunk) < 1:
@@ -728,7 +852,11 @@ def _decode_reference(reference_set: ReferenceSet, norb: int) -> np.ndarray:
                 f"dets_from_mps: reference_set strings are {sorted(widths)} long, "
                 f"expected {norb}, one character per orbital"
             )
-        occ = _DIGIT[np.frombuffer("".join(rows).encode("ascii"), dtype=np.uint8).reshape(len(rows), norb)]
+        occ = _DIGIT[
+            np.frombuffer("".join(rows).encode("ascii"), dtype=np.uint8).reshape(
+                len(rows), norb
+            )
+        ]
         bad = np.argwhere(occ == 255)
         if len(bad):
             r, c = (int(x) for x in bad[0])
@@ -745,17 +873,25 @@ def _decode_array(arr: np.ndarray, norb: int) -> np.ndarray:
         return np.zeros((0, norb), dtype=np.uint8)
     if arr.ndim == 1:
         mask = (1 << norb) - 1
-        return _from_bits([int(s) & mask for s in arr], [int(s) >> norb for s in arr], norb)
+        return _from_bits(
+            [int(s) & mask for s in arr], [int(s) >> norb for s in arr], norb
+        )
     if arr.ndim == 2 and arr.shape[1] == norb:
         if arr.min() < 0 or arr.max() > 3:
             raise ValueError(
                 "dets_from_mps: reference_set holds a digit outside 0-3; occupations are 0/1/2/3 = "
                 "empty/alpha/beta/doubly"
             )
-        return np.array(arr, dtype=np.uint8)  # a copy, so the returned occ is not the caller's
+        # a copy, so the returned occ is not the caller's
+        return np.array(arr, dtype=np.uint8)
     if arr.ndim == 2 and arr.shape[1] == 2:
         # `packed=True`'s form, read without a Python int per row; a bad string goes the long way to its error
-        if arr.dtype.kind in "iu" and norb <= 64 and arr.min() >= 0 and (norb == 64 or not (arr >> norb).any()):
+        if (
+            arr.dtype.kind in "iu"
+            and norb <= 64
+            and arr.min() >= 0
+            and (norb == 64 or not (arr >> norb).any())
+        ):
             return _unpack(arr, norb)
         return _from_bits(arr[:, 0], arr[:, 1], norb)
     raise ValueError(
@@ -767,7 +903,9 @@ def _decode_array(arr: np.ndarray, norb: int) -> np.ndarray:
 
 def _from_bits(alpha: Sequence[int], beta: Sequence[int], norb: int) -> np.ndarray:
     """Alpha and beta bit strings -> 0/1/2/3 occupations, through `state.ci`'s own unpacker."""
-    return _occ_from_strings(alpha, norb, "alpha") | (_occ_from_strings(beta, norb, "beta") << 1)
+    return _occ_from_strings(alpha, norb, "alpha") | (
+        _occ_from_strings(beta, norb, "beta") << 1
+    )
 
 
 def _check_sector(occ: np.ndarray, qtot: QN) -> None:
@@ -809,7 +947,11 @@ def _seek(
             if best is None:
                 raise
             return best
-        count, weight = (len(best[1]), float(best[1] @ best[1])) if total is None else total(best[1])
+        count, weight = (
+            (len(best[1]), float(best[1] @ best[1]))
+            if total is None
+            else total(best[1])
+        )
         if count >= want or cutoff <= _SEEK_FLOOR or weight >= _SEEK_COMPLETE:
             return best
         cutoff *= _SEEK_STEP
@@ -893,9 +1035,21 @@ def dets_from_mps(
     ranks = 1 if comm is None else _node_ranks(comm)
 
     def check() -> tuple[QN, ModuleType, int | None, int | None]:
-        _check_call(tensors, bond_qs, coeff_cutoff, max_dets, pyscf_encoding, reference_set, packed, comm)
+        _check_call(
+            tensors,
+            bond_qs,
+            coeff_cutoff,
+            max_dets,
+            pyscf_encoding,
+            reference_set,
+            packed,
+            comm,
+        )
         qtot = (int(bond_qs[0][0][0]), int(bond_qs[0][0][1]))
-        limits = _check_limit("max_frontier", max_frontier), _check_limit("frontier_bytes", frontier_bytes)
+        limits = (
+            _check_limit("max_frontier", max_frontier),
+            _check_limit("frontier_bytes", frontier_bytes),
+        )
         return qtot, _array_module(device), *limits
 
     if comm is None:
@@ -925,23 +1079,45 @@ def dets_from_mps(
         occ = _decode_reference(reference_set, len(tensors))
         _check_sector(occ, qtot)
         if xp is not np:
-            coeff = _evaluate_on_device(tensors, bond_qs, qtot, occ, order, frontier_bytes, xp)
+            coeff = _evaluate_on_device(
+                tensors, bond_qs, qtot, occ, order, frontier_bytes, xp
+            )
         else:
             if order is not None:  # given in orbital order, walked in site order
                 occ = occ[:, np.asarray(order, dtype=np.int64)]
-            dvals = _evaluate(tensors, bond_qs, qtot, occ, min(frontier_bytes or EVALUATE_BYTES, EVALUATE_BYTES))
-            occ, coeff = _signed(occ, dvals, order)  # the caller's rows where they were, not sorted
+            dvals = _evaluate(
+                tensors,
+                bond_qs,
+                qtot,
+                occ,
+                min(frontier_bytes or EVALUATE_BYTES, EVALUATE_BYTES),
+            )
+            # the caller's rows where they were, not sorted
+            occ, coeff = _signed(occ, dvals, order)
         rows = _pack(occ) if packed else occ
     else:
         cap = math.inf if max_frontier is None else max_frontier
         budget = _byte_budget(frontier_bytes, xp, ranks)
         sites = _sites(tensors, bond_qs)
-        pack = packed if comm is None or not gather else len(tensors) <= 64  # what goes to rank 0
+        # what goes to rank 0
+        pack = packed if comm is None or not gather else len(tensors) <= 64
 
         def search(cutoff: float, share: Share | None) -> tuple[np.ndarray, np.ndarray]:
             """This rank's determinants: signed, in orbital order, sorted, cut, packed if `pack`."""
             if xp is not np:
-                return _search_on_device(sites, qtot, cutoff, cap, budget, order, max_dets, pack, xp, share, ranks)
+                return _search_on_device(
+                    sites,
+                    qtot,
+                    cutoff,
+                    cap,
+                    budget,
+                    order,
+                    max_dets,
+                    pack,
+                    xp,
+                    share,
+                    ranks,
+                )
             occ, coeff = _signed(*_walk(sites, qtot, cutoff, cap, budget, share), order)
             rank = np.argsort(-np.abs(coeff), kind="stable")[:max_dets]
             return (_pack(occ[rank]) if pack else occ[rank]), coeff[rank]
@@ -952,16 +1128,23 @@ def dets_from_mps(
             share = _spine(sites, qtot, cutoff, comm, xp)
             return _agreed(comm, lambda: search(cutoff, share))
 
-        def total(coeff: np.ndarray) -> tuple[int, float]:  # every rank's, summed in rank order
+        # every rank's, summed in rank order
+        def total(
+            coeff: np.ndarray,
+        ) -> tuple[int, float]:
             count, weight = zip(*comm.allgather((len(coeff), float(coeff @ coeff))))
             return sum(count), sum(weight)
 
         if coeff_cutoff is not None:
             rows, coeff = walk(coeff_cutoff)
         else:
-            rows, coeff = _seek(len(sites), qtot, max_dets, walk, None if comm is None else total)
+            rows, coeff = _seek(
+                len(sites), qtot, max_dets, walk, None if comm is None else total
+            )
         if comm is not None and gather:
-            merged = _gather_merged(comm, rows, coeff, len(tensors), max_dets, packed, xp, ranks)
+            merged = _gather_merged(
+                comm, rows, coeff, len(tensors), max_dets, packed, xp, ranks
+            )
             if merged is None:
                 return None
             rows, coeff = merged
@@ -985,9 +1168,13 @@ def _check_call(
 ) -> None:
     """`dets_from_mps`' arguments that it refuses before any work."""
     if packed and pyscf_encoding:
-        raise ValueError("dets_from_mps: packed and pyscf_encoding are two encodings; pick one")
+        raise ValueError(
+            "dets_from_mps: packed and pyscf_encoding are two encodings; pick one"
+        )
     if packed and len(tensors) > 64:
-        raise ValueError(f"dets_from_mps: packed holds up to 64 orbitals, the state has {len(tensors)}")
+        raise ValueError(
+            f"dets_from_mps: packed holds up to 64 orbitals, the state has {len(tensors)}"
+        )
     if any(t is None for t in tensors):
         missing = [k for k, t in enumerate(tensors) if t is None]
         raise ValueError(
@@ -1001,9 +1188,13 @@ def _check_call(
             "number."
         )
     if reference_set is not None and max_dets is not None:
-        raise ValueError("dets_from_mps: reference_set and max_dets together; the set is already the budget")
+        raise ValueError(
+            "dets_from_mps: reference_set and max_dets together; the set is already the budget"
+        )
     if reference_set is not None and comm is not None:
-        raise ValueError("dets_from_mps: comm shares a search out; a reference set is read on one rank")
+        raise ValueError(
+            "dets_from_mps: comm shares a search out; a reference set is read on one rank"
+        )
     if reference_set is None and coeff_cutoff is None and max_dets is None:
         raise ValueError("dets_from_mps: give a coeff_cutoff, a max_dets, or both")
 
@@ -1023,7 +1214,17 @@ def _search_on_device(
 ) -> tuple[np.ndarray, np.ndarray]:
     """`_parts` on the device, then sign, orbital order, sort and cut: host ``(occ, coeff)``, packed if asked."""
     with _device_call(xp):
-        parts = _parts(sites, qtot, cutoff, max_frontier, max_bytes, xp, split=True, share=share, ranks=ranks)
+        parts = _parts(
+            sites,
+            qtot,
+            cutoff,
+            max_frontier,
+            max_bytes,
+            xp,
+            split=True,
+            share=share,
+            ranks=ranks,
+        )
         return _finish_parts(parts, order, max_dets, packed, xp, ranks)
 
 
@@ -1049,14 +1250,22 @@ def _finish_parts(
         n = len(dvals) if max_dets is None else min(len(dvals), max_dets)
         wait = norb <= 64  # packed while it waits
         # the part, and its rows of the result
-        _check_host(n * ((24 if wait else norb + 8) + (24 if packed else norb + 8)), "a part's determinants", ranks)
+        _check_host(
+            n * ((24 if wait else norb + 8) + (24 if packed else norb + 8)),
+            "a part's determinants",
+            ranks,
+        )
         done.append(_finish_on_device(occ, dvals, order, max_dets, wait, xp))
         del occ, dvals  # freed before the next part
     return _merge(done, norb, max_dets, packed, xp)
 
 
 def _merge(
-    parts: list[tuple[np.ndarray, np.ndarray]], norb: int, max_dets: int | None, packed: bool, xp: ModuleType
+    parts: list[tuple[np.ndarray, np.ndarray]],
+    norb: int,
+    max_dets: int | None,
+    packed: bool,
+    xp: ModuleType,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Host ``(rows, coeff)`` parts, each sorted by ``|coeff|`` -> one host list in that order, cut.
 
@@ -1069,15 +1278,27 @@ def _merge(
     """
     total = sum(len(c) for _, c in parts)
     n = total if max_dets is None else min(total, max_dets)
-    out = np.empty((n, 2), dtype=np.uint64) if packed else np.empty((n, norb), dtype=np.uint8)
+    out = (
+        np.empty((n, 2), dtype=np.uint64)
+        if packed
+        else np.empty((n, norb), dtype=np.uint8)
+    )
     coeff = np.empty(n)
     form = parts[0][0]
     unpack = form.dtype == np.uint64 and not packed
-    share = max(1, _MERGE_BYTES // (form.itemsize * form.shape[1] + 8) // len(parts))  # rows, with the coefficient
+    # rows, with the coefficient
+    share = max(1, _MERGE_BYTES // (form.itemsize * form.shape[1] + 8) // len(parts))
     heads = [0] * len(parts)
     at = 0
     while at < n:
-        edge = max((abs(c[h + share]) for h, (_, c) in zip(heads, parts) if h + share < len(c)), default=-1.0)
+        edge = max(
+            (
+                abs(c[h + share])
+                for h, (_, c) in zip(heads, parts)
+                if h + share < len(c)
+            ),
+            default=-1.0,
+        )
         ends = [_run_end(c, h, edge) for h, (_, c) in zip(heads, parts)]
         if ends == heads:
             ends = [_run_end(c, h, edge, ties=True) for h, (_, c) in zip(heads, parts)]
@@ -1091,7 +1312,11 @@ def _merge(
         rank = xp.argsort(-xp.abs(vals), kind="stable")[: n - at]
         for lo in range(0, len(rank), _DEVICE_ROWS):
             rows = window[rank[lo : lo + _DEVICE_ROWS]]
-            _to_host(_unpack(rows, norb, xp) if unpack else rows, xp, out[at + lo : at + lo + len(rows)])
+            _to_host(
+                _unpack(rows, norb, xp) if unpack else rows,
+                xp,
+                out[at + lo : at + lo + len(rows)],
+            )
         _to_host(vals[rank], xp, coeff[at : at + len(rank)])
         at += len(rank)
         heads = ends
@@ -1150,9 +1375,26 @@ def _deal_spine(
         grown: Grown = {}
         if front:
             site = sites[k] if xp is np else _device_site(sites[k], qtot, xp)
-            grown, _ = _grow(front, site, cutoff, np.int32, (0, 0), math.inf, math.inf, False, (k, norb), xp)
-        pieces = [(qr, *(_asnumpy(a, xp) for a in (v, p, vn)), n) for qr in sorted(grown) for v, p, n, vn in grown[qr]]
-        weight = np.concatenate([vn for *_, vn, _ in pieces]) ** 2 if pieces else np.zeros(0)
+            grown, _ = _grow(
+                front,
+                site,
+                cutoff,
+                np.int32,
+                (0, 0),
+                math.inf,
+                math.inf,
+                False,
+                (k, norb),
+                xp,
+            )
+        pieces = [
+            (qr, *(_asnumpy(a, xp) for a in (v, p, vn)), n)
+            for qr in sorted(grown)
+            for v, p, n, vn in grown[qr]
+        ]
+        weight = (
+            np.concatenate([vn for *_, vn, _ in pieces]) ** 2 if pieces else np.zeros(0)
+        )
         to = np.full(len(weight), -1 if k < norb - 1 else 0)  # -1 stays in the spine
         if k < norb - 1 and len(weight) > width:
             rest = np.argsort(-weight, kind="stable")[width:]
@@ -1166,16 +1408,22 @@ def _deal_spine(
                 pick = np.flatnonzero(t == r)
                 into = kept if r < 0 else dealt[r]
                 into.setdefault(qr, []).append((v[pick], p[pick], n, vn[pick]))
-        front, (par, dig) = _regroup({qr: _uploaded(ps, xp) for qr, ps in kept.items()}, xp)
+        front, (par, dig) = _regroup(
+            {qr: _uploaded(ps, xp) for qr, ps in kept.items()}, xp
+        )
         yield (_asnumpy(par, xp), _asnumpy(dig, xp)), dealt
 
 
-def _uploaded(pieces: list[tuple[np.ndarray, np.ndarray, int, np.ndarray]], xp: ModuleType) -> list:
+def _uploaded(
+    pieces: list[tuple[np.ndarray, np.ndarray, int, np.ndarray]], xp: ModuleType
+) -> list:
     """`Grown` pieces copied from the host to `xp`."""
     return [(xp.asarray(v), xp.asarray(p), n, xp.asarray(vn)) for v, p, n, vn in pieces]
 
 
-def _spine(sites: list[dict], qtot: QN, cutoff: float, comm: Comm, xp: ModuleType) -> Share:
+def _spine(
+    sites: list[dict], qtot: QN, cutoff: float, comm: Comm, xp: ModuleType
+) -> Share:
     """`_deal_spine` on rank 0, each level sent out as it is walked: this rank's `Share`. Collective.
 
     Every rank gets the spine's ``(parents, digits)`` and its own rows. A failure on rank 0 is
@@ -1204,12 +1452,18 @@ def _spine(sites: list[dict], qtot: QN, cutoff: float, comm: Comm, xp: ModuleTyp
     return heads, joins
 
 
-_RAISED_AS = {"MemoryError": MemoryError, "ValueError": ValueError, "TypeError": TypeError}
+_RAISED_AS = {
+    "MemoryError": MemoryError,
+    "ValueError": ValueError,
+    "TypeError": TypeError,
+}
 
 
 def _kind(e: Exception) -> str:
     """The name the other ranks raise `e` as: the first of `_RAISED_AS` it is, else RuntimeError."""
-    return next((name for name, t in _RAISED_AS.items() if isinstance(e, t)), "RuntimeError")
+    return next(
+        (name for name, t in _RAISED_AS.items() if isinstance(e, t)), "RuntimeError"
+    )
 
 
 _T = TypeVar("_T")
@@ -1261,7 +1515,9 @@ def _node_ranks(comm: Comm) -> int:
 def _check_own_device(comm: Comm, xp: ModuleType) -> None:
     """Refuse, on every rank, two ranks on one GPU: each would count its free memory as its own. Collective."""
     ids = comm.allgather((socket.gethostname(), xp.cuda.Device().pci_bus_id))
-    twice = next(((ids.index(i), r) for r, i in enumerate(ids) if ids.index(i) != r), None)
+    twice = next(
+        ((ids.index(i), r) for r, i in enumerate(ids) if ids.index(i) != r), None
+    )
     if twice is not None:
         raise RuntimeError(
             f"dets_from_mps: ranks {twice[0]} and {twice[1]} share the GPU {ids[twice[1]][1]} of "
@@ -1283,15 +1539,27 @@ def _gather_merged(
     rank, counts = comm.Get_rank(), comm.allgather(len(coeff))
     n = sum(counts) if max_dets is None else min(sum(counts), max_dets)
     # the other ranks' shares, and the result
-    need = (sum(counts) - counts[0]) * (rows.itemsize * rows.shape[1] + 8) + n * (24 if packed else norb + 8)
-    _agreed(comm, lambda: None if rank else _check_host(need, "the ranks' determinants, merged on rank 0", ranks))
+    need = (sum(counts) - counts[0]) * (rows.itemsize * rows.shape[1] + 8) + n * (
+        24 if packed else norb + 8
+    )
+    _agreed(
+        comm,
+        lambda: (
+            None
+            if rank
+            else _check_host(need, "the ranks' determinants, merged on rank 0", ranks)
+        ),
+    )
     if rank:
         _send(comm, rows, 0)
         _send(comm, coeff, 0)
         return None
     parts = [(rows, coeff)]
     for r in range(1, len(counts)):
-        part = (np.empty((counts[r], rows.shape[1]), dtype=rows.dtype), np.empty(counts[r]))
+        part = (
+            np.empty((counts[r], rows.shape[1]), dtype=rows.dtype),
+            np.empty(counts[r]),
+        )
         for a in part:
             _recv(comm, a, r)
         parts.append(part)
@@ -1322,8 +1590,11 @@ def _global_cut(comm: Comm, coeff: np.ndarray, max_dets: int) -> int:
     if sum(comm.allgather(len(coeff))) <= max_dets:
         return len(coeff)
 
-    def reach(bits: int, ties: bool = True) -> int:  # this rank's rows above the magnitude, or at it
-        return _run_end(coeff, 0, float(np.array(bits, dtype=np.int64).view(np.float64)), ties)
+    # this rank's rows above the magnitude, or at it
+    def reach(bits: int, ties: bool = True) -> int:
+        return _run_end(
+            coeff, 0, float(np.array(bits, dtype=np.int64).view(np.float64)), ties
+        )
 
     lo, hi = 0, int(np.array(np.inf).view(np.int64))
     while lo < hi:  # the largest magnitude `max_dets` rows reach
@@ -1334,16 +1605,26 @@ def _global_cut(comm: Comm, coeff: np.ndarray, max_dets: int) -> int:
             hi = mid - 1
     above, at = reach(lo, False), reach(lo)
     counts = comm.allgather((above, at - above))
-    left = max_dets - sum(a for a, _ in counts) - sum(t for _, t in counts[: comm.Get_rank()])
+    left = (
+        max_dets
+        - sum(a for a, _ in counts)
+        - sum(t for _, t in counts[: comm.Get_rank()])
+    )
     return above + min(at - above, max(0, left))
 
 
 def _threads() -> int:
     """The CPUs this process may run on."""
-    return len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1
+    return (
+        len(os.sched_getaffinity(0))
+        if hasattr(os, "sched_getaffinity")
+        else os.cpu_count() or 1
+    )
 
 
-def _in_threads(fn: Callable[[int, int], object], n: int, pool: ThreadPoolExecutor | None = None) -> None:
+def _in_threads(
+    fn: Callable[[int, int], object], n: int, pool: ThreadPoolExecutor | None = None
+) -> None:
     """``fn(lo, hi)`` over `n` rows in one block per CPU this process may run on, on `pool` if given."""
     step = max(1, -(-n // _threads()))
     if pool is None:
@@ -1356,7 +1637,9 @@ def _in_threads(fn: Callable[[int, int], object], n: int, pool: ThreadPoolExecut
 _STAGE_BYTES = 1 << 27  # bytes per pinned buffer of a host transfer
 
 
-def _to_host(a: np.ndarray, xp: ModuleType, out: np.ndarray | None = None) -> np.ndarray:
+def _to_host(
+    a: np.ndarray, xp: ModuleType, out: np.ndarray | None = None
+) -> np.ndarray:
     """A device array copied to the host, into `out` if given, through two pinned buffers.
 
     One buffer is filled from the device while threads copy the other into the host array,
@@ -1371,17 +1654,22 @@ def _to_host(a: np.ndarray, xp: ModuleType, out: np.ndarray | None = None) -> np
     if a.size:
         src = xp.ascontiguousarray(a).reshape(-1).view(np.uint8)
         dst = out.reshape(-1).view(np.uint8)
-        stream = xp.cuda.get_current_stream()  # ordered after the kernels that wrote `a`
+        # ordered after the kernels that wrote `a`
+        stream = xp.cuda.get_current_stream()
         _staged(
             len(src),
-            lambda lo, hi, buf: src[lo:hi].get(out=buf[: hi - lo], stream=stream, blocking=False),
+            lambda lo, hi, buf: src[lo:hi].get(
+                out=buf[: hi - lo], stream=stream, blocking=False
+            ),
             lambda lo, hi, buf: np.copyto(dst[lo:hi], buf[: hi - lo]),
             xp,
         )
     return out
 
 
-def _to_device(a: np.ndarray, xp: ModuleType, out: np.ndarray | None = None) -> np.ndarray:
+def _to_device(
+    a: np.ndarray, xp: ModuleType, out: np.ndarray | None = None
+) -> np.ndarray:
     """A host array copied to the device, into `out` if given, through two pinned buffers: `_to_host` the other way."""
     if xp is np:
         return _host_copy(a, out)
@@ -1433,7 +1721,9 @@ def _staged(
     mems = [xp.cuda.alloc_pinned_memory(size) for _ in range(2)]
     bufs = [np.frombuffer(m, dtype=np.uint8, count=size) for m in mems]
     stream = xp.cuda.get_current_stream()
-    chunks = [(lo, min(lo + size, n), bufs[i % 2]) for i, lo in enumerate(range(0, n, size))]
+    chunks = [
+        (lo, min(lo + size, n), bufs[i % 2]) for i, lo in enumerate(range(0, n, size))
+    ]
     with ThreadPoolExecutor(_threads()) as pool:
 
         def host(lo: int, hi: int, buf: np.ndarray) -> None:
@@ -1495,19 +1785,30 @@ def _async_allocator(xp: ModuleType) -> Iterator[None]:
 
 
 def _finish_on_device(
-    occ: np.ndarray, dvals: np.ndarray, order: Order | None, max_dets: int | None, packed: bool, xp: ModuleType
+    occ: np.ndarray,
+    dvals: np.ndarray,
+    order: Order | None,
+    max_dets: int | None,
+    packed: bool,
+    xp: ModuleType,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Orbital order, sort and cut on the device; host arrays out, packed if asked, `_DEVICE_ROWS` at a time."""
     coeff = _order_on_device(occ, dvals, order, xp)
     rank = xp.argsort(-xp.abs(coeff), kind="stable")[:max_dets]
-    out = np.empty((len(rank), 2), dtype=np.uint64) if packed else np.empty((len(rank), occ.shape[1]), dtype=np.uint8)
+    out = (
+        np.empty((len(rank), 2), dtype=np.uint64)
+        if packed
+        else np.empty((len(rank), occ.shape[1]), dtype=np.uint8)
+    )
     for lo in range(0, len(rank), _DEVICE_ROWS):
         rows = occ[rank[lo : lo + _DEVICE_ROWS]]
         _to_host(_pack(rows, xp) if packed else rows, xp, out[lo : lo + _DEVICE_ROWS])
     return out, _to_host(coeff[rank], xp)
 
 
-def _order_on_device(occ: np.ndarray, dvals: np.ndarray, order: Order | None, xp: ModuleType) -> np.ndarray:
+def _order_on_device(
+    occ: np.ndarray, dvals: np.ndarray, order: Order | None, xp: ModuleType
+) -> np.ndarray:
     """The coefficients in orbital order, with `occ` put in orbital order in place, in blocks of `_DEVICE_ROWS`.
 
     `dvals` are in PySCF's sign already (`_device_site`); this adds `relabel_sign`.
@@ -1518,12 +1819,16 @@ def _order_on_device(occ: np.ndarray, dvals: np.ndarray, order: Order | None, xp
     inv = xp.asarray(np.argsort(np.asarray(order, dtype=np.int64)))
     for lo in range(0, len(occ), _DEVICE_ROWS):
         o = occ[lo : lo + _DEVICE_ROWS]
-        coeff[lo : lo + _DEVICE_ROWS] = dvals[lo : lo + _DEVICE_ROWS] * relabel_sign(o, order, xp)
+        coeff[lo : lo + _DEVICE_ROWS] = dvals[lo : lo + _DEVICE_ROWS] * relabel_sign(
+            o, order, xp
+        )
         occ[lo : lo + _DEVICE_ROWS] = o[:, inv]
     return coeff
 
 
-def _signed(occ: np.ndarray, dvals: np.ndarray, order: Order | None) -> tuple[np.ndarray, np.ndarray]:
+def _signed(
+    occ: np.ndarray, dvals: np.ndarray, order: Order | None
+) -> tuple[np.ndarray, np.ndarray]:
     """The host walk's ``(occ, dvals)`` in PySCF's convention and orbital order.
 
     `interleave_sign` lands in PySCF's convention, in site labels. The relabel is the second half
@@ -1534,7 +1839,9 @@ def _signed(occ: np.ndarray, dvals: np.ndarray, order: Order | None) -> tuple[np
     return (occ, coeff) if order is None else _to_orbital_order(occ, coeff, order)
 
 
-def _to_orbital_order(occ: np.ndarray, coeff: np.ndarray, order: Order) -> tuple[np.ndarray, np.ndarray]:
+def _to_orbital_order(
+    occ: np.ndarray, coeff: np.ndarray, order: Order
+) -> tuple[np.ndarray, np.ndarray]:
     """Site-order ``(occ, coeff)`` -> original orbital order, sign included."""
     inv = np.argsort(np.asarray(order, dtype=np.int64))
     return occ[:, inv], coeff * relabel_sign(occ, order)
@@ -1563,7 +1870,9 @@ def _pack(occ: np.ndarray, xp: ModuleType = np) -> np.ndarray:
         bits = xp.zeros((len(o), 2, 64), dtype=np.uint8)
         bits[:, 0, :norb] = o & 1
         bits[:, 1, :norb] = o >> 1
-        out[lo : lo + len(o)] = xp.packbits(bits.reshape(-1), bitorder="little").view("<u8").reshape(-1, 2)
+        out[lo : lo + len(o)] = (
+            xp.packbits(bits.reshape(-1), bitorder="little").view("<u8").reshape(-1, 2)
+        )
     return out
 
 
@@ -1577,7 +1886,9 @@ def _unpack(words: np.ndarray, norb: int, xp: ModuleType = np) -> np.ndarray:
     return out
 
 
-def format_dets(occ: np.ndarray, coeff: np.ndarray, show_limit: int | None = SHOW_LIMIT) -> str:
+def format_dets(
+    occ: np.ndarray, coeff: np.ndarray, show_limit: int | None = SHOW_LIMIT
+) -> str:
     """The first ``show_limit`` determinants as a table: string, coefficient, weight, cumulative.
 
     ``show_limit=None`` shows all of them. The cumulative column is how much of the wavefunction
@@ -1594,12 +1905,16 @@ def format_dets(occ: np.ndarray, coeff: np.ndarray, show_limit: int | None = SHO
     ]
     for k in range(shown):
         det = "".join("0ab2"[x] for x in occ[k])
-        out.append(f"{k:5d}  {det:<{max(11, occ.shape[1])}}  {coeff[k]:12.6f} {weight[k]:11.3e}  {cum[k]:10.6f}")
+        out.append(
+            f"{k:5d}  {det:<{max(11, occ.shape[1])}}  {coeff[k]:12.6f} {weight[k]:11.3e}  {cum[k]:10.6f}"
+        )
     if shown < len(coeff):
         out.append(f"... {len(coeff) - shown} more")
     return "\n".join(out)
 
 
-def print_dets(occ: np.ndarray, coeff: np.ndarray, show_limit: int | None = SHOW_LIMIT) -> None:
+def print_dets(
+    occ: np.ndarray, coeff: np.ndarray, show_limit: int | None = SHOW_LIMIT
+) -> None:
     """`format_dets`, printed. Printing is the whole function, hence the noqa."""
     print(format_dets(occ, coeff, show_limit))  # noqa: T201

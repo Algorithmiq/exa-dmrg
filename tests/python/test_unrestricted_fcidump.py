@@ -52,7 +52,11 @@ def _parse(path, ncas):
     rather than quietly ignored.
     """
     h1 = [np.zeros((ncas, ncas)), np.zeros((ncas, ncas))]
-    g = {"aa": np.zeros((ncas,) * 4), "ab": np.zeros((ncas,) * 4), "bb": np.zeros((ncas,) * 4)}
+    g = {
+        "aa": np.zeros((ncas,) * 4),
+        "ab": np.zeros((ncas,) * 4),
+        "bb": np.zeros((ncas,) * 4),
+    }
     ecore = None
     stray = []
 
@@ -155,7 +159,11 @@ class SyntheticRoundTrip(unittest.TestCase):
         rng = np.random.default_rng(20260814)
         n = cls.NCAS
         cls.h1 = (_sym(rng, n), _sym(rng, n))
-        cls.g = (_eri(rng, n, 6), _eri(rng, n, 6, other=_factor(rng, n, 6)), _eri(rng, n, 6))
+        cls.g = (
+            _eri(rng, n, 6),
+            _eri(rng, n, 6, other=_factor(rng, n, 6)),
+            _eri(rng, n, 6),
+        )
         cls.ecore = -7.25
 
         cls.tmp = tempfile.TemporaryDirectory()
@@ -168,7 +176,9 @@ class SyntheticRoundTrip(unittest.TestCase):
 
     def test_no_stray_spin_patterns(self):
         *_, stray = _parse(self.path, self.NCAS)
-        self.assertEqual(stray, [], "lines with a spin pattern the format does not allow")
+        self.assertEqual(
+            stray, [], "lines with a spin pattern the format does not allow"
+        )
 
     def test_one_body_blocks_round_trip(self):
         (a, b), _, _, _ = _parse(self.path, self.NCAS)
@@ -286,7 +296,11 @@ class Rejections(unittest.TestCase):
     def setUp(self):
         rng = np.random.default_rng(3)
         self.h1 = (_sym(rng, 3), _sym(rng, 3))
-        self.g = (_eri(rng, 3, 4), _eri(rng, 3, 4, other=_factor(rng, 3, 4)), _eri(rng, 3, 4))
+        self.g = (
+            _eri(rng, 3, 4),
+            _eri(rng, 3, 4, other=_factor(rng, 3, 4)),
+            _eri(rng, 3, 4),
+        )
         self.tmp = tempfile.TemporaryDirectory()
         self.path = os.path.join(self.tmp.name, "x.FCIDUMP")
 
@@ -306,7 +320,11 @@ class Tolerance(unittest.TestCase):
     def setUp(self):
         rng = np.random.default_rng(11)
         self.h1 = (_sym(rng, 3), _sym(rng, 3))
-        self.g = (_eri(rng, 3, 4), _eri(rng, 3, 4, other=_factor(rng, 3, 4)), _eri(rng, 3, 4))
+        self.g = (
+            _eri(rng, 3, 4),
+            _eri(rng, 3, 4, other=_factor(rng, 3, 4)),
+            _eri(rng, 3, 4),
+        )
         self.tmp = tempfile.TemporaryDirectory()
 
     def tearDown(self):

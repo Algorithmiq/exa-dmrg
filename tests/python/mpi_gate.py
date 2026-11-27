@@ -65,7 +65,12 @@ def _int_env(*names):
 
 # Where a batch system leaves the list of nodes this job owns, one host per line. Checked in
 # order, and GPU_DMRG_TEST_HOSTFILE first so a site with none of the others can still say what to use.
-HOSTFILE_ENV = ("GPU_DMRG_TEST_HOSTFILE", "PBS_NODEFILE", "LSB_DJOB_HOSTFILE", "HOSTFILE")
+HOSTFILE_ENV = (
+    "GPU_DMRG_TEST_HOSTFILE",
+    "PBS_NODEFILE",
+    "LSB_DJOB_HOSTFILE",
+    "HOSTFILE",
+)
 
 # Node counts the same systems export, for the case where the hostfile is absent but a count is
 # not. Slurm exports a count and a compressed nodelist that only `scontrol` can expand, which is
@@ -86,7 +91,9 @@ def hosts_in(path):
     """The distinct hostnames in a hostfile. One per line, possibly with trailing slot fields."""
     try:
         with open(path) as fh:
-            return sorted({ln.split()[0] for ln in fh if ln.strip() and not ln.startswith("#")})
+            return sorted(
+                {ln.split()[0] for ln in fh if ln.strip() and not ln.startswith("#")}
+            )
     except OSError:
         return []
 
@@ -109,7 +116,10 @@ def in_slurm_step():
     SLURM_STEP_ID may: a site that exports it in the batch step would make the gate skip from
     the place it is meant to be run.
     """
-    return bool(os.environ.get("SLURM_STEP_LAUNCHER_PORT") or os.environ.get("SLURM_SRUN_COMM_HOST"))
+    return bool(
+        os.environ.get("SLURM_STEP_LAUNCHER_PORT")
+        or os.environ.get("SLURM_SRUN_COMM_HOST")
+    )
 
 
 def multinode_launches(np_, nodes, launcher):
@@ -135,7 +145,13 @@ def multinode_launches(np_, nodes, launcher):
         and _int_env("SLURM_JOB_NUM_NODES", "SLURM_NNODES") >= nodes
         and not in_slurm_step()
     ):
-        srun = ["srun", "--nodes=%d" % nodes, "--ntasks=%d" % np_, "--ntasks-per-node=%d" % per_node, "--label"]
+        srun = [
+            "srun",
+            "--nodes=%d" % nodes,
+            "--ntasks=%d" % np_,
+            "--ntasks-per-node=%d" % per_node,
+            "--label",
+        ]
         # Site-specific and overridable; an empty value asks srun for its own default rather than
         # forcing a PMI flavour that may not be built in.
         pmi = os.environ.get("GPU_DMRG_TEST_SRUN_MPI", "pmix_v3")
@@ -149,7 +165,17 @@ def multinode_launches(np_, nodes, launcher):
             # without it a launcher is free to pack every rank onto the first node, which is the
             # single-node layout the gate already has.
             out.append(
-                [mpi, "-np", str(np_), "--hostfile", path, "--map-by", "ppr:%d:node" % per_node, "--bind-to", "none"]
+                [
+                    mpi,
+                    "-np",
+                    str(np_),
+                    "--hostfile",
+                    path,
+                    "--map-by",
+                    "ppr:%d:node" % per_node,
+                    "--bind-to",
+                    "none",
+                ]
             )
             out.append([mpi, "-n", str(np_), "-f", path, "-ppn", str(per_node)])
             out.append([mpi, "-np", str(np_), "--hostfile", path])
@@ -174,7 +200,8 @@ def multinode_skip_reason(nodes):
         )
     return (
         "no usable multi-node launcher: srun is absent or unusable here and no hostfile is "
-        "exported (%s), so mpirun cannot be told which nodes to use. See tests/multinode/" % "/".join(HOSTFILE_ENV)
+        "exported (%s), so mpirun cannot be told which nodes to use. See tests/multinode/"
+        % "/".join(HOSTFILE_ENV)
     )
 
 
@@ -187,7 +214,10 @@ def launcher_probe_failure(argv, timeout=120):
         return "no `true` on PATH to probe the launcher with"
     try:
         done = subprocess.run(  # noqa: S603 -- argv is the gate's own launcher, probe came from shutil.which
-            [*argv, probe], timeout=timeout, stdout=subprocess.PIPE, stderr=subprocess.STDOUT
+            [*argv, probe],
+            timeout=timeout,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
         )
     except subprocess.TimeoutExpired:
         return "the launcher did not finish a `true` probe within %d s" % (timeout,)
@@ -196,7 +226,10 @@ def launcher_probe_failure(argv, timeout=120):
     if done.returncode != 0:
         tail = done.stdout.decode("utf-8", "replace").strip().splitlines()
         detail = tail[-1] if tail else "no output"
-        return "the launcher exited %d on a `true` probe: %s" % (done.returncode, detail)
+        return "the launcher exited %d on a `true` probe: %s" % (
+            done.returncode,
+            detail,
+        )
     return None
 
 
@@ -227,10 +260,16 @@ def run(argv, timeout):
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--np", type=int, required=True, help="total ranks")
-    ap.add_argument("--nodes", type=int, default=1, help="nodes to span; > 1 needs an allocation")
-    ap.add_argument("--timeout", type=int, default=900, help="seconds before the gate fails")
+    ap.add_argument(
+        "--nodes", type=int, default=1, help="nodes to span; > 1 needs an allocation"
+    )
+    ap.add_argument(
+        "--timeout", type=int, default=900, help="seconds before the gate fails"
+    )
     ap.add_argument("--launcher", default="", help="mpiexec, as CMake found it")
-    ap.add_argument("--numproc-flag", default="-n", help="its rank-count flag, as CMake found it")
+    ap.add_argument(
+        "--numproc-flag", default="-n", help="its rank-count flag, as CMake found it"
+    )
     ap.add_argument("cmd", nargs=argparse.REMAINDER)
     args = ap.parse_args()
 
@@ -242,21 +281,35 @@ def main():
     if args.nodes > 1:
         candidates = multinode_launches(args.np, args.nodes, args.launcher)
         if not candidates:
-            return skip("%d ranks over %d nodes: %s" % (args.np, args.nodes, multinode_skip_reason(args.nodes)))
+            return skip(
+                "%d ranks over %d nodes: %s"
+                % (args.np, args.nodes, multinode_skip_reason(args.nodes))
+            )
         launch, reason = None, None
         for cand in candidates:
             reason = launcher_probe_failure(cand)
             if reason is None:
                 launch = cand
                 break
-            print("[mpi_gate] %s rejected the layout, trying the next spelling: %s" % (cand[0], reason), flush=True)
+            print(
+                "[mpi_gate] %s rejected the layout, trying the next spelling: %s"
+                % (cand[0], reason),
+                flush=True,
+            )
     else:
         launcher = args.launcher or shutil.which("mpirun") or shutil.which("mpiexec")
         if not launcher:
             return skip("%d ranks: no MPI launcher found (mpirun/mpiexec)" % args.np)
         # --oversubscribe so a 2-rank gate runs on a 1-core CI box; --bind-to none keeps OpenMP
         # off a single core. Both are OpenMPI spellings, hence the fallback below.
-        launch = [launcher, args.numproc_flag, str(args.np), "--bind-to", "none", "--oversubscribe"]
+        launch = [
+            launcher,
+            args.numproc_flag,
+            str(args.np),
+            "--bind-to",
+            "none",
+            "--oversubscribe",
+        ]
 
         reason = launcher_probe_failure(launch)
         if reason is not None:
@@ -265,7 +318,10 @@ def main():
             # working box.
             bare = launch[:3]
             if launcher_probe_failure(bare) is None:
-                print("[mpi_gate] launcher rejected --bind-to/--oversubscribe; running bare", flush=True)
+                print(
+                    "[mpi_gate] launcher rejected --bind-to/--oversubscribe; running bare",
+                    flush=True,
+                )
                 launch, reason = bare, None
     if launch is None or reason is not None:
         return skip("%d rank(s) over %d node(s): %s" % (args.np, args.nodes, reason))

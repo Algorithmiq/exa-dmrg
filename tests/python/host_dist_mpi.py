@@ -27,7 +27,13 @@ import tempfile
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "python"))
+sys.path.insert(
+    0,
+    os.path.join(
+        os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+        "python",
+    ),
+)
 
 from _common import compop_importable
 from mpi4py import MPI
@@ -37,7 +43,10 @@ RANK = COMM.Get_rank()
 SIZE = COMM.Get_size()
 FAILURES: list[str] = []
 # per symmetry: near-exact, yet the centre blocks of N2 (up to 1024 states) truncate
-M = {"u1": int(os.environ.get("HOST_DIST_M", "200")), "su2": int(os.environ.get("HOST_DIST_M_SU2", "100"))}
+M = {
+    "u1": int(os.environ.get("HOST_DIST_M", "200")),
+    "su2": int(os.environ.get("HOST_DIST_M_SU2", "100")),
+}
 SWEEPS = int(os.environ.get("HOST_DIST_SWEEPS", "6"))
 
 
@@ -71,8 +80,22 @@ def n2_integrals() -> tuple[np.ndarray, np.ndarray, float]:
     return COMM.bcast(data, root=0)
 
 
-def solve(q, h1: np.ndarray, g2: np.ndarray, ecore: float, sym: str, comm, scratch: str) -> tuple[float, np.ndarray]:
-    s = q.Dmrg(h1, g2, ecore, 14, 0, sym=sym, gpu=False, ooc=True, scratch_dir=scratch, comm=comm, n_threads=2)
+def solve(
+    q, h1: np.ndarray, g2: np.ndarray, ecore: float, sym: str, comm, scratch: str
+) -> tuple[float, np.ndarray]:
+    s = q.Dmrg(
+        h1,
+        g2,
+        ecore,
+        14,
+        0,
+        sym=sym,
+        gpu=False,
+        ooc=True,
+        scratch_dir=scratch,
+        comm=comm,
+        n_threads=2,
+    )
     e, _ = s.compute(max_bond=M[sym], n_sweeps=SWEEPS, warmup_bond=M[sym], e_conv=0.0)
     dm1 = np.asarray(s.make_rdm1()[0])
     s.cleanup()
@@ -88,20 +111,38 @@ def main() -> int:
     h1, g2, ecore = n2_integrals()
     root = os.environ.get("TMPDIR") or tempfile.gettempdir()
     for sym in os.environ.get("HOST_DIST_SYMS", "u1,su2").split(","):
-        ew, dw = solve(q, h1, g2, ecore, sym, COMM, os.path.join(root, f"host_dist_world_{sym}"))
+        ew, dw = solve(
+            q, h1, g2, ecore, sym, COMM, os.path.join(root, f"host_dist_world_{sym}")
+        )
         es, ds = None, None
         if RANK == 0:
-            es, ds = solve(q, h1, g2, ecore, sym, MPI.COMM_SELF, os.path.join(root, f"host_dist_self_{sym}"))
+            es, ds = solve(
+                q,
+                h1,
+                g2,
+                ecore,
+                sym,
+                MPI.COMM_SELF,
+                os.path.join(root, f"host_dist_self_{sym}"),
+            )
         COMM.Barrier()
         es, ds = COMM.bcast((es, ds), root=0)
-        check(len(set(COMM.allgather(ew))) == 1, f"{sym}: the world energy is the same on every rank", f"E = {ew:.12f}")
+        check(
+            len(set(COMM.allgather(ew))) == 1,
+            f"{sym}: the world energy is the same on every rank",
+            f"E = {ew:.12f}",
+        )
         check(
             abs(es - ew) < 1e-9,
             f"{sym}: the world energy equals the one-rank energy",
             f"|dE| = {abs(es - ew):.1e} (world {ew:.12f}, one rank {es:.12f})",
         )
         dd = float(np.abs(dw - ds).max())
-        check(dd < 1e-6, f"{sym}: the world 1-RDM equals the one-rank one", f"max |dD| = {dd:.1e}")
+        check(
+            dd < 1e-6,
+            f"{sym}: the world 1-RDM equals the one-rank one",
+            f"max |dD| = {dd:.1e}",
+        )
     bad = COMM.allreduce(len(FAILURES), op=MPI.MAX)
     say("host_dist_mpi: " + ("passed" if bad == 0 else f"{bad} failure(s)"))
     return 1 if bad else 0

@@ -28,15 +28,21 @@ M = 32
 
 q = _import_compop()
 if not q.gpu_device_count():
-    print("SKIP: no GPU. The engine is GPU-only and a GPU build without a card falls back to CPU stubs (issue #19).")
+    print(
+        "SKIP: no GPU. The engine is GPU-only and a GPU build without a card falls back to CPU stubs (issue #19)."
+    )
     sys.exit(0)
 
-mol = gto.M(atom="O 0 0 0; H 0 -0.757 0.587; H 0 0.757 0.587", basis="sto-3g", verbose=0)
+mol = gto.M(
+    atom="O 0 0 0; H 0 -0.757 0.587; H 0 0.757 0.587", basis="sto-3g", verbose=0
+)
 mf = scf.RHF(mol).run()
 norb = mf.mo_coeff.shape[1]
 with lib.with_omp_threads(1):  # issue #6: threaded transforms wobble at 1e-8
     h1e = numpy.ascontiguousarray(mf.mo_coeff.T @ mf.get_hcore() @ mf.mo_coeff)
-    eri = numpy.ascontiguousarray(ao2mo.restore(1, ao2mo.kernel(mol, mf.mo_coeff), norb))
+    eri = numpy.ascontiguousarray(
+        ao2mo.restore(1, ao2mo.kernel(mol, mf.mo_coeff), norb)
+    )
 ecore = float(mol.energy_nuc())
 
 # ---- write a CISD MPS
@@ -62,5 +68,7 @@ print("\nH2O/STO-3G, max_bond %d" % M)
 print("converged             E = %.12f" % e_conv)
 print("1 sweep from the file E = %.12f  (%+.2e)" % (e_trial, e_trial - e_conv))
 print("1 sweep cold          E = %.12f  (%+.2e)" % (e_cold, e_cold - e_conv))
-print("\nA trial MPS chooses which basin the sweeps start in; it does not give them a way")
+print(
+    "\nA trial MPS chooses which basin the sweeps start in; it does not give them a way"
+)
 print("to leave one (issue #5). Pass noise= to trial_mps() for that.")

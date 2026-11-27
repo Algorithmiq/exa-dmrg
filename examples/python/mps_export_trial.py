@@ -30,7 +30,12 @@ import tempfile
 
 import numpy
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, os.pardir, "python"))
+sys.path.insert(
+    0,
+    os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), os.pardir, os.pardir, "python"
+    ),
+)
 
 from gpu_dmrg._engine import _import_compop
 from gpu_dmrg.state import Mps
@@ -52,7 +57,9 @@ def rotate(h1, g2, theta=0.05):
         u[:, p], u[:, p + 1] = c * cp - s * cq, s * cp + c * cq
     return (
         numpy.ascontiguousarray(u.T @ h1 @ u),
-        numpy.ascontiguousarray(numpy.einsum("pqrs,pi,qj,rk,sl->ijkl", g2, u, u, u, u, optimize=True)),
+        numpy.ascontiguousarray(
+            numpy.einsum("pqrs,pi,qj,rk,sl->ijkl", g2, u, u, u, u, optimize=True)
+        ),
     )
 
 
@@ -74,23 +81,32 @@ src = q.Dmrg(h1, g2, ecore, NELECAS, 0, gpu=True)
 e_ref, _ = src.compute(M, SWEEPS, warmup_bond=M // 2, e_conv=E_CONV)
 iso = src.export_isometries()  # sites 1..K-2, right-canonical
 path = os.path.join(tempfile.gettempdir(), "n2_iso.npz")
-Mps.from_isometries(iso, NCAS, n_elec=NELECAS, two_sz=0, source="converged sweep").save(path)
+Mps.from_isometries(iso, NCAS, n_elec=NELECAS, two_sz=0, source="converged sweep").save(
+    path
+)
 
 print("converged            : E = %.12f  (%d sweeps)" % (e_ref, src.sweeps_done()))
-print("exported             : %d sites, C shapes %s" % (len(iso), ", ".join("%dx%d" % c.shape for c, _, _ in iso)))
+print(
+    "exported             : %d sites, C shapes %s"
+    % (len(iso), ", ".join("%dx%d" % c.shape for c, _, _ in iso))
+)
 print("saved                : %s  (%.0f KiB)" % (path, os.path.getsize(path) / 1024))
 print("reloaded             : %r" % Mps.load(path))
 
 
 # ---- same Hamiltonian, one sweep each: does the state survive the file?
-s = q.Dmrg(h1, g2, ecore, NELECAS, 0, gpu=True)  # a session that never computed anything
+# a session that never computed anything
+s = q.Dmrg(h1, g2, ecore, NELECAS, 0, gpu=True)
 e_trial1, _ = s.trial_mps(Mps.load(path).isometries(), M, 1)
 s.cleanup()
 s = q.Dmrg(h1, g2, ecore, NELECAS, 0, gpu=True)
 e_cold1, _ = s.compute(M, 1, M // 2)
 s.cleanup()
 
-print("\nsame H, 1 sweep from the file : E = %.12f  (%+.2e from converged)" % (e_trial1, e_trial1 - e_ref))
+print(
+    "\nsame H, 1 sweep from the file : E = %.12f  (%+.2e from converged)"
+    % (e_trial1, e_trial1 - e_ref)
+)
 print("same H, 1 sweep cold          : E = %.12f  (%+.2e)" % (e_cold1, e_cold1 - e_ref))
 
 
@@ -113,9 +129,22 @@ os.remove(path)
 
 print("\nrotated H, cold       : E = %.12f  (%d sweeps)" % (e_cold, sw_cold))
 print("rotated H, restart()  : E = %.12f  (%d sweeps)" % (e_restart, sw_restart))
-print("rotated H, from file  : E = %.12f  (%+.2e vs restart)" % (e_file, e_file - e_restart))
-print("\nrestart() and trial_mps() are the same trial start; any residual between them is the")
-print("retained Psi that restart() passes to the first Davidson solve and a fresh one does not.")
-print("Cold and trial need not agree at a truncated M — a trial MPS decides which fixed point a")
-print("noiseless sweep finds (issue #5), which is why both restart flags are opt-in. Pass a")
-print("noise= schedule to trial_mps()/restart() to let the sweeps leave the basin they land in.")
+print(
+    "rotated H, from file  : E = %.12f  (%+.2e vs restart)"
+    % (e_file, e_file - e_restart)
+)
+print(
+    "\nrestart() and trial_mps() are the same trial start; any residual between them is the"
+)
+print(
+    "retained Psi that restart() passes to the first Davidson solve and a fresh one does not."
+)
+print(
+    "Cold and trial need not agree at a truncated M — a trial MPS decides which fixed point a"
+)
+print(
+    "noiseless sweep finds (issue #5), which is why both restart flags are opt-in. Pass a"
+)
+print(
+    "noise= schedule to trial_mps()/restart() to let the sweeps leave the basin they land in."
+)

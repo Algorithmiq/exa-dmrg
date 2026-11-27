@@ -30,24 +30,37 @@ AB_TO_6 = [3, 3, 3, 3, 0, 0, 3]  # ... both:        orbital 6 is doubly
 
 # ---- a guess that never populates the last orbital: refused
 narrow = Mps.from_ci(
-    (numpy.array([HF, A_TO_5], dtype=numpy.uint8), numpy.array([0.97, 0.20])), NORB, source="hand-built, narrow"
+    (numpy.array([HF, A_TO_5], dtype=numpy.uint8), numpy.array([0.97, 0.20])),
+    NORB,
+    source="hand-built, narrow",
 )
 print("narrow guess  %r" % narrow)
 print("              last bond %s" % narrow.bond_qs[-2])
 try:
     narrow.isometries()
 except ValueError as e:
-    print("              isometries refused: %s" % str(e).split(". ")[0].split(": ", 1)[1])
+    print(
+        "              isometries refused: %s" % str(e).split(". ")[0].split(": ", 1)[1]
+    )
 
 # ---- the same guess, extended until orbital 6 appears empty, alpha, beta and doubly
 dets = numpy.array([HF, A_TO_5, A_TO_6, B_TO_6, AB_TO_6], dtype=numpy.uint8)
 coeff = numpy.array([0.97, 0.20, 0.08, 0.08, 0.03])
 coeff /= numpy.linalg.norm(coeff)  # site 0 carries whatever norm you hand in, so an
-mps = Mps.from_ci((dets, coeff), NORB, source="hand-built")  # unnormalized guess shows up there
+# unnormalized guess shows up there
+mps = Mps.from_ci((dets, coeff), NORB, source="hand-built")
 iso = mps.isometries()
 print("\nfull guess    %r" % mps)
 print("              last bond %s" % mps.bond_qs[-2])
 sites = [t for t in iso["sites"] if t is not None]
-print("              isometries OK, %d sites, shapes %s" % (len(sites), ", ".join("%dx%dx%d" % t.shape for t in sites)))
-print("              canonical %.1e   discarded %.1e" % (max(mps.canonical_error()), mps.meta["discarded"]))
-print("\nHand it to a fresh session with Dmrg.trial_mps(iso, max_bond, n_sweeps) -- see 05.")
+print(
+    "              isometries OK, %d sites, shapes %s"
+    % (len(sites), ", ".join("%dx%dx%d" % t.shape for t in sites))
+)
+print(
+    "              canonical %.1e   discarded %.1e"
+    % (max(mps.canonical_error()), mps.meta["discarded"])
+)
+print(
+    "\nHand it to a fresh session with Dmrg.trial_mps(iso, max_bond, n_sweeps) -- see 05."
+)

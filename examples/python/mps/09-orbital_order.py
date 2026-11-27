@@ -30,7 +30,8 @@ with lib.with_omp_threads(1):  # issue #6: threaded transforms are not bit-stabl
     eri = np.ascontiguousarray(ao2mo.restore(1, ao2mo.kernel(mol, mf.mo_coeff), norb))
 ecore = float(mol.energy_nuc())
 
-order = np.random.default_rng(7).permutation(norb)  # site k holds original orbital order[k]
+# site k holds original orbital order[k]
+order = np.random.default_rng(7).permutation(norb)
 e_fci, fcivec = direct_spin1.kernel(h1e, eri, norb, nelec, ecore=ecore)
 print("LiH/STO-3G  norb %d  nelec %s" % (norb, nelec))
 print("orbital order applied to the integrals: %s" % order.tolist())
@@ -39,7 +40,14 @@ print("E(FCI)  = %.12f" % e_fci)
 
 def solve(h, g, tag):
     """One DMRG run, returned as an Mps."""
-    s = compop.Dmrg(np.ascontiguousarray(h), np.ascontiguousarray(g), ecore, sum(nelec), nelec[0] - nelec[1], gpu=True)
+    s = compop.Dmrg(
+        np.ascontiguousarray(h),
+        np.ascontiguousarray(g),
+        ecore,
+        sum(nelec),
+        nelec[0] - nelec[1],
+        gpu=True,
+    )
     try:
         e = s.compute(BOND, SWEEPS)[0]
         mps = Mps.from_engine(s.export_state())
@@ -50,7 +58,9 @@ def solve(h, g, tag):
 
 
 mps_og = solve(h1e, eri, "og order")
-mps_p = solve(h1e[np.ix_(order, order)], eri[np.ix_(order, order, order, order)], "permuted")
+mps_p = solve(
+    h1e[np.ix_(order, order)], eri[np.ix_(order, order, order, order)], "permuted"
+)
 
 # The three read-outs. Only the third is comparable with anything outside this script.
 og = mps_og.dets(coeff_cutoff=CUT)
@@ -72,7 +82,9 @@ for k in range(6):
 
 def agreement(occ, coeff, tag):
     """How much of pyscf's own determinant list this read-out reproduces."""
-    ref_occ, ref_c = ci_to_mps.as_dets(ci_to_mps.ci_to_dets(fcivec, norb, nelec, tol=CUT), norb)
+    ref_occ, ref_c = ci_to_mps.as_dets(
+        ci_to_mps.ci_to_dets(fcivec, norb, nelec, tol=CUT), norb
+    )
     ref = {tuple(r): c for r, c in zip(ref_occ, ref_c)}
     got = {tuple(r): c for r, c in zip(occ, coeff)}
     both = sorted(set(ref) & set(got), key=lambda k: -abs(ref[k]))
@@ -81,7 +93,10 @@ def agreement(occ, coeff, tag):
         return
     gauge = np.sign(ref[both[0]] * got[both[0]])
     ok = sum(1 for k in both if abs(gauge * got[k] - ref[k]) < 1e-6)
-    print("%-22s shared %3d/%3d   coefficients agreeing %3d" % (tag, len(both), len(ref), ok))
+    print(
+        "%-22s shared %3d/%3d   coefficients agreeing %3d"
+        % (tag, len(both), len(ref), ok)
+    )
 
 
 print()

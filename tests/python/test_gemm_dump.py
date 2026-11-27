@@ -60,7 +60,9 @@ def solve(ham, sym: str, tuning: dict) -> float:
 def replay_binary():
     import _compop as q
 
-    path = os.path.join(os.path.dirname(os.path.abspath(q.__file__)), "compop_gemm_replay")
+    path = os.path.join(
+        os.path.dirname(os.path.abspath(q.__file__)), "compop_gemm_replay"
+    )
     return path if os.path.exists(path) else None
 
 
@@ -74,7 +76,9 @@ def test_dump_changes_nothing_and_replays(ham, sym, monkeypatch):
         files = sorted(glob.glob("gemm_s3_*.gdump"))
         assert e_on == e_off
         # sweep 3 is a forward half: one executor per selected bond on rank 0
-        assert sorted({re.match(r"gemm_s3_f(\d+)_r0_\d+\.gdump", f).group(1) for f in files}) == [str(b) for b in BONDS]
+        assert sorted(
+            {re.match(r"gemm_s3_f(\d+)_r0_\d+\.gdump", f).group(1) for f in files}
+        ) == [str(b) for b in BONDS]
         exe = replay_binary()
         if exe is None:
             pytest.skip("compop_gemm_replay was not built")
@@ -88,7 +92,10 @@ def test_dump_changes_nothing_and_replays(ham, sym, monkeypatch):
         assert "applies" in out.stdout  # the run's measurement record
         rel = re.search(r"chunk-0 V vs batched: rel (\S+)", out.stdout)
         assert rel is not None and float(rel.group(1)) < 1e-12, out.stdout
-        graph = re.search(r"one CUDA graph per pass .*U and V vs batched: (\d+) of \d+ values differ", out.stdout)
+        graph = re.search(
+            r"one CUDA graph per pass .*U and V vs batched: (\d+) of \d+ values differ",
+            out.stdout,
+        )
         assert graph is not None and graph.group(1) == "0", out.stdout
 
 

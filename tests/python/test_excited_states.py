@@ -200,7 +200,9 @@ def test_rdms_per_root_are_fci(cell, rdm_run):
         if len(group) > 1:
             continue
         (i,) = group
-        (r1a, r1b), (r2aa, r2ab, r2bb) = fci.direct_spin1.make_rdm12s(cell["ci"][i], NCAS, NELEC)
+        (r1a, r1b), (r2aa, r2ab, r2bb) = fci.direct_spin1.make_rdm12s(
+            cell["ci"][i], NCAS, NELEC
+        )
         d1a, d1b = s.make_rdm1(root=i)
         d2aa, d2ab, d2bb = s.make_rdm2(root=i)
         for a, b in ((d1a, r1a), (d1b, r1b), (d2aa, r2aa), (d2ab, r2ab), (d2bb, r2bb)):
@@ -220,25 +222,35 @@ def test_state_averaged_rdms_are_the_weighted_sum(rdm_run):
         for c in range(len(sa)):
             ref = sum(w[i] * np.asarray(per[i][c]) for i in range(k))
             assert np.max(np.abs(np.asarray(sa[c]) - ref)) < 1e-12
-    assert np.max(np.abs(s.make_rdm1(spin_traced=True, average=True) - (sa1[0] + sa1[1]))) < 1e-12
+    assert (
+        np.max(np.abs(s.make_rdm1(spin_traced=True, average=True) - (sa1[0] + sa1[1])))
+        < 1e-12
+    )
 
 
 def test_u1_degenerate_cut_keeps_energies_and_spins(cell, capfd):
     from pyscf import fci
 
     e = cell["e"]
-    assert e[3] - e[2] < 1e-10 and e[2] - e[1] > GAP  # three roots split the pair of roots 2 and 3
+    # three roots split the pair of roots 2 and 3
+    assert e[3] - e[2] < 1e-10 and e[2] - e[1] > GAP
     spins = [fci.spin_op.spin_square0(cell["ci"][i], NCAS, NELEC)[0] for i in range(4)]
     assert abs(spins[2] - spins[3]) < 1e-8  # either member has the pair's spin
     capfd.readouterr()
     s, e_sa = run(cell, 3, True, tuning=TIGHT, max_bond=COMPLETE)
     try:
         err = capfd.readouterr().err
-        assert "the root above the 3 solved ones" in err and "final bond" in err, err[-2000:]
+        assert "the root above the 3 solved ones" in err and "final bond" in err, err[
+            -2000:
+        ]
         got = np.asarray(s.energies())
         assert np.max(np.abs(got - e[:3])) < 1e-9, got - e[:3]
         assert abs(e_sa - float(np.mean(got))) < 1e-12
         for i in range(3):
-            assert abs(s.measure_s2(root=i) - spins[i]) < 1e-8, (i, s.measure_s2(root=i), spins[i])
+            assert abs(s.measure_s2(root=i) - spins[i]) < 1e-8, (
+                i,
+                s.measure_s2(root=i),
+                spins[i],
+            )
     finally:
         s.cleanup()

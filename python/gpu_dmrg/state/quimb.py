@@ -63,7 +63,9 @@ def _bond(qn: list[QN]) -> tuple[np.ndarray, dict[tuple[int, int], int]]:
     return np.array(order, dtype=np.int64), widths
 
 
-def _offsets(widths: dict[tuple[int, int], int]) -> dict[tuple[int, int], tuple[int, int]]:
+def _offsets(
+    widths: dict[tuple[int, int], int],
+) -> dict[tuple[int, int], tuple[int, int]]:
     """Charge -> (start, stop) in the permuted bond."""
     out, at = {}, 0
     for c, w in widths.items():
@@ -72,7 +74,9 @@ def _offsets(widths: dict[tuple[int, int], int]) -> dict[tuple[int, int], tuple[
     return out
 
 
-def _site_array(t: np.ndarray, left: dict, right: dict, site: int, norb: int) -> U1U1FermionicArray:
+def _site_array(
+    t: np.ndarray, left: dict, right: dict, site: int, norb: int
+) -> U1U1FermionicArray:
     """One permuted site tensor -> a `U1U1FermionicArray`.
 
     ``label`` is the site, which symmray turns into a dummy mode on an odd-parity array -- site 0
@@ -98,15 +102,30 @@ def _site_array(t: np.ndarray, left: dict, right: dict, site: int, norb: int) ->
             if cr not in ro:
                 continue
             (l0, l1), (r0, r1) = lo[cl], ro[cr]
-            key = tuple(([cl] if not drop_left else []) + [p] + ([cr] if not drop_right else []))
-            shape = tuple(([l1 - l0] if not drop_left else []) + [1] + ([r1 - r0] if not drop_right else []))
-            blocks[key] = np.ascontiguousarray(t[l0:l1, n : n + 1, r0:r1].reshape(shape))
+            key = tuple(
+                ([cl] if not drop_left else []) + [p] + ([cr] if not drop_right else [])
+            )
+            shape = tuple(
+                ([l1 - l0] if not drop_left else [])
+                + [1]
+                + ([r1 - r0] if not drop_right else [])
+            )
+            blocks[key] = np.ascontiguousarray(
+                t[l0:l1, n : n + 1, r0:r1].reshape(shape)
+            )
 
     sym = sr.U1U1()
-    charges = {sym.combine(*(sym.sign(c, ix.dual) for c, ix in zip(key, idx))) for key in blocks}
+    charges = {
+        sym.combine(*(sym.sign(c, ix.dual) for c, ix in zip(key, idx)))
+        for key in blocks
+    }
     if len(charges) != 1:
-        raise ValueError(f"to_quimb: site {site} carries charges {sorted(charges)}, expected one")
-    return sr.U1U1FermionicArray(indices=tuple(idx), charge=charges.pop(), blocks=blocks, label=site)
+        raise ValueError(
+            f"to_quimb: site {site} carries charges {sorted(charges)}, expected one"
+        )
+    return sr.U1U1FermionicArray(
+        indices=tuple(idx), charge=charges.pop(), blocks=blocks, label=site
+    )
 
 
 def to_quimb(tensors: Tensors, bond_qs: BondQs) -> MatrixProductState:
@@ -115,7 +134,9 @@ def to_quimb(tensors: Tensors, bond_qs: BondQs) -> MatrixProductState:
 
     if any(t is None for t in tensors):
         missing = [k for k, t in enumerate(tensors) if t is None]
-        raise ValueError(f"to_quimb: needs a complete MPS, orbitals {missing} are absent")
+        raise ValueError(
+            f"to_quimb: needs a complete MPS, orbitals {missing} are absent"
+        )
     norb = len(tensors)
 
     bonds = [_bond(q) for q in bond_qs]
@@ -131,7 +152,9 @@ def to_quimb(tensors: Tensors, bond_qs: BondQs) -> MatrixProductState:
         seen[0] += 1
         return arrays[seen[0] - 1]
 
-    return qtn.MatrixProductState.from_fill_fn(fill, norb, bond_dim=None, phys_dim=4, shape="lpr")
+    return qtn.MatrixProductState.from_fill_fn(
+        fill, norb, bond_dim=None, phys_dim=4, shape="lpr"
+    )
 
 
 def from_quimb(mps: MatrixProductState) -> tuple[Tensors, BondQs]:
@@ -168,9 +191,12 @@ def from_quimb(mps: MatrixProductState) -> tuple[Tensors, BondQs]:
 
         for i, ix in enumerate(arr.indices):
             if i != pos:
-                bond_qs[k if i < pos else k + 1] = [_qn(c) for c, w in ix.chargemap.items() for _ in range(w)]
+                bond_qs[k if i < pos else k + 1] = [
+                    _qn(c) for c, w in ix.chargemap.items() for _ in range(w)
+                ]
 
-    c = mps[0].data.charge  # site 0 carries the total, its edge bond having been dropped
+    # site 0 carries the total, its edge bond having been dropped
+    c = mps[0].data.charge
     bond_qs[0] = [_qn((-int(c[0]), -int(c[1])))]
     bond_qs[norb] = [(0, 0)]
     return tensors, bond_qs

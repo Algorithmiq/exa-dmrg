@@ -8,14 +8,26 @@ import unittest
 
 from _common import requires_engine_cpu
 
-API_MD = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "docs", "content", "docs", "api.mdx")
+API_MD = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)),
+    "..",
+    "..",
+    "docs",
+    "content",
+    "docs",
+    "api.mdx",
+)
 
 
 def _documented() -> dict[str, str]:
     """tuning key -> environment variable, from the gate tables of docs/content/docs/api.mdx."""
     with open(API_MD) as f:
         text = f.read()
-    return dict(re.findall(r"^\| `([a-z_0-9]+)` \| `(COMPOP_[A-Z_0-9]+)` \|", text, re.MULTILINE))
+    return dict(
+        re.findall(
+            r"^\| `([a-z_0-9]+)` \| `(COMPOP_[A-Z_0-9]+)` \|", text, re.MULTILINE
+        )
+    )
 
 
 @requires_engine_cpu
@@ -43,7 +55,15 @@ class ConfigTable(unittest.TestCase):
 
         h1 = np.zeros((2, 2))
         g2 = np.zeros((2, 2, 2, 2))
-        _compop.Dmrg(h1, g2, 0.0, 2, 0, gpu=False, tuning={k: f["default"] for k, f in self.fields.items()})
+        _compop.Dmrg(
+            h1,
+            g2,
+            0.0,
+            2,
+            0,
+            gpu=False,
+            tuning={k: f["default"] for k, f in self.fields.items()},
+        )
         with self.assertRaises(RuntimeError):
             _compop.Dmrg(h1, g2, 0.0, 2, 0, gpu=False, tuning={"no_such_gate": 1})
 

@@ -62,7 +62,8 @@ def sync_orbitals(obj: CASObject, comm: Comm | None = None) -> CASObject:
         if comm.bcast(shapes, root=0) != shapes:
             raise ValueError(
                 "MPI rank %d disagrees with rank 0 about the shape of %s (%s here). The "
-                "ranks did not build the same mean field." % (comm.Get_rank(), name, shapes)
+                "ranks did not build the same mean field."
+                % (comm.Get_rank(), name, shapes)
             )
         for b in blocks:
             if b.flags["C_CONTIGUOUS"]:
@@ -128,7 +129,9 @@ class _SpinSquareLogged:
         log = logger.new_logger(self)
         sol = self.fcisolver
         if log.verbose >= logger.NOTE and isinstance(sol, DMRGCI) and sol.want_s2:
-            ss_cas, ss_core, ss_cross = _spin_square_parts(self, self.mo_coeff, self.ci, None)
+            ss_cas, ss_core, ss_cross = _spin_square_parts(
+                self, self.mo_coeff, self.ci, None
+            )
             log.note(
                 "S^2 of core = %.7f  S^2 of cas = %.7f  core-cas = %.7f  S^2 = %.7f",
                 ss_core,
@@ -147,7 +150,9 @@ class _RotateSynced:
         return _rank0_steps(_solver_comm(self), lambda: prior(*args, **kwargs))
 
 
-def _rank0_steps(comm: Comm | None, start: Callable[[], Iterator[Any]]) -> Iterator[Any]:
+def _rank0_steps(
+    comm: Comm | None, start: Callable[[], Iterator[Any]]
+) -> Iterator[Any]:
     """Yield the steps of ``start()``, run on rank 0 and broadcast to the others."""
     if comm is None or comm.Get_size() < 2:
         yield from start()
@@ -165,12 +170,17 @@ def _rank0_steps(comm: Comm | None, start: Callable[[], Iterator[Any]]) -> Itera
                 try:
                     sent = (None, next(gen))
                 except StopIteration:
-                    sent = (None, None)  # None is the sentinel: the generator is exhausted
+                    sent = (
+                        None,
+                        None,
+                    )  # None is the sentinel: the generator is exhausted
                 except Exception as exc:
                     sent = ("%s: %s" % (type(exc).__name__, exc), None)
             failure, step = comm.bcast(sent, root=0)
             if failure is not None:
-                raise RuntimeError("_sync_micro_: rotate_orb_cc failed on rank 0 (%s)" % failure)
+                raise RuntimeError(
+                    "_sync_micro_: rotate_orb_cc failed on rank 0 (%s)" % failure
+                )
             if step is None:
                 return
             yield step
@@ -221,7 +231,11 @@ def _sync_macro_(mc: CASObject) -> CASObject:
 
     def _bcast_mo(comm: Comm, mo: np.ndarray | Sequence[np.ndarray] | None) -> None:
         for b in mo if isinstance(mo, (tuple, list)) else [mo]:
-            if isinstance(b, np.ndarray) and b.dtype == np.double and b.flags["C_CONTIGUOUS"]:
+            if (
+                isinstance(b, np.ndarray)
+                and b.dtype == np.double
+                and b.flags["C_CONTIGUOUS"]
+            ):
                 comm.Bcast(b, root=0)  # in place: see the docstring
 
     prior_cb = getattr(mc, "callback", None)

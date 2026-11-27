@@ -28,8 +28,10 @@ class GateResult:
     """What a prediction gate found: the checked records per class and the failures."""
 
     checked: dict[str, int] = field(default_factory=dict)
-    worst: dict[str, float] = field(default_factory=dict)  # largest predicted/measured per class
-    least: dict[str, float] = field(default_factory=dict)  # smallest predicted/measured per class
+    # largest predicted/measured per class
+    worst: dict[str, float] = field(default_factory=dict)
+    # smallest predicted/measured per class
+    least: dict[str, float] = field(default_factory=dict)
     failures: list[str] = field(default_factory=list)
 
     def note(self, cls: str, ratio: float) -> None:
@@ -89,5 +91,7 @@ def prediction_gate(
             continue
         g.note(cls, ratio)
         if not ok:
-            g.failures.append(f"{cls}: {_where(r)} predicted {pred} measured {meas} ({ratio:.3f})")
+            g.failures.append(
+                f"{cls}: {_where(r)} predicted {pred} measured {meas} ({ratio:.3f})"
+            )
     return g

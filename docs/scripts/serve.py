@@ -27,7 +27,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         """
         local = pathlib.Path(super().translate_path(path))
         page = local.with_name(local.name + ".html")
-        no_file = not local.exists() or (local.is_dir() and not (local / "index.html").exists())
+        no_file = not local.exists() or (
+            local.is_dir() and not (local / "index.html").exists()
+        )
         if no_file and page.exists():
             return str(page)
         return str(local)

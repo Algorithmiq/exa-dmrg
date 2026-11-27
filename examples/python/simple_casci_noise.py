@@ -49,4 +49,7 @@ print(
     % (noisy.e_tot, abs(mycas_ref.e_tot - noisy.e_tot), noisy.fcisolver.sweeps_done())
 )
 print("Schedule: %s" % NOISE)
-print("<S^2> (measured, SZ engine): %.6f" % noisy.fcisolver.spin_square(noisy.ci, 6, noisy.nelecas)[0])
+print(
+    "<S^2> (measured, SZ engine): %.6f"
+    % noisy.fcisolver.spin_square(noisy.ci, 6, noisy.nelecas)[0]
+)

@@ -111,7 +111,11 @@ def core_cas_terms(mc):
     b = ca[:, nca : nca + ncas].T @ s @ cb[:, :ncb]
     dm1a, dm1b = mc.fcisolver.make_rdm1s(mc.ci, ncas, mc.nelecas)
     szsz = 0.5 * (nca - ncb) * (mc.nelecas[0] - mc.nelecas[1])
-    return -numpy.einsum("iq,is,qs->", a, a, dm1b) - numpy.einsum("pj,rj,pr->", b, b, dm1a) + szsz
+    return (
+        -numpy.einsum("iq,is,qs->", a, a, dm1b)
+        - numpy.einsum("pj,rj,pr->", b, b, dm1a)
+        + szsz
+    )
 
 
 def rdm_residual(mc, unrestricted):
@@ -168,7 +172,15 @@ def run_one(label, atom, spin, nelecas, ref_name):
 
     print(
         "  %-4s (%-4s) %-6s  E(HF) = %14.9f  E(CAS) = %.12f  dE = %.1e  dw = %.0e"
-        % (ref_name, got, "UCASCI" if unrestricted else "CASCI", e_hf, e_dmrg, abs(e_dmrg - e_ref), dw)
+        % (
+            ref_name,
+            got,
+            "UCASCI" if unrestricted else "CASCI",
+            e_hf,
+            e_dmrg,
+            abs(e_dmrg - e_ref),
+            dw,
+        )
     )
     row = {
         "label": label,
@@ -187,16 +199,28 @@ def run_one(label, atom, spin, nelecas, ref_name):
         "ss_bare": None,
     }
     if trusted:
-        row["ss_dmrg"] = spin_square(mc)[0]  # active (+ ab_ovlp, + core) when unrestricted
+        # active (+ ab_ovlp, + core) when unrestricted
+        row["ss_dmrg"] = spin_square(mc)[0]
         row["ss_bare"] = mc.fcisolver.spin_square(mc.ci, NCAS, mc.nelecas)[0]
         print(
             "        <S^2> = %.6f (pyscf %.6f, exact %.4f)  solver alone = %.6f%s"
-            % (row["ss_dmrg"], ss_ref, row["ss_exact"], row["ss_bare"], "" if unrestricted else "   [equal: Ca = Cb]")
+            % (
+                row["ss_dmrg"],
+                ss_ref,
+                row["ss_exact"],
+                row["ss_bare"],
+                "" if unrestricted else "   [equal: Ca = Cb]",
+            )
         )
         print("        RDM invariant ok (residual %.1e)" % resid)
     else:
-        print("        <S^2> DISCARDED -- RDM invariant FAILED, residual %.2e (tol %.0e)" % (resid, RDM_TOL))
-        print("        The energy above is still exact; the MEASUREMENT is not. That split")
+        print(
+            "        <S^2> DISCARDED -- RDM invariant FAILED, residual %.2e (tol %.0e)"
+            % (resid, RDM_TOL)
+        )
+        print(
+            "        The energy above is still exact; the MEASUREMENT is not. That split"
+        )
         print("        -- an exact energy whose own RDMs do not reproduce it -- is the")
         print("        signature of the retained-state defect fixed on 2026-08-05.")
         print("        dw == 0 here, so the invariant")
@@ -206,8 +230,13 @@ def run_one(label, atom, spin, nelecas, ref_name):
 
 rows = []
 for label, atom, spin, nelecas in CASES:
-    print("\n=== %s   CAS(%d,%d)   mol.spin = %d   max_bond = %d ===" % (label, NCAS, nelecas, spin, MAX_BOND))
-    rows.extend(run_one(label, atom, spin, nelecas, ref_name) for ref_name in REFERENCES)
+    print(
+        "\n=== %s   CAS(%d,%d)   mol.spin = %d   max_bond = %d ==="
+        % (label, NCAS, nelecas, spin, MAX_BOND)
+    )
+    rows.extend(
+        run_one(label, atom, spin, nelecas, ref_name) for ref_name in REFERENCES
+    )
 
 good = [r for r in rows if r["trusted"]]
 bad = [r for r in rows if not r["trusted"]]
@@ -216,7 +245,17 @@ bad = [r for r in rows if not r["trusted"]]
 print("\n" + "=" * 82)
 print(
     "%-11s %-5s %-6s %-6s %11s %9s %8s %8s %10s"
-    % ("system", "asked", "got", "class", "dE vs pyscf", "<S^2>", "exact", "bare", "RDMs")
+    % (
+        "system",
+        "asked",
+        "got",
+        "class",
+        "dE vs pyscf",
+        "<S^2>",
+        "exact",
+        "bare",
+        "RDMs",
+    )
 )
 print("-" * 82)
 for r in rows:
@@ -241,17 +280,34 @@ print("=" * 82)
 print("\n--- 0. Energies: exact in every row, independently of the RDM column ---")
 print(
     "    Worst deviation from pyscf: %.2e over %d rows, at dw = %.0e throughout."
-    % (max(abs(r["e_dmrg"] - r["e_ref"]) for r in rows), len(rows), max(r["dw"] for r in rows))
+    % (
+        max(abs(r["e_dmrg"] - r["e_ref"]) for r in rows),
+        len(rows),
+        max(r["dw"] for r in rows),
+    )
 )
-print("    max_bond = %d is the exact ceiling for %d active orbitals, so there is no" % (MAX_BOND, NCAS))
-print("    truncation to blame and this is the arithmetic floor. Note that the rows whose")
-print("    RDM check failed have exact energies too — the sweep and the measurement fail")
+print(
+    "    max_bond = %d is the exact ceiling for %d active orbitals, so there is no"
+    % (MAX_BOND, NCAS)
+)
+print(
+    "    truncation to blame and this is the arithmetic floor. Note that the rows whose"
+)
+print(
+    "    RDM check failed have exact energies too — the sweep and the measurement fail"
+)
 print("    independently, which is why the invariant is worth computing.")
 
 if bad:
-    print("\n    !! %d of %d rows returned RDMs inconsistent with their own energy:" % (len(bad), len(rows)))
+    print(
+        "\n    !! %d of %d rows returned RDMs inconsistent with their own energy:"
+        % (len(bad), len(rows))
+    )
     for r in bad:
-        print("       %-11s %-5s  residual %.2e  (should be ~1e-14)" % (r["label"], r["ref"], r["resid"]))
+        print(
+            "       %-11s %-5s  residual %.2e  (should be ~1e-14)"
+            % (r["label"], r["ref"], r["resid"])
+        )
     print("       Known engine defect, intermittent run to run — see")
     print("       tests/python/repro_compop_rdm_atoms.py.")
 
@@ -259,14 +315,24 @@ print('\n--- 1. "RHF" is not available for an open shell ---')
 for r in rows:
     if r["ref"] == "RHF":
         print("    asked scf.RHF for the %-11s -> got %s" % (r["label"], r["got"]))
-print("    pyscf's scf.RHF dispatches on mol.spin, so the doublet and the triplet quietly")
-print('    become ROHF. Worth knowing before concluding that a "restricted" run did what')
-print("    you asked: for spin != 0 there are really only two references, ROHF and UHF.")
-print("    The RHF and ROHF rows above are the same calculation twice, and their energies")
+print(
+    "    pyscf's scf.RHF dispatches on mol.spin, so the doublet and the triplet quietly"
+)
+print(
+    '    become ROHF. Worth knowing before concluding that a "restricted" run did what'
+)
+print(
+    "    you asked: for spin != 0 there are really only two references, ROHF and UHF."
+)
+print(
+    "    The RHF and ROHF rows above are the same calculation twice, and their energies"
+)
 print("    agree to ~1e-14 accordingly.")
 
 if good:
-    print("\n--- 2. Restricted orbitals give a spin-pure CAS state; UHF ones do not ---")
+    print(
+        "\n--- 2. Restricted orbitals give a spin-pure CAS state; UHF ones do not ---"
+    )
     for r in good:
         print(
             "    %-11s %-4s  <S^2> = %.6f  vs exact %.4f   (off by %.2e)"
@@ -278,10 +344,18 @@ if good:
                 abs(r["ss_dmrg"] - r["ss_exact"]),
             )
         )
-    print("    With Ca = Cb the sector's ground state IS the spin eigenstate, and the SZ")
-    print("    engine measures it as such — a result here, not an imposed constraint. With")
-    print("    UHF orbitals the CAS wavefunction is genuinely contaminated and the number is")
-    print("    the diagnostic. An SU(2)-adapted solver returns S(S+1) by construction and so")
+    print(
+        "    With Ca = Cb the sector's ground state IS the spin eigenstate, and the SZ"
+    )
+    print(
+        "    engine measures it as such — a result here, not an imposed constraint. With"
+    )
+    print(
+        "    UHF orbitals the CAS wavefunction is genuinely contaminated and the number is"
+    )
+    print(
+        "    the diagnostic. An SU(2)-adapted solver returns S(S+1) by construction and so"
+    )
     print("    cannot show you either column.")
     print(
         "    Agreement with pyscf on the same quantity: worst %.2e."
@@ -296,34 +370,58 @@ if unres_good:
             "    %-11s bare %.6f -> corrected %.6f  (pyscf %.6f, ncore = %s)"
             % (r["label"], r["ss_bare"], r["ss_dmrg"], r["ss_ref"], r["ncore"])
         )
-    print("    The solver measures the ACTIVE space in the same-spatial-basis convention,")
-    print("    which is not physical once Ca != Cb. gpu_dmrg_scf.spin_square(mc) adds the")
-    print("    alpha/beta MO overlap there, the spin of the broken-symmetry core, and the terms")
-    print("    that couple the two, which mcscf.spin_square leaves out (added above for pyscf).")
-    print('    All three vanish for RHF/ROHF, which is why "bare" and corrected coincide')
+    print(
+        "    The solver measures the ACTIVE space in the same-spatial-basis convention,"
+    )
+    print(
+        "    which is not physical once Ca != Cb. gpu_dmrg_scf.spin_square(mc) adds the"
+    )
+    print(
+        "    alpha/beta MO overlap there, the spin of the broken-symmetry core, and the terms"
+    )
+    print(
+        "    that couple the two, which mcscf.spin_square leaves out (added above for pyscf)."
+    )
+    print(
+        '    All three vanish for RHF/ROHF, which is why "bare" and corrected coincide'
+    )
     print("    on those rows.")
 
 closed = [r for r in rows if r["label"].startswith("N2")]
 rest = [r for r in closed if not r["unrestricted"]]
 unre = [r for r in closed if r["unrestricted"]]
 if rest and unre:
-    print("\n--- 4. The closed shell exercises both integral conventions on one system ---")
-    print("    N2 UHF converges to the RHF solution, so the packed-ERI CASCI path and the")
-    print("    dense-tuple UCASCI path describe the same physical state. Each matches its")
-    print("    OWN pyscf reference at the arithmetic floor:")
     print(
-        "        CASCI  (packed ERI, restore(1) applied)   dE = %.1e" % max(abs(r["e_dmrg"] - r["e_ref"]) for r in rest)
+        "\n--- 4. The closed shell exercises both integral conventions on one system ---"
     )
     print(
-        "        UCASCI (dense blocks, passed through)     dE = %.1e" % max(abs(r["e_dmrg"] - r["e_ref"]) for r in unre)
+        "    N2 UHF converges to the RHF solution, so the packed-ERI CASCI path and the"
+    )
+    print(
+        "    dense-tuple UCASCI path describe the same physical state. Each matches its"
+    )
+    print("    OWN pyscf reference at the arithmetic floor:")
+    print(
+        "        CASCI  (packed ERI, restore(1) applied)   dE = %.1e"
+        % max(abs(r["e_dmrg"] - r["e_ref"]) for r in rest)
+    )
+    print(
+        "        UCASCI (dense blocks, passed through)     dE = %.1e"
+        % max(abs(r["e_dmrg"] - r["e_ref"]) for r in unre)
     )
     print(
         "    Comparing the two paths to EACH OTHER gives %.1e, which is not a convention"
         % max(abs(a["e_dmrg"] - b["e_dmrg"]) for a in rest for b in unre)
     )
-    print("    error: the RHF and UHF orbitals come from two separate SCF runs and agree")
-    print("    only to ~1e-8, so that is the reference, not the solver. The sharp version of")
-    print("    this check — the same orbitals fed down both paths, agreeing to 2.0e-14 — is")
+    print(
+        "    error: the RHF and UHF orbitals come from two separate SCF runs and agree"
+    )
+    print(
+        "    only to ~1e-8, so that is the reference, not the solver. The sharp version of"
+    )
+    print(
+        "    this check — the same orbitals fed down both paths, agreeing to 2.0e-14 — is"
+    )
     print("    in python/VALIDATION.md §3.")
     if len(rest) == 2:
         print(
@@ -331,7 +429,13 @@ if rest and unre:
             % abs(rest[0]["e_dmrg"] - rest[1]["e_dmrg"])
         )
 
-print("\nNote finally that mcscf.CASCI(uhf_mf, ...) RUNS but is not what you want — it builds")
-print("a restricted CASCI and discards one spin channel of the reference (for an O2 triplet")
-print("that is ~2.4e-02 of energy). DMRGCASCI/DMRGSCF dispatch on the mean field, so a UHF")
+print(
+    "\nNote finally that mcscf.CASCI(uhf_mf, ...) RUNS but is not what you want — it builds"
+)
+print(
+    "a restricted CASCI and discards one spin channel of the reference (for an O2 triplet"
+)
+print(
+    "that is ~2.4e-02 of energy). DMRGCASCI/DMRGSCF dispatch on the mean field, so a UHF"
+)
 print("reference gets the unrestricted CAS class automatically.")

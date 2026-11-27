@@ -33,7 +33,9 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _common import HAVE_COMPOP, HAVE_CUDA
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "python"))
+sys.path.insert(
+    0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "python")
+)
 from gpu_dmrg.state import ci as ci_to_mps
 from gpu_dmrg.state import io as mps_io
 from gpu_dmrg.state.mps import CI, ENGINE, ENGINE_ENV, Mps
@@ -48,7 +50,10 @@ pytestmark = pytest.mark.skipif(
 
 # The sweep count decides which side the last half left fresh. PARITY carries the expected one
 # for the one test that asserts it; the rest only need to run at both counts.
-PARITY = [pytest.param(1, True, id="odd-forward"), pytest.param(2, False, id="even-backward")]
+PARITY = [
+    pytest.param(1, True, id="odd-forward"),
+    pytest.param(2, False, id="even-backward"),
+]
 SWEEPS = [pytest.param(1, id="odd-forward"), pytest.param(2, id="even-backward")]
 
 
@@ -65,14 +70,18 @@ def cell():
     from pyscf import ao2mo, fci, gto, lib, scf
     from pyscf.fci import direct_spin1
 
-    mol = gto.M(atom="O 0 0 0; H 0 -0.757 0.587; H 0 0.757 0.587", basis="sto-3g", verbose=0)
+    mol = gto.M(
+        atom="O 0 0 0; H 0 -0.757 0.587; H 0 0.757 0.587", basis="sto-3g", verbose=0
+    )
     mf = scf.RHF(mol).run()
     norb = mf.mo_coeff.shape[1]
     # Threaded integral transforms are not bit-reproducible, and everything here is
     # compared against numbers built from these same arrays.
     with lib.with_omp_threads(1):
         h1e = np.ascontiguousarray(mf.mo_coeff.T @ mf.get_hcore() @ mf.mo_coeff)
-        eri = np.ascontiguousarray(ao2mo.restore(1, ao2mo.kernel(mol, mf.mo_coeff), norb))
+        eri = np.ascontiguousarray(
+            ao2mo.restore(1, ao2mo.kernel(mol, mf.mo_coeff), norb)
+        )
     e_fci, _ = fci.FCI(mf).kernel()
     return {
         "h1e": h1e,
@@ -90,7 +99,9 @@ def run(cell, max_bond, n_sweeps):
     before anything is measured, so a measurement pass cannot be what makes it agree."""
     import _compop
 
-    s = _compop.Dmrg(cell["h1e"], cell["eri"], cell["ecore"], sum(cell["nelec"]), 0, gpu=True)
+    s = _compop.Dmrg(
+        cell["h1e"], cell["eri"], cell["ecore"], sum(cell["nelec"]), 0, gpu=True
+    )
     try:
         e = s.compute(max_bond, n_sweeps)[0]
         state = s.export_state()
@@ -118,9 +129,13 @@ def test_the_exported_state_is_right_canonical_at_both_parities(cell, n_sweeps, 
     one canonical form this engine defines. A forward-ending half hands over a left-canonical
     side, so on that parity the assertion below holds only because it was re-gauged."""
     _, _, mps, state = run(cell, LOSSLESS, n_sweeps)
-    assert (state["gauge"] == "left") is fwd, "the sweep parity did not decide the fresh side"
+    assert (state["gauge"] == "left") is fwd, (
+        "the sweep parity did not decide the fresh side"
+    )
     held = [k for k, b in enumerate(state["sites"]) if b is not None]
-    assert held == (list(range(1, cell["norb"] - 2)) if fwd else list(range(2, cell["norb"] - 1)))
+    assert held == (
+        list(range(1, cell["norb"] - 2)) if fwd else list(range(2, cell["norb"] - 1))
+    )
     assert mps.meta["regauged"] is fwd
     assert mps.is_complete and mps.sites == list(range(cell["norb"]))
     err = max(mps.canonical_error("right"))
@@ -159,8 +174,12 @@ def test_the_exported_state_has_the_engine_energy(cell, n_sweeps):
     different space cannot be the exact ground state."""
     e_engine, _, mps, _ = run(cell, LOSSLESS, n_sweeps)
     e_exported = rayleigh(cell, mps.to_fcivec())
-    assert abs(e_engine - cell["e_fci"]) < 1e-9, f"the run itself: {e_engine} vs {cell['e_fci']}"
-    assert abs(e_exported - e_engine) < 1e-9, f"exported {e_exported} vs engine {e_engine}"
+    assert abs(e_engine - cell["e_fci"]) < 1e-9, (
+        f"the run itself: {e_engine} vs {cell['e_fci']}"
+    )
+    assert abs(e_exported - e_engine) < 1e-9, (
+        f"exported {e_exported} vs engine {e_engine}"
+    )
 
 
 @pytest.mark.parametrize("n_sweeps", SWEEPS)
@@ -178,7 +197,9 @@ def test_the_exported_state_has_the_engine_rdms(cell, n_sweeps):
     a, b = direct_spin1.make_rdm1s(mps.to_fcivec(), cell["norb"], cell["nelec"])
     ea = float(np.abs(a - np.asarray(dm1a).reshape(a.shape)).max())
     eb = float(np.abs(b - np.asarray(dm1b).reshape(b.shape)).max())
-    assert max(ea, eb) < 1e-8, f"1-RDM differs by {max(ea, eb):.3e} (alpha {ea:.3e}, beta {eb:.3e})"
+    assert max(ea, eb) < 1e-8, (
+        f"1-RDM differs by {max(ea, eb):.3e} (alpha {ea:.3e}, beta {eb:.3e})"
+    )
 
 
 @pytest.mark.parametrize("n_sweeps", SWEEPS)
@@ -188,7 +209,9 @@ def test_a_truncated_state_is_above_fci_and_still_exact_as_a_state(cell, n_sweep
     are lossless."""
     _, _, mps, _ = run(cell, TRUNCATED, n_sweeps)
     e = rayleigh(cell, mps.to_fcivec())
-    assert e > cell["e_fci"] - 1e-9, f"a truncated state below FCI: {e} vs {cell['e_fci']}"
+    assert e > cell["e_fci"] - 1e-9, (
+        f"a truncated state below FCI: {e} vs {cell['e_fci']}"
+    )
     assert max(mps.canonical_error("right")) < 1e-10
     assert mps.meta["gauge_dropped"] < 1e-18
 
@@ -205,7 +228,10 @@ def test_it_round_trips_through_a_file(cell, n_sweeps, tmp_path):
     mps.save(p, source="compute")
     back = Mps.load(p)
     assert back.origin == ENGINE and back.is_measurable
-    assert max(float(np.abs(x - y).max()) for x, y in zip(mps.tensors, back.tensors)) == 0.0
+    assert (
+        max(float(np.abs(x - y).max()) for x, y in zip(mps.tensors, back.tensors))
+        == 0.0
+    )
     assert back.n_elec == mps.n_elec and back.bond_qs == mps.bond_qs
     assert mps_io.load_mps(p)[2]["center"] is None
 
@@ -220,18 +246,25 @@ def test_it_starts_a_fresh_session_with_its_own_energy(cell, n_sweeps):
     import _compop
 
     e_engine, _, mps, _ = run(cell, LOSSLESS, n_sweeps)
-    s = _compop.Dmrg(cell["h1e"], cell["eri"], cell["ecore"], sum(cell["nelec"]), 0, gpu=True)
+    s = _compop.Dmrg(
+        cell["h1e"], cell["eri"], cell["ecore"], sum(cell["nelec"]), 0, gpu=True
+    )
     try:
         e_trial = s.trial_mps(mps.isometries(), LOSSLESS, 1)[0]
     finally:
         s.cleanup()
-    assert abs(e_trial - e_engine) < 1e-8, f"trial {e_trial} vs exported-from {e_engine}"
+    assert abs(e_trial - e_engine) < 1e-8, (
+        f"trial {e_trial} vs exported-from {e_engine}"
+    )
 
 
 # Truncated, ~1e-7 above FCI, so the stored state is the engine's and not FCI. D=8 lands in one of
 # two basins depending on the process, and in one of them is not converged after 11 sweeps.
 STORED = 16
-STORED_SWEEPS = [pytest.param(10, id="even-backward"), pytest.param(11, id="odd-forward")]
+STORED_SWEEPS = [
+    pytest.param(10, id="even-backward"),
+    pytest.param(11, id="odd-forward"),
+]
 
 
 def rdm_energy(cell, s):
@@ -252,7 +285,9 @@ def stored(cell, request, tmp_path_factory):
     """A converged run at `STORED`: its energy, its retained state's energy, and the file."""
     import _compop
 
-    s = _compop.Dmrg(cell["h1e"], cell["eri"], cell["ecore"], sum(cell["nelec"]), 0, gpu=True)
+    s = _compop.Dmrg(
+        cell["h1e"], cell["eri"], cell["ecore"], sum(cell["nelec"]), 0, gpu=True
+    )
     try:
         e_engine = float(s.compute(STORED, request.param)[0])
         e_retained = rdm_energy(cell, s)
@@ -267,7 +302,9 @@ def test_a_stored_state_has_the_energy_of_the_run_it_came_from(cell, stored):
     """The loaded state is the retained one: same energy as the engine's RDMs give. `compute()`
     returns the lowest energy over the sweep's bonds, which the truncated state sits just above."""
     e_loaded = rayleigh(cell, Mps.load(stored["path"]).to_fcivec())
-    assert abs(e_loaded - stored["e_retained"]) < 1e-10, f"loaded {e_loaded} vs retained {stored['e_retained']}"
+    assert abs(e_loaded - stored["e_retained"]) < 1e-10, (
+        f"loaded {e_loaded} vs retained {stored['e_retained']}"
+    )
     above = e_loaded - stored["e_engine"]
     assert -1e-10 < above < 1e-5, f"loaded {e_loaded} vs the run's {stored['e_engine']}"
 
@@ -278,16 +315,28 @@ def test_a_stored_state_restarts_where_the_run_left_off(cell, stored):
     import _compop
 
     def one_sweep(trial):
-        s = _compop.Dmrg(cell["h1e"], cell["eri"], cell["ecore"], sum(cell["nelec"]), 0, gpu=True)
+        s = _compop.Dmrg(
+            cell["h1e"], cell["eri"], cell["ecore"], sum(cell["nelec"]), 0, gpu=True
+        )
         try:
-            return float((s.compute(STORED, 1) if trial is None else s.trial_mps(trial, STORED, 1))[0])
+            return float(
+                (
+                    s.compute(STORED, 1)
+                    if trial is None
+                    else s.trial_mps(trial, STORED, 1)
+                )[0]
+            )
         finally:
             s.cleanup()
 
     e_trial = one_sweep(Mps.load(stored["path"]).isometries())
     e_cold = one_sweep(None)
-    assert abs(e_trial - stored["e_engine"]) < 1e-7, f"from the file {e_trial} vs the run's {stored['e_engine']}"
-    assert e_cold - stored["e_engine"] > 1e-5, f"one cold sweep already at {e_cold}; the check proves nothing"
+    assert abs(e_trial - stored["e_engine"]) < 1e-7, (
+        f"from the file {e_trial} vs the run's {stored['e_engine']}"
+    )
+    assert e_cold - stored["e_engine"] > 1e-5, (
+        f"one cold sweep already at {e_cold}; the check proves nothing"
+    )
 
 
 def test_the_two_parities_give_the_same_state_at_different_widths(cell):
@@ -324,7 +373,9 @@ def test_an_env_basis_is_still_refused(cell):
     this one."""
     import _compop
 
-    s = _compop.Dmrg(cell["h1e"], cell["eri"], cell["ecore"], sum(cell["nelec"]), 0, gpu=True)
+    s = _compop.Dmrg(
+        cell["h1e"], cell["eri"], cell["ecore"], sum(cell["nelec"]), 0, gpu=True
+    )
     try:
         s.compute(LOSSLESS, 2)
         env = Mps.from_isometries(s.export_isometries(), cell["norb"])
@@ -338,7 +389,9 @@ def test_an_env_basis_is_still_refused(cell):
 def test_export_state_needs_a_retained_state(cell):
     import _compop
 
-    s = _compop.Dmrg(cell["h1e"], cell["eri"], cell["ecore"], sum(cell["nelec"]), 0, gpu=True)
+    s = _compop.Dmrg(
+        cell["h1e"], cell["eri"], cell["ecore"], sum(cell["nelec"]), 0, gpu=True
+    )
     try:
         with pytest.raises(RuntimeError, match="no retained MPS"):
             s.export_state()
@@ -361,7 +414,9 @@ def test_the_two_engine_routes_overlap_from_site_two_and_not_at_site_one(cell):
     """
     import _compop
 
-    s = _compop.Dmrg(cell["h1e"], cell["eri"], cell["ecore"], sum(cell["nelec"]), 0, gpu=True)
+    s = _compop.Dmrg(
+        cell["h1e"], cell["eri"], cell["ecore"], sum(cell["nelec"]), 0, gpu=True
+    )
     try:
         s.compute(LOSSLESS, 2)
         state = Mps.from_engine(s.export_state())
@@ -369,10 +424,15 @@ def test_the_two_engine_routes_overlap_from_site_two_and_not_at_site_one(cell):
     finally:
         s.cleanup()
     for k in range(2, cell["norb"] - 1):
-        assert np.abs(state.tensors[k] - env.tensors[k]).max() == 0.0, f"site {k} differs"
+        assert np.abs(state.tensors[k] - env.tensors[k]).max() == 0.0, (
+            f"site {k} differs"
+        )
         assert state.bond_qs[k] == env.bond_qs[k]
 
-    assert env.tensors[1].shape != state.tensors[1].shape or np.abs(env.tensors[1] - state.tensors[1]).max() > 1e-6, (
+    assert (
+        env.tensors[1].shape != state.tensors[1].shape
+        or np.abs(env.tensors[1] - state.tensors[1]).max() > 1e-6
+    ), (
         "site 1 agrees, so the isometries and the centre no longer overlap — check the docstrings"
     )
     assert env.origin == ENGINE_ENV and state.origin == ENGINE
@@ -385,7 +445,9 @@ def test_the_session_itself_is_accepted_in_place_of_its_dict(cell, n_sweeps, fwd
     export it made itself is emptied as it is read; a caller's dict comes back whole."""
     import _compop
 
-    s = _compop.Dmrg(cell["h1e"], cell["eri"], cell["ecore"], sum(cell["nelec"]), 0, gpu=True)
+    s = _compop.Dmrg(
+        cell["h1e"], cell["eri"], cell["ecore"], sum(cell["nelec"]), 0, gpu=True
+    )
     try:
         s.compute(LOSSLESS, n_sweeps)
         short = Mps.from_engine(s)
@@ -394,7 +456,9 @@ def test_the_session_itself_is_accepted_in_place_of_its_dict(cell, n_sweeps, fwd
     finally:
         s.cleanup()
     assert (state["gauge"] == "left") == fwd
-    assert sum(b is not None for b in state["sites"]) == cell["norb"] - 3, "the caller's dict was emptied"
+    assert sum(b is not None for b in state["sites"]) == cell["norb"] - 3, (
+        "the caller's dict was emptied"
+    )
     assert state["centre"], "the caller's dict was emptied"
     assert short.origin == long.origin == ENGINE
     assert short.bond_qs == long.bond_qs
@@ -422,15 +486,22 @@ def test_a_ci_state_and_an_engine_state_are_the_same_kind_of_object(cell):
     from pyscf import fci, gto, scf
 
     _, _, mps, _ = run(cell, LOSSLESS, 2)
-    mol = gto.M(atom="O 0 0 0; H 0 -0.757 0.587; H 0 0.757 0.587", basis="sto-3g", verbose=0)
+    mol = gto.M(
+        atom="O 0 0 0; H 0 -0.757 0.587; H 0 0.757 0.587", basis="sto-3g", verbose=0
+    )
     _, fcivec = fci.FCI(scf.RHF(mol).run()).kernel()
-    ci_mps = Mps.from_ci(ci_to_mps.ci_to_dets(fcivec, cell["norb"], cell["nelec"], tol=1e-12), cell["norb"])
+    ci_mps = Mps.from_ci(
+        ci_to_mps.ci_to_dets(fcivec, cell["norb"], cell["nelec"], tol=1e-12),
+        cell["norb"],
+    )
     assert ci_mps.origin == CI and mps.origin == ENGINE
     e_ci = rayleigh(cell, ci_mps.to_fcivec())
     assert abs(e_ci - rayleigh(cell, mps.to_fcivec())) < 1e-9
 
     padded = [e - c for e, c in zip(mps.bond_dims, ci_mps.bond_dims)]
-    assert min(padded) >= 0, f"the engine state is narrower than the state needs: {padded}"
+    assert min(padded) >= 0, (
+        f"the engine state is narrower than the state needs: {padded}"
+    )
     assert max(padded) > 0, "no padding here; this cell no longer exercises the case"
 
     # And the padding really is weightless: the Schmidt spectrum at each bond has exactly the CI
@@ -438,5 +509,7 @@ def test_a_ci_state_and_an_engine_state_are_the_same_kind_of_object(cell):
     # statement that these are the same state described over different-sized bases.
     for b, w in enumerate(ci_to_mps.mps_schmidt_weights(mps.tensors)):
         rank = int((w > 1e-14).sum())
-        assert rank == ci_mps.bond_dims[b], f"bond {b}: rank {rank}, CI says {ci_mps.bond_dims[b]}"
+        assert rank == ci_mps.bond_dims[b], (
+            f"bond {b}: rank {rank}, CI says {ci_mps.bond_dims[b]}"
+        )
         assert abs(float(w.sum()) - 1.0) < 1e-10, f"bond {b}: weights sum to {w.sum()}"

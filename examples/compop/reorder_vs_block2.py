@@ -48,7 +48,12 @@ import _compop as q
 import numpy
 from pyscf import ao2mo, gto, lib, mcscf, scf
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, os.pardir, "python"))
+sys.path.insert(
+    0,
+    os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), os.pardir, os.pardir, "python"
+    ),
+)
 # The functions under test are the engine's, the ones the solver runs, rather than a copy here —
 # a harness that validates a copy proves nothing about what ships. `python/` is added to the
 # path above so no PYTHONPATH juggling is needed beyond the one for `_compop`.
@@ -61,7 +66,9 @@ from gpu_dmrg.reorder import (
 
 
 def fiedler_order(interaction_matrix):
-    return numpy.asarray(q.fiedler_order(numpy.ascontiguousarray(interaction_matrix, dtype=float)))
+    return numpy.asarray(
+        q.fiedler_order(numpy.ascontiguousarray(interaction_matrix, dtype=float))
+    )
 
 
 def exchange_interaction_matrix(h1e, eri):
@@ -90,7 +97,14 @@ def cas_hamiltonian(name):
         h1e, ecore = mc.get_h1eff()
         eri = ao2mo.restore(1, mc.get_h2eff(), ncas)
     na, nb = mc.nelecas
-    return (numpy.ascontiguousarray(h1e), numpy.ascontiguousarray(eri), float(ecore), na + nb, na - nb, ncas)
+    return (
+        numpy.ascontiguousarray(h1e),
+        numpy.ascontiguousarray(eri),
+        float(ecore),
+        na + nb,
+        na - nb,
+        ncas,
+    )
 
 
 def run_compop(h1e, eri, ecore, nelec, two_sz, max_bond, n_sweeps, warmup, gpu):
@@ -144,10 +158,19 @@ def block2_reorder_integrals(h1e, eri, ecore, nelec, two_sz, order):
     n = len(h1e)
     fd = block2.FCIDUMP()
     fd.initialize_su2(
-        n, nelec, two_sz, 1, ecore, numpy.ascontiguousarray(h1e).ravel(), numpy.ascontiguousarray(eri).ravel()
+        n,
+        nelec,
+        two_sz,
+        1,
+        ecore,
+        numpy.ascontiguousarray(h1e).ravel(),
+        numpy.ascontiguousarray(eri).ravel(),
     )
     fd.reorder(block2.VectorUInt16([int(x) for x in order]))
-    return (numpy.array(fd.h1e_matrix()).reshape(n, n), numpy.array(fd.g2e_1fold()).reshape(n, n, n, n))
+    return (
+        numpy.array(fd.h1e_matrix()).reshape(n, n),
+        numpy.array(fd.g2e_1fold()).reshape(n, n, n, n),
+    )
 
 
 # --------------------------------------------------------------------------------------- report
@@ -207,7 +230,9 @@ def main():
         "%s / %s   CAS(%de, %do)   2Sz = %d   exact-CI ceiling 4**%d = %d"
         % (atom, basis, nelec, ncas, two_sz, ncas // 2, ceiling)
     )
-    print("integrals built once under OMP_NUM_THREADS=1 (issue #6) and handed to both engines byte-identically")
+    print(
+        "integrals built once under OMP_NUM_THREADS=1 (issue #6) and handed to both engines byte-identically"
+    )
 
     scratch = tempfile.mkdtemp(prefix="b2-reorder-")
     warmup = max(16, ceiling // 8)
@@ -217,8 +242,12 @@ def main():
         "\n[0] Both engines at the exact ceiling M = %d, so both are FCI and the states are "
         "the same.\n    Everything below is a gate only if this line is ~0." % ceiling
     )
-    e_q, s1_q, mi_q = run_compop(h1e, eri, ecore, nelec, two_sz, ceiling, args.sweeps, warmup, not args.cpu)
-    e_b, s1_b, s2_b, mi_b = run_block2(h1e, eri, ecore, nelec, two_sz, ceiling, args.sweeps, scratch)
+    e_q, s1_q, mi_q = run_compop(
+        h1e, eri, ecore, nelec, two_sz, ceiling, args.sweeps, warmup, not args.cpu
+    )
+    e_b, s1_b, s2_b, mi_b = run_block2(
+        h1e, eri, ecore, nelec, two_sz, ceiling, args.sweeps, scratch
+    )
     print("    E(compop)   = %.12f" % e_q)
     print("    E(block2) = %.12f" % e_b)
     print("    dE        = %+.3e" % (e_q - e_b))
@@ -237,7 +266,10 @@ def main():
     print("\n[1] Entanglement measured off that state")
     print("    orb    S1(compop)    S1(block2)     diff")
     for p in range(ncas):
-        print("    %3d   %9.6f   %9.6f   %+9.2e" % (p, s1_q[p], s1_b[p], s1_q[p] - s1_b[p]))
+        print(
+            "    %3d   %9.6f   %9.6f   %+9.2e"
+            % (p, s1_q[p], s1_b[p], s1_q[p] - s1_b[p])
+        )
     print("    ---")
     d_s1 = float(numpy.abs(s1_q - s1_b).max())
     print(
@@ -248,10 +280,15 @@ def main():
     s2_q = s1_q[:, None] + s1_q[None, :] - 2.0 * mi_q
     d_s2 = print_matrix_diff("two-orbital entropy S2", s2_q, s2_b)
     d_mi = print_matrix_diff("mutual information I_pq", mi_q, mi_b)
-    print("    sum I|p-q| in canonical order: compop %.6f   block2 %.6f" % (cost(mi_q), cost(mi_b)))
+    print(
+        "    sum I|p-q| in canonical order: compop %.6f   block2 %.6f"
+        % (cost(mi_q), cost(mi_b))
+    )
 
     # ---- 2. the ordering algorithm ----------------------------------------------------------
-    print("\n[2] Fiedler ordering — our Laplacian eigenvector vs Block2 OrbitalOrdering.fiedler")
+    print(
+        "\n[2] Fiedler ordering — our Laplacian eigenvector vs Block2 OrbitalOrdering.fiedler"
+    )
     orders = {
         "ours   on compop MI  ": fiedler_order(mi_q),
         "block2 on compop MI  ": block2_fiedler(mi_q),
@@ -265,22 +302,31 @@ def main():
             % (label, str(list(map(int, o))), cost(mi_q, o), verdict(o, ref, mi_q))
         )
     # The permutations may legitimately differ (degenerate orbitals); the cost may not.
-    d_order = max(abs(cost(mi_q, o) - cost(mi_q, ref)) for o in orders.values()) / max(cost(mi_q, ref), 1e-30)
+    d_order = max(abs(cost(mi_q, o) - cost(mi_q, ref)) for o in orders.values()) / max(
+        cost(mi_q, ref), 1e-30
+    )
 
     # ---- 3. the permutation applied to the integrals ----------------------------------------
-    print("\n[3] Reordered integrals — numpy.ix_ vs Block2 FCIDUMP.reorder, same permutation")
+    print(
+        "\n[3] Reordered integrals — numpy.ix_ vs Block2 FCIDUMP.reorder, same permutation"
+    )
     h_ours, g_ours = reorder(h1e, eri, ref)
     h_b2, g_b2 = block2_reorder_integrals(h1e, eri, ecore, nelec, two_sz, ref)
     d_int = max(numpy.abs(h_ours - h_b2).max(), numpy.abs(g_ours - g_b2).max())
     print("    h1e  max |diff| = %.3e" % numpy.abs(h_ours - h_b2).max())
     print("    eri  max |diff| = %.3e" % numpy.abs(g_ours - g_b2).max())
-    e_qr, s1_qr, mi_qr = run_compop(h_ours, g_ours, ecore, nelec, two_sz, ceiling, args.sweeps, warmup, not args.cpu)
+    e_qr, s1_qr, mi_qr = run_compop(
+        h_ours, g_ours, ecore, nelec, two_sz, ceiling, args.sweeps, warmup, not args.cpu
+    )
     inv = numpy.argsort(ref)
     print(
         "    E(compop, reordered) - E(compop, canonical) = %+.3e   "
         "(exact CI is permutation-invariant, so this must be ~0)" % (e_qr - e_q)
     )
-    print("    S1 pulled back through the inverse permutation: max |diff| = %.3e" % numpy.abs(s1_qr[inv] - s1_q).max())
+    print(
+        "    S1 pulled back through the inverse permutation: max |diff| = %.3e"
+        % numpy.abs(s1_qr[inv] - s1_q).max()
+    )
     print(
         "    I_pq pulled back:                            max |diff| = %.3e"
         % numpy.abs(mi_qr[numpy.ix_(inv, inv)] - mi_q).max()
@@ -291,12 +337,20 @@ def main():
     )
 
     # ---- 4. the point: does the DMRG-free surrogate pick the same order? --------------------
-    print("\n[4] Approximated MI — the exchange matrix K_pq = |(pq|qp)|, no DMRG required")
+    print(
+        "\n[4] Approximated MI — the exchange matrix K_pq = |(pq|qp)|, no DMRG required"
+    )
     import block2
 
     fd = block2.FCIDUMP()
     fd.initialize_su2(
-        ncas, nelec, two_sz, 1, ecore, numpy.ascontiguousarray(h1e).ravel(), numpy.ascontiguousarray(eri).ravel()
+        ncas,
+        nelec,
+        two_sz,
+        1,
+        ecore,
+        numpy.ascontiguousarray(h1e).ravel(),
+        numpy.ascontiguousarray(eri).ravel(),
     )
     kmat_ours = exchange_interaction_matrix(h1e, eri)
     kmat_b2 = numpy.array(fd.abs_exchange_matrix()).reshape(ncas, ncas)
@@ -307,10 +361,15 @@ def main():
     o_approx = fiedler_order(kmat_ours)
     o_approx_b2 = block2_fiedler(kmat_ours)
     print("    order from K, ours     = %s" % list(map(int, o_approx)))
-    print("    order from K, block2   = %s   %s" % (list(map(int, o_approx_b2)), verdict(o_approx_b2, o_approx, mi_q)))
+    print(
+        "    order from K, block2   = %s   %s"
+        % (list(map(int, o_approx_b2)), verdict(o_approx_b2, o_approx, mi_q))
+    )
     print("    order from the true MI = %s" % list(map(int, ref)))
     print("    surrogate vs true MI: %s" % verdict(o_approx, ref, mi_q))
-    print("\n    Judged by the true MI, which is the only fair yardstick — sum I_pq|p-q|:")
+    print(
+        "\n    Judged by the true MI, which is the only fair yardstick — sum I_pq|p-q|:"
+    )
     for label, o in (
         ("canonical", numpy.arange(ncas)),
         ("true-MI Fiedler", ref),
@@ -318,7 +377,10 @@ def main():
         ("surrogate, block2", o_approx_b2),
     ):
         c = cost(mi_q, o)
-        print("      %-18s %.6f   (%+.2f%% vs canonical)" % (label, c, 100.0 * (c / cost(mi_q) - 1.0)))
+        print(
+            "      %-18s %.6f   (%+.2f%% vs canonical)"
+            % (label, c, 100.0 * (c / cost(mi_q) - 1.0))
+        )
     gap = cost(mi_q, o_approx) - cost(mi_q, ref)
     print(
         "      surrogate - true-MI = %+.6f (%+.2f%%). The surrogate is free (no probe sweep); "
@@ -329,14 +391,26 @@ def main():
 
     # ---- 5. optional: does any of it buy energy at finite M? --------------------------------
     if args.trunc:
-        print("\n[5] At max_bond = %d (below the ceiling, so truncation is real)" % args.trunc)
+        print(
+            "\n[5] At max_bond = %d (below the ceiling, so truncation is real)"
+            % args.trunc
+        )
         w = max(8, args.trunc // 8)
         rows = []
-        for label, o in (("canonical", numpy.arange(ncas)), ("true-MI Fiedler", ref), ("surrogate Fiedler", o_approx)):
+        for label, o in (
+            ("canonical", numpy.arange(ncas)),
+            ("true-MI Fiedler", ref),
+            ("surrogate Fiedler", o_approx),
+        ):
             hh, gg = reorder(h1e, eri, o)
-            e_t, _, _mi_t = run_compop(hh, gg, ecore, nelec, two_sz, args.trunc, args.sweeps, w, not args.cpu)
+            e_t, _, _mi_t = run_compop(
+                hh, gg, ecore, nelec, two_sz, args.trunc, args.sweeps, w, not args.cpu
+            )
             rows.append((label, e_t))
-            print("      %-18s E = %.12f   dE vs canonical = %+.3e" % (label, e_t, e_t - rows[0][1]))
+            print(
+                "      %-18s E = %.12f   dE vs canonical = %+.3e"
+                % (label, e_t, e_t - rows[0][1])
+            )
         print(
             "      Exact CI is invariant under all three, so a negative dE is a free "
             "improvement.\n      A positive one means the heuristic misfired on this case; it "
@@ -364,7 +438,10 @@ def main():
     for label, value, tol in checks:
         good = value <= tol
         ok = ok and good
-        print("    %-56s %.3e  <= %.0e   %s" % (label, value, tol, "ok" if good else "FAILED"))
+        print(
+            "    %-56s %.3e  <= %.0e   %s"
+            % (label, value, tol, "ok" if good else "FAILED")
+        )
     print("    -> %s" % ("all checks pass" if ok else "SOMETHING FAILED — see above"))
 
     print("\nblock2 scratch: %s" % scratch)
@@ -373,5 +450,7 @@ def main():
 
 if __name__ == "__main__":
     if "OMP_NUM_THREADS" not in os.environ:
-        print("warning: OMP_NUM_THREADS unset — set it to 1 for reproducible integrals (issue #6)")
+        print(
+            "warning: OMP_NUM_THREADS unset — set it to 1 for reproducible integrals (issue #6)"
+        )
     raise SystemExit(main())

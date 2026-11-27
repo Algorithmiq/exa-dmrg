@@ -66,15 +66,21 @@ class KnownValues(unittest.TestCase):
         rdm1s_dmrgci, mc = dmrgci_rdm1s(mf, norb, nelec)
 
         # Main check: 1-RDMs from normal FCI and DMRG must be sufficiently close.
-        self.assertTrue(numpy.allclose(rdm1s_dmrgci, rdm1s_casci, atol=1.0e-5, rtol=0.0))
+        self.assertTrue(
+            numpy.allclose(rdm1s_dmrgci, rdm1s_casci, atol=1.0e-5, rtol=0.0)
+        )
 
         # Sanity check: correct number of electrons.
         self.assertAlmostEqual(numpy.trace(rdm1s_dmrgci[0]), na, delta=1e-9)
         self.assertAlmostEqual(numpy.trace(rdm1s_dmrgci[1]), nb, delta=1e-9)
 
         # Sanity check: density matrix is symmetric.
-        self.assertTrue(numpy.allclose(rdm1s_dmrgci[0], rdm1s_dmrgci[0].T, atol=1e-10, rtol=0.0))
-        self.assertTrue(numpy.allclose(rdm1s_dmrgci[1], rdm1s_dmrgci[1].T, atol=1e-10, rtol=0.0))
+        self.assertTrue(
+            numpy.allclose(rdm1s_dmrgci[0], rdm1s_dmrgci[0].T, atol=1e-10, rtol=0.0)
+        )
+        self.assertTrue(
+            numpy.allclose(rdm1s_dmrgci[1], rdm1s_dmrgci[1].T, atol=1e-10, rtol=0.0)
+        )
 
         # SZ engine: <S^2> is measured, so assert we landed on the intended multiplicity.
         ss = mc.fcisolver.spin_square(mc.ci, norb, mc.nelecas)[0]
@@ -82,7 +88,9 @@ class KnownValues(unittest.TestCase):
 
         # make_rdm1 must be exactly the spin trace of make_rdm1s.
         dm1 = mc.fcisolver.make_rdm1(mc.ci, norb, mc.nelecas)
-        self.assertTrue(numpy.allclose(dm1, rdm1s_dmrgci[0] + rdm1s_dmrgci[1], atol=1e-12, rtol=0.0))
+        self.assertTrue(
+            numpy.allclose(dm1, rdm1s_dmrgci[0] + rdm1s_dmrgci[1], atol=1e-12, rtol=0.0)
+        )
 
         # The RDMs must reconstruct the energy they were measured from. dw-aware: a
         # truncated MPS is only self-consistent to O(dw) (~2-4x dw), so a flat
@@ -134,7 +142,9 @@ class KnownValues(unittest.TestCase):
             mc.kernel()
             self.assertTrue(numpy.allclose(mc.e_tot, ref.e_tot, atol=1e-8, rtol=0.0))
             got = numpy.array(mc.fcisolver.make_rdm1s(mc.ci[3], mc.ncas, mc.nelecas))
-            want = numpy.array(ref.fcisolver.make_rdm1s(ref.ci[3], ref.ncas, ref.nelecas))
+            want = numpy.array(
+                ref.fcisolver.make_rdm1s(ref.ci[3], ref.ncas, ref.nelecas)
+            )
             self.assertTrue(numpy.allclose(got, want, atol=1.0e-5, rtol=0.0))
             self.assertAlmostEqual(numpy.trace(got[0]), 4.0, delta=1e-9)
             self.assertAlmostEqual(numpy.trace(got[1]), 3.0, delta=1e-9)

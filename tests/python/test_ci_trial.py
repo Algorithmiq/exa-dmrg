@@ -29,7 +29,9 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _common import requires_engine
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "python"))
+sys.path.insert(
+    0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "python")
+)
 from gpu_dmrg.state import ci as ci_to_mps
 
 
@@ -52,7 +54,9 @@ class CiTrial(unittest.TestCase):
         # as a spurious disagreement rather than as noise.
         with lib.with_omp_threads(1):
             cls.h1e = np.ascontiguousarray(mf.mo_coeff.T @ mf.get_hcore() @ mf.mo_coeff)
-            cls.eri = np.ascontiguousarray(ao2mo.restore(1, ao2mo.kernel(mol, mf.mo_coeff), cls.norb))
+            cls.eri = np.ascontiguousarray(
+                ao2mo.restore(1, ao2mo.kernel(mol, mf.mo_coeff), cls.norb)
+            )
         cls.ecore = float(mol.energy_nuc())
         cls._h2e = direct_spin1.absorb_h1e(cls.h1e, cls.eri, cls.norb, cls.nelec, 0.5)
         cls.e_fci, cls.fcivec = fci.FCI(mf).kernel()
@@ -117,7 +121,11 @@ class CiTrial(unittest.TestCase):
             "problem, not a trial-start one (see ci_to_mps)",
         )
         e_trial = self.trial(iso, M)
-        self.assertLess(abs(e_trial - e_mps), 1e-10, f"trial {e_trial!r} but the guess describes {e_mps!r}")
+        self.assertLess(
+            abs(e_trial - e_mps),
+            1e-10,
+            f"trial {e_trial!r} but the guess describes {e_mps!r}",
+        )
 
     def test_a_cisd_guess_trials_between_its_own_energy_and_fci(self):
         """Two exact bounds, no tuning. The trial superblock contains the guess's state, so one
@@ -127,7 +135,9 @@ class CiTrial(unittest.TestCase):
         """
         iso, M, e_mps = self.mps_of(self.cisdvec)
         e_trial = self.trial(iso, M)
-        self.assertGreaterEqual(e_trial, self.e_fci - 1e-10, "trial below FCI — not variational")
+        self.assertGreaterEqual(
+            e_trial, self.e_fci - 1e-10, "trial below FCI — not variational"
+        )
         self.assertLessEqual(
             e_trial,
             e_mps + 1e-10,
@@ -164,7 +174,9 @@ class CiTrial(unittest.TestCase):
                 self.assertGreaterEqual(e_trial, self.e_fci - 1e-10)
                 self.assertLessEqual(e_trial, e_mps + 1e-10)
                 errs.append(e_trial - self.e_fci)
-        self.assertGreater(errs[0], errs[-1], f"a coarser guess did not give a worse state: {errs}")
+        self.assertGreater(
+            errs[0], errs[-1], f"a coarser guess did not give a worse state: {errs}"
+        )
 
     def test_the_trial_is_blind_to_the_eq13_phase(self):
         """A documented INVARIANT, not an oversight — and the reason ci_to_mps has to carry the
@@ -185,25 +197,36 @@ class CiTrial(unittest.TestCase):
         """
         dets = ci_to_mps.ci_to_dets(self.cisdvec, self.norb, self.nelec, tol=1e-12)
         occ, signed = ci_to_mps.ci_encoding(dets, self.norb)
-        unsigned = np.array([c for _, c in dets])  # the same determinants, phase dropped
+        # the same determinants, phase dropped
+        unsigned = np.array([c for _, c in dets])
 
         trial = []
         for dvals in (signed, unsigned):
             tensors, bond_qs, _ = ci_to_mps.dets_to_mps(occ, dvals, self.norb)
             dims = [t.shape[0] for t in tensors] + [tensors[-1].shape[2]]
-            trial.append(self.trial(ci_to_mps.mps_env_isometries(tensors, bond_qs), max(dims)))
+            trial.append(
+                self.trial(ci_to_mps.mps_env_isometries(tensors, bond_qs), max(dims))
+            )
         e_good, e_bad = trial
 
         # The premise: the two really do describe different states. Without this the
         # invariant below would be trivially true and would stop meaning anything.
         e_state_good = self.rayleigh(
-            ci_to_mps.mps_to_fcivec(ci_to_mps.dets_to_mps(occ, signed, self.norb)[0], self.norb, self.nelec)
+            ci_to_mps.mps_to_fcivec(
+                ci_to_mps.dets_to_mps(occ, signed, self.norb)[0], self.norb, self.nelec
+            )
         )
         e_state_bad = self.rayleigh(
-            ci_to_mps.mps_to_fcivec(ci_to_mps.dets_to_mps(occ, unsigned, self.norb)[0], self.norb, self.nelec)
+            ci_to_mps.mps_to_fcivec(
+                ci_to_mps.dets_to_mps(occ, unsigned, self.norb)[0],
+                self.norb,
+                self.nelec,
+            )
         )
         self.assertGreater(
-            abs(e_state_good - e_state_bad), 1e-4, "the phase drop did not change the state — nothing is being tested"
+            abs(e_state_good - e_state_bad),
+            1e-4,
+            "the phase drop did not change the state — nothing is being tested",
         )
         self.assertLess(
             abs(e_good - e_bad),

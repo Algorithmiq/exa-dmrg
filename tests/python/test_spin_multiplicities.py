@@ -142,7 +142,11 @@ class ReferenceDispatch(unittest.TestCase):
         """ROHF reduces to RHF at `spin = 0`, so those two rows are the same calculation and
         must give the same reference energy — which is why they are expected to give the same
         CAS energy below rather than merely a similar one."""
-        self.assertAlmostEqual(mean_field("N2 singlet", "RHF").e_tot, mean_field("N2 singlet", "ROHF").e_tot, 10)
+        self.assertAlmostEqual(
+            mean_field("N2 singlet", "RHF").e_tot,
+            mean_field("N2 singlet", "ROHF").e_tot,
+            10,
+        )
 
 
 @requires_engine
@@ -153,7 +157,9 @@ class Energies(unittest.TestCase):
         mc, reference = dmrg_case(label, ref)
         unrestricted = ref == "UHF"
         # The dispatch must have produced the class whose convention we intend to test.
-        self.assertIsInstance(mc, mcscf.ucasci.UCASCI if unrestricted else mcscf.casci.CASCI)
+        self.assertIsInstance(
+            mc, mcscf.ucasci.UCASCI if unrestricted else mcscf.casci.CASCI
+        )
         self.assertEqual(isinstance(mc.ncore, (int, numpy.integer)), not unrestricted)
         # max_bond is the exact ceiling, so there must be no truncation at all.
         self.assertEqual(mc.fcisolver.discarded_weight(), 0.0)
@@ -214,9 +220,13 @@ class MeasuredObservables(unittest.TestCase):
                     mc, reference = dmrg_case(label, ref)
                     ss = spin_square(mc)[0]
                     if is_unrestricted(reference):
-                        self.assertAlmostEqual(ss, exact_spin_square(reference), delta=1e-6)
+                        self.assertAlmostEqual(
+                            ss, exact_spin_square(reference), delta=1e-6
+                        )
                     else:
-                        self.assertAlmostEqual(ss, mcscf.spin_square(reference)[0], delta=1e-6)
+                        self.assertAlmostEqual(
+                            ss, mcscf.spin_square(reference)[0], delta=1e-6
+                        )
 
     def test_restricted_orbitals_give_a_spin_pure_state(self):
         """With C_alpha = C_beta the sector's ground state IS the spin eigenstate, and the SZ engine
@@ -269,5 +279,8 @@ class MeasuredObservables(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    print("multiplicity x reference matrix: %d combinations" % (len(SYSTEMS) * len(REFERENCES)))
+    print(
+        "multiplicity x reference matrix: %d combinations"
+        % (len(SYSTEMS) * len(REFERENCES))
+    )
     unittest.main()

@@ -89,7 +89,9 @@ import time
 import numpy
 from pyscf import ao2mo, fci, gto, mcscf, scf
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "python"))
+sys.path.insert(
+    0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "python")
+)
 import itertools
 
 from gpu_dmrg_scf import DMRGCI, _import_compop
@@ -137,7 +139,11 @@ SYSTEMS = {
     },
 }
 
-DEFAULT_LADDERS = {6: "4,6,8,12,16,24,32,64", 8: "8,12,16,24,32,48,64,256", 10: "16,24,32,48,64,96,128,256"}
+DEFAULT_LADDERS = {
+    6: "4,6,8,12,16,24,32,64",
+    8: "8,12,16,24,32,48,64,256",
+    10: "16,24,32,48,64,96,128,256",
+}
 
 
 def build(system, verbose=0):
@@ -149,7 +155,9 @@ def build(system, verbose=0):
     differences this script is trying to read.
     """
     spec = SYSTEMS[system]
-    mol = gto.M(atom=spec["atom"], basis=spec["basis"], spin=spec["spin"], verbose=verbose)
+    mol = gto.M(
+        atom=spec["atom"], basis=spec["basis"], spin=spec["spin"], verbose=verbose
+    )
     mf = scf.RHF(mol).run()
     mc = mcscf.CASCI(mf, spec["ncas"], spec["nelecas"])
     mc.verbose = 0
@@ -179,7 +187,9 @@ def exact_energy(case, max_ceiling=4096):
     if case["ceiling"] > max_ceiling:
         return None
     return float(
-        fci.direct_spin1.kernel(case["h1e"], case["eri"], case["ncas"], case["nelecas"], ecore=case["ecore"])[0]
+        fci.direct_spin1.kernel(
+            case["h1e"], case["eri"], case["ncas"], case["nelecas"], ecore=case["ecore"]
+        )[0]
     )
 
 
@@ -196,7 +206,9 @@ def rdm_residual(case, energy, dm1, dm2):
     Ha-scale residual at dw ~ 0 is a defect.
     """
     e_rec = (
-        numpy.einsum("pq,pq->", case["h1e"], dm1) + 0.5 * numpy.einsum("pqrs,pqrs->", case["eri1"], dm2) + case["ecore"]
+        numpy.einsum("pq,pq->", case["h1e"], dm1)
+        + 0.5 * numpy.einsum("pqrs,pqrs->", case["eri1"], dm2)
+        + case["ecore"]
     )
     return float(abs(e_rec - energy))
 
@@ -240,7 +252,9 @@ def _fresh_ladder(case, ladder, opts, warmup_bond):
         if opts.n_threads:
             sol.n_threads = opts.n_threads
         t0 = time.time()
-        e, token = sol.kernel(case["h1e"], case["eri"], case["ncas"], case["nelecas"], ecore=case["ecore"])
+        e, token = sol.kernel(
+            case["h1e"], case["eri"], case["ncas"], case["nelecas"], ecore=case["ecore"]
+        )
         seconds = time.time() - t0
         dm1, dm2 = sol.make_rdm12(token, case["ncas"], case["nelecas"])
         out.append(
@@ -389,7 +403,8 @@ def extrapolate(rungs, n_points=4):
     if slope <= 0:
         return None, (
             "the fit slope is %+.3e; E must RISE with discarded weight, so a "
-            "non-positive slope means the rungs are not tracing truncation error" % slope
+            "non-positive slope means the rungs are not tracing truncation error"
+            % slope
         )
     return {
         "e_extrap": float(intercept),
@@ -404,7 +419,11 @@ def verdict(rungs, trap_dw=1e-10, trap_de=1e-6):
     out = []
     best = min(r["energy"] for r in rungs)
 
-    rises = [(a, b) for a, b in itertools.pairwise(rungs) if b["energy"] > a["energy"] + 1e-12]
+    rises = [
+        (a, b)
+        for a, b in itertools.pairwise(rungs)
+        if b["energy"] > a["energy"] + 1e-12
+    ]
     if rises:
         out.append(
             (
@@ -413,7 +432,8 @@ def verdict(rungs, trap_dw=1e-10, trap_de=1e-6):
                 "rise means the larger-M run converged to a WORSE state — a "
                 "trap, not truncation error."
                 % ", ".join(
-                    "M %d -> %d rises %+.2e" % (a["max_bond"], b["max_bond"], b["energy"] - a["energy"])
+                    "M %d -> %d rises %+.2e"
+                    % (a["max_bond"], b["max_bond"], b["energy"] - a["energy"])
                     for a, b in rises
                 ),
             )
@@ -429,14 +449,22 @@ def verdict(rungs, trap_dw=1e-10, trap_de=1e-6):
                 "This is issue #5: a converged fixed point of the two-site sweep "
                 "that is not the ground state. No amount of extra sweeping or "
                 "tighter e_conv fixes it — the sweep is already stationary."
-                % (", ".join("M=%d (+%.2e)" % (r["max_bond"], r["energy"] - best) for r in stuck), trap_dw),
+                % (
+                    ", ".join(
+                        "M=%d (+%.2e)" % (r["max_bond"], r["energy"] - best)
+                        for r in stuck
+                    ),
+                    trap_dw,
+                ),
             )
         )
 
     plateau = [
         (a, b)
         for a, b in itertools.pairwise(rungs)
-        if abs(b["energy"] - a["energy"]) < trap_de and b["dw"] > trap_dw and b["energy"] > best + trap_de
+        if abs(b["energy"] - a["energy"]) < trap_de
+        and b["dw"] > trap_dw
+        and b["energy"] > best + trap_de
     ]
     if plateau:
         out.append(
@@ -444,7 +472,8 @@ def verdict(rungs, trap_dw=1e-10, trap_de=1e-6):
                 "WARN",
                 "plateau at %s: the energy stops moving while dw is still "
                 "finite. Truncation error that is not shrinking with M is the "
-                "signature of a partly-trapped ladder." % ", ".join("M=%d" % b["max_bond"] for _, b in plateau),
+                "signature of a partly-trapped ladder."
+                % ", ".join("M=%d" % b["max_bond"] for _, b in plateau),
             )
         )
 
@@ -455,7 +484,8 @@ def verdict(rungs, trap_dw=1e-10, trap_de=1e-6):
                 "WARN",
                 "sweep cap bound at M = %s — e_conv was never met, so these "
                 "rungs are cut off mid-convergence and their energies are not "
-                "comparable to the others. Raise n_sweeps." % ", ".join(str(r["max_bond"]) for r in unconverged),
+                "comparable to the others. Raise n_sweeps."
+                % ", ".join(str(r["max_bond"]) for r in unconverged),
             )
         )
 
@@ -476,7 +506,9 @@ def verdict(rungs, trap_dw=1e-10, trap_de=1e-6):
                 "sectors cannot all be right. This detector needs no reference "
                 "energy, so it is the one to trust at sizes where nothing can be "
                 "compared — try a smaller --warmup."
-                % ", ".join("M=%d:<S^2>=%.3f" % (r["max_bond"], r["s2"]) for r in rungs),
+                % ", ".join(
+                    "M=%d:<S^2>=%.3f" % (r["max_bond"], r["s2"]) for r in rungs
+                ),
             )
         )
 
@@ -510,9 +542,14 @@ def verdict(rungs, trap_dw=1e-10, trap_de=1e-6):
 def print_ladder(name, rungs, e_exact):
     print("\n  %s" % name)
     head = "    %5s  %-20s %-12s %-10s %4s %-5s %-9s %-8s %6s"
-    print(head % ("M", "E", "dE vs exact", "dw", "swp", "conv", "resid", "resid/dw", "sec"))
+    print(
+        head
+        % ("M", "E", "dE vs exact", "dw", "swp", "conv", "resid", "resid/dw", "sec")
+    )
     for r in rungs:
-        de = "%+.3e" % (r["energy"] - e_exact) if e_exact is not None else "     --     "
+        de = (
+            "%+.3e" % (r["energy"] - e_exact) if e_exact is not None else "     --     "
+        )
         ratio = ("%8.1f" % (r["residual"] / r["dw"])) if r["dw"] > 0 else "     inf"
         print(
             head
@@ -532,11 +569,14 @@ def print_ladder(name, rungs, e_exact):
         print("    [%s] %s" % (level, msg))
     ext, why = extrapolate(rungs)
     if ext:
-        line = "    dw-extrapolated E(dw->0) = %.12f  (error bar on M=%d: %+.2e, %d points)" % (
-            ext["e_extrap"],
-            rungs[-1]["max_bond"],
-            ext["error_bar"],
-            ext["n_points"],
+        line = (
+            "    dw-extrapolated E(dw->0) = %.12f  (error bar on M=%d: %+.2e, %d points)"
+            % (
+                ext["e_extrap"],
+                rungs[-1]["max_bond"],
+                ext["error_bar"],
+                ext["n_points"],
+            )
         )
         if e_exact is not None:
             line += "  [exact: %+.2e]" % (ext["e_extrap"] - e_exact)
@@ -568,7 +608,11 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--system", default="n2-sto3g-stretch", choices=sorted(SYSTEMS))
     p.add_argument("--ladder", default=None, help="comma-separated bond dimensions")
-    p.add_argument("--strategies", default="cold,warm", help="comma-separated: %s" % ",".join(sorted(STRATEGIES)))
+    p.add_argument(
+        "--strategies",
+        default="cold,warm",
+        help="comma-separated: %s" % ",".join(sorted(STRATEGIES)),
+    )
     p.add_argument(
         "--warmup",
         type=int,
@@ -577,11 +621,17 @@ def main(argv=None):
         "rung`s max_bond). `cold` always seeds at max_bond.",
     )
     p.add_argument("--sweeps", type=int, default=30, help="MAXIMUM sweeps per rung")
-    p.add_argument("--e-conv", type=float, default=1e-9, help="what should stop each rung")
+    p.add_argument(
+        "--e-conv", type=float, default=1e-9, help="what should stop each rung"
+    )
     p.add_argument("--n-threads", type=int, default=None)
-    p.add_argument("--no-exact", action="store_true", help="skip the exact CI reference")
+    p.add_argument(
+        "--no-exact", action="store_true", help="skip the exact CI reference"
+    )
     p.add_argument("--json", default=None, help="write the full record here")
-    p.add_argument("--baseline", default=None, help="diff against a previous --json file")
+    p.add_argument(
+        "--baseline", default=None, help="diff against a previous --json file"
+    )
     args = p.parse_args(argv)
 
     case = build(args.system)
@@ -602,7 +652,11 @@ def main(argv=None):
         )
     print(
         "exact CI %s"
-        % ("%.12f" % e_exact if e_exact is not None else "skipped — no oracle at this size, which is the normal case")
+        % (
+            "%.12f" % e_exact
+            if e_exact is not None
+            else "skipped — no oracle at this size, which is the normal case"
+        )
     )
 
     baseline = {}
@@ -636,7 +690,10 @@ def main(argv=None):
             same = [M for M in ladder if args.warmup >= M]
             label += "  (warmup_bond = min(%d, M)%s)" % (
                 args.warmup,
-                "; M = %s therefore identical to cold by construction" % ", ".join(map(str, same)) if same else "",
+                "; M = %s therefore identical to cold by construction"
+                % ", ".join(map(str, same))
+                if same
+                else "",
             )
         print_ladder(label, rungs, e_exact)
         if baseline:
@@ -648,7 +705,12 @@ def main(argv=None):
             best = min(rungs, key=lambda r: r["energy"])
             print(
                 "    %-6s %.12f at M=%d (%.0fs total)"
-                % (name, best["energy"], best["max_bond"], sum(r["seconds"] for r in rungs))
+                % (
+                    name,
+                    best["energy"],
+                    best["max_bond"],
+                    sum(r["seconds"] for r in rungs),
+                )
             )
 
     if args.json:
@@ -665,7 +727,10 @@ def main(argv=None):
                 fh,
                 indent=1,
             )
-        print("\nwrote %s — re-run with --baseline %s after changing the engine" % (args.json, args.json))
+        print(
+            "\nwrote %s — re-run with --baseline %s after changing the engine"
+            % (args.json, args.json)
+        )
 
 
 if __name__ == "__main__":

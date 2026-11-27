@@ -26,7 +26,9 @@ import sys
 import numpy as np
 import pytest
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "python"))
+sys.path.insert(
+    0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "python")
+)
 from gpu_dmrg.state import ci as ci_to_mps
 from gpu_dmrg.state.dets import dets_from_mps
 from gpu_dmrg.state.mps import Mps
@@ -41,7 +43,8 @@ except ImportError:
     HAVE_BLOCK2 = False
 
 pytestmark = pytest.mark.skipif(
-    not HAVE_BLOCK2, reason="needs block2 for the independent determinant extraction (pip install block2)"
+    not HAVE_BLOCK2,
+    reason="needs block2 for the independent determinant extraction (pip install block2)",
 )
 
 # Small, and one of each multiplicity: the interleave sign only separates on singly occupied
@@ -67,7 +70,13 @@ def _have_device():
 
 
 # Our search on the host and, with cupy and a CUDA device, on the device.
-DEVICES = ["cpu", pytest.param("gpu", marks=pytest.mark.skipif(not _have_device(), reason="needs cupy and a device"))]
+DEVICES = [
+    "cpu",
+    pytest.param(
+        "gpu",
+        marks=pytest.mark.skipif(not _have_device(), reason="needs cupy and a device"),
+    ),
+]
 
 
 def cell(atom, spin):
@@ -78,12 +87,17 @@ def cell(atom, spin):
     mol = gto.M(atom=atom, basis="sto-3g", spin=spin, verbose=0)
     mf = (scf.RHF(mol) if spin == 0 else scf.ROHF(mol)).run()
     norb = mf.mo_coeff.shape[1]
-    with lib.with_omp_threads(1):  # threaded integral transforms are not byte-reproducible
+    # threaded integral transforms are not byte-reproducible
+    with lib.with_omp_threads(1):
         h1e = np.ascontiguousarray(mf.mo_coeff.T @ mf.get_hcore() @ mf.mo_coeff)
-        eri = np.ascontiguousarray(ao2mo.restore(1, ao2mo.kernel(mol, mf.mo_coeff), norb))
+        eri = np.ascontiguousarray(
+            ao2mo.restore(1, ao2mo.kernel(mol, mf.mo_coeff), norb)
+        )
     ecore = float(mol.energy_nuc())
     es, cs = direct_spin1.kernel(h1e, eri, norb, mol.nelec, ecore=ecore, nroots=2)
-    assert es[1] - es[0] > 1e-6, f"{atom}: degenerate ground state, nothing here is well posed"
+    assert es[1] - es[0] > 1e-6, (
+        f"{atom}: degenerate ground state, nothing here is well posed"
+    )
 
     dets = ci_to_mps.ci_to_dets(cs[0], norb, mol.nelec, tol=1e-12)
     occ, dvals = ci_to_mps.ci_encoding(dets, norb)
@@ -109,14 +123,22 @@ def block2_run(c, scratch):
     mpo = drv.get_qc_mpo(h1e=c["h1e"], g2e=c["eri"], ecore=c["ecore"], iprint=0)
     ket = drv.get_random_mps(tag="KET", bond_dim=BOND, nroots=1)
     e = drv.dmrg(
-        mpo, ket, n_sweeps=20, bond_dims=[BOND] * 20, noises=[1e-4] * 6 + [0.0] * 14, thrds=[1e-12] * 20, iprint=0
+        mpo,
+        ket,
+        n_sweeps=20,
+        bond_dims=[BOND] * 20,
+        noises=[1e-4] * 6 + [0.0] * 14,
+        thrds=[1e-12] * 20,
+        iprint=0,
     )
     assert abs(e - c["e_fci"]) < 1e-7, f"block2 {e:.10f} vs FCI {c['e_fci']:.10f}"
     return drv, ket
 
 
 def as_map(occ, coeff):
-    return {"".join("0ab2"[int(x)] for x in row): float(v) for row, v in zip(occ, coeff)}
+    return {
+        "".join("0ab2"[int(x)] for x in row): float(v) for row, v in zip(occ, coeff)
+    }
 
 
 def aligned(ours, theirs):
@@ -139,8 +161,12 @@ def test_the_same_determinants(case, device):
     """Same set at the same cutoff. block2 walks its own MPS with its own pruning, so this is two
     searches agreeing, not one search checked against itself."""
     _, c, drv, ket = case
-    ours = as_map(*dets_from_mps(c["tensors"], c["bond_qs"], coeff_cutoff=CUTOFF, device=device))
-    b2_occ, b2_vals = drv.get_csf_coefficients(ket, cutoff=CUTOFF, fci_conv=True, iprint=0)
+    ours = as_map(
+        *dets_from_mps(c["tensors"], c["bond_qs"], coeff_cutoff=CUTOFF, device=device)
+    )
+    b2_occ, b2_vals = drv.get_csf_coefficients(
+        ket, cutoff=CUTOFF, fci_conv=True, iprint=0
+    )
     theirs = as_map(b2_occ, b2_vals)
 
     assert set(ours) == set(theirs), (
@@ -152,12 +178,18 @@ def test_the_same_determinants(case, device):
 def test_the_same_coefficients(case, device):
     """And the same numbers, up to the overall phase block2 documents."""
     _, c, drv, ket = case
-    ours = as_map(*dets_from_mps(c["tensors"], c["bond_qs"], coeff_cutoff=CUTOFF, device=device))
-    b2_occ, b2_vals = drv.get_csf_coefficients(ket, cutoff=CUTOFF, fci_conv=True, iprint=0)
+    ours = as_map(
+        *dets_from_mps(c["tensors"], c["bond_qs"], coeff_cutoff=CUTOFF, device=device)
+    )
+    b2_occ, b2_vals = drv.get_csf_coefficients(
+        ket, cutoff=CUTOFF, fci_conv=True, iprint=0
+    )
     theirs = aligned(ours, as_map(b2_occ, b2_vals))
 
     for det, v in ours.items():
-        assert abs(v - theirs[det]) < 1e-6, f"{det}: ours {v:.9f} vs block2 {theirs[det]:.9f}"
+        assert abs(v - theirs[det]) < 1e-6, (
+            f"{det}: ours {v:.9f} vs block2 {theirs[det]:.9f}"
+        )
 
 
 @pytest.mark.parametrize("device", DEVICES)
@@ -165,25 +197,36 @@ def test_block2_agrees_on_our_own_determinant_list(case, device):
     """`given_dets=` ours, so block2 evaluates exactly the determinants we returned — the
     amplitudes compared with the search taken out of the way."""
     _, c, drv, ket = case
-    occ, coeff = dets_from_mps(c["tensors"], c["bond_qs"], coeff_cutoff=CUTOFF, device=device)
+    occ, coeff = dets_from_mps(
+        c["tensors"], c["bond_qs"], coeff_cutoff=CUTOFF, device=device
+    )
     ours = as_map(occ, coeff)
     given = ["".join("0ab2"[int(x)] for x in row) for row in occ]
 
-    b2_occ, b2_vals = drv.get_csf_coefficients(ket, cutoff=0.0, given_dets=given, fci_conv=True, iprint=0)
+    b2_occ, b2_vals = drv.get_csf_coefficients(
+        ket, cutoff=0.0, given_dets=given, fci_conv=True, iprint=0
+    )
     theirs = aligned(ours, as_map(b2_occ, b2_vals))
     assert set(theirs) == set(ours)
     for det, v in ours.items():
-        assert abs(v - theirs[det]) < 1e-6, f"{det}: ours {v:.9f} vs block2 {theirs[det]:.9f}"
+        assert abs(v - theirs[det]) < 1e-6, (
+            f"{det}: ours {v:.9f} vs block2 {theirs[det]:.9f}"
+        )
 
 
 def test_fci_conv_is_our_interleave_sign(case):
     """The ratio between block2's two conventions is our `interleave_sign`, determinant by
     determinant — our phase pinned from outside the repo, with nothing fitted."""
     _, _, drv, ket = case
-    raw_occ, raw = drv.get_csf_coefficients(ket, cutoff=CUTOFF, fci_conv=False, iprint=0)
-    conv_occ, conv = drv.get_csf_coefficients(ket, cutoff=CUTOFF, fci_conv=True, iprint=0)
+    raw_occ, raw = drv.get_csf_coefficients(
+        ket, cutoff=CUTOFF, fci_conv=False, iprint=0
+    )
+    conv_occ, conv = drv.get_csf_coefficients(
+        ket, cutoff=CUTOFF, fci_conv=True, iprint=0
+    )
 
-    assert [tuple(r) for r in raw_occ] == [tuple(r) for r in conv_occ]  # same list, both ways
+    # same list, both ways
+    assert [tuple(r) for r in raw_occ] == [tuple(r) for r in conv_occ]
     theirs = np.sign(np.asarray(conv) / np.asarray(raw))
     ours = ci_to_mps.interleave_sign(np.asarray(raw_occ, dtype=np.uint8))
     np.testing.assert_array_equal(theirs, ours)
@@ -195,14 +238,22 @@ def test_our_reference_set_is_block2s_given_dets(case, device):
     ``given_dets`` on its own solve. The coefficients and their weights, down to the smallest."""
     _, c, drv, ket = case
     occ = every_determinant(c["norb"], c["nelec"])
-    ours = as_map(*dets_from_mps(c["tensors"], c["bond_qs"], reference_set=occ, device=device))
-    b2_occ, b2_vals = drv.get_csf_coefficients(ket, cutoff=0.0, given_dets=list(ours), fci_conv=True, iprint=0)
+    ours = as_map(
+        *dets_from_mps(c["tensors"], c["bond_qs"], reference_set=occ, device=device)
+    )
+    b2_occ, b2_vals = drv.get_csf_coefficients(
+        ket, cutoff=0.0, given_dets=list(ours), fci_conv=True, iprint=0
+    )
     theirs = aligned(ours, as_map(b2_occ, b2_vals))
 
     assert set(theirs) == set(ours)
     for det, v in ours.items():
-        assert abs(v - theirs[det]) < 1e-6, f"{det}: ours {v:.9f} vs block2 {theirs[det]:.9f}"
-        assert abs(v * v - theirs[det] ** 2) < 1e-6, f"{det}: weight {v * v:.9f} vs {theirs[det] ** 2:.9f}"
+        assert abs(v - theirs[det]) < 1e-6, (
+            f"{det}: ours {v:.9f} vs block2 {theirs[det]:.9f}"
+        )
+        assert abs(v * v - theirs[det] ** 2) < 1e-6, (
+            f"{det}: weight {v * v:.9f} vs {theirs[det] ** 2:.9f}"
+        )
     assert abs(sum(v * v for v in ours.values()) - 1.0) < 1e-10
     assert abs(sum(v * v for v in theirs.values()) - 1.0) < 1e-10
 
@@ -213,9 +264,13 @@ def test_block2_reads_our_mps_as_our_reference_set_does(case, device):
     against our `reference_set`. No solve and no free sign between them, so only rounding."""
     _, c, drv, _ = case
     occ = every_determinant(c["norb"], c["nelec"])
-    ours = as_map(*dets_from_mps(c["tensors"], c["bond_qs"], reference_set=occ, device=device))
+    ours = as_map(
+        *dets_from_mps(c["tensors"], c["bond_qs"], reference_set=occ, device=device)
+    )
     mine = to_block2(Mps(c["tensors"], c["bond_qs"]), f"OURS-{device}")
-    b2_occ, b2_vals = drv.get_csf_coefficients(mine, cutoff=0.0, given_dets=list(ours), fci_conv=True, iprint=0)
+    b2_occ, b2_vals = drv.get_csf_coefficients(
+        mine, cutoff=0.0, given_dets=list(ours), fci_conv=True, iprint=0
+    )
     theirs = as_map(b2_occ, b2_vals)
 
     assert set(theirs) == set(ours)
@@ -228,9 +283,13 @@ def test_block2_searches_our_mps_as_we_do(case, device):
     """One state, two searches: our MPS as a block2 MPS, block2's own search at the cutoff against
     ours. The same set, and the coefficients to rounding, sign included."""
     _, c, drv, _ = case
-    ours = as_map(*dets_from_mps(c["tensors"], c["bond_qs"], coeff_cutoff=CUTOFF, device=device))
+    ours = as_map(
+        *dets_from_mps(c["tensors"], c["bond_qs"], coeff_cutoff=CUTOFF, device=device)
+    )
     mine = to_block2(Mps(c["tensors"], c["bond_qs"]), f"OURS-SEARCH-{device}")
-    theirs = as_map(*drv.get_csf_coefficients(mine, cutoff=CUTOFF, fci_conv=True, iprint=0))
+    theirs = as_map(
+        *drv.get_csf_coefficients(mine, cutoff=CUTOFF, fci_conv=True, iprint=0)
+    )
 
     assert set(theirs) == set(ours), (
         f"we have {sorted(set(ours) - set(theirs))[:5]} extra, {sorted(set(theirs) - set(ours))[:5]} missing"

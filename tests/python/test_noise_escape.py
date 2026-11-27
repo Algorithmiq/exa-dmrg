@@ -65,12 +65,16 @@ class OhTrapBand(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.h1e, cls.g2e, cls.ecore, cls.e_casci = _cas_ints("O 0 0 0; H 0 0 .97", "6-31G", 1, 6, 7)
+        cls.h1e, cls.g2e, cls.ecore, cls.e_casci = _cas_ints(
+            "O 0 0 0; H 0 0 .97", "6-31G", 1, 6, 7
+        )
 
     def _run(self, bd, noise, tuning=None):
         import _compop as q
 
-        d = q.Dmrg(self.h1e, self.g2e, self.ecore, 7, 1, gpu=True, n_threads=1, tuning=tuning)
+        d = q.Dmrg(
+            self.h1e, self.g2e, self.ecore, 7, 1, gpu=True, n_threads=1, tuning=tuning
+        )
         try:
             e, _dw = d.compute(bd, 30, e_conv=1e-10, noise=noise)
             return e, d.measure_s2()
@@ -83,7 +87,9 @@ class OhTrapBand(unittest.TestCase):
         for bd in (16, 24, 32, 40, 48):
             with self.subTest(bd=bd):
                 e, s2 = self._run(bd, NOISE)
-                self.assertLess(abs(e - self.e_casci), 1e-8, _where(e, s2, self.e_casci))
+                self.assertLess(
+                    abs(e - self.e_casci), 1e-8, _where(e, s2, self.e_casci)
+                )
 
     def test_deterministic(self):
         # No RNG state anywhere: the same schedule is the same run, to the bit. The bond dimension
@@ -102,10 +108,15 @@ class OhTrapBand(unittest.TestCase):
         """
         trapped, s2 = self._run(16, [])
         if trapped - self.e_casci < 1e-3:
-            self.skipTest("bd 16 did not trap in this process (%s)" % _where(trapped, s2, self.e_casci))
+            self.skipTest(
+                "bd 16 did not trap in this process (%s)"
+                % _where(trapped, s2, self.e_casci)
+            )
         rho_only, s2_rho = self._run(16, NOISE, {"noise_jitter": 0})
         both, s2_both = self._run(16, NOISE)
-        self.assertAlmostEqual(rho_only, trapped, delta=1e-8, msg=_where(rho_only, s2_rho, self.e_casci))
+        self.assertAlmostEqual(
+            rho_only, trapped, delta=1e-8, msg=_where(rho_only, s2_rho, self.e_casci)
+        )
         self.assertLess(both - self.e_casci, 1e-4, _where(both, s2_both, self.e_casci))
         # Gating one half must not cost the determinism of the other.
         self.assertEqual(rho_only, self._run(16, NOISE, {"noise_jitter": 0})[0])
@@ -129,7 +140,10 @@ class O2ExcitedStateTrap(unittest.TestCase):
             e_plain, _ = d.compute(8, 30, e_conv=1e-10)
             s2_plain = d.measure_s2()
             if e_plain - e_casci < 0.1:
-                self.skipTest("bd 8 did not trap in this process (%s)" % _where(e_plain, s2_plain, e_casci))
+                self.skipTest(
+                    "bd 8 did not trap in this process (%s)"
+                    % _where(e_plain, s2_plain, e_casci)
+                )
             e_noise, _ = d.compute(8, 30, e_conv=1e-10, noise=NOISE)
             s2_noise = d.measure_s2()
         finally:
@@ -174,8 +188,11 @@ class EConvWaitsOutTheSchedule(unittest.TestCase):
             with self.subTest(e_conv=e_conv):
                 done, conv, de = self._sweeps(e_conv)
                 self.assertGreaterEqual(done, len(NOISE) + 2)
-                self.assertTrue(conv, "stopped waiting but never met e_conv = %g" % e_conv)
-                self.assertLess(abs(de), 1e-8)  # and the extra sweeps did not undo the escape
+                self.assertTrue(
+                    conv, "stopped waiting but never met e_conv = %g" % e_conv
+                )
+                # and the extra sweeps did not undo the escape
+                self.assertLess(abs(de), 1e-8)
 
 
 @requires_engine
@@ -231,7 +248,9 @@ class DmrgciNoise(unittest.TestCase):
         """`ci_guess` and `noise` answer the two-site trap in different ways and must compose:
         the trial picks the starting basin, the schedule is what can still leave it. A trial
         solve that quietly dropped the schedule would trap exactly where a cold one does."""
-        self.assertLess(abs(self._casci(32, NOISE, ci_guess="cisd") - self.e_casci), 1e-8)
+        self.assertLess(
+            abs(self._casci(32, NOISE, ci_guess="cisd") - self.e_casci), 1e-8
+        )
 
     def test_a_schedule_that_would_end_noisy_is_refused(self):
         """The retained MPS of a noisy sweep is not the variational optimum of its own basis,

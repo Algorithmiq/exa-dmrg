@@ -28,7 +28,9 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _common import HAVE_COMPOP, HAVE_CUDA
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "python"))
+sys.path.insert(
+    0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "python")
+)
 from gpu_dmrg.state.mps import ENGINE, ENGINE_ENV, Mps
 
 pytestmark = pytest.mark.skipif(
@@ -45,14 +47,18 @@ def cell():
     from pyscf import ao2mo, gto, lib, scf
     from pyscf.fci import direct_spin1
 
-    mol = gto.M(atom="O 0 0 0; H 0 -0.757 0.587; H 0 0.757 0.587", basis="sto-3g", verbose=0)
+    mol = gto.M(
+        atom="O 0 0 0; H 0 -0.757 0.587; H 0 0.757 0.587", basis="sto-3g", verbose=0
+    )
     mf = scf.RHF(mol).run()
     norb = mf.mo_coeff.shape[1]
     # A threaded integral transform is not bit-reproducible, and the energy below is
     # built from these same arrays.
     with lib.with_omp_threads(1):
         h1e = np.ascontiguousarray(mf.mo_coeff.T @ mf.get_hcore() @ mf.mo_coeff)
-        eri = np.ascontiguousarray(ao2mo.restore(1, ao2mo.kernel(mol, mf.mo_coeff), norb))
+        eri = np.ascontiguousarray(
+            ao2mo.restore(1, ao2mo.kernel(mol, mf.mo_coeff), norb)
+        )
     return {
         "mol": mol,
         "mf": mf,
@@ -115,7 +121,9 @@ def test_the_solver_hands_back_a_measurable_state(solved):
 def test_its_energy_is_the_energy_the_run_reported(cell, solved):
     """The pyscf layer picking up the wrong object is invisible in every structural check --
     a different run's state is still normalized, still right-canonical, still the right sector."""
-    assert rayleigh(cell, solved["mps"].to_fcivec()) == pytest.approx(solved["e"], abs=1e-9)
+    assert rayleigh(cell, solved["mps"].to_fcivec()) == pytest.approx(
+        solved["e"], abs=1e-9
+    )
 
 
 def test_the_isometries_are_a_basis_and_refuse_to_be_measured(solved):
@@ -157,7 +165,9 @@ def test_a_reordered_run_stamps_the_order_it_ran_in(cell):
         assert sol._order is not None, "the cell did not actually reorder"
         assert mps.order == [int(i) for i in sol._order]
         assert mps.meta["reorder"] == "fiedler"
-        assert sorted(mps.order) == list(range(mps.norb)), "the stamp is not a permutation"
+        assert sorted(mps.order) == list(range(mps.norb)), (
+            "the stamp is not a permutation"
+        )
         # The engine's own export carries it, so a bare Mps.from_engine(session) keeps it too.
         state = sol._session().export_state()
         assert state["order"] == mps.order
@@ -183,7 +193,13 @@ def test_the_cas_object_exports_through_its_solver(cell):
     from gpu_dmrg_scf import DMRGCASCI
     from pyscf import lib
 
-    mc = DMRGCASCI(cell["mf"], cell["norb"], cell["nelec"], max_bond=LOSSLESS, solver_kwargs={"n_sweeps": 12})
+    mc = DMRGCASCI(
+        cell["mf"],
+        cell["norb"],
+        cell["nelec"],
+        max_bond=LOSSLESS,
+        solver_kwargs={"n_sweeps": 12},
+    )
     mc.verbose = 0
     try:
         with lib.with_omp_threads(1):

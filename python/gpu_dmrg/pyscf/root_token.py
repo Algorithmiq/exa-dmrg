@@ -32,4 +32,8 @@ class RootToken(int):
 
 def is_token_list(x: object) -> bool:
     """A list or tuple of `RootToken`s, what a several-root solve hands back as ``ci``."""
-    return isinstance(x, (list, tuple)) and len(x) > 0 and all(isinstance(t, RootToken) for t in x)
+    return (
+        isinstance(x, (list, tuple))
+        and len(x) > 0
+        and all(isinstance(t, RootToken) for t in x)
+    )

@@ -40,7 +40,13 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "python"))
+sys.path.insert(
+    0,
+    os.path.join(
+        os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+        "python",
+    ),
+)
 
 from _common import (
     compop_importable,
@@ -75,7 +81,9 @@ def check(ok, what, detail=""):
     everywhere = COMM.allreduce(1 if ok else 0, op=MPI.SUM)
     if everywhere != SIZE:
         FAILURES.append(what)
-        say("  FAIL  %s   (passed on %d/%d ranks) %s" % (what, everywhere, SIZE, detail))
+        say(
+            "  FAIL  %s   (passed on %d/%d ranks) %s" % (what, everywhere, SIZE, detail)
+        )
     else:
         say("  ok    %s %s" % (what, detail))
     return everywhere == SIZE
@@ -87,7 +95,11 @@ def main():
     say("=" * 78)
 
     if SIZE < 2:
-        print("SKIP: this gate is about distributing over separate GPUs; got np=%d" % SIZE, flush=True)
+        print(
+            "SKIP: this gate is about distributing over separate GPUs; got np=%d"
+            % SIZE,
+            flush=True,
+        )
         return 0
 
     # Unanimous skip: one rank skipping while another proceeds into a collective is a hang.
@@ -105,7 +117,12 @@ def main():
     from pyscf import gto, mcscf, scf
 
     mol = gto.Mole()
-    mol.build(verbose=0, output=None, atom=[["N", (0.0, 0.0, -0.55)], ["N", (0.0, 0.0, 0.55)]], basis={"N": "ccpvdz"})
+    mol.build(
+        verbose=0,
+        output=None,
+        atom=[["N", (0.0, 0.0, -0.55)], ["N", (0.0, 0.0, 0.55)]],
+        basis={"N": "ccpvdz"},
+    )
     m = scf.RHF(mol)
     m.conv_tol = 1e-12
     m.scf()
@@ -131,7 +148,10 @@ def main():
         "the ranks run on distinct cards per node",
         "this node: %s   devices of all ranks: %s" % (buses_node, devs),
     )
-    check(all(d >= 0 for d in devs), "no rank fell through to -1 (which puts every rank on card 0)")
+    check(
+        all(d >= 0 for d in devs),
+        "no rank fell through to -1 (which puts every rank on card 0)",
+    )
 
     pools = COMM.allgather(pool_par)
     check(
@@ -141,7 +161,11 @@ def main():
     )
 
     energies = COMM.allgather(e_par)
-    check(len(set(energies)) == 1, "all %d ranks agree on the energy, bit for bit" % SIZE, "E = %.12f" % energies[0])
+    check(
+        len(set(energies)) == 1,
+        "all %d ranks agree on the energy, bit for bit" % SIZE,
+        "E = %.12f" % energies[0],
+    )
 
     # ------------------------------------------------- the single-GPU reference, measured
     #
@@ -170,7 +194,11 @@ def main():
         solo.Free()
     e_solo, pool_solo, dt_solo = COMM.bcast((e_solo, pool_solo, dt_solo), root=0)
 
-    check(abs(e_par - e_solo) < 1e-9, "%d GPUs give the same answer as one" % SIZE, "dE = %+.3e" % (e_par - e_solo))
+    check(
+        abs(e_par - e_solo) < 1e-9,
+        "%d GPUs give the same answer as one" % SIZE,
+        "dE = %+.3e" % (e_par - e_solo),
+    )
 
     # The point of the whole exercise: half the ideal saving, 1 - (1 - 1/np)/2. See the
     # docstring for why not 1/np.
@@ -189,7 +217,10 @@ def main():
     distributed = pool_solo - replicated
 
     say("\n%-24s %-14s %-14s" % ("", "np=1", "np=%d" % SIZE))
-    say("%-24s %-14.1f %-14s" % ("peak pool / rank (MiB)", pool_solo, " / ".join("%.1f" % p for p in pools)))
+    say(
+        "%-24s %-14.1f %-14s"
+        % ("peak pool / rank (MiB)", pool_solo, " / ".join("%.1f" % p for p in pools))
+    )
     say("%-24s %-14.1f %-14.1f" % ("wall (s, not gated)", dt_solo, dt_par))
     say("%-24s %-14s %-14s" % ("devices", "[0]", str(devs)))
     say(
@@ -197,7 +228,9 @@ def main():
         "(%.0f%% of the footprint distributes)"
         % (SIZE, replicated, distributed, 100.0 * distributed / max(pool_solo, 1e-9))
     )
-    say("Wall time and the split are reported, never asserted. See the module docstring.")
+    say(
+        "Wall time and the split are reported, never asserted. See the module docstring."
+    )
 
     say("\n" + "=" * 78)
     if FAILURES:

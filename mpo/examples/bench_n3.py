@@ -27,7 +27,10 @@ mf = scf.ROHF(mol).run()
 norb = mol.nao_nr()
 nelec = mol.nelectron
 two_sz = mol.spin
-print(f"N3 triangle: norb={norb} nelec={nelec} 2Sz={two_sz} E_ROHF={mf.e_tot:.8f}", flush=True)
+print(
+    f"N3 triangle: norb={norb} nelec={nelec} 2Sz={two_sz} E_ROHF={mf.e_tot:.8f}",
+    flush=True,
+)
 
 h1e = mf.mo_coeff.T @ mf.get_hcore() @ mf.mo_coeff
 g2e = ao2mo.restore(1, ao2mo.kernel(mol, mf.mo_coeff), norb)
@@ -51,7 +54,15 @@ try:
     t_mpo_b2 = time.time() - t
     ket = drv.get_random_mps(tag="KET", bond_dim=BD)
     t = time.time()
-    e_b2 = drv.dmrg(mpo, ket, n_sweeps=NSW, bond_dims=[BD] * NSW, noises=noises, thrds=[1e-9] * NSW, iprint=0)
+    e_b2 = drv.dmrg(
+        mpo,
+        ket,
+        n_sweeps=NSW,
+        bond_dims=[BD] * NSW,
+        noises=noises,
+        thrds=[1e-9] * NSW,
+        iprint=0,
+    )
     t_sw_b2 = time.time() - t
     print(
         f"Block2: MPO build {t_mpo_b2:.2f}s | {NSW} sweeps {t_sw_b2:.2f}s ({t_sw_b2 / NSW:.2f}s/sweep) | E={e_b2:.8f}",
@@ -71,7 +82,12 @@ p.backend = 0  # block-sparse
 p.n_threads = 4  # shared-memory task parallelism (match Block2's n_threads)
 t = time.time()
 r = _dmrg.run_dmrg(
-    np.ascontiguousarray(h1e, dtype=float), np.ascontiguousarray(g2e, dtype=float), ecore, nelec, two_sz, p
+    np.ascontiguousarray(h1e, dtype=float),
+    np.ascontiguousarray(g2e, dtype=float),
+    ecore,
+    nelec,
+    two_sz,
+    p,
 )
 t_tot = time.time() - t
 print(f"gpu-dmrg: total {t_tot:.2f}s | E={r.energy:.8f} | chi={r.max_bond}", flush=True)

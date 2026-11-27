@@ -27,7 +27,8 @@ def restore4(eri, n):
 
 def build_o2_uhf():
     """O2 triplet UHF -> spin-dependent MO integrals + the FCI reference energy."""
-    mol = gto.M(atom="O 0 0 0; O 0 0 1.208", basis="sto-3g", spin=2, verbose=0)  # triplet
+    # triplet
+    mol = gto.M(atom="O 0 0 0; O 0 0 1.208", basis="sto-3g", spin=2, verbose=0)
     n = mol.nao_nr()
     na, nb = mol.nelec  # (9, 7) for the triplet
     two_sz = na - nb
@@ -40,7 +41,10 @@ def build_o2_uhf():
     gaa = restore4(ao2mo.kernel(mol, Ca), n)
     gbb = restore4(ao2mo.kernel(mol, Cb), n)
     # mixed block (electron-1 = alpha, electron-2 = beta): (pq|rs) with pq in Ca, rs in Cb.
-    gab = np.ascontiguousarray(ao2mo.general(mol, (Ca, Ca, Cb, Cb), compact=False).reshape(n, n, n, n), dtype=float)
+    gab = np.ascontiguousarray(
+        ao2mo.general(mol, (Ca, Ca, Cb, Cb), compact=False).reshape(n, n, n, n),
+        dtype=float,
+    )
     # FCI reference (basis-invariant): the exact triplet energy, built in the alpha-MO basis.
     e_fci = fci.direct_spin1.kernel(ha, gaa, n, (na, nb), ecore=ec)[0]
     return {
@@ -75,7 +79,8 @@ def degenerate_check():
     e_u, _ = du.compute(BD, SW)
     du.cleanup()
     print(
-        f"[degenerate] N2/STO-3G restricted={e_r:.10f}  uhf(alpha=beta)={e_u:.10f}  dE={abs(e_r - e_u):.2e}", flush=True
+        f"[degenerate] N2/STO-3G restricted={e_r:.10f}  uhf(alpha=beta)={e_u:.10f}  dE={abs(e_r - e_u):.2e}",
+        flush=True,
     )
     return abs(e_r - e_u)
 
@@ -83,10 +88,19 @@ def degenerate_check():
 # ---------------------------------------------------------------- 2. real UHF vs FCI (O2 triplet)
 def uhf_vs_fci(o2):
     drv = q.Dmrg(
-        o2["ha"], o2["hb"], o2["gaa"], o2["gab"], o2["gbb"], o2["ec"], o2["na"] + o2["nb"], o2["two_sz"], gpu=True
+        o2["ha"],
+        o2["hb"],
+        o2["gaa"],
+        o2["gab"],
+        o2["gbb"],
+        o2["ec"],
+        o2["na"] + o2["nb"],
+        o2["two_sz"],
+        gpu=True,
     )
     e_compop, _ = drv.compute(BD, SW)
-    s2 = drv.measure_s2()  # the UHF spin-contamination check the session provides on demand
+    # the UHF spin-contamination check the session provides on demand
+    s2 = drv.measure_s2()
     drv.cleanup()
     print(
         f"[uhf-vs-fci] O2/STO-3G triplet  compop_uhf={e_compop:.10f}  FCI={o2['e_fci']:.10f}  "

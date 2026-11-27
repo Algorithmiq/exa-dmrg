@@ -98,7 +98,9 @@ def one_card_per_rank(comm):
     claims = node_gather(comm, (ndev, bus))
     if any(n < 1 or not b for n, b in claims):
         return False
-    return all(n >= len(claims) for n, _ in claims) or len({b for _, b in claims}) == len(claims)
+    return all(n >= len(claims) for n, _ in claims) or len(
+        {b for _, b in claims}
+    ) == len(claims)
 
 
 HAVE_CUDA = cuda_device_count() > 0
@@ -197,7 +199,9 @@ def exact_spin_square(mc):
     civec = numpy.zeros([cistring.num_strings(n, ne) for ne in nelec])
     civec[numpy.ix_(*addr)] = mc.ci
     mo = tuple(c[:, :n] for c in mc.mo_coeff)
-    return fci.spin_op.spin_square(civec, n, nelec, mo_coeff=mo, ovlp=mc._scf.get_ovlp())[0]
+    return fci.spin_op.spin_square(
+        civec, n, nelec, mo_coeff=mo, ovlp=mc._scf.get_ovlp()
+    )[0]
 
 
 def binary_entropy(n):
@@ -246,7 +250,9 @@ def assert_entanglement_consistent(case, mc, atol=1e-10):
     case.assertLessEqual(s1s.max(), numpy.log(2.0) + atol)
 
     for spin_orbital, dim in ((False, norb), (True, 2 * norb)):
-        mi = numpy.asarray(sol.mutual_information(spin_orbital=spin_orbital), dtype=float)
+        mi = numpy.asarray(
+            sol.mutual_information(spin_orbital=spin_orbital), dtype=float
+        )
         case.assertEqual(mi.shape, (dim, dim))
         numpy.testing.assert_allclose(numpy.diag(mi), 0.0, atol=atol, rtol=0)
         numpy.testing.assert_allclose(mi, mi.T, atol=atol, rtol=0)

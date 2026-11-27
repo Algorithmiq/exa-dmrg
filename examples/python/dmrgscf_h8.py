@@ -66,7 +66,9 @@ import sys
 
 from pyscf import gto, mcscf, scf
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "python"))
+sys.path.insert(
+    0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "python")
+)
 from gpu_dmrg_scf import DMRGCI, DMRGSCF
 
 # ------------------------------------------------------------------ DMRG solver

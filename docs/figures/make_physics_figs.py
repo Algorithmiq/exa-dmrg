@@ -62,12 +62,22 @@ def h2_schmidt():
     ax.plot(rs, w[:, 0], color=BLUE, lw=2, label=r"$w_1$ (dominant configuration)")
     ax.plot(rs, w[:, 1], color=ORANGE, lw=2, label=r"$w_2$")
     ax.axhline(0.5, color=GRID, lw=1)
-    ax.annotate("single reference:\none Schmidt state suffices", (0.55, 0.80), fontsize=9, color=INK2)
     ax.annotate(
-        "dissociation: maximally\nentangled pair, $w_1 = w_2 = \\frac{1}{2}$", (2.25, 0.80), fontsize=9, color=INK2
+        "single reference:\none Schmidt state suffices",
+        (0.55, 0.80),
+        fontsize=9,
+        color=INK2,
+    )
+    ax.annotate(
+        "dissociation: maximally\nentangled pair, $w_1 = w_2 = \\frac{1}{2}$",
+        (2.25, 0.80),
+        fontsize=9,
+        color=INK2,
     )
     ax.set_xlabel("H-H distance (Å)", fontsize=10, color=INK)
-    ax.set_ylabel("Schmidt weights of $\\sigma_g \\,|\\, \\sigma_u$", fontsize=10, color=INK)
+    ax.set_ylabel(
+        "Schmidt weights of $\\sigma_g \\,|\\, \\sigma_u$", fontsize=10, color=INK
+    )
     ax.set_ylim(-0.04, 1.04)
     style(ax)
     ax.legend(loc="center left", fontsize=8.5, frameon=False, labelcolor=INK)
@@ -87,7 +97,9 @@ def h6_schmidt_spectrum():
     from pyscf import ao2mo, gto
 
     def spectrum(r):
-        mol = gto.M(atom=[("H", (0, 0, i * r)) for i in range(6)], basis="sto-3g", verbose=0)
+        mol = gto.M(
+            atom=[("H", (0, 0, i * r)) for i in range(6)], basis="sto-3g", verbose=0
+        )
         sao = mol.intor("int1e_ovlp")
         ev, U = np.linalg.eigh(sao)
         X = U @ np.diag(ev**-0.5) @ U.T  # Loewdin orthogonalization (local basis)
@@ -97,10 +109,14 @@ def h6_schmidt_spectrum():
         nso = 12
 
         def so(i, s_):
-            return 2 * i + s_  # site-major: orbital-0 alpha, orbital-0 beta, orbital-1 alpha, ...
+            # site-major: orbital-0 alpha, orbital-0 beta, orbital-1 alpha, ...
+            return 2 * i + s_
 
         dets = [
-            d for d in range(1 << nso) if bin(d).count("1") == 6 and sum((d >> p) & 1 for p in range(0, nso, 2)) == 3
+            d
+            for d in range(1 << nso)
+            if bin(d).count("1") == 6
+            and sum((d >> p) & 1 for p in range(0, nso, 2)) == 3
         ]
         idx = {d: i for i, d in enumerate(dets)}
 
@@ -111,7 +127,8 @@ def h6_schmidt_spectrum():
                 occ = (d >> p) & 1
                 if dag == (occ == 1):
                     return None  # create on occupied / annihilate on empty
-                sgn *= 1 - 2 * (bin(d & ((1 << p) - 1)).count("1") & 1)  # JW string below p
+                # JW string below p
+                sgn *= 1 - 2 * (bin(d & ((1 << p) - 1)).count("1") & 1)
                 d ^= 1 << p
             return d, sgn
 
@@ -133,7 +150,12 @@ def h6_schmidt_spectrum():
                         for s_ in range(2):
                             for t_ in range(2):
                                 # 1/2 (ij|kl) a+_{i s} a+_{k t} a_{l t} a_{j s}
-                                ops = [(so(j, s_), False), (so(l, t_), False), (so(k, t_), True), (so(i, s_), True)]
+                                ops = [
+                                    (so(j, s_), False),
+                                    (so(l, t_), False),
+                                    (so(k, t_), True),
+                                    (so(i, s_), True),
+                                ]
                                 for d in dets:
                                     r_ = apply_ops(d, ops)
                                     if r_:
@@ -161,7 +183,13 @@ def h6_schmidt_spectrum():
         label="near equilibrium (r = 0.9 Å)",
     )
     ax.semilogy(
-        range(1, n + 1), np.maximum(w_st[:n], 1e-17), "s-", ms=4, lw=1.2, color=ORANGE, label="stretched (r = 1.8 Å)"
+        range(1, n + 1),
+        np.maximum(w_st[:n], 1e-17),
+        "s-",
+        ms=4,
+        lw=1.2,
+        color=ORANGE,
+        label="stretched (r = 1.8 Å)",
     )
     ax.axhline(1e-8, color=GRID, lw=1)
     nk_eq, nk_st = int((w_eq > 1e-8).sum()), int((w_st > 1e-8).sum())
@@ -173,7 +201,9 @@ def h6_schmidt_spectrum():
         fontsize=8.5,
         color=INK2,
     )
-    ax.set_xlabel("Schmidt state index (middle bond of the H$_6$ chain)", fontsize=10, color=INK)
+    ax.set_xlabel(
+        "Schmidt state index (middle bond of the H$_6$ chain)", fontsize=10, color=INK
+    )
     ax.set_ylabel("density-matrix eigenvalue $w_\\alpha$", fontsize=10, color=INK)
     ax.set_ylim(1e-12, 3)
     style(ax)
@@ -200,7 +230,9 @@ def engine_figs():
 
     # H2O/6-31G (13 orbitals): the classic benign QC-DMRG demonstration system — monotone,
     # smooth convergence in M (N2 at low M is bimodal/sticky and would muddy the picture).
-    mol = gto.M(atom="O 0 0 0; H 0 0.757 0.587; H 0 -0.757 0.587", basis="6-31g", verbose=0)
+    mol = gto.M(
+        atom="O 0 0 0; H 0 0.757 0.587; H 0 -0.757 0.587", basis="6-31g", verbose=0
+    )
     mf = scf.RHF(mol).run()
     norb = mf.mo_coeff.shape[1]
     h1 = mf.mo_coeff.T @ mf.get_hcore() @ mf.mo_coeff
@@ -209,7 +241,17 @@ def engine_figs():
 
     def run_capture(M, sweeps):
         """One engine run; returns the per-sweep energies parsed from the profiling summary."""
-        drv = q.Dmrg(h1, g2, ecore, mol.nelectron, 0, gpu=True, ooc=False, n_threads=4, profiling=1)
+        drv = q.Dmrg(
+            h1,
+            g2,
+            ecore,
+            mol.nelectron,
+            0,
+            gpu=True,
+            ooc=False,
+            n_threads=4,
+            profiling=1,
+        )
         with tempfile.TemporaryFile(mode="w+") as f:
             old = os.dup(2)
             os.dup2(f.fileno(), 2)
@@ -229,7 +271,9 @@ def engine_figs():
     curves = {M: run_capture(M, sweeps)[0] for M in Ms}
 
     # DW ladder from one retained state (the production extrapolation workflow).
-    drv = q.Dmrg(h1, g2, ecore, mol.nelectron, 0, gpu=True, ooc=False, n_threads=4, profiling=0)
+    drv = q.Dmrg(
+        h1, g2, ecore, mol.nelectron, 0, gpu=True, ooc=False, n_threads=4, profiling=0
+    )
     e0, dw0 = drv.compute(150, 12, e_conv=1e-10)
     pts = [(150, e0, dw0)]
     for M in [100, 75, 50, 35, 25]:
@@ -241,7 +285,15 @@ def engine_figs():
     fig, ax = plt.subplots(figsize=(6.4, 4.0), dpi=200)
     for M, color in zip(Ms, [YELLOW, ORANGE, BLUE]):
         es = np.array(curves[M])
-        ax.semilogy(range(1, len(es) + 1), es - e_ref, "o-", ms=4, lw=1.4, color=color, label=f"M = {M}")
+        ax.semilogy(
+            range(1, len(es) + 1),
+            es - e_ref,
+            "o-",
+            ms=4,
+            lw=1.4,
+            color=color,
+            label=f"M = {M}",
+        )
     ax.set_xlabel("sweep", fontsize=10, color=INK)
     ax.set_ylabel("$E - E_{best}$  (Ha)", fontsize=10, color=INK)
     style(ax)
@@ -259,7 +311,12 @@ def engine_figs():
     ax.plot(dws, es - e_extrap, "o", ms=6, color=BLUE, label="DMRG energies")
     for M, e_i, dw_i in pts:
         ax.annotate(
-            f"M={M}", (dw_i, e_i - e_extrap), textcoords="offset points", xytext=(6, -11), fontsize=8, color=INK2
+            f"M={M}",
+            (dw_i, e_i - e_extrap),
+            textcoords="offset points",
+            xytext=(6, -11),
+            fontsize=8,
+            color=INK2,
         )
     ax.plot([0], [0], "*", ms=15, color=ORANGE, label="$E(DW \\to 0)$")
     ax.set_xlabel("discarded weight", fontsize=10, color=INK)

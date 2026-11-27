@@ -48,7 +48,11 @@ def cas():
         mc = mcscf.CASCI(mf, NCAS, NELEC)
         h1, ecore = mc.get_h1eff()
         g2 = ao2mo.restore(1, mc.get_h2eff(), NCAS)
-    return {"h1": np.ascontiguousarray(h1), "g2": np.ascontiguousarray(g2), "ecore": float(ecore)}
+    return {
+        "h1": np.ascontiguousarray(h1),
+        "g2": np.ascontiguousarray(g2),
+        "ecore": float(ecore),
+    }
 
 
 def fci_roots(h1, g2, nroots):
@@ -79,7 +83,13 @@ def assert_root_rdms(rdm12s, ci, tol=1e-8):
 def session(cas, nroots, ooc, scratch):
     import _compop
 
-    kw = {"gpu": True, "ooc": ooc, "scratch_dir": str(scratch), "tuning": dict(TIGHT), "n_threads": 2}
+    kw = {
+        "gpu": True,
+        "ooc": ooc,
+        "scratch_dir": str(scratch),
+        "tuning": dict(TIGHT),
+        "n_threads": 2,
+    }
     if nroots != 1:
         kw["nroots"] = nroots
     return _compop.Dmrg(cas["h1"], cas["g2"], cas["ecore"], NELEC, 0, **kw)
@@ -101,24 +111,61 @@ def guess_files(scratch, root):
 
 @pytest.mark.parametrize("ooc", [False, True], ids=["memory", "ooc"])
 def test_restart_takes_another_root_count(cas, ooc, tmp_path):
-    h1p = cas["h1"] + 1e-3 * np.diag(np.linspace(0.0, 1.0, NCAS))  # moves every root's vector
+    # moves every root's vector
+    h1p = cas["h1"] + 1e-3 * np.diag(np.linspace(0.0, 1.0, NCAS))
     s = session(cas, 3, ooc, tmp_path)
     try:
         s.compute(max_bond=LOSSLESS, n_sweeps=6, warmup_bond=16)
         assert_roots_are_fci(s, cas["h1"], cas, 3)
         if ooc:
             assert guess_files(tmp_path, 2)
-        s.restart(h1p, cas["g2"], cas["ecore"], NELEC, 0, max_bond=LOSSLESS, n_sweeps=6, nroots=2)
+        s.restart(
+            h1p,
+            cas["g2"],
+            cas["ecore"],
+            NELEC,
+            0,
+            max_bond=LOSSLESS,
+            n_sweeps=6,
+            nroots=2,
+        )
         assert_roots_are_fci(s, h1p, cas, 2)
         if ooc:
             assert guess_files(tmp_path, 2) == []
-        s.restart(cas["h1"], cas["g2"], cas["ecore"], NELEC, 0, max_bond=LOSSLESS, n_sweeps=6, nroots=3)
+        s.restart(
+            cas["h1"],
+            cas["g2"],
+            cas["ecore"],
+            NELEC,
+            0,
+            max_bond=LOSSLESS,
+            n_sweeps=6,
+            nroots=3,
+        )
         assert_roots_are_fci(s, cas["h1"], cas, 3)
-        s.restart(cas["h1"], cas["g2"], cas["ecore"], NELEC, 0, max_bond=LOSSLESS, n_sweeps=4, weights=[3, 1, 0])
+        s.restart(
+            cas["h1"],
+            cas["g2"],
+            cas["ecore"],
+            NELEC,
+            0,
+            max_bond=LOSSLESS,
+            n_sweeps=4,
+            weights=[3, 1, 0],
+        )
         assert np.allclose(s.weights(), [0.75, 0.25, 0.0], atol=1e-15)
         assert len(s.energies()) == 3
         with pytest.raises(ValueError, match="weights"):
-            s.restart(cas["h1"], cas["g2"], cas["ecore"], NELEC, 0, max_bond=LOSSLESS, n_sweeps=2, weights=[1, 1])
+            s.restart(
+                cas["h1"],
+                cas["g2"],
+                cas["ecore"],
+                NELEC,
+                0,
+                max_bond=LOSSLESS,
+                n_sweeps=2,
+                weights=[1, 1],
+            )
     finally:
         s.cleanup()
 
@@ -129,7 +176,16 @@ def test_restart_from_one_root_to_three(cas, ooc, tmp_path):
     s = session(cas, 1, ooc, tmp_path)
     try:
         s.compute(max_bond=LOSSLESS, n_sweeps=6, warmup_bond=16)
-        s.restart(h1p, cas["g2"], cas["ecore"], NELEC, 0, max_bond=LOSSLESS, n_sweeps=6, nroots=3)
+        s.restart(
+            h1p,
+            cas["g2"],
+            cas["ecore"],
+            NELEC,
+            0,
+            max_bond=LOSSLESS,
+            n_sweeps=6,
+            nroots=3,
+        )
         assert_roots_are_fci(s, h1p, cas, 3)
     finally:
         s.cleanup()

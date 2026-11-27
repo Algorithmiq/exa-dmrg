@@ -26,7 +26,13 @@ import sys
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "python"))
+sys.path.insert(
+    0,
+    os.path.join(
+        os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+        "python",
+    ),
+)
 
 from _common import compop_importable, one_card_per_rank
 from mpi4py import MPI
@@ -58,7 +64,9 @@ def h4_integrals() -> tuple[np.ndarray, np.ndarray, float]:
     if RANK == 0:
         from pyscf import ao2mo, gto, scf
 
-        mol = gto.M(atom="H 0 0 0; H 0 0 0.9; H 0 0 1.8; H 0 0 2.7", basis="sto-3g", verbose=0)
+        mol = gto.M(
+            atom="H 0 0 0; H 0 0 0.9; H 0 0 1.8; H 0 0 2.7", basis="sto-3g", verbose=0
+        )
         mf = scf.RHF(mol).run()
         c = mf.mo_coeff
         h1 = c.T @ mf.get_hcore() @ c
@@ -67,7 +75,9 @@ def h4_integrals() -> tuple[np.ndarray, np.ndarray, float]:
     return COMM.bcast(data, root=0)
 
 
-def solve(q, h1: np.ndarray, g2: np.ndarray, ecore: float, gpu: bool, comm) -> tuple[object, float]:
+def solve(
+    q, h1: np.ndarray, g2: np.ndarray, ecore: float, gpu: bool, comm
+) -> tuple[object, float]:
     s = q.Dmrg(h1, g2, ecore, 4, 0, gpu=gpu, comm=comm, n_threads=1)
     e, _ = s.compute(max_bond=16, n_sweeps=4, warmup_bond=16, e_conv=0.0)
     return s, e
@@ -92,13 +102,23 @@ def main() -> int:
             alone.cleanup()
         COMM.Barrier()
         es = COMM.bcast(es, root=0)
-        check(abs(es - ew) < 1e-10, f"{tag}: the one-rank energy equals the world energy", f"|dE| = {abs(es - ew):.1e}")
+        check(
+            abs(es - ew) < 1e-10,
+            f"{tag}: the one-rank energy equals the world energy",
+            f"|dE| = {abs(es - ew):.1e}",
+        )
         dm1 = np.asarray(world.make_rdm1()[0])
         same = COMM.allgather(dm1.tobytes())
-        check(all(x == same[0] for x in same), f"{tag}: the world RDM after the one-rank run, on every rank")
+        check(
+            all(x == same[0] for x in same),
+            f"{tag}: the world RDM after the one-rank run, on every rank",
+        )
         e2, _ = world.compute(max_bond=16, n_sweeps=2, warmup_bond=16, e_conv=0.0)
         energies = COMM.allgather(e2)
-        check(len(set(energies)) == 1, f"{tag}: a second world solve after the one-rank run, on every rank")
+        check(
+            len(set(energies)) == 1,
+            f"{tag}: a second world solve after the one-rank run, on every rank",
+        )
         world.cleanup()
     bad = COMM.allreduce(len(FAILURES), op=MPI.MAX)
     say("comm_self_mpi: " + ("passed" if bad == 0 else f"{bad} failure(s)"))

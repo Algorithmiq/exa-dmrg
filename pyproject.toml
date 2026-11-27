@@ -45,7 +45,9 @@ python_files = ["test_*.py"]
 
 [tool.ruff]
 target-version = "py311"
-line-length = 120
+# the formatter wraps code at 88 characters; E501 keeps its limit of 120 (below), so it only
+# flags lines the formatter can't split (long strings, URLs, comments)
+line-length = 88
 exclude = ["build", "docs/node_modules", "docs/out", "docs/.next", "docs/.source"]
 
 [tool.ruff.format]
@@ -130,6 +132,9 @@ flake8-annotations.allow-star-arg-any = true
 "mpo/examples/**" = ["ANN", "D", "INP001", "PTH", "S101", "T201"]
 "docs/**" = ["ANN", "D", "INP001", "PTH", "T201"]
 "python/*.py" = ["INP001"]
+
+[tool.ruff.lint.pycodestyle]
+max-line-length = 120
 
 [tool.ruff.lint.pydocstyle]
 convention = "google"
