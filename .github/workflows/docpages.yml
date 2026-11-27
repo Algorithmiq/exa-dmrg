@@ -45,6 +45,8 @@ jobs:
 
     permissions:
       contents: read
+      # configure-pages reads the address of the Pages site
+      pages: read
 
     steps:
       - name: Checkout
