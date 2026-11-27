@@ -23,3 +23,7 @@ class MPIUnavailableError(ImportError):
 
 class MPIAbiMismatchError(ImportError):
     """mpi4py loads an MPI library whose ABI family this wheel has no extension for."""
+
+
+class MixedInstallError(ImportError):
+    """The package holds the files of more than one of gpu-dmrg, gpu-dmrg-cu12 and gpu-dmrg-cu13."""

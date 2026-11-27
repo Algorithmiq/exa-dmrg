@@ -284,13 +284,14 @@ norb−1 (right) or bond 1 (left) is that basis, the four states `(0,0) (1,1) (1
 
 ## Exceptions
 
-`gpu_dmrg.exceptions` has the errors of a wheel that can't load its engine, both `ImportError`s,
+`gpu_dmrg.exceptions` has the errors of a wheel that can't load its engine, all `ImportError`s,
 raised by the first use of the engine:
 
 | Exception | When |
 |---|---|
 | `MPIUnavailableError` | mpi4py finds no MPI library (`pip install mpich`, or `openmpi`, or load the site's MPI) |
 | `MPIAbiMismatchError` | the MPI library is of an ABI family the wheel has no engine for (the MPI-5 standard ABI) |
+| `MixedInstallError` | the package holds the files of more than one installation: a wheel and a source build, or more than one of `gpu-dmrg`, `gpu-dmrg-cu12` and `gpu-dmrg-cu13` (uninstall them all, then install one) |
 
 ## Determinants from an `Mps`
 

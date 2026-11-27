@@ -31,7 +31,7 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from .exceptions import MPIAbiMismatchError, MPIUnavailableError
+from .exceptions import MixedInstallError, MPIAbiMismatchError, MPIUnavailableError
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -42,6 +42,8 @@ _CORE = "gpu_dmrg._core"
 # the families mpi4py names; a source build's _core.abi3.so must not read as one
 _FAMILIES = ("mpich", "openmpi", "mpiabi")
 _PACKAGE_DIR = Path(__file__).parent
+# the distributions that install the package gpu_dmrg, into the same files
+_DISTRIBUTIONS = ("gpu-dmrg", "gpu-dmrg-cu12", "gpu-dmrg-cu13")
 
 
 def variants(directory: Path = _PACKAGE_DIR) -> dict[str, Path]:
@@ -60,6 +62,67 @@ def variants(directory: Path = _PACKAGE_DIR) -> dict[str, Path]:
             if path.is_file():
                 found.setdefault(abi, path)
     return found
+
+
+def installed(site: Path) -> dict[str, str]:
+    """Return the distributions of gpu_dmrg installed in a directory, with their versions.
+
+    Reads the names of the ``.dist-info`` directories, ``gpu_dmrg_cu12-0.1.0.dist-info`` for
+    example, which an installer puts next to the package: one directory listing, where
+    importlib.metadata would search the whole path.
+
+    Args:
+        site: The directory the package is installed in (site-packages).
+
+    Returns:
+        The version of each of gpu-dmrg, gpu-dmrg-cu12 and gpu-dmrg-cu13 found.
+    """
+    by_folder = {name.replace("-", "_"): name for name in _DISTRIBUTIONS}
+    found: dict[str, str] = {}
+    for entry in site.iterdir():
+        stem = entry.name.removesuffix(".dist-info")
+        folder, _, version = stem.partition("-")
+        name = by_folder.get(folder.lower())
+        if stem != entry.name and name is not None:
+            found[name] = version
+    return found
+
+
+def check_single_install(directory: Path, found: dict[str, Path]) -> None:
+    """Raise when the package holds the files of more than one installation.
+
+    The CPU and the CUDA packages install the same package, and pip doesn't remove the files of
+    another distribution. A source build after a wheel, or the reverse, leaves the plain extension
+    of the one next to the MPI variants of the other, and two wheels overwrite each other's files:
+    either way the extension imported may be a stale one. Runs in a wheel only, where it costs a
+    few file checks and one listing of the directory the package is in.
+
+    Args:
+        directory: The directory of the package.
+        found: The MPI variants of the extension in it (``variants()``).
+
+    Raises:
+        MixedInstallError: the package holds the plain extension and the variants, or more than
+            one of the distributions is installed.
+    """
+    if not found:
+        return
+    plain = any(
+        (directory / f"_core{suffix}").is_file()
+        for suffix in importlib.machinery.EXTENSION_SUFFIXES
+    )
+    owners = installed(directory.parent)
+    if not plain and len(owners) <= 1:
+        return
+    names = sorted(owners) or list(_DISTRIBUTIONS)
+    which = ", ".join(f"{name} {version}" for name, version in sorted(owners.items()))
+    msg = (
+        f"gpu_dmrg in {directory} holds the files of more than one installation "
+        f"({which or 'a source build and a wheel'}), and pip doesn't remove the files of another "
+        "distribution, so the engine it loads may be a stale one. Uninstall them all "
+        f"(pip uninstall {' '.join(names)}) and install the one you want."
+    )
+    raise MixedInstallError(msg)
 
 
 def mpi_abi() -> str:
@@ -134,6 +197,7 @@ class _CoreFinder:
         found = variants()
         if not found:
             return None
+        check_single_install(_PACKAGE_DIR, found)
         location = found[choose(list(found), mpi_abi())]
         return importlib.util.spec_from_file_location(fullname, location)
 
