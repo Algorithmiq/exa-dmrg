@@ -112,7 +112,10 @@ ctest --preset cpp-sanitizers
 The profiles work with GCC, Clang and Apple Clang, and stop at the first finding. CMake fails on
 MSVC. LeakSanitizer runs on Linux only. Run `cpp-sanitizers` before you change anything that
 handles memory. `cpp-tsan` only finds races in code that runs on several threads, and the example
-has none: use it when you add threads. Programs run slower under both.
+has none: use it when you add threads. Programs run slower under both, so their test presets leave
+out the tests labelled `long`, as `cpp-tests` does: under a sanitizer each takes minutes. They also
+keep Open MPI off UCX, whose initialization crashes under both, and PMIx's data store off shared
+memory (`OMPI_MCA_pml=ob1` and the others, `PMIX_MCA_gds=hash`).
 
 `cpp-tsan` builds with `clang++`, on every platform, because GCC's libgomp isn't TSan-aware. It
 reads the suppressions in `cpp/tests/tsan.supp`, which already ignore the locking of LLVM's libomp.
