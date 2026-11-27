@@ -279,8 +279,9 @@ jobs:
           MQ_HEAD: ${{ github.event.merge_group.head_sha }}
         run: |
           set -euo pipefail
-          # the GPU backend, its interfaces, the CUDA sources and what builds or runs them
-          gpu='^cpp/(src|include)/compop/backend/|\.(cu|cuh)$|^CMakeLists\.txt$|^\.github/(workflows/test\.yml|actions/engine-deps/)'
+          # the engine, the Python package, their tests and what builds or runs them: only
+          # changes to the docs and the other workflows skip the GPU
+          gpu='^(cpp|cmake|src|tests|tools/gemm_replay)/|\.(cu|cuh)$|^(CMakeLists\.txt|CMakePresets\.json|pyproject\.toml|uv\.lock)$|^\.github/(workflows/test\.yml|actions/engine-deps/)'
           case "$EVENT_NAME" in
             pull_request) changed="$(git diff --name-only "$PR_BASE...$PR_HEAD")" ;;
             merge_group) changed="$(git diff --name-only "$MQ_BASE...$MQ_HEAD")" ;;
@@ -346,7 +347,7 @@ jobs:
     # the merge queue, where a skipped required check counts as passed: a group that someone
     # cancels must fail, not merge
     if: ${{ !cancelled() || github.event_name == 'merge_group' }}
-    # the GPU job counts when it runs: it is skipped when no GPU code changed
+    # the GPU job counts when it runs: it is skipped when nothing it builds or tests changed
     needs: [plan, test, gpu-changes, gpu]
     runs-on: ubuntu-slim
     timeout-minutes: 10
