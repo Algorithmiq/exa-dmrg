@@ -56,6 +56,9 @@ bool gpu_set_device(int) {
 const char* gpu_set_device_error(int) {
     return "built without the GPU backend";
 }
+const char* gpu_capability_error() {
+    return nullptr;
+}
 int gpu_device_count() {
     return 0;
 }

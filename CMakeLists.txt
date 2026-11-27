@@ -70,6 +70,79 @@ set(
 if(USE_CUDA AND CMAKE_CUDA_COMPILER)
   enable_language(CUDA)
   find_package(CUDAToolkit REQUIRED)
+
+  # Every compile and link of a CUDA build shares one Ninja pool, so that Ninja's job count (the
+  # cores this process may use, by default) never needs more memory than the build may use: an
+  # nvcc job for three architectures takes gigabytes. Sized at every configure by
+  # tools/build_jobs.py, from the host's available memory and the limits of this process's
+  # cgroups (a Slurm job's, a container's).
+  set(
+    GPU_DMRG_CUDA_BUILD_JOBS
+    "0"
+    CACHE STRING
+    "Concurrent compile and link jobs of a CUDA build (0: from the memory the build may use)"
+  )
+  # the peak memory of one compile job of a 75-real;80-real;90-real build, plus a margin
+  set(_job_mib 2240)
+  if(GPU_DMRG_CUDA_BUILD_JOBS GREATER 0)
+    set(_build_jobs ${GPU_DMRG_CUDA_BUILD_JOBS})
+    set(_build_jobs_basis "GPU_DMRG_CUDA_BUILD_JOBS")
+  else()
+    if(NOT Python_EXECUTABLE)
+      find_package(Python 3.11 COMPONENTS Interpreter QUIET)
+    endif()
+    set(_jobs_out "")
+    if(Python_EXECUTABLE)
+      execute_process(
+        COMMAND
+          "${Python_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/build_jobs.py"
+          --job-mib ${_job_mib}
+        OUTPUT_VARIABLE _jobs_out
+        RESULT_VARIABLE _jobs_rc
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+      )
+      if(NOT _jobs_rc EQUAL 0)
+        set(_jobs_out "")
+      endif()
+    endif()
+    if(_jobs_out MATCHES "^jobs=([0-9]+) usable_mib=([0-9]+)")
+      set(_build_jobs ${CMAKE_MATCH_1})
+      set(
+        _build_jobs_basis
+        "${CMAKE_MATCH_2} MiB usable, ${_job_mib} MiB per job"
+      )
+    else()
+      # never a configure failure: without the reading, the host's available memory alone
+      cmake_host_system_information(
+        RESULT _available_mib
+        QUERY
+          AVAILABLE_PHYSICAL_MEMORY
+      )
+      math(EXPR _build_jobs "${_available_mib} / ${_job_mib}")
+      if(_build_jobs LESS 1)
+        set(_build_jobs 1)
+      endif()
+      set(
+        _build_jobs_basis
+        "${_available_mib} MiB available on the host, ${_job_mib} MiB per job"
+      )
+      message(
+        WARNING
+        "tools/build_jobs.py could not read the memory this build may use; the CUDA build's "
+        "job pool ignores the cgroup limits. Set GPU_DMRG_CUDA_BUILD_JOBS to size it."
+      )
+    endif()
+  endif()
+  set_property(
+    GLOBAL
+    APPEND
+    PROPERTY
+      JOB_POOLS
+        gpu_dmrg_build=${_build_jobs}
+  )
+  set(CMAKE_JOB_POOL_COMPILE gpu_dmrg_build)
+  set(CMAKE_JOB_POOL_LINK gpu_dmrg_build)
+  message(STATUS "CUDA build jobs: ${_build_jobs} (${_build_jobs_basis})")
 endif()
 
 # Found here, not in cpp/: imported targets are visible only below the directory that finds

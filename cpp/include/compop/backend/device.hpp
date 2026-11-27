@@ -35,6 +35,10 @@ struct Device {
 bool gpu_set_device(int device);
 // Diagnostic sibling: nullptr on success, else the CUDA error string (identifies broken nodes).
 const char* gpu_set_device_error(int device);
+// nullptr when the build has code for the current device, else why not: the GPU, its compute
+// capability, the build's architectures and the one to build for. nullptr too without a device,
+// and when the build's list has an entry the check doesn't read (cuda_arch.hpp).
+const char* gpu_capability_error();
 int gpu_device_count();   // visible CUDA devices; -1 = the runtime itself failed (cuInit-level)
 int gpu_current_device(); // cudaGetDevice (-1 without CUDA)
 
