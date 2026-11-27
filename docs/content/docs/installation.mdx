@@ -15,8 +15,8 @@ them only:
 | Package | Engine | Platforms |
 | --- | --- | --- |
 | `gpu-dmrg` | CPU only | Linux (x86_64, aarch64), macOS (arm64) |
-| `gpu-dmrg-cu12` | CPU and NVIDIA GPUs, with CUDA 12 | Linux x86_64 |
-| `gpu-dmrg-cu13` | CPU and NVIDIA GPUs, with CUDA 13 | Linux x86_64 |
+| `gpu-dmrg-cu12` | CPU and NVIDIA GPUs, with CUDA 12 | Linux (x86_64, aarch64) |
+| `gpu-dmrg-cu13` | CPU and NVIDIA GPUs, with CUDA 13 | Linux (x86_64, aarch64) |
 
 The packages are attached to each [release](https://github.com/Algorithmiq/gpu-dmrg/releases)
 as wheels. Install the wheel of your platform with `pip` or `uv pip`, together with an MPI
@@ -52,7 +52,8 @@ starts its own world of size 1 and runs the whole calculation.
 
 The CUDA packages install NVIDIA's CUDA libraries (cuBLAS, cuSOLVER, the CUDA runtime and NCCL)
 from PyPI, and contain the engine for the T4 (compute capability 7.5), the A100 and the other
-8.x GPUs, and the H100 (9.0). Other GPUs need a build from source. `gpu-dmrg-cu12` needs an
+8.x GPUs, and the H100 and the GH200 superchip (9.0): the aarch64 wheels are for the Grace
+Hopper nodes. Other GPUs need a build from source. `gpu-dmrg-cu12` needs an
 NVIDIA driver for CUDA 12, `gpu-dmrg-cu13` one for CUDA 13 (R580 or newer).
 
 The following lines check the installation. They print the version of the engine and the number
