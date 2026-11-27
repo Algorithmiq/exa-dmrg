@@ -76,23 +76,14 @@ cpp-analysis = [
   "clang-tidy==23.1.4",
   "gcovr==8.8",
 ]
-interactive = [
-  "ipykernel>=6.25",
-  "matplotlib>=3",
-  "pydot>=1.4",
-  "tqdm>=4.65.0",
-  "pylatexenc",
-]
 # the site is built with Fumadocs (Node, docs/package.json); Python only draws the figures
 # (docs/figures)
-docs = [
-  { include-group = "interactive" },
-]
+docs = ["matplotlib>=3"]
 
 
 [tool.uv]
 # block2 is large and only some comparisons use it: `just build --group block2`
-default-groups = ["test", "dev", "cpp-analysis", "interactive", "docs"]
+default-groups = ["test", "dev", "cpp-analysis", "docs"]
 # a plain `uv sync` (`just build`) installs every group, so that every recipe finds its tools.
 # The workflows name the groups they need.
 python-preference = "only-managed"

@@ -48,23 +48,9 @@ updates:
         patterns:
           - "clang-tidy"
           - "gcovr"
-      interactive:
-        patterns:
-          - "ipykernel"
-          - "matplotlib"
-          - "pydot"
-          - "pylatexenc"
-          - "tqdm"
       docs:
         patterns:
-          - "black"
-          - "mkdocs"
-          - "mkdocs-gen-files"
-          - "mkdocs-jupyter"
-          - "mkdocs-literate-nav"
-          - "mkdocs-material"
-          - "mkdocs-section-index"
-          - "mkdocstrings-python"
+          - "matplotlib"
       # the dependencies of the package (`[project]`), and any package that the groups
       # above don't list
       dependencies:
