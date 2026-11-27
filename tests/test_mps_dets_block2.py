@@ -30,8 +30,7 @@ Two on `reference_set`, over every determinant of the sector: against block2's `
 block2's own solve, and on one state, our MPS handed to block2 (`to_block2`, from the overlap
 gate), where only the two read-outs can differ.
 
-Skips without block2, and the gate is registered so an all-skipped run reports Skipped rather
-than green.
+block2 is in the test group: without it the module fails to import.
 """
 
 import numpy as np

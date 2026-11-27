@@ -42,7 +42,7 @@ hold the same vector. Three things decide the cell list and the tolerances:
 Without FCI, every state, exact or truncated, is also read against itself: the whole sector
 against `to_fcivec`, its energy against the engine's RDMs, and the search against the sector cut
 at the cutoff. block2 reads the same states through `to_block2`: one state read two ways, so the
-two must agree to rounding. Those cases skip without block2.
+two must agree to rounding.
 
 Needs the built extension and a device; skips without either.
 """
