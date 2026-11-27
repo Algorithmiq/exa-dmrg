@@ -49,7 +49,7 @@ quimb = ["quimb", "symmray"]
 
 [project.urls]
 Homepage = "https://algorithmiq.fi"
-Documentation = "https://docs.algorithmiq.fi/gpu-dmrg"
+Documentation = "https://docs.exa-dmrg.algorithmiq.tech"
 Repository = "https://github.com/Algorithmiq/gpu-dmrg"
 Changelog = "https://github.com/Algorithmiq/gpu-dmrg/releases"
 "Bug Tracker" = "https://github.com/Algorithmiq/gpu-dmrg/issues"

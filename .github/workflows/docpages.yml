@@ -1,4 +1,5 @@
-# Build the Fumadocs site in docs/ and deploy it to (private) GitHub Pages
+# Build the Fumadocs site in docs/ and deploy it to (private) GitHub Pages, at the custom
+# domain docs.exa-dmrg.algorithmiq.tech (see docs/README.md)
 name: Documentation
 
 # specify which events will trigger this workflow

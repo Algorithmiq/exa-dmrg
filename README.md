@@ -1,6 +1,6 @@
 # gpu-dmrg
 
-[![Documentation](https://github.com/Algorithmiq/gpu-dmrg/actions/workflows/docpages.yml/badge.svg)](https://docs.algorithmiq.fi/gpu-dmrg)
+[![Documentation](https://github.com/Algorithmiq/gpu-dmrg/actions/workflows/docpages.yml/badge.svg)](https://docs.exa-dmrg.algorithmiq.tech)
 [![Test gpu-dmrg](https://github.com/Algorithmiq/gpu-dmrg/actions/workflows/test.yml/badge.svg)](https://github.com/Algorithmiq/gpu-dmrg/actions/workflows/test.yml)
 
 [![Quality gate](https://sonarcloud.io/api/project_badges/quality_gate?project=Algorithmiq_gpu-dmrg&token=4639fc1ce1c87d33bf3da90eaa516f2ee77dabb0)](https://sonarcloud.io/summary/new_code?id=Algorithmiq_gpu-dmrg)
@@ -247,4 +247,4 @@ dependency in `uv.lock` has a known high or critical vulnerability. See
 [release-tools]: https://github.com/Algorithmiq/release-tools#readme
 [the maturity levels of muoturi]: https://github.com/Algorithmiq/muoturi/blob/main/docs/maturity-levels.md
 [Fumadocs]: https://fumadocs.dev
-[at this link]: https://docs.algorithmiq.fi/gpu-dmrg
+[at this link]: https://docs.exa-dmrg.algorithmiq.tech
