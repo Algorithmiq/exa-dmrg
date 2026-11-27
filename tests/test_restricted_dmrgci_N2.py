@@ -1,3 +1,4 @@
+# Copyright 2014-2018 The PySCF Developers. All Rights Reserved.
 # Copyright 2026 Algorithmiq
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
