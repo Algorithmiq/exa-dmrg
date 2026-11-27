@@ -18,7 +18,7 @@
 
 namespace compop {
 
-// Whether a CMake list of CUDA architectures ("75-real;80-real;90-real") has code that runs on a
+// Whether a CMake list of CUDA architectures ("75-real;80-real;90") has code that runs on a
 // GPU of compute capability major.minor: 1 yes, 0 no, -1 when the list has an entry it doesn't read,
 // which turns the check off.
 //
