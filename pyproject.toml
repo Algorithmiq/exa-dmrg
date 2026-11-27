@@ -34,8 +34,6 @@ classifiers = [
 ]
 dynamic = ["version"]
 dependencies = [
-  # 4.1: the wheels per MPI ABI family, and _mpiabi, which finds the MPI library without
-  # initializing it (src/gpu_dmrg/_mpi_abi.py)
   "mpi4py>=4.1",
   "nanobind-backend>=1.0",
   "numpy>=1.26",
