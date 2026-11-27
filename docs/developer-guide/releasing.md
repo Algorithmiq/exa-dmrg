@@ -49,7 +49,8 @@ that the bot puts on `main` after each `X.Y.0`, which publish nothing. Its jobs:
 1. **`build`** builds the source distribution and the wheels with `build-dist.yml`,
    which `build.yml` also runs, as a test, on the pull requests that change the build.
    The wheels are abi3 wheels of three packages: `gpu-dmrg` for Linux x86_64, Linux
-   aarch64 and macOS arm64, and `gpu-dmrg-cu12` and `gpu-dmrg-cu13` for Linux x86_64.
+   aarch64 and macOS arm64, and `gpu-dmrg-cu12` and `gpu-dmrg-cu13` for Linux x86_64 and
+   aarch64.
    See [Release wheels](cpp.md#release-wheels).
 2. **`check-version`** checks that every wheel and the source distribution have the version
    of the tag. Nothing is published if one doesn't.
