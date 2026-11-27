@@ -176,5 +176,8 @@ Stage1 += environment(
         # Slurm may offer munge authentication to the PMIx client, which is built without it;
         # the client then warns before falling back to native. Ask for native directly.
         "PMIX_MCA_psec": "native",
+        # The image's PMIx 5 talks to the PMIx of the host's Slurm (3.1.5 on Leonardo), whose
+        # shared-memory data stores (gds) often don't match; the client keeps its own (hash).
+        "PMIX_MCA_gds": "hash",
     }
 )
