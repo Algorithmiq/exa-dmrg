@@ -8,6 +8,11 @@ add_executable(test_cuda_arch test_cuda_arch.cpp)
 target_link_libraries(test_cuda_arch PRIVATE compop)
 add_test(NAME cuda_arch COMMAND test_cuda_arch)
 
+# The MPI implementations and versions the engine recognises (header-only, no MPI needed).
+add_executable(test_mpi_vendor test_mpi_vendor.cpp)
+target_link_libraries(test_mpi_vendor PRIVATE compop)
+add_test(NAME mpi_vendor COMMAND test_mpi_vendor)
+
 # FCIDUMP reader test (hand-written tiny fixture).
 add_executable(test_fcidump test_fcidump.cpp)
 target_link_libraries(test_fcidump PRIVATE compop)

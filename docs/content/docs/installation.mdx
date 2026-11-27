@@ -32,7 +32,12 @@ the MPICH family (MPICH, Intel MPI, MVAPICH, Cray MPICH) and once for Open MPI, 
 one that matches the MPI library that mpi4py finds. Your site's MPI module works, and so do the
 `mpich` and `openmpi` packages of PyPI. Without an MPI library, the first use of the engine
 raises `gpu_dmrg.exceptions.MPIUnavailableError` (an `ImportError`) that says so, and with an MPI of
-another ABI family, `gpu_dmrg.exceptions.MPIAbiMismatchError`. An MPI with the MPI-5 standard ABI isn't supported by the
+another ABI family, `gpu_dmrg.exceptions.MPIAbiMismatchError`.
+
+The supported MPI versions are, as for monoprop, Open MPI 4.1, MPICH 4.0, Intel MPI 2021, MVAPICH
+3.0 and Cray MPICH 8.1, or newer. With an older one the engine stops at its first use with a
+`RuntimeError` that names the version found and the one needed. The release wheels are tested
+against the oldest and the newest of Open MPI, MPICH and Intel MPI. An MPI with the MPI-5 standard ABI isn't supported by the
 wheels yet: build from source.
 
 The CUDA packages install NVIDIA's CUDA libraries (cuBLAS, cuSOLVER, the CUDA runtime and NCCL)

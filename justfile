@@ -119,6 +119,11 @@ serve-docs:
 dist *ARGS:
     uv build "$@"
 
+# Test built CPU wheels against the machine's MPI: mpi4py from its wheel or built from source
+# (MPI4PY), plus extra requirements such as an MPI from PyPI (tools/cibw/test-wheel-mpi.sh)
+test-wheel WHEELS MPI4PY='wheel' *PACKAGES:
+    bash tools/cibw/test-wheel-mpi.sh {{ quote(WHEELS) }} {{ quote(MPI4PY) }} {{ PACKAGES }}
+
 # Preview the changelog entry of the next release
 changelog:
     #!/usr/bin/env bash
