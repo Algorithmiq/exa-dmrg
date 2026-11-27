@@ -33,9 +33,10 @@ lint:
 typecheck:
     uv run --no-sync ty check
 
-# Run the Python tests. Extra arguments go to pytest, e.g. `just test -m "not slow"`.
+# Run the Python tests, one worker per core (pytest-xdist). Extra arguments go to pytest, e.g.
+# `just test -m "not slow"`; `-n 0` runs them in one process (the GPU job: one device).
 test *ARGS:
-    uv run --no-sync pytest {{ pytest_report }} "$@"
+    uv run --no-sync pytest -n auto {{ pytest_report }} "$@"
 
 # Run the C++ tests without Python. Extra arguments go to the CMake configure step.
 test-cpp *ARGS:

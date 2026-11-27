@@ -329,9 +329,10 @@ jobs:
         run: |
           just build --locked --no-progress --no-default-groups --group test --extra gpu
 
+      # one process: the tests share the runner's single GPU
       - name: Run tests
         run: |
-          just test -o log_cli=true
+          just test -n 0 -o log_cli=true
 
       - name: Run the C++ tests
         env:

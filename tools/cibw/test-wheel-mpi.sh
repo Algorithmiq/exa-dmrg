@@ -51,5 +51,5 @@ import gpu_dmrg._core as core
 print(MPI.Get_library_version().splitlines()[0])
 print("extension:", core.__file__)
 PY
-"$python" -m pytest tests -m "not slow" -q -p no:cacheprovider
+"$python" -m pytest tests -m "not slow" -n auto -q -p no:cacheprovider
 "$mpiexec" -n 2 "$python" -u tests/comm_self_mpi.py
