@@ -186,9 +186,11 @@ two platforms, and the container runtime pulls the one of the machine:
 | MareNostrum5 (BSC) | H100 | linux/amd64 |
 | JUPITER (JSC) | GH200 | linux/arm64 |
 
-The amd64 image carries NCCL 2.19.3, the last one built for CUDA 12.2: Leonardo's driver (the
-535 series) runs the image's CUDA 12.9 libraries, but not a newer NCCL, which stops with
-`ncclCommInitRank: insufficient driver`. The arm64 image has the NCCL that `uv.lock` pins.
+The amd64 image carries NCCL 2.19.3 for Leonardo: its driver (the 535 series, CUDA 12.2) runs
+the image's CUDA 12.9 libraries, but not a recent NCCL, which stops with
+`ncclCommInitRank: insufficient driver`. The 2.19.3 of PyPI (`nvidia-nccl-cu12`) is built for
+CUDA 12.3 (`2.19.3+cuda12.3`), not 12.2, and has yet to run on Leonardo. The arm64 image has
+the NCCL that `uv.lock` pins.
 
 Apptainer (or Singularity) turns the image into a `.sif` file. While the repository is
 private, so are its images: log in with a GitHub token that can read packages first.

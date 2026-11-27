@@ -10,9 +10,10 @@ FROM ${BASE_IMAGE}
 
 ARG WHEEL
 # An NCCL for the oldest driver of the clusters, empty for the locked one. Leonardo's R535
-# driver (CUDA 12.2) runs the CUDA 12.9 runtime, but not an NCCL built for a newer CUDA,
-# which calls driver functions it lacks; 2.19.3 is built for CUDA 12.2. The engine needs
-# NCCL 2.18 or newer (ncclCommSplit).
+# driver (CUDA 12.2) runs the CUDA 12.9 runtime, but not a recent NCCL, which calls driver
+# functions it lacks. The amd64 image takes PyPI's 2.19.3, whose library is built for CUDA
+# 12.3 (2.19.3+cuda12.3), not 12.2: it has yet to run on Leonardo. The engine needs NCCL 2.18
+# or newer (ncclCommSplit).
 ARG NCCL=""
 
 ENV VIRTUAL_ENV=/opt/gpu-dmrg
