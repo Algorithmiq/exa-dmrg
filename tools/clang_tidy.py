@@ -20,9 +20,10 @@
 in them.
 
 Without files, every source of `cpp/` is analyzed. With files, the sources among them
-are; a header among them selects every source of `cpp/`, which may include it. The
-findings stay in the files given (`--line-filter`). Empty arguments are ignored: the
-`clang-tidy` job of `qa.yml` passes the changed files one per line.
+are, and a header among them selects the sources that include it directly: a header that
+only other headers include is analyzed through none. The findings stay in the files given
+(`--line-filter`). Empty arguments are ignored: the `clang-tidy` job of `qa.yml` passes
+the changed files one per line.
 
 The script prints the sources it analyzes, then the output of each clang-tidy, in the
 order of the sources. It exits with the first nonzero exit code of clang-tidy, if any.
@@ -40,6 +41,8 @@ from pathlib import Path
 
 BUILD_DIR = Path("build/cpp-tests")
 HEADER_SUFFIXES = (".h", ".hpp", ".inl")
+# the include roots: a header is included by its path below one of them
+INCLUDE_ROOTS = (Path("cpp/include"), Path("cpp/src"), Path("cpp"))
 
 
 def read_database() -> list[dict[str, str]]:
@@ -47,16 +50,47 @@ def read_database() -> list[dict[str, str]]:
     return json.loads((BUILD_DIR / "compile_commands.json").read_text(encoding="utf-8"))
 
 
+def include_names(header: Path) -> set[str]:
+    """Return the names that an `#include` of the header may use.
+
+    Its path below an include root, and its file name, for an include from its own directory.
+    """
+    names = {header.name}
+    for root in INCLUDE_ROOTS:
+        if header.is_relative_to(root.resolve()):
+            names.add(header.relative_to(root.resolve()).as_posix())
+    return names
+
+
+def includes_any(source: Path, names: set[str]) -> bool:
+    """Whether the source includes, directly, a header by one of the names."""
+    for line in source.read_text(encoding="utf-8", errors="replace").splitlines():
+        stripped = line.strip()
+        if stripped.startswith("#") and "include" in stripped:
+            included = stripped.split("include", 1)[1].strip().strip('"<>')
+            if included in names:
+                return True
+    return False
+
+
 def select_sources(database: list[dict[str, str]], names: list[str]) -> list[str]:
     """Return the sources of `cpp/` in the compile commands to analyze for the files given."""
     cpp = Path("cpp").resolve()
     files = {Path(name).resolve() for name in names}
-    header = any(name.endswith(HEADER_SUFFIXES) for name in names)
+    headers = [path for path in files if path.suffix in HEADER_SUFFIXES]
+    header_names = (
+        set().union(*(include_names(h) for h in headers)) if headers else set()
+    )
     compiled = {Path(entry["file"]).resolve(): entry["file"] for entry in database}
     return sorted(
         name
         for path, name in compiled.items()
-        if path.is_relative_to(cpp) and (header or not files or path in files)
+        if path.is_relative_to(cpp)
+        and (
+            not files
+            or path in files
+            or (header_names and includes_any(path, header_names))
+        )
     )
 
 
