@@ -1,3 +1,17 @@
+// Copyright 2026 Algorithmiq
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
 // Gate: the block-sparse truncation matrix BlockC (the C / MPS
 // tensor stored as 4 dot-slices) round-trips a sector-pure dense C bit-for-bit, for both the sys
 // (row = l*4+c1) and env (row = c*M_block+r) layouts. A real decimation's C is sector-pure per

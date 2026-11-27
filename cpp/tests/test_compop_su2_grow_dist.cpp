@@ -1,3 +1,17 @@
+// Copyright 2026 Algorithmiq
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
 // Gate: the shared grow in SU(2) mode equals the host oracle grow_su2. The shared grow is
 // grow_renorm_bs / grow_renorm_left_bs on the device forms when a device is present, else the host
 // ones. Above one rank both keep cre/des and H whole on every rank and their own A^k/B^k and S' (the

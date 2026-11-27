@@ -1,3 +1,17 @@
+// Copyright 2026 Algorithmiq
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
 // The SU(2) growth step vs the oracle: the single-orbital block {0} grown by orbital 1 on the
 // system side (and {1} by 0 on the environment side) LOSSLESSLY must carry exactly the reduced
 // cre/des/A^k/B^k of the explicit two-orbital block (ref/h4_reduced.json, `block2`). The system

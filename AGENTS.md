@@ -18,6 +18,8 @@ with `# noqa: S...` and the reason.
 - C++20, classic return types, `clang-format` with the repository configuration.
 - snake_case for functions and variables, CamelCase for classes. Only private data end in `_`,
   never methods.
+- Every Python and C++/CUDA file starts with the Apache-2.0 header of
+  `.github/license-header.txt`; the `insert-license` hook adds it to a new file.
 - Comments and docstrings are short and plain: say what the code does, add a reason only when it
   is not obvious. Capitals only for acronyms and identifiers. Design rationale goes in the PR or
   the issue.

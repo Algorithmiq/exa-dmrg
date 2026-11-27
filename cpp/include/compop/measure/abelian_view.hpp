@@ -1,3 +1,17 @@
+// Copyright 2026 Algorithmiq
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
 // The Abelian view of a spin-adapted bond, through which the U(1) observables measure an SU(2)
 // state: both blocks uncoupled to (N, 2M) labels and the M = S component of the bond's state
 // (state/uncouple_su2.hpp). The view hands the observables the U(1) labels (BondContext::labels).
