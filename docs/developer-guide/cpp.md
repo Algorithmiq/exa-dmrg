@@ -353,12 +353,15 @@ as a test:
 | `gpu-dmrg` | Linux aarch64 | `ubuntu-26.04-arm` |
 | `gpu-dmrg` | macOS arm64 (15.0 or newer) | `macos-15` |
 | `gpu-dmrg-cu12`, `gpu-dmrg-cu13` | Linux x86_64 | `ubuntu-26.04` |
+| `gpu-dmrg-cu12`, `gpu-dmrg-cu13` | Linux aarch64 (GH200) | `ubuntu-26.04-arm` |
 
 `GPU_DMRG_WHEEL_VARIANT` (`cpu`, `cu12` or `cu13`) picks the package:
 `tools/cibw/set-variant.py` renames it in cibuildwheel's copy of the project and adds NVIDIA's
-wheels of the CUDA libraries to its dependencies. The CUDA wheels have machine code for the
-architectures 75, 80 and 90 (T4, A100, H100), and `build-dist.yml` runs their tests on the T4
-runners. Every wheel has the extension once per MPI ABI family, `_core.mpich` and
+wheels of the CUDA libraries to its dependencies. The x86_64 CUDA wheels have machine code for
+the architectures 75, 80 and 90 (T4, A100, H100), and `build-dist.yml` runs their tests on the
+T4 runners. The aarch64 ones, for the GH200, have it for 90 only (`CUDAARCHS` in
+`[[tool.cibuildwheel.overrides]]`), and run their tests on the CPU only: there is no arm GPU
+runner. Every wheel has the extension once per MPI ABI family, `_core.mpich` and
 `_core.openmpi`, and `src/gpu_dmrg/_mpi_abi.py` imports the one that matches the MPI library
 of mpi4py. `tools/cibw/check_wheel.py` audits every repaired wheel: what it links, what it
 bundles (neither MPI nor CUDA) and its RPATHs.
