@@ -1,0 +1,17 @@
+# LeakSanitizer suppressions, read by the test preset cpp-sanitizers (from monoprop).
+#
+# Only allocations of uninstrumented third-party libraries that live until the process exits.
+# Never suppress the project's own allocations, nor common frames such as `leak:default_malloc`,
+# which would hide real leaks. The Python tests run without leak checks: an instrumented
+# extension in a stock CPython can't give LSan a clean baseline.
+
+# Open MPI and PMIx keep the process state that MPI_Init sets up.
+leak:ompi_mpi_init
+leak:ompi_mpi_instance_init
+leak:ompi_comm_init_mpi3
+leak:pmix_hash_fetch
+leak:PMIx_Value_create
+leak:pmix_bfrops_base_value_load
+
+# Open MPI tears this libevent base down after LSan's check at exit.
+leak:event_base_loop

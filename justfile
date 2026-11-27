@@ -74,6 +74,8 @@ asan-ubsan *ARGS:
     # `just build --reinstall-package gpu-dmrg` restores the normal build.
     SKBUILD_CMAKE_DEFINE=GPU_DMRG_SANITIZER=asan-ubsan SKBUILD_CMAKE_BUILD_TYPE=Debug \
         uv sync --inexact --no-default-groups --group test --reinstall-package gpu-dmrg
+    # The test presets of the sanitizers keep Open MPI off UCX (OMPI_MCA_pml=ob1 and the others),
+    # whose initialization crashes under ASan; the Python tests below do the same.
     cmake --preset cpp-sanitizers
     cmake --build --preset cpp-sanitizers
     ctest --preset cpp-sanitizers
@@ -82,6 +84,7 @@ asan-ubsan *ARGS:
     LD_PRELOAD="$("$CXX" -print-file-name=libasan.so):$("$CXX" -print-file-name=libstdc++.so.6)" \
     ASAN_OPTIONS=detect_leaks=0:detect_stack_use_after_return=1:halt_on_error=1 \
     UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+    OMPI_MCA_pml=ob1 OMPI_MCA_osc=^ucx OMPI_MCA_btl=^uct \
         uv run --no-sync pytest --capture=no {{ pytest_report }} "$@"
 
 # Run the C++ tests with ThreadSanitizer, built with Clang.

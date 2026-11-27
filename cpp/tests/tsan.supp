@@ -2,3 +2,5 @@
 # LLVM's OpenMP runtime: its own locking isn't instrumented. Archer (OMP_TOOL_LIBRARIES) makes
 # TSan understand the OpenMP synchronization of the project's code. Matches nothing without OpenMP.
 called_from_lib:libomp.so.5
+# UCX's progress thread, which Open MPI starts and never joins.
+thread:libucs.so

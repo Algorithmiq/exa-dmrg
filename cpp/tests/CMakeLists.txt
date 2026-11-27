@@ -944,6 +944,15 @@ add_test(NAME operand_residency COMMAND test_operand_residency)
 add_executable(test_crash_report test_crash_report.cpp)
 target_link_libraries(test_crash_report PRIVATE compop)
 add_test(NAME crash_report COMMAND test_crash_report)
+# the sanitizers handle these signals themselves
+if(NOT GPU_DMRG_SANITIZER STREQUAL "none")
+  set_tests_properties(
+    crash_report
+    PROPERTIES
+      DISABLED
+        TRUE
+  )
+endif()
 
 # Memory ledger: tag bookkeeping, and on a GPU the backend's bookings against the device.
 add_executable(test_mem_ledger test_mem_ledger.cpp)
