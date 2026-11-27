@@ -31,6 +31,8 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from .exceptions import MPIAbiMismatchError, MPIUnavailableError
+
 if TYPE_CHECKING:
     from collections.abc import Sequence
     from importlib.machinery import ModuleSpec
@@ -70,7 +72,7 @@ def mpi_abi() -> str:
         ``"mpich"``, ``"openmpi"`` or ``"mpiabi"`` (the MPI-5 standard ABI).
 
     Raises:
-        ImportError: mpi4py finds no MPI library.
+        MPIUnavailableError: mpi4py finds no MPI library.
     """
     try:
         from mpi4py import _mpiabi  # noqa: PLC0415 -- the wheels only, at the first import
@@ -78,7 +80,7 @@ def mpi_abi() -> str:
         # what mpi4py chooses its own extension with; private, so not in its type stub
         return _mpiabi._get_mpiabi()  # ty: ignore[missing-attribute]
     except (ImportError, AttributeError):
-        # an mpi4py without the module: ask the library it loads, which initializes MPI
+        # a build of mpi4py without the module: ask the library it loads, which initializes MPI
         from mpi4py import MPI  # noqa: PLC0415
 
         return (
@@ -90,7 +92,7 @@ def mpi_abi() -> str:
             "(pip install mpich, or openmpi), load your site's MPI module, or point "
             f"MPI4PY_LIBMPI at its libmpi.\n{error}"
         )
-        raise ImportError(msg) from error
+        raise MPIUnavailableError(msg) from error
 
 
 def choose(available: Sequence[str], abi: str) -> str:
@@ -104,7 +106,7 @@ def choose(available: Sequence[str], abi: str) -> str:
         ``abi``.
 
     Raises:
-        ImportError: no variant serves ``abi``.
+        MPIAbiMismatchError: no variant serves ``abi``.
     """
     if abi in available:
         return abi
@@ -113,7 +115,7 @@ def choose(available: Sequence[str], abi: str) -> str:
         f"for {', '.join(sorted(available))} only. Use an MPI of those (pip install mpich, or "
         "openmpi), or build gpu_dmrg from source against your MPI."
     )
-    raise ImportError(msg)
+    raise MPIAbiMismatchError(msg)
 
 
 class _CoreFinder:
