@@ -37,6 +37,10 @@ dependencies = ["numpy"]
 [tool.cibuildwheel]
 build = ["cp311-*"]
 
+[dependency-groups]
+cu12 = ["nvidia-nccl-cu12>=2.18"]
+cu13 = ["nvidia-nccl-cu13>=2.27"]
+
 [tool.ruff]
 line-length = 88
 """
@@ -78,6 +82,8 @@ class TestWheelInputsChanged(unittest.TestCase):
         for old, new in (
             ('["numpy"]', '["numpy", "scipy"]'),
             ('["cp311-*"]', '["cp311-*", "cp314-*"]'),
+            ("nccl-cu12>=2.18", "nccl-cu12>=2.19"),
+            ("nccl-cu13>=2.27", "nccl-cu13>=2.28"),
         ):
             with self.subTest(new=new):
                 self.assertTrue(
