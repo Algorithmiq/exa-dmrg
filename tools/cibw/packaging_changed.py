@@ -104,7 +104,8 @@ def _git(*args: str) -> str | None:
 def main() -> None:
     """Compare the pull request's head with its base and print the decision."""
     base, head = sys.argv[1:3]
-    diff = _git("diff", "--name-only", f"{base}...{head}")
+    # --no-renames: a file moved out of a watched directory counts by its old path too
+    diff = _git("diff", "--name-only", "--no-renames", f"{base}...{head}")
     if diff is None:
         print(
             f"::warning::git diff {base}...{head} failed: building the wheels",

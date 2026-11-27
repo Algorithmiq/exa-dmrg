@@ -19,7 +19,9 @@ from __future__ import annotations
 import contextlib
 import importlib.util
 import io
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -100,6 +102,16 @@ def _main(module, base, head):
     return out.getvalue(), err.getvalue()
 
 
+def _git(repo, *args):
+    # git from the PATH, on a temporary repository
+    return subprocess.run(  # noqa: S603
+        ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *args],  # noqa: S607
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+
 @unittest.skipUnless(SCRIPT.exists(), "a checkout with tools/cibw")
 class TestMain(unittest.TestCase):
     def setUp(self):
@@ -110,6 +122,24 @@ class TestMain(unittest.TestCase):
             out, err = _main(self.module, "base", "head")
         self.assertEqual(out.strip(), "wheels=true")
         self.assertIn("::warning::", err)
+
+    def test_a_file_moved_out_of_the_bindings_counts_by_its_old_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _git(repo, "init", "-q")
+            (repo / "cpp" / "bindings").mkdir(parents=True)
+            (repo / "cpp" / "bindings" / "extra.cpp").write_text(
+                "int f() { return 1; }\n"
+            )
+            _git(repo, "add", "-A")
+            _git(repo, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "base")
+            base = _git(repo, "rev-parse", "HEAD")
+            _git(repo, "mv", "cpp/bindings/extra.cpp", "cpp/extra.cpp")
+            _git(repo, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "move")
+            head = _git(repo, "rev-parse", "HEAD")
+            with contextlib.chdir(repo):
+                out, _ = _main(self.module, base, head)
+        self.assertEqual(out.strip(), "wheels=true")
 
 
 if __name__ == "__main__":
