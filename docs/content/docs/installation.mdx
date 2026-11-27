@@ -1,10 +1,10 @@
 ---
 title: "Installation"
-description: "Install the package with pip or uv, build it from source, or run it in an Apptainer container."
+description: "Install the package with pip or uv, build it from source, or run its container image."
 ---
 
 There are three ways to obtain the package: as a prebuilt package with pip or uv, built from
-the source code, or as an Apptainer container. All three provide the Python
+the source code, or as a container image for the clusters. All three provide the Python
 package `exa_dmrg` with the engine, which the [Examples](/examples) use.
 
 ## With pip or uv [#sec-install-pip]
@@ -173,114 +173,57 @@ makes the program `compop_gemm_replay`, which replays the matrix products of a b
 `CUTENSOR_ROOT` names an installation of it (`just test-cpp-debug -DCUTENSOR_ROOT=<path>`). A source build
 installs it in the package, next to `exa_dmrg._core`; the wheels don't have it.
 
-## Apptainer [#sec-install-apptainer]
+## Containers [#sec-install-apptainer]
 
-An [Apptainer](https://apptainer.org/) container holds the engine with all its dependencies in
-one file, which runs on a laptop as well as on a cluster. The image is built from a recipe.
-Save the following recipe as `exa_dmrg.def` in the root of a checkout of the repository and
-adapt the lines that are marked with `ADAPT`:
+Each release publishes a container image for the clusters gpu-dmrg runs on:
+`ghcr.io/algorithmiq/gpu-dmrg:<version>`. It holds `gpu-dmrg-cu12` with its locked dependencies
+(PySCF, mpi4py, NVIDIA's CUDA libraries) on top of CUDA, UCX, PMIx and Open MPI. One tag serves
+two platforms, and the container runtime pulls the one of the machine:
 
-```text
-Bootstrap: docker
-From: nvidia/cuda:12.6.2-devel-ubuntu24.04
-# ADAPT: the CUDA version of the base image. The GPU driver of the machine on which the
-# container will run must support it. `nvidia-smi` prints the driver version: CUDA 12 needs
-# a driver of version 525 or newer. The driver itself is not part of the image. It is taken
-# from the host at run time through the option --nv.
+| Cluster | GPUs | Platform |
+| --- | --- | --- |
+| Leonardo (CINECA) | A100 | linux/amd64 |
+| MareNostrum5 (BSC) | H100 | linux/amd64 |
+| JUPITER (JSC) | GH200 | linux/arm64 |
 
-# The version of the package, which the build reads from git outside the container:
-# build with --build-arg VERSION="$(uvx setuptools-scm)".
-%arguments
-    VERSION=0+unknown
+The amd64 image carries NCCL 2.19.3, the last one built for CUDA 12.2: Leonardo's driver (the
+535 series) runs the image's CUDA 12.9 libraries, but not a newer NCCL, which stops with
+`ncclCommInitRank: insufficient driver`. The arm64 image has the NCCL that `uv.lock` pins.
 
-# The sources of the engine and the Python package, from the root of the checkout.
-%files
-    CMakeLists.txt    /opt/exa-dmrg/CMakeLists.txt
-    pyproject.toml    /opt/exa-dmrg/pyproject.toml
-    README.md         /opt/exa-dmrg/README.md
-    cmake             /opt/exa-dmrg/cmake
-    cpp               /opt/exa-dmrg/cpp
-    src               /opt/exa-dmrg/src
-    tools/gemm_replay /opt/exa-dmrg/tools/gemm_replay
-
-%post
-    set -e
-    export DEBIAN_FRONTEND=noninteractive
-    apt-get update && apt-get install -y --no-install-recommends \
-        build-essential g++ cmake ninja-build git ca-certificates wget \
-        python3 python3-dev python3-venv python3-pip libopenblas-dev \
-        libopenmpi-dev openmpi-bin libpmix-dev
-
-    # ADAPT (only for several GPUs on an old driver): the base image ships an NCCL built for
-    # its own CUDA version. NCCL talks to the driver directly, so on a driver that is older
-    # than this CUDA version a run on several GPUs stops with
-    # "ncclCommInitRank: insufficient driver". In that case install the NCCL build that
-    # matches the CUDA version of the driver, for a driver of the 535 series (CUDA 12.2):
-    #
-    # NCCL_REPO=https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2204/x86_64
-    # wget -q -P /tmp "$NCCL_REPO/libnccl2_2.19.3-1+cuda12.2_amd64.deb" \
-    #                 "$NCCL_REPO/libnccl-dev_2.19.3-1+cuda12.2_amd64.deb"
-    # apt-mark unhold libnccl2 libnccl-dev 2>/dev/null || true
-    # dpkg -i --force-downgrade /tmp/libnccl2_2.19.3-1+cuda12.2_amd64.deb \
-    #                           /tmp/libnccl-dev_2.19.3-1+cuda12.2_amd64.deb
-    # rm -f /tmp/libnccl*.deb
-    rm -rf /var/lib/apt/lists/*
-
-    # the Python environment of the image
-    python3 -m venv /opt/venv
-    . /opt/venv/bin/activate
-    pip install --no-cache-dir --upgrade pip wheel
-    pip install --no-cache-dir numpy scipy pyscf mpi4py
-
-    # ADAPT: EXA_DMRG_CUDA_ARCH is the architecture of the GPU on which the container will run,
-    # its compute capability without the dot: 80 for an A100, 90 for an H100, 86 for the
-    # RTX 30 series, 89 for the RTX 40 series and the L40. The build machine does not need
-    # this GPU, or any GPU.
-    # ADAPT: CMAKE_BUILD_PARALLEL_LEVEL is the number of parallel compile jobs. Reduce it when
-    # the build runs out of memory.
-    cd /opt/exa-dmrg
-    SETUPTOOLS_SCM_PRETEND_VERSION_FOR_EXA_DMRG="{{ VERSION }}" CMAKE_BUILD_PARALLEL_LEVEL=2 \
-        pip install --no-cache-dir . \
-        -Ccmake.define.EXA_DMRG_USE_CUDA=ON -Ccmake.define.EXA_DMRG_CUDA_ARCH=80 \
-        -Ccmake.define.EXA_DMRG_REQUIRE_CUDA=ON
-
-%environment
-    export PATH=/opt/venv/bin:$PATH
-    export PYTHONUNBUFFERED=1
-    # ADAPT: the number of OpenMP threads per rank, at most the cores per GPU of the machine.
-    # It can also be set when the container is started.
-    export OMP_NUM_THREADS=8
-    export MKL_THREADING_LAYER=GNU
-```
-
-The image is built from the root of the checkout. The build needs no GPU:
+Apptainer (or Singularity) turns the image into a `.sif` file. While the repository is
+private, so are its images: log in with a GitHub token that can read packages first.
 
 ```bash
-apptainer build --fakeroot --build-arg VERSION="$(uvx setuptools-scm)" exa_dmrg.sif exa_dmrg.def
+apptainer registry login --username <github-user> docker://ghcr.io  # asks for the token
+apptainer pull exa-dmrg_<version>.sif docker://ghcr.io/algorithmiq/exa-dmrg:<version>
 ```
 
-The image contains the engine, the Python package, PySCF, mpi4py and Open MPI. The scripts of
-a calculation are not part of it. They are run through the container from the working
-directory, which Apptainer makes available inside. The option `--nv` gives the container
-access to the GPU driver of the host:
+A cluster without internet access on its login nodes (MareNostrum5) gets the `.sif` file
+pulled elsewhere and copied with `scp`.
+
+The scripts of a calculation are not part of the image: they run through it from the working
+directory, which Apptainer makes available inside. `--nv` gives the container the GPU
+driver of the host. Slurm starts the ranks, each in its own container, and they find each
+other through PMIx; `-m mpi4py` stops all ranks when one of them raises an exception:
 
 ```bash
-apptainer exec --nv exa_dmrg.sif python -u run.py
+srun --mpi=pmix --ntasks-per-node=4 --gpus-per-task=1 \
+    apptainer exec --nv exa-dmrg_<version>.sif python -u -m mpi4py run.py
 ```
 
-Several GPUs of one machine are used with the MPI launcher of the image. `-m mpi4py` stops
-all ranks when one of them raises an exception, instead of leaving the others waiting:
+- **Leonardo:** Slurm's PMIx plugin is `--mpi=pmix_v3`.
+- **MareNostrum5:** `module load singularity`, and `singularity exec --nv` instead of
+  `apptainer exec --nv`.
+- **JUPITER:** check the PMIx plugins of Slurm with `srun --mpi=list`.
+
+On a single machine, the image's own launcher starts the ranks:
 
 ```bash
-apptainer exec --nv exa_dmrg.sif mpirun -np 4 --bind-to none python -u -m mpi4py run.py
+apptainer exec --nv exa-dmrg_<version>.sif mpirun -np 4 --bind-to none python -u -m mpi4py run.py
 ```
 
-On a cluster with a batch system the MPI launcher of the host starts the ranks instead, each
-of which runs in the container:
-
-```bash
-srun --mpi=pmix -n 8 apptainer exec --nv exa_dmrg.sif python -u -m mpi4py run.py
-```
-
-The MPI library of the host must then be compatible with the Open MPI 4.1 of the image through
-PMIx, which holds for Open MPI 4 on the host.
+The images are built by `.github/workflows/container.yml` from `tools/container/`: an
+[HPCCM](https://github.com/NVIDIA/hpc-container-maker) recipe for the base image
+(`base.py`), and the `Dockerfile` that installs the wheel. For another GPU, build a
+`gpu-dmrg-cu12` wheel for it (`CUDAARCHS`, see [Building from source](#sec-install-source))
+and the image from it with the same files.

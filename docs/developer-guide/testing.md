@@ -99,6 +99,7 @@ something new:
 | SonarQube (`qa.yml`) | when the Python code changes | no | no |
 | Coverage (`qa.yml`) | no | no | no: on `main` after the merge |
 | Wheels (`build.yml`) | the CPU and the cu12 wheel of x86-64 Linux, and the cu12 wheel on a GPU, when the packaging changes | no | all seven, and both CUDA wheels on a GPU |
+| Container images (`container.yml`) | when the images change | no | no |
 
 A stacked pull request, whose base is another pull request's branch, gets the slow checks
 once its base changes to `main`, when the pull request below it is merged: the change of base

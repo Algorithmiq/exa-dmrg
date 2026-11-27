@@ -129,6 +129,10 @@ with `# noqa: S...` and the reason.
   `docs/content/docs`, the figures in `docs/public/figures` with their generators in
   `docs/figures`. `docs/README.md` has the conventions. `docs/developer-guide/` and
   `docs/python/` are Markdown pages that GitHub renders. `examples/` holds the PySCF-driven runs.
+- `tools/container/` has the container images (`container.yml`, pushed by `deploy.yml` for a
+  release): an HPCCM recipe for the base image with CUDA, UCX, PMIx and Open MPI, tagged by its
+  hash, and the `Dockerfile` that installs the `gpu-dmrg-cu12` wheel with `uv.lock`'s
+  dependencies. They target Leonardo, MareNostrum5 and JUPITER.
 - `sandbox/` and `local/` are git-ignored scratch space.
 
 ## Commands
@@ -165,7 +169,7 @@ and again when `uv.lock` changes. `just build` installs every dependency group (
 - `actionlint` lints the workflows in prek, and runs `shellcheck` on their `run:` blocks. A runner
   label it doesn't know (a self-hosted runner, or a GitHub-hosted one newer than actionlint) goes
   in `.github/actionlint.yaml`.
-- `test.yml` runs a fast tier of the tests on pull requests. The full tier runs in the merge queue and by hand: `gh workflow run test.yml --ref <branch> -f tier=full`. The slow jobs (GPU tests, the analyses of `qa.yml`, the wheels) run only on pull requests based on `main` or a `release/` branch, and the coverage only on `main`. `docs/developer-guide/testing.md` has the tiers and the table of what runs where.
+- `test.yml` runs a fast tier of the tests on pull requests. The full tier runs in the merge queue and by hand: `gh workflow run test.yml --ref <branch> -f tier=full`. The slow jobs (GPU tests, the analyses of `qa.yml`, the wheels, the container images) run only on pull requests based on `main` or a `release/` branch, and the coverage only on `main`. `docs/developer-guide/testing.md` has the tiers and the table of what runs where.
 - Never write a token, API key or password in the code, a notebook or a test, and don't
   paste one into a prompt: read it from the environment. The `gitleaks` hook and the `lint`
   check scan for secrets (`.gitleaks.toml`). If one finds something, revoke the secret
