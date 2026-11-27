@@ -208,18 +208,20 @@ argument to `pytest.raises`.
 
 ### The `pytest` command line
 
-`just test` runs the tests in parallel, one worker per core (pytest-xdist, `-n auto`). You
-can alter the default behavior of the `pytest` invocation with command line arguments, which
-`just test` passes on. Some useful options:
+`just test` runs the tests in one process. CI runs them in parallel with pytest-xdist,
+`-n logical --dist loadscope`: one worker per logical core, and the tests of a module or of a
+class on one worker, so that their fixtures run once. You can alter the default behavior of the
+`pytest` invocation with command line arguments, which `just test` passes on. Some useful options:
 
-1. `-n 0` runs the tests in one process, for debugging, or with one GPU for all of them
+1. `-n logical --dist loadscope` runs the tests in parallel, as CI does. Not on a GPU node: the
+   workers would share the GPUs
 2. `-x` run `pytest` until first error encountered
 3. `-m "not slow"` only run tests not marked as slow.
 4. `-m "slow"` only run tests marked as slow.
 5. `--durations=[m]` show `m` slowest test durations
 6. `--durations-min=[m]` minimal duration in seconds for inclusion in slowest list, defaults to 0.005
 7. `-v` run in verbose mode. You can add multiple `v`s to increase the verbosity further
-8. `-s` to not capture stdout (with `-n 0`). Useful if you are using `print` for debugging
+8. `-s` to not capture stdout (not with `-n`). Useful if you are using `print` for debugging
 
 ### Marking tests
 

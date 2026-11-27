@@ -33,17 +33,17 @@ lint:
 typecheck:
     uv run --no-sync ty check
 
-# Run the Python tests, one worker per core (pytest-xdist). Extra arguments go to pytest, e.g.
-# `just test -m "not slow"`; `-n 0` runs them in one process (the GPU job: one device). On macOS,
-# the block2 comparisons run in a second pytest process (tests/conftest.py says why).
+# Run the Python tests. Extra arguments go to pytest, e.g. `just test -m "not slow"`;
+# `-n logical --dist loadscope` runs them in parallel (pytest-xdist), as CI does. On macOS, the
+# block2 comparisons run in a second pytest process (tests/conftest.py says why).
 test *ARGS:
     #!/usr/bin/env bash
     set -euo pipefail
     if [[ "$(uname)" != Darwin ]]; then
-        exec uv run --no-sync pytest -n auto {{ pytest_report }} "$@"
+        exec uv run --no-sync pytest {{ pytest_report }} "$@"
     fi
     status=0
-    GPU_DMRG_BLOCK2_TESTS=exclude uv run --no-sync pytest -n auto {{ pytest_report }} "$@" || status=$?
+    GPU_DMRG_BLOCK2_TESTS=exclude uv run --no-sync pytest {{ pytest_report }} "$@" || status=$?
     # the second process writes its JUnit report next to the first one's, with -block2 in the name
     junit=false
     for arg; do
@@ -58,7 +58,7 @@ test *ARGS:
         set -- "$@" "$arg"
     done
     block2=0
-    GPU_DMRG_BLOCK2_TESTS=only KMP_DUPLICATE_LIB_OK=TRUE uv run --no-sync pytest -n auto {{ pytest_report }} "$@" || block2=$?
+    GPU_DMRG_BLOCK2_TESTS=only KMP_DUPLICATE_LIB_OK=TRUE uv run --no-sync pytest {{ pytest_report }} "$@" || block2=$?
     # 5 is "no tests collected", as when the arguments select the modules of one process only
     if (( status == 5 && block2 != 5 )); then status=0; fi
     if (( block2 == 5 && status != 5 )); then block2=0; fi
