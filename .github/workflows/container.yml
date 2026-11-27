@@ -5,13 +5,14 @@ name: Containers
 # gpu-dmrg-cu12 wheel of its platform on top of a base image with CUDA, UCX, PMIx and Open MPI
 # (tools/container/). See docs/content/docs/installation.mdx (Containers).
 #
-# - The base image is tagged with a hash of its rendered recipe, and built and pushed only when
-#   no image has that tag yet: a recipe that doesn't change is never rebuilt.
+# - The base image is tagged with a hash of its rendered recipe, and built only when no image
+#   has that tag yet: a recipe that doesn't change is never rebuilt.
 # - deploy.yml calls this workflow for a release, with the wheels of its build, and pushes the
-#   images, tagged with the version (and `latest` for a final release).
+#   images: the base image, and the image tagged with the version (and `latest` for a final
+#   release). Only a release pushes, so a pull request can't write a tag that a release uses.
 # - A pull request based on main that changes the images builds them, from a wheel built here,
-#   and runs tools/container/smoke-test.sh, without pushing the application image. A stacked
-#   pull request builds nothing until it is based on main.
+#   and runs tools/container/smoke-test.sh, without pushing anything. A stacked pull request
+#   builds nothing until it is based on main.
 on:
   workflow_call:
     inputs:
@@ -39,18 +40,18 @@ env:
   HPCCM: hpccm==26.5.0
 
 jobs:
+  # The jobs image and release run the same steps (the YAML anchors), with the permissions of
+  # each: image builds and tests the images without pushing them, release also pushes them.
   image:
     name: Image for linux/${{ matrix.arch }}
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.base.ref == github.event.repository.default_branch }}
+    if: ${{ !inputs.push && (github.event_name != 'pull_request' || github.event.pull_request.base.ref == github.event.repository.default_branch) }}
     runs-on: ${{ matrix.runs-on }}
     # the base image compiles UCX, PMIx and Open MPI; a pull request also builds a CUDA wheel
     timeout-minutes: 240
     permissions:
       contents: read
-      packages: write  # the base image, and the release's image
-      attestations: write
-      id-token: write
-    strategy:
+      packages: read  # the base image, when a release has pushed it
+    strategy: &strategy
       fail-fast: false
       matrix:
         include:
@@ -66,7 +67,7 @@ jobs:
             machine: aarch64
             os: linux-arm
             nccl: ""
-    steps:
+    steps: &steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           fetch-depth: 0  # setuptools-scm reads the version of the wheel from the tags
@@ -101,16 +102,20 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
-
-      - name: Build and push the base image, unless it exists
+      # Docker's own builder, not a buildx container: the image's build finds a base image built
+      # here among the local images
+      - name: Build the base image, unless it exists, and push it for a release
         env:
           REF: ${{ steps.base.outputs.ref }}
+          PUSH: ${{ inputs.push }}
         run: |
           if docker buildx imagetools inspect "$REF" > /dev/null 2>&1; then
             echo "$REF exists"
           else
-            docker buildx build --push --tag "$REF" build/container/base
+            docker build --tag "$REF" build/container/base
+            if [[ "$PUSH" == true ]]; then
+              docker push "$REF"
+            fi
           fi
 
       - name: Download the release's wheel
@@ -144,7 +149,7 @@ jobs:
         run: |
           cd build/container/app
           wheel="$(basename gpu_dmrg_cu12-*.whl)"
-          docker buildx build --load --file "$GITHUB_WORKSPACE/tools/container/Dockerfile" \
+          docker build --file "$GITHUB_WORKSPACE/tools/container/Dockerfile" \
             --build-arg "BASE_IMAGE=$REF" --build-arg "WHEEL=$wheel" --build-arg "NCCL=$NCCL" \
             --tag gpu-dmrg:test .
 
@@ -171,10 +176,23 @@ jobs:
           subject-digest: ${{ steps.push.outputs.digest }}
           push-to-registry: true
 
+  release:
+    name: Release image for linux/${{ matrix.arch }}
+    if: ${{ inputs.push }}
+    runs-on: ${{ matrix.runs-on }}
+    timeout-minutes: 240
+    permissions:
+      contents: read
+      packages: write
+      attestations: write
+      id-token: write
+    strategy: *strategy
+    steps: *steps
+
   manifest:
     # one tag for both platforms: the clusters' container runtimes pull their own
     name: Tag the multi-platform image
-    needs: image
+    needs: release
     if: ${{ inputs.push }}
     runs-on: ubuntu-slim
     timeout-minutes: 10
