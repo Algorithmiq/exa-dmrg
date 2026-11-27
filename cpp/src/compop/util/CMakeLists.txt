@@ -1,0 +1,9 @@
+target_sources(
+  compop
+  PRIVATE
+    bsprof.cpp
+    config.cpp
+    cprof.cpp
+    rssmark.cpp
+    run_context.cpp
+)

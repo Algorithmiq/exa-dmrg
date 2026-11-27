@@ -104,6 +104,9 @@ with `# noqa: S...` and the reason.
   heff, matvec, solver, decimate, sweep, measure, state, api). `cpp/src/` is also the include root
   of the headers private to the engine. `cpp/src/compop/backend/gpu` holds the GPU
   implementations, `cpp/src/compop/backend/host` what a build without a GPU links instead.
+  Every directory of `cpp/` has a `CMakeLists.txt` that adds its own files to its target with
+  `target_sources` (headers in the file sets `headers` and `private_headers`), and the parent only
+  calls `add_subdirectory`: a new file goes in the `CMakeLists.txt` of its directory.
 - The compiled extension `gpu_dmrg._core` is built by scikit-build-core and CMake from `cpp/`: the
   engine, the nanobind bindings (`cpp/bindings/module.cpp`) and the C++ tests (`cpp/tests`, plain
   executables run by ctest, with the multi-rank gates that `tests/mpi_gate.py` launches). Its type
