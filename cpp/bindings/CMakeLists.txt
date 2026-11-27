@@ -85,6 +85,14 @@ if(GPU_DMRG_MPI_ABIS)
   endforeach()
 else()
   gpu_dmrg_add_core(_core _core)
+  # A source build: the installed module keeps the RPATHs to the libraries it was linked with
+  # (OpenBLAS, MPI, CUDA).
+  set_target_properties(
+    _core
+    PROPERTIES
+      INSTALL_RPATH_USE_LINK_PATH
+        ON
+  )
 endif()
 
 # gpu_dmrg_scf, the compatibility shim of the PySCF interface, is the one top-level module
