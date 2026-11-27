@@ -232,6 +232,11 @@ dependency in `uv.lock` has a known high or critical vulnerability. See
 | `cpp/bindings/` | the nanobind bindings of the extension `gpu_dmrg._core` |
 | `docs/developer-guide/` | how the project is developed, tested and released |
 
+## License
+
+`gpu-dmrg` is released under the [Apache License 2.0](LICENSE). Contributions are welcome under the
+terms of [CONTRIBUTING.md](CONTRIBUTING.md), which include signing the [CLA](CLA.md).
+
 [DevContainer]: https://containers.dev/
 [Docker]: https://docs.docker.com/get-docker/
 [Visual Studio Code]: https://code.visualstudio.com/

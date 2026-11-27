@@ -24,8 +24,8 @@ wheels = [
 
 [[package]]
 name = "block2"
-version = "0.5.4"
-source = { registry = "https://pypi.org/simple" }
+version = "0.6.0rc1"
+source = { registry = "https://block-hczhai.github.io/block2-preview/pypi/" }
 dependencies = [
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
@@ -33,27 +33,27 @@ dependencies = [
     { name = "scipy", version = "1.17.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "scipy", version = "1.18.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/33/65/6c314ce3bf0854a0b3731020f4e71938e9c94c6adad14383fc6128044523/block2-0.5.4.tar.gz", hash = "sha256:15574061076d4c165de03db7ee9f5d5c75a857020956c6e2d2dc2df48214783e", size = 1134844, upload-time = "2026-09-28T19:35:46.403Z" }
+sdist = { url = "https://github.com/block-hczhai/block2-preview/releases/download/p0.6.0rc1/block2-0.6.0rc1.tar.gz" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/fd/73/461bb45e4278da8c1a313b45e773b97de0921eff134ab516fc0c8440b740/block2-0.5.4-cp311-cp311-macosx_15_0_arm64.whl", hash = "sha256:2a15ba72030495baa1b6668d937d0e4b9a57fcb7c9457059a05cd9c710e05cf7", size = 76450469, upload-time = "2026-09-28T19:30:34.171Z" },
-    { url = "https://files.pythonhosted.org/packages/29/2a/193ab87c74b73cdb881cd74f524b53975280a9f31da21c3b8526d9af864a/block2-0.5.4-cp311-cp311-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:f7c9103262d401c20da0785c0778f980c9fee32dd58cdae35cdd2893e0610ffb", size = 129920209, upload-time = "2026-09-28T19:30:50.582Z" },
-    { url = "https://files.pythonhosted.org/packages/f6/1c/73093603b15ccf4b4182e8572776846e4c1c659d4fdd761407cf5f0696d8/block2-0.5.4-cp311-cp311-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:96161afd8865dcd972dbebb5ae86b9734196e806c1c507840518f5d1e326d4a7", size = 124803232, upload-time = "2026-09-28T19:31:03.575Z" },
-    { url = "https://files.pythonhosted.org/packages/5e/c4/b00f6993a1c3d3b71ee312aa906bd7c50adb5a12c2cd0716947480d4faa0/block2-0.5.4-cp311-cp311-win_amd64.whl", hash = "sha256:2abf7af9573a23195d8486c553cc2e90737f318a167f086c822a986ba678bbbf", size = 28902970, upload-time = "2026-09-28T19:31:08.704Z" },
-    { url = "https://files.pythonhosted.org/packages/1a/e2/138087bae5b8fa8e3ba81e73f5a305802141718871d1c4bba483dfd179b8/block2-0.5.4-cp312-cp312-macosx_15_0_arm64.whl", hash = "sha256:329f13d9c330021a866f43068d87f2609d4018a4e47a7e9e195364dadf6ae872", size = 76624742, upload-time = "2026-09-28T19:31:17.137Z" },
-    { url = "https://files.pythonhosted.org/packages/0a/2d/a2e14e8985d9a15a3c85a67003e16314b1394995b5c5863b5cbf185e7430/block2-0.5.4-cp312-cp312-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:c41922a5f4125a98f20d61c4c89e1d1aeda23293fb8c246097ff5b409a36e25c", size = 129610008, upload-time = "2026-09-28T19:31:31.696Z" },
-    { url = "https://files.pythonhosted.org/packages/e3/dc/8708d8b9ab451549ac1c6c13d12a6b2e57b42fef1d35aca5fe9555120005/block2-0.5.4-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:240162da39913157e99f0c7e8be80f94efc2efff876b1cca685e8bcc39be636a", size = 124847682, upload-time = "2026-09-28T19:31:45.188Z" },
-    { url = "https://files.pythonhosted.org/packages/ea/ef/9ab2861d5fc977febb9a9b8dc153d974d33c0d67b80f69273e72def1614e/block2-0.5.4-cp312-cp312-win_amd64.whl", hash = "sha256:daa3e8aff7187af6578e577a820dfad78d4a7784941d28cd1db42c0b23e40f1a", size = 28992324, upload-time = "2026-09-28T19:31:50.741Z" },
-    { url = "https://files.pythonhosted.org/packages/c8/77/17b6cc6e5d3c56ad70af538c97dcc8bc7dcf181abab836f1f3adb041784e/block2-0.5.4-cp313-cp313-macosx_15_0_arm64.whl", hash = "sha256:76cf3df911b0457d9a98e3e57860d2904d757081b19577fa8827e3bc6cc741da", size = 76622827, upload-time = "2026-09-28T19:31:57.86Z" },
-    { url = "https://files.pythonhosted.org/packages/51/a3/d21b5b86d7ecea44e31b28e547e76233a97db7180f0747cb39879db943c6/block2-0.5.4-cp313-cp313-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:de40cae31ec98f0e2cb8f6fb5a50eaae173365ad07fca14070c71d78cdb1de8b", size = 129550657, upload-time = "2026-09-28T19:32:10.47Z" },
-    { url = "https://files.pythonhosted.org/packages/bd/cf/cb28b3f253571e2defc602bbb2ad35850f147e5a8106b5309ba889ab6923/block2-0.5.4-cp313-cp313-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:6859b9ed05cc82f9026943a84e8b6f754f6d3343902cdb5e20f67b6b7b8317e7", size = 124832317, upload-time = "2026-09-28T19:32:22.879Z" },
-    { url = "https://files.pythonhosted.org/packages/ef/da/20bae67a4f0d2ffa9486e4b4cfaf42a5498dc4c2d43121698cdad49fe600/block2-0.5.4-cp313-cp313-win_amd64.whl", hash = "sha256:ed33424dab8b2ad95d61b103a56e186124c551d8b1ba6a16cebbb51d029ec694", size = 28992014, upload-time = "2026-09-28T19:32:27.647Z" },
-    { url = "https://files.pythonhosted.org/packages/cb/ba/7fd4f706229a7621aa25be6ae6ef9f06d1b3c91707cc2a6ef2717b846922/block2-0.5.4-cp314-cp314-macosx_15_0_arm64.whl", hash = "sha256:80aeedc387c16fd1e5eb0ad415d732b234b0cc7762a4c9ff7735ff69e79c874b", size = 76712462, upload-time = "2026-09-28T19:32:36.141Z" },
-    { url = "https://files.pythonhosted.org/packages/e3/c4/db3ff3db93055e2e36cc08299f51ff11772ed9e9e3f3446179b7c7d0be28/block2-0.5.4-cp314-cp314-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:3519865f1cf2b067bce1b159d3152dc5d36a0e6d7452da40bb86610cdb7a6c5c", size = 129761408, upload-time = "2026-09-28T19:32:49.004Z" },
-    { url = "https://files.pythonhosted.org/packages/3e/96/79bcc466d749de4aa126a98dc47f0de491541b55c297a4e67b1b5f9c17a2/block2-0.5.4-cp314-cp314-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:58003fef51856653397f49d5a5286f69a93823ee11bf82952401dce9d66dfb45", size = 124898450, upload-time = "2026-09-28T19:33:01.987Z" },
-    { url = "https://files.pythonhosted.org/packages/00/20/a9ff600e1e06e693b376a83a0cf703d3c948cc9bb083aa640b52f77fa138/block2-0.5.4-cp314-cp314-win_amd64.whl", hash = "sha256:dcb4b17d16d4c36618ea5b8bd3e5dab0fd46fa75735bb5647d956865eba753c9", size = 29655266, upload-time = "2026-09-28T19:33:07.038Z" },
-    { url = "https://files.pythonhosted.org/packages/43/f6/27f8a3a8812bab48576a7558a36a670b6728df4dd8a4eab778a74ddb849d/block2-0.5.4-cp314-cp314t-macosx_15_0_arm64.whl", hash = "sha256:6dbf0386eb9394f48c8452a83b46ca9af64481bed6712931a00b209bdf8082cd", size = 79576997, upload-time = "2026-09-28T19:33:14.694Z" },
-    { url = "https://files.pythonhosted.org/packages/fe/7c/8b83a1d68716313bc9e63df943f4c1092815e1db986116a92b2469c42312/block2-0.5.4-cp314-cp314t-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:1c1023eac77936b23c67502e513fd98ff4d1164d2bb5cc78aa499363860712d1", size = 129372542, upload-time = "2026-09-28T19:33:27.152Z" },
-    { url = "https://files.pythonhosted.org/packages/ca/28/94f6ea6f34ae49d777c10a50662c3b9047bedfe2eb1a37f122b0b99b0770/block2-0.5.4-cp314-cp314t-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:6c594b8b524288fd5e8a41df22b6b35c75035049569ad8f4977a829da3c5a370", size = 124897092, upload-time = "2026-09-28T19:33:41.118Z" },
+    { url = "https://github.com/block-hczhai/block2-preview/releases/download/p0.6.0rc1/block2-0.6.0rc1-cp311-cp311-macosx_15_0_arm64.whl" },
+    { url = "https://github.com/block-hczhai/block2-preview/releases/download/p0.6.0rc1/block2-0.6.0rc1-cp311-cp311-manylinux_2_17_aarch64.manylinux2014_aarch64.whl" },
+    { url = "https://github.com/block-hczhai/block2-preview/releases/download/p0.6.0rc1/block2-0.6.0rc1-cp311-cp311-manylinux_2_17_x86_64.manylinux2014_x86_64.whl" },
+    { url = "https://github.com/block-hczhai/block2-preview/releases/download/p0.6.0rc1/block2-0.6.0rc1-cp311-cp311-win_amd64.whl" },
+    { url = "https://github.com/block-hczhai/block2-preview/releases/download/p0.6.0rc1/block2-0.6.0rc1-cp312-cp312-macosx_15_0_arm64.whl" },
+    { url = "https://github.com/block-hczhai/block2-preview/releases/download/p0.6.0rc1/block2-0.6.0rc1-cp312-cp312-manylinux_2_17_aarch64.manylinux2014_aarch64.whl" },
+    { url = "https://github.com/block-hczhai/block2-preview/releases/download/p0.6.0rc1/block2-0.6.0rc1-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl" },
+    { url = "https://github.com/block-hczhai/block2-preview/releases/download/p0.6.0rc1/block2-0.6.0rc1-cp312-cp312-win_amd64.whl" },
+    { url = "https://github.com/block-hczhai/block2-preview/releases/download/p0.6.0rc1/block2-0.6.0rc1-cp313-cp313-macosx_15_0_arm64.whl" },
+    { url = "https://github.com/block-hczhai/block2-preview/releases/download/p0.6.0rc1/block2-0.6.0rc1-cp313-cp313-manylinux_2_17_aarch64.manylinux2014_aarch64.whl" },
+    { url = "https://github.com/block-hczhai/block2-preview/releases/download/p0.6.0rc1/block2-0.6.0rc1-cp313-cp313-manylinux_2_17_x86_64.manylinux2014_x86_64.whl" },
+    { url = "https://github.com/block-hczhai/block2-preview/releases/download/p0.6.0rc1/block2-0.6.0rc1-cp313-cp313-win_amd64.whl" },
+    { url = "https://github.com/block-hczhai/block2-preview/releases/download/p0.6.0rc1/block2-0.6.0rc1-cp314-cp314-macosx_15_0_arm64.whl" },
+    { url = "https://github.com/block-hczhai/block2-preview/releases/download/p0.6.0rc1/block2-0.6.0rc1-cp314-cp314-manylinux_2_17_aarch64.manylinux2014_aarch64.whl" },
+    { url = "https://github.com/block-hczhai/block2-preview/releases/download/p0.6.0rc1/block2-0.6.0rc1-cp314-cp314-manylinux_2_17_x86_64.manylinux2014_x86_64.whl" },
+    { url = "https://github.com/block-hczhai/block2-preview/releases/download/p0.6.0rc1/block2-0.6.0rc1-cp314-cp314-win_amd64.whl" },
+    { url = "https://github.com/block-hczhai/block2-preview/releases/download/p0.6.0rc1/block2-0.6.0rc1-cp314-cp314t-macosx_15_0_arm64.whl" },
+    { url = "https://github.com/block-hczhai/block2-preview/releases/download/p0.6.0rc1/block2-0.6.0rc1-cp314-cp314t-manylinux_2_17_aarch64.manylinux2014_aarch64.whl" },
+    { url = "https://github.com/block-hczhai/block2-preview/releases/download/p0.6.0rc1/block2-0.6.0rc1-cp314-cp314t-manylinux_2_17_x86_64.manylinux2014_x86_64.whl" },
 ]
 
 [[package]]
@@ -656,7 +656,7 @@ requires-dist = [
 provides-extras = ["gpu", "quimb"]
 
 [package.metadata.requires-dev]
-block2 = [{ name = "block2", specifier = ">=0.5.3" }]
+block2 = [{ name = "block2", specifier = ">=0.6.0rc1", index = "https://block-hczhai.github.io/block2-preview/pypi/" }]
 cpp-analysis = [
     { name = "clang-tidy", specifier = "==23.1.4" },
     { name = "gcovr", specifier = "==8.8" },
