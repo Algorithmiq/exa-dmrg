@@ -33,9 +33,34 @@ lint:
 typecheck:
     uv run --no-sync ty check
 
-# Run the Python tests. Extra arguments go to pytest, e.g. `just test -m "not slow"`.
+# Run the Python tests. Extra arguments go to pytest, e.g. `just test -m "not slow"`. On macOS, the block2 comparisons run in a second pytest process (tests/conftest.py says why).
 test *ARGS:
-    uv run --no-sync pytest {{ pytest_report }} "$@"
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [[ "$(uname)" != Darwin ]]; then
+        exec uv run --no-sync pytest {{ pytest_report }} "$@"
+    fi
+    status=0
+    GPU_DMRG_BLOCK2_TESTS=exclude uv run --no-sync pytest {{ pytest_report }} "$@" || status=$?
+    # the second process writes its JUnit report next to the first one's, with -block2 in the name
+    junit=false
+    for arg; do
+        shift
+        if [[ $junit == true || $arg == --junit-xml=* || $arg == --junitxml=* ]]; then
+            arg="${arg%.xml}-block2.xml"
+        fi
+        junit=false
+        if [[ $arg == --junit-xml || $arg == --junitxml ]]; then
+            junit=true
+        fi
+        set -- "$@" "$arg"
+    done
+    block2=0
+    GPU_DMRG_BLOCK2_TESTS=only KMP_DUPLICATE_LIB_OK=TRUE uv run --no-sync pytest {{ pytest_report }} "$@" || block2=$?
+    # 5 is "no tests collected", as when the arguments select the modules of one process only
+    if (( status == 5 && block2 != 5 )); then status=0; fi
+    if (( block2 == 5 && status != 5 )); then block2=0; fi
+    exit $(( status != 0 ? status : block2 ))
 
 # Run the C++ tests in the build tree of the extension, a Release build like the extension that
 # users get: `GPU_DMRG_BUILD_TESTS=ON just build` builds them. Extra arguments go to ctest.
