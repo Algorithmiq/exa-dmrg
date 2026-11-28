@@ -1,23 +1,33 @@
 name: Quality Assurance
 
-# Analyses, not correctness checks: not a required check, and never run in the merge queue.
+# Analyses, not correctness checks: not a required check.
+# - The coverage runs on main and in the merge queue: it builds and runs everything instrumented,
+#   too long for every push to a pull request.
+# - The other analyses run on main and on the pull requests based on main or on a release branch,
+#   never in the merge queue. A pull request stacked on another one runs them once it is based on
+#   main.
 on:
   # gives the analysis its baseline
   push:
     branches:
       - main
+  merge_group:
   pull_request:
     types:
       - opened
       - reopened
       - synchronize
       - ready_for_review
+      # a change of the base, when the pull request below in a stack merges. An edit of the
+      # title or of the description runs nothing
+      - edited
   workflow_dispatch:
 
 permissions: {}
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # an edit that doesn't change the base cancels no run
+  group: ${{ github.workflow }}-${{ github.ref }}${{ github.event.action == 'edited' && !github.event.changes.base && format('-{0}', github.run_id) || '' }}
   cancel-in-progress: true
 
 env:
@@ -27,9 +37,10 @@ env:
 jobs:
   coverage:
     name: Coverage
-    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
+    if: ${{ github.event_name != 'pull_request' }}
     runs-on: ubuntu-26.04
-    timeout-minutes: 30
+    # the instrumented build, every Python test and every C++ test
+    timeout-minutes: 60
 
     env:
       # gcovr reads GCC's data
@@ -105,7 +116,7 @@ jobs:
   sonarqube:
     name: SonarQube analysis
     # The coverage goes to Codecov, not to SonarQube: the scan doesn't wait for it
-    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
+    if: ${{ github.event_name != 'merge_group' && (github.event_name != 'pull_request' || (!github.event.pull_request.draft && (github.event.action != 'edited' || github.event.changes.base) && (github.event.pull_request.base.ref == github.event.repository.default_branch || startsWith(github.event.pull_request.base.ref, 'release/')))) }}
     runs-on: ubuntu-26.04
     timeout-minutes: 30
 
@@ -156,7 +167,7 @@ jobs:
   # and on demand.
   cpp-changes:
     name: Detect C++ changes
-    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
+    if: ${{ github.event_name != 'merge_group' && (github.event_name != 'pull_request' || (!github.event.pull_request.draft && (github.event.action != 'edited' || github.event.changes.base) && (github.event.pull_request.base.ref == github.event.repository.default_branch || startsWith(github.event.pull_request.base.ref, 'release/')))) }}
     runs-on: ubuntu-slim
     timeout-minutes: 10
 
