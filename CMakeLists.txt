@@ -88,14 +88,24 @@ if(USE_CUDA AND CMAKE_CUDA_COMPILER)
     set(_build_jobs ${GPU_DMRG_CUDA_BUILD_JOBS})
     set(_build_jobs_basis "GPU_DMRG_CUDA_BUILD_JOBS")
   else()
-    if(NOT Python_EXECUTABLE)
-      find_package(Python 3.11 COMPONENTS Interpreter QUIET)
+    # find_program, not find_package(Python), which would cache the first interpreter on its search
+    # path: cpp/tests would then run the multi-rank gates with it, perhaps without mpi4py
+    if(Python_EXECUTABLE)
+      set(_build_jobs_python "${Python_EXECUTABLE}")
+    else()
+      find_program(
+        _build_jobs_python
+        NAMES
+          python3
+          python
+          NO_CACHE
+      )
     endif()
     set(_jobs_out "")
-    if(Python_EXECUTABLE)
+    if(_build_jobs_python)
       execute_process(
         COMMAND
-          "${Python_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/build_jobs.py"
+          "${_build_jobs_python}" "${PROJECT_SOURCE_DIR}/tools/build_jobs.py"
           --job-mib ${_job_mib}
         OUTPUT_VARIABLE _jobs_out
         RESULT_VARIABLE _jobs_rc
