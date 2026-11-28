@@ -4,3 +4,6 @@
 called_from_lib:libomp.so.5
 # UCX's progress thread, which Open MPI starts and never joins.
 thread:libucs.so
+# The RDMA driver of Azure's network adapter (rdma-core's MANA provider), which MPI_Init loads on
+# GitHub's runners: it destroys a spin lock it still holds.
+mutex:libmana-rdmav
