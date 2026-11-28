@@ -337,6 +337,9 @@ jobs:
           just build --locked --no-progress --no-default-groups --group test --extra gpu
 
       - name: Run tests
+        env:
+          # the resident memory per test, to compare with the CUDA wheels' run (build-dist.yml)
+          GPU_DMRG_RSS_REPORT: "1"
         run: |
           just test -o log_cli=true
 

@@ -147,4 +147,7 @@ jobs:
           path: wheelhouse
 
       - name: Run the tests
+        env:
+          # the resident memory per test: pyscf's CASSCF refuses to run when it is high
+          GPU_DMRG_RSS_REPORT: "1"
         run: bash tools/cibw/test-gpu-wheel.sh wheelhouse
