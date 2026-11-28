@@ -226,10 +226,13 @@ jobs:
     needs: cpp-changes
     if: ${{ needs.cpp-changes.outputs.any == 'true' }}
     runs-on: ubuntu-26.04
-    timeout-minutes: 30
+    # compop_dist2d alone takes about 15 minutes under ASan
+    timeout-minutes: 45
 
     env:
       CXX: g++
+      # the C++ tests one per core, so the slow ones run beside the others
+      CTEST_PARALLEL_LEVEL: "4"
 
     permissions:
       contents: read
@@ -280,7 +283,11 @@ jobs:
     needs: cpp-changes
     if: ${{ needs.cpp-changes.outputs.any == 'true' }}
     runs-on: ubuntu-26.04
-    timeout-minutes: 20
+    timeout-minutes: 45
+
+    env:
+      # the C++ tests one per core, so the slow ones run beside the others
+      CTEST_PARALLEL_LEVEL: "4"
 
     permissions:
       contents: read
