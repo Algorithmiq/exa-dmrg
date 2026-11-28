@@ -56,6 +56,17 @@ on rank 0, that names the version found and the one supported, and goes on. The 
 are tested against the oldest and the newest of Open MPI, MPICH and Intel MPI. An MPI with the
 MPI-5 standard ABI isn't supported by the wheels yet: build from source.
 
+On Ubuntu 22.04 and older, the MPICH package names its library `libmpich.so.12` instead of the
+`libmpi.so.12` of the MPICH ABI, and the first use of the engine fails with
+`ImportError: libmpi.so.12: cannot open shared object file`. The symbolic link of mpi4py's
+[installation guide](https://mpi4py.readthedocs.io/en/stable/install.html#debian-ubuntu) fixes
+it:
+
+```bash
+libdir="/usr/lib/$(uname -m)-linux-gnu"
+sudo ln -sr "$libdir/libmpich.so.12" "$libdir/libmpi.so.12"
+```
+
 On a laptop or a workstation, the `mpich` and `openmpi` packages of PyPI provide the MPI. On a
 cluster, use the MPI of the site (its module) and don't install `mpich` or `openmpi` from PyPI:
 mpi4py loads the `libmpi` of the Python environment before the one of the system, and that

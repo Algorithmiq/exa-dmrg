@@ -199,6 +199,12 @@ jobs:
             sudo apt-get update -q
             # shellcheck disable=SC2086 # a list of packages
             sudo apt-get install -y -q --no-install-recommends $APT
+            # Ubuntu 22.04 and older name MPICH's library libmpich.so.12, not the libmpi.so.12 of
+            # the MPICH ABI that the extension needs: the link that mpi4py's install guide gives
+            libdir="/usr/lib/$(uname -m)-linux-gnu"
+            if [[ -e "$libdir/libmpich.so.12" && ! -e "$libdir/libmpi.so.12" ]]; then
+              sudo ln -sr "$libdir/libmpich.so.12" "$libdir/libmpi.so.12"
+            fi
           fi
           if [[ -n "$BREW" ]]; then
             brew install "$BREW"
