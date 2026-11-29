@@ -34,7 +34,7 @@ import numpy as np
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _common import compop_importable, cuda_device_count
+from _common import compop_importable, cuda_device_count, max_memory_with_headroom
 
 from gpu_dmrg.pyscf import DMRGCI, RootToken, fcisolver
 
@@ -413,6 +413,8 @@ def sa_casscf(mf, weights, fcisolver=None, cls=None):
 
     mc = (cls or mcscf.CASSCF)(mf, NCAS, NELEC)
     mc.verbose = 0
+    # UCASSCF refuses to run when the process already holds most of max_memory
+    mc.max_memory = max_memory_with_headroom()
     mc.conv_tol = 1e-11
     mc.conv_tol_grad = 1e-6
     if fcisolver is None:

@@ -204,6 +204,25 @@ def exact_spin_square(mc):
     )[0]
 
 
+def max_memory_with_headroom(headroom_mb: float = 4000.0) -> float:
+    """A CASSCF `max_memory` in MB: what the process holds now, plus `headroom_mb`.
+
+    PySCF's UCASSCF compares `max_memory` with the resident memory of the whole process
+    (`mcscf/umc_ao2mo.py`), not with what it allocates, and raises ".max_memory not enough"
+    when the process holds nine tenths of it. A pytest run holds what the tests before it left
+    allocated, so the default of 4000 MB fails or passes depending on which tests ran first.
+
+    Args:
+        headroom_mb: The memory the CASSCF may allocate on top of what the process holds.
+
+    Returns:
+        The value to set as `max_memory` on the CASSCF object.
+    """
+    from pyscf import lib
+
+    return lib.current_memory()[0] + headroom_mb
+
+
 def binary_entropy(n):
     """-n ln n - (1-n) ln(1-n), elementwise and safe at the endpoints."""
     import numpy as np

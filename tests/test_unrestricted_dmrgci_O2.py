@@ -56,6 +56,7 @@ import numpy as np
 from _common import (
     assert_entanglement_consistent,
     exact_spin_square,
+    max_memory_with_headroom,
     rdm_energy_residual,
     rdm_tolerance,
     requires_engine,
@@ -313,12 +314,16 @@ class UnrestrictedCASSCF(unittest.TestCase):
         self.assertAlmostEqual(spin_square(mc)[0], SS_UCASSCF_REF, delta=1e-4)
         self.assertAlmostEqual(spin_square(mc)[0], exact_spin_square(ref), delta=1e-4)
 
+    # UCASSCF refuses to run when the process already holds most of max_memory: each CASSCF here
+    # gets its own, above what the process holds
     def test_mc1step(self):
         ref = mcscf.UCASSCF(m, NCAS, NELECAS)
         ref.verbose = 0
+        ref.max_memory = max_memory_with_headroom()
         ref.conv_tol = 1e-10
         ref.kernel()
         mc = DMRGSCF(m, NCAS, NELECAS, max_bond=MAX_BOND, e_conv=1e-10)
+        mc.max_memory = max_memory_with_headroom()
         mc.verbose, mc.stdout = (
             logger.NOTE,
             io.StringIO(),
@@ -339,11 +344,13 @@ class UnrestrictedCASSCF(unittest.TestCase):
     def test_mc2step(self):
         ref = mcscf.UCASSCF(m, NCAS, NELECAS)
         ref.verbose = 0
+        ref.max_memory = max_memory_with_headroom()
         ref.conv_tol = 1e-10
         ref.mc2step()
         mc = mcscf.UCASSCF(m, NCAS, NELECAS)
         mc.fcisolver = DMRGCI(mol, max_bond=MAX_BOND, e_conv=1e-10)
         mc.verbose = 0
+        mc.max_memory = max_memory_with_headroom()
         mc.conv_tol = 1e-10
         mc.mc2step()
         self._check(mc, ref)
