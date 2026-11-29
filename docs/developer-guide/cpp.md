@@ -113,9 +113,13 @@ The profiles work with GCC, Clang and Apple Clang, and stop at the first finding
 MSVC. LeakSanitizer runs on Linux only. Run `cpp-sanitizers` before you change anything that
 handles memory. `cpp-tsan` only finds races in code that runs on several threads, and the example
 has none: use it when you add threads. Programs run slower under both, so their test presets leave
-out the tests labelled `long`, as `cpp-tests` does: under a sanitizer each takes minutes. They also
-keep Open MPI off UCX, whose initialization crashes under both, and PMIx's data store off shared
-memory (`OMPI_MCA_pml=ob1` and the others, `PMIX_MCA_gds=hash`).
+out the tests labelled `long`, as `cpp-tests` does: under a sanitizer each takes minutes. They
+leave out the multi-rank gates that drive Python as well (label `python`), since CPython isn't
+instrumented: `just asan-ubsan` runs pytest with the ASan runtime preloaded instead. `cpp-tsan`
+also leaves out the tests labelled `tsan-race`, which have a known race with an open issue (the
+comment in `cpp/tests/CMakeLists.txt` names it). The presets also keep Open MPI off UCX, whose
+initialization crashes under both, and PMIx's data store off shared memory (`OMPI_MCA_pml=ob1`
+and the others, `PMIX_MCA_gds=hash`).
 
 `cpp-tsan` builds with `clang++`, on every platform, because GCC's libgomp isn't TSan-aware. It
 reads the suppressions in `cpp/tests/tsan.supp`, which already ignore the locking of LLVM's libomp.

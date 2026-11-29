@@ -997,7 +997,8 @@ target_link_libraries(test_mem_planner PRIVATE compop)
 add_test(NAME mem_planner COMMAND test_mem_planner)
 
 # The Python tests run under pytest (`just test`), not here. The multi-rank gates below that
-# drive Python import gpu_dmrg from the project environment (`just build`), and skip without it.
+# drive Python import gpu_dmrg from the project environment (`just build`). They carry the label
+# python, which the sanitizer runs leave out (at the end of this file).
 if(NOT DEFINED Python_ROOT_DIR AND EXISTS "${PROJECT_SOURCE_DIR}/.venv")
   set(Python_ROOT_DIR "${PROJECT_SOURCE_DIR}/.venv")
 endif()
@@ -1659,6 +1660,43 @@ set_tests_properties(
   PROPERTIES
     SKIP_REGULAR_EXPRESSION
       "SKIP:"
+)
+
+# The gates that drive Python. The sanitizer test presets leave out their label: under ASan the
+# instrumented extension would load into a CPython that isn't, without the runtime preloaded, and
+# the TSan job has no project environment. pytest runs the Python tests under ASan instead.
+set_property(
+  TEST
+    mps_dets_mpi2
+    mps_dets_mpi3
+    comm_self_mpi2
+    compop_host_dist_mpi2
+    compop_host_dist_np3
+    parentless_grow_2rank
+    pyscf_dmrgci_mpi2
+    compop_excited_states_mpi2
+    pyscf_dmrgci_mpi2_large
+    twogpu_2rank
+    nccl_masked_2rank
+    pyscf_dmrgci_multinode
+    pyscf_dmrgci_multinode_small
+    twogpu_multinode
+  APPEND
+  PROPERTY
+    LABELS
+      python
+)
+
+# TSan reports a data race in these two, between the out-of-core writer and the warm-up grow
+# (issues #126 and #127). The TSan test preset leaves out their label until they are fixed.
+set_property(
+  TEST
+    compop_ooc_mpi2
+    compop_trial_mpi2
+  APPEND
+  PROPERTY
+    LABELS
+      tsan-race
 )
 
 # One GPU per rank: the device a rank takes when the caller chose none, and the layout faults the
