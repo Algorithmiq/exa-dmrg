@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The tests of a CUDA wheel on a machine with a GPU: the wheel in a new environment, with MPICH
+# The tests of a CUDA wheel on a machine with a GPU: the wheel in a new environment, with Open MPI
 # from PyPI and the test group, then the fast tests and a two-rank run. build-dist.yml runs it on
 # the T4 runners; on a GPU node, it tests a wheel the same way.
 #
@@ -14,8 +14,9 @@ scratch="$(mktemp -d)"
 trap 'rm -rf "$scratch"' EXIT
 uv venv --quiet "$scratch/venv"
 python="$scratch/venv/bin/python"
-# the wheel file itself: a release on an index could outrank a development version
-uv pip install --quiet --python "$python" "$wheels"/*.whl mpich \
+# the wheel file itself: a release on an index could outrank a development version. Open MPI, not
+# MPICH: under MPICH the process grows past PySCF's max_memory over the run (#128)
+uv pip install --quiet --python "$python" "$wheels"/*.whl openmpi \
   --group "$project/pyproject.toml:test"
 uv pip list --python "$python"
 
