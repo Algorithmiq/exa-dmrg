@@ -19,6 +19,8 @@ env:
 
 jobs:
   build-sdist:
+    # scratch: reuses the wheel of run 46274121826
+    if: false
     name: Build source distribution
 
     runs-on: ubuntu-26.04
@@ -50,7 +52,8 @@ jobs:
   build-wheels:
     # in combination with the PR types selection, this top-level if statement
     # skips running the workflow for Draft PRs
-    if: ${{ !github.event.pull_request.draft }}
+    # scratch: reuses the wheel of run 46274121826
+    if: false
     name: Build the ${{ matrix.variant }} wheels for ${{ matrix.os }}
     runs-on: ${{ matrix.runs-on }}
     # the CUDA wheels compile the device code for three GPU architectures
@@ -67,19 +70,7 @@ jobs:
         include:
           - os: linux-intel
             runs-on: ubuntu-26.04
-            variant: cpu
-          - os: linux-intel
-            runs-on: ubuntu-26.04
             variant: cu12
-          - os: linux-intel
-            runs-on: ubuntu-26.04
-            variant: cu13
-          - os: linux-arm
-            runs-on: ubuntu-26.04-arm
-            variant: cpu
-          - os: macos-15
-            runs-on: macos-15
-            variant: cpu
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -112,12 +103,12 @@ jobs:
 
   test-gpu-wheels:
     # the build's container has no GPU: here the CUDA wheels run the tests on one
-    name: Test the ${{ matrix.variant }} wheel on a GPU
-    needs: build-wheels
+    name: Test the ${{ matrix.variant }} wheel on a GPU (${{ matrix.setting }})
     runs-on: ${{ matrix.runs-on }}
     timeout-minutes: 60
 
     permissions:
+      actions: read
       contents: read
 
     strategy:
@@ -126,8 +117,10 @@ jobs:
         include:
           - variant: cu12
             runs-on: gpu-t4-4-core-custom
-          - variant: cu13
-            runs-on: gpu-t4-4-core-cuda13
+            setting: GPU_DMRG_TEST_MPI=openmpi
+          - variant: cu12
+            runs-on: gpu-t4-4-core-custom
+            setting: MPIR_CVAR_ENABLE_GPU=0
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -145,9 +138,15 @@ jobs:
         with:
           name: cibw-wheels-linux-intel-${{ matrix.variant }}
           path: wheelhouse
+          run-id: 46274121826
+          github-token: ${{ github.token }}
 
       - name: Run the tests
         env:
           # the resident memory per test: pyscf's CASSCF refuses to run when it is high
           GPU_DMRG_RSS_REPORT: "1"
-        run: bash tools/cibw/test-gpu-wheel.sh wheelhouse
+          SETTING: ${{ matrix.setting }}
+        run: |
+          export "${SETTING?}"
+          env | grep -E '^(MALLOC|OPENBLAS|OMP|MPIR|GPU_DMRG)_' || true
+          bash tools/cibw/test-gpu-wheel.sh wheelhouse

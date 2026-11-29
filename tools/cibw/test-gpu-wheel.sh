@@ -15,9 +15,10 @@ trap 'rm -rf "$scratch"' EXIT
 uv venv --quiet "$scratch/venv"
 python="$scratch/venv/bin/python"
 # the wheel file itself: a release on an index could outrank a development version
-uv pip install --quiet --python "$python" "$wheels"/*.whl mpich \
+uv pip install --quiet --python "$python" "$wheels"/*.whl "${GPU_DMRG_TEST_MPI:-mpich}" \
   --group "$project/pyproject.toml:test"
 uv pip list --python "$python"
+"$python" -c "from mpi4py import MPI; print(MPI.Get_library_version())"
 
 cd "$project"
 "$python" - <<'EOF'

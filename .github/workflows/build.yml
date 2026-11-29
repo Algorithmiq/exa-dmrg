@@ -37,4 +37,5 @@ jobs:
     name: Build distributions
     uses: ./.github/workflows/build-dist.yml
     permissions:
+      actions: read
       contents: read
