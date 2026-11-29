@@ -96,8 +96,8 @@ See the result:
 
 The C++ code has its own Catch2 tests in `cpp/tests/`, which `just test-cpp` builds and runs with `ctest`.
 The job `coverage` measures the coverage of the C++ code from these tests and the Python tests.
-The jobs `asan-ubsan`, `tsan` and `clang-tidy` of `qa.yml` run the sanitizers and clang-tidy when a
-pull request changes the C++ code.
+The jobs `asan-ubsan`, `asan-ubsan-python`, `tsan` and `clang-tidy` of `qa.yml` run the sanitizers
+and clang-tidy when a pull request changes the C++ code.
 See [the C++ extension](cpp.md#coverage) and [its sanitizers](cpp.md#sanitizers-and-clang-tidy).
 
 ## Technical aspects

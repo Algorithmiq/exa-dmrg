@@ -67,6 +67,19 @@ coverage *ARGS:
 
 # Run the C++ and Python tests with ASan and UBSan. Linux with GCC; leaves the sanitizer build installed.
 asan-ubsan *ARGS:
+    {{ just_executable() }} asan-ubsan-cpp
+    {{ just_executable() }} asan-ubsan-python "$@"
+
+# Run the C++ tests with ASan and UBSan.
+asan-ubsan-cpp:
+    # The test presets of the sanitizers keep Open MPI off UCX (OMPI_MCA_pml=ob1 and the others),
+    # whose initialization crashes under ASan; the Python tests do the same.
+    cmake --preset cpp-sanitizers
+    cmake --build --preset cpp-sanitizers
+    ctest --preset cpp-sanitizers
+
+# Run the Python tests against an extension built with ASan and UBSan. Linux with GCC; leaves the sanitizer build installed.
+asan-ubsan-python *ARGS:
     #!/usr/bin/env bash
     set -euo pipefail
     export CXX="${CXX:-g++}"
@@ -74,11 +87,6 @@ asan-ubsan *ARGS:
     # `just build --reinstall-package gpu-dmrg` restores the normal build.
     SKBUILD_CMAKE_DEFINE=GPU_DMRG_SANITIZER=asan-ubsan SKBUILD_CMAKE_BUILD_TYPE=Debug \
         uv sync --inexact --no-default-groups --group test --reinstall-package gpu-dmrg
-    # The test presets of the sanitizers keep Open MPI off UCX (OMPI_MCA_pml=ob1 and the others),
-    # whose initialization crashes under ASan; the Python tests below do the same.
-    cmake --preset cpp-sanitizers
-    cmake --build --preset cpp-sanitizers
-    ctest --preset cpp-sanitizers
     # CPython isn't instrumented: preload ASan (and libstdc++, for exceptions). CPython's leaks at exit are
     # expected, so leak checks are off; the C++ tests check leaks.
     LD_PRELOAD="$("$CXX" -print-file-name=libasan.so):$("$CXX" -print-file-name=libstdc++.so.6)" \

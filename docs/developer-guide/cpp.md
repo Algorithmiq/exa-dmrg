@@ -137,7 +137,8 @@ The Python tests can run against an extension built with `asan-ubsan`. CPython i
 so preload the runtime of ASan (and libstdc++ on Linux, for the C++ exceptions of the extension).
 Turn leak checks off, because CPython keeps objects until it exits, and don't capture the output of
 pytest. `nanobind-backend` isn't instrumented, and ASan accepts that. On Linux, `just asan-ubsan`
-runs the C++ tests with `cpp-sanitizers`, then the Python tests like this:
+runs the C++ tests with `cpp-sanitizers` (`just asan-ubsan-cpp`), then the Python tests like this
+(`just asan-ubsan-python`):
 
 ```
 export CXX="${CXX:-g++}"  # any GCC, e.g. g++-14: the runtimes preloaded below are its own
@@ -179,11 +180,12 @@ timeout. They are in `qa.yml`:
 | Job | What it does |
 |---|---|
 | `cpp-changes` | Says whether the C++ code changed. On a pull request it compares the head with the base using git, and looks at `cpp/`, `CMakeLists.txt`, `cmake/`, `CMakePresets.json`, `pyproject.toml` and the configuration of the analyses (`.clang-tidy`, `uv.lock`, `justfile`, `tools/clang_tidy.py`, `qa.yml`, `.github/problem-matchers/`). On `main` and on demand the answer is always yes. It also lists the C++ files that changed, or all of them when the configuration of the analyses changed. |
-| `asan-ubsan` | `just asan-ubsan`: the C++ tests with `cpp-sanitizers`, then the Python tests against an extension built with `asan-ubsan`, as above. GCC. |
+| `asan-ubsan` | `just asan-ubsan-cpp`: the C++ tests with `cpp-sanitizers`. GCC. |
+| `asan-ubsan-python` | `just asan-ubsan-python -m "not slow"`: the fast Python tests against an extension built with `asan-ubsan`, as above. A job of its own, because with the C++ tests they don't fit in one job's time. GCC. |
 | `tsan` | `just tsan`: the C++ tests with `cpp-tsan`, built with Clang. Only these: TSan can't load into a stock CPython. |
 | `clang-tidy` | `just clang-tidy`: the pinned clang-tidy on the C++ files that changed, with the compile commands of `cpp-tests`. When a header changed, on every source of `cpp/`. Advisory: the findings are warning annotations on the lines of the files that changed, and never fail the job. |
 
-The three jobs that need `cpp-changes` don't run (and show as skipped) when it says no, and on a
+The four jobs that need `cpp-changes` don't run (and show as skipped) when it says no, and on a
 draft pull request.
 
 ## Coverage

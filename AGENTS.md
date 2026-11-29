@@ -141,7 +141,7 @@ just test-cpp  # the C++ tests, without Python
 # regenerate the type stub after changing module.cpp, and format it
 just stub
 just clang-tidy [files]  # the pinned clang-tidy (tools/clang_tidy.py), on the files given or on every source
-just asan-ubsan  # Linux: the C++ and Python tests with ASan and UBSan (`just tsan` is for TSan)
+just asan-ubsan  # Linux: the C++ and Python tests with ASan and UBSan (asan-ubsan-cpp, asan-ubsan-python: one of them; `just tsan` is for TSan)
 just docs  # build the documentation site (npm, in docs/); `just serve-docs` serves it
 ```
 
