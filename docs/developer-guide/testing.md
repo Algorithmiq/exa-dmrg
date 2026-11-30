@@ -119,8 +119,8 @@ See the result:
 The C++ code has its own tests in `cpp/tests/`, which `GPU_DMRG_BUILD_TESTS=ON just build` builds in
 the build tree of the extension, and `just test-cpp` runs with `ctest`.
 The job `coverage` measures the coverage of the C++ code from these tests and the Python tests.
-The jobs `asan-ubsan`, `asan-ubsan-python`, `tsan` and `clang-tidy` of `qa.yml` run the sanitizers
-and clang-tidy when a pull request changes the C++ code.
+The jobs `sonarqube`, `asan-ubsan`, `asan-ubsan-python`, `tsan` and `clang-tidy` of `qa.yml` run
+SonarQube, the sanitizers and clang-tidy when a pull request changes the C++ code.
 See [the C++ extension](cpp.md#coverage) and [its sanitizers](cpp.md#sanitizers-and-clang-tidy).
 
 ## Technical aspects
