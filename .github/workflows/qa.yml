@@ -1,6 +1,11 @@
 name: Quality Assurance
 
-# Analyses, not correctness checks: not a required check, and never run in the merge queue.
+# Analyses, not correctness checks: not a required check.
+# - The coverage runs on main: it builds and runs everything instrumented, too long for every push
+#   to a pull request. Not in the merge queue, which pushes its commit to main unchanged: the run
+#   on main measures it.
+# - The other analyses run on main and on the pull requests based on main or on a release branch.
+#   A pull request stacked on another one runs them once it is based on main.
 on:
   # gives the analysis its baseline
   push:
@@ -12,12 +17,16 @@ on:
       - reopened
       - synchronize
       - ready_for_review
+      # a change of the base, when the pull request below in a stack merges. An edit of the
+      # title or of the description runs nothing
+      - edited
   workflow_dispatch:
 
 permissions: {}
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # an edit that doesn't change the base cancels no run
+  group: ${{ github.workflow }}-${{ github.ref }}${{ github.event.action == 'edited' && !github.event.changes.base && format('-{0}', github.run_id) || '' }}
   cancel-in-progress: true
 
 env:
@@ -27,9 +36,10 @@ env:
 jobs:
   coverage:
     name: Coverage
-    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
+    if: ${{ github.event_name != 'pull_request' }}
     runs-on: ubuntu-26.04
-    timeout-minutes: 30
+    # the instrumented build, every Python test and every C++ test
+    timeout-minutes: 60
 
     env:
       # gcovr reads GCC's data
@@ -104,8 +114,10 @@ jobs:
 
   sonarqube:
     name: SonarQube analysis
-    # The coverage goes to Codecov, not to SonarQube: the scan doesn't wait for it
-    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
+    # The coverage goes to Codecov, not to SonarQube: the scan doesn't wait for it. It analyzes the
+    # Python code and the compile commands of the C++ build, so it runs when either changes
+    needs: cpp-changes
+    if: ${{ needs.cpp-changes.outputs.sonar == 'true' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 30
 
@@ -152,11 +164,11 @@ jobs:
         with:
           args: -Dsonar.cfamily.compile-commands=build/editable/Release/compile_commands.json
 
-  # The sanitizers and clang-tidy run when the C++ code or its build changes, and always on main
-  # and on demand.
+  # The sanitizers and clang-tidy run when the C++ code or its build changes, SonarQube also when
+  # the Python code changes, and all of them always on main and on demand.
   cpp-changes:
     name: Detect C++ changes
-    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
+    if: ${{ github.event_name != 'pull_request' || (!github.event.pull_request.draft && (github.event.action != 'edited' || github.event.changes.base) && (github.event.pull_request.base.ref == github.event.repository.default_branch || startsWith(github.event.pull_request.base.ref, 'release/'))) }}
     runs-on: ubuntu-slim
     timeout-minutes: 10
 
@@ -167,6 +179,8 @@ jobs:
       any: ${{ steps.detect.outputs.any }}
       # one per line: the C++ files that the pull request changed, all of them otherwise
       files: ${{ steps.detect.outputs.files }}
+      # the sources and tests of sonar-project.properties: the C++ and the Python code
+      sonar: ${{ steps.detect.outputs.sonar }}
 
     steps:
       - name: Check out repository
@@ -201,15 +215,22 @@ jobs:
             else
               files="$(git diff --name-only --diff-filter=d "$BASE_SHA...$HEAD_SHA" | grep -E "$sources" || true)"
             fi
+            sonar="$any"
+            if grep -qE '^(src|tests)/|^sonar-project\.properties$' <<< "$changed"; then
+              sonar=true
+            fi
           else
             any=true
             files="$every_source"
+            sonar=true
           fi
           echo "any: $any"
+          echo "sonar: $sonar"
           echo "files:"
           echo "$files"
           {
             echo "any=$any"
+            echo "sonar=$sonar"
             echo "files<<CPP_FILES_EOF"
             echo "$files"
             echo "CPP_FILES_EOF"

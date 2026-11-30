@@ -12,6 +12,9 @@ on:
     # on the initial commit when the repository was created, so it needs no test run.
     tags: ["v*", "!v*.dev*", "!v0.0.0"]
   pull_request:
+    # edited: a change of the base, when the pull request below in a stack merges. An edit of
+    # the title or of the description runs nothing
+    types: [opened, synchronize, reopened, edited]
   merge_group:
   workflow_dispatch:
     inputs:
@@ -29,8 +32,9 @@ on:
 permissions: {}
 
 concurrency:
-  # the event is in the group: a push to main doesn't cancel the nightly run
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  # the event is in the group: a push to main doesn't cancel the nightly run. An edit that
+  # doesn't change the base gets a group of its own: it cancels no run
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}${{ github.event.action == 'edited' && !github.event.changes.base && format('-{0}', github.run_id) || '' }}
   # never cancel the merge queue (GitHub removes a pull request whose check is cancelled) or a tag
   cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
 
@@ -42,6 +46,7 @@ jobs:
   # the tiers are described in docs/developer-guide/testing.md
   plan:
     name: Plan the tests
+    if: ${{ github.event.action != 'edited' || github.event.changes.base }}
     runs-on: ubuntu-slim
     timeout-minutes: 5
     permissions:
@@ -256,6 +261,7 @@ jobs:
   # it passes when every job it needs passed or was skipped. It fails when `plan` fails.
   gpu-changes:
     name: Detect GPU changes
+    if: ${{ github.event.action != 'edited' || github.event.changes.base }}
     runs-on: ubuntu-slim
     timeout-minutes: 10
     permissions:
@@ -297,7 +303,9 @@ jobs:
   gpu:
     name: Test on a GPU
     needs: gpu-changes
-    if: ${{ needs.gpu-changes.outputs.any == 'true' }}
+    # not on a pull request stacked on another one: it runs once the pull request is based on main
+    # or on a release branch
+    if: ${{ needs.gpu-changes.outputs.any == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.base.ref == github.event.repository.default_branch || startsWith(github.event.pull_request.base.ref, 'release/')) }}
     runs-on: [gpu-t4-4-core-custom]
     timeout-minutes: 60
     permissions:
@@ -347,11 +355,13 @@ jobs:
           just test-cpp
 
   all-tests:
-    name: All tests
+    # A skipped check counts as passed. The run of an edit that doesn't change the base tests
+    # nothing, and names the job otherwise: its check doesn't stand for the tests of the commit
+    name: ${{ github.event.action == 'edited' && !github.event.changes.base && 'All tests (not run for an edit)' || 'All tests' }}
     # Skipped in a cancelled run, which a newer run superseded: it would report a failure. Not in
     # the merge queue, where a skipped required check counts as passed: a group that someone
     # cancels must fail, not merge
-    if: ${{ !cancelled() || github.event_name == 'merge_group' }}
+    if: ${{ (github.event.action != 'edited' || github.event.changes.base) && (!cancelled() || github.event_name == 'merge_group') }}
     # the GPU job counts when it runs: it is skipped when nothing it builds or tests changed
     needs: [plan, test, gpu-changes, gpu]
     runs-on: ubuntu-slim

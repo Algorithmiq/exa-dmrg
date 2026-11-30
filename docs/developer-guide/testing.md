@@ -68,6 +68,26 @@ gh workflow run test.yml --ref my-branch -f tier=full
 
 To change a tier, edit the matrices at the top of the script of the job `plan` in `test.yml`.
 
+### What a pull request runs
+
+A pull request gets the checks that are quick, and the slow ones only where they can say
+something new:
+
+| | Pull request based on `main` or `release/X.Y` | Stacked pull request | Merge queue |
+|---|---|---|---|
+| Lint, the tests of the fast tier | yes | yes | full tier |
+| Tests on a GPU (`test.yml`) | when the GPU code changes | no | when the GPU code changes |
+| Sanitizers, clang-tidy (`qa.yml`) | when the C++ code changes | no | no |
+| SonarQube (`qa.yml`) | when the C++ or the Python code changes | no | no |
+| Coverage (`qa.yml`) | no | no | no: on `main` after the merge |
+| Wheels (`build.yml`) | when the build changes (`build.yml` says what counts) | no | no |
+
+A stacked pull request, whose base is another pull request's branch, gets the slow checks
+once its base changes to `main`, when the pull request below it is merged: the change of base
+starts them, an edit of the title or of the description starts nothing. A
+backport, based on a release branch, gets them as a pull request based on `main` does: the
+release branches have no merge queue. The releases build and test every wheel.
+
 The nightly run (02:23 UTC) uses CI minutes. GitHub stops the scheduled workflows of a public repository after 60 days without activity.
 
 Every job has a time limit (`timeout-minutes`). The test jobs have 30 minutes. Raise the limit of `test` in `test.yml` if your tests need more.
@@ -82,9 +102,12 @@ once, with branch coverage on, on Python 3.14.
 From 3.14, coverage.py measures through `sys.monitoring`, much faster than the C tracer of older versions.
 To measure on another version, change the `python-version` of the job in `qa.yml`.
 
-QA runs on pull requests, on pushes to `main` and on demand (**Actions → Quality Assurance →
-Run workflow**), never in the merge queue. It isn't a required check: a coverage drop or a
-finding of the analysis is a signal for the reviewer.
+The coverage runs on pushes to `main` and on demand (**Actions → Quality Assurance → Run
+workflow**): it builds and runs everything instrumented, which takes too long for every push to a
+pull request. The merge queue pushes its commit to `main` unchanged, so the run on `main` measures
+what the queue tested. The other analyses of QA run on pull requests based on `main` or on
+a release branch, and on pushes to `main`. QA isn't a required check: a coverage drop or a finding of the analysis is
+a signal for the reviewer.
 
 To measure on your machine, run `just coverage`, the recipe that the job runs: it writes `coverage.xml` and prints the table.
 It runs the tests, so extra arguments go to `pytest`.
@@ -99,7 +122,8 @@ The C++ code has its own tests in `cpp/tests/`, which `GPU_DMRG_BUILD_TESTS=ON j
 the build tree of the extension, and `just test-cpp` runs with `ctest`.
 The job `coverage` measures the coverage of the C++ code from these tests and the Python tests.
 The jobs `asan-ubsan`, `asan-ubsan-python`, `tsan` and `clang-tidy` of `qa.yml` run the sanitizers
-and clang-tidy when a pull request changes the C++ code.
+and clang-tidy when a pull request changes the C++ code, and `sonarqube` runs SonarQube when it
+changes the C++ or the Python code.
 See [the C++ extension](cpp.md#coverage) and [its sanitizers](cpp.md#sanitizers-and-clang-tidy).
 
 ## Technical aspects
