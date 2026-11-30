@@ -215,7 +215,7 @@ The build type `Coverage` instruments the code for [gcov]: `-O0 --coverage -fpro
 Use GCC, whose data [gcovr] reads without options.
 
 Two runs cover the C++ code: the Python tests, which call the library through the bindings, and
-the C++ tests. gcovr merges both into one report of `cpp/`.
+the C++ tests without the label `long`, as in the other test presets. gcovr merges both into one report of `cpp/`.
 The job `coverage` of `qa.yml` does this on Linux (`just coverage`). gcovr writes the report in two
 formats: `coverage-cpp.xml` for SonarQube and the Cobertura report `coverage-cpp-cobertura.xml` for
 Codecov.

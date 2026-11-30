@@ -113,6 +113,11 @@
         "PMIX_MCA_gds": "hash"
       }
     },
-    { "name": "cpp-coverage", "configurePreset": "cpp-coverage", "output": { "outputOnFailure": true } }
+    {
+      "name": "cpp-coverage",
+      "configurePreset": "cpp-coverage",
+      "output": { "outputOnFailure": true },
+      "filter": { "exclude": { "label": "long" } }
+    }
   ]
 }
