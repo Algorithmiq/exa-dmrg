@@ -12,7 +12,7 @@ platform serves Python 3.11 and later. That needs nanobind's [split mode](#split
 | `CMakePresets.json` | The presets `extension`, `cpp-tests`, `cpp-sanitizers`, `cpp-tsan` and `cpp-coverage` (see [Presets](#presets-and-the-c-tests)). |
 | `cmake/CompilerFlags.cmake`, `cmake/BuildTypeFlags.cmake` | The warnings and the frame pointers, and the flags of the build types (see [Compiler flags](#compiler-flags)). |
 | `cmake/Sanitizers.cmake` | The sanitizer profiles (see [Sanitizers](#sanitizers-and-clang-tidy)). |
-| `cpp/include/gpu_dmrg/`, `cpp/src/` | The C++ library, without Python. A small example: replace it with your code. |
+| `cpp/CMakeLists.txt`, `cpp/include/compop/`, `cpp/src/compop/` | The engine `compop`, the C++ library without Python. Every directory has a `CMakeLists.txt` that adds its own files to the target with `target_sources`: the public headers to the file set `headers` (base `cpp/include`), the sources, and the headers private to the engine to the file set `private_headers` (base `cpp/src`). A new file goes in the `CMakeLists.txt` of its directory. |
 | `cpp/bindings/module.cpp` | The nanobind module `_core`, with the docstrings. |
 | `cpp/tests/` | The C++ unit tests: plain programs, with the checks of `test_util.hpp`. |
 | `src/gpu_dmrg/_core.pyi` | The type stub of the module. Generated: don't edit it. |
@@ -25,7 +25,7 @@ library builds and is tested without Python.
 
 To change the C++ standard, run `uvx copier update --trust --skip-tasks -d cxx_standard=<17, 20 or 23>`,
 or change `CMAKE_CXX_STANDARD` in `CMakeLists.txt` and `cxx_std_20` in
-`cpp/CMakeLists.txt`. nanobind needs C++17 at least. The example compiles with all three.
+`cpp/CMakeLists.txt` and `cpp/src/compop/comm/CMakeLists.txt`. nanobind needs C++17 at least. The example compiles with all three.
 
 ## Building
 

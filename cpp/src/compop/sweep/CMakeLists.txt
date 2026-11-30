@@ -1,0 +1,44 @@
+target_sources(
+  compop
+  PRIVATE
+    bond_memory.cpp
+    bond_ops.cpp
+    bond_step.cpp
+    chain_store.cpp
+    checkpoint.cpp
+    convergence.cpp
+    driver.cpp
+    noise.cpp
+    retained.cpp
+    run_setup.cpp
+    seed.cpp
+    start_state.cpp
+    su2_report.cpp
+    sweep_forecast.cpp
+    sweep_prof.cpp
+    warmup.cpp
+)
+
+target_sources(
+  compop
+  PRIVATE
+    FILE_SET private_headers
+      TYPE HEADERS
+      FILES
+        bond_memory.hpp
+        bond_ops.hpp
+        bond_step.hpp
+        caps.hpp
+        chain_store.hpp
+        checkpoint.hpp
+        convergence.hpp
+        mirror.hpp
+        noise.hpp
+        run_setup.hpp
+        solver_internal.hpp
+        start_state.hpp
+        su2_report.hpp
+        sweep_forecast.hpp
+        sweep_prof.hpp
+        warmup.hpp
+)
