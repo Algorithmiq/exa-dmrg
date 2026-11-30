@@ -40,7 +40,7 @@ Without uv, `pip install .` from the checkout builds and installs the same packa
 active environment.
 
 - The options of the CMake build go through scikit-build-core:
-  `SKBUILD_CMAKE_DEFINE="USE_CUDA=OFF;GPU_DMRG_CUDA_ARCH=80" uv sync`, or
+  `SKBUILD_CMAKE_DEFINE="GPU_DMRG_USE_CUDA=OFF;GPU_DMRG_CUDA_ARCH=80" uv sync`, or
   `pip install . -Ccmake.define.GPU_DMRG_CUDA_ARCH=80`.
 - `GPU_DMRG_CUDA_ARCH` defaults to `native`. Set it explicitly to cross-compile or when
   `native` misdetects: `86` (RTX 3090), `80` (A100), `90` (H100).

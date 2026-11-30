@@ -36,7 +36,7 @@ option(GPU_DMRG_BUILD_TESTS "Build the C++ unit tests" OFF)
 
 # The CUDA backend, optional: enabled here, in the directory common to every target that
 # links CUDA objects.
-option(USE_CUDA "Build the cuBLAS GPU backend" ON)
+option(GPU_DMRG_USE_CUDA "Build the cuBLAS GPU backend" ON)
 include(CheckLanguage)
 check_language(CUDA)
 # "native" builds for the GPU in this machine; override for a different target (e.g. an A100 container
@@ -53,10 +53,10 @@ option(
   "Fail the configure when there is no CUDA compiler"
   OFF
 )
-if(GPU_DMRG_REQUIRE_CUDA AND NOT (USE_CUDA AND CMAKE_CUDA_COMPILER))
+if(GPU_DMRG_REQUIRE_CUDA AND NOT (GPU_DMRG_USE_CUDA AND CMAKE_CUDA_COMPILER))
   message(
     FATAL_ERROR
-    "GPU_DMRG_REQUIRE_CUDA is on, but USE_CUDA is off or there is no CUDA compiler"
+    "GPU_DMRG_REQUIRE_CUDA is on, but GPU_DMRG_USE_CUDA is off or there is no CUDA compiler"
   )
 endif()
 # The CUDA wheels load the CUDA libraries from NVIDIA's wheels, installed next to gpu_dmrg/:
@@ -67,7 +67,7 @@ set(
   CACHE STRING
   "The NVIDIA wheels the extension loads the CUDA libraries from: cu12, cu13 or empty"
 )
-if(USE_CUDA AND CMAKE_CUDA_COMPILER)
+if(GPU_DMRG_USE_CUDA AND CMAKE_CUDA_COMPILER)
   enable_language(CUDA)
   find_package(CUDAToolkit REQUIRED)
 

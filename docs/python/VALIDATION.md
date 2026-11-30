@@ -20,7 +20,7 @@ produced the energy. `gpu=True` is passed explicitly to `q.Dmrg(...)` rather tha
 | | |
 |---|---|
 | host | `polaris-algorithmiq-fi`, Ubuntu 24.04, 20 cores, 2 × RTX 3090 (sm_86), driver 590.48.01 |
-| build | `Release`, `USE_CUDA=ON`, `GPU_DMRG_CUDA_ARCH=86`, CUDA 12.0.140, g++-12 (CXX + nvcc host) |
+| build | `Release`, `GPU_DMRG_USE_CUDA=ON`, `GPU_DMRG_CUDA_ARCH=86`, CUDA 12.0.140, g++-12 (CXX + nvcc host) |
 | python | 3.12.3, pyscf 2.14.0, numpy 2.5.1 |
 | threads | `OMP_NUM_THREADS=4` |
 
@@ -231,7 +231,7 @@ Two supporting facts, both measured:
 
 ```bash
 # build and install into .venv (must NOT run under a restricted-write sandbox — artifacts silently vanish)
-SKBUILD_CMAKE_DEFINE="USE_CUDA=ON;GPU_DMRG_CUDA_ARCH=86;CMAKE_CXX_COMPILER=/usr/bin/g++-12;CMAKE_CUDA_HOST_COMPILER=/usr/bin/g++-12" \
+SKBUILD_CMAKE_DEFINE="GPU_DMRG_USE_CUDA=ON;GPU_DMRG_CUDA_ARCH=86;CMAKE_CXX_COMPILER=/usr/bin/g++-12;CMAKE_CUDA_HOST_COMPILER=/usr/bin/g++-12" \
     just build
 
 # the contract gate: needs no GPU and never imports the extension (~0.6 s)

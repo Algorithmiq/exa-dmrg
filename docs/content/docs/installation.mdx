@@ -106,10 +106,10 @@ With uv, `uv pip install .` installs the package into the active environment. Fo
 `.venv`. `uv run python run.py` then runs a script in that environment.
 
 The options of the CMake build go through scikit-build-core, as
-`pip install . -Ccmake.define.USE_CUDA=OFF` or
-`SKBUILD_CMAKE_DEFINE="USE_CUDA=OFF;GPU_DMRG_CUDA_ARCH=80" uv sync`:
+`pip install . -Ccmake.define.GPU_DMRG_USE_CUDA=OFF` or
+`SKBUILD_CMAKE_DEFINE="GPU_DMRG_USE_CUDA=OFF;GPU_DMRG_CUDA_ARCH=80" uv sync`:
 
-- `USE_CUDA=OFF` builds the engine without the GPU backend, for calculations on CPUs.
+- `GPU_DMRG_USE_CUDA=OFF` builds the engine without the GPU backend, for calculations on CPUs.
 - `GPU_DMRG_CUDA_ARCH` selects the GPU architecture. `native` is the GPU of the build machine.
   A number selects another one, for example `80` for an A100 and `90` for an H100, so that
   the engine can be built on a machine without that GPU. A run on a GPU that the build has no
@@ -228,7 +228,7 @@ From: nvidia/cuda:12.6.2-devel-ubuntu24.04
     cd /opt/gpu-dmrg
     SETUPTOOLS_SCM_PRETEND_VERSION_FOR_GPU_DMRG="{{ VERSION }}" CMAKE_BUILD_PARALLEL_LEVEL=2 \
         pip install --no-cache-dir . \
-        -Ccmake.define.USE_CUDA=ON -Ccmake.define.GPU_DMRG_CUDA_ARCH=80 \
+        -Ccmake.define.GPU_DMRG_USE_CUDA=ON -Ccmake.define.GPU_DMRG_CUDA_ARCH=80 \
         -Ccmake.define.GPU_DMRG_REQUIRE_CUDA=ON
 
 %environment

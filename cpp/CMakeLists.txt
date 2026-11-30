@@ -176,7 +176,7 @@ gpu_dmrg_configure_target(compop)
 # kernels, collectives, residency and the device executors); they reach the vendor libraries only
 # through backend/gpu/port.hpp. Built when a CUDA toolkit is present; otherwise
 # backend/host/gpu_stub.cpp keeps the symbols defined so CPU-only builds still link.
-if(USE_CUDA AND CMAKE_CUDA_COMPILER)
+if(GPU_DMRG_USE_CUDA AND CMAKE_CUDA_COMPILER)
   target_sources(
     compop
     PRIVATE
@@ -291,7 +291,7 @@ endif()
 # Replays the matvec GEMMs of a COMPOP_GEMM_DUMP file on one GPU (tools/gemm_replay). cuTENSOR is
 # optional: -DCUTENSOR_ROOT=<install> (or $EBROOTCUTENSOR) adds the block-sparse variants. Not in
 # the wheels: it links compop, which has no MPI there.
-if(USE_CUDA AND CMAKE_CUDA_COMPILER AND NOT GPU_DMRG_MPI_ABIS)
+if(GPU_DMRG_USE_CUDA AND CMAKE_CUDA_COMPILER AND NOT GPU_DMRG_MPI_ABIS)
   add_executable(
     compop_gemm_replay
     ${PROJECT_SOURCE_DIR}/tools/gemm_replay/gemm_replay.cpp
