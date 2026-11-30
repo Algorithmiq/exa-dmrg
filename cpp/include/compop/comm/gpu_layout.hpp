@@ -60,4 +60,15 @@ int compop_local_gpu_device();
 // is left alone. Collective, rank-uniform, and done once per communicator once it passed.
 void compop_check_one_gpu_per_rank(int device, bool chosen_by_engine);
 
+// The device setup of every engine call that may run on the GPU (a run, an overlap), before its
+// first CUDA call: resolves `device` (kGpuDeviceAuto: compop_local_gpu_device(), -1: the current
+// device), selects it, and, with `gpu`, checks that the build runs on it (gpu_capability_error).
+// Returns the resolved device.
+//
+// `collective`: every rank of the active communicator calls it, as a run does. A launch without
+// a card per rank, a rank that can't select its device or a device the build doesn't run on then
+// makes every rank throw together. Without it (an overlap, which is not collective) only this
+// rank's device counts, and one it can't select leaves the current device.
+int compop_gpu_setup(int device, bool gpu, bool collective);
+
 } // namespace compop

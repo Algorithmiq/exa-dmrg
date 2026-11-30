@@ -36,13 +36,13 @@ option(GPU_DMRG_BUILD_TESTS "Build the C++ unit tests" OFF)
 
 # The CUDA backend, optional: enabled here, in the directory common to every target that
 # links CUDA objects.
-option(USE_CUDA "Build the cuBLAS GPU backend" ON)
+option(GPU_DMRG_USE_CUDA "Build the cuBLAS GPU backend" ON)
 include(CheckLanguage)
 check_language(CUDA)
 # "native" builds for the GPU in this machine; override for a different target (e.g. an A100 container
-# built on another host: -DDMRG_CUDA_ARCH=80; Hopper: 90). See gpu_dmrg.def.
+# built on another host: -DGPU_DMRG_CUDA_ARCH=80; Hopper: 90). See gpu_dmrg.def.
 set(
-  DMRG_CUDA_ARCH
+  GPU_DMRG_CUDA_ARCH
   "native"
   CACHE STRING
   "CUDA architecture(s) for the GPU backend (e.g. 80, 90)"
@@ -53,10 +53,10 @@ option(
   "Fail the configure when there is no CUDA compiler"
   OFF
 )
-if(GPU_DMRG_REQUIRE_CUDA AND NOT (USE_CUDA AND CMAKE_CUDA_COMPILER))
+if(GPU_DMRG_REQUIRE_CUDA AND NOT (GPU_DMRG_USE_CUDA AND CMAKE_CUDA_COMPILER))
   message(
     FATAL_ERROR
-    "GPU_DMRG_REQUIRE_CUDA is on, but USE_CUDA is off or there is no CUDA compiler"
+    "GPU_DMRG_REQUIRE_CUDA is on, but GPU_DMRG_USE_CUDA is off or there is no CUDA compiler"
   )
 endif()
 # The CUDA wheels load the CUDA libraries from NVIDIA's wheels, installed next to gpu_dmrg/:
@@ -67,9 +67,92 @@ set(
   CACHE STRING
   "The NVIDIA wheels the extension loads the CUDA libraries from: cu12, cu13 or empty"
 )
-if(USE_CUDA AND CMAKE_CUDA_COMPILER)
+if(GPU_DMRG_USE_CUDA AND CMAKE_CUDA_COMPILER)
   enable_language(CUDA)
   find_package(CUDAToolkit REQUIRED)
+
+  # Every compile and link of a CUDA build shares one Ninja pool, so that Ninja's job count (the
+  # cores this process may use, by default) never needs more memory than the build may use: an
+  # nvcc job for three architectures takes gigabytes. Sized at every configure by
+  # tools/build_jobs.py, from the host's available memory and the limits of this process's
+  # cgroups (a Slurm job's, a container's).
+  set(
+    GPU_DMRG_CUDA_BUILD_JOBS
+    "0"
+    CACHE STRING
+    "Concurrent compile and link jobs of a CUDA build (0: from the memory the build may use)"
+  )
+  # the peak memory of one compile job of a 75-real;80-real;90 build, plus a margin
+  set(_job_mib 2240)
+  if(GPU_DMRG_CUDA_BUILD_JOBS GREATER 0)
+    set(_build_jobs ${GPU_DMRG_CUDA_BUILD_JOBS})
+    set(_build_jobs_basis "GPU_DMRG_CUDA_BUILD_JOBS")
+  else()
+    # find_program, not find_package(Python), which would cache the first interpreter on its search
+    # path: cpp/tests would then run the multi-rank gates with it, perhaps without mpi4py
+    if(Python_EXECUTABLE)
+      set(_build_jobs_python "${Python_EXECUTABLE}")
+    else()
+      find_program(
+        _build_jobs_python
+        NAMES
+          python3
+          python
+          NO_CACHE
+      )
+    endif()
+    set(_jobs_out "")
+    if(_build_jobs_python)
+      execute_process(
+        COMMAND
+          "${_build_jobs_python}" "${PROJECT_SOURCE_DIR}/tools/build_jobs.py"
+          --job-mib ${_job_mib}
+        OUTPUT_VARIABLE _jobs_out
+        RESULT_VARIABLE _jobs_rc
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+      )
+      if(NOT _jobs_rc EQUAL 0)
+        set(_jobs_out "")
+      endif()
+    endif()
+    if(_jobs_out MATCHES "^jobs=([0-9]+) usable_mib=([0-9]+)")
+      set(_build_jobs ${CMAKE_MATCH_1})
+      set(
+        _build_jobs_basis
+        "${CMAKE_MATCH_2} MiB usable, ${_job_mib} MiB per job"
+      )
+    else()
+      # never a configure failure: without the reading, the host's available memory alone
+      cmake_host_system_information(
+        RESULT _available_mib
+        QUERY
+          AVAILABLE_PHYSICAL_MEMORY
+      )
+      math(EXPR _build_jobs "${_available_mib} / ${_job_mib}")
+      if(_build_jobs LESS 1)
+        set(_build_jobs 1)
+      endif()
+      set(
+        _build_jobs_basis
+        "${_available_mib} MiB available on the host, ${_job_mib} MiB per job"
+      )
+      message(
+        WARNING
+        "tools/build_jobs.py could not read the memory this build may use; the CUDA build's "
+        "job pool ignores the cgroup limits. Set GPU_DMRG_CUDA_BUILD_JOBS to size it."
+      )
+    endif()
+  endif()
+  set_property(
+    GLOBAL
+    APPEND
+    PROPERTY
+      JOB_POOLS
+        gpu_dmrg_build=${_build_jobs}
+  )
+  set(CMAKE_JOB_POOL_COMPILE gpu_dmrg_build)
+  set(CMAKE_JOB_POOL_LINK gpu_dmrg_build)
+  message(STATUS "CUDA build jobs: ${_build_jobs} (${_build_jobs_basis})")
 endif()
 
 # Found here, not in cpp/: imported targets are visible only below the directory that finds

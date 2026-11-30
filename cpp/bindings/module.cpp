@@ -37,7 +37,7 @@
 #include "compop/api/session.hpp"    // Session — the Dmrg compute-then-measure driver
 #include "compop/backend/device.hpp" // gpu_device_count / gpu_device_pci_bus_id
 #include "compop/comm/device_coll.hpp"
-#include "compop/comm/gpu_layout.hpp" // kGpuDeviceAuto / compop_local_gpu_device
+#include "compop/comm/gpu_layout.hpp" // kGpuDeviceAuto / compop_local_gpu_device / compop_gpu_setup
 #include "compop/comm/mpi.hpp"        // compop_mpi_gpu_aware / compop_nccl_skip_reason
 #include "compop/core/fcidump.hpp"
 #include "compop/core/reorder.hpp"
@@ -421,7 +421,11 @@ double overlap_of(nb::handle a, nb::handle b, const Session* s, int gpu, double 
     nb::gil_scoped_release rel;
     const MpsChain ca = A.session ? A.session->chain() : state::to_chain(A.state);
     const MpsChain cb = B.session ? B.session->chain() : state::to_chain(B.state);
-    return s ? s->overlap(ca, cb, gpu) : mps_overlap(ca, cb, gpu != 0);
+    if (s)
+        return s->overlap(ca, cb, gpu);
+    if (gpu != 0)
+        compop_gpu_setup(-1, true, false); // the current device
+    return mps_overlap(ca, cb, gpu != 0);
 }
 
 // The integral shapes the copies below rely on: h (n, n) and every ERI block (n, n, n, n).

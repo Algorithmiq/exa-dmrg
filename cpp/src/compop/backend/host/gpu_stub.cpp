@@ -56,6 +56,9 @@ bool gpu_set_device(int) {
 const char* gpu_set_device_error(int) {
     return "built without the GPU backend";
 }
+const char* gpu_capability_error() {
+    return nullptr;
+}
 int gpu_device_count() {
     return 0;
 }
@@ -243,6 +246,12 @@ void compop_nccl_gen_unique_id(char* out) {
         out[i] = 0;
 }
 void compop_nccl_comm_init(int, int, const char*, bool) {}
+const char* compop_nccl_init_error() {
+    return "";
+}
+int compop_nccl_version() {
+    return 0;
+}
 void compop_nccl_node_comm_init(int, int, const char*) {}
 bool compop_nccl_node_comm_split(int, int) {
     return false;

@@ -14,7 +14,7 @@
 
 #include "compop/sweep/run_setup.hpp"
 
-#include <unistd.h> // gethostname — the failing-node id in the device-selection error
+#include <unistd.h> // gethostname: the host in the memory sampler's tag
 
 #include <algorithm>
 #include <cstdio>
@@ -164,52 +164,10 @@ std::unique_ptr<RunEnv> make_run_context(const FCIDUMP& fd, int n_sweeps, const 
                                                               opts.cfg.dist2d_comps != 0)
                                         : env->dist1d.emplace(sym, comm);
     dist.install(fd.norb, opts.cfg.owner_s_weight);
-    // Explicit CUDA device selection. Must precede the first CUDA call of the
-    // process — the cuBLAS handle and the device pools pin the then-current
-    // device (see backend/device.hpp).
-    const bool mpi_gpu = opts.gpu && comm.size > 1;
-    // A device left to the engine: one card per rank on each node, checked before it is selected.
-    const bool device_chosen_here = opts.gpu_device == kGpuDeviceAuto;
-    if (device_chosen_here)
-        opts.gpu_device = compop_local_gpu_device();
-    if (mpi_gpu)
-        compop_check_one_gpu_per_rank(opts.gpu_device, device_chosen_here);
-    int no_device = 0;
-    char msg[384] = "";
-    if (opts.gpu_device >= 0) {
-        if (const char* err = gpu_set_device_error(opts.gpu_device)) {
-            // Identify the failing host: on a large allocation this is typically one
-            // broken node (driver/cgroup), and an anonymous warning cannot say which
-            // one to exclude.
-            char host[128] = "?";
-            gethostname(host, sizeof host);
-            const char* pid = std::getenv("SLURM_PROCID");
-            std::snprintf(msg,
-                          sizeof msg,
-                          "[compop] selecting GPU %d failed on host %s (SLURM_PROCID=%s): %s "
-                          "(visible devices: %d)",
-                          opts.gpu_device,
-                          host,
-                          pid ? pid : "?",
-                          err,
-                          gpu_device_count());
-            // GPU requested + multi-rank: a rank without its device silently demotes
-            // the whole job to the CPU executor (use_gpu is an allreduce-min) — fail
-            // loudly instead so the broken node is excluded rather than the job
-            // burning its allocation on CPU.
-            if (mpi_gpu)
-                no_device = 1;
-            else
-                std::fprintf(stderr, "%s — using the default device\n", msg);
-        }
-    }
-    // All ranks throw or none.
-    if (comm.size > 1) {
-        int any = no_device;
-        compop_allreduce_max(any);
-        if (any)
-            throw std::runtime_error(no_device ? msg : "[compop] another rank could not select its CUDA device");
-    }
+    // The device: selected before the first CUDA call of the process (the cuBLAS handle and the
+    // device pools pin the then-current device, see backend/device.hpp), and checked on every rank
+    // before the NCCL bootstrap below.
+    opts.gpu_device = compop_gpu_setup(opts.gpu_device, opts.gpu, true);
     if (opts.n_threads > 0)
         omp_set_num_threads(opts.n_threads); // else inherit OMP_NUM_THREADS
     // Bound host RSS against glibc arena retention. The per-bond transients (block payloads of the
