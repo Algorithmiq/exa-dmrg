@@ -78,16 +78,26 @@
     {
       "name": "cpp-sanitizers",
       "configurePreset": "cpp-sanitizers",
+      "description": "Without the tests labelled heavy and without ASan's pointer-pair checks, both slow: cpp-sanitizers-full runs them.",
       "output": { "outputOnFailure": true },
-      "filter": { "exclude": { "label": "long|python" } },
+      "filter": { "exclude": { "label": "long|python|heavy" } },
       "environment": {
-        "ASAN_OPTIONS": "detect_stack_use_after_return=1:detect_invalid_pointer_pairs=1:check_initialization_order=1:strict_init_order=1:strict_string_checks=1:halt_on_error=1",
+        "ASAN_OPTIONS": "detect_stack_use_after_return=1:check_initialization_order=1:strict_init_order=1:strict_string_checks=1:halt_on_error=1",
         "UBSAN_OPTIONS": "halt_on_error=1:print_stacktrace=1",
         "LSAN_OPTIONS": "suppressions=${sourceDir}/cpp/tests/lsan.supp",
         "OMPI_MCA_pml": "ob1",
         "OMPI_MCA_osc": "^ucx",
         "OMPI_MCA_btl": "^uct",
         "PMIX_MCA_gds": "hash"
+      }
+    },
+    {
+      "name": "cpp-sanitizers-full",
+      "inherits": "cpp-sanitizers",
+      "description": "With the tests labelled heavy and ASan's pointer-pair checks (GCC only).",
+      "filter": { "exclude": { "label": "long|python" } },
+      "environment": {
+        "ASAN_OPTIONS": "detect_stack_use_after_return=1:detect_invalid_pointer_pairs=1:check_initialization_order=1:strict_init_order=1:strict_string_checks=1:halt_on_error=1"
       }
     },
     {

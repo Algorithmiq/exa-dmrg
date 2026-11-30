@@ -141,7 +141,8 @@ the build tree of the extension, and `just test-cpp` runs with `ctest`.
 The job `coverage` measures the coverage of the C++ code from these tests and the Python tests.
 The jobs `asan-ubsan`, `asan-ubsan-python`, `tsan` and `clang-tidy` of `qa.yml` run the sanitizers
 and clang-tidy when a pull request changes the C++ code, and `sonarqube` runs SonarQube when it
-changes the C++ or the Python code.
+changes the C++ or the Python code. On a pull request, `asan-ubsan` leaves out the C++ tests
+labelled `heavy` and ASan's pointer-pair checks; the run on `main` has them.
 See [the C++ extension](cpp.md#coverage) and [its sanitizers](cpp.md#sanitizers-and-clang-tidy).
 
 ## Technical aspects

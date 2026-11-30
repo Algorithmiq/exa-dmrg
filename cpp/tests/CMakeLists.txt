@@ -659,8 +659,15 @@ add_test(
   COMMAND
     test_compop_grow_recipe ${PROJECT_SOURCE_DIR}/tests/data/n2_sto3g.fcidump
 )
+# H4 in a second: what the sanitizers run on a pull request, where N2 is too slow
+add_test(
+  NAME compop_grow_recipe_h4
+  COMMAND
+    test_compop_grow_recipe ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump
+)
 set_tests_properties(
   compop_grow_recipe
+  compop_grow_recipe_h4
   PROPERTIES
     ENVIRONMENT
       "OMP_NUM_THREADS=2"
@@ -1704,6 +1711,20 @@ set_property(
   PROPERTY
     LABELS
       tsan-race
+)
+
+# A quarter of an hour each under ASan, with GCC on the CI runners. The test preset cpp-sanitizers
+# of the pull requests leaves out their label, cpp-sanitizers-full runs them on main.
+set_property(
+  TEST
+    compop_grow_recipe
+    compop_restart
+    compop_uncouple
+    compop_host_plan
+  APPEND
+  PROPERTY
+    LABELS
+      heavy
 )
 
 # One GPU per rank: the device a rank takes when the caller chose none, and the layout faults the

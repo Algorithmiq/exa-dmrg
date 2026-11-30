@@ -101,13 +101,13 @@ asan-ubsan *ARGS:
     {{ just_executable() }} asan-ubsan-cpp
     {{ just_executable() }} asan-ubsan-python "$@"
 
-# Run the C++ tests with ASan and UBSan.
-asan-ubsan-cpp:
+# Run the C++ tests with ASan and UBSan. `just asan-ubsan-cpp cpp-sanitizers-full` adds the heavy tests and ASan's pointer-pair checks.
+asan-ubsan-cpp preset="cpp-sanitizers":
     # The test presets of the sanitizers keep Open MPI off UCX (OMPI_MCA_pml=ob1 and the others),
     # whose initialization crashes under ASan; the Python tests do the same.
     cmake --preset cpp-sanitizers
     cmake --build --preset cpp-sanitizers
-    ctest --preset cpp-sanitizers
+    ctest --preset {{ preset }}
 
 # Run the Python tests against an extension built with ASan and UBSan. Linux with GCC; leaves the sanitizer build installed.
 asan-ubsan-python *ARGS:

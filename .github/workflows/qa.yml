@@ -241,13 +241,16 @@ jobs:
     needs: cpp-changes
     if: ${{ needs.cpp-changes.outputs.any == 'true' }}
     runs-on: ubuntu-26.04
-    # about 10 minutes of build and 27 of tests
-    timeout-minutes: 45
+    # on main, about 8 minutes of build and 35 of tests
+    timeout-minutes: 60
 
     env:
       CXX: g++
       # the C++ tests one per core, so the slow ones run beside the others
       CTEST_PARALLEL_LEVEL: "4"
+      # Main and the runs by hand add the tests labelled heavy and ASan's pointer-pair checks, a
+      # quarter of an hour each under ASan
+      TEST_PRESET: ${{ github.event_name == 'pull_request' && 'cpp-sanitizers' || 'cpp-sanitizers-full' }}
 
     permissions:
       contents: read
@@ -267,7 +270,7 @@ jobs:
           just-version: "1.59.0"
 
       - name: Run the C++ tests
-        run: just asan-ubsan-cpp
+        run: just asan-ubsan-cpp "$TEST_PRESET"
 
   # The Python tests against the extension built with the sanitizers, in a job of their own: with
   # the C++ tests they don't fit in one job's time
