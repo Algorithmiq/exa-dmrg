@@ -46,8 +46,9 @@ set_target_properties(
 )
 
 # The Python module needs nanobind, which the main build only looks for in the wheel build. A
-# Python without nanobind builds the C++ library and its tests only.
-if(NOT nanobind_FOUND)
+# Python without nanobind builds the C++ library and its tests only. Neither in the build tree of
+# the extension, whose Python is uv's isolated build environment, deleted after the build.
+if(NOT SKBUILD AND NOT nanobind_FOUND)
   find_package(
     Python
     3.11
@@ -69,13 +70,13 @@ if(NOT nanobind_FOUND)
     endif()
   endif()
 endif()
-if(nanobind_FOUND)
+if(nanobind_FOUND AND NOT SKBUILD)
   nanobind_add_module(_dmrg_mpo src/bindings_mpo.cpp)
   target_link_libraries(_dmrg_mpo PRIVATE dmrg_mpo)
 else()
   message(
     STATUS
-    "MPO engine: no nanobind in the Python found, so no Python module and no Python tests"
+    "MPO engine: no Python module and no Python tests (no nanobind, or the extension's build)"
   )
 endif()
 

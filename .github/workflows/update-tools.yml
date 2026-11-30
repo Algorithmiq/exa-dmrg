@@ -501,7 +501,7 @@ jobs:
         # failing tests don't stop the workflow: the pull request is opened as a draft
         continue-on-error: true
         # the new archive, never an installed Catch2
-        run: just test-cpp -DFETCHCONTENT_TRY_FIND_PACKAGE_MODE=NEVER
+        run: just test-cpp-debug -DFETCHCONTENT_TRY_FIND_PACKAGE_MODE=NEVER
 
       - name: Write the pull request body
         if: steps.versions.outputs.outdated == 'true'

@@ -15,7 +15,7 @@ The core engine (`compop`) is a fully **block-sparse, GPU-device-resident** impl
 σ = HΨ matvec and the block renormalization. It uses **complementary operators** to keep the
 operator count at O(K²) and forms the effective Hamiltonian on the fly (batched cuBLAS GEMMs over
 quantum-number sector blocks). An earlier MPO / Block2-style CPU engine lives in [`packages/mpo/`](packages/mpo), built
-only with `-DGPU_DMRG_BUILD_MPO=ON`, which `just test-cpp` sets to test it.
+only with `-DGPU_DMRG_BUILD_MPO=ON`, which `GPU_DMRG_BUILD_TESTS=ON just build` and `just test-cpp-debug` set to test it.
 
 ## Features
 
@@ -143,7 +143,7 @@ We use [uv] to manage environments and dependencies: install it following
 command line tools: `xcode-select --install`), MPI, OpenBLAS and OpenMP (`tools/packages/apt.txt`
 and `tools/packages/brew.txt` list the packages), and a CUDA toolkit for the GPU backend. Without
 one, or with `SKBUILD_CMAKE_DEFINE=USE_CUDA=OFF`, the engine builds its CPU path only. The build
-gets CMake and Ninja from PyPI; to run the C++ tests without Python (`just test-cpp`), install
+gets CMake and Ninja from PyPI; to run the C++ tests without Python (`just test-cpp-debug`), install
 them. See
 [docs/developer-guide/cpp.md](docs/developer-guide/cpp.md) for the toolchains, the tests and the
 type stub.

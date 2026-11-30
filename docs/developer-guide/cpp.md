@@ -9,7 +9,7 @@ platform serves Python 3.11 and later. That needs nanobind's [split mode](#split
 | Path | What it is |
 |---|---|
 | `CMakeLists.txt` | The project: the C++ standard (`20`, the answer `cxx_standard`), hidden symbols, the option `GPU_DMRG_BUILD_TESTS`. |
-| `CMakePresets.json` | The presets `cpp-tests`, `cpp-sanitizers`, `cpp-tsan` and `cpp-coverage` (see [Presets](#presets-and-the-c-tests)). |
+| `CMakePresets.json` | The presets `extension`, `cpp-tests`, `cpp-sanitizers`, `cpp-tsan` and `cpp-coverage` (see [Presets](#presets-and-the-c-tests)). |
 | `cmake/CompilerFlags.cmake`, `cmake/BuildTypeFlags.cmake` | The warnings and the frame pointers, and the flags of the build types (see [Compiler flags](#compiler-flags)). |
 | `cmake/Sanitizers.cmake` | The sanitizer profiles (see [Sanitizers](#sanitizers-and-clang-tidy)). |
 | `cpp/include/gpu_dmrg/`, `cpp/src/` | The C++ library, without Python. A small example: replace it with your code. |
@@ -52,21 +52,39 @@ none. See [The toolchain](#the-toolchain).
 
 ## Presets and the C++ tests
 
-`CMakePresets.json` builds `cpp/` and its tests without Python, into `build/cpp-*`:
+`just test-cpp` runs the C++ tests in the build tree of the extension, `build/editable/Release`:
+they test the Release build that users get, and the engine is compiled once for the Python and the
+C++ tests.
+
+```
+GPU_DMRG_BUILD_TESTS=ON just build
+just test-cpp
+```
+
+With `GPU_DMRG_BUILD_TESTS=ON`, `uv sync` also builds the tests, and the MPO engine of
+`packages/mpo/` with its C++ tests (ctest label `mpo`); uv rebuilds when the variable changes, and a
+plain `just build` leaves them out again. The test preset `extension` runs them, without the tests
+labelled `long`. Never configure that preset: scikit-build-core configures the tree, with Python
+and nanobind settings that a configure from the preset would lose. The multi-rank gates that drive
+Python run the interpreter of `.venv`, as the Python of that tree is uv's isolated build
+environment.
+
+The other presets build `cpp/` and its tests without Python, in Debug, into `build/cpp-*`:
 
 | Preset | What it does |
 |---|---|
-| `cpp-tests` | A debug build of the library and the Catch2 tests, with warnings as errors, and of the MPO engine of `packages/mpo/` with its tests (ctest label `mpo`). |
+| `cpp-tests` | A debug build of the library and the tests, and of the MPO engine of `packages/mpo/` with its tests (ctest label `mpo`). `just test-cpp-debug` runs it, for a debugger. |
 | `cpp-sanitizers` | The same without the MPO engine, with AddressSanitizer and UndefinedBehaviorSanitizer. |
 | `cpp-tsan` | The same without the MPO engine, with ThreadSanitizer, built with Clang. |
 | `cpp-coverage` | The same without the MPO engine, with the build type `Coverage` ([Coverage](#coverage)). |
 
 The MPO engine's Python module and its two Python tests are built when the Python that CMake
-finds has nanobind: `uv run --no-sync just test-cpp` uses the one of `.venv`. The other presets
+finds has nanobind: `uv run --no-sync just test-cpp-debug` uses the one of `.venv`. The build tree
+of the extension has neither. The other presets
 leave the engine out: under a sanitizer its Python tests would load an instrumented module into
 a CPython that isn't, and the coverage measures `cpp/` only.
 
-`just test-cpp` configures, builds and runs the tests with the preset `cpp-tests`:
+`just test-cpp-debug` configures, builds and runs the tests with the preset `cpp-tests`:
 
 ```
 cmake --preset cpp-tests
@@ -74,7 +92,7 @@ cmake --build --preset cpp-tests
 ctest --preset cpp-tests
 ```
 
-`GPU_DMRG_BUILD_TESTS` is `OFF` by default, so `uv sync` and the wheel builds never fetch Catch2
+`GPU_DMRG_BUILD_TESTS` is `OFF` by default, so a plain `uv sync` and the wheel builds never fetch Catch2
 or compile the tests. The tests use an installed [Catch2] 3 when CMake finds one (Ubuntu's
 `libcatch2-dev`, `catch2` before 26.04: CI and the DevContainer install it), so they don't compile
 it. Otherwise `FetchContent` fetches it from a release archive pinned by its SHA256, and
@@ -82,7 +100,8 @@ it. Otherwise `FetchContent` fetches it from a release archive pinned by its SHA
 bytes of a tag's archive before: if the hash fails, check the release, then use the new hash.
 
 `test.yml` runs the C++ tests (`just test-cpp`) once per runner, on Python 3.14: Linux x86_64 and
-aarch64, and macOS in the full tier. The C++ code doesn't depend on the Python version, but the
+aarch64, and macOS in the full tier. They run in the build tree of the extension that the job's
+Python tests use, so the job compiles the engine once. The C++ code doesn't depend on the Python version, but the
 compiler, the BLAS and the MPI of each runner can change what it does.
 
 The analyses that run in CI when the C++ code changes, the sanitizers and clang-tidy, are in
@@ -227,9 +246,9 @@ order.
 
 | Build type | Flags | Used by |
 |---|---|---|
-| Release | `-O3 -DNDEBUG` | `uv sync` and `uv build` (`cmake.build-type` in `pyproject.toml`) |
+| Release | `-O3 -DNDEBUG` | `uv sync` and `uv build` (`cmake.build-type` in `pyproject.toml`), so also `just test-cpp` |
 | RelWithDebInfo | `-O3 -g -DNDEBUG` | Nothing by default. Release code with debug info, for profilers and debuggers. |
-| Debug | `-O0 -g3` | The presets, and the ASan job of `qa.yml` |
+| Debug | `-O0 -g3` | The presets, and the extension of `just asan-ubsan-python`. A sanitizer profile adds `-O1` to the code of the project, which wins over `-O0`. |
 
 Clang and Apple Clang add `-fno-limit-debug-info` to Debug and RelWithDebInfo, so that debuggers see
 the types of the standard library.

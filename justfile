@@ -37,8 +37,14 @@ typecheck:
 test *ARGS:
     uv run --no-sync pytest {{ pytest_report }} "$@"
 
-# Run the C++ tests without Python. Extra arguments go to the CMake configure step.
+# Run the C++ tests in the build tree of the extension, a Release build like the extension that
+# users get: `GPU_DMRG_BUILD_TESTS=ON just build` builds them. Extra arguments go to ctest.
 test-cpp *ARGS:
+    ctest --preset extension "$@"
+
+# Build the C++ library and its tests without Python, in Debug, and run them. Extra arguments go
+# to the CMake configure step.
+test-cpp-debug *ARGS:
     cmake --preset cpp-tests "$@"
     cmake --build --preset cpp-tests
     ctest --preset cpp-tests

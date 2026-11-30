@@ -122,13 +122,15 @@ pip install --no-index --find-links wheelhouse --no-build-isolation . \
 `pip install '.[gpu]'` additionally installs cupy, which the search for determinants on a GPU
 uses ([Measurements](/examples/06-measurements#sec-ex-dets)).
 
-`just test` runs the Python tests in `.venv`. `just test-cpp` builds the C++ library with its
-tests and runs them with ctest, the same as
-`cmake --preset cpp-tests && cmake --build --preset cpp-tests && ctest --preset cpp-tests`,
-without the long tests. With the GPU backend the build also
+`just test` runs the Python tests in `.venv`. `GPU_DMRG_BUILD_TESTS=ON just build` also builds the
+C++ tests, in the build tree of the extension, and `just test-cpp` runs them with ctest, without
+the long tests. `just test-cpp-debug` builds the C++ library and its tests in Debug, without
+Python, the same as
+`cmake --preset cpp-tests && cmake --build --preset cpp-tests && ctest --preset cpp-tests`.
+With the GPU backend the build also
 makes the program `compop_gemm_replay`, which replays the matrix products of a bond
 ([chapter 12](/theory/12-profiling#sec-prof-gemm)). It uses cuTENSOR when
-`CUTENSOR_ROOT` names an installation of it (`just test-cpp -DCUTENSOR_ROOT=<path>`). A source build
+`CUTENSOR_ROOT` names an installation of it (`just test-cpp-debug -DCUTENSOR_ROOT=<path>`). A source build
 installs it in the package, next to `gpu_dmrg._core`; the wheels don't have it.
 
 ## Apptainer [#sec-install-apptainer]

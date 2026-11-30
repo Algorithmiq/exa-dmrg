@@ -999,10 +999,17 @@ add_test(NAME mem_planner COMMAND test_mem_planner)
 # The Python tests run under pytest (`just test`), not here. The multi-rank gates below that
 # drive Python import gpu_dmrg from the project environment (`just build`). They carry the label
 # python, which the sanitizer runs leave out (at the end of this file).
-if(NOT DEFINED Python_ROOT_DIR AND EXISTS "${PROJECT_SOURCE_DIR}/.venv")
-  set(Python_ROOT_DIR "${PROJECT_SOURCE_DIR}/.venv")
+if(SKBUILD)
+  # In the build tree of the extension, Python_EXECUTABLE is the interpreter of uv's isolated build
+  # environment, which has no gpu_dmrg and is deleted after the build: the gates take the project
+  # environment's, in this directory only.
+  set(Python_EXECUTABLE "${PROJECT_SOURCE_DIR}/.venv/bin/python")
+else()
+  if(NOT DEFINED Python_ROOT_DIR AND EXISTS "${PROJECT_SOURCE_DIR}/.venv")
+    set(Python_ROOT_DIR "${PROJECT_SOURCE_DIR}/.venv")
+  endif()
+  find_package(Python 3.11 COMPONENTS Interpreter REQUIRED)
 endif()
-find_package(Python 3.11 COMPONENTS Interpreter REQUIRED)
 
 # --- MPI gates: the same sweep/OOC binaries distributed over 2 ranks. The µ-terms are
 # rank-sliced with a σ-Allreduce per Davidson iteration, so the energies must still hit their

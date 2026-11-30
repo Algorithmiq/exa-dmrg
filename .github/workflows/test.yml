@@ -106,7 +106,6 @@ jobs:
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
 
     runs-on: ${{ matrix.runner }}
-    # the engine is built twice: Release for Python, Debug for the C++ tests
     timeout-minutes: 60
 
     permissions:
@@ -149,6 +148,9 @@ jobs:
           just-version: "1.59.0"
 
       - name: Install package
+        env:
+          # the C++ tests in the build tree of the extension, for the job that runs them
+          GPU_DMRG_BUILD_TESTS: ${{ matrix.python-version == '3.14' && 'ON' || 'OFF' }}
         run: |
           just build --locked --no-progress --no-default-groups --group test
 
@@ -176,16 +178,10 @@ jobs:
           just test -o log_cli=true --junit-xml=pytest-"$LABEL".xml
 
       # once per runner, on one Python: the C++ code doesn't depend on it, the compiler, the
-      # BLAS and the MPI of the runner do. Catch2 from apt or Homebrew isn't compiled
+      # BLAS and the MPI of the runner do
       - name: Run the C++ tests
         if: ${{ matrix.python-version == '3.14' }}
         run: |
-          if [ "$RUNNER_OS" = macOS ]; then
-            brew install catch2
-          else
-            sudo apt-get update -q
-            sudo apt-get install -y -q --no-install-recommends libcatch2-dev
-          fi
           just test-cpp
         env:
           # the C++ tests in parallel, without the long ones
@@ -333,6 +329,7 @@ jobs:
         env:
           # the T4 of the runner
           SKBUILD_CMAKE_DEFINE: DMRG_CUDA_ARCH=75
+          GPU_DMRG_BUILD_TESTS: "ON"
         run: |
           just build --locked --no-progress --no-default-groups --group test --extra gpu
 
@@ -347,7 +344,7 @@ jobs:
         env:
           CTEST_PARALLEL_LEVEL: "2"
         run: |
-          just test-cpp -DDMRG_CUDA_ARCH=75
+          just test-cpp
 
   all-tests:
     name: All tests

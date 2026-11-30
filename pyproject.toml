@@ -111,6 +111,7 @@ cache-keys = [
   { env = "CUDAARCHS" },
   { env = "GPU_DMRG_MPI_ABIS" },
   { env = "GPU_DMRG_WHEEL_VARIANT" },
+  { env = "GPU_DMRG_BUILD_TESTS" },
   { git = { commit = true, tags = true } },
 ]
 
@@ -138,6 +139,10 @@ sdist.exclude = [".git_archival.txt", ".github", ".devcontainer", ".vscode", "/s
 # build: cmake/MPIVariants.cmake
 [tool.scikit-build.cmake.define]
 GPU_DMRG_MPI_ABIS = { env = "GPU_DMRG_MPI_ABIS", default = "" }
+# `GPU_DMRG_BUILD_TESTS=ON just build` adds the C++ tests and the MPO engine to the build tree of
+# the extension, built like the extension (Release): `just test-cpp` runs them
+GPU_DMRG_BUILD_TESTS = { env = "GPU_DMRG_BUILD_TESTS", default = "OFF" }
+GPU_DMRG_BUILD_MPO = { env = "GPU_DMRG_BUILD_TESTS", default = "OFF" }
 
 # The CUDA wheels (tools/cibw/): CUDA required, the CUDA libraries from NVIDIA's wheels, and
 # machine code for the T4, the A100 and the H100, without PTX, so that no driver compiles it

@@ -137,7 +137,8 @@ just test -m "not slow"  # fast tests; drop -m for the whole suite
 just lint  # every prek hook on all files
 just typecheck  # ty alone
 just fmt  # the safe fixes of ruff check, then ruff format
-just test-cpp  # the C++ tests, without Python
+just test-cpp  # the C++ tests in the extension's build tree, after `GPU_DMRG_BUILD_TESTS=ON just build`
+just test-cpp-debug  # the C++ library and its tests in Debug, without Python
 # regenerate the type stub after changing module.cpp, and format it
 just stub
 just clang-tidy [files]  # the pinned clang-tidy (tools/clang_tidy.py), on the files given or on every source

@@ -3,6 +3,12 @@
   "cmakeMinimumRequired": { "major": 3, "minor": 26, "patch": 0 },
   "configurePresets": [
     {
+      "name": "extension",
+      "displayName": "The build tree of the extension, with the C++ tests (never configure it)",
+      "description": "The tree that GPU_DMRG_BUILD_TESTS=ON just build writes: scikit-build-core configures it with its Python and nanobind settings, which a configure from this preset would lose. Its test preset runs the tests.",
+      "binaryDir": "${sourceDir}/build/editable/Release"
+    },
+    {
       "name": "cpp-tests",
       "displayName": "C++ library and tests, without Python",
       "generator": "Ninja",
@@ -56,6 +62,13 @@
     { "name": "cpp-coverage", "configurePreset": "cpp-coverage" }
   ],
   "testPresets": [
+    {
+      "name": "extension",
+      "configurePreset": "extension",
+      "output": { "outputOnFailure": true },
+      "filter": { "exclude": { "label": "long" } },
+      "execution": { "noTestsAction": "error" }
+    },
     {
       "name": "cpp-tests",
       "configurePreset": "cpp-tests",

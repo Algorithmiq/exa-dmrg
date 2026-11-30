@@ -45,7 +45,8 @@ test case should run in a fraction of a second.
 * **fast**: Python 3.11 and 3.14 (the oldest and the newest supported), on Linux x86_64 and aarch64 (the platforms are the test of compiled code);
 * **full**: every supported Python (3.11 to 3.14) on Linux x86_64 and aarch64, and Python 3.14 on macOS arm64.
 
-The C++ tests (`just test-cpp`) run once per runner, in the job of Python 3.14.
+The C++ tests (`just test-cpp`) run once per runner, in the job of Python 3.14, in the build tree of
+the extension that its Python tests use.
 
 | Event | Tier |
 |---|---|
@@ -94,7 +95,8 @@ See the result:
 * in Codecov, which gets the report of each language from the job, with a flag per language,
   and comments on the pull request ([setup](going-open-source.md))
 
-The C++ code has its own Catch2 tests in `cpp/tests/`, which `just test-cpp` builds and runs with `ctest`.
+The C++ code has its own tests in `cpp/tests/`, which `GPU_DMRG_BUILD_TESTS=ON just build` builds in
+the build tree of the extension, and `just test-cpp` runs with `ctest`.
 The job `coverage` measures the coverage of the C++ code from these tests and the Python tests.
 The jobs `asan-ubsan`, `asan-ubsan-python`, `tsan` and `clang-tidy` of `qa.yml` run the sanitizers
 and clang-tidy when a pull request changes the C++ code.
