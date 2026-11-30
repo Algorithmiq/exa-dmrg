@@ -115,7 +115,7 @@ jobs:
   sonarqube:
     name: SonarQube analysis
     # The coverage goes to Codecov, not to SonarQube: the scan doesn't wait for it. It analyzes the
-    # Python code and the compile commands of the C++ build, so it runs when either changes
+    # Python code only (sonar-project.properties says why), so it runs when that changes
     needs: cpp-changes
     if: ${{ needs.cpp-changes.outputs.sonar == 'true' }}
     runs-on: ubuntu-26.04
@@ -135,24 +135,6 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # The compile commands name the Python and nanobind headers of the machine that built
-      - name: Install the engine's system libraries
-        uses: ./.github/actions/engine-deps
-
-      - name: Install the latest version of uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
-        with:
-          python-version: "3.14"
-
-      # `uv sync` finds nanobind in a temporary environment that is deleted afterwards:
-      # point nanobind_DIR at the project environment
-      - name: Build the C++ code for the analysis
-        run: |
-          uv sync --locked --no-progress --no-install-project --no-default-groups --group dev
-          nanobind_dir="$(uv run --no-sync python -m nanobind --cmake_dir)"
-          SKBUILD_CMAKE_ARGS="-Dnanobind_DIR=$nanobind_dir" \
-          uv sync --locked --no-progress --no-default-groups --group dev
-
       # Fails without a token (fork PR, repository not bound to SonarQube Cloud); the scan is skipped.
       - name: SonarQube authentication
         uses: SonarSource/sonarqube-auth-action@b372e2c2930aadfcc4f4399446da1e12772709ad  # v1.2
@@ -161,11 +143,9 @@ jobs:
         uses: SonarSource/sonarqube-scan-action@59202af334b4ba7b5db01b701b8e79f8b3bef0f4  # v8.5.0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}  # Needed to get PR information, if any
-        with:
-          args: -Dsonar.cfamily.compile-commands=build/editable/Release/compile_commands.json
 
-  # The sanitizers and clang-tidy run when the C++ code or its build changes, SonarQube also when
-  # the Python code changes, and all of them always on main and on demand.
+  # The sanitizers and clang-tidy run when the C++ code or its build changes, SonarQube when the
+  # Python code changes, and all of them always on main and on demand.
   cpp-changes:
     name: Detect C++ changes
     if: ${{ github.event_name != 'pull_request' || (!github.event.pull_request.draft && (github.event.action != 'edited' || github.event.changes.base) && (github.event.pull_request.base.ref == github.event.repository.default_branch || startsWith(github.event.pull_request.base.ref, 'release/'))) }}
@@ -179,7 +159,7 @@ jobs:
       any: ${{ steps.detect.outputs.any }}
       # one per line: the C++ files that the pull request changed, all of them otherwise
       files: ${{ steps.detect.outputs.files }}
-      # the sources and tests of sonar-project.properties: the C++ and the Python code
+      # the sources and tests of sonar-project.properties, the Python code, or its configuration
       sonar: ${{ steps.detect.outputs.sonar }}
 
     steps:
@@ -215,8 +195,8 @@ jobs:
             else
               files="$(git diff --name-only --diff-filter=d "$BASE_SHA...$HEAD_SHA" | grep -E "$sources" || true)"
             fi
-            sonar="$any"
-            if grep -qE '^(src|tests)/|^sonar-project\.properties$' <<< "$changed"; then
+            sonar=false
+            if grep -qE '^(src|tests)/|^(sonar-project\.properties|\.github/workflows/qa\.yml)$' <<< "$changed"; then
               sonar=true
             fi
           else
