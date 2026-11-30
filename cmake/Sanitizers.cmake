@@ -14,7 +14,7 @@ set_property(
       "tsan"
 )
 
-# For the code of the project only, not Catch2 or nanobind.
+# For the code of the project only, not nanobind.
 add_library(gpu_dmrg_sanitizers INTERFACE)
 add_library(gpu_dmrg::sanitizers ALIAS gpu_dmrg_sanitizers)
 

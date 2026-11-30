@@ -17,7 +17,7 @@ licenses of the dependencies. Vulnerabilities, unlike licenses, appear without a
 the project.
 
 The scan reads lock files, and C++ has none that it knows. It doesn't see a C++ dependency that
-CMake fetches (`FetchContent`), such as Catch2, or one that you add. Prefer a PyPI package. See
+CMake fetches (`FetchContent`). Prefer a PyPI package. See
 [the C++ extension](cpp.md#dependencies).
 
 ## What it reads, and what it sends

@@ -7,7 +7,7 @@ ARG DEBIAN_FRONTEND=noninteractive
 
 COPY --from=uv --chown=vscode: /uv /uvx /bin/
 
-# C++: the compiler, CMake and Ninja for the presets, Catch2 for the tests, gdb and clang-tidy,
+# C++: the compiler, CMake and Ninja for the presets, gdb and clang-tidy,
 # and clang++ with its sanitizer runtimes for the preset cpp-tsan
 # just, for the justfile
 # the engine's libraries: MPI, OpenBLAS (OpenMP comes with GCC)
@@ -17,7 +17,6 @@ RUN apt-get update \
        cmake \
        gdb \
        ninja-build \
-       libcatch2-dev \
        clang-tidy \
        clang \
        libclang-rt-dev \

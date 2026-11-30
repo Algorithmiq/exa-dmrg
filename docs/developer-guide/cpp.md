@@ -14,7 +14,7 @@ platform serves Python 3.11 and later. That needs nanobind's [split mode](#split
 | `cmake/Sanitizers.cmake` | The sanitizer profiles (see [Sanitizers](#sanitizers-and-clang-tidy)). |
 | `cpp/include/gpu_dmrg/`, `cpp/src/` | The C++ library, without Python. A small example: replace it with your code. |
 | `cpp/bindings/module.cpp` | The nanobind module `_core`, with the docstrings. |
-| `cpp/tests/` | The C++ unit tests, with [Catch2]. |
+| `cpp/tests/` | The C++ unit tests: plain programs, with the checks of `test_util.hpp`. |
 | `src/gpu_dmrg/_core.pyi` | The type stub of the module. Generated: don't edit it. |
 | `src/gpu_dmrg/__init__.py` | The public API. It re-exports the names of `_core`, so the API reference documents them. |
 | `tests/test_compiled.py` | The Python tests of the module. |
@@ -92,12 +92,9 @@ cmake --build --preset cpp-tests
 ctest --preset cpp-tests
 ```
 
-`GPU_DMRG_BUILD_TESTS` is `OFF` by default, so a plain `uv sync` and the wheel builds never fetch Catch2
-or compile the tests. The tests use an installed [Catch2] 3 when CMake finds one (Ubuntu's
-`libcatch2-dev`, `catch2` before 26.04: CI and the DevContainer install it), so they don't compile
-it. Otherwise `FetchContent` fetches it from a release archive pinned by its SHA256, and
-`update-tools.yml` moves the version and the hash together every month. GitHub has changed the
-bytes of a tag's archive before: if the hash fails, check the release, then use the new hash.
+`GPU_DMRG_BUILD_TESTS` is `OFF` by default, so a plain `uv sync` and the wheel builds never compile
+the tests. The tests use no framework: each is a program that returns non-zero when one of the
+checks of `cpp/tests/test_util.hpp` (`CHECK`, `CHECK_CLOSE`) fails.
 
 `test.yml` runs the C++ tests (`just test-cpp`) once per runner, on Python 3.14: Linux x86_64 and
 aarch64, and macOS in the full tier. They run in the build tree of the extension that the job's
@@ -110,7 +107,7 @@ The analyses that run in CI when the C++ code changes, the sanitizers and clang-
 ## Sanitizers and clang-tidy
 
 **Sanitizers.** The cache variable `GPU_DMRG_SANITIZER` selects a profile for the
-targets of the project. Catch2 and nanobind are built without it.
+targets of the project. nanobind is built without it.
 
 | Value | What it does |
 |---|---|
@@ -214,7 +211,7 @@ The build type `Coverage` instruments the code for [gcov]: `-O0 --coverage -fpro
 Use GCC, whose data [gcovr] reads without options.
 
 Two runs cover the C++ code: the Python tests, which call the library through the bindings, and
-the Catch2 tests. gcovr merges both into one report of `cpp/`.
+the C++ tests. gcovr merges both into one report of `cpp/`.
 The job `coverage` of `qa.yml` does this on Linux (`just coverage`). gcovr writes the report in two
 formats: `coverage-cpp.xml` for SonarQube and the Cobertura report `coverage-cpp-cobertura.xml` for
 Codecov.
@@ -232,15 +229,14 @@ uv run --group cpp-analysis gcovr --filter '^cpp/' --exclude '^cpp/tests/' --htm
 ```
 
 Run `uv sync --reinstall-package gpu-dmrg` again to get the normal build back. Skip the first
-two commands to measure the Catch2 tests alone. On macOS, GCC can't load the extension (see
+two commands to measure the C++ tests alone. On macOS, GCC can't load the extension (see
 [The toolchain](#the-toolchain)), so run the last two commands with a GCC from Homebrew or Nix and
 give gcovr its `gcov` (`--gcov-executable gcov-15`).
 
 ## Compiler flags
 
 `cmake/CompilerFlags.cmake` sets the warnings and the frame pointers. `CMakeLists.txt` includes it
-before any target, so that it also covers what `FetchContent` brings in, such as Catch2. Keep that
-order.
+before any target, so that it also covers what `FetchContent` brings in. Keep that order.
 
 **Build types.** `cmake/BuildTypeFlags.cmake` sets the defaults for GCC, Clang and Apple Clang.
 
@@ -259,7 +255,7 @@ every build type, set `CXXFLAGS`.
 
 **Warnings.** The library `gpu_dmrg::compiler_flags` has `-Wall -Wextra -Wconversion` and a few
 more. Every target of the project calls `gpu_dmrg_configure_target(<target>)`, which links
-it. Do the same for a new target. Catch2 and nanobind don't get these flags.
+it. Do the same for a new target. nanobind doesn't get these flags.
 
 **Warnings as errors.** The option `GPU_DMRG_WARNINGS_AS_ERRORS` sets CMake's
 `COMPILE_WARNING_AS_ERROR` (`-Werror`) on the same targets, and
@@ -353,8 +349,7 @@ The limits:
 
 ## Dependencies
 
-The template adds no C++ dependency besides nanobind (a build requirement from PyPI) and Catch2
-(tests only, never in a wheel). The [dependency scan](dependency-scan.md) reads lock files, and C++
+The template adds no C++ dependency besides nanobind (a build requirement from PyPI). The [dependency scan](dependency-scan.md) reads lock files, and C++
 has none that it knows: **it doesn't see a C++ dependency that CMake fetches**. Prefer a PyPI
 package, which `uv.lock` records. To fetch one, pin the archive by SHA256 (or the commit by SHA,
 never a branch), keep it out of `.gitmodules` (the `forbid-submodules` hook rejects submodules, and
@@ -419,7 +414,7 @@ You need GCC or Clang for the standard that you chose, which matches the platfor
 backend (see [Split mode](#split-mode)). Windows and MSVC aren't supported.
 
 - **Linux:** GCC or Clang with libstdc++. The DevContainer has `build-essential`, CMake, Ninja,
-  Catch2, gdb, clang-tidy, and Clang with its sanitizer runtimes for `cpp-tsan`.
+  gdb, clang-tidy, and Clang with its sanitizer runtimes for `cpp-tsan`.
 - **macOS:** the Xcode command line tools (`xcode-select --install`), which have Apple Clang with
   libc++. A GCC from Homebrew or Nix can't load the extension.
 - **Nix:** the shell of `flake.nix` has CMake, Ninja, `clang-tools` and the compiler of the standard
@@ -430,6 +425,5 @@ For the presets, install CMake and Ninja with your package manager, or run them 
 
 [nanobind]: https://nanobind.readthedocs.io
 [scikit-build-core]: https://scikit-build-core.readthedocs.io
-[Catch2]: https://github.com/catchorg/Catch2
 [gcov]: https://gcc.gnu.org/onlinedocs/gcc/Gcov.html
 [gcovr]: https://gcovr.com

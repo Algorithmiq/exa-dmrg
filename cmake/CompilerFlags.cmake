@@ -17,7 +17,7 @@ foreach(_flag IN ITEMS -fno-omit-frame-pointer -mno-omit-leaf-frame-pointer)
   endif()
 endforeach()
 
-# Warnings for the code of the project only, not for Catch2 or nanobind, and for the C++
+# Warnings for the code of the project only, not for nanobind, and for the C++
 # sources only: nvcc rejects them.
 add_library(gpu_dmrg_compiler_flags INTERFACE)
 add_library(gpu_dmrg::compiler_flags ALIAS gpu_dmrg_compiler_flags)

@@ -65,12 +65,6 @@ jobs:
         with:
           just-version: "1.59.0"
 
-      # Catch2 from apt isn't compiled, nor measured
-      - name: Install Catch2
-        run: |
-          sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends libcatch2-dev
-
       # The recipe builds the extension in the build type Coverage and runs pytest, the C++ tests
       # and gcovr. Locked and quiet as the other installs: the recipe syncs by itself
       - name: Run tests and measure coverage
@@ -251,12 +245,6 @@ jobs:
         with:
           just-version: "1.59.0"
 
-      # Catch2 from apt isn't compiled, nor instrumented: the checks are for the project's code
-      - name: Install Catch2
-        run: |
-          sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends libcatch2-dev
-
       - name: Run the C++ tests
         run: just asan-ubsan-cpp
 
@@ -339,12 +327,12 @@ jobs:
           just-version: "1.59.0"
 
       # OpenMP under TSan needs LLVM's libomp, of the version of clang++, and its Archer tool.
-      # Without OpenMP, nothing loads them. Catch2 from apt isn't compiled
-      - name: Install Catch2, libomp and Archer
+      # Without OpenMP, nothing loads them
+      - name: Install libomp and Archer
         run: |
           version="$(clang++ -dumpversion | cut -d. -f1)"
           sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends libcatch2-dev "libomp-$version-dev"
+          sudo apt-get install -y -q --no-install-recommends "libomp-$version-dev"
           archer="/usr/lib/llvm-$version/lib/libarcher.so"
           test -f "$archer"
           echo "OMP_TOOL_LIBRARIES=$archer" >> "$GITHUB_ENV"

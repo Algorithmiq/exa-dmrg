@@ -43,7 +43,7 @@ SonarCloud analyzes the C++ code of `cpp/`; its coverage goes to Codecov:
 - **Analysis:** SonarCloud needs the compile command of each file. The job `sonarqube` builds
   the extension, then passes `build/editable/Release/compile_commands.json` as
   `sonar.cfamily.compile-commands`. A file missing from it is not analyzed.
-- **Tests:** the C++ analysis ignores `sonar.tests`, so the job doesn't build the Catch2 tests.
+- **Tests:** the C++ analysis ignores `sonar.tests`, so the job doesn't build the C++ tests.
   To analyze them, move `cpp/tests` to `sonar.sources` and add
   `-DGPU_DMRG_BUILD_TESTS=ON` to `SKBUILD_CMAKE_ARGS` in the job.
 
