@@ -77,7 +77,8 @@ something new:
 |---|---|---|---|
 | Lint, the tests of the fast tier | yes | yes | full tier |
 | Tests on a GPU (`test.yml`) | when the GPU code changes | no | when the GPU code changes |
-| Sanitizers, clang-tidy, SonarQube (`qa.yml`) | when the C++ code changes | no | no |
+| Sanitizers, clang-tidy (`qa.yml`) | when the C++ code changes | no | no |
+| SonarQube (`qa.yml`) | when the C++ or the Python code changes | no | no |
 | Coverage (`qa.yml`) | no | no | no: on `main` after the merge |
 | Wheels (`build.yml`) | when the build changes (`build.yml` says what counts) | no | no |
 
@@ -120,8 +121,9 @@ See the result:
 The C++ code has its own tests in `cpp/tests/`, which `GPU_DMRG_BUILD_TESTS=ON just build` builds in
 the build tree of the extension, and `just test-cpp` runs with `ctest`.
 The job `coverage` measures the coverage of the C++ code from these tests and the Python tests.
-The jobs `sonarqube`, `asan-ubsan`, `asan-ubsan-python`, `tsan` and `clang-tidy` of `qa.yml` run
-SonarQube, the sanitizers and clang-tidy when a pull request changes the C++ code.
+The jobs `asan-ubsan`, `asan-ubsan-python`, `tsan` and `clang-tidy` of `qa.yml` run the sanitizers
+and clang-tidy when a pull request changes the C++ code, and `sonarqube` runs SonarQube when it
+changes the C++ or the Python code.
 See [the C++ extension](cpp.md#coverage) and [its sanitizers](cpp.md#sanitizers-and-clang-tidy).
 
 ## Technical aspects
