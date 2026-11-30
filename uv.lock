@@ -710,7 +710,7 @@ test = [
 [package.metadata]
 requires-dist = [
     { name = "cupy-cuda12x", marker = "sys_platform == 'linux' and extra == 'gpu'" },
-    { name = "mpi4py", specifier = ">=4" },
+    { name = "mpi4py", specifier = ">=4.1" },
     { name = "nanobind-backend", specifier = ">=1.0" },
     { name = "numpy", specifier = ">=1.26" },
     { name = "pyscf", specifier = ">=2.5" },

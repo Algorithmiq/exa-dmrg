@@ -24,6 +24,7 @@
 #include "compop/util/config.hpp" // compop_cfg — device_mpi override
 
 #include "compop/comm/mpi.hpp"
+#include "compop/comm/mpi_vendor.hpp" // the supported MPI versions
 
 #include "compop/comm/commledger.hpp" // per-collective volume/time/skew accounting
 #include "compop/util/cprof.hpp"      // cprof_now — the ledger's clock
@@ -37,6 +38,7 @@
 #include <map>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace compop {
@@ -92,6 +94,24 @@ void finalize_if_ours() {
         MPI_Finalize();
 }
 
+// Warn about an MPI library older than gpu-dmrg supports, once per process, on rank 0 of
+// MPI_COMM_WORLD. Changes no control flow, so it needs no agreement between the ranks.
+void warn_old_mpi() {
+    static bool checked = false;
+    if (checked)
+        return;
+    char text[MPI_MAX_LIBRARY_VERSION_STRING] = "";
+    int len = 0;
+    int rank = 0;
+    if (MPI_Get_library_version(text, &len) == MPI_SUCCESS && MPI_Comm_rank(MPI_COMM_WORLD, &rank) == MPI_SUCCESS) {
+        const std::string warning =
+            mpi_version_warning(mpi_vendor(std::string_view(text, static_cast<std::size_t>(len))));
+        if (rank == 0 && !warning.empty())
+            std::fprintf(stderr, "[compop] warning: %s\n", warning.c_str());
+    }
+    checked = true;
+}
+
 // Initialize MPI once if the host process (e.g. mpi4py, or an outer MPI application) has not.
 // FUNNELED suffices: only the main thread issues MPI calls (the AsyncOoc I/O workers never do).
 void ensure_init() {
@@ -103,6 +123,7 @@ void ensure_init() {
         g_we_initialized = true;
         std::atexit(finalize_if_ours);
     }
+    warn_old_mpi();
 }
 
 // The state of the communicator comm_f (< 0: MPI_COMM_WORLD), made on first use.

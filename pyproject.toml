@@ -35,7 +35,7 @@ classifiers = [
 ]
 dynamic = ["version"]
 dependencies = [
-  "mpi4py>=4",
+  "mpi4py>=4.1",
   "nanobind-backend>=1.0",
   "numpy>=1.26",
   "pyscf>=2.5",
