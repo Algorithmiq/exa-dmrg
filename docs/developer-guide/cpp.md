@@ -361,50 +361,64 @@ they don't reach the source distribution), and read the release notes when you u
 
 ## Release wheels
 
-`build-dist.yml` builds the source distribution in one job and the wheels in a matrix of three
-platforms, with [cibuildwheel](https://cibuildwheel.pypa.io). `deploy.yml` calls it for a release,
-and `build.yml` as a test on the pull requests that change the C++ code, `cmake/`,
-`CMakeLists.txt`, `pyproject.toml` or the workflows.
+`build-dist.yml` builds the source distribution in one job and the wheels in a matrix, with
+[cibuildwheel](https://cibuildwheel.pypa.io). `deploy.yml` calls it for a release, and `build.yml`
+as a test:
 
-| Platform | Runner | Wheel tag |
+- on a pull request that changes what the wheels are made of: the packaging tables of
+  `pyproject.toml` (`[build-system]`, `[project]`, `[tool.scikit-build]`, `[tool.cibuildwheel]`
+  and the `test` group), the CMake files, `tools/cibw`, the bindings, `comm/mpi.cpp`, the loader
+  of the MPI variants and the build and publish workflows.
+  `tools/cibw/packaging_changed.py` decides. The rest of the code is tested from source by
+  `test.yml`;
+- every night, all of them;
+- by hand: **Actions → Build → Run workflow** on your branch.
+
+| Package | Platform | Runner |
 |---|---|---|
-| Linux x86_64 | `ubuntu-26.04` | `cp311-abi3-manylinux_*_x86_64` |
-| Linux aarch64 | `ubuntu-26.04-arm` | `cp311-abi3-manylinux_*_aarch64` |
-| macOS arm64 | `macos-15` | `cp311-abi3-macosx_11_0_arm64` |
+| `gpu-dmrg` | Linux x86_64 | `ubuntu-26.04` |
+| `gpu-dmrg` | Linux aarch64 | `ubuntu-26.04-arm` |
+| `gpu-dmrg` | macOS arm64 (15.0 or newer) | `macos-15` |
+| `gpu-dmrg-cu12`, `gpu-dmrg-cu13` | Linux x86_64 | `ubuntu-26.04` |
+
+`GPU_DMRG_WHEEL_VARIANT` (`cpu`, `cu12` or `cu13`) picks the package:
+`tools/cibw/set-variant.py` renames it in cibuildwheel's copy of the project and adds NVIDIA's
+wheels of the CUDA libraries to its dependencies. The CUDA wheels have machine code for the
+architectures 75, 80 and 90 (T4, A100, H100), and `build-dist.yml` runs their tests on the T4
+runners. Every wheel has the extension once per MPI ABI family, `_core.mpich` and
+`_core.openmpi`, and `src/gpu_dmrg/_mpi_abi.py` imports the one that matches the MPI library
+of mpi4py. `tools/cibw/check_wheel.py` audits every repaired wheel: what it links, what it
+bundles (neither MPI nor CUDA) and its RPATHs.
 
 There is no Windows, Intel macOS or musllinux wheel (`nanobind-backend` has no musllinux wheel
-either). Add the platform to the matrix of `build-dist.yml` if your users need it. Without a wheel,
-a platform installs from the source distribution, which needs a compiler and CMake.
+either). Without a wheel, a platform installs from the source distribution, which needs a
+compiler, CMake, MPI, OpenMP and BLAS/LAPACK.
 
 The extension is built in [split mode](#split-mode) against the stable ABI of Python 3.11,
-the oldest the project supports. That gives **one wheel per platform**, which serves every later
-Python. The `build` setting also names Python 3.14, the newest: cibuildwheel
+the oldest the project supports. That gives **one wheel per platform and package**, which serves
+every later Python. The `build` setting also names Python 3.14, the newest: cibuildwheel
 doesn't build again, but runs the tests of the wheel on that Python too. The wheel is repaired
-(auditwheel on Linux, delocate on macOS), and abi3audit checks that it uses only the stable ABI.
+(auditwheel on Linux, delocate on macOS).
 
 The settings are in the `[tool.cibuildwheel]` tables of `pyproject.toml`, so that a build on your
 machine and the workflow use the same ones. Don't add `CIBW_*` variables to the workflow: they
-override the file. The tests run `pytest` on `tests/`, with the `test` dependency group, in a new
-environment that has only the wheel and `nanobind-backend`.
+override the file. The tests (`tools/cibw/run-tests.sh`) run the fast tier of `pytest` and a
+two-rank run, once against MPICH and once against Open MPI from PyPI, in a new environment with
+the wheel and the `test` group.
 
 **Toolchains.** On Linux, cibuildwheel builds in the `manylinux_2_28` container, which has GCC 14
 and libstdc++, the toolchain that the platform ABI of `nanobind-backend` expects. scikit-build-core
 takes CMake and Ninja from PyPI when the image has none. The macOS runner builds with Apple Clang.
 
-**macOS.** cibuildwheel sets `MACOSX_DEPLOYMENT_TARGET=11.0` for arm64, which gives the tag
-`macosx_11_0_arm64`. If your code or a library needs a newer macOS, raise it in `pyproject.toml`
-and the tag follows:
-
-```toml
-[tool.cibuildwheel.macos]
-environment = { MACOSX_DEPLOYMENT_TARGET = "14.0" }
-```
+**macOS.** The wheel needs macOS 15 (`MACOSX_DEPLOYMENT_TARGET` in `[tool.cibuildwheel.macos]`),
+which the Homebrew builds of libomp and OpenBLAS that delocate bundles in it are built for.
 
 **Building the wheel on your machine.** On Linux with Docker or Podman, from the project root in a
 git checkout with the tags, which give the version:
 
 ```
 uvx cibuildwheel --platform linux
+GPU_DMRG_WHEEL_VARIANT=cu12 uvx cibuildwheel --platform linux --archs x86_64  # a CUDA wheel
 ```
 
 The wheel is in `wheelhouse/`. `uvx cibuildwheel --print-build-identifiers` shows what would be
