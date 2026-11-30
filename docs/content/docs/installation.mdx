@@ -26,6 +26,17 @@ library (see below):
 pip install gpu_dmrg_cu12-<version>-cp311-abi3-manylinux_2_28_x86_64.whl mpich
 ```
 
+While the repository is internal, downloading a release asset needs a GitHub login with
+access to it, so `pip install` of the asset's URL fails. Download the wheel with the
+[GitHub CLI](https://cli.github.com/) first, logged in with `gh auth login`, then install the
+file:
+
+```bash
+gh release download v<version> --repo Algorithmiq/gpu-dmrg \
+    --pattern 'gpu_dmrg_cu12-*-manylinux_2_28_x86_64.whl'
+pip install gpu_dmrg_cu12-*-manylinux_2_28_x86_64.whl mpich
+```
+
 The engine always runs on MPI, also on a single rank. A wheel can't know the MPI of the machine,
 so it has the engine twice, as [mpi4py](https://mpi4py.readthedocs.io/)'s wheels have: once for
 the MPICH family (MPICH, Intel MPI, MVAPICH, Cray MPICH) and once for Open MPI, and it uses the
