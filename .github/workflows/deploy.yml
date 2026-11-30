@@ -174,8 +174,9 @@ jobs:
     # trusted publishing, the action also uploads the attestations of the files (PEP 740).
     name: Upload ${{ matrix.package }} to PyPI
     needs: publish_release
-    # downloads and uploads: the single-CPU runner is enough
-    runs-on: ubuntu-slim
+    # not ubuntu-slim: the publish action runs in a Docker container, which that runner
+    # can't start
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     environment:
       name: pypi-${{ matrix.variant }}
