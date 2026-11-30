@@ -1,0 +1,259 @@
+---
+title: "Performance"
+description: "Scaling of a sweep over GPUs and CPU nodes."
+---
+
+## Setup [#sec-perf-setup]
+
+**GPUs.** The GPU runs use the Booster module of JUPITER. A node has four GH200 superchips,
+each an H100 GPU with 96 GB of memory and a Grace CPU with 72 cores and 120 GB of memory, and
+four NDR200 InfiniBand links. Every MPI rank drives one GPU and uses the 72 cores of its Grace
+CPU. The operators of the bonds that are not being solved are kept on the parallel scratch file
+system ([chapter 10](/theory/10-memory#sec-mem-ooc)). The program is built with CUDA 13.0 and
+uses NCCL 2.29.7 for the reductions between the devices.
+
+**CPU nodes.** The CPU runs use the general-purpose partition of MareNostrum 5, whose nodes
+have Intel Xeon Platinum 8480+ processors with 56 cores each, local NVMe storage and NDR200
+InfiniBand. Every MPI rank runs on one processor with its 56 cores and keeps the operators of
+the other bonds on the local NVMe storage.
+
+**Protocol.** A seed state is computed once per system at a small bond dimension, 1000 states
+with U(1) and 800 multiplets with SU(2) symmetry, and every run starts from it. Three sweeps
+without noise follow. The first two grow the two blocks to the target $D$. The third is the
+first sweep in which both sides of every bond have the full $D$, and it is the one shown. Its
+time includes everything: the forming of the complementary operators, the matrix–vector
+products, decimation, renormalization and disk I/O. The Davidson iteration stops at a residual
+norm of $10^{-6}$ and uses at most 40 vectors. With SU(2) symmetry $D$ counts multiplets. All
+runs use the one-dimensional distribution, except for the P-cluster, which is run in both modes
+([chapter 11](/theory/11-mpi#sec-mpi-2d)).
+
+**Efficiency.** Let $T(n)$ be the time of this sweep on $n$ ranks. On the GPUs every rank
+drives one GPU, so $n$ is also the number of GPUs. In a strong-scaling series $D$ is fixed, and
+the efficiency is the cost of the sweep in GPU- or rank-hours relative to the most efficient
+point of the series,
+
+<Equation id="eq-perf-strong">
+
+$$
+E(n) = \frac{\min_m\, m\,T(m)}{n\,T(n)} .
+$$
+
+</Equation>
+
+In a weak-scaling series $D$ grows as $n^{1/3}$, which keeps the work per GPU constant if the
+cost grows as $D^3$. The efficiency is the shortest time per sweep of the series relative to
+that of the point,
+
+<Equation id="eq-perf-weak">
+
+$$
+E(n) = \frac{\min_m\, T(m)}{T(n)} .
+$$
+
+</Equation>
+
+In a series at constant memory $D$ grows as $n^{1/2}$, which keeps the distributed operators
+per GPU, of size $O(K^2D^2)/n$, constant. The efficiency compares the rate of useful operations
+per GPU, $R(n) = W(n) / (n\,T(n))$ with $W$ the useful operations of the sweep, with the best
+rate of the series,
+
+<Equation id="eq-perf-memory">
+
+$$
+E(n) = \frac{R(n)}{\max_m\, R(m)} .
+$$
+
+</Equation>
+
+Useful operations are the floating-point operations of the GEMMs of the matrix–vector products
+and of the renormalization, with work that every rank repeats counted once. The GEMM rate in
+the bars is the rate of the GEMMs of the matrix–vector products per GPU.
+
+**Phases.** The time of the matrix–vector products covers the whole Davidson iteration and is
+split into three parts. Every application of $H$ ends with the reduction of $\sigma$, which
+waits for the rank with the most work at the bond. The time the ranks wait there is the load
+imbalance, the time of the transfers is the communication, and the rest is the computation.
+The other phases are the forming of the complementary operators, the completion of the partial
+$P$, $Q$ and $S$ by the reduction between the ranks
+([chapter 11](/theory/11-mpi#sec-mpi-forming)), the decimation, the renormalization and the
+prediction of the starting vector.
+
+## P450(33,31) [#sec-perf-p450-33]
+
+Compound I of cytochrome P450 in the active space E of Goings et al. [@goings2022], a doublet
+treated with SU(2) symmetry.
+
+<Figure id="fig-perf-p450-33">
+
+![Weak scaling of P450(33,31) on 1 to 16 GPUs](/figures/fig-scaling-p450-33-weak.svg)
+
+<Caption>
+
+Weak scaling of P450(33,31) with SU(2), $D = 5200$ to 13 100 on 1 to 16 GPUs
+($D^3 \propto n$). (a) Time per sweep with the efficiency @eq-perf-weak at every point. Dashed:
+the shortest time of the series. (b) The sweep by phase in seconds. The number in a bar is the
+GEMM rate per GPU of the matrix–vector products.
+
+</Caption>
+
+</Figure>
+
+## P450(51,50) [#sec-perf-p450-51]
+
+The reactant complex of P450 in the active space (51,50), with unrestricted orbitals and U(1)
+symmetry.
+
+<Figure id="fig-perf-p450-51-weak">
+
+![Weak scaling of P450(51,50) on 1 to 128 GPUs](/figures/fig-scaling-p450-51-weak.svg)
+
+<Caption>
+
+Weak scaling of P450(51,50) with U(1), $D = 2500$ to 12 600 on 1 to 128 GPUs
+($D^3 \propto n$). (a) Time per sweep with the efficiency @eq-perf-weak at every point. (b) The
+sweep by phase in seconds, with the GEMM rate per GPU in the bar.
+
+</Caption>
+
+</Figure>
+
+<Figure id="fig-perf-p450-51-strong">
+
+![Strong scaling of P450(51,50) on 8 to 64 GPUs](/figures/fig-scaling-p450-51-strong.svg)
+
+<Caption>
+
+Strong scaling of P450(51,50) with U(1), $D = 6900$ on 8 to 64 GPUs. (a) Time per sweep with
+the efficiency @eq-perf-strong at every point and the speed-up over 8 GPUs. Dashed: ideal
+scaling through the most efficient point. (b) The sweep by phase in GPU-hours, the number of
+GPUs times the time, so that ideal strong scaling keeps the bars level.
+
+</Caption>
+
+</Figure>
+
+## P450(47,43) [#sec-perf-p450-47]
+
+Compound I in the active space G of Goings et al. [@goings2022], a doublet treated with SU(2)
+symmetry.
+
+<Figure id="fig-perf-p450-47-weak">
+
+![Weak scaling of P450(47,43) on 16 to 128 GPUs](/figures/fig-scaling-p450-47-weak.svg)
+
+<Caption>
+
+Weak scaling of P450(47,43) with SU(2), $D = 7650$ to 15 300 on 16 to 128 GPUs
+($D^3 \propto n$). (a) Time per sweep with the efficiency @eq-perf-weak at every point. (b) The
+sweep by phase in seconds, with the GEMM rate per GPU in the bar.
+
+</Caption>
+
+</Figure>
+
+<Figure id="fig-perf-p450-47-strong">
+
+![Strong scaling of P450(47,43) on 8 to 128 GPUs](/figures/fig-scaling-p450-47-strong.svg)
+
+<Caption>
+
+Strong scaling of P450(47,43) with SU(2), $D = 9600$ on 8 to 128 GPUs. (a) Time per sweep with
+the efficiency @eq-perf-strong at every point and the speed-up over 8 GPUs. (b) The sweep by
+phase in GPU-hours.
+
+</Caption>
+
+</Figure>
+
+<Figure id="fig-perf-p450-47-memory">
+
+![P450(47,43) at constant memory per GPU on 8 to 128 GPUs](/figures/fig-scaling-p450-47-memory.svg)
+
+<Caption>
+
+P450(47,43) with SU(2) at constant memory per GPU, $D = 3830$ to 15 320 on 8 to 128 GPUs
+($D^2 \propto n$). (a) Time per sweep with the efficiency @eq-perf-memory at every point.
+Dashed: the time of the useful operations of each point at the best rate per GPU of the series.
+(b) The sweep by phase in seconds, with the GEMM rate per GPU in the bar.
+
+</Caption>
+
+</Figure>
+
+## FeMoco(113,76) [#sec-perf-femoco]
+
+The FeMo cofactor of nitrogenase in the model of Li et al. [@li2019femoco], with total spin
+$S = 3/2$ and SU(2) symmetry.
+
+<Figure id="fig-perf-femoco">
+
+![Strong scaling of FeMoco(113,76) on 32 to 256 GPUs](/figures/fig-scaling-femoco-strong.svg)
+
+<Caption>
+
+Strong scaling of FeMoco(113,76) with SU(2), $D = 10\,000$ on 32 to 256 GPUs. (a) Time per
+sweep with the efficiency @eq-perf-strong at every point and the speed-up over 32 GPUs. (b) The
+sweep by phase in GPU-hours, with the GEMM rate per GPU in the bar.
+
+</Caption>
+
+</Figure>
+
+## P-cluster(114,73) [#sec-perf-pcluster]
+
+The P-cluster of nitrogenase in the model of Li et al. [@li2019pcluster], a singlet treated
+with U(1) symmetry. The series runs in both modes of the distribution. The two-dimensional runs
+use the second level, on which the forming and the matrix–vector product are both cut by
+sectors, and a row of the grid is the four GPUs of a node.
+
+<Figure id="fig-perf-pcluster">
+
+![Weak scaling of P-cluster(114,73) on 64 to 512 GPUs in both modes](/figures/fig-scaling-pcluster-weak.svg)
+
+<Caption>
+
+Weak scaling of P-cluster(114,73) with U(1), $D^3 \propto n$, on 64 to 512 GPUs, from
+$D = 14\,000$ to 28 000 in the one-dimensional (1D) and from 12 000 to 24 000 in the
+two-dimensional mode (2D). (a) Time per sweep with the efficiency @eq-perf-weak at every point.
+Dashed: the shortest time of each mode. (b) The sweep by phase in seconds, with the GEMM rate
+per GPU in the bar.
+
+</Caption>
+
+</Figure>
+
+## CPU nodes [#sec-perf-cpu]
+
+The same algorithm and distribution on the CPU nodes of MareNostrum 5, with threaded host BLAS
+in place of the device kernels.
+
+<Figure id="fig-perf-cpu-weak">
+
+![Weak scaling of P450(33,31) on 1 to 16 CPU ranks](/figures/fig-scaling-cpu-weak.svg)
+
+<Caption>
+
+Weak scaling of P450(33,31) with SU(2), $D = 2520$ to 6350 on 1 to 16 ranks of 56 cores each
+($D^3 \propto n$). (a) Time per sweep with the efficiency @eq-perf-weak at every point. (b) The
+sweep by phase in seconds, with the rate per rank of the matrix–vector products in the bar,
+their GEMM work over their computation time. On one rank the work is not recorded and is
+extrapolated from the points on 2 and 4 ranks.
+
+</Caption>
+
+</Figure>
+
+<Figure id="fig-perf-cpu-strong">
+
+![Strong scaling of P450(51,50) on 1 to 16 CPU ranks](/figures/fig-scaling-cpu-strong.svg)
+
+<Caption>
+
+Strong scaling of P450(51,50) with U(1), $D = 2500$ on 1 to 16 ranks of 56 cores each. (a) Time
+per sweep with the efficiency @eq-perf-strong at every point and the speed-up over one rank.
+(b) The sweep by phase in rank-hours, the number of ranks times the time, with the rate per
+rank as in @fig-perf-cpu-weak. On one rank the work is that of the point on 2 ranks.
+
+</Caption>
+
+</Figure>
