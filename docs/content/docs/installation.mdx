@@ -95,7 +95,7 @@ pip install .
 For the GPU backend, set the architecture of the GPU and require CUDA:
 
 ```bash
-pip install . -Ccmake.define.DMRG_CUDA_ARCH=80 -Ccmake.define.GPU_DMRG_REQUIRE_CUDA=ON
+pip install . -Ccmake.define.GPU_DMRG_CUDA_ARCH=80 -Ccmake.define.GPU_DMRG_REQUIRE_CUDA=ON
 ```
 
 Without `GPU_DMRG_REQUIRE_CUDA=ON`, a build that finds no CUDA compiler (`nvcc`) makes the
@@ -107,14 +107,14 @@ With uv, `uv pip install .` installs the package into the active environment. Fo
 
 The options of the CMake build go through scikit-build-core, as
 `pip install . -Ccmake.define.USE_CUDA=OFF` or
-`SKBUILD_CMAKE_DEFINE="USE_CUDA=OFF;DMRG_CUDA_ARCH=80" uv sync`:
+`SKBUILD_CMAKE_DEFINE="USE_CUDA=OFF;GPU_DMRG_CUDA_ARCH=80" uv sync`:
 
 - `USE_CUDA=OFF` builds the engine without the GPU backend, for calculations on CPUs.
-- `DMRG_CUDA_ARCH` selects the GPU architecture. `native` is the GPU of the build machine.
+- `GPU_DMRG_CUDA_ARCH` selects the GPU architecture. `native` is the GPU of the build machine.
   A number selects another one, for example `80` for an A100 and `90` for an H100, so that
   the engine can be built on a machine without that GPU. A run on a GPU that the build has no
   code for stops at its start with a `RuntimeError` that names the GPU, its compute capability,
-  the build's architectures and the `DMRG_CUDA_ARCH` to build with. So does a GPU that runs
+  the build's architectures and the `GPU_DMRG_CUDA_ARCH` to build with. So does a GPU that runs
   only the build's PTX under a driver older than the CUDA toolkit of the build.
 - `GPU_DMRG_CUDA_BUILD_JOBS` caps the compile jobs of a build with the GPU backend. By default
   the configure sizes it from the memory the build may use: the host's available memory or,
@@ -143,7 +143,7 @@ build tools into the environment, then build in that environment, without isolat
 ```bash
 pip install --no-index --find-links wheelhouse "scikit-build-core>=1.1" "nanobind>=3.1,<4" "setuptools-scm>=9"
 pip install --no-index --find-links wheelhouse --no-build-isolation . \
-    -Ccmake.define.DMRG_CUDA_ARCH=80 -Ccmake.define.GPU_DMRG_REQUIRE_CUDA=ON
+    -Ccmake.define.GPU_DMRG_CUDA_ARCH=80 -Ccmake.define.GPU_DMRG_REQUIRE_CUDA=ON
 ```
 
 `pip install '.[gpu]'` additionally installs cupy, which the search for determinants on a GPU
@@ -219,7 +219,7 @@ From: nvidia/cuda:12.6.2-devel-ubuntu24.04
     pip install --no-cache-dir --upgrade pip wheel
     pip install --no-cache-dir numpy scipy pyscf mpi4py
 
-    # ADAPT: DMRG_CUDA_ARCH is the architecture of the GPU on which the container will run,
+    # ADAPT: GPU_DMRG_CUDA_ARCH is the architecture of the GPU on which the container will run,
     # its compute capability without the dot: 80 for an A100, 90 for an H100, 86 for the
     # RTX 30 series, 89 for the RTX 40 series and the L40. The build machine does not need
     # this GPU, or any GPU.
@@ -228,7 +228,7 @@ From: nvidia/cuda:12.6.2-devel-ubuntu24.04
     cd /opt/gpu-dmrg
     SETUPTOOLS_SCM_PRETEND_VERSION_FOR_GPU_DMRG="{{ VERSION }}" CMAKE_BUILD_PARALLEL_LEVEL=2 \
         pip install --no-cache-dir . \
-        -Ccmake.define.USE_CUDA=ON -Ccmake.define.DMRG_CUDA_ARCH=80 \
+        -Ccmake.define.USE_CUDA=ON -Ccmake.define.GPU_DMRG_CUDA_ARCH=80 \
         -Ccmake.define.GPU_DMRG_REQUIRE_CUDA=ON
 
 %environment

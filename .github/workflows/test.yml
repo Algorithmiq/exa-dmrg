@@ -335,7 +335,7 @@ jobs:
       - name: Install package
         env:
           # the T4 of the runner
-          SKBUILD_CMAKE_DEFINE: DMRG_CUDA_ARCH=75
+          SKBUILD_CMAKE_DEFINE: GPU_DMRG_CUDA_ARCH=75
           GPU_DMRG_BUILD_TESTS: "ON"
         run: |
           just build --locked --no-progress --no-default-groups --group test --extra gpu

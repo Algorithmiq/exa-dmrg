@@ -184,7 +184,7 @@ if.env.GPU_DMRG_WHEEL_VARIANT = "^cu1[0-9]$"
 inherit.cmake.define = "append"
 cmake.define.GPU_DMRG_REQUIRE_CUDA = "ON"
 cmake.define.GPU_DMRG_CUDA_WHEELS = { env = "GPU_DMRG_WHEEL_VARIANT" }
-cmake.define.DMRG_CUDA_ARCH = { env = "CUDAARCHS", default = "75-real;80-real;90" }
+cmake.define.GPU_DMRG_CUDA_ARCH = { env = "CUDAARCHS", default = "75-real;80-real;90" }
 
 
 [tool.setuptools_scm]
@@ -230,7 +230,7 @@ before-all = [
 environment = { MACOSX_DEPLOYMENT_TARGET = "15.0", GPU_DMRG_MPI_ABIS = "mpich=/tmp/gpu-dmrg-cibw-mpi/mpich;openmpi=/tmp/gpu-dmrg-cibw-mpi/openmpi", OpenMP_ROOT = "$(brew --prefix libomp)", OpenBLAS_ROOT = "$(brew --prefix openblas)" }
 
 # The aarch64 CUDA wheels are for the GH200, whose GPU is an H100: machine code for 9.0 only, and
-# its PTX for newer GPUs (the GB200) (the DMRG_CUDA_ARCH of the CUDA wheels in
+# its PTX for newer GPUs (the GB200) (the GPU_DMRG_CUDA_ARCH of the CUDA wheels in
 # [tool.scikit-build]). The CPU wheel ignores it.
 [[tool.cibuildwheel.overrides]]
 select = "*-manylinux_aarch64"
