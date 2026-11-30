@@ -385,8 +385,9 @@ jobs:
         run: echo "::add-matcher::.github/problem-matchers/clang-tidy.json"
 
       # The recipe configures the preset cpp-tests (the bindings need nanobind, so they aren't in
-      # its compile commands). A changed header is analyzed through every source of cpp/, which
-      # may include it. The findings stay in the files that changed. The colors would break the matcher.
+      # its compile commands). A changed header is analyzed through the sources nearest to it in
+      # the include graph, or every source when none includes it. The findings stay in the files
+      # that changed. The colors would break the matcher.
       - name: Run clang-tidy
         env:
           CHANGED_FILES: ${{ needs.cpp-changes.outputs.files }}

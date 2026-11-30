@@ -33,7 +33,9 @@ lint:
 typecheck:
     uv run --no-sync ty check
 
-# Run the Python tests. Extra arguments go to pytest, e.g. `just test -m "not slow"`. On macOS, the block2 comparisons run in a second pytest process (tests/conftest.py says why).
+# Run the Python tests. Extra arguments go to pytest, e.g. `just test -m "not slow"`;
+# `-n logical --dist loadscope` runs them in parallel (pytest-xdist), as CI does. On macOS, the
+# block2 comparisons run in a second pytest process (tests/conftest.py says why).
 test *ARGS:
     #!/usr/bin/env bash
     set -euo pipefail

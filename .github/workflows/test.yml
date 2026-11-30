@@ -176,11 +176,13 @@ jobs:
         run: |
           echo "label=$RUNNER-$PYTHON_VERSION" >> "$GITHUB_OUTPUT"
 
+      # one worker per logical core; the tests of a module or of a class stay on one worker, so
+      # that their fixtures run once
       - name: Run tests
         env:
           LABEL: ${{ steps.test-group-label.outputs.label }}
         run: |
-          just test -o log_cli=true --junit-xml=pytest-"$LABEL".xml
+          just test -n logical --dist loadscope -o log_cli=true --junit-xml=pytest-"$LABEL".xml
 
       # once per runner, on one Python: the C++ code doesn't depend on it, the compiler, the
       # BLAS and the MPI of the runner do
@@ -340,6 +342,7 @@ jobs:
         run: |
           just build --locked --no-progress --no-default-groups --group test --extra gpu
 
+      # one process, the recipe's default: the tests share the runner's single GPU
       - name: Run tests
         env:
           # the resident memory per test, to compare with the CUDA wheels' run (build-dist.yml)
