@@ -3,7 +3,7 @@
 The Secure Development Policy asks for two checks on the dependencies of every
 production-grade and user-facing project: a **software bill of materials** (SBOM) at each
 release, and a **license check** before it. Both come from [release-tools] (the `sbom` and
-`license-check` actions), so there is no tooling to maintain in `gpu-dmrg`.
+`license-check` actions), so there is no tooling to maintain in `exa-dmrg`.
 
 The third check, the [dependency scan](dependency-scan.md), looks for known vulnerabilities in
 the dependencies. It runs on every pull request as an organization ruleset, not from release-tools.
@@ -22,9 +22,9 @@ one of its paths, and a required check that doesn't run blocks the merge. The ch
 ## The SBOM
 
 The SBOMs are [CycloneDX](https://cyclonedx.org) JSON files, one per package:
-`gpu_dmrg-cpu.cdx.json` for `gpu-dmrg`, and `gpu_dmrg-cu12.cdx.json` and `gpu_dmrg-cu13.cdx.json`
+`exa_dmrg-cpu.cdx.json` for `exa-dmrg`, and `exa_dmrg-cu12.cdx.json` and `exa_dmrg-cu13.cdx.json`
 for the CUDA packages. Each lists the **runtime dependencies** that `uv.lock` pins, with their
-versions and licenses, and `gpu_dmrg` itself as its root component:
+versions and licenses, and `exa_dmrg` itself as its root component:
 
 - Not the dependency groups (tests, docs, tools): they aren't shipped. The `sbom` action
   installs the locked dependencies in a scratch environment without them, and reads each
@@ -64,7 +64,7 @@ agreement of Legal, and doesn't exist yet. Both workflows name the policy
 
 ### The package itself
 
-`gpu_dmrg` is in its own SBOM, under the Apache License 2.0 that `pyproject.toml` declares
+`exa_dmrg` is in its own SBOM, under the Apache License 2.0 that `pyproject.toml` declares
 (`license`, `license-files`). The policy allows it: the package needs no exception.
 
 ## Exceptions
@@ -114,7 +114,7 @@ environment="$(mktemp -d)/venv"
 UV_PROJECT_ENVIRONMENT="$environment" uv sync --frozen --no-default-groups --no-install-project
 uvx --from cyclonedx-bom==8.0.1 cyclonedx-py environment "$environment" \
     --pyproject pyproject.toml --mc-type library --output-reproducible \
-    --output-file sbom/gpu_dmrg.cdx.json
+    --output-file sbom/exa_dmrg.cdx.json
 
 # the policy: the preset of release-tools at the tag that deploy.yml pins, and the exceptions
 tag=$(sed -nE 's|.*Algorithmiq/release-tools/actions/license-check@(v[^[:space:]]+).*|\1|p' \

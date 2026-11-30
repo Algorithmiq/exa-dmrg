@@ -1,6 +1,6 @@
 # Setting up SonarCloud
 
-The job `sonarqube` of `qa.yml` ("Quality Assurance") sends the code of `gpu-dmrg` to
+The job `sonarqube` of `qa.yml` ("Quality Assurance") sends the code of `exa-dmrg` to
 SonarCloud (SonarQube Cloud), which reports code quality and duplication. The coverage goes to
 Codecov instead (the answer `use_codecov`, see [going open source](going-open-source.md)), so
 SonarCloud reads no coverage report and excludes every file from coverage.
@@ -10,7 +10,7 @@ SonarQube Cloud token that is scoped to the project of the repository and expire
 because an organization owner turned on "Enable secretless analysis for GitHub Actions"
 in the settings of the Algorithmiq organization in SonarQube Cloud (it is on).
 
-Adding the analysis for `gpu-dmrg` is done in two steps.
+Adding the analysis for `exa-dmrg` is done in two steps.
 
 First, ask a software engineer to enable the SonarCloud app for your repository.
 This is done through Algorithmiq’s Github organization settings:
@@ -18,14 +18,14 @@ This is done through Algorithmiq’s Github organization settings:
 - Go to [Algorithmiq’s Github organization settings](https://github.com/organizations/Algorithmiq/settings/profile)
 - Click on "GitHub Apps" on the left-hand vertical bar
 - Click "Configure" for Sonarcloud
-- In the "Repository Access" menu, add your repo `gpu-dmrg` to the list, to make it visible to the app.
+- In the "Repository Access" menu, add your repo `exa-dmrg` to the list, to make it visible to the app.
 - Click "Save"
 
 Then, on the Sonarcloud dashboard:
 
 - Go to the [Algorithmiq organization](https://sonarcloud.io/organizations/algorithmiq/projects)
 - Click on the **+** on the top right corner and choose **Analyze new project**
-- Add the `gpu-dmrg` repo from the list
+- Add the `exa-dmrg` repo from the list
 
 This binds the repository to the SonarCloud project, and the binding is what the
 authentication step relies on: the token is only issued for a project bound to the
@@ -55,7 +55,7 @@ Only private projects count toward the limit. When the repository becomes public
   `sonar.cfamily.compile-commands`. A file missing from it is not analyzed. The steps that did it
   are in the history: `git log -S compile-commands -- .github/workflows/qa.yml`.
 - The C++ analysis ignores `sonar.tests`, so the job doesn't need the C++ tests. To analyze
-  them, move `cpp/tests` to `sonar.sources` and add `-DGPU_DMRG_BUILD_TESTS=ON` to the build.
+  them, move `cpp/tests` to `sonar.sources` and add `-DEXA_DMRG_BUILD_TESTS=ON` to the build.
 - In the job `cpp-changes`, run the scan on a change of the C++ code too (`sonar="$any"`).
 
 ## When the analysis fails

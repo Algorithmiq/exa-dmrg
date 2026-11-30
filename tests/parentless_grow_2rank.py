@@ -88,7 +88,7 @@ def main():
         say("SKIP: needs a CUDA device, an importable _core and pyscf on every rank")
         return 0
 
-    from gpu_dmrg import _core as q
+    from exa_dmrg import _core as q
 
     h1, g2, ecore, nelec = integrals()
     energies = []

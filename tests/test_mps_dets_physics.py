@@ -63,8 +63,8 @@ from test_mps_dets import every_determinant, subspace_energy
 from test_mps_engine_state import rdm_energy
 from test_mps_overlap_block2 import to_block2
 
-from gpu_dmrg.state import ci as ci_to_mps
-from gpu_dmrg.state.mps import Mps
+from exa_dmrg.state import ci as ci_to_mps
+from exa_dmrg.state.mps import Mps
 
 pytestmark = pytest.mark.skipif(
     not (HAVE_CUDA and HAVE_COMPOP),
@@ -184,7 +184,7 @@ def cell_and_mps(name, atom, spin, bond):
     """One solve per cell, reused by every test below -- they are read-only on it. The cell also
     keeps `e_retained`, the energy of the state the engine retained, from its RDMs."""
     if name not in _CACHE:
-        from gpu_dmrg import _core
+        from exa_dmrg import _core
 
         c = build(atom, spin, uhf=name in UHF)
         ints = (*c["h1e"], *c["eri"]) if c["uhf"] else (c["h1e"], c["eri"])
@@ -532,7 +532,7 @@ def test_a_reordered_run_reads_back_in_the_original_orbital_order():
     state is never wrong -- so what is being gated is only the labelling, which is exactly the
     failure that returns a plausible list nobody can check by eye.
     """
-    from gpu_dmrg import _core
+    from exa_dmrg import _core
 
     cell = build("Li 0 0 0; H 0 0 1.6", 0)
     norb, nelec = cell["norb"], cell["nelec"]
@@ -602,7 +602,7 @@ def test_the_packed_encoding_is_built_after_the_relabelling():
     """
     from pyscf.fci import cistring
 
-    from gpu_dmrg import _core
+    from exa_dmrg import _core
 
     cell = build("Li 0 0 0; H 0 0 1.6", 0)
     norb, nelec = cell["norb"], cell["nelec"]

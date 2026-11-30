@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 from pyscf.lib import logger
 
-from gpu_dmrg.launch import _resolve_comm
+from exa_dmrg.launch import _resolve_comm
 
 from .fcisolver import DMRGCI, CASObject
 from .spin import _spin_square_parts

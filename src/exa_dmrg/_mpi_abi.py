@@ -18,7 +18,7 @@ A source build links the MPI it was built with, and installs one extension, ``_c
 can't know the MPI of the machine it runs on, so it ships one extension per MPI ABI family, as
 mpi4py's wheels do: ``_core.mpich`` for MPICH, Intel MPI, MVAPICH and Cray MPICH, and
 ``_core.openmpi`` for Open MPI. The finder installed here imports the one that matches the MPI
-library mpi4py finds as ``gpu_dmrg._core``, so every ``import gpu_dmrg._core`` gets the right
+library mpi4py finds as ``exa_dmrg._core``, so every ``import exa_dmrg._core`` gets the right
 one. It looks for the library the way mpi4py does, without initializing MPI: a serial run
 imports neither ``mpi4py.MPI`` nor anything that calls ``MPI_Init``.
 """
@@ -38,12 +38,12 @@ if TYPE_CHECKING:
     from importlib.machinery import ModuleSpec
     from types import ModuleType
 
-_CORE = "gpu_dmrg._core"
+_CORE = "exa_dmrg._core"
 # the families mpi4py names; a source build's _core.abi3.so must not read as one
 _FAMILIES = ("mpich", "openmpi", "mpiabi")
 _PACKAGE_DIR = Path(__file__).parent
-# the distributions that install the package gpu_dmrg, into the same files
-_DISTRIBUTIONS = ("gpu-dmrg", "gpu-dmrg-cu12", "gpu-dmrg-cu13")
+# the distributions that install the package exa_dmrg, into the same files
+_DISTRIBUTIONS = ("exa-dmrg", "exa-dmrg-cu12", "exa-dmrg-cu13")
 
 
 def variants(directory: Path = _PACKAGE_DIR) -> dict[str, Path]:
@@ -65,9 +65,9 @@ def variants(directory: Path = _PACKAGE_DIR) -> dict[str, Path]:
 
 
 def installed(site: Path) -> dict[str, str]:
-    """Return the distributions of gpu_dmrg installed in a directory, with their versions.
+    """Return the distributions of exa_dmrg installed in a directory, with their versions.
 
-    Reads the names of the ``.dist-info`` directories, ``gpu_dmrg_cu12-0.1.0.dist-info`` for
+    Reads the names of the ``.dist-info`` directories, ``exa_dmrg_cu12-0.1.0.dist-info`` for
     example, which an installer puts next to the package: one directory listing, where
     importlib.metadata would search the whole path.
 
@@ -75,7 +75,7 @@ def installed(site: Path) -> dict[str, str]:
         site: The directory the package is installed in (site-packages).
 
     Returns:
-        The version of each of gpu-dmrg, gpu-dmrg-cu12 and gpu-dmrg-cu13 found.
+        The version of each of exa-dmrg, exa-dmrg-cu12 and exa-dmrg-cu13 found.
     """
     by_folder = {name.replace("-", "_"): name for name in _DISTRIBUTIONS}
     found: dict[str, str] = {}
@@ -117,7 +117,7 @@ def check_single_install(directory: Path, found: dict[str, Path]) -> None:
     names = sorted(owners) or list(_DISTRIBUTIONS)
     which = ", ".join(f"{name} {version}" for name, version in sorted(owners.items()))
     msg = (
-        f"gpu_dmrg in {directory} holds the files of more than one installation "
+        f"exa_dmrg in {directory} holds the files of more than one installation "
         f"({which or 'a source build and a wheel'}), and pip doesn't remove the files of another "
         "distribution, so the engine it loads may be a stale one. Uninstall them all "
         f"(pip uninstall {' '.join(names)}) and install the one you want."
@@ -151,7 +151,7 @@ def mpi_abi() -> str:
         )
     except RuntimeError as error:
         msg = (
-            "gpu_dmrg needs an MPI library, and mpi4py finds none. Install one from PyPI "
+            "exa_dmrg needs an MPI library, and mpi4py finds none. Install one from PyPI "
             "(pip install mpich, or openmpi), load your site's MPI module, or point "
             f"MPI4PY_LIBMPI at its libmpi.\n{error}"
         )
@@ -174,15 +174,15 @@ def choose(available: Sequence[str], abi: str) -> str:
     if abi in available:
         return abi
     msg = (
-        f"mpi4py loads an MPI library of the {abi!r} ABI, but this gpu_dmrg wheel has extensions "
+        f"mpi4py loads an MPI library of the {abi!r} ABI, but this exa_dmrg wheel has extensions "
         f"for {', '.join(sorted(available))} only. Use an MPI of those (pip install mpich, or "
-        "openmpi), or build gpu_dmrg from source against your MPI."
+        "openmpi), or build exa_dmrg from source against your MPI."
     )
     raise MPIAbiMismatchError(msg)
 
 
 class _CoreFinder:
-    """Find ``gpu_dmrg._core`` among the MPI variants of a wheel."""
+    """Find ``exa_dmrg._core`` among the MPI variants of a wheel."""
 
     @classmethod
     def find_spec(

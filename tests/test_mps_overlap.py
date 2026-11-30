@@ -35,8 +35,8 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _common import HAVE_COMPOP, HAVE_CUDA
 
-from gpu_dmrg.state import ci as ci_to_mps
-from gpu_dmrg.state.mps import Mps
+from exa_dmrg.state import ci as ci_to_mps
+from exa_dmrg.state.mps import Mps
 
 pytestmark = pytest.mark.skipif(
     not (HAVE_CUDA and HAVE_COMPOP),
@@ -89,7 +89,7 @@ def cell():
 
 
 def session(cell, **kw):
-    from gpu_dmrg import _core
+    from exa_dmrg import _core
 
     return _core.Dmrg(
         cell["h1e"], cell["eri"], cell["ecore"], sum(cell["nelec"]), 0, gpu=True, **kw

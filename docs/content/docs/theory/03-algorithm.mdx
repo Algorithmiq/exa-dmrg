@@ -85,10 +85,10 @@ the product is formed only when it is applied to a wavefunction.
 <Callout title="In the code">
 
 `make_site_operators()` builds the $4 \times 4$ matrices of a site (`SiteOperators`,
-[`cpp/src/compop/core/site.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/core/site.cpp)).
+[`cpp/src/compop/core/site.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/core/site.cpp)).
 The matrix of an operator of a block is a `BlockSparseOp` in an `OpStore` of its
 `RenormBlock`
-([`cpp/include/compop/store/renorm_block.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/store/renorm_block.hpp),
+([`cpp/include/compop/store/renorm_block.hpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/include/compop/store/renorm_block.hpp),
 [chapter 6](/theory/06-block-sparse)).
 
 </Callout>
@@ -128,9 +128,9 @@ one-site variant is prone to becoming trapped in local minima [@wouters2014].
 <Callout title="In the code">
 
 The blocks are
-[`RenormBlock`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/store/renorm_block.hpp)
+[`RenormBlock`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/include/compop/store/renorm_block.hpp)
 objects, kept by the `ChainStore`
-([`cpp/src/compop/sweep/chain_store.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/sweep/chain_store.cpp))
+([`cpp/src/compop/sweep/chain_store.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/sweep/chain_store.cpp))
 as `Lblk[k]` for the block of the orbitals $0..k$ and `Rblk[k]` for the block of the orbitals
 $k..K-1$. Bond $b$ therefore reads `Lblk[b-1]` and `Rblk[b+2]`. At the two ends of the chain
 a block without orbitals takes the place of the missing one, so that every bond is treated
@@ -138,7 +138,7 @@ alike. There is one `ChainStore` for the whole run. It holds one left and one ri
 per position of the chain, and a sweep replaces them as it proceeds: the step at bond $b$
 of a forward sweep writes the grown block `Lblk[b]`, that of a backward sweep `Rblk[b+1]`.
 The wavefunction @eq-twosite is a
-[`DotBlockVec`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/core/blockvec.hpp)
+[`DotBlockVec`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/include/compop/core/blockvec.hpp)
 with one entry per pair of site states $(c_1, c_2)$, each holding the allowed $(l, r)$ sector
 blocks of $\Psi$ as dense matrices ([chapter 6](/theory/06-block-sparse)). A block is represented
 entirely by its operator set ([chapter 5](/theory/05-complementary-operators)), expressed in its
@@ -201,11 +201,11 @@ points and why the choice matters.
 <Callout title="In the code">
 
 `Warmup` with the selection `BlockHSeeder`
-([`cpp/src/compop/sweep/warmup.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/sweep/warmup.cpp)):
+([`cpp/src/compop/sweep/warmup.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/sweep/warmup.cpp)):
 `build_env_dotblocks` builds the Hamiltonian of the enlarged block, `lowest_h_eigvecs`
 selects the kept states, and `grow_renorm_left_bs` projects the operator set into them. How
 a run starts is decided by `StartState`
-([`cpp/src/compop/sweep/start_state.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/sweep/start_state.cpp)).
+([`cpp/src/compop/sweep/start_state.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/sweep/start_state.cpp)).
 
 </Callout>
 
@@ -235,12 +235,12 @@ iterations. A run can also ask for several of the lowest eigenpairs at once
 
 <Callout title="In the code">
 
-[`BondOps::build`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/sweep/bond_ops.cpp)
+[`BondOps::build`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/sweep/bond_ops.cpp)
 assembles the terms of the bond (`build_comp`) and its matrix–vector product (`CompMatvec`).
 `BondOps::solve` then calls
-[`bond_solve`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/solver/bond_solve.cpp),
+[`bond_solve`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/solver/bond_solve.cpp),
 which runs the Davidson solver
-([`davidson`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/solver/davidson.cpp))
+([`davidson`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/solver/davidson.cpp))
 on the GPU, or on the host in a run without GPU and as the fallback, with the diagonal of
 the effective Hamiltonian as preconditioner (`CompMatvec::diagonal`). Chapter 7 analyzes the
 matrix–vector product, the most performance-critical path of the engine.
@@ -268,10 +268,10 @@ block. [Chapter 8](/theory/08-growth#sec-grow-decimate) gives the block-sparse f
 
 <Callout title="In the code">
 
-[`decimate_sys_bs`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/decimate/renorm_bs.cpp)
+[`decimate_sys_bs`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/decimate/renorm_bs.cpp)
 (forward) / `decimate_env_bs` (backward) build the sector-blocked $\rho$ directly from the
 wavefunction (no dense matrix is formed) and return the block-sparse isometry
-[`BlockC`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/decimate/renorm_bs.hpp)
+[`BlockC`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/include/compop/decimate/renorm_bs.hpp)
 plus $\varepsilon_b$. Per-sector diagonalization is not an optimization but a *correctness*
 requirement: kept states must carry definite quantum numbers for the block-sparse machinery
 (chapter 6).
@@ -310,9 +310,9 @@ growth recipes follow this rule throughout.
 
 <Callout title="In the code">
 
-[`grow_renorm_bs_gpu` / `grow_renorm_left_bs_gpu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/store/renorm_block.cpp)
+[`grow_renorm_bs_gpu` / `grow_renorm_left_bs_gpu`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/store/renorm_block.cpp)
 run the growth on the GPU through `form_project_all_sys_gpu` / `form_project_all_env_gpu`
-([`cpp/src/compop/renorm/grow_gpu.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/renorm/grow_gpu.cpp)),
+([`cpp/src/compop/renorm/grow_gpu.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/renorm/grow_gpu.cpp)),
 `grow_renorm_bs` / `grow_renorm_left_bs` on the host.
 [Chapter 8](/theory/08-growth#sec-grow-projection) covers the details.
 
@@ -332,7 +332,7 @@ bond is handed over and serves as the starting guess.
 
 <Callout title="In the code">
 
-[`predict_forward_bs` / `predict_backward_bs`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/decimate/renorm_bs.hpp)
+[`predict_forward_bs` / `predict_backward_bs`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/include/compop/decimate/renorm_bs.hpp)
 (`cpp/src/compop/decimate/renorm_bs.cpp`). The `ChainStore` keeps the converged $\Psi$ of the
 bonds per direction (`guessF`, `guessB`) as the starting guess where no prediction exists.
 
@@ -446,25 +446,25 @@ available for U(1) calculations only.
 <Callout title="In the code">
 
 `run_dmrg`
-([`cpp/src/compop/sweep/driver.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/sweep/driver.cpp))
+([`cpp/src/compop/sweep/driver.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/sweep/driver.cpp))
 sets up a run from its `RunOptions` (`make_run_context`,
-[`cpp/src/compop/sweep/run_setup.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/sweep/run_setup.cpp)),
+[`cpp/src/compop/sweep/run_setup.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/sweep/run_setup.cpp)),
 performs the warm-up, calls `run_sweeps` and returns a `RunResult`. The bond step
-[`BondStep`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/sweep/bond_step.cpp)
+[`BondStep`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/sweep/bond_step.cpp)
 executes one bond for both directions: starting guess, build and solve, decimation,
 measurements where requested, growth, prediction, and the paging of
 [chapter 10](/theory/10-memory#sec-mem-ooc). A `Mirror` (`cpp/src/compop/sweep/mirror.hpp`) answers
 which block a bond reads and builds in each direction. The work of each step is done by
 `BondOps` (`cpp/src/compop/sweep/bond_ops.cpp`) for both symmetries. The symmetry enters through
 the `SymmetryRules` of the run
-([`cpp/include/compop/core/symmetry.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/core/symmetry.hpp)):
+([`cpp/include/compop/core/symmetry.hpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/include/compop/core/symmetry.hpp)):
 the recipes of the growth, the expansion of the terms, the bases of a block extended by a
 site, the recoupling of the prediction and the spin limit of the warm-up.
 @eq-sweep-energy and @eq-convergence are the `ConvergenceMonitor`
-([`cpp/src/compop/sweep/convergence.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/sweep/convergence.cpp)).
+([`cpp/src/compop/sweep/convergence.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/sweep/convergence.cpp)).
 The schedule is `NoiseSchedule`, the offsets of the starting guess `noise_jitter`, and the
 operators of the density term `noise_channels`
-([`cpp/src/compop/sweep/noise.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/sweep/noise.cpp)).
+([`cpp/src/compop/sweep/noise.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/sweep/noise.cpp)).
 `SweepCaps` (`cpp/src/compop/sweep/caps.hpp`) states which of these features a symmetry
 supports. A spin-adapted run adds lines with the bond dimension in multiplets and in states
 (`Su2Report`, `cpp/src/compop/sweep/su2_report.cpp`).
@@ -492,7 +492,7 @@ the extrapolated value [@olivares2015].
 <Callout title="In the code">
 
 The session method `Session::project`
-([`cpp/src/compop/api/session.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/api/session.cpp),
+([`cpp/src/compop/api/session.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/api/session.cpp),
 Python: `Dmrg.project()`) performs one step of the ladder. It continues the sweeps from the
 retained state at another bond dimension, smaller or larger, and returns the energy and the
 discarded weight ([chapter 13](/theory/13-measurements#sec-meas-project)). In its first sweep one

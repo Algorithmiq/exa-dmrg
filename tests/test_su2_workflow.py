@@ -70,7 +70,7 @@ class Su2Workflow(unittest.TestCase):
 
     @classmethod
     def session(cls, tag, two_s, sym="su2", **kw):
-        from gpu_dmrg import _core
+        from exa_dmrg import _core
 
         kw.setdefault("gpu", False)
         return _core.Dmrg(
@@ -197,8 +197,8 @@ class Su2Workflow(unittest.TestCase):
         coefficients with their relative signs once the overall sign is fixed on the largest."""
         from pyscf.fci import direct_spin1, spin_op
 
-        from gpu_dmrg.state import ci as ci_to_mps
-        from gpu_dmrg.state.mps import Mps
+        from exa_dmrg.state import ci as ci_to_mps
+        from exa_dmrg.state.mps import Mps
 
         cutoff = 1e-3
 

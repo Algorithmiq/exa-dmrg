@@ -39,7 +39,7 @@ PySCF.
 number of active orbitals and the number of active electrons:
 
 ```python
-from gpu_dmrg import DMRGCASCI
+from exa_dmrg import DMRGCASCI
 
 mc = DMRGCASCI(mf, NCAS, NELECAS, max_bond=500, e_conv=1e-7)
 mc.fcisolver.reorder = "fiedler"
@@ -74,7 +74,7 @@ mi = mc.fcisolver.mutual_information()
 The solver can also be assigned to a CASCI or CASSCF object that was created with PySCF:
 
 ```python
-from gpu_dmrg import DMRGCI
+from exa_dmrg import DMRGCI
 from pyscf import mcscf
 
 mc = mcscf.CASCI(mf, NCAS, NELECAS)
@@ -98,7 +98,7 @@ space and a step of the orbitals. Two settings keep the cost of the many solutio
 The first stage:
 
 ```python
-from gpu_dmrg import DMRGSCF
+from exa_dmrg import DMRGSCF
 
 mc = DMRGSCF(mf, NCAS, NELECAS, max_bond=250, solver_kwargs={"sym": "su2"})
 mc.fcisolver.mps_restart = True
@@ -194,7 +194,7 @@ $\langle \hat S^2\rangle$ against the requested spin state, the energy from the 
 matrices and the discarded weight:
 
 ```python
-from gpu_dmrg import analyze_convergence
+from exa_dmrg import analyze_convergence
 
 report = analyze_convergence(mc)
 if report["failed"]:

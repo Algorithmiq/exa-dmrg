@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import pyscf
 
-from gpu_dmrg_scf import DMRGSCF
+from exa_dmrg.scf import DMRGSCF
 
 mol = pyscf.M(atom="O 0 0 0; O 0 0 1.2", basis="ccpvdz", spin=2)
 

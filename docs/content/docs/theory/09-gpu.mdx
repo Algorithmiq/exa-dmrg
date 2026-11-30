@@ -35,13 +35,13 @@ buffers, whatever the amount of data.
 The shared pair of buffers is the **upload lane**, `gpu_upload_stage`,
 `gpu_upload_stage_issue` and `gpu_upload_stage_drain`, with `gpu_lane_download` for the
 opposite direction
-([`cpp/src/compop/backend/gpu/transfer.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/backend/gpu/transfer.cu),
+([`cpp/src/compop/backend/gpu/transfer.cu`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/backend/gpu/transfer.cu),
 declared in
-[`cpp/include/compop/backend/transfer.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/backend/transfer.hpp)).
+[`cpp/include/compop/backend/transfer.hpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/include/compop/backend/transfer.hpp)).
 The upload of a context, the move of a context to host memory (@sec-gpu-residency) and the
 pair operators read back from disk go through it. The executor of the matrix–vector product
 copies its operators through a pair of its own in
-[`cpp/src/compop/backend/gpu/comp_bs.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/backend/gpu/comp_bs.cu).
+[`cpp/src/compop/backend/gpu/comp_bs.cu`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/backend/gpu/comp_bs.cu).
 
 </Callout>
 
@@ -94,7 +94,7 @@ overlap ([chapter 13](/theory/13-measurements)), and the collectives of a parall
 <Callout title="In the code">
 
 The matrix–vector executor is `GpuExecutor`
-([`cpp/src/compop/backend/gpu/comp_bs.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/backend/gpu/comp_bs.cu)).
+([`cpp/src/compop/backend/gpu/comp_bs.cu`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/backend/gpu/comp_bs.cu)).
 Its constructor resolves and uploads the operands, takes the schedule from the
 `GemmScheduler`, forms the complementary operators and allocates the buffers, and `pipeline`
 then issues the batches of an application on four parallel streams (`GemmStreams`). It
@@ -102,21 +102,21 @@ records a stage as a CUDA graph at the first application of an executor for one 
 at the second application with a given number of columns. With `matvec_graph`
 (`COMPOP_MATVEC_GRAPH`) = 0 it issues every batch directly. The
 general executor is `gpu_resident_batched_gemm`
-([`cpp/src/compop/backend/gpu/resident_exec.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/backend/gpu/resident_exec.cu))
+([`cpp/src/compop/backend/gpu/resident_exec.cu`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/backend/gpu/resident_exec.cu))
 with the descriptors `ResidentGemm` and `ResidentRed`
-([`cpp/include/compop/algebra/resident_exec.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/algebra/resident_exec.hpp)).
+([`cpp/include/compop/algebra/resident_exec.hpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/include/compop/algebra/resident_exec.hpp)).
 The blocks are stored row by row, while the GPU library expects columns. Since
 $C = AB$ is equivalent to $C^{\mathsf T} = B^{\mathsf T} A^{\mathsf T}$, the operands are
 passed in exchanged order and nothing is copied. The other GPU routines are `DeviceSpace`
-([`cpp/src/compop/backend/gpu/davidson.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/backend/gpu/davidson.cu)),
+([`cpp/src/compop/backend/gpu/davidson.cu`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/backend/gpu/davidson.cu)),
 `GpuDenseBatch` and `gpu_block_dots`
-([`cpp/src/compop/backend/gpu/kernels.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/backend/gpu/kernels.cu),
+([`cpp/src/compop/backend/gpu/kernels.cu`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/backend/gpu/kernels.cu),
 declared in
-[`cpp/include/compop/backend/kernels.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/backend/kernels.hpp)),
+[`cpp/include/compop/backend/kernels.hpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/include/compop/backend/kernels.hpp)),
 the eigensolver `gpu_eigh`
-([`cpp/src/compop/backend/gpu/device.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/backend/gpu/device.cu)),
+([`cpp/src/compop/backend/gpu/device.cu`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/backend/gpu/device.cu)),
 and `GpuOverlap`
-([`cpp/src/compop/backend/gpu/overlap.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/backend/gpu/overlap.cu)).
+([`cpp/src/compop/backend/gpu/overlap.cu`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/backend/gpu/overlap.cu)).
 
 </Callout>
 
@@ -162,20 +162,20 @@ later. The memory plan uses this to make room for the Davidson solver
 <Callout title="In the code">
 
 The identities are `BlockId`, `OpId` and `OperandId`
-([`cpp/include/compop/core/operand_id.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/core/operand_id.hpp)),
+([`cpp/include/compop/core/operand_id.hpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/include/compop/core/operand_id.hpp)),
 set by `seal_ids` when a block is completed and passed to the executors in an
 `OperandHandle`. A context is a `GpuBondCtx`
-([`cpp/include/compop/store/residency.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/store/residency.hpp)):
+([`cpp/include/compop/store/residency.hpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/include/compop/store/residency.hpp)):
 `add` and `ensure_uploaded` copy from the host, `alloc_resident` and `register_resident`
 serve a step that writes in place, `set_parent` builds the chain, `park` moves the buffer
 to host memory through the upload lane and `unpark` brings it back, and `release_buffer`
 frees it.
 `Residency` holds the two regions of the run. The lookup order is `OperandResolver::resolve`
-([`cpp/src/compop/store/operand.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/store/operand.cpp)).
+([`cpp/src/compop/store/operand.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/store/operand.cpp)).
 The alternation of the stash is `stash_advance` and `stash_reset` of `BondOps`
-([`cpp/src/compop/sweep/bond_ops.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/sweep/bond_ops.cpp)),
+([`cpp/src/compop/sweep/bond_ops.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/sweep/bond_ops.cpp)),
 and `register_ops_resident`
-([`cpp/src/compop/store/renorm_block.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/store/renorm_block.cpp))
+([`cpp/src/compop/store/renorm_block.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/store/renorm_block.cpp))
 enters the grown operators into the stash.
 
 </Callout>
@@ -210,16 +210,16 @@ demand. This is slow and serves as the last resort
 <Callout title="In the code">
 
 The pool of the matrix–vector product is `pool_get` and `pool_get_shrink` in
-[`cpp/src/compop/backend/gpu/comp_bs.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/backend/gpu/comp_bs.cu),
+[`cpp/src/compop/backend/gpu/comp_bs.cu`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/backend/gpu/comp_bs.cu),
 that of the general executor `res_get` in
-[`cpp/src/compop/backend/gpu/pool.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/backend/gpu/pool.cu).
+[`cpp/src/compop/backend/gpu/pool.cu`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/backend/gpu/pool.cu).
 The releases are `gpu_bs_release_matvec_buffers` and `gpu_res_release_buffers`. Every
 allocation is entered in the ledger of [chapter 10](/theory/10-memory#sec-mem-ledger) by
 `gpu_malloc` and its variants
-([`cpp/src/compop/backend/gpu/alloc.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/backend/gpu/alloc.cpp)).
+([`cpp/src/compop/backend/gpu/alloc.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/backend/gpu/alloc.cpp)).
 The peaks of a run are `gpu_bs_pool_peak_bytes` and `gpu_bs_vram_peak_bytes`. The scratch
 buffers of the collectives are `gpu_region_scratch_slot` and `gpu_region_scratch_trim`
-([`cpp/src/compop/backend/gpu/transfer.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/backend/gpu/transfer.cu)).
+([`cpp/src/compop/backend/gpu/transfer.cu`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/backend/gpu/transfer.cu)).
 
 </Callout>
 
@@ -299,11 +299,11 @@ vendor.
 <Callout title="In the code">
 
 `gpu_available`
-([`cpp/src/compop/backend/gpu/runtime.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/backend/gpu/runtime.cpp))
+([`cpp/src/compop/backend/gpu/runtime.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/backend/gpu/runtime.cpp))
 answers whether a device can be used. The replacements are in
-[`cpp/src/compop/backend/host/gpu_stub.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/backend/host/gpu_stub.cpp).
+[`cpp/src/compop/backend/host/gpu_stub.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/backend/host/gpu_stub.cpp).
 The GPU code is in `cpp/src/compop/backend/gpu` and includes the vendor libraries only through
-[`cpp/src/compop/backend/gpu/port.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/backend/gpu/port.hpp).
+[`cpp/src/compop/backend/gpu/port.hpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/backend/gpu/port.hpp).
 A run or an overlap selects its device with `compop_gpu_setup`, from the argument `gpu_device`
 or `COMPOP_GPU_DEVICE` ([chapter 11](/theory/11-mpi#sec-mpi-transport)), before the first GPU
 operation, and `gpu_capability_error` checks there that the build runs on it. `gpu_free_vram_bytes` and `gpu_total_vram_bytes` return the memory of the
@@ -327,11 +327,11 @@ that a mistyped name cannot go unnoticed.
 <Callout title="In the code">
 
 `RunContext`
-([`cpp/include/compop/util/run_context.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/util/run_context.hpp))
+([`cpp/include/compop/util/run_context.hpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/include/compop/util/run_context.hpp))
 with the members `cfg`, `sym`, `dev`, `comm`, `coll`, `dist`, `mem`, `res` and `prof`.
 `RunScope` makes a context the one of the run in progress, and `current_run` returns it.
 `Config`
-([`cpp/include/compop/util/config.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/util/config.hpp))
+([`cpp/include/compop/util/config.hpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/include/compop/util/config.hpp))
 is read from the environment by `Config::from_env`, and `compop_cfg` returns the
 configuration of the run in progress. The table `config_fields` lists every setting with
 its name and type. It drives the reading of the environment, the `tuning` argument and the

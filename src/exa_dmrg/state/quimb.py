@@ -14,7 +14,7 @@
 
 """MPS <-> quimb, through symmray's block-sparse fermionic arrays.
 
-    from gpu_dmrg.state import Mps
+    from exa_dmrg.state import Mps
 
     tn = Mps.load('n2.mps.npz').to_quimb()
     print(tn.H @ tn)

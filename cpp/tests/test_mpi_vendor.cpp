@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// The MPI implementations and versions gpu-dmrg recognises (compop/comm/mpi_vendor.hpp), from the
+// The MPI implementations and versions exa-dmrg recognises (compop/comm/mpi_vendor.hpp), from the
 // texts of MPI_Get_library_version.
 
 #include "compop/comm/mpi_vendor.hpp"

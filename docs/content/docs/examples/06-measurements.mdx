@@ -11,7 +11,7 @@ refer to the ground state from
 ```python
 import numpy as np
 from fe2s2 import NELEC, integrals
-from gpu_dmrg import Dmrg
+from exa_dmrg import Dmrg
 
 h1e, eri, ecore = integrals()
 
@@ -117,7 +117,7 @@ the state out of the session, and `dets()` searches all determinants whose coeff
 exceeds a threshold:
 
 ```python
-from gpu_dmrg.state import Mps
+from exa_dmrg.state import Mps
 
 mps = Mps.from_engine(s)
 occ, coeff = mps.dets(coeff_cutoff=1e-3)

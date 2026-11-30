@@ -153,7 +153,7 @@ truncation, it bounds the wavefunction error, and the energy error is *linear* i
 
 The per-bond truncation (build $\rho$ from the two-site wavefunction,
 diagonalize per quantum-number sector, retain the $M$ dominant states, report $\varepsilon$) is
-[`decimate_sys_bs` / `decimate_env_bs`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/decimate/renorm_bs.cpp)
+[`decimate_sys_bs` / `decimate_env_bs`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/decimate/renorm_bs.cpp)
 (`cpp/src/compop/decimate/renorm_bs.cpp`). The per-sweep maximum of $\varepsilon$ is returned by
 `compute()` together with the energy.
 
@@ -320,13 +320,13 @@ additional cost.
 <Callout title="In the code">
 
 A block is a
-[`RenormBlock`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/store/renorm_block.hpp):
+[`RenormBlock`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/include/compop/store/renorm_block.hpp):
 the quantum numbers of its states (`qn`, `secs`) and the matrices of its operators (chapter
 5 lists which operators, chapter 6 gives the format of the matrices). The isometry of a
 growth step is a
-[`BlockC`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/decimate/renorm_bs.hpp).
+[`BlockC`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/include/compop/decimate/renorm_bs.hpp).
 The `ChainStore`
-([`cpp/src/compop/sweep/chain_store.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/sweep/chain_store.hpp))
+([`cpp/src/compop/sweep/chain_store.hpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/sweep/chain_store.hpp))
 holds the blocks of a run in two arrays, `Lblk[k]` for the left block of the orbitals
 $0..k$ and `Rblk[k]` for the right block of the orbitals $k..K-1$, together with the
 isometries. There is no object for the chain itself.

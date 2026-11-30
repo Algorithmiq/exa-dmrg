@@ -21,7 +21,7 @@ gate is an independent number rather than a self-comparison.
 
 Two adaptations:
 
-- `dmrgscf.settings.MPIPREFIX = 'mpirun -n 4'` has no counterpart — `gpu_dmrg_scf` runs the
+- `dmrgscf.settings.MPIPREFIX = 'mpirun -n 4'` has no counterpart — `exa_dmrg.scf` runs the
   engine in-process and has no subprocess backend, so there is nothing to fan out.
 - `mc1step` is reached through `mc.kernel()` on the `DMRGSCF` shortcut exactly as upstream
   does; `mc2step` through a plain `mcscf.CASSCF` with the solver swapped. Keeping both
@@ -35,7 +35,7 @@ import unittest
 from _common import requires_engine
 from pyscf import gto, mcscf, scf
 
-from gpu_dmrg_scf import DMRGCI, DMRGSCF
+from exa_dmrg.scf import DMRGCI, DMRGSCF
 
 E_REF = -108.913786407955  # dmrgscf's own reference for this system
 

@@ -6,7 +6,7 @@ set(
   "${CMAKE_CURRENT_LIST_DIR}/cmake/BuildTypeFlags.cmake"
 )
 
-project(gpu_dmrg LANGUAGES CXX)
+project(exa_dmrg LANGUAGES CXX)
 
 if(NOT SKBUILD)
   message(
@@ -32,42 +32,42 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 # without the module scan, GCC gets no module flags, which clang-tidy and SonarQube can't read
 set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 
-option(GPU_DMRG_BUILD_TESTS "Build the C++ unit tests" OFF)
+option(EXA_DMRG_BUILD_TESTS "Build the C++ unit tests" OFF)
 
 # The CUDA backend, optional: enabled here, in the directory common to every target that
 # links CUDA objects.
-option(GPU_DMRG_USE_CUDA "Build the cuBLAS GPU backend" ON)
+option(EXA_DMRG_USE_CUDA "Build the cuBLAS GPU backend" ON)
 include(CheckLanguage)
 check_language(CUDA)
 # "native" builds for the GPU in this machine; override for a different target (e.g. an A100 container
-# built on another host: -DGPU_DMRG_CUDA_ARCH=80; Hopper: 90). See gpu_dmrg.def.
+# built on another host: -DEXA_DMRG_CUDA_ARCH=80; Hopper: 90). See exa_dmrg.def.
 set(
-  GPU_DMRG_CUDA_ARCH
+  EXA_DMRG_CUDA_ARCH
   "native"
   CACHE STRING
   "CUDA architecture(s) for the GPU backend (e.g. 80, 90)"
 )
-# The CUDA wheels (gpu-dmrg-cu12, gpu-dmrg-cu13) must not fall back to the CPU-only stubs
+# The CUDA wheels (exa-dmrg-cu12, exa-dmrg-cu13) must not fall back to the CPU-only stubs
 option(
-  GPU_DMRG_REQUIRE_CUDA
+  EXA_DMRG_REQUIRE_CUDA
   "Fail the configure when there is no CUDA compiler"
   OFF
 )
-if(GPU_DMRG_REQUIRE_CUDA AND NOT (GPU_DMRG_USE_CUDA AND CMAKE_CUDA_COMPILER))
+if(EXA_DMRG_REQUIRE_CUDA AND NOT (EXA_DMRG_USE_CUDA AND CMAKE_CUDA_COMPILER))
   message(
     FATAL_ERROR
-    "GPU_DMRG_REQUIRE_CUDA is on, but GPU_DMRG_USE_CUDA is off or there is no CUDA compiler"
+    "EXA_DMRG_REQUIRE_CUDA is on, but EXA_DMRG_USE_CUDA is off or there is no CUDA compiler"
   )
 endif()
-# The CUDA wheels load the CUDA libraries from NVIDIA's wheels, installed next to gpu_dmrg/:
+# The CUDA wheels load the CUDA libraries from NVIDIA's wheels, installed next to exa_dmrg/:
 # cu12 or cu13 names their layout. Empty (source builds): the libraries the build linked.
 set(
-  GPU_DMRG_CUDA_WHEELS
+  EXA_DMRG_CUDA_WHEELS
   ""
   CACHE STRING
   "The NVIDIA wheels the extension loads the CUDA libraries from: cu12, cu13 or empty"
 )
-if(GPU_DMRG_USE_CUDA AND CMAKE_CUDA_COMPILER)
+if(EXA_DMRG_USE_CUDA AND CMAKE_CUDA_COMPILER)
   enable_language(CUDA)
   find_package(CUDAToolkit REQUIRED)
 
@@ -77,16 +77,16 @@ if(GPU_DMRG_USE_CUDA AND CMAKE_CUDA_COMPILER)
   # tools/build_jobs.py, from the host's available memory and the limits of this process's
   # cgroups (a Slurm job's, a container's).
   set(
-    GPU_DMRG_CUDA_BUILD_JOBS
+    EXA_DMRG_CUDA_BUILD_JOBS
     "0"
     CACHE STRING
     "Concurrent compile and link jobs of a CUDA build (0: from the memory the build may use)"
   )
   # the peak memory of one compile job of a 75-real;80-real;90 build, plus a margin
   set(_job_mib 2240)
-  if(GPU_DMRG_CUDA_BUILD_JOBS GREATER 0)
-    set(_build_jobs ${GPU_DMRG_CUDA_BUILD_JOBS})
-    set(_build_jobs_basis "GPU_DMRG_CUDA_BUILD_JOBS")
+  if(EXA_DMRG_CUDA_BUILD_JOBS GREATER 0)
+    set(_build_jobs ${EXA_DMRG_CUDA_BUILD_JOBS})
+    set(_build_jobs_basis "EXA_DMRG_CUDA_BUILD_JOBS")
   else()
     # find_program, not find_package(Python), which would cache the first interpreter on its search
     # path: cpp/tests would then run the multi-rank gates with it, perhaps without mpi4py
@@ -139,7 +139,7 @@ if(GPU_DMRG_USE_CUDA AND CMAKE_CUDA_COMPILER)
       message(
         WARNING
         "tools/build_jobs.py could not read the memory this build may use; the CUDA build's "
-        "job pool ignores the cgroup limits. Set GPU_DMRG_CUDA_BUILD_JOBS to size it."
+        "job pool ignores the cgroup limits. Set EXA_DMRG_CUDA_BUILD_JOBS to size it."
       )
     endif()
   endif()
@@ -148,10 +148,10 @@ if(GPU_DMRG_USE_CUDA AND CMAKE_CUDA_COMPILER)
     APPEND
     PROPERTY
       JOB_POOLS
-        gpu_dmrg_build=${_build_jobs}
+        exa_dmrg_build=${_build_jobs}
   )
-  set(CMAKE_JOB_POOL_COMPILE gpu_dmrg_build)
-  set(CMAKE_JOB_POOL_LINK gpu_dmrg_build)
+  set(CMAKE_JOB_POOL_COMPILE exa_dmrg_build)
+  set(CMAKE_JOB_POOL_LINK exa_dmrg_build)
   message(STATUS "CUDA build jobs: ${_build_jobs} (${_build_jobs_basis})")
 endif()
 
@@ -165,11 +165,11 @@ find_package(OpenMP REQUIRED) # shared-memory task parallelism for the sweep
 # OMPI_SKIP_MPICXX); a run without mpirun is a 1-rank world and behaves like a serial build.
 # The wheels build one variant of the extension per MPI ABI family instead (MPIVariants.cmake).
 include(MPIVariants)
-if(GPU_DMRG_MPI_ABIS)
-  if(GPU_DMRG_BUILD_TESTS)
+if(EXA_DMRG_MPI_ABIS)
+  if(EXA_DMRG_BUILD_TESTS)
     message(
       FATAL_ERROR
-      "GPU_DMRG_MPI_ABIS builds the wheels' extensions only: turn GPU_DMRG_BUILD_TESTS off"
+      "EXA_DMRG_MPI_ABIS builds the wheels' extensions only: turn EXA_DMRG_BUILD_TESTS off"
     )
   endif()
 else()
@@ -205,7 +205,7 @@ include(Sanitizers)
 include(CompilerFlags)
 
 # before add_subdirectory(cpp), which registers the tests in cpp/tests
-if(GPU_DMRG_BUILD_TESTS)
+if(EXA_DMRG_BUILD_TESTS)
   enable_testing()
 endif()
 
@@ -213,10 +213,10 @@ add_subdirectory(cpp)
 
 # The MPO/MPS engine (optional, CPU), a separate subproject.
 option(
-  GPU_DMRG_BUILD_MPO
+  EXA_DMRG_BUILD_MPO
   "Build the MPO/MPS engine in packages/mpo/ and its tests"
   OFF
 )
-if(GPU_DMRG_BUILD_MPO)
+if(EXA_DMRG_BUILD_MPO)
   add_subdirectory(packages/mpo)
 endif()

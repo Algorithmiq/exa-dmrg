@@ -34,7 +34,7 @@ import time
 import numpy as np
 from pyscf import ao2mo, gto, scf
 
-from gpu_dmrg import _core as q
+from exa_dmrg import _core as q
 
 BASIS = os.environ.get("BENCH_BASIS", "cc-pVDZ")
 M = int(os.environ.get("BENCH_M", "200"))

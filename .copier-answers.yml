@@ -7,7 +7,7 @@ maturity_level: user-facing
 max_python_version: '3.15'
 min_python_version: '3.11'
 nightly_tests: true
-project_name: gpu-dmrg
+project_name: exa-dmrg
 project_short_description: GPU-accelerated DMRG solver and PySCF integration
 use_codeartifact: false
 use_codecov: true

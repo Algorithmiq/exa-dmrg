@@ -74,7 +74,7 @@ data handling note and support plan, still to be written).
    "docs/developer-guide/support-plan.md" before the first release.
 
 
-[repository settings for access]: https://github.com/Algorithmiq/gpu-dmrg/settings/access
-[repository settings for rulesets]: https://github.com/Algorithmiq/gpu-dmrg/settings/rules
+[repository settings for access]: https://github.com/Algorithmiq/exa-dmrg/settings/access
+[repository settings for rulesets]: https://github.com/Algorithmiq/exa-dmrg/settings/rules
 [the SDLC page on Notion]: https://app.notion.com/p/3e9311f67e108173a397fb25d887ff4f
 [The maturity levels page of muoturi]: https://github.com/Algorithmiq/muoturi/blob/main/docs/maturity-levels.md

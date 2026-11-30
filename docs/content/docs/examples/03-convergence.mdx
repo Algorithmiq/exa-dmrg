@@ -12,7 +12,7 @@ settings that prevent it. The examples start from
 ```python
 import numpy as np
 from fe2s2 import E_REF_SINGLET, NELEC, NORB, integrals
-from gpu_dmrg import Dmrg
+from exa_dmrg import Dmrg
 
 h1e, eri, ecore = integrals()
 ```
@@ -88,9 +88,9 @@ print(f"E - E_ref = {energy - ecore - E_REF_SINGLET:.2e}   <S^2> = {s.measure_s2
 `fit_noise_schedule()` returns the schedule that a run of a given length uses:
 
 ```python
-import gpu_dmrg
+import exa_dmrg
 
-print(gpu_dmrg.fit_noise_schedule([1e-4] * 4 + [1e-5] * 2, 5))
+print(exa_dmrg.fit_noise_schedule([1e-4] * 4 + [1e-5] * 2, 5))
 ```
 
 The noise schedule requires `sym="u1"`.
@@ -140,7 +140,7 @@ s_again = Dmrg(h1e_p, eri_p, ecore, NELEC, 0, gpu=True, reorder=order)
 The two steps of `"fiedler"` are also available as functions:
 
 ```python
-order = gpu_dmrg.fiedler_order(gpu_dmrg.exchange_interaction_matrix(h1e, eri))
+order = exa_dmrg.fiedler_order(exa_dmrg.exchange_interaction_matrix(h1e, eri))
 ```
 
 ## Starting from determinants [#sec-ex-ci]
@@ -153,7 +153,7 @@ is written as one digit per orbital: 0 for an empty orbital, 1 for spin up, 2 fo
 and 3 for a doubly occupied one:
 
 ```python
-from gpu_dmrg.state import Mps
+from exa_dmrg.state import Mps
 
 # thiolate S, Fe 3d, bridging S, Fe 3d, thiolate S in the order of the published integrals
 guess = ["33" + "22222" + "333333" + "11111" + "33", "33" + "11111" + "333333" + "22222" + "33"]

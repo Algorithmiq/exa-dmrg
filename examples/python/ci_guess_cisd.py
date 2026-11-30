@@ -38,10 +38,10 @@ import numpy as np
 from pyscf import ao2mo, ci, fci, gto, lib, scf
 from pyscf.fci import direct_spin1
 
-from gpu_dmrg._engine import _import_compop
-from gpu_dmrg.state import Mps
-from gpu_dmrg.state import ci as ci_to_mps
-from gpu_dmrg_scf import DMRGCI
+from exa_dmrg._engine import _import_compop
+from exa_dmrg.scf import DMRGCI
+from exa_dmrg.state import Mps
+from exa_dmrg.state import ci as ci_to_mps
 
 DIST, M, SWEEPS, E_CONV = 1.3, 16, 20, 1e-9
 

@@ -88,7 +88,7 @@ import sys
 import numpy as np
 
 try:
-    from gpu_dmrg import _core as q
+    from exa_dmrg import _core as q
 except ImportError:
     sys.exit(
         "_core not importable — build it and set PYTHONPATH=<repo>/build\n  cmake --build build --target _core -j8"
@@ -395,7 +395,7 @@ for bd in (64, 200, 500):
         3,
         ss6,
         expect_clean=True,
-        note="gpu_dmrg_scf.py demo + VALIDATION.md" if bd == 200 else "",
+        note="exa_dmrg.scf demo + VALIDATION.md" if bd == 200 else "",
     )
 
 b = 1.4

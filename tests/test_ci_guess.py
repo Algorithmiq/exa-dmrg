@@ -41,12 +41,12 @@ from unittest import mock
 import numpy as np
 from _common import requires_engine
 
-import gpu_dmrg_scf
-from gpu_dmrg.pyscf import fcisolver
-from gpu_dmrg.pyscf import guess as ci_guess
-from gpu_dmrg.state import ci as ci_to_mps
-from gpu_dmrg.state.mps import Mps
-from gpu_dmrg_scf import DMRGCI
+import exa_dmrg.scf
+from exa_dmrg.pyscf import fcisolver
+from exa_dmrg.pyscf import guess as ci_guess
+from exa_dmrg.scf import DMRGCI
+from exa_dmrg.state import ci as ci_to_mps
+from exa_dmrg.state.mps import Mps
 
 MAX_BOND = 16
 WARMUP_BOND = 8
@@ -562,7 +562,7 @@ class InternalCisdIsTheMolecularCisd(unittest.TestCase):
             norb = (mf.mo_coeff[0] if spin else mf.mo_coeff).shape[1]
             mc = (mcscf.UCASCI if spin else mcscf.CASCI)(mf, norb, mol.nelec)
             h1e, _ecore = mc.get_h1eff()
-            h, g = gpu_dmrg_scf._normalize_integrals(h1e, mc.get_h2eff(), norb)
+            h, g = exa_dmrg.scf._normalize_integrals(h1e, mc.get_h2eff(), norb)
             dets = ci_guess._cas_cisd_dets(h, g, norb, mol.nelec, tol=1e-10)
 
             ref = (ci.UCISD(mf) if spin else ci.CISD(mf)).run(verbose=0)
@@ -593,7 +593,7 @@ class InternalCisdIsTheMolecularCisd(unittest.TestCase):
             mf = scf.RHF(mol).run()
             mc = mcscf.CASCI(mf, 8, 10)
             h1e, ecore = mc.get_h1eff()
-            h, g = gpu_dmrg_scf._normalize_integrals(h1e, mc.get_h2eff(), 8)
+            h, g = exa_dmrg.scf._normalize_integrals(h1e, mc.get_h2eff(), 8)
             mfx = ci_guess._cas_mean_field(h, g, 8, (5, 5))
             from pyscf import ci as pci
 
@@ -754,7 +754,7 @@ class RootTokens(unittest.TestCase):
     def test_a_token_is_the_counter_and_names_its_root(self):
         import pickle
 
-        from gpu_dmrg.pyscf import RootToken
+        from exa_dmrg.pyscf import RootToken
 
         tok = RootToken(3)
         self.assertEqual(tok, 3)

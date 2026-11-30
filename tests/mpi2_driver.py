@@ -18,10 +18,10 @@
     mpirun -n 2 --bind-to none python tests/mpi2_driver.py
     srun --mpi=pmix_v3 -n 8 python -u tests/mpi2_driver.py   # 2 nodes x 4 GPUs
 
-Covers `gpu_dmrg_scf` above one rank: the integral broadcast, the device mapping, the energy and
+Covers `exa_dmrg.scf` above one rank: the integral broadcast, the device mapping, the energy and
 both RDM families, out-of-core, orbital reordering, orbital synchronization, and a CASSCF through
 the micro-iteration path. Every check is written over the rank count with an allreduce or an
-allgather, so any np works. The cell comes from GPU_DMRG_TEST_CELL, set by the gate, and the run
+allgather, so any np works. The cell comes from EXA_DMRG_TEST_CELL, set by the gate, and the run
 skips above ncas ranks, where small cells stop being reliable.
 
 Expects, at every rank count: the DMRG-CASCI energy equal to pyscf's own CASCI for the same
@@ -133,12 +133,12 @@ def corrupt(x, scale=1e-3):
 
 # The cell, named by the gate and not derived from the rank count, so what is tested does not
 # depend on how it is run. "ncas,nelecas,M".
-CELL = tuple(int(f) for f in os.environ.get("GPU_DMRG_TEST_CELL", "4,4,200").split(","))
+CELL = tuple(int(f) for f in os.environ.get("EXA_DMRG_TEST_CELL", "4,4,200").split(","))
 
 
 def main():
     say("=" * 78)
-    say("multi-rank gate for gpu_dmrg_scf  (np=%d)" % SIZE)
+    say("multi-rank gate for exa_dmrg.scf  (np=%d)" % SIZE)
     say("=" * 78)
 
     if SIZE < 2:
@@ -169,9 +169,9 @@ def main():
 
     from pyscf import gto, mcscf, scf
 
-    import gpu_dmrg_scf
-    from gpu_dmrg.pyscf.sync import _RotateSynced
-    from gpu_dmrg_scf import DMRGCI, DMRGSCF
+    import exa_dmrg.scf
+    from exa_dmrg.pyscf.sync import _RotateSynced
+    from exa_dmrg.scf import DMRGCI, DMRGSCF
 
     # ---------------------------------------------------------------- the system
     # N2/cc-pVDZ, active space from CELL.
@@ -376,7 +376,7 @@ def main():
         "(order unity = a different orbital basis per rank)" % drift
     )
 
-    mc_sync = gpu_dmrg_scf.DMRGCASCI(m, ncas, nelecas, max_bond=max_bond)
+    mc_sync = exa_dmrg.scf.DMRGCASCI(m, ncas, nelecas, max_bond=max_bond)
     agree(
         np.asarray(mc_sync.mo_coeff),
         "DMRGCASCI synchronizes mo_coeff at construction",
@@ -437,7 +437,7 @@ def main():
         "the micro-iteration count is rank-0 authoritative: _sync_micro_ wrapped rotate_orb_cc",
     )
     # Manual reproducer, not used by any gate: cap the macroiterations to keep a run short.
-    macro_cap = int(os.environ.get("GPU_DMRG_TEST_MACRO", "0"))
+    macro_cap = int(os.environ.get("EXA_DMRG_TEST_MACRO", "0"))
     if macro_cap:
         mcscf_run.max_cycle_macro = macro_cap
         say(
@@ -510,7 +510,7 @@ def main():
 
 def _probe(name):
     try:
-        from gpu_dmrg import _core
+        from exa_dmrg import _core
 
         return float(getattr(_core, name)())
     except Exception:  # noqa: BLE001 -- a counter this build lacks reads 0

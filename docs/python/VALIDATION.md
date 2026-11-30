@@ -1,16 +1,15 @@
-# Validation — PySCF `fcisolver` interface (`gpu_dmrg_scf`)
+# Validation — PySCF `fcisolver` interface (`exa_dmrg.scf`)
 
 A pure-Python DMRGCI/DMRGSCF interface letting stock `mcscf.CASCI` / `CASSCF` / `UCASCI` /
 `UCASSCF` drive the `compop` GPU DMRG engine, as [pyscf/dmrgscf](https://github.com/pyscf/dmrgscf)
 does for Block/StackBlock.
 
-- `src/gpu_dmrg/pyscf/` — `DMRGCI` solver class + `DMRGSCF` / `DMRGCASCI` shortcuts
-- the rest of `src/gpu_dmrg/` (`launch`, `reorder`, `state`, `analysis`, ...) — everything
+- `src/exa_dmrg/pyscf/` — `DMRGCI` solver class + `DMRGSCF` / `DMRGCASCI` shortcuts
+- the rest of `src/exa_dmrg/` (`launch`, `reorder`, `state`, `analysis`, ...) — everything
   that is not the fcisolver contract (see `docs/python/README.md` §2 for the split)
-- `src/gpu_dmrg_scf.py` — shim for the pre-package import name
 - `examples/python/dmrgscf_h8.py` (108 lines) — upstream dmrgscf self-test, adapted
 
-Backend is **in-process**: it imports `gpu_dmrg._core` lazily and keeps the session (and its MPS)
+Backend is **in-process**: it imports `exa_dmrg._core` lazily and keeps the session (and its MPS)
 alive, so the RDMs and ⟨S²⟩ PySCF asks for afterwards are measured against the state that
 produced the energy. `gpu=True` is passed explicitly to `q.Dmrg(...)` rather than left to
 `COMPOP_GPU` (which session code paths ignore); no CPU-DMRG fallback.
@@ -20,7 +19,7 @@ produced the energy. `gpu=True` is passed explicitly to `q.Dmrg(...)` rather tha
 | | |
 |---|---|
 | host | `polaris-algorithmiq-fi`, Ubuntu 24.04, 20 cores, 2 × RTX 3090 (sm_86), driver 590.48.01 |
-| build | `Release`, `GPU_DMRG_USE_CUDA=ON`, `GPU_DMRG_CUDA_ARCH=86`, CUDA 12.0.140, g++-12 (CXX + nvcc host) |
+| build | `Release`, `EXA_DMRG_USE_CUDA=ON`, `EXA_DMRG_CUDA_ARCH=86`, CUDA 12.0.140, g++-12 (CXX + nvcc host) |
 | python | 3.12.3, pyscf 2.14.0, numpy 2.5.1 |
 | threads | `OMP_NUM_THREADS=4` |
 
@@ -52,9 +51,9 @@ external solver than `mc1step`.
 ## 2. Mechanical contract test
 
 Asserts §1 structurally, so a refactor cannot silently break the duck typing. Now a committed
-gate — [tests/test_contract.py](../../tests/test_contract.py), 38 tests — and it needs **no GPU and no built extension** (`gpu_dmrg._core` is imported
+gate — [tests/test_contract.py](../../tests/test_contract.py), 38 tests — and it needs **no GPU and no built extension** (`exa_dmrg._core` is imported
 lazily inside `_solve`, after every guard below), so it runs in ~0.6 s and cannot be masked by
-a build failure. Verified: with `CUDA_VISIBLE_DEVICES=""` all 38 pass and `gpu_dmrg._core` is never
+a build failure. Verified: with `CUDA_VISIBLE_DEVICES=""` all 38 pass and `exa_dmrg._core` is never
 imported.
 
 | check | result |
@@ -76,7 +75,7 @@ imported.
 | `gpu_device = None` resolves to −1 with one rank and to the engine's choice (`"auto"`, one card per rank on each node) above one; explicit wins | OK |
 | `DMRGSCF`/`DMRGCASCI` dispatch RHF → `CASSCF`/`CASCI` and UHF → `UCASSCF`/`UCASCI`, install the solver, forward `solver_kwargs` | OK |
 | `DMRGCASCI` on a class with no `chkfile` attribute does not raise; `DMRGSCF` moves off the SCF's temp chkfile | OK |
-| `gpu_dmrg_scf.spin_square` matches `mcscf.spin_square`'s keyword signature and restores `ab_ovlp` even when the measurement raises | OK |
+| `exa_dmrg.scf.spin_square` matches `mcscf.spin_square`'s keyword signature and restores `ab_ovlp` even when the measurement raises | OK |
 | `DMRGCI`'s first three parameters stay `(mol, max_bond, e_conv)` — the `DMRGCI(mol, 6, 8)` trap | OK |
 
 Forbidden members must be **absent, not stubbed**: PySCF probes them with `getattr`, so a stub
@@ -99,7 +98,7 @@ that changes one fails here with an explanation instead of as a wrong energy dow
 | `UCASCI.get_h2eff()` returns **already-dense** `norb⁴` blocks — restoring them again corrupts H | shape check on a live `mcscf.UCASCI` | OK |
 | `UCASCI.get_h1eff()` returns a 2-tuple | length check | OK |
 | `solve_approx_ci` still short-circuits on `approx_kernel` — the single most load-bearing fact; without it DMRG-CASSCF cannot work at all | source inspection of `mc1step.CASSCF` *and* `umc1step.UCASSCF` | OK |
-| `mcscf.spin_square` still omits `fcisolver`, which is why `gpu_dmrg_scf.spin_square` exists | source inspection of `mcscf.addons.spin_square` | OK |
+| `mcscf.spin_square` still omits `fcisolver`, which is why `exa_dmrg.scf.spin_square` exists | source inspection of `mcscf.addons.spin_square` | OK |
 
 ## 3. Numerical validation vs pyscf oracles (GPU engine)
 
@@ -231,7 +230,7 @@ Two supporting facts, both measured:
 
 ```bash
 # build and install into .venv (must NOT run under a restricted-write sandbox — artifacts silently vanish)
-SKBUILD_CMAKE_DEFINE="GPU_DMRG_USE_CUDA=ON;GPU_DMRG_CUDA_ARCH=86;CMAKE_CXX_COMPILER=/usr/bin/g++-12;CMAKE_CUDA_HOST_COMPILER=/usr/bin/g++-12" \
+SKBUILD_CMAKE_DEFINE="EXA_DMRG_USE_CUDA=ON;EXA_DMRG_CUDA_ARCH=86;CMAKE_CXX_COMPILER=/usr/bin/g++-12;CMAKE_CUDA_HOST_COMPILER=/usr/bin/g++-12" \
     just build
 
 # the contract gate: needs no GPU and never imports the extension (~0.6 s)
@@ -245,7 +244,7 @@ mkdir -p /tmp/dmrgscf-h8 && cd /tmp/dmrgscf-h8
 OMP_NUM_THREADS=4 <repo>/.venv/bin/python -u <repo>/examples/python/dmrgscf_h8.py
 
 # the module's own built-in demo (H6 CAS(6,6) vs pyscf CASCI + CASSCF)
-OMP_NUM_THREADS=4 uv run python -u -m gpu_dmrg.pyscf.shortcuts
+OMP_NUM_THREADS=4 uv run python -u -m exa_dmrg.pyscf.shortcuts
 ```
 
 ## 8. Scope — deliberately not in this change

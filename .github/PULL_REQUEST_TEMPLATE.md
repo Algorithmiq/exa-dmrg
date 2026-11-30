@@ -30,7 +30,7 @@
 <!-- Any code generated or substantially modified by an LLM must be noted inline too. -->
 
 > [!IMPORTANT]
-> By opening this PR I confirm that I have read [CONTRIBUTING.md](https://github.com/Algorithmiq/gpu-dmrg/blob/main/CONTRIBUTING.md) and I agree to the terms of the [Contributor License Agreement](https://github.com/Algorithmiq/gpu-dmrg/blob/main/CLA.md).
+> By opening this PR I confirm that I have read [CONTRIBUTING.md](https://github.com/Algorithmiq/exa-dmrg/blob/main/CONTRIBUTING.md) and I agree to the terms of the [Contributor License Agreement](https://github.com/Algorithmiq/exa-dmrg/blob/main/CLA.md).
 
 > [!WARNING]
 > If you're contributing on behalf of your employer, contact [cla@algorithmiq.fi](mailto:cla@algorithmiq.fi) to arrange a Corporate CLA.

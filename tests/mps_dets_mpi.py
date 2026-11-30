@@ -43,9 +43,9 @@ from mpi4py import MPI
 from test_ci_to_mps import CASES
 from test_mps_dets import _splitting_budget, mps_of, permuted_mps
 
-from gpu_dmrg.state import dets as mps_dets
-from gpu_dmrg.state.dets import dets_from_mps
-from gpu_dmrg.state.mps import Mps
+from exa_dmrg.state import dets as mps_dets
+from exa_dmrg.state.dets import dets_from_mps
+from exa_dmrg.state.mps import Mps
 
 COMM = MPI.COMM_WORLD
 RANK = COMM.Get_rank()

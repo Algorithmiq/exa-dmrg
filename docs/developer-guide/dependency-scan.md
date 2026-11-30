@@ -5,7 +5,7 @@ dependency with a known serious vulnerability. The **dependency scan** checks th
 pull request: it looks up the packages locked in `uv.lock` in [OSV], the open database of
 known vulnerabilities, which includes GitHub's advisories for PyPI.
 
-The workflow isn't in `gpu-dmrg`. An organization ruleset, "Dependency scan",
+The workflow isn't in `exa-dmrg`. An organization ruleset, "Dependency scan",
 requires the workflow of [Algorithmiq/security-workflows] on the pull requests to the default
 branch of every repository whose `maturity-level` property is `production-grade` or
 `user-facing`. It runs in this repository, with its files, as the check **Dependency scan**,
@@ -109,7 +109,7 @@ advisory:
 ```toml
 [[exception]]
 id = "GHSA-xxxx-xxxx-xxxx"
-issue = "https://github.com/Algorithmiq/gpu-dmrg/issues/123"
+issue = "https://github.com/Algorithmiq/exa-dmrg/issues/123"
 reason = "The vulnerable function is only used by the test suite."
 ```
 

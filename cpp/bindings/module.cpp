@@ -131,7 +131,7 @@ using Arr4 = nb::ndarray<const double, nb::ndim<4>, nb::c_contig>;
 // layout "blocks", the state::Mps itself: "bonds" per bond None or the sector table
 // [(N, 2Sz, len), ...], "sites" per site None or [(n, block, kept, array), ...], and "centre"
 // [(l, c1, c2, r, array), ...] (SU(2): (l, c1, c2, r, 2S1, 2S2, array)), empty for an isometry
-// chain. It takes that back, or layout "dense", gpu_dmrg.state.Mps's own: "bonds" per bond None or
+// chain. It takes that back, or layout "dense", exa_dmrg.state.Mps's own: "bonds" per bond None or
 // the label of every state [(N, 2Sz), ...], "sites" per site None or T[l, n, r], and "centre" None
 // or Psi[l, c1, c2, r] (state::from_dense).
 // Row-major DenseMatrix → an owning numpy array (the buffer is copied; the capsule frees it).
@@ -402,7 +402,7 @@ OverlapSide overlap_side(nb::handle x, const char* which, double tol) {
     }
     if (!nb::isinstance<nb::dict>(x))
         throw nb::type_error((std::string("overlap: ") + which + " is not a Dmrg or a state dict (export_state(), "
-                              + "gpu_dmrg.state.Mps.export_state())")
+                              + "exa_dmrg.state.Mps.export_state())")
                                  .c_str());
     auto m = std::make_shared<state::Mps>(mps_from_dict(nb::borrow<nb::dict>(x), tol, which));
     if (!m->order.empty())
@@ -534,7 +534,7 @@ long comm_handle(const std::optional<nb::object>& comm) {
 } // namespace
 
 NB_MODULE(_core, m) {
-    m.doc() = "gpu-dmrg compop engine: complementary-operator DMRG — two-site,\n"
+    m.doc() = "exa-dmrg compop engine: complementary-operator DMRG — two-site,\n"
               "SZ sector, block-sparse throughout, device-resident matvec/renormalization on gpu=True";
     m.def("version", &compop::version, "Return the library version string.");
     m.def(
@@ -1021,7 +1021,7 @@ NB_MODULE(_core, m) {
             "'right' (ended backward) gives the centre over sites 0, 1 and the environment isometries "
             "2..norb-2, 'left' (ended forward) the system isometries 1..norb-3 and the centre over sites "
             "norb-2, norb-1. A bond is labelled by the orbitals it spans: those left of it on the "
-            "centre's left, those right of it on its right. gpu_dmrg.state.Mps.from_engine() assembles "
+            "centre's left, those right of it on its right. exa_dmrg.state.Mps.from_engine() assembles "
             "the right-canonical dense MPS. A spin-adapted session exports the U(1) MPS of the state's "
             "2Sz = 2S member. Throws without a retained MPS and on a centre that is not at a chain end.")
         .def(
@@ -1063,7 +1063,7 @@ NB_MODULE(_core, m) {
             nb::arg("tol") = 1e-10,
             nb::arg("noise") = std::vector<double>(),
             "Take an isometry chain built outside the engine and sweep from it: a state dict without a "
-            "centre, export_isometries()'s or gpu_dmrg.state.Mps.isometries()'s (the CI/CISD starting "
+            "centre, export_isometries()'s or exa_dmrg.state.Mps.isometries()'s (the CI/CISD starting "
             "guess). The renormalized blocks are built by the warm-up against this session's "
             "integrals; only the isometries are taken. The chain is checked first (state::validate: "
             "bond tables, labels, every entry finite, orthonormality to `tol`; for the dense layout "
@@ -1128,7 +1128,7 @@ NB_MODULE(_core, m) {
             nb::arg("tol") = 1e-10,
             "<a|b> of two MPS, computed in the engine on its block-sparse form. Each of a and b is "
             "a Dmrg (its retained state, read in place; OOC included) or a state dict with a centre "
-            "(export_state(), gpu_dmrg.state.Mps.export_state()). Runs on this session's device when it "
+            "(export_state(), exa_dmrg.state.Mps.export_state()). Runs on this session's device when it "
             "has gpu=True and one is present, else on the host; gpu= overrides. Signed and not "
             "normalized. States in different (N, 2Sz) sectors give 0; different orbital counts, or two "
             "recorded orbital orders that differ, raise. A state dict is checked first (state::validate; "

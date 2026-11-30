@@ -1,4 +1,4 @@
-export const appName = 'gpu-dmrg';
+export const appName = 'exa-dmrg';
 export const docsRoute = '/';
 export const docsImageRoute = '/og/docs';
 export const docsContentRoute = '/llms.mdx/docs';
@@ -8,6 +8,6 @@ export const basePath = process.env.NEXT_PUBLIC_BASE_PATH ?? '';
 
 export const gitConfig = {
   user: 'Algorithmiq',
-  repo: 'gpu-dmrg',
+  repo: 'exa-dmrg',
   branch: 'main',
 };

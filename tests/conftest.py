@@ -14,14 +14,14 @@
 
 """Make `_common` importable however pytest is invoked, and keep block2 apart on macOS.
 
-The package under test, with its compiled extension `gpu_dmrg._core`, comes from the project
+The package under test, with its compiled extension `exa_dmrg._core`, comes from the project
 environment (`just build`); only the shared helpers of this directory need a path.
 
 On macOS, block2's wheel carries its own libomp and the engine links another one: the second to
 load aborts the process unless `KMP_DUPLICATE_LIB_OK` allows it, which the runtime warns can
 give wrong results. So only the modules of `BLOCK2_MODULES` import block2, and on macOS they skip
 unless the variable is set. `just test` runs them in a process of their own, with the variable
-set; `GPU_DMRG_BLOCK2_TESTS` picks the modules of each process without importing the others:
+set; `EXA_DMRG_BLOCK2_TESTS` picks the modules of each process without importing the others:
 `exclude` leaves the block2 modules out, `only` keeps just them.
 """
 
@@ -57,9 +57,9 @@ BLOCK2_MODULES = frozenset(
         "test_orbital_reordering.py",
     }
 )
-_SELECTION = os.environ.get("GPU_DMRG_BLOCK2_TESTS", "")
+_SELECTION = os.environ.get("EXA_DMRG_BLOCK2_TESTS", "")
 if _SELECTION not in {"", "exclude", "only"}:
-    msg = f"GPU_DMRG_BLOCK2_TESTS is {_SELECTION!r}: exclude, only or unset"
+    msg = f"EXA_DMRG_BLOCK2_TESTS is {_SELECTION!r}: exclude, only or unset"
     raise pytest.UsageError(msg)
 
 
@@ -111,10 +111,10 @@ def pytest_pycollect_makemodule(
     return module
 
 
-# GPU_DMRG_RSS_REPORT=1: the resident memory of this process before and after each test, as
+# EXA_DMRG_RSS_REPORT=1: the resident memory of this process before and after each test, as
 # pyscf measures it (lib.current_memory, which its CASSCF compares with max_memory), and a summary
 # at the end. For a run in one process: under pytest-xdist the workers keep their own records.
-_RSS_REPORT = os.environ.get("GPU_DMRG_RSS_REPORT") == "1"
+_RSS_REPORT = os.environ.get("EXA_DMRG_RSS_REPORT") == "1"
 _rss_records: list[tuple[str, float, float]] = []
 
 if _RSS_REPORT:

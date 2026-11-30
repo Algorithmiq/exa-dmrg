@@ -14,7 +14,7 @@
 
 """``DMRGSCF`` and ``DMRGCASCI``: a PySCF CAS object with the DMRG solver installed.
 
-``python -m gpu_dmrg.pyscf.shortcuts`` runs a self-test against PySCF on a hydrogen chain.
+``python -m exa_dmrg.pyscf.shortcuts`` runs a self-test against PySCF on a hydrogen chain.
 """
 
 from __future__ import annotations
@@ -33,7 +33,7 @@ if TYPE_CHECKING:
     from pyscf.gto.mole import Mole
     from pyscf.scf.hf import SCF
 
-    from gpu_dmrg.state.mps import Mps
+    from exa_dmrg.state.mps import Mps
 
 __all__ = ["DMRGCASCI", "DMRGSCF"]
 

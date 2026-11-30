@@ -30,7 +30,7 @@ untruncated `init_renorm_block` edge), so its file is partial: a trial start, no
 measure. `Mps.from_engine` adds the centre and the edges, and its file is the complete state. A
 file records which sites it holds.
 
-    from gpu_dmrg.state.io import save_mps, load_mps
+    from exa_dmrg.state.io import save_mps, load_mps
     save_mps('n2.mps.npz', tensors, bond_qs, n_elec=14, two_sz=0)
     tensors, bond_qs, meta = load_mps('n2.mps.npz')
 
@@ -78,7 +78,7 @@ __all__ = [
     "tensors_to_isometries",
 ]
 
-FORMAT = "gpu-dmrg.mps"
+FORMAT = "exa-dmrg.mps"
 VERSION = 3
 """The file version written; version 2, one state without a root count, is read too."""
 SYM = "u1"

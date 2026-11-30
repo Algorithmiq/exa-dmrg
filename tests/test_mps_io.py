@@ -39,10 +39,10 @@ import json
 import numpy as np
 import pytest
 
-from gpu_dmrg.state import ci as ci_to_mps
-from gpu_dmrg.state import io as mps_io
-from gpu_dmrg.state.ci import QLOC, dets_to_mps, mps_env_isometries
-from gpu_dmrg.state.io import (
+from exa_dmrg.state import ci as ci_to_mps
+from exa_dmrg.state import io as mps_io
+from exa_dmrg.state.ci import QLOC, dets_to_mps, mps_env_isometries
+from exa_dmrg.state.io import (
     blocks_of,
     isometries_to_tensors,
     load_isometries,
@@ -263,7 +263,7 @@ def test_a_tampered_block_record_is_rejected(tmp_path):
 def test_a_foreign_file_is_rejected(tmp_path):
     p = tmp_path / "x.npz"
     np.savez_compressed(p, meta=np.array(json.dumps({"format": "something.else"})))
-    with pytest.raises(ValueError, match=r"not a gpu-dmrg\.mps file"):
+    with pytest.raises(ValueError, match=r"not a exa-dmrg\.mps file"):
         load_mps(p)
 
 
@@ -389,7 +389,7 @@ def test_weight_outside_the_charge_rule_is_refused(tmp_path):
 def test_the_file_describes_itself(tmp_path):
     """The structure keys are computed on every save: a caller's values, or a loaded file's carried
     into a new save, never reach the header."""
-    from gpu_dmrg.state.mps import Mps
+    from exa_dmrg.state.mps import Mps
 
     tensors, bond_qs, _ = mps_of(4, 2, 2)
     p = tmp_path / "c.npz"

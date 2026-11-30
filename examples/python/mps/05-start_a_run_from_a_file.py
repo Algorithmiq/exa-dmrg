@@ -35,9 +35,9 @@ import tempfile
 import numpy as np
 from pyscf import ao2mo, ci, gto, lib, scf
 
-from gpu_dmrg._engine import _import_compop
-from gpu_dmrg.state import Mps
-from gpu_dmrg.state.ci import cisd_dets
+from exa_dmrg._engine import _import_compop
+from exa_dmrg.state import Mps
+from exa_dmrg.state.ci import cisd_dets
 
 M = 32
 

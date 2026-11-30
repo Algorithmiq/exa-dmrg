@@ -1,8 +1,8 @@
 # Setting up the Copilot coding agent
 
-To enable the Copilot coding agent for `gpu-dmrg`:
+To enable the Copilot coding agent for `exa-dmrg`:
 
-- Go to the [repository's settings](https://github.com/Algorithmiq/gpu-dmrg/settings)
+- Go to the [repository's settings](https://github.com/Algorithmiq/exa-dmrg/settings)
 - Click on "Environments" on the left-hand vertical bar
 - Click "New environment"
 - Choose "copilot" as name

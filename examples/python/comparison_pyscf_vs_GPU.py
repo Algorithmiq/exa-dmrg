@@ -13,7 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""pyscf vs GPU-DMRG on O2 triplet CAS(6,8) — and how to read the difference.
+"""pyscf vs exa-dmrg on O2 triplet CAS(6,8) — and how to read the difference.
 
     OMP_NUM_THREADS=4 python -u examples/python/comparison_pyscf_vs_GPU.py 2>/dev/null
 
@@ -56,7 +56,7 @@ import time
 import numpy as np
 from pyscf import ao2mo, gto, mcscf
 
-from gpu_dmrg_scf import DMRGCASCI, DMRGSCF
+from exa_dmrg.scf import DMRGCASCI, DMRGSCF
 
 NCAS, NELEC = 6, 8
 MAX_BOND = 4 ** (NCAS // 2)  # 64: exact for this active space, dw == 0

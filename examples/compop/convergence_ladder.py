@@ -102,8 +102,8 @@ import time
 import numpy as np
 from pyscf import ao2mo, fci, gto, mcscf, scf
 
-from gpu_dmrg._engine import _import_compop
-from gpu_dmrg_scf import DMRGCI
+from exa_dmrg._engine import _import_compop
+from exa_dmrg.scf import DMRGCI
 
 # --------------------------------------------------------------------------- systems
 #

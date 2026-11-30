@@ -94,7 +94,7 @@ void finalize_if_ours() {
         MPI_Finalize();
 }
 
-// Warn about an MPI library older than gpu-dmrg supports, once per process, on rank 0 of
+// Warn about an MPI library older than exa-dmrg supports, once per process, on rank 0 of
 // MPI_COMM_WORLD. Changes no control flow, so it needs no agreement between the ranks.
 void warn_old_mpi() {
     static bool checked = false;

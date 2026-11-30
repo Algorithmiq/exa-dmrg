@@ -15,7 +15,7 @@
 """The memory model's predictions against the memory a run measures.
 
 N2/STO-3G at max_bond 400 on the device, in memory and out of core, with the memory report on
-(COMPOP_MEM_REPORT); every bond's predictions go through `gpu_dmrg.analysis.memory.prediction_gate`:
+(COMPOP_MEM_REPORT); every bond's predictions go through `exa_dmrg.analysis.memory.prediction_gate`:
 exact sets equal the ledger, bounds lie between the measurement and 1.5 times it, caps and phase
 totals are at least the measurement, host memory lies within a factor 2. The multi-rank cells are
 checked on the golden matrix (`harness.py predict`).
@@ -29,7 +29,7 @@ import unittest
 
 from _common import requires_engine
 
-from gpu_dmrg.analysis.memory import prediction_gate, read_memory_report
+from exa_dmrg.analysis.memory import prediction_gate, read_memory_report
 
 FCIDUMP = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "data", "n2_sto3g.fcidump"
@@ -44,7 +44,7 @@ import os, sys
 import numpy as np
 from pyscf import ao2mo
 from pyscf.tools import fcidump
-from gpu_dmrg import _core
+from exa_dmrg import _core
 
 fcidump_path, tmp, max_bond, sweeps = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
 d = fcidump.read(fcidump_path)

@@ -31,7 +31,7 @@ SCRIPT = ROOT / "tools" / "cibw" / "packaging_changed.py"
 
 PYPROJECT = """
 [project]
-name = "gpu_dmrg"
+name = "exa_dmrg"
 dependencies = ["numpy"]
 
 [tool.cibuildwheel]
@@ -59,7 +59,7 @@ class TestWheelInputsChanged(unittest.TestCase):
         self.changed = _load().wheel_inputs_changed
 
     def test_code_that_test_yml_covers_builds_no_wheel(self):
-        paths = ["cpp/src/compop/sweep/driver.cpp", "src/gpu_dmrg/pyscf/fcisolver.py"]
+        paths = ["cpp/src/compop/sweep/driver.cpp", "src/exa_dmrg/pyscf/fcisolver.py"]
         self.assertFalse(self.changed(paths, PYPROJECT, PYPROJECT))
 
     def test_the_inputs_of_the_wheel_build_build_the_wheels(self):
@@ -70,7 +70,7 @@ class TestWheelInputsChanged(unittest.TestCase):
             "cpp/CMakeLists.txt",
             "cpp/bindings/module.cpp",
             "cpp/src/compop/comm/mpi.cpp",
-            "src/gpu_dmrg/_mpi_abi.py",
+            "src/exa_dmrg/_mpi_abi.py",
             ".github/workflows/build-dist.yml",
         ):
             with self.subTest(path=path):

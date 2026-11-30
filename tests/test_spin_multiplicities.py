@@ -68,7 +68,7 @@ from _common import (
 )
 from pyscf import gto, mcscf, scf
 
-from gpu_dmrg_scf import DMRGCASCI, spin_square
+from exa_dmrg.scf import DMRGCASCI, spin_square
 
 NCAS = 6
 MAX_BOND = 4 ** (NCAS // 2)  # 64: exact for 6 active orbitals, so dw == 0
@@ -224,7 +224,7 @@ class MeasuredObservables(unittest.TestCase):
                     self.assertLess(rdm_energy_residual(mc), rdm_tolerance(mc))
 
     def test_spin_square_matches_pyscf(self):
-        """`gpu_dmrg_scf.spin_square` against pyscf's state: `mcscf.spin_square` on the
+        """`exa_dmrg.scf.spin_square` against pyscf's state: `mcscf.spin_square` on the
         restricted rows, the CI vector over core + active on the UHF rows. Only there are the
         alpha/beta overlap, the core and the core-active terms non-trivial, and
         `mcscf.spin_square` leaves the last out."""
@@ -275,7 +275,7 @@ class MeasuredObservables(unittest.TestCase):
 
     def test_the_ab_overlap_and_core_corrections_are_never_a_no_op(self):
         """On the UHF rows the solver's bare active-space value differs from the physical
-        total, so `gpu_dmrg_scf.spin_square`'s corrections are doing real work. Note this
+        total, so `exa_dmrg.scf.spin_square`'s corrections are doing real work. Note this
         holds even for N2, where the STATE is spin-pure but the bare value still reads
         0.045 — being spin-pure does not make the same-spatial-basis convention correct."""
         for label in self.SYSTEMS:

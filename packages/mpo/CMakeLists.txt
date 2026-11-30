@@ -1,5 +1,5 @@
 # The MPO/MPS engine: a Block2-like CPU DMRG (bipartite MPO construction, dense and block-sparse
-# sweeps, SZ symmetry). Built only with GPU_DMRG_BUILD_MPO=ON. It carries its own copy of the
+# sweeps, SZ symmetry). Built only with EXA_DMRG_BUILD_MPO=ON. It carries its own copy of the
 # numerics it needs (mpo/core) in its own namespace, so the main engine can change without touching
 # it.
 

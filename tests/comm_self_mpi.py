@@ -94,7 +94,7 @@ def main() -> int:
     if not compop_importable():
         say("SKIP: _core is not importable")
         return 0
-    from gpu_dmrg import _core as q
+    from exa_dmrg import _core as q
 
     h1, g2, ecore = h4_integrals()
     modes = [False]

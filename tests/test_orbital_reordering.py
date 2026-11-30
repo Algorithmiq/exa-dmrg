@@ -46,10 +46,10 @@ import numpy as np
 from _common import HAVE_COMPOP, requires_engine, requires_engine_cpu
 from pyscf import ao2mo, gto, lib, mcscf, scf
 
-# The index algebra is imported from where it lives, not through gpu_dmrg_scf's re-export, so
+# The index algebra is imported from where it lives, not through exa_dmrg.scf's re-export, so
 # this file breaks if the split ever silently un-splits.
-from gpu_dmrg.reorder import invert_order, ordering_cost, reorder_integrals
-from gpu_dmrg_scf import DMRGCI, _import_compop
+from exa_dmrg.reorder import invert_order, ordering_cost, reorder_integrals
+from exa_dmrg.scf import DMRGCI, _import_compop
 
 # The engine's ordering: what `reorder='fiedler'` / `'fiedler-mi'` run.
 if HAVE_COMPOP:

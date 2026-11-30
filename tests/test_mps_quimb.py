@@ -35,8 +35,8 @@ import itertools
 import numpy as np
 import pytest
 
-from gpu_dmrg.state import ci as ci_to_mps
-from gpu_dmrg.state.mps import Mps
+from exa_dmrg.state import ci as ci_to_mps
+from exa_dmrg.state.mps import Mps
 
 # quimb's warnings are failures, as the ctest gate ran this file with -W error::UserWarning.
 # A module mark outranks a test's own, so the exception for pyscf's macOS wheel, built without

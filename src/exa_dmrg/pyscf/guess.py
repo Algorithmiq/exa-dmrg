@@ -14,7 +14,7 @@
 
 """The CI starting guess: a CI wavefunction -> the `Mps` the solver starts a run from.
 
-The pyscf-facing layer above `gpu_dmrg.state.ci`: runs (U)CISD on the active-space Hamiltonian and
+The pyscf-facing layer above `exa_dmrg.state.ci`: runs (U)CISD on the active-space Hamiltonian and
 recognizes the forms a caller may pass as ``DMRGCI.ci_guess`` / PySCF's ``ci0``.
 
 Everything except an already-built MPS is funnelled through the determinant list, so an
@@ -29,8 +29,8 @@ from typing import TYPE_CHECKING
 import numpy as np
 from pyscf import ao2mo, ci, gto, scf
 
-from gpu_dmrg.state.ci import DetList, Dets, ci_to_dets, cisd_dets
-from gpu_dmrg.state.mps import Mps
+from exa_dmrg.state.ci import DetList, Dets, ci_to_dets, cisd_dets
+from exa_dmrg.state.mps import Mps
 
 from .root_token import RootToken, is_token_list
 
@@ -41,7 +41,7 @@ if TYPE_CHECKING:
     from pyscf.lib.logger import Logger
     from pyscf.scf.hf import SCF
 
-    from gpu_dmrg.launch import ERI, H1e
+    from exa_dmrg.launch import ERI, H1e
 
 # Everything `build_trial` accepts as `ci_guess` / PySCF's `ci0` -- see `looks_like_ci_guess`.
 # A raw isometry chain (a state dict) is not one of them: wrap it with `Mps.from_isometries`.

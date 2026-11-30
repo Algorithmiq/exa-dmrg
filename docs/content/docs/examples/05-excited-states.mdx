@@ -10,7 +10,7 @@ together ([chapter 15](/theory/15-excited-states)). The examples start from
 ```python
 import numpy as np
 from fe2s2 import E_REF_SINGLET, NELEC, integrals
-from gpu_dmrg import Dmrg
+from exa_dmrg import Dmrg
 
 h1e, eri, ecore = integrals()
 ```
@@ -91,11 +91,11 @@ The orbital entropies and the mutual information of
 with the states of other calculations, and each one can be read out as determinants:
 
 ```python
-import gpu_dmrg
-from gpu_dmrg.state import Mps
+import exa_dmrg
+from exa_dmrg.state import Mps
 
 states = s.export_states()
-print(gpu_dmrg.overlap(states[0], states[1]))      # the states are orthogonal
+print(exa_dmrg.overlap(states[0], states[1]))      # the states are orthogonal
 
 mps = Mps.from_engine(s, root=1)
 occ, coeff = mps.dets(coeff_cutoff=0.05)

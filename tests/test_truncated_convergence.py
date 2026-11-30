@@ -54,7 +54,7 @@ from _common import (
 )
 from pyscf import fci, gto, lib, mcscf, scf
 
-from gpu_dmrg_scf import DMRGCI
+from exa_dmrg.scf import DMRGCI
 
 # The ladder stops one rung short of the ceiling on purpose: 16 already reaches the exact
 # energy while still discarding weight (dw ~ 3e-8), and 64 is carried separately as the

@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""N2/STO-3G: PySCF HF -> gpu-dmrg, compared against FCI (= converged Block2).
+"""N2/STO-3G: PySCF HF -> exa-dmrg, compared against FCI (= converged Block2).
 
 L1 validation system. With the block-sparse backend (default) this runs in a
 few seconds per sweep. Run inside the dev container:

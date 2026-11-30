@@ -60,14 +60,14 @@ import tempfile
 import numpy as np
 from pyscf import ao2mo, gto, lib, mcscf, scf
 
-from gpu_dmrg import _core as q
+from exa_dmrg import _core as q
 
 # The functions under test are the engine's, the ones the solver runs, rather than a copy here —
 # a harness that validates a copy proves nothing about what ships.
-from gpu_dmrg.reorder import (
+from exa_dmrg.reorder import (
     ordering_cost as cost,
 )
-from gpu_dmrg.reorder import (
+from exa_dmrg.reorder import (
     reorder_integrals as reorder,
 )
 

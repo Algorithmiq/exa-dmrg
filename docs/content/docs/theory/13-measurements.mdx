@@ -35,14 +35,14 @@ last half sweep.
 <Callout title="In the code">
 
 The container is `RetainedState`
-([`cpp/include/compop/sweep/retained.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/sweep/retained.hpp)),
+([`cpp/include/compop/sweep/retained.hpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/include/compop/sweep/retained.hpp)),
 with the isometries `CsysBc` and `CenvBc`, the state `psi` with `psi_fwd` and `psi_bond`,
 and the blocks `Lblk` and `Rblk`. It is filled at the end of `run_dmrg`
-([`cpp/src/compop/sweep/driver.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/sweep/driver.cpp)).
+([`cpp/src/compop/sweep/driver.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/sweep/driver.cpp)).
 Its member `pager` is declared first and therefore destroyed last, so that pending writes of
 the background paging finish while their files still exist. A later run takes the retained
 state into its `ChainStore`
-([`cpp/src/compop/sweep/chain_store.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/sweep/chain_store.cpp)).
+([`cpp/src/compop/sweep/chain_store.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/sweep/chain_store.cpp)).
 
 </Callout>
 
@@ -74,13 +74,13 @@ of the object.
 <Callout title="In the code">
 
 `state::Mps`
-([`cpp/include/compop/state/mps.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/state/mps.hpp))
+([`cpp/include/compop/state/mps.hpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/include/compop/state/mps.hpp))
 holds the sector list of every bond, the blocks `SiteBlock` of every site tensor, the
 centres `CentreBlock` of the roots and its `Gauge`. `from_retained` copies the retained
 state into it, `validate` checks the shapes, the quantum numbers and @eq-mps-orth,
 `from_dense` and `to_dense` convert to and from tensors without symmetry structure, and
 `site_isometry` and `to_blockc` return the isometries in the form the engine uses
-([`cpp/src/compop/state/mps.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/state/mps.cpp)).
+([`cpp/src/compop/state/mps.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/state/mps.cpp)).
 The Python calls are `export_state()` and `export_states()`.
 
 </Callout>
@@ -142,16 +142,16 @@ for the roots with non-zero weight.
 <Callout title="In the code">
 
 `Session::measurement_sweep`
-([`cpp/src/compop/api/session.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/api/session.cpp))
+([`cpp/src/compop/api/session.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/api/session.cpp))
 sets up the frozen run with one or two half sweeps. The bond step
-([`cpp/src/compop/sweep/bond_step.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/sweep/bond_step.cpp))
+([`cpp/src/compop/sweep/bond_step.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/sweep/bond_step.cpp))
 skips the solve when a `BondVisitor` is given and calls it on the last half sweep after the
 decimation. Without a solve the bond takes its sector lists from `BondOps::shape_of`
-([`cpp/src/compop/sweep/bond_ops.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/sweep/bond_ops.cpp)),
+([`cpp/src/compop/sweep/bond_ops.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/sweep/bond_ops.cpp)),
 and the decimation keeps the numerical rank (`rank_tol` of `decimate_sys_bs`, set to
 `kFrozenRankTol`). The visitor passes a `BondContext` to each `Observable` with its methods
 `needs`, `enumerate` and `finish`
-([`cpp/include/compop/measure/observable.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/measure/observable.hpp)).
+([`cpp/include/compop/measure/observable.hpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/include/compop/measure/observable.hpp)).
 `BondContext::root_view` gives the state of one root. A measurement sweep always evaluates
 all observables that are already cached, so that every cached result describes the same
 state, and the state it leaves replaces the retained one. With the host-offload
@@ -225,10 +225,10 @@ spin-unrestricted orbitals the value is not the physical $\langle \hat S^2 \rang
 <Callout title="In the code">
 
 `SpinEntropy`
-([`cpp/src/compop/measure/spin_entropy.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/measure/spin_entropy.cpp)):
+([`cpp/src/compop/measure/spin_entropy.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/measure/spin_entropy.cpp)):
 `enumerate` evaluates per bond the one-orbital terms, the pair of the two sites and the
 pairs (left block, site) of @eq-s2, with the operators @eq-spin-from-b from `fetch_B`
-([`cpp/src/compop/measure/operator_source.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/measure/operator_source.cpp)).
+([`cpp/src/compop/measure/operator_source.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/measure/operator_source.cpp)).
 In a parallel run each $B_{ii}$ enters on the rank that owns it and `finish` adds the
 parts. The result `Measurements` is cached by the session and returned by `measure_s2()`,
 `orbital_entropy()` and `spin_orbital_entropy()`. The $4 \times 4$ spin matrices of a site
@@ -346,17 +346,17 @@ the parts, and every rank ends with the complete matrices.
 <Callout title="In the code">
 
 `Rdm12`
-([`cpp/src/compop/measure/rdm12.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/measure/rdm12.cpp)):
+([`cpp/src/compop/measure/rdm12.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/measure/rdm12.cpp)):
 `enumerate` collects the elements of the bond by @eq-rdm-bond, splits each into its factors
 with `factor_element`, which also determines the signs of @eq-rdm-sign, and evaluates them
 in the groups of @eq-rdm-group. `rdm_eval` with `bond_sandwich` evaluates a single element
 and serves as the reference (setting `rdm_verify`)
-([`cpp/src/compop/measure/element.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/measure/element.cpp)).
+([`cpp/src/compop/measure/element.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/measure/element.cpp)).
 `resolve_side` maps the factor of a block onto one stored operator through `fetch_A` and
 `fetch_B`
-([`cpp/src/compop/measure/operator_source.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/measure/operator_source.cpp)).
+([`cpp/src/compop/measure/operator_source.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/measure/operator_source.cpp)).
 The rank of an element is `eval_owner`. The elements are collected in a `DenseSink`
-([`cpp/src/compop/measure/sink.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/measure/sink.cpp)),
+([`cpp/src/compop/measure/sink.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/measure/sink.cpp)),
 whose `finish` adds the parts of the ranks, fills in the symmetric half and returns the
 arrays `dm1a`, `dm1b`, `dm2aa`, `dm2ab` and `dm2bb`. The memory budget of the device batches
 is `rdm_batch_mb`. The Python calls are `make_rdm1()` and `make_rdm2()`.
@@ -393,7 +393,7 @@ the value of @eq-s2, which is a check of the two routes against each other.
 <Callout title="In the code">
 
 `measure_s2(ab_ovlp=W)` calls `Session::measure_s2_ovlp`
-([`cpp/src/compop/api/session.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/api/session.cpp)),
+([`cpp/src/compop/api/session.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/api/session.cpp)),
 which follows `pyscf.fci.spin_op.spin_square_general`. It uses the cached density matrices.
 
 </Callout>
@@ -450,9 +450,9 @@ Both resolutions describe the first root of a run.
 <Callout title="In the code">
 
 `Session::mutual_information`
-([`cpp/src/compop/api/session.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/api/session.cpp))
+([`cpp/src/compop/api/session.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/api/session.cpp))
 evaluates @eq-mi-spinorb from the cached density matrices or runs `PairEntropy`
-([`cpp/src/compop/measure/pair_entropy.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/measure/pair_entropy.cpp))
+([`cpp/src/compop/measure/pair_entropy.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/measure/pair_entropy.cpp))
 for the spatial resolution. The transition operators grow with the left block, which is why
 the observables are evaluated on a forward half sweep (@sec-meas-sweep).
 
@@ -517,11 +517,11 @@ restart.
 <Callout title="In the code">
 
 `mps_overlap`
-([`cpp/src/compop/state/overlap.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/state/overlap.cpp))
+([`cpp/src/compop/state/overlap.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/state/overlap.cpp))
 evaluates @eq-overlap. `MpsChain` supplies the site tensors of a retained state, read in
 place and through the paging where the state is out of core, or of a `state::Mps`.
 `GpuOverlap`
-([`cpp/include/compop/state/gpu_overlap.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/state/gpu_overlap.hpp))
+([`cpp/include/compop/state/gpu_overlap.hpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/include/compop/state/gpu_overlap.hpp))
 keeps $E_k$ on the device. The Python call is `overlap(a, b)`. It is not collective: every
 rank computes the overlap from its own copy of the states.
 
@@ -541,11 +541,11 @@ formulas.
 <Callout title="In the code">
 
 `BondOps::measure`
-([`cpp/src/compop/sweep/bond_ops.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/sweep/bond_ops.cpp))
+([`cpp/src/compop/sweep/bond_ops.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/sweep/bond_ops.cpp))
 calls `abelian_view` for a spin-adapted bond
-([`cpp/src/compop/measure/abelian_view.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/measure/abelian_view.cpp)),
+([`cpp/src/compop/measure/abelian_view.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/measure/abelian_view.cpp)),
 which uses `uncouple_block`, `uncouple_psi` and `uncouple`
-([`cpp/src/compop/state/uncouple_su2.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/state/uncouple_su2.cpp)).
+([`cpp/src/compop/state/uncouple_su2.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/state/uncouple_su2.cpp)).
 
 </Callout>
 
@@ -564,12 +564,12 @@ measurements are discarded.
 <Callout title="In the code">
 
 `Session::project`
-([`cpp/src/compop/api/session.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/api/session.cpp))
+([`cpp/src/compop/api/session.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/api/session.cpp))
 returns the energy. The Python call `project()` returns the energy and the largest discarded
 weight of the last sweep
-([`cpp/bindings/module.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/bindings/module.cpp)).
+([`cpp/bindings/module.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/bindings/module.cpp)).
 The direction of the first half sweep is set in `StartState`
-([`cpp/src/compop/sweep/start_state.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/sweep/start_state.cpp)).
+([`cpp/src/compop/sweep/start_state.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/sweep/start_state.cpp)).
 
 </Callout>
 

@@ -5,7 +5,7 @@
     {
       "name": "extension",
       "displayName": "The build tree of the extension, with the C++ tests (never configure it)",
-      "description": "The tree that GPU_DMRG_BUILD_TESTS=ON just build writes: scikit-build-core configures it with its Python and nanobind settings, which a configure from this preset would lose. Its test preset runs the tests.",
+      "description": "The tree that EXA_DMRG_BUILD_TESTS=ON just build writes: scikit-build-core configures it with its Python and nanobind settings, which a configure from this preset would lose. Its test preset runs the tests.",
       "binaryDir": "${sourceDir}/build/editable/Release"
     },
     {
@@ -15,9 +15,9 @@
       "binaryDir": "${sourceDir}/build/cpp-tests",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
-        "GPU_DMRG_BUILD_TESTS": "ON",
-        "GPU_DMRG_BUILD_MPO": "ON",
-        "GPU_DMRG_WARNINGS_AS_ERRORS": "OFF"
+        "EXA_DMRG_BUILD_TESTS": "ON",
+        "EXA_DMRG_BUILD_MPO": "ON",
+        "EXA_DMRG_WARNINGS_AS_ERRORS": "OFF"
       }
     },
     {
@@ -27,8 +27,8 @@
       "description": "Without the MPO engine: its Python tests would load an instrumented module into a CPython that isn't.",
       "binaryDir": "${sourceDir}/build/cpp-sanitizers",
       "cacheVariables": {
-        "GPU_DMRG_BUILD_MPO": "OFF",
-        "GPU_DMRG_SANITIZER": "asan-ubsan"
+        "EXA_DMRG_BUILD_MPO": "OFF",
+        "EXA_DMRG_SANITIZER": "asan-ubsan"
       }
     },
     {
@@ -38,9 +38,9 @@
       "description": "Without the MPO engine: its Python tests would load an instrumented module into a CPython that isn't.",
       "binaryDir": "${sourceDir}/build/cpp-tsan",
       "cacheVariables": {
-        "GPU_DMRG_BUILD_MPO": "OFF",
+        "EXA_DMRG_BUILD_MPO": "OFF",
         "CMAKE_CXX_COMPILER": "clang++",
-        "GPU_DMRG_SANITIZER": "tsan"
+        "EXA_DMRG_SANITIZER": "tsan"
       }
     },
     {
@@ -50,7 +50,7 @@
       "description": "Without the MPO engine: the coverage measures cpp/ only.",
       "binaryDir": "${sourceDir}/build/cpp-coverage",
       "cacheVariables": {
-        "GPU_DMRG_BUILD_MPO": "OFF",
+        "EXA_DMRG_BUILD_MPO": "OFF",
         "CMAKE_BUILD_TYPE": "Coverage"
       }
     }

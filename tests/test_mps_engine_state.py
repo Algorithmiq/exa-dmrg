@@ -47,9 +47,9 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _common import HAVE_COMPOP, HAVE_CUDA
 
-from gpu_dmrg.state import ci as ci_to_mps
-from gpu_dmrg.state import io as mps_io
-from gpu_dmrg.state.mps import CI, ENGINE, ENGINE_ENV, Mps
+from exa_dmrg.state import ci as ci_to_mps
+from exa_dmrg.state import io as mps_io
+from exa_dmrg.state.mps import CI, ENGINE, ENGINE_ENV, Mps
 
 # `_common.requires_engine` is a unittest decorator and this file is plain pytest, so the same
 # condition is spelled as a mark rather than reused.
@@ -108,7 +108,7 @@ def cell():
 def run(cell, max_bond, n_sweeps):
     """(the engine's energy, its 1-RDMs, the exported state) for one run. The state is exported
     before anything is measured, so a measurement pass cannot be what makes it agree."""
-    from gpu_dmrg import _core
+    from exa_dmrg import _core
 
     s = _core.Dmrg(
         cell["h1e"], cell["eri"], cell["ecore"], sum(cell["nelec"]), 0, gpu=True
@@ -254,7 +254,7 @@ def test_it_starts_a_fresh_session_with_its_own_energy(cell, n_sweeps):
     This is also the check that the re-gauged bases are the engine's own convention and not
     merely self-consistent -- `trial_mps` validates sector ordering, sector purity and C^T C = 1,
     and refuses anything else."""
-    from gpu_dmrg import _core
+    from exa_dmrg import _core
 
     e_engine, _, mps, _ = run(cell, LOSSLESS, n_sweeps)
     s = _core.Dmrg(
@@ -294,7 +294,7 @@ def rdm_energy(cell, s):
 @pytest.fixture(scope="module", params=STORED_SWEEPS)
 def stored(cell, request, tmp_path_factory):
     """A converged run at `STORED`: its energy, its retained state's energy, and the file."""
-    from gpu_dmrg import _core
+    from exa_dmrg import _core
 
     s = _core.Dmrg(
         cell["h1e"], cell["eri"], cell["ecore"], sum(cell["nelec"]), 0, gpu=True
@@ -323,7 +323,7 @@ def test_a_stored_state_has_the_energy_of_the_run_it_came_from(cell, stored):
 def test_a_stored_state_restarts_where_the_run_left_off(cell, stored):
     """A fresh session started from the file is back at the run's energy after one sweep, where
     one cold sweep is not."""
-    from gpu_dmrg import _core
+    from exa_dmrg import _core
 
     def one_sweep(trial):
         s = _core.Dmrg(
@@ -382,7 +382,7 @@ def test_an_env_basis_is_still_refused(cell):
     """The negative control for the whole file: `export_isometries()` gives a basis, so it is
     ENGINE_ENV and refuses to be measured. `export_state()` is a second route, not a relaxation of
     this one."""
-    from gpu_dmrg import _core
+    from exa_dmrg import _core
 
     s = _core.Dmrg(
         cell["h1e"], cell["eri"], cell["ecore"], sum(cell["nelec"]), 0, gpu=True
@@ -398,7 +398,7 @@ def test_an_env_basis_is_still_refused(cell):
 
 
 def test_export_state_needs_a_retained_state(cell):
-    from gpu_dmrg import _core
+    from exa_dmrg import _core
 
     s = _core.Dmrg(
         cell["h1e"], cell["eri"], cell["ecore"], sum(cell["nelec"]), 0, gpu=True
@@ -423,7 +423,7 @@ def test_the_two_engine_routes_overlap_from_site_two_and_not_at_site_one(cell):
     different objects. If this ever started matching, `from_isometries`'s docstring would be wrong
     and so would `export_state()`'s decision to export its own.
     """
-    from gpu_dmrg import _core
+    from exa_dmrg import _core
 
     s = _core.Dmrg(
         cell["h1e"], cell["eri"], cell["ecore"], sum(cell["nelec"]), 0, gpu=True
@@ -454,7 +454,7 @@ def test_the_session_itself_is_accepted_in_place_of_its_dict(cell, n_sweeps, fwd
     """`Mps.from_engine(drv)` asks the session for the state. The dict form stays for a caller
     who wants to read the gauge or the centre as well, and the two must not diverge. Only the
     export it made itself is emptied as it is read; a caller's dict comes back whole."""
-    from gpu_dmrg import _core
+    from exa_dmrg import _core
 
     s = _core.Dmrg(
         cell["h1e"], cell["eri"], cell["ecore"], sum(cell["nelec"]), 0, gpu=True

@@ -103,7 +103,7 @@ def check(root: Path, abis: list[str], variant: str) -> list[str]:
     """
     platform = "darwin" if sys.platform == "darwin" else "linux"
     errors = []
-    package = root / "gpu_dmrg"
+    package = root / "exa_dmrg"
     cores = {
         path.name.split(".")[1]: path
         for path in package.glob("_core.*")
@@ -114,7 +114,7 @@ def check(root: Path, abis: list[str], variant: str) -> list[str]:
             f"the extensions are for {sorted(cores)}, expected {sorted(abis)}"
         )
     bundled = [path.name for path in root.glob("*.libs/*")] + [
-        path.name for path in root.glob("gpu_dmrg/.dylibs/*")
+        path.name for path in root.glob("exa_dmrg/.dylibs/*")
     ]
     forbidden = [
         name

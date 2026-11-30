@@ -40,7 +40,7 @@ structure, spin-resolved values (the `Dmrg` UHF constructor).
 <Callout title="In the code">
 
 Integrals enter through the
-[`Integrals`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/store/renorm_block.hpp) view.
+[`Integrals`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/include/compop/store/renorm_block.hpp) view.
 `ints.h(i, p, s)` and `ints.v(i, j, k, l, s, t)` are the (spin-resolved) accessors every
 formula below uses.
 
@@ -149,7 +149,7 @@ quantum-number sectors, chapter 6: a `BlockSparseOp`). $\hat O^{R}_{ij}$ is one 
 over the *right* block's basis, and the $O(K^2)$ matrices of a family live in an `OpStore`
 keyed by the *left* orbital indices `{i, j}` (plus spin labels). A block therefore "is"
 nothing more than its quantum-number metadata plus these operator matrices:
-[`RenormBlock`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/store/renorm_block.hpp) =
+[`RenormBlock`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/include/compop/store/renorm_block.hpp) =
 `qn`/`secs` (the basis labels) + the creation operators `cre` + the `OpStore`s of the families
 defined below + the block Hamiltonian `H`. The folding sum of @eq-comp-idea is never executed
 term by term during the matvec. For $S$ it is extended by the new orbital during block growth,
@@ -321,7 +321,7 @@ the renormalized block) ⊗ (operator of the site), which [chapter 7](/theory/07
 <Callout title="In the code">
 
 The $\mu$-term list of a bond is emitted by
-[`build_comp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/heff/comp_build.cpp)
+[`build_comp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/heff/comp_build.cpp)
 (`cpp/src/compop/heff/comp_build.cpp`), which hands a spin-adapted bond to `build_comp_su2`
 (`cpp/src/compop/heff/matvec_su2.cpp`). Both take the coupling terms from the same emitters in
 `cpp/src/compop/heff/term_emit.hpp`. `emit_pair_terms` walks the canonical half
@@ -331,13 +331,13 @@ $B_{ii} \otimes Q_{ii}$ once). The weights and partners come from `SymmetryRules
 the spin-adapted $Q'$ holds half of the sum of a pair, so its terms carry weight 2 and the
 diagonal ones a partner as well. An operator of a half of the chain is a `DotOp`, a list of
 factors `Fac`
-([`cpp/include/compop/algebra/dotblocks.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/algebra/dotblocks.hpp)),
+([`cpp/include/compop/algebra/dotblocks.hpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/include/compop/algebra/dotblocks.hpp)),
 built by `build_sys_dotblocks` and `build_env_dotblocks`. `emit_s_terms` emits the one-index
 coupling $a^\dagger_i \otimes S_i$ with $+1$ and $S_i \otimes a^\dagger_i$ with $-1$ (a
 fermionic reordering sign, `SymmetryRules::s_env_sign`). In the spin-adapted coupling the
 second sign is $+1$, because coupling the two tensors of rank ½ in the other order gives the
 sign back. Each emitted
-[`HTerm`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/heff/term_list.hpp)
+[`HTerm`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/include/compop/heff/term_list.hpp)
 carries the operand pointers, the weight $\zeta_\mu$, and the parity flags chapter 7 consumes.
 
 </Callout>
@@ -356,8 +356,8 @@ $K_\text{short}^2$ term count, and decides per bond, in both symmetries:
 <Callout title="In the code">
 
 The rule is `sys_normal_at`
-([`cpp/include/compop/memory/shape.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/memory/shape.hpp)).
-[`BondOps::build`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/sweep/bond_ops.cpp)
+([`cpp/include/compop/memory/shape.hpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/include/compop/memory/shape.hpp)).
+[`BondOps::build`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/sweep/bond_ops.cpp)
 passes its result as `sys_normal` to `build_comp`, and on to `build_comp_su2` in a
 spin-adapted run. The per-bond header (profiling ≥ 2) prints `sys-normal(NC)` /
 `env-normal(CN)`.
@@ -376,7 +376,7 @@ an $A$ is the same matrix with the opposite sign, the partner of a $B$ its trans
 
 The stores are `OpStore` members of `RenormBlock` keyed `{i, j, s, t}`
 (`A`, `B`, `P`, `Q`) and `{i, s}` (`S`).
-[`fetch_A` / `fetch_B`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/store/renorm_block.hpp)
+[`fetch_A` / `fetch_B`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/include/compop/store/renorm_block.hpp)
 resolve *any* index pair to the canonical stored operator plus a sign / transpose flag. The
 same economy applies to the elementary operators: the annihilation operators are the
 transposes of the creation operators (real bases), so only `cre` is written to disk and `des`
@@ -388,9 +388,9 @@ $P/Q$ are not carried from bond to bond. Because $P, Q$ are *linear* in the stor
 can be formed at the consuming bond from the renormalized $A, B$: renormalizing them is
 equivalent to forming them from the renormalized inputs. The forming is one
 weight-matrix-times-stacked-blocks GEMM per output sector pair
-([`form_comp_P_gpu` / `form_comp_Q_gpu` → `wastack_gpu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/algebra/comp_pq_forming.cpp),
+([`form_comp_P_gpu` / `form_comp_Q_gpu` → `wastack_gpu`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/algebra/comp_pq_forming.cpp),
 `cpp/src/compop/algebra/comp_pq_forming.cpp`), triggered per bond by `BondOps::ensure_block_pq()`
-([`cpp/src/compop/sweep/bond_ops.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/sweep/bond_ops.cpp)).
+([`cpp/src/compop/sweep/bond_ops.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/sweep/bond_ops.cpp)).
 This removes $P$ and $Q$ from the stored data of every block
 ([chapter 10](/theory/10-memory#sec-mem-ooc)). The per-sweep forming cost is printed as
 `[pqform]`.
@@ -416,11 +416,11 @@ which then applies the coupling terms of its rows
 <Callout title="In the code">
 
 The groups are built by `pq_groups` (`pq_groups_u1_p`, `pq_groups_u1_q`, `pq_groups_su2`) in
-[`cpp/src/compop/algebra/comp_pq_forming.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/algebra/comp_pq_forming.cpp)
+[`cpp/src/compop/algebra/comp_pq_forming.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/algebra/comp_pq_forming.cpp)
 and formed by `form_pq_groups`, with the scalars of the spin-adapted operators from
 `SU2Coeffs` (`cpp/include/compop/core/explicit_su2.hpp`). The complementary $S$ is formed and
 completed by `comp_S_region_reduce`
-([`cpp/src/compop/heff/comp_s.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/heff/comp_s.cpp)),
+([`cpp/src/compop/heff/comp_s.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/heff/comp_s.cpp)),
 in a spin-adapted run through `comp_S_facs_su2_gpu_reduced`. The division of its keys by rows
 is the setting `s_split` (`COMPOP_S_SPLIT`).
 

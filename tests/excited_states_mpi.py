@@ -89,7 +89,7 @@ def fci_reference(cell, nroots):
 
 
 def session(cell, k, gpu, comm, sym="u1", two_sz=0):
-    from gpu_dmrg import _core
+    from exa_dmrg import _core
 
     kw = {"gpu": gpu, "nroots": k, "n_threads": 2, "comm": comm, "tuning": dict(TIGHT)}
     if gpu:

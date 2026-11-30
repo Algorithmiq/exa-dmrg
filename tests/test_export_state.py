@@ -42,7 +42,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _common import HAVE_COMPOP, HAVE_CUDA
 
-from gpu_dmrg.state.mps import ENGINE, ENGINE_ENV, Mps
+from exa_dmrg.state.mps import ENGINE, ENGINE_ENV, Mps
 
 pytestmark = pytest.mark.skipif(
     not (HAVE_CUDA and HAVE_COMPOP),
@@ -93,7 +93,7 @@ def solve(cell, reorder="off", ci_guess=None):
     """One converged CASCI through DMRGCI. Returns (energy, the solver)."""
     from pyscf import lib, mcscf
 
-    from gpu_dmrg_scf import DMRGCI
+    from exa_dmrg.scf import DMRGCI
 
     mc = mcscf.CASCI(cell["mf"], cell["norb"], cell["nelec"])
     mc.verbose = 0
@@ -204,7 +204,7 @@ def test_the_cas_object_exports_through_its_solver(cell):
     """`_install` attaches it, so this is the only thing that says DMRGSCF/DMRGCASCI carry it."""
     from pyscf import lib
 
-    from gpu_dmrg_scf import DMRGCASCI
+    from exa_dmrg.scf import DMRGCASCI
 
     mc = DMRGCASCI(
         cell["mf"],
@@ -235,7 +235,7 @@ def test_the_exported_state_starts_a_fresh_run_at_its_own_energy(cell, solved):
 
 
 def test_exporting_before_a_run_says_what_is_missing(cell):
-    from gpu_dmrg_scf import DMRGCI
+    from exa_dmrg.scf import DMRGCI
 
     sol = DMRGCI(cell["mol"], max_bond=LOSSLESS)
     with pytest.raises(RuntimeError, match="no MPS is retained"):

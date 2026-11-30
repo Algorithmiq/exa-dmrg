@@ -28,7 +28,7 @@ results without an error. So on macOS `just test` runs pytest twice, with the sa
    `pytest-block2.xml`.
 
 A path or a node ID goes only to the process that runs its module. The recipe fails if either
-process fails. The variable `GPU_DMRG_BLOCK2_TESTS` (`exclude` or `only`) selects the modules of
+process fails. The variable `EXA_DMRG_BLOCK2_TESTS` (`exclude` or `only`) selects the modules of
 each process. A plain `pytest` on macOS skips the block2 modules, unless `KMP_DUPLICATE_LIB_OK` is
 set. On Linux, block2 and the engine share the system's runtime, and `just test` runs one process.
 
@@ -78,7 +78,7 @@ The merge queue runs the full tier on top of `main` before it merges a pull requ
 After the merge, `main` runs the fast tier: it fills the caches that the pull requests read, and publishes its results.
 Without a merge queue rule on `main`, or when GitHub doesn't answer, a push to `main` runs the full tier: the [next steps](next-steps.md) turn the queue on.
 
-To run the full tier on a branch, use **Actions → Test gpu-dmrg → Run workflow**, or:
+To run the full tier on a branch, use **Actions → Test exa-dmrg → Run workflow**, or:
 
 ```bash
 gh workflow run test.yml --ref my-branch -f tier=full
@@ -137,7 +137,7 @@ See the result:
 * in Codecov, which gets the report of each language from the job, with a flag per language,
   and comments on the pull request ([setup](going-open-source.md))
 
-The C++ code has its own tests in `cpp/tests/`, which `GPU_DMRG_BUILD_TESTS=ON just build` builds in
+The C++ code has its own tests in `cpp/tests/`, which `EXA_DMRG_BUILD_TESTS=ON just build` builds in
 the build tree of the extension, and `just test-cpp` runs with `ctest`.
 The job `coverage` measures the coverage of the C++ code from these tests and the Python tests.
 The jobs `asan-ubsan`, `asan-ubsan-python`, `tsan` and `clang-tidy` of `qa.yml` run the sanitizers

@@ -17,7 +17,7 @@
 """The size of a CUDA build's Ninja job pool, from the memory the build may use.
 
 CMakeLists.txt runs it at every configure of a CUDA build, with the build's interpreter
-(GPU_DMRG_CUDA_BUILD_JOBS=0, the default):
+(EXA_DMRG_CUDA_BUILD_JOBS=0, the default):
 
     python tools/build_jobs.py --job-mib <MiB>
 

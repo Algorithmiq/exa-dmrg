@@ -22,10 +22,10 @@ uv pip list --python "$python"
 
 cd "$project"
 "$python" - <<'EOF'
-import gpu_dmrg
+import exa_dmrg
 
-print("GPUs:", gpu_dmrg.gpu_device_count())
-assert gpu_dmrg.gpu_device_count() > 0, "the wheel sees no GPU"
+print("GPUs:", exa_dmrg.gpu_device_count())
+assert exa_dmrg.gpu_device_count() > 0, "the wheel sees no GPU"
 EOF
 "$python" -m pytest tests -m "not slow" -p no:cacheprovider -o log_cli=true
 "$scratch/venv/bin/mpiexec" -n 2 "$python" tests/comm_self_mpi.py

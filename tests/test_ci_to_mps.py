@@ -45,9 +45,9 @@ import itertools
 import numpy as np
 import pytest
 
-from gpu_dmrg.reorder import invert_order, reorder_integrals
-from gpu_dmrg.state import ci as ci_to_mps
-from gpu_dmrg.state.ci import (
+from exa_dmrg.reorder import invert_order, reorder_integrals
+from exa_dmrg.state import ci as ci_to_mps
+from exa_dmrg.state.ci import (
     QLOC,
     dets_to_mps,
     mps_amplitude,

@@ -37,9 +37,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _common import HAVE_COMPOP, HAVE_CUDA
 from pyblock2.driver.core import DMRGDriver, SymmetryTypes
 
-from gpu_dmrg.state import ci as ci_to_mps
-from gpu_dmrg.state import io as mps_io
-from gpu_dmrg.state.mps import Mps
+from exa_dmrg.state import ci as ci_to_mps
+from exa_dmrg.state import io as mps_io
+from exa_dmrg.state.mps import Mps
 
 pytestmark = pytest.mark.skipif(
     not (HAVE_CUDA and HAVE_COMPOP),
@@ -132,7 +132,7 @@ def from_block2(drv, ket, norb):
 
 @pytest.fixture(scope="module", params=CELLS, ids=[c[0] for c in CELLS])
 def case(request, tmp_path_factory):
-    from gpu_dmrg import _core
+    from exa_dmrg import _core
 
     name, atom, spin = request.param
     c = integrals(atom, spin)

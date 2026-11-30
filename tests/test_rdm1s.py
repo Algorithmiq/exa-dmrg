@@ -47,7 +47,7 @@ import numpy as np
 from _common import rdm_energy_residual, rdm_tolerance, requires_engine
 from pyscf import gto, mcscf, scf
 
-from gpu_dmrg_scf import DMRGCI
+from exa_dmrg.scf import DMRGCI
 
 
 def casci_rdm1s(mf, norb, nelec):
@@ -60,7 +60,7 @@ def casci_rdm1s(mf, norb, nelec):
 
 
 def dmrgci_rdm1s(mf, norb, nelec):
-    """DMRG-CASCI: the same quantity through gpu_dmrg_scf."""
+    """DMRG-CASCI: the same quantity through exa_dmrg.scf."""
     mc = mcscf.CASCI(mf, norb, nelec)
     mc.fcisolver = DMRGCI(mf.mol, max_bond=500, e_conv=1e-10)
     mc.kernel()

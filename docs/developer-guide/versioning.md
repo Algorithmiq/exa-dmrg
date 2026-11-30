@@ -1,6 +1,6 @@
 # Versioning scheme
 
-`gpu-dmrg` follows [semantic versioning] and [PEP440] for its version numbers.
+`exa-dmrg` follows [semantic versioning] and [PEP440] for its version numbers.
 
 You don't set the version by hand: the release bot does it for each release (see
 [Releasing](releasing.md)). Versions count from the newest final tag, so a new project,
@@ -10,11 +10,11 @@ e.g. `0.2.0rc1`.
 We use [setuptools-scm], through the `setuptools_scm` metadata provider of
 scikit-build-core, to compute unambiguous version numbers for any revision on any
 branch, either pushed or in local development. The version is written to
-`src/gpu_dmrg/_version.py` when the package is built.
+`src/exa_dmrg/_version.py` when the package is built.
 We adopt the default
 [convention](https://setuptools-scm.readthedocs.io/en/latest/usage/#default-versioning-scheme) in [setuptools-scm].
 
-The version number can be obtained as `gpu_dmrg.__version__` and it will look
+The version number can be obtained as `exa_dmrg.__version__` and it will look
 something like `0.2.1.dev1151+g51faf286.d20231003`:
 
 * The first part `X.Y.Z` is the _current latest tag_ with the rightmost version

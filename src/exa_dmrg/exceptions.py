@@ -12,17 +12,18 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Post-run diagnostics for a DMRG-CASSCF/CASCI object. PySCF never calls any of this.
-
-    from gpu_dmrg.analysis import analyze_convergence, rdm_energy_residual
-
-``convergence``  did the run converge, or did it stop somewhere
-``residual``     do the measured RDMs reproduce the energy
-"""
+"""The exceptions of exa_dmrg."""
 
 from __future__ import annotations
 
-from .convergence import analyze_convergence
-from .residual import rdm_energy_residual
 
-__all__ = ["analyze_convergence", "rdm_energy_residual"]
+class MPIUnavailableError(ImportError):
+    """mpi4py finds no MPI library, which the engine needs even on one rank."""
+
+
+class MPIAbiMismatchError(ImportError):
+    """mpi4py loads an MPI library whose ABI family this wheel has no extension for."""
+
+
+class MixedInstallError(ImportError):
+    """The package holds the files of more than one of exa-dmrg, exa-dmrg-cu12 and exa-dmrg-cu13."""

@@ -1,25 +1,25 @@
 Bootstrap: docker
 From: nvidia/cuda:12.6.2-devel-ubuntu24.04
-# H100 (sm_90) image for the Hartree "Coombs" cluster — the sibling of gpu_dmrg.def (A100/sm_80,
+# H100 (sm_90) image for the Hartree "Coombs" cluster — the sibling of exa_dmrg.def (A100/sm_80,
 # Leonardo). TWO differences from that one:
-#  • GPU_DMRG_CUDA_ARCH=90 (H100 = compute capability 9.0) instead of 80.
+#  • EXA_DMRG_CUDA_ARCH=90 (H100 = compute capability 9.0) instead of 80.
 #  • NO NCCL downgrade. Leonardo needed NCCL pinned to 2.19.3+cuda12.2 because its 535 driver is
 #    CUDA-12.2-max and the stock 2.2x+cuda12.6 NCCL calls 12.3+ driver-API symbols it lacks. An H100
 #    cluster runs a recent driver (H100 needs >= 525 for CUDA 12.0; in practice >= 550), so the
 #    stock NCCL that ships with the 12.6 base works as-is. If a run ever dies with
 #    "ncclCommInitRank: insufficient driver", check the driver (`nvidia-smi`) and, if it is old,
-#    apply the same downgrade block gpu_dmrg.def uses.
+#    apply the same downgrade block exa_dmrg.def uses.
 # singularity --nv binds the raw host driver; host CUDA modules are irrelevant.
 #
 # Build (on a machine with singularity/apptainer + fakeroot + an sm_90-capable nvcc, from REPO ROOT):
-#     singularity build --fakeroot gpu_dmrg_h100.sif gpu_dmrg_h100.def
+#     singularity build --fakeroot exa_dmrg_h100.sif exa_dmrg_h100.def
 # (nvcc 12.6 cross-compiles for sm_90 without an H100 present.)
 # Run (needs --nv; -u so output flushes immediately):
-#     singularity exec --nv gpu_dmrg_h100.sif python -u your_driver.py
+#     singularity exec --nv exa_dmrg_h100.sif python -u your_driver.py
 #
 # MPI: the engine is MPI-parallel (mpi4py comm= kwarg; one rank = serial). The image carries Ubuntu
 # OpenMPI 4.1 + mpi4py. Single-node launch: run the container's own mpirun (no host MPI needed):
-#     singularity exec --nv gpu_dmrg_h100.sif mpirun -np <ranks> --bind-to none python -u your_driver.py
+#     singularity exec --nv exa_dmrg_h100.sif mpirun -np <ranks> --bind-to none python -u your_driver.py
 # Map one GPU per rank via gpu_device=<local rank>.
 
 %arguments
@@ -28,14 +28,14 @@ From: nvidia/cuda:12.6.2-devel-ubuntu24.04
     VERSION=0+unknown
 
 %files
-    CMakeLists.txt   /opt/gpu-dmrg/CMakeLists.txt
-    CMakePresets.json /opt/gpu-dmrg/CMakePresets.json
-    pyproject.toml   /opt/gpu-dmrg/pyproject.toml
-    README.md        /opt/gpu-dmrg/README.md
-    cmake            /opt/gpu-dmrg/cmake
-    cpp              /opt/gpu-dmrg/cpp
-    src              /opt/gpu-dmrg/src
-    tools/gemm_replay /opt/gpu-dmrg/tools/gemm_replay
+    CMakeLists.txt   /opt/exa-dmrg/CMakeLists.txt
+    CMakePresets.json /opt/exa-dmrg/CMakePresets.json
+    pyproject.toml   /opt/exa-dmrg/pyproject.toml
+    README.md        /opt/exa-dmrg/README.md
+    cmake            /opt/exa-dmrg/cmake
+    cpp              /opt/exa-dmrg/cpp
+    src              /opt/exa-dmrg/src
+    tools/gemm_replay /opt/exa-dmrg/tools/gemm_replay
 
 %post
     set -e
@@ -58,9 +58,9 @@ From: nvidia/cuda:12.6.2-devel-ubuntu24.04
 
     # Build and install the package with its extension for sm_90: nvcc cross-compiles without a
     # GPU present. Two build jobs keep the memory of the build in bounds.
-    cd /opt/gpu-dmrg
-    SETUPTOOLS_SCM_PRETEND_VERSION_FOR_GPU_DMRG="{{ VERSION }}" pip install --no-cache-dir . \
-        -Ccmake.define.GPU_DMRG_USE_CUDA=ON -Ccmake.define.GPU_DMRG_CUDA_ARCH=90 -Cbuild.tool-args=-j2
+    cd /opt/exa-dmrg
+    SETUPTOOLS_SCM_PRETEND_VERSION_FOR_EXA_DMRG="{{ VERSION }}" pip install --no-cache-dir . \
+        -Ccmake.define.EXA_DMRG_USE_CUDA=ON -Ccmake.define.EXA_DMRG_CUDA_ARCH=90 -Cbuild.tool-args=-j2
 
 %environment
     export PATH=/opt/venv/bin:$PATH
@@ -70,14 +70,14 @@ From: nvidia/cuda:12.6.2-devel-ubuntu24.04
 
 %runscript
     echo "This image is a runtime only (H100/sm_90). Run your driver script through it, e.g.:"
-    echo "    singularity exec --nv gpu_dmrg_h100.sif python -u your_driver.py"
+    echo "    singularity exec --nv exa_dmrg_h100.sif python -u your_driver.py"
 
 %labels
-    Application  gpu-dmrg compop GPU runtime (gpu_dmrg._core sm_90 + pyscf)
+    Application  exa-dmrg compop GPU runtime (exa_dmrg._core sm_90 + pyscf)
     CUDA_Arch    sm_90 (H100)
 
 %help
     H100/sm_90 runtime for compop block-sparse + GPU DMRG (Hartree "Coombs"). Copy your driver script
     next to the image and run it through the container:
-        singularity exec --nv gpu_dmrg_h100.sif python -u your_driver.py
+        singularity exec --nv exa_dmrg_h100.sif python -u your_driver.py
     Per-sweep energy/timings/memory summaries are printed on stderr (set profiling=1/2/3).

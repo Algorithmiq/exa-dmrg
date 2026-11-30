@@ -29,10 +29,10 @@ for mpi in mpich openmpi; do
   python - "$mpi" <<'EOF'
 import sys
 
-import gpu_dmrg._core as core
+import exa_dmrg._core as core
 
 assert f"_core.{sys.argv[1]}." in core.__file__, core.__file__
-print("gpu_dmrg._core:", core.__file__)
+print("exa_dmrg._core:", core.__file__)
 EOF
   python -m pytest tests -m "not slow" -n logical --dist loadscope -p no:cacheprovider
   "$bin/mpiexec" -n 2 python tests/comm_self_mpi.py

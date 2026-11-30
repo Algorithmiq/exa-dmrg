@@ -1124,7 +1124,7 @@ if __name__ == "__main__":
     # And the reordering sign, which is the other convention that fails silently: permuting the
     # determinants and permuting them back has to return the input exactly.
     order = np.array([2, 0, 5, 1, 4, 3])
-    from gpu_dmrg.reorder import invert_order as _inv
+    from exa_dmrg.reorder import invert_order as _inv
 
     back = reorder_dets(reorder_dets(dets, order), _inv(order))
     print("reorder round trip exact:", sorted(back) == sorted(dets))  # noqa: T201

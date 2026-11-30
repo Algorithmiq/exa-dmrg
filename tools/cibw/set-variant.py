@@ -16,8 +16,8 @@
 
     python tools/cibw/set-variant.py cu12
 
-The CUDA wheels are packages of their own, gpu-dmrg-cu12 and gpu-dmrg-cu13, which install the
-same `gpu_dmrg` and depend on NVIDIA's wheels of the CUDA libraries: the dependency group of the
+The CUDA wheels are packages of their own, exa-dmrg-cu12 and exa-dmrg-cu13, which install the
+same `exa_dmrg` and depend on NVIDIA's wheels of the CUDA libraries: the dependency group of the
 same name in pyproject.toml, which uv.lock and the license check know. A package's name can't
 come from the build, so this rewrites pyproject.toml: the name, the dependencies and the `gpu`
 extra.
@@ -53,7 +53,7 @@ def rewrite(text: str, variant: str) -> str:
         raise SystemExit(msg)
     added = "".join(f'  "{requirement}",\n' for requirement in group)
     replacements = [
-        (r'^name = "gpu_dmrg"$', f'name = "gpu-dmrg-{variant}"'),
+        (r'^name = "exa_dmrg"$', f'name = "exa-dmrg-{variant}"'),
         (r"^dependencies = \[\n", f"dependencies = [\n{added}"),
         (r'^gpu = \["cupy-cuda12x[^"]*"\]$', f'gpu = ["{VARIANTS[variant]}"]'),
     ]

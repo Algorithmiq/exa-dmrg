@@ -14,7 +14,7 @@
 
 // Trial-MPS gate (Session::export_isometries / trial_mps): an isometry chain from outside the
 // engine becomes the warm-up's. This is the landing site for a CI/CISD starting guess
-// (Li 2021 §2.2) — gpu_dmrg.state.ci converts a CI wavefunction into a chain with dense sites, which
+// (Li 2021 §2.2) — exa_dmrg.state.ci converts a CI wavefunction into a chain with dense sites, which
 // state::from_dense turns into the engine's block-sparse state::Mps — so the engine side is gated
 // on its own, without pyscf in the loop.
 //

@@ -19,7 +19,7 @@
 // strings) — plus the helpers every SU(2) gate needs: locating the directory, and turning an
 // exported reduced operator into the engine's (bra sector, ket sector) -> matrix form.
 //
-// The directory comes from the environment variable GPU_DMRG_SU2_REF_DIR, which the test registration
+// The directory comes from the environment variable EXA_DMRG_SU2_REF_DIR, which the test registration
 // sets. A missing table is an error, never a skip.
 
 #include <cctype>
@@ -215,11 +215,11 @@ private:
     }
 };
 
-// Load one table from the directory in GPU_DMRG_SU2_REF_DIR.
+// Load one table from the directory in EXA_DMRG_SU2_REF_DIR.
 inline Value load(const std::string& name) {
-    const char* env = std::getenv("GPU_DMRG_SU2_REF_DIR");
+    const char* env = std::getenv("EXA_DMRG_SU2_REF_DIR");
     if (!env)
-        throw std::runtime_error("GPU_DMRG_SU2_REF_DIR is not set");
+        throw std::runtime_error("EXA_DMRG_SU2_REF_DIR is not set");
     const std::string path = std::string(env) + "/" + name;
     std::ifstream f(path);
     if (!f)

@@ -36,8 +36,8 @@ import numpy as np
 from _common import requires_engine_cpu
 from pyscf import fci, gto, mcscf, scf
 
-from gpu_dmrg.reorder import invert_order, reorder_integrals
-from gpu_dmrg_scf import DMRGCI, analyze_convergence
+from exa_dmrg.reorder import invert_order, reorder_integrals
+from exa_dmrg.scf import DMRGCI, analyze_convergence
 
 mol = gto.M(atom="N 0 0 0; N 0 0 1.1", basis="sto-3g", verbose=0)
 mf = scf.RHF(mol).run()

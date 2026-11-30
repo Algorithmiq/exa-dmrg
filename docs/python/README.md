@@ -1,13 +1,13 @@
-# Installing `gpu_dmrg_scf` — the PySCF DMRGCI / DMRGSCF interface
+# Installing `exa_dmrg.scf` — the PySCF DMRGCI / DMRGSCF interface
 
-`gpu_dmrg_scf` lets stock `mcscf.CASCI` / `CASSCF` / `UCASCI` / `UCASSCF` use the `compop`
+`exa_dmrg.scf` lets stock `mcscf.CASCI` / `CASSCF` / `UCASCI` / `UCASSCF` use the `compop`
 GPU DMRG engine as their FCI solver, the way [pyscf/dmrgscf][dmrgscf] swaps in
-Block/StackBlock. It is pure Python — [gpu_dmrg/pyscf/](../../src/gpu_dmrg/pyscf) is the interface, with
-the rest of the `gpu_dmrg` package beside it (listed in [§2](#2-the-interface)); the
-compute lives in the `gpu_dmrg._core` C++/CUDA extension built by CMake.
+Block/StackBlock. It is pure Python — [exa_dmrg/pyscf/](../../src/exa_dmrg/pyscf) is the interface, with
+the rest of the `exa_dmrg` package beside it (listed in [§2](#2-the-interface)); the
+compute lives in the `exa_dmrg._core` C++/CUDA extension built by CMake.
 
-One install provides both: scikit-build-core builds the **extension** `gpu_dmrg._core` with
-CMake and installs it inside the package, next to the **interface** `gpu_dmrg_scf`.
+One install provides both: scikit-build-core builds the **extension** `exa_dmrg._core` with
+CMake and installs it inside the package, next to the **interface** `exa_dmrg.scf`.
 
 > **Looking for the user-facing documentation?** The rendered
 > **[PySCF interface](../../docs/content/docs/pyscf.mdx)** chapter of the docs site is the narrative reference —
@@ -40,9 +40,9 @@ Without uv, `pip install .` from the checkout builds and installs the same packa
 active environment.
 
 - The options of the CMake build go through scikit-build-core:
-  `SKBUILD_CMAKE_DEFINE="GPU_DMRG_USE_CUDA=OFF;GPU_DMRG_CUDA_ARCH=80" uv sync`, or
-  `pip install . -Ccmake.define.GPU_DMRG_CUDA_ARCH=80`.
-- `GPU_DMRG_CUDA_ARCH` defaults to `native`. Set it explicitly to cross-compile or when
+  `SKBUILD_CMAKE_DEFINE="EXA_DMRG_USE_CUDA=OFF;EXA_DMRG_CUDA_ARCH=80" uv sync`, or
+  `pip install . -Ccmake.define.EXA_DMRG_CUDA_ARCH=80`.
+- `EXA_DMRG_CUDA_ARCH` defaults to `native`. Set it explicitly to cross-compile or when
   `native` misdetects: `86` (RTX 3090), `80` (A100), `90` (H100).
 - If `nvcc` rejects your default compiler (CUDA 12.0 refuses GCC > 12, and many distros
   default to 13+), pin **both** the C++ and the nvcc host pass so one libstdc++ is used
@@ -60,52 +60,48 @@ active environment.
 `Mps.dets(device="gpu")` needs; the engine does not.
 
 **Editable on purpose.** `just build` installs the package editable, so edits to
-`src/gpu_dmrg/` take effect with no reinstall. `uv sync` rebuilds the extension when a C++ or
+`src/exa_dmrg/` take effect with no reinstall. `uv sync` rebuilds the extension when a C++ or
 CMake file changes.
 
-**One package, one module per concern.** The split rule is that code goes in `gpu_dmrg.pyscf`
+**One package, one module per concern.** The split rule is that code goes in `exa_dmrg.pyscf`
 only if it touches a PySCF API *and* is part of the fcisolver surface; everything else has its
 own module, so the interface package is the interface and nothing else.
 
 | module | holds | imports pyscf? |
 |---|---|---|
-| `gpu_dmrg.pyscf.fcisolver` | `DMRGCI`, the integral normalizers, the default scratch root | yes |
-| `gpu_dmrg.pyscf.shortcuts` | `DMRGSCF`/`DMRGCASCI` | yes |
-| `gpu_dmrg.pyscf.sync` | `sync_orbitals` and the CAS-object hooks that keep every rank on rank 0's orbitals | yes |
-| `gpu_dmrg.pyscf.spin` | `spin_square` of the whole CAS wavefunction | yes |
-| `gpu_dmrg.pyscf.guess` | the internal (U)CISD and the `ci_guess` form adapter | yes |
-| `gpu_dmrg.analysis` | `analyze_convergence`, `rdm_energy_residual` | yes |
-| `gpu_dmrg.fcidump` | writing an active space out for an external SCI solver | yes |
-| `gpu_dmrg.launch` | the launcher and the communicator a run uses | no |
-| `gpu_dmrg.reorder` | orbital-order algebra for analysis (`ordering_cost`, `reorder_integrals`, `invert_order`); the engine chooses and applies the order | no |
-| `gpu_dmrg._engine` | importing the built extension | no |
-| `gpu_dmrg.state.ci` | CI wavefunction → right-canonical isometries | no |
-| `gpu_dmrg.state.io` | the block-sparse MPS file — save/load | no |
-| `gpu_dmrg.state.mps` | the `Mps` object over the tensors and the QN tables | no |
-| `gpu_dmrg.state.dets` | a converged MPS read back out as its leading determinants | no |
-| `gpu_dmrg.state.quimb` | the MPS as a quimb network of symmray arrays, and back | no |
+| `exa_dmrg.pyscf.fcisolver` | `DMRGCI`, the integral normalizers, the default scratch root | yes |
+| `exa_dmrg.pyscf.shortcuts` | `DMRGSCF`/`DMRGCASCI` | yes |
+| `exa_dmrg.pyscf.sync` | `sync_orbitals` and the CAS-object hooks that keep every rank on rank 0's orbitals | yes |
+| `exa_dmrg.pyscf.spin` | `spin_square` of the whole CAS wavefunction | yes |
+| `exa_dmrg.pyscf.guess` | the internal (U)CISD and the `ci_guess` form adapter | yes |
+| `exa_dmrg.analysis` | `analyze_convergence`, `rdm_energy_residual` | yes |
+| `exa_dmrg.fcidump` | writing an active space out for an external SCI solver | yes |
+| `exa_dmrg.launch` | the launcher and the communicator a run uses | no |
+| `exa_dmrg.reorder` | orbital-order algebra for analysis (`ordering_cost`, `reorder_integrals`, `invert_order`); the engine chooses and applies the order | no |
+| `exa_dmrg._engine` | importing the built extension | no |
+| `exa_dmrg.state.ci` | CI wavefunction → right-canonical isometries | no |
+| `exa_dmrg.state.io` | the block-sparse MPS file — save/load | no |
+| `exa_dmrg.state.mps` | the `Mps` object over the tensors and the QN tables | no |
+| `exa_dmrg.state.dets` | a converged MPS read back out as its leading determinants | no |
+| `exa_dmrg.state.quimb` | the MPS as a quimb network of symmray arrays, and back | no |
 
-`gpu_dmrg` re-exports the fcisolver surface, so `from gpu_dmrg import DMRGCI, spin_square`
+`exa_dmrg` re-exports the fcisolver surface, so `from exa_dmrg import DMRGCI, spin_square`
 resolves. It also forwards `Dmrg` and the engine's module functions to the extension, which it
-loads on first use (`from gpu_dmrg import Dmrg`). Further, `gpu_dmrg.pyscf`, `gpu_dmrg.analysis` and `gpu_dmrg.state` (`Mps`) re-export their
-public names. `gpu_dmrg.scf` is an alias that re-exports `gpu_dmrg.pyscf` with the helpers it
-uses, public and private, so `from gpu_dmrg.scf import launcher_size, spin_square,
+loads on first use (`from exa_dmrg import Dmrg`). Further, `exa_dmrg.pyscf`, `exa_dmrg.analysis` and `exa_dmrg.state` (`Mps`) re-export their
+public names. `exa_dmrg.scf` is an alias that re-exports `exa_dmrg.pyscf` with the helpers it
+uses, public and private, so `from exa_dmrg.scf import launcher_size, spin_square,
 analyze_convergence` resolves too. `launch`, `reorder`, `_engine` and the `state` modules import
-neither `pyscf` nor `gpu_dmrg._core` at module scope.
+neither `pyscf` nor `exa_dmrg._core` at module scope.
 
-`gpu_dmrg_scf` stays as a top-level shim: it rebinds `sys.modules` to `gpu_dmrg.scf`, so
-`import gpu_dmrg_scf` hands back that same module object and every existing import and
-attribute keeps working. `mock.patch.object` replaces a name only where it is looked up: to
-swap the extension the solver loads, patch `gpu_dmrg.pyscf.fcisolver._import_compop`, not the
-alias. It is the only top-level name installed — before the
-package, all six went in flat and claimed `utils`, `ci_guess`, `ci_to_mps` and `dmrg_analysis`
-in whatever environment they landed in.
+`mock.patch.object` replaces a name only where it is looked up: to swap the extension the
+solver loads, patch `exa_dmrg.pyscf.fcisolver._import_compop`, not the alias `exa_dmrg.scf`.
+`exa_dmrg` is the only top-level name installed.
 
 A module with a `__main__` demo runs with `-m`, since the imports inside the package are
 relative:
 
 ```bash
-uv run python -m gpu_dmrg.state.ci
+uv run python -m exa_dmrg.state.ci
 ```
 
 `unrestricted_FCIDUMP` is the outbound half of the starting-guess path: it writes an active
@@ -115,14 +111,14 @@ and `(eri_aa, eri_ab, eri_bb)` that `UCASCI.get_h1eff()`/`get_h2eff()` return, n
 between.
 
 ```python
-from gpu_dmrg.fcidump import unrestricted_FCIDUMP
+from exa_dmrg.fcidump import unrestricted_FCIDUMP
 
 mc = mcscf.UCASCI(mf, ncas, nelecas)
 h1, ecore = mc.get_h1eff()
 unrestricted_FCIDUMP(h1, mc.get_h2eff(), nelecas, "active.FCIDUMP", h0=ecore)
 ```
 
-It is a separate module rather than part of `gpu_dmrg_scf` because it shares nothing with the
+It is a separate module rather than part of `exa_dmrg.scf` because it shares nothing with the
 fcisolver — no engine import, no session, no MPI — and because the format it writes is **SBD's**,
 not one this engine reads: spin-orbital labels alternate spin every index (1,2 = orbital 0
 alpha/beta), which is *not* the contiguous alpha-block-then-beta-block convention Qiskit and most
@@ -131,18 +127,17 @@ happily and answers wrongly, so it is round-trip gated by
 [tests/test_unrestricted_fcidump.py](../../tests/test_unrestricted_fcidump.py) against a
 parser that places values by permutational symmetry rather than replaying the writer's loops.
 
-## 3. How `gpu_dmrg._core` is located
+## 3. How `exa_dmrg._core` is located
 
 The interface imports the extension lazily, on the first `kernel()` call, as
-`gpu_dmrg._core`, which step 1 installed inside the package. No environment variables are
-needed. `DMRGCI.module_path` and `COMPOP_MODULEPATH`, which pointed at a CMake build
-directory, are deprecated and ignored: setting either emits a `DeprecationWarning`.
+`exa_dmrg._core`, which step 1 installed inside the package. No environment variables are
+needed.
 
 ## 4. Verify
 
 ```bash
 uv run python -c "
-import gpu_dmrg_scf as G
+import exa_dmrg.scf as G
 print('interface:', G.__file__)
 print('extension:', G._import_compop().__file__)
 print('version:  ', G._import_compop().version())
@@ -364,7 +359,7 @@ bond-dimension ladder, get the verdict and the dw-extrapolation, and diff two ru
   ([test_approx_schedule.py](../../tests/test_approx_schedule.py)). `test_contract.py`
   proves `approx_kernel` exists and binds; nothing proved it was *cheaper*. A solver whose
   `approx_kernel` quietly ran the full schedule passes every existing test and every energy
-  assertion — it is just slower, in the inner loop of every CASSCF. A stub `gpu_dmrg._core`
+  assertion — it is just slower, in the inner loop of every CASSCF. A stub `exa_dmrg._core`
   records the exact `compute(...)` each entry point issues (the only way to observe `e_conv`,
   which is not stored anywhere), and a real solve at `max_bond = 24` confirms fewer sweeps is
   less work. It also pins the `tol` arithmetic, which reads backwards: pyscf passes
@@ -432,13 +427,13 @@ OMP_NUM_THREADS=4 uv run python -u examples/python/simple_casci.py
 ```
 
 Putting `src/` on `PYTHONPATH` does **not** help: it can shadow the installed package with a
-`gpu_dmrg` that has no `_core`.
+`exa_dmrg` that has no `_core`.
 
 ## 6. Using it
 
 ```python
 from pyscf import gto, scf, mcscf
-from gpu_dmrg_scf import DMRGCI, DMRGSCF, DMRGCASCI
+from exa_dmrg.scf import DMRGCI, DMRGSCF, DMRGCASCI
 
 mf = scf.RHF(mol).run()
 
@@ -626,7 +621,7 @@ in: `'cisd'` computed internally, and a determinant list written to a file and p
 
 ### CI wavefunction → MPS
 
-`gpu_dmrg.state.ci` is the whole path from a CI wavefunction to a starting guess the engine accepts. The
+`exa_dmrg.state.ci` is the whole path from a CI wavefunction to a starting guess the engine accepts. The
 decomposition follows Li 2021 ([Electron. Struct. **3** 014001](https://doi.org/10.1088/2516-1075/abe192))
 §2.2: bipartition at each bond, SVD the coefficient matrix per `(N, 2Sz)` sector, and keep the
 *right* renormalized states — the paper's right-canonical form, eq. 11.
@@ -636,7 +631,7 @@ computed CISD, a Dice/Arrow output and a hand-built guess share every line of co
 point — and therefore every test.
 
 ```python
-from gpu_dmrg.state.ci import as_dets, cisd_dets, ci_to_dets, dets_to_isometries
+from exa_dmrg.state.ci import as_dets, cisd_dets, ci_to_dets, dets_to_isometries
 
 dets = cisd_dets(myci)  # (U)CISD amplitudes, no dense FCI vector
 dets = ci_to_dets(civec, norb, nelec)  # ... or a dense CI/CASCI vector, or an SCIvector
@@ -763,7 +758,7 @@ extension), `ctest --preset cpp-tests -R compop_trial` for the engine side (no p
 
 ### Storing an MPS
 
-`gpu_dmrg.state.io` is the file and `gpu_dmrg.state.Mps` is the object over it. Both are pure numpy, so an MPS
+`exa_dmrg.state.io` is the file and `exa_dmrg.state.Mps` is the object over it. Both are pure numpy, so an MPS
 can be written, read and inspected on a machine with neither pyscf nor the extension.
 
 **Block-sparse, because the symmetry already says most of the array is zero.**
@@ -775,7 +770,7 @@ and the compressor's own overhead are most of the file, so the fill is the numbe
 the format and the KiB is not.
 
 ```python
-from gpu_dmrg.state.io import save_mps, load_mps, save_isometries, load_isometries
+from exa_dmrg.state.io import save_mps, load_mps, save_isometries, load_isometries
 
 save_mps(path, tensors, bond_qs, n_elec=14, two_sz=0)  # dets_to_mps's output
 tensors, bond_qs, meta = load_mps(path)
@@ -796,7 +791,7 @@ rather than trusting the block records, and refuses a physical basis that is not
 **The object.**
 
 ```python
-from gpu_dmrg.state import Mps
+from exa_dmrg.state import Mps
 
 mps = Mps.from_ci(dets, norb, Dmax=64)     # a state; also .from_engine(...) or .load(path)
 Mps.from_isometries(export_isometries(), norb)     # a basis — see below; it will not measure
@@ -1082,11 +1077,11 @@ ranks against the serial call.
 `project()` re-optimizes a retained MPS at a new `max_bond`, up or down, resuming with **no
 warm-up** — the first sweep's decimation performs the projection and the rest re-optimize —
 so a ladder costs one warm-up in total rather than one per rung. It lives on the engine
-session, `gpu_dmrg.Dmrg`, and **there is deliberately no `DMRGCI.project()`**:
+session, `exa_dmrg.Dmrg`, and **there is deliberately no `DMRGCI.project()`**:
 
 ```python
 import numpy
-from gpu_dmrg import Dmrg
+from exa_dmrg import Dmrg
 from pyscf import ao2mo
 
 h1e, ecore = mc.get_h1eff()  # ONCE — see below
@@ -1183,7 +1178,7 @@ sum on the next line, at NOTE, the same level:
 
     S^2 of core = ...  S^2 of cas = ...  core-cas = ...  S^2 = ...
 
-The sum is what `gpu_dmrg_scf.spin_square(mc)` returns (§8). Skipped below NOTE and under
+The sum is what `exa_dmrg.scf.spin_square(mc)` returns (§8). Skipped below NOTE and under
 `want_s2 = False`.
 
 (Hooking `casci` instead would have been a bug: on `CASCI` it delegates to `kernel`, but on
@@ -1231,7 +1226,7 @@ Measured on N2/6-31G CAS(4,4) and H4/6-31G CAS(2,2):
 | `mc.get_grad()` | restricted only | the orbital gradient, built from our `make_rdm12s`; `|grad| ~ 3e-06` at convergence. `UCASSCF` has no `get_grad` upstream at all |
 | `mc.nuc_grad_method().kernel()` | yes | CASCI matched pyscf to **4.9e-10**, CASSCF to 2.7e-06 (its orbitals differ at `conv_tol`). **But see the caveat below** |
 | `mc.dump_chk(...)` | CASSCF only | pyscf's own API: `CASCI` has no `dump_chk`, and `CASSCF.dump_chk` takes a required positional argument |
-| `mcscf.spin_square(mc)` | **no** | use `gpu_dmrg_scf.spin_square(mc)` — see §8 |
+| `mcscf.spin_square(mc)` | **no** | use `exa_dmrg.scf.spin_square(mc)` — see §8 |
 | `nroots > 1`, `state_average_()` | **yes** | up to 10 roots of one sector in one state-averaged DMRG run, the weights of `state_average_` the engine's. CASCI roots match FCI to 1e-9, SA-CASSCF (restricted and `UCASSCF`) pyscf's FCI-based one to 1e-7 |
 | `state_average_mix_()` | **yes** | each solver solves its own sector, with one root or several (with its slice of the mix weights). Exact: each state matches its own pyscf CASCI to 0.0e+00 |
 | `state_specific_()` | runs, not state-specific | pyscf asks for `state + 1` roots, which run state-averaged with equal weights, and keeps root `state`; a warning says so |
@@ -1246,14 +1241,14 @@ energy-reconstruction invariant before trusting a gradient; the snippet is in §
 
 ## 8. Troubleshooting
 
-**`ModuleNotFoundError: No module named 'gpu_dmrg_scf'`** — step 1 was skipped, or you are
+**`ModuleNotFoundError: No module named 'exa_dmrg.scf'`** — step 1 was skipped, or you are
 running a different interpreter than the one you installed into. Check with
 `python -c "import sys; print(sys.executable)"`; `uv run python` is the one of `.venv`.
 
-**`ModuleNotFoundError: No module named 'gpu_dmrg._core'`** — step 1 was skipped, or a
-`gpu_dmrg` from `src/` on `PYTHONPATH` shadows the installed one (§5). Note that a *sandboxed*
+**`ModuleNotFoundError: No module named 'exa_dmrg._core'`** — step 1 was skipped, or a
+`exa_dmrg` from `src/` on `PYTHONPATH` shadows the installed one (§5). Note that a *sandboxed*
 or container build can report success while leaving no artifact behind: confirm with
-`uv run python -c "from gpu_dmrg import _core; print(_core.__file__)"` before believing it.
+`uv run python -c "from exa_dmrg import _core; print(_core.__file__)"` before believing it.
 
 **`TypeError` from `DMRGCI(mol, 6, 8)`** — a signature trap. `DMRGCI` is the fcisolver and
 its signature is `DMRGCI(mol=None, max_bond=1000, e_conv=1e-7, ...)`, so that call silently
@@ -1305,7 +1300,7 @@ uncaught Python exception — leaves nothing. A `SIGKILL`, an OOM-kill, a schedu
 a node failure never runs it, and the directory survives:
 
 ```bash
-find "$(python -c 'import gpu_dmrg_scf as g; print(g.default_scratch_root())')" \
+find "$(python -c 'import exa_dmrg.scf as g; print(g.default_scratch_root())')" \
      -maxdepth 1 -name 'compop_ooc_*' -type d -printf '%T@ %p\n' | sort -n
 ```
 
@@ -1363,7 +1358,7 @@ everything converges in 2 sweeps — and every physics gate in the suite sits at
 **`mcscf.spin_square(mc)` raises `AssertionError`** — pyscf's helper calls
 `fci.spin_op.spin_square(...)` *without* passing `fcisolver` (`mcscf/addons.py:833`), so it
 tries to build RDMs from `mc.ci` as a dense CI vector. `mc.ci` is an opaque token for any
-external solver. Use `gpu_dmrg_scf.spin_square(mc)` instead: same signature, and it adds three
+external solver. Use `exa_dmrg.scf.spin_square(mc)` instead: same signature, and it adds three
 parts: the *active space* (measured on the MPS with the α/β MO overlap), the *core*, and the
 *core-active* terms that couple them. pyscf's helper leaves out the last, even on its own
 objects. All three matter with a UHF reference — on O2 CAS(4,(4,2))/cc-pVDZ (UCASCI) the

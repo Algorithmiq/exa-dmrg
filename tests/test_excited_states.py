@@ -121,7 +121,7 @@ def cell():
 
 
 def run(cell, k, gpu, sym="u1", two_sz=0, weights=None, tuning=None, max_bond=None):
-    from gpu_dmrg import _core
+    from exa_dmrg import _core
 
     kw = {"gpu": gpu, "nroots": k, "n_threads": 2}
     if sym != "u1":

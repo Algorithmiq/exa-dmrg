@@ -37,11 +37,11 @@ warnings of the memory plan ([chapter 10](/theory/10-memory#sec-mem-plan)).
 <Callout title="In the code">
 
 The level is held by the `Profiler` of the run context
-([`cpp/include/compop/util/profiler.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/util/profiler.hpp))
+([`cpp/include/compop/util/profiler.hpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/include/compop/util/profiler.hpp))
 with the tests `on` (level 1), `per_bond` (level 2) and `deep` (level 3). `publish_profiling`
-([`cpp/src/compop/sweep/run_setup.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/sweep/run_setup.cpp))
+([`cpp/src/compop/sweep/run_setup.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/sweep/run_setup.cpp))
 makes the level known to the components that print (`prof_level`,
-[`cpp/include/compop/util/cprof.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/util/cprof.hpp)).
+[`cpp/include/compop/util/cprof.hpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/include/compop/util/cprof.hpp)).
 
 </Callout>
 
@@ -84,15 +84,15 @@ system reports as `VmHWM`.
 
 The totals are `SweepTimers` (the steps of a bond), the named parts `cprof_add` with the
 scope `CProfScope`
-([`cpp/src/compop/util/cprof.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/util/cprof.cpp)),
+([`cpp/src/compop/util/cprof.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/util/cprof.cpp)),
 and the phases of the matrix–vector product `BsPhase` with `bsprof_add`
-([`cpp/src/compop/util/bsprof.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/util/bsprof.cpp)).
+([`cpp/src/compop/util/bsprof.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/util/bsprof.cpp)).
 `prof_take_snap` copies all totals into a `ProfSnap`, and `prof_emit_summary` prints the
 difference of two
-([`cpp/src/compop/sweep/sweep_prof.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/sweep/sweep_prof.cpp)).
+([`cpp/src/compop/sweep/sweep_prof.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/sweep/sweep_prof.cpp)).
 The memory thread is `rss_sampler_start` with the readers `rss_vmrss_mb` and `rss_vmhwm_mb`
 and the steps announced by `rss_phase_push`
-([`cpp/src/compop/util/rssmark.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/util/rssmark.cpp)).
+([`cpp/src/compop/util/rssmark.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/util/rssmark.cpp)).
 
 </Callout>
 
@@ -290,14 +290,14 @@ bond without running the calculation.
 <Callout title="In the code">
 
 `GemmDump`
-([`cpp/include/compop/matvec/gemm_dump.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/matvec/gemm_dump.hpp))
+([`cpp/include/compop/matvec/gemm_dump.hpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/include/compop/matvec/gemm_dump.hpp))
 is the content of a file, written by
-[`cpp/src/compop/matvec/gemm_dump.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/matvec/gemm_dump.cpp)
+[`cpp/src/compop/matvec/gemm_dump.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/matvec/gemm_dump.cpp)
 with the name `gemm_s<sweep>_<dir><bond>_r<rank>_<n>.gdump` in the working directory. The
 replay is
-[`tools/gemm_replay/gemm_replay.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/tools/gemm_replay/gemm_replay.cpp)
+[`tools/gemm_replay/gemm_replay.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/tools/gemm_replay/gemm_replay.cpp)
 with its GPU part
-[`cpp/src/compop/backend/gpu/gemm_replay.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/backend/gpu/gemm_replay.cu).
+[`cpp/src/compop/backend/gpu/gemm_replay.cu`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/backend/gpu/gemm_replay.cu).
 Its header comment lists the options and the variants, which `--only` selects.
 
 </Callout>
@@ -321,9 +321,9 @@ setting `debug` a further `[su2]` line per step of the warm-up gives the multipl
 <Callout title="In the code">
 
 `Su2Report`
-([`cpp/src/compop/sweep/su2_report.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/sweep/su2_report.cpp))
+([`cpp/src/compop/sweep/su2_report.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/sweep/su2_report.cpp))
 prints the lines of the sweep, and `BlockHSeeder`
-([`cpp/src/compop/sweep/warmup.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/sweep/warmup.cpp))
+([`cpp/src/compop/sweep/warmup.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/sweep/warmup.cpp))
 the line of a warm-up step.
 
 </Callout>

@@ -78,7 +78,7 @@ from _common import (
 from pyscf import fci, gto, mcscf, scf
 from pyscf.lib import logger
 
-from gpu_dmrg_scf import DMRGCASCI, DMRGCI, DMRGSCF, spin_square
+from exa_dmrg.scf import DMRGCASCI, DMRGCI, DMRGSCF, spin_square
 
 NCAS, NELECAS = 4, (4, 2)
 MAX_BOND = 4 ** (NCAS // 2)  # 16: exact for 4 active orbitals, so dw == 0
@@ -241,7 +241,7 @@ class UnrestrictedCASCI(unittest.TestCase):
     def test_spin_square_is_the_whole_state(self):
         """With UHF orbitals C_alpha != C_beta, so the solver's own same-spatial-basis measurement is
         not the physical ⟨S²⟩, a core that looks doubly occupied is spin-broken too, and the two
-        are coupled. `gpu_dmrg_scf.spin_square` against the CI vector over core + active. PySCF's
+        are coupled. `exa_dmrg.scf.spin_square` against the CI vector over core + active. PySCF's
         `mcscf.spin_square` leaves the coupling out, so it is far off (3.94)."""
         ss, mult = spin_square(self.mc)
         self.assertAlmostEqual(ss, SS_UCASCI_REF, delta=1e-5)

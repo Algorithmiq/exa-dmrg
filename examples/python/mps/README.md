@@ -3,7 +3,7 @@
 Short, one idea each, all on the same cell — H2O/STO-3G with every orbital active, so pyscf's own
 CISD and FCI are available as independent references.
 
-They import `gpu_dmrg.state` directly, so they run in the project environment (`just build`
+They import `exa_dmrg.state` directly, so they run in the project environment (`just build`
 first, or `pip install .` from the checkout):
 
 ```bash

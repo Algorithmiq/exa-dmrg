@@ -123,7 +123,6 @@ const char* const kOtherEnv[] = {
     "COMPOP_RSS_SAMPLE_MS",
     "COMPOP_MALLOC_MMAP_KB",
     "COMPOP_MALLOC_ARENAS",
-    "COMPOP_MODULEPATH",
 };
 
 char** environment() {

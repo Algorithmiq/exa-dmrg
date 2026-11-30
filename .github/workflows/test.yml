@@ -1,4 +1,4 @@
-name: Test gpu-dmrg
+name: Test exa-dmrg
 
 # specify which events will trigger this workflow
 on:
@@ -155,7 +155,7 @@ jobs:
       - name: Install package
         env:
           # the C++ tests in the build tree of the extension, for the job that runs them
-          GPU_DMRG_BUILD_TESTS: ${{ matrix.python-version == '3.14' && 'ON' || 'OFF' }}
+          EXA_DMRG_BUILD_TESTS: ${{ matrix.python-version == '3.14' && 'ON' || 'OFF' }}
         run: |
           just build --locked --no-progress --no-default-groups --group test
 
@@ -163,9 +163,9 @@ jobs:
         run: |
           uv tree --no-default-groups --group test
 
-      - name: Get gpu-dmrg version
+      - name: Get exa-dmrg version
         run: |
-          uv run --no-sync python -c "import gpu_dmrg; print(gpu_dmrg.__version__)"
+          uv run --no-sync python -c "import exa_dmrg; print(exa_dmrg.__version__)"
 
       - name: Get test group label
         id: test-group-label
@@ -337,8 +337,8 @@ jobs:
       - name: Install package
         env:
           # the T4 of the runner
-          SKBUILD_CMAKE_DEFINE: GPU_DMRG_CUDA_ARCH=75
-          GPU_DMRG_BUILD_TESTS: "ON"
+          SKBUILD_CMAKE_DEFINE: EXA_DMRG_CUDA_ARCH=75
+          EXA_DMRG_BUILD_TESTS: "ON"
         run: |
           just build --locked --no-progress --no-default-groups --group test --extra gpu
 
@@ -346,7 +346,7 @@ jobs:
       - name: Run tests
         env:
           # the resident memory per test, to compare with the CUDA wheels' run (build-dist.yml)
-          GPU_DMRG_RSS_REPORT: "1"
+          EXA_DMRG_RSS_REPORT: "1"
         run: |
           just test -o log_cli=true
 

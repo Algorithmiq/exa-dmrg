@@ -76,7 +76,7 @@ import numpy as np
 from _common import rdm_energy_residual, rdm_tolerance, requires_engine
 from pyscf import gto, mcscf, scf
 
-from gpu_dmrg_scf import DMRGCASCI, DMRGSCF
+from exa_dmrg.scf import DMRGCASCI, DMRGSCF
 
 # Restricted: the molecule, basis and active space of test_restricted_dmrgci_N2.py.
 NCAS, NELECAS = 4, 4

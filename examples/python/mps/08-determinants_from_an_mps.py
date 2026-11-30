@@ -31,8 +31,8 @@ import numpy as np
 from pyscf import ao2mo, ci, gto, scf
 from pyscf.fci import cistring, direct_spin1
 
-from gpu_dmrg.state import Mps
-from gpu_dmrg.state.ci import cisd_dets
+from exa_dmrg.state import Mps
+from exa_dmrg.state.ci import cisd_dets
 
 mol = gto.M(
     atom="O 0 0 0; H 0 -0.757 0.587; H 0 0.757 0.587", basis="sto-3g", verbose=0

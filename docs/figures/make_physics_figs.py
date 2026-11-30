@@ -238,7 +238,7 @@ def engine_figs():
 
     from pyscf import ao2mo, gto, scf
 
-    from gpu_dmrg import _core as q
+    from exa_dmrg import _core as q
 
     # H2O/6-31G (13 orbitals): the classic benign QC-DMRG demonstration system — monotone,
     # smooth convergence in M (N2 at low M is bimodal/sticky and would muddy the picture).

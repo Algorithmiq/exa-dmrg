@@ -3,25 +3,25 @@ title: "PySCF interface"
 description: "The engine as the FCI solver of PySCF's CASCI and CASSCF."
 ---
 
-`gpu_dmrg_scf` lets **stock** `pyscf.mcscf.CASCI` / `CASSCF` / `UCASCI` / `UCASSCF` use the
+`exa_dmrg.scf` lets **stock** `pyscf.mcscf.CASCI` / `CASSCF` / `UCASCI` / `UCASSCF` use the
 `compop` GPU DMRG engine as their FCI solver, the way
 [pyscf/dmrgscf](https://github.com/pyscf/dmrgscf) swaps in Block/StackBlock. Everything PySCF
 builds on top of a CI solver (active-space selection, orbital optimization, natural orbitals,
 gradients, scanners) then works unchanged, with an MPS where the CI vector used to be.
 
 It is pure Python:
-[`src/gpu_dmrg/pyscf/`](https://github.com/Algorithmiq/gpu-dmrg/tree/main/src/gpu_dmrg/pyscf)
+[`src/exa_dmrg/pyscf/`](https://github.com/Algorithmiq/exa-dmrg/tree/main/src/exa_dmrg/pyscf)
 is the whole interface, with `launch`, `reorder`, `state` and `analysis` beside it in the
-`gpu_dmrg` package for what is not part of the fcisolver contract (see `docs/python/README.md` for
+`exa_dmrg` package for what is not part of the fcisolver contract (see `docs/python/README.md` for
 the split);
-the compute lives in the `gpu_dmrg._core` extension documented in [Python API](/api). The backend
-is **in-process**: the module imports `gpu_dmrg._core` lazily and keeps the engine session (and its
+the compute lives in the `exa_dmrg._core` extension documented in [Python API](/api). The backend
+is **in-process**: the module imports `exa_dmrg._core` lazily and keeps the engine session (and its
 MPS) alive, so the RDMs and $\langle \hat S^2\rangle$ PySCF asks for afterwards are measured
 against the very state that produced the energy, not a re-solve.
 
 ```python
 from pyscf import gto, scf, mcscf
-from gpu_dmrg_scf import DMRGCI, DMRGSCF, DMRGCASCI
+from exa_dmrg.scf import DMRGCI, DMRGSCF, DMRGCASCI
 
 mf = scf.RHF(mol).run()
 
@@ -53,10 +53,10 @@ and the two mix: *Bond-dimension ladders* below drops to the session from inside
 <Callout title="Installation">
 
 One install provides both: `pip install .` from a checkout (`just build` for development)
-builds the **extension** `gpu_dmrg._core` with CMake and installs it inside the package, next to
-the **interface** `gpu_dmrg_scf`. No environment variables are needed. Full instructions,
+builds the **extension** `exa_dmrg._core` with CMake and installs it inside the package, next to
+the **interface** `exa_dmrg.scf`. No environment variables are needed. Full instructions,
 including the CUDA/host-compiler pinning, are in [Installation](/installation) and
-[`docs/python/README.md`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/docs/python/README.md).
+[`docs/python/README.md`](https://github.com/Algorithmiq/exa-dmrg/blob/main/docs/python/README.md).
 
 The engine is **GPU-only by design** through this interface: `gpu = True` is hardcoded and passed
 explicitly to the engine rather than left to `COMPOP_GPU`, which several session code paths
@@ -118,7 +118,7 @@ then crashes uncaught.
 Adding a `contract_2e` breaks *nothing* that computes an energy: every energy assertion still
 passes, PySCF just quietly reroutes into dense CI algebra. So the contract is asserted
 structurally in
-[`tests/test_contract.py`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/tests/test_contract.py),
+[`tests/test_contract.py`](https://github.com/Algorithmiq/exa-dmrg/blob/main/tests/test_contract.py),
 which needs **no GPU and no built extension** (the engine import is lazy, after every guard) and
 runs in ~1 s. The same file turns the upstream PySCF facts this design rests on into assertions,
 so a PySCF upgrade that changes one fails there with an explanation instead of downstream as a
@@ -165,7 +165,7 @@ For "6 orbitals, 8 electrons" you want `DMRGCASCI(mf, 6, 8)`. The parameter orde
 | `reorder_bond` | `None` | `'fiedler-mi'` probe $M$; `None` = `max(16, max_bond // 8)` |
 | `nroots` | 1 | the roots of the target sector to solve for, at most 10, state-averaged (@sec-roots) |
 | `weights` | `None` | their weights in the averaged density matrix, `None` for equal ones, normalized by the engine |
-| `distribution`, `dist2d_cols` | `None` (the engine's setting) | `'1d'` or `'2d'`, the ranks as a grid of rows × `dist2d_cols` columns (0 = the ranks per host), forwarded to `gpu_dmrg._core.Dmrg` |
+| `distribution`, `dist2d_cols` | `None` (the engine's setting) | `'1d'` or `'2d'`, the ranks as a grid of rows × `dist2d_cols` columns (0 = the ranks per host), forwarded to `exa_dmrg._core.Dmrg` |
 
 ### Orbital reordering [#sec-reorder]
 
@@ -187,8 +187,8 @@ interaction graph's Laplacian, its sign fixed so the chain runs along the input 
 LAPACK build takes the same order, and both work on the unrestricted path, where the surrogate uses
 Block2's reduction ($h_\alpha + h_\beta$, $g_{\alpha\alpha} + 2g_{\alpha\beta} + g_{\beta\beta}$).
 `sym='su2'` takes `'fiedler'` and a permutation; `'fiedler-mi'` needs the two-orbital mutual
-information, which the spin-adapted mode does not have yet. `gpu_dmrg.fiedler_order` and
-`gpu_dmrg.exchange_interaction_matrix` are the engine's ordering, for analysis outside a run.
+information, which the spin-adapted mode does not have yet. `exa_dmrg.fiedler_order` and
+`exa_dmrg.exchange_interaction_matrix` are the engine's ordering, for analysis outside a run.
 
 Measured on N₂/6-31G CAS(10e,8o) stretched to 1.6 Å, judged by the converged MI's own cost
 function $\sum_{pq} I_{pq}\lvert p-q\rvert$: canonical 6.159, `'fiedler'` 5.465 (−11.3 %),
@@ -239,7 +239,7 @@ By default every solver call is a fresh DMRG run: a full warm-up, then the whole
 `mps_restart = True` reuses the previous call's converged MPS as the warm-up seed instead.
 
 ```python
-mc = gpu_dmrg_scf.DMRGSCF(mf, ncas, nelecas, max_bond=64)
+mc = exa_dmrg.scf.DMRGSCF(mf, ncas, nelecas, max_bond=64)
 mc.fcisolver.mps_restart = True
 ```
 
@@ -461,7 +461,7 @@ Sweep $s$ runs at amplitude `noise[s]` and the rest run clean. The mechanism is 
 (the noise schedule of the [Python API](/api) describes what a noisy sweep actually perturbs);
 what the solver adds is that the schedule reaches **every path a solve can take** (cold, `mps_restart`, `ci_guess`, and
 the `'fiedler-mi'` probe), so a run cannot end up partly noisy. The final sweep is always clean:
-the engine cuts a schedule that would leave it noisy (`gpu_dmrg.fit_noise_schedule`), and
+the engine cuts a schedule that would leave it noisy (`exa_dmrg.fit_noise_schedule`), and
 `kernel()` refuses such a schedule rather than cutting it, while `approx_kernel()` and the probe,
 which run the shorter `approx_n_sweeps`, use its first `approx_n_sweeps - 1` entries and log the
 cut. That rule is not pedantry: the RDMs, the entropies and the CASSCF orbital gradient are all
@@ -677,13 +677,13 @@ next to PySCF's.
 `DMRGCI._solve` forwards `nroots` and `weights` to the engine session and `_finish` returns the
 energies and tokens, `DMRGCI._target` maps a token or a token list to the engine's `root=` or
 `average=True`
-([`src/gpu_dmrg/pyscf/fcisolver.py`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/gpu_dmrg/pyscf/fcisolver.py)),
+([`src/exa_dmrg/pyscf/fcisolver.py`](https://github.com/Algorithmiq/exa-dmrg/blob/main/src/exa_dmrg/pyscf/fcisolver.py)),
 and `RootToken` is
-[`src/gpu_dmrg/pyscf/root_token.py`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/gpu_dmrg/pyscf/root_token.py).
+[`src/exa_dmrg/pyscf/root_token.py`](https://github.com/Algorithmiq/exa-dmrg/blob/main/src/exa_dmrg/pyscf/root_token.py).
 The gates are
-[`tests/test_state_average.py`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/tests/test_state_average.py)
+[`tests/test_state_average.py`](https://github.com/Algorithmiq/exa-dmrg/blob/main/tests/test_state_average.py)
 and, for the restart with another root count,
-[`tests/test_roots_restart.py`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/tests/test_roots_restart.py).
+[`tests/test_roots_restart.py`](https://github.com/Algorithmiq/exa-dmrg/blob/main/tests/test_roots_restart.py).
 
 </Callout>
 
@@ -706,7 +706,7 @@ sol.mutual_information()                    # norb x norb, I_pq = ½(S1_p + S1_q
 
 `mcscf.spin_square(mc)` **cannot** be used with an MPS solver, and this affects dmrgscf equally:
 it calls `fci.spin_op.spin_square(...)` *without* passing `fcisolver` (`mcscf/addons.py:833`), so
-PySCF tries to build RDMs from `mc.ci` as a dense CI vector. Use `gpu_dmrg_scf.spin_square(mc)`
+PySCF tries to build RDMs from `mc.ci` as a dense CI vector. Use `exa_dmrg.scf.spin_square(mc)`
 instead, with the same signature. It adds three parts:
 
 - the *active space*, measured on the MPS with the α/β MO overlap
@@ -770,7 +770,7 @@ is already there. A test fails if anything here ever shadows a PySCF method.
 | `state_average_mix_()` | yes | one solver per spin sector, each with one root or several (solved with its slice of the mix weights). Each state matches its own PySCF CASCI exactly |
 | `state_average_()`, `nroots > 1` | yes | one state-averaged DMRG over the roots (@sec-roots). Restricted and unrestricted match PySCF's FCI-based SA-CASSCF to 1e-7 |
 | `state_specific_()` | runs, warns | `state + 1` roots state-averaged with equal weights, root `state` kept. No state-specific DMRG |
-| `mcscf.spin_square(mc)` | **no** | use `gpu_dmrg_scf.spin_square(mc)`, above |
+| `mcscf.spin_square(mc)` | **no** | use `exa_dmrg.scf.spin_square(mc)`, above |
 | `fci.addons.fix_spin_()` | **no** | see the guard table above |
 | `mrpt.NEVPT(mc)`, `large_ci` | **no** | no `nevpt_intermediate`, and no dense CI vector to inspect |
 
@@ -831,7 +831,7 @@ deliberately no `DMRGCI.project()`**:
 
 ```python
 import numpy
-from gpu_dmrg import Dmrg
+from exa_dmrg import Dmrg
 from pyscf import ao2mo
 
 h1e, ecore = mc.get_h1eff()                                  # ONCE, see below
@@ -858,13 +858,13 @@ Two reasons it is the session and not the fcisolver:
 
 ## Storing an MPS [#sec-mps-io]
 
-`gpu_dmrg.state.io` is the file format and `gpu_dmrg.state.Mps` the object over it, pure numpy, so an MPS can
+`exa_dmrg.state.io` is the file format and `exa_dmrg.state.Mps` the object over it, pure numpy, so an MPS can
 be written, read and inspected on a machine with neither pyscf nor the extension.
 Neither is part of the fcisolver contract: `mps_restart` (@sec-restart) keeps a state *inside* a
 process, and this is how one leaves it.
 
 ```python
-from gpu_dmrg.state import Mps
+from exa_dmrg.state import Mps
 
 mps = Mps.from_engine(drv)                 # the engine's own converged state
 mps = Mps.from_ci(dets, ncas, Dmax=64)     # ... or one built from a CI wavefunction
@@ -934,7 +934,7 @@ Call `analyze_convergence(mc)` after `kernel()`. It collects every partial indic
 and prints which ones fired:
 
 ```python
-from gpu_dmrg_scf import DMRGSCF, analyze_convergence
+from exa_dmrg.scf import DMRGSCF, analyze_convergence
 
 mc = DMRGSCF(mf, 10, 10, max_bond=1000)
 mc.kernel()
@@ -969,7 +969,7 @@ convergence analysis  (E = -107.382889217875)
 The invariant behind `rdm` on its own, if you want it without the rest:
 
 ```python
-from gpu_dmrg_scf import rdm_energy_residual
+from exa_dmrg.scf import rdm_energy_residual
 assert rdm_energy_residual(mc) < max(1e-9, 50 * mc.fcisolver.discarded_weight())
 ```
 
@@ -998,7 +998,7 @@ matters, run a schedule rather than trust a clean report.
 
 </Callout>
 
-[`examples/compop/convergence_ladder.py`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/examples/compop/convergence_ladder.py)
+[`examples/compop/convergence_ladder.py`](https://github.com/Algorithmiq/exa-dmrg/blob/main/examples/compop/convergence_ladder.py)
 runs both checks as a bond-dimension ladder, reports a verdict and a $dw$-extrapolation, and diffs
 two runs with `--json` / `--baseline`.
 
@@ -1069,18 +1069,18 @@ build failure, and it is what catches the *invisible* regression.
 <Callout title="In the code">
 
 The interface is
-[`src/gpu_dmrg/pyscf/`](https://github.com/Algorithmiq/gpu-dmrg/tree/main/src/gpu_dmrg/pyscf).
+[`src/exa_dmrg/pyscf/`](https://github.com/Algorithmiq/exa-dmrg/tree/main/src/exa_dmrg/pyscf).
 Install, troubleshooting and the full validation record are in
-[`docs/python/README.md`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/docs/python/README.md) and
-[`docs/python/VALIDATION.md`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/docs/python/VALIDATION.md).
+[`docs/python/README.md`](https://github.com/Algorithmiq/exa-dmrg/blob/main/docs/python/README.md) and
+[`docs/python/VALIDATION.md`](https://github.com/Algorithmiq/exa-dmrg/blob/main/docs/python/VALIDATION.md).
 Runnable examples (plain CASCI/CASSCF, a defined `caslst`, spin multiplicities, a UHF-based
 `UCASSCF`, a PySCF-vs-GPU comparison, a state-averaged CASSCF (`excited_states.py`), and for the starting guesses `mps_restart.py`,
 `mps_export_trial.py` and `ci_guess_cisd.py`) live in
-[`examples/python/`](https://github.com/Algorithmiq/gpu-dmrg/tree/main/examples/python), with MPS
+[`examples/python/`](https://github.com/Algorithmiq/exa-dmrg/tree/main/examples/python), with MPS
 storage in
-[`examples/python/mps/`](https://github.com/Algorithmiq/gpu-dmrg/tree/main/examples/python/mps)
+[`examples/python/mps/`](https://github.com/Algorithmiq/exa-dmrg/tree/main/examples/python/mps)
 and all of them indexed under [Examples](/examples).
 The gates are
-[`tests/`](https://github.com/Algorithmiq/gpu-dmrg/tree/main/tests).
+[`tests/`](https://github.com/Algorithmiq/exa-dmrg/tree/main/tests).
 
 </Callout>
