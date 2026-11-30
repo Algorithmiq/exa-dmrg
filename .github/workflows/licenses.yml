@@ -39,9 +39,9 @@ jobs:
           persist-credentials: false
 
       # the same two steps as the `sbom` job of deploy.yml
-      - uses: Algorithmiq/release-tools/actions/sbom@v1.6.3
+      - uses: Algorithmiq/release-tools/actions/sbom@v1.6.4
 
-      - uses: Algorithmiq/release-tools/actions/license-check@v1.6.3
+      - uses: Algorithmiq/release-tools/actions/license-check@v1.6.4
         with:
           policy: open-source
           ignore-packages-file: .github/license-exceptions.yml

@@ -26,4 +26,4 @@ jobs:
     name: PR checks
     permissions:
       pull-requests: read
-    uses: Algorithmiq/release-tools/.github/workflows/pr-checks.yml@v1.6.3
+    uses: Algorithmiq/release-tools/.github/workflows/pr-checks.yml@v1.6.4
