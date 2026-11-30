@@ -24,12 +24,17 @@ case "$variant" in
     ;;
 esac
 
-if [[ "$(uname -m)" != x86_64 ]]; then
-  echo "install-deps.sh: the CUDA wheels are built for x86_64 only" >&2
-  exit 1
-fi
+# NVIDIA's repository of the platform: sbsa is aarch64 servers, Grace (GH200) included
+case "$(uname -m)" in
+  x86_64) repo=x86_64 ;;
+  aarch64) repo=sbsa ;;
+  *)
+    echo "install-deps.sh: the CUDA wheels are built for x86_64 and aarch64 only" >&2
+    exit 1
+    ;;
+esac
 dnf config-manager --add-repo \
-  https://developer.download.nvidia.com/compute/cuda/repos/rhel8/x86_64/cuda-rhel8.repo
+  "https://developer.download.nvidia.com/compute/cuda/repos/rhel8/$repo/cuda-rhel8.repo"
 dnf install -y -q \
   "cuda-nvcc-$cuda" \
   "cuda-cudart-devel-$cuda" \
