@@ -4,11 +4,10 @@
 # Runs on the v* tags that the release workflow pushes: build the distributions, check
 # their version, write the SBOMs and check the licenses of the dependencies, draft the
 # GitHub release with every file attached, then, after an approval in the `release`
-# environment, publish it, which makes it immutable. The packages are distributed as the
-# assets of the GitHub release; PyPI comes later, and never the private CodeArtifact index:
-# the project is open source. Never on `release: published`,
+# environment, publish it, which makes it immutable, and upload the packages to PyPI. Never
+# the private CodeArtifact index: the project is open source. Never on `release: published`,
 # and nobody starts it by hand: only the release bot creates `v*` tags.
-name: Publish exa-dmrg Python sdist and wheels
+name: Publish exa-dmrg Python sdist and wheels to PyPI
 
 on:
   push:
@@ -167,29 +166,51 @@ jobs:
     steps:
       - uses: Algorithmiq/release-tools/actions/publish-release@v1.6.4
 
-  # PyPI, as monoprop publishes, once the project is public. Each of exa-dmrg, exa-dmrg-cu12
-  # and exa-dmrg-cu13 is its own PyPI project, and each needs a trusted publisher for this
-  # workflow and the environment `pypi` (docs/developer-guide/releasing.md says how). To
-  # turn it on, uncomment the job and add it to the `needs` of publish_release, so that the
-  # release is published only after the upload. With trusted publishing, the action also
-  # uploads the attestations of the files (PEP 740).
-  # upload_pypi:
-  #   name: Upload to PyPI
-  #   needs: draft_release
-  #   # downloads and uploads: the single-CPU runner is enough
-  #   runs-on: ubuntu-slim
-  #   timeout-minutes: 10
-  #   # protected: the trusted publishers accept this environment only
-  #   environment: pypi
-  #   permissions:
-  #     # OIDC: PyPI exchanges the token for a short-lived upload token
-  #     id-token: write
-  #   steps:
-  #     - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
-  #       with:
-  #         # the sdist and the wheels of the three packages
-  #         pattern: cibw-*
-  #         path: dist
-  #         merge-multiple: true
-  #
-  #     - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # v1.14.3
+  upload_pypi:
+    # After the approval of publish_release, so that one approval releases both, and PyPI
+    # never gets a version that the release reviewers turned down. Each package is its own
+    # PyPI project with a trusted publisher for this workflow and its own environment:
+    # exa-dmrg accepts pypi-cpu, exa-dmrg-cu12 pypi-cu12, exa-dmrg-cu13 pypi-cu13. With
+    # trusted publishing, the action also uploads the attestations of the files (PEP 740).
+    name: Upload ${{ matrix.package }} to PyPI
+    needs: publish_release
+    # downloads and uploads: the single-CPU runner is enough
+    runs-on: ubuntu-slim
+    timeout-minutes: 20
+    environment:
+      name: pypi-${{ matrix.variant }}
+      url: https://pypi.org/project/${{ matrix.package }}/${{ steps.version.outputs.version }}
+    permissions:
+      # OIDC: PyPI exchanges the token for a short-lived upload token
+      id-token: write
+    strategy:
+      # an upload that fails must not stop those of the other packages
+      fail-fast: false
+      matrix:
+        include:
+          - {variant: cpu, package: exa-dmrg}
+          - {variant: cu12, package: exa-dmrg-cu12}
+          - {variant: cu13, package: exa-dmrg-cu13}
+    steps:
+      - name: Read the version from the tag
+        id: version
+        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+
+      # the wheels of the variant only: PyPI refuses a file of another project
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: cibw-wheels-*-${{ matrix.variant }}
+          path: dist
+          merge-multiple: true
+
+      # the source distribution is exa-dmrg's: the CUDA packages have wheels only
+      - if: ${{ matrix.variant == 'cpu' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: cibw-sdist
+          path: dist
+
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # v1.14.3
+        with:
+          # a re-run of a failed upload skips the files that are already on PyPI
+          skip-existing: true

@@ -26,8 +26,8 @@ and the version of every build comes from them.
 4. **Approve the release.** Each tag runs the `Publish` workflow (`deploy.yml`), which
    builds the distributions and attaches them to a draft GitHub release, then waits for
    approval: someone with release rights opens the run and chooses **Review deployments**
-   for the `release` environment. Once approved, the workflow publishes the GitHub release.
-   Its assets are how the packages are distributed for now; PyPI comes later.
+   for the `release` environment. Once approved, the workflow publishes the GitHub release
+   and uploads the packages to PyPI.
 5. **Nothing else.** The bot adds the release to `CHANGELOG.md` on `main` through a pull
    request that it merges itself.
 
@@ -62,9 +62,14 @@ that the bot puts on `main` after each `X.Y.0`, which publish nothing. Its jobs:
    immutable releases, files can only be attached while the release is a draft.
 5. **`publish_release`** waits for the approval, then publishes the GitHub release, which
    locks the tag and the files.
+6. **`upload_pypi`** uploads each package to its PyPI project, one job per package:
+   `exa-dmrg` gets the source distribution and its wheels, `exa-dmrg-cu12` and
+   `exa-dmrg-cu13` their wheels. It runs after the approval, so the same approval
+   releases on GitHub and on PyPI.
 
-If a job fails, fix the cause and re-run the failed jobs. A re-run uses the workflow files of the tag, so a mistake in the
-workflows themselves is fixed on `main` and ships with the next release. A published
+If a job fails, fix the cause and re-run the failed jobs. A re-run of `upload_pypi` skips
+the files that are already on PyPI. A re-run uses the workflow files of the tag, so a
+mistake in the workflows themselves is fixed on `main` and ships with the next release. A published
 release never changes: replace a broken one with a patch release.
 
 The `release` environment is a protected GitHub environment: it needs the approval of its
@@ -73,24 +78,30 @@ under **Environments**.
 
 ## Publishing to PyPI
 
-The packages are on the GitHub release only. `deploy.yml` has a commented-out job,
-`upload_pypi`, that uploads them to PyPI as monoprop does, with trusted publishing: PyPI trusts
-this repository's workflow, and no token is stored. To turn it on:
+`upload_pypi` uses trusted publishing: PyPI trusts this repository's workflow, and no token
+is stored. Each package is its own PyPI project, with a publisher for its own GitHub
+environment:
 
-1. On PyPI, an owner of the Algorithmiq organization adds a pending publisher for each of the
-   three projects, `exa-dmrg`, `exa-dmrg-cu12` and `exa-dmrg-cu13` (Your organizations >
-   Algorithmiq > Publishing > Add a pending publisher, GitHub tab): owner `Algorithmiq`,
-   repository `exa-dmrg`, workflow `deploy.yml`, environment `pypi`. The first upload
-   creates the project; for a project that exists already, the publisher is added in its
-   settings (Manage > Publishing).
-2. In the repository settings, create the environment `pypi`. Limit it to the tags `v*` and,
-   if the release approval shouldn't be the only one, give it required reviewers.
-3. In `deploy.yml`, uncomment `upload_pypi` and add it to the `needs` of
-   `publish_release`.
+| PyPI project | Environment |
+| --- | --- |
+| `exa-dmrg` | `pypi-cpu` |
+| `exa-dmrg-cu12` | `pypi-cu12` |
+| `exa-dmrg-cu13` | `pypi-cu13` |
+
+Each publisher names the owner `Algorithmiq`, the repository `exa-dmrg` and the workflow
+`deploy.yml`. A publisher is added by an owner of the Algorithmiq organization on PyPI: for a
+new project as a pending publisher (Your organizations > Algorithmiq > Publishing > Add a
+pending publisher, GitHub tab), which the first upload turns into the project; for a project
+that exists, in its settings (Manage > Publishing). PyPI checks the name of the repository:
+a renamed repository needs its publishers updated.
+
+In the repository settings, under **Environments**, limit the three environments to the tags
+`v*`, as `release` is. They need no reviewers: the uploads run after the approval of
+`release`.
 
 A version uploaded to PyPI can't be uploaded again, not even after its deletion: the release
-workflow is the only way a version reaches PyPI. Renaming the project (#95) renames the
-three projects too: register the publishers under the new names.
+workflow is the only way a version reaches PyPI. A broken version is yanked on PyPI and
+replaced with a patch release.
 
 ## The baseline
 

@@ -43,7 +43,8 @@ only with `-DEXA_DMRG_BUILD_MPO=ON`, which `EXA_DMRG_BUILD_TESTS=ON just build` 
 ## Quick start (Python)
 
 ```python
-from exa_dmrg import Dmrg  # pip install . (or `just build` for development)
+# pip install exa-dmrg (or exa-dmrg-cu12, exa-dmrg-cu13 for NVIDIA GPUs)
+from exa_dmrg import Dmrg
 
 # h1e, g2e, ecore: active-space integrals (PySCF, chemist notation);
 # n_elec, two_sz define the target (N, 2Sz) sector.
@@ -203,8 +204,8 @@ create it with `nix flake lock` if `copier` couldn't. See
 Releases are made with [release-tools], the organization's release process: start one from
 **Actions → Release → Run workflow** on `main`, never in the GitHub UI. The release bot
 tags it, writes the notes and the [changelog](CHANGELOG.md), and the tag runs the workflow
-that publishes the package. The title of a pull request becomes its changelog entry, and
-a fix for the current release gets the `backport` label. See
+that publishes the packages on GitHub and PyPI. The title of a pull request becomes its
+changelog entry, and a fix for the current release gets the `backport` label. See
 [docs/developer-guide/releasing.md](docs/developer-guide/releasing.md).
 
 Each release has the SBOM of its runtime dependencies attached, and a license outside the

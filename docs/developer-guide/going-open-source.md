@@ -70,9 +70,9 @@ Publish only from GitHub Actions, from a tagged release, never from a laptop. Us
 long-lived PyPI token is stored.
 
 1. Turn on two-factor authentication for every PyPI account with rights on the project.
-2. Follow [Publishing to PyPI](releasing.md#publishing-to-pypi): add a pending publisher on
-   PyPI for each of the three packages, create the environment `pypi`, and turn on the
-   commented-out job `upload_pypi` of `deploy.yml`.
+2. Follow [Publishing to PyPI](releasing.md#publishing-to-pypi): add a publisher on PyPI for
+   each of the three packages, with its environment (`pypi-cpu`, `pypi-cu12`,
+   `pypi-cu13`), and limit the three environments to the tags `v*`.
 
 ## 5. SECURITY.md and private vulnerability reporting
 
@@ -135,7 +135,7 @@ Before switching the visibility, confirm that:
 - [ ] no internal links, infrastructure or secrets are left;
 - [ ] `SECURITY.md` is there and private vulnerability reporting is on;
 - [ ] an organization owner is ready to attach the "Public repositories" configuration;
-- [ ] for PyPI: trusted publishing and the protected environment are set up;
+- [ ] for PyPI: the trusted publishers and their environments are set up;
 - [ ] Codecov is on (`use_codecov`), and someone is ready to make the SonarQube Cloud project
   public with the repository and to add the C++ code back to its analysis.
 

@@ -18,24 +18,14 @@ them only:
 | `exa-dmrg-cu12` | CPU and NVIDIA GPUs, with CUDA 12 | Linux (x86_64, aarch64) |
 | `exa-dmrg-cu13` | CPU and NVIDIA GPUs, with CUDA 13 | Linux (x86_64, aarch64) |
 
-The packages are attached to each [release](https://github.com/Algorithmiq/exa-dmrg/releases)
-as wheels. Install the wheel of your platform with `pip` or `uv pip`, together with an MPI
-library (see below):
+The packages are on PyPI. Install one with `pip` or `uv pip`, together with an MPI library
+(see below):
 
 ```bash
-pip install exa_dmrg_cu12-<version>-cp311-abi3-manylinux_2_28_x86_64.whl mpich
+pip install exa-dmrg-cu12 mpich
 ```
 
-While the repository is internal, downloading a release asset needs a GitHub login with
-access to it, so `pip install` of the asset's URL fails. Download the wheel with the
-[GitHub CLI](https://cli.github.com/) first, logged in with `gh auth login`, then install the
-file:
-
-```bash
-gh release download v<version> --repo Algorithmiq/exa-dmrg \
-    --pattern 'exa_dmrg_cu12-*-manylinux_2_28_x86_64.whl'
-pip install exa_dmrg_cu12-*-manylinux_2_28_x86_64.whl mpich
-```
+Each [release](https://github.com/Algorithmiq/exa-dmrg/releases) has the same wheels attached.
 
 The engine always runs on MPI, also on a single rank. A wheel can't know the MPI of the machine,
 so it has the engine twice, as [mpi4py](https://mpi4py.readthedocs.io/)'s wheels have: once for
