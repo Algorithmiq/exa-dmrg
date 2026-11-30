@@ -48,9 +48,10 @@ solver's plain measurement for a restricted reference, where all the corrections
 
 from __future__ import annotations
 
-import numpy
-from gpu_dmrg_scf import DMRGSCF, spin_square
+import numpy as np
 from pyscf import gto, mcscf, scf
+
+from gpu_dmrg_scf import DMRGSCF, spin_square
 
 NCAS = 4
 MAX_BOND = 4 ** (NCAS // 2)  # 16: exact for a 4-orbital active space (dw == 0)
@@ -70,8 +71,8 @@ def core_cas_terms(mc):
     dm1a, dm1b = mc.fcisolver.make_rdm1s(mc.ci, ncas, mc.nelecas)
     szsz = 0.5 * (nca - ncb) * (mc.nelecas[0] - mc.nelecas[1])
     return (
-        -numpy.einsum("iq,is,qs->", a, a, dm1b)
-        - numpy.einsum("pj,rj,pr->", b, b, dm1a)
+        -np.einsum("iq,is,qs->", a, a, dm1b)
+        - np.einsum("pj,rj,pr->", b, b, dm1a)
         + szsz
     )
 
@@ -124,7 +125,7 @@ def run_case(label, spin, nelecas):
     e_ref = ref.kernel()[0]
     ss_pyscf = mcscf.spin_square(ref)[0]  # works: ref.ci is a real CI vector
     ss_ref = ss_pyscf + core_cas_terms(ref)
-    mult_ref = 2 * (numpy.sqrt(ss_ref + 0.25) - 0.5) + 1
+    mult_ref = 2 * (np.sqrt(ss_ref + 0.25) - 0.5) + 1
     print("* %-14s pyscf    E(UCAS) = %.15g" % (label, e_ref))
     print("  %-14s          S^2 = %.6f, 2S+1 = %.6f" % ("", ss_ref, mult_ref))
     print(

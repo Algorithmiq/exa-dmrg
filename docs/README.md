@@ -1,8 +1,10 @@
 # Documentation site
 
 The site is built with [Fumadocs](https://fumadocs.dev/) on Next.js and exported as static
-files. CI builds it on every push to `main` that touches `docs/` and deploys it to the
-internal GitHub Pages (`.github/workflows/docs.yml`).
+files. CI (`.github/workflows/docpages.yml`) builds it on every push to `main` and deploys it to
+the private GitHub Pages of the repository, at the custom domain
+[docs.exa-dmrg.algorithmiq.tech](https://docs.exa-dmrg.algorithmiq.tech). A pull request that changes the docs builds them
+without deploying.
 
 ```
 docs/
@@ -61,4 +63,11 @@ DOCS_BUILD_CPUS=1 NODE_OPTIONS=--max-old-space-size=1400 npm run build
 ```
 
 `NEXT_PUBLIC_BASE_PATH` sets the path prefix when the site is not served from the root of its
-host. CI takes it from the Pages configuration.
+host. CI takes it from the Pages configuration: with the custom domain, the site is served from
+the root and the prefix is empty.
+
+## Deployment
+
+The custom domain is set in the repository settings (Pages > Custom domain), not in a `CNAME`
+file: a site deployed by a workflow ignores the file. The README and `pyproject.toml`
+(`Documentation`) link to it.

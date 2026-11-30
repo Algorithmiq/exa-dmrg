@@ -70,9 +70,10 @@ not truncation.
 
 from __future__ import annotations
 
-import numpy
-from gpu_dmrg_scf import DMRGCASCI, spin_square
+import numpy as np
 from pyscf import ao2mo, gto, mcscf, scf
+
+from gpu_dmrg_scf import DMRGCASCI, spin_square
 
 NCAS = 6
 MAX_BOND = 4 ** (NCAS // 2)  # 64: exact for 6 active orbitals, so dw == 0
@@ -112,8 +113,8 @@ def core_cas_terms(mc):
     dm1a, dm1b = mc.fcisolver.make_rdm1s(mc.ci, ncas, mc.nelecas)
     szsz = 0.5 * (nca - ncb) * (mc.nelecas[0] - mc.nelecas[1])
     return (
-        -numpy.einsum("iq,is,qs->", a, a, dm1b)
-        - numpy.einsum("pj,rj,pr->", b, b, dm1a)
+        -np.einsum("iq,is,qs->", a, a, dm1b)
+        - np.einsum("pj,rj,pr->", b, b, dm1a)
         + szsz
     )
 
@@ -128,18 +129,18 @@ def rdm_residual(mc, unrestricted):
     if unrestricted:
         (d1a, d1b), (d2aa, d2ab, d2bb) = sol.make_rdm12s(mc.ci, ncas, mc.nelecas)
         e_rec = (
-            numpy.einsum("pq,pq->", h1e[0], d1a)
-            + numpy.einsum("pq,pq->", h1e[1], d1b)
-            + 0.5 * numpy.einsum("pqrs,pqrs->", g2e[0], d2aa)
-            + 0.5 * numpy.einsum("pqrs,pqrs->", g2e[2], d2bb)
-            + numpy.einsum("pqrs,pqrs->", g2e[1], d2ab)
+            np.einsum("pq,pq->", h1e[0], d1a)
+            + np.einsum("pq,pq->", h1e[1], d1b)
+            + 0.5 * np.einsum("pqrs,pqrs->", g2e[0], d2aa)
+            + 0.5 * np.einsum("pqrs,pqrs->", g2e[2], d2bb)
+            + np.einsum("pqrs,pqrs->", g2e[1], d2ab)
             + float(ecore)
         )
     else:
         dm1, dm2 = sol.make_rdm12(mc.ci, ncas, mc.nelecas)
         e_rec = (
-            numpy.einsum("pq,pq->", h1e, dm1)
-            + 0.5 * numpy.einsum("pqrs,pqrs->", ao2mo.restore(1, g2e, ncas), dm2)
+            np.einsum("pq,pq->", h1e, dm1)
+            + 0.5 * np.einsum("pqrs,pqrs->", ao2mo.restore(1, g2e, ncas), dm2)
             + float(ecore)
         )
     return abs(e_rec - mc.e_tot)
@@ -309,7 +310,7 @@ if bad:
             % (r["label"], r["ref"], r["resid"])
         )
     print("       Known engine defect, intermittent run to run — see")
-    print("       tests/python/repro_compop_rdm_atoms.py.")
+    print("       tests/repro_compop_rdm_atoms.py.")
 
 print('\n--- 1. "RHF" is not available for an open shell ---')
 for r in rows:
@@ -422,7 +423,7 @@ if rest and unre:
     print(
         "    this check — the same orbitals fed down both paths, agreeing to 2.0e-14 — is"
     )
-    print("    in python/VALIDATION.md §3.")
+    print("    in docs/python/VALIDATION.md §3.")
     if len(rest) == 2:
         print(
             "    RHF vs ROHF on the same singlet: %.1e (ROHF reduces to RHF at spin = 0)."

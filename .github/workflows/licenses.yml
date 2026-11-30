@@ -1,0 +1,47 @@
+# Licenses: see docs/developer-guide/sbom-and-licenses.md and
+# https://github.com/Algorithmiq/release-tools#readme
+#
+# The SBOM and license check of deploy.yml, on the pull requests that change the
+# dependencies: a license outside the policy shows up when the dependency is added, not at
+# release time. Not a required check: a workflow filtered by `paths` doesn't report on the
+# pull requests that don't match them, and a required check that never reports blocks the
+# merge. deploy.yml checks again before every release.
+name: Licenses
+
+on:
+  pull_request:
+    paths:
+      - pyproject.toml
+      - uv.lock
+      - .github/license-exceptions.yml
+      - .github/workflows/licenses.yml
+  # to check the licenses of any branch, without changing its dependencies
+  workflow_dispatch:
+
+# nothing by default: each job asks for the permissions it needs
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  licenses:
+    name: SBOM and license check
+    # installs the locked dependencies: more than the single-CPU runner does
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      # the same two steps as the `sbom` job of deploy.yml
+      - uses: Algorithmiq/release-tools/actions/sbom@v1.6.4
+
+      - uses: Algorithmiq/release-tools/actions/license-check@v1.6.4
+        with:
+          policy: open-source
+          ignore-packages-file: .github/license-exceptions.yml

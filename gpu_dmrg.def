@@ -10,7 +10,7 @@ From: nvidia/cuda:12.6.2-devel-ubuntu24.04
 # cuda/12.x login modules are irrelevant (host toolkits/forward-compat, not the driver).
 
 # Runtime image for the compop GPU benchmark on an A100 (sm_80). Mirrors .devcontainer/Dockerfile,
-# then builds the _compop module for sm_80 from source and bundles pyscf. It provides only the
+# then builds the gpu_dmrg._core module for sm_80 from source and bundles pyscf. It provides only the
 # RUNTIME — the benchmark script (benzene_gpu_<M>.py) is NOT baked in; copy it next to the image on
 # the cluster and run it through the container (auto-mounted CWD/$HOME), so changing M needs no rebuild.
 #
@@ -26,12 +26,20 @@ From: nvidia/cuda:12.6.2-devel-ubuntu24.04
 # The host MPI must speak a PMIx the container's OpenMPI 4.1/libpmix understands (OpenMPI 4.x
 # host modules do). Map one GPU per rank via gpu_device=<local rank> (or CUDA_VISIBLE_DEVICES).
 
+%arguments
+    # the package version, which setuptools-scm reads from git outside the container:
+    # build with --build-arg VERSION="$(uvx setuptools-scm)"
+    VERSION=0+unknown
+
 %files
-    CMakeLists.txt /opt/gpu-dmrg/CMakeLists.txt
-    src            /opt/gpu-dmrg/src
-    include        /opt/gpu-dmrg/include
-    tests          /opt/gpu-dmrg/tests
-    python         /opt/gpu-dmrg/python
+    CMakeLists.txt   /opt/gpu-dmrg/CMakeLists.txt
+    CMakePresets.json /opt/gpu-dmrg/CMakePresets.json
+    pyproject.toml   /opt/gpu-dmrg/pyproject.toml
+    README.md        /opt/gpu-dmrg/README.md
+    cmake            /opt/gpu-dmrg/cmake
+    cpp              /opt/gpu-dmrg/cpp
+    src              /opt/gpu-dmrg/src
+    tools/gemm_replay /opt/gpu-dmrg/tools/gemm_replay
 
 %post
     set -e
@@ -58,24 +66,21 @@ From: nvidia/cuda:12.6.2-devel-ubuntu24.04
     rm -rf /var/lib/apt/lists/*
 
     # Isolated venv (keeps the Python stack off the system interpreter). pyscf computes the integrals;
-    # nanobind is needed to configure/build the module. block2/pytest are NOT included (oracle only).
+    # block2 and pytest are not included (references and tests only).
     # (24.04 apt cmake is ≥3.28 → knows the CUDA20 dialect; no pip cmake needed.)
     python3 -m venv /opt/venv
     . /opt/venv/bin/activate
     pip install --no-cache-dir --upgrade pip wheel
-    pip install --no-cache-dir numpy scipy pyscf nanobind mpi4py
+    pip install --no-cache-dir numpy scipy pyscf mpi4py
 
-    # Build the compop module for the A100 (sm_80). nvcc cross-compiles for sm_80 without a GPU present.
+    # Build and install the package with its extension for sm_80: nvcc cross-compiles without a
+    # GPU present. Two build jobs keep the memory of the build in bounds.
     cd /opt/gpu-dmrg
-    cmake -S . -B build -G Ninja \
-        -DCMAKE_BUILD_TYPE=Release \
-        -DUSE_CUDA=ON -DDMRG_CUDA_ARCH=80 \
-        -DPython_EXECUTABLE=/opt/venv/bin/python
-    cmake --build build --target _compop -j2   # only the module (skips the test binaries)
+    SETUPTOOLS_SCM_PRETEND_VERSION_FOR_GPU_DMRG="{{ VERSION }}" pip install --no-cache-dir . \
+        -Ccmake.define.USE_CUDA=ON -Ccmake.define.DMRG_CUDA_ARCH=80 -Cbuild.tool-args=-j2
 
 %environment
     export PATH=/opt/venv/bin:$PATH
-    export PYTHONPATH=/opt/gpu-dmrg/build:/opt/gpu-dmrg/python:$PYTHONPATH
     export PYTHONUNBUFFERED=1
     export OMP_NUM_THREADS=8
     export MKL_THREADING_LAYER=GNU
@@ -85,7 +90,7 @@ From: nvidia/cuda:12.6.2-devel-ubuntu24.04
     echo "    singularity exec --nv gpu_dmrg.sif python -u your_driver.py"
 
 %labels
-    Application  gpu-dmrg compop GPU runtime (_compop sm_80 + pyscf)
+    Application  gpu-dmrg compop GPU runtime (gpu_dmrg._core sm_80 + pyscf)
     CUDA_Arch    sm_80 (A100)
 
 %help

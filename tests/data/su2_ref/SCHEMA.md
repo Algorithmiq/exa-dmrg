@@ -2,7 +2,7 @@
 
 Written by an independent Python oracle of the spin-adapted algebra (exact values cross-checked
 against sympy); the C++ tests locate this directory through the environment variable
-`GPU_DMRG_SU2_REF_DIR`, which `tests/CMakeLists.txt` sets. Angular momenta are doubled
+`GPU_DMRG_SU2_REF_DIR`, which `cpp/tests/CMakeLists.txt` sets. Angular momenta are doubled
 integers, sector keys are the strings "N,2S", and a reduced operator is
 
     {"two_k": 2k, "dn": dN, "blocks": [{"bra": "N',2S'", "ket": "N,2S", "data": [[...]]}]}

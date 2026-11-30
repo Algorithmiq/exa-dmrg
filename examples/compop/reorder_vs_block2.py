@@ -1,7 +1,7 @@
 """Validating the orbital-reordering pieces against Block2, one layer at a time.
 
-This is the harness behind `DMRGCI.reorder` (the engine's `_compop.fiedler_order` and
-`_compop.exchange_interaction_matrix`, documented in `docs/content/docs/pyscf.mdx`).
+This is the harness behind `DMRGCI.reorder` (the engine's `_core.fiedler_order` and
+`_core.exchange_interaction_matrix`, documented in `docs/content/docs/pyscf.mdx`).
 Three things have to be right before an ordering is worth trusting, and they are checked in this
 order because each one is only meaningful if the previous one held:
 
@@ -41,22 +41,15 @@ from __future__ import annotations
 
 import argparse
 import os
-import sys
 import tempfile
 
-import _compop as q
-import numpy
+import numpy as np
 from pyscf import ao2mo, gto, lib, mcscf, scf
 
-sys.path.insert(
-    0,
-    os.path.join(
-        os.path.dirname(os.path.abspath(__file__)), os.pardir, os.pardir, "python"
-    ),
-)
+from gpu_dmrg import _core as q
+
 # The functions under test are the engine's, the ones the solver runs, rather than a copy here —
-# a harness that validates a copy proves nothing about what ships. `python/` is added to the
-# path above so no PYTHONPATH juggling is needed beyond the one for `_compop`.
+# a harness that validates a copy proves nothing about what ships.
 from gpu_dmrg.reorder import (
     ordering_cost as cost,
 )
@@ -66,13 +59,13 @@ from gpu_dmrg.reorder import (
 
 
 def fiedler_order(interaction_matrix):
-    return numpy.asarray(
-        q.fiedler_order(numpy.ascontiguousarray(interaction_matrix, dtype=float))
+    return np.asarray(
+        q.fiedler_order(np.ascontiguousarray(interaction_matrix, dtype=float))
     )
 
 
 def exchange_interaction_matrix(h1e, eri):
-    return numpy.asarray(q.exchange_interaction_matrix(h1e, eri))
+    return np.asarray(q.exchange_interaction_matrix(h1e, eri))
 
 
 # name -> (atom, basis, ncas, nelecas). Both engines run at the exact ceiling 4**(ncas//2), so
@@ -98,8 +91,8 @@ def cas_hamiltonian(name):
         eri = ao2mo.restore(1, mc.get_h2eff(), ncas)
     na, nb = mc.nelecas
     return (
-        numpy.ascontiguousarray(h1e),
-        numpy.ascontiguousarray(eri),
+        np.ascontiguousarray(h1e),
+        np.ascontiguousarray(eri),
         float(ecore),
         na + nb,
         na - nb,
@@ -111,8 +104,8 @@ def run_compop(h1e, eri, ecore, nelec, two_sz, max_bond, n_sweeps, warmup, gpu):
     """One compop run; returns (energy, S1, I_pq). Everything is measured off the retained MPS."""
     sol = q.Dmrg(h1e, eri, ecore, nelec, two_sz, gpu=gpu, n_threads=1)
     energy, _ = sol.compute(max_bond, n_sweeps, warmup_bond=warmup, e_conv=1e-12)
-    s1 = numpy.asarray(sol.orbital_entropy(), dtype=float)
-    mi = numpy.asarray(sol.mutual_information(), dtype=float)
+    s1 = np.asarray(sol.orbital_entropy(), dtype=float)
+    mi = np.asarray(sol.mutual_information(), dtype=float)
     sol.cleanup()
     return float(energy), s1, mi
 
@@ -136,9 +129,9 @@ def run_block2(h1e, eri, ecore, nelec, two_sz, max_bond, n_sweeps, scratch):
         thrds=[1e-12] * n_sweeps,
         iprint=0,
     )
-    s1 = numpy.asarray(drv.get_orbital_entropies(ket, orb_type=1), dtype=float)
-    s2 = numpy.asarray(drv.get_orbital_entropies(ket, orb_type=2), dtype=float)
-    mi = numpy.asarray(drv.get_orbital_interaction_matrix(ket), dtype=float)
+    s1 = np.asarray(drv.get_orbital_entropies(ket, orb_type=1), dtype=float)
+    s2 = np.asarray(drv.get_orbital_entropies(ket, orb_type=2), dtype=float)
+    mi = np.asarray(drv.get_orbital_interaction_matrix(ket), dtype=float)
     return float(energy), s1, s2, mi
 
 
@@ -147,8 +140,8 @@ def block2_fiedler(matrix):
     import block2
 
     n = len(matrix)
-    kmat = block2.VectorDouble(numpy.asarray(matrix, dtype=float).ravel())
-    return numpy.array(list(block2.OrbitalOrdering.fiedler(n, kmat)), dtype=int)
+    kmat = block2.VectorDouble(np.asarray(matrix, dtype=float).ravel())
+    return np.array(list(block2.OrbitalOrdering.fiedler(n, kmat)), dtype=int)
 
 
 def block2_reorder_integrals(h1e, eri, ecore, nelec, two_sz, order):
@@ -163,13 +156,13 @@ def block2_reorder_integrals(h1e, eri, ecore, nelec, two_sz, order):
         two_sz,
         1,
         ecore,
-        numpy.ascontiguousarray(h1e).ravel(),
-        numpy.ascontiguousarray(eri).ravel(),
+        np.ascontiguousarray(h1e).ravel(),
+        np.ascontiguousarray(eri).ravel(),
     )
     fd.reorder(block2.VectorUInt16([int(x) for x in order]))
     return (
-        numpy.array(fd.h1e_matrix()).reshape(n, n),
-        numpy.array(fd.g2e_1fold()).reshape(n, n, n, n),
+        np.array(fd.h1e_matrix()).reshape(n, n),
+        np.array(fd.g2e_1fold()).reshape(n, n, n, n),
     )
 
 
@@ -198,13 +191,13 @@ def verdict(a, b, mi=None, rtol=1e-6):
 
 
 def print_matrix_diff(label, ours, theirs, mask_diagonal=True):
-    d = numpy.abs(numpy.asarray(ours) - numpy.asarray(theirs))
+    d = np.abs(np.asarray(ours) - np.asarray(theirs))
     if mask_diagonal:
-        d = d * (1.0 - numpy.identity(len(d)))
-    p, r = numpy.unravel_index(int(numpy.argmax(d)), d.shape)
+        d = d * (1.0 - np.identity(len(d)))
+    p, r = np.unravel_index(int(np.argmax(d)), d.shape)
     print(
         "    %-28s max |diff| = %.3e   at (%d,%d)   scale max|theirs| = %.4f"
-        % (label, d.max(), p, r, numpy.abs(theirs).max())
+        % (label, d.max(), p, r, np.abs(theirs).max())
     )
     return float(d.max())
 
@@ -271,7 +264,7 @@ def main():
             % (p, s1_q[p], s1_b[p], s1_q[p] - s1_b[p])
         )
     print("    ---")
-    d_s1 = float(numpy.abs(s1_q - s1_b).max())
+    d_s1 = float(np.abs(s1_q - s1_b).max())
     print(
         "    %-28s max |diff| = %.3e   (sum S1: compop %.6f  block2 %.6f)"
         % ("single-orbital entropy S1", d_s1, s1_q.sum(), s1_b.sum())
@@ -312,24 +305,24 @@ def main():
     )
     h_ours, g_ours = reorder(h1e, eri, ref)
     h_b2, g_b2 = block2_reorder_integrals(h1e, eri, ecore, nelec, two_sz, ref)
-    d_int = max(numpy.abs(h_ours - h_b2).max(), numpy.abs(g_ours - g_b2).max())
-    print("    h1e  max |diff| = %.3e" % numpy.abs(h_ours - h_b2).max())
-    print("    eri  max |diff| = %.3e" % numpy.abs(g_ours - g_b2).max())
+    d_int = max(np.abs(h_ours - h_b2).max(), np.abs(g_ours - g_b2).max())
+    print("    h1e  max |diff| = %.3e" % np.abs(h_ours - h_b2).max())
+    print("    eri  max |diff| = %.3e" % np.abs(g_ours - g_b2).max())
     e_qr, s1_qr, mi_qr = run_compop(
         h_ours, g_ours, ecore, nelec, two_sz, ceiling, args.sweeps, warmup, not args.cpu
     )
-    inv = numpy.argsort(ref)
+    inv = np.argsort(ref)
     print(
         "    E(compop, reordered) - E(compop, canonical) = %+.3e   "
         "(exact CI is permutation-invariant, so this must be ~0)" % (e_qr - e_q)
     )
     print(
         "    S1 pulled back through the inverse permutation: max |diff| = %.3e"
-        % numpy.abs(s1_qr[inv] - s1_q).max()
+        % np.abs(s1_qr[inv] - s1_q).max()
     )
     print(
         "    I_pq pulled back:                            max |diff| = %.3e"
-        % numpy.abs(mi_qr[numpy.ix_(inv, inv)] - mi_q).max()
+        % np.abs(mi_qr[np.ix_(inv, inv)] - mi_q).max()
     )
     print(
         "    ^ the pull-back is what DMRGCI will have to do to every RDM and entropy it "
@@ -349,14 +342,14 @@ def main():
         two_sz,
         1,
         ecore,
-        numpy.ascontiguousarray(h1e).ravel(),
-        numpy.ascontiguousarray(eri).ravel(),
+        np.ascontiguousarray(h1e).ravel(),
+        np.ascontiguousarray(eri).ravel(),
     )
     kmat_ours = exchange_interaction_matrix(h1e, eri)
-    kmat_b2 = numpy.array(fd.abs_exchange_matrix()).reshape(ncas, ncas)
+    kmat_b2 = np.array(fd.abs_exchange_matrix()).reshape(ncas, ncas)
     print(
         "    K vs Block2 abs_exchange_matrix: max |diff| = %.3e   (the 1e-7*|h1e| tie-break "
-        "is ours)" % numpy.abs(kmat_ours - numpy.abs(h1e) * 1e-7 - kmat_b2).max()
+        "is ours)" % np.abs(kmat_ours - np.abs(h1e) * 1e-7 - kmat_b2).max()
     )
     o_approx = fiedler_order(kmat_ours)
     o_approx_b2 = block2_fiedler(kmat_ours)
@@ -371,7 +364,7 @@ def main():
         "\n    Judged by the true MI, which is the only fair yardstick — sum I_pq|p-q|:"
     )
     for label, o in (
-        ("canonical", numpy.arange(ncas)),
+        ("canonical", np.arange(ncas)),
         ("true-MI Fiedler", ref),
         ("surrogate Fiedler", o_approx),
         ("surrogate, block2", o_approx_b2),
@@ -398,7 +391,7 @@ def main():
         w = max(8, args.trunc // 8)
         rows = []
         for label, o in (
-            ("canonical", numpy.arange(ncas)),
+            ("canonical", np.arange(ncas)),
             ("true-MI Fiedler", ref),
             ("surrogate Fiedler", o_approx),
         ):

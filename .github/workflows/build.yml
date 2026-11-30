@@ -1,0 +1,40 @@
+name: Build
+
+# Test build of the distributions when the build or publish workflows change. The
+# upload only runs in deploy.yml, for releases.
+# It also runs when the build inputs change (the C++ code, the CMake files, pyproject.toml):
+# such a change can break the wheel without breaking the tests.
+on:
+  workflow_dispatch:
+  pull_request:
+    # PRs trigger for the "opened", "reopened", "synchronize" events (default) and
+    # "ready_for_review"
+    paths:
+      - .github/workflows/build.yml
+      - .github/workflows/build-dist.yml
+      - .github/workflows/deploy.yml
+      - cpp/**
+      - CMakeLists.txt
+      - cmake/**
+      - pyproject.toml
+      - src/gpu_dmrg/_mpi_abi.py
+      - tools/cibw/**
+    types:
+      - opened
+      - reopened
+      - synchronize # when new commits are pushed to the PR
+      - ready_for_review # when the PR is un-drafted
+
+# nothing by default: each job asks for the permissions it needs
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build distributions
+    uses: ./.github/workflows/build-dist.yml
+    permissions:
+      contents: read

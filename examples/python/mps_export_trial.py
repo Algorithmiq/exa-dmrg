@@ -12,7 +12,7 @@ loaded `Mps` reports `origin='engine-env'` and refuses to be measured — see
 
 `mps_restart.py` is the same idea without the file, `restart()` inside one process.
 
-    OMP_NUM_THREADS=1 COMPOP_MODULEPATH=<repo>/build \\
+    OMP_NUM_THREADS=1 uv run \\
         python -u <repo>/examples/python/mps_export_trial.py
 
 OMP_NUM_THREADS=1 because `get_h1eff()` is not reproducible under threaded BLAS (issue #6) and
@@ -25,21 +25,13 @@ sweep, and starting from the file matches the in-process `restart()` to the last
 from __future__ import annotations
 
 import os
-import sys
 import tempfile
 
-import numpy
-
-sys.path.insert(
-    0,
-    os.path.join(
-        os.path.dirname(os.path.abspath(__file__)), os.pardir, os.pardir, "python"
-    ),
-)
+import numpy as np
+from pyscf import ao2mo, gto, lib, mcscf, scf
 
 from gpu_dmrg._engine import _import_compop
 from gpu_dmrg.state import Mps
-from pyscf import ao2mo, gto, lib, mcscf, scf
 
 NCAS, NELECAS, DIST = 8, 8, 1.6
 M, SWEEPS, E_CONV = 32, 20, 1e-9
@@ -50,15 +42,15 @@ def rotate(h1, g2, theta=0.05):
     rotations, so the exact energy is invariant under it.
     """
     n = h1.shape[0]
-    u = numpy.eye(n)
-    c, s = numpy.cos(theta), numpy.sin(theta)
+    u = np.eye(n)
+    c, s = np.cos(theta), np.sin(theta)
     for p in range(n - 1):
         cp, cq = u[:, p].copy(), u[:, p + 1].copy()
         u[:, p], u[:, p + 1] = c * cp - s * cq, s * cp + c * cq
     return (
-        numpy.ascontiguousarray(u.T @ h1 @ u),
-        numpy.ascontiguousarray(
-            numpy.einsum("pqrs,pi,qj,rk,sl->ijkl", g2, u, u, u, u, optimize=True)
+        np.ascontiguousarray(u.T @ h1 @ u),
+        np.ascontiguousarray(
+            np.einsum("pqrs,pi,qj,rk,sl->ijkl", g2, u, u, u, u, optimize=True)
         ),
     )
 
@@ -70,7 +62,7 @@ mc = mcscf.CASCI(mf, NCAS, NELECAS)
 with lib.with_omp_threads(1):  # issue #6
     h1, ecore = mc.get_h1eff()
     g2 = ao2mo.restore(1, mc.get_h2eff(), NCAS)
-h1, g2, ecore = numpy.ascontiguousarray(h1), numpy.ascontiguousarray(g2), float(ecore)
+h1, g2, ecore = np.ascontiguousarray(h1), np.ascontiguousarray(g2), float(ecore)
 
 q = _import_compop()
 print("N2 cc-pVDZ CAS(%de,%do) at %.2f A, max_bond = %d" % (NELECAS, NCAS, DIST, M))

@@ -19,13 +19,14 @@ convention; ours are already in the order a left-to-right contraction reads.
 
 from __future__ import annotations
 
-import numpy
+import numpy as np
 import quimb
 import symmray
+from pyscf import ci, gto, scf
+
 from gpu_dmrg.state import Mps
 from gpu_dmrg.state import ci as ci_to_mps
 from gpu_dmrg.state.ci import cisd_dets
-from pyscf import ci, gto, scf
 
 print("quimb %s, symmray %s\n" % (quimb.__version__, symmray.__version__))
 
@@ -66,7 +67,7 @@ print(
 t = (tn ^ ...).transpose(*tn.site_inds)
 digit = {(0, 0): 0, (1, 0): 1, (0, 1): 2, (1, 1): 3}
 perm = [digit[c] for c in t.data.indices[0].chargemap]  # symmray's axis -> 0/a/b/2
-dense = numpy.asarray(t.data.to_dense())
+dense = np.asarray(t.data.to_dense())
 
 HF = [3, 3, 3, 3, 3, 0, 0]
 print(
@@ -95,6 +96,6 @@ print(
 )
 
 print(
-    "\nFrom here it is an ordinary quimb network. tests/python/test_mps_quimb.py goes further and"
+    "\nFrom here it is an ordinary quimb network. tests/test_mps_quimb.py goes further and"
 )
 print("checks the energy of the contracted state against pyscf's FCI.")

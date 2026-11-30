@@ -114,15 +114,15 @@ are kept are exchanged afterwards ([chapter 11](/theory/11-mpi#sec-mpi-grow)).
 `decimate_sys_bs` and `decimate_env_bs` build @eq-rho-block for the left and the right block,
 and the shared `decimate_core` diagonalizes, selects, computes @eq-discarded and assembles
 the isometry `BlockC`
-([`src/compop/decimate/renorm_bs.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/decimate/renorm_bs.cpp)).
+([`cpp/src/compop/decimate/renorm_bs.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/decimate/renorm_bs.cpp)).
 `group_by_qn` collects the product states by quantum number. @eq-noise is `noise_density`
 and `mix_noise_density`, with the operators chosen and the schedule checked (`fit_noise_schedule`) by
-[`src/compop/sweep/noise.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/noise.cpp).
+[`cpp/src/compop/sweep/noise.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/sweep/noise.cpp).
 The matrix products run through `GpuDenseBatch` on the GPU when a call carries at least
 $10^8$ floating-point operations (setting `gpu_dense`). The eigensolver on the GPU is
 `gpu_eigh` (setting `gpu_eigh`, with the smallest dimension it takes in `gpu_eigh_dim`), and
 `decimate_owners` assigns the sectors to the ranks. `density_sys` and `density_env`
-([`include/compop/core/blockvec.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/core/blockvec.hpp))
+([`cpp/include/compop/core/blockvec.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/core/blockvec.hpp))
 form the dense matrix for the tests.
 
 </Callout>
@@ -204,18 +204,18 @@ the site and is part of the $4 \times 4$ matrix.
 <Callout title="In the code">
 
 A contribution is an `SContrib`
-([`src/compop/algebra/dotblocks_internal.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/algebra/dotblocks_internal.hpp))
+([`cpp/src/compop/algebra/dotblocks_internal.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/algebra/dotblocks_internal.hpp))
 with the key of the operator it belongs to, the index `did` of its site matrix in a common
 table, the source `src`, the weight `w`, the transpose flag `tr` and the parities `parBra`
 and `parKet`. The recipes are built by `comp_normal_recipe_sys` / `_env` (creation and pair
 operators), `comp_S_recipe_sys` / `_env`, `comp_H_recipe_sys` / `_env` and
 `comp_PQ_recipe_sys` / `_env`
-([`src/compop/algebra/recipes_u1.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/algebra/recipes_u1.cpp)),
+([`cpp/src/compop/algebra/recipes_u1.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/algebra/recipes_u1.cpp)),
 where `sys` and `env` are the growth of the left and of the right block. `comp_grow_recipe`
 combines them into the recipe of one growth step. The operators of a single orbital and the
 exact operators of small blocks come from `build_explicit_block`, `block_hamiltonian`,
 `comp_S`, `comp_P` and `comp_Q`
-([`src/compop/store/renorm_block.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/store/renorm_block.cpp)),
+([`cpp/src/compop/store/renorm_block.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/store/renorm_block.cpp)),
 which also serve as the reference of the tests.
 
 </Callout>
@@ -230,7 +230,7 @@ that the first and the last bond are treated like every other.
 <Callout title="In the code">
 
 `init_renorm_block` and `init_vacuum_block`
-([`src/compop/store/renorm_block.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/store/renorm_block.cpp)).
+([`cpp/src/compop/store/renorm_block.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/store/renorm_block.cpp)).
 
 </Callout>
 
@@ -290,24 +290,24 @@ Without a GPU the same recipes are evaluated on the host, operator by operator.
 `grow_renorm_bs_gpu` and `grow_renorm_left_bs_gpu` grow the right and the left block on the
 GPU, `grow_renorm_bs` and `grow_renorm_left_bs` on the host, and `grow_renorm` and
 `grow_renorm_left` are the dense reference
-([`src/compop/store/renorm_block.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/store/renorm_block.cpp)).
+([`cpp/src/compop/store/renorm_block.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/store/renorm_block.cpp)).
 On the GPU `form_project_all_sys_gpu` / `form_project_all_env_gpu` build the recipe, call
 `gpu_bs_release_matvec_buffers` and run `form_and_project_facs_gpu`
-([`src/compop/renorm/grow_gpu.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/renorm/grow_gpu.cpp)),
+([`cpp/src/compop/renorm/grow_gpu.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/renorm/grow_gpu.cpp)),
 which builds the batches of @eq-fused and executes each through
 `gpu_resident_batched_gemm`
-([`src/compop/backend/gpu/resident_exec.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/backend/gpu/resident_exec.cu)).
+([`cpp/src/compop/backend/gpu/resident_exec.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/backend/gpu/resident_exec.cu)).
 A batch is described by lists of `ResidentRed` (the additions and the accumulation) and
 `ResidentGemm` (the products)
-([`include/compop/algebra/resident_exec.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/algebra/resident_exec.hpp)).
+([`cpp/include/compop/algebra/resident_exec.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/algebra/resident_exec.hpp)).
 The size of the intermediates is estimated by `estimate_grow_res_doubles`
-([`src/compop/renorm/estimate.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/renorm/estimate.cpp)).
+([`cpp/src/compop/renorm/estimate.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/renorm/estimate.cpp)).
 The stash is a `GpuBondCtx`
-([`include/compop/store/residency.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/store/residency.hpp)),
+([`cpp/include/compop/store/residency.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/store/residency.hpp)),
 and the early release is the callback `on_sources_done`. On the host,
 `form_project_all_host` calls `form_and_project_facs_host`, which adds the contributions
 with `reduce_recipe_each` and projects with `trunc_dot_bs`
-([`src/compop/renorm/grow_host.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/renorm/grow_host.cpp)).
+([`cpp/src/compop/renorm/grow_host.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/renorm/grow_host.cpp)).
 `take_projected` moves the results into the new `RenormBlock`.
 
 </Callout>
@@ -342,12 +342,12 @@ much slower.
 <Callout title="In the code">
 
 `form_comp_P_gpu` and `form_comp_Q_gpu` with `wastack_gpu`
-([`src/compop/algebra/comp_pq_forming.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/algebra/comp_pq_forming.cpp)).
+([`cpp/src/compop/algebra/comp_pq_forming.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/algebra/comp_pq_forming.cpp)).
 The budget is `wastack_chunk_doubles` (`COMPOP_WASTACK_CHUNK_DOUBLES`, default 2 GB), and
 `formpq_resident` (`COMPOP_FORMPQ_RESIDENT`) decides whether the formed operators stay on the
 GPU ([chapter 10](/theory/10-memory#sec-mem-plan)). `form_comp_P` and `form_comp_Q` are the host
 versions. The sweep calls the forming through `BondOps::ensure_block_pq`
-([`src/compop/sweep/bond_ops.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/bond_ops.cpp)),
+([`cpp/src/compop/sweep/bond_ops.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/sweep/bond_ops.cpp)),
 in both symmetries, with the groups of formed operators of
 [chapter 5](/theory/05-complementary-operators). In a parallel run the products give partial
 sums, which are completed across the ranks
@@ -389,9 +389,9 @@ density matrix.
 <Callout title="In the code">
 
 `predict_forward_bs` and `predict_backward_bs`
-([`src/compop/decimate/renorm_bs.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/decimate/renorm_bs.cpp)),
+([`cpp/src/compop/decimate/renorm_bs.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/decimate/renorm_bs.cpp)),
 called from `BondOps::predict`
-([`src/compop/sweep/bond_ops.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/bond_ops.cpp)).
+([`cpp/src/compop/sweep/bond_ops.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/sweep/bond_ops.cpp)).
 Without an isometry of the previous half sweep they return an empty state and the solve
 starts without a guess.
 
@@ -428,10 +428,10 @@ available.
 <Callout title="In the code">
 
 `Warmup`
-([`src/compop/sweep/warmup.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/warmup.cpp))
+([`cpp/src/compop/sweep/warmup.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/sweep/warmup.cpp))
 with `BlockHSeeder` for the selection and `ChainSeeder` for given isometries.
 `build_env_dotblocks` with `only_h` builds the block Hamiltonian, `lowest_h_eigvecs`
-([`src/compop/sweep/seed.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/seed.cpp))
+([`cpp/src/compop/sweep/seed.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/sweep/seed.cpp))
 performs the selection, `blockc_from_dense` turns the selected vectors into an isometry, and
 `grow_renorm_left_bs` grows the operators. In a spin-adapted run `grow_h_only` builds the
 Hamiltonian of the enlarged block over all its multiplets (`blockc_identity_su2`),
@@ -466,14 +466,14 @@ The noise term is not yet available for spin-adapted runs.
 
 The decimation and the prediction are the functions of the sections above. The basis of
 the enlarged block comes from `couple`
-([`include/compop/core/coupled.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/core/coupled.hpp)),
+([`cpp/include/compop/core/coupled.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/core/coupled.hpp)),
 and the factor of the prediction is `SymmetryRules::dot_move`. `comp_grow_recipe` takes the
 recipes `comp_normal_recipe_su2`, `comp_S_recipe_su2`, `comp_H_recipe_su2` and
 `comp_PQ_recipe_su2`
-([`src/compop/algebra/recipes_su2.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/algebra/recipes_su2.cpp))
+([`cpp/src/compop/algebra/recipes_su2.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/algebra/recipes_su2.cpp))
 in a spin-adapted run, and the factor of a contribution is `SymmetryRules::block_dot`.
 `grow_su2` with the projection `trunc_dot_facs_su2` and the forming `form_PQ_su2`
-([`src/compop/renorm/grow_su2.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/renorm/grow_su2.cpp))
+([`cpp/src/compop/renorm/grow_su2.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/renorm/grow_su2.cpp))
 grows a block on the host, operator by operator, and is the reference of the tests.
 
 </Callout>
@@ -482,18 +482,18 @@ grows a block on the host, operator by operator, and is the reference of the tes
 
 | concept | equation | function / type | file |
 |---|---|---|---|
-| density matrix and decimation | @eq-rho-block, @eq-discarded | `decimate_sys_bs`, `decimate_env_bs`, `decimate_core`, `group_by_qn`, `BlockC` | `src/compop/decimate/renorm_bs.cpp` |
-| noise | @eq-noise | `noise_density`, `mix_noise_density` | `src/compop/decimate/renorm_bs.cpp`, `src/compop/sweep/noise.cpp` |
-| dense products and eigensolver on the GPU | | `GpuDenseBatch`, `gpu_eigh`, `decimate_owners` | `include/compop/backend/kernels.hpp`, `src/compop/decimate/renorm_bs.cpp` |
-| contribution and recipes | @eq-recipe | `SContrib`, `comp_normal_recipe_sys` / `_env`, `comp_S_recipe_sys` / `_env`, `comp_H_recipe_sys` / `_env`, `comp_PQ_recipe_sys` / `_env`, `comp_grow_recipe` | `src/compop/algebra/dotblocks_internal.hpp`, `src/compop/algebra/recipes_u1.cpp` |
-| first blocks, exact small blocks | | `init_renorm_block`, `init_vacuum_block`, `build_explicit_block`, `block_hamiltonian`, `comp_S`, `comp_P`, `comp_Q` | `src/compop/store/renorm_block.cpp` |
-| growth | @eq-grow | `grow_renorm_bs_gpu`, `grow_renorm_left_bs_gpu`, `grow_renorm_bs`, `grow_renorm_left_bs`, `grow_renorm`, `grow_renorm_left`, `take_projected` | `src/compop/store/renorm_block.cpp` |
-| growth on the GPU | @eq-fused | `form_project_all_sys_gpu`, `form_project_all_env_gpu`, `form_and_project_facs_gpu`, `gpu_resident_batched_gemm`, `ResidentRed`, `ResidentGemm`, `estimate_grow_res_doubles` | `src/compop/renorm/grow_gpu.cpp`, `src/compop/backend/gpu/resident_exec.cu`, `include/compop/algebra/resident_exec.hpp`, `src/compop/renorm/estimate.cpp` |
-| growth on the host | @eq-fused | `form_project_all_host`, `form_and_project_facs_host`, `reduce_recipe_each`, `trunc_dot_bs` | `src/compop/renorm/grow_host.cpp` |
-| stash and early release | | `GpuBondCtx`, `on_sources_done` | `include/compop/store/residency.hpp`, `src/compop/store/renorm_block.cpp` |
-| forming of $P$, $Q$ | @eq-wastack | `form_comp_P_gpu`, `form_comp_Q_gpu`, `wastack_gpu`, `form_comp_P`, `form_comp_Q`, `BondOps::ensure_block_pq` | `src/compop/algebra/comp_pq_forming.cpp`, `src/compop/sweep/bond_ops.cpp` |
-| prediction | @eq-predict | `predict_forward_bs`, `predict_backward_bs`, `BondOps::predict` | `src/compop/decimate/renorm_bs.cpp`, `src/compop/sweep/bond_ops.cpp` |
-| warm-up | | `Warmup`, `BlockHSeeder`, `ChainSeeder`, `build_env_dotblocks`, `lowest_h_eigvecs`, `blockc_from_dense`, `grow_h_only`, `blockc_from_columns`, `SymmetryRules::spin_cap` | `src/compop/sweep/warmup.cpp`, `src/compop/sweep/seed.cpp`, `src/compop/store/renorm_block.cpp` |
-| spin-adapted recipes | @eq-recipe | `comp_normal_recipe_su2`, `comp_S_recipe_su2`, `comp_H_recipe_su2`, `comp_PQ_recipe_su2`, `SymmetryRules::block_dot` | `src/compop/algebra/recipes_su2.cpp`, `include/compop/core/symmetry.hpp` |
-| spin-adapted basis and prediction | @eq-predict | `couple`, `SymmetryRules::dot_move` | `include/compop/core/coupled.hpp`, `src/compop/core/symmetry.cpp` |
-| spin-adapted growth on the host (reference) | @eq-grow | `grow_su2`, `trunc_dot_facs_su2`, `form_PQ_su2` | `src/compop/renorm/grow_su2.cpp` |
+| density matrix and decimation | @eq-rho-block, @eq-discarded | `decimate_sys_bs`, `decimate_env_bs`, `decimate_core`, `group_by_qn`, `BlockC` | `cpp/src/compop/decimate/renorm_bs.cpp` |
+| noise | @eq-noise | `noise_density`, `mix_noise_density` | `cpp/src/compop/decimate/renorm_bs.cpp`, `cpp/src/compop/sweep/noise.cpp` |
+| dense products and eigensolver on the GPU | | `GpuDenseBatch`, `gpu_eigh`, `decimate_owners` | `cpp/include/compop/backend/kernels.hpp`, `cpp/src/compop/decimate/renorm_bs.cpp` |
+| contribution and recipes | @eq-recipe | `SContrib`, `comp_normal_recipe_sys` / `_env`, `comp_S_recipe_sys` / `_env`, `comp_H_recipe_sys` / `_env`, `comp_PQ_recipe_sys` / `_env`, `comp_grow_recipe` | `cpp/src/compop/algebra/dotblocks_internal.hpp`, `cpp/src/compop/algebra/recipes_u1.cpp` |
+| first blocks, exact small blocks | | `init_renorm_block`, `init_vacuum_block`, `build_explicit_block`, `block_hamiltonian`, `comp_S`, `comp_P`, `comp_Q` | `cpp/src/compop/store/renorm_block.cpp` |
+| growth | @eq-grow | `grow_renorm_bs_gpu`, `grow_renorm_left_bs_gpu`, `grow_renorm_bs`, `grow_renorm_left_bs`, `grow_renorm`, `grow_renorm_left`, `take_projected` | `cpp/src/compop/store/renorm_block.cpp` |
+| growth on the GPU | @eq-fused | `form_project_all_sys_gpu`, `form_project_all_env_gpu`, `form_and_project_facs_gpu`, `gpu_resident_batched_gemm`, `ResidentRed`, `ResidentGemm`, `estimate_grow_res_doubles` | `cpp/src/compop/renorm/grow_gpu.cpp`, `cpp/src/compop/backend/gpu/resident_exec.cu`, `cpp/include/compop/algebra/resident_exec.hpp`, `cpp/src/compop/renorm/estimate.cpp` |
+| growth on the host | @eq-fused | `form_project_all_host`, `form_and_project_facs_host`, `reduce_recipe_each`, `trunc_dot_bs` | `cpp/src/compop/renorm/grow_host.cpp` |
+| stash and early release | | `GpuBondCtx`, `on_sources_done` | `cpp/include/compop/store/residency.hpp`, `cpp/src/compop/store/renorm_block.cpp` |
+| forming of $P$, $Q$ | @eq-wastack | `form_comp_P_gpu`, `form_comp_Q_gpu`, `wastack_gpu`, `form_comp_P`, `form_comp_Q`, `BondOps::ensure_block_pq` | `cpp/src/compop/algebra/comp_pq_forming.cpp`, `cpp/src/compop/sweep/bond_ops.cpp` |
+| prediction | @eq-predict | `predict_forward_bs`, `predict_backward_bs`, `BondOps::predict` | `cpp/src/compop/decimate/renorm_bs.cpp`, `cpp/src/compop/sweep/bond_ops.cpp` |
+| warm-up | | `Warmup`, `BlockHSeeder`, `ChainSeeder`, `build_env_dotblocks`, `lowest_h_eigvecs`, `blockc_from_dense`, `grow_h_only`, `blockc_from_columns`, `SymmetryRules::spin_cap` | `cpp/src/compop/sweep/warmup.cpp`, `cpp/src/compop/sweep/seed.cpp`, `cpp/src/compop/store/renorm_block.cpp` |
+| spin-adapted recipes | @eq-recipe | `comp_normal_recipe_su2`, `comp_S_recipe_su2`, `comp_H_recipe_su2`, `comp_PQ_recipe_su2`, `SymmetryRules::block_dot` | `cpp/src/compop/algebra/recipes_su2.cpp`, `cpp/include/compop/core/symmetry.hpp` |
+| spin-adapted basis and prediction | @eq-predict | `couple`, `SymmetryRules::dot_move` | `cpp/include/compop/core/coupled.hpp`, `cpp/src/compop/core/symmetry.cpp` |
+| spin-adapted growth on the host (reference) | @eq-grow | `grow_su2`, `trunc_dot_facs_su2`, `form_PQ_su2` | `cpp/src/compop/renorm/grow_su2.cpp` |

@@ -1,32 +1,67 @@
 {
-  "name": "gpu-dmrg",
+  "name": "gpu-dmrg development environment",
   "build": {
-    "dockerfile": "Dockerfile",
-    "context": ".."
+    "dockerfile": "Dockerfile"
   },
-  // GPU passthrough. The NVIDIA Container Toolkit is installed on the host, so the engine's
-  // GPU path — and, at more than one rank, NCCL as the device-collective transport — is
-  // reachable from the container. Without this the CUDA probe finds no device and every run
-  // silently falls back to the CPU executor, which at np>1 is a COLLECTIVE demotion: one rank
-  // without a visible device drops the whole job to CPU (src/compop/sweep/driver.cpp).
-  "runArgs": ["--gpus", "all"],
-  "workspaceFolder": "/workspaces/gpu-dmrg",
-  "workspaceMount": "source=${localWorkspaceFolder},target=/workspaces/gpu-dmrg,type=bind",
+  "features": {
+  	// install the GitHub CLI and the gh-stack extension for stacked PRs
+  	"ghcr.io/devcontainers/features/github-cli:1": {
+  		"extensions": "github/gh-stack"
+  	}
+  },
+  "remoteUser": "vscode",
+  // the GPUs of a host with the NVIDIA Container Toolkit; without a device the engine runs its
+  // CPU path
+  "hostRequirements": {
+    "cpus": 4,
+    "memory": "6gb",
+    "gpu": "optional"
+  },
+  // TSan (the preset cpp-tsan) and gdb turn ASLR off for the program they run, which Docker's
+  // seccomp profile forbids
+  "securityOpt": ["seccomp=unconfined"],
+  "customizations": {
+    "vscode": {
+      "settings": {
+        "python.defaultInterpreterPath": "${containerEnv:UV_PROJECT_ENVIRONMENT}/bin/python",
+        "python.terminal.activateEnvInCurrentTerminal": true,
+        // ty provides the language features, not Pylance (see .vscode/settings.json)
+        "python.languageServer": "None",
+        "terminal.integrated.defaultProfile.linux": "zsh",
+        "terminal.integrated.shellIntegration.enabled": false,
+        "terminal.integrated.profiles.linux": {
+          "zsh": {
+            "path": "/bin/zsh"
+          }
+        }
+      },
+      "extensions": [
+        "MS-vsliveshare.vsliveshare",
+        "astral-sh.ty",
+        "charliermarsh.ruff",
+        "ms-python.python",
+        "ms-toolsai.jupyter",
+        "mutantdino.resourcemonitor",
+        "ms-vscode.cmake-tools",
+        "ms-vscode.cpptools",
+        "llvm-vs-code-extensions.vscode-clangd",
+        "njpwerner.autodocstring",
+        "streetsidesoftware.code-spell-checker",
+        "streetsidesoftware.code-spell-checker-scientific-terms",
+        "tamasfe.even-better-toml",
+        "vivaxy.vscode-conventional-commits"
+      ]
+    }
+  },
   "containerEnv": {
+    "PYTHONUNBUFFERED": "True",
+    "WORKSPACE": "${containerWorkspaceFolder}",
+    "UV_LINK_MODE": "copy",
+    "UV_PROJECT_ENVIRONMENT": "/home/vscode/.venv",
+    // build with 2 jobs and run with 4 threads by default: the engine is large
     "CMAKE_BUILD_PARALLEL_LEVEL": "2",
     "OMP_NUM_THREADS": "4"
   },
-  "customizations": {
-    "vscode": {
-      "extensions": [
-        "ms-vscode.cpptools",
-        "ms-vscode.cmake-tools",
-        "ms-python.python",
-        "llvm-vs-code-extensions.vscode-clangd"
-      ],
-      "settings": {
-        "python.defaultInterpreterPath": "/opt/venv/bin/python"
-      }
-    }
-  }
+  "postCreateCommand": "./.devcontainer/postCreateCommand.sh",
+  "postStartCommand": "./.devcontainer/postStartCommand.sh"
 }

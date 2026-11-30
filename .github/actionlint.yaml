@@ -1,0 +1,12 @@
+# Runner labels that actionlint doesn't know yet, so that it doesn't report them as
+# unknown. ubuntu-26.04 and ubuntu-26.04-arm are standard GitHub-hosted runners, which
+# actionlint 1.7.12 doesn't list yet (https://github.com/rhysd/actionlint/issues/682):
+# remove them from here once the actionlint hook knows them.
+self-hosted-runner:
+  labels:
+    - ubuntu-26.04
+    - ubuntu-26.04-arm
+    # the self-hosted runner with a T4 GPU
+    - gpu-t4-4-core-custom
+    # the same, with CUDA 13 (Algorithmiq/runner-images)
+    - gpu-t4-4-core-cuda13

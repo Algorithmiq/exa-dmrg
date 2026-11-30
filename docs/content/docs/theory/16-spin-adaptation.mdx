@@ -50,12 +50,12 @@ $2S$ of the target state.
 <Callout title="In the code">
 
 The mode is `SymMode` and the label `SZ`
-([`include/compop/core/quantum_number.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/core/quantum_number.hpp),
-[`include/compop/core/symmetry.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/core/symmetry.hpp)).
+([`cpp/include/compop/core/quantum_number.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/core/quantum_number.hpp),
+[`cpp/include/compop/core/symmetry.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/core/symmetry.hpp)).
 `SymmetryRules` collects everything that differs between the two modes: the number of site
 states, the selection rule of an operator and the coupling factors of this chapter.
 `SymmetryRules::mult` is the number $2S + 1$ of states of one label, and `su2_state_count`
-([`src/compop/sweep/su2_report.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/su2_report.cpp))
+([`cpp/src/compop/sweep/su2_report.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/sweep/su2_report.cpp))
 returns the number of states $\sum (2S+1)$ that a basis of multiplets stands for.
 
 </Callout>
@@ -132,15 +132,15 @@ combination.
 <Callout title="In the code">
 
 The selection rule @eq-su2-triangle is `SymmetryRules::allows`
-([`src/compop/core/symmetry.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/core/symmetry.cpp)).
+([`cpp/src/compop/core/symmetry.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/core/symmetry.cpp)).
 The Clebsch–Gordan coefficients and the 6j and 9j symbols used below are `clebsch_gordan`,
 `wigner_6j` and `wigner_9j`
-([`src/compop/core/wigner.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/core/wigner.cpp)).
+([`cpp/src/compop/core/wigner.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/core/wigner.cpp)).
 The definitions of this section exist in explicit form for small blocks, as the reference
 the tests compare with: `explicit_su2_basis` builds a coupled basis of a few orbitals,
 `cre_tensor` and `des_tensor` are the two tensors of rank $\tfrac12$, `couple_tensors` is
 @eq-su2-couple-op, and `su2_reduce` extracts the reduced matrix elements by @eq-su2-we
-([`src/compop/core/explicit_su2.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/core/explicit_su2.cpp)).
+([`cpp/src/compop/core/explicit_su2.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/core/explicit_su2.cpp)).
 
 </Callout>
 
@@ -196,16 +196,16 @@ half with $i \le j$ is stored, as in the U(1) case.
 <Callout title="In the code">
 
 The reduced site operators are built by `site_su2`
-([`src/compop/core/site_su2.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/core/site_su2.cpp))
+([`cpp/src/compop/core/site_su2.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/core/site_su2.cpp))
 and turned into the $3 \times 3$ matrices of the recipes by `su2_dots`
-([`src/compop/algebra/recipes_su2.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/algebra/recipes_su2.cpp)).
+([`cpp/src/compop/algebra/recipes_su2.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/algebra/recipes_su2.cpp)).
 The fixed factors of the complementary operators are `SU2Coeffs`
-([`include/compop/core/explicit_su2.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/core/explicit_su2.hpp)).
+([`cpp/include/compop/core/explicit_su2.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/core/explicit_su2.hpp)).
 @eq-su2-adj is `c_adj`, applied to a block-sparse operator by `bs_adjoint`
-([`src/compop/core/blocksparse.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/core/blocksparse.cpp)).
+([`cpp/src/compop/core/blocksparse.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/core/blocksparse.cpp)).
 The operators are kept in the same `RenormBlock` as the U(1) operators, with the doubled
 rank in the place of the spin labels of a key
-([`include/compop/store/renorm_block.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/store/renorm_block.hpp)).
+([`cpp/include/compop/store/renorm_block.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/store/renorm_block.hpp)).
 
 </Callout>
 
@@ -245,10 +245,10 @@ blocks.
 
 `couple` builds the coupled basis `CoupledBasis` with one `CoupledEntry` per combination of
 block sector, site state and total spin
-([`src/compop/core/coupled.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/core/coupled.cpp)).
+([`cpp/src/compop/core/coupled.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/core/coupled.cpp)).
 `dot_pair_couples` decides whether two site states can occur together in the wavefunction,
 and `psi_layout_su2`
-([`src/compop/matvec/psi_layout.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/matvec/psi_layout.cpp))
+([`cpp/src/compop/matvec/psi_layout.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/matvec/psi_layout.cpp))
 lists its blocks.
 
 </Callout>
@@ -325,7 +325,7 @@ algorithm. With U(1) symmetry all three factors are one.
 <Callout title="In the code">
 
 @eq-su2-f1, @eq-su2-f2 and @eq-su2-f3 are `SymmetryRules::f1`, `f2` and `f3`
-([`src/compop/core/symmetry.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/core/symmetry.cpp)),
+([`cpp/src/compop/core/symmetry.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/core/symmetry.cpp)),
 which return one in U(1) mode. The growth, the chain expansions of the matrix–vector product and
 the prediction take them from the `SymmetryRules` of the run as `block_dot`, `term` and
 `dot_move`, which evaluate them for the sector labels of a coupled basis, and the adjoint
@@ -381,35 +381,35 @@ most one unpaired electron each, so only sectors with $2S_b \le 2S + (K - K_X)$ 
 <Callout title="In the code">
 
 One class, `BondOps`
-([`src/compop/sweep/bond_ops.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/bond_ops.cpp)),
+([`cpp/src/compop/sweep/bond_ops.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/sweep/bond_ops.cpp)),
 implements the steps of a bond for both symmetries, and the symmetry enters through the
 `SymmetryRules` of the run. @eq-su2-heff is built by `build_comp_su2` into the `CompH` of the
 U(1) path
-([`src/compop/heff/matvec_su2.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/heff/matvec_su2.cpp)).
+([`cpp/src/compop/heff/matvec_su2.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/heff/matvec_su2.cpp)).
 The $S'$ are formed by `comp_S_facs_su2_gpu_reduced`
-([`src/compop/heff/comp_s.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/heff/comp_s.cpp)),
+([`cpp/src/compop/heff/comp_s.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/heff/comp_s.cpp)),
 and $P'$ and $Q'$ by `form_comp_P_gpu` and `form_comp_Q_gpu` over the groups of `pq_groups_su2`
-([`src/compop/algebra/comp_pq_forming.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/algebra/comp_pq_forming.cpp)).
+([`cpp/src/compop/algebra/comp_pq_forming.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/algebra/comp_pq_forming.cpp)).
 `SU2ChainExpander`
-([`src/compop/matvec/expand_su2.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/matvec/expand_su2.cpp))
+([`cpp/src/compop/matvec/expand_su2.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/matvec/expand_su2.cpp))
 turns the terms into the two-stage products, with $f_2$ in the weight of each reduction into
 $\sigma$, and `CompMatvec`
-([`src/compop/heff/comp.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/heff/comp.cpp))
+([`cpp/src/compop/heff/comp.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/heff/comp.cpp))
 compiles and applies them as in the U(1) case. The operators of the enlarged block are described
 by the recipes `comp_normal_recipe_su2`, `comp_S_recipe_su2`, `comp_H_recipe_su2` and
 `comp_PQ_recipe_su2`
-([`src/compop/algebra/recipes_su2.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/algebra/recipes_su2.cpp))
+([`cpp/src/compop/algebra/recipes_su2.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/algebra/recipes_su2.cpp))
 and evaluated by the shared growth `grow_renorm_bs_gpu` / `grow_renorm_left_bs_gpu`
-([`src/compop/store/renorm_block.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/store/renorm_block.cpp)),
+([`cpp/src/compop/store/renorm_block.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/store/renorm_block.cpp)),
 with $f_1$ as the weight of each projection. `grow_su2`
-([`src/compop/renorm/grow_su2.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/renorm/grow_su2.cpp))
+([`cpp/src/compop/renorm/grow_su2.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/renorm/grow_su2.cpp))
 is the host reference the tests compare the growth with. The numerical weights of the cross
 terms in the recipes are fixed by reference data of the tests
 (`tests/data/su2_ref/su2_recipe_coeffs.json`). The decimation is `decimate_sys_bs` /
 `decimate_env_bs` and the prediction `predict_forward_bs` / `predict_backward_bs`
-([`src/compop/decimate/renorm_bs.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/decimate/renorm_bs.cpp)),
+([`cpp/src/compop/decimate/renorm_bs.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/decimate/renorm_bs.cpp)),
 which take $f_3$ from the rules as `dot_move`. The warm-up step is `BlockHSeeder`
-([`src/compop/sweep/warmup.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/warmup.cpp)),
+([`cpp/src/compop/sweep/warmup.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/sweep/warmup.cpp)),
 whose spin-adapted form excludes the block spins above `SymmetryRules::spin_cap`.
 
 </Callout>
@@ -443,11 +443,11 @@ calculation.
 
 `uncouple_block` converts the operators of a block, `uncouple_psi` the wavefunction and
 `uncouple` an isometry or a whole `state::Mps`
-([`src/compop/state/uncouple_su2.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/state/uncouple_su2.cpp)).
+([`cpp/src/compop/state/uncouple_su2.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/state/uncouple_su2.cpp)).
 `abelian_view`
-([`src/compop/measure/abelian_view.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/measure/abelian_view.cpp))
+([`cpp/src/compop/measure/abelian_view.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/measure/abelian_view.cpp))
 assembles the converted bond for the observables, called from `BondOps::measure`
-([`src/compop/sweep/bond_ops.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/bond_ops.cpp)).
+([`cpp/src/compop/sweep/bond_ops.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/sweep/bond_ops.cpp)).
 The conversion reads the pair operators of both blocks in host memory, so under the
 host-offload ([chapter 10](/theory/10-memory#sec-mem-offload)) the blocks are first read back
 from their spill files. A Clebsch–Gordan coefficient that cannot be evaluated accurately at very
@@ -483,20 +483,20 @@ What remains different:
 
 | concept | equation | function / type | file |
 |---|---|---|---|
-| symmetry mode and rules | @eq-su2-triangle | `SymMode`, `SymmetryRules`, `SymmetryRules::allows`, `SymmetryRules::mult` | `include/compop/core/symmetry.hpp`, `src/compop/core/symmetry.cpp` |
-| coupling symbols | | `clebsch_gordan`, `wigner_6j`, `wigner_9j`, `cg_precise` | `src/compop/core/wigner.cpp` |
-| explicit reference for small blocks | @eq-su2-we, @eq-su2-couple-op | `explicit_su2_basis`, `cre_tensor`, `des_tensor`, `couple_tensors`, `su2_reduce` | `src/compop/core/explicit_su2.cpp` |
-| site | | `site_su2`, `site_su2_hamiltonian`, `su2_dots` | `src/compop/core/site_su2.cpp`, `src/compop/algebra/recipes_su2.cpp` |
-| factors of the complementary operators | | `SU2Coeffs` | `include/compop/core/explicit_su2.hpp` |
-| adjoint | @eq-su2-adj | `c_adj`, `bs_adjoint` | `src/compop/core/symmetry.cpp`, `src/compop/core/blocksparse.cpp` |
-| coupled basis | @eq-su2-coupled | `couple`, `CoupledBasis`, `CoupledEntry`, `dot_pair_couples` | `src/compop/core/coupled.cpp` |
-| coupling factors | @eq-su2-f1, @eq-su2-f2, @eq-su2-f3 | `SymmetryRules::f1`, `f2`, `f3`, `block_dot`, `term`, `dot_move`, `c_adj` | `src/compop/core/symmetry.cpp` |
-| effective Hamiltonian | @eq-su2-heff | `build_comp_su2`, `CompH`, `psi_layout_su2` | `src/compop/heff/matvec_su2.cpp`, `include/compop/heff/comp.hpp`, `src/compop/matvec/psi_layout.cpp` |
-| complementary operators | | `comp_S_facs_su2_gpu_reduced`, `pq_groups_su2`, `form_comp_P_gpu`, `form_comp_Q_gpu` | `src/compop/heff/comp_s.cpp`, `src/compop/algebra/comp_pq_forming.cpp` |
-| matrix–vector product | | `SU2ChainExpander`, `CompMatvec` | `src/compop/matvec/expand_su2.cpp`, `src/compop/heff/comp.cpp` |
-| recipes of the enlarged block | | `comp_normal_recipe_su2`, `comp_S_recipe_su2`, `comp_H_recipe_su2`, `comp_PQ_recipe_su2` | `src/compop/algebra/recipes_su2.cpp` |
-| growth | @eq-su2-f1 | `grow_renorm_bs_gpu`, `grow_renorm_left_bs_gpu`, `grow_su2` (host reference) | `src/compop/store/renorm_block.cpp`, `src/compop/renorm/grow_su2.cpp` |
-| steps of a bond | | `BondOps`, `decimate_sys_bs`, `decimate_env_bs`, `predict_forward_bs`, `predict_backward_bs` | `src/compop/sweep/bond_ops.cpp`, `src/compop/decimate/renorm_bs.cpp` |
-| warm-up | | `BlockHSeeder`, `SymmetryRules::spin_cap` | `src/compop/sweep/warmup.cpp`, `include/compop/core/symmetry.hpp` |
-| bond dimension in states | | `su2_state_count`, `Su2Report` | `src/compop/sweep/su2_report.cpp` |
-| measurements | @eq-su2-we | `uncouple_block`, `uncouple_psi`, `uncouple`, `abelian_view`, `BondOps::measure` | `src/compop/state/uncouple_su2.cpp`, `src/compop/measure/abelian_view.cpp`, `src/compop/sweep/bond_ops.cpp` |
+| symmetry mode and rules | @eq-su2-triangle | `SymMode`, `SymmetryRules`, `SymmetryRules::allows`, `SymmetryRules::mult` | `cpp/include/compop/core/symmetry.hpp`, `cpp/src/compop/core/symmetry.cpp` |
+| coupling symbols | | `clebsch_gordan`, `wigner_6j`, `wigner_9j`, `cg_precise` | `cpp/src/compop/core/wigner.cpp` |
+| explicit reference for small blocks | @eq-su2-we, @eq-su2-couple-op | `explicit_su2_basis`, `cre_tensor`, `des_tensor`, `couple_tensors`, `su2_reduce` | `cpp/src/compop/core/explicit_su2.cpp` |
+| site | | `site_su2`, `site_su2_hamiltonian`, `su2_dots` | `cpp/src/compop/core/site_su2.cpp`, `cpp/src/compop/algebra/recipes_su2.cpp` |
+| factors of the complementary operators | | `SU2Coeffs` | `cpp/include/compop/core/explicit_su2.hpp` |
+| adjoint | @eq-su2-adj | `c_adj`, `bs_adjoint` | `cpp/src/compop/core/symmetry.cpp`, `cpp/src/compop/core/blocksparse.cpp` |
+| coupled basis | @eq-su2-coupled | `couple`, `CoupledBasis`, `CoupledEntry`, `dot_pair_couples` | `cpp/src/compop/core/coupled.cpp` |
+| coupling factors | @eq-su2-f1, @eq-su2-f2, @eq-su2-f3 | `SymmetryRules::f1`, `f2`, `f3`, `block_dot`, `term`, `dot_move`, `c_adj` | `cpp/src/compop/core/symmetry.cpp` |
+| effective Hamiltonian | @eq-su2-heff | `build_comp_su2`, `CompH`, `psi_layout_su2` | `cpp/src/compop/heff/matvec_su2.cpp`, `cpp/include/compop/heff/comp.hpp`, `cpp/src/compop/matvec/psi_layout.cpp` |
+| complementary operators | | `comp_S_facs_su2_gpu_reduced`, `pq_groups_su2`, `form_comp_P_gpu`, `form_comp_Q_gpu` | `cpp/src/compop/heff/comp_s.cpp`, `cpp/src/compop/algebra/comp_pq_forming.cpp` |
+| matrix–vector product | | `SU2ChainExpander`, `CompMatvec` | `cpp/src/compop/matvec/expand_su2.cpp`, `cpp/src/compop/heff/comp.cpp` |
+| recipes of the enlarged block | | `comp_normal_recipe_su2`, `comp_S_recipe_su2`, `comp_H_recipe_su2`, `comp_PQ_recipe_su2` | `cpp/src/compop/algebra/recipes_su2.cpp` |
+| growth | @eq-su2-f1 | `grow_renorm_bs_gpu`, `grow_renorm_left_bs_gpu`, `grow_su2` (host reference) | `cpp/src/compop/store/renorm_block.cpp`, `cpp/src/compop/renorm/grow_su2.cpp` |
+| steps of a bond | | `BondOps`, `decimate_sys_bs`, `decimate_env_bs`, `predict_forward_bs`, `predict_backward_bs` | `cpp/src/compop/sweep/bond_ops.cpp`, `cpp/src/compop/decimate/renorm_bs.cpp` |
+| warm-up | | `BlockHSeeder`, `SymmetryRules::spin_cap` | `cpp/src/compop/sweep/warmup.cpp`, `cpp/include/compop/core/symmetry.hpp` |
+| bond dimension in states | | `su2_state_count`, `Su2Report` | `cpp/src/compop/sweep/su2_report.cpp` |
+| measurements | @eq-su2-we | `uncouple_block`, `uncouple_psi`, `uncouple`, `abelian_view`, `BondOps::measure` | `cpp/src/compop/state/uncouple_su2.cpp`, `cpp/src/compop/measure/abelian_view.cpp`, `cpp/src/compop/sweep/bond_ops.cpp` |

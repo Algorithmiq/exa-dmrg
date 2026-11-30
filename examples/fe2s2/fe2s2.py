@@ -62,7 +62,7 @@ def integrals(path: str | None = None) -> tuple[np.ndarray, np.ndarray, float]:
     """
     file = Path(path or os.environ.get("FE2S2_FCIDUMP", "fe2s2.fcidump"))
     if not file.exists():
-        urllib.request.urlretrieve(URL, file)  # noqa: S310 (a fixed https address)
+        urllib.request.urlretrieve(URL, file)
     h1e, eri, ecore, norb, nelec = read_fcidump(file)
     if norb != NORB or nelec != NELEC:
         raise ValueError(

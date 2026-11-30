@@ -35,13 +35,13 @@ buffers, whatever the amount of data.
 The shared pair of buffers is the **upload lane**, `gpu_upload_stage`,
 `gpu_upload_stage_issue` and `gpu_upload_stage_drain`, with `gpu_lane_download` for the
 opposite direction
-([`src/compop/backend/gpu/transfer.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/backend/gpu/transfer.cu),
+([`cpp/src/compop/backend/gpu/transfer.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/backend/gpu/transfer.cu),
 declared in
-[`include/compop/backend/transfer.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/backend/transfer.hpp)).
+[`cpp/include/compop/backend/transfer.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/backend/transfer.hpp)).
 The upload of a context, the move of a context to host memory (@sec-gpu-residency) and the
 pair operators read back from disk go through it. The executor of the matrix–vector product
 copies its operators through a pair of its own in
-[`src/compop/backend/gpu/comp_bs.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/backend/gpu/comp_bs.cu).
+[`cpp/src/compop/backend/gpu/comp_bs.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/backend/gpu/comp_bs.cu).
 
 </Callout>
 
@@ -94,7 +94,7 @@ overlap ([chapter 13](/theory/13-measurements)), and the collectives of a parall
 <Callout title="In the code">
 
 The matrix–vector executor is `GpuExecutor`
-([`src/compop/backend/gpu/comp_bs.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/backend/gpu/comp_bs.cu)).
+([`cpp/src/compop/backend/gpu/comp_bs.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/backend/gpu/comp_bs.cu)).
 Its constructor resolves and uploads the operands, takes the schedule from the
 `GemmScheduler`, forms the complementary operators and allocates the buffers, and `pipeline`
 then issues the batches of an application on four parallel streams (`GemmStreams`). It
@@ -102,21 +102,21 @@ records a stage as a CUDA graph at the first application of an executor for one 
 at the second application with a given number of columns. With `matvec_graph`
 (`COMPOP_MATVEC_GRAPH`) = 0 it issues every batch directly. The
 general executor is `gpu_resident_batched_gemm`
-([`src/compop/backend/gpu/resident_exec.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/backend/gpu/resident_exec.cu))
+([`cpp/src/compop/backend/gpu/resident_exec.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/backend/gpu/resident_exec.cu))
 with the descriptors `ResidentGemm` and `ResidentRed`
-([`include/compop/algebra/resident_exec.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/algebra/resident_exec.hpp)).
+([`cpp/include/compop/algebra/resident_exec.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/algebra/resident_exec.hpp)).
 The blocks are stored row by row, while the GPU library expects columns. Since
 $C = AB$ is equivalent to $C^{\mathsf T} = B^{\mathsf T} A^{\mathsf T}$, the operands are
 passed in exchanged order and nothing is copied. The other GPU routines are `DeviceSpace`
-([`src/compop/backend/gpu/davidson.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/backend/gpu/davidson.cu)),
+([`cpp/src/compop/backend/gpu/davidson.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/backend/gpu/davidson.cu)),
 `GpuDenseBatch` and `gpu_block_dots`
-([`src/compop/backend/gpu/kernels.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/backend/gpu/kernels.cu),
+([`cpp/src/compop/backend/gpu/kernels.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/backend/gpu/kernels.cu),
 declared in
-[`include/compop/backend/kernels.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/backend/kernels.hpp)),
+[`cpp/include/compop/backend/kernels.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/backend/kernels.hpp)),
 the eigensolver `gpu_eigh`
-([`src/compop/backend/gpu/device.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/backend/gpu/device.cu)),
+([`cpp/src/compop/backend/gpu/device.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/backend/gpu/device.cu)),
 and `GpuOverlap`
-([`src/compop/backend/gpu/overlap.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/backend/gpu/overlap.cu)).
+([`cpp/src/compop/backend/gpu/overlap.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/backend/gpu/overlap.cu)).
 
 </Callout>
 
@@ -162,20 +162,20 @@ later. The memory plan uses this to make room for the Davidson solver
 <Callout title="In the code">
 
 The identities are `BlockId`, `OpId` and `OperandId`
-([`include/compop/core/operand_id.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/core/operand_id.hpp)),
+([`cpp/include/compop/core/operand_id.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/core/operand_id.hpp)),
 set by `seal_ids` when a block is completed and passed to the executors in an
 `OperandHandle`. A context is a `GpuBondCtx`
-([`include/compop/store/residency.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/store/residency.hpp)):
+([`cpp/include/compop/store/residency.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/store/residency.hpp)):
 `add` and `ensure_uploaded` copy from the host, `alloc_resident` and `register_resident`
 serve a step that writes in place, `set_parent` builds the chain, `park` moves the buffer
 to host memory through the upload lane and `unpark` brings it back, and `release_buffer`
 frees it.
 `Residency` holds the two regions of the run. The lookup order is `OperandResolver::resolve`
-([`src/compop/store/operand.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/store/operand.cpp)).
+([`cpp/src/compop/store/operand.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/store/operand.cpp)).
 The alternation of the stash is `stash_advance` and `stash_reset` of `BondOps`
-([`src/compop/sweep/bond_ops.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/bond_ops.cpp)),
+([`cpp/src/compop/sweep/bond_ops.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/sweep/bond_ops.cpp)),
 and `register_ops_resident`
-([`src/compop/store/renorm_block.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/store/renorm_block.cpp))
+([`cpp/src/compop/store/renorm_block.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/store/renorm_block.cpp))
 enters the grown operators into the stash.
 
 </Callout>
@@ -210,16 +210,16 @@ demand. This is slow and serves as the last resort
 <Callout title="In the code">
 
 The pool of the matrix–vector product is `pool_get` and `pool_get_shrink` in
-[`src/compop/backend/gpu/comp_bs.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/backend/gpu/comp_bs.cu),
+[`cpp/src/compop/backend/gpu/comp_bs.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/backend/gpu/comp_bs.cu),
 that of the general executor `res_get` in
-[`src/compop/backend/gpu/pool.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/backend/gpu/pool.cu).
+[`cpp/src/compop/backend/gpu/pool.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/backend/gpu/pool.cu).
 The releases are `gpu_bs_release_matvec_buffers` and `gpu_res_release_buffers`. Every
 allocation is entered in the ledger of [chapter 10](/theory/10-memory#sec-mem-ledger) by
 `gpu_malloc` and its variants
-([`src/compop/backend/gpu/alloc.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/backend/gpu/alloc.cpp)).
+([`cpp/src/compop/backend/gpu/alloc.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/backend/gpu/alloc.cpp)).
 The peaks of a run are `gpu_bs_pool_peak_bytes` and `gpu_bs_vram_peak_bytes`. The scratch
 buffers of the collectives are `gpu_region_scratch_slot` and `gpu_region_scratch_trim`
-([`src/compop/backend/gpu/transfer.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/backend/gpu/transfer.cu)).
+([`cpp/src/compop/backend/gpu/transfer.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/backend/gpu/transfer.cu)).
 
 </Callout>
 
@@ -299,11 +299,11 @@ vendor.
 <Callout title="In the code">
 
 `gpu_available`
-([`src/compop/backend/gpu/runtime.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/backend/gpu/runtime.cpp))
+([`cpp/src/compop/backend/gpu/runtime.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/backend/gpu/runtime.cpp))
 answers whether a device can be used. The replacements are in
-[`src/compop/backend/host/gpu_stub.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/backend/host/gpu_stub.cpp).
-The GPU code is in `src/compop/backend/gpu` and includes the vendor libraries only through
-[`src/compop/backend/gpu/port.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/backend/gpu/port.hpp).
+[`cpp/src/compop/backend/host/gpu_stub.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/backend/host/gpu_stub.cpp).
+The GPU code is in `cpp/src/compop/backend/gpu` and includes the vendor libraries only through
+[`cpp/src/compop/backend/gpu/port.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/backend/gpu/port.hpp).
 A run selects its device with `gpu_set_device_error`, from the argument `gpu_device` or
 `COMPOP_GPU_DEVICE` ([chapter 11](/theory/11-mpi#sec-mpi-transport)), before the first GPU
 operation. `gpu_free_vram_bytes` and `gpu_total_vram_bytes` return the memory of the
@@ -327,11 +327,11 @@ that a mistyped name cannot go unnoticed.
 <Callout title="In the code">
 
 `RunContext`
-([`include/compop/util/run_context.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/util/run_context.hpp))
+([`cpp/include/compop/util/run_context.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/util/run_context.hpp))
 with the members `cfg`, `sym`, `dev`, `comm`, `coll`, `dist`, `mem`, `res` and `prof`.
 `RunScope` makes a context the one of the run in progress, and `current_run` returns it.
 `Config`
-([`include/compop/util/config.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/util/config.hpp))
+([`cpp/include/compop/util/config.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/util/config.hpp))
 is read from the environment by `Config::from_env`, and `compop_cfg` returns the
 configuration of the run in progress. The table `config_fields` lists every setting with
 its name and type. It drives the reading of the environment, the `tuning` argument and the
@@ -351,22 +351,22 @@ factors of [chapter 16](/theory/16-spin-adaptation#sec-su2-weights) enter as wei
 
 | concept | equation | function / type | file |
 |---|---|---|---|
-| executor of the matrix–vector product | [chapter 7](/theory/07-matvec#eq-twostage) | `GpuExecutor`, `pipeline`, `GemmStreams` | `src/compop/backend/gpu/comp_bs.cu` |
-| recorded stages | | `GpuExecutor::pipeline`, `matvec_graph` | `src/compop/backend/gpu/comp_bs.cu`, `include/compop/util/config.hpp` |
-| general executor | @eq-gpu-reduction | `gpu_resident_batched_gemm`, `ResidentGemm`, `ResidentRed` | `src/compop/backend/gpu/resident_exec.cu`, `include/compop/algebra/resident_exec.hpp` |
-| Davidson vectors on the GPU | | `DeviceSpace`, `make_device_space` | `src/compop/backend/gpu/davidson.cu` |
-| dense products, block scalar products | | `GpuDenseBatch`, `gpu_block_dots` | `src/compop/backend/gpu/kernels.cu`, `include/compop/backend/kernels.hpp` |
-| eigensolver | | `gpu_eigh` | `src/compop/backend/gpu/device.cu` |
-| overlap | | `GpuOverlap` | `src/compop/backend/gpu/overlap.cu` |
-| identities of operators | | `BlockId`, `OpId`, `OperandId`, `seal_ids`, `OperandHandle` | `include/compop/core/operand_id.hpp`, `src/compop/store/renorm_block.cpp`, `include/compop/store/operand.hpp` |
-| contexts and regions | | `GpuBondCtx`, `Residency`, `OperandResolver` | `include/compop/store/residency.hpp`, `src/compop/backend/gpu/residency.cu`, `src/compop/store/operand.cpp` |
-| stash | | `stash_advance`, `stash_reset`, `register_ops_resident` | `src/compop/sweep/bond_ops.cpp`, `src/compop/store/renorm_block.cpp` |
-| copies through pinned buffers | | `gpu_upload_stage`, `gpu_upload_stage_issue`, `gpu_upload_stage_drain`, `gpu_lane_download` | `src/compop/backend/gpu/transfer.cu`, `include/compop/backend/transfer.hpp` |
-| pools | @eq-gpu-peak | `pool_get`, `pool_get_shrink`, `res_get`, `gpu_bs_release_matvec_buffers`, `gpu_res_release_buffers` | `src/compop/backend/gpu/comp_bs.cu`, `src/compop/backend/gpu/pool.cu` |
-| allocation and ledger | | `gpu_malloc`, `mem_ledger_add` | `src/compop/backend/gpu/alloc.cpp`, `src/compop/backend/memory.cpp` |
-| scratch of the collectives | | `gpu_region_scratch_slot`, `gpu_region_scratch_trim` | `src/compop/backend/gpu/transfer.cu` |
-| reductions with one writer per element | | `red_gather_kernel`, `form_grouped_kernel`, `resident_red_gather_kernel`, `keep_strided_gather_kernel` | `src/compop/backend/gpu/comp_bs.cu`, `src/compop/backend/gpu/resident_exec.cu` |
-| device queries and selection | | `gpu_available`, `gpu_set_device_error`, `gpu_free_vram_bytes`, `gpu_total_vram_bytes` | `src/compop/backend/gpu/runtime.cpp`, `src/compop/backend/gpu/device.cu` |
-| build without GPU, vendor libraries | | | `src/compop/backend/host/gpu_stub.cpp`, `src/compop/backend/gpu/port.hpp` |
-| run context | | `RunContext`, `RunScope`, `current_run` | `include/compop/util/run_context.hpp` |
-| configuration | | `Config`, `Config::from_env`, `compop_cfg`, `config_fields`, `config_unknown_env` | `include/compop/util/config.hpp`, `src/compop/util/config.cpp` |
+| executor of the matrix–vector product | [chapter 7](/theory/07-matvec#eq-twostage) | `GpuExecutor`, `pipeline`, `GemmStreams` | `cpp/src/compop/backend/gpu/comp_bs.cu` |
+| recorded stages | | `GpuExecutor::pipeline`, `matvec_graph` | `cpp/src/compop/backend/gpu/comp_bs.cu`, `cpp/include/compop/util/config.hpp` |
+| general executor | @eq-gpu-reduction | `gpu_resident_batched_gemm`, `ResidentGemm`, `ResidentRed` | `cpp/src/compop/backend/gpu/resident_exec.cu`, `cpp/include/compop/algebra/resident_exec.hpp` |
+| Davidson vectors on the GPU | | `DeviceSpace`, `make_device_space` | `cpp/src/compop/backend/gpu/davidson.cu` |
+| dense products, block scalar products | | `GpuDenseBatch`, `gpu_block_dots` | `cpp/src/compop/backend/gpu/kernels.cu`, `cpp/include/compop/backend/kernels.hpp` |
+| eigensolver | | `gpu_eigh` | `cpp/src/compop/backend/gpu/device.cu` |
+| overlap | | `GpuOverlap` | `cpp/src/compop/backend/gpu/overlap.cu` |
+| identities of operators | | `BlockId`, `OpId`, `OperandId`, `seal_ids`, `OperandHandle` | `cpp/include/compop/core/operand_id.hpp`, `cpp/src/compop/store/renorm_block.cpp`, `cpp/include/compop/store/operand.hpp` |
+| contexts and regions | | `GpuBondCtx`, `Residency`, `OperandResolver` | `cpp/include/compop/store/residency.hpp`, `cpp/src/compop/backend/gpu/residency.cu`, `cpp/src/compop/store/operand.cpp` |
+| stash | | `stash_advance`, `stash_reset`, `register_ops_resident` | `cpp/src/compop/sweep/bond_ops.cpp`, `cpp/src/compop/store/renorm_block.cpp` |
+| copies through pinned buffers | | `gpu_upload_stage`, `gpu_upload_stage_issue`, `gpu_upload_stage_drain`, `gpu_lane_download` | `cpp/src/compop/backend/gpu/transfer.cu`, `cpp/include/compop/backend/transfer.hpp` |
+| pools | @eq-gpu-peak | `pool_get`, `pool_get_shrink`, `res_get`, `gpu_bs_release_matvec_buffers`, `gpu_res_release_buffers` | `cpp/src/compop/backend/gpu/comp_bs.cu`, `cpp/src/compop/backend/gpu/pool.cu` |
+| allocation and ledger | | `gpu_malloc`, `mem_ledger_add` | `cpp/src/compop/backend/gpu/alloc.cpp`, `cpp/src/compop/backend/memory.cpp` |
+| scratch of the collectives | | `gpu_region_scratch_slot`, `gpu_region_scratch_trim` | `cpp/src/compop/backend/gpu/transfer.cu` |
+| reductions with one writer per element | | `red_gather_kernel`, `form_grouped_kernel`, `resident_red_gather_kernel`, `keep_strided_gather_kernel` | `cpp/src/compop/backend/gpu/comp_bs.cu`, `cpp/src/compop/backend/gpu/resident_exec.cu` |
+| device queries and selection | | `gpu_available`, `gpu_set_device_error`, `gpu_free_vram_bytes`, `gpu_total_vram_bytes` | `cpp/src/compop/backend/gpu/runtime.cpp`, `cpp/src/compop/backend/gpu/device.cu` |
+| build without GPU, vendor libraries | | | `cpp/src/compop/backend/host/gpu_stub.cpp`, `cpp/src/compop/backend/gpu/port.hpp` |
+| run context | | `RunContext`, `RunScope`, `current_run` | `cpp/include/compop/util/run_context.hpp` |
+| configuration | | `Config`, `Config::from_env`, `compop_cfg`, `config_fields`, `config_unknown_env` | `cpp/include/compop/util/config.hpp`, `cpp/src/compop/util/config.cpp` |

@@ -10,12 +10,12 @@ builds on top of a CI solver (active-space selection, orbital optimization, natu
 gradients, scanners) then works unchanged, with an MPS where the CI vector used to be.
 
 It is pure Python:
-[`python/gpu_dmrg/pyscf/`](https://github.com/Algorithmiq/gpu-dmrg/tree/main/python/gpu_dmrg/pyscf)
+[`src/gpu_dmrg/pyscf/`](https://github.com/Algorithmiq/gpu-dmrg/tree/main/src/gpu_dmrg/pyscf)
 is the whole interface, with `launch`, `reorder`, `state` and `analysis` beside it in the
-`gpu_dmrg` package for what is not part of the fcisolver contract (see `python/README.md` for
+`gpu_dmrg` package for what is not part of the fcisolver contract (see `docs/python/README.md` for
 the split);
-the compute lives in the `_compop` extension documented in [Python API](/api). The backend
-is **in-process**: the module imports `_compop` lazily and keeps the engine session (and its
+the compute lives in the `gpu_dmrg._core` extension documented in [Python API](/api). The backend
+is **in-process**: the module imports `gpu_dmrg._core` lazily and keeps the engine session (and its
 MPS) alive, so the RDMs and $\langle \hat S^2\rangle$ PySCF asks for afterwards are measured
 against the very state that produced the energy, not a re-solve.
 
@@ -52,12 +52,11 @@ and the two mix: *Bond-dimension ladders* below drops to the session from inside
 
 <Callout title="Installation">
 
-Two separate things: the **extension** `_compop` is a CMake build artifact (never
-pip-installed), and the **interface** `gpu_dmrg_scf` is `pip install -e python/`. The install
-step is optional: the module locates a sibling `build/` directory by itself, so a plain
-checkout needs no environment variables at all. Full instructions, including the CUDA/host-compiler
-pinning and the `COMPOP_MODULEPATH` override, are in
-[`python/README.md`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/python/README.md).
+One install provides both: `pip install .` from a checkout (`just build` for development)
+builds the **extension** `gpu_dmrg._core` with CMake and installs it inside the package, next to
+the **interface** `gpu_dmrg_scf`. No environment variables are needed. Full instructions,
+including the CUDA/host-compiler pinning, are in [Installation](/installation) and
+[`docs/python/README.md`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/docs/python/README.md).
 
 The engine is **GPU-only by design** through this interface: `gpu = True` is hardcoded and passed
 explicitly to the engine rather than left to `COMPOP_GPU`, which several session code paths
@@ -119,7 +118,7 @@ then crashes uncaught.
 Adding a `contract_2e` breaks *nothing* that computes an energy: every energy assertion still
 passes, PySCF just quietly reroutes into dense CI algebra. So the contract is asserted
 structurally in
-[`tests/python/test_contract.py`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/tests/python/test_contract.py),
+[`tests/test_contract.py`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/tests/test_contract.py),
 which needs **no GPU and no built extension** (the engine import is lazy, after every guard) and
 runs in ~1 s. The same file turns the upstream PySCF facts this design rests on into assertions,
 so a PySCF upgrade that changes one fails there with an explanation instead of downstream as a
@@ -166,7 +165,7 @@ For "6 orbitals, 8 electrons" you want `DMRGCASCI(mf, 6, 8)`. The parameter orde
 | `reorder_bond` | `None` | `'fiedler-mi'` probe $M$; `None` = `max(16, max_bond // 8)` |
 | `nroots` | 1 | the roots of the target sector to solve for, at most 10, state-averaged (@sec-roots) |
 | `weights` | `None` | their weights in the averaged density matrix, `None` for equal ones, normalized by the engine |
-| `distribution`, `dist2d_cols` | `None` (the engine's setting) | `'1d'` or `'2d'`, the ranks as a grid of rows × `dist2d_cols` columns (0 = the ranks per host), forwarded to `_compop.Dmrg` |
+| `distribution`, `dist2d_cols` | `None` (the engine's setting) | `'1d'` or `'2d'`, the ranks as a grid of rows × `dist2d_cols` columns (0 = the ranks per host), forwarded to `gpu_dmrg._core.Dmrg` |
 
 ### Orbital reordering [#sec-reorder]
 
@@ -205,7 +204,7 @@ clearly not a free substitute for the MI, having bought a fifth of what the MI b
 replacement. `ab_ovlp` is supplied in your order too. The one thing you must not do is read `mc.mo_coeff` against un-pulled-back results from
 somewhere else: a CASSCF orbital gradient built in the site order is not an approximation, it
 is a different molecule, and nothing about the shapes or traces would show it. That pull-back is
-what `tests/python/test_orbital_reordering.py` gates, element for element against a canonical
+what `tests/test_orbital_reordering.py` gates, element for element against a canonical
 run at the exact-CI bond dimension.
 
 </Callout>
@@ -678,13 +677,13 @@ next to PySCF's.
 `DMRGCI._solve` forwards `nroots` and `weights` to the engine session and `_finish` returns the
 energies and tokens, `DMRGCI._target` maps a token or a token list to the engine's `root=` or
 `average=True`
-([`python/gpu_dmrg/pyscf/fcisolver.py`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/python/gpu_dmrg/pyscf/fcisolver.py)),
+([`src/gpu_dmrg/pyscf/fcisolver.py`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/gpu_dmrg/pyscf/fcisolver.py)),
 and `RootToken` is
-[`python/gpu_dmrg/pyscf/root_token.py`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/python/gpu_dmrg/pyscf/root_token.py).
+[`src/gpu_dmrg/pyscf/root_token.py`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/gpu_dmrg/pyscf/root_token.py).
 The gates are
-[`tests/python/test_state_average.py`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/tests/python/test_state_average.py)
+[`tests/test_state_average.py`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/tests/test_state_average.py)
 and, for the restart with another root count,
-[`tests/python/test_roots_restart.py`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/tests/python/test_roots_restart.py).
+[`tests/test_roots_restart.py`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/tests/test_roots_restart.py).
 
 </Callout>
 
@@ -925,9 +924,9 @@ per-determinant sign, so permuting the columns by hand is not equivalent; see
 
 [MPS: determinants, isometries and states](/examples/mps) is this section as prose, with what
 each of the three things is and which one measures; `examples/python/mps/` runs it, ten short
-examples. `python/README.md` has the free functions, the header contents and what
+examples. `docs/python/README.md` has the free functions, the header contents and what
 truncation costs at each bond dimension. Gates:
-`ctest -R 'mps_io|mps_state|mps_dets|mps_engine_state'`.
+`just test tests/test_mps_io.py tests/test_mps_state.py tests/test_mps_dets.py tests/test_mps_engine_state.py`.
 
 ## Checking a run before you trust it
 
@@ -1051,30 +1050,29 @@ PySCF's own FCI `conv_tol` was swept from 1e-10 to 1e-16 and moves it not at all
 `dav_rtol` for property evaluation, for example `tuning={"dav_rtol": 1e-9}`. For a CASSCF
 gradient the default is far below the orbital-gradient scale.
 
-Two families of ctest gate, split by what they need:
+Two families of pytest gate, split by what they need:
 
 | gate | needs | covers |
 |---|---|---|
-| `pyscf_contract` | nothing: no GPU, **no built extension** | the solver contract: required members, forbidden ones absent, every upstream call shape, the guards, both integral conventions |
-| `pyscf_dmrgci_*` | the extension; a GPU for most cases | one gate per file in `tests/python/`: RDM conventions, N₂ CAS(4,4) against dmrgscf's published reference, the engine gates, the truncated regime, and the stock-PySCF driver surfaces end to end |
+| `tests/test_contract.py` | nothing: no GPU, **no built extension** | the solver contract: required members, forbidden ones absent, every upstream call shape, the guards, both integral conventions |
+| the other `tests/test_*.py` | the extension; a GPU for most cases | RDM conventions, N₂ CAS(4,4) against dmrgscf's published reference, the engine gates, the truncated regime, and the stock-PySCF driver surfaces end to end |
 
-`ctest -R pyscf_dmrgci` runs the family, `-R pyscf_dmrgci_rdm1s` one file of it. The gates are
-generated from a `CONFIGURE_DEPENDS` glob, so adding a test file needs no CMake edit. Each is
-pinned to one thread: pyscf's `get_h1eff` is not byte-reproducible under threaded BLAS, and the
-files whose cells sit near a basin boundary need that drift pinned out to be gates rather than coin
-flips. `test_engine_gates.py` is the one exception, kept threaded because one of its cases is the
+`just test` runs them all, `just test tests/test_rdm1s.py` one file. pyscf's `get_h1eff` is not
+byte-reproducible under threaded BLAS, and the files whose cells sit near a basin boundary need
+that drift pinned out to be gates rather than coin flips, so run those at `OMP_NUM_THREADS=1`.
+`test_engine_gates.py` is the one exception, kept threaded because one of its cases is the
 sentinel watching whether that non-reproducibility still holds.
 
-Run `pyscf_contract` first when something breaks: it is the fast one, it cannot be masked by a
+Run `tests/test_contract.py` first when something breaks: it is the fast one, it cannot be masked by a
 build failure, and it is what catches the *invisible* regression.
 
 <Callout title="In the code">
 
 The interface is
-[`python/gpu_dmrg/pyscf/`](https://github.com/Algorithmiq/gpu-dmrg/tree/main/python/gpu_dmrg/pyscf).
+[`src/gpu_dmrg/pyscf/`](https://github.com/Algorithmiq/gpu-dmrg/tree/main/src/gpu_dmrg/pyscf).
 Install, troubleshooting and the full validation record are in
-[`python/README.md`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/python/README.md) and
-[`python/VALIDATION.md`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/python/VALIDATION.md).
+[`docs/python/README.md`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/docs/python/README.md) and
+[`docs/python/VALIDATION.md`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/docs/python/VALIDATION.md).
 Runnable examples (plain CASCI/CASSCF, a defined `caslst`, spin multiplicities, a UHF-based
 `UCASSCF`, a PySCF-vs-GPU comparison, a state-averaged CASSCF (`excited_states.py`), and for the starting guesses `mps_restart.py`,
 `mps_export_trial.py` and `ci_guess_cisd.py`) live in
@@ -1083,6 +1081,6 @@ storage in
 [`examples/python/mps/`](https://github.com/Algorithmiq/gpu-dmrg/tree/main/examples/python/mps)
 and all of them indexed under [Examples](/examples).
 The gates are
-[`tests/python/`](https://github.com/Algorithmiq/gpu-dmrg/tree/main/tests/python).
+[`tests/`](https://github.com/Algorithmiq/gpu-dmrg/tree/main/tests).
 
 </Callout>

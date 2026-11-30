@@ -1,0 +1,29 @@
+# PR title and migration notes: see docs/developer-guide/commits-and-labels.md and
+# https://github.com/Algorithmiq/release-tools#readme
+name: PR checks
+
+# pull_request_target runs the workflow file of the base branch, with a token that can
+# write, which is why zizmor flags it. It is safe here: the called workflow never checks
+# out the code of the pull request, and only reads its title, labels and description.
+#
+# merge_group is for the merge queue of production-grade and user-facing projects: the
+# checks are required, so they must report for the queued commit too, or every queued pull
+# request waits for them forever. There the checks pass without checking, as the pull
+# request passed them before it was queued. It needs release-tools v1.6.1 or later: the
+# reusable workflow of an older tag fails the title check on merge_group. Without a merge
+# queue (research-grade projects), the trigger never fires.
+on:
+  pull_request_target:  # zizmor: ignore[dangerous-triggers]
+    types: [opened, edited, reopened, synchronize]
+  merge_group:
+
+# nothing by default: each job asks for the permissions it needs
+permissions: {}
+
+jobs:
+  # Reports the checks "PR checks / PR title" and "PR checks / Migration notes".
+  pr-checks:
+    name: PR checks
+    permissions:
+      pull-requests: read
+    uses: Algorithmiq/release-tools/.github/workflows/pr-checks.yml@v1.6.4

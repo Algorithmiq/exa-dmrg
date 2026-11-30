@@ -11,12 +11,13 @@ one in 8. Eight is not a coincidence — see the comment on NOISE below.
 
 OMP_NUM_THREADS=1 here, not 4: threaded BLAS makes pyscf's integral transformation
 non-reproducible (issue #6), and which fixed point a truncated run settles into follows
-the integral bytes. Setup (`pip install -e python/`) as in simple_casci.py.
+the integral bytes. Setup (`just build`) as in simple_casci.py.
 """
 
 from __future__ import annotations
 
 import pyscf
+
 from gpu_dmrg_scf import DMRGCASCI
 
 # Must be shorter than n_sweeps (default 20) or the solver raises: the retained MPS of a

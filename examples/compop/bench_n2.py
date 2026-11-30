@@ -3,17 +3,18 @@
 Fast, trustworthy N2 reference for the compop engine: RHF canonical orbitals (a
 DMRG-friendly ordering, so sweeps converge quickly), an exact FCI reference from
 PySCF, optionally Block2, and the compop (complementary-operator-like) engine at a few bond dimensions.
-Run inside the container:
-    ./scripts/dev.sh exec 'PYTHONPATH=build python -u examples/compop/bench_n2.py'
+Run in the project environment (`just build` first):
+    uv run python -u examples/compop/bench_n2.py
 """
 
 from __future__ import annotations
 
 import time
 
-import _compop as q
 import numpy as np
 from pyscf import ao2mo, fci, gto, scf
+
+from gpu_dmrg import _core as q
 
 # Equilibrium-ish N2.
 mol = gto.M(atom="N 0 0 0; N 0 0 1.10", basis="sto-3g", spin=0, verbose=0)

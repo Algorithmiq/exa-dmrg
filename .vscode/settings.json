@@ -1,0 +1,74 @@
+{
+  "editor.formatOnSave": true,
+  "editor.rulers": [
+    80,
+    120
+  ],
+  "[git-commit]": {
+    "editor.rulers": [
+      50
+    ]
+  },
+  "notebook.formatOnSave.enabled": true,
+  "files.trimFinalNewlines": true,
+  "files.trimTrailingWhitespace": true,
+  "files.insertFinalNewline": true,
+  "python.experiments.enabled": false,
+  // ty (extension astral-sh.ty) provides the language features and the type checking, with the
+  // ty of the project environment, the version that the ty hook pins: switch Pylance off
+  "python.languageServer": "None",
+  "python.testing.pytestEnabled": true,
+  "python.testing.pytestPath": "pytest",
+  "autoDocstring.docstringFormat": "google-notypes",
+  "[python]": {
+    "editor.codeActionsOnSave": {
+      "source.fixAll": "explicit",
+      "source.organizeImports": "explicit"
+    },
+    "editor.defaultFormatter": "charliermarsh.ruff",
+    "editor.formatOnSave": true,
+    "editor.rulers": [
+      88,
+      120
+    ]
+  },
+  // IntelliSense reads the compile commands of `uv sync`. For the bindings, see
+  // docs/developer-guide/cpp.md ("Building")
+  "C_Cpp.default.compileCommands": "${workspaceFolder}/build/editable/Release/compile_commands.json",
+  "[cpp]": {
+    "editor.defaultFormatter": "ms-vscode.cpptools"
+  },
+  "conventionalCommits.showNewVersionNotes": false,
+  "conventionalCommits.scopes": [
+    "deps",
+    "deps-dev",
+    "devcontainer",
+    "lock",
+    "python",
+    "treewide",
+    "typing",
+    "typos"
+  ],
+  "cSpell.ignorePaths": [
+    "cspell.json"
+  ],
+  "cSpell.languageSettings": [
+    {
+      "languageId": "python",
+      "includeRegExpList": [
+        "CStyleComment",
+        "string"
+      ]
+    }
+  ],
+  "evenBetterToml.schema.enabled": true,
+  "evenBetterToml.schema.links": true,
+  "evenBetterToml.schema.associations": {
+    "pyproject.toml": "pyproject"
+  },
+  "remote.autoForwardPortsFallback": 0,
+  "python.testing.pytestArgs": [
+    "tests"
+  ],
+  "python.testing.unittestEnabled": false
+}

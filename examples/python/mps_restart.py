@@ -25,10 +25,9 @@ Do not confuse it with `project()`, its mirror image:
     project()   keeps the operator blocks, changes the bond dimension   -> extrapolation
     restart()   keeps the isometries,      changes the Hamiltonian      -> CASSCF
 
-Run it (``PYTHONPATH`` is not needed for the interface — the script adds ``<repo>/python`` to
-``sys.path`` itself; ``COMPOP_MODULEPATH`` points at the CMake build directory):
+Run it in the project environment (``just build`` first):
 
-    OMP_NUM_THREADS=1 COMPOP_MODULEPATH=<repo>/build \\
+    OMP_NUM_THREADS=1 uv run \\
         python -u <repo>/examples/python/mps_restart.py
 
 OMP_NUM_THREADS=1 is not a performance suggestion: `get_h1eff()` is not byte-reproducible
@@ -43,31 +42,23 @@ whatever you do will show almost nothing.
 from __future__ import annotations
 
 import os
-import sys
 import time
 
-import numpy
-
-sys.path.insert(
-    0,
-    os.path.join(
-        os.path.dirname(os.path.abspath(__file__)), os.pardir, os.pardir, "python"
-    ),
-)
+import numpy as np
+from pyscf import ao2mo, gto, lib, mcscf, scf
 
 import gpu_dmrg_scf
 from gpu_dmrg._engine import _import_compop
-from pyscf import ao2mo, gto, lib, mcscf, scf
 
 # Defaults sized to run in ~2 minutes while still showing the effect. The cell is stretched on
 # purpose: at equilibrium N2 converges in 2 sweeps whatever you do, and a restart that replaces
 # 2 sweeps saves nothing. NCAS=10 NELECAS=10 M=48 MACRO=8 is the bigger cell in the docs (2.1x,
 # ~11 minutes).
-NCAS = int(os.environ.get("NCAS", 8))
-NELECAS = int(os.environ.get("NELECAS", 8))
-M = int(os.environ.get("M", 32))
-DIST = float(os.environ.get("DIST", 1.6))  # stretched: genuinely correlated
-MACRO = int(os.environ.get("MACRO", 4))
+NCAS = int(os.environ.get("NCAS", "8"))
+NELECAS = int(os.environ.get("NELECAS", "8"))
+M = int(os.environ.get("M", "32"))
+DIST = float(os.environ.get("DIST", "1.6"))  # stretched: genuinely correlated
+MACRO = int(os.environ.get("MACRO", "4"))
 
 # The engine calls below run the closed-shell sector, na = nb = NELECAS // 2. An odd count would
 # build the PySCF CAS with one electron and the engine with one fewer, and the comparison would
@@ -94,8 +85,8 @@ mc = mcscf.CASCI(mf, NCAS, NELECAS)
 with lib.with_omp_threads(1):  # issue #6, see the module docstring
     h1, ecore = mc.get_h1eff()
     g2 = ao2mo.restore(1, mc.get_h2eff(), NCAS)
-h1 = numpy.ascontiguousarray(h1)
-g2 = numpy.ascontiguousarray(g2)
+h1 = np.ascontiguousarray(h1)
+g2 = np.ascontiguousarray(g2)
 ecore = float(ecore)
 
 
@@ -104,15 +95,15 @@ def rotate(h1, g2, theta=0.05):
     the solver. Built from Givens rotations, so it is orthogonal to machine precision.
     """
     n = h1.shape[0]
-    u = numpy.eye(n)
-    c, s = numpy.cos(theta), numpy.sin(theta)
+    u = np.eye(n)
+    c, s = np.cos(theta), np.sin(theta)
     for p in range(n - 1):
         col_p, col_q = u[:, p].copy(), u[:, p + 1].copy()
         u[:, p], u[:, p + 1] = c * col_p - s * col_q, s * col_p + c * col_q
     return (
-        numpy.ascontiguousarray(u.T @ h1 @ u),
-        numpy.ascontiguousarray(
-            numpy.einsum("pqrs,pi,qj,rk,sl->ijkl", g2, u, u, u, u, optimize=True)
+        np.ascontiguousarray(u.T @ h1 @ u),
+        np.ascontiguousarray(
+            np.einsum("pqrs,pi,qj,rk,sl->ijkl", g2, u, u, u, u, optimize=True)
         ),
     )
 

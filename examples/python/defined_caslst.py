@@ -8,8 +8,9 @@ orbitals.  With this initial guess, the CASSCF solver only correlate pi-electron
 
 from __future__ import annotations
 
-from gpu_dmrg_scf import DMRGCASCI, DMRGSCF
 from pyscf import gto, mcscf, scf
+
+from gpu_dmrg_scf import DMRGCASCI, DMRGSCF
 
 mol = gto.M(verbose=4, atom="C 0 0 0; C 0 0 1.2", basis="ccpvdz", symmetry=1)
 

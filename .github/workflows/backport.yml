@@ -1,0 +1,23 @@
+# Backports: see docs/developer-guide/releasing.md and
+# https://github.com/Algorithmiq/release-tools#readme
+name: Backport
+
+# pull_request_target runs the workflow file of the base branch, with a token that can
+# write, which is why zizmor flags it. It is safe here: the called workflow never runs the
+# code of the pull request; it cherry-picks commits that are already merged.
+on:
+  pull_request_target:  # zizmor: ignore[dangerous-triggers]
+    types: [closed, labeled]
+
+# nothing by default: each job asks for the permissions it needs
+permissions: {}
+
+jobs:
+  backport:
+    permissions:
+      contents: read
+    uses: Algorithmiq/release-tools/.github/workflows/backport.yml@v1.6.4
+    with:
+      client-id: ${{ vars.RELEASE_BOT_CLIENT_ID }}
+    secrets:
+      private-key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}

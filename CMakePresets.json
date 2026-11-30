@@ -1,0 +1,108 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": { "major": 3, "minor": 26, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "extension",
+      "displayName": "The build tree of the extension, with the C++ tests (never configure it)",
+      "description": "The tree that GPU_DMRG_BUILD_TESTS=ON just build writes: scikit-build-core configures it with its Python and nanobind settings, which a configure from this preset would lose. Its test preset runs the tests.",
+      "binaryDir": "${sourceDir}/build/editable/Release"
+    },
+    {
+      "name": "cpp-tests",
+      "displayName": "C++ library and tests, without Python",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/cpp-tests",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "GPU_DMRG_BUILD_TESTS": "ON",
+        "GPU_DMRG_BUILD_MPO": "ON",
+        "GPU_DMRG_WARNINGS_AS_ERRORS": "OFF"
+      }
+    },
+    {
+      "name": "cpp-sanitizers",
+      "inherits": "cpp-tests",
+      "displayName": "C++ tests with AddressSanitizer and UndefinedBehaviorSanitizer",
+      "description": "Without the MPO engine: its Python tests would load an instrumented module into a CPython that isn't.",
+      "binaryDir": "${sourceDir}/build/cpp-sanitizers",
+      "cacheVariables": {
+        "GPU_DMRG_BUILD_MPO": "OFF",
+        "GPU_DMRG_SANITIZER": "asan-ubsan"
+      }
+    },
+    {
+      "name": "cpp-tsan",
+      "inherits": "cpp-tests",
+      "displayName": "C++ tests with ThreadSanitizer (Clang)",
+      "description": "Without the MPO engine: its Python tests would load an instrumented module into a CPython that isn't.",
+      "binaryDir": "${sourceDir}/build/cpp-tsan",
+      "cacheVariables": {
+        "GPU_DMRG_BUILD_MPO": "OFF",
+        "CMAKE_CXX_COMPILER": "clang++",
+        "GPU_DMRG_SANITIZER": "tsan"
+      }
+    },
+    {
+      "name": "cpp-coverage",
+      "inherits": "cpp-tests",
+      "displayName": "C++ tests with gcov coverage (GCC)",
+      "description": "Without the MPO engine: the coverage measures cpp/ only.",
+      "binaryDir": "${sourceDir}/build/cpp-coverage",
+      "cacheVariables": {
+        "GPU_DMRG_BUILD_MPO": "OFF",
+        "CMAKE_BUILD_TYPE": "Coverage"
+      }
+    }
+  ],
+  "buildPresets": [
+    { "name": "cpp-tests", "configurePreset": "cpp-tests" },
+    { "name": "cpp-sanitizers", "configurePreset": "cpp-sanitizers" },
+    { "name": "cpp-tsan", "configurePreset": "cpp-tsan" },
+    { "name": "cpp-coverage", "configurePreset": "cpp-coverage" }
+  ],
+  "testPresets": [
+    {
+      "name": "extension",
+      "configurePreset": "extension",
+      "output": { "outputOnFailure": true },
+      "filter": { "exclude": { "label": "long" } },
+      "execution": { "noTestsAction": "error" }
+    },
+    {
+      "name": "cpp-tests",
+      "configurePreset": "cpp-tests",
+      "output": { "outputOnFailure": true },
+      "filter": { "exclude": { "label": "long" } }
+    },
+    {
+      "name": "cpp-sanitizers",
+      "configurePreset": "cpp-sanitizers",
+      "output": { "outputOnFailure": true },
+      "filter": { "exclude": { "label": "long|python" } },
+      "environment": {
+        "ASAN_OPTIONS": "detect_stack_use_after_return=1:detect_invalid_pointer_pairs=1:check_initialization_order=1:strict_init_order=1:strict_string_checks=1:halt_on_error=1",
+        "UBSAN_OPTIONS": "halt_on_error=1:print_stacktrace=1",
+        "LSAN_OPTIONS": "suppressions=${sourceDir}/cpp/tests/lsan.supp",
+        "OMPI_MCA_pml": "ob1",
+        "OMPI_MCA_osc": "^ucx",
+        "OMPI_MCA_btl": "^uct",
+        "PMIX_MCA_gds": "hash"
+      }
+    },
+    {
+      "name": "cpp-tsan",
+      "configurePreset": "cpp-tsan",
+      "output": { "outputOnFailure": true },
+      "filter": { "exclude": { "label": "long|python|tsan-race" } },
+      "environment": {
+        "TSAN_OPTIONS": "halt_on_error=1:suppressions=${sourceDir}/cpp/tests/tsan.supp",
+        "OMPI_MCA_pml": "ob1",
+        "OMPI_MCA_osc": "^ucx",
+        "OMPI_MCA_btl": "^uct",
+        "PMIX_MCA_gds": "hash"
+      }
+    },
+    { "name": "cpp-coverage", "configurePreset": "cpp-coverage", "output": { "outputOnFailure": true } }
+  ]
+}

@@ -1,0 +1,41 @@
+# gitleaks configuration. gitleaks reads it from the root of the repository, in the
+# hook (`prek.toml`) and in the `lint` workflow alike.
+title = "gitleaks configuration"
+
+[extend]
+# keep the default rules, which cover the common token formats and the high-entropy
+# values assigned to names like `token`, `secret` or `api_key` (`generic-api-key`)
+useDefault = true
+
+# `generic-api-key` for notebooks. A notebook is JSON: a code cell holds its lines as JSON
+# strings, so the quotes around a value are escaped (`"token = \"…\"\n"`), and the default
+# regex doesn't accept a backslash there, although it finds the same line in a `.py` file
+# (gitleaks/gitleaks#914). A rule that extends a default rule with the same `id` overrides
+# only the fields it sets (`extend` in gitleaks' `config/config.go`): the keywords, entropy,
+# stopwords and allowlists of the default rule stay, and only the regex changes. It is the
+# regex of `generic-api-key` in gitleaks v8.30.1 (`config/gitleaks.toml`, the version of the
+# hook in prek.toml), with three changes, each accepting a backslash before a quote:
+#   - before the operator: `[\s'"]{0,3}` is now `(?:\\?[\s'"]){0,3}`
+#   - after the operator: `[\x60'"\s=]{0,5}` is now `(?:\\?[\x60'"\s=]){0,5}`
+#   - at the end of the value: `\\[nr]` is now `\\[nr"']`
+# When you update the gitleaks hook in prek.toml, compare the regex of `generic-api-key` in
+# its `config/gitleaks.toml` with this one, and carry over the changes. If gitleaks fixes
+# #914, delete this rule.
+[[rules]]
+id = "generic-api-key"
+regex = '''(?i)[\w.-]{0,50}?(?:access|auth|(?-i:[Aa]pi|API)|credential|creds|key|passw(?:or)?d|secret|token)(?:[ \t\w.-]{0,20})(?:\\?[\s'"]){0,3}(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)(?:\\?[\x60'"\s=]){0,5}([\w.=-]{10,150}|[a-z0-9][a-z0-9+/]{11,}={0,3})(?:[\x60'"\s;]|\\[nr"']|$)'''
+
+# IBM Quantum credentials: an IBM Cloud API key (44 characters of A-Z a-z 0-9 _ -) or a
+# legacy IBM Quantum token (128 hex digits). Neither has a prefix. `generic-api-key`
+# finds them when they are assigned to a name like `token` (in a notebook too, with the
+# rule above), but not as the positional argument of `save_account("…")`, and it skips
+# a value that has one of its stopwords. This rule covers both.
+# gitleaks uses Go's regexp: no lookahead, so the trailing delimiter is part of the match,
+# and only the group `secretGroup` is the secret.
+[[rules]]
+id = "ibm-quantum-token"
+description = "IBM Quantum API key or token"
+regex = '''(?i)(?:(?:token|api[_-]?key)[\w.-]{0,30}[\\"'\]\s]{0,4}[:=]\s*\\?["']?|(?:save_account|enable_account|QiskitRuntimeService|IBMProvider)\s*\([^)\n]{0,200}?\\?["'])([A-Za-z0-9_-]{44}|[a-fA-F0-9]{128})(?:\\?["']|[\s;,)]|$)'''
+secretGroup = 1
+entropy = 3.5
+keywords = ["token", "api_key", "api-key", "apikey", "save_account", "enable_account", "qiskitruntimeservice", "ibmprovider"]

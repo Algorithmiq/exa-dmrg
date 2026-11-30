@@ -1,0 +1,46 @@
+"""The engine names of the package: `from gpu_dmrg import Dmrg` and the module functions.
+
+The package forwards them to the compiled extension and imports it on first use, so that
+`import gpu_dmrg` works without a built extension.
+
+Needs no GPU, no MPI and no `_core`: the extension is replaced by a stand-in.
+"""
+
+import subprocess
+import sys
+import types
+import unittest
+from unittest import mock
+
+import gpu_dmrg
+
+
+class EngineNames(unittest.TestCase):
+    def test_names_are_forwarded_to_the_extension(self):
+        stand_in = types.SimpleNamespace(
+            **{name: object() for name in gpu_dmrg._ENGINE_NAMES}
+        )
+        with mock.patch.dict(sys.modules, {"gpu_dmrg._core": stand_in}):
+            for name in gpu_dmrg._ENGINE_NAMES:
+                self.assertIs(getattr(gpu_dmrg, name), getattr(stand_in, name))
+
+    def test_names_are_listed(self):
+        self.assertLessEqual(set(gpu_dmrg._ENGINE_NAMES), set(dir(gpu_dmrg)))
+
+    def test_no_name_hides_a_package_attribute(self):
+        self.assertFalse(set(gpu_dmrg._ENGINE_NAMES) & set(vars(gpu_dmrg)))
+
+    def test_unknown_name_raises_attribute_error(self):
+        with self.assertRaises(AttributeError):
+            _ = gpu_dmrg.no_such_name
+
+    def test_importing_the_package_does_not_import_the_extension(self):
+        code = "import sys, gpu_dmrg; sys.exit('_core' in sys.modules)"
+        path = [p for p in sys.path if p]
+        env = {"PYTHONPATH": ":".join(path)}
+        run = subprocess.run([sys.executable, "-c", code], env=env, check=False)  # noqa: S603
+        self.assertEqual(run.returncode, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

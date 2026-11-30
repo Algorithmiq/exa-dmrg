@@ -1,0 +1,259 @@
+"""`analyze_convergence` — does the post-run analysis separate a trap from a clean run?
+
+The point of the function is that a DMRG sweep can settle on a non-global fixed point and
+report every sign of health, so a diagnostic that passes everything is worthless. These cells
+are chosen so each one exercises a different detector, and one of them is the documented
+blind spot, asserted as such. A `noise` schedule makes that cell escapable, which does not
+make it detectable, so the blind-spot class gates both halves: the miss and the escape.
+"""
+
+import unittest
+
+import numpy as np
+from _common import requires_engine
+from pyscf import gto, mcscf, scf
+
+from gpu_dmrg_scf import DMRGCASCI, DMRGSCF, analyze_convergence, rdm_energy_residual
+
+
+def _rhf(atom, basis, spin=0):
+    mol = gto.M(atom=atom, basis=basis, spin=spin, verbose=0)
+    mf = scf.RHF(mol)
+    mf.conv_tol = 1e-12
+    mf.run()
+    return mf
+
+
+@requires_engine
+class CleanRun(unittest.TestCase):
+    """A converged DMRGSCF must come back clean on every check — otherwise the analysis
+    cries wolf and nobody reads it."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.mf = _rhf("N 0 0 -0.7; N 0 0 0.7", "ccpvdz")
+        cls.mc = DMRGSCF(cls.mf, 4, 4, max_bond=200, e_conv=1e-10)
+        cls.mc.verbose = 0
+        cls.mc.kernel()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.mc.fcisolver.cleanup()
+
+    def test_no_check_fires(self):
+        rep = analyze_convergence(self.mc, verbose=False)
+        self.assertEqual(rep["failed"], [], "clean CASSCF flagged: %s" % rep["verdict"])
+
+    def test_orbital_gradient_is_present_and_small(self):
+        """The sharpest single number, and CASSCF-only. If this reports n/a on a restricted
+        CASSCF the plumbing is broken, not the run."""
+        rep = analyze_convergence(self.mc, verbose=False)
+        g = rep["checks"]["orb_grad"]
+        self.assertEqual(g["status"], "ok")
+        self.assertLess(float(g["value"]), 1e-4)
+
+    def test_rdm_invariant_holds(self):
+        self.assertLess(rdm_energy_residual(self.mc), 1e-9)
+
+    def test_report_shape(self):
+        rep = analyze_convergence(self.mc, verbose=False)
+        for key in ("verdict", "failed", "energy", "dw", "checks"):
+            self.assertIn(key, rep)
+        for check in ("macro", "solver", "orb_grad", "s2", "rdm", "dw"):
+            self.assertIn(check, rep["checks"])
+
+
+@requires_engine
+class SeptetTrapIsCaught(unittest.TestCase):
+    """Stretched N2/STO-3G CAS(6,6) at M=64 with the default seed — a septet trap.
+    The sweep lands 54 mHa high in a spin state that was never requested. Two independent
+    detectors must fire: <S^2>, and a reseed that finds a lower energy."""
+
+    @classmethod
+    def setUpClass(cls):
+        mf = _rhf("N 0 0 0; N 0 0 2.0", "sto-3g")
+        ref = mcscf.CASCI(mf, 6, 6)
+        ref.verbose = 0
+        ref.kernel()
+        cls.e_ref = ref.e_tot
+        cls.mc = DMRGCASCI(mf, 6, 6, max_bond=64, e_conv=1e-10)
+        cls.mc.verbose = 0
+        cls.mc.fcisolver.n_sweeps = 30
+        cls.mc.kernel()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.mc.fcisolver.cleanup()
+
+    def _require_trapped(self):
+        """Every assertion here is conditional on the cell actually trapping in THIS process.
+
+        Single-threaded it does, deterministically. Under threaded BLAS `get_h1eff()` is not
+        byte-reproducible, and near a degenerate basin a 1e-13 change of integrals flips which
+        fixed point the sweep finds. The suite runs at OMP_NUM_THREADS=4, so asserting
+        unconditionally makes a FLAKY test — which is worse than none, because it teaches the
+        next person to re-run until green.
+
+        Skipping instead keeps the assertion honest: what is being gated is "if it traps,
+        this detector fires", which is the actual claim. A permanently-skipping test would be
+        dead weight, so the reason is explicit enough to notice in the pytest summary.
+        """
+        dE = self.mc.e_tot - self.e_ref
+        if dE < 1e-3:
+            self.skipTest(
+                "cell did not trap in this process (dE = %+.2e); threaded BLAS moves this fixed point"
+                % dE
+            )
+        return dE
+
+    def test_spin_detector_fires(self):
+        self._require_trapped()
+        rep = analyze_convergence(self.mc, verbose=False)
+        self.assertIn("s2", rep["failed"])
+        self.assertAlmostEqual(float(rep["checks"]["s2"]["value"]), 12.0, places=4)
+
+    def test_reseed_proves_it(self):
+        """The only check that can CONCLUDE rather than fail to object: another seed finding
+        a lower energy is proof of trapping, by variationality."""
+        self._require_trapped()
+        rep = analyze_convergence(self.mc, reseed=True, verbose=False)
+        self.assertIn("reseed", rep["failed"])
+        self.assertLess(rep["reseed_energy"], self.mc.e_tot)
+
+
+@requires_engine
+class TheDocumentedBlindSpot(unittest.TestCase):
+    """OH/6-31G CAS(6,7) at M=32 is trapped 2.6 mHa high, and every detector passes: the
+    converged flags, <S^2> = 0.75 (correct), RDM residual 0, dw = 0. The clean warm-up seeds
+    for this cell are {56, 64, max}, all above the bond dimension, so reseed has nowhere to
+    escape to either.
+
+    A `noise` schedule escapes this exact cell at every bond dimension of the OH ladder
+    (`test_noise_escape.py::OhTrapBand`, and through `DMRGCI.noise` in `DmrgciNoise`). A
+    noiseless run still traps here, and `analyze_convergence` cannot see it. So the two halves
+    are gated together — the miss, and the fact that a schedule removes the thing being missed.
+    Detecting a trap and escaping one are different problems, and only the second is solved."""
+
+    @classmethod
+    def setUpClass(cls):
+        mf = _rhf("O 0 0 0; H 0 0 .97", "6-31G", spin=1)
+        ref = mcscf.CASCI(mf, 6, 7)
+        ref.verbose = 0
+        ref.kernel()
+        cls.e_ref = ref.e_tot
+        cls.mc = DMRGCASCI(mf, 6, 7, max_bond=32, e_conv=1e-10)
+        cls.mc.verbose = 0
+        cls.mc.kernel()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.mc.fcisolver.cleanup()
+
+    def test_when_it_traps_the_analysis_does_not_see_it(self):
+        """Conditional on trapping in this process, for the same reason as the septet cell:
+        under the suite's OMP_NUM_THREADS=4 this fixed point moves, so an unconditional
+        assertion here is flaky rather than strict. The claim being gated is the implication,
+        not the premise."""
+        dE = self.mc.e_tot - self.e_ref
+        if dE < 1e-4:
+            self.skipTest(
+                "cell did not trap in this process (dE = %+.2e); threaded BLAS moves this fixed point"
+                % dE
+            )
+        rep = analyze_convergence(self.mc, verbose=False)
+        self.assertEqual(
+            rep["failed"],
+            [],
+            "the blind spot closed — update analyze_convergence.__doc__ and the PySCF page; got %s"
+            % rep["verdict"],
+        )
+
+    def test_but_a_noise_schedule_removes_the_trap(self):
+        """The other half: what the analysis cannot detect, a schedule prevents. Same cell,
+        same bond dimension, same solver — only `noise` differs."""
+        dE = self.mc.e_tot - self.e_ref
+        if dE < 1e-4:
+            self.skipTest("cell did not trap in this process (dE = %+.2e)" % dE)
+        mc = DMRGCASCI(self.mc._scf, 6, 7, max_bond=32, e_conv=1e-10)
+        mc.verbose = 0
+        mc.fcisolver.n_sweeps = 30
+        mc.fcisolver.noise = [1e-3] * 4 + [1e-4] * 2 + [1e-5] * 2
+        try:
+            mc.kernel()
+            self.assertLess(abs(mc.e_tot - self.e_ref), 1e-8)
+        finally:
+            mc.fcisolver.cleanup()
+
+
+@requires_engine
+class ReseedProbesTheRunsOwnOrder(unittest.TestCase):
+    """The reseed probe must vary the seed and nothing else — in particular not the orbital
+    order. Stretched N2/STO-3G CAS(6,6) at M=12 with `reorder = 'fiedler'`: the run traps 13.6
+    mHa above what its own order reaches at seed 4, while every probe run in the caller's order
+    is ~24 mHa worse than the run and so can never undercut it. Probing in the caller's order
+    therefore reports `ok` on a trapped run — the exact failure this function exists to prevent,
+    and silent, since a clean report is what a correct run looks like too."""
+
+    @classmethod
+    def setUpClass(cls):
+        mf = _rhf("N 0 0 0; N 0 0 2.0", "sto-3g")
+        ref = mcscf.CASCI(mf, 6, 6)
+        ref.verbose = 0
+        ref.kernel()
+        cls.e_ref = ref.e_tot
+        cls.mc = DMRGCASCI(mf, 6, 6, max_bond=12, e_conv=1e-10)
+        cls.mc.verbose = 0
+        cls.mc.fcisolver.n_sweeps = 30
+        cls.mc.fcisolver.reorder = "fiedler"
+        cls.mc.kernel()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.mc.fcisolver.cleanup()
+
+    def test_a_lower_energy_in_the_runs_own_order_is_found(self):
+        order = self.mc.fcisolver._order
+        self.assertIsNotNone(
+            order, "reorder produced no permutation; the cell proves nothing"
+        )
+        if np.array_equal(order, np.arange(len(order))):
+            self.skipTest(
+                "fiedler returned the identity here, so the two probe orders "
+                "coincide and the case has nothing to discriminate"
+            )
+        dE = self.mc.e_tot - self.e_ref
+        if dE < 1e-3:
+            self.skipTest(
+                "cell did not trap in this process (dE = %+.2e); threaded BLAS moves this fixed point"
+                % dE
+            )
+        rep = analyze_convergence(self.mc, reseed=True, verbose=False)
+        self.assertIn(
+            "reseed",
+            rep["failed"],
+            "reseed found nothing below a run trapped %+.2e above CASCI — the probes "
+            "are not solving the chain order the run used" % dE,
+        )
+        self.assertLess(rep["reseed_energy"], self.mc.e_tot)
+
+
+@requires_engine
+class VacuousConvergedFlag(unittest.TestCase):
+    """With `e_conv = 0` the solver's converged flag is True unconditionally, so it carries
+    no information. The analysis must say so rather than report a pass."""
+
+    def test_solver_check_is_marked_na(self):
+        mf = _rhf("N 0 0 -0.7; N 0 0 0.7", "ccpvdz")
+        mc = DMRGCASCI(mf, 4, 4, max_bond=64, e_conv=0.0)
+        mc.verbose = 0
+        mc.kernel()
+        try:
+            rep = analyze_convergence(mc, verbose=False)
+            self.assertEqual(rep["checks"]["solver"]["status"], "n/a")
+            self.assertIn("vacuous", rep["checks"]["solver"]["value"])
+        finally:
+            mc.fcisolver.cleanup()
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -183,7 +183,7 @@ rows, coeff = mps.dets(coeff_cutoff=1e-6, packed=True)      # (alpha, beta) stri
 rows, coeff = mps.dets(coeff_cutoff=1e-7, device="gpu", comm=comm, gather=False)  # a share a rank
 ```
 
-`device="gpu"` runs the same sweep through cupy, which `pip install -e 'python/[gpu]'` adds. When
+`device="gpu"` runs the same sweep through cupy, which `pip install '.[gpu]'` adds. When
 a level no longer fits on the device, the search goes on in parts: the rest of the level waits
 on the host until the part ahead of it is done, so the walk never repeats work and never drops a
 row. `packed=True` returns each determinant as its α and β strings, 24 bytes a row instead of
@@ -334,7 +334,7 @@ list.
 ## Reference
 
 The format, the free functions and the full API are in
-[`python/README.md`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/python/README.md); the
+[`docs/python/README.md`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/docs/python/README.md); the
 engine calls are in [Python API](/api), and the fcisolver side in
 [PySCF interface](/pyscf). Gates:
-`ctest -R 'mps_io|mps_state|mps_dets|mps_engine_state|ci_to_mps'`.
+`just test tests/test_mps_io.py tests/test_mps_state.py tests/test_mps_dets.py tests/test_mps_engine_state.py tests/test_ci_to_mps.py`.

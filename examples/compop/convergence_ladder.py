@@ -67,34 +67,29 @@ ladder above moved M=4 by 7e-02. The engine itself is bit-deterministic; this is
 it. So read a baseline diff for changes much larger than the ladder's own scatter, and take
 a small-`M` wobble on a trapped cell as noise unless it reproduces.
 
-Run (inside the container / venv, GPU required — the engine is GPU-only):
+Run in the project environment (`just build` first), GPU required — the engine is GPU-only:
 
-    PYTHONPATH=build python -u examples/compop/convergence_ladder.py
-    PYTHONPATH=build python -u examples/compop/convergence_ladder.py \
+    uv run python -u examples/compop/convergence_ladder.py
+    uv run python -u examples/compop/convergence_ladder.py \
         --system n2-ccpvdz-stretch --ladder 16,24,32,48,64,96,128,256 \
         --strategies cold,ramp --json before.json
     # ... change something (a noise schedule, a new strategy), then ...
-    PYTHONPATH=build python -u examples/compop/convergence_ladder.py \
+    uv run python -u examples/compop/convergence_ladder.py \
         --system n2-ccpvdz-stretch --baseline before.json
 """
 
 from __future__ import annotations
 
 import argparse
+import itertools
 import json
-import os
-import sys
 import time
 
-import numpy
+import numpy as np
 from pyscf import ao2mo, fci, gto, mcscf, scf
 
-sys.path.insert(
-    0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "python")
-)
-import itertools
-
-from gpu_dmrg_scf import DMRGCI, _import_compop
+from gpu_dmrg._engine import _import_compop
+from gpu_dmrg_scf import DMRGCI
 
 # --------------------------------------------------------------------------- systems
 #
@@ -169,10 +164,10 @@ def build(system, verbose=0):
         "mf": mf,
         "ncas": spec["ncas"],
         "nelecas": mc.nelecas,
-        "h1e": numpy.ascontiguousarray(h1e),
+        "h1e": np.ascontiguousarray(h1e),
         "eri": eri,
         "ecore": float(ecore),
-        "eri1": numpy.ascontiguousarray(ao2mo.restore(1, eri, spec["ncas"])),
+        "eri1": np.ascontiguousarray(ao2mo.restore(1, eri, spec["ncas"])),
         "ceiling": 4 ** (spec["ncas"] // 2),
     }
 
@@ -206,8 +201,8 @@ def rdm_residual(case, energy, dm1, dm2):
     Ha-scale residual at dw ~ 0 is a defect.
     """
     e_rec = (
-        numpy.einsum("pq,pq->", case["h1e"], dm1)
-        + 0.5 * numpy.einsum("pqrs,pqrs->", case["eri1"], dm2)
+        np.einsum("pq,pq->", case["h1e"], dm1)
+        + 0.5 * np.einsum("pqrs,pqrs->", case["eri1"], dm2)
         + case["ecore"]
     )
     return float(abs(e_rec - energy))
@@ -313,7 +308,7 @@ def strategy_ramp(case, ladder, opts):
     Measured on n2-ccpvdz-stretch: cold M=256 is exact, while 32 -> ... -> 256 ends 77 mHa
     high at dw = 0. Read the two ladders side by side; do not assume the cheap one is safe.
 
-    This goes through the raw `_compop` session, which is where `project()` lives and
+    This goes through the raw `_core` session, which is where `project()` lives and
     deliberately stays. A `DMRGCI.project()` cannot be made safe: the solver holds no
     reference to the `mcscf.CASCI` that owns it, so projecting would leave `mc.e_tot` and
     `mc.ci` describing the pre-projection state while `make_rdm*` returns the projected one —
@@ -390,16 +385,16 @@ def extrapolate(rungs, n_points=4):
             "nothing left to extrapolate — the ladder either converged, in which "
             "case use the energy, or is on a plateau, in which case fix that first"
         )
-    dw = numpy.array([r["dw"] for r in pts])
-    e = numpy.array([r["energy"] for r in pts])
-    if numpy.any(numpy.diff(dw) >= 0):
+    dw = np.array([r["dw"] for r in pts])
+    e = np.array([r["energy"] for r in pts])
+    if np.any(np.diff(dw) >= 0):
         return None, (
             "dw does not decrease along the fitted rungs (%s), so this ladder is "
             "not in the asymptotic regime and a linear E-vs-dw fit is meaningless "
             "here. Extend the ladder upward until dw falls monotonically."
             % ", ".join("M=%d:%.1e" % (r["max_bond"], r["dw"]) for r in pts)
         )
-    slope, intercept = numpy.polyfit(dw, e, 1)
+    slope, intercept = np.polyfit(dw, e, 1)
     if slope <= 0:
         return None, (
             "the fit slope is %+.3e; E must RISE with discarded weight, so a "
@@ -528,9 +523,11 @@ def verdict(rungs, trap_dw=1e-10, trap_de=1e-6):
         out.append(
             (
                 "OK",
-                "monotone, one spin sector, the RDM invariant holds, and no rung "
-                "was cut off by the sweep cap. Nothing here says the ladder is "
-                "long enough — read the extrapolation line for that.",
+                (
+                    "monotone, one spin sector, the RDM invariant holds, and no rung "
+                    "was cut off by the sweep cap. Nothing here says the ladder is "
+                    "long enough — read the extrapolation line for that."
+                ),
             )
         )
     return out

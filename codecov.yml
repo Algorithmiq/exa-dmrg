@@ -1,0 +1,34 @@
+# Docs: https://docs.codecov.com/docs/codecov-yaml
+#
+# The coverage comes from the job `coverage` of qa.yml, the test results from the job
+# `publish-test-results` of test.yml. docs/developer-guide/going-open-source.md has the setup.
+
+coverage:
+  precision: 2
+  round: down
+  range: "70...100"
+
+  status:
+    # informational: a dip in coverage never fails a pull request. Set a target once the
+    # coverage of `main` is trusted
+    project:
+      default:
+        informational: true
+    patch:
+      default:
+        informational: true
+
+# without `require_base`, the comment also comes before `main` has a report to compare with
+comment:
+  layout: "condensed_header, diff, flags, components, condensed_files"
+  behavior: default
+  require_base: false
+  require_head: true
+
+# wait for every job of the commit, so the report isn't made from part of the uploads. Then
+# report even if a check failed: the uploads run after failed tests too, and without
+# `require_ci_to_pass: false` a commit with a failing check would get no Codecov status
+codecov:
+  require_ci_to_pass: false
+  notify:
+    wait_for_ci: true

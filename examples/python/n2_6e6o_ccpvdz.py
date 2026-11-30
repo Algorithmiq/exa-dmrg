@@ -1,23 +1,16 @@
 """Test DMRG-CASCI/SCF: N2 singlet, CAS(6,6), against pyscf's own CASCI and CASSCF.
 
-No sys.path insert and no PYTHONPATH needed — install the interface once with
+Run it in the project environment (`just build` first, or `pip install .` from the checkout):
 
-    .venv/bin/pip install -e python/       # or: VIRTUAL_ENV=$PWD/.venv uv pip install -e python/
-
-after which `import gpu_dmrg_scf` works from anywhere, and the module locates the
-`_compop` extension in the repo's build/ directory by itself. Then just
-
-    OMP_NUM_THREADS=4 .venv/bin/python -u examples/python/n2_6e6o_ccpvdz.py
-
-Without the install, either add python/ to the path (`PYTHONPATH=build:python`) or do the
-sys.path insert that examples/python/dmrgscf_h8.py uses.
+    OMP_NUM_THREADS=4 uv run python -u examples/python/n2_6e6o_ccpvdz.py
 
 """
 
 from __future__ import annotations
 
-from gpu_dmrg_scf import DMRGCASCI, DMRGSCF
 from pyscf import gto, mcscf, scf
+
+from gpu_dmrg_scf import DMRGCASCI, DMRGSCF
 
 mol = gto.M(
     atom="N 0 0 0; N 0 0 1.098",

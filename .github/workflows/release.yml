@@ -1,0 +1,41 @@
+# Releases: see docs/developer-guide/releasing.md and
+# https://github.com/Algorithmiq/release-tools#readme
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "Release to start: next minor or major (patch releases: add the backport label to the fix PR)"
+        type: choice
+        options: [minor, major]
+        default: minor
+      stage:
+        description: "Stage to start at or promote to (patch releases have no pre-releases)"
+        type: choice
+        options: [rc, beta, alpha]
+        default: rc
+  push:
+    branches: ["release/**"]
+    # Not the development tags (vX.Y.0.dev0) that the release bot puts on main after each
+    # X.Y.0. Not v0.0.0 either: it is the baseline where the changelog starts, pushed when
+    # the repository was created. It isn't a release, and this workflow would try to add
+    # its section to the changelog on main.
+    tags: ["v*", "!v*.dev*", "!v0.0.0"]
+
+# nothing by default: each job asks for the permissions it needs
+permissions: {}
+
+jobs:
+  release:
+    permissions:
+      contents: read
+    uses: Algorithmiq/release-tools/.github/workflows/release.yml@v1.6.4
+    with:
+      client-id: ${{ vars.RELEASE_BOT_CLIENT_ID }}
+      bump: ${{ inputs.bump }}
+      stage: ${{ inputs.stage }}
+      # The version comes from the git tag (setuptools-scm), so no file holds it.
+      version-files: ""
+    secrets:
+      private-key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}

@@ -7,8 +7,8 @@ dimension:
   - Block2 in SZ (spin-unrestricted) symmetry: h1e=(h_a, h_b), g2e=(g_aa, g_ab, g_bb).
   - compop Dmrg session (UHF constructor) at the same bond dimension, out-of-core enabled.
 Both are variational at fixed M, so they must land on close energies (and both above the exact
-FCI energy in this basis). Run inside the container:
-    ./local/scripts/dev.sh exec 'COMPOP_GPU=1 PYTHONPATH=build python -u examples/compop/uhf_n3_block2.py'
+FCI energy in this basis). Run in the project environment (`just build --group block2` first):
+    COMPOP_GPU=1 uv run python -u examples/compop/uhf_n3_block2.py
 """
 
 from __future__ import annotations
@@ -16,9 +16,10 @@ from __future__ import annotations
 import os
 import time
 
-import _compop as q
 import numpy as np
 from pyscf import ao2mo, gto, scf
+
+from gpu_dmrg import _core as q
 
 BD, NSW = int(os.getenv("N3_BD", "300")), 5  # override the bond dimension with N3_BD
 
@@ -88,7 +89,7 @@ try:
     )
     # Release Block2's MPO/MPS/driver so compop does not run alongside both engines' working sets.
     del mpo, ket, drv
-except Exception as ex:
+except Exception as ex:  # noqa: BLE001 -- a benchmark reports the failure and goes on
     print("Block2 failed:", repr(ex), flush=True)
 import gc  # noqa: E402 -- here on purpose: reclaim Block2's memory before compop starts
 

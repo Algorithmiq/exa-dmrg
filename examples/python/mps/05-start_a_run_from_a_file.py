@@ -1,6 +1,6 @@
 """Start a fresh DMRG run from a stored MPS: the file is a starting guess, not a result.
 
-    OMP_NUM_THREADS=1 COMPOP_MODULEPATH=<repo>/build python 05-start_a_run_from_a_file.py
+    OMP_NUM_THREADS=1 uv run python 05-start_a_run_from_a_file.py
 
 Needs a GPU. What you should see: one sweep from the file lands closer to the converged energy
 than one cold sweep. Only the isometries travel -- the renormalized operator blocks are always
@@ -18,11 +18,12 @@ import os
 import sys
 import tempfile
 
-import numpy
+import numpy as np
+from pyscf import ao2mo, ci, gto, lib, scf
+
 from gpu_dmrg._engine import _import_compop
 from gpu_dmrg.state import Mps
 from gpu_dmrg.state.ci import cisd_dets
-from pyscf import ao2mo, ci, gto, lib, scf
 
 M = 32
 
@@ -39,10 +40,8 @@ mol = gto.M(
 mf = scf.RHF(mol).run()
 norb = mf.mo_coeff.shape[1]
 with lib.with_omp_threads(1):  # issue #6: threaded transforms wobble at 1e-8
-    h1e = numpy.ascontiguousarray(mf.mo_coeff.T @ mf.get_hcore() @ mf.mo_coeff)
-    eri = numpy.ascontiguousarray(
-        ao2mo.restore(1, ao2mo.kernel(mol, mf.mo_coeff), norb)
-    )
+    h1e = np.ascontiguousarray(mf.mo_coeff.T @ mf.get_hcore() @ mf.mo_coeff)
+    eri = np.ascontiguousarray(ao2mo.restore(1, ao2mo.kernel(mol, mf.mo_coeff), norb))
 ecore = float(mol.energy_nuc())
 
 # ---- write a CISD MPS

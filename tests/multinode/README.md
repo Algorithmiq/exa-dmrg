@@ -1,6 +1,6 @@
 # Multi-node gates
 
-Every multi-rank gate in `tests/CMakeLists.txt` runs on **one node**, because `mpirun -n 2`
+Every multi-rank gate in `cpp/tests/CMakeLists.txt` runs on **one node**, because `mpirun -n 2`
 cannot do otherwise. These gates add the cross-node layout. [#25](https://github.com/Algorithmiq/gpu-dmrg/issues/25)
 was first seen here, a deadlock in the default P/Q mode and a wrong energy that passed every
 cross-rank consistency check, but it follows the rank count rather than the layout:

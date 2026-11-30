@@ -1,139 +1,394 @@
 [build-system]
-requires = ["setuptools>=64"]
-build-backend = "setuptools.build_meta"
+requires = ["nanobind>=3.1,<4", "scikit-build-core>=1.1", "setuptools-scm>=9"]
+build-backend = "scikit_build_core.build"
+
 
 [project]
-name = "gpu-dmrg"
-version = "0.1.0"
+name = "gpu_dmrg"
+authors = [
+  {name = "Algorithmiq Development Team", email = "aurora@algorithmiq.fi"},
+]
 description = "GPU-accelerated DMRG solver and PySCF integration"
 readme = "README.md"
 requires-python = ">=3.11,<3.15"
-authors = [{ name = "Algorithmiq Development Team", email = "info@algorithmiq.fi" }]
-dependencies = ["mpi4py", "numpy", "pyscf>=2.5", "scipy"]
-
-[project.urls]
-Homepage = "https://github.com/Algorithmiq/gpu-dmrg"
-"Bug Tracker" = "https://github.com/Algorithmiq/gpu-dmrg/issues"
-
-[dependency-groups]
-# nanobind is a build dependency: the CMake configure calls `-m nanobind --cmake_dir`.
-dev = ["prek>=0.4", "ruff==0.15.20", "pytest>=8.0", "nanobind>=2.0"]
-
-# What test_orbital_reordering.py compares against. Optional — it skips when absent.
-block2 = ["block2>=0.5.3"]
-
-[tool.uv]
-python-preference = "only-managed"
-keyring-provider = "subprocess"
-cache-keys = [
-  { file = "pyproject.toml" },
-  { file = "python/pyproject.toml" },
-  { file = "CMakeLists.txt" },
-  { file = "src/**/CMakeLists.txt" },
-  { file = "include/**/*.{h,hpp}" },
-  { file = "src/**/*.{cpp,cu}" },
-  { file = "python/**/*.py" },
-  { file = "tests/**/*.py" },
-  { file = "tools/**/*.py" },
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Science/Research",
+  "Intended Audience :: Developers",
+  "Operating System :: MacOS",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Python",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Topic :: Scientific/Engineering :: Chemistry",
+  "Topic :: Scientific/Engineering :: Physics",
+  "Topic :: Scientific/Engineering",
+  "Topic :: Software Development :: Libraries :: Python Modules",
+  "Typing :: Typed",
+]
+dynamic = ["version"]
+dependencies = [
+  "mpi4py>=4",
+  "nanobind-backend>=1.0",
+  "numpy>=1.26",
+  "pyscf>=2.5",
+  "scipy>=1.11",
+  "structlog>=25.1.0",
 ]
 
-[tool.pytest.ini_options]
-minversion = "8.0"
-addopts = ["-ra", "--strict-markers", "--strict-config"]
-testpaths = ["tests"]
-python_files = ["test_*.py"]
+[project.optional-dependencies]
+# the determinant search on a GPU (Mps.dets(device="gpu")); the engine doesn't use it
+gpu = ["cupy-cuda12x; sys_platform == 'linux'"]
+# the export of an MPS to a quimb tensor network
+quimb = ["quimb", "symmray"]
+
+
+[project.urls]
+Homepage = "https://algorithmiq.fi"
+Documentation = "https://docs.exa-dmrg.algorithmiq.tech"
+Repository = "https://github.com/Algorithmiq/gpu-dmrg"
+Changelog = "https://github.com/Algorithmiq/gpu-dmrg/releases"
+"Bug Tracker" = "https://github.com/Algorithmiq/gpu-dmrg/issues"
+
+
+[dependency-groups]
+test = [
+  "coverage[toml]>=7.9.1",  # from 7.9.1 the faster `sysmon` core is the default on Python 3.14
+  "pytest>=9",
+  "quimb",
+  "symmray",
+]
+# what the comparisons against block2 need; those tests skip without it
+block2 = ["block2>=0.5.3"]
+dev = [
+  "nanobind>=3.1,<4",  # for `nanobind.stubgen`
+  "prek>=0.5",
+  "ruff==0.17.5",
+  "ty==0.0.104",
+  { include-group = "test" },
+]
+# pinned: a new release brings new checks. `uv run --group cpp-analysis gcovr ...`
+cpp-analysis = [
+  "clang-tidy==23.1.4",
+  "gcovr==8.8",
+]
+# the site is built with Fumadocs (Node, docs/package.json); Python only draws the figures
+# (docs/figures)
+docs = ["matplotlib>=3"]
+
+
+[tool.uv]
+# block2 is large and only some comparisons use it: `just build --group block2`
+default-groups = ["test", "dev", "cpp-analysis", "docs"]
+# a plain `uv sync` (`just build`) installs every group, so that every recipe finds its tools.
+# The workflows name the groups they need.
+python-preference = "only-managed"
+# pyscf from wheels only: its sdist doesn't build on macOS, and a release can lack the wheel of a
+# platform (2.15.1 has none for macOS arm64). The required environments make the lock pick a
+# version with a wheel for each of them.
+no-build-package = ["pyscf"]
+required-environments = [
+  "sys_platform == 'linux' and platform_machine == 'x86_64'",
+  "sys_platform == 'linux' and platform_machine == 'aarch64'",
+  "sys_platform == 'darwin' and platform_machine == 'arm64'",
+]
+# `uv sync` rebuilds when one of these changes: the C++ and CMake files, or the git state (the version)
+cache-keys = [
+  { file = "pyproject.toml" },
+  { file = "CMakeLists.txt" },
+  { file = "cmake/**/*.cmake" },
+  { file = "cpp/**/CMakeLists.txt" },
+  { file = "cpp/**/*.{h,hpp,inl,cpp,cc,cxx,cu,cuh}" },
+  { file = "src/gpu_dmrg_scf.py" },
+  # uv doesn't hash the environment: these select the build variant
+  { env = "SKBUILD_CMAKE_ARGS" },
+  { env = "SKBUILD_CMAKE_DEFINE" },
+  { env = "SKBUILD_CMAKE_BUILD_TYPE" },
+  { env = "CUDAARCHS" },
+  { env = "GPU_DMRG_MPI_ABIS" },
+  { env = "GPU_DMRG_WHEEL_VARIANT" },
+  { env = "GPU_DMRG_BUILD_TESTS" },
+  { git = { commit = true, tags = true } },
+]
+
+
+[[tool.dynamic-metadata]]
+provider = "scikit_build_core.metadata.setuptools_scm"
+
+
+[tool.scikit-build]
+minimum-version = "build-system.requires"
+# a known place for compile_commands.json
+build-dir = "build/{state}/{build_type}"
+# one abi3 wheel per platform for every Python from 3.11; needs nanobind's split mode
+wheel.py-api = "cp311"
+cmake.version = "CMakeLists.txt"
+# named, not found from the project's name: the CUDA wheels (gpu-dmrg-cu12, ...) install it too
+wheel.packages = ["src/gpu_dmrg"]
+cmake.build-type = "Release"
+ninja.make-fallback = false
+sdist.include = ["src/gpu_dmrg/_version.py"]
+# setuptools-scm warns about the unexpanded `.git_archival.txt`
+sdist.exclude = [".git_archival.txt", ".github", ".devcontainer", ".vscode", "/sandbox", "/tests", "/docs", "/examples", "/packages", "/tools/clang_tidy.py", "/tools/cibw"]
+
+# Passed on every build, so that a build tree of a wheel never keeps its MPI variants in a source
+# build: cmake/MPIVariants.cmake
+[tool.scikit-build.cmake.define]
+GPU_DMRG_MPI_ABIS = { env = "GPU_DMRG_MPI_ABIS", default = "" }
+# `GPU_DMRG_BUILD_TESTS=ON just build` adds the C++ tests and the MPO engine to the build tree of
+# the extension, built like the extension (Release): `just test-cpp` runs them
+GPU_DMRG_BUILD_TESTS = { env = "GPU_DMRG_BUILD_TESTS", default = "OFF" }
+# the same variable, not GPU_DMRG_BUILD_MPO: the MPO engine and its tests come with the C++ tests
+GPU_DMRG_BUILD_MPO = { env = "GPU_DMRG_BUILD_TESTS", default = "OFF" }
+
+# The CUDA wheels (tools/cibw/): CUDA required, the CUDA libraries from NVIDIA's wheels, and
+# machine code for the T4, the A100 and the H100, without PTX, so that no driver compiles it
+[[tool.scikit-build.overrides]]
+if.env.GPU_DMRG_WHEEL_VARIANT = "^cu1[0-9]$"
+inherit.cmake.define = "append"
+cmake.define.GPU_DMRG_REQUIRE_CUDA = "ON"
+cmake.define.GPU_DMRG_CUDA_WHEELS = { env = "GPU_DMRG_WHEEL_VARIANT" }
+cmake.define.DMRG_CUDA_ARCH = { env = "CUDAARCHS", default = "75-real;80-real;90-real" }
+
+
+[tool.setuptools_scm]
+version_file = "src/gpu_dmrg/_version.py"
+
+
+# build-dist.yml runs cibuildwheel with these settings, and so can you: `uvx cibuildwheel`.
+# The scripts are in tools/cibw/. Each wheel has one extension per MPI ABI family, as mpi4py's
+# have (cmake/MPIVariants.cmake), and GPU_DMRG_WHEEL_VARIANT picks the package: cpu (the
+# default) is gpu-dmrg, cu12 and cu13 are gpu-dmrg-cu12 and gpu-dmrg-cu13, Linux x86_64 only.
+[tool.cibuildwheel]
+# The abi3 wheel of the oldest Python, tested again on the newest. The default also builds
+# free-threaded Pythons (cp314t), which nanobind-backend has no wheel for.
+build = ["cp311-*", "cp314-*"]
+# nanobind-backend has no musllinux wheel
+skip = ["*-musllinux_*"]
+archs = ["native"]
+build-frontend = "build[uv]"
+build-verbosity = 1
+repair-wheel-command = "bash {project}/tools/cibw/repair-wheel.sh {dest_dir} {wheel}"
+test-groups = ["test"]
+test-command = "bash {project}/tools/cibw/run-tests.sh {project}"
+
+[tool.cibuildwheel.linux]
+environment-pass = ["GPU_DMRG_WHEEL_VARIANT"]
+before-all = [
+  "bash tools/cibw/install-deps.sh",
+  "bash tools/cibw/install-mpi.sh /opt/mpi",
+  "/opt/python/cp312-cp312/bin/python tools/cibw/set-variant.py ${GPU_DMRG_WHEEL_VARIANT:-cpu}",
+]
+# install-deps.sh puts the CUDA compiler of the CUDA wheels in /usr/local/cuda
+environment = { GPU_DMRG_MPI_ABIS = "mpich=/opt/mpi/mpich;openmpi=/opt/mpi/openmpi", PATH = "$PATH:/usr/local/cuda/bin" }
+
+[tool.cibuildwheel.macos]
+before-all = [
+  "brew install libomp openblas",
+  "bash tools/cibw/install-mpi.sh /tmp/gpu-dmrg-cibw-mpi",
+]
+# the deployment target of Homebrew's libomp and OpenBLAS on the runner, which the wheel bundles
+environment = { MACOSX_DEPLOYMENT_TARGET = "15.0", GPU_DMRG_MPI_ABIS = "mpich=/tmp/gpu-dmrg-cibw-mpi/mpich;openmpi=/tmp/gpu-dmrg-cibw-mpi/openmpi", OpenMP_ROOT = "$(brew --prefix libomp)", OpenBLAS_ROOT = "$(brew --prefix openblas)" }
+
+
+[tool.pytest]
+minversion = "9.0"
+# live logs are enabled in CI with `-o log_cli=true`
+log_cli = false
+log_cli_level = "INFO"
+log_cli_format = "%(asctime)s [%(levelname)s] %(message)s (%(filename)s:%(lineno)s)"
+log_date_format = "%Y%m%d %H:%M:%S"
+addopts = [
+  "--import-mode=importlib",
+  "-ra",
+  "--showlocals",
+  "--strict-markers",
+  "--strict-config",
+]
+markers = ["slow: marks tests as slow (deselect with '-m \"not slow\"')"]
+testpaths = [
+  "tests",
+]
+
+
+[tool.coverage.run]
+source = ["src/gpu_dmrg"]
+branch = true
+relative_files = true
+omit = [
+  "src/gpu_dmrg/_version.py"
+]
+
+[tool.coverage.report]
+# coverage.py matches these with `re.search` anywhere in a line, and excludes the
+# whole block when the matching line opens one: keep them anchored and specific
+exclude_also = [
+  '^\s*\.\.\.\s*$',
+  'if (typing\.)?TYPE_CHECKING:',
+  '@(abc\.)?abstractmethod',
+  '@(typing\.)?overload',
+  'class .*\bProtocol\):',
+  'raise NotImplementedError',
+  'return NotImplemented',
+  'if __name__ == .__main__.:',
+  # coverage.py can't trace functions compiled by Numba
+  '@(numba\.)?n?jit\b',
+]
+
 
 [tool.ruff]
+# for the default settings, see: https://docs.astral.sh/ruff/configuration/#configuring-ruff
+
+# CHANGELOG.md is written by the release bot: ruff would also format the Python code blocks of
+# its migration notes, and a bot pull request must not fail the lint check because of them
+exclude = ["docs/node_modules", "docs/out", "docs/.next", "docs/.source", "CHANGELOG.md", "src/gpu_dmrg/_version.py"]
+
 target-version = "py311"
-# the formatter wraps code at 88 characters; E501 keeps its limit of 120 (below), so it only
+
+# the formatter wraps code at 88 characters. The E501 limit below is higher: it only
 # flags lines the formatter can't split (long strings, URLs, comments)
 line-length = 88
-exclude = ["build", "docs/node_modules", "docs/out", "docs/.next", "docs/.source"]
 
 [tool.ruff.format]
+# enable auto-formatting of code examples in docstrings
 docstring-code-format = true
+
+# set the line length limit used when formatting code snippets in
+# docstrings
 docstring-code-line-length = "dynamic"
 
 [tool.ruff.lint]
 extend-select = [
-  "A",
-  "ANN",
-  "ARG",
-  "C4",
-  "D",
-  "E",
-  "ERA",
-  "F",
-  "I",
-  "INP",
-  "ISC003",
-  "N",
-  "PERF",
-  "PIE",
-  "PLR",
-  "PT",
-  "PTH",
-  "RET",
-  "RSE",
-  "RUF",
-  "S",
-  "SIM",
-  "T20",
-  "TRY",
-  "UP",
-  "W",
+  "A",       # flake8-builtins
+  "ANN",     # flake8-annotations
+  "ARG",     # flake8-unused-arguments
+  "BLE",     # flake8-blind-except
+  "C4",      # flake8-comprehensions
+  "C90",     # mccabe
+  "D",       # pydocstyle
+  "E", "W",  # pycodestyle
+  "ERA",     # eradicate
+  "EXE",     # flake8-executable
+  "FBT",     # flake8-boolean-trap
+  "FLY",     # flynt
+  "FURB",    # refurb
+  "G",       # flake8-logging-format
+  "I",       # isort
+  "ICN",     # flake8-import-conventions
+  "INP",     # flake8-no-pep420
+  "ISC003",  # flake8-implicit-str-concat: explicit-string-concatenation (other rules conflict with the formatter)
+  "N",       # pep8-naming
+  "NPY",     # NumPy-specific rules
+  "PERF",    # perflint
+  "PIE",     # flake8-pie
+  "PLC",     # pylint convention
+  "PLE",     # pylint error
+  "PLR",     # pylint refactor
+  "PLW",     # pylint warning
+  "PT",      # flake8-pytest-style
+  "PTH",     # flake8-use-pathlib
+  "PYI",     # flake8-pyi
+  "RET",     # flake8-return
+  "RSE",     # flake8-raise
+  "RUF",     # Ruff-specific rules
+  "S",       # flake8-bandit
+  "SIM",     # flake8-simplify
+  "SLOT",    # flake8-slot
+  "T20",     # flake8-print
+  "TC",      # flake8-type-checking
+  "TID",     # flake8-tidy-imports
+  "UP",      # pyupgrade
+  "YTT",     # flake8-2020
+  "TRY",     # tryceratops
 ]
+
 ignore = [
-  "D206",
-  "E111",
-  "E114",
-  "E117",
-  # PLR0912 joins the two size rules already here: `dets_to_mps`' SVD sweep is 16 branches and
-  # a figure script's case switch is 14, and splitting either to satisfy a count would make
-  # them harder to follow, not easier.
+  # --- gpu-dmrg: boolean and positional arguments are public API; changing them is its own PR
+  "FBT001",
+  "FBT002",
+  "FBT003",
+  "PLR0917",
+  # PLR0912 joins the two size rules below: `dets_to_mps`' SVD sweep is 16 branches and a
+  # figure script's case switch is 14, and splitting either would make them harder to follow
   "PLR0912",
-  "PLR0913",
-  "PLR0915",
-  "PLR2004",
-  "TRY003",
-  "W191",
-  # --- three style families the existing code makes a deliberate choice about ---
-  # N8xx: physics notation. M, K, H, C, C_A, nelec_A are the symbols the papers and the
-  # C++ side use; lowercasing them to satisfy PEP 8 would make the two halves of the
-  # engine read differently for no gain.
+  # N8xx: physics notation. M, K, H, C, C_A, nelec_A are the symbols the papers and the C++
+  # side use
   "N802",
-  "N803",
-  "N806",
   "N816",
-  # UP031 %-formatting: the code is consistently %-formatted (444 sites, most of them
-  # aligned numeric output). Half-converting it to f-strings is worse than either style.
+  # UP031 %-formatting: the code is consistently %-formatted, most of it aligned numeric output
   "UP031",
+  # G010 logging-warn: the solver logs through PySCF's Logger, which has `warn` and no `warning`
+  "G010",
+  # --- the template's
+  "D206",     # indent-with-spaces: enforced by the formatter
+  "E111",     # indentation-with-invalid-multiple: enforced by the formatter
+  "E114",     # indentation-with-invalid-multiple-ment: enforced by the formatter
+  "E117",     # over-indented: enforced by the formatter
+  "N803",     # pep8-naming: "argument name should be lowercase"
+  "N806",     # pep8-naming: "variable in function should be lowercase"
+  "PLR0913",  # pylint refactor: "too many arguments to function call"
+  "PLR0915",  # pylint refactor: "too many statements"
+  "PLR2004",  # pylint refactor: "magic value used in comparison"
+  "TRY003",   # tryceratops: "Avoid specifying long messages outside the exception class"
+  "W191",     # tab-indentation: enforced by the formatter
 ]
-unfixable = ["ERA", "F401", "F841", "T20"]
+
+# do not attempt autofix with `--fix` for the following rules
+unfixable = [
+  "ERA",   # removes commented-out code
+  "F401",  # removes unused imports
+  "F841",  # removes unused variables
+  "T20",   # removes print statements
+]
+
+# allow unused variadic arguments, like *args and **kwargs.
 flake8-unused-arguments.ignore-variadic-names = true
 flake8-annotations.allow-star-arg-any = true
-# RUF001/2/3 ("ambiguous unicode") stay ON, with nothing whitelisted: the prose spells the
-# spin labels out and uses ASCII punctuation, so anything the rule reports is a real lookalike.
 
 [tool.ruff.lint.per-file-ignores]
-# The suite is unittest-based by design: assertAlmostEqual(..., msg=...) carries the
-# tolerance and the physics in the failure message, which a bare `assert` loses. PT0xx
-# would have us rewrite 580 of them. It also prints its own progress (T201), reaches for
-# os.path freely (PTH), and gains nothing from annotating a test body (ANN).
-"tests/**" = ["ANN", "C901", "D", "E721", "INP001", "PT006", "PT009", "PT018", "PT027", "PTH", "S101", "T201"]
-"tests/**/test_*.py" = ["I002"]
-# examples/ and docs/ are standalone scripts, not a package: run by path rather than
-# imported (INP001), they print their results (T201), and a module docstring is the
-# documentation a script needs (D). An example also asserts the invariant it is
-# demonstrating (S101), which is the point it is making.
-"examples/**" = ["ANN", "D", "INP001", "PTH", "S101", "T201"]
-"mpo/tests/**" = ["ANN", "C901", "D", "E721", "INP001", "PT006", "PT009", "PT018", "PT027", "PTH", "S101", "T201"]
-"mpo/tests/**/test_*.py" = ["I002"]
-"mpo/examples/**" = ["ANN", "D", "INP001", "PTH", "S101", "T201"]
-"docs/**" = ["ANN", "D", "INP001", "PTH", "T201"]
-"python/*.py" = ["INP001"]
+# ignore for contents of `tests`:
+# - S101 (flake8-bandit `AssertUsed`),
+# - D (pydocstyle)
+# - C901 (mccabe)
+# - INP001 (flake8-no-pep420)
+# - E721 (type-comparison)
+# The suite is unittest-based by design: assertAlmostEqual(..., msg=...) carries the tolerance
+# and the physics in the failure message, which a bare `assert` loses (PT0xx). It prints its own
+# progress (T201), reaches for os.path freely (PTH) and imports the engine lazily, after the
+# skip guards (PLC0415).
+"tests/*" = ["S101", "D", "C901", "INP001", "E721", "PT006", "PT009", "PT018", "PT027", "PTH", "T201", "PLC0415", "ANN"]
+# ignore for all `test_*.py` files
+# - ANN (flake8-annotations)
+# - I002 (isort required import)
+"tests/**/test_*.py" = ["ANN", "I002"]
+# ignore I002 (isort required import) for all `__init__.py` files
+"src/gpu_dmrg/**/__init__.py" = ["I002"]
+# nanobind's stubgen writes the stub from the bindings: their docstrings, one line each
+# (PYI021, D, E501, W505), and the argument names of the C++ functions (A002)
+"src/gpu_dmrg/_core.pyi" = ["PYI021", "D", "E501", "W505", "A002"]
+# S603 and S607 (flake8-bandit): the script of `just clang-tidy` runs clang-tidy and xcrun from the PATH
+"tools/clang_tidy.py" = ["S603", "S607"]
+# the scripts of cibuildwheel: run by path (INP001), they run git, readelf and otool (S603, S607)
+# and print what they check (T201)
+"tools/cibw/*.py" = ["INP001", "S603", "S607", "T201"]
+# examples/ and docs/ are standalone scripts, not a package: run by path (INP001), they print
+# their results (T201), a module docstring is the documentation a script needs (D), and an
+# example asserts the invariant it demonstrates (S101). A script imports what its
+# optional parts need where it uses them (PLC0415), and its main function may be long (C901).
+"examples/**" = ["ANN", "C901", "D", "INP001", "PTH", "S101", "T201", "PLC0415"]
+"docs/**" = ["ANN", "C901", "D", "INP001", "PTH", "T201", "PLC0415"]
+"packages/mpo/tests/**" = ["S101", "D", "C901", "INP001", "E721", "PT006", "PT009", "PT018", "PT027", "PTH", "T201", "PLC0415", "ANN"]
+"packages/mpo/examples/**" = ["ANN", "C901", "D", "INP001", "PTH", "S101", "T201", "PLC0415"]
 
 [tool.ruff.lint.pycodestyle]
+# maximum line length to allow for line-length violations within documentation,
+# including standalone comments
+max-doc-length = 140
+# E501: see `line-length` above
 max-line-length = 120
 
 [tool.ruff.lint.pydocstyle]
@@ -141,3 +396,30 @@ convention = "google"
 
 [tool.ruff.lint.isort]
 required-imports = ["from __future__ import annotations"]
+
+
+# ty checks every Python file of the project (src/, docs/, and the helpers of tests/ such as
+# conftest.py) except the git-ignored ones, for the lowest version of `requires-python`,
+# against the packages of the project environment (.venv), and fails on warnings too. To relax
+# a rule, for the project or for some files, add [tool.ty.rules] or [[tool.ty.overrides]]
+# here: https://docs.astral.sh/ty/reference/configuration/
+[tool.ty.src]
+# the test modules are not type-checked: they pass wrong types on purpose, and use mocks and
+# fixtures that a type checker can't follow (a pattern without `**/` only matches at the root).
+# Neither are the scripts: the examples, the figure generators, the multi-rank drivers that
+# mpirun starts and the mpo subproject, which has its own tooling
+exclude = [
+  "**/test_*.py",
+  "examples/**",
+  "docs/figures/**",
+  "packages/mpo/**",
+  "tests/*_mpi.py",
+  "tests/*_2rank.py",
+  "tests/mpi2_driver.py",
+  "tests/repro_*.py",
+]
+
+[tool.ty.analysis]
+# compiled modules without stubs: block2's, the mpo subproject's extension (built only with
+# GPU_DMRG_BUILD_MPO), and cupy, which installs on Linux only
+allowed-unresolved-imports = ["block2", "_dmrg_mpo", "cupy", "cupy.**"]

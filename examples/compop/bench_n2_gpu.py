@@ -2,17 +2,18 @@
 
 Same N2 (STO-3G, RHF orbitals) as bench_n2.py; runs the Dmrg session once on the CPU and once
 through the device-resident GpuComp path (gpu=True), comparing energy and wall time.
-Run inside the container:
-    ./scripts/dev.sh exec 'PYTHONPATH=build python -u examples/compop/bench_n2_gpu.py'
+Run in the project environment (`just build` first):
+    uv run python -u examples/compop/bench_n2_gpu.py
 """
 
 from __future__ import annotations
 
 import time
 
-import _compop as q
 import numpy as np
 from pyscf import ao2mo, fci, gto, scf
+
+from gpu_dmrg import _core as q
 
 M, SW = 30, 20
 
