@@ -38,12 +38,15 @@ jobs:
     name: Coverage
     if: ${{ github.event_name != 'pull_request' }}
     runs-on: ubuntu-26.04
-    # the instrumented build, every Python test and every C++ test
+    # the instrumented build, every Python test and the C++ tests without the label long
     timeout-minutes: 60
 
     env:
       # gcovr reads GCC's data
       CXX: g++
+      # the C++ tests one per core, as in the sanitizer jobs: gcov's runtime locks each counter
+      # file while it merges into it
+      CTEST_PARALLEL_LEVEL: "4"
 
     permissions:
       # OIDC: the Codecov upload

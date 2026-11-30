@@ -71,6 +71,18 @@ test = [
   "quimb",
   "symmray",
 ]
+# The CUDA libraries that the CUDA wheels load from NVIDIA's wheels: tools/cibw/set-variant.py
+# makes the group of the variant the dependencies of gpu-dmrg-cu12 or gpu-dmrg-cu13. Groups,
+# not extras, so that the CPU package doesn't offer them; declared here so that uv.lock, the
+# SBOMs and the license check know them.
+cu12 = [
+  "cuda-toolkit[cublas,cudart,cusolver]==12.*; sys_platform == 'linux'",
+  "nvidia-nccl-cu12>=2.18; sys_platform == 'linux'",
+]
+cu13 = [
+  "cuda-toolkit[cublas,cudart,cusolver]==13.*; sys_platform == 'linux'",
+  "nvidia-nccl-cu13>=2.27; sys_platform == 'linux'",
+]
 dev = [
   "nanobind>=3.1,<4",  # for `nanobind.stubgen`
   "prek>=0.5",
@@ -97,6 +109,8 @@ python-preference = "only-managed"
 # platform (2.15.1 has none for macOS arm64). The required environments make the lock pick a
 # version with a wheel for each of them.
 no-build-package = ["pyscf"]
+# one CUDA major at a time: the groups of the two CUDA wheels
+conflicts = [[{ group = "cu12" }, { group = "cu13" }]]
 required-environments = [
   "sys_platform == 'linux' and platform_machine == 'x86_64'",
   "sys_platform == 'linux' and platform_machine == 'aarch64'",
@@ -162,7 +176,8 @@ GPU_DMRG_BUILD_TESTS = { env = "GPU_DMRG_BUILD_TESTS", default = "OFF" }
 GPU_DMRG_BUILD_MPO = { env = "GPU_DMRG_BUILD_TESTS", default = "OFF" }
 
 # The CUDA wheels (tools/cibw/): CUDA required, the CUDA libraries from NVIDIA's wheels, and
-# machine code for the T4, the A100 and the H100, without PTX, so that no driver compiles it
+# machine code for the T4, the A100 and the H100, without PTX, so that no driver compiles it.
+# The aarch64 ones set CUDAARCHS to 90 only ([tool.cibuildwheel.overrides])
 [[tool.scikit-build.overrides]]
 if.env.GPU_DMRG_WHEEL_VARIANT = "^cu1[0-9]$"
 inherit.cmake.define = "append"
@@ -178,7 +193,7 @@ version_file = "src/gpu_dmrg/_version.py"
 # build-dist.yml runs cibuildwheel with these settings, and so can you: `uvx cibuildwheel`.
 # The scripts are in tools/cibw/. Each wheel has one extension per MPI ABI family, as mpi4py's
 # have (cmake/MPIVariants.cmake), and GPU_DMRG_WHEEL_VARIANT picks the package: cpu (the
-# default) is gpu-dmrg, cu12 and cu13 are gpu-dmrg-cu12 and gpu-dmrg-cu13, Linux x86_64 only.
+# default) is gpu-dmrg, cu12 and cu13 are gpu-dmrg-cu12 and gpu-dmrg-cu13, Linux only.
 [tool.cibuildwheel]
 # The abi3 wheel of the oldest Python, tested again on the newest. The default also builds
 # free-threaded Pythons (cp314t), which nanobind-backend has no wheel for.
@@ -212,6 +227,13 @@ before-all = [
 ]
 # the deployment target of Homebrew's libomp and OpenBLAS on the runner, which the wheel bundles
 environment = { MACOSX_DEPLOYMENT_TARGET = "15.0", GPU_DMRG_MPI_ABIS = "mpich=/tmp/gpu-dmrg-cibw-mpi/mpich;openmpi=/tmp/gpu-dmrg-cibw-mpi/openmpi", OpenMP_ROOT = "$(brew --prefix libomp)", OpenBLAS_ROOT = "$(brew --prefix openblas)" }
+
+# The aarch64 CUDA wheels are for the GH200, whose GPU is an H100: machine code for 9.0 only
+# (the DMRG_CUDA_ARCH of the CUDA wheels in [tool.scikit-build]). The CPU wheel ignores it.
+[[tool.cibuildwheel.overrides]]
+select = "*-manylinux_aarch64"
+inherit.environment = "append"
+environment = { CUDAARCHS = "90-real" }
 
 
 [tool.pytest]

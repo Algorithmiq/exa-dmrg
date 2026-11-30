@@ -5,3 +5,22 @@
 # One line per package, `name: reason`, the name as the check prints it. Keep the reason
 # on that line, without a colon followed by a space: the action reads the file line by
 # line, and the file is plain YAML. See docs/developer-guide/sbom-and-licenses.md
+# NVIDIA's CUDA libraries, under NVIDIA's proprietary license (the CUDA EULA) or without a
+# declared license. Only the CUDA wheels (gpu-dmrg-cu12, gpu-dmrg-cu13) depend on them, the
+# dependency groups cu12 and cu13; pip installs them from PyPI, and the project neither
+# bundles nor modifies them.
+cuda-toolkit: NVIDIA's metapackage of the CUDA libraries, which declares no license - a runtime dependency of the CUDA wheels, installed from PyPI and not redistributed
+nvidia-cublas: cuBLAS - a runtime dependency of the CUDA wheels, installed from PyPI and not redistributed
+nvidia-cublas-cu12: cuBLAS - a runtime dependency of the CUDA wheels, installed from PyPI and not redistributed
+nvidia-cuda-nvrtc: NVRTC, a dependency of cuBLAS - a runtime dependency of the CUDA wheels, installed from PyPI and not redistributed
+nvidia-cuda-nvrtc-cu12: NVRTC, a dependency of cuBLAS - a runtime dependency of the CUDA wheels, installed from PyPI and not redistributed
+nvidia-cuda-runtime: the CUDA runtime - a runtime dependency of the CUDA wheels, installed from PyPI and not redistributed
+nvidia-cuda-runtime-cu12: the CUDA runtime - a runtime dependency of the CUDA wheels, installed from PyPI and not redistributed
+nvidia-cusolver: cuSOLVER - a runtime dependency of the CUDA wheels, installed from PyPI and not redistributed
+nvidia-cusolver-cu12: cuSOLVER - a runtime dependency of the CUDA wheels, installed from PyPI and not redistributed
+nvidia-cusparse: cuSPARSE, a dependency of cuSOLVER - a runtime dependency of the CUDA wheels, installed from PyPI and not redistributed
+nvidia-cusparse-cu12: cuSPARSE, a dependency of cuSOLVER - a runtime dependency of the CUDA wheels, installed from PyPI and not redistributed
+nvidia-nvjitlink: nvJitLink, a dependency of cuSOLVER - a runtime dependency of the CUDA wheels, installed from PyPI and not redistributed
+nvidia-nvjitlink-cu12: nvJitLink, a dependency of cuSOLVER - a runtime dependency of the CUDA wheels, installed from PyPI and not redistributed
+nvidia-nccl-cu12: NCCL, whose wheel declares no license - a runtime dependency of the CUDA wheels, installed from PyPI and not redistributed
+nvidia-nccl-cu13: NCCL, whose wheel declares no license - a runtime dependency of the CUDA wheels, installed from PyPI and not redistributed

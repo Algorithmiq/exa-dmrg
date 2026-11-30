@@ -15,8 +15,8 @@ them only:
 | Package | Engine | Platforms |
 | --- | --- | --- |
 | `gpu-dmrg` | CPU only | Linux (x86_64, aarch64), macOS (arm64) |
-| `gpu-dmrg-cu12` | CPU and NVIDIA GPUs, with CUDA 12 | Linux x86_64 |
-| `gpu-dmrg-cu13` | CPU and NVIDIA GPUs, with CUDA 13 | Linux x86_64 |
+| `gpu-dmrg-cu12` | CPU and NVIDIA GPUs, with CUDA 12 | Linux (x86_64, aarch64) |
+| `gpu-dmrg-cu13` | CPU and NVIDIA GPUs, with CUDA 13 | Linux (x86_64, aarch64) |
 
 The packages are attached to each [release](https://github.com/Algorithmiq/gpu-dmrg/releases)
 as wheels. Install the wheel of your platform with `pip` or `uv pip`, together with an MPI
@@ -24,6 +24,17 @@ library (see below):
 
 ```bash
 pip install gpu_dmrg_cu12-<version>-cp311-abi3-manylinux_2_28_x86_64.whl mpich
+```
+
+While the repository is internal, downloading a release asset needs a GitHub login with
+access to it, so `pip install` of the asset's URL fails. Download the wheel with the
+[GitHub CLI](https://cli.github.com/) first, logged in with `gh auth login`, then install the
+file:
+
+```bash
+gh release download v<version> --repo Algorithmiq/gpu-dmrg \
+    --pattern 'gpu_dmrg_cu12-*-manylinux_2_28_x86_64.whl'
+pip install gpu_dmrg_cu12-*-manylinux_2_28_x86_64.whl mpich
 ```
 
 The engine always runs on MPI, also on a single rank. A wheel can't know the MPI of the machine,
@@ -40,8 +51,10 @@ library doesn't know the site's launcher (`srun`, or the site's `mpirun`). Every
 starts its own world of size 1 and runs the whole calculation.
 
 The CUDA packages install NVIDIA's CUDA libraries (cuBLAS, cuSOLVER, the CUDA runtime and NCCL)
-from PyPI, and contain the engine for the T4 (compute capability 7.5), the A100 and the other
-8.x GPUs, and the H100 (9.0). Other GPUs need a build from source. `gpu-dmrg-cu12` needs an
+from PyPI. The x86_64 wheels contain the engine for the T4 (compute capability 7.5), the A100
+and the other 8.x GPUs, and the H100 (9.0). The aarch64 wheels are for the Grace Hopper nodes,
+and contain it for their GPU only, the H100 of the GH200 superchip (9.0). Other GPUs need a
+build from source. `gpu-dmrg-cu12` needs an
 NVIDIA driver for CUDA 12, `gpu-dmrg-cu13` one for CUDA 13 (R580 or newer).
 
 The following lines check the installation. They print the version of the engine and the number
