@@ -48,15 +48,15 @@ repositories never contain customer data or data derived from it.
 
 Also look for what only makes sense inside the company, and remove it or decide to keep it:
 
-- The private package index (`algo-pypi`, the CodeArtifact login action and variables) in
-  `pyproject.toml`, the workflows and `.github/dependabot.yml`, and the entries of
-  `[tool.uv.sources]` and the dependency group `internal` that point to it. A public package
-  can't depend on packages that only the private index has.
+- The private package index (`algo-pypi`). The project no longer uses it: nothing in
+  `pyproject.toml`, `uv.lock` or `.github/dependabot.yml` points to it, and no workflow logs
+  in to CodeArtifact. Keep it that way: a public package can't depend on packages that only
+  the private index has.
 - Links to internal pages (Notion).
-- The workflows that use organization secrets and variables (`APPROVE_AUTO_MERGE_PAT`,
-  `CODEARTIFACT_*`), and the SonarCloud analysis, which has no secret but relies on the
-  trust that the Algorithmiq organization in SonarQube Cloud gives to the repository
-  (secretless analysis: any workflow of the repository can get a token for its project).
+- The workflows that use organization secrets (`APPROVE_AUTO_MERGE_PAT`), and the
+  SonarCloud analysis, which has no secret but relies on the trust that the Algorithmiq
+  organization in SonarQube Cloud gives to the repository (secretless analysis: any
+  workflow of the repository can get a token for its project).
   Contributions from outside the company get extra care in review: check changes to the CI
   workflows, build scripts and dependencies, not only the code. Never expose secrets to
   workflows that run the code of a pull request from a fork.
@@ -70,16 +70,9 @@ Publish only from GitHub Actions, from a tagged release, never from a laptop. Us
 long-lived PyPI token is stored.
 
 1. Turn on two-factor authentication for every PyPI account with rights on the project.
-2. On PyPI, add a trusted publisher for the project (a pending publisher if the project
-   doesn't exist yet): owner `Algorithmiq`, repository `gpu-dmrg`, the name of
-   the publishing workflow, and the name of its GitHub environment.
-3. In the repository settings, create that environment (AEGISS calls it `pypi`) and
-   require approval from someone with release rights, so that nobody publishes without it.
-4. Add a job to the publishing workflow that downloads the built distributions and
-   publishes them, with the `id-token: write` permission. The `upload_pypi`
-   job of `deploy.yml` in AEGISS is a working example.
-
-TODO: write the publishing job once the decision above is taken.
+2. Follow [Publishing to PyPI](releasing.md#publishing-to-pypi): add a pending publisher on
+   PyPI for each of the three packages, create the environment `pypi`, and turn on the
+   commented-out job `upload_pypi` of `deploy.yml`.
 
 ## 5. SECURITY.md and private vulnerability reporting
 
@@ -108,8 +101,11 @@ measures its coverage with Codecov instead, which comments on every pull request
    project administrator in SonarQube Cloud makes the project public: **Administration** >
    **Permissions**, then **Public** under **Project visibility**. If **Public** isn't offered,
    the organization requires private projects: ask an organization admin.
-2. Ask an organization owner to give the Codecov app access to the repository.
-3. Turn Codecov on:
+2. Add the C++ code back to the analysis, as [SonarCloud](sonarcloud.md#the-c-code) says. A
+   private project counts toward the lines of code of the organization's plan, which the C++
+   code would exceed; a public one doesn't.
+3. Ask an organization owner to give the Codecov app access to the repository.
+4. Turn Codecov on:
    `uvx copier update --trust --skip-tasks -d use_codecov=true`.
 
 The job `coverage` of `qa.yml` then uploads its reports with `codecov/codecov-action`, one
@@ -141,7 +137,7 @@ Before switching the visibility, confirm that:
 - [ ] an organization owner is ready to attach the "Public repositories" configuration;
 - [ ] for PyPI: trusted publishing and the protected environment are set up;
 - [ ] Codecov is on (`use_codecov`), and someone is ready to make the SonarQube Cloud project
-  public with the repository.
+  public with the repository and to add the C++ code back to its analysis.
 
 
 [the SDLC page on Notion]: https://app.notion.com/p/3e9311f67e108173a397fb25d887ff4f

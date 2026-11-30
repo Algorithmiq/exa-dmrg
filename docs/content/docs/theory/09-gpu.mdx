@@ -304,9 +304,9 @@ answers whether a device can be used. The replacements are in
 [`cpp/src/compop/backend/host/gpu_stub.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/backend/host/gpu_stub.cpp).
 The GPU code is in `cpp/src/compop/backend/gpu` and includes the vendor libraries only through
 [`cpp/src/compop/backend/gpu/port.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/backend/gpu/port.hpp).
-A run selects its device with `gpu_set_device_error`, from the argument `gpu_device` or
-`COMPOP_GPU_DEVICE` ([chapter 11](/theory/11-mpi#sec-mpi-transport)), before the first GPU
-operation. `gpu_free_vram_bytes` and `gpu_total_vram_bytes` return the memory of the
+A run or an overlap selects its device with `compop_gpu_setup`, from the argument `gpu_device`
+or `COMPOP_GPU_DEVICE` ([chapter 11](/theory/11-mpi#sec-mpi-transport)), before the first GPU
+operation, and `gpu_capability_error` checks there that the build runs on it. `gpu_free_vram_bytes` and `gpu_total_vram_bytes` return the memory of the
 device.
 
 </Callout>

@@ -2,12 +2,19 @@ name: Build distributions
 
 # Reusable workflow: builds the distributions as the artifacts `cibw-*`. Called by
 # deploy.yml (releases) and build.yml (test builds of pull requests that change the
-# build), so both build the same way. It has no concurrency group on purpose: a called
+# build, the merge queue and the nightly run), so all build the same way. It has no concurrency group on purpose: a called
 # workflow shares the caller's `github.workflow`, so a group here would collide with
 # the caller's own.
 
 on:
   workflow_call:
+    inputs:
+      all:
+        description: >-
+          Every wheel and every test of them. Without it, the wheels of x86-64 Linux only:
+          the CPU one and cu12, which the pull requests build
+        type: boolean
+        default: true
 
 # nothing by default: each job asks for the permissions it needs, within what the
 # caller grants
@@ -60,26 +67,24 @@ jobs:
       contents: read
 
     # The variant is the package: cpu is gpu-dmrg, cu12 and cu13 are gpu-dmrg-cu12 and
-    # gpu-dmrg-cu13, which NVIDIA's CUDA libraries for Linux x86_64 limit to that platform
+    # gpu-dmrg-cu13, for the Linux platforms of NVIDIA's CUDA libraries: x86_64, and aarch64
+    # for the Grace Hopper superchips (GH200). The x86_64 CUDA wheels are in build-cuda-wheels.
     strategy:
       fail-fast: false
+      # a pull request builds the CPU wheel of linux-intel here and the cu12 one in
+      # build-cuda-wheels; the merge queue, the nightly run and the releases build them all. The
+      # input picks the list: `exclude` doesn't remove entries of `include`
       matrix:
-        include:
-          - os: linux-intel
-            runs-on: ubuntu-26.04
-            variant: cpu
-          - os: linux-intel
-            runs-on: ubuntu-26.04
-            variant: cu12
-          - os: linux-intel
-            runs-on: ubuntu-26.04
-            variant: cu13
-          - os: linux-arm
-            runs-on: ubuntu-26.04-arm
-            variant: cpu
-          - os: macos-15
-            runs-on: macos-15
-            variant: cpu
+        include: >-
+          ${{ fromJSON(inputs.all && '[
+          {"os": "linux-intel", "runs-on": "ubuntu-26.04", "variant": "cpu"},
+          {"os": "linux-arm", "runs-on": "ubuntu-26.04-arm", "variant": "cpu"},
+          {"os": "linux-arm", "runs-on": "ubuntu-26.04-arm", "variant": "cu12"},
+          {"os": "linux-arm", "runs-on": "ubuntu-26.04-arm", "variant": "cu13"},
+          {"os": "macos-15", "runs-on": "macos-15", "variant": "cpu"}
+          ]' || '[
+          {"os": "linux-intel", "runs-on": "ubuntu-26.04", "variant": "cpu"}
+          ]') }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -110,10 +115,133 @@ jobs:
           path: ./wheelhouse/*.whl
           if-no-files-found: error
 
+  # The x86_64 CUDA wheels: a job of their own, so that test-gpu-wheels waits on them only
+  build-cuda-wheels:
+    if: ${{ !github.event.pull_request.draft }}
+    name: Build the ${{ matrix.variant }} wheels for linux-intel
+    runs-on: ubuntu-26.04
+    # the device code for three GPU architectures
+    timeout-minutes: 180
+
+    permissions:
+      contents: read
+
+    strategy:
+      fail-fast: false
+      # the cu13 wheel isn't built for a pull request: the input picks the list, as above
+      matrix:
+        variant: ${{ fromJSON(inputs.all && '["cu12", "cu13"]' || '["cu12"]') }}
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0  # such that setuptools_scm can do its job correctly
+          persist-credentials: false
+
+      # The CUDA toolkit in the container and NVIDIA's libraries in the test environments
+      # take more than the runner has free
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      # the settings are in `[tool.cibuildwheel]` of pyproject.toml, the scripts in tools/cibw/
+      - name: Build the wheel
+        uses: pypa/cibuildwheel@f9b966cfadf4109556cadc5bb39ddb72d0ce664e  # v4.3.5
+        with:
+          extras: uv
+        env:
+          GPU_DMRG_WHEEL_VARIANT: ${{ matrix.variant }}
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: cibw-wheels-linux-intel-${{ matrix.variant }}
+          path: ./wheelhouse/*.whl
+          if-no-files-found: error
+
+  test-wheels:
+    # The CPU wheels on the MPIs of clusters, from the oldest version gpu-dmrg supports
+    # (Ubuntu 22.04 ships Open MPI 4.1.2 and MPICH 4.0; impi-rt 2021.1.1 is the oldest Intel MPI on
+    # PyPI) to the newest, with mpi4py's wheel and with mpi4py built against the MPI. The
+    # cibuildwheel tests only cover the mpich and openmpi packages of PyPI.
+    name: Test the wheel with ${{ matrix.mpi }} (${{ matrix.mpi4py }} mpi4py) on ${{ matrix.runner }}
+    needs: build-wheels
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      # the macOS wheel isn't built for a pull request: the input picks the list, as above
+      matrix:
+        include: >-
+          ${{ fromJSON(inputs.all && '[
+          {"runner": "ubuntu-22.04", "artifact": "linux-intel-cpu", "mpi": "openmpi-4.1", "apt": "libopenmpi-dev openmpi-bin", "brew": "", "mpi4py": "source", "packages": ""},
+          {"runner": "ubuntu-22.04", "artifact": "linux-intel-cpu", "mpi": "openmpi-4.1", "apt": "libopenmpi-dev openmpi-bin", "brew": "", "mpi4py": "wheel", "packages": ""},
+          {"runner": "ubuntu-22.04", "artifact": "linux-intel-cpu", "mpi": "mpich-4.0", "apt": "libmpich-dev mpich", "brew": "", "mpi4py": "source", "packages": ""},
+          {"runner": "ubuntu-22.04", "artifact": "linux-intel-cpu", "mpi": "mpich-4.0", "apt": "libmpich-dev mpich", "brew": "", "mpi4py": "wheel", "packages": ""},
+          {"runner": "ubuntu-22.04", "artifact": "linux-intel-cpu", "mpi": "intel-2021.1", "apt": "", "brew": "", "mpi4py": "wheel", "packages": "impi-rt==2021.1.1"},
+          {"runner": "ubuntu-26.04", "artifact": "linux-intel-cpu", "mpi": "intel-latest", "apt": "", "brew": "", "mpi4py": "wheel", "packages": "impi-rt"},
+          {"runner": "macos-15", "artifact": "macos-15-cpu", "mpi": "homebrew-openmpi", "apt": "", "brew": "open-mpi", "mpi4py": "wheel", "packages": ""}
+          ]' || '[
+          {"runner": "ubuntu-22.04", "artifact": "linux-intel-cpu", "mpi": "openmpi-4.1", "apt": "libopenmpi-dev openmpi-bin", "brew": "", "mpi4py": "source", "packages": ""},
+          {"runner": "ubuntu-22.04", "artifact": "linux-intel-cpu", "mpi": "openmpi-4.1", "apt": "libopenmpi-dev openmpi-bin", "brew": "", "mpi4py": "wheel", "packages": ""},
+          {"runner": "ubuntu-22.04", "artifact": "linux-intel-cpu", "mpi": "mpich-4.0", "apt": "libmpich-dev mpich", "brew": "", "mpi4py": "source", "packages": ""},
+          {"runner": "ubuntu-22.04", "artifact": "linux-intel-cpu", "mpi": "mpich-4.0", "apt": "libmpich-dev mpich", "brew": "", "mpi4py": "wheel", "packages": ""},
+          {"runner": "ubuntu-22.04", "artifact": "linux-intel-cpu", "mpi": "intel-2021.1", "apt": "", "brew": "", "mpi4py": "wheel", "packages": "impi-rt==2021.1.1"},
+          {"runner": "ubuntu-26.04", "artifact": "linux-intel-cpu", "mpi": "intel-latest", "apt": "", "brew": "", "mpi4py": "wheel", "packages": "impi-rt"}
+          ]') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
+        with:
+          enable-cache: false
+
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3  # v4.0.0
+        with:
+          just-version: "1.59.0"
+
+      - name: Install the MPI
+        env:
+          APT: ${{ matrix.apt }}
+          BREW: ${{ matrix.brew }}
+        run: |
+          if [[ -n "$APT" ]]; then
+            sudo apt-get update -q
+            # shellcheck disable=SC2086 # a list of packages
+            sudo apt-get install -y -q --no-install-recommends $APT
+            # Ubuntu 22.04 and older name MPICH's library libmpich.so.12, not the libmpi.so.12 of
+            # the MPICH ABI that the extension needs: the link that mpi4py's install guide gives
+            libdir="/usr/lib/$(uname -m)-linux-gnu"
+            if [[ -e "$libdir/libmpich.so.12" && ! -e "$libdir/libmpi.so.12" ]]; then
+              sudo ln -sr "$libdir/libmpich.so.12" "$libdir/libmpi.so.12"
+            fi
+          fi
+          if [[ -n "$BREW" ]]; then
+            brew install "$BREW"
+          fi
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: cibw-wheels-${{ matrix.artifact }}
+          path: dist
+
+      - name: Test the wheel
+        env:
+          MPI4PY: ${{ matrix.mpi4py }}
+          PACKAGES: ${{ matrix.packages }}
+        run: |
+          # shellcheck disable=SC2086 # PACKAGES is a list of requirements, or none
+          just test-wheel dist "$MPI4PY" $PACKAGES
+
   test-gpu-wheels:
     # the build's container has no GPU: here the CUDA wheels run the tests on one
     name: Test the ${{ matrix.variant }} wheel on a GPU
-    needs: build-wheels
+    needs: build-cuda-wheels
     runs-on: ${{ matrix.runs-on }}
     timeout-minutes: 60
 
@@ -122,12 +250,15 @@ jobs:
 
     strategy:
       fail-fast: false
+      # the cu13 wheel isn't built for a pull request: the input picks the list, as above
       matrix:
-        include:
-          - variant: cu12
-            runs-on: gpu-t4-4-core-custom
-          - variant: cu13
-            runs-on: gpu-t4-4-core-cuda13
+        include: >-
+          ${{ fromJSON(inputs.all && '[
+          {"variant": "cu12", "runs-on": "gpu-t4-4-core-custom"},
+          {"variant": "cu13", "runs-on": "gpu-t4-4-core-cuda13"}
+          ]' || '[
+          {"variant": "cu12", "runs-on": "gpu-t4-4-core-custom"}
+          ]') }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1

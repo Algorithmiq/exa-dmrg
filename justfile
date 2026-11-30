@@ -33,7 +33,9 @@ lint:
 typecheck:
     uv run --no-sync ty check
 
-# Run the Python tests. Extra arguments go to pytest, e.g. `just test -m "not slow"`. On macOS, the block2 comparisons run in a second pytest process (tests/conftest.py says why).
+# Run the Python tests. Extra arguments go to pytest, e.g. `just test -m "not slow"`;
+# `-n logical --dist loadscope` runs them in parallel (pytest-xdist), as CI does. On macOS, the
+# block2 comparisons run in a second pytest process (tests/conftest.py says why).
 test *ARGS:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -157,6 +159,11 @@ serve-docs:
 # Build the sdist and the wheel into dist/. Extra arguments go to `uv build`.
 dist *ARGS:
     uv build "$@"
+
+# Test built CPU wheels against the machine's MPI: mpi4py from its wheel or built from source
+# (MPI4PY), plus extra requirements such as an MPI from PyPI (tools/cibw/test-wheel-mpi.sh)
+test-wheel WHEELS MPI4PY='wheel' *PACKAGES:
+    bash tools/cibw/test-wheel-mpi.sh {{ quote(WHEELS) }} {{ quote(MPI4PY) }} {{ PACKAGES }}
 
 # Preview the changelog entry of the next release
 changelog:

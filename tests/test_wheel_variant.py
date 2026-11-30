@@ -44,10 +44,12 @@ class TestRewrite(unittest.TestCase):
     def test_each_cuda_wheel_is_a_package_of_its_own(self):
         for variant, cupy in (("cu12", "cupy-cuda12x"), ("cu13", "cupy-cuda13x")):
             with self.subTest(variant=variant):
-                project = tomllib.loads(self.set_variant.rewrite(self.text, variant))[
-                    "project"
-                ]
+                pyproject = tomllib.loads(self.set_variant.rewrite(self.text, variant))
+                project = pyproject["project"]
                 self.assertEqual(project["name"], f"gpu-dmrg-{variant}")
+                # the CUDA libraries are the dependency group of the variant, as uv.lock has them
+                group = pyproject["dependency-groups"][variant]
+                self.assertEqual(project["dependencies"][: len(group)], group)
                 self.assertIn(
                     f"nvidia-nccl-{variant}", " ".join(project["dependencies"])
                 )

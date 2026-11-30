@@ -12,7 +12,7 @@ platform serves Python 3.11 and later. That needs nanobind's [split mode](#split
 | `CMakePresets.json` | The presets `extension`, `cpp-tests`, `cpp-sanitizers`, `cpp-tsan` and `cpp-coverage` (see [Presets](#presets-and-the-c-tests)). |
 | `cmake/CompilerFlags.cmake`, `cmake/BuildTypeFlags.cmake` | The warnings and the frame pointers, and the flags of the build types (see [Compiler flags](#compiler-flags)). |
 | `cmake/Sanitizers.cmake` | The sanitizer profiles (see [Sanitizers](#sanitizers-and-clang-tidy)). |
-| `cpp/include/gpu_dmrg/`, `cpp/src/` | The C++ library, without Python. A small example: replace it with your code. |
+| `cpp/CMakeLists.txt`, `cpp/include/compop/`, `cpp/src/compop/` | The engine `compop`, the C++ library without Python. Every directory has a `CMakeLists.txt` that adds its own files to the target with `target_sources`: the public headers to the file set `headers` (base `cpp/include`), the sources, and the headers private to the engine to the file set `private_headers` (base `cpp/src`). A new file goes in the `CMakeLists.txt` of its directory. |
 | `cpp/bindings/module.cpp` | The nanobind module `_core`, with the docstrings. |
 | `cpp/tests/` | The C++ unit tests: plain programs, with the checks of `test_util.hpp`. |
 | `src/gpu_dmrg/_core.pyi` | The type stub of the module. Generated: don't edit it. |
@@ -25,7 +25,7 @@ library builds and is tested without Python.
 
 To change the C++ standard, run `uvx copier update --trust --skip-tasks -d cxx_standard=<17, 20 or 23>`,
 or change `CMAKE_CXX_STANDARD` in `CMakeLists.txt` and `cxx_std_20` in
-`cpp/CMakeLists.txt`. nanobind needs C++17 at least. The example compiles with all three.
+`cpp/CMakeLists.txt` and `cpp/src/compop/comm/CMakeLists.txt`. nanobind needs C++17 at least. The example compiles with all three.
 
 ## Building
 
@@ -179,8 +179,9 @@ variable by the system's protection.
 **clang-tidy.** `.clang-tidy` lists the checks, and clangd reads it. Run clang-tidy on the plain C++
 build, as CI does. The compile database of `uv sync` points to a temporary environment that is
 deleted after the build. `just clang-tidy cpp/src/stats.cpp` runs it on the files that you give, or on
-every source of `cpp/` without arguments. A header selects every source, which may include it, and
-the findings stay in the files that you gave. The recipe configures the preset, then
+every source of `cpp/` without arguments. A header selects the sources that include it directly, or,
+when there are none, those that include it through the fewest other headers, and every source when
+no source includes it. The findings stay in the files that you gave. The recipe configures the preset, then
 `tools/clang_tidy.py` runs one clang-tidy per source, in parallel. For one source, that is:
 
 ```
@@ -203,7 +204,7 @@ timeout. They are in `qa.yml`:
 | `asan-ubsan` | `just asan-ubsan-cpp`: the C++ tests with `cpp-sanitizers`. GCC. |
 | `asan-ubsan-python` | `just asan-ubsan-python -m "not slow"`: the fast Python tests against an extension built with `asan-ubsan`, as above. A job of its own, because with the C++ tests they don't fit in one job's time. GCC. |
 | `tsan` | `just tsan`: the C++ tests with `cpp-tsan`, built with Clang. Only these: TSan can't load into a stock CPython. |
-| `clang-tidy` | `just clang-tidy`: the pinned clang-tidy on the C++ files that changed, with the compile commands of `cpp-tests`. When a header changed, on every source of `cpp/`. Advisory: the findings are warning annotations on the lines of the files that changed, and never fail the job. |
+| `clang-tidy` | `just clang-tidy`: the pinned clang-tidy on the C++ files that changed, with the compile commands of `cpp-tests`. A header that changed is analyzed through the sources nearest to it, as above. Advisory: the findings are warning annotations on the lines of the files that changed, and never fail the job. |
 
 The four jobs that need `cpp-changes` don't run (and show as skipped) when it says no, and on a
 draft pull request.
@@ -215,7 +216,7 @@ The build type `Coverage` instruments the code for [gcov]: `-O0 --coverage -fpro
 Use GCC, whose data [gcovr] reads without options.
 
 Two runs cover the C++ code: the Python tests, which call the library through the bindings, and
-the C++ tests. gcovr merges both into one report of `cpp/`.
+the C++ tests without the label `long`, as in the other test presets. gcovr merges both into one report of `cpp/`.
 The job `coverage` of `qa.yml` does this on Linux (`just coverage`). gcovr writes the report in two
 formats: `coverage-cpp.xml` for SonarQube and the Cobertura report `coverage-cpp-cobertura.xml` for
 Codecov.
@@ -361,50 +362,70 @@ they don't reach the source distribution), and read the release notes when you u
 
 ## Release wheels
 
-`build-dist.yml` builds the source distribution in one job and the wheels in a matrix of three
-platforms, with [cibuildwheel](https://cibuildwheel.pypa.io). `deploy.yml` calls it for a release,
-and `build.yml` as a test on the pull requests that change the C++ code, `cmake/`,
-`CMakeLists.txt`, `pyproject.toml` or the workflows.
+`build-dist.yml` builds the source distribution in one job and the wheels in a matrix, with
+[cibuildwheel](https://cibuildwheel.pypa.io). `deploy.yml` calls it for a release, and `build.yml`
+as a test:
 
-| Platform | Runner | Wheel tag |
+- on a pull request based on `main` or on a release branch that changes what the wheels are
+  made of: the packaging tables of `pyproject.toml` (`[build-system]`, `[project]`,
+  `[tool.scikit-build]`, `[tool.cibuildwheel]` and the `test`, `cu12` and `cu13` groups), the
+  CMake files, `tools/cibw`, the bindings, `comm/mpi.cpp`, the loader of the MPI variants and the
+  build and publish workflows.
+  `tools/cibw/packaging_changed.py` decides. The rest of the code is tested from source by
+  `test.yml`. A pull request builds the CPU and the cu12 wheel of Linux x86_64 only, and tests
+  cu12 on a GPU; a stacked pull request builds none until it is based on `main`;
+- in the merge queue and every night, all of them;
+- by hand: **Actions → Build → Run workflow** on your branch.
+
+| Package | Platform | Runner |
 |---|---|---|
-| Linux x86_64 | `ubuntu-26.04` | `cp311-abi3-manylinux_*_x86_64` |
-| Linux aarch64 | `ubuntu-26.04-arm` | `cp311-abi3-manylinux_*_aarch64` |
-| macOS arm64 | `macos-15` | `cp311-abi3-macosx_11_0_arm64` |
+| `gpu-dmrg` | Linux x86_64 | `ubuntu-26.04` |
+| `gpu-dmrg` | Linux aarch64 | `ubuntu-26.04-arm` |
+| `gpu-dmrg` | macOS arm64 (15.0 or newer) | `macos-15` |
+| `gpu-dmrg-cu12`, `gpu-dmrg-cu13` | Linux x86_64 | `ubuntu-26.04` |
+| `gpu-dmrg-cu12`, `gpu-dmrg-cu13` | Linux aarch64 (GH200) | `ubuntu-26.04-arm` |
+
+`GPU_DMRG_WHEEL_VARIANT` (`cpu`, `cu12` or `cu13`) picks the package:
+`tools/cibw/set-variant.py` renames it in cibuildwheel's copy of the project and adds NVIDIA's
+wheels of the CUDA libraries to its dependencies. The x86_64 CUDA wheels have machine code for
+the architectures 75, 80 and 90 (T4, A100, H100), the aarch64 ones, for the GH200, for 90 only
+(`CUDAARCHS` in `[[tool.cibuildwheel.overrides]]`). Both have the PTX of 90, which the driver of
+a newer GPU compiles. `build-dist.yml` runs the tests of the x86_64 ones on the T4 runners, and
+those of the aarch64 ones on the CPU only: there is no arm GPU runner. Every wheel has the
+extension once per MPI ABI family, `_core.mpich` and
+`_core.openmpi`, and `src/gpu_dmrg/_mpi_abi.py` imports the one that matches the MPI library
+of mpi4py. `tools/cibw/check_wheel.py` audits every repaired wheel: what it links, what it
+bundles (neither MPI nor CUDA) and its RPATHs.
 
 There is no Windows, Intel macOS or musllinux wheel (`nanobind-backend` has no musllinux wheel
-either). Add the platform to the matrix of `build-dist.yml` if your users need it. Without a wheel,
-a platform installs from the source distribution, which needs a compiler and CMake.
+either). Without a wheel, a platform installs from the source distribution, which needs a
+compiler, CMake, MPI, OpenMP and BLAS/LAPACK.
 
 The extension is built in [split mode](#split-mode) against the stable ABI of Python 3.11,
-the oldest the project supports. That gives **one wheel per platform**, which serves every later
-Python. The `build` setting also names Python 3.14, the newest: cibuildwheel
+the oldest the project supports. That gives **one wheel per platform and package**, which serves
+every later Python. The `build` setting also names Python 3.14, the newest: cibuildwheel
 doesn't build again, but runs the tests of the wheel on that Python too. The wheel is repaired
-(auditwheel on Linux, delocate on macOS), and abi3audit checks that it uses only the stable ABI.
+(auditwheel on Linux, delocate on macOS).
 
 The settings are in the `[tool.cibuildwheel]` tables of `pyproject.toml`, so that a build on your
 machine and the workflow use the same ones. Don't add `CIBW_*` variables to the workflow: they
-override the file. The tests run `pytest` on `tests/`, with the `test` dependency group, in a new
-environment that has only the wheel and `nanobind-backend`.
+override the file. The tests (`tools/cibw/run-tests.sh`) run the fast tier of `pytest` and a
+two-rank run, once against MPICH and once against Open MPI from PyPI, in a new environment with
+the wheel and the `test` group.
 
 **Toolchains.** On Linux, cibuildwheel builds in the `manylinux_2_28` container, which has GCC 14
 and libstdc++, the toolchain that the platform ABI of `nanobind-backend` expects. scikit-build-core
 takes CMake and Ninja from PyPI when the image has none. The macOS runner builds with Apple Clang.
 
-**macOS.** cibuildwheel sets `MACOSX_DEPLOYMENT_TARGET=11.0` for arm64, which gives the tag
-`macosx_11_0_arm64`. If your code or a library needs a newer macOS, raise it in `pyproject.toml`
-and the tag follows:
-
-```toml
-[tool.cibuildwheel.macos]
-environment = { MACOSX_DEPLOYMENT_TARGET = "14.0" }
-```
+**macOS.** The wheel needs macOS 15 (`MACOSX_DEPLOYMENT_TARGET` in `[tool.cibuildwheel.macos]`),
+which the Homebrew builds of libomp and OpenBLAS that delocate bundles in it are built for.
 
 **Building the wheel on your machine.** On Linux with Docker or Podman, from the project root in a
 git checkout with the tags, which give the version:
 
 ```
 uvx cibuildwheel --platform linux
+GPU_DMRG_WHEEL_VARIANT=cu12 uvx cibuildwheel --platform linux --archs x86_64  # a CUDA wheel
 ```
 
 The wheel is in `wheelhouse/`. `uvx cibuildwheel --print-build-identifiers` shows what would be

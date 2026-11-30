@@ -38,20 +38,34 @@ Now the repo is added and reports can be seen from the Sonarcloud dashboard and 
 
 ## The C++ code
 
-SonarCloud analyzes the C++ code of `cpp/`; its coverage goes to Codecov:
+SonarCloud analyzes the Python code only. With the C++ code of `cpp/` (about 44,000 lines), the
+analysis takes the Algorithmiq organization over the 100,000 lines of code of its plan, and
+SonarCloud rejects it: the job passes, but the background task of the project fails, and the
+dashboard says that `main` has not been analyzed. The C++ code has clang-tidy and the sanitizers
+of `qa.yml` instead.
 
-- **Analysis:** SonarCloud needs the compile command of each file. The job `sonarqube` builds
-  the extension, then passes `build/editable/Release/compile_commands.json` as
-  `sonar.cfamily.compile-commands`. A file missing from it is not analyzed.
-- **Tests:** the C++ analysis ignores `sonar.tests`, so the job doesn't build the C++ tests.
-  To analyze them, move `cpp/tests` to `sonar.sources` and add
-  `-DGPU_DMRG_BUILD_TESTS=ON` to `SKBUILD_CMAKE_ARGS` in the job.
+Only private projects count toward the limit. When the repository becomes public
+([going open source](going-open-source.md)), add the C++ code back:
+
+- In `sonar-project.properties`, add `cpp/include,cpp/src,cpp/bindings` to `sonar.sources` and
+  `cpp/tests` to `sonar.tests`, and make `.h` files C++:
+  `sonar.lang.patterns.c=**/*.c` and `sonar.lang.patterns.cpp=**/*.cpp,**/*.h,**/*.hpp`.
+- SonarCloud needs the compile command of each file. In the job `sonarqube`, build the extension
+  before the scan and pass `build/editable/Release/compile_commands.json` as
+  `sonar.cfamily.compile-commands`. A file missing from it is not analyzed. The steps that did it
+  are in the history: `git log -S compile-commands -- .github/workflows/qa.yml`.
+- The C++ analysis ignores `sonar.tests`, so the job doesn't need the C++ tests. To analyze
+  them, move `cpp/tests` to `sonar.sources` and add `-DGPU_DMRG_BUILD_TESTS=ON` to the build.
+- In the job `cpp-changes`, run the scan on a change of the C++ code too (`sonar="$any"`).
 
 ## When the analysis fails
 
 The scan isn't a required check, and neither is `qa.yml`: a failure here never blocks a merge.
 The scan also runs after a failed test.
 
+- The job passes, but the dashboard shows no analysis: SonarCloud rejected the report after
+  the upload. **Administration > Background Tasks** of the project gives the reason, for example
+  the limit of lines of code of the organization (see [the C++ code](#the-c-code)).
 - `No GitHub OIDC token is available to this job`: GitHub gives no OIDC token to the
   workflows of pull requests from forks. There is no analysis for them.
 - `This repository is not bound to a SonarQube Cloud project`: do the second step above.

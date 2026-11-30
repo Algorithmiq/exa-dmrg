@@ -176,11 +176,13 @@ jobs:
         run: |
           echo "label=$RUNNER-$PYTHON_VERSION" >> "$GITHUB_OUTPUT"
 
+      # one worker per logical core; the tests of a module or of a class stay on one worker, so
+      # that their fixtures run once
       - name: Run tests
         env:
           LABEL: ${{ steps.test-group-label.outputs.label }}
         run: |
-          just test -o log_cli=true --junit-xml=pytest-"$LABEL".xml
+          just test -n logical --dist loadscope -o log_cli=true --junit-xml=pytest-"$LABEL".xml
 
       # once per runner, on one Python: the C++ code doesn't depend on it, the compiler, the
       # BLAS and the MPI of the runner do
@@ -244,8 +246,7 @@ jobs:
             pytest-*.xml
 
       # Codecov's test analytics: failures and flaky tests across runs. Uploaded here, once for
-      # the whole matrix, and not from the jobs `test`: `All tests` doesn't need this job, which
-      # doesn't log in to CodeArtifact. A failed upload only shows in its log. OIDC, as in qa.yml
+      # the whole matrix, and not from the jobs `test`: `All tests` doesn't need this job. A failed upload only shows in its log. OIDC, as in qa.yml
       - name: Upload the test results to Codecov
         if: ${{ !cancelled() }}
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5  # v7.1.1
@@ -336,11 +337,12 @@ jobs:
       - name: Install package
         env:
           # the T4 of the runner
-          SKBUILD_CMAKE_DEFINE: DMRG_CUDA_ARCH=75
+          SKBUILD_CMAKE_DEFINE: GPU_DMRG_CUDA_ARCH=75
           GPU_DMRG_BUILD_TESTS: "ON"
         run: |
           just build --locked --no-progress --no-default-groups --group test --extra gpu
 
+      # one process, the recipe's default: the tests share the runner's single GPU
       - name: Run tests
         env:
           # the resident memory per test, to compare with the CUDA wheels' run (build-dist.yml)

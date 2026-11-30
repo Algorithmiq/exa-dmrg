@@ -142,7 +142,7 @@ We use [uv] to manage environments and dependencies: install it following
 `uv sync` compiles the C++ extension in `cpp/`. You need a C++20 compiler (on macOS, the Xcode
 command line tools: `xcode-select --install`), MPI, OpenBLAS and OpenMP (`tools/packages/apt.txt`
 and `tools/packages/brew.txt` list the packages), and a CUDA toolkit for the GPU backend. Without
-one, or with `SKBUILD_CMAKE_DEFINE=USE_CUDA=OFF`, the engine builds its CPU path only. The build
+one, or with `SKBUILD_CMAKE_DEFINE=GPU_DMRG_USE_CUDA=OFF`, the engine builds its CPU path only. The build
 gets CMake and Ninja from PyPI; to run the C++ tests without Python (`just test-cpp-debug`), install
 them. See
 [docs/developer-guide/cpp.md](docs/developer-guide/cpp.md) for the toolchains, the tests and the
@@ -151,7 +151,7 @@ type stub.
 Then create the environment from the lockfile, and install the `prek` hooks:
 
 ```
-uv sync --all-groups --all-extras
+uv sync --all-groups --no-group cu12 --no-group cu13 --all-extras
 uv run prek install --prepare-hooks
 ```
 
@@ -189,7 +189,7 @@ and set up the environment as above:
 
 ```
 nix develop
-uv sync --all-groups --all-extras
+uv sync --all-groups --no-group cu12 --no-group cu13 --all-extras
 uv run prek install --prepare-hooks
 ```
 
