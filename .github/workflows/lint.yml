@@ -87,9 +87,10 @@ jobs:
 
       # ty resolves the imports against the project environment. It also checks the
       # scripts of docs/, which import the packages of the docs group: install every
-      # group and extra, so that a group added later is there too
+      # group and extra, so that a group added later is there too. Not the CUDA groups
+      # cu12 and cu13, which exclude each other: the CPU package is the one checked
       - name: Install the project
-        run: just build --locked --no-progress --all-groups --all-extras
+        run: just build --locked --no-progress --all-groups --no-group cu12 --no-group cu13 --all-extras
 
       # the stub is committed, so that ty, editors and the API reference see the compiled API.
       # The recipe formats what the generator writes as the hooks want it, then compares

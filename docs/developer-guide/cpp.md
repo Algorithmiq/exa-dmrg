@@ -367,7 +367,7 @@ as a test:
 
 - on a pull request that changes what the wheels are made of: the packaging tables of
   `pyproject.toml` (`[build-system]`, `[project]`, `[tool.scikit-build]`, `[tool.cibuildwheel]`
-  and the `test` group), the CMake files, `tools/cibw`, the bindings, `comm/mpi.cpp`, the loader
+  and the `test`, `cu12` and `cu13` groups), the CMake files, `tools/cibw`, the bindings, `comm/mpi.cpp`, the loader
   of the MPI variants and the build and publish workflows.
   `tools/cibw/packaging_changed.py` decides. The rest of the code is tested from source by
   `test.yml`;

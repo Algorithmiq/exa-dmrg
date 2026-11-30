@@ -40,6 +40,12 @@ jobs:
 
       # the same two steps as the `sbom` job of deploy.yml
       - uses: Algorithmiq/release-tools/actions/sbom@v1.6.4
+        with:
+          # one SBOM per package: the CPU one, and the CUDA ones with NVIDIA's libraries
+          flavours: |
+            cpu
+            cu12 --group cu12
+            cu13 --group cu13
 
       - uses: Algorithmiq/release-tools/actions/license-check@v1.6.4
         with:

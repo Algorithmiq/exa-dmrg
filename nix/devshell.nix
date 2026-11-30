@@ -76,7 +76,8 @@ mkShell {
   };
 
   # No `uv sync` here: entering the shell stays fast and works offline. Run
-  # `uv sync --all-groups --all-extras` once, and again when the lock changes.
+  # `uv sync --all-groups --no-group cu12 --no-group cu13 --all-extras` once, and again
+  # when the lock changes.
   shellHook =
     # manylinux wheels (numpy, ...) resolve libstdc++ and libz through the ambient loader
     # path, which is empty on NixOS.
