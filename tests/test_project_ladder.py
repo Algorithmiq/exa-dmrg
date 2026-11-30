@@ -50,7 +50,7 @@ import numpy as np
 from _common import requires_engine
 from pyscf import ao2mo, fci, gto, lib, mcscf, scf
 
-from gpu_dmrg_scf import _import_compop
+from exa_dmrg.scf import _import_compop
 
 
 def _hamiltonian(atom, basis, ncas, nelecas):

@@ -4,7 +4,7 @@
 
 To report a vulnerability, report it privately with GitHub's security advisories:
 
-https://github.com/Algorithmiq/gpu-dmrg/security/advisories/new
+https://github.com/Algorithmiq/exa-dmrg/security/advisories/new
 
 Please do not open a public issue about a potential security vulnerability.
 

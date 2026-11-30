@@ -12,7 +12,7 @@ the session receives the communicator, and the script is started with the MPI la
 
 ```python
 from fe2s2 import E_REF_SINGLET, NELEC, integrals
-from gpu_dmrg import Dmrg
+from exa_dmrg import Dmrg
 from mpi4py import MPI
 
 comm = MPI.COMM_WORLD
@@ -59,10 +59,10 @@ that no two ranks share a GPU and stops otherwise.
 `local_gpu_device()` returns the index that `"auto"` selects on the calling rank:
 
 ```python
-import gpu_dmrg
+import exa_dmrg
 
-device = gpu_dmrg.local_gpu_device(comm)
-print(comm.Get_rank(), device, gpu_dmrg.gpu_pci_bus_id(max(device, 0)))
+device = exa_dmrg.local_gpu_device(comm)
+print(comm.Get_rank(), device, exa_dmrg.gpu_pci_bus_id(max(device, 0)))
 ```
 
 An explicit index, for example `gpu_device=comm.Get_rank()` on one node, is taken as it is
@@ -77,8 +77,8 @@ memory. After a calculation the choice can be queried:
 
 ```python
 if comm.Get_rank() == 0:
-    print(gpu_dmrg.device_collective_transport())    # "nccl", "cuda-aware-mpi" or "host-staged"
-    print(gpu_dmrg.nccl_skip_reason())               # empty when NCCL is in use
+    print(exa_dmrg.device_collective_transport())    # "nccl", "cuda-aware-mpi" or "host-staged"
+    print(exa_dmrg.nccl_skip_reason())               # empty when NCCL is in use
 ```
 
 `"host-staged"` works everywhere and is the slowest of the three. If it is reported on a
@@ -153,14 +153,14 @@ the communicator `MPI.COMM_SELF` belongs to one rank alone, so that every rank c
 through its own share of the list on its own GPU:
 
 ```python
-import gpu_dmrg
+import exa_dmrg
 from fe2s2 import E_REF_SINGLET, NELEC, integrals
-from gpu_dmrg import Dmrg
+from exa_dmrg import Dmrg
 from mpi4py import MPI
 
 world = MPI.COMM_WORLD
 h1e, eri, ecore = world.bcast(integrals() if world.Get_rank() == 0 else None)
-device = gpu_dmrg.local_gpu_device(world)
+device = exa_dmrg.local_gpu_device(world)
 
 spins = (0, 2, 4, 6, 8, 10)
 ladder = {}

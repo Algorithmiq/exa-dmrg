@@ -20,14 +20,14 @@ venv="$scratch/venv"
 uv venv --quiet --python "${PYTHON:-3.12}" "$venv"
 python="$venv/bin/python"
 
-# gpu-dmrg from the given wheels only: a release on an index could outrank a development version
-uv pip install --python "$python" --no-deps --no-index --find-links "$wheels" gpu-dmrg
+# exa-dmrg from the given wheels only: a release on an index could outrank a development version
+uv pip install --python "$python" --no-deps --no-index --find-links "$wheels" exa-dmrg
 mpi4py_args=()
 if [[ "$mpi4py_mode" == source ]]; then
   mpi4py_args=(--no-binary mpi4py)
 fi
-# gpu-dmrg is installed already, so this adds its dependencies
-uv pip install --python "$python" ${mpi4py_args[@]+"${mpi4py_args[@]}"} gpu-dmrg "mpi4py==4.1.*" \
+# exa-dmrg is installed already, so this adds its dependencies
+uv pip install --python "$python" ${mpi4py_args[@]+"${mpi4py_args[@]}"} exa-dmrg "mpi4py==4.1.*" \
   ${@+"$@"} --group pyproject.toml:test
 uv pip list --python "$python"
 
@@ -46,7 +46,7 @@ fi
 "$python" - <<'PY'
 from mpi4py import MPI
 
-import gpu_dmrg._core as core
+import exa_dmrg._core as core
 
 print(MPI.Get_library_version().splitlines()[0])
 print("extension:", core.__file__)

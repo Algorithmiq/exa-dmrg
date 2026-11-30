@@ -53,7 +53,7 @@ import numpy as np
 from _common import requires_engine
 from pyscf import gto, lib, mcscf, scf
 
-from gpu_dmrg_scf import DMRGCI
+from exa_dmrg.scf import DMRGCI
 
 NCAS, NELECAS = 6, 6
 # Below the 4**(ncas//2) = 64 ceiling, so decimation really discards weight (dw ~ 1.6e-3)
@@ -367,7 +367,7 @@ class TestGatePlumbing(unittest.TestCase):
 
     @requires_engine
     def test_integral_shapes_are_checked(self):
-        from gpu_dmrg import _core
+        from exa_dmrg import _core
 
         cases = [
             (np.zeros((4, 3)), np.zeros((4, 4, 4, 4))),
@@ -496,7 +496,7 @@ class TestIntegralReproducibility(unittest.TestCase):
 _PROBE = """
 import sys, numpy
 from pyscf import gto, lib, mcscf, scf
-from gpu_dmrg_scf import DMRGCI, _import_compop
+from exa_dmrg.scf import DMRGCI, _import_compop
 q = _import_compop()
 mol = gto.M(atom='N 0 0 0; N 0 0 1.1', basis='sto-3g', verbose=0)
 mf = scf.RHF(mol); mf.verbose = 0; mf.kernel()

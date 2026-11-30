@@ -36,8 +36,8 @@ import numpy as np
 from pyscf import ao2mo, fci, gto, lib, scf
 from pyscf.fci import direct_spin1
 
-from gpu_dmrg._engine import _import_compop
-from gpu_dmrg.state import Mps
+from exa_dmrg._engine import _import_compop
+from exa_dmrg.state import Mps
 
 M = 64
 

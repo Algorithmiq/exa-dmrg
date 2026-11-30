@@ -5,25 +5,25 @@ description: "Install the package with pip or uv, build it from source, or run i
 
 There are three ways to obtain the package: as a prebuilt package with pip or uv, built from
 the source code, or as an Apptainer container. All three provide the Python
-package `gpu_dmrg` with the engine, which the [Examples](/examples) use.
+package `exa_dmrg` with the engine, which the [Examples](/examples) use.
 
 ## With pip or uv [#sec-install-pip]
 
-The package comes in three variants, which all install the same `gpu_dmrg`, so install one of
+The package comes in three variants, which all install the same `exa_dmrg`, so install one of
 them only:
 
 | Package | Engine | Platforms |
 | --- | --- | --- |
-| `gpu-dmrg` | CPU only | Linux (x86_64, aarch64), macOS (arm64) |
-| `gpu-dmrg-cu12` | CPU and NVIDIA GPUs, with CUDA 12 | Linux (x86_64, aarch64) |
-| `gpu-dmrg-cu13` | CPU and NVIDIA GPUs, with CUDA 13 | Linux (x86_64, aarch64) |
+| `exa-dmrg` | CPU only | Linux (x86_64, aarch64), macOS (arm64) |
+| `exa-dmrg-cu12` | CPU and NVIDIA GPUs, with CUDA 12 | Linux (x86_64, aarch64) |
+| `exa-dmrg-cu13` | CPU and NVIDIA GPUs, with CUDA 13 | Linux (x86_64, aarch64) |
 
-The packages are attached to each [release](https://github.com/Algorithmiq/gpu-dmrg/releases)
+The packages are attached to each [release](https://github.com/Algorithmiq/exa-dmrg/releases)
 as wheels. Install the wheel of your platform with `pip` or `uv pip`, together with an MPI
 library (see below):
 
 ```bash
-pip install gpu_dmrg_cu12-<version>-cp311-abi3-manylinux_2_28_x86_64.whl mpich
+pip install exa_dmrg_cu12-<version>-cp311-abi3-manylinux_2_28_x86_64.whl mpich
 ```
 
 While the repository is internal, downloading a release asset needs a GitHub login with
@@ -32,22 +32,22 @@ access to it, so `pip install` of the asset's URL fails. Download the wheel with
 file:
 
 ```bash
-gh release download v<version> --repo Algorithmiq/gpu-dmrg \
-    --pattern 'gpu_dmrg_cu12-*-manylinux_2_28_x86_64.whl'
-pip install gpu_dmrg_cu12-*-manylinux_2_28_x86_64.whl mpich
+gh release download v<version> --repo Algorithmiq/exa-dmrg \
+    --pattern 'exa_dmrg_cu12-*-manylinux_2_28_x86_64.whl'
+pip install exa_dmrg_cu12-*-manylinux_2_28_x86_64.whl mpich
 ```
 
 The engine always runs on MPI, also on a single rank. A wheel can't know the MPI of the machine,
 so it has the engine twice, as [mpi4py](https://mpi4py.readthedocs.io/)'s wheels have: once for
 the MPICH family (MPICH, Intel MPI, MVAPICH, Cray MPICH) and once for Open MPI, and it uses the
 one that matches the MPI library that mpi4py finds. Without an MPI library, the first use of the
-engine raises `gpu_dmrg.exceptions.MPIUnavailableError` (an `ImportError`) that says so, and
-with an MPI of another ABI family, `gpu_dmrg.exceptions.MPIAbiMismatchError`.
+engine raises `exa_dmrg.exceptions.MPIUnavailableError` (an `ImportError`) that says so, and
+with an MPI of another ABI family, `exa_dmrg.exceptions.MPIAbiMismatchError`.
 
-Install one of `gpu-dmrg`, `gpu-dmrg-cu12`, `gpu-dmrg-cu13` and a build from source at a time: they
+Install one of `exa-dmrg`, `exa-dmrg-cu12`, `exa-dmrg-cu13` and a build from source at a time: they
 install the same files, and pip doesn't remove those of another package. When more than one is in
-the environment, the first use of the engine raises `gpu_dmrg.exceptions.MixedInstallError`, which
-names them: uninstall them all (`pip uninstall gpu-dmrg gpu-dmrg-cu12`) and install the one you
+the environment, the first use of the engine raises `exa_dmrg.exceptions.MixedInstallError`, which
+names them: uninstall them all (`pip uninstall exa-dmrg exa-dmrg-cu12`) and install the one you
 want.
 
 The supported MPI versions are Open MPI 4.1, MPICH 4.0, Intel MPI 2021, MVAPICH 3.0 and Cray
@@ -80,18 +80,18 @@ and contain it for their GPU only, the H100 of the GH200 superchip (9.0). Both c
 9.0 too: a newer GPU, such as a Blackwell (a B200, or the GPU of a GB200), runs it, which the
 driver compiles at the first run and keeps in its cache (`~/.nv/ComputeCache`), so the first run
 starts slower. The driver compiles only PTX of a CUDA it supports: on such a GPU
-`gpu-dmrg-cu12`, built with CUDA 12.9, needs the driver R575 or newer, and `gpu-dmrg-cu13`,
+`exa-dmrg-cu12`, built with CUDA 12.9, needs the driver R575 or newer, and `exa-dmrg-cu13`,
 built with CUDA 13.0, R580 or newer. With an older driver the run stops at its start with a
-`RuntimeError` that says so. Older GPUs need a build from source. `gpu-dmrg-cu12` needs an
-NVIDIA driver for CUDA 12, `gpu-dmrg-cu13` one for CUDA 13 (R580 or newer).
+`RuntimeError` that says so. Older GPUs need a build from source. `exa-dmrg-cu12` needs an
+NVIDIA driver for CUDA 12, `exa-dmrg-cu13` one for CUDA 13 (R580 or newer).
 
 The following lines check the installation. They print the version of the engine and the number
 of GPUs that it sees:
 
 ```python
-import gpu_dmrg
+import exa_dmrg
 
-print(gpu_dmrg.version(), gpu_dmrg.gpu_device_count())
+print(exa_dmrg.version(), exa_dmrg.gpu_device_count())
 ```
 
 ## Building from source [#sec-install-source]
@@ -106,11 +106,11 @@ The build needs:
 
 `pip` builds the engine with CMake through
 [scikit-build-core](https://scikit-build-core.readthedocs.io/) and installs it inside the
-package, as `gpu_dmrg._core`:
+package, as `exa_dmrg._core`:
 
 ```bash
-git clone https://github.com/Algorithmiq/gpu-dmrg.git
-cd gpu-dmrg
+git clone https://github.com/Algorithmiq/exa-dmrg.git
+cd exa-dmrg
 
 pip install .
 ```
@@ -118,10 +118,10 @@ pip install .
 For the GPU backend, set the architecture of the GPU and require CUDA:
 
 ```bash
-pip install . -Ccmake.define.GPU_DMRG_CUDA_ARCH=80 -Ccmake.define.GPU_DMRG_REQUIRE_CUDA=ON
+pip install . -Ccmake.define.EXA_DMRG_CUDA_ARCH=80 -Ccmake.define.EXA_DMRG_REQUIRE_CUDA=ON
 ```
 
-Without `GPU_DMRG_REQUIRE_CUDA=ON`, a build that finds no CUDA compiler (`nvcc`) makes the
+Without `EXA_DMRG_REQUIRE_CUDA=ON`, a build that finds no CUDA compiler (`nvcc`) makes the
 engine for CPUs only, and `pip` doesn't show the line of the CMake output that says so.
 
 With uv, `uv pip install .` installs the package into the active environment. For development,
@@ -129,23 +129,23 @@ With uv, `uv pip install .` installs the package into the active environment. Fo
 `.venv`. `uv run python run.py` then runs a script in that environment.
 
 The options of the CMake build go through scikit-build-core, as
-`pip install . -Ccmake.define.GPU_DMRG_USE_CUDA=OFF` or
-`SKBUILD_CMAKE_DEFINE="GPU_DMRG_USE_CUDA=OFF;GPU_DMRG_CUDA_ARCH=80" uv sync`:
+`pip install . -Ccmake.define.EXA_DMRG_USE_CUDA=OFF` or
+`SKBUILD_CMAKE_DEFINE="EXA_DMRG_USE_CUDA=OFF;EXA_DMRG_CUDA_ARCH=80" uv sync`:
 
-- `GPU_DMRG_USE_CUDA=OFF` builds the engine without the GPU backend, for calculations on CPUs.
-- `GPU_DMRG_CUDA_ARCH` selects the GPU architecture. `native` is the GPU of the build machine.
+- `EXA_DMRG_USE_CUDA=OFF` builds the engine without the GPU backend, for calculations on CPUs.
+- `EXA_DMRG_CUDA_ARCH` selects the GPU architecture. `native` is the GPU of the build machine.
   A number selects another one, for example `80` for an A100 and `90` for an H100, so that
   the engine can be built on a machine without that GPU. A run on a GPU that the build has no
   code for stops at its start with a `RuntimeError` that names the GPU, its compute capability,
-  the build's architectures and the `GPU_DMRG_CUDA_ARCH` to build with. So does a GPU that runs
+  the build's architectures and the `EXA_DMRG_CUDA_ARCH` to build with. So does a GPU that runs
   only the build's PTX under a driver older than the CUDA toolkit of the build.
-- `GPU_DMRG_CUDA_BUILD_JOBS` caps the compile jobs of a build with the GPU backend. By default
+- `EXA_DMRG_CUDA_BUILD_JOBS` caps the compile jobs of a build with the GPU backend. By default
   the configure sizes it from the memory the build may use: the host's available memory or,
   when smaller, the room under the memory limits of the build's cgroups (a Slurm job's, a
   container's), at about 2.2 GB per job. It prints the result (`CUDA build jobs: 12 (27648 MiB
   usable, 2240 MiB per job)`). The setting stays in the build tree's cache until you set it
   back to `0`.
-- `GPU_DMRG_REQUIRE_CUDA=ON` stops the build when it finds no CUDA compiler, instead of building
+- `EXA_DMRG_REQUIRE_CUDA=ON` stops the build when it finds no CUDA compiler, instead of building
   for CPUs only.
 - If the CUDA compiler rejects the default C++ compiler, set both
   `CMAKE_CXX_COMPILER` and `CMAKE_CUDA_HOST_COMPILER` to a compiler that it supports.
@@ -166,13 +166,13 @@ build tools into the environment, then build in that environment, without isolat
 ```bash
 pip install --no-index --find-links wheelhouse "scikit-build-core>=1.1" "nanobind>=3.1,<4" "setuptools-scm>=9"
 pip install --no-index --find-links wheelhouse --no-build-isolation . \
-    -Ccmake.define.GPU_DMRG_CUDA_ARCH=80 -Ccmake.define.GPU_DMRG_REQUIRE_CUDA=ON
+    -Ccmake.define.EXA_DMRG_CUDA_ARCH=80 -Ccmake.define.EXA_DMRG_REQUIRE_CUDA=ON
 ```
 
 `pip install '.[gpu]'` additionally installs cupy, which the search for determinants on a GPU
 uses ([Measurements](/examples/06-measurements#sec-ex-dets)).
 
-`just test` runs the Python tests in `.venv`. `GPU_DMRG_BUILD_TESTS=ON just build` also builds the
+`just test` runs the Python tests in `.venv`. `EXA_DMRG_BUILD_TESTS=ON just build` also builds the
 C++ tests, in the build tree of the extension, and `just test-cpp` runs them with ctest, without
 the long tests. `just test-cpp-debug` builds the C++ library and its tests in Debug, without
 Python, the same as
@@ -181,13 +181,13 @@ With the GPU backend the build also
 makes the program `compop_gemm_replay`, which replays the matrix products of a bond
 ([chapter 12](/theory/12-profiling#sec-prof-gemm)). It uses cuTENSOR when
 `CUTENSOR_ROOT` names an installation of it (`just test-cpp-debug -DCUTENSOR_ROOT=<path>`). A source build
-installs it in the package, next to `gpu_dmrg._core`; the wheels don't have it.
+installs it in the package, next to `exa_dmrg._core`; the wheels don't have it.
 
 ## Apptainer [#sec-install-apptainer]
 
 An [Apptainer](https://apptainer.org/) container holds the engine with all its dependencies in
 one file, which runs on a laptop as well as on a cluster. The image is built from a recipe.
-Save the following recipe as `gpu_dmrg.def` in the root of a checkout of the repository and
+Save the following recipe as `exa_dmrg.def` in the root of a checkout of the repository and
 adapt the lines that are marked with `ADAPT`:
 
 ```text
@@ -205,13 +205,13 @@ From: nvidia/cuda:12.6.2-devel-ubuntu24.04
 
 # The sources of the engine and the Python package, from the root of the checkout.
 %files
-    CMakeLists.txt    /opt/gpu-dmrg/CMakeLists.txt
-    pyproject.toml    /opt/gpu-dmrg/pyproject.toml
-    README.md         /opt/gpu-dmrg/README.md
-    cmake             /opt/gpu-dmrg/cmake
-    cpp               /opt/gpu-dmrg/cpp
-    src               /opt/gpu-dmrg/src
-    tools/gemm_replay /opt/gpu-dmrg/tools/gemm_replay
+    CMakeLists.txt    /opt/exa-dmrg/CMakeLists.txt
+    pyproject.toml    /opt/exa-dmrg/pyproject.toml
+    README.md         /opt/exa-dmrg/README.md
+    cmake             /opt/exa-dmrg/cmake
+    cpp               /opt/exa-dmrg/cpp
+    src               /opt/exa-dmrg/src
+    tools/gemm_replay /opt/exa-dmrg/tools/gemm_replay
 
 %post
     set -e
@@ -242,17 +242,17 @@ From: nvidia/cuda:12.6.2-devel-ubuntu24.04
     pip install --no-cache-dir --upgrade pip wheel
     pip install --no-cache-dir numpy scipy pyscf mpi4py
 
-    # ADAPT: GPU_DMRG_CUDA_ARCH is the architecture of the GPU on which the container will run,
+    # ADAPT: EXA_DMRG_CUDA_ARCH is the architecture of the GPU on which the container will run,
     # its compute capability without the dot: 80 for an A100, 90 for an H100, 86 for the
     # RTX 30 series, 89 for the RTX 40 series and the L40. The build machine does not need
     # this GPU, or any GPU.
     # ADAPT: CMAKE_BUILD_PARALLEL_LEVEL is the number of parallel compile jobs. Reduce it when
     # the build runs out of memory.
-    cd /opt/gpu-dmrg
-    SETUPTOOLS_SCM_PRETEND_VERSION_FOR_GPU_DMRG="{{ VERSION }}" CMAKE_BUILD_PARALLEL_LEVEL=2 \
+    cd /opt/exa-dmrg
+    SETUPTOOLS_SCM_PRETEND_VERSION_FOR_EXA_DMRG="{{ VERSION }}" CMAKE_BUILD_PARALLEL_LEVEL=2 \
         pip install --no-cache-dir . \
-        -Ccmake.define.GPU_DMRG_USE_CUDA=ON -Ccmake.define.GPU_DMRG_CUDA_ARCH=80 \
-        -Ccmake.define.GPU_DMRG_REQUIRE_CUDA=ON
+        -Ccmake.define.EXA_DMRG_USE_CUDA=ON -Ccmake.define.EXA_DMRG_CUDA_ARCH=80 \
+        -Ccmake.define.EXA_DMRG_REQUIRE_CUDA=ON
 
 %environment
     export PATH=/opt/venv/bin:$PATH
@@ -266,7 +266,7 @@ From: nvidia/cuda:12.6.2-devel-ubuntu24.04
 The image is built from the root of the checkout. The build needs no GPU:
 
 ```bash
-apptainer build --fakeroot --build-arg VERSION="$(uvx setuptools-scm)" gpu_dmrg.sif gpu_dmrg.def
+apptainer build --fakeroot --build-arg VERSION="$(uvx setuptools-scm)" exa_dmrg.sif exa_dmrg.def
 ```
 
 The image contains the engine, the Python package, PySCF, mpi4py and Open MPI. The scripts of
@@ -275,21 +275,21 @@ directory, which Apptainer makes available inside. The option `--nv` gives the c
 access to the GPU driver of the host:
 
 ```bash
-apptainer exec --nv gpu_dmrg.sif python -u run.py
+apptainer exec --nv exa_dmrg.sif python -u run.py
 ```
 
 Several GPUs of one machine are used with the MPI launcher of the image. `-m mpi4py` stops
 all ranks when one of them raises an exception, instead of leaving the others waiting:
 
 ```bash
-apptainer exec --nv gpu_dmrg.sif mpirun -np 4 --bind-to none python -u -m mpi4py run.py
+apptainer exec --nv exa_dmrg.sif mpirun -np 4 --bind-to none python -u -m mpi4py run.py
 ```
 
 On a cluster with a batch system the MPI launcher of the host starts the ranks instead, each
 of which runs in the container:
 
 ```bash
-srun --mpi=pmix -n 8 apptainer exec --nv gpu_dmrg.sif python -u -m mpi4py run.py
+srun --mpi=pmix -n 8 apptainer exec --nv exa_dmrg.sif python -u -m mpi4py run.py
 ```
 
 The MPI library of the host must then be compatible with the Open MPI 4.1 of the image through

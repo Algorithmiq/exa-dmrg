@@ -1,6 +1,6 @@
 # Support plan
 
-`gpu-dmrg` is user-facing software, so it has a support plan: who supports it,
+`exa-dmrg` is user-facing software, so it has a support plan: who supports it,
 how problems are found and handled, and how it ends. The SDLC asks for it (see [the SDLC
 page on Notion]).
 

@@ -1,6 +1,6 @@
 # Data handling note
 
-`gpu-dmrg` is user-facing software, so the partner gets a note on how it
+`exa-dmrg` is user-facing software, so the partner gets a note on how it
 handles data. The Secure Development Policy asks for it (see [the Secure Development
 Policy page on Notion]).
 

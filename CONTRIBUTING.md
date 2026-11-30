@@ -1,6 +1,6 @@
-# Contributing to gpu-dmrg
+# Contributing to exa-dmrg
 
-Thanks for your interest in contributing to `gpu-dmrg`!
+Thanks for your interest in contributing to `exa-dmrg`!
 
 First contribution to an open-source project? [This guide](https://opensource.guide/how-to-contribute/)
 explains how it works.

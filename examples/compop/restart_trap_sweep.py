@@ -123,9 +123,9 @@ import sys
 import numpy as np
 from pyscf import ao2mo, fci, gto, lib, mcscf, scf
 
-# The engine session directly, without gpu_dmrg_scf: staying off the solver keeps this harness
+# The engine session directly, without exa_dmrg.scf: staying off the solver keeps this harness
 # usable while the interface is being edited.
-from gpu_dmrg import _core as q
+from exa_dmrg import _core as q
 
 TOL = 1e-7  # below this the two runs are the same state
 THETA = float(os.environ.get("THETA", "0.05"))

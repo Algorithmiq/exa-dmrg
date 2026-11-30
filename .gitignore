@@ -70,14 +70,14 @@ Thumbs.db
 *~
 *.swp
 
-# --- gpu-dmrg ---
+# --- exa-dmrg ---
 # Non-public working files (dev scripts, HPC bundle, benchmarks), kept locally
 local/
 
 # Claude Code's local files; the root CLAUDE.md, which only imports AGENTS.md, is tracked
 .claude/
 
-# Build trees of a GPU_DMRG_USE_CUDA=OFF link check and of the dev container, whose toolchain differs
+# Build trees of a EXA_DMRG_USE_CUDA=OFF link check and of the dev container, whose toolchain differs
 # from the host's
 build-nocuda/
 build-container/

@@ -1,5 +1,5 @@
 """
-gpu-dmrg compop engine: complementary-operator DMRG — two-site,
+exa-dmrg compop engine: complementary-operator DMRG — two-site,
 SZ sector, block-sparse throughout, device-resident matvec/renormalization on gpu=True
 """
 
@@ -208,7 +208,7 @@ class Dmrg:
 
     def export_state(self, root: int = 0) -> dict:
         """
-        Root `root` of the retained MPS as a state dict (layout 'blocks'): 'sym', 'norb', 'target' (N, 2Sz), 'gauge', 'order' (the orbital each site holds, None without reordering) and 'reorder' (the setting that chose it); 'bonds', per bond None or its sector table [(N, 2Sz, len), ...]; 'sites', per site None or its isometry blocks [(n, block, kept, array), ...], array |block| x |kept|; 'centre', the blocks [(l, c1, c2, r, array), ...] of Psi(l, c1, c2, r). A sweep half leaves one side fresh, so the gauge follows the parity of the sweep count: 'right' (ended backward) gives the centre over sites 0, 1 and the environment isometries 2..norb-2, 'left' (ended forward) the system isometries 1..norb-3 and the centre over sites norb-2, norb-1. A bond is labelled by the orbitals it spans: those left of it on the centre's left, those right of it on its right. gpu_dmrg.state.Mps.from_engine() assembles the right-canonical dense MPS. A spin-adapted session exports the U(1) MPS of the state's 2Sz = 2S member. Throws without a retained MPS and on a centre that is not at a chain end.
+        Root `root` of the retained MPS as a state dict (layout 'blocks'): 'sym', 'norb', 'target' (N, 2Sz), 'gauge', 'order' (the orbital each site holds, None without reordering) and 'reorder' (the setting that chose it); 'bonds', per bond None or its sector table [(N, 2Sz, len), ...]; 'sites', per site None or its isometry blocks [(n, block, kept, array), ...], array |block| x |kept|; 'centre', the blocks [(l, c1, c2, r, array), ...] of Psi(l, c1, c2, r). A sweep half leaves one side fresh, so the gauge follows the parity of the sweep count: 'right' (ended backward) gives the centre over sites 0, 1 and the environment isometries 2..norb-2, 'left' (ended forward) the system isometries 1..norb-3 and the centre over sites norb-2, norb-1. A bond is labelled by the orbitals it spans: those left of it on the centre's left, those right of it on its right. exa_dmrg.state.Mps.from_engine() assembles the right-canonical dense MPS. A spin-adapted session exports the U(1) MPS of the state's 2Sz = 2S member. Throws without a retained MPS and on a centre that is not at a chain end.
         """
 
     def export_states(self) -> list:
@@ -226,7 +226,7 @@ class Dmrg:
         noise: Sequence[float] = [],
     ) -> tuple:
         """
-        Take an isometry chain built outside the engine and sweep from it: a state dict without a centre, export_isometries()'s or gpu_dmrg.state.Mps.isometries()'s (the CI/CISD starting guess). The renormalized blocks are built by the warm-up against this session's integrals; only the isometries are taken. The chain is checked first (state::validate: bond tables, labels, every entry finite, orthonormality to `tol`; for the dense layout also no weight outside the allowed blocks), and a bad one raises before the session is touched. Drops a previously retained MPS like compute(). Returns (energy, discarded_weight). Under MPI every rank must pass the same chain. `noise` is compute()'s per-sweep schedule.
+        Take an isometry chain built outside the engine and sweep from it: a state dict without a centre, export_isometries()'s or exa_dmrg.state.Mps.isometries()'s (the CI/CISD starting guess). The renormalized blocks are built by the warm-up against this session's integrals; only the isometries are taken. The chain is checked first (state::validate: bond tables, labels, every entry finite, orthonormality to `tol`; for the dense layout also no weight outside the allowed blocks), and a bad one raises before the session is touched. Drops a previously retained MPS like compute(). Returns (energy, discarded_weight). Under MPI every rank must pass the same chain. `noise` is compute()'s per-sweep schedule.
         """
 
     def save_isometries(self, dir: str) -> None:
@@ -255,7 +255,7 @@ class Dmrg:
         self, a: object, b: object, gpu: bool | None = None, tol: float = 1e-10
     ) -> float:
         """
-        <a|b> of two MPS, computed in the engine on its block-sparse form. Each of a and b is a Dmrg (its retained state, read in place; OOC included) or a state dict with a centre (export_state(), gpu_dmrg.state.Mps.export_state()). Runs on this session's device when it has gpu=True and one is present, else on the host; gpu= overrides. Signed and not normalized. States in different (N, 2Sz) sectors give 0; different orbital counts, or two recorded orbital orders that differ, raise. A state dict is checked first (state::validate; for the dense layout also no entry outside its sector above tol). Not collective.
+        <a|b> of two MPS, computed in the engine on its block-sparse form. Each of a and b is a Dmrg (its retained state, read in place; OOC included) or a state dict with a centre (export_state(), exa_dmrg.state.Mps.export_state()). Runs on this session's device when it has gpu=True and one is present, else on the host; gpu= overrides. Signed and not normalized. States in different (N, 2Sz) sectors give 0; different orbital counts, or two recorded orbital orders that differ, raise. A state dict is checked first (state::validate; for the dense layout also no entry outside its sector above tol). Not collective.
         """
 
     def make_rdm1(

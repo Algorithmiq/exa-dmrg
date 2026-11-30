@@ -71,11 +71,11 @@ matrices never reach the GPU. They exist only inside $w$.
 <Callout title="In the code">
 
 The $\mu$-term list (`CompH::terms`, a `TermList` of `HTerm` with the four operator pointers,
-[`cpp/include/compop/heff/term_list.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/heff/term_list.hpp))
+[`cpp/include/compop/heff/term_list.hpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/include/compop/heff/term_list.hpp))
 comes from `build_comp`
-([`cpp/src/compop/heff/comp_build.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/heff/comp_build.cpp)).
+([`cpp/src/compop/heff/comp_build.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/heff/comp_build.cpp)).
 `U1ChainExpander::units`
-([`cpp/src/compop/matvec/expand_u1.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/matvec/expand_u1.cpp))
+([`cpp/src/compop/matvec/expand_u1.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/matvec/expand_u1.cpp))
 expands it over the dot transitions (`dot_transitions`) into the flat list of terms, each a
 `Unit` with the fields `c1`, `c2`, `c1p`, `c2p`, `w`, `OL`, `OR`, the flags `hc` and `odd`,
 its `owner` and a cost key, sorted by output channel. `OL` or `OR` equal to `nullptr` stands
@@ -163,33 +163,33 @@ same order.
 <Callout title="In the code">
 
 The expansion is `U1ChainExpander::expand`. The budget is `plan_budget`
-([`cpp/src/compop/matvec/budget.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/matvec/budget.cpp)).
+([`cpp/src/compop/matvec/budget.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/matvec/budget.cpp)).
 The `PlanCompiler`
-([`cpp/src/compop/matvec/compiler.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/matvec/compiler.cpp))
+([`cpp/src/compop/matvec/compiler.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/matvec/compiler.cpp))
 produces the `MatvecPlan`
-([`cpp/include/compop/matvec/plan.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/matvec/plan.hpp)),
+([`cpp/include/compop/matvec/plan.hpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/include/compop/matvec/plan.hpp)),
 whose three stages are the lists `G1` (stage-1 products into the buffer of $U$), `G2`
 (stage-2 products into $V$) and `Red` (the reduction into $\sigma$, with `from_u` marking
 terms with an identity $O^L$). Before the merge, `prune_chains` drops the unread stage-1
 products of a term and `order_chains` chooses the order of each chain
-([`cpp/src/compop/matvec/chains.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/matvec/chains.cpp)).
+([`cpp/src/compop/matvec/chains.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/matvec/chains.cpp)).
 A chain in the order @eq-twostage-left carries `G1::op_left` on its stage-1 and `G2::op_right`
 on its stage-2 products. The `GemmScheduler`
-([`cpp/src/compop/matvec/schedule.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/matvec/schedule.cpp))
+([`cpp/src/compop/matvec/schedule.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/matvec/schedule.cpp))
 turns a plan into an `ExecSchedule` and batches the two orders apart (`GemmRun::op_left`).
 The executors are `GpuExecutor`
-([`cpp/src/compop/backend/gpu/comp_bs.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/backend/gpu/comp_bs.cu))
+([`cpp/src/compop/backend/gpu/comp_bs.cu`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/backend/gpu/comp_bs.cu))
 and `HostExecutor`
-([`cpp/src/compop/matvec/host_exec.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/matvec/host_exec.cpp)).
+([`cpp/src/compop/matvec/host_exec.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/matvec/host_exec.cpp)).
 `Matvec`
-([`cpp/include/compop/matvec/matvec.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/matvec/matvec.hpp))
+([`cpp/include/compop/matvec/matvec.hpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/include/compop/matvec/matvec.hpp))
 holds the plans and executors of a bond, and `CompMatvec`
-([`cpp/include/compop/heff/comp.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/heff/comp.hpp))
+([`cpp/include/compop/heff/comp.hpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/include/compop/heff/comp.hpp))
 is its form for both symmetries, with `make_device_plan` and `make_host_plan` in
-[`cpp/src/compop/matvec/comp_plan.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/matvec/comp_plan.cpp).
+[`cpp/src/compop/matvec/comp_plan.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/matvec/comp_plan.cpp).
 A bond can compile more than one plan: when the executor of the first does not fit the
 device, a second with smaller buffers follows. `CompMatvec::apply_bs`
-([`cpp/src/compop/heff/comp.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/heff/comp.cpp))
+([`cpp/src/compop/heff/comp.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/heff/comp.cpp))
 evaluates @eq-term directly from the terms, without a plan, and is the reference of the
 tests. `apply_bs_via_plan` and `replay_plan_host` carry out a plan with plain loops on the
 host, which checks the plan itself.
@@ -226,20 +226,20 @@ application ([chapter 9](/theory/09-gpu#sec-gpu-batch)).
 <Callout title="In the code">
 
 The block order is `for_each_canonical_block`
-([`cpp/src/compop/matvec/comp_internal.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/matvec/comp_internal.hpp)),
+([`cpp/src/compop/matvec/comp_internal.hpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/matvec/comp_internal.hpp)),
 and `PsiLayout` with `pack` and `unpack`
-([`cpp/src/compop/matvec/psi_layout.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/matvec/psi_layout.cpp))
+([`cpp/src/compop/matvec/psi_layout.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/matvec/psi_layout.cpp))
 is the packed form of a wavefunction. Where an operand of the plan is found, in the
 operator buffer of the plan or in a buffer that is already on the GPU
 ([chapter 9](/theory/09-gpu)), is decided by the `OperandResolver`
-([`cpp/src/compop/store/operand.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/store/operand.cpp)).
+([`cpp/src/compop/store/operand.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/store/operand.cpp)).
 The scheduler has two strategies (`ScheduleStrategy`): `DeviceBatched` for the GPU, and
 `HostColour` for the host, which makes one batch per colour. The recording of the stages is
 the setting `matvec_graph` (`COMPOP_MATVEC_GRAPH`).
 
 The setting `gemm_dump` (`COMPOP_GEMM_DUMP`) writes the plan and the schedule of the GPU
 executors of one sweep to files (`GemmDump`,
-[`cpp/include/compop/matvec/gemm_dump.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/matvec/gemm_dump.hpp)),
+[`cpp/include/compop/matvec/gemm_dump.hpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/include/compop/matvec/gemm_dump.hpp)),
 and the program `compop_gemm_replay` runs the products of such a file on one GPU
 ([chapter 12](/theory/12-profiling#sec-prof-gemm)).
 
@@ -287,7 +287,7 @@ The lists of sources come from the recipes of
 [chapter 8](/theory/08-growth#eq-recipe) (`comp_S_recipe_sys` / `_env`, `comp_PQ_recipe_sys` /
 `_env`, and `comp_S_recipe_su2`, `comp_PQ_recipe_su2` in a spin-adapted run), turned into
 factor lists by `comp_S_facs` and `comp_PQ_facs` and reduced by `reduce_recipe`
-([`cpp/src/compop/algebra/recipe_reduce.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/algebra/recipe_reduce.cpp)).
+([`cpp/src/compop/algebra/recipe_reduce.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/algebra/recipe_reduce.cpp)).
 A single stored operator times the identity of the site is used as it is, every other factor
 becomes a shell with its instructions `FormEntry` (`CompH::comp_forms`). `CompMatvec` collects
 them in a `FormingSet`, and the compiler writes them into the plan as `Form` entries and,
@@ -393,25 +393,25 @@ In a parallel run each rank holds a slice of every vector
 
 <Callout title="In the code">
 
-[`davidson`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/solver/davidson.cpp)
+[`davidson`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/solver/davidson.cpp)
 is written once for a `LinearOperator`
-([`cpp/include/compop/solver/linear_operator.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/solver/linear_operator.hpp))
+([`cpp/include/compop/solver/linear_operator.hpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/include/compop/solver/linear_operator.hpp))
 and a `VectorSpace`
-([`cpp/include/compop/solver/vector_space.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/solver/vector_space.hpp)).
+([`cpp/include/compop/solver/vector_space.hpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/include/compop/solver/vector_space.hpp)).
 The space on the GPU is in
-[`cpp/src/compop/backend/gpu/davidson.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/backend/gpu/davidson.cu)
+[`cpp/src/compop/backend/gpu/davidson.cu`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/backend/gpu/davidson.cu)
 (`make_device_space`), the one in host memory in
-[`cpp/src/compop/solver/davidson_host.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/solver/davidson_host.cpp)
+[`cpp/src/compop/solver/davidson_host.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/solver/davidson_host.cpp)
 (`make_host_space`). The orthogonalization is classical Gram–Schmidt applied twice. The
 diagonal $D$ is `CompMatvec::diagonal`, assembled by the expansion of the run's symmetry
 (`U1ChainExpander::diagonal`, `SU2ChainExpander::diagonal`) from the terms that leave the
 dot states and the sectors unchanged, with the diagonals of the operators collected by
 `OpDiagonals`
-([`cpp/src/compop/matvec/diagonal_internal.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/matvec/diagonal_internal.hpp)).
+([`cpp/src/compop/matvec/diagonal_internal.hpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/matvec/diagonal_internal.hpp)).
 In a parallel run each rank adds the diagonal of its own terms, and the vector space
 completes the sum. The starting vector is brought into the block structure of the bond by
 `match_guess`
-([`cpp/include/compop/solver/bond_solve.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/solver/bond_solve.hpp)),
+([`cpp/include/compop/solver/bond_solve.hpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/include/compop/solver/bond_solve.hpp)),
 which discards a guess of which only rounding errors remain after the match, so that the
 solver starts as it would without one.
 The settings are the threshold `dav_rtol` (`COMPOP_DAV_RTOL`, default $10^{-6}$), a looser
@@ -434,7 +434,7 @@ wavefunction and energy.
 
 <Callout title="In the code">
 
-[`bond_solve`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/solver/bond_solve.cpp)
+[`bond_solve`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/solver/bond_solve.cpp)
 with its options `BondSolveOptions`. `Matvec::agreement_figures` supplies the figures of a
 rank for the agreement.
 
@@ -487,10 +487,10 @@ operators, the executors and the Davidson solver are shared.
 <Callout title="In the code">
 
 `build_comp_su2`
-([`cpp/src/compop/heff/matvec_su2.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/heff/matvec_su2.cpp))
+([`cpp/src/compop/heff/matvec_su2.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/heff/matvec_su2.cpp))
 builds the `CompH` of a spin-adapted bond, and `CompMatvec` expands it with
 `SU2ChainExpander`
-([`cpp/src/compop/matvec/expand_su2.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/matvec/expand_su2.cpp)),
+([`cpp/src/compop/matvec/expand_su2.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/matvec/expand_su2.cpp)),
 which takes the weight of a chain from `chain_weight_su2`. `apply_su2` evaluates the terms
 directly and is the reference of the tests.
 

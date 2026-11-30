@@ -31,8 +31,8 @@ on:
       - cpp/bindings/**
       - cpp/src/compop/comm/mpi.cpp
       - pyproject.toml
-      - src/gpu_dmrg/__init__.py
-      - src/gpu_dmrg/_mpi_abi.py
+      - src/exa_dmrg/__init__.py
+      - src/exa_dmrg/_mpi_abi.py
       - tools/cibw/**
     types:
       - opened

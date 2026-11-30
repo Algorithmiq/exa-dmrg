@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from gpu_dmrg.launch import _c
+from exa_dmrg.launch import _c
 
 if TYPE_CHECKING:
     from .fcisolver import CASObject

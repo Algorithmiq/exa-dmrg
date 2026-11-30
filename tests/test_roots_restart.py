@@ -95,7 +95,7 @@ def assert_root_rdms(rdm12s, ci, tol=1e-8):
 
 
 def session(cas, nroots, ooc, scratch):
-    from gpu_dmrg import _core
+    from exa_dmrg import _core
 
     kw = {
         "gpu": True,

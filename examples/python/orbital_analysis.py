@@ -57,14 +57,14 @@ import argparse
 import numpy as np
 from pyscf import ao2mo, gto, mcscf, scf
 
-from gpu_dmrg._engine import _import_compop
-from gpu_dmrg.reorder import (
+from exa_dmrg._engine import _import_compop
+from exa_dmrg.reorder import (
     ordering_cost as cost,
 )
-from gpu_dmrg.reorder import (
+from exa_dmrg.reorder import (
     reorder_integrals as reorder,
 )
-from gpu_dmrg_scf import DMRGCI
+from exa_dmrg.scf import DMRGCI
 
 # The engine's ordering: what `DMRGCI.reorder` runs.
 _core = _import_compop()

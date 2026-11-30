@@ -50,7 +50,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _common import compop_importable, cuda_device_count, max_memory_with_headroom
 
-from gpu_dmrg.pyscf import DMRGCI, RootToken, fcisolver
+from exa_dmrg.pyscf import DMRGCI, RootToken, fcisolver
 
 HAVE_ENGINE = cuda_device_count() > 0 and compop_importable()
 engine = pytest.mark.skipif(

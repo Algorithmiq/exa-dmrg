@@ -1,12 +1,12 @@
 set(
-  GPU_DMRG_SANITIZER
+  EXA_DMRG_SANITIZER
   "none"
   CACHE STRING
   "Sanitizer profile: none, asan-ubsan or tsan"
 )
 set_property(
   CACHE
-    GPU_DMRG_SANITIZER
+    EXA_DMRG_SANITIZER
   PROPERTY
     STRINGS
       "none"
@@ -15,17 +15,17 @@ set_property(
 )
 
 # For the code of the project only, not nanobind.
-add_library(gpu_dmrg_sanitizers INTERFACE)
-add_library(gpu_dmrg::sanitizers ALIAS gpu_dmrg_sanitizers)
+add_library(exa_dmrg_sanitizers INTERFACE)
+add_library(exa_dmrg::sanitizers ALIAS exa_dmrg_sanitizers)
 
-if(GPU_DMRG_SANITIZER STREQUAL "none")
+if(EXA_DMRG_SANITIZER STREQUAL "none")
   return()
 endif()
 
 if(NOT CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$")
   message(
     FATAL_ERROR
-    "GPU_DMRG_SANITIZER needs GCC, Clang or Apple Clang, not ${CMAKE_CXX_COMPILER_ID}"
+    "EXA_DMRG_SANITIZER needs GCC, Clang or Apple Clang, not ${CMAKE_CXX_COMPILER_ID}"
   )
 endif()
 
@@ -40,7 +40,7 @@ set(
   -fno-sanitize-recover=all
 )
 
-if(GPU_DMRG_SANITIZER STREQUAL "asan-ubsan")
+if(EXA_DMRG_SANITIZER STREQUAL "asan-ubsan")
   set(_sanitizer_checks address,undefined,float-cast-overflow)
   if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     # The pointer checks report with ASAN_OPTIONS=detect_invalid_pointer_pairs=1: the test
@@ -54,7 +54,7 @@ if(GPU_DMRG_SANITIZER STREQUAL "asan-ubsan")
     string(APPEND _sanitizer_checks ",bounds")
   endif()
   set(_sanitizer_runtime_flags "-fsanitize=${_sanitizer_checks}")
-elseif(GPU_DMRG_SANITIZER STREQUAL "tsan")
+elseif(EXA_DMRG_SANITIZER STREQUAL "tsan")
   set(_sanitizer_runtime_flags -fsanitize=thread)
 else()
   message(FATAL_ERROR "The sanitizer profile must be none, asan-ubsan or tsan")
@@ -62,13 +62,13 @@ endif()
 
 # the C++ sources only: nvcc rejects the flags
 target_compile_options(
-  gpu_dmrg_sanitizers
+  exa_dmrg_sanitizers
   INTERFACE
     "$<$<COMPILE_LANGUAGE:CXX>:${_sanitizer_common_flags}>"
     "$<$<COMPILE_LANGUAGE:CXX>:${_sanitizer_runtime_flags}>"
 )
 target_link_options(
-  gpu_dmrg_sanitizers
+  exa_dmrg_sanitizers
   INTERFACE
     -fno-sanitize-recover=all
     ${_sanitizer_runtime_flags}

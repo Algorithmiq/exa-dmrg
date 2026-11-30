@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Skip predicates shared by the gpu_dmrg_scf gates.
+"""Skip predicates shared by the exa_dmrg.scf gates.
 
 The engine is GPU-only by design, so every gate that actually solves must skip cleanly on
 a machine with no card — the same discipline as the C++ `*_gpu` gates, which self-skip
@@ -52,7 +52,7 @@ def compop_importable():
     try:
         # An actual import, not importlib.util.find_spec: a built-but-unloadable extension
         # (wrong CUDA, missing libmpi) must skip the gate too, and find_spec would say yes.
-        from gpu_dmrg import _core  # noqa: F401
+        from exa_dmrg import _core  # noqa: F401
     except ImportError:
         return False
     else:
@@ -95,7 +95,7 @@ def node_gather(comm, value):
 
 def device_bus(device):
     """PCI bus id of the card `device` names (the runtime default card for -1)."""
-    from gpu_dmrg import _core
+    from exa_dmrg import _core
 
     return _core.gpu_pci_bus_id(max(device, 0))
 

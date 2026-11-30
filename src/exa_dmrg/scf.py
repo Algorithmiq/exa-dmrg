@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Compatibility alias: re-exports ``gpu_dmrg.pyscf`` and the helpers it uses under one name."""
+"""Compatibility alias: re-exports ``exa_dmrg.pyscf`` and the helpers it uses under one name."""
 
 # ruff: noqa: F401
 from __future__ import annotations

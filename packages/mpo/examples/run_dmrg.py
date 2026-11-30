@@ -12,9 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""PySCF Hartree-Fock -> gpu-dmrg, in one script (Block2-style workflow).
+"""PySCF Hartree-Fock -> exa-dmrg, in one script (Block2-style workflow).
 
-Run with the built module on PYTHONPATH (configure with -DGPU_DMRG_BUILD_MPO=ON):
+Run with the built module on PYTHONPATH (configure with -DEXA_DMRG_BUILD_MPO=ON):
     PYTHONPATH=build/mpo python packages/mpo/examples/run_dmrg.py
 
 The block-sparse backend (default) handles small molecules quickly; see

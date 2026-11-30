@@ -32,9 +32,9 @@ quantum number, and $\sum_i \text{len}_i = M$.
 <Callout title="In the code">
 
 `SZ` in
-[`cpp/include/compop/core/quantum_number.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/core/quantum_number.hpp)
+[`cpp/include/compop/core/quantum_number.hpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/include/compop/core/quantum_number.hpp)
 and `SecRange` in
-[`cpp/include/compop/core/blocksparse.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/core/blocksparse.hpp).
+[`cpp/include/compop/core/blocksparse.hpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/include/compop/core/blocksparse.hpp).
 A `RenormBlock` carries its basis as `qn` (per-state labels) and `secs` (the ranges).
 
 </Callout>
@@ -64,7 +64,7 @@ representation. Moreover, the sparsity is exact, not thresholded: no accuracy is
 
 <Callout title="In the code">
 
-[`BlockSparseOp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/core/blocksparse.hpp)
+[`BlockSparseOp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/include/compop/core/blocksparse.hpp)
 stores only the non-zero blocks, as three parallel arrays indexed by a running block counter
 $k = 0, \dots, n_\text{blocks}-1$: entry $k$ is the dense sub-matrix `blk[k]`, and it
 connects ket sector `ket[k]` to bra sector `bra[k]` (both are indices into the `secs` lists
@@ -73,7 +73,7 @@ sectors. For an operator with one $\Delta q$ there is at most one block per ket 
 so $n_\text{blocks} \le$ the number of sectors. (A complementary $Q$ of two different spins
 contains two shifts and has up to two blocks per sector.) Whether a block is allowed is
 decided by `SymmetryRules::allows`
-([`cpp/include/compop/core/symmetry.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/core/symmetry.hpp)).
+([`cpp/include/compop/core/symmetry.hpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/include/compop/core/symmetry.hpp)).
 Two refinements become relevant later:
 
 - **Shells** (`vrows`/`vcols` non-empty): a block stores only its *diagonal* as a compact
@@ -93,7 +93,7 @@ Two refinements become relevant later:
 </Callout>
 
 Families of operators are grouped in an
-[`OpStore`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/store/renorm_block.hpp), a keyed
+[`OpStore`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/include/compop/store/renorm_block.hpp), a keyed
 map (`{i, j, s, t}` for $A/B/P/Q$, `{i, s}` for $S$) with the basis metadata attached. The
 allowed $\Delta q$ of each family is a fixed structural rule (`op_sym`, keyed by the
 `OpKind` and the spin labels, e.g. $A$ shifts $N$ by $+2$, $S$ by $-1$), so the block
@@ -102,7 +102,7 @@ structure of every stored operator is known before any value is computed.
 <Callout title="In the code">
 
 The block-sparse *algebra* lives in
-[`cpp/src/compop/core/blocksparse.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/core/blocksparse.cpp):
+[`cpp/src/compop/core/blocksparse.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/core/blocksparse.cpp):
 `bs_axpy` (accumulate), `bs_matmul` (sector-matched product), `bs_transpose` and its
 spin-adapted form `bs_adjoint`, `bs_diag_mul_left` / `_right` (sector-diagonal scaling, the
 parity folding below), `to_blocksparse` / `to_dense` (structural conversion: blocks are
@@ -133,7 +133,7 @@ blocks simply do not exist, so no projector or penalty term is required.
 
 <Callout title="In the code">
 
-[`DotBlockVec`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/core/blockvec.hpp)
+[`DotBlockVec`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/include/compop/core/blockvec.hpp)
 holds 16 channels `blk[dot_pair(c1, c2)]`, with `SymmetryRules::dot_pair(c1, c2)` equal to
 `c1*4 + c2`. Each
 channel is a `BlockVec`, a list of allowed $(l, r)$
@@ -190,7 +190,7 @@ shape the GPU executes (chapter 8).
 
 <Callout title="In the code">
 
-[`BlockC`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/decimate/renorm_bs.hpp)
+[`BlockC`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/include/compop/decimate/renorm_bs.hpp)
 holds `slice[a]` (four `BlockSparseOp`s, @eq-blockc) plus the metadata of the *new* basis:
 `keptSecs` and `keptDim` become the `secs`/dimension of the next `RenormBlock`, so the
 `BlockC` is literally the bridge between two consecutive bases. `decimate_sys_bs` /

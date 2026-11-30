@@ -42,7 +42,7 @@ to the dense array. The three objects, the number of active electrons and the sp
 are all that the session of the [next section](#sec-ex-first) needs:
 
 ```python
-from gpu_dmrg import Dmrg
+from exa_dmrg import Dmrg
 
 s = Dmrg(h1e, eri, ecore, nelecas, mol.spin, gpu=True)
 ```
@@ -144,7 +144,7 @@ projection $2S_z$ of the state that is sought. The call `compute()` runs the swe
 
 ```python
 from fe2s2 import E_REF_SINGLET, NELEC, integrals
-from gpu_dmrg import Dmrg
+from exa_dmrg import Dmrg
 
 h1e, eri, ecore = integrals()
 
@@ -185,9 +185,9 @@ A GPU run also uses the threads for the parts that stay on the host. On a machin
 GPUs `gpu_device` selects one by its index:
 
 ```python
-import gpu_dmrg
+import exa_dmrg
 
-print(gpu_dmrg.gpu_device_count())            # the GPUs this process sees
+print(exa_dmrg.gpu_device_count())            # the GPUs this process sees
 s = Dmrg(h1e, eri, ecore, NELEC, 0, gpu=True, gpu_device=1, n_threads=8)
 ```
 
@@ -220,7 +220,7 @@ Level 2 adds one block per bond ([chapter 12](/theory/12-profiling)):
 s = Dmrg(h1e, eri, ecore, NELEC, 0, gpu=True, profiling=1)
 energy, dw = s.compute(max_bond=500, n_sweeps=20, e_conv=1e-7)
 
-print(f"peak device memory: {gpu_dmrg.gpu_vram_peak_mib():.0f} MiB")
+print(f"peak device memory: {exa_dmrg.gpu_vram_peak_mib():.0f} MiB")
 ```
 
 ## Settings of the engine [#sec-ex-tuning]
@@ -232,7 +232,7 @@ variables. `config_fields()` lists every setting with its type, default and vari
 ```python
 s = Dmrg(h1e, eri, ecore, NELEC, 0, gpu=True, tuning={"dav_maxdim": 16})
 
-for field in gpu_dmrg.config_fields():
+for field in exa_dmrg.config_fields():
     print(field)
 ```
 

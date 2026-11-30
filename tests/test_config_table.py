@@ -46,7 +46,7 @@ def _documented() -> dict[str, str]:
 @requires_engine_cpu
 class ConfigTable(unittest.TestCase):
     def setUp(self):
-        from gpu_dmrg import _core
+        from exa_dmrg import _core
 
         self.fields = {f["key"]: f for f in _core.config_fields()}
 
@@ -65,7 +65,7 @@ class ConfigTable(unittest.TestCase):
         """An unknown key raises; every listed key is accepted with its own default."""
         import numpy as np
 
-        from gpu_dmrg import _core
+        from exa_dmrg import _core
 
         h1 = np.zeros((2, 2))
         g2 = np.zeros((2, 2, 2, 2))

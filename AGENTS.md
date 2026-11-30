@@ -1,8 +1,8 @@
-# gpu-dmrg agent guide
+# exa-dmrg agent guide
 
 A DMRG solver for quantum-chemistry ground states. `compop` is the block-sparse C++20/CUDA engine
-(`cpp/`), `gpu_dmrg` the Python package with the PySCF interface (`src/gpu_dmrg`), and the
-compiled extension `gpu_dmrg._core` joins them. `packages/mpo/` holds an earlier MPO-based CPU
+(`cpp/`), `exa_dmrg` the Python package with the PySCF interface (`src/exa_dmrg`), and the
+compiled extension `exa_dmrg._core` joins them. `packages/mpo/` holds an earlier MPO-based CPU
 engine as a separate subproject. `README.md` covers the build and the features.
 
 ## Maturity level
@@ -107,23 +107,23 @@ with `# noqa: S...` and the reason.
   Every directory of `cpp/` has a `CMakeLists.txt` that adds its own files to its target with
   `target_sources` (headers in the file sets `headers` and `private_headers`), and the parent only
   calls `add_subdirectory`: a new file goes in the `CMakeLists.txt` of its directory.
-- The compiled extension `gpu_dmrg._core` is built by scikit-build-core and CMake from `cpp/`: the
+- The compiled extension `exa_dmrg._core` is built by scikit-build-core and CMake from `cpp/`: the
   engine, the nanobind bindings (`cpp/bindings/module.cpp`) and the C++ tests (`cpp/tests`, plain
   executables run by ctest, with the multi-rank gates that `tests/mpi_gate.py` launches). Its type
-  stub, `src/gpu_dmrg/_core.pyi`, is generated and committed: after changing `module.cpp`,
+  stub, `src/exa_dmrg/_core.pyi`, is generated and committed: after changing `module.cpp`,
   regenerate it (`just stub`), or `lint.yml` fails. `docs/developer-guide/cpp.md` has the details.
-- The Python API is `src/gpu_dmrg/` (and the shim `src/gpu_dmrg_scf.py`), its tests `tests/`, the
+- The Python API is `src/exa_dmrg/`, its tests `tests/`, the
   shared fixtures `tests/data/`. The version comes from Git tags through `setuptools-scm`:
-  `src/gpu_dmrg/_version.py` is generated, never edit it.
+  `src/exa_dmrg/_version.py` is generated, never edit it.
 - `packages/mpo/` is the MPO/MPS engine with its own copy of the numerics it needs, built only with
-  `-DGPU_DMRG_BUILD_MPO=ON` (ctest label `mpo`).
+  `-DEXA_DMRG_BUILD_MPO=ON` (ctest label `mpo`).
 - The release wheels are built by cibuildwheel (`build-dist.yml`) with the settings of the
   `[tool.cibuildwheel]` tables of `pyproject.toml`, not with `CIBW_*` variables in the workflow:
-  change them there. Their scripts are in `tools/cibw/`. `GPU_DMRG_WHEEL_VARIANT` picks the
-  package: `cpu` (`gpu-dmrg`), `cu12` or `cu13` (`gpu-dmrg-cu12`, `gpu-dmrg-cu13`, which load
+  change them there. Their scripts are in `tools/cibw/`. `EXA_DMRG_WHEEL_VARIANT` picks the
+  package: `cpu` (`exa-dmrg`), `cu12` or `cu13` (`exa-dmrg-cu12`, `exa-dmrg-cu13`, which load
   the CUDA libraries from NVIDIA's wheels). Every wheel has one extension per MPI ABI family
   (`_core.mpich`, `_core.openmpi`, built by `cmake/MPIVariants.cmake`), and
-  `src/gpu_dmrg/_mpi_abi.py` imports the one that matches the MPI library mpi4py finds. Only
+  `src/exa_dmrg/_mpi_abi.py` imports the one that matches the MPI library mpi4py finds. Only
   `cpp/src/compop/comm/mpi.cpp` may include `mpi.h`: it is the one source compiled per family.
 - `docs/` is the documentation site (Fumadocs on Next.js): the pages are MDX files in
   `docs/content/docs`, the figures in `docs/public/figures` with their generators in
@@ -142,7 +142,7 @@ just test -m "not slow"  # fast tests; drop -m for the whole suite
 just lint  # every prek hook on all files
 just typecheck  # ty alone
 just fmt  # the safe fixes of ruff check, then ruff format
-just test-cpp  # the C++ tests in the extension's build tree, after `GPU_DMRG_BUILD_TESTS=ON just build`
+just test-cpp  # the C++ tests in the extension's build tree, after `EXA_DMRG_BUILD_TESTS=ON just build`
 just test-cpp-debug  # the C++ library and its tests in Debug, without Python
 # regenerate the type stub after changing module.cpp, and format it
 just stub
@@ -182,14 +182,14 @@ and again when `uv.lock` changes. `just build` installs every dependency group (
 - Every compiled component keeps frame pointers (PEP 831). `CMakeLists.txt` includes
   `cmake/CompilerFlags.cmake` before any target: keep that order, and don't set `CMAKE_CXX_FLAGS`
   in a way that drops the flags. Every target of the project calls
-  `gpu_dmrg_configure_target()`, which adds the warnings. They aren't errors yet, not even in the presets: the engine has many.
+  `exa_dmrg_configure_target()`, which adds the warnings. They aren't errors yet, not even in the presets: the engine has many.
 - `cmake/BuildTypeFlags.cmake` sets the defaults of the build-type flags as `CMAKE_CXX_FLAGS_<TYPE>_INIT`, so
   that `-DCMAKE_CXX_FLAGS_<TYPE>` overrides them. Don't `set` the variable itself.
 - The extension is built in nanobind's split mode: `nanobind-backend` is a runtime dependency
   without an upper bound, and `wheel.py-api` in `pyproject.toml` is the abi3 version of the oldest
   Python.
 - `uv sync` rebuilds the extension when a C++ or CMake file changes. After a change of compiler or
-  flags, add `--reinstall-package gpu_dmrg`. The C++ standard is `CMAKE_CXX_STANDARD` in
+  flags, add `--reinstall-package exa_dmrg`. The C++ standard is `CMAKE_CXX_STANDARD` in
   `CMakeLists.txt` (the answer `cxx_standard`).
 - `ruff` and `ty` are pinned in `pyproject.toml` and, at the same version, in their hook in
   `prek.toml`. Don't bump one without the other: the `update-tools` workflow opens a monthly

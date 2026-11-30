@@ -1,5 +1,5 @@
 {
-  "name": "gpu-dmrg development environment",
+  "name": "exa-dmrg development environment",
   "build": {
     "dockerfile": "Dockerfile"
   },

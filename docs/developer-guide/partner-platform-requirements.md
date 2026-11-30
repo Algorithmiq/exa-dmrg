@@ -1,6 +1,6 @@
 # Partner platform requirements
 
-`gpu-dmrg` is user-facing software: users run it on a partner's cloud platform.
+`exa-dmrg` is user-facing software: users run it on a partner's cloud platform.
 This page records what the platform asks of it and how the project meets that. The SDLC
 asks every user-facing project for it (see [the SDLC page on Notion]); the product owner
 manages the relationship with the partner.

@@ -49,9 +49,9 @@ from unittest import mock
 import numpy as np
 from pyscf import ao2mo, gto, lib, mcscf, scf
 
-import gpu_dmrg_scf
-from gpu_dmrg.pyscf import fcisolver, sync
-from gpu_dmrg_scf import DMRGCASCI, DMRGCI, DMRGSCF, spin_square
+import exa_dmrg.scf
+from exa_dmrg.pyscf import fcisolver, sync
+from exa_dmrg.scf import DMRGCASCI, DMRGCI, DMRGSCF, spin_square
 
 # Members PySCF calls on an fcisolver, all of which must exist and be callable.
 REQUIRED = (
@@ -418,7 +418,7 @@ class Normalizers(unittest.TestCase):
         packed = ao2mo.restore(4, dense.copy(), NORB)
         self.assertEqual(packed.shape, (NORB * (NORB + 1) // 2,) * 2)  # really packed
         h1e = np.eye(NORB)
-        h, g = gpu_dmrg_scf._normalize_integrals(h1e, packed, NORB)
+        h, g = exa_dmrg.scf._normalize_integrals(h1e, packed, NORB)
         self.assertEqual(g.shape, (NORB,) * 4)
         np.testing.assert_allclose(g, dense, atol=1e-13, rtol=0)
         self.assertTrue(g.flags.c_contiguous and g.dtype == np.double)
@@ -426,7 +426,7 @@ class Normalizers(unittest.TestCase):
 
     def test_restricted_dense_eri_passes_through(self):
         dense = eightfold_eri(NORB, seed=2)
-        _, g = gpu_dmrg_scf._normalize_integrals(np.eye(NORB), dense, NORB)
+        _, g = exa_dmrg.scf._normalize_integrals(np.eye(NORB), dense, NORB)
         np.testing.assert_allclose(g, dense, atol=0, rtol=0)
 
     def test_unrestricted_blocks_are_not_restored(self):
@@ -441,7 +441,7 @@ class Normalizers(unittest.TestCase):
         ab = np.einsum("pqL,rsL->pqrs", La, Lb)
         self.assertGreater(abs(ab - ab.transpose(2, 3, 0, 1)).max(), 1e-3)
         h1a, h1b = np.eye(NORB), 2.0 * np.eye(NORB)
-        h, g = gpu_dmrg_scf._normalize_integrals((h1a, h1b), (aa, ab, bb), NORB)
+        h, g = exa_dmrg.scf._normalize_integrals((h1a, h1b), (aa, ab, bb), NORB)
         self.assertIsInstance(h, tuple)
         self.assertEqual(len(h), 2)
         self.assertEqual(len(g), 3)
@@ -454,20 +454,20 @@ class Normalizers(unittest.TestCase):
         packed = ao2mo.restore(4, eightfold_eri(NORB, seed=6), NORB)
         h1 = (np.eye(NORB), np.eye(NORB))
         with self.assertRaises(ValueError):
-            gpu_dmrg_scf._normalize_integrals(h1, (packed, packed, packed), NORB)
+            exa_dmrg.scf._normalize_integrals(h1, (packed, packed, packed), NORB)
 
     def test_wrong_unrestricted_block_counts_are_rejected(self):
         dense = eightfold_eri(NORB, seed=7)
         h1 = (np.eye(NORB), np.eye(NORB))
         with self.assertRaises(ValueError):
-            gpu_dmrg_scf._normalize_integrals(h1, (dense, dense), NORB)
+            exa_dmrg.scf._normalize_integrals(h1, (dense, dense), NORB)
         with self.assertRaises(ValueError):
-            gpu_dmrg_scf._normalize_integrals(
+            exa_dmrg.scf._normalize_integrals(
                 (np.eye(NORB),), (dense, dense, dense), NORB
             )
 
     def test_unpack_nelec(self):
-        f = gpu_dmrg_scf._unpack_nelec
+        f = exa_dmrg.scf._unpack_nelec
         self.assertEqual(f((3, 2)), (3, 2))  # what CASCI always passes
         self.assertEqual(f(4), (2, 2))
         self.assertEqual(f(5, spin=1), (3, 2))
@@ -478,7 +478,7 @@ class Normalizers(unittest.TestCase):
         """The array-truthiness trap: `orbsym` arrives as a numpy array (casci.py:385),
         so a plain `if orbsym` raises ValueError; `wfnsym` may legitimately be the integer
         0 (the totally symmetric irrep), which `if wfnsym` would miss."""
-        f = gpu_dmrg_scf._requests_symmetry
+        f = exa_dmrg.scf._requests_symmetry
         self.assertTrue(f(np.array([0, 0, 2, 3])))
         self.assertTrue(f(0))  # wfnsym = 0 is a real request
         self.assertTrue(f("D2h"))
@@ -557,10 +557,10 @@ class ScratchDirResolution(unittest.TestCase):
     def test_the_default_is_the_pyscf_tmpdir_plus_dmrg(self):
         with (
             mock.patch.dict(os.environ, {}, clear=True),
-            mock.patch.object(gpu_dmrg_scf.lib.param, "TMPDIR", "/scratch/somewhere"),
+            mock.patch.object(exa_dmrg.scf.lib.param, "TMPDIR", "/scratch/somewhere"),
         ):
             self.assertEqual(
-                gpu_dmrg_scf.default_scratch_root(),
+                exa_dmrg.scf.default_scratch_root(),
                 os.path.join("/scratch/somewhere", "dmrg"),
             )
             self.assertEqual(
@@ -578,11 +578,11 @@ class ScratchDirResolution(unittest.TestCase):
         """
         sol = DMRGCI()
         with mock.patch.dict(os.environ, {}, clear=True):
-            with mock.patch.object(gpu_dmrg_scf.lib.param, "TMPDIR", "/first"):
+            with mock.patch.object(exa_dmrg.scf.lib.param, "TMPDIR", "/first"):
                 self.assertEqual(
                     sol.resolved_scratch_dir(), os.path.join("/first", "dmrg")
                 )
-            with mock.patch.object(gpu_dmrg_scf.lib.param, "TMPDIR", "/second"):
+            with mock.patch.object(exa_dmrg.scf.lib.param, "TMPDIR", "/second"):
                 self.assertEqual(
                     sol.resolved_scratch_dir(), os.path.join("/second", "dmrg")
                 )
@@ -606,7 +606,7 @@ class ScratchDirResolution(unittest.TestCase):
         with mock.patch.dict(os.environ, {}, clear=True):
             kw = DMRGCI()._engine_kwargs()
         self.assertIn("scratch_dir", kw)
-        self.assertEqual(kw["scratch_dir"], gpu_dmrg_scf.default_scratch_root())
+        self.assertEqual(kw["scratch_dir"], exa_dmrg.scf.default_scratch_root())
 
     def test_the_default_is_never_the_working_directory(self):
         """The whole point. `tempfile.gettempdir()` only falls back to the cwd if /tmp,
@@ -632,7 +632,7 @@ class ScratchDirResolution(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             with (
                 mock.patch.dict(os.environ, {}, clear=True),
-                mock.patch.object(gpu_dmrg_scf.lib.param, "TMPDIR", tmp),
+                mock.patch.object(exa_dmrg.scf.lib.param, "TMPDIR", tmp),
             ):
                 resolved = DMRGCI().resolved_scratch_dir()
                 DMRGCI().dump_flags()
@@ -688,9 +688,9 @@ class Shortcuts(unittest.TestCase):
                 u, r = factory(self.uhf, NORB, (2, 2)), factory(self.rhf, NORB, 4)
                 self._drop_chkfile(u)
                 self._drop_chkfile(r)
-                self.assertIsInstance(u, gpu_dmrg_scf._SpinSquareLogged)
-                self.assertNotIsInstance(r, gpu_dmrg_scf._SpinSquareLogged)
-                self.assertIsInstance(u.as_scanner(), gpu_dmrg_scf._SpinSquareLogged)
+                self.assertIsInstance(u, exa_dmrg.scf._SpinSquareLogged)
+                self.assertNotIsInstance(r, exa_dmrg.scf._SpinSquareLogged)
+                self.assertIsInstance(u.as_scanner(), exa_dmrg.scf._SpinSquareLogged)
 
     def test_casci_without_a_chkfile_attribute_does_not_raise(self):
         """CASCI/UCASCI have no `chkfile` attribute, so `_install` must not read it
@@ -775,10 +775,10 @@ class SyncHookInstall(unittest.TestCase):
     def test_an_explicit_communicator_installs_them_with_no_launcher(self):
         mc = self.mc(self.Comm(2))
         self.assertIsInstance(
-            mc, gpu_dmrg_scf._RotateSynced, "_sync_micro_ did not install"
+            mc, exa_dmrg.scf._RotateSynced, "_sync_micro_ did not install"
         )
         self.assertIsInstance(
-            mc, gpu_dmrg_scf._FinalizeSynced, "_sync_macro_ did not install"
+            mc, exa_dmrg.scf._FinalizeSynced, "_sync_macro_ did not install"
         )
         self.assertIn("callback", vars(mc), "_sync_macro_ did not install")
 
@@ -786,12 +786,12 @@ class SyncHookInstall(unittest.TestCase):
         """The documented way to run a single-rank reference inside a bigger job. Nothing to
         synchronize, so nothing is wrapped."""
         mc = self.mc(self.Comm(1))
-        self.assertNotIsInstance(mc, gpu_dmrg_scf._RotateSynced)
+        self.assertNotIsInstance(mc, exa_dmrg.scf._RotateSynced)
         self.assertNotIn("callback", vars(mc))
 
     def test_no_communicator_and_no_launcher_is_serial(self):
         mc = self.mc(None)
-        self.assertNotIsInstance(mc, gpu_dmrg_scf._RotateSynced)
+        self.assertNotIsInstance(mc, exa_dmrg.scf._RotateSynced)
 
 
 class SyncHooksFollowACopy(unittest.TestCase):
@@ -832,8 +832,8 @@ class SyncHooksFollowACopy(unittest.TestCase):
 
     def test_density_fit_keeps_both_hooks(self):
         mc = self.mc(self.Comm(2)).density_fit()
-        self.assertIsInstance(mc, gpu_dmrg_scf._RotateSynced)
-        self.assertIsInstance(mc, gpu_dmrg_scf._FinalizeSynced)
+        self.assertIsInstance(mc, exa_dmrg.scf._RotateSynced)
+        self.assertIsInstance(mc, exa_dmrg.scf._FinalizeSynced)
 
     def test_the_stock_helpers_stay_pyscf_s(self):
         """`StockPyscfHelpers` on a multi-rank object: the hooks shadow none of the helpers."""
@@ -876,7 +876,7 @@ class SyncMicroUnderMpi(unittest.TestCase):
         mc = Stock()
         mc.fcisolver = mock.Mock(spec=["comm"])
         mc.fcisolver.comm = comm
-        return gpu_dmrg_scf._sync_micro_(mc)
+        return exa_dmrg.scf._sync_micro_(mc)
 
     def test_a_failure_on_rank_0_raises_there(self):
         def rota(*a, **k):
@@ -1007,7 +1007,7 @@ class StockPyscfHelpers(unittest.TestCase):
 
 
 class SpinSquareHelper(unittest.TestCase):
-    """`gpu_dmrg_scf.spin_square(mc)` — the drop-in for `mcscf.spin_square`. Only the
+    """`exa_dmrg.scf.spin_square(mc)` — the drop-in for `mcscf.spin_square`. Only the
     plumbing is checkable without a device; the numbers are in
     examples/python/uhf_based_ucasscf.py."""
 
@@ -1087,7 +1087,7 @@ class UpstreamContract(unittest.TestCase):
                 self.assertIn("approx_kernel", src)
 
     def test_mcscf_spin_square_still_omits_the_fcisolver(self):
-        """Why `gpu_dmrg_scf.spin_square` exists (addons.py:833). If upstream ever passes
+        """Why `exa_dmrg.scf.spin_square` exists (addons.py:833). If upstream ever passes
         `fcisolver` through, this fails and our helper becomes redundant — a good problem,
         but one we should notice."""
         src = inspect.getsource(mcscf.addons.spin_square)

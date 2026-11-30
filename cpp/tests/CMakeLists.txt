@@ -44,7 +44,7 @@ set_tests_properties(
   wigner
   PROPERTIES
     ENVIRONMENT
-      GPU_DMRG_SU2_REF_DIR=${PROJECT_SOURCE_DIR}/tests/data/su2_ref
+      EXA_DMRG_SU2_REF_DIR=${PROJECT_SOURCE_DIR}/tests/data/su2_ref
 )
 
 # The session in SU(2) mode: retained state, on-demand observables/RDMs, project/restart, the
@@ -119,7 +119,7 @@ set_tests_properties(
   compop_su2_matvec
   PROPERTIES
     ENVIRONMENT
-      GPU_DMRG_SU2_REF_DIR=${PROJECT_SOURCE_DIR}/tests/data/su2_ref
+      EXA_DMRG_SU2_REF_DIR=${PROJECT_SOURCE_DIR}/tests/data/su2_ref
 )
 
 # The spin-adapted matvec as a device plan: host replay == apply_su2; executor == replay and
@@ -202,7 +202,7 @@ set_tests_properties(
   compop_su2_grow
   PROPERTIES
     ENVIRONMENT
-      GPU_DMRG_SU2_REF_DIR=${PROJECT_SOURCE_DIR}/tests/data/su2_ref
+      EXA_DMRG_SU2_REF_DIR=${PROJECT_SOURCE_DIR}/tests/data/su2_ref
 )
 
 # The SU(2) single-orbital block vs the oracle's reduced (folded) operators.
@@ -217,7 +217,7 @@ set_tests_properties(
   compop_su2_init
   PROPERTIES
     ENVIRONMENT
-      GPU_DMRG_SU2_REF_DIR=${PROJECT_SOURCE_DIR}/tests/data/su2_ref
+      EXA_DMRG_SU2_REF_DIR=${PROJECT_SOURCE_DIR}/tests/data/su2_ref
 )
 
 # The SU(2) mode switch: refused for UHF integrals, loud (never silent U(1)) in the engine, restored.
@@ -241,7 +241,7 @@ set_tests_properties(
   site_su2
   PROPERTIES
     ENVIRONMENT
-      GPU_DMRG_SU2_REF_DIR=${PROJECT_SOURCE_DIR}/tests/data/su2_ref
+      EXA_DMRG_SU2_REF_DIR=${PROJECT_SOURCE_DIR}/tests/data/su2_ref
 )
 
 # Coupled basis + Wigner-Eckart reduction of an explicit block, vs the Python oracle's tables.
@@ -256,7 +256,7 @@ set_tests_properties(
   compop_su2_reduce
   PROPERTIES
     ENVIRONMENT
-      GPU_DMRG_SU2_REF_DIR=${PROJECT_SOURCE_DIR}/tests/data/su2_ref
+      EXA_DMRG_SU2_REF_DIR=${PROJECT_SOURCE_DIR}/tests/data/su2_ref
 )
 
 # Dot-extended basis table: the U(1) flat layout, and the SU(2) multiplet counts vs the oracle.
@@ -267,7 +267,7 @@ set_tests_properties(
   coupled
   PROPERTIES
     ENVIRONMENT
-      GPU_DMRG_SU2_REF_DIR=${PROJECT_SOURCE_DIR}/tests/data/su2_ref
+      EXA_DMRG_SU2_REF_DIR=${PROJECT_SOURCE_DIR}/tests/data/su2_ref
 )
 
 # Symmetry seam: the Abelian U(1) rules, and the SU(2) branches.
@@ -543,7 +543,7 @@ set_tests_properties(
 )
 # Trial MPS (session export_isometries/trial_mps): a right-canonical MPS built outside the engine
 # becomes the warm-up's isometries — the landing site for the CI/CISD starting guess that
-# gpu_dmrg.state.ci produces. Oracle: restart(). Both routes trial start the driver with the
+# exa_dmrg.state.ci produces. Oracle: restart(). Both routes trial start the driver with the
 # same isometries, one passing the BlockC through and one round-tripping it via dense + QNs, and
 # compop_blockc already proves that round trip bit-identical — so the gate is equality, no
 # tolerance. A tolerance would hide precisely the failures that matter here (a permuted sector
@@ -962,7 +962,7 @@ add_executable(test_crash_report test_crash_report.cpp)
 target_link_libraries(test_crash_report PRIVATE compop)
 add_test(NAME crash_report COMMAND test_crash_report)
 # the sanitizers handle these signals themselves
-if(NOT GPU_DMRG_SANITIZER STREQUAL "none")
+if(NOT EXA_DMRG_SANITIZER STREQUAL "none")
   set_tests_properties(
     crash_report
     PROPERTIES
@@ -1014,11 +1014,11 @@ target_link_libraries(test_mem_planner PRIVATE compop)
 add_test(NAME mem_planner COMMAND test_mem_planner)
 
 # The Python tests run under pytest (`just test`), not here. The multi-rank gates below that
-# drive Python import gpu_dmrg from the project environment (`just build`). They carry the label
+# drive Python import exa_dmrg from the project environment (`just build`). They carry the label
 # python, which the sanitizer runs leave out (at the end of this file).
 if(SKBUILD)
   # In the build tree of the extension, Python_EXECUTABLE is the interpreter of uv's isolated build
-  # environment, which has no gpu_dmrg and is deleted after the build: the gates take the project
+  # environment, which has no exa_dmrg and is deleted after the build: the gates take the project
   # environment's, in this directory only.
   set(Python_EXECUTABLE "${PROJECT_SOURCE_DIR}/.venv/bin/python")
 else()
@@ -1423,7 +1423,7 @@ set_tests_properties(
 )
 
 # pyscf_dmrgci_mpi2 — the PySCF interface at 2 ranks. Everything above it is C++; nothing in
-# the suite drove gpu_dmrg_scf.py above one rank, which is where its distinctive failure lives:
+# the suite drove exa_dmrg.scf above one rank, which is where its distinctive failure lives:
 # under the documented launch (srun -n <ranks> ... python driver.py) every rank runs the whole
 # script and calls mc.get_h1eff() for itself, and that call is not byte-reproducible under
 # threaded BLAS. Ranks would then build µ-terms from different
@@ -1452,7 +1452,7 @@ set_tests_properties(
   pyscf_dmrgci_mpi2
   PROPERTIES
     ENVIRONMENT
-      "GPU_DMRG_TEST_CELL=4,4,200;OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1"
+      "EXA_DMRG_TEST_CELL=4,4,200;OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1"
 )
 
 # State-averaged runs of several roots over 2 ranks (U(1) device and host, SU(2) device; U(1) and SU(2)
@@ -1484,13 +1484,13 @@ set_tests_properties(
   pyscf_dmrgci_mpi2_large
   PROPERTIES
     ENVIRONMENT
-      "GPU_DMRG_TEST_CELL=10,10,512;OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1"
+      "EXA_DMRG_TEST_CELL=10,10,512;OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1"
 )
 
 # No separate CASSCF gate for ranks that diverge on the micro-iteration count: reproducing the
 # divergence takes ~14 macroiterations and is a race. The design is the guarantee instead, with
 # rank 0 deciding anything nondeterministic and broadcasting it, and mpi2_driver.py section [6]
-# checks that the wrapper enforcing it is installed. GPU_DMRG_TEST_MACRO caps the macroiterations
+# checks that the wrapper enforcing it is installed. EXA_DMRG_TEST_MACRO caps the macroiterations
 # for a manual reproducer.
 
 # twogpu_2rank — one GPU per rank, on a run large enough for that claim to have content.
@@ -1523,7 +1523,7 @@ set_tests_properties(
 # from two ranks on one card; a check on them would take it for a shared card and drop NCCL
 # silently, with a correct answer and a far slower device transport. Identity is the PCI bus
 # id, on both the C++ NCCL check and the Python one-GPU-per-rank preflight
-# (gpu_dmrg/launch.py), and this is the only launch that distinguishes the two keys: with the
+# (exa_dmrg/launch.py), and this is the only launch that distinguishes the two keys: with the
 # ordinal key the gate fails on the check named below and exits 1. Asserts "not read as a
 # shared card" rather than "NCCL is up" — NCCL can fail to init for host reasons (no CUDA IPC, a
 # 64 MB /dev/shm) that are not an engine fault, and nccl_skip_reason() separates those, so an
@@ -1566,7 +1566,7 @@ set_tests_properties(
   pyscf_dmrgci_multinode
   PROPERTIES
     ENVIRONMENT
-      "GPU_DMRG_TEST_CELL=10,10,512;OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU"
+      "EXA_DMRG_TEST_CELL=10,10,512;OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU"
 )
 
 add_test(
@@ -1579,7 +1579,7 @@ set_tests_properties(
   pyscf_dmrgci_multinode_small
   PROPERTIES
     ENVIRONMENT
-      "GPU_DMRG_TEST_CELL=4,4,200;OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU"
+      "EXA_DMRG_TEST_CELL=4,4,200;OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU"
 )
 
 # The distribution claim, across the boundary. No new assertion: twogpu_2rank's bound is already

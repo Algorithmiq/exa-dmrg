@@ -129,7 +129,7 @@ def main():
     # different cards is the configuration under test. Anything else is not this gate's business.
     bus = ""
     if cuda_device_count() >= 1 and compop_importable():
-        from gpu_dmrg import _core
+        from exa_dmrg import _core
 
         bus = _core.gpu_pci_bus_id(0)
     buses = COMM.allgather(bus)
@@ -145,8 +145,8 @@ def main():
 
     from pyscf import gto, mcscf, scf
 
-    from gpu_dmrg import _core as q
-    from gpu_dmrg_scf import DMRGCI
+    from exa_dmrg import _core as q
+    from exa_dmrg.scf import DMRGCI
 
     mol = gto.Mole()
     mol.build(

@@ -18,7 +18,7 @@
 #include <string>
 #include <string_view>
 
-// The MPI implementation a run uses and the versions gpu-dmrg supports, from the text of
+// The MPI implementation a run uses and the versions exa-dmrg supports, from the text of
 // MPI_Get_library_version. Header-only and free of mpi.h, so that it is tested without MPI.
 
 namespace compop {
@@ -77,7 +77,7 @@ inline MpiVendor mpi_vendor(std::string_view text) {
     return v;
 }
 
-// Why gpu-dmrg doesn't support `v`, for a warning: empty when it does, or when the implementation is
+// Why exa-dmrg doesn't support `v`, for a warning: empty when it does, or when the implementation is
 // not one it knows, which it doesn't judge.
 inline std::string mpi_version_warning(const MpiVendor& v) {
     struct Floor {
@@ -96,7 +96,7 @@ inline std::string mpi_version_warning(const MpiVendor& v) {
             continue;
         if (v.major > f.major || (v.major == f.major && v.minor >= f.minor))
             return {};
-        return "gpu-dmrg supports " + std::string(f.name) + " " + std::to_string(f.major) + "."
+        return "exa-dmrg supports " + std::string(f.name) + " " + std::to_string(f.major) + "."
                + std::to_string(f.minor) + " or newer, and the MPI library is " + v.name + " " + std::to_string(v.major)
                + "." + std::to_string(v.minor) + ": the engine may fail or hang";
     }

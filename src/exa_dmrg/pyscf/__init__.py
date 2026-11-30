@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""PySCF fcisolver interface to the gpu-dmrg ``compop`` engine.
+"""PySCF fcisolver interface to the exa-dmrg ``compop`` engine.
 
 Drop-in replacement for ``pyscf.fci`` inside ``mcscf.CASCI`` / ``CASSCF`` /
 ``UCASCI`` / ``UCASSCF``, the way `pyscf/dmrgscf <https://github.com/pyscf/dmrgscf>`_
@@ -20,7 +20,7 @@ swaps in Block/StackBlock. This package is the interface and nothing else: the
 ``DMRGCI`` class plus two shortcut constructors.
 
     from pyscf import gto, scf, mcscf
-    from gpu_dmrg import DMRGCI, DMRGSCF, DMRGCASCI
+    from exa_dmrg import DMRGCI, DMRGSCF, DMRGCASCI
 
     mf = scf.RHF(mol).run()
 
@@ -47,7 +47,7 @@ swaps in Block/StackBlock. This package is the interface and nothing else: the
 The solver runs the engine **in-process** — it imports ``_core`` on the first
 ``kernel()`` call and keeps the converged MPS alive in the session, so the RDMs and
 ⟨S²⟩ that PySCF asks for afterwards are measured against the state that produced the
-energy. The extension, ``gpu_dmrg._core``, is installed with the package.
+energy. The extension, ``exa_dmrg._core``, is installed with the package.
 
 Always the GPU engine: ``gpu=True`` is passed explicitly to ``_core.Dmrg``
 rather than left to ``COMPOP_GPU``, which several session code paths ignore.
@@ -97,8 +97,8 @@ skips it.
 ``fcisolver`` holds ``DMRGCI``, ``shortcuts`` the two constructors, ``sync`` the hooks that
 keep every rank on rank 0's orbitals, ``spin`` the ⟨S²⟩ of the whole CAS wavefunction,
 ``guess`` the CI starting guess and ``root_token`` the ``ci`` token PySCF holds. What is not the
-fcisolver contract lives beside this package: ``gpu_dmrg.launch`` and ``gpu_dmrg.reorder`` (no
-pyscf at all), ``gpu_dmrg.state`` (the MPS and the CI conversion) and ``gpu_dmrg.analysis``
+fcisolver contract lives beside this package: ``exa_dmrg.launch`` and ``exa_dmrg.reorder`` (no
+pyscf at all), ``exa_dmrg.state`` (the MPS and the CI conversion) and ``exa_dmrg.analysis``
 (``analyze_convergence``, ``rdm_energy_residual``).
 """
 

@@ -10,10 +10,10 @@ find_package(
 find_package(nanobind CONFIG REQUIRED)
 
 # Where the CUDA wheels find the CUDA libraries: in NVIDIA's wheels, installed in the same
-# site-packages as gpu_dmrg/. The CUDA 12 wheels have a directory per library, the CUDA 13 ones
+# site-packages as exa_dmrg/. The CUDA 12 wheels have a directory per library, the CUDA 13 ones
 # share nvidia/cu13/lib; NCCL has its own in both.
 set(_cuda_wheel_rpaths "")
-if(GPU_DMRG_CUDA_WHEELS STREQUAL "cu12")
+if(EXA_DMRG_CUDA_WHEELS STREQUAL "cu12")
   foreach(
     _library
     cublas
@@ -25,35 +25,35 @@ if(GPU_DMRG_CUDA_WHEELS STREQUAL "cu12")
   )
     list(APPEND _cuda_wheel_rpaths "$ORIGIN/../nvidia/${_library}/lib")
   endforeach()
-elseif(GPU_DMRG_CUDA_WHEELS STREQUAL "cu13")
+elseif(EXA_DMRG_CUDA_WHEELS STREQUAL "cu13")
   list(
     APPEND _cuda_wheel_rpaths
     "$ORIGIN/../nvidia/cu13/lib"
     "$ORIGIN/../nvidia/nccl/lib"
   )
-elseif(GPU_DMRG_CUDA_WHEELS)
+elseif(EXA_DMRG_CUDA_WHEELS)
   message(
     FATAL_ERROR
-    "GPU_DMRG_CUDA_WHEELS is '${GPU_DMRG_CUDA_WHEELS}': cu12, cu13 or empty"
+    "EXA_DMRG_CUDA_WHEELS is '${EXA_DMRG_CUDA_WHEELS}': cu12, cu13 or empty"
   )
 endif()
 
 #[=[
-gpu_dmrg_add_core(<target> <output-name> [<library>...])
+exa_dmrg_add_core(<target> <output-name> [<library>...])
 
-The extension: the bindings, the engine and the given libraries, installed in gpu_dmrg/ as
+The extension: the bindings, the engine and the given libraries, installed in exa_dmrg/ as
 <output-name> plus the extension's suffix.
 #]=]
-function(gpu_dmrg_add_core target output_name)
+function(exa_dmrg_add_core target output_name)
   # split mode: the module finds the compiled part of nanobind in `nanobind-backend` at run time
   nanobind_add_module(${target} BACKEND_MODULE nanobind_backend module.cpp)
   target_link_libraries(
     ${target}
     PRIVATE
-      gpu_dmrg::core
+      exa_dmrg::core
       ${ARGN}
   )
-  gpu_dmrg_configure_target(${target})
+  exa_dmrg_configure_target(${target})
   set_target_properties(
     ${target}
     PROPERTIES
@@ -62,16 +62,16 @@ function(gpu_dmrg_add_core target output_name)
       INSTALL_RPATH
         "${_cuda_wheel_rpaths}"
   )
-  # gpu_dmrg/, not SKBUILD_PROJECT_NAME: the CUDA wheels are other packages of the same module
-  install(TARGETS ${target} LIBRARY DESTINATION gpu_dmrg)
+  # exa_dmrg/, not SKBUILD_PROJECT_NAME: the CUDA wheels are other packages of the same module
+  install(TARGETS ${target} LIBRARY DESTINATION exa_dmrg)
 endfunction()
 
-if(GPU_DMRG_MPI_ABIS)
+if(EXA_DMRG_MPI_ABIS)
   # One extension per MPI ABI family, as mpi4py's wheels have: _core.mpich and _core.openmpi.
-  # gpu_dmrg/_mpi_abi.py imports the one that matches the MPI library mpi4py finds, as
-  # gpu_dmrg._core.
-  foreach(_abi IN LISTS GPU_DMRG_MPI_ABI_NAMES)
-    gpu_dmrg_add_core(_core_${_abi} "_core.${_abi}" compop_mpi_${_abi})
+  # exa_dmrg/_mpi_abi.py imports the one that matches the MPI library mpi4py finds, as
+  # exa_dmrg._core.
+  foreach(_abi IN LISTS EXA_DMRG_MPI_ABI_NAMES)
+    exa_dmrg_add_core(_core_${_abi} "_core.${_abi}" compop_mpi_${_abi})
     if(APPLE)
       set_property(
         TARGET
@@ -79,12 +79,12 @@ if(GPU_DMRG_MPI_ABIS)
         APPEND
         PROPERTY
           INSTALL_RPATH
-            ${GPU_DMRG_MACOS_MPI_RPATHS}
+            ${EXA_DMRG_MACOS_MPI_RPATHS}
       )
     endif()
   endforeach()
 else()
-  gpu_dmrg_add_core(_core _core)
+  exa_dmrg_add_core(_core _core)
   # A source build: the installed module keeps the RPATHs to the libraries it was linked with
   # (OpenBLAS, MPI, CUDA).
   set_target_properties(
@@ -102,13 +102,6 @@ else()
         INSTALL_RPATH_USE_LINK_PATH
           ON
     )
-    install(TARGETS compop_gemm_replay RUNTIME DESTINATION gpu_dmrg)
+    install(TARGETS compop_gemm_replay RUNTIME DESTINATION exa_dmrg)
   endif()
 endif()
-
-# gpu_dmrg_scf, the compatibility shim of the PySCF interface, is the one top-level module
-install(
-  FILES
-    "${PROJECT_SOURCE_DIR}/src/gpu_dmrg_scf.py"
-  DESTINATION "${SKBUILD_PLATLIB_DIR}"
-)

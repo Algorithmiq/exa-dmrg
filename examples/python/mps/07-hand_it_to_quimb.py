@@ -38,9 +38,9 @@ import quimb
 import symmray
 from pyscf import ci, gto, scf
 
-from gpu_dmrg.state import Mps
-from gpu_dmrg.state import ci as ci_to_mps
-from gpu_dmrg.state.ci import cisd_dets
+from exa_dmrg.state import Mps
+from exa_dmrg.state import ci as ci_to_mps
+from exa_dmrg.state.ci import cisd_dets
 
 print("quimb %s, symmray %s\n" % (quimb.__version__, symmray.__version__))
 

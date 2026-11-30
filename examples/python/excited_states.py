@@ -25,7 +25,7 @@ from __future__ import annotations
 
 from pyscf import gto, mcscf, scf
 
-from gpu_dmrg import DMRGSCF
+from exa_dmrg import DMRGSCF
 
 mol = gto.M(atom="N 0 0 0; N 0 0 1.7", basis="6-31g", verbose=0)
 mf = scf.RHF(mol).run()

@@ -166,7 +166,7 @@ hooks = [
 repo = "https://github.com/Lucas-C/pre-commit-hooks"
 rev = "v1.5.6"
 hooks = [
-    { id = "insert-license", name = "check Python license header", types = ["python"], exclude = "^src/gpu_dmrg/_core\\.pyi$", args = ["--license-filepath", ".github/license-header.txt", "--comment-style", "#"] },
+    { id = "insert-license", name = "check Python license header", types = ["python"], exclude = "^src/exa_dmrg/_core\\.pyi$", args = ["--license-filepath", ".github/license-header.txt", "--comment-style", "#"] },
     { id = "insert-license", name = "check C++ license header", files = "\\.(cpp|h|hpp|c|cc|cxx|cu|cuh|inl)(\\.in)?$", args = ["--license-filepath", ".github/license-header.txt", "--comment-style", "//"] },
 ]
 

@@ -13,7 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""The pyscf/dmrgscf ``dmrgci.py`` self-test, adapted to gpu_dmrg_scf.
+"""The pyscf/dmrgscf ``dmrgci.py`` self-test, adapted to exa_dmrg.scf.
 
 H8 chain / STO-3G, CAS(4,4), point-group symmetry on: DMRG-CASSCF and DMRG-CASCI
 against pyscf's own CASSCF/CASCI on the identical system. CAS(4,4) has a 36-
@@ -49,7 +49,7 @@ dominated by the orbital optimization (the DMRG run here is the *lower* of the t
 Four knobs of the original have no counterpart here:
 
 ``settings.MPIPREFIX = ''``
-    There is no ``settings`` module — ``gpu_dmrg_scf`` runs the engine in-process,
+    There is no ``settings`` module — ``exa_dmrg.scf`` runs the engine in-process,
     so there is no child to launch and nothing to prefix. Multi-rank would be a
     subprocess backend, which this single-file interface does not have.
 ``mc.fcisolver.tol = 1e-9``
@@ -76,7 +76,7 @@ from __future__ import annotations
 
 from pyscf import gto, mcscf, scf
 
-from gpu_dmrg_scf import DMRGCI, DMRGSCF
+from exa_dmrg.scf import DMRGCI, DMRGSCF
 
 # ------------------------------------------------------------------ DMRG solver
 b = 1.4

@@ -4,7 +4,7 @@ The dependencies are organized in a hierarchy:
 
 - system dependencies. If any, these are satisfied through the system package manager (or the module system on HPC clusters).
 - run dependencies, _e.g._ those specified in the `dependencies` array in
-  `pyproject.toml` and which are required to run `gpu-dmrg` in production. These
+  `pyproject.toml` and which are required to run `exa-dmrg` in production. These
   can be satisfied through [uv].
 - development dependencies, _e.g._ those specified in the
   `[dependency-groups]` table in `pyproject.toml`. These are **not**
@@ -32,7 +32,7 @@ use simply [pip]?**
 What you would need to do is:
 
 * Modify the `pyproject.toml` as needed.
-* Run `just build` (`uv sync`) to re-install `gpu-dmrg` with the modified dependency list and regenerate the lockfile.
+* Run `just build` (`uv sync`) to re-install `exa-dmrg` with the modified dependency list and regenerate the lockfile.
 
 ## How does Dependabot group the updates?
 

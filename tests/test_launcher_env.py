@@ -26,7 +26,7 @@ import os
 import unittest
 from unittest import mock
 
-from gpu_dmrg_scf import _resolve_comm, launcher_size
+from exa_dmrg.scf import _resolve_comm, launcher_size
 
 
 def _env(**kw):

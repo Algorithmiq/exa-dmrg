@@ -83,7 +83,7 @@ class OhTrapBand(unittest.TestCase):
         )
 
     def _run(self, bd, noise, tuning=None):
-        from gpu_dmrg import _core as q
+        from exa_dmrg import _core as q
 
         d = q.Dmrg(
             self.h1e, self.g2e, self.ecore, 7, 1, gpu=True, n_threads=1, tuning=tuning
@@ -145,7 +145,7 @@ class O2ExcitedStateTrap(unittest.TestCase):
     """
 
     def test_noise_leaves_the_excited_state(self):
-        from gpu_dmrg import _core as q
+        from exa_dmrg import _core as q
 
         h1e, g2e, ecore, e_casci = _cas_ints("O 0 0 0; O 0 0 1.21", "sto-3g", 2, 6, 8)
         d = q.Dmrg(h1e, g2e, ecore, 8, 2, gpu=True, n_threads=1)
@@ -183,7 +183,7 @@ class EConvWaitsOutTheSchedule(unittest.TestCase):
     """
 
     def _sweeps(self, e_conv):
-        from gpu_dmrg import _core as q
+        from exa_dmrg import _core as q
 
         h1e, g2e, ecore, e_casci = _cas_ints("O 0 0 0; H 0 0 .97", "6-31G", 1, 6, 7)
         d = q.Dmrg(h1e, g2e, ecore, 7, 1, gpu=True, n_threads=1)
@@ -232,7 +232,7 @@ class DmrgciNoise(unittest.TestCase):
         cls.e_casci = ref.e_tot
 
     def _casci(self, max_bond, noise, n_sweeps=30, **kw):
-        from gpu_dmrg_scf import DMRGCASCI
+        from exa_dmrg.scf import DMRGCASCI
 
         mc = DMRGCASCI(self.mf, 6, 7, max_bond=max_bond, e_conv=1e-10)
         mc.verbose = 0

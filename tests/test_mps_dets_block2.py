@@ -39,9 +39,9 @@ from pyblock2.driver.core import DMRGDriver, SymmetryTypes
 from test_mps_dets import every_determinant
 from test_mps_overlap_block2 import to_block2
 
-from gpu_dmrg.state import ci as ci_to_mps
-from gpu_dmrg.state.dets import dets_from_mps
-from gpu_dmrg.state.mps import Mps
+from exa_dmrg.state import ci as ci_to_mps
+from exa_dmrg.state.dets import dets_from_mps
+from exa_dmrg.state.mps import Mps
 
 # Small, and one of each multiplicity: the interleave sign only separates on singly occupied
 # orbitals, so a singlet-only external check would not exercise the half most likely to be wrong.

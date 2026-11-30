@@ -43,7 +43,7 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _common import requires_engine
 
-from gpu_dmrg.state import ci as ci_to_mps
+from exa_dmrg.state import ci as ci_to_mps
 
 
 @requires_engine
@@ -95,7 +95,7 @@ class CiTrial(unittest.TestCase):
         return iso, max(dims), e_mps
 
     def trial(self, iso, M, n_sweeps=1):
-        from gpu_dmrg import _core
+        from exa_dmrg import _core
 
         s = _core.Dmrg(self.h1e, self.eri, self.ecore, sum(self.nelec), 0, gpu=True)
         try:
@@ -104,7 +104,7 @@ class CiTrial(unittest.TestCase):
             s.cleanup()
 
     def cold(self, M, n_sweeps=1):
-        from gpu_dmrg import _core
+        from exa_dmrg import _core
 
         s = _core.Dmrg(self.h1e, self.eri, self.ecore, sum(self.nelec), 0, gpu=True)
         try:

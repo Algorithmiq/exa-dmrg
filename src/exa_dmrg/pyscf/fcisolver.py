@@ -29,9 +29,9 @@ from pyscf.lib import logger
 
 # Imported by name so they are attributes of this module: `mock.patch.object(fcisolver,
 # "_import_compop", ...)` replaces the extension the solver loads.
-from gpu_dmrg._engine import _core_location, _import_compop
-from gpu_dmrg.launch import ERI, H1e, _c, _resolve_comm
-from gpu_dmrg.state.mps import Mps
+from exa_dmrg._engine import _core_location, _import_compop
+from exa_dmrg.launch import ERI, H1e, _c, _resolve_comm
+from exa_dmrg.state.mps import Mps
 
 from .guess import Guess, build_trial, looks_like_ci_guess
 from .root_token import RootToken, is_token_list
@@ -357,7 +357,6 @@ class DMRGCI(lib.StreamObject):
         # synchronization from it -- and it builds the solver, so an afterwards-assigned comm
         # arrives too late for that decision.
         self.comm = comm  # mpi4py comm; None = MPI_COMM_WORLD
-        self.module_path = ""  # deprecated and ignored: the engine is gpu_dmrg._core
 
         # --- what to measure alongside the energy ---
         self.want_s2 = True
@@ -698,7 +697,7 @@ class DMRGCI(lib.StreamObject):
         # Each rank passes its own integrals: the engine takes rank 0's on every rank.
         h, g = _normalize_integrals(h1e, eri, norb)
 
-        q = _import_compop(self.module_path)
+        q = _import_compop()
         # approx_kernel runs the shorter approx_n_sweeps, so a schedule sized for n_sweeps is cut to
         # fit rather than failing the CASSCF mid-run.
         noise = self._noise_schedule(
@@ -1015,7 +1014,7 @@ class DMRGCI(lib.StreamObject):
         comm = _resolve_comm(self.comm)
         if comm is None:
             return -1
-        return int(_import_compop(self.module_path).local_gpu_device(comm=comm))
+        return int(_import_compop().local_gpu_device(comm=comm))
 
     def resolved_scratch_dir(self) -> str:
         """The OOC scratch root actually handed to the engine.

@@ -61,8 +61,8 @@ import time
 import numpy as np
 from pyscf import ao2mo, gto, lib, mcscf, scf
 
-import gpu_dmrg_scf
-from gpu_dmrg._engine import _import_compop
+import exa_dmrg.scf
+from exa_dmrg._engine import _import_compop
 
 # Defaults sized to run in ~2 minutes while still showing the effect. The cell is stretched on
 # purpose: at equilibrium N2 converges in 2 sweeps whatever you do, and a restart that replaces
@@ -203,7 +203,7 @@ print(
 )
 rows = []
 for restart in (False, True):
-    mc = gpu_dmrg_scf.DMRGSCF(mf, NCAS, NELECAS, max_bond=M)
+    mc = exa_dmrg.scf.DMRGSCF(mf, NCAS, NELECAS, max_bond=M)
     mc.fcisolver.mps_restart = restart  # <-- the whole change
     mc.max_cycle_macro = MACRO
     mc.internal_rotation = True

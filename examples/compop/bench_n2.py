@@ -28,7 +28,7 @@ import time
 import numpy as np
 from pyscf import ao2mo, fci, gto, scf
 
-from gpu_dmrg import _core as q
+from exa_dmrg import _core as q
 
 # Equilibrium-ish N2.
 mol = gto.M(atom="N 0 0 0; N 0 0 1.10", basis="sto-3g", spin=0, verbose=0)

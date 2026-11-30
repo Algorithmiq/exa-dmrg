@@ -18,7 +18,7 @@
 
 set -uo pipefail
 
-REPO=${REPO:?set REPO to the gpu-dmrg checkout}
+REPO=${REPO:?set REPO to the exa-dmrg checkout}
 SIF=${SIF:?set SIF to the container image}
 BUILD=${BUILD:-$REPO/build}
 

@@ -8,7 +8,7 @@ plausible number that means nothing. This page says what each one is, which one 
 and which example runs it.
 
 Runnable versions of everything here live in
-[`examples/python/mps/`](https://github.com/Algorithmiq/gpu-dmrg/tree/main/examples/python/mps) —
+[`examples/python/mps/`](https://github.com/Algorithmiq/exa-dmrg/tree/main/examples/python/mps) —
 short, one idea each, all on H2O/STO-3G with every orbital active so pyscf's own CISD and FCI are
 independent references.
 
@@ -31,7 +31,7 @@ orbital order it was built under, which is why `ci_guess` takes an `Mps` and ref
 ## They are all MPS. Only one thing separates them
 
 Same tensors `T[l, n, r]`, same $(N, 2S_z)$ table per bond, same right-canonical form, same file
-on disk. One class, `gpu_dmrg.state.Mps`, covers all of it, and everything structural — `isometries()`,
+on disk. One class, `exa_dmrg.state.Mps`, covers all of it, and everything structural — `isometries()`,
 `save()`, `sparsity()`, `canonical_error()`, `bond_dims` — works on any of them.
 
 What differs is whether the collection is a wavefunction or a frame of isometries, and **that is
@@ -81,7 +81,7 @@ plus one $(N, 2S_z)$ table per bond, as an `.npz` with a JSON header — numpy o
 dependency. On CISD states that is 13–20% of the dense elements, and the round trip is bit-exact.
 
 ```python
-from gpu_dmrg.state import Mps
+from exa_dmrg.state import Mps
 
 mps = Mps.from_ci(dets, norb, Dmax=64)
 mps.save('h2o.mps.npz', source='CISD')     # extra keywords go into the header verbatim
@@ -117,7 +117,7 @@ form. What makes the export exact either way is that a retained centre always si
 
 Bond widths do differ by parity while the state does not — re-gauging an already right-canonical
 set trims nothing, since such a tensor's singular values are all 1 and the weight that never
-reaches a padded direction is in the tensors to its *left*. `gpu_dmrg.state.ci.mps_schmidt_weights` is
+reaches a padded direction is in the tensors to its *left*. `exa_dmrg.state.ci.mps_schmidt_weights` is
 what shows that.
 
 ## Reading it back out as determinants
@@ -321,7 +321,7 @@ naive read swaps the two and keeps the norm.
 
 Neither library is needed to run the engine, and the gate reports Skipped rather than green on a
 tree without them. CI installs both, so the conversion is gated on every platform.
-[`07-hand_it_to_quimb.py`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/examples/python/mps/07-hand_it_to_quimb.py)
+[`07-hand_it_to_quimb.py`](https://github.com/Algorithmiq/exa-dmrg/blob/main/examples/python/mps/07-hand_it_to_quimb.py)
 runs the conversion and prints the charges, the duals and the contracted amplitudes.
 
 ## Not here yet
@@ -334,7 +334,7 @@ list.
 ## Reference
 
 The format, the free functions and the full API are in
-[`docs/python/README.md`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/docs/python/README.md); the
+[`docs/python/README.md`](https://github.com/Algorithmiq/exa-dmrg/blob/main/docs/python/README.md); the
 engine calls are in [Python API](/api), and the fcisolver side in
 [PySCF interface](/pyscf). Gates:
 `just test tests/test_mps_io.py tests/test_mps_state.py tests/test_mps_dets.py tests/test_mps_engine_state.py tests/test_ci_to_mps.py`.

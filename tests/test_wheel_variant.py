@@ -37,7 +37,7 @@ class TestRewrite(unittest.TestCase):
     def setUp(self):
         self.set_variant = _load()
         self.text = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
-        if tomllib.loads(self.text)["project"]["name"] != "gpu_dmrg":
+        if tomllib.loads(self.text)["project"]["name"] != "exa_dmrg":
             # cibuildwheel's copy of a CUDA wheel's project, which set-variant.py rewrote
             self.skipTest("pyproject.toml is already a CUDA wheel's")
 
@@ -46,7 +46,7 @@ class TestRewrite(unittest.TestCase):
             with self.subTest(variant=variant):
                 pyproject = tomllib.loads(self.set_variant.rewrite(self.text, variant))
                 project = pyproject["project"]
-                self.assertEqual(project["name"], f"gpu-dmrg-{variant}")
+                self.assertEqual(project["name"], f"exa-dmrg-{variant}")
                 # the CUDA libraries are the dependency group of the variant, as uv.lock has them
                 group = pyproject["dependency-groups"][variant]
                 self.assertEqual(project["dependencies"][: len(group)], group)

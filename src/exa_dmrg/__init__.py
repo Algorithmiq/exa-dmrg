@@ -14,8 +14,8 @@
 
 """The compop GPU DMRG engine, its PySCF fcisolver interface, and the libraries under it.
 
-    from gpu_dmrg import Dmrg                         # the engine session
-    from gpu_dmrg import DMRGCI, DMRGSCF, DMRGCASCI   # the PySCF interface
+    from exa_dmrg import Dmrg                         # the engine session
+    from exa_dmrg import DMRGCI, DMRGSCF, DMRGCASCI   # the PySCF interface
 
 ``Dmrg`` and the engine's module functions (``overlap``, ``version``, ``config_fields``, ...)
 are attributes of the package. The compiled extension is loaded when one of them is first used.
@@ -29,12 +29,10 @@ The subpackages and modules stay importable by name for the code that works at t
     launch     the launcher and the communicator a run uses
     reorder    orbital-order algebra for analysis (the engine chooses and applies the order)
     fcidump    an active space written out for an external SCI solver
-    scf        an alias re-exporting ``gpu_dmrg.pyscf`` and the helpers above
+    scf        an alias re-exporting ``exa_dmrg.pyscf`` and the helpers above
 
 ``launch``, ``reorder`` and the ``state`` modules import neither ``pyscf`` nor ``_core`` at
 module scope.
-
-`gpu_dmrg_scf` is a top-level shim for ``gpu_dmrg.scf``.
 """
 
 from __future__ import annotations
@@ -46,7 +44,7 @@ from ._version import version_tuple as __version_tuple__
 from .analysis import analyze_convergence, rdm_energy_residual
 from .pyscf import DMRGCASCI, DMRGCI, DMRGSCF, spin_square, sync_orbitals
 
-# The wheels: `import gpu_dmrg._core` picks the extension of the MPI library mpi4py finds
+# The wheels: `import exa_dmrg._core` picks the extension of the MPI library mpi4py finds
 _mpi_abi.install()
 
 # Names the package forwards to the compiled engine module.

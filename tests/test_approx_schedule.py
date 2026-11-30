@@ -51,8 +51,8 @@ import numpy as np
 from _common import requires_engine
 from pyscf import gto, mcscf, scf
 
-from gpu_dmrg.pyscf import fcisolver
-from gpu_dmrg_scf import DMRGCI
+from exa_dmrg.pyscf import fcisolver
+from exa_dmrg.scf import DMRGCI
 
 NORB, NELEC = 4, (2, 2)
 

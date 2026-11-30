@@ -35,9 +35,9 @@ Every multi-rank gate in cpp/tests/CMakeLists.txt goes through this. It does thr
 
 Multi-node is not tied to one batch system. Two mechanisms cover the field: a resource-manager
 launcher that knows the allocation on its own (srun), and a hostfile handed to mpirun or mpiexec,
-which is what PBS, LSF and a bare cluster provide (GPU_DMRG_TEST_HOSTFILE names one directly). The
+which is what PBS, LSF and a bare cluster provide (EXA_DMRG_TEST_HOSTFILE names one directly). The
 candidates are probed in order, so a site whose flag spellings differ falls through to the next
-rather than failing the gate, and GPU_DMRG_TEST_MULTINODE=srun|hostfile forces one.
+rather than failing the gate, and EXA_DMRG_TEST_MULTINODE=srun|hostfile forces one.
 
 It still usually skips, because a cross-node layout has to be created from outside a container
 (`srun` wraps `singularity exec`, and an image ships no Slurm client), so a gate running inside
@@ -78,9 +78,9 @@ def _int_env(*names):
 
 
 # Where a batch system leaves the list of nodes this job owns, one host per line. Checked in
-# order, and GPU_DMRG_TEST_HOSTFILE first so a site with none of the others can still say what to use.
+# order, and EXA_DMRG_TEST_HOSTFILE first so a site with none of the others can still say what to use.
 HOSTFILE_ENV = (
-    "GPU_DMRG_TEST_HOSTFILE",
+    "EXA_DMRG_TEST_HOSTFILE",
     "PBS_NODEFILE",
     "LSB_DJOB_HOSTFILE",
     "HOSTFILE",
@@ -145,9 +145,9 @@ def multinode_launches(np_, nodes, launcher):
     returned in preference order and probed by the caller, so a site whose flag spellings differ
     falls through to the next rather than failing the gate.
 
-    GPU_DMRG_TEST_MULTINODE=srun|hostfile forces one mechanism.
+    EXA_DMRG_TEST_MULTINODE=srun|hostfile forces one mechanism.
     """
-    want = os.environ.get("GPU_DMRG_TEST_MULTINODE", "").strip().lower()
+    want = os.environ.get("EXA_DMRG_TEST_MULTINODE", "").strip().lower()
     per_node = -(-np_ // nodes)  # ceil, so an uneven split still fills
     out = []
 
@@ -168,7 +168,7 @@ def multinode_launches(np_, nodes, launcher):
         ]
         # Site-specific and overridable; an empty value asks srun for its own default rather than
         # forcing a PMI flavour that may not be built in.
-        pmi = os.environ.get("GPU_DMRG_TEST_SRUN_MPI", "pmix_v3")
+        pmi = os.environ.get("EXA_DMRG_TEST_SRUN_MPI", "pmix_v3")
         out.append(srun + (["--mpi=%s" % pmi] if pmi else []))
 
     path, _ = hostfile()

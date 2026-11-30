@@ -14,7 +14,7 @@
 
 """The memory report of a run (COMPOP_MEM_REPORT) and the check of its predictions.
 
-    from gpu_dmrg.analysis.memory import read_memory_report, prediction_gate
+    from exa_dmrg.analysis.memory import read_memory_report, prediction_gate
 
 A report holds one JSON object per line, ``{"run", "sweep", "dir", "bond", "phase", "space", "tag",
 "predicted", "measured", "kind"}`` in bytes. ``kind`` says what the predicted figure promises:

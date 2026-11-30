@@ -21,10 +21,10 @@ from typing import TYPE_CHECKING
 import numpy as np
 from pyscf import ao2mo as _ao2mo
 
-from gpu_dmrg.pyscf.spin import _is_unrestricted
+from exa_dmrg.pyscf.spin import _is_unrestricted
 
 if TYPE_CHECKING:
-    from gpu_dmrg.pyscf.fcisolver import CASObject
+    from exa_dmrg.pyscf.fcisolver import CASObject
 
 __all__ = ["rdm_energy_residual"]
 

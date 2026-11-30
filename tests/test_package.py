@@ -18,37 +18,22 @@ import importlib.metadata
 import io
 from pathlib import Path
 
-import pytest
 from pyscf import lib
 
-import gpu_dmrg as m
-from gpu_dmrg._engine import _core_location, _import_compop
+import exa_dmrg as m
+from exa_dmrg._engine import _core_location
 
 
 def test_version():
-    # the distribution that installed gpu_dmrg: gpu-dmrg, or a CUDA wheel. Looked up by name:
+    # the distribution that installed exa_dmrg: exa-dmrg, or a CUDA wheel. Looked up by name:
     # packages_distributions() reads the installed files, and an editable install lists none
     versions = []
-    for name in ("gpu-dmrg", "gpu-dmrg-cu12", "gpu-dmrg-cu13"):
+    for name in ("exa-dmrg", "exa-dmrg-cu12", "exa-dmrg-cu13"):
         try:
             versions.append(importlib.metadata.version(name))
         except importlib.metadata.PackageNotFoundError:
             continue
     assert versions == [m.__version__]
-
-
-def test_module_path_warns_at_the_line_that_passes_it():
-    with pytest.warns(FutureWarning, match="COMPOP_MODULEPATH") as record:
-        _import_compop("/some/build")
-    assert record[0].filename == __file__
-
-
-def test_compop_modulepath_warns_at_the_users_line(monkeypatch):
-    # through the package's lazy attributes: the frames of gpu_dmrg are skipped
-    monkeypatch.setenv("COMPOP_MODULEPATH", "/some/build")
-    with pytest.warns(FutureWarning, match="COMPOP_MODULEPATH") as record:
-        m.version()
-    assert record[0].filename == __file__
 
 
 def test_core_location_names_the_extension():

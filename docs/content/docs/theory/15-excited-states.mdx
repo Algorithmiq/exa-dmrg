@@ -60,16 +60,16 @@ the lowest eigenstates of that sector whatever their $S$.
 <Callout title="In the code">
 
 The roots of a bond are a `StateBlock`, $k$ centres and their weights
-([`cpp/include/compop/core/state_block.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/core/state_block.hpp)).
+([`cpp/include/compop/core/state_block.hpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/include/compop/core/state_block.hpp)).
 `run_weights`
-([`cpp/src/compop/sweep/driver.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/sweep/driver.cpp))
+([`cpp/src/compop/sweep/driver.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/sweep/driver.cpp))
 normalizes the caller's weights and `weighted_sum` (`state_block.hpp`) forms @eq-sa-energy.
 @eq-sa-rho is `decimate_sys_bs` and `decimate_env_bs` over a `StateBlock`, which accumulate each
 root into the same sector matrices with its weight
-([`cpp/src/compop/decimate/renorm_bs.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/decimate/renorm_bs.cpp)),
+([`cpp/src/compop/decimate/renorm_bs.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/decimate/renorm_bs.cpp)),
 in the spin-adapted mode as well.
 The reported energies and the convergence test are `ConvergenceMonitor`
-([`cpp/src/compop/sweep/convergence.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/sweep/convergence.cpp)).
+([`cpp/src/compop/sweep/convergence.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/sweep/convergence.cpp)).
 
 </Callout>
 
@@ -178,19 +178,19 @@ authority decides, and every restart is voted, so all ranks take the same steps.
 <Callout title="In the code">
 
 `davidson_block`
-([`cpp/src/compop/solver/davidson.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/solver/davidson.cpp))
+([`cpp/src/compop/solver/davidson.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/solver/davidson.cpp))
 runs @eq-block-rr to @eq-svqb over a `VectorSpace`
-([`cpp/include/compop/solver/vector_space.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/solver/vector_space.hpp)),
+([`cpp/include/compop/solver/vector_space.hpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/include/compop/solver/vector_space.hpp)),
 whose block operations (`project_block`, `subtract_block`, `gram_block`, `ritz_block`,
 `precondition_block`, `restart_block`) run on the device in
-[`cpp/src/compop/backend/gpu/davidson.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/backend/gpu/davidson.cu)
+[`cpp/src/compop/backend/gpu/davidson.cu`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/backend/gpu/davidson.cu)
 and on the host in
-[`cpp/src/compop/solver/davidson_host.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/solver/davidson_host.cpp).
+[`cpp/src/compop/solver/davidson_host.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/solver/davidson_host.cpp).
 `svqb` is @eq-svqb, `lowest_diagonal` and `cold_seed` are the cold start, and `dav_min_subspace`
 the $3k$ cap. `bond_solve` passes a `StateBlock` to the block solve
-([`cpp/src/compop/solver/bond_solve.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/solver/bond_solve.cpp)),
+([`cpp/src/compop/solver/bond_solve.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/solver/bond_solve.cpp)),
 and `BondStep::half` issues the near-degeneracy warning against `kRootGapWarn`
-([`cpp/src/compop/sweep/bond_step.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/sweep/bond_step.hpp)).
+([`cpp/src/compop/sweep/bond_step.hpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/sweep/bond_step.hpp)).
 
 </Callout>
 
@@ -238,16 +238,16 @@ and scatter kernels convert between the two around each apply.
 
 The interleaved layout is `PsiLayout::wide_pos`, with `pack_cols` / `unpack_cols` and
 `gather_wide` / `scatter_wide` for the conversions
-([`cpp/src/compop/matvec/psi_layout.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/matvec/psi_layout.cpp)).
+([`cpp/src/compop/matvec/psi_layout.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/matvec/psi_layout.cpp)).
 The Davidson side of a block apply is a `BlockLayout`, and an operator advertises its widest pass
 with `max_cols` and applies it with `apply_block_host` / `apply_block_device`
-([`cpp/include/compop/solver/linear_operator.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/solver/linear_operator.hpp)).
+([`cpp/include/compop/solver/linear_operator.hpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/include/compop/solver/linear_operator.hpp)).
 `GpuExecutor` takes `kcap` columns at most, one for a plan over row ranges of its blocks
 (`MatvecPlan::sub_blocks`), and rebinds its stage pointer arrays per column count
 (`bind_cols`,
-[`cpp/src/compop/backend/gpu/comp_bs.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/backend/gpu/comp_bs.cu)),
+[`cpp/src/compop/backend/gpu/comp_bs.cu`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/backend/gpu/comp_bs.cu)),
 and `HostExecutor` runs the same layout with BLAS
-([`cpp/src/compop/matvec/host_exec.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/matvec/host_exec.cpp)).
+([`cpp/src/compop/matvec/host_exec.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/matvec/host_exec.cpp)).
 
 </Callout>
 
@@ -295,14 +295,14 @@ one column at a time.
 
 @eq-dav-bytes is `dav_working_bytes`, with `dav_device_bytes` and `dav_peak_bytes` for the
 allocation and its peak and `dav_fit_dim` for its inverse
-([`cpp/include/compop/solver/davidson.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/solver/davidson.hpp)).
+([`cpp/include/compop/solver/davidson.hpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/include/compop/solver/davidson.hpp)).
 The ladder @eq-kcap is `plan_solve` for $k > 1$ roots, which fills `SolvePlan::kcap`
-([`cpp/include/compop/memory/budget.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/memory/budget.hpp))
+([`cpp/include/compop/memory/budget.hpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/include/compop/memory/budget.hpp))
 from the figures `agree_solve` collected, and `plan_host_kcap` is the ladder of the host solve
-([`cpp/src/compop/memory/planner.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/memory/planner.cpp)).
+([`cpp/src/compop/memory/planner.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/memory/planner.cpp)).
 The device solver reports that the subspace does not fit by a `GpuDavidsonFallback`, which
 `device_attempt` turns into the host solve on all ranks
-([`cpp/src/compop/solver/bond_solve.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/solver/bond_solve.cpp)).
+([`cpp/src/compop/solver/bond_solve.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/solver/bond_solve.cpp)).
 
 </Callout>
 
@@ -320,11 +320,11 @@ in the same pass ([chapter 13](/theory/13-measurements#sec-roots-measure)).
 <Callout title="In the code">
 
 `StartState::seed` fits the retained roots to the run
-([`cpp/src/compop/sweep/start_state.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/sweep/start_state.cpp)),
+([`cpp/src/compop/sweep/start_state.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/sweep/start_state.cpp)),
 `ChainStore::save_guess`, `load_guess` and `drop_guesses_from` keep the warm starts of each root
-([`cpp/src/compop/sweep/chain_store.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/sweep/chain_store.cpp)),
+([`cpp/src/compop/sweep/chain_store.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/sweep/chain_store.cpp)),
 and `Session::restart` takes the new root count and weights
-([`cpp/src/compop/api/session.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/api/session.cpp)).
+([`cpp/src/compop/api/session.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/api/session.cpp)).
 
 </Callout>
 
@@ -343,4 +343,4 @@ and `Session::restart` takes the new root count and weights
 | block apply interface | | `LinearOperator::max_cols`, `apply_block_host`, `apply_block_device`, `BlockLayout` | `cpp/include/compop/solver/linear_operator.hpp` |
 | Davidson memory, `kcap` ladder | @eq-dav-bytes, @eq-kcap | `dav_working_bytes`, `dav_peak_bytes`, `dav_fit_dim`, `plan_solve`, `plan_host_kcap`, `SolvePlan::kcap`, `GpuDavidsonFallback` | `cpp/include/compop/solver/davidson.hpp`, `cpp/src/compop/memory/planner.cpp`, `cpp/include/compop/memory/budget.hpp` |
 | roots across a run, restart with another $k$ | | `StartState::seed`, `ChainStore::save_guess` / `drop_guesses_from`, `Session::restart` | `cpp/src/compop/sweep/start_state.cpp`, `cpp/src/compop/sweep/chain_store.cpp`, `cpp/src/compop/api/session.cpp` |
-| Python surface | | `Dmrg(nroots=, weights=)`, `energies`, `weights`, `export_states`, `DMRGCI(nroots, weights)` | `cpp/bindings/module.cpp`, `src/gpu_dmrg/pyscf/fcisolver.py` |
+| Python surface | | `Dmrg(nroots=, weights=)`, `energies`, `weights`, `export_states`, `DMRGCI(nroots, weights)` | `cpp/bindings/module.cpp`, `src/exa_dmrg/pyscf/fcisolver.py` |

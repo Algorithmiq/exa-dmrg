@@ -1,6 +1,6 @@
 # When going open source
 
-Repositories are private by default, and so is `gpu-dmrg`. This page lists what
+Repositories are private by default, and so is `exa-dmrg`. This page lists what
 to do when the project, or one of its packages, is to be published openly. The template
 doesn't generate publishing to public PyPI: whether a package goes there is decided case
 by case, as described below. The rules come from the SDLC and the Secure Development
@@ -80,7 +80,7 @@ Every public repository has a `SECURITY.md` and GitHub's private vulnerability r
 turned on (repository settings, Code security), so that people can report problems
 without disclosing them. We reply within 5 business days. The `SECURITY.md` of AEGISS is
 a short example: it asks to report through
-`https://github.com/Algorithmiq/gpu-dmrg/security/advisories/new` and not to open
+`https://github.com/Algorithmiq/exa-dmrg/security/advisories/new` and not to open
 a public issue. For a vulnerability in a public package, publish a GitHub security
 advisory with the fixed version.
 

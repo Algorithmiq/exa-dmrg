@@ -1,6 +1,6 @@
 # The C++ extension
 
-`gpu-dmrg` has a C++ extension, the Python module `gpu_dmrg._core`, built with
+`exa-dmrg` has a C++ extension, the Python module `exa_dmrg._core`, built with
 [nanobind], [scikit-build-core] and CMake. It uses Python's stable ABI (abi3): one wheel per
 platform serves Python 3.11 and later. That needs nanobind's [split mode](#split-mode), which has limits.
 
@@ -8,15 +8,15 @@ platform serves Python 3.11 and later. That needs nanobind's [split mode](#split
 
 | Path | What it is |
 |---|---|
-| `CMakeLists.txt` | The project: the C++ standard (`20`, the answer `cxx_standard`), hidden symbols, the option `GPU_DMRG_BUILD_TESTS`. |
+| `CMakeLists.txt` | The project: the C++ standard (`20`, the answer `cxx_standard`), hidden symbols, the option `EXA_DMRG_BUILD_TESTS`. |
 | `CMakePresets.json` | The presets `extension`, `cpp-tests`, `cpp-sanitizers`, `cpp-tsan` and `cpp-coverage` (see [Presets](#presets-and-the-c-tests)). |
 | `cmake/CompilerFlags.cmake`, `cmake/BuildTypeFlags.cmake` | The warnings and the frame pointers, and the flags of the build types (see [Compiler flags](#compiler-flags)). |
 | `cmake/Sanitizers.cmake` | The sanitizer profiles (see [Sanitizers](#sanitizers-and-clang-tidy)). |
 | `cpp/CMakeLists.txt`, `cpp/include/compop/`, `cpp/src/compop/` | The engine `compop`, the C++ library without Python. Every directory has a `CMakeLists.txt` that adds its own files to the target with `target_sources`: the public headers to the file set `headers` (base `cpp/include`), the sources, and the headers private to the engine to the file set `private_headers` (base `cpp/src`). A new file goes in the `CMakeLists.txt` of its directory. |
 | `cpp/bindings/module.cpp` | The nanobind module `_core`, with the docstrings. |
 | `cpp/tests/` | The C++ unit tests: plain programs, with the checks of `test_util.hpp`. |
-| `src/gpu_dmrg/_core.pyi` | The type stub of the module. Generated: don't edit it. |
-| `src/gpu_dmrg/__init__.py` | The public API. It re-exports the names of `_core`, so the API reference documents them. |
+| `src/exa_dmrg/_core.pyi` | The type stub of the module. Generated: don't edit it. |
+| `src/exa_dmrg/__init__.py` | The public API. It re-exports the names of `_core`, so the API reference documents them. |
 | `tests/test_compiled.py` | The Python tests of the module. |
 | `.clang-format`, `.gersemirc`, `.clang-tidy` | The settings of the formatters and of clang-tidy. |
 
@@ -39,13 +39,13 @@ uv deletes after the build, so an editor can't find `<nanobind/nanobind.h>` in `
 against the nanobind of the project environment instead (until uv rebuilds):
 
 ```
-uv sync --reinstall-package gpu-dmrg -C cmake.define.nanobind_DIR="$(uv run --no-sync python -m nanobind --cmake_dir)"
+uv sync --reinstall-package exa-dmrg -C cmake.define.nanobind_DIR="$(uv run --no-sync python -m nanobind --cmake_dir)"
 ```
 
 uv rebuilds when a cache key changes. `[tool.uv] cache-keys` lists `pyproject.toml`, the CMake
 files, the C++ sources and headers of `cpp/` (`.h`, `.hpp`, `.inl`, `.cpp`, `.cc`, `.cxx`), and
 the git tags (the version). Add any other kind of file that you add to the build. uv doesn't see
-a change of compiler or flags: after one, run `uv sync --reinstall-package gpu_dmrg`.
+a change of compiler or flags: after one, run `uv sync --reinstall-package exa_dmrg`.
 
 The build needs a C++ compiler on the `PATH`. CMake and Ninja come from PyPI when the machine has
 none. See [The toolchain](#the-toolchain).
@@ -57,11 +57,11 @@ they test the Release build that users get, and the engine is compiled once for 
 C++ tests.
 
 ```
-GPU_DMRG_BUILD_TESTS=ON just build
+EXA_DMRG_BUILD_TESTS=ON just build
 just test-cpp
 ```
 
-With `GPU_DMRG_BUILD_TESTS=ON`, `uv sync` also builds the tests, and the MPO engine of
+With `EXA_DMRG_BUILD_TESTS=ON`, `uv sync` also builds the tests, and the MPO engine of
 `packages/mpo/` with its C++ tests (ctest label `mpo`); uv rebuilds when the variable changes, and a
 plain `just build` leaves them out again. The test preset `extension` runs them, without the tests
 labelled `long`. Never configure that preset: scikit-build-core configures the tree, with Python
@@ -92,7 +92,7 @@ cmake --build --preset cpp-tests
 ctest --preset cpp-tests
 ```
 
-`GPU_DMRG_BUILD_TESTS` is `OFF` by default, so a plain `uv sync` and the wheel builds never compile
+`EXA_DMRG_BUILD_TESTS` is `OFF` by default, so a plain `uv sync` and the wheel builds never compile
 the tests. The tests use no framework: each is a program that returns non-zero when one of the
 checks of `cpp/tests/test_util.hpp` (`CHECK`, `CHECK_CLOSE`) fails.
 
@@ -106,7 +106,7 @@ The analyses that run in CI when the C++ code changes, the sanitizers and clang-
 
 ## Sanitizers and clang-tidy
 
-**Sanitizers.** The cache variable `GPU_DMRG_SANITIZER` selects a profile for the
+**Sanitizers.** The cache variable `EXA_DMRG_SANITIZER` selects a profile for the
 targets of the project. nanobind is built without it.
 
 | Value | What it does |
@@ -162,15 +162,15 @@ runs the C++ tests with `cpp-sanitizers` (`just asan-ubsan-cpp`), then the Pytho
 
 ```
 export CXX="${CXX:-g++}"  # any GCC, e.g. g++-14: the runtimes preloaded below are its own
-SKBUILD_CMAKE_DEFINE=GPU_DMRG_SANITIZER=asan-ubsan SKBUILD_CMAKE_BUILD_TYPE=Debug \
-  uv sync --reinstall-package gpu-dmrg
+SKBUILD_CMAKE_DEFINE=EXA_DMRG_SANITIZER=asan-ubsan SKBUILD_CMAKE_BUILD_TYPE=Debug \
+  uv sync --reinstall-package exa-dmrg
 LD_PRELOAD="$("$CXX" -print-file-name=libasan.so):$("$CXX" -print-file-name=libstdc++.so.6)" \
   ASAN_OPTIONS=detect_leaks=0:detect_stack_use_after_return=1:halt_on_error=1 \
   UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
   uv run --no-sync pytest --capture=no
 ```
 
-The recipe leaves the sanitizer build installed: `just build --reinstall-package gpu-dmrg`
+The recipe leaves the sanitizer build installed: `just build --reinstall-package exa-dmrg`
 restores the normal build. uv doesn't see a change of flags, hence `--reinstall-package`. On macOS, build with Apple Clang (without `CXX=g++`) and run the tests with
 `DYLD_INSERT_LIBRARIES="$(clang -print-file-name=libclang_rt.asan_osx_dynamic.dylib)"
 ASAN_OPTIONS=... .venv/bin/python -m pytest --capture=no`. That interpreter isn't stripped of the
@@ -224,16 +224,16 @@ The job uploads `coverage-cpp-cobertura.xml` to Codecov.
 
 To measure on your machine, on Linux (the DevContainer, for example), run `just coverage`. It writes
 `coverage.xml`, `coverage-cpp.xml` and `coverage-cpp-cobertura.xml`, and leaves the Coverage build installed:
-`just build --reinstall-package gpu-dmrg` restores the normal build. The recipe does:
+`just build --reinstall-package exa-dmrg` restores the normal build. The recipe does:
 
 ```
-CXX=g++ SKBUILD_CMAKE_BUILD_TYPE=Coverage uv sync --reinstall-package gpu-dmrg
+CXX=g++ SKBUILD_CMAKE_BUILD_TYPE=Coverage uv sync --reinstall-package exa-dmrg
 uv run pytest
 cmake --preset cpp-coverage && cmake --build --preset cpp-coverage && ctest --preset cpp-coverage
 uv run --group cpp-analysis gcovr --filter '^cpp/' --exclude '^cpp/tests/' --html-details coverage-cpp.html build
 ```
 
-Run `uv sync --reinstall-package gpu-dmrg` again to get the normal build back. Skip the first
+Run `uv sync --reinstall-package exa-dmrg` again to get the normal build back. Skip the first
 two commands to measure the C++ tests alone. On macOS, GCC can't load the extension (see
 [The toolchain](#the-toolchain)), so run the last two commands with a GCC from Homebrew or Nix and
 give gcovr its `gcov` (`--gcov-executable gcov-15`).
@@ -258,22 +258,22 @@ To replace the flags of a build type, pass `-DCMAKE_CXX_FLAGS_RELEASE=...` to CM
 that you build), or `-C cmake.define.CMAKE_CXX_FLAGS_RELEASE=...` to `uv sync`. To add flags to
 every build type, set `CXXFLAGS`.
 
-**Warnings.** The library `gpu_dmrg::compiler_flags` has `-Wall -Wextra -Wconversion` and a few
-more. Every target of the project calls `gpu_dmrg_configure_target(<target>)`, which links
+**Warnings.** The library `exa_dmrg::compiler_flags` has `-Wall -Wextra -Wconversion` and a few
+more. Every target of the project calls `exa_dmrg_configure_target(<target>)`, which links
 it. Do the same for a new target. nanobind doesn't get these flags.
 
-**Warnings as errors.** The option `GPU_DMRG_WARNINGS_AS_ERRORS` sets CMake's
+**Warnings as errors.** The option `EXA_DMRG_WARNINGS_AS_ERRORS` sets CMake's
 `COMPILE_WARNING_AS_ERROR` (`-Werror`) on the same targets, and
 `cmake --compile-no-warning-as-error` overrides it for one build. It is `OFF` by default, so a
 newer compiler's warning doesn't fail `uv sync` or a wheel build. The presets turn it `ON`, so the C++ tests fail on a warning in `cpp/include`, `cpp/src` and
 `cpp/tests`. Only `uv sync` builds the bindings. To check them:
 
 ```
-uv sync --reinstall-package gpu_dmrg -C cmake.define.GPU_DMRG_WARNINGS_AS_ERRORS=ON
+uv sync --reinstall-package exa_dmrg -C cmake.define.EXA_DMRG_WARNINGS_AS_ERRORS=ON
 ```
 
 **A flag for one target.** Fix the code first. Otherwise add the flag after the
-`gpu_dmrg_configure_target` call of that target:
+`exa_dmrg_configure_target` call of that target:
 
 ```
 target_compile_options(<target> PRIVATE -Wno-<warning>)
@@ -302,7 +302,7 @@ code is not affected. An upstream request to build the wheel with frame pointers
 
 ## The type stub
 
-nanobind's `stubgen` generates `src/gpu_dmrg/_core.pyi` from the signatures and docstrings of
+nanobind's `stubgen` generates `src/exa_dmrg/_core.pyi` from the signatures and docstrings of
 `cpp/bindings/module.cpp` (write them in Google style). The stub is committed, so type checkers,
 editors and the API reference see the compiled API without a build. The `nanobind` package is in
 the `dev` group for this.
@@ -310,8 +310,8 @@ the `dev` group for this.
 Regenerate and format it when `module.cpp` changes, and commit the result. `just stub` does:
 
 ```
-uv run python -m nanobind.stubgen --module gpu_dmrg._core --output-file src/gpu_dmrg/_core.pyi
-uv run prek run --files src/gpu_dmrg/_core.pyi
+uv run python -m nanobind.stubgen --module exa_dmrg._core --output-file src/exa_dmrg/_core.pyi
+uv run prek run --files src/exa_dmrg/_core.pyi
 ```
 
 The `lint` workflow runs `just stub` on every pull request and fails when the result differs.
@@ -379,13 +379,13 @@ as a test:
 
 | Package | Platform | Runner |
 |---|---|---|
-| `gpu-dmrg` | Linux x86_64 | `ubuntu-26.04` |
-| `gpu-dmrg` | Linux aarch64 | `ubuntu-26.04-arm` |
-| `gpu-dmrg` | macOS arm64 (15.0 or newer) | `macos-15` |
-| `gpu-dmrg-cu12`, `gpu-dmrg-cu13` | Linux x86_64 | `ubuntu-26.04` |
-| `gpu-dmrg-cu12`, `gpu-dmrg-cu13` | Linux aarch64 (GH200) | `ubuntu-26.04-arm` |
+| `exa-dmrg` | Linux x86_64 | `ubuntu-26.04` |
+| `exa-dmrg` | Linux aarch64 | `ubuntu-26.04-arm` |
+| `exa-dmrg` | macOS arm64 (15.0 or newer) | `macos-15` |
+| `exa-dmrg-cu12`, `exa-dmrg-cu13` | Linux x86_64 | `ubuntu-26.04` |
+| `exa-dmrg-cu12`, `exa-dmrg-cu13` | Linux aarch64 (GH200) | `ubuntu-26.04-arm` |
 
-`GPU_DMRG_WHEEL_VARIANT` (`cpu`, `cu12` or `cu13`) picks the package:
+`EXA_DMRG_WHEEL_VARIANT` (`cpu`, `cu12` or `cu13`) picks the package:
 `tools/cibw/set-variant.py` renames it in cibuildwheel's copy of the project and adds NVIDIA's
 wheels of the CUDA libraries to its dependencies. The x86_64 CUDA wheels have machine code for
 the architectures 75, 80 and 90 (T4, A100, H100), the aarch64 ones, for the GH200, for 90 only
@@ -393,7 +393,7 @@ the architectures 75, 80 and 90 (T4, A100, H100), the aarch64 ones, for the GH20
 a newer GPU compiles. `build-dist.yml` runs the tests of the x86_64 ones on the T4 runners, and
 those of the aarch64 ones on the CPU only: there is no arm GPU runner. Every wheel has the
 extension once per MPI ABI family, `_core.mpich` and
-`_core.openmpi`, and `src/gpu_dmrg/_mpi_abi.py` imports the one that matches the MPI library
+`_core.openmpi`, and `src/exa_dmrg/_mpi_abi.py` imports the one that matches the MPI library
 of mpi4py. `tools/cibw/check_wheel.py` audits every repaired wheel: what it links, what it
 bundles (neither MPI nor CUDA) and its RPATHs.
 
@@ -425,7 +425,7 @@ git checkout with the tags, which give the version:
 
 ```
 uvx cibuildwheel --platform linux
-GPU_DMRG_WHEEL_VARIANT=cu12 uvx cibuildwheel --platform linux --archs x86_64  # a CUDA wheel
+EXA_DMRG_WHEEL_VARIANT=cu12 uvx cibuildwheel --platform linux --archs x86_64  # a CUDA wheel
 ```
 
 The wheel is in `wheelhouse/`. `uvx cibuildwheel --print-build-identifiers` shows what would be

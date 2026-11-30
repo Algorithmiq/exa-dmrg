@@ -39,7 +39,7 @@ DMRGResult run_dispatch(const FCIDUMP& fd, int n_elec, int two_sz, const DMRGPar
 } // namespace
 
 NB_MODULE(_dmrg_mpo, m) {
-    m.doc() = "gpu-dmrg MPO engine: Block2-like MPO/MPS DMRG (CPU, SZ symmetry)";
+    m.doc() = "exa-dmrg MPO engine: Block2-like MPO/MPS DMRG (CPU, SZ symmetry)";
     m.def("version", &mpo::version, "Return the library version string.");
 
     nb::class_<DMRGParams>(m, "DMRGParams")

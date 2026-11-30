@@ -27,7 +27,7 @@ import time
 import numpy as np
 from pyscf import ao2mo, fci, gto, scf
 
-from gpu_dmrg import _core as q
+from exa_dmrg import _core as q
 
 M, SW = 30, 20
 

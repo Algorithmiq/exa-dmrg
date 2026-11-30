@@ -70,7 +70,7 @@ def cell():
 
 
 def session(cell, **kw):
-    from gpu_dmrg import _core
+    from exa_dmrg import _core
 
     return _core.Dmrg(
         cell["h1e"], cell["eri"], cell["ecore"], cell["nelec"], 0, gpu=True, **kw

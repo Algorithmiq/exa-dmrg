@@ -14,7 +14,7 @@
 
 """Benchmark: triangular N3 (STO-3G, 15 orbitals) in SZ symmetry.
 
-Runs the identical calculation in Block2 and in gpu-dmrg (block-sparse SZ),
+Runs the identical calculation in Block2 and in exa-dmrg (block-sparse SZ),
 comparing the time to build the MPO and to run the sweeps. Run inside the
 container:
     PYTHONPATH=build/mpo python -u packages/mpo/examples/bench_n3.py
@@ -85,8 +85,8 @@ try:
 except Exception as ex:  # noqa: BLE001 -- a benchmark reports the failure and goes on
     print("Block2 failed:", repr(ex), flush=True)
 
-# ---------------- gpu-dmrg (block-sparse SZ) ----------------
-print("\n=== gpu-dmrg (block-sparse SZ) ===", flush=True)
+# ---------------- exa-dmrg (block-sparse SZ) ----------------
+print("\n=== exa-dmrg (block-sparse SZ) ===", flush=True)
 p = _dmrg.DMRGParams()
 p.max_bond_dim = BD
 p.n_sweeps = NSW
@@ -104,7 +104,7 @@ r = _dmrg.run_dmrg(
     p,
 )
 t_tot = time.time() - t
-print(f"gpu-dmrg: total {t_tot:.2f}s | E={r.energy:.8f} | chi={r.max_bond}", flush=True)
+print(f"exa-dmrg: total {t_tot:.2f}s | E={r.energy:.8f} | chi={r.max_bond}", flush=True)
 
 if e_b2 is not None:
     print(f"\nE(ours) - E(Block2) = {r.energy - e_b2:.2e}", flush=True)

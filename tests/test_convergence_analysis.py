@@ -27,7 +27,7 @@ import numpy as np
 from _common import requires_engine
 from pyscf import gto, mcscf, scf
 
-from gpu_dmrg_scf import DMRGCASCI, DMRGSCF, analyze_convergence, rdm_energy_residual
+from exa_dmrg.scf import DMRGCASCI, DMRGSCF, analyze_convergence, rdm_energy_residual
 
 
 def _rhf(atom, basis, spin=0):

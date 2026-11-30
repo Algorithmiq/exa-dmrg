@@ -26,8 +26,8 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 from pyscf.lib import logger
 
-from gpu_dmrg.pyscf.fcisolver import DMRGCI, CASObject
-from gpu_dmrg.pyscf.spin import spin_square
+from exa_dmrg.pyscf.fcisolver import DMRGCI, CASObject
+from exa_dmrg.pyscf.spin import spin_square
 
 from .residual import rdm_energy_residual
 

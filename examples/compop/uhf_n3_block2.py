@@ -33,7 +33,7 @@ import time
 import numpy as np
 from pyscf import ao2mo, gto, scf
 
-from gpu_dmrg import _core as q
+from exa_dmrg import _core as q
 
 BD, NSW = int(os.getenv("N3_BD", "300")), 5  # override the bond dimension with N3_BD
 

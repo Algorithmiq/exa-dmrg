@@ -9,7 +9,7 @@ namespace `mpo`), so the main engine can change without touching it. Build and t
 root of the repository, with
 
 ```bash
-cmake --preset cpp-tests -DGPU_DMRG_BUILD_MPO=ON
+cmake --preset cpp-tests -DEXA_DMRG_BUILD_MPO=ON
 cmake --build --preset cpp-tests
 ctest --preset cpp-tests -L mpo
 ```

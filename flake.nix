@@ -1,5 +1,5 @@
 {
-  description = "gpu-dmrg: development shell";
+  description = "exa-dmrg: development shell";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 

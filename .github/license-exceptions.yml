@@ -6,7 +6,7 @@
 # on that line, without a colon followed by a space: the action reads the file line by
 # line, and the file is plain YAML. See docs/developer-guide/sbom-and-licenses.md
 # NVIDIA's CUDA libraries, under NVIDIA's proprietary license (the CUDA EULA) or without a
-# declared license. Only the CUDA wheels (gpu-dmrg-cu12, gpu-dmrg-cu13) depend on them, the
+# declared license. Only the CUDA wheels (exa-dmrg-cu12, exa-dmrg-cu13) depend on them, the
 # dependency groups cu12 and cu13; pip installs them from PyPI, and the project neither
 # bundles nor modifies them.
 cuda-toolkit: NVIDIA's metapackage of the CUDA libraries, which declares no license - a runtime dependency of the CUDA wheels, installed from PyPI and not redistributed

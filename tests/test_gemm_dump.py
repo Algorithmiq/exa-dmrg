@@ -60,7 +60,7 @@ def ham():
 
 
 def solve(ham, sym: str, tuning: dict) -> float:
-    from gpu_dmrg import _core as q
+    from exa_dmrg import _core as q
 
     h1, g2, ecore = ham
     kw = {"gpu": True, "gpu_device": 0, "profiling": 1, "tuning": tuning}
@@ -72,7 +72,7 @@ def solve(ham, sym: str, tuning: dict) -> float:
 
 
 def replay_binary():
-    from gpu_dmrg import _core as q
+    from exa_dmrg import _core as q
 
     path = os.path.join(
         os.path.dirname(os.path.abspath(q.__file__)), "compop_gemm_replay"

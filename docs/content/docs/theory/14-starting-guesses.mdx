@@ -94,11 +94,11 @@ order of the caller.
 
 @eq-order-k is `exchange_interaction_matrix`, and `fiedler_order` solves for the Fiedler
 vector of @eq-order-laplacian with the sign rule `canonical_fiedler_sign`
-([`cpp/src/compop/core/reorder.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/core/reorder.cpp)).
+([`cpp/src/compop/core/reorder.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/core/reorder.cpp)).
 The option is `ReorderOptions` with the modes `ReorderMode` (`"off"`, `"fiedler"`,
 `"fiedler-mi"` or an explicit list), `permute_orbitals` applies an order to the integrals and
 `to_orbital_order` returns results to the order of the caller. `Session::resolve_order`
-([`cpp/src/compop/api/session.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/api/session.cpp))
+([`cpp/src/compop/api/session.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/api/session.cpp))
 determines the order of a session, including the preliminary calculation of the second
 variant.
 The use from PySCF is described in [Orbital reordering](/pyscf#sec-reorder).
@@ -150,10 +150,10 @@ on the wrong sectors. The value 0 means `max_bond`.
 <Callout title="In the code">
 
 `lowest_h_eigvecs`
-([`cpp/src/compop/sweep/seed.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/sweep/seed.cpp))
+([`cpp/src/compop/sweep/seed.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/sweep/seed.cpp))
 implements @eq-warmup-mu and the selection, called by `BlockHSeeder` with the target
 @eq-warmup-target
-([`cpp/src/compop/sweep/warmup.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/sweep/warmup.cpp)).
+([`cpp/src/compop/sweep/warmup.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/sweep/warmup.cpp)).
 In a spin-adapted run `BlockHSeeder` selects multiplets and in addition excludes the block
 spins above `SymmetryRules::spin_cap`, which cannot be coupled to the target
 ([chapter 16](/theory/16-spin-adaptation#sec-su2-bond)).
@@ -200,13 +200,13 @@ Which of the last two applies depends on the half sweep the state ended with
 <Callout title="In the code">
 
 `StartState::of`
-([`cpp/src/compop/sweep/start_state.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/sweep/start_state.cpp))
+([`cpp/src/compop/sweep/start_state.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/sweep/start_state.cpp))
 determines the kind (`StartKind`: `Fresh`, `Resume`, `TrialEnv`, `TrialSys`) and refuses a
 state of another system or symmetry. `StartState::seed` hands the retained wavefunction to
 the first bond as its starting guess. `ChainSeeder`
-([`cpp/src/compop/sweep/warmup.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/sweep/warmup.cpp))
+([`cpp/src/compop/sweep/warmup.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/sweep/warmup.cpp))
 supplies given isometries to the warm-up in place of the selection. `Session::restart`
-([`cpp/src/compop/api/session.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/api/session.cpp))
+([`cpp/src/compop/api/session.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/api/session.cpp))
 is the entry for new integrals. Its use in an orbital optimization is described in
 [MPS restart across macroiterations](/pyscf#sec-restart).
 
@@ -233,10 +233,10 @@ usual.
 <Callout title="In the code">
 
 `Session::trial_mps`
-([`cpp/src/compop/api/session.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/api/session.cpp))
+([`cpp/src/compop/api/session.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/api/session.cpp))
 takes a `state::Mps`, checks it with `state::validate` and converts its site tensors with
 `state::to_blockc`
-([`cpp/src/compop/state/mps.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/state/mps.cpp)).
+([`cpp/src/compop/state/mps.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/state/mps.cpp)).
 The gauge of the state decides between the two kinds of start. `Session::export_isometries`
 returns the isometries of the retained state in the same form.
 
@@ -286,7 +286,7 @@ The conversion is the Python function `dets_to_mps`, which implements @eq-ci-svd
 `ci_encoding` turns the CI vector of PySCF into configurations and applies the sign,
 `cisd_dets` and `ci_to_dets` select the configurations, and `mps_env_isometries` returns the
 result as isometries for `trial_mps()`
-([`src/gpu_dmrg/state/ci.py`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/gpu_dmrg/state/ci.py)).
+([`src/exa_dmrg/state/ci.py`](https://github.com/Algorithmiq/exa-dmrg/blob/main/src/exa_dmrg/state/ci.py)).
 The option `ci_guess` of the PySCF interface performs the CI calculation and the conversion
 ([CI starting guess](/pyscf#sec-ciguess)). It is available for U(1) calculations. When
 a retained state is available as well, the run starts from the retained state.
@@ -319,11 +319,11 @@ write never leaves a damaged checkpoint.
 <Callout title="In the code">
 
 `Checkpointer`
-([`cpp/src/compop/sweep/checkpoint.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/sweep/checkpoint.cpp))
+([`cpp/src/compop/sweep/checkpoint.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/sweep/checkpoint.cpp))
 writes after each half sweep, called from `BondStep::half`, and `save_retained` writes a
 retained state. The files are written by `write_isometry_dir` and the energy record is
 `EnergyRecord` with the checksum `integral_fingerprint` and the test `continued_by`
-([`cpp/src/compop/store/serialize.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/store/serialize.cpp)).
+([`cpp/src/compop/store/serialize.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/store/serialize.cpp)).
 The same file holds the formats of the scratch files of
 [chapter 10](/theory/10-memory#sec-mem-ooc): `write_renorm_block`, `write_blockc` and
 `write_dotblockvec`. The session calls are `Session::save_isometries`,
@@ -353,6 +353,6 @@ available.
 | kinds of start | | `StartState`, `StartKind`, `ChainSeeder` | `cpp/src/compop/sweep/start_state.cpp`, `cpp/src/compop/sweep/warmup.cpp` |
 | retained state, new Hamiltonian | | `Session::restart` | `cpp/src/compop/api/session.cpp` |
 | matrix product state from outside | | `Session::trial_mps`, `Session::export_isometries`, `state::validate`, `state::to_blockc` | `cpp/src/compop/api/session.cpp`, `cpp/src/compop/state/mps.cpp` |
-| CI wavefunction | @eq-ci-svd | `dets_to_mps`, `ci_encoding`, `cisd_dets`, `ci_to_dets`, `mps_env_isometries` | `src/gpu_dmrg/state/ci.py` |
+| CI wavefunction | @eq-ci-svd | `dets_to_mps`, `ci_encoding`, `cisd_dets`, `ci_to_dets`, `mps_env_isometries` | `src/exa_dmrg/state/ci.py` |
 | checkpoints and saved states | | `Checkpointer`, `Session::save_isometries`, `Session::set_checkpoint`, `Session::trial_isometries` | `cpp/src/compop/sweep/checkpoint.cpp`, `cpp/src/compop/api/session.cpp` |
 | files | | `write_isometry_dir`, `EnergyRecord`, `integral_fingerprint`, `write_renorm_block`, `write_blockc`, `write_dotblockvec` | `cpp/src/compop/store/serialize.cpp` |

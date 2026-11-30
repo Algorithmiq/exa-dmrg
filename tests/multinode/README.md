@@ -1,7 +1,7 @@
 # Multi-node gates
 
 Every multi-rank gate in `cpp/tests/CMakeLists.txt` runs on **one node**, because `mpirun -n 2`
-cannot do otherwise. These gates add the cross-node layout. [#25](https://github.com/Algorithmiq/gpu-dmrg/issues/25)
+cannot do otherwise. These gates add the cross-node layout. [#25](https://github.com/Algorithmiq/exa-dmrg/issues/25)
 was first seen here, a deadlock in the default P/Q mode and a wrong energy that passed every
 cross-rank consistency check, but it follows the rank count rather than the layout:
 `compop_sweep_gpu_np6` and `parentless_grow_2rank` reproduce both on one card.
@@ -15,7 +15,7 @@ srun --mpi=pmix_v3 -N 2 --ntasks-per-node 4   singularity exec --nv image.sif   
 └──────────── makes the layout ────────────┘  └────────── runs in it ─────────┘
 ```
 
-never the other way round — a container image ships no batch-system client (`gpu_dmrg.sif` has
+never the other way round — a container image ships no batch-system client (`exa_dmrg.sif` has
 `mpirun` and `mpiexec`, and no `srun`, `sbatch` or `scontrol`). So a ctest gate running *inside*
 the image cannot create a cross-node layout at all.
 
@@ -33,9 +33,9 @@ Neither half is tied to one batch system. Two mechanisms cover the field, tried 
 | mechanism | when it applies | what it runs |
 |---|---|---|
 | resource-manager launcher | `srun` on `PATH` and a Slurm allocation of at least the requested nodes | `srun --nodes N --ntasks-per-node T` |
-| hostfile | a file naming at least the requested hosts, from `GPU_DMRG_TEST_HOSTFILE`, `PBS_NODEFILE` or `LSB_DJOB_HOSTFILE` | `mpirun --hostfile ... --map-by ppr:T:node` |
+| hostfile | a file naming at least the requested hosts, from `EXA_DMRG_TEST_HOSTFILE`, `PBS_NODEFILE` or `LSB_DJOB_HOSTFILE` | `mpirun --hostfile ... --map-by ppr:T:node` |
 
-`GPU_DMRG_TEST_MULTINODE=srun|hostfile` forces one. The ctest gates probe each candidate spelling
+`EXA_DMRG_TEST_MULTINODE=srun|hostfile` forces one. The ctest gates probe each candidate spelling
 with `true` before using it, so a launcher that rejects the OpenMPI flags falls through to the
 MPICH ones rather than failing the gate.
 
@@ -49,7 +49,7 @@ tests/multinode/run.sh --nodes 2 --tasks-per-node 4 --hostfile ~/hosts.txt
 
 From a batch script, **not** under `srun`: `run.sh` opens its own steps and nesting deadlocks on
 the allocation. `slurm.sbatch` next to this file is a worked example for a Slurm site; elsewhere
-point `--hostfile` at the node list the batch system gives you. `GPU_DMRG_TEST_SRUN_MPI` overrides the
+point `--hostfile` at the node list the batch system gives you. `EXA_DMRG_TEST_SRUN_MPI` overrides the
 PMI flavour (default `pmix_v3`).
 
 ## The rungs
@@ -64,12 +64,12 @@ PMI flavour (default `pmix_v3`).
 
 ## The cell
 
-Each gate names its own cell in `GPU_DMRG_TEST_CELL="ncas,nelecas,M"`, so what is tested does not
+Each gate names its own cell in `EXA_DMRG_TEST_CELL="ncas,nelecas,M"`, so what is tested does not
 depend on how it is run. The driver skips above `ncas` ranks, where small cells stop being
 reliable.
 
 CAS(4,4) is that case at np=8: correct to 7 ranks, and 5.7e-4 Ha below the exact CASCI
-(-108.889674445633) at 8 ([#42](https://github.com/Algorithmiq/gpu-dmrg/issues/42)). It is not a
+(-108.889674445633) at 8 ([#42](https://github.com/Algorithmiq/exa-dmrg/issues/42)). It is not a
 claim about the work split, which is over spin-orbital pairs and leaves no rank empty. The gate
 stays registered, so the run reports the limit rather than hiding it.
 

@@ -33,7 +33,7 @@ case "$(uname)" in
 esac
 
 # The ABI list comes from the same variable that selected what to build
-abis="$(printf '%s' "${GPU_DMRG_MPI_ABIS:?GPU_DMRG_MPI_ABIS is not set}" | tr ';' '\n' | cut -d= -f1 | paste -sd, -)"
+abis="$(printf '%s' "${EXA_DMRG_MPI_ABIS:?EXA_DMRG_MPI_ABIS is not set}" | tr ';' '\n' | cut -d= -f1 | paste -sd, -)"
 # `python` is cibuildwheel's build interpreter: manylinux's system python3 is too old
 python "$(dirname "$0")/check_wheel.py" --abis "$abis" \
-  --variant "${GPU_DMRG_WHEEL_VARIANT:-cpu}" "$dest_dir"/*.whl
+  --variant "${EXA_DMRG_WHEEL_VARIANT:-cpu}" "$dest_dir"/*.whl

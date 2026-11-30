@@ -17,7 +17,7 @@
 One object instead of a `(tensors, bond_qs)` pair and a handful of free functions. `state.io`
 owns the file, `state.ci` owns the CI conversion, and this is the interface over them.
 
-    from gpu_dmrg.state import Mps
+    from exa_dmrg.state import Mps
 
     Mps.from_ci(dets, norb)              a determinant list (`state.ci.cisd_dets`, an SCI code)
     Mps.from_engine(drv)                 the engine's retained state, centre included
@@ -51,7 +51,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from gpu_dmrg._engine import _import_compop
+from exa_dmrg._engine import _import_compop
 
 from . import ci as ci_to_mps
 from . import dets as mps_dets

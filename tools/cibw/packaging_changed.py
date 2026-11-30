@@ -46,8 +46,8 @@ PATTERNS = (
     "cpp/*CMakeLists.txt",
     "cpp/bindings/*",
     "cpp/src/compop/comm/mpi.cpp",
-    "src/gpu_dmrg/__init__.py",
-    "src/gpu_dmrg/_mpi_abi.py",
+    "src/exa_dmrg/__init__.py",
+    "src/exa_dmrg/_mpi_abi.py",
 )
 
 # the parts of pyproject.toml that the wheel build reads: a change elsewhere (ruff, ty,

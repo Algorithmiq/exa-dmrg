@@ -1,6 +1,6 @@
 # Releasing
 
-`gpu-dmrg` is released with [release-tools], the release process of the
+`exa-dmrg` is released with [release-tools], the release process of the
 organization. People decide when to release and what a release says; the release bot and
 the workflows of the project do the rest. This page covers what is specific to this
 project. [The release process][process] of release-tools explains the rest: the branches,
@@ -48,8 +48,8 @@ that the bot puts on `main` after each `X.Y.0`, which publish nothing. Its jobs:
 
 1. **`build`** builds the source distribution and the wheels with `build-dist.yml`,
    which `build.yml` also runs, as a test, on the pull requests that change the build.
-   The wheels are abi3 wheels of three packages: `gpu-dmrg` for Linux x86_64, Linux
-   aarch64 and macOS arm64, and `gpu-dmrg-cu12` and `gpu-dmrg-cu13` for Linux x86_64 and
+   The wheels are abi3 wheels of three packages: `exa-dmrg` for Linux x86_64, Linux
+   aarch64 and macOS arm64, and `exa-dmrg-cu12` and `exa-dmrg-cu13` for Linux x86_64 and
    aarch64.
    See [Release wheels](cpp.md#release-wheels).
 2. **`check-version`** checks that every wheel and the source distribution have the version
@@ -78,9 +78,9 @@ The packages are on the GitHub release only. `deploy.yml` has a commented-out jo
 this repository's workflow, and no token is stored. To turn it on:
 
 1. On PyPI, an owner of the Algorithmiq organization adds a pending publisher for each of the
-   three projects, `gpu-dmrg`, `gpu-dmrg-cu12` and `gpu-dmrg-cu13` (Your organizations >
+   three projects, `exa-dmrg`, `exa-dmrg-cu12` and `exa-dmrg-cu13` (Your organizations >
    Algorithmiq > Publishing > Add a pending publisher, GitHub tab): owner `Algorithmiq`,
-   repository `gpu-dmrg`, workflow `deploy.yml`, environment `pypi`. The first upload
+   repository `exa-dmrg`, workflow `deploy.yml`, environment `pypi`. The first upload
    creates the project; for a project that exists already, the publisher is added in its
    settings (Manage > Publishing).
 2. In the repository settings, create the environment `pypi`. Limit it to the tags `v*` and,

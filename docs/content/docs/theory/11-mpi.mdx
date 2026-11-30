@@ -75,19 +75,19 @@ computes exactly what a serial build computes.
 
 `Comm` holds the rank, the number of ranks and the communicator, and `compop_mpi` returns the
 active one
-([`cpp/include/compop/comm/mpi.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/comm/mpi.hpp)).
+([`cpp/include/compop/comm/mpi.hpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/include/compop/comm/mpi.hpp)).
 During a run it is the communicator of the run context, outside a run that of the innermost
 `CommScope`. The host collectives are `compop_allreduce_sum`, `compop_reduce_doubles`,
 `compop_reduce_scatter_doubles`, `compop_allgather_doubles` and `compop_bcast_bytes`
-([`cpp/src/compop/comm/mpi.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/comm/mpi.cpp)),
+([`cpp/src/compop/comm/mpi.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/comm/mpi.cpp)),
 their counterparts on device memory `gpu_allreduce_region`, `gpu_reduce_scatter_region` and
 `gpu_allgather_region`
-([`cpp/src/compop/backend/gpu/device_coll.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/backend/gpu/device_coll.cu)).
+([`cpp/src/compop/backend/gpu/device_coll.cu`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/backend/gpu/device_coll.cu)).
 The other components do not call these directly. They ask the `Distribution` of the run
 context
-([`cpp/include/compop/dist/distribution.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/dist/distribution.hpp)),
+([`cpp/include/compop/dist/distribution.hpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/include/compop/dist/distribution.hpp)),
 whose implementation `Dist1D`
-([`cpp/src/compop/dist/dist_1d.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/dist/dist_1d.cpp))
+([`cpp/src/compop/dist/dist_1d.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/dist/dist_1d.cpp))
 forwards to them. MPI is initialized on first use and finalized only if the engine
 initialized it. Under mpi4py the Python program owns both.
 
@@ -161,14 +161,14 @@ same rank. A pair operator is therefore never sent from one rank to another.
 <Callout title="In the code">
 
 @eq-owner is `compop_pair_index`
-([`cpp/include/compop/comm/mpi.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/comm/mpi.hpp)).
+([`cpp/include/compop/comm/mpi.hpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/include/compop/comm/mpi.hpp)).
 `Dist1D::pair_owner`
-([`cpp/src/compop/dist/dist_1d.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/dist/dist_1d.cpp))
+([`cpp/src/compop/dist/dist_1d.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/dist/dist_1d.cpp))
 returns the entry of the table, or $p \bmod n_p$ when no table exists (one rank, or a library
 call on a communicator no run has used), and `Dist1D::s_key_owner` is the key owner.
 @eq-mpi-balance is `balanced_pair_owners`, which rank 0 evaluates and `compop_owner_map`
 broadcasts
-([`cpp/src/compop/comm/mpi.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/comm/mpi.cpp)).
+([`cpp/src/compop/comm/mpi.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/comm/mpi.cpp)).
 Its input is a `PairLine`: the sites, the class of every pair and the weights $w_c$, which
 `SymmetryRules::pair_class_weights` supplies. `Dist1D::install` builds the line and the table
 once per run. The weight of an $S$ operator is the setting `owner_s_weight`
@@ -209,7 +209,7 @@ warm-up sweep, which keeps all states.
 <Callout title="In the code">
 
 `distribute_stores`
-([`cpp/src/compop/store/renorm_block.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/store/renorm_block.cpp))
+([`cpp/src/compop/store/renorm_block.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/store/renorm_block.cpp))
 turns the operators of a grown block that a rank does not own into stubs. The working copy of
 the creation operators is built by `compop_hydrate_cd_device` on the device, in slices by
 `compop_cd_stream_run`, and by `compop_hydrate_cd` in host memory, where
@@ -272,15 +272,15 @@ decimation, growth and prediction start from identical data on all ranks.
 <Callout title="In the code">
 
 The owner of a term is set where the terms are built, in `build_comp`
-([`cpp/src/compop/heff/comp_build.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/heff/comp_build.cpp)).
+([`cpp/src/compop/heff/comp_build.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/heff/comp_build.cpp)).
 `Distribution::slice_units` sorts the terms by owner and returns the range of a rank.
 @eq-mpi-slice is `row_slice_len`. The solver `davidson`
-([`cpp/src/compop/solver/davidson.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/solver/davidson.cpp))
+([`cpp/src/compop/solver/davidson.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/solver/davidson.cpp))
 is written once for both vector spaces. Steps 1 and 3 are
 `Distribution::allgather_host` / `reduce_scatter_host` in the host space
-([`cpp/src/compop/solver/davidson_host.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/solver/davidson_host.cpp))
+([`cpp/src/compop/solver/davidson_host.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/solver/davidson_host.cpp))
 and `allgather_device` / `reduce_scatter_device` in the device space
-([`cpp/src/compop/backend/gpu/davidson.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/backend/gpu/davidson.cu)).
+([`cpp/src/compop/backend/gpu/davidson.cu`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/backend/gpu/davidson.cu)).
 The small sums of step 4 are `Distribution::sum_small`.
 
 </Callout>
@@ -318,7 +318,7 @@ broadcast within that node, which moves less data between nodes.
 <Callout title="In the code">
 
 The forming of $P$ and $Q$ is `form_comp_P_gpu` / `form_comp_Q_gpu`
-([`cpp/src/compop/algebra/comp_pq_forming.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/algebra/comp_pq_forming.cpp)),
+([`cpp/src/compop/algebra/comp_pq_forming.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/algebra/comp_pq_forming.cpp)),
 with `Distribution::pq_source_owner` and `pq_output_owner` for the two roles of a pair. The
 completion by reduce-scatter is `form_group_columns`, the path of the 2D grid with one column
 (`pq_columns`), with the collectives `Distribution::col_slab_begin` / `col_slab_end` and
@@ -326,12 +326,12 @@ completion by reduce-scatter is `form_group_columns`, the path of the 2D grid wi
 `pq_slab_begin` / `pq_slab_end`. For $S$ the completion is chosen
 by `Distribution::s_completion`, and the slabs are handled by `s_slab_begin`, `s_slab_end`,
 `s_slab_hand_on` and `s_slab_landed`, called from
-[`cpp/src/compop/heff/comp_s.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/heff/comp_s.cpp).
+[`cpp/src/compop/heff/comp_s.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/heff/comp_s.cpp).
 Whether the formed operators stay on the device is part of the memory plan of the bond
 ([chapter 10](/theory/10-memory#sec-mem-plan)), which the ranks agree on. Without a device
 transport the partial sums are block-sparse operators in host memory, completed by
 `compop_allreduce_bsops`
-([`cpp/src/compop/comm/mpi_ops.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/comm/mpi_ops.cpp)).
+([`cpp/src/compop/comm/mpi_ops.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/comm/mpi_ops.cpp)).
 It sums in one step when a hash of the block structure agrees on all ranks, and otherwise
 first extends every rank to the union of the blocks.
 
@@ -375,17 +375,17 @@ and $S$ keep their key owner, and the memory plan counts the rows of a rank's pa
 
 `place_s_parts` cuts and places the parts, `s_split_at` decides whether a bond splits, and
 `SSplit`, `SPart` and `SCost` hold the parts and their costs
-([`cpp/src/compop/dist/s_split.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/dist/s_split.cpp),
-[`cpp/include/compop/dist/distribution.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/dist/distribution.hpp)).
+([`cpp/src/compop/dist/s_split.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/dist/s_split.cpp),
+[`cpp/include/compop/dist/distribution.hpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/include/compop/dist/distribution.hpp)).
 `form_split_s` and `form_split_s_su2`
-([`cpp/src/compop/heff/comp_build.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/heff/comp_build.cpp))
+([`cpp/src/compop/heff/comp_build.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/heff/comp_build.cpp))
 count the loads with `rank_loads` and the keys with `U1TermCost` and `SU2TermCost`
-([`cpp/src/compop/matvec/term_cost.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/matvec/term_cost.cpp)),
+([`cpp/src/compop/matvec/term_cost.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/matvec/term_cost.cpp)),
 call `Distribution::s_split` and form $S$ with the placement. `comp_S_region_reduce`
-([`cpp/src/compop/heff/comp_s.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/heff/comp_s.cpp))
+([`cpp/src/compop/heff/comp_s.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/heff/comp_s.cpp))
 downloads the rows of a rank's parts, and `Distribution::s_parts_group` chooses the completion
 of a split key. `forecast_matvec`
-([`cpp/src/compop/matvec/estimate.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/matvec/estimate.cpp))
+([`cpp/src/compop/matvec/estimate.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/matvec/estimate.cpp))
 counts the share of a rank.
 
 </Callout>
@@ -435,20 +435,20 @@ axis that does not come up.
 <Callout title="In the code">
 
 `Dist2D`
-([`cpp/src/compop/dist/dist_2d.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/dist/dist_2d.cpp))
+([`cpp/src/compop/dist/dist_2d.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/dist/dist_2d.cpp))
 builds the grid (`Grid`), the communicators of its axes (`Distribution::axis_comm`) and their
 device communicators (`open_device_axes`). The cut of a forming group is `sector_cut`, the
 division of the cells `cell_cut`. The forming by columns is `form_group_columns` with its plan
 `col_plan`
-([`cpp/src/compop/algebra/comp_pq_forming.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/algebra/comp_pq_forming.cpp))
+([`cpp/src/compop/algebra/comp_pq_forming.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/algebra/comp_pq_forming.cpp))
 and `comp_s_columns`
-([`cpp/src/compop/heff/comp_s_columns.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/heff/comp_s_columns.cpp)),
+([`cpp/src/compop/heff/comp_s_columns.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/heff/comp_s_columns.cpp)),
 with the collectives `Distribution::row_exchange`, `col_slab_begin` and `col_chunks_to_rows`.
 `Distribution::set_bond_cells` records whether a bond computes by cells, `BondOps::replicate_row_ab`
 copies the pair operators within a row, and `cells_cost` counts the work per sector
-([`cpp/src/compop/sweep/bond_ops.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/sweep/bond_ops.cpp)).
+([`cpp/src/compop/sweep/bond_ops.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/sweep/bond_ops.cpp)).
 `make_run_context`
-([`cpp/src/compop/sweep/run_setup.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/sweep/run_setup.cpp))
+([`cpp/src/compop/sweep/run_setup.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/sweep/run_setup.cpp))
 builds the grid and prints it in the line `[compop] 2D distribution:`.
 
 </Callout>
@@ -480,17 +480,17 @@ The remaining steps of a bond follow the same pattern of owner, partial sum and 
 <Callout title="In the code">
 
 The growth forms only owned outputs in `form_and_project_facs_gpu`
-([`cpp/src/compop/renorm/grow_gpu.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/renorm/grow_gpu.cpp)).
+([`cpp/src/compop/renorm/grow_gpu.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/renorm/grow_gpu.cpp)).
 The contributions to $S$ and $H^X$ are selected by `filter_sh_recipe`
-([`cpp/src/compop/algebra/recipes_u1.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/algebra/recipes_u1.cpp))
+([`cpp/src/compop/algebra/recipes_u1.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/algebra/recipes_u1.cpp))
 and completed in the slabs of `ShDevice`. The host growth completes them with
 `allreduce_grow_sh`
-([`cpp/src/compop/store/renorm_block.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/store/renorm_block.cpp)).
+([`cpp/src/compop/store/renorm_block.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/store/renorm_block.cpp)).
 The sectors of the decimation are assigned by `decimate_owners` and the parts of the
 prediction by `predict_unit_owners`
-([`cpp/src/compop/decimate/renorm_bs.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/decimate/renorm_bs.cpp)).
+([`cpp/src/compop/decimate/renorm_bs.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/decimate/renorm_bs.cpp)).
 The owner of a density matrix element is `eval_owner`
-([`cpp/src/compop/measure/rdm12.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/measure/rdm12.cpp)),
+([`cpp/src/compop/measure/rdm12.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/measure/rdm12.cpp)),
 and `DenseSink::finish` adds the arrays.
 
 </Callout>
@@ -525,16 +525,16 @@ itself.
 
 The three ways are `Distribution::authoritative`, `Distribution::agree_min` / `agree_max`,
 and plain functions of the sector lists. `make_run_context`
-([`cpp/src/compop/sweep/run_setup.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/sweep/run_setup.cpp))
+([`cpp/src/compop/sweep/run_setup.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/sweep/run_setup.cpp))
 broadcasts the configuration, votes on GPU or host execution and stops all ranks when one
 of them finds a `COMPOP_*` variable it does not know. The choice between the device and the
 host solver is voted in `device_attempt`
-([`cpp/src/compop/solver/bond_solve.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/solver/bond_solve.cpp)),
+([`cpp/src/compop/solver/bond_solve.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/solver/bond_solve.cpp)),
 restarts in `davidson`, and the convergence of the sweep in `ConvergenceMonitor`
-([`cpp/src/compop/sweep/convergence.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/sweep/convergence.cpp)).
+([`cpp/src/compop/sweep/convergence.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/sweep/convergence.cpp)).
 The communicator arrives from Python as the keyword `comm=`, an mpi4py communicator or its
 Fortran handle
-([`cpp/bindings/module.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/bindings/module.cpp)).
+([`cpp/bindings/module.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/bindings/module.cpp)).
 
 </Callout>
 
@@ -574,21 +574,21 @@ it only one.
 <Callout title="In the code">
 
 `DeviceColl`
-([`cpp/include/compop/comm/device_coll.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/include/compop/comm/device_coll.hpp))
+([`cpp/include/compop/comm/device_coll.hpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/include/compop/comm/device_coll.hpp))
 records the transport of the run. `compop_nccl_bootstrap`
-([`cpp/src/compop/comm/mpi.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/comm/mpi.cpp))
+([`cpp/src/compop/comm/mpi.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/comm/mpi.cpp))
 starts NCCL collectively, and `compop_nccl_skip_reason` (in Python `nccl_skip_reason()`)
 reports why it was not used. `compop_mpi_gpu_aware` tests the MPI library. The background
 collectives are `gpu_allreduce_region_begin`, `gpu_reduce_region_begin` and
 `gpu_allreduce_region_end`, the broadcast within a node `gpu_bcast_region_node`, and
 `gpu_allreduce_host_region` sends a host buffer through the device transport
-([`cpp/src/compop/backend/gpu/device_coll.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/backend/gpu/device_coll.cu)).
+([`cpp/src/compop/backend/gpu/device_coll.cu`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/backend/gpu/device_coll.cu)).
 The ranks of a node are found by `compop_node_leader`, `compop_node_local_rank` and
 `compop_node_local_size`. The GPU of a rank is `local_gpu_device`, and
 `compop_check_one_gpu_per_rank` stops the run when two ranks of a node use the same GPU, and
 `compop_gpu_setup` selects the devices of a run and stops it on every rank when one of them can't
 run the build
-([`cpp/src/compop/comm/gpu_layout.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/comm/gpu_layout.cpp)).
+([`cpp/src/compop/comm/gpu_layout.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/comm/gpu_layout.cpp)).
 
 </Callout>
 
@@ -606,9 +606,9 @@ and step ([chapter 12](/theory/12-profiling#sec-prof-summary)).
 <Callout title="In the code">
 
 `comm_record`, `comm_record_at` and `comm_ledger_report`
-([`cpp/src/compop/comm/commledger.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/comm/commledger.cpp)),
+([`cpp/src/compop/comm/commledger.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/comm/commledger.cpp)),
 `comm_trace` for the trace file, and `compop_net_probe` for the throughput
-([`cpp/src/compop/backend/gpu/device_coll.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/backend/gpu/device_coll.cu)).
+([`cpp/src/compop/backend/gpu/device_coll.cu`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/backend/gpu/device_coll.cu)).
 
 </Callout>
 
@@ -635,11 +635,11 @@ mode. The 2D grid of @sec-mpi-2d is not available.
 <Callout title="In the code">
 
 `SymmetryRules::pair_site`, `pair_class`, `pair_class_weights` and `s_key_weight`
-([`cpp/src/compop/core/symmetry.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/core/symmetry.cpp))
+([`cpp/src/compop/core/symmetry.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/core/symmetry.cpp))
 define the line, which `Dist1D::pair_line` assembles. `agree_terms`
-([`cpp/src/compop/heff/matvec_su2.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/heff/matvec_su2.cpp))
+([`cpp/src/compop/heff/matvec_su2.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/heff/matvec_su2.cpp))
 compares the term lists, and `cd_distributed`
-([`cpp/src/compop/store/renorm_block.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/cpp/src/compop/store/renorm_block.cpp))
+([`cpp/src/compop/store/renorm_block.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/store/renorm_block.cpp))
 keeps the creation operators of a spin-adapted run on every rank.
 
 </Callout>

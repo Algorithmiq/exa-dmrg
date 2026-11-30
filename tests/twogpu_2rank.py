@@ -121,8 +121,8 @@ def main():
 
     from pyscf import gto, mcscf, scf
 
-    from gpu_dmrg import _core as q
-    from gpu_dmrg_scf import DMRGCASCI, DMRGCI
+    from exa_dmrg import _core as q
+    from exa_dmrg.scf import DMRGCASCI, DMRGCI
 
     mol = gto.Mole()
     mol.build(

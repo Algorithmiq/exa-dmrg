@@ -10,19 +10,19 @@ From: nvidia/cuda:12.6.2-devel-ubuntu24.04
 # cuda/12.x login modules are irrelevant (host toolkits/forward-compat, not the driver).
 
 # Runtime image for the compop GPU benchmark on an A100 (sm_80). Mirrors .devcontainer/Dockerfile,
-# then builds the gpu_dmrg._core module for sm_80 from source and bundles pyscf. It provides only the
+# then builds the exa_dmrg._core module for sm_80 from source and bundles pyscf. It provides only the
 # RUNTIME — the benchmark script (benzene_gpu_<M>.py) is NOT baked in; copy it next to the image on
 # the cluster and run it through the container (auto-mounted CWD/$HOME), so changing M needs no rebuild.
 #
 # Build (on a machine with singularity/apptainer + fakeroot), from the REPO ROOT:
-#     singularity build --fakeroot gpu_dmrg.sif gpu_dmrg.def
+#     singularity build --fakeroot exa_dmrg.sif exa_dmrg.def
 # Run (needs --nv to expose the GPU driver; -u so output flushes immediately):
-#     singularity exec --nv gpu_dmrg.sif python -u your_driver.py
+#     singularity exec --nv exa_dmrg.sif python -u your_driver.py
 #
 # MPI: the engine is MPI-parallel (pass an mpi4py communicator via the comm= kwarg; one rank =
 # serial). The image carries Ubuntu OpenMPI 4.1 + mpi4py. On a cluster launch HYBRID: the HOST's
 # MPI starts the ranks and the container's OpenMPI talks to it through PMIx, e.g. on Leonardo:
-#     srun --mpi=pmix -n <ranks> singularity exec --nv gpu_dmrg.sif python -u your_driver.py
+#     srun --mpi=pmix -n <ranks> singularity exec --nv exa_dmrg.sif python -u your_driver.py
 # The host MPI must speak a PMIx the container's OpenMPI 4.1/libpmix understands (OpenMPI 4.x
 # host modules do). Map one GPU per rank via gpu_device=<local rank> (or CUDA_VISIBLE_DEVICES).
 
@@ -32,14 +32,14 @@ From: nvidia/cuda:12.6.2-devel-ubuntu24.04
     VERSION=0+unknown
 
 %files
-    CMakeLists.txt   /opt/gpu-dmrg/CMakeLists.txt
-    CMakePresets.json /opt/gpu-dmrg/CMakePresets.json
-    pyproject.toml   /opt/gpu-dmrg/pyproject.toml
-    README.md        /opt/gpu-dmrg/README.md
-    cmake            /opt/gpu-dmrg/cmake
-    cpp              /opt/gpu-dmrg/cpp
-    src              /opt/gpu-dmrg/src
-    tools/gemm_replay /opt/gpu-dmrg/tools/gemm_replay
+    CMakeLists.txt   /opt/exa-dmrg/CMakeLists.txt
+    CMakePresets.json /opt/exa-dmrg/CMakePresets.json
+    pyproject.toml   /opt/exa-dmrg/pyproject.toml
+    README.md        /opt/exa-dmrg/README.md
+    cmake            /opt/exa-dmrg/cmake
+    cpp              /opt/exa-dmrg/cpp
+    src              /opt/exa-dmrg/src
+    tools/gemm_replay /opt/exa-dmrg/tools/gemm_replay
 
 %post
     set -e
@@ -75,9 +75,9 @@ From: nvidia/cuda:12.6.2-devel-ubuntu24.04
 
     # Build and install the package with its extension for sm_80: nvcc cross-compiles without a
     # GPU present. Two build jobs keep the memory of the build in bounds.
-    cd /opt/gpu-dmrg
-    SETUPTOOLS_SCM_PRETEND_VERSION_FOR_GPU_DMRG="{{ VERSION }}" pip install --no-cache-dir . \
-        -Ccmake.define.GPU_DMRG_USE_CUDA=ON -Ccmake.define.GPU_DMRG_CUDA_ARCH=80 -Cbuild.tool-args=-j2
+    cd /opt/exa-dmrg
+    SETUPTOOLS_SCM_PRETEND_VERSION_FOR_EXA_DMRG="{{ VERSION }}" pip install --no-cache-dir . \
+        -Ccmake.define.EXA_DMRG_USE_CUDA=ON -Ccmake.define.EXA_DMRG_CUDA_ARCH=80 -Cbuild.tool-args=-j2
 
 %environment
     export PATH=/opt/venv/bin:$PATH
@@ -87,14 +87,14 @@ From: nvidia/cuda:12.6.2-devel-ubuntu24.04
 
 %runscript
     echo "This image is a runtime only. Run your driver script through it, e.g.:"
-    echo "    singularity exec --nv gpu_dmrg.sif python -u your_driver.py"
+    echo "    singularity exec --nv exa_dmrg.sif python -u your_driver.py"
 
 %labels
-    Application  gpu-dmrg compop GPU runtime (gpu_dmrg._core sm_80 + pyscf)
+    Application  exa-dmrg compop GPU runtime (exa_dmrg._core sm_80 + pyscf)
     CUDA_Arch    sm_80 (A100)
 
 %help
     Runtime for compop block-sparse + GPU DMRG. Copy your driver script next to the image and run it
     through the container:
-        singularity exec --nv gpu_dmrg.sif python -u your_driver.py
+        singularity exec --nv exa_dmrg.sif python -u your_driver.py
     Per-sweep energy/timings/memory summaries are printed on stderr (set profiling=1/2/3).

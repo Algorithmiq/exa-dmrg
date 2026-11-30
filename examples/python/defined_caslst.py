@@ -24,7 +24,7 @@ from __future__ import annotations
 
 from pyscf import gto, mcscf, scf
 
-from gpu_dmrg_scf import DMRGCASCI, DMRGSCF
+from exa_dmrg.scf import DMRGCASCI, DMRGSCF
 
 mol = gto.M(verbose=4, atom="C 0 0 0; C 0 0 1.2", basis="ccpvdz", symmetry=1)
 
@@ -50,7 +50,7 @@ mycasscf.kernel(mo)
 print("Reference CASCI energy: %.12f" % mycasci.e_tot)
 print("Reference CASSCF energy: %.12f" % mycasscf.e_tot)
 
-# GPU-DMRG
+# exa-dmrg
 # Identical recipe: sort_mo is a method of the MCSCF object, not of the solver, so choosing
 # the active space is unchanged — only which solver is installed differs. DMRGCASCI/DMRGSCF
 # build the pyscf object and install the DMRG solver in one step.
@@ -65,11 +65,11 @@ mo = gpucasscf.sort_mo([5, 6, 8, 9])
 gpucasscf.kernel(mo)
 
 print(
-    "GPU-DMRG CASCI  energy: %.12f   dE = %.2e"
+    "exa-dmrg CASCI  energy: %.12f   dE = %.2e"
     % (gpucasci.e_tot, abs(gpucasci.e_tot - mycasci.e_tot))
 )
 print(
-    "GPU-DMRG CASSCF energy: %.12f   dE = %.2e"
+    "exa-dmrg CASSCF energy: %.12f   dE = %.2e"
     % (gpucasscf.e_tot, abs(gpucasscf.e_tot - mycasscf.e_tot))
 )
 print(

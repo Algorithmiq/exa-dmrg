@@ -38,8 +38,8 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _common import requires_engine
 
-from gpu_dmrg.pyscf import fcisolver
-from gpu_dmrg_scf import DMRGCI
+from exa_dmrg.pyscf import fcisolver
+from exa_dmrg.scf import DMRGCI
 
 NORB, NELEC = 4, (2, 2)
 

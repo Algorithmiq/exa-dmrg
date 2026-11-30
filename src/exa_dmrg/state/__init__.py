@@ -14,7 +14,7 @@
 
 """The block-sparse MPS with (N, 2Sz) bond labels, and the conversions on it.
 
-    from gpu_dmrg.state import Mps
+    from exa_dmrg.state import Mps
 
 ``mps``    the `Mps` object, the interface over the modules below
 ``io``     the block-sparse MPS file -- save/load a chain

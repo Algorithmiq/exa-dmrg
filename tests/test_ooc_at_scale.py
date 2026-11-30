@@ -46,7 +46,7 @@ import numpy as np
 from _common import requires_engine
 from pyscf import gto, mcscf, scf
 
-from gpu_dmrg_scf import DMRGCI
+from exa_dmrg.scf import DMRGCI
 
 NCAS, NELECAS = 10, 10
 MAX_BOND = 256  # below the 4**5 = 1024 ceiling, so dw > 0 and blocks are full

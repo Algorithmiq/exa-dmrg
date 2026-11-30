@@ -8,7 +8,7 @@
 # assets of the GitHub release; PyPI comes later, and never the private CodeArtifact index:
 # the project is open source. Never on `release: published`,
 # and nobody starts it by hand: only the release bot creates `v*` tags.
-name: Publish gpu-dmrg Python sdist and wheels
+name: Publish exa-dmrg Python sdist and wheels
 
 on:
   push:
@@ -167,8 +167,8 @@ jobs:
     steps:
       - uses: Algorithmiq/release-tools/actions/publish-release@v1.6.4
 
-  # PyPI, as monoprop publishes, once the project is public. Each of gpu-dmrg, gpu-dmrg-cu12
-  # and gpu-dmrg-cu13 is its own PyPI project, and each needs a trusted publisher for this
+  # PyPI, as monoprop publishes, once the project is public. Each of exa-dmrg, exa-dmrg-cu12
+  # and exa-dmrg-cu13 is its own PyPI project, and each needs a trusted publisher for this
   # workflow and the environment `pypi` (docs/developer-guide/releasing.md says how). To
   # turn it on, uncomment the job and add it to the `needs` of publish_release, so that the
   # release is published only after the upload. With trusted publishing, the action also

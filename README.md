@@ -1,10 +1,10 @@
-# gpu-dmrg
+# exa-dmrg
 
-[![Documentation](https://github.com/Algorithmiq/gpu-dmrg/actions/workflows/docpages.yml/badge.svg)](https://docs.exa-dmrg.algorithmiq.tech)
-[![Test gpu-dmrg](https://github.com/Algorithmiq/gpu-dmrg/actions/workflows/test.yml/badge.svg)](https://github.com/Algorithmiq/gpu-dmrg/actions/workflows/test.yml)
+[![Documentation](https://github.com/Algorithmiq/exa-dmrg/actions/workflows/docpages.yml/badge.svg)](https://docs.exa-dmrg.algorithmiq.tech)
+[![Test exa-dmrg](https://github.com/Algorithmiq/exa-dmrg/actions/workflows/test.yml/badge.svg)](https://github.com/Algorithmiq/exa-dmrg/actions/workflows/test.yml)
 
-[![Quality gate](https://sonarcloud.io/api/project_badges/quality_gate?project=Algorithmiq_gpu-dmrg&token=4639fc1ce1c87d33bf3da90eaa516f2ee77dabb0)](https://sonarcloud.io/summary/new_code?id=Algorithmiq_gpu-dmrg)
-[![Coverage](https://codecov.io/gh/Algorithmiq/gpu-dmrg/graph/badge.svg)](https://codecov.io/gh/Algorithmiq/gpu-dmrg)
+[![Quality gate](https://sonarcloud.io/api/project_badges/quality_gate?project=Algorithmiq_exa-dmrg&token=4639fc1ce1c87d33bf3da90eaa516f2ee77dabb0)](https://sonarcloud.io/summary/new_code?id=Algorithmiq_exa-dmrg)
+[![Coverage](https://codecov.io/gh/Algorithmiq/exa-dmrg/graph/badge.svg)](https://codecov.io/gh/Algorithmiq/exa-dmrg)
 
 [![Copier](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/copier-org/copier/master/img/badge/badge-grayscale-inverted-border-orange.json)](https://github.com/copier-org/copier)
 
@@ -15,7 +15,7 @@ The core engine (`compop`) is a fully **block-sparse, GPU-device-resident** impl
 σ = HΨ matvec and the block renormalization. It uses **complementary operators** to keep the
 operator count at O(K²) and forms the effective Hamiltonian on the fly (batched cuBLAS GEMMs over
 quantum-number sector blocks). An earlier MPO / Block2-style CPU engine lives in [`packages/mpo/`](packages/mpo), built
-only with `-DGPU_DMRG_BUILD_MPO=ON`, which `GPU_DMRG_BUILD_TESTS=ON just build` and `just test-cpp-debug` set to test it.
+only with `-DEXA_DMRG_BUILD_MPO=ON`, which `EXA_DMRG_BUILD_TESTS=ON just build` and `just test-cpp-debug` set to test it.
 
 ## Features
 
@@ -43,7 +43,7 @@ only with `-DGPU_DMRG_BUILD_MPO=ON`, which `GPU_DMRG_BUILD_TESTS=ON just build` 
 ## Quick start (Python)
 
 ```python
-from gpu_dmrg import Dmrg  # pip install . (or `just build` for development)
+from exa_dmrg import Dmrg  # pip install . (or `just build` for development)
 
 # h1e, g2e, ecore: active-space integrals (PySCF, chemist notation);
 # n_elec, two_sz define the target (N, 2Sz) sector.
@@ -66,16 +66,16 @@ Container recipes for the two production targets are checked in:
 
 | recipe | GPU | notes |
 |---|---|---|
-| [`gpu_dmrg.def`](gpu_dmrg.def) | A100 (`sm_80`) | CINECA Leonardo Booster |
-| [`gpu_dmrg_h100.def`](gpu_dmrg_h100.def) | H100 (`sm_90`) | H100 clusters (e.g. 4 GPUs/node) |
+| [`exa_dmrg.def`](exa_dmrg.def) | A100 (`sm_80`) | CINECA Leonardo Booster |
+| [`exa_dmrg_h100.def`](exa_dmrg_h100.def) | H100 (`sm_90`) | H100 clusters (e.g. 4 GPUs/node) |
 
 ```bash
-singularity build --fakeroot --build-arg VERSION="$(uvx setuptools-scm)" gpu_dmrg.sif gpu_dmrg.def   # no GPU needed
+singularity build --fakeroot --build-arg VERSION="$(uvx setuptools-scm)" exa_dmrg.sif exa_dmrg.def   # no GPU needed
 # single GPU:
-srun singularity exec --nv gpu_dmrg.sif python -u driver.py
+srun singularity exec --nv exa_dmrg.sif python -u driver.py
 # multi-GPU / multi-node (hybrid launch — the host MPI places the ranks; -m mpi4py aborts every
 # rank when one raises instead of leaving the others waiting):
-srun --mpi=pmix -n <ranks> singularity exec --nv gpu_dmrg.sif python -u -m mpi4py driver.py
+srun --mpi=pmix -n <ranks> singularity exec --nv exa_dmrg.sif python -u -m mpi4py driver.py
 ```
 
 ## Documentation
@@ -116,7 +116,7 @@ You will need:
 You can clone the repository with:
 
 ```
-gh repo clone Algorithmiq/gpu-dmrg
+gh repo clone Algorithmiq/exa-dmrg
 ```
 
 We recommend using a Git credential manager, such as [GitHub CLI], configured to
@@ -142,7 +142,7 @@ We use [uv] to manage environments and dependencies: install it following
 `uv sync` compiles the C++ extension in `cpp/`. You need a C++20 compiler (on macOS, the Xcode
 command line tools: `xcode-select --install`), MPI, OpenBLAS and OpenMP (`tools/packages/apt.txt`
 and `tools/packages/brew.txt` list the packages), and a CUDA toolkit for the GPU backend. Without
-one, or with `SKBUILD_CMAKE_DEFINE=GPU_DMRG_USE_CUDA=OFF`, the engine builds its CPU path only. The build
+one, or with `SKBUILD_CMAKE_DEFINE=EXA_DMRG_USE_CUDA=OFF`, the engine builds its CPU path only. The build
 gets CMake and Ninja from PyPI; to run the C++ tests without Python (`just test-cpp-debug`), install
 them. See
 [docs/developer-guide/cpp.md](docs/developer-guide/cpp.md) for the toolchains, the tests and the
@@ -222,19 +222,19 @@ dependency in `uv.lock` has a known high or critical vulnerability. See
 | path | contents |
 |------|----------|
 | `cpp/include/compop/`, `cpp/src/compop/` | the complementary-operator engine (`compop`), one directory per component |
-| `packages/mpo/` | the MPO/MPS CPU engine, a separate subproject (`-DGPU_DMRG_BUILD_MPO=ON`) |
+| `packages/mpo/` | the MPO/MPS CPU engine, a separate subproject (`-DEXA_DMRG_BUILD_MPO=ON`) |
 | `cpp/tests/` | C++ CTest suite (energy vs Full-CI, GPU-vs-CPU bit-exactness, RDM/measurement gates, …) |
 | `tests/` | the pytest suite of the Python package and the multi-rank gates |
-| `src/gpu_dmrg/` | the Python package with the PySCF interface |
+| `src/exa_dmrg/` | the Python package with the PySCF interface |
 | `examples/` | PySCF-driven example runs |
 | `docs/` | user documentation |
-| `gpu_dmrg.def`, `gpu_dmrg_h100.def` | Singularity/Apptainer container recipes |
-| `cpp/bindings/` | the nanobind bindings of the extension `gpu_dmrg._core` |
+| `exa_dmrg.def`, `exa_dmrg_h100.def` | Singularity/Apptainer container recipes |
+| `cpp/bindings/` | the nanobind bindings of the extension `exa_dmrg._core` |
 | `docs/developer-guide/` | how the project is developed, tested and released |
 
 ## License
 
-`gpu-dmrg` is released under the [Apache License 2.0](LICENSE). Contributions are welcome under the
+`exa-dmrg` is released under the [Apache License 2.0](LICENSE). Contributions are welcome under the
 terms of [CONTRIBUTING.md](CONTRIBUTING.md), which include signing the [CLA](CLA.md).
 
 [DevContainer]: https://containers.dev/

@@ -43,7 +43,7 @@ test *ARGS:
         exec uv run --no-sync pytest {{ pytest_report }} "$@"
     fi
     status=0
-    GPU_DMRG_BLOCK2_TESTS=exclude uv run --no-sync pytest {{ pytest_report }} "$@" || status=$?
+    EXA_DMRG_BLOCK2_TESTS=exclude uv run --no-sync pytest {{ pytest_report }} "$@" || status=$?
     # the second process writes its JUnit report next to the first one's, with -block2 in the name
     junit=false
     for arg; do
@@ -58,14 +58,14 @@ test *ARGS:
         set -- "$@" "$arg"
     done
     block2=0
-    GPU_DMRG_BLOCK2_TESTS=only KMP_DUPLICATE_LIB_OK=TRUE uv run --no-sync pytest {{ pytest_report }} "$@" || block2=$?
+    EXA_DMRG_BLOCK2_TESTS=only KMP_DUPLICATE_LIB_OK=TRUE uv run --no-sync pytest {{ pytest_report }} "$@" || block2=$?
     # 5 is "no tests collected", as when the arguments select the modules of one process only
     if (( status == 5 && block2 != 5 )); then status=0; fi
     if (( block2 == 5 && status != 5 )); then block2=0; fi
     exit $(( status != 0 ? status : block2 ))
 
 # Run the C++ tests in the build tree of the extension, a Release build like the extension that
-# users get: `GPU_DMRG_BUILD_TESTS=ON just build` builds them. Extra arguments go to ctest.
+# users get: `EXA_DMRG_BUILD_TESTS=ON just build` builds them. Extra arguments go to ctest.
 test-cpp *ARGS:
     ctest --preset extension "$@"
 
@@ -83,9 +83,9 @@ coverage *ARGS:
     # gcovr reads GCC's data
     export CXX="${CXX:-g++}"
     # uv doesn't notice a change of build type, hence --reinstall-package.
-    # `just build --reinstall-package gpu-dmrg` restores the normal build.
+    # `just build --reinstall-package exa-dmrg` restores the normal build.
     SKBUILD_CMAKE_BUILD_TYPE=Coverage uv sync --inexact --no-default-groups --group test --group cpp-analysis \
-        --reinstall-package gpu-dmrg
+        --reinstall-package exa-dmrg
     # counters of an older build don't match the new one
     find build -name '*.gcda' -delete
     # every step runs, also after a failed one: the analysis wants the reports of a failing run too
@@ -117,9 +117,9 @@ asan-ubsan-python *ARGS:
     set -euo pipefail
     export CXX="${CXX:-g++}"
     # uv doesn't notice a change of flags, hence --reinstall-package.
-    # `just build --reinstall-package gpu-dmrg` restores the normal build.
-    SKBUILD_CMAKE_DEFINE=GPU_DMRG_SANITIZER=asan-ubsan SKBUILD_CMAKE_BUILD_TYPE=Debug \
-        uv sync --inexact --no-default-groups --group test --reinstall-package gpu-dmrg
+    # `just build --reinstall-package exa-dmrg` restores the normal build.
+    SKBUILD_CMAKE_DEFINE=EXA_DMRG_SANITIZER=asan-ubsan SKBUILD_CMAKE_BUILD_TYPE=Debug \
+        uv sync --inexact --no-default-groups --group test --reinstall-package exa-dmrg
     # CPython isn't instrumented: preload ASan (and libstdc++, for exceptions). CPython's leaks at exit are
     # expected, so leak checks are off; the C++ tests check leaks.
     LD_PRELOAD="$("$CXX" -print-file-name=libasan.so):$("$CXX" -print-file-name=libstdc++.so.6)" \
@@ -143,10 +143,10 @@ clang-tidy *FILES:
 
 # Regenerate the type stub of the C++ extension and format it as the hooks want it.
 stub:
-    uv run --no-sync python -m nanobind.stubgen --module gpu_dmrg._core --output-file src/gpu_dmrg/_core.pyi
+    uv run --no-sync python -m nanobind.stubgen --module exa_dmrg._core --output-file src/exa_dmrg/_core.pyi
     # the generator writes `import numpy` and dict() calls: only ruff's unsafe fixes rewrite them
-    uv run --no-sync ruff check --fix --unsafe-fixes --quiet src/gpu_dmrg/_core.pyi
-    uv run --no-sync ruff format --quiet src/gpu_dmrg/_core.pyi
+    uv run --no-sync ruff check --fix --unsafe-fixes --quiet src/exa_dmrg/_core.pyi
+    uv run --no-sync ruff format --quiet src/exa_dmrg/_core.pyi
 
 # Build the documentation site (Fumadocs, Node) into docs/out.
 docs:

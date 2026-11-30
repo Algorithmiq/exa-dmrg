@@ -96,7 +96,7 @@ jobs:
       # The recipe formats what the generator writes as the hooks want it, then compares
       - name: Check that the type stub of the C++ extension is up to date
         env:
-          STUB: src/gpu_dmrg/_core.pyi
+          STUB: src/exa_dmrg/_core.pyi
         run: |
           just stub
           if [ -n "$(git status --porcelain -- "$STUB")" ]; then

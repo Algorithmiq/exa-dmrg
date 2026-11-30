@@ -53,7 +53,7 @@ class HostRunKeepsDenseBatchesOnTheHost(unittest.TestCase):
     """gpu_dense = 1 forces the device dense batches only in a run on the device."""
 
     def energy(self, sym, gpu_dense):
-        from gpu_dmrg import _core
+        from exa_dmrg import _core
 
         s = _core.Dmrg(
             *integrals(), sym=sym, gpu=False, tuning={"gpu_dense": gpu_dense}
@@ -75,7 +75,7 @@ class HostRunKeepsDenseBatchesOnTheHost(unittest.TestCase):
 class MeasureS2OverlapShape(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        from gpu_dmrg import _core
+        from exa_dmrg import _core
 
         args = integrals()
         cls.norb = args[0].shape[0]
