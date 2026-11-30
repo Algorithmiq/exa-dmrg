@@ -1,3 +1,17 @@
+# Copyright 2026 Algorithmiq
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 """`dets_from_mps` on states the engine actually converged, against pyscf's own distribution.
 
 `test_mps_dets.py` works on states built by `dets_to_mps`, where the answer was put there. This
@@ -28,7 +42,7 @@ hold the same vector. Three things decide the cell list and the tolerances:
 Without FCI, every state, exact or truncated, is also read against itself: the whole sector
 against `to_fcivec`, its energy against the engine's RDMs, and the search against the sector cut
 at the cutoff. block2 reads the same states through `to_block2`: one state read two ways, so the
-two must agree to rounding. Those cases skip without block2.
+two must agree to rounding.
 
 Needs the built extension and a device; skips without either.
 """
@@ -41,6 +55,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _common import HAVE_COMPOP, HAVE_CUDA
+from pyblock2.driver.core import DMRGDriver, SymmetryTypes
 
 # The subspace diagonalization lives with the pure-numpy gate; it needs no device, and having one
 # implementation of it means the two ladders cannot disagree about what they are measuring.
@@ -50,13 +65,6 @@ from test_mps_overlap_block2 import to_block2
 
 from gpu_dmrg.state import ci as ci_to_mps
 from gpu_dmrg.state.mps import Mps
-
-try:
-    from pyblock2.driver.core import DMRGDriver, SymmetryTypes
-
-    HAVE_BLOCK2 = True
-except ImportError:
-    HAVE_BLOCK2 = False
 
 pytestmark = pytest.mark.skipif(
     not (HAVE_CUDA and HAVE_COMPOP),
@@ -477,7 +485,6 @@ def test_the_search_is_the_sector_cut_at_the_cutoff(name, atom, spin, bond, devi
     )
 
 
-@pytest.mark.skipif(not HAVE_BLOCK2, reason="needs block2 (pip install block2)")
 @pytest.mark.parametrize("device", DEVICES)
 @pytest.mark.parametrize("name,atom,spin,bond", ALL, ids=[c[0] for c in ALL])
 def test_block2_reads_the_engines_state_as_we_do(

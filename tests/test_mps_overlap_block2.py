@@ -1,3 +1,17 @@
+# Copyright 2026 Algorithmiq
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 """`Dmrg.overlap` against block2's: the same two states, block2's number from its own contraction.
 
 Both directions. Our runs go into block2 block by block (a pyblock2 MPS, then
@@ -9,7 +23,7 @@ A fixed relabelling of the determinant basis, a sign convention or a local state
 overlap unchanged, so these checks do not depend on the two codes sharing conventions. They check
 the contraction.
 
-Needs block2, a CUDA device and the built extension; skips without them.
+Needs a CUDA device and the built extension, and skips without them; block2 is in the test group.
 """
 
 import os
@@ -21,22 +35,17 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _common import HAVE_COMPOP, HAVE_CUDA
+from pyblock2.driver.core import DMRGDriver, SymmetryTypes
 
 from gpu_dmrg.state import ci as ci_to_mps
 from gpu_dmrg.state import io as mps_io
 from gpu_dmrg.state.mps import Mps
 
-try:
-    from pyblock2.driver.core import DMRGDriver, SymmetryTypes
-
-    HAVE_BLOCK2 = True
-except ImportError:
-    HAVE_BLOCK2 = False
-
 pytestmark = pytest.mark.skipif(
-    not (HAVE_BLOCK2 and HAVE_CUDA and HAVE_COMPOP),
-    reason="needs block2, a CUDA device and an importable _core",
+    not (HAVE_CUDA and HAVE_COMPOP),
+    reason="needs a CUDA device and an importable _core",
 )
+
 
 # One of each multiplicity, so a 2Sz != 0 target is contracted too.
 CELLS = [

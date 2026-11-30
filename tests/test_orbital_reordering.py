@@ -1,3 +1,17 @@
+# Copyright 2026 Algorithmiq
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 """Orbital reordering — the ordering itself, and the pull-back that hides it.
 
 Two things are being gated here and they fail in completely different ways:
@@ -27,6 +41,7 @@ where both are exact: same energy, same RDMs, same entropies, same mutual inform
 
 import unittest
 
+import block2
 import numpy as np
 from _common import HAVE_COMPOP, requires_engine, requires_engine_cpu
 from pyscf import ao2mo, gto, lib, mcscf, scf
@@ -125,18 +140,6 @@ def numpy_exchange_interaction_matrix(h1e, eri):
         h, g = np.asarray(h1e), np.asarray(eri)
     return np.abs(h) * 1e-7 + np.abs(np.einsum("ijji->ij", g, optimize=True))
 
-
-try:
-    import block2
-
-    HAVE_BLOCK2 = True
-except ImportError:
-    HAVE_BLOCK2 = False
-
-requires_block2 = unittest.skipUnless(
-    HAVE_BLOCK2,
-    "needs block2 for the independent Fiedler / FCIDUMP.reorder implementations",
-)
 
 # Tolerance for "the reordered run and the canonical run measured the same state".
 #
@@ -335,7 +338,6 @@ class OrderingPrimitives(unittest.TestCase):
         with self.assertRaises(ValueError):
             exchange_interaction_matrix(np.zeros((6, 6)), np.zeros((5, 5, 5, 5)))
 
-    @requires_block2
     def test_fiedler_matches_block2(self):
         """Block2's `OrbitalOrdering.fiedler` is an independent C++ implementation."""
         ours = fiedler_order(self.mi)
@@ -351,7 +353,6 @@ class OrderingPrimitives(unittest.TestCase):
             ordering_cost(self.mi, ours), ordering_cost(self.mi, theirs), places=10
         )
 
-    @requires_block2
     def test_reorder_integrals_matches_block2_fcidump(self):
         """`numpy.ix_` versus Block2's `FCIDUMP.reorder`. This one is bit-exact: it is index
         algebra, and a convention slip (inverse permutation, or only some ERI axes moved)

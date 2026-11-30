@@ -9,6 +9,9 @@ authors = [
   {name = "Algorithmiq Development Team", email = "aurora@algorithmiq.fi"},
 ]
 description = "GPU-accelerated DMRG solver and PySCF integration"
+license = "Apache-2.0"
+# LICENSES: the libraries that the wheels bundle (NOTICE lists them)
+license-files = ["LICENSE", "NOTICE", "LICENSES/*.txt"]
 readme = "README.md"
 requires-python = ">=3.11,<3.15"
 classifiers = [
@@ -57,13 +60,17 @@ Changelog = "https://github.com/Algorithmiq/gpu-dmrg/releases"
 
 [dependency-groups]
 test = [
+  # the comparisons against block2. 0.6.0rc1 is the first release under the LGPL-3.0, which the
+  # license policy accepts; it is on the block2-preview index only ([tool.uv.sources])
+  "block2>=0.6.0rc1",
   "coverage[toml]>=7.9.1",  # from 7.9.1 the faster `sysmon` core is the default on Python 3.14
+  # block2's Linux x86-64 wheels link MKL and require it, but uv reads one set of requirements for
+  # all the wheels of a version, from a wheel without MKL, and leaves it out of uv.lock
+  "mkl<=2024.2.2; sys_platform == 'linux' and platform_machine == 'x86_64'",
   "pytest>=9",
   "quimb",
   "symmray",
 ]
-# what the comparisons against block2 need; those tests skip without it
-block2 = ["block2>=0.5.3"]
 dev = [
   "nanobind>=3.1,<4",  # for `nanobind.stubgen`
   "prek>=0.5",
@@ -82,7 +89,6 @@ docs = ["matplotlib>=3"]
 
 
 [tool.uv]
-# block2 is large and only some comparisons use it: `just build --group block2`
 default-groups = ["test", "dev", "cpp-analysis", "docs"]
 # a plain `uv sync` (`just build`) installs every group, so that every recipe finds its tools.
 # The workflows name the groups they need.
@@ -114,6 +120,16 @@ cache-keys = [
   { env = "GPU_DMRG_BUILD_TESTS" },
   { git = { commit = true, tags = true } },
 ]
+
+# block2's releases from 0.6.0rc1 on, under the LGPL-3.0, are published on its own index,
+# not on PyPI. `explicit`: only block2 comes from it
+[[tool.uv.index]]
+name = "block2-preview"
+url = "https://block-hczhai.github.io/block2-preview/pypi/"
+explicit = true
+
+[tool.uv.sources]
+block2 = { index = "block2-preview" }
 
 
 [[tool.dynamic-metadata]]
@@ -174,6 +190,9 @@ build-frontend = "build[uv]"
 build-verbosity = 1
 repair-wheel-command = "bash {project}/tools/cibw/repair-wheel.sh {dest_dir} {wheel}"
 test-groups = ["test"]
+# the test step installs the test group with a plain `uv pip install`, which doesn't read
+# [tool.uv.sources]: block2 0.6 is on the block2-preview index only
+test-environment = { UV_INDEX = "block2-preview=https://block-hczhai.github.io/block2-preview/pypi/" }
 test-command = "bash {project}/tools/cibw/run-tests.sh {project}"
 
 [tool.cibuildwheel.linux]
@@ -209,7 +228,10 @@ addopts = [
   "--strict-markers",
   "--strict-config",
 ]
-markers = ["slow: marks tests as slow (deselect with '-m \"not slow\"')"]
+markers = [
+  "slow: marks tests as slow (deselect with '-m \"not slow\"')",
+  "block2: compares against block2; tests/conftest.py lists these modules",
+]
 testpaths = [
   "tests",
 ]

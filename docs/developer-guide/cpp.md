@@ -129,7 +129,11 @@ The profiles work with GCC, Clang and Apple Clang, and stop at the first finding
 MSVC. LeakSanitizer runs on Linux only. Run `cpp-sanitizers` before you change anything that
 handles memory. `cpp-tsan` only finds races in code that runs on several threads, and the example
 has none: use it when you add threads. Programs run slower under both, so their test presets leave
-out the tests labelled `long`, as `cpp-tests` does: under a sanitizer each takes minutes. They
+out the tests labelled `long`, as `cpp-tests` does: under a sanitizer each takes minutes.
+`cpp-sanitizers` also leaves out the tests labelled `heavy`, which take a quarter of an hour each
+under ASan, and ASan's pointer-pair checks (`detect_invalid_pointer_pairs`), which call the runtime
+at every comparison of two pointers. The test preset `cpp-sanitizers-full` runs both: CI runs it on
+`main`, and `just asan-ubsan-cpp cpp-sanitizers-full` on your machine. They
 leave out the multi-rank gates that drive Python as well (label `python`), since CPython isn't
 instrumented: `just asan-ubsan` runs pytest with the ASan runtime preloaded instead. `cpp-tsan`
 also leaves out the tests labelled `tsan-race`, which have a known race with an open issue (the

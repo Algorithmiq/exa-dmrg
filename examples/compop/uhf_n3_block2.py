@@ -1,3 +1,17 @@
+# Copyright 2026 Algorithmiq
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 """UHF -> DMRG on N3 (triangular, STO-3G, 15 orbitals), compop vs Block2.
 
 Open-shell N3 radical (21 electrons, doublet). We run UHF once to get the spin-dependent MO
@@ -7,7 +21,7 @@ dimension:
   - Block2 in SZ (spin-unrestricted) symmetry: h1e=(h_a, h_b), g2e=(g_aa, g_ab, g_bb).
   - compop Dmrg session (UHF constructor) at the same bond dimension, out-of-core enabled.
 Both are variational at fixed M, so they must land on close energies (and both above the exact
-FCI energy in this basis). Run in the project environment (`just build --group block2` first):
+FCI energy in this basis). Run in the project environment, where `just build` installs block2:
     COMPOP_GPU=1 uv run python -u examples/compop/uhf_n3_block2.py
 """
 

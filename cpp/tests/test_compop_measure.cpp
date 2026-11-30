@@ -1,3 +1,17 @@
+// Copyright 2026 Algorithmiq
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
 // Measurement-pass gate (compop/measure.hpp via the session driver): H4/STO-3G at lossless bond
 // dimension. The converged state in a sector is an exact Ŝ² eigenstate (Ĥ commutes with Ŝ²; the
 // lowest state per sector is non-degenerate here), so the measured value must hit S(S+1) to
