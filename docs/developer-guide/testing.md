@@ -78,7 +78,7 @@ something new:
 | Lint, the tests of the fast tier | yes | yes | full tier |
 | Tests on a GPU (`test.yml`) | when the GPU code changes | no | when the GPU code changes |
 | Sanitizers, clang-tidy, SonarQube (`qa.yml`) | when the C++ code changes | no | no |
-| Coverage (`qa.yml`) | no | no | yes, and on `main` |
+| Coverage (`qa.yml`) | no | no | no: on `main` after the merge |
 | Wheels (`build.yml`) | when the build changes (`build.yml` says what counts) | no | no |
 
 A stacked pull request, whose base is another pull request's branch, gets the slow checks
@@ -101,9 +101,10 @@ once, with branch coverage on, on Python 3.14.
 From 3.14, coverage.py measures through `sys.monitoring`, much faster than the C tracer of older versions.
 To measure on another version, change the `python-version` of the job in `qa.yml`.
 
-The coverage runs on pushes to `main`, in the merge queue and on demand (**Actions → Quality
-Assurance → Run workflow**): it builds and runs everything instrumented, which takes too long for
-every push to a pull request. The other analyses of QA run on pull requests based on `main` or on
+The coverage runs on pushes to `main` and on demand (**Actions → Quality Assurance → Run
+workflow**): it builds and runs everything instrumented, which takes too long for every push to a
+pull request. The merge queue pushes its commit to `main` unchanged, so the run on `main` measures
+what the queue tested. The other analyses of QA run on pull requests based on `main` or on
 a release branch, and on pushes to `main`. QA isn't a required check: a coverage drop or a finding of the analysis is
 a signal for the reviewer.
 
