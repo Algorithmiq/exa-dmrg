@@ -3,9 +3,9 @@
 # from PyPI, in cibuildwheel's test environment, the fast tests or a smoke test, then a two-rank
 # run. Without a GPU, the CUDA wheels run the tests on the host.
 #
-# EXA_DMRG_WHEEL_TESTS picks the tests: `full` (the default, and a release's) runs the fast tests
-# every time; `short` (build.yml) runs them once per wheel and MPI family, on the oldest Python, and
-# the smoke test on the newer ones, which test the same abi3 wheel. A CUDA wheel runs them against
+# EXA_DMRG_WHEEL_TESTS picks the tests: `full` (the default, a release's and the nightly run's) runs
+# the fast tests every time; `short` (the other runs of build.yml) runs them once per wheel and MPI
+# family, on the oldest Python, and the smoke test on the newer ones, which test the same abi3 wheel. A CUDA wheel runs them against
 # Open MPI only, as its GPU test does, and the smoke test against MPICH.
 set -euo pipefail
 

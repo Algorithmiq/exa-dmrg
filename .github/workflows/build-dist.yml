@@ -17,9 +17,9 @@ on:
         default: true
       full-tests:
         description: >-
-          Every test of the wheels in cibuildwheel's container, as for a release. Without it, the
-          fast tests once per wheel and MPI family and a smoke test for the rest
-          (tools/cibw/run-tests.sh)
+          Every test of the wheels, as for a release. Without it, cibuildwheel's container runs
+          the fast tests once per wheel on the oldest Python and a smoke test for the rest
+          (tools/cibw/run-tests.sh), and the GPU test leaves out the slow tests
         type: boolean
         default: true
 
@@ -332,4 +332,5 @@ jobs:
         env:
           # the resident memory per test: pyscf's CASSCF refuses to run when it is high
           EXA_DMRG_RSS_REPORT: "1"
+          EXA_DMRG_WHEEL_TESTS: ${{ inputs.full-tests && 'full' || 'short' }}
         run: bash tools/cibw/test-gpu-wheel.sh wheelhouse
