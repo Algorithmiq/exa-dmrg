@@ -243,6 +243,7 @@ def test_state_averaged_rdms_are_the_weighted_sum(rdm_run):
     )
 
 
+@pytest.mark.slow
 def test_u1_degenerate_cut_keeps_energies_and_spins(cell, capfd):
     from pyscf import fci
 

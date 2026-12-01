@@ -451,7 +451,11 @@ def assert_same_sa(mc, ref, tol=1e-7):
 
 @engine
 @pytest.mark.parametrize(
-    "weights", [(0.5, 0.5), (1 / 3, 1 / 3, 1 / 3)], ids=["two", "three"]
+    "weights",
+    [
+        pytest.param((0.5, 0.5), id="two"),
+        pytest.param((1 / 3, 1 / 3, 1 / 3), id="three", marks=pytest.mark.slow),
+    ],
 )
 def test_sa_casscf_is_pyscf_fci_sa_casscf(mf, weights):
     ref = sa_casscf(mf, list(weights))
@@ -465,6 +469,7 @@ def test_sa_casscf_is_pyscf_fci_sa_casscf(mf, weights):
 
 
 @engine
+@pytest.mark.slow
 def test_sa_ucasscf_is_pyscf_fci_sa_ucasscf(mf):
     from pyscf import mcscf, scf
 
@@ -481,6 +486,7 @@ def test_sa_ucasscf_is_pyscf_fci_sa_ucasscf(mf):
 
 
 @engine
+@pytest.mark.slow
 def test_state_average_mix_with_a_two_root_solver(mf):
     from pyscf import fci, mcscf
 

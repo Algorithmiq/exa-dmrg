@@ -260,9 +260,20 @@ def reference(cell, cutoff):
     return occ[order], coeff[order]
 
 
-@pytest.mark.parametrize(
-    "name,atom,spin,bond", CELLS + UHF_CELLS, ids=[c[0] for c in CELLS + UHF_CELLS]
-)
+# The largest cell, and the cells whose path a smaller cell covers: the fast tier of the GPU job
+# leaves them out. Each solve is shared by every test of its cell, so a cell is slow in all of them.
+SLOW = {"h2s-singlet", "o2-triplet-uhf", "h10-d16"}
+
+
+def cases(cells):
+    """The cells as parameters, named after the cell, the slow ones marked."""
+    return [
+        pytest.param(*c, id=c[0], marks=pytest.mark.slow if c[0] in SLOW else ())
+        for c in cells
+    ]
+
+
+@pytest.mark.parametrize("name,atom,spin,bond", cases(CELLS + UHF_CELLS))
 def test_the_solve_is_exact_and_the_state_is_unique(name, atom, spin, bond):
     """The precondition for everything below: the MPS is the FCI state, and there is only one.
 
@@ -281,9 +292,7 @@ def test_the_solve_is_exact_and_the_state_is_unique(name, atom, spin, bond):
     )
 
 
-@pytest.mark.parametrize(
-    "name,atom,spin,bond", UHF_CELLS, ids=[c[0] for c in UHF_CELLS]
-)
+@pytest.mark.parametrize("name,atom,spin,bond", cases(UHF_CELLS))
 def test_a_uhf_cell_is_unrestricted_and_its_fci_is_the_restricted_one(
     name, atom, spin, bond
 ):
@@ -300,9 +309,7 @@ def test_a_uhf_cell_is_unrestricted_and_its_fci_is_the_restricted_one(
     assert abs(cell["e_fci"] - build(atom, spin)["e_fci"]) < 1e-9
 
 
-@pytest.mark.parametrize(
-    "name,atom,spin,bond", CELLS + UHF_CELLS, ids=[c[0] for c in CELLS + UHF_CELLS]
-)
+@pytest.mark.parametrize("name,atom,spin,bond", cases(CELLS + UHF_CELLS))
 def test_matches_pyscfs_distribution(name, atom, spin, bond):
     """The set, the coefficients, the weight spectrum and the cumulative curve.
 
@@ -337,9 +344,7 @@ def test_matches_pyscfs_distribution(name, atom, spin, bond):
     )
 
 
-@pytest.mark.parametrize(
-    "name,atom,spin,bond", CELLS + UHF_CELLS, ids=[c[0] for c in CELLS + UHF_CELLS]
-)
+@pytest.mark.parametrize("name,atom,spin,bond", cases(CELLS + UHF_CELLS))
 def test_the_leading_determinant_is_the_reference(name, atom, spin, bond):
     """Cheap and separate on purpose: it is the one thing a reader checks by eye, and on an open
     shell it is where the singly occupied orbitals are, so it is also the one most likely to be
@@ -360,9 +365,7 @@ def test_the_leading_determinant_is_the_reference(name, atom, spin, bond):
     assert abs(abs(coeff[0]) - abs(ref_coeff[0])) < ATOL
 
 
-@pytest.mark.parametrize(
-    "name,atom,spin,bond", CELLS + TRUNCATED, ids=[c[0] for c in CELLS + TRUNCATED]
-)
+@pytest.mark.parametrize("name,atom,spin,bond", cases(CELLS + TRUNCATED))
 def test_weight_and_energy_against_the_cutoff(name, atom, spin, bond):
     """What the truncation buys on a solved state, cutoff by cutoff.
 
@@ -430,9 +433,7 @@ DEVICES = [
 
 
 @pytest.mark.parametrize("device", DEVICES)
-@pytest.mark.parametrize(
-    "name,atom,spin,bond", CELLS + UHF_CELLS, ids=[c[0] for c in CELLS + UHF_CELLS]
-)
+@pytest.mark.parametrize("name,atom,spin,bond", cases(CELLS + UHF_CELLS))
 def test_a_reference_set_is_pyscfs_vector(name, atom, spin, bond, device):
     """Every determinant of the sector by name, no cutoff: the coefficients and their weights,
     against pyscf's FCI vector by the solve, as above."""
@@ -450,7 +451,7 @@ def test_a_reference_set_is_pyscfs_vector(name, atom, spin, bond, device):
 
 
 @pytest.mark.parametrize("device", DEVICES)
-@pytest.mark.parametrize("name,atom,spin,bond", ALL, ids=[c[0] for c in ALL])
+@pytest.mark.parametrize("name,atom,spin,bond", cases(ALL))
 def test_a_reference_set_is_the_engines_state(name, atom, spin, bond, device):
     """Every determinant of the sector, exact or truncated, with no FCI or block2 to compare to.
 
@@ -470,7 +471,7 @@ def test_a_reference_set_is_the_engines_state(name, atom, spin, bond, device):
 
 
 @pytest.mark.parametrize("device", DEVICES)
-@pytest.mark.parametrize("name,atom,spin,bond", ALL, ids=[c[0] for c in ALL])
+@pytest.mark.parametrize("name,atom,spin,bond", cases(ALL))
 def test_the_search_is_the_sector_cut_at_the_cutoff(name, atom, spin, bond, device):
     """The search at 1e-4 returns the sector's determinants above 1e-4, with their coefficients."""
     cutoff = 1e-4
@@ -489,7 +490,7 @@ def test_the_search_is_the_sector_cut_at_the_cutoff(name, atom, spin, bond, devi
 
 
 @pytest.mark.parametrize("device", DEVICES)
-@pytest.mark.parametrize("name,atom,spin,bond", ALL, ids=[c[0] for c in ALL])
+@pytest.mark.parametrize("name,atom,spin,bond", cases(ALL))
 def test_block2_reads_the_engines_state_as_we_do(
     name, atom, spin, bond, device, tmp_path
 ):

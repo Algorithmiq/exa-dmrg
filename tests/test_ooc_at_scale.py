@@ -43,6 +43,7 @@ import tempfile
 import unittest
 
 import numpy as np
+import pytest
 from _common import requires_engine
 from pyscf import gto, mcscf, scf
 
@@ -102,6 +103,7 @@ class Run:
 
 
 @requires_engine
+@pytest.mark.slow
 class OocAtScale(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
