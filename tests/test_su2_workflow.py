@@ -226,7 +226,8 @@ class Su2Workflow(unittest.TestCase):
             fci = as_map(*ci_to_mps.as_dets(dets, 8))
             got = {}
             for sym, m in (("su2", M_SU2), ("u1", M_U1)):
-                # At 1e-7 the S = 1 solve can miss the lowest S = 1 state: #119.
+                # The solves converge to 1e-8: at looser residuals the S = 1 solve can return
+                # only the states that are odd under C2(z), depending on GPU and thread count.
                 s = self.session(
                     f"dets_{sym}_{two_s}", two_s, sym=sym, tuning={"dav_rtol": 1e-8}
                 )

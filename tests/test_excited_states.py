@@ -183,7 +183,8 @@ def test_su2_roots_are_the_u1_roots_of_their_spin(cell, s2, two_sz):
     spins = np.array([fci.spin_op.spin_square0(c, NCAS, NELEC)[0] for c in cell["ci"]])
     ref = cell["e"][np.abs(spins - s2) < 1e-6]
     k = cut(ref, 3)
-    # At 1e-7 the S = 1 solve can miss the lowest S = 1 state, by GPU and thread count: #119.
+    # The S = 1 solve converges to 1e-8: at looser residuals it can return only the states
+    # that are odd under C2(z), depending on GPU and thread count.
     s, e_sa = run(cell, k, True, sym="su2", two_sz=two_sz, tuning={"dav_rtol": 1e-8})
     try:
         e = np.asarray(s.energies())
