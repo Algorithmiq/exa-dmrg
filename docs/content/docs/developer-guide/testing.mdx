@@ -54,8 +54,8 @@ of computational resources available.
 Furthermore, having too many slow tests prohibits effective refactoring and
 optimization.
 On the other hand, speed is not the main factor: if you see that increasing time
-is essential for making good tests, feel free to write such a test (but mark it
-as slow as explained below).
+is essential for making good tests, feel free to write such a test. The `slow` mark
+below is not for it: it is for the tests that take long on the GPU runner.
 In any case, a single test should not take more than a few seconds. Ideally one
 test case should run in a fraction of a second.
 

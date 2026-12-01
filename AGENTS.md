@@ -42,8 +42,10 @@ ignore it with `# noqa: S...` and the reason.
   override it. Among others, every module starts with `from __future__ import annotations`, and
   imports go at the top of the module.
 - Log with `structlog` instead of `print`.
-- New behaviour comes with tests, including its edge cases. Mark tests that take more than a few
-  seconds with `@pytest.mark.slow`.
+- New behaviour comes with tests, including its edge cases. Keep a test to a few seconds. Mark it
+  `@pytest.mark.slow` only when it takes long on the GPU runner and a faster test checks the same
+  path on the device: the fast tier of the GPU job leaves it out. A C++ test gets the ctest label
+  `slow` for the same reason. `docs/content/docs/developer-guide/testing.mdx` has the details.
 - **Run `just lint` and the relevant tests (`just test`) before pushing, and fix every
   finding.** `lint.yml` runs the same hooks, so a skipped lint is a red PR. The hooks include
   the ty type checker: `just typecheck` runs it alone, in the project environment. Fix the
