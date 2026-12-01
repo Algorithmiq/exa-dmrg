@@ -226,9 +226,10 @@ class Su2Workflow(unittest.TestCase):
             fci = as_map(*ci_to_mps.as_dets(dets, 8))
             got = {}
             for sym, m in (("su2", M_SU2), ("u1", M_U1)):
-                # At the default residual the start vector of the S = 1 solve can pass as an excited state.
+                # The solves converge to 1e-8: at looser residuals the S = 1 solve can return
+                # only the states that are odd under C2(z), depending on GPU and thread count.
                 s = self.session(
-                    f"dets_{sym}_{two_s}", two_s, sym=sym, tuning={"dav_rtol": 1e-7}
+                    f"dets_{sym}_{two_s}", two_s, sym=sym, tuning={"dav_rtol": 1e-8}
                 )
                 e, _ = s.compute(m, 4, warmup_bond=16)
                 self.assertAlmostEqual(e, es[0], delta=1e-8)

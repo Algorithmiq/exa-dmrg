@@ -111,9 +111,10 @@ ALL = CELLS + UHF_CELLS + TRUNCATED
 
 SWEEPS = 12
 
-# A coefficient is first order in the state error where the energy is second, so this is the
-# floor a solve converged to 1e-8 in energy can support. See the module docstring.
-ATOL = 5e-6
+# A coefficient is first order in the Davidson residual where the energy is second, so the
+# solves converge to 1e-8 and the coefficients are compared at 1e-6. See the module docstring.
+TUNING = {"dav_rtol": 1e-8}
+ATOL = 1e-6
 
 
 def build(atom, spin, uhf=False):
@@ -188,7 +189,9 @@ def cell_and_mps(name, atom, spin, bond):
 
         c = build(atom, spin, uhf=name in UHF)
         ints = (*c["h1e"], *c["eri"]) if c["uhf"] else (c["h1e"], c["eri"])
-        s = _core.Dmrg(*ints, c["ecore"], sum(c["nelec"]), c["two_sz"], gpu=True)
+        s = _core.Dmrg(
+            *ints, c["ecore"], sum(c["nelec"]), c["two_sz"], gpu=True, tuning=TUNING
+        )
         try:
             e = s.compute(bond, SWEEPS)[0]
             c["e_retained"] = retained_energy(c, s)
@@ -546,6 +549,7 @@ def test_a_reordered_run_reads_back_in_the_original_orbital_order():
             sum(nelec),
             cell["two_sz"],
             gpu=True,
+            tuning=TUNING,
         )
         try:
             e = s.compute(256, SWEEPS)[0]
