@@ -175,8 +175,8 @@ installs it in the package, next to `exa_dmrg._core`; the wheels don't have it.
 
 ## Containers [#sec-install-apptainer]
 
-Each release publishes a container image for the clusters gpu-dmrg runs on:
-`ghcr.io/algorithmiq/gpu-dmrg:<version>`. It holds `gpu-dmrg-cu12` with its locked dependencies
+Each release publishes a container image for the clusters exa-dmrg runs on:
+`ghcr.io/algorithmiq/exa-dmrg:<version>`. It holds `exa-dmrg-cu12` with its locked dependencies
 (PySCF, mpi4py, NVIDIA's CUDA libraries) on top of CUDA, UCX, PMIx and Open MPI. One tag serves
 two platforms, and the container runtime pulls the one of the machine:
 
@@ -240,5 +240,5 @@ apptainer exec --nv exa-dmrg_<version>.sif mpirun -np 4 --bind-to none python -u
 The images are built by `.github/workflows/container.yml` from `tools/container/`: an
 [HPCCM](https://github.com/NVIDIA/hpc-container-maker) recipe for the base image
 (`base.py`), and the `Dockerfile` that installs the wheel. For another GPU, build a
-`gpu-dmrg-cu12` wheel for it (`CUDAARCHS`, see [Building from source](#sec-install-source))
+`exa-dmrg-cu12` wheel for it (`CUDAARCHS`, see [Building from source](#sec-install-source))
 and the image from it with the same files.

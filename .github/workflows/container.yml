@@ -1,8 +1,8 @@
 name: Containers
 
-# The container images of gpu-dmrg for the clusters it runs on: Leonardo (A100) and
+# The container images of exa-dmrg for the clusters it runs on: Leonardo (A100) and
 # MareNostrum5 (H100), linux/amd64, and JUPITER (GH200), linux/arm64. Each image is the
-# gpu-dmrg-cu12 wheel of its platform on top of a base image with CUDA, UCX, PMIx and Open MPI
+# exa-dmrg-cu12 wheel of its platform on top of a base image with CUDA, UCX, PMIx and Open MPI
 # (tools/container/). See docs/content/docs/installation.mdx (Containers).
 #
 # - The base image is tagged with a hash of its rendered recipe, and built only when no image
@@ -40,8 +40,8 @@ concurrency:
   cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 env:
-  BASE_IMAGE: ghcr.io/algorithmiq/gpu-dmrg-base
-  IMAGE: ghcr.io/algorithmiq/gpu-dmrg
+  BASE_IMAGE: ghcr.io/algorithmiq/exa-dmrg-base
+  IMAGE: ghcr.io/algorithmiq/exa-dmrg
   HPCCM: hpccm==26.5.0
 
 jobs:
@@ -143,7 +143,7 @@ jobs:
           output-dir: build/container/app
           only: cp311-manylinux_${{ matrix.machine }}
         env:
-          GPU_DMRG_WHEEL_VARIANT: cu12
+          EXA_DMRG_WHEEL_VARIANT: cu12
           # The test step would install the test group, block2 included; build-dist.yml tests the
           # wheels. Set here: the settings in pyproject.toml are those of the release wheels.
           CIBW_TEST_SKIP: "*"
@@ -161,13 +161,13 @@ jobs:
           NCCL: ${{ matrix.nccl }}
         run: |
           cd build/container/app
-          wheel="$(basename gpu_dmrg_cu12-*.whl)"
+          wheel="$(basename exa_dmrg_cu12-*.whl)"
           docker build --file "$GITHUB_WORKSPACE/tools/container/Dockerfile" \
             --build-arg "BASE_IMAGE=$REF" --build-arg "WHEEL=$wheel" --build-arg "NCCL=$NCCL" \
-            --tag gpu-dmrg:test .
+            --tag exa-dmrg:test .
 
       - name: Smoke test
-        run: tools/container/smoke-test.sh gpu-dmrg:test
+        run: tools/container/smoke-test.sh exa-dmrg:test
 
       - name: Push the image
         if: ${{ inputs.push }}
@@ -176,7 +176,7 @@ jobs:
           ARCH: ${{ matrix.arch }}
         run: |
           ref="$IMAGE:${GITHUB_REF_NAME#v}-$ARCH"
-          docker tag gpu-dmrg:test "$ref"
+          docker tag exa-dmrg:test "$ref"
           docker push "$ref"
           digest="$(docker buildx imagetools inspect "$ref" --format '{{json .Manifest}}' | jq -r .digest)"
           echo "digest=$digest" >> "$GITHUB_OUTPUT"

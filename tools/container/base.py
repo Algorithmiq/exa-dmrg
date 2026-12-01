@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""HPCCM recipe for gpu-dmrg's base image: CUDA, InfiniBand, UCX, PMIx and Open MPI.
+"""HPCCM recipe for exa-dmrg's base image: CUDA, InfiniBand, UCX, PMIx and Open MPI.
 
 Render it with
 ``uvx hpccm==26.5.0 --recipe tools/container/base.py --format docker --userarg arch=x86_64``
@@ -38,7 +38,7 @@ from hpccm.building_blocks import gdrcopy, gnu, openmpi, packages, pmix, python,
 from hpccm.primitives import baseimage, comment, environment, label, shell
 
 ARCH = USERARG.get("arch", "x86_64")
-# the CUDA of the gpu-dmrg-cu12 wheel; the runtime libraries themselves come with the wheel
+# the CUDA of the exa-dmrg-cu12 wheel; the runtime libraries themselves come with the wheel
 CUDA_VERSION = "12.9.1"
 UBUNTU = "ubuntu24.04"
 DOCA_OFED_VERSION = "3.5.0"
@@ -150,8 +150,8 @@ Stage1 += baseimage(
 )
 Stage1 += label(
     metadata={
-        "org.opencontainers.image.source": "https://github.com/Algorithmiq/gpu-dmrg",
-        "org.opencontainers.image.description": '"Base image (CUDA, UCX, PMIx, Open MPI) of gpu-dmrg"',
+        "org.opencontainers.image.source": "https://github.com/Algorithmiq/exa-dmrg",
+        "org.opencontainers.image.description": '"Base image (CUDA, UCX, PMIx, Open MPI) of exa-dmrg"',
         "org.opencontainers.image.licenses": "Apache-2.0",
     }
 )

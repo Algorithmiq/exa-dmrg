@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-# gpu-dmrg on top of the base image rendered from tools/container/base.py: the gpu-dmrg-cu12
+# exa-dmrg on top of the base image rendered from tools/container/base.py: the exa-dmrg-cu12
 # wheel of the image's platform, with the runtime dependencies that uv.lock pins. The build
 # context holds only the wheel and requirements.txt, exported from uv.lock with the cu12
 # group; container.yml passes BASE_IMAGE (content-addressed), WHEEL and NCCL.
@@ -16,7 +16,7 @@ ARG WHEEL
 # or newer (ncclCommSplit).
 ARG NCCL=""
 
-ENV VIRTUAL_ENV=/opt/gpu-dmrg
+ENV VIRTUAL_ENV=/opt/exa-dmrg
 ENV PATH=${VIRTUAL_ENV}/bin:${PATH}
 
 # The runtime dependencies are exactly the locked set, from hash-checked wheels; the package
