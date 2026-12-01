@@ -220,6 +220,7 @@ test-command = "bash {project}/tools/cibw/run-tests.sh {project}"
 # host under /host. Without the launchers, as in a release, nothing uses ccache
 environment-pass = [
   "EXA_DMRG_WHEEL_VARIANT",
+  "EXA_DMRG_WHEEL_TESTS",
   "CMAKE_C_COMPILER_LAUNCHER",
   "CMAKE_CXX_COMPILER_LAUNCHER",
   "CMAKE_CUDA_COMPILER_LAUNCHER",

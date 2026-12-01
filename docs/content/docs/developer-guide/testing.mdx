@@ -115,7 +115,8 @@ once its base changes to `main`, when the pull request below it is merged: the c
 starts them, an edit of the title or of the description starts nothing. A
 backport, based on a release branch, gets them as a pull request based on `main` does: the
 release branches have no merge queue. The nightly run builds every wheel, and the releases
-build and test them all again.
+build and test them all again, with every test of cibuildwheel's container
+(see [Release wheels](/developer-guide/cpp#release-wheels)).
 
 The nightly run (02:23 UTC) uses CI minutes. GitHub stops the scheduled workflows of a public repository after 60 days without activity.
 

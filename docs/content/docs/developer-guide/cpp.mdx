@@ -430,9 +430,13 @@ doesn't build again, but runs the tests of the wheel on that Python too. The whe
 
 The settings are in the `[tool.cibuildwheel]` tables of `pyproject.toml`, so that a build on your
 machine and the workflow use the same ones. Don't add `CIBW_*` variables to the workflow: they
-override the file. The tests (`tools/cibw/run-tests.sh`) run the fast tier of `pytest` and a
-two-rank run, once against MPICH and once against Open MPI from PyPI, in a new environment with
-the wheel and the `test` group.
+override the file. The tests (`tools/cibw/run-tests.sh`) run in a new environment with the wheel
+and the `test` group, once against MPICH and once against Open MPI from PyPI: the fast tier of
+`pytest` and a two-rank run. A release runs all of them. The other builds (`build.yml`) run the
+fast tier once per wheel and MPI family, on Python 3.11, and a smoke test (the package, its MPI
+variants, small solves on the host and the two-rank run) for the rest: on Python 3.14, which
+tests the same abi3 wheel, and for a CUDA wheel against MPICH, which the GPU test leaves out too.
+`EXA_DMRG_WHEEL_TESTS` picks them: `full`, the default, or `short`.
 
 **Toolchains.** On Linux, cibuildwheel builds in the `manylinux_2_28` container, which has GCC 14
 and libstdc++, the toolchain that the platform ABI of `nanobind-backend` expects. scikit-build-core

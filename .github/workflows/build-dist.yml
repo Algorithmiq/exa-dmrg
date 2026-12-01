@@ -15,6 +15,13 @@ on:
           the CPU one and cu12, which the pull requests build
         type: boolean
         default: true
+      full-tests:
+        description: >-
+          Every test of the wheels in cibuildwheel's container, as for a release. Without it, the
+          fast tests once per wheel and MPI family and a smoke test for the rest
+          (tools/cibw/run-tests.sh)
+        type: boolean
+        default: true
 
 # nothing by default: each job asks for the permissions it needs, within what the
 # caller grants
@@ -120,6 +127,7 @@ jobs:
           extras: uv
         env:
           EXA_DMRG_WHEEL_VARIANT: ${{ matrix.variant }}
+          EXA_DMRG_WHEEL_TESTS: ${{ inputs.full-tests && 'full' || 'short' }}
 
       # build.yml deletes the entries that it replaces: a release grants no `actions: write`
       - name: Save the compilation cache
@@ -185,6 +193,7 @@ jobs:
           extras: uv
         env:
           EXA_DMRG_WHEEL_VARIANT: ${{ matrix.variant }}
+          EXA_DMRG_WHEEL_TESTS: ${{ inputs.full-tests && 'full' || 'short' }}
 
       # build.yml deletes the entries that it replaces: a release grants no `actions: write`
       - name: Save the compilation cache

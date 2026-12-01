@@ -84,6 +84,8 @@ jobs:
     uses: ./.github/workflows/build-dist.yml
     with:
       all: ${{ github.event_name != 'pull_request' }}
+      # the releases (deploy.yml) run them all
+      full-tests: false
     permissions:
       contents: read
 
