@@ -111,6 +111,33 @@ The nightly run (02:23 UTC) uses CI minutes. GitHub stops the scheduled workflow
 
 Every job has a time limit (`timeout-minutes`). The test jobs have 30 minutes. Raise the limit of `test` in `test.yml` if your tests need more.
 
+### Compilation caches
+
+The jobs that compile the engine (the tests of `test.yml`, the sanitizers and the coverage of
+`qa.yml`, the wheels of `build-dist.yml`) cache their compilations with ccache, through the
+action `.github/actions/ccache`. A job restores the newest cache of its name before it builds, and
+compiles only what changed since; at the end it prints the hit rate in the log and in the
+summary of the run.
+
+* **Who saves:** only `main`, on its pushes and in the nightly run. A pull request or the merge
+  queue reads the caches of `main` and saves none. The uv caches of `setup-uv` follow the same
+  rule (`save-cache`), since the caches of the repository share 10 GB.
+* **One entry per job:** before it saves, a job evicts what its build didn't use, and after
+  saving it deletes the entry it replaces, which needs `actions: write`. The wheel jobs can't
+  delete (`deploy.yml` runs them too and grants no such permission): the job
+  `prune-ccache` of `build.yml` does it after them.
+* **Separate caches:** the sanitizer, TSan, coverage and GPU builds have caches of their own,
+  since their flags differ. The key adds the runner's operating system and architecture.
+* **Releases:** a run on a tag skips the action and sets no compiler launcher, so no entry
+  written by another run reaches a release.
+* **The ccache:** on Linux, ccache's own static build, of the version and the checksums pinned in
+  `.github/actions/ccache/install-ccache.sh`; on macOS, Homebrew's. To move to a new version,
+  verify its archives with minisign as the script says and update both checksums.
+* **Wheels on Linux:** cibuildwheel's container installs the same ccache
+  (`tools/cibw/install-deps.sh`) when the launchers come in, and reaches the cache directory of
+  the host under `/host` (`[tool.cibuildwheel.linux]` of `pyproject.toml`). The runner prints
+  the statistics and trims the cache after the build.
+
 ## Coverage
 
 `.github/workflows/test.yml` checks correctness: it runs `just test` (`pytest`) on the matrix of runners and

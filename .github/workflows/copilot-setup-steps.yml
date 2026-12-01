@@ -41,6 +41,8 @@ jobs:
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
         with:
           enable-cache: true
+          # pull requests read main's cache and save none: the repository's caches share 10 GB
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
           python-version: "3.11"
 
       # the agent runs the recipes of the justfile

@@ -3,10 +3,10 @@ name: Build
 # Test builds of the distributions (the upload only runs in deploy.yml, for releases):
 # - on a pull request based on main or on a release branch that changes what the wheels are
 #   made of: the packaging settings of pyproject.toml, the CMake files, tools/cibw, the
-#   bindings, the per-MPI source, the loader of the MPI variants and the build and publish
-#   workflows. The `changes` job decides, with tools/cibw/packaging_changed.py. The rest of
-#   the code is tested from source by test.yml, which the CUDA wheels would only repeat at a
-#   much higher cost. A pull request builds the wheels of x86-64 Linux only, the CPU one and
+#   bindings, the per-MPI source, the loader of the MPI variants, the build and publish
+#   workflows and the ccache action. The `changes` job decides, with
+#   tools/cibw/packaging_changed.py. The rest of the code is tested from source by test.yml,
+#   which the CUDA wheels would only repeat at a much higher cost. A pull request builds the wheels of x86-64 Linux only, the CPU one and
 #   cu12, and tests cu12 on a GPU; one stacked on another pull request builds none until it is
 #   based on main;
 # - in the merge queue and every night, all of them, which catches what the filter and the
@@ -25,6 +25,7 @@ on:
       - .github/workflows/build.yml
       - .github/workflows/build-dist.yml
       - .github/workflows/deploy.yml
+      - .github/actions/ccache/**
       - CMakeLists.txt
       - cmake/**
       - cpp/**/CMakeLists.txt
@@ -85,3 +86,25 @@ jobs:
       all: ${{ github.event_name != 'pull_request' }}
     permissions:
       contents: read
+
+  # The wheel jobs save their compilation caches on main but can't delete the entries those
+  # replace: deploy.yml, which runs them too, grants no `actions: write`
+  prune-ccache:
+    name: Delete the replaced compilation caches
+    needs: build
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.build.result != 'skipped' }}
+    runs-on: ubuntu-slim
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Delete the replaced entries
+        uses: ./.github/actions/ccache
+        with:
+          mode: prune
+          key: wheel-

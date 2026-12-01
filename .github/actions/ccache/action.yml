@@ -1,0 +1,158 @@
+name: ccache
+description: >-
+  Cache the C++ and CUDA compilations with ccache. `mode: restore`, before the build, installs
+  ccache, makes it CMake's compiler launcher and restores the newest cache of the job; `mode:
+  save`, at the end of the job, prints the statistics and, on main, saves the cache and deletes
+  the entry it replaces; `mode: prune` only deletes the replaced entries. Pull requests read the
+  caches of main and save none. Nothing happens in a release run (its ref is a tag): no entry
+  written by another run reaches a release.
+
+inputs:
+  mode:
+    description: restore, save or prune.
+    required: true
+  key:
+    description: >-
+      The name of the cache: the job, with the compiler and the preset when they change. The key
+      adds the runner's operating system and architecture. For `mode: prune`, the start of the
+      names whose replaced entries to delete.
+    required: false
+    default: ""
+  dir:
+    description: The cache directory, by default in the runner's temporary directory.
+    required: false
+    default: ""
+  max-size:
+    description: The size above which ccache evicts the least recently used entries.
+    required: false
+    default: 500M
+  prune:
+    description: >-
+      Whether `mode: save` deletes the entry it replaces, which needs `actions: write`.
+    required: false
+    default: "true"
+  token:
+    description: The token that lists and deletes the cache entries.
+    required: false
+    default: ${{ github.token }}
+
+runs:
+  using: composite
+  steps:
+    - name: Set up ccache
+      id: config
+      if: ${{ inputs.mode == 'restore' && !startsWith(github.ref, 'refs/tags/') }}
+      shell: bash
+      env:
+        KEY: ${{ inputs.key }}
+        DIR: ${{ inputs.dir }}
+        MAX_SIZE: ${{ inputs.max-size }}
+      run: |
+        set -euo pipefail
+        if [[ -z "$KEY" ]]; then
+          echo "::error::the ccache action needs a key"
+          exit 1
+        fi
+        dir="${DIR:-$RUNNER_TEMP/ccache}"
+        mkdir -p "$dir"
+        # on Linux the version that cibuildwheel's container installs too
+        if [[ "$RUNNER_OS" == macOS ]]; then
+          brew install ccache
+          ccache --version | head -n 1
+        else
+          sudo bash "$GITHUB_ACTION_PATH/install-ccache.sh"
+        fi
+        key="ccache-$KEY-$RUNNER_OS-$RUNNER_ARCH"
+        # CMake reads the launchers from the environment, also under scikit-build-core. The paths
+        # relative to the workspace and the compiler's content, not its path or time, make the
+        # entries of one checkout hit in another
+        {
+          echo "CCACHE_DIR=$dir"
+          echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
+          echo "CCACHE_NOHASHDIR=true"
+          echo "CCACHE_COMPILERCHECK=content"
+          echo "CCACHE_MAXSIZE=$MAX_SIZE"
+          echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
+          echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
+          echo "CMAKE_CUDA_COMPILER_LAUNCHER=ccache"
+          echo "EXA_DMRG_CCACHE_KEY=$key"
+          echo "EXA_DMRG_CCACHE_START=$(date +%s)"
+        } >> "$GITHUB_ENV"
+        {
+          echo "dir=$dir"
+          echo "key=$key"
+        } >> "$GITHUB_OUTPUT"
+
+    # the exact key never exists: the newest entry of the job comes from the prefix, from this
+    # branch or from main
+    - name: Restore the cache
+      if: ${{ steps.config.outcome == 'success' }}
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+      with:
+        path: ${{ steps.config.outputs.dir }}
+        key: ${{ steps.config.outputs.key }}-${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: ${{ steps.config.outputs.key }}-
+
+    - name: Reset the statistics
+      if: ${{ steps.config.outcome == 'success' }}
+      shell: bash
+      run: ccache --zero-stats
+
+    - name: Show the statistics
+      if: ${{ inputs.mode == 'save' && env.EXA_DMRG_CCACHE_KEY != '' }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        # what cibuildwheel's container wrote belongs to its root
+        if [[ -n "$(find "$CCACHE_DIR" ! -user "$(id -u)" -print -quit)" ]]; then
+          sudo chown -R "$(id -u):$(id -g)" "$CCACHE_DIR"
+        fi
+        ccache --show-stats --verbose
+        {
+          echo "### ccache"
+          echo '```'
+          ccache --show-stats
+          echo '```'
+        } >> "$GITHUB_STEP_SUMMARY"
+
+    # what the build didn't touch is stale: the saved cache holds one build
+    - name: Evict the entries the build didn't use
+      if: ${{ inputs.mode == 'save' && env.EXA_DMRG_CCACHE_KEY != '' && github.ref == 'refs/heads/main' }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        age=$(( $(date +%s) - EXA_DMRG_CCACHE_START + 60 ))
+        ccache --evict-older-than "${age}s"
+        ccache --show-stats
+
+    - name: Save the cache
+      if: ${{ inputs.mode == 'save' && env.EXA_DMRG_CCACHE_KEY != '' && github.ref == 'refs/heads/main' }}
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+      with:
+        path: ${{ env.CCACHE_DIR }}
+        key: ${{ env.EXA_DMRG_CCACHE_KEY }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+    # The newest entry of each cache stays, whichever run saved it, so two runs of main at the
+    # same time can't delete each other's. A failure only warns: the next run of main retries,
+    # and GitHub evicts what stays
+    - name: Delete the replaced entries
+      if: ${{ github.ref == 'refs/heads/main' && (inputs.mode == 'prune' || (inputs.mode == 'save' && inputs.prune == 'true' && env.EXA_DMRG_CCACHE_KEY != '')) }}
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        PREFIX: ${{ inputs.mode == 'save' && env.EXA_DMRG_CCACHE_KEY || format('ccache-{0}', inputs.key) }}
+      run: |
+        set -euo pipefail
+        if ! command -v gh > /dev/null; then
+          echo "::warning::no gh on the runner: the replaced ccache entries stay until GitHub evicts them"
+          exit 0
+        fi
+        if ! ids="$(gh cache list --repo "$GITHUB_REPOSITORY" --ref refs/heads/main --key "$PREFIX" \
+            --limit 1000 --json id,key,createdAt \
+            --jq 'group_by(.key | sub("-[0-9]+-[0-9]+$"; "")) | map(sort_by(.createdAt) | .[:-1][]) | .[].id')"; then
+          echo "::warning::could not list the ccache entries"
+          exit 0
+        fi
+        for id in $ids; do
+          gh cache delete "$id" --repo "$GITHUB_REPOSITORY" || echo "::warning::could not delete the cache entry $id"
+        done
