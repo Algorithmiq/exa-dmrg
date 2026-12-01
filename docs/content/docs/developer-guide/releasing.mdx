@@ -1,4 +1,7 @@
-# Releasing
+---
+title: "Releasing"
+description: "How a release is made, and what the publish workflow does."
+---
 
 `exa-dmrg` is released with [release-tools], the release process of the
 organization. People decide when to release and what a release says; the release bot and
@@ -13,7 +16,7 @@ and the version of every build comes from them.
 ## Making a release
 
 1. **Check the pull requests.** Their titles become the changelog entries, and breaking
-   changes have a `## Migration` section. See [Commits and labels](commits-and-labels.md).
+   changes have a `## Migration` section. See [Commits and labels](/developer-guide/commits-and-labels).
    Check that no deprecation is due for removal in this release.
 2. **Start the release.** In GitHub, go to **Actions → Release → Run workflow**, on
    `main`. Choose a **bump**, `minor` or `major`, counted from the newest final release,
@@ -51,12 +54,12 @@ that the bot puts on `main` after each `X.Y.0`, which publish nothing. Its jobs:
    The wheels are abi3 wheels of three packages: `exa-dmrg` for Linux x86_64, Linux
    aarch64 and macOS arm64, and `exa-dmrg-cu12` and `exa-dmrg-cu13` for Linux x86_64 and
    aarch64.
-   See [Release wheels](cpp.md#release-wheels).
+   See [Release wheels](/developer-guide/cpp#release-wheels).
 2. **`check-version`** checks that every wheel and the source distribution have the version
    of the tag. Nothing is published if one doesn't.
 3. **`sbom`** writes the SBOM of the runtime dependencies and checks their licenses, and
    runs next to `build`. A license outside the policy stops the release here, before the
-   draft exists. See [SBOM and license check](sbom-and-licenses.md).
+   draft exists. See [SBOM and license check](/developer-guide/sbom-and-licenses).
 4. **`draft_release`** needs `check-version` and `sbom`. It writes the release notes and
    creates a *draft* GitHub release with the distributions and the SBOM attached. With
    immutable releases, files can only be attached while the release is a draft.

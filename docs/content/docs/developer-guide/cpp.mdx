@@ -1,4 +1,7 @@
-# The C++ extension
+---
+title: "The C++ extension"
+description: "How the C++ extension is laid out, built, tested and linted, and how its wheels are made."
+---
 
 `exa-dmrg` has a C++ extension, the Python module `exa_dmrg._core`, built with
 [nanobind], [scikit-build-core] and CMake. It uses Python's stable ABI (abi3): one wheel per
@@ -59,7 +62,7 @@ export CMAKE_C_COMPILER_LAUNCHER=ccache CMAKE_CXX_COMPILER_LAUNCHER=ccache CMAKE
 
 A build tree keeps the launcher it was configured with: delete it, or add
 `--reinstall-package exa_dmrg` to `uv sync`, for the change to apply. CI does the same, see
-[Compilation caches](testing.md#compilation-caches).
+[Compilation caches](/developer-guide/testing#compilation-caches).
 
 ## Presets and the C++ tests
 
@@ -77,7 +80,7 @@ With `EXA_DMRG_BUILD_TESTS=ON`, `uv sync` also builds the tests, and the MPO eng
 plain `just build` leaves them out again. The test preset `extension` runs them, without the tests
 labelled `long`; the fast tier of the GPU job runs the preset `extension-fast`, which also leaves
 out the label `slow` (`EXA_DMRG_CTEST_PRESET=extension-fast just test-cpp`, see
-[the test tiers](testing.md#test-tiers)). Never configure that preset: scikit-build-core configures the tree, with Python
+[the test tiers](/developer-guide/testing#test-tiers)). Never configure that preset: scikit-build-core configures the tree, with Python
 and nanobind settings that a configure from the preset would lose. The multi-rank gates that drive
 Python run the interpreter of `.venv`, as the Python of that tree is uv's isolated build
 environment.
@@ -99,7 +102,7 @@ a CPython that isn't, and the coverage measures `cpp/` only.
 
 The preset `sonar` builds nothing: it configures the engine with its CUDA backend and the
 bindings, in Debug, into `build/sonar`, for the compile commands that SonarQube reads
-([SonarCloud](sonarcloud.md#the-c-code)). It needs the CUDA toolkit and nanobind, no GPU.
+([SonarCloud](/developer-guide/sonarcloud#the-c-code)). It needs the CUDA toolkit and nanobind, no GPU.
 Configure it with `just sonar-compile-commands`, which passes nanobind's CMake directory.
 
 `just test-cpp-debug` configures, builds and runs the tests with the preset `cpp-tests`:
@@ -372,7 +375,7 @@ The limits:
 
 ## Dependencies
 
-The template adds no C++ dependency besides nanobind (a build requirement from PyPI). The [dependency scan](dependency-scan.md) reads lock files, and C++
+The template adds no C++ dependency besides nanobind (a build requirement from PyPI). The [dependency scan](/developer-guide/dependency-scan) reads lock files, and C++
 has none that it knows: **it doesn't see a C++ dependency that CMake fetches**. Prefer a PyPI
 package, which `uv.lock` records. To fetch one, pin the archive by SHA256 (or the commit by SHA,
 never a branch), keep it out of `.gitmodules` (the `forbid-submodules` hook rejects submodules, and
@@ -461,7 +464,7 @@ backend (see [Split mode](#split-mode)). Windows and MSVC aren't supported.
 - **macOS:** the Xcode command line tools (`xcode-select --install`), which have Apple Clang with
   libc++. A GCC from Homebrew or Nix can't load the extension.
 - **Nix:** the shell of `flake.nix` has CMake, Ninja, `clang-tools` and the compiler of the standard
-  environment, and `clang++` on Linux: see [Nix development shell](nix.md).
+  environment, and `clang++` on Linux: see [Nix development shell](/developer-guide/nix).
 
 For the presets, install CMake and Ninja with your package manager, or run them from PyPI
 (`uvx --from cmake cmake ...`). The build of `uv sync` doesn't need them installed.

@@ -35,7 +35,7 @@ htmlcov/
 # Documentation
 /site
 
-# SBOMs written by the sbom action, or by hand (docs/developer-guide/sbom-and-licenses.md)
+# SBOMs written by the sbom action, or by hand (docs/content/docs/developer-guide/sbom-and-licenses.mdx)
 /sbom
 
 # Jupyter notebooks

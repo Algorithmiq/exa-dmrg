@@ -1,7 +1,7 @@
 # Docs: https://docs.codecov.com/docs/codecov-yaml
 #
 # The coverage comes from the job `coverage` of qa.yml, the test results from the job
-# `publish-test-results` of test.yml. docs/developer-guide/going-open-source.md has the setup.
+# `publish-test-results` of test.yml. docs/content/docs/developer-guide/going-open-source.mdx has the setup.
 
 coverage:
   precision: 2

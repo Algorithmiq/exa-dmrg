@@ -1,4 +1,7 @@
-# Dependency scan
+---
+title: "Dependency scan"
+description: "The check that blocks dependencies with known vulnerabilities, and what to do when it fails."
+---
 
 The Secure Development Policy doesn't let a production-grade or user-facing project merge a
 dependency with a known serious vulnerability. The **dependency scan** checks that on every
@@ -12,13 +15,13 @@ branch of every repository whose `maturity-level` property is `production-grade`
 on pull requests and in the merge queue. The only file of the project that it reads besides
 `uv.lock` is the list of exceptions, `.github/vulnerability-exceptions.toml`.
 
-It complements the [SBOM and license check](sbom-and-licenses.md), which looks at the
+It complements the [SBOM and license check](/developer-guide/sbom-and-licenses), which looks at the
 licenses of the dependencies. Vulnerabilities, unlike licenses, appear without any change in
 the project.
 
 The scan reads lock files, and C++ has none that it knows. It doesn't see a C++ dependency that
 CMake fetches (`FetchContent`). Prefer a PyPI package. See
-[the C++ extension](cpp.md#dependencies).
+[the C++ extension](/developer-guide/cpp#dependencies).
 
 ## What it reads, and what it sends
 
@@ -85,7 +88,7 @@ For each blocking finding:
 
 Dependabot opens a **security update** pull request for a vulnerable dependency when there is
 a fix, and the cooldown of its version updates doesn't delay it (see [Managing
-Dependencies](dependencies.md)). Merging it is often the whole fix.
+Dependencies](/developer-guide/dependencies)). Merging it is often the whole fix.
 
 To see the result before pushing, run the scan on your machine, at the root of the project:
 

@@ -1,6 +1,6 @@
 <!-- The title becomes the changelog entry, so write it for users:
      `<type>(<optional scope>): <description>`, with `!` after the type for a breaking change
-     (see docs/developer-guide/commits-and-labels.md).
+     (see https://docs.exa-dmrg.algorithmiq.tech/developer-guide/commits-and-labels).
      Use "Closes #<issue>" to close the related issue when this PR is merged. -->
 
 ## Summary

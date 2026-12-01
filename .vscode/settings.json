@@ -33,7 +33,7 @@
     ]
   },
   // IntelliSense reads the compile commands of `uv sync`. For the bindings, see
-  // docs/developer-guide/cpp.md ("Building")
+  // docs/content/docs/developer-guide/cpp.mdx ("Building")
   "C_Cpp.default.compileCommands": "${workspaceFolder}/build/editable/Release/compile_commands.json",
   "[cpp]": {
     "editor.defaultFormatter": "ms-vscode.cpptools"

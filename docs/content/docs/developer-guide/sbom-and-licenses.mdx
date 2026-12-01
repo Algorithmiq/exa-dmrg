@@ -1,11 +1,14 @@
-# SBOM and license check
+---
+title: "SBOM and license check"
+description: "The software bill of materials of each release and the license check of the dependencies."
+---
 
 The Secure Development Policy asks for two checks on the dependencies of every
 production-grade and user-facing project: a **software bill of materials** (SBOM) at each
 release, and a **license check** before it. Both come from [release-tools] (the `sbom` and
 `license-check` actions), so there is no tooling to maintain in `exa-dmrg`.
 
-The third check, the [dependency scan](dependency-scan.md), looks for known vulnerabilities in
+The third check, the [dependency scan](/developer-guide/dependency-scan), looks for known vulnerabilities in
 the dependencies. It runs on every pull request as an organization ruleset, not from release-tools.
 
 ## What runs when
@@ -98,7 +101,7 @@ The output lists the packages outside the policy, with their licenses. For each 
 
 A release that stops at the `sbom` job has no draft and publishes nothing. Re-running the job
 uses the files of the tag, so an exception added to `main` afterwards doesn't count there:
-the fix ships with the next release (see [Releasing](releasing.md)).
+the fix ships with the next release (see [Releasing](/developer-guide/releasing)).
 
 ## Running the check on your machine
 

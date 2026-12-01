@@ -1,4 +1,4 @@
-# Publishing: see docs/developer-guide/releasing.md and
+# Publishing: see docs/content/docs/developer-guide/releasing.mdx and
 # https://github.com/Algorithmiq/release-tools#readme
 #
 # Runs on the v* tags that the release workflow pushes: build the distributions, check
@@ -82,7 +82,7 @@ jobs:
     # Their licenses are checked first: a license outside the policy stops the release
     # before the draft exists. licenses.yml runs the same two steps on the pull requests
     # that change the dependencies: keep the two in line. See
-    # docs/developer-guide/sbom-and-licenses.md
+    # docs/content/docs/developer-guide/sbom-and-licenses.mdx
     name: SBOM and license check
     # installs the locked dependencies: more than the single-CPU runner does
     runs-on: ubuntu-26.04

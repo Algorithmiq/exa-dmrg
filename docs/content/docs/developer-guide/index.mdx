@@ -1,0 +1,37 @@
+---
+title: "Developer guide"
+description: "How the project is developed, tested and released."
+---
+
+The developer guide explains how to build, test and lint the project, and how commits and pull
+requests are written. It also covers the checks that run on pull requests, the releases, and the
+pages that the SDLC asks of a user-facing project.
+
+## Building and testing
+
+- [The C++ extension](/developer-guide/cpp): how the C++ extension is laid out, built, tested and linted, and how its wheels are made.
+- [Writing Tests](/developer-guide/testing): how to write and run the tests, the test tiers, and what a pull request runs.
+- [Nix development shell](/developer-guide/nix): the Nix development shell, an alternative to the DevContainer.
+- [Managing dependencies](/developer-guide/dependencies): how the dependencies are organized, added and updated.
+- [Setting up the Copilot coding agent](/developer-guide/coding-agent): how to turn on the Copilot coding agent for the repository.
+- [Commits and labels](/developer-guide/commits-and-labels): how commit messages and pull request titles are written, and what the labels of issues and pull requests mean.
+
+## Checks and analysis
+
+- [Setting up SonarCloud](/developer-guide/sonarcloud): how the code is analyzed on SonarCloud, and how to set the analysis up.
+- [Scanning for secrets](/developer-guide/secrets): how the commits are scanned for secrets, and what to do when the scan finds one.
+- [Dependency scan](/developer-guide/dependency-scan): the check that blocks dependencies with known vulnerabilities, and what to do when it fails.
+- [SBOM and license check](/developer-guide/sbom-and-licenses): the software bill of materials of each release and the license check of the dependencies.
+
+## Releases
+
+- [Releasing](/developer-guide/releasing): how a release is made, and what the publish workflow does.
+- [Versioning scheme](/developer-guide/versioning): how the version numbers are computed from the Git tags.
+- [When going open source](/developer-guide/going-open-source): what to do when the project, or one of its packages, is published openly.
+- [Next steps after using copier](/developer-guide/next-steps): what to do after the project was generated with copier.
+
+## Compliance
+
+- [Partner platform requirements](/developer-guide/partner-platform-requirements): what the partner platform asks of the software, and how the project meets it.
+- [Data handling note](/developer-guide/data-handling-note): how the software handles data, written for the partner.
+- [Support plan](/developer-guide/support-plan): who supports the software, how problems are found and handled, and how it ends.

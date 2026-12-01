@@ -132,7 +132,7 @@ jobs:
       # a hook; prek-action caches it when the job ends), so that the version is set there only.
       # --redact keeps the secrets out of the log. A false positive is silenced in the
       # repository, with `gitleaks:allow` on its line or an entry of .gitleaksignore: see
-      # docs/developer-guide/secrets.md. Runs even if prek failed: a secret is worth knowing
+      # docs/content/docs/developer-guide/secrets.mdx. Runs even if prek failed: a secret is worth knowing
       # about now. Not if prek didn't run (an earlier step failed): that step installs prek.
       - name: Scan the commits for secrets
         if: ${{ !cancelled() && steps.prek.outcome != 'skipped' }}

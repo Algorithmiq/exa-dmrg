@@ -4,7 +4,7 @@
 #
 # One line per package, `name: reason`, the name as the check prints it. Keep the reason
 # on that line, without a colon followed by a space: the action reads the file line by
-# line, and the file is plain YAML. See docs/developer-guide/sbom-and-licenses.md
+# line, and the file is plain YAML. See docs/content/docs/developer-guide/sbom-and-licenses.mdx
 # NVIDIA's CUDA libraries, under NVIDIA's proprietary license (the CUDA EULA) or without a
 # declared license. Only the CUDA wheels (exa-dmrg-cu12, exa-dmrg-cu13) depend on them, the
 # dependency groups cu12 and cu13; pip installs them from PyPI, and the project neither

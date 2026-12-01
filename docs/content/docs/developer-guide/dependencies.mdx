@@ -1,4 +1,7 @@
-# Managing dependencies
+---
+title: "Managing dependencies"
+description: "How the dependencies are organized, added and updated."
+---
 
 The dependencies are organized in a hierarchy:
 
@@ -38,7 +41,7 @@ What you would need to do is:
 
 Dependabot opens the pull requests that update the dependencies of the Python project
 (`uv`), the GitHub Actions, the DevContainer features, the DevContainer images and the Nix
-flake (`flake.lock`, see [Nix development shell](nix.md)). Its
+flake (`flake.lock`, see [Nix development shell](/developer-guide/nix)). Its
 configuration is `.github/dependabot.yml`. Each ecosystem has **groups**: Dependabot opens
 one pull request per group, instead of one per dependency.
 
@@ -197,7 +200,7 @@ It is opened with `APPROVE_AUTO_MERGE_PAT` too, so a maintainer reviews it.
 When the pull request moves `gitleaks`, compare the rule `generic-api-key` of
 `.gitleaks.toml` with the one in `config/gitleaks.toml` of the new release before you merge:
 the file has a copy of its regex, changed to find secrets in notebooks, and the copy doesn't
-follow upstream by itself (see [Scanning for secrets](secrets.md#keeping-the-notebook-rule-up-to-date)).
+follow upstream by itself (see [Scanning for secrets](/developer-guide/secrets#keeping-the-notebook-rule-up-to-date)).
 
 Pull requests opened with the `GITHUB_TOKEN` don't start other workflows: neither the
 approval workflow, nor the checks. Open any other pull request that you automate with a

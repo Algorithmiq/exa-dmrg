@@ -8,7 +8,7 @@ updates:
   # The Python updates are grouped like the dependency groups of pyproject.toml, the other
   # ecosystems have a single group: one pull request per group, instead of one per
   # dependency. Security updates are not grouped: they stay one pull request per
-  # dependency. See docs/developer-guide/dependencies.md to change the groups.
+  # dependency. See docs/content/docs/developer-guide/dependencies.mdx to change the groups.
 
   # maintain dependencies for Python
   - package-ecosystem: "uv"
@@ -107,7 +107,7 @@ updates:
         patterns: ["*"]
 
   # maintain the Nix flake: the nixpkgs revision locked in flake.lock, which Dependabot
-  # needs (without the lock file there is nothing to update: see docs/developer-guide/nix.md)
+  # needs (without the lock file there is nothing to update: see docs/content/docs/developer-guide/nix.mdx)
   - package-ecosystem: "nix"
     directory: "/"
     schedule:

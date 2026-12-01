@@ -1,5 +1,5 @@
 # Builds the Nix development shell when a pull request changes it: Dependabot's monthly
-# update of flake.lock, or a change of flake.nix or nix/. See docs/developer-guide/nix.md.
+# update of flake.lock, or a change of flake.nix or nix/. See docs/content/docs/developer-guide/nix.mdx.
 #
 # It isn't a required check: it only runs for those files, and a required check that
 # doesn't run keeps the pull request waiting. Nothing else of the project depends on the
@@ -44,7 +44,7 @@ jobs:
       - name: Check that flake.lock exists
         run: |
           if [ ! -e flake.lock ]; then
-            echo "::warning file=flake.nix,title=No flake.lock::Run 'nix flake lock' and commit flake.lock: Dependabot needs it. See docs/developer-guide/nix.md"
+            echo "::warning file=flake.nix,title=No flake.lock::Run 'nix flake lock' and commit flake.lock: Dependabot needs it. See https://docs.exa-dmrg.algorithmiq.tech/developer-guide/nix#the-lock-file"
           fi
 
       # builds the shell (`checks` lists it), without changing flake.lock

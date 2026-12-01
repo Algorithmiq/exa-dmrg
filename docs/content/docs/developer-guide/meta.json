@@ -1,0 +1,27 @@
+{
+  "title": "Developer guide",
+  "pages": [
+    "index",
+    "---Building and testing---",
+    "cpp",
+    "testing",
+    "nix",
+    "dependencies",
+    "coding-agent",
+    "commits-and-labels",
+    "---Checks and analysis---",
+    "sonarcloud",
+    "secrets",
+    "dependency-scan",
+    "sbom-and-licenses",
+    "---Releases---",
+    "releasing",
+    "versioning",
+    "going-open-source",
+    "next-steps",
+    "---Compliance---",
+    "partner-platform-requirements",
+    "data-handling-note",
+    "support-plan"
+  ]
+}
