@@ -22,7 +22,7 @@ TPN=4
 EXEC=""
 OUT="${PWD}/multinode-${SLURM_JOB_ID:-${PBS_JOBID:-${LSB_JOBID:-local}}}"
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-PMI="${EXA_DMRG_TEST_SRUN_MPI:-pmix_v3}"
+PMI="${EXA_DMRG_TEST_SRUN_MPI-pmix_v3}"
 HOSTFILE="${EXA_DMRG_TEST_HOSTFILE:-}"
 
 while [[ $# -gt 0 ]]; do
