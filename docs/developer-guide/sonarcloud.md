@@ -67,8 +67,12 @@ The scan also runs after a failed test.
   the upload. **Administration > Background Tasks** of the project gives the reason, for example
   the limit of lines of code of the organization, which a private project counts toward (see
   [the C++ code](#the-c-code)).
-- `Write the compile commands` fails: the CUDA toolkit of `CUDA_VERSION` in `qa.yml` isn't in
-  NVIDIA's repository for the runner's Ubuntu. Pick a version that is.
+- `Install the CUDA toolkit` fails: NVIDIA's repository for the runner's Ubuntu has no toolkit
+  of `CUDA_VERSION` (in `qa.yml`). Pick a version that it has.
+- `Write the compile commands` fails with `EXA_DMRG_REQUIRE_CUDA is on, but ... there is no CUDA
+  compiler`: `nvcc` refused the GCC of the runner as its host compiler (`unsupported GNU
+  version`), usually after an update of the runner image. Move `CUDA_VERSION` to a toolkit that
+  supports that GCC.
 - `No GitHub OIDC token is available to this job`: GitHub gives no OIDC token to the
   workflows of pull requests from forks. There is no analysis for them.
 - `This repository is not bound to a SonarQube Cloud project`: do the second step above.

@@ -118,7 +118,8 @@ jobs:
   sonarqube:
     name: SonarQube analysis
     # The coverage goes to Codecov, not to SonarQube: the scan doesn't wait for it. It analyzes the
-    # Python code and the compile commands of the C++ code, so it runs when either changes
+    # Python and the C++ code (the C++ code from its compile commands), so it runs when either
+    # changes
     needs: cpp-changes
     if: ${{ needs.cpp-changes.outputs.sonar == 'true' }}
     runs-on: ubuntu-26.04
@@ -171,7 +172,7 @@ jobs:
       # nanobind, for the bindings; the project itself isn't built
       - name: Write the compile commands
         run: |
-          just build --locked --no-progress --no-install-project --no-default-groups --group dev
+          just build --locked --no-progress --no-install-project --no-default-groups --group bindings
           CUDACXX="/usr/local/cuda-$CUDA_VERSION/bin/nvcc" just sonar-compile-commands
 
       # Fails without a token (fork PR, repository not bound to SonarQube Cloud); the scan is skipped.
@@ -226,7 +227,7 @@ jobs:
             # three dots: the diff as GitHub shows it
             changed="$(git diff --name-only "$BASE_SHA...$HEAD_SHA")"
             any=false
-            if grep -qE '^(cpp/|cmake/)|^(CMakeLists\.txt|CMakePresets\.json|pyproject\.toml)$' <<< "$changed"; then
+            if grep -qE '^(cpp/|cmake/|tools/packages/|\.github/actions/engine-deps/)|^(CMakeLists\.txt|CMakePresets\.json|pyproject\.toml)$' <<< "$changed"; then
               any=true
             fi
             if grep -qE "$config" <<< "$changed"; then

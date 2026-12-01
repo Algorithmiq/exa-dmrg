@@ -46,11 +46,11 @@
     {
       "name": "sonar",
       "displayName": "Compile commands for SonarQube (configure only)",
-      "description": "The engine with its CUDA backend and the bindings, as just sonar-compile-commands configures them: needs the CUDA toolkit and nanobind, no GPU.",
+      "description": "The engine with its CUDA backend and the bindings, as just sonar-compile-commands configures them: needs the CUDA toolkit and nanobind, no GPU. Debug, so that the analyzer gets no optimizer flags; an explicit CUDA architecture, because native needs a GPU at the configure.",
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build/sonar",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_BUILD_TYPE": "Debug",
         "EXA_DMRG_BUILD_BINDINGS": "ON",
         "EXA_DMRG_REQUIRE_CUDA": "ON",
         "EXA_DMRG_CUDA_ARCH": "75"

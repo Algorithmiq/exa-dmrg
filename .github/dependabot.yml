@@ -40,9 +40,11 @@ updates:
         patterns:
           - "coverage"
           - "pytest"
-      dev:
+      bindings:
         patterns:
           - "nanobind"
+      dev:
+        patterns:
           - "prek"
       cpp-analysis:
         patterns:
