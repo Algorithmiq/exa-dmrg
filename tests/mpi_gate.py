@@ -219,6 +219,14 @@ def multinode_skip_reason(nodes):
     )
 
 
+# Not retried without --mpi: on some sites srun's default starts each rank as its own size-1 job,
+# which a `true` probe cannot see.
+SRUN_HINT = (
+    ". If the PMI flavour is the problem, set EXA_DMRG_TEST_SRUN_MPI to one `srun --mpi=list` "
+    "shows, or to empty for srun's default"
+)
+
+
 def launcher_probe_failure(argv, timeout=120):
     """Run the requested layout with `true`. Returns a reason string, or None if it works."""
     probe = shutil.which("true")
@@ -306,6 +314,8 @@ def main():
             if reason is None:
                 launch = cand
                 break
+            if cand[0] == "srun":
+                reason += SRUN_HINT
             print(
                 "[mpi_gate] %s rejected the layout, trying the next spelling: %s"
                 % (cand[0], reason),
