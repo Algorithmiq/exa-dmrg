@@ -250,6 +250,12 @@ class ReseedProbesTheRunsOwnOrder(unittest.TestCase):
                 "gpu",
                 "ooc",
                 "n_threads",
+                "gpu_device",
+                "scratch_dir",
+                "distribution",
+                "dist2d_cols",
+                "tuning",
+                "comm",
                 "max_bond",
                 "e_conv",
                 "n_sweeps",
@@ -257,7 +263,8 @@ class ReseedProbesTheRunsOwnOrder(unittest.TestCase):
                 self.assertEqual(getattr(probe, k), getattr(sol, k), k)
         seeds = [p.warmup_bond for p in probes]
         self.assertEqual(len(set(seeds)), len(seeds))
-        self.assertNotIn(getattr(sol, "warmup_bond", None), seeds)
+        # warmup_bond = 0 is a warm-up at max_bond, the run's own seed
+        self.assertNotIn(sol.warmup_bond or sol.max_bond, seeds)
 
 
 @requires_engine
