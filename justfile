@@ -94,8 +94,11 @@ coverage *ARGS:
     uv run --no-sync coverage xml || status=$?
     uv run --no-sync coverage report || status=$?
     { cmake --preset cpp-coverage && cmake --build --preset cpp-coverage && ctest --preset cpp-coverage; } || status=$?
+    # an element-wise lambda of a hot loop runs more than 2^32 times at -O0 (the counters are
+    # atomic): gcovr warns about such a count instead of stopping without a report
     uv run --no-sync gcovr --filter '^cpp/' --exclude '^cpp/tests/' --exclude-throw-branches \
-        --exclude-unreachable-branches --print-summary --sonarqube coverage-cpp.xml --cobertura coverage-cpp-cobertura.xml build || status=$?
+        --exclude-unreachable-branches --gcov-ignore-parse-errors=suspicious_hits.warn_once_per_file \
+        --print-summary --sonarqube coverage-cpp.xml --cobertura coverage-cpp-cobertura.xml build || status=$?
     exit $status
 
 # Run the C++ and Python tests with ASan and UBSan. Linux with GCC; leaves the sanitizer build installed.
