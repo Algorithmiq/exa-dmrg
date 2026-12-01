@@ -1079,8 +1079,8 @@ class DMRGCI(lib.StreamObject):
     def spin(self) -> int:
         """2Sz, or 2S with ``sym='su2'``. ``mol.spin`` until assigned, then what the last solve used.
 
-        Under ``sym='su2'`` a solve given ``(na, nb)`` uses 2S = na - nb, so the lowest multiplet
-        with a 2Sz = na - nb member, and raises if ``spin`` was assigned to something else.
+        Under ``sym='su2'`` a solve given ``(na, nb)`` targets the multiplet with exactly
+        2S = na - nb, and raises if ``spin`` was assigned to something else.
         PySCF's ``state_average_mix_`` splits ``nelecas`` by each solver's ``spin``, so there the
         assigned value picks the multiplet.
         """

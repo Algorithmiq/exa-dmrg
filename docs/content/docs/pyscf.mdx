@@ -89,8 +89,8 @@ exact $S(S+1)$: $\langle \hat S^2\rangle$ is a **result to check**, not a known 
 
 `sym='su2'` solves for one $(N, S)$ multiplet: the bond bases are spin multiplets, `max_bond`
 counts multiplets rather than states, and $\langle \hat S^2\rangle$ comes out $S(S+1)$. The
-target spin is $2S = n_\alpha - n_\beta$ of the `nelecas` PySCF passes, as with PySCF's own FCI
-solver, so the usual ways of choosing the spin carry over:
+target spin is $2S = n_\alpha - n_\beta$ of the `nelecas` PySCF passes, so the usual ways of
+choosing the spin carry over:
 
 ```python
 from pyscf import gto, scf, mcscf
@@ -116,8 +116,10 @@ mc.kernel()
   that was solved. Assigning it is optional; a value that disagrees with $n_\alpha - n_\beta$
   raises rather than silently solving another multiplet, and so does $n_\beta > n_\alpha$.
   Only a direct `kernel()` call with an integer electron count takes $2S$ from `spin`.
-- **The lowest multiplet with that $S_z$.** $n_\alpha - n_\beta$ fixes $S_z$, and every
-  $S \ge |S_z|$ has a member with it. The solve takes $S = S_z$. For a triplet ask for $(4, 2)$,
+- **Exactly $S = S_z$.** $n_\alpha - n_\beta$ fixes $S_z$, and every $S \ge |S_z|$ has a member
+  with it. The solve takes $S = S_z$, where PySCF's own FCI solver returns the lowest state of
+  any $S \ge |S_z|$. On O₂ built with `mol.spin = 0`, $n_\alpha = n_\beta$ gives the triplet
+  ground state with FCI but the lowest singlet with `sym='su2'`. For a triplet ask for $(4, 2)$,
   not $(3, 3)$: the spin-resolved RDMs (`make_rdm1s`, `make_rdm12s`) and the exported state are
   those of the $2S_z = 2S$ member, which is the $(n_\alpha, n_\beta)$ PySCF was given.
 - **Restricted orbitals only.** The active-space Hamiltonian of UHF orbitals is not a spin scalar,
@@ -127,9 +129,9 @@ mc.kernel()
   to mix spins, e.g. a two-root singlet solver and a triplet solver with `spin = 2`.
 - **Not available yet:** perturbative noise and CI starting guesses (`ci_guess`, a CI `ci0`)
   raise. Every `reorder` setting (`'fiedler'`, `'fiedler-mi'`, a permutation), `mps_restart`,
-  out of core and several ranks work as in U(1). `fci.addons.fix_spin_` is refused in both modes (the engine cannot apply an
-  $\hat S^2$ penalty); `sym='su2'` is how to fix the spin. Point-group symmetry is ignored, as in
-  U(1).
+  out of core and several ranks work as in U(1). `fci.addons.fix_spin_` is refused in both
+  modes (the engine cannot apply an $\hat S^2$ penalty); `sym='su2'` is how to fix the spin.
+  Point-group symmetry is ignored, as in U(1).
 - **The exported state** (`export_state()`, @sec-mps-io) is the $2S_z = 2S$ member of the
   multiplet as a U(1) `Mps`, so `dets()`, `to_fcivec()` and `to_quimb()` read that member.
 
