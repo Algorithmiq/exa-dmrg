@@ -101,9 +101,9 @@ measures its coverage with Codecov instead, which comments on every pull request
    project administrator in SonarQube Cloud makes the project public: **Administration** >
    **Permissions**, then **Public** under **Project visibility**. If **Public** isn't offered,
    the organization requires private projects: ask an organization admin.
-2. Add the C++ code back to the analysis, as [SonarCloud](sonarcloud.md#the-c-code) says. A
-   private project counts toward the lines of code of the organization's plan, which the C++
-   code would exceed; a public one doesn't.
+2. Add the C++ code back to the analysis ([SonarCloud](sonarcloud.md#the-c-code)). A private
+   project counts toward the lines of code of the organization's plan, which the C++ code would
+   exceed; a public one doesn't. This project has it back.
 3. Ask an organization owner to give the Codecov app access to the repository.
 4. Turn Codecov on:
    `uvx copier update --trust --skip-tasks -d use_codecov=true`.

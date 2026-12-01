@@ -96,7 +96,7 @@ something new:
 | Lint, the tests of the fast tier | yes | yes | full tier |
 | Tests on a GPU (`test.yml`) | when the GPU code changes | no | when the GPU code changes |
 | Sanitizers, clang-tidy (`qa.yml`) | when the C++ code changes | no | no |
-| SonarQube (`qa.yml`) | when the Python code changes | no | no |
+| SonarQube (`qa.yml`) | when the Python or the C++ code changes | no | no |
 | Coverage (`qa.yml`) | no | no | no: on `main` after the merge |
 | Wheels (`build.yml`) | the CPU and the cu12 wheel of x86-64 Linux, and the cu12 wheel on a GPU, when the packaging changes | no | all seven, and both CUDA wheels on a GPU |
 
@@ -142,7 +142,7 @@ the build tree of the extension, and `just test-cpp` runs with `ctest`.
 The job `coverage` measures the coverage of the C++ code from these tests and the Python tests.
 The jobs `asan-ubsan`, `asan-ubsan-python`, `tsan` and `clang-tidy` of `qa.yml` run the sanitizers
 and clang-tidy when a pull request changes the C++ code, and `sonarqube` runs SonarQube on the
-Python code when it changes. On a pull request, `asan-ubsan` leaves out the C++ tests
+Python and the C++ code when either changes. On a pull request, `asan-ubsan` leaves out the C++ tests
 labelled `heavy` and ASan's pointer-pair checks; the run on `main` has them.
 See [the C++ extension](cpp.md#coverage) and [its sanitizers](cpp.md#sanitizers-and-clang-tidy).
 

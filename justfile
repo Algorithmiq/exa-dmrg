@@ -141,6 +141,12 @@ clang-tidy *FILES:
     cmake --preset cpp-tests
     uv run --no-sync python tools/clang_tidy.py "$@"
 
+# Write the compile commands that SonarQube reads, build/sonar/compile_commands.json: the engine with its
+# CUDA backend and the bindings, configured and not built. Needs the CUDA toolkit and the group dev
+# (nanobind). Extra arguments go to the CMake configure step.
+sonar-compile-commands *ARGS:
+    uv run --no-sync cmake --preset sonar -Dnanobind_DIR="$(uv run --no-sync python -m nanobind --cmake_dir)" "$@"
+
 # Regenerate the type stub of the C++ extension and format it as the hooks want it.
 stub:
     uv run --no-sync python -m nanobind.stubgen --module exa_dmrg._core --output-file src/exa_dmrg/_core.pyi
