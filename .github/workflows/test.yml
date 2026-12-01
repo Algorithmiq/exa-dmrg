@@ -145,7 +145,9 @@ jobs:
         uses: ./.github/actions/ccache
         with:
           mode: restore
-          key: test-py${{ matrix.python-version }}
+          # the engine doesn't depend on the Python: one cache for the Pythons that build the
+          # extension alone, one for the Python that builds the C++ tests too
+          key: test${{ matrix.python-version == '3.14' && '-cpp-tests' || '' }}
 
       - name: Install the latest version of uv
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
@@ -154,8 +156,10 @@ jobs:
           # run could end up in the release. zizmor can't tell that this expression
           # disables it, hence the ignore
           enable-cache: ${{ !startsWith(github.ref, 'refs/tags/') }}  # zizmor: ignore[cache-poisoning]
-          # pull requests read main's cache and save none: the repository's caches share 10 GB
+          # pull requests read main's cache and save none: the repository's caches share 10 GB.
+          # Without the wheels that uv downloads again from PyPI
           save-cache: ${{ github.ref == 'refs/heads/main' }}
+          prune-cache: true
           python-version: ${{ matrix.python-version }}
 
       - name: Install just
@@ -164,6 +168,7 @@ jobs:
           just-version: "1.59.0"
 
       - name: Install package
+        id: build
         env:
           # the C++ tests in the build tree of the extension, for the job that runs them
           EXA_DMRG_BUILD_TESTS: ${{ matrix.python-version == '3.14' && 'ON' || 'OFF' }}
@@ -205,12 +210,13 @@ jobs:
           # the C++ tests in parallel, without the long ones
           CTEST_PARALLEL_LEVEL: "4"
 
-      # also after failed tests: what compiled is still good
+      # also after a failure: what compiled is still good
       - name: Save the compilation cache
         if: ${{ !cancelled() }}
         uses: ./.github/actions/ccache
         with:
           mode: save
+          built: ${{ steps.build.outcome == 'success' }}
 
       - name: Upload Test Results as artifacts
         if: ${{ !cancelled() }}
@@ -356,7 +362,8 @@ jobs:
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
         with:
           enable-cache: ${{ !startsWith(github.ref, 'refs/tags/') }}  # zizmor: ignore[cache-poisoning]
-          # pull requests read main's cache and save none: the repository's caches share 10 GB
+          # pull requests read main's cache and save none: the repository's caches share 10 GB.
+          # Unpruned, unlike the other jobs: it keeps NVIDIA's large wheels
           save-cache: ${{ github.ref == 'refs/heads/main' }}
           python-version: "3.11"
 
@@ -366,6 +373,7 @@ jobs:
           just-version: "1.59.0"
 
       - name: Install package
+        id: build
         env:
           # the T4 of the runner
           SKBUILD_CMAKE_DEFINE: EXA_DMRG_CUDA_ARCH=75
@@ -387,12 +395,13 @@ jobs:
         run: |
           just test-cpp
 
-      # also after failed tests: what compiled is still good
+      # also after a failure: what compiled is still good
       - name: Save the compilation cache
         if: ${{ !cancelled() }}
         uses: ./.github/actions/ccache
         with:
           mode: save
+          built: ${{ steps.build.outcome == 'success' }}
 
   all-tests:
     # A skipped check counts as passed. The run of an edit that doesn't change the base tests

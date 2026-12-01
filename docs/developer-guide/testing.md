@@ -120,19 +120,27 @@ compiles only what changed since; at the end it prints the hit rate in the log a
 summary of the run.
 
 * **Who saves:** only `main`, on its pushes and in the nightly run. A pull request or the merge
-  queue reads the caches of `main` and saves none. The uv caches of `setup-uv` follow the same
-  rule (`save-cache`), since the caches of the repository share 10 GB.
-* **One entry per job:** before it saves, a job evicts what its build didn't use, and after
-  saving it deletes the entry it replaces, which needs `actions: write`. The wheel jobs can't
-  delete (`deploy.yml` runs them too and grants no such permission): the job
-  `prune-ccache` of `build.yml` does it after them.
+  queue reads the caches of `main` and saves none, since the caches of the repository share
+  10 GB.
+* **One entry per job:** after a finished build, a job evicts what the build didn't use before it
+  saves; after a failed one it keeps what it restored too, and it saves nothing when nothing
+  compiled. Then it deletes the entry it replaces, which needs `actions: write`. The wheel jobs
+  can't delete (`deploy.yml` runs them too and grants no such permission): the job
+  `prune-ccache` of `build.yml` does it after them, and fails when it can't.
 * **Separate caches:** the sanitizer, TSan, coverage and GPU builds have caches of their own,
-  since their flags differ. The key adds the runner's operating system and architecture.
+  since their flags differ. The tests of `test.yml` have two per runner, since the engine doesn't
+  depend on the Python: one for the Python that builds the C++ tests too (3.14), one for the
+  others. The key adds the runner's operating system and architecture.
 * **Releases:** a run on a tag skips the action and sets no compiler launcher, so no entry
   written by another run reaches a release.
 * **The ccache:** on Linux, ccache's own static build, of the version and the checksums pinned in
   `.github/actions/ccache/install-ccache.sh`; on macOS, Homebrew's. To move to a new version,
   verify its archives with minisign as the script says and update both checksums.
+* **uv:** the caches of `setup-uv` follow the same rule (`save-cache`), pruned of the wheels
+  that uv downloads again from PyPI (`prune-cache`), except for the GPU job's NVIDIA wheels.
+  Lint, clang-tidy and the Copilot setup never run on `main` or install few packages: they read
+  the entry of the 3.11 job of `test.yml` (same Python, `prune-cache` and no suffix give the
+  same key) and save none.
 * **Wheels on Linux:** cibuildwheel's container installs the same ccache
   (`tools/cibw/install-deps.sh`) when the launchers come in, and reaches the cache directory of
   the host under `/host` (`[tool.cibuildwheel.linux]` of `pyproject.toml`). The runner prints

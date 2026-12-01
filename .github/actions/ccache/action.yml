@@ -3,7 +3,8 @@ description: >-
   Cache the C++ and CUDA compilations with ccache. `mode: restore`, before the build, installs
   ccache, makes it CMake's compiler launcher and restores the newest cache of the job; `mode:
   save`, at the end of the job, prints the statistics and, on main, saves the cache and deletes
-  the entry it replaces; `mode: prune` only deletes the replaced entries. Pull requests read the
+  the entry it replaces (it evicts the entries the build didn't use only after a finished build,
+  and saves nothing when nothing compiled); `mode: prune` only deletes the replaced entries. Pull requests read the
   caches of main and save none. Nothing happens in a release run (its ref is a tag): no entry
   written by another run reaches a release.
 
@@ -26,6 +27,12 @@ inputs:
     description: The size above which ccache evicts the least recently used entries.
     required: false
     default: 500M
+  built:
+    description: >-
+      For `mode: save`, whether the build finished. Only then does the save evict the entries
+      the build didn't use: a failed build keeps the ones it restored too.
+    required: false
+    default: "false"
   prune:
     description: >-
       Whether `mode: save` deletes the entry it replaces, which needs `actions: write`.
@@ -98,7 +105,9 @@ runs:
       shell: bash
       run: ccache --zero-stats
 
+    # the save needs the compilations: a job that failed before its build has none
     - name: Show the statistics
+      id: stats
       if: ${{ inputs.mode == 'save' && env.EXA_DMRG_CCACHE_KEY != '' }}
       shell: bash
       run: |
@@ -114,10 +123,16 @@ runs:
           ccache --show-stats
           echo '```'
         } >> "$GITHUB_STEP_SUMMARY"
+        calls="$(ccache --print-stats | awk -F '\t' '$1 ~ /^(direct_cache_hit|preprocessed_cache_hit|cache_miss)$/ { n += $2 } END { print n + 0 }')"
+        if (( calls == 0 )); then
+          echo "::notice::no compilation went through ccache: nothing to save"
+        fi
+        echo "calls=$calls" >> "$GITHUB_OUTPUT"
 
-    # what the build didn't touch is stale: the saved cache holds one build
+    # what the build didn't touch is stale: the saved cache holds one build. A failed build may
+    # have stopped early, so it keeps what it restored too
     - name: Evict the entries the build didn't use
-      if: ${{ inputs.mode == 'save' && env.EXA_DMRG_CCACHE_KEY != '' && github.ref == 'refs/heads/main' }}
+      if: ${{ github.ref == 'refs/heads/main' && inputs.built == 'true' && fromJSON(steps.stats.outputs.calls || '0') > 0 }}
       shell: bash
       run: |
         set -euo pipefail
@@ -126,33 +141,45 @@ runs:
         ccache --show-stats
 
     - name: Save the cache
-      if: ${{ inputs.mode == 'save' && env.EXA_DMRG_CCACHE_KEY != '' && github.ref == 'refs/heads/main' }}
+      id: save
+      if: ${{ github.ref == 'refs/heads/main' && fromJSON(steps.stats.outputs.calls || '0') > 0 }}
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
       with:
         path: ${{ env.CCACHE_DIR }}
         key: ${{ env.EXA_DMRG_CCACHE_KEY }}-${{ github.run_id }}-${{ github.run_attempt }}
 
     # The newest entry of each cache stays, whichever run saved it, so two runs of main at the
-    # same time can't delete each other's. A failure only warns: the next run of main retries,
-    # and GitHub evicts what stays
+    # same time can't delete each other's. A failure only warns in a job that saved, whose result
+    # doesn't depend on it, and fails `mode: prune`: what stays fills the repository's 10 GB
     - name: Delete the replaced entries
-      if: ${{ github.ref == 'refs/heads/main' && (inputs.mode == 'prune' || (inputs.mode == 'save' && inputs.prune == 'true' && env.EXA_DMRG_CCACHE_KEY != '')) }}
+      if: ${{ github.ref == 'refs/heads/main' && (inputs.mode == 'prune' || (inputs.mode == 'save' && inputs.prune == 'true' && steps.save.outcome == 'success')) }}
       shell: bash
       env:
         GH_TOKEN: ${{ inputs.token }}
+        MODE: ${{ inputs.mode }}
         PREFIX: ${{ inputs.mode == 'save' && env.EXA_DMRG_CCACHE_KEY || format('ccache-{0}', inputs.key) }}
       run: |
         set -euo pipefail
+        status=0
+        report() {
+          if [[ "$MODE" == prune ]]; then
+            echo "::error::$1"
+            status=1
+          else
+            echo "::warning::$1"
+          fi
+        }
         if ! command -v gh > /dev/null; then
-          echo "::warning::no gh on the runner: the replaced ccache entries stay until GitHub evicts them"
-          exit 0
+          report "no gh on the runner: the replaced ccache entries stay"
+          exit "$status"
         fi
         if ! ids="$(gh cache list --repo "$GITHUB_REPOSITORY" --ref refs/heads/main --key "$PREFIX" \
             --limit 1000 --json id,key,createdAt \
             --jq 'group_by(.key | sub("-[0-9]+-[0-9]+$"; "")) | map(sort_by(.createdAt) | .[:-1][]) | .[].id')"; then
-          echo "::warning::could not list the ccache entries"
-          exit 0
+          report "could not list the ccache entries"
+          exit "$status"
         fi
         for id in $ids; do
-          gh cache delete "$id" --repo "$GITHUB_REPOSITORY" || echo "::warning::could not delete the cache entry $id"
+          gh cache delete "$id" --repo "$GITHUB_REPOSITORY" || report "could not delete the cache entry $id"
         done
+        exit "$status"

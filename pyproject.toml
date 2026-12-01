@@ -232,8 +232,14 @@ before-all = [
   "bash tools/cibw/install-mpi.sh /opt/mpi",
   "/opt/python/cp312-cp312/bin/python tools/cibw/set-variant.py ${EXA_DMRG_WHEEL_VARIANT:-cpu}",
 ]
+
+[tool.cibuildwheel.linux.environment]
+EXA_DMRG_MPI_ABIS = "mpich=/opt/mpi/mpich;openmpi=/opt/mpi/openmpi"
 # install-deps.sh puts the CUDA compiler of the CUDA wheels in /usr/local/cuda
-environment = { EXA_DMRG_MPI_ABIS = "mpich=/opt/mpi/mpich;openmpi=/opt/mpi/openmpi", PATH = "$PATH:/usr/local/cuda/bin", CCACHE_DIR = "/host/tmp/exa-dmrg-ccache", CCACHE_BASEDIR = "/project" }
+PATH = "$PATH:/usr/local/cuda/bin"
+# the cache directory of the runner, when CI passes the launchers
+CCACHE_DIR = "/host/tmp/exa-dmrg-ccache"
+CCACHE_BASEDIR = "/project"
 
 [tool.cibuildwheel.macos]
 before-all = [
