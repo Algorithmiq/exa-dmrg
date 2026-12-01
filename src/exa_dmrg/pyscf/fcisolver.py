@@ -678,7 +678,7 @@ class DMRGCI(lib.StreamObject):
             if np.ndim(nelec):
                 # (na, nb) from PySCF: 2S = na - nb, and the exported state and the spin-resolved
                 # RDMs are the 2Sz = 2S member, which is this (na, nb).
-                na, nb = (int(x) for x in nelec)
+                na, nb = (int(x) for x in np.ravel(nelec))
                 two_s = na - nb
                 if two_s < 0:
                     raise ValueError(
@@ -692,7 +692,7 @@ class DMRGCI(lib.StreamObject):
                     )
             else:
                 two_s = int(self._spin)
-                n_tot = int(nelec)
+                n_tot = int(np.sum(nelec))
                 if (n_tot - two_s) % 2:
                     raise ValueError(
                         'sym="su2": 2S = %d and %d electrons have different parity'
