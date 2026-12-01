@@ -21,8 +21,8 @@
 Covers `exa_dmrg.scf` above one rank: the integral broadcast, the device mapping, the energy and
 both RDM families, out-of-core, orbital reordering, orbital synchronization, and a CASSCF through
 the micro-iteration path. Every check is written over the rank count with an allreduce or an
-allgather, so any np works. The cell comes from EXA_DMRG_TEST_CELL, set by the gate, and the run
-skips above ncas ranks, where small cells stop being reliable.
+allgather, so any np works, including more ranks than active orbitals. The cell comes from
+EXA_DMRG_TEST_CELL, set by the gate.
 
 Expects, at every rank count: the DMRG-CASCI energy equal to pyscf's own CASCI for the same
 cell, the same energy and RDMs on every rank bit for bit, the out-of-core energy equal to the
@@ -143,16 +143,6 @@ def main():
 
     if SIZE < 2:
         print("SKIP: needs at least 2 ranks; launch with mpirun -n 2", flush=True)
-        return 0
-
-    # Small cells stop being reliable above ncas ranks: CAS(4,4) M=200 lands below exact at
-    # np=8. ncas is the guard. Every rank reads the same CELL and SIZE, so the skip is unanimous.
-    if CELL[0] < SIZE:
-        print(
-            "SKIP: CAS(%d,%d) over %d ranks: small cells lose accuracy above ncas ranks"
-            % (CELL[0], CELL[1], SIZE),
-            flush=True,
-        )
         return 0
 
     # The skip decision must be unanimous: one rank skipping while another proceeds into a

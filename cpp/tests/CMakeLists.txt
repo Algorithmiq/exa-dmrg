@@ -1553,9 +1553,7 @@ set_tests_properties(
 # mpi_gate.py places the ranks with srun or with mpirun and a hostfile, whichever the site
 # provides; tests/multinode/ is the same thing outside ctest.
 #
-# Both cells at 8 ranks, named by the gate. CAS(4,4) is expected to skip there: at np=8 it comes
-# out 5.7e-4 Ha below exact. Registered anyway rather than omitted, so the limit is reported
-# by the run instead of asserted here.
+# Both cells at 8 ranks, named by the gate. CAS(4,4) has more ranks than active orbitals.
 add_test(
   NAME pyscf_dmrgci_multinode
   COMMAND
