@@ -45,25 +45,21 @@ __all__ = ["analyze_convergence"]
 def analyze_convergence(
     mc: CASObject, reseed: Reseed = False, verbose: bool = True
 ) -> dict[str, Any]:
-    """Did this CASSCF/CASCI actually converge, or did it stop somewhere? Returns a dict.
+    """Checks whether a CASSCF/CASCI run converged or was trapped. Collective above one rank.
 
-    A trapped run reports every sign of health — converged flags, dw == 0, correct ⟨S²⟩, RDMs
-    that reconstruct the energy — because they describe the state it actually found.
-    So a clean report here is evidence, never proof. The only proof is disagreement, which is
-    what ``reseed`` buys: a lower energy from another seed means this run was trapped.
+    The checks, by name: ``macro`` and ``solver`` (the convergence flags; ``solver`` is n/a when
+    ``e_conv == 0``), ``orb_grad`` (``|mc.get_grad()|``; n/a for UCASSCF and CASCI), ``s2``
+    (<S^2> against the target, by multiplicity step), ``rdm`` (`rdm_energy_residual`; does not
+    detect a trap), ``dw`` (information only) and ``reseed`` (one DMRG run per seed).
 
-    ``macro`` / ``solver``  the convergence flags; ``solver`` is vacuous when ``e_conv == 0``.
-    ``orb_grad``  ``‖mc.get_grad()‖``, dw-aware threshold. Absent for UCASSCF and CASCI.
-    ``s2``  the best oracle-free trap detector: many traps are a different spin state.
-            Compared by multiplicity step, since a UHF reference is legitimately contaminated.
-    ``rdm``  the energy-reconstruction invariant. Catches retained-state bugs, not trapping.
-    ``dw``  context only: 0 is the signature of an exact answer AND of a trapped one.
-    ``reseed``  opt-in and conclusive. One full DMRG run per seed.
+    Args:
+        mc: a finished CASSCF or CASCI object with a `DMRGCI` solver.
+        reseed: False; True for four seeds; an int for that many (at most six); or the seeds.
+        verbose: print the table.
 
-    Known blind spot: on OH/6-31G CAS(6,7) at M = 32 every check passes and the seeds that
-    reach the global state are above the bond dimension, so ``reseed`` cannot conclude either.
-
-    Collective above one rank.
+    Returns:
+        A dict with ``verdict``, ``failed`` (names of failed checks), ``energy``, ``dw``,
+        ``checks`` (name -> status, value, note) and ``reseed_energy`` (None without reseed).
     """
     log = logger.new_logger(mc, mc.verbose)
     sol = mc.fcisolver
@@ -198,11 +194,9 @@ def _static_checks(
 def _reseed_check(
     mc: CASObject, sol: DMRGCI, reseed: Reseed, log: Logger
 ) -> tuple[CheckEntry, float | None]:
-    """Re-solve from other seeds. Returns (check entry, lowest energy found or None).
+    """Re-solves from other seeds. Returns (check entry, lowest energy found or None).
 
-    The only check that can CONCLUDE: a lower energy from any seed proves this run was
-    trapped. The converse does not hold — see the blind spot in analyze_convergence's
-    docstring.
+    A lower energy from any seed shows the run was trapped; none found shows nothing.
     """
     seeds = _reseed_seeds(sol, reseed)
     results = [(s, _reseed_energy(mc, s, log)) for s in seeds]
@@ -228,7 +222,7 @@ def _report(
     verdict: str,
     failed: list[str],
 ) -> None:
-    """Print the table. Diagnostic output only — nothing here feeds the returned dict."""
+    """Prints the table."""
     log.note("")
     log.note("convergence analysis  (E = %.12f)", mc.e_tot)
     log.note("  %-9s %-5s %-14s %s", "check", "", "value", "note")
@@ -241,21 +235,15 @@ def _report(
 
 
 def _reseed_seeds(sol: DMRGCI, reseed: Reseed) -> list[int]:
-    """Which warm-up seeds to probe. ``True`` → a default spread, ``N`` → N of them, list → as is.
+    """Which warm-up seeds to probe: a spread over the range, or the seeds given.
 
-    The seed mostly decides which fixed point a sweep settles into — up to 79 mHa apart at fixed
-    bond dimension, same code, same integrals — and its effect is neither monotone nor ordered,
-    so the useful probe is a spread across the range. The seeds that reach the global state can
-    be disjoint between two molecules ({8, 16} on one, {56, 64, max} on the other), which is why
-    nothing smaller is worth running. Seeds above ``max_bond`` are dropped: the warm-up cannot
-    exceed the target.
+    ``True`` gives four, an int ``N`` the first ``N`` of six, a list itself. Seeds are clamped to
+    4..``max_bond``, and the run's own seed and repeats are dropped.
     """
     M = int(sol.max_bond)
     if isinstance(reseed, Sequence):
         want = [int(s) for s in reseed]
     else:
-        # True keeps the default four-seed spread; an integer asks for that many seeds, not one
-        # more.
         spread = [8, M // 4, M // 2, M, M // 8, 16]
         want = spread[:4] if reseed is True else spread[: max(1, int(reseed))]
     # the run's own seed: warmup_bond = 0 means max_bond
@@ -269,22 +257,11 @@ def _reseed_seeds(sol: DMRGCI, reseed: Reseed) -> list[int]:
 
 
 def _reseed_energy(mc: CASObject, seed: int, log: Logger) -> float | None:
-    """Re-solve the same active space at one warm-up seed, on a FRESH solver.
+    """Re-solves the active space at one warm-up seed on a new solver; None if it fails.
 
-    Fresh because the session holds at most one MPS: re-running on ``mc.fcisolver`` would
-    replace the retained state the caller is analysing, and every RDM cached from it.
-
-    The seed must be the ONLY thing that differs. The chain order is therefore frozen to the
-    permutation the run itself used (``sol._order``), passed to the probe as an explicit
-    ``reorder`` — a probe that re-derived its own order, or ran in the caller's, would be
-    answering a different question. On stretched N2/STO-3G CAS(6,6) at M = 12 with ``reorder =
-    'fiedler'``, the run traps 13.6 mHa above what its own order reaches at seed 4, while the
-    caller-order probes are ~24 mHa worse than the run across every seed and so can never
-    undercut it — the check reports "no lower state" and the trap goes unseen. Both directions
-    are wrong, this one silently.
-
-    ``ci_guess`` is deliberately NOT inherited: a CI trial REPLACES the warm-up, so every probe
-    would build the same chain and the spread would be vacuous.
+    A new solver, so the caller's retained state survives. Only the seed differs: the probe runs
+    in the run's own order (``sol._order``) and without ``ci_guess``, which would replace the
+    warm-up.
     """
     sol = mc.fcisolver
     try:
@@ -298,9 +275,7 @@ def _reseed_energy(mc: CASObject, seed: int, log: Logger) -> float | None:
         probe.warmup_bond = seed
         probe.tuning = dict(sol.tuning)
         probe.comm = sol.comm
-        # The symmetry, the target spin, the noise schedule, the execution options and the
-        # distribution come across too, or the probe is not measuring the same run:
-        # another card, or out of core when the run was in memory, is a different measurement.
+        # The symmetry, target spin, noise, execution options and distribution of the run.
         for k in (
             "sym",
             "spin",

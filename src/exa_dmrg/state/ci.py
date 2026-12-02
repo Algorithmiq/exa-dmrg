@@ -14,44 +14,28 @@
 
 """CI wavefunction -> right-canonical MPS, the engine's starting-guess path.
 
-One pipeline: every step moves a wavefunction to the format the next one takes.
-
     a determinant list                       <- `cisd_dets` / `ci_to_dets`, or an external
                                                 solver (Dice/Arrow, a hand-built guess)
       -> `as_dets`                           normalize the encoding, apply the coefficient cuts
       -> `reorder_dets`                      permute into site order, with the fermionic sign
-      -> `ci_encoding`                       occupation-number form + the paper's Eq. (13) phase
-      -> `dets_to_mps`                       per-sector SVD sweep (Li 2021 §2.2)
+      -> `ci_encoding`                       occupation-number form and the interleave sign
+      -> `dets_to_mps`                       per-sector SVD sweep (Li 2021, §2.2)
       -> `mps_env_isometries`                the isometry chain `Dmrg.trial_mps` takes
-      -> `Dmrg.trial_mps`
 
-`dets_to_isometries` is that whole tail in one call. The determinant list is the interchange format
-on purpose: an internal (U)CISD and one handed in from outside are the same object from there
-on, so neither path gets a code route the other's tests miss.
+`dets_to_isometries` runs the whole chain in one call.
 
-Two encodings of that list, one meaning (`as_dets` accepts either):
+Two encodings of a determinant list, one meaning (`as_dets` accepts either):
 
-    [((alpha_str, beta_str), coeff), ...]    bit strings, PySCF's own format. Capped at 64
-                                             orbitals -- and at 63 through PySCF, whose
-                                             `cistring.addrs2str` refuses `norb >= 64` outright
-                                             and whose `make_strings` returns occupation LISTS
-                                             there. Warns above that.
-    (occ, coeff)                             `occ` an (ndet, ncas) uint8 array of 0/1/2/3 ==
-                                             empty/alpha/beta/doubly, `coeff` (ndet,) float.
-                                             No width limit; this is what an SCI code emits and
-                                             what everything below `ci_encoding` already uses.
+    [((alpha_str, beta_str), coeff), ...]    bit strings, PySCF's own format, up to 63 orbitals
+    (occ, coeff)                             `occ` an (ndet, ncas) uint8 array of 0/1/2/3 =
+                                             empty/alpha/beta/doubly, `coeff` (ndet,) float;
+                                             no width limit
 
-Coefficients are read in PySCF's spin-grouped convention (all a+ then all b+) and `ci_encoding`
-applies the Eq. (13) phase to either encoding identically. `dets_to_mps` sits BELOW that phase:
-it takes `ci_encoding`'s output, not raw amplitudes.
+Coefficients are read in PySCF's spin-grouped convention (all a+ then all b+). The interleave
+sign, Eq. (13) of Li 2021 (Electron. Struct. 3, 014001), carries them into site order;
+`ci_encoding` applies it, and `dets_to_mps` takes its output, not raw amplitudes.
 
-Every sign convention here fails SILENTLY — a wrong phase, a dropped reordering sign or a
-transposed isometry index all leave a normalized, correctly shaped chain describing a different
-state. That is why `test_ci_to_mps.py` gates on an ENERGY and carries negative controls that
-break each convention on purpose.
-
-``pyscf`` is imported inside the functions that need it, so this module stays importable
-without it.
+``pyscf`` is imported inside the functions that need it.
 """
 
 from __future__ import annotations
@@ -61,7 +45,6 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-# pyscf stays out of this module's runtime imports -- see the docstring
 if TYPE_CHECKING:
     from collections.abc import Sequence
     from types import ModuleType
@@ -86,9 +69,8 @@ __all__ = [
     "right_canonicalize",
 ]
 
-# The shapes this module passes around, named once so the signatures here and the ones in
-# `pyscf.guess` and `pyscf.fcisolver` say the same thing. `Dets` is either encoding `as_dets` accepts, which
-# is the whole point of that function -- see the module docstring.
+# The shapes passed around here and in `pyscf.guess` and `pyscf.fcisolver`. `Dets` is either
+# encoding `as_dets` accepts.
 QN = tuple[int, int]  # (N, 2Sz)
 DetList = list[tuple[tuple[int, int], float]]  # [((alpha_str, beta_str), coeff), ...]
 OccForm = tuple[np.ndarray, np.ndarray]  # (occ (ndet, ncas) uint8, coeff (ndet,) float)
@@ -99,20 +81,14 @@ Isometries = dict[str, Any]
 QLOC = [(0, 0), (1, 1), (1, -1), (2, 0)]  # 0, a, b, 2  ->  (dN, d2Sz)
 _QN = np.array(QLOC, dtype=np.int64)
 
-# Above this the ((alpha_str, beta_str), coeff) encoding stops being usable: PySCF's
-# `cistring.addrs2str` raises for norb >= 64 and `make_strings` switches to occupation lists,
-# and bit 63 of a numpy int64 is the sign. Python ints are arbitrary precision so nothing here
-# actually breaks at 64 -- the ceiling is the format's interoperability, hence a warning.
+# Widest bit-string encoding PySCF handles: `cistring.addrs2str` raises for norb >= 64,
+# `make_strings` returns occupation lists there, and bit 63 of an int64 is the sign. Python ints
+# have no limit, so above it `as_dets` warns rather than raises.
 _STR_MAX_ORB = 63
 
 
 def _is_occ_form(dets: object) -> bool:
-    """``(occ, coeff)`` with a 2-D ``occ``, as opposed to a list of ``((sa, sb), c)`` pairs.
-
-    Deliberately strict — ``occ`` must be a real array with ``.ndim == 2`` — because the two
-    forms are otherwise both "a length-2 sequence" and guessing between them is exactly the kind
-    of silent misread this module exists to avoid.
-    """
+    """``(occ, coeff)`` with a 2-D array ``occ``, as opposed to a list of ``((sa, sb), c)`` pairs."""
     return (
         isinstance(dets, tuple)
         and len(dets) == 2
@@ -123,11 +99,7 @@ def _is_occ_form(dets: object) -> bool:
 def _occ_from_strings(
     strings: Sequence[int] | np.ndarray, ncas: int, which: str
 ) -> np.ndarray:
-    """(ndet,) integers -> (ndet, ncas) uint8 of 0/1 bits, at any width.
-
-    ``int.to_bytes`` + ``np.unpackbits`` rather than a shift loop: arbitrary precision, one pass,
-    and the per-orbital cost does not depend on how many orbitals there are.
-    """
+    """(ndet,) integers -> (ndet, ncas) uint8 of 0/1 bits, at any width."""
     nbytes = (ncas + 7) // 8
     try:
         buf = b"".join(int(s).to_bytes(nbytes, "little") for s in strings)
@@ -160,29 +132,22 @@ def _strings_from_occ(bits: np.ndarray) -> list[int]:
 def as_dets(
     dets: Dets, ncas: int, max_dets: int | None = None, min_coeff: float = 0.0
 ) -> OccForm:
-    """Any accepted determinant encoding -> ``(occ uint8 (ndet, ncas), coeff float (ndet,))``.
+    """Normalizes a determinant list to the occupation form and applies the cuts.
 
-    The two encodings and what they share are described in the module docstring. The output is
-    the occupation form and is still in PySCF's spin-grouped coefficient convention: the
-    Eq. (13) phase belongs to `ci_encoding`, which is the only place it is ever applied.
+    Coefficients stay in PySCF's spin-grouped convention; `ci_encoding` adds the interleave sign.
 
-    THE TWO CUTS, which is what a caller reaches for when a determinant list is too long:
+    Args:
+        dets: either encoding in the module docstring.
+        ncas: number of active orbitals.
+        max_dets: keep at most this many, largest ``|coeff|`` first; None keeps all.
+        min_coeff: keep determinants with ``|coeff| > min_coeff``; applied before ``max_dets``.
 
-        min_coeff  keep every determinant with ``|coeff| > min_coeff``. A THRESHOLD — it makes
-                   no statement about how many survive, which is the honest thing when the
-                   wavefunction's sparsity is what you are trying to respect.
-        max_dets   keep at most this many, the largest ``|coeff|`` first. A BUDGET — it bounds
-                   the conversion's cost and memory, which the threshold cannot.
+    Returns:
+        ``(occ, coeff)``: (ndet, ncas) uint8 occupations 0/1/2/3 and (ndet,) coefficients,
+        survivors in their input order.
 
-    They compose (threshold first, then budget) and both are off by default. Selection is a
-    stable argsort and the survivors keep their incoming relative order, so the result does not
-    depend on how ties happen to be laid out.
-
-    Dropping determinants is not free and not hidden by the later SVD truncation: the fidelity
-    loss against the untruncated chain is exactly HALF the coefficient weight dropped,
-    independent of ``Dmax``. It is still usually the right trade for a trial — on C2H4/cc-pVDZ
-    CISD the top 5000 of 20543 determinants carry 99.69 % of the weight, costing 1.5e-3 in
-    fidelity where the chain's own Dmax = 50 truncation already costs 2.1e-2.
+    Raises:
+        ValueError: the shapes disagree, an occupation is above 3, or a string does not fit.
     """
     if _is_occ_form(dets):
         occ = np.ascontiguousarray(dets[0], dtype=np.uint8)
@@ -223,11 +188,16 @@ def as_dets(
 
 
 def interleave_sign(occ: np.ndarray, xp: ModuleType = np) -> np.ndarray:
-    """The +-1 that carries PySCF's spin-grouped operator order into site order, per determinant.
+    """The interleave sign: carries PySCF's spin-grouped operator order into site order.
 
-    Takes ``occ``, an (ndet, ncas) array of 0/1/2/3, and returns an (ndet,) array of +-1. Its own
-    inverse, so the same call converts either way -- `ci_encoding` applies it going in and
-    `mps_to_fcivec` and `state.dets` apply it coming out. `xp` is numpy, or cupy for device arrays.
+    Its own inverse, so the same call converts either way.
+
+    Args:
+        occ: (ndet, ncas) occupations 0/1/2/3.
+        xp: numpy, or cupy for device arrays.
+
+    Returns:
+        (ndet,) array of +-1.
     """
     occ = xp.asarray(occ, dtype=np.uint8)
     a, b = occ & 1, occ >> 1
@@ -239,8 +209,7 @@ def interleave_sign(occ: np.ndarray, xp: ModuleType = np) -> np.ndarray:
     return 1.0 - 2.0 * (nperm & 1)
 
 
-# determinants per `relabel_sign` GEMM; 2^12 to 2^16 time the same
-_RELABEL_ROWS = 1 << 14
+_RELABEL_ROWS = 1 << 14  # determinants per `relabel_sign` GEMM
 
 
 def relabel_sign(
@@ -248,18 +217,16 @@ def relabel_sign(
 ) -> np.ndarray:
     """The sign that carries PySCF-convention coefficients between site and orbital order.
 
-        occ_site  (ndet, norb) occupations in site order, site 0 first
-        order     site k holds original orbital ``order[k]``, the fcisolver's ``_order``
+    The parity of the inversions the permutation makes in each spin channel, multiplied. The same
+    sign converts either way, and a closed-shell determinant always gets +1.
 
-    The same sign converts either way: `reorder_dets` applies it going in, `state.dets` coming out.
+    Args:
+        occ_site: (ndet, norb) occupations in site order.
+        order: site k holds original orbital ``order[k]``.
+        xp: numpy, or cupy for device arrays.
 
-    Counted per spin channel separately, because the coefficients are in PySCF's convention,
-    where the determinant is every alpha creation operator and then every beta one. Sorting each
-    half back into orbital order costs the parity of its inversions, and the two multiply.
-
-    A closed-shell determinant is therefore always ``+1``: alpha and beta occupy the same
-    orbitals, so the two counts are equal and their sum is even. Only open shells can flip, which
-    is why a plain column permutation looks almost right. `xp` is numpy, or cupy for device arrays.
+    Returns:
+        (ndet,) array of +-1.
     """
     site_to_orb = np.asarray(order, dtype=np.int64)
     # M[i, j] marks the site pairs i < j whose orbitals the permutation swaps the order of.
@@ -283,19 +250,21 @@ def relabel_sign(
 def ci_encoding(
     dets: Dets, ncas: int, verbose: bool = False
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Determinant list -> ``(occ, dvals)``, applying the paper's Eq. (13) phase.
+    """Determinant list -> ``(occ, dvals)`` in site order, with the interleave sign applied.
 
-    PySCF orders a determinant's creation operators by SPIN — every ``a+`` then every ``b+`` —
-    while the MPS orders them by SITE. Restoring site order costs the parity of the interleave,
+    PySCF orders a determinant's creation operators by spin, the MPS by site. The sign is the
+    parity of
 
-        nperm = sum over occupied BETA orbitals q of #{occupied ALPHA orbitals p > q}
+        nperm = sum over occupied beta orbitals q of #{occupied alpha orbitals p > q}
 
-    which is one contraction of the beta occupations against the exclusive suffix sum of the
-    alpha occupations — `interleave_sign`. That is the whole conversion, and it is why passing
-    raw amplitudes straight to `dets_to_mps` is wrong: `dets_to_mps` lives BELOW this phase.
+    Args:
+        dets: either encoding `as_dets` accepts.
+        ncas: number of active orbitals.
+        verbose: print one row per determinant (alpha bits, beta bits, string, coefficient).
 
-    `verbose` prints the per-determinant table (alpha bits, beta bits, occupation string,
-    incoming coefficient) — a debugging aid on a handful of determinants, not a run mode.
+    Returns:
+        ``(occ, dvals)``: (ndet, ncas) uint8 occupations and the signed coefficients, the input
+        of `dets_to_mps`.
     """
     occ, coeff = as_dets(dets, ncas)
     if verbose:
@@ -310,10 +279,8 @@ def ci_encoding(
     return occ, coeff * interleave_sign(occ)
 
 
-# Sector order within a bond. Ascending (N, -2Sz), which on a single orbital reproduces QLOC —
-# and therefore the engine's kSiteQN (cpp/include/compop/core/blocksparse.hpp) — exactly. That is not
-# cosmetic: the last bond of the chain has to line up index-for-index with the 4-state basis
-# `init_renorm_block` builds, or the trial cannot be chained onto it. See mps_env_isometries.
+# Sector order within a bond: ascending (N, -2Sz). On one orbital this is QLOC, the engine's
+# kSiteQN, which the last bond must match (see mps_env_isometries).
 def _qkey(q: QN) -> QN:
     return (q[0], -q[1])
 
@@ -325,49 +292,27 @@ def dets_to_mps(  # noqa: C901
     Dmax: int | None = None,
     tol: float = 1e-12,
 ) -> tuple[list[np.ndarray], list[list[QN]], float]:
-    """CI wavefunction -> RIGHT-canonical MPS, per Li 2021 (Electron. Struct. 3 014001) §2.2.
+    """Converts a CI wavefunction to a right-canonical MPS (Li 2021, §2.2).
 
-    Right-canonical because that is the form the engine takes: its warm-up builds the environment
-    chain leftward and the trial-start path adopts those isometries verbatim. A left-canonical
-    chain describes the system side and cannot be handed to that path.
-
-    The algorithm is Li 2021 §2.2: bipartition at each bond (Eq. 5), SVD the coefficient matrix
-    (Eq. 6), keep the right renormalized states (Eq. 9), and read off the site tensor (Eq. 11).
-    Psi is an eigenfunction of N and Sz, so the SVD runs per (N, 2Sz) sector and every bond state
-    carries a definite quantum number; bonds come out sector-contiguous in ``_qkey`` order, the
-    layout the block-sparse engine assumes.
+    Sweeps right to left with one SVD per (N, 2Sz) sector at each bond and keeps the right
+    singular vectors as the site tensor (Eq. 11). Bonds are sector-contiguous in `_qkey` order.
+    The norm goes into site 0, so the chain reproduces ``dvals`` and sites 1.. are isometries.
 
     Args:
-        dets:  (ndet, ncas) occupations in {0, 1, 2, 3} == {empty, a, b, doubly}, as returned by
-               ``ci_encoding`` -- which already applies the paper's Eq. (13) phase that converts
-               PySCF's (alpha-string, beta-string) ordering to occupation-number ordering.
-        dvals: (ndet,) coefficients matching ``dets``.
-        ncas:  active orbitals, i.e. the number of sites in the chain and the width of
-               each row of ``dets``.
-        Dmax:  HARD bond-dimension cap; ``None`` keeps every state above ``tol``.
-               THIS IS THE TRIAL RUN'S STARTING BOND DIMENSION, not just a conversion detail:
-               ``run_dmrg``' trial-start path takes each ``CenvBc[k]`` verbatim instead of
-               deriving it from a block-H eigenbasis, so the chain's bond dimensions ARE the
-               warm-up's environment dimensions and ``warmup_bond`` is bypassed entirely.
-        tol:   singular values at or below this are discarded.
-
-    The SVD is exact, not approximate: `trial_mps` rejects a chain whose sectors are not
-    orthonormal to 1e-10, the kept states must be truncated WITHIN a symmetry sector to carry
-    quantum numbers, and at these sizes it barely truncates anyway (C2H4/cc-pVDZ CISD, 48
-    orbitals: exact rank peaks at 197, discarded weight 1e-33).
+        dets: (ndet, ncas) occupations 0/1/2/3 from `ci_encoding`, sign applied.
+        dvals: (ndet,) coefficients of ``dets``.
+        ncas: number of orbitals (sites).
+        Dmax: bond-dimension cap; None keeps every state above ``tol``. A trial start uses
+            these dimensions for its warm-up in place of ``warmup_bond``.
+        tol: singular values at or below this are dropped.
 
     Returns:
-        ``(tensors, bond_qs, disc)``
+        ``(tensors, bond_qs, disc)``: ``tensors[i]`` of shape (D_i, 4, D_{i+1});
+        ``bond_qs[i]`` the labels of the bond left of site i, ``[qtot]`` at 0 and
+        ``[(0, 0)]`` at ``ncas``; ``disc`` the summed discarded weight.
 
-        tensors[i]  ndarray (D_i, 4, D_{i+1}); ``tensors[i][l, n, r]`` is Eq. (11).
-        bond_qs[i]  list of (N, 2Sz) for bond i, the bond to the LEFT of site i, so it has
-                    ncas+1 entries with ``bond_qs[0] == [qtot]`` and ``bond_qs[ncas] == [(0,0)]``.
-        disc        total discarded weight, summed over bonds (sum of dropped sigma^2).
-
-    Sites 1..ncas-1 are right-orthonormal to machine precision regardless of the input norm; the
-    remaining normalization is folded into site 0, so the chain reproduces the input amplitudes
-    exactly rather than a rescaled copy. Site 0 is therefore an isometry iff ``dvals`` is
-    normalized. The engine only ever takes sites 1..ncas-2, which are in the exact set.
+    Raises:
+        ValueError: duplicate determinants, several (N, 2Sz) sectors, or an empty bond.
     """
     dets = np.asarray(dets, dtype=np.int64)
     dvals = np.asarray(dvals, dtype=float)
@@ -378,9 +323,7 @@ def dets_to_mps(  # noqa: C901
         raise ValueError("dets_to_mps: no determinants")
     qtot = _QN[dets[0]].sum(axis=0)
 
-    # ONE lexsort up front. After it every prefix group is a CONTIGUOUS RUN at every bond, so
-    # grouping the prefixes at each of the K bonds takes an integer array and a cumsum rather
-    # than a dict of prefix tuples rebuilt per bond.
+    # One lexsort: every prefix group is then a contiguous run at every bond.
     perm = np.lexsort(dets.T[::-1])  # lexicographic on rows == sorted(tuple) order
     ds = np.ascontiguousarray(dets[perm])
     prev = dvals[perm].reshape(ndet, 1)
@@ -393,15 +336,12 @@ def dets_to_mps(  # noqa: C901
     else:
         acc = np.zeros((0, ncas), dtype=bool)
 
-    # Prefix quantum numbers, once for the whole array instead of re-summing every prefix at
-    # every bond. cum[k, i] = QN of orbitals 0..i-1 of determinant k.
+    # cum[k, i] = QN of orbitals 0..i-1 of determinant k.
     cum = np.zeros((ndet, ncas + 1, 2), dtype=np.int32)
     np.cumsum(_QN[ds], axis=1, dtype=np.int32, out=cum[:, 1:])
 
-    # One sector for the whole list. The bond labels below are built as qtot minus the prefix,
-    # with qtot read off the first determinant, so a determinant from another sector is filed
-    # under a label it does not carry -- the chain still builds, with wrong bond tables. An
-    # external list is how a mixed one arrives; an internal CISD cannot be.
+    # One sector for the whole list: the bond labels are qtot minus the prefix, so a determinant
+    # from another sector would get wrong labels without an error.
     off = (cum[:, ncas] != qtot).any(axis=1)
     if off.any():
         q = cum[int(np.flatnonzero(off)[0]), ncas]
@@ -410,9 +350,8 @@ def dets_to_mps(  # noqa: C901
             f"({qtot[0]}, {qtot[1]}) and ({q[0]}, {q[1]})"
         )
 
-    # Pack (N, 2Sz) into one integer whose ASCENDING order is `_qkey`'s, so grouping a bond into
-    # sectors is a sort rather than a dict of tuples. 0 <= 2*ncas - 2Sz < span for any reachable
-    # state, so the two fields never collide.
+    # (N, 2Sz) packed into one integer that sorts in `_qkey` order. 0 <= 2*ncas - 2Sz < span, so
+    # the two fields never collide.
     span = 4 * ncas + 4
 
     def key(a: np.ndarray) -> np.ndarray:
@@ -432,7 +371,7 @@ def dets_to_mps(  # noqa: C901
     rbonds: list[list[QN]] = [[(0, 0)]]
     disc = 0.0
 
-    # Sweep RIGHT to LEFT: peel orbital i off the prefix and absorb it into the right basis.
+    # Sweep right to left: peel orbital i off the prefix and absorb it into the right basis.
     # `prev` holds, per prefix of length i+1, its coefficients over the current right basis.
     for i in range(ncas - 1, -1, -1):
         Dr = len(qright)
@@ -444,9 +383,8 @@ def dets_to_mps(  # noqa: C901
         M[gtgt[fsrc], ds[fsrc, i]] = prev
         Mf = M.reshape(ntgt, 4 * Dr)  # column index n*Dr + r -- the engine's env layout
 
-        # Both groupings are keyed by the RIGHT quantum number, so a sector is a single lookup:
-        # a column (n, r) carries the QN of orbitals i..ncas-1 directly; a prefix row carries
-        # orbitals 0..i-1 and couples to qtot minus that.
+        # Rows and columns are both keyed by the right quantum number: a column (n, r) carries
+        # orbitals i..ncas-1, a prefix row qtot minus orbitals 0..i-1.
         rkey = key(qtot - cum[ftgt, i])
         ckey = key((_QN[:, None, :] + qright[None, :, :]).reshape(4 * Dr, 2))
         rs = np.argsort(rkey, kind="stable")
@@ -474,13 +412,7 @@ def dets_to_mps(  # noqa: C901
                 "determinants do not share one (N, 2Sz) sector"
             )
 
-        # Global selection across sectors, by INDEX rather than by a threshold value. A scalar
-        # threshold plus a per-sector `s >= thr` count overshoots `Dmax` whenever the smallest
-        # kept singular value is degenerate across sectors — and a wavefunction with any spatial
-        # symmetry has such degeneracies at almost every bond. Since Dmax IS the trial run's
-        # warm-up dimension, an overshoot is a run that silently starts wider than asked for,
-        # and one that depends on 1e-16 differences between two sources of the same CI vector.
-        # Selecting indices makes the cap hard and the shape a function of the input alone.
+        # Select by index so Dmax is a hard cap when singular values tie across sectors.
         allsv = np.concatenate([p[4] for p in pieces])
         order = np.argsort(allsv)[::-1]
         kept = order[allsv[order] > tol]
@@ -494,13 +426,8 @@ def dets_to_mps(  # noqa: C901
         mask[kept] = True
         disc += float((allsv[~mask] ** 2).sum())
 
-        # Keep V^dagger as the site tensor (Eq. 11) and push U*sigma back into the prefix. The
-        # mirror image of a left-canonical sweep, which keeps U and pushes sigma*V^dagger right.
-        # Both buffers are PREALLOCATED and filled by column slice: an hstack in a loop would be
-        # quadratic in the sector count, which dominates the conversion at 50+ orbitals.
-        # LAPACK returns each sector's singular values descending, and `mask` keeps the globally
-        # largest, so a sector's kept set is always a PREFIX of it — which is what makes
-        # `Vh[:r]` / `U[:, :r]` below the right slice.
+        # Keep Vh as the site tensor (Eq. 11), push U*s into the prefix. A sector's kept set is a
+        # prefix of its descending singular values, so `Vh[:r]` and `U[:, :r]` are the slices.
         ranks, off = [], 0
         for p in pieces:
             ranks.append(int(mask[off : off + len(p[4])].sum()))
@@ -523,8 +450,7 @@ def dets_to_mps(  # noqa: C901
         qright = newq
         rbonds.append([(int(n), int(sz)) for n, sz in newq])
 
-    # One prefix is left, the empty one, so bond 0 is one-dimensional and carries qtot. Folding
-    # its coefficient in keeps the amplitudes equal to the input instead of normalized.
+    # Only the empty prefix is left: fold its coefficient into site 0, so bond 0 carries qtot.
     tensors, bond_qs = rtensors[::-1], rbonds[::-1]
     tensors[0] = np.einsum("a,anb->nb", prev[0], tensors[0])[None, :, :]
     return tensors, bond_qs, disc
@@ -533,10 +459,14 @@ def dets_to_mps(  # noqa: C901
 def mps_amplitude(
     tensors: Sequence[np.ndarray], occ: Sequence[int] | np.ndarray
 ) -> float:
-    """Contract the chain down to the coefficient of one occupation string.
+    """Contracts the chain to the coefficient of one occupation string.
 
-    Gating helper: ``dets_to_mps`` is only correct if this reproduces the ``dvals`` it was
-    built from.
+    Args:
+        tensors: the site tensors ``T[l, n, r]``.
+        occ: one occupation 0/1/2/3 per site.
+
+    Returns:
+        The coefficient, in site order and without the interleave sign.
     """
     v = np.ones((1, 1))
     for t, n in zip(tensors, occ):
@@ -549,13 +479,18 @@ def mps_canonical_error(
 ) -> list[float]:
     """Max |X - I| per site, X = sum_n T_n T_n^T (right) or sum_n T_n^T T_n (left).
 
-    The invariant the engine depends on. A right-canonical chain is what ``CenvBc`` stores, so a
-    nonzero error here means the trial warm-up would renormalize against a non-orthonormal
-    basis -- which does not crash, it just returns a wrong energy.
+    A trial start on a chain that is not right-canonical runs, but gives a wrong energy.
+
+    Args:
+        tensors: the site tensors ``T[l, n, r]``.
+        side: ``"right"`` or ``"left"``.
+
+    Returns:
+        One error per site.
     """
     out = []
     for t in tensors:
-        # One GEMM per site; a plain np.einsum would run its own single-threaded loop.
+        # One GEMM per site rather than an einsum.
         if side == "right":
             m = t.reshape(t.shape[0], -1)
             x = m @ m.T
@@ -567,15 +502,16 @@ def mps_canonical_error(
 
 
 def mps_schmidt_weights(tensors: Sequence[np.ndarray]) -> list[np.ndarray]:
-    """Squared Schmidt values per bond, one array per bond, descending.
+    """Squared Schmidt values per bond, descending.
 
-    Assumes the chain is right-canonical, which is what makes it cheap: with the right half
-    orthonormal the bond-b reduced density matrix is the left Gram matrix swept in from site 0,
-    D^3 per site instead of the 4^b of contracting the half chain.
+    Needs a right-canonical chain: the bond's reduced density matrix is then the left Gram matrix
+    swept in from site 0. A bond wider than the Schmidt rank shows zeros at the tail.
 
-    Use it to find bonds wider than the state's Schmidt rank -- an engine decimation keeps
-    min(4M, max_bond) states whether or not the last of them carry weight, and a right-canonical
-    tensor cannot show that on its own. A padded bond comes back with zeros at the tail.
+    Args:
+        tensors: the site tensors ``T[l, n, r]`` of a complete right-canonical chain.
+
+    Returns:
+        One array per bond, ``norb + 1`` in all.
     """
     e = np.ones((1, 1))
     out = [np.ones(1)]
@@ -595,36 +531,26 @@ def right_canonicalize(  # noqa: C901
     *,
     in_place: bool = False,
 ) -> tuple[list[np.ndarray], list[list[QN]], float]:
-    """Re-gauge a complete chain into the right-canonical form, exactly.
+    """Re-gauges a complete chain into the right-canonical form of `dets_to_mps`.
 
-    Same form ``dets_to_mps`` returns and the engine's ``CenvBc`` stores: every site from 1 up is
-    right-orthonormal and the norm sits in site 0. A gauge change, not an approximation -- only
-    the bond bases move -- so it is what turns the engine's retained state into a chain this
-    module's other functions can read.
-
-    Needed because a sweep half that ends going forward leaves the chain left-canonical (the
-    system isometries). Those tensors describe the same state in the wrong gauge for everything
-    downstream here, and re-gauging is a sweep of per-sector SVDs rather than a reconversion.
-
-    Sweeps right to left, keeping V^dagger as the site tensor and pushing U*sigma into the
-    neighbour -- the same move as ``dets_to_mps``'s inner loop, one site at a time instead of over
-    a coefficient matrix. Each bond is rebuilt sector-contiguous in ``_qkey`` order, the layout
-    the engine assumes.
+    Sweeps right to left with one SVD per sector, keeping Vh as the site tensor and pushing U*s
+    into the left neighbour. Each rebuilt bond is sector-contiguous in `_qkey` order.
 
     Args:
-        tensors:   ``tensors[k]`` of shape ``(D_k, 4, D_{k+1})``; every site must be present.
-        bond_qs:   ``norb + 1`` bond tables, ``(N, 2Sz)`` of the part to the right of the bond.
-        from_site: sweep from here leftward; ``None`` = the last site. A chain already
-                   right-canonical from site ``j`` on only needs ``from_site=j-1``, and passing
-                   that leaves the bonds above it -- and their bases -- untouched.
-        tol:       singular values at or below this are dropped as numerical zeros.
-        in_place:  replace the entries of the given ``tensors`` list rather than of a copy, so
-                   each old site can be freed as the sweep passes it. No array is ever written.
+        tensors: ``tensors[k]`` of shape (D_k, 4, D_{k+1}); every site present.
+        bond_qs: ``norb + 1`` bond tables, (N, 2Sz) of the part right of the bond.
+        from_site: first site of the sweep; None for the last. Sites above it are untouched.
+        tol: singular values at or below this are dropped.
+        in_place: replace the entries of ``tensors`` itself rather than of a copy; no array
+            is written.
 
-    Returns ``(tensors, bond_qs, dropped)``. Sites the sweep rewrites are new arrays; the ones
-    above ``from_site`` are the caller's own, not copies. ``dropped`` is the summed squared weight
-    thrown away; on a re-gauge anything but ~0 means the chain did not have the ranks its bond
-    tables claimed.
+    Returns:
+        ``(tensors, bond_qs, dropped)``. Sites above ``from_site`` are the caller's arrays.
+        ``dropped`` is the summed squared weight dropped; above roundoff, the chain did not have
+        the ranks its bond tables claim.
+
+    Raises:
+        ValueError: a site is absent, or a site has no block above ``tol``.
     """
     if not in_place:
         tensors = list(tensors)
@@ -647,9 +573,8 @@ def right_canonicalize(  # noqa: C901
         dl, _, dr = tensors[k].shape
         a = tensors[k].reshape(dl, 4 * dr)  # column n*dr + r, the engine's env layout
 
-        # A row carries bond_qs[k][row]; a column (n, r) carries QLOC[n] + bond_qs[k+1][r]. The
-        # charge rule q_left = q_phys + q_right makes those the same label, so one row group and
-        # one column group of a given charge are the whole block -- no search.
+        # A row carries bond_qs[k][row], a column (n, r) QLOC[n] + bond_qs[k+1][r]; by the charge
+        # rule the rows and columns of one charge are the whole block.
         rows, cols = {}, {}
         for row, q in enumerate(bond_qs[k]):
             rows.setdefault(q, []).append(row)
@@ -689,7 +614,6 @@ def right_canonicalize(  # noqa: C901
         tensors[k] = t.reshape(tot, 4, dr)
         bond_qs[k] = newq
         prev = tensors[k - 1]
-        # a GEMM, not einsum
         tensors[k - 1] = (prev.reshape(-1, dl) @ carry).reshape(prev.shape[0], 4, tot)
 
     return tensors, bond_qs, dropped
@@ -698,21 +622,17 @@ def right_canonicalize(  # noqa: C901
 def mps_to_fcivec(
     tensors: Sequence[np.ndarray], norb: int, nelec: tuple[int, int]
 ) -> np.ndarray:
-    """Contract the chain back into a PySCF FCI-shaped array.
+    """Contracts the chain into a PySCF FCI-shaped array, the interleave sign undone.
 
-    The inverse of ``ci_to_dets`` -> ``ci_encoding`` -> ``dets_to_mps``.
+    The inverse of `ci_to_dets` -> `ci_encoding` -> `dets_to_mps`. Needs pyscf.
 
-    This exists so the conversion can be gated on an ENERGY, which is a strictly stronger check
-    than the amplitude and canonicality gates next to it. Those two are blind to exactly one
-    thing, and it is the thing most likely to be wrong: the Eq. (13) sign that carries PySCF's
-    (alpha-string, beta-string) ordering into occupation-number ordering. Flipping it moves weight
-    between determinants of the same sector, so the chain stays normalized, stays right-canonical,
-    stays the right shape, reproduces every |amplitude| -- and has a different <Psi|H|Psi>. Round
-    tripping to an FCI vector lets pyscf's own contraction supply that number.
+    Args:
+        tensors: the site tensors of a complete chain.
+        norb: number of orbitals.
+        nelec: ``(n_alpha, n_beta)``.
 
-    The phase is +-1 and therefore its own inverse, so undoing it is the same `interleave_sign`
-    ``ci_encoding`` applies. pyscf is imported here rather than at module scope for the reason in
-    the module docstring.
+    Returns:
+        The (n_alpha strings, n_beta strings) coefficient array.
     """
     from pyscf.fci import cistring  # noqa: PLC0415 -- see the module docstring
 
@@ -738,18 +658,20 @@ def mps_env_isometries(
 ) -> Isometries:
     """A right-canonical MPS -> the isometry chain `Dmrg.trial_mps` takes, sites 1..K-2.
 
-    The engine's state dict in its dense layout: the site tensors ``T[l, n, r]`` of sites
-    1..K-2 and the label of every state of bonds 1..K, each bond labelled by the charge of the
-    orbitals to its right -- this module's convention, and the right gauge's. The engine cuts the
-    blocks out of the tensors and checks them (``state::from_dense``).
+    Site K-1 is the engine's untruncated `init_renorm_block` edge, all 4 states of one orbital
+    in kSiteQN order, so bond K-1 must be exactly that basis. A shorter last bond, from a CI
+    vector that never populates some occupation of the last orbital, is padded with zeros.
 
-    Only k = 1..K-2 is taken: the warm-up runs ``for k = K-2 down to 1``, site K-1 being the
-    untruncated ``init_renorm_block`` edge and site 0 never a block. That edge is all 4 states of
-    one orbital in kSiteQN order, so bond K-1 has to be exactly that basis. A CI vector that never
-    populates some occupation of the final orbital gives a shorter bond; `_pad_to_init_block`
-    puts the missing states back as zero entries.
+    Args:
+        tensors: the site tensors ``T[l, n, r]``; sites 1..K-2 must be present.
+        bond_qs: ``K + 1`` bond tables, each labelled by the charge to its right.
 
-    ``target`` is ``(n_elec, 2Sz)`` when bond 0 records it, else None.
+    Returns:
+        The engine's state dict in its dense layout, with no centre. ``target`` is
+        ``(n_elec, 2Sz)`` when bond 0 records it, else None.
+
+    Raises:
+        ValueError: a site is absent, or the last bond holds a state of more than one orbital.
     """
     K = len(tensors)
     if len(bond_qs) != K + 1:
@@ -796,11 +718,7 @@ def mps_env_isometries(
 
 
 def _pad_to_init_block(t: np.ndarray, block_qs: list[QN]) -> np.ndarray:
-    """``T[l, n, r]`` over ``block_qs`` -> over `init_renorm_block`'s 4-state basis.
-
-    Each right state only moves to its slot in the 4-state basis. The states the CI vector never
-    populated carry no weight and go in as zeros, which leave the isometry untouched.
-    """
+    """``T[l, n, r]`` over ``block_qs`` -> over `init_renorm_block`'s 4-state basis, zeros added."""
     unknown = [q for q in block_qs if q not in QLOC]
     if unknown:
         raise ValueError(
@@ -823,33 +741,32 @@ def ci_to_dets(
 ) -> DetList:
     """Dense FCI/CASCI vector or ``SCIvector`` -> ``[((alpha_str, beta_str), coeff), ...]``.
 
-    The dense counterpart of `cisd_dets`, and the same output contract: bit strings, largest
-    |coeff| first. An ``SCIvector`` carries its own determinant strings; anything else is a
-    full ``(len(strsa), len(strsb))`` array whose nonzeros are pulled out here.
+    The dense counterpart of `cisd_dets`, with the same output.
 
     Args:
-        civec:    a dense FCI/CASCI vector, or a ``pyscf.fci.selected_ci.SCIvector``.
-        norb:     active orbitals the vector is over -- the string length.
-        nelec:    ``(n_alpha, n_beta)`` of the active space.
-        ncore:    leading closed core to shift the strings up by, as in `cisd_dets`.
-        tol:      drop determinants with |coeff| at or below this.
-        max_dets: keep at most this many, largest |coeff| first. Applied after ``tol``.
+        civec: a dense FCI/CASCI vector, or a ``pyscf.fci.selected_ci.SCIvector``.
+        norb: active orbitals the vector is over.
+        nelec: ``(n_alpha, n_beta)`` of the active space.
+        ncore: leading closed core to shift the strings up by.
+        tol: drop determinants with ``|coeff|`` at or below this.
+        max_dets: keep at most this many, largest ``|coeff|`` first; applied after ``tol``.
+
+    Returns:
+        The determinants as bit strings, largest ``|coeff|`` first.
+
+    Raises:
+        ValueError: the vector's shape does not match ``norb`` and ``nelec``.
     """
     strs = getattr(civec, "_strs", None)
     if strs is not None:  # SCIvector
         strsa, strsb = strs
     else:  # dense FCI / CASCI vector
-        # Deferred for the reason in the module docstring: this file must stay importable, and
-        # testable, on a machine without pyscf. An SCIvector carries its own strings, so that
-        # branch never needs it.
         from pyscf.fci import cistring  # noqa: PLC0415 -- see the module docstring
 
         na, nb = nelec
         strsa = cistring.make_strings(range(norb), na)
         strsb = cistring.make_strings(range(norb), nb)
     arr = np.asarray(civec)
-    # Not an assert: python -O strips those, and the shape is the one thing here that a caller
-    # can get wrong from outside.
     if arr.shape != (len(strsa), len(strsb)):
         raise ValueError(
             f"ci_to_dets: CI vector is {arr.shape}, expected "
@@ -870,14 +787,9 @@ def ci_to_dets(
 def _leading_frozen(
     frozen: int | Sequence[int] | Sequence[Sequence[int]] | np.ndarray | None,
 ) -> int:
-    """Frozen-orbital count for a LEADING closed block; raises for anything else.
+    """Frozen-orbital count of a leading closed block; raises for anything else.
 
-    Only a leading block is accepted because that is the case in which the frozen orbitals
-    contribute no reordering sign: every orbital below a frozen one is itself frozen, so
-    PySCF's ``parity`` array in ``to_fcivec`` is identically even and the mapping back to the
-    full orbital space is the plain shift-and-or that ``ci_to_dets`` already does for ``ncore``.
-    A scattered frozen set needs that parity, and silently getting it wrong would flip signs on
-    a subset of determinants -- normalized, right-shaped, wrong state.
+    Only a leading block adds no reordering sign, so the strings just shift up by the count.
     """
     if frozen is None:
         return 0
@@ -909,29 +821,24 @@ def cisd_dets(  # noqa: C901
     ncore: int = 0,
     max_dets: int | None = None,
 ) -> DetList:
-    """(U)CISD amplitudes -> ``[((alpha_str, beta_str), coeff), ...]``. No dense FCI vector.
+    """(U)CISD amplitudes -> ``[((alpha_str, beta_str), coeff), ...]``, without a dense FCI vector.
 
-    Same output contract as `ci_to_dets`, so an internal CISD and an external determinant list
-    are interchangeable from here on.
-
-    Exists because ``ci_to_dets(to_fcivec(...))`` inflates the amplitude vector to the full FCI
-    dimension just to pull the nonzeros back out: 7.7 GB on N2/6-31g, 10 TB on N2/cc-pVDZ.
-    ``to_fcivec`` writes into five known address patterns (reference, singles, opposite- and
-    same-spin doubles), none overlapping, so ``cistring.addrs2str`` can produce each bit string
-    directly. Signs come from PySCF's ``tn_addrs_signs`` rather than being re-derived, and the
-    output is gated bit-for-bit against the dense path.
-
-    Returns bit strings because ``addrs2str`` does, which caps it at 63 orbitals; the occupation
-    encoding `as_dets` also accepts is for external sources, not this one.
+    Builds each string of the reference, singles and doubles with ``cistring.addrs2str`` and
+    takes the signs from PySCF's ``tn_addrs_signs``. Same output as `ci_to_dets`; up to 63
+    orbitals.
 
     Args:
-        myci:     a converged ``pyscf.ci.CISD`` or ``pyscf.ci.UCISD``.
-        civec:    amplitude vector; defaults to ``myci.ci``.
-        tol:      drop determinants with |coeff| at or below this.
-        ncore:    leading closed core to shift the strings up by, as in `ci_to_dets`. Added to
-                  whatever ``myci.frozen`` declares.
-        max_dets: keep at most this many, largest |coeff| first. Applied after ``tol``; see
-                  `as_dets` for when a budget is the right cut and when a threshold is.
+        myci: a converged ``pyscf.ci.CISD`` or ``pyscf.ci.UCISD``.
+        civec: amplitude vector; defaults to ``myci.ci``.
+        tol: drop determinants with ``|coeff|`` at or below this.
+        ncore: leading closed core to shift the strings up by, added to ``myci.frozen``.
+        max_dets: keep at most this many, largest ``|coeff|`` first; applied after ``tol``.
+
+    Returns:
+        The determinants as bit strings, largest ``|coeff|`` first.
+
+    Raises:
+        NotImplementedError: ``myci.frozen`` is not a leading block, or differs between spins.
     """
     from pyscf.ci import cisd as rcisd  # noqa: PLC0415 -- see the module docstring
     from pyscf.fci import cistring  # noqa: PLC0415 -- see the module docstring
@@ -952,8 +859,7 @@ def cisd_dets(  # noqa: C901
         nmoa = nmob = int(myci.nmo)
         nocca = noccb = int(myci.nocc)
         c0, c1, c2 = rcisd.cisdvec_to_amplitudes(civec, nmoa, nocca, copy=False)
-        # Restricted is the unrestricted layout with the two spins identified. c2aa/c2bb are
-        # the antisymmetrized combination to_fcivec forms inline; c2ab is c2 itself.
+        # The unrestricted layout with both spins equal: c2aa/c2bb antisymmetrized, c2ab = c2.
         c1a = c1b = c1
         c2ab = c2
         c2aa = c2bb = c2 - c2.transpose(1, 0, 2, 3)
@@ -1011,18 +917,19 @@ def cisd_dets(  # noqa: C901
 
 
 def reorder_dets(dets: Dets, order: Sequence[int] | np.ndarray) -> Dets:
-    """Permute determinants into a new orbital order, carrying the fermionic sign.
+    """Permutes determinants into a new orbital order, with the fermionic sign (`relabel_sign`).
 
-    ``order[k]`` is the orbital at site k, the same convention as `reorder_integrals`, so a trial
-    and its integrals are permuted by the same array. Format preserving, so it applies equally to
-    either encoding.
+    Without the sign every ``|coeff|`` is unchanged but the state is a different one.
 
-    The sign is not cosmetic. PySCF's determinants keep each spin's indices ascending; renaming
-    orbitals leaves them out of order, and restoring it costs the parity of the induced
-    permutation, per spin. Dropping it leaves every |coefficient|, the norm and the sector
-    populations unchanged — a different state of exactly the same shape.
+    Args:
+        dets: either encoding `as_dets` accepts.
+        order: site k holds orbital ``order[k]``, as in `reorder_integrals`.
 
-    The sign is `relabel_sign`'s, the same one the read-out undoes.
+    Returns:
+        The determinants in site order, in the encoding they came in.
+
+    Raises:
+        ValueError: ``order`` is not a permutation.
     """
     order = np.asarray(order, dtype=int)
     ncas = len(order)
@@ -1052,20 +959,21 @@ def dets_to_isometries(
     max_dets: int | None = None,
     min_coeff: float = 0.0,
 ) -> tuple[Isometries, float]:
-    """A determinant list -> the isometries `Dmrg.trial_mps` takes. Either encoding (`as_dets`).
+    """A determinant list -> the isometry chain `Dmrg.trial_mps` takes, in one call.
 
-    The whole conversion in one call: the coefficient cuts (`as_dets`), the paper's Eq. (13)
-    phase (`ci_encoding`), the per-sector SVD sweep (`dets_to_mps`), and the isometry chain the
-    engine takes (`mps_env_isometries`). Returns
-    ``(iso, discarded_weight)``.
+    Runs `as_dets`, `reorder_dets`, `ci_encoding`, `dets_to_mps` and `mps_env_isometries`.
 
-    ``order`` permutes the determinants into site order first, with the fermionic sign -- pass
-    the SAME array used to permute the integrals, or the trial describes a different orbital at
-    every site while every dimension still lines up.
+    Args:
+        dets: either encoding `as_dets` accepts.
+        ncas: number of active orbitals.
+        Dmax: bond-dimension cap, the trial run's starting bond dimension (`dets_to_mps`).
+        tol: singular values at or below this are dropped.
+        order: site k holds orbital ``order[k]``; the same array that permutes the integrals.
+        max_dets: keep at most this many determinants (`as_dets`).
+        min_coeff: keep determinants with ``|coeff| > min_coeff`` (`as_dets`).
 
-    ``Dmax`` is the trial run's STARTING bond dimension, not an internal detail -- see
-    `dets_to_mps`. ``max_dets``/``min_coeff`` are the two ways to shorten the input list; see
-    `as_dets` for which to reach for.
+    Returns:
+        ``(iso, discarded_weight)``.
     """
     dets = as_dets(dets, ncas, max_dets=max_dets, min_coeff=min_coeff)
     if order is not None:
@@ -1079,11 +987,7 @@ def dets_to_isometries(
 
 
 if __name__ == "__main__":
-    # `print` is the output of this block (T201 is on for the rest of the module, where a print
-    # would be a stray debug line) -- hence the noqa per call rather than a file-level one.
-    # Smoke run of the whole pipeline on LiH/STO-3G, small enough that the DENSE route is still
-    # possible — which is the point: it is the oracle the sparse route is gated against, and
-    # here the two are shown side by side rather than described.
+    # Smoke run of the pipeline on LiH/STO-3G, the sparse and dense CISD routes side by side.
     from pyscf import ci, gto, lib, scf
 
     mol = gto.M(atom="Li 0 0 0; H 0 0 1.6", basis="sto-3g", verbose=0)
@@ -1107,7 +1011,6 @@ if __name__ == "__main__":
     print("MPS tensor shapes:", [t.shape for t in tensors])  # noqa: T201
     print("discarded weight:", disc)  # noqa: T201
 
-    # The invariants the engine trial depends on, checked rather than asserted in prose.
     d, dv = encoded
     print(  # noqa: T201
         "max |MPS(det) - coeff|:",
@@ -1121,8 +1024,7 @@ if __name__ == "__main__":
         [t.shape for t in iso["sites"] if t is not None],
     )
 
-    # And the reordering sign, which is the other convention that fails silently: permuting the
-    # determinants and permuting them back has to return the input exactly.
+    # Permuting the determinants and back returns the input exactly.
     order = np.array([2, 0, 5, 1, 4, 3])
     from exa_dmrg.reorder import invert_order as _inv
 

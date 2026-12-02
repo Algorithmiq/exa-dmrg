@@ -12,35 +12,23 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""A converged MPS -> its leading determinants. The return leg of `state.ci`'s pipeline.
+"""A converged MPS -> its leading determinants.
 
     from exa_dmrg.state import Mps
     occ, coeff = Mps.load('n2.mps.npz').dets(coeff_cutoff=1e-3)
 
 `occ` is an (ndet, norb) uint8 array of 0/1/2/3, `coeff` the coefficients in PySCF's convention,
-largest first. That is `as_dets`' input form, so the output feeds `ci_guess` back. `packed=True`
-gives each row as its (alpha, beta) strings instead, two uint64: 24 bytes a determinant.
+largest first: `state.ci.as_dets`' input form, so the output feeds `ci_guess` back.
 
-The walk sweeps one orbital at a time, carrying every surviving prefix together: four GEMMs per
-orbital over the whole frontier, not one chain walk per determinant. Under MPI (`comm`) the
-search is dealt out by subtree, and each rank walks its share (`_spine`).
+The walk sweeps one orbital at a time with every surviving prefix together: four GEMMs per
+orbital over the whole frontier. Under MPI (`comm`) the search is dealt out by subtree (`_spine`).
 
-Two ways in. Without `reference_set` it searches: every determinant above `coeff_cutoff`, found
-by pruning. With one it evaluates the determinants handed to it and searches for nothing, which
-is block2's `given_dets` — the same sweep with the branching removed, and no cutoff, so a
-determinant of any size comes back exactly.
+Without `reference_set` it searches for every determinant above `coeff_cutoff`. With one it
+evaluates the given determinants exactly, with no cutoff (block2's `given_dets`).
 
-A prefix leaves a vector `v` on the open bond. On a right-canonical MPS everything below is
-orthonormal, so the weight of all completions of that prefix is exactly ``||v||^2`` and ``||v||``
-bounds each one's ``|coeff|``. Pruning at ``||v|| <= coeff_cutoff`` therefore drops nothing above
-it. `Mps` keeps it right-canonical; `state.ci.mps_canonical_error` checks one that was
-built by hand.
-
-Keeping the procedure named sampling after block2, though nothing is drawn at random. block2's
-author says the same of theirs [3]: "the word ``sampling`` in the keyword can be misleading. We
-are not doing any sampling here. This is an exhaustive searching algorithm." Hence `coeff_cutoff`
-rather than a bare `cutoff`, and a separate weight column in `format_dets`: the same comment notes
-the printed value is the coefficient, not the weight, which is its square.
+A prefix leaves a vector `v` on the open bond. On a right-canonical MPS the sites below are
+orthonormal, so ``||v||^2`` is the weight of all completions of the prefix and ``||v||`` bounds
+each one's ``|coeff|``: pruning at ``||v|| <= coeff_cutoff`` drops nothing above it.
 
 References:
     [1] S. Lee, H. Zhai, S. Sharma, C. J. Umrigar and G. K.-L. Chan, "Externally corrected CCSD
@@ -49,8 +37,6 @@ References:
     [2] H. Zhai, H. R. Larsson, S. Lee et al., "Block2: a comprehensive open source framework to
         develop and apply state-of-the-art DMRG algorithms", J. Chem. Phys. 159, 234801 (2023),
         doi:10.1063/5.0180424, arXiv:2310.03920. Determinant and CSF coefficients.
-    [3] H. Zhai, block2-preview issue #22, comment 1292325697 (2022). The name, and the cost of a
-        cutoff low enough to make the search exponential -- what `max_frontier` guards.
 """
 
 from __future__ import annotations
@@ -83,9 +69,10 @@ if TYPE_CHECKING:
 
 __all__ = ["dets_from_mps", "format_dets", "print_dets"]
 
-# Site k holds original orbital `order[k]`; the four forms `_decode_reference` accepts.
-Order = Sequence[int] | np.ndarray
-ReferenceSet = str | Sequence[str] | Sequence[int] | np.ndarray
+Order = Sequence[int] | np.ndarray  # site k holds original orbital `order[k]`
+ReferenceSet = (
+    str | Sequence[str] | Sequence[int] | np.ndarray
+)  # the forms `_decode_reference` reads
 
 # '0ab2' -> 0/1/2/3, for the string form `format_dets` prints; 255 marks anything else.
 _DIGIT = np.full(256, 255, dtype=np.uint8)
@@ -284,9 +271,8 @@ def _site_blocks(
 ) -> dict[tuple[QN, int], tuple[QN, np.ndarray, float]]:
     """The nonzero ``(sector, digit)`` blocks of one site, with their Frobenius norms.
 
-    A bond label is what is left to place, so digit `n` takes left charge `q` to `q - QLOC[n]`;
-    the rest of ``t[:, n, :]`` is zero by symmetry. The norm bounds the step, ``|v.B| <= |v|
-    . |B|_F``, and is what the screen in `_walk` tests.
+    A bond label is what is left to place, so digit `n` takes left charge `q` to `q - QLOC[n]`.
+    The norm bounds the step, ``|v.B| <= |v| |B|_F``, for the screen in `_grow`.
     """
     out = {}
     for n, (dn, dsz) in enumerate(QLOC):
@@ -311,9 +297,9 @@ def _sites(tensors: list[np.ndarray], bond_qs: list[list[QN]]) -> list[dict]:
 def _device_site(site: dict, qtot: QN, xp: ModuleType) -> dict:
     """One site's blocks on the device, with `interleave_sign` folded in.
 
-    That sign counts, for each alpha electron, the beta electrons on earlier sites. Digit `n`
-    places an alpha electron when it is odd, and the earlier sites hold ``qtot - q``, so the count
-    is the same for every row of block `(q, n)`: the block carries the sign whole.
+    The sign counts, per alpha electron, the beta electrons on earlier sites. An odd digit `n`
+    places an alpha electron and the earlier sites hold ``qtot - q``, so every row of block
+    `(q, n)` has the same sign.
     """
     out = {}
     for (q, n), (qr, b, fro) in site.items():
@@ -357,23 +343,7 @@ def _walk(
     max_bytes: float = math.inf,
     share: Share | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """The search: ``(occ uint8 (ndet, norb), dvals (ndet,))`` in occupation-number order.
-
-    No pyscf, no sign, no ordering.
-
-    The frontier is one block per live charge, not one full-width row per prefix: a prefix fixes
-    the charge behind it, so its row is nonzero only in the sector `qtot` minus that charge. The
-    step is then a GEMM per `(sector, digit)`, and the coefficients differ from the full-width
-    product by reassociation alone.
-
-    Prefixes are a trie -- each row keeps `(parent, digit)` and the determinants are walked back
-    at the end, rather than carrying `P x k` occupations forward.
-
-    The guard is checked as each block of the next level is added: rows of that level against
-    `max_frontier`, and both levels with their row norms, plus the trie, against `max_bytes`.
-
-    `_parts` with one part; `share` is one rank's.
-    """
+    """`_parts` with one part: ``(occ, dvals)`` in occupation-number order, unsigned and unsorted."""
     ((occ, dvals, _),) = _parts(
         sites, qtot, cutoff, max_frontier, max_bytes, share=share
     )
@@ -392,6 +362,9 @@ def _parts(  # noqa: C901
     ranks: int = 1,
 ) -> Iterator[tuple[np.ndarray, np.ndarray, bool]]:
     """The search, depth first in parts: ``(occ, dvals, last)`` per part, in `xp`.
+
+    The frontier is one block per live charge, and each step a GEMM per `(charge, digit)`.
+    Prefixes are a trie of `(parent, digit)` per row, read back at the end (`_walk_back`).
 
     Without `split` it is one part and a guard that is passed raises. With `split`, a level stops
     growing at `SPLIT_SHARE` of the free bytes; its other rows wait on the host and are walked
@@ -423,7 +396,7 @@ def _parts(  # noqa: C901
     while stack:
         k, front = stack.pop()
         del levels[k:]  # keep the levels this part hangs from
-        if k:  # rows set aside on the host; the first part starts at k = 0, on `xp`, and none is set aside there
+        if k:  # rows set aside on the host
             front = {
                 q: (device(v), b, device(vn), hi, lo)
                 for q, (v, b, vn, hi, lo) in front.items()
@@ -647,17 +620,12 @@ def _check_host(nbytes: int, what: str, ranks: int = 1) -> None:
 def _sorted_pass(
     sites: list[dict], qtot: QN, occ: np.ndarray, xp: ModuleType = np
 ) -> np.ndarray:
-    """One pass over a lexicographically sorted block. ``occ`` must be sorted; nothing checks it.
+    """The values of a lexicographically sorted block of determinants. ``occ`` must be sorted.
 
-    Rows sharing a prefix are then contiguous, so the distinct prefixes at each level are the
-    boundaries of `(row, digit)` and the new frontier row is a running count of them. The
-    frontier stays in the list's order, which keeps `row` sorted for the next level.
-
-    The frontier is block-sparse, as in `_walk`: one dense block per charge, and each row a
-    `(charge, row in block)` pair, the charge as its index in the level's sorted charges. The step
-    is one GEMM per `(charge, digit)` group, found by one counting sort on ``4 * charge + digit``.
-    A group with no block is a transition the bond does not carry; its rows get charge -1 and come
-    back as exact zeros. `occ` and the site blocks are in `xp`.
+    Rows sharing a prefix are contiguous, so a level's distinct prefixes are the boundaries of
+    `(row, digit)`. The frontier is one block per charge; each step is one GEMM per
+    `(charge, digit)` group. A transition the bond does not carry gets charge -1 and value 0.
+    `occ` and the site blocks are in `xp`.
     """
     charges, blocks = (
         [qtot],
@@ -719,22 +687,10 @@ def _evaluate(
     occ: np.ndarray,
     max_bytes: int = EVALUATE_BYTES,
 ) -> np.ndarray:
-    """The coefficients of determinants handed in: the walk with the branching removed.
+    """The coefficients of the given determinants, in their order, unsigned.
 
-    Same contraction as `_walk`, following the one digit each determinant names rather than
-    trying all four and pruning. Rows that agree on a prefix share its work -- the frontier holds
-    one row per distinct prefix, not one per determinant -- so a list whose leading determinants
-    start alike costs well under one chain walk each.
-
-    One lexsort up front, then blocks of the sorted list bounded by `max_bytes` of full-width
-    frontier, ``block x D`` doubles. Only a prefix straddling a block boundary is walked twice.
-    Rows come back in the caller's order, which `reference_set` promises.
-
-    `max_bytes` moves the last bits: the rows sharing a prefix go into a GEMM as tall as the block
-    holds, so two budgets round differently -- ~1e-16 on a normalized state.
-
-    No cutoff is involved, so a determinant far below any of them still comes back with its exact
-    coefficient. Occupation-number order out, like `_walk`.
+    `_sorted_pass` over lexsorted blocks of `max_bytes` of full-width frontier; rows sharing a
+    prefix share its work.
     """
     if not len(occ):
         return np.zeros(0)
@@ -757,9 +713,8 @@ def _in_blocks(
 def _lex_order(occ: np.ndarray, xp: ModuleType) -> np.ndarray:
     """The stable order that sorts the rows of `occ` lexicographically.
 
-    The digits are packed two bits each, 32 to a word with the first orbital highest, and sorted
-    one word at a time from the last: two sorts of uint64 up to 64 orbitals rather than one per
-    orbital.
+    The digits are packed two bits each, 32 to a uint64 with the first orbital highest, and
+    sorted one word at a time from the last.
     """
     norb = occ.shape[1]
     words = []
@@ -784,13 +739,10 @@ def _evaluate_on_device(
     frontier_bytes: int | None,
     xp: ModuleType,
 ) -> np.ndarray:
-    """`_evaluate` on the device: the coefficients of `occ`'s rows on the host, in PySCF's sign.
+    """`_evaluate` on the device: the coefficients of `occ`'s rows, on the host, in PySCF's sign.
 
-    `occ` is on the host, in orbital order. Every site's blocks go up once, signed by
-    `_device_site`. Half of the memory left is for the set, which goes up in chunks, each sorted
-    there and relabelled for `order`; a prefix shared by two chunks is walked in each. The other
-    half is for the passes over a chunk: their blocks are as long as it holds, each row bounded by
-    the widest sector rather than the bond, and no longer than `frontier_bytes` allows on the host.
+    `occ` is on the host, in orbital order. Half of the free memory holds chunks of the set, the
+    other half the passes over a chunk.
     """
     if not len(occ):
         return np.zeros(0)
@@ -848,9 +800,8 @@ def _decode_reference(reference_set: ReferenceSet, norb: int) -> np.ndarray:
                                                   beta bits
         (ndet, 2) of (alpha_str, beta_str)        PySCF's own pair of bit strings
 
-    A width-``norb`` second axis reads as occupations, which is the encoding that round trips;
-    only a width-2 one reads as string pairs, so the two collide at ``norb == 2`` and occupations
-    win. One string is taken as one determinant, not as a list of characters.
+    At ``norb == 2`` a width-2 array reads as occupations, not string pairs. One string is one
+    determinant.
     """
     if isinstance(reference_set, str):
         reference_set = [reference_set]
@@ -901,7 +852,7 @@ def _decode_array(arr: np.ndarray, norb: int) -> np.ndarray:
         # a copy, so the returned occ is not the caller's
         return np.array(arr, dtype=np.uint8)
     if arr.ndim == 2 and arr.shape[1] == 2:
-        # `packed=True`'s form, read without a Python int per row; a bad string goes the long way to its error
+        # `packed=True`'s form; a bad string takes `_from_bits`, which names the error
         if (
             arr.dtype.kind in "iu"
             and norb <= 64
@@ -949,10 +900,9 @@ def _seek(
 ) -> tuple[np.ndarray, np.ndarray]:
     """`max_dets` with no cutoff: lower one until enough determinants survive.
 
-    Stops on the budget, the sector size, the captured weight or the floor. Asking for more than
-    the state has returns what there is, not an error. Every cutoff tried is one `walk(cutoff)`,
-    over the same site blocks. `total` gives the count and weight of a walk's coefficients, every
-    rank's under `comm`.
+    Stops on the budget, the sector size, the captured weight or the floor, and returns the last
+    list found if a walk passes a guard. `total` gives the count and weight of a walk's
+    coefficients, every rank's under `comm`.
     """
     ntot, sztot = qtot
     na, nb = (ntot + sztot) // 2, (ntot - sztot) // 2
@@ -961,7 +911,7 @@ def _seek(
     while True:
         try:
             best = walk(cutoff)
-        except MemoryError:  # a budget is not worth exploding the frontier for
+        except MemoryError:
             if best is None:
                 raise
             return best
@@ -996,57 +946,45 @@ def dets_from_mps(  # noqa: C901
         bits, vals = dets_from_mps(tensors, bond_qs, pyscf_encoding=True)
         occ, coeff = dets_from_mps(tensors, bond_qs, reference_set=occ)   # these, not a search
 
-    ``coeff_cutoff``  keep every determinant with ``|coeff| > coeff_cutoff``. ``0.0`` keeps
-                  everything; ``None`` means find one, and `max_dets` then says how far down to go.
-    ``max_dets``  keep at most this many, cut after the walk. Fewer if the state has fewer.
-    ``pyscf_encoding``  ``False`` returns ``(occ uint8 (ndet, norb), coeff (ndet,))``, occupations
-                  0/1/2/3 = empty/alpha/beta/doubly. ``True`` returns ``(list[int], list[float])``,
-                  one bitstring per determinant: alpha bits 0..norb-1, beta bits norb..2*norb-1.
-                  Python objects, for short lists; `packed` is the form for long ones.
-    ``max_frontier``  live prefixes the search may hold before it raises. ``None``: no cap.
-    ``frontier_bytes``  bytes the search may hold before it raises, frontier and prefix tree; on
-                  the device, before it goes on in parts. ``None``: `MEMORY_SHARE` of the memory
-                  free at the call (`_free_bytes`), no limit if that cannot be read. On the host
-                  neither guard changes the result, only whether it raises.
-    ``order``  site k holds original orbital ``order[k]``; the read-out comes back in orbital
-                  order, sign included (`relabel_sign`). ``None`` returns site order as held.
-    ``reference_set``  evaluate exactly these determinants instead of searching for any —
-                  block2's ``given_dets``. Any of the encodings `_decode_reference` lists, read in
-                  the same orbital order the return uses, so a read-out feeds straight back in.
-                  Rows come back as given rather than sorted, so they stay aligned with whatever
-                  produced the list, and a determinant far below any cutoff still gets its exact
-                  coefficient. `coeff_cutoff` and `max_frontier` do not apply; `max_dets` is
-                  refused, the set being its own budget. It is read in blocks of
-                  `EVALUATE_BYTES`, or of `frontier_bytes` when that is smaller; on the device, of
-                  what the device holds, or of `frontier_bytes` when that is smaller.
-    ``device``  ``"cpu"``, or ``"gpu"`` to search on the current CUDA device through cupy: the
-                  frontier and prefix tree in device memory, and `frontier_bytes` by default a
-                  share of the device's free memory. Past it the search goes on in parts, the
-                  rest of a level held on the host (`_parts`). Coefficients agree with the host's
-                  to ~1e-16 (other GEMMs), and rows of equal ``|coeff|`` may come in another
-                  order. Sign, order and sort run there too, and a reference set is read there.
-                  The parts wait on the host packed, and are merged by `_merge`.
-    ``packed``  ``True`` returns ``(strings uint64 (ndet, 2), coeff (ndet,))``: each determinant's
-                  alpha and beta strings, orbital k at bit k, PySCF's ``(alpha_str, beta_str)``.
-                  24 bytes a determinant against ``norb + 8``, for lists the host barely holds.
-                  Up to 64 orbitals, and not with `pyscf_encoding`. `reference_set` reads it back.
-    ``comm``  an mpi4py communicator to share the search over: rank 0 walks the spine, the
-                  heaviest prefixes of each level, and deals the rest out by weight; each rank
-                  walks its share as above, on its own GPU with ``device="gpu"`` (`_spine`).
-                  Collective: every rank makes the same call on the same MPS, which is checked
-                  except for the tensors and `frontier_bytes`, and a failure on one rank is raised
-                  on all. The ranks on a node share its free memory. Not with `reference_set`.
-                  Coefficients agree with the serial call's to ~1e-16.
-    ``gather``  under `comm`: ``True`` merges the shares on rank 0, which returns the list, and
-                  the other ranks return ``None``. ``False`` leaves each rank its own share,
-                  sorted, `max_dets` counted over all of them: for lists one host cannot hold.
+    Coefficients are in PySCF's convention, the interleave sign undone, as `ci_guess` takes them.
+    `max_dets` cuts after the walk; only the norm bound prunes without loss.
 
-    Coefficients are in PySCF's convention, the interleave sign undone — what `ci_guess` and
-    `dets_to_mps` take, not the MPS's occupation-order amplitudes.
+    Args:
+        tensors: the site tensors of a complete right-canonical MPS.
+        bond_qs: its bond tables; both end bonds one-dimensional.
+        coeff_cutoff: keep ``|coeff| > coeff_cutoff``; 0.0 keeps all, None lowers a cutoff
+            until ``max_dets`` survive (`_seek`).
+        max_dets: keep at most this many; fewer if the state has fewer.
+        pyscf_encoding: return ``(list[int], list[float])``, one int per determinant with alpha
+            bits 0..norb-1 and beta bits norb..2*norb-1.
+        max_frontier: live prefixes the search may hold before it raises; None for no cap.
+        frontier_bytes: bytes the frontier and prefix tree may hold before the search raises,
+            or on the device goes on in parts; None for `MEMORY_SHARE` of the free memory.
+        order: site k holds orbital ``order[k]``; occupations come back in orbital order, sign
+            included (`relabel_sign`). None returns site order.
+        reference_set: evaluate these determinants instead of searching, in any encoding
+            `_decode_reference` reads and in the order the return uses. Rows come back as given,
+            with no cutoff. Not with ``max_dets`` or ``comm``.
+        device: ``"cpu"``, or ``"gpu"`` for the current CUDA device through cupy. Coefficients
+            agree with the host's to roundoff; rows of equal ``|coeff|`` may change order.
+        packed: return each determinant as its (alpha, beta) strings, an (ndet, 2) uint64 array
+            with orbital k at bit k. Up to 64 orbitals; not with ``pyscf_encoding``.
+        comm: an mpi4py communicator to share the search over. Collective: every rank makes
+            the same call on the same MPS, and a failure on one rank is raised on all.
+        gather: under ``comm``, merge the shares on rank 0; False leaves each rank its own
+            sorted share, ``max_dets`` counted over all ranks.
 
-    A budget cannot prune during the walk: a wide prefix can spread its weight over many small
-    completions while a narrow one concentrates it, so the top-M prefixes are not the top-M
-    determinants. Only the norm cut is sound, which is why `_seek` searches for a cutoff instead.
+    Returns:
+        ``(occ, coeff)``: (ndet, norb) uint8 occupations 0/1/2/3 and (ndet,) coefficients,
+        largest ``|coeff|`` first (or in the given order under ``reference_set``). With
+        ``pyscf_encoding`` the occupations are ints, with ``packed`` (ndet, 2) strings. None on
+        ranks other than 0 under ``comm`` with ``gather``.
+
+    Raises:
+        ValueError: an incomplete MPS, a determinant outside the state's sector, or arguments
+            that conflict or differ between ranks.
+        TypeError: ``max_frontier`` or ``frontier_bytes`` is not an int.
+        MemoryError: the search passes ``max_frontier`` or ``frontier_bytes``.
     """
     if comm is not None and comm.Get_size() == 1:
         comm = None  # the serial call
@@ -1288,12 +1226,9 @@ def _merge(
 ) -> tuple[np.ndarray, np.ndarray]:
     """Host ``(rows, coeff)`` parts, each sorted by ``|coeff|`` -> one host list in that order, cut.
 
-    Rows are packed strings, or occupations above 64 orbitals. The order one stable sort of the
-    parts joined would give, without joining them. In windows: every part's rows above one
-    magnitude, sorted together on the device and unpacked there unless `packed`. Each part offers
-    a share of `_MERGE_BYTES`, and the magnitude is the largest at the shares' ends, so no row
-    left for a later window is above a row in this one. When a run of equal magnitudes fills
-    every share, the window takes the run whole.
+    Rows are packed strings, or occupations above 64 orbitals. Each window takes every part's
+    rows above one magnitude and sorts them together on the device, the order one stable sort of
+    the joined parts would give.
     """
     total = sum(len(c) for _, c in parts)
     n = total if max_dets is None else min(total, max_dets)
@@ -1669,9 +1604,8 @@ def _to_host(
 ) -> np.ndarray:
     """A device array copied to the host, into `out` if given, through two pinned buffers.
 
-    One buffer is filled from the device while threads copy the other into the host array,
-    rather than one pageable copy into new host memory, which is slow. With numpy as `xp` there
-    is nothing to move: `a`, or a copy into `out`.
+    One buffer is filled from the device while threads copy the other into the host array. With
+    numpy as `xp` it returns `a`, or a copy into `out`.
     """
     if xp is np:
         return _host_copy(a, out)
@@ -1858,9 +1792,7 @@ def _signed(
 ) -> tuple[np.ndarray, np.ndarray]:
     """The host walk's ``(occ, dvals)`` in PySCF's convention and orbital order.
 
-    `interleave_sign` lands in PySCF's convention, in site labels. The relabel is the second half
-    of the same change of basis and belongs here: before the encoding, which packs bits by
-    orbital index, and before the sort, which the sign can reorder.
+    The interleave sign, then the relabel to orbital order; both before packing and sorting.
     """
     coeff = dvals * interleave_sign(occ)
     return (occ, coeff) if order is None else _to_orbital_order(occ, coeff, order)
@@ -1875,10 +1807,7 @@ def _to_orbital_order(
 
 
 def _bitstrings(occ: np.ndarray) -> list[int]:
-    """(ndet, norb) of 0/1/2/3 -> one int per determinant, alpha bits then beta bits.
-
-    Packs through `state.ci`'s own packer, so the two cannot disagree about bit order at width.
-    """
+    """(ndet, norb) of 0/1/2/3 -> one int per determinant, alpha bits then beta bits."""
     norb = occ.shape[1]
     alpha = _strings_from_occ(occ & 1)
     beta = _strings_from_occ(occ >> 1)
@@ -1918,8 +1847,13 @@ def format_dets(
 ) -> str:
     """The first ``show_limit`` determinants as a table: string, coefficient, weight, cumulative.
 
-    ``show_limit=None`` shows all of them. The cumulative column is how much of the wavefunction
-    the rows above account for.
+    Args:
+        occ: (ndet, norb) occupations 0/1/2/3.
+        coeff: (ndet,) coefficients.
+        show_limit: rows to show; None for all.
+
+    Returns:
+        The table, one line per row.
     """
     occ = np.asarray(occ, dtype=np.uint8)
     coeff = np.asarray(coeff, dtype=float)
@@ -1943,5 +1877,11 @@ def format_dets(
 def print_dets(
     occ: np.ndarray, coeff: np.ndarray, show_limit: int | None = SHOW_LIMIT
 ) -> None:
-    """`format_dets`, printed. Printing is the whole function, hence the noqa."""
+    """Prints `format_dets`.
+
+    Args:
+        occ: (ndet, norb) occupations 0/1/2/3.
+        coeff: (ndet,) coefficients.
+        show_limit: rows to show; None for all.
+    """
     print(format_dets(occ, coeff, show_limit))  # noqa: T201

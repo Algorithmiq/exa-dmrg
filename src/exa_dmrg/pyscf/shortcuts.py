@@ -45,11 +45,7 @@ def _install(
     mc: CASObject, mol: Mole, max_bond: int, e_conv: float, **kwargs: Any
 ) -> CASObject:
     mc.fcisolver = DMRGCI(mol, max_bond=max_bond, e_conv=e_conv, **kwargs)
-    # Rank 0's mean field is the one everybody solves against. Done here rather than left to
-    # the driver because the failure it prevents is silent and milli-Hartree — see
-    # sync_orbitals. `mc` carries mo_coeff from the mean field at construction, so this
-    # covers CASCI too, where there is no macroiteration to hook. Over the solver's own
-    # communicator: a sub-communicator solve synchronized over world agrees the wrong ranks.
+    # Every rank solves against rank 0's mean field, over the solver's own communicator.
     sync_orbitals(mc._scf, mc.fcisolver.comm)
     sync_orbitals(mc, mc.fcisolver.comm)
     # ... and keep them synchronized: macroiterations, canonicalization
@@ -62,16 +58,15 @@ def _install(
     # the trust region, but only the restricted class defines it.
     if hasattr(mc, "rotate_orb_cc") and not hasattr(mc, "scale_restoration"):
         mc.scale_restoration = mcscf.mc1step.CASSCF.scale_restoration
-    # CASSCF inherits the SCF's chkfile (a NamedTemporaryFile that is deleted with
-    # the SCF object); move off it so the MCSCF result survives. CASCI/UCASCI have
-    # no chkfile attribute at all and UCASSCF defaults it to None — hence getattr.
+    # Move off the SCF's temporary chkfile, deleted with the SCF object, so the MCSCF result
+    # survives. CASCI/UCASCI have no chkfile and UCASSCF defaults it to None.
     scf_chk = getattr(getattr(mc._scf, "_chkfile", None), "name", None)
     if scf_chk is not None and getattr(mc, "chkfile", None) == scf_chk:
         fd, path = tempfile.mkstemp(prefix="dmrgscf-", dir=lib.param.TMPDIR)
         os.close(fd)
         mc.chkfile = path
 
-    # the same exports on the CAS object, solver looked up per call rather than bound here
+    # The solver's exports on the CAS object; the solver is looked up per call.
     def export_state(root: int = 0) -> Mps:
         return mc.fcisolver.export_state(root)
 
@@ -94,10 +89,7 @@ def DMRGSCF(
 ) -> CASObject:
     """``CASSCF``/``UCASSCF``/``DFCASSCF`` with the DMRG solver installed.
 
-    Dispatches on the mean field, so one entry point covers both spin cases. The
-    UHF check comes first — ``DFCASSCF`` would otherwise swallow a density-fitted
-    UHF reference. No ``restart_scheduler_`` callback: the restart is a property of
-    the solver (``mc.fcisolver.mps_restart``), not a schedule PySCF drives.
+    Picks the class from the mean field. Collective above one rank (see `sync_orbitals`).
 
     DMRG-CASSCF usually wants ``mc.internal_rotation = True`` when the active space
     is not fully optimized, and a modest ``mc.max_cycle_macro`` because by default
@@ -110,8 +102,20 @@ def DMRGSCF(
     H2O/STO-3G CAS(4,4) ``dav_rtol=1e-8`` ends 24 mHa above PySCF's solution, while 1e-6,
     1e-7 and 1e-9 reach it. To check a small active space, compare ``e_tot`` with PySCF's
     FCI or with a rerun at another ``dav_rtol`` (#168).
+
+    Args:
+        mf: The converged mean field, restricted or unrestricted.
+        norb: Number of active orbitals.
+        nelec: Active electrons, a total or ``(n_alpha, n_beta)``.
+        max_bond: Bond dimension of the solver.
+        e_conv: Energy convergence threshold of the solver.
+        solver_kwargs: Further `DMRGCI` keywords.
+        **kwargs: Passed to the PySCF CASSCF class.
+
+    Returns:
+        The CASSCF object, not yet run.
     """
-    if isinstance(mf, scf.uhf.UHF):
+    if isinstance(mf, scf.uhf.UHF):  # first: DFCASSCF would take a density-fitted UHF
         mc = mcscf.UCASSCF(mf, norb, nelec, **kwargs)
     elif getattr(mf, "with_df", None):
         mc = mcscf.DFCASSCF(mf, norb, nelec, **kwargs)
@@ -131,9 +135,19 @@ def DMRGCASCI(
 ) -> CASObject:
     """``CASCI``/``UCASCI``/``DFCASCI`` with the DMRG solver installed.
 
-    Named ``DMRGCASCI`` rather than ``DMRGCI`` because ``DMRGCI`` is the solver
-    class here, as in dmrgscf. No separate unrestricted entry point is needed —
-    the dispatch below and the solver class both handle it.
+    Picks the class from the mean field. Collective above one rank (see `sync_orbitals`).
+
+    Args:
+        mf: The converged mean field, restricted or unrestricted.
+        norb: Number of active orbitals.
+        nelec: Active electrons, a total or ``(n_alpha, n_beta)``.
+        max_bond: Bond dimension of the solver.
+        e_conv: Energy convergence threshold of the solver.
+        solver_kwargs: Further `DMRGCI` keywords.
+        **kwargs: Passed to the PySCF CASCI class.
+
+    Returns:
+        The CASCI object, not yet run.
     """
     if isinstance(mf, scf.uhf.UHF):
         mc = mcscf.UCASCI(mf, norb, nelec, **kwargs)

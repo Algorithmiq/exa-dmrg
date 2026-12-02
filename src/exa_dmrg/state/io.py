@@ -25,21 +25,13 @@ Site tensors are ``T[l, n, r]`` -- left bond, physical, right bond -- which is w
 (`state.ci.mps_env_isometries`); `isometries_to_tensors`, `state_tensors` and
 `tensors_to_isometries` convert.
 
-`Dmrg.export_isometries` covers sites 1..K-2 only (site 0 is never a block, site K-1 is the
-untruncated `init_renorm_block` edge), so its file is partial: a trial start, not a state you can
-measure. `Mps.from_engine` adds the centre and the edges, and its file is the complete state. A
-file records which sites it holds.
+A file records which sites it holds; ``tensors`` has ``None`` at absent sites.
 
     from exa_dmrg.state.io import save_mps, load_mps
     save_mps('n2.mps.npz', tensors, bond_qs, n_elec=14, two_sz=0)
     tensors, bond_qs, meta = load_mps('n2.mps.npz')
 
-`tensors` is a list of length ``norb`` with ``None`` at absent sites, so ``tensors[k]`` is always
-the site index and a gap stays visible.
-
-A file holds one state or several roots over one isometry chain (`save_mps_roots` /
-`load_mps_roots`): root 0 as a one-state file stores it, and of every other root the sites and
-bond tables that differ from root 0's, with the root count and the weights of the roots.
+A file holds one state, or several roots over one isometry chain (`save_mps_roots`).
 """
 
 from __future__ import annotations
@@ -55,7 +47,6 @@ from .ci import QLOC, QN, Isometries, mps_env_isometries
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-# The two shapes this module passes around, named so the signatures match the docstring above.
 Tensors = list[np.ndarray | None]  # one per site, None where nothing is held
 BondQs = list[list[QN] | None]  # norb + 1 tables, None at an absent bond
 
@@ -104,9 +95,16 @@ def _sectors(qn: list[QN] | np.ndarray) -> list[tuple[QN, int, int]]:
 def blocks_of(
     left_qn: list[QN], right_qn: list[QN]
 ) -> list[tuple[int, tuple[int, int], tuple[int, int]]]:
-    """The charge-allowed blocks between two bonds, as ``(n, (l0, l1), (r0, r1))``.
+    """The charge-allowed blocks between two bonds.
 
     A charge can sit in several runs of a bond; every pair of runs is its own block.
+
+    Args:
+        left_qn: the left bond's labels.
+        right_qn: the right bond's labels.
+
+    Returns:
+        ``(n, (l0, l1), (r0, r1))`` per block: the physical index and the row and column ranges.
     """
     right: dict[QN, list[tuple[int, int]]] = {}
     for c, a, b in _sectors(right_qn):
@@ -146,7 +144,15 @@ def _complete_chain(
 
 
 def sparsity(tensors: Tensors, bond_qs: BondQs) -> tuple[int, int]:
-    """(block elements, dense elements) over the sites present."""
+    """Counts the elements in the charge-allowed blocks against the dense ones.
+
+    Args:
+        tensors: the site tensors, None where absent.
+        bond_qs: the bond tables.
+
+    Returns:
+        ``(block elements, dense elements)`` over the sites present.
+    """
     blk = dense = 0
     for k, t in enumerate(tensors):
         if t is None:
@@ -180,13 +186,21 @@ def _starts(table: list[Any]) -> list[int]:
 def state_tensors(  # noqa: C901
     state: dict[str, Any], owned: bool = False
 ) -> tuple[Tensors, BondQs, list[np.ndarray]]:
-    """A state dict -> site tensors, bond tables and the centre, bonds labelled by the charge to the right.
+    """A state dict, block or dense layout -> site tensors, bond tables and the centre.
 
-    Reads both layouts. The block layout's bonds are labelled by the part of the chain they span,
-    so in the left gauge the bonds left of the centre are relabelled ``target - q``. Returns
-    ``(tensors, bond_qs, centre)``: ``tensors`` holds the isometry sites (None elsewhere),
-    ``centre`` is ``[Psi]`` with ``Psi[l, c1, c2, r]``, or ``[]`` for an isometry chain. With
-    ``owned`` the dict's blocks are dropped as they are read, so no block is held twice.
+    The bonds come out labelled by the charge to their right; in the left gauge the block
+    layout's bonds left of the centre are relabelled ``target - q``.
+
+    Args:
+        state: the engine's state dict.
+        owned: drop the dict's blocks as they are read, so no block is held twice.
+
+    Returns:
+        ``(tensors, bond_qs, centre)``: ``tensors`` holds the isometry sites, None elsewhere;
+        ``centre`` is ``[Psi]`` with ``Psi[l, c1, c2, r]``, or ``[]`` for an isometry chain.
+
+    Raises:
+        ValueError: the site or bond count is wrong, or a target is needed and missing.
     """
     norb = int(state["norb"])
     sites, bonds = state["sites"], state["bonds"]
@@ -267,9 +281,18 @@ def state_tensors(  # noqa: C901
 
 
 def isometries_to_tensors(iso: Isometries, norb: int) -> tuple[Tensors, BondQs]:
-    """An isometry chain (`Dmrg.export_isometries()`, `state.ci.mps_env_isometries`) -> site tensors + bond tables.
+    """An isometry chain (`Dmrg.export_isometries()`, `state.ci.mps_env_isometries`) -> site tensors.
 
-    Returns ``(tensors, bond_qs)`` with ``None`` where they carry nothing -- sites 0 and K-1, bond 0.
+    Args:
+        iso: the isometry chain.
+        norb: number of orbitals.
+
+    Returns:
+        ``(tensors, bond_qs)``, None at sites 0 and K-1 and at bond 0.
+
+    Raises:
+        TypeError: ``iso`` is not a dict.
+        ValueError: the chain spans other orbitals, or has a centre.
     """
     if not isinstance(iso, dict):
         raise TypeError(
@@ -291,7 +314,18 @@ def isometries_to_tensors(iso: Isometries, norb: int) -> tuple[Tensors, BondQs]:
 def check_shapes(
     tensors: Sequence[np.ndarray | None], bond_qs: Sequence[Sequence[QN] | None]
 ) -> list[int]:
-    """Shapes against the bond tables. Raises, or returns the sites present."""
+    """Checks the site shapes against the bond tables.
+
+    Args:
+        tensors: the site tensors, None where absent.
+        bond_qs: ``len(tensors) + 1`` bond tables.
+
+    Returns:
+        The indices of the sites present.
+
+    Raises:
+        ValueError: no site, a missing bond next to a site, or a shape that disagrees.
+    """
     norb = len(tensors)
     if len(bond_qs) != norb + 1:
         raise ValueError(
@@ -317,11 +351,17 @@ def check_shapes(
 
 
 def tensors_to_isometries(tensors: Tensors, bond_qs: BondQs) -> Isometries:
-    """Site tensors -> the isometry chain `Dmrg.trial_mps` takes.
+    """Site tensors -> the isometry chain `Dmrg.trial_mps` takes (`state.ci.mps_env_isometries`).
 
-    Needs sites 1..K-2 and bonds 1..K-1, which is exactly what an export holds, so a
-    partial one converts too -- and gets `mps_env_isometries`'s check that the last bond is
-    `init_renorm_block`'s 4-state basis. Sites 0 and K-1 are never read.
+    Args:
+        tensors: the site tensors; sites 1..K-2 must be present, 0 and K-1 are not read.
+        bond_qs: the bond tables; bonds 1..K-1 must be present.
+
+    Returns:
+        The isometry chain.
+
+    Raises:
+        ValueError: a site or bond is absent, or the last bond is not a basis of one orbital.
     """
     norb = len(tensors)
     missing = [k for k in range(1, norb - 1) if tensors[k] is None]
@@ -338,8 +378,7 @@ def tensors_to_isometries(tensors: Tensors, bond_qs: BondQs) -> Isometries:
 # ------------------------------------------------------------------------------------ the file
 
 
-# Header keys that describe the file itself. `save_mps` computes them, so a caller's (or a loaded
-# file's) values never reach the header.
+# Header keys that describe the file itself; `save_mps` computes them and ignores a caller's.
 STRUCTURE_KEYS = ("format", "version", "sym", "norb", "phys_qn", "sites", "blocks")
 
 
@@ -353,10 +392,9 @@ def _site_records(
     off: int,
     **tag: Any,
 ) -> int:
-    """Append site k's charge-allowed blocks to ``arrays``/``records`` from offset ``off``; returns the next offset.
+    """Appends site k's charge-allowed blocks to ``arrays``/``records`` from ``off``; returns the next offset.
 
-    Everything outside the blocks has to weigh at most ``tol`` (squared norm), or the file would hold a
-    different state.
+    Raises if the entries outside the blocks weigh more than ``tol`` (squared norm).
     """
     site = tensors[k]
     if site is None:
@@ -404,11 +442,20 @@ def _header(
 def save_mps(
     path: str | Path, tensors: Tensors, bond_qs: BondQs, tol: float = 1e-10, **meta: Any
 ) -> dict[str, Any]:
-    """Write site tensors + bond tables as blocks. Extra keywords go into the header verbatim.
+    """Writes site tensors and bond tables as their charge-allowed blocks.
 
-    Only charge-allowed blocks are written. Everything outside them has to be zero: a site whose
-    entries outside the blocks weigh more than ``tol`` (squared norm) raises, because the file
-    would hold a different state. ``norb`` defaults to ``len(tensors)``.
+    Args:
+        path: the file.
+        tensors: the site tensors, None where absent.
+        bond_qs: the bond tables.
+        tol: most squared weight allowed outside the blocks.
+        **meta: header entries; ``norb`` defaults to ``len(tensors)``.
+
+    Returns:
+        The header written.
+
+    Raises:
+        ValueError: the shapes disagree, or a site has weight outside its blocks.
     """
     norb = int(meta.pop("norb", len(tensors)))
     if len(tensors) != norb:
@@ -427,8 +474,7 @@ def save_mps(
     for k, q in enumerate(bond_qs):
         if q is not None:
             out[f"bond{k}"] = np.asarray(q, dtype=np.int32).reshape(-1, 2)
-    # Not compressed: the blocks are nonzero doubles, which barely deflate. `load_mps` reads
-    # either.
+    # Uncompressed: the blocks barely deflate.
     np.savez(Path(path), **out)  # ty: ignore[invalid-argument-type]  -- the keys name arrays, none is allow_pickle
     return head
 
@@ -440,11 +486,23 @@ def save_mps_roots(  # noqa: C901
     tol: float = 1e-10,
     **meta: Any,
 ) -> dict[str, Any]:
-    """Write several roots over one isometry chain: ``roots[i]`` is root i's ``(tensors, bond_qs)``.
+    """Writes several roots over one isometry chain.
 
-    Root 0 goes in as `save_mps` writes it; of every other root only the bond tables and the sites
-    that differ from root 0's, so a shared chain is stored once. Every root holds the same sites.
-    One root is a `save_mps` file.
+    Root 0 is written as `save_mps` writes it; of the other roots only the bond tables and sites
+    that differ from root 0's.
+
+    Args:
+        path: the file.
+        roots: ``(tensors, bond_qs)`` per root, every root holding the same sites.
+        weights: one weight per root.
+        tol: most squared weight allowed outside the blocks.
+        **meta: header entries.
+
+    Returns:
+        The header written.
+
+    Raises:
+        ValueError: no root, a weight count that differs, or a root with other sites.
     """
     if not roots:
         raise ValueError("save_mps_roots: no root")
@@ -501,12 +559,20 @@ def _bond_table(z: np.lib.npyio.NpzFile, key: str) -> list[QN]:
 def load_mps_roots(  # noqa: C901
     path: str | Path,
 ) -> tuple[list[tuple[Tensors, BondQs]], dict[str, Any]]:
-    """Read a file `save_mps` or `save_mps_roots` wrote. Returns ``([(tensors, bond_qs), ...], meta)``, one per root.
+    """Reads a file `save_mps` or `save_mps_roots` wrote.
 
-    Blocks are placed into zeroed arrays, so charge-forbidden entries come back as the zeros they
-    are. The charge rule is re-derived from the bond tables rather than trusted: a stored block
-    that is not charge-allowed raises. A root shares root 0's arrays where the file holds none of
-    its own.
+    Blocks go into zeroed arrays. A root shares root 0's arrays where the file holds none of its
+    own.
+
+    Args:
+        path: the file.
+
+    Returns:
+        ``([(tensors, bond_qs), ...], meta)``, one pair per root.
+
+    Raises:
+        ValueError: another format, version, symmetry or physical basis, or a stored block the
+            bond tables do not allow.
     """
     with np.load(Path(path), allow_pickle=False) as z:
         head = json.loads(str(z["meta"]))
@@ -587,11 +653,13 @@ def load_mps_roots(  # noqa: C901
 
 
 def load_mps(path: str | Path) -> tuple[Tensors, BondQs, dict[str, Any]]:
-    """Read a file `save_mps` wrote. Returns ``(tensors, bond_qs, meta)``; of a file of several roots, root 0.
+    """Reads root 0 of a file (`load_mps_roots`).
 
-    Blocks are placed into zeroed arrays, so charge-forbidden entries come back as the zeros they
-    are. The charge rule is re-derived from the bond tables rather than trusted: a stored block
-    that is not charge-allowed raises.
+    Args:
+        path: the file.
+
+    Returns:
+        ``(tensors, bond_qs, meta)``.
     """
     roots, head = load_mps_roots(path)
     tensors, bond_qs = roots[0]
@@ -601,18 +669,29 @@ def load_mps(path: str | Path) -> tuple[Tensors, BondQs, dict[str, Any]]:
 def save_isometries(
     path: str | Path, iso: Isometries, norb: int, **meta: Any
 ) -> dict[str, Any]:
-    """An isometry chain (`Dmrg.export_isometries()`'s output) to a file.
+    """Writes an isometry chain (`Dmrg.export_isometries()`) as a partial file.
 
-    Partial by construction -- an export has no site 0, no site K-1 and no centre.
+    Args:
+        path: the file.
+        iso: the isometry chain.
+        norb: number of orbitals.
+        **meta: header entries.
+
+    Returns:
+        The header written.
     """
     tensors, bond_qs = isometries_to_tensors(iso, norb)
     return save_mps(path, tensors, bond_qs, norb=norb, **meta)
 
 
 def load_isometries(path: str | Path) -> tuple[Isometries, dict[str, Any]]:
-    """Read a file back as `Dmrg.trial_mps`'s isometry chain. Returns ``(iso, meta)``.
+    """Reads a complete or partial file as `Dmrg.trial_mps`'s isometry chain.
 
-    Works on a complete file and on a partial one, since a trial start only needs sites 1..K-2.
+    Args:
+        path: the file.
+
+    Returns:
+        ``(iso, meta)``.
     """
     tensors, bond_qs, head = load_mps(path)
     return tensors_to_isometries(tensors, bond_qs), head

@@ -27,11 +27,10 @@ from typing import TYPE_CHECKING
 import numpy as np
 import numpy.typing as npt
 
-if TYPE_CHECKING:  # not imported at run time -- see the module docstring
+if TYPE_CHECKING:
     from mpi4py.MPI import Comm
 
-# The integral shapes in both flavours: one array when the calculation is restricted, a tuple
-# of spin blocks when it is not.
+# Restricted integrals are one array, unrestricted ones a tuple of spin blocks.
 H1e = np.ndarray | tuple[np.ndarray, np.ndarray]  # h, or (h_a, h_b)
 ERI = np.ndarray | tuple[np.ndarray, np.ndarray, np.ndarray]  # g, or (g_aa, g_ab, g_bb)
 
@@ -41,11 +40,11 @@ __all__ = ["launcher_size"]
 def launcher_size() -> int:
     """Number of ranks according to the launcher's environment, or 1 when not under one.
 
-    Read from the environment, not from ``mpi4py``: importing ``mpi4py.MPI`` calls
-    ``MPI_Init_thread``, and a serial run must not pay that merely to discover it is serial.
+    Read from the environment, since importing ``mpi4py.MPI`` initializes MPI. An unrecognized
+    launcher reads as 1.
 
-    An unrecognized launcher reads as size 1, which under-reports rather than over-reports —
-    the run just skips the orbital synchronization. Add variables here, never assume parallel.
+    Returns:
+        The rank count.
     """
     for var in (
         "OMPI_COMM_WORLD_SIZE",
@@ -63,16 +62,14 @@ def launcher_size() -> int:
 
 
 def _resolve_comm(comm: Comm | None = None) -> Comm | None:
-    """The communicator the solve will actually run on, or ``None`` when this run is serial.
+    """The communicator the solve runs on, or ``None`` when the run is serial.
 
-    ``comm=None`` means ``MPI_COMM_WORLD`` to the engine (``_engine_kwargs`` drops the key
-    and the C++ side reads that as world), so it must mean the same here: synchronizing over
-    a different communicator than the solve runs on would agree the wrong set of ranks.
+    ``comm=None`` means the world communicator, as in the engine.
     """
     if comm is not None:
         return comm if comm.Get_size() > 1 else None
     if launcher_size() < 2:
-        return None  # serial: never import mpi4py, see launcher_size()
+        return None  # serial: mpi4py is not imported
     from mpi4py import MPI  # noqa: PLC0415 -- a serial run never imports mpi4py
 
     return MPI.COMM_WORLD if MPI.COMM_WORLD.Get_size() > 1 else None

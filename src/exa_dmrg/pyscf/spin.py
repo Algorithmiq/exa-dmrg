@@ -34,21 +34,27 @@ def spin_square(
     ci: object = None,
     ovlp: np.ndarray | None = None,
 ) -> tuple[float, float]:
-    """``(⟨S²⟩, 2S+1)`` of a whole CAS wavefunction, core included — for ``mcscf.spin_square``.
+    """``(⟨S²⟩, 2S+1)`` of a whole CAS wavefunction, core included; replaces ``mcscf.spin_square``.
 
-    PySCF's own cannot be used with an MPS solver: it treats ``mc.ci`` as a dense CI vector and
-    ours is an opaque token. With UHF orbitals it also leaves out the terms that couple the core
-    and the active space. This is the sum of all three: active space (measured with the alpha/beta
-    MO overlap), core, and core-active terms. For a restricted run the last two are zero and this
-    is the solver's own value (O2 triplet cc-pVDZ UCASCI: solver alone 2.00, PySCF 3.94, this 2.04).
+    PySCF's version treats ``mc.ci`` as a dense CI vector and, with UHF orbitals, leaves out the
+    core-active terms. This one adds the active-space, core and core-active parts. For a
+    restricted run it is the solver's own value.
+
+    Args:
+        mc: A CASCI/CASSCF/UCASCI/UCASSCF object with the DMRG solver.
+        mo_coeff: The orbitals; ``mc.mo_coeff`` when None.
+        ci: The ``ci`` token of the solve; ``mc.ci`` when None.
+        ovlp: The AO overlap matrix; ``mc._scf.get_ovlp()`` when None.
+
+    Returns:
+        ``(ss, multiplicity)`` with ``ss`` = ⟨S²⟩ and ``multiplicity`` = 2S+1.
     """
     if ci is None:
         ci = mc.ci
     if mo_coeff is None:
         mo_coeff = mc.mo_coeff
 
-    # Restricted: C_alpha = C_beta (the same-basis convention is already physical) and a
-    # doubly-occupied core carries no spin.
+    # Restricted: alpha and beta orbitals coincide and the doubly occupied core carries no spin.
     if not _is_unrestricted(mc):
         return mc.fcisolver.spin_square(ci, mc.ncas, mc.nelecas)
 
@@ -63,9 +69,9 @@ def _spin_square_parts(
     ci: object,
     ovlp: np.ndarray | None,
 ) -> tuple[float, float, float]:
-    """``(active, core, core-active)`` ⟨S²⟩ of an unrestricted CAS object. They add up to the total.
+    """``(active, core, core-active)`` ⟨S²⟩ of an unrestricted CAS object; they add up to the total.
 
-    PySCF adds only the first two (pyscf/mcscf/addons.py:828-839). The third is
+    PySCF adds only the first two. The third is
     ``-tr(A^T A dm1b) - tr(B B^T dm1a) + 2 Sz_core Sz_cas``, with ``A = <core alpha|act beta>``
     and ``B = <act alpha|core beta>``. The last term is nonzero only when the two cores differ in
     size.
@@ -97,5 +103,5 @@ def _spin_square_parts(
 
 
 def _is_unrestricted(mc: CASObject) -> bool:
-    """How PySCF itself decides: ``ncore`` is an int for CASCI/CASSCF, a pair for U*."""
+    """Whether ``mc`` is a UCASCI/UCASSCF, decided as PySCF does: ``ncore`` is a pair."""
     return not isinstance(mc.ncore, (int, np.integer))

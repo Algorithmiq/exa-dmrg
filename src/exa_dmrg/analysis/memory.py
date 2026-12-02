@@ -32,7 +32,14 @@ MiB = 1 << 20
 
 
 def read_memory_report(path: str) -> list[dict]:
-    """The records of one report file."""
+    """The records of one report file.
+
+    Args:
+        path: the report file.
+
+    Returns:
+        One dict per line.
+    """
     with Path(path).open() as f:
         return [json.loads(line) for line in f if line.strip()]
 

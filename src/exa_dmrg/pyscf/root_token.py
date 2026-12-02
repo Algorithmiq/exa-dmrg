@@ -32,7 +32,7 @@ class RootToken(int):
     root: int
 
     def __new__(cls, value: int, root: int = 0) -> Self:
-        """``RootToken(ncall, root)``."""
+        """Make the token of run ``value`` that names root ``root``."""
         tok = super().__new__(cls, value)
         tok.root = int(root)
         return tok
@@ -42,14 +42,17 @@ class RootToken(int):
         return (RootToken, (int(self), self.root))
 
     def __repr__(self) -> str:
-        """``RootToken(3, root=1)``."""
+        """Show the run and the root, e.g. ``RootToken(3, root=1)``."""
         return f"RootToken({int(self)}, root={self.root})"
 
 
 def is_token_list(
     x: object,
 ) -> TypeGuard[list[RootToken] | tuple[RootToken, ...]]:
-    """A list or tuple of `RootToken`s, what a several-root solve hands back as ``ci``."""
+    """Whether ``x`` is a non-empty list or tuple of `RootToken`s.
+
+    That is the ``ci`` a several-root solve hands back.
+    """
     return (
         isinstance(x, (list, tuple))
         and len(x) > 0
