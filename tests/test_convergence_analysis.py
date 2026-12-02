@@ -22,11 +22,13 @@ make it detectable, so the blind-spot class gates both halves: the miss and the 
 """
 
 import unittest
+from unittest import mock
 
 import numpy as np
 from _common import requires_engine
 from pyscf import gto, mcscf, scf
 
+from exa_dmrg.pyscf import DMRGCI
 from exa_dmrg.scf import DMRGCASCI, DMRGSCF, analyze_convergence, rdm_energy_residual
 
 
@@ -201,20 +203,13 @@ class TheDocumentedBlindSpot(unittest.TestCase):
 
 @requires_engine
 class ReseedProbesTheRunsOwnOrder(unittest.TestCase):
-    """The reseed probe must vary the seed and nothing else — in particular not the orbital
-    order. Stretched N2/STO-3G CAS(6,6) at M=12 with `reorder = 'fiedler'`: the run traps 13.6
-    mHa above what its own order reaches at seed 4, while every probe run in the caller's order
-    is ~24 mHa worse than the run and so can never undercut it. Probing in the caller's order
-    therefore reports `ok` on a trapped run — the exact failure this function exists to prevent,
-    and silent, since a clean report is what a correct run looks like too."""
+    """The reseed probes vary the warm-up seed and nothing else, in particular not the orbital
+    order: a probe in the caller's order can sit above a trapped run and report `ok`. The probes'
+    `kernel` is replaced by a recorder, so the check does not depend on where the run traps."""
 
     @classmethod
     def setUpClass(cls):
         mf = _rhf("N 0 0 0; N 0 0 2.0", "sto-3g")
-        ref = mcscf.CASCI(mf, 6, 6)
-        ref.verbose = 0
-        ref.kernel()
-        cls.e_ref = ref.e_tot
         cls.mc = DMRGCASCI(mf, 6, 6, max_bond=12, e_conv=1e-10)
         cls.mc.verbose = 0
         cls.mc.fcisolver.n_sweeps = 30
@@ -225,30 +220,51 @@ class ReseedProbesTheRunsOwnOrder(unittest.TestCase):
     def tearDownClass(cls):
         cls.mc.fcisolver.cleanup()
 
-    def test_a_lower_energy_in_the_runs_own_order_is_found(self):
-        order = self.mc.fcisolver._order
+    def test_the_probes_take_the_runs_order_and_settings(self):
+        sol = self.mc.fcisolver
+        order = sol._order
         self.assertIsNotNone(
             order, "reorder produced no permutation; the cell proves nothing"
         )
         if np.array_equal(order, np.arange(len(order))):
             self.skipTest(
-                "fiedler returned the identity here, so the two probe orders "
-                "coincide and the case has nothing to discriminate"
+                "fiedler returned the identity here, so the two probe orders coincide"
             )
-        dE = self.mc.e_tot - self.e_ref
-        if dE < 1e-3:
-            self.skipTest(
-                "cell did not trap in this process (dE = %+.2e); threaded BLAS moves this fixed point"
-                % dE
+        probes = []
+
+        def record(probe, *_args, **_kwargs):
+            probes.append(probe)
+            return self.mc.e_tot, None
+
+        with mock.patch.object(DMRGCI, "kernel", record):
+            analyze_convergence(self.mc, reseed=True, verbose=False)
+        self.assertTrue(probes, "no reseed probe ran")
+        for probe in probes:
+            self.assertEqual(
+                np.asarray(probe.reorder).tolist(), np.asarray(order).tolist()
             )
-        rep = analyze_convergence(self.mc, reseed=True, verbose=False)
-        self.assertIn(
-            "reseed",
-            rep["failed"],
-            "reseed found nothing below a run trapped %+.2e above CASCI — the probes "
-            "are not solving the chain order the run used" % dE,
-        )
-        self.assertLess(rep["reseed_energy"], self.mc.e_tot)
+            for k in (
+                "sym",
+                "spin",
+                "noise",
+                "gpu",
+                "ooc",
+                "n_threads",
+                "gpu_device",
+                "scratch_dir",
+                "distribution",
+                "dist2d_cols",
+                "tuning",
+                "comm",
+                "max_bond",
+                "e_conv",
+                "n_sweeps",
+            ):
+                self.assertEqual(getattr(probe, k), getattr(sol, k), k)
+        seeds = [p.warmup_bond for p in probes]
+        self.assertEqual(len(set(seeds)), len(seeds))
+        # warmup_bond = 0 is a warm-up at max_bond, the run's own seed
+        self.assertNotIn(sol.warmup_bond or sol.max_bond, seeds)
 
 
 @requires_engine
