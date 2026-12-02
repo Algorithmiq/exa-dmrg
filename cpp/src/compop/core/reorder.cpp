@@ -136,6 +136,30 @@ void canonical_fiedler_sign(std::vector<double>& f) {
             v = -v;
 }
 
+std::vector<int> order_by_fiedler_vector(const std::vector<double>& f) {
+    std::vector<int> order(f.size());
+    std::iota(order.begin(), order.end(), 0);
+    std::ranges::stable_sort(order, [&f](int x, int y) {
+        return f[static_cast<std::size_t>(x)] < f[static_cast<std::size_t>(y)];
+    });
+    double big = 0.0;
+    for (const double v : f) {
+        big = std::max(big, std::fabs(v));
+    }
+    const double tol = kFiedlerTieTol * big;
+    for (std::size_t first = 0; first < order.size();) {
+        const double anchor = f[static_cast<std::size_t>(order[first])];
+        std::size_t last = first + 1;
+        while (last < order.size() && f[static_cast<std::size_t>(order[last])] - anchor <= tol) {
+            ++last;
+        }
+        std::sort(order.begin() + static_cast<std::ptrdiff_t>(first),
+                  order.begin() + static_cast<std::ptrdiff_t>(last));
+        first = last;
+    }
+    return order;
+}
+
 std::vector<int> fiedler_order(const std::vector<double>& interaction, int n) {
     if (n < 0 || interaction.size() != static_cast<std::size_t>(n) * static_cast<std::size_t>(n))
         throw std::invalid_argument("fiedler_order: the interaction matrix must be n x n");
@@ -171,10 +195,7 @@ std::vector<int> fiedler_order(const std::vector<double>& interaction, int n) {
         throw std::runtime_error("fiedler_order: dsyevd failed (info " + std::to_string(info) + ")");
     std::vector<double> f(a.begin() + static_cast<std::ptrdiff_t>(N), a.begin() + static_cast<std::ptrdiff_t>(2 * N));
     canonical_fiedler_sign(f);
-    std::stable_sort(order.begin(), order.end(), [&f](int x, int y) {
-        return f[static_cast<std::size_t>(x)] < f[static_cast<std::size_t>(y)];
-    });
-    return order;
+    return order_by_fiedler_vector(f);
 }
 
 void check_order(const std::vector<int>& order, int n) {

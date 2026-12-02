@@ -62,11 +62,22 @@ inline constexpr double kFiedlerSignTol = 1e-10;
 // kFiedlerSignTol of the largest).
 void canonical_fiedler_sign(std::vector<double>& f);
 
+// Relative tolerance under which two Fiedler components are tied, as a fraction of max_i |f_i|.
+inline constexpr double kFiedlerTieTol = 1e-10;
+
+// The indices 0..n-1 sorted by f, with ties broken by index. After the sort, a group starts at
+// its first component a and takes the next ones while f_i − a ≤ kFiedlerTieTol·max_j |f_j|; each
+// group is in ascending index. Measuring from a, not from the previous component, keeps a group
+// narrower than the tolerance. A zero f gives the identity. f must be finite, which fiedler_order
+// guarantees.
+std::vector<int> order_by_fiedler_vector(const std::vector<double>& f);
+
 // The indices 0..n-1 sorted by the Fiedler vector, the eigenvector of the second-smallest
 // eigenvalue of the Laplacian L = diag(Σ_q I_pq) − I of the n×n interaction matrix I (row-major),
-// with its sign fixed by canonical_fiedler_sign. Computed as numpy.argsort of
-// numpy.linalg.eigh(L)[1][:, 1] with that sign is: the same row sums, LAPACK dsyevd on the lower
-// triangle, ascending; equal components keep the lower index first.
+// with its sign fixed by canonical_fiedler_sign and its ties broken by order_by_fiedler_vector.
+// The vector is numpy.linalg.eigh(L)[1][:, 1]: the same row sums, LAPACK dsyevd on the lower
+// triangle. Components that two LAPACK builds tell apart only by roundoff are tied, so the order
+// does not depend on the build.
 std::vector<int> fiedler_order(const std::vector<double>& interaction, int n);
 
 // Throws std::invalid_argument unless `order` is a permutation of 0..n-1.

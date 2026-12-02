@@ -1382,9 +1382,10 @@ NB_MODULE(_core, m) {
         },
         nb::arg("interaction"),
         "The orbital order reorder='fiedler' and 'fiedler-mi' use: the indices sorted by the Fiedler "
-        "vector (second-smallest eigenvector) of the Laplacian diag(sum_q I_pq) - I. Agrees with "
-        "numpy.argsort(numpy.linalg.eigh(L)[1][:, 1]) — same row sums, LAPACK dsyevd on the lower "
-        "triangle; equal components keep the lower index first.");
+        "vector (second-smallest eigenvector) of the Laplacian diag(sum_q I_pq) - I, i.e. column 1 of "
+        "numpy.linalg.eigh(L)[1] (same row sums, LAPACK dsyevd on the lower triangle). Components within "
+        "1e-10 * max|f| of the first of their group are tied and keep ascending index, so the order does "
+        "not depend on the LAPACK build.");
     m.def(
         "exchange_interaction_matrix",
         [](Arr2 h1e, Arr4 g2e) {
