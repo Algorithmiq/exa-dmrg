@@ -534,6 +534,68 @@ class EngineOrderIsNumpyOrder(unittest.TestCase):
         self.check(h1e, tuple(np.ascontiguousarray(x) for x in eri), "O2 UHF")
 
 
+DEGENERATE_WARNING = "[compop] WARNING: the Fiedler vector is degenerate"
+
+
+def assert_permutation(order, n):
+    assert sorted(np.asarray(order).tolist()) == list(range(n))
+
+
+@requires_engine_cpu
+def test_a_uniform_complete_graph_warns(capfd):
+    """lambda2 = ... = lambdan: any vector of that space is a Fiedler vector."""
+    n = 4
+    assert_permutation(fiedler_order(np.ones((n, n)) - np.eye(n)), n)
+    assert DEGENERATE_WARNING in capfd.readouterr().err
+
+
+@requires_engine_cpu
+def test_a_disconnected_graph_warns(capfd):
+    """Two components: lambda1 = lambda2 = 0."""
+    mi = np.zeros((6, 6))
+    mi[:3, :3] = mi[3:, 3:] = 1.0
+    np.fill_diagonal(mi, 0.0)
+    assert_permutation(fiedler_order(mi), 6)
+    assert DEGENERATE_WARNING in capfd.readouterr().err
+
+
+@requires_engine_cpu
+def test_the_warning_threshold_is_1e_4(capfd):
+    """Three orbitals, every weight 1 except the one between orbitals 1 and 2 (counting from 0),
+    1 + delta: L has eigenvalues 0, 3 and
+    3 + 2 delta, so (lambda3 - lambda2) / ||L|| = 2 delta / (3 + 2 delta), on either side of 1e-4.
+    """
+    for delta, warns in ((1e-3, False), (1e-5, True)):
+        mi = np.ones((3, 3)) - np.eye(3)
+        mi[1, 2] = mi[2, 1] = 1.0 + delta
+        capfd.readouterr()
+        assert_permutation(fiedler_order(mi), 3)
+        assert (DEGENERATE_WARNING in capfd.readouterr().err) == warns, (
+            f"delta = {delta}: gap {2 * delta / (3 + 2 * delta):.1e}"
+        )
+
+
+@requires_engine_cpu
+def test_tied_components_alone_do_not_warn(capfd):
+    """N2's pi pairs tie Fiedler components, but its lambda2 is well apart from lambda3."""
+    mol = gto.M(atom="N 0 0 0; N 0 0 1.3", basis="sto-3g", verbose=0)
+    with lib.with_omp_threads(1):
+        mf = scf.RHF(mol).run()
+    h1e, eri, _, _ = cas_integrals(mf, 6, 6)
+    capfd.readouterr()
+    assert_permutation(fiedler_order(exchange_interaction_matrix(h1e, eri)), 6)
+    assert DEGENERATE_WARNING not in capfd.readouterr().err
+
+
+@requires_engine_cpu
+def test_two_orbitals_and_a_zero_matrix_do_not_warn(capfd):
+    """n = 2 has no lambda3, and a zero matrix has ||L|| = 0: neither is divided by."""
+    assert_permutation(fiedler_order(np.array([[0.0, 1.0], [1.0, 0.0]])), 2)
+    assert_permutation(fiedler_order(np.zeros((2, 2))), 2)
+    assert_permutation(fiedler_order(np.zeros((5, 5))), 5)
+    assert DEGENERATE_WARNING not in capfd.readouterr().err
+
+
 class ReorderKnobContract(unittest.TestCase):
     """The knob's own contract, checked without solving anything."""
 

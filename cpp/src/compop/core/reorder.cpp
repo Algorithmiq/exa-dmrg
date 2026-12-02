@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdio>
 #include <numeric>
 #include <stdexcept>
 #include <string>
@@ -193,6 +194,20 @@ std::vector<int> fiedler_order(const std::vector<double>& interaction, int n) {
     dsyevd_(&jobz, &uplo, &n, a.data(), &n, w.data(), work.data(), &lwork, iwork.data(), &liwork, &info);
     if (info != 0)
         throw std::runtime_error("fiedler_order: dsyevd failed (info " + std::to_string(info) + ")");
+    const double norm = std::max(std::fabs(w[0]), std::fabs(w[N - 1]));
+    if (norm > 0.0) {
+        const double gap_low = (w[1] - w[0]) / norm;
+        const double gap_high = N >= 3 ? (w[2] - w[1]) / norm : 1.0;
+        if (gap_low < kFiedlerGapTol || gap_high < kFiedlerGapTol) {
+            std::fprintf(stderr,
+                         "[compop] WARNING: the Fiedler vector is degenerate or nearly so (one of "
+                         "(lambda2 - lambda1) / ||L|| = %.3e, (lambda3 - lambda2) / ||L|| = %.3e is below %.0e). "
+                         "The orbital order may not be reproducible between LAPACK builds\n",
+                         gap_low,
+                         gap_high,
+                         kFiedlerGapTol);
+        }
+    }
     std::vector<double> f(a.begin() + static_cast<std::ptrdiff_t>(N), a.begin() + static_cast<std::ptrdiff_t>(2 * N));
     canonical_fiedler_sign(f);
     return order_by_fiedler_vector(f);

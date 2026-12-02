@@ -72,12 +72,19 @@ inline constexpr double kFiedlerTieTol = 1e-10;
 // guarantees.
 std::vector<int> order_by_fiedler_vector(const std::vector<double>& f);
 
+// Relative spectral gap, as a fraction of ||L||, under which fiedler_order warns that the Fiedler
+// vector is degenerate.
+inline constexpr double kFiedlerGapTol = 1e-4;
+
 // The indices 0..n-1 sorted by the Fiedler vector, the eigenvector of the second-smallest
 // eigenvalue of the Laplacian L = diag(Σ_q I_pq) − I of the n×n interaction matrix I (row-major),
 // with its sign fixed by canonical_fiedler_sign and its ties broken by order_by_fiedler_vector.
 // The vector is numpy.linalg.eigh(L)[1][:, 1]: the same row sums, LAPACK dsyevd on the lower
 // triangle. Components that two LAPACK builds tell apart only by roundoff are tied, so the order
-// does not depend on the build.
+// does not depend on the build. When (λ2 − λ1)/||L|| or, for n ≥ 3, (λ3 − λ2)/||L|| is below
+// kFiedlerGapTol, with ||L|| = max(|λ1|, |λn|), the Fiedler vector is degenerate and LAPACK picks
+// it: a warning goes to stderr and the order is computed all the same. A zero matrix gives no
+// warning.
 std::vector<int> fiedler_order(const std::vector<double>& interaction, int n);
 
 // Throws std::invalid_argument unless `order` is a permutation of 0..n-1.
