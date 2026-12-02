@@ -73,6 +73,8 @@ def _install(
     def export_isometries() -> Mps:
         return mc.fcisolver._export_isometries()
 
+    # registered, or PySCF's check_sanity warns about it
+    mc._keys = set(mc._keys) | {"export_state"}
     mc.export_state = export_state
     mc._export_isometries = export_isometries
     return mc
