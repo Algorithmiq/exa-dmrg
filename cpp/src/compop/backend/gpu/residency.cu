@@ -19,6 +19,7 @@
 #include "compop/backend/gpu/internal.cuh"
 #include "compop/backend/gpu/util.hpp"
 #include "compop/comm/mpi.hpp"
+#include "compop/util/config.hpp" // compop_cfg: sync_io
 #include "compop/util/rssmark.hpp"
 
 #include "compop/backend/gpu/port.hpp"
@@ -186,6 +187,43 @@ struct GpuBondCtx::Impl {
         }
         uploaded = false;
     }
+    // The pending blocks not yet on the device, copied into a host window of at least 32 MB (or the
+    // largest block) and sent with one synchronous copy per window of contiguous blocks. Timed like
+    // finalize's lane path.
+    void upload_sync() {
+        const double _tc = g_res_prof ? gemm_now() : 0.0;
+        double th = 0.0;
+        std::size_t wcap = std::size_t{4} << 20; // doubles
+        for (const Pending& p : pending)
+            wcap = std::max(wcap, p.n);
+        std::vector<double> window(wcap);
+        std::size_t filled = 0, span_off = 0;
+        const auto flush = [&] {
+            if (!filled)
+                return;
+            const double _th = g_res_prof ? gemm_now() : 0.0;
+            check_gpu(cudaMemcpy(d + span_off, window.data(), filled * sizeof(double), cudaMemcpyHostToDevice),
+                      "ctx H2D");
+            if (g_res_prof)
+                th += gemm_now() - _th;
+            filled = 0;
+        };
+        for (const Pending& p : pending) {
+            if (p.off < up_total)
+                continue; // already on the device (incremental)
+            if (filled && (filled + p.n > wcap || p.off != span_off + filled))
+                flush();
+            if (filled == 0)
+                span_off = p.off;
+            std::copy(p.host, p.host + p.n, window.begin() + static_cast<std::ptrdiff_t>(filled));
+            filled += p.n;
+        }
+        flush();
+        if (g_res_prof) {
+            g_hp[1] += gemm_now() - _tc - th;
+            g_res_t[0] += th;
+        }
+    }
     void finalize() {
         if (uploaded)
             return;
@@ -206,8 +244,11 @@ struct GpuBondCtx::Impl {
         // lane's pinned buffers, every thread copying a share of a buffer, and each full buffer goes
         // up asynchronously while the next one fills. A block larger than a buffer goes up on its
         // own. Timed: the host copies -> g_hp[1] (host staging), the copies' residual wait ->
-        // g_res_t[0] (transfer).
-        if (total) {
+        // g_res_t[0] (transfer). Under Config::sync_io the blocks go through a host window with
+        // synchronous copies instead (upload_sync).
+        if (total && compop_cfg().sync_io)
+            upload_sync();
+        else if (total) {
             const double _tc = g_res_prof ? gemm_now() : 0.0;
             double th = 0.0;
             const std::size_t cap = gpu_upload_stage_doubles();
@@ -409,7 +450,10 @@ void GpuBondCtx::park() {
     if (m.parked || !m.d || m.cap == 0)
         return;
     m.hpark.reset(new double[m.cap]);
-    gpu_lane_download(m.hpark.get(), m.d, m.cap);
+    if (compop_cfg().sync_io)
+        check_gpu(cudaMemcpy(m.hpark.get(), m.d, m.cap * sizeof(double), cudaMemcpyDeviceToHost), "park D2H");
+    else
+        gpu_lane_download(m.hpark.get(), m.d, m.cap);
     check_gpu(gpu_free(m.d), "park free");
     m.d = nullptr;
     m.parked = true;

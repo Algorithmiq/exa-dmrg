@@ -29,6 +29,7 @@
 #include <cstring>
 #include <exception>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <istream>
 #include <memory>
@@ -45,6 +46,7 @@
 #include "compop/comm/mpi.hpp" // share_root_entries: rank 0's directory, the visibility vote
 #include "compop/store/residency.hpp"
 #include "compop/store/serialize.hpp"
+#include "compop/util/config.hpp" // compop_cfg: sync_io
 
 namespace compop {
 
@@ -80,6 +82,7 @@ std::string unique_scratch_suffix() {
 } // namespace
 
 BlockPager::BlockPager(const std::string& scratch_root, SymMode sym) : sym_(sym) {
+    sync_io_ = compop_cfg().sync_io;
     dir_ = (fs::path(scratch_root) / ("compop_ooc_" + unique_scratch_suffix())).string();
     std::error_code ec;
     fs::create_directories(dir_, ec);
@@ -287,9 +290,21 @@ private:
     char* head_end_ = nullptr;
 };
 
-// Shared open/write/throw and open/read boilerplate of the typed save/load pairs below.
+// Shared open/write/throw and open/read boilerplate of the typed save/load pairs below. `plain`
+// (Config::sync_io): a plain file stream, which hands every request above its own small buffer
+// straight to the kernel.
 template <class Writer>
-void save_file(const std::string& p, const char* what, Writer&& write) {
+void save_file(const std::string& p, const char* what, bool plain, Writer&& write) {
+    if (plain) {
+        std::ofstream os(p, std::ios::binary | std::ios::trunc);
+        if (!os)
+            throw std::runtime_error(std::string(what) + ": cannot open '" + p + "'");
+        write(os);
+        os.close();
+        if (!os)
+            throw std::runtime_error(std::string(what) + ": write failed for '" + p + "'");
+        return;
+    }
     PagerFile fb(p, /*out=*/true);
     if (!fb.is_open())
         throw std::runtime_error(std::string(what) + ": cannot open '" + p + "'");
@@ -299,7 +314,13 @@ void save_file(const std::string& p, const char* what, Writer&& write) {
         throw std::runtime_error(std::string(what) + ": write failed for '" + p + "'");
 }
 template <class Reader>
-auto load_file(const std::string& p, const char* what, Reader&& read) {
+auto load_file(const std::string& p, const char* what, bool plain, Reader&& read) {
+    if (plain) {
+        std::ifstream is(p, std::ios::binary);
+        if (!is)
+            throw std::runtime_error(std::string(what) + ": cannot open '" + p + "'");
+        return read(is);
+    }
     PagerFile fb(p, /*out=*/false);
     if (!fb.is_open())
         throw std::runtime_error(std::string(what) + ": cannot open '" + p + "'");
@@ -309,13 +330,16 @@ auto load_file(const std::string& p, const char* what, Reader&& read) {
 } // namespace
 
 void BlockPager::save(char side, int idx, const RenormBlock& b) const {
-    save_file(path(side, idx), "BlockPager::save", [&](std::ostream& os) { write_renorm_block(os, b, sym_); });
+    save_file(path(side, idx), "BlockPager::save", sync_io_, [&](std::ostream& os) {
+        write_renorm_block(os, b, sym_);
+    });
     std::lock_guard<std::mutex> lk(ids_mu_);
     ids_[{side, idx}] = b.id;
 }
 RenormBlock BlockPager::load(char side, int idx) const {
-    RenormBlock b =
-        load_file(path(side, idx), "BlockPager::load", [&](std::istream& is) { return read_renorm_block(is, sym_); });
+    RenormBlock b = load_file(path(side, idx), "BlockPager::load", sync_io_, [&](std::istream& is) {
+        return read_renorm_block(is, sym_);
+    });
     std::lock_guard<std::mutex> lk(ids_mu_);
     const auto it = ids_.find({side, idx});
     if (it != ids_.end())
@@ -325,7 +349,7 @@ RenormBlock BlockPager::load(char side, int idx) const {
 }
 
 void BlockPager::share_root_entries() {
-    if (compop_mpi().size <= 1)
+    if (compop_mpi().size <= 1 || sync_io_) // under sync_io every rank keeps its own copy
         return;
     std::string root = dir_;
     long long n = static_cast<long long>(root.size());
@@ -354,17 +378,21 @@ void BlockPager::share_root_entries() {
 void BlockPager::save_blockc(const std::string& tag, int idx, const BlockC& c) const {
     if (!root_dir_.empty() && shared_tag(tag) && !root_writer_)
         return; // rank 0 writes the shared copy
-    save_file(path(tag, idx), "BlockPager::save_blockc", [&](std::ostream& os) { write_blockc(os, c); });
+    save_file(path(tag, idx), "BlockPager::save_blockc", sync_io_, [&](std::ostream& os) { write_blockc(os, c); });
 }
 BlockC BlockPager::load_blockc(const std::string& tag, int idx) const {
-    return load_file(path(tag, idx), "BlockPager::load_blockc", [](std::istream& is) { return read_blockc(is); });
+    return load_file(path(tag, idx), "BlockPager::load_blockc", sync_io_, [](std::istream& is) {
+        return read_blockc(is);
+    });
 }
 
 void BlockPager::save_dotvec(const std::string& tag, int idx, const DotBlockVec& v) const {
-    save_file(path(tag, idx), "BlockPager::save_dotvec", [&](std::ostream& os) { write_dotblockvec(os, v, sym_); });
+    save_file(path(tag, idx), "BlockPager::save_dotvec", sync_io_, [&](std::ostream& os) {
+        write_dotblockvec(os, v, sym_);
+    });
 }
 DotBlockVec BlockPager::load_dotvec(const std::string& tag, int idx) const {
-    return load_file(path(tag, idx), "BlockPager::load_dotvec", [this](std::istream& is) {
+    return load_file(path(tag, idx), "BlockPager::load_dotvec", sync_io_, [this](std::istream& is) {
         return read_dotblockvec(is, sym_);
     });
 }
@@ -421,19 +449,33 @@ void read_values(std::istream& in, double* dst, std::size_t n, bool f32) {
 
 void BlockPager::save_ab(char side, int idx, const AbOps& ops, bool append) const {
     const std::string p = path(ab_tag(side), idx);
-    PagerFile fb(p, /*out=*/true, append);
-    if (!fb.is_open())
-        throw std::runtime_error("BlockPager: cannot write " + p);
-    std::ostream os(&fb);
     const bool f32 = ab_fp32_.load(std::memory_order_relaxed);
-    wr_raw<std::int64_t>(os, ab_segment_head(ops.size(), f32));
-    for (const auto& kv : ops) {
-        for (int e = 0; e < 5; ++e)
-            wr_raw<std::int32_t>(os, kv.first[static_cast<std::size_t>(e)]);
-        f32 ? write_bsop_f32(os, kv.second) : write_bsop(os, kv.second);
+    const auto write = [&](std::ostream& os) {
+        wr_raw<std::int64_t>(os, ab_segment_head(ops.size(), f32));
+        for (const auto& kv : ops) {
+            for (int e = 0; e < 5; ++e)
+                wr_raw<std::int32_t>(os, kv.first[static_cast<std::size_t>(e)]);
+            f32 ? write_bsop_f32(os, kv.second) : write_bsop(os, kv.second);
+        }
+    };
+    if (sync_io_) {
+        std::ofstream os(p, std::ios::binary | (append ? std::ios::app : std::ios::trunc));
+        if (!os)
+            throw std::runtime_error("BlockPager: cannot write " + p);
+        write(os);
+        os.close();
+        if (!os)
+            throw std::runtime_error("BlockPager: short write " + p);
     }
-    if (!os || !fb.finish())
-        throw std::runtime_error("BlockPager: short write " + p);
+    else {
+        PagerFile fb(p, /*out=*/true, append);
+        if (!fb.is_open())
+            throw std::runtime_error("BlockPager: cannot write " + p);
+        std::ostream os(&fb);
+        write(os);
+        if (!os || !fb.finish())
+            throw std::runtime_error("BlockPager: short write " + p);
+    }
     // the instance the spill belongs to: the identity its operators carry
     for (const auto& kv : ops)
         if (kv.second.id.named()) {
@@ -455,31 +497,42 @@ void BlockPager::check_ab_owner(char side, int idx, const RenormBlock& b) const 
 
 void BlockPager::load_ab(char side, int idx, RenormBlock& b, const AbPrefix* pre) const {
     const std::string p = path(ab_tag(side), idx);
-    PagerFile fb(p, pre);
-    if (!fb.is_open())
-        throw std::runtime_error("BlockPager: missing A/B spill " + p);
-    std::istream is(&fb);
-    check_ab_owner(side, idx, b);
-    while (is.peek() != std::istream::traits_type::eof()) { // one segment per save
-        const std::pair<std::int64_t, bool> seg = ab_segment(rd_raw<std::int64_t>(is));
-        const std::int64_t n = seg.first;
-        const bool f32 = seg.second;
-        for (std::int64_t i = 0; i < n; ++i) {
-            const int fam = static_cast<int>(rd_raw<std::int32_t>(is));
-            std::array<int, 4> k;
-            for (int e = 0; e < 4; ++e)
-                k[static_cast<std::size_t>(e)] = static_cast<int>(rd_raw<std::int32_t>(is));
-            BlockSparseOp op = f32 ? read_bsop_f32(is) : read_bsop(is);
-            auto& store = fam == recipe_code(Fam::A) ? b.A : b.B;
-            const auto it = store.m.find(k);
-            if (it == store.m.end())
-                throw std::runtime_error("BlockPager: A/B spill key not in the block");
-            op.id.set(it->second.id.get()); // the stub's operator
-            it->second = std::move(op);     // replace the stub with the real operator
+    const auto read = [&](std::istream& is) {
+        check_ab_owner(side, idx, b);
+        while (is.peek() != std::istream::traits_type::eof()) { // one segment per save
+            const std::pair<std::int64_t, bool> seg = ab_segment(rd_raw<std::int64_t>(is));
+            const std::int64_t n = seg.first;
+            const bool f32 = seg.second;
+            for (std::int64_t i = 0; i < n; ++i) {
+                const int fam = static_cast<int>(rd_raw<std::int32_t>(is));
+                std::array<int, 4> k;
+                for (int e = 0; e < 4; ++e)
+                    k[static_cast<std::size_t>(e)] = static_cast<int>(rd_raw<std::int32_t>(is));
+                BlockSparseOp op = f32 ? read_bsop_f32(is) : read_bsop(is);
+                auto& store = fam == recipe_code(Fam::A) ? b.A : b.B;
+                const auto it = store.m.find(k);
+                if (it == store.m.end())
+                    throw std::runtime_error("BlockPager: A/B spill key not in the block");
+                op.id.set(it->second.id.get()); // the stub's operator
+                it->second = std::move(op);     // replace the stub with the real operator
+            }
         }
+        if (!is)
+            throw std::runtime_error("BlockPager: short read " + p);
+    };
+    if (sync_io_) {
+        std::ifstream is(p, std::ios::binary);
+        if (!is)
+            throw std::runtime_error("BlockPager: missing A/B spill " + p);
+        read(is);
     }
-    if (!is)
-        throw std::runtime_error("BlockPager: short read " + p);
+    else {
+        PagerFile fb(p, pre);
+        if (!fb.is_open())
+            throw std::runtime_error("BlockPager: missing A/B spill " + p);
+        std::istream is(&fb);
+        read(is);
+    }
     b.ab_stub = false;
 }
 
@@ -490,6 +543,8 @@ std::size_t BlockPager::load_ab_device(char side,
                                        double* dev,
                                        std::size_t cursor,
                                        const AbPrefix* pre) const {
+    if (sync_io_)
+        return load_ab_device_sync(side, idx, b, reg, dev, cursor);
     const std::string p = path(ab_tag(side), idx);
     PagerFile fb(p, pre);
     if (!fb.is_open())
@@ -583,6 +638,60 @@ std::size_t BlockPager::load_ab_device(char side,
     flush();
     CProfScope _u("ooc/ab-upload");
     gpu_upload_stage_drain();
+    return cursor;
+}
+
+// One full operator lives at a time: it is read from a plain file stream, and its blocks go up one by
+// one with synchronous copies.
+std::size_t BlockPager::load_ab_device_sync(char side,
+                                            int idx,
+                                            RenormBlock& b,
+                                            GpuBondCtx& reg,
+                                            double* dev,
+                                            std::size_t cursor) const {
+    const std::string p = path(ab_tag(side), idx);
+    std::ifstream is(p, std::ios::binary);
+    if (!is)
+        throw std::runtime_error("BlockPager: missing A/B spill " + p);
+    check_ab_owner(side, idx, b);
+    while (is.peek() != std::istream::traits_type::eof()) { // one segment per save
+        const std::pair<std::int64_t, bool> seg = ab_segment(rd_raw<std::int64_t>(is));
+        const std::int64_t n = seg.first;
+        const bool f32 = seg.second;
+        for (std::int64_t i = 0; i < n; ++i) {
+            const int fam = static_cast<int>(rd_raw<std::int32_t>(is));
+            std::array<int, 4> k;
+            for (int e = 0; e < 4; ++e)
+                k[static_cast<std::size_t>(e)] = static_cast<int>(rd_raw<std::int32_t>(is));
+            const BlockSparseOp op = f32 ? read_bsop_f32(is) : read_bsop(is);
+            const auto& store = fam == recipe_code(Fam::A) ? b.A : b.B;
+            const auto it = store.m.find(k);
+            if (it == store.m.end())
+                throw std::runtime_error("BlockPager: A/B spill key not in the block");
+            const BlockSparseOp& stub = it->second;
+            if (stub.nblocks() != op.nblocks())
+                throw std::runtime_error("BlockPager: A/B spill block count differs from the stub");
+            const OpId op_id = make_op_id(b.id, recipe_fam(fam), kViewPlain, k[0], k[1], k[2], k[3]);
+            for (int x = 0; x < op.nblocks(); ++x) {
+                const std::vector<double>& v = op.blk[static_cast<std::size_t>(x)].data();
+                if (v.size() != static_cast<std::size_t>(stub.brows(x)) * static_cast<std::size_t>(stub.bcols(x)))
+                    throw std::runtime_error("BlockPager: A/B spill block shape differs from the stub");
+                if (v.empty())
+                    continue; // an empty payload has no stable pointer to register
+                {
+                    CProfScope _u("ooc/ab-upload");
+                    gpu_region_upload(dev + cursor, v.data(), v.size());
+                }
+                reg.register_resident(make_operand_id(op_id,
+                                                      stub.bra[static_cast<std::size_t>(x)],
+                                                      stub.ket[static_cast<std::size_t>(x)]),
+                                      cursor);
+                cursor += v.size();
+            }
+        }
+    }
+    if (!is)
+        throw std::runtime_error("BlockPager: short read " + p);
     return cursor;
 }
 
