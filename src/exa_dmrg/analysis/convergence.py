@@ -258,7 +258,8 @@ def _reseed_seeds(sol: DMRGCI, reseed: Reseed) -> list[int]:
         # more.
         spread = [8, M // 4, M // 2, M, M // 8, 16]
         want = spread[:4] if reseed is True else spread[: max(1, int(reseed))]
-    cur = int(getattr(sol, "warmup_bond", 0) or 0)
+    # the run's own seed: warmup_bond = 0 means max_bond
+    cur = int(getattr(sol, "warmup_bond", 0) or M)
     out = []
     for w in want:
         s = max(4, min(int(w), M))
