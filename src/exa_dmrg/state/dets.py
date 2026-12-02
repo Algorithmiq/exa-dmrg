@@ -79,8 +79,7 @@ _DIGIT = np.full(256, 255, dtype=np.uint8)
 _DIGIT[np.frombuffer(b"0ab2", dtype=np.uint8)] = np.arange(4, dtype=np.uint8)
 
 COEFF_CUTOFF = 1e-3
-"""Default magnitude cut. `coeff_cutoff=0.0` keeps everything, bounded by the frontier guard.
-block2's `get_csf_coefficients` defaults to 0.1, which is coarser."""
+"""Default magnitude cut. `coeff_cutoff=0.0` keeps everything, bounded by the frontier guard."""
 
 SHOW_LIMIT = 100
 """Rows `print_dets` shows before it summarizes."""
@@ -106,9 +105,7 @@ _DEVICE_ROWS = 1 << 22
 _PACK_ROWS = 1 << 20  # determinants per block of `_pack` and `_unpack`: 128 MiB of bits
 
 _MERGE_BYTES = 3 << 30
-"""Bytes of rows and coefficients in one window of `_merge`, at most: 2^27 packed determinants,
-~10 GiB on the device. A run of equal magnitudes can pass it. Each window copies a slice of every
-part, so fewer windows cost less."""
+"""Most bytes of rows and coefficients in one `_merge` window; a run of equal magnitudes can pass it."""
 
 SPLIT_SHARE = 0.5
 """On the device, the share of the free bytes one level of a part may take (`_parts`)."""

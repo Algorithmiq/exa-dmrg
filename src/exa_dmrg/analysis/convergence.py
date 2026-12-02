@@ -76,7 +76,7 @@ def analyze_convergence(
     verdict = (
         "no evidence of trapping or non-convergence"
         if not failed
-        else "SUSPECT: " + ", ".join(failed)
+        else "suspect: " + ", ".join(failed)
     )
     if verbose:
         _report(log, mc, checks, verdict, failed)
@@ -122,7 +122,7 @@ def _static_checks(
             "solver",
             "n/a",
             "True (vacuous)",
-            "e_conv is off, so the flag is True unconditionally and means nothing",
+            "e_conv is off, so the flag is always True",
         )
 
     if not hasattr(mc, "get_grad"):
@@ -180,7 +180,7 @@ def _static_checks(
             "rdm",
             "ok" if res < tol else "FAIL",
             "%.3e" % res,
-            "threshold %.1e; does NOT detect trapping" % tol,
+            "threshold %.1e; does not detect trapping" % tol,
         )
     except Exception as exc:  # noqa: BLE001 -- a check that cannot run is reported
         add("rdm", "n/a", "-", "not computable: %s" % exc)
@@ -207,7 +207,7 @@ def _reseed_check(
     best_seed, e_reseed = min(results, key=lambda se: se[1])
     gap = mc.e_tot - e_reseed
     note = (
-        "seed %d found a LOWER energy — this run IS trapped" % best_seed
+        "seed %d found a lower energy: this run is trapped" % best_seed
         if gap > 1e-8
         else "no lower state among seeds %s (evidence, not proof)"
         % ([s for s, _ in results],)
@@ -230,7 +230,7 @@ def _report(
         log.note("  %-9s %-5s %-14s %s", name, status, value, note)
     log.note("  -> %s", verdict)
     if not failed:
-        log.note("  A clean report is EVIDENCE, not proof: a trapped run reports every")
+        log.note("  A clean report is evidence, not proof: a trapped run reports every")
         log.note("  sign of health. Only reseed=True can conclude.")
 
 
@@ -245,6 +245,10 @@ def _reseed_seeds(sol: DMRGCI, reseed: Reseed) -> list[int]:
         want = [int(s) for s in reseed]
     else:
         spread = [8, M // 4, M // 2, M, M // 8, 16]
+        if reseed is not True and int(reseed) > len(spread):
+            raise ValueError(
+                f"reseed: an int gives at most {len(spread)} seeds; pass a list for more"
+            )
         want = spread[:4] if reseed is True else spread[: max(1, int(reseed))]
     # the run's own seed: warmup_bond = 0 means max_bond
     cur = int(getattr(sol, "warmup_bond", 0) or M)

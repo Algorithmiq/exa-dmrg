@@ -48,10 +48,10 @@ import numpy as np
 
 from exa_dmrg._engine import _import_compop
 
-from . import ci as ci_to_mps
-from . import dets as mps_dets
-from . import io as mps_io
-from . import quimb as mps_quimb
+from . import ci as _ci
+from . import dets as _dets
+from . import io as _io
+from . import quimb as _quimb
 
 if TYPE_CHECKING:  # pragma: no cover
     from collections.abc import Sequence
@@ -122,7 +122,7 @@ class Mps:
         Raises:
             ValueError: a shape disagrees with the bond tables.
         """
-        mps_io.check_shapes(tensors, bond_qs)
+        _io.check_shapes(tensors, bond_qs)
         self.tensors: Tensors = [
             None if t is None else np.ascontiguousarray(t, dtype=np.float64)
             for t in tensors
@@ -330,7 +330,7 @@ class Mps:
             TypeError: ``iso`` is not a state dict.
             ValueError: the chain spans other orbitals, or has a centre.
         """
-        tensors, bond_qs = mps_io.isometries_to_tensors(iso, norb)
+        tensors, bond_qs = _io.isometries_to_tensors(iso, norb)
         meta.setdefault("origin", ENGINE_ENV)
         target = iso.get("target")
         if target is not None:
@@ -392,10 +392,10 @@ class Mps:
         qtot = (int(state["target"][0]), int(state["target"][1]))
         left = state.get("gauge", "right") == "left"
         # An export this call made drops each block once read, so no block is held twice.
-        tensors, bond_qs, (psi,) = mps_io.state_tensors(state, owned=owned)
+        tensors, bond_qs, (psi,) = _io.state_tensors(state, owned=owned)
         edge = np.eye(4)
         tensors[0] = edge.reshape(1, 4, 4)  # vacuum (x) orbital 0, never decimated
-        bond_qs[1] = [(qtot[0] - n, qtot[1] - s) for n, s in ci_to_mps.QLOC]
+        bond_qs[1] = [(qtot[0] - n, qtot[1] - s) for n, s in _ci.QLOC]
         if left:
             # A[1..K-3] then the centre over sites K-2, K-1.
             tensors[norb - 2] = np.ascontiguousarray(psi[:, :, :, 0])
@@ -404,15 +404,15 @@ class Mps:
             # left index is orbital 0's site basis.
             tensors[1] = np.ascontiguousarray(psi[0])
         tensors[norb - 1] = edge.reshape(4, 4, 1)  # orbital K-1 (x) vacuum
-        bond_qs[norb - 1] = list(ci_to_mps.QLOC)
+        bond_qs[norb - 1] = list(_ci.QLOC)
 
         # shapes against the tables, before algebra
-        mps_io.check_shapes(tensors, bond_qs)
+        _io.check_shapes(tensors, bond_qs)
         # Rebound rather than copied, so the sweep below frees each old site as it passes.
-        tensors, bond_qs = mps_io._complete_chain(tensors, bond_qs, "Mps.from_engine")
+        tensors, bond_qs = _io._complete_chain(tensors, bond_qs, "Mps.from_engine")
         # Only sites left of the centre can be out of gauge; sweeping just those keeps the
         # engine's env bases. In place, so the chain is not held twice.
-        tensors, bond_qs, dropped = ci_to_mps.right_canonicalize(
+        tensors, bond_qs, dropped = _ci.right_canonicalize(
             tensors,
             bond_qs,
             from_site=(norb - 1 if left else 1),
@@ -458,14 +458,12 @@ class Mps:
             An `Mps` with origin `CI`, ``meta['discarded']`` the discarded weight and
             ``meta['order']`` the order when given.
         """
-        dets = ci_to_mps.as_dets(dets, norb, max_dets=max_dets, min_coeff=min_coeff)
+        dets = _ci.as_dets(dets, norb, max_dets=max_dets, min_coeff=min_coeff)
         if order is not None:
-            dets = ci_to_mps.reorder_dets(dets, order)
+            dets = _ci.reorder_dets(dets, order)
             meta.setdefault("order", [int(i) for i in order])
-        occ, coeff = ci_to_mps.ci_encoding(dets, norb)
-        tensors, bond_qs, disc = ci_to_mps.dets_to_mps(
-            occ, coeff, norb, Dmax=Dmax, tol=tol
-        )
+        occ, coeff = _ci.ci_encoding(dets, norb)
+        tensors, bond_qs, disc = _ci.dets_to_mps(occ, coeff, norb, Dmax=Dmax, tol=tol)
         meta.setdefault("origin", CI)
         return cls(tensors, bond_qs, discarded=float(disc), **meta)
 
@@ -482,9 +480,9 @@ class Mps:
         Raises:
             ValueError: not a readable MPS file (`state.io.load_mps_roots`).
         """
-        roots, head = mps_io.load_mps_roots(path)
+        roots, head = _io.load_mps_roots(path)
         # the file's own description, recomputed on save
-        for key in mps_io.STRUCTURE_KEYS:
+        for key in _io.STRUCTURE_KEYS:
             head.pop(key, None)
         if len(roots) == 1:
             return cls(*roots[0], **head)
@@ -504,7 +502,7 @@ class Mps:
             ValueError: a site or bond of 1..K-2 is absent, or the last bond is not a basis of
                 one orbital.
         """
-        iso = mps_io.tensors_to_isometries(self.tensors, self.bond_qs)
+        iso = _io.tensors_to_isometries(self.tensors, self.bond_qs)
         iso["target"] = self.qtot
         iso["order"] = self.order
         return iso
@@ -539,13 +537,13 @@ class Mps:
                 t[k] = t[k][perm]
         edge = np.eye(4).reshape(4, 4, 1)
         if (
-            q[k_last] != list(ci_to_mps.QLOC)
+            q[k_last] != list(_ci.QLOC)
             or t[k_last].shape != edge.shape
             or not np.array_equal(t[k_last], edge)
         ):
             t[k_last - 1] = np.einsum("lnr,rs->lns", t[k_last - 1], t[k_last][:, :, 0])
             t[k_last] = edge
-            q[k_last] = list(ci_to_mps.QLOC)
+            q[k_last] = list(_ci.QLOC)
         psi = np.einsum("anm,mcr->ancr", t[0], t[1])  # Psi[l, c1, c2, r], l the vacuum
         sites: list[np.ndarray | None] = [None] * self.norb
         for k in range(2, k_last):
@@ -566,7 +564,9 @@ class Mps:
             "centre": np.ascontiguousarray(psi),
         }
 
-    def overlap(self, other: Mps | Session, gpu: bool | None = None) -> float:
+    def overlap(
+        self, other: Mps | Session | dict[str, Any], gpu: bool | None = None
+    ) -> float:
         """``<self|other>``, computed in the engine on its block-sparse form, like `Dmrg.overlap`.
 
             Mps.load('d500.mps.npz').overlap(Mps.load('d1200.mps.npz'))
@@ -592,7 +592,7 @@ class Mps:
             ValueError: a site is absent.
         """
         tensors, bond_qs = self._require_complete("to_quimb")
-        return mps_quimb.to_quimb(tensors, bond_qs)
+        return _quimb.to_quimb(tensors, bond_qs)
 
     @classmethod
     def from_quimb(cls, mps: MatrixProductState, **meta: Any) -> Mps:
@@ -605,7 +605,7 @@ class Mps:
         Returns:
             An `Mps`.
         """
-        tensors, bond_qs = mps_quimb.from_quimb(mps)
+        tensors, bond_qs = _quimb.from_quimb(mps)
         meta.setdefault("n_elec", bond_qs[0][0][0])
         meta.setdefault("two_sz", bond_qs[0][0][1])
         return cls(tensors, bond_qs, **meta)
@@ -629,10 +629,8 @@ class Mps:
         head.update(meta)
         if self.nroots > 1:
             roots = [(r.tensors, r.bond_qs) for r in (self, *self._others)]
-            return mps_io.save_mps_roots(
-                path, roots, self.weights, norb=self.norb, **head
-            )
-        return mps_io.save_mps(path, self.tensors, self.bond_qs, norb=self.norb, **head)
+            return _io.save_mps_roots(path, roots, self.weights, norb=self.norb, **head)
+        return _io.save_mps(path, self.tensors, self.bond_qs, norb=self.norb, **head)
 
     def fci_dim(self) -> int | None:
         """How many (alpha, beta) string pairs `to_fcivec` would walk; None without an electron count."""
@@ -663,7 +661,7 @@ class Mps:
                 f"Mps.to_fcivec: {dim} string pairs is above max_dim={max_dim}; "
                 f"this walks the chain once per pair. Raise max_dim to force it."
             )
-        return ci_to_mps.mps_to_fcivec(tensors, self.norb, ne)
+        return _ci.mps_to_fcivec(tensors, self.norb, ne)
 
     def amplitude(self, occ: Sequence[int] | np.ndarray) -> float:
         """The coefficient of one occupation string, in site order, no interleave sign.
@@ -682,17 +680,17 @@ class Mps:
             raise ValueError(
                 f"Mps.amplitude: {len(occ)} occupations for {self.norb} orbitals"
             )
-        return ci_to_mps.mps_amplitude(tensors, occ)
+        return _ci.mps_amplitude(tensors, occ)
 
     def dets(
         self,
-        coeff_cutoff: float | None = mps_dets.COEFF_CUTOFF,
+        coeff_cutoff: float | None = _dets.COEFF_CUTOFF,
         max_dets: int | None = None,
         pyscf_encoding: bool = False,
         max_frontier: int | None = None,
         frontier_bytes: int | None = None,
-        order: mps_dets.Order | None = None,
-        reference_set: mps_dets.ReferenceSet | None = None,
+        order: _dets.Order | None = None,
+        reference_set: _dets.ReferenceSet | None = None,
         device: str = "cpu",
         packed: bool = False,
         comm: Comm | None = None,
@@ -722,7 +720,7 @@ class Mps:
             ValueError: not a state, or an argument `state.dets.dets_from_mps` refuses.
         """
         tensors, bond_qs = self._require_measurable("dets")
-        return mps_dets.dets_from_mps(
+        return _dets.dets_from_mps(
             tensors,
             bond_qs,
             coeff_cutoff=coeff_cutoff,
@@ -740,13 +738,13 @@ class Mps:
 
     def print_dets(
         self,
-        show_limit: int | None = mps_dets.SHOW_LIMIT,
-        coeff_cutoff: float | None = mps_dets.COEFF_CUTOFF,
+        show_limit: int | None = _dets.SHOW_LIMIT,
+        coeff_cutoff: float | None = _dets.COEFF_CUTOFF,
         max_dets: int | None = None,
         max_frontier: int | None = None,
         frontier_bytes: int | None = None,
-        order: mps_dets.Order | None = None,
-        reference_set: mps_dets.ReferenceSet | None = None,
+        order: _dets.Order | None = None,
+        reference_set: _dets.ReferenceSet | None = None,
     ) -> None:
         """Prints `dets` as a table of determinant, coefficient, weight and cumulative weight.
 
@@ -769,9 +767,9 @@ class Mps:
         )
         if found is not None:  # None only off rank 0 of a comm, and none is passed
             occ, coeff = found
-            mps_dets.print_dets(np.asarray(occ), np.asarray(coeff), show_limit)
+            _dets.print_dets(np.asarray(occ), np.asarray(coeff), show_limit)
 
-    def _read_order(self, order: mps_dets.Order | None) -> mps_dets.Order | None:
+    def _read_order(self, order: _dets.Order | None) -> _dets.Order | None:
         """The orbital map to apply: the argument, else the MPS's own, else none.
 
         Warns when the MPS says it was reordered but did not keep the map.
@@ -804,24 +802,22 @@ class Mps:
             ValueError: a site is absent.
         """
         tensors, _ = self._require_complete("canonical_error")
-        return ci_to_mps.mps_canonical_error(tensors, side=side)
+        return _ci.mps_canonical_error(tensors, side=side)
 
     def sparsity(self) -> tuple[int, int]:
         """``(block elements, dense elements)`` -- what the file stores against what it would."""
-        return mps_io.sparsity(self.tensors, self.bond_qs)
+        return _io.sparsity(self.tensors, self.bond_qs)
 
     def _require_complete(self, what: str) -> tuple[list[np.ndarray], list[list[QN]]]:
         """The sites and bonds, every one present, or a ValueError naming the absent sites."""
-        return mps_io._complete_chain(self.tensors, self.bond_qs, f"Mps.{what}")
+        return _io._complete_chain(self.tensors, self.bond_qs, f"Mps.{what}")
 
     def _require_measurable(self, what: str) -> tuple[list[np.ndarray], list[list[QN]]]:
         """The sites and bonds; raises unless this is a complete state."""
         if self.origin == ENGINE_ENV:
             raise ValueError(
-                f"Mps.{what}: this came from Dmrg.export_isometries(), which exports the environment "
-                "isometries — sites 1..K-2, no edges and no retained centre. It is a trial "
-                "start; it is not a wavefunction. Use Mps.from_engine(drv) "
-                "instead: same retained state, with the centre, so it measures. (Or pass "
-                "origin=" + repr(ENGINE) + " if you have completed it yourself.)"
+                f"Mps.{what}: Dmrg.export_isometries() gives the environment isometries, "
+                "a trial start and not a state; use Mps.from_engine(drv), or "
+                f"origin={ENGINE!r} for a chain completed by hand"
             )
         return self._require_complete(what)

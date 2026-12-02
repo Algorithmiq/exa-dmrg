@@ -285,5 +285,34 @@ class VacuousConvergedFlag(unittest.TestCase):
             mc.fcisolver.cleanup()
 
 
+class ReseedSeeds(unittest.TestCase):
+    """The seeds `reseed` asks for, without running the engine."""
+
+    def setUp(self):
+        from types import SimpleNamespace
+
+        from exa_dmrg.analysis.convergence import _reseed_seeds
+
+        self.seeds = _reseed_seeds
+        self.sol = SimpleNamespace(max_bond=64, warmup_bond=0)
+
+    def test_true_gives_four(self):
+        self.assertEqual(self.seeds(self.sol, True), [8, 16, 32, 64])
+
+    def test_an_int_takes_the_first_of_six(self):
+        self.assertEqual(
+            self.seeds(self.sol, 6), [8, 16, 32, 64]
+        )  # M//8 and 16 repeat earlier seeds
+        self.assertEqual(self.seeds(self.sol, 2), [8, 16])
+
+    def test_the_run_seed_is_dropped_and_seeds_clamped(self):
+        self.sol.warmup_bond = 16
+        self.assertEqual(self.seeds(self.sol, [2, 16, 100]), [4, 64])
+
+    def test_an_int_above_six_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "at most 6 seeds"):
+            self.seeds(self.sol, 7)
+
+
 if __name__ == "__main__":
     unittest.main()
