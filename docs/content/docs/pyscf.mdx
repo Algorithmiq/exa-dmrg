@@ -83,7 +83,57 @@ With the default `sym='u1'` the engine is **SZ**, so a *restricted* CASSCF is no
 either: it targets $(N, 2S_z)$ and can in principle land on a spin-contaminated solution an SU(2)
 code could not. That is why `spin_square` is wired to a real measurement rather than to dmrgscf's
 exact $S(S+1)$: $\langle \hat S^2\rangle$ is a **result to check**, not a known constant.
-`sym='su2'` runs the spin-adapted solve, with `spin` as $2S$.
+`sym='su2'` runs the spin-adapted solve, @sec-su2.
+
+## Spin-adapted solve (`sym='su2'`) [#sec-su2]
+
+`sym='su2'` solves for one $(N, S)$ multiplet: the bond bases are spin multiplets, `max_bond`
+counts multiplets rather than states, and $\langle \hat S^2\rangle$ comes out $S(S+1)$. The
+target spin is $2S = n_\alpha - n_\beta$ of the `nelecas` PySCF passes, so the usual ways of
+choosing the spin carry over:
+
+```python
+from pyscf import gto, scf, mcscf
+from exa_dmrg.scf import DMRGCI, DMRGCASCI, DMRGSCF
+
+# the lowest triplet of a closed-shell molecule: nelecas picks 2S = 4 - 2 = 2
+mol = gto.M(atom="N 0 0 0; N 0 0 1.1", basis="cc-pvdz")
+mf = scf.RHF(mol).run()
+mc = DMRGCASCI(mf, 6, (4, 2), max_bond=500, solver_kwargs={"sym": "su2"}).run()
+
+# an open-shell molecule: PySCF builds nelecas = (5, 3) from mol.spin = 2
+mol = gto.M(atom="O 0 0 0; O 0 0 1.21", basis="cc-pvdz", spin=2)
+mf = scf.RHF(mol).run()                           # ROHF orbitals
+mc = DMRGSCF(mf, 6, 8, max_bond=500, solver_kwargs={"sym": "su2"}).run()
+
+# a solver installed by hand
+mc = mcscf.CASCI(mf, 6, 8)
+mc.fcisolver = DMRGCI(mol, max_bond=500, sym="su2")
+mc.kernel()
+```
+
+- **`spin`** is $2S$ under `sym='su2'`. It starts at `mol.spin` and after a solve holds the $2S$
+  that was solved. Assigning it is optional; a value that disagrees with $n_\alpha - n_\beta$
+  raises rather than silently solving another multiplet, and so does $n_\beta > n_\alpha$.
+  Only a direct `kernel()` call with an integer electron count takes $2S$ from `spin`.
+- **Exactly $S = S_z$.** $n_\alpha - n_\beta$ fixes $S_z$, and every $S \ge |S_z|$ has a member
+  with it. The solve takes $S = S_z$, where PySCF's own FCI solver returns the lowest state of
+  any $S \ge |S_z|$. On O₂ built with `mol.spin = 0`, $n_\alpha = n_\beta$ gives the triplet
+  ground state with FCI but the lowest singlet with `sym='su2'`. For a triplet ask for $(4, 2)$,
+  not $(3, 3)$: the spin-resolved RDMs (`make_rdm1s`, `make_rdm12s`) and the exported state are
+  those of the $2S_z = 2S$ member, which is the $(n_\alpha, n_\beta)$ PySCF was given.
+- **Restricted orbitals only.** The active-space Hamiltonian of UHF orbitals is not a spin scalar,
+  so `UCASCI` / `UCASSCF` (and `DMRGSCF` / `DMRGCASCI` on a UHF) raise. RHF and ROHF orbitals work.
+- **State averaging** works as in U(1), @sec-roots: `nroots` gives the lowest multiplets of one
+  $S$. `state_average_mix_` splits `nelecas` by each solver's `spin`, so assign `spin` per solver
+  to mix spins, e.g. a two-root singlet solver and a triplet solver with `spin = 2`.
+- **Not available yet:** perturbative noise and CI starting guesses (`ci_guess`, a CI `ci0`)
+  raise. Every `reorder` setting (`'fiedler'`, `'fiedler-mi'`, a permutation), `mps_restart`,
+  out of core and several ranks work as in U(1). `fci.addons.fix_spin_` is refused in both
+  modes (the engine cannot apply an $\hat S^2$ penalty); `sym='su2'` is how to fix the spin.
+  Point-group symmetry is ignored, as in U(1).
+- **The exported state** (`export_state()`, @sec-mps-io) is the $2S_z = 2S$ member of the
+  multiplet as a U(1) `Mps`, so `dets()`, `to_fcivec()` and `to_quimb()` read that member.
 
 ## The `fcisolver` contract
 
@@ -186,9 +236,10 @@ Both take the [Fiedler order](https://doi.org/10.1063/1.4939000), the second eig
 interaction graph's Laplacian, its sign fixed so the chain runs along the input order and every
 LAPACK build takes the same order, and both work on the unrestricted path, where the surrogate uses
 Block2's reduction ($h_\alpha + h_\beta$, $g_{\alpha\alpha} + 2g_{\alpha\beta} + g_{\beta\beta}$).
-`sym='su2'` takes `'fiedler'` and a permutation; `'fiedler-mi'` needs the two-orbital mutual
-information, which the spin-adapted mode does not have yet. `exa_dmrg.fiedler_order` and
-`exa_dmrg.exchange_interaction_matrix` are the engine's ordering, for analysis outside a run.
+`sym='su2'` takes all of them; its `'fiedler-mi'` probe is a spin-adapted solve at
+`reorder_bond` multiplets, and the mutual information is measured on its $2S_z = 2S$ member.
+`exa_dmrg.fiedler_order` and `exa_dmrg.exchange_interaction_matrix` are the engine's ordering,
+for analysis outside a run.
 
 Measured on N₂/6-31G CAS(10e,8o) stretched to 1.6 Å, judged by the converged MI's own cost
 function $\sum_{pq} I_{pq}\lvert p-q\rvert$: canonical 6.159, `'fiedler'` 5.465 (−11.3 %),
@@ -1016,7 +1067,7 @@ Deliberately out, all by design:
 | dmrgscf's `fullrestart` | not implemented | that restarts from block2's MPS **files**; `export_isometries()` hands them to Python, but there is no portable on-disk format in C++ |
 | `noise` | supported | per-sweep schedule, @sec-noise: deterministic (no RNG), so bit-reproducibility survives |
 | `twodot_to_onedot` | n/a | two-site only |
-| S²-adapted (SU(2)) solve | supported, `sym='su2'` | `spin` is $2S$; noise and CI guesses are U(1) only; the exported state and its determinants are the $2S_z = 2S$ member |
+| S²-adapted (SU(2)) solve | supported, `sym='su2'` | $2S = n_\alpha - n_\beta$ of `nelecas`, restricted orbitals only, @sec-su2; noise and CI guesses are U(1) only; the exported state and its determinants are the $2S_z = 2S$ member |
 | running without a GPU | unsupported | GPU-only by design |
 
 ## Validation

@@ -74,8 +74,9 @@ point-group symmetry (``orbsym`` / ``wfnsym``)   ignored, warned once per run
 MPS restart across macroiterations               ``mps_restart = True`` (off by
                                                  default — it can move a converged
                                                  energy on a trapping cell)
-S²-adapted (SU(2)) solve                         ``sym='su2'``, ``spin`` = 2S; no
-                                                 noise or CI guess. The exported state
+S²-adapted (SU(2)) solve                         ``sym='su2'``, 2S = na - nb of
+                                                 ``nelecas``; restricted orbitals only;
+                                                 no noise or CI guess. The exported state
                                                  (and its determinants) is the 2Sz = 2S
                                                  member
 running without a GPU                            unsupported
