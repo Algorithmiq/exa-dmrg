@@ -215,6 +215,26 @@ At the default 1e-6 the energy is exact to ~1e-14 and the RDMs agree to ~1e-7 (H
 Anyone needing RDM-quality beyond ~1e-7 — property evaluation rather than a CASSCF gradient —
 should tighten `dav_rtol`. For CASSCF the default is still far below the orbital-gradient scale.
 
+That bounds the accuracy of one orbital step, not which solution the optimization reaches. Where
+the CASSCF has more than one stationary point, the RDM error can pick the other one, still
+`converged`. H2O/STO-3G CAS(4,4) from RHF orbitals, `max_bond=16` (exact), on a GH200
+([#168](https://github.com/Algorithmiq/exa-dmrg/issues/168)):
+
+| `tuning={'dav_rtol': …}` | `e_tot` − pyscf CASSCF |
+|---|---|
+| 1e-6 (default) | 0 |
+| 1e-7 | 0 |
+| 1e-8 | **+23.65 mHa**, one active natural occupation 0.0014 instead of 0.0237 |
+| 1e-9 | 0 |
+| 1e-10 | 0 |
+
+The effect is not monotone in `dav_rtol` and depends on the platform: the 1e-8 run reached
+pyscf's solution on an A100 and a T4. pyscf's FCI path, with a looser FCI `conv_tol` or with
+starting orbitals rotated by up to 1e-6, always reaches the same solution. Swapping FCI into the
+`DMRGSCF` object reaches it too, so the cause is the solver's RDMs, not the wrapper. Check a
+DMRG-CASSCF against `mcscf.CASSCF` on a small active space, or against a second run at another
+`dav_rtol` on a large one.
+
 Two supporting facts, both measured:
 
 - **The engine is bit-deterministic through this interface.** Two `kernel()` calls on identical

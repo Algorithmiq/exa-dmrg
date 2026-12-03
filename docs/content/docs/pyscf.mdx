@@ -1100,8 +1100,23 @@ CAS(6,6), $M = 200$):
 | 1e-11 | −1.2e-14 | 1.2e-12 | 2.5e-12 |
 
 PySCF's own FCI `conv_tol` was swept from 1e-10 to 1e-16 and moves it not at all. Tighten
-`dav_rtol` for property evaluation, for example `tuning={"dav_rtol": 1e-9}`. For a CASSCF
-gradient the default is far below the orbital-gradient scale.
+`dav_rtol` for property evaluation, for example `tuning={"dav_rtol": 1e-9}`.
+
+For a CASSCF step the default is far below the orbital-gradient scale, but the RDM error can
+still decide *which* solution the orbital optimization reaches, where the CASSCF has more than
+one stationary point. The other one also reports `converged`. H2O/STO-3G CAS(4,4) from RHF
+orbitals, `max_bond=16` (exact), on a GH200 ([#168](https://github.com/Algorithmiq/exa-dmrg/issues/168)):
+
+| `dav_rtol` | 1e-6 (default) | 1e-7 | 1e-8 | 1e-9 | 1e-10 |
+|---|---|---|---|---|---|
+| `e_tot` − PySCF CASSCF (mHa) | 0 | 0 | **+23.65** | 0 | 0 |
+
+The effect is not monotone in `dav_rtol` and depends on the platform: the 1e-8 run reached
+PySCF's solution on an A100 and a T4. PySCF's FCI path, with a looser FCI `conv_tol` or
+starting orbitals rotated by up to 1e-6, always reaches the same solution. On a small active
+space, compare `e_tot` with `mcscf.CASSCF`'s FCI result; on a large one, with a second run at
+another `dav_rtol`, and look at the active natural occupations (a nearly empty or nearly full
+active orbital is a sign of the other solution).
 
 Two families of pytest gate, split by what they need:
 

@@ -1240,6 +1240,13 @@ Measured on N2/6-31G CAS(4,4) and H4/6-31G CAS(2,2):
 pyscf's **0.0619** — a 7× error, with the *energy* still exact to 1e-14. Check the
 energy-reconstruction invariant before trusting a gradient; the snippet is in §8.
 
+**Which CASSCF solution.** The orbital step is built from the RDMs, whose error follows
+`dav_rtol`. Where the CASSCF has more than one stationary point, that error can steer
+DMRG-CASSCF to another one, still `converged`: H2O/STO-3G CAS(4,4) at `dav_rtol=1e-8` ends 24 mHa
+above pyscf's solution on a GH200, while 1e-6, 1e-7 and 1e-9 reach it. A gradient there is
+right for the wrong solution. Compare `e_tot` with `mcscf.CASSCF` on a small active space, or
+with a rerun at another `dav_rtol`; `VALIDATION.md` has the table, and #168 the investigation.
+
 ## 8. Troubleshooting
 
 **`ModuleNotFoundError: No module named 'exa_dmrg.scf'`** — step 1 was skipped, or you are

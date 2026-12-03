@@ -99,6 +99,13 @@ def DMRGSCF(
     is not fully optimized, and a modest ``mc.max_cycle_macro`` because by default
     every macroiteration is a fresh DMRG run — ``mc.fcisolver.mps_restart = True``
     is what removes that cost. A ``UCASSCF`` needs `enable_internal_rotation` first.
+
+    The orbital step is built from the solver's RDMs, whose error follows the Davidson
+    threshold ``dav_rtol`` linearly. Where the CASSCF has more than one stationary point,
+    that error can steer the optimization to another one, still ``converged``: on
+    H2O/STO-3G CAS(4,4) ``dav_rtol=1e-8`` ends 24 mHa above PySCF's solution, while 1e-6,
+    1e-7 and 1e-9 reach it. To check a small active space, compare ``e_tot`` with PySCF's
+    FCI or with a rerun at another ``dav_rtol`` (#168).
     """
     if isinstance(mf, scf.uhf.UHF):
         mc = mcscf.UCASSCF(mf, norb, nelec, **kwargs)
