@@ -28,7 +28,7 @@ Single-threaded BLAS: PySCF's CASSCF is not bit-reproducible under threaded BLAS
 import importlib.util
 import unittest
 
-from _common import requires_engine
+from _common import max_memory_with_headroom, requires_engine
 from pyscf import gto, lib, mcscf, scf
 from pyscf.mcscf import mc1step
 
@@ -74,6 +74,8 @@ def _tight(mc):
     mc.verbose = 0
     if hasattr(mc, "max_cycle_macro"):
         mc.conv_tol, mc.max_cycle_macro = 1e-10, 100
+        # UCASSCF compares max_memory with the whole process's resident memory.
+        mc.max_memory = max_memory_with_headroom()
     if not hasattr(mc, "scale_restoration"):
         # mc1step.rotate_orb_cc reads it and UCASSCF does not define it.
         mc.scale_restoration = mc1step.CASSCF.scale_restoration
@@ -157,8 +159,11 @@ class RestrictedCASSCF(unittest.TestCase):
         ref = _tight(mcscf.CASSCF(mf, 4, 4))
         ref.kernel()
         mc = _tight(DMRGSCF(mf, 4, 4, **DMRG))
-        mc.kernel()
+        # From FCI's orbitals, so both gradients are taken at one solution: from RHF, H2O at
+        # dav_rtol 1e-8 reaches another stationary point, 24 mHa up, on GH200 (#168).
+        mc.kernel(ref.mo_coeff)
         self.assertTrue(mc.converged)
+        self.assertAlmostEqual(mc.e_tot, ref.e_tot, delta=1e-8)
         return mc, ref
 
     def test_n2_against_pyscf_and_finite_differences(self):

@@ -34,6 +34,7 @@ import unittest
 from unittest import mock
 
 import numpy as np
+from _common import max_memory_with_headroom
 from pyscf import fci, gto, lib, mcscf, scf
 from pyscf.mcscf import mc1step, umc1step
 
@@ -109,6 +110,8 @@ def _ucasscf(mf, cell, solver=None):
     mc.verbose = 0
     # conv_tol_grad at PySCF's default, sqrt(conv_tol): OH stalls at about 1e-6.
     mc.conv_tol, mc.max_cycle_macro = 1e-10, 100
+    # UCASSCF compares max_memory with the whole process's resident memory.
+    mc.max_memory = max_memory_with_headroom()
     # mc1step.rotate_orb_cc reads it and UCASSCF does not define it.
     mc.scale_restoration = mc1step.CASSCF.scale_restoration
     return mc
