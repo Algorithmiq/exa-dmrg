@@ -160,8 +160,8 @@ both call `exa_dmrg_catch_tests` of `cmake/CatchTests.cmake`.
   variables for every case, and `PROPERTIES <property> <value>...` sets other ctest properties.
   `catch_discover_tests` splits a property value at its semicolons, so a value of
   `PROPERTIES` is one item.
-- **Several ranks.** A multi-rank gate stays an `add_test` that runs the whole executable through
-  `tests/mpi_gate.py`, with `--order decl`: from 3.9, Catch2 runs the cases in a random order,
+- **Several ranks.** A multi-rank gate is an `exa_dmrg_mpi_gate(<name> --np <ranks> -- <command>)`,
+  which runs the whole executable through `tests/mpi_gate.py`, with `--order decl`: from 3.9, Catch2 runs the cases in a random order,
   which each rank would draw for itself. Every rank then runs the same cases in the same order, so
   a check whose verdict can differ between ranks takes the verdict of all of them, as in
   `test_compop_session_inputs.cpp`.
@@ -169,8 +169,10 @@ both call `exa_dmrg_catch_tests` of `cmake/CatchTests.cmake`.
 The test executables take the options of Catch2: `--list-tests`, a test case or a tag to run, and
 `--reporter junit`, for example `build/cpp-tests/cpp/tests/test_fcidump --list-tests`.
 
-A multi-rank gate that skips, for a launcher that doesn't work or a missing device, prints `SKIP:`,
-which the `SKIP_REGULAR_EXPRESSION` at the end of `cpp/tests/CMakeLists.txt` reports as skipped.
+A multi-rank gate whose launcher can't place the ranks prints `SKIP: mpi_gate: <reason>`, and
+`exa_dmrg_mpi_gate` gives every gate the `SKIP_REGULAR_EXPRESSION` that reports it as skipped, not
+passed. The gates whose cases all skip together without a device have `"SKIP:"` instead (the
+list at the end of `cpp/tests/CMakeLists.txt`), which covers both.
 
 ## Sanitizers and clang-tidy
 
