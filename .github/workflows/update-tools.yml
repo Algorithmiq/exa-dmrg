@@ -137,6 +137,11 @@ jobs:
           TOOL: ${{ matrix.tool }}
         run: uv lock --upgrade-package "$TOOL"
 
+      # the build of the project links MPI, OpenBLAS and OpenMP, as in lint.yml
+      - name: Install the engine's system libraries
+        if: steps.versions.outputs.outdated == 'true'
+        uses: ./.github/actions/engine-deps
+
       # the ty hook resolves the imports against the project environment, which has to
       # include every group and extra, as in lint.yml
       - name: Install the project
@@ -337,6 +342,11 @@ jobs:
                   print(f"- [{url}]({url}): `{old.get(url)}` → `{rev}`")
           EOF
           echo "updated=true" >> "$GITHUB_OUTPUT"
+
+      # the build of the project links MPI, OpenBLAS and OpenMP, as in lint.yml
+      - name: Install the engine's system libraries
+        if: steps.update.outputs.updated == 'true'
+        uses: ./.github/actions/engine-deps
 
       # the ty hook resolves the imports against the project environment, which has to
       # include every group and extra, as in lint.yml
