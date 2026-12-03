@@ -14,58 +14,57 @@
 
 // Sweep driver: the one-site compop DMRG sweep assembles grow_renorm + the
 // factorized matvec + density-matrix decimation into a finite sweep. At a bond
-// dimension that is lossless for the system it must reproduce FCI.
+// dimension that is lossless for the system it must reproduce FCI (H4/STO-3G).
 //
-// Usage: test_compop_sweep <fcidump> <fci_energy>
+// The gates run the whole program under environment variants (COMPOP_GPU, the forming, reduce
+// and split settings) and above one rank, so every check is the verdict of all the ranks.
 
 #include <cmath>
-#include <cstdio>
 #include <cstdlib>
 
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+
 #include "compop/backend/gpu_runtime.hpp"
+#include "compop/comm/mpi.hpp"
 #include "compop/core/fcidump.hpp"
 #include "compop/sweep/driver.hpp"
+#include "test_support.hpp"
 
 using namespace compop;
 
-int main(int argc, char** argv) {
-    if (argc < 3) {
-        std::printf("usage: %s <fcidump> <fci>\n", argv[0]);
-        return 2;
-    }
+namespace {
+// true when `ok` holds on every rank
+bool on_all_ranks(bool ok) {
+    int all = ok ? 1 : 0;
+    compop_allreduce_min(all);
+    return all != 0;
+}
 
-    // The compop_sweep_gpu* gates set COMPOP_GPU to prove the DEVICE path. Without a device the
-    // engine takes its CPU fallback, the energies still match and ctest prints Passed — a green row
-    // for a run that never touched a GPU. Skip instead, so ctest reports Skipped. Presence-only,
-    // matching RunOptions::from_env, so the condition here is exactly the one the engine acted on.
-    if (std::getenv("COMPOP_GPU") && !gpu_available()) {
-        std::printf("SKIP: test_compop_sweep (COMPOP_GPU set, no CUDA device)\n");
-        return 0;
-    }
+// The compop_sweep_gpu* gates set COMPOP_GPU to prove the device path. Without a device the engine
+// takes its CPU fallback and the energies still match, so the cases skip instead of passing.
+// Presence only, as RunOptions::from_env reads it, so the condition is the one the engine acts on.
+bool device_asked_but_absent() {
+    return std::getenv("COMPOP_GPU") && !gpu_available();
+}
+} // namespace
 
-    const FCIDUMP fd = read_fcidump(argv[1]);
-    const double fci = std::atof(argv[2]);
-
-    // Lossless bond dim (≥ 16 for the 2-orbital blocks) → exact FCI.
+TEST_CASE("a sweep at a lossless bond dimension reaches FCI") {
+    if (device_asked_but_absent())
+        EXA_DMRG_SKIP("COMPOP_GPU set, no CUDA device");
+    const FCIDUMP fd = read_fcidump(exa_dmrg_test::data_file("h4_sto3g.fcidump"));
+    // M = 64 is lossless (>= 16 for the 2-orbital blocks)
     const double e = run_dmrg(fd, fd.nelec, fd.ms2, 64, 2).energy;
-    std::printf("two-site sweep (lossless M) = %.10f  (FCI %.10f, dE = %.2e)\n", e, fci, e - fci);
-    int failures = (std::fabs(e - fci) < 1e-9) ? 0 : 1;
+    CAPTURE(e, e - exa_dmrg_test::fci_h4_sto3g);
+    CHECK(on_all_ranks(std::fabs(e - exa_dmrg_test::fci_h4_sto3g) < 1e-9));
+}
 
-    // Truncated: must stay variational (≥ FCI) and, over a few back-and-forth
-    // sweeps, approach FCI — confirming real two-site truncation + convergence.
-    for (int M : {4, 8, 12}) {
-        const double et = run_dmrg(fd, fd.nelec, fd.ms2, M, 4).energy;
-        std::printf("two-site sweep (M=%2d, 4 sweeps) = %.10f  (dE = %+.2e)\n", M, et, et - fci);
-        if (et < fci - 1e-9) {
-            std::printf("  NON-VARIATIONAL!\n");
-            ++failures;
-        }
-    }
-
-    if (failures == 0) {
-        std::printf("test_compop_sweep: OK\n");
-        return 0;
-    }
-    std::printf("FAIL\n");
-    return 1;
+TEST_CASE("truncated sweeps stay variational") {
+    if (device_asked_but_absent())
+        EXA_DMRG_SKIP("COMPOP_GPU set, no CUDA device");
+    const FCIDUMP fd = read_fcidump(exa_dmrg_test::data_file("h4_sto3g.fcidump"));
+    const int M = GENERATE(4, 8, 12);
+    const double e = run_dmrg(fd, fd.nelec, fd.ms2, M, 4).energy;
+    CAPTURE(M, e, e - exa_dmrg_test::fci_h4_sto3g);
+    CHECK(on_all_ranks(e >= exa_dmrg_test::fci_h4_sto3g - 1e-9));
 }
