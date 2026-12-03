@@ -414,78 +414,37 @@ set_tests_properties(
 # coverage for the round-trip/ops exactness (capped blocks → thin fill, but the type stays exact).
 exa_dmrg_catch_test(compop_blockvec)
 
-# Block-sparse matvec apply_bs == dense apply.
-add_executable(
-  test_compop_bsmatvec
-  test_compop_bsmatvec.cpp
-  heff_dense_oracle.cpp
+# Block-sparse matvec apply_bs == dense apply, on N2/STO-3G and H4/STO-3G.
+exa_dmrg_catch_test(
+  compop_bsmatvec
+  ENVIRONMENT
+    OMP_NUM_THREADS=1
+    MKL_NUM_THREADS=1
 )
-target_link_libraries(test_compop_bsmatvec PRIVATE compop)
-add_test(
-  NAME compop_bsmatvec
-  COMMAND
-    test_compop_bsmatvec ${PROJECT_SOURCE_DIR}/tests/data/n2_sto3g.fcidump
-)
-add_test(
-  NAME compop_bsmatvec_h4
-  COMMAND
-    test_compop_bsmatvec ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump
-)
+target_sources(test_compop_bsmatvec PRIVATE heff_dense_oracle.cpp)
 
 # BlockC truncation-matrix round-trip, both directions, on N2/STO-3G.
 exa_dmrg_catch_test(compop_blockc)
 
 # Block-sparse predict == dense predict.
-add_executable(test_compop_predict_bs test_compop_predict_bs.cpp)
-target_link_libraries(test_compop_predict_bs PRIVATE compop)
-add_test(
-  NAME compop_predict_bs
-  COMMAND
-    test_compop_predict_bs ${PROJECT_SOURCE_DIR}/tests/data/n2_sto3g.fcidump
-)
+exa_dmrg_catch_test(compop_predict_bs)
 
 # Block-sparse renormalization grow_renorm_bs / grow_renorm_left_bs (Cᵀ O C via bs_matmul, no
 # dense projection) == dense grow_renorm bit-for-bit.
-add_executable(test_compop_grow_bs test_compop_grow_bs.cpp)
-target_link_libraries(test_compop_grow_bs PRIVATE compop)
-add_test(
-  NAME compop_grow_bs
-  COMMAND
-    test_compop_grow_bs ${PROJECT_SOURCE_DIR}/tests/data/n2_sto3g.fcidump
-)
+exa_dmrg_catch_test(compop_grow_bs)
 
 # The host grow from the forming recipes == the dense grow, per operator family and along whole
-# chains, and == the GPU grow when a device is present.
-add_executable(test_compop_grow_recipe test_compop_grow_recipe.cpp)
-target_link_libraries(test_compop_grow_recipe PRIVATE compop)
-add_test(
-  NAME compop_grow_recipe
-  COMMAND
-    test_compop_grow_recipe ${PROJECT_SOURCE_DIR}/tests/data/n2_sto3g.fcidump
-)
-# H4 in a second: what the sanitizers run on a pull request, where N2 is too slow
-add_test(
-  NAME compop_grow_recipe_h4
-  COMMAND
-    test_compop_grow_recipe ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump
-)
-set_tests_properties(
+# chains, and == the GPU grow when a device is present. The H4 cases run in a second, what the
+# sanitizers run on a pull request; the N2 cases are tagged [heavy].
+exa_dmrg_catch_test(
   compop_grow_recipe
-  compop_grow_recipe_h4
-  PROPERTIES
-    ENVIRONMENT
-      "OMP_NUM_THREADS=2"
+  ENVIRONMENT
+    OMP_NUM_THREADS=2
 )
 
 # Block-sparse decimation decimate_sys_bs / decimate_env_bs (per-sector ρ + per-sector eigh →
 # BlockC, no dense ρ, no dense C) == blockc_from_dense(sector_vecs(density_*)) bit-for-bit.
-add_executable(test_compop_decimate_bs test_compop_decimate_bs.cpp)
-target_link_libraries(test_compop_decimate_bs PRIVATE compop)
-add_test(
-  NAME compop_decimate_bs
-  COMMAND
-    test_compop_decimate_bs ${PROJECT_SOURCE_DIR}/tests/data/n2_sto3g.fcidump
-)
+exa_dmrg_catch_test(compop_decimate_bs)
 
 # Out-of-core serialization: write_renorm_block / read_renorm_block round-trip a block-sparse
 # renormalized block bit-for-bit through a binary stream (what paging blocks to disk rests on, so
@@ -520,104 +479,42 @@ add_test(
 
 # Non-finite values in the device matvec are named: the Davidson stops on a non-finite projection,
 # and the nan_check audit names a non-finite operand at construction and traces a non-finite σ.
-add_executable(test_compop_nan_audit test_compop_nan_audit.cpp)
-target_link_libraries(test_compop_nan_audit PRIVATE compop)
-add_test(
-  NAME compop_nan_audit
-  COMMAND
-    test_compop_nan_audit ${PROJECT_SOURCE_DIR}/tests/data/n2_sto3g.fcidump
-)
-set_tests_properties(
+exa_dmrg_catch_test(
   compop_nan_audit
-  PROPERTIES
-    ENVIRONMENT
-      "OMP_NUM_THREADS=2"
+  ENVIRONMENT
+    OMP_NUM_THREADS=2
 )
 
 # The S split's term cost: the GEMM flops the U(1) and SU(2) expanders emit, per term and per part.
-add_executable(test_compop_term_cost test_compop_term_cost.cpp)
-target_link_libraries(test_compop_term_cost PRIVATE compop)
-add_test(
-  NAME compop_term_cost
-  COMMAND
-    test_compop_term_cost ${PROJECT_SOURCE_DIR}/tests/data/n2_sto3g.fcidump
-    ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump
-    ${PROJECT_SOURCE_DIR}/tests/data/li_def2svp_cas53.fcidump
-)
-set_tests_properties(
+exa_dmrg_catch_test(
   compop_term_cost
-  PROPERTIES
-    ENVIRONMENT
-      "OMP_NUM_THREADS=2"
+  ENVIRONMENT
+    OMP_NUM_THREADS=2
 )
 # The matvec plan's term chunking: exact under every U/V budget, and every chunk within it
 # (a run of terms that write no stage-1 intermediate still closes its chunk on the V extent).
-add_executable(test_compop_plan_chunks test_compop_plan_chunks.cpp)
-target_link_libraries(test_compop_plan_chunks PRIVATE compop)
-add_test(
-  NAME compop_plan_chunks
-  COMMAND
-    test_compop_plan_chunks ${PROJECT_SOURCE_DIR}/tests/data/n2_sto3g.fcidump
-)
-set_tests_properties(
+exa_dmrg_catch_test(
   compop_plan_chunks
-  PROPERTIES
-    ENVIRONMENT
-      "OMP_NUM_THREADS=2"
+  ENVIRONMENT
+    OMP_NUM_THREADS=2
 )
 
 # The host matvec (the compiled plan, the comp shells formed on the host) == the map-based apply_bs
-# at every bond, 1e-12 relative: N2/STO-3G with the blocks capped, H4/STO-3G lossless.
-add_executable(test_compop_host_plan test_compop_host_plan.cpp)
-target_link_libraries(test_compop_host_plan PRIVATE compop)
-add_test(
-  NAME compop_host_plan
-  COMMAND
-    test_compop_host_plan ${PROJECT_SOURCE_DIR}/tests/data/n2_sto3g.fcidump 32
-)
-add_test(
-  NAME compop_host_plan_h4
-  COMMAND
-    test_compop_host_plan ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump 0
-)
-set_tests_properties(
+# at every bond, 1e-12 relative: N2/STO-3G with the blocks capped (tag heavy), H4/STO-3G lossless.
+exa_dmrg_catch_test(
   compop_host_plan
-  compop_host_plan_h4
-  PROPERTIES
-    ENVIRONMENT
-      "OMP_NUM_THREADS=2"
+  ENVIRONMENT
+    OMP_NUM_THREADS=2
 )
 
 # The Davidson over the host space == over the device space on fixed bond eigenproblems (U(1) N2,
-# SU(2) H4 and Li): eigenvalues 1e-10, |<ψ|ψ'>| ≥ 1 − 1e-10; the host one also vs dense. The _full
-# variant (label long) takes every N2 bond, the middle ones being the costly ones.
-add_executable(test_compop_davidson_spaces test_compop_davidson_spaces.cpp)
-target_link_libraries(test_compop_davidson_spaces PRIVATE compop)
-foreach(variant "" "_full")
-  set(full_arg "")
-  if(variant STREQUAL "_full")
-    set(full_arg --full)
-  endif()
-  add_test(
-    NAME compop_davidson_spaces${variant}
-    COMMAND
-      test_compop_davidson_spaces
-      ${PROJECT_SOURCE_DIR}/tests/data/n2_sto3g.fcidump
-      ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump
-      ${PROJECT_SOURCE_DIR}/tests/data/li_def2svp_cas53.fcidump ${full_arg}
-  )
-  set_tests_properties(
-    compop_davidson_spaces${variant}
-    PROPERTIES
-      ENVIRONMENT
-        "OMP_NUM_THREADS=2"
-  )
-endforeach()
-set_tests_properties(
-  compop_davidson_spaces_full
-  PROPERTIES
-    LABELS
-      long
+# SU(2) H4 and Li): eigenvalues 1e-10, |<ψ|ψ'>| ≥ 1 − 1e-10; the host one also vs dense. The cases
+# tagged long take every N2 bond, the middle ones being the costly ones. The device cases skip
+# without a device.
+exa_dmrg_catch_test(
+  compop_davidson_spaces
+  ENVIRONMENT
+    OMP_NUM_THREADS=2
 )
 
 # The interfaces for several roots of one target sector: the block apply equals the apply column by
@@ -643,91 +540,41 @@ set_tests_properties(
 
 # The executors apply a = 1..10 columns in one pass as the column loop does (1e-13 relative, a = 1
 # bit for bit), in the column layouts of one and of two ranks, host and device, on U(1) and SU(2)
-# bond plans of one U/V chunk and of many; once with resident and once with rolling forming. The
-# _full variants (label long) add the costly middle N2 bond.
-add_executable(test_compop_wide_apply test_compop_wide_apply.cpp)
-target_link_libraries(test_compop_wide_apply PRIVATE compop)
-foreach(variant "" "_full")
-  set(full_arg "")
-  if(variant STREQUAL "_full")
-    set(full_arg --full)
-  endif()
-  foreach(forming "" "_rolling")
-    set(name compop_wide_apply${forming}${variant})
-    add_test(
-      NAME ${name}
-      COMMAND
-        test_compop_wide_apply ${PROJECT_SOURCE_DIR}/tests/data/n2_sto3g.fcidump
-        ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump
-        ${PROJECT_SOURCE_DIR}/tests/data/li_def2svp_cas53.fcidump ${full_arg}
-    )
-    if(forming STREQUAL "_rolling")
-      set_tests_properties(
-        ${name}
-        PROPERTIES
-          ENVIRONMENT
-            "OMP_NUM_THREADS=2;COMPOP_FORM_RESIDENT=0;COMPOP_FORM_CHUNK_DOUBLES=20000"
-      )
-    else()
-      set_tests_properties(
-        ${name}
-        PROPERTIES
-          ENVIRONMENT
-            "OMP_NUM_THREADS=2"
-      )
-    endif()
-  endforeach()
-endforeach()
-set_tests_properties(
-  compop_wide_apply_full
-  compop_wide_apply_rolling_full
-  PROPERTIES
-    LABELS
-      long
+# bond plans of one U/V chunk and of many; every case once with resident and once with rolling
+# forming, which the test sets itself. The cases tagged long add the costly middle N2 bond.
+exa_dmrg_catch_test(
+  compop_wide_apply
+  ENVIRONMENT
+    OMP_NUM_THREADS=2
 )
 
 # The device-resident GpuComp executor == CPU CompMatvec to FP64 roundoff (<1e-10) on real bonds.
-# Skips itself when no CUDA device is present.
-add_executable(test_compop_gpu test_compop_gpu.cpp)
-target_link_libraries(test_compop_gpu PRIVATE compop)
-add_test(
-  NAME compop_gpu
-  COMMAND
-    test_compop_gpu ${PROJECT_SOURCE_DIR}/tests/data/n2_sto3g.fcidump
+# Skips without a CUDA device.
+exa_dmrg_catch_test(
+  compop_gpu
+  ENVIRONMENT
+    OMP_NUM_THREADS=1
+    MKL_NUM_THREADS=1
 )
 
 # The GPU grow (fused form + project) against the CPU grow, and the device S/H formers against the
-# host factor builds.
-add_executable(test_compop_gpu_renorm test_compop_gpu_renorm.cpp)
-target_link_libraries(test_compop_gpu_renorm PRIVATE compop)
-add_test(
-  NAME compop_gpu_renorm
-  COMMAND
-    test_compop_gpu_renorm ${PROJECT_SOURCE_DIR}/tests/data/n2_sto3g.fcidump
-)
+# host factor builds; the forming reductions of the shell build against the materialized factors
+# (host). The device cases skip without a CUDA device.
+exa_dmrg_catch_test(compop_gpu_renorm)
 
 # Complementary-operator forming form_comp_P/Q (P,Q as a linear combination of the stored A,B —
-# complementary-operator Eqs 22-24) == the recursion-grown X.P/X.Q, sys + env. CPU.
-add_executable(test_compop_form_comp test_compop_form_comp.cpp)
-target_link_libraries(test_compop_form_comp PRIVATE compop)
-add_test(
-  NAME compop_form_comp
-  COMMAND
-    test_compop_form_comp ${PROJECT_SOURCE_DIR}/tests/data/n2_sto3g.fcidump
-)
+# complementary-operator Eqs 22-24) == the recursion-grown X.P/X.Q, sys + env. The host forming,
+# and the GPU forming, which skips without a CUDA device.
+exa_dmrg_catch_test(compop_form_comp)
 
 # Dot-transfer-block construction (no 4M materialization) reassembles exactly to grow_renorm.
-add_executable(
-  test_compop_dotblocks
-  test_compop_dotblocks.cpp
-  heff_dense_oracle.cpp
+exa_dmrg_catch_test(
+  compop_dotblocks
+  ENVIRONMENT
+    OMP_NUM_THREADS=1
+    MKL_NUM_THREADS=1
 )
-target_link_libraries(test_compop_dotblocks PRIVATE compop)
-add_test(
-  NAME compop_dotblocks
-  COMMAND
-    test_compop_dotblocks ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump
-)
+target_sources(test_compop_dotblocks PRIVATE heff_dense_oracle.cpp)
 
 # Block-sparse operator storage: to_blocksparse/to_dense round-trip and the block-sparse arithmetic.
 exa_dmrg_catch_test(compop_blocksparse)
@@ -1384,8 +1231,6 @@ set_tests_properties(
   compop_matvec_h4
   compop_truncate
   compop_sweep
-  compop_bsmatvec_h4
-  compop_dotblocks
   PROPERTIES
     ENVIRONMENT
       "OMP_NUM_THREADS=1;MKL_NUM_THREADS=1"
@@ -1422,8 +1267,6 @@ set_tests_properties(
   twogpu_multinode
   compop_sweep_mpi2
   compop_ooc_mpi2
-  compop_gpu
-  compop_gpu_renorm
   compop_sweep_gpu
   compop_sweep_gpu_rolling
   compop_sweep_gpu_mpi2
@@ -1482,9 +1325,7 @@ set_property(
 # of the pull requests leaves out their label, cpp-sanitizers-full runs them on main.
 set_property(
   TEST
-    compop_grow_recipe
     compop_restart
-    compop_host_plan
   APPEND
   PROPERTY
     LABELS

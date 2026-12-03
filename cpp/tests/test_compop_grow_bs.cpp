@@ -18,13 +18,12 @@
 // grow_renorm / grow_renorm_left BIT-FOR-BIT, for every operator family (A,B,P,Q,S,cre,des,H) and
 // every bond. This is the complementary-operator "dense intermediates are never formed" guarantee for the
 // renormalization core: same kept basis (a sector-pure C, as sector_vecs emits) → identical block.
-//
-// Usage: test_compop_grow_bs <fcidump>
 
 #include <algorithm>
 #include <cmath>
-#include <cstdio>
 #include <vector>
+
+#include <catch2/catch_test_macros.hpp>
 
 #include "compop/core/fcidump.hpp"
 #include "compop/core/matrix.hpp"
@@ -32,6 +31,7 @@
 #include "compop/heff/comp.hpp"
 #include "compop/store/renorm_block.hpp"
 #include "test_run.hpp"
+#include "test_support.hpp"
 
 using namespace compop;
 using dmrg_test::test_run;
@@ -137,19 +137,15 @@ double cmp_block(const RenormBlock& A, const RenormBlock& B) {
 }
 } // namespace
 
-int main(int argc, char** argv) {
-    if (argc < 2) {
-        std::printf("usage: %s <fcidump>\n", argv[0]);
-        return 2;
-    }
-    const FCIDUMP fd = read_fcidump(argv[1]);
+TEST_CASE("the block-sparse grow equals the dense grow at every bond") {
+    const FCIDUMP fd = read_fcidump(exa_dmrg_test::data_file("n2_sto3g.fcidump"));
     const int K = fd.norb;
     const Integrals ints{&fd};
     const DenseMatrix none;
     const int Mmax = 24;
-    int failures = 0;
 
     for (int b = 1; b <= K - 3; ++b) {
+        CAPTURE(b);
         // Build the L block (orbs 0..b-1) and R block (orbs b+2..K-1), capped like the sweep does.
         RenormBlock L = init_renorm_block(u1, 0, ints, complement(K, 0, 0));
         for (int p = 1; p <= b - 1; ++p)
@@ -175,25 +171,12 @@ int main(int argc, char** argv) {
         const RenormBlock Yeb = grow_renorm_left_bs(test_run(), Rb, b + 1, ints, complement(K, b + 1, K - 1), bce);
         const double denv = cmp_block(Ye, Yeb);
 
-        std::printf("bond %d: sys grow %d->%d maxdiff=%.1e | env grow %d->%d maxdiff=%.1e\n",
-                    b,
-                    4 * fh.ML,
-                    Cs.cols(),
-                    dsys,
-                    4 * fh.MR,
-                    Ce.cols(),
-                    denv);
         // bs_matmul reorders the projection GEMMs (per-sector blocks vs one dense matmul), so the
         // result agrees to BLAS roundoff, not bit-for-bit. A negative cmp_block is a structural
-        // mismatch (caught by the same gate). 1e-10 is ~3 orders above the observed ~1e-13.
-        if (!(dsys >= 0.0 && dsys < 1e-10) || !(denv >= 0.0 && denv < 1e-10))
-            ++failures;
+        // mismatch. 1e-10 is ~3 orders above the observed ~1e-13.
+        CHECK(dsys >= 0.0);
+        CHECK(dsys < 1e-10);
+        CHECK(denv >= 0.0);
+        CHECK(denv < 1e-10);
     }
-
-    if (failures == 0) {
-        std::printf("test_compop_grow_bs: OK\n");
-        return 0;
-    }
-    std::printf("FAIL (%d bonds)\n", failures);
-    return 1;
 }
