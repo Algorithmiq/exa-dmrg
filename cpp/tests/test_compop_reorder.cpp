@@ -22,26 +22,29 @@
 //      solve's mutual information; the order is recorded in the export and in the saves;
 //  (d) the SU(2) mode accepts an order the same way, and its 'fiedler-mi' is the U(1) one.
 // CPU, one thread, so the runs it compares are deterministic.
-// Usage: test_compop_reorder <h4 fcidump> <li cas(5,3) fcidump>
+
 #include <omp.h>
 #include <unistd.h>
 
 #include <cmath>
-#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <numeric>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
+
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include "compop/api/session.hpp"
 #include "compop/core/fcidump.hpp"
 #include "compop/core/reorder.hpp"
 #include "compop/store/serialize.hpp"
-#include "test_util.hpp"
+#include "test_support.hpp"
 
 using namespace compop;
 
@@ -99,9 +102,22 @@ std::vector<double> by_hand(const std::vector<double>& x, const std::vector<int>
     return y;
 }
 
-void primitives() {
-    std::printf("[reorder] primitives\n");
-    // Two tight groups interleaved: the canonical order is deliberately poor.
+// The fixture on the CPU and one thread, so that the runs compared are deterministic.
+FCIDUMP fixture(const char* name) {
+    unsetenv("COMPOP_GPU");
+    unsetenv("COMPOP_OOC");
+    omp_set_num_threads(1);
+    return read_fcidump(exa_dmrg_test::data_file(name));
+}
+
+FCIDUMP h4() {
+    return fixture("h4_sto3g.fcidump");
+}
+
+} // namespace
+
+TEST_CASE("the Fiedler order lowers its cost and follows a path") {
+    // two tight groups interleaved: the canonical order is deliberately poor
     const int n = 8;
     std::vector<double> m(n * n, 1e-3);
     for (int p = 0; p < n; ++p)
@@ -113,10 +129,10 @@ void primitives() {
     std::vector<int> id(n);
     std::iota(id.begin(), id.end(), 0);
     const std::vector<int> f = fiedler_order(m, n);
-    CHECK(!throws([&] { check_order(f, n); }, ""));
+    CHECK_NOTHROW(check_order(f, n));
     CHECK(cost(m, f) < cost(m, id));
     CHECK(fiedler_order(std::vector<double>(1, 0.0), 1) == std::vector<int>{0});
-    // The sign: a weighted path runs along the input order, and so does its reversal.
+    // the sign: a weighted path runs along the input order, and so does its reversal
     std::vector<double> path(n * n, 0.0), rpath(n * n, 0.0);
     for (int p = 0; p + 1 < n; ++p) {
         const double w = 1.0 + 0.1 * p;
@@ -126,13 +142,18 @@ void primitives() {
     }
     CHECK(fiedler_order(path, n) == id);
     CHECK(fiedler_order(rpath, n) == id);
+}
+
+TEST_CASE("the Fiedler vector takes its canonical sign") {
     std::vector<double> back{0.3, 0.1, -0.1, -0.3};
     canonical_fiedler_sign(back);
     CHECK((back == std::vector<double>{-0.3, -0.1, 0.1, 0.3}));
     std::vector<double> mirror{-0.5, 0.5, 0.5, -0.5}; // Σ (i − c)·f_i = 0: the first largest becomes positive
     canonical_fiedler_sign(mirror);
     CHECK((mirror == std::vector<double>{0.5, -0.5, -0.5, 0.5}));
+}
 
+TEST_CASE("tied Fiedler components keep ascending index") {
     // Ties: groups measured from their first component, each in ascending index. The component
     // 1.0 fixes max|f|, so the tolerance is kFiedlerTieTol itself.
     const double t = kFiedlerTieTol;
@@ -146,16 +167,22 @@ void primitives() {
     CHECK(order_by_fiedler_vector({}).empty());
     CHECK((order_by_fiedler_vector({-0.7}) == std::vector<int>{0}));
     CHECK((order_by_fiedler_vector({0.0, 0.0, 0.0, 0.0}) == std::vector<int>{0, 1, 2, 3}));
+}
+
+TEST_CASE("an order that is not a permutation is refused") {
     CHECK(throws([] { check_order({0, 0, 1}, 3); }, "not a permutation"));
     CHECK(throws([] { check_order({0, 1}, 3); }, "not a permutation"));
     CHECK(throws([] { check_order({0, 1, 3}, 3); }, "not a permutation"));
+}
 
-    // A site-indexed array moved to the orbital order, against the loop written out above.
+TEST_CASE("a site-indexed array moves to the orbital order") {
+    // against the loop written out in by_hand
     const std::vector<int> order{2, 0, 3, 1};
     for (int ndim : {1, 2, 4})
         for (int width : {1, 2}) {
             if (ndim == 4 && width == 2)
                 continue;
+            CAPTURE(ndim, width);
             std::size_t size = 1;
             for (int d = 0; d < ndim; ++d)
                 size *= 4 * width;
@@ -167,8 +194,8 @@ void primitives() {
         }
 }
 
-void permutation_round_trip(const FCIDUMP& fd) {
-    std::printf("[reorder] integral permutation\n");
+TEST_CASE("permuting the integrals round-trips") {
+    const FCIDUMP fd = h4();
     const std::vector<int> order{2, 0, 3, 1};
     FCIDUMP p = fd;
     permute_orbitals(p, order);
@@ -180,16 +207,39 @@ void permutation_round_trip(const FCIDUMP& fd) {
     for (int k = 0; k < 4; ++k)
         inv[static_cast<std::size_t>(order[k])] = k;
     permute_orbitals(p, inv);
-    CHECK(p.h1e == fd.h1e && p.h2e == fd.h2e);
+    CHECK(p.h1e == fd.h1e);
+    CHECK(p.h2e == fd.h2e);
 }
 
-// (b) An explicit order is the unreordered solve of the integrals permuted by hand.
-void explicit_order(const FCIDUMP& fd, int n_elec, int two_sz, SymMode sym, const char* what) {
-    std::printf("[reorder] explicit order, %s\n", what);
+TEST_CASE("an explicit order is the unreordered session on integrals permuted by hand") {
+    struct Input {
+        const char* what;
+        const char* fixture;
+        bool uhf;
+        SymMode sym;
+        std::optional<int> two_sz; // the fixture's when empty
+    };
+    const Input in = GENERATE(Input{"H4 U(1)", "h4_sto3g.fcidump", false, SymMode::U1, {}},
+                              Input{"Li CAS(5,3) U(1)", "li_def2svp_cas53.fcidump", false, SymMode::U1, {}},
+                              Input{"Li CAS(5,3) unrestricted", "li_def2svp_cas53.fcidump", true, SymMode::U1, {}},
+                              Input{"H4 SU(2)", "h4_sto3g.fcidump", false, SymMode::SU2, 0},
+                              Input{"Li CAS(5,3) SU(2)", "li_def2svp_cas53.fcidump", false, SymMode::SU2, 1});
+    CAPTURE(in.what);
+    FCIDUMP fd = fixture(in.fixture);
+    const int n_elec = fd.nelec;
+    const int two_sz = in.two_sz.value_or(fd.ms2);
+    if (in.uhf) { // identical alpha and beta blocks: every block and axis is permuted
+        fd.uhf = true;
+        fd.h1b = fd.h1e;
+        fd.h2ab = fd.h2e;
+        fd.h2bb = fd.h2e;
+    }
+    const SymMode sym = in.sym;
+
     const int K = fd.norb;
     const std::vector<int> order = K == 4 ? std::vector<int>{2, 0, 3, 1} : std::vector<int>{3, 0, 4, 1, 2};
     check_order(order, K);
-    // An overlap matrix that is not symmetric, so a transposed pull-back would show.
+    // an overlap matrix that is not symmetric, so a transposed pull-back would show
     std::vector<double> w(static_cast<std::size_t>(K) * K);
     for (int i = 0; i < K; ++i)
         for (int j = 0; j < K; ++j)
@@ -206,7 +256,9 @@ void explicit_order(const FCIDUMP& fd, int n_elec, int two_sz, SymMode sym, cons
     CHECK(reordered.order() == order);
     CHECK(hand.order().empty());
     const bool su2 = sym == SymMode::SU2;
-    CHECK(hand.compute(kM, kSweeps) == reordered.compute(kM, kSweeps));
+    const double e_hand = hand.compute(kM, kSweeps);
+    const double e_reordered = reordered.compute(kM, kSweeps);
+    CHECK(e_hand == e_reordered);
     const RdmResults a = hand.rdms(), b = reordered.rdms();
     CHECK(b.dm1a == by_hand(a.dm1a, order, 2));
     CHECK(b.dm1b == by_hand(a.dm1b, order, 2));
@@ -225,13 +277,17 @@ void explicit_order(const FCIDUMP& fd, int n_elec, int two_sz, SymMode sym, cons
         CHECK(st.order == order);
         CHECK(hand.export_state().order.empty());
     }
-    // restart() takes the caller's integrals and permutes them like the constructor.
-    CHECK(reordered.restart(fd, kM, 2) == hand.restart(permuted, kM, 2));
+    // restart() takes the caller's integrals and permutes them like the constructor
+    const double e_reordered_restart = reordered.restart(fd, kM, 2);
+    const double e_hand_restart = hand.restart(permuted, kM, 2);
+    CHECK(e_reordered_restart == e_hand_restart);
 }
 
-// (c) The two derived orders, against the primitives they are defined by.
-void derived_orders(const FCIDUMP& fd, int n_elec, int two_sz) {
-    std::printf("[reorder] derived orders\n");
+TEST_CASE("the derived orders are those of their primitives") {
+    const char* name = GENERATE("h4_sto3g.fcidump", "li_def2svp_cas53.fcidump");
+    CAPTURE(name);
+    const FCIDUMP fd = fixture(name);
+    const int n_elec = fd.nelec, two_sz = fd.ms2;
     const int K = fd.norb;
     Session fied(fd, n_elec, two_sz, opts(ReorderMode::Fiedler));
     CHECK(fied.order() == fiedler_order(exchange_interaction_matrix(fd), K));
@@ -241,7 +297,7 @@ void derived_orders(const FCIDUMP& fd, int n_elec, int two_sz) {
     o.reorder.probe_sweeps = 4;
     o.reorder.probe_e_conv = 1e-6;
     Session mi(fd, n_elec, two_sz, o);
-    CHECK(!mi.order_fixed());
+    CHECK_FALSE(mi.order_fixed());
     CHECK(throws([&] { (void)mi.order(); }, "fiedler-mi"));
     CHECK(throws([&] { mi.trial_mps({}, kM, 2); }, "resolve_order"));
     Session probe(fd, n_elec, two_sz, opts());
@@ -254,17 +310,21 @@ void derived_orders(const FCIDUMP& fd, int n_elec, int two_sz) {
     CHECK(mi.order() == want); // fixed for the session's lifetime
     Session same(fd, n_elec, two_sz, opts(ReorderMode::Explicit, want));
     CHECK(same.compute(kM, kSweeps) == e);
-
-    // The probe bond: max(16, max_bond / 8), never above max_bond.
-    ReorderOptions r;
-    CHECK(reorder_probe_bond(r, 64) == 16 && reorder_probe_bond(r, 400) == 50 && reorder_probe_bond(r, 10) == 10);
-    r.probe_bond = 12;
-    CHECK(reorder_probe_bond(r, 64) == 12 && reorder_probe_bond(r, 10) == 10);
 }
 
-// The saves record the order, and continue only in it.
-void saves(const FCIDUMP& fd, int n_elec, int two_sz) {
-    std::printf("[reorder] saves\n");
+TEST_CASE("the probe bond is an eighth of max_bond between 16 and max_bond") {
+    ReorderOptions r;
+    CHECK(reorder_probe_bond(r, 64) == 16);
+    CHECK(reorder_probe_bond(r, 400) == 50);
+    CHECK(reorder_probe_bond(r, 10) == 10);
+    r.probe_bond = 12;
+    CHECK(reorder_probe_bond(r, 64) == 12);
+    CHECK(reorder_probe_bond(r, 10) == 10);
+}
+
+TEST_CASE("the saves record the order and continue only in it") {
+    const FCIDUMP fd = h4();
+    const int n_elec = fd.nelec, two_sz = fd.ms2;
     const std::vector<int> order{3, 1, 0, 2};
     namespace fs = std::filesystem;
     const fs::path dir = fs::temp_directory_path() / ("compop_reorder_" + std::to_string(::getpid()));
@@ -285,75 +345,47 @@ void saves(const FCIDUMP& fd, int n_elec, int two_sz) {
     fs::remove_all(dir);
 }
 
-// The restart key: a retained MPS is reusable only for the same chain, target, labels and flavour.
-void restart_key(const FCIDUMP& fd, int n_elec, int two_sz) {
-    std::printf("[reorder] restart key\n");
+TEST_CASE("a retained MPS restarts only the same chain target labels and flavour") {
+    const FCIDUMP fd = h4();
+    const int n_elec = fd.nelec, two_sz = fd.ms2;
     const int K = fd.norb;
     const std::vector<int> order{3, 1, 0, 2};
     Session a(fd, n_elec, two_sz, opts(ReorderMode::Explicit, order));
-    CHECK(!a.can_restart(RetainedKey{K, n_elec, two_sz, SymMode::U1, false, order}));
+    CHECK_FALSE(a.can_restart(RetainedKey{K, n_elec, two_sz, SymMode::U1, false, order}));
     a.compute(kM, kSweeps);
     CHECK(a.can_restart(RetainedKey{K, n_elec, two_sz, SymMode::U1, false, order}));
-    CHECK(!a.can_restart(RetainedKey{K, n_elec, two_sz, SymMode::U1, false, {}}));
-    CHECK(!a.can_restart(RetainedKey{K, n_elec, two_sz, SymMode::U1, true, order}));
-    CHECK(!a.can_restart(RetainedKey{K, n_elec, two_sz + 2, SymMode::U1, false, order}));
-    CHECK(!a.can_restart(RetainedKey{K, n_elec + 1, two_sz, SymMode::U1, false, order}));
-    CHECK(!a.can_restart(RetainedKey{K, n_elec, two_sz, SymMode::SU2, false, order}));
+    CHECK_FALSE(a.can_restart(RetainedKey{K, n_elec, two_sz, SymMode::U1, false, {}}));
+    CHECK_FALSE(a.can_restart(RetainedKey{K, n_elec, two_sz, SymMode::U1, true, order}));
+    CHECK_FALSE(a.can_restart(RetainedKey{K, n_elec, two_sz + 2, SymMode::U1, false, order}));
+    CHECK_FALSE(a.can_restart(RetainedKey{K, n_elec + 1, two_sz, SymMode::U1, false, order}));
+    CHECK_FALSE(a.can_restart(RetainedKey{K, n_elec, two_sz, SymMode::SU2, false, order}));
     Session b(fd, n_elec, two_sz, opts());
     b.compute(kM, kSweeps);
     CHECK(b.can_restart(RetainedKey{K, n_elec, two_sz, SymMode::U1, false, {}}));
     CHECK(b.can_restart(RetainedKey{K, n_elec, two_sz, SymMode::U1, false, {0, 1, 2, 3}})); // the identity
     b.cleanup();
-    CHECK(!b.can_restart(RetainedKey{K, n_elec, two_sz, SymMode::U1, false, {}}));
+    CHECK_FALSE(b.can_restart(RetainedKey{K, n_elec, two_sz, SymMode::U1, false, {}}));
     Session c(fd, n_elec, 0, opts(ReorderMode::Off, {}, SymMode::SU2));
     c.compute(kM, kSweeps);
     CHECK(c.can_restart(RetainedKey{K, n_elec, 0, SymMode::SU2, false, {}}));
-    CHECK(!c.can_restart(RetainedKey{K, n_elec, 0, SymMode::U1, false, {}}));
+    CHECK_FALSE(c.can_restart(RetainedKey{K, n_elec, 0, SymMode::U1, false, {}}));
 }
 
-} // namespace
+TEST_CASE("the SU(2) fiedler-mi order is the U(1) one") {
+    // a lossless probe: the singlet's mutual information is the same in both modes
+    const FCIDUMP fd = h4();
+    RunOptions o = opts(ReorderMode::FiedlerMi, {}, SymMode::SU2);
+    o.reorder.probe_bond = 16;
+    RunOptions u = o;
+    u.sym = SymMode::U1;
+    Session su2(fd, fd.nelec, 0, o), u1(fd, fd.nelec, 0, u);
+    su2.resolve_order(kM);
+    u1.resolve_order(kM);
+    CHECK(su2.order() == u1.order());
+}
 
-int main(int argc, char** argv) {
-    if (argc < 3) {
-        std::printf("usage: %s <h4 fcidump> <li cas(5,3) fcidump>\n", argv[0]);
-        return 2;
-    }
-    unsetenv("COMPOP_GPU");
-    unsetenv("COMPOP_OOC");
-    omp_set_num_threads(1);
-    const FCIDUMP h4 = read_fcidump(argv[1]);
-    const FCIDUMP li = read_fcidump(argv[2]);
-
-    primitives();
-    permutation_round_trip(h4);
-    explicit_order(h4, h4.nelec, h4.ms2, SymMode::U1, "H4 U(1)");
-    explicit_order(li, li.nelec, li.ms2, SymMode::U1, "Li CAS(5,3) U(1)");
-    FCIDUMP uhf = li; // identical alpha and beta blocks: every block and axis is permuted
-    uhf.uhf = true;
-    uhf.h1b = uhf.h1e;
-    uhf.h2ab = uhf.h2e;
-    uhf.h2bb = uhf.h2e;
-    explicit_order(uhf, li.nelec, li.ms2, SymMode::U1, "Li CAS(5,3) unrestricted");
-    explicit_order(h4, h4.nelec, 0, SymMode::SU2, "H4 SU(2)");
-    explicit_order(li, li.nelec, 1, SymMode::SU2, "Li CAS(5,3) SU(2)");
-    derived_orders(h4, h4.nelec, h4.ms2);
-    derived_orders(li, li.nelec, li.ms2);
-    saves(h4, h4.nelec, h4.ms2);
-    restart_key(h4, h4.nelec, h4.ms2);
-
-    // A lossless probe: the singlet's mutual information is the same in both modes.
-    std::printf("[reorder] SU(2) 'fiedler-mi'\n");
-    {
-        RunOptions o = opts(ReorderMode::FiedlerMi, {}, SymMode::SU2);
-        o.reorder.probe_bond = 16;
-        RunOptions u = o;
-        u.sym = SymMode::U1;
-        Session su2(h4, h4.nelec, 0, o), u1(h4, h4.nelec, 0, u);
-        su2.resolve_order(kM);
-        u1.resolve_order(kM);
-        CHECK(su2.order() == u1.order());
-    }
-    Session su2(h4, h4.nelec, 0, opts(ReorderMode::Fiedler, {}, SymMode::SU2));
-    CHECK(su2.order() == fiedler_order(exchange_interaction_matrix(h4), h4.norb));
-    return dmrg_test::summary();
+TEST_CASE("the SU(2) fiedler order is that of the exchange matrix") {
+    const FCIDUMP fd = h4();
+    Session su2(fd, fd.nelec, 0, opts(ReorderMode::Fiedler, {}, SymMode::SU2));
+    CHECK(su2.order() == fiedler_order(exchange_interaction_matrix(fd), fd.norb));
 }
