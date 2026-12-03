@@ -1,45 +1,9 @@
-# Catch2 3: an installed one (libcatch2-dev, as in CI and the DevContainer), else the release
-# archive pinned by its hash, which update-tools.yml moves. Built without the warnings and the
-# sanitizers of the project. 3.4 for DISCOVERY_MODE, the version of Ubuntu 24.04.
-include(FetchContent)
-FetchContent_Declare(
-  Catch2
-  URL
-    https://github.com/catchorg/Catch2/archive/refs/tags/v3.16.1.tar.gz
-  URL_HASH
-    SHA256=d16bd1b8b2364918bd472cb216394acb93bde6784890df0d91bccfb3f28d777d
-  DOWNLOAD_EXTRACT_TIMESTAMP TRUE
-  SYSTEM
-  EXCLUDE_FROM_ALL
-  FIND_PACKAGE_ARGS
-    3.4
-)
-FetchContent_MakeAvailable(Catch2)
-# an installed Catch2 puts its modules on the path itself
-if(catch2_SOURCE_DIR)
-  list(APPEND CMAKE_MODULE_PATH "${catch2_SOURCE_DIR}/extras")
-endif()
-include(Catch)
-
-# The tags of a test case that are its ctest label, for the presets that leave these labels out.
-set(
-  EXA_DMRG_CATCH_LABEL_TAGS
-  long
-  slow
-  heavy
-  tsan-race
-)
-
 # exa_dmrg_catch_test(<name> [ENVIRONMENT <var>=<value>...] [PROPERTIES <property> <value>...])
 #
-# The Catch2 test test_<name>.cpp: its executable test_<name>, and a ctest test per test case,
-# named <name>.<test case>. A case with one of the tags of EXA_DMRG_CATCH_LABEL_TAGS gets that
-# label (one such tag per case), and a case that calls SKIP() is reported as skipped. The cases
-# are listed when ctest runs, not at build time, so that the build never runs a test executable.
-# The executable reads the fixtures of tests/data through test_support.hpp.
-#
-# ENVIRONMENT sets the variables for every case. catch_discover_tests splits a property value at
-# its semicolons, so PROPERTIES takes the properties of one value only.
+# The Catch2 test test_<name>.cpp of the engine: its executable test_<name>, and a ctest test per
+# test case, named <name>.<test case> (exa_dmrg_catch_tests of cmake/CatchTests.cmake has the
+# labels, the skips, ENVIRONMENT and PROPERTIES). The executable reads the fixtures of tests/data
+# through test_support.hpp.
 function(exa_dmrg_catch_test name)
   cmake_parse_arguments(PARSE_ARGV 1 arg "" "" "ENVIRONMENT;PROPERTIES")
   set(target test_${name})
@@ -56,70 +20,12 @@ function(exa_dmrg_catch_test name)
       EXA_DMRG_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data"
   )
   exa_dmrg_configure_target(${target})
-
-  # One listing for the cases of each label tag that the source has, one for the others. Each
-  # listing is a list of test names, which the environment below needs.
-  file(READ "${CMAKE_CURRENT_SOURCE_DIR}/${target}.cpp" source)
-  set(untagged "")
-  set(lists "")
-  foreach(tag IN LISTS EXA_DMRG_CATCH_LABEL_TAGS)
-    string(APPEND untagged "~[${tag}]")
-    string(
-      FIND "${source}"
-      "[${tag}]"
-      at
-    )
-    if(at GREATER -1)
-      catch_discover_tests(
-        ${target}
-        TEST_SPEC "[${tag}]"
-        TEST_PREFIX "${name}."
-        TEST_LIST ${target}_${tag}
-        DISCOVERY_MODE PRE_TEST
-        PROPERTIES
-          LABELS ${tag}
-          SKIP_RETURN_CODE 4
-          ${arg_PROPERTIES}
-      )
-      list(APPEND lists ${target}_${tag})
-    endif()
-  endforeach()
-  catch_discover_tests(
+  exa_dmrg_catch_tests(
     ${target}
-    TEST_SPEC "${untagged}"
-    TEST_PREFIX "${name}."
-    TEST_LIST ${target}_untagged
-    DISCOVERY_MODE PRE_TEST
-    PROPERTIES
-      SKIP_RETURN_CODE 4
-      ${arg_PROPERTIES}
+    PREFIX "${name}."
+    ENVIRONMENT ${arg_ENVIRONMENT}
+    PROPERTIES ${arg_PROPERTIES}
   )
-  list(APPEND lists ${target}_untagged)
-
-  # ctest includes this file after the listings, which define the lists of names
-  if(arg_ENVIRONMENT)
-    set(
-      environment_file
-      "${CMAKE_CURRENT_BINARY_DIR}/${target}_environment.cmake"
-    )
-    set(content "")
-    foreach(list IN LISTS lists)
-      string(
-        APPEND content
-        "if(${list})\n"
-        "  set_tests_properties(\${${list}} PROPERTIES ENVIRONMENT [==[${arg_ENVIRONMENT}]==])\n"
-        "endif()\n"
-      )
-    endforeach()
-    file(WRITE "${environment_file}" "${content}")
-    set_property(
-      DIRECTORY
-      APPEND
-      PROPERTY
-        TEST_INCLUDE_FILES
-          "${environment_file}"
-    )
-  endif()
 endfunction()
 
 # The version string of the engine.

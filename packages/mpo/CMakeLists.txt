@@ -81,47 +81,57 @@ else()
 endif()
 
 # --- Tests (ctest label: mpo) ------------------------------------------------
-set(MPO_DATA ${CMAKE_CURRENT_SOURCE_DIR}/tests/data)
+# The C++ tests need Catch2, which the main build finds with EXA_DMRG_BUILD_TESTS.
+if(EXA_DMRG_BUILD_TESTS)
+  set(MPO_DATA ${CMAKE_CURRENT_SOURCE_DIR}/tests/data)
 
-function(mpo_test name)
-  add_executable(test_${name} tests/test_${name}.cpp)
-  target_include_directories(
-    test_${name}
-    PRIVATE
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests
-  )
-  target_link_libraries(test_${name} PRIVATE dmrg_mpo)
-  add_test(
-    NAME mpo_${name}
-    COMMAND
-      test_${name} ${ARGN}
-  )
-  set_tests_properties(
-    mpo_${name}
-    PROPERTIES
-      LABELS
-        mpo
-  )
-endfunction()
+  # The Catch2 test tests/test_<name>.cpp: a ctest test per test case, named mpo_<name>.<test case>,
+  # labelled mpo (exa_dmrg_catch_tests of cmake/CatchTests.cmake). It reads the fixtures of
+  # tests/data through tests/test_support.hpp.
+  function(mpo_test name)
+    add_executable(test_${name} tests/test_${name}.cpp)
+    target_include_directories(
+      test_${name}
+      PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests
+    )
+    target_link_libraries(
+      test_${name}
+      PRIVATE
+        dmrg_mpo
+        Catch2::Catch2WithMain
+    )
+    target_compile_definitions(
+      test_${name}
+      PRIVATE
+        EXA_DMRG_TEST_DATA_DIR="${MPO_DATA}"
+    )
+    exa_dmrg_catch_tests(
+      test_${name}
+      PREFIX "mpo_${name}."
+      LABELS mpo
+    )
+  endfunction()
 
-# MPS data structure: product states, quantum-number flow, overlap and norm.
-mpo_test(mps)
-# QC Hamiltonian MPO: algebra primitives, and the contraction equals the full H.
-mpo_test(mpo ${MPO_DATA}/h2_sto3g.fcidump ${MPO_DATA}/h4_sto3g.fcidump)
-# Analytic one-electron fork MPO against the full one-electron Hamiltonian.
-mpo_test(h1_mpo ${MPO_DATA}/h2_sto3g.fcidump ${MPO_DATA}/h4_sto3g.fcidump)
-# Bipartite maximum matching and minimum vertex cover (the optimal MPO build).
-mpo_test(bipartite)
-# Folded complementary-operator MPO: the contraction equals the full H with a compact bond.
-mpo_test(comp_mpo ${MPO_DATA}/h2_sto3g.fcidump ${MPO_DATA}/h4_sto3g.fcidump)
-# Consistent quantum numbers on the MPO bonds.
-mpo_test(mpo_qn ${MPO_DATA}/h2_sto3g.fcidump ${MPO_DATA}/h4_sto3g.fcidump)
-# MPO compression: lossless and bond-dimension reducing.
-mpo_test(mpo_compress ${MPO_DATA}/h2_sto3g.fcidump ${MPO_DATA}/h4_sto3g.fcidump)
-# Block-sparse engine: <det|H|det> against the dense full Hamiltonian.
-mpo_test(dmrg_bs ${MPO_DATA}/h4_sto3g.fcidump)
-# Two-site DMRG ground-state energy against PySCF FCI.
-mpo_test(dmrg ${MPO_DATA}/h2_sto3g.fcidump -1.137283834489 ${MPO_DATA}/h4_sto3g.fcidump -2.166387448635)
+  # MPS data structure: product states, quantum-number flow, overlap and norm.
+  mpo_test(mps)
+  # QC Hamiltonian MPO: algebra primitives, and the contraction equals the full H.
+  mpo_test(mpo)
+  # Analytic one-electron fork MPO against the full one-electron Hamiltonian.
+  mpo_test(h1_mpo)
+  # Bipartite maximum matching and minimum vertex cover (the optimal MPO build).
+  mpo_test(bipartite)
+  # Folded complementary-operator MPO: the contraction equals the full H with a compact bond.
+  mpo_test(comp_mpo)
+  # Consistent quantum numbers on the MPO bonds.
+  mpo_test(mpo_qn)
+  # MPO compression: lossless and bond-dimension reducing.
+  mpo_test(mpo_compress)
+  # Block-sparse engine: <det|H|det> against the dense full Hamiltonian.
+  mpo_test(dmrg_bs)
+  # Two-site DMRG ground-state energy against PySCF FCI.
+  mpo_test(dmrg)
+endif()
 
 if(TARGET _dmrg_mpo)
   set(MPO_PYTHONPATH "$<TARGET_FILE_DIR:_dmrg_mpo>")
