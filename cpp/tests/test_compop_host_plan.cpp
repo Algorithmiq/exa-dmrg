@@ -18,22 +18,23 @@
 // HostExecutor, which forms the shells on the host — matches the map-based apply_bs over the
 // materialized factors on a fixed random ψ to 1e-12 relative to max|σ|. The same holds for the
 // host plan over the materialized factors and for the plan replay, and the preconditioner
-// diagonal of the shells matches the materialized one. Host only, one rank.
-//
-// Usage: test_compop_host_plan <fcidump> <max block dim, 0: no cap>
+// diagonal of the shells matches the materialized one. Host only, one rank: N2/STO-3G with the
+// blocks capped at 32 states, H4/STO-3G lossless.
 
 #include <algorithm>
 #include <cmath>
-#include <cstdio>
 #include <cstdlib>
+#include <string>
 #include <vector>
+
+#include <catch2/catch_test_macros.hpp>
 
 #include "compop/core/fcidump.hpp"
 #include "compop/heff/comp.hpp"
 #include "compop/matvec/executor.hpp"
 #include "compop/store/renorm_block.hpp"
 #include "test_run.hpp"
-#include "test_util.hpp"
+#include "test_support.hpp"
 
 using namespace compop;
 using dmrg_test::test_run;
@@ -100,23 +101,16 @@ double max_diff(const DotBlockVec& a, const DotBlockVec& b) {
     return d;
 }
 
-} // namespace
-
-int main(int argc, char** argv) {
-    if (argc < 3) {
-        std::printf("usage: %s <fcidump> <max block dim, 0: no cap>\n", argv[0]);
-        return 2;
-    }
-    const FCIDUMP fd = read_fcidump(argv[1]);
-    const int cap = std::atoi(argv[2]);
+// Every bond of the chain of the fixture, with the blocks capped at `cap` states (0: no cap), and
+// both decompositions: the host paths against apply_bs.
+void check_host_plan(const std::string& fixture, int cap) {
+    const FCIDUMP fd = read_fcidump(exa_dmrg_test::data_file(fixture));
     const int K = fd.norb;
     const Integrals ints{&fd};
     const DenseMatrix none;
     const RenormBlock vac = init_vacuum_block(u1, complement(K, -1, -1));
     const double fill = static_cast<double>(fd.nelec) / K; // electrons per orbital
-    double worst = 0.0;
     long formed = 0;
-    int empty = 0; // bonds without a target-sector wavefunction
     for (int b = 0; b <= K - 2; ++b) {
         RenormBlock L = vac;
         if (b > 0) {
@@ -133,6 +127,7 @@ int main(int argc, char** argv) {
                               fill * (K - q));
         }
         for (const bool sys_normal : {true, false}) {
+            CAPTURE(b, sys_normal);
             CompMatvec oracle; // materialized factors
             oracle.build(
                 test_run(),
@@ -152,8 +147,7 @@ int main(int argc, char** argv) {
                         x = static_cast<double>(s % 20001) / 10000.0 - 1.0;
                     }
             const DotBlockVec ref = oracle.apply_bs(psi);
-            if (max_abs(ref) == 0.0)
-                ++empty;
+            CHECK(max_abs(ref) != 0.0); // the bond has a target-sector wavefunction
             const double scale = std::max(max_abs(ref), 1e-300);
             const DotBlockVec got = shells.apply(psi);
             const MatvecPlan plan = shells.make_host_plan();
@@ -163,28 +157,21 @@ int main(int argc, char** argv) {
             const double d_replay = max_diff(shells.apply_bs_via_plan(plan, psi), ref) / scale;
             const double d_diag =
                 max_diff(shells.diagonal(), oracle.diagonal()) / std::max(max_abs(oracle.diagonal()), 1e-300);
-            const double d = std::max({d_shell, d_mat, d_replay, d_diag});
-            worst = std::max(worst, d);
-            std::printf("bond %d %s ML %d MR %d: max|σ| %.3e, %zu forming entries · rel |σ_shell − σ_ref| %.3e · "
-                        "materialized %.3e · replay %.3e · diag %.3e\n",
-                        b,
-                        sys_normal ? "NC" : "CN",
-                        oracle.ML,
-                        oracle.MR,
-                        scale,
-                        plan.form.size(),
-                        d_shell,
-                        d_mat,
-                        d_replay,
-                        d_diag);
+            CHECK(d_shell <= 1e-12);
+            CHECK(d_mat <= 1e-12);
+            CHECK(d_replay <= 1e-12);
+            CHECK(d_diag <= 1e-12);
         }
     }
-    std::printf("worst relative deviation %.3e, %ld doubles formed on the host, %d empty bonds\n",
-                worst,
-                formed,
-                empty);
-    CHECK(worst <= 1e-12);
-    CHECK(formed > 0);
-    CHECK(empty == 0);
-    return dmrg_test::summary();
+    CHECK(formed > 0); // the host formed the shells
+}
+
+} // namespace
+
+TEST_CASE("the host plan matches apply_bs at every bond of N2 with capped blocks", "[heavy]") {
+    check_host_plan("n2_sto3g.fcidump", 32);
+}
+
+TEST_CASE("the host plan matches apply_bs at every bond of H4 without a cap") {
+    check_host_plan("h4_sto3g.fcidump", 0);
 }

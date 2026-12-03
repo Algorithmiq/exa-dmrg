@@ -25,16 +25,15 @@
 // their contract (the GEMMs into one U or V slot carry the colours 0, 1, ... in plan order), and the
 // host executor on the HostColour schedule reproduces the matvec. Some chains run in the other
 // contraction order (op(O^L) · Ψ first).
-//
-// Usage: test_compop_plan_chunks <fcidump>
 
 #include <algorithm>
 #include <cmath>
-#include <cstdio>
 #include <cstdlib>
 #include <map>
 #include <tuple>
 #include <vector>
+
+#include <catch2/catch_test_macros.hpp>
 
 #include "compop/core/fcidump.hpp"
 #include "compop/heff/comp.hpp"
@@ -42,7 +41,7 @@
 #include "compop/matvec/schedule.hpp"
 #include "compop/store/renorm_block.hpp"
 #include "test_run.hpp"
-#include "test_util.hpp"
+#include "test_support.hpp"
 
 using namespace compop;
 using dmrg_test::test_run;
@@ -237,17 +236,12 @@ bool host_schedule_ok(const MatvecPlan& plan) {
 
 } // namespace
 
-int main(int argc, char** argv) {
-    if (argc < 2) {
-        std::printf("usage: %s <fcidump>\n", argv[0]);
-        return 2;
-    }
-    const FCIDUMP fd = read_fcidump(argv[1]);
+TEST_CASE("the chunked plan reproduces the matvec within every U/V budget") {
+    const FCIDUMP fd = read_fcidump(exa_dmrg_test::data_file("n2_sto3g.fcidump"));
     const int K = fd.norb;
     const Integrals ints{&fd};
     const DenseMatrix none;
-    double worst = 0.0;
-    long over = 0, checked = 0, bad_schedules = 0, other = 0;
+    long checked = 0, other = 0;
     for (const int b : {2, K / 2, K - 4}) {
         RenormBlock L = init_renorm_block(u1, 0, ints, complement(K, 0, 0));
         for (int p = 1; p <= b - 1; ++p)
@@ -258,7 +252,6 @@ int main(int argc, char** argv) {
         for (const bool sys_normal : {true, false}) {
             CompMatvec fb;
             fb.build(test_run(), build_comp(test_run(), L, b, R, b + 1, ints, fd.nelec, fd.ms2, sys_normal, false));
-            const SZ target{fd.nelec, fd.ms2};
             DotBlockVec psi = fb.diagonal(); // any vector on the canonical structure
             unsigned long s = 0x9e3779b97f4a7c15UL + static_cast<unsigned long>(b);
             for (BlockVec& bv : psi.blk)
@@ -271,16 +264,18 @@ int main(int argc, char** argv) {
                     }
             const DenseMatrix ref = fb.apply_bs(psi).to_dense(u1, 4 * fb.ML, 4 * fb.MR);
             for (const long budget : {1L, 64L, 4096L, 65536L, 1L << 24}) {
+                INFO("bond " << b << (sys_normal ? " NC" : " CN") << " budget " << budget);
                 fb.set_chunk_budget(budget);
                 const MatvecPlan plan = fb.make_device_plan();
-                const double d = maxdiff(fb.apply_bs_via_plan(plan, psi).to_dense(u1, 4 * fb.ML, 4 * fb.MR), ref);
-                worst = std::max(worst, d);
-                bad_schedules += schedule_ok(plan) && host_schedule_ok(plan) ? 0 : 1;
+                CAPTURE(plan.chunks.size());
+                CHECK(maxdiff(fb.apply_bs_via_plan(plan, psi).to_dense(u1, 4 * fb.ML, 4 * fb.MR), ref) < 1e-10);
+                CHECK(schedule_ok(plan));
+                CHECK(host_schedule_ok(plan));
                 for (const MatvecPlan::G1& e : plan.g1)
                     other += e.op_left ? 1 : 0;
                 const HostExecutor hx(plan);
                 const DotBlockVec hs = plan.psi.unpack(hx.apply(plan.psi.pack(psi)));
-                worst = std::max(worst, maxdiff(hs.to_dense(u1, 4 * fb.ML, 4 * fb.MR), ref));
+                CHECK(maxdiff(hs.to_dense(u1, 4 * fb.ML, 4 * fb.MR), ref) < 1e-10);
                 // extents: a chunk above the budget must be a single term — recognisable as a chunk
                 // whose entries all come from one term; the plan does not record terms, so the check
                 // is the weaker one that no chunk exceeds the budget by more than the bond's largest
@@ -289,29 +284,14 @@ int main(int argc, char** argv) {
                 const long single = 2L * fb.ML * fb.MR;
                 for (const MatvecPlan::Chunk& c : plan.chunks) {
                     ++checked;
-                    if (c.u_used > budget + single || c.v_used > budget + single)
-                        ++over;
+                    CHECK(c.u_used <= budget + single);
+                    CHECK(c.v_used <= budget + single);
                 }
-                if (d > 1e-10)
-                    std::printf("  bond %d %s budget %ld: chunks %zu  max|plan − apply_bs| = %.3e\n",
-                                b,
-                                sys_normal ? "NC" : "CN",
-                                budget,
-                                plan.chunks.size(),
-                                d);
             }
             fb.set_chunk_budget(0);
         }
     }
-    std::printf("  %ld chunks checked, %ld above budget + one term; worst plan deviation %.3e; %ld stage-1 GEMMs "
-                "in the other order\n",
-                checked,
-                over,
-                worst,
-                other);
-    CHECK(worst < 1e-10);
+    // some stage-1 GEMMs run in the other contraction order
+    CAPTURE(checked);
     CHECK(other > 0);
-    CHECK(over == 0);
-    CHECK(bad_schedules == 0);
-    return dmrg_test::summary();
 }
