@@ -243,7 +243,8 @@ See the result:
   and comments on the pull request ([setup](/developer-guide/going-open-source))
 
 The C++ code has its own tests in `cpp/tests/`, which `EXA_DMRG_BUILD_TESTS=ON just build` builds in
-the build tree of the extension, and `just test-cpp` runs with `ctest`.
+the build tree of the extension, and `just test-cpp` runs with `ctest`. New ones are Catch2 tests
+([Writing a C++ test](/developer-guide/cpp#writing-a-c-test)).
 The job `coverage` measures the coverage of the C++ code from these tests and the Python tests.
 The jobs `asan-ubsan`, `asan-ubsan-python`, `tsan` and `clang-tidy` of `qa.yml` run the sanitizers
 and clang-tidy when a pull request changes the C++ code, and `sonarqube` runs SonarQube on the
@@ -340,7 +341,8 @@ should be placed right before the method.
 1. `@pytest.mark.slow`: the test takes long on the GPU runner. The fast tier of the GPU job
 and the GPU test of the wheels outside the nightly run and the releases leave it out (see
 [Test tiers](#test-tiers)), so keep a faster
-test of the same path unmarked. A C++ test gets the ctest label `slow` for the same reason.
+test of the same path unmarked. A C++ test gets the ctest label `slow` (the tag `[slow]` of a
+Catch2 test case) for the same reason.
 1. `@pytest.mark.skip("[Message]")`: skip the test. In place of `[Message]` you
 should write the reason why the test is skipped. Please use this mark **only if
 absolutely necessary**.
