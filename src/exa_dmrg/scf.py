@@ -32,7 +32,7 @@ from .pyscf.fcisolver import (
     default_scratch_root,
 )
 from .pyscf.guess import Guess, build_trial, looks_like_ci_guess
-from .pyscf.shortcuts import DMRGCASCI, DMRGSCF, _install
+from .pyscf.shortcuts import DMRGCASCI, DMRGSCF, _install, enable_internal_rotation
 from .pyscf.spin import _is_unrestricted, _spin_square_parts, spin_square
 from .pyscf.sync import (
     _MIXED,
@@ -54,6 +54,7 @@ __all__ = [
     "DMRGCI",
     "DMRGSCF",
     "analyze_convergence",
+    "enable_internal_rotation",
     "rdm_energy_residual",
     "spin_square",
     "sync_orbitals",

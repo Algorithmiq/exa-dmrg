@@ -95,19 +95,21 @@ by default:
 ``mc.verbose >= 4`` additionally measures ⟨S²⟩ every macroiteration — ``want_s2 = False``
 skips it.
 
-``fcisolver`` holds ``DMRGCI``, ``shortcuts`` the two constructors, ``sync`` the hooks that
-keep every rank on rank 0's orbitals, ``spin`` the ⟨S²⟩ of the whole CAS wavefunction,
-``guess`` the CI starting guess and ``root_token`` the ``ci`` token PySCF holds. What is not the
-fcisolver contract lives beside this package: ``exa_dmrg.launch`` and ``exa_dmrg.reorder`` (no
-pyscf at all), ``exa_dmrg.state`` (the MPS and the CI conversion) and ``exa_dmrg.analysis``
-(``analyze_convergence``, ``rdm_energy_residual``).
+``fcisolver`` holds ``DMRGCI``, ``shortcuts`` the two constructors and
+``enable_internal_rotation``, ``sync`` the hooks that keep every rank on rank 0's orbitals,
+``spin`` the ⟨S²⟩ of the whole CAS wavefunction, ``guess`` the CI starting guess,
+``root_token`` the ``ci`` token PySCF holds and ``ucasscf_grad`` the ``UCASSCF`` nuclear
+gradient, which works with any fcisolver. What is not the fcisolver contract lives beside this
+package: ``exa_dmrg.launch`` and ``exa_dmrg.reorder`` (no pyscf at all), ``exa_dmrg.state``
+(the MPS and the CI conversion) and ``exa_dmrg.analysis`` (``analyze_convergence``,
+``rdm_energy_residual``).
 """
 
 from __future__ import annotations
 
 from .fcisolver import DMRGCI
 from .root_token import RootToken
-from .shortcuts import DMRGCASCI, DMRGSCF
+from .shortcuts import DMRGCASCI, DMRGSCF, enable_internal_rotation
 from .spin import spin_square
 from .sync import sync_orbitals
 
@@ -116,6 +118,7 @@ __all__ = [
     "DMRGCI",
     "DMRGSCF",
     "RootToken",
+    "enable_internal_rotation",
     "spin_square",
     "sync_orbitals",
 ]

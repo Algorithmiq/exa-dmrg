@@ -21,9 +21,12 @@ from __future__ import annotations
 
 import os
 import tempfile
+import types
 from typing import TYPE_CHECKING, Any
 
+import numpy as np
 from pyscf import lib, mcscf, scf
+from pyscf.mcscf import mc1step
 
 from .fcisolver import DMRGCI, CASObject
 from .spin import _is_unrestricted
@@ -35,7 +38,7 @@ if TYPE_CHECKING:
 
     from exa_dmrg.state.mps import Mps
 
-__all__ = ["DMRGCASCI", "DMRGSCF"]
+__all__ = ["DMRGCASCI", "DMRGSCF", "enable_internal_rotation"]
 
 
 def _install(
@@ -95,7 +98,7 @@ def DMRGSCF(
     DMRG-CASSCF usually wants ``mc.internal_rotation = True`` when the active space
     is not fully optimized, and a modest ``mc.max_cycle_macro`` because by default
     every macroiteration is a fresh DMRG run — ``mc.fcisolver.mps_restart = True``
-    is what removes that cost.
+    is what removes that cost. A ``UCASSCF`` needs `enable_internal_rotation` first.
     """
     if isinstance(mf, scf.uhf.UHF):
         mc = mcscf.UCASSCF(mf, norb, nelec, **kwargs)
@@ -128,6 +131,63 @@ def DMRGCASCI(
     else:
         mc = mcscf.CASCI(mf, norb, nelec, **kwargs)
     return _install(mc, mf.mol, max_bond, e_conv, **(solver_kwargs or {}))
+
+
+def enable_internal_rotation(mc: CASObject) -> CASObject:
+    """Lets a ``UCASSCF`` run with ``mc.internal_rotation = True``, which PySCF refuses.
+
+    Binds to ``mc`` alone a ``uniq_var_indices`` that adds the active-active rotations, the
+    restricted ``CASSCF`` mask, and sets the ``scale_restoration`` that ``UCASSCF`` lacks.
+    The flag itself is left to the caller::
+
+        mc = DMRGSCF(umf, 6, (4, 2), max_bond=64)
+        enable_internal_rotation(mc)
+        mc.internal_rotation = True
+        mc.kernel()
+
+    Args:
+        mc: a ``UCASSCF`` object.
+
+    Returns:
+        ``mc``. Calling it again changes nothing.
+
+    Raises:
+        TypeError: ``mc`` is restricted, where PySCF supports the flag, or has no orbital
+            optimization (``UCASCI``).
+    """
+    if isinstance(mc.ncore, (int, np.integer)):
+        raise TypeError(
+            "restricted CASSCF supports internal_rotation already: set mc.internal_rotation = True"
+        )
+    if not hasattr(mc, "uniq_var_indices"):
+        raise TypeError(
+            "%s does not optimize orbitals; internal_rotation needs a UCASSCF"
+            % type(mc).__name__
+        )
+
+    def uniq_var_indices(
+        self: CASObject, nmo: int, ncore: int, ncas: int, frozen: object
+    ) -> np.ndarray:
+        # umc1step's mask with mc1step's internal_rotation line.
+        nocc = ncore + ncas
+        mask = np.zeros((nmo, nmo), dtype=bool)
+        mask[ncore:nocc, :ncore] = True
+        mask[nocc:, :nocc] = True
+        if self.internal_rotation:
+            mask[ncore:nocc, ncore:nocc][np.tril_indices(ncas, -1)] = True
+        if frozen is not None:
+            if isinstance(frozen, (int, np.integer)):
+                mask[:frozen] = mask[:, :frozen] = False
+            else:
+                frozen = np.asarray(frozen)
+                mask[frozen] = mask[:, frozen] = False
+        return mask
+
+    mc.uniq_var_indices = types.MethodType(uniq_var_indices, mc)
+    # mc1step.rotate_orb_cc reads it when it rescales a step; only the restricted class has it.
+    if not hasattr(mc, "scale_restoration"):
+        mc.scale_restoration = mc1step.CASSCF.scale_restoration
+    return mc
 
 
 if __name__ == "__main__":
