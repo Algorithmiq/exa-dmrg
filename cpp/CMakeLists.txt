@@ -24,7 +24,13 @@ exa_dmrg_configure_target(compop)
 add_subdirectory(include/compop)
 add_subdirectory(src/compop)
 
-if(SKBUILD)
+# scikit-build-core builds the extension; the preset sonar configures it for its compile commands
+option(
+  EXA_DMRG_BUILD_BINDINGS
+  "Configure the extension outside scikit-build-core (needs nanobind_DIR)"
+  OFF
+)
+if(SKBUILD OR EXA_DMRG_BUILD_BINDINGS)
   add_subdirectory(bindings)
 endif()
 

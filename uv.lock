@@ -579,7 +579,7 @@ wheels = [
 [[package]]
 name = "exa-dmrg"
 source = { editable = "." }
-default-groups = ["cpp-analysis", "dev", "docs", "test"]
+default-groups = ["bindings", "cpp-analysis", "dev", "docs", "test"]
 dependencies = [
     { name = "mpi4py" },
     { name = "nanobind-backend" },
@@ -602,6 +602,9 @@ quimb = [
 ]
 
 [package.dev-dependencies]
+bindings = [
+    { name = "nanobind" },
+]
 cpp-analysis = [
     { name = "clang-tidy" },
     { name = "gcovr" },
@@ -655,6 +658,7 @@ requires-dist = [
 provides-extras = ["gpu", "quimb"]
 
 [package.metadata.requires-dev]
+bindings = [{ name = "nanobind", specifier = ">=3.1,<4" }]
 cpp-analysis = [
     { name = "clang-tidy", specifier = "==23.1.4" },
     { name = "gcovr", specifier = "==8.8" },
