@@ -16,22 +16,30 @@
 // sweep for restricted ones, and the paths that are not spin-adapted refuse it (never a silent
 // U(1) run).
 
-#include <cstdio>
 #include <stdexcept>
 #include <string>
+
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_floating_point.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 
 #include "compop/core/fcidump.hpp"
 #include "compop/core/symmetry.hpp"
 #include "compop/sweep/driver.hpp"
-#include "test_util.hpp"
+#include "test_support.hpp"
 
 using namespace compop;
+using Catch::Matchers::ContainsSubstring;
+using Catch::Matchers::WithinAbs;
 
 namespace {
 
-std::string run(const FCIDUMP& fd, SymMode sym) {
-    RunOptions o;
-    o.sym = sym;
+FCIDUMP h4() {
+    return read_fcidump(exa_dmrg_test::data_file("h4_sto3g.fcidump"));
+}
+
+// The message of the runtime error a run of one sweep at M = 16 raises, empty when it runs through.
+std::string error_of(const FCIDUMP& fd, const RunOptions& o) {
     try {
         run_dmrg(fd, fd.nelec, fd.ms2, /*max_bond=*/16, /*n_sweeps=*/1, o);
     }
@@ -43,76 +51,60 @@ std::string run(const FCIDUMP& fd, SymMode sym) {
 
 } // namespace
 
-int main(int argc, char** argv) {
-    if (argc < 2) {
-        std::printf("usage: %s h4.fcidump\n", argv[0]);
-        return 1;
-    }
-    FCIDUMP fd = read_fcidump(argv[1]);
+TEST_CASE("SU(2) mode runs the spin-adapted sweep on restricted integrals") {
+    // its energy is gated elsewhere
+    RunOptions o;
+    o.sym = SymMode::SU2;
+    CHECK(error_of(h4(), o).empty());
+}
 
-    // Restricted integrals, "su2": the spin-adapted sweep runs (its energy is gated elsewhere).
-    const std::string msg = run(fd, SymMode::SU2);
-    std::printf("  su2 on restricted H4: %s\n", msg.empty() ? "(ran through)" : msg.c_str());
-    CHECK(msg.empty());
-    // The paths that are not spin-adapted refuse the mode instead of running U(1).
-    {
-        RunOptions g;
-        g.sym = SymMode::SU2;
-        g.noise = {1e-4};
-        bool threw = false;
-        try {
-            run_dmrg(fd, fd.nelec, fd.ms2, 16, 1, g);
-        }
-        catch (const std::runtime_error& e) {
-            threw = std::string(e.what()).find("not available in SU(2) mode yet") != std::string::npos;
-        }
-        CHECK(threw);
-    }
-    // Out-of-core paging is spin-adapted: the paged run equals the in-core one.
-    {
-        RunOptions g;
-        g.sym = SymMode::SU2;
-        g.n_threads = 1;
-        const double e_ram = run_dmrg(fd, fd.nelec, fd.ms2, 16, 1, g).energy;
-        g.ooc = true;
-        const double e_ooc = run_dmrg(fd, fd.nelec, fd.ms2, 16, 1, g).energy;
-        std::printf("  su2 out of core: %.10f (in core %.10f)\n", e_ooc, e_ram);
-        CHECK_CLOSE(e_ooc, e_ram, 1e-9);
-    }
+TEST_CASE("the paths that are not spin-adapted refuse SU(2) mode") {
+    RunOptions o;
+    o.sym = SymMode::SU2;
+    o.noise = {1e-4};
+    CHECK_THAT(error_of(h4(), o), ContainsSubstring("not available in SU(2) mode yet"));
+}
 
-    // Unrestricted integrals refuse the mode before anything runs.
+TEST_CASE("an out-of-core SU(2) run equals the in-core one") {
+    const FCIDUMP fd = h4();
+    RunOptions o;
+    o.sym = SymMode::SU2;
+    o.n_threads = 1;
+    const double e_ram = run_dmrg(fd, fd.nelec, fd.ms2, 16, 1, o).energy;
+    o.ooc = true;
+    const double e_ooc = run_dmrg(fd, fd.nelec, fd.ms2, 16, 1, o).energy;
+    CHECK_THAT(e_ooc, WithinAbs(e_ram, 1e-9));
+}
+
+TEST_CASE("unrestricted integrals refuse SU(2) mode") {
+    // before anything runs
+    FCIDUMP fd = h4();
     fd.uhf = true;
-    const std::string umsg = run(fd, SymMode::SU2);
-    CHECK(umsg.find("restricted integrals") != std::string::npos);
+    RunOptions o;
+    o.sym = SymMode::SU2;
+    CHECK_THAT(error_of(fd, o), ContainsSubstring("restricted integrals"));
+}
 
-    // The mode names round-trip, and anything else is refused by name.
+TEST_CASE("the mode names round-trip and any other name is refused") {
     CHECK(std::string(sym_mode_name(SymMode::U1)) == "u1");
     CHECK(std::string(sym_mode_name(SymMode::SU2)) == "su2");
     CHECK(sym_mode_from_name("su2") == SymMode::SU2);
     CHECK(sym_mode_from_name("u1") == SymMode::U1);
-    {
-        bool threw = false;
-        try {
-            (void)sym_mode_from_name("sz");
-        }
-        catch (const std::runtime_error& e) {
-            threw = std::string(e.what()).find("expected \"u1\" or \"su2\"") != std::string::npos;
-        }
-        CHECK(threw);
+    std::string msg;
+    try {
+        (void)sym_mode_from_name("sz");
     }
-    // Setting the unrestricted mode by hand is refused: the integrals decide it.
-    {
-        RunOptions o;
-        o.sym = SymMode::UHF_U1;
-        bool threw = false;
-        try {
-            run_dmrg(fd, fd.nelec, fd.ms2, 16, 1, o);
-        }
-        catch (const std::runtime_error& e) {
-            threw = std::string(e.what()).find("the integrals decide that") != std::string::npos;
-        }
-        CHECK(threw);
+    catch (const std::runtime_error& e) {
+        msg = e.what();
     }
+    CHECK_THAT(msg, ContainsSubstring("expected \"u1\" or \"su2\""));
+}
 
-    return dmrg_test::summary();
+TEST_CASE("the unrestricted mode cannot be set by hand") {
+    // the integrals decide it
+    FCIDUMP fd = h4();
+    fd.uhf = true;
+    RunOptions o;
+    o.sym = SymMode::UHF_U1;
+    CHECK_THAT(error_of(fd, o), ContainsSubstring("the integrals decide that"));
 }
