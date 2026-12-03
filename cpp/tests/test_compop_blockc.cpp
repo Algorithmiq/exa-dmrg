@@ -12,12 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Gate: the block-sparse truncation matrix BlockC (the C / MPS
-// tensor stored as 4 dot-slices) round-trips a sector-pure dense C bit-for-bit, for both the sys
-// (row = l*4+c1) and env (row = c*M_block+r) layouts. A real decimation's C is sector-pure per
-// column (sector_vecs diagonalizes per QN sector), which is exactly what this exercises.
+// The block-sparse truncation matrix BlockC (the C / MPS tensor stored as 4 dot-slices) round-trips
+// a sector-pure dense C bit for bit, for both the sys (row = l*4+c1) and env (row = c*M_block+r)
+// layouts. A real decimation's C is sector-pure per column (sector_vecs diagonalizes per QN sector),
+// which is what this exercises.
 //
-// It gates BOTH directions, which are different claims:
+// It checks both directions, which are different claims:
 //   dense -> block -> dense   the reconstruction is faithful;
 //   block -> dense -> block   an EXPORTED BlockC re-imports to the IDENTICAL object, structure
 //                             included -- the export/trial exchange format. That one compares
@@ -26,14 +26,13 @@
 //                             structure, and a trial chain renormalizes against the STRUCTURE.
 //                             Getting it wrong is silent -- the shapes still line up and the sweep
 //                             still runs, against a basis that merely resembles the exported one.
-//
-// Usage: test_compop_blockc <fcidump>
 
 #include <algorithm>
 #include <cmath>
-#include <cstdio>
 #include <string>
 #include <vector>
+
+#include <catch2/catch_test_macros.hpp>
 
 #include "compop/core/fcidump.hpp"
 #include "compop/core/matrix.hpp"
@@ -41,15 +40,14 @@
 #include "compop/heff/comp.hpp"
 #include "compop/store/renorm_block.hpp"
 #include "test_run.hpp"
+#include "test_support.hpp"
 
 using namespace compop;
 using dmrg_test::test_run;
 
 namespace {
 const SymmetryRules& u1 = symmetry_rules(SymMode::U1);
-} // namespace
 
-namespace {
 std::vector<int> complement(int K, int lo, int hi) {
     std::vector<int> v;
     for (int o = 0; o < K; ++o)
@@ -143,76 +141,76 @@ DenseMatrix sector_pure_C(const std::vector<SZ>& qn, unsigned long& seed) {
                 C(r, m) = rnd();
     return C;
 }
+
+// The two C of a bond of N2/STO-3G and the dot-extended bases they live on.
+struct BondC {
+    int b = 0;
+    DenseMatrix Cs, Ce;
+    std::vector<SZ> qs, qe;
+    int ML = 0, MR = 0;
+};
+
+// Every bond's synthetic C, built once per process.
+const std::vector<BondC>& bonds() {
+    static const std::vector<BondC> all = [] {
+        const FCIDUMP fd = read_fcidump(exa_dmrg_test::data_file("n2_sto3g.fcidump"));
+        const int K = fd.norb;
+        const Integrals ints{&fd};
+        const DenseMatrix none;
+        const int Mmax = 24;
+        std::vector<BondC> v;
+        for (int b = 1; b <= K - 3; ++b) {
+            RenormBlock L = init_renorm_block(u1, 0, ints, complement(K, 0, 0));
+            for (int p = 1; p <= b - 1; ++p)
+                L = cap_block(grow_renorm(test_run(), L, p, ints, complement(K, 0, p), none), Mmax);
+            RenormBlock Rb = init_renorm_block(u1, K - 1, ints, complement(K, K - 1, K - 1));
+            for (int q = K - 2; q >= b + 2; --q)
+                Rb = cap_block(grow_renorm_left(test_run(), Rb, q, ints, complement(K, q, K - 1), none), Mmax);
+
+            const CompH fh = build_comp(test_run(), L, b, Rb, b + 1, ints, fd.nelec, fd.ms2);
+            unsigned long seed = 7001u + static_cast<unsigned long>(b);
+            BondC c;
+            c.b = b;
+            // sys: rows = (l,c1) over the 4*M_L dot-extended basis qL = fh.sys.qn
+            c.Cs = sector_pure_C(fh.sys.qn, seed);
+            // env: rows = (c2,r) over the 4*M_R dot-extended basis qR = fh.env.qn
+            c.Ce = sector_pure_C(fh.env.qn, seed);
+            c.qs = fh.sys.qn;
+            c.qe = fh.env.qn;
+            c.ML = fh.ML;
+            c.MR = fh.MR;
+            v.push_back(std::move(c));
+        }
+        return v;
+    }();
+    return all;
+}
 } // namespace
 
-int main(int argc, char** argv) {
-    if (argc < 2) {
-        std::printf("usage: %s <fcidump>\n", argv[0]);
-        return 2;
+TEST_CASE("dense to block to dense is bit-identical on both layouts") {
+    REQUIRE(!bonds().empty());
+    for (const BondC& c : bonds()) {
+        CAPTURE(c.b);
+        CHECK(maxdiff(blockc_from_dense(c.Cs, c.qs, c.ML, /*sysSide=*/true).to_dense(), c.Cs) == 0.0);
+        CHECK(maxdiff(blockc_from_dense(c.Ce, c.qe, c.MR, /*sysSide=*/false).to_dense(), c.Ce) == 0.0);
     }
-    const FCIDUMP fd = read_fcidump(argv[1]);
-    const int K = fd.norb;
-    const Integrals ints{&fd};
-    const DenseMatrix none;
-    const int Mmax = 24;
-    int failures = 0;
+}
 
-    for (int b = 1; b <= K - 3; ++b) {
-        RenormBlock L = init_renorm_block(u1, 0, ints, complement(K, 0, 0));
-        for (int p = 1; p <= b - 1; ++p)
-            L = cap_block(grow_renorm(test_run(), L, p, ints, complement(K, 0, p), none), Mmax);
-        RenormBlock Rb = init_renorm_block(u1, K - 1, ints, complement(K, K - 1, K - 1));
-        for (int q = K - 2; q >= b + 2; --q)
-            Rb = cap_block(grow_renorm_left(test_run(), Rb, q, ints, complement(K, q, K - 1), none), Mmax);
-
-        const CompH fh = build_comp(test_run(), L, b, Rb, b + 1, ints, fd.nelec, fd.ms2);
-        unsigned long seed = 7001u + b;
-
-        // sys: rows = (l,c1) over the 4*M_L dot-extended basis qL = fh.sys.qn.
-        const DenseMatrix Cs = sector_pure_C(fh.sys.qn, seed);
-        const BlockC bcs = blockc_from_dense(Cs, fh.sys.qn, fh.ML, /*sysSide=*/true);
-        const double ds = maxdiff(bcs.to_dense(), Cs);
-        // env: rows = (c2,r) over the 4*M_R dot-extended basis qR = fh.env.qn.
-        const DenseMatrix Ce = sector_pure_C(fh.env.qn, seed);
-        const BlockC bce = blockc_from_dense(Ce, fh.env.qn, fh.MR, /*sysSide=*/false);
-        const double de = maxdiff(bce.to_dense(), Ce);
-
-        // block -> dense -> block: the §2b export/trial direction. `qn` and blockDim are exactly the
-        // metadata the exchange format carries alongside the dense matrix, so this re-import is the
-        // one trial_mps() will perform on a chain that came from outside the engine.
-        std::string wsys = "-", wenv = "-";
-        const bool rs = bc_identical(bcs,
-                                     blockc_from_dense(bcs.to_dense(),
-                                                       fh.sys.qn,
-                                                       fh.ML,
-                                                       /*sysSide=*/true),
-                                     wsys);
-        const bool re = bc_identical(bce,
-                                     blockc_from_dense(bce.to_dense(),
-                                                       fh.env.qn,
-                                                       fh.MR,
-                                                       /*sysSide=*/false),
-                                     wenv);
-
-        std::printf("bond %d: sys C %dx%d roundtrip=%.1e reimport=%s | "
-                    "env C %dx%d roundtrip=%.1e reimport=%s\n",
-                    b,
-                    Cs.rows(),
-                    Cs.cols(),
-                    ds,
-                    rs ? "exact" : wsys.c_str(),
-                    Ce.rows(),
-                    Ce.cols(),
-                    de,
-                    re ? "exact" : wenv.c_str());
-        if (ds != 0.0 || de != 0.0 || !rs || !re)
-            ++failures;
+// The export/trial direction: `qn` and blockDim are the metadata the exchange format carries
+// alongside the dense matrix, so this re-import is the one trial_mps() performs on a chain that came
+// from outside the engine.
+TEST_CASE("an exported BlockC re-imports to the identical object") {
+    REQUIRE(!bonds().empty());
+    for (const BondC& c : bonds()) {
+        CAPTURE(c.b);
+        const BlockC bcs = blockc_from_dense(c.Cs, c.qs, c.ML, /*sysSide=*/true);
+        std::string wsys = "-";
+        const bool rs = bc_identical(bcs, blockc_from_dense(bcs.to_dense(), c.qs, c.ML, /*sysSide=*/true), wsys);
+        const BlockC bce = blockc_from_dense(c.Ce, c.qe, c.MR, /*sysSide=*/false);
+        std::string wenv = "-";
+        const bool re = bc_identical(bce, blockc_from_dense(bce.to_dense(), c.qe, c.MR, /*sysSide=*/false), wenv);
+        CAPTURE(wsys, wenv);
+        CHECK(rs);
+        CHECK(re);
     }
-
-    if (failures == 0) {
-        std::printf("test_compop_blockc: OK\n");
-        return 0;
-    }
-    std::printf("FAIL\n");
-    return 1;
 }
