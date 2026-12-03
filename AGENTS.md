@@ -143,7 +143,7 @@ The `justfile` has the commands that developers and CI run: `just --list` shows 
 
 ```bash
 just build --all-groups --no-group cu12 --no-group cu13 --all-extras  # `uv sync` with these arguments
-just test -m "not slow"  # fast tests; drop -m for the whole suite
+just test -m "not slow"  # as the GPU job's fast tier; drop -m for the whole suite
 just lint  # every prek hook on all files
 just typecheck  # ty alone
 just fmt  # the safe fixes of ruff check, then ruff format
