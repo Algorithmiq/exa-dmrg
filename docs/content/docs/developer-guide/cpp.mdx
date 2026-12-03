@@ -18,7 +18,7 @@ platform serves Python 3.11 and later. That needs nanobind's [split mode](#split
 | `cmake/CatchTests.cmake` | Catch2 and the registration of the C++ tests (see [Writing a C++ test](#writing-a-c-test)). |
 | `cpp/CMakeLists.txt`, `cpp/include/compop/`, `cpp/src/compop/` | The engine `compop`, the C++ library without Python. Every directory has a `CMakeLists.txt` that adds its own files to the target with `target_sources`: the public headers to the file set `headers` (base `cpp/include`), the sources, and the headers private to the engine to the file set `private_headers` (base `cpp/src`). A new file goes in the `CMakeLists.txt` of its directory. |
 | `cpp/bindings/module.cpp` | The nanobind module `_core`, with the docstrings. scikit-build-core builds it; the option `EXA_DMRG_BUILD_BINDINGS` of `cpp/CMakeLists.txt` configures it without scikit-build-core, for the compile commands of SonarQube. |
-| `cpp/tests/` | The C++ tests: [Catch2](https://github.com/catchorg/Catch2) tests (see [Writing a C++ test](#writing-a-c-test)), and the plain programs not moved to Catch2 yet. |
+| `cpp/tests/` | The C++ tests, on [Catch2](https://github.com/catchorg/Catch2) (see [Writing a C++ test](#writing-a-c-test)). |
 | `src/exa_dmrg/_core.pyi` | The type stub of the module. Generated: don't edit it. |
 | `src/exa_dmrg/__init__.py` | The public API. It re-exports the names of `_core`, so the API reference documents them. |
 | `tests/test_compiled.py` | The Python tests of the module. |
@@ -174,11 +174,8 @@ both call `exa_dmrg_catch_tests` of `cmake/CatchTests.cmake`.
 The test executables take the options of Catch2: `--list-tests`, a test case or a tag to run, and
 `--reporter junit`, for example `build/cpp-tests/cpp/tests/test_fcidump --list-tests`.
 
-Most tests are still plain programs that return non-zero when a check of `cpp/tests/test_util.hpp`
-(`CHECK`, `CHECK_CLOSE`) fails, registered with `add_test` and their arguments. They move to
-Catch2 a few at a time ([#134](https://github.com/Algorithmiq/exa-dmrg/issues/134)). One of them
-that skips prints `SKIP:`, which the `SKIP_REGULAR_EXPRESSION` at the end of
-`cpp/tests/CMakeLists.txt` reports as skipped.
+A multi-rank gate that skips, for a launcher that doesn't work or a missing device, prints `SKIP:`,
+which the `SKIP_REGULAR_EXPRESSION` at the end of `cpp/tests/CMakeLists.txt` reports as skipped.
 
 ## Sanitizers and clang-tidy
 
