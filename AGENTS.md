@@ -45,7 +45,7 @@ ignore it with `# noqa: S...` and the reason.
 - New behaviour comes with tests, including its edge cases. Keep a test to a few seconds. Mark it
   `@pytest.mark.slow` only when it takes long on the GPU runner and a faster test checks the same
   path on the device: the fast tier of the GPU job leaves it out. A C++ test gets the ctest label
-  `slow` for the same reason. `docs/content/docs/developer-guide/testing.mdx` has the details.
+  `slow` (the tag `[slow]` of a Catch2 test case) for the same reason. `docs/content/docs/developer-guide/testing.mdx` has the details.
 - **Run `just lint` and the relevant tests (`just test`) before pushing, and fix every
   finding.** `lint.yml` runs the same hooks, so a skipped lint is a red PR. The hooks include
   the ty type checker: `just typecheck` runs it alone, in the project environment. Fix the
@@ -111,8 +111,9 @@ ignore it with `# noqa: S...` and the reason.
   `target_sources` (headers in the file sets `headers` and `private_headers`), and the parent only
   calls `add_subdirectory`: a new file goes in the `CMakeLists.txt` of its directory.
 - The compiled extension `exa_dmrg._core` is built by scikit-build-core and CMake from `cpp/`: the
-  engine, the nanobind bindings (`cpp/bindings/module.cpp`) and the C++ tests (`cpp/tests`, plain
-  executables run by ctest, with the multi-rank gates that `tests/mpi_gate.py` launches). Its type
+  engine, the nanobind bindings (`cpp/bindings/module.cpp`) and the C++ tests (`cpp/tests`, run
+  by ctest, with the multi-rank gates that `tests/mpi_gate.py` launches). A new C++ test is a
+  Catch2 test registered with `exa_dmrg_catch_test`; the older ones are plain executables. Its type
   stub, `src/exa_dmrg/_core.pyi`, is generated and committed: after changing `module.cpp`,
   regenerate it (`just stub`), or `lint.yml` fails. `docs/content/docs/developer-guide/cpp.mdx`
   has the details.

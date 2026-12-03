@@ -1,7 +1,129 @@
-# C++ smoke test (trivial, no framework).
-add_executable(test_core test_core.cpp)
-target_link_libraries(test_core PRIVATE compop)
-add_test(NAME core_smoke COMMAND test_core)
+# Catch2 3: an installed one (libcatch2-dev, as in CI and the DevContainer), else the release
+# archive pinned by its hash, which update-tools.yml moves. Built without the warnings and the
+# sanitizers of the project. 3.4 for DISCOVERY_MODE, the version of Ubuntu 24.04.
+include(FetchContent)
+FetchContent_Declare(
+  Catch2
+  URL
+    https://github.com/catchorg/Catch2/archive/refs/tags/v3.16.1.tar.gz
+  URL_HASH
+    SHA256=d16bd1b8b2364918bd472cb216394acb93bde6784890df0d91bccfb3f28d777d
+  DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+  SYSTEM
+  EXCLUDE_FROM_ALL
+  FIND_PACKAGE_ARGS
+    3.4
+)
+FetchContent_MakeAvailable(Catch2)
+# an installed Catch2 puts its modules on the path itself
+if(catch2_SOURCE_DIR)
+  list(APPEND CMAKE_MODULE_PATH "${catch2_SOURCE_DIR}/extras")
+endif()
+include(Catch)
+
+# The tags of a test case that are its ctest label, for the presets that leave these labels out.
+set(
+  EXA_DMRG_CATCH_LABEL_TAGS
+  long
+  slow
+  heavy
+  tsan-race
+)
+
+# exa_dmrg_catch_test(<name> [ENVIRONMENT <var>=<value>...] [PROPERTIES <property> <value>...])
+#
+# The Catch2 test test_<name>.cpp: its executable test_<name>, and a ctest test per test case,
+# named <name>.<test case>. A case with one of the tags of EXA_DMRG_CATCH_LABEL_TAGS gets that
+# label (one such tag per case), and a case that calls SKIP() is reported as skipped. The cases
+# are listed when ctest runs, not at build time, so that the build never runs a test executable.
+# The executable reads the fixtures of tests/data through test_support.hpp.
+#
+# ENVIRONMENT sets the variables for every case. catch_discover_tests splits a property value at
+# its semicolons, so PROPERTIES takes the properties of one value only.
+function(exa_dmrg_catch_test name)
+  cmake_parse_arguments(PARSE_ARGV 1 arg "" "" "ENVIRONMENT;PROPERTIES")
+  set(target test_${name})
+  add_executable(${target} ${target}.cpp)
+  target_link_libraries(
+    ${target}
+    PRIVATE
+      compop
+      Catch2::Catch2WithMain
+  )
+  target_compile_definitions(
+    ${target}
+    PRIVATE
+      EXA_DMRG_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data"
+  )
+  exa_dmrg_configure_target(${target})
+
+  # One listing for the cases of each label tag that the source has, one for the others. Each
+  # listing is a list of test names, which the environment below needs.
+  file(READ "${CMAKE_CURRENT_SOURCE_DIR}/${target}.cpp" source)
+  set(untagged "")
+  set(lists "")
+  foreach(tag IN LISTS EXA_DMRG_CATCH_LABEL_TAGS)
+    string(APPEND untagged "~[${tag}]")
+    string(
+      FIND "${source}"
+      "[${tag}]"
+      at
+    )
+    if(at GREATER -1)
+      catch_discover_tests(
+        ${target}
+        TEST_SPEC "[${tag}]"
+        TEST_PREFIX "${name}."
+        TEST_LIST ${target}_${tag}
+        DISCOVERY_MODE PRE_TEST
+        PROPERTIES
+          LABELS ${tag}
+          SKIP_RETURN_CODE 4
+          ${arg_PROPERTIES}
+      )
+      list(APPEND lists ${target}_${tag})
+    endif()
+  endforeach()
+  catch_discover_tests(
+    ${target}
+    TEST_SPEC "${untagged}"
+    TEST_PREFIX "${name}."
+    TEST_LIST ${target}_untagged
+    DISCOVERY_MODE PRE_TEST
+    PROPERTIES
+      SKIP_RETURN_CODE 4
+      ${arg_PROPERTIES}
+  )
+  list(APPEND lists ${target}_untagged)
+
+  # ctest includes this file after the listings, which define the lists of names
+  if(arg_ENVIRONMENT)
+    set(
+      environment_file
+      "${CMAKE_CURRENT_BINARY_DIR}/${target}_environment.cmake"
+    )
+    set(content "")
+    foreach(list IN LISTS lists)
+      string(
+        APPEND content
+        "if(${list})\n"
+        "  set_tests_properties(\${${list}} PROPERTIES ENVIRONMENT [==[${arg_ENVIRONMENT}]==])\n"
+        "endif()\n"
+      )
+    endforeach()
+    file(WRITE "${environment_file}" "${content}")
+    set_property(
+      DIRECTORY
+      APPEND
+      PROPERTY
+        TEST_INCLUDE_FILES
+          "${environment_file}"
+    )
+  endif()
+endfunction()
+
+# The version string of the engine.
+exa_dmrg_catch_test(core)
 
 # The capability check's reading of the CUDA architecture lists (header-only, no GPU needed).
 add_executable(test_cuda_arch test_cuda_arch.cpp)
@@ -13,28 +135,12 @@ add_executable(test_mpi_vendor test_mpi_vendor.cpp)
 target_link_libraries(test_mpi_vendor PRIVATE compop)
 add_test(NAME mpi_vendor COMMAND test_mpi_vendor)
 
-# FCIDUMP reader test (hand-written tiny fixture).
-add_executable(test_fcidump test_fcidump.cpp)
-target_link_libraries(test_fcidump PRIVATE compop)
-add_test(
-  NAME fcidump
-  COMMAND
-    test_fcidump ${PROJECT_SOURCE_DIR}/tests/data/tiny.fcidump
-)
+# The FCIDUMP reader, on a hand-written file and on one that PySCF wrote (H2/STO-3G).
+exa_dmrg_catch_test(fcidump)
+exa_dmrg_catch_test(fcidump_pyscf)
 
-# FCIDUMP reader test against a real PySCF-written file (H2/STO-3G).
-add_executable(test_fcidump_pyscf test_fcidump_pyscf.cpp)
-target_link_libraries(test_fcidump_pyscf PRIVATE compop)
-add_test(
-  NAME fcidump_pyscf
-  COMMAND
-    test_fcidump_pyscf ${PROJECT_SOURCE_DIR}/tests/data/h2_sto3g.fcidump
-)
-
-# SZ quantum-number test (header-only type).
-add_executable(test_quantum_number test_quantum_number.cpp)
-target_link_libraries(test_quantum_number PRIVATE compop)
-add_test(NAME quantum_number COMMAND test_quantum_number)
+# SZ quantum numbers (header-only type).
+exa_dmrg_catch_test(quantum_number)
 
 # Wigner symbols and the recoupling scalars vs the Python oracle's exact values.
 add_executable(test_wigner test_wigner.cpp)
@@ -305,15 +411,7 @@ target_link_libraries(test_linalg PRIVATE compop)
 add_test(NAME linalg COMMAND test_linalg)
 
 # Full many-body Hamiltonian vs PySCF FCI (validates integrals + fermion signs).
-add_executable(test_full_hamiltonian test_full_hamiltonian.cpp)
-target_link_libraries(test_full_hamiltonian PRIVATE compop)
-add_test(
-  NAME full_hamiltonian
-  COMMAND
-    test_full_hamiltonian ${PROJECT_SOURCE_DIR}/tests/data/h2_sto3g.fcidump
-    -1.137283834489 ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump
-    -2.166387448635
-)
+exa_dmrg_catch_test(full_hamiltonian)
 
 # Explicit operator construction (JW signs, integrals, block H) vs second quantization + FCI.
 add_executable(test_compop_ops test_compop_ops.cpp)
@@ -327,18 +425,12 @@ add_test(
 
 # Factorized complementary-operator H (NC partition) reconstructs
 # the true many-body H on an L|R split (validates S,P,Q, the µ-enumeration and all
-# fermion signs). Checked on H2 and H4.
-add_executable(test_compop_factorized test_compop_factorized.cpp)
-target_link_libraries(test_compop_factorized PRIVATE compop)
-add_test(
-  NAME compop_factorized_h2
-  COMMAND
-    test_compop_factorized ${PROJECT_SOURCE_DIR}/tests/data/h2_sto3g.fcidump
-)
-add_test(
-  NAME compop_factorized_h4
-  COMMAND
-    test_compop_factorized ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump
+# fermion signs). Checked on H2 and H4, with one BLAS thread (see the end of this file).
+exa_dmrg_catch_test(
+  compop_factorized
+  ENVIRONMENT
+    OMP_NUM_THREADS=1
+    MKL_NUM_THREADS=1
 )
 
 # Blocking recursion (grow_block) reproduces explicit operators +
@@ -465,13 +557,7 @@ add_test(
 # The same RDMs on the device path (grouped sandwich on the GPU, gpu + out-of-core + A/B offload),
 # every element cross-checked against the per-element reference, once with the automatic batch
 # budget and once with a 1 MB budget so the batch boundaries are exercised. Skips without CUDA.
-add_executable(test_compop_rdm_gpu test_compop_rdm_gpu.cpp)
-target_link_libraries(test_compop_rdm_gpu PRIVATE compop)
-add_test(
-  NAME compop_rdm_gpu
-  COMMAND
-    test_compop_rdm_gpu ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump
-)
+exa_dmrg_catch_test(compop_rdm_gpu)
 # The S-split placement: parts tile every key, keep its cost, fill the least loaded ranks first.
 add_executable(test_compop_s_split test_compop_s_split.cpp)
 target_link_libraries(test_compop_s_split PRIVATE compop)
@@ -1625,8 +1711,6 @@ set_tests_properties(
 set_tests_properties(
   compop_matvec_h2
   compop_matvec_h4
-  compop_factorized_h2
-  compop_factorized_h4
   compop_truncate
   compop_sweep
   compop_bsmatvec_h4
@@ -1670,7 +1754,6 @@ set_tests_properties(
   compop_gpu
   compop_gpu_renorm
   gpu_resident
-  compop_rdm_gpu
   compop_sweep_gpu
   compop_sweep_gpu_rolling
   compop_sweep_gpu_mpi2
@@ -1748,25 +1831,18 @@ add_test(NAME compop_gpu_layout COMMAND test_compop_gpu_layout)
 # What the session does with its inputs: the noise schedule leaves the final sweep clean, the
 # spin-traced RDMs are the sums of the spin blocks, and above one rank every rank takes rank 0's
 # integrals (restricted and unrestricted) and a disagreement about the active space raises on all.
-add_executable(test_compop_session_inputs test_compop_session_inputs.cpp)
-target_link_libraries(test_compop_session_inputs PRIVATE compop)
-add_test(
-  NAME compop_session_inputs
-  COMMAND
-    test_compop_session_inputs ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump
-)
-set_tests_properties(
+# The case tagged [mpi] skips on one rank; the gate runs every case on two.
+exa_dmrg_catch_test(
   compop_session_inputs
-  PROPERTIES
-    ENVIRONMENT
-      "OMP_NUM_THREADS=1;MKL_NUM_THREADS=1"
+  ENVIRONMENT
+    OMP_NUM_THREADS=1
+    MKL_NUM_THREADS=1
 )
 add_test(
   NAME compop_session_inputs_mpi2
   COMMAND
     ${COMPOP_MPI_GATE} --np 2 --timeout 300 --
-    $<TARGET_FILE:test_compop_session_inputs>
-    ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump
+    $<TARGET_FILE:test_compop_session_inputs> --order decl
 )
 set_tests_properties(
   compop_session_inputs_mpi2
