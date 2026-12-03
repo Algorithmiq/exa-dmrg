@@ -26,14 +26,21 @@
 //  (d) The Clebsch-Gordan range check: orthogonality holds at its limits, and an uncoupling past
 //      them throws.
 
+#include <array>
 #include <cmath>
-#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <vector>
+
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+#include <catch2/matchers/catch_matchers_exception.hpp>
+#include <catch2/matchers/catch_matchers_floating_point.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 
 #include "compop/api/session.hpp"
 #include "compop/core/fcidump.hpp"
@@ -46,17 +53,18 @@
 #include "compop/sweep/driver.hpp"
 #include "compop/sweep/retained.hpp"
 #include "test_run.hpp"
-#include "test_util.hpp"
+#include "test_support.hpp"
 
 using namespace compop;
+using Catch::Matchers::ContainsSubstring;
+using Catch::Matchers::MessageMatches;
+using Catch::Matchers::WithinAbs;
 using dmrg_test::test_run;
 
 namespace {
+
 const SymmetryRules& u1 = symmetry_rules(SymMode::U1);
 const SymmetryRules& su2 = symmetry_rules(SymMode::SU2);
-} // namespace
-
-namespace {
 
 // The dense U(1) matrix of the spherical component q (doubled) of a reduced rank-k operator:
 //   <N' S' M' i'| T^k_q |N S M i> = <S M; k q | S' M'> · <N' S' i' || T^k || N S i>
@@ -223,7 +231,7 @@ int check_block(const RenormBlock& X, const char* label) {
     CHECK(got.dim() == want.dim());
     CHECK(got.qn == want.qn);
     CHECK(got.e.orbs == want.e.orbs);
-    CHECK(got.cre.size() == want.cre.size() && got.des.size() == want.des.size());
+    CHECK((got.cre.size() == want.cre.size() && got.des.size() == want.des.size()));
     int n = 0;
     bool ok = true;
     for (std::size_t i = 0; i < got.cre.size() && i < want.cre.size(); ++i)
@@ -233,8 +241,7 @@ int check_block(const RenormBlock& X, const char* label) {
         }
     ok = ok && same_store(got.A, want.A) && same_store(got.B, want.B);
     n += static_cast<int>(got.A.m.size() + got.B.m.size());
-    if (!ok)
-        std::printf("  %s: the block-sparse uncoupling differs from the dense one\n", label);
+    INFO(label << ": the block-sparse uncoupling against the dense one");
     CHECK(ok);
     return n;
 }
@@ -352,13 +359,26 @@ double rayleigh(const DenseMatrix& H, const std::vector<double>& v, double ecore
     return vhv / vv + ecore;
 }
 
+// A truncated SU(2) run of N2/STO-3G (M = 6) and the chain it retains.
+struct N2Run {
+    N2Run() : fd(read_fcidump(exa_dmrg_test::data_file("n2_sto3g.fcidump"))) {
+        RunOptions so;
+        so.sym = SymMode::SU2;
+        run_dmrg(fd, fd.nelec, 0, 6, 2, so, &st);
+    }
+    FCIDUMP fd;
+    RetainedState st;
+};
+
 // (c) for one target: the lossless U(1) state against the uncoupled lossless SU(2) one.
-void uncoupled_state(const FCIDUMP& fd, int n_elec, int two_s, const char* label) {
+void check_uncoupled_state(const std::string& fixture, int two_s) {
+    const FCIDUMP fd = read_fcidump(exa_dmrg_test::data_file(fixture));
+    const int n_elec = fd.nelec;
     RunOptions o;
     o.n_threads = 1;
-    Session u1(fd, n_elec, two_s, o);
-    const double e_u1 = u1.compute(64, 4);
-    const state::Mps a = u1.export_state();
+    Session u1s(fd, n_elec, two_s, o);
+    const double e_u1 = u1s.compute(64, 4);
+    const state::Mps a = u1s.export_state();
     RetainedState st;
     RunOptions so;
     so.sym = SymMode::SU2;
@@ -374,129 +394,104 @@ void uncoupled_state(const FCIDUMP& fd, int n_elec, int two_s, const char* label
     for (std::size_t i = 0; i < va.size(); ++i)
         dot += va[i] * vb[i];
     const double ea = rayleigh(H, va, fd.ecore), eb = rayleigh(H, vb, fd.ecore);
-    std::printf("  %s: E_U1 %.12f  E_SU2 %.12f  |<u1|uncouple(su2)>| %.15f (dense %.15f)  <b|b> %.15f\n"
-                "      U(1) energy of the uncoupled state %.12f (dE %.1e), of the U(1) state %.12f (dE %.1e)\n",
-                label,
-                e_u1,
-                e_su2,
-                std::fabs(ov),
-                std::fabs(dot),
-                nb,
-                eb,
-                eb - e_su2,
-                ea,
-                ea - e_u1);
+    CAPTURE(e_u1, e_su2, ov, dot, nb, ea, eb);
     CHECK(std::fabs(ov) >= 1.0 - 1e-10);
-    CHECK_CLOSE(std::fabs(dot), std::fabs(ov), 1e-12);
-    CHECK_CLOSE(nb, 1.0, 1e-10);
-    CHECK_CLOSE(ea, e_u1, 1e-10); // the contraction itself, on the state it was not built for
-    CHECK_CLOSE(eb, e_su2, 1e-10);
-    CHECK_CLOSE(e_su2, e_u1, 1e-9);
+    CHECK_THAT(std::fabs(dot), WithinAbs(std::fabs(ov), 1e-12));
+    CHECK_THAT(nb, WithinAbs(1.0, 1e-10));
+    CHECK_THAT(ea, WithinAbs(e_u1, 1e-10)); // the contraction itself, on the state it was not built for
+    CHECK_THAT(eb, WithinAbs(e_su2, 1e-10));
+    CHECK_THAT(e_su2, WithinAbs(e_u1, 1e-9));
 }
 
 } // namespace
 
-int main(int argc, char** argv) {
-    if (argc < 3) {
-        std::printf("usage: %s h4.fcidump n2.fcidump [li_cas53.fcidump]\n", argv[0]);
-        return 1;
-    }
-    // a lossless grown block {0, 1, 2}
+TEST_CASE("the block-sparse uncoupling of a lossless H4 block is the dense one bit for bit") {
+    // the grown block {0, 1, 2}
+    const FCIDUMP h4 = read_fcidump(exa_dmrg_test::data_file("h4_sto3g.fcidump"));
+    const Integrals ints{&h4};
+    RenormBlock Y;
     {
-        const FCIDUMP h4 = read_fcidump(argv[1]);
-        const Integrals ints{&h4};
-        RenormBlock Y;
-        {
-            const RenormBlock X = init_renorm_block(su2, 0, ints, {1, 2, 3});
-            const CoupledBasis cb = couple(su2, X.secs, X.dim(), true);
-            const RenormBlock X1 = grow_su2(X, 1, ints, {2, 3}, blockc_identity_su2(cb, X.secs), true, true);
-            const CoupledBasis cb1 = couple(su2, X1.secs, X1.dim(), true);
-            Y = grow_su2(X1, 2, ints, {3}, blockc_identity_su2(cb1, X1.secs), true, true);
+        const RenormBlock X = init_renorm_block(su2, 0, ints, {1, 2, 3});
+        const CoupledBasis cb = couple(su2, X.secs, X.dim(), true);
+        const RenormBlock X1 = grow_su2(X, 1, ints, {2, 3}, blockc_identity_su2(cb, X.secs), true, true);
+        const CoupledBasis cb1 = couple(su2, X1.secs, X1.dim(), true);
+        Y = grow_su2(X1, 2, ints, {3}, blockc_identity_su2(cb1, X1.secs), true, true);
+    }
+    const int n = check_block(Y, "H4 {0,1,2}");
+    CAPTURE(n);
+}
+
+TEST_CASE("the block-sparse uncoupling of every block of a truncated N2 run is the dense one bit for bit") {
+    const N2Run run;
+    int nb = 0, n = 0;
+    for (const std::vector<RenormBlock>* side : {&run.st.Lblk, &run.st.Rblk})
+        for (const RenormBlock& X : *side) {
+            if (X.dim() == 0)
+                continue;
+            n += check_block(X, "N2 block");
+            ++nb;
         }
-        const int n = check_block(Y, "H4 {0,1,2}");
-        std::printf("  lossless H4 block {0,1,2}: %d operators bit-identical\n", n);
-    }
-    // every block a truncated run retains
-    {
-        const FCIDUMP n2 = read_fcidump(argv[2]);
-        RetainedState st;
-        RunOptions so;
-        so.sym = SymMode::SU2;
-        run_dmrg(n2, n2.nelec, 0, 6, 2, so, &st);
-        int nb = 0, n = 0;
-        for (const std::vector<RenormBlock>* side : {&st.Lblk, &st.Rblk})
-            for (const RenormBlock& X : *side) {
-                if (X.dim() == 0)
+    CAPTURE(nb, n);
+    CHECK(nb > 0);
+}
+
+TEST_CASE("uncoupling commutes with growing along a truncated N2 chain") {
+    // both sides of the retained chain, grown in U(1) through the uncoupled isometries
+    const N2Run run;
+    const bool sys = GENERATE(true, false);
+    CAPTURE(sys);
+    int ops = 0;
+    const double d = grow_commutation(run.fd, run.st, sys, ops);
+    CAPTURE(ops, d);
+    CHECK(ops > 0);
+    CHECK(d < 1e-12);
+}
+
+TEST_CASE("the uncoupled lossless SU(2) ground state of H4 is the U(1) one") {
+    // the singlet and the triplet
+    const int two_s = GENERATE(0, 2);
+    CAPTURE(two_s);
+    check_uncoupled_state("h4_sto3g.fcidump", two_s);
+}
+
+TEST_CASE("the uncoupled lossless SU(2) ground state of Li is the U(1) one", "[heavy]") {
+    // the CAS(5,3) doublet
+    check_uncoupled_state("li_def2svp_cas53.fcidump", 1);
+}
+
+TEST_CASE("the Clebsch-Gordan coefficients are orthogonal at the limits of the precise range") {
+    double worst = 0.0;
+    const auto ortho = [&](int j1, int j2, int M) {
+        for (int J = std::abs(j1 - j2); J <= j1 + j2; J += 2)
+            for (int Jp = J; Jp <= j1 + j2; Jp += 2) {
+                if (std::abs(M) > J || !cg_precise(j1, j2, J, M) || !cg_precise(j1, j2, Jp, M))
                     continue;
-                n += check_block(X, "N2 block");
-                ++nb;
+                double sum = 0.0;
+                for (int m1 = -j1; m1 <= j1; m1 += 2)
+                    sum += clebsch_gordan(j1, m1, j2, M - m1, J, M) * clebsch_gordan(j1, m1, j2, M - m1, Jp, M);
+                worst = std::fmax(worst, std::fabs(sum - (J == Jp ? 1.0 : 0.0)));
             }
-        std::printf("  N2 M = 6: %d blocks, %d operators bit-identical\n", nb, n);
-        CHECK(nb > 0);
-        // (b) uncoupling commutes with growing, along both sides of the retained chain
-        for (const bool sys : {true, false}) {
-            int ops = 0;
-            const double d = grow_commutation(n2, st, sys, ops);
-            std::printf("  N2 M = 6, %s chain grown in U(1) through the uncoupled isometries: %d operators, max "
-                        "deviation %.2e\n",
-                        sys ? "system" : "environment",
-                        ops,
-                        d);
-            CHECK(ops > 0);
-            CHECK(d < 1e-12);
-        }
-    }
-    // (c) the uncoupled state against the U(1) one
-    {
-        const FCIDUMP h4 = read_fcidump(argv[1]);
-        uncoupled_state(h4, h4.nelec, 0, "H4 singlet");
-        uncoupled_state(h4, h4.nelec, 2, "H4 triplet");
-        if (argc > 3) {
-            const FCIDUMP li = read_fcidump(argv[3]);
-            uncoupled_state(li, li.nelec, 1, "Li CAS(3,5) doublet");
-        }
-    }
-    // (d) the Clebsch-Gordan range: orthogonality at the limits, and a refusal past them
-    {
-        double worst = 0.0;
-        const auto ortho = [&](int j1, int j2, int M) {
-            for (int J = std::abs(j1 - j2); J <= j1 + j2; J += 2)
-                for (int Jp = J; Jp <= j1 + j2; Jp += 2) {
-                    if (std::abs(M) > J || !cg_precise(j1, j2, J, M) || !cg_precise(j1, j2, Jp, M))
-                        continue;
-                    double sum = 0.0;
-                    for (int m1 = -j1; m1 <= j1; m1 += 2)
-                        sum += clebsch_gordan(j1, m1, j2, M - m1, J, M) * clebsch_gordan(j1, m1, j2, M - m1, Jp, M);
-                    worst = std::fmax(worst, std::fabs(sum - (J == Jp ? 1.0 : 0.0)));
-                }
-        };
-        ortho(kCgPreciseTwoJ, 1, 1);
-        ortho(kCgPreciseTwoJ, 4, 0);
-        ortho(kCgPreciseGeneralTwoJ, kCgPreciseGeneralTwoJ, 0);
-        ortho(kCgPreciseGeneralTwoJ, kCgPreciseGeneralTwoJ - 1, 1);
-        std::printf("  Clebsch-Gordan orthogonality at the precise range's limits: max deviation %.2e\n", worst);
-        CHECK(worst < 1e-12);
-        CHECK(cg_precise(kCgPreciseTwoJ, 1, kCgPreciseTwoJ - 1, 1)
-              && !cg_precise(kCgPreciseTwoJ + 2, 1, kCgPreciseTwoJ + 1, 1));
-        CHECK(cg_precise(30, 30, 40, 40) && !cg_precise(30, 30, 40, 0));
-        // an isometry whose block sector has 2S beyond the range
-        BlockC c;
-        c.blockSecs = {SecRange{SZ{170, kCgPreciseTwoJ + 2}, 0, 1}};
-        c.keptSecs = {SecRange{SZ{171, kCgPreciseTwoJ + 3}, 0, 1}};
-        c.blockDim = c.keptDim = 1;
-        c.sysSide = true;
-        c.slice[1].bra = {0};
-        c.slice[1].ket = {0};
-        c.slice[1].blk = {DenseMatrix(1, 1, 1.0)};
-        bool refused = false;
-        try {
-            (void)uncouple(c);
-        }
-        catch (const std::runtime_error& e) {
-            refused = std::string(e.what()).find("precision") != std::string::npos;
-        }
-        std::printf("  an isometry at 2S = %d: %s\n", kCgPreciseTwoJ + 2, refused ? "refused" : "ACCEPTED");
-        CHECK(refused);
-    }
-    return dmrg_test::summary();
+    };
+    ortho(kCgPreciseTwoJ, 1, 1);
+    ortho(kCgPreciseTwoJ, 4, 0);
+    ortho(kCgPreciseGeneralTwoJ, kCgPreciseGeneralTwoJ, 0);
+    ortho(kCgPreciseGeneralTwoJ, kCgPreciseGeneralTwoJ - 1, 1);
+    CAPTURE(worst);
+    CHECK(worst < 1e-12);
+    CHECK((cg_precise(kCgPreciseTwoJ, 1, kCgPreciseTwoJ - 1, 1)
+           && !cg_precise(kCgPreciseTwoJ + 2, 1, kCgPreciseTwoJ + 1, 1)));
+    CHECK((cg_precise(30, 30, 40, 40) && !cg_precise(30, 30, 40, 0)));
+}
+
+TEST_CASE("an isometry past the precise Clebsch-Gordan range is refused") {
+    // its block sector has 2S beyond the range
+    BlockC c;
+    c.blockSecs = {SecRange{SZ{170, kCgPreciseTwoJ + 2}, 0, 1}};
+    c.keptSecs = {SecRange{SZ{171, kCgPreciseTwoJ + 3}, 0, 1}};
+    c.blockDim = c.keptDim = 1;
+    c.sysSide = true;
+    c.slice[1].bra = {0};
+    c.slice[1].ket = {0};
+    c.slice[1].blk = {DenseMatrix(1, 1, 1.0)};
+    CHECK_THROWS_MATCHES((void)uncouple(c), std::runtime_error, MessageMatches(ContainsSubstring("precision")));
 }
