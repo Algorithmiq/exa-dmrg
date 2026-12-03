@@ -17,20 +17,18 @@
 // U/V and window budgets, the ledger left), the other decisions against the values the engine's rules
 // give (managed d_op, A/B window, P/Q residency, stash, cre/des release and streaming, slab and
 // grow budgets); and the live-set table.
-//
-// Usage: test_mem_planner   (no args)
 
 #include <algorithm>
-#include <cstdio>
 #include <functional>
 #include <limits>
+
+#include <catch2/catch_test_macros.hpp>
 
 #include "compop/matvec/budget.hpp"
 #include "compop/memory/phase_table.hpp"
 #include "compop/memory/planner.hpp"
 #include "compop/solver/davidson.hpp"
 #include "compop/util/config.hpp"
-#include "test_util.hpp"
 
 using namespace compop;
 
@@ -78,6 +76,8 @@ std::size_t dav_reserve(const Config& c, int maxdim, long psi, int ranks) {
     return dav_working_bytes(dim, static_cast<int>(psi), ranks) / sizeof(double);
 }
 
+// The row against the engine: plan_budget and cd_region_fate on the same inputs, and its expected
+// decisions.
 void check_row(const Row& r) {
     BondInputs in = base_bond();
     Config c; // the defaults, not the environment
@@ -116,42 +116,27 @@ void check_row(const Row& r) {
     req.ranks = in.ranks;
     const PlanBudget p = plan_budget(cs, m, in.psi, in.sig, req);
 
-    int bad = 0;
-    auto eq = [&](bool ok, const char* what) {
-        if (!ok) {
-            std::printf("  %s: %s differs\n", r.name, what);
-            ++bad;
-        }
-        CHECK(ok);
-    };
-    eq(b.form_resident == p.form_resident, "form_resident (plan_budget)");
-    eq(b.arm_cd == p.arm_cd, "arm_cd (plan_budget)");
-    eq(b.park_stash == p.park_stash, "park_stash (plan_budget)");
-    eq(b.uv_budget == p.uv_budget, "uv_budget (plan_budget)");
-    eq(b.window_budget == p.window_budget, "window_budget (plan_budget)");
-    eq(b.up_doubles == p.up_doubles, "up_doubles (plan_budget)");
-    eq(in.dav_reserve == p.dav_reserve, "dav_reserve (plan_budget)");
-    eq(b.external == p.external, "external (plan_budget)");
-    eq(b.cd_release == m.cd.by_policy(), "cd_release (cd_region_fate)");
-    eq(b.form == r.want.form, "form mode");
-    eq(b.managed_op == r.want.managed, "managed_op");
-    eq(b.ab_window_device == r.want.ab_device, "ab_window_device");
-    eq(b.p_resident == r.want.p_res, "p_resident");
-    eq(b.q_resident == r.want.q_res, "q_resident");
-    eq(b.stash == r.want.stash, "stash");
-    eq(b.cd_release == r.want.cd_release, "cd_release");
-    eq(b.cd_stream == r.want.cd_stream, "cd_stream");
-    eq(b.pq_slab_budget == r.want.pq_slab, "pq_slab_budget");
-    std::printf("%-22s form %d res %d arm %d park %d · U/V %ld · ext %.2f GiB · fixed %.2f GiB%s\n",
-                r.name,
-                static_cast<int>(b.form),
-                b.form_resident ? 1 : 0,
-                b.arm_cd ? 1 : 0,
-                b.park_stash ? 1 : 0,
-                b.uv_budget,
-                b.external / static_cast<double>(GiB),
-                b.fit.fixed / static_cast<double>(GiB),
-                bad ? "  MISMATCH" : "");
+    // the decisions of plan_budget
+    CHECK(b.form_resident == p.form_resident);
+    CHECK(b.arm_cd == p.arm_cd);
+    CHECK(b.park_stash == p.park_stash);
+    CHECK(b.uv_budget == p.uv_budget);
+    CHECK(b.window_budget == p.window_budget);
+    CHECK(b.up_doubles == p.up_doubles);
+    CHECK(in.dav_reserve == p.dav_reserve);
+    CHECK(b.external == p.external);
+    // the decision of cd_region_fate
+    CHECK(b.cd_release == m.cd.by_policy());
+    // the row's expected decisions
+    CHECK(b.form == r.want.form);
+    CHECK(b.managed_op == r.want.managed);
+    CHECK(b.ab_window_device == r.want.ab_device);
+    CHECK(b.p_resident == r.want.p_res);
+    CHECK(b.q_resident == r.want.q_res);
+    CHECK(b.stash == r.want.stash);
+    CHECK(b.cd_release == r.want.cd_release);
+    CHECK(b.cd_stream == r.want.cd_stream);
+    CHECK(b.pq_slab_budget == r.want.pq_slab);
 }
 
 constexpr long kSlab = 256L << 20;
@@ -283,7 +268,18 @@ const Row kRows[] = {
      {L, false, false, true, true, false, false, false, kSlab}},
 };
 
-void live_sets() {
+} // namespace
+
+TEST_CASE("the bond plan agrees with the engine's decisions row by row") {
+    for (const Row& r : kRows) {
+        DYNAMIC_SECTION(r.name) {
+            check_row(r);
+            compop_cfg_set(Config{});
+        }
+    }
+}
+
+TEST_CASE("the live-set table puts the bond sets in bond phases") {
     int n_davidson = 0;
     for (const LiveSet& s : kBondLiveSets)
         if (live_in(s, MemPhase::Davidson))
@@ -296,7 +292,7 @@ void live_sets() {
     CHECK(phase_span(MemPhase::Hydrate, MemPhase::Predict) == (1u << static_cast<int>(MemPhase::Warmup)) - 1);
 }
 
-void single_rules() {
+TEST_CASE("the single rules give their budgets and the knobs win") {
     PlannerKnobs k;
     CHECK(plan_window_budget(k) == (128L << 20));
     CHECK(plan_grow_res_budget(k) == (256L << 20));
@@ -312,7 +308,7 @@ void single_rules() {
 
 // The plan from a bond's agreed figures: the slab budgets from the smallest baseline, the P/Q and
 // A/B fits from the largest lack, the knobs winning.
-void agreed_plans() {
+TEST_CASE("the plan of a bond's agreed figures") {
     PlannerKnobs k;
     BondAgreement a; // one rank: the agreement is its own figures
     CHECK(agree_bond(a).v[BondAgreement::PLack] == a.v[BondAgreement::PLack]);
@@ -320,12 +316,17 @@ void agreed_plans() {
     BondBudget b = plan_agreed(a, k);
     CHECK(b.pq_slab_budget == static_cast<long>(4 * GiB / 8 / 4)); // the small card caps the slab
     CHECK(b.comps_slab_budget == static_cast<long>(4 * GiB / 8 / 4));
-    CHECK(!b.p_resident && !b.q_resident && !b.ab_window_device); // nothing to decide
+    // nothing to decide
+    CHECK(!b.p_resident);
+    CHECK(!b.q_resident);
+    CHECK(!b.ab_window_device);
     a.v[BondAgreement::PLack] = -1.0;
     a.v[BondAgreement::QLack] = 1.0;
     a.v[BondAgreement::AbLack] = 0.0;
     b = plan_agreed(a, k);
-    CHECK(b.p_resident && !b.q_resident && b.ab_window_device);
+    CHECK(b.p_resident);
+    CHECK(!b.q_resident);
+    CHECK(b.ab_window_device);
     k.formpq_resident = 1;
     CHECK(plan_agreed(a, k).q_resident);
     k.formpq_resident = 0;
@@ -339,7 +340,7 @@ void agreed_plans() {
 // The Davidson of several roots: one root keeps the old figures, and the second agreement takes the
 // most columns per apply with which the minimum subspace of k roots fits, then the cre/des region,
 // then one column.
-void root_plans() {
+TEST_CASE("the Davidson of several roots takes the most columns that fit") {
     const int n = 1000003, np = 4;
     const std::size_t nl = dav_slice_len(n, np), full = 2 * nl * np;
     CHECK(dav_working_bytes(8, n, np) == ((2 * 8 + 6) * nl + full) * 8 + kDavVramMarginBytes);
@@ -348,7 +349,9 @@ void root_plans() {
     CHECK(dav_device_bytes(40, n, np, 10, 3) == ((80 + 31) * nl + 400 + 1600 + 3 * full) * 8);
     CHECK(dav_peak_bytes(40, n, np) >= dav_device_bytes(40, n, np));
     CHECK(dav_peak_bytes(40, n, np, 10, 10) >= dav_device_bytes(40, n, np, 10, 10));
-    CHECK(dav_min_subspace(1) == kDavMinSubspace && dav_min_subspace(2) == 8 && dav_min_subspace(10) == 30);
+    CHECK(dav_min_subspace(1) == kDavMinSubspace);
+    CHECK(dav_min_subspace(2) == 8);
+    CHECK(dav_min_subspace(10) == 30);
     CHECK(dav_fit_dim(dav_working_bytes(30, n, np, 10, 4), n, np, 10, 4) == 30);
     const int k = 10;
     const auto agreement = [&](std::size_t free, std::size_t release, std::size_t column) {
@@ -363,14 +366,21 @@ void root_plans() {
     const std::size_t col = std::size_t{64} << 20, small = std::size_t{1} << 20;
     const std::size_t need10 = dav_working_bytes(30, n, np, k, 10), need4 = dav_working_bytes(30, n, np, k, 4);
     SolvePlan p = plan_solve(agreement(need10, need10, col), k, np, kn); // k columns fit
-    CHECK(p.kcap == 10 && !p.release_cd && p.dav_free == need10);
+    CHECK(p.kcap == 10);
+    CHECK(!p.release_cd);
+    CHECK(p.dav_free == need10);
     const std::size_t f4 = need4 - 6 * col; // four columns fit once six free their bytes
     p = plan_solve(agreement(f4, f4, col), k, np, kn);
-    CHECK(p.kcap == 4 && !p.release_cd && p.dav_free == need4);
+    CHECK(p.kcap == 4);
+    CHECK(!p.release_cd);
+    CHECK(p.dav_free == need4);
     p = plan_solve(agreement(0, need10, small), k, np, kn); // no column count fits; the region does
-    CHECK(p.kcap == 10 && p.release_cd && p.rehydrate);
+    CHECK(p.kcap == 10);
+    CHECK(p.release_cd);
+    CHECK(p.rehydrate);
     p = plan_solve(agreement(0, 0, small), k, np, kn); // nothing fits: one column, the host Davidson
-    CHECK(p.kcap == 1 && !p.release_cd);
+    CHECK(p.kcap == 1);
+    CHECK(!p.release_cd);
     // the host executor's columns: the same ladder against the host room
     const std::size_t host10 = dav_peak_bytes(40, n, np, k, 10) + 10 * col;
     CHECK(plan_host_kcap(k, 40, n, np, col, host10) == 10);
@@ -378,17 +388,4 @@ void root_plans() {
     CHECK(plan_host_kcap(k, 40, n, np, col, 0) == 1);
     CHECK(plan_host_kcap(k, 40, n, np, col, std::numeric_limits<std::size_t>::max()) == 10);
     CHECK(plan_host_kcap(1, 40, n, np, col, 0) == 1);
-}
-
-} // namespace
-
-int main() {
-    for (const Row& r : kRows)
-        check_row(r);
-    live_sets();
-    single_rules();
-    agreed_plans();
-    root_plans();
-    compop_cfg_set(Config{});
-    return dmrg_test::summary();
 }

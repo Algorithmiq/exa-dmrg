@@ -12,13 +12,18 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+// Single-site states and second-quantized operators: the fermion algebra on one site.
+
 #include <algorithm>
 #include <cmath>
 
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_floating_point.hpp>
+
 #include "compop/core/site.hpp"
-#include "test_util.hpp"
 
 using namespace compop;
+using Catch::Matchers::WithinAbs;
 
 namespace {
 
@@ -48,53 +53,63 @@ double max_abs_diff(const DenseMatrix& a, const DenseMatrix& b) {
     return d;
 }
 
+// The dense forms of the site operators.
+struct Dense {
+    SiteOperators op = make_site_operators();
+    DenseMatrix I = op.identity.to_dense();
+    DenseMatrix cu = op.cre_up.to_dense();
+    DenseMatrix cd = op.cre_dn.to_dense();
+    DenseMatrix au = op.des_up.to_dense();
+    DenseMatrix ad = op.des_dn.to_dense();
+};
+
 } // namespace
 
-int main() {
+TEST_CASE("the site basis has four one-state sectors") {
     const SiteOperators op = make_site_operators();
-
-    // Basis: four 1-dim sectors.
     CHECK(op.basis.size() == 4);
     CHECK(op.basis.total_dim() == 4);
     CHECK(op.basis.find(SZ(2, 0)) == 3);
+}
 
-    // Quantum-number changes of the operators.
+TEST_CASE("the site operators change the quantum numbers by one particle and one spin") {
+    const SiteOperators op = make_site_operators();
     CHECK(op.cre_up.delta_q() == SZ(1, 1));
     CHECK(op.cre_dn.delta_q() == SZ(1, -1));
     CHECK(op.des_up.delta_q() == SZ(-1, -1));
     CHECK(op.des_dn.delta_q() == SZ(-1, 1));
+}
 
-    const DenseMatrix I = op.identity.to_dense();
-    const DenseMatrix cu = op.cre_up.to_dense();
-    const DenseMatrix cd = op.cre_dn.to_dense();
-    const DenseMatrix au = op.des_up.to_dense();
-    const DenseMatrix ad = op.des_dn.to_dense();
+TEST_CASE("annihilation is the adjoint of creation") {
+    const Dense d;
+    CHECK_THAT(max_abs_diff(d.au, transpose(d.cu)), WithinAbs(0.0, 1e-12));
+    CHECK_THAT(max_abs_diff(d.ad, transpose(d.cd)), WithinAbs(0.0, 1e-12));
+}
 
-    // Annihilation is the adjoint (transpose, real) of creation.
-    CHECK_CLOSE(max_abs_diff(au, transpose(cu)), 0.0, 1e-12);
-    CHECK_CLOSE(max_abs_diff(ad, transpose(cd)), 0.0, 1e-12);
+TEST_CASE("the site operators obey the canonical anticommutation relations") {
+    const Dense d;
+    CHECK_THAT(max_abs_diff(anticomm(d.au, d.cu), d.I), WithinAbs(0.0, 1e-12)); // {a_up, a^d_up}=1
+    CHECK_THAT(max_abs_diff(anticomm(d.ad, d.cd), d.I), WithinAbs(0.0, 1e-12)); // {a_dn, a^d_dn}=1
+    CHECK_THAT(max_abs(anticomm(d.au, d.cd)), WithinAbs(0.0, 1e-12));           // {a_up, a^d_dn}=0
+    CHECK_THAT(max_abs(anticomm(d.au, d.ad)), WithinAbs(0.0, 1e-12));           // {a_up, a_dn}=0
+    CHECK_THAT(max_abs(anticomm(d.cu, d.cd)), WithinAbs(0.0, 1e-12));           // {a^d_up,a^d_dn}=0
+    CHECK_THAT(max_abs(matmul(d.au, d.au)), WithinAbs(0.0, 1e-12));             // a_up^2 = 0
+    CHECK_THAT(max_abs(matmul(d.cu, d.cu)), WithinAbs(0.0, 1e-12));             // (a^d_up)^2 = 0
+}
 
-    // Canonical fermion algebra on one site.
-    CHECK_CLOSE(max_abs_diff(anticomm(au, cu), I), 0.0, 1e-12); // {a_up, a^d_up}=1
-    CHECK_CLOSE(max_abs_diff(anticomm(ad, cd), I), 0.0, 1e-12); // {a_dn, a^d_dn}=1
-    CHECK_CLOSE(max_abs(anticomm(au, cd)), 0.0, 1e-12);         // {a_up, a^d_dn}=0
-    CHECK_CLOSE(max_abs(anticomm(au, ad)), 0.0, 1e-12);         // {a_up, a_dn}=0
-    CHECK_CLOSE(max_abs(anticomm(cu, cd)), 0.0, 1e-12);         // {a^d_up,a^d_dn}=0
-    CHECK_CLOSE(max_abs(matmul(au, au)), 0.0, 1e-12);           // a_up^2 = 0
-    CHECK_CLOSE(max_abs(matmul(cu, cu)), 0.0, 1e-12);           // (a^d_up)^2 = 0
+TEST_CASE("the number operators are creation times annihilation") {
+    const Dense d;
+    CHECK_THAT(max_abs_diff(d.op.n_up.to_dense(), matmul(d.cu, d.au)), WithinAbs(0.0, 1e-12));
+    CHECK_THAT(max_abs_diff(d.op.n_dn.to_dense(), matmul(d.cd, d.ad)), WithinAbs(0.0, 1e-12));
+}
 
-    // Number operators: n_s = a^dag_s a_s.
-    CHECK_CLOSE(max_abs_diff(op.n_up.to_dense(), matmul(cu, au)), 0.0, 1e-12);
-    CHECK_CLOSE(max_abs_diff(op.n_dn.to_dense(), matmul(cd, ad)), 0.0, 1e-12);
-
-    // Parity (-1)^N: diagonal (1,-1,-1,1) and anticommutes with odd operators.
-    const DenseMatrix P = op.parity.to_dense();
-    CHECK_CLOSE(P(0, 0), 1.0, 1e-12);
-    CHECK_CLOSE(P(1, 1), -1.0, 1e-12);
-    CHECK_CLOSE(P(2, 2), -1.0, 1e-12);
-    CHECK_CLOSE(P(3, 3), 1.0, 1e-12);
-    CHECK_CLOSE(max_abs(anticomm(P, cu)), 0.0, 1e-12); // {P, a^d_up} = 0
-    CHECK_CLOSE(max_abs(anticomm(P, ad)), 0.0, 1e-12); // {P, a_dn}   = 0
-
-    return dmrg_test::summary();
+TEST_CASE("the parity is diagonal and anticommutes with the odd operators") {
+    const Dense d;
+    const DenseMatrix P = d.op.parity.to_dense();
+    CHECK_THAT(P(0, 0), WithinAbs(1.0, 1e-12));
+    CHECK_THAT(P(1, 1), WithinAbs(-1.0, 1e-12));
+    CHECK_THAT(P(2, 2), WithinAbs(-1.0, 1e-12));
+    CHECK_THAT(P(3, 3), WithinAbs(1.0, 1e-12));
+    CHECK_THAT(max_abs(anticomm(P, d.cu)), WithinAbs(0.0, 1e-12)); // {P, a^d_up} = 0
+    CHECK_THAT(max_abs(anticomm(P, d.ad)), WithinAbs(0.0, 1e-12)); // {P, a_dn}   = 0
 }
