@@ -14,27 +14,26 @@
 
 // The memory model: forecast sets per space and phase, and the bond phase of the host sampler's
 // phase paths.
-//
-// Usage: test_mem_model   (no args)
 
 #include <string>
 
+#include <catch2/catch_test_macros.hpp>
+
 #include "compop/memory/forecast.hpp"
 #include "compop/memory/report.hpp"
-#include "test_util.hpp"
 
 using namespace compop;
 
 namespace {
-
 MemPhase phase_of(const std::string& path) {
     MemPhase p = MemPhase::Count;
     if (!mem_phase_of_rss_path(path, &p))
         return MemPhase::Count;
     return p;
 }
+} // namespace
 
-void forecast_spaces() {
+TEST_CASE("the forecast sums its sets per space and phase") {
     MemForecast f;
     f.add(MemTag::CdRegion, 100, MemPhase::Hydrate, MemPhase::Predict);
     f.add(MemTag::Davidson, 40, MemPhase::Davidson, MemPhase::Davidson);
@@ -57,7 +56,8 @@ void forecast_spaces() {
     CHECK(f.phase_tag_bytes(MemPhase::Matvec, MemTag::Stash) == 30);
     CHECK(f.phase_tag_bytes(MemPhase::Davidson, MemTag::Stash) == 0);
     CHECK(f.phase_tag_bytes(MemPhase::Grow, MemTag::Stash) == 30);
-    CHECK(f.alive(MemPhase::Grow, MemTag::Stash) && !f.alive(MemPhase::Decimate, MemTag::Stash));
+    CHECK(f.alive(MemPhase::Grow, MemTag::Stash));
+    CHECK(!f.alive(MemPhase::Decimate, MemTag::Stash));
     CHECK(f.phase_tag_figure(MemPhase::Grow, MemTag::Stash) == MemFigure::Exact);
     CHECK(f.phase_space_bytes(MemPhase::Decimate, MemSpace::Host) == 30 + 1000);
     CHECK(f.phase_space_bytes(MemPhase::Grow, MemSpace::Host) == 1000);
@@ -67,10 +67,12 @@ void forecast_spaces() {
     CHECK(f.phase_tag_bytes(MemPhase::Grow, MemTag::Stash) == 80);
     CHECK(f.phase_space_bytes(MemPhase::Grow, MemSpace::Host) == 50 + 1000);
     f.clear();
-    CHECK(f.sets().empty() && f.named_sets().empty() && !f.host_complete());
+    CHECK(f.sets().empty());
+    CHECK(f.named_sets().empty());
+    CHECK(!f.host_complete());
 }
 
-void rss_paths() {
+TEST_CASE("the phase paths of the host sampler map to their bond phase") {
     CHECK(phase_of("hydrate") == MemPhase::Hydrate);
     CHECK(phase_of("hydrate>ooc/ab-load") == MemPhase::Hydrate);
     CHECK(phase_of("plan") == MemPhase::Hydrate);
@@ -91,12 +93,4 @@ void rss_paths() {
     CHECK(phase_of("run/teardown") == MemPhase::Count);
     CHECK(phase_of("measure/finish") == MemPhase::Count);
     CHECK(phase_of("ooc/ab-writer") == MemPhase::Count);
-}
-
-} // namespace
-
-int main() {
-    forecast_spaces();
-    rss_paths();
-    return dmrg_test::summary();
 }

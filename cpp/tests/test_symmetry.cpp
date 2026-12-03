@@ -19,16 +19,35 @@
 #include <cmath>
 #include <vector>
 
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_floating_point.hpp>
+
 #include "compop/core/blocksparse.hpp" // kSiteQN — the U(1) dot table the rules must agree with
 #include "compop/core/symmetry.hpp"
 #include "compop/store/renorm_block.hpp" // op_sym
-#include "test_util.hpp"
 
 using namespace compop;
+using Catch::Matchers::WithinAbs;
 
 namespace {
 
-void u1_mode() {
+bool same(const PairTerms& t, bool a, double a_mult, double b_mult, bool b_hc) {
+    return t.a == a && t.a_mult == a_mult && t.b_mult == b_mult && t.b_hc == b_hc;
+}
+
+} // namespace
+
+TEST_CASE("the triangle rule holds on doubled momenta with their parity") {
+    CHECK(triangle(1, 1, 0));
+    CHECK(triangle(1, 1, 2));
+    CHECK(!triangle(1, 1, 1));
+    CHECK(!triangle(1, 1, 4));
+    CHECK(triangle(0, 0, 0));
+    CHECK(triangle(3, 2, 1));
+    CHECK(!triangle(3, 2, 0));
+}
+
+TEST_CASE("the U1 rules are the Abelian U(1) rules") {
     const SymmetryRules& r = symmetry_rules(SymMode::U1);
     CHECK(r.kind == SymMode::U1);
 
@@ -41,6 +60,7 @@ void u1_mode() {
     // The dot: four Fock states, identical to the table the engine indexes.
     CHECK(r.n_dot_states == 4);
     for (int a = 0; a < 4; ++a) {
+        CAPTURE(a);
         CHECK(r.dot_qn(a) == kSiteQN[a]);
         CHECK(r.dot_dim(a) == 1);
     }
@@ -52,6 +72,7 @@ void u1_mode() {
             const OpSym s{dn, dsz};
             for (int n = 0; n < 4; ++n)
                 for (int sz = -2; sz <= 2; ++sz) {
+                    CAPTURE(dn, dsz, n, sz);
                     const SZ ket(n, sz), bra(n + dn, sz + dsz);
                     CHECK(r.allows(s, bra, ket));
                     CHECK(!r.allows(s, SZ(bra.n + 1, bra.two_sz), ket));
@@ -84,7 +105,7 @@ void u1_mode() {
     CHECK(r.c_adj(1, 0, 1) == 1.0);
 }
 
-void su2_mode() {
+TEST_CASE("under the SU2 rules labels fuse by the triangle and count a multiplet") {
     const SymmetryRules& r = symmetry_rules(SymMode::SU2);
     CHECK(r.kind == SymMode::SU2);
 
@@ -127,10 +148,10 @@ void su2_mode() {
 
     // In SU2 mode the recoupling scalars are not the identity; their values are gated against the
     // oracle in test_wigner. Here: the trivial couplings, and a zero outside the triangle.
-    CHECK_CLOSE(r.f1(0, 0, 0, 0, 0, 0, 0, 0, 0), 1.0, 1e-14);
-    CHECK_CLOSE(r.f2(0, 0, 0, 0, 0, 0), 1.0, 1e-14);
-    CHECK_CLOSE(r.f4(0, 0, 0, 0, 0, 0), 1.0, 1e-14);
-    CHECK_CLOSE(r.c_adj(0, 1, 1), -std::sqrt(2.0), 1e-14); // the phase (-1)^(S-S'+k), see c_adj.json
+    CHECK_THAT(r.f1(0, 0, 0, 0, 0, 0, 0, 0, 0), WithinAbs(1.0, 1e-14));
+    CHECK_THAT(r.f2(0, 0, 0, 0, 0, 0), WithinAbs(1.0, 1e-14));
+    CHECK_THAT(r.f4(0, 0, 0, 0, 0, 0), WithinAbs(1.0, 1e-14));
+    CHECK_THAT(r.c_adj(0, 1, 1), WithinAbs(-std::sqrt(2.0), 1e-14)); // the phase (-1)^(S-S'+k), see c_adj.json
     CHECK(r.f1(0, 0, 0, 0, 0, 0, 0, 2, 0) == 0.0);
     CHECK(r.f2(0, 0, 0, 0, 0, 2) == 0.0);
     CHECK(r.f3(0, 1, 1, 1, 0, 2) == 0.0);
@@ -138,34 +159,37 @@ void su2_mode() {
     CHECK(r.c_adj(0, 2, 0) == 0.0);
 }
 
-// The pair owner map's line: U1 spin orbitals at measured class costs; SU2 orbitals, both rank
-// channels on one site, classes weighted by the bra sectors their A and B channels reach.
-void pair_line() {
+// U1: spin orbitals at measured class costs. SU2: orbitals, both rank channels on one site,
+// classes weighted by the bra sectors their A and B channels reach.
+TEST_CASE("the pair owner map lays out its line by the symmetry") {
     const SymmetryRules& u1 = symmetry_rules(SymMode::U1);
     CHECK(!u1.spin_adapted());
-    CHECK(u1.pair_site(3, 1) == 7 && u1.pair_sites(5) == 10);
-    CHECK(u1.pair_class(2, 4) == 0 && u1.pair_class(2, 5) == 1 && u1.pair_class(4, 4) == 2);
+    CHECK(u1.pair_site(3, 1) == 7);
+    CHECK(u1.pair_sites(5) == 10);
+    CHECK(u1.pair_class(2, 4) == 0);
+    CHECK(u1.pair_class(2, 5) == 1);
+    CHECK(u1.pair_class(4, 4) == 2);
     CHECK((u1.pair_class_weights() == std::vector<double>{2.0, 1.0, 0.9}));
     CHECK(u1.s_key_weight() == 1.0);
     CHECK(!u1.diagonal_a(0));
 
     const SymmetryRules& su2 = symmetry_rules(SymMode::SU2);
     CHECK(su2.spin_adapted());
-    CHECK(su2.pair_site(3, 0) == 3 && su2.pair_site(3, 2) == 3 && su2.pair_sites(5) == 5);
-    CHECK(su2.pair_class(2, 4) == 0 && su2.pair_class(4, 4) == 1);
+    CHECK(su2.pair_site(3, 0) == 3);
+    CHECK(su2.pair_site(3, 2) == 3);
+    CHECK(su2.pair_sites(5) == 5);
+    CHECK(su2.pair_class(2, 4) == 0);
+    CHECK(su2.pair_class(4, 4) == 1);
     // off-diagonal: A and B in rank 0 (1 sector each) and rank 1 (3 each); diagonal: no A^1
     CHECK((su2.pair_class_weights() == std::vector<double>{4.0, 2.5}));
     CHECK(su2.s_key_weight() == 2.0);
-    CHECK(su2.diagonal_a(0) && !su2.diagonal_a(2));
+    CHECK(su2.diagonal_a(0));
+    CHECK(!su2.diagonal_a(2));
 }
 
-bool same(const PairTerms& t, bool a, double a_mult, double b_mult, bool b_hc) {
-    return t.a == a && t.a_mult == a_mult && t.b_mult == b_mult && t.b_hc == b_hc;
-}
-
-// The terms of a canonical two-index key: U1 sums the ordered pairs (A·P ×2 with its transpose,
-// B·Q with its transpose off the diagonal); SU2 adds the transpose of every ordered pair.
-void pair_terms() {
+// U1 sums the ordered pairs (A·P ×2 with its transpose, B·Q with its transpose off the diagonal);
+// SU2 adds the transpose of every ordered pair.
+TEST_CASE("a canonical two-index key has the terms of its symmetry") {
     const SymmetryRules& u1 = symmetry_rules(SymMode::U1);
     CHECK(same(u1.pair_terms(2, 5, 1), true, 2.0, 1.0, true));
     CHECK(same(u1.pair_terms(4, 4, 0), false, 1.0, 1.0, false));
@@ -176,23 +200,4 @@ void pair_terms() {
     CHECK(same(su2.pair_terms(4, 4, 0), true, 1.0, 1.0, true));
     CHECK(same(su2.pair_terms(4, 4, 2), false, 1.0, 1.0, true));
     CHECK(su2.s_env_sign() == 1.0);
-}
-
-} // namespace
-
-int main() {
-    // The triangle rule itself (doubled momenta, parity included).
-    CHECK(triangle(1, 1, 0));
-    CHECK(triangle(1, 1, 2));
-    CHECK(!triangle(1, 1, 1));
-    CHECK(!triangle(1, 1, 4));
-    CHECK(triangle(0, 0, 0));
-    CHECK(triangle(3, 2, 1));
-    CHECK(!triangle(3, 2, 0));
-
-    u1_mode();
-    su2_mode();
-    pair_line();
-    pair_terms();
-    return dmrg_test::summary();
 }

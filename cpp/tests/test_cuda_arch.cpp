@@ -14,15 +14,19 @@
 
 // The capability check's reading of CMake's CUDA architecture lists (compop/backend/cuda_arch.hpp).
 
-#include "compop/backend/cuda_arch.hpp"
+#include <string_view>
 
-#include <cstdio>
+#include <catch2/catch_test_macros.hpp>
+
+#include "compop/backend/cuda_arch.hpp"
 
 namespace {
 
 using compop::ArchCoverage;
 
-const char* name(ArchCoverage c) {
+constexpr ArchCoverage none = ArchCoverage::None, ptx = ArchCoverage::Ptx, machine = ArchCoverage::Machine;
+
+std::string_view name(ArchCoverage c) {
     switch (c) {
         case ArchCoverage::None:
             return "None";
@@ -36,55 +40,47 @@ const char* name(ArchCoverage c) {
     return "?";
 }
 
-int failures = 0;
-
-void expect(const char* list, int major, int minor, ArchCoverage want) {
-    const ArchCoverage got = compop::architectures_cover(list, major, minor);
-    if (got != want) {
-        std::printf("FAIL: architectures_cover(\"%s\", %d, %d) = %s, want %s\n",
-                    list,
-                    major,
-                    minor,
-                    name(got),
-                    name(want));
-        ++failures;
-    }
+// Compares the names, so that a failure shows both coverages.
+void check_cover(const char* list, int major, int minor, ArchCoverage want) {
+    INFO("architectures_cover(\"" << list << "\", " << major << ", " << minor << ")");
+    CHECK(name(compop::architectures_cover(list, major, minor)) == name(want));
 }
 
 } // namespace
 
-int main() {
-    const ArchCoverage none = ArchCoverage::None, ptx = ArchCoverage::Ptx, machine = ArchCoverage::Machine;
+TEST_CASE("the architectures of the wheels cover the GPUs from compute capability 7.5 on") {
     const char* wheels = "75-real;80-real;90";
-    expect(wheels, 7, 5, machine); // T4
-    expect(wheels, 8, 0, machine); // A100
-    expect(wheels, 8, 6, machine); // A40, RTX 30: SASS of 8.0 runs on a higher minor
-    expect(wheels, 8, 9, machine); // L4, L40
-    expect(wheels, 9, 0, machine); // H100, GH200
-    expect(wheels, 7, 0, none);    // V100: below 7.5
-    expect(wheels, 10, 0, ptx);    // B200: the PTX of 9.0, compiled by the driver
-    expect(wheels, 12, 0, ptx);    // RTX 50
+    check_cover(wheels, 7, 5, machine); // T4
+    check_cover(wheels, 8, 0, machine); // A100
+    check_cover(wheels, 8, 6, machine); // A40, RTX 30: SASS of 8.0 runs on a higher minor
+    check_cover(wheels, 8, 9, machine); // L4, L40
+    check_cover(wheels, 9, 0, machine); // H100, GH200
+    check_cover(wheels, 7, 0, none);    // V100: below 7.5
+    check_cover(wheels, 10, 0, ptx);    // B200: the PTX of 9.0, compiled by the driver
+    check_cover(wheels, 12, 0, ptx);    // RTX 50
+}
 
+TEST_CASE("a list without PTX covers no new major") {
     const char* sass_only = "75-real;80-real;90-real";
-    expect(sass_only, 9, 0, machine);
-    expect(sass_only, 10, 0, none); // a new major, and no PTX
+    check_cover(sass_only, 9, 0, machine);
+    check_cover(sass_only, 10, 0, none);
+}
 
-    expect("80", 8, 0, machine); // SASS and PTX: the SASS counts
-    expect("80", 10, 0, ptx);    // the PTX, compiled by the driver
-    expect("80-virtual", 9, 0, ptx);
-    expect("80-virtual", 8, 0, ptx);
-    expect("80-virtual", 7, 5, none);
-    expect("86-real", 8, 0, none); // SASS runs on a higher minor only
-    expect("90a-real", 9, 0, machine);
-    expect("90a-real", 10, 0, none);
-    expect("100f", 10, 3, machine);
-    expect("100f", 12, 0, none);
-    expect("80-virtual;90-real", 9, 0, machine); // machine code wins over PTX
+TEST_CASE("an architecture covers by its machine code on higher minors and by its PTX above") {
+    check_cover("80", 8, 0, machine); // SASS and PTX: the SASS counts
+    check_cover("80", 10, 0, ptx);    // the PTX, compiled by the driver
+    check_cover("80-virtual", 9, 0, ptx);
+    check_cover("80-virtual", 8, 0, ptx);
+    check_cover("80-virtual", 7, 5, none);
+    check_cover("86-real", 8, 0, none); // SASS runs on a higher minor only
+    check_cover("90a-real", 9, 0, machine);
+    check_cover("90a-real", 10, 0, none);
+    check_cover("100f", 10, 3, machine);
+    check_cover("100f", 12, 0, none);
+    check_cover("80-virtual;90-real", 9, 0, machine); // machine code wins over PTX
+}
 
-    expect("80-real;all", 8, 0, ArchCoverage::Unknown); // a keyword CMake didn't replace: the check is off
-    expect("", 8, 0, none);
-
-    if (failures == 0)
-        std::printf("cuda_arch: all checks passed\n");
-    return failures == 0 ? 0 : 1;
+TEST_CASE("a keyword CMake didn't replace turns the check off and an empty list covers nothing") {
+    check_cover("80-real;all", 8, 0, ArchCoverage::Unknown);
+    check_cover("", 8, 0, none);
 }
