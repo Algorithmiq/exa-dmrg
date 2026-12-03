@@ -17,19 +17,20 @@
 // equals H_full·Ψ on an explicit (untruncated) L|R split. This is the contraction
 // the batched/GPU matvec executes. The two contraction helpers mirror the assembly
 // gated in test_compop_factorized (T·Ψ and Tᵀ·Ψ) so signs are correct by construction.
-//
-// Usage: test_compop_matvec <fcidump>
+// On H2 and H4; the Lanczos ground state on the factorized matvec must equal FCI.
 
 #include <cmath>
-#include <cstdio>
 #include <vector>
 
-#include <cstdlib>
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+
 #include "compop/core/fcidump.hpp"
 #include "compop/core/full_hamiltonian.hpp"
 #include "compop/core/linalg.hpp"
 #include "compop/core/matrix.hpp"
 #include "compop/store/renorm_block.hpp"
+#include "test_support.hpp"
 
 using namespace compop;
 
@@ -81,31 +82,32 @@ DenseMatrix contract_hc(const DenseMatrix& OL,
     return M;
 }
 
-} // namespace
+// The explicit L|R split of a system (L = the first half of the orbitals) and the factorized
+// matvec on it: σ = H_eff · Ψ via per-µ contractions.
+struct Split {
+    explicit Split(const FCIDUMP& f)
+        : fd(f),
+          K(f.norb),
+          ints{&fd},
+          nL(K / 2),
+          Lorb(orbitals(0, nL)),
+          Rorb(orbitals(nL, K - nL)),
+          L(build_explicit_block(Lorb)),
+          R(build_explicit_block(Rorb)),
+          NL(block_particle_numbers(L)),
+          HL(block_hamiltonian(L, ints)),
+          HR(block_hamiltonian(R, ints)) {}
+    Split(const Split&) = delete;
+    Split& operator=(const Split&) = delete;
 
-int main(int argc, char** argv) {
-    if (argc < 2) {
-        std::printf("usage: %s <fcidump>\n", argv[0]);
-        return 2;
+    static std::vector<int> orbitals(int first, int n) {
+        std::vector<int> v(n);
+        for (int i = 0; i < n; ++i)
+            v[i] = first + i;
+        return v;
     }
-    const FCIDUMP fd = read_fcidump(argv[1]);
-    const int K = fd.norb;
-    const Integrals ints{&fd};
-    const int nL = K / 2;
 
-    std::vector<int> Lorb(nL), Rorb(K - nL);
-    for (int i = 0; i < nL; ++i)
-        Lorb[i] = i;
-    for (int i = 0; i < K - nL; ++i)
-        Rorb[i] = nL + i;
-    const ExplicitBlock L = build_explicit_block(Lorb);
-    const ExplicitBlock R = build_explicit_block(Rorb);
-    const std::vector<int> NL = block_particle_numbers(L);
-    const DenseMatrix HL = block_hamiltonian(L, ints);
-    const DenseMatrix HR = block_hamiltonian(R, ints);
-
-    // Factorized matvec: σ = H_eff · Ψ via per-µ contractions.
-    auto apply = [&](const DenseMatrix& Psi) {
+    DenseMatrix apply(const DenseMatrix& Psi) const {
         DenseMatrix sig(L.dim, R.dim, 0.0);
         acc(sig, matmul(HL, Psi));        // H^L ⊗ 1
         acc(sig, matmul(Psi, tpose(HR))); // 1 ⊗ H^R
@@ -138,11 +140,34 @@ int main(int argc, char** argv) {
                         acc(sig, contract(B, Q, Psi, NL, false)); // B·Q (no h.c.)
                     }
         return sig;
-    };
+    }
+
+    FCIDUMP fd;
+    int K;
+    Integrals ints;
+    int nL;
+    std::vector<int> Lorb, Rorb;
+    ExplicitBlock L, R;
+    std::vector<int> NL;
+    DenseMatrix HL, HR;
+};
+
+struct System {
+    const char* fcidump;
+    double fci;
+};
+
+} // namespace
+
+TEST_CASE("the factorized matvec equals H_full times Psi") {
+    const char* name = GENERATE("h2_sto3g.fcidump", "h4_sto3g.fcidump");
+    CAPTURE(name);
+    const Split sp(read_fcidump(exa_dmrg_test::data_file(name)));
+    const ExplicitBlock& L = sp.L;
+    const ExplicitBlock& R = sp.R;
 
     // Reference: H_full · Ψ for several random Ψ (reshaped L.dim x R.dim).
-    const DenseMatrix Hfull = build_full_hamiltonian(fd);
-    int failures = 0;
+    const DenseMatrix Hfull = build_full_hamiltonian(sp.fd);
     unsigned long seed = 12345;
     auto rnd = [&]() {
         seed ^= seed << 13;
@@ -154,7 +179,7 @@ int main(int argc, char** argv) {
         DenseMatrix Psi(L.dim, R.dim, 0.0);
         for (double& x : Psi.data())
             x = rnd();
-        const DenseMatrix sig = apply(Psi);
+        const DenseMatrix sig = sp.apply(Psi);
         // reference σ_ref[l*R.dim+r] = Σ Hfull[(l r),(l' r')] Ψ[l'r']
         DenseMatrix ref(L.dim, R.dim, 0.0);
         for (int l = 0; l < L.dim; ++l)
@@ -168,69 +193,65 @@ int main(int argc, char** argv) {
         double d = 0.0;
         for (std::size_t n = 0; n < sig.data().size(); ++n)
             d = std::max(d, std::fabs(sig.data()[n] - ref.data()[n]));
-        std::printf("trial %d: max|H_eff·Ψ − H_full·Ψ| = %.3e\n", trial, d);
-        if (d >= 1e-10)
-            ++failures;
+        CAPTURE(trial, d);
+        CHECK(d < 1e-10);
     }
+}
 
-    // Ground-state energy via Lanczos driven by the factorized matvec (the Davidson
-    // role in the sweep), on the untruncated explicit blocks. Must equal FCI.
-    if (argc >= 3) {
-        const double fci = std::atof(argv[2]);
-        auto dot = [](const DenseMatrix& a, const DenseMatrix& b) {
-            double s = 0.0;
-            for (std::size_t n = 0; n < a.data().size(); ++n)
-                s += a.data()[n] * b.data()[n];
-            return s;
-        };
-        const int m = 80; // Krylov dimension (ample for these tiny spaces)
-        DenseMatrix v(L.dim, R.dim, 0.0), vprev(L.dim, R.dim, 0.0);
-        unsigned long sd = 999;
-        for (double& x : v.data()) {
-            sd ^= sd << 13;
-            sd ^= sd >> 7;
-            sd ^= sd << 17;
-            x = static_cast<double>(sd % 20001) / 10000.0 - 1.0;
-        }
-        double nrm = std::sqrt(dot(v, v));
-        for (double& x : v.data())
-            x /= nrm;
-        std::vector<double> alpha, beta;
-        double bprev = 0.0;
-        for (int it = 0; it < m; ++it) {
-            DenseMatrix w = apply(v);
-            const double a = dot(v, w);
-            alpha.push_back(a);
-            for (std::size_t n = 0; n < w.data().size(); ++n)
-                w.data()[n] -= a * v.data()[n] + bprev * vprev.data()[n];
-            const double b = std::sqrt(dot(w, w));
-            if (b < 1e-12)
-                break;
-            beta.push_back(b);
-            vprev = v;
-            for (std::size_t n = 0; n < w.data().size(); ++n)
-                v.data()[n] = w.data()[n] / b;
-            bprev = b;
-        }
-        const int km = static_cast<int>(alpha.size());
-        DenseMatrix T(km, km, 0.0);
-        for (int i = 0; i < km; ++i) {
-            T(i, i) = alpha[i];
-            if (i + 1 < km) {
-                T(i, i + 1) = beta[i];
-                T(i + 1, i) = beta[i];
-            }
-        }
-        const double e0 = smallest_eigenvalue(T) + fd.ecore;
-        std::printf("Lanczos(matvec) ground energy = %.10f  (FCI %.10f, dE = %.2e)\n", e0, fci, e0 - fci);
-        if (std::fabs(e0 - fci) >= 1e-9)
-            ++failures;
+// Lanczos driven by the factorized matvec (the Davidson role in the sweep), on the untruncated
+// explicit blocks.
+TEST_CASE("Lanczos on the factorized matvec reaches FCI") {
+    const System sys = GENERATE(System{"h2_sto3g.fcidump", exa_dmrg_test::fci_h2_sto3g},
+                                System{"h4_sto3g.fcidump", exa_dmrg_test::fci_h4_sto3g});
+    CAPTURE(sys.fcidump);
+    const Split sp(read_fcidump(exa_dmrg_test::data_file(sys.fcidump)));
+    const ExplicitBlock& L = sp.L;
+    const ExplicitBlock& R = sp.R;
+    auto dot = [](const DenseMatrix& a, const DenseMatrix& b) {
+        double s = 0.0;
+        for (std::size_t n = 0; n < a.data().size(); ++n)
+            s += a.data()[n] * b.data()[n];
+        return s;
+    };
+    const int m = 80; // Krylov dimension (ample for these tiny spaces)
+    DenseMatrix v(L.dim, R.dim, 0.0), vprev(L.dim, R.dim, 0.0);
+    unsigned long sd = 999;
+    for (double& x : v.data()) {
+        sd ^= sd << 13;
+        sd ^= sd >> 7;
+        sd ^= sd << 17;
+        x = static_cast<double>(sd % 20001) / 10000.0 - 1.0;
     }
-
-    if (failures == 0) {
-        std::printf("test_compop_matvec: OK\n");
-        return 0;
+    double nrm = std::sqrt(dot(v, v));
+    for (double& x : v.data())
+        x /= nrm;
+    std::vector<double> alpha, beta;
+    double bprev = 0.0;
+    for (int it = 0; it < m; ++it) {
+        DenseMatrix w = sp.apply(v);
+        const double a = dot(v, w);
+        alpha.push_back(a);
+        for (std::size_t n = 0; n < w.data().size(); ++n)
+            w.data()[n] -= a * v.data()[n] + bprev * vprev.data()[n];
+        const double b = std::sqrt(dot(w, w));
+        if (b < 1e-12)
+            break;
+        beta.push_back(b);
+        vprev = v;
+        for (std::size_t n = 0; n < w.data().size(); ++n)
+            v.data()[n] = w.data()[n] / b;
+        bprev = b;
     }
-    std::printf("FAIL\n");
-    return 1;
+    const int km = static_cast<int>(alpha.size());
+    DenseMatrix T(km, km, 0.0);
+    for (int i = 0; i < km; ++i) {
+        T(i, i) = alpha[i];
+        if (i + 1 < km) {
+            T(i, i + 1) = beta[i];
+            T(i + 1, i) = beta[i];
+        }
+    }
+    const double e0 = smallest_eigenvalue(T) + sp.fd.ecore;
+    CAPTURE(e0, sys.fci, e0 - sys.fci);
+    CHECK(std::fabs(e0 - sys.fci) < 1e-9);
 }

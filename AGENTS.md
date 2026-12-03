@@ -112,8 +112,8 @@ ignore it with `# noqa: S...` and the reason.
   calls `add_subdirectory`: a new file goes in the `CMakeLists.txt` of its directory.
 - The compiled extension `exa_dmrg._core` is built by scikit-build-core and CMake from `cpp/`: the
   engine, the nanobind bindings (`cpp/bindings/module.cpp`) and the C++ tests (`cpp/tests`, run
-  by ctest, with the multi-rank gates that `tests/mpi_gate.py` launches). A new C++ test is a
-  Catch2 test registered with `exa_dmrg_catch_test`; the older ones are plain executables. Its type
+  by ctest, with the multi-rank gates that `tests/mpi_gate.py` launches). A C++ test is a Catch2
+  test registered with `exa_dmrg_catch_test`. Its type
   stub, `src/exa_dmrg/_core.pyi`, is generated and committed: after changing `module.cpp`,
   regenerate it (`just stub`), or `lint.yml` fails. `docs/content/docs/developer-guide/cpp.mdx`
   has the details.
