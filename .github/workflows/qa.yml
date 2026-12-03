@@ -237,7 +237,7 @@ jobs:
               files="$(git diff --name-only --diff-filter=d "$BASE_SHA...$HEAD_SHA" | grep -E "$sources" || true)"
             fi
             sonar="$any"
-            if grep -qE '^(src|tests)/|^sonar-project\.properties$' <<< "$changed"; then
+            if grep -qE '^(src|tests|tools/gemm_replay)/|^sonar-project\.properties$' <<< "$changed"; then
               sonar=true
             fi
           else

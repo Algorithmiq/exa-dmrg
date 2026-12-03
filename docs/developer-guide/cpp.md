@@ -9,11 +9,11 @@ platform serves Python 3.11 and later. That needs nanobind's [split mode](#split
 | Path | What it is |
 |---|---|
 | `CMakeLists.txt` | The project: the C++ standard (`20`, the answer `cxx_standard`), hidden symbols, the option `EXA_DMRG_BUILD_TESTS`. |
-| `CMakePresets.json` | The presets `extension`, `cpp-tests`, `cpp-sanitizers`, `cpp-tsan` and `cpp-coverage` (see [Presets](#presets-and-the-c-tests)). |
+| `CMakePresets.json` | The presets `extension`, `cpp-tests`, `cpp-sanitizers`, `cpp-tsan`, `cpp-coverage` and `sonar` (see [Presets](#presets-and-the-c-tests)). |
 | `cmake/CompilerFlags.cmake`, `cmake/BuildTypeFlags.cmake` | The warnings and the frame pointers, and the flags of the build types (see [Compiler flags](#compiler-flags)). |
 | `cmake/Sanitizers.cmake` | The sanitizer profiles (see [Sanitizers](#sanitizers-and-clang-tidy)). |
 | `cpp/CMakeLists.txt`, `cpp/include/compop/`, `cpp/src/compop/` | The engine `compop`, the C++ library without Python. Every directory has a `CMakeLists.txt` that adds its own files to the target with `target_sources`: the public headers to the file set `headers` (base `cpp/include`), the sources, and the headers private to the engine to the file set `private_headers` (base `cpp/src`). A new file goes in the `CMakeLists.txt` of its directory. |
-| `cpp/bindings/module.cpp` | The nanobind module `_core`, with the docstrings. |
+| `cpp/bindings/module.cpp` | The nanobind module `_core`, with the docstrings. scikit-build-core builds it; the option `EXA_DMRG_BUILD_BINDINGS` of `cpp/CMakeLists.txt` configures it without scikit-build-core, for the compile commands of SonarQube. |
 | `cpp/tests/` | The C++ unit tests: plain programs, with the checks of `test_util.hpp`. |
 | `src/exa_dmrg/_core.pyi` | The type stub of the module. Generated: don't edit it. |
 | `src/exa_dmrg/__init__.py` | The public API. It re-exports the names of `_core`, so the API reference documents them. |
@@ -83,6 +83,11 @@ finds has nanobind: `uv run --no-sync just test-cpp-debug` uses the one of `.ven
 of the extension has neither. The other presets
 leave the engine out: under a sanitizer its Python tests would load an instrumented module into
 a CPython that isn't, and the coverage measures `cpp/` only.
+
+The preset `sonar` builds nothing: it configures the engine with its CUDA backend and the
+bindings, in Debug, into `build/sonar`, for the compile commands that SonarQube reads
+([SonarCloud](sonarcloud.md#the-c-code)). It needs the CUDA toolkit and nanobind, no GPU.
+Configure it with `just sonar-compile-commands`, which passes nanobind's CMake directory.
 
 `just test-cpp-debug` configures, builds and runs the tests with the preset `cpp-tests`:
 

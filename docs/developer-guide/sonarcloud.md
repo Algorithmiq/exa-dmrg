@@ -38,10 +38,10 @@ Now the repo is added and reports can be seen from the Sonarcloud dashboard and 
 
 ## The C++ code
 
-SonarCloud analyzes the C++ code of `cpp/include`, `cpp/src` and `cpp/bindings` with the Python
-code. A public project doesn't count toward the lines of code of the organization's plan: while the
-repository was private, the C++ code (about 44,000 lines) took the organization over the 100,000
-lines of its plan, and SonarCloud rejected the analysis.
+SonarCloud analyzes the C++ code of `cpp/include`, `cpp/src`, `cpp/bindings` and
+`tools/gemm_replay` with the Python code. A public project doesn't count toward the lines of code
+of the organization's plan: while the repository was private, the C++ code (about 44,000 lines)
+took the organization over the 100,000 lines of its plan, and SonarCloud rejected the analysis.
 
 SonarCloud needs the compile command of each C++ file, and analyzes no file that is missing from
 them. The job `sonarqube` installs the engine's system libraries and the CUDA toolkit, then runs
