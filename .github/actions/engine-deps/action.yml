@@ -8,12 +8,20 @@ inputs:
     description: Whether the job builds the CUDA backend.
     required: false
     default: "false"
+  catch2:
+    description: >-
+      Whether the job builds the C++ tests: installs Catch2 3, so that CMake doesn't fetch and
+      compile it.
+    required: false
+    default: "false"
 
 runs:
   using: composite
   steps:
     - name: Install the system libraries
       shell: bash
+      env:
+        CATCH2: ${{ inputs.catch2 }}
       run: |
         set -euo pipefail
         if [[ "$RUNNER_OS" == "macOS" ]]; then
@@ -27,6 +35,13 @@ runs:
           package="${package%"${package##*[![:space:]]}"}"
           [[ -n "$package" ]] && packages+=("$package")
         done < "$packages_file"
+        if [[ "$CATCH2" == "true" ]]; then
+          if [[ "$RUNNER_OS" == "macOS" ]]; then
+            packages+=(catch2)
+          else
+            packages+=(libcatch2-dev)
+          fi
+        fi
         if [[ "$RUNNER_OS" == "macOS" ]]; then
           brew install "${packages[@]}"
           openblas_prefix="$(brew --prefix openblas)"

@@ -67,6 +67,9 @@ jobs:
       # faster than the C tracer of older versions.
       - name: Install the engine's system libraries
         uses: ./.github/actions/engine-deps
+        with:
+          # the C++ tests
+          catch2: "true"
 
       # compiles only what changed since the cache of main (.github/actions/ccache)
       - name: Restore the compilation cache
@@ -308,6 +311,9 @@ jobs:
 
       - name: Install the engine's system libraries
         uses: ./.github/actions/engine-deps
+        with:
+          # the C++ tests
+          catch2: "true"
 
       # compiles only what changed since the cache of main (.github/actions/ccache)
       - name: Restore the compilation cache
@@ -429,6 +435,9 @@ jobs:
 
       - name: Install the engine's system libraries
         uses: ./.github/actions/engine-deps
+        with:
+          # the C++ tests
+          catch2: "true"
 
       - name: Install just
         uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3  # v4.0.0
@@ -486,6 +495,9 @@ jobs:
 
       - name: Install the engine's system libraries
         uses: ./.github/actions/engine-deps
+        with:
+          # the C++ tests
+          catch2: "true"
 
       - name: Install the latest version of uv
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
