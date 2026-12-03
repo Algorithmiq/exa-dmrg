@@ -16,7 +16,7 @@ permissions: {}
 #   and, at the same version, in their prek hook (`rev = "vX"` in prek.toml). Dependabot
 #   ignores both: it can't change the two together.
 # - Catch2, the framework of the C++ tests, in one pull request. Dependabot can't update the
-#   archive and the SHA256 in cpp/tests/CMakeLists.txt, so the job moves both.
+#   archive and the SHA256 in cmake/CatchTests.cmake, so the job moves both.
 # - the other prek hooks (pre-commit-hooks, nbstripout, gitleaks, zizmor, …), in one pull
 #   request. Dependabot can't help yet: its `pre-commit` ecosystem only reads
 #   .pre-commit-config.yaml, not prek.toml (https://github.com/dependabot/dependabot-core/issues/15271).
@@ -305,9 +305,9 @@ jobs:
                           and ((.published_at | fromdateiso8601) < (now - 7 * 86400)))
                  | .tag_name | ltrimstr("v")]
             | sort_by(split(".") | map(tonumber)) | last // empty')"
-          current="$(sed -nE 's|.*Catch2/archive/refs/tags/v([0-9.]+)\.tar\.gz.*|\1|p' cpp/tests/CMakeLists.txt)"
+          current="$(sed -nE 's|.*Catch2/archive/refs/tags/v([0-9.]+)\.tar\.gz.*|\1|p' cmake/CatchTests.cmake)"
           if [[ -z "$latest" || -z "$current" ]]; then
-            echo "::error::no release of Catch2 3 found ('$latest') or no pin in cpp/tests/CMakeLists.txt ('$current')"
+            echo "::error::no release of Catch2 3 found ('$latest') or no pin in cmake/CatchTests.cmake ('$current')"
             exit 1
           fi
           outdated=false
@@ -331,11 +331,11 @@ jobs:
           LATEST: ${{ steps.versions.outputs.latest }}
         run: |
           hash="$(curl -fsSL --retry 3 "https://github.com/catchorg/Catch2/archive/refs/tags/v${LATEST}.tar.gz" | sha256sum | cut -d ' ' -f 1)"
-          sed -i -E "s|(refs/tags/v)${CURRENT}(\.tar\.gz)|\1${LATEST}\2|; s|(SHA256=)[0-9a-f]{64}|\1${hash}|" cpp/tests/CMakeLists.txt
+          sed -i -E "s|(refs/tags/v)${CURRENT}(\.tar\.gz)|\1${LATEST}\2|; s|(SHA256=)[0-9a-f]{64}|\1${hash}|" cmake/CatchTests.cmake
           # fail rather than update half of it
-          if ! grep -q "refs/tags/v${LATEST}\.tar\.gz" cpp/tests/CMakeLists.txt \
-              || ! grep -q "SHA256=${hash}" cpp/tests/CMakeLists.txt; then
-            echo "::error::cpp/tests/CMakeLists.txt: the version and the hash of Catch2 were not updated"
+          if ! grep -q "refs/tags/v${LATEST}\.tar\.gz" cmake/CatchTests.cmake \
+              || ! grep -q "SHA256=${hash}" cmake/CatchTests.cmake; then
+            echo "::error::cmake/CatchTests.cmake: the version and the hash of Catch2 were not updated"
             exit 1
           fi
 
@@ -361,7 +361,7 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           {
-            echo "Moves Catch2 from ${CURRENT} to ${LATEST}: the version and the SHA256 of its release archive in \`cpp/tests/CMakeLists.txt\`."
+            echo "Moves Catch2 from ${CURRENT} to ${LATEST}: the version and the SHA256 of its release archive in \`cmake/CatchTests.cmake\`."
             echo
             echo "See the [release notes](https://github.com/catchorg/Catch2/releases/tag/v${LATEST})."
             echo
@@ -388,7 +388,7 @@ jobs:
           branch: chore-deps-update-catch2
           delete-branch: true
           labels: dependencies
-          add-paths: cpp/tests/CMakeLists.txt
+          add-paths: cmake/CatchTests.cmake
 
   # The hooks that no other job moves: every `rev` of prek.toml except ruff's and ty's.
   # `prek update` looks at the repositories of the configuration (the `builtin` one has no
