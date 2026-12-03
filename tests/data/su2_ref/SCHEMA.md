@@ -1,8 +1,8 @@
 # su2_ref/ — reference tables for the SU(2) C++ gates
 
 Written by an independent Python oracle of the spin-adapted algebra (exact values cross-checked
-against sympy); the C++ tests locate this directory through the environment variable
-`EXA_DMRG_SU2_REF_DIR`, which `cpp/tests/CMakeLists.txt` sets. Angular momenta are doubled
+against sympy); the C++ tests read it from `tests/data`, or from the directory that the environment
+variable `EXA_DMRG_SU2_REF_DIR` names. Angular momenta are doubled
 integers, sector keys are the strings "N,2S", and a reduced operator is
 
     {"two_k": 2k, "dn": dN, "blocks": [{"bra": "N',2S'", "ket": "N,2S", "data": [[...]]}]}
