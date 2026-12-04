@@ -54,6 +54,7 @@ jobs:
     outputs:
       run: ${{ steps.plan.outputs.run }}
       matrix: ${{ steps.plan.outputs.matrix }}
+      tier: ${{ steps.plan.outputs.tier }}
     steps:
       - name: Choose the tier
         id: plan
@@ -99,8 +100,11 @@ jobs:
             full) run=true matrix=$full ;;
             *) echo "::error::Unknown tier: $tier"; exit 1 ;;
           esac
-          echo "run=$run" >> "$GITHUB_OUTPUT"
-          echo "matrix=$(jq -c . <<< "$matrix")" >> "$GITHUB_OUTPUT"
+          {
+            echo "run=$run"
+            echo "tier=$tier"
+            echo "matrix=$(jq -c . <<< "$matrix")"
+          } >> "$GITHUB_OUTPUT"
           echo "Tier: $tier, matrix: $matrix" | tee -a "$GITHUB_STEP_SUMMARY"
 
   test:
@@ -327,7 +331,7 @@ jobs:
 
   gpu:
     name: Test on a GPU
-    needs: gpu-changes
+    needs: [plan, gpu-changes]
     # not on a pull request stacked on another one: it runs once the pull request is based on main
     # or on a release branch
     if: ${{ needs.gpu-changes.outputs.any == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.base.ref == github.event.repository.default_branch || startsWith(github.event.pull_request.base.ref, 'release/')) }}
@@ -381,17 +385,27 @@ jobs:
         run: |
           just build --locked --no-progress --no-default-groups --group test --extra gpu
 
-      # one process, the recipe's default: the tests share the runner's single GPU
+      # one process, the recipe's default: the tests share the runner's single GPU. The fast tier
+      # leaves out the tests marked slow: the repeats and the large cells of a path that a faster
+      # test covers on the device too, and the host paths that the CPU jobs run
       - name: Run tests
         env:
           # the resident memory per test, to compare with the CUDA wheels' run (build-dist.yml)
           EXA_DMRG_RSS_REPORT: "1"
+          TIER: ${{ needs.plan.outputs.tier }}
         run: |
-          just test -o log_cli=true
+          if [ "$TIER" = fast ]; then
+            just test -m "not slow" -o log_cli=true
+          else
+            just test -o log_cli=true
+          fi
 
+      # the test preset leaves out the label long, extension-fast the label slow too: ctest keeps a
+      # preset's label filter over -LE
       - name: Run the C++ tests
         env:
           CTEST_PARALLEL_LEVEL: "2"
+          EXA_DMRG_CTEST_PRESET: ${{ needs.plan.outputs.tier == 'fast' && 'extension-fast' || 'extension' }}
         run: |
           just test-cpp
 

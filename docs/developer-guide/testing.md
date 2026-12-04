@@ -66,6 +66,13 @@ test case should run in a fraction of a second.
 The C++ tests (`just test-cpp`) run once per runner, in the job of Python 3.14, in the build tree of
 the extension that its Python tests use.
 
+The job `Test on a GPU` follows the tier too, in one process on the runner's T4. The fast tier
+leaves out the Python tests marked `slow` (`-m "not slow"`) and the C++ tests labelled `slow`;
+the full tier runs them. A test is slow when it takes long on the GPU runner and a faster test
+checks the same path on the device: the repeats and the large cells, and the host paths that the
+CPU jobs run. The CPU jobs run every test in both tiers. The GPU test of the CUDA wheels
+(`tools/cibw/test-gpu-wheel.sh`) leaves out the slow tests as well.
+
 | Event | Tier |
 |---|---|
 | Pull request | fast |
@@ -265,8 +272,9 @@ by adding _marks_ to them.
 Below we present a list of marks which may be particularly useful. All the marks
 should be placed right before the method.
 
-1. `@pytest.mark.slow`: indicates that the test function will take a long time
-to execute.
+1. `@pytest.mark.slow`: the test takes long on the GPU runner. The fast tier of the GPU job
+and the GPU test of the wheels leave it out (see [Test tiers](#test-tiers)), so keep a faster
+test of the same path unmarked. A C++ test gets the ctest label `slow` for the same reason.
 1. `@pytest.mark.skip("[Message]")`: skip the test. In place of `[Message]` you
 should write the reason why the test is skipped. Please use this mark **only if
 absolutely necessary**.

@@ -66,8 +66,9 @@ test *ARGS:
 
 # Run the C++ tests in the build tree of the extension, a Release build like the extension that
 # users get: `EXA_DMRG_BUILD_TESTS=ON just build` builds them. Extra arguments go to ctest.
+# EXA_DMRG_CTEST_PRESET picks the test preset: extension-fast also leaves out the label slow.
 test-cpp *ARGS:
-    ctest --preset extension "$@"
+    ctest --preset "${EXA_DMRG_CTEST_PRESET:-extension}" "$@"
 
 # Build the C++ library and its tests without Python, in Debug, and run them. Extra arguments go
 # to the CMake configure step.

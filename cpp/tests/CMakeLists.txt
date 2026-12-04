@@ -1276,6 +1276,8 @@ add_test(
     ${COMPOP_MPI_GATE} --np 3 --timeout 900 -- ${Python_EXECUTABLE} -u -m mpi4py
     ${PROJECT_SOURCE_DIR}/tests/host_dist_mpi.py
 )
+# Minutes on the GPU runner, where they take the host path the CPU jobs already run: the fast tier of
+# the GPU job leaves out their label slow.
 set_tests_properties(
   compop_host_dist_mpi2
   compop_host_dist_np3
@@ -1284,6 +1286,8 @@ set_tests_properties(
       "${COMPOP_MPI_ENV}"
     SKIP_REGULAR_EXPRESSION
       "SKIP:"
+    LABELS
+      slow
 )
 # A rank that owns no P/Q outputs, on one card. At np=6 rank 0 owns none of H4's right-edge P/Q
 # outputs and must still take part in the forming the other ranks run; skipping it ends in

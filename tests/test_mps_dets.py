@@ -1885,7 +1885,10 @@ def test_the_device_search_in_parts_is_the_host_search(monkeypatch, ncas, na, nb
     )
 
 
-@pytest.mark.parametrize("norb,packed", [(8, False), (8, True), (70, False)])
+@pytest.mark.parametrize(
+    "norb,packed",
+    [(8, False), (8, True), pytest.param(70, False, marks=pytest.mark.slow)],
+)
 def test_the_device_merges_its_parts_as_the_host_sorts(monkeypatch, norb, packed):
     """One part and many, small merge windows: the host's answer, packed when asked, and nothing kept."""
     cupy = _cupy_or_skip()

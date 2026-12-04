@@ -80,7 +80,7 @@ def replay_binary():
     return path if os.path.exists(path) else None
 
 
-@pytest.mark.parametrize("sym", ["u1", "su2"])
+@pytest.mark.parametrize("sym", ["u1", pytest.param("su2", marks=pytest.mark.slow)])
 def test_dump_changes_nothing_and_replays(ham, sym, monkeypatch):
     monkeypatch.setenv("COMPOP_GEMM_DUMP_BONDS", ",".join(str(b) for b in BONDS))
     e_off = solve(ham, sym, {})

@@ -83,6 +83,12 @@
       "execution": { "noTestsAction": "error" }
     },
     {
+      "name": "extension-fast",
+      "inherits": "extension",
+      "description": "The fast tier of the GPU job: without the tests labelled slow either.",
+      "filter": { "exclude": { "label": "long|slow" } }
+    },
+    {
       "name": "cpp-tests",
       "configurePreset": "cpp-tests",
       "output": { "outputOnFailure": true },

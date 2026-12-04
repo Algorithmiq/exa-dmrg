@@ -75,7 +75,9 @@ just test-cpp
 With `EXA_DMRG_BUILD_TESTS=ON`, `uv sync` also builds the tests, and the MPO engine of
 `packages/mpo/` with its C++ tests (ctest label `mpo`); uv rebuilds when the variable changes, and a
 plain `just build` leaves them out again. The test preset `extension` runs them, without the tests
-labelled `long`. Never configure that preset: scikit-build-core configures the tree, with Python
+labelled `long`; the fast tier of the GPU job runs the preset `extension-fast`, which also leaves
+out the label `slow` (`EXA_DMRG_CTEST_PRESET=extension-fast just test-cpp`, see
+[the test tiers](testing.md#test-tiers)). Never configure that preset: scikit-build-core configures the tree, with Python
 and nanobind settings that a configure from the preset would lose. The multi-rank gates that drive
 Python run the interpreter of `.venv`, as the Python of that tree is uv's isolated build
 environment.
