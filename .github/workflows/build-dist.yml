@@ -22,6 +22,12 @@ on:
           (tools/cibw/run-tests.sh), and the GPU test leaves out the slow tests
         type: boolean
         default: true
+      gpu-tests:
+        description: >-
+          Test the CUDA wheels on a GPU. A pull request does only when it is labelled run-gpu or based
+          on a release branch
+        type: boolean
+        default: true
 
 # nothing by default: each job asks for the permissions it needs, within what the
 # caller grants
@@ -293,6 +299,7 @@ jobs:
     # the build's container has no GPU: here the CUDA wheels run the tests on one
     name: Test the ${{ matrix.variant }} wheel on a GPU
     needs: build-cuda-wheels
+    if: ${{ inputs.gpu-tests }}
     runs-on: ${{ matrix.runs-on }}
     timeout-minutes: 60
 

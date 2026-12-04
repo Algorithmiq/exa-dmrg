@@ -170,7 +170,7 @@ and again when `uv.lock` changes. `just build` installs every dependency group (
 - `actionlint` lints the workflows in prek, and runs `shellcheck` on their `run:` blocks. A runner
   label it doesn't know (a self-hosted runner, or a GitHub-hosted one newer than actionlint) goes
   in `.github/actionlint.yaml`.
-- `test.yml` runs a fast tier of the tests on pull requests. The full tier runs in the merge queue and by hand: `gh workflow run test.yml --ref <branch> -f tier=full`. The slow jobs (GPU tests, the analyses of `qa.yml`, the wheels) run only on pull requests based on `main` or a `release/` branch, and the coverage only on `main`. `docs/content/docs/developer-guide/testing.mdx` has the tiers and the table of what runs where.
+- `test.yml` runs a fast tier of the tests on pull requests. The full tier runs in the merge queue and by hand: `gh workflow run test.yml --ref <branch> -f tier=full`. The slow jobs (the analyses of `qa.yml`, the wheels) run only on pull requests based on `main` or a `release/` branch, and the coverage only on `main`. The GPU tests run on a pull request that changes the engine's code (`cpp/`, the CMake files), is based on a `release/` branch or carries the label `run-gpu` (never on a draft); the merge queue runs them in full. `docs/content/docs/developer-guide/testing.mdx` has the tiers and the table of what runs where.
 - Never write a token, API key or password in the code, a notebook or a test, and don't
   paste one into a prompt: read it from the environment. The `gitleaks` hook and the `lint`
   check scan for secrets (`.gitleaks.toml`). If one finds something, revoke the secret
