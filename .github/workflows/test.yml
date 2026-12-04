@@ -51,10 +51,14 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
+      # the merge queue's run of a pushed commit
+      actions: read
     outputs:
       run: ${{ steps.plan.outputs.run }}
       matrix: ${{ steps.plan.outputs.matrix }}
       tier: ${{ steps.plan.outputs.tier }}
+      # whether the merge queue tested the commit of a push to main
+      queued: ${{ steps.plan.outputs.queued }}
     steps:
       - name: Choose the tier
         id: plan
@@ -81,6 +85,17 @@ jobs:
             jq -e 'any(.[]; .type == "merge_queue")' <<< "$rules" > /dev/null
           }
 
+          # The queue pushes to main the commit that its run tested, once that run passed: a merge
+          # that bypasses the queue has no such run. No answer counts as untested
+          tested_by_merge_queue() {
+            local count
+            count=$(gh api "repos/$REPOSITORY/actions/workflows/test.yml/runs?event=merge_group&head_sha=$GITHUB_SHA&per_page=1" \
+              --jq '.total_count') || return 1
+            [ "$count" -gt 0 ]
+          }
+
+          queued=false
+
           case "$EVENT_NAME" in
             pull_request) tier=fast ;;
             workflow_dispatch) tier=$DISPATCH_TIER ;;
@@ -90,6 +105,9 @@ jobs:
               # main, which the pull requests read, and publishes the results of main
               if [ "$REF_TYPE" = branch ] && has_merge_queue; then
                 tier=fast
+              fi
+              if [ "$REF_TYPE" = branch ] && tested_by_merge_queue; then
+                queued=true
               fi
               ;;
             *) tier=full ;; # merge_group, schedule
@@ -103,6 +121,7 @@ jobs:
           {
             echo "run=$run"
             echo "tier=$tier"
+            echo "queued=$queued"
             echo "matrix=$(jq -c . <<< "$matrix")"
           } >> "$GITHUB_OUTPUT"
           echo "Tier: $tier, matrix: $matrix" | tee -a "$GITHUB_STEP_SUMMARY"
@@ -332,12 +351,13 @@ jobs:
   gpu:
     name: Test on a GPU
     needs: [plan, gpu-changes]
-    # Not on a push to main behind a merge queue (the fast tier of plan): the queue ran the full tier
-    # on the same tree, and the nightly run refreshes the GPU caches. Not on a pull request stacked
-    # on another one: it runs once the pull request is based on main or on a release branch
+    # Not on a push to main of a commit that the merge queue tested: its run had the full tier on
+    # that commit, and the nightly run refreshes the GPU caches. A merge that bypasses the queue
+    # runs it. Not on a pull request stacked on another one: it runs once the pull request is based
+    # on main or on a release branch
     if: >-
       ${{ needs.gpu-changes.outputs.any == 'true'
-        && !(github.event_name == 'push' && github.ref_type == 'branch' && needs.plan.outputs.tier == 'fast')
+        && !(github.event_name == 'push' && needs.plan.outputs.queued == 'true')
         && (github.event_name != 'pull_request'
           || github.event.pull_request.base.ref == github.event.repository.default_branch
           || startsWith(github.event.pull_request.base.ref, 'release/')) }}

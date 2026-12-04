@@ -83,11 +83,11 @@ and in a release.
 | Merge queue, release tag | full |
 | By hand | the input `tier`, `full` by default |
 | Every night, on `main` | full |
-| Push to `main` | fast with a merge queue, and no GPU job; else full |
+| Push to `main` | fast with a merge queue, and no GPU job if the queue tested the commit; else full |
 
 The merge queue runs the full tier on top of `main` before it merges a pull request, so a pull request needs only the fast tier.
 After the merge, `main` runs the fast tier: it fills the caches that the pull requests read, and publishes its results.
-It skips the job `Test on a GPU`: the merge queue ran the full tier on the same tree, and the nightly run refreshes the GPU caches.
+It skips the job `Test on a GPU` when the merge queue tested the commit: the queue's run had the full tier on that commit, and the nightly run refreshes the GPU caches. A merge that bypasses the queue runs the job.
 Without a merge queue rule on `main`, or when GitHub doesn't answer, a push to `main` runs the full tier: the [next steps](/developer-guide/next-steps) turn the queue on.
 
 To run the full tier on a branch, use **Actions → Test exa-dmrg → Run workflow**, or:
@@ -133,7 +133,7 @@ compiles only what changed since; at the end it prints the hit rate in the log a
 summary of the run.
 
 * **Who saves:** only `main`, on its pushes and in the nightly run. The GPU job doesn't run on a
-  push to `main` behind the merge queue, so its cache comes from the nightly run and the runs
+  push to `main` that the merge queue tested, so its cache comes from the nightly run and the runs
   started by hand on `main`. A pull request or the merge
   queue reads the caches of `main` and saves none, since the caches of the repository share
   10 GB.
