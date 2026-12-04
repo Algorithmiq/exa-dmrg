@@ -12,35 +12,41 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Gate (out-of-core compop): a full block-sparse DMRG with COMPOP_OOC=1 — renormalized
-// blocks paged to disk, only an O(1-bond) sliding window resident — yields the EXACT same energy as
-// the in-memory path. Run deterministically (single-thread, CPU matvec) so the two must agree
-// bit-for-bit: this catches any staleness / wrong-eviction bug in the sliding-window paging that a
-// non-deterministic GPU/threaded run (where the under-converged energy wobbles ~1e-5) would mask.
-//
-// Usage: test_compop_ooc <fcidump>
+// Out-of-core sweep: a full block-sparse DMRG with COMPOP_OOC=1 (renormalized blocks paged to disk,
+// only an O(1)-bond sliding window resident) gives exactly the energy of the in-memory path. CPU,
+// one thread, so the two agree to the bit: this catches a stale or wrongly evicted block that a
+// threaded or GPU run, whose under-converged energy wobbles by about 1e-5, would mask. Under MPI
+// every rank pages its own replica into its own scratch directory, and every check is the verdict
+// of all the ranks.
 
 #include <omp.h>
 
-#include <cmath>
-#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <string>
 
+#include <catch2/catch_test_macros.hpp>
+
+#include "compop/comm/mpi.hpp"
 #include "compop/core/fcidump.hpp"
 #include "compop/sweep/driver.hpp"
+#include "test_support.hpp"
 
 using namespace compop;
 
-int main(int argc, char** argv) {
-    if (argc < 2) {
-        std::printf("usage: %s <fcidump>\n", argv[0]);
-        return 2;
-    }
-    const FCIDUMP fd = read_fcidump(argv[1]);
-    omp_set_num_threads(1); // deterministic reductions (no thread-order FP variation)
-    unsetenv("COMPOP_GPU"); // CPU matvec — deterministic
+namespace {
+
+// true when `ok` holds on every rank
+bool on_all_ranks(bool ok) {
+    int all = ok ? 1 : 0;
+    compop_allreduce_min(all);
+    return all != 0;
+}
+
+void check_ooc_equals_in_memory(const char* fixture) {
+    const FCIDUMP fd = read_fcidump(exa_dmrg_test::data_file(fixture));
+    omp_set_num_threads(1); // deterministic reductions
+    unsetenv("COMPOP_GPU"); // CPU matvec, deterministic
     const int M = 20, sweeps = 3;
 
     unsetenv("COMPOP_OOC");
@@ -50,9 +56,18 @@ int main(int argc, char** argv) {
     setenv("COMPOP_SCRATCH", scratch.c_str(), 1);
     setenv("COMPOP_OOC", "1", 1);
     const double e_ooc = run_dmrg(fd, fd.nelec, fd.ms2, M, sweeps).energy;
+    unsetenv("COMPOP_OOC");
 
-    const double d = std::fabs(e_mem - e_ooc);
-    const bool ok = (d == 0.0); // deterministic run + bit-identical block serialization → exact
-    std::printf("[ooc] E_inmem=%.12f  E_ooc=%.12f  |dE|=%.2e  %s\n", e_mem, e_ooc, d, ok ? "OK" : "FAIL");
-    return ok ? 0 : 1;
+    CAPTURE(e_mem, e_ooc);
+    CHECK(on_all_ranks(e_ooc == e_mem)); // a deterministic run and a bit-exact serialization
+}
+
+} // namespace
+
+TEST_CASE("the out-of-core energy of H4 equals the in-memory one") {
+    check_ooc_equals_in_memory("h4_sto3g.fcidump");
+}
+
+TEST_CASE("the out-of-core energy of N2 equals the in-memory one") {
+    check_ooc_equals_in_memory("n2_sto3g.fcidump");
 }

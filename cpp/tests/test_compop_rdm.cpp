@@ -22,33 +22,58 @@
 // retention paths (in-RAM and OOC) and the project-invalidates-cache semantics are covered.
 // Li/def2-SVP CAS(5,3) (open-shell, degenerate p shell, fully lossless) gates the cold-start
 // excited-state trap — see the gate's comment below.
-// Usage: test_compop_rdm <h4 fcidump> <h2 fcidump> [<li fcidump>] [<beh2 fcidump>]
+#include <algorithm>
 #include <cmath>
-#include <cstdio>
 #include <vector>
+
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include "compop/api/session.hpp"
 #include "compop/core/fcidump.hpp"
+#include "test_support.hpp"
 
 using namespace compop;
 
 namespace {
-int failures = 0;
-void gate(bool ok, const char* what) {
-    if (!ok) {
-        std::printf("  FAILED: %s\n", what);
-        ++failures;
-    }
+
+double d1(const std::vector<double>& g, int K, int p, int q) {
+    return g[static_cast<std::size_t>(p) * K + q];
 }
+double d2(const std::vector<double>& g, int K, int p, int q, int rr, int s) {
+    return g[((static_cast<std::size_t>(p) * K + q) * K + rr) * K + s];
+}
+
+// Energy reconstruction: E - ecore = Σ h·(γa+γb)ᵀ + ½ Σ g·Γtot (chemist).
+double energy_from_rdms(const FCIDUMP& fd, const RdmResults& r) {
+    const int K = fd.norb;
+    double erec = fd.ecore;
+    for (int p = 0; p < K; ++p)
+        for (int q = 0; q < K; ++q)
+            erec += fd.h1e[static_cast<std::size_t>(p) * K + q] * (d1(r.dm1a, K, q, p) + d1(r.dm1b, K, q, p));
+    for (int p = 0; p < K; ++p)
+        for (int q = 0; q < K; ++q)
+            for (int rr = 0; rr < K; ++rr)
+                for (int s = 0; s < K; ++s) {
+                    const double g = fd.h2e[((static_cast<std::size_t>(p) * K + q) * K + rr) * K + s];
+                    if (g == 0.0)
+                        continue;
+                    erec += 0.5 * g
+                            * (d2(r.dm2aa, K, p, q, rr, s) + d2(r.dm2bb, K, p, q, rr, s) + d2(r.dm2ab, K, p, q, rr, s)
+                               + d2(r.dm2ab, K, rr, s, p, q));
+                }
+    return erec;
+}
+
 } // namespace
 
-int main(int argc, char** argv) {
-    if (argc < 3) {
-        std::printf("usage: %s <h4 fcidump> <h2 fcidump> [<li fcidump>] [<beh2 fcidump>]\n", argv[0]);
-        return 2;
-    }
-    const FCIDUMP fd = read_fcidump(argv[1]);
+// In-RAM retention and the on-disk (pager) retention.
+TEST_CASE("the lossless H4 RDMs and mutual information match the references") {
+    const bool ooc = GENERATE(false, true);
+    CAPTURE(ooc);
+    const FCIDUMP fd = read_fcidump(exa_dmrg_test::data_file("h4_sto3g.fcidump"));
     const int K = fd.norb;
+    REQUIRE(K == 4);
 
     // pyscf FCI references for tests/data/h4_sto3g.fcidump (fixed integrals).
     const double kDm1aDiag[4] = {0.98302587, 0.95300065, 0.04949291, 0.01448057};
@@ -58,221 +83,149 @@ int main(int argc, char** argv) {
                               {0.06902887, 0.19103629, 0.0, 0.05899123},
                               {0.06538154, 0.05862546, 0.05899123, 0.0}};
 
-    for (const bool ooc : {false, true}) {
-        RunOptions so;
-        so.ooc = ooc;
-        Session sess(fd, fd.nelec, 0, so);
-        const double e = sess.compute(64, 4);
-        const RdmResults& r = sess.rdms();
-        auto d1 = [&](const std::vector<double>& g, int p, int q) { return g[static_cast<std::size_t>(p) * K + q]; };
-        auto d2 = [&](const std::vector<double>& g, int p, int q, int rr, int s) {
-            return g[((static_cast<std::size_t>(p) * K + q) * K + rr) * K + s];
-        };
-        // 1-RDM: anchor + hermiticity + trace.
-        double tra = 0.0, mx = 0.0;
-        for (int p = 0; p < K; ++p) {
-            tra += d1(r.dm1a, p, p);
-            mx = std::max(mx, std::fabs(d1(r.dm1a, p, p) - kDm1aDiag[p]));
-            for (int q = 0; q < K; ++q)
-                mx = std::max(mx, std::fabs(d1(r.dm1a, p, q) - d1(r.dm1a, q, p)));
-        }
-        std::printf("rdm1 (ooc=%d): Tr=%.8f  anchor/herm maxdiff=%.2e\n", ooc ? 1 : 0, tra, mx);
-        gate(std::fabs(tra - fd.nelec / 2.0) < 1e-8, "Tr dm1a != Na");
-        gate(mx < 1e-6, "dm1a anchor/hermiticity");
-        // dm2aa antisymmetry: dm2aa[p,q,r,s] = <p† r† s q> = -dm2aa[r,q,p,s].
-        mx = 0.0;
-        for (int p = 0; p < K; ++p)
-            for (int q = 0; q < K; ++q)
-                for (int rr = 0; rr < K; ++rr)
-                    for (int s = 0; s < K; ++s)
-                        mx = std::max(mx, std::fabs(d2(r.dm2aa, p, q, rr, s) + d2(r.dm2aa, rr, q, p, s)));
-        gate(mx < 1e-8, "dm2aa antisymmetry");
-        // Partial-trace sum rule: Σ_r dm2ab[p,q,r,r] = N_b · dm1a[p,q].
-        mx = 0.0;
-        for (int p = 0; p < K; ++p)
-            for (int q = 0; q < K; ++q) {
-                double t = 0.0;
-                for (int rr = 0; rr < K; ++rr)
-                    t += d2(r.dm2ab, p, q, rr, rr);
-                mx = std::max(mx, std::fabs(t - (fd.nelec / 2.0) * d1(r.dm1a, p, q)));
-            }
-        gate(mx < 1e-7, "dm2ab partial trace");
-        // Energy reconstruction: E - ecore = Σ h·(γa+γb)ᵀ + ½ Σ g·Γtot (chemist).
-        double erec = fd.ecore;
-        for (int p = 0; p < K; ++p)
-            for (int q = 0; q < K; ++q)
-                erec += fd.h1e[static_cast<std::size_t>(p) * K + q] * (d1(r.dm1a, q, p) + d1(r.dm1b, q, p));
-        for (int p = 0; p < K; ++p)
-            for (int q = 0; q < K; ++q)
-                for (int rr = 0; rr < K; ++rr)
-                    for (int s = 0; s < K; ++s) {
-                        const double g = fd.h2e[((static_cast<std::size_t>(p) * K + q) * K + rr) * K + s];
-                        if (g == 0.0)
-                            continue;
-                        erec += 0.5 * g
-                                * (d2(r.dm2aa, p, q, rr, s) + d2(r.dm2bb, p, q, rr, s) + d2(r.dm2ab, p, q, rr, s)
-                                   + d2(r.dm2ab, rr, s, p, q));
-                    }
-        std::printf("energy reconstruction (ooc=%d): %.10f vs %.10f (d=%.2e)\n", ooc ? 1 : 0, erec, e, erec - e);
-        gate(std::fabs(erec - e) < 1e-8, "energy reconstruction");
-        // <S^2> from the RDM contraction with W = 1 (singlet: 0).
-        std::vector<double> W(static_cast<std::size_t>(K) * K, 0.0);
-        for (int p = 0; p < K; ++p)
-            W[static_cast<std::size_t>(p) * K + p] = 1.0;
-        const double s2 = sess.measure_s2_ovlp(W);
-        gate(std::fabs(s2) < 1e-7, "measure_s2_ovlp(identity) != 0 for the singlet");
-        // Mutual information vs the partial-trace truth (== Block2).
-        const std::vector<double> mi = sess.mutual_information();
-        mx = 0.0;
-        for (int p = 0; p < K; ++p)
-            for (int q = 0; q < K; ++q)
-                mx = std::max(mx, std::fabs(mi[static_cast<std::size_t>(p) * K + q] - kMi[p][q]));
-        std::printf("mutual information (ooc=%d): maxdiff vs truth = %.2e\n", ooc ? 1 : 0, mx);
-        gate(mx < 1e-6, "spatial mutual information");
-        // Spin-orbital MI: symmetric, non-negative, zero diagonal, nonzero somewhere.
-        const std::vector<double> ms = sess.mutual_information(/*spin_orbital=*/true);
-        const int n2 = 2 * K;
-        double mn = 0.0, top = 0.0;
-        mx = 0.0;
-        for (int u = 0; u < n2; ++u)
-            for (int v = 0; v < n2; ++v) {
-                mx = std::max(
-                    mx,
-                    std::fabs(ms[static_cast<std::size_t>(u) * n2 + v] - ms[static_cast<std::size_t>(v) * n2 + u]));
-                mn = std::min(mn, ms[static_cast<std::size_t>(u) * n2 + v]);
-                top = std::max(top, ms[static_cast<std::size_t>(u) * n2 + v]);
-            }
-        gate(mx < 1e-12 && mn > -1e-10 && top > 1e-3, "spin-orbital MI invariants");
-        sess.cleanup();
+    RunOptions so;
+    so.ooc = ooc;
+    Session sess(fd, fd.nelec, 0, so);
+    const double e = sess.compute(64, 4);
+    const RdmResults& r = sess.rdms();
+    // 1-RDM: anchor + hermiticity + trace.
+    double tra = 0.0, mx = 0.0;
+    for (int p = 0; p < K; ++p) {
+        tra += d1(r.dm1a, K, p, p);
+        mx = std::max(mx, std::fabs(d1(r.dm1a, K, p, p) - kDm1aDiag[p]));
+        for (int q = 0; q < K; ++q)
+            mx = std::max(mx, std::fabs(d1(r.dm1a, K, p, q) - d1(r.dm1a, K, q, p)));
     }
-
-    // ---- project invalidates the RDM cache -------------------------------------------------
-    {
-        Session sess(fd, fd.nelec, 0, RunOptions{});
-        sess.compute(64, 4);
-        const double n_full = [&] {
+    CAPTURE(tra, mx);
+    CHECK(std::fabs(tra - fd.nelec / 2.0) < 1e-8); // Tr dm1a = Na
+    CHECK(mx < 1e-6);                              // dm1a anchor and hermiticity
+    // dm2aa antisymmetry: dm2aa[p,q,r,s] = <p† r† s q> = -dm2aa[r,q,p,s].
+    double anti = 0.0;
+    for (int p = 0; p < K; ++p)
+        for (int q = 0; q < K; ++q)
+            for (int rr = 0; rr < K; ++rr)
+                for (int s = 0; s < K; ++s)
+                    anti = std::max(anti, std::fabs(d2(r.dm2aa, K, p, q, rr, s) + d2(r.dm2aa, K, rr, q, p, s)));
+    CAPTURE(anti);
+    CHECK(anti < 1e-8);
+    // Partial-trace sum rule: Σ_r dm2ab[p,q,r,r] = N_b · dm1a[p,q].
+    double ptr = 0.0;
+    for (int p = 0; p < K; ++p)
+        for (int q = 0; q < K; ++q) {
             double t = 0.0;
-            for (int p = 0; p < K; ++p)
-                t += sess.rdms().dm1a[static_cast<std::size_t>(p) * K + p];
-            return t;
-        }();
-        sess.project(4, 3); // truncated — RDMs must be recomputed for the NEW state
-        double t = 0.0;
-        for (int p = 0; p < K; ++p)
-            t += sess.rdms().dm1a[static_cast<std::size_t>(p) * K + p];
-        gate(std::fabs(t - n_full) < 1e-6, "post-project dm1a trace (recompute happened)");
-        sess.cleanup();
-    }
-
-    // ---- H2: pure-state identities (the pair (0,1) is the whole system) --------------------
-    {
-        const FCIDUMP fd2 = read_fcidump(argv[2]);
-        Session sess(fd2, fd2.nelec, 0, RunOptions{});
-        sess.compute(16, 3);
-        const std::vector<double> s1 = sess.orbital_entropy();
-        const std::vector<double> mi = sess.mutual_information();
-        // complementary subsystems of a pure state have equal entropy; S2(0,1) = 0.
-        gate(std::fabs(s1[0] - s1[1]) < 1e-9, "H2 S1 symmetry (pure state)");
-        gate(std::fabs(mi[1] - 0.5 * (s1[0] + s1[1])) < 1e-9, "H2 I01 = (S1_0+S1_1)/2");
-        sess.cleanup();
-    }
-
-    // ---- Li/def2-SVP CAS(5,3): the degenerate-atom gate (open-shell, 2Sz = 1) --------------
-    // A fully lossless run (M = 64 covers the whole Hilbert space) that guards two failure
-    // modes at once: (a) an all-lossless warm-up must still produce real isometries — with
-    // empty "lossless marker" BlockCs the first sweep has no White transport and every bond
-    // solves from a cold start; (b) the cold-start Davidson seed must overlap the ground
-    // state — a poorly seeded solve can converge onto an EXCITED eigenstate that all later
-    // sweeps reproduce self-consistently. Either way the reported best-bond energy can still
-    // be the ground state (one lucky bond), so ONLY the measurements expose the wrong retained
-    // state: E_rec disagrees with E by the excitation energy. Gates: ground-state energy AND
-    // the E_rec == E invariant.
-    if (argc >= 4) {
-        const FCIDUMP fd3 = read_fcidump(argv[3]);
-        const int K3 = fd3.norb;
-        const double e_fci = -7.425173090475; // pyscf FCI on this fcidump (see tests/data)
-        Session sess(fd3, fd3.nelec, fd3.ms2, RunOptions{});
-        const double e = sess.compute(64, 8);
-        const RdmResults& r = sess.rdms();
-        auto d1 = [&](const std::vector<double>& g, int p, int q) { return g[static_cast<std::size_t>(p) * K3 + q]; };
-        auto d2 = [&](const std::vector<double>& g, int p, int q, int rr, int s) {
-            return g[((static_cast<std::size_t>(p) * K3 + q) * K3 + rr) * K3 + s];
-        };
-        double erec = fd3.ecore;
-        for (int p = 0; p < K3; ++p)
-            for (int q = 0; q < K3; ++q)
-                erec += fd3.h1e[static_cast<std::size_t>(p) * K3 + q] * (d1(r.dm1a, q, p) + d1(r.dm1b, q, p));
-        for (int p = 0; p < K3; ++p)
-            for (int q = 0; q < K3; ++q)
-                for (int rr = 0; rr < K3; ++rr)
-                    for (int s = 0; s < K3; ++s) {
-                        const double g = fd3.h2e[((static_cast<std::size_t>(p) * K3 + q) * K3 + rr) * K3 + s];
-                        if (g == 0.0)
-                            continue;
-                        erec += 0.5 * g
-                                * (d2(r.dm2aa, p, q, rr, s) + d2(r.dm2bb, p, q, rr, s) + d2(r.dm2ab, p, q, rr, s)
-                                   + d2(r.dm2ab, rr, s, p, q));
-                    }
-        std::printf("Li CAS(5,3): E %.10f (FCI %.10f)  E_rec %.10f (d=%.2e)\n", e, e_fci, erec, erec - e);
-        gate(std::fabs(e - e_fci) < 1e-8, "Li ground-state energy (cold-start excited trap)");
-        gate(std::fabs(erec - e) < 1e-8, "Li energy reconstruction (retained-state identity)");
-        sess.cleanup();
-    }
-
-    // ---- BeH2/6-31G CAS(4,4): the lossless-ceiling bracket (closed shell) -------------------
-    // The sharpest trigger of the retained-state failure class: with 4 active orbitals the
-    // exact bond-dimension ceiling is 16. Below it (bd = 12) the run truncates and stays
-    // healthy; AT and above it every warm-up step is lossless — precisely the regime where a
-    // cold-started sweep can lock onto a pure triplet eigenstate (E_rec off by 0.26 Ha and
-    // ⟨S²⟩ = 2 on a singlet, for every bd ≥ 16). Gates both sides of the bracket: ground-state
-    // energy, E_rec == E, and ⟨S²⟩ = 0.
-    if (argc >= 5) {
-        const FCIDUMP fd4 = read_fcidump(argv[4]);
-        const int K4 = fd4.norb;
-        const double e_fci = -15.761755689744; // pyscf FCI on this fcidump (see tests/data)
-        for (const int bd : {12, 16, 64}) {
-            Session sess(fd4, fd4.nelec, fd4.ms2, RunOptions{});
-            const double e = sess.compute(bd, 8);
-            const RdmResults& r = sess.rdms();
-            auto d1 = [&](const std::vector<double>& g, int p, int q) {
-                return g[static_cast<std::size_t>(p) * K4 + q];
-            };
-            auto d2 = [&](const std::vector<double>& g, int p, int q, int rr, int s) {
-                return g[((static_cast<std::size_t>(p) * K4 + q) * K4 + rr) * K4 + s];
-            };
-            double erec = fd4.ecore;
-            for (int p = 0; p < K4; ++p)
-                for (int q = 0; q < K4; ++q)
-                    erec += fd4.h1e[static_cast<std::size_t>(p) * K4 + q] * (d1(r.dm1a, q, p) + d1(r.dm1b, q, p));
-            for (int p = 0; p < K4; ++p)
-                for (int q = 0; q < K4; ++q)
-                    for (int rr = 0; rr < K4; ++rr)
-                        for (int s = 0; s < K4; ++s) {
-                            const double g = fd4.h2e[((static_cast<std::size_t>(p) * K4 + q) * K4 + rr) * K4 + s];
-                            if (g == 0.0)
-                                continue;
-                            erec += 0.5 * g
-                                    * (d2(r.dm2aa, p, q, rr, s) + d2(r.dm2bb, p, q, rr, s) + d2(r.dm2ab, p, q, rr, s)
-                                       + d2(r.dm2ab, rr, s, p, q));
-                        }
-            const double s2 = sess.measure_s2();
-            std::printf("BeH2 CAS(4,4) bd=%d: E %.10f (FCI %.10f)  E_rec d=%.2e  <S^2> %.2e\n",
-                        bd,
-                        e,
-                        e_fci,
-                        erec - e,
-                        s2);
-            gate(std::fabs(e - e_fci) < 1e-8, "BeH2 ground-state energy");
-            gate(std::fabs(erec - e) < 1e-8, "BeH2 energy reconstruction");
-            gate(std::fabs(s2) < 1e-7, "BeH2 <S^2> (singlet must not read back as triplet)");
-            sess.cleanup();
+            for (int rr = 0; rr < K; ++rr)
+                t += d2(r.dm2ab, K, p, q, rr, rr);
+            ptr = std::max(ptr, std::fabs(t - (fd.nelec / 2.0) * d1(r.dm1a, K, p, q)));
         }
-    }
+    CAPTURE(ptr);
+    CHECK(ptr < 1e-7);
+    const double erec = energy_from_rdms(fd, r);
+    CAPTURE(e, erec);
+    CHECK(std::fabs(erec - e) < 1e-8);
+    // <S^2> from the RDM contraction with W = 1 (singlet: 0).
+    std::vector<double> W(static_cast<std::size_t>(K) * K, 0.0);
+    for (int p = 0; p < K; ++p)
+        W[static_cast<std::size_t>(p) * K + p] = 1.0;
+    const double s2 = sess.measure_s2_ovlp(W);
+    CAPTURE(s2);
+    CHECK(std::fabs(s2) < 1e-7);
+    // Mutual information vs the partial-trace truth (== Block2).
+    const std::vector<double> mi = sess.mutual_information();
+    REQUIRE(mi.size() == static_cast<std::size_t>(K) * K);
+    double dmi = 0.0;
+    for (int p = 0; p < K; ++p)
+        for (int q = 0; q < K; ++q)
+            dmi = std::max(dmi, std::fabs(mi[static_cast<std::size_t>(p) * K + q] - kMi[p][q]));
+    CAPTURE(dmi);
+    CHECK(dmi < 1e-6);
+    // Spin-orbital MI: symmetric, non-negative, zero diagonal, nonzero somewhere.
+    const std::vector<double> ms = sess.mutual_information(/*spin_orbital=*/true);
+    const int n2 = 2 * K;
+    REQUIRE(ms.size() == static_cast<std::size_t>(n2) * n2);
+    double asym = 0.0, mn = 0.0, top = 0.0;
+    for (int u = 0; u < n2; ++u)
+        for (int v = 0; v < n2; ++v) {
+            asym = std::max(
+                asym,
+                std::fabs(ms[static_cast<std::size_t>(u) * n2 + v] - ms[static_cast<std::size_t>(v) * n2 + u]));
+            mn = std::min(mn, ms[static_cast<std::size_t>(u) * n2 + v]);
+            top = std::max(top, ms[static_cast<std::size_t>(u) * n2 + v]);
+        }
+    CAPTURE(asym, mn, top);
+    CHECK((asym < 1e-12 && mn > -1e-10 && top > 1e-3));
+    sess.cleanup();
+}
 
-    if (failures == 0) {
-        std::printf("test_compop_rdm: OK\n");
-        return 0;
-    }
-    std::printf("FAIL (%d)\n", failures);
-    return 1;
+TEST_CASE("project recomputes the RDMs of the new state") {
+    const FCIDUMP fd = read_fcidump(exa_dmrg_test::data_file("h4_sto3g.fcidump"));
+    const int K = fd.norb;
+    Session sess(fd, fd.nelec, 0, RunOptions{});
+    sess.compute(64, 4);
+    double n_full = 0.0;
+    for (int p = 0; p < K; ++p)
+        n_full += sess.rdms().dm1a[static_cast<std::size_t>(p) * K + p];
+    sess.project(4, 3); // truncated: the RDMs must be recomputed for the new state
+    double t = 0.0;
+    for (int p = 0; p < K; ++p)
+        t += sess.rdms().dm1a[static_cast<std::size_t>(p) * K + p];
+    CAPTURE(n_full, t);
+    CHECK(std::fabs(t - n_full) < 1e-6);
+    sess.cleanup();
+}
+
+// The pair (0,1) is the whole system.
+TEST_CASE("the H2 entropies obey the pure-state identities") {
+    const FCIDUMP fd2 = read_fcidump(exa_dmrg_test::data_file("h2_sto3g.fcidump"));
+    Session sess(fd2, fd2.nelec, 0, RunOptions{});
+    sess.compute(16, 3);
+    const std::vector<double> s1 = sess.orbital_entropy();
+    const std::vector<double> mi = sess.mutual_information();
+    REQUIRE(s1.size() >= 2);
+    REQUIRE(mi.size() >= 2);
+    CAPTURE(s1[0], s1[1], mi[1]);
+    // complementary subsystems of a pure state have equal entropy; S2(0,1) = 0
+    CHECK(std::fabs(s1[0] - s1[1]) < 1e-9);
+    CHECK(std::fabs(mi[1] - 0.5 * (s1[0] + s1[1])) < 1e-9); // I01 = (S1_0 + S1_1) / 2
+    sess.cleanup();
+}
+
+// Li/def2-SVP CAS(5,3), open shell (2Sz = 1): a fully lossless run (M = 64 covers the whole
+// Hilbert space) that guards two failure modes at once: (a) an all-lossless warm-up must still
+// produce real isometries — with empty "lossless marker" BlockCs the first sweep has no White
+// transport and every bond solves from a cold start; (b) the cold-start Davidson seed must overlap
+// the ground state — a poorly seeded solve can converge onto an excited eigenstate that all later
+// sweeps reproduce self-consistently. Either way the reported best-bond energy can still be the
+// ground state (one lucky bond), so only the measurements expose the wrong retained state: E_rec
+// disagrees with E by the excitation energy.
+TEST_CASE("the degenerate Li atom converges onto the ground state its RDMs reproduce") {
+    const FCIDUMP fd3 = read_fcidump(exa_dmrg_test::data_file("li_def2svp_cas53.fcidump"));
+    const double e_fci = -7.425173090475; // pyscf FCI on this fcidump (see tests/data)
+    Session sess(fd3, fd3.nelec, fd3.ms2, RunOptions{});
+    const double e = sess.compute(64, 8);
+    const double erec = energy_from_rdms(fd3, sess.rdms());
+    CAPTURE(e, e_fci, erec);
+    CHECK(std::fabs(e - e_fci) < 1e-8); // the cold-start excited trap
+    CHECK(std::fabs(erec - e) < 1e-8);  // the retained-state identity
+    sess.cleanup();
+}
+
+// BeH2/6-31G CAS(4,4), closed shell: the sharpest trigger of the retained-state failure class.
+// With 4 active orbitals the exact bond-dimension ceiling is 16. Below it (bd = 12) the run
+// truncates and stays healthy; at and above it every warm-up step is lossless — precisely the
+// regime where a cold-started sweep can lock onto a pure triplet eigenstate (E_rec off by 0.26 Ha
+// and <S^2> = 2 on a singlet, for every bd >= 16).
+TEST_CASE("BeH2 stays on the singlet ground state on both sides of the lossless ceiling") {
+    const int bd = GENERATE(12, 16, 64);
+    CAPTURE(bd);
+    const FCIDUMP fd4 = read_fcidump(exa_dmrg_test::data_file("beh2_631g_cas44.fcidump"));
+    const double e_fci = -15.761755689744; // pyscf FCI on this fcidump (see tests/data)
+    Session sess(fd4, fd4.nelec, fd4.ms2, RunOptions{});
+    const double e = sess.compute(bd, 8);
+    const double erec = energy_from_rdms(fd4, sess.rdms());
+    const double s2 = sess.measure_s2();
+    CAPTURE(e, e_fci, erec, s2);
+    CHECK(std::fabs(e - e_fci) < 1e-8);
+    CHECK(std::fabs(erec - e) < 1e-8);
+    CHECK(std::fabs(s2) < 1e-7); // the singlet must not read back as a triplet
+    sess.cleanup();
 }

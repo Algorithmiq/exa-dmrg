@@ -18,13 +18,12 @@
 // Lossless and density-matrix-truncated (keeping the support of the ground state)
 // must both reproduce FCI. Validates grow_renorm + the Cᵀ·C truncation wrapper +
 // the RenormBlock matvec.
-//
-// Usage: test_compop_truncate <fcidump> <fci_energy>
+// H4/STO-3G.
 
 #include <cmath>
-#include <cstdio>
-#include <cstdlib>
 #include <vector>
+
+#include <catch2/catch_test_macros.hpp>
 
 #include "compop/core/fcidump.hpp"
 #include "compop/core/full_hamiltonian.hpp"
@@ -32,6 +31,7 @@
 #include "compop/core/matrix.hpp"
 #include "compop/store/renorm_block.hpp"
 #include "test_run.hpp"
+#include "test_support.hpp"
 
 using namespace compop;
 using dmrg_test::test_run;
@@ -180,104 +180,88 @@ double lanczos(const RenormBlock& L, const RenormBlock& R, double ecore) {
     }
     return smallest_eigenvalue(T) + ecore;
 }
+// Left block {0,1} (decimated by C, lossless when C is empty) and right block {2,3} of a K = 4
+// system.
+RenormBlock build_L(const Integrals& ints, const DenseMatrix& C) {
+    RenormBlock L0 = init_renorm_block(u1, 0, ints, {1, 2, 3});
+    return grow_renorm(test_run(), L0, 1, ints, {2, 3}, C);
+}
+RenormBlock build_R(const Integrals& ints) {
+    RenormBlock R0 = init_renorm_block(u1, 2, ints, {0, 1, 3});
+    return grow_renorm(test_run(), R0, 3, ints, {0, 1}, DenseMatrix()); // lossless
+}
+
+FCIDUMP h4() {
+    return read_fcidump(exa_dmrg_test::data_file("h4_sto3g.fcidump"));
+}
 } // namespace
 
-int main(int argc, char** argv) {
-    if (argc < 3) {
-        std::printf("usage: %s <fcidump> <fci>\n", argv[0]);
-        return 2;
-    }
-    const FCIDUMP fd = read_fcidump(argv[1]);
-    const double fci = std::atof(argv[2]);
-    const int K = fd.norb;
+TEST_CASE("lossless renormalized blocks reach FCI") {
+    const FCIDUMP fd = h4();
+    REQUIRE(fd.norb == 4);
     const Integrals ints{&fd};
-    if (K != 4) {
-        std::printf("test expects K=4\n");
-        return 2;
+    const RenormBlock L = build_L(ints, DenseMatrix());
+    const RenormBlock R = build_R(ints);
+    const double e = lanczos(L, R, fd.ecore);
+    CAPTURE(e, e - exa_dmrg_test::fci_h4_sto3g);
+    CHECK(std::fabs(e - exa_dmrg_test::fci_h4_sto3g) < 1e-9);
+}
+
+// The {0,1} block truncated by the exact ground-state density matrix, decimated sector by sector
+// (eigh of each QN-sector block of rhoL). This keeps the kept states sector-pure / definite-QN — the
+// production engine's scheme, and a hard requirement for the structurally block-sparse operators (a
+// global eigh would mix spin-degenerate sectors and the symmetry-forbidden blocks would no longer be
+// zero).
+TEST_CASE("a block truncated to the support of the ground state reaches FCI") {
+    const FCIDUMP fd = h4();
+    REQUIRE(fd.norb == 4);
+    const Integrals ints{&fd};
+    const DenseMatrix Hf = build_full_hamiltonian(fd);
+    std::vector<double> ev;
+    DenseMatrix U;
+    eigh(Hf, ev, &U);             // ground state = column 0 (256)
+    DenseMatrix Psi(16, 16, 0.0); // Ψ(l={0,1}, r={2,3})
+    for (int l = 0; l < 16; ++l)
+        for (int r = 0; r < 16; ++r)
+            Psi(l, r) = U(l * 16 + r, 0);
+    const DenseMatrix rhoL = matmul(Psi, tpose(Psi)); // 16x16
+
+    const std::vector<SZ> qn = build_L(ints, DenseMatrix()).qn; // {0,1} block QN per state
+    std::vector<DenseMatrix> cols;                              // kept eigenvectors (16×1)
+    std::vector<bool> done(16, false);
+    for (int i = 0; i < 16; ++i) {
+        if (done[i])
+            continue;
+        std::vector<int> idx; // all states of this sector
+        for (int j = i; j < 16; ++j)
+            if (qn[j] == qn[i]) {
+                idx.push_back(j);
+                done[j] = true;
+            }
+        const int d = static_cast<int>(idx.size());
+        DenseMatrix sub(d, d, 0.0);
+        for (int a = 0; a < d; ++a)
+            for (int b = 0; b < d; ++b)
+                sub(a, b) = rhoL(idx[a], idx[b]);
+        std::vector<double> w;
+        DenseMatrix V;
+        eigh(sub, w, &V);
+        for (int m = 0; m < d; ++m)
+            if (w[m] > 1e-12) { // sector-pure eigenvector embedded back into 16 dims
+                DenseMatrix c(16, 1, 0.0);
+                for (int a = 0; a < d; ++a)
+                    c(idx[a], 0) = V(a, m);
+                cols.push_back(std::move(c));
+            }
     }
-    int failures = 0;
-
-    // Build left block {0,1} and right block {2,3}.
-    auto build_L = [&](const DenseMatrix& C) {
-        RenormBlock L0 = init_renorm_block(u1, 0, ints, {1, 2, 3});
-        return grow_renorm(test_run(), L0, 1, ints, {2, 3}, C);
-    };
-    auto build_R = [&]() {
-        RenormBlock R0 = init_renorm_block(u1, 2, ints, {0, 1, 3});
-        return grow_renorm(test_run(), R0, 3, ints, {0, 1}, DenseMatrix()); // lossless
-    };
-
-    // 1) Lossless.
-    {
-        const RenormBlock L = build_L(DenseMatrix());
-        const RenormBlock R = build_R();
-        const double e = lanczos(L, R, fd.ecore);
-        std::printf("[lossless]  E = %.10f  (FCI %.10f, dE = %.2e)\n", e, fci, e - fci);
-        if (std::fabs(e - fci) >= 1e-9)
-            ++failures;
-    }
-
-    // 2) Truncated via the exact ground-state density matrix of the {0,1} block, decimated
-    // SECTOR BY SECTOR (eigh each QN-sector block of rhoL separately). This keeps the kept
-    // states sector-pure / definite-QN — the production engine's scheme, and a hard
-    // requirement for the structurally block-sparse operators (a global eigh would mix
-    // spin-degenerate sectors and the symmetry-forbidden blocks would no longer be zero).
-    {
-        const DenseMatrix Hf = build_full_hamiltonian(fd);
-        std::vector<double> ev;
-        DenseMatrix U;
-        eigh(Hf, ev, &U);             // ground state = column 0 (256)
-        DenseMatrix Psi(16, 16, 0.0); // Ψ(l={0,1}, r={2,3})
-        for (int l = 0; l < 16; ++l)
-            for (int r = 0; r < 16; ++r)
-                Psi(l, r) = U(l * 16 + r, 0);
-        const DenseMatrix rhoL = matmul(Psi, tpose(Psi)); // 16x16
-
-        const std::vector<SZ> qn = build_L(DenseMatrix()).qn; // {0,1} block QN per state
-        std::vector<DenseMatrix> cols;                        // kept eigenvectors (16×1)
-        std::vector<bool> done(16, false);
-        for (int i = 0; i < 16; ++i) {
-            if (done[i])
-                continue;
-            std::vector<int> idx; // all states of this sector
-            for (int j = i; j < 16; ++j)
-                if (qn[j] == qn[i]) {
-                    idx.push_back(j);
-                    done[j] = true;
-                }
-            const int d = static_cast<int>(idx.size());
-            DenseMatrix sub(d, d, 0.0);
-            for (int a = 0; a < d; ++a)
-                for (int b = 0; b < d; ++b)
-                    sub(a, b) = rhoL(idx[a], idx[b]);
-            std::vector<double> w;
-            DenseMatrix V;
-            eigh(sub, w, &V);
-            for (int m = 0; m < d; ++m)
-                if (w[m] > 1e-12) { // sector-pure eigenvector embedded back into 16 dims
-                    DenseMatrix c(16, 1, 0.0);
-                    for (int a = 0; a < d; ++a)
-                        c(idx[a], 0) = V(a, m);
-                    cols.push_back(std::move(c));
-                }
-        }
-        const int keep = static_cast<int>(cols.size());
-        DenseMatrix C(16, keep, 0.0);
-        for (int m = 0; m < keep; ++m)
-            for (int r = 0; r < 16; ++r)
-                C(r, m) = cols[m](r, 0);
-        const RenormBlock L = build_L(C);
-        const RenormBlock R = build_R();
-        const double e = lanczos(L, R, fd.ecore);
-        std::printf("[truncated] kept %d/16, E = %.10f  (FCI %.10f, dE = %.2e)\n", keep, e, fci, e - fci);
-        if (std::fabs(e - fci) >= 1e-9)
-            ++failures;
-    }
-
-    if (failures == 0) {
-        std::printf("test_compop_truncate: OK\n");
-        return 0;
-    }
-    std::printf("FAIL\n");
-    return 1;
+    const int keep = static_cast<int>(cols.size());
+    DenseMatrix C(16, keep, 0.0);
+    for (int m = 0; m < keep; ++m)
+        for (int r = 0; r < 16; ++r)
+            C(r, m) = cols[m](r, 0);
+    const RenormBlock L = build_L(ints, C);
+    const RenormBlock R = build_R(ints);
+    const double e = lanczos(L, R, fd.ecore);
+    CAPTURE(keep, e, e - exa_dmrg_test::fci_h4_sto3g);
+    CHECK(std::fabs(e - exa_dmrg_test::fci_h4_sto3g) < 1e-9);
 }
