@@ -83,10 +83,11 @@ and in a release.
 | Merge queue, release tag | full |
 | By hand | the input `tier`, `full` by default |
 | Every night, on `main` | full |
-| Push to `main` | fast with a merge queue, else full |
+| Push to `main` | fast with a merge queue, and no GPU job; else full |
 
 The merge queue runs the full tier on top of `main` before it merges a pull request, so a pull request needs only the fast tier.
 After the merge, `main` runs the fast tier: it fills the caches that the pull requests read, and publishes its results.
+It skips the job `Test on a GPU`: the merge queue ran the full tier on the same tree, and the nightly run refreshes the GPU caches.
 Without a merge queue rule on `main`, or when GitHub doesn't answer, a push to `main` runs the full tier: the [next steps](/developer-guide/next-steps) turn the queue on.
 
 To run the full tier on a branch, use **Actions → Test exa-dmrg → Run workflow**, or:
@@ -109,7 +110,7 @@ something new:
 | Sanitizers, clang-tidy (`qa.yml`) | when the C++ code changes | no | no |
 | SonarQube (`qa.yml`) | when the Python or the C++ code changes | no | no |
 | Coverage (`qa.yml`) | no | no | no: on `main` after the merge |
-| Wheels (`build.yml`) | the CPU and the cu12 wheel of x86-64 Linux, and the cu12 wheel on a GPU, when the packaging changes | no | all seven, and both CUDA wheels on a GPU |
+| Wheels (`build.yml`) | the CPU and the cu12 wheel of x86-64 Linux, and the cu12 wheel on a GPU, when the packaging changes | no | no: every night, all seven, and both CUDA wheels on a GPU |
 
 A stacked pull request, whose base is another pull request's branch, gets the slow checks
 once its base changes to `main`, when the pull request below it is merged: the change of base
@@ -131,7 +132,9 @@ action `.github/actions/ccache`. A job restores the newest cache of its name bef
 compiles only what changed since; at the end it prints the hit rate in the log and in the
 summary of the run.
 
-* **Who saves:** only `main`, on its pushes and in the nightly run. A pull request or the merge
+* **Who saves:** only `main`, on its pushes and in the nightly run. The GPU job doesn't run on a
+  push to `main` behind the merge queue, so its cache comes from the nightly run and the runs
+  started by hand on `main`. A pull request or the merge
   queue reads the caches of `main` and saves none, since the caches of the repository share
   10 GB.
 * **One entry per job:** after a finished build, a job evicts what the build didn't use before it

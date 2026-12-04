@@ -2,7 +2,7 @@ name: Build distributions
 
 # Reusable workflow: builds the distributions as the artifacts `cibw-*`. Called by
 # deploy.yml (releases) and build.yml (test builds of pull requests that change the
-# build, the merge queue and the nightly run), so all build the same way. It has no concurrency group on purpose: a called
+# build and the nightly run), so all build the same way. It has no concurrency group on purpose: a called
 # workflow shares the caller's `github.workflow`, so a group here would collide with
 # the caller's own.
 
@@ -79,7 +79,7 @@ jobs:
     strategy:
       fail-fast: false
       # a pull request builds the CPU wheel of linux-intel here and the cu12 one in
-      # build-cuda-wheels; the merge queue, the nightly run and the releases build them all. The
+      # build-cuda-wheels; the nightly run and the releases build them all. The
       # input picks the list: `exclude` doesn't remove entries of `include`
       matrix:
         include: >-

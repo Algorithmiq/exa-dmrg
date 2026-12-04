@@ -395,7 +395,7 @@ as a test:
   `tools/cibw/packaging_changed.py` decides. The rest of the code is tested from source by
   `test.yml`. A pull request builds the CPU and the cu12 wheel of Linux x86_64 only, and tests
   cu12 on a GPU; a stacked pull request builds none until it is based on `main`;
-- in the merge queue and every night, all of them;
+- every night, all of them;
 - by hand: **Actions → Build → Run workflow** on your branch.
 
 | Package | Platform | Runner |
@@ -434,7 +434,7 @@ override the file. The tests (`tools/cibw/run-tests.sh`) run in a new environmen
 and the `test` group, once against MPICH and once against Open MPI from PyPI: the fast tier of
 `pytest` and a two-rank run. A release and the nightly run run all of them, and the GPU test of
 the CUDA wheels (`tools/cibw/test-gpu-wheel.sh`) runs every test, the slow ones too. The other
-builds (`build.yml` on pull requests, in the merge queue and by hand) run the fast tier once per
+builds (`build.yml` on pull requests and by hand) run the fast tier once per
 wheel and MPI family, on Python 3.11, and a smoke test (the package, its MPI variants, small
 solves on the host and the two-rank run) for the rest: on Python 3.14, which tests the same abi3
 wheel, and for a CUDA wheel against MPICH, which the GPU test leaves out too. Their GPU test leaves

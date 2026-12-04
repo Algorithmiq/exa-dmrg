@@ -332,9 +332,15 @@ jobs:
   gpu:
     name: Test on a GPU
     needs: [plan, gpu-changes]
-    # not on a pull request stacked on another one: it runs once the pull request is based on main
-    # or on a release branch
-    if: ${{ needs.gpu-changes.outputs.any == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.base.ref == github.event.repository.default_branch || startsWith(github.event.pull_request.base.ref, 'release/')) }}
+    # Not on a push to main behind a merge queue (the fast tier of plan): the queue ran the full tier
+    # on the same tree, and the nightly run refreshes the GPU caches. Not on a pull request stacked
+    # on another one: it runs once the pull request is based on main or on a release branch
+    if: >-
+      ${{ needs.gpu-changes.outputs.any == 'true'
+        && !(github.event_name == 'push' && github.ref_type == 'branch' && needs.plan.outputs.tier == 'fast')
+        && (github.event_name != 'pull_request'
+          || github.event.pull_request.base.ref == github.event.repository.default_branch
+          || startsWith(github.event.pull_request.base.ref, 'release/')) }}
     runs-on: [gpu-t4-4-core-custom]
     timeout-minutes: 60
     permissions:
