@@ -75,7 +75,8 @@ the full tier runs them. A test is slow when it takes long on the GPU runner and
 checks the same path on the device: the repeats and the large cells, and the host paths that the
 CPU jobs run. The CPU jobs run every test in both tiers. The GPU test of the CUDA wheels
 (`tools/cibw/test-gpu-wheel.sh`) leaves out the slow tests as well, except in the nightly run
-and in a release.
+and in a release. On a pull request the GPU jobs run only in the cases of
+[What a pull request runs](#what-a-pull-request-runs); the merge queue runs `Test on a GPU` in full.
 
 | Event | Tier |
 |---|---|
@@ -123,11 +124,11 @@ something new:
 | | Pull request based on `main` or `release/X.Y` | Stacked pull request | Merge queue |
 |---|---|---|---|
 | Lint, the tests of the fast tier | yes | yes | full tier |
-| Tests on a GPU (`test.yml`) | when the GPU code changes | no | when the GPU code changes |
+| Tests on a GPU (`test.yml`) | when the code it tests changes and the pull request changes the device code, is labelled `run-gpu` or is based on `release/X.Y`; never on a draft | only with `run-gpu` | when the code it tests changes |
 | Sanitizers, clang-tidy (`qa.yml`) | when the C++ code changes | no | no |
 | SonarQube (`qa.yml`) | when the Python or the C++ code changes | no | no |
 | Coverage (`qa.yml`) | no | no | no: on `main` after the merge |
-| Wheels (`build.yml`) | the CPU and the cu12 wheel of x86-64 Linux, and the cu12 wheel on a GPU, when the packaging changes | no | no: every night, all seven, and both CUDA wheels on a GPU |
+| Wheels (`build.yml`) | the CPU and the cu12 wheel of x86-64 Linux when the packaging changes, and the cu12 wheel on a GPU with `run-gpu` or on `release/X.Y` | no | no: every night, all seven, and both CUDA wheels on a GPU |
 
 A stacked pull request, whose base is another pull request's branch, gets the slow checks
 once its base changes to `main`, when the pull request below it is merged: the change of base
@@ -136,6 +137,21 @@ backport, based on a release branch, gets them as a pull request based on `main`
 release branches have no merge queue. The nightly run builds every wheel and runs every test of
 them, and the releases build and test them all again
 (see [Release wheels](/developer-guide/cpp#release-wheels)).
+
+The GPU runners are the only ones that cost minutes, so a pull request based on `main` runs the
+GPU tests only when it changes the device code (`cpp/src/compop/backend/gpu/`, the headers of
+`cpp/include/compop/backend/`, `*.cu` and `*.cuh` files). Otherwise the merge queue's full tier
+is their first run, and a GPU failure takes the pull request out of the queue. When a change can
+break on the device without touching that code, ask for the GPU tests with the label `run-gpu`:
+
+```bash
+gh pr edit <number> --add-label run-gpu
+```
+
+Adding the label starts a run; while it stays on, every push runs the GPU tests of `test.yml`,
+and of `build.yml` when the packaging changes. Remove it when you no longer need them. A draft
+runs no GPU test: marking it ready for review starts them. Re-running an old run doesn't pick up
+the label, since it replays the original event.
 
 The nightly runs (`test.yml` at 02:23 UTC, `build.yml` at 03:41) use CI minutes. Each one is skipped when
 the last nightly run of the same workflow passed on the same commit of `main`, except on Mondays:

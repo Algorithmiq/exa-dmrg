@@ -12,9 +12,9 @@ on:
     # on the initial commit when the repository was created, so it needs no test run.
     tags: ["v*", "!v*.dev*", "!v0.0.0"]
   pull_request:
-    # edited: a change of the base, when the pull request below in a stack merges. An edit of
-    # the title or of the description runs nothing
-    types: [opened, synchronize, reopened, edited]
+    # edited: a change of the base, when the pull request below in a stack merges. labeled: the
+    # label run-gpu. An edit of the title or of the description, or another label, runs nothing
+    types: [opened, synchronize, reopened, edited, ready_for_review, labeled]
   merge_group:
   workflow_dispatch:
     inputs:
@@ -33,8 +33,9 @@ permissions: {}
 
 concurrency:
   # the event is in the group: a push to main doesn't cancel the nightly run. An edit that
-  # doesn't change the base gets a group of its own: it cancels no run
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}${{ github.event.action == 'edited' && !github.event.changes.base && format('-{0}', github.run_id) || '' }}
+  # doesn't change the base, or a label other than run-gpu, gets a group of its own: it cancels
+  # no run
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}${{ ((github.event.action == 'edited' && !github.event.changes.base) || (github.event.action == 'labeled' && github.event.label.name != 'run-gpu')) && format('-{0}', github.run_id) || '' }}
   # never cancel the merge queue (GitHub removes a pull request whose check is cancelled) or a tag
   cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
 
@@ -46,7 +47,8 @@ jobs:
   # the tiers are described in docs/content/docs/developer-guide/testing.mdx
   plan:
     name: Plan the tests
-    if: ${{ github.event.action != 'edited' || github.event.changes.base }}
+    # nothing to do for an edit that doesn't change the base, or for a label other than run-gpu
+    if: ${{ !((github.event.action == 'edited' && !github.event.changes.base) || (github.event.action == 'labeled' && github.event.label.name != 'run-gpu')) }}
     runs-on: ubuntu-slim
     timeout-minutes: 5
     permissions:
@@ -320,13 +322,15 @@ jobs:
   # it passes when every job it needs passed or was skipped. It fails when `plan` fails.
   gpu-changes:
     name: Detect GPU changes
-    if: ${{ github.event.action != 'edited' || github.event.changes.base }}
+    if: ${{ !((github.event.action == 'edited' && !github.event.changes.base) || (github.event.action == 'labeled' && github.event.label.name != 'run-gpu')) }}
     runs-on: ubuntu-slim
     timeout-minutes: 10
     permissions:
       contents: read
     outputs:
       any: ${{ steps.detect.outputs.any }}
+      # the GPU backend itself: a pull request that changes it runs the GPU tests without the label
+      device: ${{ steps.detect.outputs.device }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -358,22 +362,32 @@ jobs:
             any=true
           fi
           echo "any=$any" | tee -a "$GITHUB_OUTPUT"
+          device_re='^cpp/(src|include)/compop/backend/gpu/|^cpp/include/compop/backend/[^/]+$|\.(cu|cuh)$'
+          device=false
+          if [ "$changed" = all ] || grep -qE "$device_re" <<< "$changed"; then
+            device=true
+          fi
+          echo "device=$device" | tee -a "$GITHUB_OUTPUT"
 
   gpu:
     name: Test on a GPU
     needs: [plan, gpu-changes]
-    # Not on a push to main of a commit that the merge queue tested: its run had the full tier on
-    # that commit, and the nightly run refreshes the GPU caches. A merge that bypasses the queue
-    # runs it. Not on a pull request stacked on another one: it runs once the pull request is based
-    # on main or on a release branch. Not when plan finds nothing to test (a nightly run on an
-    # unchanged main)
+    # On a pull request: not a draft, and labelled run-gpu, based on a release branch (no merge
+    # queue there), or based on main with a change of the device code. Otherwise the merge queue's
+    # full tier is the first GPU test. Not on a push to main of a commit that the merge queue
+    # tested: its run had the full tier on that commit, and the nightly run refreshes the GPU
+    # caches. A merge that bypasses the queue runs it. Not when plan finds nothing to test (a
+    # nightly run on an unchanged main)
     if: >-
       ${{ needs.plan.outputs.run == 'true'
         && needs.gpu-changes.outputs.any == 'true'
         && !(github.event_name == 'push' && needs.plan.outputs.queued == 'true')
         && (github.event_name != 'pull_request'
-          || github.event.pull_request.base.ref == github.event.repository.default_branch
-          || startsWith(github.event.pull_request.base.ref, 'release/')) }}
+          || (!github.event.pull_request.draft
+            && (contains(github.event.pull_request.labels.*.name, 'run-gpu')
+              || startsWith(github.event.pull_request.base.ref, 'release/')
+              || (needs.gpu-changes.outputs.device == 'true'
+                && github.event.pull_request.base.ref == github.event.repository.default_branch)))) }}
     runs-on: [gpu-t4-4-core-custom]
     timeout-minutes: 60
     permissions:
@@ -457,13 +471,14 @@ jobs:
           built: ${{ steps.build.outcome == 'success' }}
 
   all-tests:
-    # A skipped check counts as passed. The run of an edit that doesn't change the base tests
-    # nothing, and names the job otherwise: its check doesn't stand for the tests of the commit
-    name: ${{ github.event.action == 'edited' && !github.event.changes.base && 'All tests (not run for an edit)' || 'All tests' }}
+    # A skipped check counts as passed. The run of an edit that doesn't change the base, or of a
+    # label other than run-gpu, tests nothing, and names the job otherwise: its check doesn't
+    # stand for the tests of the commit
+    name: ${{ ((github.event.action == 'edited' && !github.event.changes.base) || (github.event.action == 'labeled' && github.event.label.name != 'run-gpu')) && 'All tests (not run for this event)' || 'All tests' }}
     # Skipped in a cancelled run, which a newer run superseded: it would report a failure. Not in
     # the merge queue, where a skipped required check counts as passed: a group that someone
     # cancels must fail, not merge
-    if: ${{ (github.event.action != 'edited' || github.event.changes.base) && (!cancelled() || github.event_name == 'merge_group') }}
+    if: ${{ !((github.event.action == 'edited' && !github.event.changes.base) || (github.event.action == 'labeled' && github.event.label.name != 'run-gpu')) && (!cancelled() || github.event_name == 'merge_group') }}
     # the GPU job counts when it runs: it is skipped when nothing it builds or tests changed
     needs: [plan, test, gpu-changes, gpu]
     runs-on: ubuntu-slim

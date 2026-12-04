@@ -89,6 +89,9 @@ A pull request from a fork of a public repository gets none of them: the token o
 pull request can't write, so add them by hand.
 
 **Others.** `performance` marks memory and CPU improvements, `refactor` a refactoring.
+`run-gpu` runs the GPU tests on a pull request whose device code doesn't change (see
+[What a pull request runs](/developer-guide/testing#what-a-pull-request-runs)); people add it,
+the labeler never does.
 `backport` goes on a `fix` or `perf` pull request that should also reach the current release:
 the release bot cherry-picks it onto the release branch and opens a pull request there, which
 leads to a patch release (see [Releasing](/developer-guide/releasing#fixes-for-the-current-release)). Features
