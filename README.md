@@ -232,6 +232,24 @@ dependency in `uv.lock` has a known high or critical vulnerability. See
 | `cpp/bindings/` | the nanobind bindings of the extension `exa_dmrg._core` |
 | `docs/content/docs/developer-guide/` | the [developer guide](https://docs.exa-dmrg.algorithmiq.tech/developer-guide): how the project is developed, tested and released |
 
+## Citation
+
+If you use `exa-dmrg` in your work, please cite the paper
+([arXiv:2611.41837](https://arxiv.org/abs/2611.41837)). GitHub's **Cite this repository** gives the
+same reference from [`CITATION.cff`](CITATION.cff).
+
+```bibtex
+@misc{langkabel2026exadmrgexascalequantumchemistry,
+      title={exa-dmrg: Toward exascale quantum chemistry with open-source DMRG, from a single CPU core to hundreds of GPUs},
+      author={Fabian Langkabel and Fabio Tarocco and Pi A. B. Haase and Fabijan Pavošević and Stefan Knecht and Roberto Di Remigio Eikås},
+      year={2026},
+      eprint={2611.41837},
+      archivePrefix={arXiv},
+      primaryClass={physics.chem-ph},
+      url={https://arxiv.org/abs/2611.41837},
+}
+```
+
 ## License
 
 `exa-dmrg` is released under the [Apache License 2.0](LICENSE). Contributions are welcome under the
