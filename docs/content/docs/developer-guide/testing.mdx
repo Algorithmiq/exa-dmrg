@@ -74,7 +74,8 @@ leaves out the Python tests marked `slow` (`-m "not slow"`) and the C++ tests la
 the full tier runs them. A test is slow when it takes long on the GPU runner and a faster test
 checks the same path on the device: the repeats and the large cells, and the host paths that the
 CPU jobs run. The CPU jobs run every test in both tiers. The GPU test of the CUDA wheels
-(`tools/cibw/test-gpu-wheel.sh`) leaves out the slow tests as well.
+(`tools/cibw/test-gpu-wheel.sh`) leaves out the slow tests as well, except in the nightly run
+and in a release.
 
 | Event | Tier |
 |---|---|
@@ -114,8 +115,9 @@ A stacked pull request, whose base is another pull request's branch, gets the sl
 once its base changes to `main`, when the pull request below it is merged: the change of base
 starts them, an edit of the title or of the description starts nothing. A
 backport, based on a release branch, gets them as a pull request based on `main` does: the
-release branches have no merge queue. The nightly run builds every wheel, and the releases
-build and test them all again.
+release branches have no merge queue. The nightly run builds every wheel and runs every test of
+them, and the releases build and test them all again
+(see [Release wheels](/developer-guide/cpp#release-wheels)).
 
 The nightly run (02:23 UTC) uses CI minutes. GitHub stops the scheduled workflows of a public repository after 60 days without activity.
 
@@ -278,7 +280,8 @@ Below we present a list of marks which may be particularly useful. All the marks
 should be placed right before the method.
 
 1. `@pytest.mark.slow`: the test takes long on the GPU runner. The fast tier of the GPU job
-and the GPU test of the wheels leave it out (see [Test tiers](#test-tiers)), so keep a faster
+and the GPU test of the wheels outside the nightly run and the releases leave it out (see
+[Test tiers](#test-tiers)), so keep a faster
 test of the same path unmarked. A C++ test gets the ctest label `slow` for the same reason.
 1. `@pytest.mark.skip("[Message]")`: skip the test. In place of `[Message]` you
 should write the reason why the test is skipped. Please use this mark **only if
