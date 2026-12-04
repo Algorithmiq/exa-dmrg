@@ -76,6 +76,13 @@ defined up to its sign, which would leave the direction of the chain open. The e
 chooses the sign for which the order runs along the original one,
 $\sum_p \big(p - \tfrac{K-1}{2}\big) f_p \ge 0$.
 
+Orbitals related by symmetry, such as the two $\pi$ orbitals of N$_2$, have equal components,
+which two builds of LAPACK separate only by roundoff and in either direction. Components
+within $10^{-10} \max_p |f_p|$ of the first of their group therefore count as equal and keep
+their original order. When $\lambda_2$ is degenerate or nearly so, $(\lambda_3 - \lambda_2)$ or
+$(\lambda_2 - \lambda_1)$ below $10^{-4}$ of the largest eigenvalue, the Fiedler vector itself
+is not unique, and the engine warns that the order may differ between builds.
+
 A second variant uses the mutual information $I_{pq}$ of
 [chapter 13](/theory/13-measurements#eq-mi) in place of @eq-order-k. It is obtained from a short
 preliminary calculation at small bond dimension and reflects the entanglement in the actual
@@ -93,7 +100,8 @@ order of the caller.
 <Callout title="In the code">
 
 @eq-order-k is `exchange_interaction_matrix`, and `fiedler_order` solves for the Fiedler
-vector of @eq-order-laplacian with the sign rule `canonical_fiedler_sign`
+vector of @eq-order-laplacian with the sign rule `canonical_fiedler_sign` and the rule for
+equal components `order_by_fiedler_vector`
 ([`cpp/src/compop/core/reorder.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/core/reorder.cpp)).
 The option is `ReorderOptions` with the modes `ReorderMode` (`"off"`, `"fiedler"`,
 `"fiedler-mi"` or an explicit list), `permute_orbitals` applies an order to the integrals and

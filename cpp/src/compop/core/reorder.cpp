@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdio>
 #include <numeric>
 #include <stdexcept>
 #include <string>
@@ -136,6 +137,30 @@ void canonical_fiedler_sign(std::vector<double>& f) {
             v = -v;
 }
 
+std::vector<int> order_by_fiedler_vector(const std::vector<double>& f) {
+    std::vector<int> order(f.size());
+    std::iota(order.begin(), order.end(), 0);
+    std::ranges::stable_sort(order, [&f](int x, int y) {
+        return f[static_cast<std::size_t>(x)] < f[static_cast<std::size_t>(y)];
+    });
+    double big = 0.0;
+    for (const double v : f) {
+        big = std::max(big, std::fabs(v));
+    }
+    const double tol = kFiedlerTieTol * big;
+    for (std::size_t first = 0; first < order.size();) {
+        const double anchor = f[static_cast<std::size_t>(order[first])];
+        std::size_t last = first + 1;
+        while (last < order.size() && f[static_cast<std::size_t>(order[last])] - anchor <= tol) {
+            ++last;
+        }
+        std::sort(order.begin() + static_cast<std::ptrdiff_t>(first),
+                  order.begin() + static_cast<std::ptrdiff_t>(last));
+        first = last;
+    }
+    return order;
+}
+
 std::vector<int> fiedler_order(const std::vector<double>& interaction, int n) {
     if (n < 0 || interaction.size() != static_cast<std::size_t>(n) * static_cast<std::size_t>(n))
         throw std::invalid_argument("fiedler_order: the interaction matrix must be n x n");
@@ -169,12 +194,23 @@ std::vector<int> fiedler_order(const std::vector<double>& interaction, int n) {
     dsyevd_(&jobz, &uplo, &n, a.data(), &n, w.data(), work.data(), &lwork, iwork.data(), &liwork, &info);
     if (info != 0)
         throw std::runtime_error("fiedler_order: dsyevd failed (info " + std::to_string(info) + ")");
+    const double norm = std::max(std::fabs(w[0]), std::fabs(w[N - 1]));
+    if (norm > 0.0) {
+        const double gap_low = (w[1] - w[0]) / norm;
+        const double gap_high = N >= 3 ? (w[2] - w[1]) / norm : 1.0;
+        if (gap_low < kFiedlerGapTol || gap_high < kFiedlerGapTol) {
+            std::fprintf(stderr,
+                         "[compop] WARNING: the Fiedler vector is degenerate or nearly so (one of "
+                         "(lambda2 - lambda1) / ||L|| = %.3e, (lambda3 - lambda2) / ||L|| = %.3e is below %.0e). "
+                         "The orbital order may not be reproducible between LAPACK builds\n",
+                         gap_low,
+                         gap_high,
+                         kFiedlerGapTol);
+        }
+    }
     std::vector<double> f(a.begin() + static_cast<std::ptrdiff_t>(N), a.begin() + static_cast<std::ptrdiff_t>(2 * N));
     canonical_fiedler_sign(f);
-    std::stable_sort(order.begin(), order.end(), [&f](int x, int y) {
-        return f[static_cast<std::size_t>(x)] < f[static_cast<std::size_t>(y)];
-    });
-    return order;
+    return order_by_fiedler_vector(f);
 }
 
 void check_order(const std::vector<int>& order, int n) {
