@@ -667,13 +667,11 @@ void BondOps::build(int b, int grow_dir, BondShape& s) {
             // The window changes the block in place: the grow source was saved at the previous
             // bond, and that async save may still be reading it.
             if (b != 0) {
-                if (use_ooc_)
-                    store_.ooc->wait_saved('L', b - 1);
+                store_.wait_saved('L', b - 1);
                 compop_hydrate_cd(ctx_, ensure_l(b - 1), /*force_host=*/!use_gpu_);
             }
             if (b != K_ - 2) {
-                if (use_ooc_)
-                    store_.ooc->wait_saved('R', b + 2);
+                store_.wait_saved('R', b + 2);
                 compop_hydrate_cd(ctx_, ensure_r(b + 2), /*force_host=*/!use_gpu_);
             }
         }
