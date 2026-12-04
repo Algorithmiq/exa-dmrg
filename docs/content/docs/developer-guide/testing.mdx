@@ -100,6 +100,23 @@ To change a tier, edit the matrices at the top of the script of the job `plan` i
 
 ### What a pull request runs
 
+<Figure id="fig-pr-lifecycle">
+
+![The path of a pull request through CI, from the push to the nightly run](/figures/fig-pr-lifecycle.svg)
+
+<Caption>
+
+A pull request through CI. Green boxes run on the free hosted runners, orange ones on the billed
+GPU runner. A stacked pull request runs lint and the fast tier only, until the pull request below
+it merges and its base becomes `main`. The merge queue runs the full tier, on the GPU too when the
+code that the GPU job tests changes, and gates the merge; the push to `main` that follows runs no
+GPU job. The nightly runs skip when the last one passed on the same commit of `main`, except on
+Mondays.
+
+</Caption>
+
+</Figure>
+
 A pull request gets the checks that are quick, and the slow ones only where they can say
 something new:
 
@@ -120,7 +137,11 @@ release branches have no merge queue. The nightly run builds every wheel and run
 them, and the releases build and test them all again
 (see [Release wheels](/developer-guide/cpp#release-wheels)).
 
-The nightly run (02:23 UTC) uses CI minutes. GitHub stops the scheduled workflows of a public repository after 60 days without activity.
+The nightly runs (`test.yml` at 02:23 UTC, `build.yml` at 03:41) use CI minutes. Each one is skipped when
+the last nightly run of the same workflow passed on the same commit of `main`, except on Mondays:
+once a week they also check what changes outside the repository (uv, the runner images, the
+system packages, the latest Intel MPI of the wheel tests). A run by hand (`gh workflow run test.yml`
+or `build.yml`) always runs. GitHub stops the scheduled workflows of a public repository after 60 days without activity.
 
 Every job has a time limit (`timeout-minutes`). The test jobs have 30 minutes. Raise the limit of `test` in `test.yml` if your tests need more.
 
