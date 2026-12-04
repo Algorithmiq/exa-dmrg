@@ -1,0 +1,42 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+authors:
+- family-names: "Langkabel"
+  given-names: "Fabian"
+- family-names: "Tarocco"
+  given-names: "Fabio"
+- family-names: "Haase"
+  given-names: "Pi A. B."
+- family-names: "Pavošević"
+  given-names: "Fabijan"
+- family-names: "Knecht"
+  given-names: "Stefan"
+- family-names: "Di Remigio Eikås"
+  given-names: "Roberto"
+title: "exa-dmrg"
+license: Apache-2.0
+url: "https://github.com/Algorithmiq/exa-dmrg"
+repository-code: "https://github.com/Algorithmiq/exa-dmrg"
+preferred-citation:
+  type: article
+  authors:
+  - family-names: "Langkabel"
+    given-names: "Fabian"
+  - family-names: "Tarocco"
+    given-names: "Fabio"
+  - family-names: "Haase"
+    given-names: "Pi A. B."
+  - family-names: "Pavošević"
+    given-names: "Fabijan"
+  - family-names: "Knecht"
+    given-names: "Stefan"
+  - family-names: "Di Remigio Eikås"
+    given-names: "Roberto"
+  title: "exa-dmrg: Toward exascale quantum chemistry with open-source DMRG, from a single CPU core to hundreds of GPUs"
+  journal: "arXiv"
+  month: 11
+  year: 2026
+  url: "https://arxiv.org/abs/2611.41837"
+  identifiers:
+  - type: other
+    value: "arXiv:2611.41837"
