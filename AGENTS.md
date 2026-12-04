@@ -10,8 +10,8 @@ engine as a separate subproject. `README.md` covers the build and the features.
 This project is **user-facing**, one of the maturity levels of the SDLC.
 It is software that users run on partner platforms: everything of production-grade, plus
 the partner platform requirements, data handling note and support plan in
-`docs/developer-guide/`. Ruff's security rules (`S`) are on: fix a finding, or ignore it
-with `# noqa: S...` and the reason.
+`docs/content/docs/developer-guide/`. Ruff's security rules (`S`) are on: fix a finding, or
+ignore it with `# noqa: S...` and the reason.
 
 ## Rules
 
@@ -42,8 +42,10 @@ with `# noqa: S...` and the reason.
   override it. Among others, every module starts with `from __future__ import annotations`, and
   imports go at the top of the module.
 - Log with `structlog` instead of `print`.
-- New behaviour comes with tests, including its edge cases. Mark tests that take more than a few
-  seconds with `@pytest.mark.slow`.
+- New behaviour comes with tests, including its edge cases. Keep a test to a few seconds. Mark it
+  `@pytest.mark.slow` only when it takes long on the GPU runner and a faster test checks the same
+  path on the device: the fast tier of the GPU job leaves it out. A C++ test gets the ctest label
+  `slow` for the same reason. `docs/content/docs/developer-guide/testing.mdx` has the details.
 - **Run `just lint` and the relevant tests (`just test`) before pushing, and fix every
   finding.** `lint.yml` runs the same hooks, so a skipped lint is a red PR. The hooks include
   the ty type checker: `just typecheck` runs it alone, in the project environment. Fix the
@@ -80,22 +82,23 @@ with `# noqa: S...` and the reason.
   workflow `labeler.yml` adds the area labels itself.
 - Issues have one type label (`bug`, `request` or `idea`; the issue forms add it) and, for a
   bug, a severity (`critical`, `high`, `medium`, `low`), which whoever triages it sets.
-  `pitch` marks a shaped proposal. `docs/developer-guide/commits-and-labels.md` has the details.
+  `pitch` marks a shaped proposal. `docs/content/docs/developer-guide/commits-and-labels.mdx`
+  has the details.
 - Releases belong to the release workflow of release-tools (`release.yml`, started by people
   from the Actions tab, and `deploy.yml` for the publishing): never create a tag, a release or a
   version bump in a commit, and don't edit `CHANGELOG.md`, which the release bot writes. A bug fix
-  for the current release gets the `backport` label. `docs/developer-guide/releasing.md` has the
-  details.
+  for the current release gets the `backport` label.
+  `docs/content/docs/developer-guide/releasing.mdx` has the details.
 - A new dependency whose license is outside the policy fails the `Licenses` workflow (and would
   stop a release). Replace the dependency. Don't add it to `.github/license-exceptions.yml`
   on your own: an exception needs its reason and a reviewer's approval, see
-  `docs/developer-guide/sbom-and-licenses.md`.
+  `docs/content/docs/developer-guide/sbom-and-licenses.mdx`.
 - The check `Dependency scan` (an organization ruleset runs it, there is no workflow in this
   project) fails a pull request when a runtime dependency in `uv.lock` has a high, critical
   or unknown-severity vulnerability, whatever the pull request changes. Upgrade the package
   (`uv lock --upgrade-package <name>`). Don't add it to `.github/vulnerability-exceptions.toml`
   on your own: an exception needs its approving issue and a reviewer's approval, see
-  `docs/developer-guide/dependency-scan.md`.
+  `docs/content/docs/developer-guide/dependency-scan.mdx`.
 
 ## Layout
 
@@ -111,7 +114,8 @@ with `# noqa: S...` and the reason.
   engine, the nanobind bindings (`cpp/bindings/module.cpp`) and the C++ tests (`cpp/tests`, plain
   executables run by ctest, with the multi-rank gates that `tests/mpi_gate.py` launches). Its type
   stub, `src/exa_dmrg/_core.pyi`, is generated and committed: after changing `module.cpp`,
-  regenerate it (`just stub`), or `lint.yml` fails. `docs/developer-guide/cpp.md` has the details.
+  regenerate it (`just stub`), or `lint.yml` fails. `docs/content/docs/developer-guide/cpp.mdx`
+  has the details.
 - The Python API is `src/exa_dmrg/`, its tests `tests/`, the
   shared fixtures `tests/data/`. The version comes from Git tags through `setuptools-scm`:
   `src/exa_dmrg/_version.py` is generated, never edit it.
@@ -127,8 +131,9 @@ with `# noqa: S...` and the reason.
   `cpp/src/compop/comm/mpi.cpp` may include `mpi.h`: it is the one source compiled per family.
 - `docs/` is the documentation site (Fumadocs on Next.js): the pages are MDX files in
   `docs/content/docs`, the figures in `docs/public/figures` with their generators in
-  `docs/figures`. `docs/README.md` has the conventions. `docs/developer-guide/` and
-  `docs/python/` are Markdown pages that GitHub renders. `examples/` holds the PySCF-driven runs.
+  `docs/figures`. `docs/README.md` has the conventions. The developer guide is the section
+  `docs/content/docs/developer-guide/` of the site. `docs/python/` holds Markdown pages that
+  GitHub renders. `examples/` holds the PySCF-driven runs.
 - `sandbox/` and `local/` are git-ignored scratch space.
 
 ## Commands
@@ -138,7 +143,7 @@ The `justfile` has the commands that developers and CI run: `just --list` shows 
 
 ```bash
 just build --all-groups --no-group cu12 --no-group cu13 --all-extras  # `uv sync` with these arguments
-just test -m "not slow"  # fast tests; drop -m for the whole suite
+just test -m "not slow"  # as the GPU job's fast tier; drop -m for the whole suite
 just lint  # every prek hook on all files
 just typecheck  # ty alone
 just fmt  # the safe fixes of ruff check, then ruff format
@@ -165,18 +170,18 @@ and again when `uv.lock` changes. `just build` installs every dependency group (
 - `actionlint` lints the workflows in prek, and runs `shellcheck` on their `run:` blocks. A runner
   label it doesn't know (a self-hosted runner, or a GitHub-hosted one newer than actionlint) goes
   in `.github/actionlint.yaml`.
-- `test.yml` runs a fast tier of the tests on pull requests. The full tier runs in the merge queue and by hand: `gh workflow run test.yml --ref <branch> -f tier=full`. The slow jobs (GPU tests, the analyses of `qa.yml`, the wheels) run only on pull requests based on `main` or a `release/` branch, and the coverage only on `main`. `docs/developer-guide/testing.md` has the tiers and the table of what runs where.
+- `test.yml` runs a fast tier of the tests on pull requests. The full tier runs in the merge queue and by hand: `gh workflow run test.yml --ref <branch> -f tier=full`. The slow jobs (GPU tests, the analyses of `qa.yml`, the wheels) run only on pull requests based on `main` or a `release/` branch, and the coverage only on `main`. `docs/content/docs/developer-guide/testing.mdx` has the tiers and the table of what runs where.
 - Never write a token, API key or password in the code, a notebook or a test, and don't
   paste one into a prompt: read it from the environment. The `gitleaks` hook and the `lint`
   check scan for secrets (`.gitleaks.toml`). If one finds something, revoke the secret
   first; a false positive gets `# gitleaks:allow` on its line or an entry in
-  `.gitleaksignore`. `docs/developer-guide/secrets.md` has the details.
+  `.gitleaksignore`. `docs/content/docs/developer-guide/secrets.mdx` has the details.
 - `flake.nix` is a Nix development shell for people who use Nix (`nix develop`, or direnv
   with `.envrc`), an alternative to the DevContainer: it provides Python, uv, git, gh and just, and
   uv installs the rest. `flake.lock` pins nixpkgs, and Dependabot updates it: don't edit it
   by hand, use `nix flake update`. `nix fmt` formats the Nix files, and `nix flake check`
   builds the shell; the Nix workflow does both on the pull requests that change them.
-  `docs/developer-guide/nix.md` has the details.
+  `docs/content/docs/developer-guide/nix.mdx` has the details.
 - Dependencies are locked in `uv.lock`: add them with `uv add` (or edit `pyproject.toml` and run
   `uv lock`), and commit the lockfile.
 - Every compiled component keeps frame pointers (PEP 831). `CMakeLists.txt` includes

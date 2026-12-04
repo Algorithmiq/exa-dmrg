@@ -1,4 +1,4 @@
-# Licenses: see docs/developer-guide/sbom-and-licenses.md and
+# Licenses: see docs/content/docs/developer-guide/sbom-and-licenses.mdx and
 # https://github.com/Algorithmiq/release-tools#readme
 #
 # The SBOM and license check of deploy.yml, on the pull requests that change the

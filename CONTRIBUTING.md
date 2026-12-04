@@ -14,9 +14,9 @@ You can help in many ways, for example:
 - test and give feedback;
 - improve the documentation.
 
-Open an issue first for anything larger than a small fix. The developer guide in
-[`docs/developer-guide/`](docs/developer-guide/) explains how to build, test and lint the project,
-and how commits and pull requests are written.
+Open an issue first for anything larger than a small fix. The
+[developer guide](https://docs.exa-dmrg.algorithmiq.tech/developer-guide) explains how to build, test and
+lint the project, and how commits and pull requests are written.
 
 ## Contributor License Agreement (CLA)
 

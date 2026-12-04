@@ -273,7 +273,7 @@ addopts = [
   "--strict-config",
 ]
 markers = [
-  "slow: marks tests as slow (deselect with '-m \"not slow\"')",
+  "slow: long on the GPU runner, with a faster test of the same path (the GPU job's fast tier deselects it)",
   "block2: compares against block2; tests/conftest.py lists these modules",
 ]
 testpaths = [

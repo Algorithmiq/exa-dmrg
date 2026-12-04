@@ -92,9 +92,9 @@ workflow changes.
 This is a **user-facing** project, one of the maturity levels of the SDLC (see
 [the SDLC page on Notion]).
 It is software that users run on partner platforms: everything of production-grade, plus
-the [partner platform requirements](docs/developer-guide/partner-platform-requirements.md),
-the [data handling note](docs/developer-guide/data-handling-note.md) and the
-[support plan](docs/developer-guide/support-plan.md).
+the [partner platform requirements](https://docs.exa-dmrg.algorithmiq.tech/developer-guide/partner-platform-requirements),
+the [data handling note](https://docs.exa-dmrg.algorithmiq.tech/developer-guide/data-handling-note) and the
+[support plan](https://docs.exa-dmrg.algorithmiq.tech/developer-guide/support-plan).
 The level is also the `maturity-level` property of the GitHub repository, which only
 organization owners can change and the `lint` check verifies. See
 [the maturity levels of muoturi].
@@ -145,9 +145,8 @@ command line tools: `xcode-select --install`), MPI, OpenBLAS and OpenMP (`tools/
 and `tools/packages/brew.txt` list the packages), and a CUDA toolkit for the GPU backend. Without
 one, or with `SKBUILD_CMAKE_DEFINE=EXA_DMRG_USE_CUDA=OFF`, the engine builds its CPU path only. The build
 gets CMake and Ninja from PyPI; to run the C++ tests without Python (`just test-cpp-debug`), install
-them. See
-[docs/developer-guide/cpp.md](docs/developer-guide/cpp.md) for the toolchains, the tests and the
-type stub.
+them. See [the C++ extension](https://docs.exa-dmrg.algorithmiq.tech/developer-guide/cpp) in the developer
+guide for the toolchains, the tests and the type stub.
 
 Then create the environment from the lockfile, and install the `prek` hooks:
 
@@ -172,10 +171,10 @@ The `prek` hooks lint and format the code when you commit. Run them on every fil
 imports from the environment created above: `just typecheck` runs it alone. The
 `gitleaks` hook stops a commit that contains a secret, and the `lint` check scans the
 commits of a pull request: see
-[docs/developer-guide/secrets.md](docs/developer-guide/secrets.md). The `commit-msg` hook
+[Scanning for secrets](https://docs.exa-dmrg.algorithmiq.tech/developer-guide/secrets). The `commit-msg` hook
 rejects a commit message that doesn't follow [Conventional Commits]
 (`feat: add the parser`, `fix(io): close the file`); the labels of issues and pull requests
-are in [docs/developer-guide/commits-and-labels.md](docs/developer-guide/commits-and-labels.md).
+are in [Commits and labels](https://docs.exa-dmrg.algorithmiq.tech/developer-guide/commits-and-labels).
 
 The repository-wide reformat commits are listed in [`.git-blame-ignore-revs`](.git-blame-ignore-revs):
 run `git config blame.ignoreRevsFile .git-blame-ignore-revs` once so that `git blame` looks
@@ -197,7 +196,7 @@ uv run prek install --prepare-hooks
 With [direnv] and [nix-direnv], `direnv allow` enters the shell whenever you `cd` into the
 project: `.envrc` does nothing without direnv. `flake.lock` pins nixpkgs: commit it, and
 create it with `nix flake lock` if `copier` couldn't. See
-[docs/developer-guide/nix.md](docs/developer-guide/nix.md).
+[Nix development shell](https://docs.exa-dmrg.algorithmiq.tech/developer-guide/nix).
 
 ## Releases
 
@@ -206,17 +205,17 @@ Releases are made with [release-tools], the organization's release process: star
 tags it, writes the notes and the [changelog](CHANGELOG.md), and the tag runs the workflow
 that publishes the packages on GitHub and PyPI. The title of a pull request becomes its
 changelog entry, and a fix for the current release gets the `backport` label. See
-[docs/developer-guide/releasing.md](docs/developer-guide/releasing.md).
+[Releasing](https://docs.exa-dmrg.algorithmiq.tech/developer-guide/releasing).
 
 Each release has the SBOM of its runtime dependencies attached, and a license outside the
 policy stops it: pull requests that change the dependencies run the same check. See
-[docs/developer-guide/sbom-and-licenses.md](docs/developer-guide/sbom-and-licenses.md).
+[SBOM and license check](https://docs.exa-dmrg.algorithmiq.tech/developer-guide/sbom-and-licenses).
 
 ## Dependency scan
 
 Every pull request runs the dependency scan, which blocks the merge when a runtime
 dependency in `uv.lock` has a known high or critical vulnerability. See
-[docs/developer-guide/dependency-scan.md](docs/developer-guide/dependency-scan.md).
+[Dependency scan](https://docs.exa-dmrg.algorithmiq.tech/developer-guide/dependency-scan).
 
 ## Layout
 
@@ -231,7 +230,7 @@ dependency in `uv.lock` has a known high or critical vulnerability. See
 | `docs/` | user documentation |
 | `exa_dmrg.def`, `exa_dmrg_h100.def` | Singularity/Apptainer container recipes |
 | `cpp/bindings/` | the nanobind bindings of the extension `exa_dmrg._core` |
-| `docs/developer-guide/` | how the project is developed, tested and released |
+| `docs/content/docs/developer-guide/` | the [developer guide](https://docs.exa-dmrg.algorithmiq.tech/developer-guide): how the project is developed, tested and released |
 
 ## License
 

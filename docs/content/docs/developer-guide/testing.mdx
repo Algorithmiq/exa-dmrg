@@ -1,4 +1,7 @@
-# Writing Tests
+---
+title: "Writing Tests"
+description: "How to write and run the tests, the test tiers, and what a pull request runs."
+---
 
 Unit tests are an important part of writing software. Their usefulness comes in many ways:
 
@@ -51,8 +54,8 @@ of computational resources available.
 Furthermore, having too many slow tests prohibits effective refactoring and
 optimization.
 On the other hand, speed is not the main factor: if you see that increasing time
-is essential for making good tests, feel free to write such a test (but mark it
-as slow as explained below).
+is essential for making good tests, feel free to write such a test. The `slow` mark
+below is not for it: it is for the tests that take long on the GPU runner.
 In any case, a single test should not take more than a few seconds. Ideally one
 test case should run in a fraction of a second.
 
@@ -83,7 +86,7 @@ CPU jobs run. The CPU jobs run every test in both tiers. The GPU test of the CUD
 
 The merge queue runs the full tier on top of `main` before it merges a pull request, so a pull request needs only the fast tier.
 After the merge, `main` runs the fast tier: it fills the caches that the pull requests read, and publishes its results.
-Without a merge queue rule on `main`, or when GitHub doesn't answer, a push to `main` runs the full tier: the [next steps](next-steps.md) turn the queue on.
+Without a merge queue rule on `main`, or when GitHub doesn't answer, a push to `main` runs the full tier: the [next steps](/developer-guide/next-steps) turn the queue on.
 
 To run the full tier on a branch, use **Actions → Test exa-dmrg → Run workflow**, or:
 
@@ -177,7 +180,7 @@ See the result:
 
 * in the summary of the workflow run, which has a coverage table
 * in Codecov, which gets the report of each language from the job, with a flag per language,
-  and comments on the pull request ([setup](going-open-source.md))
+  and comments on the pull request ([setup](/developer-guide/going-open-source))
 
 The C++ code has its own tests in `cpp/tests/`, which `EXA_DMRG_BUILD_TESTS=ON just build` builds in
 the build tree of the extension, and `just test-cpp` runs with `ctest`.
@@ -186,7 +189,7 @@ The jobs `asan-ubsan`, `asan-ubsan-python`, `tsan` and `clang-tidy` of `qa.yml` 
 and clang-tidy when a pull request changes the C++ code, and `sonarqube` runs SonarQube on the
 Python and the C++ code when either changes. On a pull request, `asan-ubsan` leaves out the C++ tests
 labelled `heavy` and ASan's pointer-pair checks; the run on `main` has them.
-See [the C++ extension](cpp.md#coverage) and [its sanitizers](cpp.md#sanitizers-and-clang-tidy).
+See [the C++ extension](/developer-guide/cpp#coverage) and [its sanitizers](/developer-guide/cpp#sanitizers-and-clang-tidy).
 
 ## Technical aspects
 
@@ -196,19 +199,21 @@ All tests should be placed in the `tests` folder. `pytest` test discovery analyz
 whole repository looking for Python scripts whose names are of
 the form `test_<whatever>.py`.
 
-???+ warning
+<Callout title="Warning" type="warn">
 
-    You should always run the test scripts as:
+You should always run the test scripts as:
 
-    ```bash
-    pytest test_<whatever>.py
-    ```
-    and _never_ as:
+```bash
+pytest test_<whatever>.py
+```
+and _never_ as:
 
-    ```bash
-    python test_<whatever>.py
-    ```
-    Running in "isolation" will, in many cases, _not work_ as you'd expect.
+```bash
+python test_<whatever>.py
+```
+Running in "isolation" will, in many cases, _not work_ as you'd expect.
+
+</Callout>
 
 All test functions within the files should have names following the pattern
 `test_<whatever>`. Optionally, tests can be grouped inside classes whose name
@@ -387,11 +392,15 @@ messages have been emitted by your code.
 [pytest documentation]: https://docs.pytest.org
 [code coverage]: https://en.wikipedia.org/wiki/Code_coverage
 [fixtures]: https://docs.pytest.org/en/stable/explanation/fixtures.html#
-[^1]: luckily, Ruff will flag this bad practice.
-[^2]: this is why you should _never_ think of the test scripts as usual Python scripts! Details of how `conftest.py` works can be found [here](https://docs.pytest.org/en/stable/reference/fixtures.html#conftest-py-sharing-fixtures-across-multiple-files). As a corollary to this, never add the boilerplate:
-```python
-if __name__ == "__main__":
-```
-to the bottom of the test file. You can execute any test through `pytest` by simply _selecting_ it with the `-k` flag.
 [documented here]: https://docs.pytest.org/en/stable/how-to/fixtures.html#fixture-scopes
 [fixture]: https://docs.pytest.org/en/stable/how-to/logging.html
+
+[^1]: luckily, Ruff will flag this bad practice.
+
+[^2]: this is why you should _never_ think of the test scripts as usual Python scripts! Details of how `conftest.py` works can be found [here](https://docs.pytest.org/en/stable/reference/fixtures.html#conftest-py-sharing-fixtures-across-multiple-files). As a corollary to this, never add the boilerplate:
+
+    ```python
+    if __name__ == "__main__":
+    ```
+
+    to the bottom of the test file. You can execute any test through `pytest` by simply _selecting_ it with the `-k` flag.

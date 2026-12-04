@@ -1,8 +1,11 @@
-# Setting up SonarCloud
+---
+title: "Setting up SonarCloud"
+description: "How the code is analyzed on SonarCloud, and how to set the analysis up."
+---
 
 The job `sonarqube` of `qa.yml` ("Quality Assurance") sends the code of `exa-dmrg` to
 SonarCloud (SonarQube Cloud), which reports code quality and duplication. The coverage goes to
-Codecov instead (the answer `use_codecov`, see [going open source](going-open-source.md)), so
+Codecov instead (the answer `use_codecov`, see [going open source](/developer-guide/going-open-source)), so
 SonarCloud reads no coverage report and excludes every file from coverage.
 It needs no token: the `SonarQube authentication` step exchanges the OIDC token of the job for a
 SonarQube Cloud token that is scoped to the project of the repository and expires after
@@ -31,8 +34,11 @@ This binds the repository to the SonarCloud project, and the binding is what the
 authentication step relies on: the token is only issued for a project bound to the
 repository that runs the workflow.
 
-> [!WARNING]
-> We use Sonarcloud through the CI: the analysis method (accessible from **Administration > Analysis method**) must **not** be set to Automatic Analysis.
+<Callout title="Warning" type="warn">
+
+We use Sonarcloud through the CI: the analysis method (accessible from **Administration > Analysis method**) must **not** be set to Automatic Analysis.
+
+</Callout>
 
 Now the repo is added and reports can be seen from the Sonarcloud dashboard and automatically generated with the Github action.
 

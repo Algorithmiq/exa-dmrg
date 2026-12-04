@@ -1,4 +1,7 @@
-# When going open source
+---
+title: "When going open source"
+description: "What to do when the project, or one of its packages, is published openly."
+---
 
 Repositories are private by default, and so is `exa-dmrg`. This page lists what
 to do when the project, or one of its packages, is to be published openly. The template
@@ -36,7 +39,7 @@ TODO: copy and adapt them from AEGISS, with the text and the license that Legal 
 
 Declaring the license also changes the license check of the dependencies: the package
 passes it by itself, so remove its entry from `.github/license-exceptions.yml`. See
-[SBOM and license check](sbom-and-licenses.md#when-going-open-source), which also says what
+[SBOM and license check](/developer-guide/sbom-and-licenses#exceptions), which also says what
 to do with the other exceptions.
 
 ## 3. Check what is published
@@ -70,7 +73,7 @@ Publish only from GitHub Actions, from a tagged release, never from a laptop. Us
 long-lived PyPI token is stored.
 
 1. Turn on two-factor authentication for every PyPI account with rights on the project.
-2. Follow [Publishing to PyPI](releasing.md#publishing-to-pypi): add a publisher on PyPI for
+2. Follow [Publishing to PyPI](/developer-guide/releasing#publishing-to-pypi): add a publisher on PyPI for
    each of the three packages, with its environment (`pypi-cpu`, `pypi-cu12`,
    `pypi-cu13`), and limit the three environments to the tags `v*`.
 
@@ -101,7 +104,7 @@ measures its coverage with Codecov instead, which comments on every pull request
    project administrator in SonarQube Cloud makes the project public: **Administration** >
    **Permissions**, then **Public** under **Project visibility**. If **Public** isn't offered,
    the organization requires private projects: ask an organization admin.
-2. Add the C++ code back to the analysis ([SonarCloud](sonarcloud.md#the-c-code)). A private
+2. Add the C++ code back to the analysis ([SonarCloud](/developer-guide/sonarcloud#the-c-code)). A private
    project counts toward the lines of code of the organization's plan, which the C++ code would
    exceed; a public one doesn't. This project has it back.
 3. Ask an organization owner to give the Codecov app access to the repository.

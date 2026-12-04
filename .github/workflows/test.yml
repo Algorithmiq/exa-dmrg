@@ -43,7 +43,7 @@ env:
   FORCE_COLOR: 3
 
 jobs:
-  # the tiers are described in docs/developer-guide/testing.md
+  # the tiers are described in docs/content/docs/developer-guide/testing.mdx
   plan:
     name: Plan the tests
     if: ${{ github.event.action != 'edited' || github.event.changes.base }}

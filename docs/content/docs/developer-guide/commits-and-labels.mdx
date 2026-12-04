@@ -1,4 +1,7 @@
-# Commits and labels
+---
+title: "Commits and labels"
+description: "How commit messages and pull request titles are written, and what the labels of issues and pull requests mean."
+---
 
 The SDLC sets the conventions below for everyone who writes code at the company, researchers
 and AI agents included (see [the SDLC page on Notion]).
@@ -49,7 +52,7 @@ says what users have to change, with a before and after example as code blocks. 
 changelog copies it under the entry. Any other change that users must act on can have one
 too. With nothing to migrate, delete the section: `PR checks / Migration notes` fails a
 section that only says so ("None", "N/A"). The template of the pull request (`.github/PULL_REQUEST_TEMPLATE.md`) has the section;
-keep it above any later heading, and never last. See [Releasing](releasing.md) for how the
+keep it above any later heading, and never last. See [Releasing](/developer-guide/releasing) for how the
 releases and the changelog are made.
 
 ## Labels
@@ -88,7 +91,7 @@ pull request can't write, so add them by hand.
 **Others.** `performance` marks memory and CPU improvements, `refactor` a refactoring.
 `backport` goes on a `fix` or `perf` pull request that should also reach the current release:
 the release bot cherry-picks it onto the release branch and opens a pull request there, which
-leads to a patch release (see [Releasing](releasing.md#fixes-for-the-current-release)). Features
+leads to a patch release (see [Releasing](/developer-guide/releasing#fixes-for-the-current-release)). Features
 are never backported.
 
 Repositories created before these labels existed have `release-please` and `lo-prio`: a
