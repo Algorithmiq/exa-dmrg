@@ -72,6 +72,7 @@ class TestWheelInputsChanged(unittest.TestCase):
             "cpp/src/compop/comm/mpi.cpp",
             "src/exa_dmrg/_mpi_abi.py",
             ".github/workflows/build-dist.yml",
+            ".github/actions/ccache/action.yml",
         ):
             with self.subTest(path=path):
                 self.assertTrue(self.changed([path], PYPROJECT, PYPROJECT))

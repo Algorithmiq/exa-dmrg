@@ -41,6 +41,10 @@ jobs:
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
         with:
           enable-cache: true
+          # the key of the 3.11 job of test.yml, which main saves (pruned). Only read: an entry saved
+          # here first would take the key
+          prune-cache: true
+          save-cache: false
           python-version: "3.11"
 
       # the agent runs the recipes of the justfile

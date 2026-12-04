@@ -115,6 +115,8 @@ jobs:
 
     permissions:
       contents: read
+      # the ccache action deletes the cache entries that main's new ones replace
+      actions: write
 
     steps:
       - name: Runner hardware info Linux
@@ -138,6 +140,15 @@ jobs:
       - name: Install the engine's system libraries
         uses: ./.github/actions/engine-deps
 
+      # compiles only what changed since the cache of main (.github/actions/ccache)
+      - name: Restore the compilation cache
+        uses: ./.github/actions/ccache
+        with:
+          mode: restore
+          # the engine doesn't depend on the Python: one cache for the Pythons that build the
+          # extension alone, one for the Python that builds the C++ tests too
+          key: test${{ matrix.python-version == '3.14' && '-cpp-tests' || '' }}
+
       - name: Install the latest version of uv
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
         with:
@@ -145,6 +156,10 @@ jobs:
           # run could end up in the release. zizmor can't tell that this expression
           # disables it, hence the ignore
           enable-cache: ${{ !startsWith(github.ref, 'refs/tags/') }}  # zizmor: ignore[cache-poisoning]
+          # pull requests read main's cache and save none: the repository's caches share 10 GB.
+          # Without the wheels that uv downloads again from PyPI
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
+          prune-cache: true
           python-version: ${{ matrix.python-version }}
 
       - name: Install just
@@ -153,6 +168,7 @@ jobs:
           just-version: "1.59.0"
 
       - name: Install package
+        id: build
         env:
           # the C++ tests in the build tree of the extension, for the job that runs them
           EXA_DMRG_BUILD_TESTS: ${{ matrix.python-version == '3.14' && 'ON' || 'OFF' }}
@@ -193,6 +209,14 @@ jobs:
         env:
           # the C++ tests in parallel, without the long ones
           CTEST_PARALLEL_LEVEL: "4"
+
+      # also after a failure: what compiled is still good
+      - name: Save the compilation cache
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/ccache
+        with:
+          mode: save
+          built: ${{ steps.build.outcome == 'success' }}
 
       - name: Upload Test Results as artifacts
         if: ${{ !cancelled() }}
@@ -289,7 +313,7 @@ jobs:
           set -euo pipefail
           # the engine, the Python package, their tests and what builds or runs them: only
           # changes to the docs and the other workflows skip the GPU
-          gpu='^(cpp|cmake|src|tests|tools/gemm_replay)/|\.(cu|cuh)$|^(CMakeLists\.txt|CMakePresets\.json|pyproject\.toml|uv\.lock)$|^\.github/(workflows/test\.yml|actions/engine-deps/)'
+          gpu='^(cpp|cmake|src|tests|tools/gemm_replay)/|\.(cu|cuh)$|^(CMakeLists\.txt|CMakePresets\.json|pyproject\.toml|uv\.lock)$|^\.github/(workflows/test\.yml|actions/(engine-deps|ccache)/)'
           case "$EVENT_NAME" in
             pull_request) changed="$(git diff --name-only "$PR_BASE...$PR_HEAD")" ;;
             merge_group) changed="$(git diff --name-only "$MQ_BASE...$MQ_HEAD")" ;;
@@ -311,6 +335,8 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: read
+      # the ccache action deletes the cache entries that main's new ones replace
+      actions: write
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -323,10 +349,22 @@ jobs:
         with:
           cuda: "true"
 
+      # compiles only what changed since the cache of main (.github/actions/ccache)
+      - name: Restore the compilation cache
+        uses: ./.github/actions/ccache
+        with:
+          mode: restore
+          key: gpu
+          # with the device code
+          max-size: 1G
+
       - name: Install the latest version of uv
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
         with:
           enable-cache: ${{ !startsWith(github.ref, 'refs/tags/') }}  # zizmor: ignore[cache-poisoning]
+          # pull requests read main's cache and save none: the repository's caches share 10 GB.
+          # Unpruned, unlike the other jobs: it keeps NVIDIA's large wheels
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
           python-version: "3.11"
 
       - name: Install just
@@ -335,6 +373,7 @@ jobs:
           just-version: "1.59.0"
 
       - name: Install package
+        id: build
         env:
           # the T4 of the runner
           SKBUILD_CMAKE_DEFINE: EXA_DMRG_CUDA_ARCH=75
@@ -355,6 +394,14 @@ jobs:
           CTEST_PARALLEL_LEVEL: "2"
         run: |
           just test-cpp
+
+      # also after a failure: what compiled is still good
+      - name: Save the compilation cache
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/ccache
+        with:
+          mode: save
+          built: ${{ steps.build.outcome == 'success' }}
 
   all-tests:
     # A skipped check counts as passed. The run of an edit that doesn't change the base tests

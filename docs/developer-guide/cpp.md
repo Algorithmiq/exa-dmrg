@@ -50,6 +50,17 @@ a change of compiler or flags: after one, run `uv sync --reinstall-package exa_d
 The build needs a C++ compiler on the `PATH`. CMake and Ninja come from PyPI when the machine has
 none. See [The toolchain](#the-toolchain).
 
+CMake takes a compiler launcher from the environment, so ccache works for every build, the
+extension's and the presets', with nothing else to change:
+
+```
+export CMAKE_C_COMPILER_LAUNCHER=ccache CMAKE_CXX_COMPILER_LAUNCHER=ccache CMAKE_CUDA_COMPILER_LAUNCHER=ccache
+```
+
+A build tree keeps the launcher it was configured with: delete it, or add
+`--reinstall-package exa_dmrg` to `uv sync`, for the change to apply. CI does the same, see
+[Compilation caches](testing.md#compilation-caches).
+
 ## Presets and the C++ tests
 
 `just test-cpp` runs the C++ tests in the build tree of the extension, `build/editable/Release`:
@@ -374,8 +385,8 @@ as a test:
 - on a pull request based on `main` or on a release branch that changes what the wheels are
   made of: the packaging tables of `pyproject.toml` (`[build-system]`, `[project]`,
   `[tool.scikit-build]`, `[tool.cibuildwheel]` and the `test`, `cu12` and `cu13` groups), the
-  CMake files, `tools/cibw`, the bindings, `comm/mpi.cpp`, the loader of the MPI variants and the
-  build and publish workflows.
+  CMake files, `tools/cibw`, the bindings, `comm/mpi.cpp`, the loader of the MPI variants, the
+  build and publish workflows and the ccache action.
   `tools/cibw/packaging_changed.py` decides. The rest of the code is tested from source by
   `test.yml`. A pull request builds the CPU and the cu12 wheel of Linux x86_64 only, and tests
   cu12 on a GPU; a stacked pull request builds none until it is based on `main`;

@@ -12,6 +12,12 @@ dnf install -y -q dnf-plugins-core
 dnf config-manager --set-enabled powertools
 dnf install -y -q openblas-devel
 
+# ccache, when CI caches the compilations: the version of the runner (.github/actions/ccache),
+# which prints the statistics and trims the cache after the build
+if [[ "${CMAKE_CXX_COMPILER_LAUNCHER:-}" == ccache ]]; then
+  bash "$(dirname "$0")/../../.github/actions/ccache/install-ccache.sh"
+fi
+
 case "$variant" in
   cpu) exit 0 ;;
   # the last CUDA 12, and the first CUDA 13: the oldest driver that runs it (R580) runs the wheel.

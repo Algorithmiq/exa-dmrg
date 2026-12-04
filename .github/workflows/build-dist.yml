@@ -100,14 +100,35 @@ jobs:
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
           df -h /
 
+      # compiles only what changed since the cache of main's nightly run (.github/actions/ccache);
+      # a release builds without it. On Linux the container installs the same ccache and reaches
+      # the directory under /host ([tool.cibuildwheel.linux] of pyproject.toml)
+      - name: Restore the compilation cache
+        uses: ./.github/actions/ccache
+        with:
+          mode: restore
+          key: wheel-${{ matrix.variant }}
+          dir: ${{ runner.os == 'Linux' && '/tmp/exa-dmrg-ccache' || '' }}
+          max-size: ${{ matrix.variant == 'cpu' && '500M' || '1G' }}
+
       # the settings are in `[tool.cibuildwheel]` of pyproject.toml, the scripts in tools/cibw/
       - name: Build the wheel
+        id: cibuildwheel
         uses: pypa/cibuildwheel@f9b966cfadf4109556cadc5bb39ddb72d0ce664e  # v4.3.5
         with:
           # `build[uv]` needs uv on the host: the macOS runner has none
           extras: uv
         env:
           EXA_DMRG_WHEEL_VARIANT: ${{ matrix.variant }}
+
+      # build.yml deletes the entries that it replaces: a release grants no `actions: write`
+      - name: Save the compilation cache
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/ccache
+        with:
+          mode: save
+          prune: false
+          built: ${{ steps.cibuildwheel.outcome == 'success' }}
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
@@ -145,13 +166,34 @@ jobs:
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
           df -h /
 
+      # compiles only what changed since the cache of main's nightly run (.github/actions/ccache);
+      # a release builds without it. On Linux the container installs the same ccache and reaches
+      # the directory under /host ([tool.cibuildwheel.linux] of pyproject.toml)
+      - name: Restore the compilation cache
+        uses: ./.github/actions/ccache
+        with:
+          mode: restore
+          key: wheel-${{ matrix.variant }}
+          dir: ${{ runner.os == 'Linux' && '/tmp/exa-dmrg-ccache' || '' }}
+          max-size: 1G
+
       # the settings are in `[tool.cibuildwheel]` of pyproject.toml, the scripts in tools/cibw/
       - name: Build the wheel
+        id: cibuildwheel
         uses: pypa/cibuildwheel@f9b966cfadf4109556cadc5bb39ddb72d0ce664e  # v4.3.5
         with:
           extras: uv
         env:
           EXA_DMRG_WHEEL_VARIANT: ${{ matrix.variant }}
+
+      # build.yml deletes the entries that it replaces: a release grants no `actions: write`
+      - name: Save the compilation cache
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/ccache
+        with:
+          mode: save
+          prune: false
+          built: ${{ steps.cibuildwheel.outcome == 'success' }}
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:

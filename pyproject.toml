@@ -215,14 +215,31 @@ test-environment = { UV_INDEX = "block2-preview=https://block-hczhai.github.io/b
 test-command = "bash {project}/tools/cibw/run-tests.sh {project}"
 
 [tool.cibuildwheel.linux]
-environment-pass = ["EXA_DMRG_WHEEL_VARIANT"]
+# CI caches the compilations with ccache (.github/actions/ccache, build-dist.yml): it passes the
+# launchers and the settings of ccache, and the container reaches the cache directory of the
+# host under /host. Without the launchers, as in a release, nothing uses ccache
+environment-pass = [
+  "EXA_DMRG_WHEEL_VARIANT",
+  "CMAKE_C_COMPILER_LAUNCHER",
+  "CMAKE_CXX_COMPILER_LAUNCHER",
+  "CMAKE_CUDA_COMPILER_LAUNCHER",
+  "CCACHE_NOHASHDIR",
+  "CCACHE_COMPILERCHECK",
+  "CCACHE_MAXSIZE",
+]
 before-all = [
   "bash tools/cibw/install-deps.sh",
   "bash tools/cibw/install-mpi.sh /opt/mpi",
   "/opt/python/cp312-cp312/bin/python tools/cibw/set-variant.py ${EXA_DMRG_WHEEL_VARIANT:-cpu}",
 ]
+
+[tool.cibuildwheel.linux.environment]
+EXA_DMRG_MPI_ABIS = "mpich=/opt/mpi/mpich;openmpi=/opt/mpi/openmpi"
 # install-deps.sh puts the CUDA compiler of the CUDA wheels in /usr/local/cuda
-environment = { EXA_DMRG_MPI_ABIS = "mpich=/opt/mpi/mpich;openmpi=/opt/mpi/openmpi", PATH = "$PATH:/usr/local/cuda/bin" }
+PATH = "$PATH:/usr/local/cuda/bin"
+# the cache directory of the runner, when CI passes the launchers
+CCACHE_DIR = "/host/tmp/exa-dmrg-ccache"
+CCACHE_BASEDIR = "/project"
 
 [tool.cibuildwheel.macos]
 before-all = [

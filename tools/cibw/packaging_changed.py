@@ -40,6 +40,7 @@ PATTERNS = (
     ".github/workflows/build.yml",
     ".github/workflows/build-dist.yml",
     ".github/workflows/deploy.yml",
+    ".github/actions/ccache/*",
     "tools/cibw/*",
     "cmake/*",
     "CMakeLists.txt",

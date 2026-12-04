@@ -52,6 +52,8 @@ jobs:
       # OIDC: the Codecov upload
       id-token: write
       contents: read
+      # the ccache action deletes the cache entries that main's new ones replace
+      actions: write
 
     steps:
       - name: Check out repository
@@ -66,12 +68,23 @@ jobs:
       - name: Install the engine's system libraries
         uses: ./.github/actions/engine-deps
 
+      # compiles only what changed since the cache of main (.github/actions/ccache)
+      - name: Restore the compilation cache
+        uses: ./.github/actions/ccache
+        with:
+          mode: restore
+          key: coverage
+
       - name: Install the latest version of uv
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
         with:
           python-version: "3.14"
           # keeps the instrumented wheel out of the normal cache
           cache-suffix: cpp-coverage
+          # pull requests read main's cache and save none: the repository's caches share 10 GB.
+          # Without the wheels that uv downloads again from PyPI
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
+          prune-cache: true
 
       - name: Install just
         uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3  # v4.0.0
@@ -81,6 +94,7 @@ jobs:
       # The recipe builds the extension in the build type Coverage and runs pytest, the C++ tests
       # and gcovr. Locked and quiet as the other installs: the recipe syncs by itself
       - name: Run tests and measure coverage
+        id: coverage
         env:
           UV_LOCKED: "1"
           UV_NO_PROGRESS: "1"
@@ -92,6 +106,14 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           uv run --no-sync coverage report --format=markdown >> "$GITHUB_STEP_SUMMARY"
+
+      # also after a failure: what compiled is still good
+      - name: Save the compilation cache
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/ccache
+        with:
+          mode: save
+          built: ${{ steps.coverage.outcome == 'success' }}
 
       # OIDC instead of a token secret: the Codecov app of the organization must have the
       # repository. One upload per language, each with its flag, so Codecov shows them apart
@@ -275,6 +297,8 @@ jobs:
 
     permissions:
       contents: read
+      # the ccache action deletes the cache entries that main's new ones replace
+      actions: write
 
     steps:
       - name: Check out repository
@@ -285,13 +309,29 @@ jobs:
       - name: Install the engine's system libraries
         uses: ./.github/actions/engine-deps
 
+      # compiles only what changed since the cache of main (.github/actions/ccache)
+      - name: Restore the compilation cache
+        uses: ./.github/actions/ccache
+        with:
+          mode: restore
+          key: asan-ubsan-cpp
+
       - name: Install just
         uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3  # v4.0.0
         with:
           just-version: "1.59.0"
 
       - name: Run the C++ tests
+        id: tests
         run: just asan-ubsan-cpp "$TEST_PRESET"
+
+      # also after a failure: what compiled is still good
+      - name: Save the compilation cache
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/ccache
+        with:
+          mode: save
+          built: ${{ steps.tests.outcome == 'success' }}
 
   # The Python tests against the extension built with the sanitizers, in a job of their own: with
   # the C++ tests they don't fit in one job's time
@@ -307,6 +347,8 @@ jobs:
 
     permissions:
       contents: read
+      # the ccache action deletes the cache entries that main's new ones replace
+      actions: write
 
     steps:
       - name: Check out repository
@@ -319,12 +361,23 @@ jobs:
       - name: Install the engine's system libraries
         uses: ./.github/actions/engine-deps
 
+      # compiles only what changed since the cache of main (.github/actions/ccache)
+      - name: Restore the compilation cache
+        uses: ./.github/actions/ccache
+        with:
+          mode: restore
+          key: asan-ubsan-python
+
       - name: Install the latest version of uv
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
         with:
           python-version: "3.14"
           # a wheel built without the sanitizers must not come from the cache
           cache-suffix: cpp-sanitizers
+          # pull requests read main's cache and save none: the repository's caches share 10 GB.
+          # Without the wheels that uv downloads again from PyPI
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
+          prune-cache: true
 
       - name: Install just
         uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3  # v4.0.0
@@ -335,11 +388,20 @@ jobs:
       # instrumented. Locked and quiet as the other installs: the recipe syncs by itself. The fast
       # tests only: the slow ones take hours under ASan
       - name: Run the Python tests
+        id: tests
         env:
           UV_LOCKED: "1"
           UV_NO_PROGRESS: "1"
         run: |
           just asan-ubsan-python -m "not slow" -o log_cli=true
+
+      # also after a failure: what compiled is still good
+      - name: Save the compilation cache
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/ccache
+        with:
+          mode: save
+          built: ${{ steps.tests.outcome == 'success' }}
 
   # TSan can't load into a stock CPython: C++ tests only. The preset builds with Clang, because
   # GCC's libgomp isn't TSan-aware. Remove the job if the C++ code doesn't use threads.
@@ -356,6 +418,8 @@ jobs:
 
     permissions:
       contents: read
+      # the ccache action deletes the cache entries that main's new ones replace
+      actions: write
 
     steps:
       - name: Check out repository
@@ -382,9 +446,25 @@ jobs:
           test -f "$archer"
           echo "OMP_TOOL_LIBRARIES=$archer" >> "$GITHUB_ENV"
 
+      # compiles only what changed since the cache of main (.github/actions/ccache)
+      - name: Restore the compilation cache
+        uses: ./.github/actions/ccache
+        with:
+          mode: restore
+          key: tsan
+
       - name: Run the C++ tests
+        id: tests
         run: |
           just tsan
+
+      # also after a failure: what compiled is still good
+      - name: Save the compilation cache
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/ccache
+        with:
+          mode: save
+          built: ${{ steps.tests.outcome == 'success' }}
 
   # Advisory: the findings are annotations on the pull request, never a failure.
   clang-tidy:
@@ -409,6 +489,12 @@ jobs:
 
       - name: Install the latest version of uv
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+        with:
+          # the key of the 3.11 job of test.yml, which main saves (pruned). This job only reads it:
+          # an entry saved here first would take the key with this job's few packages
+          python-version: "3.11"
+          prune-cache: true
+          save-cache: false
 
       - name: Install just
         uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3  # v4.0.0
