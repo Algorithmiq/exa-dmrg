@@ -16,6 +16,10 @@ docs/
   src/               the Next.js application (layout, components, styling)
 ```
 
+`public/figures/fig-pr-lifecycle.svg` is an [Archify](https://github.com/tt-a1i/archify) workflow
+diagram drawn from `figures/fig-pr-lifecycle.workflow.json`: `archify finalize workflow` renders the
+JSON to HTML, and its `export-svg.mjs <html> <svg> light` exports the SVG.
+
 ## Writing a page
 
 A page starts with a front matter block with `title` and `description`. Besides Markdown the

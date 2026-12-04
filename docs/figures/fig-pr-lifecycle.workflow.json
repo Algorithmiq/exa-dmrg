@@ -1,0 +1,223 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "title": "One pull request through CI",
+    "quality_profile": "showcase",
+    "locale": "en",
+    "output": "fig-pr-lifecycle.html",
+    "feedback_links": false,
+    "legend": {
+      "entries": {
+        "external": {
+          "label": "You"
+        },
+        "backend": {
+          "label": "Free hosted runner"
+        },
+        "cloud": {
+          "label": "Billed GPU runner"
+        },
+        "security": {
+          "label": "Review gate"
+        }
+      }
+    }
+  },
+  "lanes": [
+    {
+      "id": "dev",
+      "label": "You"
+    },
+    {
+      "id": "pr",
+      "label": "Pull request"
+    },
+    {
+      "id": "review",
+      "label": "Review",
+      "variant": "exception"
+    },
+    {
+      "id": "queue",
+      "label": "Merge queue"
+    },
+    {
+      "id": "main",
+      "label": "main"
+    },
+    {
+      "id": "nightly",
+      "label": "Every night"
+    }
+  ],
+  "mainPath": [
+    "push",
+    "always",
+    "slow",
+    "approval",
+    "group",
+    "mainpush"
+  ],
+  "nodes": [
+    {
+      "id": "push",
+      "lane": "dev",
+      "col": 0,
+      "type": "external",
+      "label": "Push",
+      "sublabel": "each push reruns CI"
+    },
+    {
+      "id": "parent",
+      "lane": "dev",
+      "col": 2,
+      "type": "external",
+      "label": "Base PR merges",
+      "sublabel": "base becomes main"
+    },
+    {
+      "id": "always",
+      "lane": "pr",
+      "col": 1,
+      "type": "backend",
+      "label": "Every pull request",
+      "sublabel": "lint, fast tier on CPU"
+    },
+    {
+      "id": "slow",
+      "lane": "pr",
+      "col": 2,
+      "type": "cloud",
+      "label": "Based on main",
+      "sublabel": "GPU fast tier, QA, wheels",
+      "tag": "when their code changes"
+    },
+    {
+      "id": "approval",
+      "lane": "review",
+      "col": 3,
+      "type": "security",
+      "label": "Approval",
+      "sublabel": "one reviewer"
+    },
+    {
+      "id": "group",
+      "lane": "queue",
+      "col": 4,
+      "type": "cloud",
+      "label": "Merge group",
+      "sublabel": "full tier, GPU full tier",
+      "tag": "gates All tests"
+    },
+    {
+      "id": "mainpush",
+      "lane": "main",
+      "col": 5,
+      "type": "backend",
+      "label": "Push to main",
+      "sublabel": "fast tier, no GPU",
+      "tag": "fills the caches"
+    },
+    {
+      "id": "check",
+      "lane": "nightly",
+      "col": 4,
+      "type": "backend",
+      "label": "Nightly check",
+      "sublabel": "new since last green?"
+    },
+    {
+      "id": "nightrun",
+      "lane": "nightly",
+      "col": 5,
+      "type": "cloud",
+      "label": "Nightly run",
+      "sublabel": "full tier, all wheels",
+      "tag": "saves GPU caches"
+    },
+    {
+      "id": "skipped",
+      "lane": "nightly",
+      "col": 3,
+      "type": "backend",
+      "label": "Skipped",
+      "sublabel": "nothing new to test"
+    }
+  ],
+  "edges": [
+    {
+      "id": "e-push",
+      "from": "push",
+      "to": "always",
+      "variant": "emphasis"
+    },
+    {
+      "id": "e-slow",
+      "from": "always",
+      "to": "slow",
+      "label": "base main or release/",
+      "variant": "emphasis"
+    },
+    {
+      "id": "e-retarget",
+      "from": "parent",
+      "to": "slow",
+      "label": "base changes",
+      "variant": "dashed",
+      "role": "branch"
+    },
+    {
+      "id": "e-green",
+      "from": "slow",
+      "to": "approval",
+      "label": "green",
+      "variant": "emphasis"
+    },
+    {
+      "id": "e-queue",
+      "from": "approval",
+      "to": "group",
+      "label": "auto-merge",
+      "variant": "emphasis"
+    },
+    {
+      "id": "e-merged",
+      "from": "group",
+      "to": "mainpush",
+      "label": "merged",
+      "variant": "emphasis"
+    },
+    {
+      "id": "e-eject",
+      "from": "group",
+      "to": "push",
+      "label": "fails: leaves the queue",
+      "variant": "security",
+      "role": "error"
+    },
+    {
+      "id": "e-night",
+      "from": "mainpush",
+      "to": "check",
+      "label": "02:23, 03:41 UTC",
+      "variant": "dashed",
+      "role": "async"
+    },
+    {
+      "id": "e-changed",
+      "from": "check",
+      "to": "nightrun",
+      "label": "yes",
+      "variant": "emphasis"
+    },
+    {
+      "id": "e-same",
+      "from": "check",
+      "to": "skipped",
+      "label": "no",
+      "variant": "dashed",
+      "role": "branch"
+    }
+  ]
+}

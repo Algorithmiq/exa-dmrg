@@ -100,6 +100,22 @@ To change a tier, edit the matrices at the top of the script of the job `plan` i
 
 ### What a pull request runs
 
+<Figure id="fig-pr-lifecycle">
+
+![The path of a pull request through CI, from the push to the nightly run](/figures/fig-pr-lifecycle.svg)
+
+<Caption>
+
+A pull request through CI. Green boxes run on the free hosted runners, orange ones on the billed
+GPU runner. A stacked pull request runs lint and the fast tier only, until the pull request below
+it merges and its base becomes `main`. The merge queue runs the full tier, on the GPU too, and
+gates the merge; the push to `main` that follows runs no GPU job. The nightly runs skip when
+`main` hasn't changed since their last successful run.
+
+</Caption>
+
+</Figure>
+
 A pull request gets the checks that are quick, and the slow ones only where they can say
 something new:
 
