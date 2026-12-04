@@ -38,8 +38,7 @@ import numpy as np
 from pyscf import ao2mo, ci, fci, gto, lib, scf
 from pyscf.fci import direct_spin1
 
-from exa_dmrg._engine import _import_compop
-from exa_dmrg.scf import DMRGCI
+from exa_dmrg import DMRGCI, Dmrg
 from exa_dmrg.state import Mps
 from exa_dmrg.state import ci as ci_to_mps
 
@@ -111,13 +110,12 @@ for Dmax in (16, 8, 4):
 
 
 # ---- 2. the engine: trial_mps against a cold start
-q = _import_compop()
 # the binding takes the chain dict, not the object
 iso = Mps.from_ci(dets, norb, Dmax=M).isometries()
 
 
 def engine(trial, n_sweeps, e_conv=0.0):
-    s = q.Dmrg(h1e, eri, ecore, sum(nelec), 0, gpu=True)
+    s = Dmrg(h1e, eri, ecore, sum(nelec), 0, gpu=True)
     try:
         e = (
             s.trial_mps(iso, M, n_sweeps, e_conv=e_conv)

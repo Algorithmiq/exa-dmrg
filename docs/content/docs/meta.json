@@ -4,6 +4,7 @@
     "installation",
     "theory",
     "pyscf",
+    "pyscf-design",
     "api",
     "examples",
     "performance",

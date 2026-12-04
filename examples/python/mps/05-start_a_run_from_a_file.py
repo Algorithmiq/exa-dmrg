@@ -35,14 +35,13 @@ import tempfile
 import numpy as np
 from pyscf import ao2mo, ci, gto, lib, scf
 
-from exa_dmrg._engine import _import_compop
+from exa_dmrg import Dmrg, gpu_device_count
 from exa_dmrg.state import Mps
 from exa_dmrg.state.ci import cisd_dets
 
 M = 32
 
-q = _import_compop()
-if not q.gpu_device_count():
+if not gpu_device_count():
     print(
         "SKIP: no GPU. The engine is GPU-only and a GPU build without a card falls back to CPU stubs (issue #19)."
     )
@@ -64,15 +63,15 @@ Mps.from_ci(cisd_dets(ci.CISD(mf).run()), norb, Dmax=M).save(path, source="CISD"
 iso = Mps.load(path).isometries()
 
 # ---- one sweep from it, against one sweep cold
-s = q.Dmrg(h1e, eri, ecore, mol.nelectron, 0, gpu=True)
+s = Dmrg(h1e, eri, ecore, mol.nelectron, 0, gpu=True)
 e_trial, _ = s.trial_mps(iso, M, 1)
 s.cleanup()
 
-s = q.Dmrg(h1e, eri, ecore, mol.nelectron, 0, gpu=True)
+s = Dmrg(h1e, eri, ecore, mol.nelectron, 0, gpu=True)
 e_cold, _ = s.compute(M, 1, M // 2)
 s.cleanup()
 
-s = q.Dmrg(h1e, eri, ecore, mol.nelectron, 0, gpu=True)
+s = Dmrg(h1e, eri, ecore, mol.nelectron, 0, gpu=True)
 e_conv, _ = s.compute(M, 20, M // 2, e_conv=1e-9)
 s.cleanup()
 os.remove(path)

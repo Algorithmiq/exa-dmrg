@@ -39,6 +39,16 @@ only with `-DEXA_DMRG_BUILD_MPO=ON`, which `EXA_DMRG_BUILD_TESTS=ON just build` 
   ⟨S²⟩ (incl. the physical UHF convention), spin-resolved 1-/2-RDMs, orbital entropies,
   mutual information, discarded weight — and `project()` re-decimates the retained state to a
   different bond dimension (the bond-dimension–extrapolation workflow).
+- **Several roots**: up to 10 roots of one sector in one state-averaged run, with weights, the
+  root energies and per-root or averaged RDMs.
+- **PySCF interface**: `DMRGCI` is a drop-in FCI solver for `CASCI` / `CASSCF` / `UCASCI` /
+  `UCASSCF`, with state averaging, orbital reordering, a CI starting guess, a noise schedule and
+  MPI runs.
+- **The MPS outside the engine**: `Mps` exports the converged state, saves and loads it as a
+  block-sparse file, computes overlaps in the engine and converts to quimb. Its leading
+  determinants are found by an exact search, on the host, on a GPU or over MPI ranks.
+- **Checkpoints**: a run longer than one job saves its isometries after every sweep half and
+  continues from them.
 
 ## Quick start (Python)
 
@@ -57,9 +67,19 @@ e2, dw2 = drv.project(max_bond=500, n_sweeps=4)  # extrapolation ladder step
 drv.cleanup()
 ```
 
-The complete API — the UHF constructor, every method, and the full engine-gate table — is
-documented in [`docs/content/docs/api.mdx`](docs/content/docs/api.mdx). Complete PySCF-driven runs (N₂, N₃, benzene active
-spaces) live in [`examples/`](examples).
+As the FCI solver of a PySCF CASSCF:
+
+```python
+from exa_dmrg import DMRGSCF
+
+mc = DMRGSCF(mf, 8, 8, max_bond=1000).run()  # mf: a converged pyscf mean field
+mps = mc.export_state()  # the converged state as an Mps
+```
+
+The complete API — the UHF constructor, every method, `Mps`, and the full engine-gate table — is
+documented in [`docs/content/docs/api.mdx`](docs/content/docs/api.mdx), the PySCF solver in
+[`docs/content/docs/pyscf.mdx`](docs/content/docs/pyscf.mdx). Runnable PySCF-driven examples live
+in [`examples/`](examples).
 
 ## Running on a cluster
 
@@ -82,7 +102,8 @@ srun --mpi=pmix -n <ranks> singularity exec --nv exa_dmrg.sif python -u -m mpi4p
 ## Documentation
 
 The documentation, a chaptered *Theory & Implementation* guide that ties the DMRG theory to the
-engine's data structures and functions, plus the Python API reference, is a [Fumadocs] site in
+engine's data structures and functions, the PySCF interface, the Python API reference and worked
+examples, is a [Fumadocs] site in
 [`docs/`](docs/), published [here][at this link] on every push to `main`.
 [`docs/content/docs/api.mdx`](docs/content/docs/api.mdx) is the API reference, and
 [`docs/README.md`](docs/README.md) describes how the site is written and built (`just docs`,

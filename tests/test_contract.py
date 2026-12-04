@@ -234,7 +234,7 @@ class SignatureBinding(unittest.TestCase):
 
     def test_solver_signature_is_not_the_active_space_shape(self):
         """`DMRGCI(mol, 6, 8)` reads as "6 orbitals, 8 electrons" and silently means
-        max_bond=6, e_conv=8. Documented in docs/python/README.md; pinned here so the
+        max_bond=6, e_conv=8. Documented in docs/content/docs/pyscf.mdx; pinned here so the
         positional order is never rearranged into something that looks right."""
         params = list(inspect.signature(DMRGCI).parameters)
         self.assertEqual(params[:3], ["mol", "max_bond", "e_conv"])
@@ -923,7 +923,7 @@ class StockPyscfHelpers(unittest.TestCase):
     wrapper class with `__getattr__`, or a subclass that shadowed one of these, would keep
     every other test in this file passing while silently breaking all of them.
 
-    Measured behaviour of the ones with a caveat (docs/python/README.md lists it):
+    Measured behaviour of the ones with a caveat (the Scope table in pyscf.mdx lists it):
     `cas_natorb()` costs one EXTRA DMRG run because `transform_ci_for_orbital_rotation` is
     deliberately absent, and `mcscf.spin_square` cannot be used at all.
     """

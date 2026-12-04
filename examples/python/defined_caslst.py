@@ -24,7 +24,7 @@ from __future__ import annotations
 
 from pyscf import gto, mcscf, scf
 
-from exa_dmrg.scf import DMRGCASCI, DMRGSCF
+from exa_dmrg import DMRGCASCI, DMRGSCF
 
 mol = gto.M(verbose=4, atom="C 0 0 0; C 0 0 1.2", basis="ccpvdz", symmetry=1)
 

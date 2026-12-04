@@ -56,7 +56,7 @@ import time
 import numpy as np
 from pyscf import ao2mo, gto, mcscf
 
-from exa_dmrg.scf import DMRGCASCI, DMRGSCF
+from exa_dmrg import DMRGCASCI, DMRGSCF
 
 NCAS, NELEC = 6, 8
 MAX_BOND = 4 ** (NCAS // 2)  # 64: exact for this active space, dw == 0

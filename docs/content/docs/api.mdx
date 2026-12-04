@@ -16,6 +16,10 @@ The engine itself is the compiled extension `exa_dmrg._core`. The package loads 
 the engine's module functions (`exa_dmrg.overlap`, `exa_dmrg.version`, `exa_dmrg.config_fields`, …)
 is first used, so `import exa_dmrg` alone does not need the built extension.
 
+The PySCF solver `DMRGCI` and the shortcuts `DMRGSCF` / `DMRGCASCI` are documented, every
+attribute and method, in [PySCF interface](/pyscf#sec-params). The `Mps` object, which holds a
+state outside the engine, is [below](#sec-api-mps).
+
 ---
 
 ## The `Dmrg` session driver
@@ -65,6 +69,7 @@ e6, dw6 = Dmrg(...).trial_mps(iso, max_bond=1500, n_sweeps=4)
 # outlive the process. state.io.save_isometries(path, iso, norb) / load_isometries(path).
 # export_isometries() is a basis. For the retained state as a wavefunction with its centre,
 # which can be contracted and measured, use export_state(); state.Mps.from_engine() assembles it.
+from exa_dmrg.state import Mps
 mps = Mps.from_engine(drv)                           # origin 'engine', to_fcivec() works
 # <a|b> in the engine: runs, stored states, or one of each.
 ov = drv.overlap(drv, Mps.load('d500.mps.npz').export_state())     # also Mps.overlap(other)
@@ -128,7 +133,7 @@ the order they produce.
 |---|---|---|
 | `order()` | list[int] or None | the chain order: site k holds orbital `order()[k]`; `None` with `reorder="off"`. Raises while a `"fiedler-mi"` order is still to be chosen |
 | `resolve_order(max_bond, warmup_bond=0, noise=[])` | None | choose a `"fiedler-mi"` order now: the probe solve (at `reorder_probe_bond`, or `max(16, max_bond // 8)` capped at `max_bond`, with this warm-up and noise schedule), then the Fiedler order of its mutual information. A no-op once the order is fixed. `compute()` does it itself; call it before building isometries for `trial_mps()`, which takes them in site order. Running the probe drops a retained MPS |
-| `compute(max_bond, n_sweeps, warmup_bond=0, e_conv=0.0, noise=[], e_conv_min_sweeps=0)` | (float, float) | run the DMRG, retain the MPS. **One sweep = one direction**: sweeps alternate forward/backward starting forward, so a full round trip is 2 sweeps and the run may end on either chain end. Returns `(energy, discarded_weight)`: the lowest sweep energy (incl. `ecore`, with several roots the state-averaged one Σᵢ wᵢ Eᵢ at its bond, whose root energies `energies()` holds) and the FINAL sweep's max discarded weight (Σ of the density-matrix eigenvalues not kept, normalized, the pair a bond-dimension extrapolation needs). `warmup_bond` caps the warm-up seed dimension (0 = `max_bond`). `e_conv > 0` = energy convergence criterion in Ha: stop once \|dE\| between sweeps of the same direction drops below it for both directions (`n_sweeps` becomes the MAXIMUM; the per-sweep dE is printed in the profiling summary, and a warning is logged when the criterion is never met). `e_conv_min_sweeps`: at least this many sweeps run before `e_conv` may stop the run. `noise` = the amplitudes of the perturbative noise per sweep, see [the schedule section](#the-perturbative-noise-schedule-noise) below |
+| `compute(max_bond, n_sweeps, warmup_bond=0, e_conv=0.0, noise=[], e_conv_min_sweeps=0)` | (float, float) | run the DMRG, retain the MPS. **One sweep = one direction**: sweeps alternate forward/backward starting forward, so a full round trip is 2 sweeps and the run may end on either chain end. Returns `(energy, discarded_weight)`: the lowest sweep energy (incl. `ecore`, with several roots the state-averaged one Σᵢ wᵢ Eᵢ at its bond, whose root energies `energies()` holds) and the FINAL sweep's max discarded weight (Σ of the density-matrix eigenvalues not kept, normalized, the pair a bond-dimension extrapolation needs). `warmup_bond` caps the warm-up seed dimension (0 = `max_bond`). `e_conv > 0` = energy convergence criterion in Ha: stop once \|dE\| between sweeps of the same direction drops below it for both directions (`n_sweeps` becomes the MAXIMUM; the per-sweep dE is printed in the profiling summary, and a warning is logged when the criterion is never met). `e_conv_min_sweeps`: at least this many sweeps run before `e_conv` may stop the run. `noise` = the amplitudes of the perturbative noise per sweep, see [the schedule section](#sec-api-noise) below |
 | `project(max_bond, n_sweeps, e_conv=0.0, noise=[], e_conv_min_sweeps=0)` | (float, float) | project the retained MPS to a DIFFERENT bond dimension (up or down) and re-optimize: resumes sweeping from the retained state: no warm-up, starting on whichever chain end the previous run finished; the first sweep's per-bond decimation performs the projection, the remaining sweeps re-optimize (a bond dimension grows by at most 4× per sweep, so large increases need several). The projected state REPLACES the retained MPS; returns `(energy, discarded_weight)` and honors `e_conv` and `e_conv_min_sweeps` like `compute()`. Throws without a retained MPS. `noise` is `compute()`'s schedule |
 | `restart(h1e, g2e, ecore, n_elec, two_sz, max_bond, n_sweeps, e_conv=0.0, noise=[], nroots=None, weights=None)` | (float, float) | restart on **new integrals**, reusing the retained MPS's isometries as the warm-up seed. The renormalized operator blocks are rebuilt from the new Hamiltonian (they must be, they were renormalized against the old one), so only the MPS *shape* carries over. This is the call a CASSCF macroiteration uses. The trial warm-up skips the per-site block-Hamiltonian eigensolve of a cold one. Contrast `project()`, which keeps the blocks (same Hamiltonian, different bond dimension). The active space (`norb`/`n_elec`/`two_sz`) must match the retained MPS, and the restricted/unrestricted flavour cannot change; a UHF overload takes the same α/β blocks as the constructor. The integrals are in the caller's orbital order and go through the session's `order()`. Returns `(energy, discarded_weight)` like `compute()`. Throws without a retained MPS. `noise` is `compute()`'s schedule. `nroots` changes the session's root count from this run on, with `weights` (`None`: equal ones), and `weights` alone the weights of the current roots. Both are checked before the session is touched. The first min(old, new) retained roots seed the run and the others start cold (see [Several roots](#several-roots)) |
 | `export_isometries()` | dict | the retained MPS's environment isometries, sites 1..norb−2: a state dict (see [The state dict](#the-state-dict)) in the right gauge without a centre, an isometry chain. Read-only. `exa_dmrg.state.io.save_isometries()` writes it to a file and `exa_dmrg.state.Mps.from_isometries()` wraps it, named for what it holds, and `origin='engine-env'`, which is why that object refuses to be measured: sites 1..norb−2 are the environment isometries, not a state. In `sym="su2"` it is the spin-adapted chain (`sym="su2"` in the dict), which `trial_mps()` of a spin-adapted session takes and `exa_dmrg.state.Mps`, a U(1) MPS, does not hold. For the state use `export_state()`, not this plus a centre: the centre spans orbitals 0 and 1, so a state's site 1 is the centre while site 1 here is an isometry onto the truncated basis of orbitals 1..norb−1. The two do not compose. Throws without a retained MPS |
@@ -162,7 +167,7 @@ this sweep's decimations)`) and per bond in the `[bondT]` line (`· dw 1.23e-04`
 call, cached until the next `compute()`/`cleanup()`); the RDM family shares a second, exact
 pass.
 
-### The perturbative-noise schedule (`noise`)
+### The perturbative-noise schedule (`noise`) [#sec-api-noise]
 
 `compute()`, `project()`, `restart()`, `trial_mps()` and `trial_isometries()` take a `noise`
 schedule, a list with one amplitude per sweep. It perturbs the sweeps so that they can leave a
@@ -293,12 +298,75 @@ raised by the first use of the engine:
 | `MPIAbiMismatchError` | the MPI library is of an ABI family the wheel has no engine for (the MPI-5 standard ABI) |
 | `MixedInstallError` | the package holds the files of more than one installation: a wheel and a source build, or more than one of `exa-dmrg`, `exa-dmrg-cu12` and `exa-dmrg-cu13` (uninstall them all, then install one) |
 
-## Determinants from an `Mps`
+---
+
+## The `Mps` object [#sec-api-mps]
+
+`exa_dmrg.state.Mps` is a matrix product state with $(N, 2S_z)$ bond labels, held as dense site
+tensors `T[l, n, r]` (left bond, site state `0/a/b/2`, right bond) and one label table per bond.
+It is pure numpy: it imports neither PySCF nor the extension, except where a method says so.
+Every site is dense, `D_l * 4 * D_r` doubles, so it suits small and mid-size states. Under MPI
+every rank holds the same state; save it from one rank.
+
+```python
+from exa_dmrg.state import Mps
+
+mps = Mps.from_engine(drv)          # or mc.export_state() from the PySCF solver
+mps.save('n2.mps.npz')
+back = Mps.load('n2.mps.npz')
+occ, coeff = back.dets(coeff_cutoff=1e-4)
+```
+
+An `Mps` records where its tensors came from in `origin`: `"ci"` (`from_ci`) and `"engine"`
+(`from_engine`) are states and can be measured; `"engine-env"` (`from_isometries`) is the
+environment basis of `Dmrg.export_isometries()`, which starts a run but refuses `to_fcivec`,
+`amplitude`, `dets` and `export_state`. [MPS: determinants, isometries and states](/examples/mps)
+explains the difference.
+
+| constructor | meaning |
+|---|---|
+| `Mps(tensors, bond_qs, **meta)` | from site tensors and bond tables (`None` at an absent site or bond); the shapes are checked against the tables, extra keywords go into `meta` |
+| `Mps.from_engine(state, tol=1e-12, root=0, **meta)` | the converged state of a `Dmrg` session (or its `export_state()` dict), centre included, re-gauged right-canonical. `root` picks a root of a session. The orbital order of a reordered run is recorded |
+| `Mps.from_ci(dets, norb, Dmax=None, tol=1e-12, order=None, max_dets=None, min_coeff=0.0, **meta)` | from a determinant list (`[((alpha_str, beta_str), coeff), ...]` or `(occ, coeff)`), by per-sector SVDs; `Dmax` caps the bond dimension, the discarded weight goes into `meta['discarded']`. `order` permutes the determinants into site order with the fermionic sign and is recorded |
+| `Mps.from_isometries(iso, norb, **meta)` | from an isometry chain (`Dmrg.export_isometries()`, `isometries()`): sites 1..norb−2, a basis, `origin="engine-env"` |
+| `Mps.from_roots(roots, weights=None)` | several one-root states of one chain as one `Mps`, root 0 first; `weights` default to equal ones and are normalized |
+| `Mps.load(path)` | read a file written by `save()`, every root of it |
+| `Mps.from_quimb(mps, **meta)` | back from `to_quimb()` |
+
+| method | returns | meaning |
+|---|---|---|
+| `save(path, **meta)` | dict | write the block-sparse `.npz` file (format version 3; version 2 is read too); extra keywords go into the header, which is returned |
+| `isometries()` | dict | the isometry chain `Dmrg.trial_mps()` takes, sites 1..norb−2, with the target and the order |
+| `export_state()` | dict | the state as the engine's state dict (dense layout), what `Dmrg.overlap()` takes. Needs a measurable MPS of at least 4 orbitals |
+| `overlap(other, gpu=None)` | float | ⟨self\|other⟩ in the engine (needs the extension), `other` an `Mps`, a `Dmrg` or a state dict. On the current device when there is one, `gpu=False` for the host. Signed, not normalized |
+| `dets(coeff_cutoff=1e-3, max_dets=None, pyscf_encoding=False, max_frontier=None, frontier_bytes=None, order=None, reference_set=None, device="cpu", packed=False, comm=None, gather=True)` | `(occ, coeff)` | the leading determinants, largest first ([parameters](#sec-api-dets)) |
+| `print_dets(show_limit=100, coeff_cutoff=1e-3, max_dets=None, max_frontier=None, frontier_bytes=None, order=None, reference_set=None)` | None | `dets()` on the host, printed as a table of determinant (`0ab2` per orbital), coefficient, weight and cumulative weight; `show_limit=None` prints every row |
+| `to_fcivec(max_dim=100000)` | ndarray | a PySCF FCI-shaped array (needs PySCF). Refuses above `max_dim` (α, β) string pairs |
+| `fci_dim()` | int or None | the number of string pairs `to_fcivec()` would walk |
+| `amplitude(occ)` | float | the coefficient of one occupation row (`0/1/2/3` per orbital) |
+| `to_quimb()` | `MatrixProductState` | a quimb MPS of symmray fermionic arrays (needs `quimb` and `symmray`) |
+| `root(i)` | `Mps` | root `i` of a several-root `Mps`, as a one-root `Mps` |
+| `canonical_error(side="right")` | list[float] | max \|X − I\| per site, the check of the canonical form |
+| `sparsity()` | (int, int) | the block elements the file stores, and the dense elements |
+
+| property | meaning |
+|---|---|
+| `tensors`, `bond_qs`, `meta` | the site tensors, the bond tables (`norb + 1` of them) and the header keys |
+| `norb`, `sites`, `is_complete` | orbitals in the chain, the sites held, whether all are |
+| `origin`, `is_measurable` | where the tensors came from; whether `to_fcivec`, `amplitude` and `dets` run |
+| `order`, `reorder` | site k holds orbital `order[k]` (`None` in orbital order); the setting that chose it |
+| `qtot`, `n_elec`, `two_sz`, `nelec` | the target `(N, 2Sz)`, its parts, and `(na, nb)` as PySCF wants it |
+| `bond_dims`, `max_bond` | one width per bond (`None` where absent), the widest |
+| `nroots`, `weights` | the roots held and their weights, summing to 1 |
+
+---
+
+## Determinants from an `Mps` [#sec-api-dets]
 
 `Mps.dets()` reads a stored state back out as its leading determinants; it forwards to
 `exa_dmrg.state.dets.dets_from_mps(tensors, bond_qs, ...)`. It runs in Python on the stored tensors,
-not in the engine. [`docs/python/README.md`](https://github.com/Algorithmiq/exa-dmrg/blob/main/docs/python/README.md) has the details and
-[MPS: determinants, isometries and states](/examples/mps) the reasoning.
+not in the engine. [MPS: determinants, isometries and states](/examples/mps) has the reasoning and
+the timings.
 
 ```python
 occ, coeff = mps.dets(coeff_cutoff=1e-5)                    # host, numpy
@@ -328,7 +396,7 @@ equal \|coeff\| may come in another order.
 
 ---
 
-## Engine gates (the `tuning` dict / `COMPOP_*` environment variables)
+## Engine gates (the `tuning` dict / `COMPOP_*` environment variables) [#sec-api-gates]
 
 Every gate is a `tuning` key on the `Dmrg` constructor **and** the environment variable
 `COMPOP_<KEY>` in capitals (read once at run entry; `prof_level_env` is `COMPOP_PROFILING`).
