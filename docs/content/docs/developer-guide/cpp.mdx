@@ -17,7 +17,7 @@ platform serves Python 3.11 and later. That needs nanobind's [split mode](#split
 | `cmake/Sanitizers.cmake` | The sanitizer profiles (see [Sanitizers](#sanitizers-and-clang-tidy)). |
 | `cpp/CMakeLists.txt`, `cpp/include/compop/`, `cpp/src/compop/` | The engine `compop`, the C++ library without Python. Every directory has a `CMakeLists.txt` that adds its own files to the target with `target_sources`: the public headers to the file set `headers` (base `cpp/include`), the sources, and the headers private to the engine to the file set `private_headers` (base `cpp/src`). A new file goes in the `CMakeLists.txt` of its directory. |
 | `cpp/bindings/module.cpp` | The nanobind module `_core`, with the docstrings. scikit-build-core builds it; the option `EXA_DMRG_BUILD_BINDINGS` of `cpp/CMakeLists.txt` configures it without scikit-build-core, for the compile commands of SonarQube. |
-| `cpp/tests/` | The C++ unit tests: plain programs, with the checks of `test_util.hpp`. |
+| `cpp/tests/` | The C++ tests: [Catch2](https://github.com/catchorg/Catch2) tests (see [Writing a C++ test](#writing-a-c-test)), and the plain programs not moved to Catch2 yet. |
 | `src/exa_dmrg/_core.pyi` | The type stub of the module. Generated: don't edit it. |
 | `src/exa_dmrg/__init__.py` | The public API. It re-exports the names of `_core`, so the API reference documents them. |
 | `tests/test_compiled.py` | The Python tests of the module. |
@@ -113,9 +113,14 @@ cmake --build --preset cpp-tests
 ctest --preset cpp-tests
 ```
 
-`EXA_DMRG_BUILD_TESTS` is `OFF` by default, so a plain `uv sync` and the wheel builds never compile
-the tests. The tests use no framework: each is a program that returns non-zero when one of the
-checks of `cpp/tests/test_util.hpp` (`CHECK`, `CHECK_CLOSE`) fails.
+`EXA_DMRG_BUILD_TESTS` is `OFF` by default, so a plain `uv sync` and the wheel builds never fetch
+Catch2 or compile the tests. The tests use an installed Catch2 3.4 or later when CMake finds one
+(Ubuntu's `libcatch2-dev`, Homebrew's `catch2`: CI and the DevContainer install it), so they don't
+compile it. Otherwise `FetchContent` fetches the release archive pinned by its SHA256 in
+`cpp/tests/CMakeLists.txt`, and `update-tools.yml` moves the version and the hash together every
+month. GitHub has changed the bytes of a tag's archive before: if the hash fails, check the
+release, then use the new hash. The jobs install Catch2 with the input `catch2` of
+`.github/actions/engine-deps`.
 
 `test.yml` runs the C++ tests (`just test-cpp`) once per runner, on Python 3.14: Linux x86_64 and
 aarch64, and macOS in the full tier. They run in the build tree of the extension that the job's
@@ -125,10 +130,52 @@ compiler, the BLAS and the MPI of each runner can change what it does.
 The analyses that run in CI when the C++ code changes, the sanitizers and clang-tidy, are in
 [Sanitizers and clang-tidy](#sanitizers-and-clang-tidy).
 
+### Writing a C++ test
+
+A new test is a file `cpp/tests/test_<name>.cpp` of Catch2 `TEST_CASE`s, registered in
+`cpp/tests/CMakeLists.txt` with `exa_dmrg_catch_test(<name>)`. The function links the engine and
+the `main` of Catch2, and `catch_discover_tests` registers every test case as a ctest test named
+`<name>.<test case>`: `ctest -R` runs one case, and a failure names it. ctest lists the cases when
+it starts, so the build never runs a test.
+
+- **Inputs.** A test takes no command-line arguments. `test_support.hpp` gives the path of a fixture
+  of `tests/data` (`data_file("h4_sto3g.fcidump")`) and the FCI energies of the fixtures. To run a
+  case on several inputs, use `GENERATE`.
+- **Checks.** `CHECK`, `CHECK_THROWS_AS`, and `CHECK_THAT(x, Catch::Matchers::WithinAbs(ref, tol))`
+  for floating-point values. A failed check prints both sides, and `CAPTURE` adds values to the
+  report.
+- **Labels.** The tags `[long]`, `[slow]`, `[heavy]` and `[tsan-race]` are ctest labels, which
+  take the case out of the presets that leave out these labels. Give a case one of them at most.
+  The other tags select cases for Catch2 only.
+- **Skips.** A case that can't run here, without a device or on one rank, calls
+  `EXA_DMRG_SKIP("reason")` of `test_support.hpp`, and ctest reports it as skipped, not passed. It
+  prints `SKIP: reason` too, for the `SKIP_REGULAR_EXPRESSION` of a multi-rank gate, as mpirun may
+  not pass on the exit code of a skip: give the regular expression only to a gate whose cases all
+  skip together.
+- **Environment and properties.**
+  `exa_dmrg_catch_test(<name> ENVIRONMENT OMP_NUM_THREADS=1 MKL_NUM_THREADS=1)` sets the
+  variables for every case, and `PROPERTIES <property> <value>...` sets other ctest properties.
+  `catch_discover_tests` splits a property value at its semicolons, so a value of
+  `PROPERTIES` is one item.
+- **Several ranks.** A multi-rank gate stays an `add_test` that runs the whole executable through
+  `tests/mpi_gate.py`, with `--order decl`: from 3.9, Catch2 runs the cases in a random order,
+  which each rank would draw for itself. Every rank then runs the same cases in the same order, so
+  a check whose verdict can differ between ranks takes the verdict of all of them, as in
+  `test_compop_session_inputs.cpp`.
+
+The test executables take the options of Catch2: `--list-tests`, a test case or a tag to run, and
+`--reporter junit`, for example `build/cpp-tests/cpp/tests/test_fcidump --list-tests`.
+
+Most tests are still plain programs that return non-zero when a check of `cpp/tests/test_util.hpp`
+(`CHECK`, `CHECK_CLOSE`) fails, registered with `add_test` and their arguments. They move to
+Catch2 a few at a time ([#134](https://github.com/Algorithmiq/exa-dmrg/issues/134)). One of them
+that skips prints `SKIP:`, which the `SKIP_REGULAR_EXPRESSION` at the end of
+`cpp/tests/CMakeLists.txt` reports as skipped.
+
 ## Sanitizers and clang-tidy
 
 **Sanitizers.** The cache variable `EXA_DMRG_SANITIZER` selects a profile for the
-targets of the project. nanobind is built without it.
+targets of the project. Catch2 and nanobind are built without it.
 
 | Value | What it does |
 |---|---|
@@ -281,7 +328,7 @@ every build type, set `CXXFLAGS`.
 
 **Warnings.** The library `exa_dmrg::compiler_flags` has `-Wall -Wextra -Wconversion` and a few
 more. Every target of the project calls `exa_dmrg_configure_target(<target>)`, which links
-it. Do the same for a new target. nanobind doesn't get these flags.
+it. Do the same for a new target. Catch2 and nanobind don't get these flags.
 
 **Warnings as errors.** The option `EXA_DMRG_WARNINGS_AS_ERRORS` sets CMake's
 `COMPILE_WARNING_AS_ERROR` (`-Werror`) on the same targets, and
