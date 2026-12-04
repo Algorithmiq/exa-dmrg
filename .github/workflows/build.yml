@@ -9,7 +9,8 @@ name: Build
 #   which the CUDA wheels would only repeat at a much higher cost. A pull request builds the wheels of x86-64 Linux only, the CPU one and
 #   cu12, and tests cu12 on a GPU; one stacked on another pull request builds none until it is
 #   based on main;
-# - every night, all of them, which catches what the filter and the subset let through;
+# - every night, all of them, which catches what the filter and the subset let through. Not
+#   when main hasn't changed since the last successful nightly run;
 # - by hand, from the Actions tab.
 on:
   workflow_dispatch:
@@ -75,10 +76,43 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: python3 tools/cibw/packaging_changed.py "$BASE_SHA" "$HEAD_SHA" >> "$GITHUB_OUTPUT"
 
+  # a nightly run on the commit that the last successful one built has nothing new to say
+  fresh:
+    name: Check for changes since the last nightly run
+    if: ${{ github.event_name == 'schedule' }}
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      changed: ${{ steps.check.outputs.changed }}
+    steps:
+      - name: Compare with the last successful nightly run
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          # no answer counts as a change: the run goes ahead
+          last=$(gh api "repos/$REPOSITORY/actions/workflows/build.yml/runs?event=schedule&branch=main&status=success&per_page=1" \
+            --jq '.workflow_runs[0].head_sha // ""') || last=""
+          changed=true
+          if [ "$last" = "$GITHUB_SHA" ]; then
+            changed=false
+            echo "::notice::main hasn't changed since the last successful nightly run ($last): nothing to build"
+          fi
+          echo "changed=$changed" >> "$GITHUB_OUTPUT"
+
   build:
     name: Build distributions
-    needs: changes
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.wheels == 'true') }}
+    needs: [changes, fresh]
+    # fresh is skipped outside the nightly run, and its failure doesn't stop the build: hence
+    # != 'false'
+    if: >-
+      ${{ !cancelled()
+        && (github.event_name != 'pull_request' || needs.changes.outputs.wheels == 'true')
+        && needs.fresh.outputs.changed != 'false' }}
     uses: ./.github/workflows/build-dist.yml
     with:
       all: ${{ github.event_name != 'pull_request' }}
