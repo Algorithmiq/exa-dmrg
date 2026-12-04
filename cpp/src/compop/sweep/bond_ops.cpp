@@ -636,10 +636,18 @@ void BondOps::shape_of(int b, const StateBlock& psi, BondShape& s) {
 }
 
 void BondOps::open_host_windows(int b) {
-    if (b != 0)
+    // The window changes the block in place: the grow source was saved at the previous
+    // bond, and that async save may still be reading it.
+    if (b != 0) {
+        if (use_ooc_)
+            store_.ooc->wait_saved('L', b - 1);
         compop_hydrate_cd(ctx_, ensure_l(b - 1), /*force_host=*/!use_gpu_);
-    if (b != K_ - 2)
+    }
+    if (b != K_ - 2) {
+        if (use_ooc_)
+            store_.ooc->wait_saved('R', b + 2);
         compop_hydrate_cd(ctx_, ensure_r(b + 2), /*force_host=*/!use_gpu_);
+    }
 }
 
 // Builds the two-site problem at bond b: the four-operator matvec,
