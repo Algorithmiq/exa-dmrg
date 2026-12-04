@@ -20,15 +20,14 @@
 // the same against the SU(2) expander, term by term, on H4 and Li CAS(5,3) bonds in every target
 // sector; a term restricted to the even rows of its S' costs what the expander runs for it, exactly
 // those rows when the S' is on the R block. Host only.
-//
-// Usage: test_compop_term_cost <n2.fcidump> [h4.fcidump li_cas53.fcidump]
 
 #include <algorithm>
 #include <cmath>
-#include <cstdio>
 #include <map>
 #include <set>
 #include <vector>
+
+#include <catch2/catch_test_macros.hpp>
 
 #include "compop/core/fcidump.hpp"
 #include "compop/core/symmetry.hpp"
@@ -39,7 +38,7 @@
 #include "compop/renorm/grow_su2.hpp"
 #include "compop/store/renorm_block.hpp"
 #include "test_run.hpp"
-#include "test_util.hpp"
+#include "test_support.hpp"
 
 using namespace compop;
 using dmrg_test::test_run;
@@ -123,18 +122,17 @@ std::vector<double> expanded_su2(const CompH& h, const TermList& terms) {
     return f;
 }
 
+// The terms and the S' coupling terms of a bond that were checked.
+struct Su2Counts {
+    long terms = 0;
+    long parts = 0;
+};
+
 // SU2TermCost against the SU(2) expander on the bond L | c1 | c2 | R in every target sector, both
-// layouts of the two-index terms. Counts the terms and the S' coupling terms checked and the misses.
-void check_su2_bond(const RenormBlock& L,
-                    int c1,
-                    const RenormBlock& R,
-                    int c2,
-                    const Integrals& ints,
-                    long& terms,
-                    long& bad,
-                    long& parts,
-                    long& bad_parts) {
+// layouts of the two-index terms.
+Su2Counts check_su2_bond(const RenormBlock& L, int c1, const RenormBlock& R, int c2, const Integrals& ints) {
     const SymmetryRules& su2 = symmetry_rules(SymMode::SU2);
+    Su2Counts counts;
     const int nmax = 2 * static_cast<int>(L.e.orbs.size() + R.e.orbs.size() + 2);
     for (int n = 1; n < nmax; ++n)
         for (int two_s = n % 2; two_s <= n; two_s += 2)
@@ -142,20 +140,14 @@ void check_su2_bond(const RenormBlock& L,
                 const CompH h = build_comp_su2(test_run(SymMode::SU2).dist, L, c1, R, c2, ints, SZ{n, two_s}, nc);
                 if (canonical_psi_su2(h).empty())
                     continue;
+                INFO("N=" << n << " 2S=" << two_s << (nc ? " NC" : " CN"));
                 const SU2TermCost tc(su2, h);
                 const std::vector<double> ref = expanded_su2(h, h.terms);
                 for (std::size_t i = 0; i < h.terms.size(); ++i) {
-                    ++terms;
-                    if (!close(tc.flops(h.terms[i]), ref[i])) {
-                        ++bad;
-                        std::printf("  SU(2) N=%d 2S=%d %s term %zu: model %.6g expander %.6g\n",
-                                    n,
-                                    two_s,
-                                    nc ? "NC" : "CN",
-                                    i,
-                                    tc.flops(h.terms[i]),
-                                    ref[i]);
-                    }
+                    ++counts.terms;
+                    const double model = tc.flops(h.terms[i]);
+                    INFO("term " << i << ": model " << model << " expander " << ref[i]);
+                    CHECK(close(model, ref[i]));
                 }
                 std::set<const BlockSparseOp*> s_left, s_right;
                 for (const auto& kv : h.sys.S)
@@ -188,23 +180,17 @@ void check_su2_bond(const RenormBlock& L,
                     (left ? te.L : te.R) = &even;
                     const double whole = expanded_su2(h, TermList{t})[0];
                     const double part = expanded_su2(h, TermList{te})[0];
-                    ++parts;
-                    if (!close(sum, whole) || !close(tc.flops(te), part) || (!left && !close(even_rows, part))) {
-                        ++bad_parts;
-                        std::printf("  SU(2) N=%d 2S=%d %s S' %s: rows %.6g whole %.6g | model %.6g even rows %.6g "
-                                    "part %.6g\n",
-                                    n,
-                                    two_s,
-                                    nc ? "NC" : "CN",
-                                    left ? "left" : "right",
-                                    sum,
-                                    whole,
-                                    tc.flops(te),
-                                    even_rows,
-                                    part);
-                    }
+                    ++counts.parts;
+                    const double model_part = tc.flops(te);
+                    INFO("S' " << (left ? "left" : "right") << ": rows " << sum << " whole " << whole << " | model "
+                               << model_part << " even rows " << even_rows << " part " << part);
+                    CHECK(close(sum, whole));
+                    CHECK(close(model_part, part));
+                    if (!left)
+                        CHECK(close(even_rows, part));
                 }
             }
+    return counts;
 }
 
 bool distinct_qn(const std::vector<SecRange>& secs) {
@@ -217,16 +203,12 @@ bool distinct_qn(const std::vector<SecRange>& secs) {
 
 } // namespace
 
-int main(int argc, char** argv) {
-    if (argc < 2) {
-        std::printf("usage: %s <fcidump>\n", argv[0]);
-        return 2;
-    }
-    const FCIDUMP fd = read_fcidump(argv[1]);
+TEST_CASE("the U(1) term cost counts the flops the expander runs") {
+    const FCIDUMP fd = read_fcidump(exa_dmrg_test::data_file("n2_sto3g.fcidump"));
     const int K = fd.norb;
     const Integrals ints{&fd};
     const DenseMatrix none;
-    long keys = 0, bad = 0, parts = 0, bad_parts = 0, rows_checked = 0;
+    long keys = 0, parts = 0, rows_checked = 0;
     for (const bool sorted : {false, true})
         for (const int b : {2, K / 2, K - 4}) {
             RenormBlock L = init_renorm_block(u1, 0, ints, complement(K, 0, 0));
@@ -236,6 +218,7 @@ int main(int argc, char** argv) {
             for (int q = K - 2; q >= b + 2; --q)
                 R = cap_block(grow_renorm_left(test_run(), R, q, ints, complement(K, q, K - 1), none), 24, sorted);
             for (const bool sys_normal : {true, false}) {
+                INFO("bond " << b << (sys_normal ? " NC" : " CN") << (sorted ? " sorted" : ""));
                 const CompH h = build_comp(test_run(), L, b, R, b + 1, ints, fd.nelec, fd.ms2, sys_normal, false);
                 const U1TermCost tc(h.target, h.sysSecs, h.envSecs);
                 // every term, per cost key
@@ -245,15 +228,8 @@ int main(int argc, char** argv) {
                 const std::map<int, double> ref = expanded(h, h.terms);
                 for (const auto& kv : ref) {
                     ++keys;
-                    if (!close(model[kv.first], kv.second)) {
-                        ++bad;
-                        std::printf("  bond %d %s key %d: model %.6g expander %.6g\n",
-                                    b,
-                                    sys_normal ? "NC" : "CN",
-                                    kv.first,
-                                    model[kv.first],
-                                    kv.second);
-                    }
+                    INFO("key " << kv.first << ": model " << model[kv.first] << " expander " << kv.second);
+                    CHECK(close(model[kv.first], kv.second));
                 }
                 // the comp-S couplings: whole, and restricted to their even rows
                 std::set<const BlockSparseOp*> s_left;
@@ -290,56 +266,46 @@ int main(int argc, char** argv) {
                     ++parts;
                     const bool by_rows = distinct_qn(left ? h.sysSecs : h.envSecs);
                     rows_checked += by_rows;
-                    if (!close(sum, whole) || !close(tc.flops(t), whole) || !close(tc.flops(te), part)
-                        || (by_rows && !close(even_rows, part))) {
-                        ++bad_parts;
-                        std::printf("  bond %d %s key %d part: rows %.6g whole %.6g | even rows %.6g part %.6g\n",
-                                    b,
-                                    sys_normal ? "NC" : "CN",
-                                    t.cost_key,
-                                    sum,
-                                    whole,
-                                    even_rows,
-                                    part);
-                    }
+                    INFO("key " << t.cost_key << " part: rows " << sum << " whole " << whole << " | even rows "
+                                << even_rows << " part " << part);
+                    CHECK(close(sum, whole));
+                    CHECK(close(tc.flops(t), whole));
+                    CHECK(close(tc.flops(te), part));
+                    if (by_rows)
+                        CHECK(close(even_rows, part));
                 }
             }
         }
-    std::printf("  %ld cost keys, %ld off the expander; %ld part terms (%ld with rows checked), %ld off\n",
-                keys,
-                bad,
-                parts,
-                rows_checked,
-                bad_parts);
-    CHECK(keys > 0 && bad == 0);
-    CHECK(parts > 0 && bad_parts == 0 && rows_checked > 0);
-    if (argc > 3) {
-        const SymmetryRules& su2 = symmetry_rules(SymMode::SU2);
-        long terms = 0, sbad = 0, sparts = 0, sbad_parts = 0;
-        {
-            const FCIDUMP h4 = read_fcidump(argv[2]);
-            const Integrals hi{&h4};
-            const RenormBlock L = init_renorm_block(su2, 0, hi, {1, 2, 3});
-            const RenormBlock R = init_renorm_block(su2, 3, hi, {0, 1, 2});
-            check_su2_bond(L, 1, R, 2, hi, terms, sbad, sparts, sbad_parts);
-        }
-        {
-            const FCIDUMP li = read_fcidump(argv[3]);
-            const Integrals li_ints{&li};
-            const RenormBlock X0 = init_renorm_block(su2, 0, li_ints, {1, 2, 3, 4});
-            const CoupledBasis cb0 = couple(su2, X0.secs, X0.dim(), true);
-            const RenormBlock L =
-                grow_su2(X0, 1, li_ints, {2, 3, 4}, blockc_identity_su2(cb0, X0.secs), true, false, false);
-            const RenormBlock R = init_renorm_block(su2, 4, li_ints, {0, 1, 2, 3});
-            check_su2_bond(L, 2, R, 3, li_ints, terms, sbad, sparts, sbad_parts);
-        }
-        std::printf("  SU(2): %ld terms, %ld off the expander; %ld S' coupling terms, %ld off\n",
-                    terms,
-                    sbad,
-                    sparts,
-                    sbad_parts);
-        CHECK(terms > 0 && sbad == 0);
-        CHECK(sparts > 0 && sbad_parts == 0);
+    CAPTURE(keys, parts, rows_checked);
+    CHECK(keys > 0);
+    CHECK(parts > 0);
+    CHECK(rows_checked > 0);
+}
+
+TEST_CASE("the SU(2) term cost counts the flops the expander runs") {
+    const SymmetryRules& su2 = symmetry_rules(SymMode::SU2);
+    Su2Counts h4_counts, li_counts;
+    {
+        const FCIDUMP h4 = read_fcidump(exa_dmrg_test::data_file("h4_sto3g.fcidump"));
+        const Integrals hi{&h4};
+        const RenormBlock L = init_renorm_block(su2, 0, hi, {1, 2, 3});
+        const RenormBlock R = init_renorm_block(su2, 3, hi, {0, 1, 2});
+        INFO("H4");
+        h4_counts = check_su2_bond(L, 1, R, 2, hi);
     }
-    return dmrg_test::summary();
+    {
+        const FCIDUMP li = read_fcidump(exa_dmrg_test::data_file("li_def2svp_cas53.fcidump"));
+        const Integrals li_ints{&li};
+        const RenormBlock X0 = init_renorm_block(su2, 0, li_ints, {1, 2, 3, 4});
+        const CoupledBasis cb0 = couple(su2, X0.secs, X0.dim(), true);
+        const RenormBlock L =
+            grow_su2(X0, 1, li_ints, {2, 3, 4}, blockc_identity_su2(cb0, X0.secs), true, false, false);
+        const RenormBlock R = init_renorm_block(su2, 4, li_ints, {0, 1, 2, 3});
+        INFO("Li CAS(5,3)");
+        li_counts = check_su2_bond(L, 2, R, 3, li_ints);
+    }
+    const long terms = h4_counts.terms + li_counts.terms, parts = h4_counts.parts + li_counts.parts;
+    CAPTURE(terms, parts);
+    CHECK(terms > 0);
+    CHECK(parts > 0);
 }

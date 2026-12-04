@@ -12,21 +12,20 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Gate: the dot-extended operators of lossless blocks against the explicit operators of the same
-// orbital set (build_explicit_block, comp_S/comp_P/comp_Q, block_hamiltonian):
+// Gate, on H4/STO-3G: the dot-extended operators of lossless blocks against the explicit operators
+// of the same orbital set (build_explicit_block, comp_S/comp_P/comp_Q, block_hamiltonian):
 //   (1) the dense grow, both sides: cre/des, A, B, S, P, Q and H of the grown block;
 //   (2) the matvec's factor lists (build_comp), materialized and as shells rebuilt from their
 //       forming reductions: cre, the normal A/B, S on both sides and P/Q on the complementary side,
 //       for NC and CN; every materialized block and shell diagonal against its forming reductions;
 //   (3) the 2-index family over R (sys_normal=false) equals the same over L, bit-exact.
-//
-// Usage: test_compop_dotblocks <fcidump>
 
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <cstdio>
 #include <vector>
+
+#include <catch2/catch_test_macros.hpp>
 
 #include "compop/algebra/dotblocks.hpp"
 #include "compop/core/fcidump.hpp"
@@ -35,6 +34,7 @@
 #include "compop/store/renorm_block.hpp"
 #include "heff_dense_oracle.hpp"
 #include "test_run.hpp"
+#include "test_support.hpp"
 
 using namespace compop;
 using dmrg_test::test_run;
@@ -173,20 +173,17 @@ DenseMatrix densify(const DotOp& O, const RenormBlock& X, bool sys, const CompH&
     return F;
 }
 
+FCIDUMP h4() {
+    return read_fcidump(exa_dmrg_test::data_file("h4_sto3g.fcidump"));
+}
+
 } // namespace
 
-int main(int argc, char** argv) {
-    if (argc < 2) {
-        std::printf("usage: %s <fcidump>\n", argv[0]);
-        return 2;
-    }
-    const FCIDUMP fd = read_fcidump(argv[1]);
+TEST_CASE("the dense grow equals the explicit operators on both sides") {
+    const FCIDUMP fd = h4();
     const int K = fd.norb;
     const Integrals ints{&fd};
-    int failures = 0;
-    double worst = 0.0;
-
-    // (1) The dense grow against the explicit block: sys {0..b-1} by b, env {p+1..K-1} by p.
+    // sys {0..b-1} by b
     for (int b = 1; b <= K - 2; ++b) {
         const RenormBlock G =
             grow_renorm(test_run(), sys_chain(b, ints, K), b, ints, complement(K, 0, b), DenseMatrix());
@@ -194,11 +191,10 @@ int main(int argc, char** argv) {
         for (int i = 0; i <= b; ++i)
             orbs[i] = i;
         const double d = cmp_grown(G, build_explicit_block(orbs), complement(K, 0, b), ints);
-        std::printf("sys: grow {0..%d} by %d (M=%d): max|grow - explicit| = %.3e\n", b - 1, b, G.dim(), d);
-        worst = std::max(worst, d);
-        if (!(d < 1e-11))
-            ++failures;
+        CAPTURE(b, G.dim(), d);
+        CHECK(d < 1e-11);
     }
+    // env {p+1..K-1} by p
     for (int p = K - 2; p >= 1; --p) {
         const RenormBlock G =
             grow_renorm_left(test_run(), env_chain(p + 1, ints, K), p, ints, complement(K, p, K - 1), DenseMatrix());
@@ -206,13 +202,16 @@ int main(int argc, char** argv) {
         for (int i = p; i < K; ++i)
             orbs.push_back(i);
         const double d = cmp_grown(G, build_explicit_block(orbs), complement(K, p, K - 1), ints);
-        std::printf("env: grow {%d..%d} by %d (M=%d): max|grow - explicit| = %.3e\n", p + 1, K - 1, p, G.dim(), d);
-        worst = std::max(worst, d);
-        if (!(d < 1e-11))
-            ++failures;
+        CAPTURE(p, G.dim(), d);
+        CHECK(d < 1e-11);
     }
+}
 
-    // (2) The matvec's factor lists at every bond L = {0..b-1} | b | b+1 | R = {b+2..K-1}.
+TEST_CASE("the factor lists of the matvec equal the explicit operators at every bond") {
+    const FCIDUMP fd = h4();
+    const int K = fd.norb;
+    const Integrals ints{&fd};
+    // L = {0..b-1} | b | b+1 | R = {b+2..K-1}
     for (int b = 0; b <= K - 2; ++b) {
         const RenormBlock L = sys_chain(b, ints, K);
         const RenormBlock R = env_chain(b + 2, ints, K);
@@ -274,20 +273,18 @@ int main(int argc, char** argv) {
                 for (int i : so)
                     for (int s = 0; s < 2; ++s)
                         d = std::max(d, maxdiff(envd(h.env.S.at({i, s})), comp_S(Ee, ints, i, s)));
-                std::printf("bond %d %s %s: max|factors - explicit| = %.3e, |stored - forms| = %.1e\n",
-                            b,
-                            nc ? "NC" : "CN",
-                            shell ? "shells" : "materialized",
-                            d,
-                            dev);
-                worst = std::max(worst, std::max(d, dev));
-                if (!(d < 1e-11) || !(dev < 1e-12))
-                    ++failures;
+                CAPTURE(b, nc, shell, d, dev);
+                CHECK(d < 1e-11);   // the factors against the explicit operators
+                CHECK(dev < 1e-12); // the stored blocks against their forming reductions
             }
     }
+}
 
-    // (3) Dynamic NC/CN at EVERY bond (incl. unequal block sizes): the 2-index family over R
-    // (sys_normal=false) must equal the same over L (sys_normal=true), bit-exact.
+TEST_CASE("the 2-index family over R equals the one over L at every bond") {
+    // dynamic NC/CN, unequal block sizes included
+    const FCIDUMP fd = h4();
+    const int K = fd.norb;
+    const Integrals ints{&fd};
     for (int b = 0; b <= K - 2; ++b) {
         const RenormBlock SS = sys_chain(b + 1, ints, K);
         const RenormBlock EE = env_chain(b + 1, ints, K);
@@ -302,20 +299,7 @@ int main(int argc, char** argv) {
                     Psi(l, r) = (s % 20001) / 10000.0 - 1.0;
                 }
         const double dcn = maxdiff(apply_heff_dense(SS, EE, Psi, false), apply_heff_dense(SS, EE, Psi, true));
-        std::printf("NC/CN bond %d (k_L=%d k_R=%d): |CN-NC|=%.1e\n",
-                    b,
-                    (int)SS.e.orbs.size(),
-                    (int)EE.e.orbs.size(),
-                    dcn);
-        worst = std::max(worst, dcn);
-        if (dcn >= 1e-11)
-            ++failures;
+        CAPTURE(b, SS.e.orbs.size(), EE.e.orbs.size(), dcn);
+        CHECK(dcn < 1e-11);
     }
-
-    if (failures == 0) {
-        std::printf("test_compop_dotblocks: OK (worst %.2e)\n", worst);
-        return 0;
-    }
-    std::printf("FAIL\n");
-    return 1;
 }
