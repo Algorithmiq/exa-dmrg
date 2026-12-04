@@ -45,238 +45,91 @@ exa_dmrg_catch_test(fcidump_pyscf)
 exa_dmrg_catch_test(quantum_number)
 
 # Wigner symbols and the recoupling scalars vs the Python oracle's exact values.
-add_executable(test_wigner test_wigner.cpp)
-target_link_libraries(test_wigner PRIVATE compop)
-add_test(NAME wigner COMMAND test_wigner)
-set_tests_properties(
-  wigner
-  PROPERTIES
-    ENVIRONMENT
-      EXA_DMRG_SU2_REF_DIR=${PROJECT_SOURCE_DIR}/tests/data/su2_ref
-)
+exa_dmrg_catch_test(wigner)
 
 # The session in SU(2) mode: retained state, on-demand observables/RDMs, project/restart, the
 # Abelian-only contracts refused, and the serializer's mode byte.
-add_executable(test_compop_su2_session test_compop_su2_session.cpp)
-target_link_libraries(test_compop_su2_session PRIVATE compop)
-add_test(
-  NAME compop_su2_session
-  COMMAND
-    test_compop_su2_session ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump
-    -2.166387448635
-)
-set_tests_properties(
+exa_dmrg_catch_test(
   compop_su2_session
-  PROPERTIES
-    ENVIRONMENT
-      "OMP_NUM_THREADS=2"
+  ENVIRONMENT
+    OMP_NUM_THREADS=2
 )
 
-# SU(2) RDMs through the uncoupled U(1) pass, vs the U(1) engine's RDMs of the same states.
-add_executable(test_compop_su2_rdm test_compop_su2_rdm.cpp)
-target_link_libraries(test_compop_su2_rdm PRIVATE compop)
-add_test(
-  NAME compop_su2_rdm
-  COMMAND
-    test_compop_su2_rdm ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump
-    ${PROJECT_SOURCE_DIR}/tests/data/li_def2svp_cas53.fcidump
-)
-set_tests_properties(
+# SU(2) RDMs through the uncoupled U(1) pass, vs the U(1) engine's RDMs of the same states; the
+# device case skips without a device.
+exa_dmrg_catch_test(
   compop_su2_rdm
-  PROPERTIES
-    ENVIRONMENT
-      "OMP_NUM_THREADS=2"
+  ENVIRONMENT
+    OMP_NUM_THREADS=2
 )
 
-# The block-sparse uncoupling of SU(2) blocks vs the dense one, bit for bit.
-add_executable(test_compop_uncouple test_compop_uncouple.cpp)
-target_link_libraries(test_compop_uncouple PRIVATE compop)
-add_test(
-  NAME compop_uncouple
-  COMMAND
-    test_compop_uncouple ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump
-    ${PROJECT_SOURCE_DIR}/tests/data/n2_sto3g.fcidump
-    ${PROJECT_SOURCE_DIR}/tests/data/li_def2svp_cas53.fcidump
-)
-set_tests_properties(
+# The block-sparse uncoupling of SU(2) blocks vs the dense one, bit for bit; the uncoupled state vs
+# the U(1) one. The Li state, most of the run time, is tagged heavy.
+exa_dmrg_catch_test(
   compop_uncouple
-  PROPERTIES
-    ENVIRONMENT
-      "OMP_NUM_THREADS=2"
+  ENVIRONMENT
+    OMP_NUM_THREADS=2
 )
 
-# The SU(2) sweep (lossless and truncated) vs the U(1) engine on the same integrals.
-add_executable(test_compop_su2_sweep test_compop_su2_sweep.cpp)
-target_link_libraries(test_compop_su2_sweep PRIVATE compop)
-add_test(
-  NAME compop_su2_sweep
-  COMMAND
-    test_compop_su2_sweep ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump
-    -2.166387448635 ${PROJECT_SOURCE_DIR}/tests/data/li_def2svp_cas53.fcidump
-)
+# The SU(2) sweep (lossless and truncated) vs the U(1) engine on the same integrals; the device cases
+# skip without a device.
+exa_dmrg_catch_test(compop_su2_sweep)
 
 # The SU(2) two-site Hamiltonian (term list + apply) vs the oracle's bond spectra.
-add_executable(test_compop_su2_matvec test_compop_su2_matvec.cpp)
-target_link_libraries(test_compop_su2_matvec PRIVATE compop)
-add_test(
-  NAME compop_su2_matvec
-  COMMAND
-    test_compop_su2_matvec ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump
-)
-set_tests_properties(
-  compop_su2_matvec
-  PROPERTIES
-    ENVIRONMENT
-      EXA_DMRG_SU2_REF_DIR=${PROJECT_SOURCE_DIR}/tests/data/su2_ref
-)
+exa_dmrg_catch_test(compop_su2_matvec)
 
 # The spin-adapted matvec as a device plan: host replay == apply_su2; executor == replay and
-# device Davidson == host Davidson when a device is present (skips those parts otherwise).
-add_executable(test_compop_su2_plan test_compop_su2_plan.cpp)
-target_link_libraries(test_compop_su2_plan PRIVATE compop)
-add_test(
-  NAME compop_su2_plan
-  COMMAND
-    test_compop_su2_plan ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump
-    ${PROJECT_SOURCE_DIR}/tests/data/li_def2svp_cas53.fcidump
-)
-set_tests_properties(
+# device Davidson == host Davidson when a device is present (those cases skip otherwise).
+exa_dmrg_catch_test(
   compop_su2_plan
-  PROPERTIES
-    ENVIRONMENT
-      "OMP_NUM_THREADS=2"
+  ENVIRONMENT
+    OMP_NUM_THREADS=2
 )
 
 # The SU(2) complementary operators on the shared forming route (P'/Q' by W·Astack, S' by the comp-S
-# region) against the host oracles, per block; the device part skips without a device.
-add_executable(test_compop_su2_form test_compop_su2_form.cpp)
-target_link_libraries(test_compop_su2_form PRIVATE compop)
+# region) against the host oracles, per block; the device case skips without a device.
+exa_dmrg_catch_test(
+  compop_su2_form
+  ENVIRONMENT
+    OMP_NUM_THREADS=2
+)
 target_include_directories(
   test_compop_su2_form
   PRIVATE
     ${PROJECT_SOURCE_DIR}/cpp/src
 ) # the S' recipe oracle
-add_test(
-  NAME compop_su2_form
-  COMMAND
-    test_compop_su2_form ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump
-    ${PROJECT_SOURCE_DIR}/tests/data/li_def2svp_cas53.fcidump
-)
-set_tests_properties(
-  compop_su2_form
-  PROPERTIES
-    ENVIRONMENT
-      "OMP_NUM_THREADS=2"
-)
 
 # The shared grow in SU(2) mode (on the device when present, else the host) equals the host oracle
 # grow_su2, lossless and through a converged sweep's retained isometries; above one rank (the MPI
 # gates below) each A^k/B^k and S' is compared on the rank that keeps it.
-add_executable(test_compop_su2_grow_dist test_compop_su2_grow_dist.cpp)
-target_link_libraries(test_compop_su2_grow_dist PRIVATE compop)
-add_test(
-  NAME compop_su2_grow_dist
-  COMMAND
-    test_compop_su2_grow_dist
-    ${PROJECT_SOURCE_DIR}/tests/data/li_def2svp_cas53.fcidump
-)
-set_tests_properties(
+exa_dmrg_catch_test(
   compop_su2_grow_dist
-  PROPERTIES
-    ENVIRONMENT
-      "OMP_NUM_THREADS=2"
+  ENVIRONMENT
+    OMP_NUM_THREADS=2
 )
 
-# The SU(2) block Hamiltonian carries the physical energies: its (N, S) spectra, each counted 2S+1
-# times, equal the U(1) block's (N, 2Sz) spectra of the same orbitals.
-add_executable(test_compop_su2_blockh test_compop_su2_blockh.cpp)
-target_link_libraries(test_compop_su2_blockh PRIVATE compop)
-add_test(
-  NAME compop_su2_blockh
-  COMMAND
-    test_compop_su2_blockh
-    ${PROJECT_SOURCE_DIR}/tests/data/li_def2svp_cas53.fcidump
-)
+# The SU(2) block Hamiltonian carries the physical energies: the one-electron sector of a lossless
+# three-orbital block has the eigenvalues of the one-body integrals of those orbitals.
+exa_dmrg_catch_test(compop_su2_blockh)
 
-# The SU(2) growth step (normal operators) vs the oracle's exact two-orbital block.
-add_executable(test_compop_su2_grow test_compop_su2_grow.cpp)
-target_link_libraries(test_compop_su2_grow PRIVATE compop)
-add_test(
-  NAME compop_su2_grow
-  COMMAND
-    test_compop_su2_grow ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump
-)
-set_tests_properties(
-  compop_su2_grow
-  PROPERTIES
-    ENVIRONMENT
-      EXA_DMRG_SU2_REF_DIR=${PROJECT_SOURCE_DIR}/tests/data/su2_ref
-)
+# The SU(2) growth step (normal and complementary operators) vs the oracle's exact two- and
+# three-orbital blocks, lossless and through a truncation.
+exa_dmrg_catch_test(compop_su2_grow)
 
 # The SU(2) single-orbital block vs the oracle's reduced (folded) operators.
-add_executable(test_compop_su2_init test_compop_su2_init.cpp)
-target_link_libraries(test_compop_su2_init PRIVATE compop)
-add_test(
-  NAME compop_su2_init
-  COMMAND
-    test_compop_su2_init ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump
-)
-set_tests_properties(
-  compop_su2_init
-  PROPERTIES
-    ENVIRONMENT
-      EXA_DMRG_SU2_REF_DIR=${PROJECT_SOURCE_DIR}/tests/data/su2_ref
-)
+exa_dmrg_catch_test(compop_su2_init)
 
 # The SU(2) mode switch: refused for UHF integrals, loud (never silent U(1)) in the engine, restored.
-add_executable(test_compop_su2_mode test_compop_su2_mode.cpp)
-target_link_libraries(test_compop_su2_mode PRIVATE compop)
-add_test(
-  NAME compop_su2_mode
-  COMMAND
-    test_compop_su2_mode ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump
-)
+exa_dmrg_catch_test(compop_su2_mode)
 
 # The centre site's reduced operator table vs the oracle.
-add_executable(test_site_su2 test_site_su2.cpp)
-target_link_libraries(test_site_su2 PRIVATE compop)
-add_test(
-  NAME site_su2
-  COMMAND
-    test_site_su2 ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump
-)
-set_tests_properties(
-  site_su2
-  PROPERTIES
-    ENVIRONMENT
-      EXA_DMRG_SU2_REF_DIR=${PROJECT_SOURCE_DIR}/tests/data/su2_ref
-)
+exa_dmrg_catch_test(site_su2)
 
 # Coupled basis + Wigner-Eckart reduction of an explicit block, vs the Python oracle's tables.
-add_executable(test_compop_su2_reduce test_compop_su2_reduce.cpp)
-target_link_libraries(test_compop_su2_reduce PRIVATE compop)
-add_test(
-  NAME compop_su2_reduce
-  COMMAND
-    test_compop_su2_reduce ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump
-)
-set_tests_properties(
-  compop_su2_reduce
-  PROPERTIES
-    ENVIRONMENT
-      EXA_DMRG_SU2_REF_DIR=${PROJECT_SOURCE_DIR}/tests/data/su2_ref
-)
+exa_dmrg_catch_test(compop_su2_reduce)
 
 # Dot-extended basis table: the U(1) flat layout, and the SU(2) multiplet counts vs the oracle.
-add_executable(test_coupled test_coupled.cpp)
-target_link_libraries(test_coupled PRIVATE compop)
-add_test(NAME coupled COMMAND test_coupled)
-set_tests_properties(
-  coupled
-  PROPERTIES
-    ENVIRONMENT
-      EXA_DMRG_SU2_REF_DIR=${PROJECT_SOURCE_DIR}/tests/data/su2_ref
-)
+exa_dmrg_catch_test(coupled)
 
 # Symmetry seam: the Abelian U(1) rules, and the SU(2) branches.
 exa_dmrg_catch_test(symmetry)
@@ -983,14 +836,13 @@ set_tests_properties(
 )
 # The spin-adapted sweep above one rank: distributed terms over replicated blocks, rank 0's state
 # authoritative — the same gate as at one rank (its energies are exact references), both sides
-# of the device/host comparison included when a device is present.
+# of the device/host comparison included when a device is present. Every rank runs the cases in
+# the order of the source, so that they reach the same collectives.
 add_test(
   NAME compop_su2_sweep_mpi2
   COMMAND
     ${COMPOP_MPI_GATE} --np 2 --timeout 600 --
-    $<TARGET_FILE:test_compop_su2_sweep>
-    ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump -2.166387448635
-    ${PROJECT_SOURCE_DIR}/tests/data/li_def2svp_cas53.fcidump
+    $<TARGET_FILE:test_compop_su2_sweep> --order decl
 )
 set_tests_properties(
   compop_su2_sweep_mpi2
@@ -1004,9 +856,7 @@ add_test(
   NAME compop_su2_form_mpi2
   COMMAND
     ${COMPOP_MPI_GATE} --np 2 --timeout 300 --
-    $<TARGET_FILE:test_compop_su2_form>
-    ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump
-    ${PROJECT_SOURCE_DIR}/tests/data/li_def2svp_cas53.fcidump
+    $<TARGET_FILE:test_compop_su2_form> --order decl
 )
 set_tests_properties(
   compop_su2_form_mpi2
@@ -1020,8 +870,7 @@ foreach(np 2 3)
     NAME compop_su2_grow_dist_mpi${np}
     COMMAND
       ${COMPOP_MPI_GATE} --np ${np} --timeout 300 --
-      $<TARGET_FILE:test_compop_su2_grow_dist>
-      ${PROJECT_SOURCE_DIR}/tests/data/li_def2svp_cas53.fcidump
+      $<TARGET_FILE:test_compop_su2_grow_dist> --order decl
   )
   set_tests_properties(
     compop_su2_grow_dist_mpi${np}
@@ -1262,9 +1111,7 @@ add_test(
   NAME compop_su2_sweep_ssplit_mpi2
   COMMAND
     ${COMPOP_MPI_GATE} --np 2 --timeout 600 --
-    $<TARGET_FILE:test_compop_su2_sweep>
-    ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump -2.166387448635
-    ${PROJECT_SOURCE_DIR}/tests/data/li_def2svp_cas53.fcidump
+    $<TARGET_FILE:test_compop_su2_sweep> --order decl
 )
 set_tests_properties(
   compop_su2_sweep_ssplit_mpi2
@@ -1276,9 +1123,7 @@ add_test(
   NAME compop_su2_sweep_ssplit_np3
   COMMAND
     ${COMPOP_MPI_GATE} --np 3 --timeout 600 --
-    $<TARGET_FILE:test_compop_su2_sweep>
-    ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump -2.166387448635
-    ${PROJECT_SOURCE_DIR}/tests/data/li_def2svp_cas53.fcidump
+    $<TARGET_FILE:test_compop_su2_sweep> --order decl
 )
 set_tests_properties(
   compop_su2_sweep_ssplit_np3
@@ -1639,7 +1484,6 @@ set_property(
   TEST
     compop_grow_recipe
     compop_restart
-    compop_uncouple
     compop_host_plan
   APPEND
   PROPERTY

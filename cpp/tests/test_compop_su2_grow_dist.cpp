@@ -17,17 +17,18 @@
 // ones. Above one rank both keep cre/des and H whole on every rank and their own A^k/B^k and S' (the
 // other ranks' empty or stubs): every operator is compared on the rank that keeps it, and the
 // deviations and counts are completed over the ranks. The H-only grow of the warm-up (grow_h_only)
-// is compared the same way. The steps are
-// the lossless single-orbital steps on both sides and the truncated steps of a converged Li CAS(5,3)
-// sweep: its retained isometries, with the blocks grown along them by the oracle.
-//
-// Usage: test_compop_su2_grow_dist <li_cas53.fcidump>
+// is compared the same way. The steps are the lossless single-orbital steps on both sides and the
+// truncated steps of a converged Li CAS(5,3) sweep: its retained isometries, with the blocks grown
+// along them by the oracle. Every rank runs every case.
 
+#include <array>
 #include <cmath>
-#include <cstdio>
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
+
+#include <catch2/catch_test_macros.hpp>
 
 #include "compop/api/session.hpp"
 #include "compop/backend/gpu_runtime.hpp"
@@ -42,16 +43,14 @@
 #include "compop/sweep/retained.hpp"
 #include "compop/util/config.hpp"
 #include "test_run.hpp"
-#include "test_util.hpp"
+#include "test_support.hpp"
 
 using namespace compop;
 using dmrg_test::test_run;
 
 namespace {
-const SymmetryRules& su2 = symmetry_rules(SymMode::SU2);
-} // namespace
 
-namespace {
+const SymmetryRules& su2 = symmetry_rules(SymMode::SU2);
 
 std::vector<int> complement(int K, const std::vector<int>& orbs) {
     std::vector<int> ext;
@@ -68,7 +67,7 @@ std::vector<int> complement(int K, const std::vector<int>& orbs) {
 // Max deviation between two block-sparse operators over the union of their blocks (a block absent
 // on one side reads as zero).
 double opdiff(const BlockSparseOp& a, const BlockSparseOp& b) {
-    CHECK(!a.shell() && !b.shell());
+    CHECK((!a.shell() && !b.shell()));
     std::map<std::pair<int, int>, const DenseMatrix*> A, B;
     for (int i = 0; i < a.nblocks(); ++i)
         A[{a.bra[static_cast<std::size_t>(i)], a.ket[static_cast<std::size_t>(i)]}] =
@@ -89,7 +88,7 @@ double opdiff(const BlockSparseOp& a, const BlockSparseOp& b) {
             d = std::fmax(d, absmax(*m));
             continue;
         }
-        CHECK(m->rows() == it->second->rows() && m->cols() == it->second->cols());
+        CHECK((m->rows() == it->second->rows() && m->cols() == it->second->cols()));
         for (std::size_t e = 0; e < m->data().size() && e < it->second->data().size(); ++e)
             d = std::fmax(d, std::fabs(m->data()[e] - it->second->data()[e]));
     }
@@ -120,7 +119,7 @@ void store_diff(const Store& h, const Store& g, bool distributed, Owner owner, T
         if (it == g.m.end())
             continue;
         if (distributed && owner(k) != rank) {
-            CHECK(it->second.nblocks() == 0 || it->second.shell());
+            CHECK((it->second.nblocks() == 0 || it->second.shell()));
             continue;
         }
         t.worst = std::fmax(t.worst, opdiff(op, it->second));
@@ -132,7 +131,7 @@ void store_diff(const Store& h, const Store& g, bool distributed, Owner owner, T
 // `distributed`, the A^k/B^k and S' another rank owns must be empty or stubs.
 void block_diff(const RenormBlock& h, const RenormBlock& g, bool distributed, Tally& t) {
     const Distribution& dist = test_run(SymMode::SU2).dist;
-    CHECK(h.dim() == g.dim() && h.qn == g.qn);
+    CHECK((h.dim() == g.dim() && h.qn == g.qn));
     CHECK(h.cre.size() == g.cre.size());
     for (std::size_t l = 0; l < h.cre.size() && l < g.cre.size(); ++l) {
         t.worst = std::fmax(t.worst, opdiff(h.cre[l][0], g.cre[l][0]));
@@ -142,7 +141,7 @@ void block_diff(const RenormBlock& h, const RenormBlock& g, bool distributed, Ta
     store_diff(h.A, g.A, distributed, pair_owner, t);
     store_diff(h.B, g.B, distributed, pair_owner, t);
     store_diff(h.S, g.S, distributed, [&](const std::array<int, 2>& k) { return dist.s_key_owner(k[0], k[1]); }, t);
-    CHECK(g.P.m.empty() && g.Q.m.empty());
+    CHECK((g.P.m.empty() && g.Q.m.empty()));
     t.worst = std::fmax(t.worst, opdiff(h.H, g.H));
 }
 
@@ -185,80 +184,88 @@ RenormBlock shared_grow(const RenormBlock& X,
                                          ab);
 }
 
-// One step: the full grow and the H-only grow against the oracle.
-void step(const RenormBlock& X,
-          int p,
-          const Integrals& ints,
-          const std::vector<int>& ext,
-          const BlockC& C,
-          bool sys,
-          bool device,
-          Tally& t,
-          double& worst_h,
-          const char* what) {
-    const bool distributed = test_run(SymMode::SU2).dist.distributed();
-    const RenormBlock h = grow_su2(X, p, ints, ext, C, sys, /*pq_recursive=*/false, /*form_pq=*/false);
-    const RenormBlock g = shared_grow(X, p, ints, ext, C, sys, device);
-    Tally s;
-    block_diff(h, g, distributed, s);
-    const RenormBlock hh = grow_su2(X, p, ints, ext, C, sys, false, false, /*h_only=*/true);
-    const RenormBlock gh = grow_h_only(test_run(SymMode::SU2), X, p, ints, C, sys, device);
-    CHECK(hh.qn == gh.qn);
-    const double dh = opdiff(hh.H, gh.H);
-    if (test_run(SymMode::SU2).dist.rank() == 0)
-        std::printf("  %s: %d multiplets, %.0f A/B/S' here of %.0f, worst %.3e, H-only %.3e\n",
-                    what,
-                    C.keptDim,
-                    s.kept,
-                    s.total,
-                    s.worst,
-                    dh);
-    t.worst = std::fmax(t.worst, s.worst);
-    t.kept += s.kept;
-    t.total += s.total;
-    worst_h = std::fmax(worst_h, dh);
+// The comparisons of a case, completed over the ranks.
+struct Grows {
+    Tally t;
+    double worst_h = 0.0;
+
+    // One step: the full grow and the H-only grow against the oracle.
+    void step(const RenormBlock& X,
+              int p,
+              const Integrals& ints,
+              const std::vector<int>& ext,
+              const BlockC& C,
+              bool sys,
+              bool device,
+              const std::string& what) {
+        INFO(what);
+        const bool distributed = test_run(SymMode::SU2).dist.distributed();
+        const RenormBlock h = grow_su2(X, p, ints, ext, C, sys, /*pq_recursive=*/false, /*form_pq=*/false);
+        const RenormBlock g = shared_grow(X, p, ints, ext, C, sys, device);
+        Tally s;
+        block_diff(h, g, distributed, s);
+        const RenormBlock hh = grow_su2(X, p, ints, ext, C, sys, false, false, /*h_only=*/true);
+        const RenormBlock gh = grow_h_only(test_run(SymMode::SU2), X, p, ints, C, sys, device);
+        CHECK(hh.qn == gh.qn);
+        t.worst = std::fmax(t.worst, s.worst);
+        t.kept += s.kept;
+        t.total += s.total;
+        worst_h = std::fmax(worst_h, opdiff(hh.H, gh.H));
+    }
+
+    // Every A^k/B^k and S' compared once, on its owner, and the worst deviations of all the ranks.
+    void check_over_ranks() const {
+        double kept = t.kept;
+        compop_allreduce_sum(&kept, 1);
+        double neg = -t.worst, neg_h = -worst_h;
+        compop_allreduce_min(neg);
+        compop_allreduce_min(neg_h);
+        const double total = t.total; // every rank saw the oracle's whole set
+        const double worst = -neg, worst_h_all = -neg_h;
+        CAPTURE(test_run(SymMode::SU2).dist.size(), kept, total, worst, worst_h_all);
+        CHECK(kept == total);
+        CHECK(worst < 1e-10);
+        CHECK(worst_h_all < 1e-10);
+    }
+};
+
+// Li CAS(5,3), with the owner maps of its orbitals installed.
+FCIDUMP li() {
+    FCIDUMP fd = read_fcidump(exa_dmrg_test::data_file("li_def2svp_cas53.fcidump"));
+    dmrg_test::test_run_state(SymMode::SU2).dist.install(fd.norb, compop_cfg().owner_s_weight);
+    return fd;
 }
 
 } // namespace
 
-int main(int argc, char** argv) {
-    if (argc < 2) {
-        std::printf("usage: %s li_cas53.fcidump\n", argv[0]);
-        return 1;
-    }
-    std::setvbuf(stdout, nullptr, _IONBF, 0);
-    const Distribution& dist = test_run(SymMode::SU2).dist;
+TEST_CASE("the shared SU(2) grow of the lossless single-orbital steps equals grow_su2") {
     const bool device = gpu_available();
-    const FCIDUMP fd = read_fcidump(argv[1]);
+    const FCIDUMP fd = li();
     const Integrals ints{&fd};
     const int K = fd.norb;
-    dmrg_test::test_run_state(SymMode::SU2).dist.install(K, compop_cfg().owner_s_weight);
-    Tally t;
-    double worst_h = 0.0;
-    // lossless single-orbital steps, both sides
+    Grows grows;
     for (const bool sys : {true, false}) {
         const int x = sys ? 0 : K - 1, p = sys ? 1 : K - 2;
         const std::vector<int> orbs = sys ? std::vector<int>{0, 1} : std::vector<int>{K - 2, K - 1};
         const RenormBlock X = sys ? init_renorm_block(su2, x, ints, complement(K, {x}))
                                   : init_renorm_block(su2, x, ints, complement(K, {x}), 'R');
         const BlockC C = blockc_identity_su2(couple(su2, X.secs, X.dim(), sys), X.secs);
-        step(X,
-             p,
-             ints,
-             complement(K, orbs),
-             C,
-             sys,
-             device,
-             t,
-             worst_h,
-             sys ? "sys lossless {0}+1" : "env lossless {K-1}+K-2");
+        grows.step(X, p, ints, complement(K, orbs), C, sys, device, sys ? "sys {0}+1" : "env {K-1}+K-2");
     }
-    // the truncated steps of a converged sweep: its retained isometries, both chains
+    grows.check_over_ranks();
+}
+
+TEST_CASE("the shared SU(2) grow along the isometries of a converged sweep equals grow_su2") {
+    const bool device = gpu_available();
+    const FCIDUMP fd = li();
+    const Integrals ints{&fd};
+    const int K = fd.norb;
     RetainedState st;
     RunOptions o;
     o.sym = SymMode::SU2;
     o.gpu = device;
     run_dmrg(fd, fd.nelec, fd.ms2, 3, 4, o, &st);
+    Grows grows;
     int truncated = 0;
     {
         RenormBlock X = init_renorm_block(su2, 0, ints, complement(K, {0}));
@@ -270,8 +277,7 @@ int main(int argc, char** argv) {
             if (C.empty())
                 C = blockc_identity_su2(couple(su2, X.secs, X.dim(), true), X.secs);
             CHECK(C.blockDim == X.dim());
-            const std::string what = "sys step to {0.." + std::to_string(b) + "}";
-            step(X, b, ints, complement(K, orbs), C, true, device, t, worst_h, what.c_str());
+            grows.step(X, b, ints, complement(K, orbs), C, true, device, "sys step to {0.." + std::to_string(b) + "}");
             truncated += C.keptDim < couple(su2, X.secs, X.dim(), true).dim ? 1 : 0;
             X = grow_su2(X, b, ints, complement(K, orbs), C, true, false, false);
         }
@@ -286,30 +292,18 @@ int main(int argc, char** argv) {
             if (C.empty())
                 C = blockc_identity_su2(couple(su2, X.secs, X.dim(), false), X.secs);
             CHECK(C.blockDim == X.dim());
-            const std::string what = "env step to {" + std::to_string(b) + "..K-1}";
-            step(X, b, ints, complement(K, orbs), C, false, device, t, worst_h, what.c_str());
+            grows.step(X,
+                       b,
+                       ints,
+                       complement(K, orbs),
+                       C,
+                       false,
+                       device,
+                       "env step to {" + std::to_string(b) + "..K-1}");
             truncated += C.keptDim < couple(su2, X.secs, X.dim(), false).dim ? 1 : 0;
             X = grow_su2(X, b, ints, complement(K, orbs), C, false, false, false);
         }
     }
     CHECK(truncated >= 2);
-    // complete over the ranks: every A^k/B^k and S' compared once, on its owner
-    double sums[2] = {t.kept, t.total};
-    compop_allreduce_sum(sums, 2);
-    double neg = -t.worst, neg_h = -worst_h;
-    compop_allreduce_min(neg);
-    compop_allreduce_min(neg_h);
-    const double total_one = t.total; // every rank saw the oracle's whole set
-    if (dist.rank() == 0)
-        std::printf("  %s, %d rank(s): %.0f A/B/S' compared of %.0f, worst %.3e, H-only worst %.3e\n",
-                    device ? "device" : "host",
-                    dist.size(),
-                    sums[0],
-                    total_one,
-                    -neg,
-                    -neg_h);
-    CHECK(sums[0] == total_one);
-    CHECK(-neg < 1e-10);
-    CHECK(-neg_h < 1e-10);
-    return dmrg_test::summary();
+    grows.check_over_ranks();
 }
