@@ -123,7 +123,7 @@
       "name": "cpp-tsan",
       "configurePreset": "cpp-tsan",
       "output": { "outputOnFailure": true },
-      "filter": { "exclude": { "label": "long|python|tsan-race" } },
+      "filter": { "exclude": { "label": "long|python" } },
       "environment": {
         "TSAN_OPTIONS": "halt_on_error=1:suppressions=${sourceDir}/cpp/tests/tsan.supp",
         "OMPI_MCA_pml": "ob1",
