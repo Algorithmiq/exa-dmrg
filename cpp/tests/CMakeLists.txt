@@ -285,6 +285,15 @@ add_executable(test_operand_id test_operand_id.cpp)
 target_link_libraries(test_operand_id PRIVATE compop)
 add_test(NAME operand_id COMMAND test_operand_id)
 
+# The P/Q forming's split of a group's outputs over the slabs of an entry too large for one slab.
+add_executable(test_compop_pq_slab_split test_compop_pq_slab_split.cpp)
+target_include_directories(
+  test_compop_pq_slab_split
+  PRIVATE
+    ${PROJECT_SOURCE_DIR}/cpp/src
+)
+add_test(NAME compop_pq_slab_split COMMAND test_compop_pq_slab_split)
+
 # Operand identities through moves, copies, stubs, the pager and its A/B spill, rebuilds and truncation.
 add_executable(test_operand_stability test_operand_stability.cpp)
 target_link_libraries(test_operand_stability PRIVATE compop)
