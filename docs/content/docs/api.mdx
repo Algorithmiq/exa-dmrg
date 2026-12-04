@@ -328,6 +328,32 @@ equal \|coeff\| may come in another order.
 
 ---
 
+## `UCASSCF` nuclear gradients and internal rotation
+
+Two helpers in `exa_dmrg.pyscf` for an unrestricted CASSCF, where PySCF has no nuclear gradient
+and refuses `internal_rotation`. Both act on the one object they are given and work with any
+fcisolver; neither is installed on the PySCF class.
+
+```python
+from exa_dmrg.pyscf import DMRGSCF, enable_internal_rotation
+from exa_dmrg.pyscf.ucasscf_grad import Gradients
+
+mc = DMRGSCF(umf, 6, (4, 2), max_bond=64)
+enable_internal_rotation(mc)
+mc.internal_rotation = True
+mc.kernel()
+de = Gradients(mc).kernel()          # (natm, 3), Hartree/Bohr
+```
+
+| name | meaning |
+|---|---|
+| `enable_internal_rotation(mc)` | binds to `mc` a `uniq_var_indices` that adds the active-active rotations when `mc.internal_rotation` is true, and sets the `scale_restoration` `UCASSCF` lacks. Returns `mc`. `TypeError` on a restricted object (PySCF supports the flag there) or a `UCASCI` |
+| `ucasscf_grad.Gradients(mc)` | a PySCF gradient object (`pyscf.grad.uhf.Gradients` subclass) for a finished `UCASSCF`. `kernel(mo_coeff=None, ci=None, atmlst=None)` returns the gradient; it reads only `make_rdm12s` from the fcisolver. It warns when an orbital-gradient element exceeds `stationarity_tol` (1e-4), since the formula assumes stationary orbitals. `NotImplementedError` for frozen orbitals, a density-fitted or KS reference, or more than `MAX_NAO` (60) AOs: the two-electron term uses the dense AO two-particle density |
+| `ucasscf_grad.orb_grad_blocks(mc)` | the largest orbital-gradient element per spin and block: `ca`, `cv`, `av`, `aa` (core, active, virtual) |
+| `ucasscf_grad.reconstruct_energy(mc)` | the total energy from the AO densities the gradient uses; equals `mc.e_tot` when they are right |
+
+---
+
 ## Engine gates (the `tuning` dict / `COMPOP_*` environment variables)
 
 Every gate is a `tuning` key on the `Dmrg` constructor **and** the environment variable

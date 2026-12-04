@@ -1223,7 +1223,9 @@ Measured on N2/6-31G CAS(4,4) and H4/6-31G CAS(2,2):
 | `mc.density_fit()` | restricted only | ~1e-09 vs pyscf's matching *DF* CASSCF on N2/cc-pVDZ CAS(4,4) — compare against DF, never the conventional result. **Unrestricted: raises, and it is pyscf's gap** — `mcscf/df.py:307` does `nao, nmo = mo.shape`, which cannot unpack the (alpha, beta) pair |
 | a density-fitted *mean field* | restricted only | `scf.RHF(mol).density_fit()` routes through the shortcuts to `DFCASSCF`/`DFCASCI` and matches pyscf to 1e-10. **On UHF there is no DF-UCASSCF upstream**: pyscf calls `mf.undo_df()` and warns, so you keep DF orbitals with conventional active-space ERIs. Deliberate, and the warning reaches you — but only above `verbose=0`. See the dispatch note above |
 | `mc.get_grad()` | restricted only | the orbital gradient, built from our `make_rdm12s`; `|grad| ~ 3e-06` at convergence. `UCASSCF` has no `get_grad` upstream at all |
-| `mc.nuc_grad_method().kernel()` | yes | CASCI matched pyscf to **4.9e-10**, CASSCF to 2.7e-06 (its orbitals differ at `conv_tol`). **But see the caveat below** |
+| `mc.nuc_grad_method().kernel()` | restricted; `UCASCI` | tested with `dav_rtol=1e-8` against pyscf's FCI gradient: CASCI to 1e-8 (ground state and root 1 of 2), CASSCF and DF-CASSCF to 1e-6 (the orbitals stop at `conv_tol_grad`), finite differences to 1e-7 Ha/Bohr. `UCASCI` uses pyscf's `grad/ucasci.py` (pyscf 2.14 and later), tested to 1e-8. `UCASSCF` and `DFCASCI` raise upstream. **But see the caveat below** |
+| `Gradients(mc).kernel()` from `exa_dmrg.pyscf.ucasscf_grad` | `UCASSCF` | opt-in. Tested against pyscf's restricted gradient (1e-11, closed shell, same orbitals and CI), central finite differences on OH (1e-6 Ha/Bohr) and, with DMRG RDMs, pyscf's FCI result and finite differences (1e-6). Warns when the orbitals are not stationary; refuses frozen orbitals, DF or KS references and more than 60 AOs |
+| `mc.internal_rotation = True` | restricted; `UCASSCF` after `exa_dmrg.pyscf.enable_internal_rotation(mc)` | pyscf raises on `UCASSCF`. Only the added variables are tested, not the effect on the optimizer |
 | `mc.dump_chk(...)` | CASSCF only | pyscf's own API: `CASCI` has no `dump_chk`, and `CASSCF.dump_chk` takes a required positional argument |
 | `mcscf.spin_square(mc)` | **no** | use `exa_dmrg.scf.spin_square(mc)` — see §8 |
 | `nroots > 1`, `state_average_()` | **yes** | up to 10 roots of one sector in one state-averaged DMRG run, the weights of `state_average_` the engine's. CASCI roots match FCI to 1e-9, SA-CASSCF (restricted and `UCASSCF`) pyscf's FCI-based one to 1e-7 |
@@ -1237,6 +1239,13 @@ Measured on N2/6-31G CAS(4,4) and H4/6-31G CAS(2,2):
 (§8). In a run where the defect had fired, the same N2 gradient came out **0.4915** against
 pyscf's **0.0619** — a 7× error, with the *energy* still exact to 1e-14. Check the
 energy-reconstruction invariant before trusting a gradient; the snippet is in §8.
+
+**Which CASSCF solution.** The orbital step is built from the RDMs, whose error follows
+`dav_rtol`. Where the CASSCF has more than one stationary point, that error can steer
+DMRG-CASSCF to another one, still `converged`: H2O/STO-3G CAS(4,4) at `dav_rtol=1e-8` ends 24 mHa
+above pyscf's solution on a GH200, while 1e-6, 1e-7 and 1e-9 reach it. A gradient there is
+right for the wrong solution. Compare `e_tot` with `mcscf.CASSCF` on a small active space, or
+with a rerun at another `dav_rtol`; `VALIDATION.md` has the table, and #168 the investigation.
 
 ## 8. Troubleshooting
 
