@@ -14,14 +14,9 @@
 
 """Write an unrestricted FCIDUMP in the index convention SBD's `_UHF`/`_UHFCPLX` build expects.
 
-The outbound half of the starting-guess path: it takes the active space a `UCASCI`/`UCASSCF`
-hands over — `(h1e_a, h1e_b)` + `(eri_aa, eri_ab, eri_bb)` — out to an external SCI solver
-whose wavefunction then starts the sweep. Its own module because it shares nothing with the
-fcisolver, and the format is SBD's, not one the engine reads.
-
-The index convention is the delicate part and lives in `_interleaved`: a wrong one writes a
-well-formed file that another program reads happily and answers wrongly, so it is round-trip
-gated in `tests/test_unrestricted_fcidump.py`.
+Writes the active space of a `UCASCI`/`UCASSCF`, `(h1e_a, h1e_b)` and `(eri_aa, eri_ab, eri_bb)`,
+for an external SCI solver whose wavefunction can start the sweep. The index convention is in
+`_interleaved`; `tests/test_unrestricted_fcidump.py` checks it by a round trip.
 """
 
 from __future__ import annotations
@@ -43,11 +38,8 @@ TOL = 1e-15
 def _interleaved(p: int, spin: int) -> int:
     """1-indexed FCIDUMP label for spatial orbital ``p`` (0-indexed) with spin ``spin`` (0=alpha, 1=beta).
 
-    Matches ``sbd::twoInt``/``oneInt``'s ``_UHF`` indexing (``include/sbd/chemistry/basic/integrals.h``):
-    given the 0-indexed label ``idx = i - 1`` SBD receives after ``makeintegrals.h`` subtracts 1 from the
-    raw FCIDUMP index, it recovers ``spin = idx % 2`` and ``spatial = idx / 2`` -- i.e. spin alternates
-    every index, one spatial orbital at a time (1,2 = orbital 0 alpha/beta; 3,4 = orbital 1 alpha/beta; ...).
-    This is *not* the Qiskit-fermions convention (contiguous alpha block, then contiguous beta block).
+    SBD's ``_UHF`` indexing (``sbd::oneInt``/``twoInt``): spin alternates every index, 1,2 = orbital
+    0 alpha/beta, 3,4 = orbital 1 alpha/beta, unlike Qiskit's alpha block then beta block.
     """
     return 2 * p + spin + 1
 
@@ -60,10 +52,7 @@ def unrestricted_FCIDUMP(
     h0: float = 0.0,
     tol: float = TOL,
 ) -> None:
-    """Write an unrestricted FCIDUMP file.
-
-    In the index convention SBD's ``_UHF``/``_UHFCPLX`` build expects (see ``_interleaved``
-    above), not the Qiskit-fermions block-offset convention.
+    """Write an unrestricted FCIDUMP file with the labels of `_interleaved`.
 
     Args:
         h1: ``(h1_a, h1_b)``, each a dense ``(ncas, ncas)`` one-body integral array.
@@ -72,10 +61,14 @@ def unrestricted_FCIDUMP(
             already have the usual real 8-fold permutational symmetry; ``h2_ab``
             only the within-pair (4-fold) symmetry, since alpha and beta orbitals
             aren't interchangeable.
-        nelec: (n_alpha, n_beta) electron counts.
-        filename: output path.
-        h0: core/constant energy written to the file as-is.
-        tol: integrals with ``abs(value) <= tol`` are dropped.
+        nelec: ``(n_alpha, n_beta)`` electron counts.
+        filename: Output path.
+        h0: Core energy, written as is.
+        tol: Integrals with ``abs(value) <= tol`` are dropped.
+
+    Raises:
+        TypeError: ``h1`` is not a pair or ``h2`` not a triple.
+        ValueError: An ERI block does not have the expected packed size.
     """
     if len(h1) != 2:
         raise TypeError("expected h1 as a 2-tuple (h1_a, h1_b)")
@@ -203,12 +196,7 @@ def _write_hcore(
 
 
 def _write_header(ncas: int, na: int, nb: int) -> str:
-    """FCIDUMP header.
-
-    NORB is the spatial-orbital count -- SBD's ``_UHF`` build reads NORB/NELEC only and infers the
-    interleaved spin-orbital layout from the compile-time macro, not from any header field (there
-    is no runtime format flag SBD checks, e.g. IUHF is never read).
-    """
+    """FCIDUMP header; NORB is the spatial-orbital count, as SBD's ``_UHF`` build reads it."""
     header = f" &FCI NORB= {ncas:3d},NELEC= {na + nb:4d},MS2= {na - nb:4d},\n"
     header += " &END\n"
     return header

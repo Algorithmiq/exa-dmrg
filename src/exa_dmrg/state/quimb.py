@@ -19,18 +19,14 @@
     tn = Mps.load('n2.mps.npz').to_quimb()
     print(tn.H @ tn)
 
-Charges go out as ``(na, nb)``: symmray's `U1U1` parity is ``(c0 + c1) % 2``, which is ``N`` there
-and always even under ``(N, 2Sz)``. Duals ``(False, True, True)`` state our
-``q_left = q_phys + q_right`` (`state.io`) as symmray's block condition. The dimension-1 edge bonds
-are dropped for quimb's ``lpr`` layout, so site 0 carries ``-qtot``. No sign fixup -- an MPS
-contracted left to right crosses no modes and our amplitudes are already in that order; block2's
-conversion [1] applies one because its tensors are in its own convention.
+Charges go out as ``(na, nb)``: symmray's `U1U1` parity is ``(c0 + c1) % 2``, which is ``N``
+there and always even under ``(N, 2Sz)``. Duals ``(False, True, True)`` state
+``q_left = q_phys + q_right`` (`state.io`) as symmray's block condition. The dimension-1 edge
+bonds are dropped for quimb's ``lpr`` layout, so site 0 carries ``-qtot``. No sign fixup: a
+left-to-right contraction crosses no modes.
 
 symmray sorts chargemaps: bonds come back in charge order and the physical axis in ``(na, nb)``,
 which `from_quimb` puts back to ``0/a/b/2``.
-
-References:
-    [1] https://block2.readthedocs.io/en/latest/tutorial/mpo-mps-quimb.html
 """
 
 from __future__ import annotations
@@ -148,7 +144,18 @@ def _site_array(
 def to_quimb(
     tensors: Sequence[np.ndarray | None], bond_qs: Sequence[list[QN] | None]
 ) -> MatrixProductState:
-    """A complete MPS -> `quimb.tensor.MatrixProductState` of symmray fermionic arrays."""
+    """A complete MPS -> `quimb.tensor.MatrixProductState` of symmray fermionic arrays.
+
+    Args:
+        tensors: the site tensors ``T[l, n, r]``.
+        bond_qs: the bond tables.
+
+    Returns:
+        The quimb MPS, in the ``lpr`` layout.
+
+    Raises:
+        ValueError: a site is absent, or a site carries more than one charge.
+    """
     import quimb.tensor as qtn  # noqa: PLC0415 -- the optional extra `quimb`
 
     sites, bond_tables = _complete_chain(tensors, bond_qs, "to_quimb")
@@ -175,9 +182,13 @@ def to_quimb(
 def from_quimb(
     mps: MatrixProductState,
 ) -> tuple[list[np.ndarray], list[list[QN]]]:
-    """The inverse: ``(tensors, bond_qs)`` with the physical axis back in 0/a/b/2 order.
+    """The inverse of `to_quimb`, the physical axis back in 0/a/b/2 order.
 
-    Bonds stay in symmray's sorted order, so a second round trip is exact.
+    Args:
+        mps: a quimb MPS of symmray fermionic arrays.
+
+    Returns:
+        ``(tensors, bond_qs)``, bonds in symmray's charge order.
     """
     norb = mps.L
     digit = {_charge(q): n for n, q in enumerate(QLOC)}

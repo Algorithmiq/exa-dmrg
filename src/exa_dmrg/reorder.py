@@ -12,14 +12,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Orbital-order algebra for analysis and hand-made permutations.
+"""Orbital-order algebra: the cost of an order, permuting integrals, inverting an order.
 
-The engine chooses and applies the order of a run itself (``Dmrg(reorder=...)``,
-``DMRGCI.reorder``), and ``_core.fiedler_order`` / ``_core.exchange_interaction_matrix`` are
-its ordering. What stays here is index algebra on top of that: the cost an order is chosen by,
-permuting integrals by hand, and inverting an order.
-
-Nothing here imports ``pyscf`` or ``_core``.
+The engine chooses and applies a run's order itself (``Dmrg(reorder=...)``, ``DMRGCI.reorder``,
+``_core.fiedler_order``). Nothing here imports ``pyscf`` or ``_core``.
 """
 
 from __future__ import annotations
@@ -39,10 +35,14 @@ __all__ = [
 def ordering_cost(
     interaction_matrix: npt.ArrayLike, order: npt.ArrayLike | None = None
 ) -> float:
-    """`sum_pq I_pq |p - q|` evaluated in `order` — what the Fiedler order minimizes.
+    """``sum_pq I_pq |p - q|`` in ``order``, the cost the Fiedler order minimizes.
 
-    Lower means less entanglement has to cross any given cut, which is what sets the bond
-    dimension a chain needs.
+    Args:
+        interaction_matrix: the (norb, norb) orbital interaction matrix.
+        order: site k holds orbital ``order[k]``; None for orbital order.
+
+    Returns:
+        The cost.
     """
     mi = np.asarray(interaction_matrix, dtype=float)
     if order is not None:
@@ -53,10 +53,15 @@ def ordering_cost(
 
 
 def reorder_integrals(h1e: H1e, eri: ERI, order: npt.ArrayLike) -> tuple[H1e, ERI]:
-    """Permute the active orbitals of restricted or unrestricted integrals: index k reads orbital ``order[k]``.
+    """Permutes the active orbitals of restricted or unrestricted integrals, as ``reorder`` does.
 
-    The same permutation the engine applies for ``reorder``. Every unrestricted block takes it on
-    all of its axes, the mixed ``g_ab`` included.
+    Args:
+        h1e: ``h``, or ``(h_a, h_b)``.
+        eri: ``g``, or ``(g_aa, g_ab, g_bb)``; every block is permuted on all axes.
+        order: index k reads orbital ``order[k]``.
+
+    Returns:
+        ``(h1e, eri)`` in the same form, C-contiguous fp64.
     """
     order = np.asarray(order, dtype=int)
     ix2, ix4 = np.ix_(order, order), np.ix_(order, order, order, order)
@@ -77,7 +82,12 @@ def reorder_integrals(h1e: H1e, eri: ERI, order: npt.ArrayLike) -> tuple[H1e, ER
 def invert_order(order: npt.ArrayLike) -> np.ndarray:
     """``argsort(order)``: position ``p`` holds the site of orbital ``p``.
 
-    With ``order[i]`` the orbital at chain site ``i``, a site-indexed ``X_site`` reads back as
-    ``X = X_site[np.ix_(inv, inv)]``.
+    A site-indexed ``X_site`` reads back as ``X = X_site[np.ix_(inv, inv)]``.
+
+    Args:
+        order: site i holds orbital ``order[i]``.
+
+    Returns:
+        The inverse permutation.
     """
     return np.argsort(np.asarray(order, dtype=int))

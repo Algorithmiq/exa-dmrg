@@ -27,8 +27,7 @@ import numpy as np
 from pyscf import ao2mo, lib
 from pyscf.lib import logger
 
-# Imported by name so they are attributes of this module: `mock.patch.object(fcisolver,
-# "_import_compop", ...)` replaces the extension the solver loads.
+# Imported by name so tests can patch `fcisolver._import_compop`.
 from exa_dmrg._engine import _core_location, _import_compop
 from exa_dmrg.launch import ERI, H1e, _c, _resolve_comm
 from exa_dmrg.state.mps import Mps
@@ -45,16 +44,10 @@ if TYPE_CHECKING:
     from pyscf.gto.mole import Mole
     from pyscf.lib.logger import Logger
 
-# PySCF assembles its CAS classes at run time -- `mcscf.CASSCF(mf, ...)` is NOT an instance of
-# `pyscf.mcscf.casci.CASCI`, and `UCASCI` shares no base with either -- so there is no class to
-# name here. This alias says which objects those are and that nothing narrower exists, rather
-# than spelling `Any` at each of the ~40 places one is passed. Where a real base class does
-# exist it is used instead: `pyscf.scf.hf.SCF`, `pyscf.ci.cisd.CISD`, `pyscf.lib.logger.Logger`.
+# PySCF builds its CAS classes at run time; they share no base class to name.
 CASObject = Any  # a CASCI / CASSCF / UCASCI / UCASSCF instance
 
-# The engine handle `_import_compop()` returns: a nanobind class out of the CMake-built
-# `_core`, which is a build artifact rather than a distributable wheel and so is not
-# importable at type-check time either. See `CASObject` above for the same reasoning.
+# A `_core.Dmrg` session; the extension is a build artifact, not importable for type checks.
 Session = Any
 
 __all__ = ["DMRGCI", "default_scratch_root"]
@@ -64,18 +57,13 @@ __all__ = ["DMRGCI", "default_scratch_root"]
 
 
 def default_scratch_root() -> str:
-    """``<pyscf TMPDIR>/dmrg`` — where the engine's OOC pages go unless told otherwise.
+    """Default root of the engine's OOC pages, beside PySCF's own scratch files.
 
-    The engine's own fallback chain ends at ``.``, which is a real hazard: with no ``TMPDIR``
-    set, an OOC run drops many GB of renormalized blocks into the submit directory or ``$HOME``
-    and leaves them there if the job is SIGKILLed (the pager unlinks from a destructor).
-    Deferring to ``pyscf.lib.param.TMPDIR`` makes the fallback ``$PYSCF_TMPDIR`` → ``$TMPDIR``
-    → ``/tmp``, never the working directory, and puts pyscf's integral files and our pages on
-    the same filesystem from one knob. The ``dmrg`` subdirectory keeps ``rm -rf
-    "$PYSCF_TMPDIR"/dmrg`` a safe reaping command.
+    The engine's own fallback ends at the working directory. Read at call time, so a script can
+    set ``lib.param.TMPDIR``. The engine creates the directory, only when OOC is on.
 
-    Read at call time, so ``lib.param.TMPDIR = ...`` in a script is honoured. Not created here
-    — ``BlockPager`` creates it, and only when OOC is on.
+    Returns:
+        ``<pyscf.lib.param.TMPDIR>/dmrg``.
     """
     return str(Path(lib.param.TMPDIR) / "dmrg")
 
@@ -114,14 +102,10 @@ def _requests_symmetry(*vals: ArrayLike | None) -> bool:
 def _normalize_integrals(h1e: H1e, eri: ERI, norb: int) -> tuple[H1e, ERI]:
     """Bring PySCF's two different active-space integral conventions to the engine's.
 
-    ``CASCI``/``CASSCF`` hand a 4-fold-packed ``(npair, npair)`` ERI from
-    ``get_h2eff()`` which must be unpacked. ``UCASCI``/``UCASSCF`` hand
-    ``(h1e_a, h1e_b)`` and ``(eri_aa, eri_ab, eri_bb)`` that are **already** dense
-    ``norb**4`` chemist-notation blocks (``ucasci.get_h2eff`` does the
-    ``ao2mo.restore(1, ...)`` itself), and ``eri_ab`` is already
-    "electron 1 = alpha, electron 2 = beta" — exactly the engine's ``g2e_ab``. Applying
-    ``restore(1)`` there, or forgetting it in the restricted case, changes the
-    Hamiltonian silently.
+    ``CASCI``/``CASSCF`` pass a 4-fold-packed ``(npair, npair)`` ERI, unpacked here.
+    ``UCASCI``/``UCASSCF`` pass ``(h1e_a, h1e_b)`` and ``(eri_aa, eri_ab, eri_bb)`` as dense
+    ``norb**4`` chemist-notation blocks, with ``eri_ab`` already the engine's ``g2e_ab``
+    (electron 1 alpha, electron 2 beta); these are passed through.
     """
     if isinstance(h1e, (tuple, list)):
         if len(h1e) != 2 or len(eri) != 3:
@@ -191,76 +175,35 @@ def _mix_weights_handed(mix: DMRGCI) -> Generator[None]:
 class DMRGCI(lib.StreamObject):
     """DMRG fcisolver backed by the ``compop`` GPU engine.
 
-    One class covers restricted and unrestricted: it dispatches on whether PySCF
-    hands it tuple integrals (``_normalize_integrals``).
+    One class covers restricted and unrestricted integrals (see `_normalize_integrals`). With
+    ``sym='u1'`` the solve targets (N, 2Sz) and ⟨S²⟩ is measured; ``sym='su2'`` targets (N, S)
+    on restricted orbitals, 2S = na - nb of the ``nelecas`` PySCF passes (see `spin`).
+    Every constructor argument is also a live attribute. The other settings:
 
-    Spin
-        ``sym='u1'`` (default) targets ``(N, 2Sz)``, so ⟨S²⟩ is a result to check, not a
-        known constant. ``sym='su2'`` is the spin-adapted solve of one ``(N, S)`` multiplet,
-        restricted orbitals only: 2S = na - nb of the ``nelecas`` PySCF passes, ``max_bond``
-        counts multiplets and ⟨S²⟩ is S(S+1). See `spin`.
-
-    Run schedule
-        ``max_bond``, ``n_sweeps`` (a maximum — ``e_conv`` stops earlier),
-        ``warmup_bond`` (0 = ``max_bond``), ``e_conv``. ``approx_n_sweeps`` /
-        ``approx_e_conv`` are the cheaper schedule used by ``approx_kernel``
-        during CASSCF micro-iterations.
-
-    Perturbative noise
-        ``noise`` = per-sweep amplitudes (``None`` = off), sweep *s* at ``noise[s]``
-        and later sweeps clean — the escape from a two-site fixed point that is not
-        the global one. Applies to every path a solve can take (cold,
-        ``mps_restart``, ``ci_guess``, and the ``'fiedler-mi'`` probe). The engine
-        keeps the final sweep clean (``_core.fit_noise_schedule``): ``kernel()``
-        refuses a schedule as long as ``n_sweeps``, ``approx_kernel()`` and the probe
-        run its first ``approx_n_sweeps - 1`` entries. A noisy final sweep leaves an
-        MPS that is not the variational optimum of its own basis, and the RDMs and
-        the CASSCF gradient are measured on that state. Typical:
-        ``[1e-4]*4 + [1e-5]*2``.
-
-    Orbital reordering
-        ``reorder`` = ``'off'`` (default), ``'fiedler'`` (order from the exchange
-        integrals — free), ``'fiedler-mi'`` (order from the mutual information of
-        a probe solve at ``reorder_bond``, which costs one extra small DMRG of
-        ``approx_n_sweeps`` sweeps to ``approx_e_conv``), or an explicit permutation
-        (site k holds orbital ``order[k]``). The engine chooses and applies the
-        order: every RDM and entropy comes back in the caller's orbital order, so
-        a reordered run is a drop-in replacement. ``kernel()`` chooses the order,
-        ``approx_kernel()`` reuses the last one. Restricted, unrestricted and
-        ``sym='su2'``.
-
-    Engine gates
-        ``gpu`` (always True), ``ooc``, ``profiling`` (0-3), ``n_threads``,
-        ``gpu_device``, ``scratch_dir``, ``distribution`` (``'1d'`` or ``'2d'``, the
-        ranks as a grid of rows x ``dist2d_cols`` columns; None = the engine's
-        setting), and ``tuning`` — a dict passed straight to the engine. See
-        ``docs/content/docs/api.mdx`` for the full gate table;
-        the defaults need no touching for a correct, fast run. ``scratch_dir``
-        defaults to ``pyscf.lib.param.TMPDIR/dmrg`` rather than to the engine's
-        own chain, which ends at the working directory — see
-        ``resolved_scratch_dir``, and set ``PYSCF_TMPDIR`` to move both pyscf's
-        integral files and the OOC pages onto a fast filesystem at once.
-
-    Measurement
-        ``want_s2`` gates ⟨S²⟩ (an extra measurement pass per call). ``ab_ovlp``
-        is only for *direct* use with UHF orbitals outside a ``UCASCI`` wrapper —
-        set it to ``Ca.T @ S_AO @ Cb`` there. Inside ``UCASCI``/``UCASSCF`` leave
-        it None: PySCF computes the physical ⟨S²⟩ itself from our spin-resolved
-        RDMs and would double-count the alpha/beta overlap.
-
-    Several roots
-        ``nroots`` (at most 10) solves for the lowest roots of the target sector in one
-        state-averaged run, ``weights`` (``None`` = equal) are their weights in the averaged
-        density matrix, normalized by the engine. A ``nroots`` keyword of ``kernel()`` (what
-        ``mcscf.state_average_`` passes) overrides the attribute for that call, and the
-        ``weights`` that ``state_average_`` sets on the solver are the engine's. ``kernel()``
-        then returns the root energies as an array and one `RootToken` per root; the RDM
-        methods and ``spin_square`` read a token's root, and the list of all tokens asks for the
-        engine's state-averaged RDMs.
-
-    One `compute(max_bond, n_sweeps)` per call — there is no staged bond-dimension
-    ramp; a staged schedule would want ``[(M, S), ...]`` stages, and two of Block2's
-    schedule columns have no analogue here.
+    Attributes:
+        approx_n_sweeps: Sweep cap of `approx_kernel` (CASSCF micro-iterations).
+        approx_e_conv: Energy threshold of `approx_kernel`.
+        reorder: ``'off'`` (default), ``'fiedler'`` (from the exchange integrals),
+            ``'fiedler-mi'`` (from the mutual information of a probe solve) or a
+            permutation, site k holding orbital ``order[k]``. Results come
+            back in the caller's orbital order. `kernel` chooses the order, `approx_kernel`
+            reuses it.
+        reorder_bond: Bond dimension of the ``'fiedler-mi'`` probe; None = ``max(16, max_bond // 8)``.
+        mps_restart: Warm-start each solve from the previous one's isometries. Off by default.
+        ci_guess: CI starting guess: None/``'off'``, ``'cisd'``, a determinant list, a CI
+            vector or an `Mps`. Not with ``sym='su2'``.
+        ci_guess_bond: Bond dimension of the trial; None = ``max_bond``.
+        ci_guess_tol: Cut on derived determinants; a list passed in is kept whole.
+        ci_guess_max_dets: Keep at most this many determinants, largest ``|c|`` first.
+        noise: Per-sweep noise amplitudes, sweep s at ``noise[s]``, later sweeps clean;
+            None = off. The final sweep must stay clean: `kernel` refuses a schedule of
+            ``n_sweeps`` entries or more, `approx_kernel` and the probe cut it. Not with
+            ``sym='su2'``.
+        want_s2: Measure ⟨S²⟩ in `spin_square`; False makes it raise NotImplementedError.
+        ab_ovlp: ``Ca.T @ S_AO @ Cb`` for direct use with UHF orbitals; leave it None inside
+            UCASCI/UCASSCF.
+        gpu: Always True.
+        spin: 2Sz, or 2S with ``sym='su2'``; ``mol.spin`` until assigned (see `spin`).
     """
 
     def __init__(
@@ -285,8 +228,26 @@ class DMRGCI(lib.StreamObject):
     ) -> None:
         """Bind the run settings.
 
-        Each one is a live attribute afterwards -- the class docstring above describes what
-        they mean and which are forwarded to the engine.
+        Args:
+            mol: The molecule; sets ``stdout``, ``verbose`` and ``spin``.
+            max_bond: Bond dimension.
+            e_conv: Energy convergence threshold; 0 = off.
+            n_sweeps: Sweep cap of `kernel`.
+            warmup_bond: Bond dimension of the warm-up; 0 = ``max_bond``.
+            ooc: Out-of-core storage; None = ``COMPOP_OOC``, in memory without it.
+            n_threads: Host threads; None = the engine's default.
+            gpu_device: Device index; None = the engine's choice (see `resolved_gpu_device`).
+            profiling: Engine profiling level, 0-3.
+            scratch_dir: OOC scratch root; None = see `resolved_scratch_dir`.
+            tuning: Engine tuning gates, passed through (``docs/content/docs/api.mdx``).
+            comm: mpi4py communicator; None = ``MPI_COMM_WORLD``.
+            sym: ``'u1'`` or ``'su2'`` (spin-adapted, restricted integrals only).
+            nroots: Number of roots, at most 10, solved state-averaged in one run.
+            weights: Weights of the roots in the averaged density matrix; None = equal.
+                ``mcscf.state_average_`` writes its own.
+            distribution: ``'1d'`` or ``'2d'``; None = the engine's setting.
+            dist2d_cols: Columns of the ``'2d'`` grid; None = the engine's setting, 0 = the
+                ranks per host.
         """
         self.mol = mol
         if mol is None:
@@ -299,54 +260,29 @@ class DMRGCI(lib.StreamObject):
         # --- run schedule (dmrgscf: maxM / tol / maxIter) ---
         self.max_bond = max_bond
         self.e_conv = e_conv
-        # Both sweep counts are caps set high enough that `e_conv` binds first. A binding cap
-        # turns a controlled approximation into an arbitrary one.
         self.n_sweeps = n_sweeps  # a maximum; e_conv can stop earlier
         self.warmup_bond = warmup_bond  # 0 = max_bond
         self.approx_n_sweeps = 8  # approx_kernel: fewer sweeps ...
-        self.approx_e_conv = 1e-5  # ... and a looser criterion (this is the real lever)
+        self.approx_e_conv = 1e-5  # ... and a looser threshold
 
         # --- orbital reordering, done by the engine ---
         # 'off' | 'fiedler' | 'fiedler-mi' | a permutation
         self.reorder: str | Sequence[int] | np.ndarray = "off"
         self.reorder_bond = None  # 'fiedler-mi' probe M; None = max(16, max_bond//8)
 
-        # --- the two starting guesses, both off by default ---
-        # A trial decides which basin a noiseless sweep settles into, so either one changes
-        # where a run converges, not only how fast. That is why both are opt-in; the payoff is
-        # in docs/python/README.md and docs/content/docs/pyscf.mdx @sec-ciguess.
-        #
-        # `mps_restart` reuses the retained isometries as the next solve's warm-up seed (the blocks
-        # are rebuilt from the new integrals — they must be). Cheaper after a small orbital
-        # rotation, but examples/compop/restart_trap_sweep.py has cells where the restarted run
-        # converges higher than a cold one, and none where it converges lower. That is a poor
-        # trade against a CASSCF gradient.
-        self.mps_restart = False
-
-        # `ci_guess` starts from a CI wavefunction instead, on the branch that would otherwise
-        # start cold. `'cisd'` runs (U)CISD on the active space internally; see `ci_guess`.
-        #
-        # `ci_guess_bond` is the trial run's warm-up dimension: a trial start takes each
-        # isometry verbatim, so the trial's bonds are the environment block dimensions and
-        # `warmup_bond` does not apply. It defaults to max_bond because `warmup_bond` exists to
-        # bound the dense per-site eigensolve a trial start skips.
+        # --- starting guesses and noise, all off by default (pyscf.mdx #sec-ciguess) ---
+        self.mps_restart = False  # warm-start from the previous solve's isometries
         self.ci_guess = None  # None/'off' | 'cisd' | dets | CI vector | Mps
-        self.ci_guess_bond = None  # trial bond dim = the warm-up's; None = max_bond
-        # ci_guess_tol is a threshold on DERIVED determinants (CISD, CI vector); a list
-        # passed in directly is kept whole.
-        self.ci_guess_tol = 1e-8
-        self.ci_guess_max_dets = (
-            None  # budget: keep at most this many, largest |c| first
+        # A trial start skips the warm-up, so warmup_bond does not apply to it.
+        self.ci_guess_bond = None  # trial bond dimension; None = max_bond
+        self.ci_guess_tol = (
+            1e-8  # cut on derived determinants; a passed list is kept whole
         )
-
-        # `noise` is the third answer to trapping, and the only one that lets a sweep leave a
-        # basin rather than choose where it starts. Per-sweep amplitudes, sweep s at noise[s],
-        # later sweeps clean. Applies to every path, so a run cannot end up partly noisy. Off by
-        # default: it moves every non-converged sweep and the schedule is per-cell.
-        self.noise = None  # None/[] = off | per-sweep amplitudes
+        self.ci_guess_max_dets = None  # keep at most this many, largest |c| first
+        self.noise = None  # per-sweep amplitudes, later sweeps clean; None/[] = off
 
         # --- engine gates (docs/content/docs/api.mdx) ---
-        self.gpu = True  # ALWAYS the GPU engine, passed explicitly
+        self.gpu = True  # always the GPU engine, passed explicitly
         self.ooc = ooc  # None: COMPOP_OOC decides, in memory without it
         self.profiling = profiling
         self.n_threads = n_threads
@@ -357,9 +293,7 @@ class DMRGCI(lib.StreamObject):
         self.dist2d_cols = (
             dist2d_cols  # None = the engine's setting; 0 = the ranks per host
         )
-        # Taken at construction as well as by assignment, because `_install` decides the rank
-        # synchronization from it -- and it builds the solver, so an afterwards-assigned comm
-        # arrives too late for that decision.
+        # Settable at construction: `_install` reads it to set up the rank sync.
         self.comm = comm  # mpi4py comm; None = MPI_COMM_WORLD
 
         # --- what to measure alongside the energy ---
@@ -369,18 +303,13 @@ class DMRGCI(lib.StreamObject):
         # --- pyscf fcisolver contract; every attribute PySCF writes must
         #     predate the _keys freeze or check_sanity warns ---
         self.nroots = nroots
-        # The roots' weights in the averaged density matrix; None = equal. `mcscf.state_average_`
-        # writes its own here.
         self.weights = None if weights is None else [float(w) for w in weights]
-        # ``sym='u1'``: the Abelian solve, ``spin`` is 2*Sz. ``sym='su2'``: spin-adapted, and
-        # ``spin`` is 2*S, the total spin of the target multiplet. Under ``sym='su2'`` a
-        # ``(na, nb)`` from PySCF sets 2S = na - nb; see `spin`.
-        # The spin-adapted mode runs on the device, out of core, on several ranks and with every
-        # reordering like the Abelian one, but has no perturbative noise or CI trial chain.
+        # 'u1': spin is 2Sz. 'su2': spin is 2S of the target multiplet, which an (na, nb)
+        # nelec sets (see `spin`); no noise or CI guess.
         self.sym = sym
         self._spin: int = 0 if mol is None else mol.spin  # ty: ignore[invalid-assignment]  -- a built Mole's spin is an int
         self._spin_set = False  # whether the caller assigned `spin`
-        self.orbsym = []  # PySCF WRITES this (casci.py:385)
+        self.orbsym = []  # written by PySCF (casci.py:385)
         self.wfnsym = None
         self.groupname = None
         self.converged = True  # see _finish(): not the engine value verbatim
@@ -424,8 +353,7 @@ class DMRGCI(lib.StreamObject):
             self.approx_n_sweeps,
             self.approx_e_conv,
         )
-        # Normalized, not tested raw: `noise` takes a scalar or an array as well as a list, and
-        # both break here — `if array:` raises, `list(scalar)` raises.
+        # noise may be a scalar, a list or an array.
         noise = [] if self.noise is None else list(np.ravel(self.noise))
         if noise:
             log.info("noise = %s  (per-sweep; later sweeps clean)", noise)
@@ -462,10 +390,7 @@ class DMRGCI(lib.StreamObject):
             self.n_threads,
             self.profiling,
         )
-        # The RESOLVED scratch root: the raw attribute is None by default, and this is the
-        # only line that answers "where do the OOC pages go, and what do I clean up if the
-        # job is killed" — the pager removes its directory from a destructor, which a SIGKILL
-        # never runs.
+        # The resolved root, not the raw attribute: what to clean up after a killed job.
         scratch = self.resolved_scratch_dir()
         log.info(
             "scratch_dir = %s%s  (pages land in <scratch_dir>/compop_ooc_<host>_<pid>_<rand>/ when ooc is on)",
@@ -543,22 +468,28 @@ class DMRGCI(lib.StreamObject):
         ecore: float = 0,
         **kwargs: Any,
     ) -> tuple[float | np.ndarray, RootToken | list[RootToken]]:
-        """Run DMRG on the active space. Returns ``(e_tot, civec)``.
+        """Run DMRG on the active space.
 
-        ``e_tot`` **includes** ``ecore`` — CASCI derives ``e_cas = e_tot - ecore``.
-        ``civec`` is the opaque token PySCF stores in ``mc.ci`` and hands back as
-        the first argument of every ``make_rdm*`` call; the state itself lives in
-        the engine session, so the token is a `RootToken`: the run counter as an int,
-        naming root 0. With several roots (``nroots``, or the ``nroots`` keyword) ``e_tot``
-        is the array of the root energies in energy order and ``civec`` the list of their
-        tokens.
+        Args:
+            h1e: One-electron integrals, or ``(h1e_a, h1e_b)``.
+            eri: Two-electron integrals, 4-fold packed or ``(eri_aa, eri_ab, eri_bb)``.
+            norb: Number of active orbitals.
+            nelec: Active electrons, a total or ``(n_alpha, n_beta)``.
+            ci0: A starting guess this solver understands (see `ci_guess`); anything else,
+                such as the token PySCF passes back, is ignored.
+            ecore: Core energy, added to the returned energy.
+            **kwargs: ``nroots`` overrides the attribute for this call; ``orbsym`` only
+                triggers a warning; PySCF's other keywords are ignored.
 
-        ``ci0`` is honoured when it is a starting guess this solver understands — a
-        dense CI/CASCI vector, an ``SCIvector``, a determinant list, an isometry
-        MPS, or ``'cisd'`` — and ignored otherwise (see `_build_trial`). The
-        persistent equivalent is the ``ci_guess`` attribute, which is what to set
-        for CASSCF. ``verbose`` arrives as a Logger, and
-        ``tol``/``max_memory``/``max_cycle`` as kwargs; all are swallowed.
+        Returns:
+            ``(e_tot, ci)``. ``e_tot`` includes ``ecore``. ``ci`` is a `RootToken` naming the
+            retained state. With several roots, the root energies as an array and one token per
+            root.
+
+        Raises:
+            NotImplementedError: Fewer than 2 orbitals, an added ``contract_2e``, or an option
+                ``sym='su2'`` does not support.
+            ValueError: A bad ``reorder``, ``noise`` or ``sym``, or a 2S of the wrong parity.
         """
         return self._solve(
             h1e,
@@ -585,20 +516,24 @@ class DMRGCI(lib.StreamObject):
         max_memory: float | None = None,  # noqa: ARG002 -- PySCF's signature; see the docstring
         **kwargs: Any,
     ) -> tuple[float | np.ndarray, RootToken | list[RootToken]]:
-        """Cheaper CI update for CASSCF micro-iterations: fewer sweeps, looser ``e_conv``.
+        """Cheaper solve for CASSCF micro-iterations: ``approx_n_sweeps`` and ``approx_e_conv``.
 
-        Its mere *presence* is load-bearing — it short-circuits ``solve_approx_ci``
-        (mc1step.py:1106, umc1step.py:701) before PySCF reaches for ``absorb_h1e`` /
-        ``contract_2e``, which no MPS can provide, and returning ``g = None`` also
-        skips the CI trust-region arithmetic.
+        Defining it keeps ``solve_approx_ci`` away from ``absorb_h1e``/``contract_2e``. Every
+        keyword is optional: UCASSCF passes only ``ci0``. Reuses the last `kernel` orbital order.
 
-        Every keyword must stay optional: ``UCASSCF`` calls this as
-        ``approx_kernel(h1, h2, ncas, nelecas, ci0=ci0)[1]`` with no ``ecore``, no
-        ``tol`` and no ``max_memory``, so the returned energy is meaningless there
-        (PySCF discards it) and the ``tol`` refinement simply does not fire.
-        Restricted CASSCF does pass ``tol = max(conv_tol, norm_gorb**2 * .1)``,
-        which buys loose early micro-iterations and tight ones near convergence.
-        Several roots come back as in `kernel`.
+        Args:
+            h1e: As in `kernel`.
+            eri: As in `kernel`.
+            norb: As in `kernel`.
+            nelec: As in `kernel`.
+            ci0: As in `kernel`.
+            ecore: As in `kernel`.
+            tol: PySCF's energy threshold, used when it is looser than ``approx_e_conv``.
+            max_memory: Ignored.
+            **kwargs: As in `kernel`.
+
+        Returns:
+            As in `kernel`.
         """
         e_conv = max(self.approx_e_conv, tol) if tol else self.approx_e_conv
         return self._solve(
@@ -630,11 +565,8 @@ class DMRGCI(lib.StreamObject):
         log = logger.new_logger(self, kwargs.get("verbose"))
         nroots = int(kwargs.get("nroots") or self.nroots)
         if hasattr(self, "contract_2e"):
-            # Its absence is load-bearing: PySCF probes for it and reroutes into dense CI
-            # algebra when present. So its presence means something patched this object, and
-            # the only common patcher is fci.addons.fix_spin_ — which asks for an S^2 penalty
-            # the engine structurally cannot apply and then leaves the solve silently
-            # unconstrained. Both halves are invisible, hence a raise.
+            # fci.addons.fix_spin_ adds one: PySCF would then run dense CI and the S^2 penalty
+            # would be dropped. sym="su2" is the spin-adapted alternative.
             msg = (
                 "this solver deliberately has no contract_2e, and something has added "
                 "one — almost certainly fci.addons.fix_spin_. The compop engine cannot "
@@ -647,10 +579,7 @@ class DMRGCI(lib.StreamObject):
             log.error(msg)
             raise NotImplementedError(msg)
         if norb < 2:
-            # Below one bond the engine does not fail: it retains no MPS and returns a
-            # sentinel 1e18 while has_mps() still reports True, which a direct kernel() call
-            # or CASSCF with canonicalization off would take as the energy. Logged at error
-            # (pyscf writes that to stderr unconditionally) as well as raised.
+            # Below 2 orbitals the engine returns a 1e18 sentinel instead of failing.
             msg = (
                 "the compop engine sweeps two sites at a time and needs at least one "
                 "bond, i.e. at least 2 active orbitals; got norb = %d. A CAS(n,1) "
@@ -719,8 +648,7 @@ class DMRGCI(lib.StreamObject):
         h, g = _normalize_integrals(h1e, eri, norb)
 
         q = _import_compop()
-        # approx_kernel runs the shorter approx_n_sweeps, so a schedule sized for n_sweeps is cut to
-        # fit rather than failing the CASSCF mid-run.
+        # approx_kernel cuts a schedule sized for n_sweeps rather than failing mid-CASSCF.
         noise = self._noise_schedule(
             q, n_sweeps, e_conv, log, truncate=(tag == "approx_kernel")
         )
@@ -742,10 +670,9 @@ class DMRGCI(lib.StreamObject):
             kw.update(nroots=nroots, weights=weights)
         self._ncall += 1
 
-        # A retained MPS is only a legal trial on the same chain — same active space, same spin
-        # sector, same orbital order, same integral flavour; the engine keeps what it describes and
-        # decides (can_restart). A 'fiedler' order is known once a session is built on these
-        # integrals; a 'fiedler-mi' one only after a probe solve, so it never restarts.
+        # A restart needs the same chain: active space, sector, orbital order and integral type
+        # (the engine's can_restart). A 'fiedler' order is known once a session is built; a
+        # 'fiedler-mi' one only after a probe solve, so it never restarts.
         drv = None
         reuse = (
             self.mps_restart
@@ -786,8 +713,7 @@ class DMRGCI(lib.StreamObject):
             if drv is None:
                 drv = q.Dmrg(*args, float(ecore), na + nb, na - nb, **kw)
             self._drv = drv
-            # A retained MPS beats any CI guess, so the trial is only ever built on the branch that
-            # would otherwise start cold — the two never compete.
+            # A CI guess is used only on a cold start.
             guess = None if self.spin_adapted else self._guess(ci0, log)
             trial = None
             if guess is not None:
@@ -808,7 +734,6 @@ class DMRGCI(lib.StreamObject):
                     noise=noise,
                 )
             else:
-                # the one place the isometries are needed: what the engine's binding takes
                 e, dw = drv.trial_mps(
                     trial.isometries(),
                     self.max_bond,
@@ -864,10 +789,8 @@ class DMRGCI(lib.StreamObject):
     def _reorder_setting(self, norb: int, tag: str, log: Logger) -> str | list[int]:
         """What this call asks the engine for: ``'off'``, ``'fiedler'``, ``'fiedler-mi'`` or a permutation.
 
-        ``kernel()`` lets the engine choose the order; ``approx_kernel()`` passes the last one back.
-        Re-deriving it per micro-iteration would make the active space jump around underneath the
-        orbital optimizer — and for ``'fiedler-mi'`` buy an extra DMRG each time, the cost
-        ``approx_kernel`` exists to avoid.
+        ``kernel()`` lets the engine choose the order; ``approx_kernel()`` passes the last one back,
+        so the order stays fixed under the orbital optimizer.
         """
         if _is_off(self.reorder):
             return "off"
@@ -897,11 +820,8 @@ class DMRGCI(lib.StreamObject):
     def _guess(self, ci0: Guess, log: Logger) -> Guess:
         """``ci0`` or ``ci_guess``, None when there is no guess.
 
-        ``ci0`` wins over the attribute when it is a guess this solver understands, and is
-        otherwise ignored — PySCF passes ``mc.ci`` back as ``ci0`` on every CASSCF
-        macroiteration, and for this solver that is the opaque token `_finish` returns.
-        Rejecting it, or letting it override the attribute with "no guess", would make
-        ``ci_guess`` unusable underneath CASSCF.
+        ``ci0`` wins when it is a guess (`looks_like_ci_guess`); the token PySCF passes back is
+        ignored.
         """
         guess = self.ci_guess
         if looks_like_ci_guess(ci0):
@@ -951,9 +871,8 @@ class DMRGCI(lib.StreamObject):
         if ndet is None:
             log.debug("ci_guess: starting from a pre-built %r", trial)
             if order is not None and trial.order != order:
-                # A guess is taken in site order and never permuted, so one built under a
-                # different `reorder` describes a different orbital at every site. The engine
-                # refuses a recorded order that differs; an unrecorded one it cannot see.
+                # A pre-built Mps is not permuted. The engine refuses a different recorded order
+                # but cannot see an unrecorded one.
                 log.warn(
                     "ci_guess: the Mps given is used as given, but reorder=%r permuted the "
                     "orbitals for this run and its own order is %s. Every site now "
@@ -979,20 +898,14 @@ class DMRGCI(lib.StreamObject):
         log: Logger,
         truncate: bool = False,
     ) -> list[float]:
-        """``self.noise`` as a list for the engine, checked against this call's sweep budget (``[]`` = off).
+        """``self.noise`` as a list for the engine, checked against this call's sweep budget.
 
-        The rule is the engine's (``q.fit_noise_schedule``): finite amplitudes ``>= 0`` and a final
-        sweep without noise. A noisy sweep's decimation keeps states the Hamiltonian did not ask
-        for, so its retained MPS is not the variational optimum of its own basis, and the RDMs,
-        the CASSCF gradient and `discarded_weight` would be measured on that state.
+        The engine's ``fit_noise_schedule`` checks the amplitudes and that the final sweep is
+        clean. A schedule that leaves no clean final sweep raises ValueError, unless
+        ``truncate``, which cuts it to the first ``n_sweeps - 1`` entries.
 
-        Every run cuts a schedule of ``n_sweeps`` entries or more to its first ``n_sweeps - 1``.
-        ``kernel()`` refuses one instead (``ValueError``); ``truncate`` is for the calls that run
-        on ``approx_n_sweeps``, where a schedule sized for the full budget is longer than the
-        micro-iteration one and raising would fail mid-CASSCF after the first `kernel()`
-        succeeded. The engine cuts the schedule of the `'fiedler-mi'` probe the same way.
-
-        Returns the caller's entries; the engine cuts them as logged here.
+        Returns:
+            The caller's entries, ``[]`` when off; the engine cuts them as logged here.
         """
         noise = self.noise
         if noise is None:
@@ -1021,14 +934,12 @@ class DMRGCI(lib.StreamObject):
     def resolved_gpu_device(self) -> int:
         """The device the engine runs on.
 
-        ``gpu_device`` when set; it is a placement decision and is left alone. ``None`` leaves
-        the choice to the engine (``gpu_device="auto"``, ``_core.local_gpu_device``): -1, the
-        runtime default, with one rank; above one, the rank's index on its node, or 0 when it
-        sees a single card (a launcher that masks each rank to its own), and the run checks that
-        no two ranks share a card.
+        ``gpu_device`` when set. Otherwise the engine's choice (``_core.local_gpu_device``): -1,
+        the runtime default, with one rank; above one, the rank's index on its node, or 0 when it
+        sees a single card. Collective above one rank the first time for a communicator.
 
-        Collective above one rank the first time for a communicator: the engine splits it by
-        node.
+        Returns:
+            The device index, -1 for the runtime default.
         """
         if self.gpu_device is not None:
             return self.gpu_device
@@ -1038,14 +949,13 @@ class DMRGCI(lib.StreamObject):
         return int(_import_compop().local_gpu_device(comm=comm))
 
     def resolved_scratch_dir(self) -> str:
-        """The OOC scratch root actually handed to the engine.
+        """The OOC scratch root handed to the engine.
 
-        Precedence follows the repo's environment < explicit-kwargs rule: ``scratch_dir``,
-        then ``$COMPOP_SCRATCH`` (the documented engine gate — this must not shadow it),
-        then `default_scratch_root`. Passing it explicitly is what removes the engine's
-        ``.``-in-the-working-directory fallback. Excluded from the MPI broadcast by design:
-        ranks share a root on a shared filesystem and the pager's ``<host>_<pid>_<rand>``
-        suffix keeps their directories distinct.
+        ``scratch_dir``, then ``$COMPOP_SCRATCH``, then `default_scratch_root`. Not broadcast; the
+        pager's ``<host>_<pid>_<rand>`` suffix keeps the ranks' directories apart.
+
+        Returns:
+            The scratch root.
         """
         if self.scratch_dir:
             return self.scratch_dir
@@ -1125,13 +1035,9 @@ class DMRGCI(lib.StreamObject):
             "e_cas": e - ecore,
             "entry": tag,
         }
-        # converged() means "met its e_conv criterion", so it is False whenever
-        # e_conv was off — exposing that verbatim makes CASCI report a false
-        # "not converged" (casci.py:1172 mirrors this attribute).
+        # converged() is False when e_conv is off; CASCI mirrors this attribute.
         self.converged = self._last["converged"] if e_conv > 0 else True
-        # Report the zero point explicitly: PySCF calls kernel() with ecore=energy_core but
-        # approx_kernel() with a different (often 0) ecore, so bare "DMRG E" lines from the
-        # two entry points differ by the core energy and read like an oscillation.
+        # Log ecore: kernel() and approx_kernel() get different ones.
         log.info(
             "DMRG[%s] E = %.12f  (E_cas = %.12f + ecore %.12f)  dw = %.3e  sweeps = %d  converged = %s",
             tag,
@@ -1159,22 +1065,24 @@ class DMRGCI(lib.StreamObject):
     # --------------------------------------------------------------- the MPS out
 
     def export_state(self, root: int = 0) -> Mps:
-        """Root ``root`` of the converged state as an `Mps`: every site, the centre included, right-canonical.
+        """A root of the converged state as a right-canonical `Mps`, every site included.
 
-        mps = solver.export_state()
-        mps.save('n2.mps.npz')
-        tn = mps.to_quimb()
+            mps = solver.export_state()
+            mps.save('n2.mps.npz')
 
-        With ``sym="su2"`` the state comes out as its 2Sz = 2S member, the U(1) MPS the engine
-        uncouples it to.
+        Args:
+            root: The root, 0 for the lowest.
+
+        Returns:
+            The state. With ``sym="su2"``, its 2Sz = 2S member as a U(1) MPS.
+
+        Raises:
+            RuntimeError: No state is retained.
         """
         return self._stamp(Mps.from_engine(self._session(), root=root))
 
     def _export_isometries(self) -> Mps:
-        """The environment isometries as an `Mps` -- sites 1..K-2, no centre, does not measure.
-
-        Private: what `trial_mps` takes back, not a state.
-        """
+        """The environment isometries as an `Mps` (sites 1..K-2, no centre), what `trial_mps` takes."""
         if self.spin_adapted:
             raise NotImplementedError(
                 'sym="su2": the isometry chain is an SU(2) one, which an Mps (U(1)) does not hold; the '
@@ -1194,14 +1102,8 @@ class DMRGCI(lib.StreamObject):
 
     # ------------------------------------------------------------- the RDM family
     #
-    # The engine's conventions already are pyscf's make_rdm1s / make_rdm12s, so
-    # nothing is reconstructed here. The session measures lazily and caches until
-    # the next compute(), so repeated calls within a macroiteration are free, and
-    # it measures every root in the same pass.
-    #
-    # `state` is what kernel() returned: a `RootToken` names its root, the list of
-    # every token of a several-root solve the state average (the engine's averaged
-    # RDMs, with the run's weights), and anything else root 0.
+    # The engine's conventions are PySCF's. The session measures lazily, every root in one pass,
+    # and caches until the next solve. All raise RuntimeError when no state is retained.
 
     def _session(self) -> Session:
         if self._drv is None:
@@ -1232,7 +1134,18 @@ class DMRGCI(lib.StreamObject):
         nelec: int | tuple[int, int],  # noqa: ARG002
         **kwargs: Any,
     ) -> tuple[np.ndarray, np.ndarray]:
-        """``(dm1a, dm1b)``, ``dm1[p,q] = <a^+_q a_p>``, in the caller's orbital order."""
+        """Spin-resolved 1-RDMs, ``dm1[p,q] = <a^+_q a_p>``, in the caller's orbital order.
+
+        Args:
+            state: The token `kernel` returned; the list of all tokens of a several-root solve
+                gives the state average.
+            norb: Ignored; the session holds the state.
+            nelec: Ignored.
+            **kwargs: Ignored.
+
+        Returns:
+            ``(dm1a, dm1b)``.
+        """
         return self._session().make_rdm1(**self._target(state))
 
     def make_rdm1(
@@ -1242,7 +1155,18 @@ class DMRGCI(lib.StreamObject):
         nelec: int | tuple[int, int],  # noqa: ARG002
         **kwargs: Any,
     ) -> np.ndarray:
-        """Spin-traced 1-RDM ``dm1a + dm1b``, in the caller's orbital order."""
+        """Spin-traced 1-RDM ``dm1a + dm1b``, in the caller's orbital order.
+
+        Args:
+            state: The token `kernel` returned; the list of all tokens of a several-root solve
+                gives the state average.
+            norb: Ignored; the session holds the state.
+            nelec: Ignored.
+            **kwargs: Ignored.
+
+        Returns:
+            ``dm1``.
+        """
         return self._session().make_rdm1(spin_traced=True, **self._target(state))
 
     def make_rdm12s(
@@ -1254,12 +1178,17 @@ class DMRGCI(lib.StreamObject):
     ) -> tuple[
         tuple[np.ndarray, np.ndarray], tuple[np.ndarray, np.ndarray, np.ndarray]
     ]:
-        """``((dm1a, dm1b), (dm2aa, dm2ab, dm2bb))`` — raw engine output.
+        """Spin-resolved 1- and 2-RDMs, the only ones UCASSCF uses.
 
-        This is what ``UCASSCF`` uses exclusively (umc1step.py:262, 318, 628) and
-        what ``fci.spin_op.spin_square(..., fcisolver)`` calls on the unrestricted
-        path, so the unrestricted route does no spin tracing at all. Keep the
-        2-tuple / 3-tuple shapes: umc1step.py:319 indexes ``casdm1[0]``.
+        Args:
+            state: The token `kernel` returned; the list of all tokens of a several-root solve
+                gives the state average.
+            norb: Ignored; the session holds the state.
+            nelec: Ignored.
+            **kwargs: Ignored.
+
+        Returns:
+            ``((dm1a, dm1b), (dm2aa, dm2ab, dm2bb))``; UCASSCF indexes these tuples.
         """
         drv = self._session()
         which = self._target(state)
@@ -1272,10 +1201,19 @@ class DMRGCI(lib.StreamObject):
         nelec: int | tuple[int, int],  # noqa: ARG002
         **kwargs: Any,
     ) -> tuple[np.ndarray, np.ndarray]:
-        """Spin-traced ``(casdm1, casdm2)`` — the hot path of restricted CASSCF.
+        """Spin-traced 1- and 2-RDMs, what restricted CASSCF uses.
 
-        Summed in the engine: ``dm2 = dm2aa + dm2bb + dm2ab + dm2ab.transpose(2, 3, 0, 1)``, the
-        last term being ``dm2ba[p,q,r,s] = <a^+_pb a^+_ra a_sa a_qb> = dm2ab[r,s,p,q]``.
+        The engine sums ``dm2 = dm2aa + dm2bb + dm2ab + dm2ab.transpose(2, 3, 0, 1)``.
+
+        Args:
+            state: The token `kernel` returned; the list of all tokens of a several-root solve
+                gives the state average.
+            norb: Ignored; the session holds the state.
+            nelec: Ignored.
+            **kwargs: Ignored.
+
+        Returns:
+            ``(dm1, dm2)``.
         """
         drv = self._session()
         which = self._target(state)
@@ -1289,17 +1227,23 @@ class DMRGCI(lib.StreamObject):
         norb: int,  # noqa: ARG002 -- PySCF's signature; the session holds the state
         nelec: int | tuple[int, int],  # noqa: ARG002
     ) -> tuple[float, float]:
-        """``(<S^2>, 2S+1)`` measured on the retained MPS, of the root ``civec`` names.
+        """⟨S²⟩ measured on the retained state.
 
-        The list of every root's token gives the weighted averages of both, as PySCF's
-        state-average wrapper does.
+        With ``sym='su2'`` that is S(S+1) of the target multiplet. PySCF catches
+        NotImplementedError from here, which ``want_s2 = False`` uses to skip the measurement.
 
-        Measured, not dmrgscf's exact ``S(S+1)``: with ``sym='u1'`` a spin-contamination
-        diagnostic, with ``sym='su2'`` S(S+1) of the target multiplet. ``CASCI``/``CASSCF`` call this and print
-        ``ss[0]``; ``UCASCI`` only checks that the method *exists* and then computes
-        ⟨S²⟩ itself from ``make_rdm12s`` with the alpha/beta MO overlap. PySCF catches
-        ``NotImplementedError`` from here, which is what ``want_s2 = False`` uses to
-        opt out of the extra measurement pass.
+        Args:
+            civec: The token `kernel` returned; the list of all tokens gives the weighted
+                averages, as PySCF's state-average wrapper does.
+            norb: Ignored; the session holds the state.
+            nelec: Ignored.
+
+        Returns:
+            ``(ss, multiplicity)`` with ``ss`` = ⟨S²⟩ and ``multiplicity`` = 2S+1.
+
+        Raises:
+            NotImplementedError: ``want_s2`` is False.
+            RuntimeError: No state is retained.
         """
         if not self.want_s2:
             raise NotImplementedError("<S^2> measurement disabled (want_s2 = False)")
@@ -1331,55 +1275,43 @@ class DMRGCI(lib.StreamObject):
 
     # ------------------------------------------------- entanglement diagnostics
     #
-    # Not part of the fcisolver contract — PySCF never calls these, so they take no
-    # `(state, norb, nelec)` and are plain passthroughs. Types and conventions are the
-    # engine's, per docs/content/docs/api.mdx.
-    #
-    # shared caveat: all three describe whatever state the sweep retained and have no
-    # self-check of their own. A wrong retained state can inflate the entanglement
-    # picture many times over while every structural invariant (non-negativity, zero
-    # MI diagonal, MI symmetry, S1 <= ln 4) holds. Run `analysis.rdm_energy_residual`
-    # before an ordering or active-space decision; a value of exactly ln 2 = 0.693147
-    # — an occupation pinned at ½ — is the fingerprint of a scrambled state.
+    # Not part of the fcisolver contract: passthroughs to the engine (docs/content/docs/api.mdx).
 
     def orbital_entropy(self) -> np.ndarray:
-        """Single-orbital von-Neumann entropies per SPATIAL orbital (nats), `norb` values.
+        """Single-orbital von Neumann entropies of the spatial orbitals, in nats.
 
-        Bounded by ln 4 (four states per spatial orbital). Zero for a single
-        determinant, so these are a measure of how multireference each orbital is.
+        Returns:
+            ``norb`` values, each between 0 and ln 4.
         """
         return np.asarray(self._session().orbital_entropy(), dtype=float)
 
     def spin_orbital_entropy(self) -> np.ndarray:
-        """Single-orbital entropies per SPIN orbital (nats).
+        """Single-orbital entropies of the spin orbitals, in nats.
 
-        ``2*norb`` values, index ``i*2+s`` with s = 0 for alpha.
+        Each value is the binary entropy of the matching `make_rdm1s` diagonal.
 
-        For any number-conserving state the one-spin-orbital reduced density matrix is
-        `diag(1-n, n)`, so each value must equal the binary entropy of the matching
-        `make_rdm1s` diagonal — which makes this the one place the entropy pass and the
-        RDM pass can be checked against each other, and so the check that the entropy code
-        itself is faithful.
+        Returns:
+            ``2*norb`` values, index ``2*i + s`` with s = 0 for alpha.
         """
         return np.asarray(self._session().spin_orbital_entropy(), dtype=float)
 
     def mutual_information(self, spin_orbital: bool = False) -> np.ndarray:
-        """Orbital-pair mutual information `I_pq = 1/2 (S1_p + S1_q - S2_pq)`, nats.
+        """Orbital-pair mutual information ``I_pq = 1/2 (S1_p + S1_q - S2_pq)``, in nats.
 
-        `norb x norb` over spatial orbitals with a zero diagonal (the Block2/QCMaquis
-        convention), or `2*norb x 2*norb` with ``spin_orbital=True``. The usual
-        consumer is an orbital-ordering or active-space analysis; the spatial version
-        costs an extra exact pass over renormalized transition operators, the
-        spin-orbital one is assembled from the RDMs.
+        The spatial version takes an extra measurement pass; the spin-orbital one comes from the
+        RDMs.
+
+        Args:
+            spin_orbital: Over spin orbitals instead of spatial ones.
+
+        Returns:
+            ``norb x norb`` with a zero diagonal (the Block2/QCMaquis convention), or
+            ``2*norb x 2*norb`` with ``spin_orbital=True``.
         """
         return self._session().mutual_information(spin_orbital=spin_orbital)
 
-    # Deliberately NOT defined, because PySCF probes them with getattr and a stub
-    # that raises would pass the truthiness guard and then crash uncaught:
-    #   absorb_h1e, contract_2e, pspace_size   -> their absence is what routes
-    #       CASSCF away from dense CI algebra (mc1step.py:1118, umc1step.py:704)
-    #   transform_ci_for_orbital_rotation      -> canonicalize()/cas_natorb_() fall
-    #       back to re-running CASCI (an extra DMRG run; casci.py:348)
-    #   large_ci, states_*                     -> analyze() skips those sections
-    # And not implemented at all: trans_rdm1/12, make_rdm123/rdm3/rdm4,
-    # nevpt_intermediate (so mrpt.NEVPT is unavailable).
+    # Left undefined because PySCF probes for them with getattr:
+    #   absorb_h1e, contract_2e, pspace_size: keeps CASSCF out of dense CI
+    #   transform_ci_for_orbital_rotation: canonicalize() re-runs CASCI instead
+    #   large_ci, states_*: analyze() skips those sections
+    # Not implemented: trans_rdm1/12, 3- and 4-RDMs, nevpt_intermediate (no NEVPT2).

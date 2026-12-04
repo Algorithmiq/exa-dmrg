@@ -30,20 +30,17 @@ __all__ = ["rdm_energy_residual"]
 
 
 def rdm_energy_residual(mc: CASObject) -> float:
-    """``|E_reconstructed - E|`` from the measured RDMs — the oracle-free self-consistency check.
+    """``|E_rdm - E|``, with ``E_rdm = sum h.gamma + 1/2 sum g.Gamma + ecore`` from the measured RDMs.
 
-    ``Sum h.gamma + 1/2 Sum g.Gamma + ecore == E`` is a documented engine invariant, and needs no reference
-    wavefunction — which is what makes it usable where no oracle exists. The unrestricted path
-    never spin-traces (``UCASSCF`` uses ``make_rdm12s`` exclusively), so both conventions are
-    here; in the spin-resolved expression the ab block carries coefficient 1, not ½, because
-    Γ_ba is its transpose.
+    Detects a retained state that is not the eigenstate whose energy was reported. A trapped
+    sweep is self-consistent, so it stays at O(dw). Unrestricted runs use the spin-resolved
+    RDMs, where the ab block has coefficient 1 because Gamma_ba is its transpose.
 
-    It detects a retained MPS that is a different eigenstate from the one whose energy was
-    reported, which the energy alone cannot show. It does NOT detect a trap, a sweep converged
-    to a non-global fixed point: a trapped state is perfectly self-consistent, so the residual
-    stays at O(dw). Worth stating, since this is the recommended oracle-free check everywhere
-    else. (tests/_common.py carries a parallel implementation, kept separate so the test
-    infrastructure stays standalone.)
+    Args:
+        mc: a finished CASSCF or CASCI object with a `DMRGCI` solver.
+
+    Returns:
+        The residual, in Hartree.
     """
     sol, norb = mc.fcisolver, mc.ncas
     h1e, ecore = mc.get_h1eff()

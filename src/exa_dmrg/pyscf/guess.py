@@ -17,9 +17,9 @@
 The pyscf-facing layer above `exa_dmrg.state.ci`: runs (U)CISD on the active-space Hamiltonian and
 recognizes the forms a caller may pass as ``DMRGCI.ci_guess`` / PySCF's ``ci0``.
 
-Everything except an already-built MPS is funnelled through the determinant list, so an
-internal CISD and an external SCI solver share every line below. See `docs/content/docs/pyscf.mdx`
-@sec-ciguess for the user-facing description.
+Everything except an already-built MPS goes through a determinant list, so an internal CISD and
+an external SCI solver take the same path. User documentation: `docs/content/docs/pyscf.mdx`,
+``#sec-ciguess``.
 """
 
 from __future__ import annotations
@@ -81,10 +81,14 @@ def _looks_like_dets(x: object) -> bool:
 def looks_like_ci_guess(x: object) -> bool:
     """Is ``x`` something `build_trial` can use?
 
-    Applied to PySCF's ``ci0`` only, never to the ``ci_guess`` attribute: an explicit attribute
-    is user intent and may fail loudly, while ``ci0`` is whatever CASSCF hands back — for this
-    solver, a `RootToken` or a list of them, which are no guess. Anything unrecognized there must
-    be ignored rather than rejected, or ``ci_guess`` would be unusable underneath CASSCF.
+    Applied to PySCF's ``ci0`` only, never to ``ci_guess``: CASSCF passes the solver's own
+    `RootToken` back as ``ci0``, which must be ignored rather than rejected.
+
+    Args:
+        x: The candidate.
+
+    Returns:
+        True for a form `build_trial` takes (or rejects with a hint), False for anything else.
     """
     if x is None or isinstance(x, RootToken) or is_token_list(x):
         return False
@@ -93,7 +97,7 @@ def looks_like_ci_guess(x: object) -> bool:
         return True
     if isinstance(x, np.ndarray):
         return x.ndim >= 2
-    # Raw triples still count as recognized so that `build_trial` can say what to do with them.
+    # Isometry dicts count, so `build_trial` can reject them with a hint.
     return _looks_like_isometries(x) or _looks_like_dets(x)
 
 
@@ -101,16 +105,14 @@ def looks_like_ci_guess(x: object) -> bool:
 
 
 def _cas_mean_field(h: H1e, g: ERI, norb: int, nelec: tuple[int, int]) -> SCF:
-    """A PySCF mean-field carrying the ACTIVE-SPACE Hamiltonian, in the SITE orbital basis.
+    """A PySCF mean field of the active-space Hamiltonian, never iterated, ``mo_coeff`` the identity.
 
-    ``pyscf.tools.fcidump.to_scf``'s idiom, never iterated: ``mo_coeff`` stays the identity
-    because the MPS sites ARE the active orbitals. So the caller must build this BEFORE any
-    Fiedler permutation and permute the determinants afterwards.
+    Build it in the incoming orbital order, before any reordering; the determinants are permuted
+    afterwards.
 
-    Unrestricted integrals go through a doubled AO space — block A the alpha orbitals, block B the
-    beta ones, ERI zero except ``AAAA = g_aa``, ``BBBB = g_bb``, ``AABB = g_ab`` and its
-    transpose. UCISD gets every block it asks for, and the alpha-beta exchange block it must never see
-    is structurally absent. Costs 16x the ERI storage: megabytes for an active space.
+    Unrestricted integrals go through a doubled AO space: alpha orbitals in the first block, beta
+    in the second, ERI zero except ``AAAA = g_aa``, ``BBBB = g_bb``, ``AABB = g_ab`` and its
+    transpose, so there is no alpha-beta exchange block.
     """
     na, nb = nelec
     unrestricted = isinstance(h, tuple)
@@ -158,8 +160,7 @@ def _cas_mean_field(h: H1e, g: ERI, norb: int, nelec: tuple[int, int]) -> SCF:
         mf.mo_coeff = eye
         mf.mo_occ = np.array([2.0] * na + [0.0] * (norb - na))
         mf.mo_energy = np.diag(mf.get_fock())
-    # Never iterated, so e_tot is unset and CISD reports `mf.e_tot + e_corr` — the determinants
-    # would be right and the energy short by the whole reference energy.
+    # Never iterated, so set e_tot: CISD reports `mf.e_tot + e_corr`.
     mf.e_tot = mf.energy_tot()
     return mf
 
@@ -175,9 +176,8 @@ def _cas_cisd_dets(
 ) -> DetList:
     """(U)CISD of the active-space Hamiltonian → ``[((alpha_str, beta_str), coeff), ...]``.
 
-    The same format an external solver would hand in, so nothing downstream knows where the
-    guess came from. Never materializes a dense FCI vector. The list is in the incoming orbital
-    order; `build_trial` permutes it into site order.
+    The format an external solver hands in. No dense FCI vector is built. The list is in the
+    incoming orbital order; `build_trial` permutes it into site order.
     """
     mf = _cas_mean_field(h, g, norb, nelec)
     myci = (
@@ -194,8 +194,7 @@ def _cas_cisd_dets(
                 "ci_guess = cisd: the internal CISD did not converge; the trial from it "
                 "anyway, but the guess may be poor"
             )
-        # The aufbau reference is an assumption about the incoming orbital order, so measure it
-        # rather than trust it.
+        # Check that the aufbau reference dominates in this orbital order.
         ref = abs(dets[0][1]) if dets else 0.0
         log.debug(
             "ci_guess = cisd: E = %.10f, %d determinants, |c_max| = %.4f",
@@ -229,26 +228,34 @@ def build_trial(  # noqa: C901
     comm: Comm | None = None,
     log: Logger | None = None,
 ) -> tuple[Mps | None, int | None, float]:
-    """``guess`` → an `Mps` for `Dmrg.trial_mps`, or None for ``'off'``.
+    """Turn a CI starting guess into an `Mps` for `Dmrg.trial_mps`.
 
-    ``guess`` is ``'cisd'``, a determinant list in either encoding, a dense CI vector or
-    ``SCIvector``, or an `Mps` (returned as is: it is already in site order and sector-labelled,
-    so permuting it here would be wrong twice over).
+    Collective when ``comm`` is given: the guess is checked on every rank first, and CISD runs on
+    rank 0 with its determinants (or its failure) broadcast.
 
-    ``order`` is the site permutation, and applying it is not optional — determinants name
-    orbitals, an MPS names sites. `Mps.from_ci` carries the fermionic sign with it;
-    skipping it leaves every dimension correct and every site describing the wrong orbital.
+    Args:
+        guess: ``'off'``/None, ``'cisd'``, a determinant list in either encoding, a dense CI
+            vector or ``SCIvector``, or an `Mps` (returned as is, already in site order).
+        h: One-electron integrals of the active space.
+        g: Two-electron integrals of the active space.
+        norb: Number of active orbitals.
+        nelec: ``(n_alpha, n_beta)``.
+        Dmax: Bond dimension of the trial; None for no cap.
+        tol: Cut on the determinants derived here (from CISD or a CI vector); a list passed in
+            is kept whole.
+        max_dets: Keep at most this many determinants, largest ``|c|`` first.
+        order: Site permutation, site k holding orbital ``order[k]``, applied to the determinants.
+        comm: Communicator of the solve, or None when serial.
+        log: Logger for the CISD diagnostics.
 
-    ``tol`` cuts the determinants this function derives — from CISD, or from a CI vector. A
-    determinant list passed in directly is kept whole, so nothing the caller chose to include
-    is dropped.
+    Returns:
+        ``(mps, ndet, discarded_weight)``. ``mps`` is None for ``'off'``; ``ndet`` is None for a
+        pre-built `Mps`.
 
-    Collective when ``comm`` is given: ``guess`` is validated on every rank BEFORE anything
-    rank-dependent, since a raise on rank 0 alone is a hang rather than an error. A CISD that
-    fails on rank 0 is broadcast as a failure for the same reason, and every rank raises.
-
-    Returns ``(mps, ndet, discarded_weight)``; ``ndet`` is None for a pre-built `Mps`, which was
-    not converted here.
+    Raises:
+        TypeError: ``guess`` is a raw isometry dict.
+        ValueError: ``guess`` is an unknown string.
+        RuntimeError: CISD failed on rank 0.
     """
     if guess is None or (isinstance(guess, str) and guess.lower() == "off"):
         return None, None, 0.0
@@ -268,17 +275,14 @@ def build_trial(  # noqa: C901
 
     from_caller = False
     if isinstance(guess, str):
-        # CISD is an iterative solve, so rank 0's is everyone's — ranks given different guesses
-        # build different bases, and Allreducing a partial sigma across those is silent
-        # nonsense. `trial_mps` checksums what it is given, and this keeps that a backstop
-        # rather than the common case. The determinants travel: an MPS at M = 1000 is gigabytes.
+        # CISD runs on rank 0 and its determinants are broadcast, so every rank builds the same
+        # trial.
         if comm is None:
             dets = _cas_cisd_dets(
                 h, g, norb, nelec, tol=tol, max_dets=max_dets, log=log
             )
         else:
-            # The failure has to travel too. Raising on rank 0 alone leaves every other rank
-            # waiting in this bcast for a message that is never sent.
+            # Send a failure too, or the other ranks hang in bcast.
             sent = None
             if comm.Get_rank() == 0:
                 try:
@@ -297,13 +301,11 @@ def build_trial(  # noqa: C901
         dets = guess if isinstance(guess, tuple) else list(guess)
         from_caller = True
     else:
-        # Derived per rank rather than broadcast: a pure function of a value the caller already
-        # set identically everywhere, so computing it locally keeps any error in it collective.
-        # asanyarray keeps an SCIvector, and its strings, as it is.
+        # Derived on every rank from the caller's identical input, so an error raises
+        # everywhere. asanyarray keeps an SCIvector, and its strings, as it is.
         dets = ci_to_dets(np.asanyarray(guess), norb, nelec, tol=tol)
 
-    # `tol` is the cut on determinants this function derived. A list the caller passed in is
-    # theirs, and dropping entries below 1e-8 from it would discard coefficients they chose.
+    # `tol` cuts only derived determinants; a caller's list is kept whole.
     mps = Mps.from_ci(
         dets,
         norb,
