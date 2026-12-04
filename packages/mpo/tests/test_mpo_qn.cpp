@@ -13,53 +13,70 @@
 // limitations under the License.
 
 #include <array>
-#include <cstdio>
+#include <cstddef>
+
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include "mpo/core/fcidump.hpp"
 #include "mpo/core/site.hpp"
 #include "mpo/mpo.hpp"
-#include "test_util.hpp"
+#include "test_support.hpp"
 
 using namespace mpo;
 
-// Verifies that the compressed QC-MPO carries consistent quantum numbers on its
-// bonds: sizes match, bonds agree across tensors, the boundaries are vacuum, and
-// every nonzero operator block respects q_out - q_in = q_right - q_left.
-int main(int argc, char** argv) {
-    const std::array<SZ, 4> pq = {SZ(0, 0), SZ(1, 1), SZ(1, -1), SZ(2, 0)};
+// The quantum numbers on the bonds of the compressed QC MPO.
 
-    for (int k = 1; k < argc; ++k) {
-        const FCIDUMP fd = read_fcidump(argv[k]);
-        const MPO H = build_qc_mpo(fd);
-        const int K = H.size();
+TEST_CASE("the boundary bonds of the QC MPO are vacuum") {
+    const char* name = GENERATE("h2_sto3g.fcidump", "h4_sto3g.fcidump");
+    CAPTURE(name);
+    const FCIDUMP fd = read_fcidump(exa_dmrg_test::data_file(name));
+    const MPO H = build_qc_mpo(fd);
+    CHECK(H.tensors.front().left_q.size() == 1);
+    CHECK(H.tensors.front().left_q[0] == SZ(0, 0));
+    CHECK(H.tensors.back().right_q.size() == 1);
+    CHECK(H.tensors.back().right_q[0] == SZ(0, 0));
+}
 
-        CHECK(H.tensors.front().left_q.size() == 1);
-        CHECK(H.tensors.front().left_q[0] == SZ(0, 0));
-        CHECK(H.tensors.back().right_q.size() == 1);
-        CHECK(H.tensors.back().right_q[0] == SZ(0, 0));
-
-        for (int s = 0; s < K; ++s) {
-            const MPOTensor& t = H.tensors[s];
-            CHECK(static_cast<int>(t.left_q.size()) == t.dl);
-            CHECK(static_cast<int>(t.right_q.size()) == t.dr);
-
-            // Bond agreement between neighbouring tensors.
-            if (s + 1 < K) {
-                CHECK(t.right_q.size() == H.tensors[s + 1].left_q.size());
-                for (std::size_t b = 0; b < t.right_q.size(); ++b)
-                    CHECK(t.right_q[b] == H.tensors[s + 1].left_q[b]);
-            }
-
-            // Quantum-number conservation of each nonzero op block.
-            for (const auto& [key, op] : t.ops) {
-                const SZ want = t.right_q[key.second] - t.left_q[key.first];
-                for (int so = 0; so < 4; ++so)
-                    for (int si = 0; si < 4; ++si)
-                        if (op(so, si) != 0.0)
-                            CHECK(pq[so] - pq[si] == want);
+TEST_CASE("the bond quantum numbers match the bond dimensions and agree between neighbours") {
+    const char* name = GENERATE("h2_sto3g.fcidump", "h4_sto3g.fcidump");
+    CAPTURE(name);
+    const FCIDUMP fd = read_fcidump(exa_dmrg_test::data_file(name));
+    const MPO H = build_qc_mpo(fd);
+    const int K = H.size();
+    for (int s = 0; s < K; ++s) {
+        CAPTURE(s);
+        const MPOTensor& t = H.tensors[s];
+        CHECK(static_cast<int>(t.left_q.size()) == t.dl);
+        CHECK(static_cast<int>(t.right_q.size()) == t.dr);
+        if (s + 1 < K) {
+            CHECK(t.right_q.size() == H.tensors[s + 1].left_q.size());
+            for (std::size_t b = 0; b < t.right_q.size(); ++b) {
+                CAPTURE(b);
+                CHECK(t.right_q[b] == H.tensors[s + 1].left_q[b]);
             }
         }
-        std::printf("%-24s QN-consistent MPO, bond=%d\n", argv[k], mpo_max_bond(H));
     }
-    return dmrg_test::summary();
+}
+
+TEST_CASE("every nonzero block of the QC MPO conserves the quantum numbers") {
+    const char* name = GENERATE("h2_sto3g.fcidump", "h4_sto3g.fcidump");
+    CAPTURE(name);
+    const FCIDUMP fd = read_fcidump(exa_dmrg_test::data_file(name));
+    const std::array<SZ, 4> pq = {SZ(0, 0), SZ(1, 1), SZ(1, -1), SZ(2, 0)};
+    const MPO H = build_qc_mpo(fd);
+    for (int s = 0; s < H.size(); ++s) {
+        CAPTURE(s);
+        const MPOTensor& t = H.tensors[s];
+        // q_out - q_in = q_right - q_left
+        for (const auto& [key, op] : t.ops) {
+            const SZ want = t.right_q[key.second] - t.left_q[key.first];
+            for (int so = 0; so < 4; ++so)
+                for (int si = 0; si < 4; ++si)
+                    if (op(so, si) != 0.0) {
+                        CAPTURE(key.first, key.second, so, si);
+                        CHECK(pq[so] - pq[si] == want);
+                    }
+        }
+    }
 }
