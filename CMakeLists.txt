@@ -40,7 +40,7 @@ option(EXA_DMRG_USE_CUDA "Build the cuBLAS GPU backend" ON)
 include(CheckLanguage)
 check_language(CUDA)
 # "native" builds for the GPU in this machine; override for a different target (e.g. an A100 container
-# built on another host: -DEXA_DMRG_CUDA_ARCH=80; Hopper: 90). See exa_dmrg.def.
+# built on another host: -DEXA_DMRG_CUDA_ARCH=80; Hopper: 90).
 set(
   EXA_DMRG_CUDA_ARCH
   "native"
