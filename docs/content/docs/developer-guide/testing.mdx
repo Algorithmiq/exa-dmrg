@@ -108,8 +108,10 @@ To change a tier, edit the matrices at the top of the script of the job `plan` i
 <Caption>
 
 A pull request through CI. Green boxes run on the free hosted runners, orange ones on the billed
-GPU runner. A stacked pull request runs lint and the fast tier only, until the pull request below
-it merges and its base becomes `main`. The merge queue runs the full tier, on the GPU too when the
+GPU runner. A pull request based on `main` runs the GPU tests when it changes the device code or
+carries the label `run-gpu`, one based on a release branch always, a draft never. A stacked pull
+request runs lint and the fast tier only (and the GPU tests with `run-gpu`), until the pull
+request below it merges and its base becomes `main`. The merge queue runs the full tier, on the GPU too when the
 code that the GPU job tests changes, and gates the merge; the push to `main` that follows runs no
 GPU job. The nightly runs skip when the last one passed on the same commit of `main`, except on
 Mondays.

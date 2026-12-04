@@ -35,8 +35,7 @@
     },
     {
       "id": "review",
-      "label": "Review",
-      "variant": "exception"
+      "label": "Review"
     },
     {
       "id": "queue",
@@ -88,15 +87,24 @@
       "id": "slow",
       "lane": "pr",
       "col": 2,
-      "type": "cloud",
+      "type": "backend",
       "label": "Based on main",
-      "sublabel": "GPU fast tier, QA, wheels",
+      "sublabel": "QA, wheels",
       "tag": "when their code changes"
+    },
+    {
+      "id": "gpu",
+      "lane": "pr",
+      "col": 3,
+      "type": "cloud",
+      "label": "GPU tests",
+      "sublabel": "fast tier",
+      "tag": "not on a draft"
     },
     {
       "id": "approval",
       "lane": "review",
-      "col": 3,
+      "col": 4,
       "type": "security",
       "label": "Approval",
       "sublabel": "one reviewer"
@@ -174,6 +182,22 @@
       "to": "approval",
       "label": "green",
       "variant": "emphasis"
+    },
+    {
+      "id": "e-gpu",
+      "from": "slow",
+      "to": "gpu",
+      "label": "device code or run-gpu",
+      "variant": "dashed",
+      "role": "branch"
+    },
+    {
+      "id": "e-gpu-green",
+      "from": "gpu",
+      "to": "approval",
+      "label": "green",
+      "variant": "dashed",
+      "role": "branch"
     },
     {
       "id": "e-queue",
