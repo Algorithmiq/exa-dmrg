@@ -21,7 +21,7 @@ set, a real solve runs, and the result is checked against what the gate PROMISES
 
 Two promises, and they are not the same strength:
 
-  * SAME MATH, different storage or schedule (`ooc`, `ab_offload`, `form_resident`,
+  * SAME MATH, different storage or schedule (`ooc`, `ab_offload`, `sync_io`, `form_resident`,
     `no_compshell`, a 1-rank `comm`). The
     repo's invariant is that these are BIT-IDENTICAL, not merely close, so that is what is
     asserted — `==` on the energy, exact 0 on the RDMs. A tolerance here would let a real
@@ -167,6 +167,13 @@ class TestSameMathGatesAreBitIdentical(unittest.TestCase):
         # auto-ON under gpu+ooc, so this pair is the offload's real A/B
         self.assert_bit_identical(
             self.case(ooc=True, tuning={"ab_offload": 0}), "ooc + ab_offload=0"
+        )
+
+    def test_sync_io_matches_overlapped_transfers(self):
+        # gpu+ooc turns the A/B offload on, so the synchronous spill read-back, the context
+        # upload and the park all run
+        self.assert_bit_identical(
+            self.case(ooc=True, tuning={"sync_io": True}), "ooc + sync_io"
         )
 
     def test_rolling_forming_matches_resident(self):

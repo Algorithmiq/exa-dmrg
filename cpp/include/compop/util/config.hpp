@@ -166,6 +166,11 @@ struct Config {
     // before it runs. -1 = one block's spill, at most half the host memory the rank has left, 0 = off, N = at most N
     // bytes (the rest is read at the hydration).
     long ab_prefetch_bytes = -1;
+    // COMPOP_SYNC_IO: the out-of-core files and the copies around them without overlap. The files go through plain file
+    // streams, the A/B spill is read back one operator at a time and uploaded block by block with synchronous copies,
+    // there is no read-ahead, every rank keeps its own truncation matrices, and the upload of the operand context and
+    // the park of the stash use synchronous copies. For machines where the overlapped transfers are not stable.
+    bool sync_io = false;
     // COMPOP_FORM_CACHE_BYTES: host cache of the complementary operators that a rolling plan forms inside every apply.
     // The set is a function of the bond, so the first apply keeps a copy and the later ones copy it back instead of
     // forming it again. -1 = an eighth of this rank's share of the host's memory (8 GiB when it cannot be read), 0 =

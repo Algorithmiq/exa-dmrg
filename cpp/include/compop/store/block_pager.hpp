@@ -55,7 +55,10 @@ struct AbPrefix {
 class BlockPager {
 public:
     // Creates "<scratch_root>/compop_ooc_<host>_<pid>_<token>/". Throws if the directory cannot
-    // be created. `sym` is the run's mode, the one its blocks are written and read in.
+    // be created. `sym` is the run's mode, the one its blocks are written and read in. Under
+    // Config::sync_io (read here) the files go through plain file streams, load_ab_device reads one
+    // operator at a time and uploads its blocks with synchronous copies, and every rank keeps its
+    // own truncation matrices.
     BlockPager(const std::string& scratch_root, SymMode sym);
     ~BlockPager();
     BlockPager(const BlockPager&) = delete;
@@ -129,11 +132,19 @@ private:
     SymMode sym_;
     std::string root_dir_; // rank 0's directory once the truncation matrices are shared, else empty
     bool root_writer_ = true;
+    bool sync_io_ = false;                                   // Config::sync_io
     std::atomic<bool> ab_fp32_{false};                       // the A/B spill's values as float
     mutable std::mutex ids_mu_;                              // the asynchronous front-end saves on its own thread
     mutable std::map<std::pair<char, int>, BlockId> ids_;    // the identity of each saved block
     mutable std::map<std::pair<char, int>, BlockId> ab_ids_; // the block each A/B spill belongs to
     void check_ab_owner(char side, int idx, const RenormBlock& b) const;
+    // load_ab_device under sync_io.
+    std::size_t load_ab_device_sync(char side,
+                                    int idx,
+                                    RenormBlock& b,
+                                    GpuBondCtx& reg,
+                                    double* dev,
+                                    std::size_t cursor) const;
     std::string path(char side, int idx) const;
     std::string path(const std::string& tag, int idx) const;
     static bool shared_tag(const std::string& tag) { return tag == "Cs" || tag == "Ce"; }
