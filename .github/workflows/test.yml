@@ -329,7 +329,9 @@ jobs:
       contents: read
     outputs:
       any: ${{ steps.detect.outputs.any }}
-      # the GPU backend itself: a pull request that changes it runs the GPU tests without the label
+      # the engine's code and its CMake build: much of the engine takes another path on a GPU, which
+      # the CPU jobs never take, so a pull request that changes them runs the GPU tests without the
+      # label
       device: ${{ steps.detect.outputs.device }}
     steps:
       - name: Check out repository
@@ -362,7 +364,7 @@ jobs:
             any=true
           fi
           echo "any=$any" | tee -a "$GITHUB_OUTPUT"
-          device_re='^cpp/(src|include)/compop/backend/gpu/|^cpp/include/compop/backend/[^/]+$|\.(cu|cuh)$'
+          device_re='^(cpp|cmake)/|(^|/)CMakeLists\.txt$|^CMakePresets\.json$|\.(cu|cuh)$'
           device=false
           if [ "$changed" = all ] || grep -qE "$device_re" <<< "$changed"; then
             device=true

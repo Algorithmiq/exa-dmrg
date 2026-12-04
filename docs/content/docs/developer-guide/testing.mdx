@@ -108,7 +108,7 @@ To change a tier, edit the matrices at the top of the script of the job `plan` i
 <Caption>
 
 A pull request through CI. Green boxes run on the free hosted runners, orange ones on the billed
-GPU runner. A pull request based on `main` runs the GPU tests when it changes the device code or
+GPU runner. A pull request based on `main` runs the GPU tests when it changes the engine's code or
 carries the label `run-gpu`, one based on a release branch always, a draft never. A stacked pull
 request runs lint and the fast tier only (and the GPU tests with `run-gpu`), until the pull
 request below it merges and its base becomes `main`. The merge queue runs the full tier, on the GPU too when the
@@ -126,7 +126,7 @@ something new:
 | | Pull request based on `main` or `release/X.Y` | Stacked pull request | Merge queue |
 |---|---|---|---|
 | Lint, the tests of the fast tier | yes | yes | full tier |
-| Tests on a GPU (`test.yml`) | when the code it tests changes and the pull request changes the device code, is labelled `run-gpu` or is based on `release/X.Y`; never on a draft | only with `run-gpu` | when the code it tests changes |
+| Tests on a GPU (`test.yml`) | when the code it tests changes and the pull request changes the engine's code, is labelled `run-gpu` or is based on `release/X.Y`; never on a draft | only with `run-gpu` | when the code it tests changes |
 | Sanitizers, clang-tidy (`qa.yml`) | when the C++ code changes | no | no |
 | SonarQube (`qa.yml`) | when the Python or the C++ code changes | no | no |
 | Coverage (`qa.yml`) | no | no | no: on `main` after the merge |
@@ -141,10 +141,18 @@ them, and the releases build and test them all again
 (see [Release wheels](/developer-guide/cpp#release-wheels)).
 
 The GPU runners are the only ones that cost minutes, so a pull request based on `main` runs the
-GPU tests only when it changes the device code (`cpp/src/compop/backend/gpu/`, the headers of
-`cpp/include/compop/backend/`, `*.cu` and `*.cuh` files). Otherwise the merge queue's full tier
-is their first run, and a GPU failure takes the pull request out of the queue. When a change can
-break on the device without touching that code, ask for the GPU tests with the label `run-gpu`:
+GPU tests only when it changes the engine's code: anything in `cpp/` (the engine, its bindings
+and its C++ tests), the CMake files (`cmake/`, `CMakeLists.txt`, `CMakePresets.json`) and the
+`*.cu` and `*.cuh` files. Much of the engine takes another path on a GPU (what stays resident on
+the device, what is formed there, how the memory of the device is planned), and the CPU jobs
+never take it. For the other pull requests the merge queue's full tier is the first GPU run: a
+failure there takes the pull request out of the queue, and the groups queued behind it run again
+without it.
+
+When a change can behave differently on the device without touching the engine's code, its
+author asks for the GPU tests with the label `run-gpu`, and a reviewer can ask for them too. The
+tests of some features run only on a GPU (excited states, state averaging, several roots, the
+export and the overlap of an MPS): a change to these features needs the label.
 
 ```bash
 gh pr edit <number> --add-label run-gpu
@@ -154,6 +162,14 @@ Adding the label starts a run; while it stays on, every push runs the GPU tests 
 and of `build.yml` when the packaging changes. Remove it when you no longer need them. A draft
 runs no GPU test: marking it ready for review starts them. Re-running an old run doesn't pick up
 the label, since it replays the original event.
+
+A pull request that changes the engine's code also comes with the summary of a full run of the
+tests (`just test`) on a production GPU, such as a GH200 or an A100: the commit, the GPU and how
+many tests passed and failed, for example "788dc67 on a GH200: 1354 passed, 1 xfailed". A T4 says
+little about those GPUs. CI can't check that the run happened, so this is an agreement, not a
+check; the pull request template has a box for it. Without such a GPU at hand, for a change away
+from the device (the PySCF interface, the host paths), the T4 run, with `run-gpu` or in the merge
+queue, is the record.
 
 The nightly runs (`test.yml` at 02:23 UTC, `build.yml` at 03:41) use CI minutes. Each one is skipped when
 the last nightly run of the same workflow passed on the same commit of `main`, except on Mondays:

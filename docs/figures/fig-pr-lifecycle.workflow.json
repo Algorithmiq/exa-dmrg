@@ -187,7 +187,7 @@
       "id": "e-gpu",
       "from": "slow",
       "to": "gpu",
-      "label": "device code or run-gpu",
+      "label": "engine code or run-gpu",
       "variant": "dashed",
       "role": "branch"
     },

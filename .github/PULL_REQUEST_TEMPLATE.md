@@ -19,6 +19,7 @@
 - [ ] Tests added or updated to cover the changes
 - [ ] Documentation updated (docstrings, `docs/`, `README.md`) if needed
 - [ ] `just lint` passes
+- [ ] Engine change (`cpp/`, CMake files): the summary of a full test run on a production GPU (commit, GPU, passed and failed) is in a comment
 - [ ] Bug fix for the current release: add the `backport` label (or ask a maintainer to)
 
 ## AI/LLM disclosure
