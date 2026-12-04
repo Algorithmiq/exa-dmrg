@@ -58,6 +58,10 @@ def _install(
     _sync_micro_(mc)
     if _is_unrestricted(mc):  # after _sync_macro_, so it logs the synchronized orbitals
         mc.__class__ = _mixed(type(mc), _SpinSquareLogged)
+    # UCASSCF runs mc1step.rotate_orb_cc, which reads scale_restoration when a step leaves
+    # the trust region, but only the restricted class defines it.
+    if hasattr(mc, "rotate_orb_cc") and not hasattr(mc, "scale_restoration"):
+        mc.scale_restoration = mcscf.mc1step.CASSCF.scale_restoration
     # CASSCF inherits the SCF's chkfile (a NamedTemporaryFile that is deleted with
     # the SCF object); move off it so the MCSCF result survives. CASCI/UCASCI have
     # no chkfile attribute at all and UCASSCF defaults it to None — hence getattr.

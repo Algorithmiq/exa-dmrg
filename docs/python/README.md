@@ -196,13 +196,15 @@ cover what PySCF does *after* the CI solve — `cas_natorb`, `canonicalize`, `an
 `as_scanner`, `density_fit`, `frozen`, `get_grad` — all of them fed by our RDMs, none of
 them failing loudly when a convention drifts. Four things that file records:
 
-* **Four unrestricted surfaces are unimplemented in PySCF itself**, not here:
+* **Five unrestricted gaps are in PySCF itself**, not here:
   `UCASCI.cas_natorb` raises `RuntimeError('TODO: UCAS natural orbitals')`
   (`mcscf/addons.py:785`); `UCASCI` inherits the restricted `canonicalize`, which assumes an
-  int `ncore` and dies on the tuple; `UCASSCF` has no `get_grad` at all; and
+  int `ncore` and dies on the tuple; `UCASSCF` has no `get_grad` at all;
   `UCASSCF.density_fit().kernel()` dies in `mcscf/df.py:307` on `nao, nmo = mo.shape`, which
-  cannot unpack an (α, β) `mo_coeff`. Each is asserted against stock PySCF too, so an upstream
-  fix surfaces as a failure rather than a dead test.
+  cannot unpack an (α, β) `mo_coeff`; and `UCASSCF` runs `mc1step.rotate_orb_cc`, which reads
+  `scale_restoration` when a step leaves the trust region, without defining it, so the run
+  stops with `AttributeError`. `DMRGSCF` sets that one. Each is asserted against stock PySCF
+  too, so an upstream fix surfaces as a failure rather than a dead test.
 * **Density fitting reaches the solver by two routes, and the dispatch order is
   load-bearing.** `mc.density_fit()` and a density-fitted mean field both end at
   `DFCASSCF`/`DFCASCI`, and neither changes what we receive — DF rebuilds the active-space ERI
@@ -450,6 +452,7 @@ mc = DMRGSCF(mf, 8, 8, max_bond=1000).run()  # CASSCF + DMRG
 umf = scf.UHF(mol).run()
 mc = mcscf.UCASSCF(umf, 8, (5, 3))
 mc.fcisolver = DMRGCI(mol, max_bond=1000)
+mc.scale_restoration = 0.5  # PySCF's UCASSCF lacks it; DMRGSCF(umf, ...) sets it
 mc.kernel()
 ```
 
