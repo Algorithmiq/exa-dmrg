@@ -621,5 +621,22 @@ class ScaleRestoration(unittest.TestCase):
         self.assertFalse(hasattr(mc, "scale_restoration"))
 
 
+class ShortcutAttributes(unittest.TestCase):
+    """The attributes the shortcuts add are registered, so PySCF's check_sanity stays quiet."""
+
+    def check(self, mc):
+        mc.stdout = io.StringIO()
+        mc.verbose = 4
+        mc.check_sanity()
+        self.assertNotIn("does not have attributes", mc.stdout.getvalue())
+
+    def test_casci_and_casscf(self):
+        self.check(DMRGCASCI(restricted_mf(), NCAS, NELECAS, max_bond=MAX_BOND))
+        self.check(DMRGSCF(restricted_mf(), NCAS, NELECAS, max_bond=MAX_BOND))
+
+    def test_unrestricted(self):
+        self.check(DMRGCASCI(unrestricted_mf(), U_NCAS, U_NELECAS, max_bond=MAX_BOND))
+
+
 if __name__ == "__main__":
     unittest.main()

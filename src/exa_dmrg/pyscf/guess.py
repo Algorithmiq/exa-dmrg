@@ -191,8 +191,8 @@ def _cas_cisd_dets(
     if log is not None:
         if not myci.converged:
             log.warn(
-                "ci_guess = cisd: the internal CISD did not converge; the trial from it "
-                "anyway, but the guess may be poor"
+                "ci_guess = cisd: the internal CISD did not converge; the trial is built "
+                "from it anyway and may be poor"
             )
         # Check that the aufbau reference dominates in this orbital order.
         ref = abs(dets[0][1]) if dets else 0.0

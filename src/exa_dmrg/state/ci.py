@@ -166,11 +166,8 @@ def as_dets(
             return np.zeros((0, ncas), dtype=np.uint8), np.zeros(0)
         if ncas > _STR_MAX_ORB:
             warnings.warn(
-                f"as_dets: {ncas} orbitals with the (alpha_str, beta_str) determinant encoding. "
-                f"That encoding tops out at 64 orbitals, and at {_STR_MAX_ORB} through PySCF — "
-                "cistring.addrs2str raises for norb >= 64 and make_strings returns occupation "
-                "lists there, so no PySCF-sourced list can be correct at this size. Pass the "
-                "(occ, coeff) occupation form instead, which has no width limit.",
+                f"as_dets: {ncas} orbitals in the (alpha_str, beta_str) encoding, which holds up to "
+                f"64 orbitals and {_STR_MAX_ORB} through PySCF; pass the (occ, coeff) form instead",
                 stacklevel=2,
             )
         a = _occ_from_strings([d[0][0] for d in dets], ncas, "alpha")
