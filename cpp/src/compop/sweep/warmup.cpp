@@ -287,6 +287,8 @@ void Warmup::finish() {
 }
 
 void Warmup::grow(bool sys, int k, RenormBlock& X, bool given) {
+    // The window and the localize change X in place, and the async save of X may still be reading it.
+    store_.wait_saved(sys ? 'L' : 'R', sys ? k - 1 : k + 1);
     std::vector<RenormBlock>& blk = sys ? store_.Lblk : store_.Rblk;
     const BlockC& C = sys ? store_.CsysBc[k] : store_.CenvBc[k];
     const std::vector<int> ext = sys ? complement_orbs(K_, 0, k) : complement_orbs(K_, k, K_ - 1);
