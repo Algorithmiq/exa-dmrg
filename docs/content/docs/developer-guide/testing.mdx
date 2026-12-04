@@ -137,7 +137,9 @@ them, and the releases build and test them all again
 (see [Release wheels](/developer-guide/cpp#release-wheels)).
 
 The nightly runs (`test.yml` at 02:23 UTC, `build.yml` at 03:41) use CI minutes. Each one is skipped when
-`main` hasn't changed since its last successful nightly run; a run by hand (`gh workflow run test.yml`
+the last nightly run of the same workflow passed on the same commit of `main`, except on Mondays:
+once a week they also check what changes outside the repository (uv, the runner images, the
+system packages, the latest Intel MPI of the wheel tests). A run by hand (`gh workflow run test.yml`
 or `build.yml`) always runs. GitHub stops the scheduled workflows of a public repository after 60 days without activity.
 
 Every job has a time limit (`timeout-minutes`). The test jobs have 30 minutes. Raise the limit of `test` in `test.yml` if your tests need more.
