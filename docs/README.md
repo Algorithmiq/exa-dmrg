@@ -17,8 +17,11 @@ docs/
 ```
 
 `public/figures/fig-pr-lifecycle.svg` is an [Archify](https://github.com/tt-a1i/archify) workflow
-diagram drawn from `figures/fig-pr-lifecycle.workflow.json`: `archify finalize workflow` renders the
-JSON to HTML, and its `export-svg.mjs <html> <svg> light` exports the SVG.
+diagram drawn from `figures/fig-pr-lifecycle.workflow.json`, exported by Archify 3.3.2 from `docs/`:
+
+```bash
+archify export-svg workflow figures/fig-pr-lifecycle.workflow.json public/figures/fig-pr-lifecycle.svg --theme light --quality showcase
+```
 
 ## Writing a page
 

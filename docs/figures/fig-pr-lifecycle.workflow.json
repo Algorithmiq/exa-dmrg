@@ -108,7 +108,7 @@
       "type": "cloud",
       "label": "Merge group",
       "sublabel": "full tier, GPU full tier",
-      "tag": "gates All tests"
+      "tag": "GPU when its code changes"
     },
     {
       "id": "mainpush",
@@ -125,7 +125,8 @@
       "col": 4,
       "type": "backend",
       "label": "Nightly check",
-      "sublabel": "new since last green?"
+      "sublabel": "new commit or Monday?",
+      "tag": "or the last run failed"
     },
     {
       "id": "nightrun",
