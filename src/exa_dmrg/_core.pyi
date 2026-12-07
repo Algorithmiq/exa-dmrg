@@ -384,7 +384,7 @@ def fiedler_order(
     ],
 ) -> list[int]:
     """
-    The orbital order reorder='fiedler' and 'fiedler-mi' use: the indices sorted by the Fiedler vector (second-smallest eigenvector) of the Laplacian diag(sum_q I_pq) - I, i.e. column 1 of numpy.linalg.eigh(L)[1] (same row sums, LAPACK dsyevd on the lower triangle). Components within 1e-10 * max|f| of the first of their group are tied and keep ascending index, so the order does not depend on the LAPACK build.
+    The orbital order reorder='fiedler' and 'fiedler-mi' use: the indices sorted by the Fiedler vector (second-smallest eigenvector) of the Laplacian diag(sum_q I_pq) - I, i.e. column 1 of numpy.linalg.eigh(L)[1] (same row sums, LAPACK dsyevd on the lower triangle). Components within 1e-10 * max|f| of the first of their group are tied and keep ascending index, so the order does not depend on the LAPACK build. On `fiedler-mi`, the mutual information of the probe separates equivalent orbitals by about 1e-10 to 1e-8 (N₂/6-31G CAS(10,8) at 2.4 Å), above the tie tolerance, so the order can still differ from build to build; see #177.
     """
 
 @overload

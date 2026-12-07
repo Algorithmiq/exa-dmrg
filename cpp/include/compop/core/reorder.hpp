@@ -84,7 +84,9 @@ inline constexpr double kFiedlerGapTol = 1e-4;
 // does not depend on the build. When (λ2 − λ1)/||L|| or, for n ≥ 3, (λ3 − λ2)/||L|| is below
 // kFiedlerGapTol, with ||L|| = max(|λ1|, |λn|), the Fiedler vector is degenerate and LAPACK picks
 // it: a warning goes to stderr and the order is computed all the same. A zero matrix gives no
-// warning.
+// warning. On `fiedler-mi`, the mutual information of the probe separates equivalent orbitals by
+// about 1e-10 to 1e-8 (N₂/6-31G CAS(10,8) at 2.4 Å), above the tie tolerance, so the order can
+// still differ from build to build; see #177.
 std::vector<int> fiedler_order(const std::vector<double>& interaction, int n);
 
 // Throws std::invalid_argument unless `order` is a permutation of 0..n-1.

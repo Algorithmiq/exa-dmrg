@@ -200,7 +200,7 @@ std::vector<int> fiedler_order(const std::vector<double>& interaction, int n) {
         const double gap_high = N >= 3 ? (w[2] - w[1]) / norm : 1.0;
         if (gap_low < kFiedlerGapTol || gap_high < kFiedlerGapTol) {
             std::fprintf(stderr,
-                         "[compop] WARNING: the Fiedler vector is degenerate or nearly so (one of "
+                         "[compop] warning: the Fiedler vector is degenerate or nearly so (one of "
                          "(lambda2 - lambda1) / ||L|| = %.3e, (lambda3 - lambda2) / ||L|| = %.3e is below %.0e). "
                          "The orbital order may not be reproducible between LAPACK builds\n",
                          gap_low,

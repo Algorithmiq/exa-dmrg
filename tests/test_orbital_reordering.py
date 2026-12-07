@@ -534,7 +534,7 @@ class EngineOrderIsNumpyOrder(unittest.TestCase):
         self.check(h1e, tuple(np.ascontiguousarray(x) for x in eri), "O2 UHF")
 
 
-DEGENERATE_WARNING = "[compop] WARNING: the Fiedler vector is degenerate"
+DEGENERATE_WARNING = "[compop] warning: the Fiedler vector is degenerate"
 
 
 def assert_permutation(order, n):
