@@ -713,6 +713,18 @@ add_test(
   COMMAND
     test_compop_ooc ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump
 )
+# The same with COMPOP_SYNC_IO=1: plain file streams instead of the stream buffer.
+add_test(
+  NAME compop_ooc_sync_io
+  COMMAND
+    test_compop_ooc ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump
+)
+set_tests_properties(
+  compop_ooc_sync_io
+  PROPERTIES
+    ENVIRONMENT
+      "COMPOP_SYNC_IO=1"
+)
 
 # compop UHF: degenerate UHF (alpha=beta) reproduces the restricted energy bit-for-bit (the spin-aware
 # accessor + threading plumbing). Real spin-pairing is checked vs FCI in examples/compop/uhf_check.py.
@@ -1209,6 +1221,19 @@ set_tests_properties(
     ENVIRONMENT
       "${COMPOP_MPI_ENV}"
 )
+# The same with COMPOP_SYNC_IO=1, where every rank keeps its own truncation matrices.
+add_test(
+  NAME compop_ooc_sync_io_mpi2
+  COMMAND
+    ${COMPOP_MPI_GATE} --np 2 --timeout 300 -- $<TARGET_FILE:test_compop_ooc>
+    ${PROJECT_SOURCE_DIR}/tests/data/n2_sto3g.fcidump
+)
+set_tests_properties(
+  compop_ooc_sync_io_mpi2
+  PROPERTIES
+    ENVIRONMENT
+      "${COMPOP_MPI_ENV};COMPOP_SYNC_IO=1"
+)
 # trial_mps validation at 2 ranks. The single-rank gate cannot reach the cross-rank checksum, and
 # that is where a non-finite input is worst: NaN == NaN is false, so `sum == root` fails on every
 # rank at once and it is reported as a rank disagreement, which it is not. Gates both
@@ -1667,6 +1692,7 @@ set_tests_properties(
   twogpu_multinode
   compop_sweep_mpi2
   compop_ooc_mpi2
+  compop_ooc_sync_io_mpi2
   compop_gpu
   compop_gpu_renorm
   gpu_resident
@@ -1713,11 +1739,12 @@ set_property(
       python
 )
 
-# TSan reports a data race in these two, between the out-of-core writer and the warm-up grow
+# TSan reports a data race in these, between the out-of-core writer and the warm-up grow
 # (issues #126 and #127). The TSan test preset leaves out their label until they are fixed.
 set_property(
   TEST
     compop_ooc_mpi2
+    compop_ooc_sync_io_mpi2
     compop_trial_mpi2
   APPEND
   PROPERTY

@@ -220,7 +220,10 @@ The offload moves data and approximates nothing: a run with it produces the same
 run without it. It is active in every out-of-core GPU run, with either symmetry, and
 `ab_offload` = 0 (`COMPOP_AB_OFFLOAD`) switches it off. The read ahead of step 4 holds at most
 the spill of one block and at most half of the host memory the rank has left. The setting
-`ab_prefetch_bytes` sets another limit, and 0 switches the read ahead off.
+`ab_prefetch_bytes` sets another limit, and 0 switches the read ahead off. `sync_io`
+(`COMPOP_SYNC_IO`) switches it off as well and reads the spill one operator at a time, with
+synchronous copies to the device, for machines where reads and copies that overlap are not
+stable.
 
 <Callout title="In the code">
 
