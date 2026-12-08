@@ -62,11 +62,31 @@ inline constexpr double kFiedlerSignTol = 1e-10;
 // kFiedlerSignTol of the largest).
 void canonical_fiedler_sign(std::vector<double>& f);
 
+// Relative tolerance under which two Fiedler components are tied, as a fraction of max_i |f_i|.
+inline constexpr double kFiedlerTieTol = 1e-10;
+
+// The indices 0..n-1 sorted by f, with ties broken by index. After the sort, a group starts at
+// its first component a and takes the next ones while f_i − a ≤ kFiedlerTieTol·max_j |f_j|; each
+// group is in ascending index. Measuring from a, not from the previous component, keeps a group
+// narrower than the tolerance. A zero f gives the identity. f must be finite, which fiedler_order
+// guarantees.
+std::vector<int> order_by_fiedler_vector(const std::vector<double>& f);
+
+// Relative spectral gap, as a fraction of ||L||, under which fiedler_order warns that the Fiedler
+// vector is degenerate.
+inline constexpr double kFiedlerGapTol = 1e-4;
+
 // The indices 0..n-1 sorted by the Fiedler vector, the eigenvector of the second-smallest
 // eigenvalue of the Laplacian L = diag(Σ_q I_pq) − I of the n×n interaction matrix I (row-major),
-// with its sign fixed by canonical_fiedler_sign. Computed as numpy.argsort of
-// numpy.linalg.eigh(L)[1][:, 1] with that sign is: the same row sums, LAPACK dsyevd on the lower
-// triangle, ascending; equal components keep the lower index first.
+// with its sign fixed by canonical_fiedler_sign and its ties broken by order_by_fiedler_vector.
+// The vector is numpy.linalg.eigh(L)[1][:, 1]: the same row sums, LAPACK dsyevd on the lower
+// triangle. Components that two LAPACK builds tell apart only by roundoff are tied, so the order
+// does not depend on the build. When (λ2 − λ1)/||L|| or, for n ≥ 3, (λ3 − λ2)/||L|| is below
+// kFiedlerGapTol, with ||L|| = max(|λ1|, |λn|), the Fiedler vector is degenerate and LAPACK picks
+// it: a warning goes to stderr and the order is computed all the same. A zero matrix gives no
+// warning. On `fiedler-mi`, the mutual information of the probe separates equivalent orbitals by
+// about 1e-10 to 1e-8 (N₂/6-31G CAS(10,8) at 2.4 Å), above the tie tolerance, so the order can
+// still differ from build to build; see #177.
 std::vector<int> fiedler_order(const std::vector<double>& interaction, int n);
 
 // Throws std::invalid_argument unless `order` is a permutation of 0..n-1.

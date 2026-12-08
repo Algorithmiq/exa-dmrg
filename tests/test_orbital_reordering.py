@@ -39,17 +39,21 @@ where both are exact: same energy, same RDMs, same entropies, same mutual inform
     than an assumption about the cell.
 """
 
+import os
 import unittest
 
 import block2
 import numpy as np
 from _common import HAVE_COMPOP, requires_engine, requires_engine_cpu
 from pyscf import ao2mo, gto, lib, mcscf, scf
+from pyscf.tools import fcidump
 
 # The index algebra is imported from where it lives, not through exa_dmrg.scf's re-export, so
 # this file breaks if the split ever silently un-splits.
 from exa_dmrg.reorder import invert_order, ordering_cost, reorder_integrals
 from exa_dmrg.scf import DMRGCI, _import_compop
+
+DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 
 # The engine's ordering: what `reorder='fiedler'` / `'fiedler-mi'` run.
 if HAVE_COMPOP:
@@ -101,11 +105,34 @@ def canonical_fiedler_sign(f):
     return -f if flip else f
 
 
+FIEDLER_TIE_TOL = 1e-10
+
+
+def order_by_fiedler_vector(f: np.ndarray) -> np.ndarray:
+    """The indices sorted by `f`, ties broken by index, as the engine does.
+
+    After a stable sort, a group starts at its first component `a` and takes the next ones while
+    `f_i - a <= FIEDLER_TIE_TOL * max|f|`; each group is in ascending index.
+    """
+    f = np.asarray(f, dtype=float)
+    order = np.argsort(f, kind="stable")
+    tol = FIEDLER_TIE_TOL * (float(np.max(np.abs(f))) if len(f) else 0.0)
+    out: list[int] = []
+    first = 0
+    while first < len(order):
+        last = first + 1
+        while last < len(order) and f[order[last]] - f[order[first]] <= tol:
+            last += 1
+        out.extend(sorted(int(i) for i in order[first:last]))
+        first = last
+    return np.array(out, dtype=int)
+
+
 def numpy_fiedler_order(interaction_matrix):
-    """`argsort` of the second eigenvector of the graph Laplacian with the canonical sign, in numpy."""
+    """The second eigenvector of the graph Laplacian with the canonical sign, ordered as the engine does."""
     mi = np.asarray(interaction_matrix, dtype=float)
     _, vecs = np.linalg.eigh(np.diag(mi.sum(axis=1)) - mi)
-    return np.argsort(canonical_fiedler_sign(vecs[:, 1]), kind="stable")
+    return order_by_fiedler_vector(canonical_fiedler_sign(vecs[:, 1]))
 
 
 def numpy_fiedler_gap(interaction_matrix):
@@ -116,10 +143,10 @@ def numpy_fiedler_gap(interaction_matrix):
 
 
 def assert_sorts_the_fiedler_vector(order, interaction_matrix, msg=""):
-    """`order` sorts numpy's Fiedler vector (canonical sign), ties to roundoff in any order.
+    """`order` sorts numpy's Fiedler vector (canonical sign), up to the tie tolerance.
 
-    Symmetry-equivalent orbitals (N2's pi pairs) tie in several pairs at once, and each eigensolver
-    breaks every tie its own way: neither the permutation nor the cost is then the invariant.
+    A check of its own, next to the exact comparison with `numpy_fiedler_order`: it does not
+    depend on how ties are broken.
     """
     mi = np.asarray(interaction_matrix, dtype=float)
     f = canonical_fiedler_sign(np.linalg.eigh(np.diag(mi.sum(axis=1)) - mi)[1][:, 1])
@@ -411,15 +438,28 @@ NUMPY_CELLS = [
 ]
 
 
+# The N2 cells of NUMPY_CELLS, picked by molecule: their pi pairs give tied Fiedler components.
+N2_CELLS = [cell for cell in NUMPY_CELLS if cell[0].startswith("N 0 0 0; N ")]
+
+# The orders of the fixtures whose Fiedler vector has tied components, written out so that a
+# runner whose LAPACK breaks the ties differently fails. They also pin the exchange matrix and the
+# sign convention of the Fiedler vector: a deliberate change to either changes these orders too,
+# and then they are to be updated.
+TIED_FIXTURE_ORDERS = {
+    "n2_sto3g.fcidump": [0, 1, 9, 2, 3, 6, 7, 8, 4, 5],
+    "li_def2svp_cas53.fcidump": [0, 2, 1, 3, 4],
+    "beh2_631g_cas44.fcidump": [2, 0, 1, 3],
+}
+
+
 @requires_engine_cpu
 class EngineOrderIsNumpyOrder(unittest.TestCase):
     """The engine's exchange matrix and Fiedler order against the numpy formulation, cell by cell.
 
     The exchange matrix is element arithmetic and must agree to the bit. The order must be the
     same permutation, direction included (a reversed chain is the same chain but not the same
-    run; both fix the Fiedler vector's sign the same way), except where Fiedler components are
-    tied to roundoff: two LAPACK builds may break such ties differently, and then the order
-    must still sort the Fiedler vector.
+    run; both fix the Fiedler vector's sign the same way), ties included: components tied to
+    roundoff keep ascending index on every LAPACK build.
     """
 
     def check(self, h1e, eri, what):
@@ -428,13 +468,45 @@ class EngineOrderIsNumpyOrder(unittest.TestCase):
         np.testing.assert_array_equal(
             k_q, k_np, err_msg=f"{what}: the exchange matrix differs"
         )
-        ours, want = np.asarray(fiedler_order(k_np)), numpy_fiedler_order(k_np)
-        if numpy_fiedler_gap(k_np) > 1e-10:
-            np.testing.assert_array_equal(
-                ours, want, err_msg=f"{what}: the Fiedler order differs from numpy's"
-            )
-        else:
-            assert_sorts_the_fiedler_vector(ours, k_np, what)
+        ours = np.asarray(fiedler_order(k_np))
+        np.testing.assert_array_equal(
+            ours,
+            numpy_fiedler_order(k_np),
+            err_msg=f"{what}: the Fiedler order differs from numpy's",
+        )
+        assert_sorts_the_fiedler_vector(ours, k_np, what)
+
+    def test_tied_cells_give_one_order_under_noise(self):
+        """N2's tied components, perturbed at the level that separates two LAPACK builds."""
+        self.assertTrue(N2_CELLS, "NUMPY_CELLS has no N2 cell left")
+        rng = np.random.default_rng(20261202)
+        for atom, basis, spin, ncas, nelecas in N2_CELLS:
+            with self.subTest(atom=atom, basis=basis, ncas=ncas):
+                mol = gto.M(atom=atom, basis=basis, spin=spin, verbose=0)
+                with lib.with_omp_threads(1):
+                    mf = scf.RHF(mol).run()
+                h1e, eri, _, _ = cas_integrals(mf, ncas, nelecas)
+                k = exchange_interaction_matrix(h1e, eri)
+                orders = set()
+                for _ in range(200):
+                    s = rng.standard_normal(k.shape)
+                    orders.add(tuple(fiedler_order(k * (1.0 + 1e-15 * (s + s.T) / 2))))
+                self.assertEqual(
+                    orders,
+                    {tuple(numpy_fiedler_order(k))},
+                    f"{atom}/{basis}: noise of 1e-15 changes the order",
+                )
+
+    def test_fixture_orders_are_literal(self):
+        for name, want in TIED_FIXTURE_ORDERS.items():
+            with self.subTest(fixture=name):
+                d = fcidump.read(os.path.join(DATA, name), verbose=0)
+                n = d["NORB"]
+                h1e = np.ascontiguousarray(d["H1"])
+                eri = np.ascontiguousarray(ao2mo.restore(1, d["H2"], n))
+                k = exchange_interaction_matrix(h1e, eri)
+                self.assertEqual(fiedler_order(k).tolist(), want)
+                self.assertEqual(numpy_fiedler_order(k).tolist(), want)
 
     def test_restricted_cells(self):
         for atom, basis, spin, ncas, nelecas in NUMPY_CELLS:
@@ -460,6 +532,68 @@ class EngineOrderIsNumpyOrder(unittest.TestCase):
             eri = mc.get_h2eff()
         h1e = tuple(np.ascontiguousarray(x) for x in h1e)
         self.check(h1e, tuple(np.ascontiguousarray(x) for x in eri), "O2 UHF")
+
+
+DEGENERATE_WARNING = "[compop] warning: the Fiedler vector is degenerate"
+
+
+def assert_permutation(order, n):
+    assert sorted(np.asarray(order).tolist()) == list(range(n))
+
+
+@requires_engine_cpu
+def test_a_uniform_complete_graph_warns(capfd):
+    """lambda2 = ... = lambdan: any vector of that space is a Fiedler vector."""
+    n = 4
+    assert_permutation(fiedler_order(np.ones((n, n)) - np.eye(n)), n)
+    assert DEGENERATE_WARNING in capfd.readouterr().err
+
+
+@requires_engine_cpu
+def test_a_disconnected_graph_warns(capfd):
+    """Two components: lambda1 = lambda2 = 0."""
+    mi = np.zeros((6, 6))
+    mi[:3, :3] = mi[3:, 3:] = 1.0
+    np.fill_diagonal(mi, 0.0)
+    assert_permutation(fiedler_order(mi), 6)
+    assert DEGENERATE_WARNING in capfd.readouterr().err
+
+
+@requires_engine_cpu
+def test_the_warning_threshold_is_1e_4(capfd):
+    """Three orbitals, every weight 1 except the one between orbitals 1 and 2 (counting from 0),
+    1 + delta: L has eigenvalues 0, 3 and
+    3 + 2 delta, so (lambda3 - lambda2) / ||L|| = 2 delta / (3 + 2 delta), on either side of 1e-4.
+    """
+    for delta, warns in ((1e-3, False), (1e-5, True)):
+        mi = np.ones((3, 3)) - np.eye(3)
+        mi[1, 2] = mi[2, 1] = 1.0 + delta
+        capfd.readouterr()
+        assert_permutation(fiedler_order(mi), 3)
+        assert (DEGENERATE_WARNING in capfd.readouterr().err) == warns, (
+            f"delta = {delta}: gap {2 * delta / (3 + 2 * delta):.1e}"
+        )
+
+
+@requires_engine_cpu
+def test_tied_components_alone_do_not_warn(capfd):
+    """N2's pi pairs tie Fiedler components, but its lambda2 is well apart from lambda3."""
+    mol = gto.M(atom="N 0 0 0; N 0 0 1.3", basis="sto-3g", verbose=0)
+    with lib.with_omp_threads(1):
+        mf = scf.RHF(mol).run()
+    h1e, eri, _, _ = cas_integrals(mf, 6, 6)
+    capfd.readouterr()
+    assert_permutation(fiedler_order(exchange_interaction_matrix(h1e, eri)), 6)
+    assert DEGENERATE_WARNING not in capfd.readouterr().err
+
+
+@requires_engine_cpu
+def test_two_orbitals_and_a_zero_matrix_do_not_warn(capfd):
+    """n = 2 has no lambda3, and a zero matrix has ||L|| = 0: neither is divided by."""
+    assert_permutation(fiedler_order(np.array([[0.0, 1.0], [1.0, 0.0]])), 2)
+    assert_permutation(fiedler_order(np.zeros((2, 2))), 2)
+    assert_permutation(fiedler_order(np.zeros((5, 5))), 5)
+    assert DEGENERATE_WARNING not in capfd.readouterr().err
 
 
 class ReorderKnobContract(unittest.TestCase):
@@ -698,11 +832,9 @@ class ReorderedRunMatchesCanonical(unittest.TestCase):
             ("fiedler-mi", mi),
         ):
             with self.subTest(mode=mode):
-                got, want = self.runs[mode]["order"], numpy_fiedler_order(m)
-                if numpy_fiedler_gap(m) > 1e-10:
-                    np.testing.assert_array_equal(got, want)
-                else:  # components tied to roundoff (N2's pi pairs)
-                    assert_sorts_the_fiedler_vector(got, m, mode)
+                got = self.runs[mode]["order"]
+                np.testing.assert_array_equal(got, numpy_fiedler_order(m))
+                assert_sorts_the_fiedler_vector(got, m, mode)
 
     def test_approx_kernel_reuses_the_kernel_permutation(self):
         """Re-deriving it per micro-iteration would move the active space underneath the

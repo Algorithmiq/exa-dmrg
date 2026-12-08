@@ -132,6 +132,20 @@ void primitives() {
     std::vector<double> mirror{-0.5, 0.5, 0.5, -0.5}; // Σ (i − c)·f_i = 0: the first largest becomes positive
     canonical_fiedler_sign(mirror);
     CHECK((mirror == std::vector<double>{0.5, -0.5, -0.5, 0.5}));
+
+    // Ties: groups measured from their first component, each in ascending index. The component
+    // 1.0 fixes max|f|, so the tolerance is kFiedlerTieTol itself.
+    const double t = kFiedlerTieTol;
+    // Steps of 0.6t: {0, 0.6t} and {1.2t, 1.8t} are two groups. Measured from the previous
+    // component they would be a single group, so the order would be [0, 1, 3, 4, 2].
+    CHECK((order_by_fiedler_vector({1.8 * t, 0.0, 1.0, 1.2 * t, 0.6 * t}) == std::vector<int>{1, 4, 0, 3, 2}));
+    // A tied pair whose higher index sorts first.
+    CHECK((order_by_fiedler_vector({1.0, 0.5 + 1e-14, 0.5}) == std::vector<int>{1, 2, 0}));
+    CHECK((order_by_fiedler_vector({1.0, 0.5 + 1e-9, 0.5}) == std::vector<int>{2, 1, 0}));
+    CHECK((order_by_fiedler_vector({0.3, 0.3, 0.3}) == std::vector<int>{0, 1, 2}));
+    CHECK(order_by_fiedler_vector({}).empty());
+    CHECK((order_by_fiedler_vector({-0.7}) == std::vector<int>{0}));
+    CHECK((order_by_fiedler_vector({0.0, 0.0, 0.0, 0.0}) == std::vector<int>{0, 1, 2, 3}));
     CHECK(throws([] { check_order({0, 0, 1}, 3); }, "not a permutation"));
     CHECK(throws([] { check_order({0, 1}, 3); }, "not a permutation"));
     CHECK(throws([] { check_order({0, 1, 3}, 3); }, "not a permutation"));
