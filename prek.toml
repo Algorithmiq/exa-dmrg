@@ -56,7 +56,7 @@ hooks = [
     # test modules are named test_*.py; conftest.py is pytest's own name
     # tests/ also holds files pytest never collects: the shared skip predicates (_common.py) and
     # the mpirun-launched gate scripts, which ctest runs by path
-    { id = "name-tests-test", args = ["--pytest-test-first"], exclude = "(^|/)conftest\\.py$|^tests/(_common|comm_self_mpi|excited_states_mpi|host_dist_mpi|mpi2_driver|mpi_gate|mps_dets_mpi|twogpu_2rank|nccl_masked_2rank|parentless_grow_2rank|repro_compop_rdm_atoms)\\.py$" },
+    { id = "name-tests-test", args = ["--pytest-test-first"], exclude = "(^|/)conftest\\.py$|^tests/(_common|comm_self_mpi|no_gpu_mpi|excited_states_mpi|host_dist_mpi|mpi2_driver|mpi_gate|mps_dets_mpi|twogpu_2rank|nccl_masked_2rank|parentless_grow_2rank|repro_compop_rdm_atoms)\\.py$" },
 ]
 
 # Commit messages follow Conventional Commits, with the types that the release-tools pull
