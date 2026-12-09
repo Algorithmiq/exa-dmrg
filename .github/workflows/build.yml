@@ -29,7 +29,8 @@ on:
       - cmake/**
       - cpp/**/CMakeLists.txt
       - cpp/bindings/**
-      - cpp/src/compop/comm/mpi.cpp
+      - cpp/include/compop/comm/mpi_layer.hpp
+      - cpp/src/compop/comm/mpi_layer.cpp
       - pyproject.toml
       - src/exa_dmrg/__init__.py
       - src/exa_dmrg/_mpi_abi.py
