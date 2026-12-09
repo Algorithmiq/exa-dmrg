@@ -27,6 +27,8 @@
 #include <string>
 #include <vector>
 
+#include "compop/util/export.hpp"
+
 namespace compop {
 
 // The communicator a run executes on: this rank, the number of ranks and the communicator's
@@ -47,7 +49,7 @@ struct Comm {
 // when nothing was set — a plain C++ test binary run without mpirun becomes a 1-rank world (serial
 // behaviour). The collectives, the node topology and the device collectives run on it unless a
 // call names another communicator.
-const Comm& compop_mpi();
+COMPOP_API const Comm& compop_mpi();
 
 // The communicator comm_f, ready for runs: comm_f is the Fortran handle (mpi4py comm.py2f()); < 0
 // is MPI_COMM_WORLD. Initializes MPI (MPI_THREAD_FUNNELED) if the process has not done so (mpi4py
@@ -55,7 +57,7 @@ const Comm& compop_mpi();
 // communicator the first time: it computes its node topology.
 const Comm& compop_mpi_open(long comm_f);
 // The same, and the communicator of this process outside runs and scopes from now on.
-const Comm& compop_mpi_set(long comm_f);
+COMPOP_API const Comm& compop_mpi_set(long comm_f);
 
 // This process alone (MPI_COMM_SELF).
 const Comm& compop_mpi_self();
@@ -182,7 +184,7 @@ void compop_gather_double(const double* send, int n, double* recv, int root = 0,
 // OpenMPI's MPIX_Query_cuda_support), so the device Davidson passes its σ / Krylov buffers
 // straight into the collectives instead of staging through the host. Config::device_mpi
 // overrides (-1 auto, 0 force staging, 1 force device pointers).
-bool compop_mpi_gpu_aware();
+COMPOP_API bool compop_mpi_gpu_aware();
 
 // Bootstrap the NCCL device-collective comm over the active communicator. The ranks first agree
 // that the ranks of every node hold distinct cards (by PCI bus id); then rank 0 generates the
@@ -208,6 +210,6 @@ bool compop_nccl_node_comm_split(int color, int key);
 // Why the device collectives are not on NCCL — "" when they are, or when it was never attempted
 // (1 rank, no GPU, COMPOP_DEVICE_MPI=0). Rank-local observation; distinguishes a shared card
 // from an init failure, which is what a gate needs to tell a regression from an unwilling host.
-const char* compop_nccl_skip_reason();
+COMPOP_API const char* compop_nccl_skip_reason();
 
 } // namespace compop

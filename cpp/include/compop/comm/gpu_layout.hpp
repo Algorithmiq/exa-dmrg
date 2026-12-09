@@ -23,6 +23,8 @@
 #include <string>
 #include <vector>
 
+#include "compop/util/export.hpp"
+
 namespace compop {
 
 // gpu_device value that asks the engine to choose: compop_local_gpu_device(), checked by
@@ -53,7 +55,7 @@ std::string gpu_layout_message(const std::string& fault, int nlocal);
 
 // local_gpu_device() for this rank of the active communicator. Collective the first time for
 // a communicator (the node split).
-int compop_local_gpu_device();
+COMPOP_API int compop_local_gpu_device();
 
 // Throws on every rank unless every rank holds its own card. Runs when every rank's device was
 // chosen by the engine (`chosen_by_engine`); a device the caller chose is a placement decision and
@@ -69,6 +71,6 @@ void compop_check_one_gpu_per_rank(int device, bool chosen_by_engine);
 // a card per rank, a rank that can't select its device or a device the build doesn't run on then
 // makes every rank throw together. Without it (an overlap, which is not collective) only this
 // rank's device counts, and one it can't select leaves the current device.
-int compop_gpu_setup(int device, bool gpu, bool collective);
+COMPOP_API int compop_gpu_setup(int device, bool gpu, bool collective);
 
 } // namespace compop

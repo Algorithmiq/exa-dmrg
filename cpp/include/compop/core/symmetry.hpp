@@ -18,6 +18,7 @@
 
 #include "compop/core/quantum_number.hpp"
 #include "compop/core/wigner.hpp"
+#include "compop/util/export.hpp"
 
 namespace compop {
 
@@ -35,7 +36,7 @@ namespace compop {
 // "uhf" (Abelian with unrestricted integrals — selected by the integrals, not by the caller).
 // sym_mode_from_name also takes the names in upper case and throws std::runtime_error on anything else.
 const char* sym_mode_name(SymMode m);
-SymMode sym_mode_from_name(const char* name);
+COMPOP_API SymMode sym_mode_from_name(const char* name);
 
 // Symmetry of one stored operator: its particle-number shift `dn`, and
 //   * U1 / UHF_U1: the exact 2*S_z shift it carries,

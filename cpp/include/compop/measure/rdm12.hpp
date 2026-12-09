@@ -27,6 +27,7 @@
 #include "compop/measure/element.hpp"
 #include "compop/measure/observable.hpp"
 #include "compop/measure/sink.hpp"
+#include "compop/util/export.hpp"
 
 namespace compop {
 
@@ -46,8 +47,8 @@ struct RdmResults {
 //   dm1[p,q]       = dm1a[p,q] + dm1b[p,q]
 //   dm2[p,q,r,s]   = dm2aa[p,q,r,s] + dm2bb[p,q,r,s] + dm2ab[p,q,r,s] + dm2ab[r,s,p,q]
 // (the βα block is the αβ one with the two electrons swapped), summed in this order.
-void rdm1_spin_traced(const RdmResults& r, double* out);
-void rdm2_spin_traced(const RdmResults& r, double* out);
+COMPOP_API void rdm1_spin_traced(const RdmResults& r, double* out);
+COMPOP_API void rdm2_spin_traced(const RdmResults& r, double* out);
 
 // The 1-/2-RDMs of every root: enumerate() evaluates every element assigned to the bond (OpenMP over
 // element groups) root after root, finish() mirrors the hermitian partners and returns the

@@ -1,4 +1,5 @@
-# The public headers of the engine, included as "compop/<component>/<header>.hpp"
+# The public headers of the engine, included as "compop/<component>/<header>.hpp", and those that
+# CMake generates in the build tree (compop/util/export.hpp)
 target_sources(
   compop
   PUBLIC
@@ -6,6 +7,7 @@ target_sources(
       TYPE HEADERS
       BASE_DIRS
         ${PROJECT_SOURCE_DIR}/cpp/include
+        ${PROJECT_BINARY_DIR}/cpp/include
 )
 
 add_subdirectory(algebra)

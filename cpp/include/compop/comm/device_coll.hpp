@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "compop/comm/mpi.hpp"
+#include "compop/util/export.hpp"
 
 // Device-region collectives (NCCL, CUDA-aware MPI or host staging) and the NCCL bootstrap. Each
 // collective runs on the active communicator unless `comm` names another; a communicator split
@@ -153,7 +154,7 @@ const char* compop_nccl_init_error();
 int compop_nccl_version();
 // True when the NCCL communicator over all ranks of comm is up. For the communicator of
 // compop_nccl_bootstrap the same on every rank once it has returned.
-bool compop_nccl_available(const Comm& comm = compop_mpi());
+COMPOP_API bool compop_nccl_available(const Comm& comm = compop_mpi());
 // Whether the communicators split from comm's device communicator share its resources.
 bool compop_nccl_shares(const Comm& comm = compop_mpi());
 // The device communicator of `child`, split from parent's: every rank of parent calls it, with the
