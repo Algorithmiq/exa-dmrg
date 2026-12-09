@@ -11,5 +11,4 @@ target_sources(
         profiler.hpp
         rssmark.hpp
         run_context.hpp
-        version.hpp
 )

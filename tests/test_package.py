@@ -36,6 +36,11 @@ def test_version():
     assert versions == [m.__version__]
 
 
+def test_version_is_not_an_engine_function():
+    assert isinstance(m.__version__, str) and m.__version__
+    assert not hasattr(m, "version")
+
+
 def test_core_location_names_the_extension():
     assert Path(_core_location()).name.startswith("_core")
 

@@ -9,9 +9,6 @@ from typing import Annotated, overload
 import numpy as np
 from numpy.typing import NDArray
 
-def version() -> str:
-    """Return the library version string."""
-
 def config_fields() -> list:
     """
     The engine configuration fields: tuning key, environment variable, type and default.
