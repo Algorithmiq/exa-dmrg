@@ -25,6 +25,7 @@
 
 #include "compop/store/block_pager.hpp"
 #include "compop/store/renorm_block.hpp" // RenormBlock
+#include "compop/util/export.hpp"
 
 namespace compop {
 
@@ -44,7 +45,7 @@ namespace compop {
 // Only the big L/R renorm blocks route through here; the small BlockC/warm-start tags stay synchronous.
 // Bit-faithful: async I/O moves the same bytes, only the timing changes; correctness rests on the caller's
 // keep-until-wait_saved contract and the take-on-ensure hand-off (no block is read while being written).
-class AsyncOoc {
+class COMPOP_API AsyncOoc {
 public:
     explicit AsyncOoc(BlockPager& pager);
     ~AsyncOoc();

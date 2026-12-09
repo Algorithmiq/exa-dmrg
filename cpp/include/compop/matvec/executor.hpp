@@ -22,6 +22,7 @@
 #include "compop/matvec/plan.hpp"
 #include "compop/matvec/schedule.hpp"
 #include "compop/solver/linear_operator.hpp"
+#include "compop/util/export.hpp"
 
 namespace compop {
 
@@ -179,9 +180,9 @@ private:
 // Peak device memory observed this process (0 on the CPU-only stub). pool = Σ data-buffer slots
 // (isolates the chunking effect); vram = peak (total−free) via cudaMemGetInfo (incl. CUDA/cuBLAS
 // context). Both in bytes.
-std::size_t gpu_bs_pool_peak_bytes();
-std::size_t gpu_bs_vram_peak_bytes();
-double gpu_comp_gemm_flops(); // cumulative 2mnk executed by GpuExecutor applies (TFLOPS counter)
+COMPOP_API std::size_t gpu_bs_pool_peak_bytes();
+COMPOP_API std::size_t gpu_bs_vram_peak_bytes();
+COMPOP_API double gpu_comp_gemm_flops(); // cumulative 2mnk executed by GpuExecutor applies (TFLOPS counter)
 // Cumulative operand bytes the GpuExecutor constructors uploaded.
 double gpu_comp_upload_bytes();
 // Cumulative counts of the GpuExecutor applies: GEMM entries, batched GEMM calls, work chunks of the

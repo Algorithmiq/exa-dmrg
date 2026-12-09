@@ -20,6 +20,8 @@
 
 #include <string>
 
+#include "compop/util/export.hpp"
+
 namespace compop {
 
 // The element types and the reductions the engine passes to MPI. IntPair is MPI_2INT, for MinLoc.
@@ -71,7 +73,7 @@ protected:
 
 // Makes `layer` the one the engine calls; it must live as long as the process. The extension sets
 // it as it loads, before any MPI call.
-void compop_mpi_layer_set(const MpiLayer& layer);
+COMPOP_API void compop_mpi_layer_set(const MpiLayer& layer);
 
 // The layer on the MPI library that mpi_layer.cpp is compiled against.
 const MpiLayer& compop_linked_mpi_layer();

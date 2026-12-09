@@ -69,9 +69,30 @@ endfunction()
 if(EXA_DMRG_MPI_ABIS)
   # One extension per MPI ABI family, as mpi4py's wheels have: _core.mpich and _core.openmpi.
   # exa_dmrg/_mpi_abi.py imports the one that matches the MPI library mpi4py finds, as
-  # exa_dmrg._core.
+  # exa_dmrg._core. Each is the bindings and the MPI layer of its family (comm/mpi_layer.cpp); the
+  # engine, libcompop, is installed once next to them, in exa_dmrg/.
+  if(APPLE)
+    set(_module_dir "@loader_path")
+  else()
+    set(_module_dir "$ORIGIN")
+  endif()
+  set_target_properties(
+    compop
+    PROPERTIES
+      INSTALL_RPATH
+        "${_cuda_wheel_rpaths}"
+  )
+  install(TARGETS compop LIBRARY DESTINATION exa_dmrg)
   foreach(_abi IN LISTS EXA_DMRG_MPI_ABI_NAMES)
     exa_dmrg_add_core(_core_${_abi} "_core.${_abi}" compop_mpi_${_abi})
+    set_property(
+      TARGET
+        _core_${_abi}
+      APPEND
+      PROPERTY
+        INSTALL_RPATH
+          "${_module_dir}"
+    )
     if(APPLE)
       set_property(
         TARGET

@@ -196,8 +196,9 @@ version_file = "src/exa_dmrg/_version.py"
 
 # build-dist.yml runs cibuildwheel with these settings, and so can you: `uvx cibuildwheel`.
 # The scripts are in tools/cibw/. Each wheel has one extension per MPI ABI family, as mpi4py's
-# have (cmake/MPIVariants.cmake), and EXA_DMRG_WHEEL_VARIANT picks the package: cpu (the
-# default) is exa-dmrg, cu12 and cu13 are exa-dmrg-cu12 and exa-dmrg-cu13, Linux only.
+# have (cmake/MPIVariants.cmake), and the engine once, the shared library libcompop that they
+# load. EXA_DMRG_WHEEL_VARIANT picks the package: cpu (the default) is exa-dmrg, cu12 and cu13
+# are exa-dmrg-cu12 and exa-dmrg-cu13, Linux only.
 [tool.cibuildwheel]
 # The abi3 wheel of the oldest Python, tested again on the newest. The default also builds
 # free-threaded Pythons (cp314t), which nanobind-backend has no wheel for.
