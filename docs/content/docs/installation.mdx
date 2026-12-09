@@ -22,8 +22,11 @@ The packages are on PyPI. Install one with `pip` or `uv pip`, together with an M
 (see below):
 
 ```bash
-pip install exa-dmrg-cu12 mpich
+pip install --pre exa-dmrg-cu12 mpich
 ```
+
+`--pre` is needed while only pre-releases are published, and can be dropped once 0.1.0 is out.
+An exact pin (`exa-dmrg==0.1.0b1`) also works.
 
 Each [release](https://github.com/Algorithmiq/exa-dmrg/releases) has the same wheels attached.
 
