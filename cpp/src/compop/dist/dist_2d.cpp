@@ -76,7 +76,7 @@ struct Axes {
     const Comm* row = nullptr;
     const Comm* col = nullptr;
 };
-std::map<std::pair<long, int>, Axes> g_axes;
+std::map<std::pair<unsigned long long, int>, Axes> g_axes; // by the communicator's id and the columns
 
 } // namespace
 
@@ -101,7 +101,7 @@ Dist2D::Dist2D(const SymmetryRules& rules, const Comm& comm, int cols, bool cell
     // An axis of one rank is this process alone, an axis of every rank the run's communicator; the
     // others are split from it.
     const int row = grid_.row_of(comm.rank), col = grid_.col_of(comm.rank);
-    Axes& ax = g_axes[{comm.handle, c}];
+    Axes& ax = g_axes[{comm.id, c}];
     if (!ax.row) {
         const Comm& self = compop_mpi_self();
         ax.row = grid_.cols == 1 ? &self : grid_.rows == 1 ? &comm : &comm.split(row, col);

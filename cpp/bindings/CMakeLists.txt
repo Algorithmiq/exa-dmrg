@@ -9,6 +9,24 @@ find_package(
 )
 find_package(nanobind CONFIG REQUIRED)
 
+# mpi4py's C API, which comm_mpi.cpp reads the `comm` argument with: its headers, from the mpi4py of
+# the interpreter that builds (a build requirement in pyproject.toml).
+execute_process(
+  COMMAND
+    "${Python_EXECUTABLE}" -c "import mpi4py; print(mpi4py.get_include())"
+  OUTPUT_VARIABLE _mpi4py_include
+  ERROR_VARIABLE _mpi4py_error
+  RESULT_VARIABLE _mpi4py_result
+  OUTPUT_STRIP_TRAILING_WHITESPACE
+)
+if(NOT _mpi4py_result EQUAL 0)
+  message(
+    FATAL_ERROR
+    "The bindings need mpi4py's headers, but ${Python_EXECUTABLE} can't import mpi4py: ${_mpi4py_error}"
+  )
+endif()
+message(STATUS "mpi4py headers: ${_mpi4py_include}")
+
 # Where the CUDA wheels find the CUDA libraries: in NVIDIA's wheels, installed in the same
 # site-packages as exa_dmrg/. The CUDA 12 wheels have a directory per library, the CUDA 13 ones
 # share nvidia/cu13/lib; NCCL has its own in both.
@@ -42,11 +60,18 @@ endif()
 exa_dmrg_add_core(<target> <output-name> [<library>...])
 
 The extension: the bindings, the engine and the given libraries, installed in exa_dmrg/ as
-<output-name> plus the extension's suffix.
+<output-name> plus the extension's suffix. comm_mpi.cpp includes mpi.h: the libraries bring the MPI
+it compiles against.
 #]=]
 function(exa_dmrg_add_core target output_name)
   # split mode: the module finds the compiled part of nanobind in `nanobind-backend` at run time
-  nanobind_add_module(${target} BACKEND_MODULE nanobind_backend module.cpp)
+  nanobind_add_module(
+    ${target}
+    BACKEND_MODULE nanobind_backend
+    module.cpp
+    comm_mpi.cpp
+  )
+  target_include_directories(${target} SYSTEM PRIVATE "${_mpi4py_include}")
   target_link_libraries(
     ${target}
     PRIVATE
@@ -69,8 +94,9 @@ endfunction()
 if(EXA_DMRG_MPI_ABIS)
   # One extension per MPI ABI family, as mpi4py's wheels have: _core.mpich and _core.openmpi.
   # exa_dmrg/_mpi_abi.py imports the one that matches the MPI library mpi4py finds, as
-  # exa_dmrg._core. Each is the bindings and the MPI layer of its family (comm/mpi_layer.cpp); the
-  # engine, libcompop, is installed once next to them, in exa_dmrg/.
+  # exa_dmrg._core. Each is the bindings, compiled against the MPI of its family (comm_mpi.cpp
+  # includes mpi.h), and the MPI layer of that family (comm/mpi_layer.cpp); the engine, libcompop,
+  # is installed once next to them, in exa_dmrg/.
   if(APPLE)
     set(_module_dir "@loader_path")
   else()

@@ -42,13 +42,13 @@ namespace compop {
 
 std::unique_ptr<RunEnv> make_run_context(const FCIDUMP& fd, int n_sweeps, const RunOptions& opts_in) {
     auto env = std::make_unique<RunEnv>();
-    // Activate the run's MPI communicator (mpi4py handle, or MPI_COMM_WORLD; a
+    // Activate the run's MPI communicator (the caller's, or MPI_COMM_WORLD; a
     // 1-rank world is the serial case) and make rank 0's engine configuration
     // authoritative: the broadcast fields determine plan construction and FP
     // summation order, which must be identical on every rank. gpu_device /
-    // scratch_dir / comm_f stay per-rank. Only the run's ranks take part; the
+    // scratch_dir / comm stay per-rank. Only the run's ranks take part; the
     // communicator of the process outside its runs stays as it is.
-    const Comm& comm = compop_mpi_open(opts_in.comm_f);
+    const Comm& comm = compop_mpi_open(opts_in.comm);
     env->comm_scope.emplace(comm);
     const bool root = comm.root();
     // An unknown COMPOP_* variable is an error on every rank together; DMRG_* variables, which do
