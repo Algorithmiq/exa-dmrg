@@ -13,7 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""A run on a communicator of its own, beside a session on all ranks.
+"""A run on a communicator of its own, beside a session on all ranks, and on communicators freed.
 
     mpirun -n 2 python tests/comm_self_mpi.py
 
@@ -22,11 +22,17 @@ rank 0 alone solves the same system in a session on COMM_SELF, while the other r
 mpi4py barrier. Afterwards every rank uses the world session again: its RDM and a second solve
 must still run on all ranks together. On the host and, with a card for every rank, on the device.
 
+Then, on the host, sessions on communicators the program makes and frees: one of one rank each,
+freed, then one of all ranks, which MPI may give the freed one's handle. The engine runs on a
+duplicate of each and frees it with the program's.
+
 Expects: the one-rank energy equal to the world energy to 1e-10, and the world session's RDM and
 second energy the same on every rank. Catches a communicator, a node topology, a pair owner table
 or a device communicator that the one-rank run changes for the whole process: the other ranks
 never enter its collectives, and a world call that rank 0 then makes on the wrong communicator
-hangs or diverges.
+hangs or diverges. The communicator of all ranks must have all ranks in the engine too, where a
+state kept for the freed handle had one, and a session on a freed communicator must raise on every
+rank.
 
 Not a pytest file. No check raises on one rank: failures are counted and the exit code is agreed
 by an allreduce.
@@ -90,6 +96,43 @@ def solve(
     return s, e
 
 
+def caller_communicators(q, h1: np.ndarray, g2: np.ndarray, ecore: float) -> None:
+    """Sessions on communicators the program makes and frees, on the host."""
+    world, ew = solve(q, h1, g2, ecore, False, COMM)
+    world.cleanup()
+    alone = COMM.Split(RANK, 0)
+    check(
+        q.local_gpu_device(comm=alone) == -1,
+        "a communicator of one rank each: one rank in the engine",
+    )
+    s, e = solve(q, h1, g2, ecore, False, alone)
+    s.cleanup()
+    check(
+        abs(e - ew) < 1e-10,
+        "its energy equals the world energy",
+        f"|dE| = {abs(e - ew):.1e}",
+    )
+    alone.Free()
+    every = COMM.Dup()
+    check(
+        q.local_gpu_device(comm=every) != -1,
+        "then one of all ranks: all ranks in the engine",
+    )
+    s, e = solve(q, h1, g2, ecore, False, every)
+    energies = COMM.allgather(e)
+    check(
+        len(set(energies)) == 1 and abs(e - ew) < 1e-10,
+        "its energy equals the world energy, on every rank",
+    )
+    every.Free()
+    try:
+        s.compute(max_bond=16, n_sweeps=2, warmup_bond=16, e_conv=0.0)
+        raised = False
+    except RuntimeError:
+        raised = True
+    check(raised, "a session on a freed communicator raises")
+
+
 def main() -> int:
     if not compop_importable():
         say("SKIP: _core is not importable")
@@ -127,6 +170,7 @@ def main() -> int:
             f"{tag}: a second world solve after the one-rank run, on every rank",
         )
         world.cleanup()
+    caller_communicators(q, h1, g2, ecore)
     bad = COMM.allreduce(len(FAILURES), op=MPI.MAX)
     say("comm_self_mpi: " + ("passed" if bad == 0 else f"{bad} failure(s)"))
     return 1 if bad else 0

@@ -416,9 +416,12 @@ those of the aarch64 ones on the CPU only: there is no arm GPU runner. Every whe
 extension once per MPI ABI family, `_core.mpich` and
 `_core.openmpi`, and `src/exa_dmrg/_mpi_abi.py` imports the one that matches the MPI library
 of mpi4py. The engine is in the wheel once, as the shared library `exa_dmrg/libcompop`, built
-without MPI: each extension is the bindings and the MPI layer of its family
-(`cpp/src/compop/comm/mpi_layer.cpp`, the one source that includes `mpi.h`), which it hands to
-the engine as it loads, and finds `libcompop` in its own directory. The engine is built with
+without MPI: each extension is the bindings, compiled against the MPI of its family, and the MPI
+layer of that family (`cpp/src/compop/comm/mpi_layer.cpp`, the engine's one source that includes
+`mpi.h`), which it hands to the engine as it loads, and finds `libcompop` in its own directory.
+The bindings read the `comm` argument with mpi4py's C API (`cpp/bindings/comm_mpi.cpp`, which
+includes `mpi.h` through `mpi4py/mpi4py.h`). mpi4py is a build requirement: CMake takes its
+headers from `mpi4py.get_include()` of the interpreter that builds. The engine is built with
 hidden visibility and exports what the extensions call, the declarations marked `COMPOP_API`.
 CMake's `GenerateExportHeader` writes the macro in `compop/util/export.hpp` in the build tree
 when it configures (`cpp/CMakeLists.txt`), so a tool that reads the headers needs a configured
