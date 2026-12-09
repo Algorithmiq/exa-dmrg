@@ -12,20 +12,24 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""The launcher and the communicator a run uses.
+"""The launcher, the communicator a run uses, and the thread level MPI starts with.
 
 The device layout (one GPU per rank on each node) and the integral broadcast are the engine's:
 ``gpu_device="auto"`` and ``_core.local_gpu_device``, and the ``Dmrg`` constructor. Nothing
-here imports ``pyscf`` or ``_core``; ``mpi4py`` is imported inside the function that needs it.
+here imports ``pyscf`` or ``_core``; ``mpi4py`` is imported inside the functions that need it.
 """
 
 from __future__ import annotations
 
+import functools
+import logging
 import os
+import sys
 from typing import TYPE_CHECKING
 
 import numpy as np
 import numpy.typing as npt
+import structlog
 
 if TYPE_CHECKING:
     from mpi4py.MPI import Comm
@@ -35,6 +39,82 @@ H1e = np.ndarray | tuple[np.ndarray, np.ndarray]  # h, or (h_a, h_b)
 ERI = np.ndarray | tuple[np.ndarray, np.ndarray, np.ndarray]  # g, or (g_aa, g_ab, g_bb)
 
 __all__ = ["launcher_size"]
+
+# on a stdlib logger, so the application's logging level applies: structlog's default
+# configuration prints every level, debug included
+_log = structlog.wrap_logger(
+    logging.getLogger(__name__), wrapper_class=structlog.stdlib.BoundLogger
+)
+
+# only the main thread of a rank calls MPI
+_THREAD_LEVEL = "funneled"
+_THREAD_LEVEL_VAR = "MPI4PY_RC_THREAD_LEVEL"
+
+
+def _thread_level_chosen() -> bool:
+    """Whether the user chose the thread level mpi4py asks MPI for.
+
+    mpi4py reads ``MPI4PY_RC_THREAD_LEVEL`` over ``mpi4py.rc``. Its default
+    ``rc.thread_level`` is a class attribute, so an assignment, ``mpi4py.rc(thread_level=...)``
+    or ``python -m mpi4py -rc thread_level=...`` shows as an attribute of the instance.
+    """
+    if _THREAD_LEVEL_VAR in os.environ:
+        return True
+    import mpi4py  # noqa: PLC0415 -- the package only, which doesn't initialize MPI
+
+    return "thread_level" in vars(mpi4py.rc)
+
+
+def _request_funneled() -> None:
+    """Have mpi4py initialize MPI with ``MPI_THREAD_FUNNELED``, unless the user chose a level.
+
+    mpi4py asks for ``MPI_THREAD_MULTIPLE`` by default, more than the engine needs. Open MPI
+    over a UCX without it falls back to TCP between the nodes, where runs hang. ``mpi4py.rc``
+    counts only before ``mpi4py.MPI`` is imported, which initializes MPI, so this does nothing
+    after that import.
+    """
+    if "mpi4py.MPI" in sys.modules or _thread_level_chosen():
+        return
+    import mpi4py  # noqa: PLC0415
+
+    mpi4py.rc.thread_level = _THREAD_LEVEL
+    _log.debug("mpi4py will ask for MPI_THREAD_FUNNELED", rc_thread_level=_THREAD_LEVEL)
+
+
+def _check_thread_level() -> None:
+    """Warn once when mpi4py initialized Open MPI with ``MPI_THREAD_MULTIPLE``.
+
+    Looks only when mpi4py has initialized MPI: without it the engine initializes MPI itself,
+    with ``MPI_THREAD_FUNNELED``.
+    """
+    if "mpi4py.MPI" not in sys.modules:
+        return
+    from mpi4py import MPI  # noqa: PLC0415 -- imported already
+
+    if MPI.Is_initialized() and not MPI.Is_finalized():
+        _warn_thread_multiple()
+
+
+@functools.cache
+def _warn_thread_multiple() -> None:
+    """Warn, on rank 0, when Open MPI runs with ``MPI_THREAD_MULTIPLE`` the user didn't choose.
+
+    Local calls only, so the ranks need not agree on it.
+    """
+    from mpi4py import MPI  # noqa: PLC0415 -- imported already
+
+    if (
+        MPI.Query_thread() == MPI.THREAD_MULTIPLE
+        and MPI.Get_library_version().startswith("Open MPI")
+        and not _thread_level_chosen()
+        and MPI.COMM_WORLD.Get_rank() == 0
+    ):
+        _log.warning(
+            "Open MPI runs with MPI_THREAD_MULTIPLE, which mpi4py asks for by default and the "
+            "engine doesn't need. Open MPI over a UCX without it falls back to TCP between the "
+            "nodes, where runs hang. Set MPI4PY_RC_THREAD_LEVEL=funneled, or import exa_dmrg "
+            "before mpi4py.MPI."
+        )
 
 
 def launcher_size() -> int:

@@ -63,6 +63,32 @@ mpi4py loads the `libmpi` of the Python environment before the one of the system
 library doesn't know the site's launcher (`srun`, or the site's `mpirun`). Every rank then
 starts its own world of size 1 and runs the whole calculation.
 
+mpi4py asks MPI for the thread level `MPI_THREAD_MULTIPLE` by default. The engine needs no more
+than `MPI_THREAD_FUNNELED`: only the main thread of a rank calls MPI. With the Open MPI of some
+clusters the higher level costs the run on several nodes: when the site's UCX lacks
+`MPI_THREAD_MULTIPLE`, Open MPI falls back to TCP between the nodes, and the run hangs, or fails
+in `MPI_Init_thread`. Ask for `MPI_THREAD_FUNNELED` in the environment of the job:
+
+```bash
+export MPI4PY_RC_THREAD_LEVEL=funneled
+```
+
+or in the script, before `from mpi4py import MPI`:
+
+```python
+import mpi4py
+
+mpi4py.rc.thread_level = "funneled"
+```
+
+Importing `exa_dmrg` before `mpi4py.MPI` does the latter, unless `MPI4PY_RC_THREAD_LEVEL` or
+`mpi4py.rc.thread_level` is set. It can't when MPI is initialized already: `python -m mpi4py`
+initializes it before the script runs, and so does a script that imports `mpi4py.MPI` first. Set
+the variable then. When Open MPI runs with `MPI_THREAD_MULTIPLE` that nobody chose, the first use
+of the engine logs a warning on rank 0 that points to the variable (Python's `logging`, logger
+`exa_dmrg.launch`). Code of your own that calls MPI from several threads keeps
+`MPI_THREAD_MULTIPLE` with `MPI4PY_RC_THREAD_LEVEL=multiple`.
+
 The CUDA packages install NVIDIA's CUDA libraries (cuBLAS, cuSOLVER, the CUDA runtime and NCCL)
 from PyPI. The x86_64 wheels contain the engine for the T4 (compute capability 7.5), the A100
 and the other 8.x GPUs, and the H100 (9.0). The aarch64 wheels are for the Grace Hopper nodes,
