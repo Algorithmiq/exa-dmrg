@@ -61,7 +61,7 @@ const MpiLayer& layer() {
 struct MpiCommTime {
     std::size_t bytes;
     double skew = 0.0, t0 = 0.0;
-    explicit MpiCommTime(const char* what, std::size_t b, long comm) : bytes(b) {
+    explicit MpiCommTime(const char* what, std::size_t b, MpiComm comm) : bytes(b) {
         comm_trace(what, b);
         if (comm_skew_probe()) {
             const double s0 = cprof_now();
@@ -85,11 +85,13 @@ void compop_mpi_layer_set(const MpiLayer& l) {
 
 namespace {
 
-// What the engine knows about one communicator: the handle, this rank and the size, the node
-// topology, the device-layout check and the NCCL verdict.
+// What the engine knows about one of its communicators: the communicator, this rank and the size,
+// where it comes from, the node topology, the device-layout check and the NCCL verdict.
 struct CommState {
-    bool open = false; // ctx read from MPI
     Comm ctx;
+    bool owned = false;                       // the engine made it (a duplicate or a split) and frees it
+    unsigned long long parent = 0;            // the id of the communicator it was split from, 0: none
+    std::vector<unsigned long long> children; // the ids of the communicators split from it, oldest first
     bool topo = false;
     std::vector<int> leader_of; // rank → the lowest rank on its host
     int local_rank = 0, local_size = 1;
@@ -97,11 +99,13 @@ struct CommState {
     std::string nccl_skip;      // why the device collectives are not on NCCL ("" = they are)
     bool node_directed = false; // compop_node_directed_ok
 };
-std::map<long, CommState> g_states; // by the communicator's Fortran handle
-long g_default = 0;                 // the communicator outside a run and a scope
-bool g_have_default = false;
-std::vector<long> g_scopes;    // CommScope stack
-bool g_we_initialized = false; // this library called MPI_Init → it must finalize
+std::map<unsigned long long, CommState> g_states; // by id
+std::map<MpiComm, unsigned long long> g_ids;      // the ids of the engine's communicators, by handle
+unsigned long long g_next_id = 1;
+unsigned long long g_default = 0;         // the communicator outside a run and a scope; 0: MPI_COMM_WORLD
+std::vector<unsigned long long> g_scopes; // CommScope stack
+bool g_we_initialized = false;            // this library called MPI_Init → it must finalize
+bool g_finalize_hooked = false;           // release_all runs at MPI_Finalize
 
 void finalize_if_ours() {
     if (g_we_initialized && !layer().finalized())
@@ -134,21 +138,103 @@ void ensure_init() {
     warn_old_mpi();
 }
 
-// The state of the communicator comm_f (< 0: MPI_COMM_WORLD), made on first use.
-CommState& state_of(long comm_f) {
-    if (comm_f >= 0) {
-        const auto it = g_states.find(comm_f);
-        if (it != g_states.end())
-            return it->second;
-    }
+// A new state for the engine's communicator h.
+CommState& add_state(MpiComm h, bool owned, unsigned long long parent) {
+    const unsigned long long id = g_next_id++;
+    CommState& st = g_states[id];
+    st.ctx.rank = layer().rank(h);
+    st.ctx.size = layer().size(h);
+    st.ctx.handle = h;
+    st.ctx.id = id;
+    st.owned = owned;
+    st.parent = parent;
+    g_ids[h] = id;
+    if (parent != 0)
+        g_states.at(parent).children.push_back(id);
+    return st;
+}
+
+// The state of the communicator with this id. Throws when it was freed.
+CommState& state_of(unsigned long long id) {
+    const auto it = g_states.find(id);
+    if (it == g_states.end())
+        throw std::runtime_error("compop: the MPI communicator of this call was freed: the engine's copy of a "
+                                 "communicator lives until the communicator it was made from is freed");
+    return it->second;
+}
+CommState& state_of(const Comm& c) {
+    return state_of(c.id);
+}
+
+// The state of MPI_COMM_WORLD or MPI_COMM_SELF, made on first use, without a collective.
+CommState& predefined(MpiComm h) {
     ensure_init();
-    const long h = comm_f < 0 ? layer().world() : comm_f;
-    CommState& st = g_states[h];
-    if (!st.open) {
-        st.open = true;
-        st.ctx.rank = layer().rank(h);
-        st.ctx.size = layer().size(h);
-        st.ctx.handle = h;
+    if (const auto it = g_ids.find(h); it != g_ids.end())
+        return g_states.at(it->second);
+    return add_state(h, false, 0);
+}
+
+// Frees the communicator with this id, the communicators split from it first, and drops their
+// state. Nothing for an id the engine no longer has.
+void release(unsigned long long id) {
+    const auto it = g_states.find(id);
+    if (it == g_states.end())
+        return;
+    const std::vector<unsigned long long> children = it->second.children;
+    for (auto c = children.rbegin(); c != children.rend(); ++c)
+        release(*c);
+    CommState& st = it->second;
+    compop_nccl_finalize(st.ctx);
+    if (g_default == id)
+        g_default = 0;
+    if (const auto p = g_states.find(st.parent); p != g_states.end())
+        std::erase(p->second.children, id);
+    if (st.owned)
+        layer().comm_free(st.ctx.handle);
+    g_ids.erase(st.ctx.handle);
+    g_states.erase(it);
+}
+
+// The delete callback of the attribute on the caller's communicator, which MPI_Comm_free calls on
+// every rank of it: it frees the engine's duplicate there too. No exception crosses MPI.
+void release_attached(unsigned long long id) {
+    try {
+        release(id);
+    }
+    catch (const std::exception& e) {
+        std::fprintf(stderr, "[compop] warning: freeing the engine's communicator failed: %s\n", e.what());
+    }
+}
+
+// At MPI_Finalize (the delete callback of an attribute on MPI_COMM_SELF): frees the communicators
+// the engine made, newest first. Every rank made those it shares in the same order, since each was
+// made collectively over its ranks, so every rank frees them in the same order too.
+void release_all(unsigned long long) {
+    std::vector<unsigned long long> owned;
+    for (const auto& [id, st] : g_states)
+        if (st.owned)
+            owned.push_back(id);
+    for (auto id = owned.rbegin(); id != owned.rend(); ++id)
+        release_attached(*id);
+}
+
+// The state of the caller's communicator: see compop_mpi_open.
+CommState& open_state(std::optional<MpiComm> comm) {
+    ensure_init();
+    const MpiComm h = comm ? *comm : layer().world();
+    if (h == layer().world() || h == layer().self())
+        return predefined(h);
+    // one of the engine's own; the caller's communicators, live at the same time, have other handles
+    if (const auto it = g_ids.find(h); it != g_ids.end())
+        return g_states.at(it->second);
+    if (const unsigned long long id = layer().attached(h); id != 0)
+        if (const auto it = g_states.find(id); it != g_states.end())
+            return it->second;
+    CommState& st = add_state(layer().dup(h), true, 0);
+    layer().attach(h, st.ctx.id, release_attached);
+    if (!g_finalize_hooked) {
+        layer().attach(layer().self(), 0, release_all);
+        g_finalize_hooked = true;
     }
     return st;
 }
@@ -157,21 +243,19 @@ CommState& state_of(long comm_f) {
 // the one selected for the process (MPI_COMM_WORLD unless compop_mpi_set chose another).
 CommState& cur() {
     if (const RunContext* run = current_run())
-        return state_of(run->comm.handle);
+        return state_of(run->comm);
     if (!g_scopes.empty())
         return state_of(g_scopes.back());
-    if (!g_have_default) {
-        g_default = state_of(-1).ctx.handle;
-        g_have_default = true;
-    }
+    if (g_default == 0)
+        return predefined(layer().world());
     return state_of(g_default);
 }
 // The handle of that communicator.
-long cc() {
+MpiComm cc() {
     return cur().ctx.handle;
 }
-long mc(const Comm& c) {
-    return state_of(c.handle).ctx.handle;
+MpiComm mc(const Comm& c) {
+    return state_of(c).ctx.handle;
 }
 
 // Computes the node topology of st once: the node leader of every rank, and this rank's index and
@@ -186,34 +270,34 @@ const Comm& compop_mpi() {
     return cur().ctx;
 }
 
-const Comm& compop_mpi_open(long comm_f) {
-    CommState& st = state_of(comm_f);
+const Comm& compop_mpi_open(std::optional<MpiComm> comm) {
+    CommState& st = open_state(comm);
     // The topology query is collective: every rank of the communicator opens it here, so it runs
     // here and never later under a rank-dependent condition.
     topo_init(st);
     return st.ctx;
 }
 
-const Comm& compop_mpi_set(long comm_f) {
-    const Comm& c = compop_mpi_open(comm_f);
-    g_default = c.handle;
-    g_have_default = true;
+const Comm& compop_mpi_set(std::optional<MpiComm> comm) {
+    const Comm& c = compop_mpi_open(comm);
+    g_default = c.id;
     return c;
 }
 
 const Comm& compop_mpi_self() {
     ensure_init();
-    return state_of(layer().self()).ctx;
+    return predefined(layer().self()).ctx;
 }
 
 const Comm& Comm::split(int color, int key) const {
-    CommState& st = state_of(layer().split(mc(*this), color, key));
+    CommState& from = state_of(*this);
+    CommState& st = add_state(layer().split(from.ctx.handle, color, key), true, from.ctx.id);
     topo_init(st);
     return st.ctx;
 }
 
 CommScope::CommScope(const Comm& c) {
-    g_scopes.push_back(c.handle);
+    g_scopes.push_back(state_of(c).ctx.id);
 }
 CommScope::~CommScope() {
     g_scopes.pop_back();
@@ -340,7 +424,7 @@ std::vector<int> compop_owner_map(const PairLine& line, double s_weight, int n, 
 void compop_allreduce_sum(double* data, std::size_t n, const Comm& comm) {
     if (comm.size <= 1)
         return;
-    const long c = mc(comm);
+    const MpiComm c = mc(comm);
     MpiCommTime _ct(__func__, n * sizeof(double), c);
     const std::size_t CH = 1u << 30; // MPI counts are int — chunk far below INT_MAX
     for (std::size_t off = 0; off < n; off += CH) {
@@ -358,7 +442,7 @@ void topo_init(CommState& st) {
     st.leader_of.assign(static_cast<std::size_t>(np), 0);
     if (np <= 1)
         return;
-    const long local = layer().split_shared(st.ctx.handle, st.ctx.rank);
+    const MpiComm local = layer().split_shared(st.ctx.handle, st.ctx.rank);
     st.local_rank = layer().rank(local);
     st.local_size = layer().size(local);
     int leader = st.ctx.rank;
@@ -369,17 +453,17 @@ void topo_init(CommState& st) {
 } // namespace
 
 int compop_node_leader(int rank, const Comm& comm) {
-    CommState& st = state_of(comm.handle);
+    CommState& st = state_of(comm);
     topo_init(st);
     return st.leader_of.empty() ? rank : st.leader_of[static_cast<std::size_t>(rank)];
 }
 int compop_node_local_rank(const Comm& comm) {
-    CommState& st = state_of(comm.handle);
+    CommState& st = state_of(comm);
     topo_init(st);
     return st.local_rank;
 }
 int compop_node_local_size(const Comm& comm) {
-    CommState& st = state_of(comm.handle);
+    CommState& st = state_of(comm);
     topo_init(st);
     return st.local_size;
 }
@@ -387,7 +471,7 @@ int compop_node_local_size(const Comm& comm) {
 int compop_node_ranks_sharing(unsigned long long mask) {
     if (compop_mpi().size <= 1)
         return 1;
-    const long local = layer().split_shared(cc(), compop_mpi().rank);
+    const MpiComm local = layer().split_shared(cc(), compop_mpi().rank);
     const int n = layer().size(local);
     std::vector<unsigned long long> all(static_cast<std::size_t>(n));
     layer().allgather(&mask, all.data(), 1, MpiType::UnsignedLongLong, local);
@@ -417,7 +501,7 @@ void compop_check_one_gpu_per_rank(int device, bool chosen_by_engine) {
     } mine{cur().ctx.rank, device, std::max(0, gpu_device_count()), {}};
     if (!(mine.ndev > 0 && device >= mine.ndev))
         gpu_device_pci_bus_id(device, mine.bus, kGpuPciBusIdBytes);
-    const long local = layer().split_shared(cc(), cur().ctx.rank);
+    const MpiComm local = layer().split_shared(cc(), cur().ctx.rank);
     const int nlocal = layer().size(local);
     std::vector<Claim> got(static_cast<std::size_t>(nlocal));
     layer().allgather(&mine, got.data(), static_cast<int>(sizeof(Claim)), MpiType::Byte, local);
@@ -438,7 +522,7 @@ void compop_check_one_gpu_per_rank(int device, bool chosen_by_engine) {
 void compop_reduce_doubles(double* data, std::size_t n, int root, const Comm& comm) {
     if (comm.size <= 1)
         return;
-    const long c = mc(comm);
+    const MpiComm c = mc(comm);
     MpiCommTime _ct(__func__, n * sizeof(double), c);
     const std::size_t CH = 1u << 30; // MPI counts are int — chunk far below INT_MAX
     for (std::size_t off = 0; off < n; off += CH) {
@@ -455,7 +539,7 @@ void compop_reduce_scatter_doubles(const double* send, double* recv, std::size_t
     }
     if (n_loc > static_cast<std::size_t>(INT_MAX))
         throw std::runtime_error("compop_reduce_scatter_doubles: block exceeds the MPI int count");
-    const long c = mc(comm);
+    const MpiComm c = mc(comm);
     MpiCommTime _ct(__func__, n_loc * sizeof(double), c);
     layer().reduce_scatter_block(send, recv, static_cast<int>(n_loc), MpiType::Double, MpiOp::Sum, c);
 }
@@ -468,7 +552,7 @@ void compop_allgather_doubles(const double* send, double* recv, std::size_t n_lo
     }
     if (n_loc > static_cast<std::size_t>(INT_MAX))
         throw std::runtime_error("compop_allgather_doubles: block exceeds the MPI int count");
-    const long c = mc(comm);
+    const MpiComm c = mc(comm);
     MpiCommTime _ct(__func__, n_loc * sizeof(double), c);
     layer().allgather(send, recv, static_cast<int>(n_loc), MpiType::Double, c);
 }
@@ -498,7 +582,7 @@ void compop_alltoallv_doubles(const double* send,
         rd[p] = static_cast<int>(recv_off[p]);
         bytes += send_n[p] * sizeof(double);
     }
-    const long c = mc(comm);
+    const MpiComm c = mc(comm);
     MpiCommTime _ct(__func__, bytes, c);
     layer().alltoallv(send, sc.data(), sd.data(), recv, rc.data(), rd.data(), MpiType::Double, c);
 }
@@ -516,7 +600,7 @@ void compop_gather_double(const double* send, int n, double* recv, int root, con
 void compop_allreduce_min(int& v, const Comm& comm) {
     if (comm.size <= 1)
         return;
-    const long c = mc(comm);
+    const MpiComm c = mc(comm);
     MpiCommTime _ct(__func__, sizeof v, c); // a decision vote: its cost is the wait, not the bytes
     layer().allreduce(&v, &v, 1, MpiType::Int, MpiOp::Min, c);
 }
@@ -524,7 +608,7 @@ void compop_allreduce_min(int& v, const Comm& comm) {
 void compop_allreduce_min(double& v, const Comm& comm) {
     if (comm.size <= 1)
         return;
-    const long c = mc(comm);
+    const MpiComm c = mc(comm);
     MpiCommTime _ct(__func__, sizeof v, c);
     layer().allreduce(&v, &v, 1, MpiType::Double, MpiOp::Min, c);
 }
@@ -552,7 +636,7 @@ void compop_allreduce_min_doubles(double* data, std::size_t n, const Comm& comm)
 void compop_allreduce_max(int& v, const Comm& comm) {
     if (comm.size <= 1)
         return;
-    const long c = mc(comm);
+    const MpiComm c = mc(comm);
     MpiCommTime _ct(__func__, sizeof v, c);
     layer().allreduce(&v, &v, 1, MpiType::Int, MpiOp::Max, c);
 }
@@ -560,7 +644,7 @@ void compop_allreduce_max(int& v, const Comm& comm) {
 bool compop_all_agree_u64(unsigned long long v, const Comm& comm) {
     if (comm.size <= 1)
         return true;
-    const long c = mc(comm);
+    const MpiComm c = mc(comm);
     MpiCommTime _ct(__func__, sizeof v, c); // structure agreement ahead of a flat reduction
     unsigned long long mn = v, mx = v;
     layer().allreduce(&mn, &mn, 1, MpiType::UnsignedLongLong, MpiOp::Min, c);
@@ -571,7 +655,7 @@ bool compop_all_agree_u64(unsigned long long v, const Comm& comm) {
 void compop_bcast_bytes(void* data, std::size_t bytes, int root, const Comm& comm) {
     if (comm.size <= 1)
         return;
-    const long c = mc(comm);
+    const MpiComm c = mc(comm);
     MpiCommTime _ct(__func__, bytes, c);
     char* p = static_cast<char*>(data);
     const std::size_t CH = 1u << 30;
@@ -613,7 +697,7 @@ void compop_nccl_bootstrap(bool share) {
     {
         char bus[kGpuPciBusIdBytes] = {};
         const bool have_dev = gpu_device_pci_bus_id(bus, sizeof bus);
-        const long local = layer().split_shared(cc(), cur().ctx.rank);
+        const MpiComm local = layer().split_shared(cc(), cur().ctx.rank);
         const int lsize = layer().size(local);
         std::vector<char> all(static_cast<std::size_t>(lsize) * kGpuPciBusIdBytes, '\0');
         layer().allgather(bus, all.data(), kGpuPciBusIdBytes, MpiType::Byte, local);
@@ -694,7 +778,7 @@ void compop_nccl_bootstrap(bool share) {
     // owner's host plus a broadcast on that host). It is split from the global communicator, so the
     // two share channels and buffers when the global one was made with sharing.
     {
-        const long local = layer().split_shared(cc(), cur().ctx.rank);
+        const MpiComm local = layer().split_shared(cc(), cur().ctx.rank);
         const int lr = layer().rank(local);
         const int ls = layer().size(local);
         // Splitting the global communicator is collective over it, so every rank calls it — the
@@ -727,7 +811,7 @@ void compop_nccl_bootstrap(bool share) {
 }
 
 bool compop_node_directed_ok(const Comm& comm) {
-    return state_of(comm.handle).node_directed;
+    return state_of(comm).node_directed;
 }
 
 const char* compop_nccl_skip_reason() {

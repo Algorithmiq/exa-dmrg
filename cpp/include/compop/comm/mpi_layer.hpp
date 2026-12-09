@@ -18,8 +18,11 @@
 // (_core.mpich, _core.openmpi) compiles mpi_layer.cpp against its MPI and sets the layer as it loads.
 #pragma once
 
+#include <cstdint>
 #include <string>
+#include <type_traits>
 
+#include "compop/comm/mpi.hpp"
 #include "compop/util/export.hpp"
 
 namespace compop {
@@ -28,8 +31,25 @@ namespace compop {
 enum class MpiType { Byte, Int, UnsignedLongLong, Double, IntPair };
 enum class MpiOp { Sum, Min, Max, MinLoc };
 
-// One call per MPI function the engine uses, with the same arguments. Communicators are Fortran
-// handles (MPI_Comm_c2f). A send buffer equal to the receive buffer is MPI_IN_PLACE.
+// The MpiComm of an MPI_Comm and back, for the sources compiled against mpi.h.
+template <class C>
+MpiComm mpi_comm_handle(C comm) {
+    if constexpr (std::is_pointer_v<C>)
+        return static_cast<MpiComm>(reinterpret_cast<std::uintptr_t>(comm));
+    else
+        return static_cast<MpiComm>(static_cast<std::uintptr_t>(static_cast<std::make_unsigned_t<C>>(comm)));
+}
+template <class C>
+C mpi_comm_of(MpiComm handle) {
+    const auto bits = static_cast<std::uintptr_t>(handle);
+    if constexpr (std::is_pointer_v<C>)
+        return reinterpret_cast<C>(bits);
+    else
+        return static_cast<C>(static_cast<std::make_unsigned_t<C>>(bits));
+}
+
+// One call per MPI function the engine uses, with the same arguments. A send buffer equal to the
+// receive buffer is MPI_IN_PLACE.
 class MpiLayer {
 public:
     virtual bool initialized() const = 0;
@@ -39,20 +59,27 @@ public:
     virtual void finalize() const = 0;
     // MPI_Get_library_version, empty when it fails
     virtual std::string library_version() const = 0;
-    virtual long world() const = 0;
-    virtual long self() const = 0;
-    virtual int rank(long comm) const = 0;
-    virtual int size(long comm) const = 0;
-    virtual long split(long comm, int color, int key) const = 0;
+    virtual MpiComm world() const = 0;
+    virtual MpiComm self() const = 0;
+    virtual int rank(MpiComm comm) const = 0;
+    virtual int size(MpiComm comm) const = 0;
+    virtual MpiComm dup(MpiComm comm) const = 0;
+    virtual MpiComm split(MpiComm comm, int color, int key) const = 0;
     // The ranks of comm on this host (MPI_COMM_TYPE_SHARED), ordered by key
-    virtual long split_shared(long comm, int key) const = 0;
-    virtual void comm_free(long comm) const = 0;
-    virtual void barrier(long comm) const = 0;
-    virtual void allreduce(const void* send, void* recv, int count, MpiType type, MpiOp op, long comm) const = 0;
-    virtual void reduce(const void* send, void* recv, int count, MpiType type, MpiOp op, int root, long comm) const = 0;
-    virtual void reduce_scatter_block(const void* send, void* recv, int count, MpiType type, MpiOp op, long comm)
+    virtual MpiComm split_shared(MpiComm comm, int key) const = 0;
+    virtual void comm_free(MpiComm comm) const = 0;
+    // Caches id on comm as an attribute (MPI_Comm_set_attr) whose delete callback calls on_free(id):
+    // when comm is freed, or at MPI_Finalize for MPI_COMM_SELF. Not copied by MPI_Comm_dup.
+    virtual void attach(MpiComm comm, unsigned long long id, void (*on_free)(unsigned long long)) const = 0;
+    // The id attach cached on comm, 0 without one
+    virtual unsigned long long attached(MpiComm comm) const = 0;
+    virtual void barrier(MpiComm comm) const = 0;
+    virtual void allreduce(const void* send, void* recv, int count, MpiType type, MpiOp op, MpiComm comm) const = 0;
+    virtual void reduce(const void* send, void* recv, int count, MpiType type, MpiOp op, int root, MpiComm comm)
         const = 0;
-    virtual void allgather(const void* send, void* recv, int count, MpiType type, long comm) const = 0;
+    virtual void reduce_scatter_block(const void* send, void* recv, int count, MpiType type, MpiOp op, MpiComm comm)
+        const = 0;
+    virtual void allgather(const void* send, void* recv, int count, MpiType type, MpiComm comm) const = 0;
     virtual void alltoallv(const void* send,
                            const int* send_counts,
                            const int* send_displs,
@@ -60,9 +87,9 @@ public:
                            const int* recv_counts,
                            const int* recv_displs,
                            MpiType type,
-                           long comm) const = 0;
-    virtual void gather(const void* send, void* recv, int count, MpiType type, int root, long comm) const = 0;
-    virtual void bcast(void* data, int count, MpiType type, int root, long comm) const = 0;
+                           MpiComm comm) const = 0;
+    virtual void gather(const void* send, void* recv, int count, MpiType type, int root, MpiComm comm) const = 0;
+    virtual void bcast(void* data, int count, MpiType type, int root, MpiComm comm) const = 0;
     // The library takes device pointers (MPIX_Query_cuda_support, or the ROCm one)
     virtual bool gpu_aware() const = 0;
 

@@ -15,9 +15,11 @@
 #pragma once
 
 #include <limits>
+#include <optional>
 #include <string>
 #include <vector>
 
+#include "compop/comm/mpi.hpp"
 #include "compop/core/fcidump.hpp"
 #include "compop/core/matrix.hpp"
 #include "compop/core/quantum_number.hpp"
@@ -91,17 +93,16 @@ struct RunOptions {
     // isometries, solved by the block Davidson.
     int nroots = 1;
     std::vector<double> weights;
-    int gpu_device = -1;     // COMPOP_GPU_DEVICE — device index for this process; -1 = runtime
-                             // default (device 0 of the visible set); kGpuDeviceAuto
-                             // (COMPOP_GPU_DEVICE=auto) = the engine chooses one card per rank
-                             // on each node and checks it (comm/gpu_layout.hpp). Applied before
-                             // the first device call. Per-process: this field (like
-                             // scratch_dir/comm_f) is not part of the rank-0 broadcast payload.
-    long comm_f = -1;        // MPI communicator as the FORTRAN handle (mpi4py comm.py2f() /
-                             // MPI_Comm_c2f); < 0 = MPI_COMM_WORLD. The run executes on all
-                             // ranks of this communicator (µ-term-distributed matvec with
-                             // σ-Allreduce); a 1-rank communicator reproduces the serial
-                             // behaviour bit-identically. Per-rank field.
+    int gpu_device = -1; // COMPOP_GPU_DEVICE — device index for this process; -1 = runtime
+                         // default (device 0 of the visible set); kGpuDeviceAuto
+                         // (COMPOP_GPU_DEVICE=auto) = the engine chooses one card per rank
+                         // on each node and checks it (comm/gpu_layout.hpp). Applied before
+                         // the first device call. Per-process: this field (like
+                         // scratch_dir/comm) is not part of the rank-0 broadcast payload.
+    // The MPI communicator (compop_mpi_open; std::nullopt = MPI_COMM_WORLD). The run executes on
+    // all ranks of this communicator (µ-term-distributed matvec with σ-Allreduce); a 1-rank
+    // communicator reproduces the serial behaviour bit-identically. Per-rank field.
+    std::optional<MpiComm> comm;
     std::string scratch_dir; // OOC scratch root; empty = default (COMPOP_SCRATCH / TMPDIR / cwd)
     // After every half of a solving sweep rank 0 saves the isometries that half produced here (the
     // system isometries after a forward half, the environment isometries after a backward one;
@@ -202,7 +203,7 @@ class BondVisitor;
 // and renormalization run on the GPU.
 // fd: the integrals, solved in the order given. two_sz is 2·S_z of the target, 2·S in SU(2) mode;
 // max_bond counts states, multiplets in SU(2) mode; n_sweeps is the largest number of sweeps.
-// Collective over the ranks of opts.comm_f.
+// Collective over the ranks of opts.comm.
 // `keep` (optional): hand the end-of-run state (retained MPS + stored blocks/scratch) to the caller
 // instead of tearing it down (sweep/retained.hpp); a valid one is the input of a resume or a trial
 // start. The session's compute-then-measure workflow rests on it.

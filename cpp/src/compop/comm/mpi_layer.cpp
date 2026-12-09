@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// The one source that includes mpi.h: the MPI layer of the engine on the C API of the MPI library
-// it is compiled against. A wheel compiles it once per MPI ABI family (cmake/MPIVariants.cmake).
+// The engine's one source that includes mpi.h: its MPI layer on the C API of the MPI library it is
+// compiled against. A wheel compiles it once per MPI ABI family (cmake/MPIVariants.cmake).
 
 #define OMPI_SKIP_MPICXX 1 // C API only — no deprecated C++ bindings
 #include <mpi.h>
@@ -24,17 +24,39 @@
 #include "compop/comm/mpi_layer.hpp"
 
 #include <cstddef>
+#include <cstdint>
 #include <string>
 
 namespace compop {
 namespace {
 
-MPI_Comm comm_of(long handle) {
-    return MPI_Comm_f2c(static_cast<MPI_Fint>(handle));
+MPI_Comm comm_of(MpiComm handle) {
+    return mpi_comm_of<MPI_Comm>(handle);
 }
 
-long handle_of(MPI_Comm comm) {
-    return static_cast<long>(MPI_Comm_c2f(comm));
+MpiComm handle_of(MPI_Comm comm) {
+    return mpi_comm_handle(comm);
+}
+
+// What attach caches on a communicator: the callback and its argument.
+struct Attached {
+    void (*on_free)(unsigned long long);
+    unsigned long long id;
+};
+
+int delete_attached(MPI_Comm, int, void* value, void*) {
+    const Attached* a = static_cast<const Attached*>(value);
+    a->on_free(a->id);
+    delete a;
+    return MPI_SUCCESS;
+}
+
+// The key of attach's attribute, made on first use.
+int attach_keyval() {
+    static int keyval = MPI_KEYVAL_INVALID;
+    if (keyval == MPI_KEYVAL_INVALID)
+        MPI_Comm_create_keyval(MPI_COMM_NULL_COPY_FN, delete_attached, &keyval, nullptr);
+    return keyval;
 }
 
 MPI_Datatype datatype(MpiType type) {
@@ -95,44 +117,59 @@ public:
             return {};
         return {text, static_cast<std::size_t>(len)};
     }
-    long world() const override { return handle_of(MPI_COMM_WORLD); }
-    long self() const override { return handle_of(MPI_COMM_SELF); }
-    int rank(long comm) const override {
+    MpiComm world() const override { return handle_of(MPI_COMM_WORLD); }
+    MpiComm self() const override { return handle_of(MPI_COMM_SELF); }
+    int rank(MpiComm comm) const override {
         int r = 0;
         MPI_Comm_rank(comm_of(comm), &r);
         return r;
     }
-    int size(long comm) const override {
+    int size(MpiComm comm) const override {
         int n = 1;
         MPI_Comm_size(comm_of(comm), &n);
         return n;
     }
-    long split(long comm, int color, int key) const override {
+    MpiComm dup(MpiComm comm) const override {
+        MPI_Comm copy = MPI_COMM_NULL;
+        MPI_Comm_dup(comm_of(comm), &copy);
+        return handle_of(copy);
+    }
+    MpiComm split(MpiComm comm, int color, int key) const override {
         MPI_Comm sub = MPI_COMM_NULL;
         MPI_Comm_split(comm_of(comm), color, key, &sub);
         return handle_of(sub);
     }
-    long split_shared(long comm, int key) const override {
+    MpiComm split_shared(MpiComm comm, int key) const override {
         MPI_Comm local = MPI_COMM_NULL;
         MPI_Comm_split_type(comm_of(comm), MPI_COMM_TYPE_SHARED, key, MPI_INFO_NULL, &local);
         return handle_of(local);
     }
-    void comm_free(long comm) const override {
+    void comm_free(MpiComm comm) const override {
         MPI_Comm c = comm_of(comm);
         MPI_Comm_free(&c);
     }
-    void barrier(long comm) const override { MPI_Barrier(comm_of(comm)); }
-    void allreduce(const void* send, void* recv, int count, MpiType type, MpiOp op, long comm) const override {
+    void attach(MpiComm comm, unsigned long long id, void (*on_free)(unsigned long long)) const override {
+        MPI_Comm_set_attr(comm_of(comm), attach_keyval(), new Attached{on_free, id});
+    }
+    unsigned long long attached(MpiComm comm) const override {
+        void* value = nullptr;
+        int found = 0;
+        MPI_Comm_get_attr(comm_of(comm), attach_keyval(), &value, &found);
+        return found != 0 ? static_cast<const Attached*>(value)->id : 0;
+    }
+    void barrier(MpiComm comm) const override { MPI_Barrier(comm_of(comm)); }
+    void allreduce(const void* send, void* recv, int count, MpiType type, MpiOp op, MpiComm comm) const override {
         MPI_Allreduce(send_buffer(send, recv), recv, count, datatype(type), operation(op), comm_of(comm));
     }
-    void reduce(const void* send, void* recv, int count, MpiType type, MpiOp op, int root, long comm) const override {
+    void reduce(const void* send, void* recv, int count, MpiType type, MpiOp op, int root, MpiComm comm)
+        const override {
         MPI_Reduce(send_buffer(send, recv), recv, count, datatype(type), operation(op), root, comm_of(comm));
     }
-    void reduce_scatter_block(const void* send, void* recv, int count, MpiType type, MpiOp op, long comm)
+    void reduce_scatter_block(const void* send, void* recv, int count, MpiType type, MpiOp op, MpiComm comm)
         const override {
         MPI_Reduce_scatter_block(send_buffer(send, recv), recv, count, datatype(type), operation(op), comm_of(comm));
     }
-    void allgather(const void* send, void* recv, int count, MpiType type, long comm) const override {
+    void allgather(const void* send, void* recv, int count, MpiType type, MpiComm comm) const override {
         MPI_Allgather(send_buffer(send, recv), count, datatype(type), recv, count, datatype(type), comm_of(comm));
     }
     void alltoallv(const void* send,
@@ -142,7 +179,7 @@ public:
                    const int* recv_counts,
                    const int* recv_displs,
                    MpiType type,
-                   long comm) const override {
+                   MpiComm comm) const override {
         MPI_Alltoallv(send,
                       send_counts,
                       send_displs,
@@ -153,10 +190,10 @@ public:
                       datatype(type),
                       comm_of(comm));
     }
-    void gather(const void* send, void* recv, int count, MpiType type, int root, long comm) const override {
+    void gather(const void* send, void* recv, int count, MpiType type, int root, MpiComm comm) const override {
         MPI_Gather(send, count, datatype(type), recv, count, datatype(type), root, comm_of(comm));
     }
-    void bcast(void* data, int count, MpiType type, int root, long comm) const override {
+    void bcast(void* data, int count, MpiType type, int root, MpiComm comm) const override {
         MPI_Bcast(data, count, datatype(type), root, comm_of(comm));
     }
     bool gpu_aware() const override {

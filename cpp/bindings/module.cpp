@@ -46,7 +46,11 @@
 #include "compop/sweep/driver.hpp"
 #include "compop/util/version.hpp"
 
+#include "comm.hpp" // comm_handle
+
 namespace nb = nanobind;
+using exa_dmrg::comm_handle;
+using exa_dmrg::CommArg;
 using namespace compop;
 
 namespace {
@@ -520,18 +524,6 @@ void apply_tuning(Config& c, const nb::dict& tuning) {
         }
     }
 }
-
-// Extract the MPI communicator from the `comm` kwarg: any object with a py2f() method (an
-// mpi4py communicator) or a plain integer Fortran handle. None/-1 → MPI_COMM_WORLD. Must run
-// with the GIL held (it calls back into Python) — hence the manual gil_scoped_release in the
-// entry lambdas instead of a call_guard.
-long comm_handle(const std::optional<nb::object>& comm) {
-    if (!comm || comm->is_none())
-        return -1;
-    if (nb::hasattr(*comm, "py2f"))
-        return nb::cast<long>(comm->attr("py2f")());
-    return nb::cast<long>(*comm);
-}
 } // namespace
 
 NB_MODULE(_core, m) {
@@ -594,7 +586,7 @@ NB_MODULE(_core, m) {
                            std::optional<int> n_threads,
                            std::optional<DeviceArg> gpu_device,
                            std::optional<std::string> scratch_dir,
-                           std::optional<nb::object> comm,
+                           std::optional<CommArg> comm,
                            std::optional<ReorderArg> reorder,
                            std::optional<int> reorder_probe_bond,
                            std::optional<int> reorder_probe_sweeps,
@@ -605,7 +597,7 @@ NB_MODULE(_core, m) {
                            std::optional<int> dist2d_cols) {
         RunOptions o =
             make_options(sym, gpu, ooc, profiling, gpu_chunk_doubles, plan_batch, n_threads, gpu_device, scratch_dir);
-        o.comm_f = comm_handle(comm);
+        o.comm = comm_handle(comm);
         o.reorder = reorder_options(reorder, reorder_probe_bond, reorder_probe_sweeps, reorder_probe_e_conv);
         if (nroots)
             o.nroots = *nroots;
@@ -628,6 +620,8 @@ NB_MODULE(_core, m) {
         "the converged MPS; measure_s2()/orbital_entropy() run on demand; "
         "cleanup() drops the MPS (also on destruction). Above one rank the "
         "constructor is collective and takes rank 0's integrals on every rank. "
+        "comm: an mpi4py communicator, None for MPI_COMM_WORLD. The engine runs on a duplicate of "
+        "it, which it frees when the communicator is freed: the session's calls raise after that. "
         "gpu_device: a device index, -1 for the runtime default, or \"auto\" for one "
         "card per rank on each node (local_gpu_device), checked at the start of a run. "
         "reorder: the chain order — \"off\" (the integrals' own), \"fiedler\" (Fiedler "
@@ -659,7 +653,7 @@ NB_MODULE(_core, m) {
                            std::optional<DeviceArg> gpu_device,
                            std::optional<std::string> scratch_dir,
                            std::optional<nb::dict> tuning,
-                           std::optional<nb::object> comm,
+                           std::optional<CommArg> comm,
                            std::optional<ReorderArg> reorder,
                            std::optional<int> reorder_probe_bond,
                            std::optional<int> reorder_probe_sweeps,
@@ -705,7 +699,7 @@ NB_MODULE(_core, m) {
             nb::arg("gpu_device") = std::optional<DeviceArg>(),
             nb::arg("scratch_dir") = std::optional<std::string>(),
             nb::arg("tuning") = std::optional<nb::dict>(),
-            nb::arg("comm") = std::optional<nb::object>(),
+            nb::arg("comm") = std::optional<CommArg>(),
             nb::arg("reorder") = std::optional<ReorderArg>(),
             nb::arg("reorder_probe_bond") = std::optional<int>(),
             nb::arg("reorder_probe_sweeps") = std::optional<int>(),
@@ -735,7 +729,7 @@ NB_MODULE(_core, m) {
                            std::optional<DeviceArg> gpu_device,
                            std::optional<std::string> scratch_dir,
                            std::optional<nb::dict> tuning,
-                           std::optional<nb::object> comm,
+                           std::optional<CommArg> comm,
                            std::optional<ReorderArg> reorder,
                            std::optional<int> reorder_probe_bond,
                            std::optional<int> reorder_probe_sweeps,
@@ -787,7 +781,7 @@ NB_MODULE(_core, m) {
             nb::arg("gpu_device") = std::optional<DeviceArg>(),
             nb::arg("scratch_dir") = std::optional<std::string>(),
             nb::arg("tuning") = std::optional<nb::dict>(),
-            nb::arg("comm") = std::optional<nb::object>(),
+            nb::arg("comm") = std::optional<CommArg>(),
             nb::arg("reorder") = std::optional<ReorderArg>(),
             nb::arg("reorder_probe_bond") = std::optional<int>(),
             nb::arg("reorder_probe_sweeps") = std::optional<int>(),
@@ -1365,16 +1359,18 @@ NB_MODULE(_core, m) {
         "rank to its own card numbers every rank's card 0.");
     m.def(
         "local_gpu_device",
-        [](std::optional<nb::object> comm) {
-            const long f = comm_handle(comm);
+        [](std::optional<CommArg> comm) {
+            // comm_handle calls into Python: the GIL is released after it, not by a call_guard
+            const std::optional<MpiComm> handle = comm_handle(comm);
             nb::gil_scoped_release rel;
-            compop_mpi_set(f);
+            compop_mpi_set(handle);
             return compop_local_gpu_device();
         },
-        nb::arg("comm") = std::optional<nb::object>(),
+        nb::arg("comm") = std::optional<CommArg>(),
         "The device gpu_device=\"auto\" takes on this rank: -1 (the runtime default) when the "
         "communicator has one rank, else the rank's index on its node, or 0 when it sees exactly one "
-        "device. COLLECTIVE the first time for a communicator (the engine splits it by node).");
+        "device. COLLECTIVE the first time for a communicator (the engine duplicates it and splits it by "
+        "node).");
     m.def(
         "fiedler_order",
         [](Arr2 interaction) {

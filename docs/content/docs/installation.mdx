@@ -146,15 +146,17 @@ dependencies on a node that has it (a login node), into a directory that the com
 
 ```bash
 pip download -d wheelhouse "scikit-build-core>=1.1" "nanobind>=3.1,<4" "setuptools-scm>=9" \
-    mpi4py nanobind-backend numpy pyscf scipy structlog
+    "mpi4py>=4.1" nanobind-backend numpy pyscf scipy structlog
 ```
 
-The versions are the ones of `[build-system]` in `pyproject.toml`. On the compute node, install the
-build tools into the environment, then build in that environment, without isolation. CMake
-(3.26 or newer) and Ninja must be on the `PATH`, from a module for example:
+The versions are the ones of `[build-system]` in `pyproject.toml`. mpi4py is one of the build
+tools as well as a dependency: the bindings read the communicator with its C API. On the compute
+node, install the build tools into the environment, then build in that environment, without
+isolation. CMake (3.26 or newer) and Ninja must be on the `PATH`, from a module for example:
 
 ```bash
-pip install --no-index --find-links wheelhouse "scikit-build-core>=1.1" "nanobind>=3.1,<4" "setuptools-scm>=9"
+pip install --no-index --find-links wheelhouse "scikit-build-core>=1.1" "nanobind>=3.1,<4" "setuptools-scm>=9" \
+    "mpi4py>=4.1"
 pip install --no-index --find-links wheelhouse --no-build-isolation . \
     -Ccmake.define.EXA_DMRG_CUDA_ARCH=80 -Ccmake.define.EXA_DMRG_REQUIRE_CUDA=ON
 ```
