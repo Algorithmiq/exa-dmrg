@@ -1,4 +1,4 @@
-# Catch2 3 for the C++ tests: an installed one (libcatch2-dev, as in CI and the DevContainer),
+# Catch2 3 for the C++ tests: an installed one (as in CI and the DevContainer),
 # else the release archive pinned by its hash, which update-tools.yml moves. Built without the
 # warnings and the sanitizers of the project. 3.4 for DISCOVERY_MODE, the version of Ubuntu 24.04.
 include(FetchContent)
@@ -35,9 +35,12 @@ set(
 #
 # Registers a ctest test per test case of the Catch2 executable <target>, named
 # <prefix><test case>. A case with one of the tags of EXA_DMRG_CATCH_LABEL_TAGS gets that label
-# (one such tag per case), every case the LABELS given, and a case that calls SKIP() is reported
-# as skipped. The cases are listed when ctest runs, not at build time, so that the build never
-# runs a test executable.
+# (one such tag per case: ctest stops when a case has two), every case the LABELS given, and a
+# case that calls SKIP() is reported as skipped. The cases are listed when ctest runs, not at
+# build time, so that the build never runs a test executable.
+#
+# The label tags are read from the sources of the target only: a tagged case in a header that a
+# source includes gets no listing for its tag, and never runs.
 #
 # ENVIRONMENT sets the variables for every case. catch_discover_tests splits a property value at
 # its semicolons, so PROPERTIES takes the properties of one value only. Catch2 3.8 has
@@ -128,6 +131,27 @@ function(exa_dmrg_catch_tests target)
         "endif()\n"
       )
     endforeach()
+  endif()
+
+  # a case with two label tags would be in two listings, as two tests of the same name
+  list(LENGTH lists n_lists)
+  if(n_lists GREATER 2)
+    list(REMOVE_ITEM lists ${target}_untagged)
+    list(JOIN EXA_DMRG_CATCH_LABEL_TAGS ", " tags)
+    # list(FIND), not IN_LIST: ctest reads this file without the policies of the project
+    string(
+      APPEND content
+      "set(names \"\")\n"
+      "foreach(list IN ITEMS ${lists})\n"
+      "  foreach(name IN LISTS \${list})\n"
+      "    list(FIND names \"\${name}\" at)\n"
+      "    if(at GREATER -1)\n"
+      "      message(FATAL_ERROR \"${target}: the test case \${name} has two of the tags ${tags}\")\n"
+      "    endif()\n"
+      "    list(APPEND names \"\${name}\")\n"
+      "  endforeach()\n"
+      "endforeach()\n"
+    )
   endif()
 
   # ctest includes this file after the listings, which define the lists of names
