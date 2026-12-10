@@ -289,7 +289,7 @@ raised by the first use of the engine:
 
 | Exception | When |
 |---|---|
-| `MPIUnavailableError` | mpi4py finds no MPI library (`pip install mpich`, or `openmpi`, or load the site's MPI) |
+| `MPIUnavailableError` | mpi4py finds no MPI library (install one with the system's package manager, or load the site's MPI module) |
 | `MPIAbiMismatchError` | the MPI library is of an ABI family the wheel has no engine for (the MPI-5 standard ABI) |
 | `MixedInstallError` | the package holds the files of more than one installation: a wheel and a source build, or more than one of `exa-dmrg`, `exa-dmrg-cu12` and `exa-dmrg-cu13` (uninstall them all, then install one) |
 

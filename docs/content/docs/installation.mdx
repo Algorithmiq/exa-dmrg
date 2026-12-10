@@ -18,12 +18,16 @@ them only:
 | `exa-dmrg-cu12` | CPU and NVIDIA GPUs, with CUDA 12 | Linux (x86_64, aarch64) |
 | `exa-dmrg-cu13` | CPU and NVIDIA GPUs, with CUDA 13 | Linux (x86_64, aarch64) |
 
-The packages are on PyPI. Install one with `pip` or `uv pip`, together with an MPI library
-(see below):
+The packages are on PyPI. Install one with `pip` or `uv pip`; the engine also needs an MPI library,
+which the package doesn't install (see below):
 
 ```bash
-pip install exa-dmrg-cu12 mpich
+pip install "exa-dmrg-cu12==0.1.0b1"
 ```
+
+PyPI has only pre-releases for now, which pip and uv install only when asked for one. Name the
+version, as above, rather than pass `--pre`, which lets every dependency resolve to a pre-release
+too. The version can be dropped once 0.1.0 is out.
 
 Each [release](https://github.com/Algorithmiq/exa-dmrg/releases) has the same wheels attached.
 
@@ -57,11 +61,12 @@ libdir="/usr/lib/$(uname -m)-linux-gnu"
 sudo ln -sr "$libdir/libmpich.so.12" "$libdir/libmpi.so.12"
 ```
 
-On a laptop or a workstation, the `mpich` and `openmpi` packages of PyPI provide the MPI. On a
-cluster, use the MPI of the site (its module) and don't install `mpich` or `openmpi` from PyPI:
-mpi4py loads the `libmpi` of the Python environment before the one of the system, and that
-library doesn't know the site's launcher (`srun`, or the site's `mpirun`). Every rank then
-starts its own world of size 1 and runs the whole calculation.
+On a laptop or a workstation, install the MPI of the system's package manager (for example
+`sudo apt install mpich`, or `brew install open-mpi`). On a cluster, use the MPI of the site
+(its module). Don't install the `mpich` or `openmpi` packages of PyPI: they are minimal builds
+for testing. mpi4py also loads the `libmpi` of the Python environment before the one of the
+system, and that library doesn't know the site's launcher (`srun`, or the site's `mpirun`).
+Every rank then starts its own world of size 1 and runs the whole calculation.
 
 The CUDA packages install NVIDIA's CUDA libraries (cuBLAS, cuSOLVER, the CUDA runtime and NCCL)
 from PyPI. The x86_64 wheels contain the engine for the T4 (compute capability 7.5), the A100
