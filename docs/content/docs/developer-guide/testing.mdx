@@ -219,7 +219,12 @@ summary of the run.
 ## Coverage
 
 `.github/workflows/test.yml` checks correctness: it runs `just test` (`pytest`) on the matrix of runners and
-Python versions. Its `All tests` job is the required check.
+Python versions. Its `All tests` job is the required check. GitHub reads the check from the newest
+run of the workflow on the commit, so a run that tests nothing, of an edit of the title or of the
+description or of a label other than `run-gpu`, reports it too: it waits for the earlier runs of
+the commit and repeats the result of the last one that tested it. When the tests of the commit pass
+after it repeated a failure (a re-run of the failed jobs, or a run that outlasted its wait), the run
+that tested the commit re-runs it.
 
 The job `coverage` of `.github/workflows/qa.yml` ("Quality Assurance") measures [code coverage]
 once, with branch coverage on, on Python 3.14.
