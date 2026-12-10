@@ -487,9 +487,8 @@ jobs:
     # a run that tests nothing waits for the runs that test the commit
     timeout-minutes: ${{ ((github.event.action == 'edited' && !github.event.changes.base) || (github.event.action == 'labeled' && github.event.label.name != 'run-gpu')) && 150 || 10 }}
     permissions:
-      # read: the earlier runs of the commit, for a run that tests nothing. write: re-run the later
-      # runs that repeated a failure
-      actions: write
+      # the earlier runs of the commit, for a run that tests nothing
+      actions: read
     env:
       TESTS_NOTHING: ${{ (github.event.action == 'edited' && !github.event.changes.base) || (github.event.action == 'labeled' && github.event.label.name != 'run-gpu') }}
     steps:
@@ -504,36 +503,6 @@ jobs:
               success|skipped) ;;
               *) exit 1 ;;
             esac
-          done
-
-      # A run that tests nothing and started while this one failed, or timed out waiting for it,
-      # repeated a failure, and as the newest run it holds the check. Re-run it now that the tests
-      # passed: after a re-run of the failed jobs of this run, or once a slow run ends
-      - name: Re-run the later runs that repeated a failure
-        if: ${{ env.TESTS_NOTHING == 'false' && github.event_name == 'pull_request' }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPOSITORY: ${{ github.repository }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          RUN_ID: ${{ github.run_id }}
-        run: |
-          set -euo pipefail
-
-          # the completed runs of the commit that started after this one, oldest first: one of
-          # them waits for the runs before it, which are re-run first
-          later_runs=$(gh api "repos/$REPOSITORY/actions/workflows/test.yml/runs?event=pull_request&head_sha=$HEAD_SHA&per_page=100" \
-            --jq "[.workflow_runs[] | select(.id > $RUN_ID and .status == \"completed\")] | sort_by(.id) | .[].id")
-
-          for id in $later_runs; do
-            repeated=$(gh api "repos/$REPOSITORY/actions/runs/$id/jobs?filter=latest&per_page=100" \
-              --jq '[.jobs[] | select(.name == "All tests" and .conclusion != "success")
-                | .steps[] | select(.name == "Repeat the result of the last run that tested the commit"
-                  and .conclusion != "skipped")] | length')
-            if [ "$repeated" -gt 0 ]; then
-              echo "Re-running run $id, which repeated a failure"
-              gh run rerun "$id" --failed --repo "$REPOSITORY" \
-                || echo "::warning::Could not re-run run $id: re-run its failed jobs by hand"
-            fi
           done
 
       # A skipped run, cancelled or older than this job, has no result: the newest run with one
@@ -577,3 +546,44 @@ jobs:
           done
           echo "::error::No run tested $HEAD_SHA: push a commit, or add the label run-gpu"
           exit 1
+
+  # A run that tests nothing and started while the tests of this run failed, or timed out waiting
+  # for them, repeated a failure, and as the newest run it holds the check. Re-run it once the
+  # tests pass: after a re-run of the failed jobs of this run, or when a slow run ends. A job of its
+  # own, after All tests: its failure leaves the required check alone, and only it can re-run
+  rerun-repeated:
+    name: Re-run the later runs that repeated a failure
+    needs: all-tests
+    # with the implicit success(): only once All tests passed
+    if: ${{ github.event_name == 'pull_request' && !((github.event.action == 'edited' && !github.event.changes.base) || (github.event.action == 'labeled' && github.event.label.name != 'run-gpu')) }}
+    runs-on: ubuntu-slim
+    timeout-minutes: 10
+    permissions:
+      # re-run the later runs that repeated a failure
+      actions: write
+    steps:
+      - name: Re-run the later runs that repeated a failure
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+
+          # the completed runs of the commit that started after this one, oldest first: one of
+          # them waits for the runs before it, which are re-run first
+          later_runs=$(gh api "repos/$REPOSITORY/actions/workflows/test.yml/runs?event=pull_request&head_sha=$HEAD_SHA&per_page=100" \
+            --jq "[.workflow_runs[] | select(.id > $RUN_ID and .status == \"completed\")] | sort_by(.id) | .[].id")
+
+          for id in $later_runs; do
+            repeated=$(gh api "repos/$REPOSITORY/actions/runs/$id/jobs?filter=latest&per_page=100" \
+              --jq '[.jobs[] | select(.name == "All tests" and .conclusion != "success")
+                | .steps[] | select(.name == "Repeat the result of the last run that tested the commit"
+                  and .conclusion != "skipped")] | length')
+            if [ "$repeated" -gt 0 ]; then
+              echo "Re-running run $id, which repeated a failure"
+              gh run rerun "$id" --failed --repo "$REPOSITORY" \
+                || echo "::warning::Could not re-run run $id: re-run its failed jobs by hand"
+            fi
+          done
