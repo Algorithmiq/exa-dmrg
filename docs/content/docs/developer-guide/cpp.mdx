@@ -114,10 +114,15 @@ cmake --build --preset cpp-tests
 ctest --preset cpp-tests
 ```
 
+The multi-rank gates labelled `python` import `exa_dmrg` from the project environment. Without
+one (no `just build`), `EXA_DMRG_CTEST_PRESET=cpp-tests-no-python just test-cpp-debug` leaves them
+out, as the Catch2 job of `update-tools.yml` does.
+
 `EXA_DMRG_BUILD_TESTS` is `OFF` by default, so a plain `uv sync` and the wheel builds never fetch
 Catch2 or compile the tests. The tests use an installed Catch2 3.4 or later when CMake finds one
-(Ubuntu's `libcatch2-dev`, Homebrew's `catch2`: CI and the DevContainer install it), so they don't
-compile it. Otherwise `FetchContent` fetches the release archive pinned by its SHA256 in
+(Ubuntu's `libcatch2-dev`, `catch2` before 26.04, Homebrew's `catch2`: CI and the DevContainer
+install it), so they don't compile it. Otherwise `FetchContent` fetches the release archive
+pinned by its SHA256 in
 `cmake/CatchTests.cmake`, and `update-tools.yml` moves the version and the hash together every
 month. GitHub has changed the bytes of a tag's archive before: if the hash fails, check the
 release, then use the new hash. The jobs install Catch2 with the input `catch2` of
