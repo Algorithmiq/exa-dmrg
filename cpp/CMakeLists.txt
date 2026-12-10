@@ -12,6 +12,8 @@ target_link_libraries(
   PUBLIC
     ${OPENBLAS_LIB}
     OpenMP::OpenMP_CXX
+    # dladdr (util/rssmark.cpp) lives in libdl before glibc 2.34
+    ${CMAKE_DL_LIBS}
 )
 set_target_properties(
   compop
