@@ -127,7 +127,9 @@ def test_warns_once_for_open_mpi_with_thread_multiple(use_mpi, caplog):
     launch._check_thread_level()
     launch._check_thread_level()
     (message,) = _warnings(caplog)
-    assert "MPI4PY_RC_THREAD_LEVEL=funneled" in message
+    # the bare message: the application's logging adds the time and the level
+    assert message.startswith("Open MPI runs with MPI_THREAD_MULTIPLE")
+    assert message.endswith("Set MPI4PY_RC_THREAD_LEVEL=funneled.")
 
 
 @pytest.mark.parametrize(

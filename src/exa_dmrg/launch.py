@@ -29,7 +29,6 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import numpy.typing as npt
-import structlog
 
 if TYPE_CHECKING:
     from mpi4py.MPI import Comm
@@ -40,11 +39,9 @@ ERI = np.ndarray | tuple[np.ndarray, np.ndarray, np.ndarray]  # g, or (g_aa, g_a
 
 __all__ = ["launcher_size"]
 
-# on a stdlib logger, so the application's logging level applies: structlog's default
-# configuration prints every level, debug included
-_log = structlog.wrap_logger(
-    logging.getLogger(__name__), wrapper_class=structlog.stdlib.BoundLogger
-)
+# stdlib logging, so the application's logging configuration applies: structlog's default
+# configuration prints every level, debug included, and formats the line itself
+_log = logging.getLogger(__name__)
 
 # only the main thread of a rank calls MPI
 _THREAD_LEVEL = "funneled"
@@ -60,7 +57,8 @@ def _thread_level_chosen() -> bool:
     """
     if _THREAD_LEVEL_VAR in os.environ:
         return True
-    import mpi4py  # noqa: PLC0415 -- the package only, which doesn't initialize MPI
+    # only the package, not mpi4py.MPI, so MPI is not initialized
+    import mpi4py  # noqa: PLC0415
 
     return "thread_level" in vars(mpi4py.rc)
 
@@ -78,7 +76,7 @@ def _request_funneled() -> None:
     import mpi4py  # noqa: PLC0415
 
     mpi4py.rc.thread_level = _THREAD_LEVEL
-    _log.debug("mpi4py will ask for MPI_THREAD_FUNNELED", rc_thread_level=_THREAD_LEVEL)
+    _log.debug("mpi4py will ask for MPI_THREAD_FUNNELED")
 
 
 def _check_thread_level() -> None:
@@ -112,8 +110,7 @@ def _warn_thread_multiple() -> None:
         _log.warning(
             "Open MPI runs with MPI_THREAD_MULTIPLE, which mpi4py asks for by default and the "
             "engine doesn't need. Open MPI over a UCX without it falls back to TCP between the "
-            "nodes, where runs hang. Set MPI4PY_RC_THREAD_LEVEL=funneled, or import exa_dmrg "
-            "before mpi4py.MPI."
+            "nodes, where runs hang. Set MPI4PY_RC_THREAD_LEVEL=funneled."
         )
 
 
