@@ -14,34 +14,35 @@
 
 // The fatal-signal report: a process that installed the handler twice (one run after another)
 // prints one report on a fault and dies with the signal.
-//
-// Usage: test_crash_report   (no args)
 
 #include <signal.h>
 #include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
-#include <cstdio>
+#include <cstddef>
 #include <string>
+
+#include <catch2/catch_test_macros.hpp>
 
 #include "compop/util/rssmark.hpp"
 
 using namespace compop;
 
-int main() {
+TEST_CASE("a fault prints one report and kills the process by its signal") {
     int fd[2];
-    if (pipe(fd) != 0) {
-        std::perror("pipe");
-        return 1;
-    }
+    REQUIRE(pipe(fd) == 0);
     const pid_t pid = fork();
+    REQUIRE(pid >= 0);
     if (pid == 0) {
         close(fd[0]);
         dup2(fd[1], 2);
         struct rlimit no_core = {0, 0};
         setrlimit(RLIMIT_CORE, &no_core);
         alarm(20);
+        // the default actions of a fresh process, not the fatal-signal handlers of Catch2
+        signal(SIGSEGV, SIG_DFL);
+        signal(SIGBUS, SIG_DFL);
         rss_install_crash_handler("run 1");
         rss_install_crash_handler("run 2");
         raise(SIGSEGV);
@@ -59,12 +60,8 @@ int main() {
     for (std::size_t at = err.find("[crash] run 2 signal"); at != std::string::npos;
          at = err.find("[crash] run 2 signal", at + 1))
         ++reports;
-    const bool died = WIFSIGNALED(status) && WTERMSIG(status) == SIGSEGV;
-    std::printf("reports %d, died with SIGSEGV %s\n", reports, died ? "yes" : "no");
-    if (reports != 1 || !died) {
-        std::fprintf(stderr, "FAIL: expected one report and death by SIGSEGV; stderr of the child:\n%s", err.c_str());
-        return 1;
-    }
-    std::printf("crash_report: OK\n");
-    return 0;
+    INFO("stderr of the child:\n" << err);
+    CHECK(reports == 1);
+    CHECK(WIFSIGNALED(status));
+    CHECK(WTERMSIG(status) == SIGSEGV);
 }

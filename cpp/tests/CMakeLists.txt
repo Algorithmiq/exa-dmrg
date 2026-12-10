@@ -32,14 +32,10 @@ endfunction()
 exa_dmrg_catch_test(core)
 
 # The capability check's reading of the CUDA architecture lists (header-only, no GPU needed).
-add_executable(test_cuda_arch test_cuda_arch.cpp)
-target_link_libraries(test_cuda_arch PRIVATE compop)
-add_test(NAME cuda_arch COMMAND test_cuda_arch)
+exa_dmrg_catch_test(cuda_arch)
 
 # The MPI implementations and versions the engine recognises (header-only, no MPI needed).
-add_executable(test_mpi_vendor test_mpi_vendor.cpp)
-target_link_libraries(test_mpi_vendor PRIVATE compop)
-add_test(NAME mpi_vendor COMMAND test_mpi_vendor)
+exa_dmrg_catch_test(mpi_vendor)
 
 # The FCIDUMP reader, on a hand-written file and on one that PySCF wrote (H2/STO-3G).
 exa_dmrg_catch_test(fcidump)
@@ -283,51 +279,28 @@ set_tests_properties(
 )
 
 # Symmetry seam: the Abelian U(1) rules, and the SU(2) branches.
-add_executable(test_symmetry test_symmetry.cpp)
-target_link_libraries(test_symmetry PRIVATE compop)
-add_test(NAME symmetry COMMAND test_symmetry)
+exa_dmrg_catch_test(symmetry)
 
 # Block-sparse tensor layer (DenseMatrix, Basis, BlockMatrix).
-add_executable(test_block_matrix test_block_matrix.cpp)
-target_link_libraries(test_block_matrix PRIVATE compop)
-add_test(NAME block_matrix COMMAND test_block_matrix)
+exa_dmrg_catch_test(block_matrix)
 
 # Stable operand identities: family codes, block generations, operand ids and their hash.
-add_executable(test_operand_id test_operand_id.cpp)
-target_link_libraries(test_operand_id PRIVATE compop)
-add_test(NAME operand_id COMMAND test_operand_id)
+exa_dmrg_catch_test(operand_id)
 
 # Operand identities through moves, copies, stubs, the pager and its A/B spill, rebuilds and truncation.
-add_executable(test_operand_stability test_operand_stability.cpp)
-target_link_libraries(test_operand_stability PRIVATE compop)
-add_test(
-  NAME operand_stability
-  COMMAND
-    test_operand_stability ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump
-)
+exa_dmrg_catch_test(operand_stability)
 
 # Single-site states and second-quantized operators (fermion algebra).
-add_executable(test_site test_site.cpp)
-target_link_libraries(test_site PRIVATE compop)
-add_test(NAME site COMMAND test_site)
+exa_dmrg_catch_test(site)
 
 # Dense symmetric eigensolver (LAPACK wrapper).
-add_executable(test_linalg test_linalg.cpp)
-target_link_libraries(test_linalg PRIVATE compop)
-add_test(NAME linalg COMMAND test_linalg)
+exa_dmrg_catch_test(linalg)
 
 # Full many-body Hamiltonian vs PySCF FCI (validates integrals + fermion signs).
 exa_dmrg_catch_test(full_hamiltonian)
 
 # Explicit operator construction (JW signs, integrals, block H) vs second quantization + FCI.
-add_executable(test_compop_ops test_compop_ops.cpp)
-target_link_libraries(test_compop_ops PRIVATE compop)
-add_test(
-  NAME compop_ops
-  COMMAND
-    test_compop_ops ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump
-    -2.166387448635
-)
+exa_dmrg_catch_test(compop_ops)
 
 # Factorized complementary-operator H (NC partition) reconstructs
 # the true many-body H on an L|R split (validates S,P,Q, the µ-enumeration and all
@@ -341,14 +314,7 @@ exa_dmrg_catch_test(
 
 # Blocking recursion (grow_block) reproduces explicit operators +
 # FCI, validating the tensor-product + Jordan-Wigner step of renormalization.
-add_executable(test_compop_block test_compop_block.cpp)
-target_link_libraries(test_compop_block PRIVATE compop)
-add_test(
-  NAME compop_block
-  COMMAND
-    test_compop_block ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump
-    -2.166387448635
-)
+exa_dmrg_catch_test(compop_block)
 
 # Matvec kernel: factorized H_eff·Ψ == H_full·Ψ (the contraction the batched/GPU matvec runs),
 # on H2 and H4.
@@ -591,20 +557,9 @@ set_tests_properties(
       "COMPOP_GPU=1;COMPOP_FORM_RESIDENT=0"
 )
 # BlockVec block-sparse wavefunction type: round-trip vs dense + sector dot/axpy/norm match dense.
-add_executable(test_compop_blockvec test_compop_blockvec.cpp)
-target_link_libraries(test_compop_blockvec PRIVATE compop)
 # H4 lossless: a fully-populated target sector (real ~7x compression). N2: broad multi-sector
 # coverage for the round-trip/ops exactness (capped blocks → thin fill, but the type stays exact).
-add_test(
-  NAME compop_blockvec
-  COMMAND
-    test_compop_blockvec ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump
-)
-add_test(
-  NAME compop_blockvec_n2
-  COMMAND
-    test_compop_blockvec ${PROJECT_SOURCE_DIR}/tests/data/n2_sto3g.fcidump
-)
+exa_dmrg_catch_test(compop_blockvec)
 
 # Block-sparse matvec apply_bs == dense apply.
 add_executable(
@@ -624,14 +579,8 @@ add_test(
     test_compop_bsmatvec ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump
 )
 
-# BlockC truncation-matrix round-trip.
-add_executable(test_compop_blockc test_compop_blockc.cpp)
-target_link_libraries(test_compop_blockc PRIVATE compop)
-add_test(
-  NAME compop_blockc
-  COMMAND
-    test_compop_blockc ${PROJECT_SOURCE_DIR}/tests/data/n2_sto3g.fcidump
-)
+# BlockC truncation-matrix round-trip, both directions, on N2/STO-3G.
+exa_dmrg_catch_test(compop_blockc)
 
 # Block-sparse predict == dense predict.
 add_executable(test_compop_predict_bs test_compop_predict_bs.cpp)
@@ -927,83 +876,54 @@ add_test(
     test_compop_dotblocks ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump
 )
 
-# Block-sparse operator storage: to_blocksparse/to_dense round-trip + sparsity stats.
-add_executable(test_compop_blocksparse test_compop_blocksparse.cpp)
-target_link_libraries(test_compop_blocksparse PRIVATE compop)
-add_test(
-  NAME compop_blocksparse
-  COMMAND
-    test_compop_blocksparse ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump
-)
+# Block-sparse operator storage: to_blocksparse/to_dense round-trip and the block-sparse arithmetic.
+exa_dmrg_catch_test(compop_blocksparse)
 
 # gpu_resident_batched_gemm: distinct blocks uploaded once, pointer-referenced, no packing
 # (VRAM-minimal). Skips when no CUDA device is present.
-add_executable(test_gpu_resident test_gpu_resident.cpp)
-target_link_libraries(test_gpu_resident PRIVATE compop)
-add_test(NAME gpu_resident COMMAND test_gpu_resident)
+exa_dmrg_catch_test(gpu_resident)
 
 # Residency by operand id: copies and stubs of a registered operator resolve to its slot, decoys at
 # its address do not, a row slice resolves into it, the cre slot serves des in a region at the chain's
 # tail, a block without an id cannot be registered. Skips without a CUDA device.
-add_executable(test_operand_residency test_operand_residency.cpp)
-target_link_libraries(test_operand_residency PRIVATE compop)
-add_test(NAME operand_residency COMMAND test_operand_residency)
+exa_dmrg_catch_test(operand_residency)
 
-# The fatal-signal report: one report per process, then death by the signal.
-add_executable(test_crash_report test_crash_report.cpp)
-target_link_libraries(test_crash_report PRIVATE compop)
-add_test(NAME crash_report COMMAND test_crash_report)
-# the sanitizers handle these signals themselves
-if(NOT EXA_DMRG_SANITIZER STREQUAL "none")
-  set_tests_properties(
+# The fatal-signal report: one report per process, then death by the signal. Disabled under the
+# sanitizers, which handle these signals themselves.
+if(EXA_DMRG_SANITIZER STREQUAL "none")
+  exa_dmrg_catch_test(crash_report)
+else()
+  exa_dmrg_catch_test(
     crash_report
     PROPERTIES
-      DISABLED
-        TRUE
+      DISABLED TRUE
   )
 endif()
 
-# Memory ledger: tag bookkeeping, and on a GPU the backend's bookings against the device.
-add_executable(test_mem_ledger test_mem_ledger.cpp)
-target_link_libraries(test_mem_ledger PRIVATE compop)
-add_test(NAME mem_ledger COMMAND test_mem_ledger)
-# Compares the device's free memory before and after its allocations: no other test alongside.
-set_tests_properties(
+# Memory ledger: tag bookkeeping, and on a GPU the backend's bookings against the device. The
+# device case compares the device's free memory before and after its allocations: no other test
+# alongside.
+exa_dmrg_catch_test(
   mem_ledger
   PROPERTIES
-    RUN_SERIAL
-      TRUE
+    RUN_SERIAL TRUE
 )
 
 # The memory model: forecast sets per space and phase, and the bond phase of a host phase path.
-add_executable(test_mem_model test_mem_model.cpp)
-target_link_libraries(test_mem_model PRIVATE compop)
-add_test(NAME mem_model COMMAND test_mem_model)
+exa_dmrg_catch_test(mem_model)
 
 # Memory capacities from a stand-in /proc and cgroup v1/v2 tree, a free-space stub and the knobs.
-add_executable(test_mem_capacity test_mem_capacity.cpp)
-target_link_libraries(test_mem_capacity PRIVATE compop)
-add_test(NAME mem_capacity COMMAND test_mem_capacity)
+exa_dmrg_catch_test(mem_capacity)
 
 # Memory estimates from block shapes against the engine's layouts, on a short run's blocks.
-add_executable(test_mem_estimate test_mem_estimate.cpp)
-target_link_libraries(test_mem_estimate PRIVATE compop)
-add_test(
-  NAME mem_estimate
-  COMMAND
-    test_mem_estimate ${PROJECT_SOURCE_DIR}/tests/data/n2_sto3g.fcidump
-)
-set_tests_properties(
+exa_dmrg_catch_test(
   mem_estimate
-  PROPERTIES
-    ENVIRONMENT
-      "OMP_NUM_THREADS=2"
+  ENVIRONMENT
+    OMP_NUM_THREADS=2
 )
 
 # The memory planner's policy V0 against the engine's decisions, table-driven, and the live-set table.
-add_executable(test_mem_planner test_mem_planner.cpp)
-target_link_libraries(test_mem_planner PRIVATE compop)
-add_test(NAME mem_planner COMMAND test_mem_planner)
+exa_dmrg_catch_test(mem_planner)
 
 # The Python tests run under pytest (`just test`), not here. The multi-rank gates below that
 # drive Python import exa_dmrg from the project environment (`just build`). They carry the label
@@ -1659,7 +1579,6 @@ set_tests_properties(
   compop_ooc_mpi2
   compop_gpu
   compop_gpu_renorm
-  gpu_resident
   compop_sweep_gpu
   compop_sweep_gpu_rolling
   compop_sweep_gpu_mpi2
@@ -1730,9 +1649,7 @@ set_property(
 
 # One GPU per rank: the device a rank takes when the caller chose none, and the layout faults the
 # engine raises on (comm/gpu_layout.hpp). Needs no device and no second rank.
-add_executable(test_compop_gpu_layout test_compop_gpu_layout.cpp)
-target_link_libraries(test_compop_gpu_layout PRIVATE compop)
-add_test(NAME compop_gpu_layout COMMAND test_compop_gpu_layout)
+exa_dmrg_catch_test(compop_gpu_layout)
 
 # What the session does with its inputs: the noise schedule leaves the final sweep clean, the
 # spin-traced RDMs are the sums of the spin blocks, and above one rank every rank takes rank 0's

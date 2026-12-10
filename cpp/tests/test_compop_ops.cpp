@@ -15,32 +15,23 @@
 // Validate the explicit operator construction (Jordan-Wigner signs, integral
 // routing, block Hamiltonian) against exact second quantization and FCI, without
 // any renormalization / block-sparse machinery.
-//
-// Usage: test_compop_ops <h4.fcidump> <fci_energy>
 
+#include <algorithm>
 #include <cmath>
-#include <cstdio>
-#include <cstdlib>
-#include <string>
 #include <vector>
+
+#include <catch2/catch_test_macros.hpp>
 
 #include "compop/core/fcidump.hpp"
 #include "compop/core/full_hamiltonian.hpp"
 #include "compop/core/linalg.hpp"
 #include "compop/core/matrix.hpp"
 #include "compop/store/renorm_block.hpp"
+#include "test_support.hpp"
 
 using namespace compop;
 
 namespace {
-
-int failures = 0;
-void check(bool ok, const std::string& msg) {
-    if (!ok) {
-        std::printf("FAIL: %s\n", msg.c_str());
-        ++failures;
-    }
-}
 
 // C = A*B + B*A (anticommutator) for dense square matrices.
 DenseMatrix anticomm(const DenseMatrix& A, const DenseMatrix& B) {
@@ -97,56 +88,50 @@ DenseMatrix restrict_sector(const DenseMatrix& H, int K, int n_elec, int two_sz)
     return Hs;
 }
 
+// The block Hamiltonian of the explicit block over all orbitals.
+DenseMatrix block_hamiltonian_of(const FCIDUMP& fd) {
+    const Integrals ints{&fd};
+    std::vector<int> all(fd.norb);
+    for (int i = 0; i < fd.norb; ++i)
+        all[i] = i;
+    return block_hamiltonian(build_explicit_block(all), ints);
+}
+
 } // namespace
 
-int main(int argc, char** argv) {
-    if (argc < 3) {
-        std::printf("usage: %s <fcidump> <fci_energy>\n", argv[0]);
-        return 2;
-    }
-    const FCIDUMP fd = read_fcidump(argv[1]);
-    const double fci = std::atof(argv[2]);
-    const int K = fd.norb;
-    const Integrals ints{&fd};
+TEST_CASE("the operators of a two-orbital block obey the fermion algebra") {
+    const ExplicitBlock b = build_explicit_block({0, 1});
+    for (int i = 0; i < 2; ++i)
+        for (int j = 0; j < 2; ++j)
+            for (int s = 0; s < 2; ++s)
+                for (int t = 0; t < 2; ++t) {
+                    CAPTURE(i, j, s, t);
+                    // {a_iσ, a†_jτ} = δ_ij δ_στ I
+                    const DenseMatrix ac = anticomm(b.des[i][s], b.cre[j][t]);
+                    if (i == j && s == t)
+                        CHECK(is_identity(ac));
+                    else
+                        CHECK(is_zero(ac));
+                    // {a_iσ, a_jτ} = 0
+                    CHECK(is_zero(anticomm(b.des[i][s], b.des[j][t])));
+                }
+}
 
-    // --- 1) Fermion algebra on a 2-orbital block (full Fock space) -----------
-    {
-        const ExplicitBlock b = build_explicit_block({0, 1});
-        const DenseMatrix Id(b.dim, b.dim, 0.0); // template for size
-        for (int i = 0; i < 2; ++i)
-            for (int j = 0; j < 2; ++j)
-                for (int s = 0; s < 2; ++s)
-                    for (int t = 0; t < 2; ++t) {
-                        // {a_iσ, a†_jτ} = δ_ij δ_στ I
-                        const DenseMatrix ac = anticomm(b.des[i][s], b.cre[j][t]);
-                        const bool want_id = (i == j && s == t);
-                        check(want_id ? is_identity(ac) : is_zero(ac),
-                              "{a,adag} canonical (i=" + std::to_string(i) + ",j=" + std::to_string(j)
-                                  + ",s=" + std::to_string(s) + ",t=" + std::to_string(t) + ")");
-                        // {a_iσ, a_jτ} = 0
-                        check(is_zero(anticomm(b.des[i][s], b.des[j][t])), "{a,a}=0");
-                    }
-        std::printf("fermion algebra (2-orbital block): checked\n");
-    }
-
-    // --- 2) block Hamiltonian == build_full_hamiltonian (consistency) --------
-    std::vector<int> all(K);
-    for (int i = 0; i < K; ++i)
-        all[i] = i;
-    const ExplicitBlock full = build_explicit_block(all);
-    const DenseMatrix Hq = block_hamiltonian(full, ints);
+TEST_CASE("the block Hamiltonian equals build_full_hamiltonian") {
+    const FCIDUMP fd = read_fcidump(exa_dmrg_test::data_file("h4_sto3g.fcidump"));
+    const DenseMatrix Hq = block_hamiltonian_of(fd);
     const DenseMatrix Href = build_full_hamiltonian(fd);
+    REQUIRE(Hq.data().size() == Href.data().size());
     const double dconsist = max_abs_diff(Hq, Href);
-    std::printf("block_hamiltonian vs build_full_hamiltonian: max|diff| = %.2e\n", dconsist);
-    check(dconsist < 1e-12, "block_hamiltonian matches build_full_hamiltonian");
+    CAPTURE(dconsist);
+    CHECK(dconsist < 1e-12);
+}
 
-    // --- 3) ground-state energy in the target sector == FCI ------------------
-    const DenseMatrix Hs = restrict_sector(Hq, K, fd.nelec, fd.ms2);
+TEST_CASE("the ground energy of the block Hamiltonian in the target sector is FCI") {
+    const FCIDUMP fd = read_fcidump(exa_dmrg_test::data_file("h4_sto3g.fcidump"));
+    const DenseMatrix Hs = restrict_sector(block_hamiltonian_of(fd), fd.norb, fd.nelec, fd.ms2);
     const double e0 = smallest_eigenvalue(Hs) + fd.ecore;
-    std::printf("compop block H ground energy = %.10f  (FCI %.10f, dE = %.2e)\n", e0, fci, e0 - fci);
-    check(std::fabs(e0 - fci) < 1e-9, "compop block H ground energy == FCI");
-
-    if (failures == 0)
-        std::printf("test_compop_ops: OK\n");
-    return failures == 0 ? 0 : 1;
+    const double fci = exa_dmrg_test::fci_h4_sto3g;
+    CAPTURE(e0, fci);
+    CHECK(std::fabs(e0 - fci) < 1e-9);
 }

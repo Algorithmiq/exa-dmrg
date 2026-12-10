@@ -16,82 +16,81 @@
 // the classification behind the check that every rank holds its own card. Every fault below is a
 // launch that runs and hangs, so a fault missed here costs an allocation with no diagnosis.
 // Needs no device and no second rank.
-// Usage: test_compop_gpu_layout
-#include <cstdio>
+
 #include <string>
 #include <vector>
 
+#include <catch2/catch_test_macros.hpp>
+
 #include "compop/comm/gpu_layout.hpp"
 #include "compop/comm/mpi.hpp"
+#include "test_support.hpp"
 
 using namespace compop;
 
 namespace {
-int failures = 0;
-void gate(bool ok, const std::string& what) {
-    std::printf("  %s  %s\n", ok ? "ok  " : "FAIL", what.c_str());
-    if (!ok)
-        ++failures;
-}
 bool has(const std::string& s, const std::string& part) {
     return s.find(part) != std::string::npos;
 }
+const std::string a = "0000:1a:00.0", b = "0000:1b:00.0";
 } // namespace
 
-int main() {
-    std::printf("[gpu_layout] the device a rank takes\n");
-    gate(local_gpu_device(1, 0, 4) == -1, "one rank: the runtime default");
-    gate(local_gpu_device(4, 3, 4) == 3, "the whole node visible: the rank's index on its node");
-    gate(local_gpu_device(8, 1, 4) == 1, "the second node: its own index there, not the global rank");
-    gate(local_gpu_device(2, 1, 1) == 0, "one visible card (a launcher mask): ordinal 0");
-    gate(local_gpu_device(2, 0, 1) == 0, "one visible card, first rank on the node");
-    gate(local_gpu_device(2, 1, 0) == 1, "no visible device: the index, which the check then names");
+TEST_CASE("a rank takes its index on its node when the caller chose no device") {
+    // one rank: the runtime default
+    CHECK(local_gpu_device(1, 0, 4) == -1);
+    // the whole node visible: the rank's index on its node
+    CHECK(local_gpu_device(4, 3, 4) == 3);
+    // the second node: its own index there, not the global rank
+    CHECK(local_gpu_device(8, 1, 4) == 1);
+    // one visible card (a launcher mask): ordinal 0
+    CHECK(local_gpu_device(2, 1, 1) == 0);
+    // one visible card, first rank on the node
+    CHECK(local_gpu_device(2, 0, 1) == 0);
+    // no visible device: the index, which the check then names
+    CHECK(local_gpu_device(2, 1, 0) == 1);
+}
 
-    std::printf("[gpu_layout] faults\n");
-    const std::string a = "0000:1a:00.0", b = "0000:1b:00.0";
-    gate(gpu_layout_fault({{0, 0, 2, a}, {1, 1, 2, b}}).empty(), "a clean two-rank node");
+TEST_CASE("the layout faults name the ranks that share or cannot name a card") {
+    // a clean two-rank node
+    CHECK(gpu_layout_fault({{0, 0, 2, a}, {1, 1, 2, b}}).empty());
+    // an ordinal past the visible set
+    CHECK(gpu_layout_fault({{0, 0, 1, a}, {1, 1, 1, ""}}) == "rank 1 resolved gpu_device=1 with 1 device(s) visible");
+    // two ranks on one card
+    CHECK(gpu_layout_fault({{0, 0, 2, a}, {1, 0, 2, a}}) == "GPU " + a + " is held by ranks [0, 1]");
+    // a shared card among masked ranks: ordinal 0 on both ranks, as under a mask, and still one card
+    CHECK(gpu_layout_fault({{4, 0, 1, a}, {5, 0, 1, a}, {6, 0, 1, b}}) == "GPU " + a + " is held by ranks [4, 5]");
     {
-        const std::string f = gpu_layout_fault({{0, 0, 1, a}, {1, 1, 1, ""}});
-        gate(f == "rank 1 resolved gpu_device=1 with 1 device(s) visible", "an ordinal past the visible set: " + f);
-    }
-    {
-        const std::string f = gpu_layout_fault({{0, 0, 2, a}, {1, 0, 2, a}});
-        gate(f == "GPU " + a + " is held by ranks [0, 1]", "two ranks on one card: " + f);
-    }
-    {
-        // Ordinal 0 on both ranks, as under a mask, and still one card.
-        const std::string f = gpu_layout_fault({{4, 0, 1, a}, {5, 0, 1, a}, {6, 0, 1, b}});
-        gate(f == "GPU " + a + " is held by ranks [4, 5]", "a shared card among masked ranks: " + f);
-    }
-    {
+        // unresolved devices are a fault, not a clean node
         const std::string f = gpu_layout_fault({{0, -1, 2, ""}, {1, -1, 2, ""}});
-        gate(has(f, "rank 0 could not name its card (gpu_device=-1, 2 device(s) visible)")
-                 && has(f, "rank 1 could not name its card"),
-             "unresolved devices are a fault, not a clean node: " + f);
+        CAPTURE(f);
+        CHECK(has(f, "rank 0 could not name its card (gpu_device=-1, 2 device(s) visible)"));
+        CHECK(has(f, "rank 1 could not name its card"));
     }
     {
+        // a driver reporting no devices
         const std::string f = gpu_layout_fault({{0, 0, 0, ""}, {1, 1, 0, ""}});
-        gate(has(f, "rank 0 could not name its card") && has(f, "rank 1 could not name its card"),
-             "a driver reporting no devices: " + f);
+        CAPTURE(f);
+        CHECK(has(f, "rank 0 could not name its card"));
+        CHECK(has(f, "rank 1 could not name its card"));
     }
-    gate(gpu_layout_fault({{0, -1, 0, ""}}).empty(), "a lone rank cannot share a card");
+    // a lone rank cannot share a card
+    CHECK(gpu_layout_fault({{0, -1, 0, ""}}).empty());
+}
 
-    std::printf("[gpu_layout] the message\n");
+TEST_CASE("the layout message names the fault and the node and the remedy") {
     const std::string m = gpu_layout_message("GPU " + a + " is held by ranks [0, 1]", 2);
-    gate(has(m, "one GPU per rank is required, and this launch does not provide it: GPU " + a)
-             && has(m, "with 2 rank(s) on this node.") && has(m, "hang rather than merely run slowly")
-             && has(m, "set gpu_device explicitly"),
-         "names the fault, the node and the remedy");
-    gate(has(gpu_layout_message("", 4), "another node in this launch shares a card"),
-         "a clean node in a broken launch points to the other node");
+    CAPTURE(m);
+    CHECK(has(m, "one GPU per rank is required, and this launch does not provide it: GPU " + a));
+    CHECK(has(m, "with 2 rank(s) on this node."));
+    CHECK(has(m, "hang rather than merely run slowly"));
+    CHECK(has(m, "set gpu_device explicitly"));
+    // a clean node in a broken launch points to the other node
+    CHECK(has(gpu_layout_message("", 4), "another node in this launch shares a card"));
+}
 
-    std::printf("[gpu_layout] one rank\n");
-    if (compop_mpi().size == 1) {
-        gate(compop_local_gpu_device() == -1, "compop_local_gpu_device at one rank: the runtime default");
-        compop_check_one_gpu_per_rank(0, true); // no-op at one rank
-        gate(true, "compop_check_one_gpu_per_rank at one rank is a no-op");
-    }
-
-    std::printf(failures ? "FAIL (%d)\n" : "OK\n", failures);
-    return failures ? 1 : 0;
+TEST_CASE("at one rank the local device is the runtime default and the check is a no-op") {
+    if (compop_mpi().size != 1)
+        EXA_DMRG_SKIP("needs one rank");
+    CHECK(compop_local_gpu_device() == -1);
+    CHECK_NOTHROW(compop_check_one_gpu_per_rank(0, true));
 }
