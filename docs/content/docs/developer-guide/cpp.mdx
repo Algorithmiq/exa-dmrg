@@ -15,6 +15,7 @@ platform serves Python 3.11 and later. That needs nanobind's [split mode](#split
 | `CMakePresets.json` | The presets `extension`, `cpp-tests`, `cpp-sanitizers`, `cpp-tsan`, `cpp-coverage` and `sonar` (see [Presets](#presets-and-the-c-tests)). |
 | `cmake/CompilerFlags.cmake`, `cmake/BuildTypeFlags.cmake` | The warnings and the frame pointers, and the flags of the build types (see [Compiler flags](#compiler-flags)). |
 | `cmake/Sanitizers.cmake` | The sanitizer profiles (see [Sanitizers](#sanitizers-and-clang-tidy)). |
+| `cmake/CatchTests.cmake` | Catch2 and the registration of the C++ tests (see [Writing a C++ test](#writing-a-c-test)). |
 | `cpp/CMakeLists.txt`, `cpp/include/compop/`, `cpp/src/compop/` | The engine `compop`, the C++ library without Python. Every directory has a `CMakeLists.txt` that adds its own files to the target with `target_sources`: the public headers to the file set `headers` (base `cpp/include`), the sources, and the headers private to the engine to the file set `private_headers` (base `cpp/src`). A new file goes in the `CMakeLists.txt` of its directory. |
 | `cpp/bindings/module.cpp` | The nanobind module `_core`, with the docstrings. scikit-build-core builds it; the option `EXA_DMRG_BUILD_BINDINGS` of `cpp/CMakeLists.txt` configures it without scikit-build-core, for the compile commands of SonarQube. |
 | `cpp/tests/` | The C++ tests: [Catch2](https://github.com/catchorg/Catch2) tests (see [Writing a C++ test](#writing-a-c-test)), and the plain programs not moved to Catch2 yet. |
@@ -113,11 +114,16 @@ cmake --build --preset cpp-tests
 ctest --preset cpp-tests
 ```
 
+The multi-rank gates labelled `python` import `exa_dmrg` from the project environment. Without
+one (no `just build`), `EXA_DMRG_CTEST_PRESET=cpp-tests-no-python just test-cpp-debug` leaves them
+out, as the Catch2 job of `update-tools.yml` does.
+
 `EXA_DMRG_BUILD_TESTS` is `OFF` by default, so a plain `uv sync` and the wheel builds never fetch
 Catch2 or compile the tests. The tests use an installed Catch2 3.4 or later when CMake finds one
-(Ubuntu's `libcatch2-dev`, Homebrew's `catch2`: CI and the DevContainer install it), so they don't
-compile it. Otherwise `FetchContent` fetches the release archive pinned by its SHA256 in
-`cpp/tests/CMakeLists.txt`, and `update-tools.yml` moves the version and the hash together every
+(Ubuntu's `libcatch2-dev`, `catch2` before 26.04, Homebrew's `catch2`: CI and the DevContainer
+install it), so they don't compile it. Otherwise `FetchContent` fetches the release archive
+pinned by its SHA256 in
+`cmake/CatchTests.cmake`, and `update-tools.yml` moves the version and the hash together every
 month. GitHub has changed the bytes of a tag's archive before: if the hash fails, check the
 release, then use the new hash. The jobs install Catch2 with the input `catch2` of
 `.github/actions/engine-deps`.
@@ -136,7 +142,9 @@ A new test is a file `cpp/tests/test_<name>.cpp` of Catch2 `TEST_CASE`s, registe
 `cpp/tests/CMakeLists.txt` with `exa_dmrg_catch_test(<name>)`. The function links the engine and
 the `main` of Catch2, and `catch_discover_tests` registers every test case as a ctest test named
 `<name>.<test case>`: `ctest -R` runs one case, and a failure names it. ctest lists the cases when
-it starts, so the build never runs a test.
+it starts, so the build never runs a test. The MPO engine registers its tests the same way, with
+`mpo_test(<name>)` in `packages/mpo/CMakeLists.txt` (names `mpo_<name>.<test case>`, label `mpo`):
+both call `exa_dmrg_catch_tests` of `cmake/CatchTests.cmake`.
 
 - **Inputs.** A test takes no command-line arguments. `test_support.hpp` gives the path of a fixture
   of `tests/data` (`data_file("h4_sto3g.fcidump")`) and the FCI energies of the fixtures. To run a

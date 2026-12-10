@@ -14,14 +14,18 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstdio>
+
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+#include <catch2/matchers/catch_matchers_floating_point.hpp>
 
 #include "mpo/core/fcidump.hpp"
 #include "mpo/core/full_hamiltonian.hpp"
 #include "mpo/mpo.hpp"
-#include "test_util.hpp"
+#include "test_support.hpp"
 
 using namespace mpo;
+using Catch::Matchers::WithinAbs;
 
 namespace {
 double max_abs_diff(const DenseMatrix& a, const DenseMatrix& b) {
@@ -32,22 +36,20 @@ double max_abs_diff(const DenseMatrix& a, const DenseMatrix& b) {
 }
 } // namespace
 
-int main(int argc, char** argv) {
-    for (int k = 1; k < argc; ++k) {
-        const FCIDUMP fd = read_fcidump(argv[k]);
+// The optimal bipartite (complementary-operator) build, without SVD.
+TEST_CASE("the bipartite MPO contracts to the full Hamiltonian") {
+    const char* name = GENERATE("h2_sto3g.fcidump", "h4_sto3g.fcidump");
+    CAPTURE(name);
+    const FCIDUMP fd = read_fcidump(exa_dmrg_test::data_file(name));
+    const MPO bip = build_qc_bipartite_mpo(fd);
+    CAPTURE(mpo_max_bond(bip));
+    CHECK_THAT(max_abs_diff(mpo_to_dense(bip), build_full_hamiltonian(fd)), WithinAbs(0.0, 1e-10));
+}
 
-        // Optimal bipartite/complementary build (no SVD): contraction equals the
-        // full Hamiltonian, and bit-exactly equals the reference build_qc_mpo.
-        const MPO bip = build_qc_bipartite_mpo(fd);
-        const double d_full = max_abs_diff(mpo_to_dense(bip), build_full_hamiltonian(fd));
-        const double d_ref = max_abs_diff(mpo_to_dense(bip), mpo_to_dense(build_qc_mpo(fd)));
-        std::printf("%-22s bipartite bond=%-4d  max|MPO-fullH|=%.2e  max|MPO-ref|=%.2e\n",
-                    argv[k],
-                    mpo_max_bond(bip),
-                    d_full,
-                    d_ref);
-        CHECK_CLOSE(d_full, 0.0, 1e-10);
-        CHECK_CLOSE(d_ref, 0.0, 1e-10);
-    }
-    return dmrg_test::summary();
+TEST_CASE("the bipartite MPO equals the reference QC MPO") {
+    const char* name = GENERATE("h2_sto3g.fcidump", "h4_sto3g.fcidump");
+    CAPTURE(name);
+    const FCIDUMP fd = read_fcidump(exa_dmrg_test::data_file(name));
+    const MPO bip = build_qc_bipartite_mpo(fd);
+    CHECK_THAT(max_abs_diff(mpo_to_dense(bip), mpo_to_dense(build_qc_mpo(fd))), WithinAbs(0.0, 1e-10));
 }

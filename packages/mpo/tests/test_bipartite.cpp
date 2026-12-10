@@ -12,39 +12,44 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#include <cstdio>
 #include <vector>
 
+#include <catch2/catch_test_macros.hpp>
+
 #include "mpo/bipartite.hpp"
-#include "test_util.hpp"
 
 using namespace mpo;
 
-int main() {
-    // Figure 1 of Ren et al. (arXiv:2006.02056): U={U1..U4}, V={V1..V4},
-    // edges U1-V1, U1-V2, U1-V3, U2-V2, U3-V2, U4-V3, U4-V4. The maximum
-    // matching has 3 edges, so the minimum vertex cover has 3 vertices.
-    // (0-based: U0..U3, V0..V3.)
+namespace {
+// Figure 1 of Ren et al. (arXiv:2006.02056), 0-based: edges U0-V0, U0-V1, U0-V2, U1-V1, U2-V1,
+// U3-V2, U3-V3. The maximum matching has 3 edges, so the minimum vertex cover has 3 vertices.
+std::vector<std::vector<int>> ren_figure_1() {
     std::vector<std::vector<int>> adj(4);
-    adj[0] = {0, 1, 2}; // U1 - V1,V2,V3
-    adj[1] = {1};       // U2 - V2
-    adj[2] = {1};       // U3 - V2
-    adj[3] = {2, 3};    // U4 - V3,V4
+    adj[0] = {0, 1, 2};
+    adj[1] = {1};
+    adj[2] = {1};
+    adj[3] = {2, 3};
+    return adj;
+}
+} // namespace
 
+TEST_CASE("the minimum vertex cover of the graph of Ren et al. has three vertices") {
+    const MinVertexCover c = min_vertex_cover(4, 4, ren_figure_1());
+    CAPTURE(c.coverU.size(), c.coverV.size());
+    CHECK(c.coverU.size() + c.coverV.size() == 3);
+}
+
+TEST_CASE("the minimum vertex cover covers every edge") {
+    const std::vector<std::vector<int>> adj = ren_figure_1();
     const MinVertexCover c = min_vertex_cover(4, 4, adj);
-    const int size = static_cast<int>(c.coverU.size() + c.coverV.size());
-    std::printf("cover size = %d (coverU=%zu, coverV=%zu)\n", size, c.coverU.size(), c.coverV.size());
-    CHECK(size == 3);
-
-    // The cover must actually cover every edge.
     std::vector<char> inU(4, 0), inV(4, 0);
     for (int u : c.coverU)
         inU[u] = 1;
     for (int v : c.coverV)
         inV[v] = 1;
     for (int u = 0; u < 4; ++u)
-        for (int v : adj[u])
-            CHECK(inU[u] || inV[v]);
-
-    return dmrg_test::summary();
+        for (int v : adj[u]) {
+            CAPTURE(u, v);
+            CHECK((inU[u] || inV[v]));
+        }
 }
