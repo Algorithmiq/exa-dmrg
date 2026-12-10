@@ -38,6 +38,7 @@ mc = DMRGSCF(mf, 8, 8, max_bond=1000).run()      # CASSCF + DMRG
 umf = scf.UHF(mol).run()
 mc = mcscf.UCASSCF(umf, 8, (5, 3))
 mc.fcisolver = DMRGCI(mol, max_bond=1000)
+mc.scale_restoration = 0.5  # PySCF's UCASSCF lacks it; DMRGSCF(umf, ...) sets it
 mc.kernel()
 ```
 
