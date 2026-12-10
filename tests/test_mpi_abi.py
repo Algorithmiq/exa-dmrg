@@ -144,14 +144,14 @@ class TestSingleInstall(unittest.TestCase):
 
 
 class TestNoMpiLibrary(unittest.TestCase):
-    def test_no_mpi_library_names_the_packages_to_install(self):
+    def test_no_mpi_library_says_where_to_get_one(self):
         def no_library():
             msg = "cannot load MPI library"
             raise RuntimeError(msg)
 
         with (
             mock.patch("mpi4py._mpiabi._get_mpiabi", no_library),
-            self.assertRaisesRegex(MPIUnavailableError, "pip install mpich"),
+            self.assertRaisesRegex(MPIUnavailableError, "system's package manager"),
         ):
             _mpi_abi.mpi_abi()
 
