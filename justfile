@@ -71,11 +71,12 @@ test-cpp *ARGS:
     ctest --preset "${EXA_DMRG_CTEST_PRESET:-extension}" "$@"
 
 # Build the C++ library and its tests without Python, in Debug, and run them. Extra arguments go
-# to the CMake configure step.
+# to the CMake configure step. EXA_DMRG_CTEST_PRESET picks the test preset: cpp-tests-no-python
+# leaves out the multi-rank gates that drive Python, which need the project environment.
 test-cpp-debug *ARGS:
     cmake --preset cpp-tests "$@"
     cmake --build --preset cpp-tests
-    ctest --preset cpp-tests
+    ctest --preset "${EXA_DMRG_CTEST_PRESET:-cpp-tests}"
 
 # Write coverage.xml, and coverage-cpp.xml (SonarQube) and coverage-cpp-cobertura.xml (Codecov). Linux with GCC; leaves the Coverage build installed.
 coverage *ARGS:
