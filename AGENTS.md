@@ -41,7 +41,8 @@ with `# noqa: S...` and the reason.
 - Style is what ruff enforces with the configuration in `pyproject.toml`; don't restate or
   override it. Among others, every module starts with `from __future__ import annotations`, and
   imports go at the top of the module.
-- Log with `structlog` instead of `print`.
+- Log with the standard library's `logging` (`logging.getLogger(__name__)`) instead of `print`,
+  so that the application decides what shows and how.
 - New behaviour comes with tests, including its edge cases. Mark tests that take more than a few
   seconds with `@pytest.mark.slow`.
 - **Run `just lint` and the relevant tests (`just test`) before pushing, and fix every

@@ -455,6 +455,7 @@ compare, and diagnostics.
 
 | env var | function |
 |---|---|
+| `MPI4PY_RC_THREAD_LEVEL` | mpi4py's: the thread level it initializes MPI with. `import exa_dmrg` before `mpi4py.MPI` sets `mpi4py.rc.thread_level = "funneled"`, all the engine needs, unless this variable or `mpi4py.rc.thread_level` is set. When mpi4py initialized Open MPI with `MPI_THREAD_MULTIPLE` that nobody chose, the first use of the engine logs a warning on rank 0 (logger `exa_dmrg.launch`) that points to `MPI4PY_RC_THREAD_LEVEL=funneled`, which multi-node runs over UCX need |
 | `OMP_NUM_THREADS` / `OPENBLAS_NUM_THREADS` | thread counts; the engine pins BLAS to 1 thread during sweeps (its own OpenMP parallelism) unless `OPENBLAS_NUM_THREADS` is set explicitly |
 | `COMPOP_SCRATCH` | OOC scratch root (the `scratch_dir` kwarg supersedes it) |
 | `COMPOP_SYM` / `COMPOP_GPU` / `COMPOP_OOC` / `COMPOP_GPU_DEVICE` / `COMPOP_WARMUP_BOND` / `COMPOP_E_CONV` | env defaults of the `sym` / `gpu` / `ooc` / `gpu_device` / `warmup_bond` / `e_conv` kwargs (`COMPOP_GPU_DEVICE=auto` for the engine's choice) |
