@@ -35,14 +35,10 @@ runs:
           package="${package%"${package##*[![:space:]]}"}"
           [[ -n "$package" ]] && packages+=("$package")
         done < "$packages_file"
-        if [[ "$CATCH2" == "true" ]]; then
-          if [[ "$RUNNER_OS" == "macOS" ]]; then
-            packages+=(catch2)
-          else
-            packages+=(libcatch2-dev)
-          fi
-        fi
         if [[ "$RUNNER_OS" == "macOS" ]]; then
+          if [[ "$CATCH2" == "true" ]]; then
+            packages+=(catch2)
+          fi
           brew install "${packages[@]}"
           openblas_prefix="$(brew --prefix openblas)"
           libomp_prefix="$(brew --prefix libomp)"
@@ -55,6 +51,15 @@ runs:
           } >> "$GITHUB_ENV"
         else
           sudo apt-get update -q
+          if [[ "$CATCH2" == "true" ]]; then
+            # libcatch2-dev from Ubuntu 26.04, where catch2 is only a transitional package;
+            # catch2 before it
+            if apt-cache show libcatch2-dev > /dev/null 2>&1; then
+              packages+=(libcatch2-dev)
+            else
+              packages+=(catch2)
+            fi
+          fi
           sudo apt-get install -y -q --no-install-recommends "${packages[@]}"
         fi
         {
