@@ -37,7 +37,8 @@ def test_version():
 
 
 def test_version_is_not_an_engine_function():
-    assert isinstance(m.__version__, str) and m.__version__
+    assert isinstance(m.__version__, str)
+    assert m.__version__
     assert not hasattr(m, "version")
 
 
