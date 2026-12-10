@@ -349,6 +349,9 @@ jobs:
         if: steps.versions.outputs.outdated == 'true'
         # failing tests don't stop the workflow: the pull request is opened as a draft
         continue-on-error: true
+        # the job has no project environment, which the gates that drive Python import
+        env:
+          EXA_DMRG_CTEST_PRESET: cpp-tests-no-python
         # the new archive, never an installed Catch2
         run: just test-cpp-debug -DFETCHCONTENT_TRY_FIND_PACKAGE_MODE=NEVER
 
