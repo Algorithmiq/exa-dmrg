@@ -554,8 +554,9 @@ jobs:
   rerun-repeated:
     name: Re-run the later runs that repeated a failure
     needs: all-tests
-    # with the implicit success(): only once All tests passed
-    if: ${{ github.event_name == 'pull_request' && !((github.event.action == 'edited' && !github.event.changes.base) || (github.event.action == 'labeled' && github.event.label.name != 'run-gpu')) }}
+    # only once All tests passed. Not the implicit success(): a skipped job further up, such as the
+    # GPU job when nothing it tests changed, would skip this one
+    if: ${{ !cancelled() && needs.all-tests.result == 'success' && github.event_name == 'pull_request' && !((github.event.action == 'edited' && !github.event.changes.base) || (github.event.action == 'labeled' && github.event.label.name != 'run-gpu')) }}
     runs-on: ubuntu-slim
     timeout-minutes: 10
     permissions:
