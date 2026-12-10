@@ -473,21 +473,27 @@ jobs:
           built: ${{ steps.build.outcome == 'success' }}
 
   all-tests:
-    # A skipped check counts as passed. The run of an edit that doesn't change the base, or of a
-    # label other than run-gpu, tests nothing, and names the job otherwise: its check doesn't
-    # stand for the tests of the commit
-    name: ${{ ((github.event.action == 'edited' && !github.event.changes.base) || (github.event.action == 'labeled' && github.event.label.name != 'run-gpu')) && 'All tests (not run for this event)' || 'All tests' }}
+    # The required check. GitHub reads it from the newest run of the workflow on the commit, so a
+    # run that tests nothing (an edit that doesn't change the base, a label other than run-gpu)
+    # reports it too, with the result of the last run that tested the commit
+    name: All tests
     # Skipped in a cancelled run, which a newer run superseded: it would report a failure. Not in
     # the merge queue, where a skipped required check counts as passed: a group that someone
     # cancels must fail, not merge
-    if: ${{ !((github.event.action == 'edited' && !github.event.changes.base) || (github.event.action == 'labeled' && github.event.label.name != 'run-gpu')) && (!cancelled() || github.event_name == 'merge_group') }}
+    if: ${{ !cancelled() || github.event_name == 'merge_group' }}
     # the GPU job counts when it runs: it is skipped when nothing it builds or tests changed
     needs: [plan, test, gpu-changes, gpu]
     runs-on: ubuntu-slim
-    timeout-minutes: 10
-    permissions: {}
+    # a run that tests nothing waits for the runs that test the commit
+    timeout-minutes: ${{ ((github.event.action == 'edited' && !github.event.changes.base) || (github.event.action == 'labeled' && github.event.label.name != 'run-gpu')) && 150 || 10 }}
+    permissions:
+      # the earlier runs of the commit, for a run that tests nothing
+      actions: read
+    env:
+      TESTS_NOTHING: ${{ (github.event.action == 'edited' && !github.event.changes.base) || (github.event.action == 'labeled' && github.event.label.name != 'run-gpu') }}
     steps:
       - name: Report the result of the tests
+        if: ${{ env.TESTS_NOTHING == 'false' }}
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |
@@ -498,3 +504,45 @@ jobs:
               *) exit 1 ;;
             esac
           done
+
+      # A skipped run, cancelled or older than this job, has no result: the newest run with one
+      # decides. None fails the check, as a run of the commit that never tested it
+      - name: Repeat the result of the last run that tested the commit
+        if: ${{ env.TESTS_NOTHING == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+
+          # the runs of the commit that started before this one, newest first
+          earlier_runs() {
+            gh api "repos/$REPOSITORY/actions/workflows/test.yml/runs?event=pull_request&head_sha=$HEAD_SHA&per_page=100" \
+              --jq "[.workflow_runs[] | select(.id < $RUN_ID)] | sort_by(-.id)"
+          }
+
+          while :; do
+            runs=$(earlier_runs)
+            pending=$(jq '[.[] | select(.status != "completed")] | length' <<< "$runs")
+            if [ "$pending" -eq 0 ]; then
+              break
+            fi
+            echo "Waiting for $pending earlier runs of $HEAD_SHA"
+            sleep 60
+          done
+
+          for id in $(jq -r '.[].id' <<< "$runs"); do
+            conclusion=$(gh api "repos/$REPOSITORY/actions/runs/$id/jobs?filter=latest&per_page=100" \
+              --jq '[.jobs[] | select(.name == "All tests" and .conclusion != "skipped")][0].conclusion // empty')
+            if [ -n "$conclusion" ]; then
+              echo "All tests of run $id: $conclusion"
+              if [ "$conclusion" = success ]; then
+                exit 0
+              fi
+              exit 1
+            fi
+          done
+          echo "::error::No run tested $HEAD_SHA: push a commit, or add the label run-gpu"
+          exit 1
