@@ -137,10 +137,11 @@ needed.
 
 ```bash
 uv run python -c "
+import exa_dmrg
 import exa_dmrg.scf as G
 print('interface:', G.__file__)
 print('extension:', G._import_compop().__file__)
-print('version:  ', __import__('exa_dmrg').__version__)
+print('version:  ', exa_dmrg.__version__)
 "
 ```
 
