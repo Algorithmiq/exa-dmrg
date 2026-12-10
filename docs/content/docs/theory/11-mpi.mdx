@@ -91,6 +91,14 @@ whose implementation `Dist1D`
 forwards to them. MPI is initialized on first use and finalized only if the engine
 initialized it. Under mpi4py the Python program owns both.
 
+The engine runs on a duplicate of a communicator the program made (`compop_mpi_open`), so that
+its collectives never meet the program's messages. It caches the duplicate in an attribute of the
+program's communicator, whose delete callback MPI calls on every rank when the program frees it:
+the engine then frees the duplicate, the communicators it split from it and their state. At
+`MPI_Finalize` an attribute of `MPI_COMM_SELF` frees those that are left. No rank frees one on
+its own, as Python's garbage collector, which runs on each rank at its own time, would.
+`MPI_COMM_WORLD` and `MPI_COMM_SELF` are used as they are.
+
 </Callout>
 
 ## Who owns what [#sec-mpi-owners]
@@ -532,9 +540,9 @@ host solver is voted in `device_attempt`
 ([`cpp/src/compop/solver/bond_solve.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/solver/bond_solve.cpp)),
 restarts in `davidson`, and the convergence of the sweep in `ConvergenceMonitor`
 ([`cpp/src/compop/sweep/convergence.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/sweep/convergence.cpp)).
-The communicator arrives from Python as the keyword `comm=`, an mpi4py communicator or its
-Fortran handle
-([`cpp/bindings/module.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/bindings/module.cpp)).
+The communicator arrives from Python as the keyword `comm=`, an mpi4py communicator, which the
+bindings read with mpi4py's C API
+([`cpp/bindings/comm_mpi.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/bindings/comm_mpi.cpp)).
 
 </Callout>
 
@@ -648,7 +656,7 @@ keeps the creation operators of a spin-adapted run on every rank.
 
 | concept | equation | function / type | file |
 |---|---|---|---|
-| communicator | | `Comm`, `compop_mpi`, `CommScope`, `compop_mpi_open`, `compop_mpi_set` | `cpp/include/compop/comm/mpi.hpp`, `cpp/src/compop/comm/mpi.cpp` |
+| communicator | | `Comm`, `compop_mpi`, `CommScope`, `compop_mpi_open`, `compop_mpi_set`, `comm_handle` | `cpp/include/compop/comm/mpi.hpp`, `cpp/src/compop/comm/mpi.cpp`, `cpp/bindings/comm_mpi.cpp` |
 | MPI calls | | `MpiLayer`, `compop_mpi_layer_set`, `compop_linked_mpi_layer` | `cpp/include/compop/comm/mpi_layer.hpp`, `cpp/src/compop/comm/mpi_layer.cpp` |
 | host collectives | @eq-mpi-partial | `compop_allreduce_sum`, `compop_reduce_doubles`, `compop_reduce_scatter_doubles`, `compop_allgather_doubles`, `compop_bcast_bytes`, `compop_allreduce_min` / `_max`, `compop_all_agree_u64`, `compop_barrier` | `cpp/src/compop/comm/mpi.cpp` |
 | device collectives | @eq-mpi-partial | `gpu_allreduce_region`, `gpu_reduce_scatter_region`, `gpu_allgather_region`, `gpu_allreduce_region_begin` / `_end`, `gpu_reduce_region_begin`, `gpu_bcast_region_node`, `gpu_allreduce_host_region` | `cpp/include/compop/comm/device_coll.hpp`, `cpp/src/compop/backend/gpu/device_coll.cu` |

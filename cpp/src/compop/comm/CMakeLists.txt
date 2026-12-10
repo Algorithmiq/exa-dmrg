@@ -7,10 +7,11 @@ target_sources(
     mpi_ops.cpp
 )
 
-# mpi_layer.cpp is the one source that includes mpi.h. A source build compiles it into compop, against
-# the MPI that FindMPI found. A wheel build (EXA_DMRG_MPI_ABIS) compiles it once per MPI ABI family,
-# as the object library compop_mpi_<abi>, which the bindings link into that family's extension:
-# compop, a shared library there, has no MPI, and the extension sets its layer as it loads.
+# mpi_layer.cpp is the engine's one source that includes mpi.h. A source build compiles it into
+# compop, against the MPI that FindMPI found. A wheel build (EXA_DMRG_MPI_ABIS) compiles it once per
+# MPI ABI family, as the object library compop_mpi_<abi>, which the bindings link into that family's
+# extension: compop, a shared library there, has no MPI, and the extension sets its layer as it
+# loads.
 if(EXA_DMRG_MPI_ABIS)
   foreach(_abi IN LISTS EXA_DMRG_MPI_ABI_NAMES)
     add_library(compop_mpi_${_abi} OBJECT mpi_layer.cpp)

@@ -268,7 +268,7 @@ private:
     FCIDUMP fd_; // in chain order
     RunOptions opts_;
     int n_elec_, two_sz_;
-    const Comm& comm_;       // the communicator of opts_.comm_f
+    Comm comm_;              // the engine's communicator for the caller's (opts_.comm)
     std::vector<int> order_; // site k holds orbital order_[k]; empty = the orbital order
     bool order_fixed_ = true;
     RetainedState st_;

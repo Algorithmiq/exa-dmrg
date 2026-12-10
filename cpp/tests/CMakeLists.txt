@@ -13,6 +13,11 @@ add_executable(test_mpi_vendor test_mpi_vendor.cpp)
 target_link_libraries(test_mpi_vendor PRIVATE compop)
 add_test(NAME mpi_vendor COMMAND test_mpi_vendor)
 
+# The engine's communicators: the duplicate of the caller's, freed with it (comm/mpi.hpp).
+add_executable(test_compop_comm test_compop_comm.cpp)
+target_link_libraries(test_compop_comm PRIVATE compop)
+add_test(NAME compop_comm COMMAND test_compop_comm)
+
 # FCIDUMP reader test (hand-written tiny fixture).
 add_executable(test_fcidump test_fcidump.cpp)
 target_link_libraries(test_fcidump PRIVATE compop)
@@ -1056,6 +1061,18 @@ set(
   ${PROJECT_SOURCE_DIR}/tests/mpi_gate.py
   --launcher=${MPIEXEC_EXECUTABLE}
   --numproc-flag=${MPIEXEC_NUMPROC_FLAG}
+)
+# The engine's communicators on two ranks: the frees are collective.
+add_test(
+  NAME compop_comm_mpi2
+  COMMAND
+    ${COMPOP_MPI_GATE} --np 2 --timeout 120 -- $<TARGET_FILE:test_compop_comm>
+)
+set_tests_properties(
+  compop_comm_mpi2
+  PROPERTIES
+    ENVIRONMENT
+      "${COMPOP_MPI_ENV}"
 )
 add_test(
   NAME compop_sweep_mpi2

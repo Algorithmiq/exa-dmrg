@@ -129,8 +129,9 @@ ignore it with `# noqa: S...` and the reason.
   (`_core.mpich`, `_core.openmpi`, built by `cmake/MPIVariants.cmake`), and
   `src/exa_dmrg/_mpi_abi.py` imports the one that matches the MPI library mpi4py finds. The
   engine is in the wheel once, as a shared `libcompop` without MPI that the extensions load. Only
-  `cpp/src/compop/comm/mpi_layer.cpp` may include `mpi.h`: it is the one source compiled per
-  family. A function of the engine that the bindings call is marked `COMPOP_API` (from
+  `cpp/src/compop/comm/mpi_layer.cpp` and `cpp/bindings/comm_mpi.cpp` (through mpi4py's
+  `mpi4py/mpi4py.h`) may include `mpi.h`: they are the sources that depend on the MPI family. A
+  function of the engine that the bindings call is marked `COMPOP_API` (from
   `compop/util/export.hpp`, which CMake's `GenerateExportHeader` writes into the build tree), or
   the wheels fail to import.
 - `docs/` is the documentation site (Fumadocs on Next.js): the pages are MDX files in

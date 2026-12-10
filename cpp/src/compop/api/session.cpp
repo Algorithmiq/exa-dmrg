@@ -130,9 +130,12 @@ Session::Session(FCIDUMP fd, int n_elec, int two_sz, RunOptions opts)
       opts_(std::move(opts)),
       n_elec_(n_elec),
       two_sz_(two_sz),
-      comm_(compop_mpi_set(opts_.comm_f)),
+      comm_(compop_mpi_set(opts_.comm)),
       dw_(std::numeric_limits<double>::quiet_NaN()),
       energy_(std::numeric_limits<double>::quiet_NaN()) {
+    // the runs open the engine's communicator, never the caller's again, whose handle MPI may give
+    // to another communicator once it is freed
+    opts_.comm = comm_.handle;
     share_integrals(comm_, fd_, n_elec_, two_sz_);
     share_reorder(comm_, opts_.reorder, opts_.sym);
     init_order();
@@ -143,9 +146,10 @@ Session::Session(FCIDUMP fd, int n_elec, int two_sz, RunOptions opts, Shared)
       opts_(std::move(opts)),
       n_elec_(n_elec),
       two_sz_(two_sz),
-      comm_(compop_mpi_set(opts_.comm_f)),
+      comm_(compop_mpi_set(opts_.comm)),
       dw_(std::numeric_limits<double>::quiet_NaN()),
       energy_(std::numeric_limits<double>::quiet_NaN()) {
+    opts_.comm = comm_.handle;
     init_order();
 }
 
