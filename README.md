@@ -43,8 +43,8 @@ only with `-DEXA_DMRG_BUILD_MPO=ON`, which `EXA_DMRG_BUILD_TESTS=ON just build` 
 ## Quick start (Python)
 
 ```python
-# pip install --pre exa-dmrg (or exa-dmrg-cu12, exa-dmrg-cu13 for NVIDIA GPUs)
-# --pre is needed while PyPI has only pre-releases; drop it once 0.1.0 is out
+# pip install "exa-dmrg==0.1.0b1" (or exa-dmrg-cu12, exa-dmrg-cu13 for NVIDIA GPUs), plus an MPI
+# library; the version is needed while PyPI has only pre-releases, drop it once 0.1.0 is out
 from exa_dmrg import Dmrg
 
 # h1e, g2e, ecore: active-space integrals (PySCF, chemist notation);
