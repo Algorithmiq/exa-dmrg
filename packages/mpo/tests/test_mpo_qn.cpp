@@ -32,9 +32,9 @@ TEST_CASE("the boundary bonds of the QC MPO are vacuum") {
     CAPTURE(name);
     const FCIDUMP fd = read_fcidump(exa_dmrg_test::data_file(name));
     const MPO H = build_qc_mpo(fd);
-    CHECK(H.tensors.front().left_q.size() == 1);
+    REQUIRE(H.tensors.front().left_q.size() == 1);
     CHECK(H.tensors.front().left_q[0] == SZ(0, 0));
-    CHECK(H.tensors.back().right_q.size() == 1);
+    REQUIRE(H.tensors.back().right_q.size() == 1);
     CHECK(H.tensors.back().right_q[0] == SZ(0, 0));
 }
 
@@ -70,6 +70,8 @@ TEST_CASE("every nonzero block of the QC MPO conserves the quantum numbers") {
         const MPOTensor& t = H.tensors[s];
         // q_out - q_in = q_right - q_left
         for (const auto& [key, op] : t.ops) {
+            REQUIRE(static_cast<std::size_t>(key.first) < t.left_q.size());
+            REQUIRE(static_cast<std::size_t>(key.second) < t.right_q.size());
             const SZ want = t.right_q[key.second] - t.left_q[key.first];
             for (int so = 0; so < 4; ++so)
                 for (int si = 0; si < 4; ++si)
