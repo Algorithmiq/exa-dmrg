@@ -1713,18 +1713,6 @@ set_property(
       python
 )
 
-# TSan reports a data race in these two, between the out-of-core writer and the warm-up grow
-# (issues #126 and #127). The TSan test preset leaves out their label until they are fixed.
-set_property(
-  TEST
-    compop_ooc_mpi2
-    compop_trial_mpi2
-  APPEND
-  PROPERTY
-    LABELS
-      tsan-race
-)
-
 # A quarter of an hour each under ASan, with GCC on the CI runners. The test preset cpp-sanitizers
 # of the pull requests leaves out their label, cpp-sanitizers-full runs them on main.
 set_property(

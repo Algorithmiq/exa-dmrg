@@ -156,9 +156,8 @@ under ASan, and ASan's pointer-pair checks (`detect_invalid_pointer_pairs`), whi
 at every comparison of two pointers. The test preset `cpp-sanitizers-full` runs both: CI runs it on
 `main`, and `just asan-ubsan-cpp cpp-sanitizers-full` on your machine. They
 leave out the multi-rank gates that drive Python as well (label `python`), since CPython isn't
-instrumented: `just asan-ubsan` runs pytest with the ASan runtime preloaded instead. `cpp-tsan`
-also leaves out the tests labelled `tsan-race`, which have a known race with an open issue (the
-comment in `cpp/tests/CMakeLists.txt` names it). The presets also keep Open MPI off UCX, whose
+instrumented: `just asan-ubsan` runs pytest with the ASan runtime preloaded instead. The presets
+also keep Open MPI off UCX, whose
 initialization crashes under both, and PMIx's data store off shared memory (`OMPI_MCA_pml=ob1`
 and the others, `PMIX_MCA_gds=hash`).
 
