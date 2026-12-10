@@ -16,6 +16,8 @@
 
 #include <cstddef>
 
+#include "compop/util/export.hpp"
+
 // GPU device runtime: device selection and memory, the dense device eigh, and the executor pool
 // with its profile counters. Every function is a safe no-op or returns 0 without a device.
 
@@ -40,18 +42,18 @@ const char* gpu_set_device_error(int device);
 // covers the GPU, a driver older than the CUDA the build was compiled with. nullptr too without a
 // device, and when the build's list has an entry the check doesn't read (cuda_arch.hpp).
 const char* gpu_capability_error();
-int gpu_device_count();   // visible CUDA devices; -1 = the runtime itself failed (cuInit-level)
-int gpu_current_device(); // cudaGetDevice (-1 without CUDA)
+COMPOP_API int gpu_device_count(); // visible CUDA devices; -1 = the runtime itself failed (cuInit-level)
+int gpu_current_device();          // cudaGetDevice (-1 without CUDA)
 
 // PCI bus id of the current device ("0000:65:00.0"), NUL-terminated into `out`; false (and "")
 // without CUDA or on error. This -- not the ordinal -- is the key the NCCL 1-rank-per-GPU check
 // compares: CUDA_VISIBLE_DEVICES, the standard way to bind one card per rank, renumbers every
 // rank's card to ordinal 0, so ordinals cannot tell a correct 1:1 binding from a shared card.
 constexpr int kGpuPciBusIdBytes = 16; // CUDA's format is 12 chars + NUL
-bool gpu_device_pci_bus_id(char* out, int len);
+COMPOP_API bool gpu_device_pci_bus_id(char* out, int len);
 // The same for visible device `ordinal`. Selects no device, so it may run before gpu_set_device;
 // false (and "") for an ordinal outside the visible set or without a device.
-bool gpu_device_pci_bus_id(int ordinal, char* out, int len);
+COMPOP_API bool gpu_device_pci_bus_id(int ordinal, char* out, int len);
 
 // Current free device memory in bytes (0 without CUDA) — resident-forming backoff gate.
 std::size_t gpu_free_vram_bytes();

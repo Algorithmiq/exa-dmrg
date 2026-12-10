@@ -26,6 +26,7 @@
 #include "compop/decimate/renorm_bs.hpp"
 #include "compop/store/renorm_block.hpp"
 #include "compop/store/residency.hpp"
+#include "compop/util/export.hpp"
 
 namespace compop {
 
@@ -52,7 +53,7 @@ struct AbPrefix {
 // The directory is removed on destruction (a crashed run leaves its directory behind — clean
 // the scratch root externally). Block (de)serialization is write_renorm_block /
 // read_renorm_block; the format is native-endian, for the host that wrote it.
-class BlockPager {
+class COMPOP_API BlockPager {
 public:
     // Creates "<scratch_root>/compop_ooc_<host>_<pid>_<token>/". Throws if the directory cannot
     // be created. `sym` is the run's mode, the one its blocks are written and read in.

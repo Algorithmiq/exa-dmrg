@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "compop/core/fcidump.hpp"
+#include "compop/util/export.hpp"
 
 namespace compop {
 
@@ -31,9 +32,9 @@ namespace compop {
 enum class ReorderMode { Off, Fiedler, FiedlerMi, Explicit };
 
 // "off", "fiedler" or "fiedler-mi"; anything else throws std::invalid_argument.
-ReorderMode reorder_mode_from_name(const std::string& name);
+COMPOP_API ReorderMode reorder_mode_from_name(const std::string& name);
 // "off", "fiedler", "fiedler-mi" or "explicit".
-const char* reorder_mode_name(ReorderMode m);
+COMPOP_API const char* reorder_mode_name(ReorderMode m);
 
 // The chain order a session is asked for, and the probe of FiedlerMi.
 struct ReorderOptions {
@@ -51,7 +52,7 @@ int reorder_probe_bond(const ReorderOptions& r, int max_bond);
 
 // K_pq = |h_pq|·1e-7 + |(pq|qp)|, norb×norb row-major. Unrestricted integrals are reduced to
 // h_a + h_b and g_aa + 2·g_ab + g_bb first. The 1e-7 term separates pairs whose exchange vanishes.
-std::vector<double> exchange_interaction_matrix(const FCIDUMP& fd);
+COMPOP_API std::vector<double> exchange_interaction_matrix(const FCIDUMP& fd);
 
 // Relative tolerance of the sign choice in canonical_fiedler_sign.
 inline constexpr double kFiedlerSignTol = 1e-10;
@@ -87,7 +88,7 @@ inline constexpr double kFiedlerGapTol = 1e-4;
 // warning. On `fiedler-mi`, the mutual information of the probe separates equivalent orbitals by
 // about 1e-10 to 1e-8 (N₂/6-31G CAS(10,8) at 2.4 Å), above the tie tolerance, so the order can
 // still differ from build to build; see #177.
-std::vector<int> fiedler_order(const std::vector<double>& interaction, int n);
+COMPOP_API std::vector<int> fiedler_order(const std::vector<double>& interaction, int n);
 
 // Throws std::invalid_argument unless `order` is a permutation of 0..n-1.
 void check_order(const std::vector<int>& order, int n);

@@ -127,8 +127,12 @@ ignore it with `# noqa: S...` and the reason.
   package: `cpu` (`exa-dmrg`), `cu12` or `cu13` (`exa-dmrg-cu12`, `exa-dmrg-cu13`, which load
   the CUDA libraries from NVIDIA's wheels). Every wheel has one extension per MPI ABI family
   (`_core.mpich`, `_core.openmpi`, built by `cmake/MPIVariants.cmake`), and
-  `src/exa_dmrg/_mpi_abi.py` imports the one that matches the MPI library mpi4py finds. Only
-  `cpp/src/compop/comm/mpi.cpp` may include `mpi.h`: it is the one source compiled per family.
+  `src/exa_dmrg/_mpi_abi.py` imports the one that matches the MPI library mpi4py finds. The
+  engine is in the wheel once, as a shared `libcompop` without MPI that the extensions load. Only
+  `cpp/src/compop/comm/mpi_layer.cpp` may include `mpi.h`: it is the one source compiled per
+  family. A function of the engine that the bindings call is marked `COMPOP_API` (from
+  `compop/util/export.hpp`, which CMake's `GenerateExportHeader` writes into the build tree), or
+  the wheels fail to import.
 - `docs/` is the documentation site (Fumadocs on Next.js): the pages are MDX files in
   `docs/content/docs`, the figures in `docs/public/figures` with their generators in
   `docs/figures`. `docs/README.md` has the conventions. The developer guide is the section

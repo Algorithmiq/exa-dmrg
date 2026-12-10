@@ -12,15 +12,18 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Audit a repaired wheel: its MPI variants, and how it finds MPI and the CUDA libraries.
+"""Audit a repaired wheel: its MPI variants, its engine, and how they find MPI and CUDA.
 
     python tools/cibw/check_wheel.py --abis mpich,openmpi --variant cu12 wheelhouse/*.whl
 
-Checks that the wheel has one extension per MPI ABI family and no other; that each links its
-family's libmpi and not the other's, and bundles none; for a CUDA wheel, that the extensions
-link cuBLAS, cuSOLVER and the CUDA runtime, bundle none of the CUDA libraries, and search NVIDIA's
-wheels for them; and that every library the wheel bundles has its license texts in the wheel.
-Reads the binaries with readelf on Linux and otool on macOS.
+Checks that the wheel has one extension per MPI ABI family and no other, and the engine once
+(libcompop, without MPI); that each extension links the engine, finds it in its own directory,
+and finds every symbol of the engine it uses among those the engine exports (COMPOP_API); that
+each extension links its family's libmpi and not the other's, and the wheel bundles none; for a
+CUDA wheel, that the engine links cuBLAS, cuSOLVER and the CUDA runtime, the wheel bundles none
+of the CUDA libraries, and whatever links them searches NVIDIA's wheels for them; and that every
+library the wheel bundles has its license texts in the wheel. Reads the binaries with readelf
+and nm on Linux, and otool and nm on macOS.
 """
 
 from __future__ import annotations
@@ -51,6 +54,9 @@ BUNDLED_LICENSES = {
     re.compile(r"libquadmath[-.]"): ("LGPL-2.1.txt",),
     re.compile(r"libomp\."): ("LLVM-OpenMP.txt",),
 }
+ENGINE = {"linux": "libcompop.so", "darwin": "libcompop.dylib"}
+# where an extension finds the engine: its own directory
+MODULE_DIR = {"linux": "$ORIGIN", "darwin": "@loader_path"}
 CUDA_RPATHS = {
     "cu12": ["$ORIGIN/../nvidia/cublas/lib", "$ORIGIN/../nvidia/nccl/lib"],
     "cu13": ["$ORIGIN/../nvidia/cu13/lib", "$ORIGIN/../nvidia/nccl/lib"],
@@ -88,6 +94,57 @@ def linked(binary: Path) -> tuple[list[str], list[str]]:
     ):
         rpaths.extend(entry.split(":"))
     return names, rpaths
+
+
+def engine_symbols(binary: Path, *, undefined: bool) -> set[str]:
+    """Return the dynamic symbols of the engine's namespace that ``binary`` uses or exports.
+
+    Args:
+        binary: An extension module or the engine.
+        undefined: The symbols it uses from other libraries, instead of those it exports.
+
+    Returns:
+        The mangled names that name the namespace compop.
+    """
+    if sys.platform == "darwin":
+        flags = ["-u"] if undefined else ["-g", "-U"]
+    else:
+        flags = ["-D", "--undefined-only" if undefined else "--defined-only"]
+    names = (
+        line.split()[-1].split("@")[0]
+        for line in _run("nm", *flags, str(binary)).splitlines()
+        if line.strip()
+    )
+    return {name for name in names if "6compop" in name}
+
+
+def check_cuda(binary: Path, variant: str, *, engine: bool) -> list[str]:
+    """Return what is wrong with how ``binary`` links the CUDA libraries.
+
+    Args:
+        binary: An extension module or the engine.
+        variant: cpu, cu12 or cu13.
+        engine: ``binary`` is the engine, which must link them in a CUDA wheel.
+
+    Returns:
+        A message per problem, empty when there is none.
+    """
+    names, rpaths = linked(binary)
+    cuda = [name for name in names if name.startswith(CUDA_NEEDED)]
+    if variant == "cpu":
+        return [f"{binary.name}, in a CPU wheel, links {name}" for name in cuda]
+    errors = []
+    if engine and len(cuda) != len(CUDA_NEEDED):
+        errors.append(
+            f"{binary.name} links {cuda}, expected cuBLAS, cuSOLVER and cudart"
+        )
+    if cuda:
+        errors.extend(
+            f"{binary.name} doesn't search {rpath}: {rpaths}"
+            for rpath in CUDA_RPATHS[variant]
+            if rpath not in rpaths
+        )
+    return errors
 
 
 def check(root: Path, abis: list[str], variant: str) -> list[str]:
@@ -140,9 +197,22 @@ def check(root: Path, abis: list[str], variant: str) -> list[str]:
             for file in files
             if file not in licenses
         )
+    libmpi = LIBMPI[platform]
+    engine = package / ENGINE[platform]
+    exported: set[str] = set()
+    if engine.is_file():
+        names, _ = linked(engine)
+        errors.extend(
+            f"{engine.name} links {name}, but the engine has no MPI"
+            for name in names
+            if "libmpi" in name or "libpmpi" in name
+        )
+        errors.extend(check_cuda(engine, variant, engine=True))
+        exported = engine_symbols(engine, undefined=False)
+    else:
+        errors.append(f"the wheel has no {ENGINE[platform]} in exa_dmrg/")
     for abi, binary in sorted(cores.items()):
         names, rpaths = linked(binary)
-        libmpi = LIBMPI[platform]
         if abi in libmpi and libmpi[abi] not in names:
             errors.append(f"{binary.name} doesn't link {libmpi[abi]}: {names}")
         errors.extend(
@@ -150,19 +220,18 @@ def check(root: Path, abis: list[str], variant: str) -> list[str]:
             for family, other in libmpi.items()
             if family != abi and other in names
         )
-        cuda = [name for name in names if name.startswith(CUDA_NEEDED)]
-        if variant == "cpu":
-            errors.extend(f"{binary.name}, a CPU wheel, links {name}" for name in cuda)
-            continue
-        if len(cuda) != len(CUDA_NEEDED):
+        if ENGINE[platform] not in names:
+            errors.append(f"{binary.name} doesn't link {ENGINE[platform]}: {names}")
+        if MODULE_DIR[platform] not in rpaths:
             errors.append(
-                f"{binary.name} links {cuda}, expected cuBLAS, cuSOLVER and cudart"
+                f"{binary.name} doesn't search {MODULE_DIR[platform]}: {rpaths}"
             )
         errors.extend(
-            f"{binary.name} doesn't search {rpath}: {rpaths}"
-            for rpath in CUDA_RPATHS[variant]
-            if rpath not in rpaths
+            f"{binary.name} uses {symbol}, which {ENGINE[platform]} doesn't export: "
+            "mark its declaration COMPOP_API"
+            for symbol in sorted(engine_symbols(binary, undefined=True) - exported)
         )
+        errors.extend(check_cuda(binary, variant, engine=False))
     return errors
 
 

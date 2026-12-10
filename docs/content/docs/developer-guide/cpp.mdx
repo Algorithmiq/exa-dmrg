@@ -390,8 +390,8 @@ as a test:
 - on a pull request based on `main` or on a release branch that changes what the wheels are
   made of: the packaging tables of `pyproject.toml` (`[build-system]`, `[project]`,
   `[tool.scikit-build]`, `[tool.cibuildwheel]` and the `test`, `cu12` and `cu13` groups), the
-  CMake files, `tools/cibw`, the bindings, `comm/mpi.cpp`, the loader of the MPI variants, the
-  build and publish workflows and the ccache action.
+  CMake files, `tools/cibw`, the bindings, the MPI layer (`comm/mpi_layer.cpp` and its header),
+  the loader of the MPI variants, the build and publish workflows and the ccache action.
   `tools/cibw/packaging_changed.py` decides. The rest of the code is tested from source by
   `test.yml`. A pull request builds the CPU and the cu12 wheel of Linux x86_64 only, and tests
   cu12 on a GPU; a stacked pull request builds none until it is based on `main`;
@@ -415,8 +415,17 @@ a newer GPU compiles. `build-dist.yml` runs the tests of the x86_64 ones on the 
 those of the aarch64 ones on the CPU only: there is no arm GPU runner. Every wheel has the
 extension once per MPI ABI family, `_core.mpich` and
 `_core.openmpi`, and `src/exa_dmrg/_mpi_abi.py` imports the one that matches the MPI library
-of mpi4py. `tools/cibw/check_wheel.py` audits every repaired wheel: what it links, what it
-bundles (neither MPI nor CUDA) and its RPATHs.
+of mpi4py. The engine is in the wheel once, as the shared library `exa_dmrg/libcompop`, built
+without MPI: each extension is the bindings and the MPI layer of its family
+(`cpp/src/compop/comm/mpi_layer.cpp`, the one source that includes `mpi.h`), which it hands to
+the engine as it loads, and finds `libcompop` in its own directory. The engine is built with
+hidden visibility and exports what the extensions call, the declarations marked `COMPOP_API`.
+CMake's `GenerateExportHeader` writes the macro in `compop/util/export.hpp` in the build tree
+when it configures (`cpp/CMakeLists.txt`), so a tool that reads the headers needs a configured
+tree, as `just clang-tidy` and `just sonar-compile-commands` make. When the bindings call a
+function of the engine that isn't marked, the wheel build fails with its name. A source build
+links the engine statically, with its MPI, and `COMPOP_STATIC_DEFINE` leaves the macro empty. `tools/cibw/check_wheel.py` audits every repaired wheel: what it links, what it
+bundles (neither MPI nor CUDA), its RPATHs and the symbols the extensions take from the engine.
 
 There is no Windows, Intel macOS or musllinux wheel (`nanobind-backend` has no musllinux wheel
 either). Without a wheel, a platform installs from the source distribution, which needs a

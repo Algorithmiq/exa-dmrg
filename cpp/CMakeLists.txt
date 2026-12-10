@@ -4,8 +4,29 @@
 # component under include/compop (the public headers) and src/compop (the sources and the headers
 # private to the engine); each directory adds its own files to the target. The MPO/MPS engine in
 # packages/mpo/ is a separate subproject (EXA_DMRG_BUILD_MPO).
-add_library(compop STATIC)
+# A source build links the engine statically, with its MPI. A wheel build (EXA_DMRG_MPI_ABIS) makes
+# it a shared library without MPI, which every MPI variant of the extension loads, so that the wheel
+# has it once.
+if(EXA_DMRG_MPI_ABIS)
+  add_library(compop SHARED)
+else()
+  add_library(compop STATIC)
+endif()
 add_library(exa_dmrg::core ALIAS compop)
+# COMPOP_API marks what the shared engine exports, what the extension calls; the rest stays hidden
+# (CMAKE_CXX_VISIBILITY_PRESET). CMake writes it in compop/util/export.hpp in the build tree, at
+# configure time. COMPOP_STATIC_DEFINE leaves it empty in a static engine, so that the extension
+# exports nothing of the engine.
+include(GenerateExportHeader)
+generate_export_header(
+  compop
+  BASE_NAME compop
+  EXPORT_MACRO_NAME COMPOP_API
+  EXPORT_FILE_NAME ${CMAKE_CURRENT_BINARY_DIR}/include/compop/util/export.hpp
+)
+if(NOT EXA_DMRG_MPI_ABIS)
+  target_compile_definitions(compop PUBLIC COMPOP_STATIC_DEFINE)
+endif()
 target_compile_features(compop PUBLIC cxx_std_20)
 target_link_libraries(
   compop
