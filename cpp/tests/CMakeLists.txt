@@ -1,5 +1,14 @@
 # exa_dmrg_catch_test(<name> [ENVIRONMENT <var>=<value>...] [PROPERTIES <property> <value>...])
 #
+# The tests that run the complementary-operator matvec or a sweep set OMP_NUM_THREADS=1 and
+# MKL_NUM_THREADS=1. The matvec accumulates with beta=1 into shared C, which is only correct with
+# single-thread BLAS (matrix.hpp): under the DevContainer's OMP_NUM_THREADS=4, a threaded BLAS would
+# parallelise the items of the batched GEMM and corrupt the result now and then.
+#
+# The tag [heavy] marks the cases that take a quarter of an hour each under ASan, with GCC on the CI
+# runners: the test preset cpp-sanitizers of the pull requests leaves them out, cpp-sanitizers-full
+# runs them on main.
+#
 # The Catch2 test test_<name>.cpp of the engine: its executable test_<name>, and a ctest test per
 # test case, named <name>.<test case> (exa_dmrg_catch_tests of cmake/CatchTests.cmake has the
 # labels, the skips, ENVIRONMENT and PROPERTIES). The executable reads the fixtures of tests/data
@@ -157,7 +166,7 @@ exa_dmrg_catch_test(compop_ops)
 
 # Factorized complementary-operator H (NC partition) reconstructs
 # the true many-body H on an L|R split (validates S,P,Q, the µ-enumeration and all
-# fermion signs). Checked on H2 and H4, with one BLAS thread (see the end of this file).
+# fermion signs). Checked on H2 and H4, with one BLAS thread (see exa_dmrg_catch_test above).
 exa_dmrg_catch_test(
   compop_factorized
   ENVIRONMENT
@@ -170,61 +179,40 @@ exa_dmrg_catch_test(
 exa_dmrg_catch_test(compop_block)
 
 # Matvec kernel: factorized H_eff·Ψ == H_full·Ψ (the contraction the batched/GPU matvec runs),
-# on H2 and H4.
-add_executable(test_compop_matvec test_compop_matvec.cpp)
-target_link_libraries(test_compop_matvec PRIVATE compop)
-add_test(
-  NAME compop_matvec_h2
-  COMMAND
-    test_compop_matvec ${PROJECT_SOURCE_DIR}/tests/data/h2_sto3g.fcidump
-    -1.137283834489
-)
-add_test(
-  NAME compop_matvec_h4
-  COMMAND
-    test_compop_matvec ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump
-    -2.166387448635
+# on H2 and H4, and the Lanczos ground state on it == FCI. One BLAS thread (see the end of this
+# file).
+exa_dmrg_catch_test(
+  compop_matvec
+  ENVIRONMENT
+    OMP_NUM_THREADS=1
+    MKL_NUM_THREADS=1
 )
 
 # Renormalization recursion: complementary P,Q updated from stored
 # block operators + new site (KY09 Eq.27-style) reproduce explicit comp_P/comp_Q
 # (lossless C=I) — validates the recursion term enumeration + signs.
-add_executable(test_compop_renorm test_compop_renorm.cpp)
-target_link_libraries(test_compop_renorm PRIVATE compop)
-add_test(
-  NAME compop_renorm
-  COMMAND
-    test_compop_renorm ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump
-)
+exa_dmrg_catch_test(compop_renorm)
 
 # Left growth: grow_renorm_left reproduces explicit operators.
-add_executable(test_compop_renorm_left test_compop_renorm_left.cpp)
-target_link_libraries(test_compop_renorm_left PRIVATE compop)
-add_test(
-  NAME compop_renorm_left
-  COMMAND
-    test_compop_renorm_left ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump
-)
+exa_dmrg_catch_test(compop_renorm_left)
 
 # Truncated renormalization end-to-end: grow_renorm blocks
-# (lossless + density-matrix-truncated) -> RenormBlock matvec -> Lanczos == FCI.
-add_executable(test_compop_truncate test_compop_truncate.cpp)
-target_link_libraries(test_compop_truncate PRIVATE compop)
-add_test(
-  NAME compop_truncate
-  COMMAND
-    test_compop_truncate ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump
-    -2.166387448635
+# (lossless + density-matrix-truncated) -> RenormBlock matvec -> Lanczos == FCI. One BLAS thread.
+exa_dmrg_catch_test(
+  compop_truncate
+  ENVIRONMENT
+    OMP_NUM_THREADS=1
+    MKL_NUM_THREADS=1
 )
 
-# compop engine (sweep driver): two-site finite DMRG sweep == FCI (lossless bond).
-add_executable(test_compop_sweep test_compop_sweep.cpp)
-target_link_libraries(test_compop_sweep PRIVATE compop)
-add_test(
-  NAME compop_sweep
-  COMMAND
-    test_compop_sweep ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump
-    -2.166387448635
+# compop engine (sweep driver): two-site finite DMRG sweep == FCI (lossless bond), and truncated
+# sweeps stay variational. One BLAS thread. The gates below run the same cases with COMPOP_GPU and
+# the other settings, and above one rank.
+exa_dmrg_catch_test(
+  compop_sweep
+  ENVIRONMENT
+    OMP_NUM_THREADS=1
+    MKL_NUM_THREADS=1
 )
 
 # The 2D grid: a setting it cannot honour stops the run with the reason, one column is the 1D run
@@ -232,23 +220,13 @@ add_test(
 # gathers on the rows and columns (host and device) equal the ones taken over every rank. The P/Q
 # and comp-S forming of the columns and the 1D P/Q reduce-scatter onto the owners equal the 1D
 # forming at roundoff (H4 lossless, N2 at M = 160) and within the band (N2 at M = 64), also with
-# small slabs and, for the comp-S, with every key split. The multi-rank runs are
-# compop_dist2d_mpi2 (1 x 2) and compop_dist2d_np4 (2 x 2 and 1 x 4).
-add_executable(test_compop_dist2d test_compop_dist2d.cpp)
-target_link_libraries(test_compop_dist2d PRIVATE compop)
-add_test(
-  NAME compop_dist2d
-  COMMAND
-    test_compop_dist2d ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump
-    -2.166387448635 ${PROJECT_SOURCE_DIR}/tests/data/n2_sto3g.fcidump
-)
-set_tests_properties(
+# small slabs and, for the comp-S, with every key split. Every case is tagged long. The multi-rank
+# runs are compop_dist2d_mpi2 (1 x 2) and compop_dist2d_np4 (2 x 2 and 1 x 4).
+exa_dmrg_catch_test(
   compop_dist2d
-  PROPERTIES
-    ENVIRONMENT
-      "OMP_NUM_THREADS=1;MKL_NUM_THREADS=1"
-    LABELS
-      long
+  ENVIRONMENT
+    OMP_NUM_THREADS=1
+    MKL_NUM_THREADS=1
 )
 
 # Measurement pass (session post-run observables): the converged sector states are exact Ŝ²
@@ -256,101 +234,52 @@ set_tests_properties(
 # single-orbital entropies obey their invariants, and the discarded weight is gated at both
 # ends (lossless → 0, truncated → positive). In-RAM and OOC retention paths. Truncated N2 states
 # (U(1), SU(2) with S = 0 and S > 0) pass the measurement sweep without truncation.
-add_executable(test_compop_measure test_compop_measure.cpp)
-target_link_libraries(test_compop_measure PRIVATE compop)
-add_test(
-  NAME compop_measure
-  COMMAND
-    test_compop_measure ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump
-    ${PROJECT_SOURCE_DIR}/tests/data/n2_sto3g.fcidump
-)
+exa_dmrg_catch_test(compop_measure)
 # RDMs + mutual information (session rdm pass): 1-/2-RDM anchors + sum rules + energy
 # reconstruction, spatial MI vs the mode-reordering partial-trace truth (== Block2), pure-state
 # identities on H2; in-RAM + OOC retention, project cache invalidation. The Li/def2-SVP CAS(5,3)
 # case is the degenerate-atom gate: an all-lossless open-shell run whose cold start can converge
-# onto an excited state (E right, retained state — and hence the RDMs — wrong).
-add_executable(test_compop_rdm test_compop_rdm.cpp)
-target_link_libraries(test_compop_rdm PRIVATE compop)
-add_test(
-  NAME compop_rdm
-  COMMAND
-    test_compop_rdm ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump
-    ${PROJECT_SOURCE_DIR}/tests/data/h2_sto3g.fcidump
-    ${PROJECT_SOURCE_DIR}/tests/data/li_def2svp_cas53.fcidump
-    ${PROJECT_SOURCE_DIR}/tests/data/beh2_631g_cas44.fcidump
-)
+# onto an excited state (E right, retained state — and hence the RDMs — wrong). BeH2/6-31G
+# CAS(4,4) brackets the lossless ceiling.
+exa_dmrg_catch_test(compop_rdm)
 # The same RDMs on the device path (grouped sandwich on the GPU, gpu + out-of-core + A/B offload),
 # every element cross-checked against the per-element reference, once with the automatic batch
 # budget and once with a 1 MB budget so the batch boundaries are exercised. Skips without CUDA.
 exa_dmrg_catch_test(compop_rdm_gpu)
 # The S-split placement: parts tile every key, keep its cost, fill the least loaded ranks first.
-add_executable(test_compop_s_split test_compop_s_split.cpp)
-target_link_libraries(test_compop_s_split PRIVATE compop)
-add_test(NAME compop_s_split COMMAND test_compop_s_split)
+exa_dmrg_catch_test(compop_s_split)
 # Energy-convergence criterion (e_conv): early stop at the reference energy with the measurement
 # pass finished, an unreachable criterion exhausts n_sweeps (warning path), and the session
 # retains the early-stopped state correctly.
-add_executable(test_compop_conv test_compop_conv.cpp)
-target_link_libraries(test_compop_conv PRIVATE compop)
-add_test(
-  NAME compop_conv
-  COMMAND
-    test_compop_conv ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump
-    ${PROJECT_SOURCE_DIR}/tests/data/n2_sto3g.fcidump
-)
+exa_dmrg_catch_test(compop_conv)
 # Bond-dimension projection (session project): down-projection is variational with positive dw
 # and lands near a direct truncated run; projecting back up recovers FCI; measurements work on
 # the projected state; both resume directions + both retention paths.
-add_executable(test_compop_project test_compop_project.cpp)
-target_link_libraries(test_compop_project PRIVATE compop)
-add_test(
-  NAME compop_project
-  COMMAND
-    test_compop_project ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump
-    ${PROJECT_SOURCE_DIR}/tests/data/n2_sto3g.fcidump
-)
+exa_dmrg_catch_test(compop_project)
 # MPS restart (session restart): the blocks are rebuilt against a new Hamiltonian while the
 # retained isometries are reused as the warm-up seed — the CASSCF macroiteration path, and the
 # trial-MPS primitive an external import lands on. Oracle: the exact energy is invariant under an
 # orthogonal orbital rotation, so on lossless H4 cold(rotated) == trial(rotated) == FCI. Truncated
 # N2 then gates what invariance cannot: one trial sweep recovers a converged energy (the rebuild
 # is the same state), a restart is never worse than what it resumes from, and a trial start
-# changes only
-# how fast a run converges, not where. Both retention paths + the guard rails.
-add_executable(test_compop_restart test_compop_restart.cpp)
-target_link_libraries(test_compop_restart PRIVATE compop)
-# M=96 / 12 sweeps for the truncated N2 half: below that the two-site sweep traps in a non-global
-# fixed point and cold vs trial measures the trapping, not the restart — 1.7e-02 apart at M=24,
-# 1.3e-04 at M=48, 2e-11 at M=96. The binary asserts convergence rather than assuming it, so a
-# failure here reports "did not converge" instead of a misleading energy gap.
-add_test(
-  NAME compop_restart
-  COMMAND
-    test_compop_restart ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump
-    ${PROJECT_SOURCE_DIR}/tests/data/n2_sto3g.fcidump 96 12
-)
-set_tests_properties(
+# changes only how fast a run converges, not where. Both retention paths + the guard rails. The N2
+# cases run at M=96 and 12 sweeps (the test says why) and take a quarter of an hour each under
+# ASan, with GCC on the CI runners: their tag [heavy] keeps them out of the test preset
+# cpp-sanitizers of the pull requests, cpp-sanitizers-full runs them on main.
+exa_dmrg_catch_test(
   compop_restart
-  PROPERTIES
-    ENVIRONMENT
-      "OMP_NUM_THREADS=1;MKL_NUM_THREADS=1"
+  ENVIRONMENT
+    OMP_NUM_THREADS=1
+    MKL_NUM_THREADS=1
 )
 # Orbital reordering: the Fiedler order and the integral permutation, and a reordered session as
 # the unreordered one on integrals permuted by hand — energy, RDMs, entropies, mutual information
 # and <S^2> moved back to the caller's order to the bit, U(1), unrestricted and SU(2).
-add_executable(test_compop_reorder test_compop_reorder.cpp)
-target_link_libraries(test_compop_reorder PRIVATE compop)
-add_test(
-  NAME compop_reorder
-  COMMAND
-    test_compop_reorder ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump
-    ${PROJECT_SOURCE_DIR}/tests/data/li_def2svp_cas53.fcidump
-)
-set_tests_properties(
+exa_dmrg_catch_test(
   compop_reorder
-  PROPERTIES
-    ENVIRONMENT
-      "OMP_NUM_THREADS=1;MKL_NUM_THREADS=1"
+  ENVIRONMENT
+    OMP_NUM_THREADS=1
+    MKL_NUM_THREADS=1
 )
 # Trial MPS (session export_isometries/trial_mps): a right-canonical MPS built outside the engine
 # becomes the warm-up's isometries — the landing site for the CI/CISD starting guess that
@@ -363,29 +292,18 @@ set_tests_properties(
 # for sector purity: an orthogonal mixing of two kept states from different sectors leaves the
 # isometries normalized, orthonormal, sector-ordered, correctly labelled and even dominant-row
 # identical — so blockc_from_dense's QN inference cannot see it — and the test asserts both that
-# it is rejected and that disarming the check changes the energy.
-add_executable(test_compop_trial test_compop_trial.cpp)
-target_link_libraries(test_compop_trial PRIVATE compop)
-add_test(
-  NAME compop_trial
-  COMMAND
-    test_compop_trial ${PROJECT_SOURCE_DIR}/tests/data/n2_sto3g.fcidump 24 3
-)
-set_tests_properties(
+# it is rejected and that disarming the check changes the energy. The cases tagged [mpi] skip on
+# one rank; compop_trial_mpi2 runs every case on two.
+exa_dmrg_catch_test(
   compop_trial
-  PROPERTIES
-    ENVIRONMENT
-      "OMP_NUM_THREADS=1;MKL_NUM_THREADS=1"
+  ENVIRONMENT
+    OMP_NUM_THREADS=1
+    MKL_NUM_THREADS=1
 )
 # Same sweep through the device-resident GpuComp path (COMPOP_GPU). On a machine without a GPU
 # the gate falls back to the CPU CompMatvec, so this stays green everywhere; on a GPU it exercises
 # the wired end-to-end path (H4 = FCI).
-add_test(
-  NAME compop_sweep_gpu
-  COMMAND
-    test_compop_sweep ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump
-    -2.166387448635
-)
+add_test(NAME compop_sweep_gpu COMMAND test_compop_sweep)
 set_tests_properties(
   compop_sweep_gpu
   PROPERTIES
@@ -397,12 +315,7 @@ set_tests_properties(
 # parallel scatter) is never exercised locally. Bit-identical energy to resident mode (rolling only
 # changes the forming schedule/VRAM, not the math). OMP threads left free so the parallel cform
 # scatter runs multi-threaded here.
-add_test(
-  NAME compop_sweep_gpu_rolling
-  COMMAND
-    test_compop_sweep ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump
-    -2.166387448635
-)
+add_test(NAME compop_sweep_gpu_rolling COMMAND test_compop_sweep)
 set_tests_properties(
   compop_sweep_gpu_rolling
   PROPERTIES
@@ -449,33 +362,20 @@ exa_dmrg_catch_test(compop_decimate_bs)
 # Out-of-core serialization: write_renorm_block / read_renorm_block round-trip a block-sparse
 # renormalized block bit-for-bit through a binary stream (what paging blocks to disk rests on, so
 # that peak RAM is O(1-2 bonds) instead of O(K bonds)).
-add_executable(test_compop_serialize test_compop_serialize.cpp)
-target_link_libraries(test_compop_serialize PRIVATE compop)
-add_test(
-  NAME compop_serialize
-  COMMAND
-    test_compop_serialize ${PROJECT_SOURCE_DIR}/tests/data/n2_sto3g.fcidump
-)
+exa_dmrg_catch_test(compop_serialize)
 
 # Out-of-core sweep: a full DMRG with COMPOP_OOC=1 (blocks paged to disk, O(1-bond) sliding
-# window) == the in-memory path bit-for-bit, run deterministically.
-add_executable(test_compop_ooc test_compop_ooc.cpp)
-target_link_libraries(test_compop_ooc PRIVATE compop)
-add_test(
-  NAME compop_ooc
-  COMMAND
-    test_compop_ooc ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump
+# window) == the in-memory path bit-for-bit, run deterministically, on H4 and on N2.
+exa_dmrg_catch_test(
+  compop_ooc
+  ENVIRONMENT
+    OMP_NUM_THREADS=1
+    MKL_NUM_THREADS=1
 )
 
 # compop UHF: degenerate UHF (alpha=beta) reproduces the restricted energy bit-for-bit (the spin-aware
 # accessor + threading plumbing). Real spin-pairing is checked vs FCI in examples/compop/uhf_check.py.
-add_executable(test_compop_uhf test_compop_uhf.cpp)
-target_link_libraries(test_compop_uhf PRIVATE compop)
-add_test(
-  NAME compop_uhf
-  COMMAND
-    test_compop_uhf ${PROJECT_SOURCE_DIR}/tests/data/n2_sto3g.fcidump
-)
+exa_dmrg_catch_test(compop_uhf)
 
 # Non-finite values in the device matvec are named: the Davidson stops on a non-finite projection,
 # and the nan_check audit names a non-finite operand at construction and traces a non-finite σ.
@@ -522,20 +422,17 @@ exa_dmrg_catch_test(
 # losslessly and turns the stage GEMMs over a block into one GEMM each, 1e-14 relative; the RDM sink
 # keeps root pairs apart, an MPS holds roots over one chain, and the convergence monitor reads the
 # roots of the bond with the lowest averaged energy.
-add_executable(test_compop_roots test_compop_roots.cpp)
-target_link_libraries(test_compop_roots PRIVATE compop)
+exa_dmrg_catch_test(
+  compop_roots
+  ENVIRONMENT
+    OMP_NUM_THREADS=1
+    MKL_NUM_THREADS=1
+)
 # the convergence monitor is private to the engine
 target_include_directories(
   test_compop_roots
   PRIVATE
     ${PROJECT_SOURCE_DIR}/cpp/src
-)
-add_test(NAME compop_roots COMMAND test_compop_roots)
-set_tests_properties(
-  compop_roots
-  PROPERTIES
-    ENVIRONMENT
-      "OMP_NUM_THREADS=1;MKL_NUM_THREADS=1"
 )
 
 # The executors apply a = 1..10 columns in one pass as the column loop does (1e-13 relative, a = 1
@@ -669,11 +566,32 @@ set(
   --launcher=${MPIEXEC_EXECUTABLE}
   --numproc-flag=${MPIEXEC_NUMPROC_FLAG}
 )
-add_test(
-  NAME compop_sweep_mpi2
-  COMMAND
-    ${COMPOP_MPI_GATE} --np 2 --timeout 300 -- $<TARGET_FILE:test_compop_sweep>
-    ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump -2.166387448635
+
+# exa_dmrg_mpi_gate(<name> <options of mpi_gate.py> -- <command>...)
+#
+# The multi-rank gate <name>: the command through mpi_gate.py. When the launcher can't place the
+# ranks, mpi_gate.py prints "SKIP: mpi_gate: <reason>" and exits 0, and ctest reports the gate as
+# skipped, not passed. A gate whose command skips by itself too, every case at once, sets
+# SKIP_REGULAR_EXPRESSION "SKIP:" after this call (the shared list at the end of this file): that
+# also matches the launcher's line. A gate whose host cases run while its device cases skip keeps
+# the launcher's expression only, or it would be reported as skipped after a real run.
+function(exa_dmrg_mpi_gate name)
+  add_test(
+    NAME ${name}
+    COMMAND
+      ${COMPOP_MPI_GATE} ${ARGN}
+  )
+  set_tests_properties(
+    ${name}
+    PROPERTIES
+      SKIP_REGULAR_EXPRESSION
+        "SKIP: mpi_gate:"
+  )
+endfunction()
+exa_dmrg_mpi_gate(
+  compop_sweep_mpi2
+  --np 2 --timeout 300 -- $<TARGET_FILE:test_compop_sweep>
+  --order decl
 )
 set_tests_properties(
   compop_sweep_mpi2
@@ -685,11 +603,10 @@ set_tests_properties(
 # authoritative — the same gate as at one rank (its energies are exact references), both sides
 # of the device/host comparison included when a device is present. Every rank runs the cases in
 # the order of the source, so that they reach the same collectives.
-add_test(
-  NAME compop_su2_sweep_mpi2
-  COMMAND
-    ${COMPOP_MPI_GATE} --np 2 --timeout 600 --
-    $<TARGET_FILE:test_compop_su2_sweep> --order decl
+exa_dmrg_mpi_gate(
+  compop_su2_sweep_mpi2
+  --np 2 --timeout 600 --
+  $<TARGET_FILE:test_compop_su2_sweep> --order decl
 )
 set_tests_properties(
   compop_su2_sweep_mpi2
@@ -699,11 +616,10 @@ set_tests_properties(
 )
 # The SU(2) formings above one rank: owned sources only (the foreign ones poisoned), the outputs
 # completed across the ranks.
-add_test(
-  NAME compop_su2_form_mpi2
-  COMMAND
-    ${COMPOP_MPI_GATE} --np 2 --timeout 300 --
-    $<TARGET_FILE:test_compop_su2_form> --order decl
+exa_dmrg_mpi_gate(
+  compop_su2_form_mpi2
+  --np 2 --timeout 300 --
+  $<TARGET_FILE:test_compop_su2_form> --order decl
 )
 set_tests_properties(
   compop_su2_form_mpi2
@@ -713,11 +629,10 @@ set_tests_properties(
 )
 # The SU(2) grow above one rank: the owned A^k/B^k and S' and the completed S'/H against the oracle.
 foreach(np 2 3)
-  add_test(
-    NAME compop_su2_grow_dist_mpi${np}
-    COMMAND
-      ${COMPOP_MPI_GATE} --np ${np} --timeout 300 --
-      $<TARGET_FILE:test_compop_su2_grow_dist> --order decl
+  exa_dmrg_mpi_gate(
+  compop_su2_grow_dist_mpi${np}
+  --np ${np} --timeout 300 --
+  $<TARGET_FILE:test_compop_su2_grow_dist> --order decl
   )
   set_tests_properties(
     compop_su2_grow_dist_mpi${np}
@@ -726,11 +641,10 @@ foreach(np 2 3)
         "${COMPOP_MPI_ENV}"
   )
 endforeach()
-add_test(
-  NAME compop_sweep_gpu_mpi2
-  COMMAND
-    ${COMPOP_MPI_GATE} --np 2 --timeout 300 -- $<TARGET_FILE:test_compop_sweep>
-    ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump -2.166387448635
+exa_dmrg_mpi_gate(
+  compop_sweep_gpu_mpi2
+  --np 2 --timeout 300 -- $<TARGET_FILE:test_compop_sweep>
+  --order decl
 )
 set_tests_properties(
   compop_sweep_gpu_mpi2
@@ -741,11 +655,10 @@ set_tests_properties(
 # Same, but forcing the comp-S device-region reduce (build_comp_S_facs_*_gpu_reduced +
 # gpu_allreduce_region) on top of a non-CUDA-aware MPI (host-staged) — exercises the device-region
 # forming/layout/reduce path in CI. In production the path is gated on compop_mpi_gpu_aware().
-add_test(
-  NAME compop_sweep_gpu_devred_mpi2
-  COMMAND
-    ${COMPOP_MPI_GATE} --np 2 --timeout 300 -- $<TARGET_FILE:test_compop_sweep>
-    ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump -2.166387448635
+exa_dmrg_mpi_gate(
+  compop_sweep_gpu_devred_mpi2
+  --np 2 --timeout 300 -- $<TARGET_FILE:test_compop_sweep>
+  --order decl
 )
 set_tests_properties(
   compop_sweep_gpu_devred_mpi2
@@ -759,11 +672,10 @@ set_tests_properties(
 # entries expect corrupts the complementary operators, which shows up as an energy below FCI (the
 # lossless assertion above catches it).
 # The other budgets in the suite exercise only all-whole or all-range partitions.
-add_test(
-  NAME compop_sweep_gpu_slabmix_mpi2
-  COMMAND
-    ${COMPOP_MPI_GATE} --np 2 --timeout 300 -- $<TARGET_FILE:test_compop_sweep>
-    ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump -2.166387448635
+exa_dmrg_mpi_gate(
+  compop_sweep_gpu_slabmix_mpi2
+  --np 2 --timeout 300 -- $<TARGET_FILE:test_compop_sweep>
+  --order decl
 )
 set_tests_properties(
   compop_sweep_gpu_slabmix_mpi2
@@ -775,11 +687,10 @@ set_tests_properties(
 # region operands into d_op and frees the region every bond (CD_RELEASE=1 forces what the auto
 # policy reserves for large regions), the grow re-hydrates its side, and the tiny slab budgets
 # drive both pipelined completions (comp-S and P/Q) through multi-slab ping-pong.
-add_test(
-  NAME compop_sweep_gpu_handback_mpi2
-  COMMAND
-    ${COMPOP_MPI_GATE} --np 2 --timeout 300 -- $<TARGET_FILE:test_compop_sweep>
-    ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump -2.166387448635
+exa_dmrg_mpi_gate(
+  compop_sweep_gpu_handback_mpi2
+  --np 2 --timeout 300 -- $<TARGET_FILE:test_compop_sweep>
+  --order decl
 )
 set_tests_properties(
   compop_sweep_gpu_handback_mpi2
@@ -791,11 +702,10 @@ set_tests_properties(
 # matvec input comes from an all-gather and σ from a reduce-scatter. The energy must match the
 # single-rank reference — the slicing changes which rank sums which rows, and the completions are
 # exact sums, so the sweep still lands on the same state.
-add_test(
-  NAME compop_sweep_gpu_davdist_mpi2
-  COMMAND
-    ${COMPOP_MPI_GATE} --np 2 --timeout 300 -- $<TARGET_FILE:test_compop_sweep>
-    ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump -2.166387448635
+exa_dmrg_mpi_gate(
+  compop_sweep_gpu_davdist_mpi2
+  --np 2 --timeout 300 -- $<TARGET_FILE:test_compop_sweep>
+  --order decl
 )
 set_tests_properties(
   compop_sweep_gpu_davdist_mpi2
@@ -804,12 +714,11 @@ set_tests_properties(
       "COMPOP_GPU=1;COMPOP_S_DEVICE_REDUCE=1;COMPOP_DAV_RESERVE_DIM=4;${COMPOP_MPI_ENV}"
 )
 # OOC under MPI: every rank pages its own replica into its own (host_pid_token) scratch dir; the
-# in-memory and OOC energies must stay bit-identical per rank.
-add_test(
-  NAME compop_ooc_mpi2
-  COMMAND
-    ${COMPOP_MPI_GATE} --np 2 --timeout 300 -- $<TARGET_FILE:test_compop_ooc>
-    ${PROJECT_SOURCE_DIR}/tests/data/n2_sto3g.fcidump
+# in-memory and OOC energies must stay bit-identical per rank. The N2 case only.
+exa_dmrg_mpi_gate(
+  compop_ooc_mpi2
+  --np 2 --timeout 300 -- $<TARGET_FILE:test_compop_ooc>
+  "the out-of-core energy of N2 equals the in-memory one"
 )
 set_tests_properties(
   compop_ooc_mpi2
@@ -820,12 +729,13 @@ set_tests_properties(
 # trial_mps validation at 2 ranks. The single-rank gate cannot reach the cross-rank checksum, and
 # that is where a non-finite input is worst: NaN == NaN is false, so `sum == root` fails on every
 # rank at once and it is reported as a rank disagreement, which it is not. Gates both
-# directions — a non-finite set named as non-finite, a genuinely per-rank one still caught.
-add_test(
-  NAME compop_trial_mpi2
-  COMMAND
-    ${COMPOP_MPI_GATE} --np 2 --timeout 300 -- $<TARGET_FILE:test_compop_trial>
-    ${PROJECT_SOURCE_DIR}/tests/data/n2_sto3g.fcidump 24 3
+# directions — a non-finite set named as non-finite, a genuinely per-rank one still caught. Every
+# case runs on both ranks, in the order of the source (Catch2 shuffles the cases with a seed of
+# its own in each process by default, and the ranks must reach the same collectives).
+exa_dmrg_mpi_gate(
+  compop_trial_mpi2
+  --np 2 --timeout 300 -- $<TARGET_FILE:test_compop_trial>
+  --order decl
 )
 set_tests_properties(
   compop_trial_mpi2
@@ -838,11 +748,10 @@ set_tests_properties(
 # add up to it, and a failure on one rank is raised on all. Three ranks as well as two, so the deal
 # is not only ever halves. The shares themselves are gated serially in test_mps_dets.py.
 foreach(np 2 3)
-  add_test(
-    NAME mps_dets_mpi${np}
-    COMMAND
-      ${COMPOP_MPI_GATE} --np ${np} --timeout 300 -- ${Python_EXECUTABLE} -u -m
-      mpi4py ${PROJECT_SOURCE_DIR}/tests/mps_dets_mpi.py
+  exa_dmrg_mpi_gate(
+  mps_dets_mpi${np}
+  --np ${np} --timeout 300 -- ${Python_EXECUTABLE} -u -m
+  mpi4py ${PROJECT_SOURCE_DIR}/tests/mps_dets_mpi.py
   )
   set_tests_properties(
     mps_dets_mpi${np}
@@ -856,11 +765,10 @@ endforeach()
 # comm_self_mpi2 — rank 0 alone runs a session on COMM_SELF between two uses of a session on all
 # ranks; the world session must not notice (the communicator, its topology, owner table and device
 # communicators belong to the run, not to the process).
-add_test(
-  NAME comm_self_mpi2
-  COMMAND
-    ${COMPOP_MPI_GATE} --np 2 --timeout 300 -- ${Python_EXECUTABLE} -u -m mpi4py
-    ${PROJECT_SOURCE_DIR}/tests/comm_self_mpi.py
+exa_dmrg_mpi_gate(
+  comm_self_mpi2
+  --np 2 --timeout 300 -- ${Python_EXECUTABLE} -u -m mpi4py
+  ${PROJECT_SOURCE_DIR}/tests/comm_self_mpi.py
 )
 set_tests_properties(
   comm_self_mpi2
@@ -872,17 +780,15 @@ set_tests_properties(
 )
 # The host engine above one rank with truncated, out-of-core blocks (U(1) and SU(2)): the stores
 # distributed and the foreign cre/des read through windows, the energy and 1-RDM the one-rank ones.
-add_test(
-  NAME compop_host_dist_mpi2
-  COMMAND
-    ${COMPOP_MPI_GATE} --np 2 --timeout 900 -- ${Python_EXECUTABLE} -u -m mpi4py
-    ${PROJECT_SOURCE_DIR}/tests/host_dist_mpi.py
+exa_dmrg_mpi_gate(
+  compop_host_dist_mpi2
+  --np 2 --timeout 900 -- ${Python_EXECUTABLE} -u -m mpi4py
+  ${PROJECT_SOURCE_DIR}/tests/host_dist_mpi.py
 )
-add_test(
-  NAME compop_host_dist_np3
-  COMMAND
-    ${COMPOP_MPI_GATE} --np 3 --timeout 900 -- ${Python_EXECUTABLE} -u -m mpi4py
-    ${PROJECT_SOURCE_DIR}/tests/host_dist_mpi.py
+exa_dmrg_mpi_gate(
+  compop_host_dist_np3
+  --np 3 --timeout 900 -- ${Python_EXECUTABLE} -u -m mpi4py
+  ${PROJECT_SOURCE_DIR}/tests/host_dist_mpi.py
 )
 # Minutes on the GPU runner, where they take the host path the CPU jobs already run: the fast tier of
 # the GPU job leaves out their label slow.
@@ -900,11 +806,10 @@ set_tests_properties(
 # A rank that owns no P/Q outputs, on one card. At np=6 rank 0 owns none of H4's right-edge P/Q
 # outputs and must still take part in the forming the other ranks run; skipping it ends in
 # MPI_ERR_TRUNCATE or a hang.
-add_test(
-  NAME compop_sweep_gpu_np6
-  COMMAND
-    ${COMPOP_MPI_GATE} --np 6 --timeout 300 -- $<TARGET_FILE:test_compop_sweep>
-    ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump -2.166387448635
+exa_dmrg_mpi_gate(
+  compop_sweep_gpu_np6
+  --np 6 --timeout 300 -- $<TARGET_FILE:test_compop_sweep>
+  --order decl
 )
 set_tests_properties(
   compop_sweep_gpu_np6
@@ -915,11 +820,10 @@ set_tests_properties(
 # The S split forced at small rank counts (COMPOP_S_SPLIT=2, every comp-S key in at least 4 parts):
 # the parts' rows downloaded from the device region (GPU) or cut from the host merge (CPU), the
 # coupling terms of a key applied by several ranks. Lossless H4: the energy is the reference.
-add_test(
-  NAME compop_sweep_ssplit_mpi2
-  COMMAND
-    ${COMPOP_MPI_GATE} --np 2 --timeout 300 -- $<TARGET_FILE:test_compop_sweep>
-    ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump -2.166387448635
+exa_dmrg_mpi_gate(
+  compop_sweep_ssplit_mpi2
+  --np 2 --timeout 300 -- $<TARGET_FILE:test_compop_sweep>
+  --order decl
 )
 set_tests_properties(
   compop_sweep_ssplit_mpi2
@@ -927,11 +831,10 @@ set_tests_properties(
     ENVIRONMENT
       "COMPOP_S_SPLIT=2;COMPOP_S_SPLIT_PARTS=4;${COMPOP_MPI_ENV}"
 )
-add_test(
-  NAME compop_sweep_gpu_ssplit_mpi2
-  COMMAND
-    ${COMPOP_MPI_GATE} --np 2 --timeout 300 -- $<TARGET_FILE:test_compop_sweep>
-    ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump -2.166387448635
+exa_dmrg_mpi_gate(
+  compop_sweep_gpu_ssplit_mpi2
+  --np 2 --timeout 300 -- $<TARGET_FILE:test_compop_sweep>
+  --order decl
 )
 set_tests_properties(
   compop_sweep_gpu_ssplit_mpi2
@@ -939,11 +842,10 @@ set_tests_properties(
     ENVIRONMENT
       "COMPOP_GPU=1;COMPOP_S_DEVICE_REDUCE=1;COMPOP_S_SPLIT=2;COMPOP_S_SPLIT_PARTS=4;${COMPOP_MPI_ENV}"
 )
-add_test(
-  NAME compop_sweep_gpu_ssplit_np4
-  COMMAND
-    ${COMPOP_MPI_GATE} --np 4 --timeout 300 -- $<TARGET_FILE:test_compop_sweep>
-    ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump -2.166387448635
+exa_dmrg_mpi_gate(
+  compop_sweep_gpu_ssplit_np4
+  --np 4 --timeout 300 -- $<TARGET_FILE:test_compop_sweep>
+  --order decl
 )
 set_tests_properties(
   compop_sweep_gpu_ssplit_np4
@@ -954,11 +856,10 @@ set_tests_properties(
 # The SU(2) S split forced at small rank counts: the S' rows of the parts downloaded from the device
 # region (GPU) or cut from the host reduction (CPU), the coupling terms of a key applied by several
 # ranks. The same exact energies as without the split.
-add_test(
-  NAME compop_su2_sweep_ssplit_mpi2
-  COMMAND
-    ${COMPOP_MPI_GATE} --np 2 --timeout 600 --
-    $<TARGET_FILE:test_compop_su2_sweep> --order decl
+exa_dmrg_mpi_gate(
+  compop_su2_sweep_ssplit_mpi2
+  --np 2 --timeout 600 --
+  $<TARGET_FILE:test_compop_su2_sweep> --order decl
 )
 set_tests_properties(
   compop_su2_sweep_ssplit_mpi2
@@ -966,11 +867,10 @@ set_tests_properties(
     ENVIRONMENT
       "COMPOP_S_SPLIT=2;COMPOP_S_SPLIT_PARTS=4;${COMPOP_MPI_ENV}"
 )
-add_test(
-  NAME compop_su2_sweep_ssplit_np3
-  COMMAND
-    ${COMPOP_MPI_GATE} --np 3 --timeout 600 --
-    $<TARGET_FILE:test_compop_su2_sweep> --order decl
+exa_dmrg_mpi_gate(
+  compop_su2_sweep_ssplit_np3
+  --np 3 --timeout 600 --
+  $<TARGET_FILE:test_compop_su2_sweep> --order decl
 )
 set_tests_properties(
   compop_su2_sweep_ssplit_np3
@@ -980,12 +880,10 @@ set_tests_properties(
 )
 # The 2D grid over 2 ranks (one row of two columns) and over 4 (two rows of two columns, the row
 # and column communicators split from the run's): see compop_dist2d.
-add_test(
-  NAME compop_dist2d_mpi2
-  COMMAND
-    ${COMPOP_MPI_GATE} --np 2 --timeout 900 -- $<TARGET_FILE:test_compop_dist2d>
-    ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump -2.166387448635
-    ${PROJECT_SOURCE_DIR}/tests/data/n2_sto3g.fcidump
+exa_dmrg_mpi_gate(
+  compop_dist2d_mpi2
+  --np 2 --timeout 900 -- $<TARGET_FILE:test_compop_dist2d>
+  --order decl
 )
 set_tests_properties(
   compop_dist2d_mpi2
@@ -993,12 +891,10 @@ set_tests_properties(
     ENVIRONMENT
       "${COMPOP_MPI_ENV}"
 )
-add_test(
-  NAME compop_dist2d_np4
-  COMMAND
-    ${COMPOP_MPI_GATE} --np 4 --timeout 900 -- $<TARGET_FILE:test_compop_dist2d>
-    ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump -2.166387448635
-    ${PROJECT_SOURCE_DIR}/tests/data/n2_sto3g.fcidump
+exa_dmrg_mpi_gate(
+  compop_dist2d_np4
+  --np 4 --timeout 900 -- $<TARGET_FILE:test_compop_dist2d>
+  --order decl
 )
 set_tests_properties(
   compop_dist2d_np4
@@ -1017,11 +913,10 @@ set_tests_properties(
 )
 # A grow without a parent context: with the A/B stash off no grow has one, and the energy must
 # not move.
-add_test(
-  NAME parentless_grow_2rank
-  COMMAND
-    ${COMPOP_MPI_GATE} --np 2 --timeout 600 -- ${Python_EXECUTABLE} -u -m mpi4py
-    ${PROJECT_SOURCE_DIR}/tests/parentless_grow_2rank.py
+exa_dmrg_mpi_gate(
+  parentless_grow_2rank
+  --np 2 --timeout 600 -- ${Python_EXECUTABLE} -u -m mpi4py
+  ${PROJECT_SOURCE_DIR}/tests/parentless_grow_2rank.py
 )
 set_tests_properties(
   parentless_grow_2rank
@@ -1050,11 +945,10 @@ set_tests_properties(
 # the CPU executor is not a stand-in — which keeps it green on 1-GPU and CPU-only machines.
 # OMP_NUM_THREADS is deliberately 4, matching pyscf_dmrgci: the threaded-BLAS drift is the
 # condition being defended against, so pinning it to 1 would test the easy case.
-add_test(
-  NAME pyscf_dmrgci_mpi2
-  COMMAND
-    ${COMPOP_MPI_GATE} --np 2 --timeout 600 -- ${Python_EXECUTABLE} -u -m mpi4py
-    ${PROJECT_SOURCE_DIR}/tests/mpi2_driver.py
+exa_dmrg_mpi_gate(
+  pyscf_dmrgci_mpi2
+  --np 2 --timeout 600 -- ${Python_EXECUTABLE} -u -m mpi4py
+  ${PROJECT_SOURCE_DIR}/tests/mpi2_driver.py
 )
 set_tests_properties(
   pyscf_dmrgci_mpi2
@@ -1066,11 +960,10 @@ set_tests_properties(
 # State-averaged runs of several roots over 2 ranks (U(1) device and host, SU(2) device; U(1) and SU(2)
 # on the host unless every rank has a card of its own): every root is PySCF FCI's to 1e-9, and the
 # two-rank energies and roots are the one-rank ones (1e-10).
-add_test(
-  NAME compop_excited_states_mpi2
-  COMMAND
-    ${COMPOP_MPI_GATE} --np 2 --timeout 1800 -- ${Python_EXECUTABLE} -u -m
-    mpi4py ${PROJECT_SOURCE_DIR}/tests/excited_states_mpi.py
+exa_dmrg_mpi_gate(
+  compop_excited_states_mpi2
+  --np 2 --timeout 1800 -- ${Python_EXECUTABLE} -u -m
+  mpi4py ${PROJECT_SOURCE_DIR}/tests/excited_states_mpi.py
 )
 set_tests_properties(
   compop_excited_states_mpi2
@@ -1082,11 +975,10 @@ set_tests_properties(
 # The same 2 ranks on the large cell. M=512 is the cheapest point that still reproduces pyscf's
 # CASCI: M=128 misses it by 1.4e-04, and 256, 512 and 1024 agree with each other to 4e-14 while
 # 512 is the smallest that converges every solve in 2 sweeps.
-add_test(
-  NAME pyscf_dmrgci_mpi2_large
-  COMMAND
-    ${COMPOP_MPI_GATE} --np 2 --timeout 600 -- ${Python_EXECUTABLE} -u -m mpi4py
-    ${PROJECT_SOURCE_DIR}/tests/mpi2_driver.py
+exa_dmrg_mpi_gate(
+  pyscf_dmrgci_mpi2_large
+  --np 2 --timeout 600 -- ${Python_EXECUTABLE} -u -m mpi4py
+  ${PROJECT_SOURCE_DIR}/tests/mpi2_driver.py
 )
 set_tests_properties(
   pyscf_dmrgci_mpi2_large
@@ -1111,11 +1003,10 @@ set_tests_properties(
 # Asserts no timing: at this size the per-Davidson-iteration collectives dominate, so more ranks
 # can be slower than one and gating a speedup would encode a property of the machine. Skips itself
 # unless it sees >= 2 CUDA devices, so it stays green on 1-GPU and CPU-only machines.
-add_test(
-  NAME twogpu_2rank
-  COMMAND
-    ${COMPOP_MPI_GATE} --np 2 --timeout 600 -- ${Python_EXECUTABLE} -u -m mpi4py
-    ${PROJECT_SOURCE_DIR}/tests/twogpu_2rank.py
+exa_dmrg_mpi_gate(
+  twogpu_2rank
+  --np 2 --timeout 600 -- ${Python_EXECUTABLE} -u -m mpi4py
+  ${PROJECT_SOURCE_DIR}/tests/twogpu_2rank.py
 )
 set_tests_properties(
   twogpu_2rank
@@ -1137,11 +1028,10 @@ set_tests_properties(
 # 64 MB /dev/shm) that are not an engine fault, and nccl_skip_reason() separates those, so an
 # unwilling host skips instead of going red. Skips itself unless the two ranks mask to two
 # distinct cards.
-add_test(
-  NAME nccl_masked_2rank
-  COMMAND
-    ${COMPOP_MPI_GATE} --np 2 --timeout 600 -- ${Python_EXECUTABLE} -u -m mpi4py
-    ${PROJECT_SOURCE_DIR}/tests/nccl_masked_2rank.py
+exa_dmrg_mpi_gate(
+  nccl_masked_2rank
+  --np 2 --timeout 600 -- ${Python_EXECUTABLE} -u -m mpi4py
+  ${PROJECT_SOURCE_DIR}/tests/nccl_masked_2rank.py
 )
 set_tests_properties(
   nccl_masked_2rank
@@ -1162,11 +1052,10 @@ set_tests_properties(
 # provides; tests/multinode/ is the same thing outside ctest.
 #
 # Both cells at 8 ranks, named by the gate. CAS(4,4) has more ranks than active orbitals.
-add_test(
-  NAME pyscf_dmrgci_multinode
-  COMMAND
-    ${COMPOP_MPI_GATE} --np 8 --nodes 2 --timeout 900 -- ${Python_EXECUTABLE} -u
-    -m mpi4py ${PROJECT_SOURCE_DIR}/tests/mpi2_driver.py
+exa_dmrg_mpi_gate(
+  pyscf_dmrgci_multinode
+  --np 8 --nodes 2 --timeout 900 -- ${Python_EXECUTABLE} -u
+  -m mpi4py ${PROJECT_SOURCE_DIR}/tests/mpi2_driver.py
 )
 set_tests_properties(
   pyscf_dmrgci_multinode
@@ -1175,11 +1064,10 @@ set_tests_properties(
       "EXA_DMRG_TEST_CELL=10,10,512;OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU"
 )
 
-add_test(
-  NAME pyscf_dmrgci_multinode_small
-  COMMAND
-    ${COMPOP_MPI_GATE} --np 8 --nodes 2 --timeout 900 -- ${Python_EXECUTABLE} -u
-    -m mpi4py ${PROJECT_SOURCE_DIR}/tests/mpi2_driver.py
+exa_dmrg_mpi_gate(
+  pyscf_dmrgci_multinode_small
+  --np 8 --nodes 2 --timeout 900 -- ${Python_EXECUTABLE} -u
+  -m mpi4py ${PROJECT_SOURCE_DIR}/tests/mpi2_driver.py
 )
 set_tests_properties(
   pyscf_dmrgci_multinode_small
@@ -1190,11 +1078,10 @@ set_tests_properties(
 
 # The distribution claim, across the boundary. No new assertion: twogpu_2rank's bound is already
 # np-generic — worst < (0.5 + 0.5/np) * solo — and its device check is already node-scoped.
-add_test(
-  NAME twogpu_multinode
-  COMMAND
-    ${COMPOP_MPI_GATE} --np 8 --nodes 2 --timeout 900 -- ${Python_EXECUTABLE} -u
-    -m mpi4py ${PROJECT_SOURCE_DIR}/tests/twogpu_2rank.py
+exa_dmrg_mpi_gate(
+  twogpu_multinode
+  --np 8 --nodes 2 --timeout 900 -- ${Python_EXECUTABLE} -u
+  -m mpi4py ${PROJECT_SOURCE_DIR}/tests/twogpu_2rank.py
 )
 set_tests_properties(
   twogpu_multinode
@@ -1206,57 +1093,29 @@ set_tests_properties(
 # (the SKIP_REGULAR_EXPRESSION for every self-skipping gate is at the end of this file, where all
 # of them exist)
 
-# Out-of-core round trip on N2: in-memory and out-of-core energies stay bit-identical (CPU,
-# deterministic).
-add_test(
-  NAME compop_ooc_n2
-  COMMAND
-    test_compop_ooc ${PROJECT_SOURCE_DIR}/tests/data/n2_sto3g.fcidump
-)
-set_tests_properties(
-  compop_ooc_n2
-  PROPERTIES
-    ENVIRONMENT
-      "OMP_NUM_THREADS=1;MKL_NUM_THREADS=1"
-)
-
-# Pin BLAS to one thread for the compop tests that run the complementary-operator matvec / a sweep. The matvec
-# accumulates with beta=1 into shared C, which is only correct with single-thread BLAS
-# (matrix.hpp); under the devcontainer's OMP_NUM_THREADS=4, MKL would parallelise the batched
-# GEMM's items and intermittently corrupt the result. compop has no OpenMP of its own, so this just
-# removes unwanted MKL threading (it does not touch the container's OMP setting). compop_sweep_gpu is
-# pinned above (with COMPOP_GPU); compop_bsmatvec/compop_gpu pin in their own main().
-set_tests_properties(
-  compop_matvec_h2
-  compop_matvec_h4
-  compop_truncate
-  compop_sweep
-  PROPERTIES
-    ENVIRONMENT
-      "OMP_NUM_THREADS=1;MKL_NUM_THREADS=1"
-)
-
 # Report every self-skipping gate honestly. All of these exit 0 when the hardware they need is
 # absent, so without this ctest would count green rows for runs that measured nothing and still
 # print "100% tests passed" — the difference between a suite that is green and one that is green
 # *because nothing ran*. SKIP_REGULAR_EXPRESSION leaves the skip mechanics alone: the row becomes
-# ***Skipped and ctest lists it under "The following tests did not run". Three families:
+# ***Skipped and ctest lists it under "The following tests did not run". Two families:
 #
 #   - the two Python launcher gates, which need >= 2 CUDA devices;
-#   - the GPU-only C++ tests, whose markers read "SKIP (no CUDA device)";
 #   - the COMPOP_GPU=1 sweep variants. Without a device the engine takes its CPU fallback,
 #     matches the reference energy and passes, so a gate that exists to prove the device path
 #     would go green on a machine that never ran it. test_compop_sweep therefore checks for a
-#     device when the environment asks for one.
+#     device when the environment asks for one, and every case of it skips (EXA_DMRG_SKIP).
+#
+# The Catch2 cases that need a device skip by their exit code: they aren't here.
 #
 # Safe against false positives: "SKIP:" is printed only on the skip paths, never during a real run.
-# Not the compop_ooc* gates, despite sharing the pattern — test_compop_ooc unsets COMPOP_GPU in its
-# own main(), so it is a CPU determinism gate by construction with no device claim to break.
+# Not the device claims of compop_ooc_mpi2, despite sharing the pattern: test_compop_ooc unsets
+# COMPOP_GPU in its cases, so it is a CPU determinism gate by construction.
 #
-# A fourth family, through mpi_gate.py: every multi-rank gate can skip for a launcher reason as
+# A third family, through mpi_gate.py: every multi-rank gate can skip for a launcher reason as
 # well as a hardware one — no usable mpirun, or (for the *_multinode gates) no second node in the
-# allocation. That is why compop_sweep_mpi2 and compop_ooc_mpi2 appear here: their only self-skip
-# is the launcher's.
+# allocation. exa_dmrg_mpi_gate gives every gate the expression of the launcher's skip; the gates
+# here have the broader "SKIP:", which covers it. compop_sweep_mpi2 and compop_ooc_mpi2 could do
+# with the launcher's alone.
 set_tests_properties(
   pyscf_dmrgci_mpi2
   pyscf_dmrgci_mpi2_large
@@ -1321,17 +1180,6 @@ set_property(
       tsan-race
 )
 
-# A quarter of an hour each under ASan, with GCC on the CI runners. The test preset cpp-sanitizers
-# of the pull requests leaves out their label, cpp-sanitizers-full runs them on main.
-set_property(
-  TEST
-    compop_restart
-  APPEND
-  PROPERTY
-    LABELS
-      heavy
-)
-
 # One GPU per rank: the device a rank takes when the caller chose none, and the layout faults the
 # engine raises on (comm/gpu_layout.hpp). Needs no device and no second rank.
 exa_dmrg_catch_test(compop_gpu_layout)
@@ -1346,11 +1194,10 @@ exa_dmrg_catch_test(
     OMP_NUM_THREADS=1
     MKL_NUM_THREADS=1
 )
-add_test(
-  NAME compop_session_inputs_mpi2
-  COMMAND
-    ${COMPOP_MPI_GATE} --np 2 --timeout 300 --
-    $<TARGET_FILE:test_compop_session_inputs> --order decl
+exa_dmrg_mpi_gate(
+  compop_session_inputs_mpi2
+  --np 2 --timeout 300 --
+  $<TARGET_FILE:test_compop_session_inputs> --order decl
 )
 set_tests_properties(
   compop_session_inputs_mpi2
