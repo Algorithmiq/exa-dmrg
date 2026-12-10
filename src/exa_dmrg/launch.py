@@ -39,8 +39,7 @@ ERI = np.ndarray | tuple[np.ndarray, np.ndarray, np.ndarray]  # g, or (g_aa, g_a
 
 __all__ = ["launcher_size"]
 
-# stdlib logging, so the application's logging configuration applies: structlog's default
-# configuration prints every level, debug included, and formats the line itself
+# the application's logging configuration decides what shows and how
 _log = logging.getLogger(__name__)
 
 # only the main thread of a rank calls MPI

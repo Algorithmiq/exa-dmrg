@@ -40,7 +40,6 @@ dependencies = [
   "numpy>=1.26",
   "pyscf>=2.5",
   "scipy>=1.11",
-  "structlog>=25.1.0",
 ]
 
 [project.optional-dependencies]
