@@ -68,6 +68,10 @@ COMPOP_API const Comm& compop_mpi();
 // MPI_Finalize is registered atexit only when the init was ours. Collective over the communicator
 // the first time: it duplicates it and computes its node topology.
 const Comm& compop_mpi_open(std::optional<MpiComm> comm);
+// The engine's communicator with this id (Comm::id), ready for runs. Throws std::runtime_error when
+// it was freed, on every rank of it alike: its handle may stand for a new communicator by then, its id
+// never does.
+const Comm& compop_mpi_open(unsigned long long id);
 // The same, and the communicator of this process outside runs and scopes from now on, until it is
 // freed.
 COMPOP_API const Comm& compop_mpi_set(std::optional<MpiComm> comm);

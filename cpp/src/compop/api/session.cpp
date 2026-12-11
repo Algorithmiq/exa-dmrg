@@ -126,31 +126,23 @@ void share_reorder(const Comm& comm, ReorderOptions& r, SymMode& sym) {
 } // namespace
 
 Session::Session(FCIDUMP fd, int n_elec, int two_sz, RunOptions opts)
-    : fd_(std::move(fd)),
-      opts_(std::move(opts)),
-      n_elec_(n_elec),
-      two_sz_(two_sz),
-      comm_(compop_mpi_set(opts_.comm)),
-      dw_(std::numeric_limits<double>::quiet_NaN()),
-      energy_(std::numeric_limits<double>::quiet_NaN()) {
-    // the runs open the engine's communicator, never the caller's again, whose handle MPI may give
-    // to another communicator once it is freed
-    opts_.comm = comm_.handle;
+    : Session(std::move(fd), n_elec, two_sz, opts, compop_mpi_set(opts.comm)) {
     share_integrals(comm_, fd_, n_elec_, two_sz_);
     share_reorder(comm_, opts_.reorder, opts_.sym);
     init_order();
 }
 
-Session::Session(FCIDUMP fd, int n_elec, int two_sz, RunOptions opts, Shared)
+Session::Session(FCIDUMP fd, int n_elec, int two_sz, RunOptions opts, const Comm& comm)
     : fd_(std::move(fd)),
       opts_(std::move(opts)),
       n_elec_(n_elec),
       two_sz_(two_sz),
-      comm_(compop_mpi_set(opts_.comm)),
+      comm_(comm),
       dw_(std::numeric_limits<double>::quiet_NaN()),
       energy_(std::numeric_limits<double>::quiet_NaN()) {
-    opts_.comm = comm_.handle;
-    init_order();
+    // the runs open the engine's communicator by its id, never by a handle, which MPI may give to
+    // another communicator once this one is freed
+    opts_.comm_id = comm_.id;
 }
 
 void Session::init_order() {
@@ -227,7 +219,7 @@ void Session::resolve_order(int max_bond, int warmup_bond, std::vector<double> n
     std::vector<double> mi;
     {
         // The probe borrows the integrals, which are still in the caller's order, and hands them back.
-        Session probe(std::move(fd_), n_elec_, two_sz_, std::move(po), Shared{});
+        Session probe(std::move(fd_), n_elec_, two_sz_, std::move(po), comm_);
         struct GiveBack {
             FCIDUMP& to;
             FCIDUMP& from;
