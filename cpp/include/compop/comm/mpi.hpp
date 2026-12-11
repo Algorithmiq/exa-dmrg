@@ -156,6 +156,17 @@ void compop_alltoallv_doubles(const double* send,
 void compop_allreduce_min(int& v, const Comm& comm = compop_mpi());
 void compop_allreduce_min(double& v, const Comm& comm = compop_mpi());
 void compop_allreduce_max(int& v, const Comm& comm = compop_mpi());
+// compop_allreduce_min of an int that waits at most timeout_ms (<= 0: no limit). False when the
+// vote did not complete in time, as when a rank never reaches it; v is then unchanged, and MPI still
+// owns the operation, which can be neither cancelled nor freed: the caller stops the run rather
+// than call another collective on comm. MPI errors are returned, not fatal, under mpi4py; this vote
+// must not decide on a local value after one, so it throws std::runtime_error with MPI's error
+// text. Collective; only the thread that calls MPI.
+[[nodiscard]] bool compop_allreduce_min_until(int& v, long timeout_ms, const Comm& comm = compop_mpi());
+// Wait for the operations compop_allreduce_min_until gave up on, once the ranks that were late have
+// reached them, and release them. For a test that makes a vote time out on purpose. Only the thread
+// that calls MPI.
+void compop_complete_abandoned_votes();
 // Rendezvous with no payload. A collective's measured duration mixes two unrelated costs: the wire
 // time of its own volume, and the time the earliest rank spends waiting for the latest one to
 // arrive. Timing a bare barrier immediately before a collective separates them — the barrier holds

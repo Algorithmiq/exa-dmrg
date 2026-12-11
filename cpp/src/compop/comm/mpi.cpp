@@ -31,14 +31,19 @@
 #include "compop/util/run_context.hpp"
 
 #include <algorithm>
+#include <array>
+#include <chrono>
 #include <climits>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
+#include <utility>
 #include <vector>
 
 namespace compop {
@@ -529,6 +534,74 @@ void compop_allreduce_min(double& v, const Comm& comm) {
     const MPI_Comm c = mc(comm);
     MpiCommTime _ct(__func__, sizeof v, c);
     MPI_Allreduce(MPI_IN_PLACE, &v, 1, MPI_DOUBLE, MPI_MIN, c);
+}
+
+namespace {
+// A vote in flight. On the heap, because MPI keeps writing to the value and holds the request
+// until the operation completes, also after the caller has given up on it.
+struct PendingVote {
+    int value = 0;
+    MPI_Request request = MPI_REQUEST_NULL;
+};
+// The votes given up on: MPI forbids cancelling or freeing the request of a nonblocking collective,
+// so they stay here, reachable, until compop_complete_abandoned_votes waits for them. No mutex: only
+// the thread that calls MPI (MPI_THREAD_FUNNELED) touches it.
+std::vector<std::unique_ptr<PendingVote>> g_abandoned_votes;
+
+std::string mpi_error_text(int code) {
+    std::array<char, MPI_MAX_ERROR_STRING> text{};
+    int len = 0;
+    if (MPI_Error_string(code, text.data(), &len) != MPI_SUCCESS)
+        return "MPI error " + std::to_string(code);
+    return {text.data(), static_cast<std::size_t>(len)};
+}
+
+// An MPI call on a vote in flight failed: the operation's state is unknown, so the vote is kept as
+// one given up on, and the error ends the run.
+[[noreturn]] void vote_failed(std::unique_ptr<PendingVote> vote, const char* call, int code) {
+    g_abandoned_votes.push_back(std::move(vote));
+    throw std::runtime_error(std::string("[compop] ") + call + " of a vote failed: " + mpi_error_text(code));
+}
+} // namespace
+
+bool compop_allreduce_min_until(int& v, long timeout_ms, const Comm& comm) {
+    if (comm.size <= 1)
+        return true;
+    comm_trace(__func__, sizeof v);
+    // Nonblocking also without a limit: a nonblocking collective does not match a blocking one, so
+    // ranks with different limits must still post the same operation.
+    auto vote = std::make_unique<PendingVote>();
+    vote->value = v;
+    if (const int rc = MPI_Iallreduce(MPI_IN_PLACE, &vote->value, 1, MPI_INT, MPI_MIN, mc(comm), &vote->request);
+        rc != MPI_SUCCESS)
+        throw std::runtime_error("[compop] MPI_Iallreduce of a vote failed: " + mpi_error_text(rc));
+    if (timeout_ms <= 0) {
+        if (const int rc = MPI_Wait(&vote->request, MPI_STATUS_IGNORE); rc != MPI_SUCCESS)
+            vote_failed(std::move(vote), "MPI_Wait", rc);
+        v = vote->value;
+        return true;
+    }
+    const double deadline = cprof_now() + (static_cast<double>(timeout_ms) / 1000.0);
+    for (;;) {
+        int done = 0;
+        if (const int rc = MPI_Test(&vote->request, &done, MPI_STATUS_IGNORE); rc != MPI_SUCCESS)
+            vote_failed(std::move(vote), "MPI_Test", rc);
+        if (done != 0) {
+            v = vote->value;
+            return true;
+        }
+        if (cprof_now() > deadline) {
+            g_abandoned_votes.push_back(std::move(vote));
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+}
+
+void compop_complete_abandoned_votes() {
+    for (auto& vote : g_abandoned_votes)
+        MPI_Wait(&vote->request, MPI_STATUS_IGNORE);
+    g_abandoned_votes.clear();
 }
 
 void compop_barrier(const Comm& comm) {
