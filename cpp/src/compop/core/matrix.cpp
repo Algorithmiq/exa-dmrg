@@ -29,6 +29,8 @@ namespace {
 extern "C" void openblas_set_num_threads(int) __attribute__((weak));
 
 // The OpenMP build of OpenBLAS (0.3.15 at least) sets the OpenMP thread count too: keep the engine's.
+// OpenBLAS 0.3.15 then resets its own count to OpenMP's at its next call outside a parallel region,
+// so the pin holds only inside them, where OpenBLAS runs one thread anyway; 0.3.34 keeps the count.
 void set_openblas_threads(int n) {
     if (!openblas_set_num_threads)
         return;
