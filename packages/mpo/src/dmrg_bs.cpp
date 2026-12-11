@@ -53,7 +53,9 @@ extern "C" void openblas_set_num_threads(int) __attribute__((weak));
 
 namespace {
 
+// The OpenMP build of OpenBLAS (0.3.15 at least) sets the OpenMP thread count too: keep it.
 inline void set_blas_threads(int n) {
+    const int omp_threads = omp_get_max_threads();
 #if defined(__APPLE__)
     static const auto mkl_fn = reinterpret_cast<set_threads_fn>(dlsym(RTLD_DEFAULT, "MKL_Set_Num_Threads"));
     static const auto openblas_fn = reinterpret_cast<set_threads_fn>(dlsym(RTLD_DEFAULT, "openblas_set_num_threads"));
@@ -68,6 +70,7 @@ inline void set_blas_threads(int n) {
     if (openblas_set_num_threads)
         openblas_set_num_threads(n);
 #endif
+    omp_set_num_threads(omp_threads);
 }
 
 constexpr int PHYS = 4;
