@@ -135,9 +135,9 @@ something new:
 A stacked pull request, whose base is another pull request's branch, gets the slow checks
 once its base changes to `main`, when the pull request below it is merged: the change of base
 starts them, an edit of the title or of the description starts nothing. A
-backport, based on a release branch, gets them as a pull request based on `main` does: the
-release branches have no merge queue. The nightly run builds every wheel and runs every test of
-them, and the releases build and test them all again
+backport, based on a release branch, gets them as a pull request based on `main` does, and
+then goes through the merge queue of its release branch. The nightly run builds every wheel and
+runs every test of them, and the releases build and test them all again
 (see [Release wheels](/developer-guide/cpp#release-wheels)).
 
 The GPU runners are the only ones that cost minutes, so a pull request based on `main` runs the
