@@ -17,6 +17,11 @@ add_test(NAME mpi_vendor COMMAND test_mpi_vendor)
 add_executable(test_compop_comm test_compop_comm.cpp)
 target_link_libraries(test_compop_comm PRIVATE compop)
 add_test(NAME compop_comm COMMAND test_compop_comm)
+add_test(
+  NAME compop_comm_finalize
+  COMMAND
+    test_compop_comm finalize
+)
 
 # FCIDUMP reader test (hand-written tiny fixture).
 add_executable(test_fcidump test_fcidump.cpp)
@@ -1068,8 +1073,15 @@ add_test(
   COMMAND
     ${COMPOP_MPI_GATE} --np 2 --timeout 120 -- $<TARGET_FILE:test_compop_comm>
 )
+add_test(
+  NAME compop_comm_finalize_mpi2
+  COMMAND
+    ${COMPOP_MPI_GATE} --np 2 --timeout 120 -- $<TARGET_FILE:test_compop_comm>
+    finalize
+)
 set_tests_properties(
   compop_comm_mpi2
+  compop_comm_finalize_mpi2
   PROPERTIES
     ENVIRONMENT
       "${COMPOP_MPI_ENV}"

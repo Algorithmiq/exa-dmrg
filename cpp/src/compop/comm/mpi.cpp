@@ -138,7 +138,10 @@ void ensure_init() {
     warn_old_mpi();
 }
 
-// A new state for the engine's communicator h.
+void release_all(unsigned long long);
+
+// A new state for the engine's communicator h. One the engine made (owned) is freed at MPI_Finalize
+// at the latest: the first one hooks release_all there.
 CommState& add_state(MpiComm h, bool owned, unsigned long long parent) {
     const unsigned long long id = g_next_id++;
     CommState& st = g_states[id];
@@ -151,6 +154,10 @@ CommState& add_state(MpiComm h, bool owned, unsigned long long parent) {
     g_ids[h] = id;
     if (parent != 0)
         g_states.at(parent).children.push_back(id);
+    if (owned && !g_finalize_hooked) {
+        layer().attach(layer().self(), 0, release_all);
+        g_finalize_hooked = true;
+    }
     return st;
 }
 
@@ -232,10 +239,6 @@ CommState& open_state(std::optional<MpiComm> comm) {
             return it->second;
     CommState& st = add_state(layer().dup(h), true, 0);
     layer().attach(h, st.ctx.id, release_attached);
-    if (!g_finalize_hooked) {
-        layer().attach(layer().self(), 0, release_all);
-        g_finalize_hooked = true;
-    }
     return st;
 }
 
