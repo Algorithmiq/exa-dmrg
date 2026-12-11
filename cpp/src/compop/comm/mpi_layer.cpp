@@ -24,6 +24,7 @@
 #include "compop/comm/mpi_layer.hpp"
 
 #include <cstddef>
+#include <stdexcept>
 #include <string>
 
 namespace compop {
@@ -69,6 +70,11 @@ MPI_Op operation(MpiOp op) {
 
 const void* send_buffer(const void* send, const void* recv) {
     return send == recv ? MPI_IN_PLACE : send;
+}
+
+void require_distinct(const void* send, const void* recv, const char* call) {
+    if (send == recv)
+        throw std::invalid_argument(std::string("compop: ") + call + " needs distinct send and receive buffers");
 }
 
 class LinkedMpi final : public MpiLayer {
@@ -130,10 +136,12 @@ public:
     }
     void reduce_scatter_block(const void* send, void* recv, int count, MpiType type, MpiOp op, long comm)
         const override {
-        MPI_Reduce_scatter_block(send_buffer(send, recv), recv, count, datatype(type), operation(op), comm_of(comm));
+        require_distinct(send, recv, "reduce_scatter_block");
+        MPI_Reduce_scatter_block(send, recv, count, datatype(type), operation(op), comm_of(comm));
     }
     void allgather(const void* send, void* recv, int count, MpiType type, long comm) const override {
-        MPI_Allgather(send_buffer(send, recv), count, datatype(type), recv, count, datatype(type), comm_of(comm));
+        require_distinct(send, recv, "allgather");
+        MPI_Allgather(send, count, datatype(type), recv, count, datatype(type), comm_of(comm));
     }
     void alltoallv(const void* send,
                    const int* send_counts,

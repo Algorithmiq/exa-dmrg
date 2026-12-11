@@ -13,6 +13,12 @@ add_executable(test_mpi_vendor test_mpi_vendor.cpp)
 target_link_libraries(test_mpi_vendor PRIVATE compop)
 add_test(NAME mpi_vendor COMMAND test_mpi_vendor)
 
+# The MPI layer of a source build: which calls run in place (one rank here, two in
+# compop_mpi_layer_mpi2).
+add_executable(test_compop_mpi_layer test_compop_mpi_layer.cpp)
+target_link_libraries(test_compop_mpi_layer PRIVATE compop)
+add_test(NAME compop_mpi_layer COMMAND test_compop_mpi_layer)
+
 # FCIDUMP reader test (hand-written tiny fixture).
 add_executable(test_fcidump test_fcidump.cpp)
 target_link_libraries(test_fcidump PRIVATE compop)
@@ -1056,6 +1062,20 @@ set(
   ${PROJECT_SOURCE_DIR}/tests/mpi_gate.py
   --launcher=${MPIEXEC_EXECUTABLE}
   --numproc-flag=${MPIEXEC_NUMPROC_FLAG}
+)
+add_test(
+  NAME compop_mpi_layer_mpi2
+  COMMAND
+    ${COMPOP_MPI_GATE} --np 2 --timeout 120 --
+    $<TARGET_FILE:test_compop_mpi_layer>
+)
+set_tests_properties(
+  compop_mpi_layer_mpi2
+  PROPERTIES
+    ENVIRONMENT
+      "${COMPOP_MPI_ENV}"
+    SKIP_REGULAR_EXPRESSION
+      "SKIP:"
 )
 add_test(
   NAME compop_sweep_mpi2
