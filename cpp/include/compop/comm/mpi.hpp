@@ -36,14 +36,17 @@ namespace compop {
 // a pointer in Open MPI's. Only the MPI layer reads it.
 enum class MpiComm : std::uintptr_t {};
 
+// The engine's number for one of its communicators, which no other communicator of the process
+// gets, even after this one is freed.
+enum class CommId : unsigned long long {};
+
 // The communicator a run executes on: this rank, the number of ranks, the communicator and the
-// engine's number for it, which no other communicator of the process gets, even after this one is
-// freed.
+// engine's number for it.
 struct Comm {
     int rank = 0;
     int size = 1;
     MpiComm handle{};
-    unsigned long long id = 0;
+    CommId id{};
     bool root() const { return rank == 0; }
     // The communicator of the ranks that pass the same color, ordered by key, then by their rank in
     // this one. Collective over this communicator; it computes the new one's node topology. The
@@ -69,10 +72,10 @@ COMPOP_API const Comm& compop_mpi();
 // MPI_Finalize is registered atexit only when the init was ours. Collective over the communicator
 // the first time: it duplicates it and computes its node topology.
 const Comm& compop_mpi_open(std::optional<MpiComm> comm);
-// The engine's communicator with this id (Comm::id), ready for runs. Throws std::runtime_error when
+// The engine's communicator with this id, ready for runs. Throws std::runtime_error when
 // it was freed, on every rank of it alike: its handle may stand for a new communicator by then, its id
 // never does.
-const Comm& compop_mpi_open(unsigned long long id);
+const Comm& compop_mpi_open(CommId id);
 // The same, and the communicator of this process outside runs and scopes from now on, until it is
 // freed.
 COMPOP_API const Comm& compop_mpi_set(std::optional<MpiComm> comm);
