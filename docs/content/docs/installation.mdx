@@ -121,7 +121,7 @@ The build needs:
 
 - a C++20 compiler and CMake 3.26 or newer,
 - Python 3.11 or newer,
-- OpenBLAS and OpenMP,
+- BLAS and LAPACK, OpenBLAS by default, and OpenMP,
 - an MPI library, which is required also for calculations on a single rank,
 - the CUDA toolkit for the GPU backend.
 
@@ -170,6 +170,19 @@ The options of the CMake build go through scikit-build-core, as
   for CPUs only.
 - If the CUDA compiler rejects the default C++ compiler, set both
   `CMAKE_CXX_COMPILER` and `CMAKE_CUDA_HOST_COMPILER` to a compiler that it supports.
+
+**BLAS and LAPACK.** The build looks for OpenBLAS: its CMake package, under `OpenBLAS_ROOT` or
+`CMAKE_PREFIX_PATH`, then `libopenblas` on the library path. The configure prints what it found
+(`BLAS and LAPACK: OpenBLAS 0.3.26 DYNAMIC_ARCH ... (pthreads)`). Prefer the OpenMP build of
+OpenBLAS: the engine threads its large eigensolves through it, and a single-threaded OpenBLAS,
+which the configure warns about, runs them on one core. For another library:
+
+- `BLA_VENDOR` selects a vendor of CMake's
+  [FindBLAS](https://cmake.org/cmake/help/latest/module/FindBLAS.html), for example `FlexiBLAS`
+  or `Intel10_64lp` (MKL): `-Ccmake.define.BLA_VENDOR=FlexiBLAS`. The engine sets the threads of
+  OpenBLAS only; another library threads as it does by default.
+- `EXA_DMRG_LAPACK_LIBRARIES` gives the libraries to link, for one that CMake doesn't find, such
+  as `/usr/lib64/libopenblaso.so`, the OpenMP build of OpenBLAS on RHEL and its rebuilds.
 
 `pip install .` builds in an isolated environment, for which it downloads the build tools from
 PyPI. On the compute nodes of many clusters there is no PyPI. Download the build tools and the

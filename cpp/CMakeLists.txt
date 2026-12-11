@@ -10,7 +10,7 @@ target_compile_features(compop PUBLIC cxx_std_20)
 target_link_libraries(
   compop
   PUBLIC
-    ${OPENBLAS_LIB}
+    exa_dmrg::lapack
     OpenMP::OpenMP_CXX
     # dladdr (util/rssmark.cpp) lives in libdl before glibc 2.34
     ${CMAKE_DL_LIBS}
