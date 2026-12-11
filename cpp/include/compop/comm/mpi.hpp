@@ -17,7 +17,7 @@
 // do nothing or copy their input, and the engine behaves exactly like a serial build.
 //
 // The communicator crosses this API as the Fortran handle (MPI_Comm_c2f / mpi4py's comm.py2f())
-// so that <mpi.h> stays encapsulated in mpi.cpp — public headers and CUDA translation units
+// so that <mpi.h> stays encapsulated in mpi_layer.cpp — public headers and CUDA translation units
 // never include it.
 //
 // Lockstep contract: all ranks call the collectives below in the same order.
