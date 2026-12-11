@@ -215,6 +215,11 @@ summary of the run.
   (`tools/cibw/install-deps.sh`) when the launchers come in, and reaches the cache directory of
   the host under `/host` (`[tool.cibuildwheel.linux]` of `pyproject.toml`). The runner prints
   the statistics and trims the cache after the build.
+* **OpenBLAS:** the job `build-openblas` of `build-dist.yml` caches the OpenBLAS of the Linux
+  wheels under the hash of `tools/cibw/build-openblas.sh` and `tools/cibw/openblas-archive.sh`,
+  saved by `main` and restored by the other runs but a release, like the compilations. A new key
+  replaces the entry only when a script changes, and GitHub evicts the old one after a week
+  unused.
 
 ## Coverage
 

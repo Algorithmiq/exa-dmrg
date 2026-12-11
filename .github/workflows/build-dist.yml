@@ -68,7 +68,8 @@ jobs:
           path: dist/*.tar.gz
 
   # OpenBLAS for the Linux wheels, once per architecture: the wheel jobs unpack it in cibuildwheel's
-  # container (tools/cibw/build-openblas.sh) instead of each building it
+  # container (tools/cibw/build-openblas.sh) instead of each building it. It comes from main's
+  # cache, but for a release or a change of the scripts
   build-openblas:
     if: ${{ !github.event.pull_request.draft }}
     name: Build OpenBLAS for ${{ matrix.os }}
@@ -95,8 +96,27 @@ jobs:
         with:
           persist-credentials: false
 
+      # main saves the archive under the hash of the scripts, which pin the version of OpenBLAS and
+      # its CPU list, and the other runs restore it. A release (its ref is a tag) builds it: no
+      # entry written by another run reaches a release
+      - name: Restore OpenBLAS
+        id: restore
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ${{ runner.temp }}/openblas/openblas.tar.gz
+          key: openblas-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/cibw/build-openblas.sh', 'tools/cibw/openblas-archive.sh') }}
+
       - name: Build OpenBLAS
+        if: ${{ steps.restore.outputs.cache-hit != 'true' }}
         run: bash tools/cibw/openblas-archive.sh "$RUNNER_TEMP/openblas/openblas.tar.gz"
+
+      - name: Save OpenBLAS
+        if: ${{ github.ref == 'refs/heads/main' && steps.restore.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ${{ runner.temp }}/openblas/openblas.tar.gz
+          key: openblas-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/cibw/build-openblas.sh', 'tools/cibw/openblas-archive.sh') }}
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:

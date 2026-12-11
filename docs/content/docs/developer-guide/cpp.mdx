@@ -453,7 +453,8 @@ and Haswell and Neoverse N1 for older CPUs. AlmaLinux 8's OpenBLAS is 0.3.15, ol
 Rapids, and generic on aarch64. The job `build-openblas` of `build-dist.yml` builds it once per
 architecture in the `manylinux_2_28` image (`tools/cibw/openblas-archive.sh`), and the wheel jobs
 unpack the archive in cibuildwheel's container (`EXA_DMRG_OPENBLAS_ARCHIVE`); a build on your
-machine builds it in the container. On macOS it is Homebrew's. The OpenMP build of OpenBLAS 0.3.15
+machine builds it in the container. Main caches the archive under the hash of the two scripts, so
+the other runs skip the build of about 11 minutes until a script changes; a release builds it. On macOS it is Homebrew's. The OpenMP build of OpenBLAS 0.3.15
 sets the OpenMP thread count with the BLAS one, so `blas_set_threads` sets it back.
 `tools/cibw/check_blas.py`, in the tests of every wheel, checks both: the bundled OpenBLAS is the
 OpenMP build, and the OpenMP thread count is `OMP_NUM_THREADS` after the engine's load.
