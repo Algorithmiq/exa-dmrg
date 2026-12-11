@@ -16,6 +16,8 @@
 #
 # A test program then checks that the libraries link and solve, and reports which OpenBLAS it is
 # and how it threads: a single-threaded OpenBLAS runs the engine's large LAPACK calls on one core.
+# When cross-compiling without an emulator, the program only links. The module needs
+# OpenMP::OpenMP_CXX (find_package(OpenMP) before it).
 
 set(
   EXA_DMRG_LAPACK_LIBRARIES
@@ -47,11 +49,24 @@ else()
   # A CMake build of OpenBLAS sets OpenBLAS_LIBRARY to the library, and OpenBLAS_LIBRARIES to what
   # its target links: OpenMP::OpenMP_C, a target of a language this project doesn't enable. The
   # Makefile build sets OpenBLAS_LIBRARIES to the library.
+  set(_openblas_library "")
   if(OpenBLAS_FOUND AND OpenBLAS_LIBRARY)
-    target_link_libraries(exa_dmrg::lapack INTERFACE ${OpenBLAS_LIBRARY})
-    set(_lapack_source "OpenBLAS ${OpenBLAS_VERSION}, ${OpenBLAS_DIR}")
+    set(_openblas_library "${OpenBLAS_LIBRARY}")
   elseif(OpenBLAS_FOUND AND OpenBLAS_LIBRARIES)
-    target_link_libraries(exa_dmrg::lapack INTERFACE ${OpenBLAS_LIBRARIES})
+    list(GET OpenBLAS_LIBRARIES 0 _openblas_library)
+  endif()
+  # Debian's and Ubuntu's package of OpenBLAS 0.3.32 names /usr/lib/lib/libopenblas.so, which
+  # doesn't exist: FindLAPACK finds the library instead
+  if(_openblas_library AND NOT EXISTS "${_openblas_library}")
+    message(
+      STATUS
+      "OpenBLAS's CMake package (${OpenBLAS_DIR}) names ${_openblas_library}, which doesn't "
+      "exist: searching with FindLAPACK"
+    )
+    set(_openblas_library "")
+  endif()
+  if(_openblas_library)
+    target_link_libraries(exa_dmrg::lapack INTERFACE "${_openblas_library}")
     set(_lapack_source "OpenBLAS ${OpenBLAS_VERSION}, ${OpenBLAS_DIR}")
   else()
     set(BLA_VENDOR OpenBLAS)
@@ -107,19 +122,40 @@ int main() {
 ]=]
 )
 get_target_property(_lapack_libraries exa_dmrg::lapack INTERFACE_LINK_LIBRARIES)
-try_run(
-  _lapack_run
-  _lapack_compiles
-  SOURCE_FROM_CONTENT
-    lapack_probe.cpp
-    "${_lapack_probe}"
-  LINK_LIBRARIES
-    exa_dmrg::lapack
-    ${CMAKE_DL_LIBS}
-  CXX_STANDARD 20
-  COMPILE_OUTPUT_VARIABLE _lapack_compile_output
-  RUN_OUTPUT_STDOUT_VARIABLE _lapack_output
+# OpenMP, which the engines link too, for an OpenBLAS that is a static library
+set(
+  _lapack_probe_libraries
+  exa_dmrg::lapack
+  OpenMP::OpenMP_CXX
+  ${CMAKE_DL_LIBS}
 )
+if(CMAKE_CROSSCOMPILING AND NOT CMAKE_CROSSCOMPILING_EMULATOR)
+  # the test program can't run on the build machine: only link it
+  try_compile(
+    _lapack_compiles
+    SOURCE_FROM_CONTENT
+      lapack_probe.cpp
+      "${_lapack_probe}"
+    LINK_LIBRARIES
+      ${_lapack_probe_libraries}
+    CXX_STANDARD 20
+    OUTPUT_VARIABLE _lapack_compile_output
+  )
+  set(_lapack_run "cross-compiling")
+else()
+  try_run(
+    _lapack_run
+    _lapack_compiles
+    SOURCE_FROM_CONTENT
+      lapack_probe.cpp
+      "${_lapack_probe}"
+    LINK_LIBRARIES
+      ${_lapack_probe_libraries}
+    CXX_STANDARD 20
+    COMPILE_OUTPUT_VARIABLE _lapack_compile_output
+    RUN_OUTPUT_STDOUT_VARIABLE _lapack_output
+  )
+endif()
 if(NOT _lapack_compiles)
   message(
     FATAL_ERROR
@@ -127,7 +163,13 @@ if(NOT _lapack_compiles)
     "and dgesdd_:\n${_lapack_compile_output}"
   )
 endif()
-if(CMAKE_CROSSCOMPILING OR NOT _lapack_run EQUAL 0)
+if(_lapack_run STREQUAL "cross-compiling")
+  message(
+    STATUS
+    "BLAS and LAPACK: ${_lapack_libraries}, from ${_lapack_source}. Cross-compiling: the test "
+    "program links, but doesn't run"
+  )
+elseif(NOT _lapack_run EQUAL 0)
   message(
     WARNING
     "BLAS and LAPACK (${_lapack_source}: ${_lapack_libraries}) link, but the test program "
@@ -152,7 +194,7 @@ elseif(_lapack_output MATCHES "^(.*);([0-2])$")
 else()
   message(
     STATUS
-    "BLAS and LAPACK: ${_lapack_libraries}, from ${_lapack_source}. Not OpenBLAS: the engine "
-    "doesn't set its threads"
+    "BLAS and LAPACK: ${_lapack_libraries}, from ${_lapack_source}. It doesn't report an OpenBLAS "
+    "configuration: not OpenBLAS, whose threads the engine doesn't set, or a static library"
   )
 endif()

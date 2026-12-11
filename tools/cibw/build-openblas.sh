@@ -40,9 +40,10 @@ fi
 #   Karolina, Vega, Discoverer, Deucalion, LUMI); SKYLAKEX, Intel Skylake to Ice Lake (Leonardo's
 #   Booster); COOPERLAKE, the CPUs with AVX512-BF16, which are AMD Zen 4 and newer too (Alice
 #   Recoque); SAPPHIRERAPIDS, with AMX (Leonardo's DCGP, MareNostrum 5).
-#   aarch64: NEOVERSEN1, for the cores older than the others, or without SVE; NEOVERSEV1 (Rhea1,
-#   JUPITER's Cluster); NEOVERSEN2, whose kernels OpenBLAS gives the Neoverse V2 and V3 too (Grace:
-#   JUPITER's Booster, MareNostrum 5, Daedalus); A64FX (Deucalion).
+#   aarch64: NEOVERSEN1, for Neoverse N1 and Ampere Altra, and the SVE cores on a kernel without SVE;
+#   NEOVERSEV1 (Rhea1, JUPITER's Cluster); NEOVERSEN2, whose kernels OpenBLAS gives the Neoverse
+#   V2 and V3 too (Grace: JUPITER's Booster, MareNostrum 5, Daedalus); A64FX (Deucalion). The older
+#   cores (Cortex-A57 to A76, ThunderX2) get the generic ARMV8 kernels.
 case "$(uname -m)" in
   x86_64)
     target=PRESCOTT
