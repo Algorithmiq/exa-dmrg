@@ -1,8 +1,3 @@
-# C++ smoke test (trivial, no framework).
-add_executable(test_core test_core.cpp)
-target_link_libraries(test_core PRIVATE compop)
-add_test(NAME core_smoke COMMAND test_core)
-
 # The capability check's reading of the CUDA architecture lists (header-only, no GPU needed).
 add_executable(test_cuda_arch test_cuda_arch.cpp)
 target_link_libraries(test_cuda_arch PRIVATE compop)

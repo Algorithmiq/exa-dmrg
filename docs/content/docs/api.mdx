@@ -264,9 +264,10 @@ norb−1 (right) or bond 1 (left) is that basis, the four states `(0,0) (1,1) (1
 
 ## Module helpers
 
+The package version is `exa_dmrg.__version__` (and `__version_tuple__`). The engine has no version of its own.
+
 | function | meaning |
 |---|---|
-| `version()` | library version string |
 | `overlap(a, b, gpu=None, tol=1e-10)` | `Dmrg.overlap` without a session, on the current device (`gpu=False` for the host). What `Mps.overlap` calls |
 | `config_fields()` | the configuration keys: per field its `tuning` key, environment variable, type and default |
 | `gpu_gemm_flops()` | the FP64 GEMM work (2mnk) the device matvec has executed so far this process |

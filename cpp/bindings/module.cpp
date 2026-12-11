@@ -43,7 +43,6 @@
 #include "compop/core/reorder.hpp"
 #include "compop/matvec/executor.hpp" // gpu_bs_{vram,pool}_peak_bytes()
 #include "compop/sweep/driver.hpp"
-#include "compop/util/version.hpp"
 
 namespace nb = nanobind;
 using namespace compop;
@@ -536,7 +535,6 @@ long comm_handle(const std::optional<nb::object>& comm) {
 NB_MODULE(_core, m) {
     m.doc() = "exa-dmrg compop engine: complementary-operator DMRG — two-site,\n"
               "SZ sector, block-sparse throughout, device-resident matvec/renormalization on gpu=True";
-    m.def("version", &compop::version, "Return the library version string.");
     m.def(
         "config_fields",
         [] {

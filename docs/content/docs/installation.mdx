@@ -106,13 +106,13 @@ built with CUDA 13.0, R580 or newer. With an older driver the run stops at its s
 `RuntimeError` that says so. Older GPUs need a build from source. `exa-dmrg-cu12` needs an
 NVIDIA driver for CUDA 12, `exa-dmrg-cu13` one for CUDA 13 (R580 or newer).
 
-The following lines check the installation. They print the version of the engine and the number
+The following lines check the installation. They print the package version and the number
 of GPUs that it sees:
 
 ```python
 import exa_dmrg
 
-print(exa_dmrg.version(), exa_dmrg.gpu_device_count())
+print(exa_dmrg.__version__, exa_dmrg.gpu_device_count())
 ```
 
 ## Building from source [#sec-install-source]

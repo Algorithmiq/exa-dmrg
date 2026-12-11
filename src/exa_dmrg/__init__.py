@@ -17,7 +17,7 @@
     from exa_dmrg import Dmrg                         # the engine session
     from exa_dmrg import DMRGCI, DMRGSCF, DMRGCASCI   # the PySCF interface
 
-``Dmrg`` and the engine's module functions (``overlap``, ``version``, ``config_fields``, ...)
+``Dmrg`` and the engine's module functions (``overlap``, ``config_fields``, ...)
 are attributes of the package. The compiled extension is loaded when one of them is first used.
 
 The subpackages and modules stay importable by name for the code that works at their level:
@@ -66,7 +66,6 @@ _ENGINE_NAMES = (
     "local_gpu_device",
     "nccl_skip_reason",
     "overlap",
-    "version",
 )
 
 __all__ = [

@@ -25,10 +25,6 @@ import pytest
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
-def test_version():
-    assert isinstance(_dmrg.version(), str) and _dmrg.version()
-
-
 def test_h2_from_fcidump():
     res = _dmrg.run_dmrg_fcidump(os.path.join(HERE, "data", "h2_sto3g.fcidump"))
     assert abs(res.energy - (-1.137283834489)) < 1e-7

@@ -88,6 +88,7 @@ import sys
 import numpy as np
 
 try:
+    import exa_dmrg
     from exa_dmrg import _core as q
 except ImportError:
     sys.exit(
@@ -297,9 +298,9 @@ def banner(text):
 print(__doc__.split("Run\n---")[0].rstrip())
 print("=" * 98)
 print(
-    "_core %s   CUDA_VISIBLE_DEVICES=%s   OMP_NUM_THREADS=%s"
+    "exa_dmrg %s   CUDA_VISIBLE_DEVICES=%s   OMP_NUM_THREADS=%s"
     % (
-        q.version(),
+        exa_dmrg.__version__,
         os.environ.get("CUDA_VISIBLE_DEVICES", "all"),
         os.environ.get("OMP_NUM_THREADS", "unset"),
     )
