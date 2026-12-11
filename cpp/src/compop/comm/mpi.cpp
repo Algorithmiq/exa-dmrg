@@ -34,6 +34,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -89,9 +90,9 @@ namespace {
 // where it comes from, the node topology, the device-layout check and the NCCL verdict.
 struct CommState {
     Comm ctx;
-    bool owned = false;                       // the engine made it (a duplicate or a split) and frees it
-    unsigned long long parent = 0;            // the id of the communicator it was split from, 0: none
-    std::vector<unsigned long long> children; // the ids of the communicators split from it, oldest first
+    bool owned = false;           // the engine made it (a duplicate or a split) and frees it
+    std::optional<CommId> parent; // the communicator it was split from
+    std::vector<CommId> children; // the communicators split from it, oldest first
     bool topo = false;
     std::vector<int> leader_of; // rank → the lowest rank on its host
     int local_rank = 0, local_size = 1;
@@ -99,13 +100,13 @@ struct CommState {
     std::string nccl_skip;      // why the device collectives are not on NCCL ("" = they are)
     bool node_directed = false; // compop_node_directed_ok
 };
-std::map<unsigned long long, CommState> g_states; // by id
-std::map<MpiComm, unsigned long long> g_ids;      // the ids of the engine's communicators, by handle
-unsigned long long g_next_id = 1;
-unsigned long long g_default = 0;         // the communicator outside a run and a scope; 0: MPI_COMM_WORLD
-std::vector<unsigned long long> g_scopes; // CommScope stack
-bool g_we_initialized = false;            // this library called MPI_Init → it must finalize
-bool g_finalize_hooked = false;           // release_all runs at MPI_Finalize
+std::map<CommId, CommState> g_states; // by id
+std::map<MpiComm, CommId> g_ids;      // the ids of the engine's communicators, by handle
+unsigned long long g_next_id = 1;     // from 1: no communicator has the id of a default Comm
+std::optional<CommId> g_default;      // the communicator outside a run and a scope; none: MPI_COMM_WORLD
+std::vector<CommId> g_scopes;         // CommScope stack
+bool g_we_initialized = false;        // this library called MPI_Init → it must finalize
+bool g_finalize_hooked = false;       // release_all runs at MPI_Finalize
 
 void finalize_if_ours() {
     if (g_we_initialized && !layer().finalized())
@@ -138,12 +139,12 @@ void ensure_init() {
     warn_old_mpi();
 }
 
-void release_all(unsigned long long);
+void release_all();
 
 // A new state for the engine's communicator h. One the engine made (owned) is freed at MPI_Finalize
 // at the latest: the first one hooks release_all there.
-CommState& add_state(MpiComm h, bool owned, unsigned long long parent) {
-    const unsigned long long id = g_next_id++;
+CommState& add_state(MpiComm h, bool owned, std::optional<CommId> parent) {
+    const auto id = static_cast<CommId>(g_next_id++);
     CommState& st = g_states[id];
     st.ctx.rank = layer().rank(h);
     st.ctx.size = layer().size(h);
@@ -152,17 +153,17 @@ CommState& add_state(MpiComm h, bool owned, unsigned long long parent) {
     st.owned = owned;
     st.parent = parent;
     g_ids[h] = id;
-    if (parent != 0)
-        g_states.at(parent).children.push_back(id);
+    if (parent)
+        g_states.at(*parent).children.push_back(id);
     if (owned && !g_finalize_hooked) {
-        layer().attach(layer().self(), 0, release_all);
+        layer().at_finalize(release_all);
         g_finalize_hooked = true;
     }
     return st;
 }
 
 // The state of the communicator with this id. Throws when it was freed.
-CommState& state_of(unsigned long long id) {
+CommState& state_of(CommId id) {
     const auto it = g_states.find(id);
     if (it == g_states.end())
         throw std::runtime_error("compop: the MPI communicator of this call was freed: the engine's copy of a "
@@ -178,24 +179,25 @@ CommState& predefined(MpiComm h) {
     ensure_init();
     if (const auto it = g_ids.find(h); it != g_ids.end())
         return g_states.at(it->second);
-    return add_state(h, false, 0);
+    return add_state(h, false, std::nullopt);
 }
 
 // Frees the communicator with this id, the communicators split from it first, and drops their
 // state. Nothing for an id the engine no longer has.
-void release(unsigned long long id) {
+void release(CommId id) {
     const auto it = g_states.find(id);
     if (it == g_states.end())
         return;
-    const std::vector<unsigned long long> children = it->second.children;
+    const std::vector<CommId> children = it->second.children;
     for (auto c = children.rbegin(); c != children.rend(); ++c)
         release(*c);
     CommState& st = it->second;
     compop_nccl_finalize(st.ctx);
     if (g_default == id)
-        g_default = 0;
-    if (const auto p = g_states.find(st.parent); p != g_states.end())
-        std::erase(p->second.children, id);
+        g_default.reset();
+    if (st.parent)
+        if (const auto p = g_states.find(*st.parent); p != g_states.end())
+            std::erase(p->second.children, id);
     if (st.owned)
         layer().comm_free(st.ctx.handle);
     g_ids.erase(st.ctx.handle);
@@ -204,7 +206,7 @@ void release(unsigned long long id) {
 
 // The delete callback of the attribute on the caller's communicator, which MPI_Comm_free calls on
 // every rank of it: it frees the engine's duplicate there too. No exception crosses MPI.
-void release_attached(unsigned long long id) {
+void release_attached(CommId id) {
     try {
         release(id);
     }
@@ -216,8 +218,8 @@ void release_attached(unsigned long long id) {
 // At MPI_Finalize (the delete callback of an attribute on MPI_COMM_SELF): frees the communicators
 // the engine made, newest first. Every rank made those it shares in the same order, since each was
 // made collectively over its ranks, so every rank frees them in the same order too.
-void release_all(unsigned long long) {
-    std::vector<unsigned long long> owned;
+void release_all() {
+    std::vector<CommId> owned;
     for (const auto& [id, st] : g_states)
         if (st.owned)
             owned.push_back(id);
@@ -234,10 +236,10 @@ CommState& open_state(std::optional<MpiComm> comm) {
     // one of the engine's own; the caller's communicators, live at the same time, have other handles
     if (const auto it = g_ids.find(h); it != g_ids.end())
         return g_states.at(it->second);
-    if (const unsigned long long id = layer().attached(h); id != 0)
-        if (const auto it = g_states.find(id); it != g_states.end())
+    if (const std::optional<CommId> id = layer().attached(h))
+        if (const auto it = g_states.find(*id); it != g_states.end())
             return it->second;
-    CommState& st = add_state(layer().dup(h), true, 0);
+    CommState& st = add_state(layer().dup(h), true, std::nullopt);
     layer().attach(h, st.ctx.id, release_attached);
     return st;
 }
@@ -249,9 +251,9 @@ CommState& cur() {
         return state_of(run->comm);
     if (!g_scopes.empty())
         return state_of(g_scopes.back());
-    if (g_default == 0)
+    if (!g_default)
         return predefined(layer().world());
-    return state_of(g_default);
+    return state_of(*g_default);
 }
 // The handle of that communicator.
 MpiComm cc() {
@@ -281,7 +283,7 @@ const Comm& compop_mpi_open(std::optional<MpiComm> comm) {
     return st.ctx;
 }
 
-const Comm& compop_mpi_open(unsigned long long id) {
+const Comm& compop_mpi_open(CommId id) {
     CommState& st = state_of(id);
     topo_init(st);
     return st.ctx;
