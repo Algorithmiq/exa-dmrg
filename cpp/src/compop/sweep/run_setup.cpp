@@ -47,8 +47,9 @@ std::unique_ptr<RunEnv> make_run_context(const FCIDUMP& fd, int n_sweeps, const 
     // authoritative: the broadcast fields determine plan construction and FP
     // summation order, which must be identical on every rank. gpu_device /
     // scratch_dir / comm stay per-rank. Only the run's ranks take part; the
-    // communicator of the process outside its runs stays as it is.
-    const Comm& comm = compop_mpi_open(opts_in.comm);
+    // communicator of the process outside its runs stays as it is. A session's runs open the
+    // engine's communicator by its id.
+    const Comm& comm = opts_in.comm_id != 0 ? compop_mpi_open(opts_in.comm_id) : compop_mpi_open(opts_in.comm);
     env->comm_scope.emplace(comm);
     const bool root = comm.root();
     // An unknown COMPOP_* variable is an error on every rank together; DMRG_* variables, which do
