@@ -278,6 +278,12 @@ const Comm& compop_mpi_open(std::optional<MpiComm> comm) {
     return st.ctx;
 }
 
+const Comm& compop_mpi_open(unsigned long long id) {
+    CommState& st = state_of(id);
+    topo_init(st);
+    return st.ctx;
+}
+
 const Comm& compop_mpi_set(std::optional<MpiComm> comm) {
     const Comm& c = compop_mpi_open(comm);
     g_default = c.id;

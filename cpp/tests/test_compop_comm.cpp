@@ -85,13 +85,14 @@ int main() {
     mpi.comm_free(user);
     check(throws([&] { const CommScope scope(a); }), "a freed communicator opens no scope");
     check(throws([&] { const CommScope scope(child); }), "nor one split from it");
+    check(throws([&] { compop_mpi_open(a.id); }), "nor opens for a run by its id");
     check(compop_mpi().id == world.id, "the process's communicator is MPI_COMM_WORLD again");
 
     // New communicators of the caller, which MPI may give the freed handles: each gets its own state.
     bool reused = false;
     for (int i = 0; i < 4; ++i) {
         const MpiComm again = mpi.dup(mpi.world());
-        reused = reused || again == user;
+        reused = reused || again == user || again == a.handle;
         const Comm& b = compop_mpi_open(again);
         check(b.id != a.id && b.id != child.id, "a new communicator gets a new id");
         check(b.handle != again, "and a duplicate of its own");
@@ -101,6 +102,8 @@ int main() {
             const CommScope scope(b);
             check(compop_mpi().id == b.id, "a scope on it");
         }
+        check(compop_mpi_open(b.id).id == b.id, "it opens for a run by its id");
+        check(throws([&] { compop_mpi_open(a.id); }), "the freed one's id stays freed");
         mpi.comm_free(again);
     }
     if (world.root())

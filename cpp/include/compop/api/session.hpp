@@ -233,8 +233,9 @@ public:
     bool can_restart(const RetainedKey& want) const;
 
 private:
-    struct Shared {}; // the integrals and options are already every rank's
-    Session(FCIDUMP fd, int n_elec, int two_sz, RunOptions opts, Shared);
+    // A session on comm, one of the engine's communicators, with integrals and options that are
+    // already every rank's.
+    Session(FCIDUMP fd, int n_elec, int two_sz, RunOptions opts, const Comm& comm);
     // Sets the chain order from the reorder options: 'fiedler' and an explicit order here, a
     // 'fiedler-mi' order stays open. Collective.
     void init_order();
@@ -268,7 +269,7 @@ private:
     FCIDUMP fd_; // in chain order
     RunOptions opts_;
     int n_elec_, two_sz_;
-    Comm comm_;              // the engine's communicator for the caller's (opts_.comm)
+    Comm comm_;              // the engine's communicator for the caller's (opts_.comm), opts_.comm_id
     std::vector<int> order_; // site k holds orbital order_[k]; empty = the orbital order
     bool order_fixed_ = true;
     RetainedState st_;

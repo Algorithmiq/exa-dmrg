@@ -103,6 +103,9 @@ struct RunOptions {
     // all ranks of this communicator (µ-term-distributed matvec with σ-Allreduce); a 1-rank
     // communicator reproduces the serial behaviour bit-identically. Per-rank field.
     std::optional<MpiComm> comm;
+    // The engine's communicator of a Session (Comm::id), which its runs open in place of comm, so that
+    // a run on a freed one throws; 0: comm. Per-rank, set by the Session.
+    unsigned long long comm_id = 0;
     std::string scratch_dir; // OOC scratch root; empty = default (COMPOP_SCRATCH / TMPDIR / cwd)
     // After every half of a solving sweep rank 0 saves the isometries that half produced here (the
     // system isometries after a forward half, the environment isometries after a backward one;
