@@ -95,7 +95,8 @@ The engine runs on a duplicate of a communicator the program made (`compop_mpi_o
 its collectives never meet the program's messages. It caches the duplicate in an attribute of the
 program's communicator, whose delete callback MPI calls on every rank when the program frees it:
 the engine then frees the duplicate, the communicators it split from it and their state. At
-`MPI_Finalize` an attribute of `MPI_COMM_SELF` frees those that are left. No rank frees one on
+`MPI_Finalize` an attribute of `MPI_COMM_SELF` frees every one the engine made that is left,
+those split from `MPI_COMM_WORLD` too. No rank frees one on
 its own, as Python's garbage collector, which runs on each rank at its own time, would.
 A session's runs open the engine's communicator by the number the engine gave it, not by its
 handle: a run on a freed one fails on every rank, where MPI may have given the handle to a new

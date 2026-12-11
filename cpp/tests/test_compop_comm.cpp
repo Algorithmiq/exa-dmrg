@@ -15,12 +15,15 @@
 // The engine's communicators (comm/mpi.hpp): MPI_COMM_WORLD and MPI_COMM_SELF are used as they are;
 // a communicator the caller makes is duplicated, and the duplicate, the communicators split from it
 // and their state live until the caller frees theirs. A communicator that MPI then gives the freed
-// one's handle gets a state of its own. On any number of ranks.
+// one's handle gets a state of its own. MPI_Finalize frees those that are left; with the argument
+// `finalize`, in a process that only splits MPI_COMM_WORLD. On any number of ranks.
 
 #include <cstdio>
+#include <initializer_list>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 
 #include "compop/comm/mpi.hpp"
 #include "compop/comm/mpi_layer.hpp"
@@ -56,9 +59,34 @@ double ranks_of(const Comm& c) {
     return one;
 }
 
+// Ends the test: the failures of every rank before MPI_Finalize, then this rank's after it, on
+// the communicators the engine must have freed by then.
+int finish(const Comm& world, std::initializer_list<Comm> freed_at_finalize) {
+    int failures = g_failures;
+    compop_allreduce_max(failures, world);
+    compop_linked_mpi_layer().finalize();
+    for (const Comm& c : freed_at_finalize)
+        check(throws([&] { const CommScope scope(c); }), "MPI_Finalize freed a communicator of the engine");
+    if (g_failures > failures)
+        failures = g_failures;
+    if (world.root())
+        std::printf("comm: %s\n", failures == 0 ? "passed" : "FAILED");
+    return failures == 0 ? 0 : 1;
+}
+
+// A process that only splits MPI_COMM_WORLD: MPI_Finalize frees the split.
+int world_split_only() {
+    const Comm& world = compop_mpi_open(std::nullopt);
+    const Comm half = world.split(world.rank % 2, world.rank);
+    check(ranks_of(half) >= 1.0, "a split of MPI_COMM_WORLD");
+    return finish(world, {half});
+}
+
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc > 1 && std::string_view(argv[1]) == "finalize")
+        return world_split_only();
     const MpiLayer& mpi = compop_linked_mpi_layer();
     const Comm& world = compop_mpi_open(std::nullopt);
     check(world.handle == mpi.world(), "MPI_COMM_WORLD is used as it is");
@@ -109,14 +137,10 @@ int main() {
     if (world.root())
         std::printf("MPI %s the freed handle\n", reused ? "reused" : "did not reuse");
 
-    // One left to MPI_Finalize, which frees the engine's duplicate and its split at exit.
+    // One left to MPI_Finalize, which frees the engine's duplicate and its split.
     const MpiComm left = mpi.dup(mpi.world());
-    const Comm& kept = compop_mpi_open(left);
-    check(ranks_of(kept.split(world.rank % 2, world.rank)) >= 1.0, "a split left to MPI_Finalize");
-
-    int failures = g_failures;
-    compop_allreduce_max(failures, world);
-    if (world.root())
-        std::printf("comm: %s\n", failures == 0 ? "passed" : "FAILED");
-    return failures == 0 ? 0 : 1;
+    const Comm kept = compop_mpi_open(left);
+    const Comm kept_child = kept.split(world.rank % 2, world.rank);
+    check(ranks_of(kept_child) >= 1.0, "a split left to MPI_Finalize");
+    return finish(world, {kept, kept_child});
 }
