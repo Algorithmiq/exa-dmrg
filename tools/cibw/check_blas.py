@@ -39,7 +39,9 @@ OPENMP = 2
 def bundled(prefix: str) -> ctypes.CDLL:
     """Return the library of the wheel whose file name starts with ``prefix``.
 
-    The engine has loaded it already, from the same file, so this is the same copy.
+    The engine has loaded it already, from the same file, so this is the same copy. auditwheel
+    puts the libraries in a directory named after the distribution (``exa_dmrg_cu12.libs`` for
+    exa-dmrg-cu12), delocate in ``exa_dmrg/.dylibs``.
 
     Args:
         prefix: The start of the file name, ``libopenblas`` for example.
@@ -49,9 +51,10 @@ def bundled(prefix: str) -> ctypes.CDLL:
     """
     package = Path(exa_dmrg.__file__).parent
     found = sorted(
-        path
-        for directory in (package.parent / "exa_dmrg.libs", package / ".dylibs")
-        for path in directory.glob(f"{prefix}*")
+        [
+            *package.parent.glob(f"exa_dmrg*.libs/{prefix}*"),
+            *package.glob(f".dylibs/{prefix}*"),
+        ]
     )
     if len(found) != 1:
         sys.exit(f"check_blas.py: the wheel bundles {found}, expected one {prefix}")
