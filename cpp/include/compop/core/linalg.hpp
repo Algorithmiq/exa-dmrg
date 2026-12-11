@@ -29,7 +29,8 @@ void eigh(const DenseMatrix& A, std::vector<double>& evals, DenseMatrix* evecs =
 // Set the BLAS backend's thread count (OpenBLAS; no-op on other backends). The process pins BLAS
 // to 1 thread at load (matrix.cpp) and parallelizes at the task level; raise this only around a
 // single large LAPACK call on otherwise idle cores (the dominant decimation eigh) and restore 1
-// right after. Deterministic for a fixed count.
+// right after. Deterministic for a fixed count. The OpenMP thread count stays as it is, also with
+// an OpenMP build of OpenBLAS whose openblas_set_num_threads changes it.
 void blas_set_threads(int n);
 
 // Convenience: the smallest eigenvalue of a real symmetric matrix.

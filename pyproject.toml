@@ -235,6 +235,8 @@ before-all = [
 
 [tool.cibuildwheel.linux.environment]
 EXA_DMRG_MPI_ABIS = "mpich=/opt/mpi/mpich;openmpi=/opt/mpi/openmpi"
+# the OpenMP build of OpenBLAS that install-deps.sh installs, which scikit-build-core passes to CMake
+CMAKE_ARGS = "-DOPENBLAS_LIB=/usr/lib64/libopenblaso.so"
 # install-deps.sh puts the CUDA compiler of the CUDA wheels in /usr/local/cuda
 PATH = "$PATH:/usr/local/cuda/bin"
 # the cache directory of the runner, when CI passes the launchers

@@ -8,9 +8,11 @@ set -euo pipefail
 variant="${EXA_DMRG_WHEEL_VARIANT:-cpu}"
 
 dnf install -y -q dnf-plugins-core
-# openblas-devel is in PowerTools
+# openblas-devel is in PowerTools. The wheels link the OpenMP build of OpenBLAS (libopenblaso.so,
+# the OPENBLAS_LIB of [tool.cibuildwheel.linux.environment]): libopenblas.so is single-threaded, and
+# the engine threads BLAS around its large LAPACK calls
 dnf config-manager --set-enabled powertools
-dnf install -y -q openblas-devel
+dnf install -y -q openblas-devel openblas-openmp
 
 # ccache, when CI caches the compilations: the version of the runner (.github/actions/ccache),
 # which prints the statistics and trims the cache after the build
