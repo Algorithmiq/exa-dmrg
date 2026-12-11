@@ -14,6 +14,7 @@
 
 #include "compop/core/matrix.hpp"
 
+#include <omp.h>
 #include <cassert>
 #include <cstdlib>
 #include <map>
@@ -26,10 +27,20 @@ namespace {
 // cores. MKL_THREADING_LAYER=GNU, set unless the environment has a value, makes an MKL build use the GNU
 // OpenMP runtime.
 extern "C" void openblas_set_num_threads(int) __attribute__((weak));
+
+// The OpenMP build of OpenBLAS (0.3.15 at least) sets the OpenMP thread count too: keep the engine's.
+void set_openblas_threads(int n) {
+    if (!openblas_set_num_threads)
+        return;
+    const int omp_threads = omp_get_max_threads();
+    openblas_set_num_threads(n);
+    omp_set_num_threads(omp_threads);
+}
+
 [[maybe_unused]] const int kBlasThreadingInit = [] {
     setenv("MKL_THREADING_LAYER", "GNU", 0);
-    if (!std::getenv("OPENBLAS_NUM_THREADS") && openblas_set_num_threads)
-        openblas_set_num_threads(1);
+    if (!std::getenv("OPENBLAS_NUM_THREADS"))
+        set_openblas_threads(1);
     return 0;
 }();
 } // namespace
@@ -40,8 +51,7 @@ namespace compop {
 // dominant decimation-sector eigh) wants them all. Callers must restore 1 afterwards. No-op when
 // the weak symbol is absent (a non-OpenBLAS build keeps its own threading).
 void blas_set_threads(int n) {
-    if (openblas_set_num_threads)
-        openblas_set_num_threads(n > 0 ? n : 1);
+    set_openblas_threads(n > 0 ? n : 1);
 }
 } // namespace compop
 

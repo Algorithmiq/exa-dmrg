@@ -31,6 +31,7 @@
 #include "compop/backend/transfer.hpp"
 #include "compop/comm/mpi.hpp"
 #include "compop/core/coupled.hpp"
+#include "compop/core/linalg.hpp" // blas_set_threads
 #include "compop/core/matrix.hpp"
 #include "compop/decimate/renorm_bs.hpp" // blockc_from_dense
 #include "compop/dist/distribution.hpp"
@@ -48,18 +49,9 @@
 #include "compop/util/malloc_compat.hpp"
 #include "compop/util/run_context.hpp"
 
-// OpenBLAS only (weak symbol: absent under a different BLAS, the call is then a no-op). matrix.cpp
-// pins BLAS to one thread at load; the warm-up raises it for its own span.
-extern "C" void openblas_set_num_threads(int) __attribute__((weak));
-
 namespace compop {
 
 namespace {
-void set_blas_threads(int n) {
-    if (openblas_set_num_threads)
-        openblas_set_num_threads(n);
-}
-
 double steady_now() {
     return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
@@ -260,12 +252,12 @@ Warmup::Warmup(const RunContext& ctx, int K, const Integrals& ints, ChainStore& 
 
 bool Warmup::run(const StartState& start, WarmupSeeder& seeder) {
     if (start.trial_sys()) {
-        set_blas_threads(omp_get_max_threads());
+        blas_set_threads(omp_get_max_threads());
         grow_sys(seeder);
         return true;
     }
     if (start.kind == StartKind::Fresh || start.kind == StartKind::TrialEnv) {
-        set_blas_threads(omp_get_max_threads());
+        blas_set_threads(omp_get_max_threads());
         grow_env(seeder);
         return true;
     }
@@ -283,7 +275,7 @@ void Warmup::finish() {
     // malloc_trim returns them and the sweep starts at its true floor instead of inheriting the
     // warm-up's high-water mark.
     malloc_trim_if_supported();
-    set_blas_threads(1);
+    blas_set_threads(1);
 }
 
 void Warmup::grow(bool sys, int k, RenormBlock& X, bool given) {
