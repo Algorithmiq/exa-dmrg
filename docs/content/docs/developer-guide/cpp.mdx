@@ -444,13 +444,14 @@ out the slow tests. `EXA_DMRG_WHEEL_TESTS` picks them: `full`, the default, or `
 and libstdc++, the toolchain that the platform ABI of `nanobind-backend` expects. scikit-build-core
 takes CMake and Ninja from PyPI when the image has none. The macOS runner builds with Apple Clang.
 
-**BLAS.** The wheels bundle the OpenMP build of OpenBLAS: on Linux AlmaLinux 8's
-(`openblas-openmp`, linked through `OPENBLAS_LIB` in `[tool.cibuildwheel.linux.environment]`), on
-macOS Homebrew's. The engine raises the BLAS threads around its large LAPACK calls, which the
-single-threaded `libopenblas.so` of AlmaLinux ignores. The OpenMP build sets the OpenMP thread count
-with the BLAS one, so `blas_set_threads` sets it back. `tools/cibw/check_blas.py`, in the tests of
-every wheel, checks both: the bundled OpenBLAS is the OpenMP build, and the OpenMP thread count is
-`OMP_NUM_THREADS` after the engine's load.
+**BLAS.** The wheels bundle the OpenMP build of OpenBLAS, which threads the engine's large
+LAPACK calls. On Linux, `tools/cibw/build-openblas.sh` builds it in the container from a pinned
+release, with the kernels of the CPUs of its `DYNAMIC_LIST` (Haswell to Sapphire Rapids and AMD
+Zen, the Neoverse cores), which OpenBLAS picks from at run time: AlmaLinux 8's OpenBLAS is 0.3.15,
+older than Sapphire Rapids, and generic on aarch64. On macOS it is Homebrew's. The OpenMP build of
+OpenBLAS 0.3.15 sets the OpenMP thread count with the BLAS one, so `blas_set_threads` sets it
+back. `tools/cibw/check_blas.py`, in the tests of every wheel, checks both: the bundled OpenBLAS is
+the OpenMP build, and the OpenMP thread count is `OMP_NUM_THREADS` after the engine's load.
 
 **macOS.** The wheel needs macOS 15 (`MACOSX_DEPLOYMENT_TARGET` in `[tool.cibuildwheel.macos]`),
 which the Homebrew builds of libomp and OpenBLAS that delocate bundles in it are built for.

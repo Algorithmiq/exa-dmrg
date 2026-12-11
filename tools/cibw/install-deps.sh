@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# cibuildwheel before-all on Linux (a manylinux_2_28 container, AlmaLinux 8): the libraries the
-# engine links, and for a CUDA wheel (EXA_DMRG_WHEEL_VARIANT=cu12 or cu13) the CUDA compiler and
+# cibuildwheel before-all on Linux (a manylinux_2_28 container, AlmaLinux 8): ccache, when CI
+# caches the compilations, and for a CUDA wheel (EXA_DMRG_WHEEL_VARIANT=cu12 or cu13) the CUDA compiler and
 # the headers and libraries of cuBLAS, cuSOLVER and NCCL. The wheel doesn't bundle the CUDA
 # libraries: it loads them from NVIDIA's wheels (repair-wheel.sh excludes them).
 set -euo pipefail
@@ -8,11 +8,6 @@ set -euo pipefail
 variant="${EXA_DMRG_WHEEL_VARIANT:-cpu}"
 
 dnf install -y -q dnf-plugins-core
-# openblas-devel is in PowerTools. The wheels link the OpenMP build of OpenBLAS (libopenblaso.so,
-# the OPENBLAS_LIB of [tool.cibuildwheel.linux.environment]): libopenblas.so is single-threaded, and
-# the engine threads BLAS around its large LAPACK calls
-dnf config-manager --set-enabled powertools
-dnf install -y -q openblas-devel openblas-openmp
 
 # ccache, when CI caches the compilations: the version of the runner (.github/actions/ccache),
 # which prints the statistics and trims the cache after the build
