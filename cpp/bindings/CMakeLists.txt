@@ -87,6 +87,14 @@ function(exa_dmrg_add_core target output_name)
     module.cpp
     comm_mpi.cpp
   )
+  target_sources(
+    ${target}
+    PRIVATE
+      FILE_SET private_headers
+        TYPE HEADERS
+        FILES
+          comm.hpp
+  )
   target_include_directories(${target} SYSTEM PRIVATE "${_mpi4py_include}")
   target_link_libraries(
     ${target}
