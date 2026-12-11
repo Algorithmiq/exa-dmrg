@@ -15,21 +15,21 @@
 // The `comm` argument read with mpi4py's C API, which needs mpi.h: compiled once per MPI family, as
 // mpi4py's own extension is, against the mpi.h of the extension's MPI.
 
-#define OMPI_SKIP_MPICXX 1 // C API only — no deprecated C++ bindings
+#define OMPI_SKIP_MPICXX  1 // C API only — no deprecated C++ bindings
 #define MPICH_SKIP_MPICXX 1
 // the extension is built for Python's stable ABI; of mpi4py's C API it needs the communicator only
-#define MPI4PY_LIMITED_API 1
-#define MPI4PY_LIMITED_API_SKIP_DATATYPE 1
-#define MPI4PY_LIMITED_API_SKIP_STATUS 1
-#define MPI4PY_LIMITED_API_SKIP_REQUEST 1
-#define MPI4PY_LIMITED_API_SKIP_MESSAGE 1
-#define MPI4PY_LIMITED_API_SKIP_OP 1
-#define MPI4PY_LIMITED_API_SKIP_GROUP 1
-#define MPI4PY_LIMITED_API_SKIP_INFO 1
+#define MPI4PY_LIMITED_API                 1
+#define MPI4PY_LIMITED_API_SKIP_DATATYPE   1
+#define MPI4PY_LIMITED_API_SKIP_STATUS     1
+#define MPI4PY_LIMITED_API_SKIP_REQUEST    1
+#define MPI4PY_LIMITED_API_SKIP_MESSAGE    1
+#define MPI4PY_LIMITED_API_SKIP_OP         1
+#define MPI4PY_LIMITED_API_SKIP_GROUP      1
+#define MPI4PY_LIMITED_API_SKIP_INFO       1
 #define MPI4PY_LIMITED_API_SKIP_ERRHANDLER 1
-#define MPI4PY_LIMITED_API_SKIP_SESSION 1
-#define MPI4PY_LIMITED_API_SKIP_WIN 1
-#define MPI4PY_LIMITED_API_SKIP_FILE 1
+#define MPI4PY_LIMITED_API_SKIP_SESSION    1
+#define MPI4PY_LIMITED_API_SKIP_WIN        1
+#define MPI4PY_LIMITED_API_SKIP_FILE       1
 #include <mpi4py/mpi4py.h> // includes mpi.h
 
 #include "comm.hpp"
