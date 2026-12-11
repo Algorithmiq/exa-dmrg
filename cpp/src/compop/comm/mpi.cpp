@@ -79,8 +79,8 @@ struct MpiCommTime {
 };
 } // namespace
 
-void compop_mpi_layer_set(const MpiLayer& l) {
-    g_layer = &l;
+void compop_mpi_layer_set(const MpiLayer& layer) {
+    g_layer = &layer;
 }
 
 namespace {

@@ -29,7 +29,9 @@ enum class MpiType { Byte, Int, UnsignedLongLong, Double, IntPair };
 enum class MpiOp { Sum, Min, Max, MinLoc };
 
 // One call per MPI function the engine uses, with the same arguments. Communicators are Fortran
-// handles (MPI_Comm_c2f). A send buffer equal to the receive buffer is MPI_IN_PLACE.
+// handles (MPI_Comm_c2f). In allreduce, and in reduce at the root, a send buffer equal to the
+// receive buffer is MPI_IN_PLACE. reduce_scatter_block and allgather throw std::invalid_argument on
+// one: their MPI_IN_PLACE reads the input from the receive buffer, which a caller can't express.
 class MpiLayer {
 public:
     virtual bool initialized() const = 0;
