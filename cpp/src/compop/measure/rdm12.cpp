@@ -274,7 +274,6 @@ void Rdm12::enumerate_root(const BondContext& bond) {
                        ccache,
                        dval,
                        sc[static_cast<std::size_t>(omp_get_thread_num())]);
-        blas_set_threads(nt);
     }
 
     if (print_level_ >= 3) // rank-0 quantity, and no collective here — see finish()
