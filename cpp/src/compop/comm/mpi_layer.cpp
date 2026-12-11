@@ -15,7 +15,8 @@
 // The engine's one source that includes mpi.h: its MPI layer on the C API of the MPI library it is
 // compiled against. A wheel compiles it once per MPI ABI family (cmake/MPIVariants.cmake).
 
-#define OMPI_SKIP_MPICXX 1 // C API only — no deprecated C++ bindings
+#define OMPI_SKIP_MPICXX  1 // C API only — no deprecated C++ bindings
+#define MPICH_SKIP_MPICXX 1
 #include <mpi.h>
 #if defined(OPEN_MPI)
 #include <mpi-ext.h> // MPIX_Query_cuda_support / MPIX_Query_rocm_support (GPU-aware detection)
