@@ -112,12 +112,8 @@ class MpiTestCase(unittest.TestCase):
 
 
 @requires_engine_cpu
-class CommArgument(MpiTestCase):
-    """Anything but an mpi4py communicator or None is refused."""
-
-    def setUp(self) -> None:
-        if self._testMethodName != "test_an_integer_is_refused_without_initializing_mpi":
-            super().setUp()
+class IntegerArgument(unittest.TestCase):
+    """An integer is refused before MPI is initialized: no mpi4py in the process."""
 
     def test_an_integer_is_refused_without_initializing_mpi(self) -> None:
         done = run(
@@ -138,6 +134,11 @@ class CommArgument(MpiTestCase):
         )
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertIn("mpi4py communicator or None, not int", done.stdout)
+
+
+@requires_engine_cpu
+class CommArgument(MpiTestCase):
+    """Anything but an mpi4py communicator or None is refused."""
 
     def test_other_objects_are_refused(self) -> None:
         done = run(
