@@ -10,11 +10,13 @@ find_package(
 find_package(nanobind CONFIG REQUIRED)
 
 # mpi4py's C API, which comm_mpi.cpp reads the `comm` argument with: its headers, from the mpi4py of
-# the interpreter that builds (a build requirement in pyproject.toml).
+# the interpreter that builds, at the version of the build requirement in pyproject.toml.
+set(_mpi4py_minimum 4.1)
 execute_process(
   COMMAND
-    "${Python_EXECUTABLE}" -c "import mpi4py; print(mpi4py.get_include())"
-  OUTPUT_VARIABLE _mpi4py_include
+    "${Python_EXECUTABLE}" -c
+    "import re, mpi4py; print(re.match(r'[0-9.]*[0-9]', mpi4py.__version__)[0]); print(mpi4py.get_include())"
+  OUTPUT_VARIABLE _mpi4py_output
   ERROR_VARIABLE _mpi4py_error
   RESULT_VARIABLE _mpi4py_result
   OUTPUT_STRIP_TRAILING_WHITESPACE
@@ -25,7 +27,21 @@ if(NOT _mpi4py_result EQUAL 0)
     "The bindings need mpi4py's headers, but ${Python_EXECUTABLE} can't import mpi4py: ${_mpi4py_error}"
   )
 endif()
-message(STATUS "mpi4py headers: ${_mpi4py_include}")
+string(
+  REPLACE "\n"
+  ";"
+  _mpi4py_output
+  "${_mpi4py_output}"
+)
+list(GET _mpi4py_output 0 _mpi4py_version)
+list(GET _mpi4py_output 1 _mpi4py_include)
+if(_mpi4py_version VERSION_LESS _mpi4py_minimum)
+  message(
+    FATAL_ERROR
+    "The bindings need mpi4py ${_mpi4py_minimum} or newer, but ${Python_EXECUTABLE} has mpi4py ${_mpi4py_version}"
+  )
+endif()
+message(STATUS "mpi4py ${_mpi4py_version} headers: ${_mpi4py_include}")
 
 # Where the CUDA wheels find the CUDA libraries: in NVIDIA's wheels, installed in the same
 # site-packages as exa_dmrg/. The CUDA 12 wheels have a directory per library, the CUDA 13 ones
