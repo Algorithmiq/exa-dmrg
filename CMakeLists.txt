@@ -162,7 +162,7 @@ endif()
 find_package(OpenMP REQUIRED) # shared-memory task parallelism for the sweep
 
 # MPI is a hard dependency of the compop engine (distributed µ-term matvec with σ-Allreduce).
-# Only the C API is used (mpi.h, encapsulated in src/compop/comm/mpi.cpp, which defines
+# Only the C API is used (mpi.h, encapsulated in src/compop/comm/mpi_layer.cpp, which defines
 # OMPI_SKIP_MPICXX); a run without mpirun is a 1-rank world and behaves like a serial build.
 # The wheels build one variant of the extension per MPI ABI family instead (MPIVariants.cmake).
 include(MPIVariants)
