@@ -15,6 +15,7 @@ platform serves Python 3.11 and later. That needs nanobind's [split mode](#split
 | `CMakePresets.json` | The presets `extension`, `cpp-tests`, `cpp-sanitizers`, `cpp-tsan`, `cpp-coverage` and `sonar` (see [Presets](#presets-and-the-c-tests)). |
 | `cmake/CompilerFlags.cmake`, `cmake/BuildTypeFlags.cmake` | The warnings and the frame pointers, and the flags of the build types (see [Compiler flags](#compiler-flags)). |
 | `cmake/Sanitizers.cmake` | The sanitizer profiles (see [Sanitizers](#sanitizers-and-clang-tidy)). |
+| `cmake/LinearAlgebra.cmake` | BLAS and LAPACK: the target `exa_dmrg::lapack`, from OpenBLAS's CMake package, `BLA_VENDOR` or `EXA_DMRG_LAPACK_LIBRARIES`, and a test program that reports how OpenBLAS threads. |
 | `cpp/CMakeLists.txt`, `cpp/include/compop/`, `cpp/src/compop/` | The engine `compop`, the C++ library without Python. Every directory has a `CMakeLists.txt` that adds its own files to the target with `target_sources`: the public headers to the file set `headers` (base `cpp/include`), the sources, and the headers private to the engine to the file set `private_headers` (base `cpp/src`). A new file goes in the `CMakeLists.txt` of its directory. |
 | `cpp/bindings/module.cpp` | The nanobind module `_core`, with the docstrings. scikit-build-core builds it; the option `EXA_DMRG_BUILD_BINDINGS` of `cpp/CMakeLists.txt` configures it without scikit-build-core, for the compile commands of SonarQube. |
 | `cpp/tests/` | The C++ unit tests: plain programs, with the checks of `test_util.hpp`. |
