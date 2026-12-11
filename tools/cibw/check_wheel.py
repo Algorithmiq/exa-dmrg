@@ -17,13 +17,13 @@
     python tools/cibw/check_wheel.py --abis mpich,openmpi --variant cu12 wheelhouse/*.whl
 
 Checks that the wheel has one extension per MPI ABI family and no other, and the engine once
-(libcompop, without MPI); that each extension links the engine, finds it in its own directory,
-and finds every symbol of the engine it uses among those the engine exports (COMPOP_API); that
-each extension links its family's libmpi and not the other's, and the wheel bundles none; for a
-CUDA wheel, that the engine links cuBLAS, cuSOLVER and the CUDA runtime, the wheel bundles none
-of the CUDA libraries, and whatever links them searches NVIDIA's wheels for them; and that every
-library the wheel bundles has its license texts in the wheel. Reads the binaries with readelf
-and nm on Linux, and otool and nm on macOS.
+(libcompop, without MPI: it links no libmpi and uses no MPI symbol); that each extension links
+the engine, finds it in its own directory, and finds every symbol of the engine it uses among
+those the engine exports (COMPOP_API); that each extension links its family's libmpi and not the
+other's, and the wheel bundles none; for a CUDA wheel, that the engine links cuBLAS, cuSOLVER
+and the CUDA runtime, the wheel bundles none of the CUDA libraries, and whatever links them
+searches NVIDIA's wheels for them; and that every library the wheel bundles has its license
+texts in the wheel. Reads the binaries with readelf and nm on Linux, and otool and nm on macOS.
 """
 
 from __future__ import annotations
@@ -55,6 +55,8 @@ BUNDLED_LICENSES = {
     re.compile(r"libomp\."): ("LLVM-OpenMP.txt",),
 }
 ENGINE = {"linux": "libcompop.so", "darwin": "libcompop.dylib"}
+# MPI's functions and their profiling and extension names; macOS adds a leading underscore
+MPI_SYMBOL = re.compile(r"_?P?MPIX?_")
 # where an extension finds the engine: its own directory
 MODULE_DIR = {"linux": "$ORIGIN", "darwin": "@loader_path"}
 CUDA_RPATHS = {
@@ -96,6 +98,27 @@ def linked(binary: Path) -> tuple[list[str], list[str]]:
     return names, rpaths
 
 
+def dynamic_symbols(binary: Path, *, undefined: bool) -> set[str]:
+    """Return the dynamic symbols that ``binary`` uses or exports.
+
+    Args:
+        binary: An extension module or the engine.
+        undefined: The symbols it uses from other libraries, instead of those it exports.
+
+    Returns:
+        The mangled names, without their version.
+    """
+    if sys.platform == "darwin":
+        flags = ["-u"] if undefined else ["-g", "-U"]
+    else:
+        flags = ["-D", "--undefined-only" if undefined else "--defined-only"]
+    return {
+        line.split()[-1].split("@")[0]
+        for line in _run("nm", *flags, str(binary)).splitlines()
+        if line.strip()
+    }
+
+
 def engine_symbols(binary: Path, *, undefined: bool) -> set[str]:
     """Return the dynamic symbols of the engine's namespace that ``binary`` uses or exports.
 
@@ -106,16 +129,11 @@ def engine_symbols(binary: Path, *, undefined: bool) -> set[str]:
     Returns:
         The mangled names that name the namespace compop.
     """
-    if sys.platform == "darwin":
-        flags = ["-u"] if undefined else ["-g", "-U"]
-    else:
-        flags = ["-D", "--undefined-only" if undefined else "--defined-only"]
-    names = (
-        line.split()[-1].split("@")[0]
-        for line in _run("nm", *flags, str(binary)).splitlines()
-        if line.strip()
-    )
-    return {name for name in names if "6compop" in name}
+    return {
+        name
+        for name in dynamic_symbols(binary, undefined=undefined)
+        if "6compop" in name
+    }
 
 
 def check_cuda(binary: Path, variant: str, *, engine: bool) -> list[str]:
@@ -206,6 +224,11 @@ def check(root: Path, abis: list[str], variant: str) -> list[str]:
             f"{engine.name} links {name}, but the engine has no MPI"
             for name in names
             if "libmpi" in name or "libpmpi" in name
+        )
+        errors.extend(
+            f"{engine.name} uses {symbol}, but the engine has no MPI"
+            for symbol in sorted(dynamic_symbols(engine, undefined=True))
+            if MPI_SYMBOL.match(symbol)
         )
         errors.extend(check_cuda(engine, variant, engine=True))
         exported = engine_symbols(engine, undefined=False)
