@@ -97,6 +97,15 @@ std::string gpu_layout_message(const std::string& fault, int nlocal) {
 int compop_gpu_setup(int device, bool gpu, bool collective) {
     const Comm& comm = compop_mpi();
     const bool all_ranks = collective && comm.size > 1;
+    // No card on any rank (a build without the GPU backend, nodes without GPUs): nothing to select
+    // or check, and the run takes the host path, as on one rank. Agreed by all ranks; a launch
+    // where only some ranks lack a card goes on below. A run on the host still selects its card
+    // when there is one: the decimation's eigensolver uses it (eigh_on_device).
+    int any_gpu = gpu_available() ? 1 : 0;
+    if (all_ranks)
+        compop_allreduce_max(any_gpu);
+    if (any_gpu == 0)
+        return -1;
     const bool mpi_gpu = all_ranks && gpu;
     // A device left to the engine: one card per rank on each node, checked before it is selected.
     const bool chosen_here = device == kGpuDeviceAuto;
