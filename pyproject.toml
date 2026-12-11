@@ -237,7 +237,7 @@ before-all = [
 
 [tool.cibuildwheel.linux.environment]
 EXA_DMRG_MPI_ABIS = "mpich=/opt/mpi/mpich;openmpi=/opt/mpi/openmpi"
-# the OpenBLAS that build-openblas.sh builds, which CMakeLists.txt searches first
+# the OpenBLAS that build-openblas.sh builds, whose CMake package cmake/LinearAlgebra.cmake finds
 OpenBLAS_ROOT = "/opt/openblas"
 # install-deps.sh puts the CUDA compiler of the CUDA wheels in /usr/local/cuda
 PATH = "$PATH:/usr/local/cuda/bin"

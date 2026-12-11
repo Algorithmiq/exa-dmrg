@@ -449,7 +449,8 @@ takes CMake and Ninja from PyPI when the image has none. The macOS runner builds
 LAPACK calls. On Linux, `tools/cibw/build-openblas.sh` builds it from a pinned release, with the
 kernels of the CPUs of its `DYNAMIC_LIST`, which OpenBLAS picks from at run time: those of the
 EuroHPC machines (AMD Zen 2 to 6, Intel Ice Lake and Sapphire Rapids, Neoverse V1 and V2, A64FX),
-and Haswell and Neoverse N1 for older CPUs. AlmaLinux 8's OpenBLAS is 0.3.15, older than Sapphire
+Haswell for older x86-64 CPUs and Neoverse N1 for Ampere Altra; older Arm cores get the generic
+ARMv8 kernels. AlmaLinux 8's OpenBLAS is 0.3.15, older than Sapphire
 Rapids, and generic on aarch64. The job `build-openblas` of `build-dist.yml` builds it once per
 architecture in the `manylinux_2_28` image (`tools/cibw/openblas-archive.sh`), and the wheel jobs
 unpack the archive in cibuildwheel's container (`EXA_DMRG_OPENBLAS_ARCHIVE`); a build on your
