@@ -47,7 +47,7 @@ struct Comm {
     bool root() const { return rank == 0; }
     // The communicator of the ranks that pass the same color, ordered by key, then by their rank in
     // this one. Collective over this communicator; it computes the new one's node topology. The
-    // result stays valid for the life of the process.
+    // result lives until this one is freed, or until MPI_Finalize.
     const Comm& split(int color, int key) const;
 };
 
@@ -62,8 +62,9 @@ COMPOP_API const Comm& compop_mpi();
 // The engine runs on a duplicate (MPI_Comm_dup) of a communicator the caller made, cached on the
 // caller's with an MPI attribute: when the caller frees theirs, the engine frees the duplicate, the
 // communicators split from it and their state, and a Comm of them no longer opens a CommScope. At
-// MPI_Finalize it frees those that are left. MPI_COMM_WORLD and MPI_COMM_SELF, which nobody frees,
-// are used as they are, and a communicator of the engine (a Comm's handle) stands for itself.
+// MPI_Finalize it frees every communicator it made that is left, splits of MPI_COMM_WORLD too.
+// MPI_COMM_WORLD and MPI_COMM_SELF, which nobody frees, are used as they are, and a communicator of
+// the engine (a Comm's handle) stands for itself.
 // Initializes MPI (MPI_THREAD_FUNNELED) if the process has not done so (mpi4py usually has);
 // MPI_Finalize is registered atexit only when the init was ours. Collective over the communicator
 // the first time: it duplicates it and computes its node topology.
