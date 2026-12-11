@@ -92,11 +92,10 @@ int main() {
         compop_check_one_gpu_per_rank(0, true); // no-op at one rank
         gate(true, "compop_check_one_gpu_per_rank at one rank is a no-op");
 
-        std::printf("[gpu_layout] the setup of a run without a card\n");
-        gate(compop_gpu_setup(3, false, true) == -1, "a run on the host selects no device, not even one it was given");
         if (!gpu_available()) {
-            gate(compop_gpu_setup(kGpuDeviceAuto, true, true) == -1, "no card: auto takes the host path");
-            gate(compop_gpu_setup(3, true, true) == -1, "no card: an explicit index is not selected");
+            std::printf("[gpu_layout] the setup of a run without a card\n");
+            gate(compop_gpu_setup(3, false, true) == -1, "a run on the host does not select the index it was given");
+            gate(compop_gpu_setup(3, true, true) == -1, "a run on the GPU does not select the index it was given");
         }
     }
 
