@@ -18,7 +18,7 @@ target_compile_features(mpo_core PUBLIC cxx_std_20)
 target_link_libraries(
   mpo_core
   PUBLIC
-    ${OPENBLAS_LIB}
+    exa_dmrg::lapack
     OpenMP::OpenMP_CXX
 )
 set_target_properties(

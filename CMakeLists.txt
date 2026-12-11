@@ -176,30 +176,11 @@ else()
   find_package(MPI REQUIRED COMPONENTS CXX)
 endif()
 
-# BLAS/LAPACK: OpenBLAS (apt libopenblas-dev). Chosen over Intel MKL for maximum
-# portability across CPUs/HPC sites; it exports the standard LP64 Fortran symbols we
-# call (dgemm_, dsyev_, dgesdd_) plus cblas_dgemm. We pin BLAS to a single thread and
-# parallelize ourselves with OpenMP (matrix.cpp), so no nested BLAS threading. The
-# MKL-only cblas_dgemm_batch is a weak symbol with a cblas_dgemm-loop fallback, so its
-# absence in OpenBLAS is fine (the dense apply() path; the block-sparse path never uses it).
-find_library(
-  OPENBLAS_LIB
-  NAMES
-    openblas
-  HINTS
-  ENV OpenBLAS_ROOT
-  /opt/homebrew/opt/openblas
-  /usr/local/opt/openblas
-  PATH_SUFFIXES
-    lib
-)
-if(NOT OPENBLAS_LIB)
-  message(
-    FATAL_ERROR
-    "OpenBLAS not found; install libopenblas-dev (see .devcontainer/Dockerfile)"
-  )
-endif()
-message(STATUS "Using OpenBLAS: ${OPENBLAS_LIB}")
+# BLAS and LAPACK: OpenBLAS by default, for its portability across CPUs and HPC sites. The engine
+# pins BLAS to one thread and parallelizes with OpenMP itself (core/matrix.cpp). The MKL-only
+# cblas_dgemm_batch is a weak symbol with a cblas_dgemm-loop fallback, so its absence in OpenBLAS
+# is fine (the dense apply() path; the block-sparse path never uses it).
+include(LinearAlgebra)
 
 include(Sanitizers)
 include(CompilerFlags)
