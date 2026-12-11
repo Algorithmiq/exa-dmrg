@@ -1,0 +1,92 @@
+# Copyright 2026 Algorithmiq
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Check the OpenBLAS that the installed wheel bundles: its OpenMP build, and the OpenMP thread count.
+
+    OMP_NUM_THREADS=3 python tools/cibw/check_blas.py
+
+The engine raises the BLAS threads around its large LAPACK calls, which a single-threaded OpenBLAS
+ignores, and the pthreads build would run its own threads beside OpenMP's. The check loads the
+engine, whose load pins BLAS to one thread, then checks that OpenMP still has OMP_NUM_THREADS
+threads: an OpenMP build of OpenBLAS changes the count, and the engine has to set it back.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import os
+import sys
+from pathlib import Path
+
+import exa_dmrg
+import exa_dmrg._core  # the pin of the BLAS threads runs at load
+
+# what openblas_get_parallel returns for the OpenMP build (0: single-threaded, 1: pthreads)
+OPENMP = 2
+
+
+def bundled(prefix: str) -> ctypes.CDLL:
+    """Return the library of the wheel whose file name starts with ``prefix``.
+
+    The engine has loaded it already, from the same file, so this is the same copy. auditwheel
+    puts the libraries in a directory named after the distribution (``exa_dmrg_cu12.libs`` for
+    exa-dmrg-cu12), delocate in ``exa_dmrg/.dylibs``.
+
+    Args:
+        prefix: The start of the file name, ``libopenblas`` for example.
+
+    Returns:
+        The loaded library.
+    """
+    package = Path(exa_dmrg.__file__).parent
+    found = sorted(
+        [
+            *package.parent.glob(f"exa_dmrg*.libs/{prefix}*"),
+            *package.glob(f".dylibs/{prefix}*"),
+        ]
+    )
+    if len(found) != 1:
+        sys.exit(f"check_blas.py: the wheel bundles {found}, expected one {prefix}")
+    return ctypes.CDLL(str(found[0]))
+
+
+def main() -> int:
+    """Check the bundled OpenBLAS and the OpenMP thread count after the engine's load."""
+    openblas = bundled("libopenblas")
+    openmp = bundled("libgomp" if sys.platform == "linux" else "libomp")
+    openblas.openblas_get_config.restype = ctypes.c_char_p
+    openblas.openblas_get_corename.restype = ctypes.c_char_p
+    print(
+        "OpenBLAS:",
+        openblas.openblas_get_config().decode(),
+        "| core:",
+        openblas.openblas_get_corename().decode(),
+    )
+    errors = []
+    if openblas.openblas_get_parallel() != OPENMP:
+        errors.append("OpenBLAS isn't its OpenMP build")
+    expected = int(os.environ["OMP_NUM_THREADS"])
+    threads = openmp.omp_get_max_threads()
+    if threads != expected:
+        errors.append(
+            f"OpenMP has {threads} threads after the engine's load, "
+            f"OMP_NUM_THREADS is {expected}"
+        )
+    for error in errors:
+        print(f"check_blas.py: {error}")
+    return bool(errors)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
