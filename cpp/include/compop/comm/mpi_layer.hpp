@@ -19,6 +19,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <type_traits>
 
@@ -68,11 +69,13 @@ public:
     // The ranks of comm on this host (MPI_COMM_TYPE_SHARED), ordered by key
     virtual MpiComm split_shared(MpiComm comm, int key) const = 0;
     virtual void comm_free(MpiComm comm) const = 0;
-    // Caches id on comm as an attribute (MPI_Comm_set_attr) whose delete callback calls on_free(id):
-    // when comm is freed, or at MPI_Finalize for MPI_COMM_SELF. Not copied by MPI_Comm_dup.
-    virtual void attach(MpiComm comm, unsigned long long id, void (*on_free)(unsigned long long)) const = 0;
-    // The id attach cached on comm, 0 without one
-    virtual unsigned long long attached(MpiComm comm) const = 0;
+    // Caches id on comm as an attribute (MPI_Comm_set_attr) whose delete callback calls on_free(id)
+    // when comm is freed. Not copied by MPI_Comm_dup.
+    virtual void attach(MpiComm comm, CommId id, void (*on_free)(CommId)) const = 0;
+    // The id attach cached on comm, if any
+    virtual std::optional<CommId> attached(MpiComm comm) const = 0;
+    // Calls fn as MPI_Finalize starts: the delete callback of an attribute on MPI_COMM_SELF
+    virtual void at_finalize(void (*fn)()) const = 0;
     virtual void barrier(MpiComm comm) const = 0;
     virtual void allreduce(const void* send, void* recv, int count, MpiType type, MpiOp op, MpiComm comm) const = 0;
     virtual void reduce(const void* send, void* recv, int count, MpiType type, MpiOp op, int root, MpiComm comm)

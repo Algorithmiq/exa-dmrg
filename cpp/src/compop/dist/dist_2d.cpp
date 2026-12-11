@@ -76,7 +76,7 @@ struct Axes {
     const Comm* row = nullptr;
     const Comm* col = nullptr;
 };
-std::map<std::pair<unsigned long long, int>, Axes> g_axes; // by the communicator's id and the columns
+std::map<std::pair<CommId, int>, Axes> g_axes; // by the communicator's id and the columns
 
 } // namespace
 

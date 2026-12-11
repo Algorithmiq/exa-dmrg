@@ -26,6 +26,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 
 namespace compop {
@@ -41,8 +42,8 @@ MpiComm handle_of(MPI_Comm comm) {
 
 // What attach caches on a communicator: the callback and its argument.
 struct Attached {
-    void (*on_free)(unsigned long long);
-    unsigned long long id;
+    void (*on_free)(CommId);
+    CommId id;
 };
 
 int delete_attached(MPI_Comm, int, void* value, void*) {
@@ -52,12 +53,26 @@ int delete_attached(MPI_Comm, int, void* value, void*) {
     return MPI_SUCCESS;
 }
 
-// The key of attach's attribute, made on first use.
-int attach_keyval() {
-    static int keyval = MPI_KEYVAL_INVALID;
-    if (keyval == MPI_KEYVAL_INVALID)
-        MPI_Comm_create_keyval(MPI_COMM_NULL_COPY_FN, delete_attached, &keyval, nullptr);
-    return keyval;
+// What at_finalize caches on MPI_COMM_SELF.
+struct AtFinalize {
+    void (*fn)();
+};
+
+int delete_at_finalize(MPI_Comm, int, void* value, void*) {
+    const AtFinalize* a = static_cast<const AtFinalize*>(value);
+    a->fn();
+    delete a;
+    return MPI_SUCCESS;
+}
+
+// The key of the attribute with this delete callback, made on first use; MPI_Comm_dup doesn't copy
+// the attribute.
+template <MPI_Comm_delete_attr_function* on_delete>
+int keyval() {
+    static int key = MPI_KEYVAL_INVALID;
+    if (key == MPI_KEYVAL_INVALID)
+        MPI_Comm_create_keyval(MPI_COMM_NULL_COPY_FN, on_delete, &key, nullptr);
+    return key;
 }
 
 MPI_Datatype datatype(MpiType type) {
@@ -149,14 +164,19 @@ public:
         MPI_Comm c = comm_of(comm);
         MPI_Comm_free(&c);
     }
-    void attach(MpiComm comm, unsigned long long id, void (*on_free)(unsigned long long)) const override {
-        MPI_Comm_set_attr(comm_of(comm), attach_keyval(), new Attached{on_free, id});
+    void attach(MpiComm comm, CommId id, void (*on_free)(CommId)) const override {
+        MPI_Comm_set_attr(comm_of(comm), keyval<delete_attached>(), new Attached{on_free, id});
     }
-    unsigned long long attached(MpiComm comm) const override {
+    std::optional<CommId> attached(MpiComm comm) const override {
         void* value = nullptr;
         int found = 0;
-        MPI_Comm_get_attr(comm_of(comm), attach_keyval(), &value, &found);
-        return found != 0 ? static_cast<const Attached*>(value)->id : 0;
+        MPI_Comm_get_attr(comm_of(comm), keyval<delete_attached>(), &value, &found);
+        if (found == 0)
+            return std::nullopt;
+        return static_cast<const Attached*>(value)->id;
+    }
+    void at_finalize(void (*fn)()) const override {
+        MPI_Comm_set_attr(MPI_COMM_SELF, keyval<delete_at_finalize>(), new AtFinalize{fn});
     }
     void barrier(MpiComm comm) const override { MPI_Barrier(comm_of(comm)); }
     void allreduce(const void* send, void* recv, int count, MpiType type, MpiOp op, MpiComm comm) const override {

@@ -29,6 +29,7 @@
 #include <cstring>
 #include <functional>
 #include <map>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -56,11 +57,11 @@ struct NcclComms {
     ncclComm_t node = nullptr;
     // Whether the communicators split from `all` share its resources.
     bool share = false;
-    // The id of the MPI communicator this one was split from (0: none).
-    unsigned long long parent = 0;
+    // The MPI communicator this one was split from.
+    std::optional<CommId> parent;
 };
-std::map<unsigned long long, NcclComms> g_ncc; // by the MPI communicator's id
-std::string g_init_error;                      // why the last compop_nccl_comm_init failed on this rank
+std::map<CommId, NcclComms> g_ncc; // by the MPI communicator's id
+std::string g_init_error;          // why the last compop_nccl_comm_init failed on this rank
 NcclComms& nc(const Comm& c = compop_mpi()) {
     return g_ncc[c.id];
 }
@@ -207,7 +208,7 @@ void compop_nccl_finalize(const Comm& comm) {
 }
 void compop_nccl_finalize_all() {
     for (auto& kv : g_ncc)
-        if (kv.second.parent != 0)
+        if (kv.second.parent)
             abort_comms(kv.second);
     for (auto& kv : g_ncc)
         abort_comms(kv.second);
