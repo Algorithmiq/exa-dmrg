@@ -14,9 +14,9 @@ else()
 endif()
 add_library(exa_dmrg::core ALIAS compop)
 # COMPOP_API marks what the shared engine exports, what the extension calls; the rest stays hidden
-# (CMAKE_CXX_VISIBILITY_PRESET). CMake writes it in compop/util/export.hpp in the build tree, at
-# configure time. COMPOP_STATIC_DEFINE leaves it empty in a static engine, so that the extension
-# exports nothing of the engine.
+# (CMAKE_CXX_VISIBILITY_PRESET, CMAKE_CUDA_VISIBILITY_PRESET). CMake writes it in
+# compop/util/export.hpp in the build tree, at configure time. COMPOP_STATIC_DEFINE leaves it empty
+# in a static engine, so that the extension exports nothing of the engine.
 include(GenerateExportHeader)
 generate_export_header(
   compop
