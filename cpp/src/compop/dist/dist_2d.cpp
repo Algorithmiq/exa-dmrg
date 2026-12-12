@@ -299,10 +299,12 @@ CellCut cell_cut(const std::vector<int>& rows, const std::vector<double>& weight
     const std::size_t n = rows.size();
     cols = std::max(cols, 1);
     double total = 0.0;
-    // The sectors of rows and weight.
+    // The sectors of rows and weight; a sector of rows without a finite positive weight is placed
+    // after them.
+    const auto weighs = [&](std::size_t s) { return std::isfinite(weight[s]) && weight[s] > 0.0; };
     std::vector<std::size_t> work;
     for (std::size_t s = 0; s < n; ++s)
-        if (rows[s] > 0 && weight[s] > 0.0) {
+        if (rows[s] > 0 && weighs(s)) {
             total += weight[s] * rows[s];
             work.push_back(s);
         }
@@ -377,6 +379,17 @@ CellCut cell_cut(const std::vector<int>& rows, const std::vector<double>& weight
         }
         if (*std::max_element(load.begin(), load.end()) < lmax)
             pc = std::move(line);
+    }
+    // The weights only balance the columns: the cells terms apply the rows of the cut alone, so every
+    // sector of rows is in it. A sector without weight goes whole to the column of the least cost.
+    {
+        std::vector<double> load(static_cast<std::size_t>(cols), 0.0);
+        for (const Piece& p : pc)
+            load[static_cast<std::size_t>(p.col)] += p.cost;
+        for (std::size_t s = 0; s < n; ++s)
+            if (rows[s] > 0 && !weighs(s))
+                pc.push_back(
+                    {s, rows[s], 0.0, static_cast<int>(std::min_element(load.begin(), load.end()) - load.begin())});
     }
     // per sector the rows of every column, laid out in column order
     std::vector<std::vector<int>> per(n);
