@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -138,7 +139,9 @@ void cells_cost(const U1TermCost& tc, const TermList& terms, int side, std::vect
 
 // The row weights of the cells' cut of the bond's complementary block (Distribution::set_cell_weights):
 // the estimate of every sector, times the ratio of its counted work to its estimate at the bond's last
-// visit (`seen`), or for a sector not seen then the ratio over all seen ones.
+// visit (`seen`), or for a sector not seen then the ratio over all seen ones. A sector that counted no
+// work then (no partner sector in the other block at that visit) may have work now: it takes the
+// ratio of an unseen one, so every sector keeps a weight.
 void set_cell_weights(const Distribution& dist,
                       bool right,
                       const SZ& target,
@@ -155,15 +158,15 @@ void set_cell_weights(const Distribution& dist,
         double counted = 0.0, estimated = 0.0;
         for (std::size_t s = 0; s < X.size(); ++s) {
             const auto it = seen->find({X[s].q.n, X[s].q.two_sz});
-            if (it == seen->end())
+            if (it == seen->end() || !(std::isfinite(it->second) && it->second > 0.0))
                 continue;
             ratio[s] = it->second;
             counted += it->second * w[s] * rows[s];
             estimated += w[s] * rows[s];
         }
-        const double mean = estimated > 0.0 ? counted / estimated : 1.0;
+        const double mean = counted > 0.0 && estimated > 0.0 ? counted / estimated : 1.0;
         for (std::size_t s = 0; s < X.size(); ++s)
-            w[s] *= ratio[s] >= 0.0 ? ratio[s] : mean;
+            w[s] *= ratio[s] > 0.0 ? ratio[s] : mean;
     }
     dist.set_cell_weights(std::move(rows), std::move(w));
 }
