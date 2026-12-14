@@ -85,8 +85,9 @@ Record run(const Script& script, const Comm& comm) {
     };
     steps.probe = [&](bool node, long) {
         ++(node ? rec.node_probe : rec.probe);
+        struct NotAnException {};
         if (script.probe_throws && !node)
-            throw 42;
+            throw NotAnException{};
         return report(node ? script.node_probe : script.probe, comm.rank);
     };
     steps.split_node = [&] {
