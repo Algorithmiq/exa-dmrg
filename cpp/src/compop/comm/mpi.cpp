@@ -21,6 +21,7 @@
 #include "compop/backend/device.hpp"
 #include "compop/comm/device_coll.hpp"
 #include "compop/comm/gpu_layout.hpp"
+#include "compop/comm/nccl_vote.hpp"
 #include "compop/util/config.hpp" // compop_cfg — device_mpi override
 
 #include "compop/comm/mpi.hpp"
@@ -741,36 +742,28 @@ void compop_nccl_bootstrap(bool share) {
     if (compop_mpi().rank == 0)
         compop_nccl_gen_unique_id(id);
     compop_bcast_bytes(id, kCompopNcclIdBytes, 0);
-    compop_nccl_comm_init(compop_mpi().rank, compop_mpi().size, id, share);
-    // Collective fallback: NCCL init can fail on a cluster (container blocks CUDA IPC/P2P, topology,
-    // /dev/shm, a driver older than the NCCL). If it failed on any rank, all disable it — else the
-    // per-rank transports diverge and the device collectives deadlock. The run then uses CUDA-aware
-    // MPI / host staging (correct, just no NVLink). COMPOP_DEVICE_MPI=0 skips NCCL up front.
-    // MINLOC: the lowest failing rank sends its error, so every rank has the same reason.
-    int up[2] = {compop_nccl_available() ? 1 : 0, cur().ctx.rank};
-    MPI_Allreduce(MPI_IN_PLACE, up, 1, MPI_2INT, MPI_MINLOC, cc());
-    if (!up[0]) {
-        compop_nccl_finalize(); // tear down where it did init (the rest are already null)
+    // The start-up behind one vote per step (comm/nccl_vote.hpp): the init, the first collective on
+    // the global communicator, the node communicators, the first collective on them. A step that
+    // fails or runs out of time on any rank stops NCCL on every rank, so the per-rank transports
+    // never diverge and the device collectives never deadlock; the run then uses CUDA-aware MPI or
+    // host staging (correct, just no NVLink). The lowest failing rank's error is the reason on every
+    // rank. A rank that never reaches a probe's vote makes the others throw: that propagates.
+    // COMPOP_DEVICE_MPI=0 skips NCCL up front.
+    NcclSteps steps;
+    // ncclCommInitRank only: the id is already on every rank, and the step must make no MPI call.
+    steps.init = [&] {
+        compop_nccl_comm_init(compop_mpi().rank, compop_mpi().size, id, share);
+        if (compop_nccl_available())
+            return NcclLocal{};
         const char* mine = compop_nccl_version() == 0 ? "this build has no NCCL" : compop_nccl_init_error();
-        char err[256] = {};
-        std::snprintf(err, sizeof err, "%s", *mine != '\0' ? mine : "NCCL gave no reason");
-        MPI_Bcast(err, static_cast<int>(sizeof err), MPI_CHAR, up[1], cc());
-        cur().nccl_skip = "ncclCommInitRank failed on rank " + std::to_string(up[1]) + ": " + err;
-        static bool warned = false;
-        if (cur().ctx.rank == 0 && !warned) {
-            warned = true;
-            std::fprintf(stderr,
-                         "[compop] warning: NCCL is off, the device collectives fall back to %s: %s "
-                         "(NCCL_DEBUG=INFO to diagnose; COMPOP_DEVICE_MPI=0 skips NCCL up front)\n",
-                         compop_mpi_gpu_aware() ? "CUDA-aware MPI" : "host-staged MPI",
-                         cur().nccl_skip.c_str());
-        }
-        return;
-    }
+        return NcclLocal{.outcome = NcclOutcome::Failed, .error = mine};
+    };
+    steps.probe = [](bool node, long timeout_ms) { return compop_nccl_probe(node, timeout_ms); };
     // Node-scoped device communicator on top, for the directed comp-S completion (a reduce to the
     // owner's host plus a broadcast on that host). It is split from the global communicator, so the
-    // two share channels and buffers when the global one was made with sharing.
-    {
+    // two share channels and buffers when the global one was made with sharing. True, on every rank,
+    // when every rank has one or is alone on its host.
+    steps.split_node = [] {
         MPI_Comm local = MPI_COMM_NULL;
         MPI_Comm_split_type(cc(), MPI_COMM_TYPE_SHARED, cur().ctx.rank, MPI_INFO_NULL, &local);
         int lr = 0, ls = 1;
@@ -799,6 +792,26 @@ void compop_nccl_bootstrap(bool share) {
         MPI_Allreduce(MPI_IN_PLACE, &ok_node, 1, MPI_INT, MPI_MIN, cc());
         cur().node_directed = ok_node != 0;
         MPI_Comm_free(&local);
+        return ok_node != 0;
+    };
+    // Every communicator of this rank, and the directed completion that needs the node ones.
+    steps.finalize = [] {
+        compop_nccl_finalize();
+        cur().node_directed = false;
+    };
+    const NcclVerdict verdict = compop_nccl_bring_up(steps, compop_cfg().nccl_probe_ms);
+    if (verdict.outcome != NcclOutcome::Up) {
+        cur().nccl_skip = verdict.reason;
+        static bool warned = false;
+        if (cur().ctx.rank == 0 && !warned) {
+            warned = true;
+            std::fprintf(stderr,
+                         "[compop] warning: NCCL is off, the device collectives fall back to %s: %s "
+                         "(NCCL_DEBUG=INFO to diagnose; COMPOP_DEVICE_MPI=0 skips NCCL up front)\n",
+                         compop_mpi_gpu_aware() ? "CUDA-aware MPI" : "host-staged MPI",
+                         cur().nccl_skip.c_str());
+        }
+        return;
     }
     // Every communicator's, registered after this init so it runs before the teardown NCCL and its
     // network plugin registered during it (and, LIFO, before finalize_if_ours' MPI_Finalize).
