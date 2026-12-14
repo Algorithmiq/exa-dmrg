@@ -443,6 +443,7 @@ compare, and diagnostics.
 | tuning key | env var | type (default) | function |
 |---|---|---|---|
 | `device_mpi` | `COMPOP_DEVICE_MPI` | tristate (−1 = auto) | pass device pointers into the MPI collectives / bootstrap NCCL. 0 = off: host-staged transport everywhere (also skips NCCL). |
+| `nccl_probe_ms` | `COMPOP_NCCL_PROBE_MS` | long (120000) | the limit, in ms, on the first collective that every rank runs on a new NCCL communicator (the global one, then the node one) and on the vote that follows it. A probe that fails or runs out of time on any rank sends every rank to CUDA-aware or host-staged MPI with one warning; a rank that never reaches the vote stops the run with an error. A hung probe can thus take up to about twice the limit in the worst case. 0 = no limit |
 | `s_device_reduce` | `COMPOP_S_DEVICE_REDUCE` | bool (false) | complete the matvec's complementary S as a device region also without a device transport (host-staged all-reduce). By default the device region is used only when NCCL or CUDA-aware MPI is up. A test switch |
 | `s_inflight` | `COMPOP_S_INFLIGHT` | int (2) | comp-S slab completions kept in flight while the next slab forms (2 = ping-pong) |
 | `owner_s_weight` | `COMPOP_OWNER_S_WEIGHT` | float (1.5) | matvec cost of one S key in units of an opposite-spin pair term; the balanced map gives the ranks that hold more S keys fewer pairs in the blocks up to the middle of the chain. 0 = S keys not counted. |
