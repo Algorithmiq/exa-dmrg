@@ -60,7 +60,8 @@ case "$(uname -m)" in
 esac
 
 src="$(mktemp -d)"
-curl -fsSL -o "$src/openblas.tar.gz" \
+# the manylinux_2_28 image has curl 7.61, without --retry-all-errors
+curl -fsSL --retry 5 --retry-delay 5 --retry-connrefused -o "$src/openblas.tar.gz" \
   "https://github.com/OpenMathLib/OpenBLAS/releases/download/v$version/OpenBLAS-$version.tar.gz"
 echo "$sha256  $src/openblas.tar.gz" | sha256sum --check --quiet
 tar -xzf "$src/openblas.tar.gz" -C "$src" --strip-components=1
