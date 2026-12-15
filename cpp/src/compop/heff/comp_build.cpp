@@ -224,8 +224,8 @@ void keep_rows(std::vector<Fac>& facs, const std::vector<std::pair<int, int>>& r
 
 using FacMap = std::map<std::array<int, 2>, const std::vector<Fac>*>;
 
-// The placer of one half's comp-S keys from the region layout: one shape-only factor per dot id
-// (its ranks set in SU(2)), handed to place(side, factors).
+// The placer of one half's comp-S keys from the region layout: one factor per dot id (its ranks set in
+// SU(2)) whose blocks are shells of the region's slots, handed to place(side, factors).
 template <class Place>
 SPlacer shape_placer(Place& place, int side) {
     return [&place, side](const SLayout& lay,
@@ -237,6 +237,7 @@ SPlacer shape_placer(Place& place, int side) {
             for (const SSlot& sl : kv.second) {
                 Fac& f = by[sl.did];
                 if (f.block.bra.empty()) {
+                    f.block.why = StubWhy::Formed;
                     f.dot = dots[static_cast<std::size_t>(sl.did)];
                     if (!ranks.empty()) {
                         const std::array<int, 3>& r = ranks[static_cast<std::size_t>(sl.did)];
@@ -245,8 +246,13 @@ SPlacer shape_placer(Place& place, int side) {
                         f.two_k_out = r[2];
                     }
                 }
+                // a shell block (the diagonal stored, the true dims aside): the term costs read the
+                // block's dims and tell the blocks apart by their storage
                 f.block.bra.push_back(sl.ob);
                 f.block.ket.push_back(sl.ok);
+                f.block.blk.emplace_back(std::max(1, std::min(sl.rows, sl.cols)), 1, 0.0);
+                f.block.vrows.push_back(sl.rows);
+                f.block.vcols.push_back(sl.cols);
             }
             std::vector<Fac>& v = shapes[kv.first];
             for (auto& d : by)

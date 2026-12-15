@@ -238,6 +238,24 @@ void check_su2_bond(const RenormBlock& L,
                             even.ket.push_back(S->ket[x]);
                             even.blk.push_back(S->blk[x]);
                         }
+                    // the same S' as a shell (its diagonal stored, as the S split's region layout
+                    // hands it to the costs) costs the same, row by row
+                    const BlockSparseOp shell = bs_stub_of(*S, StubWhy::Formed);
+                    HTerm ts = t;
+                    (left ? ts.L : ts.R) = &shell;
+                    std::vector<double> shell_rows(rows.size(), 0.0);
+                    tc.s_rows(ts, left, shell_rows);
+                    bool same_rows = close(tc.flops(ts), tc.flops(t));
+                    for (std::size_t x = 0; x < rows.size(); ++x)
+                        same_rows = same_rows && close(shell_rows[x], rows[x]);
+                    if (!same_rows) {
+                        ++bad_parts;
+                        std::printf("  SU(2) N=%d 2S=%d %s S' %s: the shell costs differ\n",
+                                    n,
+                                    two_s,
+                                    nc ? "NC" : "CN",
+                                    left ? "left" : "right");
+                    }
                     HTerm te = t;
                     (left ? te.L : te.R) = &even;
                     const double whole = expanded_su2(h, TermList{t})[0];
@@ -357,6 +375,22 @@ int main(int argc, char** argv) {
                         }
                     for (std::size_t x = 0; x < rows.size(); x += 2)
                         even_rows += rows[x];
+                    // the same S as a shell (as the S split's region layout hands it to the costs)
+                    const BlockSparseOp shell = bs_stub_of(*S, StubWhy::Formed);
+                    HTerm ts = t;
+                    (left ? ts.L : ts.R) = &shell;
+                    std::vector<double> shell_rows(rows.size(), 0.0);
+                    tc.s_rows(ts, left, shell_rows);
+                    bool same_rows = close(tc.flops(ts), tc.flops(t));
+                    for (std::size_t x = 0; x < rows.size(); ++x)
+                        same_rows = same_rows && close(shell_rows[x], rows[x]);
+                    if (!same_rows) {
+                        ++bad_parts;
+                        std::printf("  bond %d %s key %d: the shell costs differ\n",
+                                    b,
+                                    sys_normal ? "NC" : "CN",
+                                    t.cost_key);
+                    }
                     HTerm te = t;
                     (left ? te.L : te.R) = &even;
                     const double whole = expanded(h, TermList{t})[t.cost_key];
