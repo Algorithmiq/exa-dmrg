@@ -26,6 +26,21 @@ namespace {
 // cores. MKL_THREADING_LAYER=GNU, set unless the environment has a value, makes an MKL build use the GNU
 // OpenMP runtime.
 extern "C" void openblas_set_num_threads(int) __attribute__((weak));
+<<<<<<< HEAD
+=======
+
+// The OpenMP build of OpenBLAS (0.3.15 at least) sets the OpenMP thread count too: keep the engine's.
+// OpenBLAS 0.3.15 then resets its own count to OpenMP's at its next call outside a parallel region,
+// so the pin holds only inside them, where OpenBLAS runs one thread anyway; 0.3.34 keeps the count.
+void set_openblas_threads(int n) {
+    if (&openblas_set_num_threads == nullptr)
+        return;
+    const int omp_threads = omp_get_max_threads();
+    openblas_set_num_threads(n);
+    omp_set_num_threads(omp_threads);
+}
+
+>>>>>>> 27f34c6 (style(compop): 🎨 test the weak openblas_set_num_threads by its address)
 [[maybe_unused]] const int kBlasThreadingInit = [] {
     setenv("MKL_THREADING_LAYER", "GNU", 0);
     if (!std::getenv("OPENBLAS_NUM_THREADS") && openblas_set_num_threads)
