@@ -69,7 +69,8 @@ jobs:
 
   # OpenBLAS for the Linux wheels, once per architecture: the wheel jobs unpack it in cibuildwheel's
   # container (tools/cibw/build-openblas.sh) instead of each building it. It comes from main's
-  # cache, but for a release or a change of the scripts
+  # cache, but for a release or a change of the scripts. openblas-archive.sh pins the manylinux
+  # image of the cibuildwheel version below: move its digests with cibuildwheel
   build-openblas:
     if: ${{ !github.event.pull_request.draft }}
     name: Build OpenBLAS for ${{ matrix.os }}
