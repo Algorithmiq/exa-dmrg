@@ -94,7 +94,7 @@ double davidson(LinearOperator& op,
             sp.load_guess(h_psi);
     }
     if (o.diag_range)
-        sp.load_diag_by(o.diag_range, n, o.diag_partial);
+        sp.load_diag_with(op, o.diag_range, n, o.diag_partial);
     else
         sp.load_diag(h_diag, o.diag_partial);
     // Norms and subspace projections are sums over the whole vector, so every slice reduction
@@ -353,7 +353,7 @@ DavidsonRoots davidson_block(LinearOperator& op,
                                + " roots (at least " + std::to_string(dav_min_subspace(kk)) + ")");
     sp.allocate(maxdim);
     if (o.diag_range)
-        sp.load_diag_by(o.diag_range, n, o.diag_partial);
+        sp.load_diag_with(op, o.diag_range, n, o.diag_partial);
     else
         sp.load_diag(h_diag, o.diag_partial);
     // Sums over the rows complete by one small all-reduce, and the authority's values decide.

@@ -25,6 +25,7 @@
 
 #include "compop/comm/mpi.hpp"
 #include "compop/store/serialize.hpp" // write_isometry_dir
+#include "compop/util/config.hpp"
 
 namespace compop {
 
@@ -75,7 +76,47 @@ void Checkpointer::half_done(bool fwd, ChainStore& store, const StateBlock& cent
     m.best.max_bond = max_bond_;
     m.best.integrals = integrals_;
     const int np = comm_.size, rank = comm_.rank;
-    if (np <= 1 || !parallel_) {
+    // Isometries kept by their owners (iso_owned): every rank reads each site's part and the site's
+    // writer gathers it whole, site after site.
+    const bool parts = np > 1 && compop_cfg().iso_owned != 0;
+    auto site = [&](int k, int writer) {
+        BlockC c = store.isometry(fwd, k);
+        if (!c.part())
+            return c;
+        const std::vector<char> none(c.keptSecs.size(), 0);
+        return iso_view(c, writer == rank ? nullptr : &none, comm_);
+    };
+    if ((np <= 1 || !parallel_) && parts) {
+        std::string tmp, why;
+        int ok = 1;
+        if (comm_.root()) {
+            try {
+                tmp = begin_isometry_dir(dir_);
+            }
+            catch (const std::exception& e) {
+                ok = 0;
+                why = e.what();
+            }
+        }
+        for (int k = 1; k <= K_ - 2; ++k) {
+            const BlockC c = site(k, 0);
+            if (comm_.root() && ok) {
+                try {
+                    write_isometry_site(tmp, m, k, c);
+                }
+                catch (const std::exception& e) {
+                    ok = 0;
+                    why = e.what();
+                }
+            }
+        }
+        if (comm_.root() && ok)
+            finish_isometry_dir(dir_, m, &centre);
+        compop_allreduce_min(ok, comm_);
+        if (!ok)
+            throw std::runtime_error("checkpoint: cannot write the save of " + dir_ + (why.empty() ? "" : ": ") + why);
+    }
+    else if (np <= 1 || !parallel_) {
         if (comm_.root())
             write_isometry_dir(dir_, m, [&](int k) { return store.isometry(fwd, k); }, &centre);
     }
@@ -109,6 +150,19 @@ void Checkpointer::half_done(bool fwd, ChainStore& store, const StateBlock& cent
             std::filesystem::remove(probe, ec);
         for (int k = 1; k <= K_ - 2; ++k) {
             const int writer = seen ? (k - 1) % np : 0;
+            if (parts) { // every rank serves the writer's gather, a failed rank goes on serving
+                const BlockC c = site(k, writer);
+                if (writer == rank && ok) {
+                    try {
+                        write_isometry_site(tmp, m, k, c);
+                    }
+                    catch (const std::exception& e) {
+                        ok = 0;
+                        why = e.what();
+                    }
+                }
+                continue;
+            }
             if (writer != rank)
                 continue;
             try {

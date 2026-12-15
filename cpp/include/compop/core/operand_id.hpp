@@ -111,6 +111,7 @@ std::uint32_t last_block_gen();
 enum : std::uint8_t {
     kViewPlain = 0,
     kViewAdj = 1, // the adjoint of the stored operator (des = cre†)
+    kViewExt = 2, // an operator of the block extended by its dot, formed for one bond (the complementary S)
 };
 
 // One operator: the block instance, the family, the view and the store key (unused slots 0).

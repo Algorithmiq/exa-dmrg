@@ -15,6 +15,7 @@
 #pragma once
 
 #include <cstddef>
+#include <vector>
 
 #include "compop/backend/memory.hpp"
 #include "compop/memory/budget.hpp"
@@ -158,6 +159,11 @@ int plan_host_kcap(int k, int maxdim, long n, int np, std::size_t column_bytes, 
 // every output; more: the owned share, the largest slab and the slab budget) with a quarter and
 // 512 MiB to spare.
 std::size_t plan_pq_need_bytes(std::size_t total, std::size_t owned, std::size_t max_slab, int ranks, long slab_budget);
+
+// The row box of a bond (Config::mv_box_plan): of the candidate boxes in their order of preference, the
+// first whose bond peak (device bytes, the largest over the ranks) fits the baseline free device memory
+// with a quarter and 512 MiB to spare; the last when none fits. Returns its index (0 without candidates).
+std::size_t plan_box(const std::vector<double>& peak, std::size_t clean_free);
 
 // The single decisions plan_bond is made of.
 // The forming window and the forming, comp-S and grow budgets (doubles), capped by the baseline.

@@ -67,6 +67,14 @@ public:
         range(0, n, full.data());
         load_diag(full.data(), partial);
     }
+    // The same, where the operator may deliver the partial diagonal into the space's parts itself
+    // (LinearOperator::deliver_parts); the default ignores it.
+    virtual void load_diag_with(LinearOperator&,
+                                const std::function<void(long, long, double*)>& range,
+                                long n,
+                                bool partial) {
+        load_diag_by(range, n, partial);
+    }
     // This rank's rows of the diagonal into a host array.
     virtual void read_diag(double* rows) const = 0;
     // ‖v‖ over this rank's rows.

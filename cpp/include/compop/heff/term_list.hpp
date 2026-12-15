@@ -14,6 +14,8 @@
 
 #pragma once
 
+#include <algorithm>
+
 #include <memory>
 #include <utility>
 #include <vector>
@@ -34,6 +36,12 @@ struct KeepRows {
         if (!keep)
             return {0, len};
         return {keep->lo[static_cast<std::size_t>(s)], keep->hi[static_cast<std::size_t>(s)]};
+    }
+    // The rows both keep (null: every row).
+    static std::pair<int, int> both(const KeepRows* a, const KeepRows* b, int s, int len) {
+        const auto [a0, a1] = of(a, s, len);
+        const auto [b0, b1] = of(b, s, len);
+        return {std::max(a0, b0), std::max(std::max(a0, b0), std::min(a1, b1))};
     }
 };
 
@@ -74,6 +82,11 @@ struct HTerm {
     // whole term.
     signed char keep_side = -1;
     std::shared_ptr<const KeepRows> keep;
+    // The columns of one operator this term applies (the matvec by row boxes): cols_side 0 = L, 1 = R,
+    // -1 = all; of the operator's blocks of ket sector s only the columns [cols->lo[s], cols->hi[s]).
+    // On a side whose operator is the identity, keep and cols both restrict that side's index.
+    signed char cols_side = -1;
+    std::shared_ptr<const KeepRows> cols;
 };
 
 using TermList = std::vector<HTerm>;

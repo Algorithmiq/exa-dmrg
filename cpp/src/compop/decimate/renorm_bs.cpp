@@ -41,6 +41,7 @@
 #include "compop/sweep/sweep_prof.hpp" // arrival probe
 #include "compop/util/config.hpp"      // debug — [DEC] sector-coverage diagnostic
 #include "compop/util/cprof.hpp"       // dec/rho|eigh|share|assemble — the decimate sub-splits
+#include "compop/util/lawcount.hpp"
 #include "compop/util/run_context.hpp" // whether the run computes on the device
 
 namespace compop {
@@ -213,6 +214,17 @@ BlockC blockc_from_dense(const DenseMatrix& C, const std::vector<SZ>& qn, int bl
     return bc;
 }
 
+BlockC blockc_identity(const SymmetryRules& rules, bool sysSide) {
+    const int nd = rules.n_dot_states;
+    DenseMatrix I(nd, nd, 0.0);
+    std::vector<SZ> qn;
+    for (int a = 0; a < nd; ++a) {
+        I(a, a) = 1.0;
+        qn.push_back(rules.dot_qn(a));
+    }
+    return blockc_from_dense(I, qn, /*blockDim=*/1, sysSide);
+}
+
 DenseMatrix BlockC::to_dense() const {
     if (keptDim == 0)
         return DenseMatrix();
@@ -228,6 +240,99 @@ DenseMatrix BlockC::to_dense() const {
         }
     }
     return C;
+}
+
+BlockC iso_view(const BlockC& c, const std::vector<char>* want, const Comm& comm) {
+    BlockC v = c;
+    if (!c.part())
+        return v;
+    CProfScope _f("iso/fetch");
+    const int np = comm.size, me = comm.rank;
+    const int nk = static_cast<int>(c.keptSecs.size());
+    const std::size_t up = static_cast<std::size_t>(np);
+    // per kept sector its blocks: (slice, block index) in slice order
+    std::vector<std::vector<std::pair<int, int>>> blocks(static_cast<std::size_t>(nk));
+    for (int a = 0; a < 4; ++a)
+        for (int x = 0; x < c.slice[static_cast<std::size_t>(a)].nblocks(); ++x)
+            blocks[static_cast<std::size_t>(c.slice[static_cast<std::size_t>(a)].ket[static_cast<std::size_t>(x)])]
+                .push_back({a, x});
+    auto sector_doubles = [&](int ki) {
+        std::size_t n = 0;
+        for (const auto& [a, x] : blocks[static_cast<std::size_t>(ki)]) {
+            const DenseMatrix& m = c.slice[static_cast<std::size_t>(a)].blk[static_cast<std::size_t>(x)];
+            n += static_cast<std::size_t>(m.rows()) * static_cast<std::size_t>(m.cols());
+        }
+        return n;
+    };
+    // This rank's requests: per owner, the foreign kept sectors it reads, ascending.
+    std::vector<std::vector<double>> req(up);
+    for (int ki = 0; ki < nk; ++ki) {
+        const int o = c.keptOwner[static_cast<std::size_t>(ki)];
+        if (o != me && (!want || (*want)[static_cast<std::size_t>(ki)] != 0))
+            req[static_cast<std::size_t>(o)].push_back(static_cast<double>(ki));
+    }
+    // The request counts (one double to every rank), then the requests.
+    std::vector<std::size_t> one_off(up), one_n(up, 1);
+    for (std::size_t p = 0; p < up; ++p)
+        one_off[p] = p;
+    std::vector<double> sc(up), rc(up);
+    for (std::size_t p = 0; p < up; ++p)
+        sc[p] = static_cast<double>(req[p].size());
+    compop_alltoallv_doubles(sc.data(), one_off, one_n, rc.data(), one_off, one_n, comm);
+    std::vector<std::size_t> qs_off(up, 0), qs_n(up, 0), qr_off(up, 0), qr_n(up, 0);
+    std::vector<double> qs, qr;
+    for (std::size_t p = 0; p < up; ++p) {
+        qs_off[p] = qs.size();
+        qs_n[p] = req[p].size();
+        qs.insert(qs.end(), req[p].begin(), req[p].end());
+        qr_off[p] = p ? qr_off[p - 1] + qr_n[p - 1] : 0;
+        qr_n[p] = static_cast<std::size_t>(rc[p]);
+    }
+    qr.resize(qr_off[up - 1] + qr_n[up - 1]);
+    qs.resize(std::max<std::size_t>(qs.size(), 1));
+    qr.resize(std::max<std::size_t>(qr.size(), 1));
+    compop_alltoallv_doubles(qs.data(), qs_off, qs_n, qr.data(), qr_off, qr_n, comm);
+    // The values: to each requester its kept sectors' blocks in order; every size follows from the
+    // blocks' dimensions, which every rank holds.
+    std::vector<std::size_t> vs_off(up, 0), vs_n(up, 0), vr_off(up, 0), vr_n(up, 0);
+    std::vector<double> vs;
+    for (std::size_t p = 0; p < up; ++p) {
+        vs_off[p] = vs.size();
+        for (std::size_t j = 0; j < qr_n[p]; ++j) {
+            const int ki = static_cast<int>(qr[qr_off[p] + j]);
+            for (const auto& [a, x] : blocks[static_cast<std::size_t>(ki)]) {
+                const std::vector<double>& d =
+                    c.slice[static_cast<std::size_t>(a)].blk[static_cast<std::size_t>(x)].data();
+                vs.insert(vs.end(), d.begin(), d.end());
+            }
+        }
+        vs_n[p] = vs.size() - vs_off[p];
+        for (const double ki : req[p])
+            vr_n[p] += sector_doubles(static_cast<int>(ki));
+        vr_off[p] = p ? vr_off[p - 1] + vr_n[p - 1] : 0;
+    }
+    std::vector<double> vr(std::max<std::size_t>(vr_off[up - 1] + vr_n[up - 1], 1));
+    vs.resize(std::max<std::size_t>(vs.size(), 1));
+    compop_alltoallv_doubles_large(vs.data(), vs_off, vs_n, vr.data(), vr_off, vr_n, comm);
+    double got = 0.0;
+    for (std::size_t p = 0; p < up; ++p) {
+        std::size_t at = vr_off[p];
+        for (const double kd : req[p])
+            for (const auto& [a, x] : blocks[static_cast<std::size_t>(kd)]) {
+                DenseMatrix& m = v.slice[static_cast<std::size_t>(a)].blk[static_cast<std::size_t>(x)];
+                const std::size_t n = static_cast<std::size_t>(m.rows()) * static_cast<std::size_t>(m.cols());
+                m = DenseMatrix(m.rows(),
+                                m.cols(),
+                                std::vector<double>(vr.begin() + static_cast<std::ptrdiff_t>(at),
+                                                    vr.begin() + static_cast<std::ptrdiff_t>(at + n)));
+                at += n;
+                got += static_cast<double>(n) * sizeof(double);
+            }
+    }
+    law_add("iso/fetch", "B", got);
+    if (!want)
+        v.keptOwner.clear();
+    return v;
 }
 
 namespace {
@@ -474,6 +579,22 @@ BlockC decimate_core(const RunContext& run,
     const double t_eig = cprof_now() - t_eig0;
     if (run.prof.level() >= 3) // the run's level: the same on every rank
         dec_report(run, g, owner, t_eig, t_dev);
+    if (law_on()) { // the sectors this rank solved, and the largest of the decimation
+        double own_max = 0.0, all_max = 0.0, own_d3 = 0.0, own_d2 = 0.0;
+        for (int s = 0; s < nsec; ++s) {
+            const double d = static_cast<double>(g.idx[s].size());
+            all_max = std::max(all_max, d);
+            if (owner[s] == rank) {
+                own_max = std::max(own_max, d);
+                own_d3 += d * d * d;
+                own_d2 += d * d;
+            }
+        }
+        law_max("dec/sector", "dim", own_max);
+        law_max("dec/sector-all", "dim", all_max);
+        law_add("dec/eigh", "d3", own_d3);
+        law_max("dec/rho", "B", own_d2 * sizeof(double));
+    }
     // The ranks share the eigenvalues first; the selection below is replicated on them, and only
     // the eigenvectors it keeps are shared after it.
     auto share = [&](std::vector<double>& buf) {
@@ -573,15 +694,25 @@ BlockC decimate_core(const RunContext& run,
     bc.sysSide = sysSide;
     bc.blockSecs = blockSecs;
     bc.keptSecs = sector_ranges(keptQN);
-    // The kept eigenvectors of every kept sector, compact: kept sector ki at koff[ki] as its sector
-    // dimension × its kept count, row-major (position in the sector, kept column). The owner fills
-    // them, above one rank one sum shares them.
     const int nkept = static_cast<int>(bc.keptSecs.size());
+    // Kept by its owners: each rank keeps the values of the kept sectors it solved, nothing is shared.
+    const bool by_owner = np > 1 && run.cfg.iso_owned != 0 && !rules.spin_adapted();
+    std::vector<int> kown(static_cast<std::size_t>(nkept));
+    for (int ki = 0; ki < nkept; ++ki)
+        kown[static_cast<std::size_t>(ki)] =
+            owner[static_cast<std::size_t>(colSec[bc.keptSecs[static_cast<std::size_t>(ki)].start])];
+    auto held = [&](int ki) { return !by_owner || kown[static_cast<std::size_t>(ki)] == rank; };
+    if (by_owner)
+        bc.keptOwner = kown;
+    // The kept eigenvectors of every kept sector (by owner: of its own), compact: kept sector ki at
+    // koff[ki] as its sector dimension × its kept count, row-major (position in the sector, kept
+    // column). The owner fills them, above one rank one sum shares them unless they stay by owner.
     std::vector<std::size_t> koff(static_cast<std::size_t>(nkept) + 1, 0);
     for (int ki = 0; ki < nkept; ++ki) {
         const SecRange& ks = bc.keptSecs[static_cast<std::size_t>(ki)];
         koff[static_cast<std::size_t>(ki) + 1] =
-            koff[static_cast<std::size_t>(ki)] + g.idx[static_cast<std::size_t>(colSec[ks.start])].size() * ks.len;
+            koff[static_cast<std::size_t>(ki)]
+            + (held(ki) ? g.idx[static_cast<std::size_t>(colSec[ks.start])].size() * ks.len : 0);
     }
     std::vector<double> kbuf(koff.back(), 0.0);
     for (int ki = 0; ki < nkept; ++ki) {
@@ -604,15 +735,11 @@ BlockC decimate_core(const RunContext& run,
         Vs[s] = DenseMatrix(); // the kept columns are all that is read from here on
         Vcm[s] = std::vector<double>();
     }
-    if (np > 1) {
+    if (np > 1 && !by_owner) {
         _sel.reset();
         {
             CProfScope _s("dec/share");
             if (run.cfg.dec_gather) {
-                std::vector<int> kown(static_cast<std::size_t>(nkept));
-                for (int ki = 0; ki < nkept; ++ki)
-                    kown[static_cast<std::size_t>(ki)] =
-                        owner[static_cast<std::size_t>(colSec[bc.keptSecs[static_cast<std::size_t>(ki)].start])];
                 share_owned(kbuf, koff, kown);
             }
             else {
@@ -637,6 +764,12 @@ BlockC decimate_core(const RunContext& run,
                 if (ei < 0)
                     continue; // no entry of this label (= to_blocksparse rule)
                 const CoupledEntry& en = cb.e[static_cast<std::size_t>(ei)];
+                if (!held(ki)) { // another rank's: the block's dimensions, no values
+                    sl.bra.push_back(pi);
+                    sl.ket.push_back(ki);
+                    sl.blk.emplace_back(ps.len, ks.len, std::vector<double>());
+                    continue;
+                }
                 DenseMatrix blk(ps.len, ks.len, 0.0);
                 for (int x = 0; x < ps.len; ++x) {
                     const int i4 = en.start + x * en.stride;
@@ -1963,6 +2096,42 @@ DotBlockVec predict_backward_part(const RunContext& run,
 using PredictPart =
     DotBlockVec (*)(const RunContext&, const DotBlockVec&, const BlockC&, const BlockC&, const SZ&, bool);
 
+// The kept sectors of Csys (ws) and Cenv (we) whose blocks the units of psi's blocks read: the
+// prediction of a part (local) reads no others. fwd: predict_forward_part, else the backward one.
+void pred_wants(const SymmetryRules& rules,
+                const DotBlockVec& psi,
+                const BlockC& Csys,
+                const BlockC& Cenv,
+                bool fwd,
+                std::vector<char>& ws,
+                std::vector<char>& we) {
+    const int nd = rules.n_dot_states;
+    ws.resize(Csys.keptSecs.size(), 0);
+    we.resize(Cenv.keptSecs.size(), 0);
+    auto by_label = [](const BlockC& C, std::vector<char>& w, const SZ& q) {
+        for (std::size_t k = 0; k < C.keptSecs.size(); ++k)
+            if (C.keptSecs[k].q == q)
+                w[k] = 1;
+    };
+    // stage 1 takes the blocks of the kept sectors of the Ψ blocks' labels on the decimated side;
+    // stage 2 the kept sector of the other side's entry its intermediate block lands on
+    const CoupledBasis first =
+        fwd ? couple(rules, Csys.blockSecs, Csys.blockDim, true) : couple(rules, Cenv.blockSecs, Cenv.blockDim, false);
+    const CoupledBasis second =
+        fwd ? couple(rules, Cenv.keptSecs, Cenv.keptDim, false) : couple(rules, Csys.keptSecs, Csys.keptDim, true);
+    const std::array<std::vector<int>, 16> ent = block_entries(rules, psi, first);
+    for (int cc = 0; cc < nd * nd; ++cc)
+        for (std::size_t i = 0; i < psi.blk[static_cast<std::size_t>(cc)].blocks.size(); ++i) {
+            const BlockVec::Blk& pb = psi.blk[static_cast<std::size_t>(cc)].blocks[i];
+            const int e = ent[static_cast<std::size_t>(cc)][i];
+            if (e >= 0)
+                by_label(fwd ? Csys : Cenv, fwd ? ws : we, first.e[static_cast<std::size_t>(e)].q);
+            const int e2 = fwd ? second.at_psi(pb.c0, cc % nd) : second.at_psi(pb.r0, cc / nd);
+            if (e2 >= 0)
+                (fwd ? we : ws)[static_cast<std::size_t>(second.e[static_cast<std::size_t>(e2)].bsec)] = 1;
+        }
+}
+
 // The prediction of a part: every root's own groups, each output block sent to the rank of its
 // group in the next bond, whose L block has the sectors nextL and R block nextR. The groups of the
 // next bond go to the ranks by size; with Config::psi_split their pieces do (env: the next bond
@@ -1997,9 +2166,9 @@ StateBlock predict_parts(const RunContext& run,
     std::map<int, SZ> lq; // the next L block's sector labels by start
     for (const SecRange& r : nextL)
         lq.emplace(r.start, r.q);
-    const std::map<std::pair<SZ, int>, int> piece =
-        run.cfg.psi_split != 0 ? psi_piece_owners(rules, target, nextL, nextR, env, np)
-                               : std::map<std::pair<SZ, int>, int>();
+    const std::map<std::pair<SZ, int>, int> piece = run.cfg.psi_split != 0
+                                                        ? psi_piece_owners(rules, target, nextL, nextR, env, np)
+                                                        : std::map<std::pair<SZ, int>, int>();
     const auto dest = [&](int cc, int r0) {
         const auto l = lq.find(r0);
         if (l == lq.end())
@@ -2012,11 +2181,22 @@ StateBlock predict_parts(const RunContext& run,
         const auto it = owner.find(q);
         return it == owner.end() ? 0 : it->second;
     };
+    // isometries kept by their owners: the blocks this rank's units read
+    BlockC sv, ev;
+    if (Csys.part() || Cenv.part()) {
+        std::vector<char> ws, we;
+        for (const DotBlockVec& r : psi.roots)
+            pred_wants(rules, r, Csys, Cenv, part == &predict_forward_part, ws, we);
+        sv = iso_view(Csys, &ws, run.comm);
+        ev = iso_view(Cenv, &we, run.comm);
+    }
+    const BlockC& Cs = Csys.part() || Cenv.part() ? sv : Csys;
+    const BlockC& Ce = Csys.part() || Cenv.part() ? ev : Cenv;
     for (std::size_t i = 0; i < psi.roots.size(); ++i) {
         DotBlockVec mine;
         {
             CProfScope _p("pred/part");
-            mine = part(run, psi.roots[i], Csys, Cenv, target, /*local=*/true);
+            mine = part(run, psi.roots[i], Cs, Ce, target, /*local=*/true);
         }
         CProfScope _p("pred/share");
         std::vector<std::vector<std::pair<int, const BlockVec::Blk*>>> to(static_cast<std::size_t>(np));
@@ -2049,9 +2229,13 @@ StateBlock predict_roots(const RunContext& run,
     out.weights = psi.weights;
     if (Csys.empty() || Cenv.empty())
         return out;
+    // isometries kept by their owners: whole, the units are dealt over the ranks
+    const bool fetch = Csys.part() || Cenv.part();
+    const BlockC sv = fetch ? iso_view(Csys, nullptr, run.comm) : BlockC();
+    const BlockC ev = fetch ? iso_view(Cenv, nullptr, run.comm) : BlockC();
     for (std::size_t i = 0; i < psi.roots.size(); ++i) {
         CProfScope _p("pred/part");
-        out.roots[i] = part(run, psi.roots[i], Csys, Cenv, target, false);
+        out.roots[i] = part(run, psi.roots[i], fetch ? sv : Csys, fetch ? ev : Cenv, target, false);
     }
     if (run.comm.size > 1) {
         CProfScope _p("pred/share");
@@ -2069,10 +2253,13 @@ DotBlockVec predict_one(const RunContext& run,
                         PredictPart part) {
     if (Csys.empty() || Cenv.empty())
         return DotBlockVec(); // lossless → caller falls back
+    const bool fetch = Csys.part() || Cenv.part();
+    const BlockC sv = fetch ? iso_view(Csys, nullptr, run.comm) : BlockC();
+    const BlockC ev = fetch ? iso_view(Cenv, nullptr, run.comm) : BlockC();
     std::vector<DotBlockVec> out(1);
     {
         CProfScope _p("pred/part");
-        out[0] = part(run, psi, Csys, Cenv, target, false);
+        out[0] = part(run, psi, fetch ? sv : Csys, fetch ? ev : Cenv, target, false);
     }
     if (run.comm.size > 1) {
         CProfScope _p("pred/share");
@@ -2090,8 +2277,15 @@ StateBlock predict_forward_bs(const RunContext& run,
                               const BlockC& Cenv,
                               const SZ& target) {
     if (psi.part)
-        return predict_parts(
-            run, psi, Csys, Cenv, target, predict_forward_part, Csys.keptSecs, Cenv.blockSecs, /*env=*/false);
+        return predict_parts(run,
+                             psi,
+                             Csys,
+                             Cenv,
+                             target,
+                             predict_forward_part,
+                             Csys.keptSecs,
+                             Cenv.blockSecs,
+                             /*env=*/false);
     return predict_roots(run, psi, Csys, Cenv, target, predict_forward_part);
 }
 
@@ -2101,8 +2295,15 @@ StateBlock predict_backward_bs(const RunContext& run,
                                const BlockC& Cenv,
                                const SZ& target) {
     if (psi.part)
-        return predict_parts(
-            run, psi, Csys, Cenv, target, predict_backward_part, Csys.blockSecs, Cenv.keptSecs, /*env=*/true);
+        return predict_parts(run,
+                             psi,
+                             Csys,
+                             Cenv,
+                             target,
+                             predict_backward_part,
+                             Csys.blockSecs,
+                             Cenv.keptSecs,
+                             /*env=*/true);
     return predict_roots(run, psi, Csys, Cenv, target, predict_backward_part);
 }
 

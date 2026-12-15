@@ -49,6 +49,7 @@
 #include "compop/store/residency.hpp"
 #include "compop/util/config.hpp"
 #include "compop/util/cprof.hpp"
+#include "compop/util/lawcount.hpp"
 #include "compop/util/profiler.hpp"
 
 namespace compop {
@@ -383,6 +384,33 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RunContext& run,
         }
     }
     const std::vector<DenseMatrix>& dots = su2 ? cls_dots : dots_in;
+    // X's S held by rows (s_rows): the term of its own S(i, s) is not formed and completed. The holders
+    // of its rows send them to the ranks that apply those rows of S'(i, s), which add them as the factor
+    // of the term's dot (add_carry below).
+    struct Carry {
+        std::array<int, 2> key;
+        int did;
+        double w;
+        const BlockSparseOp* src;
+    };
+    std::vector<Carry> carry;
+    if (!X.s_rows.empty()) {
+        if (su2)
+            throw std::logic_error("s_rows: the S held by rows is U(1) only");
+        std::vector<SContrib> rest;
+        rest.reserve(recipe.size());
+        for (SContrib& c : recipe) {
+            const auto it = X.S.m.find({c.key[0], c.key[1]});
+            if (c.family == recipe_code(Fam::S) && it != X.S.m.end() && c.src == &it->second) {
+                if (c.tr || c.parBra || c.parKet)
+                    throw std::logic_error("s_rows: a transposed or parity-scaled S in the comp-S recipe");
+                carry.push_back({{c.key[0], c.key[1]}, c.did, c.w, c.src});
+                continue;
+            }
+            rest.push_back(std::move(c));
+        }
+        recipe = std::move(rest);
+    }
     // Sources the recipe references but no bond context can resolve — the block's own S(i,s) (the
     // carry-over of the frozen side's complementary operators, host-resident on the owner), the
     // parity operator of the one-body carry-over, an A/B block the device window did not keep —
@@ -566,6 +594,23 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RunContext& run,
             return {{0, nsec}};
         return {};
     };
+    // With the bond's S′ panel sink on this call, a key that a rank holds whole stays on the device as the
+    // windows of the rank's box (panel_on): copied out of the completed region, never downloaded, its
+    // factors returned as named stubs; a key the carry alone reaches (outside the layout) holds its carried
+    // windows. The same rule on every rank.
+    SPanelSink* const sink = compop_residency().s_panels;
+    const bool to_panels = sink && !su2 && sink->X == &X && sink->externals == externals;
+    const BoxShape& box = dist.box_shape();
+    const auto k_of = [&](int rank) { return box.k_of(dist.grid().col_of(rank)); };
+    const auto panel_on = [&](const std::array<int, 2>& k, int rank) {
+        if (!to_panels)
+            return false;
+        if (split && split->parts(k[0], k[1])) {
+            const std::vector<std::pair<int, int>> r = split->rows(k[0], k[1], rank);
+            return r.size() == 1 && r[0].first == 0 && r[0].second == nsec;
+        }
+        return layout.count(k) && dist.s_key_owner(k[0], k[1]) == rank;
+    };
 
     // Slab partition: each (i,s) key's slots were appended contiguously above (in the rank-uniform
     // didsAll order), so consecutive keys form a contiguous sub-region that can be formed, completed
@@ -728,38 +773,68 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RunContext& run,
         for (const RSlab& sb : slabs)
             for (const RKey& rk : sb.keys)
                 own_order.push_back(rk.key);
-    for (const std::array<int, 2>* kp : own_order) {
-        const RKey rk{kp, 0};
-        const std::vector<std::pair<int, int>> rows = own_rows(*rk.key);
-        if (rows.empty())
-            continue;
-        const auto in_rows = [&](int ob) {
-            for (const std::pair<int, int>& r : rows)
-                if (ob >= r.first && ob < r.second)
-                    return true;
-            return false;
-        };
-        const std::vector<Slot>& sl = layout.at(*rk.key);
-        const int n = static_cast<int>(sl.size());
-        std::vector<ORun>& runs = own_runs[rk.key];
-        for (int a = 0; a < n;) {
-            if (!in_rows(sl[a].ob)) {
-                ++a;
-                continue;
+    // The keys held as panels: per slot of the layout the offset of its windows in the sink's buffer
+    // (every slot has its place, whatever the completed values) and whether the completed region holds a
+    // nonzero there.
+    struct PanKey {
+        std::vector<long> off;
+        std::vector<char> nz;
+    };
+    std::map<std::array<int, 2>, PanKey> pan;
+    long pan_total = 0;
+    const int my_k = k_of(dist.rank());
+    for (const std::array<int, 2>* kp : own_order)
+        if (panel_on(*kp, dist.rank())) {
+            PanKey& pk = pan[*kp];
+            for (const Slot& sl : layout.at(*kp)) {
+                pk.off.push_back(pan_total);
+                pan_total += box_windows(sl.rows, sl.cols, box, my_k).doubles();
             }
-            int b = a + 1;
-            while (b < n && in_rows(sl[b].ob))
-                ++b;
-            const long len = sl[b - 1].off + static_cast<long>(sl[b - 1].rows) * sl[b - 1].cols - sl[a].off;
-            runs.push_back({a, b, sl[a].off - sl.front().off, len, own_total});
-            own_total += len;
-            a = b;
         }
+    for (const Carry& c : carry)
+        if (!layout.count(c.key) && panel_on(c.key, dist.rank()))
+            pan[c.key]; // no slots: its carried windows only
+    // The runs staged for the host first; the panel keys' runs after them, staged on the device only
+    // (by columns), so the host stage holds own_host doubles.
+    long own_host = 0;
+    for (int pass = 0; pass < 2; ++pass) {
+        for (const std::array<int, 2>* kp : own_order) {
+            if ((pan.count(*kp) != 0) != (pass == 1))
+                continue;
+            const RKey rk{kp, 0};
+            const std::vector<std::pair<int, int>> rows = own_rows(*rk.key);
+            if (rows.empty())
+                continue;
+            const auto in_rows = [&](int ob) {
+                for (const std::pair<int, int>& r : rows)
+                    if (ob >= r.first && ob < r.second)
+                        return true;
+                return false;
+            };
+            const std::vector<Slot>& sl = layout.at(*rk.key);
+            const int n = static_cast<int>(sl.size());
+            std::vector<ORun>& runs = own_runs[rk.key];
+            for (int a = 0; a < n;) {
+                if (!in_rows(sl[a].ob)) {
+                    ++a;
+                    continue;
+                }
+                int b = a + 1;
+                while (b < n && in_rows(sl[b].ob))
+                    ++b;
+                const long len = sl[b - 1].off + static_cast<long>(sl[b - 1].rows) * sl[b - 1].cols - sl[a].off;
+                runs.push_back({a, b, sl[a].off - sl.front().off, len, own_total});
+                own_total += len;
+                a = b;
+            }
+        }
+        if (pass == 0)
+            own_host = own_total;
     }
-    double* stage = gpu_pinned_stage(static_cast<std::size_t>(std::max(own_total, 1L)));
+    double* stage = gpu_pinned_stage(static_cast<std::size_t>(std::max(own_host, 1L)));
     std::unique_ptr<double[]> stage_fallback; // no pinned memory: plain host + synchronous copies
     if (!stage) {
-        stage_fallback.reset(new double[static_cast<std::size_t>(std::max(own_total, 1L))]);
+        stage_fallback.reset(new double[static_cast<std::size_t>(std::max(own_host, 1L))]);
         stage = stage_fallback.get();
     }
     // the keys downloaded, in download order
@@ -785,6 +860,48 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RunContext& run,
     auto finish_slab = [&](const RSlab& sb, double* base) {
         dist.s_slab_hand_on(base, static_cast<std::size_t>(sb.len), sb.host);
     };
+    // The panel keys' windows: the sink's buffer (pan_total doubles of slot windows, then the carried
+    // windows received), allocated before the forming.
+    double* pan_base = nullptr;
+    // the keys whose windows were taken, in that order, and their slots' nonzero flags (fill diagnostics)
+    std::vector<const std::array<int, 2>*> pan_items;
+    // Copies a completed panel key's windows into the sink's buffer: kbase is the device address of the
+    // key's first slot, its slots at their layout offsets. A slot without a nonzero element is not copied
+    // (its windows stay zero) and leaves the key's structure, as on the host.
+    auto pan_copy = [&](const std::array<int, 2>* kp, const double* kbase) {
+        CProfScope _p("compSg/panels");
+        PanKey& pk = pan.at(*kp);
+        const std::vector<Slot>& sls = layout.at(*kp);
+        const long kbeg = sls.front().off;
+        std::vector<std::array<long, 2>> nzs;
+        nzs.reserve(sls.size());
+        for (const Slot& sl : sls)
+            nzs.push_back({sl.off - kbeg, static_cast<long>(sl.rows) * sl.cols});
+        gpu_segments_nonzero(kbase, nzs, pk.nz);
+        std::vector<std::array<long, 3>> segs;
+        for (std::size_t x = 0; x < sls.size(); ++x) {
+            if (!pk.nz[x])
+                continue;
+            const Slot& sl = sls[x];
+            const BoxWindows w = box_windows(sl.rows, sl.cols, box, my_k);
+            const long src = sl.off - kbeg, dst = pk.off[x];
+            if (w.win[3] == sl.cols) // whole rows: one run
+                segs.push_back(
+                    {dst, src + static_cast<long>(w.win[0]) * sl.cols, static_cast<long>(w.win[2]) * sl.cols});
+            else if (w.win[3] > 0)
+                for (int r = 0; r < w.win[2]; ++r)
+                    segs.push_back({dst + static_cast<long>(r) * w.win[3],
+                                    src + static_cast<long>(w.win[0] + r) * sl.cols + w.win[1],
+                                    w.win[3]});
+            if (w.win2[2] > 0) // whole rows: one run
+                segs.push_back({dst + static_cast<long>(w.win[2]) * w.win[3],
+                                src + static_cast<long>(w.win2[0]) * sl.cols,
+                                static_cast<long>(w.win2[2]) * w.win2[3]});
+        }
+        if (!segs.empty())
+            gpu_region_copy_batched(pan_base, kbase, segs);
+        pan_items.push_back(kp);
+    };
     // Queue one completed slab's owned runs to the download lane. Only s_key_owner(i,s)'s rank, or
     // with the S split the ranks of its parts, ever read S(i,s) values (the µ S-coupling terms are
     // keyed by the same function in build_comp; the plan's term slice, the host-matvec fallback slice
@@ -794,6 +911,10 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RunContext& run,
         if (!dist.s_slab_landed(sb.host))
             return; // another host's keys: nothing landed here
         for (const RKey& rk : sb.keys) {
+            if (pan.count(*rk.key)) {
+                pan_copy(rk.key, base + rk.slab_off);
+                continue;
+            }
             const auto it = own_runs.find(rk.key);
             if (it == own_runs.end() || it->second.empty())
                 continue; // foreign (i,s), or none of its rows here: no download, no values
@@ -906,17 +1027,21 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RunContext& run,
         base[1] = pat[0] ? pat[0]->size() : 0;
         base[2] = base[1] + (pat[1] ? pat[1]->size() : 0);
         std::vector<double> sum(base[2] + 2, 0.0);
-        for (std::size_t li = 0; li < own_items.size(); ++li) {
-            const int sp = (*own_items[li])[1] != 0 ? 1 : 0;
-            const std::vector<Slot>& sls = layout.at(*own_items[li]);
-            for (std::size_t k = 0; k < own_nz[li].size(); ++k)
-                if (own_nz[li][k]) {
+        const auto add_key = [&](const std::array<int, 2>& key, const std::vector<char>& nz) {
+            const int sp = key[1] != 0 ? 1 : 0;
+            const std::vector<Slot>& sls = layout.at(key);
+            for (std::size_t k = 0; k < nz.size(); ++k)
+                if (nz[k]) {
                     if (k < base[sp + 1] - base[sp])
                         sum[base[sp] + k] = 1.0;
                     sum[base[2]] += 1.0;
                     sum[base[2] + 1] += static_cast<double>(sls[k].rows) * sls[k].cols;
                 }
-        }
+        };
+        for (std::size_t li = 0; li < own_items.size(); ++li)
+            add_key(*own_items[li], own_nz[li]);
+        for (const std::array<int, 2>* kp : pan_items)
+            add_key(*kp, pan.at(*kp).nz);
         compop_allreduce_sum(sum.data(), sum.size(), run.comm);
         double cls = 0.0;
         for (int sp = 0; sp < 2; ++sp)
@@ -939,14 +1064,297 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RunContext& run,
                          100.0 * sum[base[2] + 1] / all_doubles,
                          100.0 * cls / all_doubles);
     };
+    // The carried rows of S: every holder sends its blocks of each key to the ranks whose parts of S'
+    // hold their row sector (the key's S-key owner without the split; parts of one key may overlap, each
+    // of their ranks takes the rows); the blocks of one key are disjoint, and the receiver adds them as
+    // one factor of the term's dot (a factor with the same dot takes them as values). A panel key's
+    // blocks travel as the windows of the receiver's panel. Collective.
+    // per carry: its blocks received (ob, ok, rows, cols, sending rank << 40 | offset), sorted
+    std::vector<std::vector<std::array<std::size_t, 5>>> carry_in(carry.size());
+    std::vector<std::vector<double>> carry_got;
+    bool carry_done = false;
+    auto exchange_carry = [&]() {
+        carry_done = true;
+        const auto to = [&](const std::array<int, 2>& k, int ob) {
+            std::vector<int> qs;
+            if (split)
+                if (const std::vector<SPart>* ps = split->parts(k[0], k[1]))
+                    for (const SPart& p : *ps)
+                        if (ob >= p.lo && ob < p.hi && std::find(qs.begin(), qs.end(), p.rank) == qs.end())
+                            qs.push_back(p.rank);
+            if (qs.empty())
+                qs.push_back(dist.s_key_owner(k[0], k[1]));
+            return qs;
+        };
+        std::vector<std::vector<double>> send(static_cast<std::size_t>(dist.size()));
+        double sent = 0.0;
+        for (std::size_t ci = 0; ci < carry.size(); ++ci) {
+            const BlockSparseOp& op = *carry[ci].src;
+            for (int x = 0; x < op.nblocks(); ++x)
+                for (const int q : to(carry[ci].key, op.bra[static_cast<std::size_t>(x)])) {
+                    const DenseMatrix& m = op.blk[static_cast<std::size_t>(x)];
+                    std::vector<double>& v = send[static_cast<std::size_t>(q)];
+                    v.insert(v.end(),
+                             {static_cast<double>(ci),
+                              static_cast<double>(op.bra[static_cast<std::size_t>(x)]),
+                              static_cast<double>(op.ket[static_cast<std::size_t>(x)]),
+                              static_cast<double>(m.rows()),
+                              static_cast<double>(m.cols())});
+                    const std::size_t at = v.size();
+                    if (panel_on(carry[ci].key, q)) {
+                        const BoxWindows w = box_windows(m.rows(), m.cols(), box, k_of(q));
+                        for (int r = 0; r < w.win[2]; ++r) {
+                            const double* row = m.data().data() + static_cast<std::size_t>(w.win[0] + r) * m.cols();
+                            v.insert(v.end(), row + w.win[1], row + w.win[1] + w.win[3]);
+                        }
+                        const double* rows2 = m.data().data() + static_cast<std::size_t>(w.win2[0]) * m.cols();
+                        v.insert(v.end(), rows2, rows2 + static_cast<std::size_t>(w.win2[2]) * w.win2[3]);
+                    }
+                    else
+                        v.insert(v.end(), m.data().begin(), m.data().end());
+                    if (q != dist.rank())
+                        sent += static_cast<double>(v.size() - at) * sizeof(double);
+                }
+        }
+        carry_got = exchange_doubles(send, run.comm);
+        law_add("compS/carry", "B", sent);
+        for (std::size_t q = 0; q < carry_got.size(); ++q)
+            for (std::size_t at = 0; at < carry_got[q].size();) {
+                const std::vector<double>& v = carry_got[q];
+                const std::size_t ci = static_cast<std::size_t>(v[at]);
+                const std::size_t r = static_cast<std::size_t>(v[at + 3]), c = static_cast<std::size_t>(v[at + 4]);
+                carry_in[ci].push_back({static_cast<std::size_t>(v[at + 1]),
+                                        static_cast<std::size_t>(v[at + 2]),
+                                        r,
+                                        c,
+                                        q * (std::size_t{1} << 40) + at + 5});
+                at += 5
+                      + (pan.count(carry[ci].key)
+                             ? static_cast<std::size_t>(
+                                   box_windows(static_cast<int>(r), static_cast<int>(c), box, my_k).doubles())
+                             : r * c);
+            }
+        for (std::vector<std::array<std::size_t, 5>>& bl : carry_in)
+            std::sort(bl.begin(), bl.end());
+    };
+    // the values of a received carried block
+    const auto carry_at = [&](const std::array<std::size_t, 5>& b) {
+        return carry_got[b[4] >> 40].data() + (b[4] & ((std::size_t{1} << 40) - 1));
+    };
+    auto add_carry = [&]() {
+        if (carry.empty())
+            return;
+        CProfScope _c("compSg/carry");
+        if (!carry_done)
+            exchange_carry();
+        for (std::size_t ci = 0; ci < carry.size(); ++ci) {
+            const std::vector<std::array<std::size_t, 5>>& bl = carry_in[ci];
+            if (bl.empty() || pan.count(carry[ci].key))
+                continue;
+            BlockSparseOp op;
+            for (const std::array<std::size_t, 5>& b : bl) {
+                const double* v = carry_at(b);
+                DenseMatrix m(static_cast<int>(b[2]), static_cast<int>(b[3]), 0.0);
+                for (std::size_t e = 0; e < b[2] * b[3]; ++e)
+                    m.data()[e] = carry[ci].w * v[e];
+                op.bra.push_back(static_cast<int>(b[0]));
+                op.ket.push_back(static_cast<int>(b[1]));
+                op.blk.push_back(std::move(m));
+            }
+            DotOp& O = Sout.at(carry[ci].key);
+            const DenseMatrix& dot = dots_in[static_cast<std::size_t>(carry[ci].did)];
+            Fac* same = nullptr;
+            for (Fac& f : O.facs)
+                if (f.dot.rows() == dot.rows() && f.dot.cols() == dot.cols() && f.dot.data() == dot.data())
+                    same = &f;
+            if (same) {
+                if (same->src) {
+                    BlockSparseOp own;
+                    bs_axpy(own, *same->src, same->coeff);
+                    same->block = std::move(own);
+                    same->src = nullptr;
+                    same->coeff = 1.0;
+                }
+                bs_axpy(same->block, op, 1.0);
+                continue;
+            }
+            Fac f;
+            f.block = std::move(op);
+            f.dot = dot;
+            O.facs.push_back(std::move(f));
+        }
+    };
+    // With the panel sink: the carried rows are exchanged before the forming, and the sink's buffer
+    // holds the slot windows and, after them, the carried windows of the panel keys.
+    long pan_carry = 0;
+    if (to_panels) {
+        if (!carry.empty()) {
+            CProfScope _c("compSg/carry");
+            exchange_carry();
+        }
+        for (std::size_t ci = 0; ci < carry.size(); ++ci)
+            if (pan.count(carry[ci].key))
+                for (const std::array<std::size_t, 5>& b : carry_in[ci])
+                    pan_carry += box_windows(static_cast<int>(b[2]), static_cast<int>(b[3]), box, my_k).doubles();
+        if (pan_total + pan_carry > 0) {
+            sink->ctx->alloc_resident(static_cast<std::size_t>(pan_total + pan_carry));
+            pan_base = sink->ctx->resident_base();
+        }
+    }
+    // The panel keys' factors, as the host rebuild and add_carry give a downloaded key: per dot id with a
+    // nonzero slot (in dot id order) a factor of those slots (in layout order), then the carried rows (a
+    // factor with the same dot takes them, a block it lacks appended; else a factor of their own). Every
+    // factor is a stub of its structure named (X's id, family S, view kViewExt, key (i, s, factor index));
+    // its blocks' windows are listed in the sink. An S′ block changes the particle number, so it is never
+    // sector-diagonal: its stub's diagonal is never read and stays zero.
+    auto finish_panels = [&]() {
+        if (!to_panels)
+            return;
+        CProfScope _p("compSg/panels");
+        struct PBlk {
+            int ob, ok, rows, cols;
+            long loc;
+        };
+        struct PFac {
+            int did = -1; // the dot id of a formed factor, -1 for one of carried rows
+            DenseMatrix dot;
+            std::vector<PBlk> blk;
+        };
+        std::map<std::array<int, 2>, std::vector<PFac>> facs;
+        for (const auto& kv : pan) {
+            std::vector<PFac>& v = facs[kv.first];
+            const auto lit = layout.find(kv.first);
+            if (lit == layout.end())
+                continue;
+            const std::vector<Slot>& sls = lit->second;
+            std::map<int, PFac> by;
+            for (std::size_t x = 0; x < kv.second.nz.size(); ++x)
+                if (kv.second.nz[x]) {
+                    PFac& f = by[sls[x].did];
+                    if (f.did < 0) {
+                        f.did = sls[x].did;
+                        f.dot = dots[static_cast<std::size_t>(sls[x].did)];
+                    }
+                    f.blk.push_back({sls[x].ob, sls[x].ok, sls[x].rows, sls[x].cols, kv.second.off[x]});
+                }
+            for (auto& d : by)
+                v.push_back(std::move(d.second));
+        }
+        // the carried windows, scaled, uploaded after the slot windows; a block a factor holds already
+        // is added into it on the device (one launch per carry, its blocks disjoint)
+        std::vector<double> up;
+        std::vector<std::vector<std::array<long, 3>>> adds(carry.size()); // carried at, target, doubles
+        for (std::size_t ci = 0; ci < carry.size(); ++ci) {
+            if (carry_in[ci].empty() || !pan.count(carry[ci].key))
+                continue;
+            const std::array<int, 2>& key = carry[ci].key;
+            std::vector<PFac>& v = facs.at(key);
+            const DenseMatrix& dot = dots_in[static_cast<std::size_t>(carry[ci].did)];
+            PFac* same = nullptr;
+            for (PFac& f : v)
+                if (f.dot.rows() == dot.rows() && f.dot.cols() == dot.cols() && f.dot.data() == dot.data())
+                    same = &f;
+            PFac fresh;
+            fresh.dot = dot;
+            for (const std::array<std::size_t, 5>& b : carry_in[ci]) {
+                const int ob = static_cast<int>(b[0]), ok = static_cast<int>(b[1]);
+                const int rows = static_cast<int>(b[2]), cols = static_cast<int>(b[3]);
+                const long n = box_windows(rows, cols, box, my_k).doubles();
+                const long at = pan_total + static_cast<long>(up.size());
+                const double* val = carry_at(b);
+                for (long e = 0; e < n; ++e)
+                    up.push_back(carry[ci].w * val[e]);
+                if (!same) {
+                    fresh.blk.push_back({ob, ok, rows, cols, at});
+                    continue;
+                }
+                PBlk* hit = nullptr;
+                for (PBlk& pb : same->blk)
+                    if (pb.ob == ob && pb.ok == ok)
+                        hit = &pb;
+                if (!hit && same->did < 0) { // a factor of carried rows: the block is its own
+                    same->blk.push_back({ob, ok, rows, cols, at});
+                    continue;
+                }
+                if (!hit) { // the formed factor's slot of that block holds zeros
+                    const std::vector<Slot>& sls = layout.at(key);
+                    std::size_t x = 0;
+                    while (x < sls.size() && (sls[x].did != same->did || sls[x].ob != ob || sls[x].ok != ok))
+                        ++x;
+                    same->blk.push_back({ob, ok, rows, cols, pan.at(key).off.at(x)});
+                    hit = &same->blk.back();
+                }
+                if (n > 0)
+                    adds[ci].push_back({at, hit->loc, n});
+            }
+            if (!same)
+                v.push_back(std::move(fresh));
+        }
+        if (!up.empty())
+            gpu_region_upload(pan_base + pan_total, up.data(), up.size());
+        for (const std::vector<std::array<long, 3>>& a : adds) {
+            if (a.empty())
+                continue;
+            std::vector<long> rowoff, dstoff;
+            std::vector<int> el;
+            std::vector<double> alpha;
+            for (const std::array<long, 3>& e : a) {
+                rowoff.push_back(e[0] - a.front()[0]);
+                dstoff.push_back(e[1]);
+                el.push_back(static_cast<int>(e[2]));
+                alpha.push_back(1.0);
+            }
+            gpu_stack_scatter(rowoff, el, dstoff, alpha, pan_base + a.front()[0], 0, 1, pan_base, 0);
+        }
+        for (auto& kv : facs) {
+            DotOp& O = Sout.at(kv.first);
+            for (std::size_t f = 0; f < kv.second.size(); ++f) {
+                const PFac& pf = kv.second[f];
+                Fac out;
+                out.dot = pf.dot;
+                out.coeff = 1.0;
+                BlockSparseOp& op = out.block;
+                op.id.set(make_op_id(X.id, Fam::S, kViewExt, kv.first[0], kv.first[1], static_cast<int>(f)));
+                op.why = StubWhy::Foreign;
+                for (const PBlk& pb : pf.blk) {
+                    op.bra.push_back(pb.ob);
+                    op.ket.push_back(pb.ok);
+                    op.vrows.push_back(pb.rows);
+                    op.vcols.push_back(pb.cols);
+                    op.blk.emplace_back(std::min(pb.rows, pb.cols), 1, 0.0);
+                    // every block of the stub, an empty window too, so that each resolves in the sink's context
+                    const BoxWindows w = box_windows(pb.rows, pb.cols, box, my_k);
+                    sink->held.push_back({make_operand_id(op.id.get(), pb.ob, pb.ok), w, pb.loc});
+                }
+                O.facs.push_back(std::move(out));
+            }
+        }
+    };
     if (columns) {
-        detail::comp_s_columns(run, X, recipe, layout, secs, split, own_runs, own_total, stage, !stage_fallback, ctx);
+        const double* own_dev = detail::comp_s_columns(run,
+                                                       X,
+                                                       recipe,
+                                                       layout,
+                                                       secs,
+                                                       split,
+                                                       own_runs,
+                                                       own_total,
+                                                       own_host,
+                                                       stage,
+                                                       !stage_fallback,
+                                                       ctx);
         for (const std::array<int, 2>* kp : own_order)
-            if (const auto it = own_runs.find(kp); it != own_runs.end() && !it->second.empty())
-                own_items.push_back(kp);
+            if (const auto it = own_runs.find(kp); it != own_runs.end() && !it->second.empty()) {
+                if (pan.count(*kp))
+                    pan_copy(kp, own_dev + it->second.front().stage); // a whole key: one run
+                else
+                    own_items.push_back(kp);
+            }
         {
             CProfScope _u("compSg/unpack");
             rebuild_all();
+            add_carry();
+            finish_panels();
         }
         fill_report();
         gpu_region_scratch_trim(std::size_t(4) << 30);
@@ -1498,6 +1906,8 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RunContext& run,
     {
         CProfScope _u("compSg/unpack");
         rebuild_all();
+        add_carry();
+        finish_panels();
     }
     fill_report();
     if (run.comm.size > 1 && cprof_on() && !slabs.empty()) {

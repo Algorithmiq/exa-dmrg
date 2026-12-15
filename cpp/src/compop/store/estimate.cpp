@@ -59,6 +59,13 @@ bool owned_cd(const RunContext& run, int i, int s, int rank, int np) {
     return !cd_distributed(run.sym, np) || owned_key(run.dist, i, s, rank, np);
 }
 
+// Whether the growth by panels keeps the grown S (s_rows), and with cre also the grown cre (cd_rows),
+// divided by the rows of its panels: every rank then holds about 1/np of each.
+bool rows_kept(const RunContext& run, int np, bool cre) {
+    const Config& c = run.cfg;
+    return np > 1 && c.grow_panels != 0 && c.s_rows != 0 && (!cre || c.cd_rows != 0) && !run.sym.spin_adapted();
+}
+
 // The coupled entries of a block extended by its dot (couple(): sys = X ⊗ dot, env = dot ⊗ X)
 // grouped by label: their summed length and their count.
 struct EntrySum {
@@ -178,6 +185,14 @@ std::size_t allowed_diag_doubles(const SymmetryRules& rules, const std::vector<S
     return allowed(rules, secs, sym).diag;
 }
 
+std::vector<std::array<int, 2>> allowed_shapes(const SymmetryRules& rules,
+                                               const std::vector<SecRange>& secs,
+                                               const OpSymSet& sym) {
+    std::vector<std::array<int, 2>> v;
+    each_allowed(rules, secs, sym, [&](int r, int c) { v.push_back({r, c}); });
+    return v;
+}
+
 std::size_t estimate_cd_region_doubles(const SymmetryRules& rules, const BlockShape* L, const BlockShape* R) {
     std::size_t n = 0;
     for (const BlockShape* X : {L, R}) {
@@ -206,8 +221,9 @@ BlockDoubles estimate_block_doubles(const RunContext& run,
     for (int sp = 0; sp < n_one_channels(rules); ++sp) { // cre and des: des is the adjoint of cre
         const OpSymSet sym = sym_cre(rules, sp);
         const std::size_t full = allowed_doubles(rules, X.secs, sym), diag = allowed_diag_doubles(rules, X.secs, sym);
-        for (int i : X.orbs)
-            d.cd += 2 * (owned_cd(run, i, sp, rank, np) ? full : diag);
+        for (int i : X.orbs) // with cd_rows: the held rows of cre and the stubs of cre and des
+            d.cd += rows_kept(run, np, true) ? full / static_cast<std::size_t>(np) + 2 * diag
+                                             : 2 * (owned_cd(run, i, sp, rank, np) ? full : diag);
     }
     for (const auto& [c, m] : ab_key_counts(run, X, rank, np))
         (c[0] == static_cast<int>(OpKind::A) ? d.A : d.B) +=
@@ -215,11 +231,24 @@ BlockDoubles estimate_block_doubles(const RunContext& run,
     for (int s = 0; s < n_one_channels(rules); ++s) {
         const OpSymSet sym = op_sym(rules, OpKind::S, s, 0);
         const std::size_t full = allowed_doubles(rules, X.secs, sym), diag = allowed_diag_doubles(rules, X.secs, sym);
-        for (int i : externals)
-            d.S += owned_key(run.dist, i, s, rank, np) ? full : diag;
+        for (int i : externals) // with s_rows: the held rows
+            d.S += rows_kept(run, np, false)             ? full / static_cast<std::size_t>(np)
+                   : owned_key(run.dist, i, s, rank, np) ? full
+                                                         : diag;
     }
     d.H = allowed_doubles(rules, X.secs, op_sym(rules, OpKind::H, 0, 0));
     return d;
+}
+
+std::size_t estimate_cd_rows_own_doubles(const RunContext& run, const BlockShape& X, int rank, int np) {
+    if (!rows_kept(run, np, true))
+        return 0;
+    std::size_t n = 0;
+    for (int sp = 0; sp < n_one_channels(run.sym); ++sp)
+        for (int i : X.orbs)
+            if (owned_key(run.dist, i, sp, rank, np))
+                n += 2 * allowed_doubles(run.sym, X.secs, sym_cre(run.sym, sp));
+    return n;
 }
 
 std::size_t estimate_block_file_bytes(const RunContext& run,
@@ -255,11 +284,23 @@ std::size_t estimate_block_file_bytes(const RunContext& run,
                 continue;
             }
             const OpSymSet sym = sym_cre(rules, sp);
-            const bool own = owned_cd(run, i, sp, rank, np);
+            const bool own = owned_cd(run, i, sp, rank, np) && !rows_kept(run, np, true);
             n += bsop_bytes(allowed_blocks(rules, X.secs, sym),
                             own ? allowed_doubles(rules, X.secs, sym) : allowed_diag_doubles(rules, X.secs, sym),
                             !own);
         }
+    if (rows_kept(run, np, true)) { // the held cre rows: about 1/np of every cre
+        n += 8;
+        const std::size_t unp = static_cast<std::size_t>(np);
+        for (std::size_t i = 0; i < X.orbs.size(); ++i)
+            for (int sp = 0; sp < 2; ++sp) {
+                const OpSymSet sym = sym_cre(rules, std::min(sp, n_one_channels(rules) - 1));
+                n += sp < n_one_channels(rules) ? bsop_bytes(allowed_blocks(rules, X.secs, sym) / unp,
+                                                             allowed_doubles(rules, X.secs, sym) / unp,
+                                                             false)
+                                                : bsop_bytes(0, 0, false);
+            }
+    }
     const OpSymSet h = op_sym(rules, OpKind::H, 0, 0);
     n += bsop_bytes(allowed_blocks(rules, X.secs, h), allowed_doubles(rules, X.secs, h), false);
     return n + 1; // the A/B stub marker

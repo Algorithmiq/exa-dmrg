@@ -347,6 +347,19 @@ public:
             partial);
     }
 
+    // In parts mode a term-sliced diagonal that the operator delivers itself.
+    void load_diag_with(LinearOperator& op,
+                        const std::function<void(long, long, double*)>& range,
+                        long n,
+                        bool partial) override {
+        if (parts_ && partial && nranks_ > 1) {
+            CProfScope _dg("mv/diag-deliver");
+            if (op.deliver_parts(range, diag_->p, comm_))
+                return;
+        }
+        load_diag_by(range, n, partial);
+    }
+
     void read_diag(double* rows) const override {
         if (!parts_) {
             gpu_region_download(rows, diag_->p, nl_);

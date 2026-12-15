@@ -141,9 +141,11 @@ s = Dmrg(h1e, eri, ecore, NELEC, 0, gpu=True, comm=comm, gpu_device="auto",
 ```
 
 `dist2d_cols` is the number of columns, which must divide the number of ranks. With 0 it is
-the number of ranks per node, which must then be the same on every node. The launcher has to place the ranks node by node, so that
-consecutive ranks share a node. The results agree with those of the default distribution
-to rounding.
+the number of ranks per node, which must then be the same on every node. For the rows to lie
+within a node, the launcher places the ranks node by node, so that consecutive ranks share a
+node; a grid whose rows span nodes runs too, with the exchanges of its rows on MPI. At a given
+number of ranks, more columns move less in the column completions, and more rows keep less of a
+row's data on each rank. The results agree with those of the default distribution to rounding.
 
 ## Several calculations side by side [#sec-ex-farm]
 

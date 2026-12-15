@@ -14,6 +14,7 @@
 
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <vector>
 
@@ -36,6 +37,10 @@ std::size_t allowed_doubles(const SymmetryRules& rules, const std::vector<SecRan
 std::size_t allowed_blocks(const SymmetryRules& rules, const std::vector<SecRange>& secs, const OpSymSet& sym);
 // The same summed over the diagonal of every allowed block (a stub keeps min(rows, cols)).
 std::size_t allowed_diag_doubles(const SymmetryRules& rules, const std::vector<SecRange>& secs, const OpSymSet& sym);
+// The shapes (rows, cols) of those sector pairs, bra by bra.
+std::vector<std::array<int, 2>> allowed_shapes(const SymmetryRules& rules,
+                                               const std::vector<SecRange>& secs,
+                                               const OpSymSet& sym);
 
 // The whole cre/des region of the solve window (L, R; null = the vacuum): the cre blocks of every
 // orbital and spin of both blocks (compop_cd_region_doubles).
@@ -58,6 +63,10 @@ BlockDoubles estimate_block_doubles(const RunContext& run,
                                     const std::vector<int>& externals,
                                     int rank,
                                     int np);
+
+// With the cre rows divided (cd_rows): the doubles the owners of X's cre hold whole while the comp-S forms
+// (compop_cd_rows_own, cre and des of the keys `rank` owns); 0 otherwise.
+std::size_t estimate_cd_rows_own_doubles(const RunContext& run, const BlockShape& X, int rank, int np);
 
 // Scratch file bytes: a block file (write_renorm_block; without P/Q, which the sweep forms on
 // demand), the A/B spill file of a block (BlockPager::save_ab of the owned pairs, with the value

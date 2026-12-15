@@ -100,6 +100,52 @@ struct Grid {
     int at(int row, int col) const { return row * cols + col; }
 };
 
+// The row boxes of the matvec by cells (Config::mv_box_k, mv_box_j): the P_c ranks of a grid row as
+// k × j × p, column c = (j_c · k + k_c) · p + π_c. Rank (k_c, j_c, π_c) applies the terms of slot π_c's
+// keys to the box of panel k_c of the normal side's index of Ψ (rows of the normal block, which the
+// product contracts) and panel j_c of the complementary side's (rows of the complementary
+// operators, which it writes). Today's cells are (1, P_c, 1).
+struct BoxShape {
+    int k = 1, j = 1, p = 1;
+    // Whether the shape differs from the cells': a panel or a slot of more than one.
+    bool on() const { return k > 1 || p > 1; }
+    int k_of(int col) const { return (col / p) % k; }
+    int j_of(int col) const { return col / (p * k); }
+    int slot_of(int col) const { return col % p; }
+};
+
+// The windows of a normal-side operator block (rows × cols: the lengths of its bra and ket sectors) that
+// panel k of a row box holds, each {first row, first column, rows, columns}: its columns K(ket), part k
+// of c_K of the sector (rows [⌊len·k/c_K⌋, ⌊len·(k + 1)/c_K⌋)), which the plain terms read, and the
+// adjoint terms too when the complementary side has more than one panel; with one panel there the
+// adjoints read the rows K(bra), the second window. One panel of the normal side: the whole block.
+struct BoxWindows {
+    std::array<int, 4> win{0, 0, 0, 0}, win2{0, 0, 0, 0};
+    long doubles() const { return static_cast<long>(win[2]) * win[3] + static_cast<long>(win2[2]) * win2[3]; }
+};
+inline BoxWindows box_windows(int rows, int cols, const BoxShape& box, int k) {
+    BoxWindows w;
+    if (box.k <= 1) {
+        w.win = {0, 0, rows, cols};
+        return w;
+    }
+    const auto lo = [&](int len, int part) { return static_cast<int>(static_cast<long>(len) * part / box.k); };
+    w.win = {0, lo(cols, k), rows, lo(cols, k + 1) - lo(cols, k)};
+    if (box.j == 1)
+        w.win2 = {lo(rows, k), 0, lo(rows, k + 1) - lo(rows, k), cols};
+    return w;
+}
+
+// The slots of a bond's pair keys in the row boxes: per grid row its pair keys (compop_pair_index) in
+// their order, the q-th in slot q % slots. The one dealing rule of the row boxes' pair keys.
+inline std::map<long long, int> deal_pair_slots(const std::vector<std::vector<long long>>& rows, int slots) {
+    std::map<long long, int> at;
+    for (const std::vector<long long>& v : rows)
+        for (std::size_t q = 0; q < v.size(); ++q)
+            at[v[q]] = static_cast<int>(q % static_cast<std::size_t>(std::max(slots, 1)));
+    return at;
+}
+
 // Rows [lo, hi) of sector `sector` of an operator's row basis.
 struct RowRange {
     int sector = 0;
@@ -171,16 +217,39 @@ public:
     // set_bond_cells left it on (a bond whose cells do not fit applies each term on its owner).
     virtual bool cells() const { return false; }
     virtual bool cells_run() const { return false; }
-    // Whether the ranks of a grid row share one host (the row exchanges stay on NCCL's intra-host
-    // transports; NCCL's point-to-point between hosts is not used).
+    // Whether the ranks of every grid row share one host: the row exchanges then stay on NCCL's
+    // intra-host transports, else they run on host-staged MPI (NCCL's point-to-point between hosts
+    // is not used).
     virtual bool row_in_host() const { return true; }
     virtual void set_bond_cells(bool) const {}
     // The cells' cut of the bond's complementary block of `rows` rows per sector: cell_cut under the
     // row weights set for a block of these rows (equal weights otherwise) and the run's row ranges
-    // (Config::dist2d_ranges).
+    // (Config::dist2d_ranges), by the bond's box (box_shape).
     CellCut cell_cut(const std::vector<int>& rows) const;
+    // The same cut over `cols` columns instead of the grid's.
+    CellCut cell_cut(const std::vector<int>& rows, int cols) const;
     // The row weights of the bond's complementary block, set at the bond's start (the same on every rank).
     void set_cell_weights(std::vector<int> rows, std::vector<double> weight) const;
+    // The row boxes of the matvec by cells, of this bond (set_bond_box) or as the run asked; with a
+    // shape on, cell_cut gives every column the panel of its j (cut over the j panels), so the columns
+    // of one j form and apply the same rows.
+    const BoxShape& box_shape() const { return bond_box_set_ ? bond_box_ : box_; }
+    const BoxShape& requested_box() const { return box_; }
+    // The box of the bond, set at its start (the same on every rank).
+    void set_bond_box(const BoxShape& b) const {
+        bond_box_ = b;
+        bond_box_set_ = true;
+    }
+    // Sets the shape from the panels of the normal side (k) and of the complementary side (j, 0: the
+    // columns over k); throws on every rank when k · j does not divide the columns.
+    void set_box_shape(int k, int j);
+    // The pair keys of the bond's row boxes, set after its box (set_bond_box): per grid row its pair
+    // indices (compop_pair_index), ascending (bond_key_rows), dealt to the box's slots by
+    // deal_pair_slots. Empty: none. The same on every rank.
+    void set_bond_pair_rows(const std::vector<std::vector<long long>>& rows) const;
+    // The slot of pair (mi, mj), mi ≤ mj, in the bond's row boxes: the one deal_pair_slots gave it, or
+    // for a pair outside the bond's keys its pair index modulo the slots (SlotTable::of_pair).
+    int bond_pair_slot(int mi, int mj) const;
     // Owner of the two-index store key (i, j, slot_i, slot_j) of an A, B, P or Q: the pair owner of
     // its sites.
     int pair_key_owner(int i, int j, int slot_i, int slot_j) const;
@@ -335,6 +404,10 @@ public:
 protected:
     // cell_cut's ranges
     int cell_ranges_ = 0;
+    BoxShape box_;
+    mutable BoxShape bond_box_;
+    mutable bool bond_box_set_ = false;
+    mutable std::map<long long, int> bond_pair_slots_;
 
 private:
     const SymmetryRules& rules_;
@@ -403,14 +476,13 @@ private:
     const Comm& self_;
 };
 
-// The 2D grid: rows × cols ranks, each row the ranks [row·cols, (row+1)·cols) and inside one host, or
-// made of whole hosts when a row holds more ranks than a host. The owner maps and the completions
-// are Dist1D's over all ranks; the row and column communicators carry the axis collectives.
+// The 2D grid: rows × cols ranks, each row the ranks [row·cols, (row+1)·cols), any column count that
+// divides the ranks, wherever the ranks sit. The owner maps and the completions are Dist1D's over all
+// ranks; the row and column communicators carry the axis collectives.
 class Dist2D final : public Dist1D {
 public:
     // The grid of cols columns over comm (0: the ranks per host). Collective. Throws on every rank,
-    // with the reason, when np is not a multiple of the columns, a row is not host-aligned or an
-    // axis communicator does not work.
+    // with the reason, when np is not a multiple of the columns or an axis communicator does not work.
     // cells: the matvec by cells, the pairs on a two-level map (rows, then the storage column inside
     // the row); ranges: the cut of its sectors (cell_cut); comps_columns: the comp-S slabs complete
     // in their columns (Config::dist2d_comps), else by the directed completion.

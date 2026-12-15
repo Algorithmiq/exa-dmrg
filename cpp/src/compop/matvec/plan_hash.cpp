@@ -84,6 +84,15 @@ std::uint64_t plan_fingerprint(const MatvecPlan& p) {
     f.i(static_cast<long long>(p.op_formed.size()));
     for (char c : p.op_formed)
         f.i(c);
+    if (!p.op_win.empty()) { // the windows of slots that hold one
+        f.i(static_cast<long long>(p.op_win.size()));
+        for (const MatvecPlan::OpWin& w : p.op_win) {
+            f.i(w.r0);
+            f.i(w.c0);
+            f.i(w.rows);
+            f.i(w.cols);
+        }
+    }
     for (int side = 0; side < 2; ++side) { // Ψ, then σ: they share the layout
         f.i(static_cast<long long>(p.psi.blk.size()));
         for (const PsiLayout::Blk& b : p.psi.blk) {
@@ -108,6 +117,8 @@ std::uint64_t plan_fingerprint(const MatvecPlan& p) {
         f.i(e.op_left);
         if (p.sub_blocks)
             f.i(e.b_row);
+        if (e.b_col)
+            f.i(e.b_col);
     }
     f.i(static_cast<long long>(p.g2.size()));
     for (const MatvecPlan::G2& e : p.g2) {
@@ -125,6 +136,8 @@ std::uint64_t plan_fingerprint(const MatvecPlan& p) {
         f.i(e.op_right);
         if (p.sub_blocks)
             f.i(e.a_row);
+        if (e.a_col || e.b_ld)
+            f.i(static_cast<long long>(e.a_col) * 65536 + e.b_ld);
     }
     f.i(static_cast<long long>(p.red.size()));
     for (const MatvecPlan::Red& e : p.red) {

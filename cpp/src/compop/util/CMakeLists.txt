@@ -4,6 +4,7 @@ target_sources(
     bsprof.cpp
     config.cpp
     cprof.cpp
+    lawcount.cpp
     rssmark.cpp
     run_context.cpp
 )

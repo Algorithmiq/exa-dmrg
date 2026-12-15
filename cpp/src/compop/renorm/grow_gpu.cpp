@@ -46,9 +46,11 @@
 #include "compop/decimate/renorm_bs.hpp" // BlockC
 #include "compop/dist/distribution.hpp"  // the distributed grow's A/B output split
 #include "compop/matvec/executor.hpp"    // gpu_bs_release_matvec_buffers (free the matvec pool before the grow)
+#include "compop/store/operand.hpp"
 #include "compop/store/residency.hpp"
 #include "compop/util/config.hpp" // grow_res_chunk_doubles / ab_stash_doubles
 #include "compop/util/cprof.hpp"
+#include "compop/util/lawcount.hpp"
 
 namespace compop {
 
@@ -84,6 +86,9 @@ OperandHandle iso_handle(const BlockC& C, int b, int j) {
 // shd: above one rank S and H are completed across the ranks on the device and returned in it
 // (collective); their entries in the returned map stay empty.
 // ab_sink: takes each completed A/B operator when they are not stashed; the returned map keeps stubs.
+// out_rows: the kept sectors of C whose output rows this call forms, for every output key of the
+// recipe (every rank's A/B and cre too): the growth by panels. Only the stored blocks those rows read
+// carry values. Null: every row.
 // Requires a device.
 std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
     const RunContext& run,
@@ -96,8 +101,20 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
     const GpuBondCtx* src_ctx = nullptr,
     std::size_t stash_cap = 0,
     ShDevice* shd = nullptr,
-    const AbSink* ab_sink = nullptr) {
+    const AbSink* ab_sink = nullptr,
+    const std::vector<char>* out_rows = nullptr) {
     auto parity = [&](int sec) { return (secs[sec].q.n & 1) ? -1.0 : 1.0; };
+    // By panels: the block sectors whose rows reach this call's output rows through some dot.
+    std::vector<char> row_ok;
+    if (out_rows) {
+        row_ok.assign(secs.size(), 0);
+        for (int a = 0; a < 4; ++a)
+            for (int x = 0; x < C.slice[static_cast<std::size_t>(a)].nblocks(); ++x)
+                if ((*out_rows)[static_cast<std::size_t>(
+                        C.slice[static_cast<std::size_t>(a)].ket[static_cast<std::size_t>(x)])])
+                    row_ok[static_cast<std::size_t>(
+                        C.slice[static_cast<std::size_t>(a)].bra[static_cast<std::size_t>(x)])] = 1;
+    }
     // Group the recipe by (family, output operator key). The family tag keeps e.g. S {i,s,0,0} distinct
     // from A {i,0,0,0} in the unified call. keyList is sorted so a chunk is a contiguous range of operators
     // and the grouping is deterministic.
@@ -111,8 +128,9 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
         // and projects only its 2-index share (the K²·M³-dominant grow work). The missing keys
         // come back as empty take()s and the stores stay owned-share (every downstream consumer
         // is ownership-aligned); cre/S/H stay replicated-compute (their inputs are all local).
-        if ((c.family == recipe_code(Fam::A) || c.family == recipe_code(Fam::B) || c.family == recipe_code(Fam::P)
-             || c.family == recipe_code(Fam::Q))
+        if (!out_rows
+            && (c.family == recipe_code(Fam::A) || c.family == recipe_code(Fam::B) || c.family == recipe_code(Fam::P)
+                || c.family == recipe_code(Fam::Q))
             && dist.pair_owner(rules.pair_site(c.key[0], c.key[2]), rules.pair_site(c.key[1], c.key[3])) != dist.rank())
             continue;
         bykey[{c.family, c.key[0], c.key[1], c.key[2], c.key[3]}].push_back(&c);
@@ -132,7 +150,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
     // structure. Only the execution is dropped (see the flattening below). des follows cre — it is
     // the transpose of it, and the transpose of a stub is a stub.
     std::vector<char> structOnly(nop, 0);
-    if (run.comm.size > 1 && cd_distributed(rules, run.comm.size))
+    if (run.comm.size > 1 && cd_distributed(rules, run.comm.size) && !out_rows)
         for (int i = 0; i < nop; ++i)
             if (keyList[i][0] == recipe_code(Fam::Cre) && dist.s_key_owner(keyList[i][1], keyList[i][2]) != dist.rank())
                 structOnly[i] = 1;
@@ -377,6 +395,8 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
         std::unordered_map<const double*, char> seen;
         auto add = [&](const BlockSparseOp& op, int x) {
             const DenseMatrix& m = op.blk[static_cast<std::size_t>(x)];
+            if (m.data().empty() && m.rows() > 0 && m.cols() > 0) // a block without values: rows this call
+                return;                                           // does not read
             const double* p = m.data().data();
             if (seen.emplace(p, 0).second)
                 cb.push_back({p, static_cast<long>(m.data().size()), false, operand_id(op, x)});
@@ -389,12 +409,18 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
             for (int x = 0; x < c.src->nblocks(); ++x)
                 add(*c.src, x);
         }
+        double iso = 0.0;
         for (int b = 0; b < nds; ++b)
             for (int j = 0; j < C.slice[b].nblocks(); ++j) {
                 const OperandHandle h = iso_handle(C, b, j);
-                if (seen.emplace(h.host, 0).second)
+                if (!h.host && h.size > 0) // a block of another rank's kept sector that this call does not read
+                    continue;
+                if (seen.emplace(h.host, 0).second) {
                     cb.push_back(h);
+                    iso += static_cast<double>(h.size) * sizeof(double);
+                }
             }
+        law_add("grow/iso-upload", "B", iso);
         ctx.add(cb);
     }
 
@@ -478,6 +504,8 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
                 const bool tr = c.tr != c.hc_pair;
                 const int ob = tr ? src.ket[x] : src.bra[x];
                 const int ok = tr ? src.bra[x] : src.ket[x];
+                if (out_rows && !row_ok[static_cast<std::size_t>(ob)])
+                    continue; // rows of other panels
                 // Virtual dims (brows/bcols == blk dims for full blocks): a stub A/B source
                 // (host-offload) stores only its diagonal — its real shape must come from the
                 // virtual dims, and its data from the ctx-resident device copy.
@@ -665,6 +693,8 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
                             for (int ip = 0; ip < Ca.nblocks(); ++ip) {
                                 if (Ca.bra[ip] != Pbra)
                                     continue;
+                                if (out_rows && !(*out_rows)[static_cast<std::size_t>(Ca.ket[ip])])
+                                    continue; // output rows of other panels
                                 const int Mbra = Ca.ket[ip], Mket = Pket;
                                 double w = wd;
                                 if (su2) {
@@ -1214,6 +1244,131 @@ std::map<std::array<int, 5>, BlockSparseOp> form_project_all_env_gpu(
 }
 
 namespace {
+
+// The values of block x of a stored operator this rank holds: its host copy, else the device copy the
+// resolver finds (the grow source's A/B stash).
+void stored_block_values(const BlockSparseOp& op, int x, const OperandResolver& res, double* out) {
+    const int r = op.brows(x), c = op.bcols(x);
+    const std::size_t n = static_cast<std::size_t>(r) * static_cast<std::size_t>(c);
+    const std::vector<double>& d = op.blk[static_cast<std::size_t>(x)].data();
+    if (!op.shell() && d.size() == n) {
+        std::copy(d.begin(), d.end(), out);
+        return;
+    }
+    const OperandLoc loc = res.locate(operand_handle(op, x));
+    if (!loc.dev)
+        throw std::runtime_error("grow by panels: a stored block of this rank holds no values");
+    if (!loc.transposed) {
+        gpu_region_download(out, loc.dev, n);
+        return;
+    }
+    std::vector<double> t(n);
+    gpu_region_download(t.data(), loc.dev, n);
+    for (int i = 0; i < r; ++i)
+        for (int j = 0; j < c; ++j)
+            out[static_cast<std::size_t>(i) * c + j] = t[static_cast<std::size_t>(j) * r + i];
+}
+
+// The layout of an operator, its blocks with their dimensions and no values.
+BlockSparseOp dims_only(const BlockSparseOp& op) {
+    BlockSparseOp o;
+    o.bra = op.bra;
+    o.ket = op.ket;
+    o.blk.reserve(op.blk.size());
+    for (int x = 0; x < op.nblocks(); ++x)
+        o.blk.emplace_back(op.brows(x), op.bcols(x), std::vector<double>());
+    return o;
+}
+
+// The layout of the blocks (bra, ket, rows, cols), no values.
+BlockSparseOp dims_of_blocks(const std::vector<std::array<int, 4>>& blocks) {
+    BlockSparseOp o;
+    for (const std::array<int, 4>& b : blocks) {
+        o.bra.push_back(b[0]);
+        o.ket.push_back(b[1]);
+        o.blk.emplace_back(b[2], b[3], std::vector<double>());
+    }
+    return o;
+}
+
+// A structural stub of the blocks (bra, ket, rows, cols).
+BlockSparseOp stub_of_blocks(const std::vector<std::array<int, 4>>& blocks) {
+    BlockSparseOp bs;
+    bs.why = StubWhy::Foreign;
+    for (const std::array<int, 4>& b : blocks) {
+        bs.bra.push_back(b[0]);
+        bs.ket.push_back(b[1]);
+        bs.vrows.push_back(b[2]);
+        bs.vcols.push_back(b[3]);
+        bs.blk.emplace_back(std::min(b[2], b[3]), 1, 0.0);
+    }
+    return bs;
+}
+
+} // namespace
+
+std::vector<std::vector<double>> exchange_doubles(const std::vector<std::vector<double>>& send, const Comm& comm) {
+    const std::size_t up = static_cast<std::size_t>(comm.size);
+    std::vector<std::size_t> one_off(up), one_n(up, 1);
+    for (std::size_t q = 0; q < up; ++q)
+        one_off[q] = q;
+    std::vector<double> sc(up), rc(up);
+    for (std::size_t q = 0; q < up; ++q)
+        sc[q] = static_cast<double>(send[q].size());
+    compop_alltoallv_doubles(sc.data(), one_off, one_n, rc.data(), one_off, one_n, comm);
+    std::vector<std::size_t> so(up), sn(up), ro(up), rn(up);
+    std::vector<double> sb;
+    std::size_t tot = 0;
+    for (std::size_t q = 0; q < up; ++q) {
+        so[q] = sb.size();
+        sn[q] = send[q].size();
+        sb.insert(sb.end(), send[q].begin(), send[q].end());
+        ro[q] = tot;
+        rn[q] = static_cast<std::size_t>(rc[q]);
+        tot += rn[q];
+    }
+    std::vector<double> rb(std::max<std::size_t>(tot, 1));
+    sb.resize(std::max<std::size_t>(sb.size(), 1));
+    compop_alltoallv_doubles_large(sb.data(), so, sn, rb.data(), ro, rn, comm);
+    std::vector<std::vector<double>> out(up);
+    for (std::size_t q = 0; q < up; ++q)
+        out[q].assign(rb.begin() + static_cast<std::ptrdiff_t>(ro[q]),
+                      rb.begin() + static_cast<std::ptrdiff_t>(ro[q] + rn[q]));
+    return out;
+}
+
+namespace {
+
+// op with the blocks of `layout` in its order (zeros where op has none), op's other blocks after them.
+void to_layout(BlockSparseOp& op, const std::vector<std::array<int, 4>>& layout) {
+    std::map<std::array<int, 2>, int> have;
+    for (int b = 0; b < op.nblocks(); ++b)
+        have[{op.bra[static_cast<std::size_t>(b)], op.ket[static_cast<std::size_t>(b)]}] = b;
+    std::vector<char> used(op.blk.size(), 0);
+    BlockSparseOp out;
+    for (const std::array<int, 4>& l : layout) {
+        out.bra.push_back(l[0]);
+        out.ket.push_back(l[1]);
+        const auto it = have.find({l[0], l[1]});
+        if (it == have.end()) {
+            out.blk.emplace_back(l[2], l[3], 0.0);
+            continue;
+        }
+        out.blk.push_back(std::move(op.blk[static_cast<std::size_t>(it->second)]));
+        used[static_cast<std::size_t>(it->second)] = 1;
+    }
+    for (int b = 0; b < op.nblocks(); ++b)
+        if (!used[static_cast<std::size_t>(b)]) {
+            out.bra.push_back(op.bra[static_cast<std::size_t>(b)]);
+            out.ket.push_back(op.ket[static_cast<std::size_t>(b)]);
+            out.blk.push_back(std::move(op.blk[static_cast<std::size_t>(b)]));
+        }
+    op = std::move(out);
+}
+
+} // namespace
+
+namespace {
 // The blocks of S(i, s) over the output sectors os, in the order of the S/H completion's layout: every
 // sector pair (bra, ket) the annihilation of channel s allows, bra-major. Per block: bra, ket, rows,
 // cols.
@@ -1234,6 +1389,106 @@ long kept_s_key_doubles(const SymmetryRules& rules, const std::vector<SecRange>&
     for (const std::array<int, 4>& b : s_key_blocks(rules, out_secs, s))
         n += static_cast<long>(b[2]) * b[3];
     return n;
+}
+
+bool grow_keeps_s_rows(const RunContext& run) {
+    return run.cfg.grow_panels != 0 && run.cfg.s_rows != 0 && run.comm.size > 1 && !run.sym.spin_adapted();
+}
+
+std::vector<int> grow_panel_holders(const BlockC& C, int np) {
+    const int nk = static_cast<int>(C.keptSecs.size());
+    std::vector<double> work(static_cast<std::size_t>(nk), 0.0);
+    for (int a = 0; a < 4; ++a) {
+        const BlockSparseOp& sl = C.slice[static_cast<std::size_t>(a)];
+        for (int x = 0; x < sl.nblocks(); ++x)
+            work[static_cast<std::size_t>(sl.ket[static_cast<std::size_t>(x)])] +=
+                static_cast<double>(sl.blk[static_cast<std::size_t>(x)].rows())
+                * sl.blk[static_cast<std::size_t>(x)].cols();
+    }
+    std::vector<int> order(static_cast<std::size_t>(nk));
+    for (int k = 0; k < nk; ++k)
+        order[static_cast<std::size_t>(k)] = k;
+    std::stable_sort(order.begin(), order.end(), [&](int a, int b) {
+        return work[static_cast<std::size_t>(a)] > work[static_cast<std::size_t>(b)];
+    });
+    std::vector<int> holder(static_cast<std::size_t>(nk), 0);
+    std::vector<double> load(static_cast<std::size_t>(np), 0.0);
+    for (const int k : order) {
+        const int r = static_cast<int>(std::min_element(load.begin(), load.end()) - load.begin());
+        holder[static_cast<std::size_t>(k)] = r;
+        load[static_cast<std::size_t>(r)] += work[static_cast<std::size_t>(k)];
+    }
+    return holder;
+}
+
+void hold_s_rows(const RunContext& run, RenormBlock& X, std::vector<int> holders) {
+    const SymmetryRules& rules = run.sym;
+    const Distribution& dist = run.dist;
+    const int me = run.comm.rank;
+    const std::size_t up = static_cast<std::size_t>(run.comm.size);
+    const int n1 = n_one_channels(rules);
+    std::vector<std::vector<std::array<int, 4>>> lay(static_cast<std::size_t>(n1));
+    for (int sp = 0; sp < n1; ++sp)
+        lay[static_cast<std::size_t>(sp)] = s_key_blocks(rules, X.secs, sp);
+    // the block (bra, ket) of op, -1 if it has none
+    const auto block_of = [](const BlockSparseOp& op) {
+        std::map<std::array<int, 2>, int> at;
+        for (int x = 0; x < op.nblocks(); ++x)
+            at[{op.bra[static_cast<std::size_t>(x)], op.ket[static_cast<std::size_t>(x)]}] = x;
+        return at;
+    };
+    // per key in the store's order and per block of its layout: from the key's owner to the holder of the row sector
+    std::vector<std::vector<double>> send(up);
+    for (const auto& [k, op] : X.S.m) {
+        if (dist.s_key_owner(k[0], k[1]) != me)
+            continue;
+        const std::map<std::array<int, 2>, int> at = block_of(op);
+        for (const std::array<int, 4>& b : lay[static_cast<std::size_t>(k[1])]) {
+            const int q = holders[static_cast<std::size_t>(b[0])];
+            if (q == me)
+                continue;
+            std::vector<double>& v = send[static_cast<std::size_t>(q)];
+            const auto it = at.find({b[0], b[1]});
+            if (it == at.end())
+                v.insert(v.end(), static_cast<std::size_t>(b[2]) * static_cast<std::size_t>(b[3]), 0.0);
+            else
+                v.insert(v.end(),
+                         op.blk[static_cast<std::size_t>(it->second)].data().begin(),
+                         op.blk[static_cast<std::size_t>(it->second)].data().end());
+        }
+    }
+    const std::vector<std::vector<double>> got = exchange_doubles(send, run.comm);
+    std::vector<std::size_t> pos(up, 0);
+    for (auto& [k, op] : X.S.m) {
+        const int ow = dist.s_key_owner(k[0], k[1]);
+        const std::map<std::array<int, 2>, int> at = ow == me ? block_of(op) : std::map<std::array<int, 2>, int>();
+        BlockSparseOp held;
+        held.id = std::move(op.id);
+        for (const std::array<int, 4>& b : lay[static_cast<std::size_t>(k[1])]) {
+            if (holders[static_cast<std::size_t>(b[0])] != me)
+                continue;
+            held.bra.push_back(b[0]);
+            held.ket.push_back(b[1]);
+            if (ow != me) {
+                const std::vector<double>& v = got[static_cast<std::size_t>(ow)];
+                std::size_t& o = pos[static_cast<std::size_t>(ow)];
+                const std::size_t n = static_cast<std::size_t>(b[2]) * static_cast<std::size_t>(b[3]);
+                held.blk.emplace_back(b[2],
+                                      b[3],
+                                      std::vector<double>(v.begin() + static_cast<std::ptrdiff_t>(o),
+                                                          v.begin() + static_cast<std::ptrdiff_t>(o + n)));
+                o += n;
+                continue;
+            }
+            const auto it = at.find({b[0], b[1]});
+            if (it == at.end())
+                held.blk.emplace_back(b[2], b[3], 0.0);
+            else
+                held.blk.push_back(std::move(op.blk[static_cast<std::size_t>(it->second)]));
+        }
+        op = std::move(held);
+    }
+    X.s_rows = std::move(holders);
 }
 
 std::map<std::array<int, 2>, BlockSparseOp> project_kept_s(const RunContext& run,
@@ -1351,7 +1606,196 @@ std::map<std::array<int, 2>, BlockSparseOp> project_kept_s(const RunContext& run
             a.assign(static_cast<std::size_t>(klen[static_cast<std::size_t>(k[1])]), 0.0);
             flat_into(k, a.data());
         }
-    if (split && np > 1) {
+    if (split && np > 1 && run.cfg.grow_s_rs != 0) {
+        // The holders of a key sum its projections by a reduce-scatter: holder j of p (in rank order) sums
+        // the j-th of p equal chunks of the key's flat layout over the holders in rank order, then sends
+        // the sum to the key's owner, which lays the chunks side by side. A rank so sends and receives
+        // about the size of the keys it holds parts of, whatever the parts per key. Batches of whole keys
+        // keep every rank's send and receive volume of either exchange within the budget; every rank cuts
+        // the same batches from the shared split.
+        struct RsKey {
+            int q = 0, owner = 0;
+            std::vector<int> h;
+            long len = 0;
+            long lo(int j) const { return len * j / static_cast<long>(h.size()); }
+            long size(int j) const { return lo(j + 1) - lo(j); }
+        };
+        std::vector<RsKey> rk;
+        for (std::size_t q = 0; q < keys.size(); ++q) {
+            RsKey k;
+            k.q = static_cast<int>(q);
+            k.owner = dist.s_key_owner(keys[q][0], keys[q][1]);
+            k.h = holders(keys[q]);
+            k.len = klen[static_cast<std::size_t>(keys[q][1])];
+            if (k.h.size() == 1 && k.h[0] == k.owner)
+                continue; // the owner holds the key whole
+            rk.push_back(std::move(k));
+        }
+        const long budget = std::max(run.mem.comps_slab_budget(), 1L);
+        const std::size_t P = static_cast<std::size_t>(np);
+        CProfScope _x("grow/s_parts");
+        std::size_t b0 = 0;
+        while (b0 < rk.size()) {
+            // per rank: doubles sent and received in the reduce-scatter and in the gather
+            std::vector<long> vol(4 * P, 0);
+            std::size_t b1 = b0;
+            while (b1 < rk.size()) {
+                // the key's additions: holder j sends the other chunks and receives p − 1 of its own,
+                // and sends its sum to the owner unless it is the owner
+                const RsKey& k = rk[b1];
+                const int p = static_cast<int>(k.h.size());
+                std::vector<std::pair<std::size_t, long>> add;
+                for (int j = 0; j < p; ++j) {
+                    const std::size_t hj = static_cast<std::size_t>(k.h[static_cast<std::size_t>(j)]);
+                    add.push_back({4 * hj, k.len - k.size(j)});
+                    add.push_back({4 * hj + 1, (p - 1) * k.size(j)});
+                    if (k.h[static_cast<std::size_t>(j)] != k.owner) {
+                        add.push_back({4 * hj + 2, k.size(j)});
+                        add.push_back({4 * static_cast<std::size_t>(k.owner) + 3, k.size(j)});
+                    }
+                }
+                for (const auto& [at, n] : add)
+                    vol[at] += n;
+                bool over = false;
+                for (const auto& [at, n] : add)
+                    over = over || vol[at] > budget;
+                if (b1 > b0 && over) {
+                    for (const auto& [at, n] : add)
+                        vol[at] -= n;
+                    break;
+                }
+                ++b1;
+            }
+            // this rank's place among a key's holders, -1 if none
+            auto place_of = [&](const RsKey& k) {
+                const auto it = std::lower_bound(k.h.begin(), k.h.end(), me);
+                return it != k.h.end() && *it == me ? static_cast<int>(it - k.h.begin()) : -1;
+            };
+            // this rank's projection of every key of the batch it holds
+            std::map<std::size_t, std::vector<double>> flat;
+            for (std::size_t b = b0; b < b1; ++b)
+                if (place_of(rk[b]) >= 0) {
+                    std::vector<double>& f = flat[b];
+                    f.assign(static_cast<std::size_t>(rk[b].len), 0.0);
+                    flat_into(keys[static_cast<std::size_t>(rk[b].q)], f.data());
+                }
+            // The reduce-scatter: by peer, the batch's keys in order, the peer's chunk of this rank's
+            // projection; received, this rank's chunk of the peer's.
+            std::vector<std::size_t> soff(P, 0), sn(P, 0), roff(P, 0), rn(P, 0);
+            for (std::size_t b = b0; b < b1; ++b) {
+                const int mine = place_of(rk[b]);
+                if (mine < 0)
+                    continue;
+                for (int j = 0; j < static_cast<int>(rk[b].h.size()); ++j)
+                    if (j != mine) {
+                        const std::size_t peer = static_cast<std::size_t>(rk[b].h[static_cast<std::size_t>(j)]);
+                        sn[peer] += static_cast<std::size_t>(rk[b].size(j));
+                        rn[peer] += static_cast<std::size_t>(rk[b].size(mine));
+                    }
+            }
+            std::size_t st = 0, rt = 0;
+            for (std::size_t p = 0; p < P; ++p) {
+                soff[p] = st;
+                roff[p] = rt;
+                st += sn[p];
+                rt += rn[p];
+            }
+            std::vector<double> sbuf(std::max<std::size_t>(st, 1), 0.0), rbuf(std::max<std::size_t>(rt, 1), 0.0);
+            // per key of the batch and holder: where its chunk of this rank's share starts in rbuf
+            std::map<std::pair<std::size_t, int>, std::size_t> got;
+            {
+                std::vector<std::size_t> sat = soff, rat = roff;
+                for (std::size_t b = b0; b < b1; ++b) {
+                    const int mine = place_of(rk[b]);
+                    if (mine < 0)
+                        continue;
+                    const std::vector<double>& f = flat.at(b);
+                    for (int j = 0; j < static_cast<int>(rk[b].h.size()); ++j) {
+                        if (j == mine)
+                            continue;
+                        const std::size_t peer = static_cast<std::size_t>(rk[b].h[static_cast<std::size_t>(j)]);
+                        std::copy(f.begin() + rk[b].lo(j), f.begin() + rk[b].lo(j + 1), sbuf.begin() + sat[peer]);
+                        sat[peer] += static_cast<std::size_t>(rk[b].size(j));
+                        got[{b, j}] = rat[peer];
+                        rat[peer] += static_cast<std::size_t>(rk[b].size(mine));
+                    }
+                }
+            }
+            compop_alltoallv_doubles_large(sbuf.data(), soff, sn, rbuf.data(), roff, rn, run.comm);
+            // This rank's chunk of every key it holds, summed over the holders in rank order.
+            std::map<std::size_t, std::vector<double>> sum;
+            for (std::size_t b = b0; b < b1; ++b) {
+                const int mine = place_of(rk[b]);
+                if (mine < 0)
+                    continue;
+                const std::vector<double>& f = flat.at(b);
+                std::vector<double>& a = sum[b];
+                a.assign(static_cast<std::size_t>(rk[b].size(mine)), 0.0);
+                for (int j = 0; j < static_cast<int>(rk[b].h.size()); ++j) {
+                    const double* x = j == mine ? f.data() + rk[b].lo(mine) : rbuf.data() + got.at({b, j});
+                    for (std::size_t e = 0; e < a.size(); ++e)
+                        a[e] += x[e];
+                }
+            }
+            // The gather: every holder but the owner sends its summed chunk to the key's owner.
+            std::fill(sn.begin(), sn.end(), 0);
+            std::fill(rn.begin(), rn.end(), 0);
+            for (std::size_t b = b0; b < b1; ++b) {
+                const RsKey& k = rk[b];
+                const int mine = place_of(k);
+                if (mine >= 0 && me != k.owner)
+                    sn[static_cast<std::size_t>(k.owner)] += static_cast<std::size_t>(k.size(mine));
+                if (me == k.owner)
+                    for (int j = 0; j < static_cast<int>(k.h.size()); ++j)
+                        if (k.h[static_cast<std::size_t>(j)] != me)
+                            rn[static_cast<std::size_t>(k.h[static_cast<std::size_t>(j)])] +=
+                                static_cast<std::size_t>(k.size(j));
+            }
+            st = rt = 0;
+            for (std::size_t p = 0; p < P; ++p) {
+                soff[p] = st;
+                roff[p] = rt;
+                st += sn[p];
+                rt += rn[p];
+            }
+            sbuf.assign(std::max<std::size_t>(st, 1), 0.0);
+            rbuf.assign(std::max<std::size_t>(rt, 1), 0.0);
+            {
+                std::vector<std::size_t> sat = soff;
+                for (std::size_t b = b0; b < b1; ++b) {
+                    const RsKey& k = rk[b];
+                    const int mine = place_of(k);
+                    if (mine < 0 || me == k.owner)
+                        continue;
+                    const std::vector<double>& a = sum.at(b);
+                    std::copy(a.begin(), a.end(), sbuf.begin() + sat[static_cast<std::size_t>(k.owner)]);
+                    sat[static_cast<std::size_t>(k.owner)] += a.size();
+                }
+            }
+            compop_alltoallv_doubles_large(sbuf.data(), soff, sn, rbuf.data(), roff, rn, run.comm);
+            // The owner lays the chunks side by side, in the order its peers sent them.
+            std::vector<std::size_t> rat = roff;
+            for (std::size_t b = b0; b < b1; ++b) {
+                const RsKey& k = rk[b];
+                if (me != k.owner)
+                    continue;
+                std::vector<double>& a = acc.at(keys[static_cast<std::size_t>(k.q)]);
+                for (int j = 0; j < static_cast<int>(k.h.size()); ++j) {
+                    const int h = k.h[static_cast<std::size_t>(j)];
+                    const double* x = nullptr;
+                    if (h == me)
+                        x = sum.at(b).data();
+                    else {
+                        x = rbuf.data() + rat[static_cast<std::size_t>(h)];
+                        rat[static_cast<std::size_t>(h)] += static_cast<std::size_t>(k.size(j));
+                    }
+                    std::copy(x, x + k.size(j), a.begin() + k.lo(j));
+                }
+            }
+            b0 = b1;
+        }
+    }
+    else if (split && np > 1) {
         // The messages: every holder of a key but its owner sends its projection to the owner. Batches of
         // whole keys keep each rank's send and receive volume of one exchange within the budget; every
         // rank cuts the same batches from the shared split.
@@ -1466,6 +1910,560 @@ std::map<std::array<int, 2>, BlockSparseOp> project_kept_s(const RunContext& run
         }
         out[k] = std::move(bs);
     }
+    return out;
+}
+
+std::map<std::array<int, 5>, BlockSparseOp> form_project_panels_gpu(const RunContext& run,
+                                                                    const RenormBlock& X,
+                                                                    int p,
+                                                                    const Integrals& ints,
+                                                                    const std::vector<int>& externals,
+                                                                    const BlockC& C,
+                                                                    bool sysSide,
+                                                                    const GpuBondCtx* src_ctx,
+                                                                    ShDevice& shd) {
+    const SymmetryRules& rules = run.sym;
+    const Distribution& dist = run.dist;
+    const Comm& comm = run.comm;
+    const int np = comm.size, me = comm.rank;
+    const std::size_t up = static_cast<std::size_t>(np);
+    const int nk = static_cast<int>(C.keptSecs.size()), nx = static_cast<int>(X.secs.size());
+    const int n1 = n_one_channels(rules);
+
+    // The panels: each kept sector to a rank by the panel rule (grow_panel_holders).
+    std::vector<int> panel_of;
+    std::vector<char> mine(static_cast<std::size_t>(nk), 0);
+    std::vector<std::vector<int>> readers(static_cast<std::size_t>(nx)); // per block sector: the ranks reading its rows
+    {
+        CProfScope _pp("grow/panel-plan");
+        panel_of = grow_panel_holders(C, np);
+        for (int k = 0; k < nk; ++k)
+            mine[static_cast<std::size_t>(k)] = panel_of[static_cast<std::size_t>(k)] == me ? 1 : 0;
+        for (int a = 0; a < 4; ++a) {
+            const BlockSparseOp& sl = C.slice[static_cast<std::size_t>(a)];
+            for (int x = 0; x < sl.nblocks(); ++x)
+                readers[static_cast<std::size_t>(sl.bra[static_cast<std::size_t>(x)])].push_back(
+                    panel_of[static_cast<std::size_t>(sl.ket[static_cast<std::size_t>(x)])]);
+        }
+        for (std::vector<int>& r : readers) {
+            std::sort(r.begin(), r.end());
+            r.erase(std::unique(r.begin(), r.end()), r.end());
+        }
+    }
+
+    // The source view Xv: every stored operator of X with its layout (the A/B of every rank: their
+    // layouts gathered from their owners), the values of the rows this rank reads filled in below.
+    RenormBlock Xv;
+    Xv.id = issue_block_id(sysSide ? 'L' : 'R', -1);
+    Xv.e.orbs = X.e.orbs;
+    Xv.e.dim = X.e.dim;
+    Xv.qn = X.qn;
+    Xv.setbasis();
+    Xv.cre.resize(X.cre.size());
+    Xv.des.resize(X.des.size());
+    for (std::size_t a = 0; a < X.cre.size(); ++a)
+        for (int sp = 0; sp < 2; ++sp) {
+            Xv.cre[a][static_cast<std::size_t>(sp)] = dims_only(X.cre[a][static_cast<std::size_t>(sp)]);
+            if (a < X.des.size())
+                Xv.des[a][static_cast<std::size_t>(sp)] = dims_only(X.des[a][static_cast<std::size_t>(sp)]);
+        }
+    // S with its rows divided (s_rows): every rank holds the rows of its sectors of the Δq-allowed layout
+    const std::vector<int>* xs = X.s_rows.empty() ? nullptr : &X.s_rows;
+    for (const auto& kv : X.S.m)
+        Xv.S.m[kv.first] = xs ? dims_of_blocks(s_key_blocks(rules, X.secs, kv.first[1])) : dims_only(kv.second);
+    Xv.H = dims_only(X.H);
+    {
+        CProfScope _l("grow/panel-layouts");
+        // this rank's A/B pairs: family, key, blocks (bra, ket, rows, cols)
+        std::vector<double> lay;
+        for (int fam = 0; fam < 2; ++fam)
+            for (const auto& kv : (fam ? X.B : X.A).m) {
+                if (dist.pair_key_owner(kv.first) != me)
+                    continue;
+                const BlockSparseOp& op = kv.second;
+                lay.insert(lay.end(),
+                           {static_cast<double>(fam),
+                            static_cast<double>(kv.first[0]),
+                            static_cast<double>(kv.first[1]),
+                            static_cast<double>(kv.first[2]),
+                            static_cast<double>(kv.first[3]),
+                            static_cast<double>(op.nblocks())});
+                for (int x = 0; x < op.nblocks(); ++x)
+                    lay.insert(lay.end(),
+                               {static_cast<double>(op.bra[static_cast<std::size_t>(x)]),
+                                static_cast<double>(op.ket[static_cast<std::size_t>(x)]),
+                                static_cast<double>(op.brows(x)),
+                                static_cast<double>(op.bcols(x))});
+            }
+        const std::vector<std::vector<double>> got = exchange_doubles(std::vector<std::vector<double>>(up, lay), comm);
+        for (const std::vector<double>& v : got)
+            for (std::size_t at = 0; at < v.size();) {
+                const int fam = static_cast<int>(v[at]);
+                const std::array<int, 4> key{static_cast<int>(v[at + 1]),
+                                             static_cast<int>(v[at + 2]),
+                                             static_cast<int>(v[at + 3]),
+                                             static_cast<int>(v[at + 4])};
+                const int nb = static_cast<int>(v[at + 5]);
+                at += 6;
+                BlockSparseOp op;
+                for (int x = 0; x < nb; ++x, at += 4) {
+                    op.bra.push_back(static_cast<int>(v[at]));
+                    op.ket.push_back(static_cast<int>(v[at + 1]));
+                    op.blk.emplace_back(static_cast<int>(v[at + 2]),
+                                        static_cast<int>(v[at + 3]),
+                                        std::vector<double>());
+                }
+                (fam ? Xv.B : Xv.A).m[key] = std::move(op);
+            }
+    }
+    seal_ids(Xv);
+
+    // The recipe of every output over the view (every rank's keys), and the ranks each source block
+    // reaches: the readers of the block sector its rows feed (the transposed sources by their columns).
+    const BSBlock bx = bs_block(Xv);
+    std::vector<SContrib> recipe;
+    std::vector<DenseMatrix> dots;
+    {
+        CProfScope _r("grow/recipe");
+        comp_grow_recipe(run, Xv, p, ints, externals, bx, sysSide, recipe, dots, false, true, /*owned=*/false);
+    }
+    std::map<const BlockSparseOp*, std::vector<std::vector<int>>> need; // per source and block: its readers
+    for (const SContrib& c : recipe) {
+        std::vector<std::vector<int>>& nv = need[c.src];
+        nv.resize(static_cast<std::size_t>(c.src->nblocks()));
+        const bool tr = c.tr != c.hc_pair;
+        for (int x = 0; x < c.src->nblocks(); ++x) {
+            const int ob = tr ? c.src->ket[static_cast<std::size_t>(x)] : c.src->bra[static_cast<std::size_t>(x)];
+            for (const int r : readers[static_cast<std::size_t>(ob)])
+                nv[static_cast<std::size_t>(x)].push_back(r);
+        }
+    }
+    for (auto& [op, nv] : need)
+        for (std::vector<int>& r : nv) {
+            std::sort(r.begin(), r.end());
+            r.erase(std::unique(r.begin(), r.end()), r.end());
+        }
+
+    // The stored operators in one order every rank enumerates, each with its owner (-1: every rank
+    // holds it; rows: the owner of a block is the holder of its row sector, by_ket: of its column sector,
+    // the values the transpose of the held block) and the operator of X that holds the values on the owner.
+    struct Src {
+        BlockSparseOp* view;
+        const BlockSparseOp* held;
+        int owner;
+        const std::vector<int>* rows = nullptr;
+        bool by_ket = false;
+    };
+    const auto owner_at = [](const Src& sc, int x) {
+        if (!sc.rows)
+            return sc.owner;
+        const std::vector<int>& side = sc.by_ket ? sc.view->ket : sc.view->bra;
+        return (*sc.rows)[static_cast<std::size_t>(side[static_cast<std::size_t>(x)])];
+    };
+    std::vector<Src> srcs;
+    // cre divided by rows (cd_rows): a cre block from the holder of its row sector, a des block, the
+    // transpose of a cre block, from the holder of its column sector
+    const bool xcr = !X.cre_rows.empty();
+    for (std::size_t a = 0; a < X.cre.size(); ++a)
+        for (int sp = 0; sp < 2; ++sp) {
+            if (xcr) {
+                const BlockSparseOp* held = &X.cre_rows[a][static_cast<std::size_t>(sp)];
+                srcs.push_back({&Xv.cre[a][static_cast<std::size_t>(sp)], held, -1, &X.s_rows});
+                if (a < X.des.size())
+                    srcs.push_back({&Xv.des[a][static_cast<std::size_t>(sp)], held, -1, &X.s_rows, true});
+                continue;
+            }
+            const int ow = dist.owner(X.cre[a][static_cast<std::size_t>(sp)].id.get());
+            srcs.push_back({&Xv.cre[a][static_cast<std::size_t>(sp)], &X.cre[a][static_cast<std::size_t>(sp)], ow});
+            if (a < X.des.size())
+                srcs.push_back({&Xv.des[a][static_cast<std::size_t>(sp)], &X.des[a][static_cast<std::size_t>(sp)], ow});
+        }
+    for (auto& kv : Xv.S.m)
+        srcs.push_back({&kv.second, &X.S.m.at(kv.first), dist.s_key_owner(kv.first[0], kv.first[1]), xs});
+    srcs.push_back({&Xv.H, &X.H, -1});
+    for (int fam = 0; fam < 2; ++fam)
+        for (auto& kv : (fam ? Xv.B : Xv.A).m) {
+            const auto& held = (fam ? X.B : X.A).m;
+            const auto it = held.find(kv.first);
+            const int ow = dist.pair_key_owner(kv.first);
+            srcs.push_back({&kv.second, ow == me && it != held.end() ? &it->second : nullptr, ow});
+        }
+
+    // The values: the owners send the blocks each rank reads, in the order above; an operator every
+    // rank holds is copied here.
+    double src_in = 0.0;
+    {
+        CProfScope _s("grow/panel-src");
+        const OperandResolver res(src_ctx);
+        std::vector<std::vector<double>> send(up);
+        for (const Src& sc : srcs) {
+            const auto ni = need.find(sc.view);
+            if (ni == need.end())
+                continue;
+            // the held blocks of divided rows by their sector pair
+            std::map<std::array<int, 2>, int> held_at;
+            if (sc.rows)
+                for (int b = 0; b < sc.held->nblocks(); ++b)
+                    held_at[{sc.held->bra[static_cast<std::size_t>(b)], sc.held->ket[static_cast<std::size_t>(b)]}] = b;
+            for (int x = 0; x < sc.view->nblocks(); ++x) {
+                const std::vector<int>& rs = ni->second[static_cast<std::size_t>(x)];
+                if (rs.empty())
+                    continue;
+                const int r = sc.view->brows(x), c = sc.view->bcols(x);
+                const std::size_t n = static_cast<std::size_t>(r) * static_cast<std::size_t>(c);
+                const int ow = owner_at(sc, x);
+                const bool here = ow < 0 || ow == me;
+                if (!here)
+                    continue;
+                if (!sc.held)
+                    throw std::runtime_error("grow by panels: an owned A/B pair is missing on its owner");
+                int hx = x;
+                if (sc.rows) {
+                    const int bra = sc.view->bra[static_cast<std::size_t>(x)],
+                              ket = sc.view->ket[static_cast<std::size_t>(x)];
+                    const auto it =
+                        held_at.find(sc.by_ket ? std::array<int, 2>{ket, bra} : std::array<int, 2>{bra, ket});
+                    if (it == held_at.end())
+                        throw std::runtime_error(
+                            "grow by panels: a block of the divided rows is missing on its holder");
+                    hx = it->second;
+                }
+                std::vector<double> v(n);
+                if (n && !sc.by_ket)
+                    stored_block_values(*sc.held, hx, res, v.data());
+                else if (n) { // the held cre block (c × r), transposed
+                    std::vector<double> t(n);
+                    stored_block_values(*sc.held, hx, res, t.data());
+                    for (int i = 0; i < r; ++i)
+                        for (int j = 0; j < c; ++j)
+                            v[static_cast<std::size_t>(i) * c + j] = t[static_cast<std::size_t>(j) * r + i];
+                }
+                if (ow < 0) { // every rank holds it: this rank's own reads
+                    if (std::binary_search(rs.begin(), rs.end(), me))
+                        sc.view->blk[static_cast<std::size_t>(x)] = DenseMatrix(r, c, std::move(v));
+                    continue;
+                }
+                for (const int q : rs) {
+                    if (q == me)
+                        continue;
+                    send[static_cast<std::size_t>(q)].insert(send[static_cast<std::size_t>(q)].end(),
+                                                             v.begin(),
+                                                             v.end());
+                }
+                if (std::binary_search(rs.begin(), rs.end(), me))
+                    sc.view->blk[static_cast<std::size_t>(x)] = DenseMatrix(r, c, std::move(v));
+            }
+        }
+        const std::vector<std::vector<double>> got = exchange_doubles(send, comm);
+        std::vector<std::size_t> at(up, 0);
+        for (const Src& sc : srcs) {
+            if (!sc.rows && (sc.owner < 0 || sc.owner == me))
+                continue;
+            const auto ni = need.find(sc.view);
+            if (ni == need.end())
+                continue;
+            for (int x = 0; x < sc.view->nblocks(); ++x) {
+                const std::vector<int>& rs = ni->second[static_cast<std::size_t>(x)];
+                if (!std::binary_search(rs.begin(), rs.end(), me))
+                    continue;
+                const int ow = owner_at(sc, x);
+                if (ow == me)
+                    continue;
+                const std::vector<double>& v = got[static_cast<std::size_t>(ow)];
+                std::size_t& o = at[static_cast<std::size_t>(ow)];
+                const int r = sc.view->brows(x), c = sc.view->bcols(x);
+                const std::size_t n = static_cast<std::size_t>(r) * static_cast<std::size_t>(c);
+                sc.view->blk[static_cast<std::size_t>(x)] =
+                    DenseMatrix(r,
+                                c,
+                                std::vector<double>(v.begin() + static_cast<std::ptrdiff_t>(o),
+                                                    v.begin() + static_cast<std::ptrdiff_t>(o + n)));
+                o += n;
+                src_in += static_cast<double>(n) * sizeof(double);
+            }
+        }
+    }
+    law_add("grow/panel-src", "B", src_in);
+
+    // The isometry: this rank's kept sectors (the bra side) and those its sources' columns reach (the
+    // ket side).
+    std::vector<char> want(static_cast<std::size_t>(nk), 0);
+    for (int k = 0; k < nk; ++k)
+        want[static_cast<std::size_t>(k)] = mine[static_cast<std::size_t>(k)];
+    {
+        std::vector<char> cols(static_cast<std::size_t>(nx), 0);
+        for (const SContrib& c : recipe) {
+            const bool tr = c.tr != c.hc_pair;
+            const std::vector<std::vector<int>>& nv = need.at(c.src);
+            for (int x = 0; x < c.src->nblocks(); ++x)
+                if (std::binary_search(nv[static_cast<std::size_t>(x)].begin(),
+                                       nv[static_cast<std::size_t>(x)].end(),
+                                       me))
+                    cols[static_cast<std::size_t>(tr ? c.src->bra[static_cast<std::size_t>(x)]
+                                                     : c.src->ket[static_cast<std::size_t>(x)])] = 1;
+        }
+        for (int a = 0; a < 4; ++a) {
+            const BlockSparseOp& sl = C.slice[static_cast<std::size_t>(a)];
+            for (int x = 0; x < sl.nblocks(); ++x)
+                if (cols[static_cast<std::size_t>(sl.bra[static_cast<std::size_t>(x)])])
+                    want[static_cast<std::size_t>(sl.ket[static_cast<std::size_t>(x)])] = 1;
+        }
+    }
+    const BlockC Cv = C.part() ? iso_view(C, &want, comm) : BlockC();
+    std::map<std::array<int, 5>, BlockSparseOp> R;
+    {
+        CProfScope _r("grow/release_mv");
+        gpu_bs_release_matvec_buffers();
+    }
+    R = form_and_project_facs_gpu(run,
+                                  recipe,
+                                  dots,
+                                  bx.secs,
+                                  C.part() ? Cv : C,
+                                  nullptr,
+                                  nullptr,
+                                  nullptr,
+                                  0,
+                                  nullptr,
+                                  nullptr,
+                                  &mine);
+    recipe.clear();
+
+    // The projected rows to the owners of the outputs: A/B to their pair owners, cre and S to their
+    // S-key owners (with s_rows S stays here, with cd_rows also cre), H to every rank. Per key: family,
+    // key, blocks; per block bra, ket, rows, cols, values.
+    const bool keep_s = grow_keeps_s_rows(run);
+    const bool keep_cre = keep_s && run.cfg.cd_rows != 0;
+    double out_sent = 0.0;
+    std::map<std::array<int, 5>, BlockSparseOp> whole, cre_here;
+    if (keep_s)
+        for (auto it = R.begin(); it != R.end();)
+            if (it->first[0] == recipe_code(Fam::S)) {
+                whole[it->first] = std::move(it->second);
+                it = R.erase(it);
+            }
+            else if (keep_cre && it->first[0] == recipe_code(Fam::Cre)) {
+                cre_here[it->first] = std::move(it->second);
+                it = R.erase(it);
+            }
+            else {
+                ++it;
+            }
+    {
+        CProfScope _o("grow/panel-out");
+        std::vector<std::vector<double>> send(up);
+        auto put = [&](std::vector<double>& v, const std::array<int, 5>& k, const BlockSparseOp& op) {
+            v.insert(v.end(),
+                     {static_cast<double>(k[0]),
+                      static_cast<double>(k[1]),
+                      static_cast<double>(k[2]),
+                      static_cast<double>(k[3]),
+                      static_cast<double>(k[4]),
+                      static_cast<double>(op.nblocks())});
+            for (int x = 0; x < op.nblocks(); ++x) {
+                const DenseMatrix& m = op.blk[static_cast<std::size_t>(x)];
+                v.insert(v.end(),
+                         {static_cast<double>(op.bra[static_cast<std::size_t>(x)]),
+                          static_cast<double>(op.ket[static_cast<std::size_t>(x)]),
+                          static_cast<double>(m.rows()),
+                          static_cast<double>(m.cols())});
+                v.insert(v.end(), m.data().begin(), m.data().end());
+            }
+        };
+        for (const auto& [k, op] : R) {
+            if (op.nblocks() == 0)
+                continue;
+            std::vector<int> to;
+            if (k[0] == recipe_code(Fam::H))
+                for (int q = 0; q < np; ++q)
+                    to.push_back(q);
+            else if (k[0] == recipe_code(Fam::A) || k[0] == recipe_code(Fam::B))
+                to.push_back(dist.pair_owner(rules.pair_site(k[1], k[3]), rules.pair_site(k[2], k[4])));
+            else
+                to.push_back(dist.s_key_owner(k[1], k[2]));
+            for (const int q : to) {
+                const std::size_t before = send[static_cast<std::size_t>(q)].size();
+                put(send[static_cast<std::size_t>(q)], k, op);
+                if (q != me)
+                    out_sent += static_cast<double>(send[static_cast<std::size_t>(q)].size() - before) * sizeof(double);
+            }
+        }
+        R.clear();
+        const std::vector<std::vector<double>> got = exchange_doubles(send, comm);
+        for (const std::vector<double>& v : got)
+            for (std::size_t at = 0; at < v.size();) {
+                const std::array<int, 5> k{static_cast<int>(v[at]),
+                                           static_cast<int>(v[at + 1]),
+                                           static_cast<int>(v[at + 2]),
+                                           static_cast<int>(v[at + 3]),
+                                           static_cast<int>(v[at + 4])};
+                const int nb = static_cast<int>(v[at + 5]);
+                at += 6;
+                BlockSparseOp& op = whole[k];
+                for (int x = 0; x < nb; ++x) {
+                    const int br = static_cast<int>(v[at]), kt = static_cast<int>(v[at + 1]);
+                    const int r = static_cast<int>(v[at + 2]), c = static_cast<int>(v[at + 3]);
+                    at += 4;
+                    const std::size_t n = static_cast<std::size_t>(r) * static_cast<std::size_t>(c);
+                    op.bra.push_back(br);
+                    op.ket.push_back(kt);
+                    op.blk.emplace_back(r,
+                                        c,
+                                        std::vector<double>(v.begin() + static_cast<std::ptrdiff_t>(at),
+                                                            v.begin() + static_cast<std::ptrdiff_t>(at + n)));
+                    at += n;
+                }
+            }
+        // a block comes from one panel: the blocks in (bra, ket) order
+        for (auto& [k, op] : whole) {
+            std::vector<int> ord(static_cast<std::size_t>(op.nblocks()));
+            for (int x = 0; x < op.nblocks(); ++x)
+                ord[static_cast<std::size_t>(x)] = x;
+            std::sort(ord.begin(), ord.end(), [&](int a, int b) {
+                return std::make_pair(op.bra[static_cast<std::size_t>(a)], op.ket[static_cast<std::size_t>(a)])
+                       < std::make_pair(op.bra[static_cast<std::size_t>(b)], op.ket[static_cast<std::size_t>(b)]);
+            });
+            BlockSparseOp s2;
+            for (const int x : ord) {
+                s2.bra.push_back(op.bra[static_cast<std::size_t>(x)]);
+                s2.ket.push_back(op.ket[static_cast<std::size_t>(x)]);
+                s2.blk.push_back(std::move(op.blk[static_cast<std::size_t>(x)]));
+            }
+            op = std::move(s2);
+        }
+    }
+    law_add("grow/panel-out", "B", out_sent);
+
+    // a block in (bra, ket) order
+    const auto by_sectors = [](BlockSparseOp& op) {
+        std::vector<int> ord(static_cast<std::size_t>(op.nblocks()));
+        for (int x = 0; x < op.nblocks(); ++x)
+            ord[static_cast<std::size_t>(x)] = x;
+        std::sort(ord.begin(), ord.end(), [&](int a, int b) {
+            return std::make_pair(op.bra[static_cast<std::size_t>(a)], op.ket[static_cast<std::size_t>(a)])
+                   < std::make_pair(op.bra[static_cast<std::size_t>(b)], op.ket[static_cast<std::size_t>(b)]);
+        });
+        BlockSparseOp s2;
+        for (const int x : ord) {
+            s2.bra.push_back(op.bra[static_cast<std::size_t>(x)]);
+            s2.ket.push_back(op.ket[static_cast<std::size_t>(x)]);
+            s2.blk.push_back(std::move(op.blk[static_cast<std::size_t>(x)]));
+        }
+        op = std::move(s2);
+    };
+    // cre: the owners' layouts to every rank, the other ranks' cre as stubs of them; with cd_rows every
+    // rank's rows' layouts to every rank, and on every rank the cre as a stub of their union.
+    std::map<std::array<int, 5>, BlockSparseOp> out;
+    if (keep_cre) {
+        CProfScope _c("grow/panel-layouts");
+        std::vector<double> lay;
+        for (auto& [k, op] : cre_here) {
+            by_sectors(op);
+            if (op.nblocks() == 0)
+                continue;
+            lay.insert(lay.end(),
+                       {static_cast<double>(k[1]), static_cast<double>(k[2]), static_cast<double>(op.nblocks())});
+            for (int x = 0; x < op.nblocks(); ++x)
+                lay.insert(lay.end(),
+                           {static_cast<double>(op.bra[static_cast<std::size_t>(x)]),
+                            static_cast<double>(op.ket[static_cast<std::size_t>(x)]),
+                            static_cast<double>(op.blk[static_cast<std::size_t>(x)].rows()),
+                            static_cast<double>(op.blk[static_cast<std::size_t>(x)].cols())});
+        }
+        const std::vector<std::vector<double>> got = exchange_doubles(std::vector<std::vector<double>>(up, lay), comm);
+        std::map<std::array<int, 2>, std::vector<std::array<int, 4>>> uni;
+        for (const std::vector<double>& v : got)
+            for (std::size_t at = 0; at < v.size();) {
+                const int orb = static_cast<int>(v[at]), sp = static_cast<int>(v[at + 1]);
+                const int nb = static_cast<int>(v[at + 2]);
+                at += 3;
+                std::vector<std::array<int, 4>>& bl = uni[{orb, sp}];
+                for (int x = 0; x < nb; ++x, at += 4)
+                    bl.push_back({static_cast<int>(v[at]),
+                                  static_cast<int>(v[at + 1]),
+                                  static_cast<int>(v[at + 2]),
+                                  static_cast<int>(v[at + 3])});
+            }
+        for (auto& [key, bl] : uni) {
+            std::sort(bl.begin(), bl.end()); // (bra, ket) order: a sector pair comes from one panel
+            out[{recipe_code(Fam::Cre), key[0], key[1], 0, 0}] = stub_of_blocks(bl);
+        }
+        for (auto& [k, op] : cre_here)
+            shd.cre_rows[{k[1], k[2]}] = std::move(op);
+    }
+    else {
+        CProfScope _c("grow/panel-layouts");
+        std::vector<double> lay;
+        for (const auto& [k, op] : whole)
+            if (k[0] == recipe_code(Fam::Cre)) {
+                lay.insert(lay.end(),
+                           {static_cast<double>(k[1]), static_cast<double>(k[2]), static_cast<double>(op.nblocks())});
+                for (int x = 0; x < op.nblocks(); ++x)
+                    lay.insert(lay.end(),
+                               {static_cast<double>(op.bra[static_cast<std::size_t>(x)]),
+                                static_cast<double>(op.ket[static_cast<std::size_t>(x)]),
+                                static_cast<double>(op.blk[static_cast<std::size_t>(x)].rows()),
+                                static_cast<double>(op.blk[static_cast<std::size_t>(x)].cols())});
+            }
+        const std::vector<std::vector<double>> got = exchange_doubles(std::vector<std::vector<double>>(up, lay), comm);
+        for (int q = 0; q < np; ++q) {
+            if (q == me)
+                continue;
+            const std::vector<double>& v = got[static_cast<std::size_t>(q)];
+            for (std::size_t at = 0; at < v.size();) {
+                const int orb = static_cast<int>(v[at]), sp = static_cast<int>(v[at + 1]);
+                const int nb = static_cast<int>(v[at + 2]);
+                at += 3;
+                std::vector<std::array<int, 4>> bl;
+                for (int x = 0; x < nb; ++x, at += 4)
+                    bl.push_back({static_cast<int>(v[at]),
+                                  static_cast<int>(v[at + 1]),
+                                  static_cast<int>(v[at + 2]),
+                                  static_cast<int>(v[at + 3])});
+                out[{recipe_code(Fam::Cre), orb, sp, 0, 0}] = stub_of_blocks(bl);
+            }
+        }
+    }
+    // S on the Δq-allowed layout (the owners' with zeros where no block came, the others as stubs of
+    // it), H on the diagonal one on every rank.
+    const std::vector<SecRange>& os = shd.out_secs;
+    std::vector<std::vector<std::array<int, 4>>> s_lay(static_cast<std::size_t>(n1));
+    for (int sp = 0; sp < n1; ++sp)
+        s_lay[static_cast<std::size_t>(sp)] = s_key_blocks(rules, os, sp);
+    for (const int i : externals)
+        for (int sp = 0; sp < n1; ++sp) {
+            if (keep_s) { // the rows of this rank's kept sectors
+                std::vector<std::array<int, 4>> lay;
+                for (const std::array<int, 4>& b : s_lay[static_cast<std::size_t>(sp)])
+                    if (mine[static_cast<std::size_t>(b[0])])
+                        lay.push_back(b);
+                BlockSparseOp& op = whole[{recipe_code(Fam::S), i, sp, 0, 0}];
+                to_layout(op, lay);
+                shd.S[{i, sp}] = std::move(op);
+                continue;
+            }
+            if (dist.s_key_owner(i, sp) != me) {
+                shd.S[{i, sp}] = stub_of_blocks(s_lay[static_cast<std::size_t>(sp)]);
+                continue;
+            }
+            BlockSparseOp& op = whole[{recipe_code(Fam::S), i, sp, 0, 0}];
+            to_layout(op, s_lay[static_cast<std::size_t>(sp)]);
+            shd.S[{i, sp}] = std::move(op);
+        }
+    std::vector<std::array<int, 4>> h_lay;
+    for (std::size_t q = 0; q < os.size(); ++q)
+        h_lay.push_back({static_cast<int>(q), static_cast<int>(q), os[q].len, os[q].len});
+    {
+        BlockSparseOp& h = whole[{recipe_code(Fam::H), 0, 0, 0, 0}];
+        to_layout(h, h_lay);
+        shd.H = std::move(h);
+    }
+    shd.used = true;
+    if (keep_s)
+        shd.s_rows = panel_of;
+    for (auto& [k, op] : whole)
+        if (k[0] == recipe_code(Fam::Cre) || k[0] == recipe_code(Fam::A) || k[0] == recipe_code(Fam::B))
+            out[k] = std::move(op);
     return out;
 }
 

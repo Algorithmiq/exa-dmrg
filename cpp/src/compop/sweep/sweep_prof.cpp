@@ -33,6 +33,7 @@
 #include "compop/comm/mpi.hpp"        // compop_gather_double / compop_allreduce_sum (per-rank summary)
 #include "compop/matvec/executor.hpp" // gpu_bs_*_peak_bytes, gpu_comp_gemm_flops
 #include "compop/matvec/gemm_dump.hpp"
+#include "compop/sweep/law_report.hpp"
 #include "compop/util/bsprof.hpp"
 #include "compop/util/config.hpp"
 #include "compop/util/cprof.hpp"
@@ -55,6 +56,9 @@ RbB renorm_doubles(const RenormBlock &X) {
             if (o.shell())
                 r.cd_stub += o.elems();
         }
+    for (const auto &cs : X.cre_rows)
+        for (const auto &o : cs)
+            r.cd += o.elems();
     for (const auto &kv : X.A.m)
         r.A += kv.second.elems();
     for (const auto &kv : X.B.m)
@@ -758,8 +762,16 @@ void prof_emit_summary(const RunContext &ctx,
             buf[0] = '\0';
     };
 
-    if (rank != 0)
-        return; // the timing tree is rank 0's local breakdown — print there only
+    // The per-rank figures reduced over the ranks (collective: every rank), before the ledger is
+    // cleared.
+    if (ctx.cfg.law_report != 0)
+        law_report(ctx, label, a, b);
+    // The timing tree is rank 0's local breakdown, printed there only. The ledger report clears the
+    // other ranks' ledgers, so every summary covers its own interval on every rank.
+    if (rank != 0) {
+        comm_ledger_report();
+        return;
+    }
 
     std::fprintf(stderr, "\n################## %s summary ##################\n", label);
     if (!std::isnan(energy))

@@ -437,6 +437,8 @@ void filter_sh_recipe(const Distribution& dist,
 // sites): a rank then forms and projects only its own share of the 2-index operators. No-op at one
 // rank.
 void filter_pair_outputs(const Distribution& dist, const SymmetryRules& rules, std::vector<SContrib>& recipe);
+// send[p] to rank p, the counts exchanged first; per rank what it sent here. Collective over comm.
+std::vector<std::vector<double>> exchange_doubles(const std::vector<std::vector<double>>& send, const Comm& comm);
 // The rank that forms an S/H contribution under filter_sh_recipe: the owner of its source when the
 // source is a stored operator of X, else the owner of the replicated sources.
 int sh_contrib_owner(const Distribution& dist, const SContrib& c, const RenormBlock& X);
@@ -455,7 +457,8 @@ void comp_grow_recipe(const RunContext& run,
                       std::vector<SContrib>& recipe,
                       std::vector<DenseMatrix>& dots,
                       bool h_only = false,
-                      bool with_s = true);
+                      bool with_s = true,
+                      bool owned = true);
 
 // The output operator of a recipe contribution: (family, key).
 using RecipeKey = std::pair<int, std::array<int, 4>>;

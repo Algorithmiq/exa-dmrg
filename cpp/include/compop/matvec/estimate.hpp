@@ -29,6 +29,7 @@
 namespace compop {
 
 struct SymmetryRules;
+struct BoxShape;
 
 class GpuBondCtx;
 
@@ -79,6 +80,15 @@ std::size_t estimate_comp_s_doubles(const RunContext& run,
                                     int rank,
                                     int np,
                                     bool split = false);
+// The windows of panel k of a row box `box` (box_windows) of one comp-S key of spin s of block X's half
+// (sys_side: the system half): the factors estimate_comp_s_doubles counts for a key, each block cut to
+// its windows, what a rank holds of the key as the normal side's S′ panels (Config::s_panels).
+std::size_t estimate_comp_s_panel_doubles(const RunContext& run,
+                                          const BlockShape& X,
+                                          bool sys_side,
+                                          int s,
+                                          const BoxShape& box,
+                                          int k);
 
 // d_op of a bond's matvec from its block shapes, before the bond is built: the blocks it forms
 // and the blocks it uploads. Formed: the complementary P/Q factors of the complementary block

@@ -101,9 +101,7 @@ void wr_dense(std::ostream& os, const DenseMatrix& m) {
 DenseMatrix rd_dense(std::istream& is) {
     const int r = rd<std::int32_t>(is);
     const int c = rd<std::int32_t>(is);
-    DenseMatrix m(r, c, 0.0);
-    m.data() = rd_vec<double>(is);
-    return m;
+    return DenseMatrix(r, c, rd_vec<double>(is)); // a block without values keeps its dimensions
 }
 // The same with the values as float.
 void wr_dense_f32(std::ostream& os, const DenseMatrix& m) {
@@ -263,7 +261,19 @@ void write_renorm_block(std::ostream& os, const RenormBlock& rb, SymMode sym) {
     // (grow_renorm_*, truncate_block, grow_su2), so the reader regenerates
     // it bit-identically instead of paying scratch space and load traffic for it.
     write_bsop(os, rb.H);
-    wr<std::uint8_t>(os, rb.ab_stub ? 1 : 0); // A/B host-offload marker (stubs in A/B stores)
+    // bit 0: A/B host-offload marker (stubs in A/B stores); bit 1: the S rows' holders follow; bit 2: the
+    // held cre rows follow (both spin slots of every orbital)
+    wr<std::uint8_t>(
+        os,
+        static_cast<std::uint8_t>((rb.ab_stub ? 1 : 0) | (rb.s_rows.empty() ? 0 : 2) | (rb.cre_rows.empty() ? 0 : 4)));
+    if (!rb.s_rows.empty())
+        wr_vec(os, rb.s_rows);
+    if (!rb.cre_rows.empty()) {
+        wr<std::int64_t>(os, static_cast<std::int64_t>(rb.cre_rows.size()));
+        for (const auto& pair : rb.cre_rows)
+            for (const BlockSparseOp& op : pair)
+                write_bsop(os, op);
+    }
 }
 
 RenormBlock read_renorm_block(std::istream& is, SymMode sym) {
@@ -297,7 +307,16 @@ RenormBlock read_renorm_block(std::istream& is, SymMode sym) {
             rb.des[a][s] = bs_adjoint(symmetry_rules(sym), rb.cre[a][s], 1, rb.secs);
         }
     rb.H = read_bsop(is);
-    rb.ab_stub = rd<std::uint8_t>(is) != 0;
+    const std::uint8_t flags = rd<std::uint8_t>(is);
+    rb.ab_stub = (flags & 1) != 0;
+    if (flags & 2)
+        rb.s_rows = rd_vec<int>(is);
+    if (flags & 4) {
+        rb.cre_rows.resize(static_cast<std::size_t>(rd<std::int64_t>(is)));
+        for (auto& pair : rb.cre_rows)
+            for (BlockSparseOp& op : pair)
+                op = read_bsop(is);
+    }
     return rb;
 }
 
@@ -321,6 +340,16 @@ BlockC read_blockc(std::istream& is) {
     c.blockDim = rd<std::int32_t>(is);
     c.keptDim = rd<std::int32_t>(is);
     c.sysSide = rd<std::int8_t>(is) != 0;
+    return c;
+}
+
+void write_blockc_part(std::ostream& os, const BlockC& c) {
+    write_blockc(os, c);
+    wr_vec<int>(os, c.keptOwner);
+}
+BlockC read_blockc_part(std::istream& is) {
+    BlockC c = read_blockc(is);
+    c.keptOwner = rd_vec<int>(is);
     return c;
 }
 

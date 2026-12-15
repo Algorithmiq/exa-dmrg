@@ -258,6 +258,24 @@ using SLayout = std::map<std::array<int, 2>, std::vector<SSlot>>;
 // whole keys on their S-key owners. A rank then downloads and returns the rows of its parts only.
 using SPlacer = std::function<
     const SSplit*(const SLayout&, const std::vector<DenseMatrix>& dots, const std::vector<std::array<int, 3>>& ranks)>;
+// The comp-S keys of block X's half (its orbitals `externals`) that a rank holds whole, kept as the panels
+// of its row box (Config::s_panels): the device-region forming copies the windows (box_windows of the
+// rank's panel k) of every factor block out of the completed region into `ctx`, and returns the keys'
+// factors as stubs of their structure, named (X's id, family S, view kViewExt, key (i, s, factor index)),
+// instead of downloading the keys; the carried rows of X's own S arrive as windows too. `held` lists
+// every named block whose window is not empty, with its offset in `ctx`. Set per bond around build_comp
+// (Residency::s_panels), the same on every rank.
+struct SPanelSink {
+    const RenormBlock* X = nullptr;
+    std::vector<int> externals;
+    GpuBondCtx* ctx = nullptr;
+    struct Held {
+        OperandId id;
+        BoxWindows w;
+        long off = 0;
+    };
+    std::vector<Held> held;
+};
 // Comp-S above one rank, formed and completed on the device: every rank forms its owned
 // contributions into a device region with the same layout on all ranks, the region is completed
 // across ranks through the run's distribution, and the S of the (i, s) keys this rank owns come back
@@ -378,6 +396,10 @@ struct ShDevice {
     bool used = false;
     // Complete H only: the caller fills S (project_kept_s).
     bool h_only = false;
+    // Set by the growth by panels with s_rows: the rank that holds each output sector's rows of S.
+    std::vector<int> s_rows;
+    // Set by the growth by panels with cd_rows: per (orbital, spin) the rows of cre this rank holds.
+    std::map<std::array<int, 2>, BlockSparseOp> cre_rows;
 };
 
 // The completed complementary S' of one dot-extended half of a bond, as the matvec built it, kept
@@ -405,6 +427,35 @@ std::map<std::array<int, 2>, BlockSparseOp> project_kept_s(const RunContext& run
 // The doubles of the S(i, s) region over out_secs: every sector pair the annihilation of channel s
 // allows.
 long kept_s_key_doubles(const SymmetryRules& rules, const std::vector<SecRange>& out_secs, int s);
+// Whether the growth by panels keeps the grown S divided by the rows of its panels (grow_panels and s_rows, U(1),
+// above one rank): the device growth then sets RenormBlock::s_rows.
+bool grow_keeps_s_rows(const RunContext& run);
+// The panel rule of the growth by panels: each kept sector of C to a rank of np by its projection work (the
+// elements of its isometry blocks), the largest first to the least loaded rank, ties to the lower sector and rank.
+// Reads the blocks' dimensions only. The holder of each kept sector, indexed like C.keptSecs.
+std::vector<int> grow_panel_holders(const BlockC& C, int np);
+// X's S held by the rows of `holders` (RenormBlock::s_rows, indexed like X.secs), as the growth by panels leaves
+// it: every rank keeps, of every S key, the blocks of its sectors' rows on the Δq-allowed layout (zeros included).
+// The values come from each key's S-key owner, which holds the key whole. Collective.
+void hold_s_rows(const RunContext& run, RenormBlock& X, std::vector<int> holders);
+// The growth by panels (Config::grow_panels), U(1), above one rank: the kept sectors of C are dealt to
+// the ranks by their projection work, and every rank forms and projects every output operator of the
+// grown block (cre, A, B, S, H) for the rows of its kept sectors. The stored operators of X reach a
+// rank by the rows it reads (from their owners: the A/B pairs, cre and S; H every rank holds), the
+// isometry by the kept sectors those rows reach (iso_view), and the projected rows go to the outputs'
+// owners: A/B to their pair owners, cre and S to their S-key owners, H to every rank. Returns this
+// rank's cre (the others' as stubs of their layouts) and its A/B; S and H go into shd (out_secs and
+// externals set by the caller; used set here), S on its Δq-allowed layout as the device completion
+// leaves it. src_ctx: where this rank's stubbed A/B of X are resident. Collective.
+std::map<std::array<int, 5>, BlockSparseOp> form_project_panels_gpu(const RunContext& run,
+                                                                    const RenormBlock& X,
+                                                                    int p,
+                                                                    const Integrals& ints,
+                                                                    const std::vector<int>& externals,
+                                                                    const BlockC& C,
+                                                                    bool sysSide,
+                                                                    const GpuBondCtx* src_ctx,
+                                                                    ShDevice& shd);
 std::map<std::array<int, 5>, BlockSparseOp> form_project_all_sys_gpu(
     const RunContext& run,
     const RenormBlock& X,

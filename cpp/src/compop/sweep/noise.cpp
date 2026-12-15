@@ -98,15 +98,25 @@ void noise_channels(const RenormBlock& X, const Distribution& dist, NoiseSource&
     ns.secs = &X.secs;
     ns.lambda = lam;
     const int rank = dist.rank();
-    for (std::size_t a2 = 0; a2 < X.cre.size(); ++a2)
+    // with the cre rows divided (cd_rows) every rank's channels are the rows it holds of every cre and
+    // their transposes (des blocks of the held column sectors); under U(1) a cre or des block is the only
+    // one of its row sector, so the densities of the held rows add up to those of the whole operators
+    if (!X.cre_rows.empty())
+        for (const auto& pair : X.cre_rows)
+            for (const BlockSparseOp& op : pair) {
+                ns.ops.push_back(&op);
+                ns.ops.push_back(&ns.own.emplace_back(bs_transpose(op)));
+            }
+    for (std::size_t a2 = 0; a2 < X.cre.size() && X.cre_rows.empty(); ++a2)
         for (int sp = 0; sp < 2; ++sp) {
             if (dist.s_key_owner(X.e.orbs[a2], sp) != rank)
                 continue;
             ns.ops.push_back(&X.cre[a2][sp]);
             ns.ops.push_back(&X.des[a2][sp]);
         }
+    // with the S rows divided (s_rows) every rank's channels are the rows it holds of every key
     for (const auto& kv : X.S.m)
-        if (dist.s_key_owner(kv.first[0], kv.first[1]) == rank)
+        if (!X.s_rows.empty() || dist.s_key_owner(kv.first[0], kv.first[1]) == rank)
             ns.ops.push_back(&kv.second);
     for (const auto& kv : X.A.m)
         if (dist.pair_key_owner(kv.first) == rank)

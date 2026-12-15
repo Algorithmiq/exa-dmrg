@@ -74,6 +74,7 @@ struct PlanRequest {
 struct PlanBudget {
     long uv_budget = 0; // per reused U/V buffer (doubles)
     bool form_resident = true;
+    bool form_windows = false;   // the formed blocks hold only the rows their entries read (device plans)
     long window_budget = 0;      // the rolling window cap (doubles)
     std::size_t up_doubles = 0;  // distinct uploaded operand doubles
     std::size_t dav_reserve = 0; // the device Davidson's reserve (doubles)

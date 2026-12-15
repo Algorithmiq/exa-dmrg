@@ -15,6 +15,8 @@
 #pragma once
 
 #include <array>
+#include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -113,12 +115,38 @@ public:
         bool odd;                // apply the N(sys) coupling parity
         int owner;               // the rank that applies it
         int key = -1;            // cost key
-        // The rows of one operator it applies (HTerm::keep_side / keep).
+        // The rows and the columns of its operators it applies (HTerm::keep_side / keep, cols_side /
+        // cols).
         signed char keep_side = -1;
         std::shared_ptr<const KeepRows> keep;
+        signed char cols_side = -1;
+        std::shared_ptr<const KeepRows> cols;
         // The rows [first, second) of sector s (len rows) it applies of its operator on `side`.
         std::pair<int, int> rows(int side, int s, int len) const {
             return KeepRows::of(keep_side == side ? keep.get() : nullptr, s, len);
+        }
+        // The columns of ket sector s (len columns) of its operator on `side`.
+        std::pair<int, int> columns(int side, int s, int len) const {
+            return KeepRows::of(cols_side == side ? cols.get() : nullptr, s, len);
+        }
+        // The range of input sector s on `side` it contracts (or, with the identity there, carries
+        // over) and the range of output sector s it writes: a plain operator contracts its columns and
+        // writes its rows, its transpose the other way round; the identity both, the rows and the
+        // columns restricting one index.
+        std::pair<int, int> in_range(int side, int s, int len) const {
+            const BlockSparseOp* op = side == 0 ? OL : OR;
+            if (!op)
+                return KeepRows::both(keep_side == side ? keep.get() : nullptr,
+                                      cols_side == side ? cols.get() : nullptr,
+                                      s,
+                                      len);
+            return hc ? rows(side, s, len) : columns(side, s, len);
+        }
+        std::pair<int, int> out_range(int side, int s, int len) const {
+            const BlockSparseOp* op = side == 0 ? OL : OR;
+            if (!op)
+                return in_range(side, s, len);
+            return hc ? columns(side, s, len) : rows(side, s, len);
         }
     };
     // Ls / Rs: the L / R block sectors the operators index (ML / MR states); target: the sector of
@@ -159,6 +187,26 @@ public:
     DotBlockVec diagonal() const override;
     // The same diagonal as a plan over the packed layout (after prepare).
     std::unique_ptr<DiagonalPlan> diagonal_plan() const;
+    // The doubles of Ψ that the units passing `take` (of every rank with `all`, else this rank's)
+    // read when each writes σ only in the cells, the rows [cells.lo[s], cells.hi[s]) of every sector
+    // s on `side` (0 = L, 1 = R): the whole input block of an output block with cells, or only the
+    // cells' rows of it when the unit's operator on that side is the identity. After prepare().
+    long cell_reach(int side, const KeepRows& cells, bool all, const std::function<bool(const Unit&)>& take) const;
+    // The same in two steps, for many cuts: per input block the sectors on `side` of the output
+    // blocks the units reach from it, through an operator on that side (whole) or the identity
+    // (rows), as bit sets; then the reach of the cells from them.
+    struct CellMap {
+        int side = 0;
+        std::size_t words = 0;
+        std::vector<std::uint64_t> whole, rows; // per input block (cc · nL + li) · nR + rj, `words` each
+    };
+    CellMap cell_map(int side, bool all, const std::function<bool(const Unit&)>& take) const;
+    long cell_reach(const CellMap& m, const KeepRows& cells) const;
+    // The doubles of the cells: per block the rows (side 0) or columns (side 1) in them.
+    long cell_doubles(int side, const KeepRows& cells) const;
+    // The doubles of Ψ that this rank's units passing `take` read and of σ they write, from their
+    // input and output ranges: per block the bounding rectangle over the units. After prepare().
+    std::pair<long, long> unit_reach(const std::function<bool(const Unit&)>& take) const;
 
 private:
     const SymmetryRules& rules_;

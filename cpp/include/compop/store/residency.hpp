@@ -99,6 +99,7 @@ private:
 };
 
 struct CdStreamState; // the streamed cre/des layout (store/renorm_block.cpp)
+struct SPanelSink;    // the comp-S keys a bond holds as panels (algebra/dotblocks.hpp)
 
 // The device residency of one run: the regions every context chain falls through to (the cre/des
 // region and the frozen side's A/B window), the streamed cre/des layout, the pending region
@@ -117,6 +118,8 @@ struct Residency {
     bool cd_pending = false;
     // the streamed cre/des layout
     std::unique_ptr<CdStreamState> cds;
+    // the comp-S keys the bond being built holds as the panels of its row boxes (null: none)
+    SPanelSink* s_panels = nullptr;
     Residency();
     ~Residency();
     Residency(const Residency&) = delete;

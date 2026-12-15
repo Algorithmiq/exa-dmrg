@@ -30,6 +30,7 @@
 #include "compop/matvec/executor.hpp"
 #include "compop/matvec/expander.hpp"
 #include "compop/matvec/matvec.hpp"
+#include "compop/matvec/panels.hpp"
 #include "compop/store/renorm_block.hpp"
 
 // Four-operator effective Hamiltonian of the complementary-operator algorithm.
@@ -90,6 +91,9 @@ struct CompH {
     // of the sys (0) and env (1) keys, empty without the split.
     bool s_region = false;
     std::array<SSplit, 2> s_parts;
+    // The bond's operator panels on this rank (build_comp's store when it holds any, else null): the
+    // plan reads the windows of the blocks it holds (take_panels). The store outlives the matvec.
+    const PanelStore* panels = nullptr;
 };
 
 // Build the four-operator term list for the bond with left block Lb (renormalized,
@@ -110,6 +114,9 @@ struct CompH {
 // halves is formed there from the owned sources (resolved against ab_ctx) and the complementary
 // factors are shells; otherwise everything is materialized on the host. The comp half's P'/Q' are
 // read from its block (formed ahead) or expanded from its A/B.
+// panels: this rank's operator panels of the bond (matvec/panels.hpp). In row boxes the adjoint terms
+// read the complementary side's column panels where the store holds them, and the one-index and H
+// terms go on their slots (PanelStore::slot_keys); without panels every block is whole.
 // Collective above one rank: the comp-S completion, the S split and the SU(2) term check run
 // collectives, so every rank calls it for the same bond.
 CompH build_comp(const RunContext& run,
@@ -123,7 +130,8 @@ CompH build_comp(const RunContext& run,
                  bool sys_normal = true,
                  bool comp_shell = false,
                  const GpuBondCtx* ab_ctx = nullptr,
-                 bool device = true);
+                 bool device = true,
+                 const PanelStore& panels = NoPanels{});
 
 // The bond matvec over a CompH, which is moved in and owned here (the term operator pointers stay
 // valid); the device executor lets it go (release_host_operands). The run's chain expander
@@ -178,6 +186,8 @@ public:
     // re-uploading them (op_ctx->device(host_ptr) resolves the resident device address) — the
     // renormalized operators stay on the GPU across the bond boundary. nullptr → upload all.
     void set_op_ctx(const GpuBondCtx* c) { op_ctx_ = c; }
+    // The chain expander of the bond (null before build and after the upload released it).
+    const ChainExpander* expander() const { return ex_.get(); }
 
     // Block-sparse diagonal of H_eff: the Davidson preconditioner directly as a DotBlockVec over the
     // canonical target structure — no dense matrix is formed. This rank's units only.
@@ -207,6 +217,8 @@ private:
     // The windows of the device plan (Config::mv_windows): above one rank, in U(1) with the q-group
     // order and the device Davidson; empty otherwise. The same on every rank.
     VecWindows device_windows() const;
+    // Whether the device plan takes the reach form (Config::mv_reach; the same on every rank).
+    bool reach_form() const;
 
     // Moves the kept half's S' and split out of h (at most once).
     void move_kept_s();

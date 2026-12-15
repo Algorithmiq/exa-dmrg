@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "compop/matvec/psi_layout.hpp"
+#include "compop/matvec/reach.hpp"
 #include "compop/matvec/windows.hpp"
 #include "compop/store/operand.hpp"
 
@@ -44,6 +45,36 @@ struct MatvecPlan {
     long total_U = 0, total_V = 0;     // the reused U / V buffer sizes (doubles)
 
     std::vector<OperandHandle> ops; // deduped operator blocks (host row-major)
+    // The window of an operand block that its slot holds, when not the whole block: rows
+    // [r0, r0 + rows) by columns [c0, c0 + cols) of the block, row after row (ld cols), or column
+    // after column in a slot that holds the block transposed (ld rows). ops[i] then holds the
+    // window's values (size rows · cols); the entries keep the block's coordinates (b_row, b_col,
+    // a_row, a_col) and the block's ld, the same in every entry of the operand (the plan merges equal
+    // blocks, which may differ in shape). Empty, or rows = 0: the slot holds the whole block.
+    struct OpWin {
+        int r0 = 0, c0 = 0, rows = 0, cols = 0;
+    };
+    std::vector<OpWin> op_win;
+    // The window that operand op's slot holds, or null (the whole block).
+    const OpWin* window(int op) const {
+        const std::size_t i = static_cast<std::size_t>(op);
+        return op >= 0 && i < op_win.size() && op_win[i].rows > 0 ? &op_win[i] : nullptr;
+    }
+    // The leading dimension of operand op's slot, for a block of ld doubles per row: ld, or its rows
+    // in a slot that holds it transposed (tr).
+    int op_ld(int op, int ld, bool tr) const {
+        if (const OpWin* w = window(op))
+            return tr ? w->rows : w->cols;
+        if (!tr)
+            return ld;
+        return ld > 0 ? static_cast<int>(ops[static_cast<std::size_t>(op)].size / ld) : 0;
+    }
+    // The element (row, col) of operand op's block in its slot (ld, tr as op_ld).
+    long op_at(int op, int row, int col, int ld, bool tr) const {
+        const OpWin* w = window(op);
+        const long r = w ? row - w->r0 : row, c = w ? col - w->c0 : col;
+        return tr ? c * op_ld(op, ld, true) + r : r * op_ld(op, ld, false) + c;
+    }
     // d_op bytes (doubles) per operator family, for the [BSMEM] diagnostic / VRAM tuning (which
     // family dominates d_op), indexed by fam_code (cre A B S P Q H). Accumulated as each distinct
     // block is added to d_op (post content-dedup), so it sums to the operand sizes.
@@ -64,8 +95,9 @@ struct MatvecPlan {
     // entry — their stage-2 GEMMs read the packed Ψ directly (G2::b_psi), so b_op is always ≥ 0.
     // op_left: the other contraction order of a chain, U = sgn · op(ops[b_op]) · Ψ — the operator
     // (rows×k, the left operator of the term) is the A factor, Ψ (k×cols, ld=a_ld) the B factor.
-    // b_row: the operand is the block from its row b_row on (the matvec by cells applies a row
-    // range of a block), b_row · b_ld elements into its slot.
+    // b_row, b_col: the operand is the block from its row b_row and its column b_col on (the matvec by
+    // cells and by row boxes applies a row or column range of a block), at op_at(b_op, b_row, b_col,
+    // b_ld, ·) in its slot.
     struct G1 {
         int color, rows, cols, k;
         long a_off;
@@ -76,6 +108,7 @@ struct MatvecPlan {
         long u_off;
         bool op_left = false;
         int b_row = 0;
+        int b_col = 0;
     };
     std::vector<G1> g1;
 
@@ -87,7 +120,9 @@ struct MatvecPlan {
     // operand block — as the batched-GEMM group alpha; no parity-scaled operator copies exist.
     // op_right: the other contraction order of a chain, V = sgn · U[b_off] · op(ops[a_op]) — U
     // (rows×k, ld=k, an op_left stage-1 slot) is the A factor, the operator (k×cols, the right
-    // operator of the term) the B factor. a_row: the operand from its row a_row on (see G1::b_row).
+    // operator of the term) the B factor. a_row, a_col: the operand from its row a_row and column
+    // a_col on (see G1::b_row). b_ld: the stride of a Ψ-backed B over a column range of its block
+    // (0: cols, the block's width).
     struct G2 {
         int color, rows, cols, k;
         int a_op, a_ld;
@@ -97,6 +132,9 @@ struct MatvecPlan {
         bool b_psi = false;
         bool op_right = false;
         int a_row = 0;
+        int a_col = 0;
+        int b_ld = 0;
+        int psi_ld() const { return b_ld > 0 ? b_ld : op_right ? k : cols; }
     };
     std::vector<G2> g2;
 
@@ -144,6 +182,8 @@ struct MatvecPlan {
     // window buffers. Empty: one pass over the whole vector.
     VecWindows vw;
     std::vector<int> win_chunk;
+    // The reach form (make_reach_plan): one window, its Ψ and σ in compact buffers.
+    VecReach reach;
     bool windowed() const { return !vw.empty(); }
     // The doubles of one column of the executor's input and output buffers: Ψ and σ, or the input
     // slots and the σ windows.
@@ -201,6 +241,7 @@ struct MatvecPlan {
         g2 = {};
         red = {};
         ops = {};
+        op_win = {};
         chunks = {};
         units = {};
     }

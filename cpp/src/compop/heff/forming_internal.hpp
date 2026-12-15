@@ -51,19 +51,22 @@ using SOwnRuns = std::map<const std::array<int, 2>*, std::vector<SOwnRun>>;
 // The comp-S forming of one call by the grid's columns (comp_s_columns.cpp). `recipe` holds every
 // contribution of the call (the zero dots pruned, the weights as built), `layout` the call's
 // rank-uniform region (keys pointed to by `runs`), `split` its S split (nullptr: every key whole on
-// its S-key owner). This rank's runs land in the host `stage` (own_total doubles, laid out by `runs`);
-// a pinned stage is filled on the download lane, which the caller drains before reading it.
-void comp_s_columns(const RunContext& run,
-                    const RenormBlock& X,
-                    const std::vector<SContrib>& recipe,
-                    const SLayout& layout,
-                    const std::vector<SecRange>& secs,
-                    const SSplit* split,
-                    const SOwnRuns& runs,
-                    long own_total,
-                    double* stage,
-                    bool stage_pinned,
-                    const GpuBondCtx* ctx);
+// its S-key owner). This rank's runs (own_total doubles, laid out by `runs`) land on the device, and
+// their first own_host doubles in the host `stage`; a pinned stage is filled on the download lane, which
+// the caller drains before reading it. Returns the device copy of the runs, valid until the column
+// region's scratch (MemTag::ColRegion) is released.
+const double* comp_s_columns(const RunContext& run,
+                             const RenormBlock& X,
+                             const std::vector<SContrib>& recipe,
+                             const SLayout& layout,
+                             const std::vector<SecRange>& secs,
+                             const SSplit* split,
+                             const SOwnRuns& runs,
+                             long own_total,
+                             long own_host,
+                             double* stage,
+                             bool stage_pinned,
+                             const GpuBondCtx* ctx);
 
 } // namespace detail
 } // namespace compop

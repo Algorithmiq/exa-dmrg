@@ -201,7 +201,12 @@ void gpu_bcast_region_node(double* d_region, std::size_t n, const Comm& comm) {
     check_nccl(ncclBroadcast(d_region, d_region, n, ncclDouble, 0, nc(comm).node, 0), "Broadcast (node)");
     check_gpu(cudaStreamSynchronize(0), "sync node bcast");
     const double d = gemm_now() - t0;
-    comm_record_at("compSg/bcast-node", n * sizeof(double), d, d, 0.0);
+    comm_record_at("compSg/bcast-node",
+                   n * sizeof(double),
+                   d,
+                   d,
+                   0.0,
+                   comm_wire_bytes("bcast", static_cast<double>(n * sizeof(double)), compop_node_local_size(comm)));
 }
 void compop_nccl_finalize(const Comm& comm) {
     // ncclCommAbort (not Destroy): a non-collective teardown — safe both at clean process exit and
@@ -294,8 +299,10 @@ void region_host_staged(double* d_region, std::size_t n, Op&& op) {
 // caller's label. A destructor, because every transport has fallback paths that return early.
 struct CommTime {
     std::size_t bytes;
-    double skew = 0.0, t0 = 0.0;
-    explicit CommTime(const char* what, std::size_t b, const Comm& comm) : bytes(b) {
+    double skew = 0.0, t0 = 0.0, wire = 0.0;
+    explicit CommTime(const char* what, std::size_t b, const Comm& comm)
+        : bytes(b),
+          wire(comm_wire_bytes(what, static_cast<double>(b), comm.size)) {
         comm_trace(what, b);
         if (comm_skew_probe()) {
             const double s0 = gemm_now();
@@ -306,7 +313,7 @@ struct CommTime {
     }
     ~CommTime() {
         const double d = gemm_now() - t0;
-        comm_record(bytes, d, d, skew);
+        comm_record(bytes, d, d, skew, wire);
     }
     CommTime(const CommTime&) = delete;
     CommTime& operator=(const CommTime&) = delete;
@@ -510,6 +517,7 @@ void ensure_red_stream() {
 double g_red_t0[kMaxInflight] = {};
 double g_red_skew[kMaxInflight] = {};
 std::size_t g_red_bytes[kMaxInflight] = {};
+double g_red_wire[kMaxInflight] = {};
 const char* g_red_lbl[kMaxInflight] = {};
 
 // Issue an in-place collective on the collective lane, ordered after the producer's default-stream
@@ -531,13 +539,14 @@ void issue_on_lane(InPlace op,
 // would serialise the collective against its producer and destroy the very overlap that "hidden"
 // measures. The exposed/hidden split already says what this transfer costs; skew is probed only
 // where a barrier changes nothing, i.e. ahead of the blocking transports.
-int ring_issue(InPlace op, int root, double* d_region, std::size_t n, ncclComm_t comm, const char* what) {
+int ring_issue(InPlace op, int root, double* d_region, std::size_t n, ncclComm_t comm, int np, const char* what) {
     ensure_red_stream();
     const int t = g_red_next;
     g_red_next = (g_red_next + 1) % kMaxInflight;
     g_red_skew[t] = 0.0;
     g_red_t0[t] = gemm_now();
     g_red_bytes[t] = n * sizeof(double);
+    g_red_wire[t] = comm_wire_bytes(what, static_cast<double>(g_red_bytes[t]), np);
     g_red_lbl[t] = comm_label_top();
     issue_on_lane(op, root, d_region, n, comm, g_red_done[t], what);
     return t;
@@ -772,7 +781,7 @@ int gpu_reduce_region_begin(double* d_region, std::size_t n, int root, const Com
     comm_trace(__func__, n * sizeof(double));
 #ifdef COMPOP_USE_NCCL
     if (transport(comm) == Transport::Nccl)
-        return ring_issue(InPlace::Reduce, root, d_region, n, nc(comm).all, __func__);
+        return ring_issue(InPlace::Reduce, root, d_region, n, nc(comm).all, comm.size, __func__);
 #endif
     region_blocking(InPlace::Reduce, root, d_region, n, __func__, comm);
     return -1;
@@ -784,7 +793,7 @@ int gpu_allreduce_region_begin(double* d_region, std::size_t n, const Comm& comm
     comm_trace(__func__, n * sizeof(double));
 #ifdef COMPOP_USE_NCCL
     if (transport(comm) == Transport::Nccl)
-        return ring_issue(InPlace::AllReduce, 0, d_region, n, nc(comm).all, __func__);
+        return ring_issue(InPlace::AllReduce, 0, d_region, n, nc(comm).all, comm.size, __func__);
 #endif
     gpu_allreduce_region(d_region, n, comm); // blocking fallbacks (GPU-aware MPI / host staging)
     return -1;
@@ -807,6 +816,7 @@ int gpu_reduce_scatter_region_begin(const double* d_send, double* d_recv, std::s
         g_red_skew[t] = 0.0;
         g_red_t0[t] = gemm_now();
         g_red_bytes[t] = n_loc * comm.size * sizeof(double);
+        g_red_wire[t] = comm_wire_bytes("reduce_scatter", static_cast<double>(n_loc * sizeof(double)), comm.size);
         g_red_lbl[t] = comm_label_top();
         check_gpu(cudaEventRecord(g_red_done[t], 0), "record producer fence");
         check_gpu(cudaStreamWaitEvent(g_red_stream, g_red_done[t], 0), "order after producer");
@@ -828,7 +838,12 @@ void gpu_allreduce_region_end(int ticket) {
     const double now = gemm_now();
     // Blocked = what the wait actually cost. Window = issue to completion, so window − blocked is
     // the share the producer's own work covered.
-    comm_record_at(g_red_lbl[ticket], g_red_bytes[ticket], now - w0, now - g_red_t0[ticket], g_red_skew[ticket]);
+    comm_record_at(g_red_lbl[ticket],
+                   g_red_bytes[ticket],
+                   now - w0,
+                   now - g_red_t0[ticket],
+                   g_red_skew[ticket],
+                   g_red_wire[ticket]);
     g_red_lbl[ticket] = nullptr;
 #endif
 }
@@ -1014,7 +1029,12 @@ void gpu_cd_allreduce_end() {
     const double w0 = gemm_now();
     check_gpu(cudaEventSynchronize(g_cd_done), "wait cd done");
     const double now = gemm_now();
-    comm_record_at("cd/reduce", g_cd_bytes, now - w0, now - g_cd_t0, 0.0);
+    comm_record_at("cd/reduce",
+                   g_cd_bytes,
+                   now - w0,
+                   now - g_cd_t0,
+                   0.0,
+                   comm_wire_bytes("allreduce", static_cast<double>(g_cd_bytes), compop_mpi().size));
     g_cd_pending = false;
 #endif
 }

@@ -164,10 +164,23 @@ void forecast_bond_blocks(const RunContext& run,
     }
     f.add(MemTag::FormedPQ, pq * kD, MemPhase::FormPQ, MemPhase::Davidson, MemFigure::Exact);
     // The matvec by cells: the normal block's A/B of the row's pairs, replicated on the row from the
-    // comp-S forming through the solve (what every rank of the row owns).
+    // comp-S forming through the solve (what every rank of the row owns); by row boxes with ab_panels
+    // the panels of this rank's box, and while they are assembled the windows it sends.
     if (in.np > 1 && run.dist.cells()) {
         const BlockShape* N = in.comp == &R ? &L : in.comp == &L ? &R : nullptr;
-        if (N) {
+        if (N && in.ab_panels) {
+            f.add(MemTag::BondCtx,
+                  std::max<std::size_t>(in.ab_panel_held, 1) * kD,
+                  MemPhase::CompS,
+                  MemPhase::Davidson,
+                  MemFigure::Bound);
+            f.add(MemTag::Staging,
+                  std::max<std::size_t>(in.ab_panel_sent, 1) * kD,
+                  MemPhase::CompS,
+                  MemPhase::CompS,
+                  MemFigure::Bound);
+        }
+        else if (N) {
             const Grid g = run.dist.grid();
             const int row = g.row_of(in.rank);
             std::size_t rep = 0;
@@ -179,6 +192,9 @@ void forecast_bond_blocks(const RunContext& run,
                   MemPhase::Davidson,
                   MemFigure::Bound);
         }
+        // with s_panels the normal side's S′ panels of this rank's box
+        if (N && in.s_panels > 0)
+            f.add(MemTag::BondCtx, in.s_panels * kD, MemPhase::CompS, MemPhase::Davidson, MemFigure::Bound);
     }
     if (!in.comp_ab_stashed)
         f.add(MemTag::BondCtx,
@@ -266,7 +282,7 @@ void forecast_grow(const RunContext& run,
                    MemForecast& f) {
     // The outgoing stash: the grown block's owned A/B, when they fit the stash budget.
     const std::size_t stash = estimate_stash_doubles(run, Y, in.rank, in.np);
-    const bool stashed = stash <= in.stash_cap;
+    const bool stashed = !in.panels && stash <= in.stash_cap;
     if (stashed)
         f.add(MemTag::Stash, stash * kD, MemPhase::Grow, MemPhase::Predict, MemFigure::Bound);
     // The grown block in host memory next to the blocks the bond holds: its operators, the A/B
@@ -302,8 +318,29 @@ void forecast_grow(const RunContext& run,
     const std::size_t iso = isometry_doubles(run.sym, X, Y);
     const std::size_t ctx =
         (in.cd_region ? 0 : x.cd) + (in.s_from_mv ? 0 : x.S) + x.H + (in.stash_in ? 0 : x.A + x.B) + iso + ident;
-    f.add(MemTag::BondCtx, ctx * kD, MemPhase::Grow, MemPhase::Grow, MemFigure::Bound);
-    if (in.s_from_mv) {
+    if (in.panels && in.np > 1) {
+        // By panels: the rows of every stored operator this rank reads (about two readers per row) and
+        // the isometry blocks they reach in the context; on the host the rows received and sent, and the
+        // projected rows on their way to the owners with the whole H.
+        const BlockDoubles x1 = estimate_block_doubles(run, X, ext_x, 0, 1);
+        const BlockDoubles y1 = estimate_block_doubles(run, Y, ext_y, 0, 1);
+        const std::size_t np = static_cast<std::size_t>(in.np);
+        const std::size_t rows = 2 * x1.total() / np;
+        f.add(MemTag::BondCtx,
+              (rows + std::min(iso, 4 * iso / np) + ident) * kD,
+              MemPhase::Grow,
+              MemPhase::Grow,
+              MemFigure::Bound);
+        f.add_named(MemSpace::Host,
+                    "grow panels",
+                    (2 * rows + 2 * y1.total() / np + y1.H) * kD,
+                    MemPhase::Grow,
+                    MemPhase::Grow);
+    }
+    else {
+        f.add(MemTag::BondCtx, ctx * kD, MemPhase::Grow, MemPhase::Grow, MemFigure::Bound);
+    }
+    if (in.s_from_mv && !in.panels) {
         // The matvec's S' of this half on the host from the matvec through the grow. Its projection
         // runs after the other families', in a context of its own (S' and the isometry): the larger
         // of the two contexts. On the host the projected keys this rank holds, the sums of its owned

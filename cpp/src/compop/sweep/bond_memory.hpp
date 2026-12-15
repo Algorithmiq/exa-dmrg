@@ -53,14 +53,20 @@ struct BondBlocksIn {
     const BlockShape* comp = nullptr;             // the complementary block (null: none or the vacuum)
     std::vector<int> comp_ext;                    // the orbitals outside it
     bool comp_ab_stashed = false;                 // its A/B are read from the stash
-    long forming_budget = 0;                      // the P/Q forming chunk budget (doubles)
-    long pq_slab = 0;                             // the P/Q forming slab budget (doubles, np > 1)
-    long comps_slab = 0;                          // the comp-S slab budget (doubles)
-    long comps_residual = 0;                      // the comp-S residual source budget (doubles)
-    long stack_budget = 0;                        // the stacked forming budget (doubles)
-    int s_inflight = 2;                           // comp-S slabs in flight
-    bool comps_device = false;                    // the comp-S is formed on the device before the matvec
-    std::size_t comps_download = 0;               // what that forming downloads on one rank (doubles)
+    // the matvec by row boxes with ab_panels: the normal block's A/B panels this rank holds and the windows it
+    // sends to them (doubles, forecast_ab_panels) in place of the row's A/B whole
+    bool ab_panels = false;
+    std::size_t ab_panel_held = 0, ab_panel_sent = 0;
+    // with s_panels: the normal side's S′ panels this rank holds (doubles, forecast_s_panels)
+    std::size_t s_panels = 0;
+    long forming_budget = 0;        // the P/Q forming chunk budget (doubles)
+    long pq_slab = 0;               // the P/Q forming slab budget (doubles, np > 1)
+    long comps_slab = 0;            // the comp-S slab budget (doubles)
+    long comps_residual = 0;        // the comp-S residual source budget (doubles)
+    long stack_budget = 0;          // the stacked forming budget (doubles)
+    int s_inflight = 2;             // comp-S slabs in flight
+    bool comps_device = false;      // the comp-S is formed on the device before the matvec
+    std::size_t comps_download = 0; // what that forming downloads on one rank (doubles)
 };
 // Adds those sets to f for the bond between the blocks L and R (empty: the vacuum).
 void forecast_bond_blocks(const RunContext& run,
@@ -93,6 +99,7 @@ struct GrowIn {
     bool s_from_mv = false;      // the grown S comes from the matvec's S' (grow_s_mv): H alone is completed
     std::size_t kept_s = 0;      // this rank's kept S' (doubles), held from the matvec to the grow
     bool s_split = false;        // the kept S' is split into parts over the ranks
+    bool panels = false;         // the growth by panels (Config::grow_panels): no stash, rows of every source
 };
 // Adds the grow's sets to f; ext_x and ext_y are the orbitals outside X and Y.
 void forecast_grow(const RunContext& run,

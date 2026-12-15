@@ -95,4 +95,11 @@ void mem_ledger_reset_phase_peaks(); // the bond's and the sweep's
 // One line per phase that held device bytes over the sweep: "phase total | tag peak ...", in GiB.
 std::string mem_ledger_phase_table(MemKind kind);
 
+// The interval peaks: the largest amount of a tag (or of the kind's total) held since the last
+// mem_ledger_reset_interval_peaks, kept apart from the peaks above, which the bond and the phase
+// reports reset on their own schedules. The scaling-law report reads and resets them per sweep.
+std::size_t mem_ledger_interval_peak(MemTag tag, MemKind kind);
+std::size_t mem_ledger_interval_total_peak(MemKind kind);
+void mem_ledger_reset_interval_peaks();
+
 } // namespace compop

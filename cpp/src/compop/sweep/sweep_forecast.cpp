@@ -29,6 +29,7 @@
 #include "compop/store/estimate.hpp"
 #include "compop/store/renorm_block.hpp"
 #include "compop/sweep/bond_memory.hpp"
+#include "compop/sweep/bond_panels.hpp"
 #include "compop/util/config.hpp"
 
 namespace compop {
@@ -102,6 +103,16 @@ RankPeaks bond_peaks(const SweepForecastIn& in, int b, bool fwd, int rank) {
     if (!comp.empty() && !bi.comp_ext.empty())
         bi.comp = &comp;
     bi.comp_ab_stashed = in.ab_offload;
+    if (bi.comp) { // the normal block's A/B panels of the row boxes
+        // with mv_box_plan the planner's last box: the one every bond fits with when any box does
+        const BoxShape want =
+            cfg.mv_box_plan != 0 ? box_candidates(run.dist.grid().cols).back() : run.dist.requested_box();
+        const AbPanelDoubles abp = forecast_ab_panels(run, sys_normal ? L : R, b, K, rank, true, want);
+        bi.ab_panels = abp.on;
+        bi.ab_panel_held = abp.held;
+        bi.ab_panel_sent = abp.sent;
+        bi.s_panels = forecast_s_panels(run, sys_normal ? L : R, b, K, rank, true, want);
+    }
     bi.forming_budget = plan_forming_budget(knobs);
     bi.pq_slab = plan_pq_slab_budget(knobs, baseline);
     bi.comps_slab = plan_comps_slab_budget(knobs, baseline);
@@ -123,6 +134,16 @@ RankPeaks bond_peaks(const SweepForecastIn& in, int b, bool fwd, int rank) {
     bi.comps_device = comp_s_before_matvec(run.sym, np);
     if (bi.comps_device && (np <= 1 || comp_s_by_columns(run)))
         bi.comps_download = estimate_comp_s_download(run, mi);
+    // with the one-index keys on their slots, the comp-S keys of the rank's slot in the box the panels take
+    if (bi.comps_device && cfg.slot_panels != 0 && run.dist.cells_run()) {
+        const BoxShape want =
+            cfg.mv_box_plan != 0 ? box_candidates(run.dist.grid().cols).back() : run.dist.requested_box();
+        if (want.on()) {
+            const auto [orbs, comp_dot] = bond_pair_sides(b, K);
+            const BoxShape box = bond_box(want, run.dist.grid().cols, bond_key_rows(run.dist, run.sym, orbs, comp_dot));
+            bi.comps_download = forecast_comp_s_slot_doubles(run, L, R, b, K, rank, box);
+        }
+    }
     forecast_bond_blocks(run, L, R, bi, f);
     const MatvecOpShape op = estimate_matvec_op(run, mi);
     const std::size_t psi = estimate_psi_doubles(run.sym, L, R, in.target);
@@ -199,6 +220,10 @@ RankPeaks bond_peaks(const SweepForecastIn& in, int b, bool fwd, int rank) {
             add_block(in.R[static_cast<std::size_t>(i)], orbs_between(0, i - 1));
         }
     }
+    // with the cre rows divided, the owners' cre and des whole from the comp-S forming to the end of the solve
+    for (const BlockShape* X : {&L, &R})
+        if (!X->empty())
+            blocks += estimate_cd_rows_own_doubles(run, *X, rank, np) * kD;
     forecast_host(in.host_base,
                   blocks,
                   psi,

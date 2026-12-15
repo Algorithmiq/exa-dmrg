@@ -53,6 +53,7 @@
 #include "compop/store/serialize.hpp"
 #include "compop/util/config.hpp"
 #include "compop/util/cprof.hpp"
+#include "compop/util/lawcount.hpp"
 #include "compop/util/run_context.hpp"
 
 namespace compop {
@@ -473,26 +474,49 @@ int owner_of(const Distribution& dist, const BlockSparseOp& op) {
     return dist.owner(op.id.get());
 }
 
+// The index of op's block (bra, ket), -1 if op has none.
+int block_at(const BlockSparseOp& op, int bra, int ket) {
+    for (int x = 0; x < op.nblocks(); ++x)
+        if (op.bra[static_cast<std::size_t>(x)] == bra && op.ket[static_cast<std::size_t>(x)] == ket)
+            return x;
+    return -1;
+}
+
+// The values of cre block x of orbital a and spin s, where this rank holds them: the owner's operator,
+// or with the cre rows divided (cd_rows) the held block of its row sector; nullptr elsewhere.
+const double* cre_values_here(const Distribution& dist, const RenormBlock& X, std::size_t a, int s, int x) {
+    const BlockSparseOp& cre = X.cre[a][static_cast<std::size_t>(s)];
+    if (X.cre_rows.empty())
+        return owner_of(dist, cre) == dist.rank() ? cre.blk[static_cast<std::size_t>(x)].data().data() : nullptr;
+    if (X.s_rows[static_cast<std::size_t>(cre.bra[static_cast<std::size_t>(x)])] != dist.rank())
+        return nullptr;
+    const BlockSparseOp& h = X.cre_rows[a][static_cast<std::size_t>(s)];
+    const int y = block_at(h, cre.bra[static_cast<std::size_t>(x)], cre.ket[static_cast<std::size_t>(x)]);
+    return h.blk[static_cast<std::size_t>(y)].data().data();
+}
+
 // Distributed store split: the S operators another rank owns, and the cre and des where cd_distributed
 // holds, drop their values and keep a structural stub (keys, dims, diagonal); the owner keeps the full
-// operator. The recipe and region enumerations read only the structure, which stays the same on every
-// rank. No-op unless the stores are distributed.
+// operator (with the cre rows divided no rank does). The recipe and region enumerations read only the
+// structure, which stays the same on every rank. No-op unless the stores are distributed.
 void distribute_stores(const RunContext& run, RenormBlock& Y) {
     const Distribution& dist = run.dist;
     if (!dist.distributed())
         return;
     auto foreign = [&](const BlockSparseOp& op) { return owner_of(dist, op) != dist.rank(); };
+    const bool rows = !Y.cre_rows.empty();
     if (cd_distributed(run.sym, run.comm.size))
         for (std::size_t a = 0; a < Y.e.orbs.size(); ++a)
             for (int s = 0; s < 2; ++s) {
-                if (a < Y.cre.size() && foreign(Y.cre[a][s]))
+                if (a < Y.cre.size() && (rows || foreign(Y.cre[a][s])))
                     bs_to_stub(Y.cre[a][s], StubWhy::Foreign);
-                if (a < Y.des.size() && foreign(Y.des[a][s]))
+                if (a < Y.des.size() && (rows || foreign(Y.des[a][s])))
                     bs_to_stub(Y.des[a][s], StubWhy::Foreign);
             }
-    for (auto& kv : Y.S.m)
-        if (foreign(kv.second))
-            bs_to_stub(kv.second, StubWhy::Foreign);
+    if (Y.s_rows.empty()) // with the S rows divided every rank keeps its rows
+        for (auto& kv : Y.S.m)
+            if (foreign(kv.second))
+                bs_to_stub(kv.second, StubWhy::Foreign);
 }
 
 // Distribution audit (COMPOP_POISON_FOREIGN, more than 1 rank): overwrites with NaN the values of the
@@ -529,7 +553,7 @@ void poison_foreign_ops(const RunContext& run, RenormBlock& Y) {
                     if (a < Y.des.size() && !(pf & 4))
                         fill(Y.des[a][s]);
                 }
-    if (cfg.poison_foreign & 2)
+    if ((cfg.poison_foreign & 2) && Y.s_rows.empty())
         for (auto& kv : Y.S.m)
             if (dist.s_key_owner(kv.first[0], kv.first[1]) != dist.rank())
                 fill(kv.second);
@@ -576,18 +600,22 @@ void compop_hydrate_cd(const RunContext& run, RenormBlock& X, bool force_host) {
         return;
     }
     std::vector<double> region(off[ne], 0.0);
+    const bool rows = !X.cre_rows.empty(); // every block from the holder of its row sector
 #pragma omp parallel for schedule(dynamic, 1)
     for (long ii = 0; ii < static_cast<long>(ne); ++ii) {
         const std::size_t i = static_cast<std::size_t>(ii);
         if (i / 2 >= X.cre.size())
             continue;
-        if (dist.s_key_owner(X.e.orbs[i / 2], static_cast<int>(i & 1)) != dist.rank())
+        if (!rows && dist.s_key_owner(X.e.orbs[i / 2], static_cast<int>(i & 1)) != dist.rank())
             continue;
         const BlockSparseOp& op = X.cre[i / 2][i & 1]; // owner's copy is full
         std::size_t o = off[i];
         for (int x = 0; x < op.nblocks(); ++x) {
-            const std::size_t n = op.blk[x].data().size();
-            std::memcpy(region.data() + o, op.blk[x].data().data(), n * sizeof(double));
+            const std::size_t n = static_cast<std::size_t>(op.brows(x)) * op.bcols(x);
+            const double* h =
+                rows ? cre_values_here(dist, X, i / 2, static_cast<int>(i & 1), x) : op.blk[x].data().data();
+            if (h)
+                std::memcpy(region.data() + o, h, n * sizeof(double));
             o += n;
         }
     }
@@ -602,7 +630,7 @@ void compop_hydrate_cd(const RunContext& run, RenormBlock& X, bool force_host) {
             continue;
         const std::size_t a = i / 2;
         const int s2 = static_cast<int>(i & 1);
-        if (dist.s_key_owner(X.e.orbs[a], s2) == dist.rank())
+        if (!rows && dist.s_key_owner(X.e.orbs[a], s2) == dist.rank())
             continue;
         BlockSparseOp& op = X.cre[a][s2];
         std::size_t o = off[i];
@@ -748,18 +776,20 @@ CdLayout cd_layout(const Distribution& dist, const RenormBlock* A, const RenormB
             for (std::size_t a = 0; a < X.cre.size() && a < X.e.orbs.size(); ++a)
                 for (int sp = 0; sp < 2; ++sp, ++key) {
                     const BlockSparseOp& cre = X.cre[a][sp];
-                    const int owner = owner_of(dist, cre);
-                    const bool owned = owner == dist.rank();
+                    const int key_owner = owner_of(dist, cre);
                     const BlockSparseOp* des = a < X.des.size() ? &X.des[a][sp] : nullptr;
                     for (int x = 0; x < cre.nblocks(); ++x) {
                         const std::size_t n = static_cast<std::size_t>(cre.brows(x)) * cre.bcols(x);
                         if (!n)
                             continue;
+                        // with the cre rows divided a slot's owner is the holder of its row sector
+                        const int owner =
+                            X.cre_rows.empty() ? key_owner : X.s_rows[static_cast<std::size_t>(cre.bra[x])];
                         if (!des_pass) {
                             reg.push_back(
                                 {tot, n, false, operand_id(cre, x), false, owner, key, b, cre.bra[x], cre.ket[x]});
-                            if (owned)
-                                fills.push_back({cre.blk[x].data().data(), tot, n});
+                            if (owner == dist.rank())
+                                fills.push_back({cre_values_here(dist, X, a, sp, x), tot, n});
                             tot += n;
                         }
                         else if (des && x < des->nblocks())
@@ -912,6 +942,9 @@ void compop_hydrate_cd_device(const RunContext& run, const RenormBlock* A, const
         CProfScope _r("cd/reduce");
         compop_residency().cd_pending = gpu_cd_allreduce_begin(base, tot);
     }
+    // the whole region reaches every rank (an all-reduce: about twice the region in)
+    if (run.comm.size > 1)
+        law_add("cd/in", "B", 2.0 * (run.comm.size - 1.0) / run.comm.size * static_cast<double>(tot) * 8.0);
     if (cd_prof && run.comm.rank == 0)
         std::fprintf(stderr, "    [cd] fill %zu slots / %.2f MB\n", fills.size(), fill_n * 8 / 1048576.0);
     for (const CdSlot& sl : reg)
@@ -999,7 +1032,10 @@ bool compop_cd_prepare(const RunContext& run,
     if (may_stream) {
         CdLayout lay = cd_layout(run.dist, L, R);
         const bool big = lay.cre_tot * sizeof(double) * 8 >= mem_device_total();
-        if (mode == 1 || big) {
+        // dotext_cells under the matvec by cells: the stream, whose windows bring each column only the
+        // rows and columns of its cells of the forming sources (the whole region goes to every rank)
+        const bool cells_windows = run.cfg.dotext_cells != 0 && run.cfg.dist2d == 2 && run.dist.grid().cols > 1;
+        if (mode == 1 || big || cells_windows) {
             cds().lay = std::move(lay);
             cds().active = true;
             for (std::size_t k = 0; k < cds().lay.reg.size(); ++k)
@@ -1129,6 +1165,7 @@ void cd_stream_reduce(const CdLayout& lay,
         gpu_allreduce_region(dev, hi - lo); // disjoint owner slots + zeros: the sum is the union
         const double np = static_cast<double>(std::max(1, compop_mpi().size));
         cprof_add("cd/in-GB", 2.0 * (np - 1.0) / np * static_cast<double>(hi - lo) * 8e-9);
+        law_add("cd/in", "B", 2.0 * (np - 1.0) / np * static_cast<double>(hi - lo) * 8.0);
         CdSlice sl;
         for (const CdSlot& r : lay.reg)
             if (!r.is_des && r.off >= lo && r.off < hi)
@@ -1170,13 +1207,15 @@ void cd_stream_gather(const CdLayout& lay,
     const auto kind = [&](int r, int key) {
         return static_cast<int>(all[static_cast<std::size_t>(r) * stride + static_cast<std::size_t>(key)]);
     };
-    std::vector<int> key_owner(nkeys, -1), key_blk(nkeys, -1);
+    // A key's owner: the owner of all its slots, -1 when they have several (the cre rows divided).
+    std::vector<int> key_owner(nkeys, -2), key_blk(nkeys, -1);
     std::vector<std::vector<int>> readers(nkeys); // the ranks besides the owner that read a key
     std::vector<const CdSlot*> cre;
     for (const CdSlot& r : lay.reg)
         if (!r.is_des) {
             cre.push_back(&r);
-            key_owner[static_cast<std::size_t>(r.key)] = r.owner;
+            int& ko = key_owner[static_cast<std::size_t>(r.key)];
+            ko = ko == -2 || ko == r.owner ? r.owner : -1;
             key_blk[static_cast<std::size_t>(r.key)] = r.blk;
         }
     for (std::size_t k = 0; k < nkeys; ++k)
@@ -1341,6 +1380,7 @@ void cd_stream_gather(const CdLayout& lay,
             compop_alltoallv_doubles(sbuf.data(), so, sn, rbuf.data(), ro, rn, comm);
         }
         cprof_add("cd/in-GB", static_cast<double>(ro[np - 1] + rn[np - 1]) * 8e-9);
+        law_add("cd/in", "B", static_cast<double>(ro[np - 1] + rn[np - 1]) * 8.0);
         std::vector<std::size_t> rat = ro;
         for (std::size_t i = a; i < b; ++i) {
             const int owner = w[i]->owner;
@@ -1362,6 +1402,7 @@ void cd_stream_gather(const CdLayout& lay,
             gpu_region_upload(send, part.data(), my_chunk);
             gpu_allgather_region(send, dev, my_chunk, comm);
             cprof_add("cd/in-GB", static_cast<double>(np - 1) * static_cast<double>(my_chunk) * 8e-9);
+            law_add("cd/in", "B", static_cast<double>(np - 1) * static_cast<double>(my_chunk) * 8.0);
             for (std::size_t i = a; i < b; ++i)
                 sl.slots.push_back({w[i]->off, dev + pos[i - a]});
         }
@@ -1373,6 +1414,7 @@ void cd_stream_gather(const CdLayout& lay,
             gpu_region_upload(send, part.data(), my_chunk);
             run->dist.axis_allgather_device(Distribution::Axis::Col, send, lane, my_chunk);
             cprof_add("cd/in-GB", static_cast<double>(ln - 1) * static_cast<double>(my_chunk) * 8e-9);
+            law_add("cd/in", "B", static_cast<double>(ln - 1) * static_cast<double>(my_chunk) * 8.0);
             std::vector<std::array<long, 3>> segs;
             const std::vector<std::size_t>& lp = wp[static_cast<std::size_t>(my_lane)];
             for (std::size_t i = a; i < b; ++i) {
@@ -1408,7 +1450,8 @@ void cd_stream_gather(const CdLayout& lay,
             if (kind(r.owner, r.key) != 0)
                 t.push_back(r.owner);
             for (int q : readers[static_cast<std::size_t>(r.key)])
-                t.push_back(q);
+                if (q != r.owner)
+                    t.push_back(q);
         }
         else if (windowed(r))
             for (int q = 0; q < np; ++q)
@@ -1468,6 +1511,7 @@ void cd_stream_gather(const CdLayout& lay,
             compop_alltoallv_doubles(sbuf.data(), so, sn, rbuf.data(), ro, rn, comm);
         }
         cprof_add("cd/in-GB", static_cast<double>(ro[np - 1] + rn[np - 1]) * 8e-9);
+        law_add("cd/in", "B", static_cast<double>(ro[np - 1] + rn[np - 1]) * 8.0);
         if (!local)
             continue;
         // every slot this rank takes straight from its host source: the store, or what arrived
@@ -1587,6 +1631,73 @@ void compop_cd_stream_full(GpuBondCtx& cd) {
 
 void compop_cd_stream_end() {
     cds() = CdStreamState{};
+}
+
+void compop_cd_rows_own(const RunContext& run, RenormBlock& X) {
+    if (X.cre_rows.empty() || run.comm.size <= 1)
+        return;
+    CProfScope _o("cd/rows-own");
+    const Distribution& dist = run.dist;
+    const int me = run.comm.rank;
+    const std::size_t up = static_cast<std::size_t>(run.comm.size);
+    // per operator and block in the order of cre, from the holder of its row sector to the key's owner
+    std::vector<std::vector<double>> send(up);
+    for (std::size_t a = 0; a < X.cre.size() && a < X.e.orbs.size(); ++a)
+        for (int s = 0; s < 2; ++s) {
+            const BlockSparseOp& cre = X.cre[a][static_cast<std::size_t>(s)];
+            const int ow = owner_of(dist, cre);
+            if (ow == me)
+                continue;
+            for (int x = 0; x < cre.nblocks(); ++x)
+                if (const double* h = cre_values_here(dist, X, a, s, x))
+                    send[static_cast<std::size_t>(ow)].insert(
+                        send[static_cast<std::size_t>(ow)].end(),
+                        h,
+                        h + static_cast<std::size_t>(cre.brows(x)) * cre.bcols(x));
+        }
+    std::vector<std::vector<double>> got;
+    {
+        CommLabel _l("cd/rows-own");
+        got = exchange_doubles(send, run.comm);
+    }
+    double in = 0.0;
+    std::vector<std::size_t> at(up, 0);
+    for (std::size_t a = 0; a < X.cre.size() && a < X.e.orbs.size(); ++a)
+        for (int s = 0; s < 2; ++s) {
+            BlockSparseOp& cre = X.cre[a][static_cast<std::size_t>(s)];
+            if (owner_of(dist, cre) != me)
+                continue;
+            for (int x = 0; x < cre.nblocks(); ++x) {
+                const int r = cre.brows(x), c = cre.bcols(x);
+                const std::size_t n = static_cast<std::size_t>(r) * static_cast<std::size_t>(c);
+                const int q = X.s_rows[static_cast<std::size_t>(cre.bra[static_cast<std::size_t>(x)])];
+                const double* h = q == me ? cre_values_here(dist, X, a, s, x)
+                                          : got[static_cast<std::size_t>(q)].data() + at[static_cast<std::size_t>(q)];
+                if (q != me) {
+                    at[static_cast<std::size_t>(q)] += n;
+                    in += static_cast<double>(n) * sizeof(double);
+                }
+                cre.blk[static_cast<std::size_t>(x)] = DenseMatrix(r, c, std::vector<double>(h, h + n));
+            }
+            cre.vrows.clear(); // whole: no longer a stub
+            cre.vcols.clear();
+            cre.why = StubWhy::None;
+            if (a < X.des.size())
+                X.des[a][static_cast<std::size_t>(s)] = bs_transpose(cre);
+        }
+    seal_ids(X); // des was rebuilt
+    law_add("cd/rows-own", "B", in);
+}
+
+void compop_cd_rows_drop(RenormBlock& X) {
+    if (X.cre_rows.empty())
+        return;
+    for (std::size_t a = 0; a < X.cre.size(); ++a)
+        for (int s = 0; s < 2; ++s) {
+            bs_to_stub(X.cre[a][static_cast<std::size_t>(s)], StubWhy::Foreign);
+            if (a < X.des.size())
+                bs_to_stub(X.des[a][static_cast<std::size_t>(s)], StubWhy::Foreign);
+        }
 }
 
 // Close a hydration window: foreign values fall back to NaN (audit) and stubs (distribution), so
@@ -2089,6 +2200,8 @@ RenormBlock grow_renorm_gpu(const RunContext& run,
         return sysSide ? grow_renorm(run, X, p, ints, externals, DenseMatrix())
                        : grow_renorm_left(run, X, p, ints, externals, DenseMatrix());
     RenormBlock Y = grown_basis(X, p, C, sysSide);
+    // By panels: every rank projects every output for the rows of its kept sectors.
+    const bool panels = run.cfg.grow_panels != 0 && run.comm.size > 1 && !run.sym.spin_adapted();
     // The projection leaves the just-formed A,B device-resident in abctx (for the P,Q forming
     // and the next grow); it reads in_ctx (the predecessor block's resident A,B) instead of
     // re-uploading them. abctx is the caller's out_ctx (persists to the next grow) when given,
@@ -2097,7 +2210,7 @@ RenormBlock grow_renorm_gpu(const RunContext& run,
     // (COMPOP_CD_RELEASE): the projection's recipes read X's stored cre/des through that
     // region, so rebuild it here for X's side alone (half the solve hydration's volume). A live
     // region makes this a no-op; the policy is rank-uniform, so the collective stays aligned.
-    if (run.comm.size > 1 && cd_device_mode(run.cfg, run.comm.size) && cd_distributed(run.sym, run.comm.size)
+    if (!panels && run.comm.size > 1 && cd_device_mode(run.cfg, run.comm.size) && cd_distributed(run.sym, run.comm.size)
         && !compop_cd_stream_served()) {
         // A streamed region left the cre this grow reads in its need region. Otherwise:
         // the release may be rank-local (the plan arms it from per-rank VRAM state), and the
@@ -2129,8 +2242,8 @@ RenormBlock grow_renorm_gpu(const RunContext& run,
     // The grown S from the matvec's kept S' of this half (U(1), above one rank): the projection
     // completes H only; the check (grow_s_mv = 2) runs the old path and compares.
     const bool s_from = sh_dev && s_kept && s_kept->valid && !run.sym.spin_adapted();
-    const bool s_mv = s_from && run.cfg.grow_s_mv == 1;
-    const bool s_check = s_from && run.cfg.grow_s_mv == 2;
+    const bool s_mv = s_from && run.cfg.grow_s_mv == 1 && !panels;
+    const bool s_check = s_from && run.cfg.grow_s_mv == 2 && !panels;
     shd.h_only = s_mv;
     const std::vector<SecRange> xsecs = s_from ? sector_ranges(X.qn) : std::vector<SecRange>();
     std::array<double, 3> check_pre{0.0, 0.0, 0.0};
@@ -2159,7 +2272,11 @@ RenormBlock grow_renorm_gpu(const RunContext& run,
         streamed = true;
         (*ab.sink)(std::move(ops));
     };
-    {
+    if (panels) {
+        CProfScope _t("grow/gpu_proj");
+        R = form_project_panels_gpu(run, X, p, ints, externals, C, sysSide, in_ctx, shd);
+    }
+    else {
         CProfScope _t("grow/gpu_proj");
         R = sysSide ? form_project_all_sys_gpu(run,
                                                X,
@@ -2199,6 +2316,16 @@ RenormBlock grow_renorm_gpu(const RunContext& run,
     {
         CProfScope _t("grow/take");
         take_projected(run, Y, R, externals, &shd);
+        Y.s_rows = std::move(shd.s_rows);
+        if (!Y.s_rows.empty() && run.cfg.cd_rows != 0) { // the rows of cre this rank holds
+            Y.cre_rows.resize(Y.cre.size());
+            for (std::size_t a = 0; a < Y.cre.size(); ++a)
+                for (int s = 0; s < 2; ++s) {
+                    const auto it = shd.cre_rows.find({Y.e.orbs[a], s});
+                    if (it != shd.cre_rows.end())
+                        Y.cre_rows[a][static_cast<std::size_t>(s)] = std::move(it->second);
+                }
+        }
         if (streamed)
             Y.ab_stub = true;
         seal_ids(Y); // the spill's stubs and the stash registration carry the identities

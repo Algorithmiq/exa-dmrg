@@ -48,9 +48,12 @@ namespace {
 // is charged to the caller's label.
 struct MpiCommTime {
     std::size_t bytes;
-    double skew = 0.0, t0 = 0.0;
+    double skew = 0.0, t0 = 0.0, wire = 0.0;
     explicit MpiCommTime(const char* what, std::size_t b, MPI_Comm comm) : bytes(b) {
         comm_trace(what, b);
+        int p = 1;
+        MPI_Comm_size(comm, &p);
+        wire = comm_wire_bytes(what, static_cast<double>(b), p);
         if (comm_skew_probe()) {
             const double s0 = cprof_now();
             MPI_Barrier(comm);
@@ -60,7 +63,7 @@ struct MpiCommTime {
     }
     ~MpiCommTime() {
         const double d = cprof_now() - t0;
-        comm_record(bytes, d, d, skew);
+        comm_record(bytes, d, d, skew, wire);
     }
     MpiCommTime(const MpiCommTime&) = delete;
     MpiCommTime& operator=(const MpiCommTime&) = delete;

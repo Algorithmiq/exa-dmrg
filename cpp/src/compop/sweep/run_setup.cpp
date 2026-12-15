@@ -152,6 +152,10 @@ std::unique_ptr<RunEnv> make_run_context(const FCIDUMP& fd, int n_sweeps, const 
                                    "the matvec by cells");
     if (opts.cfg.dist2d != 0 && sym.kind == SymMode::SU2)
         throw std::runtime_error("[compop] 2D distribution: the U(1) runs have it; a sym=\"su2\" run is 1D");
+    if (opts.cfg.slot_panels != 0 && opts.cfg.dist2d == 2 && comm.size > 1
+        && (opts.cfg.grow_panels == 0 || opts.cfg.s_rows == 0))
+        throw std::runtime_error("[compop] slot_panels: the one-index keys on their slots read the S of both blocks by "
+                                 "rows; it needs grow_panels and s_rows");
     if (opts.cfg.dist2d_ranges < 0 || opts.cfg.dist2d_ranges > 2)
         throw std::runtime_error("[compop] dist2d_ranges = " + std::to_string(opts.cfg.dist2d_ranges)
                                  + ": 0 for whole sectors, 1 for row ranges of the heavy sectors, 2 for row "
@@ -164,6 +168,8 @@ std::unique_ptr<RunEnv> make_run_context(const FCIDUMP& fd, int n_sweeps, const 
                                                               opts.cfg.dist2d_comps != 0)
                                         : env->dist1d.emplace(sym, comm);
     dist.install(fd.norb, opts.cfg.owner_s_weight);
+    if (opts.cfg.dist2d == 2)
+        dist.set_box_shape(opts.cfg.mv_box_k, opts.cfg.mv_box_j);
     // The device: selected before the first CUDA call of the process (the cuBLAS handle and the
     // device pools pin the then-current device, see backend/device.hpp), and checked on every rank
     // before the NCCL bootstrap below.

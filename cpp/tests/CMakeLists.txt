@@ -907,6 +907,29 @@ set_tests_properties(
       "OMP_NUM_THREADS=2"
 )
 
+# The matvec in reach form: bond plans whose two-index terms apply a share of the complementary
+# block's rows replayed on the compact buffers against the whole ones (host and device), the parts
+# apply over all ranks, and runs in reach form (1D every bond, 2D cells) against runs without.
+# compop_mv_reach_np2 / _np4 run it on 2 and 4 ranks.
+add_executable(test_compop_mv_reach test_compop_mv_reach.cpp)
+target_link_libraries(test_compop_mv_reach PRIVATE compop)
+target_include_directories(
+  test_compop_mv_reach
+  PRIVATE
+    ${PROJECT_SOURCE_DIR}/cpp/src
+) # the box of a bond (heff/term_emit.hpp)
+add_test(
+  NAME compop_mv_reach
+  COMMAND
+    test_compop_mv_reach ${PROJECT_SOURCE_DIR}/tests/data/n2_sto3g.fcidump
+)
+set_tests_properties(
+  compop_mv_reach
+  PROPERTIES
+    ENVIRONMENT
+      "OMP_NUM_THREADS=2"
+)
+
 # The executors apply a = 1..10 columns in one pass as the column loop does (1e-13 relative, a = 1
 # bit for bit), in the column layouts of one and of two ranks, host and device, on U(1) and SU(2)
 # bond plans of one U/V chunk and of many; once with resident and once with rolling forming. The
@@ -1071,6 +1094,12 @@ set_tests_properties(
 # The memory planner's policy V0 against the engine's decisions, table-driven, and the live-set table.
 add_executable(test_mem_planner test_mem_planner.cpp)
 target_link_libraries(test_mem_planner PRIVATE compop)
+# the row box candidates are private to the engine
+target_include_directories(
+  test_mem_planner
+  PRIVATE
+    ${PROJECT_SOURCE_DIR}/cpp/src
+)
 add_test(NAME mem_planner COMMAND test_mem_planner)
 
 # The Python tests run under pytest (`just test`), not here. The multi-rank gates below that
@@ -1495,6 +1524,22 @@ foreach(np 2 4)
         "${COMPOP_MPI_ENV}"
   )
 endforeach()
+# The matvec in reach form over 2 and 4 ranks: see compop_mv_reach.
+foreach(np 2 4)
+  add_test(
+    NAME compop_mv_reach_np${np}
+    COMMAND
+      ${COMPOP_MPI_GATE} --np ${np} --timeout 1200 --
+      $<TARGET_FILE:test_compop_mv_reach>
+      ${PROJECT_SOURCE_DIR}/tests/data/n2_sto3g.fcidump
+  )
+  set_tests_properties(
+    compop_mv_reach_np${np}
+    PROPERTIES
+      ENVIRONMENT
+        "${COMPOP_MPI_ENV}"
+  )
+endforeach()
 # The two-site vector over 2 and 4 ranks: see compop_psi_dist.
 foreach(np 2 4)
   add_test(
@@ -1512,6 +1557,36 @@ foreach(np 2 4)
         "${COMPOP_MPI_ENV}"
   )
 endforeach()
+# The scaling-law report: the reduction over the ranks against hand sums, the ledger's wire model,
+# the law counters and a sweep's report against the ranks' own figures, at one, two and four ranks.
+add_executable(test_compop_law test_compop_law.cpp)
+target_link_libraries(test_compop_law PRIVATE compop)
+# the report is private to the engine
+target_include_directories(
+  test_compop_law
+  PRIVATE
+    ${PROJECT_SOURCE_DIR}/cpp/src
+)
+add_test(
+  NAME compop_law
+  COMMAND
+    test_compop_law ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump
+)
+foreach(np 2 4)
+  add_test(
+    NAME compop_law_np${np}
+    COMMAND
+      ${COMPOP_MPI_GATE} --np ${np} --timeout 600 --
+      $<TARGET_FILE:test_compop_law>
+      ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump
+  )
+  set_tests_properties(
+    compop_law_np${np}
+    PROPERTIES
+      ENVIRONMENT
+        "${COMPOP_MPI_ENV}"
+  )
+endforeach()
 # The three 2D runs take minutes per rank count on a small device; the CI test jobs leave out the
 # label long, the full suite on the cluster runs them.
 set_tests_properties(
@@ -1521,8 +1596,69 @@ set_tests_properties(
     LABELS
       long
 )
-# The grow's S from the matvec's S' over 2 and 4 ranks: 1D, every key split (the parts sent to the
-# key owners), the comp-S by columns and the matvec by cells (see compop_grow_s).
+# The gates of the operator and isometry placement against their paths off, lossless and through
+# truncating sweeps; at one rank bit-identical (the multi-rank gates below).
+# The windows of the formed blocks a matvec plan reads (dotext_cells): the rows read, and the blocks that
+# stay whole.
+add_executable(test_compop_form_windows test_compop_form_windows.cpp)
+target_link_libraries(test_compop_form_windows PRIVATE compop)
+add_test(NAME compop_form_windows COMMAND test_compop_form_windows)
+
+add_executable(test_compop_ops_split test_compop_ops_split.cpp)
+target_link_libraries(test_compop_ops_split PRIVATE compop)
+add_test(
+  NAME compop_ops_split
+  COMMAND
+    test_compop_ops_split ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump
+    -2.166387448635 ${PROJECT_SOURCE_DIR}/tests/data/n2_sto3g.fcidump
+)
+set_tests_properties(
+  compop_ops_split
+  PROPERTIES
+    ENVIRONMENT
+      "OMP_NUM_THREADS=1;MKL_NUM_THREADS=1"
+    LABELS
+      long
+)
+foreach(np 2 4)
+  add_test(
+    NAME compop_ops_split_np${np}
+    COMMAND
+      ${COMPOP_MPI_GATE} --np ${np} --timeout 3600 --
+      $<TARGET_FILE:test_compop_ops_split>
+      ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump -2.166387448635
+      ${PROJECT_SOURCE_DIR}/tests/data/n2_sto3g.fcidump
+  )
+  set_tests_properties(
+    compop_ops_split_np${np}
+    PROPERTIES
+      ENVIRONMENT
+        "${COMPOP_MPI_ENV}"
+  )
+endforeach()
+# The normal block's A/B as the panels of the row boxes against the row copies over 2 and 4 ranks (see
+# test_compop_ab_panels.cpp).
+add_executable(test_compop_ab_panels test_compop_ab_panels.cpp)
+target_link_libraries(test_compop_ab_panels PRIVATE compop)
+foreach(np 2 4)
+  add_test(
+    NAME compop_ab_panels_np${np}
+    COMMAND
+      ${COMPOP_MPI_GATE} --np ${np} --timeout 1800 --
+      $<TARGET_FILE:test_compop_ab_panels>
+      ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump -2.166387448635
+      ${PROJECT_SOURCE_DIR}/tests/data/n2_sto3g.fcidump
+  )
+  set_tests_properties(
+    compop_ab_panels_np${np}
+    PROPERTIES
+      ENVIRONMENT
+        "${COMPOP_MPI_ENV}"
+  )
+endforeach()
+# The grow's S from the matvec's S' over 2 and 4 ranks: 1D, every key split (the parts summed onto
+# the key owners, by a reduce-scatter and directly), the comp-S by columns and the matvec by cells (see
+# compop_grow_s).
 foreach(np 2 4)
   add_test(
     NAME compop_grow_s_np${np}
@@ -1785,7 +1921,7 @@ set_tests_properties(
 # well as a hardware one — no usable mpirun, or (for the *_multinode gates) no second node in the
 # allocation. So every gate mpi_gate.py launches is here, also those whose only self-skip is the
 # launcher's (compop_sweep_mpi2, compop_ooc_mpi2, the su2, trial, cd_gather, dist2d, mv_windows,
-# psi_dist and excited_states gates); a launcher skip would otherwise count as passed.
+# mv_reach, psi_dist, law and excited_states gates); a launcher skip would otherwise count as passed.
 set_tests_properties(
   pyscf_dmrgci_mpi2
   pyscf_dmrgci_mpi2_large
@@ -1815,6 +1951,11 @@ set_tests_properties(
   compop_grow_s
   compop_grow_s_np2
   compop_grow_s_np4
+  compop_ops_split
+  compop_ops_split_np2
+  compop_ops_split_np4
+  compop_ab_panels_np2
+  compop_ab_panels_np4
   compop_su2_sweep_mpi2
   compop_su2_form_mpi2
   compop_su2_grow_dist_mpi2
@@ -1828,8 +1969,12 @@ set_tests_properties(
   compop_dist2d_np4
   compop_mv_windows_np2
   compop_mv_windows_np4
+  compop_mv_reach_np2
+  compop_mv_reach_np4
   compop_psi_dist_np2
   compop_psi_dist_np4
+  compop_law_np2
+  compop_law_np4
   compop_excited_states_mpi2
   PROPERTIES
     SKIP_REGULAR_EXPRESSION

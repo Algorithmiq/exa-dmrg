@@ -19,7 +19,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
-
+#include <string_view>
 #include <vector>
 #include "compop/util/config.hpp" // comm_skew
 
@@ -31,7 +31,7 @@ namespace {
 
 struct Entry {
     std::string name;
-    double calls = 0, bytes = 0, blocked = 0, window = 0, skew = 0;
+    double calls = 0, bytes = 0, blocked = 0, window = 0, skew = 0, wire = 0;
 };
 
 std::vector<Entry> g_led;
@@ -42,7 +42,7 @@ Entry& slot(const char* name) {
     for (Entry& e : g_led)
         if (e.name == name)
             return e;
-    g_led.push_back(Entry{name, 0, 0, 0, 0, 0});
+    g_led.push_back(Entry{name, 0, 0, 0, 0, 0, 0});
     return g_led.back();
 }
 
@@ -61,19 +61,11 @@ bool comm_skew_probe() {
     return on;
 }
 
-void comm_record(std::size_t bytes, double blocked, double window, double skew) {
-    const char* name = comm_label_top();
-    if (!name)
-        return;
-    Entry& e = slot(name);
-    e.calls += 1.0;
-    e.bytes += static_cast<double>(bytes);
-    e.blocked += blocked;
-    e.window += window;
-    e.skew += skew;
+void comm_record(std::size_t bytes, double blocked, double window, double skew, double wire) {
+    comm_record_at(comm_label_top(), bytes, blocked, window, skew, wire);
 }
 
-void comm_record_at(const char* name, std::size_t bytes, double blocked, double window, double skew) {
+void comm_record_at(const char* name, std::size_t bytes, double blocked, double window, double skew, double wire) {
     if (!name)
         return;
     Entry& e = slot(name);
@@ -82,6 +74,21 @@ void comm_record_at(const char* name, std::size_t bytes, double blocked, double 
     e.blocked += blocked;
     e.window += window;
     e.skew += skew;
+    e.wire += wire < 0.0 ? static_cast<double>(bytes) : wire;
+}
+
+double comm_wire_bytes(const char* what, double bytes, int p) {
+    if (p <= 1)
+        return 0.0;
+    const std::string_view w(what ? what : "");
+    const double share = static_cast<double>(p - 1) / p;
+    if (w.find("allreduce") != std::string_view::npos || w.find("all_agree") != std::string_view::npos)
+        return 2.0 * share * bytes;
+    if (w.find("reduce_scatter") != std::string_view::npos || w.find("allgather") != std::string_view::npos)
+        return (p - 1) * bytes;
+    if (w.find("reduce") != std::string_view::npos)
+        return share * bytes;
+    return bytes;
 }
 
 // An explicit label wins; otherwise the innermost profile scope is the payer, which covers every
@@ -139,6 +146,12 @@ void comm_ledger_row(int i,
         *window = e.window;
     if (skew)
         *skew = e.skew;
+}
+
+double comm_ledger_wire(int i) {
+    if (i < 0 || i >= static_cast<int>(g_led.size()))
+        return 0.0;
+    return g_led[static_cast<std::size_t>(i)].wire;
 }
 
 void comm_ledger_report() {

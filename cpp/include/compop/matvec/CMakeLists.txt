@@ -11,8 +11,10 @@ target_sources(
         expander.hpp
         gemm_dump.hpp
         matvec.hpp
+        panels.hpp
         plan.hpp
         psi_layout.hpp
+        reach.hpp
         schedule.hpp
         term_cost.hpp
         windows.hpp

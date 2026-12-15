@@ -34,11 +34,15 @@ MatvecDevice estimate_matvec_device(const MatvecPlan& p, const GpuBondCtx* op_ct
     d.op = GpuExecutor::op_doubles(p, op_ctx);
     // Ψ and σ, or the input slots and the σ window buffers of a windowed plan (with the staging of
     // one window's columns when an apply takes several)
-    const std::size_t kc = static_cast<std::size_t>(kcap < 1 || p.sub_blocks ? 1 : kcap);
+    const std::size_t kc = static_cast<std::size_t>(kcap < 1 || p.sub_blocks || p.reach.on ? 1 : kcap);
     d.work = (static_cast<std::size_t>(p.psi_buffer()) + static_cast<std::size_t>(p.sig_buffer())
               + static_cast<std::size_t>(p.total_U) + static_cast<std::size_t>(p.total_V)
               + (p.windowed() && kc > 1 ? static_cast<std::size_t>(p.vw.sig_doubles) : 0))
              * kc;
+    // the reach form's exchange buffers: what this rank packs for the others and receives of their σ,
+    // on average its own input and output
+    if (p.reach.on)
+        d.work += static_cast<std::size_t>(p.reach.in_n + p.reach.out_n);
     // the GEMM pointer triples; the reduction entries and their groups (one per chunk and σ block)
     std::vector<long> keys;
     const auto distinct = [&keys](auto lo, auto hi, auto key) {
@@ -64,7 +68,7 @@ MatvecDevice estimate_matvec_device(const MatvecPlan& p, const GpuBondCtx* op_ct
     for (std::size_t i = 0; i < p.op_formed.size(); ++i)
         zero += p.op_formed[i] != 0 && (p.form_resident || p.op_formed[i] == 2) ? 1 : 0;
     d.desc = 24 * (p.g1.size() + p.g2.size()) + 12 * p.red.size() + 4 * (5 * red_groups + 1)
-             + 20 * (p.form.size() + p.cform.size()) + 28 * form_groups + 12 * zero;
+             + 20 * (p.form.size() + p.cform.size()) + 32 * form_groups + 12 * zero;
     if (p.sub_blocks) { // the reduction runs of the windows' rectangles, their entries and windows
         const std::array<long, 2> rs = reduce_run_sizes(p);
         const std::size_t ne = static_cast<std::size_t>(rs[0]), ng = static_cast<std::size_t>(rs[1]);
@@ -135,28 +139,47 @@ std::size_t shifted(const SymmetryRules& rules, const BlockShape& X, int dn, int
 // a creation of each spin, two annihilations of spins s, t and the spin flip a†_t a_s of t != s.
 // SU2: the rank-1/2 creation (cre[0]), two annihilations coupled to rank k (aa[0][k/2]) and the
 // rank-1 B (flip[0]).
+// size(dn, dsz): the doubles of an operator of that shift (shifted, or a cut of it).
 struct FactorSizes {
     std::size_t cre[2] = {0, 0};
     std::size_t diag = 0;
     std::size_t aa[2][2] = {{0, 0}, {0, 0}};
     std::size_t flip[2] = {0, 0};
-    FactorSizes(const SymmetryRules& rules, const BlockShape& X) {
+    template <class Size>
+    FactorSizes(const SymmetryRules& rules, Size size) {
         if (rules.spin_adapted()) {
-            cre[0] = shifted(rules, X, +1, 1);
-            flip[0] = shifted(rules, X, 0, 2);
+            cre[0] = size(+1, 1);
+            flip[0] = size(0, 2);
             for (int k = 0; k < 2; ++k)
-                aa[0][k] = shifted(rules, X, -2, 2 * k);
+                aa[0][k] = size(-2, 2 * k);
         }
         else
             for (int s = 0; s < 2; ++s) {
-                cre[s] = shifted(rules, X, +1, sz_of(s));
-                flip[s] = shifted(rules, X, 0, sz_of(1 - s) - sz_of(s));
+                cre[s] = size(+1, sz_of(s));
+                flip[s] = size(0, sz_of(1 - s) - sz_of(s));
                 for (int t = 0; t < 2; ++t)
-                    aa[s][t] = shifted(rules, X, -2, -sz_of(s) - sz_of(t));
+                    aa[s][t] = size(-2, -sz_of(s) - sz_of(t));
             }
-        diag = shifted(rules, X, 0, 0);
+        diag = size(0, 0);
     }
+    FactorSizes(const SymmetryRules& rules, const BlockShape& X)
+        : FactorSizes(rules, [&](int dn, int dsz) { return shifted(rules, X, dn, dsz); }) {}
 };
+
+// The doubles of one comp-S key of spin s of a block with factor sizes f (sys_side: the system half).
+std::size_t comp_s_key_doubles(const SymmetryRules& rules, const FactorSizes& f, bool sys_side, int s) {
+    if (rules.spin_adapted())
+        // X's own S and the annihilations on X under the dot's number operators and its pair, the
+        // rank-0 B and X's identity under an annihilation (diagonal blocks), X's identity under
+        // n ~a, the rank-1 B under an annihilation, the adjoint A of either rank under a creation,
+        // and a creation under the dot's annihilation pair
+        return 4 * f.cre[0] + 2 * f.diag + f.flip[0] + f.aa[0][0] + f.aa[0][1];
+    // X's own S and the annihilations of spin s on the dot's number operators (the system order merges
+    // two of them), X's identity under a_s and n_t a_s, A^T under a†_0 and a†_1, the spin-flip B under
+    // a_t, one annihilation of spin t and one creation of spin t
+    const int t = 1 - s;
+    return (sys_side ? 3 : 4) * f.cre[s] + 2 * f.diag + f.aa[s][0] + f.aa[s][1] + f.flip[s] + 2 * f.cre[t];
+}
 
 // The orbitals lo to hi, both included.
 std::vector<int> range_orbs(int lo, int hi) {
@@ -222,20 +245,8 @@ std::size_t estimate_comp_s_doubles(const RunContext& run,
                                     bool split) {
     const FactorSizes f(run.sym, X);
     std::size_t per[2] = {0, 0};
-    if (run.sym.spin_adapted())
-        // X's own S and the annihilations on X under the dot's number operators and its pair, the
-        // rank-0 B and X's identity under an annihilation (diagonal blocks), X's identity under
-        // n ~a, the rank-1 B under an annihilation, the adjoint A of either rank under a creation,
-        // and a creation under the dot's annihilation pair
-        per[0] = 4 * f.cre[0] + 2 * f.diag + f.flip[0] + f.aa[0][0] + f.aa[0][1];
-    else
-        for (int s = 0; s < 2; ++s) {
-            const int t = 1 - s;
-            // X's own S and the annihilations of spin s on the dot's number operators (the system
-            // order merges two of them), X's identity under a_s and n_t a_s, A^T under a†_0 and a†_1, the
-            // spin-flip B under a_t, one annihilation of spin t and one creation of spin t
-            per[s] = (sys_side ? 3 : 4) * f.cre[s] + 2 * f.diag + f.aa[s][0] + f.aa[s][1] + f.flip[s] + 2 * f.cre[t];
-        }
+    for (int s = 0; s < n_one_channels(run.sym); ++s)
+        per[s] = comp_s_key_doubles(run.sym, f, sys_side, s);
     std::size_t n = 0;
     if (split && np > 1) {
         for (std::size_t k = 0; k < externals.size(); ++k)
@@ -273,6 +284,22 @@ struct Halves {
 };
 
 } // namespace
+
+std::size_t estimate_comp_s_panel_doubles(const RunContext& run,
+                                          const BlockShape& X,
+                                          bool sys_side,
+                                          int s,
+                                          const BoxShape& box,
+                                          int k) {
+    const SymmetryRules& rules = run.sym;
+    const FactorSizes f(rules, [&](int dn, int dsz) {
+        std::size_t n = 0;
+        for (const std::array<int, 2>& rc : allowed_shapes(rules, X.secs, OpSymSet{OpSym{dn, dsz}}))
+            n += static_cast<std::size_t>(box_windows(rc[0], rc[1], box, k).doubles());
+        return n;
+    });
+    return comp_s_key_doubles(rules, f, sys_side, s);
+}
 
 bool comp_s_before_matvec(const SymmetryRules& rules, int np) {
     return np > 1 || rules.spin_adapted();

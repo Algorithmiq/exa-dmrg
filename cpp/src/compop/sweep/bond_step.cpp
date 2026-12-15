@@ -34,12 +34,21 @@
 #include "compop/util/bsprof.hpp"
 #include "compop/util/config.hpp"
 #include "compop/util/cprof.hpp"
+#include "compop/util/lawcount.hpp"
 #include "compop/util/malloc_compat.hpp"
 #include "compop/util/rssmark.hpp"
 
 namespace compop {
 
 namespace {
+
+// The bytes of an isometry's stored values.
+double blockc_bytes(const BlockC& c) {
+    std::size_t n = 0;
+    for (const BlockSparseOp& s : c.slice)
+        n += s.elems();
+    return static_cast<double>(n) * sizeof(double);
+}
 
 // A frozen decimation keeps every eigenvector of ρ above this share of its largest weight, at least
 // max_bond: the transported state's whole Schmidt rank. The weights of a rank-deficient ρ sit at
@@ -216,6 +225,7 @@ void BondStep::bond(const Mirror& m, int b) {
     const bool prof = ctx_.prof.on();
     bond_dw_ = std::numeric_limits<double>::quiet_NaN(); // set by this bond's decimation
     trace_bond_mark(sweep_, fwd, b);
+    law_add("count/bonds", "n", 1.0);
     run_.begin_bond(m, b);
     rss_set_bond(b);
     ctx_.mem.end_bond();
@@ -284,6 +294,8 @@ void BondStep::bond(const Mirror& m, int b) {
         if (ctx_.cfg.debug && ctx_.comm.root())
             std::fprintf(stderr, "  [E] %c s=%d b=%d eb=%.10f\n", m.tag(), sweep_, b, bond_e_);
         run_.bond_energy(m, b, eb, psi);
+        if (law_on()) // the solved two-site vector this rank holds
+            law_max("psi/host", "B", sb_doubles(psi) * 8.0);
     }
     ops_.release();
     // The opposite block was only needed by the solve. Measuring: it stays live for the visit,
@@ -297,6 +309,14 @@ void BondStep::bond(const Mirror& m, int b) {
         BlockC& C = ops_.isometries(fwd)[static_cast<std::size_t>(m.grown(b))];
         C = ops_.decimate(b, fwd, psi, shape, cfg_.max_bond, &bond_dw_, lam_, frozen_ ? kFrozenRankTol : 0.0);
         sweep_dw_ = std::max(sweep_dw_, bond_dw_);
+        if (law_on()) { // this bond's isometry, and every isometry of the chain held in memory here
+            law_max("iso/host", "B", blockc_bytes(C));
+            double chain = 0.0;
+            for (const bool side : {true, false})
+                for (const BlockC& c : ops_.isometries(side))
+                    chain += blockc_bytes(c);
+            law_max("iso/chain", "B", chain);
+        }
         if (res_)
             res_->states_kept = std::max(res_->states_kept, C.keptDim);
         rss_phase_pop();
@@ -364,6 +384,10 @@ void BondStep::bond(const Mirror& m, int b) {
         const BlockC& cs = fwd ? fresh : far;
         const BlockC& ce = fwd ? far : fresh;
         pred_ = ops_.predict(b, fwd, psi, cs, ce);
+        if (law_on()) { // the isometries the prediction reads and the guess it leaves on this rank
+            law_max("iso/predict", "B", blockc_bytes(cs) + blockc_bytes(ce));
+            law_max("psi/pred", "B", sb_doubles(pred_) * 8.0);
+        }
         // the norms over the ranks (a distributed state holds a part on each)
         const double pred_n = ctx_.cfg.debug && !pred_.empty() ? std::sqrt(psi_norms2(pred_, ctx_.dist)[0]) : 0.0;
         const double psi_n = ctx_.cfg.debug && !psi.empty() ? std::sqrt(psi_norms2(psi, ctx_.dist)[0]) : 0.0;

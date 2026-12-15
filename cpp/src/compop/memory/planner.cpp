@@ -324,6 +324,15 @@ int plan_host_kcap(int k, int maxdim, long n, int np, std::size_t column_bytes, 
     return 1;
 }
 
+std::size_t plan_box(const std::vector<double>& peak, std::size_t clean_free) {
+    for (std::size_t i = 0; i < peak.size(); ++i) {
+        const double need = peak[i] + peak[i] / 4 + static_cast<double>(std::size_t{512} << 20);
+        if (need <= static_cast<double>(clean_free))
+            return i;
+    }
+    return peak.empty() ? 0 : peak.size() - 1;
+}
+
 BondBudget plan_agreed(const BondAgreement& a, const PlannerKnobs& k, PlannerPolicy) {
     BondBudget b;
     const double base = -a.v[BondAgreement::NegBaseline];

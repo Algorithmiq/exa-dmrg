@@ -65,6 +65,11 @@ struct Config {
     // COMPOP_NET_PROBE: before the first sweep, time a device all-reduce and a device broadcast of 1, 16 and 256 MiB
     // over the ranks and print an [net] report. Needs a device and more than one rank.
     bool net_probe = false;
+    // COMPOP_LAW_REPORT: with profiling, every sweep summary reduces each per-rank figure the run counts (the
+    // collective ledger's bytes, modelled wire bytes, calls and seconds per line, the memory ledger's peaks per tag,
+    // the block stores, the GEMM work per phase, the bond visits and applies, and the figures of util/lawcount.hpp) to
+    // its minimum, mean and maximum over the ranks, one "[law]" line each. One collective per summary. 0 = off.
+    int law_report = 0;
 
     // --- Davidson eigensolver ------------------------------------------------------------
     // COMPOP_DAV_MAXDIM: the largest Davidson subspace, in vectors; at least the solver's minimum (8, or 3 per root).
@@ -122,6 +127,27 @@ struct Config {
     // matvec runs beside its GEMMs, on a communicator of its own split from the run's; 0 = the run's
     // communicator, its CTAs not limited.
     int mv_window_ctas = 2;
+    // COMPOP_MV_REACH_REPORT: 1 = every device plan prints what it reads of Ψ and writes of σ against its
+    // column's cells (one [reach] line per rank and plan, and on rank 0 a [reach-if] line with the cells
+    // of 2 to 16 columns); 0 = silent.
+    int mv_reach_report = 0;
+    // COMPOP_MV_REACH: with mv_windows, the bonds of the matvec by cells run in reach form: the executor holds
+    // only the part of Ψ its chains read and of σ they write, gathered from and delivered to the ranks'
+    // parts of the vectors by two all-to-alls per apply, instead of the whole vector gathered and the
+    // whole σ reduce-scattered (1); 2 = every bond above one rank; 0 = the windows of mv_windows.
+    int mv_reach = 0;
+    // COMPOP_MV_BOX_K, COMPOP_MV_BOX_J: the row boxes of the matvec by cells (dist2d = 2). The P_c ranks of a
+    // grid row become k × j × p: k panels of the normal side's index of Ψ (the box reads Ψ[K, :]), j panels of
+    // the complementary side's (it writes σ[:, J]), p slots of the row's keys. 1 and 0 (j = P_c / k): today's
+    // cells. Every column of one j forms the complementary operators' rows of panel j for the row's keys
+    // (k · p copies), and the normal operators stay whole on every rank of the row (the row copies).
+    int mv_box_k = 1;
+    int mv_box_j = 0;
+    // COMPOP_MV_BOX_PLAN: the row boxes chosen per bond by the memory planner: of (4, 4), (2, 2) and (1, 1) (k × j,
+    // the rest slots) the first whose panels tile the grid row and whose bond, by its forecast, fits the device on
+    // every rank; (1, 1) when none fits. A bond whose rows hold fewer keys than the box has slots takes a smaller box
+    // as with mv_box_k. 0 = the box of mv_box_k and mv_box_j.
+    int mv_box_plan = 0;
     // --- Device memory / chunk budgets -----------------------------------------------------
     // COMPOP_GPU_MANAGED: -1 = adaptive last-resort, 0 = force plain, 1 = force managed (unified) d_op
     int gpu_managed = -1;
@@ -138,8 +164,8 @@ struct Config {
     // where its rows and the ranks allow (0 = by cost alone).
     int s_split_parts = 0;
     // COMPOP_DIST2D: the distribution of a run over its ranks: 0 = 1D (one map over all ranks),
-    // 1 = 2D (the ranks as a grid of rows × columns, a row on one host), 2 = 2D with the matvec by
-    // cells. The 2D grid is for U(1) runs.
+    // 1 = 2D (the ranks as a grid of rows × columns), 2 = 2D with the matvec by cells. The 2D grid is
+    // for U(1) runs.
     int dist2d = 0;
     // COMPOP_DIST2D_COLS: the columns of the 2D grid, P_c (0 = the ranks per host).
     int dist2d_cols = 0;
@@ -150,7 +176,7 @@ struct Config {
     // COMPOP_DIST2D_COMPS: the completion of the device comp-S forming on a 2D grid of several
     // columns: 0 = the directed completion onto the hosts of the keys' consumers (as in 1D), 1 = by
     // columns (a reduce-scatter in every column and the row gather).
-    int dist2d_comps = 0;
+    int dist2d_comps = 1;
     // COMPOP_PSI_QGROUP: the block order of the packed two-site vector (U(1)): 1 = q-group-major (the
     // blocks of one sys dot-extended label contiguous, the labels in (N, 2Sz) order), 0 = the canonical
     // order (per dot pair, then the sector pairs). The order changes the sums of the Davidson, so the
@@ -217,6 +243,64 @@ struct Config {
     // completing it again. 1 = on, 0 = off, 2 = off with a check: the run takes the old path and compares the kept S'
     // and its projection with the grow's ([grow-s-check] lines).
     int grow_s_mv = 1;
+    // COMPOP_GROW_S_RS: with grow_s_mv = 1 and the S split, how the projections of a split key's parts reach
+    // its owner: 1 = summed by a reduce-scatter among the key's holders, each then sending its summed chunk to
+    // the owner (a rank moves about the size of the keys it holds parts of); 0 = every holder sends its whole
+    // projection to the owner, which sums them (the owner receives one key per part).
+    int grow_s_rs = 1;
+    // COMPOP_S_REPL_BY_KEY: above one rank, the complementary-S contributions whose source every rank holds (the
+    // block's identity or parity: the one-electron and the (ip|pp) terms of the new site) are formed by the owner of
+    // their S key, so their work spreads over the ranks. 0 = rank 0 forms them all.
+    int s_repl_by_key = 0;
+    // COMPOP_ISO_OWNED: above one rank in U(1), the decimation keeps each kept sector's eigenvectors on the rank that
+    // computed them (the other ranks hold the isometry's blocks without values): the isometry chain in memory, on
+    // disk and in the warm stores is split over the ranks, and every reader of an isometry gathers the blocks it reads
+    // (the growth all of them, the prediction those of its units, checkpoints and the retained state whole ones).
+    // 0 = every rank keeps every isometry whole.
+    int iso_owned = 0;
+    // COMPOP_GROW_PANELS: above one rank in U(1) on the device, the growth by panels: the kept sectors of the isometry
+    // are dealt to the ranks, and every rank projects every output operator (cre, A, B, S, H) for the rows of its kept
+    // sectors. The stored operators reach a rank by the rows it reads, the isometry by the sectors they reach, the
+    // projected rows go to the outputs' owners, and S and H need no completion. 0 = every rank projects its own keys
+    // with the whole isometry.
+    int grow_panels = 0;
+    // COMPOP_S_ROWS: with grow_panels, the grown S stays divided by the rows of the panels: every rank keeps the rows
+    // of its kept sectors of every S key. The matvec's comp-S sends the term of the stored S(i) from the rows' holders
+    // to the ranks that apply those rows of S'(i) instead of forming and completing it, and the next growth reads the
+    // rows where they are. 0 = the projected S rows go whole to their S-key owner.
+    int s_rows = 0;
+    // COMPOP_CD_ROWS: with grow_panels and s_rows, the grown cre stay divided by the same rows: every rank keeps the
+    // rows of its kept sectors of every cre (des is their transpose), and every rank holds the cre and des of the block
+    // as structure only. A reader takes each block from the holder of its row sector (des: of its column sector).
+    // 0 = the projected cre rows go whole to their S-key owner.
+    int cd_rows = 0;
+    // COMPOP_SLOT_PANELS: under the matvec by row boxes (dist2d = 2 with a box of more than one panel or slot), the
+    // one-index keys (a†_i, S′_i) and H go on the ranks of their slots, boxed like the pair keys; every rank of a
+    // key's slot then receives the key's S′. Needs grow_panels and s_rows (every block holds its S by rows).
+    // 0 = they stay on their owners, whole.
+    int slot_panels = 0;
+    // COMPOP_AB_PANELS: under the matvec by row boxes (dist2d = 2 with a box of more than one panel or slot, U(1), on
+    // the device), every rank of a grid row holds of the normal block's A/B only the panels of its box: of the pair
+    // keys of its slot the columns K of every block (with one panel of the complementary side also the rows K), sent
+    // by their owners. 0 = the row's A/B whole on every rank of the row.
+    int ab_panels = 0;
+    // COMPOP_PQ_SLOTS: under the matvec by row boxes (dist2d = 2 with a box of more than one slot, the P/Q forming by
+    // columns on the cells' cut), every column forms the rows J of its panel only for the pair keys of its slot, and
+    // every rank keeps those of its grid row. 0 = every column forms them for every key, and every rank of a row keeps
+    // the row's.
+    int pq_slots = 0;
+    // COMPOP_S_PANELS: with slot_panels, every rank of a one-index key's slot holds the normal side's S′ of the key
+    // (S′_N(i) of a†_C(i)) only as the panels of its box: the columns K of every block, with one panel of the
+    // complementary side also the rows K, on the device. 1 = copied out of the comp-S forming's device region (the
+    // key never reaches the host); 2 = the key downloaded whole and cut on the host (the reference of 1); 0 = S′_N
+    // whole on the host.
+    int s_panels = 0;
+    // COMPOP_DOTEXT_CELLS: a block the matvec forms on the device (the dot extension of the complementary P/Q) holds
+    // only the rows its terms read (by cells: the rows of the rank's column) in its slot of a resident plan, and only
+    // those rows are formed. Under the matvec by cells the cre/des then also stream (cd_stream on whatever the size,
+    // with cd_gather and cd_windows as set), so a column receives the rows and columns of its cells of the forming
+    // sources instead of the whole region. 0 = every formed block whole, the region as cd_stream says.
+    int dotext_cells = 0;
     // COMPOP_AB_STASH_DOUBLES: budget of the resident A/B stash, in doubles. -1 = 1 Gi doubles, or no limit but the
     // device with the A/B offload; 0 = no stash.
     long ab_stash_doubles = -1;

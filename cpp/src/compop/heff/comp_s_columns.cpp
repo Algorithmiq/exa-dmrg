@@ -211,20 +211,28 @@ SPlan s_plan(const RunContext& run,
 
     // Distinct sources per source group and rank, in recipe order: every rank counts them (the
     // caps), the ranks of this row also list them and their weights.
+    // A stored source has one owner; a source every rank holds may be formed by several (its
+    // contributions' owners, sh_contrib_owner), each listing it once.
     std::unordered_map<const BlockSparseOp*, int> owner_of;
-    std::vector<std::unordered_map<const BlockSparseOp*, int>> jdx(pl.srcs.size());
+    std::vector<std::map<std::pair<const BlockSparseOp*, int>, int>> jdx(pl.srcs.size());
     std::vector<std::vector<long>> cnt(pl.srcs.size(), std::vector<long>(static_cast<std::size_t>(np), 0));
     // per contribution: its source group, column and source index
     std::vector<std::array<int, 3>> where(recipe.size(), {-1, -1, -1});
     for (std::size_t i = 0; i < recipe.size(); ++i) {
         const SContrib& c = recipe[i];
-        auto ow = owner_of.find(c.src);
-        if (ow == owner_of.end())
-            ow = owner_of.emplace(c.src, sh_contrib_owner(dist, c, X)).first;
-        const int q = ow->second;
+        int q;
+        if (c.src->id.get().blk == X.id && dist.owner(c.src->id.get()) >= 0) {
+            auto ow = owner_of.find(c.src);
+            if (ow == owner_of.end())
+                ow = owner_of.emplace(c.src, sh_contrib_owner(dist, c, X)).first;
+            q = ow->second;
+        }
+        else {
+            q = sh_contrib_owner(dist, c, X);
+        }
         const int gi = gidx.at({oidx.at({c.did, c.key[1]}), c.tr, c.parBra, c.parKet});
         auto [it, fresh] =
-            jdx[static_cast<std::size_t>(gi)].try_emplace(c.src,
+            jdx[static_cast<std::size_t>(gi)].try_emplace({c.src, q},
                                                           static_cast<int>(cnt[static_cast<std::size_t>(gi)][q]));
         if (fresh) {
             ++cnt[static_cast<std::size_t>(gi)][static_cast<std::size_t>(q)];
@@ -515,17 +523,18 @@ SNeed s_need(const SPlan& pl, int rank) {
 
 } // namespace
 
-void comp_s_columns(const RunContext& run,
-                    const RenormBlock& X,
-                    const std::vector<SContrib>& recipe,
-                    const SLayout& layout,
-                    const std::vector<SecRange>& secs,
-                    const SSplit* split,
-                    const SOwnRuns& runs,
-                    long own_total,
-                    double* stage,
-                    bool stage_pinned,
-                    const GpuBondCtx* ctx) {
+const double* comp_s_columns(const RunContext& run,
+                             const RenormBlock& X,
+                             const std::vector<SContrib>& recipe,
+                             const SLayout& layout,
+                             const std::vector<SecRange>& secs,
+                             const SSplit* split,
+                             const SOwnRuns& runs,
+                             long own_total,
+                             long own_host,
+                             double* stage,
+                             bool stage_pinned,
+                             const GpuBondCtx* ctx) {
     const Distribution& dist = run.dist;
     const Grid g = dist.grid();
     const int rank = dist.rank(), me = g.col_of(rank), my_row = g.row_of(rank);
@@ -899,10 +908,11 @@ void comp_s_columns(const RunContext& run,
     }
     col_gemm_time("compSg/col-gemm");
     CProfScope _u("compSg/unpack");
-    if (own_total > 0 && stage_pinned) // drained before the host reads the staging
-        gpu_region_download_async(stage, own, static_cast<std::size_t>(own_total), 0);
-    else if (own_total > 0)
-        gpu_region_download(stage, own, static_cast<std::size_t>(own_total));
+    if (own_host > 0 && stage_pinned) // drained before the host reads the staging
+        gpu_region_download_async(stage, own, static_cast<std::size_t>(own_host), 0);
+    else if (own_host > 0)
+        gpu_region_download(stage, own, static_cast<std::size_t>(own_host));
+    return own;
 }
 
 } // namespace detail

@@ -60,6 +60,10 @@ std::int64_t stream_bsop_values(std::istream& is,
 // in RAM (alongside the renormalized blocks).
 void write_blockc(std::ostream& os, const BlockC& c);
 BlockC read_blockc(std::istream& is);
+// The same with the kept sectors' owners of an isometry kept by its owners (BlockC::keptOwner): this
+// rank's part, the other ranks' blocks with their dimensions only.
+void write_blockc_part(std::ostream& os, const BlockC& c);
+BlockC read_blockc_part(std::istream& is);
 
 // The lowest energy of a run so far. A save carries it, so that the run continued from the save
 // reports the lowest over both parts. It belongs to one Hamiltonian (integral_fingerprint), one set

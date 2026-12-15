@@ -303,6 +303,10 @@ The sets of @fig-bond-memory are:
 
 - **`cre`/`des` region:** The creation operators of both blocks. Above one rank every rank
   needs a working copy of all of them, so this set does not shrink with the number of ranks.
+  Streamed (`cd_stream`) only the slices a rank reads pass through. The stored copies between the
+  bonds are the owners' keys, or with `cd_rows` each rank's rows of every key, which fall with the
+  number of ranks also past one key per rank; with `cd_rows` and the stream, the owners hold their
+  keys whole on the host while the comp-S forms.
 - **A/B window:** The owned pair operators of the block on the opposite side, read back from
   the spill file.
 - **Incoming and outgoing stash:** The owned pair operators of the block that grows. The
@@ -314,7 +318,9 @@ The sets of @fig-bond-memory are:
   vectors $\Psi$ and $\sigma$ and the two intermediates of [chapter 7](/theory/07-matvec).
   Above one rank the product runs in windows ([chapter 11](/theory/11-mpi#sec-mpi-windows)), and
   the vectors are its input and output windows, about one vector each (the lean pipeline: two
-  output window buffers).
+  output window buffers). In reach form ([chapter 11](/theory/11-mpi#sec-mpi-reach)) they are the
+  rectangles of $\Psi$ that the rank's plan reads and of $\sigma$ that it writes, and the
+  buffers of the two exchanges, what the rank sends of its part and receives of the others' output.
 - **Davidson subspace:** The Krylov vectors of the solver, a rank's rows of each; without the
   windows also the whole input and output of the product above one rank.
 - **Executor pool and scratch:** The intermediates of the forming and of the growth
@@ -658,7 +664,8 @@ whole vector. Above one rank the vector stays distributed between the bonds
 in full, and of each root only its share, the part of the guess, its row slices, the buffers of
 the regroup and the part of the converged root, about $(2 + 5k/n_p)\,|\Psi|$. When the product
 runs in windows ([chapter 11](/theory/11-mpi#sec-mpi-windows)) the diagonal is evaluated window by
-window, and its $2\,|\Psi|$ become two window buffers. The host forecast
+window, and its $2\,|\Psi|$ become two window buffers; in reach form each rank evaluates it only
+over the blocks of what its plan writes. The host forecast
 books the one or the other (`forecast_host`); a consumer that gathers the whole vector
 (the noise, the measurements) holds one copy more while it runs.
 

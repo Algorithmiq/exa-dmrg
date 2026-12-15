@@ -24,6 +24,7 @@
 #include <cstring>
 #include <memory>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -34,11 +35,13 @@
 #include "compop/backend/gpu_runtime.hpp"
 #include "compop/backend/memory.hpp"
 #include "compop/backend/transfer.hpp"
+#include "compop/comm/commledger.hpp"
 #include "compop/comm/device_coll.hpp"
 #include "compop/comm/mpi.hpp"
 #include "compop/core/linalg.hpp"
 #include "compop/heff/comp.hpp"
 #include "compop/heff/matvec_su2.hpp"
+#include "compop/heff/term_emit.hpp" // bond_key_rows, bond_box: the row boxes of a bond
 #include "compop/matvec/comp_internal.hpp"
 #include "compop/matvec/estimate.hpp"
 #include "compop/matvec/executor.hpp"
@@ -58,11 +61,13 @@
 #include "compop/store/operand.hpp"
 #include "compop/store/residency.hpp"
 #include "compop/sweep/bond_memory.hpp"
+#include "compop/sweep/bond_panels.hpp"
 #include "compop/sweep/noise.hpp"
 #include "compop/sweep/solver_internal.hpp"
 #include "compop/sweep/sweep_forecast.hpp"
 #include "compop/util/config.hpp"
 #include "compop/util/cprof.hpp"
+#include "compop/util/lawcount.hpp"
 #include "compop/util/malloc_compat.hpp"
 #include "compop/util/rssmark.hpp"
 
@@ -315,7 +320,8 @@ void BondOps::begin_half() {
 }
 
 bool BondOps::grow_s_kept() const {
-    return ctx_.cfg.grow_s_mv != 0 && dist_.distributed() && !rules().spin_adapted() && use_gpu_ && !frozen_;
+    return ctx_.cfg.grow_s_mv != 0 && ctx_.cfg.grow_panels == 0 && dist_.distributed() && !rules().spin_adapted()
+           && use_gpu_ && !frozen_;
 }
 
 void BondOps::begin_bond() {
@@ -343,6 +349,7 @@ void BondOps::forecast_bond(int b, int /*grow_dir*/, bool fwd) {
     // complementary block (the build's vote may still turn the cells off).
     if (dist_.cells_run()) {
         dist_.set_bond_cells(true);
+        choose_bond_box(b, false);
         const bool right = sys_normal_at(b, K_);
         if (shaped && (right ? b != K_ - 2 : b != 0)) {
             const auto seen = cell_cost_.find(b);
@@ -399,7 +406,8 @@ void BondOps::forecast_bond(int b, int /*grow_dir*/, bool fwd) {
     BondAgreement agree;
     agree.v[BondAgreement::NegBaseline] = -static_cast<double>(baseline);
     agree.v[BondAgreement::DopSlot] = static_cast<double>(gpu_bs_dop_slot_doubles());
-    if (shaped) {
+    // The bond's device forecast into f with the bond's box as set, and its agreement figures into ag.
+    const auto device_forecast = [&](MemForecast& f, BondAgreement& ag) {
         BondBlocksIn in;
         in.rank = rank;
         in.np = np;
@@ -430,7 +438,7 @@ void BondOps::forecast_bond(int b, int /*grow_dir*/, bool fwd) {
                 static_cast<double>((ab + gpu_bs_dop_slot_doubles() + (std::size_t{128} << 20)) * sizeof(double))
                 - static_cast<double>(baseline);
             if (store_.ab_device() && ab > 0)
-                agree.v[BondAgreement::AbLack] = baseline > 0 ? lack : 1e300;
+                ag.v[BondAgreement::AbLack] = baseline > 0 ? lack : 1e300;
             in.ab_device = store_.ab_device() && ab > 0 && baseline > 0 && lack <= 0.0;
         }
         in.stash_in = cov ? g1prev_->resident_bytes() : 0;
@@ -448,6 +456,14 @@ void BondOps::forecast_bond(int b, int /*grow_dir*/, bool fwd) {
         if (!comp.empty() && !comp.orbs.empty() && !in.comp_ext.empty())
             in.comp = &comp;
         in.comp_ab_stashed = store_.ab_off();
+        if (in.comp) { // the normal block's A/B panels of the row boxes
+            const AbPanelDoubles abp =
+                forecast_ab_panels(ctx_, sys_normal ? L : R, b, K_, rank, use_gpu_, dist_.box_shape());
+            in.ab_panels = abp.on;
+            in.ab_panel_held = abp.held;
+            in.ab_panel_sent = abp.sent;
+            in.s_panels = forecast_s_panels(ctx_, sys_normal ? L : R, b, K_, rank, use_gpu_, dist_.box_shape());
+        }
         in.forming_budget = static_cast<long>(forming_budget_doubles(ctx_.cfg));
         in.pq_slab = plan_pq_slab_budget(knobs, baseline);
         in.comps_slab = plan_comps_slab_budget(knobs, baseline);
@@ -468,26 +484,44 @@ void BondOps::forecast_bond(int b, int /*grow_dir*/, bool fwd) {
         in.comps_device = comp_s_before_matvec(rules(), np);
         if (in.comps_device && (np <= 1 || comp_s_by_columns(ctx_)))
             in.comps_download = estimate_comp_s_download(ctx_, mi);
-        forecast_bond_blocks(ctx_, L, R, in, forecast_);
+        // With the one-index keys on their slots (slot_panels) the comp-S keys of the rank's slot. With
+        // mv_box_plan the other figures that depend on the bond's box beyond the panels: the formed
+        // dot-extension factors of its slot's keys (the rows J with dotext_cells, else whole blocks; the
+        // shapes count the pair owner's keys) and the reach form's Ψ read and σ written.
+        const BoxShape& box = dist_.box_shape();
+        if (in.comps_device && cfg.slot_panels != 0 && dist_.cells() && box.on())
+            in.comps_download = forecast_comp_s_slot_doubles(ctx_, L, R, b, K_, rank, box);
+        const bool box_figures = cfg.mv_box_plan != 0 && dist_.cells() && box.on();
+        forecast_bond_blocks(ctx_, L, R, in, f);
         // the matvec's d_op from the shapes alone (the compiled plan's figure replaces it)
         if (!L.empty() || !R.empty()) {
             const MatvecOpShape op = estimate_matvec_op(ctx_, mi);
-            forecast_.add_named(MemSpace::Device,
-                                "op-shape",
-                                (op.formed + op.upload) * sizeof(double),
-                                MemPhase::Matvec,
-                                MemPhase::Matvec);
+            const std::size_t formed =
+                box_figures ? op.formed * static_cast<std::size_t>(cfg.dotext_cells != 0 ? box.k : box.k * box.j)
+                            : op.formed;
+            f.add_named(MemSpace::Device,
+                        "op-shape",
+                        (formed + op.upload) * sizeof(double),
+                        MemPhase::Matvec,
+                        MemPhase::Matvec);
         }
+        if (box_figures && cfg.mv_reach != 0)
+            f.add_named(
+                MemSpace::Device,
+                "box-reach",
+                (in.psi / static_cast<std::size_t>(box.k) + in.psi / static_cast<std::size_t>(box.j)) * sizeof(double),
+                MemPhase::Matvec,
+                MemPhase::Davidson);
         for (int p = 0; p < static_cast<int>(MemPhase::Count); ++p)
-            agree.v[BondAgreement::Phase0 + p] = static_cast<double>(forecast_.phase_bytes(static_cast<MemPhase>(p)));
+            ag.v[BondAgreement::Phase0 + p] = static_cast<double>(f.phase_bytes(static_cast<MemPhase>(p)));
         // the P and the Q outputs' fit against the memory free once the forming starts: the
         // baseline less what the bond holds by then
         if (in.comp) {
-            const std::size_t held = forecast_.phase_tag_bytes(MemPhase::FormPQ, MemTag::CdRegion)
-                                     + forecast_.phase_tag_bytes(MemPhase::FormPQ, MemTag::AbRegion)
-                                     + forecast_.phase_tag_bytes(MemPhase::FormPQ, MemTag::Stash)
-                                     + forecast_.phase_tag_bytes(MemPhase::FormPQ, MemTag::BondCtx)
-                                     + forecast_.phase_tag_bytes(MemPhase::FormPQ, MemTag::Dense)
+            const std::size_t held = f.phase_tag_bytes(MemPhase::FormPQ, MemTag::CdRegion)
+                                     + f.phase_tag_bytes(MemPhase::FormPQ, MemTag::AbRegion)
+                                     + f.phase_tag_bytes(MemPhase::FormPQ, MemTag::Stash)
+                                     + f.phase_tag_bytes(MemPhase::FormPQ, MemTag::BondCtx)
+                                     + f.phase_tag_bytes(MemPhase::FormPQ, MemTag::Dense)
                                      + mem_ledger_get(MemTag::Staging, MemKind::Device).now
                                      + std::min(in.carry_scratch, std::size_t{4} << 30);
             std::size_t p_held = 0;
@@ -508,12 +542,65 @@ void BondOps::forecast_bond(int b, int /*grow_dir*/, bool fwd) {
                 else
                     slab = comp_pq_max_slab_doubles(ctx_, comp.secs, in.comp_ext, p, in.pq_slab);
                 const std::size_t need = plan_pq_need_bytes(total, owned, slab, np, slab_budget);
-                agree.v[p ? BondAgreement::PLack : BondAgreement::QLack] =
+                ag.v[p ? BondAgreement::PLack : BondAgreement::QLack] =
                     static_cast<double>(need + held + p_held) - static_cast<double>(baseline);
                 p_held = (np > 1 ? std::max<std::size_t>(owned, 1) : total) * sizeof(double);
             }
         }
+    };
+    // With mv_box_plan the bond's box: the forecast of each candidate, their peaks agreed over the ranks
+    // with the baseline in one collective (a rank without the bond's shapes adds none), the first that fits
+    // (plan_box); without any rank's forecast the last.
+    if (cfg.mv_box_plan != 0 && dist_.cells_run()) {
+        const std::vector<BoxShape> cands = box_candidates(dist_.grid().cols);
+        // the candidates' peaks, whether a rank forecast them, −(the baseline)
+        std::vector<double> v(cands.size() + 2, 0.0);
+        for (std::size_t c = 0; c < cands.size() && shaped; ++c) {
+            plan_box_ = {b, cands[c]};
+            choose_bond_box(b, false);
+            MemForecast f = forecast_;
+            BondAgreement ag;
+            device_forecast(f, ag);
+            for (int p = 0; p < static_cast<int>(MemPhase::Count); ++p)
+                v[c] = std::max(v[c], static_cast<double>(f.phase_bytes(static_cast<MemPhase>(p))));
+        }
+        v[cands.size()] = shaped ? 1.0 : 0.0;
+        v.back() = -static_cast<double>(baseline);
+        if (np > 1)
+            compop_allreduce_max_doubles(v.data(), v.size(), ctx_.comm);
+        const std::size_t pick =
+            v[cands.size()] > 0.0
+                ? plan_box(std::vector<double>(v.begin(), v.begin() + static_cast<long>(cands.size())),
+                           static_cast<std::size_t>(std::max(0.0, -v.back())))
+                : cands.size() - 1;
+        plan_box_ = {b, cands[pick]};
+        choose_bond_box(b, false);
+        if (law_on()) { // the planned box (before bond_box), the largest over the bonds
+            law_max("box/k", "n", static_cast<double>(cands[pick].k));
+            law_max("box/j", "n", static_cast<double>(cands[pick].j));
+        }
+        if (prof_ && rank == 0) {
+            const BoxShape& got = dist_.box_shape();
+            std::string line;
+            char buf[96];
+            for (std::size_t c = 0; c < cands.size(); ++c) {
+                std::snprintf(buf, sizeof buf, " (%d,%d) %.3f GB", cands[c].k, cands[c].j, v[c] / 1e9);
+                line += buf;
+            }
+            std::fprintf(stderr,
+                         "[box] bond %d: %d x %d (%d slots), planned (%d,%d); peaks%s; free %.3f GB\n",
+                         b,
+                         got.k,
+                         got.j,
+                         got.p,
+                         cands[pick].k,
+                         cands[pick].j,
+                         line.c_str(),
+                         -v.back() / 1e9);
+        }
     }
+    if (shaped)
+        device_forecast(forecast_, agree);
     if (np > 1)
         agree = agree_bond(agree);
     plan_ = plan_agreed(agree, knobs);
@@ -655,6 +742,70 @@ void BondOps::shape_of(int b, const StateBlock& psi, BondShape& s) {
 // build-once/apply-many, batched per-symmetry-block O^R / O^L GEMMs, no 4M materialization. Edge
 // bonds use the vacuum boundary block, so every bond runs through this one path. Dynamic NC/CN:
 // normal 2-index ops on the shorter block.
+namespace {
+
+// The dot-extension factors of a bond's operators: the stored and the formed (virtual) bytes of the
+// factors they own, and the formed bytes of the distinct stored operators they borrow.
+struct DotextBytes {
+    double owned = 0.0, owned_v = 0.0, borrowed_v = 0.0;
+    std::set<const BlockSparseOp*> seen;
+};
+void dotext_add(const DotOp& o, DotextBytes& d) {
+    for (const Fac& f : o.facs)
+        if (f.src) {
+            if (d.seen.insert(f.src).second)
+                d.borrowed_v += static_cast<double>(f.src->velems()) * sizeof(double);
+        }
+        else {
+            d.owned += static_cast<double>(f.block.elems()) * sizeof(double);
+            d.owned_v += static_cast<double>(f.block.velems()) * sizeof(double);
+        }
+}
+// The values a block's stores hold on this rank, by family, in bytes (a stub holds none).
+struct StoreBytes {
+    double ab = 0.0, pq = 0.0, cd = 0.0, s = 0.0, h = 0.0;
+};
+void store_bytes(const RenormBlock& X, StoreBytes& b) {
+    auto held = [](const BlockSparseOp& op) {
+        return op.shell() ? 0.0 : static_cast<double>(op.elems()) * sizeof(double);
+    };
+    for (const auto* st : {&X.A, &X.B})
+        for (const auto& kv : st->m)
+            b.ab += held(kv.second);
+    for (const auto* st : {&X.P, &X.Q})
+        for (const auto& kv : st->m)
+            b.pq += held(kv.second);
+    for (const auto* ops : {&X.cre, &X.des, &X.cre_rows})
+        for (const auto& pair : *ops)
+            for (const BlockSparseOp& op : pair)
+                b.cd += held(op);
+    for (const auto& kv : X.S.m)
+        b.s += held(kv.second);
+    b.h += held(X.H);
+}
+// The full size, in bytes, of the two-index operators of a store family this rank owns: summed over
+// the ranks, the family's size without its copies.
+double owned_pair_bytes(const Distribution& dist, const OpStore<std::array<int, 4>>& st) {
+    double n = 0.0;
+    for (const auto& kv : st.m)
+        if (dist.pair_key_owner(kv.first) == dist.rank())
+            n += static_cast<double>(kv.second.velems()) * sizeof(double);
+    return n;
+}
+
+template <class DotOps>
+void dotext_bytes(const DotOps& s, DotextBytes& d) {
+    dotext_add(s.H, d);
+    for (const auto* m : {&s.cre, &s.S})
+        for (const auto& kv : *m)
+            dotext_add(kv.second, d);
+    for (const auto* m : {&s.A, &s.B, &s.P, &s.Q})
+        for (const auto& kv : *m)
+            dotext_add(kv.second, d);
+}
+
+} // namespace
+
 void BondOps::build(int b, int grow_dir, BondShape& s) {
     grow_dir_ = grow_dir;
     const bool sys_normal = sys_normal_at(b, K_);
@@ -718,6 +869,7 @@ void BondOps::build(int b, int grow_dir, BondShape& s) {
     // replicas of the normal A/B fit the device next to what it holds; otherwise the bond runs
     // without cells, as with dist2d = 1 (the same on every rank).
     if (dist_.cells_run()) {
+        choose_bond_box(b, true);
         if (sys_normal ? b != K_ - 2 : b != 0) {
             const auto seen = cell_cost_.find(b);
             set_cell_weights(dist_,
@@ -731,17 +883,43 @@ void BondOps::build(int b, int grow_dir, BondShape& s) {
         int on = !plan || (plan->p_resident && plan->q_resident) ? 1 : 0;
         if (on && use_gpu_ && (sys_normal ? b != 0 : b != K_ - 2)) {
             const RenormBlock& N = sys_normal ? ensure_l(b - 1) : ensure_r(b + 2);
-            double own = 0.0;
+            // with the panels of the row boxes: per slot and panel k of the normal side the windows of
+            // the row's pairs of that slot, and what this rank sends of its own
+            const bool panels =
+                ctx_.cfg.ab_panels != 0 && !rules().spin_adapted() && dist_.size() > 1 && dist_.box_shape().on();
+            const BoxShape& box = dist_.box_shape();
+            const std::size_t nk = static_cast<std::size_t>(box.k);
+            std::vector<double> own(panels ? static_cast<std::size_t>(box.p) * nk : 1, 0.0);
+            double sent = 0.0;
             for (const OpStore<std::array<int, 4>>* st : {&N.A, &N.B})
                 for (const auto& kv : st->m) {
                     const std::array<int, 4>& k = kv.first;
-                    if (dist_.pair_owner(rules().pair_site(k[0], k[2]), rules().pair_site(k[1], k[3])) != dist_.rank())
+                    const int mi = rules().pair_site(k[0], k[2]), mj = rules().pair_site(k[1], k[3]);
+                    if (dist_.pair_owner(mi, mj) != dist_.rank())
                         continue;
-                    for (int x = 0; x < kv.second.nblocks(); ++x)
-                        own += static_cast<double>(kv.second.brows(x)) * kv.second.bcols(x);
+                    const std::size_t sl =
+                        panels ? static_cast<std::size_t>(dist_.bond_pair_slot(std::min(mi, mj), std::max(mi, mj))) : 0;
+                    for (int x = 0; x < kv.second.nblocks(); ++x) {
+                        if (!panels) {
+                            own[0] += static_cast<double>(kv.second.brows(x)) * kv.second.bcols(x);
+                            continue;
+                        }
+                        for (std::size_t q = 0; q < nk; ++q) {
+                            const double w = static_cast<double>(
+                                ab_panel_windows(kv.second.brows(x), kv.second.bcols(x), box, static_cast<int>(q))
+                                    .doubles());
+                            own[sl * nk + q] += w;
+                            sent += w;
+                        }
+                    }
                 }
-            dist_.axis_sum_host(Distribution::Axis::Row, &own, 1); // the row's pairs
-            on = own * sizeof(double) < 0.5 * static_cast<double>(mem_device_free()) ? 1 : 0;
+            dist_.axis_sum_host(Distribution::Axis::Row, own.data(), own.size()); // the row's pairs
+            const int col = dist_.grid().col_of(dist_.rank());
+            const double held =
+                panels ? own[static_cast<std::size_t>(box.slot_of(col)) * nk + static_cast<std::size_t>(box.k_of(col))]
+                             + sent
+                       : own[0];
+            on = held * sizeof(double) < 0.5 * static_cast<double>(mem_device_free()) ? 1 : 0;
         }
         dist_.agree_min(on);
         dist_.set_bond_cells(on != 0);
@@ -795,6 +973,8 @@ void BondOps::build(int b, int grow_dir, BondShape& s) {
             ensure_block_pq(ensure_l(b - 1), complement_orbs(K_, 0, b - 1), g1ok);
         }
     }
+    if (law_on()) // the formed P and Q this rank holds on the device
+        law_max("pq/device", "B", static_cast<double>(formpq_pout_.resident_bytes() + formpq_qout_.resident_bytes()));
     // comp_shell: build the complementary-op facs as shells (structure + diagonal only) — the
     // matvec executor forms their values (the GPU in d_op, the host executor once per bond), so
     // build_comp skips the O(K³·M²) host consolidation. The executors read the formed blocks and the
@@ -814,9 +994,92 @@ void BondOps::build(int b, int grow_dir, BondShape& s) {
     // The comp-S forming resolves its stored sources against the stash; the spin-adapted one also
     // against the comp side's uploaded A/B, which chain to the stash.
     const GpuBondCtx* s_ctx = rules().spin_adapted() && !formpq_ctx_.empty() ? &formpq_ctx_ : g1ok;
-    if (use_gpu_ && dist_.cells() && (sys_normal ? b != 0 : b != K_ - 2))
-        replicate_row_ab(sys_normal ? ensure_l(b - 1) : ensure_r(b + 2), g1ok);
-    CompH fh = build_comp(ctx_, Lb, b, Rb, b + 1, ints_, n_elec_, two_sz_, sys_normal, comp_shell_, s_ctx, use_gpu_);
+    // The operator side's panels of the row boxes: with slot_panels the one-index keys and H on their slots,
+    // with ab_panels the normal A/B of the row's pairs as the windows of the ranks' boxes.
+    panels_ = std::make_unique<BondPanels>(bond_slot_keys(ctx_.cfg, dist_, rules().spin_adapted(), use_gpu_));
+    ab_panels_bond_ = false;
+    if (use_gpu_ && dist_.cells() && (sys_normal ? b != 0 : b != K_ - 2)) {
+        RenormBlock& N = sys_normal ? ensure_l(b - 1) : ensure_r(b + 2);
+        ab_panels_bond_ = bond_ab_panels(ctx_.cfg, dist_, rules().spin_adapted(), use_gpu_);
+        if (ab_panels_bond_)
+            assemble_ab_panels(N, g1ok);
+        else
+            replicate_row_ab(N, g1ok);
+    }
+    // With the cre rows divided and the cre/des streamed, the comp-S forming reads its keys' cre from the host:
+    // their owners hold them whole until release(), since the factor lists and the plan built from them keep the
+    // host blocks they borrowed (Fac::src, FormEntry::src) until the solve ends.
+    if (compop_cd_stream_active()) {
+        if (b != 0) {
+            compop_cd_rows_own(ctx_, ensure_l(b - 1));
+            cd_whole_.push_back({true, b - 1});
+        }
+        if (b != K_ - 2) {
+            compop_cd_rows_own(ctx_, ensure_r(b + 2));
+            cd_whole_.push_back({false, b + 2});
+        }
+    }
+    const BondPanels& panels = *panels_;
+    // With s_panels the normal side's S′ of this rank's slot as the windows of its box: formed into them on
+    // the device (1), or downloaded whole and cut on the host (2).
+    s_panel_ctx_.reset();
+    SPanelSink s_sink;
+    const bool s_sinks = ctx_.cfg.s_panels == 1 && panels.slot_keys();
+    if (s_sinks) {
+        s_sink.X = sys_normal ? &Lb : &Rb;
+        if (sys_normal) { // the sys half's comp-S orbitals: the dot c2 and R's
+            s_sink.externals = {b + 1};
+            s_sink.externals.insert(s_sink.externals.end(), Rb.e.orbs.begin(), Rb.e.orbs.end());
+        }
+        else { // the env half's: L's and the dot c1
+            s_sink.externals = Lb.e.orbs;
+            s_sink.externals.push_back(b);
+        }
+        s_sink.ctx = &s_panel_ctx_;
+    }
+    struct SinkScope { // the sink is the bond build's only
+        SPanelSink* prev;
+        explicit SinkScope(SPanelSink* s) : prev(compop_residency().s_panels) { compop_residency().s_panels = s; }
+        ~SinkScope() { compop_residency().s_panels = prev; }
+    };
+    std::optional<SinkScope> sink_scope;
+    if (s_sinks)
+        sink_scope.emplace(&s_sink);
+    CompH fh =
+        build_comp(ctx_, Lb, b, Rb, b + 1, ints_, n_elec_, two_sz_, sys_normal, comp_shell_, s_ctx, use_gpu_, panels);
+    sink_scope.reset();
+    if (s_sinks)
+        hold_s_panels(s_sink);
+    else if (ctx_.cfg.s_panels == 2 && panels.slot_keys())
+        assemble_s_panels(fh, sys_normal, sys_normal ? Lb : Rb);
+    if (panels_->holds())
+        fh.panels = panels_.get();
+    if (law_on()) { // the bond dimension, and the dot-extended operators this rank's matvec holds
+        law_max("shape/D", "dim", std::max(fh.ML, fh.MR));
+        law_max("dotext/ops", "B", static_cast<double>(dotops_doubles(fh.sys) + dotops_doubles(fh.env)) * 8.0);
+        DotextBytes db;
+        dotext_bytes(fh.sys, db);
+        dotext_bytes(fh.env, db);
+        law_max("dotext/factors", "B", db.owned);
+        law_max("dotext/factors-formed", "B", db.owned_v);
+        law_max("dotext/borrowed", "B", db.borrowed_v);
+        if (use_gpu_ && dist_.cells())
+            law_max("rowrep/device", "B", static_cast<double>(rowrep_ctx_.resident_bytes()));
+        // the values both blocks hold here by family, and the full size of the normal block's A/B and
+        // the complementary block's P/Q this rank owns
+        StoreBytes sb;
+        store_bytes(Lb, sb);
+        store_bytes(Rb, sb);
+        law_max("store/AB", "B", sb.ab);
+        law_max("store/PQ", "B", sb.pq);
+        law_max("store/cd", "B", sb.cd);
+        law_max("store/S", "B", sb.s);
+        law_max("store/H", "B", sb.h);
+        const RenormBlock& N = sys_normal ? Lb : Rb;
+        const RenormBlock& X = sys_normal ? Rb : Lb;
+        law_max("ops/normal-owned", "B", owned_pair_bytes(dist_, N.A) + owned_pair_bytes(dist_, N.B));
+        law_max("ops/comp-owned", "B", owned_pair_bytes(dist_, X.P) + owned_pair_bytes(dist_, X.Q));
+    }
     // The matvec by cells: the work of every rank's cells terms per row sector of the complementary
     // block, summed over the ranks (whole counts, so the same sum on every rank); its ratio to
     // the estimate is kept for the bond's next cut. With profiling the load of the cut's heaviest
@@ -938,6 +1201,10 @@ void BondOps::build(int b, int grow_dir, BondShape& s) {
         rowrep_ctx_.set_parent(!formpq_ctx_.empty() || !formpq_pout_.empty() || !formpq_qout_.empty() ? &formpq_qout_
                                                                                                       : g1ok);
         plan.set_op_ctx(&rowrep_ctx_);
+        if (!s_panel_ctx_.empty()) { // the normal side's S′ panels ahead of them
+            s_panel_ctx_.set_parent(&rowrep_ctx_);
+            plan.set_op_ctx(&s_panel_ctx_);
+        }
     }
     if (use_gpu_) {
         // The forming scratch (comp-S and P/Q slabs) has done its work for this bond; the grow
@@ -1158,6 +1425,12 @@ std::vector<double> BondOps::solve_roots(int b, StateBlock& roots) {
         if (built_->Lb->ab_stub || built_->Rb->ab_stub)
             so.host_refusal = "compop: host Davidson fallback at a bond with A/B stubs (ab_offload) — rerun with "
                               "COMPOP_AB_OFFLOAD=0 or free more VRAM";
+        else if (ab_panels_bond_)
+            so.host_refusal = "compop: host Davidson fallback at a bond whose normal A/B are the device panels of the "
+                              "row boxes (ab_panels) — rerun with COMPOP_AB_PANELS=0 or free more VRAM";
+        else if (!s_panel_ctx_.empty())
+            so.host_refusal = "compop: host Davidson fallback at a bond whose normal S′ are the device panels of the "
+                              "row boxes (s_panels) — rerun with COMPOP_S_PANELS=0 or free more VRAM";
         else if (rules().spin_adapted() && !plan.h.comp_forms.empty())
             so.host_refusal = "run_dmrg: the SU(2) device bond solve is unavailable and the bond's operators are "
                               "device-formed — rerun on the host (gpu=False)";
@@ -1229,6 +1502,10 @@ void BondOps::release() {
     formpq_pout_.release_buffer();
     formpq_qout_.release_buffer();
     release_row_replicas();
+    // the plan that borrowed the owners' whole cre is gone: the cre are held by rows again
+    for (const auto& [left, i] : cd_whole_)
+        compop_cd_rows_drop(left ? ensure_l(i) : ensure_r(i));
+    cd_whole_.clear();
 }
 
 // Decimation: per-sector ρ = Ψ Ψᵀ (sys) / Ψᵀ Ψ (env) → BlockC, no dense ρ, no dense C.
@@ -1267,7 +1544,10 @@ BlockC BondOps::decimate(int b,
 
 // Renormalization: grow the block by the centre site next to it and project Cᵀ·O·C per
 // operator, no dense 4M materialization; on the GPU when use_gpu, else on the CPU, bit-faithful.
-void BondOps::grow(int b, bool sys, const BlockC& C) {
+void BondOps::grow(int b, bool sys, const BlockC& C_held) {
+    // an isometry kept by its owners, whole for the growth
+    const BlockC C_whole = C_held.part() ? iso_view(C_held, nullptr, ctx_.comm) : BlockC();
+    const BlockC& C = C_held.part() ? C_whole : C_held;
     const int src = sys ? b - 1 : b + 2;   // the consumed block
     const int site = sys ? b : b + 1;      // the grown block, its index = the site it adds
     const int other = sys ? b + 2 : b - 1; // the opposite block of the bond
@@ -1319,6 +1599,7 @@ void BondOps::grow(int b, bool sys, const BlockC& C) {
             gi.comps_slab =
                 plan_comps_slab_budget(PlannerKnobs::of(ctx_.cfg), known ? known : ctx_.mem.capacity().device_free);
             gi.scratch_hwm = gpu_region_scratch_hwm_bytes();
+            gi.panels = ctx_.cfg.grow_panels != 0 && dist_.distributed() && !rules().spin_adapted();
             if (kept_s_ && kept_s_->valid && ctx_.cfg.grow_s_mv == 1) {
                 gi.s_from_mv = true;
                 gi.s_split = !kept_s_->split.empty();
@@ -1462,14 +1743,7 @@ StateBlock BondOps::predict(int /*b*/, bool fwd, const StateBlock& psi, const Bl
 BlockC BondOps::edge_isometry(bool sys) const {
     if (rules().spin_adapted())
         return blockc_identity_su2(couple(rules(), vac_.secs, vac_.dim(), sys), vac_.secs);
-    const int nd = rules().n_dot_states;
-    DenseMatrix I(nd, nd, 0.0);
-    std::vector<SZ> qn;
-    for (int a = 0; a < nd; ++a) {
-        I(a, a) = 1.0;
-        qn.push_back(rules().dot_qn(a));
-    }
-    return blockc_from_dense(I, qn, /*blockDim=*/1, sys);
+    return blockc_identity(rules(), sys);
 }
 
 // Measure this bond's state against the live blocks, basis-consistent by construction. Under the
@@ -1478,6 +1752,10 @@ BlockC BondOps::edge_isometry(bool sys) const {
 // chain is reset first and the next grow uploads from the host values. R is a transient (freed after the visit),
 // hydrated only when an observable reads its pairs (Needs::env_pairs).
 void BondOps::measure(int b, const StateBlock& psi, const BlockC* cs, const BondVisitor& visit) {
+    // an isometry kept by its owners, whole for the visit
+    const BlockC cs_whole = cs && cs->part() ? iso_view(*cs, nullptr, ctx_.comm) : BlockC();
+    if (cs && cs->part())
+        cs = &cs_whole;
     if (psi.part) { // every observable reads the whole state on every rank
         StateBlock whole = psi;
         gather(whole, "the measurement visit", MemPhase::Measure);
@@ -1555,20 +1833,29 @@ void BondOps::measure(int b, const StateBlock& psi, const BlockC* cs, const Bond
         tim_.measure += steady_now() - m0;
 }
 
-void BondOps::replicate_row_ab(RenormBlock& N, const GpuBondCtx* own) {
-    CProfScope _r("build/row-replicas");
-    const Grid g = dist_.grid();
-    const int rank = dist_.rank(), my_row = g.row_of(rank), my_col = g.col_of(rank);
-    const Comm& row = dist_.axis_comm(Distribution::Axis::Row);
-    // One operator of a row pair: family (0 = A, 1 = B), key, identity, blocks (bra, ket, rows, cols) and
-    // their diagonals (the Davidson preconditioner reads them on the host).
-    struct Ent {
-        int fam;
-        std::array<int, 4> key;
-        OpId id;
-        std::vector<std::array<int, 4>> blk;
-        std::vector<std::vector<double>> diag;
-    };
+namespace {
+
+// One operator of a row pair of the normal block: family (0 = A, 1 = B), key, identity, blocks (bra, ket,
+// rows, cols) and their diagonals (the Davidson preconditioner reads them on the host).
+struct RowAb {
+    int fam;
+    std::array<int, 4> key;
+    OpId id;
+    std::vector<std::array<int, 4>> blk;
+    std::vector<std::vector<double>> diag;
+};
+
+// The A/B of the row's pairs of N on every rank of the row, by the column of the rank that stores them
+// and in its order: each storage rank broadcasts their structure on the row (host). The other columns'
+// operators replace their store entries in N as foreign stubs of that structure; the entries replaced
+// go to `saved`.
+std::vector<std::vector<RowAb>> row_ab_layout(const Distribution& dist,
+                                              const SymmetryRules& rules,
+                                              RenormBlock& N,
+                                              std::vector<std::pair<BlockSparseOp*, BlockSparseOp>>& saved) {
+    const Grid g = dist.grid();
+    const int rank = dist.rank(), my_row = g.row_of(rank), my_col = g.col_of(rank);
+    const Comm& row = dist.axis_comm(Distribution::Axis::Row);
     std::vector<char> mine;
     auto put = [&](const void* p, std::size_t n) {
         mine.insert(mine.end(), static_cast<const char*>(p), static_cast<const char*>(p) + n);
@@ -1576,8 +1863,8 @@ void BondOps::replicate_row_ab(RenormBlock& N, const GpuBondCtx* own) {
     for (int fam = 0; fam < 2; ++fam)
         for (const auto& kv : (fam ? N.B : N.A).m) {
             const std::array<int, 4>& k = kv.first;
-            const int mi = rules().pair_site(k[0], k[2]), mj = rules().pair_site(k[1], k[3]);
-            if (dist_.key_row(mi, mj) != my_row || dist_.pair_owner(mi, mj) != rank)
+            const int mi = rules.pair_site(k[0], k[2]), mj = rules.pair_site(k[1], k[3]);
+            if (dist.key_row(mi, mj) != my_row || dist.pair_owner(mi, mj) != rank)
                 continue;
             const BlockSparseOp& op = kv.second;
             const OpId id = op.id.get();
@@ -1601,7 +1888,7 @@ void BondOps::replicate_row_ab(RenormBlock& N, const GpuBondCtx* own) {
             }
         }
     // Every column's list, in its order, on every rank of the row.
-    std::vector<std::vector<Ent>> by_col(static_cast<std::size_t>(g.cols));
+    std::vector<std::vector<RowAb>> by_col(static_cast<std::size_t>(g.cols));
     for (int c = 0; c < g.cols; ++c) {
         std::vector<char> buf = c == my_col ? mine : std::vector<char>();
         long long len = static_cast<long long>(buf.size());
@@ -1615,7 +1902,7 @@ void BondOps::replicate_row_ab(RenormBlock& N, const GpuBondCtx* own) {
             at += n;
         };
         while (at < buf.size()) {
-            Ent e;
+            RowAb e;
             int nb = 0;
             get(&e.fam, sizeof e.fam);
             get(e.key.data(), sizeof(int) * 4);
@@ -1637,9 +1924,9 @@ void BondOps::replicate_row_ab(RenormBlock& N, const GpuBondCtx* own) {
     for (int c = 0; c < g.cols; ++c) {
         if (c == my_col)
             continue;
-        for (const Ent& e : by_col[static_cast<std::size_t>(c)]) {
+        for (const RowAb& e : by_col[static_cast<std::size_t>(c)]) {
             BlockSparseOp& op = (e.fam ? N.B : N.A).m[e.key];
-            rowrep_saved_.emplace_back(&op, std::move(op));
+            saved.emplace_back(&op, std::move(op));
             op = BlockSparseOp();
             op.why = StubWhy::Foreign;
             op.id.set(e.id);
@@ -1653,12 +1940,23 @@ void BondOps::replicate_row_ab(RenormBlock& N, const GpuBondCtx* own) {
             }
         }
     }
+    return by_col;
+}
+
+} // namespace
+
+void BondOps::replicate_row_ab(RenormBlock& N, const GpuBondCtx* own) {
+    CProfScope _r("build/row-replicas");
+    const Grid g = dist_.grid();
+    const int my_col = g.col_of(dist_.rank());
+    const Comm& row = dist_.axis_comm(Distribution::Axis::Row);
+    const std::vector<std::vector<RowAb>> by_col = row_ab_layout(dist_, rules(), N, rowrep_saved_);
     // The values: every column's section of the replica region, packed by its storage rank and
     // broadcast on the row.
     std::vector<long> sec(static_cast<std::size_t>(g.cols) + 1, 0);
     for (int c = 0; c < g.cols; ++c) {
         sec[static_cast<std::size_t>(c) + 1] = sec[static_cast<std::size_t>(c)];
-        for (const Ent& e : by_col[static_cast<std::size_t>(c)])
+        for (const RowAb& e : by_col[static_cast<std::size_t>(c)])
             for (const std::array<int, 4>& b4 : e.blk)
                 sec[static_cast<std::size_t>(c) + 1] += static_cast<long>(b4[2]) * b4[3];
     }
@@ -1668,7 +1966,7 @@ void BondOps::replicate_row_ab(RenormBlock& N, const GpuBondCtx* own) {
     const OperandResolver res(own);
     for (int c = 0; c < g.cols; ++c) {
         long at = sec[static_cast<std::size_t>(c)];
-        for (const Ent& e : by_col[static_cast<std::size_t>(c)]) {
+        for (const RowAb& e : by_col[static_cast<std::size_t>(c)]) {
             const BlockSparseOp* op = c == my_col ? &(e.fam ? N.B : N.A).m.at(e.key) : nullptr;
             for (std::size_t x = 0; x < e.blk.size(); ++x) {
                 const std::array<int, 4>& b4 = e.blk[x];
@@ -1698,11 +1996,253 @@ void BondOps::replicate_row_ab(RenormBlock& N, const GpuBondCtx* own) {
                 row);
 }
 
+void BondOps::assemble_ab_panels(RenormBlock& N, const GpuBondCtx* own) {
+    CProfScope _r("build/ab-panels");
+    const Grid g = dist_.grid();
+    const int my_col = g.col_of(dist_.rank());
+    const BoxShape& box = dist_.box_shape();
+    const std::vector<std::vector<RowAb>> by_col = row_ab_layout(dist_, rules(), N, rowrep_saved_);
+    // the slot of a pair in the bond's row boxes (choose_bond_box dealt them)
+    const auto slot_of = [&](const RowAb& e) {
+        const int mi = rules().pair_site(e.key[0], e.key[2]), mj = rules().pair_site(e.key[1], e.key[3]);
+        return dist_.bond_pair_slot(std::min(mi, mj), std::max(mi, mj));
+    };
+    const auto win_of = [&](const std::array<int, 4>& b4, int k) { return ab_panel_windows(b4[2], b4[3], box, k); };
+    const std::size_t nk = static_cast<std::size_t>(box.k);
+    // What this rank sends: per slot and panel k of the normal side the windows of its pairs of that slot,
+    // block after block (pack slot·c_K + k); every rank of the row receives the pack of its slot and panel.
+    const std::vector<RowAb>& mine = by_col[static_cast<std::size_t>(my_col)];
+    std::vector<std::size_t> pack(static_cast<std::size_t>(box.p) * nk + 1, 0);
+    for (const RowAb& e : mine) {
+        const std::size_t sl = static_cast<std::size_t>(slot_of(e));
+        for (std::size_t q = 0; q < nk; ++q)
+            for (const std::array<int, 4>& b4 : e.blk)
+                pack[sl * nk + q + 1] += static_cast<std::size_t>(win_of(b4, static_cast<int>(q)).doubles());
+    }
+    for (std::size_t i = 1; i < pack.size(); ++i)
+        pack[i] += pack[i - 1];
+    GpuBondCtx send;
+    send.set_mem_tag(MemTag::Staging);
+    send.alloc_resident(std::max<std::size_t>(pack.back(), 1));
+    double* sb = send.resident_base();
+    // The segments {at, from, n} of window w of a block of `cols` columns, row after row, placed at `at`.
+    const auto segments = [](std::vector<std::array<long, 3>>& segs, long at, const MatvecPlan::OpWin& w, int cols) {
+        if (w.rows <= 0 || w.cols <= 0)
+            return;
+        if (w.cols == cols) {
+            segs.push_back({at, static_cast<long>(w.r0) * cols, static_cast<long>(w.rows) * cols});
+            return;
+        }
+        for (int r = 0; r < w.rows; ++r)
+            segs.push_back({at + static_cast<long>(r) * w.cols, static_cast<long>(w.r0 + r) * cols + w.c0, w.cols});
+    };
+    {
+        const OperandResolver res(own);
+        std::vector<std::size_t> at(pack.begin(), pack.end() - 1);
+        std::vector<double> host;
+        for (const RowAb& e : mine) {
+            const BlockSparseOp& op = (e.fam ? N.B : N.A).m.at(e.key);
+            const std::size_t sl = static_cast<std::size_t>(slot_of(e));
+            for (std::size_t x = 0; x < e.blk.size(); ++x) {
+                const std::array<int, 4>& b4 = e.blk[x];
+                std::vector<std::array<long, 3>> segs;
+                for (std::size_t q = 0; q < nk; ++q) {
+                    const AbWindows w = win_of(b4, static_cast<int>(q));
+                    std::size_t& p = at[sl * nk + q];
+                    segments(segs, static_cast<long>(p), w.win, b4[3]);
+                    segments(segs, static_cast<long>(p) + static_cast<long>(w.win.rows) * w.win.cols, w.win2, b4[3]);
+                    p += static_cast<std::size_t>(w.doubles());
+                }
+                // from where the solve reads the block
+                const OperandHandle h = operand_handle(op, static_cast<int>(x));
+                const OperandLoc loc = res.locate(h);
+                if (loc.dev && !loc.transposed)
+                    gpu_region_copy_batched(sb, loc.dev, segs);
+                else if (!h.stub)
+                    for (const std::array<long, 3>& sg : segs) {
+                        host.assign(h.host + sg[1], h.host + sg[1] + sg[2]);
+                        gpu_region_upload(sb + sg[0], host.data(), static_cast<std::size_t>(sg[2]));
+                    }
+                else
+                    throw std::runtime_error("[compop] A/B panels: a stored A/B block is neither resident nor on the "
+                                             "host");
+            }
+        }
+    }
+    // What this rank receives: from every column the windows of its panel of that column's pairs of this
+    // rank's slot, in the column's order.
+    const int my_k = box.k_of(my_col), my_slot = box.slot_of(my_col);
+    std::vector<std::size_t> recv_off(static_cast<std::size_t>(g.cols), 0), recv_n(recv_off);
+    std::vector<std::size_t> send_off(recv_off), send_n(recv_off);
+    std::size_t tot = 0;
+    for (int c = 0; c < g.cols; ++c) {
+        const std::size_t cc = static_cast<std::size_t>(c);
+        recv_off[cc] = tot;
+        for (const RowAb& e : by_col[cc])
+            if (slot_of(e) == my_slot)
+                for (const std::array<int, 4>& b4 : e.blk)
+                    tot += static_cast<std::size_t>(win_of(b4, my_k).doubles());
+        recv_n[cc] = tot - recv_off[cc];
+        const std::size_t pk = static_cast<std::size_t>(box.slot_of(c)) * nk + static_cast<std::size_t>(box.k_of(c));
+        send_off[cc] = pack[pk];
+        send_n[cc] = pack[pk + 1] - pack[pk];
+    }
+    rowrep_ctx_.reset();
+    rowrep_ctx_.alloc_resident(std::max<std::size_t>(tot, 1));
+    double* base = rowrep_ctx_.resident_base();
+    {
+        CommLabel _l("build/ab-panels");
+        dist_.row_exchange(sb, send_off, send_n, base, recv_off, recv_n);
+    }
+    send.release_buffer();
+    // The windows under the blocks' ids: the plan resolves them in rowrep_ctx_, panels_ says what they hold.
+    // Every block of the slot's pairs, an empty window too (a sector shorter than c_K rows has none in some
+    // panels): its terms never read it, but every block of an operator the rank's terms use resolves.
+    double in = 0.0;
+    for (int c = 0; c < g.cols; ++c) {
+        std::size_t at = recv_off[static_cast<std::size_t>(c)];
+        if (c != my_col)
+            in += static_cast<double>(recv_n[static_cast<std::size_t>(c)]) * sizeof(double);
+        for (const RowAb& e : by_col[static_cast<std::size_t>(c)]) {
+            if (slot_of(e) != my_slot)
+                continue;
+            for (const std::array<int, 4>& b4 : e.blk) {
+                const AbWindows w = win_of(b4, my_k);
+                const OperandId id = make_operand_id(e.id, b4[0], b4[1]);
+                rowrep_ctx_.register_resident(id, at);
+                PanelLoc loc;
+                loc.win = w.win;
+                loc.dev = base + at;
+                loc.win2 = w.win2;
+                loc.off2 = static_cast<long>(w.win.rows) * w.win.cols;
+                panels_->put(id, loc);
+                at += static_cast<std::size_t>(w.doubles());
+            }
+        }
+    }
+    law_add("abpanels/in", "B", in);
+}
+
+void BondOps::choose_bond_box(int b, bool say) {
+    const BoxShape& want = plan_box_.bond == b ? plan_box_.want : dist_.requested_box();
+    if (!want.on()) {
+        dist_.set_bond_box(want);
+        dist_.set_bond_pair_rows({});
+        return;
+    }
+    // the normal half's orbitals and the complementary side's dot
+    const auto [orbs, comp_dot] = bond_pair_sides(b, K_);
+    const std::vector<std::vector<long long>> rows = bond_key_rows(dist_, rules(), orbs, comp_dot);
+    const BoxShape got = bond_box(want, dist_.grid().cols, rows);
+    dist_.set_bond_box(got);
+    if (say && prof_ && dist_.rank() == 0 && (got.k != want.k || got.j != want.j)) {
+        std::size_t fewest = static_cast<std::size_t>(-1);
+        for (const std::vector<long long>& v : rows)
+            if (!v.empty())
+                fewest = std::min(fewest, v.size());
+        std::fprintf(stderr,
+                     "[compop] bond %d: row boxes %d x %d (%d slots) instead of %d x %d (%d slots): a grid row holds "
+                     "%zu pair keys\n",
+                     b,
+                     got.k,
+                     got.j,
+                     got.p,
+                     want.k,
+                     want.j,
+                     want.p,
+                     fewest);
+    }
+    dist_.set_bond_pair_rows(rows);
+}
+
 void BondOps::release_row_replicas() {
     for (auto& [op, saved] : rowrep_saved_)
         *op = std::move(saved);
     rowrep_saved_.clear();
     rowrep_ctx_.release_buffer();
+    s_panel_ctx_.release_buffer();
+    panels_.reset();
+}
+
+void BondOps::hold_s_panels(const SPanelSink& sink) {
+    for (const SPanelSink::Held& e : sink.held) {
+        s_panel_ctx_.register_resident(e.id, static_cast<std::size_t>(e.off));
+        PanelLoc loc;
+        loc.win = {e.w.win[0], e.w.win[1], e.w.win[2], e.w.win[3]};
+        loc.dev = s_panel_ctx_.resident_base() + e.off;
+        loc.win2 = {e.w.win2[0], e.w.win2[1], e.w.win2[2], e.w.win2[3]};
+        loc.off2 = static_cast<long>(e.w.win[2]) * e.w.win[3];
+        panels_->put(e.id, loc);
+    }
+    if (law_on())
+        law_max("spanels/device", "B", static_cast<double>(s_panel_ctx_.resident_bytes()));
+}
+
+void BondOps::assemble_s_panels(CompH& h, bool sys_normal, const RenormBlock& N) {
+    CProfScope _r("build/s-panels");
+    const BoxShape& box = dist_.box_shape();
+    const int k = box.k_of(dist_.grid().col_of(dist_.rank()));
+    std::map<std::array<int, 2>, DotOp>& S = sys_normal ? h.sys.S : h.env.S;
+    // the factor blocks this rank holds, named, with their windows
+    struct Win {
+        BlockSparseOp* op;
+        int x;
+        AbWindows w;
+    };
+    std::vector<Win> ws;
+    std::size_t tot = 0;
+    for (auto& [key, O] : S)
+        for (std::size_t f = 0; f < O.facs.size(); ++f) {
+            BlockSparseOp& op = O.facs[f].block;
+            if (O.facs[f].src || op.nblocks() == 0 || op.shell())
+                continue;
+            op.id.set(make_op_id(N.id, Fam::S, kViewExt, key[0], key[1], static_cast<int>(f)));
+            for (int x = 0; x < op.nblocks(); ++x) {
+                const AbWindows w = ab_panel_windows(op.brows(x), op.bcols(x), box, k);
+                ws.push_back({&op, x, w});
+                tot += static_cast<std::size_t>(w.doubles());
+            }
+        }
+    // the windows, block after block, packed on the host and uploaded
+    std::vector<double> host(tot);
+    std::size_t at = 0;
+    for (const Win& v : ws) {
+        const DenseMatrix& m = v.op->blk[static_cast<std::size_t>(v.x)];
+        const int cols = m.cols();
+        for (const MatvecPlan::OpWin* w : {&v.w.win, &v.w.win2})
+            for (int r = 0; r < w->rows; ++r) {
+                const double* row = m.data().data() + static_cast<std::size_t>(w->r0 + r) * cols + w->c0;
+                std::copy(row, row + w->cols, host.begin() + static_cast<std::ptrdiff_t>(at));
+                at += static_cast<std::size_t>(w->cols);
+            }
+    }
+    s_panel_ctx_.alloc_resident(std::max<std::size_t>(tot, 1));
+    double* base = s_panel_ctx_.resident_base();
+    gpu_region_upload(base, host.data(), tot);
+    // every block, an empty window too: the stubs below resolve in s_panel_ctx_
+    at = 0;
+    for (const Win& v : ws) {
+        const OperandId id = make_operand_id(v.op->id.get(),
+                                             v.op->bra[static_cast<std::size_t>(v.x)],
+                                             v.op->ket[static_cast<std::size_t>(v.x)]);
+        s_panel_ctx_.register_resident(id, at);
+        PanelLoc loc;
+        loc.win = v.w.win;
+        loc.dev = base + at;
+        loc.win2 = v.w.win2;
+        loc.off2 = static_cast<long>(v.w.win.rows) * v.w.win.cols;
+        panels_->put(id, loc);
+        at += static_cast<std::size_t>(v.w.doubles());
+    }
+    // the host blocks: their structure and diagonals
+    for (std::size_t i = 0; i < ws.size(); ++i)
+        if (i == 0 || ws[i].op != ws[i - 1].op) {
+            bs_to_stub(*ws[i].op, StubWhy::Foreign);
+            for (const DenseMatrix& m : ws[i].op->blk)
+                h.op_family[m.data().data()] = static_cast<signed char>(fam_code(Fam::S));
+        }
+    if (law_on())
+        law_max("spanels/device", "B", static_cast<double>(s_panel_ctx_.resident_bytes()));
 }
 
 double BondOps::guess_energy(int b, bool fwd, const DotBlockVec& g) {

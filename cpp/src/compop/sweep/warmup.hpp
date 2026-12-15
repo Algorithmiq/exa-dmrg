@@ -92,7 +92,10 @@ public:
 // forward sweep grows them, and the run starts backward at bond K-2. A plain resume needs no
 // warm-up. With given isometries the grow runs as the sweep's does (on the device, this rank's
 // A/B only, the P/Q left to the consuming bond); a cold warm-up grows on the host, a spin-adapted
-// one on the device as well, so its blocks are owner-split like the sweep's.
+// one on the device as well, so its blocks are owner-split like the sweep's. Where the sweep's
+// growth keeps S divided by rows (grow_keeps_s_rows), every block the warm-up leaves holds its S so:
+// the single-site blocks at the chain ends and the host growth's blocks take the holders of the
+// panel rule after the warm-up's last read of them.
 //
 // The warm-up's dense steps are not OpenMP-parallelized, so it runs with threaded BLAS; the
 // sweep, which parallelizes its own block-sparse work, runs BLAS on one thread.
@@ -117,6 +120,13 @@ private:
     void grow_sys(WarmupSeeder& seeder);
     // Grow block k of one side from X through its isometry.
     void grow(bool sys, int k, RenormBlock& X, bool given);
+    // Whether the grows with given (or derived) isometries run on the device.
+    bool device_grow(bool given) const;
+    // Whether the sweep's growth keeps S divided by rows, and with it every block of the warm-up.
+    bool rows() const;
+    // Block k of one side with its S held by rows (hold_s_rows): the holders the panel rule gives its
+    // isometry (host_rows_), the identity over the dot states at a chain end. Collective.
+    void hold_rows(bool sys, int k);
     // Restores the A/B values of block i of `side` that the A/B offload stubbed.
     void hydrate(RenormBlock& X, char side, int i);
     // The device grow's forecast: the memory report's warm-up record (sweep -1) and a warning when it
@@ -132,6 +142,9 @@ private:
     GrowWindow window_;
     MemForecast forecast_;
     bool reported_ = false; // a warm-up record is pending in the memory report
+    // By site: the holders the panel rule gives a host-grown block's isometry, taken when the growth has it in
+    // memory (out of core the isometry then goes to the pager).
+    std::vector<std::vector<int>> host_rows_;
 };
 
 } // namespace compop

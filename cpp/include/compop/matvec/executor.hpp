@@ -169,6 +169,8 @@ public:
     // collectives, one column at a time.
     const VecWindows* vec_windows() const override;
     double apply_parts_device(const double* X, double* Y, int a, std::size_t ld, const Comm& comm) override;
+    // A plan in reach form delivers a partial share inside its compact output like its σ.
+    bool deliver_parts(const std::function<void(long, long, double*)>& range, double* Y, const Comm& comm) override;
     // The cre-prefix offsets of the streamed cre/des slots this executor reads (ascending, distinct):
     // its term operands, read whole, or the sources of its forming, of which a formed block reads
     // only the rows it forms (forming = true).
@@ -184,7 +186,13 @@ private:
     void run_chunks(int c_lo, int c_hi, double* sig, Pass& ps); // the chunks [c_lo, c_hi), σ into sig
     void pass_end(Pass& ps);
     void apply_windows(const double* psi, double* sig, bool host); // a windowed plan on whole vectors
-    void bind_cols(int a);                                         // the stage pointer arrays of a columns
+    // A plan in reach form (MatvecPlan::reach): the exchange lists with the other ranks (collective,
+    // at the first parts apply), the apply on the parts, and the apply on whole vectors.
+    void reach_setup(const Comm& comm);
+    double apply_reach(const double* X, double* Y, std::size_t ld, const Comm& comm);
+    void apply_reach_whole(const double* psi, double* sig, bool host);
+    void reach_deliver(double* Y, const Comm& comm); // the compact output into the parts Y
+    void bind_cols(int a);                           // the stage pointer arrays of a columns
     // config nan_check: σ (a windowed plan: the window buffer sig of sig_n doubles)
     void audit_apply(const double* sig = nullptr, long sig_n = 0);
     void report_nonfinite_ops(const std::vector<int>& bad, const char* when) const; // config nan_check

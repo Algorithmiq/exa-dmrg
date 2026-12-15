@@ -69,6 +69,8 @@ public:
     // The MPS/renormalization side: truncation matrices (BlockC) and warm-start wavefunctions
     // (DotBlockVec), keyed by a string tag (e.g. "Cs"/"Ce"/"Gf"/"Gb") + index. has() tests
     // whether an entry was written (e.g. a warm-start from a previous sweep).
+    // An isometry kept by its owners (BlockC::part) is this rank's own file under tag + "p", read in
+    // preference to a whole one; writing a whole isometry removes this rank's part of it.
     void save_blockc(const std::string& tag, int idx, const BlockC& c) const;
     BlockC load_blockc(const std::string& tag, int idx) const;
     void save_dotvec(const std::string& tag, int idx, const DotBlockVec& v) const;

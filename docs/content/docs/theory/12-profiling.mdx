@@ -267,6 +267,7 @@ Independent of the level, switches turn on special checks:
 | `rdm_verify` | evaluates every density-matrix element a second time by the reference method (`[rdm-verify]`) |
 | `net_probe` | measures the throughput of the transport (`[net]`) |
 | `comm_skew` | a barrier before each blocking collective, so that `[comm]` books the wait for the latest rank apart from the transfer ([chapter 11](/theory/11-mpi#sec-mpi-ledger)) |
+| `law_report` | every figure the run counts per rank, reduced over the ranks in each summary (`[law]`, @sec-prof-law) |
 | `gemm_dump` | writes the products of the matrix–vector product of one sweep to files (@sec-prof-gemm) |
 | `COMPOP_PLAN_HASH` | prints a checksum of every plan (`[planhash]`), for the comparison of two runs |
 | `COMPOP_RSS_TRACE` | prints the host memory at fixed points of a bond (`[rss]`) |
@@ -274,6 +275,37 @@ Independent of the level, switches turn on special checks:
 
 When the Davidson solver cannot run on the device, the lines `[dav]` and `[davidson-gpu]`
 say why and what the run does instead ([chapter 7](/theory/07-matvec#sec-mv-davidson)).
+
+## Figures per rank over the ranks (`law_report`) [#sec-prof-law]
+
+How a cost per rank grows with the number of ranks and with the bond dimension decides whether a
+run scales: the memory of every object of size $D^2$ and the work of every step should fall as
+$1/n_p$, and the volume of the completions as $1/\sqrt{n_p}$ or faster. Timings at a few ranks
+hide this, since there the communication is a few per cent; counted figures show it. With
+`law_report` set (and profiling on), every summary reduces each figure the run counts per rank to
+its minimum, mean and maximum over the ranks, with one collective, and rank 0 prints one line per
+figure between `[law] begin` (ranks, grid, label) and `[law] end`:
+
+```
+[law] <item> <unit> <min> <mean> <max> r<rank of the maximum>
+```
+
+| item | unit | figure |
+|---|---|---|
+| `comm/<line>` | `B`, `wire`, `calls`, `s` | every line of `[comm]`: its payload, the bytes the rank moves over the links in the ring model (an all-reduce twice the buffer, a reduce-scatter or an all-gather the other ranks' parts, else the payload), its calls and its blocked seconds |
+| `mem/<space>/<purpose>` | `B` | the largest amount of each purpose of the device-memory ledger since the last summary, and of the total |
+| `mem/host/rss`, `mem/store/...` | `B` | the host memory peak of the sweep, and the stored operators per rank (@sec-prof-capacity) |
+| `flop/...`, `work/compS-form/...` | `flop`, `elem` | the work of the products of the matrix–vector product, of the forming of $P$, $Q$ and $S$ and of the growth, by family where the run counts it, and the sources of the forming of $S$ by class |
+| `count/bonds`, `count/applies` | `n` | the bond visits and the applies of the matrix–vector product, to normalize the figures |
+| `psi/exec-in`, `psi/exec-out`, `psi/full`, `psi/host`, `psi/pred` | `B` | the two-site vector the executor holds as input and output, the whole vector, the solved vector and the predicted guess the rank holds |
+| `iso/host`, `iso/predict` | `B` | the isometry of a decimation and the two the prediction reads |
+| `dotext/...`, `rowrep/device`, `abpanels/in`, `pq/device`, `spanels/device` | `B` | the dot-extended operators of a bond's matrix–vector product (the factors it owns, formed and stored, and the stored operators it borrows), and the replicas of the row's normal operators (with `ab_panels` the panels of the rank's box, and what it received of them from the other ranks of its row), the complementary block's formed $P$ and $Q$ on the device, and with `s_panels` the panels of the normal side's $S'$ |
+| `box/k`, `box/j` | `n` | with `mv_box_plan`, the row box the planner chose for a bond ($c_K$, $c_J$), the largest over the bonds; the `[box]` line of each bond (profiling ≥ 1) gives the box it took and the forecast peak of every candidate against the free device memory |
+| `dec/sector`, `dec/sector-all`, `dec/eigh`, `dec/rho` | `dim`, `d3`, `B` | the largest sector the rank solves and the largest of the decimation, the sum of $d^3$ over its sectors, and its density blocks |
+| `shape/D` | `dim` | the largest bond dimension of the sweep |
+
+The counters live in `util/lawcount.hpp` (sums or maxima over the interval) and cost a lookup per
+bond; nothing is counted while the setting is off.
 
 ## The products of the matrix–vector product [#sec-prof-gemm]
 
@@ -350,6 +382,7 @@ the line of a warm-up step.
 | `[colbal]` | `col_balance`, `prof_emit_summary` | `cpp/src/compop/algebra/comp_pq_forming.cpp`, `cpp/src/compop/sweep/sweep_prof.cpp` |
 | `[fill]` | the forming of $P$, $Q$ and $S$, sums in `prof_emit_summary` | `cpp/src/compop/algebra/comp_pq_forming.cpp`, `cpp/src/compop/heff/comp_s.cpp`, `cpp/src/compop/sweep/sweep_prof.cpp` |
 | waiting probe | `comm_skew_probe` | `cpp/src/compop/comm/commledger.cpp` |
+| `[law]` | `law_report`, `rank_stats`, `law_add`, `law_max`, `comm_wire_bytes` | `cpp/src/compop/sweep/law_report.cpp`, `cpp/src/compop/comm/rank_stats.cpp`, `cpp/src/compop/util/lawcount.cpp`, `cpp/src/compop/comm/commledger.cpp` |
 | GEMM dump and replay | `GemmDump`, `compop_gemm_replay` | `cpp/include/compop/matvec/gemm_dump.hpp`, `cpp/src/compop/matvec/gemm_dump.cpp`, `tools/gemm_replay/gemm_replay.cpp` |
 | bond header, `[vram2]`, `[ledger]` | `BondOps::build` | `cpp/src/compop/sweep/bond_ops.cpp` |
 | `[vram]` | `GpuExecutor` | `cpp/src/compop/backend/gpu/comp_bs.cu` |

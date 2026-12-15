@@ -15,9 +15,11 @@
 #pragma once
 
 #include <array>
+#include <deque>
 #include <map>
 #include <vector>
 
+#include "compop/comm/mpi.hpp"
 #include "compop/core/blocksparse.hpp"
 #include "compop/core/blockvec.hpp"
 #include "compop/core/matrix.hpp"
@@ -40,15 +42,34 @@ struct BlockC {
     std::vector<SecRange> keptSecs;     // sectors of the kept basis (M_kept)
     int blockDim = 0, keptDim = 0;
     bool sysSide = true;
+    // Kept by its owners (Config::iso_owned): the rank that holds the values of each kept sector's
+    // blocks. The other ranks hold those blocks with their dimensions and no values. Empty: every
+    // rank holds every block.
+    std::vector<int> keptOwner;
 
     bool empty() const { return keptDim == 0; } // lossless (no truncation)
-    DenseMatrix to_dense() const;               // reconstruct the dense [4·blockDim × keptDim] C
+    bool part() const { return !keptOwner.empty(); }
+    DenseMatrix to_dense() const; // reconstruct the dense [4·blockDim × keptDim] C
 };
+
+// The isometry c with the values of the kept sectors `want` (every one when null) filled in from
+// their owners; the other blocks as c holds them. The blocks keep their order, so a whole view equals
+// the isometry the decimation would have shared. A whole view clears keptOwner. A copy of c when it is
+// not kept by its owners. Collective over comm: every rank calls it, each with its own want.
+BlockC iso_view(const BlockC& c, const std::vector<char>* want = nullptr, const Comm& comm = compop_mpi());
+// The same with nothing wanted on this rank: its part of a gather to other ranks.
+inline void iso_serve(const BlockC& c, const Comm& comm = compop_mpi()) {
+    const std::vector<char> none(c.keptSecs.size(), 0);
+    (void)iso_view(c, &none, comm);
+}
 
 // Convert a dense truncation matrix C (sector_vecs output, sector-pure columns) to block-sparse
 // dot-slices. `qn` is the dot-extended QN of the old grown-block basis (length 4·blockDim, the rows
 // of C). sys: row = l*4+c1 (block dot least significant); env: row = c*blockDim+r (dot most sig).
 BlockC blockc_from_dense(const DenseMatrix& C, const std::vector<SZ>& qn, int blockDim, bool sysSide);
+// The isometry of a single-site block at a chain end (U(1)): the identity over the dot states, the vacuum
+// extended by the site.
+BlockC blockc_identity(const SymmetryRules& rules, bool sysSide);
 
 // Perturbative-noise source for a decimation. A two-site sweep can converge to a state that is not
 // the ground state: with nothing mixed into ρ the kept basis cannot grow into the directions such a
@@ -64,6 +85,7 @@ BlockC blockc_from_dense(const DenseMatrix& C, const std::vector<SZ>& qn, int bl
 // std::logic_error.
 struct NoiseSource {
     std::vector<const BlockSparseOp*> ops;       // this rank's complete channels of the block
+    std::deque<BlockSparseOp> own;               // channels built for the noise (the des rows of cd_rows)
     const std::vector<SecRange>* secs = nullptr; // the block's sector ranges (op row/col basis)
     double lambda = 0.0;                         // per-sweep amplitude (relative to tr ρ)
 };

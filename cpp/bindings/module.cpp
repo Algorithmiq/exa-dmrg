@@ -636,7 +636,7 @@ NB_MODULE(_core, m) {
         "roots of the target sector to solve for in energy order (1, the ground state; up to 10 run "
         "state-averaged over one chain of isometries), weights: theirs in the state-averaged density "
         "matrix (equal by default, normalized by the engine). distribution: \"1d\" (one map over the "
-        "ranks) or \"2d\" (the ranks as a grid of rows x dist2d_cols columns, a row on one host; "
+        "ranks) or \"2d\" (the ranks as a grid of rows x dist2d_cols columns, any divisor of the ranks; "
         "dist2d_cols 0 = the ranks per host).")
         .def(
             "__init__",

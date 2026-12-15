@@ -15,6 +15,7 @@
 #pragma once
 
 #include <cstddef>
+#include <functional>
 #include <stdexcept>
 #include <vector>
 
@@ -94,6 +95,11 @@ public:
     virtual double apply_parts_device(const double*, double*, int, std::size_t, const Comm&) {
         throw std::logic_error("the operator has no windowed form");
     }
+    // The sum over the ranks of a vector of which every rank holds a partial share inside what its
+    // product writes (the term-sliced diagonal), into this rank's parts Y: range writes the packed
+    // range [lo, hi) of whole blocks of this rank's share. Collective over comm; false on every rank
+    // when the operator does not deliver its output itself.
+    virtual bool deliver_parts(const std::function<void(long, long, double*)>&, double*, const Comm&) { return false; }
 };
 
 } // namespace compop

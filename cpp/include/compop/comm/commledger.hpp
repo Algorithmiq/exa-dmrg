@@ -48,10 +48,23 @@ struct CommLabel {
 //   window  seconds from issue to completion (equals `blocked` for a blocking collective; larger
 //           when an asynchronous completion ran beside other work — window − blocked was hidden)
 //   skew    seconds spent in the rendezvous barrier ahead of the transfer, 0 when not probed
-void comm_record(std::size_t bytes, double blocked, double window, double skew);
+//   wire    the bytes this rank moves over the links for the call (comm_wire_bytes), < 0 = `bytes`
+void comm_record(std::size_t bytes, double blocked, double window, double skew, double wire = -1.0);
 // Same, under an explicitly named label. An asynchronous completion is charged to the phase that
 // issued it, which is not necessarily the scope that later waits for it.
-void comm_record_at(const char* name, std::size_t bytes, double blocked, double window, double skew);
+void comm_record_at(const char* name,
+                    std::size_t bytes,
+                    double blocked,
+                    double window,
+                    double skew,
+                    double wire = -1.0);
+// The bytes one rank of `p` sends over the links for the collective `what` (the transport
+// function's name) with payload `bytes`, in the ring model: an all-reduce 2·(p−1)/p of the buffer, a
+// reduce to one rank (p−1)/p of it, a reduce-scatter or an all-gather p−1 times this rank's part
+// (the payload of those calls), anything else the payload. The payload of a reduce-scatter or an
+// all-gather shrinks with p while the volume each rank moves does not; the wire figure says so. 0
+// at one rank.
+double comm_wire_bytes(const char* what, double bytes, int p);
 // The innermost pushed label, else the innermost profile scope (rss_phase_top), nullptr when neither.
 const char* comm_label_top();
 
@@ -80,6 +93,8 @@ void comm_ledger_row(int i,
                      double* blocked,
                      double* window,
                      double* skew);
+// The wire bytes of row i (comm_record), 0 when i is out of range.
+double comm_ledger_wire(int i);
 // One table to stderr on rank 0 (its own figures), the label with the most blocked seconds first.
 // Clears the ledger on every rank.
 void comm_ledger_report();

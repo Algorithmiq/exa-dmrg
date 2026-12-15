@@ -13,10 +13,11 @@
 // limitations under the License.
 
 // Gate: the 2D distribution's grid. At every rank count a setting the grid cannot honour stops the
-// run on every rank with the reason, a grid of one column runs bit-identical to 1D, and a grid of
-// two columns and the default grid reach the lossless energy. At an even rank count the sums and
-// gathers on the rows and columns of the two-column grid, on the host and on the device, equal the
-// ones taken from an all-gather over every rank. The P/Q and comp-S forming of the columns (and the
+// run on every rank with the reason, a grid of one column runs bit-identical to 1D, and the grid of
+// every column count that divides the ranks reaches the lossless energy. On every such grid the sums
+// and gathers on the rows and columns, on the host and on the device, equal the ones taken from an
+// all-gather over every rank. Run over several hosts, the grids include rows that span hosts (with
+// the ranks placed host by host or in any other order). The P/Q and comp-S forming of the columns (and the
 // 1D P/Q reduce-scatter onto the owners) agrees with the 1D forming at roundoff on the lossless
 // system and on a nearly lossless one, and within the band on a truncated one, also with the
 // forming's slabs forced small and, for the comp-S, with every key split. The matvec by cells
@@ -59,6 +60,16 @@ void check(bool ok, const std::string& what) {
     }
 }
 
+// The column counts above one that divide the ranks, other than the default (the ranks per host).
+std::vector<int> other_cols() {
+    const int np = compop_mpi().size, per_host = compop_node_local_size();
+    std::vector<int> out;
+    for (int c = 2; c <= np; ++c)
+        if (np % c == 0 && c != per_host)
+            out.push_back(c);
+    return out;
+}
+
 RunResult solve(const FCIDUMP& fd,
                 int max_bond,
                 int dist2d,
@@ -93,12 +104,11 @@ RunResult solve(const FCIDUMP& fd,
     return run_dmrg(fd, fd.nelec, fd.ms2, max_bond, 4, o);
 }
 
-// The column path of the P/Q forming against the 1D forming of the same budget: the grid of two
-// columns (at an even rank count), the default grid and the 1D reduce-scatter onto the owners; and
-// the matvec by cells on the same grids, with whole sectors, the default cut and every sector in row
-// ranges; the comp-S by columns and by the directed completion.
+// The column path of the P/Q forming against the 1D forming of the same budget: the default grid,
+// the grid of every other column count that divides the ranks and the 1D reduce-scatter onto the
+// owners; and the matvec by cells on the same grids, with whole sectors, the default cut and every
+// sector in row ranges; the comp-S by columns and by the directed completion.
 void pq_columns(const FCIDUMP& fd, int max_bond, double tol, const char* what) {
-    const int np = compop_mpi().size;
     struct Cell {
         int dist2d, cols, scatter;
         const char* name;
@@ -113,11 +123,23 @@ void pq_columns(const FCIDUMP& fd, int max_bond, double tol, const char* what) {
                                {2, 0, 0, "2D cells, default columns, every sector in ranges", 2},
                                {2, 1, 0, "2D cells, one column"},
                                {2, 0, 0, "2D cells, default columns, forming cut by volume", 1, 1, 1}};
-    if (np % 2 == 0) {
-        cells.push_back({1, 2, 0, "2D, two columns"});
-        cells.push_back({2, 2, 0, "2D cells, two columns"});
-        cells.push_back({2, 2, 0, "2D cells, two columns, every sector in ranges", 2});
-        cells.push_back({2, 2, 0, "2D cells, two columns, forming cut by volume", 1, 1, 1});
+    // per other column count: the names of its four cells
+    std::vector<std::string> names;
+    for (const int c : other_cols()) {
+        const std::string n = std::to_string(c) + " columns";
+        names.push_back("2D, " + n);
+        names.push_back("2D cells, " + n);
+        names.push_back("2D cells, " + n + ", every sector in ranges");
+        names.push_back("2D cells, " + n + ", forming cut by volume");
+    }
+    {
+        std::size_t k = 0;
+        for (const int c : other_cols()) {
+            cells.push_back({1, c, 0, names[k++].c_str()});
+            cells.push_back({2, c, 0, names[k++].c_str()});
+            cells.push_back({2, c, 0, names[k++].c_str(), 2});
+            cells.push_back({2, c, 0, names[k++].c_str(), 1, 1, 1});
+        }
     }
     for (const long chunk : {0L, 2048L}) {
         const RunResult ref = solve(fd, max_bond, 0, 0, SymMode::U1, 0, chunk);
@@ -177,10 +199,9 @@ void pq_rounds(const FCIDUMP& fd, int max_bond, double tol, const char* what) {
 // The comp-S forming of the columns with every key split (s_split = 2, at least four parts a key)
 // against the 1D forming of the same split: the parts reach their ranks through the row gather.
 void s_split_columns(const FCIDUMP& fd, int max_bond, double tol, const char* what) {
-    const int np = compop_mpi().size;
     std::vector<int> grids = {0};
-    if (np % 2 == 0 && np > 2)
-        grids.push_back(2);
+    for (const int c : other_cols())
+        grids.push_back(c);
     for (const long chunk : {0L, 2048L}) {
         const RunResult ref = solve(fd, max_bond, 0, 0, SymMode::U1, 0, chunk, 2);
         for (const int cols : grids) {
@@ -433,10 +454,10 @@ int main(int argc, char** argv) {
                     col1.energy - one.energy,
                     one.discarded);
 
-    // Two columns and the default columns, lossless.
+    // The default columns and every other column count, lossless.
     std::vector<int> grids = {0};
-    if (np % 2 == 0)
-        grids.push_back(2);
+    for (const int c : other_cols())
+        grids.push_back(c);
     for (const int cols : grids) {
         const double e = solve(fd, 64, 1, cols).energy;
         check(std::fabs(e - fci) < 1e-9, "dist2d_cols " + std::to_string(cols) + " misses the lossless energy");
@@ -459,9 +480,11 @@ int main(int argc, char** argv) {
             s_split_columns(tr, 160, 1e-11, "N2 M=160");
     }
 
-    // The axis collectives of the two-column grid, on the communicators the run above used.
-    if (np % 2 == 0) {
-        Dist2D d(symmetry_rules(SymMode::U1), compop_mpi(), 2);
+    // The axis collectives of every grid of several columns, on the communicators the runs above used.
+    for (int c = 2; c <= np; ++c) {
+        if (np % c != 0)
+            continue;
+        Dist2D d(symmetry_rules(SymMode::U1), compop_mpi(), c);
         d.open_device_axes();
         if (root)
             std::printf("  %s\n", d.describe().c_str());

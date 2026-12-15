@@ -17,7 +17,6 @@
 #include <algorithm>
 #include <cmath>
 #include <map>
-#include <set>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -49,25 +48,13 @@ int resolve_cols(const Comm& comm, int cols) {
     return lo;
 }
 
-// Why the rows of g are not host-aligned, "" when they are: a row lies inside one host, or every
-// host it touches lies inside it. Rank-uniform: the node leaders are the same table on every rank.
-std::string row_fault(const Comm& comm, const Grid& g) {
-    std::map<int, std::set<int>> hosts_of_row, rows_of_host;
-    for (int r = 0; r < comm.size; ++r) {
-        const int host = compop_node_leader(r, comm);
-        hosts_of_row[g.row_of(r)].insert(host);
-        rows_of_host[host].insert(g.row_of(r));
-    }
-    for (const auto& [row, hosts] : hosts_of_row) {
-        if (hosts.size() == 1)
-            continue;
-        for (const int host : hosts)
-            if (rows_of_host[host].size() > 1)
-                return "row " + std::to_string(row) + " (ranks " + std::to_string(g.at(row, 0)) + " to "
-                       + std::to_string(g.at(row, g.cols - 1)) + ") spans hosts that also hold other rows; "
-                       + "place the ranks host by host, " + std::to_string(g.cols) + " consecutive ranks per row";
-    }
-    return "";
+// Whether every row of g lies inside one host. Rank-uniform: the node leaders are the same table on
+// every rank.
+bool rows_in_hosts(const Comm& comm, const Grid& g) {
+    for (int r = 0; r < comm.size; ++r)
+        if (compop_node_leader(r, comm) != compop_node_leader(g.at(g.row_of(r), 0), comm))
+            return false;
+    return true;
 }
 
 // The row and column communicators of a grid, by the run's communicator and the column count: split
@@ -90,14 +77,7 @@ Dist2D::Dist2D(const SymmetryRules& rules, const Comm& comm, int cols, bool cell
         stop("np = " + std::to_string(comm.size) + " is not a multiple of the " + std::to_string(c)
              + " columns (dist2d_cols)");
     grid_ = {comm.size / c, c};
-    if (const std::string why = row_fault(comm, grid_); !why.empty())
-        stop(why);
-    {
-        const int r = grid_.row_of(comm.rank);
-        int in = host_of(grid_.at(r, 0)) == host_of(grid_.at(r, grid_.cols - 1)) ? 1 : 0;
-        compop_allreduce_min(in, comm);
-        row_in_host_ = in != 0;
-    }
+    row_in_host_ = rows_in_hosts(comm, grid_);
     // An axis of one rank is this process alone, an axis of every rank the run's communicator; the
     // others are split from it.
     const int row = grid_.row_of(comm.rank), col = grid_.col_of(comm.rank);
@@ -192,6 +172,8 @@ void Dist2D::open_device_axes() {
 
 std::string Dist2D::describe() const {
     std::string s = std::to_string(grid_.rows) + " x " + std::to_string(grid_.cols) + " grid (rows x columns)";
+    if (!row_in_host_)
+        s += ", rows across hosts (their exchanges on host-staged MPI)";
     if (!splits_axes())
         return s + ", its axes the run's communicator and single ranks";
     if (compop_nccl_available(*row_))
@@ -412,9 +394,48 @@ CellCut cell_cut(const std::vector<int>& rows, const std::vector<double>& weight
 }
 
 CellCut Distribution::cell_cut(const std::vector<int>& rows) const {
+    // the bond's box, whose slots, K panels and J panels its terms take
+    const BoxShape& box = box_shape();
+    if (!box.on())
+        return cell_cut(rows, grid().cols);
+    // every column the panel of its j
+    const CellCut panels = cell_cut(rows, box.j);
+    CellCut cut(static_cast<std::size_t>(grid().cols));
+    for (int c = 0; c < grid().cols; ++c)
+        cut[static_cast<std::size_t>(c)] = panels[static_cast<std::size_t>(box.j_of(c))];
+    return cut;
+}
+
+void Distribution::set_bond_pair_rows(const std::vector<std::vector<long long>>& rows) const {
+    bond_pair_slots_ = deal_pair_slots(rows, box_shape().p);
+}
+
+int Distribution::bond_pair_slot(int mi, int mj) const {
+    const long long key = compop_pair_index(mi, mj);
+    const auto it = bond_pair_slots_.find(key);
+    if (it != bond_pair_slots_.end())
+        return it->second;
+    return static_cast<int>(key % std::max(box_shape().p, 1));
+}
+
+void Distribution::set_box_shape(int k, int j) {
+    const int cols = grid().cols;
+    if (k < 1 || j < 0)
+        throw std::runtime_error("[compop] mv_box_k = " + std::to_string(k) + ", mv_box_j = " + std::to_string(j)
+                                 + ": the panels are counts (mv_box_j 0: the columns over mv_box_k)");
+    if (j == 0)
+        j = cols / k;
+    if (j < 1 || cols % (k * j) != 0)
+        throw std::runtime_error("[compop] row boxes " + std::to_string(k) + " x " + std::to_string(j)
+                                 + " do not divide the " + std::to_string(cols) + " columns of the grid");
+    box_ = {k, j, cols / (k * j)};
+    bond_box_set_ = false;
+}
+
+CellCut Distribution::cell_cut(const std::vector<int>& rows, int cols) const {
     if (rows == cell_rows_)
-        return compop::cell_cut(rows, cell_weight_, grid().cols, cell_ranges_);
-    return compop::cell_cut(rows, std::vector<double>(rows.size(), 1.0), grid().cols, cell_ranges_);
+        return compop::cell_cut(rows, cell_weight_, cols, cell_ranges_);
+    return compop::cell_cut(rows, std::vector<double>(rows.size(), 1.0), cols, cell_ranges_);
 }
 
 void Distribution::set_cell_weights(std::vector<int> rows, std::vector<double> weight) const {

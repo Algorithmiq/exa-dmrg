@@ -105,7 +105,7 @@ nothing but their position in a list. The engine has one rule for each case:
 | pair owner | a pair of spin orbitals | by the balanced table below | the stored $A$ and $B$ of the pair, the terms that read them, the $P$ and $Q$ of the pair, density matrix elements |
 | key owner | one spin orbital $m$ | $m \bmod n_p$ | the stored $a^\dagger$ and $S$ of the spin orbital and the terms that read them, unless @sec-mpi-s-split divides these |
 | position owner | position $t$ in a list that all ranks build identically | $t \bmod n_p$ | terms over operators that every rank holds |
-| replicated | none | rank 0 | contributions from operators that every rank holds, such as $H^X$ |
+| replicated | none | rank 0 | contributions from operators that every rank holds, such as $H^X$; with `s_repl_by_key` the complementary $S$ contributions of the block's identity and parity go to the key owner of their $S$ instead, so this work no longer sits on one rank |
 
 The pair owner matters most, because the pair operators are the bulk of the data and of the
 work ([chapter 10](/theory/10-memory#eq-mem-block)). A spin orbital gets the index
@@ -329,6 +329,63 @@ vector, and a window is at least its largest q-group, a fifth of $\Psi$ there. I
 synchronization: window $W_k$ waits for the reduction of $W_{k-2}$ on every rank, so the load
 imbalance between the ranks adds up window by window instead of once per apply.
 
+### The product in reach form [#sec-mpi-reach]
+
+The windows move whole windows to every rank, whatever a rank's terms read. In the **reach form**
+(`mv_reach`, the bonds of the product by cells of @sec-mpi-2d, or every bond with 2) the plan of a
+rank itself says what it touches: per block of $\Psi$ the rectangle of rows and columns its
+chains read, and per block of $\sigma$ the rectangle they write. The plan is compiled over one
+window of the whole vector, whose parts are the flat slices of the packed order, and its offsets
+are then rebased into two compact buffers that hold these rectangles block after block. An apply
+
+1. packs, on every rank, the pieces of its part of $\Psi$ that each other rank reads and sends
+   them in one all-to-all, so a rank receives exactly its compact input;
+2. runs the plan on the compact buffers;
+3. sends the compact output to the owners of the parts in a second all-to-all, and every owner
+   adds what it receives into its part, rank after rank, in the same order at every apply.
+
+The pieces a rank reads from one owner, and those it sends to one owner, are consecutive in its
+compact buffers, because both follow the packed order; the lists of pieces are exchanged once per
+bond, at the first apply. Within one node the all-to-alls run over NCCL, between nodes staged
+through the host over MPI. No rank gathers or reduces a whole vector per apply: the volume per
+rank and apply is what its plan reads and writes, and the executor holds only that.
+
+What a rank reads and writes depends on the division of the terms. Under the cells of
+@sec-mpi-2d a plain term over the rows $I$ of a complementary operator $O^X$ writes only those
+rows of $\sigma$, but each of them is a sum over every row of the input sector, since the
+operator's blocks are dense; and its adjoint, which applies the same rows transposed, reads only
+the rows $I$ of $\Psi$ but writes whole output sectors. With a term changing the sector of the
+complementary block by up to two particles and the weight of $\Psi$ in a few sectors, the reads
+and the writes of a column cover about the whole vector. The reach form then moves as much as the
+windows do; it moves less as soon as the division gives every term a share of the rows of both
+blocks, the rows $J$ of the normal block, which the product contracts in its second stage, and the
+rows $I$ of the complementary one: a plain term then reads $\Psi(J, \cdot)$ and writes
+$\sigma(\cdot, I)$, its adjoint reads $\Psi(\cdot, I)$ and writes $\sigma(J, \cdot)$, and the
+partial sums over $J$ are what the second all-to-all adds up. These are the **row boxes**
+(`mv_box_k`, `mv_box_j`): the $P_c$ ranks of a row as $k \times j \times p$, with $k$ panels $K$
+of the normal side, $j$ panels $J$ of the complementary side and $p$ slots of the row's keys. A rank
+applies its slot's terms to its box with the operator panels it needs: the columns $K$ of the normal
+operators (from the row copies, which hold them whole, or with `ab_panels` only those columns of its
+slot's pairs, and with one panel $J$ also their rows $K$, sent by the pairs' storage ranks) and the
+rows $J$ of the complementary ones (formed in panel $J$ by every column of one $j$, or with `pq_slots`
+by the columns of one $j$ and one slot for that slot's pairs only). With one panel $J$ every rank holds the whole
+complementary operators, and an adjoint term then contracts the rows $K$ and writes whole sectors,
+so that every term of the box reads only $\Psi[K, \cdot]$. Each element of $\sigma$ is summed over
+the ranks that write it, by the second all-to-all of the reach form. The shapes trade the copies of
+the operators against the share of $\Psi$ a rank reads and of $\sigma$ it writes: a product
+$\sigma \mathrel{+}= A\,\Psi\,B^{T}$ that keeps its intermediate $\Psi B^{T}$ on the rank reads
+at least $\|\Psi\|/g_B$ with the complementary operators held $g_B$ times, and writes at least
+$\|\Psi\|/g_A$ with the normal ones held $g_A$ times; the cells sit at $g_B = 1$, $g_A = P_c$.
+The terms keyed to one rank (the $S$ couplings) stay on their owners; with `slot_panels` they go
+to the slots of their keys, the complementary side's $S'_i$ by the sectors of each rank's panel $J$,
+and with `s_panels` the normal side's $S'_i$ as the columns $K$ (and rows $K$) of each rank's box, copied
+out of the device region where the forming completes them. With `mv_box_plan` the memory planner picks the shape
+per bond: of $(k, j) = (4, 4)$, $(2, 2)$ and $(1, 1)$ the first whose panels tile the row and whose bond, by its
+forecast with that shape and the largest over the ranks, fits the free device memory; $(1, 1)$, which replicates
+nothing, when none fits. With `mv_reach_report` every plan
+prints its reads, its writes and its cells (`[reach]`), rank 0 the reach of the cells for other
+column counts (`[reach-if]`), and the reach form the volumes of its exchanges (`[reach-x]`).
+
 ### The vector after the solve [#sec-mpi-psi-parts]
 
 The blocks of $\Psi$ fall into **q-groups**: group $q$ holds the blocks whose left block
@@ -484,27 +541,29 @@ counts the share of a rank.
 In the distribution of the preceding sections, called **1D**, every rank forms a partial sum
 of every complementary operator of a bond, and the completion of these sums crosses between
 the nodes in full. The **2D grid** arranges the $n_p = P_r P_c$ ranks in $P_r$ rows and $P_c$
-columns. Rank $r$ sits in row $\lfloor r / P_c \rfloor$ and column $r \bmod P_c$, and a row
-lies on one node, or consists of whole nodes when it has more ranks than a node. The rows and
-the columns get communicators of their own and, with NCCL, device communicators of their own.
-The owner rules are those of @sec-mpi-owners.
+columns. Rank $r$ sits in row $\lfloor r / P_c \rfloor$ and column $r \bmod P_c$, for any $P_c$
+that divides $n_p$. A row may span nodes; its exchanges then run on host-staged MPI instead of
+NCCL, whose point-to-point transfers are not used between nodes. The rows and the columns get
+communicators of their own and, with NCCL, device communicators of their own. The owner rules
+are those of @sec-mpi-owners.
 
 **Forming by columns.** The rows of the complementary operators of each forming group are cut
 into $P_c$ ranges of about equal cost, inside a sector where one sector costs more than the
 share of a column. Column $c$ forms its range of rows of every output from the sources of its
 whole row: the ranks of a row exchange the row slices of the pair operators they own, which
-stays within a node, and form them with one product over the sources of the row. The column
-then completes each slab by a reduce-scatter onto the rows of the owners, and every owner
-gathers the slices of its operators from the ranks of its row. Only the rows of a column cross
-between the nodes. A row exchange ties the columns of a row together, and a column completion
+stays within a node when the row does, and form them with one product over the sources of the
+row. The column then completes each slab by a reduce-scatter onto the rows of the owners, and
+every owner gathers the slices of its operators from the ranks of its row. When every row lies on
+one node, only the columns cross between the nodes. A row exchange ties the columns of a row together, and a column completion
 the rows of a column, so a forming that exchanged the sources of every slab separately would
 wait at every slab for the slowest rank of the whole grid. One row exchange therefore carries the
 source slices of several consecutive slabs, as many as `pq_round_doubles` holds (half the slab
 budget by default). With the matrix–vector product by cells below, whose ranks keep what their
 column completed, each column then runs its slabs between two exchanges waiting only for its own
 ranks. The completion by reduce-scatter of @sec-mpi-forming is this path with one
-column. With `dist2d_comps` = 1 the $S$ operators of the matrix–vector product are formed by
-columns in the same way. By default they keep the directed completion.
+column. The $S$ operators of the matrix–vector product are formed by columns in the same way, so
+that every rank completes about the share $1/P_c$ of the $S$ region; with `dist2d_comps` = 0
+they keep the directed completion of 1D, in which every rank reduces the whole region.
 
 **The matrix–vector product by cells.** With `dist2d` = 2 the pairs are first distributed over
 the rows by the balanced table of @eq-mpi-balance, and then to a storage rank within the row.
@@ -523,13 +582,21 @@ the columns that apply them. A bond whose division runs inside sectors applies t
 to one Davidson vector at a time. A bond whose formed operators or row copies do not fit into
 device memory runs as with `dist2d` = 1.
 
+The dot extension of the complementary $P$ and $Q$ (their factors $\sum_l w\,a^\dagger_l$ and
+$\sum_l w\,a_l$ with an operator of the dot) is formed by the device executor from the stored
+$a^\dagger$ of the complementary block, by every rank of the pair's row. By default each rank forms
+these blocks whole, although its terms read only the rows of its column. With `dotext_cells` = 1 a
+formed block holds and forms only the rows the rank's terms read, so the formed operators of a rank
+fall with the number of columns as well as with the number of rows. The $a^\dagger$ the forming reads
+then stream to every bond (whatever their size), so that each column receives only the rows and
+columns of its cells of them instead of all of them.
+
 The results agree with those of the 1D distribution to rounding, and with one column a run is
 bit-identical to it. The grid is selected by the session arguments `distribution="2d"` and
 `dist2d_cols`, the number of columns (0 for the ranks per node), or by the settings `dist2d`,
 `dist2d_cols`, `dist2d_ranges` and `dist2d_comps`. It is available in the U(1) mode. A run
 that cannot have the grid stops on every rank with the reason: a number of ranks that is not a
-multiple of the columns, a row across nodes that also hold other rows, or a communicator of an
-axis that does not come up.
+multiple of the columns, or a communicator of an axis that does not come up.
 
 <Callout title="In the code">
 
@@ -564,10 +631,13 @@ The remaining steps of a bond follow the same pattern of owner, partial sum and 
   (U(1)) the $S$ operators come instead from the $S'$ the matrix–vector product completed for
   the growing half, which every rank keeps for its own keys, or with the S split for the rows
   of its parts. A rank projects only what it holds, so the $S$ work of the growth falls with
-  the number of ranks. A key whose parts lie on several ranks is completed by sending each
-  part's projection, an operator of the kept basis, to the key's owner (one all-to-all per
-  batch of keys); the other keys need no communication. Only $H^X$ is then completed by an
-  all-reduce.
+  the number of ranks. The projection of each part is an operator of the whole kept basis. A
+  key whose parts lie on several ranks is therefore summed by a reduce-scatter among the ranks
+  of its parts, each summing one equal chunk of the key, which then send their chunks to the
+  key's owner (`grow_s_rs` = 1; two all-to-alls per batch of keys). A rank so moves about the
+  size of the keys it holds parts of, however many parts a key has; sending every projection
+  to the owner instead (`grow_s_rs` = 0) gives the owner one key per part. The other keys need
+  no communication. Only $H^X$ is then completed by an all-reduce.
 - **Decimation:** The density matrix is block-diagonal in the sectors
   ([chapter 3](/theory/03-algorithm#eq-rho)), and each sector is diagonalized independently. The
   sectors are assigned to the ranks, the largest first and each to the rank with the least
@@ -576,7 +646,38 @@ The remaining steps of a bond follow the same pattern of owner, partial sum and 
   the owners' eigenvalues then gives every rank all of them. Every rank selects the kept
   states in the same way, and a second all-gather of the owners' kept eigenvectors gives
   every rank the isometry (`dec_gather`; the sum of zero-padded buffers it replaces moves
-  twice the data).
+  twice the data). With `iso_owned` there is no second all-gather: the kept eigenvectors of a
+  sector stay on the rank that computed them, and the other ranks hold the blocks of the
+  isometry with their dimensions only. The isometry chain in memory, on the scratch disk and
+  in the warm stores is then divided over the ranks. Each reader collects the blocks it reads
+  from their owners with one all-to-all: the growth all of them, the prediction of a part
+  those of its own units, a checkpoint's writer and the retained state of the run whole ones.
+  The values and their order are those of the shared isometry, so the run is the same bit
+  for bit.
+- **Growth by panels:** With `grow_panels` the growth is divided by the rows of its outputs
+  instead of by their keys. The kept sectors of the isometry are dealt to the ranks by their
+  projection work, and each rank forms and projects every output operator of the grown block
+  for the rows of its kept sectors. It reads the rows of the stored operators that feed those
+  sectors, sent by their owners, and the blocks of the isometry that the sectors and the
+  columns of those rows reach. The projected rows go to the owners of the outputs; a row of
+  $S$ or $H$ is complete where it is formed, so neither needs a sum over the ranks. Each rank
+  thus reads a share of the isometry that falls with the number of ranks, at the price of
+  moving the stored operators once to the rows and the projected ones once back.
+- **$S$ by rows:** With `s_rows` the projected rows of $S$ stay where the growth by panels formed
+  them: every rank keeps the rows of its kept sectors of every $S$ key, so the stored $S$ per rank
+  falls with the number of ranks and the growth moves no $S$ back. In the matrix–vector product the
+  first term of $S'_i$, the stored $S_i$ times the identity (or the parity) of the dot, is not formed
+  and completed with the others: the holders of its rows send them to the ranks that apply those rows
+  of $S'_i$ (its owner, or the ranks of its parts), which add them as one more factor. The split of
+  $S'$ stays the one by keys, so the $a^\dagger_i$ that a rank reads for its couplings do not change.
+  The next growth reads a row of $S$ from the rank that holds it.
+- **$a^\dagger$ by rows:** With `cd_rows` the projected rows of $a^\dagger$ stay where they were formed
+  as well, and every rank holds the $a^\dagger$ and $a$ of the block as structure only. The stored
+  $a^\dagger$ per rank then falls with the number of ranks even when there are fewer keys than ranks.
+  A reader takes each block from the rank that holds its row sector: the region and the stream of a
+  bond fill each slot from that rank, and a block of $a$, the transpose of a block of $a^\dagger$, comes
+  from the holder of its column sector. While the cre/des stream, the comp-S forming of a key still
+  reads its $a^\dagger$ whole on the key's owner, so the holders send it there for that step.
 - **Prediction:** The transformation of the wavefunction into the basis of the next bond is
   divided into parts by the blocks of an intermediate, each of which reads one q-group. A rank
   predicts the parts of its own groups and sends each output block to the rank that holds its
@@ -600,7 +701,7 @@ The growth forms only owned outputs in `form_and_project_facs_gpu`
 The contributions to $S$ and $H^X$ are selected by `filter_sh_recipe`
 ([`cpp/src/compop/algebra/recipes_u1.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/algebra/recipes_u1.cpp))
 and completed in the slabs of `ShDevice`; with `grow_s_mv` the slabs hold $H^X$ alone and
-`project_kept_s` projects the kept $S'$ and sends the parts of split keys to their owners. The
+`project_kept_s` projects the kept $S'$ and sums the parts of split keys onto their owners. The
 host growth completes them with
 `allreduce_grow_sh`
 ([`cpp/src/compop/store/renorm_block.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/store/renorm_block.cpp)).
@@ -790,6 +891,7 @@ keeps the creation operators of a spin-adapted run on every rank.
 | 2D grid | | `Dist2D`, `Grid`, `axis_comm`, `open_device_axes`, `sector_cut`, `cell_cut`, `row_exchange`, `col_slab_begin`, `col_chunks_to_rows` | `cpp/src/compop/dist/dist_2d.cpp`, `cpp/include/compop/dist/distribution.hpp` |
 | forming by columns | | `form_group_columns`, `col_plan`, `comp_s_columns`, `comp_s_by_columns` | `cpp/src/compop/algebra/comp_pq_forming.cpp`, `cpp/src/compop/heff/comp_s_columns.cpp` |
 | matrix–vector product by cells | | `Distribution::set_bond_cells`, `BondOps::replicate_row_ab`, `cells_cost`, `cell_estimate` | `cpp/src/compop/sweep/bond_ops.cpp` |
+| product in reach form | | `plan_reach`, `make_reach_plan`, `GpuExecutor::apply_reach`, `U1ChainExpander::cell_reach` | `cpp/src/compop/matvec/reach.cpp`, `cpp/src/compop/backend/gpu/comp_bs.cu` |
 | growth | | `form_and_project_facs_gpu`, `filter_sh_recipe`, `ShDevice`, `allreduce_grow_sh` | `cpp/src/compop/renorm/grow_gpu.cpp`, `cpp/src/compop/algebra/recipes_u1.cpp`, `cpp/src/compop/store/renorm_block.cpp` |
 | decimation and prediction | | `decimate_owners`, `predict_unit_owners` | `cpp/src/compop/decimate/renorm_bs.cpp` |
 | measurements | | `eval_owner`, `DenseSink::finish` | `cpp/src/compop/measure/rdm12.cpp`, `cpp/src/compop/measure/sink.cpp` |

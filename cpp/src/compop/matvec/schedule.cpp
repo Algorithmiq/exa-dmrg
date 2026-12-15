@@ -44,30 +44,32 @@ bool flag(const std::vector<char>& v, int op) {
 }
 
 // The key of C (m×n) = sgn · op(O) · X (left) or sgn · X · op(O): the transpose and ld of the
-// stored operand O in its storage orientation (str: its slot holds Oᵀ), and the ld of X.
-Key key_of(int color, bool left, bool trans, int ld, int m, int n, int k, double sgn, bool str, int xld) {
+// stored operand O in its storage orientation (str: its slot holds Oᵀ; opld: the slot's ld,
+// MatvecPlan::op_ld), and the ld of X.
+Key key_of(int color, bool left, bool trans, int opld, int m, int n, int k, double sgn, bool str, int xld) {
     const bool t = trans != str;
-    const int opld = !str ? ld : left ? (t ? m : k) : (t ? k : n);
     return {color, left ? 1 : 0, t, m, n, k, opld, sgn < 0 ? 1 : 0, xld};
 }
 
 // Stage 1, C(U) = sgn · A(Ψ) · op(B = O^R), or sgn · op(B = O^L) · Ψ (op_left): the stored operand
 // is B, X the packed Ψ (ld a_ld).
-Key key_g1(const MatvecPlan::G1& e, const OperandStorage& st) {
+Key key_g1(const MatvecPlan& plan, const MatvecPlan::G1& e, const OperandStorage& st) {
+    const bool str = flag(st.transposed, e.b_op);
     return key_of(e.color,
                   e.op_left,
                   e.transB,
-                  e.b_ld,
+                  plan.op_ld(e.b_op, e.b_ld, str),
                   e.rows,
                   e.cols,
                   e.k,
                   e.sgn,
-                  flag(st.transposed, e.b_op),
+                  str,
                   e.a_ld);
 }
 
 // Stage 2, C(V) = sgn · op(A = O^L) · B(U or Ψ), or sgn · U · op(A = O^R) (op_right): the stored
-// operand is A. A Ψ-backed B has the shape and ld of a U slot, so b_psi is not part of the key.
+// operand is A. A Ψ-backed B has the shape and ld of a U slot, or the ld of its block over a column
+// range (G2::b_ld), so b_psi is not part of the key.
 Key key_g2(const MatvecPlan& plan, const MatvecPlan::G2& e, const OperandStorage& st) {
     // the row length of the stored operand: op(A) is rows × k, or k × cols (op_right)
     const int min_ld = e.op_right ? (e.transA ? e.k : e.cols) : (e.transA ? e.rows : e.k);
@@ -87,16 +89,19 @@ Key key_g2(const MatvecPlan& plan, const MatvecPlan::G2& e, const OperandStorage
                          e.a_op,
                          fit != plan.op_fam_dbg.end() ? fit->second : -1);
         }
+    const bool str = flag(st.transposed, e.a_op);
     return key_of(e.color,
                   !e.op_right,
                   e.transA,
-                  e.a_ld,
+                  plan.op_ld(e.a_op, e.a_ld, str),
                   e.rows,
                   e.cols,
                   e.k,
                   e.sgn,
-                  flag(st.transposed, e.a_op),
-                  e.op_right ? e.k : e.cols);
+                  str,
+                  e.b_psi      ? e.psi_ld()
+                  : e.op_right ? e.k
+                               : e.cols);
 }
 
 // One chunk's runs and entry order, local to the chunk until the concatenation rebases them.
@@ -301,7 +306,7 @@ ExecSchedule GemmScheduler::schedule(const MatvecPlan& plan, const OperandStorag
             lanes,
             ck.g1_lo,
             ck.g1_hi,
-            [&](int i) { return key_g1(plan.g1[static_cast<std::size_t>(i)], st); },
+            [&](int i) { return key_g1(plan, plan.g1[static_cast<std::size_t>(i)], st); },
             f1[static_cast<std::size_t>(c)]);
         stage_runs(
             strategy_,

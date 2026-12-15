@@ -256,7 +256,8 @@ Warmup::Warmup(const RunContext& ctx, int K, const Integrals& ints, ChainStore& 
       use_gpu_(device),
       prof_(ctx.prof.on()),
       tim_(ctx.prof.tim),
-      window_(std::move(window)) {}
+      window_(std::move(window)),
+      host_rows_(static_cast<std::size_t>(K)) {}
 
 bool Warmup::run(const StartState& start, WarmupSeeder& seeder) {
     if (start.trial_sys()) {
@@ -286,11 +287,28 @@ void Warmup::finish() {
     set_blas_threads(1);
 }
 
+bool Warmup::device_grow(bool given) const {
+    return use_gpu_ && (given || ctx_.sym.spin_adapted());
+}
+
+bool Warmup::rows() const {
+    return use_gpu_ && grow_keeps_s_rows(ctx_);
+}
+
+void Warmup::hold_rows(bool sys, int k) {
+    RenormBlock& X = sys ? store_.ensure_l(k) : store_.ensure_r(k);
+    const bool end = sys ? k == 0 : k == K_ - 1;
+    hold_s_rows(ctx_,
+                X,
+                end ? grow_panel_holders(blockc_identity(ctx_.sym, sys), ctx_.comm.size)
+                    : host_rows_[static_cast<std::size_t>(k)]);
+}
+
 void Warmup::grow(bool sys, int k, RenormBlock& X, bool given) {
     std::vector<RenormBlock>& blk = sys ? store_.Lblk : store_.Rblk;
     const BlockC& C = sys ? store_.CsysBc[k] : store_.CenvBc[k];
     const std::vector<int> ext = sys ? complement_orbs(K_, 0, k) : complement_orbs(K_, k, K_ - 1);
-    if (use_gpu_ && (given || ctx_.sym.spin_adapted())) {
+    if (device_grow(given)) {
         // As the sweep grows: this rank keeps its own A/B only (spilled to the pager, stubs in the
         // block) and the P/Q are left to the consuming bond, so the warm-up blocks take the scratch
         // the sweep's blocks take.
@@ -340,6 +358,9 @@ void Warmup::grow(bool sys, int k, RenormBlock& X, bool given) {
                      : grow_renorm_left_bs(ctx_, X, k, ints_, ext, C, /*form_pq=*/false);
         if (host_dist)
             compop_localize_stores(ctx_, X);
+        // the holders of its rows, while its isometry is in memory
+        if (rows())
+            host_rows_[static_cast<std::size_t>(k)] = grow_panel_holders(C, ctx_.comm.size);
     }
 }
 
@@ -445,6 +466,16 @@ void Warmup::grow_env(WarmupSeeder& seeder) {
         store_.save_free_ce(k); // the forward prediction reloads the isometry
     }
     store_.Lblk[0] = init_renorm_block(ctx_.sym, 0, ints_, complement_orbs(K_, 0, 0));
+    // The blocks the growth by panels did not grow hold their S by rows from here: the warm-up has read them.
+    if (rows()) {
+        hold_rows(/*sys=*/true, 0);
+        for (int k = device_grow(seeder.given()) ? K_ - 1 : 1; k <= K_ - 1; ++k) {
+            hold_rows(/*sys=*/false, k);
+            store_.save_r(k);
+            if (k != 1)
+                store_.free_r(k);
+        }
+    }
     store_.save_l(0);
     store_.free_l(0); // loaded on demand at forward bond 1
     store_.free_r(1); // the last warm-up block, on disk; the sweep loads R blocks on demand
@@ -471,6 +502,13 @@ void Warmup::grow_sys(WarmupSeeder& seeder) {
     }
     // The backward start at bond K-2 reads L[K-3] and the init block {K-1}.
     store_.Rblk[K_ - 1] = init_renorm_block(ctx_.sym, K_ - 1, ints_, complement_orbs(K_, K_ - 1, K_ - 1), 'R');
+    // The single-site blocks hold their S by rows from here: the warm-up has read L[0].
+    if (rows()) {
+        hold_rows(/*sys=*/true, 0);
+        store_.save_l(0);
+        store_.free_l(0);
+        hold_rows(/*sys=*/false, K_ - 1);
+    }
     store_.save_r(K_ - 1);
     store_.free_r(K_ - 1); // loaded on demand at backward bond K-3
     store_.free_l(K_ - 3); // the last warm-up block, on disk; the sweep loads L blocks on demand

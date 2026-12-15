@@ -260,6 +260,13 @@ struct RenormBlock {
     // values in RAM — inside a solve/grow window). Never serialized: the pager always holds the
     // localized state, and a reloaded block starts localized.
     bool cd_hydrated = false;
+    // With s_rows: the rank that holds each sector's rows of every S key (indexed like secs); the S of
+    // this rank then holds the rows of its sectors. Empty: every S key whole on its S-key owner.
+    std::vector<int> s_rows;
+    // With cd_rows: per orbital and spin the blocks of cre whose row sector this rank holds (s_rows), with values, in
+    // the order of cre. cre and des are then structure only on every rank (des block (k, b) is the transpose of the
+    // cre block (b, k), held by the holder of b). Empty: the cre/des values on their S-key owner.
+    std::vector<std::array<BlockSparseOp, 2>> cre_rows;
     int dim() const { return e.dim; }
 
     // Dense-on-read reconstructions for the remaining dense consumers (the dense reference
@@ -435,6 +442,14 @@ void compop_hydrate_cd(const RunContext& run, RenormBlock& X, bool force_host = 
 // Closes the window of X: the foreign cre, des and S are stubs again where the stores are distributed
 // (NaN in the poison audit), and X.cd_hydrated is cleared. Idempotent.
 void compop_localize_stores(const RunContext& run, RenormBlock& X);
+// With the cre rows divided (cd_rows) and the cre/des streamed: every S-key owner gets its keys' cre (and des)
+// whole on the host, sent by the holders of their rows, for the comp-S forming, which reads its own keys' values
+// from the host while the stream has not run yet. The factor lists and the plan built from them borrow these host
+// blocks, so they stay until the plan is gone. No-op unless X holds cre rows. Collective.
+void compop_cd_rows_own(const RunContext& run, RenormBlock& X);
+// Drops what compop_cd_rows_own gathered: the cre and des of X are structure only again. Only after every plan
+// built over them is gone.
+void compop_cd_rows_drop(RenormBlock& X);
 // Whether a run with configuration cfg on `ranks` ranks keeps the distributed cre/des in a device
 // region instead of host windows (above one rank unless cfg.cd_device is 0).
 bool cd_device_mode(const Config& cfg, int ranks);

@@ -21,6 +21,7 @@
 // Usage: test_mem_planner   (no args)
 
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <functional>
 #include <limits>
@@ -29,6 +30,7 @@
 #include "compop/memory/phase_table.hpp"
 #include "compop/memory/planner.hpp"
 #include "compop/solver/davidson.hpp"
+#include "compop/sweep/bond_panels.hpp"
 #include "compop/util/config.hpp"
 #include "test_util.hpp"
 
@@ -336,6 +338,32 @@ void agreed_plans() {
     CHECK(plan_pq_need_bytes(1000, 10, 20, 4, 30) == 480 + 120 + (std::size_t{512} << 20));
 }
 
+// The row box of a bond: the first candidate whose agreed peak fits the baseline with a quarter and 512 MiB
+// to spare, the last when none does; and the candidates of a row: (4, 4), (2, 2), (1, 1) where they tile it.
+void box_plans() {
+    const double spare = static_cast<double>(std::size_t{512} << 20);
+    const std::size_t free = 10 * GiB;
+    const double fits = (static_cast<double>(free) - spare) / 1.25; // exactly the largest peak that fits
+    CHECK(plan_box({fits, 1.0, 1.0}, free) == 0);
+    CHECK(plan_box({fits * 1.01, fits, 1.0}, free) == 1);
+    CHECK(plan_box({fits * 2, fits * 1.5, fits * 1.01}, free) == 2); // none fits: the last
+    CHECK(plan_box({fits * 2, fits * 1.5, 1.0}, free) == 2);
+    CHECK(plan_box({1.0}, 0) == 0);
+    CHECK(plan_box({}, free) == 0);
+    const auto shapes = [](int cols) {
+        std::vector<std::array<int, 3>> v;
+        for (const BoxShape& b : box_candidates(cols))
+            v.push_back({b.k, b.j, b.p});
+        return v;
+    };
+    CHECK(shapes(1) == (std::vector<std::array<int, 3>>{{1, 1, 1}}));
+    CHECK(shapes(2) == (std::vector<std::array<int, 3>>{{1, 1, 2}}));
+    CHECK(shapes(4) == (std::vector<std::array<int, 3>>{{2, 2, 1}, {1, 1, 4}}));
+    CHECK(shapes(8) == (std::vector<std::array<int, 3>>{{2, 2, 2}, {1, 1, 8}}));
+    CHECK(shapes(48) == (std::vector<std::array<int, 3>>{{4, 4, 3}, {2, 2, 12}, {1, 1, 48}}));
+    CHECK(shapes(96) == (std::vector<std::array<int, 3>>{{4, 4, 6}, {2, 2, 24}, {1, 1, 96}}));
+}
+
 // The Davidson of several roots: one root keeps the old figures, and the second agreement takes the
 // most columns per apply with which the minimum subspace of k roots fits, then the cre/des region,
 // then one column.
@@ -388,6 +416,7 @@ int main() {
     live_sets();
     single_rules();
     agreed_plans();
+    box_plans();
     root_plans();
     compop_cfg_set(Config{});
     return dmrg_test::summary();

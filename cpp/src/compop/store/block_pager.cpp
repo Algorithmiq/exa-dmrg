@@ -103,7 +103,7 @@ std::string BlockPager::path(const std::string& tag, int idx) const {
 
 bool BlockPager::has(const std::string& tag, int idx) const {
     std::error_code ec;
-    return fs::exists(path(tag, idx), ec);
+    return fs::exists(path(tag, idx), ec) || (shared_tag(tag) && fs::exists(path(tag + "p", idx), ec));
 }
 
 void BlockPager::remove(const std::string& tag, int idx) const {
@@ -352,11 +352,22 @@ void BlockPager::share_root_entries() {
 }
 
 void BlockPager::save_blockc(const std::string& tag, int idx, const BlockC& c) const {
+    if (c.part()) {
+        save_file(path(tag + "p", idx), "BlockPager::save_blockc", [&](std::ostream& os) { write_blockc_part(os, c); });
+        return;
+    }
+    if (shared_tag(tag))
+        remove(tag + "p", idx);
     if (!root_dir_.empty() && shared_tag(tag) && !root_writer_)
         return; // rank 0 writes the shared copy
     save_file(path(tag, idx), "BlockPager::save_blockc", [&](std::ostream& os) { write_blockc(os, c); });
 }
 BlockC BlockPager::load_blockc(const std::string& tag, int idx) const {
+    std::error_code ec;
+    if (shared_tag(tag) && fs::exists(path(tag + "p", idx), ec))
+        return load_file(path(tag + "p", idx), "BlockPager::load_blockc", [](std::istream& is) {
+            return read_blockc_part(is);
+        });
     return load_file(path(tag, idx), "BlockPager::load_blockc", [](std::istream& is) { return read_blockc(is); });
 }
 

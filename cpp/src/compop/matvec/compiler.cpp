@@ -34,6 +34,7 @@
 #include "compop/matvec/expander.hpp"
 #include "compop/util/bsprof.hpp"
 #include "compop/util/config.hpp"
+#include "compop/util/lawcount.hpp"
 
 namespace compop {
 
@@ -301,6 +302,46 @@ void audit_operand(const ChainExpander& ex,
 }
 
 } // namespace
+
+long window_formed_rows(MatvecPlan& p) {
+    const std::size_t n = p.ops.size();
+    std::vector<int> r0(n, std::numeric_limits<int>::max()), r1(n, 0), ld(n, 0);
+    std::vector<char> shapes(n, 0); // 2: read with two lds
+    const auto read = [&](int op, int bld, int lo, int hi) {
+        const std::size_t i = static_cast<std::size_t>(op);
+        if (i >= p.op_formed.size() || !p.op_formed[i])
+            return;
+        r0[i] = std::min(r0[i], lo);
+        r1[i] = std::max(r1[i], hi);
+        if (shapes[i] && ld[i] != bld)
+            shapes[i] = 2;
+        else if (!shapes[i])
+            shapes[i] = 1;
+        ld[i] = bld;
+    };
+    for (const MatvecPlan::G1& e : p.g1) { // op(B): k × cols, or rows × k (op_left)
+        const int m = e.op_left ? e.rows : e.cols;
+        read(e.b_op, e.b_ld, e.b_row, e.b_row + (e.transB != e.op_left ? m : e.k));
+    }
+    for (const MatvecPlan::G2& e : p.g2) { // op(A): rows × k, or k × cols (op_right)
+        const int m = e.op_right ? e.cols : e.rows;
+        read(e.a_op, e.a_ld, e.a_row, e.a_row + (e.transA != e.op_right ? e.k : m));
+    }
+    long held = 0;
+    for (std::size_t i = 0; i < n; ++i) {
+        if (i >= p.op_formed.size() || !p.op_formed[i])
+            continue;
+        const long whole_rows = ld[i] > 0 ? p.ops[i].size / ld[i] : 0;
+        if (shapes[i] == 1 && ld[i] > 0 && r1[i] > r0[i] && (r0[i] > 0 || r1[i] < whole_rows)) {
+            if (p.op_win.empty())
+                p.op_win.assign(n, {});
+            p.op_win[i] = {r0[i], 0, r1[i] - r0[i], ld[i]};
+            p.ops[i].size = static_cast<long>(r1[i] - r0[i]) * ld[i];
+        }
+        held += p.ops[i].size;
+    }
+    return held;
+}
 
 OperandHandle source_operand(const FormEntry& e) {
     return {e.src, static_cast<long>(e.rows) * e.cols, e.src_stub, e.src_id};
@@ -598,6 +639,14 @@ MatvecPlan PlanCompiler::compile(const ChainExpander& src,
         // the partial formed residency of a rolling plan, from the chunked plan
         const long persist = !pb.form_resident && pb.persist ? pb.persist(p) : 0;
         wire_entries(p, *forming_.entries, table, persist);
+        // dotext_cells: the formed blocks of a resident plan hold only the rows their entries read
+        long formed = 0;
+        if (p.form_resident && pb.form_windows)
+            formed = window_formed_rows(p);
+        else
+            for (std::size_t i = 0; i < p.ops.size() && i < p.op_formed.size(); ++i)
+                formed += p.op_formed[i] ? p.ops[i].size : 0;
+        law_max("dotext/dop", "B", static_cast<double>(formed) * sizeof(double));
     }
     if (timed)
         st.forming = bsprof_now() - t_forming;

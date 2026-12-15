@@ -22,6 +22,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <stdexcept>
+#include <string>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -29,6 +30,8 @@
 #include "compop/comm/mpi.hpp" // the rank count of the plan request
 #include "compop/matvec/budget.hpp"
 #include "compop/matvec/compiler.hpp"
+#include "compop/matvec/panels.hpp"
+#include "compop/matvec/reach.hpp"
 #include "compop/memory/run_memory.hpp"
 #include "compop/solver/davidson.hpp"
 #include "compop/store/operand.hpp"
@@ -135,6 +138,208 @@ OperandCensus operand_census(const ChainExpander& ex,
     return c;
 }
 
+// Config::mv_reach_report: what this rank's plan reads of Ψ and writes of σ, its column's cells,
+// what its units would read if each wrote σ only in the cells (cell_reach: this rank's units, its
+// grid row's, its row's per term family (HTerm::cost_key % 8: 0 two-index, 1 S coupling, 2 and 3
+// internal couplings, 4 H) and every unit), and the windows' input and σ doubles; on rank 0 also the
+// cell reach of every unit for the cut over 2, 4, 8 and 16 columns. Doubles of one column.
+void report_reach(const RunContext& run, const CompH& h, const ChainExpander* ex, const MatvecPlan& p) {
+    static long seq = 0;
+    const Distribution& dist = run.dist;
+    const PlanReach pr = plan_reach(p);
+    const auto* u1 = dynamic_cast<const U1ChainExpander*>(ex);
+    const HTerm* kt = nullptr;
+    for (const HTerm& t : h.terms)
+        if (t.keep && t.keep_side >= 0) {
+            kt = &t;
+            break;
+        }
+    const int rank = dist.rank(), my_row = dist.grid().row_of(rank);
+    std::string model;
+    if (u1 && kt) {
+        const int side = kt->keep_side;
+        const KeepRows& cells = *kt->keep;
+        const auto all = [](const U1ChainExpander::Unit&) { return true; };
+        const auto in_row = [&](const U1ChainExpander::Unit& t) { return dist.grid().row_of(t.owner) == my_row; };
+        char buf[512];
+        std::snprintf(buf,
+                      sizeof buf,
+                      " side=%c cells=%ld own=%ld row=%ld every=%ld fam",
+                      side == 0 ? 'L' : 'R',
+                      u1->cell_doubles(side, cells),
+                      u1->cell_reach(side, cells, false, all),
+                      u1->cell_reach(side, cells, true, in_row),
+                      u1->cell_reach(side, cells, true, all));
+        model = buf;
+        for (int f = 0; f < 5; ++f) {
+            const long r = u1->cell_reach(side, cells, true, [&](const U1ChainExpander::Unit& t) {
+                return in_row(t) && t.key >= 0 && t.key % 8 == f;
+            });
+            model += (f ? "," : "=") + std::to_string(r);
+        }
+    }
+    // The cut over 2 to 16 columns: on rank 0, the side that carries the complementary P and Q
+    const int x_side = kt ? kt->keep_side : !h.env.P.empty() ? 1 : !h.sys.P.empty() ? 0 : -1;
+    if (u1 && rank == 0 && x_side >= 0) {
+        const int side = x_side;
+        const std::vector<SecRange>& xs = side == 0 ? h.sysSecs : h.envSecs;
+        std::vector<int> rows(xs.size());
+        for (std::size_t s = 0; s < xs.size(); ++s)
+            rows[s] = xs[s].len;
+        // the column's rows of the sectors
+        const auto keep_of = [&](const CellCut& cut, int c) {
+            KeepRows k;
+            k.lo.assign(rows.size(), 0);
+            k.hi.assign(rows.size(), 0);
+            for (const RowRange& rr : cut[static_cast<std::size_t>(c)]) {
+                k.lo[static_cast<std::size_t>(rr.sector)] = rr.lo;
+                k.hi[static_cast<std::size_t>(rr.sector)] = rr.hi;
+            }
+            return k;
+        };
+        // every unit, and the families of HTerm::cost_key % 8: two-index, S couplings, internal
+        // couplings, H
+        const std::array<std::pair<int, int>, 4> fams = {{{0, 0}, {1, 1}, {2, 3}, {4, 4}}};
+        const U1ChainExpander::CellMap every =
+            u1->cell_map(side, true, [](const U1ChainExpander::Unit&) { return true; });
+        std::vector<U1ChainExpander::CellMap> fam_map;
+        for (const auto& [f0, f1] : fams)
+            fam_map.push_back(u1->cell_map(side, true, [f0 = f0, f1 = f1](const U1ChainExpander::Unit& t) {
+                return t.key >= 0 && t.key % 8 >= f0 && t.key % 8 <= f1;
+            }));
+        std::string what_if, by_fam;
+        char buf[256];
+        for (const int cols : {2, 4, 8, 16}) {
+            const CellCut cut = kt ? dist.cell_cut(rows, cols)
+                                   : cell_cut(rows, std::vector<double>(rows.size(), 1.0), cols, run.cfg.dist2d_ranges);
+            long rmax = 0, cmax = 0;
+            double rsum = 0.0;
+            std::array<long, 4> fmax{};
+            for (int c = 0; c < cols; ++c) {
+                const KeepRows k = keep_of(cut, c);
+                const long r = u1->cell_reach(every, k);
+                rmax = std::max(rmax, r);
+                rsum += static_cast<double>(r);
+                cmax = std::max(cmax, u1->cell_doubles(side, k));
+                for (std::size_t f = 0; f < fams.size(); ++f)
+                    fmax[f] = std::max(fmax[f], u1->cell_reach(fam_map[f], k));
+            }
+            std::snprintf(buf, sizeof buf, " P%d=%ld/%.0f/%ld", cols, rmax, rsum / cols, cmax);
+            what_if += buf;
+            std::snprintf(buf, sizeof buf, " P%d=%ld,%ld,%ld,%ld", cols, fmax[0], fmax[1], fmax[2], fmax[3]);
+            by_fam += buf;
+        }
+        std::fprintf(stderr,
+                     "[reach-if] n=%ld psi=%ld side=%c (every unit; max/mean reach, max cells)%s fam(max: two-index,S,"
+                     "internal,H)%s\n",
+                     seq,
+                     p.total_psi,
+                     side == 0 ? 'L' : 'R',
+                     what_if.c_str(),
+                     by_fam.c_str());
+    }
+    // The operator panels the plan reads: per operand block the rectangle its entries reference,
+    // against the whole block, per family (fam_code: cre A B S P Q H, and the rest).
+    {
+        struct Box {
+            int r0 = 1 << 30, r1 = 0, c0 = 1 << 30, c1 = 0;
+            void add(int a0, int a1, int b0, int b1) {
+                r0 = std::min(r0, a0);
+                r1 = std::max(r1, a1);
+                c0 = std::min(c0, b0);
+                c1 = std::max(c1, b1);
+            }
+        };
+        std::vector<Box> used(p.ops.size());
+        std::vector<int> ld(p.ops.size(), 0);
+        for (const MatvecPlan::G1& e : p.g1) {
+            Box& b = used[static_cast<std::size_t>(e.b_op)];
+            ld[static_cast<std::size_t>(e.b_op)] = e.b_ld;
+            const int n = e.op_left ? e.rows : e.cols;
+            if (e.transB != e.op_left)
+                b.add(e.b_row, e.b_row + n, e.b_col, e.b_col + e.k);
+            else
+                b.add(e.b_row, e.b_row + e.k, e.b_col, e.b_col + n);
+        }
+        for (const MatvecPlan::G2& e : p.g2) {
+            Box& b = used[static_cast<std::size_t>(e.a_op)];
+            ld[static_cast<std::size_t>(e.a_op)] = e.a_ld;
+            const int n = e.op_right ? e.cols : e.rows;
+            if (e.transA != e.op_right)
+                b.add(e.a_row, e.a_row + e.k, e.a_col, e.a_col + n);
+            else
+                b.add(e.a_row, e.a_row + n, e.a_col, e.a_col + e.k);
+        }
+        std::array<double, 8> held{}, panel{};
+        for (std::size_t i = 0; i < p.ops.size(); ++i) {
+            const auto f = h.op_family.find(p.ops[i].host);
+            const std::size_t fam = f != h.op_family.end() && f->second >= 0 && f->second < 7 ? f->second : 7;
+            held[fam] += static_cast<double>(p.ops[i].size);
+            const Box& b = used[i];
+            if (b.r1 > b.r0 && b.c1 > b.c0 && ld[i] > 0)
+                panel[fam] += std::min(static_cast<double>(p.ops[i].size),
+                                       static_cast<double>(b.r1 - b.r0) * static_cast<double>(b.c1 - b.c0));
+        }
+        std::string hf, pf;
+        for (std::size_t f = 0; f < 8; ++f) {
+            hf += (f ? "," : "") + std::to_string(static_cast<long>(held[f]));
+            pf += (f ? "," : "") + std::to_string(static_cast<long>(panel[f]));
+        }
+        const BoxShape& bs = dist.box_shape();
+        const int col = dist.grid().col_of(rank);
+        // what the units read and write, of the families the boxes take (pair terms, couplings of pair
+        // keys, H) and of the rest (the terms keyed to one rank's S or cre)
+        std::pair<long, long> boxed{0, 0}, rest{0, 0};
+        if (u1) {
+            boxed = u1->unit_reach([](const U1ChainExpander::Unit& t) {
+                return t.key < 0 || t.key % 8 == 0 || t.key % 8 == 2 || t.key % 8 == 4;
+            });
+            rest = u1->unit_reach(
+                [](const U1ChainExpander::Unit& t) { return t.key >= 0 && (t.key % 8 == 1 || t.key % 8 == 3); });
+        }
+        std::fprintf(stderr,
+                     "[box] n=%ld r=%d shape=%dx%dx%d k=%d j=%d slot=%d psi=%ld read_boxed=%ld written_boxed=%ld "
+                     "read_rest=%ld written_rest=%ld held(cre,A,B,S,P,Q,H,rest)=%s panel=%s\n",
+                     seq,
+                     rank,
+                     bs.k,
+                     bs.j,
+                     bs.p,
+                     bs.k_of(col),
+                     bs.j_of(col),
+                     bs.slot_of(col),
+                     p.total_psi,
+                     boxed.first,
+                     boxed.second,
+                     rest.first,
+                     rest.second,
+                     hf.c_str(),
+                     pf.c_str());
+    }
+    const long win_in = p.windowed() ? p.vw.in_doubles : p.total_psi;
+    const long win_sig = p.windowed() ? p.vw.sig_len : p.total_sig;
+    std::fprintf(stderr,
+                 "[reach] n=%ld r=%d grid=%dx%d col=%d ML=%d MR=%d psi=%ld in=%ld inbox=%ld out=%ld outbox=%ld "
+                 "win_in=%ld win_sig=%ld nwin=%d%s\n",
+                 seq,
+                 rank,
+                 dist.grid().rows,
+                 dist.grid().cols,
+                 dist.grid().col_of(rank),
+                 h.ML,
+                 h.MR,
+                 p.total_psi,
+                 pr.in_exact,
+                 pr.in_box,
+                 pr.out_exact,
+                 pr.out_box,
+                 win_in,
+                 win_sig,
+                 p.windowed() ? p.vw.count() : 0,
+                 model.c_str());
+    ++seq;
+}
+
 } // namespace
 
 VecWindows CompMatvec::device_windows() const {
@@ -143,11 +348,20 @@ VecWindows CompMatvec::device_windows() const {
     const int np = run.dist.size();
     if (!vec_windows_on(run.cfg, run.sym.spin_adapted(), np) || L.order != PsiOrder::QGroup || L.total <= 0)
         return {};
+    // the reach form: one window over the whole vector, its parts the flat slices
+    if (reach_form())
+        return plan_vec_windows(L, u1_group_shifts(), L.total, np, false);
     return plan_vec_windows(L,
                             u1_group_shifts(),
                             vec_window_doubles(run.cfg.mv_window_doubles, L.total),
                             np,
                             run.cfg.mv_window_lean != 0);
+}
+
+bool CompMatvec::reach_form() const {
+    const RunContext& run = *run_;
+    return run.cfg.mv_reach != 0 && run.dist.size() > 1 && !run.sym.spin_adapted()
+           && (run.cfg.mv_reach == 2 || run.dist.cells());
 }
 
 PlanBudget CompMatvec::plan_budget_for(bool tight, long n, const VecWindows& windows) const {
@@ -159,7 +373,7 @@ PlanBudget CompMatvec::plan_budget_for(bool tight, long n, const VecWindows& win
     req.device_davidson = device() && !run.cfg.host_davidson;
     req.dav_maxdim = std::max(dav_maxdim_cfg(run.cfg), dav_min_subspace(roots()));
     req.roots = roots();
-    req.cols = columns();
+    req.cols = reach_form() ? 1 : columns(); // the reach form applies one column at a time
     req.chunk_budget = chunk_budget_;
     req.ranks = run.comm.size;
     if (!windows.empty()) { // the executor's windows and the space's rows instead of whole vectors
@@ -197,11 +411,16 @@ MatvecPlan CompMatvec::make_device_plan(bool tight) const {
     ex_->prepare();
     const VecWindows windows = device_windows();
     PlanBudget pb = plan_budget_for(tight, ex_->layout().total, windows);
-    if (roots() > 1) // U and V are held once per column
+    if (roots() > 1 && !reach_form()) // U and V are held once per column
         pb.uv_budget = std::max(1L, pb.uv_budget / roots());
     prepare_matvec_residency(*run_, pb);
+    pb.form_windows = run_->cfg.dotext_cells != 0;
     MatvecPlan p = compile_plan(pb, windows.empty() ? nullptr : &windows);
     p.released_bytes = pb.released;
+    if (run_->cfg.mv_reach_report != 0)
+        report_reach(*run_, h, ex_.get(), p);
+    if (!windows.empty() && reach_form())
+        make_reach_plan(p);
     return p;
 }
 
@@ -235,6 +454,8 @@ MatvecPlan CompMatvec::compile_plan(const PlanBudget& pb, const VecWindows* wind
     forming.entries = &h.comp_forms;
     CompileStats st;
     MatvecPlan p = PlanCompiler(pol, operands, forming).compile(*ex_, pb, &st, windows);
+    if (h.panels) // the windows of the blocks the bond's panel store holds
+        take_panels(p, *h.panels);
 
     if (prof_level() >= 3) // plan phase timings — deep debug only
         std::fprintf(stderr,

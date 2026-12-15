@@ -23,8 +23,11 @@
 #include <cstdlib>
 #include <map>
 
+#include <algorithm>
 #include <array>
 #include <memory>
+#include <stdexcept>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -419,7 +422,8 @@ CompH build_comp(const RunContext& run,
                  bool sys_normal,
                  bool comp_shell,
                  const GpuBondCtx* ab_ctx,
-                 bool device) {
+                 bool device,
+                 const PanelStore& panels) {
     const Distribution& dist = run.dist;
     // sys externals = env orbitals {c2}∪R; env externals = sys orbitals L∪{c1}.
     std::vector<int> sysExt = {c2};
@@ -492,8 +496,16 @@ CompH build_comp(const RunContext& run,
     // them. The forming of comp-S from comp_forms runs at one rank only.
     const bool s_device = comp_shell && device;
     const Distribution::SCompletion s_done = dist.s_completion(s_device, run.cfg);
-    // The S split: with it the comp-S is formed after the other terms, whose loads the parts fill.
-    const bool split_on = dist.s_split_on(2 * static_cast<int>(h.sys.orbs.size() + h.env.orbs.size()), run.cfg);
+    // A block that holds its S by rows (s_rows) hands its rows to the comp-S forming of the device region.
+    if ((!Lb.s_rows.empty() || !Rb.s_rows.empty())
+        && !(dist.distributed() && s_device && s_done == Distribution::SCompletion::DeviceRegion))
+        throw std::runtime_error("s_rows: the S held by rows needs the comp-S formed and completed on the device");
+    // With the store's one-index and H panels (PanelStore::slot_keys) every comp-S key goes whole to the
+    // ranks of its slot (slot_s_parts), formed after the other terms, in place of its owner or the S
+    // split.
+    const bool slot_keys = dist.cells() && dist.box_shape().on() && panels.slot_keys();
+    const bool split_on =
+        !slot_keys && dist.s_split_on(2 * static_cast<int>(h.sys.orbs.size() + h.env.orbs.size()), run.cfg);
     // The comp-S of both halves: formed and completed (with the S split, the rows of this rank's
     // parts only).
     auto form_comp_s = [&](const SPlacer& place_sys, const SPlacer& place_env) {
@@ -534,7 +546,7 @@ CompH build_comp(const RunContext& run,
             dist.sum_ops_host(ops);
         }
     };
-    if (!split_on)
+    if (!split_on && !slot_keys)
         form_comp_s({}, {});
     h.s_region = dist.distributed() && s_device && s_done == Distribution::SCompletion::DeviceRegion;
     {
@@ -574,9 +586,40 @@ CompH build_comp(const RunContext& run,
     auto rr_owner = [&] { return dist.position_owner(rrobin++); };
     // The owner of a term over a formed P/Q of pair (mi, mj): its pair owner, or with the matvec by cells
     // every rank of the pair's grid row (each holds its column's rows of the P/Q).
-    const int my_row = dist.grid().row_of(dist.rank());
+    const int my_row = dist.grid().row_of(dist.rank()), my_col = dist.grid().col_of(dist.rank());
+    // The row boxes (Distribution::box_shape): the slot of a pair key inside its row, and this rank's
+    // panel of the normal side's index (its rows of every sector of that side).
+    const BoxShape& box = dist.box_shape();
+    const bool boxes = dist.cells() && box.on();
+    const int n_side = sys_normal ? 0 : 1;
+    // The slots of the bond's keys (slot_of_key): the pair keys of a row in pair order dealt to its slots
+    // in turn, then its one-index keys and H. The bond's box gives every slot of a row with pair keys a
+    // key (BondOps chooses it by bond_box over the same rows). With the store's one-index and H panels
+    // (PanelStore::slot_keys) their terms go on their slots too, boxed; else on their owners, whole.
+    SlotTable slots;
+    if (boxes) {
+        std::vector<int> one_orbs = h.sys.orbs;
+        one_orbs.insert(one_orbs.end(), h.env.orbs.begin(), h.env.orbs.end());
+        slots = slot_of_key(dist,
+                            run.sym,
+                            sys_normal ? h.sys.orbs : h.env.orbs,
+                            sys_normal ? c2 : c1,
+                            std::move(one_orbs),
+                            box.p);
+    }
+    auto pair_slot = [&](int mi, int mj) { return slots.of_pair(dist, mi, mj).slot; };
+    std::shared_ptr<KeepRows> k_panel;
+    if (boxes)
+        k_panel = box_panel(sys_normal ? h.sysSecs : h.envSecs, box.k_of(my_col), box.k);
+    // In a row box a key of this row in another slot belongs to that slot's ranks, never to this one,
+    // even when this rank stores it.
     auto pq_term_owner = [&](int mi, int mj, int ow) {
-        return dist.cells() && dist.key_row(mi, mj) == my_row ? dist.rank() : ow;
+        if (!dist.cells() || dist.key_row(mi, mj) != my_row)
+            return ow;
+        if (!boxes)
+            return dist.rank();
+        const int slot = pair_slot(mi, mj);
+        return slot == box.slot_of(my_col) ? dist.rank() : dist.grid().at(my_row, slot);
     };
     // The rows of this rank's cells of the P/Q operators of block X: those of its column in the bond's
     // cut of the block (Distribution::cell_cut), the same cut the forming restricted the formed
@@ -601,14 +644,68 @@ CompH build_comp(const RunContext& run,
         return m;
     };
     // A cells term over a P/Q of block X on side `side` (0 = L, 1 = R) applies its column's rows.
+    // In a row box it also contracts or writes only the rank's panel of the normal side: the
+    // columns of the normal operator (a plain term's input, its adjoint's output). An adjoint term
+    // contracts the panel's rows of the normal operator instead when the complementary side has one
+    // panel (the whole complementary operator on every rank: it writes whole complementary sectors)
+    // or when the store holds the complementary side's column panels (it writes their columns).
+    auto box_term = [&](HTerm& t, const std::shared_ptr<const KeepRows>& mask, int side) {
+        t.keep_side = static_cast<signed char>(side);
+        t.keep = mask;
+        if (!boxes)
+            return;
+        if (t.hc && (box.j == 1 || panels.column_panels(side))) {
+            t.keep_side = static_cast<signed char>(n_side);
+            t.keep = k_panel;
+            if (box.j > 1) {
+                t.cols_side = static_cast<signed char>(side);
+                t.cols = mask;
+            }
+            return;
+        }
+        t.cols_side = static_cast<signed char>(n_side);
+        t.cols = k_panel;
+    };
     auto mask_cells = [&](std::size_t n0, int mi, int mj, const RenormBlock& X, int side) {
         if (!dist.cells() || dist.key_row(mi, mj) != my_row)
             return;
         const auto mask = pq_cell_mask(X);
+        for (std::size_t t = n0; t < h.terms.size(); ++t)
+            box_term(h.terms[t], mask, side);
+    };
+    // In a row box the terms [n0, end) on the grid row and slot `at`: applied by that slot's ranks in
+    // their boxes.
+    auto box_at = [&](std::size_t n0, const SlotTable::At& at) {
+        const bool mine = at.row == my_row && box.slot_of(my_col) == at.slot;
+        const RenormBlock& X = sys_normal ? Rb : Lb;
         for (std::size_t t = n0; t < h.terms.size(); ++t) {
-            h.terms[t].keep_side = static_cast<signed char>(side);
-            h.terms[t].keep = mask;
+            h.terms[t].owner = mine ? dist.rank() : dist.grid().at(at.row, at.slot);
+            if (mine)
+                box_term(h.terms[t], pq_cell_mask(X), sys_normal ? 1 : 0);
         }
+    };
+    // In a row box an H term: on the slot of its half's H (slot_keys), else by a running index onto a
+    // grid row and a slot (the operators on every rank).
+    long boxed = 0;
+    auto box_owner = [&](std::size_t n0, const SlotTable::At& h_at) {
+        if (!boxes)
+            return;
+        if (slot_keys) {
+            box_at(n0, h_at);
+            return;
+        }
+        const long q = boxed++;
+        box_at(n0, {static_cast<int>(q % dist.grid().rows), static_cast<int>((q / dist.grid().rows) % box.p)});
+    };
+    // A one-index term (key (i, s)) on its slot, boxed, with the store's one-index panels; else keyed to
+    // its owner `ow`, whole.
+    auto one_owner = [&](std::size_t n0, int i, int s, int ow) {
+        if (!slot_keys) {
+            for (std::size_t t = n0; t < h.terms.size(); ++t)
+                h.terms[t].owner = ow;
+            return;
+        }
+        box_at(n0, slots.of_one(i, s));
     };
     // The cost key (HTerm::cost_key) of a pair-keyed (i·2+s, j·2+t) and of an S-keyed (i, s) term.
     auto pkey = [](int mi, int mj, int cls) { return static_cast<int>(compop_pair_index(mi, mj)) * 8 + cls; };
@@ -653,10 +750,12 @@ CompH build_comp(const RunContext& run,
     for (const Fac& s : h.sys.H.facs) {
         h.terms.push_back(u1_term(s.ptr(), &s.dot, nullptr, nullptr, s.coeff, false, false, rr_owner()));
         h.terms.back().cost_key = (rrobin - 1) * 8 + 4;
+        box_owner(h.terms.size() - 1, sys_normal ? slots.h_normal : slots.h_comp);
     }
     for (const Fac& e : h.env.H.facs) {
         h.terms.push_back(u1_term(nullptr, nullptr, &e.dot, e.ptr(), e.coeff, false, false, rr_owner()));
         h.terms.back().cost_key = (rrobin - 1) * 8 + 4;
+        box_owner(h.terms.size() - 1, sys_normal ? slots.h_comp : slots.h_normal);
     }
 
     // Lb↔c1 internal coupling (1-index a†·S and S·a†, 2-index A·comp_P and B·comp_Q) as terms of
@@ -722,10 +821,12 @@ CompH build_comp(const RunContext& run,
                 h.mu_dots.push_back(matmul(comp_S(dpc1, ints, Lb.e.orbs[a], s), oP));
                 const DenseMatrix* d = &h.mu_dots.back();
                 const int ow = dist.s_key_owner(Lb.e.orbs[a], s); // keyed: reads stored cre(a,s)
+                const std::size_t n0 = h.terms.size();
                 h.terms.push_back(u1_term(cre, d, nullptr, nullptr, 1.0, false, true, ow));
                 h.terms.back().cost_key = skey(Lb.e.orbs[a], s, 3);
                 h.terms.push_back(u1_term(cre, d, nullptr, nullptr, 1.0, true, true, ow));
                 h.terms.back().cost_key = skey(Lb.e.orbs[a], s, 3);
+                one_owner(n0, Lb.e.orbs[a], s, ow);
             }
         // S^Lb · a†^c1  (the S_p term, coeff −1): OL = raw Lb.S[c1], OC1 = a†_c1·oP, odd=true.
         // Keyed owner (not round-robin): the term reads the stored S(c1,s) values, so it must sit
@@ -734,11 +835,15 @@ CompH build_comp(const RunContext& run,
             const BlockSparseOp* S = &Lb.S.m.at({c1, s});
             h.mu_dots.push_back(matmul(dpc1.cre[0][s], oP));
             const DenseMatrix* d = &h.mu_dots.back();
-            const int ow = dist.s_key_owner(c1, s);
+            // S held by rows: every rank applies the rows it holds
+            const int ow = Lb.s_rows.empty() ? dist.s_key_owner(c1, s) : dist.rank();
+            const std::size_t n0 = h.terms.size();
             h.terms.push_back(u1_term(S, d, nullptr, nullptr, -1.0, false, true, ow));
             h.terms.back().cost_key = skey(c1, s, 3);
             h.terms.push_back(u1_term(S, d, nullptr, nullptr, -1.0, true, true, ow));
             h.terms.back().cost_key = skey(c1, s, 3);
+            if (Lb.s_rows.empty())
+                one_owner(n0, c1, s, ow);
         }
         if (sys_dot_comp)
             emit_dot_comp(Lb, c1, dpc1, /*sys=*/true);
@@ -755,7 +860,10 @@ CompH build_comp(const RunContext& run,
                         if (mi > mj)
                             continue; // canonical half only
                         const std::array<int, 4> k{gi, gj, s, t};
-                        const int ow = dist.pair_owner(mi, mj);
+                        // in a row box the normal block's couplings are boxed like the pair terms
+                        const bool nbox = boxes && sys_normal;
+                        const int ow = nbox ? pq_term_owner(mi, mj, dist.pair_owner(mi, mj)) : dist.pair_owner(mi, mj);
+                        const std::size_t n0 = h.terms.size();
                         if (mi < mj) {
                             const BlockSparseOp* A = &Lb.A.m.at(k);
                             h.mu_dots.push_back(comp_P(dpc1, ints, gi, gj, s, t));
@@ -774,6 +882,8 @@ CompH build_comp(const RunContext& run,
                             h.terms.push_back(u1_term(B, Qd, nullptr, nullptr, 1.0, true, false, ow));
                             h.terms.back().cost_key = pkey(mi, mj, 2);
                         }
+                        if (nbox)
+                            mask_cells(n0, mi, mj, Rb, 1);
                     }
     }
     // env mirror: c2↔Rb internal coupling. O^R reuses Rb's stored cre/S/A/B (disk-streamable); env is
@@ -788,20 +898,25 @@ CompH build_comp(const RunContext& run,
                 h.mu_dots.push_back(matmul(oP, comp_S(dpc2, ints, Rb.e.orbs[a], s)));
                 const DenseMatrix* d = &h.mu_dots.back();
                 const int ow = dist.s_key_owner(Rb.e.orbs[a], s); // keyed: reads stored cre(a,s)
+                const std::size_t n0 = h.terms.size();
                 h.terms.push_back(u1_term(nullptr, nullptr, d, cre, 1.0, false, false, ow));
                 h.terms.back().cost_key = skey(Rb.e.orbs[a], s, 3);
                 h.terms.push_back(u1_term(nullptr, nullptr, d, cre, 1.0, true, false, ow));
                 h.terms.back().cost_key = skey(Rb.e.orbs[a], s, 3);
+                one_owner(n0, Rb.e.orbs[a], s, ow);
             }
         for (int s = 0; s < 2; ++s) { // keyed owner — see the sys S(c1) coupling above
             const BlockSparseOp* S = &Rb.S.m.at({c2, s});
             h.mu_dots.push_back(matmul(dpc2.cre[0][s], oP));
             const DenseMatrix* d = &h.mu_dots.back();
-            const int ow = dist.s_key_owner(c2, s);
+            const int ow = Rb.s_rows.empty() ? dist.s_key_owner(c2, s) : dist.rank();
+            const std::size_t n0 = h.terms.size();
             h.terms.push_back(u1_term(nullptr, nullptr, d, S, 1.0, false, false, ow));
             h.terms.back().cost_key = skey(c2, s, 3);
             h.terms.push_back(u1_term(nullptr, nullptr, d, S, 1.0, true, false, ow));
             h.terms.back().cost_key = skey(c2, s, 3);
+            if (Rb.s_rows.empty())
+                one_owner(n0, c2, s, ow);
         }
         if (env_dot_comp)
             emit_dot_comp(Rb, c2, dpc2, /*sys=*/false);
@@ -814,7 +929,9 @@ CompH build_comp(const RunContext& run,
                         if (mi > mj)
                             continue; // canonical half only
                         const std::array<int, 4> k{gi, gj, s, t};
-                        const int ow = dist.pair_owner(mi, mj);
+                        const bool nbox = boxes && !sys_normal;
+                        const int ow = nbox ? pq_term_owner(mi, mj, dist.pair_owner(mi, mj)) : dist.pair_owner(mi, mj);
+                        const std::size_t n0 = h.terms.size();
                         if (mi < mj) {
                             const BlockSparseOp* A = &Rb.A.m.at(k);
                             h.mu_dots.push_back(comp_P(dpc2, ints, gi, gj, s, t));
@@ -833,6 +950,8 @@ CompH build_comp(const RunContext& run,
                             h.terms.push_back(u1_term(nullptr, nullptr, Qd, B, 1.0, true, false, ow));
                             h.terms.back().cost_key = pkey(mi, mj, 2);
                         }
+                        if (nbox)
+                            mask_cells(n0, mi, mj, Lb, 0);
                     }
     }
     // a†_i^S · S_i^E + h.c.   (i ∈ sys). Keyed owner (Distribution::s_key_owner, not round-robin): the
@@ -846,10 +965,13 @@ CompH build_comp(const RunContext& run,
     auto emit_s = [&]() {
         emit_s_terms(run.sym, h.sys.orbs, h.env.orbs, [&](bool sys_cre, int i, int s, double sign) {
             const int ow = split_on ? dist.rank() : dist.s_key_owner(i, s);
+            const std::size_t n0 = h.terms.size();
             if (sys_cre)
                 emit(h.sys.cre.at({i, s}).facs, h.env.S.at({i, s}).facs, sign, true, true, ow, skey(i, s, 1));
             else
                 emit(h.sys.S.at({i, s}).facs, h.env.cre.at({i, s}).facs, sign, true, true, ow, skey(i, s, 1));
+            if (!split_on)
+                one_owner(n0, i, s, ow);
         });
     };
     // 2-index family (dynamic NC/CN): the normal A,B on the shorter half, the complementary P,Q on the
@@ -873,7 +995,56 @@ CompH build_comp(const RunContext& run,
                         });
     };
 
-    if (!split_on) {
+    if (slot_keys) {
+        // every comp-S key on the ranks of its slot: the complementary side's with the sectors of the
+        // rank's J panel (its terms read the rows J), the normal side's whole. With the store's column
+        // panels the complementary side's whole too: its adjoint terms read the columns J of every row
+        // sector (box_term). On the device region each rank downloads its parts, otherwise the completed
+        // factors are cut to them.
+        SSplit sp[2];
+        const int c_side = sys_normal ? 1 : 0;
+        const bool c_by_panel = !panels.column_panels(c_side);
+        const RenormBlock& X = sys_normal ? Rb : Lb;
+        std::vector<int> c_rows(X.secs.size());
+        for (std::size_t q = 0; q < c_rows.size(); ++q)
+            c_rows[q] = X.secs[q].len;
+        const CellCut c_cut = dist.cell_cut(c_rows);
+        // the keys of a half: every one-index key of the other half's orbitals (the S of the sys half is
+        // keyed by the env orbitals and the other way round), also one without a contribution in the
+        // region's layout, whose carried rows then go to its slot as well
+        auto place = [&](int side, const FacMap& sf) -> const SSplit* {
+            std::vector<std::array<int, 2>> keys;
+            for (const auto& kv : sf)
+                keys.push_back(kv.first);
+            for (const int i : side == 0 ? h.env.orbs : h.sys.orbs)
+                for (int ch = 0; ch < n_one_channels(run.sym); ++ch)
+                    keys.push_back({i, ch});
+            std::sort(keys.begin(), keys.end());
+            keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
+            sp[side] =
+                side == c_side && c_by_panel
+                    ? slot_s_panels(dist, slots, keys, c_cut)
+                    : slot_s_parts(dist, slots, keys, static_cast<int>((side == 0 ? h.sysSecs : h.envSecs).size()));
+            return &sp[side];
+        };
+        if (h.s_region)
+            form_comp_s(shape_placer(place, 0), shape_placer(place, 1));
+        else {
+            form_comp_s({}, {});
+            for (int side = 0; side < 2; ++side) {
+                std::map<std::array<int, 2>, DotOp>& S = side == 0 ? h.sys.S : h.env.S;
+                FacMap sf;
+                for (const auto& kv : S)
+                    sf[kv.first] = &kv.second.facs;
+                const SSplit* s = place(side, sf);
+                for (auto& kv : S)
+                    keep_rows(kv.second.facs, s->rows(kv.first[0], kv.first[1], dist.rank()));
+            }
+        }
+        emit_s();
+        emit_two_index();
+    }
+    else if (!split_on) {
         emit_s();
         emit_two_index();
     }
@@ -890,6 +1061,8 @@ CompH build_comp(const RunContext& run,
     }
 
     tag_operands(run, h, Lb, Rb);
+    if (panels.holds())
+        h.panels = &panels;
     return h;
 }
 

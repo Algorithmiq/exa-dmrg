@@ -43,7 +43,10 @@
 
 namespace compop {
 
-struct KeptS; // algebra/dotblocks.hpp
+struct KeptS;      // algebra/dotblocks.hpp
+struct CompH;      // heff/comp.hpp
+class BondPanels;  // sweep/bond_panels.hpp
+struct SPanelSink; // algebra/dotblocks.hpp
 
 // The bond work of a run over the chain in `store`. Bond b has the centre sites b and b+1, the
 // blocks {0..b-1} and {b+2..K-1} (the vacuum block at the chain ends). `sys` names the side a
@@ -233,8 +236,16 @@ private:
     GpuBondCtx g1slot_[2];
     // The forming chain of the current bond: the comp side's A/B sources, its formed P and Q.
     GpuBondCtx formpq_ctx_, formpq_pout_, formpq_qout_;
-    // The matvec by cells: the normal side's A/B of the grid row's pairs, on every rank of the row.
+    // The matvec by cells: the normal side's A/B of the grid row's pairs, on every rank of the row, or
+    // with ab_panels the windows of the rank's box.
     GpuBondCtx rowrep_ctx_;
+    // The bond's panel store, from its build to the end of its solve (the compiled plan reads it).
+    std::unique_ptr<BondPanels> panels_;
+    // The bond holds the normal A/B as the device panels of its row boxes (the same on every rank).
+    bool ab_panels_bond_ = false;
+    // With s_panels: the windows of the normal side's S′ this rank's slot holds, from the build to the
+    // end of the solve.
+    GpuBondCtx s_panel_ctx_;
     // The matvec by cells: per bond, the ratio of the counted matvec work per row of every sector
     // of the complementary block to its estimate at the bond's last visit, by the sector's (N, 2Sz):
     // the correction of the bond's next cut.
@@ -246,13 +257,40 @@ private:
     // ranks hold it as foreign stubs for the bond's terms, and the values go to rowrep_ctx_ (packed
     // by the storage rank from where `own` resolves them, broadcast on the row).
     void replicate_row_ab(RenormBlock& N, const GpuBondCtx* own);
-    // Puts back the store entries replicate_row_ab replaced and releases the replicas.
+    // The A/B of the row's pairs of the normal block N as the panels of the ranks' row boxes (the bond's
+    // box and pair slots on the distribution): the structure as replicate_row_ab gives it; each pair's
+    // storage rank sends every rank of the pair's slot the windows of its panel of every block
+    // (ab_panel_windows), one exchange on the row, into rowrep_ctx_ under the blocks' ids, and panels_
+    // holds the windows.
+    void assemble_ab_panels(RenormBlock& N, const GpuBondCtx* own);
+    // With s_panels = 2: the normal side's S′ of h (the one-index keys of this rank's slot, whole on the host
+    // after build_comp) as the panels of its box: every factor block named (block N's id, family S, view
+    // kViewExt, key (i, s, factor)), its windows (ab_panel_windows) uploaded to s_panel_ctx_ and held in
+    // panels_, the host block a stub of its structure and diagonal.
+    void assemble_s_panels(CompH& h, bool sys_normal, const RenormBlock& N);
+    // With s_panels on the device: the windows the comp-S forming left in s_panel_ctx_ for the sink's named
+    // blocks, registered there and held in panels_.
+    void hold_s_panels(const SPanelSink& sink);
+    // The row boxes of bond b (Distribution::set_bond_box, bond_box): the planned box of the bond
+    // (plan_box_) or else the run's, unless a grid row holds fewer of the bond's pair keys than it has
+    // slots; with `say` and profiling a box other than the one asked for is printed.
+    void choose_bond_box(int b, bool say);
+    // With mv_box_plan: the box the forecast of bond `bond` chose (choose_bond_box asks for it).
+    struct PlannedBox {
+        int bond = -100;
+        BoxShape want;
+    };
+    PlannedBox plan_box_;
+    // Puts back the store entries replicate_row_ab replaced and releases the replicas or panels.
     void release_row_replicas();
     RenormBlock* formpq_blk_ = nullptr;
     GpuBondCtx* g1prev_ = nullptr;
     int g1prev_bond_ = -100, g1fill_ = 0;
     // The built bond between build() and solve().
     std::unique_ptr<Impl> built_;
+    // The blocks (left side, index) whose owners hold their keys' cre whole for the bond (compop_cd_rows_own), by
+    // rows again at release().
+    std::vector<std::pair<bool, int>> cd_whole_;
     // The matvec's completed comp-S of the half this bond grows, from the solve to the grow.
     std::unique_ptr<KeptS> kept_s_;
 };

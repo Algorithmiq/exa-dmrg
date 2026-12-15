@@ -389,6 +389,9 @@ const VecWindows* GpuExecutor::vec_windows() const {
 double GpuExecutor::apply_parts_device(const double*, double*, int, std::size_t, const Comm&) {
     throw std::runtime_error("GpuExecutor: built without the GPU backend");
 }
+bool GpuExecutor::deliver_parts(const std::function<void(long, long, double*)>&, double*, const Comm&) {
+    return false;
+}
 std::vector<std::size_t> GpuExecutor::stream_reads(bool) const {
     return {};
 }

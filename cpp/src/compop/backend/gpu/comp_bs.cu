@@ -23,16 +23,20 @@
 #include "compop/backend/kernels.hpp"
 #include "compop/backend/transfer.hpp"
 #include "compop/comm/commledger.hpp"
-#include "compop/comm/mpi.hpp" // compop_mpi / compop_node_local_size — rank id and ranks per host
+#include "compop/comm/device_coll.hpp"
+#include "compop/comm/mpi.hpp"        // compop_mpi / compop_node_local_size — rank id and ranks per host
+#include "compop/solver/davidson.hpp" // GpuDavidsonFallback: a voted bail-out of the device solve
 #include "compop/store/residency.hpp"
 #include "compop/util/bsprof.hpp"
-#include "compop/util/config.hpp"  // compop_cfg — gpu_managed override
-#include "compop/util/cprof.hpp"   // prof_level(): the [vram] line prints from level 2
+#include "compop/util/config.hpp" // compop_cfg — gpu_managed override
+#include "compop/util/cprof.hpp"  // prof_level(): the [vram] line prints from level 2
+#include "compop/util/lawcount.hpp"
 #include "compop/util/rssmark.hpp" // rss_mem_total_mb — the host-memory share the form cache may take
 
 #include "compop/backend/gpu/port.hpp"
 
 #include <algorithm>
+#include <climits>
 #include <cmath>
 #include <limits>
 #include <map>
@@ -197,6 +201,20 @@ __global__ void wide_copy_kernel(double* X,
     }
 }
 
+// Segment copies: per segment s (source offset, destination offset, length at d[3s..3s+2]) dst =
+// src, or dst += src with add; one block per segment, grid-strided.
+__global__ void reach_seg_kernel(const double* __restrict__ src,
+                                 double* __restrict__ dst,
+                                 const long* __restrict__ d,
+                                 int n,
+                                 int add) {
+    for (int s = blockIdx.x; s < n; s += gridDim.x) {
+        const long so = d[3 * s], dO = d[3 * s + 1], len = d[3 * s + 2];
+        for (long i = threadIdx.x; i < len; i += blockDim.x)
+            dst[dO + i] = add ? dst[dO + i] + src[so + i] : src[so + i];
+    }
+}
+
 // Between a columns of one window in packed order (column i at stage + i · stride, the window's
 // element j at j) and the window in the wide layout (blk_off: the window's n_blk block offsets and
 // the packed offset after them, base the window's first; blk_cols: their widths). to_wide: stage →
@@ -292,13 +310,16 @@ __global__ void zero_kernel(double* const* slot, const int* len, int n) {
 // elements — with per-apply (rolling) forming that serialization dominates the kernel time.
 // Write semantics: entry-carrying outputs need no pre-zeroing; zero-contribution
 // outputs are covered by zero_kernel (resident) / the window memset (rolling).
-// tr[j] ⇒ the output is rows×cols row-major and src[j] holds its transpose (cols×rows).
+// tr[j] ⇒ the output is rows×cols row-major and src[j] holds its transpose, of srows[o] rows per
+// column (the block's rows: an output that is a window of rows of its block reads its sources from
+// the window's first row, the caller's offset of src[j]).
 __global__ void form_grouped_kernel(double* const* dst,
                                     const int* elems,
                                     const int* rows,
                                     const int* cols,
                                     const int* clo,
                                     const int* chi,
+                                    const int* srows,
                                     const double* const* src,
                                     const double* w,
                                     const int* tr,
@@ -307,7 +328,7 @@ __global__ void form_grouped_kernel(double* const* dst,
     const int o = blockIdx.x;
     if (o >= nout)
         return;
-    const int n = elems[o], rw = rows[o], cl = cols[o], lo = clo[o], hi = chi[o];
+    const int n = elems[o], rw = rows[o], cl = cols[o], lo = clo[o], hi = chi[o], sr = srows[o];
     double* d = dst[o];
     if (rw > 0 && cl > 0 && static_cast<long>(rw) * cl == n) {
         // Iterate (row, column) instead of a flat index: the transposed source needs r and c, and
@@ -318,7 +339,7 @@ __global__ void form_grouped_kernel(double* const* dst,
                 const int e = r * cl + c;
                 double acc = 0.0;
                 for (int j = lo; j < hi; ++j)
-                    acc += w[j] * (tr[j] ? src[j][c * rw + r] : src[j][e]);
+                    acc += w[j] * (tr[j] ? src[j][c * sr + r] : src[j][e]);
                 d[e] = accumulate ? d[e] + acc : acc;
             }
         return;
@@ -327,7 +348,7 @@ __global__ void form_grouped_kernel(double* const* dst,
         double acc = 0.0;
         const int r = cl > 0 ? e / cl : 0, c = cl > 0 ? e % cl : 0;
         for (int j = lo; j < hi; ++j)
-            acc += w[j] * (tr[j] ? src[j][c * rw + r] : src[j][e]);
+            acc += w[j] * (tr[j] ? src[j][c * sr + r] : src[j][e]);
         d[e] = accumulate ? d[e] + acc : acc;
     }
 }
@@ -391,7 +412,7 @@ struct PoolSlot {
     void* p = nullptr;
     std::size_t cap = 0;
 };
-PoolSlot g_pool[30];
+PoolSlot g_pool[36];
 // Cumulative operand bytes uploaded by the executor constructors.
 double g_comp_upload = 0.0;
 // Persistent pinned staging pair for the d_op upload (process lifetime, like the pool): fill
@@ -733,6 +754,32 @@ struct GpuExecutor::Impl {
     std::vector<int> win_chunk;
     double* d_stage = nullptr;
     std::vector<cudaEvent_t> wev;
+    // A plan in reach form: its segments, and what an apply exchanges with every rank. The gather
+    // packs the segments of this rank's part that each rank reads (pack: part offset, send-buffer
+    // offset, length) into the send buffer, rank after rank, and receives what it reads itself into
+    // its compact input, a consecutive run per rank (g_roff, g_rn). The delivery sends the compact
+    // output a consecutive run per rank (s_soff, s_sn) and adds what it receives into its part, rank
+    // after rank (scat: part offset, receive-buffer offset, length; rank q's at [scat_lo[q],
+    // scat_lo[q + 1])). whole_in / whole_out: the segments as (packed, compact, length) for whole
+    // vectors.
+    VecReach reach;
+    std::vector<long> h_out_blk; // the blocks' packed offsets in order and the length after them
+    struct ReachX {
+        bool ready = false;
+        bool nccl = false;
+        long part_lo = 0, part_n = 0;
+        std::vector<std::size_t> g_soff, g_sn, g_roff, g_rn, s_soff, s_sn, s_roff, s_rn;
+        std::vector<int> scat_lo;
+        long* d_pack = nullptr;
+        long* d_scat = nullptr;
+        long* d_whole_in = nullptr;
+        long* d_whole_out = nullptr;
+        int n_pack = 0, n_whole_in = 0, n_whole_out = 0;
+        double* d_send = nullptr;
+        double* d_recv = nullptr;
+        // per apply: the doubles sent and received to and from the other ranks
+        double g_sent = 0, g_recv = 0, s_sent = 0, s_recv = 0;
+    } rx;
     // The events of the windowed apply, at least n of them.
     void ensure_events(std::size_t n) {
         while (wev.size() < n) {
@@ -831,12 +878,13 @@ struct GpuExecutor::Impl {
     int* d_cf_tr = nullptr;
     double** d_fg_dst = nullptr;
     int fg_base = 0;           // the constructor forming groups come first
-    int* d_fg_elems = nullptr; // segments of one packed pool slot: [elems|rows|cols|clo|chi]
+    int* d_fg_elems = nullptr; // segments of one packed pool slot: [elems|rows|cols|clo|chi|srows]
     int* d_fg_rows = nullptr;
     int fg_max_rows = 1; // tallest forming group — sizes the kernel's row parallelism
     int* d_fg_cols = nullptr;
     int* d_fg_clo = nullptr;
     int* d_fg_chi = nullptr;
+    int* d_fg_srows = nullptr;
     // Streamed cre/des region (compop_cd_stream_run): what the ctor left to the slices. Term operands
     // land in their d_op slots by device copy and forming contributions accumulate into the formed
     // slots.
@@ -849,6 +897,7 @@ struct GpuExecutor::Impl {
         int rows, cols, tr;
         std::size_t off; // the source's cre-prefix offset
         double w;
+        int r0, srows; // the output's first row in its block, the block's rows
     };
     std::vector<StreamForm> s_form; // in plan order: contiguous per output
 
@@ -992,6 +1041,16 @@ void GpuExecutor::Impl::init(const MatvecPlan& plan) {
     im.sig_len = plan.sig_buffer();
     im.vw = plan.vw;
     im.win_chunk = plan.win_chunk;
+    im.reach = plan.reach;
+    if (im.reach.on) {
+        im.kcap = 1;
+        // the block boundaries in packed order, for the block of an output segment
+        for (const PsiLayout::Blk& b : plan.psi.blk)
+            if (b.size() > 0)
+                im.h_out_blk.push_back(b.off);
+        std::sort(im.h_out_blk.begin(), im.h_out_blk.end());
+        im.h_out_blk.push_back(plan.psi.total);
+    }
     // The reduction descriptors hold 32-bit offsets into U, V and σ: a longer buffer would wrap
     // into out-of-bounds device writes.
     if (plan.total_U > std::numeric_limits<int>::max() || plan.total_V > std::numeric_limits<int>::max())
@@ -1399,37 +1458,54 @@ void GpuExecutor::Impl::form(const MatvecPlan& plan, const OperandRoutes& r, con
         std::vector<const double*> hs;
         std::vector<double> hw;
         std::vector<int> htr;
-        std::vector<double*> gd;               // per group: dst
-        std::vector<int> ge, gr, gc, glo, ghi; // per group: elems/rows/cols/clo/chi
+        std::vector<double*> gd;                    // per group: dst
+        std::vector<int> ge, gr, gc, glo, ghi, gsr; // per group: elems/rows/cols/clo/chi/srows
         auto add_entry = [&](const double* s, double w, int tr) {
             hs.push_back(s);
             hw.push_back(w);
             htr.push_back(tr);
         };
-        auto open_group = [&](double* dst, int rows, int cols) {
+        auto open_group = [&](double* dst, int rows, int cols, int srows) {
             gd.push_back(dst);
             ge.push_back(rows * cols);
             gr.push_back(rows);
             gc.push_back(cols);
             glo.push_back(static_cast<int>(hs.size()));
             ghi.push_back(0); // patched on close
+            gsr.push_back(srows);
+        };
+        // A formed block whose slot holds a window of its rows (op_win, all columns) forms only
+        // those rows: the window's rows from its first row r0 on, the sources read from row r0 (a
+        // transposed source from column r0) of the block's rows.
+        auto win_rows = [&](int op, int rows) {
+            const MatvecPlan::OpWin* wn = plan.window(op);
+            return wn ? std::make_pair(wn->r0, wn->rows) : std::make_pair(0, rows);
+        };
+        auto from_row = [](const double* src, int tr, int r0, int cols) {
+            return src + (tr ? static_cast<long>(r0) : static_cast<long>(r0) * cols);
         };
         // Entries whose source streams in are added by the slices, onto the zeroed outputs.
         for (const MatvecPlan::Form& f : plan.form) {
-            if ((plan.form_resident || plan.op_formed[f.out_op] == 2) && r.streamed(f.src_op))
+            if ((plan.form_resident || plan.op_formed[f.out_op] == 2) && r.streamed(f.src_op)) {
+                const auto [r0, rows] = win_rows(f.out_op, f.rows);
                 im.s_form.push_back({im.d_op + r.opoff[f.out_op],
-                                     f.rows,
+                                     rows,
                                      f.cols,
                                      f.transpose != (r.op_tr[static_cast<std::size_t>(f.src_op)] != 0) ? 1 : 0,
                                      r.s_src[static_cast<std::size_t>(f.src_op)],
-                                     f.w});
+                                     f.w,
+                                     r0,
+                                     f.rows});
+            }
         }
         // The storage orientation composes with the forming entry's own transpose.
         for (const FormRun& run : sched.form) {
-            open_group(im.d_op + r.opoff[static_cast<std::size_t>(run.out)], run.rows, run.cols);
+            const auto [r0, rows] = win_rows(static_cast<int>(run.out), run.rows);
+            open_group(im.d_op + r.opoff[static_cast<std::size_t>(run.out)], rows, run.cols, run.rows);
             for (int q = run.lo; q < run.hi; ++q) {
                 const MatvecPlan::Form& f = plan.form[static_cast<std::size_t>(sched.form_order[q])];
-                add_entry(r.dev[f.src_op], f.w, f.transpose != (r.op_tr[static_cast<std::size_t>(f.src_op)] != 0));
+                const int tr = f.transpose != (r.op_tr[static_cast<std::size_t>(f.src_op)] != 0) ? 1 : 0;
+                add_entry(from_row(r.dev[f.src_op], tr, r0, run.cols), f.w, tr);
             }
             ghi.back() = static_cast<int>(hs.size());
         }
@@ -1439,7 +1515,7 @@ void GpuExecutor::Impl::form(const MatvecPlan& plan, const OperandRoutes& r, con
             for (const ExecChunk& ck : sched.chunks) {
                 for (int k = ck.cform_lo; k < ck.cform_hi; ++k) {
                     const FormRun& run = sched.cform[static_cast<std::size_t>(k)];
-                    open_group(im.d_win + run.out, run.rows, run.cols);
+                    open_group(im.d_win + run.out, run.rows, run.cols, run.rows);
                     for (int j = run.lo; j < run.hi; ++j) {
                         const MatvecPlan::CForm& f = plan.cform[static_cast<std::size_t>(j)];
                         add_entry(r.dev[f.src_op],
@@ -1456,12 +1532,13 @@ void GpuExecutor::Impl::form(const MatvecPlan& plan, const OperandRoutes& r, con
             im.d_cf_w = static_cast<double*>(pool_get(24, nf * sizeof(double)));
             im.d_cf_tr = static_cast<int*>(pool_get(25, nf * sizeof(int)));
             im.d_fg_dst = static_cast<double**>(pool_get(26, ng * sizeof(double*)));
-            int* gi = static_cast<int*>(pool_get(27, 5ul * ng * sizeof(int)));
+            int* gi = static_cast<int*>(pool_get(27, 6ul * ng * sizeof(int)));
             im.d_fg_elems = gi;
             im.d_fg_rows = gi + ng;
             im.d_fg_cols = gi + 2ul * ng;
             im.d_fg_clo = gi + 3ul * ng;
             im.d_fg_chi = gi + 4ul * ng;
+            im.d_fg_srows = gi + 5ul * ng;
             check_gpu(cudaMemcpy(im.d_cf_src, hs.data(), nf * sizeof(double*), cudaMemcpyHostToDevice), "H2D fs");
             check_gpu(cudaMemcpy(im.d_cf_w, hw.data(), nf * sizeof(double), cudaMemcpyHostToDevice), "H2D fw");
             check_gpu(cudaMemcpy(im.d_cf_tr, htr.data(), nf * sizeof(int), cudaMemcpyHostToDevice), "H2D ft");
@@ -1477,6 +1554,7 @@ void GpuExecutor::Impl::form(const MatvecPlan& plan, const OperandRoutes& r, con
             upload_ints(im.d_fg_cols, gc);
             upload_ints(im.d_fg_clo, glo);
             upload_ints(im.d_fg_chi, ghi);
+            upload_ints(im.d_fg_srows, gsr);
         }
         if (!plan.op_formed.empty()) {
             // Zero all ctor-formed slots once (covers zero-contribution outputs), then form them.
@@ -1510,6 +1588,7 @@ void GpuExecutor::Impl::form(const MatvecPlan& plan, const OperandRoutes& r, con
                                                                 im.d_fg_cols,
                                                                 im.d_fg_clo,
                                                                 im.d_fg_chi,
+                                                                im.d_fg_srows,
                                                                 im.d_cf_src,
                                                                 im.d_cf_w,
                                                                 im.d_cf_tr,
@@ -1595,6 +1674,11 @@ void GpuExecutor::Impl::alloc_buffers(const MatvecPlan& plan, const ExecSchedule
     im.d_U = static_cast<double*>(pool_get_shrink(2, static_cast<std::size_t>(im.total_U) * kc * sizeof(double)));
     im.d_V = static_cast<double*>(pool_get_shrink(3, static_cast<std::size_t>(im.total_V) * kc * sizeof(double)));
     im.d_sig = pool_doubles(4, static_cast<std::size_t>(im.sig_len) * kc);
+    if (law_on()) { // the two-site vector this rank's executor holds against the whole vector
+        law_max("psi/exec-in", "B", static_cast<double>(im.psi_len) * kc * sizeof(double));
+        law_max("psi/exec-out", "B", static_cast<double>(im.sig_len) * kc * sizeof(double));
+        law_max("psi/full", "B", static_cast<double>(im.total_psi) * sizeof(double));
+    }
     im.d_stage =
         plan.windowed() && im.kcap > 1 ? pool_doubles(29, static_cast<std::size_t>(im.vw.sig_doubles) * kc) : nullptr;
     if (im.kcap > 1) { // the packed blocks, for the gather into and the scatter out of the wide layout
@@ -1794,17 +1878,20 @@ void GpuExecutor::Impl::bind(const MatvecPlan& plan, const OperandRoutes& r, Exe
                 continue;
             for (int q = runs[static_cast<std::size_t>(rlo)].lo; q < runs[static_cast<std::size_t>(rhi) - 1].hi; ++q) {
                 const std::size_t i = static_cast<std::size_t>(order[static_cast<std::size_t>(q)]);
-                // an operand from a row on (a plain slot, checked before the binding)
-                auto rows_from = [&](int op, int row, int ld) { return opres(op) + static_cast<long>(row) * ld; };
+                // an operand from a row and a column on, in its slot (the block or a window of it, the
+                // block transposed in a slot that stores it so)
+                auto rows_from = [&](int op, int row, int col, int ld) {
+                    return opres(op) + plan.op_at(op, row, col, ld, r.op_tr[static_cast<std::size_t>(op)] != 0);
+                };
                 if (!stage2) {
                     const MatvecPlan::G1& e = plan.g1[i];
                     hA[q] = psi_at(e.a_off);
-                    hB[q] = rows_from(e.b_op, e.b_row, e.b_ld);
+                    hB[q] = rows_from(e.b_op, e.b_row, e.b_col, e.b_ld);
                     hC[q] = im.d_U + e.u_off;
                 }
                 else {
                     const MatvecPlan::G2& e = plan.g2[i];
-                    hA[q] = rows_from(e.a_op, e.a_row, e.a_ld);
+                    hA[q] = rows_from(e.a_op, e.a_row, e.a_col, e.a_ld);
                     hB[q] = e.b_psi ? psi_at(e.b_off) : im.d_U + e.b_off;
                     hC[q] = im.d_V + e.v_off;
                 }
@@ -1819,17 +1906,6 @@ void GpuExecutor::Impl::bind(const MatvecPlan& plan, const OperandRoutes& r, Exe
             check_gpu(cudaMemcpy(*dC, hC.data(), n * sizeof(double*), cudaMemcpyHostToDevice), "H2D dC");
         }
     };
-    // A row range of an operand reads its slot from that row on: a transposed slot holds a column
-    // slice there, which no run's leading dimension describes.
-    if (plan.sub_blocks) {
-        bool bad = false;
-        for (const MatvecPlan::G1& e : plan.g1)
-            bad = bad || (e.b_row != 0 && r.op_tr[static_cast<std::size_t>(e.b_op)]);
-        for (const MatvecPlan::G2& e : plan.g2)
-            bad = bad || (e.a_row != 0 && r.op_tr[static_cast<std::size_t>(e.a_op)]);
-        if (bad)
-            throw std::logic_error("GpuExecutor: a row range of an operand stored transposed");
-    }
     bind_stage(false, sched.g1, sched.g1_order, &im.d_A1, &im.d_B1, &im.d_C1, 16);
     bind_stage(true, sched.g2, sched.g2_order, &im.d_A2, &im.d_B2, &im.d_C2, 19);
     im.n_g1 = static_cast<int>(sched.g1_order.size());
@@ -1874,7 +1950,7 @@ void GpuExecutor::stream_slice(const CdSlice& slice) {
     // what the constructor and the earlier slices formed.
     std::vector<const double*> hs;
     std::vector<double> hw;
-    std::vector<int> htr, ge, gr, gc, glo, ghi;
+    std::vector<int> htr, ge, gr, gc, glo, ghi, gsr;
     std::vector<double*> gd;
     int max_rows = 1;
     for (const Impl::StreamForm& f : im.s_form) {
@@ -1888,9 +1964,11 @@ void GpuExecutor::stream_slice(const CdSlice& slice) {
             gc.push_back(f.cols);
             glo.push_back(static_cast<int>(hs.size()));
             ghi.push_back(0);
+            gsr.push_back(f.srows);
             max_rows = std::max(max_rows, f.rows);
         }
-        hs.push_back(src);
+        // a window of rows of its block reads its sources from its first row on
+        hs.push_back(src + (f.tr ? static_cast<long>(f.r0) : static_cast<long>(f.r0) * f.cols));
         hw.push_back(f.w);
         htr.push_back(f.tr);
         ghi.back() = static_cast<int>(hs.size());
@@ -1898,7 +1976,7 @@ void GpuExecutor::stream_slice(const CdSlice& slice) {
     if (!gd.empty()) {
         const int nf = static_cast<int>(hs.size()), ng = static_cast<int>(gd.size());
         const std::size_t bytes =
-            nf * (sizeof(double*) + sizeof(double) + sizeof(int)) + ng * sizeof(double*) + 5ul * ng * sizeof(int) + 64;
+            nf * (sizeof(double*) + sizeof(double) + sizeof(int)) + ng * sizeof(double*) + 6ul * ng * sizeof(int) + 64;
         char* buf = nullptr;
         check_gpu(gpu_malloc(&buf, bytes, MemTag::MatvecWork), "stream forming descriptors");
         char* p = buf;
@@ -1911,14 +1989,14 @@ void GpuExecutor::stream_slice(const CdSlice& slice) {
         auto* d_w = reinterpret_cast<double*>(take(nf * sizeof(double)));
         auto* d_tr = reinterpret_cast<int*>(take(nf * sizeof(int)));
         auto* d_dst = reinterpret_cast<double**>(take(ng * sizeof(double*)));
-        auto* d_gi = reinterpret_cast<int*>(take(5ul * ng * sizeof(int)));
+        auto* d_gi = reinterpret_cast<int*>(take(6ul * ng * sizeof(int)));
         check_gpu(cudaMemcpy(d_src, hs.data(), nf * sizeof(double*), cudaMemcpyHostToDevice), "H2D stream src");
         check_gpu(cudaMemcpy(d_w, hw.data(), nf * sizeof(double), cudaMemcpyHostToDevice), "H2D stream w");
         check_gpu(cudaMemcpy(d_tr, htr.data(), nf * sizeof(int), cudaMemcpyHostToDevice), "H2D stream tr");
         check_gpu(cudaMemcpy(d_dst, gd.data(), ng * sizeof(double*), cudaMemcpyHostToDevice), "H2D stream dst");
         std::vector<int> gi;
-        gi.reserve(5ul * ng);
-        for (const std::vector<int>* v : {&ge, &gr, &gc, &glo, &ghi})
+        gi.reserve(6ul * ng);
+        for (const std::vector<int>* v : {&ge, &gr, &gc, &glo, &ghi, &gsr})
             gi.insert(gi.end(), v->begin(), v->end());
         check_gpu(cudaMemcpy(d_gi, gi.data(), gi.size() * sizeof(int), cudaMemcpyHostToDevice), "H2D stream groups");
         form_grouped_kernel<<<dim3(ng, std::min(max_rows, 128)), 128>>>(d_dst,
@@ -1927,6 +2005,7 @@ void GpuExecutor::stream_slice(const CdSlice& slice) {
                                                                         d_gi + 2ul * ng,
                                                                         d_gi + 3ul * ng,
                                                                         d_gi + 4ul * ng,
+                                                                        d_gi + 5ul * ng,
                                                                         d_src,
                                                                         d_w,
                                                                         d_tr,
@@ -2240,6 +2319,7 @@ void GpuExecutor::run_chunks(int c_lo, int c_hi, double* sig, Pass& ps) {
                     im.d_fg_cols + fg_lo,
                     im.d_fg_clo + fg_lo,
                     im.d_fg_chi + fg_lo,
+                    im.d_fg_srows + fg_lo,
                     im.d_cf_src,
                     im.d_cf_w,
                     im.d_cf_tr,
@@ -2386,6 +2466,10 @@ void GpuExecutor::pipeline(int a) {
 // window is copied out (host or device pointers).
 void GpuExecutor::apply_windows(const double* psi, double* sig, bool host) {
     Impl& im = *impl_;
+    if (im.reach.on) {
+        apply_reach_whole(psi, sig, host);
+        return;
+    }
     const VecWindows& w = im.vw;
     const cudaMemcpyKind in = host ? cudaMemcpyHostToDevice : cudaMemcpyDeviceToDevice;
     const cudaMemcpyKind out = host ? cudaMemcpyDeviceToHost : cudaMemcpyDeviceToDevice;
@@ -2411,6 +2495,348 @@ void GpuExecutor::apply_windows(const double* psi, double* sig, bool host) {
     pass_end(ps);
 }
 
+namespace {
+
+// The device all-to-all of the reach exchanges: NCCL point to point while every rank shares one
+// host, else staged through the host over MPI (NCCL's point-to-point between hosts is not used).
+void reach_exchange(const double* d_send,
+                    const std::vector<std::size_t>& so,
+                    const std::vector<std::size_t>& sn,
+                    double* d_recv,
+                    const std::vector<std::size_t>& ro,
+                    const std::vector<std::size_t>& rn,
+                    const Comm& comm,
+                    bool one_host) {
+    if (one_host)
+        gpu_alltoallv_region(d_send, so, sn, d_recv, ro, rn, comm);
+    else
+        gpu_alltoallv_region_mpi(d_send, so, sn, d_recv, ro, rn, comm);
+}
+
+// The longest piece one block of reach_seg_kernel copies.
+constexpr long kSegChunk = 1L << 16;
+
+int seg_blocks(int n) {
+    return std::max(1, std::min(n, 65535));
+}
+
+} // namespace
+
+// The exchange lists of a plan in reach form. Every rank's part of the vectors is the flat range
+// [r · part, (r + 1) · part) of the packed order (the one window's parts). This rank cuts its input
+// and output segments at the parts: the pieces in rank r's part are consecutive in its compact
+// buffers, so it receives its input from r and sends its output to r as one run each; the lists of
+// pieces go to r, which packs the input pieces of its part for this rank and adds the output pieces
+// into its part.
+void GpuExecutor::reach_setup(const Comm& comm) {
+    Impl& im = *impl_;
+    Impl::ReachX& x = im.rx;
+    const VecReach& v = im.reach;
+    const int np = comm.size, me = comm.rank;
+    const std::size_t nr = static_cast<std::size_t>(np);
+    const long part = im.vw.win[0].part, total = im.total_psi;
+    const auto lo_of = [&](int r) { return std::min<long>(static_cast<long>(r) * part, total); };
+    x.part_lo = lo_of(me);
+    x.part_n = lo_of(me + 1) - x.part_lo;
+    // the pieces of the segments per part: (packed offset, length) pairs; the first compact offset
+    // and the doubles per part
+    const auto clip = [&](const std::vector<long>& off,
+                          const std::vector<long>& len,
+                          const std::vector<long>& pos,
+                          std::vector<std::vector<double>>& pieces,
+                          std::vector<std::size_t>& first,
+                          std::vector<std::size_t>& count) {
+        pieces.assign(nr, {});
+        first.assign(nr, 0);
+        count.assign(nr, 0);
+        int r = 0;
+        for (std::size_t q = 0; q < off.size(); ++q) {
+            long a = off[q], c = pos[q];
+            const long e = off[q] + len[q];
+            while (a < e) {
+                while (lo_of(r + 1) <= a)
+                    ++r;
+                const long b = std::min(e, lo_of(r + 1));
+                const std::size_t ri = static_cast<std::size_t>(r);
+                if (count[ri] == 0)
+                    first[ri] = static_cast<std::size_t>(c);
+                pieces[ri].push_back(static_cast<double>(a));
+                pieces[ri].push_back(static_cast<double>(b - a));
+                count[ri] += static_cast<std::size_t>(b - a);
+                c += b - a;
+                a = b;
+            }
+        }
+    };
+    std::vector<std::vector<double>> in_p, out_p;
+    clip(v.in_off, v.in_len, v.in_pos, in_p, x.g_roff, x.g_rn);
+    clip(v.out_off, v.out_len, v.out_pos, out_p, x.s_soff, x.s_sn);
+    // the lists: counts first, then the pieces (input pieces, then output pieces, per rank)
+    std::vector<double> cnt_s(2 * nr), cnt_r(2 * nr);
+    std::vector<std::size_t> two_off(nr), two(nr, 2);
+    for (std::size_t r = 0; r < nr; ++r) {
+        cnt_s[2 * r] = static_cast<double>(in_p[r].size());
+        cnt_s[2 * r + 1] = static_cast<double>(out_p[r].size());
+        two_off[r] = 2 * r;
+    }
+    compop_alltoallv_doubles(cnt_s.data(), two_off, two, cnt_r.data(), two_off, two, comm);
+    std::vector<std::size_t> so(nr), sn(nr), ro(nr), rn(nr);
+    std::size_t ns = 0, nrv = 0;
+    for (std::size_t r = 0; r < nr; ++r) {
+        so[r] = ns;
+        sn[r] = in_p[r].size() + out_p[r].size();
+        ns += sn[r];
+        ro[r] = nrv;
+        rn[r] = static_cast<std::size_t>(cnt_r[2 * r] + cnt_r[2 * r + 1]);
+        nrv += rn[r];
+    }
+    std::vector<double> ls(std::max<std::size_t>(ns, 1)), lr(std::max<std::size_t>(nrv, 1));
+    for (std::size_t r = 0; r < nr; ++r) {
+        std::copy(in_p[r].begin(), in_p[r].end(), ls.begin() + static_cast<std::ptrdiff_t>(so[r]));
+        std::copy(out_p[r].begin(), out_p[r].end(), ls.begin() + static_cast<std::ptrdiff_t>(so[r] + in_p[r].size()));
+    }
+    compop_alltoallv_doubles(ls.data(), so, sn, lr.data(), ro, rn, comm);
+    // what this rank packs for every rank, and adds from every rank
+    std::vector<long> pack, scat;
+    x.g_soff.assign(nr, 0);
+    x.g_sn.assign(nr, 0);
+    x.s_roff.assign(nr, 0);
+    x.s_rn.assign(nr, 0);
+    x.scat_lo.assign(nr + 1, 0);
+    long at_s = 0, at_r = 0;
+    for (std::size_t r = 0; r < nr; ++r) {
+        const std::size_t ni = static_cast<std::size_t>(cnt_r[2 * r]), no = static_cast<std::size_t>(cnt_r[2 * r + 1]);
+        const double* li = lr.data() + ro[r];
+        x.g_soff[r] = static_cast<std::size_t>(at_s);
+        for (std::size_t k = 0; k < ni; k += 2) {
+            const long a = static_cast<long>(li[k]), l = static_cast<long>(li[k + 1]);
+            for (long o = 0; o < l; o += kSegChunk)
+                pack.insert(pack.end(), {a - x.part_lo + o, at_s + o, std::min(kSegChunk, l - o)});
+            at_s += l;
+        }
+        x.g_sn[r] = static_cast<std::size_t>(at_s) - x.g_soff[r];
+        x.s_roff[r] = static_cast<std::size_t>(at_r);
+        x.scat_lo[r] = static_cast<int>(scat.size() / 3);
+        for (std::size_t k = ni; k < ni + no; k += 2) {
+            const long a = static_cast<long>(li[k]), l = static_cast<long>(li[k + 1]);
+            for (long o = 0; o < l; o += kSegChunk)
+                scat.insert(scat.end(), {at_r + o, a - x.part_lo + o, std::min(kSegChunk, l - o)});
+            at_r += l;
+        }
+        x.s_rn[r] = static_cast<std::size_t>(at_r) - x.s_roff[r];
+    }
+    x.scat_lo[nr] = static_cast<int>(scat.size() / 3);
+    x.n_pack = static_cast<int>(pack.size() / 3);
+    // The exchanges pass counts and offsets to MPI as 32-bit numbers, and the buffers are allocated
+    // here: both decided together, so that no rank stops alone inside the collectives.
+    double big = static_cast<double>(std::max({at_s, at_r, v.in_n, v.out_n}));
+    compop_allreduce_max_doubles(&big, 1, comm);
+    if (big > static_cast<double>(INT_MAX))
+        throw std::runtime_error("GpuExecutor: an exchange of the reach form passes " + std::to_string(INT_MAX)
+                                 + " doubles on some rank; run on more ranks or without mv_reach");
+    int alloc_ok = 1;
+    try {
+        x.d_send = pool_doubles(30, static_cast<std::size_t>(std::max(at_s, 1L)));
+        x.d_recv = pool_doubles(31, static_cast<std::size_t>(std::max(at_r, 1L)));
+        x.d_pack = pool_longs(32, std::max<std::size_t>(pack.size(), 1));
+        x.d_scat = pool_longs(33, std::max<std::size_t>(scat.size(), 1));
+    }
+    catch (const std::exception&) {
+        alloc_ok = 0;
+    }
+    compop_allreduce_min(alloc_ok, comm);
+    if (!alloc_ok)
+        throw GpuDavidsonFallback("GpuExecutor: the exchange buffers of the reach form do not fit on some rank");
+    upload_longs(x.d_pack, pack);
+    upload_longs(x.d_scat, scat);
+    int one = compop_node_local_size(comm) == np ? 1 : 0;
+    compop_allreduce_min(one, comm);
+    x.nccl = one != 0;
+    x.g_sent = x.g_recv = x.s_sent = x.s_recv = 0;
+    for (std::size_t r = 0; r < nr; ++r) {
+        if (static_cast<int>(r) == me)
+            continue;
+        x.g_sent += static_cast<double>(x.g_sn[r]);
+        x.g_recv += static_cast<double>(x.g_rn[r]);
+        x.s_sent += static_cast<double>(x.s_sn[r]);
+        x.s_recv += static_cast<double>(x.s_rn[r]);
+    }
+    x.ready = true;
+    if (compop_cfg().mv_reach_report != 0)
+        std::fprintf(stderr,
+                     "[reach-x] r=%d psi=%ld part=%ld in=%ld out=%ld gather_sent=%.0f gather_recv=%.0f "
+                     "sigma_sent=%.0f sigma_recv=%.0f %s\n",
+                     me,
+                     total,
+                     x.part_n,
+                     v.in_n,
+                     v.out_n,
+                     x.g_sent,
+                     x.g_recv,
+                     x.s_sent,
+                     x.s_recv,
+                     x.nccl ? "nccl" : "mpi");
+}
+
+// The apply on the parts: the pieces of this rank's part that every rank reads go out in one
+// all-to-all and its own input lands in its compact buffer; the plan runs; its compact output goes
+// to the parts' owners in a second all-to-all, and each owner adds what it receives into its part,
+// rank after rank (the same order on every apply). Returns the seconds of the two exchanges.
+double GpuExecutor::apply_reach(const double* X, double* Y, std::size_t /*ld*/, const Comm& comm) {
+    Impl& im = *impl_;
+    Impl::ReachX& x = im.rx;
+    if (!x.ready)
+        reach_setup(comm);
+    double wait = 0.0;
+    if (x.n_pack) {
+        reach_seg_kernel<<<seg_blocks(x.n_pack), 256>>>(X, x.d_send, x.d_pack, x.n_pack, 0);
+        check_gpu(cudaGetLastError(), "reach pack");
+    }
+    {
+        CProfScope _g("mv/reach-gather");
+        CommLabel _l("mv/reach-gather");
+        const double t0 = cprof_now();
+        reach_exchange(x.d_send, x.g_soff, x.g_sn, im.d_psi, x.g_roff, x.g_rn, comm, x.nccl);
+        wait += cprof_now() - t0;
+    }
+    Pass ps;
+    pass_begin(1, ps);
+    if (im.reach.out_n)
+        check_gpu(cudaMemsetAsync(im.d_sig, 0, static_cast<std::size_t>(im.reach.out_n) * sizeof(double), 0),
+                  "memset sig");
+    run_chunks(im.win_chunk[0], im.win_chunk[1], im.d_sig, ps);
+    if (compop_cfg().nan_check)
+        audit_apply(im.d_sig, im.reach.out_n);
+    pass_end(ps);
+    {
+        CProfScope _s("mv/sigma-deliver");
+        CommLabel _l("mv/sigma-deliver");
+        const double t0 = cprof_now();
+        reach_deliver(Y, comm);
+        wait += cprof_now() - t0;
+    }
+    return wait;
+}
+
+// The compact output to the owners of the parts, each adding what it receives into Y rank after rank.
+void GpuExecutor::reach_deliver(double* Y, const Comm& comm) {
+    Impl& im = *impl_;
+    Impl::ReachX& x = im.rx;
+    reach_exchange(im.d_sig, x.s_soff, x.s_sn, x.d_recv, x.s_roff, x.s_rn, comm, x.nccl);
+    check_gpu(cudaMemsetAsync(Y, 0, static_cast<std::size_t>(im.vw.rows) * sizeof(double), 0), "memset parts");
+    for (std::size_t r = 0; r + 1 < x.scat_lo.size(); ++r) {
+        const int n = x.scat_lo[r + 1] - x.scat_lo[r];
+        if (n)
+            reach_seg_kernel<<<seg_blocks(n), 256>>>(x.d_recv, Y, x.d_scat + 3L * x.scat_lo[r], n, 1);
+    }
+    check_gpu(cudaGetLastError(), "reach add");
+}
+
+// The partial share of this rank, evaluated block by block over the blocks of its output segments
+// and laid out like its compact output, then delivered like σ.
+bool GpuExecutor::deliver_parts(const std::function<void(long, long, double*)>& range, double* Y, const Comm& comm) {
+    Impl& im = *impl_;
+    if (!im.reach.on)
+        return false;
+    if (!im.rx.ready)
+        reach_setup(comm);
+    const VecReach& v = im.reach;
+    std::vector<double> c(static_cast<std::size_t>(std::max(v.out_n, 1L))), blk;
+    long b_lo = -1, b_hi = -1;
+    std::size_t bi = 0;
+    // a segment may run over several whole blocks: block by block
+    for (std::size_t i = 0; i < v.out_off.size(); ++i)
+        for (long a = v.out_off[i], e = a + v.out_len[i], at = v.out_pos[i]; a < e;) {
+            if (a < b_lo || a >= b_hi) {
+                while (bi + 1 < im.h_out_blk.size() && im.h_out_blk[bi + 1] <= a)
+                    ++bi;
+                b_lo = im.h_out_blk[bi];
+                b_hi = im.h_out_blk[bi + 1];
+                blk.resize(static_cast<std::size_t>(b_hi - b_lo));
+                range(b_lo, b_hi, blk.data());
+            }
+            const long b = std::min(e, b_hi);
+            std::copy(blk.begin() + (a - b_lo), blk.begin() + (b - b_lo), c.begin() + at);
+            at += b - a;
+            a = b;
+        }
+    if (v.out_n)
+        check_gpu(
+            cudaMemcpy(im.d_sig, c.data(), static_cast<std::size_t>(v.out_n) * sizeof(double), cudaMemcpyHostToDevice),
+            "H2D partial share");
+    CommLabel _l("mv/diag-deliver");
+    reach_deliver(Y, comm);
+    return true;
+}
+
+// A plan in reach form on whole vectors, without collectives: its segments of psi into the compact
+// input, the plan, the compact output into its segments of sig (zero elsewhere).
+void GpuExecutor::apply_reach_whole(const double* psi, double* sig, bool host) {
+    Impl& im = *impl_;
+    Impl::ReachX& x = im.rx;
+    const VecReach& v = im.reach;
+    const auto triples = [](const std::vector<long>& a, const std::vector<long>& b, const std::vector<long>& l) {
+        std::vector<long> t;
+        t.reserve(3 * a.size());
+        for (std::size_t i = 0; i < a.size(); ++i)
+            for (long o = 0; o < l[i]; o += kSegChunk)
+                t.insert(t.end(), {a[i] + o, b[i] + o, std::min(kSegChunk, l[i] - o)});
+        return t;
+    };
+    const int n_in = static_cast<int>(v.in_off.size()), n_out = static_cast<int>(v.out_off.size());
+    if (host) {
+        std::vector<double> c(static_cast<std::size_t>(std::max(v.in_n, 1L)));
+        for (int i = 0; i < n_in; ++i)
+            std::copy(psi + v.in_off[i], psi + v.in_off[i] + v.in_len[i], c.begin() + v.in_pos[i]);
+        if (v.in_n)
+            check_gpu(cudaMemcpy(im.d_psi,
+                                 c.data(),
+                                 static_cast<std::size_t>(v.in_n) * sizeof(double),
+                                 cudaMemcpyHostToDevice),
+                      "H2D reach input");
+    }
+    else {
+        if (!x.d_whole_in) {
+            const std::vector<long> ti = triples(v.in_off, v.in_pos, v.in_len);
+            const std::vector<long> to = triples(v.out_pos, v.out_off, v.out_len);
+            x.n_whole_in = static_cast<int>(ti.size() / 3);
+            x.n_whole_out = static_cast<int>(to.size() / 3);
+            x.d_whole_in = pool_longs(34, std::max<std::size_t>(ti.size(), 1));
+            x.d_whole_out = pool_longs(35, std::max<std::size_t>(to.size(), 1));
+            upload_longs(x.d_whole_in, ti);
+            upload_longs(x.d_whole_out, to);
+        }
+        if (x.n_whole_in)
+            reach_seg_kernel<<<seg_blocks(x.n_whole_in), 256>>>(psi, im.d_psi, x.d_whole_in, x.n_whole_in, 0);
+        check_gpu(cudaGetLastError(), "reach input");
+    }
+    Pass ps;
+    pass_begin(1, ps);
+    if (v.out_n)
+        check_gpu(cudaMemsetAsync(im.d_sig, 0, static_cast<std::size_t>(v.out_n) * sizeof(double), 0), "memset sig");
+    run_chunks(im.win_chunk[0], im.win_chunk[1], im.d_sig, ps);
+    if (compop_cfg().nan_check)
+        audit_apply(im.d_sig, v.out_n);
+    pass_end(ps);
+    if (host) {
+        std::vector<double> c(static_cast<std::size_t>(std::max(v.out_n, 1L)));
+        if (v.out_n)
+            check_gpu(cudaMemcpy(c.data(),
+                                 im.d_sig,
+                                 static_cast<std::size_t>(v.out_n) * sizeof(double),
+                                 cudaMemcpyDeviceToHost),
+                      "D2H reach output");
+        std::fill(sig, sig + im.total_sig, 0.0);
+        for (int i = 0; i < n_out; ++i)
+            std::copy(c.begin() + v.out_pos[i], c.begin() + v.out_pos[i] + v.out_len[i], sig + v.out_off[i]);
+        return;
+    }
+    check_gpu(cudaMemsetAsync(sig, 0, static_cast<std::size_t>(im.total_sig) * sizeof(double), 0), "memset whole sig");
+    if (x.n_whole_out)
+        reach_seg_kernel<<<seg_blocks(x.n_whole_out), 256>>>(im.d_sig, sig, x.d_whole_out, x.n_whole_out, 0);
+    check_gpu(cudaGetLastError(), "reach output");
+}
+
 const VecWindows* GpuExecutor::vec_windows() const {
     return impl_->vw.empty() ? nullptr : &impl_->vw;
 }
@@ -2428,6 +2854,11 @@ double GpuExecutor::apply_parts_device(const double* X, double* Y, int a, std::s
     const VecWindows& w = im.vw;
     if (w.empty())
         throw std::logic_error("GpuExecutor: a parts apply on a plan without windows");
+    if (im.reach.on) {
+        if (a != 1)
+            throw std::logic_error("GpuExecutor: a plan in reach form applies one column at a time");
+        return apply_reach(X, Y, ld, comm);
+    }
     if (a < 1 || a > im.kcap)
         throw std::logic_error("GpuExecutor: " + std::to_string(a) + " columns in one parts apply, at most "
                                + std::to_string(im.kcap));
@@ -2665,13 +3096,22 @@ double GpuExecutor::apply_parts_device(const double* X, double* Y, int a, std::s
     for (int k = 0; k < m; ++k) {
         const std::size_t K = static_cast<std::size_t>(k);
         if (lane && g_bytes[K] > 0.0)
-            comm_record_at("mv/krylov-gather", static_cast<std::size_t>(g_bytes[K]), blk_g[K], win_g[K], 0.0);
-        if (lane)
+            comm_record_at("mv/krylov-gather",
+                           static_cast<std::size_t>(g_bytes[K]),
+                           blk_g[K],
+                           win_g[K],
+                           0.0,
+                           comm_wire_bytes("allgather", g_bytes[K], comm.size));
+        if (lane) {
+            const std::size_t rb =
+                static_cast<std::size_t>(w.win[K].part) * static_cast<std::size_t>(a) * sizeof(double);
             comm_record_at("mv/sigma-reduce",
-                           static_cast<std::size_t>(w.win[K].part) * static_cast<std::size_t>(a) * sizeof(double),
+                           rb,
                            blk_r[K],
                            win_r[K],
-                           0.0);
+                           0.0,
+                           comm_wire_bytes("reduce_scatter", static_cast<double>(rb), comm.size));
+        }
         wait_g += blk_g[K];
         wait_r += blk_r[K];
     }

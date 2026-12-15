@@ -354,9 +354,10 @@ void HostExecutor::run(const double* P, double* S, int a) const {
     // wide layout (rows, a, cols): a column range of a product with N = cols · a runs per column.
     auto g1_tile = [&](const MatvecPlan::G1& e, double beta, int r0, int r1, int c0, int c1) {
         double* const C = U + e.u_off * wa;
+        const int bld = plan.op_ld(e.b_op, e.b_ld, false);
         if (e.op_left) {
-            const double* B = ops_[e.b_op] + static_cast<long>(e.b_row) * e.b_ld
-                              + (e.transB ? static_cast<long>(r0) : static_cast<long>(r0) * e.b_ld);
+            const double* B = ops_[e.b_op] + plan.op_at(e.b_op, e.b_row, e.b_col, e.b_ld, false)
+                              + (e.transB ? static_cast<long>(r0) : static_cast<long>(r0) * bld);
             const double* X = P + e.a_off * wa;
             if (c0 == 0 && c1 == e.cols)
                 gemm_raw(e.transB,
@@ -366,7 +367,7 @@ void HostExecutor::run(const double* P, double* S, int a) const {
                          e.k,
                          e.sgn,
                          B,
-                         e.b_ld,
+                         bld,
                          X,
                          e.a_ld * a,
                          beta,
@@ -381,7 +382,7 @@ void HostExecutor::run(const double* P, double* S, int a) const {
                              e.k,
                              e.sgn,
                              B,
-                             e.b_ld,
+                             bld,
                              X + static_cast<long>(j) * e.a_ld + c0,
                              e.a_ld * a,
                              beta,
@@ -389,8 +390,8 @@ void HostExecutor::run(const double* P, double* S, int a) const {
                              e.cols * a);
         }
         else {
-            const double* B = ops_[e.b_op] + static_cast<long>(e.b_row) * e.b_ld
-                              + (e.transB ? static_cast<long>(c0) * e.b_ld : static_cast<long>(c0));
+            const double* B = ops_[e.b_op] + plan.op_at(e.b_op, e.b_row, e.b_col, e.b_ld, false)
+                              + (e.transB ? static_cast<long>(c0) * bld : static_cast<long>(c0));
             gemm_raw(false,
                      e.transB,
                      (r1 - r0) * a,
@@ -400,7 +401,7 @@ void HostExecutor::run(const double* P, double* S, int a) const {
                      P + e.a_off * wa + static_cast<long>(r0) * a * e.a_ld,
                      e.a_ld,
                      B,
-                     e.b_ld,
+                     bld,
                      beta,
                      C + static_cast<long>(r0) * a * e.cols + c0,
                      e.cols);
@@ -409,9 +410,10 @@ void HostExecutor::run(const double* P, double* S, int a) const {
     // Stage 2 entry e for the rows [r0, r1) and columns [c0, c1) of its slot.
     auto g2_tile = [&](const MatvecPlan::G2& e, double beta, int r0, int r1, int c0, int c1) {
         double* const C = V + e.v_off * wa;
+        const int ald = plan.op_ld(e.a_op, e.a_ld, false);
         if (e.op_right) {
-            const double* A = ops_[e.a_op] + static_cast<long>(e.a_row) * e.a_ld
-                              + (e.transA ? static_cast<long>(c0) * e.a_ld : static_cast<long>(c0));
+            const double* A = ops_[e.a_op] + plan.op_at(e.a_op, e.a_row, e.a_col, e.a_ld, false)
+                              + (e.transA ? static_cast<long>(c0) * ald : static_cast<long>(c0));
             gemm_raw(false,
                      e.transA,
                      (r1 - r0) * a,
@@ -421,15 +423,17 @@ void HostExecutor::run(const double* P, double* S, int a) const {
                      U + e.b_off * wa + static_cast<long>(r0) * a * e.k,
                      e.k,
                      A,
-                     e.a_ld,
+                     ald,
                      beta,
                      C + static_cast<long>(r0) * a * e.cols + c0,
                      e.cols);
         }
         else {
-            const double* A = ops_[e.a_op] + static_cast<long>(e.a_row) * e.a_ld
-                              + (e.transA ? static_cast<long>(r0) : static_cast<long>(r0) * e.a_ld);
+            const double* A = ops_[e.a_op] + plan.op_at(e.a_op, e.a_row, e.a_col, e.a_ld, false)
+                              + (e.transA ? static_cast<long>(r0) : static_cast<long>(r0) * ald);
             const double* X = (e.b_psi ? P : U) + e.b_off * wa;
+            // a Ψ-backed B over a column range of its block (one column per apply: a sub-block plan)
+            const int xld = e.b_psi ? e.psi_ld() : e.cols;
             if (c0 == 0 && c1 == e.cols)
                 gemm_raw(e.transA,
                          false,
@@ -438,9 +442,9 @@ void HostExecutor::run(const double* P, double* S, int a) const {
                          e.k,
                          e.sgn,
                          A,
-                         e.a_ld,
+                         ald,
                          X,
-                         e.cols * a,
+                         xld * a,
                          beta,
                          C + static_cast<long>(r0) * e.cols * a,
                          e.cols * a);
@@ -453,9 +457,9 @@ void HostExecutor::run(const double* P, double* S, int a) const {
                              e.k,
                              e.sgn,
                              A,
-                             e.a_ld,
-                             X + static_cast<long>(j) * e.cols + c0,
-                             e.cols * a,
+                             ald,
+                             X + static_cast<long>(j) * xld + c0,
+                             xld * a,
                              beta,
                              C + static_cast<long>(r0) * e.cols * a + static_cast<long>(j) * e.cols + c0,
                              e.cols * a);
@@ -551,13 +555,14 @@ std::vector<double> replay_plan_host(const MatvecPlan& plan, const std::vector<d
             const MatvecPlan::G1& e = plan.g1[gi];
             const double* X = P.data() + e.a_off;
             double* C = U.data() + e.u_off;
-            const double* B = ops[e.b_op] + static_cast<long>(e.b_row) * e.b_ld;
+            const double* B = ops[e.b_op] + plan.op_at(e.b_op, e.b_row, e.b_col, e.b_ld, false);
+            const long bld = plan.op_ld(e.b_op, e.b_ld, false);
             for (int i = 0; i < e.rows; ++i)
                 for (int j = 0; j < e.cols; ++j) {
                     double s = 0.0;
                     for (int kk = 0; kk < e.k; ++kk)
-                        s += e.op_left ? (e.transB ? B[kk * e.b_ld + i] : B[i * e.b_ld + kk]) * X[kk * e.a_ld + j]
-                                       : X[i * e.a_ld + kk] * (e.transB ? B[j * e.b_ld + kk] : B[kk * e.b_ld + j]);
+                        s += e.op_left ? (e.transB ? B[kk * bld + i] : B[i * bld + kk]) * X[kk * e.a_ld + j]
+                                       : X[i * e.a_ld + kk] * (e.transB ? B[j * bld + kk] : B[kk * bld + j]);
                     C[i * e.cols + j] += e.sgn * s;
                 }
         }
@@ -567,13 +572,15 @@ std::vector<double> replay_plan_host(const MatvecPlan& plan, const std::vector<d
             const MatvecPlan::G2& e = plan.g2[gi];
             const double* X = (e.b_psi ? P.data() : U.data()) + e.b_off;
             double* C = V.data() + e.v_off;
-            const double* A = ops[e.a_op] + static_cast<long>(e.a_row) * e.a_ld;
+            const double* A = ops[e.a_op] + plan.op_at(e.a_op, e.a_row, e.a_col, e.a_ld, false);
+            const long ald = plan.op_ld(e.a_op, e.a_ld, false);
+            const long xld = e.b_psi ? e.psi_ld() : e.op_right ? e.k : e.cols;
             for (int i = 0; i < e.rows; ++i)
                 for (int j = 0; j < e.cols; ++j) {
                     double s = 0.0;
                     for (int kk = 0; kk < e.k; ++kk)
-                        s += e.op_right ? X[i * e.k + kk] * (e.transA ? A[j * e.a_ld + kk] : A[kk * e.a_ld + j])
-                                        : (e.transA ? A[kk * e.a_ld + i] : A[i * e.a_ld + kk]) * X[kk * e.cols + j];
+                        s += e.op_right ? X[i * xld + kk] * (e.transA ? A[j * ald + kk] : A[kk * ald + j])
+                                        : (e.transA ? A[kk * ald + i] : A[i * ald + kk]) * X[kk * xld + j];
                     C[i * e.cols + j] += e.sgn * s;
                 }
         }

@@ -11,8 +11,10 @@ target_sources(
     gemm_dump.cpp
     host_exec.cpp
     matvec.cpp
+    panels.cpp
     plan_hash.cpp
     psi_layout.cpp
+    reach.cpp
     schedule.cpp
     term_cost.cpp
     windows.cpp

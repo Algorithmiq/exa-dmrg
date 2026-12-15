@@ -16,12 +16,15 @@
 // stage-1/stage-2 chains over the packed layout and the block-sparse preconditioner diagonal.
 #include <algorithm>
 #include <array>
+#include <cstdint>
 #include <cstdio>
+#include <functional>
 #include <map>
 #include <set>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 #include "compop/core/coupled.hpp" // dot_pair / n_dot_pairs — the centre-site index space
@@ -56,6 +59,31 @@ void dot_transitions(int nd,
                 val.push_back(v);
             }
         }
+}
+using KeepMasks = std::map<std::pair<const KeepRows*, const KeepRows*>,
+                           std::shared_ptr<KeepRows>,
+                           PointerPairLess<const KeepRows*, const KeepRows*>>;
+
+// The index range of a unit's diagonal on one side: the rows its operator keeps there, and the
+// columns, both (their intersection, made once per pair and kept in `made`).
+const KeepRows* diag_mask(const U1ChainExpander::Unit& t,
+                          int side,
+                          const std::vector<SecRange>& secs,
+                          KeepMasks& made) {
+    const KeepRows* r = t.keep_side == side ? t.keep.get() : nullptr;
+    const KeepRows* c = t.cols_side == side ? t.cols.get() : nullptr;
+    if (!r || !c)
+        return r ? r : c;
+    std::shared_ptr<KeepRows>& m = made[{r, c}];
+    if (!m) {
+        m = std::make_shared<KeepRows>();
+        for (std::size_t s = 0; s < secs.size(); ++s) {
+            const auto [lo, hi] = KeepRows::both(r, c, static_cast<int>(s), secs[s].len);
+            m->lo.push_back(lo);
+            m->hi.push_back(hi);
+        }
+    }
+    return m.get();
 }
 } // namespace
 
@@ -107,6 +135,8 @@ void U1ChainExpander::units(const TermList& terms, const Distribution& dist) {
                 t.key = q.cost_key;
                 t.keep_side = q.keep_side;
                 t.keep = q.keep;
+                t.cols_side = q.cols_side;
+                t.cols = q.cols;
                 units_.push_back(t);
             }
     }
@@ -246,11 +276,12 @@ void U1ChainExpander::expand_in(long u, const VecWindows::Win* win, UnitChains& 
     }
     const int cc = rules_.dot_pair(tm.c1, tm.c2), ccp = rules_.dot_pair(tm.c1p, tm.c2p);
     const bool negIn = tm.odd && !tm.hc;
-    // The rows of the L sector a U slot holds (an h.c. L-side range) and the columns of the R sector
-    // it holds (a plain R-side range); the rows of an L sector a V slot holds (a plain L-side range).
-    auto u_rows = [&](int li) { return tm.hc ? tm.rows(0, li, Ls[li].len) : std::pair<int, int>{0, Ls[li].len}; };
-    auto u_cols = [&](int rj) { return !tm.hc ? tm.rows(1, rj, Rs[rj].len) : std::pair<int, int>{0, Rs[rj].len}; };
-    auto v_rows = [&](int lp) { return !tm.hc ? tm.rows(0, lp, Ls[lp].len) : std::pair<int, int>{0, Ls[lp].len}; };
+    // The rows of the L sector a U slot holds (the L input range, which stage 2 contracts) and the
+    // columns of the R sector it holds (the R output range); the rows of an L sector a V slot holds
+    // (the L output range).
+    auto u_rows = [&](int li) { return tm.in_range(0, li, Ls[li].len); };
+    auto u_cols = [&](int rj) { return tm.out_range(1, rj, Rs[rj].len); };
+    auto v_rows = [&](int lp) { return tm.out_range(0, lp, Ls[lp].len); };
     std::unordered_map<const double*, int> lop; // per-unit op dedup → local index
     // Registers the virtual size: for a compact shell the d_op slot must be the full
     // brows×bcols block (the GPU forms the values there); the host holds only the diag.
@@ -316,42 +347,58 @@ void U1ChainExpander::expand_in(long u, const VecWindows::Win* win, UnitChains& 
         if (!tm.OR) {
             // Identity O^R: skip the stage-1 copy — stage 2 reads the packed Ψ block
             // directly (Ψ offsets are global, so no U space is consumed); the input
-            // coupling parity folds into the stage-2 GEMM sign.
+            // coupling parity folds into the stage-2 GEMM sign. A column range of the block is read
+            // in place (G2::b_ld).
+            const auto [c0, c1] = u_cols(rj);
+            if (c0 >= c1)
+                continue;
+            if (c1 - c0 < Rrj)
+                tp.sub_blocks = true;
             uslot[{li, rj}] = ~a_off;
             if (sgn < 0)
                 upsgn.insert({li, rj});
             continue;
         }
         const BlockSparseOp& O = *tm.OR;
+        // the input columns of Ψ (the contracted range of sector rj)
+        const auto [i0, i1] = tm.in_range(1, rj, Rrj);
+        if (i0 >= i1)
+            continue;
+        if (i1 - i0 < Rrj)
+            tp.sub_blocks = true;
         for (int o = 0; o < O.nblocks(); ++o) {
-            const auto [r0, r1] = tm.rows(1, O.bra[o], Rs[O.bra[o]].len);
+            // a row or column range of any of the operator's blocks marks the plan
+            {
+                const auto [b0, b1] = tm.rows(1, O.bra[o], Rs[O.bra[o]].len);
+                const auto [k0, k1] = tm.columns(1, O.ket[o], Rs[O.ket[o]].len);
+                if (b1 - b0 < Rs[O.bra[o]].len || k1 - k0 < Rs[O.ket[o]].len)
+                    tp.sub_blocks = true;
+            }
+            if ((!tm.hc && O.ket[o] != rj) || (tm.hc && O.bra[o] != rj))
+                continue;
+            const int rpr = tm.hc ? O.ket[o] : O.bra[o];
+            const auto [r0, r1] = u_cols(rpr);
             if (r0 >= r1)
                 continue;
-            if (r1 - r0 < Rs[O.bra[o]].len)
+            if (r1 - r0 < Rs[rpr].len)
                 tp.sub_blocks = true;
-            if (!tm.hc && O.ket[o] == rj) {
-                const int rpr = O.bra[o], Rb = r1 - r0;
-                const long uo = getU(li, rpr, Ll, Rb);
-                tp.g1.push_back(
-                    {colorU[uo]++, Ll, Rb, Rrj, a_off, Rrj, sgn, ladd(O, o), O.bcols(o), true, uo, false, r0});
-            }
-            else if (tm.hc && O.bra[o] == rj) {
-                const int rpr = O.ket[o], Rk = Rs[rpr].len;
-                const long uo = getU(li, rpr, Ll, Rk);
-                tp.g1.push_back({colorU[uo]++,
-                                 Ll,
-                                 Rk,
-                                 r1 - r0,
-                                 a_off + r0,
-                                 Rrj,
-                                 sgn,
-                                 ladd(O, o),
-                                 O.bcols(o),
-                                 false,
-                                 uo,
-                                 false,
-                                 r0});
-            }
+            const long uo = getU(li, rpr, Ll, r1 - r0);
+            // plain: U = Ψ · O(rows r0.., columns i0..)ᵀ; h.c.: U = Ψ · O(rows i0.., columns r0..)
+            MatvecPlan::G1 e{colorU[uo]++,
+                             Ll,
+                             r1 - r0,
+                             i1 - i0,
+                             a_off + i0,
+                             Rrj,
+                             sgn,
+                             ladd(O, o),
+                             O.bcols(o),
+                             !tm.hc,
+                             uo,
+                             false,
+                             tm.hc ? i0 : r0};
+            e.b_col = tm.hc ? r0 : i0;
+            tp.g1.push_back(e);
         }
     }
     // Stage 2: V(l'-sec, r'-sec) = op(O^L) · U. sOL: the odd-h.c. column parity
@@ -361,9 +408,12 @@ void U1ChainExpander::expand_in(long u, const VecWindows::Win* win, UnitChains& 
     for (const auto& [key, uo] : uslot) {
         const int li = key.first, rj2 = key.second;
         const auto [c0, c1] = u_cols(rj2);
-        const int Lli = u_rows(li).second - u_rows(li).first, Rc = c1 - c0;
+        const auto [l0, l1] = u_rows(li);
+        const int Lli = l1 - l0, Rc = c1 - c0;
         const bool upsi = uo < 0; // identity-O^R unit: B = packed Ψ
-        const long boff = upsi ? ~uo : uo;
+        // a Ψ-backed slot over a column range of its block reads it in place
+        const long boff = upsi ? ~uo + c0 : uo;
+        const int bld = upsi && Rc < Rs[rj2].len ? Rs[rj2].len : 0;
         const double us = (upsi && upsgn.count(key)) ? -1.0 : 1.0;
         if (!tm.OL) {
             // Identity O^L: skip the stage-2 copy — the reduction reads this U slot
@@ -373,24 +423,41 @@ void U1ChainExpander::expand_in(long u, const VecWindows::Win* win, UnitChains& 
         }
         const BlockSparseOp& O = *tm.OL;
         for (int o = 0; o < O.nblocks(); ++o) {
-            const auto [q0, q1] = tm.rows(0, O.bra[o], Ls[O.bra[o]].len);
+            {
+                const auto [b0, b1] = tm.rows(0, O.bra[o], Ls[O.bra[o]].len);
+                const auto [k0, k1] = tm.columns(0, O.ket[o], Ls[O.ket[o]].len);
+                if (b1 - b0 < Ls[O.bra[o]].len || k1 - k0 < Ls[O.ket[o]].len)
+                    tp.sub_blocks = true;
+            }
+            if ((!tm.hc && O.ket[o] != li) || (tm.hc && O.bra[o] != li))
+                continue;
+            const int lpr = tm.hc ? O.ket[o] : O.bra[o];
+            if (!in_win(lpr))
+                continue;
+            const auto [q0, q1] = v_rows(lpr);
             if (q0 >= q1)
                 continue;
-            if (q1 - q0 < Ls[O.bra[o]].len)
+            if (q1 - q0 < Ls[lpr].len)
                 tp.sub_blocks = true;
-            if (!tm.hc && O.ket[o] == li && in_win(O.bra[o])) {
-                const int lpr = O.bra[o], Lb = q1 - q0;
-                const long v = getV(lpr, rj2, Lb, Rc);
-                tp.g2.push_back(
-                    {colorV[v]++, Lb, Rc, Lli, ladd(O, o), O.bcols(o), false, boff, v, us, upsi, false, q0});
-            }
-            else if (tm.hc && O.bra[o] == li && in_win(O.ket[o])) {
-                const int lpr = O.ket[o], Lk = Ls[lpr].len;
-                const long v = getV(lpr, rj2, Lk, Rc);
-                const double s2 = ((sOL && (Ls[O.ket[o]].q.n & 1)) ? -1.0 : 1.0) * us;
-                tp.g2.push_back(
-                    {colorV[v]++, Lk, Rc, q1 - q0, ladd(O, o), O.bcols(o), true, boff, v, s2, upsi, false, q0});
-            }
+            const long v = getV(lpr, rj2, q1 - q0, Rc);
+            const double s2 = ((tm.hc && sOL && (Ls[lpr].q.n & 1)) ? -1.0 : 1.0) * us;
+            // plain: V = O(rows q0.., columns l0..) · U; h.c.: V = O(rows l0.., columns q0..)ᵀ · U
+            MatvecPlan::G2 e{colorV[v]++,
+                             q1 - q0,
+                             Rc,
+                             Lli,
+                             ladd(O, o),
+                             O.bcols(o),
+                             tm.hc,
+                             boff,
+                             v,
+                             s2,
+                             upsi,
+                             false,
+                             tm.hc ? l0 : q0};
+            e.a_col = tm.hc ? q0 : l0;
+            e.b_ld = bld;
+            tp.g2.push_back(e);
         }
     }
     // Reduction: σ[ccp](l'-sec, r'-sec) += ζ · SRC (V, or U for an identity-O^L unit); a slot over
@@ -470,6 +537,8 @@ DotBlockVec U1ChainExpander::diagonal() const {
         }
         return &m;
     };
+    // the masks of units that keep rows and columns on one side
+    KeepMasks made;
     for (long ti = lo_; ti < hi_; ++ti) {
         const Unit& t = units_[static_cast<std::size_t>(ti)];
         if (t.c1 != t.c1p || t.c2 != t.c2p)
@@ -477,8 +546,8 @@ DotBlockVec U1ChainExpander::diagonal() const {
         const bool par = t.hc && t.odd && t.OL;
         diag_units[rules_.dot_pair(t.c1, t.c2)].push_back(
             {t.w,
-             keep_diag(&Ld.get(t.OL, par ? 1 : 0, parity(par)), t.keep_side == 0 ? t.keep.get() : nullptr, Ls_),
-             keep_diag(&Rd.get(t.OR, 0, one), t.keep_side == 1 ? t.keep.get() : nullptr, Rs_),
+             keep_diag(&Ld.get(t.OL, par ? 1 : 0, parity(par)), diag_mask(t, 0, Ls_, made), Ls_),
+             keep_diag(&Rd.get(t.OR, 0, one), diag_mask(t, 1, Rs_, made), Rs_),
              t.keep_side,
              t.keep.get()});
     }
@@ -576,6 +645,7 @@ std::unique_ptr<DiagonalPlan> U1ChainExpander::diagonal_plan() const {
         }
         return it->second;
     };
+    KeepMasks made;
     for (long ti = lo_; ti < hi_; ++ti) {
         const Unit& t = units_[static_cast<std::size_t>(ti)];
         if (t.c1 != t.c1p || t.c2 != t.c2p)
@@ -583,8 +653,8 @@ std::unique_ptr<DiagonalPlan> U1ChainExpander::diagonal_plan() const {
         const bool par = t.hc && t.odd && t.OL;
         DiagonalPlan::Unit u;
         u.w = t.w;
-        u.dl = index(&Ld.get(t.OL, par ? 1 : 0, parity(par)), t.keep_side == 0 ? t.keep.get() : nullptr, Ls_);
-        u.dr = index(&Rd.get(t.OR, 0, one), t.keep_side == 1 ? t.keep.get() : nullptr, Rs_);
+        u.dl = index(&Ld.get(t.OL, par ? 1 : 0, parity(par)), diag_mask(t, 0, Ls_, made), Ls_);
+        u.dr = index(&Rd.get(t.OR, 0, one), diag_mask(t, 1, Rs_, made), Rs_);
         u.side = t.keep_side;
         u.keep = t.keep;
         dp->units[static_cast<std::size_t>(rules_.dot_pair(t.c1, t.c2))].push_back(std::move(u));
@@ -652,6 +722,179 @@ std::vector<double> DiagonalPlan::whole() const {
     std::vector<double> v(static_cast<std::size_t>(layout.total));
     eval(0, layout.total, v.data());
     return v;
+}
+
+long U1ChainExpander::cell_doubles(int side, const KeepRows& cells) const {
+    long n = 0;
+    for (const PsiLayout::Blk& b : layout_.blk) {
+        const int s = side == 0 ? b.li : b.rj;
+        const auto [lo, hi] = KeepRows::of(&cells, s, side == 0 ? b.rows : b.cols);
+        n += static_cast<long>(hi - lo) * (side == 0 ? b.cols : b.rows);
+    }
+    return n;
+}
+
+std::pair<long, long> U1ChainExpander::unit_reach(const std::function<bool(const Unit&)>& take) const {
+    const int nL = static_cast<int>(Ls_.size()), nR = static_cast<int>(Rs_.size());
+    const std::size_t nb = static_cast<std::size_t>(16) * nL * nR;
+    // per block (cc · nL + li) · nR + rj: rows [r0, r1) × columns [c0, c1)
+    struct Box {
+        int r0 = 1 << 30, r1 = 0, c0 = 1 << 30, c1 = 0;
+        void add(std::pair<int, int> r, std::pair<int, int> c) {
+            r0 = std::min(r0, r.first);
+            r1 = std::max(r1, r.second);
+            c0 = std::min(c0, c.first);
+            c1 = std::max(c1, c.second);
+        }
+        long size() const { return r1 > r0 && c1 > c0 ? static_cast<long>(r1 - r0) * (c1 - c0) : 0; }
+    };
+    std::vector<Box> in(nb), out(nb);
+    std::unordered_map<const BlockSparseOp*, std::array<std::vector<std::vector<int>>, 2>> maps;
+    const auto targets = [&](const BlockSparseOp* O, bool hc, int n) -> const std::vector<std::vector<int>>& {
+        auto [it, fresh] = maps.try_emplace(O);
+        if (fresh)
+            for (int t = 0; t < 2; ++t) {
+                it->second[static_cast<std::size_t>(t)].assign(static_cast<std::size_t>(n), {});
+                for (int o = 0; o < O->nblocks(); ++o) {
+                    const int from = t ? O->bra[o] : O->ket[o], into = t ? O->ket[o] : O->bra[o];
+                    it->second[static_cast<std::size_t>(t)][static_cast<std::size_t>(from)].push_back(into);
+                }
+            }
+        return it->second[hc ? 1 : 0];
+    };
+    for (long u = lo_; u < hi_; ++u) {
+        const Unit& tm = units_[static_cast<std::size_t>(u)];
+        if (!take(tm))
+            continue;
+        const int cc = rules_.dot_pair(tm.c1, tm.c2), ccp = rules_.dot_pair(tm.c1p, tm.c2p);
+        for (const Cb& cb : cohort_[static_cast<std::size_t>(cc)]) {
+            const auto ri = tm.in_range(0, cb.li, Ls_[static_cast<std::size_t>(cb.li)].len);
+            const auto ci = tm.in_range(1, cb.rj, Rs_[static_cast<std::size_t>(cb.rj)].len);
+            if (ri.first >= ri.second || ci.first >= ci.second)
+                continue;
+            const std::vector<int> li1{cb.li}, rj1{cb.rj};
+            const std::vector<int>& lt = tm.OL ? targets(tm.OL, tm.hc, nL)[static_cast<std::size_t>(cb.li)] : li1;
+            const std::vector<int>& rt = tm.OR ? targets(tm.OR, tm.hc, nR)[static_cast<std::size_t>(cb.rj)] : rj1;
+            for (const int lp : lt)
+                for (const int rp : rt) {
+                    if (coff_[static_cast<std::size_t>((ccp * nL + lp) * nR + rp)] < 0)
+                        continue;
+                    const auto ro = tm.out_range(0, lp, Ls_[static_cast<std::size_t>(lp)].len);
+                    const auto co = tm.out_range(1, rp, Rs_[static_cast<std::size_t>(rp)].len);
+                    if (ro.first >= ro.second || co.first >= co.second)
+                        continue;
+                    in[static_cast<std::size_t>((cc * nL + cb.li) * nR + cb.rj)].add(ri, ci);
+                    out[static_cast<std::size_t>((ccp * nL + lp) * nR + rp)].add(ro, co);
+                }
+        }
+    }
+    long a = 0, b = 0;
+    for (std::size_t i = 0; i < nb; ++i) {
+        a += in[i].size();
+        b += out[i].size();
+    }
+    return {a, b};
+}
+
+long U1ChainExpander::cell_reach(int side,
+                                 const KeepRows& cells,
+                                 bool all,
+                                 const std::function<bool(const Unit&)>& take) const {
+    return cell_reach(cell_map(side, all, take), cells);
+}
+
+U1ChainExpander::CellMap U1ChainExpander::cell_map(int side,
+                                                   bool all,
+                                                   const std::function<bool(const Unit&)>& take) const {
+    const int nL = static_cast<int>(Ls_.size()), nR = static_cast<int>(Rs_.size());
+    const int nX = side == 0 ? nL : nR;
+    CellMap m;
+    m.side = side;
+    m.words = static_cast<std::size_t>(nX + 63) / 64;
+    const std::size_t nb = static_cast<std::size_t>(16) * nL * nR;
+    m.whole.assign(nb * m.words, 0);
+    m.rows.assign(nb * m.words, 0);
+    // The sectors an operator takes each sector to (plain or transposed), per operator.
+    std::unordered_map<const BlockSparseOp*, std::array<std::vector<std::vector<int>>, 2>> maps;
+    const auto targets = [&](const BlockSparseOp* O, bool hc, int n) -> const std::vector<std::vector<int>>& {
+        auto [it, fresh] = maps.try_emplace(O);
+        if (fresh)
+            for (int t = 0; t < 2; ++t) {
+                it->second[static_cast<std::size_t>(t)].assign(static_cast<std::size_t>(n), {});
+                for (int o = 0; o < O->nblocks(); ++o) {
+                    const int from = t ? O->bra[o] : O->ket[o], into = t ? O->ket[o] : O->bra[o];
+                    it->second[static_cast<std::size_t>(t)][static_cast<std::size_t>(from)].push_back(into);
+                }
+            }
+        return it->second[hc ? 1 : 0];
+    };
+    // units with the same operators' structure and dot transitions reach the same blocks
+    std::unordered_map<const BlockSparseOp*, std::uint64_t> shape;
+    const auto shape_of = [&](const BlockSparseOp* O) -> std::uint64_t {
+        if (!O)
+            return 0x9e3779b97f4a7c15ull;
+        auto [it, fresh] = shape.try_emplace(O, 1469598103934665603ull);
+        if (fresh)
+            for (int o = 0; o < O->nblocks(); ++o)
+                it->second =
+                    (it->second ^ (static_cast<std::uint64_t>(O->bra[o]) << 32 | static_cast<std::uint32_t>(O->ket[o])))
+                    * 1099511628211ull;
+        return it->second;
+    };
+    std::unordered_set<std::uint64_t> done;
+    const long u0 = all ? 0 : lo_, u1 = all ? static_cast<long>(units_.size()) : hi_;
+    for (long u = u0; u < u1; ++u) {
+        const Unit& tm = units_[static_cast<std::size_t>(u)];
+        if (!take(tm))
+            continue;
+        const std::uint64_t dots = ((static_cast<std::uint64_t>(tm.c1) * 4 + tm.c2) * 4 + tm.c1p) * 4 + tm.c2p;
+        const std::uint64_t key =
+            (shape_of(tm.OL) * 1099511628211ull ^ shape_of(tm.OR)) * 1099511628211ull ^ (dots * 2 + (tm.hc ? 1 : 0));
+        if (!done.insert(key).second)
+            continue;
+        const int cc = rules_.dot_pair(tm.c1, tm.c2), ccp = rules_.dot_pair(tm.c1p, tm.c2p);
+        std::vector<std::uint64_t>& bits = (side == 0 ? tm.OL : tm.OR) ? m.whole : m.rows;
+        for (const Cb& cb : cohort_[static_cast<std::size_t>(cc)]) {
+            const std::vector<int> li1{cb.li}, rj1{cb.rj};
+            const std::vector<int>* lt = tm.OL ? &targets(tm.OL, tm.hc, nL)[static_cast<std::size_t>(cb.li)] : &li1;
+            const std::vector<int>* rt = tm.OR ? &targets(tm.OR, tm.hc, nR)[static_cast<std::size_t>(cb.rj)] : &rj1;
+            const std::size_t ib = static_cast<std::size_t>((cc * nL + cb.li) * nR + cb.rj) * m.words;
+            for (const int lp : *lt)
+                for (const int rp : *rt) {
+                    if (coff_[static_cast<std::size_t>((ccp * nL + lp) * nR + rp)] < 0)
+                        continue;
+                    const int x = side == 0 ? lp : rp;
+                    bits[ib + static_cast<std::size_t>(x) / 64] |= std::uint64_t{1} << (x % 64);
+                }
+        }
+    }
+    return m;
+}
+
+long U1ChainExpander::cell_reach(const CellMap& m, const KeepRows& cells) const {
+    const int nL = static_cast<int>(Ls_.size()), nR = static_cast<int>(Rs_.size());
+    std::vector<std::uint64_t> col(m.words, 0);
+    for (std::size_t s = 0; s < cells.lo.size(); ++s)
+        if (cells.hi[s] > cells.lo[s])
+            col[s / 64] |= std::uint64_t{1} << (s % 64);
+    const auto meets = [&](const std::vector<std::uint64_t>& v, std::size_t at) {
+        for (std::size_t w = 0; w < m.words; ++w)
+            if (v[at + w] & col[w])
+                return true;
+        return false;
+    };
+    long reach = 0;
+    for (const PsiLayout::Blk& b : layout_.blk) {
+        const std::size_t ib = static_cast<std::size_t>((b.cc * nL + b.li) * nR + b.rj) * m.words;
+        if (meets(m.whole, ib))
+            reach += b.size();
+        else if (meets(m.rows, ib)) {
+            const int s = m.side == 0 ? b.li : b.rj;
+            const auto [lo, hi] = KeepRows::of(&cells, s, m.side == 0 ? b.rows : b.cols);
+            reach += static_cast<long>(hi - lo) * (m.side == 0 ? b.cols : b.rows);
+        }
+    }
+    return reach;
 }
 
 } // namespace compop

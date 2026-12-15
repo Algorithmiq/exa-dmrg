@@ -3,11 +3,13 @@ target_sources(
   PRIVATE
     bond_memory.cpp
     bond_ops.cpp
+    bond_panels.cpp
     bond_step.cpp
     chain_store.cpp
     checkpoint.cpp
     convergence.cpp
     driver.cpp
+    law_report.cpp
     noise.cpp
     retained.cpp
     run_setup.cpp
@@ -27,11 +29,13 @@ target_sources(
       FILES
         bond_memory.hpp
         bond_ops.hpp
+        bond_panels.hpp
         bond_step.hpp
         caps.hpp
         chain_store.hpp
         checkpoint.hpp
         convergence.hpp
+        law_report.hpp
         mirror.hpp
         noise.hpp
         run_setup.hpp

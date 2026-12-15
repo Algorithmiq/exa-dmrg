@@ -624,9 +624,10 @@ void ChainStore::scratch_kind_bytes(std::size_t (&bytes)[kScratchKinds]) const {
             continue;
         const std::string f = it->path().filename().string();
         const int k =
-            f.rfind("blk_", 0) == 0                              ? 0
-            : f.rfind("ab_", 0) == 0                             ? 1
-            : (f.rfind("Cs_", 0) == 0 || f.rfind("Ce_", 0) == 0) ? 2
+            f.rfind("blk_", 0) == 0  ? 0
+            : f.rfind("ab_", 0) == 0 ? 1
+            : (f.rfind("Cs_", 0) == 0 || f.rfind("Ce_", 0) == 0 || f.rfind("Csp_", 0) == 0 || f.rfind("Cep_", 0) == 0)
+                ? 2
             : (f.rfind("Gf_", 0) == 0 || f.rfind("Gb_", 0) == 0 || f.rfind("Gfr", 0) == 0 || f.rfind("Gbr", 0) == 0
                || f.rfind("Pf_", 0) == 0 || f.rfind("Pb_", 0) == 0 || f.rfind("Pfr", 0) == 0 || f.rfind("Pbr", 0) == 0)
                 ? 3
@@ -672,6 +673,19 @@ void ChainStore::release(RetainedState& keep, bool psi_fwd, int psi_bond) {
         iso_ahead_.wait(); // the pager moves on below
     wait_part_save();
     wait_iso_save();
+    // The retained chain is whole: an isometry kept by its owners is gathered (every rank, in site
+    // order), in memory or on the pager.
+    for (int k = 0; k < K_; ++k)
+        for (const bool sys : {true, false}) {
+            BlockC& c = (sys ? CsysBc : CenvBc)[static_cast<std::size_t>(k)];
+            if (c.part())
+                c = iso_view(c, nullptr, ctx_.comm);
+            if (use_ooc_ && pager && pager->has(sys ? "Cs" : "Ce", k)) {
+                BlockC f = pager->load_blockc(sys ? "Cs" : "Ce", k);
+                if (f.part())
+                    pager->save_blockc(sys ? "Cs" : "Ce", k, iso_view(f, nullptr, ctx_.comm));
+            }
+        }
     // Several roots keep warm starts at the half-start bonds only: the state at the retained bond is
     // then the hand-off copy the opposite half starts from. The entry of the half's own direction
     // at that bond is not written by such a run, and one left by an earlier one-root run is stale.

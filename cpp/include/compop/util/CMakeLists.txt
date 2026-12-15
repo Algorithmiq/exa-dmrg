@@ -7,6 +7,7 @@ target_sources(
         bsprof.hpp
         config.hpp
         cprof.hpp
+        lawcount.hpp
         malloc_compat.hpp
         profiler.hpp
         rssmark.hpp

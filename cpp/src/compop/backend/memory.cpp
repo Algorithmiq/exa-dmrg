@@ -53,6 +53,8 @@ std::size_t g_phase_peak[kPhases][kKinds]; // this bond
 std::size_t g_phase_tag_peak[kPhases][kKinds][kTags];
 std::size_t g_sweep_peak[kPhases][kKinds]; // maxima over the sweep's closed bonds
 std::size_t g_sweep_tag_peak[kPhases][kKinds][kTags];
+std::size_t g_interval_peak[kKinds][kTags]; // since the last interval reset
+std::size_t g_interval_total[kKinds];
 
 // The bond's phase peaks into the sweep's maxima (caller holds the lock).
 void fold_bond() {
@@ -95,6 +97,10 @@ void mem_ledger_add(MemTag tag, MemKind kind, std::size_t bytes) {
     t.now += bytes;
     t.peak = std::max(t.peak, t.now);
     note_phase(static_cast<int>(kind), static_cast<int>(tag));
+    std::size_t& ip = g_interval_peak[static_cast<int>(kind)][static_cast<int>(tag)];
+    ip = std::max(ip, c.now);
+    std::size_t& it = g_interval_total[static_cast<int>(kind)];
+    it = std::max(it, t.now);
 }
 
 void mem_ledger_sub(MemTag tag, MemKind kind, std::size_t bytes) {
@@ -194,6 +200,25 @@ void mem_ledger_end_bond(MemPhase next) {
 void mem_ledger_reset_phase_peaks() {
     const std::lock_guard<std::mutex> lock(g_mtx);
     clear_peaks(true);
+}
+
+std::size_t mem_ledger_interval_peak(MemTag tag, MemKind kind) {
+    const std::lock_guard<std::mutex> lock(g_mtx);
+    return g_interval_peak[static_cast<int>(kind)][static_cast<int>(tag)];
+}
+
+std::size_t mem_ledger_interval_total_peak(MemKind kind) {
+    const std::lock_guard<std::mutex> lock(g_mtx);
+    return g_interval_total[static_cast<int>(kind)];
+}
+
+void mem_ledger_reset_interval_peaks() {
+    const std::lock_guard<std::mutex> lock(g_mtx);
+    for (int k = 0; k < kKinds; ++k) {
+        for (int t = 0; t < kTags; ++t)
+            g_interval_peak[k][t] = g_cell[k][t].now;
+        g_interval_total[k] = g_total[k].now;
+    }
 }
 
 std::string mem_ledger_phase_table(MemKind kind) {

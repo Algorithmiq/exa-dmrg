@@ -30,6 +30,7 @@
 
 #include "compop/core/site.hpp"
 #include "compop/store/renorm_block.hpp"
+#include "compop/util/config.hpp"
 #include "compop/util/cprof.hpp"
 #include "compop/util/run_context.hpp"
 
@@ -744,7 +745,12 @@ void comp_normal_recipe_sys(const RenormBlock& X,
 int sh_contrib_owner(const Distribution& dist, const SContrib& c, const RenormBlock& X) {
     const OpId& id = c.src->id.get();
     const int own = id.blk == X.id ? dist.owner(id) : -1;
-    return own >= 0 ? own : dist.replicated_owner();
+    if (own >= 0)
+        return own;
+    // a source every rank holds: with s_repl_by_key an S contribution goes to its key's owner
+    if (c.family == recipe_code(Fam::S) && compop_cfg().s_repl_by_key != 0)
+        return dist.s_key_owner(c.key[0], c.key[1]);
+    return dist.replicated_owner();
 }
 
 // filter_sh_recipe (declared in dotblocks_internal.hpp — shared by the grow and the matvec's comp-S,
@@ -756,7 +762,8 @@ int sh_contrib_owner(const Distribution& dist, const SContrib& c, const RenormBl
 // 1/2) are output-filtered in form_and_project_facs_gpu; cre stays replicated-compute. No-op at
 // 1 rank. A source's owner follows from its identity: X's stored A/B, cre/des and S by their keys
 // (every rank then reads only stores it owns — the precondition for dropping the foreign replicas),
-// anything else (H, IX, PX, the site dots) is replicated and falls to rank 0; it is cheap.
+// anything else (H, IX, PX, the site dots) is replicated and falls to rank 0, or with s_repl_by_key an S
+// contribution to the owner of its S key.
 void filter_sh_recipe(const Distribution& dist, std::vector<SContrib>& recipe, const RenormBlock& X, bool zero_weight) {
     if (dist.size() <= 1)
         return;
@@ -797,7 +804,8 @@ void comp_grow_recipe(const RunContext& run,
                       std::vector<SContrib>& recipe,
                       std::vector<DenseMatrix>& dots,
                       bool h_only,
-                      bool with_s) {
+                      bool with_s,
+                      bool owned) {
     if (run.sym.spin_adapted()) {
         if (!h_only) {
             comp_normal_recipe_su2(X, p, bx, sysSide, recipe, dots);
@@ -824,7 +832,8 @@ void comp_grow_recipe(const RunContext& run,
             comp_H_recipe_env(X, p, ints, bx, so, recipe, dots);
         }
     }
-    filter_sh_recipe(run.dist, recipe, X); // multi-rank: partial S/H (owned contributions only)
+    if (owned)
+        filter_sh_recipe(run.dist, recipe, X); // multi-rank: partial S/H (owned contributions only)
 }
 
 std::map<std::array<int, 2>, DotOp> comp_S_facs(const RunContext& run,

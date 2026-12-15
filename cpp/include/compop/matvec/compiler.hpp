@@ -91,6 +91,13 @@ struct FormingSet {
 // The source of a forming entry as an operand.
 OperandHandle source_operand(const FormEntry& e);
 
+// The rows of every formed block of p that its entries read, as the window its slot holds (all
+// columns, MatvecPlan::op_win): the bounding range over the stage-1 and stage-2 entries that read the
+// block, in block coordinates; ops[i].size becomes the window's. A block read in every row stays whole,
+// and so does one read in two shapes (two lds: a window has one shape). Returns the doubles the formed
+// slots hold.
+long window_formed_rows(MatvecPlan& p);
+
 // What the operand table knows about the operands besides their handles.
 struct CompileOperands {
     const OperandResolver* resolver = nullptr;                              // a unit operand's site (content dedup)
