@@ -15,6 +15,7 @@
 #pragma once
 
 #include <array>
+#include <memory>
 #include <vector>
 
 #include "compop/core/blocksparse.hpp"
@@ -27,6 +28,8 @@
 // can be costed too.
 
 namespace compop {
+
+class SU2ChainExpander;
 
 struct CompH;
 struct SymmetryRules;
@@ -55,27 +58,18 @@ private:
     std::vector<char> sigma_;
 };
 
-// The same for SU(2) terms (SU2ChainExpander): a chain exists where its recoupling weight is nonzero.
+// The same for SU(2) terms: the chains the SU(2) expander runs for the term as a unit of its own.
 class SU2TermCost {
 public:
     // h: the bond's coupled bases, sectors and target (its terms are not read); it must outlive the
     // cost.
     SU2TermCost(const SymmetryRules& rules, const CompH& h);
+    ~SU2TermCost();
     double flops(const HTerm& t) const;
     void s_rows(const HTerm& t, bool s_left, std::vector<double>& rows) const;
 
 private:
-    template <class Visit>
-    void walk(const HTerm& t, Visit&& visit) const;
-
-    const SymmetryRules& rules_;
-    const CompH& h_;
-    // psi_[x]: the Ψ blocks (sys entry, env entry) whose sys entry lies on L sector x
-    std::vector<std::vector<std::array<int, 2>>> psi_;
-    // The coupled entries by block sector, both sides.
-    std::vector<std::vector<int>> entL_, entR_;
-    // (sys entry, env entry) in the target sector.
-    std::vector<char> in_target_;
+    std::unique_ptr<SU2ChainExpander> ex_;
 };
 
 } // namespace compop

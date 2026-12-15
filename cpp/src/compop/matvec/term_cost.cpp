@@ -17,11 +17,15 @@
 
 #include <algorithm>
 #include <array>
+#include <memory>
+#include <unordered_map>
 
 #include "compop/core/coupled.hpp"
 #include "compop/core/matrix.hpp"
 #include "compop/heff/comp.hpp"
 #include "compop/heff/matvec_su2.hpp"
+#include "compop/matvec/compiler.hpp"
+#include "compop/matvec/expander.hpp"
 #include "compop/matvec/psi_layout.hpp"
 
 namespace compop {
@@ -219,170 +223,106 @@ void U1TermCost::s_rows(const HTerm& t, bool s_left, std::vector<double>& rows, 
     });
 }
 
+SU2TermCost::SU2TermCost(const SymmetryRules& rules, const CompH& h)
+    : ex_(std::make_unique<SU2ChainExpander>(rules, h)) {
+    ex_->prepare();
+}
+
+SU2TermCost::~SU2TermCost() = default;
+
 namespace {
 
-// One block of a term's effective operator on one side, from the block lists alone
-// (effective_blocks_su2): the stored block o (-1 for the identity), its effective bra and ket and the
-// adjoint's scale.
-struct EffB {
-    int o, bra, ket;
-    double scale;
-};
+// The chains the plan runs for one term as a unit of its own (SU2ChainExpander::expand_term, then
+// prune_chains and order_chains).
+UnitChains term_chains(const SU2ChainExpander& ex, const HTerm& t) {
+    UnitChains tp;
+    if (t.coeff == 0.0)
+        return tp;
+    ex.expand_term(t, tp);
+    prune_chains(tp);
+    order_chains(tp);
+    return tp;
+}
 
-void eff_blocks(const SymmetryRules& rules,
-                const HTerm& t,
-                const BlockSparseOp* O,
-                bool sys,
-                const std::vector<SecRange>& secs,
-                std::vector<EffB>& out) {
-    out.clear();
-    if (!O) {
-        for (int s = 0; s < static_cast<int>(secs.size()); ++s)
-            out.push_back({-1, s, s, 1.0});
-        return;
-    }
-    const bool adjoint = sys ? t.sym.trL : t.sym.trR;
-    const int two_k = sys ? t.sym.kL : t.sym.kR;
-    const bool tr = adjoint != t.hc;
-    for (int b = 0; b < static_cast<int>(O->bra.size()); ++b) {
-        const int sb = O->bra[static_cast<std::size_t>(b)], sk = O->ket[static_cast<std::size_t>(b)];
-        const double c = adjoint ? rules.c_adj(secs[static_cast<std::size_t>(sk)].q.two_sz,
-                                               secs[static_cast<std::size_t>(sb)].q.two_sz,
-                                               two_k)
-                                 : 1.0;
-        out.push_back({b, tr ? sk : sb, tr ? sb : sk, c});
-    }
+double gemm_flops(int m, int n, int k) {
+    return 2.0 * m * n * k;
 }
 
 } // namespace
 
-SU2TermCost::SU2TermCost(const SymmetryRules& rules, const CompH& h) : rules_(rules), h_(h) {
-    const int nEL = static_cast<int>(h.cbL.e.size()), nER = static_cast<int>(h.cbR.e.size());
-    psi_.assign(h.sysSecs.size(), {});
-    entL_.assign(h.sysSecs.size(), {});
-    entR_.assign(h.envSecs.size(), {});
-    in_target_.assign(static_cast<std::size_t>(nEL) * nER, 0);
-    for (int a = 0; a < nEL; ++a)
-        entL_[static_cast<std::size_t>(h.cbL.e[static_cast<std::size_t>(a)].bsec)].push_back(a);
-    for (int b = 0; b < nER; ++b)
-        entR_[static_cast<std::size_t>(h.cbR.e[static_cast<std::size_t>(b)].bsec)].push_back(b);
-    for (int a = 0; a < nEL; ++a)
-        for (int b = 0; b < nER; ++b)
-            if (in_target_su2(h.cbL.e[static_cast<std::size_t>(a)], h.cbR.e[static_cast<std::size_t>(b)], h.target)) {
-                in_target_[static_cast<std::size_t>(a) * nER + b] = 1;
-                psi_[static_cast<std::size_t>(h.cbL.e[static_cast<std::size_t>(a)].bsec)].push_back({a, b});
-            }
-}
-
-// Every GEMM the plan runs for t (SU2ChainExpander::expand, then prune_chains and order_chains) as
-// visit(flops, R block, L block), the blocks as in U1TermCost::walk. A stage-1 slot is one Ψ block
-// times one R block; the L blocks that read it are those with a nonzero chain into an output entry
-// pair of the target. Every slot has one writer, so a slot read by stage 2 only takes the order with
-// fewer flops.
-template <class Visit>
-void SU2TermCost::walk(const HTerm& t0, Visit&& visit) const {
-    if (t0.coeff == 0.0)
-        return;
-    const CompH& h = h_;
-    const int nER = static_cast<int>(h.cbR.e.size());
-    // a term without block operators reads an explicit identity on the L block
-    const bool both_id = !t0.L && !t0.R;
-    std::vector<EffB> BL, BR;
-    eff_blocks(rules_, t0, t0.L, true, h.sysSecs, BL);
-    eff_blocks(rules_, t0, t0.R, false, h.envSecs, BR);
-    const bool idL = !t0.L && !both_id, idR = !t0.R;
-    // The blocks by effective ket.
-    std::vector<std::vector<int>> lby(h.sysSecs.size()), rby(h.envSecs.size());
-    for (int x = 0; x < static_cast<int>(BL.size()); ++x)
-        lby[static_cast<std::size_t>(BL[static_cast<std::size_t>(x)].ket)].push_back(x);
-    for (int x = 0; x < static_cast<int>(BR.size()); ++x)
-        rby[static_cast<std::size_t>(BR[static_cast<std::size_t>(x)].ket)].push_back(x);
-    std::vector<int> readers;
-    for (int ls = 0; ls < static_cast<int>(h.sysSecs.size()); ++ls) {
-        const std::vector<int>& ll = lby[static_cast<std::size_t>(ls)];
-        if (ll.empty())
-            continue;
-        for (const std::array<int, 2>& pe : psi_[static_cast<std::size_t>(ls)]) {
-            const CoupledEntry& e1 = h.cbL.e[static_cast<std::size_t>(pe[0])];
-            const CoupledEntry& e2 = h.cbR.e[static_cast<std::size_t>(pe[1])];
-            for (const int ri : rby[static_cast<std::size_t>(e2.bsec)]) {
-                const EffB& R = BR[static_cast<std::size_t>(ri)];
-                readers.clear();
-                for (const int li : ll) {
-                    const EffB& L = BL[static_cast<std::size_t>(li)];
-                    bool live = false;
-                    for (const int o1i : entL_[static_cast<std::size_t>(L.bra)]) {
-                        const CoupledEntry& o1 = h.cbL.e[static_cast<std::size_t>(o1i)];
-                        for (const int o2i : entR_[static_cast<std::size_t>(R.bra)]) {
-                            if (!in_target_[static_cast<std::size_t>(o1i) * nER + o2i])
-                                continue;
-                            const CoupledEntry& o2 = h.cbR.e[static_cast<std::size_t>(o2i)];
-                            if (chain_weight_su2(rules_, h, t0, e1, e2, o1, o2, L.bra, L.ket, R.bra, R.ket) * L.scale
-                                    * R.scale
-                                != 0.0) {
-                                live = true;
-                                break;
-                            }
-                        }
-                        if (live)
-                            break;
-                    }
-                    if (live)
-                        readers.push_back(li);
-                }
-                if (readers.empty())
-                    continue;
-                const double rows = e1.len, kR = e2.len, colsU = h.envSecs[static_cast<std::size_t>(R.bra)].len;
-                const auto o1len = [&](int li) {
-                    return static_cast<double>(
-                        h.sysSecs[static_cast<std::size_t>(BL[static_cast<std::size_t>(li)].bra)].len);
-                };
-                const int lo0 = BL[static_cast<std::size_t>(readers.front())].o;
-                if (idR) { // stage 2 reads Ψ
-                    for (const int li : readers)
-                        visit(2.0 * o1len(li) * colsU * rows, -1, BL[static_cast<std::size_t>(li)].o);
-                    continue;
-                }
-                const double writer = 2.0 * rows * colsU * kR;
-                if (idL) { // the reduction reads the slot
-                    visit(writer, R.o, -1);
-                    continue;
-                }
-                double f0 = writer, f1 = 0.0;
-                for (const int li : readers) {
-                    f0 += 2.0 * o1len(li) * colsU * rows;
-                    f1 += 2.0 * o1len(li) * kR * rows + 2.0 * o1len(li) * colsU * kR;
-                }
-                if (f1 < f0) {
-                    for (const int li : readers) {
-                        visit(2.0 * o1len(li) * kR * rows, R.o, BL[static_cast<std::size_t>(li)].o);
-                        visit(2.0 * o1len(li) * colsU * kR, R.o, BL[static_cast<std::size_t>(li)].o);
-                    }
-                    continue;
-                }
-                visit(writer, R.o, lo0);
-                for (const int li : readers)
-                    visit(2.0 * o1len(li) * colsU * rows, R.o, BL[static_cast<std::size_t>(li)].o);
-            }
-        }
-    }
-}
-
 double SU2TermCost::flops(const HTerm& t) const {
+    const UnitChains tp = term_chains(*ex_, t);
     double f = 0.0;
-    walk(t, [&](double x, int, int) { f += x; });
+    for (const MatvecPlan::G1& g : tp.g1)
+        f += gemm_flops(g.rows, g.cols, g.k);
+    for (const MatvecPlan::G2& g : tp.g2)
+        f += gemm_flops(g.rows, g.cols, g.k);
     return f;
 }
 
+// Each GEMM to the S row it belongs to: a GEMM that reads a block of S to the block's bra, one that
+// reads the other operator to the row of the first GEMM that consumes its output (through a pre-sum
+// slot too), or for a stage-2 GEMM to the row of the stage-1 GEMM that wrote its input. On the R block
+// the rows of S are the output R sectors, so the GEMMs of a row are exactly those a restriction of S
+// to the row keeps.
 void SU2TermCost::s_rows(const HTerm& t, bool s_left, std::vector<double>& rows) const {
     const BlockSparseOp* S = s_left ? t.L : t.R;
     if (!S)
         return;
-    walk(t, [&](double x, int ro, int lo) {
-        const int o = s_left ? lo : ro;
-        if (o >= 0)
-            rows[static_cast<std::size_t>(S->bra[static_cast<std::size_t>(o)])] += x;
-    });
+    std::unordered_map<const double*, int> blk; // the data of a block of S → its bra
+    for (int x = 0; x < S->nblocks(); ++x)
+        blk.emplace(S->blk[static_cast<std::size_t>(x)].data().data(), S->bra[static_cast<std::size_t>(x)]);
+    const UnitChains tp = term_chains(*ex_, t);
+    const auto row_of = [&](int op) {
+        const auto it = blk.find(tp.ops[static_cast<std::size_t>(op)].host);
+        return it == blk.end() ? -1 : it->second;
+    };
+    std::unordered_map<long, int> u_row; // a U slot → its row
+    for (const MatvecPlan::G1& g : tp.g1) {
+        const int r = row_of(g.b_op);
+        if (r >= 0)
+            u_row.emplace(g.u_off, r);
+    }
+    // the pre-sum slots → their sources
+    std::unordered_map<long, std::vector<long>> pre_src;
+    for (const MatvecPlan::Red& p : tp.pre)
+        if (p.from_u)
+            pre_src[p.s_off].push_back(p.v_off);
+    // the stage-2 GEMMs; a U slot their row passes to
+    for (const MatvecPlan::G2& g : tp.g2) {
+        int r = row_of(g.a_op);
+        const auto inputs = [&]() -> std::vector<long> {
+            if (g.b_psi)
+                return {};
+            if (g.b_v) {
+                const auto it = pre_src.find(g.b_off);
+                return it == pre_src.end() ? std::vector<long>{} : it->second;
+            }
+            return {g.b_off};
+        }();
+        if (r < 0)
+            for (long u : inputs) {
+                const auto it = u_row.find(u);
+                if (it != u_row.end()) {
+                    r = it->second;
+                    break;
+                }
+            }
+        else
+            for (long u : inputs)
+                u_row.emplace(u, r); // a stage-1 GEMM on the other operator goes with its first reader
+        if (r >= 0)
+            rows[static_cast<std::size_t>(r)] += gemm_flops(g.rows, g.cols, g.k);
+    }
+    for (const MatvecPlan::G1& g : tp.g1) {
+        int r = row_of(g.b_op);
+        if (r < 0) {
+            const auto it = u_row.find(g.u_off);
+            r = it == u_row.end() ? -1 : it->second;
+        }
+        if (r >= 0)
+            rows[static_cast<std::size_t>(r)] += gemm_flops(g.rows, g.cols, g.k);
+    }
 }
 
 } // namespace compop

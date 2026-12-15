@@ -92,13 +92,13 @@ OperandCensus operand_census(const ChainExpander& ex,
                 (loc.site == OperandSite::Upload ? c.up_doubles : c.ref_doubles) += n;
             }
         };
+        std::vector<const BlockSparseOp*> os;
         for (long t = 0; t < ex.size(); ++t) {
-            const BlockSparseOp *OL = nullptr, *OR = nullptr;
-            ex.operands(t, OL, OR);
-            if (OR && seen.emplace(OR, 0).second)
-                count(OR);
-            if (OL && seen.emplace(OL, 0).second)
-                count(OL);
+            os.clear();
+            ex.operands(t, os);
+            for (const BlockSparseOp* O : os)
+                if (seen.emplace(O, 0).second)
+                    count(O);
         }
     }
     if (!c.ab_used)
@@ -113,13 +113,13 @@ OperandCensus operand_census(const ChainExpander& ex,
         }
     if (stash) {
         bool used = false;
+        std::vector<const BlockSparseOp*> os;
         for (long t = 0; t < ex.size() && !used; ++t) {
-            const BlockSparseOp *OL = nullptr, *OR = nullptr;
-            ex.operands(t, OL, OR);
-            for (const BlockSparseOp* O : {OL, OR})
-                if (O)
-                    for (int x = 0; x < O->nblocks() && !used; ++x)
-                        used = stash->has_own(operand_handle(*O, x));
+            os.clear();
+            ex.operands(t, os);
+            for (const BlockSparseOp* O : os)
+                for (int x = 0; x < O->nblocks() && !used; ++x)
+                    used = stash->has_own(operand_handle(*O, x));
         }
         for (const auto& kv : h.comp_forms) {
             if (used)

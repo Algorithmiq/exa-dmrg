@@ -48,8 +48,8 @@ public:
     // This rank's units, and the units of every rank.
     virtual long size() const = 0;
     virtual long total() const = 0;
-    // The block operators unit u reads (nullptr: the identity), for the operand census.
-    virtual void operands(long u, const BlockSparseOp*& L, const BlockSparseOp*& R) const = 0;
+    // The block operators unit u reads (identities left out), appended to out, for the operand census.
+    virtual void operands(long u, std::vector<const BlockSparseOp*>& out) const = 0;
     // The chains of unit u, with U/V offsets local to the unit; called concurrently for distinct units.
     virtual void expand(long u, UnitChains& out) const = 0;
     // The cost key of unit u (COMPOP_COST_DUMP), when the units carry keys.
@@ -105,9 +105,11 @@ public:
     long total() const override { return static_cast<long>(units_.size()); }
     // This rank's unit u.
     const Unit& unit(long u) const { return units_[static_cast<std::size_t>(lo_ + u)]; }
-    void operands(long u, const BlockSparseOp*& L, const BlockSparseOp*& R) const override {
-        L = unit(u).OL;
-        R = unit(u).OR;
+    void operands(long u, std::vector<const BlockSparseOp*>& out) const override {
+        if (unit(u).OR)
+            out.push_back(unit(u).OR);
+        if (unit(u).OL)
+            out.push_back(unit(u).OL);
     }
     // The L / R block sectors.
     const std::vector<SecRange>& Ls() const { return Ls_; }
@@ -140,46 +142,48 @@ private:
 };
 
 // The spin-adapted expansion. A chain's weight depends on the input and output coupled entries of
-// both sides (chain_weight_su2), so the units are the terms themselves: each expands into one
-// chain per (Ψ block, effective L block, effective R block, output entry pair), the weight on the
-// chain's reduction. Every chain becomes stage 1 U = Ψ · op(R block), stage 2 V = op(L block) · U
-// and a ζ-reduction σ(o1, o2) += ζ · V: the stage-1 slot is keyed by (Ψ block, output R block
-// sector), the same intermediate for every output entry that shares the R block, and the stage-2
-// slot by (output entry pair, weight), so chains into the same output with the same weight share
-// it and the weight is its ζ. Both GEMM stages run with alpha 1. A term with the identity on the
-// R block reads Ψ directly in stage 2, one with the identity on the L block reduces its stage-1
-// slot directly, and one with the identity on both blocks reads an explicit identity on the L
-// block, which the expander owns.
+// both sides (chain_weight_su2), so the chains carry their weights on the reductions: each term
+// expands into one chain per (Ψ block, effective L block, effective R block, output entry pair).
+// A unit is a run of terms with one cost key (the factor products of one coupling and their
+// transpose partners), so its terms share the stage-1 products U = Ψ · op(R block) and the stage-2
+// GEMMs of one L block. Stage 2 runs V = op(L block) · U per source, or op(L block) · Σ w · U over the
+// sources of one output entry pair (a pre-sum slot) where that takes fewer GEMMs, and the
+// reductions σ(o1, o2) += ζ · V carry the weights. Both GEMM stages run with alpha 1. A term with the
+// identity on the R block reads Ψ directly in stage 2, one with the identity on the L block reduces
+// its stage-1 slot directly, and one with the identity on both blocks reduces Ψ through a pre-sum
+// slot.
 class SU2ChainExpander final : public ChainExpander {
 public:
     // h: the bond's coupled bases and sectors; it must outlive the expander.
     SU2ChainExpander(const SymmetryRules& rules, const CompH& h);
-    // The packed layout, its lookup tables and the identity, before the first expand.
+    // The packed layout and its lookup tables, before the first expand.
     void prepare() override;
-    // The units: the terms of the list this rank owns (dist), in list order. The list must outlive
-    // the expander.
+    // The units: the terms of the list this rank owns (dist), in list order, a unit per run of one
+    // cost key. The list must outlive the expander.
     void units(const TermList& terms, const Distribution& dist);
-    // Every term of the list as a unit.
+    // Every term of the list as a unit of its own.
     void units(const TermList& terms);
-    long size() const override { return static_cast<long>(owned_.size()); }
+    long size() const override { return static_cast<long>(unit_lo_.size()) - 1; }
     long total() const override { return terms_ ? static_cast<long>(terms_->size()) : 0; }
-    void operands(long u, const BlockSparseOp*& L, const BlockSparseOp*& R) const override;
+    void operands(long u, std::vector<const BlockSparseOp*>& out) const override;
     void expand(long u, UnitChains& out) const override;
+    // The chains of one term as a unit of its own (the term cost); after prepare.
+    void expand_term(const HTerm& t, UnitChains& out) const;
     bool has_cost_keys() const override { return true; }
-    int cost_key(long u) const override {
-        return (*terms_)[static_cast<std::size_t>(owned_[static_cast<std::size_t>(u)])].cost_key;
-    }
+    int cost_key(long u) const override;
     // Over this rank's units: above one rank a partial that the solve completes.
     DotBlockVec diagonal() const override;
     void release_units() override;
 
 private:
+    void expand_terms(const std::vector<const HTerm*>& ts, UnitChains& out) const;
+
     const SymmetryRules& rules_;
     const CompH& h_;
     const TermList* terms_ = nullptr;
     std::vector<long> owned_;
+    std::vector<long> unit_lo_{0}; // unit u: owned_[unit_lo_[u], unit_lo_[u + 1])
     bool prepared_ = false;
-    BlockSparseOp identity_L_;                  // read by the plan's executors: lives as long as the plan
     std::vector<int> sig_off_;                  // (o1, o2) → packed σ offset (−1 outside the layout)
     std::vector<std::vector<int>> entL_, entR_; // coupled entries by block sector, both sides
     std::vector<char> in_target_;               // (sys entry, env entry) in the target sector

@@ -18,7 +18,9 @@
 #include <array>
 #include <map>
 #include <numeric>
+#include <set>
 #include <stdexcept>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 
@@ -62,17 +64,6 @@ void SU2ChainExpander::prepare() {
     sig_off_.assign(h.cbL.e.size() * h.cbR.e.size(), -1);
     for (const PsiLayout::Blk& b : layout_.blk)
         sig_off_[static_cast<std::size_t>(b.li) * h.cbR.e.size() + static_cast<std::size_t>(b.rj)] = b.off;
-    // the identity on the L block, for the terms whose both blocks are the identity
-    identity_L_ = BlockSparseOp{};
-    for (int s = 0; s < static_cast<int>(h.sysSecs.size()); ++s) {
-        const int n = h.sysSecs[static_cast<std::size_t>(s)].len;
-        DenseMatrix I(n, n, 0.0);
-        for (int x = 0; x < n; ++x)
-            I(x, x) = 1.0;
-        identity_L_.bra.push_back(s);
-        identity_L_.ket.push_back(s);
-        identity_L_.blk.push_back(std::move(I));
-    }
     // entries by block sector, both sides, for the chain enumeration
     entL_.assign(h.sysSecs.size(), {});
     entR_.assign(h.envSecs.size(), {});
@@ -97,16 +88,37 @@ void SU2ChainExpander::units(const TermList& terms, const Distribution& dist) {
     for (std::size_t t = 0; t < terms.size(); ++t)
         if (terms[t].owner == rank)
             owned_.push_back(static_cast<long>(t));
+    // a unit: a run of owned terms with one cost key (the factor products of one coupling, their
+    // transpose partners included)
+    unit_lo_.assign(1, 0);
+    for (std::size_t i = 1; i < owned_.size(); ++i) {
+        const int k = terms[static_cast<std::size_t>(owned_[i])].cost_key;
+        if (k < 0 || k != terms[static_cast<std::size_t>(owned_[i - 1])].cost_key)
+            unit_lo_.push_back(static_cast<long>(i));
+    }
+    unit_lo_.push_back(static_cast<long>(owned_.size()));
+    if (owned_.empty())
+        unit_lo_ = {0};
 }
 
-void SU2ChainExpander::operands(long u, const BlockSparseOp*& L, const BlockSparseOp*& R) const {
-    const HTerm& t = (*terms_)[static_cast<std::size_t>(owned_[static_cast<std::size_t>(u)])];
-    L = !t.L && !t.R ? &identity_L_ : t.L;
-    R = t.R;
+void SU2ChainExpander::operands(long u, std::vector<const BlockSparseOp*>& out) const {
+    for (long i = unit_lo_[static_cast<std::size_t>(u)]; i < unit_lo_[static_cast<std::size_t>(u) + 1]; ++i) {
+        const HTerm& t = (*terms_)[static_cast<std::size_t>(owned_[static_cast<std::size_t>(i)])];
+        if (t.R)
+            out.push_back(t.R);
+        if (t.L)
+            out.push_back(t.L);
+    }
+}
+
+int SU2ChainExpander::cost_key(long u) const {
+    return (*terms_)[static_cast<std::size_t>(owned_[static_cast<std::size_t>(unit_lo_[static_cast<std::size_t>(u)])])]
+        .cost_key;
 }
 
 void SU2ChainExpander::release_units() {
     owned_ = {};
+    unit_lo_ = {0};
     layout_ = {};
     sig_off_ = {};
     entL_ = {};
@@ -119,16 +131,33 @@ void SU2ChainExpander::units(const TermList& terms) {
     terms_ = &terms;
     owned_.resize(terms.size());
     std::iota(owned_.begin(), owned_.end(), 0L);
+    unit_lo_.resize(terms.size() + 1);
+    std::iota(unit_lo_.begin(), unit_lo_.end(), 0L);
 }
 
-// One term's chains, with U/V offsets local to the term and its operator blocks as local ids.
 void SU2ChainExpander::expand(long u, UnitChains& tp) const {
+    std::vector<const HTerm*> ts;
+    for (long i = unit_lo_[static_cast<std::size_t>(u)]; i < unit_lo_[static_cast<std::size_t>(u) + 1]; ++i)
+        ts.push_back(&(*terms_)[static_cast<std::size_t>(owned_[static_cast<std::size_t>(i)])]);
+    expand_terms(ts, tp);
+}
+
+void SU2ChainExpander::expand_term(const HTerm& t, UnitChains& tp) const {
+    expand_terms({&t}, tp);
+}
+
+// The chains of a unit's terms, with U/V offsets local to the unit and its operator blocks as local
+// ids. Stage 1 runs once per (Ψ block, R block) over all terms of the unit. Per L block and output R
+// sector (the targets and sources of one L block in one R sector form their own set) the inputs of
+// stage 2 are either read one by one — V = op(L) · U per source, every target weighting the V it
+// reads — or, where that takes fewer GEMMs, summed first: a target with several sources gets its
+// weighted sum in a pre-sum slot and one GEMM, a target with one source reads its source's V. An
+// identity on the L block reduces its sources into σ, a Ψ source (both blocks the identity) through
+// a pre-sum slot.
+void SU2ChainExpander::expand_terms(const std::vector<const HTerm*>& ts, UnitChains& tp) const {
     const CompH& h = h_;
     const std::vector<PsiLayout::Blk>& pbs = layout_.blk; // li / rj: the L / R coupled entries
     const int nER = static_cast<int>(h.cbR.e.size());
-    HTerm t = (*terms_)[static_cast<std::size_t>(owned_[static_cast<std::size_t>(u)])];
-    if (!t.L && !t.R)
-        t.L = &identity_L_; // an explicit operand: the plan has no Ψ → σ copy
     std::unordered_map<const DenseMatrix*, int> lop;
     auto opid = [&](const EffBlock& b) {
         auto it = lop.find(b.m);
@@ -139,82 +168,153 @@ void SU2ChainExpander::expand(long u, UnitChains& tp) const {
         lop.emplace(b.m, id);
         return id;
     };
-    const std::vector<EffBlock> BL = effective_blocks_su2(rules_, t, true, h.sysSecs);
-    const std::vector<EffBlock> BR = effective_blocks_su2(rules_, t, false, h.envSecs);
-    int lidx = -1; // index of the current L block in BL (part of the V slot key)
-    // stage-1 slots: (Ψ block, output R block sector) → local U offset, ~Ψ offset when Ψ-backed
-    std::map<std::pair<int, int>, long> uslot;
-    // stage-2 slots: one per product op(L block) · U slot — every output entry pair the chain
-    // reaches reads the same product, weighted on its own reduction
-    std::map<std::pair<int, long>, long> vslot; // (L block index, U slot) → local V offset
-    std::map<long, int> colorU, colorV;
-    for (int pi = 0; pi < static_cast<int>(pbs.size()); ++pi) {
-        const PsiLayout::Blk& pb = pbs[static_cast<std::size_t>(pi)];
-        const CoupledEntry& e1 = h.cbL.e[static_cast<std::size_t>(pb.li)];
-        const CoupledEntry& e2 = h.cbR.e[static_cast<std::size_t>(pb.rj)];
-        lidx = -1;
-        for (const EffBlock& L : BL) {
-            ++lidx;
-            if (L.ket != e1.bsec)
-                continue;
-            for (const EffBlock& R : BR) {
-                if (R.ket != e2.bsec)
+    // stage-1 slots: (Ψ block, R block data, transposed) → local U offset, ~Ψ offset when R is the
+    // identity
+    std::map<std::tuple<int, const DenseMatrix*, bool>, long> uslot;
+    // A source of stage 2: its U slot (or ~Ψ offset), rows and columns.
+    struct Src {
+        long uo;
+        int rows, cols;
+    };
+    // The stage-2 inputs of one L block in one R sector: (σ offset, source) → summed weight.
+    struct Group {
+        EffBlock L; // m == nullptr: the identity
+        int o1len = 0;
+        std::map<std::pair<int, long>, double> in;
+        std::map<long, Src> src;
+    };
+    std::map<std::tuple<const DenseMatrix*, bool, int>, std::size_t> gidx; // (L data, transposed, R sector)
+    std::vector<Group> groups;
+    for (const HTerm* tptr : ts) {
+        const HTerm& t = *tptr;
+        const std::vector<EffBlock> BL = effective_blocks_su2(rules_, t, true, h.sysSecs);
+        const std::vector<EffBlock> BR = effective_blocks_su2(rules_, t, false, h.envSecs);
+        for (int pi = 0; pi < static_cast<int>(pbs.size()); ++pi) {
+            const PsiLayout::Blk& pb = pbs[static_cast<std::size_t>(pi)];
+            const CoupledEntry& e1 = h.cbL.e[static_cast<std::size_t>(pb.li)];
+            const CoupledEntry& e2 = h.cbR.e[static_cast<std::size_t>(pb.rj)];
+            for (const EffBlock& L : BL) {
+                if (L.ket != e1.bsec)
                     continue;
-                const int rows = e1.len, kR = e2.len, colsU = h.envSecs[static_cast<std::size_t>(R.bra)].len;
-                for (int o1i : entL_[static_cast<std::size_t>(L.bra)]) {
-                    const CoupledEntry& o1 = h.cbL.e[static_cast<std::size_t>(o1i)];
-                    for (int o2i : entR_[static_cast<std::size_t>(R.bra)]) {
-                        const CoupledEntry& o2 = h.cbR.e[static_cast<std::size_t>(o2i)];
-                        if (!in_target_[static_cast<std::size_t>(o1i) * nER + o2i])
-                            continue;
-                        const double w = chain_weight_su2(rules_, h, t, e1, e2, o1, o2, L.bra, L.ket, R.bra, R.ket)
-                                         * L.scale * R.scale;
-                        if (w == 0.0)
-                            continue;
-                        // stage 1 (once per (Ψ block, R block)): U = Ψ · op(R)
-                        long uo;
-                        auto ui = uslot.find({pi, R.bra});
-                        if (ui != uslot.end())
-                            uo = ui->second;
-                        else if (!R.m) {
-                            uo = ~static_cast<long>(pb.off); // identity R: stage 2 reads the packed Ψ block
-                            uslot[{pi, R.bra}] = uo;
+                for (const EffBlock& R : BR) {
+                    if (R.ket != e2.bsec)
+                        continue;
+                    const int rows = e1.len, kR = e2.len, colsU = h.envSecs[static_cast<std::size_t>(R.bra)].len;
+                    for (int o1i : entL_[static_cast<std::size_t>(L.bra)]) {
+                        const CoupledEntry& o1 = h.cbL.e[static_cast<std::size_t>(o1i)];
+                        for (int o2i : entR_[static_cast<std::size_t>(R.bra)]) {
+                            const CoupledEntry& o2 = h.cbR.e[static_cast<std::size_t>(o2i)];
+                            if (!in_target_[static_cast<std::size_t>(o1i) * nER + o2i])
+                                continue;
+                            const double w = chain_weight_su2(rules_, h, t, e1, e2, o1, o2, L.bra, L.ket, R.bra, R.ket)
+                                             * L.scale * R.scale;
+                            if (w == 0.0)
+                                continue;
+                            // stage 1 (once per (Ψ block, R block)): U = Ψ · op(R)
+                            const auto [ui, fresh] = uslot.try_emplace({pi, R.m, R.tr}, 0L);
+                            if (fresh) {
+                                if (!R.m)
+                                    ui->second = ~static_cast<long>(pb.off); // stage 2 reads the packed Ψ block
+                                else {
+                                    ui->second = tp.uloc;
+                                    tp.uloc += static_cast<long>(rows) * colsU;
+                                    // op(B) = (effective R block)ᵀ: the stored block untransposed when the
+                                    // effective block is its transpose, transposed otherwise
+                                    tp.g1.push_back(
+                                        {0, rows, colsU, kR, pb.off, kR, 1.0, opid(R), R.cols, !R.tr, ui->second});
+                                }
+                            }
+                            const auto [gi, gnew] = gidx.try_emplace({L.m, L.tr, R.bra}, groups.size());
+                            if (gnew) {
+                                groups.emplace_back();
+                                groups.back().L = L;
+                                groups.back().o1len = o1.len;
+                            }
+                            Group& g = groups[gi->second];
+                            const int soff = sig_off_[static_cast<std::size_t>(o1i) * nER + o2i];
+                            g.in[{soff, ui->second}] += w;
+                            g.src.try_emplace(ui->second, Src{ui->second, rows, colsU});
                         }
-                        else {
-                            uo = tp.uloc;
-                            tp.uloc += rows * colsU;
-                            uslot[{pi, R.bra}] = uo;
-                            // op(B) = (effective R block)ᵀ: the stored block untransposed when the
-                            // effective block is its transpose, transposed otherwise
-                            tp.g1.push_back(
-                                {colorU[uo]++, rows, colsU, kR, pb.off, kR, 1.0, opid(R), R.cols, !R.tr, uo});
-                        }
-                        const bool upsi = uo < 0;
-                        const long boff = upsi ? ~uo : uo;
-                        const int soff = sig_off_[static_cast<std::size_t>(o1i) * nER + o2i];
-                        if (!L.m) {
-                            // identity L: the reduction reads the stage-1 slot (never Ψ-backed — a
-                            // both-identity term carries the explicit identity operand)
-                            tp.red.push_back({boff, soff, rows, colsU, w, true});
-                            continue;
-                        }
-                        // stage 2 (once per product): V = op(L) · U; then σ(o1, o2) += w · V
-                        const std::pair<int, long> vkey{lidx, uo};
-                        long v;
-                        auto vi = vslot.find(vkey);
-                        if (vi != vslot.end())
-                            v = vi->second;
-                        else {
-                            v = tp.vloc;
-                            tp.vloc += o1.len * colsU;
-                            vslot[vkey] = v;
-                            tp.g2.push_back(
-                                {colorV[v]++, o1.len, colsU, rows, opid(L), L.cols, L.tr, boff, v, 1.0, upsi});
-                        }
-                        tp.red.push_back({v, soff, o1.len, colsU, w, false});
                     }
                 }
             }
+        }
+    }
+    // A pre-sum slot of rows × cols with its inputs, the slot's V offset.
+    auto pre_sum = [&](const std::vector<std::pair<long, double>>& v, int rows, int cols) {
+        const long slot = tp.vloc;
+        tp.vloc += static_cast<long>(rows) * cols;
+        for (const auto& [uo, w] : v)
+            if (uo < 0)
+                tp.pre.push_back({~uo, slot, rows, cols, w, false, 0, 0, 0, 0, true});
+            else
+                tp.pre.push_back({uo, slot, rows, cols, w, true});
+        return slot;
+    };
+    for (const Group& g : groups) {
+        // the targets with their sources and weights, in σ order
+        std::map<int, std::vector<std::pair<long, double>>> by_t;
+        for (const auto& [key, w] : g.in)
+            if (w != 0.0)
+                by_t[key.first].push_back({key.second, w});
+        if (!g.L.m) { // the identity: σ += w · U; Ψ sources through a pre-sum slot
+            for (const auto& [soff, v] : by_t) {
+                std::vector<std::pair<long, double>> psi;
+                for (const auto& [uo, w] : v) {
+                    const Src& x = g.src.at(uo);
+                    if (uo >= 0)
+                        tp.red.push_back({uo, soff, x.rows, x.cols, w, true});
+                    else
+                        psi.push_back({uo, w});
+                }
+                if (!psi.empty()) {
+                    const Src& x = g.src.at(psi.front().first);
+                    tp.red.push_back({pre_sum(psi, x.rows, x.cols), soff, x.rows, x.cols, 1.0, false});
+                }
+            }
+            continue;
+        }
+        // the GEMMs either way: one per source, or one per target with several sources plus one per
+        // source of the single-source targets
+        std::set<long> single;
+        long multi = 0;
+        for (const auto& [soff, v] : by_t) {
+            if (v.size() > 1)
+                ++multi;
+            else
+                single.insert(v.front().first);
+        }
+        std::set<long> all;
+        for (const auto& [soff, v] : by_t)
+            for (const auto& x : v)
+                all.insert(x.first);
+        const bool presum = multi + static_cast<long>(single.size()) < static_cast<long>(all.size());
+        std::map<long, long> vof; // source → its V = op(L) · source
+        auto v_of = [&](long uo) {
+            const auto [it, fresh] = vof.try_emplace(uo, 0L);
+            if (fresh) {
+                const Src& x = g.src.at(uo);
+                it->second = tp.vloc;
+                tp.vloc += static_cast<long>(g.o1len) * x.cols;
+                const bool upsi = uo < 0;
+                tp.g2.push_back(
+                    {0, g.o1len, x.cols, x.rows, opid(g.L), g.L.cols, g.L.tr, upsi ? ~uo : uo, it->second, 1.0, upsi});
+            }
+            return it->second;
+        };
+        for (const auto& [soff, v] : by_t) {
+            const Src& x = g.src.at(v.front().first);
+            if (presum && v.size() > 1) {
+                const long slot = pre_sum(v, x.rows, x.cols);
+                const long vo = tp.vloc;
+                tp.vloc += static_cast<long>(g.o1len) * x.cols;
+                tp.g2.push_back(
+                    {0, g.o1len, x.cols, x.rows, opid(g.L), g.L.cols, g.L.tr, slot, vo, 1.0, false, false, 0, true});
+                tp.red.push_back({vo, soff, g.o1len, x.cols, 1.0, false});
+                continue;
+            }
+            for (const auto& [uo, w] : v)
+                tp.red.push_back({v_of(uo), soff, g.o1len, x.cols, w, false});
         }
     }
 }
