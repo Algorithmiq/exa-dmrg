@@ -69,7 +69,8 @@ set(
 )
 if(EXA_DMRG_USE_CUDA AND CMAKE_CUDA_COMPILER)
   enable_language(CUDA)
-  find_package(CUDAToolkit REQUIRED)
+  # 12.9: the first cuBLASLt with the pointer-array batch mode (backend/gpu/gemm_replay.cu).
+  find_package(CUDAToolkit 12.9 REQUIRED)
 
   # Every compile and link of a CUDA build shares one Ninja pool, so that Ninja's job count (the
   # cores this process may use, by default) never needs more memory than the build may use: an
