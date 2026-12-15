@@ -385,28 +385,27 @@ The setting
 
 </Callout>
 
-## Fused stages on the GPU [#sec-mv-fused]
+## Fused stage 2 on the GPU [#sec-mv-fused]
 
-Run as batched GEMMs, the two stages write every product into its own block of the buffer $V$,
-and the reduction then reads these blocks again and adds them into $\sigma$. The products are
-small, a few dozen rows and columns, and very many: per application of a large bond there are
-millions of them in about a hundred thousand batched calls, one per chunk, shape and lane, and
-the buffer $V$ is written and read hundreds of times the size of $\sigma$. The fused stages
-remove both. A stage is a list of output blocks, each the sum of its products: in stage 1 a slot
-of $U$ and the products that write it (their colours in order), in stage 2 a block of $\sigma$
-and every product whose result the chunk reduces into it, with the reduction's weight in its
-factor; the reductions of $U$ slots join their $\sigma$ block as weighted additions. Each block is
-cut into tiles of $64 \times 64$, and one thread block per tile adds the products of its block
-into registers on the FP64 tensor cores, the next panels of its operands copied into shared
-memory while the current ones multiply, and writes the tile once. A stage is then one kernel per
-chunk, $V$ receives only the pre-sums, and no reduction runs.
+Run as batched GEMMs, stage 2 writes every product into its own block of the buffer $V$, and
+the reduction then reads these blocks again and adds them into $\sigma$. The products are small,
+a few dozen rows and columns, and very many: per application of a large bond there are millions
+of them, and the buffer $V$ is written and read hundreds of times the size of $\sigma$. The fused
+stage 2 removes both. It is a list of output blocks of $\sigma$, each the sum of every product
+whose result the chunk reduces into it, with the reduction's weight in its factor; the reductions
+of $U$ slots and of pre-sum slots join their $\sigma$ block as weighted additions. Each block is cut
+into tiles of $64 \times 64$, and one thread block per tile adds the products of its block into
+registers on the FP64 tensor cores, the next panels of its operands copied into shared memory
+while the current ones multiply, and writes the tile once. Stage 2 is then one kernel per chunk,
+$V$ receives only the pre-sums, and no reduction runs. Stage 1 stays batched: each of its
+products has an output of its own, which the batched GEMMs compute as fast as the tile kernel.
 
 <Callout title="In the code">
 
-`tile_kernel` and its tile programs (`tile::Tile`, `tile::Prod`, `add_block`)
+`tile_kernel` and its tile programs (`tile::Tile`, `tile::Prod`)
 ([`cpp/src/compop/backend/gpu/tile_kernel.cuh`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/backend/gpu/tile_kernel.cuh))
-run the fused stages; `GpuExecutor` builds the programs of every chunk when it binds the plan
-and uses them for the applies of one column whose plan has no reduction windows (the tuning key
+run the fused stage 2; `GpuExecutor` builds the program of every chunk when it binds the plan
+and uses it for the applies of one column whose plan has no reduction windows (the tuning key
 `matvec_fused`). The applies of several columns and the matrix–vector product by cells run the
 batched GEMMs, $V$ and the reduction.
 
@@ -427,7 +426,7 @@ construction:
   in the plan.
 - The products of one colour write to different blocks, and all products of a colour are
   finished before the next colour begins. The accumulation over the chunks is sequential.
-- In the fused stages one thread block owns a tile and adds the products of its block in their
+- In the fused stage 2 one thread block owns a tile and adds the products of its block in their
   order, whatever order the tiles run in.
 
 The matrix–vector product on the GPU therefore gives the same bits in every run.
@@ -435,7 +434,7 @@ The matrix–vector product on the GPU therefore gives the same bits in every ru
 <Callout title="In the code">
 
 The reduction is `red_gather_kernel` in `GpuExecutor`, with the groups prepared by
-`reduce_runs` in the scheduler; the fused stages are `tile_kernel` ([above](#sec-mv-fused)).
+`reduce_runs` in the scheduler; the fused stage 2 is `tile_kernel` ([above](#sec-mv-fused)).
 
 </Callout>
 
@@ -633,7 +632,7 @@ terms directly and is the reference of the tests.
 | packed wavefunction | | `for_each_canonical_block`, `PsiLayout`, `match_guess` | `cpp/src/compop/matvec/comp_internal.hpp`, `cpp/src/compop/matvec/psi_layout.cpp`, `cpp/src/compop/solver/bond_solve.cpp` |
 | forming on the GPU | | `comp_S_facs`, `comp_PQ_facs`, `reduce_recipe`, `FormEntry`, `FormingSet`, `form_grouped_kernel` | `cpp/src/compop/algebra/recipe_reduce.cpp`, `cpp/src/compop/matvec/compiler.cpp`, `cpp/src/compop/backend/gpu/comp_bs.cu` |
 | reproducible reduction | | `red_gather_kernel`, `reduce_runs` | `cpp/src/compop/backend/gpu/comp_bs.cu`, `cpp/src/compop/matvec/schedule.cpp` |
-| fused stages | | `tile_kernel`, `tile::Tile`, `tile::Prod`, `add_block` | `cpp/src/compop/backend/gpu/tile_kernel.cuh`, `cpp/src/compop/backend/gpu/comp_bs.cu` |
+| fused stage 2 | | `tile_kernel`, `tile::Tile`, `tile::Prod` | `cpp/src/compop/backend/gpu/tile_kernel.cuh`, `cpp/src/compop/backend/gpu/comp_bs.cu` |
 | Davidson solver | @eq-dav-project, @eq-dav-residual, @eq-dav-correction | `davidson`, `LinearOperator`, `VectorSpace`, `make_host_space`, `make_device_space` | `cpp/src/compop/solver/davidson.cpp`, `cpp/src/compop/solver/davidson_host.cpp`, `cpp/src/compop/backend/gpu/davidson.cu` |
 | preconditioner | @eq-dav-correction | `CompMatvec::diagonal`, `U1ChainExpander::diagonal`, `SU2ChainExpander::diagonal`, `OpDiagonals` | `cpp/src/compop/heff/comp.cpp`, `cpp/src/compop/matvec/expand_u1.cpp`, `cpp/src/compop/matvec/expand_su2.cpp`, `cpp/src/compop/matvec/diagonal_internal.hpp` |
 | solve of a bond | | `bond_solve`, `BondSolveOptions`, `Matvec::agreement_figures` | `cpp/src/compop/solver/bond_solve.cpp` |

@@ -195,6 +195,7 @@ struct Device::Impl {
     };
     std::vector<FusedStep> fused;
     const Program* fused_of = nullptr;
+    int tile_min_blocks = 4, tile_carveout = -1;
 
     double* at(const Ref& r) const {
         if (r.buf < 0 || static_cast<std::size_t>(r.buf) >= buf.size())
@@ -774,7 +775,7 @@ struct Device::Impl {
         if (is == Issue::Grouped)
             issue_grouped(s, b);
         else if (is == Issue::Fused) {
-            tile::launch(fused[si].tiles, fused[si].n, fused[si].prods, s0);
+            tile::launch(fused[si].tiles, fused[si].n, fused[si].prods, s0, tile_min_blocks, tile_carveout);
             ck(cudaGetLastError(), "fused tile kernel");
         }
         else
@@ -906,6 +907,8 @@ Timing Device::run(const Program& p, const Options& o) {
         im.prepare_aux(p);
     if (o.issue == Issue::Fused)
         im.prepare_fused(p);
+    im.tile_min_blocks = o.tile_min_blocks;
+    im.tile_carveout = o.tile_carveout;
     im.single_flops = o.single_flops;
     im.lt_tuned = o.lt_tuned;
     if (o.gather_cap != im.gather_cap) {

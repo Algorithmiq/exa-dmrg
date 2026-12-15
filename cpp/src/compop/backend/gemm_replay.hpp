@@ -85,6 +85,9 @@ struct Options {
     int lt_tuned = 1;
     // Gather: the scratch per lane (doubles); a run that needs more goes in pieces.
     long gather_cap = 64L << 20;
+    // Fused: the thread blocks per SM the tile kernel's registers must allow (0: the compiler's choice)
+    // and the shared-memory carveout in percent (-1: the driver's choice).
+    int tile_min_blocks = 4, tile_carveout = -1;
 };
 
 // The cuBLASLt algorithm search over a program's run shapes.

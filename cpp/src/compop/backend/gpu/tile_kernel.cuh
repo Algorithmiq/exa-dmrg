@@ -131,8 +131,8 @@ __device__ inline PanelPtr panel_ptr(const double* base, int ld, bool depth_majo
 // BK-deep steps, the A and B panels of each step copied asynchronously into one of two shared
 // buffers while the step before multiplies out of the other; a product's alpha scales its A
 // fragments. Then the additions, and C = acc or C += acc.
-template <int BK>
-__global__ void __launch_bounds__(128) tile_kernel(const Tile* tiles, const Prod* prods) {
+template <int BK, int MinBlocks = 1>
+__global__ void __launch_bounds__(128, MinBlocks) tile_kernel(const Tile* tiles, const Prod* prods) {
     constexpr int kSt = 2, kCopies = BK / 2;
     extern __shared__ double smem[];
     double* As = smem;                  // [kSt][BK][kLd]: op(A)(m, k) at [k][m]
@@ -244,17 +244,43 @@ __global__ void __launch_bounds__(128) tile_kernel(const Tile* tiles, const Prod
             }
 }
 
-// Launches the tiles [0, n) of a tile program on stream st.
-inline void launch(const Tile* tiles, int n, const Prod* prods, cudaStream_t st) {
-    if (n <= 0)
-        return;
+// Launches the tiles [0, n) of a tile program on stream st; min_blocks: the thread blocks per SM the
+// register allocation must allow (0: the compiler's choice); carveout: the shared-memory share of the
+// SM's L1 in percent (-1: the driver's choice). Four blocks per SM cap the registers where the latency
+// of the tile's copies is hidden best: on FeMoco's bonds 1.3-1.4 times the compiler's choice, five and
+// more spill.
+template <int MinBlocks>
+inline void launch_with(const Tile* tiles, int n, const Prod* prods, cudaStream_t st, int carveout) {
     constexpr std::size_t bytes = 2 * 2 * kK * kLd * sizeof(double);
     static const bool opted = [] {
-        cudaFuncSetAttribute(tile_kernel<kK>, cudaFuncAttributeMaxDynamicSharedMemorySize, static_cast<int>(bytes));
+        cudaFuncSetAttribute(tile_kernel<kK, MinBlocks>,
+                             cudaFuncAttributeMaxDynamicSharedMemorySize,
+                             static_cast<int>(bytes));
         return true;
     }();
     (void)opted;
-    tile_kernel<kK><<<static_cast<unsigned>(n), 128, bytes, st>>>(tiles, prods);
+    if (carveout >= 0)
+        cudaFuncSetAttribute(tile_kernel<kK, MinBlocks>, cudaFuncAttributePreferredSharedMemoryCarveout, carveout);
+    tile_kernel<kK, MinBlocks><<<static_cast<unsigned>(n), 128, bytes, st>>>(tiles, prods);
+}
+inline void launch(const Tile* tiles,
+                   int n,
+                   const Prod* prods,
+                   cudaStream_t st,
+                   int min_blocks = 4,
+                   int carveout = -1) {
+    if (n <= 0)
+        return;
+    switch (min_blocks) {
+        case 4:
+            launch_with<4>(tiles, n, prods, st, carveout);
+            break;
+        case 5:
+            launch_with<5>(tiles, n, prods, st, carveout);
+            break;
+        default:
+            launch_with<1>(tiles, n, prods, st, carveout);
+    }
 }
 
 // Appends one output block (m × n at c, leading dimension ldc) to a tile program: its products and

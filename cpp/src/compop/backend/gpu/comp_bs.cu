@@ -755,15 +755,14 @@ struct GpuExecutor::Impl {
     double* d_pre_zeta = nullptr;
     int *d_pg_soff = nullptr, *d_pg_len = nullptr, *d_pg_elo = nullptr, *d_pg_ehi = nullptr, *d_pg_cpre = nullptr;
     std::vector<int> h_pg_cpre;
-    // The fused stages (matvec_fused; one column per apply, no reduction windows): per chunk the tile
-    // program of stage 1 (one block per U slot, its colours in order) and of stage 2 straight into
-    // σ (one block per σ block: every product of a V block the chunk reduces into it, with the
-    // reduction's weight, then the reductions of U slots as additions). The tiles of chunk c are
-    // [f1[c], f2[c]) and [f2[c], f1[c + 1]) of d_ft; their products index d_fp.
+    // The fused stage 2 (matvec_fused; one column per apply, no reduction windows): per chunk the tile
+    // program of stage 2 straight into σ (one block per σ block: every product of a V block the chunk
+    // reduces into it, with the reduction's weight, then the reductions of U slots and pre-sum slots as
+    // additions). The tiles of chunk c are [ft[c], ft[c + 1]) of d_ft; their products index d_fp.
     bool fused = false;
     tile::Tile* d_ft = nullptr;
     tile::Prod* d_fp = nullptr;
-    std::vector<int> f1, f2;
+    std::vector<int> ft;
 
     // The schedule pipeline runs (its entry orders dropped once bound) and the stage pointer
     // arrays bound to it, in run order.
@@ -1806,10 +1805,13 @@ void GpuExecutor::Impl::bind(const MatvecPlan& plan, const OperandRoutes& r, Exe
     // The fused stages serve applies of one column; with more columns the batched issue keeps the
     // pointer arrays.
     im.fused = compop_cfg().matvec_fused != 0 && !red_windows;
+    // Stage 1 always runs as batched GEMMs (its products have one output each, which the batched issue
+    // handles as fast as the tile kernel or faster); stage 2 keeps its pointer arrays for applies of
+    // several columns only.
     const bool batched = !im.fused || im.kcap > 1;
     std::vector<const double*> hA1, hB1, hA2, hB2;
     std::vector<double*> hC1, hC2;
-    bind_stage(false, sched.g1, sched.g1_order, &im.d_A1, &im.d_B1, &im.d_C1, 16, hA1, hB1, hC1, batched);
+    bind_stage(false, sched.g1, sched.g1_order, &im.d_A1, &im.d_B1, &im.d_C1, 16, hA1, hB1, hC1, true);
     bind_stage(true, sched.g2, sched.g2_order, &im.d_A2, &im.d_B2, &im.d_C2, 19, hA2, hB2, hC2, batched);
     im.n_g1 = static_cast<int>(sched.g1_order.size());
     im.n_g2 = static_cast<int>(sched.g2_order.size());
@@ -1871,51 +1873,11 @@ void GpuExecutor::Impl::bind(const MatvecPlan& plan, const OperandRoutes& r, Exe
         const std::size_t nck = sched.chunks.size();
         std::vector<std::vector<tile::Tile>> ctiles(nck);
         std::vector<std::vector<tile::Prod>> cprods(nck);
-        std::vector<int> c2(nck, 0); // per chunk: its first stage-2 tile in ctiles
 #pragma omp parallel for schedule(dynamic, 1)
         for (std::size_t c = 0; c < nck; ++c) {
             const ExecChunk& ck = sched.chunks[c];
             std::vector<tile::Tile>& tiles = ctiles[c];
             std::vector<tile::Prod>& prods = cprods[c];
-            // stage 1: one block per U slot, its entries (the colours of the slot) in run order
-            {
-                const int q0 = ck.g1_lo < ck.g1_hi ? sched.g1[static_cast<std::size_t>(ck.g1_lo)].lo : 0;
-                const int q1 = ck.g1_lo < ck.g1_hi ? sched.g1[static_cast<std::size_t>(ck.g1_hi) - 1].hi : 0;
-                std::unordered_map<const double*, int> id;
-                id.reserve(static_cast<std::size_t>(q1 - q0));
-                std::vector<int> blk(static_cast<std::size_t>(q1 - q0));
-                std::vector<const GemmRun*> run_of(static_cast<std::size_t>(q1 - q0));
-                std::vector<double*> c_of;
-                std::vector<std::array<int, 3>> mnl;
-                std::vector<int> beta, lo(1, 0);
-                for (int ri = ck.g1_lo; ri < ck.g1_hi; ++ri) {
-                    const GemmRun& g = sched.g1[static_cast<std::size_t>(ri)];
-                    for (int q = g.lo; q < g.hi; ++q) {
-                        double* slot = hC1[static_cast<std::size_t>(q)];
-                        const auto [it, fresh] = id.try_emplace(slot, static_cast<int>(c_of.size()));
-                        if (fresh) {
-                            c_of.push_back(slot);
-                            mnl.push_back({g.m, g.n, gemm_args(g, 1).ldc});
-                            beta.push_back(g.color == 0 ? 0 : 1);
-                            lo.push_back(0);
-                        }
-                        blk[static_cast<std::size_t>(q - q0)] = it->second;
-                        run_of[static_cast<std::size_t>(q - q0)] = &g;
-                        ++lo[static_cast<std::size_t>(it->second) + 1];
-                    }
-                }
-                for (std::size_t b = 1; b < lo.size(); ++b)
-                    lo[b] += lo[b - 1];
-                std::vector<int> fill(lo.begin(), lo.end() - 1);
-                std::vector<tile::Prod> by_block(static_cast<std::size_t>(q1 - q0));
-                for (int q = q0; q < q1; ++q) {
-                    const std::size_t i = static_cast<std::size_t>(q - q0);
-                    by_block[static_cast<std::size_t>(fill[static_cast<std::size_t>(blk[i])]++)] =
-                        prod_of(*run_of[i], false, hA1[static_cast<std::size_t>(q)], hB1[static_cast<std::size_t>(q)]);
-                }
-                cut(tiles, prods, by_block, lo, {}, std::vector<int>(lo.size(), 0), c_of, mnl, beta);
-            }
-            c2[c] = static_cast<int>(tiles.size());
             // stage 2 into σ: per V block the σ blocks the chunk reduces it into (sorted by V offset);
             // the reductions of U slots, and of V slots no stage-2 product writes (the pre-sums of terms
             // with the identity on both blocks), are additions of their σ block
@@ -2026,12 +1988,10 @@ void GpuExecutor::Impl::bind(const MatvecPlan& plan, const OperandRoutes& r, Exe
         std::vector<tile::Prod> prods;
         tiles.reserve(nt);
         prods.reserve(np);
-        im.f1.assign(nck + 1, 0);
-        im.f2.assign(nck, 0);
+        im.ft.assign(nck + 1, 0);
         for (std::size_t c = 0; c < nck; ++c) {
             const int pb = static_cast<int>(prods.size());
-            im.f1[c] = static_cast<int>(tiles.size());
-            im.f2[c] = im.f1[c] + c2[c];
+            im.ft[c] = static_cast<int>(tiles.size());
             for (tile::Tile t : ctiles[c]) {
                 t.lo += pb;
                 t.hi += pb;
@@ -2043,7 +2003,7 @@ void GpuExecutor::Impl::bind(const MatvecPlan& plan, const OperandRoutes& r, Exe
             ctiles[c] = {};
             cprods[c] = {};
         }
-        im.f1[nck] = static_cast<int>(tiles.size());
+        im.ft[nck] = static_cast<int>(tiles.size());
         im.d_ft = static_cast<tile::Tile*>(pool_get(30, std::max<std::size_t>(tiles.size(), 1) * sizeof(tile::Tile)));
         im.d_fp = static_cast<tile::Prod*>(pool_get(31, std::max<std::size_t>(prods.size(), 1) * sizeof(tile::Prod)));
         if (!tiles.empty())
@@ -2456,19 +2416,16 @@ void GpuExecutor::pipeline(int a) {
         }
         // Stage 1: U = sgn · Ψ_block · op(O^R), or sgn · op(O^L) · Ψ_block for a chain in the other
         // order. (Identity-O^R terms have no stage-1 entries — their stage-2 GEMMs read the packed Ψ
-        // directly.) Fused: one tile kernel over the chunk's U slots.
+        // directly.)
         const bool fused = im.fused && a == 1;
-        if (fused)
-            tile::launch(im.d_ft + im.f1[kc], im.f2[kc] - im.f1[kc], im.d_fp, cudaStream_t{0});
-        else
-            run_stage(im.run_schedule.g1,
-                      c.g1_lo,
-                      c.g1_hi,
-                      false,
-                      A1,
-                      im.d_B1,
-                      C1,
-                      use_graphs ? &im.graphs[2 * kc] : nullptr);
+        run_stage(im.run_schedule.g1,
+                  c.g1_lo,
+                  c.g1_hi,
+                  false,
+                  A1,
+                  im.d_B1,
+                  C1,
+                  use_graphs ? &im.graphs[2 * kc] : nullptr);
         {
             double t = prof ? mark("prof sync (stage-1 gemm)") : 0.0;
             if (prof) {
@@ -2517,7 +2474,7 @@ void GpuExecutor::pipeline(int a) {
         // other order. (Identity-O^L terms have no stage-2 entries — the reduction reads their U
         // slots directly.) Fused: one tile kernel straight into σ, the reduction included.
         if (fused)
-            tile::launch(im.d_ft + im.f2[kc], im.f1[kc + 1] - im.f2[kc], im.d_fp, cudaStream_t{0});
+            tile::launch(im.d_ft + im.ft[kc], im.ft[kc + 1] - im.ft[kc], im.d_fp, cudaStream_t{0});
         else
             run_stage(im.run_schedule.g2,
                       c.g2_lo,

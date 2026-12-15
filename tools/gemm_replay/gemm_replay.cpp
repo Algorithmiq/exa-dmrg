@@ -2145,6 +2145,18 @@ int run(int argc, char** argv) {
         const rp::Program sp = sigma_program(b, true, dropped, plain);
         if (plain) {
             q.issue = rp::Issue::Fused;
+            // the occupancy the tile kernel's registers allow, and the shared-memory carveout
+            for (const int mb : {0, 4, 5})
+                for (const int co : {-1, 100}) {
+                    q.tile_min_blocks = mb;
+                    q.tile_carveout = co;
+                    const rp::Timing t = dev.run(sp, q);
+                    char nm[96];
+                    std::snprintf(nm, sizeof nm, "fused into sigma, min blocks %d, carveout %d", mb, co);
+                    rows.push_back({nm, t.gemm_s, flops(sp), stages(t)});
+                }
+            q.tile_min_blocks = 4; // the executor's
+            q.tile_carveout = -1;
             tf = dev.run(sp, q);
             // the same with every chunk's stages as one step each, the chunks' U slots side by side:
             // what the chunking costs the fused stages
