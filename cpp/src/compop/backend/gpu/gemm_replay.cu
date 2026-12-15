@@ -17,6 +17,7 @@
 #include "compop/backend/gemm_replay.hpp"
 
 #include "compop/backend/gpu/port.hpp"
+#include "compop/backend/gpu/tile_kernel.cuh"
 
 #include <algorithm>
 #include <chrono>
@@ -185,11 +186,75 @@ struct Device::Impl {
     // Issue::Gather: per lane a scratch of gather_cap doubles.
     std::vector<double*> gscr;
     long gather_cap = 0;
+    // Issue::Fused: per step of the bound program its tiles (heaviest first) and products on the
+    // device.
+    struct FusedStep {
+        tile::Tile* tiles = nullptr;
+        tile::Prod* prods = nullptr;
+        int n = 0;
+    };
+    std::vector<FusedStep> fused;
+    const Program* fused_of = nullptr;
 
     double* at(const Ref& r) const {
         if (r.buf < 0 || static_cast<std::size_t>(r.buf) >= buf.size())
             throw std::runtime_error("replay: bad buffer id");
         return buf[static_cast<std::size_t>(r.buf)] + r.off;
+    }
+
+    void drop_fused() {
+        for (FusedStep& f : fused) {
+            cudaFree(f.tiles);
+            cudaFree(f.prods);
+        }
+        fused.clear();
+        fused_of = nullptr;
+    }
+
+    // The tile programs of the bound program: per step its output blocks (the entries with one C, in
+    // entry order, so the colours of a block add in their order), each its first entry's shape.
+    void prepare_fused(const Program& p) {
+        if (fused_of == &p)
+            return;
+        drop_fused();
+        fused.resize(p.size());
+        for (std::size_t si = 0; si < p.size(); ++si) {
+            const Step& st = p[si];
+            std::map<double*, std::size_t> seg_of;
+            std::vector<std::vector<tile::Prod>> segs;
+            std::vector<const Run*> seg_run; // the first entry's run
+            for (const Run& r : st.runs)
+                for (int e = r.lo; e < r.hi; ++e) {
+                    const std::size_t i = base[si] + static_cast<std::size_t>(e);
+                    const auto [it, fresh] = seg_of.try_emplace(hc[i], segs.size());
+                    if (fresh) {
+                        segs.emplace_back();
+                        seg_run.push_back(&r);
+                    }
+                    segs[it->second].push_back({ha[i], hbp[i], r.alpha, r.lda, r.ldb, r.ta, r.tb, r.k});
+                }
+            std::vector<double*> seg_c(segs.size());
+            for (const auto& [c, g] : seg_of)
+                seg_c[g] = c;
+            std::vector<tile::Tile> tiles;
+            std::vector<tile::Prod> prods;
+            for (std::size_t g = 0; g < segs.size(); ++g) {
+                const Run& r0 = *seg_run[g];
+                tile::add_block(tiles, prods, seg_c[g], r0.m, r0.n, r0.ldc, r0.overwrite ? 0 : 1, segs[g], {});
+            }
+            tile::order_tiles(tiles);
+            FusedStep& f = fused[si];
+            f.n = static_cast<int>(tiles.size());
+            if (!tiles.empty()) {
+                ck(cudaMalloc(&f.tiles, tiles.size() * sizeof(tile::Tile)), "malloc fused tiles");
+                ck(cudaMalloc(&f.prods, prods.size() * sizeof(tile::Prod)), "malloc fused products");
+                ck(cudaMemcpy(f.tiles, tiles.data(), tiles.size() * sizeof(tile::Tile), cudaMemcpyHostToDevice),
+                   "H2D fused tiles");
+                ck(cudaMemcpy(f.prods, prods.data(), prods.size() * sizeof(tile::Prod), cudaMemcpyHostToDevice),
+                   "H2D fused products");
+            }
+        }
+        fused_of = &p;
     }
 
     void bind(const Program& p) {
@@ -199,6 +264,7 @@ struct Device::Impl {
         if (bound == &p && bound_n == n)
             return;
         drop_aux();
+        drop_fused();
         if (n > cap) {
             cudaFree(dA);
             cudaFree(dB);
@@ -707,6 +773,10 @@ struct Device::Impl {
     void issue(const Step& s, std::size_t si, std::size_t b, Issue is) {
         if (is == Issue::Grouped)
             issue_grouped(s, b);
+        else if (is == Issue::Fused) {
+            tile::launch(fused[si].tiles, fused[si].n, fused[si].prods, s0);
+            ck(cudaGetLastError(), "fused tile kernel");
+        }
         else
             issue_lanes(s, si, b, is);
     }
@@ -804,6 +874,7 @@ Device::~Device() {
     for (double* p : im.buf)
         cudaFree(p);
     im.drop_aux();
+    im.drop_fused();
     for (std::map<LtKey, Impl::LtPlan>::iterator it = im.lt_plans.begin(); it != im.lt_plans.end(); ++it)
         if (it->second.desc)
             cublasLtMatmulDescDestroy(it->second.desc);
@@ -833,6 +904,8 @@ Timing Device::run(const Program& p, const Options& o) {
     im.bind(p);
     if (o.issue == Issue::Lt || o.issue == Issue::LtStrided || o.issue == Issue::Strided || o.issue == Issue::Gather)
         im.prepare_aux(p);
+    if (o.issue == Issue::Fused)
+        im.prepare_fused(p);
     im.single_flops = o.single_flops;
     im.lt_tuned = o.lt_tuned;
     if (o.gather_cap != im.gather_cap) {
@@ -1185,6 +1258,7 @@ void Device::exec_step(const Program& p, std::size_t s, Issue issue, int lt_tune
     run(one, o);
     impl_->bound = nullptr;
     impl_->drop_aux();
+    impl_->drop_fused();
 }
 
 void Device::exec_cutensor_step(const std::vector<BsStep>& steps, std::size_t s, bool reproducible) {

@@ -49,9 +49,9 @@ namespace {
 using compop::GemmDump;
 namespace rp = compop::replay;
 
-// The replay buffers: Ψ, U, V, the operands, the rolling window and a scratch buffer for the reads
-// of stacked variants.
-enum : int { kPsi = 0, kU, kV, kOp, kWin, kScr, kNBuf };
+// The replay buffers: Ψ, U, V, the operands, the rolling window, a scratch buffer for the reads
+// of stacked variants and σ.
+enum : int { kPsi = 0, kU, kV, kOp, kWin, kScr, kSig, kNBuf };
 
 struct Args {
     std::string file;
@@ -112,6 +112,7 @@ rp::Step schedule(std::vector<Gemm> g, int lanes, rp::Ref zero, long zero_len) {
         r.ldb = x.ldb;
         r.ldc = x.ldc;
         r.alpha = x.alpha;
+        r.overwrite = x.color == 0; // colour 0 is every slot's first writer, as in the executor
         const int idx = static_cast<int>(s.runs.size());
         r.lane = idx % std::max(1, lanes);
         r.join = idx > 0 && x.color != g[i - 1].color;
@@ -231,6 +232,7 @@ Bond load(const Args& a) {
     b.buf_len[kV] = d.head.total_V;
     b.buf_len[kOp] = op_len;
     b.buf_len[kWin] = d.head.window_doubles;
+    b.buf_len[kSig] = d.head.total_sig;
     // effective shapes from the runs
     b.g1_tb.assign(d.g1.size(), 0);
     b.g1_ld.assign(d.g1.size(), 0);
@@ -384,6 +386,54 @@ rp::Program base_program(const Bond& b) {
             }
             p.push_back(std::move(s));
         }
+    }
+    return p;
+}
+
+// Stage 2 written straight into σ (Issue::Fused): every stage-2 entry whose V block a reduction adds
+// to a σ block targets that block with the reduction's weight in its alpha (one product per target
+// when a V block feeds several), so the products of one σ block add in the tile kernel and no V or
+// reduction is left. The reductions of U slots and of Ψ and the pre-sums are no GEMMs and left out; a
+// stage-2 entry no reduction reads is dropped. pre_inputs: keep the entries that read a pre-sum slot
+// (its values are those V holds). ok is false when a reduction adds into a window of its block.
+rp::Program sigma_program(const Bond& b, bool pre_inputs, long& dropped, bool& ok) {
+    const GemmDump& d = b.d;
+    rp::Program p;
+    dropped = 0;
+    ok = true;
+    for (std::size_t c = 0; c < d.chunks.size(); ++c) {
+        std::vector<Gemm> s1, s2;
+        for (auto [e0, e1] = g1_range(d, c); e0 < e1; ++e0)
+            s1.push_back(g1_gemm(b, e0));
+        std::unordered_map<long, std::vector<std::pair<long, double>>> to; // V block → σ blocks, weights
+        for (int r = d.chunks[c].red_lo; r < d.chunks[c].red_hi; ++r) {
+            const GemmDump::RedRun& rr = d.redrun[static_cast<std::size_t>(r)];
+            for (int e = rr.lo; e < rr.hi; ++e) {
+                const GemmDump::Red& x = d.red[static_cast<std::size_t>(e)];
+                if (x.from_u)
+                    continue;
+                ok = ok && static_cast<long>(x.rows) * x.cols == rr.len;
+                to[x.v_off].push_back({rr.s_off, x.zeta});
+            }
+        }
+        for (auto [e0, e1] = g2_range(d, c); e0 < e1; ++e0) {
+            const GemmDump::G2& x = d.g2[static_cast<std::size_t>(e0)];
+            const auto it = to.find(x.v_off);
+            if (it == to.end() || (!pre_inputs && x.b_psi == 2)) {
+                ++dropped;
+                continue;
+            }
+            for (const auto& [s_off, zeta] : it->second) {
+                Gemm g = g2_gemm(b, e0);
+                g.color = 1; // every product adds into σ
+                g.alpha *= zeta;
+                g.c = {kSig, s_off};
+                s2.push_back(g);
+            }
+        }
+        // the colours of a U slot add onto its zero fill; σ is zeroed once per pass, then every chunk adds
+        p.push_back(schedule(std::move(s1), 1, {kU, 0}, d.chunks[c].u_used));
+        p.push_back(schedule(std::move(s2), 1, {kSig, 0}, c == 0 ? d.head.total_sig : 0));
     }
     return p;
 }
@@ -2044,6 +2094,73 @@ int run(int argc, char** argv) {
             std::snprintf(nm, sizeof nm, "single cublasDgemm from %.0e FLOP per GEMM, 4 lanes", thr);
             rows.push_back({nm, dev.run(base, q).best_s, fl, thr > 0 ? "smaller GEMMs batched" : "every GEMM single"});
         }
+    }
+    if (a.want("fused")) {
+        // the executor's issue with graphs, synced per stage: its GEMM time without the zero fills
+        rp::Options q = o;
+        q.issue = rp::Issue::Graph;
+        q.sync_steps = true;
+        const rp::Timing tg = dev.run(base, q);
+        rows.push_back({"batched, CUDA graph per stage, GEMM steps only", tg.gemm_s, fl, "the executor's issue"});
+        // the stage-1 and stage-2 seconds of a synced pass (the steps alternate)
+        const auto stages = [](const rp::Timing& t) {
+            double s1 = 0, s2 = 0;
+            for (std::size_t i = 0; i < t.step_s.size(); ++i)
+                (i % 2 ? s2 : s1) += t.step_s[i];
+            char c[64];
+            std::snprintf(c, sizeof c, "stage 1 %.1f ms, stage 2 %.1f ms", s1 * 1e3, s2 * 1e3);
+            return std::string(c);
+        };
+        rows.back().note += "; " + stages(tg);
+        q.issue = rp::Issue::Fused;
+        rp::Timing tf = dev.run(base, q);
+        rows.push_back({"fused: one tile kernel per stage, GEMM steps only",
+                        tf.gemm_s,
+                        fl,
+                        stages(tf) + "; " + check(rp::Issue::Fused)});
+        long dropped = 0;
+        bool plain = true;
+        const rp::Program sp = sigma_program(b, true, dropped, plain);
+        if (plain) {
+            q.issue = rp::Issue::Fused;
+            tf = dev.run(sp, q);
+            // chunk 0 against the executor's V reduced on the host (the GEMM-fed reductions only)
+            long dropped_check = 0;
+            const rp::Program sc = sigma_program(b, false, dropped_check, plain);
+            dev.exec_step(base, 0);
+            dev.exec_step(base, 1);
+            const std::vector<double> v0 = dev.read({kV, 0}, d.chunks[0].v_used);
+            std::vector<double> ref(static_cast<std::size_t>(d.head.total_sig), 0.0);
+            for (int r = d.chunks[0].red_lo; r < d.chunks[0].red_hi; ++r) {
+                const GemmDump::RedRun& rr = d.redrun[static_cast<std::size_t>(r)];
+                for (int e = rr.lo; e < rr.hi; ++e) {
+                    const GemmDump::Red& x = d.red[static_cast<std::size_t>(e)];
+                    if (!x.from_u)
+                        for (long i = 0; i < rr.len; ++i)
+                            ref[static_cast<std::size_t>(rr.s_off + i)] +=
+                                x.zeta * v0[static_cast<std::size_t>(x.v_off + i)];
+                }
+            }
+            rp::Options q1 = o;
+            q1.issue = rp::Issue::Fused;
+            q1.reps = 1;
+            const rp::Program first{sc.at(0), sc.at(1)};
+            dev.run(first, q1);
+            const std::vector<double> s0 = dev.read({kSig, 0}, d.head.total_sig);
+            char note[200];
+            std::snprintf(note,
+                          sizeof note,
+                          "no V, no reduction; %ld stage-2 GEMMs without a reader dropped; chunk-0 sigma vs the "
+                          "executor's V reduced: rel %.1e",
+                          dropped,
+                          max_rel(ref, s0));
+            rows.push_back({"fused into sigma: stage 2 per sigma block, GEMM steps only",
+                            tf.gemm_s,
+                            flops(sp),
+                            std::string(note) + "; " + stages(tf)});
+        }
+        else
+            rows.push_back({"fused into sigma", 0.0, 0.0, "skipped: the reductions are not plain"});
     }
     if (a.want("grouped")) {
         timed("grouped GEMM per colour (cublasDgemmGroupedBatched)", base, rp::Issue::Grouped, "");

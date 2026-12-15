@@ -67,8 +67,10 @@ using Program = std::vector<Step>;
 // stride is first gathered into the lane's scratch (C: written there and added onto its blocks).
 // Twins: Run::pair names the run the call issues together with this one as two groups of one
 // grouped GEMM; the other runs batched. Graph: the batched issue captured once into a CUDA graph
-// (one per step when the steps are synchronized, else one per pass) and launched per pass.
-enum class Issue { Batched, Grouped, Hybrid, Lt, Strided, LtStrided, Gather, Twins, Graph };
+// (one per step when the steps are synchronized, else one per pass) and launched per pass. Fused: one
+// tile kernel per step (backend/gpu/tile_kernel.cuh): every output block's entries summed into it in
+// entry order (the colours in their order); the outputs of a step must be disjoint or equal.
+enum class Issue { Batched, Grouped, Hybrid, Lt, Strided, LtStrided, Gather, Twins, Graph, Fused };
 
 struct Options {
     Issue issue = Issue::Batched;

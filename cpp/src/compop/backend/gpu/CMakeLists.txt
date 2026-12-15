@@ -24,6 +24,7 @@ target_sources(
       FILES
         internal.cuh
         port.hpp
+        tile_kernel.cuh
         util.hpp
 )
 target_link_libraries(

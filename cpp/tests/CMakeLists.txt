@@ -915,6 +915,18 @@ add_test(
   COMMAND
     test_compop_gpu ${PROJECT_SOURCE_DIR}/tests/data/n2_sto3g.fcidump
 )
+# The same with the batched GEMMs, V and the reduction (the fused stages off).
+add_test(
+  NAME compop_gpu_batched
+  COMMAND
+    test_compop_gpu ${PROJECT_SOURCE_DIR}/tests/data/n2_sto3g.fcidump
+)
+set_tests_properties(
+  compop_gpu_batched
+  PROPERTIES
+    ENVIRONMENT
+      "COMPOP_MATVEC_FUSED=0"
+)
 
 # The GPU grow (fused form + project) against the CPU grow, and the device S/H formers against the
 # host factor builds.
@@ -1723,6 +1735,7 @@ set_tests_properties(
   compop_sweep_mpi2
   compop_ooc_mpi2
   compop_gpu
+  compop_gpu_batched
   compop_gpu_renorm
   gpu_resident
   compop_rdm_gpu
