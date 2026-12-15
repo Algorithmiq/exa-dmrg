@@ -112,6 +112,9 @@ struct MatvecOpIn {
 // The result of estimate_matvec_op: what the matvec forms and what it uploads into d_op.
 struct MatvecOpShape {
     std::size_t formed = 0, upload = 0; // doubles
+    // with the fine forming (Config::cd_fine) under row boxes, the rows of the grid row's formed blocks this rank
+    // forms beside the stream: about one share of the formed P/Q dot extension (doubles)
+    std::size_t fine = 0;
 };
 MatvecOpShape estimate_matvec_op(const RunContext& run, const MatvecOpIn& in);
 

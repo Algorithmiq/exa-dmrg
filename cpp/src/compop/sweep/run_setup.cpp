@@ -152,10 +152,23 @@ std::unique_ptr<RunEnv> make_run_context(const FCIDUMP& fd, int n_sweeps, const 
                                    "the matvec by cells");
     if (opts.cfg.dist2d != 0 && sym.kind == SymMode::SU2)
         throw std::runtime_error("[compop] 2D distribution: the U(1) runs have it; a sym=\"su2\" run is 1D");
-    if (opts.cfg.slot_panels != 0 && opts.cfg.dist2d == 2 && comm.size > 1
-        && (opts.cfg.grow_panels == 0 || opts.cfg.s_rows == 0))
+    // the S of both blocks by rows: by the growth's panels, or by the row tiles of its S′ parts
+    const bool s_by_rows =
+        opts.cfg.s_rows != 0 && (opts.cfg.grow_panels != 0 || (opts.cfg.grow_s_mv == 1 && opts.cfg.grow_s_rs != 0));
+    if (opts.cfg.slot_panels != 0 && opts.cfg.dist2d == 2 && comm.size > 1 && !s_by_rows)
         throw std::runtime_error("[compop] slot_panels: the one-index keys on their slots read the S of both blocks by "
-                                 "rows; it needs grow_panels and s_rows");
+                                 "rows; it needs s_rows, with grow_panels or with the grown S from the matvec's S′ "
+                                 "(grow_s_mv = 1, grow_s_rs = 1)");
+    if (opts.cfg.s_panels != 0 && opts.cfg.slot_panels != 0 && opts.cfg.dist2d == 2 && comm.size > 1
+        && opts.cfg.grow_panels == 0)
+        throw std::runtime_error("[compop] s_panels: the growth projects the S of a block from the matvec's S′ of its "
+                                 "half, which s_panels holds only as the panels of the boxes; it needs grow_panels");
+    if (opts.cfg.grow_box > 1 && opts.cfg.grow_panels != 0)
+        throw std::runtime_error("[compop] grow_box: the growth by panels projects every key on every rank; grow_box "
+                                 "needs grow_panels = 0");
+    if (opts.cfg.h_cols != 0 && opts.cfg.h_sum == 0)
+        throw std::runtime_error("[compop] h_cols: the factors by columns are those of H summed before projecting; it "
+                                 "needs h_sum");
     if (opts.cfg.dist2d_ranges < 0 || opts.cfg.dist2d_ranges > 2)
         throw std::runtime_error("[compop] dist2d_ranges = " + std::to_string(opts.cfg.dist2d_ranges)
                                  + ": 0 for whole sectors, 1 for row ranges of the heavy sectors, 2 for row "
@@ -169,7 +182,7 @@ std::unique_ptr<RunEnv> make_run_context(const FCIDUMP& fd, int n_sweeps, const 
                                         : env->dist1d.emplace(sym, comm);
     dist.install(fd.norb, opts.cfg.owner_s_weight);
     if (opts.cfg.dist2d == 2)
-        dist.set_box_shape(opts.cfg.mv_box_k, opts.cfg.mv_box_j);
+        dist.set_box_shape(opts.cfg.mv_box_k, opts.cfg.mv_box_j, opts.cfg.mv_box_adj != 0);
     // The device: selected before the first CUDA call of the process (the cuBLAS handle and the
     // device pools pin the then-current device, see backend/device.hpp), and checked on every rank
     // before the NCCL bootstrap below.

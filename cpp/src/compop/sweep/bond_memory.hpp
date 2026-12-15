@@ -59,6 +59,8 @@ struct BondBlocksIn {
     std::size_t ab_panel_held = 0, ab_panel_sent = 0;
     // with s_panels: the normal side's S′ panels this rank holds (doubles, forecast_s_panels)
     std::size_t s_panels = 0;
+    // with S held by row tiles: this rank's windows of the S keys of the dots (doubles, forecast_s_tiles)
+    std::size_t s_tiles = 0;
     long forming_budget = 0;        // the P/Q forming chunk budget (doubles)
     long pq_slab = 0;               // the P/Q forming slab budget (doubles, np > 1)
     long comps_slab = 0;            // the comp-S slab budget (doubles)
@@ -68,6 +70,10 @@ struct BondBlocksIn {
     bool comps_device = false;      // the comp-S is formed on the device before the matvec
     std::size_t comps_download = 0; // what that forming downloads on one rank (doubles)
 };
+// With S held by row tiles: the windows rank holds of the S keys of the dots of bond b on a chain of K sites
+// between L and R (the S of orbital b in L, of b + 1 in R; doubles), on the device from the build through the
+// solve.
+std::size_t forecast_s_tiles(const RunContext& run, const BlockShape& L, const BlockShape& R, int b, int K, int rank);
 // Adds those sets to f for the bond between the blocks L and R (empty: the vacuum).
 void forecast_bond_blocks(const RunContext& run,
                           const BlockShape& L,
@@ -99,7 +105,7 @@ struct GrowIn {
     bool s_from_mv = false;      // the grown S comes from the matvec's S' (grow_s_mv): H alone is completed
     std::size_t kept_s = 0;      // this rank's kept S' (doubles), held from the matvec to the grow
     bool s_split = false;        // the kept S' is split into parts over the ranks
-    bool panels = false;         // the growth by panels (Config::grow_panels): no stash, rows of every source
+    bool panels = false;         // the growth by panels (Config::grow_panels): the rows its panel reads
 };
 // Adds the grow's sets to f; ext_x and ext_y are the orbitals outside X and Y.
 void forecast_grow(const RunContext& run,

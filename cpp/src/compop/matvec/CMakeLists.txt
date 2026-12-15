@@ -15,6 +15,7 @@ target_sources(
     plan_hash.cpp
     psi_layout.cpp
     reach.cpp
+    row_forming.cpp
     schedule.cpp
     term_cost.cpp
     windows.cpp

@@ -31,6 +31,7 @@
 // Runtime: types and constants.
 #define cudaError_t                       hipError_t
 #define cudaSuccess                       hipSuccess
+#define cudaErrorMemoryAllocation         hipErrorOutOfMemory
 #define cudaStream_t                      hipStream_t
 #define cudaEvent_t                       hipEvent_t
 #define cudaStreamNonBlocking             hipStreamNonBlocking
@@ -105,13 +106,18 @@
 #define cublasDnrm2           hipblasDnrm2
 
 // Dense solver. The fill mode is used by the eigensolver only, so it maps to hipSOLVER's.
-#define cusolverDnHandle_t          hipsolverDnHandle_t
-#define CUSOLVER_STATUS_SUCCESS     HIPSOLVER_STATUS_SUCCESS
-#define CUSOLVER_EIG_MODE_VECTOR    HIPSOLVER_EIG_MODE_VECTOR
-#define CUBLAS_FILL_MODE_UPPER      HIPSOLVER_FILL_MODE_UPPER
-#define cusolverDnCreate            hipsolverDnCreate
-#define cusolverDnDsyevd_bufferSize hipsolverDnDsyevd_bufferSize
-#define cusolverDnDsyevd            hipsolverDnDsyevd
+#define cusolverStatus_t              hipsolverStatus_t
+#define cusolverDnHandle_t            hipsolverDnHandle_t
+#define cusolverDnParams_t            hipsolverDnParams_t
+#define CUSOLVER_STATUS_SUCCESS       HIPSOLVER_STATUS_SUCCESS
+#define CUSOLVER_STATUS_INVALID_VALUE HIPSOLVER_STATUS_INVALID_VALUE
+#define CUSOLVER_EIG_MODE_VECTOR      HIPSOLVER_EIG_MODE_VECTOR
+#define CUBLAS_FILL_MODE_UPPER        HIPSOLVER_FILL_MODE_UPPER
+#define CUDA_R_64F                    HIP_R_64F
+#define cusolverDnCreate              hipsolverDnCreate
+#define cusolverDnCreateParams        hipsolverDnCreateParams
+#define cusolverDnXsyevd_bufferSize   hipsolverDnXsyevd_bufferSize
+#define cusolverDnXsyevd              hipsolverDnXsyevd
 
 #else
 

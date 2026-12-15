@@ -109,25 +109,29 @@ inline std::vector<std::vector<long long>> bond_key_rows(const Distribution& dis
 
 // The box of a bond: `want` when every grid row that holds keys holds at least as many as the box has
 // slots, else the smallest box that gives every slot a key: more panels of the complementary side
-// first, then of the normal side. A row without keys of the bond idles in any box.
-inline BoxShape bond_box(const BoxShape& want, int cols, const std::vector<std::vector<long long>>& rows) {
+// first, then of the normal side; with `adj` a box takes two halves where its slots split (make_box).
+// A row without keys of the bond idles in any box.
+inline BoxShape bond_box(const BoxShape& want,
+                         int cols,
+                         const std::vector<std::vector<long long>>& rows,
+                         bool adj = false) {
     std::size_t fewest = static_cast<std::size_t>(-1);
     for (const std::vector<long long>& v : rows)
         if (!v.empty())
             fewest = std::min(fewest, v.size());
     const auto fits = [&](int k, int j) {
-        return k * j <= cols && cols % (k * j) == 0 && static_cast<std::size_t>(cols / (k * j)) <= fewest;
+        return k * j <= cols && cols % (k * j) == 0 && static_cast<std::size_t>(make_box(k, j, cols, adj).p) <= fewest;
     };
     if (fits(want.k, want.j))
         return want;
     for (int j = want.j + 1; j * want.k <= cols; ++j)
         if (fits(want.k, j))
-            return {want.k, j, cols / (want.k * j)};
+            return make_box(want.k, j, cols, adj);
     for (int k = want.k + 1; k <= cols; ++k)
         for (int j = 1; k * j <= cols; ++j)
             if (fits(k, j))
-                return {k, j, cols / (k * j)};
-    return {want.k, cols / want.k, 1};
+                return make_box(k, j, cols, adj);
+    return make_box(want.k, cols / want.k, cols, false);
 }
 
 // The slots of a bond's keys in the row boxes of `slots` slots per row: in every grid row its pair keys

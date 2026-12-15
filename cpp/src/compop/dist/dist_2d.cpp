@@ -406,6 +406,27 @@ CellCut Distribution::cell_cut(const std::vector<int>& rows) const {
     return cut;
 }
 
+CellCut Distribution::fine_cut(const std::vector<int>& rows) const {
+    const BoxShape& box = box_shape();
+    CellCut cut = cell_cut(rows);
+    if (!box.on())
+        return cut;
+    const long parts = static_cast<long>(box.k) * box.p * box.h;
+    for (int c = 0; c < static_cast<int>(cut.size()); ++c) {
+        const long m = (static_cast<long>(box.h_of(c)) * box.k + box.k_of(c)) * box.p + box.slot_of(c);
+        std::vector<RowRange> mine;
+        for (const RowRange& r : cut[static_cast<std::size_t>(c)]) {
+            const long len = r.hi - r.lo;
+            const int lo = r.lo + static_cast<int>(len * m / parts),
+                      hi = r.lo + static_cast<int>(len * (m + 1) / parts);
+            if (hi > lo)
+                mine.push_back({r.sector, lo, hi});
+        }
+        cut[static_cast<std::size_t>(c)] = std::move(mine);
+    }
+    return cut;
+}
+
 void Distribution::set_bond_pair_rows(const std::vector<std::vector<long long>>& rows) const {
     bond_pair_slots_ = deal_pair_slots(rows, box_shape().p);
 }
@@ -418,7 +439,7 @@ int Distribution::bond_pair_slot(int mi, int mj) const {
     return static_cast<int>(key % std::max(box_shape().p, 1));
 }
 
-void Distribution::set_box_shape(int k, int j) {
+void Distribution::set_box_shape(int k, int j, bool adj) {
     const int cols = grid().cols;
     if (k < 1 || j < 0)
         throw std::runtime_error("[compop] mv_box_k = " + std::to_string(k) + ", mv_box_j = " + std::to_string(j)
@@ -428,7 +449,7 @@ void Distribution::set_box_shape(int k, int j) {
     if (j < 1 || cols % (k * j) != 0)
         throw std::runtime_error("[compop] row boxes " + std::to_string(k) + " x " + std::to_string(j)
                                  + " do not divide the " + std::to_string(cols) + " columns of the grid");
-    box_ = {k, j, cols / (k * j)};
+    box_ = make_box(k, j, cols, adj);
     bond_box_set_ = false;
 }
 

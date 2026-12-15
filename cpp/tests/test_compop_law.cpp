@@ -16,7 +16,10 @@
 // (names every rank has, names some ranks lack, a name passed twice, no names at all), the wire
 // model of the collective ledger, the law counters, the memory ledger's interval peaks, and the
 // report of a sweep with law_report on, whose reduced figures must equal the sums, minima and
-// maxima of the ranks' own figures and cover the sweep alone on every rank.
+// maxima of the ranks' own figures and cover the sweep alone on every rank. And the device all-to-all through the
+// host, whose pinned staging is bounded: parts of uneven lengths through a staging of a few doubles per round
+// (many rounds) and of the default bound, on the default stream and on the collective lane, arrive exactly, and the
+// staging grows by at most one round's parts per side.
 //
 // Usage: test_compop_law <fcidump>   (any number of ranks)
 
@@ -28,8 +31,11 @@
 #include <string>
 #include <vector>
 
+#include "compop/backend/gpu_runtime.hpp"
 #include "compop/backend/memory.hpp"
+#include "compop/backend/transfer.hpp"
 #include "compop/comm/commledger.hpp"
+#include "compop/comm/device_coll.hpp"
 #include "compop/comm/mpi.hpp"
 #include "compop/comm/rank_stats.hpp"
 #include "compop/core/fcidump.hpp"
@@ -234,6 +240,56 @@ void sweep_report(const FCIDUMP& fd, int dist2d, int cols, const char* what) {
 
 } // namespace
 
+void staged_rounds() {
+    const Comm& c = compop_mpi();
+    const int np = c.size, me = c.rank;
+    if (np < 2 || !gpu_available())
+        return;
+    // rank p sends rank q (q + 1)·(p + 2) + 3p doubles, its i-th 1000p + q + i·1e-6
+    const auto n_of = [](int p, int q) { return static_cast<std::size_t>((q + 1) * (p + 2) + 3 * p); };
+    const std::size_t up = static_cast<std::size_t>(np);
+    std::vector<std::size_t> so(up), sn(up), ro(up), rn(up);
+    std::size_t sa = 0, ra = 0;
+    for (int q = 0; q < np; ++q) {
+        const std::size_t i = static_cast<std::size_t>(q);
+        so[i] = sa;
+        sn[i] = n_of(me, q);
+        sa += sn[i];
+        ro[i] = ra;
+        rn[i] = n_of(q, me);
+        ra += rn[i];
+    }
+    std::vector<double> send(sa), want(ra), got(ra);
+    for (int q = 0; q < np; ++q) {
+        const std::size_t i = static_cast<std::size_t>(q);
+        for (std::size_t k = 0; k < sn[i]; ++k)
+            send[so[i] + k] = 1000.0 * me + q + static_cast<double>(k) * 1e-6;
+        for (std::size_t k = 0; k < rn[i]; ++k)
+            want[ro[i] + k] = 1000.0 * q + me + static_cast<double>(k) * 1e-6;
+    }
+    double* d_send = gpu_region_scratch_slot(sa, 0);
+    double* d_recv = gpu_region_scratch_slot(ra, 1);
+    const std::size_t round = 5;
+    for (const std::size_t cap : {round, std::size_t{0}})
+        for (const bool lane : {false, true}) {
+            gpu_set_a2a_stage_doubles(cap);
+            gpu_region_upload(d_send, send.data(), sa);
+            std::vector<double> zero(ra, 0.0);
+            gpu_region_upload(d_recv, zero.data(), ra);
+            const std::size_t pinned0 = mem_ledger_get(MemTag::Staging, MemKind::Pinned).now;
+            gpu_alltoallv_region_mpi(d_send, so, sn, d_recv, ro, rn, c, lane);
+            gpu_region_download(got.data(), d_recv, ra);
+            check(got == want,
+                  std::string("staged all-to-all: the parts differ (") + (cap ? "rounds of 5" : "one round")
+                      + (lane ? ", on the lane)" : ")"));
+            if (cap) // the staging holds at most one round's parts per side
+                check(
+                    mem_ledger_get(MemTag::Staging, MemKind::Pinned).now <= pinned0 + 2 * (round + up) * sizeof(double),
+                    "staged all-to-all: the staging outgrew one round");
+        }
+    gpu_set_a2a_stage_doubles(0);
+}
+
 int main(int argc, char** argv) {
     if (argc < 2) {
         std::fprintf(stderr, "usage: test_compop_law <fcidump>\n");
@@ -247,6 +303,7 @@ int main(int argc, char** argv) {
     sweep_report(fd, 0, 0, "1D");
     if (np >= 2 && np % 2 == 0)
         sweep_report(fd, 2, 2, "cells, two columns");
+    staged_rounds(); // after a run, which put every rank on its device
     int fail = g_fail;
     compop_allreduce_max(fail);
     if (compop_mpi().root())

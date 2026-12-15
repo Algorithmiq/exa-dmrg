@@ -101,18 +101,33 @@ struct Grid {
 };
 
 // The row boxes of the matvec by cells (Config::mv_box_k, mv_box_j): the P_c ranks of a grid row as
-// k × j × p, column c = (j_c · k + k_c) · p + π_c. Rank (k_c, j_c, π_c) applies the terms of slot π_c's
-// keys to the box of panel k_c of the normal side's index of Ψ (rows of the normal block, which the
-// product contracts) and panel j_c of the complementary side's (rows of the complementary
-// operators, which it writes). Today's cells are (1, P_c, 1).
+// k × j × p × h, column c = ((h_c · j + j_c) · k + k_c) · p + π_c. Rank (k_c, j_c, π_c) applies the terms
+// of slot π_c's keys to the box of panel k_c of the normal side's index of Ψ (rows of the normal block,
+// which the product contracts) and panel j_c of the complementary side's (rows of the complementary
+// operators, which it writes). With two halves (h = 2, Config::mv_box_adj) the ranks of h_c = 0 apply
+// the slot's terms and those of h_c = 1 their adjoints, in the transposed box (reading Ψ[:, J], writing
+// σ[K, :]); with one half a rank applies both. Today's cells are (1, P_c, 1, 1).
 struct BoxShape {
-    int k = 1, j = 1, p = 1;
-    // Whether the shape differs from the cells': a panel or a slot of more than one.
-    bool on() const { return k > 1 || p > 1; }
+    int k = 1, j = 1, p = 1, h = 1;
+    // Whether the shape differs from the cells': a panel, a slot or a half of more than one.
+    bool on() const { return k > 1 || p > 1 || h > 1; }
     int k_of(int col) const { return (col / p) % k; }
-    int j_of(int col) const { return col / (p * k); }
+    int j_of(int col) const { return (col / (p * k)) % j; }
     int slot_of(int col) const { return col % p; }
+    int h_of(int col) const { return col / (p * k * j); }
+    // The column of the same panels and slot in half hh.
+    int col_in_half(int col, int hh) const { return col % (p * k * j) + hh * p * k * j; }
 };
+
+// The row box of k × j panels on a grid row of `cols` columns: the rest slots, and with `adj` two halves
+// for the terms and their adjoints when there is more than one panel J and the slots split evenly; else
+// one half, the adjoints in the transposed box with their terms. k · j must divide cols.
+inline BoxShape make_box(int k, int j, int cols, bool adj) {
+    const int slots = cols / (k * j);
+    if (adj && j > 1 && slots % 2 == 0)
+        return {k, j, slots / 2, 2};
+    return {k, j, slots, 1};
+}
 
 // The windows of a normal-side operator block (rows × cols: the lengths of its bra and ket sectors) that
 // panel k of a row box holds, each {first row, first column, rows, columns}: its columns K(ket), part k
@@ -228,6 +243,10 @@ public:
     CellCut cell_cut(const std::vector<int>& rows) const;
     // The same cut over `cols` columns instead of the grid's.
     CellCut cell_cut(const std::vector<int>& rows, int cols) const;
+    // The fine cut of the bond's row boxes: every range of a column's panel (cell_cut) split into the box's k · p · h
+    // parts of equal rows, the column taking part (h_c · k + k_c) · p + π_c, so the columns of panel j share its rows
+    // without overlap. Without a box on: cell_cut.
+    CellCut fine_cut(const std::vector<int>& rows) const;
     // The row weights of the bond's complementary block, set at the bond's start (the same on every rank).
     void set_cell_weights(std::vector<int> rows, std::vector<double> weight) const;
     // The row boxes of the matvec by cells, of this bond (set_bond_box) or as the run asked; with a
@@ -241,8 +260,9 @@ public:
         bond_box_set_ = true;
     }
     // Sets the shape from the panels of the normal side (k) and of the complementary side (j, 0: the
-    // columns over k); throws on every rank when k · j does not divide the columns.
-    void set_box_shape(int k, int j);
+    // columns over k), with the adjoints on a half of their own where the slots allow (adj, make_box);
+    // throws on every rank when k · j does not divide the columns.
+    void set_box_shape(int k, int j, bool adj = false);
     // The pair keys of the bond's row boxes, set after its box (set_bond_box): per grid row its pair
     // indices (compop_pair_index), ascending (bond_key_rows), dealt to the box's slots by
     // deal_pair_slots. Empty: none. The same on every rank.

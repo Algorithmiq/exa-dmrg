@@ -20,7 +20,8 @@
 // back bit for bit, a gather of the parts is the whole vector, the jitter of the slices is the jitter
 // of the whole vector, sent blocks add up; runs with the vector distributed after the solve agree
 // with whole ones (one and two roots, noise, in and out of core), and the decimation's all-gather of
-// the owners' parts gives the same bits as the sum of padded buffers.
+// the owners' parts gives the same bits as the sum of padded buffers. The device all-to-alls split
+// pairs above the MPI count into pieces.
 //
 // Usage: test_compop_psi_dist [<fcidump> <reference energy> [<truncated fcidump>]]   (any rank count)
 
@@ -37,6 +38,10 @@
 #include <string>
 #include <vector>
 
+#include "compop/backend/gpu_runtime.hpp"
+#include "compop/backend/transfer.hpp"
+#include "compop/comm/device_coll.hpp"
+#include "compop/comm/gpu_layout.hpp"
 #include "compop/comm/mpi.hpp"
 #include "compop/core/blockvec.hpp"
 #include "compop/core/fcidump.hpp"
@@ -186,6 +191,52 @@ void qgroup_round_trip() {
         for (std::size_t j = 0; j < static_cast<std::size_t>(Q.total); ++j)
             back = back && Y[l.pos(i, j)] == X[l.pos(i, j)];
     CHECK(back);
+}
+
+// The device all-to-alls with every pair's count and offset above the MPI count: the staged paths (the
+// default stream's copies and the collective lane's) and the transport of the communicator send the
+// pairs in pieces and deliver what the pairs hold.
+void device_alltoallv_in_pieces() {
+    if (!gpu_available())
+        return;
+    // a card per rank, as a run selects it, and the device collectives
+    compop_gpu_setup(kGpuDeviceAuto, true, true);
+    compop_nccl_bootstrap();
+    const Comm& c = compop_mpi();
+    const std::size_t up = static_cast<std::size_t>(c.size);
+    std::vector<std::size_t> so(up), sn(up), ro(up), rn(up);
+    std::size_t ns = 0, nr = 0;
+    for (std::size_t p = 0; p < up; ++p) {
+        sn[p] = (static_cast<std::size_t>(c.rank) + p) % 5 + 3;
+        rn[p] = (p + static_cast<std::size_t>(c.rank)) % 5 + 3;
+        so[p] = ns;
+        ro[p] = nr;
+        ns += sn[p];
+        nr += rn[p];
+    }
+    std::vector<double> out(ns), want(nr);
+    for (std::size_t p = 0; p < up; ++p) {
+        for (std::size_t j = 0; j < sn[p]; ++j)
+            out[so[p] + j] = c.rank * 1000.0 + static_cast<double>(p) * 10.0 + static_cast<double>(j);
+        for (std::size_t j = 0; j < rn[p]; ++j)
+            want[ro[p] + j] = static_cast<double>(p) * 1000.0 + c.rank * 10.0 + static_cast<double>(j);
+    }
+    double* d_send = gpu_region_scratch_slot(ns, 0);
+    double* d_recv = gpu_region_scratch_slot(nr, 1);
+    gpu_region_upload(d_send, out.data(), ns);
+    for (int path = 0; path < 3; ++path) {
+        gpu_region_zero(d_recv, nr);
+        compop_set_mpi_count_max(2);
+        if (path < 2)
+            gpu_alltoallv_region_mpi(d_send, so, sn, d_recv, ro, rn, c, /*on_lane=*/path == 1);
+        else
+            gpu_alltoallv_region(d_send, so, sn, d_recv, ro, rn, c);
+        compop_set_mpi_count_max(0);
+        std::vector<double> in(nr);
+        gpu_region_download(in.data(), d_recv, nr);
+        CHECK(in == want);
+    }
+    gpu_region_scratch_trim(0);
 }
 
 // The block collectives in pieces of 3 doubles against one call: integer values, so the sums are
@@ -548,6 +599,9 @@ int main(int argc, char** argv) {
     if (root)
         std::printf("block collectives in pieces (%d ranks)\n", compop_mpi().size);
     collectives_in_pieces();
+    if (root)
+        std::printf("device all-to-alls in pieces\n");
+    device_alltoallv_in_pieces();
     if (root)
         std::printf("distributed vector moves\n");
     parts_round_trip();

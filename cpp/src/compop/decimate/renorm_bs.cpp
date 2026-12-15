@@ -20,6 +20,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <exception>
 #include <limits>
 #include <map>
 #include <memory>
@@ -335,6 +336,125 @@ BlockC iso_view(const BlockC& c, const std::vector<char>* want, const Comm& comm
     return v;
 }
 
+// The eigensolver tiers of the decimation. The device sectors are solved one after the other on the
+// device's thread, beside the sector-parallel loop of 1-thread host eighs. The host sectors from
+// 512 up run before, one after the other with the process's threads inside LAPACK. The device
+// eigensolver keeps the host's ascending order and column convention but rotates degenerate
+// subspaces differently; a sector it reports a failure on is solved on the host.
+EighTier eigh_tier(const Config& cfg, int d, bool device) {
+    const int dev_dim = cfg.gpu_eigh == 1 ? 64 : cfg.gpu_eigh_dim; // 1 = force (A/B + tests)
+    if (device && ((cfg.gpu_eigh != 0 && d >= dev_dim) || d > eigh_host_max_dim()))
+        return EighTier::Device;
+    return d >= 512 ? EighTier::HostWide : EighTier::HostSmall;
+}
+
+std::vector<std::vector<double>> iso_pieces(const BlockC& c, const std::vector<IsoPiece>& want, const Comm& comm) {
+    const auto pack = [&c](const IsoPiece& p, double* out) {
+        const DenseMatrix& m = c.slice[static_cast<std::size_t>(p.slice)].blk[static_cast<std::size_t>(p.block)];
+        const std::size_t w = static_cast<std::size_t>(p.c1 - p.c0);
+        for (int r = p.r0; r < p.r1; ++r)
+            std::copy(m.data().begin() + static_cast<std::ptrdiff_t>(static_cast<long>(r) * m.cols() + p.c0),
+                      m.data().begin() + static_cast<std::ptrdiff_t>(static_cast<long>(r) * m.cols() + p.c1),
+                      out + static_cast<std::size_t>(r - p.r0) * w);
+    };
+    const auto size = [](const IsoPiece& p) {
+        return static_cast<std::size_t>(p.r1 - p.r0) * static_cast<std::size_t>(p.c1 - p.c0);
+    };
+    std::vector<std::vector<double>> got(want.size());
+    for (std::size_t i = 0; i < want.size(); ++i)
+        got[i].resize(size(want[i]));
+    const int me = comm.rank;
+    const auto owner = [&](const IsoPiece& p) {
+        if (!c.part())
+            return me;
+        const BlockSparseOp& sl = c.slice[static_cast<std::size_t>(p.slice)];
+        return c.keptOwner[static_cast<std::size_t>(sl.ket[static_cast<std::size_t>(p.block)])];
+    };
+    for (std::size_t i = 0; i < want.size(); ++i)
+        if (owner(want[i]) == me)
+            pack(want[i], got[i].data());
+    if (!c.part())
+        return got;
+    CProfScope _f("iso/fetch");
+    const std::size_t up = static_cast<std::size_t>(comm.size);
+    // per owner the pieces asked of it, six numbers each, in want order
+    std::vector<std::vector<std::size_t>> asked(up);
+    for (std::size_t i = 0; i < want.size(); ++i) {
+        const int o = owner(want[i]);
+        if (o != me)
+            asked[static_cast<std::size_t>(o)].push_back(i);
+    }
+    std::vector<std::size_t> one_off(up), one_n(up, 1);
+    for (std::size_t p = 0; p < up; ++p)
+        one_off[p] = p;
+    std::vector<double> sc(up), rc(up);
+    for (std::size_t p = 0; p < up; ++p)
+        sc[p] = static_cast<double>(6 * asked[p].size());
+    compop_alltoallv_doubles(sc.data(), one_off, one_n, rc.data(), one_off, one_n, comm);
+    std::vector<std::size_t> qs_off(up), qs_n(up), qr_off(up), qr_n(up);
+    std::vector<double> qs;
+    std::size_t qtot = 0;
+    for (std::size_t p = 0; p < up; ++p) {
+        qs_off[p] = qs.size();
+        for (const std::size_t i : asked[p]) {
+            const IsoPiece& w = want[i];
+            qs.insert(qs.end(),
+                      {static_cast<double>(w.slice),
+                       static_cast<double>(w.block),
+                       static_cast<double>(w.r0),
+                       static_cast<double>(w.r1),
+                       static_cast<double>(w.c0),
+                       static_cast<double>(w.c1)});
+        }
+        qs_n[p] = qs.size() - qs_off[p];
+        qr_off[p] = qtot;
+        qr_n[p] = static_cast<std::size_t>(rc[p]);
+        qtot += qr_n[p];
+    }
+    std::vector<double> qr(std::max<std::size_t>(qtot, 1));
+    qs.resize(std::max<std::size_t>(qs.size(), 1));
+    compop_alltoallv_doubles(qs.data(), qs_off, qs_n, qr.data(), qr_off, qr_n, comm);
+    // the values: to each requester its pieces in the order asked; every size follows from the request
+    std::vector<std::size_t> vs_off(up), vs_n(up), vr_off(up), vr_n(up);
+    std::vector<double> vs;
+    for (std::size_t p = 0; p < up; ++p) {
+        vs_off[p] = vs.size();
+        for (std::size_t j = 0; j < qr_n[p]; j += 6) {
+            const double* q = qr.data() + qr_off[p] + j;
+            const IsoPiece w{static_cast<int>(q[0]),
+                             static_cast<int>(q[1]),
+                             static_cast<int>(q[2]),
+                             static_cast<int>(q[3]),
+                             static_cast<int>(q[4]),
+                             static_cast<int>(q[5])};
+            const std::size_t at = vs.size();
+            vs.resize(at + size(w));
+            pack(w, vs.data() + at);
+        }
+        vs_n[p] = vs.size() - vs_off[p];
+        vr_off[p] = p ? vr_off[p - 1] + vr_n[p - 1] : 0;
+        vr_n[p] = 0;
+        for (const std::size_t i : asked[p])
+            vr_n[p] += size(want[i]);
+    }
+    std::vector<double> vr(std::max<std::size_t>(vr_off[up - 1] + vr_n[up - 1], 1));
+    vs.resize(std::max<std::size_t>(vs.size(), 1));
+    compop_alltoallv_doubles_large(vs.data(), vs_off, vs_n, vr.data(), vr_off, vr_n, comm);
+    double bytes = 0.0;
+    for (std::size_t p = 0; p < up; ++p) {
+        std::size_t at = vr_off[p];
+        for (const std::size_t i : asked[p]) {
+            std::copy(vr.begin() + static_cast<std::ptrdiff_t>(at),
+                      vr.begin() + static_cast<std::ptrdiff_t>(at + got[i].size()),
+                      got[i].begin());
+            at += got[i].size();
+            bytes += static_cast<double>(got[i].size()) * sizeof(double);
+        }
+    }
+    law_add("iso/fetch", "B", bytes);
+    return got;
+}
+
 namespace {
 // Group basis indices by distinct QN (the dot-extended QN is not sector-contiguous), mirroring
 // sector_vecs: sq[s] = the QN, idx[s] = its basis indices (ascending), sec_of[i]/pos[i] = the
@@ -367,21 +487,6 @@ QnGroups group_by_qn(const std::vector<SZ>& qn) {
         g.idx[s].push_back(i);
     }
     return g;
-}
-
-// The eigensolver tiers of the decimation. With a device (COMPOP_GPU_EIGH auto or force) the sectors
-// from eigh_device_dim up go to the device eigensolver one after the other on the device's thread,
-// beside the sector-parallel loop of 1-thread host eighs. The host sectors from kBigDim up run before,
-// one after the other with the process's threads inside LAPACK. Which tier solves a sector depends on
-// its dimension only, so the result does not depend on the rank count. The device eigensolver keeps
-// the host's ascending order and column convention but rotates degenerate subspaces differently; a
-// sector it fails on is solved on the host.
-constexpr int kBigDim = 512;
-bool eigh_on_device(const Config& cfg) {
-    return cfg.gpu_eigh != 0 && gpu_available();
-}
-int eigh_device_dim(const Config& cfg) {
-    return cfg.gpu_eigh == 1 ? 64 : cfg.gpu_eigh_dim; // 1 = force (A/B + tests)
 }
 
 // Deterministic sector→rank assignment for the distributed decimation: largest sectors
@@ -515,7 +620,7 @@ BlockC decimate_core(const RunContext& run,
     std::vector<DenseMatrix> Vs(nsec);
     // the device tier's eigenvectors, column-major
     std::vector<std::vector<double>> Vcm(nsec);
-    // Per-sector eigh: sectors are independent, each solved by one tier (see eigh_on_device), and
+    // Per-sector eigh: sectors are independent, each solved by one tier (see eigh_tier), and
     // picks are assembled sequentially below in the original (s, k) order. MPI: each rank solves
     // only its owned sectors (owner[]); the shares below hand the eigenvalues and the kept
     // eigenvectors to every rank (each sector computed by exactly one rank → no cross-rank
@@ -526,19 +631,22 @@ BlockC decimate_core(const RunContext& run,
     double t_dev = 0.0;
     {
         CProfScope _e("dec/eigh");
-        const bool device = eigh_on_device(run.cfg);
-        const int dev_dim = eigh_device_dim(run.cfg);
+        const bool device = gpu_available();
         std::vector<int> dev, big, small;
         for (int s = 0; s < nsec; ++s) {
             if (owner[s] != rank)
                 continue;
-            const int d = static_cast<int>(g.idx[s].size());
-            if (device && d >= dev_dim)
-                dev.push_back(s);
-            else if (d >= kBigDim)
-                big.push_back(s);
-            else
-                small.push_back(s);
+            switch (eigh_tier(run.cfg, static_cast<int>(g.idx[s].size()), device)) {
+                case EighTier::Device:
+                    dev.push_back(s);
+                    break;
+                case EighTier::HostWide:
+                    big.push_back(s);
+                    break;
+                case EighTier::HostSmall:
+                    small.push_back(s);
+                    break;
+            }
         }
         blas_set_threads(omp_get_max_threads());
         for (const int s : big) {
@@ -548,33 +656,62 @@ BlockC decimate_core(const RunContext& run,
         blas_set_threads(1);
         // The device tier on the master thread (the one that holds the device) while every thread
         // takes host sectors off the shared counter; the master joins them when its queue is done.
+        // A sector the device does not solve (its cuSOLVER refuses the dimension, or the solver
+        // fails) is solved after the region with every thread. An exception may not leave the
+        // parallel region: the first one is rethrown after it.
         std::atomic<int> next{0};
         const int nsmall = static_cast<int>(small.size());
+        std::exception_ptr failed;
+        std::vector<int> redo;
 #pragma omp parallel
         {
-            if (omp_get_thread_num() == 0)
-                for (const int s : dev) {
-                    const int d = static_cast<int>(g.idx[s].size());
-                    const double td0 = cprof_now();
-                    ws[s].assign(d, 0.0);
-                    Vcm[s].resize(static_cast<std::size_t>(d) * d);
-                    if (gpu_eigh(d, rhoB[s].data().data(), ws[s].data(), Vcm[s].data())) {
+            try {
+                if (omp_get_thread_num() == 0)
+                    for (const int s : dev) {
+                        const int d = static_cast<int>(g.idx[s].size());
+                        const double td0 = cprof_now();
+                        ws[s].assign(d, 0.0);
+                        Vcm[s].resize(static_cast<std::size_t>(d) * d);
+                        if (!gpu_eigh(d, rhoB[s].data().data(), ws[s].data(), Vcm[s].data())) {
+                            Vcm[s] = std::vector<double>();
+                            redo.push_back(s);
+                            continue;
+                        }
                         t_dev += cprof_now() - td0;
                         if (run.cfg.debug)
                             std::fprintf(stderr, "[dec] gpu eigh d=%d\n", d);
+                        rhoB[s] = DenseMatrix();
                     }
-                    else { // solver failure: the host solves it
-                        Vcm[s] = std::vector<double>();
-                        eigh(rhoB[s], ws[s], &Vs[s]);
-                    }
+                for (int k = next++; k < nsmall; k = next++) {
+                    const int s = small[static_cast<std::size_t>(k)];
+                    eigh(rhoB[s], ws[s], &Vs[s]); // ascending
                     rhoB[s] = DenseMatrix();
                 }
-            for (int k = next++; k < nsmall; k = next++) {
-                const int s = small[static_cast<std::size_t>(k)];
-                eigh(rhoB[s], ws[s], &Vs[s]); // ascending
-                rhoB[s] = DenseMatrix();
+            }
+            catch (...) {
+#pragma omp critical(dec_eigh_failed)
+                if (!failed)
+                    failed = std::current_exception();
             }
         }
+        if (!dev.empty())
+            gpu_eigh_release();
+        if (failed)
+            std::rethrow_exception(failed);
+        if (!redo.empty())
+            blas_set_threads(omp_get_max_threads());
+        for (const int s : redo) {
+            const int d = static_cast<int>(g.idx[s].size());
+            std::fprintf(stderr,
+                         "[dec] the device did not solve a sector of dimension %d (its cuSOLVER refuses the dimension "
+                         "or the solver failed): the host solves it with %d threads\n",
+                         d,
+                         omp_get_max_threads());
+            eigh(rhoB[s], ws[s], &Vs[s]);
+            rhoB[s] = DenseMatrix();
+        }
+        if (!redo.empty())
+            blas_set_threads(1);
     }
     const double t_eig = cprof_now() - t_eig0;
     if (run.prof.level() >= 3) // the run's level: the same on every rank

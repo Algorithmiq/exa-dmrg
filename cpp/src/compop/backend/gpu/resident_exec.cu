@@ -284,7 +284,8 @@ void gpu_resident_batched_gemm(const std::vector<OperandHandle>& ops,
                                double* keep_dev,
                                const std::vector<std::array<long, 5>>& keep,
                                bool keep_only,
-                               const std::vector<std::pair<int, double*>>* route) {
+                               const std::vector<std::pair<int, double*>>* route,
+                               bool keep_skip) {
     if (!gpu_available())
         throw std::runtime_error("gpu_resident_batched_gemm: no CUDA device available");
     ++g_res_calls;
@@ -781,8 +782,14 @@ void gpu_resident_batched_gemm(const std::vector<OperandHandle>& ops,
     // Routed outputs: device-side accumulate into the caller's region (one axpy per block, in
     // list order — deterministic) and leave them out of the download.
     std::vector<char> skip;
-    if (route && !route->empty()) {
+    if (keep_skip && keep_dev && !keep.empty()) {
         skip.assign(out_size.size(), 0);
+        for (const std::array<long, 5>& k : keep)
+            skip[static_cast<std::size_t>(k[0])] = 1;
+    }
+    if (route && !route->empty()) {
+        if (skip.empty())
+            skip.assign(out_size.size(), 0);
         const double one = 1.0;
         for (const auto& r : *route) {
             const std::size_t i = static_cast<std::size_t>(r.first);

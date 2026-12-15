@@ -102,6 +102,9 @@ void gpu_resident_batched_gemm(const std::vector<OperandHandle>& ops,
                                // spans chunks sums up across calls) and excluded from the host
                                // download, so a distributed completion can run on the device
                                // (the grow's S/H) instead of the K·M² round-trip per bond.
-                               const std::vector<std::pair<int, double*>>* route = nullptr);
+                               const std::vector<std::pair<int, double*>>* route = nullptr,
+                               // keep_skip: the kept output blocks are left out of the download (their
+                               // `out` entries stay empty), the others download as usual
+                               bool keep_skip = false);
 
 } // namespace compop

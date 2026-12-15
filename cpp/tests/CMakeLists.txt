@@ -304,6 +304,26 @@ add_executable(test_linalg test_linalg.cpp)
 target_link_libraries(test_linalg PRIVATE compop)
 add_test(NAME linalg COMMAND test_linalg)
 
+# The decimation's eigensolvers: the host's dimension limit, the tier of a sector, and the device
+# eigensolve against the host one at small dimensions (the device part skips without a device).
+# compop_eigh_large: a device eigensolve of dimension 24 576, beyond a 32-bit workspace count (about
+# 24 GB of device memory and a minute), the host's refusal above its limit (an 8.6 GB matrix) and the
+# device's memory error.
+add_executable(test_compop_eigh test_compop_eigh.cpp)
+target_link_libraries(test_compop_eigh PRIVATE compop)
+add_test(NAME compop_eigh COMMAND test_compop_eigh)
+add_test(
+  NAME compop_eigh_large
+  COMMAND
+    test_compop_eigh --large
+)
+set_tests_properties(
+  compop_eigh_large
+  PROPERTIES
+    LABELS
+      long
+)
+
 # Full many-body Hamiltonian vs PySCF FCI (validates integrals + fermion signs).
 add_executable(test_full_hamiltonian test_full_hamiltonian.cpp)
 target_link_libraries(test_full_hamiltonian PRIVATE compop)
@@ -677,6 +697,29 @@ add_test(
   COMMAND
     test_compop_grow_bs ${PROJECT_SOURCE_DIR}/tests/data/n2_sto3g.fcidump
 )
+
+# The cut of the panel rule of the growth by panels: contiguous runs at the least largest work.
+add_executable(test_compop_panel_cut test_compop_panel_cut.cpp)
+target_link_libraries(test_compop_panel_cut PRIVATE compop)
+add_test(NAME compop_panel_cut COMMAND test_compop_panel_cut)
+
+# Row tiles of stored operators: the cut of a key over its holders and the windows each holds.
+# Single rank, no device.
+add_executable(test_compop_row_tiles test_compop_row_tiles.cpp)
+target_link_libraries(test_compop_row_tiles PRIVATE compop)
+add_test(NAME compop_row_tiles COMMAND test_compop_row_tiles)
+
+# The geometry of the grow's box (grow_box): shapes, the row panels, the column windows and the
+# isometry pieces from block shapes. Single rank, no device.
+add_executable(test_compop_grow_box test_compop_grow_box.cpp)
+target_link_libraries(test_compop_grow_box PRIVATE compop)
+add_test(NAME compop_grow_box COMMAND test_compop_grow_box)
+
+# The pieces of H summed before projecting (h_sum): the contiguous cut against brute force, the
+# factor layout and its slabs from block shapes. Single rank, no device.
+add_executable(test_compop_h_factors test_compop_h_factors.cpp)
+target_link_libraries(test_compop_h_factors PRIVATE compop)
+add_test(NAME compop_h_factors COMMAND test_compop_h_factors)
 
 # The host grow from the forming recipes == the dense grow, per operator family and along whole
 # chains, and == the GPU grow when a device is present.

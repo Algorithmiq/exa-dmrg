@@ -347,7 +347,8 @@ are then rebased into two compact buffers that hold these rectangles block after
 The pieces a rank reads from one owner, and those it sends to one owner, are consecutive in its
 compact buffers, because both follow the packed order; the lists of pieces are exchanged once per
 bond, at the first apply. Within one node the all-to-alls run over NCCL, between nodes staged
-through the host over MPI. No rank gathers or reduces a whole vector per apply: the volume per
+through the host over MPI, through pinned buffers of a fixed size: an exchange larger than them goes in
+rounds, so the pinned memory does not grow with the exchange. No rank gathers or reduces a whole vector per apply: the volume per
 rank and apply is what its plan reads and writes, and the executor holds only that.
 
 What a rank reads and writes depends on the division of the terms. Under the cells of
@@ -368,16 +369,26 @@ applies its slot's terms to its box with the operator panels it needs: the colum
 operators (from the row copies, which hold them whole, or with `ab_panels` only those columns of its
 slot's pairs, and with one panel $J$ also their rows $K$, sent by the pairs' storage ranks) and the
 rows $J$ of the complementary ones (formed in panel $J$ by every column of one $j$, or with `pq_slots`
-by the columns of one $j$ and one slot for that slot's pairs only). With one panel $J$ every rank holds the whole
+by the columns of one $j$ and one slot for that slot's pairs only; with `pq_cells_cut` = 1 every row is
+formed once, on the forming's own cut of the row's $P_c$ columns, and handed to the columns of its panel,
+with `pq_slots` to those of its key's slot, so the forming per rank falls as $1/P_c$ for any box). With one panel $J$ every rank holds the whole
 complementary operators, and an adjoint term then contracts the rows $K$ and writes whole sectors,
-so that every term of the box reads only $\Psi[K, \cdot]$. Each element of $\sigma$ is summed over
+so that every term of the box reads only $\Psi[K, \cdot]$. With more panels $J$ an adjoint term reads
+$\Psi[\cdot, J]$ and writes $\sigma[K, \cdot]$ from the same panels (the transposed box), so a rank that
+applies both reads $\Psi[K, \cdot] \cup \Psi[\cdot, J]$; with `mv_box_adj` the ranks of a slot form two
+halves, one for the terms and one for their adjoints, so that each reads one of the two (the slots
+must split evenly: $(2, 2)$ from $P_c = 8$, $(4, 4)$ from $P_c = 32$). Each element of $\sigma$ is summed over
 the ranks that write it, by the second all-to-all of the reach form. The shapes trade the copies of
 the operators against the share of $\Psi$ a rank reads and of $\sigma$ it writes: a product
 $\sigma \mathrel{+}= A\,\Psi\,B^{T}$ that keeps its intermediate $\Psi B^{T}$ on the rank reads
 at least $\|\Psi\|/g_B$ with the complementary operators held $g_B$ times, and writes at least
 $\|\Psi\|/g_A$ with the normal ones held $g_A$ times; the cells sit at $g_B = 1$, $g_A = P_c$.
 The terms keyed to one rank (the $S$ couplings) stay on their owners; with `slot_panels` they go
-to the slots of their keys, the complementary side's $S'_i$ by the sectors of each rank's panel $J$,
+to the slots of their keys, the complementary side's $S'_i$ by the sectors of each rank's panel $J$;
+the couplings of the stored $S$ of the dots' orbitals, which every holder applies for its rows when the
+$S$ is held by rows, go to their slots as well when it is held by the row tiles of its $S'$ parts, each
+rank of the slot receiving its window of every block (the columns $K$, or the rows $J$) from the tiles'
+holders;
 and with `s_panels` the normal side's $S'_i$ as the columns $K$ (and rows $K$) of each rank's box, copied
 out of the device region where the forming completes them. With `mv_box_plan` the memory planner picks the shape
 per bond: of $(k, j) = (4, 4)$, $(2, 2)$ and $(1, 1)$ the first whose panels tile the row and whose bond, by its
@@ -589,7 +600,15 @@ these blocks whole, although its terms read only the rows of its column. With `d
 formed block holds and forms only the rows the rank's terms read, so the formed operators of a rank
 fall with the number of columns as well as with the number of rows. The $a^\dagger$ the forming reads
 then stream to every bond (whatever their size), so that each column receives only the rows and
-columns of its cells of them instead of all of them.
+columns of its cells of them instead of all of them. In row boxes those are the rows of the panel $J$
+of its $j$, which all $k \cdot p$ columns of that $j$ form for their slots, so a column receives
+$2/j$ of the operators, not $2/P_c$. With `cd_fine` = 1 the columns of one $j$ split the panel's rows
+into their parts instead: every rank forms its part of the rows of every formed block that a rank of
+its grid row reads, from the rows and columns of that part of the $a^\dagger$ (about $2/P_c$ of them),
+and an exchange inside the row (`cd/regroup`) brings every rank the rows of its own blocks. The
+$a^\dagger$ a rank receives then fall with the columns of the grid whatever the box, the forming is
+done once per row instead of $k$ times, and the exchange carries the rank's formed rows, which fall
+with every rank.
 
 The results agree with those of the 1D distribution to rounding, and with one column a run is
 bit-identical to it. The grid is selected by the session arguments `distribution="2d"` and
@@ -638,6 +657,45 @@ The remaining steps of a bond follow the same pattern of owner, partial sum and 
   size of the keys it holds parts of, however many parts a key has; sending every projection
   to the owner instead (`grow_s_rs` = 0) gives the owner one key per part. The other keys need
   no communication. Only $H^X$ is then completed by an all-reduce.
+- **$H$ summed before projecting:** Every contribution to the grown $H$ is a stored operator
+  of the block times a matrix on the dot. With `h_sum` (U(1)) the contributions are split by
+  the entries $(a, b)$ of their dot matrices and summed into sixteen factors $F_{ab}$ of the
+  block's basis, $H^Y = \sum_{ab} C_a^{\mathsf T} F_{ab} C_b$. A rank forms its keys' share of
+  every factor. The block's sectors are cut into contiguous runs, one per rank, of equal
+  projection work, and the shares of the factor rows in each run are summed onto its rank by
+  a reduce, slab by slab. Each rank then projects the rows it holds, and the all-reduce of
+  $H$ above sums the projections. The projection work on $H$ and the factor rows a rank holds
+  fall with the number of ranks; every rank still sends its share of every factor, about
+  sixteen operators of the block's size per growth.
+  With `h_cols` as well the factors follow the grid: the sectors are cut into one run per
+  column, and each column's run into one piece per rank of the column. A stored block enters
+  the factors only by its rows. The transposed contributions enter as their sources on the swapped
+  pair of dot states; since $H$ is symmetric, the factors so formed, at half weight, give
+  $H^Y = \sum_{ab} C_a^{\mathsf T} F''_{ab} C_b$ plus its transpose. A block is formed on the rank of its holder's
+  row and its row sector's column. Blocks of another column first go there along the row: the
+  identity and $H^X$ on row 0, the S keys held by row tiles from each holder's windows. The
+  pieces are then completed inside each column. A rank sends about $16 f D^2/P_c$ to its
+  column, nothing on a grid of one row, and moves along its row the blocks of its keys that
+  lie in the other columns, a share of its operators.
+- **The box of a group (`grow_box`):** Without it every rank projects its keys with the whole
+  isometry $C$, about a quarter of the two-site state per rank and growth whatever the number of
+  ranks. With it a group of $g$ ranks projects the factors of all its keys as a box of $c_X$ row
+  panels of the block's basis (cut through the sectors) by $c_B$ column windows of every kept
+  sector, $c_X c_B = g$. The owner of a key forms its factors and sends each panel's rows to the
+  $c_B$ ranks of that panel. A rank projects $C_a[X_x, :]^{\mathsf T} (F[X_x, :]\, C_b[:, B_b])$:
+  it reads the rows $X_x$ of $C$ and the window $B_b$ of the rows the factors' columns reach, from
+  the ranks that hold them. A kept sector is fed by several rows of the block, so a panel's
+  outputs are partial: they go back to the owner, which sums them. Per rank the isometry it reads
+  is about $\lVert C\rVert/c_X + \varphi\lVert C\rVert/c_B$ and the factor rows it receives
+  about $c_B L$, with $L$ its own factors and $\varphi$ the share of the rows the columns reach
+  beyond the panel (it shrinks with wide panels, and a column window cuts it where a panel is
+  narrower than a sector). The sum $\lVert C\rVert/c_X + \varphi\lVert C\rVert/c_B + c_B L$ is
+  least at $c_B \approx \sqrt{\varphi \lVert C\rVert / L}$, about $2\sqrt{\varphi \lVert C\rVert L}$,
+  which falls as $D^2/\sqrt{n_p}$; a fixed box cuts the isometry a rank reads by about $\sqrt{g}$.
+  The partial outputs add $\psi L_\text{out}$, with $\psi$ the number of row panels that feed a kept
+  sector. By default every projection picks the cheapest divisor of $g$ in this model, or no box,
+  which reads the whole isometry once, where that costs less; the box stays whenever the isometry is
+  above a quarter of the device memory. While the factors outweigh the isometry there is no box.
 - **Decimation:** The density matrix is block-diagonal in the sectors
   ([chapter 3](/theory/03-algorithm#eq-rho)), and each sector is diagonalized independently. The
   sectors are assigned to the ranks, the largest first and each to the rank with the least
@@ -676,8 +734,12 @@ The remaining steps of a bond follow the same pattern of owner, partial sum and 
   $a^\dagger$ per rank then falls with the number of ranks even when there are fewer keys than ranks.
   A reader takes each block from the rank that holds its row sector: the region and the stream of a
   bond fill each slot from that rank, and a block of $a$, the transpose of a block of $a^\dagger$, comes
-  from the holder of its column sector. While the cre/des stream, the comp-S forming of a key still
-  reads its $a^\dagger$ whole on the key's owner, so the holders send it there for that step.
+  from the holder of its column sector. Without the growth by panels, with $S$ held by row tiles, the
+  owner of each key of the grown block cuts its $a^\dagger$ into row tiles on the rule of the warm-up's
+  $S$ tiles (over the owner and the ranks after it) and sends each holder its rows; a slot of the
+  region or the stream is then filled by the holders of its rows, each from its tile. While the cre/des
+  stream, the comp-S forming of a key still reads its $a^\dagger$ whole on the key's owner, so the
+  holders send it there for that step; the perturbative noise does the same.
 - **Prediction:** The transformation of the wavefunction into the basis of the next bond is
   divided into parts by the blocks of an intermediate, each of which reads one q-group. A rank
   predicts the parts of its own groups and sends each output block to the rank that holds its

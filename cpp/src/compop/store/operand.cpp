@@ -35,9 +35,10 @@ OperandHandle operand_handle(const BlockSparseOp& op, int x) {
 
 namespace {
 [[noreturn]] void stub_miss(const OperandHandle& h) {
-    throw std::runtime_error("operand resolution: a stub block (" + std::to_string(h.size)
-                             + " elements, the host holds only its diagonal) is in no resident set and not "
-                               "formed, so it cannot be uploaded");
+    throw std::runtime_error("operand resolution: a stub block (" + std::to_string(h.size) + " elements, "
+                             + to_string(h.id)
+                             + ", the host holds only its diagonal) is in no resident set and not formed, so it "
+                               "cannot be uploaded");
 }
 } // namespace
 

@@ -295,6 +295,45 @@ bool Warmup::rows() const {
     return use_gpu_ && grow_keeps_s_rows(ctx_);
 }
 
+bool Warmup::tiles() const {
+    return use_gpu_ && grow_keeps_s_tiles(ctx_);
+}
+
+void Warmup::hold_tiles(bool sys, int k) {
+    if (!tiles())
+        return;
+    // the block's last save may still be writing it
+    if (store_.ooc_on())
+        store_.ooc->wait_saved(sys ? 'L' : 'R', k);
+    RenormBlock& X = sys ? store_.Lblk[static_cast<std::size_t>(k)] : store_.Rblk[static_cast<std::size_t>(k)];
+    // on the host the windows this rank's keys send and the windows it receives: at most its keys twice
+    std::size_t own = 0;
+    for (const auto& [key, op] : X.S.m)
+        if (ctx_.dist.s_key_owner(key[0], key[1]) == ctx_.dist.rank())
+            for (int x = 0; x < op.nblocks(); ++x)
+                own += static_cast<std::size_t>(op.brows(x)) * static_cast<std::size_t>(op.bcols(x));
+    forecast_.add_named(MemSpace::Host, "S tiles", 2 * own * sizeof(double), MemPhase::Warmup, MemPhase::Warmup);
+    compop_s_tiles_hold(ctx_, X);
+    hold_cre_tiles(X);
+    if (sys)
+        store_.save_l(k);
+    else
+        store_.save_r(k);
+}
+
+void Warmup::hold_cre_tiles(RenormBlock& X) {
+    if (!tiles() || ctx_.cfg.cd_rows == 0)
+        return;
+    // as the S tiles: at most this rank's keys twice on the host
+    std::size_t own = 0;
+    for (std::size_t a = 0; a < X.cre.size() && a < X.e.orbs.size(); ++a)
+        for (int s = 0; s < 2; ++s)
+            if (ctx_.dist.s_key_owner(X.e.orbs[a], s) == ctx_.dist.rank())
+                own += X.cre[a][static_cast<std::size_t>(s)].velems();
+    forecast_.add_named(MemSpace::Host, "cre tiles", 2 * own * sizeof(double), MemPhase::Warmup, MemPhase::Warmup);
+    compop_cre_tiles_hold(ctx_, X, "warmup/cre-tiles");
+}
+
 void Warmup::hold_rows(bool sys, int k) {
     RenormBlock& X = sys ? store_.ensure_l(k) : store_.ensure_r(k);
     const bool end = sys ? k == 0 : k == K_ - 1;
@@ -462,10 +501,16 @@ void Warmup::grow_env(WarmupSeeder& seeder) {
                          khi);
         }
         store_.save_r(k);
-        store_.free_r(k + 1);   // the predecessor is on disk; only the fresh block stays resident
-        store_.save_free_ce(k); // the forward prediction reloads the isometry
+        hold_tiles(/*sys=*/false, k + 1); // the warm-up has read it
+        store_.free_r(k + 1);             // the predecessor is on disk; only the fresh block stays resident
+        store_.save_free_ce(k);           // the forward prediction reloads the isometry
     }
+    hold_tiles(/*sys=*/false, 1);
     store_.Lblk[0] = init_renorm_block(ctx_.sym, 0, ints_, complement_orbs(K_, 0, 0));
+    if (tiles()) {
+        compop_s_tiles_hold(ctx_, store_.Lblk[0]);
+        hold_cre_tiles(store_.Lblk[0]);
+    }
     // The blocks the growth by panels did not grow hold their S by rows from here: the warm-up has read them.
     if (rows()) {
         hold_rows(/*sys=*/true, 0);
@@ -497,11 +542,17 @@ void Warmup::grow_sys(WarmupSeeder& seeder) {
         if (prof_)
             tim_.grow += steady_now() - tp;
         store_.save_l(k);
+        hold_tiles(/*sys=*/true, k - 1); // the warm-up has read it
         store_.free_l(k - 1);
         store_.save_free_cs(k); // the backward prediction reloads the isometry
     }
+    hold_tiles(/*sys=*/true, K_ - 3);
     // The backward start at bond K-2 reads L[K-3] and the init block {K-1}.
     store_.Rblk[K_ - 1] = init_renorm_block(ctx_.sym, K_ - 1, ints_, complement_orbs(K_, K_ - 1, K_ - 1), 'R');
+    if (tiles()) {
+        compop_s_tiles_hold(ctx_, store_.Rblk[K_ - 1]);
+        hold_cre_tiles(store_.Rblk[K_ - 1]);
+    }
     // The single-site blocks hold their S by rows from here: the warm-up has read L[0].
     if (rows()) {
         hold_rows(/*sys=*/true, 0);

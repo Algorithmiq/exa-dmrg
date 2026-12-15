@@ -31,6 +31,7 @@
 #include "compop/backend/memory.hpp"
 #include "compop/comm/commledger.hpp"
 #include "compop/matvec/matvec.hpp"
+#include "compop/matvec/row_forming.hpp"
 #include "compop/memory/planner.hpp"
 #include "compop/memory/query.hpp"
 #include "compop/memory/run_memory.hpp"
@@ -283,13 +284,26 @@ double device_attempt(Matvec& mv,
     // slices, with or without an executor).
     if (compop_cd_stream_active()) {
         GpuExecutor* ex = mv.executor();
-        compop_cd_stream_run(static_cast<std::size_t>(std::max(1L, compop_cfg().cd_stream_slice)),
+        // With the fine forming (every rank has its executor) the row forms the rows of its parts, which the
+        // executors then take from the ranks that formed them.
+        std::unique_ptr<RowForming> fine;
+        if (ok && ex && fine_forming(compop_cfg(), dist))
+            fine = std::make_unique<RowForming>(mv.device_plan(), ex->take_stream_forming(), dist);
+        const std::size_t budget = static_cast<std::size_t>(std::max(1L, compop_cfg().cd_stream_slice));
+        compop_cd_stream_run(budget,
                              ex ? ex->stream_reads(false) : std::vector<std::size_t>{},
-                             ex ? ex->stream_reads(true) : std::vector<std::size_t>{},
-                             [ex](const CdSlice& slice) {
+                             fine ? fine->reads()
+                             : ex ? ex->stream_reads(true)
+                                  : std::vector<std::size_t>{},
+                             [ex, &fine](const CdSlice& slice) {
                                  if (ex)
                                      ex->stream_slice(slice);
+                                 if (fine)
+                                     fine->slice(slice);
                              });
+        // the exchange buffers take the slices' place: half of a slice each way
+        if (fine)
+            fine->regroup(std::max<std::size_t>(budget / 2, 1));
     }
     if (!ok) {
         // The host loop follows on every rank. A rank whose executor could not be built still holds

@@ -32,6 +32,7 @@
 #include "compop/matvec/compiler.hpp"
 #include "compop/matvec/panels.hpp"
 #include "compop/matvec/reach.hpp"
+#include "compop/matvec/row_forming.hpp"
 #include "compop/memory/run_memory.hpp"
 #include "compop/solver/davidson.hpp"
 #include "compop/store/operand.hpp"
@@ -299,7 +300,7 @@ void report_reach(const RunContext& run, const CompH& h, const ChainExpander* ex
         }
         std::fprintf(stderr,
                      "[box] n=%ld r=%d shape=%dx%dx%d k=%d j=%d slot=%d psi=%ld read_boxed=%ld written_boxed=%ld "
-                     "read_rest=%ld written_rest=%ld held(cre,A,B,S,P,Q,H,rest)=%s panel=%s\n",
+                     "read_rest=%ld written_rest=%ld held(cre,A,B,S,P,Q,H,rest)=%s panel=%s half=%d/%d\n",
                      seq,
                      rank,
                      bs.k,
@@ -314,7 +315,9 @@ void report_reach(const RunContext& run, const CompH& h, const ChainExpander* ex
                      rest.first,
                      rest.second,
                      hf.c_str(),
-                     pf.c_str());
+                     pf.c_str(),
+                     bs.h_of(col),
+                     bs.h);
     }
     const long win_in = p.windowed() ? p.vw.in_doubles : p.total_psi;
     const long win_sig = p.windowed() ? p.vw.sig_len : p.total_sig;
@@ -417,6 +420,20 @@ MatvecPlan CompMatvec::make_device_plan(bool tight) const {
     pb.form_windows = run_->cfg.dotext_cells != 0;
     MatvecPlan p = compile_plan(pb, windows.empty() ? nullptr : &windows);
     p.released_bytes = pb.released;
+    if (fine_forming(run_->cfg, run_->dist)) {
+        // the formed blocks of the grid row, and which of them this plan's operands are
+        p.row_forms = row_forms_of(h);
+        std::unordered_map<const double*, int> at;
+        for (std::size_t n = 0; n < p.row_forms.size(); ++n)
+            at.emplace(p.row_forms[n].block, static_cast<int>(n));
+        p.op_row.assign(p.ops.size(), -1);
+        for (std::size_t i = 0; i < p.ops.size() && i < p.op_formed.size(); ++i)
+            if (p.op_formed[i]) {
+                const auto it = at.find(p.ops[i].host);
+                if (it != at.end())
+                    p.op_row[i] = it->second;
+            }
+    }
     if (run_->cfg.mv_reach_report != 0)
         report_reach(*run_, h, ex_.get(), p);
     if (!windows.empty() && reach_form())

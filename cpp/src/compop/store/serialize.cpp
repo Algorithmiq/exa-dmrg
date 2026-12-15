@@ -22,6 +22,7 @@
 #include <filesystem>
 #include <fstream>
 #include <istream>
+#include <map>
 #include <ostream>
 #include <sstream>
 #include <stdexcept>
@@ -90,6 +91,52 @@ std::vector<T> rd_vec(std::istream& is) {
     if (n)
         is.read(reinterpret_cast<char*>(v.data()), n * sizeof(T));
     return v;
+}
+
+// Row tiles of one-index keys and the windows a rank holds: per key the key, the tile bounds and holders,
+// then its windows (sector pair, first row, rows, columns, values).
+void write_tiles(std::ostream& os,
+                 const std::map<std::array<int, 2>, RowTiles>& tiles,
+                 const std::map<std::array<int, 2>, HeldRows>& held) {
+    wr<std::int64_t>(os, static_cast<std::int64_t>(tiles.size()));
+    for (const auto& [k, t] : tiles) {
+        wr<std::int32_t>(os, k[0]);
+        wr<std::int32_t>(os, k[1]);
+        wr_vec(os, t.row);
+        wr_vec(os, t.holder);
+        const auto it = held.find(k);
+        const std::int64_t nw = it == held.end() ? 0 : static_cast<std::int64_t>(it->second.win.size());
+        wr<std::int64_t>(os, nw);
+        for (std::int64_t w = 0; w < nw; ++w) {
+            const HeldRows::Win& x = it->second.win[static_cast<std::size_t>(w)];
+            for (const int v : {x.bra, x.ket, x.r0, x.m.rows(), x.m.cols()})
+                wr<std::int32_t>(os, v);
+            wr_vec(os, x.m.data());
+        }
+    }
+}
+void read_tiles(std::istream& is,
+                std::map<std::array<int, 2>, RowTiles>& tiles,
+                std::map<std::array<int, 2>, HeldRows>& held) {
+    const std::int64_t n = rd<std::int64_t>(is);
+    for (std::int64_t q = 0; q < n; ++q) {
+        std::array<int, 2> k{};
+        k[0] = rd<std::int32_t>(is);
+        k[1] = rd<std::int32_t>(is);
+        RowTiles& t = tiles[k];
+        t.row = rd_vec<int>(is);
+        t.holder = rd_vec<int>(is);
+        const std::int64_t nw = rd<std::int64_t>(is);
+        for (std::int64_t w = 0; w < nw; ++w) {
+            HeldRows::Win x;
+            x.bra = rd<std::int32_t>(is);
+            x.ket = rd<std::int32_t>(is);
+            x.r0 = rd<std::int32_t>(is);
+            const int r = rd<std::int32_t>(is), c = rd<std::int32_t>(is);
+            x.m = DenseMatrix(r, c, rd_vec<double>(is));
+            held[k].win.push_back(std::move(x));
+        }
+    }
 }
 
 // DenseMatrix: rows, cols, row-major data.
@@ -262,10 +309,12 @@ void write_renorm_block(std::ostream& os, const RenormBlock& rb, SymMode sym) {
     // it bit-identically instead of paying scratch space and load traffic for it.
     write_bsop(os, rb.H);
     // bit 0: A/B host-offload marker (stubs in A/B stores); bit 1: the S rows' holders follow; bit 2: the
-    // held cre rows follow (both spin slots of every orbital)
+    // held cre rows follow (both spin slots of every orbital); bit 3: the S keys' row tiles and the windows
+    // this rank holds follow; bit 4: the cre keys' row tiles and windows follow
     wr<std::uint8_t>(
         os,
-        static_cast<std::uint8_t>((rb.ab_stub ? 1 : 0) | (rb.s_rows.empty() ? 0 : 2) | (rb.cre_rows.empty() ? 0 : 4)));
+        static_cast<std::uint8_t>((rb.ab_stub ? 1 : 0) | (rb.s_rows.empty() ? 0 : 2) | (rb.cre_rows.empty() ? 0 : 4)
+                                  | (rb.s_tiles.empty() ? 0 : 8) | (rb.cre_tiles.empty() ? 0 : 16)));
     if (!rb.s_rows.empty())
         wr_vec(os, rb.s_rows);
     if (!rb.cre_rows.empty()) {
@@ -274,6 +323,10 @@ void write_renorm_block(std::ostream& os, const RenormBlock& rb, SymMode sym) {
             for (const BlockSparseOp& op : pair)
                 write_bsop(os, op);
     }
+    if (!rb.s_tiles.empty())
+        write_tiles(os, rb.s_tiles, rb.s_held);
+    if (!rb.cre_tiles.empty())
+        write_tiles(os, rb.cre_tiles, rb.cre_held);
 }
 
 RenormBlock read_renorm_block(std::istream& is, SymMode sym) {
@@ -317,6 +370,10 @@ RenormBlock read_renorm_block(std::istream& is, SymMode sym) {
             for (BlockSparseOp& op : pair)
                 op = read_bsop(is);
     }
+    if (flags & 8)
+        read_tiles(is, rb.s_tiles, rb.s_held);
+    if (flags & 16)
+        read_tiles(is, rb.cre_tiles, rb.cre_held);
     return rb;
 }
 

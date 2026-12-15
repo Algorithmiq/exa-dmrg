@@ -6,5 +6,6 @@ target_sources(
     estimate.cpp
     operand.cpp
     renorm_block.cpp
+    row_tiles.cpp
     serialize.cpp
 )

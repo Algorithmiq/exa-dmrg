@@ -16,8 +16,11 @@
 #include <cstdio>
 #include <cstdlib>
 
+#include <algorithm>
 #include <cassert>
+#include <climits>
 #include <stdexcept>
+#include <string>
 
 // LAPACK (Fortran) symmetric eigensolver and SVD.
 extern "C" void dsyevd_(const char* jobz,
@@ -48,9 +51,37 @@ extern "C" void dgesdd_(const char* jobz,
 
 namespace compop {
 
+namespace {
+// dsyevd's smallest workspace with eigenvectors, in doubles.
+constexpr long long dsyevd_lwork(long long n) {
+    return 1 + 6 * n + 2 * n * n;
+}
+// The largest n whose workspace a 32-bit LAPACK integer holds, by bisection: the workspace of lo
+// fits, the one of hi does not.
+constexpr int host_max_dim() {
+    long long lo = 0, hi = 1 << 16;
+    while (hi - lo > 1) {
+        const long long mid = (lo + hi) / 2;
+        (dsyevd_lwork(mid) <= INT_MAX ? lo : hi) = mid;
+    }
+    return static_cast<int>(lo);
+}
+constexpr int kHostMaxDim = host_max_dim();
+} // namespace
+
+int eigh_host_max_dim() {
+    return kHostMaxDim;
+}
+
 void eigh(const DenseMatrix& A, std::vector<double>& evals, DenseMatrix* evecs) {
     assert(A.rows() == A.cols());
     const int n = A.rows();
+    if (evecs && n > kHostMaxDim)
+        throw std::runtime_error("the host eigensolve of dimension " + std::to_string(n) + " needs "
+                                 + std::to_string(dsyevd_lwork(n))
+                                 + " doubles of LAPACK workspace, more than a 32-bit LAPACK integer holds: the host "
+                                   "solves dimensions up to "
+                                 + std::to_string(kHostMaxDim));
     evals.assign(n, 0.0);
     if (n == 0) {
         if (evecs)
@@ -63,7 +94,8 @@ void eigh(const DenseMatrix& A, std::vector<double>& evals, DenseMatrix* evecs) 
     // Divide & conquer (dsyevd), not QR (dsyev): for the large decimation sectors D&C is several
     // times faster with eigenvectors and its GEMM-heavy merge phase threads (the tridiagonal QR
     // iteration is inherently sequential, so a threaded dsyev gains little over 1 thread).
-    // Costs the larger 1+6n+2n² workspace; deterministic for a fixed thread count.
+    // Costs the larger 1+6n+2n² workspace, which bounds n with a 32-bit LAPACK (eigh_host_max_dim);
+    // deterministic for a fixed thread count.
     std::vector<double> a(A.data().begin(), A.data().end());
     const char jobz = evecs ? 'V' : 'N';
     const char uplo = 'U';
@@ -76,7 +108,7 @@ void eigh(const DenseMatrix& A, std::vector<double>& evals, DenseMatrix* evecs) 
     if (info != 0)
         throw std::runtime_error("dsyevd workspace query failed");
 
-    lwork = static_cast<int>(wq);
+    lwork = static_cast<int>(std::min(wq, static_cast<double>(INT_MAX)));
     liwork = iwq;
     std::vector<double> work(lwork > 0 ? lwork : 1);
     std::vector<int> iwork(liwork > 0 ? liwork : 1);

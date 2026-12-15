@@ -246,6 +246,9 @@ private:
     // With s_panels: the windows of the normal side's S′ this rank's slot holds, from the build to the
     // end of the solve.
     GpuBondCtx s_panel_ctx_;
+    // With S held by row tiles: the windows this rank holds of the S keys of the bond's dots, from the build to
+    // the end of the solve (the couplings of the dots read them by tile rows).
+    GpuBondCtx s_tile_ctx_;
     // The matvec by cells: per bond, the ratio of the counted matvec work per row of every sector
     // of the complementary block to its estimate at the bond's last visit, by the sector's (N, 2Sz):
     // the correction of the bond's next cut.
@@ -271,6 +274,15 @@ private:
     // With s_panels on the device: the windows the comp-S forming left in s_panel_ctx_ for the sink's named
     // blocks, registered there and held in panels_.
     void hold_s_panels(const SPanelSink& sink);
+    // With S held by row tiles: the windows this rank holds of the S keys of orbital c1 in Lb (a null Lb: none)
+    // and of c2 in Rb, uploaded to s_tile_ctx_ under the blocks' ids and held in panels_.
+    void hold_s_tiles(const RenormBlock* Lb, int c1, const RenormBlock* Rb, int c2);
+    // With the store's one-index panels (slot_keys), the S keys of the dots' orbitals held by row tiles as the
+    // panels of the boxes of their slots: every rank of the slot of key (c, s) receives from the tiles' holders its
+    // window of every block, the columns K (with one complementary panel also the rows K) on the normal side
+    // and the rows J of its cells on the complementary side, into s_tile_ctx_ under the blocks' ids, held in
+    // panels_ (bond b).
+    void hold_s_dot_panels(const RenormBlock* Lb, int c1, const RenormBlock* Rb, int c2, int b);
     // The row boxes of bond b (Distribution::set_bond_box, bond_box): the planned box of the bond
     // (plan_box_) or else the run's, unless a grid row holds fewer of the bond's pair keys than it has
     // slots; with `say` and profiling a box other than the one asked for is printed.

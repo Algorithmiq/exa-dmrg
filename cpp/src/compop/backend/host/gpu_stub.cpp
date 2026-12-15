@@ -132,6 +132,7 @@ void gpu_alltoallv_region_mpi(const double*,
         if (send_n[p] || recv_n[p])
             no_gpu(__func__);
 }
+void gpu_set_a2a_stage_doubles(std::size_t) {}
 void gpu_alltoallv_region(const double*,
                           const std::vector<std::size_t>&,
                           const std::vector<std::size_t>& send_n,
@@ -310,7 +311,8 @@ void gpu_resident_batched_gemm(const std::vector<OperandHandle>&,
                                double*,
                                const std::vector<std::array<long, 5>>&,
                                bool,
-                               const std::vector<std::pair<int, double*>>*) {
+                               const std::vector<std::pair<int, double*>>*,
+                               bool) {
     throw std::runtime_error("gpu_resident_batched_gemm: built without the GPU backend");
 }
 
@@ -396,6 +398,11 @@ std::vector<std::size_t> GpuExecutor::stream_reads(bool) const {
     return {};
 }
 void GpuExecutor::stream_slice(const CdSlice&) {}
+std::vector<StreamFormed> GpuExecutor::take_stream_forming() {
+    return {};
+}
+void gpu_slice_forming(const std::vector<SliceForm>&, const CdSlice&) {}
+void gpu_add_row_pieces(const std::vector<RowPiece>&) {}
 std::size_t gpu_bs_formed_peak_bytes() {
     return 0;
 }
@@ -490,6 +497,7 @@ void gpu_cd_allreduce_end() {}
 bool gpu_eigh(int, const double*, double*, double*) {
     return false;
 }
+void gpu_eigh_release() {}
 std::size_t gpu_bs_pool_bytes() {
     return 0;
 }

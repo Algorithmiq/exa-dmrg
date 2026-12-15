@@ -386,20 +386,27 @@ void comp_PQ_recipe_sys(const Distribution& dist,
 
 // The folded block Hamiltonian H forming recipe (keep_h_fold=true), env/sys dot order: the centre-site h,
 // the renormalized block H and the block-site coupling. Family 4, key {0,0,0,0}.
+// by_unit (Config::h_sum): every contribution w·O ⊗ D becomes one contribution w·D(a, b)·O on the
+// dot's unit matrix |a⟩⟨b| per non-zero entry of D, so the contributions of a unit sum into one factor
+// before projecting. Every unit is in `dots` afterwards, used or not (h_unit_dots finds them).
 void comp_H_recipe_env(const RenormBlock& X,
                        int p,
                        const Integrals& ints,
                        const BSBlock& bx,
                        const SiteOperators& so,
                        std::vector<SContrib>& recipe,
-                       std::vector<DenseMatrix>& dots);
+                       std::vector<DenseMatrix>& dots,
+                       bool by_unit = false);
 void comp_H_recipe_sys(const RenormBlock& X,
                        int p,
                        const Integrals& ints,
                        const BSBlock& bx,
                        const SiteOperators& so,
                        std::vector<SContrib>& recipe,
-                       std::vector<DenseMatrix>& dots);
+                       std::vector<DenseMatrix>& dots,
+                       bool by_unit = false);
+// The ids in `dots` of the unit matrices |a⟩⟨b| of n dot states, a·n + b; -1 for a unit `dots` lacks.
+std::vector<int> h_unit_dots(const std::vector<DenseMatrix>& dots, int n);
 
 // The normal families' forming recipe (cre = 0, A = 1, B = 2), env/sys dot order: the dot-extension of
 // X's stored operators by the site p, one contribution per key, base-only A/B.
@@ -429,10 +436,14 @@ void comp_normal_recipe_sys(const RenormBlock& X,
 //     X.S base term (kept, w=0 off rank 0) lays down the full structure on every rank, values stay
 //     owner-partial.
 // The owners come from `dist`.
+// keep_repl_h: the H contributions of replicated sources stay on every rank; keep_tiled_s_h: those of
+// the S keys X holds by row tiles too (Config::h_cols: the ranks form them by their rows).
 void filter_sh_recipe(const Distribution& dist,
                       std::vector<SContrib>& recipe,
                       const RenormBlock& X,
-                      bool zero_weight = false);
+                      bool zero_weight = false,
+                      bool keep_repl_h = false,
+                      bool keep_tiled_s_h = false);
 // Drop the A/B/P/Q outputs whose pair another rank owns (Distribution::pair_owner of the output's
 // sites): a rank then forms and projects only its own share of the 2-index operators. No-op at one
 // rank.
@@ -446,7 +457,8 @@ int sh_contrib_owner(const Distribution& dist, const SContrib& c, const RenormBl
 // The growth recipe of the block X grown by the site p (sysSide: p last, else p first) in the run's
 // symmetry: the normal cre/A/B, the complementary S for every external orbital and the folded H, the
 // S/H contributions owner-filtered across ranks (filter_sh_recipe, dropping). h_only: the H
-// contributions alone. with_s = false: no complementary S (U(1)). `bx` must outlive the recipe.
+// contributions alone. with_s = false: no complementary S (U(1)). With Config::h_sum (U(1)) the H
+// contributions are on the dot's units (comp_H_recipe_env, by_unit). `bx` must outlive the recipe.
 void comp_grow_recipe(const RunContext& run,
                       const RenormBlock& X,
                       int p,

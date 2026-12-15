@@ -27,12 +27,33 @@
 //     matvec's comp-S sent by the rows' holders; also out of core, where the blocks page with the holders
 //     of their rows.
 //   dotext_cells: the blocks the matvec forms hold and form only the rows their terms read (by cells,
-//     the rows of the rank's column).
+//     the rows of the rank's column); also in row boxes (one panel each way on two columns: a slot per column;
+//     two each way on four), alone and with cd_fine: every column forms its part of its panel's rows of the
+//     formed blocks of its grid row, and the row exchanges them (some rank receives rows of its blocks).
 //   cd_rows: with the growth by panels and s_rows, the grown cre kept by the same rows, every reader taking
 //     a block from the holder of its rows: bit for bit the run without it, with the cre/des in one region,
 //     streamed, and with dotext_cells; also out of core.
+//   h_sum: H summed before projecting, its factors completed by pieces of rows above one rank; it reorders
+//     the sums at one rank too, so it agrees to roundoff there; also out of core.
+//   s_rows by tiles: without the growth by panels, the grown S held as the row tiles of its S′ parts (one
+//     tile per key without the split), alone and with h_sum; also out of core.
+//   h_sum by columns: the factors formed and completed by the grid's columns, every source untransposed
+//     and each factor projected with its transpose; alone, with S and cre by tiles (the new site's S from
+//     the tiles' windows) and with every S key in four tiles; also out of core.
+//   cd_rows by tiles: with s_rows by tiles, the grown cre held as row tiles too: bit for bit the run without
+//     it, with the cre/des in one region, streamed, streamed with every key over every rank (s_split_parts 4),
+//     with dotext_cells (under cells the stream brings each column its windows), with h_sum; also out of core.
+//   grow_box: the factors of a group's keys projected by its box (row panels by column windows) with
+//     pieces of the isometry: two ranks by rows and by columns, four (2 x 2 at four ranks), four with
+//     the box or none picked per projection (also with the isometries kept by their owners, gathered
+//     where there is no box), with the isometries kept by their owners (pieces from the owners; also out
+//     of core), with h_sum and s_rows by tiles (4 x 1), and with h_sum, s_rows and cd_rows by tiles (2 x 2;
+//     also out of core and with the noise). One rank has no box: bit for bit the gate off.
+// The gates of row-held S and cre also run with the perturbative noise (the first two sweeps), where the
+// row-held cre are read whole on their owners: bit for bit as without the noise.
 //
 // Usage: test_compop_ops_split <fcidump> <fci_energy> [<second fcidump>]
+// OPS_SPLIT_GATES: the names of the gates to run, separated by ';' (unset: every gate).
 
 #include <algorithm>
 #include <cmath>
@@ -50,6 +71,7 @@
 #include "compop/comm/mpi.hpp"
 #include "compop/core/fcidump.hpp"
 #include "compop/sweep/driver.hpp"
+#include "compop/util/lawcount.hpp"
 
 using namespace compop;
 
@@ -67,7 +89,8 @@ void check(bool ok, const std::string& what) {
 struct Setup {
     const char* name;
     int dist2d = 0, cols = 0, comps = 0, s_split = -1;
-    bool ooc = false; // out of core, with checkpoints
+    bool ooc = false;   // out of core, with checkpoints
+    bool noise = false; // the perturbative noise in the first sweeps
 };
 
 // A gate: its name, how it turns the configuration on, whether the run stays bit for bit, and
@@ -79,7 +102,22 @@ struct Gate {
     bool ooc = false;
     // a gate earlier in the list whose run this one equals bit for bit
     const char* bitwise_to = nullptr;
+    // the gate reorders sums at one rank too
+    bool reorders = false;
+    // it also runs with the perturbative noise
+    bool noise = false;
 };
+
+// The row boxes of the setups by cells, with the reach form: one panel each way (a slot per column) on two columns,
+// two panels each way on four.
+void in_boxes(Config& c) {
+    if (c.dist2d != 2)
+        return;
+    c.mv_reach = 1;
+    c.mv_box_k = c.dist2d_cols % 4 == 0 ? 2 : 1;
+    c.mv_box_j = c.mv_box_k;
+    c.law_report = 1;
+}
 
 // The scratch and checkpoint directories of a run, the same on every rank of this node.
 std::string run_dir(const char* what) {
@@ -90,6 +128,8 @@ std::string run_dir(const char* what) {
 RunResult solve(const FCIDUMP& fd, int max_bond, const Setup& s, const Gate* gate) {
     RunOptions o = RunOptions::from_env();
     o.gpu = true;
+    if (s.noise)
+        o.noise = {1e-4, 1e-5};
     if (s.ooc) {
         o.ooc = true;
         o.scratch_dir = run_dir(gate ? "scratch_on" : "scratch_off");
@@ -129,14 +169,27 @@ void compare(const FCIDUMP& fd,
             setups.push_back({"2D cells, four columns, comp-S by columns", 2, 4, 1});
         setups.push_back({"1D, out of core, checkpoints", 0, 0, 0, -1, true}); // the bit-for-bit gates
     }
+    setups.push_back({"1D, noise", 0, 0, 0, -1, false, true});
     for (const Setup& s : setups) {
         const RunResult ref = solve(fd, max_bond, s, nullptr);
         std::map<std::string, RunResult> got; // this setup's runs by gate
         for (const Gate& gate : gates) {
-            if (s.ooc && !gate.bitwise && !gate.ooc)
+            if ((s.ooc && !gate.bitwise && !gate.ooc) || (s.noise && !gate.noise))
                 continue;
             const std::string tag = std::string(what) + ", " + gate.name + ", " + s.name;
+            law_counts_clear();
             const RunResult r = solve(fd, max_bond, s, &gate);
+            if (std::string(gate.name).find("cd_fine") != std::string::npos && s.dist2d == 2 && np > 1) {
+                // the fine forming ran: some rank received rows of its formed blocks from another
+                double in = 0.0;
+                for (const LawCount& c : law_counts())
+                    if (c.item == "cd/regroup")
+                        in += c.v;
+                int any = in > 0.0 ? 1 : 0;
+                compop_allreduce_max(any);
+                check(any == 1, tag + ": no formed rows regrouped");
+            }
+            law_counts_clear();
             check(r.sweep_energies.size() == ref.sweep_energies.size(), tag + ": sweep count");
             double de = 0.0;
             for (std::size_t i = 0; i < r.sweep_energies.size() && i < ref.sweep_energies.size(); ++i)
@@ -144,7 +197,7 @@ void compare(const FCIDUMP& fd,
             const double d_final = std::fabs(r.energy - ref.energy);
             check(d_final <= tol, tag + ": the energy differs by " + std::to_string(d_final));
             check(de <= band, tag + ": a sweep energy differs by " + std::to_string(de));
-            if (np == 1 || gate.bitwise)
+            if ((np == 1 && !gate.reorders) || gate.bitwise)
                 check(r.sweep_energies == ref.sweep_energies && r.discarded == ref.discarded,
                       tag + ": not bit for bit the gate off");
             if (gate.bitwise_to) {
@@ -197,7 +250,7 @@ int main(int argc, char** argv) {
     }
     const FCIDUMP fd = read_fcidump(argv[1]);
     const double fci = std::atof(argv[2]);
-    const std::vector<Gate> gates = {
+    std::vector<Gate> gates = {
         {"s_repl_by_key", [](Config& c) { c.s_repl_by_key = 1; }},
         {"iso_owned", [](Config& c) { c.iso_owned = 1; }, true},
         {"grow_panels", [](Config& c) { c.grow_panels = 1; }},
@@ -211,6 +264,9 @@ int main(int argc, char** argv) {
              c.grow_panels = 1;
              c.s_rows = 1;
          },
+         false,
+         true,
+         nullptr,
          false,
          true},
         {"grow_panels, s_rows and iso_owned",
@@ -228,7 +284,9 @@ int main(int argc, char** argv) {
          },
          false,
          true,
-         "grow_panels and s_rows"},
+         "grow_panels and s_rows",
+         false,
+         true},
         {"grow_panels and s_rows, streamed",
          [](Config& c) {
              c.grow_panels = 1;
@@ -261,7 +319,195 @@ int main(int argc, char** argv) {
          false,
          false,
          "dotext_cells, grow_panels and s_rows"},
+        {"dotext_cells in boxes",
+         [](Config& c) {
+             c.dotext_cells = 1;
+             in_boxes(c);
+         }},
+        {"dotext_cells and cd_fine in boxes",
+         [](Config& c) {
+             c.dotext_cells = 1;
+             c.cd_fine = 1;
+             in_boxes(c);
+         }},
+        {"h_sum", [](Config& c) { c.h_sum = 1; }, false, true, nullptr, true},
+        {"h_sum by columns",
+         [](Config& c) {
+             c.h_sum = 1;
+             c.h_cols = 1;
+         },
+         false,
+         true,
+         nullptr,
+         true},
+        {"s_rows by tiles", [](Config& c) { c.s_rows = 1; }, false, true, nullptr, false, true},
+        {"h_sum and s_rows by tiles",
+         [](Config& c) {
+             c.h_sum = 1;
+             c.s_rows = 1;
+         },
+         false,
+         true,
+         nullptr,
+         true},
+        {"s_rows and cd_rows by tiles",
+         [](Config& c) {
+             c.s_rows = 1;
+             c.cd_rows = 1;
+         },
+         false,
+         true,
+         "s_rows by tiles",
+         false,
+         true},
+        {"h_sum, s_rows and cd_rows by tiles",
+         [](Config& c) {
+             c.h_sum = 1;
+             c.s_rows = 1;
+             c.cd_rows = 1;
+         },
+         false,
+         true,
+         "h_sum and s_rows by tiles",
+         true},
+        {"h_sum by columns, s_rows and cd_rows by tiles",
+         [](Config& c) {
+             c.h_sum = 1;
+             c.h_cols = 1;
+             c.s_rows = 1;
+             c.cd_rows = 1;
+         },
+         false,
+         true,
+         nullptr,
+         true,
+         true},
+        {"h_sum by columns and s_rows by tiles in four parts",
+         [](Config& c) {
+             c.h_sum = 1;
+             c.h_cols = 1;
+             c.s_rows = 1;
+             c.s_split_parts = 4;
+         },
+         false,
+         false,
+         nullptr,
+         true},
+        {"s_rows by tiles, streamed",
+         [](Config& c) {
+             c.s_rows = 1;
+             c.cd_stream = 1;
+         }},
+        {"s_rows and cd_rows by tiles, streamed",
+         [](Config& c) {
+             c.s_rows = 1;
+             c.cd_rows = 1;
+             c.cd_stream = 1;
+         },
+         false,
+         false,
+         "s_rows by tiles, streamed"},
+        {"s_rows by tiles in four parts, streamed",
+         [](Config& c) {
+             c.s_rows = 1;
+             c.s_split_parts = 4;
+             c.cd_stream = 1;
+         },
+         false,
+         true,
+         nullptr,
+         false,
+         true},
+        {"s_rows and cd_rows by tiles in four parts, streamed",
+         [](Config& c) {
+             c.s_rows = 1;
+             c.cd_rows = 1;
+             c.s_split_parts = 4;
+             c.cd_stream = 1;
+         },
+         false,
+         true,
+         "s_rows by tiles in four parts, streamed",
+         false,
+         true},
+        {"dotext_cells and s_rows by tiles in four parts",
+         [](Config& c) {
+             c.dotext_cells = 1;
+             c.s_rows = 1;
+             c.s_split_parts = 4;
+         }},
+        {"dotext_cells, s_rows and cd_rows by tiles in four parts",
+         [](Config& c) {
+             c.dotext_cells = 1;
+             c.s_rows = 1;
+             c.cd_rows = 1;
+             c.s_split_parts = 4;
+         },
+         false,
+         false,
+         "dotext_cells and s_rows by tiles in four parts"},
+        {"grow_box 2 by rows",
+         [](Config& c) {
+             c.grow_box = 2;
+             c.grow_box_cols = 1;
+         }},
+        {"grow_box 2 by columns",
+         [](Config& c) {
+             c.grow_box = 2;
+             c.grow_box_cols = 2;
+         }},
+        {"grow_box 4",
+         [](Config& c) {
+             c.grow_box = 4;
+             c.grow_box_cols = 2;
+         }},
+        {"grow_box 4, box picked", [](Config& c) { c.grow_box = 4; }},
+        {"grow_box 4 and iso_owned",
+         [](Config& c) {
+             c.grow_box = 4;
+             c.grow_box_cols = 2;
+             c.iso_owned = 1;
+         },
+         false,
+         true},
+        {"grow_box 4, box picked, and iso_owned",
+         [](Config& c) {
+             c.grow_box = 4;
+             c.iso_owned = 1;
+         }},
+        {"grow_box 4, h_sum and s_rows by tiles",
+         [](Config& c) {
+             c.grow_box = 4;
+             c.grow_box_cols = 1;
+             c.h_sum = 1;
+             c.s_rows = 1;
+         },
+         false,
+         false,
+         nullptr,
+         true},
+        {"grow_box 4, h_sum, s_rows and cd_rows by tiles",
+         [](Config& c) {
+             c.grow_box = 4;
+             c.grow_box_cols = 2;
+             c.h_sum = 1;
+             c.s_rows = 1;
+             c.cd_rows = 1;
+         },
+         false,
+         true,
+         nullptr,
+         true,
+         true},
     };
+    if (const char* only = std::getenv("OPS_SPLIT_GATES")) {
+        const std::string list = std::string(";") + only + ";";
+        gates.erase(std::remove_if(
+                        gates.begin(),
+                        gates.end(),
+                        [&](const Gate& g) { return list.find(std::string(";") + g.name + ";") == std::string::npos; }),
+                    gates.end());
+    }
     for (const Gate& g : gates) {
         const RunResult lossless = solve(fd, 64, Setup{"1D"}, &g);
         check(std::fabs(lossless.energy - fci) < 1e-9,

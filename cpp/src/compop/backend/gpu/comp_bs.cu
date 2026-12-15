@@ -892,14 +892,8 @@ struct GpuExecutor::Impl {
         std::size_t off, n, dst; // cre-prefix [off, off+n) → d_op + dst
     };
     std::vector<StreamCopy> s_copy;
-    struct StreamForm {
-        double* dst;
-        int rows, cols, tr;
-        std::size_t off; // the source's cre-prefix offset
-        double w;
-        int r0, srows; // the output's first row in its block, the block's rows
-    };
-    std::vector<StreamForm> s_form; // in plan order: contiguous per output
+    std::vector<SliceForm> s_form; // in plan order: contiguous per output
+    std::vector<int> s_form_key;   // per entry: its output's index among the plan's row forms, -1: none
 
     double plan_flops = 0.0; // Σ 2·m·n·k over the plan's real GEMMs (per apply; TFLOPS counter)
     // COMPOP_GEMM_DUMP: this executor's dump file.
@@ -1496,6 +1490,7 @@ void GpuExecutor::Impl::form(const MatvecPlan& plan, const OperandRoutes& r, con
                                      f.w,
                                      r0,
                                      f.rows});
+                im.s_form_key.push_back(plan.op_row.empty() ? -1 : plan.op_row[static_cast<std::size_t>(f.out_op)]);
             }
         }
         // The storage orientation composes with the forming entry's own transpose.
@@ -1930,7 +1925,7 @@ std::vector<std::size_t> GpuExecutor::stream_reads(bool forming) const {
     const Impl& im = *impl_;
     std::vector<std::size_t> offs;
     if (forming)
-        for (const Impl::StreamForm& f : im.s_form)
+        for (const SliceForm& f : im.s_form)
             offs.push_back(f.off);
     else
         for (const Impl::StreamCopy& c : im.s_copy)
@@ -1948,12 +1943,30 @@ void GpuExecutor::stream_slice(const CdSlice& slice) {
                       "stream copy D2D");
     // Grouped contributions, one group per formed block (its entries are contiguous): they add to
     // what the constructor and the earlier slices formed.
+    gpu_slice_forming(im.s_form, slice);
+    check_gpu(cudaDeviceSynchronize(), "stream slice done");
+}
+
+std::vector<StreamFormed> GpuExecutor::take_stream_forming() {
+    Impl& im = *impl_;
+    std::vector<StreamFormed> out;
+    for (std::size_t i = 0; i < im.s_form.size(); ++i) {
+        const SliceForm& f = im.s_form[i];
+        if (out.empty() || out.back().dst != f.dst)
+            out.push_back({im.s_form_key[i], f.dst, f.r0, f.rows, f.cols});
+    }
+    im.s_form.clear();
+    im.s_form_key.clear();
+    return out;
+}
+
+void gpu_slice_forming(const std::vector<SliceForm>& forms, const CdSlice& slice) {
     std::vector<const double*> hs;
     std::vector<double> hw;
     std::vector<int> htr, ge, gr, gc, glo, ghi, gsr;
     std::vector<double*> gd;
     int max_rows = 1;
-    for (const Impl::StreamForm& f : im.s_form) {
+    for (const SliceForm& f : forms) {
         const double* src = slice.find(f.off);
         if (!src)
             continue;
@@ -2015,7 +2028,72 @@ void GpuExecutor::stream_slice(const CdSlice& slice) {
         check_gpu(cudaDeviceSynchronize(), "sync stream form");
         gpu_free(buf);
     }
-    check_gpu(cudaDeviceSynchronize(), "stream slice done");
+}
+
+void gpu_add_row_pieces(const std::vector<RowPiece>& pieces) {
+    std::vector<const double*> hs;
+    std::vector<double*> gd;
+    std::vector<int> gi;
+    int max_rows = 1;
+    for (const RowPiece& p : pieces)
+        if (p.rows > 0 && p.cols > 0) {
+            hs.push_back(p.src);
+            gd.push_back(p.dst);
+            max_rows = std::max(max_rows, p.rows);
+        }
+    const int ng = static_cast<int>(gd.size());
+    if (!ng)
+        return;
+    // one group per piece: its one contribution, weight 1, added onto dst
+    std::vector<int> ge, gr, gc, glo, ghi, gsr;
+    for (const RowPiece& p : pieces)
+        if (p.rows > 0 && p.cols > 0) {
+            ge.push_back(p.rows * p.cols);
+            gr.push_back(p.rows);
+            gc.push_back(p.cols);
+            glo.push_back(static_cast<int>(glo.size()));
+            ghi.push_back(static_cast<int>(glo.size()));
+            gsr.push_back(p.rows);
+        }
+    const std::vector<double> hw(static_cast<std::size_t>(ng), 1.0);
+    const std::vector<int> htr(static_cast<std::size_t>(ng), 0);
+    const std::size_t bytes =
+        ng * (sizeof(double*) + sizeof(double) + sizeof(int)) + ng * sizeof(double*) + 6ul * ng * sizeof(int) + 64;
+    char* buf = nullptr;
+    check_gpu(gpu_malloc(&buf, bytes, MemTag::MatvecWork), "row piece descriptors");
+    char* q = buf;
+    auto take = [&q](std::size_t n) {
+        char* r = q;
+        q += (n + 7) & ~std::size_t{7};
+        return r;
+    };
+    auto* d_src = reinterpret_cast<const double**>(take(ng * sizeof(double*)));
+    auto* d_w = reinterpret_cast<double*>(take(ng * sizeof(double)));
+    auto* d_tr = reinterpret_cast<int*>(take(ng * sizeof(int)));
+    auto* d_dst = reinterpret_cast<double**>(take(ng * sizeof(double*)));
+    auto* d_gi = reinterpret_cast<int*>(take(6ul * ng * sizeof(int)));
+    check_gpu(cudaMemcpy(d_src, hs.data(), ng * sizeof(double*), cudaMemcpyHostToDevice), "H2D piece src");
+    check_gpu(cudaMemcpy(d_w, hw.data(), ng * sizeof(double), cudaMemcpyHostToDevice), "H2D piece w");
+    check_gpu(cudaMemcpy(d_tr, htr.data(), ng * sizeof(int), cudaMemcpyHostToDevice), "H2D piece tr");
+    check_gpu(cudaMemcpy(d_dst, gd.data(), ng * sizeof(double*), cudaMemcpyHostToDevice), "H2D piece dst");
+    for (const std::vector<int>* v : {&ge, &gr, &gc, &glo, &ghi, &gsr})
+        gi.insert(gi.end(), v->begin(), v->end());
+    check_gpu(cudaMemcpy(d_gi, gi.data(), gi.size() * sizeof(int), cudaMemcpyHostToDevice), "H2D piece groups");
+    form_grouped_kernel<<<dim3(ng, std::min(max_rows, 128)), 128>>>(d_dst,
+                                                                    d_gi,
+                                                                    d_gi + ng,
+                                                                    d_gi + 2ul * ng,
+                                                                    d_gi + 3ul * ng,
+                                                                    d_gi + 4ul * ng,
+                                                                    d_gi + 5ul * ng,
+                                                                    d_src,
+                                                                    d_w,
+                                                                    d_tr,
+                                                                    ng,
+                                                                    /*accumulate=*/1);
+    check_gpu(cudaGetLastError(), "form_grouped pieces");
+    check_gpu(cudaDeviceSynchronize(), "sync row pieces");
+    gpu_free(buf);
 }
 
 GpuExecutor::~GpuExecutor() {
@@ -2595,7 +2673,7 @@ void GpuExecutor::reach_setup(const Comm& comm) {
         std::copy(in_p[r].begin(), in_p[r].end(), ls.begin() + static_cast<std::ptrdiff_t>(so[r]));
         std::copy(out_p[r].begin(), out_p[r].end(), ls.begin() + static_cast<std::ptrdiff_t>(so[r] + in_p[r].size()));
     }
-    compop_alltoallv_doubles(ls.data(), so, sn, lr.data(), ro, rn, comm);
+    compop_alltoallv_doubles_large(ls.data(), so, sn, lr.data(), ro, rn, comm);
     // what this rank packs for every rank, and adds from every rank
     std::vector<long> pack, scat;
     x.g_soff.assign(nr, 0);

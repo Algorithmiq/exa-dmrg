@@ -418,20 +418,41 @@ struct KeptS {
 // and channel s: on the S-key owner every Δq-allowed sector pair of out_secs (zeros included), on the
 // other ranks the structural stub of the same blocks — the layout the device S/H completion returns.
 // secs: the block's sectors (the factors' basis). Collective.
+// tiles/held (with grow_s_rs = 1): every key is held by row tiles instead (row_tiles over the ranks of
+// its parts, or its S-key owner alone): holder j keeps the j-th tile it summed and nothing is sent to
+// the owner; tiles receives every key's tiles, held this rank's windows, and every key comes back as
+// its structural stub.
 std::map<std::array<int, 2>, BlockSparseOp> project_kept_s(const RunContext& run,
                                                            const KeptS& kept,
                                                            const std::vector<SecRange>& secs,
                                                            const BlockC& C,
                                                            const std::vector<SecRange>& out_secs,
-                                                           const std::vector<int>& externals);
+                                                           const std::vector<int>& externals,
+                                                           std::map<std::array<int, 2>, RowTiles>* tiles = nullptr,
+                                                           std::map<std::array<int, 2>, HeldRows>* held = nullptr);
 // The doubles of the S(i, s) region over out_secs: every sector pair the annihilation of channel s
 // allows.
 long kept_s_key_doubles(const SymmetryRules& rules, const std::vector<SecRange>& out_secs, int s);
+// Whether the device growth runs by panels (grow_panels, U(1), above one rank).
+bool grow_by_panels(const RunContext& run);
+// Whether the device growth forms the factors of H by the grid's columns (h_sum and h_cols, U(1), above one
+// rank, not by panels).
+bool grow_h_by_cols(const RunContext& run);
 // Whether the growth by panels keeps the grown S divided by the rows of its panels (grow_panels and s_rows, U(1),
 // above one rank): the device growth then sets RenormBlock::s_rows.
 bool grow_keeps_s_rows(const RunContext& run);
-// The panel rule of the growth by panels: each kept sector of C to a rank of np by its projection work (the
-// elements of its isometry blocks), the largest first to the least loaded rank, ties to the lower sector and rank.
+// Whether the device growth keeps the grown S as the row tiles of its S′ parts (s_rows with the grown S from the
+// matvec's S′, grow_s_mv = 1 and grow_s_rs = 1, not by panels; U(1), above one rank): the growth then sets
+// RenormBlock::s_tiles, and the warm-up's blocks hold their S by tiles too.
+bool grow_keeps_s_tiles(const RunContext& run);
+// The cut of the panel rule: the sectors `kept` in (N, 2Sz) order cut into np contiguous runs, rank r taking
+// the r-th. The runs keep the largest run's work (work[k] of sector k) at its least possible value, and each
+// run ends at the cut nearest the even share of the work that keeps that bound and leaves runs enough for
+// the ranks after it (an earlier cut on a tie). With at least np sectors every rank takes one at least; with
+// fewer, ranks are left without one. The rank of each sector, indexed like kept.
+std::vector<int> grow_panel_cut(const std::vector<SecRange>& kept, const std::vector<double>& work, int np);
+// The panel rule of the growth by panels: the kept sectors of C cut by grow_panel_cut, a sector's work the
+// elements of its isometry blocks. A source sector then feeds the panels of one or two neighbouring runs.
 // Reads the blocks' dimensions only. The holder of each kept sector, indexed like C.keptSecs.
 std::vector<int> grow_panel_holders(const BlockC& C, int np);
 // X's S held by the rows of `holders` (RenormBlock::s_rows, indexed like X.secs), as the growth by panels leaves
@@ -439,23 +460,29 @@ std::vector<int> grow_panel_holders(const BlockC& C, int np);
 // The values come from each key's S-key owner, which holds the key whole. Collective.
 void hold_s_rows(const RunContext& run, RenormBlock& X, std::vector<int> holders);
 // The growth by panels (Config::grow_panels), U(1), above one rank: the kept sectors of C are dealt to
-// the ranks by their projection work, and every rank forms and projects every output operator of the
-// grown block (cre, A, B, S, H) for the rows of its kept sectors. The stored operators of X reach a
-// rank by the rows it reads (from their owners: the A/B pairs, cre and S; H every rank holds), the
-// isometry by the kept sectors those rows reach (iso_view), and the projected rows go to the outputs'
-// owners: A/B to their pair owners, cre and S to their S-key owners, H to every rank. Returns this
-// rank's cre (the others' as stubs of their layouts) and its A/B; S and H go into shd (out_secs and
-// externals set by the caller; used set here), S on its Δq-allowed layout as the device completion
-// leaves it. src_ctx: where this rank's stubbed A/B of X are resident. Collective.
-std::map<std::array<int, 5>, BlockSparseOp> form_project_panels_gpu(const RunContext& run,
-                                                                    const RenormBlock& X,
-                                                                    int p,
-                                                                    const Integrals& ints,
-                                                                    const std::vector<int>& externals,
-                                                                    const BlockC& C,
-                                                                    bool sysSide,
-                                                                    const GpuBondCtx* src_ctx,
-                                                                    ShDevice& shd);
+// the ranks by the panel rule (grow_panel_holders), and every rank forms and projects every output operator
+// of the grown block (cre, A, B, S, H) for the rows of its kept sectors. The stored operators of X reach a
+// rank on the device by the rows it reads (from their owners: the A/B pairs, cre and S; H every rank
+// holds), the isometry by the kept sectors those rows reach (iso_view). The projected A/B rows go to their
+// pair owners on the device and land in ab_ctx; ab_layout receives each owned block's place there
+// ({family, key, bra, ket} → offset in doubles) when the owned A/B fit stash_cap doubles (else ab_ctx is
+// released and ab_layout stays empty). The projected cre and S rows go to their S-key owners, H to every
+// rank. Returns this rank's A/B (on the host too) and cre (the others' as stubs of their layouts); S and
+// H go into shd (out_secs and externals set by the caller; used set here), S on its Δq-allowed layout as
+// the device completion leaves it. src_ctx: where this rank's stubbed A/B of X are resident. Collective.
+std::map<std::array<int, 5>, BlockSparseOp> form_project_panels_gpu(
+    const RunContext& run,
+    const RenormBlock& X,
+    int p,
+    const Integrals& ints,
+    const std::vector<int>& externals,
+    const BlockC& C,
+    bool sysSide,
+    const GpuBondCtx* src_ctx,
+    ShDevice& shd,
+    GpuBondCtx& ab_ctx,
+    std::map<std::array<int, 7>, std::size_t>& ab_layout,
+    std::size_t stash_cap);
 std::map<std::array<int, 5>, BlockSparseOp> form_project_all_sys_gpu(
     const RunContext& run,
     const RenormBlock& X,

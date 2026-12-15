@@ -320,8 +320,11 @@ MatvecOpShape estimate_matvec_op(const RunContext& run, const MatvecOpIn& in) {
     const bool split = s_split_at(np, n_one_channels(rules) * in.K, run.cfg.s_split, rules);
     const bool sys_normal = sys_normal_at(in.b, in.K);
     // the complementary P/Q of the complementary half
-    m.formed += sys_normal ? estimate_formed_pq_doubles(run, R, h.env_ext, false, rank, np)
-                           : estimate_formed_pq_doubles(run, L, h.sys_ext, true, rank, np);
+    const std::size_t pq = sys_normal ? estimate_formed_pq_doubles(run, R, h.env_ext, false, rank, np)
+                                      : estimate_formed_pq_doubles(run, L, h.sys_ext, true, rank, np);
+    m.formed += pq;
+    if (run.cfg.cd_fine != 0 && run.cfg.dotext_cells != 0 && run.cfg.dist2d == 2 && np > 1 && !rules.spin_adapted())
+        m.fine = pq;
     // the complementary S of both halves: formed in the matvec, or formed before it and uploaded
     const std::size_t comp_s = h.comp_s(run, in, true) + h.comp_s(run, in, false);
     (comp_s_before_matvec(rules, np) ? m.upload : m.formed) += comp_s;

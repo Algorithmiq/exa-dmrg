@@ -10,5 +10,6 @@ target_sources(
         operand.hpp
         renorm_block.hpp
         residency.hpp
+        row_tiles.hpp
         serialize.hpp
 )

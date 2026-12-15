@@ -394,7 +394,7 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RunContext& run,
         const BlockSparseOp* src;
     };
     std::vector<Carry> carry;
-    if (!X.s_rows.empty()) {
+    if (!X.s_rows.empty() || !X.s_tiles.empty()) {
         if (su2)
             throw std::logic_error("s_rows: the S held by rows is U(1) only");
         std::vector<SContrib> rest;
@@ -1088,7 +1088,30 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RunContext& run,
         };
         std::vector<std::vector<double>> send(static_cast<std::size_t>(dist.size()));
         double sent = 0.0;
-        for (std::size_t ci = 0; ci < carry.size(); ++ci) {
+        // S held by row tiles: every holder sends its windows (with their first row and the block's rows), the
+        // receivers lay them into whole blocks
+        const bool tiled = !X.s_tiles.empty();
+        for (std::size_t ci = 0; ci < carry.size() && tiled; ++ci) {
+            const auto hit = X.s_held.find(carry[ci].key);
+            if (hit == X.s_held.end())
+                continue;
+            for (const HeldRows::Win& w : hit->second.win)
+                for (const int q : to(carry[ci].key, w.bra)) {
+                    std::vector<double>& v = send[static_cast<std::size_t>(q)];
+                    v.insert(v.end(),
+                             {static_cast<double>(ci),
+                              static_cast<double>(w.bra),
+                              static_cast<double>(w.ket),
+                              static_cast<double>(w.m.rows()),
+                              static_cast<double>(w.m.cols()),
+                              static_cast<double>(w.r0),
+                              static_cast<double>(X.secs[static_cast<std::size_t>(w.bra)].len)});
+                    v.insert(v.end(), w.m.data().begin(), w.m.data().end());
+                    if (q != dist.rank())
+                        sent += static_cast<double>(w.m.data().size()) * sizeof(double);
+                }
+        }
+        for (std::size_t ci = 0; ci < carry.size() && !tiled; ++ci) {
             const BlockSparseOp& op = *carry[ci].src;
             for (int x = 0; x < op.nblocks(); ++x)
                 for (const int q : to(carry[ci].key, op.bra[static_cast<std::size_t>(x)])) {
@@ -1118,6 +1141,39 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RunContext& run,
         }
         carry_got = exchange_doubles(send, run.comm);
         law_add("compS/carry", "B", sent);
+        if (tiled) {
+            // the windows into whole blocks, kept after the received buffers
+            std::map<std::pair<std::size_t, std::array<int, 2>>, std::array<std::size_t, 3>> full; // → rows, cols, at
+            std::vector<double> buf;
+            const std::size_t nq = carry_got.size();
+            for (std::size_t q = 0; q < nq; ++q)
+                for (std::size_t at = 0; at < carry_got[q].size();) {
+                    const std::vector<double>& v = carry_got[q];
+                    const std::size_t ci = static_cast<std::size_t>(v[at]);
+                    const int ob = static_cast<int>(v[at + 1]), ok = static_cast<int>(v[at + 2]);
+                    const std::size_t r = static_cast<std::size_t>(v[at + 3]), c = static_cast<std::size_t>(v[at + 4]);
+                    const std::size_t r0 = static_cast<std::size_t>(v[at + 5]);
+                    const std::size_t len = static_cast<std::size_t>(v[at + 6]);
+                    auto [it, fresh] = full.emplace(std::make_pair(ci, std::array<int, 2>{ob, ok}),
+                                                    std::array<std::size_t, 3>{len, c, buf.size()});
+                    if (fresh)
+                        buf.resize(buf.size() + len * c, 0.0);
+                    std::copy(v.begin() + static_cast<std::ptrdiff_t>(at + 7),
+                              v.begin() + static_cast<std::ptrdiff_t>(at + 7 + r * c),
+                              buf.begin() + static_cast<std::ptrdiff_t>(it->second[2] + r0 * c));
+                    at += 7 + r * c;
+                }
+            carry_got.push_back(std::move(buf));
+            for (const auto& [k, b] : full)
+                carry_in[k.first].push_back({static_cast<std::size_t>(k.second[0]),
+                                             static_cast<std::size_t>(k.second[1]),
+                                             b[0],
+                                             b[1],
+                                             nq * (std::size_t{1} << 40) + b[2]});
+            for (std::vector<std::array<std::size_t, 5>>& bl : carry_in)
+                std::sort(bl.begin(), bl.end());
+            return;
+        }
         for (std::size_t q = 0; q < carry_got.size(); ++q)
             for (std::size_t at = 0; at < carry_got[q].size();) {
                 const std::vector<double>& v = carry_got[q];

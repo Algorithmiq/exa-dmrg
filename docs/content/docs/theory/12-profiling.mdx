@@ -300,7 +300,9 @@ figure between `[law] begin` (ranks, grid, label) and `[law] end`:
 | `psi/exec-in`, `psi/exec-out`, `psi/full`, `psi/host`, `psi/pred` | `B` | the two-site vector the executor holds as input and output, the whole vector, the solved vector and the predicted guess the rank holds |
 | `iso/host`, `iso/predict` | `B` | the isometry of a decimation and the two the prediction reads |
 | `dotext/...`, `rowrep/device`, `abpanels/in`, `pq/device`, `spanels/device` | `B` | the dot-extended operators of a bond's matrix–vector product (the factors it owns, formed and stored, and the stored operators it borrows), and the replicas of the row's normal operators (with `ab_panels` the panels of the rank's box, and what it received of them from the other ranks of its row), the complementary block's formed $P$ and $Q$ on the device, and with `s_panels` the panels of the normal side's $S'$ |
-| `box/k`, `box/j` | `n` | with `mv_box_plan`, the row box the planner chose for a bond ($c_K$, $c_J$), the largest over the bonds; the `[box]` line of each bond (profiling ≥ 1) gives the box it took and the forecast peak of every candidate against the free device memory |
+| `stiles/device`, `sdot/in` | `B` | with the $S$ held by row tiles, the windows of the dots' $S$ keys a rank holds on the device (with `slot_panels` the panels of its box), and what it received of them from the tiles' holders |
+| `formPQ/formed` | `el` | the elements of the formed $P$ and $Q$ a rank's column forms from its row's sources before the completion (the forming by columns) |
+| `box/k`, `box/j`, `box/h` | `n` | with `mv_box_plan`, the row box the planner chose for a bond ($c_K$, $c_J$, and 2 where the adjoints have a half of their own with `mv_box_adj`), the largest over the bonds; the `[box]` line of each bond (profiling ≥ 1) gives the box it took and the forecast peak of every candidate against the free device memory |
 | `dec/sector`, `dec/sector-all`, `dec/eigh`, `dec/rho` | `dim`, `d3`, `B` | the largest sector the rank solves and the largest of the decimation, the sum of $d^3$ over its sectors, and its density blocks |
 | `shape/D` | `dim` | the largest bond dimension of the sweep |
 

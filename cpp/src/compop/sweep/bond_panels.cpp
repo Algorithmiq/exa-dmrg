@@ -112,7 +112,7 @@ AbPanelDoubles forecast_ab_panels(const RunContext& run,
         return {};
     const auto [orbs, comp_dot] = bond_pair_sides(b, K);
     const std::vector<std::vector<long long>> rows = bond_key_rows(dist, run.sym, orbs, comp_dot);
-    const BoxShape box = want.on() ? bond_box(want, dist.grid().cols, rows) : want;
+    const BoxShape box = want.on() ? bond_box(want, dist.grid().cols, rows, run.cfg.mv_box_adj != 0) : want;
     if (!box.on())
         return {};
     return estimate_ab_panels(run, N, box, slot_of_key(dist, run.sym, orbs, comp_dot, {}, box.p), rank);
@@ -132,7 +132,7 @@ std::size_t forecast_s_panels(const RunContext& run,
         return 0;
     const auto [orbs, comp_dot] = bond_pair_sides(b, K);
     const std::vector<std::vector<long long>> rows = bond_key_rows(dist, run.sym, orbs, comp_dot);
-    const BoxShape box = want.on() ? bond_box(want, dist.grid().cols, rows) : want;
+    const BoxShape box = want.on() ? bond_box(want, dist.grid().cols, rows, run.cfg.mv_box_adj != 0) : want;
     if (!box.on())
         return 0;
     std::vector<int> all(static_cast<std::size_t>(K));
@@ -193,11 +193,11 @@ std::size_t forecast_comp_s_slot_doubles(const RunContext& run,
     return n;
 }
 
-std::vector<BoxShape> box_candidates(int cols) {
+std::vector<BoxShape> box_candidates(int cols, bool adj) {
     std::vector<BoxShape> c;
     for (const int n : {4, 2, 1})
         if (cols % (n * n) == 0)
-            c.push_back({n, n, cols / (n * n)});
+            c.push_back(make_box(n, n, cols, adj));
     return c;
 }
 

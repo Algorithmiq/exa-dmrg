@@ -15,13 +15,20 @@
 #include "compop/sweep/bond_memory.hpp"
 
 #include <algorithm>
+#include <array>
+#include <cmath>
 
 #include "compop/algebra/dotblocks.hpp" // comp_pq_resident_doubles, comp_pq_max_slab_doubles
 #include "compop/core/symmetry.hpp"
 #include "compop/memory/phase_table.hpp"
+#include "compop/memory/run_memory.hpp"
 #include "compop/renorm/estimate.hpp"
+#include "compop/renorm/grow_box.hpp"
+#include "compop/renorm/h_factors.hpp"
 #include "compop/solver/davidson.hpp"
 #include "compop/store/estimate.hpp"
+#include "compop/store/renorm_block.hpp"
+#include "compop/sweep/bond_panels.hpp"
 #include "compop/util/config.hpp"
 #include "compop/util/run_context.hpp"
 
@@ -53,6 +60,63 @@ std::size_t isometry_doubles(const SymmetryRules& rules, const BlockShape& X, co
 }
 
 } // namespace
+
+std::size_t forecast_s_tiles(const RunContext& run, const BlockShape& L, const BlockShape& R, int b, int K, int rank) {
+    const int np = run.dist.size();
+    std::size_t n = 0;
+    const Distribution& dist = run.dist;
+    const Config& cfg = run.cfg;
+    const BoxShape& box = dist.box_shape();
+    const bool tiles = np > 1 && cfg.s_rows != 0 && cfg.grow_panels == 0 && cfg.grow_s_mv == 1 && cfg.grow_s_rs != 0
+                       && !run.sym.spin_adapted();
+    if (tiles && cfg.slot_panels != 0 && dist.cells() && box.on()) {
+        // the keys of the dots' S on the boxes of their slots: the windows of every block on this rank's
+        // column (hold_s_dot_panels) for the keys of its slot
+        const auto [orbs, comp_dot] = bond_pair_sides(b, K);
+        std::vector<int> all(static_cast<std::size_t>(K));
+        for (int o = 0; o < K; ++o)
+            all[static_cast<std::size_t>(o)] = o;
+        const SlotTable slots = slot_of_key(dist, run.sym, orbs, comp_dot, all, box.p);
+        const Grid g = dist.grid();
+        const int row = g.row_of(rank), col = g.col_of(rank);
+        const bool sys_normal = sys_normal_at(b, K);
+        for (int side = 0; side < 2; ++side) {
+            const BlockShape& X = side == 0 ? L : R;
+            if (X.empty() || (side == 0 ? b == 0 : b == K - 2))
+                continue;
+            const bool normal = (side == 0) == sys_normal;
+            std::vector<int> rows(X.secs.size());
+            for (std::size_t q = 0; q < rows.size(); ++q)
+                rows[q] = X.secs[q].len;
+            const CellCut cut = normal ? CellCut() : dist.cell_cut(rows);
+            for (int s = 0; s < n_one_channels(run.sym); ++s) {
+                const SlotTable::At at = slots.of_one(side == 0 ? b : b + 1, s);
+                if (at.row != row || at.slot != box.slot_of(col))
+                    continue;
+                const OpSymSet sym = op_sym(run.sym, OpKind::S, s, 0);
+                for (std::size_t x = 0; x < X.secs.size(); ++x)
+                    for (const SecRange& ket : X.secs) {
+                        const SecRange& bra = X.secs[x];
+                        if (!bra.len || !ket.len || !run.sym.allows(sym, bra.q, ket.q))
+                            continue;
+                        if (normal) {
+                            n += static_cast<std::size_t>(box_windows(bra.len, ket.len, box, box.k_of(col)).doubles());
+                            continue;
+                        }
+                        for (const RowRange& rr : cut[static_cast<std::size_t>(col)])
+                            if (rr.sector == static_cast<int>(x))
+                                n += static_cast<std::size_t>(rr.hi - rr.lo) * static_cast<std::size_t>(ket.len);
+                    }
+            }
+        }
+        return n;
+    }
+    if (b != 0 && !L.empty())
+        n += estimate_s_tile_window_doubles(run, L, b, rank, np);
+    if (b != K - 2 && !R.empty())
+        n += estimate_s_tile_window_doubles(run, R, b + 1, rank, np);
+    return n;
+}
 
 void forecast_bond_blocks(const RunContext& run,
                           const BlockShape& L,
@@ -152,6 +216,9 @@ void forecast_bond_blocks(const RunContext& run,
     }
     // The incoming stash, until the grow consumes it (a parked one leaves the device for the solve).
     f.add(MemTag::Stash, in.stash_in, MemPhase::Hydrate, MemPhase::Grow, MemFigure::Bound);
+    // S held by row tiles: this rank's windows of the dots' S keys, which the couplings of the dots read
+    if (in.s_tiles > 0)
+        f.add(MemTag::BondCtx, in.s_tiles * kD, MemPhase::CompS, MemPhase::Davidson, MemFigure::Bound);
     if (!in.comp)
         return;
     // The complementary block's formed P and Q and their A/B sources, from the forming through the
@@ -280,11 +347,14 @@ void forecast_grow(const RunContext& run,
                    const std::vector<int>& ext_y,
                    const GrowIn& in,
                    MemForecast& f) {
-    // The outgoing stash: the grown block's owned A/B, when they fit the stash budget.
+    // The outgoing stash: the grown block's owned A/B, when they fit the stash budget. By panels they land
+    // on the device in any case, and leave it at the grow's end when they do not fit.
     const std::size_t stash = estimate_stash_doubles(run, Y, in.rank, in.np);
-    const bool stashed = !in.panels && stash <= in.stash_cap;
+    const bool stashed = stash <= in.stash_cap;
     if (stashed)
         f.add(MemTag::Stash, stash * kD, MemPhase::Grow, MemPhase::Predict, MemFigure::Bound);
+    else if (in.panels && in.np > 1)
+        f.add(MemTag::Stash, stash * kD, MemPhase::Grow, MemPhase::Grow, MemFigure::Bound);
     // The grown block in host memory next to the blocks the bond holds: its operators, the A/B
     // too when they do not stay on the device. A parked stash's host copy leaves before they
     // arrive, so the grow holds the larger of the two.
@@ -318,27 +388,153 @@ void forecast_grow(const RunContext& run,
     const std::size_t iso = isometry_doubles(run.sym, X, Y);
     const std::size_t ctx =
         (in.cd_region ? 0 : x.cd) + (in.s_from_mv ? 0 : x.S) + x.H + (in.stash_in ? 0 : x.A + x.B) + iso + ident;
+    // H summed before projecting, by pieces (Config::h_sum): this rank's piece of the factors; by columns
+    // (Config::h_cols) the pieces follow the grid
+    const bool h_rows = run.cfg.h_sum != 0 && in.np > 1 && !run.sym.spin_adapted() && !in.panels;
+    const bool h_cols = h_rows && run.cfg.h_cols != 0 && in.np == run.dist.size();
+    const Grid h_grid = h_cols ? run.dist.grid() : Grid{in.np, 1};
+    const HFactorLayout lay = h_rows ? h_factor_layout(run.sym, X, Y, h_grid) : HFactorLayout{};
+    // the box of the rank's group (Config::grow_box), g = 1 without it or where its plan takes none, on
+    // this rank's factors (its A/B about twice, its cre/des and its piece of H's factors) and outputs
+    const GrowBoxShape box_cfg = run.cfg.grow_box > 1 && in.np > 1 && !run.sym.spin_adapted() && !in.panels
+                                     ? grow_box_shape(run.cfg.grow_box, run.cfg.grow_box_cols, in.np)
+                                     : GrowBoxShape{};
+    const GrowBoxIso box_geo = box_cfg.g > 1 ? grow_box_iso(run.sym, X, Y) : GrowBoxIso{};
+    const Capacity& cap = run.mem.capacity();
+    const double iso_cap = cap.device_total > cap.device_overhead
+                               ? static_cast<double>(cap.device_total - cap.device_overhead) / 4.0 / kD
+                               : 0.0;
+    const auto box_for = [&](double facs, double outs) {
+        return box_cfg.g > 1 ? grow_box_plan(box_geo, box_cfg, facs, outs, iso_cap).shape : box_cfg;
+    };
+    const double grow_facs = static_cast<double>(2 * (x.A + x.B) + x.cd)
+                             + (h_rows ? static_cast<double>(lay.len[static_cast<std::size_t>(in.rank)]) : 0.0);
+    const GrowBoxShape box_sh = box_for(grow_facs, static_cast<double>(y.A + y.B + y.cd + y.H));
+    const std::size_t box_iso = box_sh.g > 1 ? grow_box_iso_doubles(run.sym, X, Y, box_sh, in.rank) : 0;
     if (in.panels && in.np > 1) {
-        // By panels: the rows of every stored operator this rank reads (about two readers per row) and
-        // the isometry blocks they reach in the context; on the host the rows received and sent, and the
-        // projected rows on their way to the owners with the whole H.
+        // By panels: the panel rule over Y's kept sectors (grow_panel_cut, a sector's work its isometry
+        // elements) gives the source rows this rank reads, the readers per row and this rank's output rows,
+        // each row of an operator taken at its share of the operator.
+        const int nxs = static_cast<int>(X.secs.size()), nys = static_cast<int>(Y.secs.size());
+        std::vector<double> work(static_cast<std::size_t>(nys), 0.0);
+        std::vector<std::vector<int>> feeds(static_cast<std::size_t>(nxs));
+        for (int a = 0; a < run.sym.n_dot_states; ++a)
+            for (int xi = 0; xi < nxs; ++xi)
+                for (int yi = 0; yi < nys; ++yi) {
+                    const SecRange& x = X.secs[static_cast<std::size_t>(xi)];
+                    const SecRange& y = Y.secs[static_cast<std::size_t>(yi)];
+                    if (x.len && y.len && run.sym.fuses_to(x.q, run.sym.dot_qn(a), y.q)) {
+                        work[static_cast<std::size_t>(yi)] += static_cast<double>(x.len) * y.len;
+                        feeds[static_cast<std::size_t>(xi)].push_back(yi);
+                    }
+                }
+        const std::vector<int> holder = grow_panel_cut(Y.secs, work, in.np);
+        double x_all = 0.0, x_read = 0.0, reads = 0.0, y_all = 0.0, y_mine = 0.0, w_all = 0.0, w_want = 0.0;
+        // the kept sectors whose isometry blocks this rank gathers: its own and those the columns of its rows
+        // reach (a stored operator moves N by at most 2)
+        std::vector<char> want(static_cast<std::size_t>(nys), 0);
+        for (int xi = 0; xi < nxs; ++xi) {
+            std::vector<int> r;
+            for (const int yi : feeds[static_cast<std::size_t>(xi)])
+                r.push_back(holder[static_cast<std::size_t>(yi)]);
+            std::sort(r.begin(), r.end());
+            r.erase(std::unique(r.begin(), r.end()), r.end());
+            const double len = X.secs[static_cast<std::size_t>(xi)].len;
+            x_all += len;
+            reads += len * static_cast<double>(r.size());
+            if (!std::binary_search(r.begin(), r.end(), in.rank))
+                continue;
+            x_read += len;
+            for (int ci = 0; ci < nxs; ++ci)
+                if (std::abs(X.secs[static_cast<std::size_t>(ci)].q.n - X.secs[static_cast<std::size_t>(xi)].q.n) <= 2)
+                    for (const int yi : feeds[static_cast<std::size_t>(ci)])
+                        want[static_cast<std::size_t>(yi)] = 1;
+        }
+        for (int yi = 0; yi < nys; ++yi) {
+            const double len = Y.secs[static_cast<std::size_t>(yi)].len;
+            const bool own = holder[static_cast<std::size_t>(yi)] == in.rank;
+            y_all += len;
+            w_all += work[static_cast<std::size_t>(yi)];
+            if (own)
+                y_mine += len;
+            if (own || want[static_cast<std::size_t>(yi)])
+                w_want += work[static_cast<std::size_t>(yi)];
+        }
+        const double f_read = x_all > 0.0 ? x_read / x_all : 0.0, f_mine = y_all > 0.0 ? y_mine / y_all : 0.0;
+        const double f_readers = x_all > 0.0 ? reads / x_all : 0.0;
+        const double f_iso = run.cfg.iso_owned != 0 && w_all > 0.0 ? w_want / w_all : 1.0;
         const BlockDoubles x1 = estimate_block_doubles(run, X, ext_x, 0, 1);
         const BlockDoubles y1 = estimate_block_doubles(run, Y, ext_y, 0, 1);
-        const std::size_t np = static_cast<std::size_t>(in.np);
-        const std::size_t rows = 2 * x1.total() / np;
+        const auto part = [](std::size_t n, double fr) {
+            return static_cast<std::size_t>(static_cast<double>(n) * fr);
+        };
+        // the receive context (the rows read) with the isometry and the identity
         f.add(MemTag::BondCtx,
-              (rows + std::min(iso, 4 * iso / np) + ident) * kD,
+              (part(x1.total(), f_read) + part(iso, f_iso) + ident) * kD,
               MemPhase::Grow,
               MemPhase::Grow,
               MemFigure::Bound);
+        // the staging buffers, one set at a time: the owned rows for their other readers, then the projected
+        // A/B rows next to their landing place (the owned A/B before they move into the stash)
+        const std::size_t src_send = part(x.cd + x.A + x.B + x.S, std::max(f_readers - f_read, 0.0));
+        const std::size_t ab_send = part(y1.A + y1.B, f_mine) + stash;
+        f.add(MemTag::Staging, std::max(src_send, ab_send) * kD, MemPhase::Grow, MemPhase::Grow, MemFigure::Bound);
+        // on the host the owned A/B downloaded and cut into blocks, the projected cre and S rows sent and
+        // received, and H's rows from every rank
         f.add_named(MemSpace::Host,
                     "grow panels",
-                    (2 * rows + 2 * y1.total() / np + y1.H) * kD,
+                    (2 * (y.A + y.B) + 2 * part(y1.cd / 2 + y1.S, f_mine) + 2 * (y.cd + y.S) + 3 * y1.H) * kD,
                     MemPhase::Grow,
                     MemPhase::Grow);
     }
+    else if (box_sh.g > 1) {
+        // By the box of the rank's group: instead of the whole isometry its pieces and the factor rows of
+        // its panel from every rank of the group, a round within the slab budget at a time; the factors it
+        // sends, the partial outputs it sends and receives, and its keys' outputs summed whole.
+        const std::size_t budget = in.comps_slab > 0 ? static_cast<std::size_t>(in.comps_slab) : ~std::size_t(0) / 4;
+        const std::size_t round = std::min(2 * (x.A + x.B) + x.cd, budget);
+        const std::size_t out = y.A + y.B + y.cd + y.H;
+        f.add(MemTag::BondCtx,
+              (ctx - iso + box_iso + static_cast<std::size_t>(box_sh.cb) * round) * kD,
+              MemPhase::Grow,
+              MemPhase::Grow,
+              MemFigure::Bound);
+        f.add(MemTag::Staging,
+              (out + round + 2 * std::min(out, budget)) * kD,
+              MemPhase::Grow,
+              MemPhase::Grow,
+              MemFigure::Bound);
+    }
     else {
         f.add(MemTag::BondCtx, ctx * kD, MemPhase::Grow, MemPhase::Grow, MemFigure::Bound);
+    }
+    // H summed before projecting, by pieces (Config::h_sum): this rank's piece of the factors in a
+    // context of its own through the grow, the slabs of the other pieces in the region scratch. By
+    // columns (Config::h_cols) the pieces follow the grid, the slabs are those of this rank's column,
+    // and the source blocks of other columns leave and arrive in staging buffers (about the share of
+    // the rank's sources the other columns hold).
+    long h_slab = 0;
+    if (h_rows) {
+        f.add(MemTag::BondCtx,
+              static_cast<std::size_t>(lay.len[static_cast<std::size_t>(in.rank)]) * kD,
+              MemPhase::Grow,
+              MemPhase::Grow,
+              MemFigure::Bound);
+        const int col = h_grid.col_of(in.rank);
+        for (int r = 0; r < h_grid.rows; ++r)
+            if (h_grid.at(r, col) != in.rank)
+                for (const std::array<int, 2>& sl :
+                     h_factor_slabs(lay, h_grid.at(r, col), std::max(in.comps_slab, 1L))) {
+                    const HFactorLayout::Block& last = lay.blocks[static_cast<std::size_t>(sl[1]) - 1];
+                    h_slab = std::max(h_slab,
+                                      last.off + static_cast<long>(last.rows) * last.cols
+                                          - lay.blocks[static_cast<std::size_t>(sl[0])].off);
+                }
+        if (h_cols && h_grid.cols > 1) {
+            const std::size_t moved = (x.A + x.B + x.cd + x.S) * static_cast<std::size_t>(h_grid.cols - 1)
+                                      / static_cast<std::size_t>(h_grid.cols);
+            f.add(MemTag::Staging, 2 * moved * kD, MemPhase::Grow, MemPhase::Grow, MemFigure::Bound);
+        }
     }
     if (in.s_from_mv && !in.panels) {
         // The matvec's S' of this half on the host from the matvec through the grow. Its projection
@@ -346,7 +542,9 @@ void forecast_grow(const RunContext& run,
         // of the two contexts. On the host the projected keys this rank holds, the sums of its owned
         // keys, their copy into the block and, with the split, the parts sent to and received from
         // the other holders (about four parts per rank).
-        const std::size_t sctx = in.kept_s + iso;
+        const GrowBoxShape box_sh_s = box_for(static_cast<double>(in.kept_s), static_cast<double>(in.kept_s));
+        const std::size_t sctx =
+            in.kept_s + (box_sh_s.g > 1 ? grow_box_iso_doubles(run.sym, X, Y, box_sh_s, in.rank) : iso);
         if (sctx > ctx)
             f.add(MemTag::BondCtx, (sctx - ctx) * kD, MemPhase::Grow, MemPhase::Grow, MemFigure::Bound);
         long klen = 0;
@@ -359,6 +557,42 @@ void forecast_grow(const RunContext& run,
                     MemPhase::Grow,
                     MemPhase::Grow);
     }
+    // S held by row tiles: the S keys the grow reads whole on their owners, gathered from the tiles' holders
+    // (the new site's, and without the matvec's S′ every key).
+    if (in.np > 1 && !in.panels) {
+        // With the H factors by columns the holders form the new site's S from their windows.
+        const bool h_windows = in.s_from_mv && run.cfg.h_sum != 0 && run.cfg.h_cols != 0 && !run.sym.spin_adapted();
+        std::vector<int> whole;
+        for (const int i : ext_x)
+            if (!in.s_from_mv || (!h_windows && std::find(ext_y.begin(), ext_y.end(), i) == ext_y.end()))
+                whole.push_back(i);
+        const std::size_t own = estimate_s_tiles_own_doubles(run, X, whole, in.rank, in.np);
+        if (own > 0)
+            f.add_named(MemSpace::Host, "S of the grow", own * kD, MemPhase::Grow, MemPhase::Grow);
+        // the windows of the new site's S keys, each in a whole block on the device (at most the keys whole)
+        if (h_windows) {
+            std::size_t win = 0;
+            for (const int i : ext_x) {
+                if (std::find(ext_y.begin(), ext_y.end(), i) != ext_y.end())
+                    continue;
+                std::vector<int> owners;
+                for (int sp = 0; sp < n_one_channels(run.sym); ++sp)
+                    owners.push_back(run.dist.s_key_owner(i, sp));
+                std::sort(owners.begin(), owners.end());
+                owners.erase(std::unique(owners.begin(), owners.end()), owners.end());
+                for (const int r : owners)
+                    win += estimate_s_tiles_own_doubles(run, X, {i}, r, in.np);
+            }
+            f.add(MemTag::Staging, win * kD, MemPhase::Grow, MemPhase::Grow, MemFigure::Bound);
+        }
+        // cre held by row tiles: before the grown block's owners send its tiles they hold its keys' cre and des
+        // whole, and the windows they send
+        if (in.s_from_mv) {
+            const std::size_t cd = estimate_cd_rows_own_doubles(run, Y, in.rank, in.np);
+            if (cd > 0)
+                f.add_named(MemSpace::Host, "cre tiles", (cd + cd / 2) * kD, MemPhase::Grow, MemPhase::Grow);
+        }
+    }
     // Its executor pool (the results and the outputs of a chunk), held into the next bond's
     // hydration, and above one rank the S/H completion's two slab slots.
     f.add(MemTag::ExecPool,
@@ -366,11 +600,12 @@ void forecast_grow(const RunContext& run,
           MemPhase::Grow,
           MemPhase::Predict,
           MemFigure::Cap);
-    if (in.np > 1) {
+    if (in.np > 1 && !in.panels) {
         long slab = 0;
         for (long s :
              estimate_sh_slabs(run.sym, Y, in.s_from_mv ? std::vector<int>() : ext_y, std::max(in.comps_slab, 1L)))
             slab = std::max(slab, s);
+        slab = std::max(slab, h_slab);
         f.add(MemTag::RegionScratch,
               2 * std::max(in.scratch_hwm, static_cast<std::size_t>(slab) * kD),
               MemPhase::Grow,

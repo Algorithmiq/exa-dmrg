@@ -208,6 +208,20 @@ struct MatvecPlan {
     // resident plan, in the rolling window in a rolling plan; 2 = a rolling plan's block formed once
     // into its d_op slot by the executor ctor (the partial residency — see form_resident below).
     std::vector<char> op_formed;
+    // The fine forming of the bond's grid row (Config::cd_fine): every formed block of the row with sources in the
+    // streamed cre/des, in an order every rank of the row shares. Per block the streamed layout's block of its
+    // sources and the sector of its rows there, its rows and columns, and per streamed contribution the cre-prefix
+    // offset of the source's slot, the weight and whether the slot is read transposed. op_row[i]: the index of ops
+    // block i among them, -1 for the others. Empty without the fine forming.
+    struct RowForm {
+        const double* block = nullptr; // the formed block's host data (its key in the forming entries)
+        int blk = -1, bra = -1, rows = 0, cols = 0;
+        std::vector<std::size_t> off;
+        std::vector<double> w;
+        std::vector<char> tr;
+    };
+    std::vector<RowForm> row_forms;
+    std::vector<int> op_row;
 
     // Resident (default whenever it fits) vs rolling forming. Resident: formed blocks get d_op
     // slots and one forming pass per bond in the ctor (cwin/cform stay empty). Rolling

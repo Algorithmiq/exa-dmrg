@@ -23,16 +23,21 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <deque>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <memory>
 #include <optional>
 #include <set>
 #include <stdexcept>
+#include <tuple>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -46,8 +51,12 @@
 #include "compop/decimate/renorm_bs.hpp" // BlockC
 #include "compop/dist/distribution.hpp"  // the distributed grow's A/B output split
 #include "compop/matvec/executor.hpp"    // gpu_bs_release_matvec_buffers (free the matvec pool before the grow)
+#include "compop/renorm/grow_box.hpp"
+#include "compop/renorm/grow_box_gpu.hpp"
+#include "compop/renorm/h_factors.hpp"
 #include "compop/store/operand.hpp"
 #include "compop/store/residency.hpp"
+#include "compop/store/row_tiles.hpp"
 #include "compop/util/config.hpp" // grow_res_chunk_doubles / ab_stash_doubles
 #include "compop/util/cprof.hpp"
 #include "compop/util/lawcount.hpp"
@@ -58,6 +67,12 @@ namespace {
 // Projection GEMM flops per output family (index recipe_code), summed over the process and printed per
 // grow in debug mode.
 double g_fap_family_flops[7] = {0, 0, 0, 0, 0, 0, 0};
+
+// Where the growth by panels puts its A/B output blocks: called once, after the plan, with every A/B
+// output block the call forms ({family, key 0..3, bra, ket, rows, cols}, in plan order), it returns a
+// zeroed device buffer and each block's offset in it (doubles). The blocks accumulate there on the
+// device and are never downloaded. Collective: every rank calls it once, with or without blocks.
+using AbRoute = std::function<double*(const std::vector<std::array<int, 9>>&, std::vector<std::size_t>&)>;
 
 // Block j of isometry slice b as an operand: the slice's id, else the one the truncation's identity
 // gives it (a copied isometry keeps its BlockC id, not its slices'), else a call-local one.
@@ -71,6 +86,500 @@ OperandHandle iso_handle(const BlockC& C, int b, int j) {
                                sl.ket[static_cast<std::size_t>(j)]);
     }
     return h;
+}
+
+// The blocks of the isometry c for the grow's context (each once; a block of another rank's kept
+// sector that this call does not read is left out), counted as the grow's isometry upload.
+void add_iso(const BlockC& c, int nds, std::vector<OperandHandle>& cb, std::unordered_map<const double*, char>& seen) {
+    double bytes = 0.0;
+    for (int b = 0; b < nds; ++b)
+        for (int j = 0; j < c.slice[static_cast<std::size_t>(b)].nblocks(); ++j) {
+            const OperandHandle h = iso_handle(c, b, j);
+            if (!h.host && h.size > 0)
+                continue;
+            if (seen.emplace(h.host, 0).second) {
+                cb.push_back(h);
+                bytes += static_cast<double>(h.size) * sizeof(double);
+            }
+        }
+    law_add("grow/iso-upload", "B", bytes);
+}
+
+// This rank's factor and output doubles of a projection: the distinct (dot, bra sector, ket sector)
+// blocks of its keys' contributions, and the kept sector pairs those reach through the isometry. The
+// structure-only keys project nothing.
+std::array<double, 2> box_volumes(
+    const std::unordered_map<std::array<int, 5>, std::vector<const SContrib*>, ArrayHash>& bykey,
+    const std::vector<std::array<int, 5>>& keys,
+    const std::vector<char>& struct_only,
+    const std::vector<DenseMatrix>& dots,
+    const BlockC& C,
+    int nds) {
+    // per slice and block sector: the kept sectors of its blocks
+    std::vector<std::vector<std::vector<int>>> ket_of(static_cast<std::size_t>(nds));
+    for (int s = 0; s < nds; ++s) {
+        const BlockSparseOp& sl = C.slice[static_cast<std::size_t>(s)];
+        ket_of[static_cast<std::size_t>(s)].assign(C.blockSecs.size(), {});
+        for (int j = 0; j < sl.nblocks(); ++j)
+            ket_of[static_cast<std::size_t>(s)][static_cast<std::size_t>(sl.bra[static_cast<std::size_t>(j)])]
+                .push_back(sl.ket[static_cast<std::size_t>(j)]);
+    }
+    const long nk = static_cast<long>(C.keptSecs.size());
+    const long nkeys = static_cast<long>(keys.size());
+    double facs = 0.0, outs = 0.0;
+#pragma omp parallel for schedule(dynamic, 1) reduction(+ : facs, outs)
+    for (long k = 0; k < nkeys; ++k) {
+        if (struct_only[static_cast<std::size_t>(k)])
+            continue;
+        std::unordered_set<std::array<int, 4>, ArrayHash> fset;
+        std::unordered_set<long> oset;
+        for (const SContrib* cp : bykey.at(keys[static_cast<std::size_t>(k)])) {
+            const BlockSparseOp& src = *cp->src;
+            const bool tr = cp->tr != cp->hc_pair;
+            const DenseMatrix& d = dots[static_cast<std::size_t>(cp->did)];
+            for (int x = 0; x < src.nblocks(); ++x) {
+                const int ob = tr ? src.ket[static_cast<std::size_t>(x)] : src.bra[static_cast<std::size_t>(x)];
+                const int ok = tr ? src.bra[static_cast<std::size_t>(x)] : src.ket[static_cast<std::size_t>(x)];
+                if (!fset.insert({cp->did, ob, ok, cp->hc_pair ? 1 : 0}).second)
+                    continue;
+                facs += static_cast<double>(src.brows(x)) * src.bcols(x);
+                for (int sa = 0; sa < nds; ++sa)
+                    for (int sb = 0; sb < nds; ++sb) {
+                        if (d(sa, sb) == 0.0)
+                            continue;
+                        for (const int y : ket_of[static_cast<std::size_t>(sa)][static_cast<std::size_t>(ob)])
+                            for (const int y2 : ket_of[static_cast<std::size_t>(sb)][static_cast<std::size_t>(ok)])
+                                if (oset.insert(y * nk + y2).second)
+                                    outs += static_cast<double>(C.keptSecs[static_cast<std::size_t>(y)].len)
+                                            * C.keptSecs[static_cast<std::size_t>(y2)].len;
+                    }
+            }
+        }
+    }
+    return {facs, outs};
+}
+// The windows of the S keys held by row tiles that this rank forms into the H factors (Config::h_cols), by
+// the stored operator they belong to.
+using HWindows = std::map<const BlockSparseOp*, const HeldRows*>;
+
+// The H factors by the columns of the grid (Config::h_cols): the path of h_factors_by_rows with h_cols.
+bool h_by_cols(const RunContext& run, const ShDevice* shd) {
+    return shd && run.comm.size > 1 && run.cfg.h_sum != 0 && run.cfg.h_cols != 0 && !run.sym.spin_adapted();
+}
+
+void panel_exchange(const double* d_send,
+                    const std::vector<std::size_t>& send_off,
+                    const std::vector<std::size_t>& send_n,
+                    double* d_recv,
+                    const std::vector<std::size_t>& recv_off,
+                    const std::vector<std::size_t>& recv_n,
+                    const Comm& comm);
+
+// H summed before projecting, above one rank (Config::h_sum): the H contributions of this rank
+// (`hc`, on the dot's units) are formed into the factors F_ab of h_factor_layout(C) slab by slab, each
+// slab summed onto the rank of its piece by a directed reduce, so that `hctx` ends up holding this
+// rank's piece complete. views/contribs receive the H key's recipe over that piece: one contribution
+// per unit, a stub view of its blocks registered in hctx. ctx: the grow's context, which holds the
+// sources; src_ctx: hctx's parent.
+// With Config::h_cols the layout follows the grid: every rank forms the rows of its column only. A
+// source block enters on the rank of its holder's row and of its row sector's column (blocks of other
+// columns go there along the row first, label grow/h-src; the replicated sources on the column's rank
+// of row 0), untransposed: a transposed contribution enters as its source on the swapped unit, every
+// contribution at half weight, and every view is projected also transposed on the swapped unit, so
+// that H = Σ_ab C_aᵀ F″_ab C_b + its transpose. The pieces are then completed inside each column.
+// h_win: the S keys held by row tiles whose contributions this rank forms from its windows, each window
+// laid into a zeroed block of its sector pair first.
+// Collective.
+void h_factors_by_rows(const RunContext& run,
+                       const std::vector<const SContrib*>& hc,
+                       const std::vector<DenseMatrix>& dots,
+                       const std::vector<SecRange>& secs,
+                       const BlockC& C,
+                       const GpuBondCtx& ctx,
+                       const GpuBondCtx* src_ctx,
+                       const HWindows* h_win,
+                       GpuBondCtx& hctx,
+                       std::vector<BlockSparseOp>& views,
+                       std::vector<SContrib>& contribs) {
+    CProfScope _t("grow/h-rows");
+    const int nds = run.sym.n_dot_states;
+    const int np = run.comm.size, me = run.comm.rank;
+    const Distribution& dist = run.dist;
+    const bool cols = run.cfg.h_cols != 0;
+    const Grid grid = cols ? dist.grid() : Grid{np, 1};
+    const int my_row = grid.row_of(me), my_col = grid.col_of(me);
+    const std::vector<int> unit_did = h_unit_dots(dots, nds);
+    std::unordered_map<int, int> unit_of; // dot id → unit
+    for (int u = 0; u < static_cast<int>(unit_did.size()); ++u)
+        if (unit_did[static_cast<std::size_t>(u)] >= 0)
+            unit_of.emplace(unit_did[static_cast<std::size_t>(u)], u);
+    const auto swap_unit = [nds](int u) { return (u % nds) * nds + u / nds; };
+    const HFactorLayout lay = h_factor_layout(C, grid);
+    std::unordered_map<std::array<int, 3>, int, ArrayHash> at; // (unit, bra, ket) → block
+    for (int b = 0; b < static_cast<int>(lay.blocks.size()); ++b) {
+        const HFactorLayout::Block& k = lay.blocks[static_cast<std::size_t>(b)];
+        at.emplace(std::array<int, 3>{k.unit, k.bra, k.ket}, b);
+    }
+    // This rank's sources of every block: the contributions' blocks in the factor's orientation.
+    struct Src {
+        OperandHandle h;
+        double w;
+        bool tr;
+    };
+    std::vector<std::vector<Src>> per(lay.blocks.size());
+    auto parity = [&](int sec) { return (secs[static_cast<std::size_t>(sec)].q.n & 1) ? -1.0 : 1.0; };
+    // By columns: the blocks this rank sends along its row, per column, each once, with its uses (factor
+    // block, weight).
+    struct Send {
+        OperandHandle h;
+        std::vector<std::pair<int, double>> uses;
+    };
+    std::vector<std::vector<Send>> sends(static_cast<std::size_t>(cols ? grid.cols : 0));
+    std::vector<std::unordered_map<const double*, int>> send_at(sends.size());
+    // a block of this rank enters on its column's rank of this row: here, or sent there
+    const auto enter = [&](const OperandHandle& h, int b, int col, double w) {
+        if (col == my_col) {
+            per[static_cast<std::size_t>(b)].push_back({h, w, false});
+            return;
+        }
+        std::vector<Send>& sv = sends[static_cast<std::size_t>(col)];
+        const auto [si, fresh] = send_at[static_cast<std::size_t>(col)].emplace(h.host, static_cast<int>(sv.size()));
+        if (fresh)
+            sv.push_back({h, {}});
+        sv[static_cast<std::size_t>(si->second)].uses.push_back({b, w});
+    };
+    // The windows of S keys held by tiles, each in a zeroed block of its sector pair (wctx), once.
+    GpuBondCtx wctx;
+    wctx.set_parent(src_ctx);
+    struct Pad {
+        const HeldRows::Win* win;
+        long off, n;
+        OperandHandle h;
+    };
+    std::vector<Pad> pads;
+    std::unordered_map<const HeldRows::Win*, int> pad_of;
+    std::vector<double> pkeys; // one host address per padded block: the executor's operand key
+    long pad_len = 0;
+    if (cols && h_win)
+        for (const auto& kv : *h_win)
+            for (const HeldRows::Win& wn : kv.second->win) {
+                (void)wn;
+                pkeys.push_back(0.0);
+            }
+    const BlockId pid = local_block_id(C.sysSide ? 'L' : 'R', -3);
+    for (const SContrib* cp : hc) {
+        const SContrib& c = *cp;
+        const int unit = unit_of.at(c.did);
+        const BlockSparseOp& src = *c.src;
+        const bool tr = c.tr != c.hc_pair;
+        if (cols && h_win) {
+            const auto wi = h_win->find(&src);
+            if (wi != h_win->end()) {
+                for (const HeldRows::Win& wn : wi->second->win) {
+                    double w = c.w;
+                    if (c.parBra)
+                        w *= parity(wn.bra);
+                    if (c.parKet)
+                        w *= parity(wn.ket);
+                    const auto it = at.find({tr ? swap_unit(unit) : unit, wn.bra, wn.ket});
+                    if (it == at.end())
+                        continue;
+                    const auto [pi, fresh] = pad_of.emplace(&wn, static_cast<int>(pads.size()));
+                    if (fresh) {
+                        const int i = pi->second;
+                        const long n = static_cast<long>(secs[static_cast<std::size_t>(wn.bra)].len) * wn.m.cols();
+                        const OperandId id =
+                            make_operand_id(make_op_id(pid, Fam::H, kViewExt, i / 30000, i % 30000), 0, 0);
+                        pads.push_back({&wn, pad_len, n, {&pkeys[static_cast<std::size_t>(i)], n, true, id}});
+                        pad_len += n;
+                    }
+                    enter(pads[static_cast<std::size_t>(pi->second)].h, it->second, lay.col_of(wn.bra), 0.5 * w);
+                }
+                continue;
+            }
+        }
+        // the source's holder: this rank (a stored operator of X it owns) or every rank (replicated)
+        const bool repl = cols && dist.owner(src.id.get()) != me;
+        for (int x = 0; x < src.nblocks(); ++x) {
+            double w = c.w;
+            if (c.parBra)
+                w *= parity(src.bra[static_cast<std::size_t>(x)]);
+            if (c.parKet)
+                w *= parity(src.ket[static_cast<std::size_t>(x)]);
+            if (!cols) {
+                const int ob = tr ? src.ket[static_cast<std::size_t>(x)] : src.bra[static_cast<std::size_t>(x)];
+                const int ok = tr ? src.bra[static_cast<std::size_t>(x)] : src.ket[static_cast<std::size_t>(x)];
+                const auto it = at.find({unit, ob, ok});
+                if (it == at.end()) // a sector pair no kept sector couples: it projects to nothing
+                    continue;
+                per[static_cast<std::size_t>(it->second)].push_back({operand_handle(src, x), w, tr});
+                continue;
+            }
+            const int bra = src.bra[static_cast<std::size_t>(x)], ket = src.ket[static_cast<std::size_t>(x)];
+            const auto it = at.find({tr ? swap_unit(unit) : unit, bra, ket});
+            if (it == at.end())
+                continue;
+            const int col = lay.col_of(bra);
+            if (repl) {
+                if (my_row == 0 && col == my_col)
+                    per[static_cast<std::size_t>(it->second)].push_back({operand_handle(src, x), 0.5 * w, false});
+                continue;
+            }
+            enter(operand_handle(src, x), it->second, col, 0.5 * w);
+        }
+    }
+    if (!pads.empty()) {
+        wctx.set_mem_tag(MemTag::Staging);
+        wctx.alloc_resident(static_cast<std::size_t>(pad_len));
+        double* const base = wctx.resident_base();
+        for (const Pad& pd : pads) {
+            wctx.register_resident(pd.h.id, static_cast<std::size_t>(pd.off));
+            const DenseMatrix& m = pd.win->m;
+            gpu_region_upload(base + pd.off + static_cast<long>(pd.win->r0) * m.cols(),
+                              m.data().data(),
+                              static_cast<std::size_t>(m.rows()) * static_cast<std::size_t>(m.cols()));
+        }
+    }
+    // By columns: the blocks of other columns to their column's rank of this row, on the device. The
+    // metadata per block {uses, (factor block, weight) per use} go by the host; the receiver registers the
+    // blocks in rctx under ids of their own and forms them with its own.
+    GpuBondCtx rctx;
+    rctx.set_parent(&wctx);
+    std::vector<double> rkeys; // one host address per received block: the executor's operand key
+    const bool moved = cols && grid.cols > 1;
+    if (moved) {
+        CProfScope _s("grow/h-src");
+        const Comm& row = dist.axis_comm(Distribution::Axis::Row);
+        const std::size_t uc = static_cast<std::size_t>(grid.cols);
+        std::vector<std::vector<double>> meta(uc);
+        std::vector<std::size_t> s_off(uc, 0), s_n(uc, 0), r_off(uc, 0), r_n(uc, 0);
+        for (std::size_t q = 0; q < uc; ++q)
+            for (const Send& sd : sends[q]) {
+                meta[q].push_back(static_cast<double>(sd.uses.size()));
+                for (const auto& [b, w] : sd.uses)
+                    meta[q].insert(meta[q].end(), {static_cast<double>(b), w});
+                s_n[q] += static_cast<std::size_t>(sd.h.size);
+            }
+        const std::vector<std::vector<double>> got = exchange_doubles(meta, row);
+        // what arrives: per column of origin the blocks in their order, each the size of its factor block
+        struct Recv {
+            std::vector<std::pair<int, double>> uses;
+            std::size_t n;
+        };
+        std::vector<std::vector<Recv>> recv(uc);
+        for (std::size_t q = 0; q < uc; ++q)
+            for (std::size_t i = 0; i < got[q].size();) {
+                Recv rv;
+                const int nu = static_cast<int>(got[q][i++]);
+                for (int u = 0; u < nu; ++u, i += 2)
+                    rv.uses.push_back({static_cast<int>(got[q][i]), got[q][i + 1]});
+                const HFactorLayout::Block& k = lay.blocks[static_cast<std::size_t>(rv.uses.front().first)];
+                rv.n = static_cast<std::size_t>(k.rows) * static_cast<std::size_t>(k.cols);
+                r_n[q] += rv.n;
+                recv[q].push_back(std::move(rv));
+            }
+        std::size_t s_tot = 0, r_tot = 0, nrecv = 0;
+        for (std::size_t q = 0; q < uc; ++q) {
+            s_off[q] = s_tot;
+            s_tot += s_n[q];
+            r_off[q] = r_tot;
+            r_tot += r_n[q];
+            nrecv += recv[q].size();
+        }
+        rctx.set_mem_tag(MemTag::Staging);
+        rctx.alloc_resident(std::max<std::size_t>(r_tot, 1));
+        GpuBondCtx sctx;
+        sctx.set_mem_tag(MemTag::Staging);
+        sctx.alloc_resident(std::max<std::size_t>(s_tot, 1));
+        double* const d_send = sctx.resident_base();
+        // the senders' blocks into the send buffer, from wherever the grow's context resolves them (those of
+        // the source stash by one batched copy)
+        const OperandResolver res(&ctx);
+        const double* const stash = src_ctx ? src_ctx->resident_base() : nullptr;
+        const std::size_t stash_n = src_ctx ? src_ctx->resident_bytes() / sizeof(double) : 0;
+        std::vector<std::array<long, 3>> from_stash;
+        for (std::size_t q = 0; q < uc; ++q) {
+            std::size_t at_q = s_off[q];
+            for (const Send& sd : sends[q]) {
+                const double* dev = wctx.has_own(sd.h) ? wctx.device(sd.h) : res.locate(sd.h).dev;
+                const long n = sd.h.size;
+                if (stash && dev >= stash && dev + n <= stash + stash_n)
+                    from_stash.push_back({static_cast<long>(at_q), static_cast<long>(dev - stash), n});
+                else
+                    gpu_region_copy(d_send, dev, {{static_cast<long>(at_q), 0, n}});
+                at_q += static_cast<std::size_t>(n);
+            }
+        }
+        if (!from_stash.empty())
+            gpu_region_copy_batched(d_send, stash, from_stash);
+        panel_exchange(d_send, s_off, s_n, rctx.resident_base(), r_off, r_n, row);
+        double in = 0.0;
+        for (std::size_t q = 0; q < uc; ++q)
+            if (static_cast<int>(q) != my_col)
+                in += static_cast<double>(r_n[q]) * sizeof(double);
+        law_add("grow/h-src", "B", in);
+        // every received block under an id of its own, its uses into the blocks' sources
+        rkeys.assign(std::max<std::size_t>(nrecv, 1), 0.0);
+        const BlockId rid = local_block_id(C.sysSide ? 'L' : 'R', -2);
+        std::size_t i = 0;
+        for (std::size_t q = 0; q < uc; ++q) {
+            std::size_t off = r_off[q];
+            for (const Recv& rv : recv[q]) {
+                const OperandId id = make_operand_id(
+                    make_op_id(rid, Fam::H, kViewExt, static_cast<int>(i / 30000), static_cast<int>(i % 30000)),
+                    0,
+                    0);
+                rctx.register_resident(id, off);
+                const OperandHandle h{&rkeys[i], static_cast<long>(rv.n), true, id};
+                for (const auto& [b, w] : rv.uses)
+                    per[static_cast<std::size_t>(b)].push_back({h, w, false});
+                off += rv.n;
+                ++i;
+            }
+        }
+    }
+    // One cut into slabs on every rank; by columns the pieces of this rank's column only.
+    double budget = static_cast<double>(std::max(run.mem.comps_slab_budget(), 1L));
+    compop_allreduce_min(budget);
+    const Comm& colc = cols ? dist.axis_comm(Distribution::Axis::Col) : run.comm;
+    std::vector<std::pair<int, std::array<int, 2>>> slabs; // (root in colc, blocks), piece by piece
+    for (int r = 0; r < grid.rows; ++r)
+        for (const std::array<int, 2>& sl : h_factor_slabs(lay, grid.at(r, my_col), static_cast<long>(budget)))
+            slabs.push_back({r, sl});
+    const long mine = lay.len[static_cast<std::size_t>(me)];
+    hctx.alloc_resident(static_cast<std::size_t>(mine));
+    double* const piece = hctx.stash_buffer();
+    law_add("grow/h-factors", "elem", static_cast<double>(mine));
+    // The received sources resolve below hctx while the factors are formed.
+    if (cols)
+        hctx.set_parent(&rctx);
+    // Form the blocks [b0, b1) of a slab into dest (zeroed, laid out from block b0).
+    double formed = 0.0;
+    auto form = [&](int b0, int b1, double* dest) {
+        CProfScope _f("grow/h-form");
+        std::vector<OperandHandle> ops;
+        std::unordered_map<const double*, int> opi;
+        std::vector<int> out_size;
+        std::vector<ResidentRed> reds;
+        std::vector<std::array<long, 5>> keep;
+        const long base = lay.blocks[static_cast<std::size_t>(b0)].off;
+        for (int b = b0; b < b1; ++b) {
+            if (per[static_cast<std::size_t>(b)].empty())
+                continue;
+            const HFactorLayout::Block& k = lay.blocks[static_cast<std::size_t>(b)];
+            const int o = static_cast<int>(out_size.size());
+            out_size.push_back(k.rows * k.cols);
+            keep.push_back({o, k.off - base, 1, 0, 0});
+            for (const Src& sc : per[static_cast<std::size_t>(b)]) {
+                const auto [it, fresh] = opi.emplace(sc.h.host, static_cast<int>(ops.size()));
+                if (fresh)
+                    ops.push_back(sc.h);
+                ResidentRed r;
+                r.res_src = it->second;
+                r.src_pool = 0;
+                r.out_idx = o;
+                r.weight = sc.w;
+                r.transpose = sc.tr;
+                r.rows = k.rows;
+                r.cols = k.cols;
+                reds.push_back(r);
+                formed += static_cast<double>(k.rows) * k.cols;
+            }
+        }
+        if (out_size.empty())
+            return;
+        std::vector<std::vector<double>> out;
+        gpu_resident_batched_gemm(ops, {}, {}, out, out_size, reds, &ctx, {}, dest, keep, /*keep_only=*/true);
+    };
+    // The slabs in order, at most two reduces in flight; the slabs of other pieces alternate between
+    // the two scratch slots, each slot free again once the reduce that read it has ended. A column of
+    // one rank needs no reduce.
+    const bool reduce = colc.size > 1;
+    std::vector<int> pending; // tickets, oldest first
+    std::vector<int> pending_slot;
+    auto end_oldest = [&] {
+        CProfScope _w("grow/h-complete");
+        gpu_allreduce_region_end(pending.front());
+        pending.erase(pending.begin());
+        pending_slot.erase(pending_slot.begin());
+    };
+    int next_slot = 0;
+    for (const auto& [root, sl] : slabs) {
+        const long off0 = lay.blocks[static_cast<std::size_t>(sl[0])].off;
+        const HFactorLayout::Block& last = lay.blocks[static_cast<std::size_t>(sl[1]) - 1];
+        const long n = last.off + static_cast<long>(last.rows) * last.cols - off0;
+        double* dest = nullptr;
+        int slot = -1;
+        if (grid.at(root, my_col) == me) {
+            dest = piece + off0;
+        }
+        else {
+            slot = next_slot;
+            next_slot ^= 1;
+            while (std::find(pending_slot.begin(), pending_slot.end(), slot) != pending_slot.end())
+                end_oldest();
+            dest = gpu_region_scratch_slot(static_cast<std::size_t>(n), slot);
+        }
+        form(sl[0], sl[1], dest);
+        if (!reduce)
+            continue;
+        while (pending.size() >= 2)
+            end_oldest();
+        CProfScope _c("grow/h-complete");
+        pending.push_back(cols ? gpu_reduce_region_begin(dest, static_cast<std::size_t>(n), root, colc)
+                               : gpu_reduce_region_begin(dest, static_cast<std::size_t>(n), root));
+        pending_slot.push_back(slot);
+    }
+    while (!pending.empty())
+        end_oldest();
+    if (cols) {
+        hctx.set_parent(src_ctx);
+        rctx.release_buffer();
+        wctx.release_buffer();
+    }
+    law_add("grow/h-form", "elem", formed);
+    // The views of this rank's piece, one per unit, their blocks registered in hctx.
+    std::map<int, std::vector<int>> by_unit; // unit → blocks
+    for (int b = lay.first[static_cast<std::size_t>(me)]; b < lay.first[static_cast<std::size_t>(me) + 1]; ++b)
+        by_unit[lay.blocks[static_cast<std::size_t>(b)].unit].push_back(b);
+    views.clear();
+    views.reserve(by_unit.size());
+    const BlockId vid = local_block_id(C.sysSide ? 'L' : 'R', -1);
+    for (const auto& [unit, blocks] : by_unit) {
+        views.emplace_back();
+        BlockSparseOp& v = views.back();
+        v.id.set(make_op_id(vid, Fam::H, kViewExt, unit));
+        v.why = StubWhy::Formed;
+        for (const int b : blocks) {
+            const HFactorLayout::Block& k = lay.blocks[static_cast<std::size_t>(b)];
+            v.bra.push_back(k.bra);
+            v.ket.push_back(k.ket);
+            v.vrows.push_back(k.rows);
+            v.vcols.push_back(k.cols);
+            v.blk.emplace_back(std::min(k.rows, k.cols), 1, 0.0);
+            hctx.register_resident(make_operand_id(v.id.get(), k.bra, k.ket), static_cast<std::size_t>(k.off));
+        }
+    }
+    contribs.clear();
+    std::size_t i = 0;
+    for (const auto& kv : by_unit) {
+        SContrib c{};
+        c.key = {0, 0, 0, 0};
+        c.did = unit_did[static_cast<std::size_t>(kv.first)];
+        c.src = &views[i++];
+        c.w = 1.0;
+        c.tr = false;
+        c.parBra = false;
+        c.parKet = false;
+        c.family = recipe_code(Fam::H);
+        contribs.push_back(c);
+        // by columns: the factor's transpose on the swapped unit
+        if (cols) {
+            c.did = unit_did[static_cast<std::size_t>(swap_unit(kv.first))];
+            c.tr = true;
+            contribs.push_back(c);
+        }
+    }
 }
 
 // Forms every output operator of a recipe on the device and projects it with C, in chunks whose
@@ -88,7 +597,11 @@ OperandHandle iso_handle(const BlockC& C, int b, int j) {
 // ab_sink: takes each completed A/B operator when they are not stashed; the returned map keeps stubs.
 // out_rows: the kept sectors of C whose output rows this call forms, for every output key of the
 // recipe (every rank's A/B and cre too): the growth by panels. Only the stored blocks those rows read
-// carry values. Null: every row.
+// are resolved. Null: every row.
+// ab_route: with out_rows, where the A/B output blocks go (see AbRoute); they stay out of the returned map.
+// With Config::h_sum and shd above one rank (U(1), all rows), the H contributions are summed into the
+// factors of the dot's units and completed by pieces first (h_factors_by_rows); each rank projects its
+// piece, and the device completion of H sums the projections.
 // Requires a device.
 std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
     const RunContext& run,
@@ -102,7 +615,9 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
     std::size_t stash_cap = 0,
     ShDevice* shd = nullptr,
     const AbSink* ab_sink = nullptr,
-    const std::vector<char>* out_rows = nullptr) {
+    const std::vector<char>* out_rows = nullptr,
+    const AbRoute* ab_route = nullptr,
+    const HWindows* h_win = nullptr) {
     auto parity = [&](int sec) { return (secs[sec].q.n & 1) ? -1.0 : 1.0; };
     // By panels: the block sectors whose rows reach this call's output rows through some dot.
     std::vector<char> row_ok;
@@ -135,11 +650,20 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
             continue;
         bykey[{c.family, c.key[0], c.key[1], c.key[2], c.key[3]}].push_back(&c);
     }
+    // H summed before projecting: the H key takes part on every rank (h_factors_by_rows).
+    const std::array<int, 5> h_key{recipe_code(Fam::H), 0, 0, 0, 0};
+    const bool h_rows = shd && run.comm.size > 1 && run.cfg.h_sum != 0 && !su2 && !out_rows;
+    std::vector<const SContrib*> h_src;
+    if (h_rows)
+        h_src.swap(bykey[h_key]);
     std::vector<std::array<int, 5>> keyList;
     for (const auto& kv : bykey)
         keyList.push_back(kv.first);
     std::sort(keyList.begin(), keyList.end());
     const int nop = static_cast<int>(keyList.size());
+    // The box of the rank's group (Config::grow_box): the factors are projected there, with pieces of C,
+    // when the plan below keeps it.
+    const GrowBoxShape box_cfg = out_rows ? GrowBoxShape{} : grow_box_of(run);
 
     // Foreign-owned cre is structure-only under distributed stores: its values are never
     // read on this rank — distribute_stores stubs them the moment the grow returns, and a consumer
@@ -387,8 +911,11 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
 
     // The grow's device context: the source blocks of the recipe and the isometry slices are uploaded
     // once and every chunk references them.
+    GpuBondCtx hctx; // this rank's piece of the H factors (h_rows)
+    hctx.set_parent(src_ctx);
     GpuBondCtx ctx;
-    ctx.set_parent(src_ctx); // A,B sources resident in the predecessor's stash are referenced, not re-uploaded
+    // A,B sources resident in the predecessor's stash are referenced, not re-uploaded
+    ctx.set_parent(h_rows ? &hctx : src_ctx);
     {
         CProfScope _ctx("grow/fap_ctx"); // resident-compop upload setup (dedup + ctx.add H2D)
         std::vector<OperandHandle> cb;
@@ -409,20 +936,76 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
             for (int x = 0; x < c.src->nblocks(); ++x)
                 add(*c.src, x);
         }
-        double iso = 0.0;
-        for (int b = 0; b < nds; ++b)
-            for (int j = 0; j < C.slice[b].nblocks(); ++j) {
-                const OperandHandle h = iso_handle(C, b, j);
-                if (!h.host && h.size > 0) // a block of another rank's kept sector that this call does not read
-                    continue;
-                if (seen.emplace(h.host, 0).second) {
-                    cb.push_back(h);
-                    iso += static_cast<double>(h.size) * sizeof(double);
-                }
-            }
-        law_add("grow/iso-upload", "B", iso);
+        if (box_cfg.g <= 1)
+            add_iso(C, nds, cb, seen);
         ctx.add(cb);
     }
+    std::vector<BlockSparseOp> h_views;
+    std::vector<SContrib> h_contribs;
+    if (h_rows) {
+        h_factors_by_rows(run, h_src, dots, secs, C, ctx, src_ctx, h_win, hctx, h_views, h_contribs);
+        std::vector<const SContrib*>& hk = bykey.at(h_key);
+        for (const SContrib& c : h_contribs)
+            hk.push_back(&c);
+    }
+    // The box or none, from the cost model on this call's factor and output volumes (the largest of a
+    // rank): without it the projection reads the whole isometry, gathered first when its owners keep it.
+    GrowBoxShape box_shape;
+    BlockC C_whole;
+    const BlockC* Ci = &C; // the isometry whose values the key-parallel plans read
+    if (box_cfg.g > 1) {
+        CProfScope _b("grow/box-plan");
+        const std::array<double, 2> v = box_volumes(bykey, keyList, structOnly, dots, C, nds);
+        std::array<double, 2> vmax = v;
+        compop_allreduce_max_doubles(vmax.data(), vmax.size(), run.comm);
+        const Capacity& cap = run.mem.capacity();
+        const double device =
+            cap.device_total > cap.device_overhead ? static_cast<double>(cap.device_total - cap.device_overhead) : 0.0;
+        const GrowBoxIso giso = grow_box_iso(C);
+        const GrowBoxPlan plan = grow_box_plan(giso, box_cfg, vmax[0], vmax[1], device / 4.0 / sizeof(double));
+        box_shape = plan.shape;
+        law_add(box_shape.g > 1 ? "grow/box-on" : "grow/box-off", "calls", 1.0);
+        if (box_shape.g > 1) {
+            law_add("grow/box-facs", "B", v[0] * sizeof(double));
+            law_max("grow/box-cX", "ranks", box_shape.cx);
+            law_max("grow/box-cB", "ranks", box_shape.cb);
+        }
+        if (prof_level() >= 1) {
+            long dy = 0;
+            for (const SecRange& y : C.keptSecs)
+                dy += y.len;
+            char shape[64];
+            if (box_shape.g > 1)
+                std::snprintf(shape, sizeof(shape), "%d x %d of %d", box_shape.cx, box_shape.cb, box_shape.g);
+            else
+                std::snprintf(shape, sizeof(shape), "none");
+            std::fprintf(stderr,
+                         "[grow-box] %c D %ld: %s%s (T_box %.3g with pieces %.3g, T_none = isometry %.3g; factors "
+                         "%.3g, outputs %.3g, reach %.2f, spread %.2f)\n",
+                         C.sysSide ? 'L' : 'R',
+                         dy,
+                         shape,
+                         plan.forced ? ", forced" : "",
+                         plan.t_box,
+                         plan.pieces,
+                         plan.t_none,
+                         vmax[0],
+                         vmax[1],
+                         plan.reach,
+                         plan.spread);
+        }
+        if (box_shape.g <= 1) {
+            if (C.part()) {
+                C_whole = iso_view(C, nullptr, run.comm);
+                Ci = &C_whole;
+            }
+            std::vector<OperandHandle> cb;
+            std::unordered_map<const double*, char> seen;
+            add_iso(*Ci, nds, cb, seen);
+            ctx.add(cb);
+        }
+    }
+    const bool boxed = box_shape.g > 1;
 
     // Phase 1 (parallel over operators, mirrors make_device_plan): each operator key is independent
     // (every dedup map below is per-operator), so build each one's complete descriptor bundle locally —
@@ -450,7 +1033,8 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
     // unpack adds), so no single operator can blow the d_res pool past the budget → VRAM ≈ operators holds
     // for any operator, not just the small ones. The projection is a sum over facs, so splitting it is
     // math-invariant (a reordered FP sum, within executor roundoff).
-    std::vector<std::vector<SubPlan>> perKey(nop); // ≥1 sub-plan per operator key
+    std::vector<std::vector<SubPlan>> perKey(nop);               // ≥1 sub-plan per operator key
+    std::vector<std::vector<GrowFac>> box_facs(boxed ? nop : 0); // with the box: the factors per key
     // The recoupling scalar of a chain depends only on the side, the fac's ranks, the spins of its
     // block sectors, the dot transition and the spins of the kept sector pair (a partner's taken in
     // the untransposed order); each thread memoizes it by those.
@@ -468,22 +1052,12 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
 #pragma omp parallel for schedule(dynamic, 1)
     for (int op = 0; op < nop; ++op) {
         // (1) gather the key's formed-fac descriptors — dedup contributions by (did, ob, ok).
-        struct Contrib {
-            OperandHandle src;
-            double w;
-            bool tr;
-        };
+        using Contrib = GrowFacSrc;
         // A formed fac is one (dot, effective bra sector, effective ket sector) — and, in SU(2)
         // mode, one rank triple and partner class: the projection's recoupling scalar is
         // evaluated per fac from its ranks, so contributions of different rank must not merge
         // even when they share the dot (the Abelian ranks are all zero — one fac per (did, ob, ok)).
-        struct FacDesc {
-            int did, ob, ok, rows, cols;
-            int two_k_src, two_k_dot, two_k_out;
-            bool hc_pair;
-            std::size_t est;
-            std::vector<Contrib> contribs;
-        };
+        using FacDesc = GrowFac;
         std::vector<FacDesc> facs;
         std::unordered_map<std::array<int, 7>, int, ArrayHash> fbmap; // (did, ob, ok, ranks, hc_pair) → facs idx
         for (const SContrib* cp : bykey.at(keyList[op])) {
@@ -525,6 +1099,10 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
                 }
                 facs[fi].contribs.push_back({operand_handle(src, x), w, tr});
             }
+        }
+        if (boxed && !structOnly[op]) { // projected by the box below
+            box_facs[op] = std::move(facs);
+            continue;
         }
         // (2) estimate each fac's projection res (fac + P1 + M) from the C block dims (size arithmetic, no
         // allocation; over-counts since it ignores P1/M dedup, so the actual res stays ≤ the estimate).
@@ -656,7 +1234,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
                             g.a_pool = 1;
                             g.a_idx = fres; // formed fac block (res pool, local)
                             g.b_pool = 0;
-                            g.b_idx = add_op_ptr(iso_handle(C, b, j)); // C.slice block (op pool, local)
+                            g.b_idx = add_op_ptr(iso_handle(*Ci, b, j)); // C.slice block (op pool, local)
                             g.c_idx = ridx;
                             g.beta = o == 0 ? 0.0 : 1.0;
                             g.color = o;
@@ -769,7 +1347,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
                                 g.k = Ca.blk[ip].rows();
                                 g.n = Pcols;
                                 g.a_pool = 0;
-                                g.a_idx = add_op_ptr(iso_handle(C, a, ip)); // C.slice block (op pool, local)
+                                g.a_idx = add_op_ptr(iso_handle(*Ci, a, ip)); // C.slice block (op pool, local)
                                 g.b_pool = 1;
                                 g.b_idx = p1res; // P1 block (res pool, local)
                                 g.c_idx = mres;
@@ -786,12 +1364,53 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
     } // end per-key loop
     _p1.reset(); // close grow/fap_plan1 (phase 1 wall)
 
+    // With the box: the factors are projected by the group's box and come back summed into actx; each
+    // key's sub-plan then copies its blocks from there into its outputs.
+    GpuBondCtx actx;
+    std::vector<BlockSparseOp> box_views;
+    if (boxed) {
+        std::vector<int> fam(static_cast<std::size_t>(nop));
+        for (int op = 0; op < nop; ++op)
+            fam[static_cast<std::size_t>(op)] = keyList[static_cast<std::size_t>(op)][0];
+        box_views = project_by_box(run,
+                                   grow_box(C, box_shape, run.comm.rank),
+                                   box_facs,
+                                   fam,
+                                   dots,
+                                   C,
+                                   ctx,
+                                   RES_BUDGET,
+                                   actx,
+                                   run.cfg.debug || cprof_on() ? g_fap_family_flops : nullptr);
+        for (int op = 0; op < nop; ++op) {
+            const BlockSparseOp& v = box_views[static_cast<std::size_t>(op)];
+            if (v.nblocks() == 0)
+                continue;
+            SubPlan pl;
+            pl.keyidx = op;
+            for (int x = 0; x < v.nblocks(); ++x) {
+                pl.lop.push_back(operand_handle(v, x));
+                ResidentRed r;
+                r.res_src = x;
+                r.src_pool = 0;
+                r.out_idx = x;
+                pl.reds.push_back(r);
+                pl.out_size.push_back(v.brows(x) * v.bcols(x));
+                pl.out_rows.push_back(v.brows(x));
+                pl.out_cols.push_back(v.bcols(x));
+                pl.out_bk.push_back({v.bra[static_cast<std::size_t>(x)], v.ket[static_cast<std::size_t>(x)]});
+                pl.res_doubles += static_cast<std::size_t>(v.brows(x)) * static_cast<std::size_t>(v.bcols(x));
+            }
+            perKey[static_cast<std::size_t>(op)].push_back(std::move(pl));
+        }
+    }
+
     // Flatten the per-key sub-plans into one list (the unit phase 2 chunks over). A structure-only
     // key never reaches it: its output is emitted here as a stub (block keys + true dims from the
     // plan, zero payload). The stub's compact bytes are the diagonals of the blocks, which carry no
     // meaning for cre (ΔN = ±1 ⇒ no diagonal sector blocks at all), so zeros are exact. Block order
-    // matches the executor unpack's first-seen order, keeping the structure byte-comparable to the
-    // owner's.
+    // matches the owner's: the executor unpack's first-seen order, or (bra, ket) order under the box,
+    // keeping the structure byte-comparable to the owner's.
     std::vector<SubPlan> plans;
     std::optional<CProfScope> flat_scope;
     flat_scope.emplace("grow/flatten");
@@ -800,17 +1419,20 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
             BlockSparseOp& bs = result[keyList[op]];
             bs.why = StubWhy::Foreign;
             std::set<std::array<int, 2>> seen;
+            std::vector<std::array<int, 4>> blocks; // bra, ket, rows, cols
             for (const SubPlan& sp : perKey[op])
-                for (std::size_t li = 0; li < sp.out_bk.size(); ++li) {
-                    if (!seen.emplace(std::array<int, 2>{sp.out_bk[li][0], sp.out_bk[li][1]}).second)
-                        continue;
-                    const int r = sp.out_rows[li], c = sp.out_cols[li];
-                    bs.bra.push_back(sp.out_bk[li][0]);
-                    bs.ket.push_back(sp.out_bk[li][1]);
-                    bs.vrows.push_back(r);
-                    bs.vcols.push_back(c);
-                    bs.blk.emplace_back(std::min(r, c), 1, 0.0);
-                }
+                for (std::size_t li = 0; li < sp.out_bk.size(); ++li)
+                    if (seen.emplace(std::array<int, 2>{sp.out_bk[li][0], sp.out_bk[li][1]}).second)
+                        blocks.push_back({sp.out_bk[li][0], sp.out_bk[li][1], sp.out_rows[li], sp.out_cols[li]});
+            if (boxed) // the box's sums come in (bra, ket) order
+                std::sort(blocks.begin(), blocks.end());
+            for (const std::array<int, 4>& b : blocks) {
+                bs.bra.push_back(b[0]);
+                bs.ket.push_back(b[1]);
+                bs.vrows.push_back(b[2]);
+                bs.vcols.push_back(b[3]);
+                bs.blk.emplace_back(std::min(b[2], b[3]), 1, 0.0);
+            }
             continue;
         }
         for (SubPlan& sp : perKey[op])
@@ -818,6 +1440,38 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
     }
     const int nplan = static_cast<int>(plans.size());
     flat_scope.reset();
+
+    // The growth by panels: every A/B output block's place in the caller's device buffer.
+    const auto is_ab = [&](int keyidx) {
+        const int fam = keyList[static_cast<std::size_t>(keyidx)][0];
+        return fam == recipe_code(Fam::A) || fam == recipe_code(Fam::B);
+    };
+    std::map<std::array<int, 3>, std::size_t> route_off; // (keyidx, bra, ket) → offset in route_dev
+    double* route_dev = nullptr;
+    if (ab_route) {
+        std::vector<std::array<int, 9>> blocks;
+        for (const SubPlan& pl : plans) {
+            if (!is_ab(pl.keyidx))
+                continue;
+            const std::array<int, 5>& k = keyList[static_cast<std::size_t>(pl.keyidx)];
+            for (std::size_t li = 0; li < pl.out_bk.size(); ++li)
+                if (route_off.emplace(std::array<int, 3>{pl.keyidx, pl.out_bk[li][0], pl.out_bk[li][1]}, blocks.size())
+                        .second)
+                    blocks.push_back({k[0],
+                                      k[1],
+                                      k[2],
+                                      k[3],
+                                      k[4],
+                                      pl.out_bk[li][0],
+                                      pl.out_bk[li][1],
+                                      pl.out_rows[li],
+                                      pl.out_cols[li]});
+        }
+        std::vector<std::size_t> off;
+        route_dev = (*ab_route)(blocks, off);
+        for (auto& kv : route_off)
+            kv.second = off[kv.second];
+    }
 
     // Diagnostic: the result pool summed over all sub-plans and the largest sub-plan, which holds about
     // RES_BUDGET (more only for a single larger fac).
@@ -980,7 +1634,10 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
                     gemms.push_back(g);
                 }
                 for (ResidentRed r : pl.reds) {
-                    r.res_src += res_base;
+                    if (r.src_pool == 0) // a block of the box's sums
+                        r.res_src = gop[static_cast<std::size_t>(r.res_src)];
+                    else
+                        r.res_src += res_base;
                     r.out_idx += out_base;
                     reds.push_back(r);
                 }
@@ -1003,6 +1660,10 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
                 if (fam == recipe_code(Fam::A) || fam == recipe_code(Fam::B)) // stash set: see ab_off loop
                     keep.push_back({u.outidx, static_cast<long>(ab_off.at({u.keyidx, u.bra, u.ket})), 1, 0, 0});
             }
+        if (route_dev)
+            for (const Unp& u : unp)
+                if (is_ab(u.keyidx))
+                    keep.push_back({u.outidx, static_cast<long>(route_off.at({u.keyidx, u.bra, u.ket})), 1, 0, 0});
 
         // Device-resident S/H: route those output blocks into their slab regions (D2D accumulate,
         // no host download). The region layout enumerates every Δq-allowed block, so a projected
@@ -1032,17 +1693,18 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
                                       out,
                                       out_size,
                                       reds,
-                                      &ctx,
+                                      boxed ? &actx : &ctx,
                                       pre_reds,
-                                      ab_stashed ? ab_ctx->stash_buffer() : nullptr,
+                                      ab_stashed ? ab_ctx->stash_buffer() : route_dev,
                                       keep,
                                       false,
-                                      route.empty() ? nullptr : &route);
+                                      route.empty() ? nullptr : &route,
+                                      route_dev != nullptr);
         }
         {
             CProfScope _u("grow/fap_unpack");
             for (const Unp& u : unp) {
-                if (sh_dev && sh_of(u.keyidx) >= 0)
+                if ((sh_dev && sh_of(u.keyidx) >= 0) || (route_dev && is_ab(u.keyidx)))
                     continue; // routed to the device region
                 BlockSparseOp& bs = result[keyList[u.keyidx]];
                 const std::array<int, 3> ak{u.keyidx, u.bra, u.ket};
@@ -1166,6 +1828,23 @@ std::map<std::array<int, 5>, BlockSparseOp> form_project_facs_gpu(const RunConte
                                      shd);
 }
 
+namespace {
+// The H factors by columns with the grow's S from the matvec's S′ (Config::h_cols, no S recipe): the S keys
+// X holds by row tiles enter the factors by their windows on the tiles' holders; per key this rank's
+// windows (none: an empty set).
+HWindows h_tile_windows(const RunContext& run, const RenormBlock& X, const ShDevice* shd, bool with_s) {
+    HWindows w;
+    if (!h_by_cols(run, shd) || with_s)
+        return w;
+    static const HeldRows none;
+    for (const auto& kv : X.s_tiles) {
+        const auto it = X.s_held.find(kv.first);
+        w[&X.S.m.at(kv.first)] = it == X.s_held.end() ? &none : &it->second;
+    }
+    return w;
+}
+} // namespace
+
 // The system-side entry (contract in algebra/dotblocks.hpp): builds the U(1) grow recipe of cre, A, B, S
 // and H, releases the matvec's device buffers and runs the executor. The environment-side entry follows.
 std::map<std::array<int, 5>, BlockSparseOp> form_project_all_sys_gpu(
@@ -1187,8 +1866,10 @@ std::map<std::array<int, 5>, BlockSparseOp> form_project_all_sys_gpu(
     std::vector<DenseMatrix> dots; // shared across families (each comp_*_recipe dedups dots into it)
     {
         CProfScope _r("grow/recipe");
-        comp_grow_recipe(run, X, p, ints, externals, bx, /*sysSide=*/true, recipe, dots, false, with_s);
+        comp_grow_recipe(run, X, p, ints, externals, bx, /*sysSide=*/true, recipe, dots, false, with_s, false);
+        filter_sh_recipe(run.dist, recipe, X, false, h_by_cols(run, shd), h_by_cols(run, shd) && !with_s);
     }
+    const HWindows h_win = h_tile_windows(run, X, shd, with_s);
     {
         CProfScope _r("grow/release_mv");
         gpu_bs_release_matvec_buffers(); // matvec done for this bond → free its pool so the grow reuses the VRAM
@@ -1203,7 +1884,10 @@ std::map<std::array<int, 5>, BlockSparseOp> form_project_all_sys_gpu(
                                      src_ctx,
                                      stash_cap,
                                      shd,
-                                     ab_sink);
+                                     ab_sink,
+                                     nullptr,
+                                     nullptr,
+                                     &h_win);
 }
 std::map<std::array<int, 5>, BlockSparseOp> form_project_all_env_gpu(
     const RunContext& run,
@@ -1224,8 +1908,10 @@ std::map<std::array<int, 5>, BlockSparseOp> form_project_all_env_gpu(
     std::vector<DenseMatrix> dots;
     {
         CProfScope _r("grow/recipe");
-        comp_grow_recipe(run, X, p, ints, externals, bx, /*sysSide=*/false, recipe, dots, false, with_s);
+        comp_grow_recipe(run, X, p, ints, externals, bx, /*sysSide=*/false, recipe, dots, false, with_s, false);
+        filter_sh_recipe(run.dist, recipe, X, false, h_by_cols(run, shd), h_by_cols(run, shd) && !with_s);
     }
+    const HWindows h_win = h_tile_windows(run, X, shd, with_s);
     {
         CProfScope _r("grow/release_mv");
         gpu_bs_release_matvec_buffers(); // matvec done for this bond → free its pool so the grow reuses the VRAM
@@ -1240,56 +1926,13 @@ std::map<std::array<int, 5>, BlockSparseOp> form_project_all_env_gpu(
                                      src_ctx,
                                      stash_cap,
                                      shd,
-                                     ab_sink);
+                                     ab_sink,
+                                     nullptr,
+                                     nullptr,
+                                     &h_win);
 }
 
 namespace {
-
-// The values of block x of a stored operator this rank holds: its host copy, else the device copy the
-// resolver finds (the grow source's A/B stash).
-void stored_block_values(const BlockSparseOp& op, int x, const OperandResolver& res, double* out) {
-    const int r = op.brows(x), c = op.bcols(x);
-    const std::size_t n = static_cast<std::size_t>(r) * static_cast<std::size_t>(c);
-    const std::vector<double>& d = op.blk[static_cast<std::size_t>(x)].data();
-    if (!op.shell() && d.size() == n) {
-        std::copy(d.begin(), d.end(), out);
-        return;
-    }
-    const OperandLoc loc = res.locate(operand_handle(op, x));
-    if (!loc.dev)
-        throw std::runtime_error("grow by panels: a stored block of this rank holds no values");
-    if (!loc.transposed) {
-        gpu_region_download(out, loc.dev, n);
-        return;
-    }
-    std::vector<double> t(n);
-    gpu_region_download(t.data(), loc.dev, n);
-    for (int i = 0; i < r; ++i)
-        for (int j = 0; j < c; ++j)
-            out[static_cast<std::size_t>(i) * c + j] = t[static_cast<std::size_t>(j) * r + i];
-}
-
-// The layout of an operator, its blocks with their dimensions and no values.
-BlockSparseOp dims_only(const BlockSparseOp& op) {
-    BlockSparseOp o;
-    o.bra = op.bra;
-    o.ket = op.ket;
-    o.blk.reserve(op.blk.size());
-    for (int x = 0; x < op.nblocks(); ++x)
-        o.blk.emplace_back(op.brows(x), op.bcols(x), std::vector<double>());
-    return o;
-}
-
-// The layout of the blocks (bra, ket, rows, cols), no values.
-BlockSparseOp dims_of_blocks(const std::vector<std::array<int, 4>>& blocks) {
-    BlockSparseOp o;
-    for (const std::array<int, 4>& b : blocks) {
-        o.bra.push_back(b[0]);
-        o.ket.push_back(b[1]);
-        o.blk.emplace_back(b[2], b[3], std::vector<double>());
-    }
-    return o;
-}
 
 // A structural stub of the blocks (bra, ket, rows, cols).
 BlockSparseOp stub_of_blocks(const std::vector<std::array<int, 4>>& blocks) {
@@ -1303,6 +1946,88 @@ BlockSparseOp stub_of_blocks(const std::vector<std::array<int, 4>>& blocks) {
         bs.blk.emplace_back(std::min(b[2], b[3]), 1, 0.0);
     }
     return bs;
+}
+
+// A structural stub of op's blocks: their dimensions, no values.
+BlockSparseOp stub_of(const BlockSparseOp& op) {
+    std::vector<std::array<int, 4>> blocks;
+    blocks.reserve(op.blk.size());
+    for (int x = 0; x < op.nblocks(); ++x)
+        blocks.push_back(
+            {op.bra[static_cast<std::size_t>(x)], op.ket[static_cast<std::size_t>(x)], op.brows(x), op.bcols(x)});
+    return stub_of_blocks(blocks);
+}
+
+// A host block on its way to its place on the device.
+struct HostPiece {
+    const double* host;
+    double* dev;
+    std::size_t n;
+};
+
+// The host blocks to their places through the pinned upload lane: consecutive blocks whose places follow
+// each other share a lane chunk, and every thread copies a share of a chunk into the lane.
+void upload_pieces(const std::vector<HostPiece>& pieces) {
+    if (pieces.empty())
+        return;
+    const std::size_t cap = gpu_upload_stage_doubles();
+    constexpr std::size_t kSlice = std::size_t{1} << 16; // doubles one thread copies at a time
+    gpu_upload_stage_begin();
+    int lane = 0;
+    std::size_t i = 0, part = 0; // part: the doubles of pieces[i] already in a chunk
+    while (i < pieces.size()) {
+        if (pieces[i].n == 0) {
+            ++i;
+            continue;
+        }
+        double* const dev0 = pieces[i].dev + part;
+        // the chunk's slices: {lane offset, host, doubles}
+        std::vector<std::tuple<std::size_t, const double*, std::size_t>> cp;
+        std::size_t fill = 0;
+        while (i < pieces.size() && fill < cap) {
+            const HostPiece& h = pieces[i];
+            if (h.n == 0) {
+                ++i;
+                continue;
+            }
+            if (h.dev + part != dev0 + fill)
+                break;
+            const std::size_t take = std::min(h.n - part, cap - fill);
+            for (std::size_t o = 0; o < take; o += kSlice)
+                cp.emplace_back(fill + o, h.host + part + o, std::min(kSlice, take - o));
+            fill += take;
+            part += take;
+            if (part == h.n) {
+                ++i;
+                part = 0;
+            }
+        }
+        double* const buf = gpu_upload_stage(lane);
+        const long ns = static_cast<long>(cp.size());
+#pragma omp parallel for schedule(dynamic, 4) if (ns > 1)
+        for (long k = 0; k < ns; ++k) {
+            const auto& [at, h, n] = cp[static_cast<std::size_t>(k)];
+            std::copy(h, h + n, buf + at);
+        }
+        gpu_upload_stage_issue(lane, dev0, fill);
+        lane ^= 1;
+    }
+    gpu_upload_stage_drain();
+}
+
+// The device all-to-all of the growth by panels: on the device point to point while every rank shares
+// one host, else through the host over MPI.
+void panel_exchange(const double* d_send,
+                    const std::vector<std::size_t>& send_off,
+                    const std::vector<std::size_t>& send_n,
+                    double* d_recv,
+                    const std::vector<std::size_t>& recv_off,
+                    const std::vector<std::size_t>& recv_n,
+                    const Comm& comm) {
+    if (compop_node_local_size(comm) == comm.size)
+        gpu_alltoallv_region(d_send, send_off, send_n, d_recv, recv_off, recv_n, comm);
+    else
+        gpu_alltoallv_region_mpi(d_send, send_off, send_n, d_recv, recv_off, recv_n, comm);
 }
 
 } // namespace
@@ -1391,13 +2116,28 @@ long kept_s_key_doubles(const SymmetryRules& rules, const std::vector<SecRange>&
     return n;
 }
 
-bool grow_keeps_s_rows(const RunContext& run) {
-    return run.cfg.grow_panels != 0 && run.cfg.s_rows != 0 && run.comm.size > 1 && !run.sym.spin_adapted();
+bool grow_by_panels(const RunContext& run) {
+    return run.cfg.grow_panels != 0 && run.comm.size > 1 && !run.sym.spin_adapted();
 }
 
-std::vector<int> grow_panel_holders(const BlockC& C, int np) {
-    const int nk = static_cast<int>(C.keptSecs.size());
-    std::vector<double> work(static_cast<std::size_t>(nk), 0.0);
+bool grow_h_by_cols(const RunContext& run) {
+    return run.cfg.h_sum != 0 && run.cfg.h_cols != 0 && run.comm.size > 1 && !run.sym.spin_adapted()
+           && !grow_by_panels(run);
+}
+
+bool grow_keeps_s_rows(const RunContext& run) {
+    return grow_by_panels(run) && run.cfg.s_rows != 0;
+}
+
+bool grow_keeps_s_tiles(const RunContext& run) {
+    return run.cfg.s_rows != 0 && run.cfg.grow_s_mv == 1 && run.cfg.grow_s_rs != 0 && run.comm.size > 1
+           && !grow_by_panels(run) && !run.sym.spin_adapted();
+}
+
+namespace {
+// The projection work of each kept sector of C: the elements of its isometry blocks.
+std::vector<double> grow_panel_work(const BlockC& C) {
+    std::vector<double> work(C.keptSecs.size(), 0.0);
     for (int a = 0; a < 4; ++a) {
         const BlockSparseOp& sl = C.slice[static_cast<std::size_t>(a)];
         for (int x = 0; x < sl.nblocks(); ++x)
@@ -1405,20 +2145,93 @@ std::vector<int> grow_panel_holders(const BlockC& C, int np) {
                 static_cast<double>(sl.blk[static_cast<std::size_t>(x)].rows())
                 * sl.blk[static_cast<std::size_t>(x)].cols();
     }
+    return work;
+}
+} // namespace
+
+std::vector<int> grow_panel_cut(const std::vector<SecRange>& kept, const std::vector<double>& work, int np) {
+    const int nk = static_cast<int>(kept.size());
+    // the kept sectors in (N, 2Sz) order and the prefix sums of their work in that order
     std::vector<int> order(static_cast<std::size_t>(nk));
     for (int k = 0; k < nk; ++k)
         order[static_cast<std::size_t>(k)] = k;
     std::stable_sort(order.begin(), order.end(), [&](int a, int b) {
-        return work[static_cast<std::size_t>(a)] > work[static_cast<std::size_t>(b)];
+        const SZ& qa = kept[static_cast<std::size_t>(a)].q;
+        const SZ& qb = kept[static_cast<std::size_t>(b)].q;
+        return std::make_pair(qa.n, qa.two_sz) < std::make_pair(qb.n, qb.two_sz);
     });
+    std::vector<double> pre(static_cast<std::size_t>(nk) + 1, 0.0);
+    for (int i = 0; i < nk; ++i)
+        pre[static_cast<std::size_t>(i) + 1] =
+            pre[static_cast<std::size_t>(i)] + work[static_cast<std::size_t>(order[static_cast<std::size_t>(i)])];
+    const auto run = [&](int i, int j) { return pre[static_cast<std::size_t>(j)] - pre[static_cast<std::size_t>(i)]; };
+    // need[i]: the fewest runs of at most `bound` that cover the sectors from i on (greedy, which is optimal)
+    std::vector<int> need(static_cast<std::size_t>(nk) + 1, 0);
+    const auto count = [&](double bound) {
+        need[static_cast<std::size_t>(nk)] = 0;
+        int j = nk;
+        for (int i = nk - 1; i >= 0; --i) {
+            // the run from i ends where the greedy from i ends: the first j with run(i, j + 1) > bound
+            if (run(i, i + 1) > bound)
+                return false;
+            while (run(i, j) > bound)
+                --j;
+            need[static_cast<std::size_t>(i)] = 1 + need[static_cast<std::size_t>(j)];
+        }
+        return need[0] <= np;
+    };
+    // The smallest bound np runs meet is the work of some run: bisect over the sorted run sums.
+    std::vector<double> sums;
+    sums.reserve(static_cast<std::size_t>(nk) * static_cast<std::size_t>(nk + 1) / 2);
+    for (int i = 0; i < nk; ++i)
+        for (int j = i + 1; j <= nk; ++j)
+            sums.push_back(run(i, j));
+    std::sort(sums.begin(), sums.end());
+    sums.erase(std::unique(sums.begin(), sums.end()), sums.end());
+    double bound = sums.empty() ? 0.0 : sums.back();
+    for (std::size_t lo = 0, hi = sums.size(); lo < hi;) {
+        const std::size_t mid = (lo + hi) / 2;
+        if (count(sums[mid])) {
+            bound = sums[mid];
+            hi = mid;
+        }
+        else
+            lo = mid + 1;
+    }
+    count(bound);
+    // Rank r's run ends at the cut nearest the even share (r + 1)·W/np among those that keep its run within
+    // the bound and leave runs enough for the ranks after it, the earlier cut on a tie. While as many
+    // sectors as ranks are left, every run takes one at least and leaves one for each rank after it.
     std::vector<int> holder(static_cast<std::size_t>(nk), 0);
-    std::vector<double> load(static_cast<std::size_t>(np), 0.0);
-    for (const int k : order) {
-        const int r = static_cast<int>(std::min_element(load.begin(), load.end()) - load.begin());
-        holder[static_cast<std::size_t>(k)] = r;
-        load[static_cast<std::size_t>(r)] += work[static_cast<std::size_t>(k)];
+    int i = 0;
+    for (int r = 0; r < np; ++r) {
+        int e = i;
+        if (r == np - 1)
+            e = nk;
+        else {
+            const double target = pre[static_cast<std::size_t>(nk)] * (r + 1) / np;
+            const bool each = nk - i >= np - r;
+            const int last = each ? nk - (np - r - 1) : nk;
+            double best = -1.0;
+            for (int j = each ? i + 1 : i; j <= last && run(i, j) <= bound; ++j) {
+                if (need[static_cast<std::size_t>(j)] > np - r - 1)
+                    continue;
+                const double d = std::fabs(pre[static_cast<std::size_t>(j)] - target);
+                if (best < 0.0 || d < best) {
+                    best = d;
+                    e = j;
+                }
+            }
+        }
+        for (int k = i; k < e; ++k)
+            holder[static_cast<std::size_t>(order[static_cast<std::size_t>(k)])] = r;
+        i = e;
     }
     return holder;
+}
+
+std::vector<int> grow_panel_holders(const BlockC& C, int np) {
+    return grow_panel_cut(C.keptSecs, grow_panel_work(C), np);
 }
 
 void hold_s_rows(const RunContext& run, RenormBlock& X, std::vector<int> holders) {
@@ -1496,7 +2309,9 @@ std::map<std::array<int, 2>, BlockSparseOp> project_kept_s(const RunContext& run
                                                            const std::vector<SecRange>& secs,
                                                            const BlockC& C,
                                                            const std::vector<SecRange>& out_secs,
-                                                           const std::vector<int>& externals) {
+                                                           const std::vector<int>& externals,
+                                                           std::map<std::array<int, 2>, RowTiles>* tiles,
+                                                           std::map<std::array<int, 2>, HeldRows>* held) {
     const SymmetryRules& rules = run.sym;
     const Distribution& dist = run.dist;
     const int np = dist.size(), me = dist.rank();
@@ -1547,6 +2362,41 @@ std::map<std::array<int, 2>, BlockSparseOp> project_kept_s(const RunContext& run
         if (!compop_all_agree_u64(h))
             throw std::runtime_error("grow S from the matvec: the ranks hold different S splits");
     }
+    // Held by row tiles: every key's tiles over its holders.
+    if (tiles)
+        for (const std::array<int, 2>& k : keys)
+            (*tiles)[k] = row_tiles(lay[static_cast<std::size_t>(k[1])], out_secs, holders(k));
+
+    // Parts of one key may overlap (the row boxes' slots give a key to every rank of its slot): of a row
+    // sector held by several parts only the first part's rank projects it, so the holders' sum counts it once.
+    // Per key, the blocks this rank projects, where it holds rows another part holds first; absent: all.
+    std::map<std::array<int, 2>, std::vector<char>> first_rows;
+    if (split)
+        for (const std::array<int, 2>& k : keys) {
+            const std::vector<SPart>* ps = kept.split.parts(k[0], k[1]);
+            if (!ps)
+                continue;
+            int top = 0;
+            for (const SPart& pt : *ps)
+                top = std::max(top, pt.hi);
+            std::vector<int> first(static_cast<std::size_t>(top), -1);
+            bool shared = false;
+            for (const SPart& pt : *ps)
+                for (int q = pt.lo; q < pt.hi; ++q) {
+                    int& f = first[static_cast<std::size_t>(q)];
+                    if (f < 0)
+                        f = pt.rank;
+                    else if (f != pt.rank)
+                        shared = true;
+                }
+            if (!shared)
+                continue;
+            std::vector<char> mine(first.size(), 0);
+            for (std::size_t q = 0; q < first.size(); ++q)
+                mine[q] = first[q] == me ? 1 : 0;
+            first_rows[k] = std::move(mine);
+        }
+    std::deque<BlockSparseOp> firsts; // a factor's blocks of the sectors this rank projects first
 
     // The projection of the factors this rank holds: one contribution per factor, as it is.
     std::map<std::array<int, 5>, BlockSparseOp> R;
@@ -1564,7 +2414,31 @@ std::map<std::array<int, 2>, BlockSparseOp> project_kept_s(const RunContext& run
             };
             for (const auto& [key, O] : kept.S)
                 for (const Fac& f : O.facs) {
-                    const BlockSparseOp& b = f.ref();
+                    const BlockSparseOp* src = &f.ref();
+                    if (const auto fr = first_rows.find(key); fr != first_rows.end()) {
+                        const std::vector<char>& mine = fr->second;
+                        BlockSparseOp sub; // the factor's blocks of those sectors, under its name
+                        sub.id.set(src->id.get());
+                        sub.why = src->why;
+                        for (int x = 0; x < src->nblocks(); ++x) {
+                            const std::size_t i = static_cast<std::size_t>(x);
+                            const int bra = src->bra[i];
+                            if (bra >= static_cast<int>(mine.size()) || !mine[static_cast<std::size_t>(bra)])
+                                continue;
+                            sub.blk.push_back(src->blk[i]);
+                            sub.bra.push_back(bra);
+                            sub.ket.push_back(src->ket[i]);
+                            if (src->shell()) {
+                                sub.vrows.push_back(src->vrows[i]);
+                                sub.vcols.push_back(src->vcols[i]);
+                            }
+                        }
+                        if (sub.nblocks() != src->nblocks()) { // else every block is this rank's first
+                            firsts.push_back(std::move(sub));
+                            src = &firsts.back();
+                        }
+                    }
+                    const BlockSparseOp& b = *src;
                     if (b.nblocks() == 0)
                         continue;
                     SContrib c{};
@@ -1579,7 +2453,7 @@ std::map<std::array<int, 2>, BlockSparseOp> project_kept_s(const RunContext& run
                     recipe.push_back(c);
                 }
         }
-        if (!recipe.empty())
+        if (!recipe.empty() || grow_box_of(run).g > 1) // the box is collective
             R = form_and_project_facs_gpu(run, recipe, dots, secs, C);
     }
     // A key's projection on this rank, flat in the key's layout (zeros where it has no block).
@@ -1613,11 +2487,15 @@ std::map<std::array<int, 2>, BlockSparseOp> project_kept_s(const RunContext& run
         // about the size of the keys it holds parts of, whatever the parts per key. Batches of whole keys
         // keep every rank's send and receive volume of either exchange within the budget; every rank cuts
         // the same batches from the shared split.
+        // With tiles the chunks are the tiles.
         struct RsKey {
             int q = 0, owner = 0;
             std::vector<int> h;
             long len = 0;
-            long lo(int j) const { return len * j / static_cast<long>(h.size()); }
+            std::vector<long> cut; // with tiles: the tiles' flat bounds
+            long lo(int j) const {
+                return cut.empty() ? len * j / static_cast<long>(h.size()) : cut[static_cast<std::size_t>(j)];
+            }
             long size(int j) const { return lo(j + 1) - lo(j); }
         };
         std::vector<RsKey> rk;
@@ -1629,6 +2507,11 @@ std::map<std::array<int, 2>, BlockSparseOp> project_kept_s(const RunContext& run
             k.len = klen[static_cast<std::size_t>(keys[q][1])];
             if (k.h.size() == 1 && k.h[0] == k.owner)
                 continue; // the owner holds the key whole
+            if (tiles) {
+                const RowTiles& t = tiles->at(keys[q]);
+                for (int j = 0; j <= t.tiles(); ++j)
+                    k.cut.push_back(t.flat_at(j, lay[static_cast<std::size_t>(keys[q][1])], out_secs));
+            }
             rk.push_back(std::move(k));
         }
         const long budget = std::max(run.mem.comps_slab_budget(), 1L);
@@ -1736,6 +2619,22 @@ std::map<std::array<int, 2>, BlockSparseOp> project_kept_s(const RunContext& run
                     for (std::size_t e = 0; e < a.size(); ++e)
                         a[e] += x[e];
                 }
+            }
+            // Held by tiles: every holder keeps its summed chunk.
+            if (tiles) {
+                for (std::size_t b = b0; b < b1; ++b) {
+                    const int mine = place_of(rk[b]);
+                    if (mine < 0)
+                        continue;
+                    const std::array<int, 2>& k = keys[static_cast<std::size_t>(rk[b].q)];
+                    (*held)[k] = held_from_flat(tiles->at(k),
+                                                mine,
+                                                lay[static_cast<std::size_t>(k[1])],
+                                                out_secs,
+                                                sum.at(b).data());
+                }
+                b0 = b1;
+                continue;
             }
             // The gather: every holder but the owner sends its summed chunk to the key's owner.
             std::fill(sn.begin(), sn.end(), 0);
@@ -1863,7 +2762,7 @@ std::map<std::array<int, 2>, BlockSparseOp> project_kept_s(const RunContext& run
                         o += static_cast<std::size_t>(klen[static_cast<std::size_t>(k[1])]);
                     }
             }
-            compop_alltoallv_doubles(sbuf.data(), soff, sn, rbuf.data(), roff, rn);
+            compop_alltoallv_doubles_large(sbuf.data(), soff, sn, rbuf.data(), roff, rn);
             // The received parts, summed onto the owned keys in the order of their senders.
             std::vector<std::size_t> at = roff;
             for (int p = 0; p < np; ++p)
@@ -1880,12 +2779,19 @@ std::map<std::array<int, 2>, BlockSparseOp> project_kept_s(const RunContext& run
             m0 = m1;
         }
     }
-    // Every key: the owned ones in full, the others as the structural stubs of the same blocks.
+    // Every key: the owned ones in full, the others as the structural stubs of the same blocks; held by
+    // tiles, the owner of a key it holds alone keeps it as its one tile and every key is a stub.
     std::map<std::array<int, 2>, BlockSparseOp> out;
     for (const std::array<int, 2>& k : keys) {
         BlockSparseOp bs;
         const std::vector<std::array<int, 4>>& bl = lay[static_cast<std::size_t>(k[1])];
-        const auto ai = acc.find(k);
+        auto ai = acc.find(k);
+        if (tiles && ai != acc.end()) {
+            const RowTiles& t = tiles->at(k);
+            if (t.tiles() == 1 && t.holder[0] == me)
+                (*held)[k] = held_from_flat(t, 0, bl, out_secs, ai->second.data());
+            ai = acc.end();
+        }
         if (ai != acc.end()) {
             long o = 0;
             for (const std::array<int, 4>& b : bl) {
@@ -1913,15 +2819,19 @@ std::map<std::array<int, 2>, BlockSparseOp> project_kept_s(const RunContext& run
     return out;
 }
 
-std::map<std::array<int, 5>, BlockSparseOp> form_project_panels_gpu(const RunContext& run,
-                                                                    const RenormBlock& X,
-                                                                    int p,
-                                                                    const Integrals& ints,
-                                                                    const std::vector<int>& externals,
-                                                                    const BlockC& C,
-                                                                    bool sysSide,
-                                                                    const GpuBondCtx* src_ctx,
-                                                                    ShDevice& shd) {
+std::map<std::array<int, 5>, BlockSparseOp> form_project_panels_gpu(
+    const RunContext& run,
+    const RenormBlock& X,
+    int p,
+    const Integrals& ints,
+    const std::vector<int>& externals,
+    const BlockC& C,
+    bool sysSide,
+    const GpuBondCtx* src_ctx,
+    ShDevice& shd,
+    GpuBondCtx& ab_ctx,
+    std::map<std::array<int, 7>, std::size_t>& ab_layout,
+    std::size_t stash_cap) {
     const SymmetryRules& rules = run.sym;
     const Distribution& dist = run.dist;
     const Comm& comm = run.comm;
@@ -1937,8 +2847,14 @@ std::map<std::array<int, 5>, BlockSparseOp> form_project_panels_gpu(const RunCon
     {
         CProfScope _pp("grow/panel-plan");
         panel_of = grow_panel_holders(C, np);
+        const std::vector<double> work = grow_panel_work(C);
+        double held = 0.0;
         for (int k = 0; k < nk; ++k)
-            mine[static_cast<std::size_t>(k)] = panel_of[static_cast<std::size_t>(k)] == me ? 1 : 0;
+            if (panel_of[static_cast<std::size_t>(k)] == me) {
+                mine[static_cast<std::size_t>(k)] = 1;
+                held += work[static_cast<std::size_t>(k)];
+            }
+        law_add("grow/panel-work", "el", held);
         for (int a = 0; a < 4; ++a) {
             const BlockSparseOp& sl = C.slice[static_cast<std::size_t>(a)];
             for (int x = 0; x < sl.nblocks(); ++x)
@@ -1951,8 +2867,8 @@ std::map<std::array<int, 5>, BlockSparseOp> form_project_panels_gpu(const RunCon
         }
     }
 
-    // The source view Xv: every stored operator of X with its layout (the A/B of every rank: their
-    // layouts gathered from their owners), the values of the rows this rank reads filled in below.
+    // The source view Xv: every stored operator of X as a stub of its layout (the A/B of every rank: their
+    // layouts gathered from their owners). The blocks this rank reads resolve in the receive context below.
     RenormBlock Xv;
     Xv.id = issue_block_id(sysSide ? 'L' : 'R', -1);
     Xv.e.orbs = X.e.orbs;
@@ -1963,15 +2879,15 @@ std::map<std::array<int, 5>, BlockSparseOp> form_project_panels_gpu(const RunCon
     Xv.des.resize(X.des.size());
     for (std::size_t a = 0; a < X.cre.size(); ++a)
         for (int sp = 0; sp < 2; ++sp) {
-            Xv.cre[a][static_cast<std::size_t>(sp)] = dims_only(X.cre[a][static_cast<std::size_t>(sp)]);
+            Xv.cre[a][static_cast<std::size_t>(sp)] = stub_of(X.cre[a][static_cast<std::size_t>(sp)]);
             if (a < X.des.size())
-                Xv.des[a][static_cast<std::size_t>(sp)] = dims_only(X.des[a][static_cast<std::size_t>(sp)]);
+                Xv.des[a][static_cast<std::size_t>(sp)] = stub_of(X.des[a][static_cast<std::size_t>(sp)]);
         }
     // S with its rows divided (s_rows): every rank holds the rows of its sectors of the Δq-allowed layout
     const std::vector<int>* xs = X.s_rows.empty() ? nullptr : &X.s_rows;
     for (const auto& kv : X.S.m)
-        Xv.S.m[kv.first] = xs ? dims_of_blocks(s_key_blocks(rules, X.secs, kv.first[1])) : dims_only(kv.second);
-    Xv.H = dims_only(X.H);
+        Xv.S.m[kv.first] = xs ? stub_of_blocks(s_key_blocks(rules, X.secs, kv.first[1])) : stub_of(kv.second);
+    Xv.H = stub_of(X.H);
     {
         CProfScope _l("grow/panel-layouts");
         // this rank's A/B pairs: family, key, blocks (bra, ket, rows, cols)
@@ -2005,15 +2921,13 @@ std::map<std::array<int, 5>, BlockSparseOp> form_project_panels_gpu(const RunCon
                                              static_cast<int>(v[at + 4])};
                 const int nb = static_cast<int>(v[at + 5]);
                 at += 6;
-                BlockSparseOp op;
-                for (int x = 0; x < nb; ++x, at += 4) {
-                    op.bra.push_back(static_cast<int>(v[at]));
-                    op.ket.push_back(static_cast<int>(v[at + 1]));
-                    op.blk.emplace_back(static_cast<int>(v[at + 2]),
-                                        static_cast<int>(v[at + 3]),
-                                        std::vector<double>());
-                }
-                (fam ? Xv.B : Xv.A).m[key] = std::move(op);
+                std::vector<std::array<int, 4>> bl;
+                for (int x = 0; x < nb; ++x, at += 4)
+                    bl.push_back({static_cast<int>(v[at]),
+                                  static_cast<int>(v[at + 1]),
+                                  static_cast<int>(v[at + 2]),
+                                  static_cast<int>(v[at + 3])});
+                (fam ? Xv.B : Xv.A).m[key] = stub_of_blocks(bl);
             }
     }
     seal_ids(Xv);
@@ -2043,145 +2957,204 @@ std::map<std::array<int, 5>, BlockSparseOp> form_project_panels_gpu(const RunCon
             std::sort(r.begin(), r.end());
             r.erase(std::unique(r.begin(), r.end()), r.end());
         }
+    // the readers of block x of a view (none when the recipe does not read the view)
+    const auto readers_of = [&](const BlockSparseOp* view, int x) {
+        const auto it = need.find(view);
+        return it == need.end() ? std::vector<int>() : it->second[static_cast<std::size_t>(x)];
+    };
 
-    // The stored operators in one order every rank enumerates, each with its owner (-1: every rank
-    // holds it; rows: the owner of a block is the holder of its row sector, by_ket: of its column sector,
-    // the values the transpose of the held block) and the operator of X that holds the values on the owner.
-    struct Src {
-        BlockSparseOp* view;
-        const BlockSparseOp* held;
+    // The deliveries, in one order every rank enumerates: a block of X with the values on its owner (-1:
+    // every rank holds it), the view block its readers register it as, and the readers. A cre block also
+    // serves the des block that is its transpose (des = creᵀ): it goes to the readers of either, once, and
+    // its slot is registered with its adjoint. With cd_rows the holder of a cre block's row sector holds
+    // it; with s_rows the holder of an S block's row sector.
+    struct Unit {
+        const BlockSparseOp* held; // the operator of X that holds the values on the owner
+        int hx;                    // its block (on the owner)
+        OperandId id;              // the view block the readers register
+        bool adj;                  // the slot also serves the adjoint view
+        std::size_t n;
         int owner;
-        const std::vector<int>* rows = nullptr;
-        bool by_ket = false;
+        std::vector<int> rs; // the readers, ascending
     };
-    const auto owner_at = [](const Src& sc, int x) {
-        if (!sc.rows)
-            return sc.owner;
-        const std::vector<int>& side = sc.by_ket ? sc.view->ket : sc.view->bra;
-        return (*sc.rows)[static_cast<std::size_t>(side[static_cast<std::size_t>(x)])];
+    std::vector<Unit> units;
+    const auto add_unit = [&](const BlockSparseOp* held,
+                              int hx,
+                              const BlockSparseOp& view,
+                              int x,
+                              bool adj,
+                              int owner,
+                              std::vector<int> rs) {
+        if (rs.empty())
+            return;
+        const std::size_t n = static_cast<std::size_t>(view.brows(x)) * static_cast<std::size_t>(view.bcols(x));
+        units.push_back({held, hx, operand_id(view, x), adj, n, owner, std::move(rs)});
     };
-    std::vector<Src> srcs;
-    // cre divided by rows (cd_rows): a cre block from the holder of its row sector, a des block, the
-    // transpose of a cre block, from the holder of its column sector
     const bool xcr = !X.cre_rows.empty();
     for (std::size_t a = 0; a < X.cre.size(); ++a)
         for (int sp = 0; sp < 2; ++sp) {
-            if (xcr) {
-                const BlockSparseOp* held = &X.cre_rows[a][static_cast<std::size_t>(sp)];
-                srcs.push_back({&Xv.cre[a][static_cast<std::size_t>(sp)], held, -1, &X.s_rows});
-                if (a < X.des.size())
-                    srcs.push_back({&Xv.des[a][static_cast<std::size_t>(sp)], held, -1, &X.s_rows, true});
-                continue;
+            const BlockSparseOp& cv = Xv.cre[a][static_cast<std::size_t>(sp)];
+            const BlockSparseOp* dv = a < Xv.des.size() ? &Xv.des[a][static_cast<std::size_t>(sp)] : nullptr;
+            const BlockSparseOp& held =
+                xcr ? X.cre_rows[a][static_cast<std::size_t>(sp)] : X.cre[a][static_cast<std::size_t>(sp)];
+            const int key_owner = dist.owner(X.cre[a][static_cast<std::size_t>(sp)].id.get());
+            std::map<std::array<int, 2>, int> des_at, held_at;
+            if (dv)
+                for (int x = 0; x < dv->nblocks(); ++x)
+                    des_at[{dv->bra[static_cast<std::size_t>(x)], dv->ket[static_cast<std::size_t>(x)]}] = x;
+            if (xcr)
+                for (int x = 0; x < held.nblocks(); ++x)
+                    held_at[{held.bra[static_cast<std::size_t>(x)], held.ket[static_cast<std::size_t>(x)]}] = x;
+            for (int x = 0; x < cv.nblocks(); ++x) {
+                const int b = cv.bra[static_cast<std::size_t>(x)], k = cv.ket[static_cast<std::size_t>(x)];
+                std::vector<int> rs = readers_of(&cv, x);
+                if (dv) {
+                    const std::vector<int> rd = readers_of(dv, des_at.at({k, b}));
+                    std::vector<int> u;
+                    std::set_union(rs.begin(), rs.end(), rd.begin(), rd.end(), std::back_inserter(u));
+                    rs = std::move(u);
+                }
+                const int owner = xcr ? X.s_rows[static_cast<std::size_t>(b)] : key_owner;
+                const int hx = !xcr ? x : owner == me ? held_at.at({b, k}) : -1;
+                add_unit(&held, hx, cv, x, true, owner, std::move(rs));
             }
-            const int ow = dist.owner(X.cre[a][static_cast<std::size_t>(sp)].id.get());
-            srcs.push_back({&Xv.cre[a][static_cast<std::size_t>(sp)], &X.cre[a][static_cast<std::size_t>(sp)], ow});
-            if (a < X.des.size())
-                srcs.push_back({&Xv.des[a][static_cast<std::size_t>(sp)], &X.des[a][static_cast<std::size_t>(sp)], ow});
         }
-    for (auto& kv : Xv.S.m)
-        srcs.push_back({&kv.second, &X.S.m.at(kv.first), dist.s_key_owner(kv.first[0], kv.first[1]), xs});
-    srcs.push_back({&Xv.H, &X.H, -1});
+    for (const auto& kv : Xv.S.m) {
+        const BlockSparseOp& view = kv.second;
+        const BlockSparseOp& held = X.S.m.at(kv.first);
+        const int key_owner = dist.s_key_owner(kv.first[0], kv.first[1]);
+        std::map<std::array<int, 2>, int> held_at;
+        if (xs)
+            for (int x = 0; x < held.nblocks(); ++x)
+                held_at[{held.bra[static_cast<std::size_t>(x)], held.ket[static_cast<std::size_t>(x)]}] = x;
+        for (int x = 0; x < view.nblocks(); ++x) {
+            const int b = view.bra[static_cast<std::size_t>(x)], k = view.ket[static_cast<std::size_t>(x)];
+            const int owner = xs ? (*xs)[static_cast<std::size_t>(b)] : key_owner;
+            const int hx = !xs ? x : owner == me ? held_at.at({b, k}) : -1;
+            add_unit(&held, hx, view, x, false, owner, readers_of(&view, x));
+        }
+    }
+    for (int x = 0; x < Xv.H.nblocks(); ++x)
+        add_unit(&X.H, x, Xv.H, x, false, -1, readers_of(&Xv.H, x));
     for (int fam = 0; fam < 2; ++fam)
-        for (auto& kv : (fam ? Xv.B : Xv.A).m) {
-            const auto& held = (fam ? X.B : X.A).m;
-            const auto it = held.find(kv.first);
-            const int ow = dist.pair_key_owner(kv.first);
-            srcs.push_back({&kv.second, ow == me && it != held.end() ? &it->second : nullptr, ow});
+        for (const auto& kv : (fam ? Xv.B : Xv.A).m) {
+            const int owner = dist.pair_key_owner(kv.first);
+            const BlockSparseOp* held = owner == me ? &(fam ? X.B : X.A).m.at(kv.first) : nullptr;
+            for (int x = 0; x < kv.second.nblocks(); ++x)
+                add_unit(held, x, kv.second, x, false, owner, readers_of(&kv.second, x));
         }
 
-    // The values: the owners send the blocks each rank reads, in the order above; an operator every
-    // rank holds is copied here.
+    // The sources on the device: the owners pack the blocks for each reader into a send buffer (host blocks
+    // through the upload lane, blocks resident in the source stash by one batched copy), the blocks this
+    // rank holds and reads go straight into the receive context, and one all-to-all brings the rest. The
+    // receive context holds this rank's own reads first, then those of every peer in rank order.
+    GpuBondCtx rctx;
     double src_in = 0.0;
     {
         CProfScope _s("grow/panel-src");
+        std::vector<std::size_t> s_off(up, 0), s_n(up, 0), r_off(up, 0), r_n(up, 0);
+        std::size_t self_n = 0;
+        for (const Unit& u : units) {
+            const bool here = std::binary_search(u.rs.begin(), u.rs.end(), me);
+            if (u.owner < 0 || u.owner == me) {
+                if (here)
+                    self_n += u.n;
+                if (u.owner == me)
+                    for (const int q : u.rs)
+                        if (q != me)
+                            s_n[static_cast<std::size_t>(q)] += u.n;
+            }
+            else if (here)
+                r_n[static_cast<std::size_t>(u.owner)] += u.n;
+        }
+        std::size_t s_tot = 0, r_tot = self_n;
+        for (std::size_t q = 0; q < up; ++q) {
+            s_off[q] = s_tot;
+            s_tot += s_n[q];
+            r_off[q] = r_tot;
+            r_tot += r_n[q];
+        }
+        rctx.alloc_resident(std::max<std::size_t>(r_tot, 1));
+        GpuBondCtx sctx;
+        sctx.set_mem_tag(MemTag::Staging);
+        sctx.alloc_resident(std::max<std::size_t>(s_tot, 1));
+        double* const d_recv = rctx.resident_base();
+        double* const d_send = sctx.resident_base();
+        // where the source stash lies: its blocks go by one batched copy per destination buffer
+        const double* const stash = src_ctx ? src_ctx->resident_base() : nullptr;
+        const std::size_t stash_n = src_ctx ? src_ctx->resident_bytes() / sizeof(double) : 0;
+        std::vector<HostPiece> host;
+        std::vector<std::array<long, 3>> from_stash_send, from_stash_self;
+        std::vector<std::unique_ptr<double[]>> transposed; // device blocks held transposed, put right on the host
         const OperandResolver res(src_ctx);
-        std::vector<std::vector<double>> send(up);
-        for (const Src& sc : srcs) {
-            const auto ni = need.find(sc.view);
-            if (ni == need.end())
-                continue;
-            // the held blocks of divided rows by their sector pair
-            std::map<std::array<int, 2>, int> held_at;
-            if (sc.rows)
-                for (int b = 0; b < sc.held->nblocks(); ++b)
-                    held_at[{sc.held->bra[static_cast<std::size_t>(b)], sc.held->ket[static_cast<std::size_t>(b)]}] = b;
-            for (int x = 0; x < sc.view->nblocks(); ++x) {
-                const std::vector<int>& rs = ni->second[static_cast<std::size_t>(x)];
-                if (rs.empty())
-                    continue;
-                const int r = sc.view->brows(x), c = sc.view->bcols(x);
-                const std::size_t n = static_cast<std::size_t>(r) * static_cast<std::size_t>(c);
-                const int ow = owner_at(sc, x);
-                const bool here = ow < 0 || ow == me;
-                if (!here)
-                    continue;
-                if (!sc.held)
-                    throw std::runtime_error("grow by panels: an owned A/B pair is missing on its owner");
-                int hx = x;
-                if (sc.rows) {
-                    const int bra = sc.view->bra[static_cast<std::size_t>(x)],
-                              ket = sc.view->ket[static_cast<std::size_t>(x)];
-                    const auto it =
-                        held_at.find(sc.by_ket ? std::array<int, 2>{ket, bra} : std::array<int, 2>{bra, ket});
-                    if (it == held_at.end())
-                        throw std::runtime_error(
-                            "grow by panels: a block of the divided rows is missing on its holder");
-                    hx = it->second;
+        // the values of a unit on its owner, from the device where a resident set holds them, else from the
+        // host, to their place
+        const auto place = [&](const Unit& u, double* base, std::size_t at) {
+            const BlockSparseOp& op = *u.held;
+            const int x = u.hx;
+            const std::vector<double>& d = op.blk[static_cast<std::size_t>(x)].data();
+            const bool on_host = !op.shell() && d.size() == u.n;
+            const OperandLoc loc = res.locate(operand_handle(op, x));
+            if (on_host && (!loc.dev || loc.transposed)) {
+                host.push_back({d.data(), base + at, u.n});
+                return;
+            }
+            if (!loc.dev)
+                throw std::runtime_error("grow by panels: a stored block of this rank holds no values");
+            if (loc.transposed) {
+                const int r = op.brows(x), c = op.bcols(x);
+                std::vector<double> t(u.n);
+                gpu_region_download(t.data(), loc.dev, u.n);
+                transposed.emplace_back(new double[u.n]);
+                double* v = transposed.back().get();
+                for (int i = 0; i < r; ++i)
+                    for (int j = 0; j < c; ++j)
+                        v[static_cast<std::size_t>(i) * c + j] = t[static_cast<std::size_t>(j) * r + i];
+                host.push_back({v, base + at, u.n});
+                return;
+            }
+            if (stash && loc.dev >= stash && loc.dev + u.n <= stash + stash_n) {
+                (base == d_recv ? from_stash_self : from_stash_send)
+                    .push_back({static_cast<long>(at), static_cast<long>(loc.dev - stash), static_cast<long>(u.n)});
+                return;
+            }
+            gpu_region_copy(base, loc.dev, {{static_cast<long>(at), 0, static_cast<long>(u.n)}});
+        };
+        std::vector<std::size_t> s_at = s_off, r_at = r_off;
+        std::size_t self_at = 0;
+        for (const Unit& u : units) {
+            const bool here = std::binary_search(u.rs.begin(), u.rs.end(), me);
+            if (u.owner < 0 || u.owner == me) {
+                if (here) {
+                    rctx.register_resident(u.id, self_at, u.adj);
+                    if (u.n)
+                        place(u, d_recv, self_at);
+                    self_at += u.n;
                 }
-                std::vector<double> v(n);
-                if (n && !sc.by_ket)
-                    stored_block_values(*sc.held, hx, res, v.data());
-                else if (n) { // the held cre block (c × r), transposed
-                    std::vector<double> t(n);
-                    stored_block_values(*sc.held, hx, res, t.data());
-                    for (int i = 0; i < r; ++i)
-                        for (int j = 0; j < c; ++j)
-                            v[static_cast<std::size_t>(i) * c + j] = t[static_cast<std::size_t>(j) * r + i];
-                }
-                if (ow < 0) { // every rank holds it: this rank's own reads
-                    if (std::binary_search(rs.begin(), rs.end(), me))
-                        sc.view->blk[static_cast<std::size_t>(x)] = DenseMatrix(r, c, std::move(v));
-                    continue;
-                }
-                for (const int q : rs) {
-                    if (q == me)
-                        continue;
-                    send[static_cast<std::size_t>(q)].insert(send[static_cast<std::size_t>(q)].end(),
-                                                             v.begin(),
-                                                             v.end());
-                }
-                if (std::binary_search(rs.begin(), rs.end(), me))
-                    sc.view->blk[static_cast<std::size_t>(x)] = DenseMatrix(r, c, std::move(v));
+                if (u.owner == me)
+                    for (const int q : u.rs) {
+                        if (q == me)
+                            continue;
+                        std::size_t& at = s_at[static_cast<std::size_t>(q)];
+                        if (u.n)
+                            place(u, d_send, at);
+                        at += u.n;
+                    }
+            }
+            else if (here) {
+                std::size_t& at = r_at[static_cast<std::size_t>(u.owner)];
+                rctx.register_resident(u.id, at, u.adj);
+                at += u.n;
             }
         }
-        const std::vector<std::vector<double>> got = exchange_doubles(send, comm);
-        std::vector<std::size_t> at(up, 0);
-        for (const Src& sc : srcs) {
-            if (!sc.rows && (sc.owner < 0 || sc.owner == me))
-                continue;
-            const auto ni = need.find(sc.view);
-            if (ni == need.end())
-                continue;
-            for (int x = 0; x < sc.view->nblocks(); ++x) {
-                const std::vector<int>& rs = ni->second[static_cast<std::size_t>(x)];
-                if (!std::binary_search(rs.begin(), rs.end(), me))
-                    continue;
-                const int ow = owner_at(sc, x);
-                if (ow == me)
-                    continue;
-                const std::vector<double>& v = got[static_cast<std::size_t>(ow)];
-                std::size_t& o = at[static_cast<std::size_t>(ow)];
-                const int r = sc.view->brows(x), c = sc.view->bcols(x);
-                const std::size_t n = static_cast<std::size_t>(r) * static_cast<std::size_t>(c);
-                sc.view->blk[static_cast<std::size_t>(x)] =
-                    DenseMatrix(r,
-                                c,
-                                std::vector<double>(v.begin() + static_cast<std::ptrdiff_t>(o),
-                                                    v.begin() + static_cast<std::ptrdiff_t>(o + n)));
-                o += n;
-                src_in += static_cast<double>(n) * sizeof(double);
-            }
-        }
+        upload_pieces(host);
+        if (!from_stash_send.empty())
+            gpu_region_copy_batched(d_send, stash, from_stash_send);
+        if (!from_stash_self.empty())
+            gpu_region_copy_batched(d_recv, stash, from_stash_self);
+        panel_exchange(d_send, s_off, s_n, d_recv, r_off, r_n, comm);
+        for (std::size_t q = 0; q < up; ++q)
+            src_in += static_cast<double>(r_n[q]) * sizeof(double);
     }
     law_add("grow/panel-src", "B", src_in);
 
@@ -2210,6 +3183,63 @@ std::map<std::array<int, 5>, BlockSparseOp> form_project_panels_gpu(const RunCon
         }
     }
     const BlockC Cv = C.part() ? iso_view(C, &want, comm) : BlockC();
+
+    // The projected A/B rows go to their pair owners on the device: the executor accumulates them into one
+    // send buffer, by owner in rank order (this rank's own share too), and after it one all-to-all lands
+    // them in the owners' stash, every sender's blocks in its plan order, the senders in rank order. The
+    // blocks' layouts go ahead by the host.
+    GpuBondCtx octx;
+    octx.set_mem_tag(MemTag::Staging);
+    std::vector<std::size_t> o_soff(up, 0), o_sn(up, 0), o_roff(up, 0), o_rn(up, 0);
+    struct OwnedBlock {
+        std::array<int, 5> key;
+        int bra, ket, rows, cols;
+        std::size_t off;
+    };
+    std::vector<OwnedBlock> owned;
+    std::size_t ab_total = 0;
+    const AbRoute route = [&](const std::vector<std::array<int, 9>>& blocks, std::vector<std::size_t>& off) {
+        CProfScope _o("grow/panel-out");
+        std::vector<std::vector<std::size_t>> by(up);
+        for (std::size_t i = 0; i < blocks.size(); ++i) {
+            const std::array<int, 9>& b = blocks[i];
+            by[static_cast<std::size_t>(dist.pair_owner(rules.pair_site(b[1], b[3]), rules.pair_site(b[2], b[4])))]
+                .push_back(i);
+        }
+        off.assign(blocks.size(), 0);
+        std::vector<std::vector<double>> meta(up);
+        std::size_t at = 0;
+        for (std::size_t q = 0; q < up; ++q) {
+            o_soff[q] = at;
+            for (const std::size_t i : by[q]) {
+                off[i] = at;
+                at += static_cast<std::size_t>(blocks[i][7]) * static_cast<std::size_t>(blocks[i][8]);
+                for (const int v : blocks[i])
+                    meta[q].push_back(static_cast<double>(v));
+            }
+            o_sn[q] = at - o_soff[q];
+        }
+        const std::vector<std::vector<double>> got = exchange_doubles(meta, comm);
+        for (std::size_t q = 0; q < up; ++q) {
+            o_roff[q] = ab_total;
+            const std::vector<double>& v = got[q];
+            for (std::size_t j = 0; j + 9 <= v.size(); j += 9) {
+                OwnedBlock ob;
+                for (int e = 0; e < 5; ++e)
+                    ob.key[static_cast<std::size_t>(e)] = static_cast<int>(v[j + static_cast<std::size_t>(e)]);
+                ob.bra = static_cast<int>(v[j + 5]);
+                ob.ket = static_cast<int>(v[j + 6]);
+                ob.rows = static_cast<int>(v[j + 7]);
+                ob.cols = static_cast<int>(v[j + 8]);
+                ob.off = ab_total;
+                ab_total += static_cast<std::size_t>(ob.rows) * static_cast<std::size_t>(ob.cols);
+                owned.push_back(ob);
+            }
+            o_rn[q] = ab_total - o_roff[q];
+        }
+        octx.alloc_resident(std::max<std::size_t>(at, 1));
+        return octx.resident_base();
+    };
     std::map<std::array<int, 5>, BlockSparseOp> R;
     {
         CProfScope _r("grow/release_mv");
@@ -2222,19 +3252,96 @@ std::map<std::array<int, 5>, BlockSparseOp> form_project_panels_gpu(const RunCon
                                   C.part() ? Cv : C,
                                   nullptr,
                                   nullptr,
-                                  nullptr,
+                                  &rctx,
                                   0,
                                   nullptr,
                                   nullptr,
-                                  &mine);
+                                  &mine,
+                                  &route);
     recipe.clear();
+    rctx.release_buffer();
 
-    // The projected rows to the owners of the outputs: A/B to their pair owners, cre and S to their
-    // S-key owners (with s_rows S stays here, with cd_rows also cre), H to every rank. Per key: family,
-    // key, blocks; per block bra, ket, rows, cols, values.
+    double out_sent = 0.0;
+    std::map<std::array<int, 5>, BlockSparseOp> out;
+    {
+        CProfScope _o("grow/panel-out");
+        // The blocks land by sender and move into the stash key after key, each key's blocks in (bra, ket)
+        // order: an operator's device blocks lie end to end in its block order.
+        std::vector<std::size_t> ord(owned.size());
+        for (std::size_t i = 0; i < ord.size(); ++i)
+            ord[i] = i;
+        std::sort(ord.begin(), ord.end(), [&](std::size_t a, std::size_t b) {
+            return std::tie(owned[a].key, owned[a].bra, owned[a].ket)
+                   < std::tie(owned[b].key, owned[b].bra, owned[b].ket);
+        });
+        std::vector<std::array<long, 3>> segs;
+        segs.reserve(ord.size());
+        {
+            std::size_t at = 0;
+            for (const std::size_t i : ord) {
+                const std::size_t n = static_cast<std::size_t>(owned[i].rows) * static_cast<std::size_t>(owned[i].cols);
+                segs.push_back({static_cast<long>(at), static_cast<long>(owned[i].off), static_cast<long>(n)});
+                owned[i].off = at;
+                at += n;
+            }
+        }
+        {
+            GpuBondCtx land;
+            land.set_mem_tag(MemTag::Staging);
+            land.alloc_resident(std::max<std::size_t>(ab_total, 1));
+            panel_exchange(octx.resident_base(), o_soff, o_sn, land.resident_base(), o_roff, o_rn, comm);
+            octx.release_buffer();
+            ab_ctx.alloc_resident(std::max<std::size_t>(ab_total, 1));
+            if (!segs.empty())
+                gpu_region_copy_batched(ab_ctx.resident_base(), land.resident_base(), segs);
+        }
+        for (std::size_t q = 0; q < up; ++q)
+            if (static_cast<int>(q) != me)
+                out_sent += static_cast<double>(o_sn[q]) * sizeof(double);
+        // The owned A/B on the host too, in the stash's order.
+        std::unique_ptr<double[]> flat(new double[std::max<std::size_t>(ab_total, 1)]);
+        gpu_lane_download(flat.get(), ab_ctx.resident_base(), ab_total);
+        std::map<std::array<int, 5>, std::vector<std::size_t>> by_key;
+        for (const std::size_t i : ord)
+            by_key[owned[i].key].push_back(i);
+        std::vector<std::pair<std::array<int, 5>, BlockSparseOp>> ops(by_key.size());
+        std::vector<const std::pair<const std::array<int, 5>, std::vector<std::size_t>>*> kv;
+        for (const auto& e : by_key)
+            kv.push_back(&e);
+        const long nkey = static_cast<long>(kv.size());
+#pragma omp parallel for schedule(dynamic, 8)
+        for (long i = 0; i < nkey; ++i) {
+            const std::vector<std::size_t>& ix = kv[static_cast<std::size_t>(i)]->second;
+            BlockSparseOp& op = ops[static_cast<std::size_t>(i)].second;
+            ops[static_cast<std::size_t>(i)].first = kv[static_cast<std::size_t>(i)]->first;
+            for (const std::size_t j : ix) {
+                const OwnedBlock& ob = owned[j];
+                const double* v = flat.get() + ob.off;
+                op.bra.push_back(ob.bra);
+                op.ket.push_back(ob.ket);
+                op.blk.emplace_back(ob.rows,
+                                    ob.cols,
+                                    std::vector<double>(v, v + static_cast<std::size_t>(ob.rows) * ob.cols));
+            }
+        }
+        for (auto& [k, op] : ops)
+            out[k] = std::move(op);
+        // the stash, while it fits its budget
+        ab_layout.clear();
+        if (ab_total <= stash_cap) {
+            for (const OwnedBlock& ob : owned)
+                ab_layout[{ob.key[0], ob.key[1], ob.key[2], ob.key[3], ob.key[4], ob.bra, ob.ket}] = ob.off;
+        }
+        else {
+            ab_ctx.release_buffer();
+        }
+    }
+
+    // The other projected rows to the owners of their outputs: cre and S to their S-key owners (with s_rows
+    // S stays here, with cd_rows also cre), H to every rank. Per key: family, key, blocks; per block bra,
+    // ket, rows, cols, values.
     const bool keep_s = grow_keeps_s_rows(run);
     const bool keep_cre = keep_s && run.cfg.cd_rows != 0;
-    double out_sent = 0.0;
     std::map<std::array<int, 5>, BlockSparseOp> whole, cre_here;
     if (keep_s)
         for (auto it = R.begin(); it != R.end();)
@@ -2277,8 +3384,6 @@ std::map<std::array<int, 5>, BlockSparseOp> form_project_panels_gpu(const RunCon
             if (k[0] == recipe_code(Fam::H))
                 for (int q = 0; q < np; ++q)
                     to.push_back(q);
-            else if (k[0] == recipe_code(Fam::A) || k[0] == recipe_code(Fam::B))
-                to.push_back(dist.pair_owner(rules.pair_site(k[1], k[3]), rules.pair_site(k[2], k[4])));
             else
                 to.push_back(dist.s_key_owner(k[1], k[2]));
             for (const int q : to) {
@@ -2353,7 +3458,6 @@ std::map<std::array<int, 5>, BlockSparseOp> form_project_panels_gpu(const RunCon
     };
     // cre: the owners' layouts to every rank, the other ranks' cre as stubs of them; with cd_rows every
     // rank's rows' layouts to every rank, and on every rank the cre as a stub of their union.
-    std::map<std::array<int, 5>, BlockSparseOp> out;
     if (keep_cre) {
         CProfScope _c("grow/panel-layouts");
         std::vector<double> lay;
@@ -2462,7 +3566,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_project_panels_gpu(const RunCon
     if (keep_s)
         shd.s_rows = panel_of;
     for (auto& [k, op] : whole)
-        if (k[0] == recipe_code(Fam::Cre) || k[0] == recipe_code(Fam::A) || k[0] == recipe_code(Fam::B))
+        if (k[0] == recipe_code(Fam::Cre))
             out[k] = std::move(op);
     return out;
 }

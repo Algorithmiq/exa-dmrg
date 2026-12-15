@@ -127,7 +127,7 @@ std::size_t forecast_comp_s_slot_doubles(const RunContext& run,
 
 // The row boxes the planner tries (Config::mv_box_plan) at a grid row of `cols` columns, in its order of
 // preference: (k, j) = (4, 4), (2, 2) and (1, 1), each whose panels tile the row (k · j divides cols), the
-// rest of the row as slots.
-std::vector<BoxShape> box_candidates(int cols);
+// rest of the row as slots, with `adj` (Config::mv_box_adj) in two halves where the slots split (make_box).
+std::vector<BoxShape> box_candidates(int cols, bool adj = false);
 
 } // namespace compop

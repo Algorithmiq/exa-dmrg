@@ -29,6 +29,8 @@
 // requested one. Runs in reach form and with row boxes agree with runs without them: every bond above one
 // rank (1D), the bonds by cells on 2D grids and boxes of several shapes, bonds on a box the planner chose
 // in place of the requested one, one and two roots, untruncated (the final energy and discarded weight).
+// The fine cut of a box (Distribution::fine_cut) puts each column's parts inside its panel and every row of
+// every sector in exactly one column's part.
 //
 // Usage: test_compop_mv_reach [<n2 fcidump> [<states of the K panel blocks>]]   (any rank count)
 
@@ -1274,6 +1276,32 @@ void slot_tables(const FCIDUMP& fd) {
                             }
                         }
                     }
+                    // the fine cut: each column's parts inside its panel, every row of every sector in one column's
+                    {
+                        const std::vector<int> lens{3, 1, 4, 1, 5, 9, 2, 6, 0, 17};
+                        const CellCut panel = d.cell_cut(lens), fine = d.fine_cut(lens);
+                        std::vector<std::vector<int>> seen(lens.size());
+                        for (std::size_t s = 0; s < lens.size(); ++s)
+                            seen[s].assign(static_cast<std::size_t>(lens[s]), 0);
+                        for (int c = 0; c < g.cols; ++c)
+                            for (const RowRange& rr : fine[static_cast<std::size_t>(c)]) {
+                                bool inside = false;
+                                for (const RowRange& pr : panel[static_cast<std::size_t>(c)])
+                                    inside = inside || (pr.sector == rr.sector && pr.lo <= rr.lo && rr.hi <= pr.hi);
+                                if (!inside || rr.hi <= rr.lo)
+                                    ++bad;
+                                for (int q = rr.lo; q < rr.hi; ++q)
+                                    ++seen[static_cast<std::size_t>(rr.sector)][static_cast<std::size_t>(q)];
+                            }
+                        for (const std::vector<int>& v : seen)
+                            for (const int n : v)
+                                if (n != 1)
+                                    ++bad;
+                        if (!d.box_shape().on() && fine.size() == panel.size())
+                            for (std::size_t c = 0; c < fine.size(); ++c)
+                                if (fine[c].size() != panel[c].size())
+                                    ++bad;
+                    }
                     if (t.pair.size() != pairs || t.one.size() != 2 * all.size() || t.slots != p)
                         ++bad;
                     std::uint64_t hash = 1469598103934665603ULL;
@@ -1358,7 +1386,9 @@ std::vector<BoxShape> short_boxes(const BoxShape& want, int cols) {
 // σ of the whole bond, without panels and with a store of column panels and of one-index and H panels.
 // With the store's column panels the boxed adjoint terms contract the rows of the normal operator and
 // write the columns of the complementary one; with its one-index and H panels those terms are boxed on
-// their slots (without, whole). A build off the bound prints its bond, box and store.
+// their slots (without, whole). The boxes whose slots split also with the adjoints on a half of their own
+// (mv_box_adj): the terms on one half, their adjoints on the other. A build off the bound prints its bond, box
+// and store.
 void box_terms(const FCIDUMP& fd) {
     const Comm& c = compop_mpi();
     const int np = c.size, K = fd.norb;
@@ -1377,7 +1407,7 @@ void box_terms(const FCIDUMP& fd) {
     const PanelStore* stores[3] = {&no_panels, &col_panels, &all_panels};
     const char* const store_names[3] = {"without panels", "column panels", "column, one-index and H panels"};
     double worst = 0.0;
-    int builds = 0, others = 0, adj_bad = 0;
+    int builds = 0, others = 0, adj_bad = 0, halved = 0;
     long whole_one[3] = {0, 0, 0}; // boxed builds: S, one-index and H terms of this rank without a mask
     for (const int b : {2, K / 2}) {
         RenormBlock L, R;
@@ -1422,79 +1452,87 @@ void box_terms(const FCIDUMP& fd) {
             const int n_side = sys_normal ? 0 : 1;
             for (const int cols : grids) {
                 GridRun g(cols, K);
+                // every box, and with the adjoints on a half of their own where its slots split
                 for (int k = 1; k <= cols; ++k)
-                    for (int j = 1; k * j <= cols; ++j) {
-                        if (cols % (k * j) != 0)
-                            continue;
-                        g.dist.set_box_shape(k, j);
-                        const BoxShape want = g.dist.requested_box();
-                        const std::vector<std::vector<long long>> rows =
-                            bond_key_rows(g.dist, u1, normal, sys_normal ? b + 1 : b);
-                        // the bond's box, then every box a bond short of keys takes in place of the
-                        // requested one
-                        std::vector<BoxShape> shapes{bond_box(want, cols, rows)};
-                        for (const BoxShape& s : short_boxes(want, cols))
-                            shapes.push_back(s);
-                        for (const BoxShape& bs : shapes) {
-                            g.dist.set_bond_box(bs);
-                            g.dist.set_bond_pair_rows(rows);
-                            const BoxShape box = g.dist.box_shape();
-                            const bool other = box.k != want.k || box.j != want.j || box.p != want.p;
-                            for (int st = 0; st < 3; ++st) {
-                                CompH h = build_comp(g.ctx,
-                                                     L,
-                                                     b,
-                                                     R,
-                                                     b + 1,
-                                                     ints,
-                                                     fd.nelec,
-                                                     fd.ms2,
-                                                     sys_normal,
-                                                     false,
-                                                     nullptr,
-                                                     false,
-                                                     *stores[st]);
-                                if (box.on())
-                                    for (const HTerm& t : h.terms) {
-                                        if (t.owner != c.rank)
-                                            continue;
-                                        const int cls = t.cost_key >= 0 ? t.cost_key % 8 : -1;
-                                        if ((cls == 1 || cls == 3 || cls == 4) && !t.keep && !t.cols)
-                                            ++whole_one[st];
-                                        // a boxed adjoint over column panels: rows of the normal operator
-                                        if (st > 0 && box.j > 1 && t.hc && t.cols && t.keep_side != n_side)
-                                            ++adj_bad;
-                                    }
-                                CompMatvec mv;
-                                mv.build(g.ctx, std::move(h));
-                                mv.set_chunk_budget(4096);
-                                const MatvecPlan p = mv.make_device_plan();
-                                std::vector<double> y =
-                                    p.total_psi == n ? replay_plan_host(p, psi) : std::vector<double>(psi.size(), 0.0);
-                                compop_allreduce_sum(y.data(), y.size(), c);
-                                const double dev = rel_dev(refs[si], y);
-                                if (c.root() && !(dev < 1e-12))
-                                    std::printf(
-                                        "    bond %d, the %s half normal, %d columns, box %d x %d x %d (asked %d x "
-                                        "%d x %d), %s: %.2e\n",
-                                        b,
-                                        sys_normal ? "sys" : "env",
-                                        cols,
-                                        box.k,
-                                        box.j,
-                                        box.p,
-                                        want.k,
-                                        want.j,
-                                        want.p,
-                                        store_names[st],
-                                        dev);
-                                worst = std::max(worst, dev);
-                                ++builds;
-                                if (other)
-                                    ++others;
+                    for (int j = 1; k * j <= cols; ++j)
+                        for (int adj = 0; adj < 2; ++adj) {
+                            if (cols % (k * j) != 0)
+                                continue;
+                            g.dist.set_box_shape(k, j, adj != 0);
+                            const BoxShape want = g.dist.requested_box();
+                            if (adj != 0 && want.h == 1)
+                                continue;
+                            const std::vector<std::vector<long long>> rows =
+                                bond_key_rows(g.dist, u1, normal, sys_normal ? b + 1 : b);
+                            // the bond's box, then every box a bond short of keys takes in place of the
+                            // requested one
+                            std::vector<BoxShape> shapes{bond_box(want, cols, rows, adj != 0)};
+                            for (const BoxShape& s : short_boxes(want, cols))
+                                shapes.push_back(s);
+                            for (const BoxShape& bs : shapes) {
+                                g.dist.set_bond_box(bs);
+                                g.dist.set_bond_pair_rows(rows);
+                                const BoxShape box = g.dist.box_shape();
+                                const bool other =
+                                    box.k != want.k || box.j != want.j || box.p != want.p || box.h != want.h;
+                                for (int st = 0; st < 3; ++st) {
+                                    CompH h = build_comp(g.ctx,
+                                                         L,
+                                                         b,
+                                                         R,
+                                                         b + 1,
+                                                         ints,
+                                                         fd.nelec,
+                                                         fd.ms2,
+                                                         sys_normal,
+                                                         false,
+                                                         nullptr,
+                                                         false,
+                                                         *stores[st]);
+                                    if (box.on())
+                                        for (const HTerm& t : h.terms) {
+                                            if (t.owner != c.rank)
+                                                continue;
+                                            const int cls = t.cost_key >= 0 ? t.cost_key % 8 : -1;
+                                            if ((cls == 1 || cls == 3 || cls == 4) && !t.keep && !t.cols)
+                                                ++whole_one[st];
+                                            // a boxed adjoint over column panels: rows of the normal operator
+                                            if (st > 0 && box.j > 1 && t.hc && t.cols && t.keep_side != n_side)
+                                                ++adj_bad;
+                                        }
+                                    CompMatvec mv;
+                                    mv.build(g.ctx, std::move(h));
+                                    mv.set_chunk_budget(4096);
+                                    const MatvecPlan p = mv.make_device_plan();
+                                    std::vector<double> y = p.total_psi == n ? replay_plan_host(p, psi)
+                                                                             : std::vector<double>(psi.size(), 0.0);
+                                    compop_allreduce_sum(y.data(), y.size(), c);
+                                    const double dev = rel_dev(refs[si], y);
+                                    if (c.root() && !(dev < 1e-12))
+                                        std::printf(
+                                            "    bond %d, the %s half normal, %d columns, box %d x %d x %d x %d (asked "
+                                            "%d x %d x %d), %s: %.2e\n",
+                                            b,
+                                            sys_normal ? "sys" : "env",
+                                            cols,
+                                            box.k,
+                                            box.j,
+                                            box.p,
+                                            box.h,
+                                            want.k,
+                                            want.j,
+                                            want.p,
+                                            store_names[st],
+                                            dev);
+                                    worst = std::max(worst, dev);
+                                    ++builds;
+                                    if (other)
+                                        ++others;
+                                    if (box.h > 1)
+                                        ++halved;
+                                }
                             }
                         }
-                    }
             }
         }
     }
@@ -1506,11 +1544,13 @@ void box_terms(const FCIDUMP& fd) {
     compop_allreduce_sum(tot, 3, c);
     compop_allreduce_max(adj_bad);
     if (c.root())
-        std::printf("  %d builds (%d on a box a bond short of keys takes in place of the requested one): the ranks' σ "
-                    "against the whole bond's %.2e; S, one-index and H terms whole in a box without panels %.0f, with "
-                    "column panels %.0f, with one-index and H panels %.0f; adjoints off the column panels: %d\n",
+        std::printf("  %d builds (%d on a box a bond short of keys takes in place of the requested one, %d with the "
+                    "adjoints on a half of their own): the ranks' σ against the whole bond's %.2e; S, one-index and H "
+                    "terms whole in a box without panels %.0f, with column panels %.0f, with one-index and H panels "
+                    "%.0f; adjoints off the column panels: %d\n",
                     builds,
                     others,
+                    halved,
                     worst,
                     tot[0],
                     tot[1],
@@ -1521,6 +1561,8 @@ void box_terms(const FCIDUMP& fd) {
     CHECK(tot[2] == 0.0 && adj_bad == 0);
     if (np > 1)
         CHECK(tot[0] > 0.0 && others > 0);
+    if (np >= 4)
+        CHECK(halved > 0);
 }
 
 // Box shapes the grid cannot take stop on every rank with the reason, before the sweep.

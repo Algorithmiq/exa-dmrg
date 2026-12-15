@@ -116,7 +116,59 @@ void build_chunked(int nchunk,
             recipe.push_back(c);
         }
 }
+
+// The unit matrix |a⟩⟨b| of n dot states.
+DenseMatrix unit_dot(int n, int a, int b) {
+    DenseMatrix e(n, n, 0.0);
+    e(a, b) = 1.0;
+    return e;
+}
+
+// The ids of the units |a⟩⟨b| in the pool, a·n + b (each added when the pool lacks it).
+std::vector<int> unit_dot_ids(DotIndex& didx, int n) {
+    std::vector<int> u;
+    for (int a = 0; a < n; ++a)
+        for (int b = 0; b < n; ++b)
+            u.push_back(didx.id(unit_dot(n, a, b)));
+    return u;
+}
+
+// The H contribution w·src ⊗ D as one contribution per non-zero entry D(a, b) on the unit |a⟩⟨b|.
+void rec_h_by_unit(std::vector<SContrib>& recipe,
+                   const std::vector<int>& unit,
+                   const BlockSparseOp& src,
+                   const DenseMatrix& D,
+                   double w,
+                   bool tr,
+                   bool parKet) {
+    const int n = D.rows();
+    for (int a = 0; a < n; ++a)
+        for (int b = 0; b < n; ++b)
+            if (D(a, b) != 0.0)
+                recipe.push_back({{0, 0, 0, 0},
+                                  unit[static_cast<std::size_t>(a * n + b)],
+                                  &src,
+                                  w * D(a, b),
+                                  tr,
+                                  false,
+                                  parKet,
+                                  recipe_code(Fam::H)});
+}
 } // namespace
+
+std::vector<int> h_unit_dots(const std::vector<DenseMatrix>& dots, int n) {
+    std::vector<int> u(static_cast<std::size_t>(n) * n, -1);
+    for (int a = 0; a < n; ++a)
+        for (int b = 0; b < n; ++b) {
+            const DenseMatrix e = unit_dot(n, a, b);
+            for (int d = 0; d < static_cast<int>(dots.size()); ++d)
+                if (dot_eq(dots[static_cast<std::size_t>(d)], e)) {
+                    u[static_cast<std::size_t>(a * n + b)] = d;
+                    break;
+                }
+        }
+    return u;
+}
 
 // The complementary S forming recipe, env dot order: X's S extended by the site and the terms with one
 // to three of the summed indices on the site.
@@ -532,15 +584,20 @@ void comp_H_recipe_env(const RenormBlock& X,
                        const BSBlock& bx,
                        const SiteOperators& so,
                        std::vector<SContrib>& recipe,
-                       std::vector<DenseMatrix>& dots) {
+                       std::vector<DenseMatrix>& dots,
+                       bool by_unit) {
     const DenseMatrix oP = so.parity.to_dense();
     const DenseMatrix oI = so.identity.to_dense();
     const std::vector<int>& Sorb = X.e.orbs;
     const ExplicitBlock dp = build_explicit_block({p});
     DotIndex didx(dots);
     auto dotid = [&](const DenseMatrix& D) { return didx.id(D); };
+    const std::vector<int> unit = by_unit ? unit_dot_ids(didx, oI.rows()) : std::vector<int>();
     auto rec = [&](const BlockSparseOp& src, const DenseMatrix& D, double w, bool tr) {
-        recipe.push_back({{0, 0, 0, 0}, dotid(D), &src, w, tr, false, false, recipe_code(Fam::H)});
+        if (by_unit)
+            rec_h_by_unit(recipe, unit, src, D, w, tr, false);
+        else
+            recipe.push_back({{0, 0, 0, 0}, dotid(D), &src, w, tr, false, false, recipe_code(Fam::H)});
     };
     rec(bx.IX, block_hamiltonian(dp, ints), 1.0, false); // h_c2 (centre-site Hamiltonian)
     rec(bx.H(), oI, 1.0, false);                         // H^Rb (renormalized matrix)
@@ -582,14 +639,19 @@ void comp_H_recipe_sys(const RenormBlock& X,
                        const BSBlock& bx,
                        const SiteOperators& so,
                        std::vector<SContrib>& recipe,
-                       std::vector<DenseMatrix>& dots) {
+                       std::vector<DenseMatrix>& dots,
+                       bool by_unit) {
     const DenseMatrix Idot = so.identity.to_dense();
     const std::vector<int>& Sorb = X.e.orbs;
     const ExplicitBlock dp = build_explicit_block({p});
     DotIndex didx(dots);
     auto dotid = [&](const DenseMatrix& D) { return didx.id(D); };
+    const std::vector<int> unit = by_unit ? unit_dot_ids(didx, Idot.rows()) : std::vector<int>();
     auto rec = [&](const BlockSparseOp& src, const DenseMatrix& D, double w, bool tr, bool parKet) {
-        recipe.push_back({{0, 0, 0, 0}, dotid(D), &src, w, tr, false, parKet, recipe_code(Fam::H)});
+        if (by_unit)
+            rec_h_by_unit(recipe, unit, src, D, w, tr, parKet);
+        else
+            recipe.push_back({{0, 0, 0, 0}, dotid(D), &src, w, tr, false, parKet, recipe_code(Fam::H)});
     };
     rec(bx.H(), Idot, 1.0, false, false);                       // H^Lb (renormalized matrix)
     rec(bx.IX, block_hamiltonian(dp, ints), 1.0, false, false); // h_c1 (centre-site Hamiltonian)
@@ -764,12 +826,24 @@ int sh_contrib_owner(const Distribution& dist, const SContrib& c, const RenormBl
 // (every rank then reads only stores it owns — the precondition for dropping the foreign replicas),
 // anything else (H, IX, PX, the site dots) is replicated and falls to rank 0, or with s_repl_by_key an S
 // contribution to the owner of its S key.
-void filter_sh_recipe(const Distribution& dist, std::vector<SContrib>& recipe, const RenormBlock& X, bool zero_weight) {
+void filter_sh_recipe(const Distribution& dist,
+                      std::vector<SContrib>& recipe,
+                      const RenormBlock& X,
+                      bool zero_weight,
+                      bool keep_repl_h,
+                      bool keep_tiled_s_h) {
     if (dist.size() <= 1)
         return;
     const auto foreign = [&](const SContrib& c) {
-        return (c.family == recipe_code(Fam::S) || c.family == recipe_code(Fam::H))
-               && sh_contrib_owner(dist, c, X) != dist.rank();
+        if (c.family != recipe_code(Fam::S) && c.family != recipe_code(Fam::H))
+            return false;
+        const OpId& id = c.src->id.get();
+        if (keep_repl_h && c.family == recipe_code(Fam::H) && !(id.blk == X.id && dist.owner(id) >= 0))
+            return false;
+        if (keep_tiled_s_h && c.family == recipe_code(Fam::H) && id.blk == X.id && id.fam == Fam::S
+            && X.s_tiles.count({id.key[0], id.key[1]}) != 0)
+            return false;
+        return sh_contrib_owner(dist, c, X) != dist.rank();
     };
     // drop (grow: the projection uniformizes the structure)
     if (!zero_weight) {
@@ -821,7 +895,7 @@ void comp_grow_recipe(const RunContext& run,
                 if (with_s)
                     comp_S_recipe_sys(X, p, ints, externals, bx, so, recipe, dots); // S
             }
-            comp_H_recipe_sys(X, p, ints, bx, so, recipe, dots); // H
+            comp_H_recipe_sys(X, p, ints, bx, so, recipe, dots, run.cfg.h_sum != 0); // H
         }
         else {
             if (!h_only) {
@@ -829,7 +903,7 @@ void comp_grow_recipe(const RunContext& run,
                 if (with_s)
                     comp_S_recipe_env(X, p, ints, externals, bx, so, recipe, dots);
             }
-            comp_H_recipe_env(X, p, ints, bx, so, recipe, dots);
+            comp_H_recipe_env(X, p, ints, bx, so, recipe, dots, run.cfg.h_sum != 0);
         }
     }
     if (owned)

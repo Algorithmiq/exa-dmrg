@@ -18,7 +18,8 @@
 // projected by dense GEMMs) operator for operator, cre/des, A, B, S and H, on both sides: once per
 // bond from a common block, and along a whole chain that each grow builds from its own blocks. P/Q
 // formed from the grown A/B are compared with the recursion's P/Q of the dense grow. With a device
-// the GPU grow is compared with the recipe grow as well. Deviation: max |Δ| / max(1, max |ref|) per
+// the GPU grow is compared with the recipe grow as well. With H summed before projecting (h_sum) the
+// host grow, and with a device the GPU grow, equal the recipe grow too. Deviation: max |Δ| / max(1, max |ref|) per
 // operator, the worst per family is printed and gated at 1e-12. The dense grow itself is gated
 // against the explicit operators in test_compop_dotblocks.
 //
@@ -37,6 +38,7 @@
 #include "compop/core/matrix.hpp"
 #include "compop/decimate/renorm_bs.hpp"
 #include "compop/store/renorm_block.hpp"
+#include "compop/util/config.hpp"
 #include "test_run.hpp"
 
 using namespace compop;
@@ -178,7 +180,13 @@ int main(int argc, char** argv) {
     const DenseMatrix none;
     const int Mmax = 24;
     const bool gpu = gpu_available();
-    Worst recipe_vs_dense, recipe_vs_gpu, chain;
+    Worst recipe_vs_dense, recipe_vs_gpu, chain, h_sum;
+    // H summed before projecting, on or off for the grows that follow
+    const auto set_h_sum = [](int on) {
+        Config c = compop_cfg();
+        c.h_sum = on;
+        compop_cfg_set(c);
+    };
 
     // One grow per bond and side from a common block (dense grow, capped as the sweep caps it).
     for (int b = 1; b <= K - 3; ++b) {
@@ -208,6 +216,14 @@ int main(int argc, char** argv) {
             cmp_block(grow_renorm_bs_gpu(test_run(), L, b, ints, extS, bcs), Ys, /*pq=*/true, recipe_vs_gpu);
             cmp_block(grow_renorm_left_bs_gpu(test_run(), Rb, b + 1, ints, extE, bce), Ye, /*pq=*/true, recipe_vs_gpu);
         }
+        set_h_sum(1);
+        cmp_block(grow_renorm_bs(test_run(), L, b, ints, extS, bcs), Ys, /*pq=*/true, h_sum);
+        cmp_block(grow_renorm_left_bs(test_run(), Rb, b + 1, ints, extE, bce), Ye, /*pq=*/true, h_sum);
+        if (gpu) {
+            cmp_block(grow_renorm_bs_gpu(test_run(), L, b, ints, extS, bcs), Ys, /*pq=*/true, h_sum);
+            cmp_block(grow_renorm_left_bs_gpu(test_run(), Rb, b + 1, ints, extE, bce), Ye, /*pq=*/true, h_sum);
+        }
+        set_h_sum(0);
     }
 
     // Whole chains, each grow from its own blocks: the recipe grow without P/Q (as the sweep runs
@@ -244,6 +260,7 @@ int main(int argc, char** argv) {
         bad += report("GPU vs recipe:", recipe_vs_gpu);
     else
         std::printf("GPU vs recipe: skipped (no CUDA device)\n");
+    bad += report(gpu ? "h_sum (host, GPU) vs recipe:" : "h_sum (host) vs recipe:", h_sum);
     if (bad == 0) {
         std::printf("test_compop_grow_recipe: OK\n");
         return 0;

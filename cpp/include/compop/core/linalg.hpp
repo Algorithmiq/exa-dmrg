@@ -23,8 +23,12 @@ namespace compop {
 // Eigen-decomposition of a real symmetric matrix (LAPACK dsyevd, divide & conquer — several times
 // faster than QR with eigenvectors at large n, and it threads). Eigenvalues are returned in
 // ascending order. If evecs != nullptr, its columns are the corresponding (orthonormal)
-// eigenvectors.
+// eigenvectors. With eigenvectors, throws above eigh_host_max_dim().
 void eigh(const DenseMatrix& A, std::vector<double>& evals, DenseMatrix* evecs = nullptr);
+
+// The largest dimension eigh solves with eigenvectors: dsyevd's workspace of 1 + 6n + 2n² doubles has
+// to fit the 32-bit integers of the LAPACK interface (n = 32 766).
+int eigh_host_max_dim();
 
 // Set the BLAS backend's thread count (OpenBLAS; no-op on other backends). The process pins BLAS
 // to 1 thread at load (matrix.cpp) and parallelizes at the task level; raise this only around a

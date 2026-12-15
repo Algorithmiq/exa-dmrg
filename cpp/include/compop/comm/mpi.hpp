@@ -146,7 +146,8 @@ void compop_allgather_doubles(const double* send, double* recv, std::size_t n_lo
 void compop_set_mpi_count_max(std::size_t n);
 // Every rank sends send_n[p] doubles at send + send_off[p] to rank p and receives recv_n[p] doubles
 // from it at recv + recv_off[p] (host pointers, or device pointers under a GPU-aware MPI).
-// Collective. Throws when a count or offset exceeds INT_MAX.
+// Collective. Throws when a count or offset exceeds INT_MAX, on that rank only: for exchanges of a few
+// values per rank (counts, request lists); a bulk exchange takes compop_alltoallv_doubles_large.
 void compop_alltoallv_doubles(const double* send,
                               const std::vector<std::size_t>& send_off,
                               const std::vector<std::size_t>& send_n,

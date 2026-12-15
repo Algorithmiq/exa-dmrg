@@ -64,9 +64,22 @@ BlockDoubles estimate_block_doubles(const RunContext& run,
                                     int rank,
                                     int np);
 
-// With the cre rows divided (cd_rows): the doubles the owners of X's cre hold whole while the comp-S forms
-// (compop_cd_rows_own, cre and des of the keys `rank` owns); 0 otherwise.
+// With the cre held by rows (cd_rows: the rows of the growth by panels, or row tiles): the doubles the owners of
+// X's cre hold whole while the comp-S forms, and the grow before it holds its cre by tiles (compop_cd_rows_own,
+// cre and des of the keys `rank` owns); 0 otherwise.
 std::size_t estimate_cd_rows_own_doubles(const RunContext& run, const BlockShape& X, int rank, int np);
+
+// With S held by row tiles (s_rows with the grown S from the matvec's S′): the doubles of the S keys of the
+// orbitals orbs of X that `rank` holds whole while a reader gathers them on their owners
+// (compop_s_tiles_own); 0 otherwise.
+std::size_t estimate_s_tiles_own_doubles(const RunContext& run,
+                                         const BlockShape& X,
+                                         const std::vector<int>& orbs,
+                                         int rank,
+                                         int np);
+// With S held by row tiles: the doubles of the windows `rank` holds of the S keys of orbital c of X, with the
+// S′ parts the configuration asks for (Config::s_split_parts; without, the key's owner holds it whole).
+std::size_t estimate_s_tile_window_doubles(const RunContext& run, const BlockShape& X, int c, int rank, int np);
 
 // Scratch file bytes: a block file (write_renorm_block; without P/Q, which the sweep forms on
 // demand), the A/B spill file of a block (BlockPager::save_ab of the owned pairs, with the value

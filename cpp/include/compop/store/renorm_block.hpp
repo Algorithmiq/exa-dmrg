@@ -28,6 +28,7 @@
 #include "compop/core/quantum_number.hpp"
 #include "compop/decimate/renorm_bs.hpp" // BlockC (block-sparse truncation matrix) for grow_renorm_bs
 #include "compop/memory/shape.hpp"
+#include "compop/store/row_tiles.hpp"
 #include "compop/util/run_context.hpp"
 
 // Renormalized blocks: the explicit operators of a small block in its full Fock space (dense, dimension
@@ -267,6 +268,15 @@ struct RenormBlock {
     // the order of cre. cre and des are then structure only on every rank (des block (k, b) is the transpose of the
     // cre block (b, k), held by the holder of b). Empty: the cre/des values on their S-key owner.
     std::vector<std::array<BlockSparseOp, 2>> cre_rows;
+    // With S held by row tiles (s_rows with the grown S from the matvec's S′): per S key its tiles over secs
+    // and the windows of them this rank holds; S then holds every key as structure only. Empty: S as above.
+    std::map<std::array<int, 2>, RowTiles> s_tiles;
+    std::map<std::array<int, 2>, HeldRows> s_held;
+    // With cd_rows on the S tiles: per cre key (orbital, spin) its row tiles over secs and the windows of them this
+    // rank holds; cre and des then hold structure only on every rank (des block (k, b) is the transpose of the cre
+    // block (b, k)). Empty: cre as above.
+    std::map<std::array<int, 2>, RowTiles> cre_tiles;
+    std::map<std::array<int, 2>, HeldRows> cre_held;
     int dim() const { return e.dim; }
 
     // Dense-on-read reconstructions for the remaining dense consumers (the dense reference
@@ -442,14 +452,35 @@ void compop_hydrate_cd(const RunContext& run, RenormBlock& X, bool force_host = 
 // Closes the window of X: the foreign cre, des and S are stubs again where the stores are distributed
 // (NaN in the poison audit), and X.cd_hydrated is cleared. Idempotent.
 void compop_localize_stores(const RunContext& run, RenormBlock& X);
-// With the cre rows divided (cd_rows) and the cre/des streamed: every S-key owner gets its keys' cre (and des)
-// whole on the host, sent by the holders of their rows, for the comp-S forming, which reads its own keys' values
-// from the host while the stream has not run yet. The factor lists and the plan built from them borrow these host
-// blocks, so they stay until the plan is gone. No-op unless X holds cre rows. Collective.
-void compop_cd_rows_own(const RunContext& run, RenormBlock& X);
+// With the cre held by rows (cd_rows: sector rows or row tiles): every S-key owner gets its keys' cre (and des)
+// whole on the host, sent by the holders of their rows. The comp-S forming reads its own keys' values from the
+// host while the cre/des stream has not run yet; the factor lists and the plan built from them borrow these host
+// blocks, so they stay until the plan is gone. The perturbative noise reads them there too. `label` names the
+// exchange (ledger) and the bytes received (law report). No-op unless X holds its cre by rows. Collective.
+void compop_cd_rows_own(const RunContext& run, RenormBlock& X, const char* label = "cd/rows-own");
 // Drops what compop_cd_rows_own gathered: the cre and des of X are structure only again. Only after every plan
 // built over them is gone.
 void compop_cd_rows_drop(RenormBlock& X);
+// The doubles of the cre and des that compop_cd_rows_own gathers whole on this rank.
+std::size_t cd_rows_owned_doubles(const RunContext& run, const RenormBlock& X);
+// A block whose S is held by row tiles (RenormBlock::s_tiles): the S keys of the orbitals orbs whole on their
+// S-key owners, gathered from the tiles' holders (the matvec's couplings of the dot's S, the grow's S_p ⊗ a†_p
+// and the perturbative noise read them there). An orbital without an S key in X is skipped. Collective.
+void compop_s_tiles_own(const RunContext& run, RenormBlock& X, const std::vector<int>& orbs);
+// The S keys of the orbitals orbs back to structure only.
+void compop_s_tiles_drop(RenormBlock& X, const std::vector<int>& orbs);
+// A block whose S keys are whole on their owners: every key held by row tiles from here (RenormBlock::s_tiles),
+// cut over max(1, ranks / keys) ranks from its owner on (at least Config::s_split_parts with the split on, at most
+// every rank); each owner sends every other holder its windows (warmup/s-tiles), and S holds structure only.
+// Collective.
+void compop_s_tiles_hold(const RunContext& run, RenormBlock& X);
+// A block whose cre are whole on their S-key owners: every cre key held by row tiles from here
+// (RenormBlock::cre_tiles), on the holder rule of compop_s_tiles_hold over the block's cre keys; each owner sends
+// every other holder its windows (one exchange, `label` in the ledger and the law report), and cre and des hold
+// structure only. No-op at one rank and for a block that holds its cre by rows already. Collective.
+void compop_cre_tiles_hold(const RunContext& run, RenormBlock& X, const char* label);
+// The doubles of the S keys of the orbitals orbs that compop_s_tiles_own gathers whole on this rank.
+std::size_t s_tiles_owned_doubles(const RunContext& run, const RenormBlock& X, const std::vector<int>& orbs);
 // Whether a run with configuration cfg on `ranks` ranks keeps the distributed cre/des in a device
 // region instead of host windows (above one rank unless cfg.cd_device is 0).
 bool cd_device_mode(const Config& cfg, int ranks);

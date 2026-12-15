@@ -105,14 +105,15 @@ RankPeaks bond_peaks(const SweepForecastIn& in, int b, bool fwd, int rank) {
     bi.comp_ab_stashed = in.ab_offload;
     if (bi.comp) { // the normal block's A/B panels of the row boxes
         // with mv_box_plan the planner's last box: the one every bond fits with when any box does
-        const BoxShape want =
-            cfg.mv_box_plan != 0 ? box_candidates(run.dist.grid().cols).back() : run.dist.requested_box();
+        const BoxShape want = cfg.mv_box_plan != 0 ? box_candidates(run.dist.grid().cols, cfg.mv_box_adj != 0).back()
+                                                   : run.dist.requested_box();
         const AbPanelDoubles abp = forecast_ab_panels(run, sys_normal ? L : R, b, K, rank, true, want);
         bi.ab_panels = abp.on;
         bi.ab_panel_held = abp.held;
         bi.ab_panel_sent = abp.sent;
         bi.s_panels = forecast_s_panels(run, sys_normal ? L : R, b, K, rank, true, want);
     }
+    bi.s_tiles = forecast_s_tiles(run, L, R, b, K, rank);
     bi.forming_budget = plan_forming_budget(knobs);
     bi.pq_slab = plan_pq_slab_budget(knobs, baseline);
     bi.comps_slab = plan_comps_slab_budget(knobs, baseline);
@@ -136,11 +137,14 @@ RankPeaks bond_peaks(const SweepForecastIn& in, int b, bool fwd, int rank) {
         bi.comps_download = estimate_comp_s_download(run, mi);
     // with the one-index keys on their slots, the comp-S keys of the rank's slot in the box the panels take
     if (bi.comps_device && cfg.slot_panels != 0 && run.dist.cells_run()) {
-        const BoxShape want =
-            cfg.mv_box_plan != 0 ? box_candidates(run.dist.grid().cols).back() : run.dist.requested_box();
+        const BoxShape want = cfg.mv_box_plan != 0 ? box_candidates(run.dist.grid().cols, cfg.mv_box_adj != 0).back()
+                                                   : run.dist.requested_box();
         if (want.on()) {
             const auto [orbs, comp_dot] = bond_pair_sides(b, K);
-            const BoxShape box = bond_box(want, run.dist.grid().cols, bond_key_rows(run.dist, run.sym, orbs, comp_dot));
+            const BoxShape box = bond_box(want,
+                                          run.dist.grid().cols,
+                                          bond_key_rows(run.dist, run.sym, orbs, comp_dot),
+                                          cfg.mv_box_adj != 0);
             bi.comps_download = forecast_comp_s_slot_doubles(run, L, R, b, K, rank, box);
         }
     }
@@ -161,6 +165,13 @@ RankPeaks bond_peaks(const SweepForecastIn& in, int b, bool fwd, int rank) {
             * kk
         + 2 * (std::size_t{16} << 20);
     forecast_matvec(md, f);
+    // the fine forming's rows beside the stream, under row boxes by cells
+    if (op.fine > 0 && run.dist.cells_run()) {
+        const BoxShape want =
+            cfg.mv_box_plan != 0 ? box_candidates(run.dist.grid().cols).back() : run.dist.requested_box();
+        if (want.on())
+            f.add(MemTag::CdRegion, op.fine * kD, MemPhase::Matvec, MemPhase::Matvec, MemFigure::Bound);
+    }
     const int min_dim = dav_min_subspace(k);
     const int maxdim = k > 1 ? std::max(cfg.dav_maxdim, min_dim) : cfg.dav_maxdim;
     const int dav_dim = cfg.dav_reserve_dim > 0   ? std::min(maxdim, std::max(cfg.dav_reserve_dim, k > 1 ? min_dim : 0))
@@ -194,6 +205,7 @@ RankPeaks bond_peaks(const SweepForecastIn& in, int b, bool fwd, int rank) {
         gi.stash_cap = plan_stash_budget(st, knobs);
         gi.grow_res = plan_grow_res_budget(knobs);
         gi.comps_slab = bi.comps_slab;
+        gi.panels = cfg.grow_panels != 0 && np > 1 && !run.sym.spin_adapted();
         ext_x = fwd ? orbs_between(b, K - 1) : orbs_between(0, b + 1);
         ext_y = fwd ? orbs_between(b + 1, K - 1) : orbs_between(0, b);
         // the grown S from the matvec's S' of this half: the half's comp-S this rank holds

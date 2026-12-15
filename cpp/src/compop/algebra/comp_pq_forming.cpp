@@ -52,6 +52,7 @@
 #include "compop/sweep/sweep_prof.hpp" // arrival probe
 #include "compop/util/config.hpp"      // formpq_resident / wastack_chunk_doubles
 #include "compop/util/cprof.hpp"
+#include "compop/util/lawcount.hpp"
 #include "compop/util/profiler.hpp"
 
 namespace compop {
@@ -1336,10 +1337,19 @@ ColPlan col_plan(const std::vector<long>& off,
     return pl;
 }
 
-// Whether the P/Q forming of the bond runs by the slots of its row boxes (pq_slots): the column path on
-// the cells' cut, a box of more than one slot. The same on every rank.
-bool pq_slots_on(const RunContext& run, bool columns, bool hand) {
-    return run.cfg.pq_slots != 0 && columns && !hand && run.dist.cells() && run.dist.box_shape().p > 1;
+// Whether the P/Q forming of the bond runs by the slots of its row boxes (pq_slots): the column path under
+// the matvec by cells, a box of more than one slot. On the cells' cut a column forms its slot's keys only;
+// with the rows handed to the cells' columns (pq_cells_cut) the columns form every key on their own cut
+// and a row goes only to the columns of its key's slot. The same on every rank.
+bool pq_slots_on(const RunContext& run, bool columns) {
+    return run.cfg.pq_slots != 0 && columns && run.dist.cells() && run.dist.box_shape().p > 1;
+}
+
+// The columns each completed row goes to when the forming hands its rows to the cells' columns: every
+// column of the row box's panel that holds it (c_K · c_P · h), of its key's slot only with pq_slots (c_K · h).
+int pq_hand_copies(const RunContext& run, bool slots) {
+    const BoxShape& box = run.dist.box_shape();
+    return box.on() ? box.k * box.h * (slots ? 1 : box.p) : 1;
 }
 
 // Per output key of a group the slot of its pair in the bond's row boxes (Distribution::bond_pair_slot):
@@ -1495,7 +1505,9 @@ std::vector<int> col_rounds(const ColPlan& pl, long budget) {
     return start;
 }
 
-ColNeed col_need(const ColPlan& pl, int rank, long round_budget, bool hand = false) {
+// With the rows handed to the cells' columns (hand) each row of a piece goes to `copies` columns: those
+// whose cells hold it (the c_K · c_P columns of a row box's panel, c_K when the slots keep their keys).
+ColNeed col_need(const ColPlan& pl, int rank, long round_budget, bool hand = false, int copies = 1) {
     ColNeed nd;
     const Grid g = pl.grid;
     const int me = g.col_of(rank);
@@ -1506,6 +1518,8 @@ ColNeed col_need(const ColPlan& pl, int rank, long round_budget, bool hand = fal
             const ColSlab& sl = mine[static_cast<std::size_t>(s)];
             nd.form = std::max(nd.form, static_cast<long>(sl.outs.size()) * sl.esum);
             nd.send = std::max(nd.send, g.rows * sl.chunk);
+            if (hand) // the piece's parts for the columns that hold them, staged in the send buffer
+                nd.send = std::max(nd.send, static_cast<long>(copies) * sl.row_len(g.row_of(rank)));
             nd.piece = std::max(nd.piece, sl.chunk + sl.row_len(g.row_of(rank)));
             slab_recv = std::max(slab_recv, pl.n_cap * sl.esum);
             nd.weights =
@@ -1770,13 +1784,20 @@ void form_group_columns(const RunContext& run,
                         GpuBondCtx* out_ctx,
                         bool is_p,
                         long round_budget,
-                        const CellCut* hand_to) {
+                        const CellCut* hand_to,
+                        const std::vector<int>* hand_slot = nullptr) {
     const Distribution& dist = run.dist;
     const int nsec = static_cast<int>(secs.size());
     const Grid grid = pl.grid;
     const int rank = dist.rank(), me = grid.col_of(rank), my_row = grid.row_of(rank);
     if (pl.steps == 0)
         return;
+    if (law_on()) { // the outputs' elements this rank forms (from its row's sources) before the completion
+        double n = 0.0;
+        for (const ColSlab& sl : pl.slabs[static_cast<std::size_t>(me)])
+            n += static_cast<double>(sl.outs.size()) * static_cast<double>(sl.esum);
+        law_add("formPQ/formed", "el", n);
+    }
     StepTrace tr(run, is_p, pl.steps, static_cast<int>(pl.slabs[static_cast<std::size_t>(me)].size()));
     RowSources rs;
     {
@@ -2125,7 +2146,8 @@ void form_group_columns(const RunContext& run,
     double* piece = nullptr;
     // Calls f(column, piece offset, first row, rows, entry, output, columns of the block) for every part
     // of column c's slab s piece of this rank's row that a cell of column `to` holds (to < 0: of every
-    // column), in the piece's order.
+    // column), in the piece's order. With hand_slot (pq_slots) a column takes only the outputs of its slot.
+    const BoxShape& box = dist.box_shape();
     auto parts = [&](int c, int s, int to, auto&& f) {
         const ColSlab* sl = slab_of(c, s);
         if (!sl)
@@ -2141,7 +2163,9 @@ void form_group_columns(const RunContext& run,
                 const long cols = secs[static_cast<std::size_t>(e.g % nsec)].len;
                 for (long i = 0; i < nq; ++i) {
                     const long k = sl->outs[static_cast<std::size_t>(f0 + i)];
-                    for (int d = to < 0 ? 0 : to; d < (to < 0 ? grid.cols : to + 1); ++d)
+                    for (int d = to < 0 ? 0 : to; d < (to < 0 ? grid.cols : to + 1); ++d) {
+                        if (hand_slot && (*hand_slot)[static_cast<std::size_t>(k)] != box.slot_of(d))
+                            continue;
                         for (const RowRange& rr : (*hand_to)[static_cast<std::size_t>(d)]) {
                             if (rr.sector != ob)
                                 continue;
@@ -2149,6 +2173,7 @@ void form_group_columns(const RunContext& run,
                             if (lo < hi)
                                 f(d, at + (lo - e.r0) * cols, lo, hi - lo, e, k, cols);
                         }
+                    }
                     at += e.size;
                 }
             }
@@ -2511,7 +2536,8 @@ OpStore<std::array<int, 4>> form_pq_groups(const RunContext& run,
     const CellCut cell = columns && out_ctx && dist.cells() ? dist.cell_cut(sector_rows(X.secs)) : CellCut();
     const bool hand = dist.cells() && run.cfg.pq_cells_cut == 1;
     // with pq_slots per group the slot of every output
-    const bool by_slots = pq_slots_on(run, columns && out_ctx, hand);
+    const bool by_slots = pq_slots_on(run, columns && out_ctx);
+    const int copies = hand ? pq_hand_copies(run, by_slots) : 1;
     std::vector<std::vector<int>> out_slots(groups.size());
     if (by_slots)
         for (std::size_t gi = 0; gi < groups.size(); ++gi)
@@ -2534,9 +2560,9 @@ OpStore<std::array<int, 4>> form_pq_groups(const RunContext& run,
                                   b_out,
                                   b_src,
                                   dist.cells() && !hand ? &cell : nullptr,
-                                  by_slots ? &out_slots[gi] : nullptr,
+                                  by_slots && !hand ? &out_slots[gi] : nullptr,
                                   dist.box_shape().p);
-            cneed.max_with(col_need(cplans[gi], dist.rank(), pq_round_budget(run.cfg, b_out), hand));
+            cneed.max_with(col_need(cplans[gi], dist.rank(), pq_round_budget(run.cfg, b_out), hand, copies));
             col_balance(cplans[gi], pq_round_budget(run.cfg, b_out));
         }
         // The matvec by cells keeps its column's rows of its row's outputs, compacted, between the
@@ -2638,7 +2664,8 @@ OpStore<std::array<int, 4>> form_pq_groups(const RunContext& run,
                                out_ctx,
                                is_p,
                                pq_round_budget(run.cfg, piped_slab_budget(run)),
-                               hand ? &cell : nullptr);
+                               hand ? &cell : nullptr,
+                               hand && by_slots ? &out_slots[gi] : nullptr);
             continue;
         }
         if (!resident) {
@@ -3414,9 +3441,8 @@ std::size_t comp_pq_resident_doubles(const RunContext& run,
     // The matvec by cells: the outputs of the rank's grid row, the rows of its column, the pads.
     const bool cells = run.dist.cells() && np > 1 && rank >= 0;
     // with pq_slots the rank keeps the outputs of its slot only
-    const int slot = cells && pq_slots_on(run, pq_columns(run), run.cfg.pq_cells_cut == 1)
-                         ? run.dist.grid().col_of(rank) % run.dist.box_shape().p
-                         : -1;
+    const int slot =
+        cells && pq_slots_on(run, pq_columns(run)) ? run.dist.grid().col_of(rank) % run.dist.box_shape().p : -1;
     std::vector<int> lo(static_cast<std::size_t>(nsec), 0), hi(static_cast<std::size_t>(nsec));
     for (int s = 0; s < nsec; ++s)
         hi[static_cast<std::size_t>(s)] = secs[static_cast<std::size_t>(s)].len;
@@ -3467,6 +3493,7 @@ std::array<std::size_t, 2> comp_pq_column_doubles(const RunContext& run,
     const SymmetryRules& rules = run.sym;
     ColNeed nd;
     const CellCut cell = run.dist.cells() ? run.dist.cell_cut(sector_rows(secs)) : CellCut();
+    const bool hand = run.dist.cells() && run.cfg.pq_cells_cut == 1;
     for (const std::array<int, 2>& ch : pair_channels(rules)) {
         std::vector<int> owner;
         for (int i : externals)
@@ -3491,7 +3518,8 @@ std::array<std::size_t, 2> comp_pq_column_doubles(const RunContext& run,
                                       run.dist.cells() && run.cfg.pq_cells_cut != 1 ? &cell : nullptr),
                              rank,
                              pq_round_budget(run.cfg, budget),
-                             run.dist.cells() && run.cfg.pq_cells_cut == 1));
+                             hand,
+                             hand ? pq_hand_copies(run, pq_slots_on(run, true)) : 1));
     }
     return {static_cast<std::size_t>(nd.col_region()), static_cast<std::size_t>(nd.src_slices())};
 }

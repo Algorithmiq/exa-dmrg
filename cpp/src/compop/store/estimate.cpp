@@ -66,6 +66,20 @@ bool rows_kept(const RunContext& run, int np, bool cre) {
     return np > 1 && c.grow_panels != 0 && c.s_rows != 0 && (!cre || c.cd_rows != 0) && !run.sym.spin_adapted();
 }
 
+// Whether the grown S is held by row tiles over the ranks of its S′ parts (s_rows with the grown S from the
+// matvec's S′, not by panels): a rank then holds its tiles and every key as structure.
+bool tiles_kept(const RunContext& run, int np) {
+    const Config& c = run.cfg;
+    return np > 1 && c.s_rows != 0 && c.grow_panels == 0 && c.grow_s_mv == 1 && c.grow_s_rs != 0
+           && !run.sym.spin_adapted();
+}
+
+// Whether the grown cre are held by row tiles too (cd_rows on the S tiles): a rank then holds its tiles of every
+// cre key and every cre and des as structure.
+bool cre_tiles_kept(const RunContext& run, int np) {
+    return tiles_kept(run, np) && run.cfg.cd_rows != 0;
+}
+
 // The coupled entries of a block extended by its dot (couple(): sys = X ⊗ dot, env = dot ⊗ X)
 // grouped by label: their summed length and their count.
 struct EntrySum {
@@ -218,30 +232,88 @@ BlockDoubles estimate_block_doubles(const RunContext& run,
                                     int np) {
     const SymmetryRules& rules = run.sym;
     BlockDoubles d;
+    // held by tiles: the stubs of cre and des, and about an even share of all cre keys plus one key's tile
+    const bool cre_tiled = cre_tiles_kept(run, np);
+    std::size_t c_total = 0, c_max = 0;
     for (int sp = 0; sp < n_one_channels(rules); ++sp) { // cre and des: des is the adjoint of cre
         const OpSymSet sym = sym_cre(rules, sp);
         const std::size_t full = allowed_doubles(rules, X.secs, sym), diag = allowed_diag_doubles(rules, X.secs, sym);
-        for (int i : X.orbs) // with cd_rows: the held rows of cre and the stubs of cre and des
+        for (int i : X.orbs) { // with cd_rows: the held rows of cre and the stubs of cre and des
+            if (cre_tiled) {
+                d.cd += 2 * diag;
+                c_total += full;
+                c_max = std::max(c_max, full);
+                continue;
+            }
             d.cd += rows_kept(run, np, true) ? full / static_cast<std::size_t>(np) + 2 * diag
                                              : 2 * (owned_cd(run, i, sp, rank, np) ? full : diag);
+        }
     }
+    if (cre_tiled)
+        d.cd += c_total / static_cast<std::size_t>(np) + c_max;
     for (const auto& [c, m] : ab_key_counts(run, X, rank, np))
         (c[0] == static_cast<int>(OpKind::A) ? d.A : d.B) +=
             m * allowed_doubles(rules, X.secs, op_sym(rules, static_cast<OpKind>(c[0]), c[1], c[2]));
+    // held by tiles: every key's stub, and about an even share of all keys plus one key's tile
+    const bool tiled = tiles_kept(run, np);
+    std::size_t s_total = 0, s_max = 0;
     for (int s = 0; s < n_one_channels(rules); ++s) {
         const OpSymSet sym = op_sym(rules, OpKind::S, s, 0);
         const std::size_t full = allowed_doubles(rules, X.secs, sym), diag = allowed_diag_doubles(rules, X.secs, sym);
-        for (int i : externals) // with s_rows: the held rows
+        for (int i : externals) { // with s_rows: the held rows
+            if (tiled) {
+                d.S += diag;
+                s_total += full;
+                s_max = std::max(s_max, full);
+                continue;
+            }
             d.S += rows_kept(run, np, false)             ? full / static_cast<std::size_t>(np)
                    : owned_key(run.dist, i, s, rank, np) ? full
                                                          : diag;
+        }
     }
+    if (tiled)
+        d.S += s_total / static_cast<std::size_t>(np) + s_max;
     d.H = allowed_doubles(rules, X.secs, op_sym(rules, OpKind::H, 0, 0));
     return d;
 }
 
+std::size_t estimate_s_tiles_own_doubles(const RunContext& run,
+                                         const BlockShape& X,
+                                         const std::vector<int>& orbs,
+                                         int rank,
+                                         int np) {
+    std::size_t n = 0;
+    if (!tiles_kept(run, np))
+        return n;
+    for (const int i : orbs)
+        for (int s = 0; s < n_one_channels(run.sym); ++s)
+            if (run.dist.s_key_owner(i, s) == rank)
+                n += allowed_doubles(run.sym, X.secs, op_sym(run.sym, OpKind::S, s, 0));
+    return n;
+}
+
+std::size_t estimate_s_tile_window_doubles(const RunContext& run, const BlockShape& X, int c, int rank, int np) {
+    std::size_t n = 0;
+    if (!tiles_kept(run, np))
+        return n;
+    const Config& cfg = run.cfg;
+    const int parts = cfg.s_split != 0 && cfg.s_split_parts > 1 ? std::min(np, cfg.s_split_parts) : 1;
+    std::size_t row = 0; // the longest row of a block: a cut moves at most that far from the even share
+    for (const SecRange& r : X.secs)
+        row = std::max(row, static_cast<std::size_t>(r.len));
+    for (int s = 0; s < n_one_channels(run.sym); ++s) {
+        const std::size_t full = allowed_doubles(run.sym, X.secs, op_sym(run.sym, OpKind::S, s, 0));
+        if (parts > 1)
+            n += std::min(full, full / static_cast<std::size_t>(parts) + row);
+        else if (run.dist.s_key_owner(c, s) == rank)
+            n += full;
+    }
+    return n;
+}
+
 std::size_t estimate_cd_rows_own_doubles(const RunContext& run, const BlockShape& X, int rank, int np) {
-    if (!rows_kept(run, np, true))
+    if (!rows_kept(run, np, true) && !cre_tiles_kept(run, np))
         return 0;
     std::size_t n = 0;
     for (int sp = 0; sp < n_one_channels(run.sym); ++sp)
@@ -284,7 +356,7 @@ std::size_t estimate_block_file_bytes(const RunContext& run,
                 continue;
             }
             const OpSymSet sym = sym_cre(rules, sp);
-            const bool own = owned_cd(run, i, sp, rank, np) && !rows_kept(run, np, true);
+            const bool own = owned_cd(run, i, sp, rank, np) && !rows_kept(run, np, true) && !cre_tiles_kept(run, np);
             n += bsop_bytes(allowed_blocks(rules, X.secs, sym),
                             own ? allowed_doubles(rules, X.secs, sym) : allowed_diag_doubles(rules, X.secs, sym),
                             !own);
@@ -300,6 +372,18 @@ std::size_t estimate_block_file_bytes(const RunContext& run,
                                                              false)
                                                 : bsop_bytes(0, 0, false);
             }
+    }
+    if (cre_tiles_kept(run, np)) { // the cre keys' tiles and the windows held: about 1/np of every cre and one key
+        std::size_t vals = 0, wins = 0, top = 0;
+        for (int sp = 0; sp < n_one_channels(rules); ++sp) {
+            const OpSymSet sym = sym_cre(rules, sp);
+            const std::size_t full = allowed_doubles(rules, X.secs, sym);
+            vals += X.orbs.size() * full;
+            wins += X.orbs.size() * allowed_blocks(rules, X.secs, sym);
+            top = std::max(top, full);
+        }
+        const std::size_t unp = static_cast<std::size_t>(np), keys = X.orbs.size() * 2;
+        n += 8 + keys * (8 + 2 * (8 + 4 * (unp + 1)) + 8) + (wins / unp + 1) * 28 + 8 * (vals / unp + top);
     }
     const OpSymSet h = op_sym(rules, OpKind::H, 0, 0);
     n += bsop_bytes(allowed_blocks(rules, X.secs, h), allowed_doubles(rules, X.secs, h), false);

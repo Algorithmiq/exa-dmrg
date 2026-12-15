@@ -127,6 +127,13 @@ private:
     // Block k of one side with its S held by rows (hold_s_rows): the holders the panel rule gives its
     // isometry (host_rows_), the identity over the dot states at a chain end. Collective.
     void hold_rows(bool sys, int k);
+    // Whether the sweep's growth keeps S as row tiles, and with it every block of the warm-up.
+    bool tiles() const;
+    // Block k of one side, in memory and read by the warm-up for the last time, with its S held by row tiles
+    // (compop_s_tiles_hold), with cd_rows its cre too, saved again. Collective.
+    void hold_tiles(bool sys, int k);
+    // With cd_rows on the S tiles: the cre of X held by row tiles (compop_cre_tiles_hold). Collective.
+    void hold_cre_tiles(RenormBlock& X);
     // Restores the A/B values of block i of `side` that the A/B offload stubbed.
     void hydrate(RenormBlock& X, char side, int i);
     // The device grow's forecast: the memory report's warm-up record (sweep -1) and a warning when it

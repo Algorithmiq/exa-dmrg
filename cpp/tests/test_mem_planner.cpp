@@ -339,7 +339,9 @@ void agreed_plans() {
 }
 
 // The row box of a bond: the first candidate whose agreed peak fits the baseline with a quarter and 512 MiB
-// to spare, the last when none does; and the candidates of a row: (4, 4), (2, 2), (1, 1) where they tile it.
+// to spare, the last when none does; and the candidates of a row: (4, 4), (2, 2), (1, 1) where they tile it,
+// with the adjoints on a half of their own (mv_box_adj) only where there is more than one panel J and the
+// slots split evenly, else in the transposed box beside their terms; and the columns of a box with halves.
 void box_plans() {
     const double spare = static_cast<double>(std::size_t{512} << 20);
     const std::size_t free = 10 * GiB;
@@ -362,6 +364,37 @@ void box_plans() {
     CHECK(shapes(8) == (std::vector<std::array<int, 3>>{{2, 2, 2}, {1, 1, 8}}));
     CHECK(shapes(48) == (std::vector<std::array<int, 3>>{{4, 4, 3}, {2, 2, 12}, {1, 1, 48}}));
     CHECK(shapes(96) == (std::vector<std::array<int, 3>>{{4, 4, 6}, {2, 2, 24}, {1, 1, 96}}));
+    const auto halves = [](int cols) {
+        std::vector<std::array<int, 4>> v;
+        for (const BoxShape& b : box_candidates(cols, true))
+            v.push_back({b.k, b.j, b.p, b.h});
+        return v;
+    };
+    // P_c = 4: (2, 2) leaves one slot, which does not split: the transposed box; (1, 1) has one panel J
+    CHECK(halves(4) == (std::vector<std::array<int, 4>>{{2, 2, 1, 1}, {1, 1, 4, 1}}));
+    CHECK(halves(8) == (std::vector<std::array<int, 4>>{{2, 2, 1, 2}, {1, 1, 8, 1}}));
+    CHECK(halves(16) == (std::vector<std::array<int, 4>>{{4, 4, 1, 1}, {2, 2, 2, 2}, {1, 1, 16, 1}}));
+    CHECK(halves(48) == (std::vector<std::array<int, 4>>{{4, 4, 3, 1}, {2, 2, 6, 2}, {1, 1, 48, 1}}));
+    CHECK(halves(96) == (std::vector<std::array<int, 4>>{{4, 4, 3, 2}, {2, 2, 12, 2}, {1, 1, 96, 1}}));
+    // every column of a box with halves once, the halves the same panels and slot
+    for (const BoxShape& b : {make_box(2, 2, 8, true), make_box(4, 4, 96, true), make_box(1, 2, 4, true)}) {
+        CHECK(b.h == 2);
+        const int cols = b.k * b.j * b.p * b.h;
+        std::vector<int> seen(static_cast<std::size_t>(cols), 0);
+        for (int c = 0; c < cols; ++c) {
+            const int at = ((b.h_of(c) * b.j + b.j_of(c)) * b.k + b.k_of(c)) * b.p + b.slot_of(c);
+            CHECK(at == c);
+            ++seen[static_cast<std::size_t>(at)];
+            const int o = b.col_in_half(c, 1 - b.h_of(c));
+            CHECK(b.h_of(o) == 1 - b.h_of(c) && b.k_of(o) == b.k_of(c) && b.j_of(o) == b.j_of(c)
+                  && b.slot_of(o) == b.slot_of(c));
+        }
+        CHECK(std::all_of(seen.begin(), seen.end(), [](int x) { return x == 1; }));
+    }
+    // a bond short of keys keeps the halves where its smaller box splits, and drops them where it cannot
+    CHECK(bond_box(make_box(2, 2, 8, true), 8, {{0, 1, 2}}, true).h == 2);
+    const BoxShape short1 = bond_box(make_box(1, 2, 8, true), 8, {{0}}, true);
+    CHECK(short1.p == 1 && short1.k * short1.j * short1.p * short1.h == 8);
 }
 
 // The Davidson of several roots: one root keeps the old figures, and the second agreement takes the

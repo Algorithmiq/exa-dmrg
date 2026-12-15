@@ -59,6 +59,7 @@ RbB renorm_doubles(const RenormBlock &X) {
     for (const auto &cs : X.cre_rows)
         for (const auto &o : cs)
             r.cd += o.elems();
+    r.cd += held_doubles(X.cre_held);
     for (const auto &kv : X.A.m)
         r.A += kv.second.elems();
     for (const auto &kv : X.B.m)
@@ -72,6 +73,7 @@ RbB renorm_doubles(const RenormBlock &X) {
         if (kv.second.shell())
             r.s_stub += kv.second.elems();
     }
+    r.S += held_doubles(X.s_held);
     r.H = X.H.elems();
     return r;
 }

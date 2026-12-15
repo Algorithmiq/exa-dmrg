@@ -20,7 +20,13 @@
 // too (slot_panels, with grow_panels and s_rows) against neither; and with the P and Q formed by the slots (pq_slots)
 // against without, on boxes of more than one slot; and with the normal side's S′ as panels (s_panels) against the
 // one-index keys on their slots without, and those panels copied out of the forming's device region against the keys
-// downloaded and cut on the host; and the box the planner chooses (mv_box_plan) against the same box set by hand. With
+// downloaded and cut on the host; the one-index keys on their slots with the S held by the row tiles of its S′ parts
+// (no growth by panels: the growth's S from overlapping S′ parts), the couplings of the dots' S boxed from their
+// panels, and the S′ panels there stopping at the start; the P and Q formed on
+// the forming's own cut and handed to the columns of their panels (pq_cells_cut), also by the slots, against the
+// cells' cut, forming fewer elements where the cells' cut makes copies; the adjoints on a half of their own
+// (mv_box_adj) against beside their terms; and the box the planner chooses (mv_box_plan) against the same box
+// set by hand, with mv_box_adj too (the halves only where the slots split). With
 // the panels a rank holds and receives the windows of its box (rowrep/device, abpanels/in), with pq_slots the P and Q
 // of its slot's keys (pq/device): with at most half of the share without the gate, the largest rank holds less than
 // without it; with the whole share, about as much. With the one-index keys on their slots every block of the chain
@@ -35,6 +41,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <exception>
 #include <functional>
 #include <string>
 #include <vector>
@@ -69,7 +76,8 @@ struct Shape {
 struct Run {
     RunResult r;
     double held = 0.0, in = 0.0, pq = 0.0, sp = 0.0;
-    double box_k = 0.0, box_j = 0.0; // the largest box the planner chose over the bonds (mv_box_plan)
+    double formed = 0.0, st = 0.0;                // the P/Q outputs' elements it formed, its largest dot-S panels
+    double box_k = 0.0, box_j = 0.0, box_h = 0.0; // the largest box the planner chose over the bonds (mv_box_plan)
 };
 
 Run solve(const FCIDUMP& fd,
@@ -99,10 +107,16 @@ Run solve(const FCIDUMP& fd,
             x.pq = std::max(x.pq, c.v);
         if (c.item == "spanels/device")
             x.sp = std::max(x.sp, c.v);
+        if (c.item == "formPQ/formed")
+            x.formed += c.v;
+        if (c.item == "stiles/device")
+            x.st = std::max(x.st, c.v);
         if (c.item == "box/k")
             x.box_k = std::max(x.box_k, c.v);
         if (c.item == "box/j")
             x.box_j = std::max(x.box_j, c.v);
+        if (c.item == "box/h")
+            x.box_h = std::max(x.box_h, c.v);
     }
     law_counts_clear();
     return x;
@@ -142,10 +156,11 @@ void check_s_rows(const RetainedState& st, const std::string& tag) {
     check(ends == 2, tag + ": " + std::to_string(ends) + " single-site blocks at the chain ends");
 }
 
-// What a comparison checks of the ranks' bytes: the A/B panels against the row copies, the P and Q
-// formed by slots against those formed for every key of the row, or nothing (the small chains, whose
-// short bonds take smaller boxes).
-enum class Bytes { Panels, PqSlots, SPanels, None };
+// What a comparison checks of the largest rank besides the energies: the A/B panels against the row copies, the P
+// and Q formed by slots against those formed for every key of the row, the S′ panels, the dot-S panels, the P/Q
+// forming on its own cut against the cells' cut (FormCells: the cells' cut forms c_K · c_P copies of a panel's rows,
+// FormSlots: c_K with pq_slots), or nothing (the small chains, whose short bonds take smaller boxes).
+enum class Bytes { Panels, PqSlots, SPanels, SDot, FormCells, FormSlots, None };
 
 // Each shape with the gates of `with` against the same with the gates of `without`.
 void compare(const FCIDUMP& fd,
@@ -173,8 +188,8 @@ void compare(const FCIDUMP& fd,
         check(de <= band, tag + ": a sweep energy differs by " + std::to_string(de));
         // the largest rank's A/B and formed P/Q bytes without and with the gates, and what the panels
         // received
-        double big[6] = {off.held, on.held, on.in, off.pq, on.pq, on.sp};
-        compop_allreduce_max_doubles(big, 6);
+        double big[9] = {off.held, on.held, on.in, off.pq, on.pq, on.sp, off.formed, on.formed, on.st};
+        compop_allreduce_max_doubles(big, 9);
         const double held[2] = {big[0], big[1]}, in = big[2], pq[2] = {big[3], big[4]};
         const int j = sh.j > 0 ? sh.j : sh.cols / sh.k;
         const int slots = sh.cols / (sh.k * j);
@@ -187,6 +202,17 @@ void compare(const FCIDUMP& fd,
             check(b > 0.0 && in > 0.0, tag + ": no panel held or received");
         if (bytes == Bytes::SPanels)
             check(big[5] > 0.0, tag + ": no S' panel held");
+        if (bytes == Bytes::SDot)
+            check(big[8] > 0.0, tag + ": no panel of the dots' S held");
+        // The forming on its own cut forms every row once: where the cells' cut makes copies, the largest rank
+        // forms less than 0.8 of what it does there, else about as much. (The P and Q it keeps follow the cells'
+        // cut, which adapts to the counted work of the previous visit, so the two runs' cuts may part.)
+        if (bytes == Bytes::FormCells || bytes == Bytes::FormSlots) {
+            const int copies = sh.k * (bytes == Bytes::FormCells ? slots : 1);
+            check(big[7] > 0.0 && big[7] <= big[6] * (copies > 1 ? 0.8 : 1.1),
+                  tag + ": the forming on its own cut forms " + std::to_string(big[7]) + " elements against "
+                      + std::to_string(big[6]));
+        }
         // With a share below one the largest rank holds less than without the gates, below 0.8 of it from half the
         // share down. With a share of one the panels of a box hold the copies once on average over its panels, and
         // the largest one more by the rounding of the cut: of a sector of odd length the last panel takes the
@@ -199,7 +225,8 @@ void compare(const FCIDUMP& fd,
         if (root)
             std::printf("  %s: %.12f (dE %.1e, d discarded %.1e, max |dE| over the sweeps %.1e); largest rank: "
                         "A/B %.0f B against %.0f B, P/Q %.0f B against %.0f B (%.2f, share %.2f), %.0f B of "
-                        "panels received, %.0f B of S' panels\n",
+                        "panels received, %.0f B of S' panels, P/Q formed %.0f against %.0f elements, %.0f B of "
+                        "dot-S panels\n",
                         tag.c_str(),
                         on.r.energy,
                         d_final,
@@ -212,7 +239,10 @@ void compare(const FCIDUMP& fd,
                         a > 0.0 ? b / a : 0.0,
                         share,
                         in,
-                        big[5]);
+                        big[5],
+                        big[7],
+                        big[6],
+                        big[8]);
         std::fflush(stdout);
     }
 }
@@ -325,6 +355,109 @@ int main(int argc, char** argv) {
             s_panels,
             "N2 M=160, S' panels from the device region against through the host",
             Bytes::SPanels);
+    // S held by the row tiles of its S′ parts (no growth by panels): the one-index keys on their slots, whose S′ parts
+    // overlap (every rank of a slot holds its keys) and from which the growth projects S, and the couplings of the
+    // dots' S boxed from their panels
+    const auto tiles = [](Config& c) {
+        c.s_rows = 1;
+        c.cd_rows = 1;
+        c.s_device_reduce = true;
+    };
+    const auto tile_slots = [&](Config& c) {
+        tiles(c);
+        c.slot_panels = 1;
+        c.ab_panels = 1;
+    };
+    compare(n2,
+            160,
+            1e-8,
+            1e-3,
+            slot_shapes,
+            tiles,
+            tile_slots,
+            "N2 M=160, with the one-index keys on their slots, S by tiles",
+            Bytes::SDot);
+    // the normal side's S′ as panels on the S tiles: the growth projects S from the S′ of its half whole, so the
+    // run stops at the start on every rank with the reason
+    {
+        const auto tile_s_panels = [&](Config& c) {
+            tile_slots(c);
+            c.s_panels = 1;
+        };
+        std::string why;
+        try {
+            solve(n2, 160, slot_shapes.front(), tile_s_panels, 1);
+        }
+        catch (const std::exception& e) {
+            why = e.what();
+        }
+        check(why.find("s_panels") != std::string::npos, "S' panels on the S tiles: no stop with the reason");
+    }
+    // the P and Q formed on the forming's own cut and handed to the columns of their panels (pq_cells_cut), against the
+    // cells' cut: on every box, and by the slots
+    const auto handed = [&](Config& c) {
+        panels(c);
+        c.pq_cells_cut = 1;
+    };
+    compare(h4, 64, 1e-12, 1e-12, shapes, panels, handed, "lossless, P/Q handed to the panels' columns", Bytes::None);
+    compare(n2,
+            160,
+            1e-8,
+            1e-3,
+            shapes,
+            panels,
+            handed,
+            "N2 M=160, P/Q handed to the panels' columns",
+            Bytes::FormCells);
+    const auto handed_slots = [&](Config& c) {
+        by_slots(c);
+        c.pq_cells_cut = 1;
+    };
+    compare(n2,
+            160,
+            1e-8,
+            1e-3,
+            pq_shapes,
+            by_slots,
+            handed_slots,
+            "N2 M=160, P/Q by slots handed to their columns",
+            Bytes::FormSlots);
+    // the adjoints on a half of their own (mv_box_adj) where the slots of a box split: one row of np columns, box
+    // 1 x 2 (two slots), with the A/B panels, and with every gate of the panels on S tiles
+    if (np % 4 == 0) {
+        const std::vector<Shape> adj_shapes = {{np, 1, 2}};
+        const auto halves = [&](Config& c) {
+            panels(c);
+            c.mv_box_adj = 1;
+        };
+        compare(n2,
+                160,
+                1e-8,
+                1e-3,
+                adj_shapes,
+                panels,
+                halves,
+                "N2 M=160, the adjoints on a half of their own",
+                Bytes::None);
+        const auto every = [&](Config& c) {
+            tile_slots(c);
+            c.pq_slots = 1;
+            c.pq_cells_cut = 1;
+        };
+        const auto every_halves = [&](Config& c) {
+            every(c);
+            c.mv_box_adj = 1;
+        };
+        compare(n2,
+                160,
+                1e-8,
+                1e-3,
+                adj_shapes,
+                every,
+                every_halves,
+                "N2 M=160, every gate, the adjoints on a half of their own",
+                Bytes::None);
+    }
     // the box the planner chooses per bond: on one row of np columns (2, 2) where it tiles the row, else
     // (1, 1); the run as the same box set by hand
     {
@@ -341,6 +474,18 @@ int main(int argc, char** argv) {
         check(d <= 1e-10, tag + ": the energy differs by " + std::to_string(d));
         check(plan.box_k == sh.k && plan.box_j == sh.j,
               tag + ": the largest planned box is " + std::to_string(plan.box_k) + " x " + std::to_string(plan.box_j));
+        // with mv_box_adj the planner takes the halves only where the slots split: at P_c = 4 the (2, 2) box has
+        // one slot, so the adjoints stay beside their terms (one half), and the run is the same
+        const auto planned_adj = [&](Config& c) {
+            planned(c);
+            c.mv_box_adj = 1;
+        };
+        const Run plan_adj = solve(n2, 160, sh, planned_adj);
+        const double da = std::fabs(plan_adj.r.energy - plan.r.energy);
+        check(da <= 1e-10, tag + ", with mv_box_adj: the energy differs by " + std::to_string(da));
+        check(plan_adj.box_k == plan.box_k && plan_adj.box_j == plan.box_j
+                  && plan_adj.box_h == (np % 8 == 0 && sh.j > 1 ? 2.0 : 1.0),
+              tag + ", with mv_box_adj: the largest planned box has " + std::to_string(plan_adj.box_h) + " halves");
         if (compop_mpi().root())
             std::printf("  %s: %.12f (dE %.1e), largest planned box %.0f x %.0f\n",
                         tag.c_str(),

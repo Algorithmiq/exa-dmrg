@@ -15,6 +15,7 @@ target_sources(
         plan.hpp
         psi_layout.hpp
         reach.hpp
+        row_forming.hpp
         schedule.hpp
         term_cost.hpp
         windows.hpp

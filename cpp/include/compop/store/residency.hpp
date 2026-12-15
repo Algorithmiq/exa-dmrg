@@ -144,9 +144,18 @@ const double* compop_cd_lookup(const OperandHandle& h, bool* transposed = nullpt
 bool compop_cd_stream_active();
 bool compop_cd_stream_served(); // the stream ran for this bond: the grow's need region is installed
 bool compop_cd_stream_slot(const OperandHandle& h, std::size_t* off, std::size_t* n, bool* transposed);
+// The block of h's slot (0 or 1, the order of compop_cd_prepare's blocks) and the sectors of its stored cre block's
+// rows and columns.
+bool compop_cd_stream_slot_sectors(const OperandHandle& h, int* blk, int* bra, int* ket);
+// The rows of each sector of block blk of the kept layout (empty without one).
+std::vector<int> compop_cd_stream_sec_rows(int blk);
 
-// What a kept layout will occupy while it streams: one slice and the grow's need region (0 otherwise).
+// What a kept layout will occupy while it streams: one slice, the grow's need region and what
+// compop_cd_stream_set_extra adds (0 otherwise).
 std::size_t compop_cd_stream_reserve_bytes();
+// The device bytes the bond's matvec holds beside the stream while it streams (the fine forming's rows and its
+// exchange buffers); the bond's next plan sets it again.
+void compop_cd_stream_set_extra(std::size_t bytes);
 
 // One slice of the streamed region on the device: per cre slot it holds, in ascending cre-prefix
 // offset, the slot's device address.

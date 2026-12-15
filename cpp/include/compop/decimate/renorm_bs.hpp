@@ -15,7 +15,6 @@
 #pragma once
 
 #include <array>
-#include <deque>
 #include <map>
 #include <vector>
 
@@ -63,6 +62,16 @@ inline void iso_serve(const BlockC& c, const Comm& comm = compop_mpi()) {
     (void)iso_view(c, &none, comm);
 }
 
+// A piece of an isometry block: block `block` of slice `slice`, rows [r0, r1), columns [c0, c1).
+struct IsoPiece {
+    int slice = 0, block = 0, r0 = 0, r1 = 0, c0 = 0, c1 = 0;
+};
+// The values of the pieces `want`, each row-major ((r1 − r0) · (c1 − c0) doubles), packed by the rank
+// that holds its block's values: this rank's blocks here, those of the kept sectors other ranks own
+// (an isometry kept by its owners) by one all-to-all. Collective over comm when c is kept by its owners:
+// every rank calls it, each with its own want.
+std::vector<std::vector<double>> iso_pieces(const BlockC& c, const std::vector<IsoPiece>& want, const Comm& comm);
+
 // Convert a dense truncation matrix C (sector_vecs output, sector-pure columns) to block-sparse
 // dot-slices. `qn` is the dot-extended QN of the old grown-block basis (length 4·blockDim, the rows
 // of C). sys: row = l*4+c1 (block dot least significant); env: row = c*blockDim+r (dot most sig).
@@ -85,7 +94,6 @@ BlockC blockc_identity(const SymmetryRules& rules, bool sysSide);
 // std::logic_error.
 struct NoiseSource {
     std::vector<const BlockSparseOp*> ops;       // this rank's complete channels of the block
-    std::deque<BlockSparseOp> own;               // channels built for the noise (the des rows of cd_rows)
     const std::vector<SecRange>* secs = nullptr; // the block's sector ranges (op row/col basis)
     double lambda = 0.0;                         // per-sweep amplitude (relative to tr ρ)
 };
@@ -148,6 +156,14 @@ BlockC decimate_env_bs(const RunContext& run,
                        double* dw = nullptr,
                        const NoiseSource* noise = nullptr,
                        double rank_tol = 0.0);
+
+// The eigensolver of a decimation sector of dimension d: the device (one sector after the other on
+// the device's thread), the host with every thread, or the host with one thread per sector. With a
+// device, gpu_eigh auto takes the sectors from gpu_eigh_dim up, force those from 64 up, and every
+// setting the sectors above eigh_host_max_dim(), which the host cannot solve. It depends on d, the
+// configuration and the device only, so it is the same whichever rank owns the sector.
+enum class EighTier : int { Device, HostWide, HostSmall };
+EighTier eigh_tier(const Config& cfg, int d, bool device);
 
 // The rank that decimates each sector of the dot-extended basis over blockSecs (sys or env side), by
 // the sector's label: the map decimate_sys_bs / decimate_env_bs deal the sectors with (eigensolver

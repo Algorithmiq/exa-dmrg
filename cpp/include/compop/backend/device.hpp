@@ -66,11 +66,16 @@ std::size_t gpu_bs_clean_free_known();
 // the ranks of the host).
 bool compop_park_fits(std::size_t bytes);
 
-// Dense symmetric eigensolve on the device (cusolverDnDsyevd): ascending eigenvalues in w[n],
+// Dense symmetric eigensolve on the device (cuSOLVER's 64-bit syevd): ascending eigenvalues in w[n],
 // eigenvectors as columns of the column-major v[n*n] (the CPU eigh's LAPACK convention). `a` is
-// read as column-major, which equals the row-major bytes for a symmetric matrix. Returns false
-// without a device -- the caller falls back to the host eigh. Deterministic per device model.
+// read as column-major, which equals the row-major bytes for a symmetric matrix. Needs the matrix
+// plus the solver's workspace (about 4 n² doubles) on the device, and throws, naming n and the bytes,
+// when the device lacks them. Returns false without a device, for n = 0, when the cuSOLVER refuses
+// dimension n (older versions stop below the dimensions the memory allows), or when the solver
+// reports a failure (info != 0). Deterministic per device model.
 bool gpu_eigh(int n, const double* a, double* w, double* v);
+// Free the device memory gpu_eigh holds between calls. No-op without CUDA.
+void gpu_eigh_release();
 
 // Block until the work queued on the default stream is done. Device launches are asynchronous, so
 // a wall-clock scope around them measures only the launch unless the scope also waits — call this

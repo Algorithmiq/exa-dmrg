@@ -25,8 +25,12 @@
 #include "compop/backend/gpu/cuda_architectures.hpp"
 
 #include <cstddef>
+#include <cstdint>
+#include <cstdio>
 #include <cstring>
+#include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace compop {
 
@@ -192,87 +196,137 @@ void gpu_sync_for_profile() {
         check_gpu(cudaStreamSynchronize(0), "profile sync");
 }
 
-// Contract in device.hpp. One lazily created handle + grow-only device buffers (the
-// decimation calls this once per large sector, sequentially): upload rho, syevd in place,
-// download w and the eigenvector columns. devInfo != 0 falls back to the host eigh.
+// Contract in device.hpp. One lazily created handle and grow-only buffers, which gpu_eigh_release
+// frees: upload rho, solve in place with the 64-bit cuSOLVER API, download w and the eigenvector
+// columns.
 namespace {
 cusolverDnHandle_t g_eig_handle = nullptr;
+cusolverDnParams_t g_eig_params = nullptr;
 double* g_eig_a = nullptr;
 double* g_eig_w = nullptr;
 int* g_eig_info = nullptr;
-double* g_eig_work = nullptr;
-std::size_t g_eig_cap = 0;  // doubles of g_eig_a
-std::size_t g_eig_wcap = 0; // doubles of g_eig_work
+void* g_eig_work = nullptr;
+std::size_t g_eig_cap = 0;    // doubles of g_eig_a
+std::size_t g_eig_wbytes = 0; // bytes of g_eig_work
+std::vector<unsigned char> g_eig_host;
+
+void check_solver(cusolverStatus_t s, const char* what) {
+    if (s != CUSOLVER_STATUS_SUCCESS)
+        throw std::runtime_error(std::string("cuSOLVER error in ") + what + " (" + std::to_string(static_cast<int>(s))
+                                 + ")");
+}
+
+void eig_free() {
+    check_gpu(gpu_free(g_eig_a), "free eig a");
+    check_gpu(gpu_free(g_eig_w), "free eig w");
+    check_gpu(gpu_free(g_eig_info), "free eig info");
+    check_gpu(gpu_free(g_eig_work), "free eig work");
+    g_eig_a = g_eig_w = nullptr;
+    g_eig_info = nullptr;
+    g_eig_work = nullptr;
+    g_eig_cap = g_eig_wbytes = 0;
+}
+
+// Allocates `bytes` of device memory into *p; false when the device lacks the memory.
+bool eig_alloc(void** p, std::size_t bytes) {
+    const cudaError_t e = gpu_malloc(p, bytes, MemTag::Dense);
+    if (e == cudaErrorMemoryAllocation) {
+        cudaGetLastError();
+        *p = nullptr;
+        return false;
+    }
+    check_gpu(e, "alloc eig");
+    return true;
+}
+
+std::string gb(std::size_t bytes) {
+    char s[32];
+    std::snprintf(s, sizeof s, "%.1f GB", static_cast<double>(bytes) / 1e9);
+    return s;
+}
 } // namespace
 
 bool gpu_eigh(int n, const double* a, double* w, double* v) {
-    if (n <= 0)
+    if (n <= 0 || !gpu_available())
         return false;
-    int ndev = 0;
-    if (cudaGetDeviceCount(&ndev) != cudaSuccess || ndev == 0) {
-        cudaGetLastError();
-        return false;
-    }
-    if (!g_eig_handle && cusolverDnCreate(&g_eig_handle) != CUSOLVER_STATUS_SUCCESS) {
-        g_eig_handle = nullptr;
-        return false;
-    }
+    if (!g_eig_handle)
+        check_solver(cusolverDnCreate(&g_eig_handle), "cusolverDnCreate");
+    if (!g_eig_params)
+        check_solver(cusolverDnCreateParams(&g_eig_params), "cusolverDnCreateParams");
+    const std::int64_t n64 = n;
     const std::size_t nn = static_cast<std::size_t>(n) * n;
-    if (nn > g_eig_cap) {
-        if (g_eig_a)
-            check_gpu(gpu_free(g_eig_a), "free eig a");
-        if (g_eig_w)
-            check_gpu(gpu_free(g_eig_w), "free eig w");
-        if (g_eig_info)
-            check_gpu(gpu_free(g_eig_info), "free eig info");
-        g_eig_a = nullptr;
-        g_eig_cap = 0;
-        check_gpu(gpu_malloc(&g_eig_a, nn * sizeof(double), MemTag::Dense), "alloc eig a");
-        check_gpu(gpu_malloc(&g_eig_w, static_cast<std::size_t>(n) * sizeof(double), MemTag::Dense), "alloc eig w");
-        check_gpu(gpu_malloc(&g_eig_info, sizeof(int), MemTag::Dense), "alloc eig info");
+    std::size_t ws_dev = 0, ws_host = 0;
+    // The query reads the sizes and types only. A cuSOLVER that does not take dimension n refuses it
+    // here: older versions stop below the dimensions the memory allows.
+    const cusolverStatus_t q = cusolverDnXsyevd_bufferSize(g_eig_handle,
+                                                           g_eig_params,
+                                                           CUSOLVER_EIG_MODE_VECTOR,
+                                                           CUBLAS_FILL_MODE_UPPER,
+                                                           n64,
+                                                           CUDA_R_64F,
+                                                           nullptr,
+                                                           n64,
+                                                           CUDA_R_64F,
+                                                           nullptr,
+                                                           CUDA_R_64F,
+                                                           &ws_dev,
+                                                           &ws_host);
+    if (q == CUSOLVER_STATUS_INVALID_VALUE)
+        return false;
+    check_solver(q, "the eigensolver's workspace query");
+    if (nn > g_eig_cap || ws_dev > g_eig_wbytes) {
+        eig_free();
+        const bool fits = eig_alloc(reinterpret_cast<void**>(&g_eig_a), nn * sizeof(double))
+                          && eig_alloc(reinterpret_cast<void**>(&g_eig_w), static_cast<std::size_t>(n) * sizeof(double))
+                          && eig_alloc(reinterpret_cast<void**>(&g_eig_info), sizeof(int))
+                          && eig_alloc(&g_eig_work, ws_dev);
+        if (!fits) {
+            eig_free();
+            const std::size_t need = (nn + static_cast<std::size_t>(n)) * sizeof(double) + sizeof(int) + ws_dev;
+            std::size_t free_b = 0, total_b = 0;
+            check_gpu(cudaMemGetInfo(&free_b, &total_b), "eig memory info");
+            throw std::runtime_error("the device eigensolve of a decimation sector of dimension " + std::to_string(n)
+                                     + " needs " + std::to_string(need) + " bytes (" + gb(need)
+                                     + ": the matrix and the solver's workspace) of device memory, and " + gb(free_b)
+                                     + " of " + gb(total_b) + " are free");
+        }
         g_eig_cap = nn;
+        g_eig_wbytes = ws_dev;
     }
+    if (ws_host > g_eig_host.size())
+        g_eig_host.resize(ws_host);
     check_gpu(cudaMemcpy(g_eig_a, a, nn * sizeof(double), cudaMemcpyHostToDevice), "eig upload");
-    int lwork = 0;
-    if (cusolverDnDsyevd_bufferSize(g_eig_handle,
-                                    CUSOLVER_EIG_MODE_VECTOR,
-                                    CUBLAS_FILL_MODE_UPPER,
-                                    n,
-                                    g_eig_a,
-                                    n,
-                                    g_eig_w,
-                                    &lwork)
-        != CUSOLVER_STATUS_SUCCESS)
-        return false;
-    if (static_cast<std::size_t>(lwork) > g_eig_wcap) {
-        if (g_eig_work)
-            check_gpu(gpu_free(g_eig_work), "free eig work");
-        g_eig_work = nullptr;
-        g_eig_wcap = 0;
-        check_gpu(gpu_malloc(&g_eig_work, static_cast<std::size_t>(lwork) * sizeof(double), MemTag::Dense),
-                  "alloc eig work");
-        g_eig_wcap = static_cast<std::size_t>(lwork);
-    }
-    if (cusolverDnDsyevd(g_eig_handle,
-                         CUSOLVER_EIG_MODE_VECTOR,
-                         CUBLAS_FILL_MODE_UPPER,
-                         n,
-                         g_eig_a,
-                         n,
-                         g_eig_w,
-                         g_eig_work,
-                         lwork,
-                         g_eig_info)
-        != CUSOLVER_STATUS_SUCCESS)
-        return false;
+    check_solver(cusolverDnXsyevd(g_eig_handle,
+                                  g_eig_params,
+                                  CUSOLVER_EIG_MODE_VECTOR,
+                                  CUBLAS_FILL_MODE_UPPER,
+                                  n64,
+                                  CUDA_R_64F,
+                                  g_eig_a,
+                                  n64,
+                                  CUDA_R_64F,
+                                  g_eig_w,
+                                  CUDA_R_64F,
+                                  g_eig_work,
+                                  ws_dev,
+                                  g_eig_host.data(),
+                                  ws_host,
+                                  g_eig_info),
+                 "the eigensolve");
     int info = -1;
     check_gpu(cudaMemcpy(&info, g_eig_info, sizeof(int), cudaMemcpyDeviceToHost), "eig info");
     if (info != 0)
-        return false; // host eigh fallback decides the failure handling
+        return false;
     check_gpu(cudaMemcpy(w, g_eig_w, static_cast<std::size_t>(n) * sizeof(double), cudaMemcpyDeviceToHost),
               "eig w download");
     check_gpu(cudaMemcpy(v, g_eig_a, nn * sizeof(double), cudaMemcpyDeviceToHost), "eig v download");
     return true;
+}
+
+void gpu_eigh_release() {
+    if (g_eig_a || g_eig_w || g_eig_info || g_eig_work)
+        eig_free();
+    g_eig_host = std::vector<unsigned char>();
 }
 
 } // namespace compop

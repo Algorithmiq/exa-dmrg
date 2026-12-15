@@ -28,6 +28,36 @@ namespace compop {
 class GpuBondCtx; // per-bond device-resident operator context (store/residency.hpp)
 struct CdSlice;   // one slice of the streamed cre/des region (store/residency.hpp)
 
+// One contribution of a forming from a slot of the streamed cre/des region: w times the rows [r0, r0 + rows) of the
+// block whose slot lies at cre-prefix offset off, added onto dst (rows × cols, row after row). tr: the slot holds
+// the block transposed (srows rows per column of the slot), and its columns [r0, r0 + rows) are read.
+struct SliceForm {
+    double* dst;
+    int rows, cols, tr;
+    std::size_t off;
+    double w;
+    int r0, srows;
+};
+// Adds the contributions whose slot the slice holds, on the device; the contributions of one dst are consecutive.
+void gpu_slice_forming(const std::vector<SliceForm>& forms, const CdSlice& slice);
+
+// rows × cols doubles at src added onto dst (both row after row), on the device.
+struct RowPiece {
+    double* dst;
+    const double* src;
+    int rows, cols;
+};
+void gpu_add_row_pieces(const std::vector<RowPiece>& pieces);
+
+// A formed block of an executor whose sources stream in: its index among the plan's row forms
+// (MatvecPlan::row_forms, -1: none) and its slot in the operator pool, which holds the rows [r0, r0 + rows) of the
+// block, every one of its cols columns.
+struct StreamFormed {
+    int key;
+    double* dst;
+    int r0, rows, cols;
+};
+
 // The host values of a plan's operands: an uploaded operand reads its host buffer, a formed one is
 // formed here once, out = Σ w · op(src) over its forming entries (plan.form) in plan order,
 // whatever the plan's residency mode. Throws when a block it reads has no host values (a stub of
@@ -178,6 +208,9 @@ public:
     // One slice of the streamed cre/des region (compop_cd_stream_run). Copies this executor's term
     // operands from it and runs the forming that reads it.
     void stream_slice(const CdSlice& slice);
+    // Hands over the formed blocks whose sources stream in: the slices then no longer form them, the caller adds
+    // their streamed contributions onto their slots (which hold what the constructor formed from the other sources).
+    std::vector<StreamFormed> take_stream_forming();
 
 private:
     struct Pass;              // one apply's pass over the plan
