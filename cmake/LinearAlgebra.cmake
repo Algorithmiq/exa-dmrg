@@ -7,7 +7,8 @@
 #
 # The library is the first of these that is set or found:
 # - EXA_DMRG_LAPACK_LIBRARIES, the libraries as given, for one that CMake can't find, such as the
-#   OpenMP build of AlmaLinux's OpenBLAS (/usr/lib64/libopenblaso.so).
+#   OpenMP build of AlmaLinux's OpenBLAS (/usr/lib64/libopenblaso.so). OPENBLAS_LIB, the variable
+#   of the earlier search, is read as EXA_DMRG_LAPACK_LIBRARIES, with a deprecation warning.
 # - BLA_VENDOR, the variable or the environment variable: FindBLAS and FindLAPACK of that vendor
 #   (FlexiBLAS, Intel10_64lp for MKL, NVPL, ...).
 # - OpenBLAS's CMake package (lib/cmake/openblas/OpenBLASConfig.cmake, which OpenBLAS, Homebrew,
@@ -25,6 +26,20 @@ set(
   CACHE STRING
   "BLAS and LAPACK libraries to link, instead of searching for them"
 )
+
+# install scripts that pass -DOPENBLAS_LIB keep the library they name
+if(OPENBLAS_LIB AND NOT EXA_DMRG_LAPACK_LIBRARIES)
+  message(
+    DEPRECATION
+    "OPENBLAS_LIB is deprecated: set EXA_DMRG_LAPACK_LIBRARIES instead. Linking ${OPENBLAS_LIB}"
+  )
+  set(EXA_DMRG_LAPACK_LIBRARIES "${OPENBLAS_LIB}")
+elseif(OPENBLAS_LIB)
+  message(
+    DEPRECATION
+    "OPENBLAS_LIB is deprecated, and EXA_DMRG_LAPACK_LIBRARIES is set: ignoring OPENBLAS_LIB"
+  )
+endif()
 
 add_library(exa_dmrg::lapack INTERFACE IMPORTED GLOBAL)
 

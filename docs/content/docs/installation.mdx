@@ -184,6 +184,7 @@ which the configure warns about, runs them on one core. For another library:
   OpenBLAS only; another library threads as it does by default.
 - `EXA_DMRG_LAPACK_LIBRARIES` gives the libraries to link, for one that CMake doesn't find, such
   as `/usr/lib64/libopenblaso.so`, the OpenMP build of OpenBLAS on RHEL and its rebuilds.
+  `OPENBLAS_LIB`, which earlier versions read, still works, with a deprecation warning.
 
 `pip install .` builds in an isolated environment, for which it downloads the build tools from
 PyPI. On the compute nodes of many clusters there is no PyPI. Download the build tools and the
