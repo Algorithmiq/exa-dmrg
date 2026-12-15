@@ -16,7 +16,9 @@
 // reproduce apply_su2 on random wavefunctions in every target sector of two bonds — H4 at the
 // 2|2 split (both blocks lossless single-site) and Li CAS(5,3) with a lossless two-orbital sys
 // block (spins up to 1, so both entries of a doublet coupling and the rank-1 channels are live).
-// The preconditioner diagonal must be H's diagonal, also as the sum over term shares. With a device
+// The preconditioner diagonal must be H's diagonal, also as the sum over term shares. The pair
+// coupling's one-leg parts as pair sums on the normal half (the regroup) and inside the
+// complementary operators must apply the same H, and both plans are checked. With a device
 // present, the executor's σ must match the replay, the Hamiltonian with its complementary operators
 // formed on the device (per entry, or P'/Q' and S' formed ahead and read in place) must apply the same
 // σ, and the device Davidson must reproduce the host Davidson's energy.
@@ -154,46 +156,73 @@ void check_bond(const char* name,
                 bool sys_normal) {
     unsigned long seed = 0x9e3779b97f4a7c15UL;
     int nsec = 0;
-    double worst = 0.0, worst_dev = 0.0, worst_diag = 0.0, worst_share = 0.0;
+    double worst = 0.0, worst_dev = 0.0, worst_diag = 0.0, worst_share = 0.0, worst_leg = 0.0;
     std::size_t chains = 0;
     for (int n = 1; n <= 2 * (L.e.orbs.size() + R.e.orbs.size() + 2) - 1; ++n)
-        for (int two_s = n % 2; two_s <= n; two_s += 2) {
-            // a small U/V budget: several chunks
-            const auto mv =
-                matvec_of(build_comp_su2(test_run(SymMode::SU2).dist, L, c1, R, c2, ints, SZ{n, two_s}, sys_normal),
-                          4096);
-            const CompH& h = mv->h;
-            DotBlockVec psi = canonical_psi_su2(h);
-            if (psi.empty())
-                continue;
-            randomize(psi, seed);
-            const DotBlockVec ref = apply_su2(h, psi, test_run(SymMode::SU2).dist);
-            const MatvecPlan plan = mv->make_host_plan();
-            const DotBlockVec got = plan.psi.unpack(replay_plan_host(plan, plan.psi.pack(psi)));
-            const double diff = maxdiff(ref, got);
-            worst = std::fmax(worst, diff);
-            // the production host executor (BLAS, slot-parallel) on the same plan
-            const HostExecutor hx(plan);
-            worst = std::fmax(worst, maxdiff(ref, plan.psi.unpack(hx.apply(plan.psi.pack(psi)))));
-            chains += plan.red.size();
-            check_diagonal(h, worst_diag, worst_share);
-            if (gpu_available()) {
-                GpuExecutor exec(plan, nullptr);
-                std::vector<double> P = plan.psi.pack(psi), S(static_cast<std::size_t>(plan.total_sig), 0.0);
-                exec.apply_host(P.data(), S.data());
-                worst_dev = std::fmax(worst_dev, maxdiff(ref, plan.psi.unpack(S)));
+        for (int two_s = n % 2; two_s <= n; two_s += 2)
+            for (const int one_leg : {0, 1}) {
+                // a small U/V budget: several chunks
+                const auto mv = matvec_of(build_comp_su2(test_run(SymMode::SU2).dist,
+                                                         L,
+                                                         c1,
+                                                         R,
+                                                         c2,
+                                                         ints,
+                                                         SZ{n, two_s},
+                                                         sys_normal,
+                                                         false,
+                                                         nullptr,
+                                                         {},
+                                                         one_leg),
+                                          4096);
+                const CompH& h = mv->h;
+                DotBlockVec psi = canonical_psi_su2(h);
+                if (psi.empty())
+                    continue;
+                randomize(psi, seed);
+                const DotBlockVec ref = apply_su2(h, psi, test_run(SymMode::SU2).dist);
+                if (one_leg == 1) { // the regrouped pair coupling applies the same H
+                    const CompH h0 = build_comp_su2(test_run(SymMode::SU2).dist,
+                                                    L,
+                                                    c1,
+                                                    R,
+                                                    c2,
+                                                    ints,
+                                                    SZ{n, two_s},
+                                                    sys_normal,
+                                                    false,
+                                                    nullptr,
+                                                    {},
+                                                    0);
+                    worst_leg = std::fmax(worst_leg, maxdiff(ref, apply_su2(h0, psi, test_run(SymMode::SU2).dist)));
+                }
+                const MatvecPlan plan = mv->make_host_plan();
+                const DotBlockVec got = plan.psi.unpack(replay_plan_host(plan, plan.psi.pack(psi)));
+                const double diff = maxdiff(ref, got);
+                worst = std::fmax(worst, diff);
+                // the production host executor (BLAS, slot-parallel) on the same plan
+                const HostExecutor hx(plan);
+                worst = std::fmax(worst, maxdiff(ref, plan.psi.unpack(hx.apply(plan.psi.pack(psi)))));
+                chains += plan.red.size();
+                check_diagonal(h, worst_diag, worst_share);
+                if (gpu_available()) {
+                    GpuExecutor exec(plan, nullptr);
+                    std::vector<double> P = plan.psi.pack(psi), S(static_cast<std::size_t>(plan.total_sig), 0.0);
+                    exec.apply_host(P.data(), S.data());
+                    worst_dev = std::fmax(worst_dev, maxdiff(ref, plan.psi.unpack(S)));
+                }
+                ++nsec;
             }
-            ++nsec;
-        }
     std::printf("  %s %s: %d sectors, %zu reductions, worst replay deviation %.3e, worst diagonal deviation %.3e "
-                "(term shares %.3e)",
+                "(term shares %.3e), one-leg regroup against the pair sums %.3e",
                 name,
                 sys_normal ? "NC" : "CN",
                 nsec,
                 chains,
                 worst,
                 worst_diag,
-                worst_share);
+                worst_share,
+                worst_leg);
     if (gpu_available())
         std::printf(", worst device deviation %.3e", worst_dev);
     std::printf("\n");
@@ -201,6 +230,7 @@ void check_bond(const char* name,
     CHECK(worst < 1e-12);
     CHECK(worst_diag < 1e-12);
     CHECK(worst_share < 1e-12);
+    CHECK(worst_leg < 1e-12);
     CHECK(worst_dev < 1e-10);
 }
 

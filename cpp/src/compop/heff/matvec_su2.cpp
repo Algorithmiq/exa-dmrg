@@ -104,6 +104,8 @@ DotOp* side_op(Side& side, int fam, const std::array<int, 4>& k, bool insert) {
             return four(side.P);
         case recipe_code(Fam::Q):
             return four(side.Q);
+        case kLegCode:
+            return four(side.leg);
         case recipe_code(Fam::H):
             return &side.H;
         default:
@@ -112,6 +114,19 @@ DotOp* side_op(Side& side, int fam, const std::array<int, 4>& k, bool insert) {
 }
 
 // Reduces a side's recipe into its factor lists, placed in the side's family maps.
+// The one-leg regroup of the pair coupling. A complementary P'^k_ij or Q'^k_ij holds the sums
+// Σ_l w_l o_l(X) ⊗ o_p over the orbitals l of its block (comp_PQ_recipe_su2), one formed factor per
+// pair. With the regroup the complementary half keeps o_l(X) ⊗ o_p on its own, and the normal half
+// forms per l the pair sum Σ_ij mult · w_l(ij) F^k_ij (F = A for P', B for Q'), so the coupling
+// applies one stored o_l per orbital instead of one formed sum per pair. A rank forms the sums over
+// the pairs it owns; the others keep their structure, so every rank builds the same terms.
+struct OneLeg {
+    bool on = false;
+    std::vector<int> comp_orbs; // the orbitals l of the complementary block
+    int comp_site = -1;
+    bool comp_sys = false; // the complementary half is sys
+};
+
 template <class Side>
 void reduce_side(CompH& h,
                  Side& side,
@@ -126,7 +141,8 @@ void reduce_side(CompH& h,
                  std::map<std::array<int, 2>, DotOp>* formed_s,
                  const SU2Formed* formed,
                  const Distribution& dist,
-                 bool owner_partial) {
+                 bool owner_partial,
+                 const OneLeg& leg) {
     // the identity/parity operands live as long as the Hamiltonian: borrowed factors and the
     // forming entries point into them
     h.keep.push_back(std::make_shared<BSBlock>(bs_block(X)));
@@ -137,6 +153,54 @@ void reduce_side(CompH& h,
     std::vector<SContrib> recipe;
     std::vector<DenseMatrix> dots;
     comp_normal_recipe_su2(X, p, bx, sysSide, recipe, dots, /*with_pairs=*/normal);
+    if (normal && leg.on) {
+        // the pair sums of the one-leg factors from the contributions of A^k_ij / B^k_ij
+        std::map<std::pair<int, std::array<int, 4>>, std::vector<std::size_t>> by_key;
+        for (std::size_t c = 0; c < recipe.size(); ++c)
+            if (recipe[c].family == recipe_code(Fam::A) || recipe[c].family == recipe_code(Fam::B))
+                by_key[{recipe[c].family, recipe[c].key}].push_back(c);
+        std::vector<int> orbs = X.e.orbs;
+        orbs.push_back(p);
+        std::sort(orbs.begin(), orbs.end());
+        const SymmetryRules& rules = su2_rules();
+        std::vector<SContrib> sums;
+        for (int r = 0; r < dist.size(); ++r)
+            for (const int l : leg.comp_orbs)
+                for (int type = 0; type < 3; ++type)
+                    for (const int k : {0, 2})
+                        for (std::size_t a = 0; a < orbs.size(); ++a)
+                            for (std::size_t b = a; b < orbs.size(); ++b) {
+                                const int i = orbs[a], j = orbs[b];
+                                const std::array<int, 4> key{i, j, k, 0};
+                                if (dist.pair_key_owner(key) != r)
+                                    continue;
+                                const PairTerms pt = rules.pair_terms(i, j, k);
+                                if (type == 0 && !pt.a)
+                                    continue;
+                                const double w = (type == 0 ? pt.a_mult : pt.b_mult)
+                                                 * pq_leg_weights_su2(ints,
+                                                                      i,
+                                                                      j,
+                                                                      k,
+                                                                      l,
+                                                                      leg.comp_site,
+                                                                      leg.comp_sys)[static_cast<std::size_t>(type)];
+                                if (w == 0.0)
+                                    continue;
+                                const auto it = by_key.find({recipe_code(type == 0 ? Fam::A : Fam::B), key});
+                                if (it == by_key.end())
+                                    continue;
+                                for (const std::size_t c : it->second) {
+                                    SContrib x = recipe[c];
+                                    x.family = kLegCode;
+                                    x.key = {l, type, k, r};
+                                    x.borrow = false;
+                                    x.w = r == dist.rank() ? x.w * w : 0.0; // another rank's: structure only
+                                    sums.push_back(x);
+                                }
+                            }
+        recipe.insert(recipe.end(), sums.begin(), sums.end());
+    }
     if (!formed_s) {
         const std::size_t s0 = recipe.size();
         comp_S_recipe_su2(X, p, ints, externals, bx, sysSide, recipe, dots);
@@ -176,7 +240,8 @@ void reduce_side(CompH& h,
                            recipe,
                            dots,
                            formed ? formed->P : nullptr,
-                           formed ? formed->Q : nullptr);
+                           formed ? formed->Q : nullptr,
+                           leg.on);
     // The forming entries are kept in both modes: the device plan forms the shells from them, and
     // the term owners read the sources of a formed factor from them.
     auto ops = reduce_recipe(su2_rules(),
@@ -258,7 +323,8 @@ CompH build_comp_su2(const Distribution& dist,
                      bool sys_normal,
                      bool device_forming,
                      SU2Formed* formed,
-                     const SU2SplitS& split) {
+                     const SU2SplitS& split,
+                     int one_leg) {
     const SymmetryRules& rules = su2_rules();
     CompH h;
     h.target = target;
@@ -285,6 +351,20 @@ CompH build_comp_su2(const Distribution& dist,
     // A host run's stores are distributed: the S' is formed owner-partial and completed below.
     const RunContext* run = current_run();
     const bool owner_partial = run && host_stores_distributed(*run) && !device_forming && !(formed && formed->s);
+    // The one-leg regroup where it applies fewer products and forms no more: per rank the formed
+    // pair sums cost one product and one formed block per owned pair and type, the regroup up to
+    // three per orbital of the complementary block and type. The same on every rank.
+    OneLeg leg;
+    {
+        const RenormBlock& C = sys_normal ? R : L;
+        const long nn = static_cast<long>((sys_normal ? L : R).e.orbs.size()) + 1;
+        leg.comp_orbs = C.e.orbs;
+        leg.comp_site = sys_normal ? c2 : c1;
+        leg.comp_sys = !sys_normal;
+        leg.on = !leg.comp_orbs.empty()
+                 && (one_leg >= 0 ? one_leg == 1
+                                  : nn * (nn + 1) / 2 > 3L * dist.size() * static_cast<long>(leg.comp_orbs.size()));
+    }
     // The two dot-extended blocks as factor lists (every family the bond needs).
     reduce_side(h,
                 h.sys,
@@ -299,7 +379,8 @@ CompH build_comp_su2(const Distribution& dist,
                 formed && formed->s ? &formed->s_sys : nullptr,
                 formed,
                 dist,
-                owner_partial);
+                owner_partial,
+                leg);
     reduce_side(h,
                 h.env,
                 R,
@@ -313,7 +394,8 @@ CompH build_comp_su2(const Distribution& dist,
                 formed && formed->s ? &formed->s_env : nullptr,
                 formed,
                 dist,
-                owner_partial);
+                owner_partial,
+                leg);
     if (owner_partial) {
         // complete the S' factors on every rank: a factor borrowed from an owned store is formed
         // first, so every rank holds the same factor list
@@ -432,6 +514,19 @@ CompH build_comp_su2(const Distribution& dist,
                                  ow,
                                  static_cast<int>(compop_pair_index(mi, mj)) * 8);
                         });
+        // the one-leg terms [Σ_ij mult · w_l(ij) F^k_ij ⊗ o_l ⊗ o_p]^0 + transpose, per owner and l
+        if (leg.on)
+            for (int r = 0; r < dist.size(); ++r)
+                for (const int l : leg.comp_orbs)
+                    for (int type = 0; type < 3; ++type)
+                        for (const int k : {0, 2}) {
+                            const std::array<int, 4> nk{l, type, k, r}, ck{l, type, k, 0};
+                            const DotOp* n =
+                                sys_normal ? side_op(h.sys, kLegCode, nk, false) : side_op(h.env, kLegCode, nk, false);
+                            const DotOp* c =
+                                sys_normal ? side_op(h.env, kLegCode, ck, false) : side_op(h.sys, kLegCode, ck, false);
+                            emit(sys_normal ? n : c, sys_normal ? c : n, k, 1.0, false, true, r, l * 8 + 5);
+                        }
     };
     std::size_t s_hi = 0;
     if (!split) {

@@ -104,6 +104,9 @@ struct SysDotOps {
     int M = 0;             // = X.dim() (block dim, not 4M)
     std::map<std::array<int, 2>, DotOp> cre, S;
     std::map<std::array<int, 4>, DotOp> A, B, P, Q;
+    // SU(2) one-leg factors of the pair coupling: keyed (l, type, 2k, owner) on the normal half (the
+    // pair sums), (l, type, 2k, 0) on the complementary half (comp_PQ_recipe_su2).
+    std::map<std::array<int, 4>, DotOp> leg;
     DotOp H;
     // Identity / JW-parity diagonal on X's basis, owned once per side so borrow-facs can reference
     // them. Heap-owned (shared_ptr):
@@ -334,6 +337,7 @@ struct EnvDotOps {
     int M = 0;             // = X.dim()
     std::map<std::array<int, 2>, DotOp> cre, S;
     std::map<std::array<int, 4>, DotOp> P, Q, A, B;
+    std::map<std::array<int, 4>, DotOp> leg; // see SysDotOps::leg
     DotOp H;
     // Identity / JW-parity diagonal on X's basis (see SysDotOps::IX/PX — heap-owned borrow targets).
     std::shared_ptr<const BlockSparseOp> IX, PX;

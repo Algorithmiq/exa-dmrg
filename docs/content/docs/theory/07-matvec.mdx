@@ -501,6 +501,14 @@ $$
 </Equation>
 
 so that $O^L$ acts once per output block. The expansion takes the form with fewer products.
+
+A complementary operator $P'^k_{ij}$ or $Q'^k_{ij}$ also holds the terms with one index on the
+site of its half and one in its block, $\sum_l w_l(ij)\, o_l \otimes o_p$, with $o$ a creator or
+an annihilator. Formed into $P'^k_{ij}$, they cost one formed operator and one product per pair.
+Where the normal half has many more pairs than the complementary block has orbitals, the
+expansion keeps $o_l \otimes o_p$ on the complementary half instead and forms the pair sums
+$\sum_{ij} w_l(ij)\, A^k_{ij}$ (or $B^k_{ij}$) on the normal half, one per orbital $l$ and rank,
+each over the pairs the rank owns; the stored $o_l$ then acts once per orbital.
 A factor that is a multiple of the identity of its block, such as the part of a
 complementary operator that acts on the site alone, enters its term as the identity, so no
 product with an identity matrix is computed. This expansion, with the pre-sums @eq-presum,
@@ -518,7 +526,10 @@ builds the `CompH` of a spin-adapted bond, and `CompMatvec` expands it with
 which takes the weight of a chain from `chain_weight_su2`; a unit is a run of terms with one
 `HTerm::cost_key`. The pre-sums @eq-presum are the plan's list `pre`, which stage-2 products
 read with `G2::b_v`, and `SU2TermCost` counts the products of a term from the same expansion.
-A factor that is a multiple of the identity carries `Fac::ident`. `apply_su2` evaluates the
+A factor that is a multiple of the identity carries `Fac::ident`. `build_comp_su2` decides the
+regroup of the one-leg terms per bond: `comp_PQ_recipe_su2` then gives the factors
+$o_l \otimes o_p$ (`kLegCode`), and the normal half forms the pair sums from the recipes of its
+$A^k_{ij}$ and $B^k_{ij}$, with the weights of `pq_leg_weights_su2`. `apply_su2` evaluates the
 terms directly and is the reference of the tests.
 
 </Callout>

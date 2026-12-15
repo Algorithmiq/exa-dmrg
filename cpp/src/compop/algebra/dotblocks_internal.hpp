@@ -331,7 +331,9 @@ void comp_S_recipe_su2(const RenormBlock& X,
 // pairs with one index on p in their rank channels — weights fitted per side and rank
 // (tests/data/su2_ref/su2_recipe_coeffs.json). Families P = 5, Q = 6; keys (i, j, 2k, 0), base-only i <= j.
 // X's own P'^k/Q'^k are read from P and Q (default: X's stores) when they hold any, else expanded
-// from X's A^k/B^k.
+// from X's A^k/B^k. one_leg: the cross pairs with one index on p are left out of P'/Q' and given
+// instead as the one-leg factors of the matvec, family kLegCode, keys (l, type, 2k, 0) with weight
+// 1: type 0 ~a_l(X) ⊗ ~a_p, 1 ~a_l(X) ⊗ a†_p, 2 a†_l(X) ⊗ ~a_p, for every l of X.
 void comp_PQ_recipe_su2(const RenormBlock& X,
                         int p,
                         const Integrals& ints,
@@ -341,7 +343,16 @@ void comp_PQ_recipe_su2(const RenormBlock& X,
                         std::vector<SContrib>& recipe,
                         std::vector<DenseMatrix>& dots,
                         const OpStore<std::array<int, 4>>* P = nullptr,
-                        const OpStore<std::array<int, 4>>* Q = nullptr);
+                        const OpStore<std::array<int, 4>>* Q = nullptr,
+                        bool one_leg = false);
+
+// The recipe code of the one-leg factors of the SU(2) pair coupling (outside the grow's families).
+inline constexpr int kLegCode = 7;
+
+// The weights of the one-leg parts of P'^k_ij (type 0) and Q'^k_ij (types 1, 2) for the orbital l of
+// X, the site p and the side of X (see comp_PQ_recipe_su2): P'^k_ij ⊃ w[0] ~a_l ⊗ ~a_p,
+// Q'^k_ij ⊃ w[1] ~a_l ⊗ a†_p + w[2] a†_l ⊗ ~a_p.
+std::array<double, 3> pq_leg_weights_su2(const Integrals& ints, int i, int j, int k, int l, int p, bool sysSide);
 
 // The complementary-S forming recipe, env/sys dot order. Env order: the JW parity lives
 // in the 4×4 dot → pure reduction (one transpose flag for X.A^T). Sys order: the dot folds the JW

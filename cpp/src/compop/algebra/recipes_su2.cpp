@@ -568,6 +568,19 @@ const PQRecipeWeights& pq_weights(bool sysSide) {
 }
 } // namespace
 
+std::array<double, 3> pq_leg_weights_su2(const Integrals& ints, int i, int j, int k, int l, int p, bool sysSide) {
+    const PQRecipeWeights& W = pq_weights(sysSide);
+    const int ki = k / 2;
+    std::array<double, 3> w{};
+    if (!(k == 2 && i == j)) // ~a_l(X) ⊗ ~a_p, two integral patterns
+        w[0] = W.pB[ki] * ints.v(i, p, j, l) + W.pC[ki] * ints.v(i, l, j, p);
+    // ~a_l(X) ⊗ a†_p : exchange (il|pj) and, at rank 0, Coulomb (ij|pl)
+    w[1] = W.qB[ki] * ints.v(i, l, p, j) + (k == 0 ? W.qE * ints.v(i, j, p, l) : 0.0);
+    // a†_l(X) ⊗ ~a_p : exchange (ip|lj) and, at rank 0, Coulomb (ij|lp)
+    w[2] = W.qC[ki] * ints.v(i, p, l, j) + (k == 0 ? W.qF * ints.v(i, j, l, p) : 0.0);
+    return w;
+}
+
 void comp_PQ_recipe_su2(const RenormBlock& X,
                         int p,
                         const Integrals& ints,
@@ -577,11 +590,11 @@ void comp_PQ_recipe_su2(const RenormBlock& X,
                         std::vector<SContrib>& recipe,
                         std::vector<DenseMatrix>& dots,
                         const OpStore<std::array<int, 4>>* P,
-                        const OpStore<std::array<int, 4>>* Q) {
+                        const OpStore<std::array<int, 4>>* Q,
+                        bool one_leg) {
     const OpStore<std::array<int, 4>>& Ps = P ? *P : X.P;
     const OpStore<std::array<int, 4>>& Qs = Q ? *Q : X.Q;
     const SU2Dots& sd = su2_dots();
-    const PQRecipeWeights& W = pq_weights(sysSide);
     const std::vector<int>& Sorb = X.e.orbs;
     auto dotid = [&](const DenseMatrix& D) {
         for (int k = 0; k < static_cast<int>(dots.size()); ++k)
@@ -665,7 +678,6 @@ void comp_PQ_recipe_su2(const RenormBlock& X,
             if (i > j)
                 continue; // base-only store (fetch2 regenerates the partner)
             for (const int k : {0, 2}) {
-                const int ki = k / 2;
                 if (!(k == 2 && i == j)) {
                     const std::array<int, 4> key{i, j, k, 0};
                     own_P(key, i, j, k); // X's own
@@ -681,9 +693,10 @@ void comp_PQ_recipe_su2(const RenormBlock& X,
                             false,
                             1.0,
                             false);
-                    for (int l : Sorb) { // ~a_l(X) ⊗ ~a_p, two integral patterns
-                        const double vB = ints.v(i, p, j, l), vC = ints.v(i, l, j, p);
-                        const double w = W.pB[ki] * vB + W.pC[ki] * vC;
+                    for (int l : Sorb) { // ~a_l(X) ⊗ ~a_p
+                        if (one_leg)
+                            break;
+                        const double w = pq_leg_weights_su2(ints, i, j, k, l, p, sysSide)[0];
                         if (w != 0.0)
                             rec(recipe_code(Fam::P), key, bx.des(loc(X, l), 0), 1, true, sd.des, 1, true, w, false);
                     }
@@ -703,21 +716,24 @@ void comp_PQ_recipe_su2(const RenormBlock& X,
                         1.0,
                         false);
                 for (int l : Sorb) {
-                    // ~a_l(X) ⊗ a†_p : exchange (il|pj) and, at rank 0, Coulomb (ij|pl)
-                    double w = W.qB[ki] * ints.v(i, l, p, j);
-                    if (k == 0)
-                        w += W.qE * ints.v(i, j, p, l);
-                    if (w != 0.0)
-                        rec(recipe_code(Fam::Q), key, bx.des(loc(X, l), 0), 1, true, sd.cre, 1, true, w, false);
-                    // a†_l(X) ⊗ ~a_p : exchange (ip|lj) and, at rank 0, Coulomb (ij|lp)
-                    w = W.qC[ki] * ints.v(i, p, l, j);
-                    if (k == 0)
-                        w += W.qF * ints.v(i, j, l, p);
-                    if (w != 0.0)
-                        rec(recipe_code(Fam::Q), key, bx.cre(loc(X, l), 0), 1, true, sd.des, 1, true, w, false);
+                    if (one_leg)
+                        break;
+                    const std::array<double, 3> w = pq_leg_weights_su2(ints, i, j, k, l, p, sysSide);
+                    if (w[1] != 0.0)
+                        rec(recipe_code(Fam::Q), key, bx.des(loc(X, l), 0), 1, true, sd.cre, 1, true, w[1], false);
+                    if (w[2] != 0.0)
+                        rec(recipe_code(Fam::Q), key, bx.cre(loc(X, l), 0), 1, true, sd.des, 1, true, w[2], false);
                 }
             }
         }
+    // The one-leg factors, each on its own: the matvec moves the pair sums to the other half.
+    if (one_leg)
+        for (int l : Sorb)
+            for (const int k : {0, 2}) {
+                rec(kLegCode, {l, 0, k, 0}, bx.des(loc(X, l), 0), 1, true, sd.des, 1, true, 1.0, false);
+                rec(kLegCode, {l, 1, k, 0}, bx.des(loc(X, l), 0), 1, true, sd.cre, 1, true, 1.0, false);
+                rec(kLegCode, {l, 2, k, 0}, bx.cre(loc(X, l), 0), 1, true, sd.des, 1, true, 1.0, false);
+            }
 }
 
 } // namespace compop

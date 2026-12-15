@@ -138,7 +138,9 @@ using SU2SplitS = std::function<void(CompH& h, const TermList& post)>;
 // than the S couplings are the same on every rank; with formed S' a rank holds the S couplings of
 // its own keys only. split: the S split (formed->s then names the S' formed by it, not ahead); every
 // rank applies the S couplings of the rows it holds. Collective above one rank: the ranks check
-// that they built the same terms, and the split runs collectives.
+// that they built the same terms, and the split runs collectives. one_leg: the pair coupling's
+// one-leg parts as pair sums on the normal half (-1 where that applies fewer products, 0 never, 1
+// always).
 CompH build_comp_su2(const Distribution& dist,
                      const RenormBlock& L,
                      int c1,
@@ -149,7 +151,8 @@ CompH build_comp_su2(const Distribution& dist,
                      bool sys_normal = true,
                      bool device_forming = false,
                      SU2Formed* formed = nullptr,
-                     const SU2SplitS& split = {});
+                     const SU2SplitS& split = {},
+                     int one_leg = -1);
 
 // The canonical Ψ structure of the target sector (all allowed entry pairs, zero blocks).
 DotBlockVec canonical_psi_su2(const CompH& h);
