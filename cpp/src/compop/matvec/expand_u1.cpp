@@ -248,11 +248,20 @@ void U1ChainExpander::expand(long g, UnitChains& tp) const {
 }
 
 void U1ChainExpander::expand_term(const HTerm& t, UnitChains& tp) const {
+    expand_group({&t}, tp);
+}
+
+void U1ChainExpander::expand_group(const std::vector<const HTerm*>& ts, UnitChains& tp) const {
     std::vector<Unit> own;
-    make_units(t, own);
+    for (const HTerm* t : ts)
+        make_units(*t, own);
+    // in output dot pair order, as units() lays them out
     std::vector<const Unit*> us;
     for (const Unit& u : own)
         us.push_back(&u);
+    std::stable_sort(us.begin(), us.end(), [this](const Unit* x, const Unit* y) {
+        return rules_.dot_pair(x->c1p, x->c2p) < rules_.dot_pair(y->c1p, y->c2p);
+    });
     expand_units(us, tp);
 }
 

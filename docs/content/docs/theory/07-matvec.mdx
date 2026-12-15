@@ -176,7 +176,7 @@ A group is a run of terms with one `HTerm::cost_key` (`matvec_group = 0` expands
 its own). The pre-sums are the plan's list `pre`, which stage-2 products read with `G2::b_v`;
 the executors run them with the gather kernel of the reduction. A factor that is a multiple of
 the identity carries `Fac::ident`. The term costs `U1TermCost` and `SU2TermCost` count the
-products of a term from the same expansion
+products of a term, or of a group of terms, from the same expansion
 ([`cpp/src/compop/matvec/term_cost.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/matvec/term_cost.cpp)).
 
 </Callout>

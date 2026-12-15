@@ -17,7 +17,9 @@
 
 #include <algorithm>
 #include <array>
+#include <map>
 #include <memory>
+#include <tuple>
 #include <unordered_map>
 
 #include "compop/core/coupled.hpp"
@@ -44,15 +46,42 @@ double gemm_flops(int m, int n, int k) {
     return 2.0 * m * n * k;
 }
 
-// Each GEMM of a term's chains to the S row it serves: one that reads a block of S to the block's
+double chain_flops(const UnitChains& tp) {
+    double f = 0.0;
+    for (const MatvecPlan::G1& g : tp.g1)
+        f += gemm_flops(g.rows, g.cols, g.k);
+    for (const MatvecPlan::G2& g : tp.g2)
+        f += gemm_flops(g.rows, g.cols, g.k);
+    return f;
+}
+
+// Σ cost(group) over the groups, costed in parallel and summed in group order (the same sum on
+// every run).
+template <class Cost>
+double group_sum(const std::vector<std::vector<const HTerm*>>& groups, Cost&& cost) {
+    std::vector<double> f(groups.size(), 0.0);
+#pragma omp parallel for schedule(dynamic, 1)
+    for (long g = 0; g < static_cast<long>(groups.size()); ++g)
+        f[static_cast<std::size_t>(g)] = cost(groups[static_cast<std::size_t>(g)]);
+    double sum = 0.0;
+    for (const double x : f)
+        sum += x;
+    return sum;
+}
+
+// Each GEMM of a group's chains to the S row it serves: one that reads a block of an S operand to the block's
 // bra, one that reads the other operator to the row of the first GEMM that consumes its output
 // (through a pre-sum slot too), a stage-2 GEMM to the row of the stage-1 GEMM that wrote its input.
 // cost(m, n, k) is added to rows[row].
 template <class Cost>
-void attribute_rows(const UnitChains& tp, const BlockSparseOp& S, std::vector<double>& rows, Cost&& cost) {
-    std::unordered_map<const double*, int> blk; // the data of a block of S → its bra
-    for (int x = 0; x < S.nblocks(); ++x)
-        blk.emplace(S.blk[static_cast<std::size_t>(x)].data().data(), S.bra[static_cast<std::size_t>(x)]);
+void attribute_rows(const UnitChains& tp,
+                    const std::vector<const BlockSparseOp*>& Ss,
+                    std::vector<double>& rows,
+                    Cost&& cost) {
+    std::unordered_map<const double*, int> blk; // the data of a block of an S operand → its bra
+    for (const BlockSparseOp* S : Ss)
+        for (int x = 0; x < S->nblocks(); ++x)
+            blk.emplace(S->blk[static_cast<std::size_t>(x)].data().data(), S->bra[static_cast<std::size_t>(x)]);
     const auto row_of = [&](int op) {
         const auto it = blk.find(tp.ops[static_cast<std::size_t>(op)].host);
         return it == blk.end() ? -1 : it->second;
@@ -119,29 +148,62 @@ U1TermCost::~U1TermCost() = default;
 // The chains the plan runs for t as a group of its own (U1ChainExpander::expand_term, then
 // prune_chains and order_chains).
 double U1TermCost::flops(const HTerm& t) const {
-    if (t.coeff == 0.0)
+    return flops(std::vector<const HTerm*>{&t});
+}
+
+double U1TermCost::flops(const std::vector<const HTerm*>& group) const {
+    std::vector<const HTerm*> live;
+    for (const HTerm* t : group)
+        if (t->coeff != 0.0)
+            live.push_back(t);
+    if (live.empty())
         return 0.0;
     UnitChains tp;
-    ex_->expand_term(t, tp);
+    ex_->expand_group(live, tp);
     prune_chains(tp);
     order_chains(tp);
-    double f = 0.0;
-    for (const MatvecPlan::G1& g : tp.g1)
-        f += gemm_flops(g.rows, g.cols, g.k);
-    for (const MatvecPlan::G2& g : tp.g2)
-        f += gemm_flops(g.rows, g.cols, g.k);
-    return f;
+    return chain_flops(tp);
+}
+
+double U1TermCost::load(const std::vector<const HTerm*>& terms, bool by_key) const {
+    // the groups of U1ChainExpander::units: one cost key and one row restriction, in order of
+    // first appearance (a term without a key on its own)
+    std::map<std::tuple<long, const KeepRows*, int>, std::size_t> gid;
+    std::vector<std::vector<const HTerm*>> groups;
+    for (std::size_t i = 0; i < terms.size(); ++i) {
+        const HTerm& t = *terms[i];
+        const long k = by_key && t.cost_key >= 0 ? t.cost_key : -1 - static_cast<long>(i);
+        const auto [it, fresh] = gid.try_emplace({k, t.keep.get(), t.keep_side}, groups.size());
+        if (fresh)
+            groups.emplace_back();
+        groups[it->second].push_back(&t);
+    }
+    return group_sum(groups, [this](const std::vector<const HTerm*>& g) { return flops(g); });
 }
 
 void U1TermCost::s_rows(const HTerm& t, bool s_left, std::vector<double>& rows, double moved, double each) const {
-    const BlockSparseOp* S = s_left ? t.L : t.R;
-    if (!S || t.coeff == 0.0)
+    s_rows(std::vector<const HTerm*>{&t}, s_left, rows, moved, each);
+}
+
+void U1TermCost::s_rows(const std::vector<const HTerm*>& group,
+                        bool s_left,
+                        std::vector<double>& rows,
+                        double moved,
+                        double each) const {
+    std::vector<const HTerm*> live;
+    std::vector<const BlockSparseOp*> Ss;
+    for (const HTerm* t : group)
+        if (const BlockSparseOp* S = s_left ? t->L : t->R; S && t->coeff != 0.0) {
+            live.push_back(t);
+            Ss.push_back(S);
+        }
+    if (live.empty())
         return;
     UnitChains tp;
-    ex_->expand_term(t, tp);
+    ex_->expand_group(live, tp);
     prune_chains(tp);
     order_chains(tp);
-    attribute_rows(tp, *S, rows, [&](int m, int n, int k) {
+    attribute_rows(tp, Ss, rows, [&](int m, int n, int k) {
         double x = gemm_flops(m, n, k);
         if (moved > 0.0 || each > 0.0) // the elements the GEMM reads and writes, its output read again
             x += moved * (static_cast<double>(m) * k + static_cast<double>(k) * n + 2.0 * m * n) + each;
@@ -170,25 +232,60 @@ UnitChains term_chains(const SU2ChainExpander& ex, const HTerm& t) {
     return tp;
 }
 
+// The same for several terms as one unit.
+UnitChains group_chains(const SU2ChainExpander& ex, const std::vector<const HTerm*>& group) {
+    std::vector<const HTerm*> live;
+    for (const HTerm* t : group)
+        if (t->coeff != 0.0)
+            live.push_back(t);
+    UnitChains tp;
+    if (live.empty())
+        return tp;
+    ex.expand_group(live, tp);
+    prune_chains(tp);
+    order_chains(tp);
+    return tp;
+}
+
 } // namespace
 
 double SU2TermCost::flops(const HTerm& t) const {
-    const UnitChains tp = term_chains(*ex_, t);
-    double f = 0.0;
-    for (const MatvecPlan::G1& g : tp.g1)
-        f += gemm_flops(g.rows, g.cols, g.k);
-    for (const MatvecPlan::G2& g : tp.g2)
-        f += gemm_flops(g.rows, g.cols, g.k);
-    return f;
+    return chain_flops(term_chains(*ex_, t));
+}
+
+double SU2TermCost::flops(const std::vector<const HTerm*>& group) const {
+    return chain_flops(group_chains(*ex_, group));
+}
+
+double SU2TermCost::load(const std::vector<const HTerm*>& terms, bool by_key) const {
+    // the units of SU2ChainExpander::units: runs of one cost key
+    std::vector<std::vector<const HTerm*>> groups;
+    for (std::size_t i = 0; i < terms.size(); ++i) {
+        const int k = terms[i]->cost_key;
+        if (i == 0 || !by_key || k < 0 || k != terms[i - 1]->cost_key)
+            groups.emplace_back();
+        groups.back().push_back(terms[i]);
+    }
+    return group_sum(groups, [this](const std::vector<const HTerm*>& g) { return flops(g); });
 }
 
 // Each GEMM to the S row it belongs to (attribute_rows). On the R block the rows of S are the output
 // R sectors, so the GEMMs of a row are exactly those a restriction of S to the row keeps.
 void SU2TermCost::s_rows(const HTerm& t, bool s_left, std::vector<double>& rows) const {
-    const BlockSparseOp* S = s_left ? t.L : t.R;
-    if (!S)
+    s_rows(std::vector<const HTerm*>{&t}, s_left, rows);
+}
+
+void SU2TermCost::s_rows(const std::vector<const HTerm*>& group, bool s_left, std::vector<double>& rows) const {
+    std::vector<const HTerm*> live;
+    std::vector<const BlockSparseOp*> Ss;
+    for (const HTerm* t : group)
+        if (const BlockSparseOp* S = s_left ? t->L : t->R) {
+            live.push_back(t);
+            Ss.push_back(S);
+        }
+    if (live.empty())
         return;
-    attribute_rows(term_chains(*ex_, t), *S, rows, [](int m, int n, int k) { return gemm_flops(m, n, k); });
+    attribute_rows(group_chains(*ex_, live), Ss, rows, [](int m, int n, int k) { return gemm_flops(m, n, k); });
 }
 
 } // namespace compop

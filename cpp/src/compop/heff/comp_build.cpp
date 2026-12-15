@@ -259,22 +259,21 @@ SPlacer shape_placer(Place& place, int side) {
     };
 }
 
-// Every rank's GEMM flops of its own terms among h.terms and post (cost(term)), costed in parallel and
-// summed in a fixed order so that the placement does not move from run to run; one all-gather.
+// Every rank's GEMM flops of its own terms among h.terms and post, in the groups the plan expands them
+// in (by_key: the terms of one cost key together; Cost::load), summed in a fixed order so that the
+// placement does not move from run to run; one all-gather.
 template <class Cost>
-std::vector<double> rank_loads(const CompH& h, const TermList& post, const Distribution& dist, const Cost& tc) {
+std::vector<double> rank_loads(const CompH& h,
+                               const TermList& post,
+                               const Distribution& dist,
+                               const Cost& tc,
+                               bool by_key) {
     std::vector<const HTerm*> mine;
     for (const TermList* tl : {static_cast<const TermList*>(&h.terms), &post})
         for (const HTerm& t : *tl)
             if (t.owner == dist.rank())
                 mine.push_back(&t);
-    std::vector<double> fl(mine.size(), 0.0);
-#pragma omp parallel for schedule(dynamic, 16)
-    for (long k = 0; k < static_cast<long>(mine.size()); ++k)
-        fl[static_cast<std::size_t>(k)] = tc.flops(*mine[static_cast<std::size_t>(k)]);
-    double own = 0.0;
-    for (double x : fl)
-        own += x;
+    double own = tc.load(mine, by_key);
     std::vector<double> load(static_cast<std::size_t>(dist.size()), 0.0);
     dist.allgather_host(&own, load.data(), 1);
     return load;
@@ -290,7 +289,7 @@ void form_split_s(CompH& h, const TermList& post, Form&& form, bool region, cons
     const Distribution& dist = run.dist;
     CProfScope _sp("build/compS-split");
     const U1TermCost tc(h.target, h.sysSecs, h.envSecs);
-    std::vector<double> load = rank_loads(h, post, dist, tc);
+    std::vector<double> load = rank_loads(h, post, dist, tc, run.cfg.matvec_group != 0);
     // On the device region with a directed completion a key's parts share a host, so its slab
     // still completes on that host only.
     const bool by_host = region && dist.s_slab_directed();
@@ -313,13 +312,21 @@ void form_split_s(CompH& h, const TermList& post, Form&& form, bool region, cons
             const std::vector<Fac>& cre = (s_left ? h.env.cre : h.sys.cre).at(*key).facs;
             std::vector<double>& rows = *out[static_cast<std::size_t>(k)];
             rows.assign((s_left ? h.sysSecs : h.envSecs).size(), 0.0);
+            // the key's terms, expanded as the plan expands them (one group with a cost key)
+            TermList ts;
             for (const Fac& a : *facs)
                 for (const Fac& b : cre)
-                    for (const bool hc : {false, true}) {
-                        HTerm t = s_left ? u1_term(a.ptr(), &a.dot, &b.dot, b.ptr(), 1.0, hc, true, 0)
-                                         : u1_term(b.ptr(), &b.dot, &a.dot, a.ptr(), 1.0, hc, true, 0);
-                        tc.s_rows(t, s_left, rows);
-                    }
+                    for (const bool hc : {false, true})
+                        ts.push_back(s_left ? u1_term(a.ptr(), &a.dot, &b.dot, b.ptr(), 1.0, hc, true, 0)
+                                            : u1_term(b.ptr(), &b.dot, &a.dot, a.ptr(), 1.0, hc, true, 0));
+            std::vector<const HTerm*> group;
+            for (const HTerm& t : ts)
+                group.push_back(&t);
+            if (run.cfg.matvec_group != 0)
+                tc.s_rows(group, s_left, rows);
+            else
+                for (const HTerm* t : group)
+                    tc.s_rows(*t, s_left, rows);
         }
         sp[side] = dist.s_split(c, run.cfg, &load, by_host);
         return &sp[side];
@@ -349,7 +356,7 @@ void form_split_s_su2(CompH& h, const TermList& post, FormS&& form_s, bool regio
     const Distribution& dist = run.dist;
     CProfScope _sp("build/compS-split");
     const SU2TermCost tc(run.sym, h);
-    std::vector<double> load = rank_loads(h, post, dist, tc);
+    std::vector<double> load = rank_loads(h, post, dist, tc, run.cfg.matvec_group != 0);
     const bool by_host = region && dist.s_slab_directed();
     // 0: the sys half (S' on L, keys i of env), 1: the env half
     SSplit sp[2];
@@ -375,13 +382,22 @@ void form_split_s_su2(CompH& h, const TermList& post, FormS&& form_s, bool regio
             const auto ci = cre_of.find({(*key)[0], 0});
             if (ci == cre_of.end())
                 continue;
+            // the key's terms, expanded as the plan expands them (one unit with a cost key)
+            TermList ts;
             for (const Fac& a : *facs)
                 for (const Fac& b : ci->second.facs)
                     for (const bool hc : {false, true}) {
-                        HTerm t = s_left ? su2_cross_term(a, b, 1.0, true, 0) : su2_cross_term(b, a, 1.0, true, 0);
-                        t.hc = hc;
-                        tc.s_rows(t, s_left, rows);
+                        ts.push_back(s_left ? su2_cross_term(a, b, 1.0, true, 0) : su2_cross_term(b, a, 1.0, true, 0));
+                        ts.back().hc = hc;
                     }
+            std::vector<const HTerm*> group;
+            for (const HTerm& t : ts)
+                group.push_back(&t);
+            if (run.cfg.matvec_group != 0)
+                tc.s_rows(group, s_left, rows);
+            else
+                for (const HTerm* t : group)
+                    tc.s_rows(*t, s_left, rows);
         }
         sp[side] = dist.s_split(c, run.cfg, &load, by_host);
         return &sp[side];

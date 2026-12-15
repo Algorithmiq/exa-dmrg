@@ -123,6 +123,9 @@ public:
     void expand(long g, UnitChains& out) const override;
     // The chains of one term's units as a group of their own (the term cost); after prepare.
     void expand_term(const HTerm& t, UnitChains& out) const;
+    // The chains of the units of several terms as one group, as the plan expands the terms of one
+    // cost key (the term cost); after prepare.
+    void expand_group(const std::vector<const HTerm*>& ts, UnitChains& out) const;
     bool has_cost_keys() const override { return true; }
     int cost_key(long g) const override { return member(g, 0).key; }
     std::string describe(long g) const override;
@@ -183,6 +186,9 @@ public:
     void expand(long u, UnitChains& out) const override;
     // The chains of one term as a unit of its own (the term cost); after prepare.
     void expand_term(const HTerm& t, UnitChains& out) const;
+    // The chains of several terms as one unit, as the plan expands a run of one cost key (the term
+    // cost); after prepare.
+    void expand_group(const std::vector<const HTerm*>& ts, UnitChains& out) const { expand_terms(ts, out); }
     bool has_cost_keys() const override { return true; }
     int cost_key(long u) const override;
     // Over this rank's units: above one rank a partial that the solve completes.

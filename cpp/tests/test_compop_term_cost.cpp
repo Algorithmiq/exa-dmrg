@@ -105,6 +105,38 @@ bool close(double a, double b) {
     return std::fabs(a - b) <= 1e-12 * std::max(1.0, std::fabs(b));
 }
 
+double chain_total(UnitChains& tp) {
+    prune_chains(tp);
+    order_chains(tp);
+    double x = 0.0;
+    for (const auto& g : tp.g1)
+        x += 2.0 * g.rows * g.cols * g.k;
+    for (const auto& g : tp.g2)
+        x += 2.0 * g.rows * g.cols * g.k;
+    return x;
+}
+
+// The plan's GEMM flops of a term list expanded as the matvec expands it, in groups of one cost key.
+template <class Expander>
+double grouped_total(Expander& ex, const TermList& terms) {
+    ex.units(terms, test_run().dist, /*by_key=*/true);
+    ex.prepare();
+    double f = 0.0;
+    for (long g = 0; g < ex.size(); ++g) {
+        UnitChains tp;
+        ex.expand(g, tp);
+        f += chain_total(tp);
+    }
+    return f;
+}
+
+std::vector<const HTerm*> pointers(const TermList& terms) {
+    std::vector<const HTerm*> v;
+    for (const HTerm& t : terms)
+        v.push_back(&t);
+    return v;
+}
+
 // The plan's GEMM flops of every term of an SU(2) term list, in list order.
 std::vector<double> expanded_su2(const CompH& h, const TermList& terms) {
     SU2ChainExpander ex(symmetry_rules(SymMode::SU2), h);
@@ -145,6 +177,27 @@ void check_su2_bond(const RenormBlock& L,
                     continue;
                 const SU2TermCost tc(su2, h);
                 const std::vector<double> ref = expanded_su2(h, h.terms);
+                {
+                    // the load of the whole list in the plan's units, and term by term
+                    SU2ChainExpander ex(su2, h);
+                    const double grouped = grouped_total(ex, h.terms);
+                    double single = 0.0;
+                    for (const double x : ref)
+                        single += x;
+                    ++terms;
+                    if (!close(tc.load(pointers(h.terms), true), grouped)
+                        || !close(tc.load(pointers(h.terms), false), single)) {
+                        ++bad;
+                        std::printf("  SU(2) N=%d 2S=%d %s load: grouped %.6g plan %.6g · per term %.6g plan %.6g\n",
+                                    n,
+                                    two_s,
+                                    nc ? "NC" : "CN",
+                                    tc.load(pointers(h.terms), true),
+                                    grouped,
+                                    tc.load(pointers(h.terms), false),
+                                    single);
+                    }
+                }
                 for (std::size_t i = 0; i < h.terms.size(); ++i) {
                     ++terms;
                     if (!close(tc.flops(h.terms[i]), ref[i])) {
@@ -244,6 +297,26 @@ int main(int argc, char** argv) {
                 for (const HTerm& t : h.terms)
                     model[t.cost_key] += tc.flops(t);
                 const std::map<int, double> ref = expanded(h, h.terms);
+                {
+                    // the load of the whole list in the plan's groups, and term by term
+                    U1ChainExpander ex(u1, h.target, h.sysSecs, h.envSecs, h.ML, h.MR);
+                    const double grouped = grouped_total(ex, h.terms);
+                    double single = 0.0;
+                    for (const auto& kv : ref)
+                        single += kv.second;
+                    ++keys;
+                    if (!close(tc.load(pointers(h.terms), true), grouped)
+                        || !close(tc.load(pointers(h.terms), false), single)) {
+                        ++bad;
+                        std::printf("  bond %d %s load: grouped %.6g plan %.6g · per term %.6g plan %.6g\n",
+                                    b,
+                                    sys_normal ? "NC" : "CN",
+                                    tc.load(pointers(h.terms), true),
+                                    grouped,
+                                    tc.load(pointers(h.terms), false),
+                                    single);
+                    }
+                }
                 for (const auto& kv : ref) {
                     ++keys;
                     if (!close(model[kv.first], kv.second)) {

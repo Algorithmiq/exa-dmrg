@@ -356,9 +356,10 @@ first-stage products whose result no row of the part reads
 ([chapter 7](/theory/07-matvec)), so the parts do not repeat them either.
 
 The parts are chosen at every bond from the structure alone. Every rank counts the
-floating-point operations of its own other terms as the plan will lay them out, and one
-all-gather makes these loads known on all ranks. Every key is costed by row sector in the same
-way and cut at sector boundaries into parts of about a quarter of the even share of the $S$
+floating-point operations of its own other terms as the plan will lay them out, in the groups
+that share their products ([chapter 7](/theory/07-matvec#sec-mv-presum)), and one all-gather
+makes these loads known on all ranks. Every key is costed by row sector in the same way, its
+terms as one group, and cut at sector boundaries into parts of about a quarter of the even share of the $S$
 work per rank. The parts are then placed, the largest first, on the rank with the least load.
 The $S$ work thereby also fills the gaps that the pair owners leave, which an even split of
 $S$ alone would not. When the completion of $S$ is directed (@sec-mpi-forming), whole keys
